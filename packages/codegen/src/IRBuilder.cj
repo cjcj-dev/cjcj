@@ -1157,17 +1157,19 @@ public class IRBuilder2 <: Resource {
         unsafe { LLVMSetAlignment(instruction, GetAddressAlignment(address)) }
     }
 
-    private func BuildPlainLoad(rawElementType: LLVMTypeRef, rawAddr: LLVMValueRef, rawName: String): LLVMValueRef {
-        var loadResult = LLVMNullValue()
-        if (rawName.isEmpty()) {
-            loadResult = unsafe { LLVMBuildLoad2(builder.raw, rawElementType, rawAddr, EMPTY_CSTRING) }
-        } else {
-            try (nameCString = InstructionName(rawName)) {
-                loadResult = unsafe { LLVMBuildLoad2(builder.raw, rawElementType, rawAddr, nameCString.value) }
-            }
+    private func BuildPlainLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name: String): LLVMValueRef {
+        if (name.isEmpty()) {
+            return CreateLoad(elementType, addr, EMPTY_CSTRING)
         }
-        SetMemoryAlignment(loadResult, rawAddr)
-        return loadResult
+        return BuildNamedLoad(elementType, addr, name)
+    }
+
+    private func BuildNamedLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name: String): LLVMValueRef {
+        var result = LLVMNullValue()
+        try (nameCString = InstructionName(name)) {
+            result = CreateLoad(elementType, addr, nameCString.value)
+        }
+        return result
     }
 
     // A native byte payload is copied directly. A native reference slot
@@ -1188,192 +1190,223 @@ public class IRBuilder2 <: Resource {
     public func CreateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name!: String = ""): LLVMValueRef {
         let elementKind = unsafe { LLVMGetTypeKind(elementType) }
         let isAggregate = elementKind == LLVM_STRUCT_TYPE_KIND || elementKind == LLVM_ARRAY_TYPE_KIND
-        let globalBase = unsafe { LLVMSelfhostStripInBoundsOffsets(addr) }
-        let isReadOnlyGlobal = !unsafe { LLVMIsAGlobalVariable(globalBase) }.isNull() &&
-            unsafe { LLVMIsGlobalConstant(globalBase) } != 0
-        if (isReadOnlyGlobal) {
-            // Immutable literal value storage is a plain ABI domain. Its
-            // initializer contains linker addresses, not colored heap words.
-            if (isAggregate) {
-                let tempVal = CreateEntryAlloca(elementType)
-                CopyNativeAggregate(elementType, addr, tempVal)
-                return tempVal
+        let global = unsafe { LLVMIsAGlobalVariable(LLVMSelfhostStripInBoundsOffsets(addr)) }
+        if (!global.isNull()) {
+            if (unsafe { LLVMIsGlobalConstant(global) } != 0) {
+                return CreateReadOnlyGlobalLoad(elementType, addr, name, isAggregate)
             }
-            let loaded = BuildPlainLoad(elementType, addr, name)
-            if (elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
-                TrackBasePtr(loaded, loaded)
+            if (IsTypeContainsRef(elementType)) {
+                return CreateStaticReferenceLoad(elementType, addr, isAggregate)
             }
-            return loaded
         }
-        if (IsGlobalVariableBasePtr(addr) && IsTypeContainsRef(elementType)) {
-            if (isAggregate) {
-                let tempVal = CreateEntryAlloca(elementType)
-                let size = unsafe {
-                    LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(elementType), 0)
-                }
-                CallGCReadStaticAgg(elementType, ArrayList<LLVMValueRef>([tempVal, addr, size]))
-                return tempVal
+        if (isAggregate) {
+            return CreateAggregateLoad(elementType, addr, elementKind)
+        }
+        if (elementKind == LLVM_FUNCTION_TYPE_KIND) {
+            return addr
+        }
+        if (let Some(expr) <- chirExpr) {
+            if (let Some(loaded) <- TryCreateContextualLoad(elementType, addr, name, expr)) {
+                return loaded
             }
+        }
+        if (elementKind == LLVM_POINTER_TYPE_KIND &&
+            elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
+            return CreateReferenceLoad(elementType, addr, name)
+        }
+        return BuildPlainLoad(elementType, addr, name)
+    }
+
+    // Package visibility keeps the special-case frames out of CreateLoad in optimized builds.
+    internal func CreateReadOnlyGlobalLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name: String,
+        isAggregate: Bool): LLVMValueRef {
+        // Immutable literal storage contains linker addresses in the plain ABI.
+        if (isAggregate) {
+            let tempVal = CreateEntryAlloca(elementType)
+            CopyNativeAggregate(elementType, addr, tempVal)
+            return tempVal
+        }
+        let loaded = BuildPlainLoad(elementType, addr, name)
+        if (elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
+            TrackBasePtr(loaded, loaded)
+        }
+        return loaded
+    }
+
+    internal func CreateStaticReferenceLoad(elementType: LLVMTypeRef, addr: LLVMValueRef,
+        isAggregate: Bool): LLVMValueRef {
+        if (!isAggregate) {
             return CallGCReadStaticRef(addr)
         }
+        let tempVal = CreateEntryAlloca(elementType)
+        let size = unsafe {
+            LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(elementType), 0)
+        }
+        CallGCReadStaticAgg(elementType, ArrayList<LLVMValueRef>([tempVal, addr, size]))
+        return tempVal
+    }
+
+    internal func CreateAggregateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, elementKind: Int32): LLVMValueRef {
         if (elementKind == LLVM_STRUCT_TYPE_KIND) {
             let structName = LLVMCStringToString(unsafe { LLVMGetStructName(elementType) }) ?? ""
             if (structName == UNIT_TYPE_STR) {
                 return cgMod.GenerateUnitTypeValue()
             }
         }
-        if (isAggregate) {
-            let tempVal = CreateEntryAlloca(elementType)
-            let sizeInBytes = cgMod.GetTypeSize(elementType)
-            let size = unsafe {
-                LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), sizeInBytes, 0)
-            }
-            if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
-                if (IsTypeContainsRef(elementType)) {
-                    CallGCReadAgg(elementType, ArrayList<LLVMValueRef>([tempVal, baseObject, addr, size]))
-                } else {
-                    CopyNoRefOrMemCpy(elementType, tempVal, addr, size)
-                }
-                return tempVal
-            }
-            let isCTypeAggregate = IsCurrentLoadCTypeAggregate()
-            let sourceAddressSpace = GetPointerAddressSpace(addr) ?? 0u32
-            let containsRef = IsTypeContainsRef(elementType)
-            if (containsRef || isCTypeAggregate) {
-                if (containsRef && !isCTypeAggregate && sourceAddressSpace == 1u32) {
-                    InternalError("non-CType reference aggregate load has addrspace(1) source without managed base")
-                    return LLVMNullValue()
-                }
-                let expectedSourceType = unsafe { LLVMPointerType(elementType, sourceAddressSpace) }
-                let typedSource = if (unsafe { LLVMTypeOf(addr) }.toUIntNative() ==
-                    expectedSourceType.toUIntNative()) {
-                    addr
-                } else {
-                    CreateBitCast(addr, expectedSourceType, name: "typed.copy.source")
-                }
-                CopyNativeAggregate(elementType, typedSource, tempVal)
-            } else if (sizeInBytes != 0u64) {
-                let align = cgMod.GetABITypeAlignment(elementType)
-                CreateMemCpy(tempVal, align, addr, align, size)
+        let tempVal = CreateEntryAlloca(elementType)
+        let sizeInBytes = cgMod.GetTypeSize(elementType)
+        let size = unsafe {
+            LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), sizeInBytes, 0)
+        }
+        if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
+            if (IsTypeContainsRef(elementType)) {
+                CallGCReadAgg(elementType, ArrayList<LLVMValueRef>([tempVal, baseObject, addr, size]))
+            } else {
+                CopyNoRefOrMemCpy(elementType, tempVal, addr, size)
             }
             return tempVal
         }
-        if (elementKind == LLVM_FUNCTION_TYPE_KIND) {
-            return addr
+        let isCTypeAggregate = IsCurrentLoadCTypeAggregate()
+        let sourceAddressSpace = GetPointerAddressSpace(addr) ?? 0u32
+        let containsRef = IsTypeContainsRef(elementType)
+        if (containsRef || isCTypeAggregate) {
+            if (containsRef && !isCTypeAggregate && sourceAddressSpace == 1u32) {
+                InternalError("non-CType reference aggregate load has addrspace(1) source without managed base")
+                return LLVMNullValue()
+            }
+            let expectedSourceType = unsafe { LLVMPointerType(elementType, sourceAddressSpace) }
+            let typedSource = if (unsafe { LLVMTypeOf(addr) }.toUIntNative() ==
+                expectedSourceType.toUIntNative()) {
+                addr
+            } else {
+                CreateBitCast(addr, expectedSourceType, name: "typed.copy.source")
+            }
+            CopyNativeAggregate(elementType, typedSource, tempVal)
+        } else if (sizeInBytes != 0u64) {
+            let align = cgMod.GetABITypeAlignment(elementType)
+            CreateMemCpy(tempVal, align, addr, align, size)
         }
-        if (let Some(currentExpr) <- chirExpr) {
-            let expr = currentExpr
-            let exprKind = expr.Kind()
-            if (exprKind == ExprKind.INTRINSIC || exprKind == ExprKind.LOAD || exprKind == ExprKind.FIELD) {
-                let elemCHIRType = expr.Result().getOrThrow().GetType().getOrThrow()
-                let baseElemTy = DeRef(elemCHIRType)
-                if (baseElemTy.IsGeneric()) {
-                    if (IsLoadExprForAllocatedGenericRef(expr)) {
-                        return BuildPlainLoad(elementType, addr, name)
-                    }
-                    let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(
-                        ["handle_load_ref", "handle_load_non_ref", "load_exit"]))
-                    if (blocks.size == 3) {
-                        let typeInfo = CreateTypeInfo(baseElemTy)
-                        CreateCondBr(CreateTypeInfoIsReferenceCall(baseElemTy), blocks[0], blocks[1])
-                        SetInsertPoint(blocks[0])
-                        let refVal = if (IsPlainLocalReferenceAddress(addr)) {
-                            // The runtime generic-kind branch changes the value
-                            // type, not the ownership of the argument/local slot.
-                            let refType = CGType.GetRefType(GetLLVMContext())
-                            let slotType = unsafe { LLVMPointerType(refType, GetPointerAddressSpace(addr) ?? 0u32) }
-                            let loaded = BuildPlainLoad(refType, CreateBitCast(addr, slotType), "generic.plain.root")
-                            TrackBasePtr(loaded, loaded)
-                            loaded
-                        } else if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
-                            CallGCRead(ArrayList<LLVMValueRef>([baseObject, addr]))
-                        } else {
-                            CallGCReadStaticRef(addr)
-                        }
-                        CreateBr(blocks[2])
-                        SetInsertPoint(blocks[1])
-                        let typeInfoSize = GetLayoutSize_32(baseElemTy)
-                        let valueVal = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfo, typeInfoSize]), isLocal: elemCHIRType.IsLocalRegion())
-                        if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
-                            CallGCReadGeneric(valueVal, baseObject, addr, typeInfoSize)
-                        } else {
-                            if (IsNativeBytePayload(addr, elementType)) {
-                                CallGCWriteGenericPayload(valueVal, addr, typeInfoSize)
-                            } else {
-                                let i8PtrTy1 = unsafe {
-                                    LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32)
-                                }
-                                CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>(
-                                    [valueVal, BuildPlainLoad(i8PtrTy1, addr, ""), typeInfo]), isLocal: elemCHIRType.IsLocalRegion())
-                            }
-                        }
-                        CreateBr(blocks[2])
-                        SetInsertPoint(blocks[2])
-                        let phi = CreatePHI(elementType)
-                        AddIncoming(phi, ArrayList<LLVMValueRef>([refVal, valueVal]),
-                            ArrayList<LLVMBasicBlockRef>([blocks[0], blocks[1]]))
-                        return phi
-                    }
-                } else if (CGType.GetOrCreate(cgMod, elemCHIRType).GetSize().isNone()) {
-                    let typeInfoOfElement = CreateTypeInfo(elemCHIRType)
-                    let typeInfoSize = GetSizeFromTypeInfo(typeInfoOfElement)
-                    let valueVal = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>(
-                        [typeInfoOfElement, typeInfoSize]), isLocal: elemCHIRType.IsLocalRegion())
-                    if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
-                        CallGCReadGeneric(valueVal, baseObject, addr, typeInfoSize)
+        return tempVal
+    }
+
+    internal func TryCreateContextualLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name: String,
+        expr: ArenaExpr): Option<LLVMValueRef> {
+        let kind = expr.Kind()
+        if (kind != ExprKind.INTRINSIC && kind != ExprKind.LOAD && kind != ExprKind.FIELD) {
+            return None
+        }
+        return TryCreateGenericLoad(elementType, addr, name, expr)
+    }
+
+    internal func TryCreateGenericLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name: String,
+        expr: ArenaExpr): Option<LLVMValueRef> {
+        let elemCHIRType = expr.Result().getOrThrow().GetType().getOrThrow()
+        let baseElemTy = DeRef(elemCHIRType)
+        if (baseElemTy.IsGeneric()) {
+            if (IsLoadExprForAllocatedGenericRef(expr)) {
+                return Some(BuildPlainLoad(elementType, addr, name))
+            }
+            let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(
+                ["handle_load_ref", "handle_load_non_ref", "load_exit"]))
+            if (blocks.size == 3) {
+                let typeInfo = CreateTypeInfo(baseElemTy)
+                CreateCondBr(CreateTypeInfoIsReferenceCall(baseElemTy), blocks[0], blocks[1])
+                SetInsertPoint(blocks[0])
+                let refVal = if (IsPlainLocalReferenceAddress(addr)) {
+                    // The runtime generic-kind branch changes the value
+                    // type, not the ownership of the argument/local slot.
+                    let refType = CGType.GetRefType(GetLLVMContext())
+                    let slotType = unsafe { LLVMPointerType(refType, GetPointerAddressSpace(addr) ?? 0u32) }
+                    let loaded = BuildPlainLoad(refType, CreateBitCast(addr, slotType), "generic.plain.root")
+                    TrackBasePtr(loaded, loaded)
+                    loaded
+                } else if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
+                    CallGCRead(ArrayList<LLVMValueRef>([baseObject, addr]))
+                } else {
+                    CallGCReadStaticRef(addr)
+                }
+                CreateBr(blocks[2])
+                SetInsertPoint(blocks[1])
+                let typeInfoSize = GetLayoutSize_32(baseElemTy)
+                let valueVal = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfo, typeInfoSize]), isLocal: elemCHIRType.IsLocalRegion())
+                if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
+                    CallGCReadGeneric(valueVal, baseObject, addr, typeInfoSize)
+                } else {
+                    if (IsNativeBytePayload(addr, elementType)) {
+                        CallGCWriteGenericPayload(valueVal, addr, typeInfoSize)
                     } else {
-                        if (IsNativeBytePayload(addr, elementType)) {
-                            CallGCWriteGenericPayload(valueVal, addr, typeInfoSize)
-                        } else {
-                            let i8PtrTy1 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32) }
-                            CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>(
-                                [valueVal, BuildPlainLoad(i8PtrTy1, addr, ""), typeInfoOfElement]), isLocal: elemCHIRType.IsLocalRegion())
+                        let i8PtrTy1 = unsafe {
+                            LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32)
                         }
+                        CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>(
+                            [valueVal, BuildPlainLoad(i8PtrTy1, addr, ""), typeInfo]), isLocal: elemCHIRType.IsLocalRegion())
                     }
-                    return valueVal
                 }
+                CreateBr(blocks[2])
+                SetInsertPoint(blocks[2])
+                let phi = CreatePHI(elementType)
+                AddIncoming(phi, ArrayList<LLVMValueRef>([refVal, valueVal]),
+                    ArrayList<LLVMBasicBlockRef>([blocks[0], blocks[1]]))
+                return Some(phi)
             }
-        }
-        if (elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
-            if (IsPlainLocalReferenceAddress(addr)) {
-                let loaded = BuildPlainLoad(elementType, addr, name)
-                TrackBasePtr(loaded, GetTrackedBasePtr(loaded) ?? loaded)
-                return loaded
-            }
+        } else if (CGType.GetOrCreate(cgMod, elemCHIRType).GetSize().isNone()) {
+            let typeInfoOfElement = CreateTypeInfo(elemCHIRType)
+            let typeInfoSize = GetSizeFromTypeInfo(typeInfoOfElement)
+            let valueVal = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>(
+                [typeInfoOfElement, typeInfoSize]), isLocal: elemCHIRType.IsLocalRegion())
             if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
-                return CallGCRead(ArrayList<LLVMValueRef>([baseObject, addr]))
-            }
-            // C++ CJNativeIRBuilder.cpp:765-784 identifies Allocate-backed local loads;
-            // TerminatorExprDispatcher.cpp:49-66 also returns through a plain slot load.
-            var isUntaggedLocalRefLoad = false
-            if (let Some(currentExpr) <- chirExpr) {
-                let expression = currentExpr
-                if (expression.Kind() == ExprKind.EXIT &&
-                    !unsafe { LLVMIsAAllocaInst(addr) }.isNull()) {
-                    isUntaggedLocalRefLoad = true
-                } else if (let Some(loadExpr) <- expression.OfKind(ExprKind.LOAD)) {
-                    if (let Some(localVar) <- loadExpr.Operand(0).AsLocalVar()) {
-                        if (let Some(locationExpr) <- localVar.DefExpr()) {
-                            let locationExprKind = locationExpr.Kind()
-                            isUntaggedLocalRefLoad = locationExprKind == ExprKind.ALLOCATE ||
-                                locationExprKind == ExprKind.TRY_ALLOCATE
-                        }
-                    }
+                CallGCReadGeneric(valueVal, baseObject, addr, typeInfoSize)
+            } else {
+                if (IsNativeBytePayload(addr, elementType)) {
+                    CallGCWriteGenericPayload(valueVal, addr, typeInfoSize)
+                } else {
+                    let i8PtrTy1 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32) }
+                    CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>(
+                        [valueVal, BuildPlainLoad(i8PtrTy1, addr, ""), typeInfoOfElement]), isLocal: elemCHIRType.IsLocalRegion())
                 }
             }
-            if (!isUntaggedLocalRefLoad) {
-                return CallGCReadStaticRef(addr)
-            }
+            return Some(valueVal)
+        }
+        return None
+    }
+
+    internal func CreateReferenceLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name: String): LLVMValueRef {
+        if (IsPlainLocalReferenceAddress(addr)) {
             let loaded = BuildPlainLoad(elementType, addr, name)
-            // Local reference slots contain plain addresses. Heap/static field
-            // values go through their GC read intrinsics, whose lowering owns uncolor.
-            // Preserve the base fact formerly attached to the redundant ptrmask result.
-            let base = GetTrackedBasePtr(loaded) ?? loaded
-            TrackBasePtr(loaded, base)
+            TrackBasePtr(loaded, GetTrackedBasePtr(loaded) ?? loaded)
             return loaded
         }
-        // Non-reference loads use the plain slot or derived address directly.
-        return BuildPlainLoad(elementType, addr, name)
+        if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
+            return CallGCRead(ArrayList<LLVMValueRef>([baseObject, addr]))
+        }
+        // C++ CJNativeIRBuilder.cpp:765-784 identifies Allocate-backed local loads;
+        // TerminatorExprDispatcher.cpp:49-66 also returns through a plain slot load.
+        var isUntaggedLocalRefLoad = false
+        if (let Some(currentExpr) <- chirExpr) {
+            let expression = currentExpr
+            if (expression.Kind() == ExprKind.EXIT &&
+                !unsafe { LLVMIsAAllocaInst(addr) }.isNull()) {
+                isUntaggedLocalRefLoad = true
+            } else if (let Some(loadExpr) <- expression.OfKind(ExprKind.LOAD)) {
+                if (let Some(localVar) <- loadExpr.Operand(0).AsLocalVar()) {
+                    if (let Some(locationExpr) <- localVar.DefExpr()) {
+                        let locationExprKind = locationExpr.Kind()
+                        isUntaggedLocalRefLoad = locationExprKind == ExprKind.ALLOCATE ||
+                            locationExprKind == ExprKind.TRY_ALLOCATE
+                    }
+                }
+            }
+        }
+        if (!isUntaggedLocalRefLoad) {
+            return CallGCReadStaticRef(addr)
+        }
+        let loaded = BuildPlainLoad(elementType, addr, name)
+        // Local reference slots contain plain addresses. Heap/static field
+        // values go through their GC read intrinsics, whose lowering owns uncolor.
+        // Preserve the base fact formerly attached to the redundant ptrmask result.
+        let base = GetTrackedBasePtr(loaded) ?? loaded
+        TrackBasePtr(loaded, base)
+        return loaded
     }
 
     public func CreateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name: CString): LLVMValueRef {
