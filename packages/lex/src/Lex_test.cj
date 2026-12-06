@@ -180,6 +180,42 @@ class LexerTest {
     }
 
     @TestCase
+    func KeywordLookupPreservesSpellingsInBothEffectModes(): Unit {
+        let lexer = LexerImpl("", DiagnosticEngine(), SourceManager(), LexerConfig(fileID: 0u64))
+        let extraKinds = [TokenKind.AT_EXCL, TokenKind.COMMON, TokenKind.SPECIFIC, TokenKind.DOUBLE_COLON,
+            TokenKind.FEATURES]
+        let effectKinds = [TokenKind.PERFORM, TokenKind.RESUME, TokenKind.THROWING, TokenKind.HANDLE]
+        for (enabled in [false, true]) {
+            lexer.SetEHEnabled(enabled)
+            for (index in 0..=TokenKindIndex(TokenKind.MAIN)) {
+                let kind = TokenKindFromIndex(UInt16(index))
+                let spelling = TokenKindLiteral(kind)
+                @Expect(lexer.LookupKeyword(spelling) == kind, true)
+                if (spelling.size > 1) {
+                    let nearMiss = spelling[0..spelling.size - 1] + "_"
+                    @Expect(lexer.LookupKeyword(nearMiss) == TokenKind.IDENTIFIER, true)
+                }
+            }
+            for (kind in extraKinds) {
+                @Expect(lexer.LookupKeyword(TokenKindLiteral(kind)) == kind, true)
+            }
+            for (kind in effectKinds) {
+                let spelling = TokenKindLiteral(kind)
+                let expected = if (enabled) { kind } else { TokenKind.IDENTIFIER }
+                @Expect(lexer.LookupKeyword(spelling) == expected, true)
+                @Expect(lexer.LookupKeyword(spelling[0..spelling.size - 1] + "_") == TokenKind.IDENTIFIER, true)
+            }
+            for (word in ["true", "false"]) {
+                @Expect(lexer.LookupKeyword(word) == TokenKind.BOOL_LITERAL, true)
+            }
+            for (word in ["", "x", "True", "tru_", "fals_", "int64", "exclave", "demode", "é", "λong",
+                "synchronized_", "features_"]) {
+                @Expect(lexer.LookupKeyword(word) == TokenKind.IDENTIFIER, true)
+            }
+        }
+    }
+
+    @TestCase
     func CharTokens(): Unit {
         expectStrings(valuesByKind(SHARED_CODE, TokenKind.RUNE_LITERAL), ["\\'"])
         // PORT-DEFERRED: the C++ private assertions use legacy single-quoted rune syntax; selfhost lexes these as STRING_LITERAL.

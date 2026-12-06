@@ -76,7 +76,7 @@ public class MemberMapEntry {
     }
 }
 
-private class OrderedMemberIterator <: Iterator<MemberMapEntry> {
+internal class OrderedMemberIterator <: Iterator<MemberMapEntry> {
     private let names: ArrayList<String>
     private let byName: HashMap<String, ArrayList<MemberMapEntry>>
     private var nextName: Int64 = 0
@@ -125,7 +125,8 @@ public class MemberMap {
 
     // Borrow entries without copying; do not change the map's structure or
     // entry names during iteration. Signatures may be updated in place.
-    internal func OrderedEntries(): Iterator<MemberMapEntry> {
+    // The concrete return type lets for-in call next directly.
+    internal func OrderedEntries(): OrderedMemberIterator {
         return OrderedMemberIterator(SortedNames(), byName)
     }
 

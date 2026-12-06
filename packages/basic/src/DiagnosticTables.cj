@@ -1,5 +1,7 @@
 package cjcj::basic
 
+import std.sync.Mutex
+
 public let DEFAULT_DIAG_NUM: Int64 = 8
 
 public enum WarnGroup {
@@ -1169,9 +1171,36 @@ public class ErrorData {
     }
 }
 
+// Diagnostic body workers can access different tables concurrently. Publish
+// each array under its own lock once its initializer has finished.
+public class DiagnosticTable<T> {
+    private let mutex = Mutex()
+    private let build: () -> Array<T>
+    private var entries: Option<Array<T>> = None
+
+    internal init(build: () -> Array<T>) {
+        this.build = build
+    }
+
+    public func Get(): Array<T> {
+        synchronized(mutex) {
+            if (let Some(value) <- entries) {
+                return value
+            }
+            let value = build()
+            entries = Some(value)
+            return value
+        }
+    }
+
+    public operator func [](index: Int64): T {
+        return Get()[index]
+    }
+}
+
 public let DEFAULT_KIND: DiagKind = DiagKind.sema_diag_begin
 
-public let DIAG_KIND_STR: Array<String> = [
+public let DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
     "chir_diag_begin",
     "chir_var_might_circular_dependency",
     "chir_file_might_circular_dependency",
@@ -1460,7 +1489,7 @@ public let DIAG_KIND_STR: Array<String> = [
     "sema_found_candidate_decl",
     "sema_found_possible_candidate_decl",
     "sema_diag_end",
-]
+] })
 public let DIAG_KIND_STR_SIZE: Int64 = 288
 
 public let DiagSeveritys: Array<DiagSeverity> = [
@@ -1754,7 +1783,7 @@ public let DiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_ERROR,
 ]
 
-public let DiagMessages: Array<String> = [
+public let DiagMessages: DiagnosticTable<String> = DiagnosticTable({ => [
     "",
     "%s might have circular dependency",
     "%s might have file circular dependency",
@@ -2043,7 +2072,7 @@ public let DiagMessages: Array<String> = [
     "found candidate",
     "found possible candidate",
     "",
-]
+] })
 
 public let warnGroups: Array<WarnGroup> = [
     WarnGroup.NONE,
@@ -2336,7 +2365,7 @@ public let warnGroups: Array<WarnGroup> = [
     WarnGroup.NONE,
 ]
 
-public let errorData: Array<ErrorData> = [
+public let errorData: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
     ErrorData(message: "chir_diag_begin", mainHint: "", otherHints: []),
     ErrorData(message: "variable '%s' is used before initialization", mainHint: "", otherHints: []),
     ErrorData(message: "'%s' is not allowed to be accessed before all member variables are initialized", mainHint: "", otherHints: []),
@@ -3156,7 +3185,7 @@ public let errorData: Array<ErrorData> = [
     ErrorData(message: "a JavaScript import must declare %s", mainHint: "", otherHints: []),
     ErrorData(message: "'%s' is not a valid JavaScript export binding identifier", mainHint: "", otherHints: []),
     ErrorData(message: "'%s' is reserved for the generated JavaScript module", mainHint: "", otherHints: []),
-]
+] })
 
 public let rDiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_ERROR,
@@ -4817,7 +4846,7 @@ public let warnGroupDescrs: Array<String> = [
 ]
 public let WARN_GROUP_DESCRS_SIZE: Int64 = 11
 
-public let RE_DIAG_KIND_STR: Array<String> = [
+public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
     "chir_diag_begin",
     "chir_used_before_initialization",
     "chir_illegal_usage_of_member",
@@ -5637,7 +5666,7 @@ public let RE_DIAG_KIND_STR: Array<String> = [
     "parse_wasm_js_foreign_definition",
     "parse_wasm_js_invalid_export_name",
     "parse_wasm_js_reserved_export_name",
-]
+] })
 public let RE_DIAG_KIND_STR_SIZE: Int64 = 819
 
 public func DiagKindIndex(kind: DiagKind): Int64 {

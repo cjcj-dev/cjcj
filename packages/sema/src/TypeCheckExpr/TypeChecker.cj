@@ -8615,225 +8615,276 @@ extend TypeChecker {
             return expr.GetTy() ?? TypeManager.GetInvalidTy()
         }
         GetTypeCheckCache(ctx, expr).lastKey = GetCacheKeyForSyn(ctx, expr)
-        if (let Some(incOrDec) <- (expr as IncOrDecExpr)) {
-            return FinishSynthesize(ctx, incOrDec, SynIncOrDecExpr(incOrDec,
-                { leftValue: Expr => Synthesize(ctx, SynPos.LEFT_VALUE, leftValue) },
-                { desugar: Expr => Synthesize(ctx, SynPos.UNUSED, desugar) },
-                diag: impl.diag))
-        }
-        if (let Some(syncExpr) <- (expr as SynchronizedExpr)) {
-            var lockTy: Option<Ty> = None
-            if (let Some(manager) <- impl.importManager) {
-                if (let Some(lockDecl) <- manager.GetSyncDecl("Lock")) {
-                    lockTy = lockDecl.GetTy()
+        match (expr.astKind) {
+            case ASTKind.INC_OR_DEC_EXPR =>
+                if (let Some(incOrDec) <- (expr as IncOrDecExpr)) {
+                    return FinishSynthesize(ctx, incOrDec, SynIncOrDecExpr(incOrDec,
+                        { leftValue: Expr => Synthesize(ctx, SynPos.LEFT_VALUE, leftValue) },
+                        { desugar: Expr => Synthesize(ctx, SynPos.UNUSED, desugar) },
+                        diag: impl.diag))
                 }
-            }
-            return FinishSynthesize(ctx, syncExpr, SynSyncExpr(impl.typeManager, syncExpr, lockTy: lockTy,
-                diag: impl.diag,
-                checker: Some({ targetTy: Ty, mutexExpr: Expr => Check(ctx, targetTy, mutexExpr) }),
-                synthesizer: Some({ node: Node => SynthesizeNode(ctx, SynPos.EXPR_ARG, node) }),
-                trySynthesizer: Some({ tryExpr: TryExpr => Synthesize(ctx, tryExpr) })))
-        }
-        if (let Some(trailingClosure) <- (expr as TrailingClosureExpr)) {
-            return FinishSynthesize(ctx, trailingClosure, SynTrailingClosure(ctx, trailingClosure))
+            case ASTKind.SYNCHRONIZED_EXPR =>
+                if (let Some(syncExpr) <- (expr as SynchronizedExpr)) {
+                    var lockTy: Option<Ty> = None
+                    if (let Some(manager) <- impl.importManager) {
+                        if (let Some(lockDecl) <- manager.GetSyncDecl("Lock")) {
+                            lockTy = lockDecl.GetTy()
+                        }
+                    }
+                    return FinishSynthesize(ctx, syncExpr, SynSyncExpr(impl.typeManager, syncExpr, lockTy: lockTy,
+                        diag: impl.diag,
+                        checker: Some({ targetTy: Ty, mutexExpr: Expr => Check(ctx, targetTy, mutexExpr) }),
+                        synthesizer: Some({ node: Node => SynthesizeNode(ctx, SynPos.EXPR_ARG, node) }),
+                        trySynthesizer: Some({ tryExpr: TryExpr => Synthesize(ctx, tryExpr) })))
+                }
+            case ASTKind.TRAIL_CLOSURE_EXPR =>
+                if (let Some(trailingClosure) <- (expr as TrailingClosureExpr)) {
+                    return FinishSynthesize(ctx, trailingClosure, SynTrailingClosure(ctx, trailingClosure))
+                }
+            case _ => ()
         }
         if (let Some(desugar) <- expr.desugarExpr) {
             let _ = Synthesize(ctx, pos, desugar)
         }
-        if (let Some(block) <- (expr as Block)) {
-            MarkUnsafeBlockChildren(block)
-            return this.SynBlock(CheckerContext(ctx, pos), block)
+        match (expr.astKind) {
+            case ASTKind.BLOCK =>
+                if (let Some(block) <- (expr as Block)) {
+                    MarkUnsafeBlockChildren(block)
+                    return this.SynBlock(CheckerContext(ctx, pos), block)
+                }
+            case ASTKind.PRIMITIVE_TYPE_EXPR =>
+                if (let Some(primitiveTypeExpr) <- (expr as PrimitiveTypeExpr)) {
+                    let primitiveTy = TypeManager.GetPrimitiveTy(primitiveTypeExpr.typeKind)
+                    primitiveTypeExpr.SetTy(primitiveTy)
+                    return FinishSynthesize(ctx, primitiveTypeExpr, primitiveTy)
+                }
+            case ASTKind.CALL_EXPR =>
+                if (let Some(callExpr) <- (expr as CallExpr)) {
+                    return FinishSynthesize(ctx, callExpr, SynCallExpr(ctx, callExpr).getOrThrow())
+                }
+            case ASTKind.IF_EXPR =>
+                if (let Some(ifExpr) <- (expr as IfExpr)) {
+                    return this.SynIfExpr(CheckerContext(ctx, pos), ifExpr)
+                }
+            case ASTKind.MATCH_EXPR =>
+                if (let Some(matchExpr) <- (expr as MatchExpr)) {
+                    if (let None <- matchExpr.selector) {
+                        let matchTy = this.SynMatchExpr(ctx, matchExpr)
+                        ctx.SkipSynForCorrectTy(matchExpr)
+                        return matchTy
+                    }
+                    let matchTy = this.SynMatchExpr(ctx, matchExpr)
+                    ctx.SkipSynForCorrectTy(matchExpr)
+                    return matchTy
+                }
+            case ASTKind.JUMP_EXPR =>
+                if (let Some(jumpExpr) <- (expr as JumpExpr)) {
+                    return FinishSynthesize(ctx, jumpExpr, SynLoopControlExpr(ctx, jumpExpr))
+                }
+            case ASTKind.FOR_IN_EXPR =>
+                if (let Some(forInExpr) <- (expr as ForInExpr)) {
+                    return FinishSynthesize(ctx, forInExpr, this.SynForInExpr(ctx, forInExpr))
+                }
+            case ASTKind.WHILE_EXPR =>
+                if (let Some(whileExpr) <- (expr as WhileExpr)) {
+                    return FinishSynthesize(ctx, whileExpr, this.SynWhileExpr(ctx, whileExpr))
+                }
+            case ASTKind.DO_WHILE_EXPR =>
+                if (let Some(doWhileExpr) <- (expr as DoWhileExpr)) {
+                    return FinishSynthesize(ctx, doWhileExpr, this.SynDoWhileExpr(ctx, doWhileExpr))
+                }
+            case ASTKind.RETURN_EXPR =>
+                if (let Some(returnExpr) <- (expr as ReturnExpr)) {
+                    return FinishSynthesize(ctx, returnExpr, SynthesizeReturnExpr(ctx, returnExpr))
+                }
+            case ASTKind.LAMBDA_EXPR =>
+                if (let Some(lambdaExpr) <- (expr as LambdaExpr)) {
+                    let lambdaTy = SynLamExpr(ctx, lambdaExpr)
+                    // C++ src/Sema/TypeChecker.cpp:814-817 returns immediately after a rejected SynLamExpr;
+                    // do not let the selfhost recursive-refresh compatibility path enter its disabled body.
+                    if (!Ty.IsTyCorrect(lambdaTy)) {
+                        return lambdaTy
+                    }
+                    return FinishSynthesize(ctx, lambdaExpr, lambdaTy)
+                }
+            case ASTKind.IF_AVAILABLE_EXPR =>
+                if (let Some(ifAvailableExpr) <- (expr as IfAvailableExpr)) {
+                    return FinishSynthesize(ctx, ifAvailableExpr, this.SynIfAvailableExpr(ctx, ifAvailableExpr))
+                }
+            case ASTKind.PAREN_EXPR =>
+                if (let Some(parenExpr) <- (expr as ParenExpr)) {
+                    return FinishSynthesize(ctx, parenExpr, SynParenExpr(impl.typeManager, parenExpr,
+                        synthesizer: Some({ innerExpr: Expr => Synthesize(ctx, pos, innerExpr) })))
+                }
+            case ASTKind.UNARY_EXPR =>
+                if (let Some(unaryExpr) <- (expr as UnaryExpr)) {
+                    return FinishSynthesize(ctx, unaryExpr, this.SynUnaryExpr(ctx, unaryExpr))
+                }
+            case ASTKind.BINARY_EXPR =>
+                if (let Some(binaryExpr) <- (expr as BinaryExpr)) {
+                    return FinishSynthesize(ctx, binaryExpr, SynBinaryExpr(ctx, binaryExpr))
+                }
+            case ASTKind.QUOTE_EXPR =>
+                if (let Some(quoteExpr) <- (expr as QuoteExpr)) {
+                    return FinishSynthesize(ctx, quoteExpr, this.SynQuoteExpr(ctx, quoteExpr))
+                }
+            case ASTKind.REF_EXPR =>
+                if (let Some(refExpr) <- (expr as RefExpr)) {
+                    this.InferRefExpr(ctx, refExpr)
+                    return FinishSynthesize(ctx, refExpr, refExpr.GetTy().getOrThrow())
+                }
+            case ASTKind.MEMBER_ACCESS =>
+                if (let Some(nameRef) <- (expr as NameReferenceExpr)) {
+                    return FinishSynthesize(ctx, nameRef, SynthesizeNameReference(ctx, nameRef))
+                }
+            case ASTKind.SUBSCRIPT_EXPR =>
+                if (let Some(subscript) <- (expr as SubscriptExpr)) {
+                    return FinishSynthesize(ctx, subscript, SynSubscriptExpr(impl.typeManager, ctx, subscript,
+                        { subscriptPos: SynPos, child: Expr => Synthesize(ctx, subscriptPos, child) },
+                        { subscriptTarget: Ty, child2: Expr => Check(ctx, subscriptTarget, child2) },
+                        impl.diag.getOrThrow()))
+                }
+            case ASTKind.ASSIGN_EXPR =>
+                if (let Some(assign) <- (expr as AssignExpr)) {
+                    let assignTy = SynAssignExpr(ctx, assign)
+                    assign.SetTy(assignTy)
+                    return FinishSynthesize(ctx, assign, assignTy)
+                }
+            case ASTKind.EXCLAVE_EXPR =>
+                if (let Some(ex) <- (expr as ExclaveExpr)) {
+                    return SynthesizeExclaveExpr(ctx, ex)
+                }
+            case ASTKind.THROW_EXPR =>
+                if (let Some(throwExpr) <- (expr as ThrowExpr)) {
+                    return SynthesizeThrowExpr(ctx, throwExpr)
+                }
+            case ASTKind.TRY_EXPR =>
+                if (let Some(tryExpr) <- (expr as TryExpr)) {
+                    return SynTryExpr(ctx, tryExpr)
+                }
+            case ASTKind.PERFORM_EXPR =>
+                if (let Some(performExpr) <- (expr as PerformExpr)) {
+                    let commandTy: Option<Ty> = if (let Some(commandDecl) <-
+                        lookupResolvedPackageDecl(ctx, "stdx.effect", "Command")) {
+                        commandDecl.GetTy()
+                    } else { None }
+                    return FinishSynthesize(ctx, performExpr, SynPerformExpr(impl.typeManager, performExpr,
+                        commandTy: commandTy,
+                        synthesizer: Some({ innerExpr: Expr => Synthesize(ctx, SynPos.EXPR_ARG, innerExpr) }),
+                        diag: impl.diag))
+                }
+            case ASTKind.RESUME_EXPR =>
+                if (let Some(resumeExpr) <- (expr as ResumeExpr)) {
+                    return FinishSynthesize(ctx, resumeExpr, SynResumeExpr(impl.typeManager, resumeExpr,
+                        exceptionTy: LookupCoreTy(ctx, "Exception"), errorTy: LookupCoreTy(ctx, "Error"),
+                        synthesizer: Some({ innerExpr: Expr => Synthesize(ctx, SynPos.EXPR_ARG, innerExpr) }),
+                        checker: Some({ targetTy: Ty, innerExpr2: Expr => Check(ctx, targetTy, innerExpr2) }),
+                        diag: impl.diag))
+                }
+            case ASTKind.TYPE_CONV_EXPR =>
+                if (let Some(typeConv) <- (expr as TypeConvExpr)) {
+                    return FinishSynthesize(ctx, typeConv, SynTypeConvExpr(ctx, typeConv))
+                }
+            case ASTKind.IS_EXPR =>
+                if (let Some(isExpr) <- (expr as IsExpr)) {
+                    if (let Some(leftExpr) <- isExpr.leftExpr) {
+                        if (Ty.IsTyCorrect(Synthesize(ctx, SynPos.EXPR_ARG, leftExpr))) {
+                            SynthesizeTypeNode(ctx, isExpr.isType)
+                            if (Ty.IsTyCorrect(isExpr.isType.flatMap({ typeNode => typeNode.GetTy() }))) {
+                                let _ = ReplaceIdealTy(impl.typeManager, leftExpr, diag: impl.diag)
+                            }
+                        }
+                    }
+                    return FinishSynthesize(ctx, isExpr, SynIsExpr(impl.typeManager, isExpr))
+                }
+            case ASTKind.AS_EXPR =>
+                if (let Some(asExpr) <- (expr as AsExpr)) {
+                    SynthesizeTypeNode(ctx, asExpr.asType)
+                    if (let Some(leftExpr2) <- asExpr.leftExpr) {
+                        let _ = Synthesize(ctx, leftExpr2)
+                    }
+                    return FinishSynthesize(ctx, asExpr, SynAsExpr(impl.typeManager, asExpr,
+                        LookupCoreEnumDecl(ctx, "Option"), diag: impl.diag))
+                }
+            case ASTKind.OPTIONAL_CHAIN_EXPR =>
+                if (let Some(optionalChain) <- (expr as OptionalChainExpr)) {
+                    return FinishSynthesize(ctx, optionalChain,
+                        SynOptionalChainExpr(CheckerContext(ctx, pos), optionalChain))
+                }
+            case ASTKind.ARRAY_EXPR =>
+                if (let Some(arrayExpr) <- (expr as ArrayExpr)) {
+                    SynthesizeTypeNode(ctx, arrayExpr.typeNode)
+                    if (arrayExpr.isValueArray) {
+                        return FinishSynthesize(ctx, arrayExpr, SynVArrayExpr(impl.typeManager, arrayExpr,
+                            checker: Some({ target: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, target, arg) }),
+                            diag: impl.diag))
+                    }
+                    return FinishSynthesize(ctx, arrayExpr, SynArrayExpr(impl.typeManager, arrayExpr,
+                        impl.importManager.getOrThrow(),
+                        { targetTy: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, targetTy, arg) },
+                        { typeNode: Type => SynthesizeNode(ctx, SynPos.NONE, typeNode) },
+                        { arg: FuncArg => SynthesizeFuncArg(ctx, arg) },
+                        { fd: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd)) }, impl.diag.getOrThrow()))
+                }
+            case ASTKind.POINTER_EXPR =>
+                if (let Some(pointerExpr) <- (expr as PointerExpr)) {
+                    return FinishSynthesize(ctx, pointerExpr, SynPointerExpr(impl.typeManager, pointerExpr,
+                        typeSynthesizer: Some({ typeNode: Type => SynthesizeNode(ctx, SynPos.NONE, typeNode) }),
+                        argSynthesizer: Some({ arg: FuncArg => SynthesizeFuncArg(ctx, arg) }), diag: impl.diag))
+                }
+            case ASTKind.LIT_CONST_EXPR =>
+                if (let Some(lit) <- (expr as LitConstExpr)) {
+                    var stringTy: Option<Ty> = None
+                    if (let Some(manager) <- impl.importManager) {
+                        if (let Some(stringDecl) <- manager.GetCoreDecl<Decl>("String")) {
+                            stringTy = stringDecl.GetTy()
+                        }
+                    }
+                    var toStringTy: Option<Ty> = None
+                    if (let Some(manager2) <- impl.importManager) {
+                        if (let Some(toStringDecl) <- manager2.GetCoreDecl<Decl>("ToString")) {
+                            toStringTy = toStringDecl.GetTy()
+                        }
+                    }
+                    return FinishSynthesize(ctx, lit,
+                        SynLitConstExpr(lit, stringTy: stringTy, toStringTy: toStringTy,
+                            typeManager: Some(impl.typeManager), ctx: Some(ctx),
+                            synthesizer: Some({ block: Block => Synthesize(ctx, SynPos.EXPR_ARG, block) }),
+                            checker: Some({ targetTy: Ty, partExpr: Expr => Check(ctx, targetTy, partExpr) }),
+                            diag: impl.diag))
+                }
+            case ASTKind.TUPLE_LIT =>
+                if (let Some(tupleLit) <- (expr as TupleLit)) {
+                    for (child in tupleLit.children) {
+                        if (!Ty.IsTyCorrect(child.GetTy())) {
+                            let _ = Synthesize(ctx, SynPos.EXPR_ARG, child)
+                        }
+                    }
+                    return FinishSynthesize(ctx, tupleLit, SynTupleLit(impl.typeManager, tupleLit))
+                }
+            case ASTKind.RANGE_EXPR =>
+                if (let Some(rangeExpr) <- (expr as RangeExpr)) {
+                    return FinishSynthesize(ctx, rangeExpr, SynRangeExpr(ctx, rangeExpr))
+                }
+            case ASTKind.ARRAY_LIT =>
+                if (let Some(arrayLit) <- (expr as ArrayLit)) {
+                    var arrayStruct: Option<StructDecl> = None
+                    if (let Some(manager4) <- impl.importManager) {
+                        arrayStruct = manager4.GetCoreDecl<StructDecl>("Array")
+                    }
+                    let arrayTy = SynArrayLit(impl.typeManager, arrayLit, arrayStruct,
+                        synthesizer: Some({ child: Expr => Synthesize(ctx, SynPos.EXPR_ARG, child) }), diag: impl.diag)
+                    return FinishSynthesize(ctx, arrayLit, arrayTy)
+                }
+            case ASTKind.SPAWN_EXPR =>
+                if (let Some(spawnExpr) <- (expr as SpawnExpr)) {
+                    return SynthesizeSpawnExpr(ctx, spawnExpr)
+                }
+            case _ => ()
         }
-        if (let Some(primitiveTypeExpr) <- (expr as PrimitiveTypeExpr)) {
-            let primitiveTy = TypeManager.GetPrimitiveTy(primitiveTypeExpr.typeKind)
-            primitiveTypeExpr.SetTy(primitiveTy)
-            return FinishSynthesize(ctx, primitiveTypeExpr, primitiveTy)
-        }
-        if (let Some(callExpr) <- (expr as CallExpr)) {
-            return FinishSynthesize(ctx, callExpr, SynCallExpr(ctx, callExpr).getOrThrow())
-        }
-        if (let Some(ifExpr) <- (expr as IfExpr)) {
-            return this.SynIfExpr(CheckerContext(ctx, pos), ifExpr)
-        }
-        if (let Some(matchExpr) <- (expr as MatchExpr)) {
-            if (let None <- matchExpr.selector) {
-                let matchTy = this.SynMatchExpr(ctx, matchExpr)
-                ctx.SkipSynForCorrectTy(matchExpr)
-                return matchTy
-            }
-            let matchTy = this.SynMatchExpr(ctx, matchExpr)
-            ctx.SkipSynForCorrectTy(matchExpr)
-            return matchTy
-        }
-        if (let Some(jumpExpr) <- (expr as JumpExpr)) {
-            return FinishSynthesize(ctx, jumpExpr, SynLoopControlExpr(ctx, jumpExpr))
-        }
-        if (let Some(forInExpr) <- (expr as ForInExpr)) {
-            return FinishSynthesize(ctx, forInExpr, this.SynForInExpr(ctx, forInExpr))
-        }
-        if (let Some(whileExpr) <- (expr as WhileExpr)) {
-            return FinishSynthesize(ctx, whileExpr, this.SynWhileExpr(ctx, whileExpr))
-        }
-        if (let Some(doWhileExpr) <- (expr as DoWhileExpr)) {
-            return FinishSynthesize(ctx, doWhileExpr, this.SynDoWhileExpr(ctx, doWhileExpr))
-        }
-        if (let Some(returnExpr) <- (expr as ReturnExpr)) {
-            return FinishSynthesize(ctx, returnExpr, SynthesizeReturnExpr(ctx, returnExpr))
-        }
-        if (let Some(lambdaExpr) <- (expr as LambdaExpr)) {
-            let lambdaTy = SynLamExpr(ctx, lambdaExpr)
-            // C++ src/Sema/TypeChecker.cpp:814-817 returns immediately after a rejected SynLamExpr;
-            // do not let the selfhost recursive-refresh compatibility path enter its disabled body.
-            if (!Ty.IsTyCorrect(lambdaTy)) {
-                return lambdaTy
-            }
-            return FinishSynthesize(ctx, lambdaExpr, lambdaTy)
-        }
-        if (let Some(ifAvailableExpr) <- (expr as IfAvailableExpr)) {
-            return FinishSynthesize(ctx, ifAvailableExpr, this.SynIfAvailableExpr(ctx, ifAvailableExpr))
-        }
-        if (let Some(parenExpr) <- (expr as ParenExpr)) {
-            return FinishSynthesize(ctx, parenExpr, SynParenExpr(impl.typeManager, parenExpr,
-                synthesizer: Some({ innerExpr: Expr => Synthesize(ctx, pos, innerExpr) })))
-        }
-        if (let Some(unaryExpr) <- (expr as UnaryExpr)) {
-            return FinishSynthesize(ctx, unaryExpr, this.SynUnaryExpr(ctx, unaryExpr))
-        }
-        if (let Some(binaryExpr) <- (expr as BinaryExpr)) {
-            return FinishSynthesize(ctx, binaryExpr, SynBinaryExpr(ctx, binaryExpr))
-        }
-        if (let Some(quoteExpr) <- (expr as QuoteExpr)) {
-            return FinishSynthesize(ctx, quoteExpr, this.SynQuoteExpr(ctx, quoteExpr))
-        }
-        if (let Some(refExpr) <- (expr as RefExpr)) {
-            this.InferRefExpr(ctx, refExpr)
-            return FinishSynthesize(ctx, refExpr, refExpr.GetTy().getOrThrow())
-        }
+        // An open NameReferenceExpr can be constructed with a different kind.
         if (let Some(nameRef) <- (expr as NameReferenceExpr)) {
             return FinishSynthesize(ctx, nameRef, SynthesizeNameReference(ctx, nameRef))
-        }
-        if (let Some(subscript) <- (expr as SubscriptExpr)) {
-            return FinishSynthesize(ctx, subscript, SynSubscriptExpr(impl.typeManager, ctx, subscript,
-                { subscriptPos: SynPos, child: Expr => Synthesize(ctx, subscriptPos, child) },
-                { subscriptTarget: Ty, child2: Expr => Check(ctx, subscriptTarget, child2) },
-                impl.diag.getOrThrow()))
-        }
-        if (let Some(assign) <- (expr as AssignExpr)) {
-            let assignTy = SynAssignExpr(ctx, assign)
-            assign.SetTy(assignTy)
-            return FinishSynthesize(ctx, assign, assignTy)
-        }
-        if (let Some(ex) <- (expr as ExclaveExpr)) { return SynthesizeExclaveExpr(ctx, ex) }
-        if (let Some(throwExpr) <- (expr as ThrowExpr)) {
-            return SynthesizeThrowExpr(ctx, throwExpr)
-        }
-        if (let Some(tryExpr) <- (expr as TryExpr)) {
-            return SynTryExpr(ctx, tryExpr)
-        }
-        if (let Some(performExpr) <- (expr as PerformExpr)) {
-            let commandTy: Option<Ty> = if (let Some(commandDecl) <-
-                lookupResolvedPackageDecl(ctx, "stdx.effect", "Command")) {
-                commandDecl.GetTy()
-            } else { None }
-            return FinishSynthesize(ctx, performExpr, SynPerformExpr(impl.typeManager, performExpr,
-                commandTy: commandTy,
-                synthesizer: Some({ innerExpr: Expr => Synthesize(ctx, SynPos.EXPR_ARG, innerExpr) }),
-                diag: impl.diag))
-        }
-        if (let Some(resumeExpr) <- (expr as ResumeExpr)) {
-            return FinishSynthesize(ctx, resumeExpr, SynResumeExpr(impl.typeManager, resumeExpr,
-                exceptionTy: LookupCoreTy(ctx, "Exception"), errorTy: LookupCoreTy(ctx, "Error"),
-                synthesizer: Some({ innerExpr: Expr => Synthesize(ctx, SynPos.EXPR_ARG, innerExpr) }),
-                checker: Some({ targetTy: Ty, innerExpr2: Expr => Check(ctx, targetTy, innerExpr2) }),
-                diag: impl.diag))
-        }
-        if (let Some(typeConv) <- (expr as TypeConvExpr)) {
-            return FinishSynthesize(ctx, typeConv, SynTypeConvExpr(ctx, typeConv))
-        }
-        if (let Some(isExpr) <- (expr as IsExpr)) {
-            if (let Some(leftExpr) <- isExpr.leftExpr) {
-                if (Ty.IsTyCorrect(Synthesize(ctx, SynPos.EXPR_ARG, leftExpr))) {
-                    SynthesizeTypeNode(ctx, isExpr.isType)
-                    if (Ty.IsTyCorrect(isExpr.isType.flatMap({ typeNode => typeNode.GetTy() }))) {
-                        let _ = ReplaceIdealTy(impl.typeManager, leftExpr, diag: impl.diag)
-                    }
-                }
-            }
-            return FinishSynthesize(ctx, isExpr, SynIsExpr(impl.typeManager, isExpr))
-        }
-        if (let Some(asExpr) <- (expr as AsExpr)) {
-            SynthesizeTypeNode(ctx, asExpr.asType)
-            if (let Some(leftExpr2) <- asExpr.leftExpr) {
-                let _ = Synthesize(ctx, leftExpr2)
-            }
-            return FinishSynthesize(ctx, asExpr, SynAsExpr(impl.typeManager, asExpr,
-                LookupCoreEnumDecl(ctx, "Option"), diag: impl.diag))
-        }
-        if (let Some(optionalChain) <- (expr as OptionalChainExpr)) {
-            return FinishSynthesize(ctx, optionalChain,
-                SynOptionalChainExpr(CheckerContext(ctx, pos), optionalChain))
-        }
-        if (let Some(arrayExpr) <- (expr as ArrayExpr)) {
-            SynthesizeTypeNode(ctx, arrayExpr.typeNode)
-            if (arrayExpr.isValueArray) {
-                return FinishSynthesize(ctx, arrayExpr, SynVArrayExpr(impl.typeManager, arrayExpr,
-                    checker: Some({ target: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, target, arg) }),
-                    diag: impl.diag))
-            }
-            return FinishSynthesize(ctx, arrayExpr, SynArrayExpr(impl.typeManager, arrayExpr,
-                impl.importManager.getOrThrow(),
-                { targetTy: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, targetTy, arg) },
-                { typeNode: Type => SynthesizeNode(ctx, SynPos.NONE, typeNode) },
-                { arg: FuncArg => SynthesizeFuncArg(ctx, arg) },
-                { fd: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd)) }, impl.diag.getOrThrow()))
-        }
-        if (let Some(pointerExpr) <- (expr as PointerExpr)) {
-            return FinishSynthesize(ctx, pointerExpr, SynPointerExpr(impl.typeManager, pointerExpr,
-                typeSynthesizer: Some({ typeNode: Type => SynthesizeNode(ctx, SynPos.NONE, typeNode) }),
-                argSynthesizer: Some({ arg: FuncArg => SynthesizeFuncArg(ctx, arg) }), diag: impl.diag))
-        }
-        if (let Some(lit) <- (expr as LitConstExpr)) {
-                var stringTy: Option<Ty> = None
-                if (let Some(manager) <- impl.importManager) {
-                    if (let Some(stringDecl) <- manager.GetCoreDecl<Decl>("String")) {
-                        stringTy = stringDecl.GetTy()
-                    }
-                }
-                var toStringTy: Option<Ty> = None
-                if (let Some(manager2) <- impl.importManager) {
-                    if (let Some(toStringDecl) <- manager2.GetCoreDecl<Decl>("ToString")) {
-                        toStringTy = toStringDecl.GetTy()
-                    }
-                }
-                return FinishSynthesize(ctx, lit,
-                    SynLitConstExpr(lit, stringTy: stringTy, toStringTy: toStringTy,
-                        typeManager: Some(impl.typeManager), ctx: Some(ctx),
-                        synthesizer: Some({ block: Block => Synthesize(ctx, SynPos.EXPR_ARG, block) }),
-                        checker: Some({ targetTy: Ty, partExpr: Expr => Check(ctx, targetTy, partExpr) }),
-                        diag: impl.diag))
-        }
-        if (let Some(tupleLit) <- (expr as TupleLit)) {
-            for (child in tupleLit.children) {
-                if (!Ty.IsTyCorrect(child.GetTy())) {
-                    let _ = Synthesize(ctx, SynPos.EXPR_ARG, child)
-                }
-            }
-            return FinishSynthesize(ctx, tupleLit, SynTupleLit(impl.typeManager, tupleLit))
-        }
-        if (let Some(rangeExpr) <- (expr as RangeExpr)) {
-            return FinishSynthesize(ctx, rangeExpr, SynRangeExpr(ctx, rangeExpr))
-        }
-        if (let Some(arrayLit) <- (expr as ArrayLit)) {
-            var arrayStruct: Option<StructDecl> = None
-            if (let Some(manager4) <- impl.importManager) {
-                arrayStruct = manager4.GetCoreDecl<StructDecl>("Array")
-            }
-            let arrayTy = SynArrayLit(impl.typeManager, arrayLit, arrayStruct,
-                synthesizer: Some({ child: Expr => Synthesize(ctx, SynPos.EXPR_ARG, child) }), diag: impl.diag)
-            return FinishSynthesize(ctx, arrayLit, arrayTy)
-        }
-        if (let Some(spawnExpr) <- (expr as SpawnExpr)) {
-            return SynthesizeSpawnExpr(ctx, spawnExpr)
         }
         CJC_ABORT()
         return FinishSynthesize(ctx, expr, expr.GetTy().getOrThrow())
@@ -8880,217 +8931,242 @@ extend TypeChecker {
             }
             return FinishCheck(ctx, expr, checkRet)
         }
-        if (let Some(lambda) <- (expr as LambdaExpr)) {
-            return FinishCheck(ctx, lambda, ChkLamExpr(ctx, realTarget, lambda))
-        }
-        if (let Some(block) <- (expr as Block)) {
-            MarkUnsafeBlockChildren(block)
-            let ok = ChkBlock(ctx, realTarget, block)
-            typeCheckExprClearTargetType(ctx, expr)
-            return ok
-        }
-        if (let Some(nameRef) <- (expr as NameReferenceExpr)) {
-            typeCheckExprPutTargetType(ctx, nameRef, realTarget)
-            if (let Some(refExpr) <- (nameRef as RefExpr)) {
-                InferRefExpr(ctx, refExpr)
-            } else {
-                let _ = SynthesizeNameReference(ctx, nameRef)
-            }
-            let ok = this.ChkRefExpr(ctx, realTarget, nameRef)
-            if (ok) {
-                ctx.SkipSynForCorrectTy(nameRef)
-            }
-            return FinishCheck(ctx, expr, ok)
-        }
-        if (let Some(subscript) <- (expr as SubscriptExpr)) {
-            return FinishCheck(ctx, subscript, ChkSubscriptExpr(impl.typeManager, ctx, Some(realTarget), subscript,
-                { subscriptPos: SynPos, child: Expr => Synthesize(ctx, subscriptPos, child) },
-                { subscriptTarget: Ty, child2: Expr => Check(ctx, subscriptTarget, child2) },
-                impl.diag.getOrThrow()))
-        }
-        if (let Some(assign) <- (expr as AssignExpr)) {
-            return FinishCheck(ctx, assign, ChkAssignExpr(ctx, realTarget, assign))
-        }
-        if (let Some(callExpr) <- (expr as CallExpr)) {
-            typeCheckExprPutTargetType(ctx, callExpr, realTarget)
-            let ok = ChkCallExpr(ctx, Some(realTarget), callExpr)
-            return FinishCheck(ctx, callExpr, ok)
-        }
-        if (let Some(trailingClosure) <- (expr as TrailingClosureExpr)) {
-            return FinishCheck(ctx, trailingClosure, ChkTrailingClosureExpr(ctx, realTarget, trailingClosure))
-        }
-        if (let Some(ifExpr) <- (expr as IfExpr)) {
-            return FinishCheck(ctx, ifExpr, ChkIfExpr(ctx, realTarget, ifExpr))
-        }
-        if (let Some(matchExpr) <- (expr as MatchExpr)) {
-            if (let None <- matchExpr.selector) {
-                let matchOk = this.ChkMatchExpr(ctx, realTarget, matchExpr)
-                if (matchOk) {
-                    ctx.SkipSynForCorrectTy(matchExpr)
+        match (expr.astKind) {
+            case ASTKind.LAMBDA_EXPR =>
+                if (let Some(lambda) <- (expr as LambdaExpr)) {
+                    return FinishCheck(ctx, lambda, ChkLamExpr(ctx, realTarget, lambda))
                 }
-                typeCheckExprClearTargetType(ctx, matchExpr)
-                return matchOk
-            }
-            let matchOk = this.ChkMatchExpr(ctx, realTarget, matchExpr)
-            if (matchOk) {
-                ctx.SkipSynForCorrectTy(matchExpr)
-            }
-            typeCheckExprClearTargetType(ctx, matchExpr)
-            return matchOk
-        }
-        if (let Some(parenExpr) <- (expr as ParenExpr)) {
-            return FinishCheck(ctx, parenExpr, ChkParenExpr(impl.typeManager, realTarget, parenExpr,
-                checker: Some({ targetTy: Ty, innerExpr: Expr => Check(ctx, targetTy, innerExpr) })))
-        }
-        if (let Some(jumpExpr) <- (expr as JumpExpr)) {
-            return FinishCheck(ctx, jumpExpr, ChkLoopControlExpr(ctx, jumpExpr))
-        }
-        if (let Some(forInExpr) <- (expr as ForInExpr)) {
-            return FinishCheck(ctx, forInExpr, ChkForInExpr(ctx, realTarget, forInExpr))
-        }
-        if (let Some(whileExpr) <- (expr as WhileExpr)) {
-            return FinishCheck(ctx, whileExpr, ChkWhileExpr(ctx, realTarget, whileExpr))
-        }
-        if (let Some(doWhileExpr) <- (expr as DoWhileExpr)) {
-            return FinishCheck(ctx, doWhileExpr, ChkDoWhileExpr(ctx, realTarget, doWhileExpr))
-        }
-        if (let Some(rangeExpr) <- (expr as RangeExpr)) {
-            return FinishCheck(ctx, rangeExpr, ChkRangeExpr(ctx, realTarget, rangeExpr))
-        }
-        if (let Some(lit) <- (expr as LitConstExpr)) {
-            var stringTy: Option<Ty> = None
-            var toStringTy: Option<Ty> = None
-            if (isStringLiteral(lit)) {
-                if (let Some(manager2) <- impl.importManager) {
-                    if (let Some(stringDecl) <- manager2.GetCoreDecl<Decl>("String")) {
-                        stringTy = stringDecl.GetTy()
-                    }
+            case ASTKind.BLOCK =>
+                if (let Some(block) <- (expr as Block)) {
+                    MarkUnsafeBlockChildren(block)
+                    let ok = ChkBlock(ctx, realTarget, block)
+                    typeCheckExprClearTargetType(ctx, expr)
+                    return ok
                 }
-                if (let Some(manager3) <- impl.importManager) {
-                    if (let Some(toStringDecl) <- manager3.GetCoreDecl<Decl>("ToString")) {
-                        toStringTy = toStringDecl.GetTy()
-                    }
+            case ASTKind.REF_EXPR | ASTKind.MEMBER_ACCESS =>
+                if (let Some(nameRef) <- (expr as NameReferenceExpr)) {
+                    return CheckNameReferenceExpr(ctx, realTarget, nameRef)
                 }
-            }
-            let chkRet = ChkLitConstExpr(impl.typeManager, realTarget, lit, stringTy: stringTy,
-                toStringTy: toStringTy, ctx: Some(ctx),
-                synthesizer: Some({ block: Block => Synthesize(ctx, SynPos.EXPR_ARG, block) }),
-                checker: Some({ targetTy: Ty, partExpr: Expr => Check(ctx, targetTy, partExpr) }),
-                diag: impl.diag)
-            InitializeLitConstValue(lit)
-            return FinishCheck(ctx, lit, chkRet)
-        }
-        if (let Some(arrayLit) <- (expr as ArrayLit)) {
-            return FinishCheck(ctx, arrayLit, ChkArrayLit(ctx, realTarget, arrayLit))
-        }
-        if (let Some(tupleLit) <- (expr as TupleLit)) {
-            return FinishCheck(ctx, tupleLit, CheckTupleLit(ctx, realTarget, tupleLit))
-        }
-        if (let Some(binaryExpr) <- (expr as BinaryExpr)) {
-            return FinishCheck(ctx, binaryExpr, CheckBinaryExpr(ctx, realTarget, binaryExpr))
-        }
-        if (let Some(quoteExpr) <- (expr as QuoteExpr)) {
-            return FinishCheck(ctx, quoteExpr, this.ChkQuoteExpr(ctx, realTarget, quoteExpr))
-        }
-        if (let Some(incOrDec) <- (expr as IncOrDecExpr)) {
-            return FinishCheck(ctx, incOrDec, ChkIncOrDecExpr(impl.typeManager, realTarget, incOrDec,
-                { leftValue: Expr => Synthesize(ctx, SynPos.LEFT_VALUE, leftValue) },
-                { desugar: Expr => Synthesize(ctx, SynPos.UNUSED, desugar) },
-                diag: impl.diag))
-        }
-        if (let Some(unaryExpr) <- (expr as UnaryExpr)) {
-            return FinishCheck(ctx, unaryExpr, ChkUnaryExpr(ctx, realTarget, unaryExpr))
-        }
-        if (let Some(returnExpr) <- (expr as ReturnExpr)) {
-            return FinishCheck(ctx, returnExpr, Ty.IsTyCorrect(SynthesizeReturnExpr(ctx, returnExpr)))
-        }
-        if (let Some(nameRef) <- (expr as NameReferenceExpr)) {
-            if (let Some(refExpr) <- (nameRef as RefExpr)) {
-                InferRefExpr(ctx, refExpr)
-            } else {
-                let _ = SynthesizeNameReference(ctx, nameRef)
-            }
-            return FinishCheck(ctx, expr, this.ChkRefExpr(ctx, realTarget, nameRef))
-        }
-        if (let Some(ex) <- (expr as ExclaveExpr)) { return FinishCheck(ctx, ex, Ty.IsTyCorrect(SynthesizeExclaveExpr(ctx, ex))) }
-        if (let Some(throwExpr) <- (expr as ThrowExpr)) {
-            let throwTy = SynthesizeThrowExpr(ctx, throwExpr)
-            return FinishCheck(ctx, throwExpr, Ty.IsTyCorrect(throwTy) &&
-                impl.typeManager.IsSubtype(throwTy, realTarget))
-        }
-        if (let Some(tryExpr) <- (expr as TryExpr)) {
-            return FinishCheck(ctx, tryExpr, ChkTryExpr(ctx, realTarget, tryExpr))
-        }
-        if (let Some(ifAvailableExpr) <- (expr as IfAvailableExpr)) {
-            return FinishCheck(ctx, ifAvailableExpr, ChkIfAvailableExpr(ctx, realTarget, ifAvailableExpr))
-        }
-        if (let Some(typeConv) <- (expr as TypeConvExpr)) {
-            return FinishCheck(ctx, typeConv, ChkTypeConvExpr(ctx, realTarget, typeConv))
-        }
-        if (let Some(syncExpr) <- (expr as SynchronizedExpr)) {
-            var lockTy: Option<Ty> = None
-            if (let Some(manager4) <- impl.importManager) {
-                if (let Some(lockDecl) <- manager4.GetSyncDecl("Lock")) {
-                    lockTy = lockDecl.GetTy()
+            case ASTKind.SUBSCRIPT_EXPR =>
+                if (let Some(subscript) <- (expr as SubscriptExpr)) {
+                    return FinishCheck(ctx, subscript, ChkSubscriptExpr(impl.typeManager, ctx, Some(realTarget), subscript,
+                        { subscriptPos: SynPos, child: Expr => Synthesize(ctx, subscriptPos, child) },
+                        { subscriptTarget: Ty, child2: Expr => Check(ctx, subscriptTarget, child2) },
+                        impl.diag.getOrThrow()))
                 }
-            }
-            return FinishCheck(ctx, syncExpr, ChkSyncExpr(impl.typeManager, syncExpr, lockTy: lockTy,
-                targetTy: Some(realTarget), diag: impl.diag,
-                checker: Some({ targetTy2: Ty, mutexExpr: Expr => Check(ctx, targetTy2, mutexExpr) }),
-                synthesizer: Some({ node: Node => SynthesizeNode(ctx, SynPos.EXPR_ARG, node) }),
-                tryChecker: Some({ targetTy3: Ty, tryExpr2: TryExpr => Check(ctx, targetTy3, tryExpr2) })))
-        }
-        if (let Some(arrayExpr) <- (expr as ArrayExpr)) {
-            SynthesizeTypeNode(ctx, arrayExpr.typeNode)
-            if (arrayExpr.isValueArray) {
-                return FinishCheck(ctx, arrayExpr, ChkVArrayExpr(impl.typeManager, realTarget, arrayExpr,
-                    checker: Some({ targetTy: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, targetTy, arg) }),
-                    diag: impl.diag))
-            }
-            return FinishCheck(ctx, arrayExpr, ChkArrayExpr(impl.typeManager, realTarget, arrayExpr,
-                impl.importManager.getOrThrow(),
-                { targetTy: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, targetTy, arg) },
-                { typeNode: Type => SynthesizeNode(ctx, SynPos.NONE, typeNode) },
-                { arg: FuncArg => SynthesizeFuncArg(ctx, arg) },
-                { fd: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd)) }, impl.diag.getOrThrow()))
-        }
-        if (let Some(pointerExpr) <- (expr as PointerExpr)) {
-            return FinishCheck(ctx, pointerExpr, ChkPointerExpr(impl.typeManager, realTarget, pointerExpr,
-                typeChecker: Some({ targetTy: Ty, typeNode: Type =>
-                    if (!Ty.IsTyCorrect(targetTy)) {
-                        typeNode.SetTy(TypeManager.GetInvalidTy())
-                        false
-                    } else {
-                        typeCheckExprPutTargetType(ctx, typeNode, targetTy)
-                        let checkRet = if (typeNode.TestAttr(Attribute.IS_BROKEN)) {
-                            typeNode.SetTy(TypeManager.GetInvalidTy())
-                            false
-                        } else if (targetTy.HasQuestTy() && !IsQuestableNode(typeNode)) {
-                            false
-                        } else {
-                            let _ = SynthesizeNode(ctx, SynPos.NONE, typeNode)
-                            let _ = ReplaceIdealTy(impl.typeManager, typeNode, diag: impl.diag)
-                            impl.typeManager.IsSubtype(typeNode.GetTy() ?? TypeManager.GetInvalidTy(), targetTy)
+            case ASTKind.ASSIGN_EXPR =>
+                if (let Some(assign) <- (expr as AssignExpr)) {
+                    return FinishCheck(ctx, assign, ChkAssignExpr(ctx, realTarget, assign))
+                }
+            case ASTKind.CALL_EXPR =>
+                if (let Some(callExpr) <- (expr as CallExpr)) {
+                    typeCheckExprPutTargetType(ctx, callExpr, realTarget)
+                    let ok = ChkCallExpr(ctx, Some(realTarget), callExpr)
+                    return FinishCheck(ctx, callExpr, ok)
+                }
+            case ASTKind.TRAIL_CLOSURE_EXPR =>
+                if (let Some(trailingClosure) <- (expr as TrailingClosureExpr)) {
+                    return FinishCheck(ctx, trailingClosure, ChkTrailingClosureExpr(ctx, realTarget, trailingClosure))
+                }
+            case ASTKind.IF_EXPR =>
+                if (let Some(ifExpr) <- (expr as IfExpr)) {
+                    return FinishCheck(ctx, ifExpr, ChkIfExpr(ctx, realTarget, ifExpr))
+                }
+            case ASTKind.MATCH_EXPR =>
+                if (let Some(matchExpr) <- (expr as MatchExpr)) {
+                    if (let None <- matchExpr.selector) {
+                        let matchOk = this.ChkMatchExpr(ctx, realTarget, matchExpr)
+                        if (matchOk) {
+                            ctx.SkipSynForCorrectTy(matchExpr)
                         }
-                        typeCheckExprClearTargetType(ctx, typeNode)
-                        typeNode.SetTy(impl.typeManager.TryGreedySubst(typeNode.GetTy() ?? TypeManager.GetInvalidTy()))
-                        checkRet
+                        typeCheckExprClearTargetType(ctx, matchExpr)
+                        return matchOk
                     }
-                }), argSynthesizer: Some({ arg: FuncArg => SynthesizeFuncArg(ctx, arg) }), diag: impl.diag))
+                    let matchOk = this.ChkMatchExpr(ctx, realTarget, matchExpr)
+                    if (matchOk) {
+                        ctx.SkipSynForCorrectTy(matchExpr)
+                    }
+                    typeCheckExprClearTargetType(ctx, matchExpr)
+                    return matchOk
+                }
+            case ASTKind.PAREN_EXPR =>
+                if (let Some(parenExpr) <- (expr as ParenExpr)) {
+                    return FinishCheck(ctx, parenExpr, ChkParenExpr(impl.typeManager, realTarget, parenExpr,
+                        checker: Some({ targetTy: Ty, innerExpr: Expr => Check(ctx, targetTy, innerExpr) })))
+                }
+            case ASTKind.JUMP_EXPR =>
+                if (let Some(jumpExpr) <- (expr as JumpExpr)) {
+                    return FinishCheck(ctx, jumpExpr, ChkLoopControlExpr(ctx, jumpExpr))
+                }
+            case ASTKind.FOR_IN_EXPR =>
+                if (let Some(forInExpr) <- (expr as ForInExpr)) {
+                    return FinishCheck(ctx, forInExpr, ChkForInExpr(ctx, realTarget, forInExpr))
+                }
+            case ASTKind.WHILE_EXPR =>
+                if (let Some(whileExpr) <- (expr as WhileExpr)) {
+                    return FinishCheck(ctx, whileExpr, ChkWhileExpr(ctx, realTarget, whileExpr))
+                }
+            case ASTKind.DO_WHILE_EXPR =>
+                if (let Some(doWhileExpr) <- (expr as DoWhileExpr)) {
+                    return FinishCheck(ctx, doWhileExpr, ChkDoWhileExpr(ctx, realTarget, doWhileExpr))
+                }
+            case ASTKind.RANGE_EXPR =>
+                if (let Some(rangeExpr) <- (expr as RangeExpr)) {
+                    return FinishCheck(ctx, rangeExpr, ChkRangeExpr(ctx, realTarget, rangeExpr))
+                }
+            case ASTKind.LIT_CONST_EXPR =>
+                if (let Some(lit) <- (expr as LitConstExpr)) {
+                    var stringTy: Option<Ty> = None
+                    var toStringTy: Option<Ty> = None
+                    if (isStringLiteral(lit)) {
+                        if (let Some(manager2) <- impl.importManager) {
+                            if (let Some(stringDecl) <- manager2.GetCoreDecl<Decl>("String")) {
+                                stringTy = stringDecl.GetTy()
+                            }
+                        }
+                        if (let Some(manager3) <- impl.importManager) {
+                            if (let Some(toStringDecl) <- manager3.GetCoreDecl<Decl>("ToString")) {
+                                toStringTy = toStringDecl.GetTy()
+                            }
+                        }
+                    }
+                    let chkRet = ChkLitConstExpr(impl.typeManager, realTarget, lit, stringTy: stringTy,
+                        toStringTy: toStringTy, ctx: Some(ctx),
+                        synthesizer: Some({ block: Block => Synthesize(ctx, SynPos.EXPR_ARG, block) }),
+                        checker: Some({ targetTy: Ty, partExpr: Expr => Check(ctx, targetTy, partExpr) }),
+                        diag: impl.diag)
+                    InitializeLitConstValue(lit)
+                    return FinishCheck(ctx, lit, chkRet)
+                }
+            case ASTKind.ARRAY_LIT =>
+                if (let Some(arrayLit) <- (expr as ArrayLit)) {
+                    return FinishCheck(ctx, arrayLit, ChkArrayLit(ctx, realTarget, arrayLit))
+                }
+            case ASTKind.TUPLE_LIT =>
+                if (let Some(tupleLit) <- (expr as TupleLit)) {
+                    return FinishCheck(ctx, tupleLit, CheckTupleLit(ctx, realTarget, tupleLit))
+                }
+            case ASTKind.BINARY_EXPR =>
+                if (let Some(binaryExpr) <- (expr as BinaryExpr)) {
+                    return FinishCheck(ctx, binaryExpr, CheckBinaryExpr(ctx, realTarget, binaryExpr))
+                }
+            case ASTKind.QUOTE_EXPR =>
+                if (let Some(quoteExpr) <- (expr as QuoteExpr)) {
+                    return FinishCheck(ctx, quoteExpr, this.ChkQuoteExpr(ctx, realTarget, quoteExpr))
+                }
+            case ASTKind.INC_OR_DEC_EXPR =>
+                if (let Some(incOrDec) <- (expr as IncOrDecExpr)) {
+                    return FinishCheck(ctx, incOrDec, ChkIncOrDecExpr(impl.typeManager, realTarget, incOrDec,
+                        { leftValue: Expr => Synthesize(ctx, SynPos.LEFT_VALUE, leftValue) },
+                        { desugar: Expr => Synthesize(ctx, SynPos.UNUSED, desugar) },
+                        diag: impl.diag))
+                }
+            case ASTKind.UNARY_EXPR =>
+                if (let Some(unaryExpr) <- (expr as UnaryExpr)) {
+                    return FinishCheck(ctx, unaryExpr, ChkUnaryExpr(ctx, realTarget, unaryExpr))
+                }
+            case ASTKind.RETURN_EXPR =>
+                if (let Some(returnExpr) <- (expr as ReturnExpr)) {
+                    return FinishCheck(ctx, returnExpr, Ty.IsTyCorrect(SynthesizeReturnExpr(ctx, returnExpr)))
+                }
+            case ASTKind.EXCLAVE_EXPR =>
+                if (let Some(ex) <- (expr as ExclaveExpr)) {
+                    return FinishCheck(ctx, ex, Ty.IsTyCorrect(SynthesizeExclaveExpr(ctx, ex)))
+                }
+            case ASTKind.THROW_EXPR =>
+                if (let Some(throwExpr) <- (expr as ThrowExpr)) {
+                    let throwTy = SynthesizeThrowExpr(ctx, throwExpr)
+                    return FinishCheck(ctx, throwExpr, Ty.IsTyCorrect(throwTy) &&
+                        impl.typeManager.IsSubtype(throwTy, realTarget))
+                }
+            case ASTKind.TRY_EXPR =>
+                if (let Some(tryExpr) <- (expr as TryExpr)) {
+                    return FinishCheck(ctx, tryExpr, ChkTryExpr(ctx, realTarget, tryExpr))
+                }
+            case ASTKind.IF_AVAILABLE_EXPR =>
+                if (let Some(ifAvailableExpr) <- (expr as IfAvailableExpr)) {
+                    return FinishCheck(ctx, ifAvailableExpr, ChkIfAvailableExpr(ctx, realTarget, ifAvailableExpr))
+                }
+            case ASTKind.TYPE_CONV_EXPR =>
+                if (let Some(typeConv) <- (expr as TypeConvExpr)) {
+                    return FinishCheck(ctx, typeConv, ChkTypeConvExpr(ctx, realTarget, typeConv))
+                }
+            case ASTKind.SYNCHRONIZED_EXPR =>
+                if (let Some(syncExpr) <- (expr as SynchronizedExpr)) {
+                    var lockTy: Option<Ty> = None
+                    if (let Some(manager4) <- impl.importManager) {
+                        if (let Some(lockDecl) <- manager4.GetSyncDecl("Lock")) {
+                            lockTy = lockDecl.GetTy()
+                        }
+                    }
+                    return FinishCheck(ctx, syncExpr, ChkSyncExpr(impl.typeManager, syncExpr, lockTy: lockTy,
+                        targetTy: Some(realTarget), diag: impl.diag,
+                        checker: Some({ targetTy2: Ty, mutexExpr: Expr => Check(ctx, targetTy2, mutexExpr) }),
+                        synthesizer: Some({ node: Node => SynthesizeNode(ctx, SynPos.EXPR_ARG, node) }),
+                        tryChecker: Some({ targetTy3: Ty, tryExpr2: TryExpr => Check(ctx, targetTy3, tryExpr2) })))
+                }
+            case ASTKind.ARRAY_EXPR =>
+                if (let Some(arrayExpr) <- (expr as ArrayExpr)) {
+                    SynthesizeTypeNode(ctx, arrayExpr.typeNode)
+                    if (arrayExpr.isValueArray) {
+                        return FinishCheck(ctx, arrayExpr, ChkVArrayExpr(impl.typeManager, realTarget, arrayExpr,
+                            checker: Some({ targetTy: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, targetTy, arg) }),
+                            diag: impl.diag))
+                    }
+                    return FinishCheck(ctx, arrayExpr, ChkArrayExpr(impl.typeManager, realTarget, arrayExpr,
+                        impl.importManager.getOrThrow(),
+                        { targetTy: Ty, arg: FuncArg => CheckCallArgFromContext(ctx, targetTy, arg) },
+                        { typeNode: Type => SynthesizeNode(ctx, SynPos.NONE, typeNode) },
+                        { arg: FuncArg => SynthesizeFuncArg(ctx, arg) },
+                        { fd: FuncDecl => Ty.IsTyCorrect(SynthesizeDecl(ctx, fd)) }, impl.diag.getOrThrow()))
+                }
+            case ASTKind.POINTER_EXPR =>
+                if (let Some(pointerExpr) <- (expr as PointerExpr)) {
+                    return FinishCheck(ctx, pointerExpr, ChkPointerExpr(impl.typeManager, realTarget, pointerExpr,
+                        typeChecker: Some({ targetTy: Ty, typeNode: Type =>
+                            if (!Ty.IsTyCorrect(targetTy)) {
+                                typeNode.SetTy(TypeManager.GetInvalidTy())
+                                false
+                            } else {
+                                typeCheckExprPutTargetType(ctx, typeNode, targetTy)
+                                let checkRet = if (typeNode.TestAttr(Attribute.IS_BROKEN)) {
+                                    typeNode.SetTy(TypeManager.GetInvalidTy())
+                                    false
+                                } else if (targetTy.HasQuestTy() && !IsQuestableNode(typeNode)) {
+                                    false
+                                } else {
+                                    let _ = SynthesizeNode(ctx, SynPos.NONE, typeNode)
+                                    let _ = ReplaceIdealTy(impl.typeManager, typeNode, diag: impl.diag)
+                                    impl.typeManager.IsSubtype(typeNode.GetTy() ?? TypeManager.GetInvalidTy(), targetTy)
+                                }
+                                typeCheckExprClearTargetType(ctx, typeNode)
+                                typeNode.SetTy(impl.typeManager.TryGreedySubst(typeNode.GetTy() ?? TypeManager.GetInvalidTy()))
+                                checkRet
+                            }
+                        }), argSynthesizer: Some({ arg: FuncArg => SynthesizeFuncArg(ctx, arg) }), diag: impl.diag))
+                }
+            case ASTKind.SPAWN_EXPR =>
+                if (let Some(spawnExpr) <- (expr as SpawnExpr)) {
+                    return FinishCheck(ctx, spawnExpr, CheckSpawnExprWithTarget(ctx, realTarget, spawnExpr))
+                }
+            case ASTKind.AS_EXPR =>
+                if (let Some(asExpr) <- (expr as AsExpr)) {
+                    SynthesizeTypeNode(ctx, asExpr.asType)
+                    if (let Some(leftExpr) <- asExpr.leftExpr) {
+                        let _ = Synthesize(ctx, leftExpr)
+                    }
+                    return FinishCheck(ctx, asExpr, ChkAsExpr(impl.typeManager, realTarget, asExpr,
+                        LookupCoreEnumDecl(ctx, "Option"), diag: impl.diag))
+                }
+            case ASTKind.OPTIONAL_CHAIN_EXPR =>
+                if (let Some(optionalChain) <- (expr as OptionalChainExpr)) {
+                    return FinishCheck(ctx, optionalChain, ChkOptionalChainExpr(ctx, realTarget, optionalChain))
+                }
+            case _ => ()
         }
-        if (let Some(spawnExpr) <- (expr as SpawnExpr)) {
-            return FinishCheck(ctx, spawnExpr, CheckSpawnExprWithTarget(ctx, realTarget, spawnExpr))
-        }
-        if (let Some(asExpr) <- (expr as AsExpr)) {
-            SynthesizeTypeNode(ctx, asExpr.asType)
-            if (let Some(leftExpr) <- asExpr.leftExpr) {
-                let _ = Synthesize(ctx, leftExpr)
-            }
-            return FinishCheck(ctx, asExpr, ChkAsExpr(impl.typeManager, realTarget, asExpr,
-                LookupCoreEnumDecl(ctx, "Option"), diag: impl.diag))
-        }
-        if (let Some(optionalChain) <- (expr as OptionalChainExpr)) {
-            return FinishCheck(ctx, optionalChain, ChkOptionalChainExpr(ctx, realTarget, optionalChain))
+        // Preserve checking for name references with a nonstandard kind.
+        if (let Some(nameRef) <- (expr as NameReferenceExpr)) {
+            return CheckNameReferenceExpr(ctx, realTarget, nameRef)
         }
         let actualTy = Synthesize(ctx, expr)
         let ok = Ty.IsTyCorrect(actualTy) && impl.typeManager.IsSubtype(actualTy, realTarget)
@@ -9098,6 +9174,20 @@ extend TypeChecker {
             if (let Some(diag) <- impl.diag) { DiagMismatchedTypes(diag, expr, realTarget) }
         }
         return FinishCheck(ctx, expr, ok)
+    }
+
+    private func CheckNameReferenceExpr(ctx: ASTContext, realTarget: Ty, nameRef: NameReferenceExpr): Bool {
+        typeCheckExprPutTargetType(ctx, nameRef, realTarget)
+        if (let Some(refExpr) <- (nameRef as RefExpr)) {
+            InferRefExpr(ctx, refExpr)
+        } else {
+            let _ = SynthesizeNameReference(ctx, nameRef)
+        }
+        let ok = this.ChkRefExpr(ctx, realTarget, nameRef)
+        if (ok) {
+            ctx.SkipSynForCorrectTy(nameRef)
+        }
+        return FinishCheck(ctx, nameRef, ok)
     }
 
     private func CheckBinaryExpr(ctx: ASTContext, target: Ty, be: BinaryExpr): Bool {
