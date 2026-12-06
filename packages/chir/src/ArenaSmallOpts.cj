@@ -654,8 +654,12 @@ public class ArenaSmallOpts {
                 }
                 let input = body.Operand(box, 0)
                 let inputType = body.ReadValue(input).typeId
+                let boxType = ArenaOptStripRefs(types, body.ReadValue(value).typeId)
+                // A typed Box<T> is a value copy with no CHIR unwind edge.
                 if (inputType != body.ReadValue(result).typeId || body.ReadValue(value).userLen != 1 ||
-                    protectedValues.contains(value) || ArenaOptKind(types, inputType, TypeKind.TYPE_REFTYPE)) {
+                    protectedValues.contains(value) || ArenaOptKind(types, inputType, TypeKind.TYPE_REFTYPE) ||
+                    ArenaIsGenericOrThisType(types, inputType) || !ArenaOptKind(types, boxType, TypeKind.TYPE_BOXTYPE) ||
+                    types.TypeArgument(boxType, 0) != inputType) {
                     continue
                 }
                 body.ReplaceUses(result, input)
@@ -675,8 +679,11 @@ public class ArenaSmallOpts {
                 let block = body.ReadBlock(body.ReadLink(expr).parent)
                 let dest = body.ReadBlock(body.ReadValue(body.Operand(expr, 0)).meta)
                 if (dest.exprCount != 1 || dest.flags != 0 || dest.loc != 0 ||
+                    body.ValueAttributes(dest.value) != (0u64, 0u64) || body.ValueAnnotations(dest.value).len != 0 ||
                     ArenaExprKind(body.ReadExpr(dest.lastExpr).kind) != ExprKind.EXIT ||
-                    body.FirstSuccessor(dest.lastExpr) != 0 || block.flags != 0) { continue }
+                    body.FirstSuccessor(dest.lastExpr) != 0 || block.flags != 0 ||
+                    body.ExprAnnotations(dest.lastExpr).len != 0 ||
+                    body.ExprAttributes(dest.lastExpr) != (0u64, 0u64)) { continue }
                 ArenaOptRewrite(body, expr, ExprKind.EXIT, [], [])
                 changed++
             }
@@ -687,18 +694,31 @@ public class ArenaSmallOpts {
     public func RunMergeBlocks(): Int64 {
         RunLocal({ body =>
             let blocks = Int64(body.BlockCount())
-            let merged = ArrayList<BlockId>()
+            let revisit = ArrayList<BlockId>()
             var cursor = 0i64
-            // Visit the original IDs once. Only a successful predecessor has
-            // a new terminator to inspect. FIFO retains the old merge order
-            // (including block identity in disconnected cycles).
-            while (cursor < blocks + merged.size) {
-                let id = if (cursor < blocks) { UInt32(cursor) } else { merged[cursor - blocks] }
+            var changed = 0i64
+            while (cursor < blocks + revisit.size) {
+                let id = if (cursor < blocks) { UInt32(cursor) } else { revisit[cursor - blocks] }
                 cursor++
-                if (MergeSuccessor(body, id)) { merged.add(id) }
+                if (MergeGotoOnlyBlock(body, id, revisit)) {
+                    changed++
+                } else if (MergeSuccessor(body, id)) {
+                    revisit.add(id)
+                    changed++
+                }
             }
-            merged.size
+            changed
         })
+    }
+
+    private func CanRemoveMergedBlock(body: ChirFuncArena, id: BlockId, block: BlockSlot): Bool {
+        if (block.flags != 0 || id == body.ReadGroup(block.group).entry ||
+            body.ValueAttributes(block.value) != (0u64, 0u64)) { return false }
+        let annotations = body.ValueAnnotations(block.value)
+        for (i in 0..annotations.len) {
+            if (body.ReadAnnotation(annotations, i).kind != CHIRFB_ANNOTATION_SKIP_CHECK) { return false }
+        }
+        return true
     }
 
     private func MergeSuccessor(body: ChirFuncArena, id: BlockId): Bool {
@@ -707,9 +727,9 @@ public class ArenaSmallOpts {
         if (jump == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(jump).kind) != ExprKind.GOTO) { return false }
         let to = body.ReadValue(body.Operand(jump, 0)).meta
         let next = body.ReadBlock(to)
-        let (low, high) = body.ValueAttributes(next.value)
-        if (to == id || next.predLen != 1 || next.flags != 0 || next.loc != 0 || low != 0 || high != 0 ||
-            to == body.ReadGroup(block.group).entry || body.ReadValue(next.value).userLen != 1) { return false }
+        if (to == id || next.predLen != 1 || !CanRemoveMergedBlock(body, to, next) ||
+            body.ReadValue(next.value).userLen != 1 || body.ReadExpr(jump).result != ARENA_INVALID_ID) { return false }
+        ArenaCFGSimplify.PreserveSkipCheck(body, id, jump, next.value)
         body.RemoveExpr(jump)
         var expr = next.firstExpr
         while (expr != ARENA_INVALID_ID) {
@@ -718,6 +738,45 @@ public class ArenaSmallOpts {
             expr = following
         }
         body.RemoveBlock(to)
+        return true
+    }
+
+    private func MergeGotoOnlyBlock(body: ChirFuncArena, id: BlockId, revisit: ArrayList<BlockId>): Bool {
+        let block = body.ReadBlock(id)
+        let jump = block.lastExpr
+        if (block.exprCount != 1 || ArenaKind(body, jump) != ExprKind.GOTO ||
+            body.ReadExpr(jump).result != ARENA_INVALID_ID || !CanRemoveMergedBlock(body, id, block)) { return false }
+        if (block.predLen == 1) {
+            let pred = body.ReadBlock(body.Predecessor(id, 0)).lastExpr
+            // A single incoming Goto can absorb this block and its annotations.
+            if (ArenaKind(body, pred) == ExprKind.GOTO && body.ReadExpr(pred).result == ARENA_INVALID_ID) { return false }
+        }
+        let target = body.Operand(jump, 0)
+        let targetId = body.ReadValue(target).meta
+        let dest = body.ReadBlock(targetId)
+        if (targetId == id || dest.flags != 0) { return false }
+        let skip = CHIRFB_ANNOTATION_SKIP_CHECK
+        let bits = ArenaAnnotationBits(body, body.ValueAnnotations(block.value), skip, 0)
+        for (i in 0..block.predLen) {
+            let pred = body.Predecessor(id, i)
+            let term = body.ReadBlock(pred).lastExpr
+            if (bits != 0 && ArenaAnnotationBits(body, body.ExprAnnotations(term), skip, 0) == 0) {
+                ArenaSetExprAnnotation(body, term, skip, bits)
+            }
+            revisit.add(pred)
+        }
+        if (block.predLen != 0 && block.loc != 0 && dest.loc == 0) {
+            let (name, source) = body.ValueNames(target)
+            let (low, high) = body.ValueAttributes(target)
+            body.SetValueMetadata(target, body.ReadValue(target).typeId, low, high,
+                name: name, sourceName: source, loc: block.loc)
+        }
+        body.ReplaceUses(block.value, target)
+        body.RemoveExpr(jump)
+        body.RemoveBlock(id)
+        if (block.predLen == 0 && body.ReadBlock(targetId).predLen == 1) {
+            revisit.add(body.Predecessor(targetId, 0))
+        }
         return true
     }
 

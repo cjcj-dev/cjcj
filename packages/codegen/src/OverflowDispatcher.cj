@@ -38,11 +38,22 @@ private class StructInfo {
     }
 }
 
+func ArithmeticOverflowStrategy(expr: ArenaExpr, strategy: OverflowStrategy): OverflowStrategy {
+    if (strategy != OverflowStrategy.THROWING ||
+        (expr.Annotation(CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO) ?? 0) != 1) { return strategy }
+    // Division by zero and invalid shift counts have their own exception semantics.
+    return match (expr.GetOpKind()) {
+        case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.NEG => OverflowStrategy.WRAPPING
+        case _ => strategy
+    }
+}
+
 public func GenerateTryUnaryExpression(irBuilder: IRBuilder2, expr: ArenaExpr): LLVMValueRef {
     let kind = expr.GetOpKind()
     let lhs = expr.Operand(0)
     let lhsValue = irBuilder.GetCGModule().GetMappedCGValue(lhs)
-    return GenerateThrowingUnaryIntOp(irBuilder, kind, lhs, lhsValue.GetRawValue(), expr.ResultType())
+    let strategy = ArithmeticOverflowStrategy(expr, OverflowStrategy.THROWING)
+    return GenerateOverflowUnary(irBuilder, strategy, kind, lhs, lhsValue.GetRawValue(), expr.ResultType())
 }
 
 public func GenerateOverflowIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArenaOperands,

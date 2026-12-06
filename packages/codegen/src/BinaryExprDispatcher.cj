@@ -8,7 +8,7 @@ public func HandleBinaryExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
     if (IsBooleanBinaryExprKind(kind)) {
         return GenerateBooleanOperation(irBuilder, chirExpr)
     }
-    let overflowStrategy = chirExpr.GetOverflowStrategy()
+    let overflowStrategy = ArithmeticOverflowStrategy(chirExpr, chirExpr.GetOverflowStrategy())
     if (ShouldUseOverflowBinary(kind, overflowStrategy)) {
         if (let Some(resultTy) <- chirExpr.ResultType()) {
             if (resultTy.IsInteger()) {

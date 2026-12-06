@@ -1673,23 +1673,78 @@ class ArenaPhase5DOptTest {
     }
 
     @TestCase
-    func mergesLinearBlocksAndRemovesRedundantSharedReturns(): Unit {
+    func boxOptRetainsSharedBoxesAndTypeMismatches(): Unit {
+        let f = OptPackageFixture()
+        let fn = f.Fn("caller", params: [f.int])
+        let boxTy = f.Ty(TypeKind.TYPE_BOXTYPE, args: [f.int])
+        let shared = fn.Value(boxTy)
+        let sharedBox = fn.body.AppendExpr(fn.entry, ExprKind.BOX, fn.params, result: shared)
+        let first = fn.body.AppendExpr(fn.entry, ExprKind.UNBOX_TO_VALUE, [shared], result: fn.Value(f.int))
+        let second = fn.body.AppendExpr(fn.entry, ExprKind.UNBOX_TO_VALUE, [shared], result: fn.Value(f.int))
+        let other = fn.Value(boxTy)
+        let otherBox = fn.body.AppendExpr(fn.entry, ExprKind.BOX, fn.params, result: other)
+        let mismatch = fn.body.AppendExpr(fn.entry, ExprKind.UNBOX_TO_VALUE, [other], result: fn.Value(f.bool))
+        fn.Exit(fn.entry)
+
+        @Expect(ArenaSmallOpts(f.pkg).RunBoxOpt(), 0)
+        for (expr in [sharedBox, first, second, otherBox, mismatch]) { @Expect(!fn.body.IsDeleted(expr)) }
+        fn.Verify()
+    }
+
+    @TestCase
+    func mergesLocatedBlocksAndBypassesSharedTrampolines(): Unit {
         let f = OptPackageFixture()
         let fn = f.Fn("caller", params: [f.bool])
+        let body = fn.body
         let pivot = fn.Block()
+        let trampoline = fn.Block()
+        let loop = fn.Block()
+        let exit = fn.Block()
+        let loc = body.EncodeLocation(DebugLocation("merge.cj", 1, Position(2, 1), Position(2, 4)))
+        for (block in [pivot, trampoline]) {
+            body.SetValueMetadata(fn.Target(block), ARENA_INVALID_ID, 0, 0, loc: loc)
+        }
+        let tag = CHIRFB_ANNOTATION_SKIP_CHECK
+        body.SetValueAnnotations(fn.Target(trampoline), [ArenaAnnotationSlot(tag, 1)])
+        fn.Jump(fn.entry, pivot)
+        // Both occurrences of the entry branch and the loop's conditional edge reach the trampoline.
+        let branch = body.AppendExpr(pivot, ExprKind.BRANCH,
+            [fn.params[0], fn.Target(trampoline), fn.Target(trampoline)], payload: [0u64])
+        let loopBranch = body.AppendExpr(loop, ExprKind.BRANCH,
+            [fn.params[0], fn.Target(trampoline), fn.Target(loop)], payload: [0u64])
+        fn.Jump(trampoline, exit)
+        fn.Exit(exit)
+        fn.Verify()
+
+        let pass = ArenaSmallOpts(f.pkg)
+        @Expect(pass.RunMergeBlocks(), 2)
+        @Expect(body.ReadLink(branch).parent, fn.entry)
+        @Expect(body.ReadBlock(pivot).group, ARENA_INVALID_ID)
+        @Expect(body.ReadBlock(trampoline).group, ARENA_INVALID_ID)
+        @Expect(body.Operand(branch, 1), fn.Target(exit))
+        @Expect(body.Operand(branch, 2), fn.Target(exit))
+        @Expect(body.Operand(loopBranch, 1), fn.Target(exit))
+        @Expect(body.Operand(loopBranch, 2), fn.Target(loop))
+        @Expect(body.ReadBlock(exit).predLen, 2u32)
+        @Expect(body.ReadBlock(exit).loc, loc)
+        @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(branch), tag, 0), 1u64)
+        @Expect(pass.RunMergeBlocks(), 0)
+        fn.Verify()
+    }
+
+    @TestCase
+    func removesRedundantSharedReturns(): Unit {
+        let f = OptPackageFixture()
+        let fn = f.Fn("caller", params: [f.bool])
         let left = fn.Block()
         let right = fn.Block()
         let exit = fn.Block()
-        fn.Jump(fn.entry, pivot)
-        fn.body.AppendExpr(pivot, ExprKind.BRANCH, [fn.params[0], fn.Target(left), fn.Target(right)], payload: [0u64])
+        fn.body.AppendExpr(fn.entry, ExprKind.BRANCH, [fn.params[0], fn.Target(left), fn.Target(right)], payload: [0u64])
         fn.Jump(left, exit)
         fn.Jump(right, exit)
         fn.Exit(exit)
         fn.Verify()
         let pass = ArenaSmallOpts(f.pkg)
-        @Expect(pass.RunMergeBlocks(), 1)
-        fn.Verify()
-        @Expect(fn.body.ReadBlock(pivot).group, ARENA_INVALID_ID)
         @Expect(pass.RunRedundantReturnRemoval(), 2)
         fn.Verify()
         @Expect(fn.Count(ExprKind.GOTO), 0)

@@ -3,7 +3,7 @@ package cjcj::chir
 import cjcj::ast.ASTMode
 import cjcj::ast.PrimitiveTy as AstPrimitiveTy
 import cjcj::ast.TypeKind as AstTypeKind
-import cjcj::option.GlobalOptions
+import cjcj::option.{GlobalOptions, OptimizationLevel}
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
 import std.collection.*
@@ -185,9 +185,9 @@ private class ArenaCCFixture {
         return found.toArray()
     }
 
-    func Run(): Unit {
+    func Run(opts!: GlobalOptions = GlobalOptions()): Unit {
         for (id in 0..types.FunctionCount()) { pkg.GetBody(id).getOrThrow().Freeze(verify: true) }
-        ArenaClosureConversion.RunOnPackage(pkg)
+        ArenaClosureConversion.RunOnPackage(pkg, opts: opts)
         for (id in 0..types.FunctionCount()) {
             let body = pkg.GetBody(id).getOrThrow()
             body.Freeze(verify: true)
@@ -206,6 +206,28 @@ private class ArenaCCFixture {
 
 @Test
 class ArenaClosureConversionTest {
+    @TestCase
+    func eliminatesUnusedRecursiveAndNestedLambdasAtO2(): Unit {
+        let f = ArenaCCFixture()
+        let signature = f.Signature([], f.unit)
+        let (body, entry, _) = f.Function("caller", signature)
+        let (lambda, group, child, _) = f.Lambda(body, entry, "dead", signature)
+        let (_, nested, nestedEntry, _) = f.Lambda(body, child, "nestedDead", signature)
+        body.AppendExpr(nestedEntry, ExprKind.EXIT, [])
+        body.AppendExpr(child, ExprKind.APPLY, [lambda], payload: ccCall)
+        body.AppendExpr(child, ExprKind.EXIT, [])
+        let debug = body.AppendExpr(entry, ExprKind.DEBUGEXPR, [lambda], payload: [ccAbsent])
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+
+        let opts = GlobalOptions()
+        let _ = opts.SetOptimizationLevel(OptimizationLevel.O2)
+        f.Run(opts: opts)
+        @Expect(f.types.FunctionCount(), 1u32)
+        @Expect(body.IsDeleted(debug))
+        @Expect(body.ReadGroup(group).entry, ARENA_INVALID_ID)
+        @Expect(body.ReadGroup(nested).entry, ARENA_INVALID_ID)
+    }
+
     @TestCase
     func nonCapturingLambdaDirectCallAndEscape(): Unit {
         let f = ArenaCCFixture()

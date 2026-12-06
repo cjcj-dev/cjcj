@@ -34,7 +34,7 @@ private func FixtureBody(builder: CHIRBuilder, fn: Function): BlockGroup {
     return body
 }
 
-private func BuildArenaFixture(): (CHIRBuilder, Package, Function, Function) {
+private func BuildArenaFixture(provenAdd!: Bool = false): (CHIRBuilder, Package, Function, Function) {
     let c = CHIRContext()
     let b = CHIRBuilder(c)
     let pkg = b.CreatePackage(fixtureName)
@@ -89,6 +89,7 @@ private func BuildArenaFixture(): (CHIRBuilder, Package, Function, Function) {
     let rhs = one.GetResult().getOrThrow()
     let checked = b.CreateTryBinaryExpression(i64, ExprKind.ADD, n, rhs, check, unwind, entry)
     checked.SetOverflowStrategy(OverflowStrategy.THROWING)
+    if (provenAdd) { checked.SetNeverOverflowInfo(true) }
     checked.SetDebugLocation(FixtureLocation(6))
     entry.AppendTerminator(checked)
     let sum = checked.GetResult().getOrThrow()
@@ -619,6 +620,95 @@ public class ArenaCodeGenTest {
         @Expect(ir.contains("store i64 %sum, i64* %sum.debug") || ir.contains("store i64 %sum, ptr %sum.debug"))
         @Expect(ir.contains("@heap_method"), true)
         @Expect(ir.contains("@local_method"), true)
+    }
+
+    @TestCase
+    public func provenTryAddUsesPlainAddition(): Unit {
+        let (b, pkg, fn, lifted) = BuildArenaFixture(provenAdd: true)
+        let ir = EmitFixture(b, pkg, [lifted, fn])
+        @Expect(ir.contains("add i64"))
+        @Expect(!ir.contains("llvm.sadd.with.overflow"))
+        @Expect(!ir.contains("CreateOverflowException_msg.cold."))
+    }
+
+    private func EmitNegation(proven: Bool): String {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let pkg = b.CreatePackage(fixtureName)
+        let ty = c.GetInt64Ty()
+        let fn = FixtureFunction(b, "negate", ArrayList<Type>([ty]))
+        let input = b.CreateParameter(ty, FixtureLocation(1), fn)
+        let body = FixtureBody(b, fn)
+        let entry = body.GetEntryBlock().getOrThrow()
+        let success = b.CreateBlock(body)
+        let unwind = b.CreateBlock(body)
+        unwind.SetExceptions(ArrayList<ClassType>())
+        let neg = b.CreateTryUnaryExpression(ty, ExprKind.NEG, input, success, unwind, entry)
+        if (proven) { neg.SetOverflowStrategy(OverflowStrategy.THROWING) }
+        neg.SetNeverOverflowInfo(proven)
+        entry.AppendTerminator(neg)
+        success.AppendTerminator(b.CreateExit(None, success))
+        unwind.AppendTerminator(b.CreateExit(None, unwind))
+        return EmitFixture(b, pkg, [fn])
+    }
+
+    @TestCase
+    public func provenTryNegUsesPlainNegation(): Unit {
+        let proven = EmitNegation(true)
+        @Expect(proven.contains("sub i64 0,"))
+        @Expect(!proven.contains("llvm.ssub.with.overflow"))
+        @Expect(EmitNegation(false).contains("llvm.ssub.with.overflow"))
+    }
+
+    private func EmitVArrayGet(check: Bool): String {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let pkg = b.CreatePackage(fixtureName)
+        let ty = c.GetInt64Ty()
+        let arrayTy = c.GetRefTy(c.GetVArrayTy(ty, 4))
+        let fn = FixtureFunction(b, "getVArrayElement", ArrayList<Type>([arrayTy, ty]))
+        let array = b.CreateParameter(arrayTy, FixtureLocation(1), fn)
+        let index = b.CreateParameter(ty, FixtureLocation(1), fn)
+        let entry = FixtureBody(b, fn).GetEntryBlock().getOrThrow()
+        let get = b.CreateIntrinsic(ty, IntrisicCallContext(kind: IntrinsicKind.VARRAY_GET,
+            args: ArrayList<Value>([array, index])), entry)
+        get.SetNeedCheckArrayBound(check)
+        entry.AppendNonTerminatorExpression(get)
+        entry.AppendTerminator(b.CreateExit(None, entry))
+
+        let name = "_CNat25IndexOutOfBoundsException6<init>Hv"
+        let def = b.CreateClassDef(fixtureName, "IndexOutOfBoundsException")
+        let exTy = c.GetClassTy(def, ArrayList<Type>())
+        def.SetType(exTy)
+        pkg.AddClass(def)
+        let exRef = c.GetRefTy(exTy)
+        let _ = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([exRef]), exRef), name, packageName: fixtureName)
+        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let mod = FixtureModule(b, pkg, arena)
+        try {
+            try (args = LibC.malloc<LLVMTypeRef>(count: 2).asResource()) {
+                let llvm = mod.GetLLVMContext()
+                let ref = CGType.GetRefType(llvm)
+                let ctor = unsafe {
+                    args.value.write(ref)
+                    (args.value + 1).write(CGType.GetOrCreateTypeInfoPtrType(llvm))
+                    LLVMFunctionType(ref, args.value, 2u32, 0)
+                }
+                let _ = mod.GetOrInsertFunction(name, ctor)
+            }
+            EmitFunctionIR(mod, fn)
+            return VerifiedFixtureIR(mod)
+        } finally { mod.Clear() }
+    }
+
+    @TestCase
+    public func varrayGetOmitsOnlyProvenBoundsCheck(): Unit {
+        let unchecked = EmitVArrayGet(false)
+        @Expect(unchecked.contains("varr.idx.get.gep"))
+        @Expect(!unchecked.contains("arr.idx.throw"))
+        let checked = EmitVArrayGet(true)
+        @Expect(checked.contains("varr.idx.get.gep"))
+        @Expect(checked.contains("arr.idx.throw"))
     }
 
     @TestCase

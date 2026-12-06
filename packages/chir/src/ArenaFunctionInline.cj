@@ -50,7 +50,7 @@ private func ArenaIsConstructorFunc(fn: FuncSlot): Bool {
         !ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.STATIC)
 }
 
-private func ArenaIsGenericOrThisType(types: ChirTypeReader, id: ChirTypeId): Bool {
+func ArenaIsGenericOrThisType(types: ChirTypeReader, id: ChirTypeId): Bool {
     if (id == ARENA_INVALID_ID) { return false }
     let row = types.ReadType(id)
     if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) ||
@@ -620,7 +620,7 @@ func ArenaOptRetargetReturnSlots(body: ChirFuncArena, from: ValId, to: ValId): U
     }
 }
 
-private class ArenaInlineExpansion {
+class ArenaInlineExpansion {
     private let types: ChirTypeArena
     private let dst: ChirFuncArena
     private let call: ExprId
@@ -639,6 +639,7 @@ private class ArenaInlineExpansion {
     private var unitResult = false
     private var used = false
     private var loadResult = false
+    private var hasContextualTypes = false
 
     init(types: ChirTypeArena, dst: ChirFuncArena, call: ExprId, src: ChirFuncArena, concreteTypes: Array<Bool>) {
         this.concreteTypes = concreteTypes
@@ -654,7 +655,7 @@ private class ArenaInlineExpansion {
         argCasts = Array<ExprKind>(Int64(source.paramLen), repeat: ExprKind.INVALID)
     }
 
-    func Prepare(): Bool {
+    func Prepare(concreteBody!: Bool = false): Bool {
         let fn = types.ReadFunction(src.FunctionId())
         let payload = dst.Payload(call)
         let signature = types.ReadType(fn.signature)
@@ -681,7 +682,10 @@ private class ArenaInlineExpansion {
                 (strippedThis == ARENA_INVALID_ID ||
                     !BindOwnerType(pattern, ArenaOptWithModal(types, strippedThis, 0)))) { return false }
         }
-        if (!bindings.isEmpty() || strippedThis != ARENA_INVALID_ID) {
+        if (concreteBody) {
+            PrepareCloneTypes(ARENA_INVALID_ID)
+            if (hasContextualTypes) { return false }
+        } else if (!bindings.isEmpty() || strippedThis != ARENA_INVALID_ID) {
             // Explicit bindings take precedence, even if a caller supplied a concrete formal.
             for (id in bindings.keys()) {
                 if (IsConcrete(id)) {
@@ -743,6 +747,8 @@ private class ArenaInlineExpansion {
     private func RegisterType(id: ChirTypeId, thisType: ChirTypeId): Unit {
         if (id == ARENA_INVALID_ID || IsConcrete(id) || bindings.contains(id)) { return }
         let row = types.ReadType(id)
+        if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) ||
+            row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_THIS))) { hasContextualTypes = true }
         if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_THIS)) && thisType != ARENA_INVALID_ID) {
             bindings[id] = if (row.modal != 0) { ArenaOptWithModal(types, thisType, row.modal) } else { thisType }
             return

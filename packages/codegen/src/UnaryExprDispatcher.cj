@@ -27,7 +27,7 @@ public func HandleUnaryExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): L
     let cgValue = irBuilder.GetCGModule().GetMappedCGValue(operand)
     let operandType = operand.GetType()
     let resultType = chirExpr.ResultType()
-    let overflowStrategy = chirExpr.GetOverflowStrategy()
+    let overflowStrategy = ArithmeticOverflowStrategy(chirExpr, chirExpr.GetOverflowStrategy())
     if ((overflowStrategy == OverflowStrategy.THROWING || overflowStrategy == OverflowStrategy.SATURATING ||
         overflowStrategy == OverflowStrategy.CHECKED) && chirExpr.Kind() == ExprKind.NEG) {
         if (let Some(resultTy) <- resultType) {

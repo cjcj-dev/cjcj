@@ -938,11 +938,11 @@ private class ArenaClosureConversionPass {
             return false
         }
         let lambdaGroup = body.IdAt(body.OwnedGroups(lambda), 0)
-        if (ArenaHasAttr(body.ValueAttributes(body.ReadGroup(lambdaGroup).value), Attribute.NO_INLINE)) { return false }
         let lambdaBlock = body.ReadLink(lambda).parent
         let outer = body.ReadBlock(lambdaBlock).group
         let call = SingleCall(body, value, outer)
-        if (call == ARENA_INVALID_ID) { return false }
+        if (call == ARENA_INVALID_ID) { return TryEraseUnusedLambda(body, lambda, value, lambdaGroup) }
+        if (ArenaHasAttr(body.ValueAttributes(body.ReadGroup(lambdaGroup).value), Attribute.NO_INLINE)) { return false }
 
         let callee = body.Operand(call, 0)
         let captures = HashMap<ValId, ValId>()
@@ -971,9 +971,9 @@ private class ArenaClosureConversionPass {
             let helperGroup = helper.RootGroup()
             let fn = types.ReadFunction(id)
             let attrs = (fn.attrBits, fn.attrHigh)
-            // The array initializer arrives as a concrete free function.
-            // A method body can use the receiver's hidden This type info.
-            if (helperGroup == ARENA_INVALID_ID || fn.owner != ARENA_INVALID_ID || Skip(id) ||
+            // A generic callback requires checking the instantiated signature and both call sites.
+            // The callback preflight below compares the original parameter and result types.
+            if (helperGroup == ARENA_INVALID_ID || Skip(id) || HasGenerics(fn.signature) ||
                 !InlineSignature(fn.signature) ||
                 fn.genericParams.len != 0 || ArenaSpan.Unpack(Word(body, call, 0)).len != 0 ||
                 ArenaHasAttr(attrs, Attribute.NO_INLINE) || ArenaHasAttr(attrs, Attribute.EXCLAVE) ||
@@ -981,6 +981,9 @@ private class ArenaClosureConversionPass {
                 fn.kind == UInt8(FuncKindIndex(FuncKind.MACRO_FUNC)) ||
                 fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
                 fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY))) { return false }
+            let method = fn.owner != ARENA_INVALID_ID
+            if (method && (types.ReadDefinition(fn.owner).genericParams.len != 0 ||
+                fn.kind != UInt8(FuncKindIndex(FuncKind.DEFAULT)))) { return false }
             let helperParams = ArenaOptParameters(helper, helper.ReadGroup(helperGroup))
             if (UInt32(helperParams.size) + 1 != body.FirstSuccessor(call)) { return false }
             var index = 1u32
@@ -994,15 +997,23 @@ private class ArenaClosureConversionPass {
                 return false
             }
             let helperReturn = CallReturn(fn.signature)
-            let parameters = HashMap<ValId, ValId>()
             if (!InlineCompatible(helper, helperGroup, body, call, helperReturn, outerHandler)) {
                 return false
             }
             let graph = inlineCallGraph ?? ArenaCallGraph(pkg)
             inlineCallGraph = Some(graph)
             if (graph.IsRecursive(id)) { return false }
-            EnsureUnfrozen(body)
-            InlineGroup(helper, helperGroup, body, call, helperReturn, parameters)
+            if (method) {
+                // Instance methods may read This from the receiver's runtime type info.
+                // The callback graft requires a body independent of that hidden ABI.
+                let expansion = ArenaInlineExpansion(types, body, call, helper, [])
+                if (!expansion.Prepare(concreteBody: true)) { return false }
+                EnsureUnfrozen(body)
+                expansion.Run()
+            } else {
+                EnsureUnfrozen(body)
+                InlineGroup(helper, helperGroup, body, call, helperReturn, HashMap<ValId, ValId>())
+            }
             let expandedCall = SingleCall(body, value, outer)
             ArenaRequire(expandedCall != ARENA_INVALID_ID && body.Operand(expandedCall, 0) == value,
                 "inlined helper must use its callback exactly once")
@@ -1013,6 +1024,28 @@ private class ArenaClosureConversionPass {
             body.RemoveExpr(user)
         }
         EraseLambdaBody(body, lambda, ArrayList<GroupId>([lambdaGroup]))
+        return true
+    }
+
+    private func TryEraseUnusedLambda(body: ChirFuncArena, lambda: ExprId, value: ValId, group: GroupId): Bool {
+        if (IsReturnSlot(body, value)) { return false }
+        let debug = ArrayList<ExprId>()
+        for (user in Users(body, value)) {
+            var scope = body.ReadBlock(body.ReadLink(user).parent).group
+            while (scope != group) {
+                let owner = body.ReadGroup(scope).ownerExpr
+                if (owner == ARENA_INVALID_ID) { break }
+                scope = body.ReadBlock(body.ReadLink(owner).parent).group
+            }
+            if (scope == group) { continue }
+            if (ArenaKind(body, user) != ExprKind.DEBUGEXPR) { return false }
+            debug.add(user)
+        }
+        EnsureUnfrozen(body)
+        for (user in debug) { body.RemoveExpr(user) }
+        let groups = ArrayList<GroupId>()
+        Groups(body, group, groups)
+        EraseLambdaBody(body, lambda, groups)
         return true
     }
 

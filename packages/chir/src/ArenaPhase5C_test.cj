@@ -389,6 +389,34 @@ class ArenaPhase5CTest {
         }
     }
 
+    @TestCase func marksThrowingAdditionOnlyWhereRangeProvesNoOverflow(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt64Ty()
+        let (fn, group, entry) = f.Func("boundedAdd", args: [ty])
+        let value = fn.GetParam(0)
+        let one = f.Lit(entry, ty, 1)
+        let limit = f.Lit(entry, ty, 10)
+        f.Binary(entry, ty, ExprKind.ADD, value, one, strategy: OverflowStrategy.THROWING)
+        let cond = f.Binary(entry, f.c.GetBoolTy(), ExprKind.LT, value, limit)
+        let bounded = f.b.CreateBlock(group)
+        let other = f.b.CreateBlock(group)
+        entry.AppendExpression(f.b.CreateBranch(cond, bounded, other, entry))
+        f.Binary(bounded, ty, ExprKind.ADD, value, one, strategy: OverflowStrategy.THROWING)
+        f.Exit(bounded)
+        f.Exit(other)
+
+        let pkg = f.Import()
+        let body = pkg.GetBody(0).getOrThrow()
+        let unproven = body.ReadBlock(0).lastExpr - 2
+        let proven = body.ReadBlock(1).firstExpr
+        @Expect(ArenaRangePropagation.RunOnPackage(pkg, 1), 1)
+        body.Freeze(verify: true)
+        @Assert(ArenaKind(body, unproven) == ExprKind.ADD && ArenaKind(body, proven) == ExprKind.ADD)
+        let tag = CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO
+        @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(unproven), tag, 0), 0u64)
+        @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(proven), tag, 0), 1u64)
+    }
+
     @TestCase func branchFactsDoNotLeakThroughJoin(): Unit {
         let f = Phase5Fixture()
         let ty = f.c.GetUInt64Ty()

@@ -222,7 +222,7 @@ public class ArenaCFGSimplify {
         if (ChirArenaVerifier.ShouldVerifyByDefault()) { ChirArenaVerifier.Verify(body) }
         return merged
     }
-    private static func PreserveSkipCheck(body: ChirFuncArena, pred: BlockId, term: ExprId, target: ValId): Unit {
+    static func PreserveSkipCheck(body: ChirFuncArena, pred: BlockId, term: ExprId, target: ValId): Unit {
         let value = body.ReadBlock(pred).value
         let span = body.ValueAnnotations(value)
         let tag = CHIRFB_ANNOTATION_SKIP_CHECK

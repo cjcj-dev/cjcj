@@ -309,13 +309,16 @@ class ArenaClosureInlinePerfTest {
         @Expect(f.LambdaEnvironments().size, 1)
     }
 
-    @TestCase
-    func methodHelperKeepsItsReceiverContext(): Unit {
+    private func CheckCallbackMethod(readsThis: Bool): Unit {
         let f = ClosureInlineFixture()
         let owner = f.Owner("CallbackRunner")
         let receiver = ArenaOptRef(f.types, f.types.ReadDefinition(owner).typeId)
         let (helper, helperEntry, params) = f.Function("applyMethod", [receiver, f.callback, f.int], f.int,
             owner: owner)
+        if (readsThis) {
+            let thisType = ClosureInlineType(f.types, TypeKind.TYPE_THIS, [])
+            let _ = f.Value(helper, helperEntry, ExprKind.GET_RTTI_STATIC, [], f.int, payload: [UInt64(thisType)])
+        }
         let applied = f.Value(helper, helperEntry, ExprKind.APPLY, [params[1], params[2]], f.int,
             payload: inlineApply)
         f.Exit(helper, helperEntry, applied)
@@ -330,11 +333,23 @@ class ArenaClosureInlinePerfTest {
 
         @Expect(f.Instructions(caller, ExprKind.LAMBDA).size, 0)
         let calls = f.Instructions(caller, ExprKind.APPLY)
-        @Assert(calls.size, 1)
-        @Expect(caller.ReadValue(caller.Operand(calls[0], 0)).meta, helper.FunctionId())
-        @Expect(caller.Operand(calls[0], 1), args[0])
-        @Expect(f.LambdaEnvironments().size, 1)
+        if (readsThis) {
+            @Assert(calls.size, 1)
+            @Expect(caller.ReadValue(caller.Operand(calls[0], 0)).meta, helper.FunctionId())
+            @Expect(caller.Operand(calls[0], 1), args[0])
+            @Expect(f.LambdaEnvironments().size, 1)
+        } else {
+            @Expect(calls.size, 0)
+            @Expect(f.Instructions(caller, ExprKind.ADD).size, 1)
+            @Expect(f.LambdaEnvironments().size, 0)
+        }
     }
+
+    @TestCase
+    func concreteMethodHelperInlinesItsCallback(): Unit { CheckCallbackMethod(false) }
+
+    @TestCase
+    func methodHelperKeepsItsReceiverContext(): Unit { CheckCallbackMethod(true) }
 
     @TestCase
     func throwingCallbackTargetsOriginalHandler(): Unit {

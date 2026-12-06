@@ -10,7 +10,8 @@ private let LLVM_POINTER_TYPE_KIND_FOR_INTRINSICS: Int32 = 12
 
 public func GenerateIntrinsic(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
     return GenerateIntrinsic(irBuilder, chirExpr.GetIntrinsicKind(), chirExpr.GetArgs(),
-        chirExpr.GetInstantiatedTypeArgs(), chirExpr.ResultType(), (chirExpr.Annotation(1) ?? 1) != 0,
+        chirExpr.GetInstantiatedTypeArgs(), chirExpr.ResultType(),
+        (chirExpr.Annotation(CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND) ?? 1) != 0,
         Some(chirExpr.TopLevelFunc()))
 }
 
@@ -543,7 +544,9 @@ private func GenerateVarrayIntrinsics(irBuilder: IRBuilder2, kind: IntrinsicKind
             indices.add(parameters[idx].GetRawValue())
             idx++
         }
-        irBuilder.CallVArrayIntrinsicIndexCheck(varrPtr, indices)
+        if (needArrayBoundCheck) {
+            irBuilder.CallVArrayIntrinsicIndexCheck(varrPtr, indices)
+        }
         let elementPtr = irBuilder.CreateVArrayGEP(varrPtr, indices, name: "varr.idx.get.gep")
         if (let Some(retTy) <- resultType) {
             let retCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), retTy)

@@ -555,8 +555,12 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: true, allocates: false)
     }
     if (optimize) {
+        small.RunBoxOpt()
         let targetPtrBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
         ArenaRangePropagation.RunOnPackage(arena, jobs, targetPtrBits: targetPtrBits, diag: Some(diag))
+        if (mergeBlocks && options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_RETURNS)) {
+            small.RunRedundantReturnRemoval()
+        }
         small.RunRemoveUnreachableBlocks(pointerBits: targetPtrBits)
         dump("RangePropagation")
         if (diag.GetErrorCount() != 0) { return false }
