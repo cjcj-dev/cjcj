@@ -559,6 +559,136 @@ public class ArenaPhase5BTest {
         @Expect(payload[4], 0u64)
     }
 
+    private func GenericVTableInterface(f: Phase5BFixture, name: String): (ClassType, GenericType) {
+        let def = f.b.CreateClassDef(f.pkg.GetName(), name, name, isClass: false)
+        f.pkg.AddClass(def)
+        let param = f.c.GetGenericTy(name + "_T", "T")
+        def.AddGenericTypeParam(param)
+        def.EnableAttr(Attribute.GENERIC)
+        let ty = f.c.GetClassTy(def, ArrayList<Type>([param]))
+        def.SetType(ty)
+        (ty, param)
+    }
+
+    private func VTableTestMethod(f: Phase5BFixture, owner: ClassType, name: String, symbol: String, param: Type,
+        modal!: ModalInfo = ModalInfo(), abstractMethod!: Bool = false): Function {
+        let receiver = f.c.GetRefTy(f.b.WithModal(owner, modal))
+        let sig = f.c.GetFuncTy(ArrayList<Type>([receiver, param]), f.c.GetBoolTy())
+        let method = f.b.CreateFunction(sig, symbol, srcCodeIdentifier: name)
+        method.EnableAttr(Attribute.PUBLIC)
+        if (abstractMethod) { method.EnableAttr(Attribute.ABSTRACT) }
+        owner.GetClassDef().AddMethod(method)
+        method
+    }
+
+    private func VTableImplementations(types: ChirTypeArena, owner: ClassType, parent: ClassType): Array<FuncId> {
+        let def = types.ReadDefinition(types.ImportDefinition(owner.GetClassDef()))
+        let parentId = types.ImportType(parent)
+        for (i in 0..def.vtables.len) {
+            let table = types.ReadVTable(types.DeclarationIdAt(def.vtables, i))
+            if (table.parent == parentId) {
+                return Array<FuncId>(Int64(table.methods.len), { j =>
+                    types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, UInt32(j))).implementation
+                })
+            }
+        }
+        []
+    }
+
+    @TestCase
+    public func modalGenericOperatorsReuseEqualAndNotEqualSlots(): Unit {
+        let f = Phase5BFixture()
+        let (equal, equalT) = GenericVTableInterface(f, "Equal")
+        let (notEqual, notEqualT) = GenericVTableInterface(f, "NotEqual")
+        let (equatable, equatableT) = GenericVTableInterface(f, "Equatable")
+        let (comparable, comparableT) = GenericVTableInterface(f, "Comparable")
+        let inheritedEqual = f.c.GetClassTy(equal.GetClassDef(), ArrayList<Type>([comparableT]))
+        let inheritedNotEqual = f.c.GetClassTy(notEqual.GetClassDef(), ArrayList<Type>([equatableT]))
+        comparable.GetClassDef().AddImplementedInterfaceTy(inheritedEqual)
+        equatable.GetClassDef().AddImplementedInterfaceTy(inheritedNotEqual)
+
+        let modes = [ModalInfo(), ModalInfo(CHIRMode.MUST), ModalInfo(CHIRMode.MAYBE)]
+        let equalMethods = ArrayList<Function>()
+        let equatableMethods = ArrayList<Function>()
+        for (i in 0..modes.size) {
+            let mode = modes[i]
+            let suffix = i.toString()
+            equalMethods.add(VTableTestMethod(f, equal, "==", "equal" + suffix, f.b.WithModal(equalT, mode),
+                modal: mode, abstractMethod: true))
+            VTableTestMethod(f, notEqual, "!=", "notEqual" + suffix, f.b.WithModal(notEqualT, mode),
+                modal: mode, abstractMethod: true)
+            equatableMethods.add(VTableTestMethod(f, equatable, "!=", "equatable" + suffix,
+                f.b.WithModal(equatableT, mode), modal: mode))
+            VTableTestMethod(f, comparable, "<", "less" + suffix, f.b.WithModal(comparableT, mode),
+                modal: mode, abstractMethod: true)
+            VTableTestMethod(f, comparable, ">", "greater" + suffix, f.b.WithModal(comparableT, mode),
+                modal: mode, abstractMethod: true)
+        }
+        let localT = f.b.WithModal(comparableT, modes[2])
+        let equalMaybe = VTableTestMethod(f, comparable, "==", "comparableEqual", localT, modal: modes[2])
+
+        let pkg = f.Import()
+        let types = pkg.typeArena
+        let imported = types.ReadType(types.ImportType(localT))
+        let plain = types.ReadType(types.ImportType(comparableT))
+        @Assert(imported.binderId != plain.binderId)
+        @Assert(imported.nameId, plain.nameId)
+        ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
+
+        @Expect(VTableImplementations(types, comparable, comparable).size, 6)
+        @Expect(VTableImplementations(types, comparable, inheritedEqual),
+            [types.PreparedFunction(equalMethods[0]), types.PreparedFunction(equalMethods[1]),
+                types.PreparedFunction(equalMaybe)])
+        @Expect(VTableImplementations(types, equatable, equatable).size, 0)
+        @Expect(VTableImplementations(types, equatable, inheritedNotEqual),
+            equatableMethods.toArray().map({ method => types.PreparedFunction(method) }))
+    }
+
+    @TestCase
+    public func nestedModalGenericOverridesKeepDistinctOverloads(): Unit {
+        let f = Phase5BFixture()
+        let (base, baseT) = GenericVTableInterface(f, "NestedBase")
+        let (child, childT) = GenericVTableInterface(f, "NestedChild")
+        let inherited = f.c.GetClassTy(base.GetClassDef(), ArrayList<Type>([childT]))
+        child.GetClassDef().AddImplementedInterfaceTy(inherited)
+        let option = f.b.CreateEnumDef(f.pkg.GetName(), "Option")
+        f.pkg.AddEnum(option)
+        let optionT = f.c.GetGenericTy("Option_T", "T")
+        option.AddGenericTypeParam(optionT)
+        option.SetType(f.c.GetEnumTy(option, ArrayList<Type>([optionT])))
+        let nested = { ty: Type =>
+            f.c.GetTupleTy(ArrayList<Type>([f.c.GetEnumTy(option, ArrayList<Type>([ty])), f.c.GetRawArrayTy(ty),
+                f.c.GetFuncTy(ArrayList<Type>([ty]), f.c.GetBoolTy()), f.c.GetRefTy(ty), f.c.GetBoxTy(ty)]))
+        }
+        let maybe = ModalInfo(CHIRMode.MAYBE)
+        let declared = nested(f.b.WithModal(baseT, maybe))
+        let local = f.b.WithModal(childT, maybe)
+        let other = f.c.GetGenericTy("NestedChild_U", "U", modal: maybe)
+        let names = ["same", "must", "plain", "otherName"]
+        let params: Array<Type> = [nested(local), nested(f.b.WithModal(childT, ModalInfo(CHIRMode.MUST))),
+            nested(childT), nested(other)]
+        let originals = ArrayList<Function>()
+        let overrides = ArrayList<Function>()
+        for (i in 0..names.size) {
+            let name = names[i]
+            originals.add(VTableTestMethod(f, base, name, "base_" + name, declared, abstractMethod: true))
+            overrides.add(VTableTestMethod(f, child, name, "child_" + name, params[i]))
+        }
+
+        let pkg = f.Import()
+        let types = pkg.typeArena
+        ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
+        let own = VTableImplementations(types, child, child)
+        let inheritedMethods = VTableImplementations(types, child, inherited)
+        @Assert(inheritedMethods.size, names.size)
+        @Expect(inheritedMethods[0], types.PreparedFunction(overrides[0]))
+        @Expect(!own.contains(types.PreparedFunction(overrides[0])))
+        for (i in 1..names.size) {
+            @Expect(inheritedMethods[i], types.PreparedFunction(originals[i]))
+            @Expect(own.contains(types.PreparedFunction(overrides[i])))
+        }
+    }
+
     @TestCase
     public func genericOverrideThroughInterfaceExtendKeepsOffsetAndSourceAbi(): Unit {
         let compile = { jobs: Int64 =>

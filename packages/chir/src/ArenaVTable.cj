@@ -670,7 +670,7 @@ public class ArenaVTable {
         if (pattern == ARENA_INVALID_ID || actual == ARENA_INVALID_ID) { return false }
         let lhs = types.ReadType(pattern)
         if (ArenaTypeIs(types, pattern, TypeKind.TYPE_GENERIC)) {
-            if (let Some(previous) <- bindings.get(lhs.binderId)) { return previous == actual }
+            if (let Some(previous) <- bindings.get(lhs.binderId)) { return ArenaOptSameType(types, previous, actual) }
             bindings[lhs.binderId] = actual
             return true
         }
@@ -786,13 +786,16 @@ private func VTableAnnotation(pkg: ChirArenaPackage, extra: WireDeclExtra, kind:
 
 private func VTableParamEquivalent(pkg: ChirArenaPackage, decl: ChirTypeId, actual: ChirTypeId): Bool {
     let types = pkg.typeArena
-    if (decl == actual || ArenaOptKind(types, actual, TypeKind.TYPE_NOTHING) ||
-        VTableUnbox(types, decl) == actual || VTableUnbox(types, actual) == decl) { return true }
+    if (ArenaOptSameType(types, decl, actual) || ArenaOptKind(types, actual, TypeKind.TYPE_NOTHING)) { return true }
+    let declUnboxed = VTableUnbox(types, decl)
+    if (declUnboxed != decl && ArenaOptSameType(types, declUnboxed, actual)) { return true }
+    let actualUnboxed = VTableUnbox(types, actual)
+    if (actualUnboxed != actual && ArenaOptSameType(types, decl, actualUnboxed)) { return true }
     let child = types.ReadType(ArenaOptStripRefs(types, actual))
     let parent = ArenaOptStripRefs(types, decl)
     let base = types.ReadType(parent)
     if (child.defId == ARENA_INVALID_ID || base.defId == ARENA_INVALID_ID || child.argLen != 0 ||
-        base.argLen == 0 || types.ReadDefinition(child.defId).superClass != parent) { return false }
+        base.argLen == 0 || !ArenaOptSameType(types, types.ReadDefinition(child.defId).superClass, parent)) { return false }
     for (id in [child.defId, base.defId]) {
         if (!VTableAttr(types.ReadDefinition(id), Attribute.ABSTRACT)) { return false }
         let extra = pkg.wireMetadata.defs.get(id) ?? return false
@@ -932,7 +935,7 @@ private class VTableGenerator {
         }
         let childDeref = ArenaOptStripRefs(types, child)
         let parentDeref = ArenaOptStripRefs(types, parent)
-        if (childDeref == parentDeref) { return child == parent }
+        if (ArenaOptSameType(types, childDeref, parentDeref)) { return ArenaOptSameType(types, child, parent) }
         if (ArenaOptKind(types, childDeref, TypeKind.TYPE_NOTHING) || parentDeref == anyTypeId) { return true }
         if (ArenaOptKind(types, childDeref, TypeKind.TYPE_INVALID) ||
             ArenaOptKind(types, parentDeref, TypeKind.TYPE_INVALID) || ArenaOptKind(types, parentDeref, TypeKind.TYPE_GENERIC)) {
@@ -972,7 +975,8 @@ private class VTableGenerator {
             let pending = ArrayList<ChirTypeId>([childDeref])
             while (!pending.isEmpty()) {
                 for (ancestor in InstanceParents(pending.remove(at: pending.size - 1), checking)) {
-                    if (ancestor == parentDeref || ArenaOptBind(types, parentDeref, ancestor, VTableBindings())) {
+                    if (ArenaOptSameType(types, ancestor, parentDeref) ||
+                        ArenaOptBind(types, parentDeref, ancestor, VTableBindings())) {
                         return true
                     }
                     if (seen.add(ancestor)) { pending.add(ancestor) }
@@ -1084,7 +1088,9 @@ private class VTableGenerator {
                 if (ArenaFuncSigIsMatched(pkg, entries[i], method)) {
                     entries[i] = VTableOverride(entries[i], method)
                     if (add && (!ArenaOptKind(types, method.parent, TypeKind.TYPE_CLASS) ||
-                        (method.parent != parent && IsAncestor(method.parent, parent)))) { add = false }
+                        (!ArenaOptSameType(types, method.parent, parent) && IsAncestor(method.parent, parent)))) {
+                        add = false
+                    }
                     break
                 }
             }
@@ -1101,7 +1107,10 @@ private class VTableGenerator {
         let def = types.ReadDefinition(types.ReadType(child).defId)
         let bindings = VTableBindings()
         ArenaOptBind(types, def.typeId, child, bindings)
-        Ancestors(def, bindings).contains(parent)
+        for (ancestor in Ancestors(def, bindings)) {
+            if (ArenaOptSameType(types, ancestor, parent)) { return true }
+        }
+        false
     }
 
     private func MergeMethods(rows: VTableRows, def: DefSlot, bindings: VTableBindings, parent: ChirTypeId): Unit {

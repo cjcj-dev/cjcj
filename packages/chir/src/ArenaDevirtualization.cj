@@ -75,6 +75,23 @@ func ArenaOptSameTypeIgnoringModal(types: ChirTypeReader, a: ChirTypeId, b: Chir
     return true
 }
 
+func ArenaOptSameType(types: ChirTypeReader, a: ChirTypeId, b: ChirTypeId): Bool {
+    if (a == b) { return true }
+    if (a == ARENA_INVALID_ID || b == ARENA_INVALID_ID) { return false }
+    let left = types.ReadType(a)
+    var right = types.ReadType(b)
+    // Importing a modal variant and applying its modal during substitution can
+    // produce separate binders for the same named generic.
+    if (left.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) && left.nameId != ARENA_INVALID_ID) {
+        right.binderId = left.binderId
+    }
+    if (!ArenaSameTypeDescriptor(left, right) || left.argLen != right.argLen) { return false }
+    for (i in 0..left.argLen) {
+        if (!ArenaOptSameType(types, types.TypeArgument(a, i), types.TypeArgument(b, i))) { return false }
+    }
+    return true
+}
+
 func ArenaOptSubstitute(types: ChirTypeArena, id: ChirTypeId, bindings: HashMap<ChirTypeId, ChirTypeId>): ChirTypeId {
     if (id == ARENA_INVALID_ID || bindings.isEmpty()) { return id }
     if (let Some(mapped) <- bindings.get(id)) { return mapped }
