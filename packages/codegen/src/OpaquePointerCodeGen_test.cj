@@ -12,12 +12,13 @@ import std.unittest.testmacro.*
 
 @Test
 class OpaquePointerCodeGenTest {
-    private func Module(b: CHIRBuilder, pkg: Package, debug!: Bool = false): CGModule {
+    private func Module(b: CHIRBuilder, pkg: Package, debug!: Bool = false,
+        arch!: ArchType = ArchType.X86_64): CGModule {
         let options = GlobalOptions()
         options.enableCompileDebug = debug
         options.target = TripleInfo()
-        options.target.arch = ArchType.X86_64
-        options.target.os = OSType.LINUX
+        options.target.arch = arch
+        options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
         let context = TestCodeGenContext(CHIRData(b.context, pkg), options, false, DiagnosticEngine())
         return CGModule(SubCHIRPackage(1), context)
     }
@@ -83,6 +84,95 @@ class OpaquePointerCodeGenTest {
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func objectTypeInfoLoadIsInvariant(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("object_type_info"))
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx)]))
+            let fn = module.GetOrInsertFunction("read_header", signature)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let ti = ir.GetTypeInfoFromObject(unsafe { LLVMGetParam(fn, 0u32) })
+            ir.CreateRetVoid()
+            @Assert(VerifiedIR(module).contains("load ptr, ptr addrspace(1)"))
+            @Expect(LLVMGetInstructionMetadata(ctx, ti, "invariant.load").isSome())
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func localClassAllocationMarksFinalizerFirst(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("local_finalizer")
+        let object = b.CreateClassDef("std.core", "Object", "Object")
+        let objectTy = c.GetClassTy(object, ArrayList<Type>())
+        object.SetType(objectTy)
+        c.SetObjectTy(Some(objectTy))
+        let resource = b.CreateClassDef(pkg.GetName(), "Resource")
+        let resourceTy = c.GetClassTy(resource, ArrayList<Type>())
+        resource.SetType(resourceTy)
+        resource.SetSuperClassTy(objectTy)
+        pkg.AddClass(resource)
+        let receiver = c.GetRefTy(resourceTy)
+        let finalizer = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([receiver]), c.GetUnitTy()), "finalizeResource")
+        finalizer.SetFuncKind(FuncKind.FINALIZER)
+        finalizer.SetOuterDeclaredOrExtendedDef(resource)
+        resource.AddMethod(finalizer)
+        b.CreateParameter(receiver, INVALID_LOCATION, finalizer)
+        let module = Module(b, pkg)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArrayList<LLVMTypeRef>())
+            let fn = module.GetOrInsertFunction("allocate_local", signature)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let modal = ModalInfo(CHIRMode.MUST)
+            let plain = ir.CallClassIntrinsicAlloc(c.GetClassTy(object, ArrayList<Type>(), modal: modal))
+            let alloc = ir.CallClassIntrinsicAlloc(c.GetClassTy(resource, ArrayList<Type>(), modal: modal))
+            ir.CreateRetVoid()
+            @Assert(VerifiedIR(module).contains("@llvm.cj.malloc.local.object("))
+            @Expect(LLVMGetInstructionMetadata(ctx, plain, "MallocType").isNone())
+            let node = LLVMGetInstructionMetadata(ctx, alloc, "MallocType")
+            @Assert(node.isSome())
+            @Expect(LLVMGetMDStringValue(LLVMGetMDNodeOperands(node.getOrThrow())[0]).getOrThrow(), "HasFinalizer")
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func arrayDebugInfoUsesPaddedObjectHeader(): Unit {
+        for ((arch, pointerBits) in [(ArchType.WASM32, "32"), (ArchType.X86_64, "64")]) {
+            let b = CHIRBuilder(CHIRContext())
+            let c = b.context
+            let pkg = b.CreatePackage("array_debug_layout")
+            let array = b.CreateGlobalVar(c.GetRefTy(c.GetRawArrayTy(c.GetInt64Ty())), "values",
+                srcCodeIdentifier: "values", packageName: pkg.GetName())
+            array.SetDebugLocation(DebugLocation("/fixture/array_layout.cj", 1u32, Position(1u32, 1u32),
+                Position(1u32, 6u32)))
+            let module = Module(b, pkg, debug: true, arch: arch)
+            try {
+                module.GetDIBuilder().getOrThrow().CreateGlobalVar(array)
+                let lines = VerifiedIR(module).split("\n")
+                let header = lines.filter({ line => line.contains("DW_TAG_member, name: \"$ti\"") }).toArray()
+                let length = lines.filter({ line => line.contains("DW_TAG_member, name: \"size\"") }).toArray()
+                @Assert(header.size, 1)
+                @Assert(length.size, 1)
+                @Expect(header[0].contains("size: " + pointerBits + ","))
+                @Expect(length[0].contains("size: 64, offset: 64"))
+            } finally {
+                module.Clear()
+                module.GetCGContext().GetCGPkgContext().Clear()
+            }
         }
     }
 
@@ -274,6 +364,135 @@ class OpaquePointerCodeGenTest {
                 } else {
                     @Expect(!body.contains("gcwrite.agg.tmp"))
                 }
+            }
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func typedAggregateStoresReadMutableStaticSources(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("typed_aggregate_source")
+        let record = b.CreateStructDef(pkg.GetName(), "RefRecord")
+        let recordTy = c.GetStructTy(record, ArrayList<Type>())
+        record.SetType(recordTy)
+        record.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(c.GetInt64Ty()))))
+        pkg.AddStruct(record)
+        let module = Module(b, pkg)
+        try (ir = IRBuilder2(module),
+            sourceName = unsafe { LibC.mallocCString("mutable_source") }.asResource(),
+            destName = unsafe { LibC.mallocCString("mutable_dest") }.asResource()) {
+            let ctx = module.GetLLVMContext()
+            let handle = module.GetLLVMModule().getOrThrow()
+            let layout = CGType.GetOrCreate(module, recordTy).GetLLVMType()
+            let refCGType = CGType.GetOrCreate(module, c.GetRefTy(recordTy))
+            let source = unsafe { LLVMAddGlobal(handle.raw, layout, sourceName.value) }
+            let dest = unsafe { LLVMAddGlobal(handle.raw, layout, destName.value) }
+            unsafe {
+                LLVMSetInitializer(source, LLVMConstNull(layout))
+                LLVMSetInitializer(dest, LLVMConstNull(layout))
+            }
+            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArrayList<LLVMTypeRef>())
+            for ((name, toStack) in [("to_stack", true), ("to_static", false), ("stack_to_stack", true)]) {
+                let fn = module.GetOrInsertFunction(name, signature)
+                SetCangjieGC(fn)
+                ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+                let slot = if (toStack) { ir.CreateEntryAlloca(layout, name: "dest") } else { dest }
+                let input = if (name == "stack_to_stack") { ir.CreateEntryAlloca(layout, name: "src") } else { source }
+                CreateTypedStoreForAddress(ir, CGValue(input, refCGType), CGValue(slot, refCGType))
+                ir.CreateRetVoid()
+            }
+            let text = VerifiedIR(module)
+            let stack = text.split("@to_stack(")[1].split("\n}")[0]
+            @Expect(stack.contains("gcread.static.struct.i64(ptr %dest, ptr @mutable_source,"))
+            let staticBody = text.split("@to_static(")[1].split("\n}")[0]
+            @Expect(staticBody.contains("gcread.static.struct.i64(ptr %gcwrite.agg.tmp, ptr @mutable_source,"))
+            @Expect(staticBody.contains("gcwrite.static.struct.i64(ptr @mutable_dest, ptr %gcwrite.agg.tmp,"))
+            let plain = text.split("@stack_to_stack(")[1].split("\n}")[0]
+            @Expect(plain.contains("load ptr addrspace(1)"))
+            @Expect(!plain.contains("llvm.memcpy"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func rawArrayLiteralReadsMutableStaticAggregate(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("raw_array_static_source")
+        let record = b.CreateStructDef(pkg.GetName(), "RefRecord")
+        let recordTy = c.GetStructTy(record, ArrayList<Type>())
+        record.SetType(recordTy)
+        record.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(c.GetInt64Ty()))))
+        pkg.AddStruct(record)
+        let source = b.CreateGlobalVar(c.GetRefTy(recordTy), "mutable_source", packageName: pkg.GetName())
+        let arrayTy = c.GetRefTy(c.GetRawArrayTy(recordTy))
+        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([arrayTy]), c.GetVoidTy()), "init_elements")
+        let array = b.CreateParameter(arrayTy, INVALID_LOCATION, fn)
+        let group = b.CreateBlockGroup(fn)
+        fn.InitBody(group)
+        let bb = b.CreateBlock(group)
+        group.SetEntryBlock(bb)
+        bb.AppendNonTerminatorExpression(b.CreateRawArrayLiteralInit(c.GetUnitTy(), array, ArrayList<Value>([source]), bb))
+        bb.AppendTerminator(b.CreateExit(None, bb))
+        let module = Module(b, pkg)
+        try {
+            EmitFunctionIR(module, fn)
+            let calls = VerifiedIR(module).split("\n").filter({ line => line.contains("call void @llvm.cj.gc") }).toArray()
+            @Assert(calls.size, 2)
+            @Expect(calls[0].contains("gcread.static.struct"))
+            @Expect(calls[0].contains("mutable_source"))
+            @Expect(calls[1].contains("gcwrite.struct"))
+            @Expect(calls[1].contains("ptr %gcwrite.agg.tmp,"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func heapAggregateStoreReadsSourceBeforeWriting(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("heap_aggregate_source"))
+        try (ir = IRBuilder2(module), name = unsafe { LibC.mallocCString("mutable_source") }.asResource()) {
+            let ctx = module.GetLLVMContext()
+            let ref = CGType.GetRefType(ctx)
+            let layout = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([ref]))
+            let handle = module.GetLLVMModule().getOrThrow()
+            let global = unsafe { LLVMAddGlobal(handle.raw, layout, name.value) }
+            unsafe { LLVMSetInitializer(global, LLVMConstNull(layout)) }
+            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArrayList<LLVMTypeRef>([ref, ref]))
+            for ((fnName, staticSource) in [("static_to_heap", true), ("heap_to_heap", false)]) {
+                let fn = module.GetOrInsertFunction(fnName, signature)
+                SetCangjieGC(fn)
+                ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+                let owner = unsafe { LLVMGetParam(fn, 0u32) }
+                let dest = ir.GetPayloadFromObject(owner)
+                let source = if (staticSource) { global } else {
+                    ir.GetPayloadFromObject(unsafe { LLVMGetParam(fn, 1u32) })
+                }
+                ir.StoreHeapPayload(layout, owner, dest, source)
+                ir.CreateRetVoid()
+            }
+            let text = VerifiedIR(module)
+            for ((fnName, read) in [("static_to_heap", "gcread.static.struct"), ("heap_to_heap", "gcread.struct")]) {
+                let body = text.split("@" + fnName + "(")[1].split("\n}")[0]
+                let calls = body.split("\n").filter({ line => line.contains("call void @llvm.cj.gc") }).toArray()
+                @Assert(calls.size, 2)
+                @Expect(calls[0].contains(read))
+                @Expect(calls[0].contains("ptr %gcwrite.agg.tmp,"))
+                if (fnName == "heap_to_heap") {
+                    @Expect(calls[0].contains("ptr addrspace(1) %1, ptr addrspace(1) "))
+                }
+                @Expect(calls[1].contains("gcwrite.struct"))
+                @Expect(calls[1].contains("ptr %gcwrite.agg.tmp,"))
             }
         } finally {
             module.Clear()

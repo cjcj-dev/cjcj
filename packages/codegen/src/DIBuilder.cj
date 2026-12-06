@@ -907,10 +907,10 @@ public class DIBuilder {
         let arrayLayout = (CGType.GetOrCreate(cgMod, arrTy) as CGArrayType).getOrThrow().GetLayoutType()
         // when arrayLayout is nullptr, means this rawArray is not sized.
         let arrayLayoutSize = if (arrayLayout.isNull()) { 64u64 } else { GetTypeSize(arrayLayout) }
-        // %ArrayBase is not include object now, so we should add 64bit for the object.
-        let totalSize = 64u64 + arrayLayoutSize + GetSizeInBits(elemType)
+        // %ArrayBase describes the payload after the object header.
+        let totalSize = RuntimeLayout.ObjectHeaderSize * 8u64 + arrayLayoutSize + GetSizeInBits(elemType)
         // Array type is a temporary type which do no have fixed definition file nor line.
-        // type struct: {klass*, i32 arrayLength, [0 x T]}, where 'klass*' is invisible for user.
+        // The TypeInfo pointer is artificial. The payload begins with an i64 length.
         var fwdDecl = createForwardStruct(scope, arrayTypeName, diFile, 0u32,
             totalSize, 0u32, FlagZero, identifier)
         if (arrayLayout.isNull()) {
@@ -925,13 +925,19 @@ public class DIBuilder {
     // Array.Type has 3 elements.
     private func CreateArrayMemberType(arrTy: RawArrayType, fwdDecl: LLVMMetadataRef,
         elements: ArrayList<LLVMMetadataRef>, arrayLayout: LLVMTypeRef): Unit {
-        let pointerSize = GetSizeInBits(CreateRefType())
+        let typeInfoType = CreateRefType()
+        let typeInfoPointer = if (cgMod.GetCGContext().GetCompileOptions().target.IsWasm()) {
+            CreatePointerType(unsafe { LLVMSelfhostDIDerivedTypeGetBaseType(typeInfoType) },
+                sizeInBits: UInt64(cgMod.GetPointerSize()) * 8u64)
+        } else {
+            typeInfoType
+        }
         let sizeType = createBasicType("Int64", 64u64, DW_ATE_unsigned) // int64 type : size.
         CJC_ASSERT(!sizeType.isNull())
-        elements.add(createMemberType(fwdDecl, "$ti", defaultFile, 0u32, pointerSize, 0u32, 0u64,
-            FlagArtificial, CreateRefType()))
+        elements.add(createMemberType(fwdDecl, "$ti", defaultFile, 0u32, GetSizeInBits(typeInfoPointer), 0u32, 0u64,
+            FlagArtificial, typeInfoPointer))
         elements.add(createMemberType(fwdDecl, "size", defaultFile, 0u32, GetSizeInBits(sizeType), 0u32,
-            pointerSize, FlagZero, sizeType))
+            RuntimeLayout.ArrayLengthOffset * 8u64, FlagZero, sizeType))
         // Offset for element is size of ArrayBase for chir2llvm.
         let elemTy = arrTy.GetElementType()
         var elemType = GetOrCreateType(elemTy)
@@ -941,7 +947,7 @@ public class DIBuilder {
         }
         let bitInSize = GetSizeInBits(elemType)
         // layout is %ArrayBase, which is behind an object.
-        let offset = cgMod.GetOffsetOfElement(arrayLayout, 1u32) * 8u64 + 64u64
+        let offset = (RuntimeLayout.ObjectHeaderSize + cgMod.GetOffsetOfElement(arrayLayout, 1u32)) * 8u64
         let align = cgMod.GetABITypeAlignment(arrayLayout)
         elements.add(createMemberType(fwdDecl, "elements", defaultFile, 0u32, bitInSize, align, offset,
             FlagZero, elemType))

@@ -755,8 +755,9 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
                     irBuilder.CallGCWriteAgg(thisLLVMType, ArrayList<LLVMValueRef>(
                         [thisParamWithTI, payloadPtr, load, size64]))
                 } else {
+                    let sourceBase: Option<LLVMValueRef> = if (basePtr.isNull()) { None } else { Some(basePtr) }
                     irBuilder.CallGCWriteAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                        [thisParamWithTI, payloadPtr, thisParamWithoutTI, size64]))
+                        [thisParamWithTI, payloadPtr, thisParamWithoutTI, size64]), sourceBase: sourceBase)
                 }
             } else {
                 irBuilder.CallGCWriteGenericPayloadFromSrc(

@@ -1408,7 +1408,7 @@ public class IRBuilder2 <: Resource {
         let loaded = CreateLoad(elementType, cgVal.GetRawValue(), name: name)
         if (originalType.IsEnum()) {
             LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "untrusted_ref",
-                LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
+                GetCGContext().GetEmptyMDTuple())
         }
         return loaded
     }
@@ -1961,8 +1961,7 @@ public class IRBuilder2 <: Resource {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
         }
         if (IsTypeContainsRef(structType)) {
-            let source = ReadManagedAggregateSourceIfNeeded(value.GetRawValue(), structType, size)
-            return CallGCWriteAgg(structType, ArrayList<LLVMValueRef>([baseObject, dest, source, size]))
+            return CallGCWriteAgg(structType, ArrayList<LLVMValueRef>([baseObject, dest, value.GetRawValue(), size]))
         }
         CopyNativeAggregate(structType, value.GetRawValue(), dest)
         return LLVMNullValue()
@@ -1982,8 +1981,8 @@ public class IRBuilder2 <: Resource {
         return LLVMNullValue()
     }
 
-    private func ReadManagedAggregateSourceIfNeeded(source: LLVMValueRef, structType: LLVMTypeRef,
-        size: LLVMValueRef): LLVMValueRef {
+    internal func ReadManagedAggregateSourceIfNeeded(source: LLVMValueRef, structType: LLVMTypeRef,
+        size: LLVMValueRef, sourceBase!: Option<LLVMValueRef> = None): LLVMValueRef {
         let sourceRoot = unsafe { LLVMSelfhostStripInBoundsOffsets(source) }
         let isGlobal = !unsafe { LLVMIsAGlobalVariable(sourceRoot) }.isNull()
         if (isGlobal) {
@@ -1994,11 +1993,16 @@ public class IRBuilder2 <: Resource {
             return source
         }
         let temp = CreateEntryAlloca(structType, name: "gcwrite.agg.tmp")
+        // The native CJ IR verifier requires cj.memset on struct roots.
+        if (unsafe { LLVMGetTypeKind(structType) } == LLVM_STRUCT_TYPE_KIND &&
+            !GetCGContext().GetCompileOptions().target.IsWasm()) {
+            CreateCJMemSetStructWith0(temp)
+        }
         if (isGlobal) {
             CallGCReadStaticAgg(structType, ArrayList<LLVMValueRef>([temp, source, size]))
         } else {
-            let sourceBase = GetTrackedManagedBase(source) ?? source
-            CallGCReadStruct(temp, sourceBase, source, size, structType)
+            let base = sourceBase ?? GetTrackedManagedBase(source) ?? source
+            CallGCReadAgg(structType, ArrayList<LLVMValueRef>([temp, base, source, size]))
         }
         return temp
     }
@@ -3867,8 +3871,7 @@ public class IRBuilder2 <: Resource {
         let ptr = CreateStructGEP(typeInfoType, CreateBitCast(typeInfo, typeInfoPtrType),
             UInt32(TypeInfoLayout.uuidIndex), name: "ti.uuid")
         let uuid = CreateLoad(unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }, ptr, name: "ti.uuid")
-        LLVMSetInstructionMetadata(GetLLVMContext(), uuid, "invariant.load",
-            LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
+        LLVMSetInstructionMetadata(GetLLVMContext(), uuid, "invariant.load", GetCGContext().GetEmptyMDTuple())
         return uuid
     }
 
@@ -3878,8 +3881,7 @@ public class IRBuilder2 <: Resource {
         let ptr = CreateStructGEP(typeInfoType, CreateBitCast(typeInfo, typeInfoPtrType),
             UInt32(TypeInfoLayout.typeIndex), name: "ti.kind")
         let kind = CreateLoad(unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }, ptr, name: "ti.kind")
-        LLVMSetInstructionMetadata(GetLLVMContext(), kind, "invariant.load",
-            LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
+        LLVMSetInstructionMetadata(GetLLVMContext(), kind, "invariant.load", GetCGContext().GetEmptyMDTuple())
         return kind
     }
 
@@ -4699,7 +4701,8 @@ public class IRBuilder2 <: Resource {
         return CreateMemCpy(dest, align, address, align, size)
     }
 
-    public func CallGCWriteAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>): LLVMValueRef {
+    public func CallGCWriteAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>,
+        sourceBase!: Option<LLVMValueRef> = None): LLVMValueRef {
         CJC_ASSERT(args.size == 4)
         let sizeValue = args[3]
         let sizeType = unsafe { LLVMTypeOf(sizeValue) }
@@ -4711,15 +4714,17 @@ public class IRBuilder2 <: Resource {
         CheckNoWriteBarrierRec()
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let destPtrTy = unsafe { LLVMPointerType(i8Type, 1u32) }
-        args[2] = MaterializeAggSource(args[2])
+        // Both the write barrier and Wasm box initialization need plain source slots.
+        let address = MaterializeAggSource(args[2])
+        let source = ReadManagedAggregateSourceIfNeeded(address, structType, sizeValue, sourceBase: sourceBase)
         if (GetCGContext().GetCompileOptions().target.IsWasm() &&
             DirectCalleeName(args[0]) == MALLOC_OBJECT_INTRINSIC_NAME &&
             unsafe { LLVMSelfhostIsConstantInt(sizeValue) } != 0 &&
             unsafe { LLVMConstIntGetZExtValue(sizeValue) } == cgMod.GetTypeSize(structType) &&
-            InitializeWasmBox(structType, args[2], args[0], args[1])) {
+            InitializeWasmBox(structType, source, args[0], args[1])) {
             return unsafe { LLVMGetLastInstruction(GetInsertBlock()) }
         }
-        let sourceRawTy = unsafe { LLVMTypeOf(args[2]) }
+        let sourceRawTy = unsafe { LLVMTypeOf(source) }
         let sourceAddrSpace = if (!sourceRawTy.isNull() && unsafe { LLVMGetTypeKind(sourceRawTy) } == 12) {
             unsafe { LLVMGetPointerAddressSpace(sourceRawTy) }
         } else {
@@ -4733,7 +4738,7 @@ public class IRBuilder2 <: Resource {
         let fixedArgs = ArrayList<LLVMValueRef>()
         fixedArgs.add(CreatePointerCast(args[0], CGType.GetRefType(GetLLVMContext()), name: "gcwrite.agg.base"))
         fixedArgs.add(CreatePointerCast(args[1], destPtrTy, name: "gcwrite.agg.dest"))
-        fixedArgs.add(CreatePointerCast(args[2], sourcePtrTy, name: "gcwrite.agg.source"))
+        fixedArgs.add(CreatePointerCast(source, sourcePtrTy, name: "gcwrite.agg.source"))
         fixedArgs.add(CreateZExtOrTrunc(sizeValue, i64Type, name: "gcwrite.agg.size"))
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcwrite.struct", overloadedTypes, fixedArgs)
         SetAggTypeMetadata(call, structType)
@@ -5014,7 +5019,7 @@ public class IRBuilder2 <: Resource {
             field.Result().getOrThrow().GetType().getOrThrow()) as CGEnumType)) {
             if (enumCGType.IsOptionLikeRef()) {
                 LLVMSetInstructionMetadata(GetLLVMContext(), resultValue, "untrusted_ref",
-                    LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
+                    GetCGContext().GetEmptyMDTuple())
             }
         }
         return resultValue
@@ -6610,7 +6615,7 @@ public class IRBuilder2 <: Resource {
             }
             if (IsSizeTrustedInCompileUnit(cgMod, classTy)) {
                 LLVMSetInstructionMetadata(GetLLVMContext(), objectValue, "TrustedSize",
-                    LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
+                    GetCGContext().GetEmptyMDTuple())
             }
         }
         return objectValue
@@ -6669,6 +6674,9 @@ public class IRBuilder2 <: Resource {
         CJC_ASSERT(!classTy.IsAutoEnvBase())
         let classDef = classType.GetClassDef()
         let mallocType = ArrayList<LLVMMetadataRef>()
+        if (classDef.GetFinalizer().isSome()) {
+            mallocType.add(LLVMCreateMDString(GetLLVMContext(), "HasFinalizer"))
+        }
         if (IsCoreFutureClass(classDef) || IsSyncRelatedClass(classDef) || IsWeakRefClass(classDef)) {
             let name = match (classDef.GetSrcCodeIdentifier()) {
                 case "ReferenceMutex" => "Mutex"
@@ -6844,8 +6852,7 @@ public class IRBuilder2 <: Resource {
             UInt32(TypeInfoLayout.alignIndex), name: "ti.align")
         let alignValue = CreateLoad(unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }, ptr,
             name: "ti.align")
-        LLVMSetInstructionMetadata(GetLLVMContext(), alignValue, "invariant.load",
-            LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
+        LLVMSetInstructionMetadata(GetLLVMContext(), alignValue, "invariant.load", GetCGContext().GetEmptyMDTuple())
         let nonRefAlign = CreateSExt(alignValue, targetType)
         CreateBr(blocks[2])
         SetInsertPoint(blocks[2])
@@ -6877,8 +6884,7 @@ public class IRBuilder2 <: Resource {
                 LLVMBuildLoad2(builder.raw, LLVMInt32TypeInContext(GetLLVMContext().raw), ptr, nameCString.value)
             }
         }
-        LLVMSetInstructionMetadata(GetLLVMContext(), sizeValue, "invariant.load",
-            LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
+        LLVMSetInstructionMetadata(GetLLVMContext(), sizeValue, "invariant.load", GetCGContext().GetEmptyMDTuple())
         if (!cacheMap.contains(blockKey)) {
             cacheMap[blockKey] = HashMap<UIntNative, LLVMValueRef>()
         }
@@ -7083,8 +7089,7 @@ public class IRBuilder2 <: Resource {
         try (typeArgsName = InstructionName("")) {
             typeArgsRaw = unsafe { LLVMBuildLoad2(builder.raw, i8PtrType, typeArgsPtr, typeArgsName.value) }
         }
-        let metadata = LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>())
-        LLVMSetInstructionMetadata(GetLLVMContext(), typeArgsRaw, "invariant.load", metadata)
+        LLVMSetInstructionMetadata(GetLLVMContext(), typeArgsRaw, "invariant.load", GetCGContext().GetEmptyMDTuple())
         var typedTypeArgs = LLVMNullValue()
         try (typedTypeArgsName = InstructionName("")) {
             typedTypeArgs = unsafe {
@@ -7103,8 +7108,7 @@ public class IRBuilder2 <: Resource {
         let namePtr = CreateStructGEP(typeInfoType, typedTypeInfo, UInt32(TypeInfoLayout.typeInfoNameIndex))
         let nameType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
         let typeInfoName = CreateLoad(nameType, namePtr, name: "ti.typeInfoName")
-        LLVMSetInstructionMetadata(GetLLVMContext(), typeInfoName, "invariant.load",
-            LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
+        LLVMSetInstructionMetadata(GetLLVMContext(), typeInfoName, "invariant.load", GetCGContext().GetEmptyMDTuple())
         return typeInfoName
     }
 
@@ -7117,8 +7121,7 @@ public class IRBuilder2 <: Resource {
         try (nameCString = InstructionName(name)) {
             typeInfo = unsafe { LLVMBuildLoad2(builder.raw, typeInfoPtrType, typeInfoSlot, nameCString.value) }
         }
-        let metadata = LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>())
-        LLVMSetInstructionMetadata(GetLLVMContext(), typeInfo, "invariant.load", metadata)
+        LLVMSetInstructionMetadata(GetLLVMContext(), typeInfo, "invariant.load", GetCGContext().GetEmptyMDTuple())
         return typeInfo
     }
 
@@ -7140,21 +7143,21 @@ public class IRBuilder2 <: Resource {
         try (nameCString = InstructionName("ti.arg")) {
             argTypeInfo = unsafe { LLVMBuildLoad2(builder.raw, typeInfoPtrType, typeInfoSlot, nameCString.value) }
         }
-        let metadata = LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>())
-        LLVMSetInstructionMetadata(GetLLVMContext(), argTypeInfo, "invariant.load", metadata)
+        LLVMSetInstructionMetadata(GetLLVMContext(), argTypeInfo, "invariant.load", GetCGContext().GetEmptyMDTuple())
         return argTypeInfo
     }
 
     public func GetTypeInfoFromObject(obj: LLVMValueRef): LLVMValueRef {
         let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
         let typeInfoSlotType = unsafe { LLVMPointerType(typeInfoPtrType, 1u32) }
-        // C++: CJNativeIRBuilder.cpp:1967-1973 GetTypeInfoFromObject; peel the AS1 load base with
+        // C++: CJNativeIRBuilder.cpp:2190-2196 GetTypeInfoFromObject; peel the AS1 load base with
         // CJBarrierLowering.cpp:1217-1227 uncolorIfGCPtr before reading the object header.
         let typeInfoSlot = CreateBitCast(obj, typeInfoSlotType, name: "obj.ti.slot")
         var typeInfo = LLVMNullValue()
         try (nameCString = InstructionName("ti")) {
             typeInfo = unsafe { LLVMBuildLoad2(builder.raw, typeInfoPtrType, typeInfoSlot, nameCString.value) }
         }
+        LLVMSetInstructionMetadata(GetLLVMContext(), typeInfo, "invariant.load", GetCGContext().GetEmptyMDTuple())
         return typeInfo
     }
 
