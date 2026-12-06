@@ -22,7 +22,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
 
 test('source pins select the expected runtime revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'65dd4f4c93e9d9de4c261029f400486ded1a0aa8');
+  assert.equal(pins.repos.runtime.sha,'06c7eda166d342b37687d8cb85f2f846515877a1');
 });
 
 test('source pins select Darwin cross stdx',()=>{
