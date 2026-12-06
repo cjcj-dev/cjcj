@@ -153,6 +153,57 @@ class CHIRSplitterPerfTest {
     @TestCase func closedGenericParentAllowsCrossModuleInlineBody(): Unit { CheckGenericParentImport(true) }
     @TestCase func openGenericParentKeepsBodyInOwner(): Unit { CheckGenericParentImport(false) }
 
+    private func CheckCoalescedCallImports(fillerCount: Int64): Unit {
+        let f = Fixture(fillerCount, 0)
+        let (canonical, canonicalEntry) = f.FunctionBody("canonical", 2)
+        canonical.SetRawMangledName("shared")
+        f.Exit(canonicalEntry)
+        let (specialized, specializedEntry) = f.FunctionBody("specialized", 2)
+        specialized.SetRawMangledName("shared")
+        f.Exit(specializedEntry)
+        let signature = canonical.GetFuncType().getOrThrow()
+        let matching = f.b.CreateFunction(signature, "specialized", rawMangledName: "shared", packageName: f.pkg.GetName())
+        let missing = f.b.CreateFunction(signature, "missing", rawMangledName: "shared", packageName: f.pkg.GetName())
+        matching.EnableAttr(Attribute.IMPORTED)
+        missing.EnableAttr(Attribute.IMPORTED)
+
+        let callers = ArrayList<Function>()
+        for (i in 0..2) {
+            let (caller, block) = f.FunctionBody("alias_caller_${i}", 300)
+            callers.add(caller)
+            block.AppendNonTerminatorExpression(f.b.CreateApply(f.c.GetUnitTy(), matching, FuncCallContext(), block))
+            block.AppendNonTerminatorExpression(f.b.CreateApply(f.c.GetUnitTy(), missing, FuncCallContext(), block))
+            f.Exit(block)
+        }
+
+        let arena = ChirArenaPackage.BuildFromLegacyPackage(f.pkg)
+        let types = arena.typeArena
+        let canonicalId = arena.FindFunctionId(canonical).getOrThrow()
+        @Assert(arena.FindFunctionId(specialized).getOrThrow() != canonicalId)
+        let body = arena.GetBody(arena.FindFunctionId(callers[0]).getOrThrow()).getOrThrow()
+        let entry = body.ReadGroup(body.RootGroup()).entry
+        var expr = body.ReadBlock(entry).firstExpr
+        for (_ in 0..300) { expr = body.ReadLink(expr).next }
+        for (reference in [matching, missing]) {
+            let operand = body.Operand(expr, 0)
+            @Assert(body.ReadValue(operand).meta, canonicalId)
+            let (name, _) = body.ValueNames(operand)
+            @Assert(types.ReadString(name), reference.GetIdentifier())
+            expr = body.ReadLink(expr).next
+        }
+
+        let parts = f.Split(2, adaptive: false, arenaPackage: Some(arena))
+        @Assert(parts.size, 2)
+        for (part in parts) {
+            @Assert(part.OwnsFunction(callers[0]) != part.OwnsFunction(callers[1]))
+            @Expect(part.chirImportedInlineFuncs.size, if (part.OwnsFunction(specialized)) { 0 } else { 1 })
+            for (fn in part.chirImportedInlineFuncs) { @Expect(fn.nodeId, specialized.nodeId) }
+        }
+    }
+
+    @TestCase func coalescedCallsImportTheirLocalSymbol(): Unit { CheckCoalescedCallImports(0) }
+    @TestCase func parallelCoalescedCallsImportTheirLocalSymbol(): Unit { CheckCoalescedCallImports(60) }
+
     // One "index:name" entry per owned body, in list order.
     private func OwnerLayout(parts: ArrayList<SubCHIRPackage>): ArrayList<String> {
         let layout = ArrayList<String>()

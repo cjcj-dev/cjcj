@@ -6,7 +6,7 @@ import std.sort.*
 import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::basic.Errorln
 import cjcj::chir.{ARENA_FUNCTION, ARENA_INVALID_ID, ArenaExprKind, ArenaValueTag, ArenaSpan, BlockId, ChirArenaPackage, ChirFuncArena}
-import cjcj::chir.{ExprKind, FuncKind, FuncKindIndex, FuncSlot, TypeKind}
+import cjcj::chir.{ExprKind, FuncId, FuncKind, FuncKindIndex, FuncSlot, StrId, TypeKind, ValId}
 import cjcj::option.{OptimizationLevel, enumIndex}
 import cjcj::chir.Attribute
 import cjcj::chir.CustomTypeDef
@@ -959,6 +959,7 @@ public func ReadCodeGenSplitCounts(path: String): (Option<UInt64>, Option<UInt64
 private class SplitGraphNode <: FunctionSplitItem {
     let body: ChirFuncArena
     let name: String
+    let symbol: StrId
     let parentDef: Option<Int64>
     let calls = HashMap<Int64, Int64>()
     let affinity = HashMap<Int64, Int64>()
@@ -972,8 +973,8 @@ private class SplitGraphNode <: FunctionSplitItem {
         let decls = pkg.arenaDeclarations
         let id = body.FunctionId()
         let row = decls.types.ReadFunction(id)
-        let identifier = decls.FunctionName(id)
-        name = if (identifier.isEmpty()) { identifier } else { identifier[1..] }
+        name = fn.GetIdentifierWithoutPrefix()
+        symbol = decls.pkg.typeArena.strings.Lookup(fn.GetIdentifier()) ?? row.name
         parentDef = if (row.owner == ARENA_INVALID_ID) { None } else { Some(Int64(row.owner)) }
         let linkage = if (pkg.handles.isSome()) { decls.pkg.FunctionLinkTypeInfo(id) } else { fn.GetLinkTypeInfo() }
         let wrapped = if (pkg.handles.isSome()) { decls.pkg.WrappedRawMethod(id).isSome() } else { fn.GetWrappedRawMethod().isSome() }
@@ -1097,30 +1098,51 @@ private class SplitCallGraph {
     let roots: Array<Int64>
     let sizes: Array<Int64>
     let rest: Int64
+    private let ids: HashMap<FuncId, Int64>
+    private let symbols: HashMap<StrId, Int64>
 
     init(items: ArrayList<SplitGraphNode>, rest: Int64, declarations: ArenaCGDeclarations, options: GlobalOptions) {
         this.items = items
         roots = Array<Int64>(items.size, { i => i })
         sizes = Array<Int64>(items.size, { i => items[i].exprNum })
         this.rest = rest
-        let ids = HashMap<Int64, Int64>(items.size)
+        ids = HashMap<FuncId, Int64>(items.size)
+        symbols = HashMap<StrId, Int64>(items.size)
         // A locally emitted specialization can retain the source package
         // name of its generic declaration.
-        for (i in 0..items.size) { ids[Int64(items[i].body.FunctionId())] = i }
+        for (i in 0..items.size) {
+            let item = items[i]
+            ids[item.body.FunctionId()] = i
+            if (item.symbol != ARENA_INVALID_ID) {
+                // An explicit arena ID can still distinguish duplicate definitions.
+                symbols[item.symbol] = if (symbols.contains(item.symbol)) { -1 } else { i }
+            }
+        }
         let jobs = Int64(options.GetJobs())
         if (items.size < 64 || jobs <= 1 || options.disableCodegenConcurrency || options.codegenDebugMode) {
             for (i in 0..items.size) {
-                ScanArena(i, items[i].body, ids, declarations)
+                ScanArena(i, items[i].body, declarations)
             }
         } else {
-            ScanArenasParallel(ids, declarations, jobs)
+            ScanArenasParallel(declarations, jobs)
         }
         for (item in items where item.exprNum > 80 && !item.loopCalled && !item.fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
             item.eligible = false
         }
     }
 
-    private func ScanArenasParallel(ids: HashMap<Int64, Int64>, declarations: ArenaCGDeclarations, jobs: Int64): Unit {
+    private func ResolveTarget(reader: ChirFuncArena, callee: ValId, declarations: ArenaCGDeclarations): Option<Int64> {
+        let id = reader.ReadValue(callee).meta
+        let (name, _) = reader.ValueNames(callee)
+        let symbol = if (name == ARENA_INVALID_ID) { declarations.types.ReadFunction(id).name } else { name }
+        if (let Some(v) <- ids.get(id) && items[v].symbol == symbol) { return Some(v) }
+        // A coalesced reference can name a different linker symbol. Only a
+        // unique local body for that symbol can satisfy the call.
+        if (let Some(v) <- symbols.get(symbol) && v >= 0) { return Some(v) }
+        return None
+    }
+
+    private func ScanArenasParallel(declarations: ArenaCGDeclarations, jobs: Int64): Unit {
         let count = items.size
         let maxWorkers = SplitMin(jobs, (count + 15) / 16)
         let width = if (maxWorkers > 0) { maxWorkers } else { 1 }
@@ -1138,7 +1160,7 @@ private class SplitCallGraph {
             for (u in chunkStart..chunkEnd) { chunkExprs += items[u].exprNum }
             results.add(queue.AddTask<Unit>({ =>
                 for (u in chunkStart..chunkEnd) {
-                    let (aff, loopTargets) = ScanArenaDetached(u, items[u].body, ids, declarations)
+                    let (aff, loopTargets) = ScanArenaDetached(u, items[u].body, declarations)
                     if (!aff.isEmpty()) { outAffinity[u] = Some(aff) }
                     if (!loopTargets.isEmpty()) { outLoopCalled[u] = Some(loopTargets) }
                 }
@@ -1173,7 +1195,7 @@ private class SplitCallGraph {
         }
     }
 
-    private func ScanArenaDetached(u: Int64, reader: ChirFuncArena, ids: HashMap<Int64, Int64>,
+    private func ScanArenaDetached(u: Int64, reader: ChirFuncArena,
         declarations: ArenaCGDeclarations): (HashMap<Int64, Int64>, ArrayList<Int64>) {
         let localAffinity = HashMap<Int64, Int64>()
         let loopTargets = ArrayList<Int64>()
@@ -1199,21 +1221,16 @@ private class SplitCallGraph {
                 if (direct || kind == ExprKind.GET_INSTANTIATE_VALUE || kind == ExprKind.INVOKE ||
                     kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKE || kind == ExprKind.TRY_INVOKESTATIC) {
                     let callee = reader.Operand(expr, 0)
-                    if (ArenaValueTag(callee) == ARENA_FUNCTION) {
-                        let (name, _) = reader.ValueNames(callee)
-                        let id = reader.ReadValue(callee).meta
-                        let canonical = declarations.types.ReadFunction(id).name
-                        if ((name == ARENA_INVALID_ID || name == canonical) && let Some(v) <- ids.get(Int64(id))) {
-                            if (u == v) {
-                                if (kind != ExprKind.GET_INSTANTIATE_VALUE) { item.eligible = false }
-                            } else {
-                                let w = if (direct) { weight } else { BASE_CALL_WEIGHT }
-                                if (direct) {
-                                    item.calls[v] = (item.calls.get(v) ?? 0) + w
-                                    if (weight == LOOP_CALL_WEIGHT) { loopTargets.add(v) }
-                                }
-                                localAffinity[v] = (localAffinity.get(v) ?? 0) + w
+                    if (ArenaValueTag(callee) == ARENA_FUNCTION && let Some(v) <- ResolveTarget(reader, callee, declarations)) {
+                        if (u == v) {
+                            if (kind != ExprKind.GET_INSTANTIATE_VALUE) { item.eligible = false }
+                        } else {
+                            let w = if (direct) { weight } else { BASE_CALL_WEIGHT }
+                            if (direct) {
+                                item.calls[v] = (item.calls.get(v) ?? 0) + w
+                                if (weight == LOOP_CALL_WEIGHT) { loopTargets.add(v) }
                             }
+                            localAffinity[v] = (localAffinity.get(v) ?? 0) + w
                         }
                     }
                 } else if (kind == ExprKind.LAMBDA || kind == ExprKind.SPAWN ||
@@ -1226,8 +1243,7 @@ private class SplitCallGraph {
         return (localAffinity, loopTargets)
     }
 
-    private func ScanArena(u: Int64, reader: ChirFuncArena, ids: HashMap<Int64, Int64>,
-        declarations: ArenaCGDeclarations): Unit {
+    private func ScanArena(u: Int64, reader: ChirFuncArena, declarations: ArenaCGDeclarations): Unit {
         let root = reader.ReadGroup(reader.RootGroup())
         let blocks = ArenaSpan(start: root.blockStart, len: root.blockLen)
         let loops = if (root.entry != ARENA_INVALID_ID) {
@@ -1249,11 +1265,8 @@ private class SplitCallGraph {
                 if (direct || kind == ExprKind.GET_INSTANTIATE_VALUE || kind == ExprKind.INVOKE ||
                     kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKE || kind == ExprKind.TRY_INVOKESTATIC) {
                     let callee = reader.Operand(expr, 0)
-                    if (ArenaValueTag(callee) == ARENA_FUNCTION) {
-                        let (name, _) = reader.ValueNames(callee)
-                        let id = reader.ReadValue(callee).meta
-                        let canonical = declarations.types.ReadFunction(id).name
-                        if ((name == ARENA_INVALID_ID || name == canonical) && let Some(v) <- ids.get(Int64(id))) { RecordEdge(u, v, kind, direct, weight) }
+                    if (ArenaValueTag(callee) == ARENA_FUNCTION && let Some(v) <- ResolveTarget(reader, callee, declarations)) {
+                        RecordEdge(u, v, kind, direct, weight)
                     }
                 } else if (kind == ExprKind.LAMBDA || kind == ExprKind.SPAWN ||
                     kind == ExprKind.START_REGION || kind == ExprKind.END_REGION) {
