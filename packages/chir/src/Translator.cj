@@ -4676,9 +4676,18 @@ class Translator {
         let exceptionTy = BaseExceptionObjectType()
         let exception = emit.CreateGetException(exceptionTy, exceptionBlock)
         let caught = emit.CreateIntrinsic(exceptionTy, IntrinsicKind.BEGIN_CATCH, [exception], [], exceptionBlock)
+        // Keep the original finally depth for loops and collect exits that would escape this copy.
+        let rethrowContext = ArenaFinallyContext()
+        finallyContext.add(rethrowContext)
         let exceptionalEnd = EmitFinallyBody(finallyBlock, exceptionBlock)
+        finallyContext.remove(at: finallyContext.size - 1)
         let rethrow = CreateBlock()
-        emit.CreateGoTo(rethrow, exceptionalEnd)
+        if (TerminatorOf(exceptionalEnd).isNone()) {
+            emit.CreateGoTo(rethrow, exceptionalEnd)
+        }
+        for ((source, _, _) in rethrowContext.exits) {
+            emit.CreateGoTo(rethrow, source)
+        }
         if (let Some(handler) <- CurrentTryCatchBlock()) {
             emit.CreateRaiseException(caught, handler, rethrow)
         } else {
@@ -4695,8 +4704,7 @@ class Translator {
     }
 
     private func EmitFinallyBody(finallyBlock: AstBlock, source: BlockId): BlockId {
-        // Fork the AST bindings for each copy. Its abrupt exits belong to the enclosing
-        // finally clauses. Only fall-through resumes the pending return, jump or rethrow.
+        // Fork the AST bindings for each copy and share the active finally frames for abrupt exits.
         let fork = CopyForFork()
         let group = blockGroupStack[blockGroupStack.size - 1]
         let before = emit.body.ReadGroup(group).blockLen
