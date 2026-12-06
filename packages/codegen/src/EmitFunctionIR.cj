@@ -47,6 +47,7 @@ private class FunctionGeneratorImpl {
                 }
                 EmitArenaBasicBlocks(cgMod, body, cgFunc)
                 EmitCjStringInitializationCalls(cgMod, chirFunc)
+                let _ = OutlineColdRaiseBlocks(cgMod, rawFunction)
             }
             if (!unsafe { LLVMGetSubprogram(rawFunction) }.isNull()) {
                 cgMod.GetCGContext().debugValue = LLVMNullValue()
