@@ -2214,9 +2214,25 @@ class Translator {
 
     private func TranslateLetPatternAsTable(letPattern: AstLetPatternDestructor, isRightmost: Bool,
         impl: ArenaTranslateCondCtrlExpr): ArenaDanglingBlock {
-        let _ = RequireAstTy(TranslatorAST.RequireExpr(letPattern.initializer, "if-let initializer"))
+        let selectorTy = RequireAstTy(TranslatorAST.RequireExpr(letPattern.initializer, "if-let initializer"))
         let selectorValue = TranslateExprArg(TranslatorAST.RequireExpr(letPattern.initializer, "if-let initializer"))
-        let result = TranslateTrivialPatternAsTable(letPattern, selectorValue, 0, impl)
+        // TranslateIfExpr.cpp:209-222: dispatch on the selector's enum decl. The decl must be unwrapped
+        // before the downcast; casting the Option itself always yields None and lowered every enum
+        // selector as a raw value (ClassStaticCast enum -> UInt32) instead of reading its constructor id.
+        var enumDecl: Option<AstEnumDecl> = None
+        if (let Some(decl) <- AstTy.GetDeclOfTy(Some(selectorTy))) {
+            enumDecl = decl as AstEnumDecl
+        }
+        let result = if (let Some(decl) <- enumDecl) {
+            if (!decl.hasArguments || TranslatorAST.DoesNotHaveEnumSubpattern(letPattern)) {
+                TranslateTrivialPatternAsTable(letPattern, GetEnumIDValue(selectorTy, selectorValue),
+                    decl.constructors.size, impl)
+            } else {
+                TranslateEnumPatternMatchAsTable(letPattern, selectorValue, impl)
+            }
+        } else {
+            TranslateTrivialPatternAsTable(letPattern, selectorValue, 0, impl)
+        }
         if (isRightmost) {
             let trueBlock = TranslateTrueBlock(impl)
             let falseBlock = TranslateFalseBlock(impl)
@@ -2231,6 +2247,51 @@ class Translator {
             return ArenaDanglingBlock()
         }
         return result
+    }
+
+    // TranslateIfExpr.cpp:241-288: first-level switch on the constructor id, second-level switch on the
+    // first payload field for `let C(1, _) <- e`.
+    private func TranslateEnumPatternMatchAsTable(letPattern: AstLetPatternDestructor, enumValue: IrVal,
+        impl: ArenaTranslateCondCtrlExpr): ArenaDanglingBlock {
+        var isStillReachable = true
+        let baseBlock = CurrentBlock()
+        let trueBlock = CreateBlock()
+        let falseBlock = CreateBlock()
+        var firstDefaultBlock = falseBlock
+        let firstSelectorValue = GetEnumIDValue(
+            RequireAstTy(TranslatorAST.RequireExpr(letPattern.initializer, "if-let initializer")), enumValue)
+        let matchInfo = ArenaEnumMatchInfo()
+        try (context = ScopeContext(scopeInfo)) {
+            context.ScopePlus()
+            if (letPattern.patterns[0].astKind == ASTKind.WILDCARD_PATTERN) {
+                isStillReachable = false
+                firstDefaultBlock = trueBlock
+                SetBlockLocation(firstDefaultBlock, TranslateLocation(letPattern.patterns[0]))
+            }
+            for (pattern in letPattern.patterns) {
+                CollectEnumPatternInfo(pattern, matchInfo, 0)
+            }
+        }
+        let indexes = ArrayList<UInt64>()
+        let blocks = ArrayList<BlockId>()
+        for (key in matchInfo.firstSwitchBlocks.keys()) {
+            indexes.add(key)
+            blocks.add(matchInfo.firstSwitchBlocks.get(key).getOrThrow())
+        }
+        currentBlock = baseBlock
+        let term = emit.CreateMultiBranch(firstSelectorValue, firstDefaultBlock, indexes.toArray(), blocks.toArray(),
+            baseBlock)
+        SetBranchSource(term, GetSourceExpr(impl))
+        let branchInfos = TranslateSecondLevelAsTable(matchInfo, enumValue, firstDefaultBlock,
+            sourceExpr: GetSourceExpr(impl))
+        if (let Some(branchBlocks) <- branchInfos.get(0)) {
+            for (block in branchBlocks) {
+                let _ = CreateGoto(trueBlock, block)
+            }
+        }
+        currentBlock = falseBlock
+        return ArenaDanglingBlock(tb: Some(trueBlock),
+            fb: if (isStillReachable) { Some(falseBlock) } else { None })
     }
 
     private func TranslateTrivialPatternAsTable(letPattern: AstLetPatternDestructor, value: IrVal,
