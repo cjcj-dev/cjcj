@@ -1975,7 +1975,8 @@ public class IRBuilder2 <: Resource {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(varrayType), 0)
         }
         if (IsTypeContainsRef(varrayType)) {
-            return CallGCWriteStruct(baseObject, dest, value.GetRawValue(), size, varrayCGType.GetLayoutType())
+            return CallGCWriteAgg(varrayCGType.GetLayoutType(),
+                ArrayList<LLVMValueRef>([baseObject, dest, value.GetRawValue(), size]))
         }
         CopyNativeAggregate(varrayType, value.GetRawValue(), dest)
         return LLVMNullValue()
@@ -1992,19 +1993,25 @@ public class IRBuilder2 <: Resource {
         } else if ((GetPointerAddressSpace(source) ?? 0u32) != 1u32 || IsPlainLocalReferenceAddress(source)) {
             return source
         }
-        let temp = CreateEntryAlloca(structType, name: "gcwrite.agg.tmp")
+        let tempType = if (unsafe { LLVMGetTypeKind(structType) } == LLVM_STRUCT_TYPE_KIND) {
+            structType
+        } else {
+            // CJ IR requires a struct stack root for arrays that contain references.
+            CreateAnonymousStructType(ArrayList<LLVMTypeRef>([structType]))
+        }
+        let temp = CreateEntryAlloca(tempType, name: "gcwrite.agg.tmp")
         // The native CJ IR verifier requires cj.memset on struct roots.
-        if (unsafe { LLVMGetTypeKind(structType) } == LLVM_STRUCT_TYPE_KIND &&
-            !GetCGContext().GetCompileOptions().target.IsWasm()) {
+        if (!GetCGContext().GetCompileOptions().target.IsWasm()) {
             CreateCJMemSetStructWith0(temp)
         }
+        let address = CreateBitCast(temp, unsafe { LLVMPointerType(structType, 0u32) })
         if (isGlobal) {
-            CallGCReadStaticAgg(structType, ArrayList<LLVMValueRef>([temp, source, size]))
+            CallGCReadStaticAgg(structType, ArrayList<LLVMValueRef>([address, source, size]))
         } else {
             let base = sourceBase ?? GetTrackedManagedBase(source) ?? source
-            CallGCReadAgg(structType, ArrayList<LLVMValueRef>([temp, base, source, size]))
+            CallGCReadAgg(structType, ArrayList<LLVMValueRef>([address, base, source, size]))
         }
-        return temp
+        return address
     }
 
     private func IsVArrayPtrValue(cgType: CGType): Bool {
@@ -3835,6 +3842,19 @@ public class IRBuilder2 <: Resource {
 
     func CopyReferenceAggregateToNative(aggregateType: LLVMTypeRef, destination: LLVMValueRef,
         source: LLVMValueRef, size: LLVMValueRef): Unit {
+        if ((GetPointerAddressSpace(destination) ?? 0u32) == 1u32) {
+            // Aggregate read barriers require an AS0 destination, even for AS1 stack aliases.
+            let staged = ReadManagedAggregateSourceIfNeeded(source, aggregateType, size)
+            // CJ IR restricts addrspacecast users to calls and stores. Address
+            // fields through the backing slot when the destination is a cast.
+            let slot = if (unsafe { LLVMIsAAddrSpaceCastInst(destination) }.isNull()) {
+                destination
+            } else {
+                unsafe { LLVMGetOperand(destination, 0u32) }
+            }
+            CopyNativeAggregate(aggregateType, staged, slot)
+            return
+        }
         let sourceRoot = unsafe { LLVMSelfhostStripInBoundsOffsets(source) }
         if (!unsafe { LLVMIsAGlobalVariable(sourceRoot) }.isNull() &&
             unsafe { LLVMIsGlobalConstant(sourceRoot) } == 0) {

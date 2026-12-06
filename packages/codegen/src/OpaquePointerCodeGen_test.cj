@@ -421,6 +421,95 @@ class OpaquePointerCodeGenTest {
         }
     }
 
+    private func CheckAggregateStoreToManagedLocal(staticSource: Bool): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("managed_local_aggregate_dest")
+        let record = b.CreateStructDef(pkg.GetName(), "RefRecord")
+        let recordTy = c.GetStructTy(record, ArrayList<Type>())
+        record.SetType(recordTy)
+        record.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(c.GetInt64Ty()))))
+        pkg.AddStruct(record)
+        let module = Module(b, pkg)
+        try (ir = IRBuilder2(module), name = unsafe { LibC.mallocCString("mutable_source") }.asResource()) {
+            let ctx = module.GetLLVMContext()
+            let ref = CGType.GetRefType(ctx)
+            let layout = CGType.GetOrCreate(module, recordTy).GetLLVMType()
+            let recordPtr = CGType.GetOrCreate(module, c.GetRefTy(recordTy))
+            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArrayList<LLVMTypeRef>([ref]))
+            let fn = module.GetOrInsertFunction("copy_to_managed_local", signature)
+            SetCangjieGC(fn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let source = if (staticSource) {
+                let handle = module.GetLLVMModule().getOrThrow()
+                let global = unsafe { LLVMAddGlobal(handle.raw, layout, name.value) }
+                unsafe { LLVMSetInitializer(global, LLVMConstNull(layout)) }
+                global
+            } else {
+                ir.GetPayloadFromObject(unsafe { LLVMGetParam(fn, 0u32) })
+            }
+            let slot = ir.CreateEntryAlloca(layout, name: "dest")
+            ir.CreateCJMemSetStructWith0(slot)
+            let dest = ir.CreateAddrSpaceCast(slot, unsafe { LLVMPointerType(layout, 1u32) }, name: "managed.dest")
+            @Assert(ir.IsPlainLocalReferenceAddress(dest))
+            CreateTypedStoreForAddress(ir, CGValue(source, recordPtr), CGValue(dest, recordPtr))
+            ir.CreateRetVoid()
+            let body = VerifiedIR(module).split("@copy_to_managed_local(")[1].split("\n}")[0]
+            let read = if (staticSource) { "gcread.static.struct" } else { "gcread.struct" }
+            @Expect(body.contains("addrspacecast ptr %dest to ptr addrspace(1)"))
+            @Expect(body.contains("call void @llvm.cj." + read + ".i64(ptr %gcwrite.agg.tmp,"))
+            @Expect(body.contains("store ptr addrspace(1) %typed.copy.leaf, ptr %typed.copy.dst.field"))
+            @Expect(!body.contains("addrspacecast ptr addrspace(1)"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func heapAggregateStoreToManagedLocalUsesNativeReadDestination(): Unit {
+        CheckAggregateStoreToManagedLocal(false)
+    }
+
+    @TestCase
+    func staticAggregateStoreToManagedLocalUsesNativeReadDestination(): Unit {
+        CheckAggregateStoreToManagedLocal(true)
+    }
+
+    @TestCase
+    func heapReferenceArrayStoreUsesStructReadTemporary(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("heap_ref_array_source"))
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let ref = CGType.GetRefType(ctx)
+            let layout = unsafe { LLVMArrayType(ref, 2u32) }
+            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArrayList<LLVMTypeRef>([ref, ref]))
+            let fn = module.GetOrInsertFunction("copy_reference_array", signature)
+            SetCangjieGC(fn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let owner = unsafe { LLVMGetParam(fn, 0u32) }
+            let dest = ir.GetPayloadFromObject(owner)
+            let source = ir.GetPayloadFromObject(unsafe { LLVMGetParam(fn, 1u32) })
+            ir.StoreHeapPayload(layout, owner, dest, source)
+            ir.CreateRetVoid()
+            let body = VerifiedIR(module).split("@copy_reference_array(")[1].split("\n}")[0]
+            @Expect(body.contains("%gcwrite.agg.tmp = alloca { [2 x ptr addrspace(1)] }"))
+            @Expect(!body.contains("alloca [2 x ptr addrspace(1)]"))
+            @Expect(body.contains("call void @llvm.cj.memset.p0("))
+            let calls = body.split("\n").filter({ line => line.contains("call void @llvm.cj.gc") }).toArray()
+            @Assert(calls.size, 2)
+            @Expect(calls[0].contains("gcread.struct.i64(ptr %gcwrite.agg.tmp,"))
+            @Expect(calls[1].contains("gcwrite.struct.p0.i64("))
+            @Expect(calls[1].contains("ptr %gcwrite.agg.tmp, i64 16)"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
     @TestCase
     func rawArrayLiteralReadsMutableStaticAggregate(): Unit {
         let b = CHIRBuilder(CHIRContext())

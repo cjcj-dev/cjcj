@@ -485,22 +485,22 @@ private func TryStoreStaticAggregateValueForAddress(irBuilder: IRBuilder2, store
     }
     let addrCGType = addr.GetCGType() ?? return None
     let destCGType = addrCGType.GetPointeeCGType() ?? return None
+    let aggregateType = destCGType.GetLLVMType()
+    let fieldSizeValue = irBuilder.GetInt64(destCGType.GetSize() ?? 0)
     let storedType = unsafe { LLVMTypeOf(storedValue) }
-    var source = storedValue
-    if (!IsPointerLLVMType(storedType)) {
+    let source = if (IsPointerLLVMType(storedType)) {
+        irBuilder.ReadManagedAggregateSourceIfNeeded(storedValue, aggregateType, fieldSizeValue)
+    } else {
         let kind = unsafe { LLVMGetTypeKind(storedType) }
         if (kind != LLVM_STRUCT_TYPE_KIND && kind != LLVM_ARRAY_TYPE_KIND && kind != LLVM_VECTOR_TYPE_KIND &&
             kind != LLVM_SCALABLE_VECTOR_TYPE_KIND) {
             return None
         }
-        source = irBuilder.CreateEntryAlloca(destCGType.GetLLVMType(), name: "gcwrite.static.agg.tmp")
-        let _ = irBuilder.CreateStore(storedValue, source)
+        let temp = irBuilder.CreateEntryAlloca(aggregateType, name: "gcwrite.static.agg.tmp")
+        let _ = irBuilder.CreateStore(storedValue, temp)
+        temp
     }
-    let fieldSize = if (let Some(size) <- destCGType.GetSize()) { size } else { 0 }
-    let fieldSizeValue = unsafe {
-        LLVMConstInt(LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw), UInt64(fieldSize), 0)
-    }
-    return Some(CallGCWriteStaticStruct(irBuilder, addr.GetRawValue(), source, fieldSizeValue, destCGType.GetLLVMType()))
+    return Some(CallGCWriteStaticStruct(irBuilder, addr.GetRawValue(), source, fieldSizeValue, aggregateType))
 }
 
 private func CallGCWriteStaticStruct(irBuilder: IRBuilder2, dest: LLVMValueRef, source: LLVMValueRef,
