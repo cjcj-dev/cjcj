@@ -323,57 +323,45 @@ private class ArenaDeclDepMap {
 
 private class ArenaFileDepMapEntry {
     public let file: AstFile
-    public let deps: ArrayList<AstFile>
+    public let deps = ArrayList<AstFile>()
+    private let depIds = HashSet<Int64>(0)
 
-    public init(file: AstFile, deps: ArrayList<AstFile>) {
+    public init(file: AstFile) {
         this.file = file
-        this.deps = deps
+    }
+
+    public func AddDep(dep: AstFile): Unit {
+        if (depIds.add(dep.objectId)) {
+            deps.add(dep)
+        }
     }
 }
 
 private class ArenaFileDepMap {
     public let stableOrderValue: ArrayList<ArenaFileDepMapEntry> = ArrayList<ArenaFileDepMapEntry>()
-    private let randomOrderValue: HashMap<Int64, ArrayList<AstFile>> = HashMap<Int64, ArrayList<AstFile>>()
+    private let entriesById = HashMap<Int64, ArenaFileDepMapEntry>()
 
     public init() {}
 
     public func InitDeps(root: AstFile): Unit {
-        if (Contains(root)) {
-            return
-        }
-        let deps = ArrayList<AstFile>()
-        randomOrderValue[root.objectId] = deps
-        stableOrderValue.add(ArenaFileDepMapEntry(root, deps))
+        let _ = GetOrCreate(root)
     }
 
     public func AddDep(root: AstFile, dep: AstFile): Unit {
-        let deps = if (let Some(existing) <- randomOrderValue.get(root.objectId)) {
-            existing
-        } else {
-            let createdDeps = ArrayList<AstFile>()
-            randomOrderValue[root.objectId] = createdDeps
-            createdDeps
-        }
-        for (existing in deps) {
-            if (existing == dep) {
-                return
-            }
-        }
-        deps.add(dep)
-        for (entry in stableOrderValue) {
-            if (entry.file == root) {
-                entry.deps.add(dep)
-                return
-            }
-        }
+        GetOrCreate(root).AddDep(dep)
     }
 
     public func GetDep(root: AstFile): ArrayList<AstFile> {
-        return randomOrderValue.get(root.objectId) ?? ArrayList<AstFile>()
+        if (let Some(entry) <- entriesById.get(root.objectId)) { return entry.deps }
+        return ArrayList<AstFile>()
     }
 
-    public func Contains(root: AstFile): Bool {
-        return randomOrderValue.contains(root.objectId)
+    private func GetOrCreate(root: AstFile): ArenaFileDepMapEntry {
+        if (let Some(entry) <- entriesById.get(root.objectId)) { return entry }
+        let entry = ArenaFileDepMapEntry(root)
+        entriesById[root.objectId] = entry
+        stableOrderValue.add(entry)
+        return entry
     }
 }
 
@@ -413,14 +401,14 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
     protected let newSccUnits: ArrayList<ArenaDepsUnit<T>> = ArrayList<ArenaDepsUnit<T>>()
     protected let diagUnits: ArrayList<ArenaDepsUnit<T>> = ArrayList<ArenaDepsUnit<T>>()
     protected let units: ArrayList<ArenaDepsUnit<T>> = ArrayList<ArenaDepsUnit<T>>()
-    private let node2SccUnitMap: ArrayList<ArenaDepsUnit<T>> = ArrayList<ArenaDepsUnit<T>>()
+    private let unitsById = HashMap<Int64, ArenaDepsUnit<T>>()
+    private let sccUnitsById = HashMap<Int64, ArenaDepsUnit<T>>()
 
     public init() {}
 
     public func InitDependency(rawElements: ArrayList<T>, dependencyMap: ArenaFileDepMap): Unit {
         for (element in rawElements) {
-            let unit = ArenaDepsUnit<T>(element)
-            units.add(unit)
+            AddUnit(element)
         }
         for (element in rawElements) {
             let varUnit = GetUnit(element)
@@ -434,8 +422,7 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
 
     public func InitDependency(rawElements: ArrayList<AstDecl>, dependencyMap: ArenaDeclDepMap): Unit {
         for (element in rawElements) {
-            let unit = ArenaDepsUnit<T>((element as T).getOrThrow())
-            units.add(unit)
+            AddUnit((element as T).getOrThrow())
         }
         for (element in rawElements) {
             let varUnit = GetUnit((element as T).getOrThrow())
@@ -445,6 +432,12 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
                 tempUnit.userUnits.add(varUnit)
             }
         }
+    }
+
+    private func AddUnit(element: T): Unit {
+        let unit = ArenaDepsUnit<T>(element)
+        units.add(unit)
+        unitsById[element.objectId] = unit
     }
 
     public func DoTarjanSort(): Unit {
@@ -488,13 +481,13 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
         if (unit.disc == unit.low) {
             diagUnits.add(unit)
             let newSccUnit = ArenaDepsUnit<T>(unit.element)
-            SetSccUnit(unit.element, newSccUnit)
+            sccUnitsById[unit.element.objectId] = newSccUnit
             newSccUnit.circularDepElements.add(unit.element)
             while (stack[stack.size - 1].element != unit.element) {
                 let topUnit = stack[stack.size - 1]
                 topUnit.stackMember = false
                 diagUnits.add(topUnit)
-                SetSccUnit(topUnit.element, newSccUnit)
+                sccUnitsById[topUnit.element.objectId] = newSccUnit
                 newSccUnit.circularDepElements.add(topUnit.element)
                 stack.remove(at: stack.size - 1)
             }
@@ -523,9 +516,8 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
         let cirElements = unit.circularDepElements
         for (element in cirElements) {
             for (dep in dependencyMap.GetDep((element as AstFile).getOrThrow())) {
-                let typedDep = (dep as T).getOrThrow()
-                if (!ContainsElement(cirElements, typedDep)) {
-                    let depScc = GetSccUnit(typedDep)
+                let depScc = GetSccUnit((dep as T).getOrThrow())
+                if (!refEq(unit, depScc)) {
                     unit.AddDeps(depScc)
                     depScc.AddUsers(unit)
                 }
@@ -537,9 +529,8 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
         let cirElements = unit.circularDepElements
         for (element in cirElements) {
             for (dep in dependencyMap.GetDep((element as AstDecl).getOrThrow())) {
-                let typedDep = (dep as T).getOrThrow()
-                if (!ContainsElement(cirElements, typedDep)) {
-                    let depScc = GetSccUnit(typedDep)
+                let depScc = GetSccUnit((dep as T).getOrThrow())
+                if (!refEq(unit, depScc)) {
                     unit.AddDeps(depScc)
                     depScc.AddUsers(unit)
                 }
@@ -580,7 +571,7 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
                 }
             }
         }
-        node2SccUnitMap.clear()
+        sccUnitsById.clear()
         newSccUnits.clear()
         return sortedNodes
     }
@@ -589,44 +580,13 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
     public func GetEleStr(element: T): String
 
     private func GetUnit(element: T): ArenaDepsUnit<T> {
-        for (unit in units) {
-            if (unit.element == element) {
-                return unit
-            }
-        }
-        throw IllegalStateException("ArenaTarjanSort missing unit: " + GetEleStr(element))
-    }
-
-    private func SetSccUnit(element: T, unit: ArenaDepsUnit<T>): Unit {
-        var idx: Int64 = 0
-        while (idx < node2SccUnitMap.size) {
-            if (node2SccUnitMap[idx].element == element) {
-                node2SccUnitMap[idx] = unit
-                return
-            }
-            idx++
-        }
-        node2SccUnitMap.add(unit)
+        return unitsById.get(element.objectId) ??
+            throw IllegalStateException("ArenaTarjanSort missing unit: " + GetEleStr(element))
     }
 
     private func GetSccUnit(element: T): ArenaDepsUnit<T> {
-        for (unit in node2SccUnitMap) {
-            for (item in unit.circularDepElements) {
-                if (item == element) {
-                    return unit
-                }
-            }
-        }
-        throw IllegalStateException("ArenaTarjanSort missing SCC unit: " + GetEleStr(element))
-    }
-
-    private func ContainsElement(values: ArrayList<T>, element: T): Bool {
-        for (value in values) {
-            if (value == element) {
-                return true
-            }
-        }
-        return false
+        return sccUnitsById.get(element.objectId) ??
+            throw IllegalStateException("ArenaTarjanSort missing SCC unit: " + GetEleStr(element))
     }
 }
 
@@ -2931,10 +2891,7 @@ public class ArenaAST2CHIR {
 
         let fileDependencyMap = ArenaFileDepMap()
         for (decl in funcsAndVars.stableOrderValue) {
-            let file = decl.curFile.getOrThrow()
-            if (!fileDependencyMap.Contains(file)) {
-                fileDependencyMap.InitDeps(file)
-            }
+            fileDependencyMap.InitDeps(decl.curFile.getOrThrow())
         }
         let var2varDepsInFile = ArenaDeclDepMap()
         AnalysisFileDependency(funcsAndVarsDepMap, fileDependencyMap, var2varDepsInFile)

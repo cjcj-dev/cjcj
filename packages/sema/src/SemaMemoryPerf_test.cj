@@ -146,7 +146,6 @@ class SemaMemoryPerfTest {
                             pack.tyVarsToSolve.add(placeholder)
                             pack.argTys.add(argBoxTy)
                             pack.paramTys.add(paramBoxTy)
-                            pack.argBlames.add(Blame(style: BlameStyle.ARGUMENT))
                             pack.funcRetTy = Some(placeholder)
                             pack.retTyUB = Some(baseTy)
                             let solver = LocalTypeArgumentSynthesis(workerTm, pack, gcBlames, needDiagMsg: false)

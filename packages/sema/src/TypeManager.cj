@@ -362,6 +362,7 @@ internal struct SubtypeIdKey <: Hashable & Equatable<SubtypeIdKey> {
 
 private let noDescriptorArgs: Array<Ty> = []
 private let defaultFunctionConfig = FuncTyConfig()
+private const SUBTYPE_STRUCTURAL_CACHE_LIMIT: Int64 = 1024
 
 // VArray sizes are signed even though the arena payload is a UInt64.
 @OverflowWrapping
@@ -953,6 +954,7 @@ public class TypeManager {
     private var subtypeIdCache = HashMap<SubtypeIdKey, Bool>()
     private var subtypeGeneration: Int64 = -1
     private var subtypeCache: HashMap<SubtypeCacheKey, Bool> = HashMap<SubtypeCacheKey, Bool>()
+    private let activeStructuralSubtypes = HashSet<SubtypeCacheKey>(0)
     private var declInstantiationStatus: HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>> =
         HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
     private let canonicalTypes: CanonicalTypeStore
@@ -2088,18 +2090,40 @@ public class TypeManager {
         }
         let idKey = subtypeKey(leaf, root, implicitBoxed, allowOptionBox, includeArkTSImplicitSupertype)
         let generation = subtypeGeneration
-        let structuralKey: Option<SubtypeCacheKey>
         if (let Some(key) <- idKey) {
             if (let Some(cached) <- subtypeIdCache.get(key)) { return cached }
             subtypeIdCache[key] = false
-            structuralKey = None
-        } else {
-            let key = SubtypeCacheKey(leaf, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox,
-                includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)
-            if (let Some(cached) <- subtypeCache.get(key)) { return cached }
-            subtypeCache[key] = false
-            structuralKey = Some(key)
+            let result = ComputeSubtype(leaf, root, implicitBoxed, allowOptionBox, includeArkTSImplicitSupertype)
+            // Publish into the same row even when inference changes the live types.
+            if (generation == canonicalTypes.generation) {
+                if (leaf.HasPlaceholder() || root.HasPlaceholder()) {
+                    subtypeIdCache.remove(key)
+                } else if (result) {
+                    subtypeIdCache[key] = true
+                }
+            }
+            return result
         }
+        let key = SubtypeCacheKey(leaf, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox,
+            includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)
+        if (let Some(cached) <- subtypeCache.get(key)) { return cached }
+        if (!activeStructuralSubtypes.add(key)) { return false }
+        let result: Bool
+        try {
+            result = ComputeSubtype(leaf, root, implicitBoxed, allowOptionBox, includeArkTSImplicitSupertype)
+        } finally {
+            activeStructuralSubtypes.remove(key)
+        }
+        // Structural keys retain both types. Limit completed entries independently of recursion.
+        if (generation == canonicalTypes.generation && !leaf.HasPlaceholder() && !root.HasPlaceholder()) {
+            if (subtypeCache.size >= SUBTYPE_STRUCTURAL_CACHE_LIMIT) { subtypeCache.clear() }
+            subtypeCache[key] = result
+        }
+        return result
+    }
+
+    private func ComputeSubtype(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool,
+        includeArkTSImplicitSupertype: Bool): Bool {
         var result = false
         if (isCommonAndSpecificRelation(leaf, root)) {
             result = true
@@ -2129,16 +2153,6 @@ public class TypeManager {
             } else if ((leaf.HasPlaceholder() || root.HasPlaceholder()) &&
                 LocalTypeArgumentSynthesis.Unify(this, constraints, leaf, root)) {
                 result = true
-            }
-        }
-        // Publish into the same row that guarded recursion, even if inference
-        // changed the live types. A parent Clear can invalidate the whole namespace.
-        if (generation == canonicalTypes.generation) {
-            let transient = leaf.HasPlaceholder() || root.HasPlaceholder()
-            if (let Some(key) <- idKey) {
-                if (transient) { subtypeIdCache.remove(key) } else if (result) { subtypeIdCache[key] = true }
-            } else if (let Some(key) <- structuralKey) {
-                if (transient) { subtypeCache.remove(key) } else if (result) { subtypeCache[key] = true }
             }
         }
         return result
@@ -3891,6 +3905,7 @@ public class TypeManager {
 
     public func ClearSubtypeCache(): Unit {
         subtypeCache.clear()
+        activeStructuralSubtypes.clear()
         subtypeIdCache.clear()
         subtypeGeneration = canonicalTypes.generation
     }
@@ -3911,6 +3926,7 @@ public class TypeManager {
         let owner = canonicalTypes.generation
         if (subtypeGeneration != owner) {
             subtypeCache.clear()
+            activeStructuralSubtypes.clear()
             subtypeIdCache.clear()
             subtypeGeneration = owner
         }

@@ -306,6 +306,9 @@ func isTargetVisibleToNode(target: Decl, node: Node): Bool {
 }
 
 private func propAccessibleForAccess(propDecl: PropDecl, isSetter: Bool): Bool {
+    if (propDecl.TestAttr(Attribute.ABSTRACT)) {
+        return true
+    }
     if (isSetter) {
         return !propDecl.isVar || !propDecl.setters.isEmpty()
     }

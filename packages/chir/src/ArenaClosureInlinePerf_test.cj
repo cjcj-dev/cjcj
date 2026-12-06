@@ -49,13 +49,15 @@ private class ClosureInlineFixture {
 
     func Function(name: String, params: Array<ChirTypeId>, ret: ChirTypeId,
         pkgName!: String = "closure.inline.test",
-        owner!: DefId = ARENA_INVALID_ID): (ChirFuncArena, BlockId, Array<ValId>) {
+        owner!: DefId = ARENA_INVALID_ID,
+        generics!: Array<ChirTypeId> = []): (ChirFuncArena, BlockId, Array<ValId>) {
         var row = FuncSlot()
         row.name = types.strings.Intern("@" + name)
         row.sourceName = types.strings.Intern(name)
         row.linkageName = row.sourceName
         row.packageName = types.strings.Intern(pkgName)
         row.signature = ClosureInlineType(types, TypeKind.TYPE_FUNC, params.concat([ret]))
+        row.genericParams = types.StoreDeclarationIds(generics)
         row.defined = true
         row.owner = owner
         let id = types.AddFunction(row)
@@ -285,6 +287,41 @@ class ArenaClosureInlinePerfTest {
         for (load in loads) { @Expect(caller.Operand(load, 0), slot) }
         let stores = f.Instructions(caller, ExprKind.STORE).filter({ expr => caller.Operand(expr, 1) == slot })
         @Expect(stores.size, 2)
+    }
+
+    @TestCase
+    func helperWithConcreteTypeArgumentAndGenericBodyStaysLifted(): Unit {
+        let f = ClosureInlineFixture()
+        var genericRow = TypeSlot()
+        genericRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        genericRow.binderId = f.types.ReserveBinder()
+        genericRow.nameId = f.types.strings.Intern("T")
+        let generic = f.types.InternType(genericRow, [])
+        let (helper, helperEntry, params) = f.Function("applyGeneric", [f.callback, f.int], f.int,
+            generics: [generic])
+        let _ = f.Allocate(helper, helperEntry, generic)
+        let applied = f.Value(helper, helperEntry, ExprKind.APPLY, params, f.int, payload: inlineApply)
+        f.Exit(helper, helperEntry, applied)
+        let (caller, entry, args) = f.Function("callGeneric", [f.int], f.int)
+        let (lambda, child, index) = f.Lambda(caller, entry)
+        f.Exit(caller, child, f.Value(caller, child, ExprKind.ADD, [args[0], index], f.int, payload: [2u64]))
+        let instantiation = caller.StoreIds([f.int]).Pack()
+        let result = f.Value(caller, entry, ExprKind.APPLY, [f.Ref(caller, helper), lambda, args[0]], f.int,
+            payload: [instantiation, inlineAbsent, 0u64])
+        f.Exit(caller, entry, result)
+
+        f.Run()
+
+        let calls = f.Instructions(caller, ExprKind.APPLY)
+        @Assert(calls.size, 1)
+        @Expect(caller.ReadValue(caller.Operand(calls[0], 0)).meta, helper.FunctionId())
+        let argsSpan = ArenaSpan.Unpack(caller.WordAt(caller.Payload(calls[0]), 0))
+        @Assert(argsSpan.len, 1u32)
+        @Expect(caller.IdAt(argsSpan, 0), f.int)
+        @Expect(f.LambdaEnvironments().size, 1)
+        for (allocate in f.Instructions(caller, ExprKind.ALLOCATE)) {
+            @Expect(caller.WordAt(caller.Payload(allocate), 0) != UInt64(generic))
+        }
     }
 
     @TestCase

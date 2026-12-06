@@ -3,6 +3,9 @@ package cjcj::sema
 import std.collection.*
 import cjcj::ast.*
 
+// Tracked values borrow blame sets. Only diagnostic collection writes to them.
+private let noSynthesisBlames = BlameSet()
+
 public class LocTyArgSynArgPack {
     public let tyVarsToSolve: ArrayList<GenericsTy> = ArrayList<GenericsTy>()
     public let argTys: ArrayList<Ty> = ArrayList<Ty>()
@@ -10,7 +13,16 @@ public class LocTyArgSynArgPack {
     public let argBlames: ArrayList<Blame> = ArrayList<Blame>()
     public var funcRetTy: Option<Ty> = None
     public var retTyUB: Option<Ty> = None
-    public var retBlame: Blame = Blame(src: None, lb: None, ub: None, style: BlameStyle.ARGUMENT)
+    private var storedRetBlame: Option<Blame> = None
+    public mut prop retBlame: Blame {
+        get() {
+            if (let Some(blame) <- storedRetBlame) { return blame }
+            let blame = Blame(src: None)
+            storedRetBlame = Some(blame)
+            return blame
+        }
+        set(value) { storedRetBlame = Some(value) }
+    }
 
     public init() {}
 }
@@ -96,9 +108,9 @@ private class ConstraintWithMemos {
 
 private class Tracked {
     public var ty: Ty
-    public var blames: BlameSet
+    public let blames: BlameSet
 
-    public init(ty: Ty, blames!: BlameSet = BlameSet()) {
+    public init(ty: Ty, blames!: BlameSet = noSynthesisBlames) {
         this.ty = ty
         this.blames = blames
     }
@@ -236,7 +248,7 @@ public class LocalTypeArgumentSynthesis {
     private var tyMgr: TypeManager
     private var argPack: LocTyArgSynArgPack
     private var gcBlames: GCBlames
-    private var gcBlamesInst: GCBlames = GCBlames()
+    private let gcBlamesInst: Option<GCBlames>
     private var needDiagMsg: Bool
     private var cms: ConstraintWithMemos = ConstraintWithMemos()
     private var errMsg: SolvingErrInfo = SolvingErrInfo()
@@ -257,23 +269,19 @@ public class LocalTypeArgumentSynthesis {
         for (paramTy in argPack.paramTys) {
             this.argPack.paramTys.add(paramTy)
         }
-        for (argBlame in argPack.argBlames) {
-            this.argPack.argBlames.add(argBlame)
-        }
         this.argPack.funcRetTy = argPack.funcRetTy
         this.argPack.retTyUB = argPack.retTyUB
-        this.argPack.retBlame = argPack.retBlame
         this.needDiagMsg = needDiagMsg
-        if (!needDiagMsg) {
-            this.argPack.argBlames.clear()
-            for (_ in this.argPack.argTys) {
-                this.argPack.argBlames.add(Blame(src: None, lb: None, ub: None, style: BlameStyle.ARGUMENT))
-            }
+        gcBlamesInst = if (needDiagMsg) { Some(GCBlames()) } else { None }
+        if (needDiagMsg) {
+            this.argPack.argBlames.add(all: argPack.argBlames)
+            this.argPack.retBlame = argPack.retBlame
         }
     }
 
     public func SynthesizeTypeArguments(allowPartial!: Bool = false): Option<TypeSubst> {
-        if (argPack.argTys.size != argPack.argBlames.size || argPack.argTys.size != argPack.paramTys.size) {
+        if (argPack.argTys.size != argPack.paramTys.size ||
+            (needDiagMsg && argPack.argTys.size != argPack.argBlames.size)) {
             return None
         }
         for (tyVar in argPack.tyVarsToSolve) {
@@ -289,53 +297,32 @@ public class LocalTypeArgumentSynthesis {
             if (!Ty.IsTyCorrect(argPack.argTys[idx]) || !Ty.IsTyCorrect(argPack.paramTys[idx])) {
                 return None
             }
-            let argBlames = BlameSet()
-            argBlames.Add(argPack.argBlames[idx])
-            let paramBlames = BlameSet()
-            paramBlames.Add(argPack.argBlames[idx])
-            let needArgDiag = needDiagMsg && match (errMsg.style) {
-                case SolvingErrStyle.DEFAULT => true
-                case _ => false
-            }
-            if (needArgDiag) {
-                let unified = LocalTypeArgumentSynthesis.Unify(this, cms,
-                    Tracked(argPack.argTys[idx], blames: argBlames),
-                    Tracked(argPack.paramTys[idx], blames: paramBlames))
-                cms = unified[0]
-                errMsg = unified[1]
-            } else {
-                cms = LocalTypeArgumentSynthesis.Unify(this, cms,
-                    Tracked(argPack.argTys[idx], blames: argBlames),
-                    Tracked(argPack.paramTys[idx], blames: paramBlames))[0]
-            }
+            let blames = if (needDiagMsg) {
+                let set = BlameSet()
+                set.Add(argPack.argBlames[idx])
+                set
+            } else { noSynthesisBlames }
+            UnifyArgument(Tracked(argPack.argTys[idx], blames: blames),
+                Tracked(argPack.paramTys[idx], blames: blames))
             if (cms.IsEmpty()) {
-                MaybeSetErrMsg(MakeMsgMismatchedArg(argPack.argBlames[idx]))
+                if (needDiagMsg) { MaybeSetErrMsg(MakeMsgMismatchedArg(argPack.argBlames[idx])) }
                 return None
             }
         }
         if (let Some(funcRetTy) <- argPack.funcRetTy) {
             if (let Some(retTyUB) <- argPack.retTyUB) {
                 if (Ty.IsTyCorrect(funcRetTy) && funcRetTy.HasGeneric() && Ty.IsTyCorrect(retTyUB)) {
-                    let retBlames = BlameSet()
-                    retBlames.Add(argPack.retBlame)
-                    let needRetDiag = needDiagMsg && match (errMsg.style) {
-                        case SolvingErrStyle.DEFAULT => true
-                        case _ => false
-                    }
-                    if (needRetDiag) {
-                        let unified = LocalTypeArgumentSynthesis.Unify(this, cms, Tracked(funcRetTy, blames: retBlames),
-                            Tracked(retTyUB, blames: retBlames))
-                        cms = unified[0]
-                        errMsg = unified[1]
-                    } else {
-                        cms = LocalTypeArgumentSynthesis.Unify(this, cms, Tracked(funcRetTy, blames: retBlames),
-                            Tracked(retTyUB, blames: retBlames))[0]
-                    }
+                    let blames = if (needDiagMsg) {
+                        let set = BlameSet()
+                        set.Add(argPack.retBlame)
+                        set
+                    } else { noSynthesisBlames }
+                    UnifyArgument(Tracked(funcRetTy, blames: blames), Tracked(retTyUB, blames: blames))
                 }
             }
         }
         if (cms.IsEmpty()) {
-            MaybeSetErrMsg(MakeMsgMismatchedRet(argPack.retBlame))
+            if (needDiagMsg) { MaybeSetErrMsg(MakeMsgMismatchedRet(argPack.retBlame)) }
             return None
         }
         if (!allowPartial && !needDiagMsg) {
@@ -352,6 +339,13 @@ public class LocalTypeArgumentSynthesis {
             return ResetIdealTypesInSubst(subst)
         }
         return None
+    }
+
+    private func UnifyArgument(arg: Tracked, param: Tracked): Unit {
+        // Argument and return checks replace the previous constraint set and discard failed branches.
+        let unified = LocalTypeArgumentSynthesis.Unify(this, cms, arg, param, consume: !needDiagMsg)
+        cms = unified[0]
+        MaybeSetErrMsg(unified[1])
     }
 
     public func HasUnsolvedTyVars(subst: TypeSubst): Bool {
@@ -422,7 +416,8 @@ public class LocalTypeArgumentSynthesis {
             let bounds = out.GetOrCreate(tyVar)
             for (upper in tyVar.upperBounds) {
                 bounds.ubs.Add(upper)
-                if (let Some(upperToBlames) <- gcBlamesInst.get(Ptr<Ty>(tyVar))) {
+                if ((let Some(instBlames) <- gcBlamesInst) &&
+                    (let Some(upperToBlames) <- instBlames.get(Ptr<Ty>(tyVar)))) {
                     if (let Some(nodes) <- upperToBlames.get(Ptr<Ty>(upper))) {
                         let blames = BlameSet()
                         for (node in nodes) {
@@ -455,19 +450,18 @@ public class LocalTypeArgumentSynthesis {
                     if (!containsTy(instTyVar.upperBounds, instUpper)) {
                         instTyVar.upperBounds.add(instUpper)
                     }
-                    let univKey = Ptr<Ty>(tyVar.value)
-                    let upperKey = Ptr<Ty>(upper)
-                    if (let Some(upperToBlames) <- gcBlames.get(univKey)) {
-                        if (let Some(sourceBlames) <- upperToBlames.get(upperKey)) {
+                    if ((let Some(instBlames) <- gcBlamesInst) &&
+                        (let Some(upperToBlames) <- gcBlames.get(Ptr<Ty>(tyVar.value)))) {
+                        if (let Some(sourceBlames) <- upperToBlames.get(Ptr<Ty>(upper))) {
                             let instTyVarKey = Ptr<Ty>(instTyVar)
-                            if (!gcBlamesInst.contains(instTyVarKey)) {
-                                gcBlamesInst[instTyVarKey] = HashMap<Ptr<Ty>, HashSet<Node>>()
+                            if (!instBlames.contains(instTyVarKey)) {
+                                instBlames[instTyVarKey] = HashMap<Ptr<Ty>, HashSet<Node>>()
                             }
                             let copiedBlames = HashSet<Node>()
                             for (node in sourceBlames) {
                                 copiedBlames.add(node)
                             }
-                            gcBlamesInst[instTyVarKey][Ptr<Ty>(instUpper)] = copiedBlames
+                            instBlames[instTyVarKey][Ptr<Ty>(instUpper)] = copiedBlames
                         }
                     }
                 }
@@ -476,54 +470,29 @@ public class LocalTypeArgumentSynthesis {
         }
     }
 
-    private func InsertConstraint(c: Constraint, tyVar: GenericsTy, tvb: TyVarBounds): Unit {
-        let old = c.GetOrCreate(tyVar)
-        for (lb in tvb.lbs.values) {
-            let _ = old.lbs.Add(lb)
-            for (blameEntry in tvb.lb2Blames) {
-                if (Ptr<Ty>(blameEntry.ty) != Ptr<Ty>(lb)) {
-                    continue
+    private func AddBoundBlames(entries: ArrayList<TyBlameEntry>, ty: Ty, blames: BlameSet): Unit {
+        for (entry in entries) {
+            if (Ptr<Ty>(entry.ty) == Ptr<Ty>(ty)) {
+                for (blame in blames.values) {
+                    entry.blames.Add(blame)
                 }
-                var found = false
-                for (oldEntry in old.lb2Blames) {
-                    if (Ptr<Ty>(oldEntry.ty) == Ptr<Ty>(lb)) {
-                        for (blame in blameEntry.blames.values) {
-                            oldEntry.blames.Add(blame)
-                        }
-                        found = true
-                        break
-                    }
-                }
-                if (!found) {
-                    old.lb2Blames.add(TyBlameEntry(lb, blames: blameEntry.blames.Clone()))
-                }
+                return
             }
         }
-        for (ub in tvb.ubs.values) {
-            let _ = old.ubs.Add(ub)
-            for (blameEntry in tvb.ub2Blames) {
-                if (Ptr<Ty>(blameEntry.ty) != Ptr<Ty>(ub)) {
-                    continue
-                }
-                var found = false
-                for (oldEntry in old.ub2Blames) {
-                    if (Ptr<Ty>(oldEntry.ty) == Ptr<Ty>(ub)) {
-                        for (blame in blameEntry.blames.values) {
-                            oldEntry.blames.Add(blame)
-                        }
-                        found = true
-                        break
-                    }
-                }
-                if (!found) {
-                    old.ub2Blames.add(TyBlameEntry(ub, blames: blameEntry.blames.Clone()))
-                }
+        entries.add(TyBlameEntry(ty, blames: blames.Clone()))
+    }
+
+    private func TrackBound(ty: Ty, snapshot: Option<ArrayList<TyBlameEntry>>): Tracked {
+        if (let Some(entries) <- snapshot) {
+            for (entry in entries) {
+                if (Ptr<Ty>(entry.ty) == Ptr<Ty>(ty)) { return Tracked(ty, blames: entry.blames) }
             }
         }
+        return Tracked(ty)
     }
 
     private static func Unify(syn: LocalTypeArgumentSynthesis, newCMS: ConstraintWithMemos, argTTy: Tracked,
-        paramTTy: Tracked):
+        paramTTy: Tracked, consume!: Bool = false):
         (ConstraintWithMemos, SolvingErrInfo) {
         let dummyArgPack = LocTyArgSynArgPack()
         for (tyVar in syn.argPack.tyVarsToSolve) {
@@ -532,13 +501,13 @@ public class LocalTypeArgumentSynthesis {
         let res = ConstraintWithMemos()
         var msg = SolvingErrInfo()
         for (cm in newCMS.values) {
-            let newSynIns = LocalTypeArgumentSynthesis(syn.tyMgr, dummyArgPack, GCBlames(),
+            let newSynIns = LocalTypeArgumentSynthesis(syn.tyMgr, dummyArgPack, syn.gcBlames,
                 needDiagMsg: syn.needDiagMsg)
             newSynIns.cms = ConstraintWithMemos()
-            newSynIns.cms.Add(cm.Clone())
+            newSynIns.cms.Add(if (consume) { cm } else { cm.Clone() })
             newSynIns.deterministic = syn.deterministic
             if (newSynIns.UnifyOne(argTTy, paramTTy)) {
-                res.AddAll(newSynIns.cms)
+                res.values.add(all: newSynIns.cms.values)
             } else {
                 match (msg.style) {
                     case SolvingErrStyle.DEFAULT => msg = newSynIns.errMsg
@@ -703,22 +672,21 @@ public class LocalTypeArgumentSynthesis {
         let usableUpper = Ty.IsTyCorrect(ub) && tyMgr.IsUsableInferenceBound(tyVar, ub)
         let c = cms.values[0].constraint
         if (usableLower) {
-            let bounds = TyVarBounds()
+            let bounds = c.GetOrCreate(tyVar)
             bounds.lbs.Add(lb)
-            bounds.lb2Blames.add(TyBlameEntry(lb, blames: lbTTy.blames.Clone()))
-            InsertConstraint(c, tyVar, bounds)
+            if (needDiagMsg) { AddBoundBlames(bounds.lb2Blames, lb, lbTTy.blames) }
         }
         if (usableUpper) {
-            let bounds = TyVarBounds()
+            let bounds = c.GetOrCreate(tyVar)
             bounds.ubs.Add(ub)
-            bounds.ub2Blames.add(TyBlameEntry(ub, blames: ubTTy.blames.Clone()))
-            InsertConstraint(c, tyVar, bounds)
+            if (needDiagMsg) { AddBoundBlames(bounds.ub2Blames, ub, ubTTy.blames) }
         }
 
         if (usableLower) {
             let tyVarBounds = c.GetOrCreate(tyVar)
             let ubs = tyVarBounds.ubs.Clone()
-            let ub2Blames = cloneTyBlameEntries(tyVarBounds.ub2Blames)
+            let ubBlames: Option<ArrayList<TyBlameEntry>> =
+                if (needDiagMsg) { Some(cloneTyBlameEntries(tyVarBounds.ub2Blames)) } else { None }
             var lbTy = lb
             if (!deterministic) {
                 let joinRes = JoinAsVisibleTy(tyMgr, tyVarBounds.lbs,
@@ -729,19 +697,12 @@ public class LocalTypeArgumentSynthesis {
                 }
             }
             for (ub0 in ubs.values) {
-                var blames = BlameSet()
-                for (entry in ub2Blames) {
-                    if (Ptr<Ty>(entry.ty) == Ptr<Ty>(ub0)) {
-                        blames = entry.blames.Clone()
-                        break
+                let upper = TrackBound(ub0, ubBlames)
+                if (!UnifyAndTrim(cms, Tracked(lbTy, blames: lbTTy.blames), upper)) {
+                    if (needDiagMsg) {
+                        MaybeSetErrMsg(MakeMsgConflictingConstraints(tyVar, ArrayList<Tracked>([lbTTy]),
+                            ArrayList<Tracked>([upper])))
                     }
-                }
-                if (!UnifyAndTrim(cms, Tracked(lbTy, blames: lbTTy.blames), Tracked(ub0, blames: blames))) {
-                    let lbs = ArrayList<Tracked>()
-                    lbs.add(lbTTy)
-                    let upperBounds = ArrayList<Tracked>()
-                    upperBounds.add(Tracked(ub0, blames: blames))
-                    MaybeSetErrMsg(MakeMsgConflictingConstraints(tyVar, lbs, upperBounds))
                     return false
                 }
             }
@@ -754,21 +715,15 @@ public class LocalTypeArgumentSynthesis {
         if (usableUpper) {
             let tyVarBounds = c.GetOrCreate(tyVar)
             let lbs = tyVarBounds.lbs.Clone()
-            let lb2Blames = cloneTyBlameEntries(tyVarBounds.lb2Blames)
+            let lbBlames: Option<ArrayList<TyBlameEntry>> =
+                if (needDiagMsg) { Some(cloneTyBlameEntries(tyVarBounds.lb2Blames)) } else { None }
             for (lb0 in lbs.values) {
-                var blames = BlameSet()
-                for (entry in lb2Blames) {
-                    if (Ptr<Ty>(entry.ty) == Ptr<Ty>(lb0)) {
-                        blames = entry.blames.Clone()
-                        break
+                let lower = TrackBound(lb0, lbBlames)
+                if (!UnifyAndTrim(cms, lower, ubTTy)) {
+                    if (needDiagMsg) {
+                        MaybeSetErrMsg(MakeMsgConflictingConstraints(tyVar, ArrayList<Tracked>([lower]),
+                            ArrayList<Tracked>([ubTTy])))
                     }
-                }
-                if (!UnifyAndTrim(cms, Tracked(lb0, blames: blames), ubTTy)) {
-                    let lowerBounds = ArrayList<Tracked>()
-                    lowerBounds.add(Tracked(lb0, blames: blames))
-                    let ubs = ArrayList<Tracked>()
-                    ubs.add(ubTTy)
-                    MaybeSetErrMsg(MakeMsgConflictingConstraints(tyVar, lowerBounds, ubs))
                     return false
                 }
             }
@@ -1414,25 +1369,10 @@ private func cloneTyBlameEntries(entries: ArrayList<TyBlameEntry>): ArrayList<Ty
     return out
 }
 
-private func cloneTyVarBounds(bounds: TyVarBounds): TyVarBounds {
-    let out = TyVarBounds()
-    out.lbs = bounds.lbs.Clone()
-    out.ubs = bounds.ubs.Clone()
-    out.sum = bounds.sum.Clone()
-    out.eq = bounds.eq.Clone()
-    for (entry in cloneTyBlameEntries(bounds.lb2Blames)) {
-        out.lb2Blames.add(entry)
-    }
-    for (entry in cloneTyBlameEntries(bounds.ub2Blames)) {
-        out.ub2Blames.add(entry)
-    }
-    return out
-}
-
 private func cloneConstraint(cst: Constraint): Constraint {
     let out = Constraint()
     for (entry in cst.entries) {
-        out.entries.add(ConstraintEntry(entry.tyVar, bounds: cloneTyVarBounds(entry.bounds)))
+        out.entries.add(ConstraintEntry(entry.tyVar, bounds: entry.bounds.Clone()))
     }
     return out
 }

@@ -245,54 +245,6 @@ public func TypeCheckDeclBuildImportedEnumConstructorMap(
     }
 }
 
-public func TypeCheckDeclCheckEntryFunc(diag: BasicDiagnosticEngine, fd: FuncDecl): Bool {
-    if (!fd.TestAttr(Attribute.GLOBAL)) {
-        return true
-    }
-    if (let Some(file) <- fd.curFile) {
-        if (file.isCommon) {
-            let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_common_package_has_main,
-                MakeRange(fd.begin, fd.end))
-            builder.Emit()
-        }
-    } else {
-        return true
-    }
-
-    if (let Some(body) <- fd.funcBody) {
-        if (let Some(retType) <- body.retType) {
-            if (let Some(retTy) <- retType.GetTy()) {
-                if (Ty.IsTyCorrect(retTy) && !(retTy.IsInteger() || retTy.IsUnit())) {
-                    TypeCheckDeclEmitDiag(diag, fd, BasicDiagKind.sema_unexpected_return_type_for_entry)
-                    return false
-                }
-            }
-        }
-        if (body.paramLists.isEmpty()) {
-            return true
-        }
-        let params = body.paramLists[0].params
-        if (params.size > 1) {
-            TypeCheckDeclEmitDiag(diag, fd, BasicDiagKind.sema_unexpected_param_for_entry)
-            return false
-        }
-        if (params.size == 1) {
-            if (let Some(paramTy) <- params[0].GetTy()) {
-                let isArrayTy = paramTy.IsStructArray() && paramTy.typeArgs.size == 1
-                let isArrayStringTy = isArrayTy && paramTy.typeArgs[0].IsString()
-                if (!isArrayStringTy) {
-                    TypeCheckDeclEmitDiag(diag, fd, BasicDiagKind.sema_unexpected_param_for_entry)
-                    return false
-                }
-            } else {
-                TypeCheckDeclEmitDiag(diag, fd, BasicDiagKind.sema_unexpected_param_for_entry)
-                return false
-            }
-        }
-    }
-    return true
-}
-
 public func CheckStaticVarAccessNonStatic(diag: BasicDiagnosticEngine, vd: VarDecl): Unit {
     if (!vd.TestAttr(Attribute.STATIC)) {
         return

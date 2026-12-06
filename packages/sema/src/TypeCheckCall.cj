@@ -2608,8 +2608,6 @@ private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<Basic
                         paramTys.add(paramsTyInOrder[paramIdx])
                     }
                 }
-                let retBlame = Blame(src: Some(ce), lb: Some(typeManager.RecoverUnivTyVar(funcRetTy)),
-                    ub: retTyUB, style: BlameStyle.RETURN)
                 argPack = LocTyArgSynArgPack()
                 for (tyVar2 in stat.tyVarsToSolve) {
                     argPack.tyVarsToSolve.add(tyVar2)
@@ -2620,12 +2618,8 @@ private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<Basic
                 for (paramTy in paramTys) {
                     argPack.paramTys.add(paramTy)
                 }
-                for (blame in MakeArgBlames(stat, ce, validArgTys, paramTys, typeManager)) {
-                    argPack.argBlames.add(blame)
-                }
                 argPack.funcRetTy = Some(funcRetTy)
                 argPack.retTyUB = stat.retTarget
-                argPack.retBlame = retBlame
                 let synCtx = LocalTypeArgumentSynthesis(typeManager, argPack, ctx.gcBlames, needDiagMsg: false)
                 stat.solution = synCtx.SynthesizeTypeArguments(allowPartial: true)
                 let newUnsolvedCount = if (let Some(solution) <- stat.solution) {
@@ -2660,6 +2654,9 @@ private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<Basic
                     }
                 }
                 ds.ReportDiag()
+                argPack.argBlames.add(all: MakeArgBlames(stat, ce, argPack.argTys, argPack.paramTys, typeManager))
+                argPack.retBlame = Blame(src: Some(ce), lb: Some(typeManager.RecoverUnivTyVar(funcRetTy)),
+                    ub: retTyUB, style: BlameStyle.RETURN)
                 let diagSyn = LocalTypeArgumentSynthesis(typeManager, argPack, ctx.gcBlames, needDiagMsg: true)
                 let _ = diagSyn.SynthesizeTypeArguments(allowPartial: false)
                 return ErrOrSubst(diagSyn.GetErrInfo())

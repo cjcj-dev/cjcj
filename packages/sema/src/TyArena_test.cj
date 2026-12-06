@@ -104,6 +104,25 @@ class TyArenaTest {
     }
 
     @TestCase
+    func functionSubtypeFallbackKeepsABoundedCache(): Unit {
+        let tm = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let rootConfig = FuncTyConfig()
+        rootConfig.retMode = ASTMode.FULL
+        let root = tm.GetFunctionTy([integer], integer, cfg: rootConfig)
+        let first = tm.GetFunctionTy([integer], integer)
+        @Expect(!tm.IsSubtype(first, root))
+        @Expect(tm.SemaQueryCacheSize(), 1)
+        for (i in 0..2048) {
+            let leaf = tm.GetFunctionTy([integer], tm.GetVArrayTy(integer, i))
+            @Expect(!tm.IsSubtype(leaf, root))
+        }
+        @Expect(tm.SemaQueryCacheSize() <= 1024)
+        @Expect(!tm.IsSubtype(first, root))
+        @Expect(tm.IsSubtype(first, first))
+    }
+
+    @TestCase
     func wrappedEditedPlaceholderFunctionStaysLocal(): Unit {
         let parent = TypeManager()
         let worker = parent.ForkForBodyLight(1)

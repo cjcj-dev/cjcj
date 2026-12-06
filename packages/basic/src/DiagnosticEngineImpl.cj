@@ -3,6 +3,8 @@ package cjcj::basic
 import std.collection.*
 import std.sync.{AtomicInt64, Mutex}
 
+private let emptyStoredDiags: Array<Diagnostic> = []
+
 // C++: src/Basic/DiagnosticEngine.cpp:551,561,574, CJC_ASSERT.
 // Selfhost source: packages/utils/src/CheckUtils.cj:7-17; abort: WarningOptionMgr.cj:4-7.
 @When[debug]
@@ -501,6 +503,9 @@ public class DiagnosticEngineImpl {
     }
 
     public func ConsumeStoredDiags(): Array<Diagnostic> {
+        if (storedDiags.isEmpty()) {
+            return emptyStoredDiags
+        }
         let ret = storedDiags.toArray()
         storedDiags.clear()
         return ret

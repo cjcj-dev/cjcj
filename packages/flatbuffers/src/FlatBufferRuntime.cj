@@ -3,68 +3,6 @@ package cjcj::flatbuffers
 import std.core.Box as CoreBox
 import cjcj::utils.CJC_ASSERT
 
-// flatbuffers/base.h:370-409. The _MSC_VER intrinsics and __ICCARM__
-// intrinsics branches are accounted for here; the GNU/Clang byte-swap path is
-// the implementation used by the little-endian Linux x86_64 self-host target.
-@OverflowWrapping
-public func EndianSwap<T>(t: T): T {
-    if (t is UInt8 || t is Int8 || t is Bool) {
-        return t
-    } else if (t is UInt16) {
-        let value = (t as UInt16).getOrThrow()
-        return (((value >> 8) | (value << 8)) as T).getOrThrow()
-    } else if (t is Int16) {
-        let value = UInt16((t as Int16).getOrThrow())
-        return (Int16((value >> 8) | (value << 8)) as T).getOrThrow()
-    } else if (t is Float16) {
-        let value = (t as Float16).getOrThrow().toBits()
-        return (Float16.fromBits((value >> 8) | (value << 8)) as T).getOrThrow()
-    } else if (t is UInt32) {
-        let value = (t as UInt32).getOrThrow()
-        let swapped = ((value & 0x000000ffu32) << 24) | ((value & 0x0000ff00u32) << 8) |
-            ((value & 0x00ff0000u32) >> 8) | ((value & 0xff000000u32) >> 24)
-        return (swapped as T).getOrThrow()
-    } else if (t is Int32) {
-        let value = UInt32((t as Int32).getOrThrow())
-        let swapped = ((value & 0x000000ffu32) << 24) | ((value & 0x0000ff00u32) << 8) |
-            ((value & 0x00ff0000u32) >> 8) | ((value & 0xff000000u32) >> 24)
-        return (Int32(swapped) as T).getOrThrow()
-    } else if (t is Float32) {
-        let value = (t as Float32).getOrThrow().toBits()
-        let swapped = ((value & 0x000000ffu32) << 24) | ((value & 0x0000ff00u32) << 8) |
-            ((value & 0x00ff0000u32) >> 8) | ((value & 0xff000000u32) >> 24)
-        return (Float32.fromBits(swapped) as T).getOrThrow()
-    } else if (t is Rune) {
-        let value = UInt32((t as Rune).getOrThrow())
-        let swapped = ((value & 0x000000ffu32) << 24) | ((value & 0x0000ff00u32) << 8) |
-            ((value & 0x00ff0000u32) >> 8) | ((value & 0xff000000u32) >> 24)
-        return (Rune(swapped) as T).getOrThrow()
-    } else if (t is UInt64) {
-        let value = (t as UInt64).getOrThrow()
-        let swapped = ((value & 0x00000000000000ffu64) << 56) | ((value & 0x000000000000ff00u64) << 40) |
-            ((value & 0x0000000000ff0000u64) << 24) | ((value & 0x00000000ff000000u64) << 8) |
-            ((value & 0x000000ff00000000u64) >> 8) | ((value & 0x0000ff0000000000u64) >> 24) |
-            ((value & 0x00ff000000000000u64) >> 40) | ((value & 0xff00000000000000u64) >> 56)
-        return (swapped as T).getOrThrow()
-    } else if (t is Int64) {
-        let value = UInt64((t as Int64).getOrThrow())
-        let swapped = ((value & 0x00000000000000ffu64) << 56) | ((value & 0x000000000000ff00u64) << 40) |
-            ((value & 0x0000000000ff0000u64) << 24) | ((value & 0x00000000ff000000u64) << 8) |
-            ((value & 0x000000ff00000000u64) >> 8) | ((value & 0x0000ff0000000000u64) >> 24) |
-            ((value & 0x00ff000000000000u64) >> 40) | ((value & 0xff00000000000000u64) >> 56)
-        return (Int64(swapped) as T).getOrThrow()
-    } else if (t is Float64) {
-        let value = (t as Float64).getOrThrow().toBits()
-        let swapped = ((value & 0x00000000000000ffu64) << 56) | ((value & 0x000000000000ff00u64) << 40) |
-            ((value & 0x0000000000ff0000u64) << 24) | ((value & 0x00000000ff000000u64) << 8) |
-            ((value & 0x000000ff00000000u64) >> 8) | ((value & 0x0000ff0000000000u64) >> 24) |
-            ((value & 0x00ff000000000000u64) >> 40) | ((value & 0xff00000000000000u64) >> 56)
-        return (Float64.fromBits(swapped) as T).getOrThrow()
-    }
-    CJC_ASSERT(false)
-    return t
-}
-
 // flatbuffers/base.h:416-422. FlatBuffers wire data and the supported
 // Linux x86_64 target are both little-endian.
 public func EndianScalar<T>(t: T): T {

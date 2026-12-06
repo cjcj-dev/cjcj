@@ -971,8 +971,8 @@ private class ArenaClosureConversionPass {
             let helperGroup = helper.RootGroup()
             let fn = types.ReadFunction(id)
             let attrs = (fn.attrBits, fn.attrHigh)
-            // A generic callback requires checking the instantiated signature and both call sites.
-            // The callback preflight below compares the original parameter and result types.
+            // The callback preflight compares the original types and InlineGroup copies the body
+            // without a substitution map. Concrete type arguments still require specialization.
             if (helperGroup == ARENA_INVALID_ID || Skip(id) || HasGenerics(fn.signature) ||
                 !InlineSignature(fn.signature) ||
                 fn.genericParams.len != 0 || ArenaSpan.Unpack(Word(body, call, 0)).len != 0 ||
