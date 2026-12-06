@@ -634,7 +634,18 @@ cp.spawnSync=(cmd,args)=>{
     return {status:0,stdout:'EXPORTS'};
   }
   if(cmd.endsWith('/llvm-dlltool.exe'))return spawn('ar',['rcs',args.at(-1),${JSON.stringify(dir+'/foundation-import.o')}]);
-  if(cmd===${JSON.stringify(sdk+'/third_party/llvm/bin/llvm-ar'+p.exe)})return spawn('llvm-ar',args);
+  if(cmd===${JSON.stringify(sdk+'/third_party/llvm/bin/llvm-ar'+p.exe)}){
+    if(args[0]==='qLs'){
+      const tmp=fs.mkdtempSync(${JSON.stringify(dir+'/ar-')});
+      const x=spawn('ar',['x',args[2]],{cwd:tmp});
+      if(x.status!==0)return x;
+      const members=fs.readdirSync(tmp).map(name=>tmp+'/'+name);
+      const r=spawn('ar',['rs',args[1],...members]);
+      fs.rmSync(tmp,{recursive:true,force:true});
+      return r;
+    }
+    return spawn('ar',args);
+  }
   if(cmd==='git')return {status:0,stdout:'fixture-ref'};
   if(cmd==='npm'||args[0].endsWith('/npm-cli.js'))return {status:0};
   if(cmd!==process.execPath||args[0]!==${JSON.stringify(tools)}+'/build.mjs')throw Error('unexpected command: '+cmd+' '+args);

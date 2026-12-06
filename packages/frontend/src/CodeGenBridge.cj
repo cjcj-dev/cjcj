@@ -440,15 +440,15 @@ class ToCHIR {
                 RebindArenaPipelineMetadata(arena, updated, declarations)
                 return Some((updated, cold))
             }
-            let updated: ChirArenaPackage
+            var transformed: Option<ChirArenaPackage> = None
             try (plugin = ExecutePlugin()) {
                 if (!plugin.SerializePackage(wire) || !plugin.Execute(instance.invocation.globalOptions.pluginPaths[0])) {
                     throw IllegalStateException("CHIR plugin failed")
                 }
-                let transformed = plugin.DeserializePluginResult()
+                transformed = plugin.DeserializePluginResult()
                 if (!plugin.FreeCachedData()) { throw IllegalStateException("failed to release CHIR plugin result") }
-                updated = transformed ?? throw IllegalStateException("invalid CHIR plugin result")
             }
+            let updated = transformed ?? throw IllegalStateException("invalid CHIR plugin result")
             RebindArenaPipelineMetadata(arena, updated, declarations)
             let cold = ChirArenaDeserializer.ProjectPluginDeclarations(updated, builder)
             return Some((updated, cold))
