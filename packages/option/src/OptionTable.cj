@@ -4,6 +4,7 @@ import cjcj::basic.PrintCommandDesc as BasicPrintCommandDesc
 import cjcj::basic.PrintIndentOnly as BasicPrintIndentOnly
 import std.collection.*
 import std.core.Option as CoreOption
+import std.sync.Mutex
 
 private let OPTION_WIDTH: Int64 = 28
 
@@ -196,16 +197,43 @@ private func containsID(values: ArrayList<ID>, target: ID): Bool {
 }
 
 public class OptionTable {
-    public let optionInfos: Array<OptionInfo>
     private let frontendMode: Bool
-    private let enabledBackends: Array<Backend>
-    private let enabledGroups: Array<Group>
+    private let definitions: Array<OptionDefinition>
+    private let parsedInfos: Array<CoreOption<OptionInfo>>
+    private let infoMutex = Mutex()
+    private var infos: CoreOption<Array<OptionInfo>>
+
+    public prop optionInfos: Array<OptionInfo> {
+        get() {
+            synchronized(infoMutex) {
+                if (let Some(existing) <- infos) { return existing }
+                let materialized = Array<OptionInfo>(definitions.size, { i => materializeInfo(i) })
+                infos = Some(materialized)
+                return materialized
+            }
+        }
+    }
 
     public init(infos: Array<OptionInfo>, frontendMode: Bool) {
-        optionInfos = infos
+        this.infos = Some(infos)
         this.frontendMode = frontendMode
-        enabledBackends = [Backend.CJNATIVE]
-        enabledGroups = if (frontendMode) { [Group.GLOBAL, Group.FRONTEND] } else { [Group.GLOBAL, Group.DRIVER] }
+        definitions = []
+        parsedInfos = []
+    }
+
+    internal init(definitions: Array<OptionDefinition>, frontendMode: Bool) {
+        this.definitions = definitions
+        this.frontendMode = frontendMode
+        parsedInfos = Array<CoreOption<OptionInfo>>(definitions.size, { _ => None })
+        infos = None
+    }
+
+    // Reuse the same OptionInfo when a parsed option is later exposed through optionInfos.
+    private func materializeInfo(index: Int64): OptionInfo {
+        if (let Some(info) <- parsedInfos[index]) { return info }
+        let info = definitions[index].makeInfo()
+        parsedInfos[index] = Some(info)
+        return info
     }
 
     private func ParseArgumentName(argStr: String): (String, CoreOption<String>) {
@@ -215,29 +243,46 @@ public class OptionTable {
         return (argStr, None)
     }
 
-    private func belongsToBackend(objects: Array<Backend>): Bool {
-        for (object in objects) {
-            if (object == Backend.ALL) { return true }
-            for (target in enabledBackends) { if (object == target) { return true } }
+    private func matchesName(arg: String, hasValue: Bool, joined: Bool, name: String, alias: String, kind: Kind): Bool {
+        if (joined) {
+            return (kind == Kind.SEPARATED && !alias.isEmpty() && StartsWith(arg, alias)) ||
+                (kind == Kind.CONTINOUS && StartsWith(arg, name))
         }
-        return false
+        return (arg == name || arg == alias) && (!hasValue || kind == Kind.FLAG_WITH_ARG || kind == Kind.SEPARATED)
     }
 
-    private func belongsToGroup(objects: Array<Group>): Bool {
-        for (object in objects) {
-            if (object == Group.GLOBAL) { return true }
-            for (target in enabledGroups) { if (object == target) { return true } }
-        }
-        return false
+    private func matchesInfo(arg: String, hasValue: Bool, joined: Bool, info: OptionInfo, mode: Group): Bool {
+        return (!CANGJIE_VISIBLE_OPTIONS_ONLY || info.BelongsGroup(Group.VISIBLE)) &&
+            matchesName(arg, hasValue, joined, info.name, info.alias, info.kind) &&
+            containsBackendValue(info.backends, Backend.CJNATIVE) &&
+            (info.BelongsGroup(Group.GLOBAL) || info.BelongsGroup(mode))
     }
 
-    private func ShouldArgumentBeRecognized(argName: String, hasValue: Bool, info: OptionInfo): Bool {
-        if (CANGJIE_VISIBLE_OPTIONS_ONLY && !info.BelongsGroup(Group.VISIBLE)) { return false }
-        if (argName != info.name && argName != info.alias) { return false }
-        if (!belongsToBackend(info.backends) || !belongsToGroup(info.groups)) { return false }
-        if (info.kind == Kind.FLAG_WITH_ARG && hasValue) { return true }
-        if (info.kind != Kind.SEPARATED && hasValue) { return false }
-        return true
+    private func findOption(arg: String, hasValue: Bool, joined: Bool): CoreOption<OptionInfo> {
+        let mode = if (frontendMode) { Group.FRONTEND } else { Group.DRIVER }
+        synchronized(infoMutex) {
+            if (let Some(existing) <- infos) {
+                for (info in existing) {
+                    if (matchesInfo(arg, hasValue, joined, info, mode)) { return Some(info) }
+                }
+            } else {
+                for (index in 0..definitions.size) {
+                    if (let Some(info) <- parsedInfos[index]) {
+                        // Parsed arguments expose their OptionInfo, including its mutable metadata arrays.
+                        if (matchesInfo(arg, hasValue, joined, info, mode)) { return Some(info) }
+                        continue
+                    }
+                    let definition = definitions[index]
+                    if (CANGJIE_VISIBLE_OPTIONS_ONLY && !definition.groups.isVisible()) { continue }
+                    if (definition.groups.isEnabled(frontendMode) &&
+                        (definition.backend == Backend.ALL || definition.backend == Backend.CJNATIVE) &&
+                        matchesName(arg, hasValue, joined, definition.name, definition.alias, definition.kind)) {
+                        return Some(materializeInfo(index))
+                    }
+                }
+            }
+            return None
+        }
     }
 
     private func checkValue(value: String, info: OptionInfo): Bool {
@@ -250,42 +295,21 @@ public class OptionTable {
         let (parsedArgName, maybeValue) = ParseArgumentName(argStr)
         var argName = parsedArgName
         var value = maybeValue ?? ""
-        var foundIndex: Int64 = -1
-        var idx: Int64 = 0
-        while (idx < optionInfos.size) {
-            if (ShouldArgumentBeRecognized(argName, maybeValue.isSome(), optionInfos[idx])) {
-                foundIndex = idx
-                break
-            }
-            idx++
-        }
+        var found = findOption(argName, maybeValue.isSome(), false)
         var joinedWithoutSpace = false
-        if (foundIndex < 0) {
-            idx = 0
-            while (idx < optionInfos.size) {
-                let info = optionInfos[idx]
-                if (CANGJIE_VISIBLE_OPTIONS_ONLY && !info.BelongsGroup(Group.VISIBLE)) {
-                    idx++
-                    continue
-                }
-                let aliasMatch = info.kind == Kind.SEPARATED && !info.alias.isEmpty() && StartsWith(argStr, info.alias)
-                let continuousMatch = info.kind == Kind.CONTINOUS && StartsWith(argStr, info.name)
-                let shouldArgumentBeRecognized = belongsToBackend(info.backends) && belongsToGroup(info.groups)
-                if (shouldArgumentBeRecognized && (aliasMatch || continuousMatch)) {
-                    foundIndex = idx
-                    joinedWithoutSpace = true
-                    argName = if (info.kind == Kind.SEPARATED) { info.alias } else { info.name }
-                    value = argStr[argName.size..]
-                    break
-                }
-                idx++
+        if (found.isNone()) {
+            found = findOption(argStr, maybeValue.isSome(), true)
+            if (let Some(info) <- found) {
+                joinedWithoutSpace = true
+                argName = if (info.kind == Kind.SEPARATED) { info.alias } else { info.name }
+                value = argStr[argName.size..]
             }
         }
-        if (foundIndex < 0) {
+        if (let None <- found) {
             Errorln("invalid option: '" + argName + "'.")
             return None
         }
-        let arg = OptionArgInstance(optionInfos[foundIndex], argName)
+        let arg = OptionArgInstance(found.getOrThrow(), argName)
         arg.str = argStr
         arg.value = value
         arg.hasJoinedValue = maybeValue.isSome()
@@ -374,14 +398,15 @@ public class OptionTable {
     }
 
     public func Usage(backend: Backend, groups: Array<Group>, showExperimental!: Bool = false): Unit {
-        if (optionInfos.isEmpty()) { return }
+        let infos = optionInfos
+        if (infos.isEmpty()) { return }
         Println("Usage:")
         printIndentOnly("Usage:".size, numSpaces: 1)
         if (containsGroup(groups, Group.FRONTEND)) { Println("cjc-frontend [option] file...") }
         else { Println("cjc [option] file...") }
         Println()
         Println("Options:")
-        for (info in optionInfos) {
+        for (info in infos) {
             var doPrint = true
             if (CANGJIE_VISIBLE_OPTIONS_ONLY) { doPrint = info.BelongsGroup(Group.VISIBLE) }
             if (doPrint && info.BelongsToAnyOfGroup(groups) && info.BelongsToBackend(backend)) {
@@ -397,5 +422,5 @@ private func containsGroup(values: Array<Group>, target: Group): Bool {
 }
 
 public func CreateOptionTable(frontendMode!: Bool = false): OptionTable {
-    return OptionTable(CreateOptionInfos(), frontendMode)
+    return OptionTable(CreateOptionDefinitions(), frontendMode)
 }

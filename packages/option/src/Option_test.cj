@@ -57,6 +57,49 @@ class OptionTest {
     }
 
     @TestCase
+    func CopyPreservesIndependentOptionState(): Unit {
+        let original = GlobalOptions()
+        original.optimizationLevel = OptimizationLevel.O2
+        original.importPaths.add("original")
+        original.environment.allVariables.add("key", "value")
+        original.target.arch = ArchType.WASM32
+        original.outputDir.value = "stored without a presence flag"
+        original.printBCHIR[2] = true
+        original.inputLibraryOrder.add(OrderedInput("lib", 3u64))
+        original.frontendOutputFiles.add(TempFileInfo(fileName: "unit", isFrontendOutput: true))
+        original.symbolsNeedLocalizedPerPkg.add("pkg", ArrayList<String>(["symbol"]))
+        original.sancovOption.traceCmp = true
+
+        let copy = GlobalOptions(original)
+        @Expect(refEq(original.argList, copy.argList))
+        @Expect(copy.optimizationLevel, OptimizationLevel.O2)
+        @Expect(copy.target.arch, ArchType.WASM32)
+        @Expect(copy.outputDir.hasValue, false)
+        @Expect(copy.outputDir.value, "stored without a presence flag")
+        @Expect(copy.printBCHIR[2])
+        @Expect(copy.inputLibraryOrder[0].index, 3u64)
+        @Expect(copy.frontendOutputFiles[0].isFrontendOutput)
+        @Expect(copy.sancovOption.traceCmp)
+
+        copy.importPaths[0] = "changed"
+        copy.environment.allVariables["key"] = "changed"
+        copy.target.arch = ArchType.AARCH64
+        copy.outputDir.value = "changed"
+        copy.printBCHIR[2] = false
+        copy.frontendOutputFiles[0] = TempFileInfo(fileName: "changed")
+        copy.symbolsNeedLocalizedPerPkg["pkg"][0] = "changed"
+        copy.sancovOption.traceCmp = false
+        @Expect(original.importPaths[0], "original")
+        @Expect(original.environment.allVariables["key"], "value")
+        @Expect(original.target.arch, ArchType.WASM32)
+        @Expect(original.outputDir.value, "stored without a presence flag")
+        @Expect(original.printBCHIR[2])
+        @Expect(original.frontendOutputFiles[0].fileName, "unit")
+        @Expect(original.symbolsNeedLocalizedPerPkg["pkg"][0], "symbol")
+        @Expect(original.sancovOption.traceCmp)
+    }
+
+    @TestCase
     func ApcFrontendOutputNormalization(): Unit {
         let hardware = GetHardwareConcurrency()
         for (frontend in [false, true]) {
@@ -544,6 +587,73 @@ class OptionTableTest {
     func ParseArgsTestJoinedCorrect(): Unit {
         let parsed = parseArgs(["cjc", "--output-type=staticlib"])
         @Expect(parsed[0], true)
+    }
+
+    @TestCase
+    func CommonCliFlagSpellings(): Unit {
+        let parsed = parseArgs(["cjc", "-O0", "-O2", "-o", "product", "--output-type=staticlib",
+            "--target", "x86_64-unknown-linux-gnu", "-Llib", "-l", "math", "--import-path", "modules", "-p", "src"])
+        @Assert(parsed[0])
+        let args = parsed[1].optionArgs
+        let expected = [
+            (ID.OPTIMIZATION_0, "-O0", "", false),
+            (ID.OPTIMIZATION_2, "-O2", "", false),
+            (ID.OUTPUT_FILE, "-o", "product", false),
+            (ID.OUTPUT_TYPE, "--output-type", "staticlib", true),
+            (ID.TARGET, "--target", "x86_64-unknown-linux-gnu", false),
+            (ID.LIBRARY_PATH, "-L", "lib", false),
+            (ID.LIBRARY, "-l", "math", false),
+            (ID.IMPORT_PATH, "--import-path", "modules", false),
+            (ID.PACKAGE_COMPILE, "-p", "", false)
+        ]
+        @Assert(args.size, expected.size)
+        for (index in 0..expected.size) {
+            let (id, name, value, joined) = expected[index]
+            @Expect(args[index].info.id, id)
+            @Expect(args[index].name, name)
+            @Expect(args[index].value, value)
+            @Expect(args[index].hasJoinedValue, joined)
+        }
+        @Assert(parsed[1].inputArgs.size, 1)
+        @Expect(parsed[1].inputArgs[0].value, "src")
+    }
+
+    @TestCase
+    func HelpAliasesAndInvalidArguments(): Unit {
+        for (spelling in ["--help", "-h"]) {
+            let parsed = parseArgs(["cjc", spelling])
+            @Assert(parsed[0])
+            let options = GlobalOptions()
+            @Assert(options.ParseFromArgs(parsed[1]))
+            @Expect(options.showUsage)
+            @Expect(parsed[1].optionArgs[0].info.help, "Show usage")
+        }
+        @Expect(parseArgs(["cjc", "--not-a-cjc-option"])[0], false)
+        @Expect(parseArgs(["cjc", "--output-type=invalid"])[0], false)
+        @Expect(parseArgs(["cjc", "--output-type", "invalid"])[0], false)
+        @Expect(parseArgs(["cjc", "-o"])[0], false)
+        @Expect(parseArgs(["cjc-frontend", "-Llib"], frontendMode: true)[0], false)
+    }
+
+    @TestCase
+    func ParsedMetadataRemainsVisibleInTable(): Unit {
+        let table = CreateOptionTable()
+        let output = table.ParseOptionArg("-oproduct").getOrThrow().info
+        let optimization = table.ParseOptionArg("-O2").getOrThrow().info
+        let originalBackend = output.backends[0]
+        output.backends[0] = Backend.UNKNOWN
+        @Expect(table.ParseOptionArg("-oproduct").isNone())
+        output.backends[0] = originalBackend
+
+        var sawOutput = false
+        var sawOptimization = false
+        for (info in table.optionInfos) {
+            if (info.id == ID.OUTPUT_FILE) { sawOutput = refEq(info, output) }
+            if (info.id == ID.OPTIMIZATION_2) { sawOptimization = refEq(info, optimization) }
+        }
+        @Expect(sawOutput)
+        @Expect(sawOptimization)
+        @Expect(refEq(output, table.ParseOptionArg("--output=product").getOrThrow().info))
     }
 
     @TestCase

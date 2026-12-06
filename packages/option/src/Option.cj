@@ -75,8 +75,9 @@ public class Path {
 }
 
 public open class Option {
-    public var argList: ArgList = ArgList()
-    public init() {}
+    public var argList: ArgList
+    public init() { argList = ArgList() }
+    protected init(argList: ArgList) { this.argList = argList }
     public open func ParseFromArgs(argList: ArgList): Bool {
         this.argList = argList
         return false
@@ -84,13 +85,29 @@ public open class Option {
 }
 
 public class EnvironmentOptions {
-    public let allVariables: HashMap<String, String> = HashMap<String, String>()
-    public var cangjieHome: MaybeString = MaybeString()
-    public let cangjiePaths: ArrayList<String> = ArrayList<String>()
-    public let libraryPaths: ArrayList<String> = ArrayList<String>()
-    public let paths: ArrayList<String> = ArrayList<String>()
-    public var macOSSDKRoot: MaybeString = MaybeString()
-    public init() {}
+    public let allVariables: HashMap<String, String>
+    public var cangjieHome: MaybeString
+    public let cangjiePaths: ArrayList<String>
+    public let libraryPaths: ArrayList<String>
+    public let paths: ArrayList<String>
+    public var macOSSDKRoot: MaybeString
+    public init() {
+        allVariables = HashMap<String, String>()
+        cangjieHome = MaybeString()
+        cangjiePaths = ArrayList<String>()
+        libraryPaths = ArrayList<String>()
+        paths = ArrayList<String>()
+        macOSSDKRoot = MaybeString()
+    }
+
+    internal init(other: EnvironmentOptions) {
+        allVariables = other.allVariables.clone()
+        cangjieHome = MaybeString(other.cangjieHome)
+        cangjiePaths = other.cangjiePaths.clone()
+        libraryPaths = other.libraryPaths.clone()
+        paths = other.paths.clone()
+        macOSSDKRoot = MaybeString(other.macOSSDKRoot)
+    }
 }
 
 public class SanitizerCoverageOptions {
@@ -262,30 +279,38 @@ private func replaceStrings(target: ArrayList<String>, values: Array<String>): U
     for (value in values) { target.add(value) }
 }
 
+private func copyOrderedInputs(values: ArrayList<OrderedInput>): ArrayList<OrderedInput> {
+    let result = ArrayList<OrderedInput>(values.size)
+    for (value in values) {
+        result.add(OrderedInput(value.value, value.index))
+    }
+    return result
+}
+
 public open class GlobalOptions <: Option {
     public var frontendMode: Bool = false
-    public let environment: EnvironmentOptions = EnvironmentOptions()
-    public var host: TripleInfo = TripleInfo()
+    public let environment: EnvironmentOptions
+    public var host: TripleInfo
     public var wasmJsInterop: CoreOption<WasmJsInterop> = None
     public var wasmThreads: Bool = false
     public var wasmTailCall: Bool = false
     public var wasmRelaxedSimd: Bool = false
-    public let wasmJsAssets: ArrayList<String> = ArrayList<String>()
-    public var target: TripleInfo = TripleInfo()
-    public let passedWhenKeyValue: HashMap<String, String> = HashMap<String, String>()
-    public let passedWhenCfgPaths: ArrayList<String> = ArrayList<String>()
-    public let expectedWhenNames: HashSet<String> = HashSet<String>()
+    public let wasmJsAssets: ArrayList<String>
+    public var target: TripleInfo
+    public let passedWhenKeyValue: HashMap<String, String>
+    public let passedWhenCfgPaths: ArrayList<String>
+    public let expectedWhenNames: HashSet<String>
     public var checkUnexpectedCfgNames: Bool = false
     public var cangjieHome: String = ""
     public var output: String = "./"
-    public var outputDir: MaybeString = MaybeString()
+    public var outputDir: MaybeString
     public var enableArktsInterop: Bool = true
-    public var outputJavaGenDir: MaybeString = MaybeString()
+    public var outputJavaGenDir: MaybeString
     public var outputObjCGenDir: String = ""
-    public let importPaths: ArrayList<String> = ArrayList<String>()
-    public let pluginPaths: ArrayList<String> = ArrayList<String>()
-    public let commonPartCjos: ArrayList<String> = ArrayList<String>()
-    public let commonPartChirs: ArrayList<String> = ArrayList<String>()
+    public let importPaths: ArrayList<String>
+    public let pluginPaths: ArrayList<String>
+    public let commonPartCjos: ArrayList<String>
+    public let commonPartChirs: ArrayList<String>
     public var enIncrementalCompilation: Bool = false
     public var printIncrementalInfo: Bool = false
     public var compilationCachedPath: String = ""
@@ -294,24 +319,24 @@ public open class GlobalOptions <: Option {
     public var compilationCachedFileName: String = ""
     public var executablePath: String = ""
     public var moduleSrcPath: String = ""
-    public let packagePaths: ArrayList<String> = ArrayList<String>()
-    public let srcFiles: ArrayList<String> = ArrayList<String>()
-    public let inputObjs: ArrayList<String> = ArrayList<String>()
+    public let packagePaths: ArrayList<String>
+    public let srcFiles: ArrayList<String>
+    public let inputObjs: ArrayList<String>
     public var inputCjoFile: String = ""
-    public let inputPdbaFiles: ArrayList<String> = ArrayList<String>()
-    public let directBuiltinDependencies: HashSet<String> = HashSet<String>()
-    public let indirectBuiltinDependencies: HashSet<String> = HashSet<String>()
-    public let frontendOutputFiles: ArrayList<TempFileInfo> = ArrayList<TempFileInfo>()
+    public let inputPdbaFiles: ArrayList<String>
+    public let directBuiltinDependencies: HashSet<String>
+    public let indirectBuiltinDependencies: HashSet<String>
+    public let frontendOutputFiles: ArrayList<TempFileInfo>
     // Serialized package .cjo outputs to publish next to the built library. Kept separate from
     // frontendOutputFiles, which the backend consumes as bitcode inputs (a .cjo there breaks opt).
-    public let cjoOutputFiles: ArrayList<TempFileInfo> = ArrayList<TempFileInfo>()
-    public let bcInputFiles: ArrayList<String> = ArrayList<String>()
-    public let bcPackageNames: ArrayList<String> = ArrayList<String>()
-    public let inputFileOrder: ArrayList<OrderedInput> = ArrayList<OrderedInput>()
-    public let inputLibraryOrder: ArrayList<OrderedInput> = ArrayList<OrderedInput>()
-    public let inputLinkOptionsOrder: ArrayList<OrderedInput> = ArrayList<OrderedInput>()
-    public let inputLinkOptionOrder: ArrayList<OrderedInput> = ArrayList<OrderedInput>()
-    public let removedPathPrefix: ArrayList<String> = ArrayList<String>()
+    public let cjoOutputFiles: ArrayList<TempFileInfo>
+    public let bcInputFiles: ArrayList<String>
+    public let bcPackageNames: ArrayList<String>
+    public let inputFileOrder: ArrayList<OrderedInput>
+    public let inputLibraryOrder: ArrayList<OrderedInput>
+    public let inputLinkOptionsOrder: ArrayList<OrderedInput>
+    public let inputLinkOptionOrder: ArrayList<OrderedInput>
+    public let removedPathPrefix: ArrayList<String>
     public var moduleName: String = ""
     public var compilePackage: Bool = false
     public var compileMacroPackage: Bool = false
@@ -319,7 +344,7 @@ public open class GlobalOptions <: Option {
     public var saveTemps: Bool = false
     public var tempFolderPath: String = "."
     public var backend: BackendType = BackendType.CJNATIVE
-    public let macroLib: ArrayList<String> = ArrayList<String>()
+    public let macroLib: ArrayList<String>
     public var enableVerbose: Bool = false
     public var showUsage: Bool = false
     public var printVersionOnly: Bool = false
@@ -363,7 +388,7 @@ public open class GlobalOptions <: Option {
     public var emitStaticLibInLTO: CoreOption<Bool> = None
     public var enableCompileAsExe: Bool = false
     public var ltoHideAllPkgs: Bool = false
-    public let ltoVisiblePkgs: ArrayList<String> = ArrayList<String>()
+    public let ltoVisiblePkgs: ArrayList<String>
     public var outputMode: OutputMode = OutputMode.EXECUTABLE
     public var compileTarget: CompileTarget = CompileTarget.DEFAULT
     public var optimizationLevel: OptimizationLevel = OptimizationLevel.O0
@@ -385,13 +410,13 @@ public open class GlobalOptions <: Option {
     public var disableCodegenConcurrency: Bool = false
     public var disableLoweringConcurrency: Bool = false
     public var disableGenericConcurrency: Bool = false
-    public let runtimeConfigs: HashMap<String, String> = HashMap<String, String>()
-    public let selectedCHIROpts: ArrayList<OptimizationFlag> = ArrayList<OptimizationFlag>()
+    public let runtimeConfigs: HashMap<String, String>
+    public let selectedCHIROpts: ArrayList<OptimizationFlag>
     public var interpreter: Bool = false
-    public let printBCHIR: ArrayList<Bool> = initPrintBCHIR()
-    public let interpreterSearchPaths: ArrayList<String> = ArrayList<String>()
-    public let interpLoadLib: ArrayList<String> = ArrayList<String>()
-    public let interpreterArgs: ArrayList<String> = ArrayList<String>()
+    public let printBCHIR: ArrayList<Bool>
+    public let interpreterSearchPaths: ArrayList<String>
+    public let interpLoadLib: ArrayList<String>
+    public let interpreterArgs: ArrayList<String>
     public var interpreterPrintResult: Bool = false
     public var interpFullBchir: Bool = false
     public var interpMainNoLinkage: Bool = false
@@ -427,67 +452,93 @@ public open class GlobalOptions <: Option {
     public var dumpToScreen: Bool = false
     public var sanitizerType: SanitizerType = SanitizerType.NONE
     public var stackTraceFmt: StackTraceFormat = StackTraceFormat.DEFAULT
-    public var errorCountLimit: MaybeUInt64 = MaybeUInt64(8u64)
-    public var jobs: MaybeUInt64 = MaybeUInt64()
-    public var aggressiveParallelCompile: MaybeUInt64 = MaybeUInt64()
+    public var errorCountLimit: MaybeUInt64
+    public var jobs: MaybeUInt64
+    public var aggressiveParallelCompile: MaybeUInt64
     public var aggressiveParallelCompileWithoutArg: Bool = false
-    public var aggressiveParallelCompileSplitNum: MaybeUInt64 = MaybeUInt64()
+    public var aggressiveParallelCompileSplitNum: MaybeUInt64
     public var adaptiveOptimizedAPC: Bool = false
     public var limitDefaultAPCForSmallPackages: Bool = false
-    public let bitcodeFilesName: ArrayList<String> = ArrayList<String>()
-    public let symbolsNeedLocalized: ArrayList<String> = ArrayList<String>()
-    public let symbolsNeedLocalizedPerPkg: HashMap<String, ArrayList<String>> =
-        HashMap<String, ArrayList<String>>()
+    public let bitcodeFilesName: ArrayList<String>
+    public let symbolsNeedLocalized: ArrayList<String>
+    public let symbolsNeedLocalizedPerPkg: HashMap<String, ArrayList<String>>
     public var overflowStrategy: OverflowStrategy = OverflowStrategy.THROWING
     public var emitCHIRPhase: CandidateEmitCHIRPhase = CandidateEmitCHIRPhase.NA
     public let sancovOption: SanitizerCoverageOptions = SanitizerCoverageOptions()
-    public init() { super() }
+    public init() {
+        super()
+        environment = EnvironmentOptions()
+        host = TripleInfo()
+        wasmJsAssets = ArrayList<String>()
+        target = TripleInfo()
+        passedWhenKeyValue = HashMap<String, String>()
+        passedWhenCfgPaths = ArrayList<String>()
+        expectedWhenNames = HashSet<String>()
+        outputDir = MaybeString()
+        outputJavaGenDir = MaybeString()
+        importPaths = ArrayList<String>()
+        pluginPaths = ArrayList<String>()
+        commonPartCjos = ArrayList<String>()
+        commonPartChirs = ArrayList<String>()
+        packagePaths = ArrayList<String>()
+        srcFiles = ArrayList<String>()
+        inputObjs = ArrayList<String>()
+        inputPdbaFiles = ArrayList<String>()
+        directBuiltinDependencies = HashSet<String>()
+        indirectBuiltinDependencies = HashSet<String>()
+        frontendOutputFiles = ArrayList<TempFileInfo>()
+        cjoOutputFiles = ArrayList<TempFileInfo>()
+        bcInputFiles = ArrayList<String>()
+        bcPackageNames = ArrayList<String>()
+        inputFileOrder = ArrayList<OrderedInput>()
+        inputLibraryOrder = ArrayList<OrderedInput>()
+        inputLinkOptionsOrder = ArrayList<OrderedInput>()
+        inputLinkOptionOrder = ArrayList<OrderedInput>()
+        removedPathPrefix = ArrayList<String>()
+        macroLib = ArrayList<String>()
+        ltoVisiblePkgs = ArrayList<String>()
+        runtimeConfigs = HashMap<String, String>()
+        selectedCHIROpts = ArrayList<OptimizationFlag>()
+        printBCHIR = initPrintBCHIR()
+        interpreterSearchPaths = ArrayList<String>()
+        interpLoadLib = ArrayList<String>()
+        interpreterArgs = ArrayList<String>()
+        errorCountLimit = MaybeUInt64(8u64)
+        jobs = MaybeUInt64()
+        aggressiveParallelCompile = MaybeUInt64()
+        aggressiveParallelCompileSplitNum = MaybeUInt64()
+        bitcodeFilesName = ArrayList<String>()
+        symbolsNeedLocalized = ArrayList<String>()
+        symbolsNeedLocalizedPerPkg = HashMap<String, ArrayList<String>>()
+    }
 
     // C++: Driver.cpp:211 copies the GlobalOptions base subobject by value. The implicitly generated
     // copy operation covers every field declared by Option.h:285-1245.
     public init(other: GlobalOptions) {
-        super()
-        argList = other.argList
+        super(other.argList)
         frontendMode = other.frontendMode
-        for ((key, value) in other.environment.allVariables) { environment.allVariables.add(key, value) }
-        environment.cangjieHome.hasValue = other.environment.cangjieHome.hasValue
-        environment.cangjieHome.value = other.environment.cangjieHome.value
-        for (value in other.environment.cangjiePaths) { environment.cangjiePaths.add(value) }
-        for (value in other.environment.libraryPaths) { environment.libraryPaths.add(value) }
-        for (value in other.environment.paths) { environment.paths.add(value) }
-        environment.macOSSDKRoot.hasValue = other.environment.macOSSDKRoot.hasValue
-        environment.macOSSDKRoot.value = other.environment.macOSSDKRoot.value
-        host.arch = other.host.arch
-        host.vendor = other.host.vendor
-        host.os = other.host.os
-        host.env = other.host.env
-        host.apiLevel = other.host.apiLevel
-        target.arch = other.target.arch
-        target.vendor = other.target.vendor
-        target.os = other.target.os
-        target.env = other.target.env
-        target.apiLevel = other.target.apiLevel
+        environment = EnvironmentOptions(other.environment)
+        host = TripleInfo(other.host)
+        target = TripleInfo(other.target)
         wasmJsInterop = other.wasmJsInterop
         wasmThreads = other.wasmThreads
         wasmTailCall = other.wasmTailCall
         wasmRelaxedSimd = other.wasmRelaxedSimd
-        wasmJsAssets.add(all: other.wasmJsAssets)
-        for ((key, value) in other.passedWhenKeyValue) { passedWhenKeyValue.add(key, value) }
-        for (value in other.passedWhenCfgPaths) { passedWhenCfgPaths.add(value) }
-        for (name in other.expectedWhenNames) { expectedWhenNames.add(name) }
+        wasmJsAssets = other.wasmJsAssets.clone()
+        passedWhenKeyValue = other.passedWhenKeyValue.clone()
+        passedWhenCfgPaths = other.passedWhenCfgPaths.clone()
+        expectedWhenNames = other.expectedWhenNames.clone()
         checkUnexpectedCfgNames = other.checkUnexpectedCfgNames
         cangjieHome = other.cangjieHome
         output = other.output
-        outputDir.hasValue = other.outputDir.hasValue
-        outputDir.value = other.outputDir.value
+        outputDir = MaybeString(other.outputDir)
         enableArktsInterop = other.enableArktsInterop
-        outputJavaGenDir.hasValue = other.outputJavaGenDir.hasValue
-        outputJavaGenDir.value = other.outputJavaGenDir.value
+        outputJavaGenDir = MaybeString(other.outputJavaGenDir)
         outputObjCGenDir = other.outputObjCGenDir
-        for (value in other.importPaths) { importPaths.add(value) }
-        for (value in other.pluginPaths) { pluginPaths.add(value) }
-        for (value in other.commonPartCjos) { commonPartCjos.add(value) }
-        for (value in other.commonPartChirs) { commonPartChirs.add(value) }
+        importPaths = other.importPaths.clone()
+        pluginPaths = other.pluginPaths.clone()
+        commonPartCjos = other.commonPartCjos.clone()
+        commonPartChirs = other.commonPartChirs.clone()
         enIncrementalCompilation = other.enIncrementalCompilation
         printIncrementalInfo = other.printIncrementalInfo
         compilationCachedPath = other.compilationCachedPath
@@ -496,34 +547,22 @@ public open class GlobalOptions <: Option {
         compilationCachedFileName = other.compilationCachedFileName
         executablePath = other.executablePath
         moduleSrcPath = other.moduleSrcPath
-        for (value in other.packagePaths) { packagePaths.add(value) }
-        for (value in other.srcFiles) { srcFiles.add(value) }
-        for (value in other.inputObjs) { inputObjs.add(value) }
+        packagePaths = other.packagePaths.clone()
+        srcFiles = other.srcFiles.clone()
+        inputObjs = other.inputObjs.clone()
         inputCjoFile = other.inputCjoFile
-        for (value in other.inputPdbaFiles) { inputPdbaFiles.add(value) }
-        for (value in other.directBuiltinDependencies) { directBuiltinDependencies.add(value) }
-        for (value in other.indirectBuiltinDependencies) { indirectBuiltinDependencies.add(value) }
-        for (value in other.frontendOutputFiles) {
-            frontendOutputFiles.add(TempFileInfo(fileName: value.fileName, filePath: value.filePath,
-                rawPath: value.rawPath, isFrontendOutput: value.isFrontendOutput,
-                isForeignInput: value.isForeignInput))
-        }
-        for (value in other.cjoOutputFiles) {
-            cjoOutputFiles.add(TempFileInfo(fileName: value.fileName, filePath: value.filePath,
-                rawPath: value.rawPath, isFrontendOutput: value.isFrontendOutput,
-                isForeignInput: value.isForeignInput))
-        }
-        for (value in other.bcInputFiles) { bcInputFiles.add(value) }
-        for (value in other.bcPackageNames) { bcPackageNames.add(value) }
-        for (value in other.inputFileOrder) { inputFileOrder.add(OrderedInput(value.value, value.index)) }
-        for (value in other.inputLibraryOrder) { inputLibraryOrder.add(OrderedInput(value.value, value.index)) }
-        for (value in other.inputLinkOptionsOrder) {
-            inputLinkOptionsOrder.add(OrderedInput(value.value, value.index))
-        }
-        for (value in other.inputLinkOptionOrder) {
-            inputLinkOptionOrder.add(OrderedInput(value.value, value.index))
-        }
-        for (value in other.removedPathPrefix) { removedPathPrefix.add(value) }
+        inputPdbaFiles = other.inputPdbaFiles.clone()
+        directBuiltinDependencies = other.directBuiltinDependencies.clone()
+        indirectBuiltinDependencies = other.indirectBuiltinDependencies.clone()
+        frontendOutputFiles = other.frontendOutputFiles.clone()
+        cjoOutputFiles = other.cjoOutputFiles.clone()
+        bcInputFiles = other.bcInputFiles.clone()
+        bcPackageNames = other.bcPackageNames.clone()
+        inputFileOrder = copyOrderedInputs(other.inputFileOrder)
+        inputLibraryOrder = copyOrderedInputs(other.inputLibraryOrder)
+        inputLinkOptionsOrder = copyOrderedInputs(other.inputLinkOptionsOrder)
+        inputLinkOptionOrder = copyOrderedInputs(other.inputLinkOptionOrder)
+        removedPathPrefix = other.removedPathPrefix.clone()
         moduleName = other.moduleName
         compilePackage = other.compilePackage
         compileMacroPackage = other.compileMacroPackage
@@ -531,7 +570,7 @@ public open class GlobalOptions <: Option {
         saveTemps = other.saveTemps
         tempFolderPath = other.tempFolderPath
         backend = other.backend
-        for (value in other.macroLib) { macroLib.add(value) }
+        macroLib = other.macroLib.clone()
         enableVerbose = other.enableVerbose
         showUsage = other.showUsage
         printVersionOnly = other.printVersionOnly
@@ -560,7 +599,7 @@ public open class GlobalOptions <: Option {
         emitStaticLibInLTO = other.emitStaticLibInLTO
         enableCompileAsExe = other.enableCompileAsExe
         ltoHideAllPkgs = other.ltoHideAllPkgs
-        for (value in other.ltoVisiblePkgs) { ltoVisiblePkgs.add(value) }
+        ltoVisiblePkgs = other.ltoVisiblePkgs.clone()
         outputMode = other.outputMode
         compileTarget = other.compileTarget
         optimizationLevel = other.optimizationLevel
@@ -582,14 +621,13 @@ public open class GlobalOptions <: Option {
         disableCodegenConcurrency = other.disableCodegenConcurrency
         disableLoweringConcurrency = other.disableLoweringConcurrency
         disableGenericConcurrency = other.disableGenericConcurrency
-        for ((key, value) in other.runtimeConfigs) { runtimeConfigs.add(key, value) }
-        for (value in other.selectedCHIROpts) { selectedCHIROpts.add(value) }
+        runtimeConfigs = other.runtimeConfigs.clone()
+        selectedCHIROpts = other.selectedCHIROpts.clone()
         interpreter = other.interpreter
-        printBCHIR.clear()
-        for (value in other.printBCHIR) { printBCHIR.add(value) }
-        for (value in other.interpreterSearchPaths) { interpreterSearchPaths.add(value) }
-        for (value in other.interpLoadLib) { interpLoadLib.add(value) }
-        for (value in other.interpreterArgs) { interpreterArgs.add(value) }
+        printBCHIR = other.printBCHIR.clone()
+        interpreterSearchPaths = other.interpreterSearchPaths.clone()
+        interpLoadLib = other.interpLoadLib.clone()
+        interpreterArgs = other.interpreterArgs.clone()
         interpreterPrintResult = other.interpreterPrintResult
         interpFullBchir = other.interpFullBchir
         interpMainNoLinkage = other.interpMainNoLinkage
@@ -625,23 +663,18 @@ public open class GlobalOptions <: Option {
         dumpToScreen = other.dumpToScreen
         sanitizerType = other.sanitizerType
         stackTraceFmt = other.stackTraceFmt
-        errorCountLimit.hasValue = other.errorCountLimit.hasValue
-        errorCountLimit.value = other.errorCountLimit.value
-        jobs.hasValue = other.jobs.hasValue
-        jobs.value = other.jobs.value
-        aggressiveParallelCompile.hasValue = other.aggressiveParallelCompile.hasValue
-        aggressiveParallelCompile.value = other.aggressiveParallelCompile.value
+        errorCountLimit = MaybeUInt64(other.errorCountLimit)
+        jobs = MaybeUInt64(other.jobs)
+        aggressiveParallelCompile = MaybeUInt64(other.aggressiveParallelCompile)
         aggressiveParallelCompileWithoutArg = other.aggressiveParallelCompileWithoutArg
-        aggressiveParallelCompileSplitNum.hasValue = other.aggressiveParallelCompileSplitNum.hasValue
-        aggressiveParallelCompileSplitNum.value = other.aggressiveParallelCompileSplitNum.value
+        aggressiveParallelCompileSplitNum = MaybeUInt64(other.aggressiveParallelCompileSplitNum)
         adaptiveOptimizedAPC = other.adaptiveOptimizedAPC
         limitDefaultAPCForSmallPackages = other.limitDefaultAPCForSmallPackages
-        for (value in other.bitcodeFilesName) { bitcodeFilesName.add(value) }
-        for (value in other.symbolsNeedLocalized) { symbolsNeedLocalized.add(value) }
+        bitcodeFilesName = other.bitcodeFilesName.clone()
+        symbolsNeedLocalized = other.symbolsNeedLocalized.clone()
+        symbolsNeedLocalizedPerPkg = HashMap<String, ArrayList<String>>()
         for ((key, values) in other.symbolsNeedLocalizedPerPkg) {
-            let copiedValues = ArrayList<String>()
-            for (value in values) { copiedValues.add(value) }
-            symbolsNeedLocalizedPerPkg.add(key, copiedValues)
+            symbolsNeedLocalizedPerPkg.add(key, values.clone())
         }
         overflowStrategy = other.overflowStrategy
         emitCHIRPhase = other.emitCHIRPhase

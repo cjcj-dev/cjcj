@@ -11,14 +11,18 @@ private func value(
     return OptionValue(name, help, backends, groups)
 }
 
-private func optionValues(name: String): Array<OptionValue> {
-    if (name == "backend_value") {
-        return [
+internal enum OptionValueKind {
+    | NoValues | BackendValue | WarnGroup | DiagnosticValue | EmitChirPhase | ChirMode | SimpleOnOffMode
+    | IntegerOverflowMode | SanitizerType | StackTraceFormat | OutputTypeList | CompileTargetList
+    | LtoMode | LtoStaticlibFormatValue | BchirPrintMode | MockMode
+}
+
+private func optionValues(kind: OptionValueKind): Array<OptionValue> {
+    return match (kind) {
+        case OptionValueKind.BackendValue => [
             value("llvm", "compile with cjnative backend (default)", [Backend.ALL], [Group.STABLE])
         ]
-    }
-    if (name == "warn_group") {
-        return [
+        case OptionValueKind.WarnGroup => [
             value("all", "", [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE]),
             value("unused", "", [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE]),
             value("unused-main", "", [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE]),
@@ -32,42 +36,30 @@ private func optionValues(name: String): Array<OptionValue> {
             value("apilevel-check", "", [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE]),
             value("unexpected-cfg", "", [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE])
         ]
-    }
-    if (name == "diagnostic_value") {
-        return [
+        case OptionValueKind.DiagnosticValue => [
             value("json", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("noColor", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("default", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE])
         ]
-    }
-    if (name == "emit_chir_phase") {
-        return [
+        case OptionValueKind.EmitChirPhase => [
             value("raw", "emit CHIR before compiler optimization", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("opt", "emit CHIR after compiler optimization (default)", [Backend.ALL], [Group.STABLE, Group.VISIBLE])
         ]
-    }
-    if (name == "chir_mode") {
-        return [
+        case OptionValueKind.ChirMode => [
             value("standard", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("withID", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("all", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE])
         ]
-    }
-    if (name == "simple_on_off_mode") {
-        return [
+        case OptionValueKind.SimpleOnOffMode => [
             value("on", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("off", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE])
         ]
-    }
-    if (name == "integer_overflow_mode") {
-        return [
+        case OptionValueKind.IntegerOverflowMode => [
             value("throwing", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("wrapping", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("saturating", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE])
         ]
-    }
-    if (name == "sanitizer_type") {
-        return [
+        case OptionValueKind.SanitizerType => [
             value("address", "enable address sanitizer", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value("thread", "enable thread sanitizer", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value(
@@ -77,16 +69,12 @@ private func optionValues(name: String): Array<OptionValue> {
                 [Group.STABLE, Group.VISIBLE]
             )
         ]
-    }
-    if (name == "stack_trace_format") {
-        return [
+        case OptionValueKind.StackTraceFormat => [
             value("default", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value("simple", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value("all", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE])
         ]
-    }
-    if (name == "output_type_list") {
-        return [
+        case OptionValueKind.OutputTypeList => [
             value("exe", "emit executable (default)", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value("staticlib", "emit static library", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value("dylib", "emit dynamic library", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
@@ -94,28 +82,20 @@ private func optionValues(name: String): Array<OptionValue> {
             value("chir", "emit partially compiled package", [Backend.CJNATIVE], [Group.VISIBLE]),
             value("obj", "emit obj", [Backend.CJNATIVE], [Group.VISIBLE])
         ]
-    }
-    if (name == "compile_target_list") {
-        return [
+        case OptionValueKind.CompileTargetList => [
             value("exe", "compile executable (default)", [Backend.CJNATIVE], [Group.VISIBLE]),
             value("staticlib", "compile static library", [Backend.CJNATIVE], [Group.VISIBLE]),
             value("dylib", "compile dynamic library", [Backend.CJNATIVE], [Group.VISIBLE])
         ]
-    }
-    if (name == "lto_mode") {
-        return [
+        case OptionValueKind.LtoMode => [
             value("full", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value("thin", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE])
         ]
-    }
-    if (name == "lto_staticlib_format_value") {
-        return [
+        case OptionValueKind.LtoStaticlibFormatValue => [
             value("bitcode", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value("native", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE])
         ]
-    }
-    if (name == "bchir_print_mode") {
-        return [
+        case OptionValueKind.BchirPrintMode => [
             value("deserialized", "after deserialisation", [Backend.CJNATIVE], [Group.STABLE]),
             value("linked", "after linkage", [Backend.CJNATIVE], [Group.STABLE]),
             value("chir2bchir", "after chir2bchir", [Backend.CJNATIVE], [Group.STABLE]),
@@ -124,213 +104,494 @@ private func optionValues(name: String): Array<OptionValue> {
             value("ce-chir2bchir", "const eval after chir2bchir", [Backend.CJNATIVE], [Group.STABLE]),
             value("all", "all of the above", [Backend.CJNATIVE], [Group.STABLE])
         ]
-    }
-    if (name == "mock_mode") {
-        return [
+        case OptionValueKind.MockMode => [
             value("on", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("off", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE]),
             value("runtime-error", "", [Backend.ALL], [Group.STABLE, Group.VISIBLE])
         ]
+        case OptionValueKind.NoValues => EMPTY_VALUES
     }
-    return EMPTY_VALUES
+}
+
+// Keep the list of groups in its original order when exposing an OptionInfo.
+internal enum OptionGroups {
+    | FrontendStable | GlobalStable | GlobalStableVisible | GlobalVisibleStable | GlobalVisible | Global
+    | DriverStable | DriverStableVisible | DriverVisible
+
+    func toArray(): Array<Group> {
+        return match (this) {
+            case FrontendStable => [Group.FRONTEND, Group.STABLE]
+            case GlobalStable => [Group.GLOBAL, Group.STABLE]
+            case GlobalStableVisible => [Group.GLOBAL, Group.STABLE, Group.VISIBLE]
+            case GlobalVisibleStable => [Group.GLOBAL, Group.VISIBLE, Group.STABLE]
+            case GlobalVisible => [Group.GLOBAL, Group.VISIBLE]
+            case Global => [Group.GLOBAL]
+            case DriverStable => [Group.DRIVER, Group.STABLE]
+            case DriverStableVisible => [Group.DRIVER, Group.STABLE, Group.VISIBLE]
+            case DriverVisible => [Group.DRIVER, Group.VISIBLE]
+        }
+    }
+
+    func isVisible(): Bool {
+        return match (this) {
+            case GlobalStableVisible | GlobalVisibleStable | GlobalVisible | DriverStableVisible | DriverVisible => true
+            case _ => false
+        }
+    }
+
+    func isEnabled(frontendMode: Bool): Bool {
+        return match (this) {
+            case FrontendStable => frontendMode
+            case DriverStable | DriverStableVisible | DriverVisible => !frontendMode
+            case _ => true
+        }
+    }
+}
+
+internal struct OptionDefinition {
+    let name: String
+    let alias: String
+    let id: ID
+    let kind: Kind
+    let backend: Backend
+    let groups: OptionGroups
+    let occurrence: Occurrence
+    private let help: String
+    private let values: OptionValueKind
+
+    init(name: String, id: ID, kind: Kind, backend: Backend, groups: OptionGroups, help: String,
+        alias!: String = "", values!: OptionValueKind = OptionValueKind.NoValues,
+        occurrence!: Occurrence = Occurrence.MULTIPLE_OCCURRENCE) {
+        this.name = name
+        this.alias = alias
+        this.id = id
+        this.kind = kind
+        this.backend = backend
+        this.groups = groups
+        this.help = help
+        this.values = values
+        this.occurrence = occurrence
+    }
+
+    func makeInfo(): OptionInfo {
+        return OptionInfo(name, id, kind, [backend], groups.toArray(), alias, optionValues(values), occurrence, help)
+    }
 }
 
 @When[env == "ohos"]
-private func AddLocalModeOption(options: Array<OptionInfo>): Array<OptionInfo> {
-    return options
+private func supportedDefinitions(definitions: Array<OptionDefinition>): Array<OptionDefinition> {
+    return definitions[0..definitions.size - 1]
 }
 
 @When[env != "ohos"]
-private func AddLocalModeOption(options: Array<OptionInfo>): Array<OptionInfo> {
-    let localMode = OptionInfo("--enable-local-mode", ID.ENABLE_LOCAL_MODE, Kind.FLAG, [Backend.CJNATIVE],
-        [Group.GLOBAL, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE,
-        "Enable local allocation, region lifetime checks, and modal types")
-    return Array<OptionInfo>(options.size + 1, { i =>
-        if (i == options.size) { localMode } else { options[i] }
-    })
+private func supportedDefinitions(definitions: Array<OptionDefinition>): Array<OptionDefinition> {
+    return definitions
+}
+
+internal func CreateOptionDefinitions(): Array<OptionDefinition> {
+    let definitions: Array<OptionDefinition> = [
+        OptionDefinition("--dump-tokens", ID.DUMP_TOKENS, Kind.FLAG, Backend.ALL,
+            OptionGroups.FrontendStable, "Print all of the tokens in one compile unit"),
+        OptionDefinition("--dump-symbols", ID.DUMP_SYMBOLS, Kind.FLAG, Backend.ALL,
+            OptionGroups.FrontendStable, "Print symbols after semantic analysis"),
+        OptionDefinition("--typecheck", ID.TYPE_CHECK, Kind.FLAG, Backend.ALL,
+            OptionGroups.FrontendStable, "Parse and check type of input file(s)"),
+        OptionDefinition("-d", ID.COMPILE_CJD, Kind.FLAG, Backend.ALL,
+            OptionGroups.FrontendStable, "Compile declaration file(s) (.cj.d)"),
+        OptionDefinition("--diagnostic-format", ID.DIAG_FORMAT, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Diagnostic format. Candidate modes: ",
+            values: OptionValueKind.DiagnosticValue, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--backend", ID.BACKEND_MODE, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStable, "Specify backend toolchain",
+            values: OptionValueKind.BackendValue, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--scan-dependency", ID.DUMP_DEPENDENT_PACKAGE, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Get the package(s) which the current package depends on"),
+        OptionDefinition("--no-sub-pkg", ID.NO_SUB_PACKAGE, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "The package doesn't have sub-packages"),
+        OptionDefinition("--cfg", ID.CONDITIONAL_COMPILATION_CONFIG, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "User defined condition to compile"),
+        OptionDefinition("--debug-macro", ID.COMPILE_DEBUG_MACRO, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable debug macro"),
+        OptionDefinition("--parallel-macro-expansion", ID.PARALLEL_MACRO_EXPANSION, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Enable parallel macro expansion"),
+        OptionDefinition("-g", ID.COMPILE_DEBUG, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Enable compile debug version target"),
+        OptionDefinition("--trimpath", ID.TRIMPATH, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Remove a specified path prefix in debuginfo"),
+        OptionDefinition("--strip-all", ID.STRIP_ALL, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Strip the symbol table from executable and dynamic library", alias: "-s"),
+        OptionDefinition("--no-stacktrace-info", ID.NO_STACKTRACE_INFO, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStable, "Do not display the line number and file name information"),
+        OptionDefinition("--test", ID.COMPILE_TEST, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable compile test"),
+        OptionDefinition("--test-only", ID.COMPILE_TESTS_ONLY, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Compile test files only (`<filename>_test.cj`), production parts should be added as a dependency separately"),
+        OptionDefinition("--export-for-test", ID.EXPORT_FOR_TESTS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Export some additional kinds of declaration specifically for using them in tests"),
+        OptionDefinition("--mock", ID.MOCK, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Specify whether mock features are enabled, or disabled, or a runtime exception is thrown when trying to use mock features",
+            values: OptionValueKind.MockMode, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--output", ID.OUTPUT_FILE, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Specify product name or output directory when compiling a package",
+            alias: "-o", occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--output-dir", ID.OUTPUT_DIR, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Specify output directory (it affects '--output' option)",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--output-javagen-dir", ID.OUTPUT_JAVA_GEN_DIR, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Specify output directory for javagen", occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--objc-interop-output-dir", ID.OUTPUT_OBJC_GEN_DIR, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Specify output directory for Objective-C generated sources",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--no-prelude", ID.NO_PRELUDE, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Not import cangjie std.core package by default, only applicable when compiling std.core"),
+        OptionDefinition("--static", ID.STATIC, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Statically link cangjie library"),
+        OptionDefinition("--static-std", ID.STATIC_STD, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Statically link packages of the std module"),
+        OptionDefinition("--dy-std", ID.DY_STD, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Dynamically link packages of the std module"),
+        OptionDefinition("--static-libs", ID.STATIC_LIBS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Statically link packages of other modules except std"),
+        OptionDefinition("--dy-libs", ID.DY_LIBS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Dynamically link packages of other modules except std"),
+        OptionDefinition("--lto", ID.LTO, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Enable LTO to either 'full' or 'thin' (Not available for Windows target)",
+            values: OptionValueKind.LtoMode, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--lto-staticlib-format", ID.LTO_STATICLIB_FORMAT, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverVisible, "Specify the format of static library output in LTO mode. Candidate formats: ",
+            values: OptionValueKind.LtoStaticlibFormatValue, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--compile-as-exe", ID.COMPILE_AS_EXE, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Hide symbols from bitcode files in LTO mode, and only the package init symbols remain visible"),
+        OptionDefinition("--lto-keep-pkg-visibility", ID.LTO_KEEP_PKG_VISIBILITY, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Specify packages that remain visible in LTO mode. Use \"\" to hide all packages"),
+        OptionDefinition("--profile-compile-time", ID.PROFILE_COMPILE_TIME, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalVisibleStable, "Write time spent of all phases to <package>.time.prof in the output directory"),
+        OptionDefinition("--profile-compile-memory", ID.PROFILE_COMPILE_MEMORY, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalVisibleStable, "Write memory usage of all phases to <package>.mem.prof in the output directory"),
+        OptionDefinition("--enable-eh", ID.ENABLE_EFFECTS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalVisible, "Enables experimental support for effect handlers"),
+        OptionDefinition("--dump-ast", ID.DUMP_AST, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Dump human readable AST when compiling for debug"),
+        OptionDefinition("--dump-chir", ID.DUMP_CHIR, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Dump human readable CHIR when compiling for debug"),
+        OptionDefinition("--dump-ir", ID.DUMP_IR, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Dump human readable IR"),
+        OptionDefinition("--dump-all", ID.DUMP_ALL, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Dump all of AST, CHIR, IR"),
+        OptionDefinition("--dump-to-screen", ID.DUMP_TO_SCREEN, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Dump to screen instead of file"),
+        OptionDefinition("--debug-annotations", ID.DUMP_ANNOTATIONS_DEBUG, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStable, "Debug computing annotations stage"),
+        OptionDefinition("--deserialize-chir-and-dump", ID.DESERIALIZE_CHIR_AND_DUMP, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.FrontendStable, "Deserialize CHIR and dump CHIL to file", occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--emit-chir", ID.EMIT_CHIR, Kind.FLAG_WITH_ARG, Backend.ALL,
+            OptionGroups.GlobalVisibleStable, "emit CHIR serialization file of the specified phase. Candidate phases:",
+            values: OptionValueKind.EmitChirPhase, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--chir-wfc", ID.CHIR_WFC, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStable, "Well-formedness check for CHIR. Candidate modes: ",
+            values: OptionValueKind.SimpleOnOffMode, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--enable-chir-redundant-getorthrow-elimination", ID.ENABLE_CHIR_REDUNDANT_GETORTHROW_ELIMINATION, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable CHIR redundant GetOrThrow elimination."),
+        OptionDefinition("--disable-chir-useless-import-elimination", ID.DISABLE_CHIR_USELESS_IMPORT_ELIMINATION, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Disable CHIR useless import elimination", alias: "--disable-chir-UIE"),
+        OptionDefinition("--chir-ea", ID.CHIR_EA, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStable, "escape analysis for CHIR. Candidate modes: ",
+            values: OptionValueKind.SimpleOnOffMode, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--fchir-constant-propagation", ID.CONST_PROPAGATION, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable constant propagation optimizaion in CHIR"),
+        OptionDefinition("--fno-chir-constant-propagation", ID.NO_CONST_PROPAGATION, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Disable constant propagation optimizaion in CHIR"),
+        OptionDefinition("--fchir-function-inlining", ID.FUNC_INLINING, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable function inlining optimizaion in CHIR"),
+        OptionDefinition("--fno-chir-function-inlining", ID.NO_FUNC_INLINING, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Disable function inlining optimizaion in CHIR"),
+        OptionDefinition("--fchir-devirtualization", ID.DEVIRTUALIZATION, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable devirtualization optimizaion in CHIR"),
+        OptionDefinition("--fno-chir-devirtualization", ID.NO_DEVIRTUALIZATION, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Disable devirtualization optimizaion in CHIR"),
+        OptionDefinition("--fchir-redundant-return-removal", ID.REDUANDANT_RETURN_REMOVAL, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable redundant return removal in CHIR"),
+        OptionDefinition("--fno-chir-redundant-return-removal", ID.NO_REDUANDANT_RETURN_REMOVAL, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Disable redundant return removal in CHIR"),
+        OptionDefinition("--fchir-redundant-future-removal", ID.REDUNDANT_FUTURE_REMOVAL, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable redundant future removal in CHIR"),
+        OptionDefinition("--fno-chir-redundant-future-removal", ID.NO_REDUNDANT_FUTURE_REMOVAL, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Disable redundant future removal in CHIR"),
+        OptionDefinition("--fchir-redundant-assign-removal", ID.REDUANDANT_ASSIGN_REMOVAL, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable redundant assign removal in CHIR"),
+        OptionDefinition("--fno-chir-redundant-assign-removal", ID.NO_REDUANDANT_ASSIGN_REMOVAL, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Disable redundant assign removal in CHIR"),
+        OptionDefinition("--fchir-loop-invariant-code-motion", ID.LOOP_INVARIANT_CODE_MOTION, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable loop invariant code motion in CHIR"),
+        OptionDefinition("--fno-chir-loop-invariant-code-motion", ID.NO_LOOP_INVARIANT_CODE_MOTION, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Disable loop invariant code motion in CHIR"),
+        OptionDefinition("--fchir-sroa", ID.SROA_OPT, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable scalar replacement of aggregates in CHIR"),
+        OptionDefinition("--fno-chir-sroa", ID.NO_SROA_OPT, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Disable scalar replacement of aggregates in CHIR"),
+        OptionDefinition("--fchir-switch-opt", ID.SWITCH_OPT, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable switch opt optimizaion in CHIR"),
+        OptionDefinition("--fchir-letc-folding", ID.LETC_FOLDING, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable letc folding optimizaion in CHIR"),
+        OptionDefinition("--fchir-ref-folding", ID.REF_FOLDING, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable ref folding optimizaion in CHIR"),
+        OptionDefinition("--fchir-array-lambda", ID.ARRAY_LAMBDA_OPT, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable array lambda optimizaion in CHIR"),
+        OptionDefinition("--sanitizer-coverage-inline-8bit-counters", ID.SANCOV_INLINE_8BIT, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable sanitizer-coverage-inline-8bit-counters in CHIR"),
+        OptionDefinition("--sanitizer-coverage-inline-bool-flag", ID.SANCOV_INLINE_BOOL_FLAG, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable sanitizer-coverage-inline-bool-flag in CHIR"),
+        OptionDefinition("--sanitizer-coverage-trace-pc-guard", ID.SANCOV_TRACE_PC_GUARD, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable sanitizer-coverage-trace-pc-guard in CHIR"),
+        OptionDefinition("--sanitizer-coverage-pc-table", ID.SANCOV_PC_TABLE, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable sanitizer-coverage-pc-table in CHIR"),
+        OptionDefinition("--sanitizer-coverage-stack-depth", ID.SANCOV_STACK_DEPTH, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable sanitizer-coverage-stack-depth in CHIR"),
+        OptionDefinition("--sanitizer-coverage-trace-compares", ID.SANCOV_TRACE_COMPARES, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable sanitizer-coverage-trace-compares in CHIR"),
+        OptionDefinition("--sanitizer-coverage-trace-memcmp", ID.SANCOV_TRACE_MEM_COMPARES, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable sanitizer-coverage-trace-memcmp in CHIR"),
+        OptionDefinition("--sanitizer-coverage-level=0", ID.SANCOV_LEVEL_0, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "sancov level 0"),
+        OptionDefinition("--sanitizer-coverage-level=1", ID.SANCOV_LEVEL_1, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "sancov level 1"),
+        OptionDefinition("--sanitizer-coverage-level=2", ID.SANCOV_LEVEL_2, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "sancov level 2"),
+        OptionDefinition("--sanitizer-coverage-level", ID.SANCOV_LEVEL_CUSTOM, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Set sanitizer-coverage level"),
+        OptionDefinition("--disable-sema-vic", ID.DISABLE_SEMA_VIC, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStable, "Disable variable initialization check in SEMA"),
+        OptionDefinition("--disable-chir-opt", ID.DISABLE_CHIR_OPT, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStable, "Disable optimizaion in CHIR"),
+        OptionDefinition("--disable-backend-opt", ID.DISABLE_BACKEND_OPT, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStable, "Disable optimizaion in Backend"),
+        OptionDefinition("--chir-opt-debug", ID.CHIR_OPT_DEBUG, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStable, "Debug optimizer"),
+        OptionDefinition("--render-chir", ID.RENDER_CHIR, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStable, "Render CHIR as graph. Candidate modes: ",
+            values: OptionValueKind.ChirMode, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--int-overflow", ID.INT_OVERFLOW_MODE, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Specify default integer overflow strategy: ",
+            values: OptionValueKind.IntegerOverflowMode, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--fast-math", ID.FAST_MATH_MODE, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable fast-math mode"),
+        OptionDefinition("--opt-options", ID.OPT_OPTIONS, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStable, "Options directly passed to opt, put the value into \"\" when there is space in it",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--llc-options", ID.LLC_OPTIONS, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStable, "Options directly passed to llc, put the value into \"\" when there is space in it",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--link-option", ID.LINK_OPTION, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.DriverStableVisible, "An option directly passed to linker"),
+        OptionDefinition("--link-options", ID.LINK_OPTIONS, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.DriverStableVisible, "Options directly passed to linker"),
+        OptionDefinition("--library-path", ID.LIBRARY_PATH, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.DriverStableVisible, "Add directory to library search path", alias: "-L"),
+        OptionDefinition("--library", ID.LIBRARY, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.DriverStableVisible, "Link library", alias: "-l"),
+        OptionDefinition("--set-runtime-rpath", ID.USE_RUNTIME_RPATH, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Add cangjie runtime directory to rpath"),
+        OptionDefinition("--toolchain", ID.TOOLCHAIN, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Use toolchain binaries and object files at the given directory", alias: "-B"),
+        OptionDefinition("--target", ID.TARGET, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Generate code for the given target platform",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--wasm-threads", ID.WASM_THREADS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable Wasm shared memory and atomics"),
+        OptionDefinition("--wasm-tail-call", ID.WASM_TAIL_CALL, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable Wasm tail calls"),
+        OptionDefinition("--wasm-relaxed-simd", ID.WASM_RELAXED_SIMD, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable Wasm relaxed SIMD"),
+        OptionDefinition("--wasm-js-asset", ID.WASM_JS_ASSET, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Include a package-relative JavaScript provider asset"),
+        OptionDefinition("--target-cpu", ID.TARGET_CPU, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverVisible, "Generate instructions for the given target processor",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--sysroot", ID.SYSROOT, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Set the system root directory under which bin, lib and include can be found",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--output-type", ID.OUTPUT_TYPE, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Specify output file type",
+            values: OptionValueKind.OutputTypeList, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--compile-target", ID.COMPILE_TARGET, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.DriverVisible, "Specify compile target for obj",
+            values: OptionValueKind.CompileTargetList, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("-O0", ID.OPTIMIZATION_0, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Optimization level 0 (default)"),
+        OptionDefinition("-O1", ID.OPTIMIZATION_1, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalVisibleStable, "Optimization level 1", alias: "-O"),
+        OptionDefinition("-O2", ID.OPTIMIZATION_2, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Optimization level 2"),
+        OptionDefinition("-O3", ID.OPTIMIZATION_3, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Optimization level 3"),
+        OptionDefinition("-Os", ID.OPTIMIZATION_S, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Optimization level s, like -O2 with extra optimizations for size"),
+        OptionDefinition("-Oz", ID.OPTIMIZATION_Z, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Optimization level z, like -Os but reduces code size further"),
+        OptionDefinition("-O", ID.OPTIMIZATION_CUSTOM, Kind.CONTINOUS, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Set Optimization level"),
+        OptionDefinition("--opt-pass-options", ID.OPT_PASS_OPTIONS, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Set opt pass options", occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--module-name", ID.MODULE_NAME, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Tell compiler name of the module", occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--package", ID.PACKAGE_COMPILE, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Specify package directory to be compiled", alias: "-p"),
+        OptionDefinition("--import-path", ID.IMPORT_PATH, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Add .cjo search path"),
+        OptionDefinition("--plugin", ID.PLUGIN_PATH, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Specify the dynamic library path of compiler plugin"),
+        OptionDefinition("--common-part-cjo", ID.COMMON_PART_CJO, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalVisible, "Add .cjo file of package common part"),
+        OptionDefinition("--common-part-chir", ID.COMMON_PART_CHIR, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalVisible, "Add .chir file of package common part"),
+        OptionDefinition("--incremental-compile", ID.INCRE_COMPILE, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalVisible, "Enable incremental compilation."),
+        OptionDefinition("--incremental-debug", ID.INCRE_DEBUG, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.Global, "Print debug message during incremental compilation."),
+        OptionDefinition("--save-temps", ID.SAVE_TEMPS, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Save intermediate compilation results. <value>: path to save temp files.",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--warn-off", ID.WARN_OFF, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Suppress a specific group of warning",
+            alias: "-Woff", values: OptionValueKind.WarnGroup),
+        OptionDefinition("--warn-on", ID.WARN_ON, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Report a specific group of warning", alias: "-Won", values: OptionValueKind.WarnGroup),
+        OptionDefinition("--error-count-limit", ID.ERROR_COUNT_LIMIT, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Emit specified <number> of errors only. Available options: all, <number> (8 by default)",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--verbose", ID.VERBOSE, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Enable verbose", alias: "-V"),
+        OptionDefinition("--version", ID.VERSION, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Print compiler version information ", alias: "-v"),
+        OptionDefinition("--help", ID.HELP, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Show usage", alias: "-h"),
+        OptionDefinition("--compile-macro", ID.COMPILE_MACRO, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Options to compile the macro define package"),
+        OptionDefinition("--coverage", ID.ENABLE_COVERAGE, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Enable coverage"),
+        OptionDefinition("--experimental", ID.EXPERIMENTAL, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable experimental options"),
+        OptionDefinition("--debug-codegen", ID.DEBUG_CODEGEN, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Debug codeGen mode (execute the codeGen sub-tasks in series and dump debug-ir to file)"),
+        OptionDefinition("--jobs", ID.JOBS, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Number of tasks to run at once",
+            alias: "-j", occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--aggressive-parallel-compile", ID.AGGRESSIVE_PARALLEL_COMPILE, Kind.FLAG_WITH_ARG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable agrressive parallel compile and specify the number of tasks to run at once",
+            alias: "--apc", occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--apc-split-num", ID.APC_SPLIT_NUM, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Specify the number of APC partitions independently of the job count",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--sanitize", ID.SANITIZE, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalStable, "Enable sanitizer: ",
+            values: OptionValueKind.SanitizerType, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--sanitize-set-rpath", ID.SANITIZE_SET_RPATH, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStable, "Add -rpath with cangjie runtime directory to linker flags for sanitizer-enabled product"),
+        OptionDefinition("--fobf-string", ID.OBF_STRING, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Enable string literal obfuscation"),
+        OptionDefinition("--fno-obf-string", ID.NO_OBF_STRING, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Disable string literal obfuscation"),
+        OptionDefinition("--fobf-const", ID.OBF_CONST, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Enable constant literal obfuscation"),
+        OptionDefinition("--fno-obf-const", ID.NO_OBF_CONST, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Disable constant literal obfuscation"),
+        OptionDefinition("--fobf-layout", ID.OBF_LAYOUT, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Enable code layout obfuscation"),
+        OptionDefinition("--fno-obf-layout", ID.NO_OBF_LAYOUT, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Disable code layout obfuscation"),
+        OptionDefinition("--fobf-cf-flatten", ID.OBF_CF_FLATTEN, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Enable control flow flatten obfuscation"),
+        OptionDefinition("--fno-obf-cf-flatten", ID.NO_OBF_CF_FLATTEN, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Disable control flow flatten obfuscation"),
+        OptionDefinition("--fobf-cf-bogus", ID.OBF_CF_BOGUS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Enable control flow bogus obfuscation"),
+        OptionDefinition("--fno-obf-cf-bogus", ID.NO_OBF_CF_BOGUS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Disable control flow bogus obfuscation"),
+        OptionDefinition("--fobf-all", ID.OBF_ALL, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Enable all obfuscations"),
+        OptionDefinition("--fobf-export-symbols", ID.OBF_EXPORT_SYMS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Obfuscate export symbols when layout obfuscation is enabled"),
+        OptionDefinition("--fno-obf-export-symbols", ID.NO_OBF_EXPORT_SYMS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Don't obfuscate export symbols when layout obfuscation is enabled"),
+        OptionDefinition("--obf-sym-input-mapping", ID.OBF_SYM_INPUT_MAPPING, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Specify the input files of symbol mapping for layout obfuscation",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--obf-sym-output-mapping", ID.OBF_SYM_OUTPUT_MAPPING, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Specify the output file of symbol mapping for layout obfuscation",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--obf-apply-mapping-file", ID.OBF_MAP_FILE, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Supply user-defined symbol mapping file for layout obfuscation",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--obf-sym-prefix", ID.OBF_SYM_PREFIX, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Specify the prefix of obfuscated symbols for layout obfuscation",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--fobf-source-path", ID.OBF_SOURCE_PATH, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Obfuscate source path of symbols when layout obfuscation is enabled"),
+        OptionDefinition("--fno-obf-source-path", ID.NO_OBF_SOURCE_PATH, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Don't obfuscate source path of symbols when layout obfuscation is enabled"),
+        OptionDefinition("--fobf-line-number", ID.OBF_LINE_NUMBER, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Obfuscate line number of symbols when layout obfuscation is enabled"),
+        OptionDefinition("--fno-obf-line-number", ID.NO_OBF_LINE_NUMBER, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Don't obfuscate line number of symbols when layout obfuscation is enabled"),
+        OptionDefinition("--obf-config", ID.OBF_CONFIG, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Specify obfuscation configure file", occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--obf-level", ID.OBF_LEVEL, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Specify obfuscation level. Available value: 1 to 9 (5 by default)",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--obf-seed", ID.OBF_SEED, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Specify random seed for obfuscation algorithm. Available value: <number>",
+            occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--interp-const-eval-debug", ID.INTERP_CONST_EVAL_DEBUG, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStable, "Enable debug logging in const evaluation"),
+        OptionDefinition("--print-bchir", ID.PRINT_BCHIR, Kind.SEPARATED, Backend.ALL,
+            OptionGroups.GlobalStable, "Print BCHIR", values: OptionValueKind.BchirPrintMode),
+        OptionDefinition("--disable-codegen", ID.DISABLE_CODEGEN, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStable, "Disable code generation"),
+        OptionDefinition("--disable-reflection", ID.DISABLE_REFLECTION, Kind.FLAG, Backend.ALL,
+            OptionGroups.GlobalStableVisible, "Disable reflection"),
+        OptionDefinition("--stack-trace-format", ID.STACK_TRACE_FORMAT, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Specify stack trace format",
+            values: OptionValueKind.StackTraceFormat, occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--ffunction-sections", ID.FUNC_SECTIONS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStable, "enable function-sections"),
+        OptionDefinition("--fno-function-sections", ID.NO_FUNC_SECTIONS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStable, "disable function-sections"),
+        OptionDefinition("--fdata-sections", ID.DATA_SECTIONS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStable, "enable data-sections"),
+        OptionDefinition("--fno-data-sections", ID.NO_DATA_SECTIONS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStable, "disable data-sections"),
+        OptionDefinition("--gc-sections", ID.GC_SECTIONS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStable, "enable gc-sections"),
+        OptionDefinition("--no-gc-sections", ID.NO_GC_SECTIONS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStable, "disable gc-sections"),
+        OptionDefinition("--pgo-instr-gen", ID.PGO_INSTR_GEN, Kind.FLAG_WITH_ARG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "PGO instrumentation"),
+        OptionDefinition("--pgo-instr-use", ID.PGO_INSTR_USE, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Read PGO instrumentation profile", occurrence: Occurrence.SINGLE_OCCURRENCE),
+        OptionDefinition("--discard-eh-frame", ID.DISCARD_EH_FRAME, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverStableVisible, "Discard the eh_frame section"),
+        OptionDefinition("--cjcj-optimization", ID.CJCJ_OPTIMIZATION, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Enable cjcj-specific optimizations (output is no longer byte-for-byte identical to official cjc)"),
+        OptionDefinition("--cjcj-disable-mangling-concurrency", ID.DISABLE_MANGLING_CONCURRENCY, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Disable concurrent mangling batches"),
+        OptionDefinition("--cjcj-disable-parse-concurrency", ID.CJCJ_DISABLE_PARSE_CONCURRENCY, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Disable concurrent parsing of source files"),
+        OptionDefinition("--cjcj-disable-codegen-concurrency", ID.CJCJ_DISABLE_CODEGEN_CONCURRENCY, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Disable concurrent module code generation"),
+        OptionDefinition("--cjcj-disable-lowering-concurrency", ID.CJCJ_DISABLE_LOWERING_CONCURRENCY, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Disable concurrent function body lowering"),
+        OptionDefinition("--cjcj-disable-generic-concurrency", ID.CJCJ_DISABLE_GENERIC_CONCURRENCY, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Disable concurrent generic AST cloning"),
+        OptionDefinition("--runtime-config", ID.RUNTIME_CONFIG, Kind.SEPARATED, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Embed a runtime configuration as an environment-variable name/value pair"),
+        // Keep this entry last. OHOS excludes it from the table.
+        OptionDefinition("--enable-local-mode", ID.ENABLE_LOCAL_MODE, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalVisible, "Enable local allocation, region lifetime checks, and modal types"),
+    ]
+    return supportedDefinitions(definitions)
 }
 
 public func CreateOptionInfos(): Array<OptionInfo> {
-    return AddLocalModeOption([
-        OptionInfo("--dump-tokens", ID.DUMP_TOKENS, Kind.FLAG, [Backend.ALL], [Group.FRONTEND, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Print all of the tokens in one compile unit"),
-        OptionInfo("--dump-symbols", ID.DUMP_SYMBOLS, Kind.FLAG, [Backend.ALL], [Group.FRONTEND, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Print symbols after semantic analysis"),
-        OptionInfo("--typecheck", ID.TYPE_CHECK, Kind.FLAG, [Backend.ALL], [Group.FRONTEND, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Parse and check type of input file(s)"),
-        OptionInfo("-d", ID.COMPILE_CJD, Kind.FLAG, [Backend.ALL], [Group.FRONTEND, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Compile declaration file(s) (.cj.d)"),
-        OptionInfo("--diagnostic-format", ID.DIAG_FORMAT, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", optionValues("diagnostic_value"), Occurrence.SINGLE_OCCURRENCE, "Diagnostic format. Candidate modes: "),
-        OptionInfo("--backend", ID.BACKEND_MODE, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", optionValues("backend_value"), Occurrence.SINGLE_OCCURRENCE, "Specify backend toolchain"),
-        OptionInfo("--scan-dependency", ID.DUMP_DEPENDENT_PACKAGE, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Get the package(s) which the current package depends on"),
-        OptionInfo("--no-sub-pkg", ID.NO_SUB_PACKAGE, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "The package doesn't have sub-packages"),
-        OptionInfo("--cfg", ID.CONDITIONAL_COMPILATION_CONFIG, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "User defined condition to compile"),
-        OptionInfo("--debug-macro", ID.COMPILE_DEBUG_MACRO, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable debug macro"),
-        OptionInfo("--parallel-macro-expansion", ID.PARALLEL_MACRO_EXPANSION, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable parallel macro expansion"),
-        OptionInfo("-g", ID.COMPILE_DEBUG, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable compile debug version target"),
-        OptionInfo("--trimpath", ID.TRIMPATH, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Remove a specified path prefix in debuginfo"),
-        OptionInfo("--strip-all", ID.STRIP_ALL, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "-s", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Strip the symbol table from executable and dynamic library"),
-        OptionInfo("--no-stacktrace-info", ID.NO_STACKTRACE_INFO, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Do not display the line number and file name information"),
-        OptionInfo("--test", ID.COMPILE_TEST, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable compile test"),
-        OptionInfo("--test-only", ID.COMPILE_TESTS_ONLY, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Compile test files only (`<filename>_test.cj`), production parts should be added as a dependency separately"),
-        OptionInfo("--export-for-test", ID.EXPORT_FOR_TESTS, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Export some additional kinds of declaration specifically for using them in tests"),
-        OptionInfo("--mock", ID.MOCK, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", optionValues("mock_mode"), Occurrence.SINGLE_OCCURRENCE, "Specify whether mock features are enabled, or disabled, or a runtime exception is thrown when trying to use mock features"),
-        OptionInfo("--output", ID.OUTPUT_FILE, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "-o", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify product name or output directory when compiling a package"),
-        OptionInfo("--output-dir", ID.OUTPUT_DIR, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify output directory (it affects '--output' option)"),
-        OptionInfo("--output-javagen-dir", ID.OUTPUT_JAVA_GEN_DIR, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify output directory for javagen"),
-        OptionInfo("--objc-interop-output-dir", ID.OUTPUT_OBJC_GEN_DIR, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify output directory for Objective-C generated sources"),
-        OptionInfo("--no-prelude", ID.NO_PRELUDE, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Not import cangjie std.core package by default, only applicable when compiling std.core"),
-        OptionInfo("--static", ID.STATIC, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Statically link cangjie library"),
-        OptionInfo("--static-std", ID.STATIC_STD, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Statically link packages of the std module"),
-        OptionInfo("--dy-std", ID.DY_STD, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Dynamically link packages of the std module"),
-        OptionInfo("--static-libs", ID.STATIC_LIBS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Statically link packages of other modules except std"),
-        OptionInfo("--dy-libs", ID.DY_LIBS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Dynamically link packages of other modules except std"),
-        OptionInfo("--lto", ID.LTO, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", optionValues("lto_mode"), Occurrence.SINGLE_OCCURRENCE, "Enable LTO to either 'full' or 'thin' (Not available for Windows target)"),
-        OptionInfo("--lto-staticlib-format", ID.LTO_STATICLIB_FORMAT, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.VISIBLE], "", optionValues("lto_staticlib_format_value"), Occurrence.SINGLE_OCCURRENCE, "Specify the format of static library output in LTO mode. Candidate formats: "),
-        OptionInfo("--compile-as-exe", ID.COMPILE_AS_EXE, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Hide symbols from bitcode files in LTO mode, and only the package init symbols remain visible"),
-        OptionInfo("--lto-keep-pkg-visibility", ID.LTO_KEEP_PKG_VISIBILITY, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Specify packages that remain visible in LTO mode. Use \"\" to hide all packages"),
-        OptionInfo("--profile-compile-time", ID.PROFILE_COMPILE_TIME, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.VISIBLE, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Write time spent of all phases to <package>.time.prof in the output directory"),
-        OptionInfo("--profile-compile-memory", ID.PROFILE_COMPILE_MEMORY, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.VISIBLE, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Write memory usage of all phases to <package>.mem.prof in the output directory"),
-        OptionInfo("--enable-eh", ID.ENABLE_EFFECTS, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enables experimental support for effect handlers"),
-        OptionInfo("--dump-ast", ID.DUMP_AST, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Dump human readable AST when compiling for debug"),
-        OptionInfo("--dump-chir", ID.DUMP_CHIR, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Dump human readable CHIR when compiling for debug"),
-        OptionInfo("--dump-ir", ID.DUMP_IR, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Dump human readable IR"),
-        OptionInfo("--dump-all", ID.DUMP_ALL, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Dump all of AST, CHIR, IR"),
-        OptionInfo("--dump-to-screen", ID.DUMP_TO_SCREEN, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Dump to screen instead of file"),
-        OptionInfo("--debug-annotations", ID.DUMP_ANNOTATIONS_DEBUG, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Debug computing annotations stage"),
-        OptionInfo("--deserialize-chir-and-dump", ID.DESERIALIZE_CHIR_AND_DUMP, Kind.SEPARATED, [Backend.ALL], [Group.FRONTEND, Group.STABLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Deserialize CHIR and dump CHIL to file"),
-        OptionInfo("--emit-chir", ID.EMIT_CHIR, Kind.FLAG_WITH_ARG, [Backend.ALL], [Group.GLOBAL, Group.VISIBLE, Group.STABLE], "", optionValues("emit_chir_phase"), Occurrence.SINGLE_OCCURRENCE, "emit CHIR serialization file of the specified phase. Candidate phases:"),
-        OptionInfo("--chir-wfc", ID.CHIR_WFC, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", optionValues("simple_on_off_mode"), Occurrence.SINGLE_OCCURRENCE, "Well-formedness check for CHIR. Candidate modes: "),
-        OptionInfo("--enable-chir-redundant-getorthrow-elimination", ID.ENABLE_CHIR_REDUNDANT_GETORTHROW_ELIMINATION, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable CHIR redundant GetOrThrow elimination."),
-        OptionInfo("--disable-chir-useless-import-elimination", ID.DISABLE_CHIR_USELESS_IMPORT_ELIMINATION, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "--disable-chir-UIE", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable CHIR useless import elimination"),
-        OptionInfo("--chir-ea", ID.CHIR_EA, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", optionValues("simple_on_off_mode"), Occurrence.SINGLE_OCCURRENCE, "escape analysis for CHIR. Candidate modes: "),
-        OptionInfo("--fchir-constant-propagation", ID.CONST_PROPAGATION, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable constant propagation optimizaion in CHIR"),
-        OptionInfo("--fno-chir-constant-propagation", ID.NO_CONST_PROPAGATION, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable constant propagation optimizaion in CHIR"),
-        OptionInfo("--fchir-function-inlining", ID.FUNC_INLINING, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable function inlining optimizaion in CHIR"),
-        OptionInfo("--fno-chir-function-inlining", ID.NO_FUNC_INLINING, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable function inlining optimizaion in CHIR"),
-        OptionInfo("--fchir-devirtualization", ID.DEVIRTUALIZATION, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable devirtualization optimizaion in CHIR"),
-        OptionInfo("--fno-chir-devirtualization", ID.NO_DEVIRTUALIZATION, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable devirtualization optimizaion in CHIR"),
-        OptionInfo("--fchir-redundant-return-removal", ID.REDUANDANT_RETURN_REMOVAL, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable redundant return removal in CHIR"),
-        OptionInfo("--fno-chir-redundant-return-removal", ID.NO_REDUANDANT_RETURN_REMOVAL, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable redundant return removal in CHIR"),
-        OptionInfo("--fchir-redundant-future-removal", ID.REDUNDANT_FUTURE_REMOVAL, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable redundant future removal in CHIR"),
-        OptionInfo("--fno-chir-redundant-future-removal", ID.NO_REDUNDANT_FUTURE_REMOVAL, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable redundant future removal in CHIR"),
-        OptionInfo("--fchir-redundant-assign-removal", ID.REDUANDANT_ASSIGN_REMOVAL, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable redundant assign removal in CHIR"),
-        OptionInfo("--fno-chir-redundant-assign-removal", ID.NO_REDUANDANT_ASSIGN_REMOVAL, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable redundant assign removal in CHIR"),
-        OptionInfo("--fchir-loop-invariant-code-motion", ID.LOOP_INVARIANT_CODE_MOTION, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable loop invariant code motion in CHIR"),
-        OptionInfo("--fno-chir-loop-invariant-code-motion", ID.NO_LOOP_INVARIANT_CODE_MOTION, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable loop invariant code motion in CHIR"),
-        OptionInfo("--fchir-sroa", ID.SROA_OPT, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable scalar replacement of aggregates in CHIR"),
-        OptionInfo("--fno-chir-sroa", ID.NO_SROA_OPT, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable scalar replacement of aggregates in CHIR"),
-        OptionInfo("--fchir-switch-opt", ID.SWITCH_OPT, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable switch opt optimizaion in CHIR"),
-        OptionInfo("--fchir-letc-folding", ID.LETC_FOLDING, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable letc folding optimizaion in CHIR"),
-        OptionInfo("--fchir-ref-folding", ID.REF_FOLDING, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable ref folding optimizaion in CHIR"),
-        OptionInfo("--fchir-array-lambda", ID.ARRAY_LAMBDA_OPT, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable array lambda optimizaion in CHIR"),
-        OptionInfo("--sanitizer-coverage-inline-8bit-counters", ID.SANCOV_INLINE_8BIT, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable sanitizer-coverage-inline-8bit-counters in CHIR"),
-        OptionInfo("--sanitizer-coverage-inline-bool-flag", ID.SANCOV_INLINE_BOOL_FLAG, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable sanitizer-coverage-inline-bool-flag in CHIR"),
-        OptionInfo("--sanitizer-coverage-trace-pc-guard", ID.SANCOV_TRACE_PC_GUARD, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable sanitizer-coverage-trace-pc-guard in CHIR"),
-        OptionInfo("--sanitizer-coverage-pc-table", ID.SANCOV_PC_TABLE, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable sanitizer-coverage-pc-table in CHIR"),
-        OptionInfo("--sanitizer-coverage-stack-depth", ID.SANCOV_STACK_DEPTH, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable sanitizer-coverage-stack-depth in CHIR"),
-        OptionInfo("--sanitizer-coverage-trace-compares", ID.SANCOV_TRACE_COMPARES, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable sanitizer-coverage-trace-compares in CHIR"),
-        OptionInfo("--sanitizer-coverage-trace-memcmp", ID.SANCOV_TRACE_MEM_COMPARES, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable sanitizer-coverage-trace-memcmp in CHIR"),
-        OptionInfo("--sanitizer-coverage-level=0", ID.SANCOV_LEVEL_0, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "sancov level 0"),
-        OptionInfo("--sanitizer-coverage-level=1", ID.SANCOV_LEVEL_1, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "sancov level 1"),
-        OptionInfo("--sanitizer-coverage-level=2", ID.SANCOV_LEVEL_2, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "sancov level 2"),
-        OptionInfo("--sanitizer-coverage-level", ID.SANCOV_LEVEL_CUSTOM, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Set sanitizer-coverage level"),
-        OptionInfo("--disable-sema-vic", ID.DISABLE_SEMA_VIC, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable variable initialization check in SEMA"),
-        OptionInfo("--disable-chir-opt", ID.DISABLE_CHIR_OPT, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable optimizaion in CHIR"),
-        OptionInfo("--disable-backend-opt", ID.DISABLE_BACKEND_OPT, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable optimizaion in Backend"),
-        OptionInfo("--chir-opt-debug", ID.CHIR_OPT_DEBUG, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Debug optimizer"),
-        OptionInfo("--render-chir", ID.RENDER_CHIR, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", optionValues("chir_mode"), Occurrence.SINGLE_OCCURRENCE, "Render CHIR as graph. Candidate modes: "),
-        OptionInfo("--int-overflow", ID.INT_OVERFLOW_MODE, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", optionValues("integer_overflow_mode"), Occurrence.SINGLE_OCCURRENCE, "Specify default integer overflow strategy: "),
-        OptionInfo("--fast-math", ID.FAST_MATH_MODE, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable fast-math mode"),
-        OptionInfo("--opt-options", ID.OPT_OPTIONS, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Options directly passed to opt, put the value into \"\" when there is space in it"),
-        OptionInfo("--llc-options", ID.LLC_OPTIONS, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Options directly passed to llc, put the value into \"\" when there is space in it"),
-        OptionInfo("--link-option", ID.LINK_OPTION, Kind.SEPARATED, [Backend.ALL], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "An option directly passed to linker"),
-        OptionInfo("--link-options", ID.LINK_OPTIONS, Kind.SEPARATED, [Backend.ALL], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Options directly passed to linker"),
-        OptionInfo("--library-path", ID.LIBRARY_PATH, Kind.SEPARATED, [Backend.ALL], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "-L", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Add directory to library search path"),
-        OptionInfo("--library", ID.LIBRARY, Kind.SEPARATED, [Backend.ALL], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "-l", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Link library"),
-        OptionInfo("--set-runtime-rpath", ID.USE_RUNTIME_RPATH, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Add cangjie runtime directory to rpath"),
-        OptionInfo("--toolchain", ID.TOOLCHAIN, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "-B", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Use toolchain binaries and object files at the given directory"),
-        OptionInfo("--target", ID.TARGET, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Generate code for the given target platform"),
-        OptionInfo("--wasm-threads", ID.WASM_THREADS, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable Wasm shared memory and atomics"),
-        OptionInfo("--wasm-tail-call", ID.WASM_TAIL_CALL, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable Wasm tail calls"),
-        OptionInfo("--wasm-relaxed-simd", ID.WASM_RELAXED_SIMD, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable Wasm relaxed SIMD"),
-        OptionInfo("--wasm-js-asset", ID.WASM_JS_ASSET, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Include a package-relative JavaScript provider asset"),
-        OptionInfo("--target-cpu", ID.TARGET_CPU, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Generate instructions for the given target processor"),
-        OptionInfo("--sysroot", ID.SYSROOT, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Set the system root directory under which bin, lib and include can be found"),
-        OptionInfo("--output-type", ID.OUTPUT_TYPE, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", optionValues("output_type_list"), Occurrence.SINGLE_OCCURRENCE, "Specify output file type"),
-        OptionInfo("--compile-target", ID.COMPILE_TARGET, Kind.SEPARATED, [Backend.ALL], [Group.DRIVER, Group.VISIBLE], "", optionValues("compile_target_list"), Occurrence.SINGLE_OCCURRENCE, "Specify compile target for obj"),
-        OptionInfo("-O0", ID.OPTIMIZATION_0, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Optimization level 0 (default)"),
-        OptionInfo("-O1", ID.OPTIMIZATION_1, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.VISIBLE, Group.STABLE], "-O", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Optimization level 1"),
-        OptionInfo("-O2", ID.OPTIMIZATION_2, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Optimization level 2"),
-        OptionInfo("-O3", ID.OPTIMIZATION_3, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Optimization level 3"),
-        OptionInfo("-Os", ID.OPTIMIZATION_S, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Optimization level s, like -O2 with extra optimizations for size"),
-        OptionInfo("-Oz", ID.OPTIMIZATION_Z, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Optimization level z, like -Os but reduces code size further"),
-        OptionInfo("-O", ID.OPTIMIZATION_CUSTOM, Kind.CONTINOUS, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Set Optimization level"),
-        OptionInfo("--opt-pass-options", ID.OPT_PASS_OPTIONS, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Set opt pass options"),
-        OptionInfo("--module-name", ID.MODULE_NAME, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Tell compiler name of the module"),
-        OptionInfo("--package", ID.PACKAGE_COMPILE, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "-p", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Specify package directory to be compiled"),
-        OptionInfo("--import-path", ID.IMPORT_PATH, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Add .cjo search path"),
-        OptionInfo("--plugin", ID.PLUGIN_PATH, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Specify the dynamic library path of compiler plugin"),
-        OptionInfo("--common-part-cjo", ID.COMMON_PART_CJO, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Add .cjo file of package common part"),
-        OptionInfo("--common-part-chir", ID.COMMON_PART_CHIR, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Add .chir file of package common part"),
-        OptionInfo("--incremental-compile", ID.INCRE_COMPILE, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable incremental compilation."),
-        OptionInfo("--incremental-debug", ID.INCRE_DEBUG, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Print debug message during incremental compilation."),
-        OptionInfo("--save-temps", ID.SAVE_TEMPS, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Save intermediate compilation results. <value>: path to save temp files."),
-        OptionInfo("--warn-off", ID.WARN_OFF, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "-Woff", optionValues("warn_group"), Occurrence.MULTIPLE_OCCURRENCE, "Suppress a specific group of warning"),
-        OptionInfo("--warn-on", ID.WARN_ON, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "-Won", optionValues("warn_group"), Occurrence.MULTIPLE_OCCURRENCE, "Report a specific group of warning"),
-        OptionInfo("--error-count-limit", ID.ERROR_COUNT_LIMIT, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Emit specified <number> of errors only. Available options: all, <number> (8 by default)"),
-        OptionInfo("--verbose", ID.VERBOSE, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "-V", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable verbose"),
-        OptionInfo("--version", ID.VERSION, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "-v", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Print compiler version information "),
-        OptionInfo("--help", ID.HELP, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "-h", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Show usage"),
-        OptionInfo("--compile-macro", ID.COMPILE_MACRO, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Options to compile the macro define package"),
-        OptionInfo("--coverage", ID.ENABLE_COVERAGE, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable coverage"),
-        OptionInfo("--experimental", ID.EXPERIMENTAL, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable experimental options"),
-        OptionInfo("--debug-codegen", ID.DEBUG_CODEGEN, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Debug codeGen mode (execute the codeGen sub-tasks in series and dump debug-ir to file)"),
-        OptionInfo("--jobs", ID.JOBS, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "-j", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Number of tasks to run at once"),
-        OptionInfo("--aggressive-parallel-compile", ID.AGGRESSIVE_PARALLEL_COMPILE, Kind.FLAG_WITH_ARG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "--apc", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Enable agrressive parallel compile and specify the number of tasks to run at once"),
-        OptionInfo("--apc-split-num", ID.APC_SPLIT_NUM, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify the number of APC partitions independently of the job count"),
-        OptionInfo("--sanitize", ID.SANITIZE, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE], "", optionValues("sanitizer_type"), Occurrence.SINGLE_OCCURRENCE, "Enable sanitizer: "),
-        OptionInfo("--sanitize-set-rpath", ID.SANITIZE_SET_RPATH, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Add -rpath with cangjie runtime directory to linker flags for sanitizer-enabled product"),
-        OptionInfo("--fobf-string", ID.OBF_STRING, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable string literal obfuscation"),
-        OptionInfo("--fno-obf-string", ID.NO_OBF_STRING, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable string literal obfuscation"),
-        OptionInfo("--fobf-const", ID.OBF_CONST, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable constant literal obfuscation"),
-        OptionInfo("--fno-obf-const", ID.NO_OBF_CONST, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable constant literal obfuscation"),
-        OptionInfo("--fobf-layout", ID.OBF_LAYOUT, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable code layout obfuscation"),
-        OptionInfo("--fno-obf-layout", ID.NO_OBF_LAYOUT, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable code layout obfuscation"),
-        OptionInfo("--fobf-cf-flatten", ID.OBF_CF_FLATTEN, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable control flow flatten obfuscation"),
-        OptionInfo("--fno-obf-cf-flatten", ID.NO_OBF_CF_FLATTEN, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable control flow flatten obfuscation"),
-        OptionInfo("--fobf-cf-bogus", ID.OBF_CF_BOGUS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable control flow bogus obfuscation"),
-        OptionInfo("--fno-obf-cf-bogus", ID.NO_OBF_CF_BOGUS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable control flow bogus obfuscation"),
-        OptionInfo("--fobf-all", ID.OBF_ALL, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable all obfuscations"),
-        OptionInfo("--fobf-export-symbols", ID.OBF_EXPORT_SYMS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Obfuscate export symbols when layout obfuscation is enabled"),
-        OptionInfo("--fno-obf-export-symbols", ID.NO_OBF_EXPORT_SYMS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Don't obfuscate export symbols when layout obfuscation is enabled"),
-        OptionInfo("--obf-sym-input-mapping", ID.OBF_SYM_INPUT_MAPPING, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify the input files of symbol mapping for layout obfuscation"),
-        OptionInfo("--obf-sym-output-mapping", ID.OBF_SYM_OUTPUT_MAPPING, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify the output file of symbol mapping for layout obfuscation"),
-        OptionInfo("--obf-apply-mapping-file", ID.OBF_MAP_FILE, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Supply user-defined symbol mapping file for layout obfuscation"),
-        OptionInfo("--obf-sym-prefix", ID.OBF_SYM_PREFIX, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify the prefix of obfuscated symbols for layout obfuscation"),
-        OptionInfo("--fobf-source-path", ID.OBF_SOURCE_PATH, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Obfuscate source path of symbols when layout obfuscation is enabled"),
-        OptionInfo("--fno-obf-source-path", ID.NO_OBF_SOURCE_PATH, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Don't obfuscate source path of symbols when layout obfuscation is enabled"),
-        OptionInfo("--fobf-line-number", ID.OBF_LINE_NUMBER, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Obfuscate line number of symbols when layout obfuscation is enabled"),
-        OptionInfo("--fno-obf-line-number", ID.NO_OBF_LINE_NUMBER, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Don't obfuscate line number of symbols when layout obfuscation is enabled"),
-        OptionInfo("--obf-config", ID.OBF_CONFIG, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify obfuscation configure file"),
-        OptionInfo("--obf-level", ID.OBF_LEVEL, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify obfuscation level. Available value: 1 to 9 (5 by default)"),
-        OptionInfo("--obf-seed", ID.OBF_SEED, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Specify random seed for obfuscation algorithm. Available value: <number>"),
-        OptionInfo("--interp-const-eval-debug", ID.INTERP_CONST_EVAL_DEBUG, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable debug logging in const evaluation"),
-        OptionInfo("--print-bchir", ID.PRINT_BCHIR, Kind.SEPARATED, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", optionValues("bchir_print_mode"), Occurrence.MULTIPLE_OCCURRENCE, "Print BCHIR"),
-        OptionInfo("--disable-codegen", ID.DISABLE_CODEGEN, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable code generation"),
-        OptionInfo("--disable-reflection", ID.DISABLE_REFLECTION, Kind.FLAG, [Backend.ALL], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable reflection"),
-        OptionInfo("--stack-trace-format", ID.STACK_TRACE_FORMAT, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", optionValues("stack_trace_format"), Occurrence.SINGLE_OCCURRENCE, "Specify stack trace format"),
-        OptionInfo("--ffunction-sections", ID.FUNC_SECTIONS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "enable function-sections"),
-        OptionInfo("--fno-function-sections", ID.NO_FUNC_SECTIONS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "disable function-sections"),
-        OptionInfo("--fdata-sections", ID.DATA_SECTIONS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "enable data-sections"),
-        OptionInfo("--fno-data-sections", ID.NO_DATA_SECTIONS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "disable data-sections"),
-        OptionInfo("--gc-sections", ID.GC_SECTIONS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "enable gc-sections"),
-        OptionInfo("--no-gc-sections", ID.NO_GC_SECTIONS, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "disable gc-sections"),
-        OptionInfo("--pgo-instr-gen", ID.PGO_INSTR_GEN, Kind.FLAG_WITH_ARG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "PGO instrumentation"),
-        OptionInfo("--pgo-instr-use", ID.PGO_INSTR_USE, Kind.SEPARATED, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.SINGLE_OCCURRENCE, "Read PGO instrumentation profile"),
-        OptionInfo("--discard-eh-frame", ID.DISCARD_EH_FRAME, Kind.FLAG, [Backend.CJNATIVE], [Group.DRIVER, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Discard the eh_frame section"),
-        OptionInfo("--cjcj-optimization", ID.CJCJ_OPTIMIZATION, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Enable cjcj-specific optimizations (output is no longer byte-for-byte identical to official cjc)"),
-        OptionInfo("--cjcj-disable-mangling-concurrency", ID.DISABLE_MANGLING_CONCURRENCY, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable concurrent mangling batches"),
-        OptionInfo("--cjcj-disable-parse-concurrency", ID.CJCJ_DISABLE_PARSE_CONCURRENCY, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable concurrent parsing of source files"),
-        OptionInfo("--cjcj-disable-codegen-concurrency", ID.CJCJ_DISABLE_CODEGEN_CONCURRENCY, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable concurrent module code generation"),
-        OptionInfo("--cjcj-disable-lowering-concurrency", ID.CJCJ_DISABLE_LOWERING_CONCURRENCY, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable concurrent function body lowering"),
-        OptionInfo("--cjcj-disable-generic-concurrency", ID.CJCJ_DISABLE_GENERIC_CONCURRENCY, Kind.FLAG, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Disable concurrent generic AST cloning"),
-        OptionInfo("--runtime-config", ID.RUNTIME_CONFIG, Kind.SEPARATED, [Backend.CJNATIVE], [Group.GLOBAL, Group.STABLE, Group.VISIBLE], "", EMPTY_VALUES, Occurrence.MULTIPLE_OCCURRENCE, "Embed a runtime configuration as an environment-variable name/value pair"),
-    ])
+    let definitions = CreateOptionDefinitions()
+    return Array<OptionInfo>(definitions.size, { i => definitions[i].makeInfo() })
 }

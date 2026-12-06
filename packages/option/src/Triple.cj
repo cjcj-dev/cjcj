@@ -42,6 +42,14 @@ public class TripleInfo {
 
     public init() {}
 
+    internal init(other: TripleInfo) {
+        arch = other.arch
+        vendor = other.vendor
+        os = other.os
+        env = other.env
+        apiLevel = other.apiLevel
+    }
+
     public func ArchToString(): String {
         return match (arch) {
             case ArchType.X86_64 => "x86_64"

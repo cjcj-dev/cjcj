@@ -65,10 +65,37 @@ private func TempDirLegalityCheck(path: String, fromEnvSetting: Bool): CoreOptio
     return temp
 }
 
+private struct TempFileOptions {
+    let output: String
+    let outputDir: CoreOption<String>
+    let saveTemps: Bool
+    let tempFolderPath: String
+    let tempDirFromEnv: CoreOption<String>
+    let target: TripleInfo
+
+    init() {
+        output = "./"
+        outputDir = None
+        saveTemps = false
+        tempFolderPath = "."
+        tempDirFromEnv = None
+        target = TripleInfo()
+    }
+
+    init(options: GlobalOptions) {
+        output = options.output
+        outputDir = if (options.outputDir.hasValue) { Some(options.outputDir.value) } else { None }
+        saveTemps = options.saveTemps
+        tempFolderPath = options.tempFolderPath
+        tempDirFromEnv = options.environment.allVariables.get(TMP_DIR_ENVIRONMENT_KEY)
+        target = TripleInfo(options.target)
+    }
+}
+
 public class TempFileManager {
     private static let singleton = TempFileManager()
     private var isCjcFrontend: Bool = false
-    private var opts: GlobalOptions = GlobalOptions()
+    private var opts: TempFileOptions = TempFileOptions()
     private var tempDir: String = ""
     private var outputDir: String = "."
     private var outputName: String = ""
@@ -85,7 +112,7 @@ public class TempFileManager {
 
     public func Init(options: GlobalOptions, isFrontend: Bool): Bool {
         isCjcFrontend = isFrontend
-        opts = GlobalOptions(options)
+        opts = TempFileOptions(options)
         // CString storage must remain inaccessible to signal cleanup until
         // the old list is cleared, just as during normal DeleteTempFiles.
         deleteState.store(DELETING)
@@ -126,7 +153,7 @@ public class TempFileManager {
     // A newly created directory also makes separate allocations unique under --save-temps.
     public func CreateUniqueTempFileInfo(kind: TempFileKind, stem!: String = "partial"): TempFileInfo {
         let directory = FSDirectory.createTemp(tempDir).toString()
-        let path = FileUtil.JoinPath(directory, stem) + TempFileKindSuffix(kind, opts)
+        let path = FileUtil.JoinPath(directory, stem) + TempFileKindSuffix(kind, opts.target)
         if (!opts.saveTemps) {
             // Reverse-order cleanup removes the file before its directory, including on signals.
             deletedFiles.add(unsafe { LibC.mallocCString(directory) })
@@ -253,7 +280,7 @@ public class TempFileManager {
         }
         var baseTemp = DEFAULT_TMP_DIR
         var fromEnvSetting = false
-        if (let Some(tmpDir) <- opts.environment.allVariables.get(TMP_DIR_ENVIRONMENT_KEY)) {
+        if (let Some(tmpDir) <- opts.tempDirFromEnv) {
             baseTemp = tmpDir
             fromEnvSetting = true
         }
@@ -283,8 +310,8 @@ public class TempFileManager {
     }
 
     private func CreateIntermediateFileInfo(info: TempFileInfo, kind: TempFileKind): TempFileInfo {
-        let dir = if (opts.outputDir.hasValue) { opts.outputDir.value } else { outputDir }
-        let path = FileUtil.JoinPath(dir, info.fileName) + TempFileKindSuffix(kind, opts)
+        let dir = opts.outputDir ?? outputDir
+        let path = FileUtil.JoinPath(dir, info.fileName) + TempFileKindSuffix(kind, opts.target)
         return TempFileInfo(fileName: info.fileName, filePath: path)
     }
 
@@ -292,7 +319,7 @@ public class TempFileManager {
         if (isCjcFrontend) {
             return CreateOutputFileInfo(info, kind)
         }
-        let path = FileUtil.JoinPath(tempDir, info.fileName) + TempFileKindSuffix(kind, opts)
+        let path = FileUtil.JoinPath(tempDir, info.fileName) + TempFileKindSuffix(kind, opts.target)
         if (!opts.saveTemps) {
             deletedFiles.add(unsafe { LibC.mallocCString(path) })
         }
@@ -308,7 +335,7 @@ public class TempFileManager {
                 case TempFileKind.O_MACRO => "lib-macro_" + info.fileName
                 case _ => info.fileName
             }
-            let path = FileUtil.JoinPath(outputDir, fileName) + TempFileKindSuffix(kind, opts)
+            let path = FileUtil.JoinPath(outputDir, fileName) + TempFileKindSuffix(kind, opts.target)
             return TempFileInfo(fileName: fileName, filePath: path)
         }
         let path = FileUtil.JoinPath(outputDir, outputName)
@@ -316,7 +343,7 @@ public class TempFileManager {
     }
 
     private func CreateTempFileInfo(info: TempFileInfo, kind: TempFileKind): TempFileInfo {
-        let path = FileUtil.JoinPath(tempDir, info.fileName) + TempFileKindSuffix(kind, opts)
+        let path = FileUtil.JoinPath(tempDir, info.fileName) + TempFileKindSuffix(kind, opts.target)
         if (!opts.saveTemps) {
             deletedFiles.add(unsafe { LibC.mallocCString(path) })
         }
@@ -324,10 +351,10 @@ public class TempFileManager {
     }
 
     private func CreateLinuxLLVMOptOutputBcFileInfo(info: TempFileInfo, kind: TempFileKind): TempFileInfo {
-        let dir = if (opts.outputDir.hasValue) { opts.outputDir.value } else { outputDir }
+        let dir = opts.outputDir ?? outputDir
         if (outputName.isEmpty()) {
             let fileName = "lib" + info.fileName
-            let path = FileUtil.JoinPath(dir, fileName) + TempFileKindSuffix(kind, opts)
+            let path = FileUtil.JoinPath(dir, fileName) + TempFileKindSuffix(kind, opts.target)
             return TempFileInfo(fileName: fileName, filePath: path)
         }
         let path = FileUtil.JoinPath(dir, outputName)

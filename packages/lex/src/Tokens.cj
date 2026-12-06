@@ -361,26 +361,27 @@ extend TokenKind <: Hashable {
     }
 }
 
-public let TOKEN_KIND_VALUES: Array<String> = [
-    "dot", "comma", "l_paren", "r_paren", "l_square", "r_square", "l_curl", "r_curl", "exp", "mul",
-    "mod", "div", "add", "sub", "incr", "decr", "and", "or", "coalescing", "pipeline",
-    "composition", "not", "bit_and", "bit_or", "bit_xor", "bit_not", "lshift", "rshift", "colon", "semi",
-    "assign", "add_assign", "sub_assign", "mul_assign", "exp_assign", "div_assign", "mod_assign", "and_assign",
-    "or_assign", "bit_and_assign", "bit_or_assign", "bit_xor_assign", "lshift_assign", "rshift_assign",
-    "arrow", "backarrow", "double_arrow", "range_op", "closed_range_op", "ellipsis", "hash", "at", "quest",
-    "less", "greater", "less_equal", "greater_equal", "is", "as", "not_equal", "equal", "wildcard", "Int8",
-    "Int16", "Int32", "Int64", "IntNative", "UInt8", "UInt16", "UInt32", "UInt64", "UIntNative", "Float16",
-    "Float32", "Float64", "Rune", "Bool", "Nothing", "Unit", "struct", "enum", "VArray", "This", "package",
-    "import", "class", "interface", "func", "macro", "quote", "dollar", "let", "var", "const", "type", "init",
-    "this", "super", "if", "else", "case", "try", "catch", "finally", "for", "do", "while", "throw",
-    "return", "continue", "break", "in", "not_in", "match", "where", "extend", "with", "prop", "static",
-    "public", "private", "internal", "protected", "override", "redef", "abstract", "sealed", "open", "foreign",
-    "inout", "mut", "unsafe", "operator", "spawn", "synchronized", "upperbound", "main", "identifier",
-    "package_identifier", "integer_literal", "rune_byte_literal", "float_literal", "comment", "newline", "end",
-    "sentinel", "char_literal", "string_literal", "jstring_literal", "multiline_string", "multiline_raw_string",
-    "bool_literal", "unit_literal", "dollar_identifier", "annotation", "at_exclamation", "common", "specific",
-    "perform", "resume", "throwing", "handle", "illegal", "double_colon", "features", "exclave", "demode"
-]
+// The names follow TokenKindIndex order. Keep the literal packed so initialization uses one split.
+public let TOKEN_KIND_VALUES: Array<String> = """
+dot comma l_paren r_paren l_square r_square l_curl r_curl exp mul
+mod div add sub incr decr and or coalescing pipeline
+composition not bit_and bit_or bit_xor bit_not lshift rshift colon semi
+assign add_assign sub_assign mul_assign exp_assign div_assign mod_assign and_assign
+or_assign bit_and_assign bit_or_assign bit_xor_assign lshift_assign rshift_assign
+arrow backarrow double_arrow range_op closed_range_op ellipsis hash at quest
+less greater less_equal greater_equal is as not_equal equal wildcard Int8
+Int16 Int32 Int64 IntNative UInt8 UInt16 UInt32 UInt64 UIntNative Float16
+Float32 Float64 Rune Bool Nothing Unit struct enum VArray This package
+import class interface func macro quote dollar let var const type init
+this super if else case try catch finally for do while throw
+return continue break in not_in match where extend with prop static
+public private internal protected override redef abstract sealed open foreign
+inout mut unsafe operator spawn synchronized upperbound main identifier
+package_identifier integer_literal rune_byte_literal float_literal comment newline end
+sentinel char_literal string_literal jstring_literal multiline_string multiline_raw_string
+bool_literal unit_literal dollar_identifier annotation at_exclamation common specific
+perform resume throwing handle illegal double_colon features exclave demode
+""".trimAscii().replace("\n", " ").split(" ")
 
 public let TOKENS: Array<String> = [
     ".", ",", "(", ")", "[", "]", "{", "}", "**", "*", "%", "/", "+", "-", "++", "--", "&&", "||", "??",

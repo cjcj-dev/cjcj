@@ -22,6 +22,10 @@ public enum TempFileKind {
 }
 
 public func TempFileKindSuffix(kind: TempFileKind, options: GlobalOptions): String {
+    return TempFileKindSuffix(kind, options.target)
+}
+
+internal func TempFileKindSuffix(kind: TempFileKind, target: TripleInfo): String {
     return match (kind) {
         case TempFileKind.O_CJO => ".cjo"
         case TempFileKind.O_CJO_FLAG => ".cjo.flag"
@@ -29,16 +33,16 @@ public func TempFileKindSuffix(kind: TempFileKind, options: GlobalOptions): Stri
         case TempFileKind.O_BCHIR => ".bchir"
         case TempFileKind.T_BC => ".bc"
         case TempFileKind.O_BC => ".bc"
-        case TempFileKind.O_EXE => if (options.target.IsWasm()) { ".wasm" }
-            else if (options.target.os == OSType.WINDOWS) { ".exe" } else { "" }
-        case TempFileKind.O_DYLIB => GetDylibSuffix(options.target.os)
+        case TempFileKind.O_EXE => if (target.IsWasm()) { ".wasm" }
+            else if (target.os == OSType.WINDOWS) { ".exe" } else { "" }
+        case TempFileKind.O_DYLIB => GetDylibSuffix(target.os)
         case TempFileKind.O_STATICLIB => ".a"
-        case TempFileKind.O_MACRO => GetDylibSuffix(options.target.os)
+        case TempFileKind.O_MACRO => GetDylibSuffix(target.os)
         case TempFileKind.O_CHIR => ".chir"
         case TempFileKind.T_OPT_BC => ".opt.bc"
         case TempFileKind.O_OPT_BC => ".bc"
         case TempFileKind.T_ASM => ".s"
-        case TempFileKind.O_OBJ => GetObjSuffix(options.target.os)
+        case TempFileKind.O_OBJ => GetObjSuffix(target.os)
         case TempFileKind.T_OBJ => ".o"
         case TempFileKind.T_EXE_MAC => "_temp"
         case TempFileKind.T_DYLIB_MAC => "_temp.dylib"

@@ -93,6 +93,10 @@ public class MaybeString {
     public var value: String = ""
     public init() {}
     public init(value: String) { this.hasValue = true; this.value = value }
+    internal init(other: MaybeString) {
+        hasValue = other.hasValue
+        value = other.value
+    }
 }
 
 public class MaybeUInt64 {
@@ -100,6 +104,10 @@ public class MaybeUInt64 {
     public var value: UInt64 = 0u64
     public init() {}
     public init(value: UInt64) { this.hasValue = true; this.value = value }
+    internal init(other: MaybeUInt64) {
+        hasValue = other.hasValue
+        value = other.value
+    }
 }
 
 public class TextFileReadResult {
