@@ -226,6 +226,8 @@ public interface ModuleEmission {
 // The frontend thread allocates output paths and publishes results in split order.
 // Each finalizer owns its module through bitcode or object emission.
 public interface FinalizedModuleStream {
+    // The actual module count is available before the frontend plans output paths.
+    func PrepareFinalizedBitcode(_: Int64): Unit {}
     func GetInProcessBackendConfig(): Option<InProcessBackendConfig> { return None }
     // Calling thread, before any finalizer is queued. Returns one output path per split
     // module in split order, or None to keep every module for the caller.
@@ -326,6 +328,7 @@ private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext, hasWriter: Bo
         return None
     }
     let stream = (options as FinalizedModuleStream) ?? return None
+    stream.PrepareFinalizedBitcode(total)
     if (stream.GetInProcessBackendConfig().isNone() &&
         (total <= 1 || (getVariable("CJCJ_FINALIZED_STREAM") ?? "") == "0")) {
         return None

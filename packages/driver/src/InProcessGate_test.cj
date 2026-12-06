@@ -1,54 +1,150 @@
 package cjcj::driver
 
-import cjcj::frontend.{GlobalOptions as FrontendGlobalOptions, InProcessBackendConfig}
-import cjcj::option.CandidateEmitCHIRPhase
+import cjcj::frontend.{CompileStage, CompilerInvocation, DiagnosticEngine, GlobalOptions as FrontendGlobalOptions,
+    InProcessBackendConfig}
+import cjcj::frontend_tool.DefaultCompilerInstance
+import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64}
 import std.collection.ArrayList
 import std.env.{getVariable, removeVariable, setVariable}
+import std.fs.{Directory, File, removeIfExists}
 import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
 class InProcessGateTest {
-    // Each excluded option is tested against a fresh, otherwise eligible invocation.
+    private func singleSourceOptions(): DriverOptions {
+        let opts = DriverOptions()
+        opts.host = HostTripleInfo()
+        opts.target = HostTripleInfo()
+        opts.srcFiles.add("main.cj")
+        return opts
+    }
+
+    @TestCase
+    func preparationFailureAbortsFinalizedBitcodeStream(): Unit {
+        let key = "CJCJ_INPROCESS_BACKEND"
+        let previous = getVariable(key)
+        let root = Directory.createTemp(".").toString()
+        let manager = TempFileManager.Instance()
+        let driver = Driver(Array<String>(), DiagnosticEngine())
+        try {
+            setVariable(key, "1")
+            let input = root + "/input.cj"
+            File.writeTo(input, ("package probe\n" +
+                "public func first(x: Int64): Int64 { x + 1 }\n" +
+                "public func second(x: Int64): Int64 { x * 2 }\n").toArray())
+            let driverOpts = driver.driverOptions
+            driverOpts.host = HostTripleInfo()
+            driverOpts.target = HostTripleInfo()
+            driverOpts.cangjieHome = getVariable("CANGJIE_HOME").getOrThrow()
+            driverOpts.executablePath = driverOpts.cangjieHome + "/bin/cjc"
+            driverOpts.srcFiles.add(input)
+            driverOpts.output = root + "/result.a"
+            driverOpts.outputMode = OutputMode.STATIC_LIB
+            driverOpts.optimizationLevel = OptimizationLevel.O2
+            driverOpts.jobs = MaybeUInt64(2u64)
+            driverOpts.aggressiveParallelCompile = MaybeUInt64(2u64)
+            let attempts = ArrayList<Array<String>>()
+            let opts = DriverFrontendOptions(driver, initBackend: { args =>
+                attempts.add(args)
+                (false, "forced initialization failure")
+            })
+            opts.streamFinalizedModules = true
+            let published = ArrayList<TempFileInfo>()
+            opts.bitcodeReady = Some({ file: TempFileInfo =>
+                published.add(file)
+                true
+            })
+            opts.SetCompilationCachedPath()
+            @Assert(manager.Init(opts, false))
+            let invocation = CompilerInvocation()
+            invocation.globalOptions = opts
+            try (instance = DefaultCompilerInstance(invocation, driver.diag)) {
+                @Assert(instance.Compile(stage: CompileStage.CHIR))
+                @Expect(!instance.CodegenOnePackage(false))
+                @Expect(opts.FinalizedStreamFailed())
+                @Expect(opts.GetInProcessBackendConfig().isNone())
+                @Expect(opts.frontendOutputFiles.size, 0)
+                @Expect(published.isEmpty())
+                @Assert(attempts.size, 1)
+                @Expect(attempts[0].contains("--cangjie-pipeline"))
+                opts.PrepareFinalizedBitcode(2)
+                @Expect(attempts.size, 1)
+            }
+        } finally {
+            if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
+            manager.DeleteTempFiles()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
     @TestCase
     func activationGate(): Unit {
         let key = "CJCJ_INPROCESS_BACKEND"
         let previous = getVariable(key)
         try {
             removeVariable(key)
-            let base = DriverOptions()
-            base.target.arch = ArchType.X86_64
-            @Expect(!ShouldUseInProcessBackend(base))
+            let base = singleSourceOptions()
+            @Expect(ShouldUseInProcessBackend(base, 1))
+            @Expect(!ShouldUseInProcessBackend(base, 2))
             for (value in ["0", "true"]) {
                 setVariable(key, value)
-                @Expect(!ShouldUseInProcessBackend(base))
+                @Expect(!ShouldUseInProcessBackend(base, 1))
             }
             setVariable(key, "1")
             for (arch in [ArchType.X86_64, ArchType.AARCH64, ArchType.ARM64, ArchType.ARM32]) {
                 base.target.arch = arch
-                @Expect(ShouldUseInProcessBackend(base))
+                @Expect(ShouldUseInProcessBackend(base, 1))
+                @Expect(ShouldUseInProcessBackend(base, 2))
             }
-            let exclusions: Array<(DriverOptions) -> Unit> = [
+
+            let hardExclusions: Array<(DriverOptions) -> Unit> = [
                 { o => o.ltoMod = LTOMode.THIN_LTO },
+                { o => o.ltoMod = LTOMode.FULL_LTO },
                 { o => o.saveTemps = true },
                 { o => o.dumpIR = true; o.dumpToScreen = true },
                 { o => o.target.arch = ArchType.WASM32 },
                 { o => o.enIncrementalCompilation = true },
                 { o => o.optArg = "-custom-opt" },
                 { o => o.llcArg = "-custom-llc" },
+                { o => o.optPassOptions = "instcombine" },
                 { o => o.enablePgoInstrGen = true },
                 { o => o.enablePgoInstrUse = true },
                 { o => o.enableConstObfuscation = Some(true) },
                 { o => o.outputMode = OutputMode.CJO },
                 { o => o.outputMode = OutputMode.CHIR },
                 { o => o.emitCHIRPhase = CandidateEmitCHIRPhase.OPT },
+                { o => o.backend = BackendType.UNKNOWN },
                 { o => o.target.arch = ArchType.UNKNOWN }
             ]
-            for (exclude in exclusions) {
-                let opts = DriverOptions()
-                opts.target.arch = ArchType.X86_64
+            for (exclude in hardExclusions) {
+                let opts = singleSourceOptions()
                 exclude(opts)
-                @Expect(!ShouldUseInProcessBackend(opts))
+                removeVariable(key)
+                @Expect(!ShouldUseInProcessBackend(opts, 1))
+                setVariable(key, "1")
+                @Expect(!ShouldUseInProcessBackend(opts, 1))
+            }
+
+            let defaultExclusions: Array<(DriverOptions) -> Unit> = [
+                { o => o.srcFiles.add("other.cj") },
+                { o => o.compilePackage = true },
+                { o => o.compileCjd = true },
+                { o => o.compileMacroPackage = true },
+                { o => o.commonPartChirs.add("common.chir") },
+                { o => o.bcInputFiles.add("foreign.bc") },
+                { o => o.target.env = EnvironmentType.OHOS },
+                { o => o.enableCoverage = true },
+                { o => o.enableCompileDebug = true },
+                { o => o.sanitizerType = SanitizerType.ADDRESS }
+            ]
+            for (exclude in defaultExclusions) {
+                let opts = singleSourceOptions()
+                exclude(opts)
+                removeVariable(key)
+                @Expect(!ShouldUseInProcessBackend(opts, 1))
+                setVariable(key, "1")
+                @Expect(ShouldUseInProcessBackend(opts, 1))
             }
         } finally {
             if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }

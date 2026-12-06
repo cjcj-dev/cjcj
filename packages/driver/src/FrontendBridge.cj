@@ -11,15 +11,22 @@ import cjcj::frontend_tool.{DefaultCompilerInstance, Driver as FrontendToolDrive
     NeedCreateIncrementalCompilerInstance}
 import cjcj::option.DiagFormat as OptionDiagFormat
 
-func ShouldUseInProcessBackend(opts: DriverOptions): Bool {
+func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64): Bool {
     let arch = opts.target.arch
     let supported = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64 ||
         arch == ArchType.ARM32
-    return (getVariable("CJCJ_INPROCESS_BACKEND") ?? "0") == "1" && !opts.IsLTOEnabled() && !opts.saveTemps &&
-        !opts.NeedDumpIRToScreen() && !opts.target.IsWasm() && !opts.enIncrementalCompilation &&
-        opts.optArg.isEmpty() && opts.llcArg.isEmpty() && !opts.enablePgoInstrGen && !opts.enablePgoInstrUse &&
-        !opts.IsObfuscationEnabled() && opts.outputMode != OutputMode.CJO && opts.outputMode != OutputMode.CHIR &&
-        !opts.IsEmitCHIREnable() && supported
+    if (!supported || opts.backend != BackendType.CJNATIVE || opts.IsLTOEnabled() || opts.saveTemps ||
+        opts.NeedDumpIRToScreen() || opts.target.IsWasm() || opts.enIncrementalCompilation ||
+        !opts.optArg.isEmpty() || !opts.llcArg.isEmpty() || !opts.optPassOptions.isEmpty() ||
+        opts.enablePgoInstrGen || opts.enablePgoInstrUse || opts.IsObfuscationEnabled() ||
+        opts.outputMode == OutputMode.CJO || opts.outputMode == OutputMode.CHIR || opts.IsEmitCHIREnable()) {
+        return false
+    }
+    if (let Some(value) <- getVariable("CJCJ_INPROCESS_BACKEND")) { return value == "1" }
+    // Keep package builds on their existing backend even when one package emits a single module.
+    return moduleCount == 1 && opts.srcFiles.size == 1 && !opts.compilePackage && !opts.compileCjd && !opts.compileMacroPackage &&
+        !opts.IsCompilingCJMPSpecific() && opts.bcInputFiles.isEmpty() && !opts.IsCrossCompiling() &&
+        !opts.enableCoverage && !opts.enableCompileDebug && !opts.EnableSanitizer()
 }
 
 func BackendPassPipeline(opts: DriverOptions): String {
@@ -71,23 +78,41 @@ func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
     return cfg
 }
 
-public func ExecuteFrontendPhase(driver: Driver): Bool {
-    let compilerInvocation = CompilerInvocation()
-    compilerInvocation.globalOptions = GlobalOptions(driver.driverOptions)
-    let opts = driver.driverOptions
-    if (ShouldUseInProcessBackend(opts)) {
-        let cfg = BuildInProcessBackendConfig(opts)
-        let (ok, message) = InitInProcessLLVMBackend(cfg.clArgs)
-        if (!ok) {
-            eprintln("error: failed to initialize in-process LLVM backend: " + message)
-            return false
-        }
-        compilerInvocation.globalOptions.inProcessBackendConfig = Some(cfg)
-        compilerInvocation.globalOptions.objectReady = Some({ file: TempFileInfo =>
+class DriverFrontendOptions <: GlobalOptions {
+    private let opts: DriverOptions
+    private let initBackend: (Array<String>) -> (Bool, String)
+
+    init(driver: Driver, initBackend!: (Array<String>) -> (Bool, String) = InitInProcessLLVMBackend) {
+        super(driver.driverOptions)
+        opts = driver.driverOptions
+        this.initBackend = initBackend
+        objectReady = Some({ file: TempFileInfo =>
             driver.streamObjects[file.filePath] = file
             true
         })
-    } else if (opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 && !opts.saveTemps &&
+    }
+
+    public func PrepareFinalizedBitcode(total: Int64): Unit {
+        if (inProcessBackendConfig.isSome() || FinalizedStreamFailed() || !ShouldUseInProcessBackend(opts, total)) {
+            return
+        }
+        let cfg = BuildInProcessBackendConfig(opts)
+        let (ok, message) = initBackend(cfg.clArgs)
+        if (!ok) {
+            eprintln("error: failed to initialize in-process LLVM backend: " + message)
+            MarkFinalizedStreamFailed()
+            return
+        }
+        inProcessBackendConfig = Some(cfg)
+    }
+}
+
+public func ExecuteFrontendPhase(driver: Driver): Bool {
+    let compilerInvocation = CompilerInvocation()
+    let frontendGlobalOptions = DriverFrontendOptions(driver)
+    compilerInvocation.globalOptions = frontendGlobalOptions
+    let opts = driver.driverOptions
+    if (opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 && !opts.saveTemps &&
         opts.bcInputFiles.isEmpty() && !ConcurrencyBudget.Get().IsEnabled()) {
         let stream = CJNATIVEBackend(Job(), opts, driver)
         compilerInvocation.globalOptions.bitcodeReady = Some({ file: TempFileInfo => stream.StartBitcode(file) })
@@ -131,9 +156,7 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     if (!ExecuteFrontendByDriver(frontendInstance, frontendDriver)) {
         return false
     }
-    // A streamed module is released before its write or opt+llc start is known to have
-    // succeeded; the stream has already reported the error.
-    if (compilerInvocation.globalOptions.FinalizedStreamFailed()) {
+    if (frontendGlobalOptions.FinalizedStreamFailed()) {
         return false
     }
     if (driver.driverOptions.enableVerbose) {

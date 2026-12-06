@@ -693,7 +693,7 @@ public func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement:
     // before module disposal, so either cleanup is independent of the other.
     try {
         instance.ReleaseGeneratedCHIR(fullPackageName)
-        if (instance.diag.GetErrorCount() != 0) {
+        if (instance.diag.GetErrorCount() != 0 || options.FinalizedStreamFailed()) {
             return false
         }
         let recorder = ProfileRecorder("CodeGen", "Save bc file")

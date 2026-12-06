@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -25,6 +24,7 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/StandardInstrumentations.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Host.h"
 #include "llvm/Support/TargetSelect.h"
@@ -46,11 +46,30 @@ extern cl::opt<bool> DisableGCSupport, EnableBarrierOnly, EnableSafepointOnly;
 extern cl::opt<cl::boolOrDefault> EnableGlobalISelOption;
 
 namespace {
-// LLVM's command-line registry is process-wide. Workers share a read lock;
-// reconfiguration and the ARM32 opt overrides require exclusive access.
-std::shared_mutex backendMutex;
+// LLVM passes can write to the process-wide option registry during both
+// optimization and codegen. Hold the same lock through initialization and compilation.
+std::mutex backendMutex;
 std::once_flag backendOnce;
 std::vector<std::string> backendArgs;
+
+template <typename T> class ScopedBackendOption {
+    cl::opt<T> *option;
+    T saved;
+
+public:
+    explicit ScopedBackendOption(StringRef name)
+        : option(static_cast<cl::opt<T> *>(cl::getRegisteredOptions().lookup(name))),
+          saved(option ? option->getValue() : T()) {}
+    ScopedBackendOption(const ScopedBackendOption &) = delete;
+    ScopedBackendOption &operator=(const ScopedBackendOption &) = delete;
+    ~ScopedBackendOption() { set(saved); }
+
+    void set(T value)
+    {
+        if (option)
+            *option = value;
+    }
+};
 
 void initializeBackendPasses()
 {
@@ -181,7 +200,7 @@ extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char *
     if (!argv || argc < 1 || std::find(argv, argv + argc, nullptr) != argv + argc)
         return backendError(outError, "expected LLVM argv including the program name");
 
-    std::unique_lock<std::shared_mutex> lock(backendMutex);
+    std::lock_guard<std::mutex> lock(backendMutex);
     std::call_once(backendOnce, initializeBackendPasses);
     std::vector<std::string> args(argv, argv + argc);
     if (args == backendArgs)
@@ -223,14 +242,28 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     if (cfg->triple && *cfg->triple)
         m.setTargetTriple(Triple::normalize(cfg->triple));
     Triple tt(m.getTargetTriple().empty() ? sys::getDefaultTargetTriple() : m.getTargetTriple());
-    std::shared_lock<std::shared_mutex> reader(backendMutex, std::defer_lock);
-    std::unique_lock<std::shared_mutex> writer(backendMutex, std::defer_lock);
-    if (tt.isARM())
-        writer.lock();
-    else
-        reader.lock();
+    std::lock_guard<std::mutex> lock(backendMutex);
     if (backendArgs.empty())
         return backendError(outError, "initialize the LLVM backend before compiling");
+
+    // Older Cangjie LLVM builds use this switch to put GC pointers in callee-saved
+    // registers. Match llc's O0 guard so invoke statepoints spill before unwinding.
+    // The pinned LLVM handles that decision per statepoint and has no such switch.
+    ScopedBackendOption<bool> calleeSavedStackMap("enable-callee-saved-stackmap");
+    ScopedBackendOption<unsigned> maxGCRegisters("max-registers-for-gc-values");
+    ScopedBackendOption<bool> landingPadGCRegisters("use-registers-for-gc-values-in-landing-pad");
+    ScopedBackendOption<bool> gcPointersInCSR("fixup-allow-gcptr-in-csr");
+    const bool useCalleeSavedStackMap = CJPipeline && cfg->cgOptLevel != 0;
+    calleeSavedStackMap.set(useCalleeSavedStackMap);
+    if (!useCalleeSavedStackMap) {
+        maxGCRegisters.set(0);
+        landingPadGCRegisters.set(false);
+        gcPointersInCSR.set(false);
+    }
+
+    // Restore the init-time values after passes that tune these options by opt level.
+    ScopedBackendOption<int> maxRecursionInline("max-recursion-inline");
+    ScopedBackendOption<int> countedLoopTripWidth("spp-counted-loop-trip-width");
 
     // opt.cpp overrides process globals for the duration of an ARM compile.
     const bool arm = tt.isARM() && CJPipeline;

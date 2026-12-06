@@ -36,10 +36,13 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & Fi
         return finalizedModuleWriter
     }
 
-    // True once a streamed write or a ready notification failed. The modules
-    // are already released by then, so the caller must fail the compilation.
+    // True once stream preparation, a streamed write or a ready notification failed.
     public func FinalizedStreamFailed(): Bool {
         return finalizedStreamFailed
+    }
+
+    protected func MarkFinalizedStreamFailed(): Unit {
+        finalizedStreamFailed = true
     }
 
     public func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>> {

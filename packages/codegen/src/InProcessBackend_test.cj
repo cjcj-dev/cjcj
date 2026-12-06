@@ -18,6 +18,22 @@ private let BACKEND_GC_IR = """
     }
     """
 
+private let BACKEND_GC_INVOKE_IR = """
+    source_filename = "gc_invoke_probe.cj"
+    target triple = "x86_64-unknown-linux-gnu"
+    declare i32 @__cj_personality_v0$(...)
+    declare void @gc_call() gc "cangjie"
+    define ptr addrspace(1) @gc_invoke_probe(ptr addrspace(1) %live) gc "cangjie" personality ptr @__cj_personality_v0$ {
+    entry:
+      invoke void @gc_call() to label %normal unwind label %exception
+    normal:
+      ret ptr addrspace(1) %live
+    exception:
+      %pad = landingpad token cleanup
+      ret ptr addrspace(1) %live
+    }
+    """
+
 @When[os == "Linux"]
 @Test
 class InProcessBackendTest {
@@ -94,6 +110,28 @@ class InProcessBackendTest {
                 @Expect(symbols, Tool("llvm-nm", ["-a", "-S", refObj]))
                 @Expect(data == File.readFrom(refObj))
             }
+        })
+    }
+
+    @TestCase
+    func invokeStatepointAtO0MatchesOptAndLlcAfterO2(): Unit {
+        WithBackend({ root =>
+            let input = root + "/invoke.ll"
+            File.writeTo(input, BACKEND_GC_INVOKE_IR.toArray())
+            CheckSuccess(Compile(Config(2), root + "/optimized.o", ir: BACKEND_GC_INVOKE_IR))
+            let obj = root + "/in-process.o"
+            CheckSuccess(Compile(Config(0), obj, ir: BACKEND_GC_INVOKE_IR))
+
+            let bc = root + "/reference.bc"
+            Tool("opt", ["--cangjie-pipeline", "-passes=default<O0>", "-function-sections", input, "-o", bc])
+            let ir = Tool("llvm-dis", [bc, "-o", "-"])
+            @Assert(ir.contains("invoke token (...) @llvm.cj.gc.statepoint"))
+            @Assert(ir.contains("%pad = landingpad token"))
+            @Assert(ir.contains("@llvm.cj.gc.relocate.p1(token %pad,"))
+            let refObj = root + "/reference.o"
+            Tool("llc", ["--cangjie-pipeline", "-O0", "-function-sections", "--frame-pointer=non-leaf",
+                "--relocation-model=pic", "-filetype=obj", bc, "-o", refObj])
+            @Expect(File.readFrom(obj) == File.readFrom(refObj))
         })
     }
 
