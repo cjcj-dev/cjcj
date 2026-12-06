@@ -377,6 +377,75 @@ class ArenaClosureConversionTest {
     }
 
     @TestCase
+    func escapedMonomorphizedMemberOfGenericClassGetsNonGenericWrapper(): Unit {
+        // std.net: SocketCommon<NS>.lazyLocalAddress instantiated for DopraOtherSocketImpl and
+        // passed as a value from the concrete UnixSocket.localAddress getter.
+        let f = ArenaCCFixture()
+        var genericRow = TypeSlot()
+        genericRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        genericRow.binderId = f.types.ReserveBinder()
+        genericRow.nameId = f.types.strings.Intern("_CNaf6HolderIG_E2NS")
+        genericRow.auxBits = UInt64(f.types.strings.Intern("NS"))
+        let ns = f.types.InternType(genericRow, [])
+        let holder = f.Class("Holder")
+        let holderDef = f.types.ReadType(holder).defId
+        let concreteTy = f.Class("Concrete")
+        let holderRow = f.types.ReadType(holder)
+        let holderNS = f.types.InternType(holderRow, [ns])
+        let holderConcrete = f.types.InternType(holderRow, [concreteTy])
+        var def = f.types.ReadDefinition(holderDef)
+        def.genericParams = f.types.StoreDeclarationIds([ns])
+        def.typeId = holderNS
+        f.types.SetDefinition(holderDef, def)
+        let genericSig = f.Signature([f.Ref(holderNS)], f.intType)
+        let concreteSig = f.Signature([f.Ref(holderConcrete)], f.intType)
+        let (generic, genericEntry, _) = f.Function("_C7generic", genericSig)
+        f.Return(generic, generic.RootGroup(), genericEntry, f.Int(generic, genericEntry, 0))
+        var genericFn = f.types.ReadFunction(generic.FunctionId())
+        genericFn.owner = holderDef
+        f.types.SetFunction(generic.FunctionId(), genericFn)
+        // Fully monomorphized member: concrete receiver Ref(Holder<Concrete>).
+        let (concrete, concreteEntry, _) = f.Function("_C8concrete", concreteSig)
+        f.Return(concrete, concrete.RootGroup(), concreteEntry, f.Int(concrete, concreteEntry, 1))
+        var instance = f.types.ReadFunction(concrete.FunctionId())
+        instance.owner = holderDef
+        instance.genericDecl = generic.FunctionId()
+        f.types.SetFunction(concrete.FunctionId(), instance)
+        // Deserialized partial instantiation (Box<T>.foo<Int64>): genericDecl set, receiver still Holder<NS>.
+        let (partial, partialEntry, _) = f.Function("_C7partial", genericSig)
+        f.Return(partial, partial.RootGroup(), partialEntry, f.Int(partial, partialEntry, 2))
+        var partialFn = f.types.ReadFunction(partial.FunctionId())
+        partialFn.owner = holderDef
+        partialFn.genericDecl = generic.FunctionId()
+        f.types.SetFunction(partial.FunctionId(), partialFn)
+        let (body, entry, _) = f.Function("_C4host", f.Signature([], f.intType))
+        let concreteRef = f.Reference(body, concrete.FunctionId())
+        let genericRef = f.Reference(body, generic.FunctionId())
+        let partialRef = f.Reference(body, partial.FunctionId())
+        body.AppendExpr(entry, ExprKind.STORE, [concreteRef, f.Global(body, "concreteSaved", concreteSig)])
+        body.AppendExpr(entry, ExprKind.STORE, [genericRef, f.Global(body, "genericSaved", genericSig)])
+        body.AppendExpr(entry, ExprKind.STORE, [partialRef, f.Global(body, "partialSaved", genericSig)])
+        f.Return(body, body.RootGroup(), entry, f.Int(body, entry, 3))
+        f.Run()
+        let concreteEnvDef = f.FindDefinition("$Cf8concrete")
+        @Assert(f.types.ReadDefinition(concreteEnvDef).genericParams.len, 0u32)
+        // The $g/$i forwarders must call with the concrete owner, never the raw Holder<NS>.
+        var forwards = 0
+        for (id in 0..f.types.FunctionCount()) {
+            if (f.types.ReadFunction(id).owner != concreteEnvDef) { continue }
+            let method = f.pkg.GetBody(id).getOrThrow()
+            for (apply in f.Instructions(method, ExprKind.APPLY)) {
+                @Assert(method.WordAt(method.Payload(apply), 1), UInt64(holderConcrete))
+                forwards++
+            }
+        }
+        @Assert(forwards, 2)
+        // The open generic member and the partial instantiation keep the owner's parameter.
+        @Assert(f.types.ReadDefinition(f.FindDefinition("$Cf7generic")).genericParams.len, 1u32)
+        @Assert(f.types.ReadDefinition(f.FindDefinition("$Cf7partial")).genericParams.len, 1u32)
+    }
+
+    @TestCase
     func escapedFunctionValueUsesWrapperButDirectCalleeStaysDirect(): Unit {
         let f = ArenaCCFixture()
         let sig = f.Signature([], f.intType)

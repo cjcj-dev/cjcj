@@ -1264,9 +1264,42 @@ private class ArenaClosureConversionPass {
 
     private func VisibleGenerics(fn: FuncId): Array<ChirTypeId> {
         let row = types.ReadFunction(fn)
-        let outer = if (row.owner == ARENA_INVALID_ID) { Array<ChirTypeId>() }
-            else { Decls(types.ReadDefinition(row.owner).genericParams) }
+        let outer = if (HasVisibleOwnerGenerics(row)) { Decls(types.ReadDefinition(row.owner).genericParams) }
+            else { Array<ChirTypeId>() }
         return AppendArrays(outer, Decls(row.genericParams))
+    }
+
+    // A monomorphized member still points at its generic owner row (e.g. SocketCommon<NS>) while its
+    // signature and body are substituted. Returns the concrete owner instantiation (receiver for
+    // instance members, owner pattern bound against genericDecl's signature for statics), or
+    // ARENA_INVALID_ID when the member still depends on the owner's parameters (e.g. a deserialized
+    // partial instantiation Box<T>.foo<Int64>) or the instantiation cannot be recovered.
+    private func MonomorphizedOwnerType(row: FuncSlot): ChirTypeId {
+        if (row.owner == ARENA_INVALID_ID || row.genericDecl == ARENA_INVALID_ID ||
+            ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.GENERIC)) { return ARENA_INVALID_ID }
+        let def = types.ReadDefinition(row.owner)
+        let pattern = if (def.kind == 3) { def.extendedType } else { def.typeId }
+        if (def.genericParams.len == 0 || pattern == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
+        let params = Args(row.signature)
+        var candidate = ARENA_INVALID_ID
+        if (!ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.STATIC) && params.size > 1) {
+            candidate = WithMode(StripRefs(params[0]), 0)
+        } else {
+            let bindings = HashMap<ChirTypeId, ChirTypeId>()
+            BindPattern(types.ReadFunction(row.genericDecl).signature, row.signature, bindings)
+            for (param in Decls(def.genericParams)) {
+                if (!bindings.contains(param)) { return ARENA_INVALID_ID }
+            }
+            candidate = Substitute(pattern, bindings)
+        }
+        if (candidate == ARENA_INVALID_ID || HasGenerics(candidate)) { return ARENA_INVALID_ID }
+        let expected = types.ReadType(pattern)
+        let actual = types.ReadType(candidate)
+        return if (actual.kind == expected.kind && actual.defId == expected.defId) { candidate } else { ARENA_INVALID_ID }
+    }
+
+    private func HasVisibleOwnerGenerics(row: FuncSlot): Bool {
+        row.owner != ARENA_INVALID_ID && MonomorphizedOwnerType(row) == ARENA_INVALID_ID
     }
 
     private func LambdaGenerics(body: ChirFuncArena, lambda: ExprId): Array<ChirTypeId> {
@@ -1296,10 +1329,12 @@ private class ArenaClosureConversionPass {
     }
 
     private func HostClass(fn: FuncId): ChirTypeId {
-        let owner = types.ReadFunction(fn).owner
-        if (owner == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
-        let def = types.ReadDefinition(owner)
-        let ty = if (def.kind == 3) { def.extendedType } else { def.typeId }
+        let row = types.ReadFunction(fn)
+        if (row.owner == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
+        let def = types.ReadDefinition(row.owner)
+        let concrete = MonomorphizedOwnerType(row)
+        let ty = if (concrete != ARENA_INVALID_ID) { concrete } else if (def.kind == 3) { def.extendedType }
+            else { def.typeId }
         return if (ty != ARENA_INVALID_ID && types.ReadType(ty).kind == ccClassKind) { ty }
             else { ARENA_INVALID_ID }
     }
@@ -1995,7 +2030,10 @@ private class ArenaClosureConversionPass {
             let (env, mapping) = ImplClass(Mangled(Name(row.name), "$Cf"), sig, visible, fn)
             let inst = Decls(types.ReadDefinition(env).genericParams)
             let functionArgs = inst[inst.size - Int64(row.genericParams.len)..inst.size]
-            let thisType = if (owner == ARENA_INVALID_ID) { ARENA_INVALID_ID } else {
+            let concrete = MonomorphizedOwnerType(row)
+            let thisType = if (owner == ARENA_INVALID_ID) { ARENA_INVALID_ID } else if (concrete != ARENA_INVALID_ID) {
+                concrete
+            } else {
                 let outer = types.ReadDefinition(owner)
                 Substitute(if (outer.kind == 3) { outer.extendedType } else { outer.typeId }, mapping)
             }
@@ -2024,7 +2062,9 @@ private class ArenaClosureConversionPass {
     }
 
     private func GlobalInstantiation(fn: FuncSlot, visible: Array<ChirTypeId>, args: Array<ChirTypeId>): Array<ChirTypeId> {
-        if (fn.owner == ARENA_INVALID_ID || args.size == 0) { return InstantiateTail(visible, args) }
+        if (fn.owner == ARENA_INVALID_ID || args.size == 0 || !HasVisibleOwnerGenerics(fn)) {
+            return InstantiateTail(visible, args)
+        }
         let owner = types.ReadDefinition(fn.owner)
         if (owner.kind != 3 || owner.extendedType == ARENA_INVALID_ID) { return InstantiateTail(visible, args) }
         let patterns = Args(owner.extendedType)
