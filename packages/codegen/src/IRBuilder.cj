@@ -1961,7 +1961,7 @@ public class IRBuilder2 <: Resource {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
         }
         if (IsTypeContainsRef(structType)) {
-            let source = ReadManagedAggregateSourceIfNeeded(value.GetRawValue(), structCGType, size)
+            let source = ReadManagedAggregateSourceIfNeeded(value.GetRawValue(), structType, size)
             return CallGCWriteAgg(structType, ArrayList<LLVMValueRef>([baseObject, dest, source, size]))
         }
         CopyNativeAggregate(structType, value.GetRawValue(), dest)
@@ -1982,14 +1982,24 @@ public class IRBuilder2 <: Resource {
         return LLVMNullValue()
     }
 
-    private func ReadManagedAggregateSourceIfNeeded(source: LLVMValueRef, sourceCGType: CGType,
+    private func ReadManagedAggregateSourceIfNeeded(source: LLVMValueRef, structType: LLVMTypeRef,
         size: LLVMValueRef): LLVMValueRef {
-        if ((GetPointerAddressSpace(source) ?? 0u32) != 1u32 || IsPlainLocalReferenceAddress(source)) {
+        let sourceRoot = unsafe { LLVMSelfhostStripInBoundsOffsets(source) }
+        let isGlobal = !unsafe { LLVMIsAGlobalVariable(sourceRoot) }.isNull()
+        if (isGlobal) {
+            if (unsafe { LLVMIsGlobalConstant(sourceRoot) } != 0) {
+                return source
+            }
+        } else if ((GetPointerAddressSpace(source) ?? 0u32) != 1u32 || IsPlainLocalReferenceAddress(source)) {
             return source
         }
-        let sourceBase = GetTrackedManagedBase(source) ?? source
-        let temp = CreateEntryAlloca(sourceCGType.GetLLVMType(), name: "gcwrite.agg.tmp")
-        CallGCReadStruct(temp, sourceBase, source, size, sourceCGType.GetLLVMType())
+        let temp = CreateEntryAlloca(structType, name: "gcwrite.agg.tmp")
+        if (isGlobal) {
+            CallGCReadStaticAgg(structType, ArrayList<LLVMValueRef>([temp, source, size]))
+        } else {
+            let sourceBase = GetTrackedManagedBase(source) ?? source
+            CallGCReadStruct(temp, sourceBase, source, size, structType)
+        }
         return temp
     }
 
@@ -2212,6 +2222,8 @@ public class IRBuilder2 <: Resource {
         }
         let align = GetAddressAlignment(dest)
         let zero = unsafe { LLVMConstInt(i8Type, 0u64, 0) }
+        // CJSpecificOpt.cpp removes dead allocas initialized by cj.memset
+        // before lowering the remaining calls to llvm.memset.
         let callee = GetOrInsertIntrinsicDeclaration(CJ_MEMSET_INTRINSIC_NAME, overloadedTypes)
         let memsetCall = if (callee.isNull()) {
             CreateMemSet(dest, zero, len, align: align)
@@ -3787,12 +3799,20 @@ public class IRBuilder2 <: Resource {
             }
         }
         if (valueCGType.IsStructPtrType()) {
-            let structType = valueCGType.GetPointeeCGType().getOrThrow().GetLLVMType()
+            let structCGType = valueCGType.GetPointeeCGType().getOrThrow()
+            let structType = structCGType.GetLLVMType()
             let size = unsafe {
                 LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
             }
-            if (isDstAddrspace1 && IsTypeContainsRef(structType)) {
-                CallGCWriteAgg(structType, ArrayList<LLVMValueRef>([base, place, value, size]))
+            if (IsTypeContainsRef(structType)) {
+                if (isDstAddrspace1) {
+                    StoreStructManagedMemberValue(base, place, cgValue, valueCGType)
+                } else if (IsGlobalVariableBasePtr(place)) {
+                    let source = ReadManagedAggregateSourceIfNeeded(value, structType, size)
+                    CallGCWriteStaticAgg(structType, ArrayList<LLVMValueRef>([place, source, size]))
+                } else {
+                    CopyReferenceAggregateToNative(structType, place, value, size)
+                }
             } else if (isDstAddrspace1) {
                 CopyNoRefOrMemCpy(structType, place, value, size)
             } else {
@@ -3806,6 +3826,21 @@ public class IRBuilder2 <: Resource {
             CallGCWrite(value, base, place, GCWriteStrength.UNKNOWN)
         } else {
             CreateStore(value, place)
+        }
+    }
+
+    func CopyReferenceAggregateToNative(aggregateType: LLVMTypeRef, destination: LLVMValueRef,
+        source: LLVMValueRef, size: LLVMValueRef): Unit {
+        let sourceRoot = unsafe { LLVMSelfhostStripInBoundsOffsets(source) }
+        if (!unsafe { LLVMIsAGlobalVariable(sourceRoot) }.isNull() &&
+            unsafe { LLVMIsGlobalConstant(sourceRoot) } == 0) {
+            CallGCReadStaticAgg(aggregateType, ArrayList<LLVMValueRef>([destination, source, size]))
+        } else if ((GetPointerAddressSpace(source) ?? 0u32) == 1u32 &&
+            !IsPlainLocalReferenceAddress(source)) {
+            let base = GetTrackedManagedBase(source) ?? source
+            CallGCReadAgg(aggregateType, ArrayList<LLVMValueRef>([destination, base, source, size]))
+        } else {
+            CopyNativeAggregate(aggregateType, source, destination)
         }
     }
 
@@ -4391,8 +4426,8 @@ public class IRBuilder2 <: Resource {
             let size = unsafe {
                 LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
             }
-            inst = CallGCWriteStaticAgg(structType,
-                ArrayList<LLVMValueRef>([globalVar.GetRawValue(), value.GetRawValue(), size]))
+            let source = ReadManagedAggregateSourceIfNeeded(value.GetRawValue(), structType, size)
+            inst = CallGCWriteStaticAgg(structType, ArrayList<LLVMValueRef>([globalVar.GetRawValue(), source, size]))
         } else {
             inst = CallGCWriteStaticRef(value.GetRawValue(), globalVar.GetRawValue())
         }
@@ -4762,12 +4797,17 @@ public class IRBuilder2 <: Resource {
 
     public func CreateGEP(elementType: LLVMTypeRef, pointer: LLVMValueRef, indices: ArrayList<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
-        return CreateIndexedGEP(elementType, pointer, indices, name, false)
+        return CreateIndexedGEP(elementType, pointer, indices, name, true)
     }
 
     public func CreateInBoundsGEP(elementType: LLVMTypeRef, pointer: LLVMValueRef, indices: ArrayList<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
-        return CreateIndexedGEP(elementType, pointer, indices, name, true)
+        return CreateGEP(elementType, pointer, indices, name: name)
+    }
+
+    public func CreateRawGEP(elementType: LLVMTypeRef, pointer: LLVMValueRef, indices: ArrayList<LLVMValueRef>,
+        name!: String = ""): LLVMValueRef {
+        return CreateIndexedGEP(elementType, pointer, indices, name, false)
     }
 
     private func CreateIndexedGEP(elementType: LLVMTypeRef, pointer: LLVMValueRef, indices: ArrayList<LLVMValueRef>,
@@ -4940,7 +4980,7 @@ public class IRBuilder2 <: Resource {
         }
         let indices = ArrayList<LLVMValueRef>()
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), headerSlots, 0) })
-        let payload = CreateGEP(i8PtrType, objectSlot, indices, name: AddressTemporaryName("", "obj.payload"))
+        let payload = CreateRawGEP(i8PtrType, objectSlot, indices, name: AddressTemporaryName("", "obj.payload"))
         TrackBasePtr(payload, objectValue)
         return payload
     }
@@ -5368,15 +5408,42 @@ public class IRBuilder2 <: Resource {
         let elementSizeValue = GetSize_64(rawArrayTy.GetElementType())
         let copyLenI64 = CastIntegerToInt64(copyLen)
         let dataSize = CreateBinary(ExprKind.MUL, copyLenI64, elementSizeValue, name: "arr.data.len")
-        let srcIndex = CreateBinary(ExprKind.MUL, CastIntegerToInt64(srcStart), elementSizeValue, name: "src.index")
-        let dstIndex = CreateBinary(ExprKind.MUL, CastIntegerToInt64(dstStart), elementSizeValue, name: "dst.index")
+        let elemType = CGType.GetOrCreate(cgMod, rawArrayTy.GetElementType())
+        let elemLLVMType = elemType.GetLLVMType()
+        let isRefFree = elemType.GetSize().isSome() && !IsTypeContainsRef(elemLLVMType)
         let arrayLayoutType = CGArrayType.GenerateArrayLayoutType(cgMod, rawArrayTy)
-        let srcArrPtr = CreateStructGEP(arrayLayoutType, CreateBitCast(GetPayloadFromObject(srcArray),
+        let srcData = CreateStructGEP(arrayLayoutType, CreateBitCast(GetPayloadFromObject(srcArray),
             unsafe { LLVMPointerType(arrayLayoutType, 1u32) }, name: "src.arr.ptr"), 1u32, name: "src.arr.data")
-        let dstArrPtr = CreateStructGEP(arrayLayoutType, CreateBitCast(GetPayloadFromObject(dstArray),
+        let dstData = CreateStructGEP(arrayLayoutType, CreateBitCast(GetPayloadFromObject(dstArray),
             unsafe { LLVMPointerType(arrayLayoutType, 1u32) }, name: "dst.arr.ptr"), 1u32, name: "dst.arr.data")
-        ArrayMemCpyOrCopyTo(ArrayCopyToInfo(srcArray, dstArray, srcArrPtr, dstArrPtr, dataSize, srcIndex, dstIndex,
-            CGType.GetOrCreate(cgMod, rawArrayTy.GetElementType()), copyLenI64))
+        let srcIndex = CastIntegerToInt64(srcStart)
+        let dstIndex = CastIntegerToInt64(dstStart)
+        // CJIRVerifier.cpp:1874-1947 recognizes the (0, 1) ArrayLayout
+        // selector followed by an element GEP or a byte GEP.
+        let (srcArrPtr, dstArrPtr) = if (isRefFree &&
+            elemType.GetSize().getOrThrow() == Int64(cgMod.GetTypeSize(elemLLVMType))) {
+            let elementPtrType = unsafe { LLVMPointerType(elemLLVMType, 1u32) }
+            (CreateGEP(elemLLVMType, CreateBitCast(srcData, elementPtrType),
+                ArrayList<LLVMValueRef>([srcIndex]), name: "src.arr.elem"),
+                CreateGEP(elemLLVMType, CreateBitCast(dstData, elementPtrType),
+                ArrayList<LLVMValueRef>([dstIndex]), name: "dst.arr.elem"))
+        } else {
+            let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
+            let bytePtrType = unsafe { LLVMPointerType(i8Type, 1u32) }
+            let srcByteIndex = CreateBinary(ExprKind.MUL, srcIndex, elementSizeValue, name: "src.index")
+            let dstByteIndex = CreateBinary(ExprKind.MUL, dstIndex, elementSizeValue, name: "dst.index")
+            (CreateGEP(i8Type, CreateBitCast(srcData, bytePtrType),
+                ArrayList<LLVMValueRef>([srcByteIndex]), name: "src.arr.i8"),
+                CreateGEP(i8Type, CreateBitCast(dstData, bytePtrType),
+                ArrayList<LLVMValueRef>([dstByteIndex]), name: "dst.arr.i8"))
+        }
+        let copy = ArrayCopyToInfo(srcArray, dstArray, srcArrPtr, dstArrPtr, dataSize, elemType)
+        if (isRefFree) {
+            // Keep the full range in one memmove so either overlap direction works.
+            CreateCopyTo(copy)
+        } else {
+            ArrayCopyInChunks(copy)
+        }
         return LLVMNullValue()
     }
 
@@ -7251,47 +7318,27 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CreateCopyTo(arrayCopyToInfo: ArrayCopyToInfo): Unit {
-        let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
-        let i8PtrType = unsafe { LLVMPointerType(i8Type, 1u32) }
-        let srcArrPtr = CreateBitCast(arrayCopyToInfo.srcArrPtr, i8PtrType, name: "src.arr.ptr.i8")
-        let dstArrPtr = CreateBitCast(arrayCopyToInfo.dstArrPtr, i8PtrType, name: "dst.arr.ptr.i8")
-        let srcIndices = ArrayList<LLVMValueRef>()
-        srcIndices.add(arrayCopyToInfo.srcIndex)
-        let dstIndices = ArrayList<LLVMValueRef>()
-        dstIndices.add(arrayCopyToInfo.dstIndex)
-        let srcArrI8Ptr = CreateInBoundsGEP(i8Type, srcArrPtr, srcIndices, name: "src.arr.i8")
-        let dstArrI8Ptr = CreateInBoundsGEP(i8Type, dstArrPtr, dstIndices, name: "dst.arr.i8")
         let elemCGType = arrayCopyToInfo.elemType
-        match (elemCGType.GetSize()) {
-            case None =>
-                let sizeType = GetSizetLLVMType()
-                let dataSize = CreateZExtOrTrunc(arrayCopyToInfo.dataSize, sizeType)
-                _ = CreateArrayCopyIntrinsic(ARRAY_COPY_GENERIC_INTRINSIC_NAME, arrayCopyToInfo.dstBP, dstArrI8Ptr,
-                    arrayCopyToInfo.srcBP, srcArrI8Ptr, dataSize)
-            case Some(_) =>
-                match (IsTypeContainsRef(elemCGType.GetLLVMType())) {
-                    case true =>
-                        let refType = CGType.GetRefType(GetLLVMContext())
-                        let intrinsicName = if (elemCGType.GetLLVMType().toUIntNative() == refType.toUIntNative()) {
-                            ARRAY_COPY_REF_INTRINSIC_NAME
-                        } else {
-                            ARRAY_COPY_STRUCT_INTRINSIC_NAME
-                        }
-                        let sizeType = GetSizetLLVMType()
-                        let dataSize = CreateZExtOrTrunc(arrayCopyToInfo.dataSize, sizeType)
-                        _ = CreateArrayCopyIntrinsic(intrinsicName, arrayCopyToInfo.dstBP, dstArrI8Ptr,
-                            arrayCopyToInfo.srcBP, srcArrI8Ptr, dataSize)
-                    case _ =>
-                        // CJNativeIRBuilder.cpp:1348-1351: primitive and other no-ref elements
-                        // need no GC barrier, so retain overlap-safe raw-copy lowering.
-                        let align = cgMod.GetPrefTypeAlignment(elemCGType.GetLLVMType())
-                        _ = CreateMemMove(dstArrI8Ptr, align, srcArrI8Ptr, align, arrayCopyToInfo.dataSize)
-                }
+        let src = arrayCopyToInfo.srcArrPtr
+        let dst = arrayCopyToInfo.dstArrPtr
+        let elemLLVMType = elemCGType.GetLLVMType()
+        let intrinsicName = if (elemCGType.GetSize().isNone()) {
+            ARRAY_COPY_GENERIC_INTRINSIC_NAME
+        } else if (!IsTypeContainsRef(elemLLVMType)) {
+            let align = cgMod.GetPrefTypeAlignment(elemLLVMType)
+            CreateMemMove(dst, align, src, align, arrayCopyToInfo.dataSize)
+            return
+        } else if (elemLLVMType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
+            ARRAY_COPY_REF_INTRINSIC_NAME
+        } else {
+            ARRAY_COPY_STRUCT_INTRINSIC_NAME
         }
+        let dataSize = CreateZExtOrTrunc(arrayCopyToInfo.dataSize, GetSizetLLVMType())
+        _ = CreateArrayCopyIntrinsic(intrinsicName, arrayCopyToInfo.dstBP, dst, arrayCopyToInfo.srcBP, src, dataSize)
     }
 
     // Canonical 3bda7b24: one bounded copy per iteration, including the final segment.
-    private func ArrayMemCpyOrCopyTo(arrayCopyToInfo: ArrayCopyToInfo): Unit {
+    private func ArrayCopyInChunks(arrayCopyToInfo: ArrayCopyToInfo): Unit {
         let copyLen = arrayCopyToInfo.dataSize
         if (unsafe { LLVMSelfhostIsConstantInt(copyLen) } != 0 &&
             unsafe { LLVMConstIntGetZExtValue(copyLen) } <= 2147483647u64) {
@@ -7323,11 +7370,12 @@ public class IRBuilder2 <: Resource {
         SetInsertPoint(whileLoopBody)
         let isLarge = CreateICmp(LLVMIntPredicate.UGT, remaining, sizeOfSingleCopy, name: "is_large")
         let segmentSize = CreateSelect(isLarge, sizeOfSingleCopy, remaining, name: "segment_size")
-        CreateCopyTo(ArrayCopyToInfo(arrayCopyToInfo.srcBP, arrayCopyToInfo.dstBP, arrayCopyToInfo.srcArrPtr,
-            arrayCopyToInfo.dstArrPtr, segmentSize,
-            CreateBinary(ExprKind.ADD, offset, arrayCopyToInfo.srcIndex),
-            CreateBinary(ExprKind.ADD, offset, arrayCopyToInfo.dstIndex), arrayCopyToInfo.elemType,
-            segmentSize))
+        let byteType = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
+        let indices = ArrayList<LLVMValueRef>([offset])
+        let src = CreateGEP(byteType, arrayCopyToInfo.srcArrPtr, indices, name: "src.arr.chunk")
+        let dst = CreateGEP(byteType, arrayCopyToInfo.dstArrPtr, indices, name: "dst.arr.chunk")
+        CreateCopyTo(ArrayCopyToInfo(arrayCopyToInfo.srcBP, arrayCopyToInfo.dstBP, src, dst, segmentSize,
+            arrayCopyToInfo.elemType))
         let nextOffset = CreateBinary(ExprKind.ADD, offset, segmentSize)
         let backEdge = GetInsertBlock()
         CreateBr(whileLoopHeader)

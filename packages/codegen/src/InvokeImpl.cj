@@ -136,7 +136,7 @@ private func GenerateFuncPtrForAutoEnv(irBuilder: IRBuilder2, invoke: ArenaExpr)
         name: "virtualFPtr")
     let indices = ArrayList<LLVMValueRef>()
     indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(irBuilder.GetLLVMContext().raw), methodIdx, 0) })
-    let virtualPtr = irBuilder.CreateGEP(i8PtrTy, typedPayload, indices, name: "virtualFPtr")
+    let virtualPtr = irBuilder.CreateRawGEP(i8PtrTy, typedPayload, indices, name: "virtualFPtr")
     let loadInst = irBuilder.CreateLoad(i8PtrTy, virtualPtr)
     LLVMSetInstructionMetadata(irBuilder.GetLLVMContext(), loadInst, "invariant.load",
         LLVMCreateMDTuple(irBuilder.GetLLVMContext(), ArrayList<LLVMMetadataRef>()))

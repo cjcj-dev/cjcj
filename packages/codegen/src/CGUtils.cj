@@ -277,23 +277,16 @@ public class ArrayCopyToInfo {
     public let srcArrPtr: LLVMValueRef
     public let dstArrPtr: LLVMValueRef
     public let dataSize: LLVMValueRef
-    public let srcIndex: LLVMValueRef
-    public let dstIndex: LLVMValueRef
     public let elemType: CGType
-    public let elemCnt: LLVMValueRef
 
     public init(srcBP: LLVMValueRef, dstBP: LLVMValueRef, srcArrPtr: LLVMValueRef, dstArrPtr: LLVMValueRef,
-        dataSize: LLVMValueRef, srcIndex: LLVMValueRef, dstIndex: LLVMValueRef, elemType: CGType,
-        elemCnt: LLVMValueRef) {
+        dataSize: LLVMValueRef, elemType: CGType) {
         this.srcBP = srcBP
         this.dstBP = dstBP
         this.srcArrPtr = srcArrPtr
         this.dstArrPtr = dstArrPtr
         this.dataSize = dataSize
-        this.srcIndex = srcIndex
-        this.dstIndex = dstIndex
         this.elemType = elemType
-        this.elemCnt = elemCnt
     }
 }
 

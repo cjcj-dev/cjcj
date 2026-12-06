@@ -158,16 +158,11 @@ private func InitArrayFilledWithConstant(irBuilder: IRBuilder2, array: LLVMValue
     let arrPtr = irBuilder.CreateBitCast(arrPayloadPtr, unsafe { LLVMPointerType(arrayType, 1u32) },
         name: "arr.ptr")
     let arrDataPtr = irBuilder.CreateStructGEP(arrayType, arrPtr, 1u32, name: "arr.data")
-    let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 1u32) }
-    let srcArrI8Ptr = irBuilder.CreatePointerCast(arrayConstant, i8PtrType, name: "src.arr.i8")
-    let dstArrI8Ptr = irBuilder.CreateBitCast(arrDataPtr, i8PtrType, name: "dst.arr.i8")
-    let elemCnt = unsafe { LLVMConstInt(int64Type, UInt64(arrayConstantElems.size), 0) }
     // The constant global is not a managed object; use a typed null source
     // base token.  LLVMNullValue() is a null C handle and crashes in
     // CreatePointerCast; LLVMConstNull(RefType) is the IR null object.
     let nullSrcBase = unsafe { LLVMConstNull(CGType.GetRefType(irBuilder.GetLLVMContext())) }
-    irBuilder.CreateCopyTo(ArrayCopyToInfo(nullSrcBase, array, srcArrI8Ptr, dstArrI8Ptr, dataSize,
-        irBuilder.GetInt64(0), irBuilder.GetInt64(0), elemType, elemCnt))
+    irBuilder.CreateCopyTo(ArrayCopyToInfo(nullSrcBase, array, arrayConstant, arrDataPtr, dataSize, elemType))
     return array
 }
 

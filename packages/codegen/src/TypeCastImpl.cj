@@ -427,8 +427,14 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
     } else if (IsDynamicClassRef(sourceTy) && IsStructRef(targetTy)) {
         return None
     } else if (sourceTy.IsStructArray() && targetTy.IsStructArray()) {
-        let tmp = irBuilder.CreateEntryAlloca(targetCGType)
-        irBuilder.CreateMemCpy(tmp, 0u32, sourceValue, 0u32, irBuilder.GetLayoutSize_32(targetTy))
+        let targetArray = CGType.GetOrCreate(cgMod, targetTy.StripAllRefs())
+        let layout = targetArray.GetLLVMType()
+        let tmp = irBuilder.CreateEntryAlloca(targetArray)
+        if (irBuilder.IsTypeContainsRef(layout)) {
+            irBuilder.CopyReferenceAggregateToNative(layout, tmp, sourceValue, irBuilder.GetLayoutSize_64(targetTy))
+        } else {
+            irBuilder.CreateMemCpy(tmp, 0u32, sourceValue, 0u32, irBuilder.GetLayoutSize_32(targetTy))
+        }
         return Some(tmp)
     } else if (IsStaticStruct(sourceTy) && IsDynamicStruct(targetTy)) {
         let typeInfo = irBuilder.CreateTypeInfo(sourceTy)

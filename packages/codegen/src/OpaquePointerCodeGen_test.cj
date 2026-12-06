@@ -60,6 +60,251 @@ class OpaquePointerCodeGenTest {
     }
 
     @TestCase
+    func indexedGEPKeepsObjectHeaderOffsetRaw(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("gep_bounds"), debug: true)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let ptr = CGType.GetRefType(ctx)
+            let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let fn = module.GetOrInsertFunction("offsets",
+                CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ptr, word])))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let object = unsafe { LLVMGetParam(fn, 0u32) }
+            let offset = unsafe { LLVMGetParam(fn, 1u32) }
+            let payload = ir.GetPayloadFromObject(object)
+            let slot = ir.CreateGEP(word, payload, ArrayList<LLVMValueRef>([offset]), name: "slot")
+            @Expect(ir.GetTrackedBasePtr(slot).getOrThrow().toUIntNative(), object.toUIntNative())
+            ir.CreateRetVoid()
+            let body = VerifiedIR(module)
+            @Expect(body.contains("%obj.payload = getelementptr ptr,"))
+            @Expect(body.contains("%slot = getelementptr inbounds i64,"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func primitiveArrayCopyKeepsLayoutAndManagedArrayCopyKeepsBarrier(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("array_copy_gep")
+        let object = b.CreateClassDef("std.core", "Object")
+        let objectTy = c.GetClassTy(object, ArrayList<Type>())
+        object.SetType(objectTy)
+        c.SetObjectTy(Some(objectTy))
+        let module = Module(b, pkg)
+        let dir = Directory.createTemp(".").toString()
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let ref = CGType.GetRefType(ctx)
+            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let signature = CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref, ref, word, word]))
+            let elements: Array<(String, Type)> = [("primitive_copy", c.GetInt64Ty()),
+                ("managed_copy", c.GetRefTy(objectTy))]
+            for ((name, elem) in elements) {
+                let fn = module.GetOrInsertFunction(name, signature)
+                SetCangjieGC(fn)
+                ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+                let src = unsafe { LLVMGetParam(fn, 0u32) }
+                let dst = unsafe { LLVMGetParam(fn, 1u32) }
+                let start = unsafe { LLVMGetParam(fn, 2u32) }
+                let count = unsafe { LLVMGetParam(fn, 3u32) }
+                ir.CallArrayIntrinsicCopyTo(c.GetRawArrayTy(elem), src, dst, start, ir.GetInt64(3), count)
+                ir.CreateRetVoid()
+            }
+            let text = VerifiedIR(module)
+            let primitive = text.split("@primitive_copy(")[1].split("\n}")[0]
+            let managed = text.split("@managed_copy(")[1].split("\n}")[0]
+            for (side in ["src", "dst"]) {
+                @Expect(primitive.contains("%" + side + ".arr.data = getelementptr inbounds %ArrayLayout."))
+                @Expect(primitive.contains("%" + side + ".arr.elem = getelementptr inbounds i64, ptr addrspace(1) %" +
+                    side + ".arr.data,"))
+            }
+            let move = primitive.split("\n").filter({ line => line.contains("call void @llvm.memmove.") }).toArray()
+            @Assert(move.size, 1)
+            @Expect(move[0].contains("%dst.arr.elem"))
+            @Expect(move[0].contains("%src.arr.elem"))
+            @Expect(!primitive.contains("@llvm.cj.array.copy"))
+            @Expect(managed.contains("call void @llvm.cj.array.copy.ref"))
+            @Expect(!managed.contains("@llvm.memmove"))
+
+            let path = dir + "/copies.bc"
+            @Assert(LLVMWriteBitcodeToFileChecked(module.GetLLVMModule().getOrThrow(), path).ok)
+            let opt = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/opt"
+            let (rc, _, err) = executeWithOutput(opt, [path, "-passes=cj-ir-verifier", "-disable-output"])
+            @Expect(String.fromUtf8(err), "")
+            @Expect(rc, 0)
+        } finally {
+            let _ = removeIfExists(dir, recursive: true)
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func referenceArrayCastAndStaticStoreUseAggregateBarriers(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("reference_aggregate_copy")
+        let def = b.CreateStructDef("std.core", "Array")
+        def.SetSrcCodeIdentifier("Array")
+        let t = c.GetGenericTy("T")
+        def.AddGenericTypeParam(t)
+        def.SetType(c.GetStructTy(def, ArrayList<Type>([t])))
+        def.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(t))))
+        pkg.AddStruct(def)
+        let sourceTy = c.GetRefTy(c.GetStructTy(def, ArrayList<Type>([c.GetInt64Ty()])))
+        let targetRecord = c.GetStructTy(def, ArrayList<Type>([c.GetUInt64Ty()]))
+        let targetTy = c.GetRefTy(targetRecord)
+        let module = Module(b, pkg)
+        try (ir = IRBuilder2(module), globalName = unsafe { LibC.mallocCString("static_array") }.asResource()) {
+            let ctx = module.GetLLVMContext()
+            let ref = CGType.GetRefType(ctx)
+            let targetCGType = CGType.GetOrCreate(module, targetTy)
+            let native = targetCGType.GetLLVMType()
+            let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let fn = module.GetOrInsertFunction("copy_reference_aggregate",
+                CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref, native])))
+            SetCangjieGC(fn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let owner = unsafe { LLVMGetParam(fn, 0u32) }
+            let nativeBase = unsafe { LLVMGetParam(fn, 1u32) }
+            let payload = ir.GetPayloadFromObject(owner)
+            let stack = CastValueToType(ir, payload, sourceTy, targetTy, native)
+            let layout = CGType.GetOrCreate(module, targetRecord).GetLLVMType()
+            @Expect(unsafe { LLVMGetAllocatedType(stack) }.toUIntNative(), layout.toUIntNative())
+            let handle = module.GetLLVMModule().getOrThrow()
+            let dest = unsafe { LLVMAddGlobal(handle.raw, layout, globalName.value) }
+            unsafe { LLVMSetInitializer(dest, LLVMConstNull(layout)) }
+            ir.CreateRefStore(CGValue(stack, targetCGType), nativeBase, dest, false)
+            ir.CreateRetVoid()
+            let body = VerifiedIR(module).split("@copy_reference_aggregate(")[1].split("\n}")[0]
+            @Expect(body.contains("call void @llvm.cj.gcread.struct."))
+            @Expect(body.contains("call void @llvm.cj.gcwrite.static.struct."))
+            @Expect(!body.contains("@llvm.memcpy"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func referenceStructStoreReadsMutableStaticSourceBeforeWrite(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("static_aggregate_source")
+        let record = b.CreateStructDef(pkg.GetName(), "RefRecord")
+        let recordTy = c.GetStructTy(record, ArrayList<Type>())
+        record.SetType(recordTy)
+        record.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(c.GetInt64Ty()))))
+        pkg.AddStruct(record)
+        let module = Module(b, pkg, debug: true)
+        try (ir = IRBuilder2(module),
+            sourceName = unsafe { LibC.mallocCString("mutable_record") }.asResource(),
+            wrapperName = unsafe { LibC.mallocCString("mutable_wrapper") }.asResource(),
+            constantName = unsafe { LibC.mallocCString("constant_record") }.asResource(),
+            destName = unsafe { LibC.mallocCString("dest_record") }.asResource()) {
+            let ctx = module.GetLLVMContext()
+            let handle = module.GetLLVMModule().getOrThrow()
+            let layout = CGType.GetOrCreate(module, recordTy).GetLLVMType()
+            let refCGType = CGType.GetOrCreate(module, c.GetRefTy(recordTy))
+            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let wrapper = GetOrCreateNamedStructType(ctx, "RecordWrapper")
+            SetStructTypeBody(wrapper, ArrayList<LLVMTypeRef>([word, layout]))
+            let source = unsafe { LLVMAddGlobal(handle.raw, layout, sourceName.value) }
+            let wrappedSource = unsafe { LLVMAddGlobal(handle.raw, wrapper, wrapperName.value) }
+            let constant = unsafe { LLVMAddGlobal(handle.raw, layout, constantName.value) }
+            let dest = unsafe { LLVMAddGlobal(handle.raw, layout, destName.value) }
+            unsafe {
+                LLVMSetInitializer(source, LLVMConstNull(layout))
+                LLVMSetInitializer(wrappedSource, LLVMConstNull(wrapper))
+                LLVMSetInitializer(constant, LLVMConstNull(layout))
+                LLVMSetGlobalConstant(constant, 1)
+                LLVMSetInitializer(dest, LLVMConstNull(layout))
+            }
+            let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let signature = CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx)]))
+            let cases = [("global_to_global", source, false, false),
+                ("global_to_global_struct_base", source, false, true),
+                ("global_field_to_heap", wrappedSource, true, false),
+                ("constant_to_global", constant, false, false),
+                ("local_to_global", LLVMNullValue(), false, false)]
+            for ((name, input, toHeap, isStructBase) in cases) {
+                let fn = module.GetOrInsertFunction(name, signature)
+                SetCangjieGC(fn)
+                ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+                let owner = unsafe { LLVMGetParam(fn, 0u32) }
+                let src = if (toHeap) {
+                    ir.CreateStructGEP(wrapper, input, 1u32, name: "source.field")
+                } else if (input.isNull()) {
+                    ir.CreateEntryAlloca(layout, name: "local.record")
+                } else {
+                    input
+                }
+                let slot = if (toHeap) {
+                    ir.CreateStructGEP(wrapper, ir.GetPayloadFromObject(owner), 1u32, name: "dest.field")
+                } else {
+                    dest
+                }
+                ir.CreateRefStore(CGValue(src, refCGType), if (toHeap) { owner } else { dest }, slot, isStructBase)
+                ir.CreateRetVoid()
+            }
+            let text = VerifiedIR(module)
+            for ((name, input, toHeap, _) in cases) {
+                let body = text.split("@" + name + "(")[1].split("\n}")[0]
+                let writeIntrinsic = if (toHeap) { "gcwrite.struct" } else { "gcwrite.static.struct" }
+                let write = "call void @llvm.cj." + writeIntrinsic + "."
+                let barrierCalls = body.split("\n").filter({ line => line.contains("call void @llvm.cj.gc") }).toArray()
+                let needsRead = !input.isNull() && input.toUIntNative() != constant.toUIntNative()
+                let expectedCalls = if (needsRead) { 2 } else { 1 }
+                @Expect(!body.contains("@llvm.memcpy"))
+                @Expect(barrierCalls.size, expectedCalls)
+                if (barrierCalls.size != expectedCalls) { continue }
+                @Expect(barrierCalls[expectedCalls - 1].contains(write))
+                if (needsRead) {
+                    @Expect(barrierCalls[0].contains("call void @llvm.cj.gcread.static.struct."))
+                    @Expect(barrierCalls[0].contains("ptr %gcwrite.agg.tmp,"))
+                    let readSource = if (toHeap) { "@mutable_wrapper, i32 0, i32 1)" } else { "@mutable_record," }
+                    @Expect(barrierCalls[0].contains(readSource))
+                    @Expect(barrierCalls[1].contains("ptr %gcwrite.agg.tmp,"))
+                } else {
+                    @Expect(!body.contains("gcwrite.agg.tmp"))
+                }
+            }
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func structZeroInitKeepsCangjieMemset(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("struct_zero"))
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let layout = GetOrCreateNamedStructType(ctx, "Zeroed")
+            SetStructTypeBody(layout, ArrayList<LLVMTypeRef>([unsafe { LLVMInt64TypeInContext(ctx.raw) }]))
+            let fn = module.GetOrInsertFunction("zero_struct", CGType.GetCodeGenFunctionType(ctx, unit))
+            SetCangjieGC(fn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let slot = ir.CreateEntryAlloca(layout)
+            ir.CreateCJMemSetStructWith0(slot)
+            ir.CreateRetVoid()
+            let body = VerifiedIR(module).split("@zero_struct(")[1].split("\n}")[0]
+            @Expect(body.contains("call void @llvm.cj.memset.p0("))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func castFunctionCallRoundTripsBitcode(): Unit {
         let b = CHIRBuilder(CHIRContext())
         let module = Module(b, b.CreatePackage("opaque_call"))
