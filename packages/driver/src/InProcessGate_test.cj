@@ -10,6 +10,54 @@ import std.fs.{Directory, File, removeIfExists}
 import std.unittest.*
 import std.unittest.testmacro.*
 
+@When[os == "Linux"]
+@Test
+class InProcessSingleSourceTest {
+    @TestCase
+    func smallSingleSourceUsesInProcessBackendAtLowOptimization(): Unit {
+        let key = "CJCJ_INPROCESS_BACKEND"
+        let previous = getVariable(key)
+        let root = Directory.createTemp(".").toString()
+        let manager = TempFileManager.Instance()
+        try {
+            removeVariable(key)
+            let input = root + "/hello.cj"
+            File.writeTo(input, "main() { println(\"hello\") }\n".toArray())
+            let sdk = getVariable("CANGJIE_HOME").getOrThrow()
+            for (level in ["-O0", "-O1"]) {
+                for (explicitApc in [false, true]) {
+                    let args = ["cjc", level, input, "-o", root + "/hello"]
+                    let command = if (explicitApc) { args.concat(["--apc-split-num", "4"]) } else { args }
+                    try (diag = DiagnosticEngine()) {
+                        let driver = Driver(command, diag, executableName: sdk + "/bin/cjc")
+                        driver.EnvironmentSetup(StringifyEnvironment())
+                        @Assert(driver.ParseArgs())
+                        let attempts = ArrayList<Array<String>>()
+                        let opts = DriverFrontendOptions(driver, initBackend: { args =>
+                            attempts.add(args)
+                            (false, "in-process backend reached")
+                        })
+                        let invocation = CompilerInvocation()
+                        invocation.globalOptions = opts
+                        @Assert(manager.Init(opts, false))
+                        try (instance = DefaultCompilerInstance(invocation, driver.diag)) {
+                            @Assert(instance.Compile(stage: CompileStage.CHIR))
+                            @Expect(instance.CodegenOnePackage(false), explicitApc)
+                            @Expect(attempts.size, if (explicitApc) { 0 } else { 1 })
+                            @Expect(opts.frontendOutputFiles.size, if (explicitApc) { 4 } else { 0 })
+                        } finally {
+                            manager.DeleteTempFiles()
+                        }
+                    }
+                }
+            }
+        } finally {
+            if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+}
+
 @Test
 class InProcessGateTest {
     private func singleSourceOptions(): DriverOptions {

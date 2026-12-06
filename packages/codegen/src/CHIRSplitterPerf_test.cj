@@ -44,6 +44,11 @@ private class SplitterPerfFixture {
         options.jobs = MaybeUInt64(jobs)
         options.adaptiveOptimizedAPC = adaptive
         if (!adaptive) { options.aggressiveParallelCompile = MaybeUInt64(jobs) }
+        return SplitWithOptions(options, arenaPackage: arenaPackage)
+    }
+
+    func SplitWithOptions(options: GlobalOptions,
+        arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<SubCHIRPackage> {
         let ctx = TestCodeGenContext(CHIRData(c, pkg), options, false, DiagnosticEngine(), arenaPackage: arenaPackage)
         try {
             return CHIRSplitter(ctx).SplitCHIRPackage()
@@ -67,6 +72,20 @@ class CHIRSplitterPerfTest {
         let parts = f.Split(8)
         @Expect(parts.size, 1)
         @Expect(parts[0].chirFuncs.size, 63)
+    }
+
+    @TestCase func lowOptimizationDefaultSplitUsesBodyCountLimit(): Unit {
+        let options = GlobalOptions()
+        options.target = TripleInfo()
+        options.target.arch = ArchType.X86_64
+        options.outputMode = OutputMode.STATIC_LIB
+        options.jobs = MaybeUInt64(4u64)
+        options.aggressiveParallelCompile = MaybeUInt64(4u64)
+        options.limitDefaultAPCForSmallPackages = true
+        let small = Fixture(63, 0).SplitWithOptions(options)
+        @Assert(small.size, 1)
+        @Expect(small[0].chirFuncs.size, 63)
+        @Expect(Fixture(64, 0).SplitWithOptions(options).size, 4)
     }
 
     @TestCase func smallExpressionCountStaysInOneModule(): Unit {

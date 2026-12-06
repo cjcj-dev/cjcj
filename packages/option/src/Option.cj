@@ -433,6 +433,7 @@ public open class GlobalOptions <: Option {
     public var aggressiveParallelCompileWithoutArg: Bool = false
     public var aggressiveParallelCompileSplitNum: MaybeUInt64 = MaybeUInt64()
     public var adaptiveOptimizedAPC: Bool = false
+    public var limitDefaultAPCForSmallPackages: Bool = false
     public let bitcodeFilesName: ArrayList<String> = ArrayList<String>()
     public let symbolsNeedLocalized: ArrayList<String> = ArrayList<String>()
     public let symbolsNeedLocalizedPerPkg: HashMap<String, ArrayList<String>> =
@@ -634,6 +635,7 @@ public open class GlobalOptions <: Option {
         aggressiveParallelCompileSplitNum.hasValue = other.aggressiveParallelCompileSplitNum.hasValue
         aggressiveParallelCompileSplitNum.value = other.aggressiveParallelCompileSplitNum.value
         adaptiveOptimizedAPC = other.adaptiveOptimizedAPC
+        limitDefaultAPCForSmallPackages = other.limitDefaultAPCForSmallPackages
         for (value in other.bitcodeFilesName) { bitcodeFilesName.add(value) }
         for (value in other.symbolsNeedLocalized) { symbolsNeedLocalized.add(value) }
         for ((key, values) in other.symbolsNeedLocalizedPerPkg) {
@@ -1603,6 +1605,7 @@ public open class GlobalOptions <: Option {
 
     private func RefactAggressiveParallelCompileOption(): Unit {
         adaptiveOptimizedAPC = false
+        limitDefaultAPCForSmallPackages = false
         if (target.os == OSType.WINDOWS || target.os == OSType.DARWIN || target.os == OSType.IOS) {
             if (aggressiveParallelCompile.hasValue || aggressiveParallelCompileWithoutArg) {
                 Warningln("'--apc' is not supported when targeting " + target.OSToString() + ".")
@@ -1646,8 +1649,10 @@ public open class GlobalOptions <: Option {
                 }
             }
         } else {
-            // Keep four partitions regardless of -j, as with explicit --apc-split-num 4.
             aggressiveParallelCompile = MaybeUInt64(4u64)
+            // Small single-file builds can use the in-process backend when codegen emits one module.
+            limitDefaultAPCForSmallPackages = backend == BackendType.CJNATIVE && !target.IsWasm() &&
+                !enIncrementalCompilation && !frontendMode && !compilePackage && !compileCjd && srcFiles.size == 1
             UtilsSemaphore.Get().SetCount(Int64(jobs.value + 2u64))
         }
     }

@@ -334,6 +334,8 @@ func CodeGenDefinedFunctions(pkg: Package, arenaPackage: ChirArenaPackage): Arra
     return result
 }
 
+private let SMALL_PACKAGE_BODY_LIMIT: Int64 = 64
+
 public class CHIRSplitter {
     private let cgPkgCtx: CGPkgContext
     private var splitNum: Int64 = 0
@@ -399,7 +401,7 @@ public class CHIRSplitter {
             return 1
         }
         if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split bodies", bodyFuncCount) }
-        if (bodyFuncCount < 64) {
+        if (bodyFuncCount < SMALL_PACKAGE_BODY_LIMIT) {
             if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split modules", 1) }
             return 1
         }
@@ -460,7 +462,10 @@ public class CHIRSplitter {
             return
         }
         let options = cgPkgCtx.GetGlobalOptions()
-        splitNum = if (options.adaptiveOptimizedAPC) {
+        let bodyFuncCount = definedFuncs.size
+        splitNum = if (options.limitDefaultAPCForSmallPackages && bodyFuncCount < SMALL_PACKAGE_BODY_LIMIT) {
+            1
+        } else if (options.adaptiveOptimizedAPC) {
             var totalExprs: Int64 = 0
             var maxFuncExprs: Int64 = 0
             for (info in definedFuncs) {
@@ -469,13 +474,12 @@ public class CHIRSplitter {
                     maxFuncExprs = info.exprNum
                 }
             }
-            CHIRSplitter.ComputeAdaptiveSplitNumFromStats(options, definedFuncs.size, totalExprs, maxFuncExprs)
+            CHIRSplitter.ComputeAdaptiveSplitNumFromStats(options, bodyFuncCount, totalExprs, maxFuncExprs)
         } else if (options.aggressiveParallelCompile.hasValue) {
             Int64(options.aggressiveParallelCompile.value)
         } else {
             1
         }
-        let bodyFuncCount = definedFuncs.size
         if (splitNum > bodyFuncCount) {
             splitNum = bodyFuncCount
         }
