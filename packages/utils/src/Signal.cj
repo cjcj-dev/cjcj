@@ -1,5 +1,6 @@
 package cjcj::utils
 
+@When[os != "Windows"]
 import std.runtime.*
 
 @When[os != "Windows"]

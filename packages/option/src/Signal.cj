@@ -1,5 +1,6 @@
 package cjcj::option
 
+@When[os != "Windows"]
 import std.runtime.*
 @When[os == "Windows"]
 import cjcj::utils.{threadDelaySynchronizer, writeICEMessage}

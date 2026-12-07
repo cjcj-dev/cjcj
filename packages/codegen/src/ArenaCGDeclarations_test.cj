@@ -44,6 +44,14 @@ private class DeclarationFixture {
         ty.kind = UInt8(TypeKindIndex(typeKind))
         ty.defId = id
         def.typeId = types.InternType(ty, [])
+        types.SetDefinition(id, def)
+        SetFields(id, fields)
+        return (id, def.typeId)
+    }
+
+    func SetFields(id: DefId, fields: Array<ChirTypeId>): Unit {
+        var def = types.ReadDefinition(id)
+        let name = types.ReadString(def.sourceName)
         def.members = types.StoreDeclarationIds(Array<UInt32>(fields.size, { i =>
             var field = ArenaMemberSlot()
             field.name = types.strings.Intern(name + i.toString())
@@ -52,7 +60,6 @@ private class DeclarationFixture {
             types.AddMember(field)
         }))
         types.SetDefinition(id, def)
-        return (id, def.typeId)
     }
     func Foreign(name: String, args: Array<ChirTypeId>): FuncId {
         var sig = TypeSlot()
@@ -168,6 +175,119 @@ class ArenaCGDeclarationsTest {
     // ordinary declarations, as users of these records would in a complete module.
     private func RetainLayout(mod: LLVMModuleHandle, id: ChirTypeId, layout: LLVMTypeRef): Unit {
         if (!layout.isNull()) { let _ = GetOrInsertLLVMGlobal(mod, "storage." + id.toString(), layout) }
+    }
+
+    private func CheckDeepTypeInfoGraph(deferred: Bool): Unit {
+        let f = DeclarationFixture()
+        let (tailDef, tail) = f.Nominal("Tail", CustomDefKind.TYPE_CLASS)
+        let tailRef = f.Ty(TypeKind.TYPE_REFTYPE, args: [tail])
+        let chain = ArrayList<ChirTypeId>([tail])
+        var next = tailRef
+        for (i in 0..767) {
+            let (_, node) = f.Nominal("Link" + i.toString(), CustomDefKind.TYPE_CLASS, fields: [next])
+            chain.add(node)
+            next = f.Ty(TypeKind.TYPE_REFTYPE, args: [node])
+        }
+        f.SetFields(tailDef, [next, tailRef])
+        let root = chain[chain.size - 1]
+        let options = GlobalOptions()
+        options.target = Target()
+        let dataLayout = CGModule.GetDataLayoutString(options.target)
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("deep-typeinfos", ctx),
+            data = LLVMTargetDataHandle.Create(dataLayout).getOrThrow()) {
+            mod.SetDataLayout(dataLayout)
+            let decls = ArenaCGDeclarations(f.pkg)
+            let emitter = ArenaCGModuleDeclarations(ArenaCGTypeLayouts(decls, ctx, data, options.target), mod, options)
+            // Reference fields exercise the TypeInfo walk independently of record layout recursion.
+            if (deferred) {
+                let info = emitter.RequestTypeInfo(root)
+                @Assert(unsafe { LLVMIsDeclaration(info) }, 1)
+                @Assert(emitter.RequestTypeInfo(root).toUIntNative(), info.toUIntNative())
+                let worker = spawn { emitter.DrainTypeInfos() }
+                worker.get()
+            } else {
+                let worker = spawn { emitter.GetTypeInfo(root) }
+                let _ = worker.get()
+            }
+            // LLVM preserves global insertion order. For these classes, the name
+            // marks the start of the body and the field array follows its only
+            // dependency lookup. Recursive definition starts another name first.
+            var started = 0
+            var fieldsEmitted = 0
+            var global = unsafe { LLVMGetFirstGlobal(mod.raw) }
+            while (!global.isNull()) {
+                let name = LLVMCStringToString(unsafe { LLVMGetValueName(global) }).getOrThrow()
+                if (name.endsWith(".name")) {
+                    @Assert(started, fieldsEmitted)
+                    started++
+                } else if (name.endsWith(".fields")) {
+                    fieldsEmitted++
+                }
+                global = unsafe { LLVMGetNextGlobal(global) }
+            }
+            @Assert(started, chain.size)
+            @Assert(fieldsEmitted, chain.size)
+            for (id in chain) {
+                let name = ArenaCGTypeUse(decls, id).Name() + ".ti"
+                try (symbol = unsafe { LibC.mallocCString(name) }.asResource()) {
+                    let info = unsafe { LLVMGetNamedGlobal(mod.raw, symbol.value) }
+                    @Assert(!info.isNull())
+                    @Assert(!unsafe { LLVMGetInitializer(info) }.isNull())
+                }
+            }
+            let verified = VerifyModule(mod)
+            if (!verified.ok) { throw IllegalStateException(verified.message) }
+            let (_, synced) = SyncedModule(f.pkg)
+            try {
+                let old = synced.GetCGContext().GetCGPkgContext().arenaSymbols
+                let _ = CGType.GetOrCreate(synced, old.TypeAt(root)).GetOrCreateTypeInfo()
+                synced.GenTypeInfo()
+                CompareGlobals(mod, synced.GetLLVMModule().getOrThrow())
+            } finally { synced.Clear() }
+        }
+    }
+
+    @TestCase
+    func deepTypeInfoGraphDefinesOnGet(): Unit { CheckDeepTypeInfoGraph(false) }
+
+    @TestCase
+    func deepTypeInfoGraphDefinesOnDrain(): Unit { CheckDeepTypeInfoGraph(true) }
+
+    @TestCase
+    func dynamicTypeInfosDefineWhileConcreteBoundsDefer(): Unit {
+        let f = DeclarationFixture()
+        let (_, bound) = f.Nominal("Bound", CustomDefKind.TYPE_CLASS)
+        var binder = TypeSlot()
+        binder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        binder.binderId = f.types.ReserveBinder()
+        binder.nameId = f.types.strings.Intern("T")
+        binder.auxBits = UInt64(binder.nameId)
+        let generic = f.types.InternType(binder, [])
+        f.types.SetTypeAuxiliary(generic, [bound])
+        let tuple = f.Ty(TypeKind.TYPE_TUPLE, args: [generic])
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("dynamic-typeinfos", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let decls = ArenaCGDeclarations(f.pkg)
+            let emitter = ArenaCGModuleDeclarations(ArenaCGTypeLayouts(decls, ctx, data, options.target), mod, options)
+            let info = emitter.RequestTypeInfo(tuple)
+            let initializer = unsafe { LLVMGetInitializer(info) }
+            @Assert(!initializer.isNull())
+            let args = unsafe { LLVMGetOperand(initializer, 3) }
+            let argList = unsafe { LLVMGetInitializer(args) }
+            @Assert(!argList.isNull())
+            let genericInfo = unsafe { LLVMGetOperand(argList, 0) }
+            let genericInitializer = unsafe { LLVMGetInitializer(genericInfo) }
+            @Assert(!genericInitializer.isNull())
+            let bounds = unsafe { LLVMGetOperand(genericInitializer, 3) }
+            let boundList = unsafe { LLVMGetInitializer(bounds) }
+            @Assert(!boundList.isNull())
+            let boundInfo = unsafe { LLVMGetOperand(boundList, 0) }
+            @Assert(unsafe { LLVMIsDeclaration(boundInfo) }, 1)
+            emitter.DrainTypeInfos()
+            @Assert(!unsafe { LLVMGetInitializer(boundInfo) }.isNull())
+        }
     }
 
     @TestCase

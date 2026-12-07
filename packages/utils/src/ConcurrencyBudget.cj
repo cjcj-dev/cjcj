@@ -1,6 +1,7 @@
 package cjcj::utils
 
 import std.collection.*
+@When[os == "Linux" || os == "macOS" || os == "iOS"]
 import std.convert.*
 import std.env.{atExit, getVariable}
 import std.sync.*

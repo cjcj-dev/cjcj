@@ -6,6 +6,22 @@ import cjcj::chir.*
 import cjcj::option.OSType
 import cjcj::utils.{CORE_PACKAGE_NAME, REF_PACKAGE_NAME, STD_LIB_FUTURE, STD_LIB_WAIT_QUEUE, STD_LIB_WEAK_REF, SYNC_PACKAGE_NAME}
 
+private struct ArenaCGTypeInfoDefinition {
+    let ty: ArenaCGTypeUse
+    let name: String
+    let raw: LLVMTypeRef
+    let info: LLVMValueRef
+    let dynamic: Bool
+
+    init(ty: ArenaCGTypeUse, name: String, raw: LLVMTypeRef, info: LLVMValueRef, dynamic: Bool) {
+        this.ty = ty
+        this.name = name
+        this.raw = raw
+        this.info = info
+        this.dynamic = dynamic
+    }
+}
+
 class ArenaCGTypeInfos {
     private let symbols: ArenaCGModuleDeclarations
     private let layouts: ArenaCGTypeLayouts
@@ -13,20 +29,34 @@ class ArenaCGTypeInfos {
     private let ctx: LLVMContextHandle
     private let moduleHandle: LLVMModuleHandle
     private let genericNames = HashMap<String, ArrayList<ArrayList<String>>>()
-    private let pending = ArrayList<ArenaCGTypeUse>()
+    private let pending = ArrayList<ArenaCGTypeInfoDefinition>()
+    private let immediate = ArrayList<ArenaCGTypeInfoDefinition>()
     private let pendingNames = HashSet<String>()
+    private var defining = false
     var deferDefinitions = false
 
-    func Drain(): Unit {
-        let deferred = deferDefinitions
-        deferDefinitions = false
-        try {
-            while (!pending.isEmpty()) { Get(pending.remove(at: pending.size - 1)) }
-            pendingNames.clear()
-        } finally { deferDefinitions = deferred }
-    }
+    func Drain(): Unit { DefinePending(includeDeferred: true) }
 
-    private let active = HashSet<String>()
+    private func DefinePending(includeDeferred!: Bool = false): Unit {
+        if (defining) { return }
+        defining = true
+        try {
+            while (!immediate.isEmpty() || (includeDeferred && !pending.isEmpty())) {
+                let work = if (immediate.isEmpty()) { pending } else { immediate }
+                let next = work.remove(at: work.size - 1)
+                // Keep the active name in the set until its definition finishes.
+                try {
+                    if (unsafe { LLVMIsDeclaration(next.info) } == 0) { continue }
+                    if (next.dynamic) { DefineGeneric(next.ty, next.name, next.raw, next.info) }
+                    else { DefineConcrete(next.ty, next.name, next.raw, next.info) }
+                } finally { pendingNames.remove(next.name) }
+            }
+        } finally {
+            for (next in immediate) { pendingNames.remove(next.name) }
+            immediate.clear()
+            defining = false
+        }
+    }
 
     init(symbols: ArenaCGModuleDeclarations) {
         this.symbols = symbols
@@ -82,18 +112,14 @@ class ArenaCGTypeInfos {
             }
         }
         let info = Global(globalName, infoType)
-        // Recursive class references can reach this declaration before its
-        // initializer has been installed. The outermost caller defines it.
-        if (active.contains(globalName) || unsafe { LLVMIsDeclaration(info) } == 0) { return info }
+        if (unsafe { LLVMIsDeclaration(info) } == 0 || !pendingNames.add(globalName)) { return info }
+        let definition = ArenaCGTypeInfoDefinition(ty, globalName, infoType, info, dynamic)
         if (deferDefinitions && !dynamic) {
-            if (pendingNames.add(globalName)) { pending.add(ty) }
-            return info
+            pending.add(definition)
+        } else {
+            immediate.add(definition)
+            if (!defining) { DefinePending() }
         }
-        active.add(globalName)
-        try {
-            if (dynamic) { DefineGeneric(ty, globalName, infoType, info) }
-            else { DefineConcrete(ty, globalName, infoType, info) }
-        } finally { active.remove(globalName) }
         return info
     }
 
