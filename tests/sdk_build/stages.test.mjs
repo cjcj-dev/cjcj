@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import test from 'node:test';
-import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,compilerHeap,loadPins,sdkPlatform} from '../../build/common.mjs';
+import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,compilerHeap,downloadFile,loadPins,sdkPlatform} from '../../build/common.mjs';
 import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
 import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 
@@ -61,7 +61,11 @@ for(const workflow of ['prepare','release']){
 
 test('setup lombok writes verified bytes and rejects incorrect pins',t=>{
   const dir=fixture(t),out=path.join(dir,'jars'),body=Buffer.from('offline jar fixture');
-  for(const name of ['common.mjs','setup.mjs'])fs.copyFileSync(path.join(repo,'build',name),path.join(dir,name));
+  fs.copyFileSync(path.join(repo,'build/setup.mjs'),path.join(dir,'setup.mjs'));
+  fs.copyFileSync(path.join(repo,'build/common.mjs'),path.join(dir,'fixture-common.mjs'));
+  put(path.join(dir,'common.mjs'),`import {downloadFile as download} from './fixture-common.mjs';
+export * from './fixture-common.mjs';
+export const downloadFile=(url,dest,pin)=>download(url,dest,{...pin,sleepImpl:async()=>{}});`);
   const pin={...loadPins().toolchains.lombok,url:'data:application/octet-stream;base64,'+body.toString('base64'),
     size:body.length,sha256:createHash('sha256').update(body).digest('hex')};
   const file=path.join(out,pin.file);
@@ -79,6 +83,84 @@ test('setup lombok writes verified bytes and rejects incorrect pins',t=>{
     assert.match(bad.stderr,/size or sha256 mismatch/);
     assert.deepEqual(fs.readdirSync(out),[]);
   }
+});
+
+const downloadUrl='https://example.invalid/artifact';
+const downloadBody=Buffer.from('verified artifact');
+const downloadPin={size:downloadBody.length,sha256:createHash('sha256').update(downloadBody).digest('hex')};
+
+test('downloadFile honors Retry-After on HTTP 429 and verifies the download',async t=>{
+  const dir=fixture(t),dest=path.join(dir,'artifact');
+  const now=Date.UTC(2026,0,1);
+  t.mock.method(Date,'now',()=>now);
+  for(const [header,expected] of [
+    ['7',7000],
+    [new Date(now+11000).toUTCString(),11000],
+    ['0',1000],
+    [new Date(now+180000).toUTCString(),120000],
+    ['1.5',2000],
+  ]){
+    const waits=[];
+    let attempts=0;
+    const fetchImpl=async (url,{headers})=>{
+      assert.equal(url,downloadUrl);
+      assert.equal(headers['User-Agent'],'cjcj-build/0.0.2');
+      if(++attempts===1)return new Response('rate limited',{status:429,headers:{'Retry-After':header}});
+      return new Response(downloadBody);
+    };
+    assert.equal(await downloadFile(downloadUrl,dest,{...downloadPin,fetchImpl,sleepImpl:ms=>waits.push(ms)}),dest);
+    assert.equal(attempts,2);
+    assert.deepEqual(waits,[expected],header);
+    assert.deepEqual(fs.readFileSync(dest),downloadBody);
+    fs.unlinkSync(dest);
+  }
+});
+
+test('downloadFile fails fast on HTTP 404',async t=>{
+  const dir=fixture(t),dest=path.join(dir,'artifact'),waits=[];
+  let attempts=0;
+  const fetchImpl=async ()=>{
+    attempts++;
+    return new Response('missing',{status:404});
+  };
+  await assert.rejects(downloadFile(downloadUrl,dest,{fetchImpl,sleepImpl:ms=>waits.push(ms)}),/HTTP 404/);
+  assert.equal(attempts,1);
+  assert.deepEqual(waits,[]);
+  assert.deepEqual(fs.readdirSync(dir),[]);
+});
+
+test('downloadFile backs off on HTTP 503 and stops at maxAttempts',async t=>{
+  const dir=fixture(t),dest=path.join(dir,'artifact'),waits=[];
+  let attempts=0;
+  const fetchImpl=async ()=>{
+    attempts++;
+    return new Response('unavailable',{status:503});
+  };
+  await assert.rejects(downloadFile(downloadUrl,dest,{fetchImpl,sleepImpl:ms=>waits.push(ms),maxAttempts:4}),/HTTP 503/);
+  assert.equal(attempts,4);
+  assert.deepEqual(waits,[2000,4000,8000]);
+  assert.deepEqual(fs.readdirSync(dir),[]);
+});
+
+test('downloadFile retries network failures and mismatched bytes within the default attempt limit',async t=>{
+  const dir=fixture(t),dest=path.join(dir,'artifact'),waits=[];
+  const badHash=Buffer.from(downloadBody);
+  badHash[0]^=1;
+  const responses=[
+    ()=>{throw new TypeError('fetch failed');},
+    ()=>new Response(new ReadableStream({start(controller){controller.error(new Error('connection closed'));}})),
+    ()=>new Response('truncated'),
+    ()=>new Response(badHash),
+    ()=>new Response('unavailable',{status:503}),
+    ()=>new Response(downloadBody),
+  ];
+  let attempts=0;
+  const fetchImpl=async ()=>responses[attempts++]();
+  await assert.doesNotReject(downloadFile(downloadUrl,dest,{...downloadPin,fetchImpl,sleepImpl:ms=>waits.push(ms)}));
+  assert.equal(attempts,6);
+  assert.deepEqual(waits,[2000,4000,8000,16000,32000]);
+  assert.deepEqual(fs.readdirSync(dir),['artifact']);
+  assert.deepEqual(fs.readFileSync(dest),downloadBody);
 });
 
 for(const workflow of ['prepare','release','ci']){
