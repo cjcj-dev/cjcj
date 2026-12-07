@@ -6,7 +6,8 @@ import cjcj::chir.{ARENA_FUNCTION, ArenaExprKind, ArenaValueTag, ChirArenaDeseri
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::codegen.{ClearPackageModules, VerifyModule}
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, OptimizationFlag, OptimizationLevel, OutputMode, ParseTargetTriple}
+import cjcj::option.{CandidateEmitCHIRPhase, MaybeString, MaybeUInt64, OptimizationFlag, OptimizationLevel, OutputMode,
+    ParseTargetTriple}
 import cjcj::utils.CHIR_READABLE_FILE_EXTENSION
 import std.collection.{ArrayList, HashMap}
 import std.env.{getCommand, getVariable, getVariables}
@@ -470,10 +471,20 @@ package arena_cutover
 "#)
         try {
             let opts = instance.invocation.globalOptions
-            // Only declarations from std.core are needed to compile these scalar expressions.
             let stdModules = opts.cangjieHome + "/modules/" + opts.GetCangjieLibTargetPathName()
-            opts.importPaths.add(stdModules)
             @Assert(ParseTargetTriple(opts, "wasm32-js"))
+            let wasmModules = "/modules/" + opts.GetCangjieLibTargetPathName()
+            if (!FileExist(opts.cangjieHome + wasmModules)) {
+                // The scalar fixture only needs the std.core declarations from the host SDK.
+                let fakeSdk = root + "/wasm_sdk"
+                let wasmStd = fakeSdk + wasmModules + "/std"
+                Directory.create(wasmStd, recursive: true)
+                FSFile.writeTo(wasmStd + "/std.core.cjo", FSFile.readFrom(stdModules + "/std/std.core.cjo"))
+                opts.cangjieHome = fakeSdk
+                opts.environment.cangjieHome = MaybeString()
+            } else {
+                opts.importPaths.add(stdModules)
+            }
             @Assert(instance.Compile(stage: CompileStage.CHIR))
             let surface = opts.wasmJsInterop.getOrThrow()
             @Assert(surface.bindings.size, 4)
