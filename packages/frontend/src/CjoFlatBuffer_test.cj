@@ -50,6 +50,6 @@ class CjoFlatBufferTest {
     @TestCase
     func rejectsMalformedUtf8(): Unit {
         let reader = CjoFlatBuffer([1u8, 0u8, 0u8, 0u8, 0xc3u8])
-        @ExpectThrows[IllegalArgumentException](reader.StringAt(0))
+        let _ = @ExpectThrows[IllegalArgumentException](reader.StringAt(0))
     }
 }

@@ -6,7 +6,7 @@ import cjcj::chir.{ARENA_FUNCTION, ArenaExprKind, ArenaValueTag, ChirArenaDeseri
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::codegen.{ClearPackageModules, VerifyModule}
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{CandidateEmitCHIRPhase, MaybeString, MaybeUInt64, OptimizationFlag, OptimizationLevel, OutputMode,
+import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, OptimizationFlag, OptimizationLevel, OutputMode,
     ParseTargetTriple}
 import cjcj::utils.CHIR_READABLE_FILE_EXTENSION
 import std.collection.{ArrayList, HashMap}
@@ -111,7 +111,13 @@ class ArenaPipelineCutoverTest {
             var mapped = 0
             for (fn in cold.GetGlobalFunctionsRef()) {
                 if (let Some(id) <- arena.FindFunctionId(fn) && let Some(body) <- arena.GetBody(id)) {
-                    @ExpectThrows[IllegalStateException](body.SetRootGroup(body.RootGroup()))
+                    let rejected = try {
+                        body.SetRootGroup(body.RootGroup())
+                        false
+                    } catch (_: IllegalStateException) {
+                        true
+                    }
+                    @Expect(rejected)
                     mapped++
                 }
             }
@@ -471,19 +477,13 @@ package arena_cutover
 "#)
         try {
             let opts = instance.invocation.globalOptions
-            let stdModules = opts.cangjieHome + "/modules/" + opts.GetCangjieLibTargetPathName()
+            let hostModules = opts.cangjieHome + "/modules/" + opts.GetCangjieLibTargetPathName()
             @Assert(ParseTargetTriple(opts, "wasm32-js"))
-            let wasmModules = "/modules/" + opts.GetCangjieLibTargetPathName()
-            if (!FileExist(opts.cangjieHome + wasmModules)) {
-                // The scalar fixture only needs the std.core declarations from the host SDK.
-                let fakeSdk = root + "/wasm_sdk"
-                let wasmStd = fakeSdk + wasmModules + "/std"
-                Directory.create(wasmStd, recursive: true)
-                FSFile.writeTo(wasmStd + "/std.core.cjo", FSFile.readFrom(stdModules + "/std/std.core.cjo"))
-                opts.cangjieHome = fakeSdk
-                opts.environment.cangjieHome = MaybeString()
+            let targetModules = opts.cangjieHome + "/modules/" + opts.GetCangjieLibTargetPathName()
+            instance.cangjieModules = if (FileExist(targetModules + "/std/std.core.cjo")) {
+                targetModules
             } else {
-                opts.importPaths.add(stdModules)
+                hostModules
             }
             @Assert(instance.Compile(stage: CompileStage.CHIR))
             let surface = opts.wasmJsInterop.getOrThrow()
