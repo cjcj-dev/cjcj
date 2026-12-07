@@ -34,49 +34,51 @@ private let BACKEND_GC_INVOKE_IR = """
     }
     """
 
+private let BACKEND_OBJECT_IR = "define i32 @object_probe() { ret i32 42 }"
+
+private func CheckSuccess(result: (Bool, String)): Unit {
+    let (ok, message) = result
+    @Assert(message, "")
+    @Assert(ok)
+}
+
+private func WithBackend(test: (String) -> Unit): Unit {
+    let root = Directory.createTemp(".").toString()
+    try {
+        CheckSuccess(InitInProcessLLVMBackend(["backend", "--cangjie-pipeline"]))
+        test(root)
+    } finally {
+        let _ = InitInProcessLLVMBackend(["backend"])
+        let _ = removeIfExists(root, recursive: true)
+    }
+}
+
+private func Config(level: Int32): InProcessBackendConfig {
+    let cfg = InProcessBackendConfig()
+    cfg.passes = "default<O${level}>"
+    cfg.cgOptLevel = level
+    cfg.relocMode = 2
+    cfg.functionSections = true
+    cfg.framePointer = "non-leaf"
+    return cfg
+}
+
+private func Compile(cfg: InProcessBackendConfig, path: String, ir!: String = BACKEND_GC_IR): (Bool, String) {
+    var result = (false, "could not compile the GC test module")
+    try (ctx = LLVMContextHandle.Create(),
+        buffer = LLVMMemoryBufferHandle.CreateFromStringCopy(ir).getOrThrow()) {
+        let parsed = LLVMParseIRModule(ctx, buffer)
+        if (!parsed.ok) { throw Exception(parsed.message) }
+        try (mod = parsed.module) {
+            result = CompileModuleToObjectInProcess(mod, cfg, path)
+        }
+    }
+    return result
+}
+
 @When[os == "Linux"]
 @Test
 class InProcessBackendTest {
-    private func CheckSuccess(result: (Bool, String)): Unit {
-        let (ok, message) = result
-        @Assert(message, "")
-        @Assert(ok)
-    }
-
-    private func WithBackend(test: (String) -> Unit): Unit {
-        let root = Directory.createTemp(".").toString()
-        try {
-            CheckSuccess(InitInProcessLLVMBackend(["backend", "--cangjie-pipeline"]))
-            test(root)
-        } finally {
-            let _ = InitInProcessLLVMBackend(["backend"])
-            let _ = removeIfExists(root, recursive: true)
-        }
-    }
-
-    private func Config(level: Int32): InProcessBackendConfig {
-        let cfg = InProcessBackendConfig()
-        cfg.passes = "default<O${level}>"
-        cfg.cgOptLevel = level
-        cfg.relocMode = 2
-        cfg.functionSections = true
-        cfg.framePointer = "non-leaf"
-        return cfg
-    }
-
-    private func Compile(cfg: InProcessBackendConfig, path: String, ir!: String = BACKEND_GC_IR): (Bool, String) {
-        var result = (false, "could not compile the GC test module")
-        try (ctx = LLVMContextHandle.Create(),
-            buffer = LLVMMemoryBufferHandle.CreateFromStringCopy(ir).getOrThrow()) {
-            let parsed = LLVMParseIRModule(ctx, buffer)
-            if (!parsed.ok) { throw Exception(parsed.message) }
-            try (mod = parsed.module) {
-                result = CompileModuleToObjectInProcess(mod, cfg, path)
-            }
-        }
-        return result
-    }
-
     private func Tool(tool: String, args: Array<String>): String {
         let bin = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/"
         let (rc, output, error) = executeWithOutput(bin + tool, args)
@@ -180,16 +182,13 @@ class InProcessBackendTest {
     }
 
     @TestCase
-    func invalidPipelineAndOutputReportErrors(): Unit {
+    func invalidPipelineReportsError(): Unit {
         WithBackend({ root =>
             let cfg = Config(0)
             cfg.passes = "no-such-backend-pass"
             let (compiled, passError) = Compile(cfg, root + "/bad.o")
             @Expect(!compiled)
             @Expect(passError.contains(cfg.passes))
-            let (saved, fileError) = Compile(Config(0), root + "/missing/file.o")
-            @Expect(!saved)
-            @Expect(!fileError.isEmpty())
         })
     }
 
@@ -228,6 +227,49 @@ class InProcessBackendTest {
                 @Expect(serial == File.readFrom(root + "/worker.o"))
                 @Expect(serial == File.readFrom(root + "/main.o"))
             }
+        })
+    }
+}
+
+@Test
+class InProcessBackendDestinationTest {
+    @TestCase
+    func emitsObjectAtFreshDestination(): Unit {
+        WithBackend({ root =>
+            let obj = root + "/fresh output.o"
+            CheckSuccess(Compile(Config(0), obj, ir: BACKEND_OBJECT_IR))
+            @Expect(File.readFrom(obj).size > 0)
+        })
+    }
+
+    @TestCase
+    func replacesExistingRegularFile(): Unit {
+        WithBackend({ root =>
+            let obj = root + "/existing.o"
+            let oldContents = "previous contents".toArray()
+            File.writeTo(obj, oldContents)
+            CheckSuccess(Compile(Config(0), obj, ir: BACKEND_OBJECT_IR))
+            @Expect(File.readFrom(obj).size > oldContents.size)
+        })
+    }
+
+    @TestCase
+    func rejectsDirectoryDestination(): Unit {
+        WithBackend({ root =>
+            let obj = root + "/directory.o"
+            Directory.create(obj)
+            let (saved, fileError) = Compile(Config(0), obj, ir: BACKEND_OBJECT_IR)
+            @Expect(!saved)
+            @Expect(fileError, "object destination must be a regular file")
+        })
+    }
+
+    @TestCase
+    func reportsMissingOutputParent(): Unit {
+        WithBackend({ root =>
+            let (saved, fileError) = Compile(Config(0), root + "/missing/file.o", ir: BACKEND_OBJECT_IR)
+            @Expect(!saved)
+            @Expect(!fileError.isEmpty())
         })
     }
 }

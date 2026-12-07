@@ -4,7 +4,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -338,7 +337,8 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     // Publish only a complete object, including when overwriting an earlier build.
     sys::fs::file_status status;
     if (auto ec = sys::fs::status(objPath, status)) {
-        if (ec != std::errc::no_such_file_or_directory)
+        // The Windows executable and LLVM DLL can have distinct libc++ error categories.
+        if (status.type() != sys::fs::file_type::file_not_found)
             return backendError(outError, ec.message());
     } else if (!sys::fs::is_regular_file(status)) {
         return backendError(outError, "object destination must be a regular file");
