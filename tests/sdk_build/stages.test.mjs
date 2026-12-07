@@ -1939,6 +1939,17 @@ test('Windows C++ runtime import verification checks cjc.exe -> libc++.dll and l
   assert.throws(()=>verifyWindowsCxxRuntimeImports(header+coffImport('libunwind.dll.old'),cxxDll,['libunwind.dll']),{
     message:`Missing Windows C++ runtime imports in ${cxxDll}: libunwind.dll`,
   });
+  // Ordinal-only imports (e.g. msvcrt.dll#0 from unrecognized IMPORT_NAME_EXPORTAS) must fail closed.
+  const namedZeroHint=header+cxx+`Import {\n  Name: msvcrt.dll\n  ImportLookupTableRVA: 0x2000\n  Symbol: atexit (0)\n  Symbol: exit (0)\n}\n`;
+  verifyWindowsCxxRuntimeImports(namedZeroHint,binary);
+  const badOrdSymbol=header+cxx+`Import {\n  Name: msvcrt.dll\n  ImportLookupTableRVA: 0x2000\n  Symbol:  (0)\n}\n`;
+  assert.throws(()=>verifyWindowsCxxRuntimeImports(badOrdSymbol,binary),{
+    message:`Unexpected Windows ordinal-only imports in ${binary}: msvcrt.dll#0`,
+  });
+  const badOrdField=header+cxx+`Import {\n  Name: msvcrt.dll\n  ImportLookupTableRVA: 0x2000\n  Ordinal: 42\n}\n`;
+  assert.throws(()=>verifyWindowsCxxRuntimeImports(badOrdField,binary),{
+    message:`Unexpected Windows ordinal-only imports in ${binary}: msvcrt.dll#42`,
+  });
 });
 
 test('patchWindowsStdlibCmake idempotently adds CMAKE_EXECUTABLE_SUFFIX for flatc on Windows only',t=>{

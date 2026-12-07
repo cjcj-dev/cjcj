@@ -281,12 +281,18 @@ export async function resolveProductBinary(binDir, phase = 'product', {windows =
 }
 export function verifyWindowsCxxRuntimeImports(importsText,binaryPath,required=['libc++.dll']) {
   const imported=new Set();
+  const ordinalImports=[];
   for(const [,entry] of importsText.matchAll(/^Import \{\r?\n([^}]*?)^\}[ \t]*\r?$/gm)){
     const name=/^[ \t]+Name:[ \t]*(\S+)[ \t]*\r?$/m.exec(entry)?.[1];
     if(name)imported.add(name.toLowerCase());
+    for(const [,symOrd,ordLine] of entry.matchAll(/^[ \t]+(?:Symbol:[ \t]*\((\d+)\)|Ordinal:[ \t]*(\d+))[ \t]*\r?$/gm)){
+      ordinalImports.push(`${name||'<unknown>'}#${symOrd??ordLine}`);
+    }
   }
   const missing=required.filter(dll=>!imported.has(dll.toLowerCase()));
   if(missing.length)throw Error(`Missing Windows C++ runtime imports in ${binaryPath}: ${missing.join(', ')}`);
+  if(ordinalImports.length)
+    throw Error(`Unexpected Windows ordinal-only imports in ${binaryPath}: ${ordinalImports.join(', ')}`);
 }
 async function compilerLlvmLibraries(sdk,p) {
   return Promise.all([p.llvmLibrary,p.llvmFoundationLibrary].filter(Boolean).map(async name=>{
