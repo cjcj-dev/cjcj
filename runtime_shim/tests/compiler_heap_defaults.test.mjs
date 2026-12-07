@@ -10,8 +10,10 @@ const shim = path.resolve(import.meta.dirname, '..');
 const runtimeConfig = path.join(shim, 'cjc_runtime_config.c');
 
 test('MinGW Clang registers CallRuntime in .ctors', t => {
+  // Distro Clang installed under /usr/lib/llvm-* needs the MinGW sysroot explicitly.
+  const sysroot = fs.existsSync('/usr/x86_64-w64-mingw32/include/windows.h') ? ['--sysroot=/usr'] : [];
   const result = spawnSync('clang', [
-    '--target=x86_64-w64-mingw32', '-std=c11', '-O2', '-Wall',
+    '--target=x86_64-w64-mingw32', ...sysroot, '-std=c11', '-O2', '-Wall',
     '-Werror=unknown-attributes', '-S', runtimeConfig, '-o', '-',
   ], {encoding: 'utf8', timeout: 30000});
   if (result.error?.code === 'ENOENT') {
