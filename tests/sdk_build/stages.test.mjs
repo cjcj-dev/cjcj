@@ -1836,21 +1836,26 @@ for(const missing of ['libc++.dll.a','libunwind.dll.a']){
   });
 }
 
-test('Windows C++ runtime import verification requires both direct COFF imports',()=>{
-  const binary='cjc.exe';
+test('Windows C++ runtime import verification checks cjc.exe -> libc++.dll and libc++.dll -> libunwind.dll',()=>{
+  const binary='cjc.exe',cxxDll='libc++.dll';
   const coffImport=name=>`Import {\n  Name: ${name}\n  ImportLookupTableRVA: 0x1000\n  Symbol: fixture (0)\n}\n`;
   const header='\nFile: cjc.exe\nFormat: COFF-x86-64\nArch: x86_64\nAddressSize: 64bit\n';
   const cxx=coffImport('libc++.dll'),unwind=coffImport('libunwind.dll');
+  // Real cjc.exe (-fno-exceptions) imports libc++.dll directly without a direct libunwind.dll entry.
+  verifyWindowsCxxRuntimeImports(header+cxx,binary);
+  verifyWindowsCxxRuntimeImports((header+coffImport('LiBc++.DlL')).replaceAll('\n','\r\n'),binary);
   verifyWindowsCxxRuntimeImports(header+cxx+unwind,binary);
-  verifyWindowsCxxRuntimeImports((header+coffImport('LiBc++.DlL')+coffImport('LIBUNWIND.DLL')).replaceAll('\n','\r\n'),binary);
-  for(const [otherwise,missing] of [[cxx,'libunwind.dll'],[unwind,'libc++.dll']]){
-    const bad=header+otherwise+coffImport(missing+'.old')+`DelayImport {\n  Name: ${missing}\n}\n`;
-    assert.throws(()=>verifyWindowsCxxRuntimeImports(bad,binary),{
-      message:`Missing Windows C++ runtime imports in ${binary}: ${missing}`,
-    });
-  }
+  const badCjc=header+unwind+coffImport('libc++.dll.old')+`DelayImport {\n  Name: libc++.dll\n}\n`;
+  assert.throws(()=>verifyWindowsCxxRuntimeImports(badCjc,binary),{
+    message:`Missing Windows C++ runtime imports in ${binary}: libc++.dll`,
+  });
   assert.throws(()=>verifyWindowsCxxRuntimeImports('',binary),{
-    message:`Missing Windows C++ runtime imports in ${binary}: libc++.dll, libunwind.dll`,
+    message:`Missing Windows C++ runtime imports in ${binary}: libc++.dll`,
+  });
+  // Staged libc++.dll carries the transitive dependency on libunwind.dll.
+  verifyWindowsCxxRuntimeImports((header+coffImport('LIBUNWIND.DLL')).replaceAll('\n','\r\n'),cxxDll,['libunwind.dll']);
+  assert.throws(()=>verifyWindowsCxxRuntimeImports(header+coffImport('libunwind.dll.old'),cxxDll,['libunwind.dll']),{
+    message:`Missing Windows C++ runtime imports in ${cxxDll}: libunwind.dll`,
   });
 });
 

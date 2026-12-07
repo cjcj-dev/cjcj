@@ -279,13 +279,13 @@ export async function resolveProductBinary(binDir, phase = 'product', {windows =
     `${JSON.stringify(found.map((f) => path.basename(f)))}`,
   );
 }
-export function verifyWindowsCxxRuntimeImports(importsText,binaryPath) {
+export function verifyWindowsCxxRuntimeImports(importsText,binaryPath,required=['libc++.dll']) {
   const imported=new Set();
   for(const [,entry] of importsText.matchAll(/^Import \{\r?\n([^}]*?)^\}[ \t]*\r?$/gm)){
     const name=/^[ \t]+Name:[ \t]*(\S+)[ \t]*\r?$/m.exec(entry)?.[1];
     if(name)imported.add(name.toLowerCase());
   }
-  const missing=WINDOWS_CXX_RUNTIME_DLLS.filter(dll=>!imported.has(dll));
+  const missing=required.filter(dll=>!imported.has(dll.toLowerCase()));
   if(missing.length)throw Error(`Missing Windows C++ runtime imports in ${binaryPath}: ${missing.join(', ')}`);
 }
 async function compilerLlvmLibraries(sdk,p) {
@@ -505,7 +505,11 @@ async function assembleStage(a,darwinSdk){
     const tools=[path.join(mingw,'bin/llvm-readobj.exe'),path.join(native,'third_party/llvm/bin/llvm-readobj.exe')];
     const readobj=tools.find(isFile);
     if(!readobj)throw Error('Missing llvm-readobj.exe for Windows C++ runtime verification: '+tools.join(' or '));
+    // cjc.exe is built with -fno-exceptions so lld/COFF emits a direct import for libc++.dll
+    // and resolves libunwind.dll transitively through libc++.dll.
     verifyWindowsCxxRuntimeImports(runCapture(readobj,['--coff-imports',product]),product);
+    const cxxDll=windowsCxxRuntimeDll(native,mingw,'libc++.dll');
+    verifyWindowsCxxRuntimeImports(runCapture(readobj,['--coff-imports',cxxDll]),cxxDll,['libunwind.dll']);
   }
   if(seed){
     copyHost(host,out,p);
