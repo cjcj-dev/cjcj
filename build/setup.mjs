@@ -119,7 +119,9 @@ async function setup(a) {
     await unpack(hostSdk.platforms[p.key],out,true);fs.accessSync(out+'/bin/cjc'+p.exe);
   }else if(sub==='windows-toolchain'){
     await unpack(t.windowsLlvmMingw,out,true);
-    for(const f of ['bin/clang.exe','bin/clang++.exe','bin/llvm-readobj.exe','x86_64-w64-mingw32/bin/libc++.dll','x86_64-w64-mingw32/bin/libunwind.dll'])fs.accessSync(path.join(out,f));
+    for(const f of ['bin/clang.exe','bin/clang++.exe','bin/llvm-readobj.exe',
+      'x86_64-w64-mingw32/bin/libc++.dll','x86_64-w64-mingw32/bin/libunwind.dll',
+      'x86_64-w64-mingw32/lib/libc++.dll.a','x86_64-w64-mingw32/lib/libunwind.dll.a'])fs.accessSync(path.join(out,f));
     appendGithubEnv('CJCJ_WINDOWS_TOOLCHAIN',out);appendGithubPath(path.join(out,'bin'));
   }else if(sub==='cross-sdk')await crossSdk(a.kind,out);
   else if(sub==='static-libs')await staticLibs(out);

@@ -132,10 +132,23 @@ async function windowsMimallocImportLib(sdk) {
   }
   return null;
 }
+const WINDOWS_CXX_RUNTIME_DLLS=['libc++.dll','libunwind.dll'];
+async function windowsCxxImportLibrary(cxx,dll) {
+  const file=path.join(cxx,dll+'.a');
+  try{
+    const resolved=await fs.realpath(file);
+    if(!(await fs.stat(resolved)).isFile())throw Error('not a regular file');
+    return resolved;
+  }catch(error){
+    throw Error(`Windows C++ runtime import library required: ${file} (${error.message})`,{cause:error});
+  }
+}
 export async function withWindowsCompilerLinks(source,sdk,mingw,build) {
   const packages=path.join(source,'packages'), saved=[], changes={};
   const libraries=(await compilerLlvmLibraries(sdk,sdkPlatform('windows_x86_64'))).map(row=>row.file);
-  const cxx=await fs.realpath(path.join(mingw,'x86_64-w64-mingw32/lib'));
+  const cxx=path.join(mingw,'x86_64-w64-mingw32/lib');
+  // The compiler driver searches the SDK's MinGW lib directory before user link options.
+  const cxxImportLibraries=await Promise.all(WINDOWS_CXX_RUNTIME_DLLS.map(dll=>windowsCxxImportLibrary(cxx,dll)));
   const disableMimalloc=process.env.CJCJ_DISABLE_MIMALLOC==='1';
   const mimallocLib=disableMimalloc?null:await windowsMimallocImportLib(sdk);
   const winMimallocShim=path.join(source,'runtime_shim/cjc_mimalloc_win_shim.o');
@@ -155,7 +168,7 @@ export async function withWindowsCompilerLinks(source,sdk,mingw,build) {
         const {prefix}=selected.row, value=selected.value;
         const extra=rel==='packages/cjc/cjpm.toml'&&useWindowsMimalloc
           ?[winMimallocShim,mimallocLib,'--wrap=malloc','--wrap=calloc','--wrap=realloc','--wrap=free','--wrap=_heapmin']:[];
-        const args=[...value.split(/\s+/).flatMap(arg=>arg===old?libraries:arg==='-lstdc++'?['-L'+cxx,'-lc++','-lunwind']:
+        const args=[...value.split(/\s+/).flatMap(arg=>arg===old?libraries:arg==='-lstdc++'?cxxImportLibraries:
           arg==='--export-dynamic'?['--stack=0x4000000']:arg.startsWith('runtime_shim/')?[path.join(source,arg)]:[arg]),...extra];
         if(args.some(a=>/["\r\n]/.test(a)))throw Error('WINDOWS_LINK_ARGUMENT '+rel);
         changes[rel]={args,rsp:path.relative(source,rsp).split(path.sep).join('/')};
@@ -266,6 +279,15 @@ export async function resolveProductBinary(binDir, phase = 'product', {windows =
     `${JSON.stringify(found.map((f) => path.basename(f)))}`,
   );
 }
+export function verifyWindowsCxxRuntimeImports(importsText,binaryPath) {
+  const imported=new Set();
+  for(const [,entry] of importsText.matchAll(/^Import \{\r?\n([^}]*?)^\}[ \t]*\r?$/gm)){
+    const name=/^[ \t]+Name:[ \t]*(\S+)[ \t]*\r?$/m.exec(entry)?.[1];
+    if(name)imported.add(name.toLowerCase());
+  }
+  const missing=WINDOWS_CXX_RUNTIME_DLLS.filter(dll=>!imported.has(dll));
+  if(missing.length)throw Error(`Missing Windows C++ runtime imports in ${binaryPath}: ${missing.join(', ')}`);
+}
 async function compilerLlvmLibraries(sdk,p) {
   return Promise.all([p.llvmLibrary,p.llvmFoundationLibrary].filter(Boolean).map(async name=>{
     const relative='third_party/llvm/'+p.llvmDirectory+'/'+name;
@@ -302,17 +324,26 @@ function removeFile(file) {
   try { sync.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') rmrf(file); }
 }
 
-function installNative(native,out,p) {
+function windowsCxxRuntimeDll(native,mingw,dll) {
+  const nativeFile=path.join(native,'bin',dll);
+  if(isFile(nativeFile))return nativeFile;
+  const toolchainFile=mingw&&path.join(mingw,'x86_64-w64-mingw32/bin',dll);
+  if(toolchainFile&&isFile(toolchainFile))return toolchainFile;
+  throw Error('Missing Windows C++ runtime DLL: '+[nativeFile,toolchainFile].filter(Boolean).join(' or '));
+}
+
+function installNative(native,out,p,mingw) {
   for(const rel of ['third_party/llvm','third_party/python','third_party/flatbuffers','tools','include','lib','schema'])if(sync.existsSync(native+'/'+rel))copyTree(native+'/'+rel,out+'/'+rel);
   if(sync.existsSync(native+'/libcangjie-ast-support.a'))copyTree(native+'/libcangjie-ast-support.a',out+'/lib/'+p.tuple+'/libcangjie-ast-support.a');
   if(p.os==='win32'){
-    for(const dll of ['libc++.dll','libunwind.dll'])copyTree(native+'/bin/'+dll,out+'/bin/'+dll);
+    for(const dll of WINDOWS_CXX_RUNTIME_DLLS)copyTree(windowsCxxRuntimeDll(native,mingw,dll),path.join(out,'bin',dll));
     if(isDirectory(path.join(native,'third_party/mingw')))copyTree(path.join(native,'third_party/mingw'),path.join(out,'third_party/mingw'));
   }
 }
 
 export function startStage(parent,host,native,std,out,p,{winToolchain=process.env.CJCJ_WINDOWS_TOOLCHAIN||process.env.MINGW_PATH}={}) {
-  installNative(native,out,p);
+  const toolchain=typeof winToolchain==='string'?winToolchain.trim():'';
+  installNative(native,out,p,toolchain);
   if(p.os==='win32'){
     const target=path.join(out,'third_party/mingw');
     if(!isDirectory(target)){
@@ -324,7 +355,6 @@ export function startStage(parent,host,native,std,out,p,{winToolchain=process.en
       if(!isFile(path.join(target,'lib',crt)))
         throw Error('missing Windows MinGW CRT object: third_party/mingw/lib/'+crt);
     }
-    const toolchain=typeof winToolchain==='string'?winToolchain.trim():'';
     if(toolchain){
       const toolchainLib=[path.join(toolchain,'x86_64-w64-mingw32/lib'),path.join(toolchain,'lib')].find(isDirectory);
       if(!toolchainLib)
@@ -471,15 +501,25 @@ async function assembleStage(a,darwinSdk){
   }
   const release=path.join(target,...(darwinSdk?[HOST_TRIPLES[platform]]:[]),'release');
   const product=await resolveProductBinary(release+'/bin',a.stage,{windows:win});
+  if(win){
+    const tools=[path.join(mingw,'bin/llvm-readobj.exe'),path.join(native,'third_party/llvm/bin/llvm-readobj.exe')];
+    const readobj=tools.find(isFile);
+    if(!readobj)throw Error('Missing llvm-readobj.exe for Windows C++ runtime verification: '+tools.join(' or '));
+    verifyWindowsCxxRuntimeImports(runCapture(readobj,['--coff-imports',product]),product);
+  }
   if(seed){
     copyHost(host,out,p);
-    installNative(native,out,p);
+    installNative(native,out,p,mingw);
   }else if(rebuild)copyTree(parent,out);
   const body='libexec/compiler/cjcj-stage1'+p.exe,execRoot=out+'/.compiler-exec';rmrf(execRoot);copyTree(product,out+'/'+body);
   for(const rel of ['runtime/lib/'+p.tuple,'lib/'+p.tuple])copyTree(runtime+'/'+rel,execRoot+'/'+rel);
   for(const row of await compilerLlvmLibraries(native,p))copyTree(row.file,path.join(execRoot,row.relative));
-  if(win&&sync.existsSync(path.join(native,WINDOWS_MIMALLOC_DLL)))
-    copyTree(path.join(native,WINDOWS_MIMALLOC_DLL),path.join(execRoot,WINDOWS_MIMALLOC_DLL));
+  if(win){
+    for(const dll of WINDOWS_CXX_RUNTIME_DLLS)
+      copyTree(windowsCxxRuntimeDll(native,mingw,dll),path.join(execRoot,'third_party/llvm/bin',dll));
+    if(sync.existsSync(path.join(native,WINDOWS_MIMALLOC_DLL)))
+      copyTree(path.join(native,WINDOWS_MIMALLOC_DLL),path.join(execRoot,WINDOWS_MIMALLOC_DLL));
+  }
   linkCompilerRuntime(out);
   if(a.runtime){
     const rt=path.resolve(a.runtime);for(const rel of ['lib','runtime'])copyTree(rt+'/'+rel,out+'/'+rel);

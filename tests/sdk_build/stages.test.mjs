@@ -7,7 +7,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,compilerHeap,loadPins,sdkPlatform} from '../../build/common.mjs';
-import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,startStage,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
+import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
 import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
@@ -1528,7 +1528,8 @@ async function windowsMimallocLinkArgs(t,{importLib,dll,disable}) {
   put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll','llvm-f');
   if(importLib)put(sdk+'/third_party/llvm/lib/libmimalloc.dll.a','mimalloc-imp');
   if(dll)put(sdk+'/third_party/llvm/bin/libmimalloc.dll','mimalloc-dll');
-  fs.mkdirSync(mingw+'/x86_64-w64-mingw32/lib',{recursive:true});
+  put(mingw+'/x86_64-w64-mingw32/lib/libc++.dll.a','cxx');
+  put(mingw+'/x86_64-w64-mingw32/lib/libunwind.dll.a','unwind');
   const prev=process.env.CJCJ_DISABLE_MIMALLOC;
   if(disable)process.env.CJCJ_DISABLE_MIMALLOC='1';else delete process.env.CJCJ_DISABLE_MIMALLOC;
   try{
@@ -1782,22 +1783,75 @@ test('stdlib helpers normalize Windows drive paths for CMake and select Apple /u
   ]);
 });
 
-test('Windows response files link both shim objects for cjc, codegen and frontend_tool',async t=>{
-  const dir=fixture(t),source=dir+'/src',sdk=dir+'/sdk',mingw=dir+'/mingw';
+function windowsCompilerLinkFixture(t){
+  const dir=fixture(t),source=dir+'/src',sdk=dir+'/sdk',mingw=dir+'/mingw toolchain';
+  const lib=path.join(mingw,'x86_64-w64-mingw32/lib');
   put(sdk+'/third_party/llvm/bin/libLLVM-15.dll','dll');
   put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll','dll');
-  put(mingw+'/x86_64-w64-mingw32/lib/libc++.a','cxx');
+  for(const name of ['libc++','libunwind']){
+    put(path.join(lib,name+'.a'),'static');
+    put(path.join(lib,name+'.dll.a'),'import');
+  }
   for(const rel of ['packages/cjc/cjpm.toml','packages/codegen/cjpm.toml','packages/frontend_tool/cjpm.toml']){
     put(source+'/'+rel,fs.readFileSync(path.join(repo,rel),'utf8'));
   }
-  const changes=await withWindowsCompilerLinks(source,sdk,mingw,async()=>{});
+  return {source,sdk,mingw,lib};
+}
+
+test('Windows response files link both shim objects and the exact C++ runtime import libraries',async t=>{
+  const {source,sdk,mingw,lib}=windowsCompilerLinkFixture(t);
+  const changes=await withWindowsCompilerLinks(source,sdk,mingw,async()=>{
+    for(const name of ['cjc','codegen','frontend_tool']){
+      const manifest=fs.readFileSync(path.join(source,'packages',name,'cjpm.toml'),'utf8');
+      const response=effectiveLinkOptions(manifest,'windows_x86_64').find(arg=>arg.startsWith('@'));
+      assert.ok(response,name);
+      const lines=fs.readFileSync(path.join(source,response.slice(1)),'utf8').split('\n');
+      for(const dll of ['libc++.dll.a','libunwind.dll.a']){
+        const file=fs.realpathSync(path.join(lib,dll));
+        assert.ok(lines.includes('"'+file.replaceAll('\\','/')+'"'),name+' '+file);
+      }
+    }
+  });
   for(const name of ['cjc','codegen','frontend_tool']){
     const args=changes['packages/'+name+'/cjpm.toml'].args;
     assert.ok(args.includes(path.join(source,'runtime_shim/cjc_llvm_backend.o')),name);
     assert.ok(args.includes(path.join(source,'runtime_shim/cjselfhost_llvmshim.o')),name);
     assert.ok(args.some(a=>a.endsWith('libLLVM-15.dll')),name);
-    assert.ok(args.includes('-lc++'),name);
+    for(const dll of ['libc++.dll.a','libunwind.dll.a'])assert.ok(args.includes(fs.realpathSync(path.join(lib,dll))),name);
+    for(const bare of ['-lc++','-lunwind'])assert.ok(!args.includes(bare),name+' '+bare);
   }
+});
+
+for(const missing of ['libc++.dll.a','libunwind.dll.a']){
+  test('Windows response files require '+missing+' even when static runtimes exist',async t=>{
+    const {source,sdk,mingw,lib}=windowsCompilerLinkFixture(t);
+    const file=path.join(lib,missing);
+    fs.unlinkSync(file);
+    let built=false;
+    await assert.rejects(withWindowsCompilerLinks(source,sdk,mingw,()=>{built=true;}),error=>{
+      assert.ok(error.message.includes('Windows C++ runtime import library required: '+file),error.message);
+      return true;
+    });
+    assert.equal(built,false);
+  });
+}
+
+test('Windows C++ runtime import verification requires both direct COFF imports',()=>{
+  const binary='cjc.exe';
+  const coffImport=name=>`Import {\n  Name: ${name}\n  ImportLookupTableRVA: 0x1000\n  Symbol: fixture (0)\n}\n`;
+  const header='\nFile: cjc.exe\nFormat: COFF-x86-64\nArch: x86_64\nAddressSize: 64bit\n';
+  const cxx=coffImport('libc++.dll'),unwind=coffImport('libunwind.dll');
+  verifyWindowsCxxRuntimeImports(header+cxx+unwind,binary);
+  verifyWindowsCxxRuntimeImports((header+coffImport('LiBc++.DlL')+coffImport('LIBUNWIND.DLL')).replaceAll('\n','\r\n'),binary);
+  for(const [otherwise,missing] of [[cxx,'libunwind.dll'],[unwind,'libc++.dll']]){
+    const bad=header+otherwise+coffImport(missing+'.old')+`DelayImport {\n  Name: ${missing}\n}\n`;
+    assert.throws(()=>verifyWindowsCxxRuntimeImports(bad,binary),{
+      message:`Missing Windows C++ runtime imports in ${binary}: ${missing}`,
+    });
+  }
+  assert.throws(()=>verifyWindowsCxxRuntimeImports('',binary),{
+    message:`Missing Windows C++ runtime imports in ${binary}: libc++.dll, libunwind.dll`,
+  });
 });
 
 test('patchWindowsStdlibCmake idempotently adds CMAKE_EXECUTABLE_SUFFIX for flatc on Windows only',t=>{
