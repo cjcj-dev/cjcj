@@ -3,11 +3,11 @@
   "repos": {
     "llvm": {
       "url": "https://github.com/cjcj-dev/cjcj-llvm.git",
-      "sha": "ae26b765a57e0fea50c659bf264891d8aac15baf"
+      "sha": "74737295f0e6d92b8d0120e021f39f524a91a283"
     },
     "runtime": {
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
-      "sha": "06c7eda166d342b37687d8cb85f2f846515877a1"
+      "sha": "64df2a0604c1c22ea4a9ee4b8f9b4f7956ca6a59"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
