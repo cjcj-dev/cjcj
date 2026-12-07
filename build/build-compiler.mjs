@@ -305,13 +305,16 @@ export function copyHost(host,out,p) {
 // packages/driver/src/MinGW_CJNATIVE.cj:11,136,147 and Gnu.cj:26 link every
 // Windows executable/DLL against ${CANGJIE_HOME}/third_party/mingw/lib/{crt2,dllcrt2,crtbegin,CRT_glob,crtend}.o.
 export const WINDOWS_MINGW_CRT=Object.freeze(['crt2.o','dllcrt2.o','crtbegin.o','CRT_glob.o','crtend.o']);
-// Stdlib archives built with CJCJ_WINDOWS_TOOLCHAIN (e.g. pthread_time.h -> clock_gettime64)
-// link against -Bdynamic -lpthread from ${CANGJIE_HOME}/third_party/mingw/lib (MinGW_CJNATIVE.cj:126,155,182).
-// Sync only static winpthreads archives and remove all dynamic/import variants so ld.lld never
-// resolves -lpthread to an import library for unshipped libwinpthread-1.dll.
-export const WINDOWS_MINGW_WINPTHREADS_STATIC=Object.freeze(['libpthread.a','libwinpthread.a']);
+export const WINDOWS_MINGW_CORE_LIBS=Object.freeze([
+  'libmsvcrt.a','libmingw32.a','libmingwex.a','libmoldname.a','libm.a','libpthread.a',
+]);
 export const WINDOWS_MINGW_WINPTHREADS_DYNAMIC=Object.freeze([
   'libpthread.dll.a','libwinpthread.dll.a','pthread.dll.a','winpthread.dll.a','pthread.lib','libpthread.dll','pthread.dll',
+]);
+// SDK links use the static winpthreads and C++ runtime archives. The compiler's
+// response files name the C++ import libraries in the toolchain directly.
+export const WINDOWS_MINGW_STRIP_DYNAMIC=Object.freeze([
+  ...WINDOWS_MINGW_WINPTHREADS_DYNAMIC,'libc++.dll.a','libunwind.dll.a','libomp.dll.a',
 ]);
 function isDirectory(dir) {
   try { return sync.statSync(dir).isDirectory(); } catch { return false; }
@@ -319,9 +322,37 @@ function isDirectory(dir) {
 function isFile(file) {
   try { return sync.statSync(file).isFile(); } catch { return false; }
 }
-function removeFile(file) {
-  try { sync.chmodSync(file,0o666); } catch {}
-  try { sync.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') rmrf(file); }
+function makeWritable(file) {
+  const entry=sync.lstatSync(file,{throwIfNoEntry:false});
+  if(!entry||entry.isSymbolicLink())return;
+  if(!(entry.mode&0o200))sync.chmodSync(file,entry.mode|0o200);
+  if(entry.isDirectory())for(const child of sync.readdirSync(file))makeWritable(path.join(file,child));
+}
+
+function stageWindowsMingwLib(targetLib,toolchain) {
+  const toolchainLib=[path.join(toolchain,'x86_64-w64-mingw32/lib'),path.join(toolchain,'lib')].find(isDirectory);
+  if(!toolchainLib)throw Error('missing Windows toolchain MinGW lib directory under: '+toolchain);
+  const required=[...WINDOWS_MINGW_CRT,...WINDOWS_MINGW_CORE_LIBS];
+  for(const name of required){
+    const file=path.join(toolchainLib,name);
+    if(!isFile(file))throw Error('missing Windows toolchain MinGW file: '+file);
+  }
+
+  // Keep the CRT and winpthreads from the same toolchain to match their MSVCRT imports.
+  makeWritable(targetLib);
+  rmrf(targetLib);
+  copyTree(toolchainLib,targetLib,{dereference:true,verbatimSymlinks:false,
+    filter:file=>!WINDOWS_MINGW_STRIP_DYNAMIC.includes(path.relative(toolchainLib,file))});
+
+  for(const name of required){
+    const file=path.join(targetLib,name);
+    if(!sync.lstatSync(file,{throwIfNoEntry:false})?.isFile())
+      throw Error('missing staged Windows MinGW regular file: '+file);
+  }
+  for(const name of WINDOWS_MINGW_STRIP_DYNAMIC){
+    const file=path.join(targetLib,name);
+    if(sync.lstatSync(file,{throwIfNoEntry:false}))throw Error('unexpected staged Windows MinGW dynamic library: '+file);
+  }
 }
 
 function windowsCxxRuntimeDll(native,mingw,dll) {
@@ -348,26 +379,14 @@ export function startStage(parent,host,native,std,out,p,{winToolchain=process.en
     const target=path.join(out,'third_party/mingw');
     if(!isDirectory(target)){
       const mingw=[host,parent].map(root=>path.join(root,'third_party/mingw')).find(isDirectory);
-      if(!mingw)throw Error('missing Windows MinGW sysroot (third_party/mingw) in native, host, or parent SDK');
-      copyTree(mingw,target);
+      if(mingw)copyTree(mingw,target);
+      else if(!toolchain)throw Error('missing Windows MinGW sysroot (third_party/mingw) in native, host, or parent SDK');
     }
-    for(const crt of WINDOWS_MINGW_CRT){
-      if(!isFile(path.join(target,'lib',crt)))
+    const targetLib=path.join(target,'lib');
+    if(toolchain)stageWindowsMingwLib(targetLib,toolchain);
+    else for(const crt of WINDOWS_MINGW_CRT){
+      if(!isFile(path.join(targetLib,crt)))
         throw Error('missing Windows MinGW CRT object: third_party/mingw/lib/'+crt);
-    }
-    if(toolchain){
-      const toolchainLib=[path.join(toolchain,'x86_64-w64-mingw32/lib'),path.join(toolchain,'lib')].find(isDirectory);
-      if(!toolchainLib)
-        throw Error('missing Windows toolchain MinGW lib directory under: '+toolchain);
-      if(!isFile(path.join(toolchainLib,'libpthread.a')))
-        throw Error('missing Windows toolchain winpthreads library: '+path.join(toolchainLib,'libpthread.a'));
-      const targetLib=path.join(target,'lib');
-      for(const lib of WINDOWS_MINGW_WINPTHREADS_DYNAMIC)removeFile(path.join(targetLib,lib));
-      for(const lib of WINDOWS_MINGW_WINPTHREADS_STATIC){
-        const src=path.join(toolchainLib,lib),dst=path.join(targetLib,lib);
-        removeFile(dst);
-        if(isFile(src))sync.copyFileSync(src,dst);
-      }
     }
   }
   copyTree(std,out); // fresh install of the selected std and R
