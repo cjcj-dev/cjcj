@@ -6,10 +6,66 @@ import path from 'node:path';
 import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 
+const shim = path.resolve(import.meta.dirname, '..');
+const runtimeConfig = path.join(shim, 'cjc_runtime_config.c');
+
+test('MinGW Clang registers CallRuntime in .ctors', t => {
+  const result = spawnSync('clang', [
+    '--target=x86_64-w64-mingw32', '-std=c11', '-O2', '-Wall',
+    '-Werror=unknown-attributes', '-S', runtimeConfig, '-o', '-',
+  ], {encoding: 'utf8', timeout: 30000});
+  if (result.error?.code === 'ENOENT') {
+    t.skip('clang is not installed');
+    return;
+  }
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  let section;
+  const initializerSections = [];
+  for (const line of result.stdout.split('\n')) {
+    const directive = line.match(/^\s*\.section\s+"?([^,\s"]+)|^\s*(\.(?:text|data|bss))\s*$/);
+    if (directive) section = directive[1] ?? directive[2];
+    if (/^\s*\.quad\s+CallRuntime\s*(?:#.*)?$/.test(line)) initializerSections.push(section);
+  }
+  assert.deepEqual(initializerSections, ['.ctors']);
+});
+
+test('POSIX compiler constructor defaults and normalizes cjStackSize', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'compiler-stack-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const source = path.join(dir, 'main.c');
+  const executable = path.join(dir, 'main');
+  fs.writeFileSync(source, `
+#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+    const char* size = getenv("cjStackSize");
+    if (size == NULL) return 1;
+    puts(size);
+    return 0;
+}
+`);
+  const flags = process.platform === 'linux' ? ['-ldl', '-pthread'] : [];
+  const built = spawnSync(process.env.CC ?? 'cc',
+    ['-std=c11', '-O2', source, runtimeConfig, '-o', executable, ...flags],
+    {encoding: 'utf8', timeout: 30000});
+  assert.ifError(built.error);
+  assert.equal(built.status, 0, built.stderr);
+  const env = {...process.env};
+  delete env.cjStackSize;
+  for (const [override, expected] of [[undefined, '4096kb'], ['8MB', '8192kb']]) {
+    if (override !== undefined) env.cjStackSize = override;
+    const result = spawnSync(executable, {env, encoding: 'utf8', timeout: 30000});
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected);
+  }
+});
+
 test('compiler init defaults are local, respect explicit sources, and survive retained naming', () => {
   assert.equal(process.platform, 'linux', 'this native --wrap contract requires Linux');
   const dir = fs.mkdtempSync(path.join(process.env.CJCJ_NATIVE_TEST_DIR ?? os.tmpdir(), 'compiler-heap-'));
-  const shim = path.resolve(import.meta.dirname, '..');
   const records = [];
   function run(name, argv, env = process.env) {
     const started = new Date().toISOString();

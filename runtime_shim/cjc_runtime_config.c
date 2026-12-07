@@ -165,7 +165,11 @@ size_t CJCJ_ReleaseFreeHeap(size_t keepBytes)
 #define KB 1024
 #define MB (KB * KB)
 #define CO_STACK_SIZE (4 * KB)
+#ifdef _WIN32
+#define G_MIN_STACK_SIZE 128
+#else
 #define G_MIN_STACK_SIZE 64
+#endif
 #define G_MAX_STACK_SIZE (1UL * MB)
 
 #ifndef CJCJ_COMMIT
@@ -239,13 +243,24 @@ static size_t GetSizeFromEnv(const char* value)
 static size_t GetStackSizeFromEnv(const char* name)
 {
     const char* value = getenv(name);
-    if (value == NULL) {
-        return CO_STACK_SIZE;
+    size_t stackSize = CO_STACK_SIZE;
+    if (value != NULL) {
+        stackSize = GetSizeFromEnv(value);
     }
-    size_t stackSize = GetSizeFromEnv(value);
-    if (stackSize == SIZE_MAX) {
-        return CO_STACK_SIZE;
+#ifdef _WIN32
+    else {
+        /* The CRT environment may predate changes made through the Win32 API. */
+        DWORD capacity = GetEnvironmentVariableA(name, NULL, 0);
+        char* buffer = capacity == 0 ? NULL : malloc(capacity);
+        if (buffer != NULL) {
+            DWORD length = GetEnvironmentVariableA(name, buffer, capacity);
+            if (length != 0 && length < capacity) {
+                stackSize = GetSizeFromEnv(buffer);
+            }
+            free(buffer);
+        }
     }
+#endif
     if (stackSize < G_MIN_STACK_SIZE || stackSize > G_MAX_STACK_SIZE) {
         return CO_STACK_SIZE;
     }
@@ -303,22 +318,40 @@ __attribute__((visibility("hidden"))) int CJCJ_CompilerHeapBelowMinimum(const ch
 }
 #endif
 
-#ifdef _WIN32
+#if defined(_MSC_VER)
 static void __cdecl CallRuntime(void);
 #pragma section(".CRT$XCU", read)
 __declspec(allocate(".CRT$XCU")) void(__cdecl* CallRuntimeInitializer)(void) = CallRuntime;
 
 static void __cdecl CallRuntime(void)
-{
-    char stackSize[32];
-    (void)snprintf(stackSize, sizeof(stackSize), "%zukb", GetStackSizeFromEnv("CJSTACKSIZE"));
-    (void)_putenv_s("CJSTACKSIZE", stackSize);
-}
 #else
 __attribute__((constructor)) static void CallRuntime(void)
+#endif
 {
     char stackSize[32];
     (void)snprintf(stackSize, sizeof(stackSize), "%zukb", GetStackSizeFromEnv("cjStackSize"));
+#ifdef _WIN32
+    (void)_putenv_s("cjStackSize", stackSize);
+    /* H1 and the SDK runtime can use different CRT environment snapshots. */
+    HMODULE msvcrt = GetModuleHandleA("msvcrt.dll");
+    if (msvcrt != NULL) {
+        typedef int (__cdecl *PutEnvFn)(const char*);
+        PutEnvFn putEnv = (PutEnvFn)GetProcAddress(msvcrt, "_putenv");
+        if (putEnv != NULL) {
+            char entry[sizeof("cjStackSize=") + sizeof(stackSize)];
+            (void)snprintf(entry, sizeof(entry), "cjStackSize=%s", stackSize);
+            (void)putEnv(entry);
+        }
+    }
+    HMODULE ucrt = GetModuleHandleA("ucrtbase.dll");
+    if (ucrt != NULL) {
+        typedef errno_t (__cdecl *PutEnvSecureFn)(const char*, const char*);
+        PutEnvSecureFn putEnvSecure = (PutEnvSecureFn)GetProcAddress(ucrt, "_putenv_s");
+        if (putEnvSecure != NULL) {
+            (void)putEnvSecure("cjStackSize", stackSize);
+        }
+    }
+#else
     (void)setenv("cjStackSize", stackSize, 1);
-}
 #endif
+}
