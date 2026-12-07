@@ -26,6 +26,19 @@ static stack_t observations[2];
 static long tids[2];
 static const char* mode;
 
+static size_t MinimumSignalStackSize(void)
+{
+    const long macroMinimum = MINSIGSTKSZ;
+    size_t minimum = macroMinimum > 0 ? (size_t)macroMinimum : 0;
+#ifdef _SC_MINSIGSTKSZ
+    const long kernelMinimum = sysconf(_SC_MINSIGSTKSZ);
+    if (kernelMinimum > 0 && (size_t)kernelMinimum > minimum) {
+        minimum = (size_t)kernelMinimum;
+    }
+#endif
+    return minimum;
+}
+
 int __wrap_sigaltstack(const stack_t* next, stack_t* old)
 {
     ++calls;
@@ -34,6 +47,11 @@ int __wrap_sigaltstack(const stack_t* next, stack_t* old)
     if (fault == 3 && next == NULL) {
         *old = (stack_t){.ss_sp = (void*)(uintptr_t)1, .ss_size = 1, .ss_flags = SS_ONSTACK};
         return 0;
+    }
+    /* Darwin's sigaltstack wrapper checks the size even when SS_DISABLE is set. */
+    if (next != NULL && (next->ss_flags & SS_DISABLE) && next->ss_size < MinimumSignalStackSize()) {
+        errno = ENOMEM;
+        return -1;
     }
     int rc = __real_sigaltstack(next, old);
     if (slot >= 0 && next != NULL && rc == 0 && (next->ss_flags & SS_DISABLE)) ++restored[slot];
@@ -79,7 +97,13 @@ static void* worker(void* arg)
         assert(observations[slot].ss_sp == external && observations[slot].ss_size == next.ss_size);
         pthread_barrier_wait(&ready);
         pthread_barrier_wait(&releaseWorkers);
-        assert(__real_sigaltstack(&initial, NULL) == 0);
+        initial.ss_sp = NULL;
+        initial.ss_flags = SS_DISABLE;
+        const size_t minimum = MinimumSignalStackSize();
+        if (initial.ss_size < minimum) initial.ss_size = minimum;
+        /* Exercise the same size validation without counting fixture cleanup as product restore. */
+        slot = -1;
+        assert(sigaltstack(&initial, NULL) == 0);
         free(external);
         return NULL;
     }

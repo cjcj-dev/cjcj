@@ -43,6 +43,19 @@ static pthread_key_t signalStackKey;
 static pthread_once_t signalStackOnce = PTHREAD_ONCE_INIT;
 static int signalStackKeyError;
 
+static size_t MinSignalStackSize(void)
+{
+    const long macroMinimum = MINSIGSTKSZ;
+    size_t minimum = macroMinimum > 0 ? (size_t)macroMinimum : 0;
+#ifdef _SC_MINSIGSTKSZ
+    const long kernelMinimum = sysconf(_SC_MINSIGSTKSZ);
+    if (kernelMinimum > 0 && (size_t)kernelMinimum > minimum) {
+        minimum = (size_t)kernelMinimum;
+    }
+#endif
+    return minimum;
+}
+
 static void ReleaseCompilerSignalStack(void* value)
 {
     CompilerSignalStack* owned = value;
@@ -53,7 +66,17 @@ static void ReleaseCompilerSignalStack(void* value)
         return;
     }
     if (current.ss_sp == owned->memory && !(current.ss_flags & SS_DISABLE)) {
-        if (sigaltstack(&owned->previous, NULL) != 0) {
+        stack_t restore = owned->previous;
+        if (restore.ss_flags & SS_DISABLE) {
+            /* Darwin validates the size of disabled stacks in its libc wrapper. */
+            restore.ss_sp = NULL;
+            restore.ss_flags = SS_DISABLE;
+            const size_t minimum = MinSignalStackSize();
+            if (restore.ss_size < minimum) {
+                restore.ss_size = minimum;
+            }
+        }
+        if (sigaltstack(&restore, NULL) != 0) {
             fprintf(stderr, "cjc: cannot restore signal stack at thread exit; retaining memory (errno=%d)\n", errno);
             return;
         }
@@ -80,13 +103,10 @@ int CJCJ_EnsureAltSignalStack(void)
     if (current.ss_flags & SS_ONSTACK) {
         return 0;
     }
-    size_t minimum = MINSIGSTKSZ > 8192 ? MINSIGSTKSZ : 8192;
-#ifdef _SC_MINSIGSTKSZ
-    long kernelMinimum = sysconf(_SC_MINSIGSTKSZ);
-    if (kernelMinimum > 0 && (size_t)kernelMinimum > minimum) {
-        minimum = (size_t)kernelMinimum;
+    size_t minimum = MinSignalStackSize();
+    if (minimum < 8192) {
+        minimum = 8192;
     }
-#endif
     if (!(current.ss_flags & SS_DISABLE) && current.ss_sp != NULL && current.ss_size >= minimum) {
         return 0;
     }
