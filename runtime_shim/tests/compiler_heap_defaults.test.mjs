@@ -31,6 +31,62 @@ test('MinGW Clang registers CallRuntime in .ctors', t => {
     if (/^\s*\.quad\s+CallRuntime\s*(?:#.*)?$/.test(line)) initializerSections.push(section);
   }
   assert.deepEqual(initializerSections, ['.ctors']);
+  assert.match(result.stdout, /^CJCJ_RegisterWindowsExceptionHandler:/m);
+  assert.match(result.stdout, /^CJCJ_RegisterWindowsSignalHandler:/m);
+});
+
+test('Windows crash message formatters handle high-bit NTSTATUS and signals without allocation', t => {
+  if (process.platform === 'win32') {
+    t.skip('host C formatter unit test runs on POSIX CI');
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-crash-fmt-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const source = path.join(dir, 'main.c');
+  const executable = path.join(dir, 'main');
+  fs.writeFileSync(source, `
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+extern size_t CJCJ_FormatWindowsExceptionMessage(uint32_t code, char* buf, size_t cap);
+extern size_t CJCJ_FormatWindowsSignalMessage(int signum, char* buf, size_t cap);
+int main(void) {
+    char buf[128];
+    assert(CJCJ_FormatWindowsExceptionMessage(0xC0000005u, buf, sizeof(buf)) > 0);
+    assert(strcmp(buf, "Internal Compiler Error: Windows unexpected exception code (0xc0000005) received.\\n") == 0);
+    assert(CJCJ_FormatWindowsExceptionMessage(0xC00000FDu, buf, sizeof(buf)) > 0);
+    assert(strcmp(buf, "Internal Compiler Error: Windows unexpected exception code (0xc00000fd) received.\\n") == 0);
+    assert(CJCJ_FormatWindowsExceptionMessage(0u, buf, sizeof(buf)) > 0);
+    assert(strcmp(buf, "Internal Compiler Error: Windows unexpected exception code (0x00000000) received.\\n") == 0);
+    assert(CJCJ_FormatWindowsExceptionMessage(0xC0000005u, buf, 16) == 0);
+    assert(CJCJ_FormatWindowsExceptionMessage(0xC0000005u, NULL, sizeof(buf)) == 0);
+
+    assert(CJCJ_FormatWindowsSignalMessage(6, buf, sizeof(buf)) > 0);
+    assert(strcmp(buf, "Internal Compiler Error: Windows signal (6) received.\\n") == 0);
+    assert(CJCJ_FormatWindowsSignalMessage(11, buf, sizeof(buf)) > 0);
+    assert(strcmp(buf, "Internal Compiler Error: Windows signal (11) received.\\n") == 0);
+    assert(CJCJ_FormatWindowsSignalMessage(0, buf, sizeof(buf)) > 0);
+    assert(strcmp(buf, "Internal Compiler Error: Windows signal (0) received.\\n") == 0);
+    assert(CJCJ_FormatWindowsSignalMessage(-1, buf, sizeof(buf)) > 0);
+    assert(strcmp(buf, "Internal Compiler Error: Windows signal (-1) received.\\n") == 0);
+    assert(CJCJ_FormatWindowsSignalMessage(6, buf, 10) == 0);
+    assert(CJCJ_FormatWindowsSignalMessage(6, NULL, sizeof(buf)) == 0);
+    return 0;
+}
+`);
+  const flags = process.platform === 'linux' ? ['-ldl', '-pthread'] : [];
+  const built = spawnSync(process.env.CC ?? 'cc',
+    ['-std=c11', '-O2', '-D_POSIX_C_SOURCE=200809L', '-Wall', '-Wextra', '-Werror', source, runtimeConfig, '-o', executable, ...flags],
+    {encoding: 'utf8', timeout: 30000});
+  if (built.error?.code === 'ENOENT') {
+    t.skip('C compiler is not installed');
+    return;
+  }
+  assert.ifError(built.error);
+  assert.equal(built.status, 0, built.stderr);
+  const runResult = spawnSync(executable, [], {encoding: 'utf8', timeout: 10000});
+  assert.ifError(runResult.error);
+  assert.equal(runResult.status, 0, runResult.stderr);
 });
 
 test('POSIX compiler constructor defaults and normalizes cjStackSize', t => {

@@ -24,6 +24,7 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include <signal.h>
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -335,6 +336,118 @@ __attribute__((visibility("hidden"))) int CJCJ_CompilerHeapBelowMinimum(const ch
 {
     size_t size;
     return hard == NULL || (CompilerHeapKilobytes(hard, &size) && size < 4 * MB);
+}
+#endif
+
+/* Async-signal-safe, zero-allocation crash message formatters shared with unit tests. */
+size_t CJCJ_FormatWindowsExceptionMessage(uint32_t code, char* buf, size_t cap)
+{
+    static const char prefix[] = "Internal Compiler Error: Windows unexpected exception code (0x";
+    static const char suffix[] = ") received.\n";
+    static const char hex[] = "0123456789abcdef";
+    const size_t prefixLen = sizeof(prefix) - 1;
+    const size_t suffixLen = sizeof(suffix) - 1;
+    const size_t needed = prefixLen + 8 + suffixLen;
+    if (buf == NULL || cap <= needed) {
+        return 0;
+    }
+    memcpy(buf, prefix, prefixLen);
+    for (int shift = 28, idx = 0; shift >= 0; shift -= 4, ++idx) {
+        buf[prefixLen + (size_t)idx] = hex[(code >> shift) & 0xFu];
+    }
+    memcpy(buf + prefixLen + 8, suffix, suffixLen);
+    buf[needed] = '\0';
+    return needed;
+}
+
+size_t CJCJ_FormatWindowsSignalMessage(int signum, char* buf, size_t cap)
+{
+    static const char prefix[] = "Internal Compiler Error: Windows signal (";
+    static const char suffix[] = ") received.\n";
+    const size_t prefixLen = sizeof(prefix) - 1;
+    const size_t suffixLen = sizeof(suffix) - 1;
+    char digits[16];
+    size_t dlen = 0;
+    unsigned int val = signum < 0 ? (unsigned int)(-(signum + 1)) + 1u : (unsigned int)signum;
+    if (val == 0) {
+        digits[dlen++] = '0';
+    } else {
+        while (val > 0 && dlen < sizeof(digits)) {
+            digits[dlen++] = (char)('0' + (val % 10u));
+            val /= 10u;
+        }
+    }
+    const size_t signLen = signum < 0 ? 1u : 0u;
+    const size_t needed = prefixLen + signLen + dlen + suffixLen;
+    if (buf == NULL || cap <= needed) {
+        return 0;
+    }
+    size_t pos = 0;
+    memcpy(buf + pos, prefix, prefixLen);
+    pos += prefixLen;
+    if (signum < 0) {
+        buf[pos++] = '-';
+    }
+    for (size_t i = dlen; i > 0; --i) {
+        buf[pos++] = digits[i - 1];
+    }
+    memcpy(buf + pos, suffix, suffixLen);
+    pos += suffixLen;
+    buf[pos] = '\0';
+    return pos;
+}
+
+#ifdef _WIN32
+static void WriteWindowsStderrRaw(const char* msg, size_t len)
+{
+    if (msg == NULL || len == 0) {
+        return;
+    }
+    HANDLE hErr = GetStdHandle(STD_ERROR_HANDLE);
+    if (hErr != NULL && hErr != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        (void)WriteFile(hErr, msg, (DWORD)len, &written, NULL);
+    }
+}
+
+static void SuppressWindowsErrorDialogs(void)
+{
+    UINT prev = SetErrorMode(0);
+    (void)SetErrorMode(prev | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+}
+
+/* Pure-C SEH filter: never allocates, never calls managed code, never returns
+ * a negative raw NTSTATUS (which Windows can treat as EXCEPTION_CONTINUE_EXECUTION). */
+static LONG WINAPI CjcjWindowsUnhandledExceptionFilter(EXCEPTION_POINTERS* ep)
+{
+    DWORD code = (ep != NULL && ep->ExceptionRecord != NULL) ? ep->ExceptionRecord->ExceptionCode : 0u;
+    char buf[128];
+    size_t len = CJCJ_FormatWindowsExceptionMessage((uint32_t)code, buf, sizeof(buf));
+    WriteWindowsStderrRaw(buf, len);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static void __cdecl CjcjWindowsSignalHandler(int signum)
+{
+    char buf[128];
+    size_t len = CJCJ_FormatWindowsSignalMessage(signum, buf, sizeof(buf));
+    WriteWindowsStderrRaw(buf, len);
+    _exit(128 + (signum & 0x7f));
+}
+
+void CJCJ_RegisterWindowsExceptionHandler(void)
+{
+    SuppressWindowsErrorDialogs();
+    (void)SetUnhandledExceptionFilter(CjcjWindowsUnhandledExceptionFilter);
+}
+
+void CJCJ_RegisterWindowsSignalHandler(void)
+{
+    SuppressWindowsErrorDialogs();
+    (void)signal(SIGABRT, CjcjWindowsSignalHandler);
+    (void)signal(SIGFPE, CjcjWindowsSignalHandler);
+    (void)signal(SIGILL, CjcjWindowsSignalHandler);
+    (void)signal(SIGSEGV, CjcjWindowsSignalHandler);
 }
 #endif
 

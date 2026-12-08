@@ -11,21 +11,6 @@ public let SIGNAL_MSG_PART_ONE: String = "Windows unexpected exception code ("
 
 public let SIGNAL_MSG_PART_TWO: String = ") received."
 
-@When[os == "Windows"]
-private let SIGABRT_WINDOWS: Int32 = 6
-
-@When[os == "Windows"]
-private let SIGFPE_WINDOWS: Int32 = 8
-
-@When[os == "Windows"]
-private let SIGILL_WINDOWS: Int32 = 4
-
-@When[os == "Windows"]
-private let SIGSEGV_WINDOWS: Int32 = 11
-
-@When[os == "Windows"]
-private type WindowsSignalHandler = CFunc<(Int32) -> Unit>
-
 @When[os != "Windows"]
 foreign {
     func _exit(status: Int32): Unit
@@ -34,23 +19,7 @@ foreign {
 
 @When[os == "Windows"]
 foreign {
-    func _exit(status: Int32): Unit
-    func signal(sig: Int32, handler: WindowsSignalHandler): WindowsSignalHandler
-}
-
-@When[os == "Windows"]
-private func windowsSignalHandler(signum: Int32): Unit {
-    threadDelaySynchronizer()
-    writeICEMessage(Int64(signum))
-    ICE.RemoveTempFileSignalSafe()
-    unsafe {
-        _exit(signum + 128)
-    }
-}
-
-@When[os == "Windows"]
-private let windowsSignalHandlerC: WindowsSignalHandler = { signum: Int32 =>
-    windowsSignalHandler(signum)
+    func CJCJ_RegisterWindowsSignalHandler(): Unit
 }
 
 @When[os != "Windows"]
@@ -85,11 +54,10 @@ public func RegisterCrashSignalHandler(): Unit {
 
 @When[os == "Windows"]
 public func RegisterCrashSignalHandler(): Unit {
+    // Installed in pure C (runtime_shim/cjc_runtime_config.c) so SIGABRT/SIGSEGV
+    // never re-enter managed allocation or GC locks during runtime fatal aborts.
     unsafe {
-        let _ = signal(SIGABRT_WINDOWS, windowsSignalHandlerC)
-        let _ = signal(SIGFPE_WINDOWS, windowsSignalHandlerC)
-        let _ = signal(SIGILL_WINDOWS, windowsSignalHandlerC)
-        let _ = signal(SIGSEGV_WINDOWS, windowsSignalHandlerC)
+        CJCJ_RegisterWindowsSignalHandler()
     }
 }
 

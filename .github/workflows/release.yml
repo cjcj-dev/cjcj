@@ -113,6 +113,46 @@ jobs:
       run: |-
         node build/build-compiler.mjs --stage stage2 --sdk ../initial --std ../stage1 --native ../base/native --host-sdk ../base/host --out ../stage2 --version "$VERSION"
         rm -rf ../initial ../stage1
+    - name: Smoke test stage 2
+      run: |-
+        node --input-type=module <<'NODE'
+        import {spawnSync} from 'node:child_process';
+        import fs from 'node:fs';
+        import os from 'node:os';
+        import path from 'node:path';
+        import {cleanSdkEnvironment} from './build/common.mjs';
+
+        const sdk = path.resolve('../stage2');
+        const platform = process.env.PLATFORM;
+        const exe = process.platform === 'win32' ? '.exe' : '';
+        const cjc = path.join(sdk, 'bin', 'cjc' + exe);
+        const env = cleanSdkEnvironment(sdk, platform, process.env);
+        if (process.platform === 'win32') env.cjStackSize = '64MB';
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage2-smoke-'));
+        try {
+          const src = path.join(dir, 'hello.cj');
+          const out = path.join(dir, 'hello' + exe);
+          fs.writeFileSync(src, 'main(): Int64 { println("stage2-smoke-ok"); return 0 }\n');
+          for (const [label, cmd, args, timeout] of [
+            ['version', cjc, ['--version'], 30_000],
+            ['compile', cjc, [src, '-o', out], 120_000],
+          ]) {
+            const r = spawnSync(cmd, args, {env, stdio: 'inherit', timeout});
+            if (r.error) throw r.error;
+            if (r.status !== 0) throw new Error(`stage2 smoke ${label} exited ${r.signal || r.status}`);
+          }
+          const run = spawnSync(out, [], {env, encoding: 'utf8', timeout: 30_000});
+          if (run.stdout) process.stdout.write(run.stdout);
+          if (run.stderr) process.stderr.write(run.stderr);
+          if (run.error) throw run.error;
+          if (run.status !== 0) throw new Error(`stage2 smoke run exited ${run.signal || run.status}`);
+          if (!run.stdout.includes('stage2-smoke-ok')) {
+            throw new Error(`stage2 smoke run missing expected output: ${JSON.stringify(run.stdout)}`);
+          }
+        } finally {
+          fs.rmSync(dir, {recursive: true, force: true});
+        }
+        NODE
     - name: Archive the cross-build SDK and source selections
       run: |-
         cp ../base/*.ref ../stage2/
