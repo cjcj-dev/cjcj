@@ -9,7 +9,7 @@ import cjcj::basic.SourceManager as BasicSourceManager
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::flatbuffers.DetachedBuffer
 import cjcj::option.GlobalOptions
-import cjcj::utils.{CFFI_FUNC_SUFFIX, HAS_INITED_IDENT}
+import cjcj::utils.{CFFI_FUNC_SUFFIX, HAS_INITED_IDENT, OverflowStrategy}
 
 private class Phase5BFixture {
     let c = CHIRContext()
@@ -2260,6 +2260,56 @@ public class ArenaPhase5BTest {
             let fn = pkg.typeArena.ReadFunction(row.initializer)
             let body = Phase5BFunctionNamed(wire, ArenaSymbolName(pkg.typeArena, fn.name))
             @Expect(refEq(pkg.GetBody(row.initializer).getOrThrow(), body))
+        }
+    }
+
+    @TestCase
+    public func constEvalPreservesOverflowStrategyOnTryDiv(): Unit {
+        let cases: Array<(String, OverflowStrategy, Int64, Int64, Option<Int64>)> = [
+            ("wrapMinDivNeg1", OverflowStrategy.WRAPPING, Int64.Min, -1, Some(Int64.Min)),
+            ("satMinDivNeg1", OverflowStrategy.SATURATING, Int64.Min, -1, Some(Int64.Max)),
+            ("throwMinDivNeg1", OverflowStrategy.THROWING, Int64.Min, -1, None),
+            ("wrapDivZero", OverflowStrategy.WRAPPING, 1, 0, None)
+        ]
+        for ((name, strategy, lhsVal, rhsVal, expected) in cases) {
+            let f = Phase5BFixture(packageName: "trydiv_" + name)
+            let (fn, entry) = f.Define(name + "Init")
+            fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+            fn.EnableAttr(Attribute.CONST)
+            let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), name + "Value")
+            global.EnableAttr(Attribute.CONST)
+            global.SetInitFunc(fn)
+            let group = fn.GetBody().getOrThrow()
+            let success = f.b.CreateBlock(group)
+            let errorBlock = f.b.CreateBlock(group)
+            let div = f.b.CreateTryBinaryExpression(f.c.GetInt64Ty(), ExprKind.DIV,
+                f.Number(entry, lhsVal), f.Number(entry, rhsVal), success, errorBlock, entry)
+            div.SetOverflowStrategy(strategy)
+            entry.AppendExpression(div)
+            success.AppendExpression(f.b.CreateStore(div.GetResult().getOrThrow(), global, success))
+            f.Exit(success)
+            f.Exit(errorBlock)
+            let (packageInit, pkgEntry) = f.Define("packageInit")
+            f.pkg.SetPackageInitFunc(packageInit)
+            f.pkg.SetPackageLiteralInitFunc(packageInit)
+            pkgEntry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), fn, FuncCallContext(), pkgEntry))
+            f.Exit(pkgEntry)
+
+            let arena = f.Import()
+            let globalId = arena.typeArena.PreparedGlobal(global)
+            let diag = BasicDiagnosticEngine()
+            diag.SetSourceManager(BasicSourceManager())
+            ArenaConstEval(diag).RunOnPackage(arena, ArrayList<BCHIR>())
+            let row = arena.typeArena.ReadGlobal(globalId)
+            match (expected) {
+                case Some(want) =>
+                    @Expect(diag.GetErrorCount(), 0)
+                    @Assert(row.initializerKind, 1u8)
+                    @Expect(arena.typeArena.ReadConstant(row.initializer).bits, BCHIRUInt64FromCell(want))
+                case None =>
+                    @Expect(diag.GetErrorCount() > 0, true)
+                    @Expect(row.initializerKind, 2u8)
+            }
         }
     }
 

@@ -4,13 +4,13 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.{
-    ASTMode, Attribute as AstAttr, Block as AstBlock, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy,
+    ASTMode, Attribute as AstAttr, Block as AstBlock, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy, ConstPattern,
     CreateArrayLit, CreateAssignExpr, CreateBinaryExpr, CreateBlock, CreateCallExpr, CreateFuncArg, CreateFuncBody,
     CreateFuncDecl, CreateFuncParam, CreateFuncParamList, CreateIfExpr, CreateLitConstExpr,
-    CreateRefExpr, CreateRefType, CreateReturnExpr, CreateTupleAccess, CreateTupleLit, Decl, EnumDecl, EnumTy, ExclaveExpr, Expr,
+    CreateRefExpr, CreateRefType, CreateReturnExpr, CreateTupleAccess, CreateTupleLit, Decl, EnumDecl, EnumPattern, EnumTy, ExclaveExpr, Expr,
     File as AstFile, ForInExpr, FuncArg, FuncDecl, FuncParam, FuncParamList, FuncTy, Generic,
     GenericParamDecl, GenericsTy, InterfaceBody, InterfaceDecl, InterfaceTy, JumpExpr, LambdaExpr, LitConstKind,
-    MatchCaseOther, MatchExpr, MemberAccess, Node, NothingTy, Package as AstPackage, Position as AstPosition,
+    MatchCase, MatchCaseOther, MatchExpr, MemberAccess, Node, NothingTy, Package as AstPackage, Pattern, Position as AstPosition,
     PrimitiveTy, RangeExpr, RefExpr, SpawnExpr, SrcIdentifier, StructBody, StructDecl, StructTy, SubscriptExpr,
     ThrowExpr, TokenKind, TryExpr, TupleTy, Ty, TypeKind as AstTypeKind, UnaryExpr, VArrayTy,
     VarDecl, VarPattern, WhileExpr, WildcardExpr, WildcardPattern
@@ -19,7 +19,7 @@ import cjcj::basic.{Diagnostic, DiagnosticEngine, DiagnosticHandler, DiagHandler
 import cjcj::incremental_compilation.IncreKind
 import cjcj::sema.TypeManager
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarRangeExpr
-import cjcj::option.GlobalOptions
+import cjcj::option.{GlobalOptions, OptimizationFlag}
 import cjcj::utils.OverflowStrategy
 
 private class DependencyCycleHandler <: DiagnosticHandler {
@@ -1161,5 +1161,119 @@ class ArenaAST2CHIRTest {
         for (value in context.GetAllocatedValues()) {
             if (let Some(param) <- (value as Parameter)) { @Expect(param.GetOwnerLambda().isNone(), true) }
         }
+    }
+
+    @TestCase
+    func enumSwitchTablePreservesEarlierWildcardBeforeLaterConst(): Unit {
+        let f = ArenaASTFixture()
+        f.options.SelectCHIROpt(OptimizationFlag.SWITCH_OPT)
+
+        let eDecl = EnumDecl()
+        eDecl.identifier = SrcIdentifier("Choice")
+        eDecl.hasArguments = true
+        let eTy = EnumTy("Choice", eDecl, [])
+        eDecl.SetTy(eTy)
+
+        let makeCtor = { name: String =>
+            let sig = FuncTy([f.intTy], eTy)
+            let p = f.Parameter("v", f.intTy)
+            let pl = CreateFuncParamList(ArrayList<FuncParam>([p]), None)
+            let body = CreateFuncBody(ArrayList<FuncParamList>([pl]), None, None, Some(sig))
+            let ctor = CreateFuncDecl(name, Some(body), Some(sig))
+            ctor.outerDecl = eDecl
+            ctor.EnableAttr(AstAttr.ENUM_CONSTRUCTOR)
+            eDecl.constructors.add(ctor)
+            ctor
+        }
+        let fooCtor = makeCtor("Foo")
+        let barCtor = makeCtor("Bar")
+        f.Publish(eDecl, "Choice")
+
+        let makeEnumPat = { ctor: FuncDecl, sub: Pattern =>
+            let ep = EnumPattern()
+            ep.SetTy(eTy)
+            ep.constructor = CreateRefExpr(ctor)
+            ep.patterns.add(sub)
+            ep
+        }
+        let makeWild = { =>
+            let w = WildcardPattern()
+            w.SetTy(f.intTy)
+            w
+        }
+        let makeConst = { n: Int64 =>
+            let cp = ConstPattern()
+            cp.SetTy(f.intTy)
+            cp.literal = f.Integer(n)
+            cp
+        }
+        let makeMatch = { sel: Expr, cases: Array<(Array<Pattern>, Int64)> =>
+            let m = MatchExpr()
+            m.SetTy(f.intTy)
+            m.matchMode = true
+            m.selector = sel
+            for ((pats, ret) in cases) {
+                let mc = MatchCase()
+                for (p in pats) { mc.patterns.add(p) }
+                mc.exprOrDecls = f.Block([f.Integer(ret)], f.intTy)
+                m.matchCases.add(mc)
+            }
+            let fallWild = WildcardPattern()
+            fallWild.SetTy(eTy)
+            let fall = MatchCase()
+            fall.patterns.add(fallWild)
+            fall.exprOrDecls = f.Block([f.Integer(0)], f.intTy)
+            m.matchCases.add(fall)
+            m
+        }
+
+        // Case 1: case Foo(_) => 1; case Bar(1) | Foo(1) => 2; case _ => 0
+        let p1 = f.Parameter("e", eTy)
+        let fn1 = f.Add("match_wild_before_or_const", [
+            makeMatch(CreateRefExpr(p1), [
+                ([makeEnumPat(fooCtor, makeWild())], 1),
+                ([makeEnumPat(barCtor, makeConst(1)), makeEnumPat(fooCtor, makeConst(1))], 2)
+            ])
+        ], f.intTy, params: [p1])
+
+        // Case 2: case Foo(1) => 1; case Foo(_) => 2; case Foo(2) => 3; case _ => 0
+        let p2 = f.Parameter("e", eTy)
+        let fn2 = f.Add("match_const_wild_const", [
+            makeMatch(CreateRefExpr(p2), [
+                ([makeEnumPat(fooCtor, makeConst(1))], 1),
+                ([makeEnumPat(fooCtor, makeWild())], 2),
+                ([makeEnumPat(fooCtor, makeConst(2))], 3)
+            ])
+        ], f.intTy, params: [p2])
+
+        // Case 3: duplicate single-arg wildcard verifies well-formed CFG
+        let p3 = f.Parameter("e", eTy)
+        let fn3 = f.Add("match_dup_wild", [
+            makeMatch(CreateRefExpr(p3), [
+                ([makeEnumPat(fooCtor, makeWild())], 1),
+                ([makeEnumPat(fooCtor, makeWild())], 2)
+            ])
+        ], f.intTy, params: [p3])
+
+        let makeCallCtor = { ctor: FuncDecl, n: Int64 =>
+            let arg = CreateFuncArg(f.Integer(n))
+            let call = CreateCallExpr(CreateRefExpr(ctor), ArrayList<FuncArg>([arg]), Some(ctor), Some(eTy),
+                CallKind.CALL_DECLARED_FUNCTION)
+            call.desugarArgs = Some(ArrayList<Option<FuncArg>>([Some(arg)]))
+            call
+        }
+
+        f.Add("run_wild_foo1", [f.Call(fn1, f.intTy, [makeCallCtor(fooCtor, 1)])], f.intTy)
+        f.Add("run_wild_bar1", [f.Call(fn1, f.intTy, [makeCallCtor(barCtor, 1)])], f.intTy)
+        f.Add("run_cwc_foo1", [f.Call(fn2, f.intTy, [makeCallCtor(fooCtor, 1)])], f.intTy)
+        f.Add("run_cwc_foo2", [f.Call(fn2, f.intTy, [makeCallCtor(fooCtor, 2)])], f.intTy)
+        f.Add("run_dup_foo1", [f.Call(fn3, f.intTy, [makeCallCtor(fooCtor, 1)])], f.intTy)
+
+        let (stats, _, _) = f.Build()
+        @Expect(ArenaASTExecute(f, stats.arena, "run_wild_foo1"), 1)
+        @Expect(ArenaASTExecute(f, stats.arena, "run_wild_bar1"), 2)
+        @Expect(ArenaASTExecute(f, stats.arena, "run_cwc_foo1"), 1)
+        @Expect(ArenaASTExecute(f, stats.arena, "run_cwc_foo2"), 2)
+        @Expect(ArenaASTExecute(f, stats.arena, "run_dup_foo1"), 1)
     }
 }

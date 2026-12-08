@@ -5688,7 +5688,7 @@ class Translator {
                 info.innerDefaultInfos[patternVal] = ArrayList<SecondSwitchInfo>()
             }
             info.innerDefaultInfos.get(patternVal).getOrThrow().add(switchInfo)
-        } else if (info.innerDefaultInfos.contains(patternVal) && enumPattern.patterns.size != 1) {
+        } else if (info.innerDefaultInfos.contains(patternVal)) {
             info.innerDefaultInfos.get(patternVal).getOrThrow().add(switchInfo)
         } else {
             CJC_ASSERT(secondValPattern.astKind == ASTKind.CONST_PATTERN)
@@ -5841,6 +5841,10 @@ class Translator {
                 }
             }
             emit.body.RemoveBlock(newBlock)
+            let lastExpr = emit.body.ReadBlock(CurrentBlock()).lastExpr
+            if (CurrentBlock() != trueBlock && (lastExpr == ARENA_INVALID_ID || !emit.body.IsTerminator(lastExpr))) {
+                emit.CreateGoTo(trueBlock, CurrentBlock())
+            }
             if (!blockBranchInfos.contains(current.caseId)) {
                 blockBranchInfos[current.caseId] = ArrayList<BlockId>()
             }

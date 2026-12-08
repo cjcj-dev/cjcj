@@ -328,8 +328,14 @@ private class ArenaBytecodeBody {
             else if (unary) { BCHIRUnaryExprKindToOpCode(kind) } else { BCHIRBinaryExprKindToOpCode(kind) }
         WithPosition(op, id)
         code.PushCell(TypeCell(if (unary) { body.ReadExpr(id).result } else { body.Operand(id, 0) }))
-        code.PushCell(if (throwing) { OverflowStrategyIndex(OverflowStrategy.THROWING) }
-            else { Int64(body.WordAt(body.Payload(id), 0)) })
+        let payloadStrategy = Int64(body.WordAt(body.Payload(id), 0))
+        let strategy = if (throwing && (PlainExprKind(kind) != ExprKind.DIV ||
+            payloadStrategy == OverflowStrategyIndex(OverflowStrategy.NA))) {
+            OverflowStrategyIndex(OverflowStrategy.THROWING)
+        } else {
+            payloadStrategy
+        }
+        code.PushCell(strategy)
         if (kind == ExprKind.LSHIFT || kind == ExprKind.RSHIFT || kind == ExprKind.TRY_LSHIFT || kind == ExprKind.TRY_RSHIFT) {
             code.PushCell(TypeCell(body.Operand(id, 1)))
         }
