@@ -844,3 +844,21 @@ class GetAllDirsUnderCurrentPath {
         }
     }
 }
+
+@When[os == "Linux" && arch == "x86_64"]
+@Test
+class LinuxX64StatLayoutTest {
+    @TestCase
+    func linuxX64StatSizeMatchesGlibcAbi(): Unit {
+        @Expect(sizeOf<Stat>(), 144)
+    }
+}
+
+@When[os == "Linux" && arch == "aarch64"]
+@Test
+class LinuxAarch64StatLayoutTest {
+    @TestCase
+    func linuxAarch64StatSizeMatchesGlibcAbi(): Unit {
+        @Expect(sizeOf<Stat>(), 128)
+    }
+}

@@ -5026,16 +5026,11 @@ public class IRBuilder2 <: Resource {
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }
         let objectSlotType = unsafe { LLVMPointerType(i8PtrType, 1u32) }
-        // C++: CJNativeIRBuilder.cpp:1976-1983 GetPayloadFromObject; peel the AS1 GEP base with
-        // SafepointIRVerifier.cpp:991-1003 uncolorIfGCPtr before deriving the payload address.
+        // C++: CJNativeIRBuilder.cpp:2199-2204 GetPayloadFromObject; object header is always
+        // ObjectHeaderSize (8 bytes), so payload is 2 pointer slots on 32-bit targets and 1 on 64-bit.
         let objectSlot = CreateBitCast(objectValue, objectSlotType, name: AddressTemporaryName("", "obj.payload.slot"))
-        let target = GetCGContext().GetCompileOptions().target
-        let headerSlots = if (target.Is32BitPointer() && !target.IsWasm()) {
-            1u64
-        } else {
-            CJC_ASSERT(RuntimeLayout.ObjectHeaderSize % GetPtrSize() == 0u64)
-            RuntimeLayout.ObjectHeaderSize / GetPtrSize()
-        }
+        CJC_ASSERT(RuntimeLayout.ObjectHeaderSize % GetPtrSize() == 0u64)
+        let headerSlots = RuntimeLayout.ObjectHeaderSize / GetPtrSize()
         let indices = ArrayList<LLVMValueRef>()
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), headerSlots, 0) })
         let payload = CreateRawGEP(i8PtrType, objectSlot, indices, name: AddressTemporaryName("", "obj.payload"))
@@ -6965,7 +6960,7 @@ public class IRBuilder2 <: Resource {
             SetInsertPoint(blocks[2])
             let sizePhi = CreatePHI(unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }, name: "generic.size")
             let values = ArrayList<LLVMValueRef>()
-            values.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), 8u64, 0) })
+            values.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), GetPtrSize(), 0) })
             values.add(nonRefSize)
             let incomingBlocks = ArrayList<LLVMBasicBlockRef>()
             incomingBlocks.add(blocks[0])
@@ -6974,7 +6969,7 @@ public class IRBuilder2 <: Resource {
             return sizePhi
         }
         if (cgType.IsReference()) {
-            return unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), 8u64, 0) }
+            return unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), GetPtrSize(), 0) }
         }
         return GetLayoutSize32(baseTy, cgType)
     }

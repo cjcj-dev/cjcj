@@ -1496,9 +1496,9 @@ public class MacroEvaluation {
                 }
                 SetOpenedLibHandles(handle)
             }
-        }
-        if (let Some(message) <- EnsureMacroHostDispatchRegistered()) {
-            ci.GetDiag().Diagnose(DEFAULT_POSITION, message)
+            if (let Some(message) <- EnsureMacroHostDispatchRegistered()) {
+                ci.GetDiag().Diagnose(DEFAULT_POSITION, message)
+            }
         }
     }
 }

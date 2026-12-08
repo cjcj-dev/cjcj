@@ -31,7 +31,7 @@ struct FdSet {
     }
 }
 
-@When[os == "Linux" || os == "macOS" || os == "iOS"]
+@When[os == "Linux"]
 @C
 struct Timeval {
     var tvSec: IntNative
@@ -40,6 +40,20 @@ struct Timeval {
     init(tvSec: IntNative, tvUsec: IntNative) {
         this.tvSec = tvSec
         this.tvUsec = tvUsec
+    }
+}
+
+@When[os == "macOS" || os == "iOS"]
+@C
+struct Timeval {
+    var tvSec: Int64
+    var tvUsec: Int32
+    var pad: Int32
+
+    init(tvSec: IntNative, tvUsec: IntNative) {
+        this.tvSec = Int64(tvSec)
+        this.tvUsec = Int32(tvUsec)
+        this.pad = 0i32
     }
 }
 
@@ -617,9 +631,9 @@ public func OpenMacroLibrary(selectedPath: String): RuntimeHandle {
     // A selected bare name refers to the file in cwd. Give the loader a path
     // so it does not search for that name again. Preserve explicit paths:
     // their spelling can determine where the loader expands $ORIGIN.
-    @When[os == "Linux"]
+    @When[os == "Linux" || os == "macOS" || os == "iOS"]
     let path = if (!selectedPath.isEmpty() && !selectedPath.contains("/")) { "./" + selectedPath } else { selectedPath }
-    @When[os != "Linux"]
+    @When[os == "Windows"]
     let path = selectedPath
     if (!HasCurrentMacroRuntimeBinding(path)) {
         Errorln("macro runtime binding is missing or belongs to another SDK; rebuild or relink macro with the current SDK: " + selectedPath)
@@ -1537,8 +1551,72 @@ public class MacroProcMsger {
     }
 
     @When[os == "Windows"]
+    private static func WriteAllWindowsPipe(handle: CPointer<Unit>, buf: CPointer<UInt8>, size: UIntNative): Bool {
+        if (size == 0) {
+            return true
+        }
+        try (written = LibC.malloc<UInt32>().asResource()) {
+            if (written.value.isNull()) {
+                return false
+            }
+            var curBuf = buf
+            var remaining = size
+            while (remaining > 0) {
+                let chunk: UInt32 = if (remaining > UIntNative(0x7fffffffu32)) {
+                    0x7fffffffu32
+                } else {
+                    UInt32(remaining)
+                }
+                unsafe { written.value.write(0u32) }
+                if (unsafe { WriteFile(handle, curBuf, chunk, written.value, CPointer<Unit>()) } == 0) {
+                    return false
+                }
+                let n = UIntNative(unsafe { written.value.read() })
+                if (n == 0 || n > remaining) {
+                    return false
+                }
+                remaining -= n
+                curBuf = unsafe { curBuf + Int64(n) }
+            }
+            return true
+        }
+    }
+
+    @When[os == "Windows"]
+    private static func ReadAllWindowsPipe(handle: CPointer<Unit>, buf: CPointer<UInt8>, size: UIntNative): Bool {
+        if (size == 0) {
+            return true
+        }
+        try (readBytes = LibC.malloc<UInt32>().asResource()) {
+            if (readBytes.value.isNull()) {
+                return false
+            }
+            var curBuf = buf
+            var remaining = size
+            while (remaining > 0) {
+                let chunk: UInt32 = if (remaining > UIntNative(0x7fffffffu32)) {
+                    0x7fffffffu32
+                } else {
+                    UInt32(remaining)
+                }
+                unsafe { readBytes.value.write(0u32) }
+                if (unsafe { ReadFile(handle, curBuf, chunk, readBytes.value, CPointer<Unit>()) } == 0) {
+                    return false
+                }
+                let n = UIntNative(unsafe { readBytes.value.read() })
+                if (n == 0 || n > remaining) {
+                    return false
+                }
+                remaining -= n
+                curBuf = unsafe { curBuf + Int64(n) }
+            }
+            return true
+        }
+    }
+
+    @When[os == "Windows"]
     private func WriteToSrvPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        return unsafe { WriteFile(hParentWrite, buf, UInt32(size), CPointer<UInt32>(), CPointer<Unit>()) != 0 }
+        return WriteAllWindowsPipe(hParentWrite, buf, size)
     }
 
     @When[os != "Windows"]
@@ -1556,7 +1634,7 @@ public class MacroProcMsger {
 
     @When[os == "Windows"]
     private func ReadFromSrvPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        return unsafe { ReadFile(hParentRead, buf, UInt32(size), CPointer<UInt32>(), CPointer<Unit>()) != 0 }
+        return ReadAllWindowsPipe(hParentRead, buf, size)
     }
 
     @When[os != "Windows"]
@@ -1574,7 +1652,7 @@ public class MacroProcMsger {
 
     @When[os == "Windows"]
     private func WriteToClientPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        return unsafe { WriteFile(hChildWrite, buf, UInt32(size), CPointer<UInt32>(), CPointer<Unit>()) != 0 }
+        return WriteAllWindowsPipe(hChildWrite, buf, size)
     }
 
     @When[os != "Windows"]
@@ -1592,7 +1670,7 @@ public class MacroProcMsger {
 
     @When[os == "Windows"]
     private func ReadFromClientPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        return unsafe { ReadFile(hChildRead, buf, UInt32(size), CPointer<UInt32>(), CPointer<Unit>()) != 0 }
+        return ReadAllWindowsPipe(hChildRead, buf, size)
     }
 
     @When[os != "Windows"]

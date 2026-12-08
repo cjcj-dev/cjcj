@@ -209,7 +209,8 @@ public class CGModule {
         let moduleHandle = LLVMModuleHandle.Create(moduleName, cgCtx.GetLLVMContext())
         module = moduleHandle
         InitModuleFlags(moduleHandle)
-        moduleHandle.SetDataLayout(CGModule.GetDataLayoutString(cgCtx.GetCompileOptions().target))
+        moduleHandle.SetDataLayout(CGModule.GetDataLayoutString(
+            cgCtx.GetCompileOptions().target, isLTO: cgCtx.GetCompileOptions().IsLTOEnabled()))
         moduleHandle.SetTargetTriple(CGModule.GetTargetTripleString(cgCtx.GetCompileOptions().target))
         InitDebugInfo()
         cffi = CreateCGCFFI()
@@ -1564,19 +1565,16 @@ public class CGModule {
         return LinuxAmd64CJNativeCGCFFI(this)
     }
 
-    @When[os == "macOS"]
     private func CreateAppleAArch64CGCFFI(): CGCFFI {
         return MacAArch64CJNativeCGCFFI(this)
     }
 
-    @When[os != "macOS"]
-    private func CreateAppleAArch64CGCFFI(): CGCFFI {
-        return LinuxAmd64CJNativeCGCFFI(this)
-    }
-
-    public static func GetDataLayoutString(target: TripleInfo): String {
+    public static func GetDataLayoutString(target: TripleInfo, isLTO!: Bool = false): String {
         if (target.IsMacOS() && target.arch == ArchType.AARCH64) {
             return "e-m:o-i64:64-i128:128-n32:64-S128"
+        }
+        if (isLTO && target.IsMacOS() && target.arch == ArchType.X86_64) {
+            return "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"
         }
         if (target.arch == ArchType.ARM32) {
             return "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"

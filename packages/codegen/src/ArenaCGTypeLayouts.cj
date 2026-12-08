@@ -126,10 +126,8 @@ public class ArenaCGTypeLayouts {
                 case _ => throw IllegalArgumentException("invalid arena type modal")
             }
             let (raw, layout) = PrimitiveLLVMLayout(ctx, target.GetArchType(), kind, TypeKindName(kind) + suffix)
-            // CHIR native integers carry 64-bit numeric bitness even on 32-bit targets.
             let size = match (kind) {
                 case TypeKind.TYPE_VOID | TypeKind.TYPE_UNIT | TypeKind.TYPE_NOTHING => 0i64
-                case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE => 8i64
                 case _ => Int64(data.GetTypeStoreSize(raw))
             }
             return ArenaCGTypeLayout(raw, layout, size, max(1i64, size))

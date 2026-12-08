@@ -35,13 +35,9 @@ class ArenaCGCFunctionType {
             !wasm && target.arch != ArchType.ARM32
     }
 
-    @When[os == "macOS"]
     private static func IsAppleABI(target: TripleInfo): Bool {
         target.arch == ArchType.AARCH64 && (target.os == OSType.DARWIN || target.os == OSType.IOS)
     }
-
-    @When[os != "macOS"]
-    private static func IsAppleABI(_: TripleInfo): Bool { false }
 
     func ReturnType(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout, params: ArrayList<LLVMTypeRef>): LLVMTypeRef {
         let voidTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }

@@ -1068,7 +1068,6 @@ public open class LinuxAarch64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
     }
 }
 
-@When[os == "macOS"]
 public class MacAArch64CJNativeCGCFFI <: LinuxAarch64CJNativeCGCFFI {
     protected override func ParamClasses(): ArrayList<(Type, ABIArgInfo)> { return paramTypeMap }
     protected let paramTypeMap: ArrayList<(Type, ABIArgInfo)> = ArrayList<(Type, ABIArgInfo)>()

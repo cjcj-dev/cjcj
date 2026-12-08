@@ -33,11 +33,17 @@ private func crashSignalHandler(signum: Int32): Bool {
     return true
 }
 
+@When[os == "macOS" || os == "iOS"]
+private let SIGBUS_NUM: Int32 = 10
+
+@When[os != "Windows" && os != "macOS" && os != "iOS"]
+private let SIGBUS_NUM: Int32 = 7
+
 @When[os != "Windows"]
 public func RegisterCrashSignalHandler(): Unit {
     let signals = [
         Signal(6, "abort"),
-        Signal(7, "bus error"),
+        Signal(SIGBUS_NUM, "bus error"),
         Signal(8, "floating point exception"),
         Signal(4, "illegal instruction"),
         Signal(11, "segmentation fault"),

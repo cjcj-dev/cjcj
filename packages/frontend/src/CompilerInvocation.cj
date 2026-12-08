@@ -31,9 +31,9 @@ public class CompilerInvocation {
     public func GetRuntimeLibPath(relativePath!: String = "../runtime/lib"): String {
         @When[os == "Windows"]
         let runtimeLib = "libcangjie-runtime.dll"
-        @When[os == "macOS"]
+        @When[os == "macOS" || os == "iOS"]
         let runtimeLib = "libcangjie-runtime.dylib"
-        @When[os != "Windows" && os != "macOS"]
+        @When[os != "Windows" && os != "macOS" && os != "iOS"]
         let runtimeLib = "libcangjie-runtime.so"
         let exePath = globalOptions.executablePath
         let hostPathName = globalOptions.GetCangjieLibHostPathName()

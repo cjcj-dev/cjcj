@@ -129,7 +129,7 @@ struct Timespec {
     }
 }
 
-@When[os == "Linux"]
+@When[os == "Linux" && arch == "x86_64"]
 @C
 struct Stat {
     var st_dev: UInt64
@@ -164,6 +164,46 @@ struct Stat {
         st_mtim = Timespec()
         st_ctim = Timespec()
         __glibc_reserved = VArray<Int64, $3>({ _: Int64 => 0 })
+    }
+}
+
+@When[os == "Linux" && arch != "x86_64"]
+@C
+struct Stat {
+    var st_dev: UInt64
+    var st_ino: UInt64
+    var st_mode: UInt32
+    var st_nlink: UInt32
+    var st_uid: UInt32
+    var st_gid: UInt32
+    var st_rdev: UInt64
+    var __pad1: UInt64
+    var st_size: Int64
+    var st_blksize: Int32
+    var __pad2: Int32
+    var st_blocks: Int64
+    var st_atim: Timespec
+    var st_mtim: Timespec
+    var st_ctim: Timespec
+    var __glibc_reserved: VArray<Int32, $2>
+
+    init() {
+        st_dev = 0u64
+        st_ino = 0u64
+        st_mode = 0u32
+        st_nlink = 0u32
+        st_uid = 0u32
+        st_gid = 0u32
+        st_rdev = 0u64
+        __pad1 = 0u64
+        st_size = 0
+        st_blksize = 0i32
+        __pad2 = 0i32
+        st_blocks = 0
+        st_atim = Timespec()
+        st_mtim = Timespec()
+        st_ctim = Timespec()
+        __glibc_reserved = VArray<Int32, $2>({ _: Int64 => 0i32 })
     }
 }
 

@@ -586,7 +586,7 @@ public func CJ_AST_DiagReport(fptr: CPointer<Unit>, level: CPointer<Int32>, toke
 // host must register the same adapters before evaluating any macro.
 // Field order and layout mirror CJMacroHostCallbacks in
 // stdlib/libs/std/ast/native/ast_api.cpp; structSize rejects layout skew.
-@When[os == "Linux" || os == "Windows"]
+@When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
 @C
 struct CJMacroHostCallbacks {
     let structSize: UInt64
@@ -625,19 +625,21 @@ struct CJMacroHostCallbacks {
 @When[os == "Windows"]
 private let STD_AST_LIBRARY_NAME = "libcangjie-std-ast.dll"
 
-@When[os == "Linux" || os == "Windows"]
+@When[os == "macOS" || os == "iOS"]
+private let STD_AST_LIBRARY_NAME = "libcangjie-std-ast.dylib"
+
+@When[os == "macOS" || os == "iOS"]
+private let DARWIN_RTLD_LAZY_GLOBAL: Int32 = 0x9
+
+@When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
 private let macroHostDispatchLock = Mutex()
-@When[os == "Linux" || os == "Windows"]
+@When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
 private var macroHostDispatchDone = false
-@When[os == "Linux" || os == "Windows"]
+@When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
 private var macroHostDispatchError: Option<String> = None
 
-@When[os == "Linux" || os == "Windows"]
-private func RegisterMacroHostDispatch(handle: RuntimeHandle): Option<String> {
-    if (!handle.opened) {
-        return Some("cannot register macro host dispatch on a closed std.ast handle")
-    }
-    let symbol = GetMethodPointer(handle, "CJ_MacroCall_RegisterHostCallbacks")
+@When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
+private func RegisterMacroHostDispatchSymbol(symbol: CPointer<Unit>): Option<String> {
     if (symbol.isNull()) {
         return Some("the loaded std.ast link map does not export CJ_MacroCall_RegisterHostCallbacks; " +
             "macro evaluation requires the host-dispatch enabled std.ast library shipped with this compiler")
@@ -659,10 +661,51 @@ private func RegisterMacroHostDispatch(handle: RuntimeHandle): Option<String> {
     return None
 }
 
+@When[os == "Linux" || os == "Windows" || os == "macOS" || os == "iOS"]
+private func RegisterMacroHostDispatch(handle: RuntimeHandle): Option<String> {
+    if (!handle.opened) {
+        return Some("cannot register macro host dispatch on a closed std.ast handle")
+    }
+    let symbol = GetMethodPointer(handle, "CJ_MacroCall_RegisterHostCallbacks")
+    return RegisterMacroHostDispatchSymbol(symbol)
+}
+
 @When[os == "Windows"]
 private func TryRegisterMacroHostDispatch(): Option<String> {
     let handle = OpenSymbolTable(STD_AST_LIBRARY_NAME)
     return RegisterMacroHostDispatch(handle)
+}
+
+@When[os == "macOS" || os == "iOS"]
+private func TryRegisterMacroHostDispatch(): Option<String> {
+    // Darwin uses Mach-O two-level namespace, so libcangjie-std-ast.dylib binds
+    // CJ_AST_* to itself rather than interposing the compiler's adapters.
+    // Register the host callback table in the loaded std.ast image before
+    // invoking any macro entry.
+    var symbol = CPointer<Unit>()
+    for (opened in GetOpenedLibHandles()) {
+        symbol = GetMethodPointer(opened, "CJ_MacroCall_RegisterHostCallbacks")
+        if (!symbol.isNull()) {
+            break
+        }
+    }
+    if (symbol.isNull()) {
+        try (symName = unsafe { LibC.mallocCString("CJ_MacroCall_RegisterHostCallbacks") }.asResource()) {
+            let globalHandle = unsafe { dlopen(CString(CPointer<UInt8>()), DARWIN_RTLD_LAZY_GLOBAL) }
+            if (!globalHandle.isNull()) {
+                symbol = unsafe { dlsym(globalHandle, symName.value) }
+            }
+            if (symbol.isNull()) {
+                try (libName = unsafe { LibC.mallocCString(STD_AST_LIBRARY_NAME) }.asResource()) {
+                    let astHandle = unsafe { dlopen(libName.value, DARWIN_RTLD_LAZY_GLOBAL) }
+                    if (!astHandle.isNull()) {
+                        symbol = unsafe { dlsym(astHandle, symName.value) }
+                    }
+                }
+            }
+        }
+    }
+    return RegisterMacroHostDispatchSymbol(symbol)
 }
 
 // Linux macros are loaded with dlmopen into the admission runtime's link map.
@@ -687,18 +730,21 @@ func RegisterMacroHostDispatchInNamespace(handle: RuntimeHandle): Option<String>
 // text. Failing closed here keeps the C++ implementations inside
 // libcangjie-std-ast from ever reinterpreting the selfhost registry handle as
 // a MacroCall pointer.
-@When[os == "Windows"]
+@When[os == "Windows" || os == "macOS" || os == "iOS"]
 func EnsureMacroHostDispatchRegistered(): Option<String> {
     return synchronized(macroHostDispatchLock) {
-        if (!macroHostDispatchDone) {
-            macroHostDispatchError = TryRegisterMacroHostDispatch()
+        if (macroHostDispatchDone) {
+            return None
+        }
+        let err = TryRegisterMacroHostDispatch()
+        if (err.isNone()) {
             macroHostDispatchDone = true
         }
-        macroHostDispatchError
+        err
     }
 }
 
-@When[os != "Windows"]
+@When[os != "Windows" && os != "macOS" && os != "iOS"]
 func EnsureMacroHostDispatchRegistered(): Option<String> {
     return None
 }

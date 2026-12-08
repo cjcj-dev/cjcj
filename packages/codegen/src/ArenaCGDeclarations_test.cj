@@ -6,7 +6,7 @@ import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
-import cjcj::option.{ArchType, GlobalOptions, OSType, TripleInfo}
+import cjcj::option.{ArchType, GlobalOptions, OSType, TripleInfo, Vendor}
 
 foreign {
     func LLVMPrintValueToString(value: LLVMValueRef): CString
@@ -1079,5 +1079,104 @@ class ArenaCGDeclarationsTest {
             }
         }
         @Expect(counts.toArray(), [2u32, 0u32])
+    }
+
+    @TestCase
+    func appleAarch64CffiAndMacX64LtoDataLayoutFromAnyHost(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let pkg = builder.CreatePackage("apple_abi")
+        let mixedDef = builder.CreateStructDef(pkg.GetName(), "Mixed")
+        pkg.AddStruct(mixedDef)
+        mixedDef.AddInstanceVar(MemberVarInfo("a", builder.context.GetInt32Ty()))
+        mixedDef.AddInstanceVar(MemberVarInfo("b", builder.context.GetFloat64Ty()))
+        let mixedTy = builder.context.GetStructTy(mixedDef, ArrayList<Type>())
+        mixedDef.SetType(mixedTy)
+
+        let hfaDef = builder.CreateStructDef(pkg.GetName(), "Vec3f")
+        pkg.AddStruct(hfaDef)
+        hfaDef.AddInstanceVar(MemberVarInfo("x", builder.context.GetFloat32Ty()))
+        hfaDef.AddInstanceVar(MemberVarInfo("y", builder.context.GetFloat32Ty()))
+        hfaDef.AddInstanceVar(MemberVarInfo("z", builder.context.GetFloat32Ty()))
+        let hfaTy = builder.context.GetStructTy(hfaDef, ArrayList<Type>())
+        hfaDef.SetType(hfaTy)
+
+        let sig = builder.context.GetFuncTy(ArrayList<Type>([mixedTy, hfaTy]), hfaTy, isCFunc: true)
+        let fnDecl = builder.CreateFunction(sig, "apple_cfunc", packageName: pkg.GetName())
+        fnDecl.EnableAttr(Attribute.FOREIGN)
+
+        let arena = BuildArenaPhase5BPackage(pkg)
+        for (os in [OSType.DARWIN, OSType.IOS]) {
+            let target = TripleInfo()
+            target.vendor = Vendor.APPLE
+            target.arch = ArchType.AARCH64
+            target.os = os
+            let options = GlobalOptions()
+            options.target = target
+            try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("apple_abi", ctx),
+                data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(target)).getOrThrow()) {
+                let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(arena), ctx, data, target)
+                let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+                let id = arena.typeArena.ImportFunctionDecl(fnDecl)
+                let fn = emitter.TryDeclareFunction(id).getOrThrow()
+                let fnTy = unsafe { LLVMGlobalGetValueType(fn) }
+                @Expect(unsafe { LLVMCountParamTypes(fnTy) }, 2u32)
+                let printed = Print(fnTy)
+                @Expect(printed.contains("[2 x i64]"))
+                @Expect(printed.contains("[3 x float]"))
+                @Expect(!HasAttributeAtIndex(fn, 1u32, "byval"))
+                @Expect(!HasAttributeAtIndex(fn, 2u32, "byval"))
+            }
+        }
+
+        let macX64 = TripleInfo()
+        macX64.vendor = Vendor.APPLE
+        macX64.arch = ArchType.X86_64
+        macX64.os = OSType.DARWIN
+        @Expect(CGModule.GetDataLayoutString(macX64, isLTO: true),
+            "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128")
+        @Expect(CGModule.GetDataLayoutString(macX64, isLTO: false),
+            "e-m:e-i64:64-f80:128-n8:16:32:64-S128")
+
+        for ((arch, os, expectedPtrSize) in [(ArchType.WASM32, OSType.WASI, 4),
+            (ArchType.ARM32, OSType.LINUX, 4), (ArchType.X86_64, OSType.LINUX, 8)]) {
+            let targetOpts = GlobalOptions()
+            targetOpts.target.arch = arch
+            targetOpts.target.os = os
+            let tPkg = builder.CreatePackage("ptr_width_pkg")
+            let clsDef = builder.CreateClass(INVALID_LOCATION, "Box", "Box", tPkg.GetName(), true, false)
+            let clsTy = builder.context.GetClassTy(clsDef, ArrayList<Type>())
+            clsDef.SetType(clsTy)
+            let refTy = builder.context.GetRefTy(clsTy)
+            let tCtx = TestCodeGenContext(CHIRData(builder.context, tPkg), targetOpts, false, DiagnosticEngine())
+            let tMod = CGModule(SubCHIRPackage(1), tCtx)
+            try {
+                let intNativeCG = CGType.GetOrCreate(tMod, builder.context.GetIntNativeTy())
+                let uintNativeCG = CGType.GetOrCreate(tMod, builder.context.GetUIntNativeTy())
+                @Expect(intNativeCG.GetSize(), Some(expectedPtrSize))
+                @Expect(intNativeCG.GetAlign(), Some(expectedPtrSize))
+                @Expect(uintNativeCG.GetSize(), Some(expectedPtrSize))
+                @Expect(uintNativeCG.GetAlign(), Some(expectedPtrSize))
+
+                let irBuilder = IRBuilder2(tMod)
+                try {
+                    let refCG = CGType.GetOrCreate(tMod, refTy)
+                    let sizeVal = irBuilder.GetSize32(refTy, refCG)
+                    @Expect(unsafe { LLVMConstIntGetZExtValue(sizeVal) }, UInt64(expectedPtrSize))
+
+                    let fnTy = unsafe { LLVMFunctionType(LLVMVoidTypeInContext(tMod.GetLLVMContext().raw), CPointer<LLVMTypeRef>(), 0u32, 0) }
+                    try (fnName = unsafe { LibC.mallocCString("payload_probe") }.asResource(),
+                        bbName = unsafe { LibC.mallocCString("entry") }.asResource()) {
+                        let dummyFn = unsafe { LLVMAddFunction(tMod.GetLLVMModule().getOrThrow().raw, fnName.value, fnTy) }
+                        let entryBb = unsafe { LLVMAppendBasicBlockInContext(tMod.GetLLVMContext().raw, dummyFn, bbName.value) }
+                        irBuilder.SetInsertPoint(entryBb)
+                        let nullObj = irBuilder.CallIntrinsicNull()
+                        let payloadGep = irBuilder.GetPayloadFromObject(nullObj)
+                        let gepText = ValueText(payloadGep)
+                        let expectedIdx = if (expectedPtrSize == 4) { "i32 2" } else { "i32 1" }
+                        @Expect(gepText.contains(expectedIdx))
+                    }
+                } finally { irBuilder.close() }
+            } finally { tMod.Clear() }
+        }
     }
 }

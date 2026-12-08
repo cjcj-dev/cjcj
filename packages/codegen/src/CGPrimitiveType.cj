@@ -26,7 +26,10 @@ public class CGPrimitiveType <: CGType {
     }
 
     protected override func CalculateSizeAndAlign(): Unit {
-        if (let Some(numTy) <- (chirType as NumericType)) {
+        let kind = chirType.GetTypeKind()
+        if (kind == TypeKind.TYPE_INT_NATIVE || kind == TypeKind.TYPE_UINT_NATIVE) {
+            size = if (cgCtx.GetCompileOptions().target.Is32BitPointer()) { 4 } else { 8 }
+        } else if (let Some(numTy) <- (chirType as NumericType)) {
             size = Int64(numTy.GetBitness() / 8u64)
         } else if (chirType.IsRune()) {
             size = 4

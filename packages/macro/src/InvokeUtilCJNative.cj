@@ -28,6 +28,7 @@ extend MacroCall {
             }
             return false
         }
+        SetOpenedLibHandles(handle)
         if (let Some(message) <- EnsureMacroHostDispatchRegistered()) {
             status = MacroEvalStatus.FAIL
             if (let Some(instance) <- ci) {
@@ -36,7 +37,6 @@ extend MacroCall {
             return false
         }
         let method = GetMethodPointer(handle, methodName)
-        SetOpenedLibHandles(handle)
         if (!method.isNull()) {
             invokeFuncName = methodName
             invokeFunc = method

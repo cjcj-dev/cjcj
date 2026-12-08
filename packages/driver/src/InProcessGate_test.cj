@@ -3,7 +3,7 @@ package cjcj::driver
 import cjcj::frontend.{CompileStage, CompilerInvocation, DiagnosticEngine, GlobalOptions as FrontendGlobalOptions,
     InProcessBackendConfig}
 import cjcj::frontend_tool.DefaultCompilerInstance
-import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64}
+import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, Vendor}
 import std.collection.ArrayList
 import std.env.{getVariable, removeVariable, setVariable}
 import std.fs.{Directory, File, removeIfExists}
@@ -283,6 +283,20 @@ class InProcessGateTest {
         @Expect(arm.clArgs.contains("--cj-safepoint-outline=false"))
         opts.target.arch = ArchType.AARCH64
         opts.target.os = OSType.IOS
-        @Expect(BuildInProcessBackendConfig(opts).codeModel, 1i32)
+        let iosCfg = BuildInProcessBackendConfig(opts)
+        @Expect(iosCfg.codeModel, 1i32)
+        @Expect(iosCfg.clArgs.contains("--cj-stack-grow=false"))
+
+        let darwinOpts = DriverOptions()
+        darwinOpts.target.vendor = Vendor.APPLE
+        darwinOpts.target.arch = ArchType.AARCH64
+        darwinOpts.target.os = OSType.DARWIN
+        @Expect(BuildInProcessBackendConfig(darwinOpts).clArgs.contains("--cj-stack-grow=false"))
+
+        let linuxOpts = DriverOptions()
+        linuxOpts.target.arch = ArchType.X86_64
+        linuxOpts.target.os = OSType.LINUX
+        linuxOpts.target.env = EnvironmentType.GNU
+        @Expect(!BuildInProcessBackendConfig(linuxOpts).clArgs.contains("--cj-stack-grow=false"))
     }
 }
