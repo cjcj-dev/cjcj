@@ -7,10 +7,6 @@ import std.convert.*
 import std.sync.*
 import std.time.*
 
-foreign {
-    func perror(message: CString): Unit
-}
-
 @When[os == "Linux"]
 @C
 struct FdSet {
@@ -64,6 +60,26 @@ foreign {
     func write(fd: Int32, buf: CPointer<UInt8>, count: UIntNative): IntNative
     func select(nfds: Int32, readfds: CPointer<FdSet>, writefds: CPointer<FdSet>,
         exceptfds: CPointer<FdSet>, timeout: CPointer<Timeval>): Int32
+}
+
+@When[os == "Linux"]
+foreign {
+    func __errno_location(): CPointer<Int32>
+}
+
+@When[os == "macOS" || os == "iOS"]
+foreign {
+    func __error(): CPointer<Int32>
+}
+
+@When[os == "Linux"]
+internal func GetPosixPipeErrno(): Int32 {
+    return unsafe { __errno_location().read() }
+}
+
+@When[os == "macOS" || os == "iOS"]
+internal func GetPosixPipeErrno(): Int32 {
+    return unsafe { __error().read() }
 }
 
 @When[os == "Windows"]
@@ -1272,9 +1288,6 @@ public class MacroProcMsger {
         try (sizePtr = LibC.malloc<UIntNative>().asResource()) {
             unsafe { sizePtr.value.write(sumSize) }
             if (!WriteToSrvPipe(CPointer<UInt8>(sizePtr.value), UIntNative(sizeOf<UIntNative>()))) {
-                try (message = unsafe { LibC.mallocCString("WriteToSrvPipe") }.asResource()) {
-                    unsafe { perror(message.value) }
-                }
                 pipeError.store(true)
                 return false
             }
@@ -1292,9 +1305,6 @@ public class MacroProcMsger {
                 let curNum = if (slice == msgNum - 1) { lastSize } else { msgSliceLen }
                 let slicePtr = unsafe { msgPtr.value + slice * msgSliceLen }
                 if (!WriteToSrvPipe(slicePtr, UIntNative(curNum))) {
-                    try (message = unsafe { LibC.mallocCString("WriteToSrvPipe") }.asResource()) {
-                        unsafe { perror(message.value) }
-                    }
                     pipeError.store(true)
                     return false
                 }
@@ -1312,18 +1322,13 @@ public class MacroProcMsger {
         var msgSize: UIntNative = 0
         try (sizePtr = LibC.malloc<UIntNative>().asResource()) {
             if (!ReadFromSrvPipe(CPointer<UInt8>(sizePtr.value), UIntNative(sizeOf<UIntNative>()))) {
-                try (message = unsafe { LibC.mallocCString("ReadFromSrvPipe") }.asResource()) {
-                    unsafe { perror(message.value) }
-                }
                 pipeError.store(true)
                 return false
             }
             msgSize = unsafe { sizePtr.value.read() }
         }
         if (msgSize == 0) {
-            try (message = unsafe { LibC.mallocCString("ReadFromSrvPipe size err") }.asResource()) {
-                unsafe { perror(message.value) }
-            }
+            Errorln("ReadFromSrvPipe size err")
             pipeError.store(true)
             return false
         }
@@ -1337,9 +1342,6 @@ public class MacroProcMsger {
                 let curNum = if (slice == msgNum - 1) { lastSize } else { msgSliceLen }
                 let slicePtr = unsafe { msgPtr.value + slice * msgSliceLen }
                 if (!ReadFromSrvPipe(slicePtr, UIntNative(curNum))) {
-                    try (message = unsafe { LibC.mallocCString("ReadFromSrvPipe") }.asResource()) {
-                        unsafe { perror(message.value) }
-                    }
                     pipeError.store(true)
                     return false
                 }
@@ -1370,7 +1372,8 @@ public class MacroProcMsger {
             try (totalBytesAvail = LibC.malloc<UInt32>().asResource()) {
                 if (unsafe { PeekNamedPipe(hParentRead, CPointer<UInt8>(), 0u32, CPointer<UInt32>(),
                     totalBytesAvail.value, CPointer<UInt32>()) } == 0) {
-                    Errorln("PeekNamedPipe failed with error " + unsafe { GetLastError() }.toString())
+                    let err = unsafe { GetLastError() }
+                    Errorln("PeekNamedPipe failed with error " + err.toString())
                     return false
                 }
                 if (unsafe { totalBytesAvail.value.read() } == 0u32) {
@@ -1400,18 +1403,15 @@ public class MacroProcMsger {
                 let ret = unsafe { select(readFd + 1, readset.value, CPointer<FdSet>(), CPointer<FdSet>(),
                     timeout.value) }
                 if (ret == -1) {
-                    try (message = unsafe { LibC.mallocCString("srv proc select pipe fail, stop read.") }.asResource()) {
-                        unsafe { perror(message.value) }
-                    }
+                    let err = GetPosixPipeErrno()
+                    Errorln(MacroProcMsger.FormatPosixPipeIOError("srv proc select pipe fail, stop read.", err, false))
                     return false
                 } else if (ret == 0) {
                     return true
                 } else if (FD_ISSET(readFd, readset.value)) {
                     continue
                 } else {
-                    try (message = unsafe { LibC.mallocCString("srv proc FD_ISSET fail, stop read.") }.asResource()) {
-                        unsafe { perror(message.value) }
-                    }
+                    Errorln("srv proc FD_ISSET fail, stop read.")
                     return false
                 }
             }
@@ -1476,9 +1476,6 @@ public class MacroProcMsger {
         try (sizePtr = LibC.malloc<UIntNative>().asResource()) {
             unsafe { sizePtr.value.write(sumSize) }
             if (!WriteToClientPipe(CPointer<UInt8>(sizePtr.value), UIntNative(sizeOf<UIntNative>()))) {
-                try (message = unsafe { LibC.mallocCString("WriteToClientPipe") }.asResource()) {
-                    unsafe { perror(message.value) }
-                }
                 return false
             }
         }
@@ -1495,9 +1492,6 @@ public class MacroProcMsger {
                 let curNum = if (slice == msgNum - 1) { lastSize } else { msgSliceLen }
                 let slicePtr = unsafe { msgPtr.value + slice * msgSliceLen }
                 if (!WriteToClientPipe(slicePtr, UIntNative(curNum))) {
-                    try (message = unsafe { LibC.mallocCString("WriteToClientPipe") }.asResource()) {
-                        unsafe { perror(message.value) }
-                    }
                     return false
                 }
                 slice++
@@ -1511,9 +1505,6 @@ public class MacroProcMsger {
         var msgSize: UIntNative = 0
         try (sizePtr = LibC.malloc<UIntNative>().asResource()) {
             if (!ReadFromClientPipe(CPointer<UInt8>(sizePtr.value), UIntNative(sizeOf<UIntNative>()))) {
-                try (message = unsafe { LibC.mallocCString("ReadFromClientPipe") }.asResource()) {
-                    unsafe { perror(message.value) }
-                }
                 return false
             }
             msgSize = unsafe { sizePtr.value.read() }
@@ -1532,9 +1523,6 @@ public class MacroProcMsger {
                 let curNum = if (slice == msgNum - 1) { lastSize } else { msgSliceLen }
                 let slicePtr = unsafe { msgPtr.value + slice * msgSliceLen }
                 if (!ReadFromClientPipe(slicePtr, UIntNative(curNum))) {
-                    try (message = unsafe { LibC.mallocCString("ReadFromClientPipe") }.asResource()) {
-                        unsafe { perror(message.value) }
-                    }
                     return false
                 }
                 slice++
@@ -1550,13 +1538,16 @@ public class MacroProcMsger {
         return true
     }
 
-    @When[os == "Windows"]
-    private static func WriteAllWindowsPipe(handle: CPointer<Unit>, buf: CPointer<UInt8>, size: UIntNative): Bool {
+    internal static func TransferAllWindowsPipe(
+        buf: CPointer<UInt8>,
+        size: UIntNative,
+        transfer: (CPointer<UInt8>, UInt32, CPointer<UInt32>) -> Int32
+    ): Bool {
         if (size == 0) {
             return true
         }
-        try (written = LibC.malloc<UInt32>().asResource()) {
-            if (written.value.isNull()) {
+        try (transferred = LibC.malloc<UInt32>().asResource()) {
+            if (transferred.value.isNull()) {
                 return false
             }
             var curBuf = buf
@@ -1567,123 +1558,171 @@ public class MacroProcMsger {
                 } else {
                     UInt32(remaining)
                 }
-                unsafe { written.value.write(0u32) }
-                if (unsafe { WriteFile(handle, curBuf, chunk, written.value, CPointer<Unit>()) } == 0) {
+                unsafe { transferred.value.write(0u32) }
+                if (transfer(curBuf, chunk, transferred.value) == 0) {
                     return false
                 }
-                let n = UIntNative(unsafe { written.value.read() })
-                if (n == 0 || n > remaining) {
+                let n = UIntNative(unsafe { transferred.value.read() })
+                if (n == 0 || n > UIntNative(chunk)) {
                     return false
                 }
                 remaining -= n
                 curBuf = unsafe { curBuf + Int64(n) }
             }
-            return true
         }
+        return true
     }
 
-    @When[os == "Windows"]
-    private static func ReadAllWindowsPipe(handle: CPointer<Unit>, buf: CPointer<UInt8>, size: UIntNative): Bool {
+    internal static func FormatWindowsPipeIOError(op: String, apiFailed: Bool, errCode: UInt32): String {
+        if (apiFailed) {
+            return op + " failed with error " + errCode.toString()
+        }
+        return op + " failed: short or invalid pipe transfer"
+    }
+
+    internal static func FormatPosixPipeIOError(op: String, err: Int32, isEof: Bool): String {
+        if (isEof) {
+            return op + ": unexpected EOF"
+        }
+        if (err != 0i32) {
+            return op + " failed with errno " + err.toString()
+        }
+        return op + " failed: short or invalid pipe transfer"
+    }
+
+    internal static func TransferAllPosixPipe(
+        buf: CPointer<UInt8>,
+        size: UIntNative,
+        isRead: Bool,
+        transfer: (CPointer<UInt8>, UIntNative) -> IntNative,
+        getErrno: () -> Int32
+    ): (Bool, Int32, Bool) {
         if (size == 0) {
-            return true
+            return (true, 0i32, false)
         }
-        try (readBytes = LibC.malloc<UInt32>().asResource()) {
-            if (readBytes.value.isNull()) {
-                return false
+        var curBuf = buf
+        var remaining = size
+        while (remaining > 0) {
+            let res = transfer(curBuf, remaining)
+            if (res < 0) {
+                let err = getErrno()
+                return (false, err, false)
             }
-            var curBuf = buf
-            var remaining = size
-            while (remaining > 0) {
-                let chunk: UInt32 = if (remaining > UIntNative(0x7fffffffu32)) {
-                    0x7fffffffu32
-                } else {
-                    UInt32(remaining)
-                }
-                unsafe { readBytes.value.write(0u32) }
-                if (unsafe { ReadFile(handle, curBuf, chunk, readBytes.value, CPointer<Unit>()) } == 0) {
-                    return false
-                }
-                let n = UIntNative(unsafe { readBytes.value.read() })
-                if (n == 0 || n > remaining) {
-                    return false
-                }
-                remaining -= n
-                curBuf = unsafe { curBuf + Int64(n) }
+            if (res == 0) {
+                return (false, 0i32, isRead)
             }
-            return true
+            let n = UIntNative(res)
+            if (n > remaining) {
+                return (false, 0i32, false)
+            }
+            remaining -= n
+            curBuf = unsafe { curBuf + Int64(res) }
         }
+        return (true, 0i32, false)
+    }
+
+    @When[os == "Windows"]
+    private static func WriteAllWindowsPipe(handle: CPointer<Unit>, buf: CPointer<UInt8>, size: UIntNative, op: String): Bool {
+        let savedErr = [0u32]
+        let apiFailed = [false]
+        let ok = TransferAllWindowsPipe(buf, size, { curBuf, chunk, written =>
+            let res = unsafe { WriteFile(handle, curBuf, chunk, written, CPointer<Unit>()) }
+            if (res == 0) {
+                savedErr[0] = unsafe { GetLastError() }
+                apiFailed[0] = true
+            }
+            return res
+        })
+        if (!ok) {
+            Errorln(FormatWindowsPipeIOError(op, apiFailed[0], savedErr[0]))
+        }
+        return ok
+    }
+
+    @When[os == "Windows"]
+    private static func ReadAllWindowsPipe(handle: CPointer<Unit>, buf: CPointer<UInt8>, size: UIntNative, op: String): Bool {
+        let savedErr = [0u32]
+        let apiFailed = [false]
+        let ok = TransferAllWindowsPipe(buf, size, { curBuf, chunk, readBytes =>
+            let res = unsafe { ReadFile(handle, curBuf, chunk, readBytes, CPointer<Unit>()) }
+            if (res == 0) {
+                savedErr[0] = unsafe { GetLastError() }
+                apiFailed[0] = true
+            }
+            return res
+        })
+        if (!ok) {
+            Errorln(FormatWindowsPipeIOError(op, apiFailed[0], savedErr[0]))
+        }
+        return ok
     }
 
     @When[os == "Windows"]
     private func WriteToSrvPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        return WriteAllWindowsPipe(hParentWrite, buf, size)
+        return WriteAllWindowsPipe(hParentWrite, buf, size, "WriteToSrvPipe")
     }
 
     @When[os != "Windows"]
     private func WriteToSrvPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        var writeBuf = buf
-        var writeSize = size
-        var res = unsafe { write((pipefdP2C + 1).read(), writeBuf, writeSize) }
-        while (res >= 0 && res < IntNative(writeSize)) {
-            writeSize -= UIntNative(res)
-            writeBuf = unsafe { writeBuf + Int64(res) }
-            res = unsafe { write((pipefdP2C + 1).read(), writeBuf, writeSize) }
+        let fd = unsafe { (pipefdP2C + 1).read() }
+        let (ok, err, isEof) = TransferAllPosixPipe(buf, size, false, { curBuf, rem =>
+            unsafe { write(fd, curBuf, rem) }
+        }, { => GetPosixPipeErrno() })
+        if (!ok) {
+            Errorln(FormatPosixPipeIOError("WriteToSrvPipe", err, isEof))
         }
-        return res >= 0
+        return ok
     }
 
     @When[os == "Windows"]
     private func ReadFromSrvPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        return ReadAllWindowsPipe(hParentRead, buf, size)
+        return ReadAllWindowsPipe(hParentRead, buf, size, "ReadFromSrvPipe")
     }
 
     @When[os != "Windows"]
     private func ReadFromSrvPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        var readBuf = buf
-        var readSize = size
-        var res = unsafe { read(pipefdC2P.read(), readBuf, readSize) }
-        while (res > 0 && res < IntNative(readSize)) {
-            readSize -= UIntNative(res)
-            readBuf = unsafe { readBuf + Int64(res) }
-            res = unsafe { read(pipefdC2P.read(), readBuf, readSize) }
+        let fd = unsafe { pipefdC2P.read() }
+        let (ok, err, isEof) = TransferAllPosixPipe(buf, size, true, { curBuf, rem =>
+            unsafe { read(fd, curBuf, rem) }
+        }, { => GetPosixPipeErrno() })
+        if (!ok) {
+            Errorln(FormatPosixPipeIOError("ReadFromSrvPipe", err, isEof))
         }
-        return res > 0
+        return ok
     }
 
     @When[os == "Windows"]
     private func WriteToClientPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        return WriteAllWindowsPipe(hChildWrite, buf, size)
+        return WriteAllWindowsPipe(hChildWrite, buf, size, "WriteToClientPipe")
     }
 
     @When[os != "Windows"]
     private func WriteToClientPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        var writeBuf = buf
-        var writeSize = size
-        var res = unsafe { write((pipefdC2P + 1).read(), writeBuf, writeSize) }
-        while (res >= 0 && res < IntNative(writeSize)) {
-            writeSize -= UIntNative(res)
-            writeBuf = unsafe { writeBuf + Int64(res) }
-            res = unsafe { write((pipefdC2P + 1).read(), writeBuf, writeSize) }
+        let fd = unsafe { (pipefdC2P + 1).read() }
+        let (ok, err, isEof) = TransferAllPosixPipe(buf, size, false, { curBuf, rem =>
+            unsafe { write(fd, curBuf, rem) }
+        }, { => GetPosixPipeErrno() })
+        if (!ok) {
+            Errorln(FormatPosixPipeIOError("WriteToClientPipe", err, isEof))
         }
-        return res >= 0
+        return ok
     }
 
     @When[os == "Windows"]
     private func ReadFromClientPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        return ReadAllWindowsPipe(hChildRead, buf, size)
+        return ReadAllWindowsPipe(hChildRead, buf, size, "ReadFromClientPipe")
     }
 
     @When[os != "Windows"]
     private func ReadFromClientPipe(buf: CPointer<UInt8>, size: UIntNative): Bool {
-        var readBuf = buf
-        var readSize = size
-        var res = unsafe { read(pipefdP2C.read(), readBuf, readSize) }
-        while (res > 0 && res < IntNative(readSize)) {
-            readSize -= UIntNative(res)
-            readBuf = unsafe { readBuf + Int64(res) }
-            res = unsafe { read(pipefdP2C.read(), readBuf, readSize) }
+        let fd = unsafe { pipefdP2C.read() }
+        let (ok, err, isEof) = TransferAllPosixPipe(buf, size, true, { curBuf, rem =>
+            unsafe { read(fd, curBuf, rem) }
+        }, { => GetPosixPipeErrno() })
+        if (!ok) {
+            Errorln(FormatPosixPipeIOError("ReadFromClientPipe", err, isEof))
         }
-        return res > 0
+        return ok
     }
 
 }

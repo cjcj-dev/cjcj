@@ -125,8 +125,16 @@ extend MacroEvaluation {
         useChildProcess = false
         let msger = MacroProcMsger.GetInstance()
         unsafe {
-            let _ = close((msger.pipefdP2C + 1).read())
-            let _ = close(msger.pipefdC2P.read())
+            let parentWriteFd = (msger.pipefdP2C + 1).read()
+            if (parentWriteFd >= 0) {
+                let _ = close(parentWriteFd)
+                (msger.pipefdP2C + 1).write(-1)
+            }
+            let parentReadFd = msger.pipefdC2P.read()
+            if (parentReadFd >= 0) {
+                let _ = close(parentReadFd)
+                msger.pipefdC2P.write(-1)
+            }
         }
         var failed = false
         try {
