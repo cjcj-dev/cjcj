@@ -76,7 +76,7 @@ function toggleArgs(args){
 }
 
 test('runtime pin supplies the stdlib build switches',()=>{
-  assert.equal(loadPins().repos.runtime.sha,'51ecc1f3ee671c64bdfaf91346cde855fe52b78e');
+  assert.equal(loadPins().repos.runtime.sha,'502be1a22e46b54aacf45644b38a6302ecd89ca1');
 });
 
 for(const [stage,flags] of [['std-bootstrap',fastFlags],['stage1-std',fastFlags],['stage3-std',[]]]){

@@ -5,7 +5,7 @@ import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Position as BasicPosition
-import cjcj::utils.{CJC_ABORT, CJC_ASSERT, OverflowStrategy, OverflowStrategyIndex}
+import cjcj::utils.{CJC_ABORT, CJC_ASSERT, OverflowStrategy}
 import std.collection.*
 
 public class BCHIRInterpreter {
@@ -391,7 +391,11 @@ public class BCHIRInterpreter {
                     return Finish(IException(InterpreterValue.MakeInvalid()))
                 }
             } else if (IsUnaryOp(opCode)) {
-                if (!EvaluateUnary(opCode, pc)) {
+                let typeKind = TypeKindFromCell(code.Get(pc + 1)) ??
+                    return Finish(IException(InterpreterValue.MakeInvalid()))
+                let strategy = OverflowStrategyFromCell(code.Get(pc + 2)) ??
+                    return Finish(IException(InterpreterValue.MakeInvalid()))
+                if (!EvaluateUnary(opCode, pc, typeKind, strategy)) {
                     return Finish(IException(InterpreterValue.MakeInvalid()))
                 }
                 pc += 1 + GetOpCodeArgSize(opCode)
@@ -1060,32 +1064,57 @@ public class BCHIRInterpreter {
         return ISuccess(value)
     }
 
-    private func EvaluateUnary(opCode: OpCode, opIndex: Int64): Bool {
+    private func EvaluateUnary(opCode: OpCode, opIndex: Int64, typeKind: TypeKind,
+        strategy: OverflowStrategy): Bool {
         let operand = interpStack.ArgsPopIVal()
         if (operand.IsIntLike()) {
             let value = operand.GetInt()
-            let throwingNeg = opCode == OpCode.UN_NEG_EXC || (opCode == OpCode.UN_NEG &&
-                bchir.GetLinkedByteCode().Get(opIndex + 2) == OverflowStrategyIndex(OverflowStrategy.THROWING))
-            if (throwingNeg) {
-                let overflow = if (IsUnsignedIntegerValueKind(operand.kind)) { value != 0 } else {
-                    value == (Int64.Min >> (64 - IValUtils.SizeOf(operand.kind, is32BitPointer: is32BitPointer)))
-                }
-                if (overflow) {
-                    RaiseOverflowException(opIndex)
-                    return false
-                }
+            let effStrategy = if (opCode == OpCode.UN_NEG_EXC) {
+                OverflowStrategy.THROWING
+            } else {
+                strategy
             }
-            let result = match (opCode) {
+            let sizedKind = SizedIntegerKind(typeKind, is32BitPointer)
+            let isUnsigned = IsUnsignedIntegerTypeKind(sizedKind)
+            match (opCode) {
                 case OpCode.UN_NEG | OpCode.UN_NEG_EXC =>
-                    InterpreterValue.MakeInt(operand.kind, -value, is32BitPointer: is32BitPointer)
-                case OpCode.UN_BITNOT => InterpreterValue.MakeInt(operand.kind, -value - 1, is32BitPointer: is32BitPointer)
-                case OpCode.UN_INC => InterpreterValue.MakeInt(operand.kind, value + 1, is32BitPointer: is32BitPointer)
-                case OpCode.UN_DEC => InterpreterValue.MakeInt(operand.kind, value - 1, is32BitPointer: is32BitPointer)
-                case _ => InterpreterValue.MakeInvalid()
-            }
-            if (!result.IsInvalid()) {
-                interpStack.ArgsPush(result)
-                return true
+                    if (isUnsigned) {
+                        let checked = OverflowChecker.IsUIntOverflow(sizedKind, ExprKind.NEG,
+                            0u64, BCHIRUInt64FromCell(value), effStrategy)
+                        return PushIfNotOverflow(checked.isOverflow, BCHIRCellFromUInt64(checked.value),
+                            effStrategy, operand.kind, true, opIndex)
+                    }
+                    let checked = OverflowChecker.IsIntOverflow(sizedKind, ExprKind.NEG,
+                        0, value, effStrategy)
+                    return PushIfNotOverflow(checked.isOverflow, checked.value, effStrategy,
+                        operand.kind, false, opIndex)
+                case OpCode.UN_BITNOT =>
+                    interpStack.ArgsPush(InterpreterValue.MakeInt(operand.kind, !value,
+                        is32BitPointer: is32BitPointer))
+                    return true
+                case OpCode.UN_INC =>
+                    if (isUnsigned) {
+                        let checked = OverflowChecker.IsUIntOverflow(sizedKind, ExprKind.ADD,
+                            BCHIRUInt64FromCell(value), 1u64, effStrategy)
+                        return PushIfNotOverflow(checked.isOverflow, BCHIRCellFromUInt64(checked.value),
+                            effStrategy, operand.kind, true, opIndex)
+                    }
+                    let checked = OverflowChecker.IsIntOverflow(sizedKind, ExprKind.ADD,
+                        value, 1, effStrategy)
+                    return PushIfNotOverflow(checked.isOverflow, checked.value, effStrategy,
+                        operand.kind, false, opIndex)
+                case OpCode.UN_DEC =>
+                    if (isUnsigned) {
+                        let checked = OverflowChecker.IsUIntOverflow(sizedKind, ExprKind.SUB,
+                            BCHIRUInt64FromCell(value), 1u64, effStrategy)
+                        return PushIfNotOverflow(checked.isOverflow, BCHIRCellFromUInt64(checked.value),
+                            effStrategy, operand.kind, true, opIndex)
+                    }
+                    let checked = OverflowChecker.IsIntOverflow(sizedKind, ExprKind.SUB,
+                        value, 1, effStrategy)
+                    return PushIfNotOverflow(checked.isOverflow, checked.value, effStrategy,
+                        operand.kind, false, opIndex)
+                case _ => ()
             }
         }
         if (operand.IsFloatLike() && (opCode == OpCode.UN_NEG || opCode == OpCode.UN_NEG_EXC)) {

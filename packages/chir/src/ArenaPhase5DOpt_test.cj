@@ -1784,4 +1784,45 @@ class ArenaPhase5DOptTest {
         @Expect(affected.contains(1u32) && affected.contains(2u32))
         @Expect(map.AffectedBy(3).isEmpty())
     }
+
+    @TestCase
+    func interpreterUnaryHonorsOverflowStrategyAndBitNotAtInt64Min(): Unit {
+        let sat = OverflowStrategyIndex(OverflowStrategy.SATURATING)
+        let wrap = OverflowStrategyIndex(OverflowStrategy.WRAPPING)
+        let plain = OverflowStrategyIndex(OverflowStrategy.NA)
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+
+        // Saturating signed negation of Int8.Min -> 127 (not wrapped -128)
+        let sat8 = RunIntegerOp([(OpCode.INT8, Int64(Int8.Min))], OpCode.UN_NEG,
+            [TypeKindIndex(TypeKind.TYPE_INT8), sat], diag)
+        if (let ISuccess(v) <- sat8) { @Expect(v.GetInt(), 127i64) } else { @Expect(false) }
+
+        // Saturating unsigned negation of UInt8(1) -> 0 (not wrapped 255)
+        let satU8 = RunIntegerOp([(OpCode.UINT8, 1i64)], OpCode.UN_NEG,
+            [TypeKindIndex(TypeKind.TYPE_UINT8), sat], diag)
+        if (let ISuccess(v) <- satU8) { @Expect(v.GetInt(), 0i64) } else { @Expect(false) }
+
+        // Saturating unsigned negation of UInt64(1) -> 0 (not UInt64.Max)
+        let satU64 = RunIntegerOp([(OpCode.UINT64, 1i64)], OpCode.UN_NEG,
+            [TypeKindIndex(TypeKind.TYPE_UINT64), sat], diag)
+        if (let ISuccess(v) <- satU64) { @Expect(v.GetInt(), 0i64) } else { @Expect(false) }
+
+        // Saturating signed negation of Int64.Min -> Int64.Max (must not throw host OverflowException)
+        let sat64 = RunIntegerOp([(OpCode.INT64, Int64.Min)], OpCode.UN_NEG,
+            [TypeKindIndex(TypeKind.TYPE_INT64), sat], diag)
+        if (let ISuccess(v) <- sat64) { @Expect(v.GetInt(), Int64.Max) } else { @Expect(false) }
+
+        // Wrapping signed negation of Int64.Min -> Int64.Min (must not throw host OverflowException)
+        let wrap64 = RunIntegerOp([(OpCode.INT64, Int64.Min)], OpCode.UN_NEG,
+            [TypeKindIndex(TypeKind.TYPE_INT64), wrap], diag)
+        if (let ISuccess(v) <- wrap64) { @Expect(v.GetInt(), Int64.Min) } else { @Expect(false) }
+
+        // Bitwise NOT of Int64.Min -> Int64.Max (must not throw host OverflowException)
+        let not64 = RunIntegerOp([(OpCode.INT64, Int64.Min)], OpCode.UN_BITNOT,
+            [TypeKindIndex(TypeKind.TYPE_INT64), plain], diag)
+        if (let ISuccess(v) <- not64) { @Expect(v.GetInt(), Int64.Max) } else { @Expect(false) }
+
+        @Expect(diag.GetErrorCount(), 0)
+    }
 }
