@@ -4,7 +4,7 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.{
-    ASTMode, Attribute as AstAttr, Block as AstBlock, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy, ConstPattern,
+    ASTMode, ArrayExpr, ArrayTy, Attribute as AstAttr, Block as AstBlock, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy, ConstPattern,
     CreateArrayLit, CreateAssignExpr, CreateBinaryExpr, CreateBlock, CreateCallExpr, CreateFuncArg, CreateFuncBody,
     CreateFuncDecl, CreateFuncParam, CreateFuncParamList, CreateIfExpr, CreateLitConstExpr,
     CreateRefExpr, CreateRefType, CreateReturnExpr, CreateTupleAccess, CreateTupleLit, Decl, EnumDecl, EnumPattern, EnumTy, ExclaveExpr, Expr,
@@ -1275,5 +1275,106 @@ class ArenaAST2CHIRTest {
         @Expect(ArenaASTExecute(f, stats.arena, "run_cwc_foo1"), 1)
         @Expect(ArenaASTExecute(f, stats.arena, "run_cwc_foo2"), 2)
         @Expect(ArenaASTExecute(f, stats.arena, "run_dup_foo1"), 1)
+    }
+
+    @TestCase
+    public func varrayRepeatFuncAndTryRawArrayAllocateLowerCorrectly(): Unit {
+        let f = ArenaASTFixture()
+        let fnTy = FuncTy([f.intTy], f.intTy)
+        let varrayFnTy = VArrayTy(fnTy, 2)
+        let varrayIntTy = VArrayTy(f.intTy, 2)
+
+        // Subcase A (R6E-S3-1): VArray<(Int64)->Int64, $2>(repeat: fnParam) puts fnParam in operand 1 (item)
+        // and a null constant in operand 2 (initFunc); unnamed generator puts null in operand 1 and fnParam in operand 2.
+        let pRepeat = f.Parameter("fnParam", fnTy)
+        let repeatArg = CreateFuncArg(CreateRefExpr(pRepeat))
+        repeatArg.name = SrcIdentifier("repeat")
+        let repeatExpr = ArrayExpr()
+        repeatExpr.isValueArray = true
+        repeatExpr.SetTy(varrayFnTy)
+        repeatExpr.args.add(repeatArg)
+        f.Add("varray_repeat_func", [repeatExpr], varrayFnTy, params: [pRepeat])
+
+        let pGen = f.Parameter("gen", fnTy)
+        let genArg = CreateFuncArg(CreateRefExpr(pGen))
+        let genExpr = ArrayExpr()
+        genExpr.isValueArray = true
+        genExpr.SetTy(varrayIntTy)
+        genExpr.args.add(genArg)
+        f.Add("varray_gen_func", [genExpr], varrayIntTy, params: [pGen])
+
+        // Subcase B (R6E-S3-2): RawArray allocation inside try emits TRY_RAW_ARRAY_ALLOCATE; outside emits RAW_ARRAY_ALLOCATE.
+        let object = ClassDecl()
+        object.identifier = SrcIdentifier("Object")
+        object.body = ClassBody()
+        object.SetTy(ClassTy("Object", object, []))
+        f.Publish(object, "Object")
+
+        let rawIntTy = ArrayTy(f.intTy, 1u64)
+        let makeRawByItem = { sizeExpr: Expr =>
+            let arr = ArrayExpr()
+            arr.isValueArray = false
+            arr.SetTy(rawIntTy)
+            arr.args.add(CreateFuncArg(sizeExpr))
+            arr.args.add(CreateFuncArg(f.Integer(7)))
+            arr
+        }
+        let nTry = f.Parameter("n", f.intTy)
+        let tryExpr = TryExpr()
+        tryExpr.SetTy(f.intTy)
+        tryExpr.tryBlock = f.Block([makeRawByItem(CreateRefExpr(nTry)), f.Integer(1)], f.intTy)
+        let pat = WildcardPattern()
+        pat.SetTy(object.GetTy().getOrThrow())
+        tryExpr.catchPatterns.add(pat)
+        tryExpr.catchBlocks.add(f.Block([f.Integer(2)], f.intTy))
+        f.Add("raw_array_in_try", [tryExpr], f.intTy, params: [nTry])
+
+        let nPlain = f.Parameter("n", f.intTy)
+        f.Add("raw_array_plain", [makeRawByItem(CreateRefExpr(nPlain)), f.Integer(1)], f.intTy, params: [nPlain])
+
+        let (stats, _, _) = f.Build()
+        let isConstExpr = { body: ChirFuncArena, valId: ValId =>
+            var found = false
+            for (ei in 0..body.ExprCount()) {
+                let row = body.ReadExpr(ei)
+                if ((row.flags & ARENA_DELETED) == 0 && row.result == valId &&
+                    ArenaKind(body, ei) == ExprKind.CONSTANT) {
+                    found = true
+                }
+            }
+            found
+        }
+
+        let checkVArray = { fnName: String, expectItemConst: Bool, expectInitConst: Bool =>
+            let body = ArenaASTBody(stats.arena, fnName)
+            var seen = false
+            for (ei in 0..body.ExprCount()) {
+                let er = body.ReadExpr(ei)
+                if ((er.flags & ARENA_DELETED) == 0 && ArenaKind(body, ei) == ExprKind.VARRAY_BUILDER) {
+                    seen = true
+                    @Expect(isConstExpr(body, body.Operand(ei, 1u32)), expectItemConst)
+                    @Expect(isConstExpr(body, body.Operand(ei, 2u32)), expectInitConst)
+                }
+            }
+            @Expect(seen, true)
+        }
+        checkVArray("varray_repeat_func", false, true)
+        checkVArray("varray_gen_func", true, false)
+
+        let countKind = { fnName: String, targetKind: ExprKind =>
+            let body = ArenaASTBody(stats.arena, fnName)
+            var cnt = 0
+            for (ei in 0..body.ExprCount()) {
+                let er = body.ReadExpr(ei)
+                if ((er.flags & ARENA_DELETED) == 0 && ArenaKind(body, ei) == targetKind) {
+                    cnt += 1
+                }
+            }
+            cnt
+        }
+        @Expect(countKind("raw_array_in_try", ExprKind.TRY_RAW_ARRAY_ALLOCATE), 1)
+        @Expect(countKind("raw_array_in_try", ExprKind.RAW_ARRAY_ALLOCATE), 0)
+        @Expect(countKind("raw_array_plain", ExprKind.RAW_ARRAY_ALLOCATE), 1)
+        @Expect(countKind("raw_array_plain", ExprKind.TRY_RAW_ARRAY_ALLOCATE), 0)
     }
 }

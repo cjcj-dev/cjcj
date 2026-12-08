@@ -22,8 +22,11 @@ public open class Linux_CJNATIVE <: Gnu {
         }
         if (driverOptions.outputMode == OutputMode.EXECUTABLE ||
             driverOptions.outputMode == OutputMode.SHARED_LIB) {
-            tool.AppendArg("-dynamic-linker")
-            tool.AppendArg(GetDynamicLinkerPath(driverOptions.target))
+            let dynamicLinker = GetDynamicLinkerPath(driverOptions.target)
+            if (!dynamicLinker.isEmpty()) {
+                tool.AppendArg("-dynamic-linker")
+                tool.AppendArg(dynamicLinker)
+            }
         }
         return cjldScript
     }

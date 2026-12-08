@@ -74,6 +74,102 @@ public class WasmJsProviderPackager {
     }
 }
 
+private func readWasmUleb128(bytes: Array<UInt8>, start: Int64, limit: Int64): ?(Int64, Int64) {
+    var result: Int64 = 0
+    var shift: Int64 = 0
+    var pos = start
+    while (pos < limit && shift < 35) {
+        let b = Int64(bytes[pos])
+        pos += 1
+        if (shift == 28 && (b & 0xF0) != 0) {
+            return None
+        }
+        result |= (b & 0x7F) << shift
+        if ((b & 0x80) == 0) {
+            return Some((result, pos))
+        }
+        shift += 7
+    }
+    return None
+}
+
+private func readWasmImportedMemoryLimits(path: String): ?(Int64, Int64) {
+    if (path.isEmpty() || !exists(path)) { return None }
+    let info = FileInfo(path)
+    if (info.isSymbolicLink() || !info.isRegular()) { return None }
+    let bytes = File.readFrom(path)
+    if (bytes.size < 8 ||
+        bytes[0] != 0x00u8 || bytes[1] != 0x61u8 || bytes[2] != 0x73u8 || bytes[3] != 0x6Du8 ||
+        bytes[4] != 0x01u8 || bytes[5] != 0x00u8 || bytes[6] != 0x00u8 || bytes[7] != 0x00u8) {
+        return None
+    }
+    var pos: Int64 = 8
+    while (pos < bytes.size) {
+        let secId = bytes[pos]
+        pos += 1
+        let (secSize, bodyStart) = readWasmUleb128(bytes, pos, bytes.size) ?? return None
+        let secEnd = bodyStart + secSize
+        if (secSize < 0 || secEnd > bytes.size) { return None }
+        if (secId != 2u8) {
+            pos = secEnd
+            continue
+        }
+        var p = bodyStart
+        let (count, nextP) = readWasmUleb128(bytes, p, secEnd) ?? return None
+        p = nextP
+        for (_ in 0..count) {
+            let (modLen, p1) = readWasmUleb128(bytes, p, secEnd) ?? return None
+            if (modLen < 0 || p1 + modLen > secEnd) { return None }
+            let (nameLen, p2) = readWasmUleb128(bytes, p1 + modLen, secEnd) ?? return None
+            if (nameLen < 0 || p2 + nameLen + 1 > secEnd) { return None }
+            let kind = bytes[p2 + nameLen]
+            p = p2 + nameLen + 1
+            match (kind) {
+                case 0x00u8 => // func: typeidx
+                    let (_, np) = readWasmUleb128(bytes, p, secEnd) ?? return None
+                    p = np
+                case 0x01u8 => // table: reftype + limits
+                    if (p + 2 > secEnd) { return None }
+                    let tFlags = bytes[p + 1]
+                    let (_, pMin) = readWasmUleb128(bytes, p + 2, secEnd) ?? return None
+                    p = if ((tFlags & 0x01u8) != 0u8) {
+                        let (_, pMax) = readWasmUleb128(bytes, pMin, secEnd) ?? return None
+                        pMax
+                    } else {
+                        pMin
+                    }
+                case 0x02u8 => // memory: limits (bit 0 = hasMax, bit 1 = shared)
+                    if (p >= secEnd) { return None }
+                    let mFlags = bytes[p]
+                    if ((mFlags & 0xFCu8) != 0u8) { return None }
+                    let (minPages, pMin) = readWasmUleb128(bytes, p + 1, secEnd) ?? return None
+                    let maxPages = if ((mFlags & 0x01u8) != 0u8) {
+                        let (m, _) = readWasmUleb128(bytes, pMin, secEnd) ?? return None
+                        m
+                    } else if (minPages > 512) {
+                        minPages
+                    } else {
+                        512
+                    }
+                    if (minPages >= 0 && minPages <= maxPages && maxPages <= 65536) {
+                        return Some((minPages, maxPages))
+                    }
+                    return None
+                case 0x03u8 => // global: valtype + mut
+                    if (p + 2 > secEnd) { return None }
+                    p += 2
+                case 0x04u8 => // tag: attribute + typeidx
+                    if (p + 1 > secEnd) { return None }
+                    let (_, np) = readWasmUleb128(bytes, p + 1, secEnd) ?? return None
+                    p = np
+                case _ => return None
+            }
+        }
+        return None
+    }
+    return None
+}
+
 public class WasmJsBundleEmitter {
     public static func EmitBundle(output: String, record: WasmJsExportRecord, packages: Array<WasmJsAssetPackage>,
         manifest!: Bool = false): Unit {
@@ -111,7 +207,12 @@ public class WasmJsBundleEmitter {
     public static func EmitBundle(output: String, source: String, packages: Array<WasmJsAssetPackage>,
         mode!: ?String = None, threads!: Bool = false, jspi!: Bool = false, manifest!: Bool = false): Unit {
         let api = WasmJsExportRecord.Parse(source)
-        if (mode.isNone() && !threads && !jspi) { EmitBundle(output, api, packages, manifest: manifest); return }
+        let useThreads = threads || api.features.contains("threads")
+        let hasMemoryLimit = api.features.any { f => f.startsWith("memory=") }
+        if (mode.isNone() && !threads && !jspi && !(useThreads && !hasMemoryLimit)) {
+            EmitBundle(output, api, packages, manifest: manifest)
+            return
+        }
         let lines = ArrayList<String>([wasmJsHeader])
         var hasMode = false
         for (r in api.rows where r[0] != "features") {
@@ -128,7 +229,12 @@ public class WasmJsBundleEmitter {
         }
         let flags = ArrayList<String>(["features"])
         for (flag in api.features where flag != "jspi" && flag != "threads") { flags.add(flag) }
-        if (threads || api.features.contains("threads")) { flags.add("threads") }
+        if (useThreads) { flags.add("threads") }
+        if (useThreads && !hasMemoryLimit) {
+            if (let Some((minPages, maxPages)) <- readWasmImportedMemoryLimits(output)) {
+                flags.add("memory=${minPages}:${maxPages}")
+            }
+        }
         if (jspi || api.features.contains("jspi")) { flags.add("jspi") }
         if (flags.size > 1) { lines.add(String.join(flags.toArray(), delimiter: "\t")) }
         EmitBundle(output, WasmJsExportRecord.Parse(String.join(lines.toArray(), delimiter: "\n")), packages, manifest: manifest)

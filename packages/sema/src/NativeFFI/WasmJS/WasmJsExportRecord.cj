@@ -163,8 +163,8 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
     public let rows: Array<Array<String>>
     public var mode = "dylib"
     public var entry = "_start"
-    public var initialPages: Int64 = 16
-    public var maximumPages: Int64 = 256
+    public var initialPages: Int64 = 32
+    public var maximumPages: Int64 = 512
 
     private init(rows: Array<Array<String>>) {
         this.rows = rows

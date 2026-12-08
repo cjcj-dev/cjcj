@@ -455,4 +455,53 @@ await run(['a']);
             }
         } finally { remove(root,recursive:true) }
     }
+
+    @TestCase
+    func ThreadedBundleReadsLinkedWasmSharedMemoryLimits(): Unit {
+        let root = Directory.createTemp(".")
+        try {
+            // Minimal valid Wasm module importing shared memory env.memory (min=17, max=512).
+            // Section 2 (Import): count=1, mod="env", name="memory", kind=0x02 (memory),
+            // flags=0x03 (hasMax|shared), min=17 (0x11), max=512 (ULEB128: 0x80 0x04).
+            let wasm17: Array<UInt8> = [
+                0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+                0x02u8, 0x11u8, 0x01u8,
+                0x03u8, b'e', b'n', b'v',
+                0x06u8, b'm', b'e', b'm', b'o', b'r', b'y',
+                0x02u8, 0x03u8, 0x11u8, 0x80u8, 0x04u8
+            ]
+            let p17 = root.join("thr17.wasm").toString()
+            File.writeTo(p17, wasm17)
+            WasmJsBundleEmitter.EmitBundle(p17, wasmJsHeader, [], mode: "exe", threads: true, manifest: true)
+            let mjs17 = String.fromUtf8(File.readFrom(root.join("thr17.mjs")))
+            @Assert(mjs17.contains("const initialPages = 17, maximumPages = 512;"), true)
+
+            // Larger static data requiring min=128 (ULEB128: 0x80 0x01), max=512 (0x80 0x04).
+            let wasm128: Array<UInt8> = [
+                0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+                0x02u8, 0x12u8, 0x01u8,
+                0x03u8, b'e', b'n', b'v',
+                0x06u8, b'm', b'e', b'm', b'o', b'r', b'y',
+                0x02u8, 0x03u8, 0x80u8, 0x01u8, 0x80u8, 0x04u8
+            ]
+            let p128 = root.join("thr128.wasm").toString()
+            File.writeTo(p128, wasm128)
+            WasmJsBundleEmitter.EmitBundle(p128, wasmJsHeader, [], mode: "exe", threads: true, manifest: true)
+            let mjs128 = String.fromUtf8(File.readFrom(root.join("thr128.mjs")))
+            @Assert(mjs128.contains("const initialPages = 128, maximumPages = 512;"), true)
+
+            // Sidecar with features\tthreads (and threads: false) also reads linked .wasm limits.
+            let pSidecar = root.join("thr_sidecar.wasm").toString()
+            File.writeTo(pSidecar, wasm128)
+            WasmJsBundleEmitter.EmitBundle(pSidecar, wasmJsHeader + "\nfeatures\tthreads", [], manifest: true)
+            let mjsSidecar = String.fromUtf8(File.readFrom(root.join("thr_sidecar.mjs")))
+            @Assert(mjsSidecar.contains("const initialPages = 128, maximumPages = 512;"), true)
+
+            // Fallback without a .wasm file on disk uses safe default >= 17 pages (32:512).
+            let pFallback = root.join("thr_fallback.wasm").toString()
+            WasmJsBundleEmitter.EmitBundle(pFallback, wasmJsHeader, [], mode: "exe", threads: true, manifest: true)
+            let mjsFallback = String.fromUtf8(File.readFrom(root.join("thr_fallback.mjs")))
+            @Assert(mjsFallback.contains("const initialPages = 32, maximumPages = 512;"), true)
+        } finally { remove(root, recursive: true) }
+    }
 }

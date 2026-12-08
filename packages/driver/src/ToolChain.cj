@@ -128,6 +128,9 @@ public open class ToolChain {
             if (tripleInfo.arch == ArchType.AARCH64) {
                 return "/lib/ld-linux-aarch64.so.1"
             }
+            if (tripleInfo.arch == ArchType.ARM32) {
+                return "/lib/ld-linux.so.3"
+            }
         }
         return ""
     }

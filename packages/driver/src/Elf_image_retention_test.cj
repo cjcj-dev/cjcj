@@ -92,4 +92,86 @@ class ElfImageRetentionTest {
     func PartialLinkDoesNotAcquireTheFinalImageFlag(): Unit {
         CheckElfImageRetention(OutputMode.SHARED_LIB, true)
     }
+
+    @TestCase
+    func Arm32LinuxGnuSetsSoftFloatDynamicLinker(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        let options = DriverOptions()
+        options.output = root
+        options.outputMode = OutputMode.EXECUTABLE
+        options.moduleName = "arm32_interp"
+        options.target.arch = ArchType.ARM32
+        options.target.os = OSType.LINUX
+        options.target.env = EnvironmentType.GNU
+        let manager = TempFileManager.Instance()
+        try {
+            @Assert(manager.Init(options, false), true)
+            let commands = ArrayList<ToolBatch>()
+            let modules = ArrayList<ImageRetentionTempFileInfo>()
+            let path = FileUtil.JoinPath(manager.GetTempFolder(), "arm32_interp.o")
+            modules.add(ImageRetentionTempFileInfo(fileName: "arm32_interp", filePath: path,
+                rawPath: path, isFrontendOutput: true))
+            try (diag = DiagnosticEngine()) {
+                let driver = Driver(["cjc"], diag)
+                driver.cangjieHome = "/selected runtime"
+                let chain = Linux_CJNATIVE(driver, options, commands)
+                chain.ldPath = "selected-ld"
+                chain.arPath = "selected-ar"
+                @Assert(chain.ProcessGeneration(modules), true)
+                @Assert(commands.size >= 1, true)
+                let args = commands[commands.size - 1][0].GetArgs()
+                var dynLinker = ""
+                for (index in 0..args.size) {
+                    if (args[index] == "-dynamic-linker" && index + 1 < args.size) {
+                        dynLinker = args[index + 1]
+                    }
+                }
+                @Assert(dynLinker, "/lib/ld-linux.so.3")
+            }
+        } finally {
+            manager.DeleteTempFiles()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func UnknownArchLinuxGnuOmitsEmptyDynamicLinker(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        let options = DriverOptions()
+        options.output = root
+        options.outputMode = OutputMode.EXECUTABLE
+        options.moduleName = "unknown_interp"
+        options.target.arch = ArchType.UNKNOWN
+        options.target.os = OSType.LINUX
+        options.target.env = EnvironmentType.GNU
+        let manager = TempFileManager.Instance()
+        try {
+            @Assert(manager.Init(options, false), true)
+            let commands = ArrayList<ToolBatch>()
+            let modules = ArrayList<ImageRetentionTempFileInfo>()
+            let path = FileUtil.JoinPath(manager.GetTempFolder(), "unknown_interp.o")
+            modules.add(ImageRetentionTempFileInfo(fileName: "unknown_interp", filePath: path,
+                rawPath: path, isFrontendOutput: true))
+            try (diag = DiagnosticEngine()) {
+                let driver = Driver(["cjc"], diag)
+                driver.cangjieHome = "/selected runtime"
+                let chain = Linux_CJNATIVE(driver, options, commands)
+                chain.ldPath = "selected-ld"
+                chain.arPath = "selected-ar"
+                @Assert(chain.ProcessGeneration(modules), true)
+                @Assert(commands.size >= 1, true)
+                let args = commands[commands.size - 1][0].GetArgs()
+                var sawDynLinker = false
+                for (arg in args) {
+                    if (arg == "-dynamic-linker") {
+                        sawDynLinker = true
+                    }
+                }
+                @Assert(sawDynLinker, false)
+            }
+        } finally {
+            manager.DeleteTempFiles()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
 }

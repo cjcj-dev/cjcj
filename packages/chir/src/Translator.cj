@@ -3434,10 +3434,8 @@ class Translator {
         if (expr.args.isEmpty()) {
             let sizeValue = emit.CreateConstant(builder.context.GetInt64Ty(), IntLiteral(0),
                 CurrentBlock())
-            let rawArrayExpr = emit.CreateRawArrayAllocate(arrayTy, rawArrayTy.GetElementType(), sizeValue,
-                CurrentBlock())
-            SetExpressionLocation(rawArrayExpr, TranslateLocation(expr))
-            let rawArrayRef = rawArrayExpr
+            let rawArrayRef = TryCreate(CurrentBlock(), TranslateLocation(expr), arrayTy,
+                rawArrayTy.GetElementType(), sizeValue)
             emit.CreateRawArrayLiteralInit(builder.context.GetUnitTy(), rawArrayRef, ArrayList<IrVal>().toArray(),
                 CurrentBlock())
             return rawArrayRef
@@ -3451,10 +3449,8 @@ class Translator {
                 throw IllegalStateException("faithful AST2CHIR RawArray size produced no value")
             let initValue = Translator.TranslateASTNode(TranslatorAST.RequireFuncArgExpr(expr.args[1], "RawArray init value"), this) ??
                 throw IllegalStateException("faithful AST2CHIR RawArray init value produced no value")
-            let rawArrayExpr = emit.CreateRawArrayAllocate(arrayTy, rawArrayTy.GetElementType(), sizeValue,
-                CurrentBlock())
-            SetExpressionLocation(rawArrayExpr, TranslateLocation(expr))
-            let rawArrayRef = rawArrayExpr
+            let rawArrayRef = TryCreate(CurrentBlock(), TranslateLocation(expr), arrayTy,
+                rawArrayTy.GetElementType(), sizeValue)
             emit.CreateRawArrayInitByValue(builder.context.GetUnitTy(), rawArrayRef, sizeValue, initValue,
                 CurrentBlock())
             return rawArrayRef
@@ -6274,7 +6270,7 @@ class Translator {
             CurrentBlock())
         let argValue = TranslateExprArg(TranslatorAST.RequireFuncArgExpr(expr.args[0], "VArray init argument"))
         let argTy = argValue.ty
-        if (argTy.IsFunc()) {
+        if (expr.args[0].name.Empty() && argTy.IsFunc()) {
             let nullItem = emit.CreateConstant(arrayTy.GetElementType(), NullLiteral(), CurrentBlock())
             return emit.CreateVArrayBuilder(arrayTy, sizeValue, nullItem, argValue, CurrentBlock())
         }
@@ -6388,10 +6384,8 @@ class Translator {
             ArenaCallContext(thisType: collectionTy.StripAllRefs()))
         let sizeValue = CreateInvokeMaybeWithException(sizeTy, invokeCtx)
 
-        let rawArrayExpr = emit.CreateRawArrayAllocate(arrayTy, rawArrayTy.GetElementType(), sizeValue,
-            CurrentBlock())
-        SetExpressionLocation(rawArrayExpr, TranslateLocation(expr))
-        let rawArrayRef = rawArrayExpr
+        let rawArrayRef = TryCreate(CurrentBlock(), TranslateLocation(expr), arrayTy,
+            rawArrayTy.GetElementType(), sizeValue)
         let initFunc = expr.initFunc ??
             throw IllegalStateException("faithful AST2CHIR RawArray(collection) missing initFunc")
         let args = ArrayList<IrVal>()
@@ -6411,10 +6405,8 @@ class Translator {
     private func TranslateRawArrayByLambda(expr: AstArrayExpr, arrayTy: Type, rawArrayTy: RawArrayType): IrVal {
         let sizeValue = Translator.TranslateASTNode(TranslatorAST.RequireFuncArgExpr(expr.args[0], "RawArray lambda size"), this) ??
             throw IllegalStateException("faithful AST2CHIR RawArray lambda size produced no value")
-        let rawArrayExpr = emit.CreateRawArrayAllocate(arrayTy, rawArrayTy.GetElementType(), sizeValue,
-            CurrentBlock())
-        SetExpressionLocation(rawArrayExpr, TranslateLocation(expr))
-        let rawArrayRef = rawArrayExpr
+        let rawArrayRef = TryCreate(CurrentBlock(), TranslateLocation(expr), arrayTy,
+            rawArrayTy.GetElementType(), sizeValue)
         let userInitFn = Translator.TranslateASTNode(TranslatorAST.RequireFuncArgExpr(expr.args[1], "RawArray lambda init"), this) ??
             throw IllegalStateException("faithful AST2CHIR RawArray lambda init produced no value")
         let initFunc = expr.initFunc ??
