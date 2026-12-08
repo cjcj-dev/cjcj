@@ -11,9 +11,12 @@ public let SIGNAL_MSG_PART_ONE: String = "Windows unexpected exception code ("
 
 public let SIGNAL_MSG_PART_TWO: String = ") received."
 
-@When[os != "Windows"]
 foreign {
     func _exit(status: Int32): Unit
+}
+
+@When[os != "Windows"]
+foreign {
     func CJCJ_EnsureAltSignalStack(): Int32
 }
 

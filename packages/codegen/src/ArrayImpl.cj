@@ -469,7 +469,8 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
         }
         if (IsAddressSpacePointer(dest, 1u32) && !irBuilder.IsPlainLocalReferenceAddress(dest)) {
             let source = irBuilder.ReadManagedAggregateSourceIfNeeded(raw, aggregateType, fieldSizeValue)
-            return Some(irBuilder.CallGCWriteStruct(dest, dest, source, fieldSizeValue, aggregateType))
+            let baseObj = irBuilder.GetTrackedManagedBase(dest) ?? dest
+            return Some(irBuilder.CallGCWriteStruct(baseObj, dest, source, fieldSizeValue, aggregateType))
         }
         irBuilder.CopyReferenceAggregateToNative(aggregateType, dest, raw, fieldSizeValue)
     } else {

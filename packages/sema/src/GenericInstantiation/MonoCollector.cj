@@ -300,13 +300,16 @@ private class MonoCollector {
         if (let Some(fn) <- (ty as FuncTy)) {
             let params = Array<Ty>(fn.paramTys.size, { i => Normalize(fn.paramTys[i]) })
             let ret = Normalize(fn.retTy)
-            var changed = fn.isC || fn.isClosureTy || fn.hasVariableLenArg || fn.noCast ||
+            var changed = fn.isClosureTy || fn.noCast ||
                 fn.retMode != ASTMode.NOT || !refEq(ret, fn.retTy)
             for (i in 0..params.size) {
                 changed = changed || fn.ParamMode(i) != ASTMode.NOT || !refEq(params[i], fn.paramTys[i])
             }
             if (!changed) { return ty }
-            return tm.GetFunctionTy(params, ret)
+            let cfg = FuncTyConfig()
+            cfg.isC = fn.isC
+            cfg.hasVariableLenArg = fn.hasVariableLenArg
+            return tm.GetFunctionTy(params, ret, cfg: cfg)
         }
         let args = Array<Ty>(ty.TypeArgCount(), { i => Normalize(ty.TypeArgAt(i)) })
         var changed = ty is RefEnumTy || ((ty as TupleTy)?.isClosureTy ?? false)

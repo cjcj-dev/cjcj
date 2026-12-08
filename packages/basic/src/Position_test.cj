@@ -23,6 +23,7 @@ class CompactPositionTest {
         end.column = p.column
         end.fileID = 0
         @Expect(end == p, true)
+        @Expect(end.hashCode(), p.hashCode())
         @Expect(Position(7, 3, 9).Hash64(), 0x700030009u64)
         @Expect(Position(-1, -1).Hash32(), 65535u32)
         @Expect(Position(0, -1).Hash64(), UInt64.Max)

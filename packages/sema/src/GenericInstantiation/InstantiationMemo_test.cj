@@ -305,4 +305,39 @@ class InstantiationMemoTest {
             @Expect(catalog.FindByGenericDecl(decl).isEmpty())
         }
     }
+
+    @TestCase
+    func specializationPreservesNestedCFuncAndVariadicFlags(): Unit {
+        let ci = CompilerInstance()
+        let tm = ci.typeManager
+        let paramDecl = GenericParamDecl()
+        paramDecl.identifier = SrcIdentifier("T")
+        let t = tm.GetGenericsTy(paramDecl)
+        paramDecl.SetTy(t)
+        let int32Ty = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT32)
+        let ptrT = tm.GetPointerTy(t)
+        let ptrInt32 = tm.GetPointerTy(int32Ty)
+
+        let cCfg = FuncTyConfig()
+        cCfg.isC = true
+        cCfg.hasVariableLenArg = true
+        let openCFunc = tm.GetFunctionTy([ptrT], int32Ty, cfg: cCfg)
+
+        let generic = Generic()
+        generic.typeParameters.add(paramDecl)
+        let body = FuncBody()
+        body.generic = generic
+        let apply = FuncDecl()
+        apply.funcBody = body
+        apply.SetTy(tm.GetFunctionTy([openCFunc, ptrT], int32Ty))
+
+        let mapping = TypeSubst([(t, int32Ty)])
+        let instTy = collectUses(tm, apply, [int32Ty]).FindFunc(apply, mapping).getOrThrow().instTy
+        let instFn = (instTy as FuncTy).getOrThrow()
+        @Assert(instFn.paramTys.size, 2)
+        let nestedFn = (instFn.paramTys[0] as FuncTy).getOrThrow()
+        @Expect(nestedFn.isC)
+        @Expect(nestedFn.hasVariableLenArg)
+        @Expect(refEq(nestedFn.paramTys[0], ptrInt32))
+    }
 }

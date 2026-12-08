@@ -1646,18 +1646,17 @@ public class LexerImpl {
                 return (base, prefix, digits[0], reasonPoint, digits[2])
             }
             ReadUTF8Char()
-            let lower = lowerByte(UInt8(currentChar & 0xff))
-            if (lower == b'x') {
+            if (currentChar == Int64(b'x') || currentChar == Int64(b'X')) {
                 reasonPoint = pCurrent
                 ReadUTF8Char()
                 base = HEX_BASE
                 prefix = b'x'
-            } else if (lower == b'o') {
+            } else if (currentChar == Int64(b'o') || currentChar == Int64(b'O')) {
                 reasonPoint = pCurrent
                 ReadUTF8Char()
                 base = OCT_BASE
                 prefix = b'o'
-            } else if (lower == b'b') {
+            } else if (currentChar == Int64(b'b') || currentChar == Int64(b'B')) {
                 reasonPoint = pCurrent
                 ReadUTF8Char()
                 base = BIN_BASE

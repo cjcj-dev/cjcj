@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
-import cjcj::option.{ArchType, GlobalOptions, OSType, TripleInfo}
+import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo}
 import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -176,6 +176,71 @@ class LoadEmissionTest {
                 if (arch == ArchType.AARCH64) {
                     @Expect(lines[2], "  %2 = load i64, ptr %cffi.coerce, align 8")
                 }
+            } finally {
+                module.Clear()
+                module.GetCGContext().GetCGPkgContext().Clear()
+            }
+        }
+    }
+
+    @TestCase
+    func globalStructArgPassesRootTagAndNonNullBaseAcrossTargets(): Unit {
+        let cases = [
+            (ArchType.X86_64, OSType.LINUX, EnvironmentType.GNU, false, "inttoptr (i64 1 to ptr addrspace(1))"),
+            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.GNU, true, "inttoptr (i64 1 to ptr addrspace(1))"),
+            (ArchType.AARCH64, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE, true, "inttoptr (i64 1 to ptr addrspace(1))"),
+            (ArchType.AARCH64, OSType.LINUX, EnvironmentType.ANDROID, false, "inttoptr (i64 1 to ptr addrspace(1))"),
+            (ArchType.ARM32, OSType.LINUX, EnvironmentType.GNU, false, "inttoptr (i32 1 to ptr addrspace(1))"),
+            (ArchType.WASM32, OSType.WASI, EnvironmentType.NOT_AVAILABLE, false, "ptr addrspace(1) null")
+        ]
+        for ((arch, os, env, expectBit63, expectBase) in cases) {
+            let b = CHIRBuilder(CHIRContext())
+            let pkg = b.CreatePackage("global_struct_arg")
+            let clsDef = b.CreateClass(INVALID_LOCATION, "Box", "Box", pkg.GetName(), true, false)
+            let clsTy = b.context.GetClassTy(clsDef, ArrayList<Type>())
+            clsDef.SetType(clsTy)
+            let refObjTy = b.context.GetRefTy(clsTy)
+
+            let structDef = b.CreateStructDef(pkg.GetName(), "Holder")
+            pkg.AddStruct(structDef)
+            structDef.AddInstanceVar(MemberVarInfo("item", refObjTy))
+            let structTy = b.context.GetStructTy(structDef, ArrayList<Type>())
+            structDef.SetType(structTy)
+            let refStructTy = b.context.GetRefTy(structTy)
+            let calleeChirTy = b.context.GetFuncTy(ArrayList<Type>([refStructTy]), b.context.GetUnitTy())
+
+            let options = GlobalOptions()
+            options.target = TripleInfo()
+            options.target.arch = arch
+            options.target.os = os
+            options.target.env = env
+            let context = TestCodeGenContext(CHIRData(b.context, pkg), options, false, DiagnosticEngine())
+            let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
+            try (ir = IRBuilder2(module)) {
+                let ctx = module.GetLLVMContext()
+                let handle = module.GetLLVMModule().getOrThrow()
+                let calleeCGType = (CGType.GetOrCreate(module, calleeChirTy) as CGFunctionType).getOrThrow()
+                let calleeFn = module.GetOrInsertFunction("take_holder", calleeCGType.GetLLVMFunctionType())
+                SetCangjieGC(calleeFn)
+
+                let structCGType = CGType.GetOrCreate(module, structTy)
+                let globalVal = GetOrInsertLLVMGlobal(handle, "g_holder", structCGType.GetLLVMType())
+                unsafe { LLVMSetInitializer(globalVal, LLVMConstNull(structCGType.GetLLVMType())) }
+                let globalAddrType = CGType.GetOrCreate(module, refStructTy, extraInfo: TypeExtraInfo(0u32))
+
+                let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+                let callerFn = module.GetOrInsertFunction("caller", CGType.GetCodeGenFunctionType(ctx, unit))
+                SetCangjieGC(callerFn)
+                ir.SetInsertPoint(ir.CreateEntryBasicBlock(callerFn, "entry"))
+                let _ = ir.CreateCallOrInvoke(calleeCGType, calleeFn,
+                    ArrayList<CGValue>([CGValue(globalVal, globalAddrType)]))
+                ir.CreateRetVoid()
+
+                let irText = VerifiedIR(module)
+                let callLine = irText.split("\n").filter({ line => line.contains("call ") && line.contains("@take_holder(") }).toArray()
+                @Assert(callLine.size, 1)
+                @Expect(callLine[0].contains(expectBase))
+                @Expect(irText.contains("-9223372036854775808"), expectBit63)
             } finally {
                 module.Clear()
                 module.GetCGContext().GetCGPkgContext().Clear()

@@ -1455,4 +1455,17 @@ main(args: Array<String>) {
             }
         }
     }
+
+    @TestCase
+    func nonAsciiLowByteDoesNotSelectRadixPrefix(): Unit {
+        // U+0178 (low byte 'x'), U+016F (low byte 'o'), U+0162 (low byte 'b')
+        // must not be accepted as 0x / 0o / 0b radix prefixes.
+        for (src in ["0\u{0178}A", "0\u{016F}1", "0\u{0162}0"]) {
+            let diag = DiagnosticEngine()
+            let sm = SourceManager()
+            let lexer = Lexer(src, diag, sm)
+            let _ = lexer.Next()
+            @Expect(diag.GetErrorCount() > 0)
+        }
+    }
 }

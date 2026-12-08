@@ -191,7 +191,7 @@ public struct Position <: Hashable & Equatable<Position> {
 
     @OverflowWrapping
     public func hashCode(): Int64 {
-        return Int64(Hash64())
+        return Int64(Hash32())
     }
 }
 

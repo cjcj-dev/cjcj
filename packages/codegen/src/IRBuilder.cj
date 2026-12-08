@@ -3004,15 +3004,27 @@ public class IRBuilder2 <: Resource {
                 } else {
                     arg.GetRawValue()
                 }
-                callArgs.add(fixedArg)
                 let realIndices = calleeType.GetRealArgIndices()
-                if (idx < realIndices.size &&
-                    calleeType.GetStructParamNeedsBasePtrIndices().contains(realIndices[idx])) {
+                let needsBasePtr = idx < realIndices.size &&
+                    calleeType.GetStructParamNeedsBasePtrIndices().contains(realIndices[idx])
+                let owner: Option<LLVMValueRef> = if (needsBasePtr) {
                     // Resolve the owner of the final argument, not of storage
                     // that FixFuncArg may have copied into a new object.
-                    let owner = allocatedOwner ?? GetTrackedBasePtr(fixedArg) ??
-                        GetUntrackedFuncArgBasePtr(fixedArg)
-                    callArgs.add(owner)
+                    Some(allocatedOwner ?? GetTrackedBasePtr(fixedArg) ??
+                        GetUntrackedFuncArgBasePtr(fixedArg))
+                } else {
+                    None
+                }
+                let untrackedGlobalArg = needsBasePtr && allocatedOwner.isNone() &&
+                    GetTrackedBasePtr(fixedArg).isNone() && IsGlobalVariableBasePtr(fixedArg)
+                let finalArg = if (untrackedGlobalArg && NeedsAArch64GlobalStructTag()) {
+                    TagAArch64GlobalStructPtr(fixedArg, owner.getOrThrow())
+                } else {
+                    fixedArg
+                }
+                callArgs.add(finalArg)
+                if (let Some(ownerVal) <- owner) {
+                    callArgs.add(ownerVal)
                 }
                 idx++
             }
@@ -3182,15 +3194,32 @@ public class IRBuilder2 <: Resource {
         return FixFuncArgAndOwner(arg, destType, name: name)[0]
     }
 
+    private func NeedsAArch64GlobalStructTag(): Bool {
+        let target = GetCGContext().GetCompileOptions().target
+        return target.arch == ArchType.AARCH64 && target.env != EnvironmentType.ANDROID
+    }
+
+    private func TagAArch64GlobalStructPtr(value: LLVMValueRef, owner: LLVMValueRef): LLVMValueRef {
+        let i64Ty = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+        let ptrInt = CreatePtrToInt(value, i64Ty)
+        let tagMask = unsafe { LLVMConstInt(i64Ty, 1u64 << 63, 0) }
+        let tagged = CreateOr(ptrInt, tagMask)
+        TrackBasePtr(tagged, owner)
+        return CreateIntToPtr(tagged, unsafe { LLVMTypeOf(value) })
+    }
+
     private func GetUntrackedFuncArgBasePtr(value: LLVMValueRef): LLVMValueRef {
         let refType = CGType.GetRefType(GetLLVMContext())
-        // The x86 runtime distinguishes global aggregate roots from plain
-        // stack storage by this established ABI marker. Unknown origins are
-        // not globals, and other targets retain their existing convention.
-        if (GetCGContext().GetCompileOptions().target.arch == ArchType.X86_64 &&
+        // Distinguish global aggregate roots from plain stack storage across all
+        // targets. Non-Android AArch64 additionally tags bit 63 on the pointer
+        // itself (CompilerCalls.cpp:114); keeping $BP non-null (inttoptr(1))
+        // ensures callees and post-inline barrier lowering still emit gcwrite.
+        if (GetCGContext().GetCompileOptions().target.arch != ArchType.WASM32 &&
             IsGlobalVariableBasePtr(value)) {
-            return unsafe { LLVMConstIntToPtr(LLVMConstInt(
-                LLVMInt64TypeInContext(GetLLVMContext().raw), 1u64, 0), refType) }
+            let intPtrTy = unsafe {
+                LLVMIntTypeInContext(GetLLVMContext().raw, UInt32(GetPtrSize() * 8))
+            }
+            return unsafe { LLVMConstIntToPtr(LLVMConstInt(intPtrTy, 1u64, 0), refType) }
         }
         return unsafe { LLVMConstNull(refType) }
     }
