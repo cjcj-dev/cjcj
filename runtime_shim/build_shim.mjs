@@ -9,7 +9,8 @@ import {spawnSync} from 'node:child_process';
 import {shimCompileEnvironment, shimCxx} from '../build/common.mjs';
 
 const compileEnv = shimCompileEnvironment(process.env);
-const pic = process.platform === 'win32' ? [] : ['-fPIC'];
+const targetWin = (process.env.CJCJ_TARGET_OS || process.platform) === 'win32';
+const pic = targetWin ? [] : ['-fPIC'];
 function compile(argv) {
   const result = spawnSync(argv[0], argv.slice(1), {env: compileEnv, stdio: 'inherit'});
   if (result.error) throw result.error;
@@ -62,13 +63,13 @@ compile([...ccLauncher, cc, ...archArgs, '-std=c11', '-O2', ...pic, '-D_POSIX_C_
 compile([...ccLauncher, cc, ...archArgs, '-std=c11','-O2',...pic,'-c',here+'/cjc_heap_defaults.c','-o',here+'/cjc_heap_defaults.o']);
 const disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1';
 const mimallocInc = `${here}/third_party/mimalloc/include`;
-const mimallocArgs = disableMimalloc || process.platform === 'win32'
+const mimallocArgs = disableMimalloc || targetWin
   ? ['-DCJCJ_DISABLE_MIMALLOC=1']
   : process.platform === 'darwin'
     ? ['-DMI_MALLOC_OVERRIDE=1', '-DMI_OSX_ZONE=1', '-DMI_OSX_INTERPOSE=0', `-I${mimallocInc}`]
     : ['-DMI_MALLOC_OVERRIDE=1', `-I${mimallocInc}`];
 compile([...ccLauncher, cc, ...archArgs, '-std=gnu11', '-O2', ...pic, ...mimallocArgs, '-c', here+'/cjc_mimalloc.c', '-o', here+'/cjc_mimalloc.o']);
-if (process.platform === 'win32' && !disableMimalloc) {
+if (targetWin && !disableMimalloc) {
   compile([...ccLauncher, cc, ...archArgs, '-std=gnu11', '-O2', '-DMI_SHARED_LIB=1', `-I${mimallocInc}`, '-c', here+'/cjc_mimalloc_win_shim.c', '-o', here+'/cjc_mimalloc_win_shim.o']);
 }
 console.log(`CJCJ_COMMIT=${cjcjCommit}`);

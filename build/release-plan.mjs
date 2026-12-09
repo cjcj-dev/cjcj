@@ -9,6 +9,15 @@ export const NATIVE_HOSTS = [
   {platform: 'windows-x64', runner: 'windows-2025'},
 ];
 
+// Core (final-std + stage3) builds windows-x64 on ubuntu-24.04 using linux-x64's
+// stage2/seed SDK and llvm-mingw-20261020, eliminating 4 Windows bootstrap passes.
+export const CORE_HOSTS = [
+  {platform: 'linux-x64', runner: 'ubuntu-24.04', seed_platform: 'linux-x64'},
+  {platform: 'linux-aarch64', runner: 'ubuntu-24.04-arm', seed_platform: 'linux-aarch64'},
+  {platform: 'darwin-arm64', runner: 'macos-15', seed_platform: 'darwin-arm64'},
+  {platform: 'windows-x64', runner: 'ubuntu-24.04', seed_platform: 'linux-x64'},
+];
+
 export const ALL_PLATFORMS = [
   'linux-x64',
   'linux-aarch64',
@@ -135,12 +144,13 @@ export function computeReleasePlan(rawInputs = {}) {
   if (bootstrapMode === 'fast' && !reuse.core && !reuse.host) {
     for (const c of crossTargets) coreHostNames.add(c.host);
   }
-  const coreHosts = NATIVE_HOSTS.filter(h => coreHostNames.has(h.platform));
+  const coreHosts = CORE_HOSTS.filter(h => coreHostNames.has(h.platform));
 
   // Determine which native hosts need stage2 (full mode only, unless stage2/core/host is reused).
+  // windows-x64 is cross-compiled from linux-x64 stage2, so stage2 never runs on windows-2025.
   const stage2HostNames = new Set();
   if (bootstrapMode === 'full' && !reuse.stage2 && !reuse.core && !reuse.host) {
-    for (const h of coreHosts) stage2HostNames.add(h.platform);
+    for (const h of coreHosts) stage2HostNames.add(h.seed_platform);
     if (wantDarwinX64 && !reuse.host) stage2HostNames.add('darwin-arm64');
     for (const c of crossTargets) stage2HostNames.add(c.host);
   }
@@ -208,10 +218,10 @@ export function computeReleasePlan(rawInputs = {}) {
 
   // Stage2 / seed / core / host / cross artifacts from prior runs
   if (bootstrapMode === 'fast') {
-    for (const h of coreHosts) needArtifact(seedRunId, `host-sdk-${h.platform}`);
+    for (const h of coreHosts) needArtifact(seedRunId, `host-sdk-${h.seed_platform}`);
     if (runDarwinX64) needArtifact(seedRunId, 'host-sdk-darwin-arm64');
   } else if (reuse.stage2) {
-    for (const h of coreHosts) needArtifact(reuse.stage2, `stage2-sdk-${h.platform}`);
+    for (const h of coreHosts) needArtifact(reuse.stage2, `stage2-sdk-${h.seed_platform}`);
     if (runDarwinX64) needArtifact(reuse.stage2, 'stage2-sdk-darwin-arm64');
     for (const c of crossTargets) needArtifact(reuse.stage2, `stage2-sdk-${c.host}`);
   }

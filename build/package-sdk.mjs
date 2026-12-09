@@ -51,7 +51,8 @@ function prepareEntries(sdk,p,work) {
     'namespace { struct PythonHome { PythonHome() { auto sdk=self().parent_path().parent_path().parent_path(); auto py=sdk/"third_party/python";\n'+
     '#ifdef _WIN32\nSetEnvironmentVariableW(L"PYTHONHOME",py.c_str()); SetEnvironmentVariableW(L"PYTHONPATH",(py/L"Lib/site-packages").c_str());\n'+
     '#else\nsetenv("PYTHONHOME",py.c_str(),1); setenv("PYTHONPATH",(py/"lib/python3.11/site-packages").c_str(),1);\n#endif\n} } pythonHome; }\n');
-  run(p.os==='win32'?path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN,'bin/clang++.exe'):(process.env.CXX||'c++'),
+  const winCxx=process.platform==='win32'?'bin/clang++.exe':'bin/x86_64-w64-mingw32-clang++';
+  run(p.os==='win32'?path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN,winCxx):(process.env.CXX||'c++'),
     ['-std=c++17','-O2','-I'+repo+'/build',file,'-o',bin,...(p.key==='darwin-x64'?['-arch','x86_64']:[]),...(p.os==='win32'?['-static','-lshell32']:[])]);
   if(p.key==='darwin-x64')checkDarwinX64(bin,{thin:true});
   installEntry(sdk,'tools/bin/cjdb'+p.exe,'third_party/llvm/bin/lldb'+p.exe,['third_party/python','third_party/python/lib',...libs],bin,p);

@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import sync from 'node:fs';
 import path from 'node:path';
-import {repo,compilerStageBudget,darwinX64OnArm,withDarwinWorkSdk,overlayDarwinStdTuple,checkDarwinX64,parseCliArgs,sdkPlatform,linkCompilerRuntime,shimCompileEnvironment,shimCxx,cleanSdkEnvironment,ensureDir,copyTree,rmrf,run,runCapture,main,makeLauncher,installEntry} from './common.mjs';
+import {repo,compilerStageBudget,darwinX64OnArm,winX64OnLinux,withDarwinWorkSdk,overlayDarwinStdTuple,checkDarwinX64,parseCliArgs,sdkPlatform,linkCompilerRuntime,shimCompileEnvironment,shimCxx,cleanSdkEnvironment,ensureDir,copyTree,rmrf,run,runCapture,main,makeLauncher,installEntry} from './common.mjs';
 export const HOST_TRIPLES = Object.freeze({
   linux_x86_64: 'x86_64-unknown-linux-gnu', linux_aarch64: 'aarch64-unknown-linux-gnu',
   darwin_x86_64: 'x86_64-apple-darwin', darwin_aarch64: 'aarch64-apple-darwin',
@@ -342,7 +342,7 @@ function makeWritable(file) {
   if(entry.isDirectory())for(const child of sync.readdirSync(file))makeWritable(path.join(file,child));
 }
 
-function stageWindowsMingwLib(targetLib,toolchain) {
+export function stageWindowsMingwLib(targetLib,toolchain) {
   const toolchainLib=[path.join(toolchain,'x86_64-w64-mingw32/lib'),path.join(toolchain,'lib')].find(isDirectory);
   if(!toolchainLib)throw Error('missing Windows toolchain MinGW lib directory under: '+toolchain);
   const required=[...WINDOWS_MINGW_CRT,...WINDOWS_MINGW_CORE_LIBS];
@@ -421,19 +421,24 @@ export function cjpmBuildEnvironment(stage,env){
 }
 
 async function assemble(a){
-  if(a.stage==='stage3' && darwinX64OnArm(sdkPlatform(a.platform)))
+  const p=sdkPlatform(a.platform);
+  if(a.stage==='stage3' && (darwinX64OnArm(p) || winX64OnLinux(p)))
     return withDarwinWorkSdk(path.resolve(a.sdk),path.resolve(a.out)+'.stage2-',sdk=>assembleStage(a,sdk));
   return assembleStage(a);
 }
-async function assembleStage(a,darwinSdk){
+async function assembleStage(a,crossSdk){
   const p=sdkPlatform(a.platform),platform=p.platform,seed=a.stage==='stage0',incremental=Boolean(a.incremental);
   if(!['stage0','stage2','stage3','installed'].includes(a.stage))throw Error('invalid compiler stage '+a.stage);
   if(incremental&&seed)throw Error('--incremental is not supported for stage0');
+  const darwinSdk=crossSdk&&darwinX64OnArm(p)?crossSdk:null;
+  const winCrossSdk=crossSdk&&winX64OnLinux(p)?crossSdk:null;
+  const crossTarget=darwinSdk||winCrossSdk?HOST_TRIPLES[platform]:null;
   const host=path.resolve(a['host-sdk']||a.sdk),parent=path.resolve(a.sdk||host),out=path.resolve(a.out);
   const source=path.resolve(a.source||repo),native=path.resolve(a.stage==='installed'?parent:a.native),target=path.resolve(a['target-dir']||(out+'.target'));
-  const release=path.join(target,...(darwinSdk?[HOST_TRIPLES[platform]]:[]),'release');
+  const release=path.join(target,...(crossTarget?[crossTarget]:[]),'release');
   const rebuild=a.stage==='installed',std=!seed&&!rebuild?path.resolve(a.std):null;
-  const sdk=darwinSdk||(std?out:parent),hostPlatform=darwinSdk?'darwin-arm64':platform;
+  const sdk=crossSdk||(std?out:parent),hostPlatform=darwinSdk?'darwin-arm64':winCrossSdk?'linux-x64':platform;
+  const hostExe=crossSdk?'':p.exe;
   const budget=compilerStageBudget(a.stage,p,a.jobs);
   if([parent,host,native,std].filter(Boolean).some(input=>out===input||out.startsWith(input+path.sep)))throw Error('stage requires a separate output');
   if(sync.existsSync(out)&&sync.readdirSync(out).length)throw Error('stage output must be empty: '+out);
@@ -444,14 +449,28 @@ async function assembleStage(a,darwinSdk){
     installNative(native,out,p);
     copyTree(std,out);
     for(const file of ['LICENSE','Open_Source_Software_Notice.docx'])copyTree(parent+'/'+file,out+'/'+file);
+  }else if(winCrossSdk){
+    if(!mingw)throw Error('CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Linux->Windows stage3 cross-build');
+    overlayDarwinStdTuple(std,sdk,p.tuple);
+    copyTree(std+'/third_party/flatbuffers/modules',sdk+'/third_party/flatbuffers/modules');
+    stageWindowsMingwLib(path.join(sdk,'third_party/mingw/lib'),mingw);
+    installNative(native,out,p,mingw);
+    const winBaseHost=a['windows-host']?path.resolve(a['windows-host']):null;
+    if(winBaseHost&&isDirectory(path.join(winBaseHost,'third_party/mingw'))&&!isDirectory(path.join(out,'third_party/mingw'))){
+      copyTree(path.join(winBaseHost,'third_party/mingw'),path.join(out,'third_party/mingw'));
+    }
+    stageWindowsMingwLib(path.join(out,'third_party/mingw/lib'),mingw);
+    copyTree(std,out);
+    const legalSrc=winBaseHost||parent;
+    for(const file of ['LICENSE','Open_Source_Software_Notice.docx'])copyTree(legalSrc+'/'+file,out+'/'+file);
   }else if(std)startStage(parent,host,native,std,out,p,{winToolchain:mingw});
-  const commit=runCapture('git',['-C',source,'rev-parse','HEAD']).trim(),runtime=seed?host:darwinSdk?out:sdk;
+  const commit=runCapture('git',['-C',source,'rev-parse','HEAD']).trim(),runtime=seed?host:crossSdk?out:sdk;
   const shim='third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',env={
     ...cleanSdkEnvironment(seed?host:sdk,hostPlatform),CJCJ_COMMIT:commit,cjHeapSize:budget.cjHeapSize,
     ...(darwinSdk?{CJCJ_TARGET_ARCH:'x86_64'}:{}),
     CJCJ_LLVM_INCLUDE_DIR:path.join(native,'third_party/llvm/include'),
     CANGJIE_BUILD_JOBS:budget.jobs,CJCJ_LLVM_SHIM_O:path.join(native,shim),
-    ...(win?{MINGW_PATH:mingw,CC:path.join(mingw,'bin/clang.exe'),CXX:path.join(mingw,'bin/clang++.exe')}:{})};
+    ...(winCrossSdk?{CJCJ_TARGET_OS:'win32',MINGW_PATH:mingw,CC:path.join(mingw,'bin/x86_64-w64-mingw32-clang'),CXX:path.join(mingw,'bin/x86_64-w64-mingw32-clang++')}:win?{MINGW_PATH:mingw,CC:path.join(mingw,'bin/clang.exe'),CXX:path.join(mingw,'bin/clang++.exe')}:{})};
   const files=['cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml',...(!seed&&a.version?[VERSION_SOURCE]:[])];
   const saved=await Promise.all(files.map(async f=>[f,await fs.readFile(path.join(source,f)).catch(e=>{if(e.code!=='ENOENT')throw e;return null;})]));
   const manifest=path.join(source,'cjpm.toml'),pkg=path.join(source,'packages/cjc/cjpm.toml');
@@ -519,13 +538,13 @@ async function assembleStage(a,darwinSdk){
       if(a.version)await injectVersion(source,a.version);
     }
     await prepareTrimpath(source);
-    const cjpm=path.join(host,'tools/bin/cjpm'+p.exe);
+    const cjpm=path.join(host,'tools/bin/cjpm'+hostExe);
     // CJPM is a host executable. Its cjc child selects its own private loader domain.
     const cjpmEnv=cjpmBuildEnvironment(a.stage,cleanSdkEnvironment(seed?host:sdk,hostPlatform,env,host));
     // cjpm --incremental checks exe existence without hashing external runtime_shim/*.o
     // or CJCJ_COMMIT; clear release/bin so the final binary always relinks fresh.
     if(incremental)rmrf(path.join(release,'bin'));
-    const build=()=>run(cjpm,['build',...(incremental?['--incremental']:[]),...(darwinSdk?['--target',HOST_TRIPLES[platform]]:[]),'--target-dir',target,'-j',budget.jobs],{cwd:source,env:cjpmEnv});
+    const build=()=>run(cjpm,['build',...(incremental?['--incremental']:[]),...(crossTarget?['--target',crossTarget]:[]),'--target-dir',target,'-j',budget.jobs],{cwd:source,env:cjpmEnv});
     if(win)await withWindowsCompilerLinks(source,native,mingw,build,{deterministic:incremental});else build();
   }finally{
     for(const [file,prior] of objects){
@@ -538,9 +557,9 @@ async function assembleStage(a,darwinSdk){
   }
   const product=await resolveProductBinary(release+'/bin',a.stage,{windows:win});
   if(win){
-    const tools=[path.join(mingw,'bin/llvm-readobj.exe'),path.join(native,'third_party/llvm/bin/llvm-readobj.exe')];
+    const tools=[path.join(mingw,'bin/llvm-readobj'+hostExe),path.join(native,'third_party/llvm/bin/llvm-readobj'+hostExe)];
     const readobj=tools.find(isFile);
-    if(!readobj)throw Error('Missing llvm-readobj.exe for Windows C++ runtime verification: '+tools.join(' or '));
+    if(!readobj)throw Error('Missing llvm-readobj'+hostExe+' for Windows C++ runtime verification: '+tools.join(' or '));
     // cjc.exe is built with -fno-exceptions so lld/COFF emits a direct import for libc++.dll
     // and resolves libunwind.dll transitively through libc++.dll.
     verifyWindowsCxxRuntimeImports(runCapture(readobj,['--coff-imports',product]),product);
@@ -580,7 +599,7 @@ async function assembleStage(a,darwinSdk){
     copyTree(source+'/'+schema,out+'/'+schema);ensureDir(path.dirname(header));
     await fs.writeFile(header,wireAttributeHeader(await fs.readFile(source+'/packages/chir/src/Enums.cj','utf8')));
     ensureDir(out+'/include/flatbuffers');
-    run((darwinSdk||native)+'/third_party/flatbuffers/bin/flatc'+p.exe,['--no-warnings','-c','-o',out+'/include/flatbuffers',out+'/'+schema],{env});
+    run((crossSdk||native)+'/third_party/flatbuffers/bin/flatc'+hostExe,['--no-warnings','-c','-o',out+'/include/flatbuffers',out+'/'+schema],{env});
   }
 }
 if(main(import.meta.url))await assemble(parseCliArgs());

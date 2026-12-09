@@ -2370,7 +2370,7 @@ test('sdkEnvironment and package-sdk include dynamic/stdx on Windows PATH for pr
 import path from 'node:path';
 import cp from 'node:child_process';
 cp.spawnSync=(cmd,args)=>{
-  if(cmd.endsWith('clang++.exe')){
+  if(cmd.endsWith('clang++.exe')||cmd.endsWith('x86_64-w64-mingw32-clang++')){
     fs.writeFileSync(args[args.indexOf('-o')+1],'entry-exe');
     return {status:0};
   }

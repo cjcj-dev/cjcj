@@ -229,6 +229,7 @@ export function sdkEnvironment(sdk, platform, base = process.env, runtimeRoot = 
 }
 
 export const darwinX64OnArm = p => p.key==='darwin-x64' && process.arch==='arm64';
+export const winX64OnLinux = p => p.key==='windows-x64' && process.platform==='linux' && process.arch==='x64';
 export const homebrewPrefix = () => sync.existsSync('/opt/homebrew/bin/brew')?'/opt/homebrew':'/usr/local';
 export function checkDarwinX64(file,{thin=false}={}) {
   const archs=runCapture('lipo',['-archs',file]).trim();
@@ -357,7 +358,8 @@ export function makeLauncher(file,p) {
   const args=['-std=c++17','-O2',path.join(repo,'build/entry.cpp'),'-o',file];
   if(p.key==='darwin-x64')args.push('-arch','x86_64');
   if(p.os==='win32')args.push('-static','-lshell32');
-  run(p.os==='win32'?path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN,'bin/clang++.exe'):(process.env.CXX||'c++'),args);
+  const winCxx=process.platform==='win32'?'bin/clang++.exe':'bin/x86_64-w64-mingw32-clang++';
+  run(p.os==='win32'?path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN,winCxx):(process.env.CXX||'c++'),args);
   if(p.key==='darwin-x64')checkDarwinX64(file,{thin:true});
 }
 export function installEntry(sdk,entry,real,libraries,launcher,p) {

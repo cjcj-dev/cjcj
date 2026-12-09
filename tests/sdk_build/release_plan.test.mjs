@@ -7,6 +7,7 @@ import test from 'node:test';
 import {RELEASE_TARGETS, repo} from '../../build/common.mjs';
 import {computeReleasePlan, formatGithubOutputs, parsePlatforms, parseReuse} from '../../build/release-plan.mjs';
 import {withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
+import {patchWindowsStdlibCmake} from '../../build/build-stdlib.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-release-plan-'));
@@ -50,12 +51,12 @@ test('dry_run=false fails closed on any shortcut flag and produces full clean re
   assert.throws(() => computeReleasePlan({dryRun: false, prepareRunId: '1', reuse: 'core=2'}), /reuse is forbidden/);
 });
 
-test('single-platform rerun isolates windows-x64 with zero Linux/macOS jobs', () => {
+test('single-platform rerun routes windows-x64 core to ubuntu-24.04 cross-build and skips Windows stage2', () => {
   const plan = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'windows-x64'});
   assert.equal(plan.publish_allowed, false);
-  assert.deepEqual(plan.stage2_matrix.include.map(r => r.platform), ['windows-x64']);
-  assert.deepEqual(plan.core_matrix.include.map(r => r.platform), ['windows-x64']);
-  assert.deepEqual(plan.extras_matrix.include.map(r => r.platform), ['windows-x64']);
+  assert.deepEqual(plan.stage2_matrix.include.map(r => r.platform), ['linux-x64']);
+  assert.deepEqual(plan.core_matrix.include, [{platform: 'windows-x64', runner: 'ubuntu-24.04', seed_platform: 'linux-x64'}]);
+  assert.deepEqual(plan.extras_matrix.include, [{platform: 'windows-x64', runner: 'windows-2025'}]);
   assert.equal(plan.run_darwin_x64, false);
   assert.equal(plan.run_cross, false);
   assert.deepEqual(plan.package_matrix.include.map(r => r.key), ['win32-x64']);
@@ -68,7 +69,7 @@ test('breakpoint reuse skips completed upstream stages and tracks exact required
   assert.equal(fromStage2.run_extras, true);
   assert.equal(fromStage2.core_input_artifact_prefix, 'stage2-sdk-');
   assert.equal(fromStage2.core_input_run_id, '200');
-  assert.deepEqual(fromStage2.required_artifacts['200'], ['stage2-sdk-windows-x64']);
+  assert.deepEqual(fromStage2.required_artifacts['200'], ['stage2-sdk-linux-x64']);
 
   const fromCore = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'windows-x64', reuse: 'core=300'});
   assert.equal(fromCore.run_stage2, false);
@@ -101,7 +102,7 @@ test('fast 1-stage mode skips stage2, enables incremental cache, and requires se
   assert.equal(fast.run_extras, true);
   assert.equal(fast.core_input_artifact_prefix, 'host-sdk-');
   assert.equal(fast.core_input_run_id, '500');
-  assert.deepEqual(fast.required_artifacts['500'], ['cross-std-android-aarch64', 'cross-std-linux-x64', 'cross-std-ohos-aarch64', 'cross-std-ohos-x86_64', 'cross-std-wasm32-wasi', 'host-sdk-windows-x64']);
+  assert.deepEqual(fast.required_artifacts['500'], ['cross-std-android-aarch64', 'cross-std-linux-x64', 'cross-std-ohos-aarch64', 'cross-std-ohos-x86_64', 'cross-std-wasm32-wasi', 'host-sdk-linux-x64']);
   const out = formatGithubOutputs(fast);
   assert.match(out, /^incremental=true$/m);
   assert.match(out, /^run_stage2=false$/m);
@@ -209,4 +210,186 @@ test('withWindowsCompilerLinks deterministic mode uses fixed .native-link respon
   assert.equal(changes['packages/cjc/cjpm.toml'].rsp, '.native-link/cjc.rsp');
   assert.match(seenToml, /link-option = "@\.native-link\/cjc\.rsp"/);
   assert.equal(fs.existsSync(path.join(src, '.native-link')), false);
+});
+
+test('patchWindowsStdlibCmake skips flatc .exe suffix on Linux hosts and fixes WIN32 LIBRARY_PATH guard', t => {
+  const dir = fixture(t);
+  const ast = path.join(dir, 'libs/std/ast/native/CMakeLists.txt');
+  const shared = path.join(dir, 'libs/cmake/MakeCJNATIVEStdSharedLib.cmake');
+  const astOrig = 'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n';
+  const sharedOrig = [
+    '        if(WIN32)',
+    '            list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")',
+    '        else()',
+    '            list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/:${ENV_LIBRARY_PATH}")',
+    '        endif()',
+    '',
+  ].join('\n');
+  put(ast, astOrig);
+  put(shared, sharedOrig);
+  assert.equal(patchWindowsStdlibCmake(dir, 'win32', {hostWin: false}), true);
+  assert.equal(fs.readFileSync(ast, 'utf8'), astOrig, 'Linux host must keep flatc without .exe suffix');
+  assert.match(fs.readFileSync(shared, 'utf8'), /if\(CMAKE_HOST_WIN32\)\n\s+list\(APPEND set_env_path "LIBRARY_PATH=\$\{CMAKE_BINARY_DIR\}\/lib\/;\$\{ENV_LIBRARY_PATH\}"\)/);
+  assert.equal(patchWindowsStdlibCmake(dir, 'win32', {hostWin: false}), false, 'patch must be idempotent');
+});
+
+test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and mingw32 clang++', t => {
+  if (process.platform !== 'linux' || process.arch !== 'x64') return;
+  const dir = fixture(t), src = path.join(dir, 'src'), parent = path.join(dir, 'linux-stage2');
+  const linuxHost = path.join(dir, 'linux-host'), winHost = path.join(dir, 'win-host');
+  const nat = path.join(dir, 'win-native'), std = path.join(dir, 'win-std');
+  const mingw = path.join(dir, 'win-mingw'), out = path.join(dir, 'out'), target = path.join(dir, 'stage3.target');
+  const log = path.join(dir, 'win-cross-log.json'), preload = path.join(dir, 'preload.mjs');
+  const tuple = 'windows_x86_64_cjnative';
+  put(path.join(src, 'cjpm.toml'), '[package]\ncompile-option = "-O2"\n');
+  put(path.join(src, 'packages/cjc/cjpm.toml'), '[package]\nlink-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"\n');
+  put(path.join(src, 'packages/basic/src/Version.cj'), 'public let CANGJIE_VERSION: String = "0.0.1"\n');
+  put(path.join(src, 'packages/chir/src/Enums.cj'), fs.readFileSync(path.join(repo, 'packages/chir/src/Enums.cj'), 'utf8'));
+  put(path.join(src, 'schema/StdxChirFormat.fbs'), 'table Dummy {}\n');
+  put(path.join(src, 'runtime_shim/build_shim.mjs'), 'process.exit(0);\n');
+  for (const obj of ['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc']) {
+    put(path.join(src, 'runtime_shim/' + obj + '.o'), 'obj');
+  }
+  put(path.join(parent, 'bin/cjc'), 'linux-cjc');
+  put(path.join(parent, 'third_party/flatbuffers/bin/flatc'), 'linux-flatc');
+  put(path.join(linuxHost, 'tools/bin/cjpm'), 'linux-cjpm');
+  put(path.join(winHost, 'LICENSE'), 'lic');
+  put(path.join(winHost, 'Open_Source_Software_Notice.docx'), 'oss');
+  put(path.join(nat, 'third_party/llvm/bin/libLLVM-15.dll'), 'llvm');
+  put(path.join(nat, 'third_party/llvm/bin/libLLVM-Foundation-15.dll'), 'llvm-f');
+  put(path.join(nat, 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o'), 'shim');
+  put(path.join(std, 'runtime/lib/' + tuple + '/libcangjie-runtime.dll'), 'rt');
+  put(path.join(std, 'lib/' + tuple + '/libcangjie-std.a'), 'std');
+  put(path.join(std, 'modules/' + tuple + '/std/std.core.cjo'), 'cjo');
+  put(path.join(std, 'third_party/flatbuffers/modules/flatbuffers.cjo'), 'fb');
+  for (const f of ['crt2.o', 'dllcrt2.o', 'crtbegin.o', 'CRT_glob.o', 'crtend.o', 'libmsvcrt.a', 'libmingw32.a', 'libmingwex.a', 'libmoldname.a', 'libm.a', 'libpthread.a', 'libc++.dll.a', 'libunwind.dll.a']) {
+    put(path.join(mingw, 'x86_64-w64-mingw32/lib', f), f);
+  }
+  put(path.join(mingw, 'x86_64-w64-mingw32/bin/libc++.dll'), 'cxx');
+  put(path.join(mingw, 'x86_64-w64-mingw32/bin/libunwind.dll'), 'unwind');
+  put(path.join(mingw, 'bin/llvm-readobj'), 'readobj');
+
+  put(preload, `import fs from 'node:fs';
+import cp from 'node:child_process';
+const calls = [];
+cp.spawnSync = (cmd, args, opts) => {
+  calls.push({cmd, args, targetOs: opts?.env?.CJCJ_TARGET_OS, cc: opts?.env?.CC, cxx: opts?.env?.CXX});
+  if (cmd === 'git') return {status: 0, stdout: '0123456789abcdef0123456789abcdef01234567\\n'};
+  if (cmd === process.execPath && args[0].endsWith('build_shim.mjs')) return {status: 0};
+  if (cmd.endsWith('/tools/bin/cjpm')) {
+    fs.mkdirSync(${JSON.stringify(path.join(target, 'x86_64-w64-mingw32/release/bin'))}, {recursive: true});
+    fs.writeFileSync(${JSON.stringify(path.join(target, 'x86_64-w64-mingw32/release/bin/cjc.exe'))}, 'win-cjc');
+    return {status: 0};
+  }
+  if (cmd.endsWith('/bin/llvm-readobj')) {
+    const img = args[1] || '';
+    const dll = img.endsWith('libc++.dll') ? 'libunwind.dll' : 'libc++.dll';
+    return {status: 0, stdout: 'Import {\\n  Name: ' + dll + '\\n}\\n'};
+  }
+  if (cmd.endsWith('/bin/x86_64-w64-mingw32-clang++')) {
+    fs.writeFileSync(args[args.indexOf('-o') + 1], 'win-entry');
+    return {status: 0};
+  }
+  if (cmd.endsWith('/third_party/flatbuffers/bin/flatc')) {
+    fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify(calls));
+    return {status: 0};
+  }
+  throw Error('unexpected command: ' + cmd + ' ' + JSON.stringify(args));
+};`);
+
+  const child = spawnSync(process.execPath, [
+    '--import', preload,
+    path.join(repo, 'build/build-compiler.mjs'),
+    '--stage', 'stage3', '--platform', 'windows-x64',
+    '--source', src, '--sdk', parent, '--std', std, '--native', nat,
+    '--host-sdk', linuxHost, '--windows-host', winHost,
+    '--target-dir', target, '--incremental', '--version', '0.0.2', '--out', out,
+  ], {cwd: dir, encoding: 'utf8', env: {...process.env, CJCJ_WINDOWS_TOOLCHAIN: mingw}});
+  assert.equal(child.status, 0, child.stderr);
+  const calls = JSON.parse(fs.readFileSync(log, 'utf8'));
+  const shim = calls.find(c => c.args[0]?.endsWith('build_shim.mjs'));
+  assert.equal(shim.targetOs, 'win32');
+  assert.equal(shim.cc, path.join(mingw, 'bin/x86_64-w64-mingw32-clang'));
+  assert.equal(shim.cxx, path.join(mingw, 'bin/x86_64-w64-mingw32-clang++'));
+  const cjpm = calls.find(c => c.cmd.endsWith('/tools/bin/cjpm'));
+  assert.ok(cjpm.args.includes('--target') && cjpm.args.includes('x86_64-w64-mingw32'));
+  assert.ok(cjpm.args.includes('--incremental'));
+  assert.ok(calls.some(c => c.cmd === path.join(mingw, 'bin/llvm-readobj')));
+  assert.ok(calls.some(c => c.cmd === path.join(mingw, 'bin/x86_64-w64-mingw32-clang++')));
+  assert.ok(fs.existsSync(path.join(out, 'libexec/compiler/cjcj-stage1.exe')));
+  assert.ok(fs.existsSync(path.join(out, 'bin/cjc.exe.entry')));
+});
+
+test('Linux->Windows stage3-std cross-build stages MinGW libs, skips flatc .exe, and checks Windows macro DLLs', t => {
+  if (process.platform !== 'linux' || process.arch !== 'x64') return;
+  const dir = fixture(t), src = path.join(dir, 'src'), sdk = path.join(dir, 'linux-stage2');
+  const rt = path.join(dir, 'win-runtime'), nat = path.join(dir, 'win-native');
+  const mingw = path.join(dir, 'win-mingw'), inc = path.join(dir, 'win-include'), out = path.join(dir, 'out');
+  const log = path.join(dir, 'win-std-log.json'), preload = path.join(dir, 'preload.mjs');
+  const tuple = 'windows_x86_64_cjnative';
+  put(path.join(src, 'runtime/stdlib/libs/std/ast/native/CMakeLists.txt'), 'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
+  put(path.join(src, 'runtime/stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'if(WIN32)\n  list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")\nendif()\n');
+  put(path.join(src, 'bounds/CMakeLists.txt'), 'bounds');
+  put(path.join(src, 'pcre2/CMakeLists.txt'), 'pcre2');
+  put(path.join(sdk, 'schema/StdAstFormat.fbs'), 'fbs');
+  put(path.join(sdk, 'include/flatbuffers/StdAstFormat_generated.h'), 'hdr');
+  put(path.join(sdk, 'third_party/flatbuffers/bin/flatc'), 'linux-flatc');
+  put(path.join(rt, 'lib/' + tuple + '/libcangjie-runtime.a'), 'rt-a');
+  put(path.join(rt, 'runtime/lib/' + tuple + '/libcangjie-runtime.dll'), 'rt-dll');
+  put(path.join(rt, 'include/Cangjie.h'), 'h');
+  put(path.join(nat, 'lib/' + tuple + '/libcangjie-ast-support.a'), 'ast');
+  put(path.join(inc, 'cangjie/CHIR/IR/AttributeInfo.h'), 'class AttributeInfo {};\n');
+  for (const f of ['crt2.o', 'dllcrt2.o', 'crtbegin.o', 'CRT_glob.o', 'crtend.o', 'libmsvcrt.a', 'libmingw32.a', 'libmingwex.a', 'libmoldname.a', 'libm.a', 'libpthread.a', 'libc++.dll.a', 'libunwind.dll.a']) {
+    put(path.join(mingw, 'x86_64-w64-mingw32/lib', f), f);
+  }
+  put(preload, `import fs from 'node:fs';
+import path from 'node:path';
+import cp from 'node:child_process';
+const calls = [];
+cp.spawnSync = (cmd, args, opts) => {
+  if (args[1] === 'build.py') {
+    calls.push({args, cangjieHome: opts?.env?.CANGJIE_HOME, pathEnv: opts?.env?.PATH});
+    if (args[2] === 'install') {
+      const prefix = args[args.indexOf('--prefix') + 1];
+      const files = [
+        'modules/${tuple}/std/std.core.cjo',
+        'modules/${tuple}/std/std.ast.cjo',
+        'modules/${tuple}/std/std.unittest.testmacro.cjo',
+        'modules/${tuple}/std/std.unittest.mock.mockmacro.cjo',
+        'modules/${tuple}/std/std.deriving.cjo',
+        'lib/${tuple}/libcangjie-std-core.a',
+        'lib/libstdFFI.dll',
+        'runtime/lib/${tuple}/libcangjie-std-core.dll',
+        'runtime/lib/${tuple}/libcangjie-std-unittest.testmacro.dll',
+        'runtime/lib/${tuple}/libcangjie-std-unittest.mock.mockmacro.dll',
+        'runtime/lib/${tuple}/libcangjie-std-deriving.dll',
+      ];
+      for (const rel of files) {
+        const dest = path.join(prefix, rel);
+        fs.mkdirSync(path.dirname(dest), {recursive: true});
+        fs.writeFileSync(dest, 'ok');
+      }
+      fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify(calls));
+    }
+    return {status: 0};
+  }
+  return {status: 0};
+};`);
+
+  const child = spawnSync(process.execPath, [
+    '--import', preload,
+    path.join(repo, 'build/build-stdlib.mjs'),
+    '--stage', 'stage3-std', '--platform', 'windows-x64',
+    '--sources', src, '--runtime', rt, '--native', nat, '--sdk', sdk, '--include', inc, '--out', out,
+  ], {cwd: dir, encoding: 'utf8', env: {...process.env, CJCJ_WINDOWS_TOOLCHAIN: mingw}});
+  assert.equal(child.status, 0, child.stderr);
+  const calls = JSON.parse(fs.readFileSync(log, 'utf8'));
+  const buildCall = calls.find(c => c.args[2] === 'build');
+  assert.ok(buildCall.args.includes('--target') && buildCall.args.includes('windows-x86_64'));
+  assert.equal(buildCall.args[buildCall.args.indexOf('--target-toolchain') + 1], path.join(mingw, 'bin'));
+  assert.equal(buildCall.args[buildCall.args.indexOf('--target-sysroot') + 1], path.join(mingw, 'x86_64-w64-mingw32'));
+  assert.equal(fs.readFileSync(path.join(src, 'runtime/stdlib/libs/std/ast/native/CMakeLists.txt'), 'utf8'),
+    'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
+  assert.match(fs.readFileSync(path.join(src, 'runtime/stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'utf8'), /if\(CMAKE_HOST_WIN32\)/);
+  assert.ok(fs.existsSync(path.join(out, 'runtime/lib/' + tuple + '/libcangjie-std-deriving.dll')));
 });

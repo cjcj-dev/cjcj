@@ -129,6 +129,12 @@
       "size": 172961237,
       "sha256": "52a3e3f584a74c3cde8ceb0c6960549683178e03b36818cb02b7ed109a68ff67"
     },
+    "linuxWindowsLlvmMingw": {
+      "directory": "llvm-mingw-20261020-msvcrt-ubuntu-22.04-x86_64",
+      "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/llvm-mingw-20261020-msvcrt-ubuntu-22.04-x86_64.tar.xz",
+      "size": 83239788,
+      "sha256": "ceb8c5acc6f76e143f9c714772d2fa677027802561ce68c396e8dc990a80f0b6"
+    },
     "linuxCrossMingw": {
       "tag": "20220906",
       "url": "https://github.com/mstorsjo/llvm-mingw/archive/refs/tags/20220906.tar.gz",

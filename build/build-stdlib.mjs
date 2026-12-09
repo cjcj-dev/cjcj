@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {jobs,parallelCompilerBudget,darwinX64OnArm,darwinStdTargetArgs,withDarwinWorkSdk,checkDarwinX64,homebrewPrefix,parseCliArgs,sdkPlatform,compilerHeap,linkCompilerRuntime,pathEnvironment,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,run,runCapture,copyTree,
+import {jobs,parallelCompilerBudget,darwinX64OnArm,winX64OnLinux,darwinStdTargetArgs,withDarwinWorkSdk,checkDarwinX64,homebrewPrefix,parseCliArgs,sdkPlatform,compilerHeap,linkCompilerRuntime,pathEnvironment,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,run,runCapture,copyTree,
   copySource,rmrf,ensureDir,main,crossTuples,sha256File} from './common.mjs';
+import {stageWindowsMingwLib} from './build-compiler.mjs';
 
 const SYSROOT_DIR='third_party/wasi-sysroot';
 
@@ -467,7 +468,8 @@ function installStd(install,out,tuple) {
   }
 }
 async function buildStd(a){
-  if(a.stage==='stage3-std'&&!a.cross&&darwinX64OnArm(sdkPlatform(a.platform)))
+  const p=sdkPlatform(a.platform);
+  if(a.stage==='stage3-std'&&!a.cross&&(darwinX64OnArm(p)||(winX64OnLinux(p)&&Boolean(a.native))))
     return withDarwinWorkSdk(path.resolve(a.sdk),path.resolve(a.out)+'.stage2-',sdk=>buildStdPass(a,sdk));
   return buildStdPass(a);
 }
@@ -542,13 +544,16 @@ const STDCPP_SET_LINE=/^([ \t]*)set\(\s*STDCPP_FLAG\b/m;
 const STDCPP_ELSE_LINE=/^[ \t]*else\s*\(/m;
 const STDCPP_MINGW_GUARD=/^[ \t]*(?:else)?if\s*\([^#\r\n]*(?<!\bNOT[ \t]+)\bMINGW\b[^#\r\n]*\)[ \t]*\r?\n(?:(?![ \t]*(?:else|elseif|endif)\b).*\r?\n)*?[ \t]*set\(\s*STDCPP_FLAG\b/m;
 const STDCPP_MINGW_ELSEIF=/^[ \t]*elseif\s*\([^#\r\n]*(?<!\bNOT[ \t]+)\bMINGW\b/m;
-export function patchWindowsStdlibCmake(stdlib,os){
+const SHARED_LIB_WIN32_ENV_BLOCK=/^([ \t]*)if\s*\(\s*WIN32\s*\)[ \t]*(\r?\n[ \t]*list\(APPEND set_env_path "LIBRARY_PATH=\$\{CMAKE_BINARY_DIR\}\/lib\/;\$\{ENV_LIBRARY_PATH\}"\))/m;
+export function patchWindowsStdlibCmake(stdlib,os,{hostWin=true}={}){
   if(os!=='win32')return false;
   let changed=false;
   // cangjie-runtime@de3d249886 stdlib/libs/std/ast/native/CMakeLists.txt:12-16 checks
   // NOT EXISTS ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc without ${CMAKE_EXECUTABLE_SUFFIX}.
+  // Only append ${CMAKE_EXECUTABLE_SUFFIX} on Windows hosts; on Linux cross-builds
+  // the host flatc binary has no .exe suffix while CMAKE_EXECUTABLE_SUFFIX is ".exe".
   const astFile=path.join(stdlib,'libs/std/ast/native/CMakeLists.txt');
-  if(fs.existsSync(astFile)){
+  if(hostWin&&fs.existsSync(astFile)){
     const before=fs.readFileSync(astFile,'utf8');
     if(!before.includes(FLATC_CMAKE_PATCHED)&&before.includes(FLATC_CMAKE_LINE)){
       fs.writeFileSync(astFile,before.replace(FLATC_CMAKE_LINE,FLATC_CMAKE_PATCHED));
@@ -614,11 +619,14 @@ export function patchWindowsStdlibCmake(stdlib,os){
   if(fs.existsSync(sharedLibCmakeFile)){
     const before=fs.readFileSync(sharedLibCmakeFile,'utf8');
     const eol=before.includes('\r\n')?'\r\n':'\n';
-    const next=before.replace(STDFFI_MINGW_BLOCK,(block,open,body,close)=>{
+    let next=before.replace(STDFFI_MINGW_BLOCK,(block,open,body,close)=>{
       if(SHARED_LIB_PTHREAD_LINE.test(body)||!SHARED_LIB_BUILTINS_LINE.test(body))return block;
       const patchedBody=body.replace(SHARED_LIB_BUILTINS_LINE,(line,indent)=>`${line}${eol}${indent}list(APPEND flags_to_compile "-lpthread")`);
       return `${open}${patchedBody}${close}`;
     });
+    // MakeCJNATIVEStdSharedLib.cmake:338 checks WIN32 (target OS) instead of
+    // CMAKE_HOST_WIN32 when selecting ';' vs ':' for LIBRARY_PATH, breaking Linux->Windows cross builds.
+    next=next.replace(SHARED_LIB_WIN32_ENV_BLOCK,'$1if(CMAKE_HOST_WIN32)$2');
     if(next!==before){
       fs.writeFileSync(sharedLibCmakeFile,next);
       changed=true;
@@ -646,27 +654,36 @@ export function patchWindowsStdlibCmake(stdlib,os){
   }
   return changed;
 }
-async function buildStdPass(a,darwinSdk){
+async function buildStdPass(a,crossSdk){
   const src=path.resolve(a.sources),stdlib=src+'/runtime/stdlib',out=path.resolve(a.out),parent=path.resolve(a.sdk);
   const cross=a.cross,p=sdkPlatform(a.platform),tuple=cross?crossTuples[cross]:p.tuple;
+  const darwinSdk=crossSdk&&darwinX64OnArm(p)?crossSdk:null;
+  const winCrossSdk=crossSdk&&winX64OnLinux(p)?crossSdk:null;
   const wasm=cross==='wasm32-wasi'||cross==='wasm32-js';
   if(!tuple||(cross&&!wasm&&!Object.hasOwn(crossAstTargets,cross))||(!cross&&!['std-bootstrap','stage1-std','stage3-std'].includes(a.stage)))throw Error('unknown std stage or target');
   const {jobs:j,cjHeapSize}=parallelCompilerBudget(p,jobs,process.env,undefined,a.jobs);
-  const runtime=path.resolve(a.runtime||a.native),work=out+'.work',sdk=darwinSdk||(cross?work+'/sdk':parent);
+  const runtime=path.resolve(a.runtime||a.native),work=out+'.work',sdk=crossSdk||(cross?work+'/sdk':parent);
   if(fs.existsSync(out)&&fs.readdirSync(out).length)throw Error('std output must be empty: '+out);
-  const include=(darwinSdk || (cross ? !wasm : a.include!==undefined)) ? requireCompilerInclude(a.include) : undefined;
+  const include=(crossSdk || (cross ? !wasm : a.include!==undefined)) ? requireCompilerInclude(a.include) : undefined;
   const py=await resolveHostPython(parent);
   ensureDir(work);
   for(const [from,to] of [['bounds','boundscheck-v1.1.16'],['pcre2','pcre2']])copySource(src+'/'+from,stdlib+'/third_party/'+to);
   const roots=['lib/'+tuple,'runtime/lib/'+tuple];
-  const env=stdlibBuildEnvironment(sdk,darwinSdk?'darwin-arm64':p.key,{cjHeapSize,jobs:j});
-  if(darwinSdk){
+  const hostKey=darwinSdk?'darwin-arm64':winCrossSdk?'linux-x64':p.key;
+  const env=stdlibBuildEnvironment(sdk,hostKey,{cjHeapSize,jobs:j});
+  const mingw=process.env.CJCJ_WINDOWS_TOOLCHAIN||process.env.MINGW_PATH;
+  if(crossSdk){
     const native=path.resolve(a.native||runtime);
     copyTree(native+'/'+roots[0],sdk+'/'+roots[0]);
     for(const rel of roots)copyTree(runtime+'/'+rel,sdk+'/'+rel);
     // The native install can place the AST archive at the prefix root.
     if(fs.existsSync(native+'/libcangjie-ast-support.a'))
       copyTree(native+'/libcangjie-ast-support.a',sdk+'/'+roots[0]+'/libcangjie-ast-support.a');
+    if(winCrossSdk){
+      if(!mingw)throw Error('CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Linux->Windows stage3-std cross-build');
+      stageWindowsMingwLib(path.join(sdk,'third_party/mingw/lib'),mingw);
+      env.PATH=[path.join(mingw,'bin'),env.PATH].filter(Boolean).join(':');
+    }
   }
   if(cross){
     const excluded=[...roots,'modules/'+tuple];
@@ -728,10 +745,11 @@ async function buildStdPass(a,darwinSdk){
   // Each pass consumes a different compiler/stdlib combination. An old Ninja
   // graph embeds the previous SDK paths even when the target tuple is unchanged.
   buildPy('clean');
-  patchWindowsStdlibCmake(stdlib,p.os);
+  patchWindowsStdlibCmake(stdlib,p.os,{hostWin:!winCrossSdk});
   if(!cross){
+    const hostExe=crossSdk?'':p.exe;
     for(const rel of ['lib/'+tuple+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs',
-      'include/flatbuffers/StdAstFormat_generated.h','third_party/flatbuffers/bin/flatc'+p.exe])
+      'include/flatbuffers/StdAstFormat_generated.h','third_party/flatbuffers/bin/flatc'+hostExe])
       if(!fs.statSync(path.join(sdk,rel)).isFile())throw Error('missing standard-library input: '+rel);
     if(darwinSdk){
       delete env.CMAKE_TOOLCHAIN_FILE;
@@ -741,6 +759,15 @@ async function buildStdPass(a,darwinSdk){
       fs.symlinkSync(modules,sdk+'/modules/'+tuple,'dir');
       buildArgs.push(...darwinStdTargetArgs(env),'--target-lib='+build+'/lib',
         '--target-lib='+homebrewPrefix()+'/opt/openssl@3/lib',...roots.map(rel=>'--target-lib='+sdk+'/'+rel));
+    }else if(winCrossSdk){
+      delete env.CMAKE_TOOLCHAIN_FILE;
+      const build=stdlib+'/build/build-libs-x86_64-w64-mingw32';
+      const modules=build+'/modules/'+tuple;
+      ensureDir(modules);ensureDir(sdk+'/modules');rmrf(sdk+'/modules/'+tuple);
+      fs.symlinkSync(modules,sdk+'/modules/'+tuple,'dir');
+      buildArgs.push('--target','windows-x86_64','--target-toolchain',path.join(mingw,'bin'),
+        '--target-sysroot',path.join(mingw,'x86_64-w64-mingw32'),
+        '--target-lib='+build+'/lib',...roots.map(rel=>'--target-lib='+sdk+'/'+rel));
     }else{
       const snap=work+'/runtime-input',arch=p.arch==='arm64'?'aarch64':'x86_64';
       for(const rel of roots)copyTree(runtime+'/'+rel,snap+'/common/'+(p.os==='win32'?'windows':p.os)+'_'+buildType+'_'+arch+'/'+rel);
@@ -772,6 +799,12 @@ async function buildStdPass(a,darwinSdk){
       dylibs.push('runtime/lib/'+tuple+'/libcangjie-std-'+name+'.dylib');
     }
     for(const rel of dylibs)checkDarwinX64(install+'/'+rel,{thin:true});
+    copyTree(sdk+'/'+roots[0],out+'/'+roots[0]);
+  }else if(winCrossSdk){
+    for(const name of ['unittest.testmacro','unittest.mock.mockmacro','deriving']){
+      required.push('modules/'+tuple+'/std/std.'+name+'.cjo');
+      required.push('runtime/lib/'+tuple+'/libcangjie-std-'+name+'.dll');
+    }
     copyTree(sdk+'/'+roots[0],out+'/'+roots[0]);
   }
   for(const rel of required)fs.accessSync(install+'/'+rel);

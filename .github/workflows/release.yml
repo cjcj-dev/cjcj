@@ -261,7 +261,7 @@ jobs:
         run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: ${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.platform }}
+        name: ${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.core_input_run_id || github.run_id }}
     - name: Unpack native base and seed SDK
@@ -275,12 +275,17 @@ jobs:
         rm "$arc"
     - name: Fetch stdlib sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+    - name: Install Linux->Windows cross toolchain and Linux cjpm host SDK
+      if: matrix.platform == 'windows-x64' && runner.os == 'Linux'
+      run: |-
+        node build/setup.mjs windows-cross-toolchain --out ../win-mingw
+        node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
       if: runner.os == 'Windows'
     - name: Install build dependencies
-      run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+      run: node build/setup.mjs deps --platform "${{ matrix.seed_platform }}" --mode full
     - name: Restore cached final std (fast mode)
       if: needs.plan.outputs.incremental == 'true'
       id: std_cache
@@ -297,9 +302,10 @@ jobs:
     - name: Build final std
       if: steps.std_cache.outputs.cache-hit != 'true'
       run: |-
-        local_api=()
-        [[ "$PLATFORM" != linux-x64 ]] || local_api=(--local-mode-api)
-        node build/build-stdlib.mjs --stage stage3-std --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${local_api[@]}" --out ../final-std
+        extra=()
+        [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
+        [[ "$PLATFORM" != windows-x64 ]] || extra+=(--platform windows-x64 --native ../base/native)
+        node build/build-stdlib.mjs --stage stage3-std --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --out ../final-std
     - name: Pack final std cache (fast mode)
       if: needs.plan.outputs.incremental == 'true' && steps.std_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --archive ../final-std-cache.tar --dir ../final-std
@@ -328,8 +334,12 @@ jobs:
       run: |-
         inc=()
         [[ "$INCREMENTAL" != true ]] || inc=(--incremental --target-dir ../stage3.target)
-        node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION" "${inc[@]}"
-        rm -rf ../stage2 ../final-std
+        host_args=(--host-sdk ../base/host)
+        if [[ "$PLATFORM" == windows-x64 && "$(uname -s)" == Linux ]]; then
+          host_args=(--platform windows-x64 --host-sdk ../linux-host --windows-host ../base/host)
+        fi
+        node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native "${host_args[@]}" --out ../host-sdk --version "$VERSION" "${inc[@]}"
+        rm -rf ../stage2 ../final-std ../linux-host
     - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
       if: needs.plan.outputs.incremental == 'true'
       run: node build/setup.mjs pack --pax --archive ../stage3-target-cache.tar --dir ../stage3.target
@@ -340,7 +350,7 @@ jobs:
         path: ../stage3-target-cache.tar
         key: cjcj-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
     - name: Smoke test stage 3 (fast mode)
-      if: needs.plan.outputs.incremental == 'true'
+      if: needs.plan.outputs.incremental == 'true' && matrix.platform == matrix.seed_platform
       run: |-
         node --input-type=module <<'NODE'
         import {spawnSync} from 'node:child_process';
@@ -451,6 +461,45 @@ jobs:
     - name: Prepare the Java annotation processor
       run: node build/setup.mjs lombok --out ../jars
       if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
+    - name: Smoke test cross-built Windows stage 3
+      if: matrix.platform == 'windows-x64'
+      run: |-
+        node --input-type=module <<'NODE'
+        import {spawnSync} from 'node:child_process';
+        import fs from 'node:fs';
+        import os from 'node:os';
+        import path from 'node:path';
+        import {cleanSdkEnvironment} from './build/common.mjs';
+
+        const sdk = path.resolve('../host-sdk');
+        const cjc = path.join(sdk, 'bin', 'cjc.exe');
+        const env = cleanSdkEnvironment(sdk, 'windows-x64', process.env);
+        env.cjStackSize = '64MB';
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-cross-smoke-'));
+        try {
+          const src = path.join(dir, 'macro_smoke.cj');
+          const out = path.join(dir, 'macro_smoke.exe');
+          fs.writeFileSync(src, 'import std.deriving.*\n@Derive[ToString]\nclass SmokeDerive { SmokeDerive() {} }\nmain(): Int64 { println("win-cross-macro-ok:" + SmokeDerive().toString()); return 0 }\n');
+          for (const [label, cmd, args, timeout] of [
+            ['version', cjc, ['--version'], 30_000],
+            ['compile', cjc, [src, '-o', out], 120_000],
+          ]) {
+            const r = spawnSync(cmd, args, {env, stdio: 'inherit', timeout});
+            if (r.error) throw r.error;
+            if (r.status !== 0) throw new Error(`win cross smoke ${label} exited ${r.signal || r.status}`);
+          }
+          const run = spawnSync(out, [], {env, encoding: 'utf8', timeout: 30_000});
+          if (run.stdout) process.stdout.write(run.stdout);
+          if (run.stderr) process.stderr.write(run.stderr);
+          if (run.error) throw run.error;
+          if (run.status !== 0) throw new Error(`win cross smoke run exited ${run.signal || run.status}`);
+          if (!run.stdout.includes('win-cross-macro-ok:SmokeDerive()')) {
+            throw new Error(`win cross smoke run missing expected output: ${JSON.stringify(run.stdout)}`);
+          }
+        } finally {
+          fs.rmSync(dir, {recursive: true, force: true});
+        }
+        NODE
     - name: Build stdx, SDK tools and applicable interop libraries
       run: |-
         suffix=""

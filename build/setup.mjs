@@ -126,6 +126,13 @@ async function setup(a) {
       'x86_64-w64-mingw32/bin/libc++.dll','x86_64-w64-mingw32/bin/libunwind.dll',
       'x86_64-w64-mingw32/lib/libc++.dll.a','x86_64-w64-mingw32/lib/libunwind.dll.a'])fs.accessSync(path.join(out,f));
     appendGithubEnv('CJCJ_WINDOWS_TOOLCHAIN',out);appendGithubPath(path.join(out,'bin'));
+  }else if(sub==='windows-cross-toolchain'){
+    await unpack(t.linuxWindowsLlvmMingw,out,true);
+    for(const f of ['bin/x86_64-w64-mingw32-clang','bin/x86_64-w64-mingw32-clang++','bin/x86_64-w64-mingw32-gcc','bin/x86_64-w64-mingw32-g++',
+      'bin/llvm-readobj','bin/llvm-ar','bin/llvm-ranlib',
+      'x86_64-w64-mingw32/bin/libc++.dll','x86_64-w64-mingw32/bin/libunwind.dll',
+      'x86_64-w64-mingw32/lib/libc++.dll.a','x86_64-w64-mingw32/lib/libunwind.dll.a'])fs.accessSync(path.join(out,f));
+    appendGithubEnv('CJCJ_WINDOWS_TOOLCHAIN',out);appendGithubPath(path.join(out,'bin'));
   }else if(sub==='cross-sdk')await crossSdk(a.kind,out);
   else if(sub==='static-libs')await staticLibs(out);
   else if(sub==='cjbind'){
