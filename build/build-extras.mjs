@@ -102,7 +102,10 @@ if(steps.includes('stdx')){
     Object.assign(stdEnv,{CANGJIE_BUILD_JOBS:budget.jobs,cjHeapSize:budget.cjHeapSize});
     const opts={cwd:src+'/stdx',env:stdEnv};
     run(py,['-I','build.py','clean'],opts);
-    run(py,['-I','build.py','build','-t','release',...(cross?darwinStdTargetArgs(stdEnv):[]),
+    // stdx/build.py:481-512 searches PATH for clang/clang++ unless --target-toolchain
+    // is set; select Apple /usr/bin rather than the SDK's LLVM 15 clang++ on native Darwin.
+    run(py,['-I','build.py','build','-t','release',
+      ...(cross?darwinStdTargetArgs(stdEnv):p.os==='darwin'?['--target-toolchain','/usr/bin']:[]),
       '--include='+compilerInclude,'--target-lib='+openssl,'--jobs',budget.jobs],opts);
     // Pinned build.py discovers the build-libs-* directory after clean.
     run(py,['-I','build.py','install','--prefix',sdk+'/stdx'],opts);

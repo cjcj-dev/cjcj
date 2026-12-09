@@ -636,7 +636,7 @@ test('SDK environments resolve overrides and replace blank runtime heap settings
   assert.equal(compilerHeap(p,{cjHeapSwap:' off '}).cjHeapSwap,'off');
 });
 
-function stdxStage(t,kind='compiler',env={}){
+function stdxStage(t,kind='compiler',env={},platform='linux-x64'){
   const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap',include=dir+'/native/include';
   const rel='/cangjie/CHIR/IR/AttributeInfo.h',wire=wireAttributeHeader(fs.readFileSync(path.join(repo,'packages/chir/src/Enums.cj'),'utf8'));
   put(sdk+'/include'+rel,wire);
@@ -644,17 +644,32 @@ function stdxStage(t,kind='compiler',env={}){
   if(kind==='wire')put(include+rel,wire);
   if(kind==='declaration')put(include+rel,'/* class AttributeInfo {} */\nclass AttributeInfo;');
   for(const home of [sdk,host])put(home+'/bin/cjc','',0o755);
-  put(src+'/compiler/utils/envsetup/llvm_linux.sh');
+  const envOs=platform.startsWith('darwin')?'darwin':platform.startsWith('windows')?'windows_x86_64':'linux';
+  put(src+'/compiler/utils/envsetup/llvm_'+envOs+'.sh');
   put(src+'/stdx/build.py',`import json, os, shutil, sys
 with open('calls.jsonl','a') as f:
  print(json.dumps(dict(args=sys.argv[1:], home=os.environ['STDX_HOST_CANGJIE_HOME'], cjc=shutil.which('cjc'), heap=os.environ['cjHeapSize'])),file=f)
 `);
-  const args=['--platform','linux-x64','--sdk',sdk,'--host-sdk',host,'--sources',src,'--only','stdx'];
+  const args=['--platform',platform,'--sdk',sdk,'--host-sdk',host,'--sources',src,'--only','stdx'];
   if(kind!=='omitted')args.push('--include','native/include');
   const child=spawnSync(process.execPath,[path.join(repo,'build/build-extras.mjs'),...args],{cwd:dir,env:{...process.env,...env},encoding:'utf8'});
   const log=src+'/stdx/calls.jsonl',calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trimEnd().split('\n').map(JSON.parse):[];
   return {sdk,include,wire,rel,child,calls};
 }
+
+test('native Darwin stdx passes --target-toolchain /usr/bin while Linux does not',linux,t=>{
+  const mac=stdxStage(t,'compiler',{CJCJ_NATIVE_OPENSSL_LIB:'/opt/openssl/lib'},'darwin-arm64');
+  assert.equal(mac.child.status,0,mac.child.stderr);
+  const macBuild=mac.calls.find(c=>c.args[0]==='build').args;
+  const macIdx=macBuild.indexOf('--target-toolchain');
+  assert.ok(macIdx>=0,'expected --target-toolchain for darwin-arm64: '+JSON.stringify(macBuild));
+  assert.equal(macBuild[macIdx+1],'/usr/bin');
+
+  const lin=stdxStage(t,'compiler',{},'linux-x64');
+  assert.equal(lin.child.status,0,lin.child.stderr);
+  const linBuild=lin.calls.find(c=>c.args[0]==='build').args;
+  assert.equal(linBuild.indexOf('--target-toolchain'),-1,'unexpected --target-toolchain for linux-x64: '+JSON.stringify(linBuild));
+});
 
 test('stdx macro host matches the cjc selected on PATH',linux,t=>{
   const {sdk,child,calls}=stdxStage(t);
