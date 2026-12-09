@@ -36,7 +36,12 @@ function execute(cmd,args,opts,capture) {
 export const run=(cmd,args=[],opts={})=>execute(cmd,args,opts,false);
 export const runCapture=(cmd,args=[],opts={})=>execute(cmd,args,opts,true);
 export const ensureDir=dir=>sync.mkdirSync(dir,{recursive:true});
-export const rmrf=dir=>sync.rmSync(dir,{recursive:true,force:true});
+export const rmrf=dir=>{
+  const st=sync.lstatSync(dir,{throwIfNoEntry:false});
+  if(!st)return;
+  if(st.isSymbolicLink())sync.unlinkSync(dir);
+  else sync.rmSync(dir,{recursive:true,force:true});
+};
 export function requireCompilerInclude(includeDir) {
   if(typeof includeDir!=='string'||!includeDir)throw Error('--include requires a compiler include directory');
   const include=path.resolve(includeDir),header=path.join(include,'cangjie/CHIR/IR/AttributeInfo.h');

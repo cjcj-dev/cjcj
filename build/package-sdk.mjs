@@ -30,7 +30,7 @@ async function publish(){
     ...(a.prerelease==='false'?[]:['--prerelease']),...(a.draft===true||a.draft==='true'?['--draft']:[]),...assets]);
 }
 function assertCleanSdkLayout(sdk) {
-  for(const forbidden of ['.compiler-exec','.target-tools','libexec']){
+  for(const forbidden of ['.compiler-exec','.target-tools','libexec','bin/cjc-stage0','bin/cjc-stage0.exe']){
     if(fs.lstatSync(path.join(sdk,forbidden),{throwIfNoEntry:false}))throw Error('unexpected legacy SDK directory: '+forbidden);
   }
   for(const dir of ['bin','tools/bin']){

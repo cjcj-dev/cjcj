@@ -479,26 +479,85 @@ function copyWindowsHostRuntimeDlls(host,destBin,p) {
   }
 }
 
-export function installCompilerBinaries(out,product,p,{seed=false,host}={}) {
+const WINDOWS_STAGE0_FORWARDER = `#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <wchar.h>
+int wmain(void) {
+  wchar_t target[32768];
+  DWORD n = GetModuleFileNameW(NULL, target, 32768);
+  if (!n || n >= 32768) return 126;
+  wchar_t *slash = wcsrchr(target, L'\\\\');
+  if (!slash) return 126;
+  const wchar_t sub[] = L"cjc-stage0.exe";
+  if ((size_t)(slash + 1 - target) + sizeof(sub) / sizeof(*sub) > 32768) return 126;
+  wmemcpy(slash + 1, sub, sizeof(sub) / sizeof(*sub));
+  const wchar_t *raw = GetCommandLineW();
+  size_t len = wcslen(raw) + 1;
+  wchar_t *cmd = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, len * sizeof(wchar_t));
+  if (!cmd) return 126;
+  wmemcpy(cmd, raw, len);
+  STARTUPINFOW si = {0};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi = {0};
+  if (!CreateProcessW(target, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+    HeapFree(GetProcessHeap(), 0, cmd);
+    return 126;
+  }
+  CloseHandle(pi.hThread);
+  DWORD wait = WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD rc = 1;
+  if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(pi.hProcess, &rc)) rc = 126;
+  CloseHandle(pi.hProcess);
+  HeapFree(GetProcessHeap(), 0, cmd);
+  return (int)rc;
+}
+`;
+
+function buildWindowsStage0Forwarder(dest, mingw) {
+  if (!mingw) throw Error('CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Windows stage0 forwarder');
+  const cc = path.join(mingw, process.platform === 'win32' ? 'bin/clang.exe' : 'bin/x86_64-w64-mingw32-clang');
+  const tmpSrc = dest + '.stage0-forwarder.c';
+  sync.writeFileSync(tmpSrc, WINDOWS_STAGE0_FORWARDER);
+  try {
+    run(cc, ['-municode', '-O2', '-static', tmpSrc, '-o', dest], {env: shimCompileEnvironment(process.env, process.platform)});
+  } finally {
+    rmrf(tmpSrc);
+  }
+}
+
+export function installCompilerBinaries(out,product,p,{seed=false,host,mingw}={}) {
   const binDir=path.join(out,'bin'),toolsBin=path.join(out,'tools/bin');
   ensureDir(binDir);ensureDir(toolsBin);
   const cjc=path.join(binDir,'cjc'+p.exe);
-  rmrf(cjc);copyTree(product,cjc);
+  const stage0Image=path.join(binDir,'cjc-stage0'+p.exe);
+  rmrf(cjc);rmrf(stage0Image);
+  // Official H's CMC runtime (1.3.0-alpha.20261124001016) unconditionally marks
+  // any mapped image named "cjc" / "cjc.exe" as FrameType::RUNTIME (unmanaged),
+  // skipping GC root scanning and EH unwinding on stage0's managed frames.
+  // Keep stage0's image under "cjc-stage0" (never shipped in stage2/stage3/SDK).
+  const realImage=seed?stage0Image:cjc;
+  copyTree(product,realImage);
   if(p.os==='win32'){
     const keep=new Set(WINDOWS_CXX_RUNTIME_DLLS.map(n=>n.toLowerCase()));
     for(const name of sync.readdirSync(binDir)){
       if(/\.dll$/i.test(name)&&!keep.has(name.toLowerCase()))rmrf(path.join(binDir,name));
     }
-    if(seed)copyWindowsHostRuntimeDlls(host,binDir,p);
+    if(seed){
+      copyWindowsHostRuntimeDlls(host,binDir,p);
+      buildWindowsStage0Forwarder(cjc,mingw);
+    }
+  }else if(seed){
+    sync.symlinkSync('cjc-stage0',cjc);
   }
   const frontend=path.join(binDir,'cjc-frontend'+p.exe),chirDis=path.join(toolsBin,'chir-dis'+p.exe);
   rmrf(frontend);rmrf(chirDis);
   if(p.os==='win32'){
-    copyTree(cjc,frontend);
-    copyTree(cjc,chirDis);
+    copyTree(realImage,frontend);
+    copyTree(realImage,chirDis);
   }else{
-    sync.symlinkSync('cjc',frontend);
-    sync.symlinkSync('../../bin/cjc',chirDis);
+    const targetName=seed?'cjc-stage0':'cjc';
+    sync.symlinkSync(targetName,frontend);
+    sync.symlinkSync('../../bin/'+targetName,chirDis);
   }
 }
 
@@ -523,7 +582,7 @@ export function startStage(parent,host,native,std,out,p,{winToolchain=process.en
   for(const legal of ['LICENSE','Open_Source_Software_Notice.docx'])copyTree(path.join(host,legal),path.join(out,legal));
   // Carry the preceding stage's compiler binaries into the new stage directory.
   // They are replaced by the newly built compiler after cjpm build completes.
-  for(const rel of ['bin/cjc'+p.exe,'bin/cjc-frontend'+p.exe,'tools/bin/chir-dis'+p.exe]){
+  for(const rel of ['bin/cjc'+p.exe,'bin/cjc-stage0'+p.exe,'bin/cjc-frontend'+p.exe,'tools/bin/chir-dis'+p.exe]){
     if(sync.lstatSync(path.join(parent,rel),{throwIfNoEntry:false}))copyTree(path.join(parent,rel),path.join(out,rel));
   }
   if(p.os==='win32'&&isDirectory(path.join(parent,'bin'))){
@@ -703,7 +762,7 @@ async function assembleStage(a,crossSdk){
     const rt=path.resolve(a.runtime);for(const rel of ['lib','runtime'])copyTree(rt+'/'+rel,out+'/'+rel);
     if(sync.existsSync(rt+'/include'))copyTree(rt+'/include',out+'/runtime/include');
   }
-  installCompilerBinaries(out,product,p,{seed,host});
+  installCompilerBinaries(out,product,p,{seed,host,mingw});
   if(!seed){
     const cjo=out+'/share/cjcj/cjo';rmrf(cjo);
     copyTree(release,cjo,{filter:file=>!['bin','runtime'].includes(path.relative(release,file).split(path.sep)[0])});

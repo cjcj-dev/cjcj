@@ -7,7 +7,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,sdkEnvironment,compilerHeap,downloadFile,loadPins,sdkPlatform} from '../../build/common.mjs';
-import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withUnixCompilerRpath,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
+import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,installCompilerBinaries,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withUnixCompilerRpath,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
 import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 import {stageWindowsOpenSslPrefix,syncJavaInteropRuntimeHeader} from '../../build/build-extras.mjs';
 import {computeReleasePlan} from '../../build/release-plan.mjs';
@@ -2460,8 +2460,8 @@ cp.spawnSync=(cmd,args)=>{
   assert.ok(pack.sh.includes('${CANGJIE_HOME}/third_party/python'));
   assert.ok(pack.sh.includes('${CANGJIE_HOME}/stdx/windows_x86_64_cjnative/dynamic/stdx'));
 
-  // Legacy .entry / .compiler-exec / .target-tools / libexec must fail closed during packaging.
-  for(const legacy of ['.compiler-exec/x','.target-tools/x','libexec/x','bin/cjc.exe.entry']){
+  // Legacy .entry / .compiler-exec / .target-tools / libexec / stage0 binary must fail closed during packaging.
+  for(const legacy of ['.compiler-exec/x','.target-tools/x','libexec/x','bin/cjc.exe.entry','bin/cjc-stage0','bin/cjc-stage0.exe']){
     const badSdk=path.join(dir,'bad-'+legacy.replace(/[^a-z0-9]/gi,'_'));
     fs.cpSync(sdk,badSdk,{recursive:true});
     put(path.join(badSdk,legacy),'legacy');
@@ -2561,4 +2561,33 @@ test('syncJavaInteropRuntimeHeader updates vendored Cangjie.h and fails closed w
   put(path.join(sdk,'runtime/include/Cangjie.h'),'/* current */\n');
   fs.unlinkSync(path.join(interop,'java/src/interoplib/Cangjie.h'));
   assert.throws(()=>syncJavaInteropRuntimeHeader(sdk,interop),/missing javaInterop vendored header/);
+});
+
+test('installCompilerBinaries isolates stage0 under cjc-stage0 and cleans it in stage2/stage3',linux,t=>{
+  const dir=fixture(t),out=path.join(dir,'sdk'),prod0=path.join(dir,'stage0-bin'),prod2=path.join(dir,'stage2-bin');
+  const p=sdkPlatform('linux-x64');
+  put(prod0,'stage0-elf',0o755);put(prod2,'stage2-elf',0o755);
+
+  installCompilerBinaries(out,prod0,p,{seed:true});
+  assert.equal(fs.lstatSync(path.join(out,'bin/cjc-stage0')).isFile(),true);
+  assert.equal(fs.readFileSync(path.join(out,'bin/cjc-stage0'),'utf8'),'stage0-elf');
+  assert.equal(fs.readlinkSync(path.join(out,'bin/cjc')),'cjc-stage0');
+  assert.equal(fs.readlinkSync(path.join(out,'bin/cjc-frontend')),'cjc-stage0');
+  assert.equal(fs.readlinkSync(path.join(out,'tools/bin/chir-dis')),'../../bin/cjc-stage0');
+
+  // startStage carries cjc-stage0 + symlink so stage2 can run stage0 before replacing it.
+  const next=path.join(dir,'stage2'),host=path.join(dir,'host'),native=path.join(dir,'native'),std=path.join(dir,'std');
+  put(host+'/LICENSE');put(host+'/Open_Source_Software_Notice.docx');
+  put(native+'/third_party/llvm/lib/libLLVM-15.so');put(std+'/runtime/lib/'+tuple+'/libcangjie-runtime.so');
+  startStage(out,host,native,std,next,p);
+  assert.equal(fs.readFileSync(path.join(next,'bin/cjc-stage0'),'utf8'),'stage0-elf');
+  assert.equal(fs.readlinkSync(path.join(next,'bin/cjc')),'cjc-stage0');
+
+  // stage2/stage3 replaces with direct bin/cjc and deletes bin/cjc-stage0.
+  installCompilerBinaries(next,prod2,p,{seed:false});
+  assert.equal(fs.lstatSync(path.join(next,'bin/cjc-stage0'),{throwIfNoEntry:false}),undefined);
+  assert.equal(fs.lstatSync(path.join(next,'bin/cjc')).isFile(),true);
+  assert.equal(fs.readFileSync(path.join(next,'bin/cjc'),'utf8'),'stage2-elf');
+  assert.equal(fs.readlinkSync(path.join(next,'bin/cjc-frontend')),'cjc');
+  assert.equal(fs.readlinkSync(path.join(next,'tools/bin/chir-dis')),'../../bin/cjc');
 });
