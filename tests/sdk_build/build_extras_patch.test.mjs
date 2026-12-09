@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {patchCjpmReleaseOpt} from '../../build/build-extras.mjs';
+import {patchCjpmReleaseOpt,patchWindowsFrontendCxxLibraries} from '../../build/build-extras.mjs';
 import {loadPins,repo} from '../../build/common.mjs';
 
 function fixture(t){
@@ -150,4 +150,136 @@ cp.spawnSync=(cmd,args)=>{
   assert.equal(child.status,0,child.stderr);
   const snapshot=JSON.parse(fs.readFileSync(log,'utf8'));
   assert.equal(snapshot.cjpmBuildContent,CJPM_BUILD_EXPECTED);
+});
+
+// Upstream cjcj-tools@a281997857ed:packages/build/native-host.mjs:40-45
+const NATIVE_HOST_ORIG=[
+  "export function frontendCxxLibraries(platform = process.platform, mingw = process.env.MINGW_PATH) {",
+  "  if (platform === 'darwin') return ['-lc++'];",
+  "  if (platform !== 'win32') return ['-lstdc++'];",
+  "  if (!mingw) throw Error('MINGW_PATH is required for the selected Windows C++ runtime');",
+  "  return ['-L'+path.join(mingw,'x86_64-w64-mingw32/lib'),'-lc++','-lunwind'];",
+  "}",
+  '',
+].join('\n');
+
+const NATIVE_HOST_EXPECTED=[
+  "export function frontendCxxLibraries(platform = process.platform, mingw = process.env.MINGW_PATH) {",
+  "  if (platform === 'darwin') return ['-lc++'];",
+  "  if (platform !== 'win32') return ['-lstdc++'];",
+  "  if (!mingw) throw Error('MINGW_PATH is required for the selected Windows C++ runtime');",
+  "  return ['-L'+path.join(mingw,'x86_64-w64-mingw32/lib'),path.join(mingw,'x86_64-w64-mingw32/lib/libc++.dll.a'),path.join(mingw,'x86_64-w64-mingw32/lib/libunwind.dll.a')];",
+  "}",
+  '',
+].join('\n');
+
+test('patchWindowsFrontendCxxLibraries patches native-host.mjs (LF, CRLF, indentation) idempotently',t=>{
+  const lfDir=fixture(t),lfFile=path.join(lfDir,'packages/build/native-host.mjs');
+  put(lfFile,NATIVE_HOST_ORIG);
+  assert.equal(patchWindowsFrontendCxxLibraries(lfDir),true);
+  assert.equal(fs.readFileSync(lfFile,'utf8'),NATIVE_HOST_EXPECTED);
+  assert.equal(patchWindowsFrontendCxxLibraries(lfDir),false);
+
+  const crlfDir=fixture(t),crlfFile=path.join(crlfDir,'packages/build/native-host.mjs');
+  put(crlfFile,NATIVE_HOST_ORIG.replaceAll('\n','\r\n'));
+  assert.equal(patchWindowsFrontendCxxLibraries(crlfDir),true);
+  assert.equal(fs.readFileSync(crlfFile,'utf8'),NATIVE_HOST_EXPECTED.replaceAll('\n','\r\n'));
+  assert.equal(patchWindowsFrontendCxxLibraries(crlfDir),false);
+
+  for(const indent of ['','    ','\t']){
+    const dir=fixture(t),file=path.join(dir,'packages/build/native-host.mjs');
+    const orig=`${indent}return ['-L'+path.join(mingw,'x86_64-w64-mingw32/lib'),'-lc++','-lunwind'];\n`;
+    const expected=`${indent}return ['-L'+path.join(mingw,'x86_64-w64-mingw32/lib'),path.join(mingw,'x86_64-w64-mingw32/lib/libc++.dll.a'),path.join(mingw,'x86_64-w64-mingw32/lib/libunwind.dll.a')];\n`;
+    put(file,orig);
+    assert.equal(patchWindowsFrontendCxxLibraries(dir),true);
+    assert.equal(fs.readFileSync(file,'utf8'),expected);
+    assert.equal(patchWindowsFrontendCxxLibraries(dir),false);
+  }
+});
+
+test('patchWindowsFrontendCxxLibraries returns false for missing, already-patched, or unrelated files and evaluates to dynamic import archives',t=>{
+  const base=fixture(t);
+  assert.equal(patchWindowsFrontendCxxLibraries(path.join(base,'missing')),false);
+  assert.equal(patchWindowsFrontendCxxLibraries(base),false);
+
+  for(const content of [
+    NATIVE_HOST_EXPECTED,
+    "  // return ['-L'+path.join(mingw,'x86_64-w64-mingw32/lib'),'-lc++','-lunwind'];\n",
+    "  export function other(){ return []; }\n",
+  ]){
+    const d=fixture(t),f=path.join(d,'packages/build/native-host.mjs');
+    put(f,content);
+    assert.equal(patchWindowsFrontendCxxLibraries(d),false);
+    assert.equal(fs.readFileSync(f,'utf8'),content);
+  }
+
+  // Comment mentioning .dll.a must not suppress patching the actual return line.
+  const commentedDir=fixture(t),commentedFile=path.join(commentedDir,'packages/build/native-host.mjs');
+  put(commentedFile,"// libc++.dll.a and libunwind.dll.a\n"+NATIVE_HOST_ORIG);
+  assert.equal(patchWindowsFrontendCxxLibraries(commentedDir),true);
+  assert.equal(fs.readFileSync(commentedFile,'utf8'),"// libc++.dll.a and libunwind.dll.a\n"+NATIVE_HOST_EXPECTED);
+
+  const dir=fixture(t),file=path.join(dir,'packages/build/native-host.mjs');
+  put(file,NATIVE_HOST_ORIG);
+  assert.equal(patchWindowsFrontendCxxLibraries(dir),true);
+  const patchedLine=fs.readFileSync(file,'utf8').split('\n')[4];
+  const evalFn=(pathImpl,mingw,line)=>new Function('path','mingw',line)(pathImpl,mingw);
+  assert.deepEqual(evalFn(path.posix,'/mingw-root',NATIVE_HOST_ORIG.split('\n')[4]),['-L/mingw-root/x86_64-w64-mingw32/lib','-lc++','-lunwind']);
+  assert.deepEqual(evalFn(path.posix,'/mingw-root',patchedLine),[
+    '-L/mingw-root/x86_64-w64-mingw32/lib',
+    '/mingw-root/x86_64-w64-mingw32/lib/libc++.dll.a',
+    '/mingw-root/x86_64-w64-mingw32/lib/libunwind.dll.a',
+  ]);
+  assert.deepEqual(evalFn(path.win32,'C:\\mingw-root',NATIVE_HOST_ORIG.split('\n')[4]),['-LC:\\mingw-root\\x86_64-w64-mingw32\\lib','-lc++','-lunwind']);
+  assert.deepEqual(evalFn(path.win32,'C:\\mingw-root',patchedLine),[
+    '-LC:\\mingw-root\\x86_64-w64-mingw32\\lib',
+    'C:\\mingw-root\\x86_64-w64-mingw32\\lib\\libc++.dll.a',
+    'C:\\mingw-root\\x86_64-w64-mingw32\\lib\\libunwind.dll.a',
+  ]);
+});
+
+test('build-extras CLI patches native-host.mjs before invoking Windows tools',t=>{
+  if(process.platform!=='linux')return;
+  const dir=fixture(t),src=path.join(dir,'src'),sdk=path.join(dir,'sdk'),host=path.join(dir,'host');
+  const tools=path.join(src,'tools'),nativeHost=path.join(tools,'packages/build/native-host.mjs');
+  const log=path.join(dir,'win-tools-snapshot.json'),preload=path.join(dir,'preload.mjs');
+  const mingw=path.join(dir,'mingw'),lombok=path.join(dir,'lombok.jar');
+  for(const ext of ['sh','bat','ps1'])put(path.join(src,'compiler/utils/envsetup/llvm_windows_x86_64.'+ext));
+  put(path.join(tools,'packages/hle/src/dtsparser/package.json'),'{}');
+  put(nativeHost,NATIVE_HOST_ORIG);
+  put(sdk+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
+  put(path.join(dir,'cjbind.exe'));
+  put(lombok,'jar');
+  put(preload,`import fs from 'node:fs';
+import cp from 'node:child_process';
+cp.spawnSync=(cmd,args)=>{
+  if(cmd==='git')return {status:0,stdout:'fixture-ref'};
+  if(cmd.endsWith('/gendef.exe'))return {status:0,stdout:'EXPORTS\\n'};
+  if(cmd.endsWith('/llvm-dlltool.exe')||cmd.endsWith('/llvm-ar.exe'))return {status:0};
+  if(cmd===process.execPath&&args[0].endsWith('npm-cli.js'))return {status:0};
+  if(cmd!==process.execPath||args[0]!==${JSON.stringify(tools)}+'/build.mjs')throw Error('unexpected command: '+cmd+' '+args);
+  const tool=args[args.indexOf('--tool')+1];
+  if(args[1]==='build'&&tool==='cjcompat'){
+    fs.writeFileSync(${JSON.stringify(log)},JSON.stringify({
+      nativeHostContent:fs.readFileSync(${JSON.stringify(nativeHost)},'utf8'),
+    }));
+  }
+  if(args[1]==='install'){
+    const bin=args[args.indexOf('--prefix')+1]+'/bin';
+    fs.mkdirSync(bin,{recursive:true});
+    const binName=tool==='lsp'?'cangjie-lsp.exe':tool+'.exe';
+    fs.writeFileSync(bin+'/'+binName,'');
+  }
+  return {status:0};
+};`);
+  const child=spawnSync(process.execPath,[
+    '--import',preload,
+    path.join(repo,'build/build-extras.mjs'),
+    '--platform','windows-x64','--only','tools',
+    '--sdk',sdk,'--host-sdk',host,'--sources',src,'--cjbind',path.join(dir,'cjbind.exe'),
+    '--lombok',lombok,
+  ],{cwd:dir,encoding:'utf8',env:{...process.env,CJCJ_WINDOWS_TOOLCHAIN:mingw,JAVA_HOME:path.join(dir,'jdk')}});
+  assert.equal(child.status,0,child.stderr);
+  const snapshot=JSON.parse(fs.readFileSync(log,'utf8'));
+  assert.equal(snapshot.nativeHostContent,NATIVE_HOST_EXPECTED);
 });

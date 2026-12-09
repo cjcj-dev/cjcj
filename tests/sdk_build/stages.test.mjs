@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import test from 'node:test';
-import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,compilerHeap,downloadFile,loadPins,sdkPlatform} from '../../build/common.mjs';
+import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,sdkEnvironment,compilerHeap,downloadFile,loadPins,sdkPlatform} from '../../build/common.mjs';
 import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
 import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 import {stageWindowsOpenSslPrefix} from '../../build/build-extras.mjs';
@@ -2338,4 +2338,48 @@ test('stageWindowsOpenSslPrefix rejects missing OpenSSL directory, headers, or l
   put(path.join(noSsl,'libcrypto.dll.a'),'crypto');
   assert.throws(()=>stageWindowsOpenSslPrefix(noSsl,path.join(dir,'stage3')),
     /missing OpenSSL crypto\/ssl libraries/);
+});
+
+test('Version.cj reports mingw32 Windows target triples matching cjpm.toml conventions',()=>{
+  const src=fs.readFileSync(path.join(repo,'packages/basic/src/Version.cj'),'utf8');
+  assert.match(src,/@When\[arch == "x86_64" && os == "Windows"\]\r?\nprivate let VERSION_TAIL: String = " \(cjnative\)\\nTarget: x86_64-w64-mingw32"/);
+  assert.match(src,/@When\[arch == "aarch64" && os == "Windows"\]\r?\nprivate let VERSION_TAIL: String = " \(cjnative\)\\nTarget: aarch64-w64-mingw32"/);
+  assert.doesNotMatch(src,/unknown-windows-gnu/);
+});
+
+test('sdkEnvironment and package-sdk include dynamic/stdx on Windows PATH for precompiled stdx macros',t=>{
+  const winEnv=sdkEnvironment('/sdk','windows-x64',{PATH:'/sys'});
+  assert.ok(winEnv.PATH.split(';').includes('/sdk/stdx/windows_x86_64_cjnative/dynamic/stdx'),
+    'expected Windows sdkEnvironment PATH to include stdx dynamic dir: '+winEnv.PATH);
+  const linEnv=sdkEnvironment('/sdk','linux-x64',{PATH:'/sys'});
+  assert.equal(linEnv.LD_LIBRARY_PATH.split(':').includes('/sdk/stdx/linux_x86_64_cjnative/dynamic/stdx'),false);
+
+  if(process.platform!=='linux')return;
+  const dir=fixture(t),sdk=path.join(dir,'sdk'),out=path.join(dir,'dist'),entryLog=path.join(dir,'win-entry.txt'),preload=path.join(dir,'preload.mjs');
+  for(const rel of ['libexec/compiler/cjcj-stage1.exe','third_party/llvm/bin/lldb.exe','LICENSE','envsetup.sh'])put(path.join(sdk,rel));
+  put(preload,`import fs from 'node:fs';
+import path from 'node:path';
+import cp from 'node:child_process';
+cp.spawnSync=(cmd,args)=>{
+  if(cmd.endsWith('clang++.exe')){
+    fs.writeFileSync(args[args.indexOf('-o')+1],'entry-exe');
+    return {status:0};
+  }
+  if(args.includes('--format')&&args.includes('zip')){
+    const work=args[args.indexOf('-C')+1];
+    fs.writeFileSync(${JSON.stringify(entryLog)},fs.readFileSync(path.join(work,'cangjie/bin/cjc.exe.entry'),'utf8'));
+    fs.writeFileSync(args[args.indexOf('-cf')+1],'zip-bytes');
+    return {status:0};
+  }
+  throw Error('unexpected command: '+cmd+' '+args);
+};`);
+  const child=spawnSync(process.execPath,[
+    '--import',preload,
+    path.join(repo,'build/package-sdk.mjs'),
+    '--sdk',sdk,'--platform','windows-x64','--version','0.0.2','--out',out,
+  ],{cwd:dir,encoding:'utf8',env:{...process.env,CJCJ_WINDOWS_TOOLCHAIN:path.join(dir,'mingw')}});
+  assert.equal(child.status,0,child.stderr);
+  const entryLines=fs.readFileSync(entryLog,'utf8').trim().split('\n');
+  assert.ok(entryLines.includes('stdx/windows_x86_64_cjnative/dynamic/stdx'),
+    'expected Windows cjc.exe.entry to include stdx dynamic dir: '+entryLines.join(','));
 });

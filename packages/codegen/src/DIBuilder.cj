@@ -29,6 +29,7 @@ private let DW_ATE_UTF: UInt32 = 16u32
 private let DW_OP_deref: UInt64 = 0x06u64
 private let DW_TAG_const_type: UInt32 = 0x26u32
 private let DW_TAG_typedef: UInt32 = 0x16u32
+@When[os != "macOS" && os != "iOS"]
 private let DW_TAG_subprogram: UInt32 = 0x2eu32
 private let DW_TAG_structure_type: UInt32 = 0x13u32
 private let DW_TAG_class_type: UInt32 = 0x02u32

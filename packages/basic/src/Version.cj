@@ -11,9 +11,9 @@ private let VERSION_TAIL: String = " (cjnative)\nTarget: x86_64-apple-darwin"
 @When[arch == "aarch64" && os == "macOS"]
 private let VERSION_TAIL: String = " (cjnative)\nTarget: aarch64-apple-darwin"
 @When[arch == "x86_64" && os == "Windows"]
-private let VERSION_TAIL: String = " (cjnative)\nTarget: x86_64-unknown-windows-gnu"
+private let VERSION_TAIL: String = " (cjnative)\nTarget: x86_64-w64-mingw32"
 @When[arch == "aarch64" && os == "Windows"]
-private let VERSION_TAIL: String = " (cjnative)\nTarget: aarch64-unknown-windows-gnu"
+private let VERSION_TAIL: String = " (cjnative)\nTarget: aarch64-w64-mingw32"
 @When[(arch != "x86_64" && arch != "aarch64") || (os != "Linux" && os != "macOS" && os != "Windows")]
 private let VERSION_TAIL: String = " (cjnative)\nTarget: unknown-unknown-unknown"
 

@@ -32,7 +32,8 @@ async function publish(){
 function prepareEntries(sdk,p,work) {
   const launcher=work+'/entry'+p.exe;makeLauncher(launcher,p);
   const execLib=['.compiler-exec/runtime/lib/'+p.tuple,'.compiler-exec/lib/'+p.tuple,'.compiler-exec/third_party/llvm/'+p.llvmDirectory];
-  const libs=['runtime/lib/'+p.tuple,'lib/'+p.tuple,'third_party/llvm/'+p.llvmDirectory,'tools/lib'];
+  const libs=['runtime/lib/'+p.tuple,'lib/'+p.tuple,'third_party/llvm/'+p.llvmDirectory,'tools/lib',
+    ...(p.os==='win32'?['stdx/'+p.tuple+'/dynamic/stdx']:[])];
   for(const rel of ['bin/cjc','bin/cjc-frontend','bin/cjcj-stage1','tools/bin/chir-dis'])
     installEntry(sdk,rel+p.exe,'libexec/compiler/cjcj-stage1'+p.exe,[...execLib,...libs],launcher,p);
   const tools=sdk+'/.target-tools/tools/bin';

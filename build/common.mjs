@@ -221,7 +221,8 @@ export function sdkEnvironment(sdk, platform, base = process.env, runtimeRoot = 
   if (native.os === 'darwin' && process.platform === 'darwin' && !base.SDKROOT) base.SDKROOT = macosSdkRoot(base);
   const tools = [sdk+'/bin', sdk+'/tools/bin', sdk+'/third_party/llvm/bin'];
   const libraries = [runtimeRoot+'/runtime/lib/'+native.tuple, runtimeRoot+'/lib/'+native.tuple,
-    sdk+'/third_party/llvm/'+native.llvmDirectory, sdk+'/tools/lib'];
+    sdk+'/third_party/llvm/'+native.llvmDirectory, sdk+'/tools/lib',
+    ...(native.os === 'win32' ? [sdk+'/stdx/'+native.tuple+'/dynamic/stdx'] : [])];
   return {...base, CANGJIE_HOME:sdk,
     PATH:[...tools, ...(native.loader === 'PATH' ? libraries : []), base.PATH].filter(Boolean).join(delimiter),
     ...(native.loader === 'PATH' ? {} : {[native.loader]:[...libraries,base[native.loader]].filter(Boolean).join(delimiter)})};

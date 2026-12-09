@@ -22,6 +22,26 @@ export function patchCjpmReleaseOpt(toolsDir){
   return true;
 }
 
+const WIN_FRONTEND_CXX_LINE=/^([ \t]*)return \['-L'\+path\.join\(mingw,'x86_64-w64-mingw32\/lib'\),'-lc\+\+','-lunwind'\];(?=\r?$)/m;
+const WIN_FRONTEND_CXX_PATCHED="return ['-L'+path.join(mingw,'x86_64-w64-mingw32/lib'),path.join(mingw,'x86_64-w64-mingw32/lib/libc++.dll.a'),path.join(mingw,'x86_64-w64-mingw32/lib/libunwind.dll.a')];";
+const WIN_FRONTEND_CXX_GUARD=/^[ \t]*return \[[^\r\n]*libc\+\+\.dll\.a[^\r\n]*libunwind\.dll\.a/m;
+
+// MinGW_CJNATIVE.cj searches <sdk>/third_party/mingw/lib before user -L flags,
+// and build-compiler.mjs strips libc++.dll.a/libunwind.dll.a from that directory.
+// Passing bare -lc++ -lunwind therefore resolves static libc++.a/libunwind.a
+// against libLLVM-15.dll (dynamic libc++.dll). Pass explicit .dll.a import
+// archives so cjcompat/lsp/cjhead/cjlint unify on dynamic libc++.dll.
+export function patchWindowsFrontendCxxLibraries(toolsDir){
+  const file=path.join(toolsDir,'packages/build/native-host.mjs');
+  if(!fs.existsSync(file))return false;
+  const before=fs.readFileSync(file,'utf8');
+  if(WIN_FRONTEND_CXX_GUARD.test(before)||!WIN_FRONTEND_CXX_LINE.test(before))return false;
+  const next=before.replace(WIN_FRONTEND_CXX_LINE,(_,indent)=>`${indent}${WIN_FRONTEND_CXX_PATCHED}`);
+  if(next===before)return false;
+  fs.writeFileSync(file,next);
+  return true;
+}
+
 export function prepareToolsFrontend(sdk,work,p,env){
   // The pinned tools accept one shim path; cjhead even passes it before the
   // frontend archives. Keep the backend in the archive that references it.
@@ -154,6 +174,7 @@ if(steps.includes('tools')){
     node:{source:'host node',version:process.version,path:process.execPath},
     modules:{source:tools+'/packages/hle/src/dtsparser/package.json',version:tsha,path:parser+'/node_modules'},
     cjbind:{source:'cjbind',version:loadPins().toolchains.cjbind.version,path:path.resolve(a.cjbind)}}));
+  if(p.os==='win32')patchWindowsFrontendCxxLibraries(tools);
   for(const [name,args] of Object.entries(flags)){
     if(name==='cjpm')patchCjpmReleaseOpt(tools);
     const prefix=work+'/install/'+name;
