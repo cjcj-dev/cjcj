@@ -10,8 +10,14 @@
   output-type = "static"
   compile-option = ""
   override-compile-option = ""
-  link-option = "runtime_shim/cjselfhost_llvmshim.o ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"
+  link-option = "runtime_shim/cjselfhost_llvmshim.o"
   package-configuration = {}
+
+[target.x86_64-unknown-linux-gnu]
+  link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+
+[target.aarch64-unknown-linux-gnu]
+  link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [dependencies]
   "cjcj::basic" = { path = "../basic" }

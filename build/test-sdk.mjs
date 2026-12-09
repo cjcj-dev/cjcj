@@ -660,12 +660,21 @@ function verifyEnvsetup(sdk,p,work) {
       {cwd:work,env:clean});
   }else{
     const loaderVar=p.loader;
+    const loaderChecks=p.os==='linux'
+      ? `case ":\${${loaderVar}:-}:" in *":$1/runtime/lib/${p.tuple}:"*) ;; *) echo "missing runtime lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+        `case ":\${${loaderVar}:-}:" in *":$1/lib/${p.tuple}:"*) ;; *) echo "missing std lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+        `case ":\${${loaderVar}:-}:" in *":$1/tools/lib:"*) ;; *) echo "missing tools lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+        `case ":\${${loaderVar}:-}:" in *":$1/third_party/llvm/lib:"*) echo "unexpected llvm lib in Linux ${loaderVar}" >&2; exit 1 ;; esac; ` +
+        `case ":\${${loaderVar}:-}:" in *":$1/third_party/python/lib:"*) echo "unexpected python lib in Linux ${loaderVar}" >&2; exit 1 ;; esac; ` +
+        `cjdb --version; ` +
+        `if [ -x /usr/lib/llvm-15/bin/clang ]; then /usr/lib/llvm-15/bin/clang --version; fi; `
+      : `case ":\${${loaderVar}:-}:" in *":$1/runtime/lib/${p.tuple}:"*) ;; *) echo "missing runtime lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+        `case ":\${${loaderVar}:-}:" in *":$1/third_party/llvm/lib:"*) ;; *) echo "missing llvm lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+        `case ":\${${loaderVar}:-}:" in *":$1/third_party/python/lib:"*) ;; *) echo "missing python lib in ${loaderVar}" >&2; exit 1 ;; esac; `;
     run('bash',['-c',
       `set -euo pipefail; source "$1/envsetup.sh"; ` +
       `test "$CANGJIE_HOME" = "$1"; ` +
-      `case ":\${${loaderVar}:-}:" in *":$1/runtime/lib/${p.tuple}:"*) ;; *) echo "missing runtime lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
-      `case ":\${${loaderVar}:-}:" in *":$1/third_party/llvm/lib:"*) ;; *) echo "missing llvm lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
-      `case ":\${${loaderVar}:-}:" in *":$1/third_party/python/lib:"*) ;; *) echo "missing python lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+      loaderChecks +
       `cjc --version; cjpm --version`,'_',realSdk],{cwd:work,env:clean});
   }
 }

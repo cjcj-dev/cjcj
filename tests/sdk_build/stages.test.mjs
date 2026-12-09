@@ -795,7 +795,7 @@ cp.spawnSync=(cmd,args)=>{
   });
 }
 
-test('Linux full dependencies install patchelf for cjlint',linux,t=>{
+test('Linux full and prepare dependencies install patchelf and binutils for SDK tool DT_RPATH',linux,t=>{
   const dir=fixture(t),log=dir+'/sudo.jsonl';
   put(dir+'/sudo',`#!${process.execPath}
 require('node:fs').appendFileSync(${JSON.stringify(log)},JSON.stringify(process.argv.slice(2))+'\\n');
@@ -806,7 +806,8 @@ require('node:fs').appendFileSync(${JSON.stringify(log)},JSON.stringify(process.
     const calls=fs.readFileSync(log,'utf8').trimEnd().split('\n').map(JSON.parse);
     const install=calls.find(args=>args.includes('apt-get')&&args.includes('install'));
     assert.ok(install?.includes('cmake'),mode+' apt-get install');
-    assert.equal(install.includes('patchelf'),mode==='full',mode+' patchelf');
+    assert.equal(install.includes('patchelf'),true,mode+' patchelf');
+    assert.equal(install.includes('binutils'),true,mode+' binutils');
   }
 });
 
@@ -2401,7 +2402,13 @@ test('sdkEnvironment, envsetup, and package-sdk expose standard SDK library path
   assert.ok(winEnv.PATH.split(';').includes('/sdk/third_party/python'));
   const linEnv=sdkEnvironment('/sdk','linux-x64',{PATH:'/sys'});
   assert.equal(linEnv.LD_LIBRARY_PATH.split(':').includes('/sdk/stdx/linux_x86_64_cjnative/dynamic/stdx'),false);
-  assert.ok(linEnv.LD_LIBRARY_PATH.split(':').includes('/sdk/third_party/python/lib'));
+  assert.equal(linEnv.LD_LIBRARY_PATH.split(':').includes('/sdk/third_party/llvm/lib'),false,
+    'Linux LD_LIBRARY_PATH must not expose third_party/llvm/lib (hijacks system clang-15 libclang-cpp.so.15)');
+  assert.equal(linEnv.LD_LIBRARY_PATH.split(':').includes('/sdk/third_party/python/lib'),false,
+    'Linux LD_LIBRARY_PATH must not expose third_party/python/lib');
+  assert.ok(linEnv.LD_LIBRARY_PATH.split(':').includes('/sdk/runtime/lib/linux_x86_64_cjnative'));
+  assert.ok(linEnv.LD_LIBRARY_PATH.split(':').includes('/sdk/lib/linux_x86_64_cjnative'));
+  assert.ok(linEnv.LD_LIBRARY_PATH.split(':').includes('/sdk/tools/lib'));
   const macEnv=sdkEnvironment('/sdk','darwin-arm64',{PATH:'/sys'});
   assert.equal(macEnv.DYLD_LIBRARY_PATH,undefined);
   assert.ok(macEnv.DYLD_FALLBACK_LIBRARY_PATH.split(':').includes('/sdk/third_party/llvm/lib'));
@@ -2478,9 +2485,11 @@ cp.spawnSync=(cmd,args)=>{
 test('patchEnvsetupContent updates Linux and Darwin templates cleanly and rejects unknown templates',async()=>{
   const {patchEnvsetupContent}=await import('../../build/common.mjs');
   const linOut=patchEnvsetupContent('sh',ENVSETUP_FIXTURES.linux.sh,sdkPlatform('linux-x64'));
+  assert.ok(linOut.includes('${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative'));
   assert.ok(linOut.includes('${CANGJIE_HOME}/lib/linux${hw_arch}_cjnative'));
-  assert.ok(linOut.includes('${CANGJIE_HOME}/third_party/llvm/lib'));
-  assert.ok(linOut.includes('${CANGJIE_HOME}/third_party/python/lib'));
+  assert.ok(linOut.includes('${CANGJIE_HOME}/tools/lib'));
+  assert.equal(linOut.includes('third_party/llvm/lib'),false,'Linux envsetup.sh must not pollute LD_LIBRARY_PATH with third_party/llvm/lib');
+  assert.equal(linOut.includes('third_party/python/lib'),false,'Linux envsetup.sh must not pollute LD_LIBRARY_PATH with third_party/python/lib');
   assert.equal(patchEnvsetupContent('sh',linOut,sdkPlatform('linux-x64')),linOut,'Linux envsetup patch must be idempotent');
 
   const macOut=patchEnvsetupContent('sh',ENVSETUP_FIXTURES.darwin.sh,sdkPlatform('darwin-x64'));
@@ -2495,6 +2504,74 @@ test('patchEnvsetupContent updates Linux and Darwin templates cleanly and reject
   assert.throws(()=>patchEnvsetupContent('sh','unrecognized\n',sdkPlatform('darwin-arm64')),/unexpected Darwin envsetup\.sh template/);
   assert.throws(()=>patchEnvsetupContent('bat','unrecognized\n',sdkPlatform('windows-x64')),/unexpected Windows envsetup\.bat template/);
   assert.throws(()=>patchEnvsetupContent('ps1','unrecognized\n',sdkPlatform('windows-x64')),/unexpected Windows envsetup\.ps1 template/);
+});
+
+test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensureLinuxToolRunpath sets RUNPATH for LLVM-linked tools',async t=>{
+  if(process.platform!=='linux')return;
+  const {installCjdb}=await import('../../build/common.mjs');
+  const {ensureLinuxToolRunpath}=await import('../../build/build-extras.mjs');
+  const dir=fixture(t),sdk=path.join(dir,'sdk');
+  put(path.join(sdk,'third_party/llvm/bin/lldb'),'lldb',0o755);
+  put(path.join(sdk,'third_party/llvm/lib/libLLVM-15.so'),'llvm');
+  put(path.join(sdk,'third_party/python/lib/libpython3.11.so.1.0'),'py10');
+  put(path.join(sdk,'third_party/python/lib/libpython3.11.so'),'py');
+  put(path.join(sdk,'third_party/python/lib/libpython3.11.so.1.0.bak'),'bak');
+  put(path.join(sdk,'third_party/python/lib/README.txt'),'ignore');
+  const frontendSo=path.join(sdk,'tools/lib/libcangjie-frontend.so');
+  const lspSo=path.join(sdk,'tools/lib/libcangjie-lsp.so');
+  fs.mkdirSync(path.dirname(frontendSo),{recursive:true});
+  fs.writeFileSync(frontendSo,Buffer.from([0x7f,0x45,0x4c,0x46,2,1,1,0]));
+  fs.writeFileSync(lspSo,Buffer.from([0x7f,0x45,0x4c,0x46,2,1,1,0]));
+  const cjdbPatchCalls=[];
+  installCjdb(sdk,sdkPlatform('linux-x64'),{
+    readelfCapture:(_cmd,args)=>args[1]===frontendSo
+      ? ' 0x0000000000000001 (NEEDED) Shared library: [libLLVM-15.so]\n'
+      : ' 0x0000000000000001 (NEEDED) Shared library: [libstdc++.so.6]\n',
+    patchelfRun:(cmd,args)=>cjdbPatchCalls.push([cmd,args]),
+  });
+  assert.equal(fs.readlinkSync(path.join(sdk,'tools/bin/cjdb')),'../../third_party/llvm/bin/lldb');
+  assert.equal(fs.readlinkSync(path.join(sdk,'third_party/llvm/lib/libpython3.11.so.1.0')),'../../python/lib/libpython3.11.so.1.0');
+  assert.equal(fs.readlinkSync(path.join(sdk,'third_party/llvm/lib/libpython3.11.so')),'../../python/lib/libpython3.11.so');
+  assert.equal(fs.existsSync(path.join(sdk,'third_party/llvm/lib/libpython3.11.so.1.0.bak')),false);
+  assert.equal(fs.existsSync(path.join(sdk,'third_party/llvm/lib/README.txt')),false);
+  assert.deepEqual(cjdbPatchCalls,[['patchelf',['--force-rpath','--set-rpath','$ORIGIN:$ORIGIN/../../runtime/lib/linux_x86_64_cjnative:$ORIGIN/../../third_party/llvm/lib',frontendSo]]]);
+  // Idempotent second call must not throw EEXIST on existing symlinks and must skip patchelf when DT_RPATH already matches (package runner lacks patchelf).
+  const expectedToolsLibRpath='$ORIGIN:$ORIGIN/../../runtime/lib/linux_x86_64_cjnative:$ORIGIN/../../third_party/llvm/lib';
+  installCjdb(sdk,sdkPlatform('linux-x64'),{
+    readelfCapture:(_cmd,args)=>args[1]===frontendSo
+      ? ` 0x0000000000000001 (NEEDED) Shared library: [libLLVM-15.so]\n 0x000000000000000f (RPATH) Library rpath: [${expectedToolsLibRpath}]\n`
+      : '',
+    patchelfRun:()=>{throw Error('must not invoke patchelf when DT_RPATH already matches');},
+  });
+
+  const elfBin=path.join(dir,'LSPServer'),nonLlvmElf=path.join(dir,'cjpm'),scriptTool=path.join(dir,'cjprof');
+  fs.writeFileSync(elfBin,Buffer.from([0x7f,0x45,0x4c,0x46,2,1,1,0]));
+  fs.writeFileSync(nonLlvmElf,Buffer.from([0x7f,0x45,0x4c,0x46,2,1,1,0]));
+  fs.writeFileSync(scriptTool,'#!/bin/sh\nexec java -jar cjprof.jar "$@"\n');
+  const calls=[];
+  const patchelfRun=(cmd,args)=>calls.push([cmd,args]);
+  assert.equal(ensureLinuxToolRunpath(elfBin,sdkPlatform('linux-x64'),{
+    readelfCapture:()=>' 0x0000000000000001 (NEEDED) Shared library: [libLLVM-15.so]\n',
+    patchelfRun,
+  }),true);
+  assert.deepEqual(calls,[['patchelf',['--force-rpath','--set-rpath','$ORIGIN/../lib:$ORIGIN/../../runtime/lib/linux_x86_64_cjnative:$ORIGIN/../../lib/linux_x86_64_cjnative:$ORIGIN/../../third_party/llvm/lib',elfBin]]]);
+
+  calls.length=0;
+  assert.equal(ensureLinuxToolRunpath(nonLlvmElf,sdkPlatform('linux-x64'),{
+    readelfCapture:()=>' 0x0000000000000001 (NEEDED) Shared library: [libcangjie-runtime.so]\n',
+    patchelfRun,
+  }),false);
+  assert.equal(calls.length,0);
+
+  assert.equal(ensureLinuxToolRunpath(scriptTool,sdkPlatform('linux-x64'),{
+    readelfCapture:()=>{throw Error('must not run readelf on non-ELF script tools');},
+    patchelfRun,
+  }),false);
+
+  assert.equal(ensureLinuxToolRunpath(elfBin,sdkPlatform('darwin-arm64'),{
+    readelfCapture:()=>{throw Error('must not run readelf on non-linux');},
+    patchelfRun,
+  }),false);
 });
 
 test('withUnixCompilerRpath injects linker-time rpath without patchelf or install_name_tool',async t=>{
@@ -2517,9 +2594,35 @@ test('withUnixCompilerRpath injects linker-time rpath without patchelf or instal
     const flags=effectiveLinkOptions(seenToml,'linux_x86_64');
     assert.equal(flags.at(-1),'@.native-link/linux-rpath.rsp');
     assert.notEqual(flags[0]?.[0],'@','link-option must never start with @');
+    assert.equal(flags.includes('-rpath'),false,'Linux withUnixCompilerRpath must strip pre-existing -rpath');
+    assert.equal(flags.includes('--disable-new-dtags'),false,'Linux withUnixCompilerRpath must strip pre-existing --disable-new-dtags');
+    assert.equal(flags.includes('${CANGJIE_HOME}/third_party/llvm/lib'),false);
     assert.deepEqual(effectiveLinkOptions(seenToml,'linux_aarch64'),effectiveLinkOptions(manifest,'linux_aarch64'));
     assert.equal(fs.readFileSync(pkg,'utf8'),manifest);
     assert.equal(fs.existsSync(path.join(src,'.native-link')),false);
+  }
+
+  // Every workspace package linking Linux libLLVM-15.so must embed DT_RPATH to
+  // ${CANGJIE_HOME}/third_party/llvm/lib so cjpm test works without LD_LIBRARY_PATH pollution.
+  for(const entry of fs.readdirSync(path.join(repo,'packages'),{withFileTypes:true})){
+    if(!entry.isDirectory())continue;
+    const tomlPath=path.join(repo,'packages',entry.name,'cjpm.toml');
+    if(!fs.existsSync(tomlPath))continue;
+    const text=fs.readFileSync(tomlPath,'utf8');
+    const seenTables=new Set();
+    for(const m of text.matchAll(/^[ \t]*\[([^\]]+)\][ \t]*(?:#.*)?$/gm)){
+      const table=m[1].trim();
+      assert.equal(seenTables.has(table),false,entry.name+' duplicate TOML table ['+table+']');
+      seenTables.add(table);
+    }
+    if(!text.includes('libLLVM-15.so'))continue;
+    for(const plat of ['linux_x86_64','linux_aarch64']){
+      const flags=effectiveLinkOptions(text,plat);
+      assert.ok(flags.includes('${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so'),entry.name+' '+plat);
+      assert.ok(flags.includes('--disable-new-dtags'),entry.name+' '+plat+' missing --disable-new-dtags');
+      const rpathIdx=flags.indexOf('-rpath');
+      assert.ok(rpathIdx>=0&&flags[rpathIdx+1]==='${CANGJIE_HOME}/third_party/llvm/lib',entry.name+' '+plat+' missing -rpath');
+    }
   }
 
   // Cleanup holds on build failure too.

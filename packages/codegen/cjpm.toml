@@ -14,10 +14,10 @@
   package-configuration = {}
 
 [target.x86_64-unknown-linux-gnu]
-  link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"
+  link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.aarch64-unknown-linux-gnu]
-  link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"
+  link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.aarch64-apple-darwin]
   link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"

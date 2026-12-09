@@ -82,11 +82,11 @@ const cmake=(...args)=>run('cmake',args,{env});
 cmake(...args.map(arg=>arg.replaceAll('\\','/')));
 cmake('--build',build,'--target','lldb','cangjie-ast-support',...(win?[]:['cjdb','lldb-boundscheck','lldb-cangjie-lsp','lldb-cangjie-frontend']),'-j',jobsCount);
 cmake('--build',build,'-j',jobsCount);cmake('--install',build);
-installCjdb(out,p);
 for(const component of ['clang','clang-resource-headers','llvm-headers'])cmake('--install',llvmBuild,'--prefix',native,'--component',component);
 for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld'])if(!fs.existsSync(native+'/bin/'+name+p.exe))
   copyTree(fs.realpathSync(llvmBuild+'/bin/'+(name==='wasm-ld'?'lld':name)+p.exe),native+'/bin/'+name+p.exe);
 const pyOut=out+'/third_party/python';copyTree(python,pyOut);
+installCjdb(out,p);
 const site=win?'Lib/site-packages':'lib/python3.11/site-packages';
 for(const name of ['lldb','six.py']){
   const src=[native+'/'+site,native+'/lib/python3.11/site-packages',build+'/third_party/lldb-build/'+site].map(s=>s+'/'+name).find(s=>fs.existsSync(s));

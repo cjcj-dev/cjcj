@@ -223,8 +223,10 @@ export function sdkEnvironment(sdk, platform, base = process.env, runtimeRoot = 
   if (native.os === 'darwin' && process.platform === 'darwin' && !base.SDKROOT) base.SDKROOT = macosSdkRoot(base);
   const tools = [sdk+'/bin', sdk+'/tools/bin', sdk+'/third_party/llvm/bin'];
   const libraries = [runtimeRoot+'/runtime/lib/'+native.tuple, runtimeRoot+'/lib/'+native.tuple,
-    sdk+'/third_party/llvm/'+native.llvmDirectory,
-    sdk+'/third_party/python'+(native.os === 'win32' ? '' : '/lib'),
+    ...(native.os === 'linux' ? [] : [
+      sdk+'/third_party/llvm/'+native.llvmDirectory,
+      sdk+'/third_party/python'+(native.os === 'win32' ? '' : '/lib'),
+    ]),
     sdk+'/tools/lib',
     ...(native.os === 'win32' ? [sdk+'/stdx/'+native.tuple+'/dynamic/stdx'] : [])];
   return {...base, CANGJIE_HOME:sdk,
@@ -355,7 +357,15 @@ export const WINDOWS_DUPLICATE_LLVM_TOOL_DLLS=Object.freeze([
   'libLLVM-15.dll','libLLVM-Foundation-15.dll','libclang.dll','libclang-cpp.dll','libLTO.dll','liblldb.dll',
 ]);
 
-export function installCjdb(sdk,p) {
+export function isElfBinary(file) {
+  const fd=sync.openSync(file,'r');
+  try{
+    const magic=Buffer.alloc(4);
+    return sync.readSync(fd,magic,0,4,0)===4&&magic[0]===0x7f&&magic[1]===0x45&&magic[2]===0x4c&&magic[3]===0x46;
+  }finally{sync.closeSync(fd);}
+}
+
+export function installCjdb(sdk,p,{readelfCapture=runCapture,patchelfRun=run}={}) {
   const lldb=path.join(sdk,'third_party/llvm/bin/lldb'+p.exe);
   sync.accessSync(lldb);
   const toolsBin=path.join(sdk,'tools/bin');
@@ -374,16 +384,44 @@ export function installCjdb(sdk,p) {
   }else{
     rmrf(cjdb);
     sync.symlinkSync('../../third_party/llvm/bin/lldb',cjdb);
+    if(p.os==='linux'){
+      const pyLib=path.join(sdk,'third_party/python/lib'),llvmLib=path.join(sdk,'third_party/llvm/lib');
+      if(sync.existsSync(pyLib)&&sync.existsSync(llvmLib)){
+        for(const entry of sync.readdirSync(pyLib)){
+          if(!/^libpython3\.11\.so(?:\.\d+)*$/.test(entry))continue;
+          const link=path.join(llvmLib,entry);
+          rmrf(link);
+          sync.symlinkSync('../../python/lib/'+entry,link);
+        }
+      }
+      // tools/lib/libcangjie-frontend.so is dlopen'd by lldb and links libLLVM-15.so
+      // without DT_RPATH; give any LLVM-linked shared library in tools/lib/ a
+      // relocatable $ORIGIN DT_RPATH so it never falls back to system libLLVM-15.so.
+      const toolsLib=path.join(sdk,'tools/lib');
+      if(sync.existsSync(toolsLib)){
+        const rpath=['$ORIGIN','$ORIGIN/../../runtime/lib/'+p.tuple,'$ORIGIN/../../third_party/llvm/lib'].join(':');
+        for(const entry of sync.readdirSync(toolsLib,{withFileTypes:true})){
+          if(!entry.isFile()||!/\.so(?:\.\d+)*$/.test(entry.name))continue;
+          const full=path.join(toolsLib,entry.name);
+          if(!isElfBinary(full))continue;
+          const dynamic=readelfCapture('readelf',['-d',full]);
+          if(!/\(NEEDED\).*libLLVM/.test(dynamic))continue;
+          const currentRpath=dynamic.match(/\(RPATH\).*\[([^\]]+)\]/)?.[1];
+          if(currentRpath===rpath&&!dynamic.includes('(RUNPATH)'))continue;
+          patchelfRun('patchelf',['--force-rpath','--set-rpath',rpath,full]);
+        }
+      }
+    }
   }
 }
 
 export function patchEnvsetupContent(ext,content,p) {
   if(p.os==='linux'){
-    if(ext!=='sh'||content.includes('third_party/llvm/lib'))return content;
+    if(ext!=='sh'||content.includes('${CANGJIE_HOME}/lib/linux${hw_arch}_cjnative:'))return content;
     const target='export LD_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"';
     if(!content.includes(target))throw Error('unexpected Linux envsetup.sh template');
     return content.replace(target,
-      'export LD_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/third_party/llvm/lib:${CANGJIE_HOME}/third_party/python/lib:${CANGJIE_HOME}/tools/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"');
+      'export LD_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"');
   }
   if(p.os==='darwin'){
     if(ext!=='sh'||content.includes('third_party/llvm/lib'))return content;

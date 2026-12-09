@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import {loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,darwinStdTargetArgs,withDarwinWorkSdk,overlayDarwinStdTuple,parallelCompilerBudget,checkDarwinX64,homebrewPrefix,repo,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,installEnvsetup,jobs,run,runCapture,ensureDir,copyTree,rmrf,main} from './common.mjs';
+import {loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,darwinStdTargetArgs,withDarwinWorkSdk,overlayDarwinStdTuple,parallelCompilerBudget,checkDarwinX64,homebrewPrefix,repo,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,installCjdb,installEnvsetup,isElfBinary,jobs,run,runCapture,ensureDir,copyTree,rmrf,main} from './common.mjs';
 
 const CJPM_DEBUG_ONLY_LINE=/^([ \t]*)if\(o\['build-type'\]==='debug'\)common\.push\('-g'\);(?=\r?$)(?!\r?\n[ \t]*else\b)/m;
 const CJPM_RELEASE_OPT_PATCHED="common.push(o['build-type']==='debug'?'-g':'-O2');";
@@ -133,6 +133,19 @@ export function installToolLibraries(prefixLibDir,sdk,p){
     }
   };
   walk();
+}
+
+// Keep Linux third_party/llvm/lib out of global LD_LIBRARY_PATH so SDK
+// libclang-cpp.so.15/libLLVM-15.so cannot hijack system LLVM tools (e.g.
+// /usr/lib/llvm-15/bin/clang during java-interop or user builds). Instead,
+// give LLVM-linked ELF tools under tools/bin/ a relocatable $ORIGIN DT_RPATH.
+export function ensureLinuxToolRunpath(binary,p,{readelfCapture=runCapture,patchelfRun=run}={}){
+  if(p.os!=='linux'||!isElfBinary(binary))return false;
+  const dynamic=readelfCapture('readelf',['-d',binary]);
+  if(!/\(NEEDED\).*libLLVM/.test(dynamic))return false;
+  const rpath=['$ORIGIN/../lib','$ORIGIN/../../runtime/lib/'+p.tuple,'$ORIGIN/../../lib/'+p.tuple,'$ORIGIN/../../third_party/llvm/lib'].join(':');
+  patchelfRun('patchelf',['--force-rpath','--set-rpath',rpath,binary]);
+  return true;
 }
 
 export function syncJavaInteropRuntimeHeader(sdk,interopDir){
@@ -285,10 +298,12 @@ if(steps.includes('tools')){
     const installed=[binary,...(name==='hle'?['main']:[])].map(n=>prefix+'/bin/'+n+p.exe).find(f=>fs.existsSync(f));
     if(!installed)throw Error('missing installed '+name+' binary under '+prefix);
     copyTree(installed,sdk+'/tools/bin/'+publicName+p.exe);
+    ensureLinuxToolRunpath(sdk+'/tools/bin/'+publicName+p.exe,p);
     if(p.key==='darwin-x64')checkDarwinX64(sdk+'/tools/bin/'+publicName,{thin:true});
     for(const part of ['config','share'])if(fs.existsSync(prefix+'/'+part))copyTree(prefix+'/'+part,sdk+'/tools/'+part);
     installToolLibraries(prefix+'/lib',sdk,p);
   }
+  if(p.os==='linux'&&fs.existsSync(sdk+'/third_party/llvm/bin/lldb'))installCjdb(sdk,p);
 
 }
 if(steps.includes('java-interop')){

@@ -396,6 +396,9 @@ function stripRpathPairs(tokens) {
   }
   return out;
 }
+function stripLinuxRpathTokens(tokens) {
+  return stripRpathPairs(tokens).filter(token => token !== '--disable-new-dtags');
+}
 function rewriteSinglePlatformLinkOption(text, platform, update) {
   const triple = HOST_TRIPLES[platform];
   if (!triple) throw Error('CJC_LINK_PLATFORM ' + platform);
@@ -430,9 +433,11 @@ export async function withUnixCompilerRpath(source, pkgPath, platform, p, {seed 
       await fs.writeFile(path.join(temp, 'linux-rpath.rsp'), '--disable-new-dtags\n-rpath\n"' + rpath + '"\n');
       const rspRef = '@.native-link/linux-rpath.rsp';
       // Ensure link-option never starts with '@' so cjc forwards it to the linker
-      // instead of parsing it as a compiler response file.
+      // instead of parsing it as a compiler response file. Strip any pre-existing
+      // Linux -rpath/--disable-new-dtags so installed bin/cjc only carries the
+      // relocatable $ORIGIN rpath from linux-rpath.rsp.
       const after = rewriteSinglePlatformLinkOption(before, platform, value => {
-        const trimmed = value.trim();
+        const trimmed = stripLinuxRpathTokens(value.split(/\s+/).filter(Boolean)).join(' ');
         if (!trimmed) return '--export-dynamic ' + rspRef;
         return trimmed.startsWith('@') ? '--export-dynamic ' + trimmed + ' ' + rspRef : trimmed + ' ' + rspRef;
       });
