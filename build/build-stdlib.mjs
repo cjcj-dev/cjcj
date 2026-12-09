@@ -545,9 +545,22 @@ const STDCPP_ELSE_LINE=/^[ \t]*else\s*\(/m;
 const STDCPP_MINGW_GUARD=/^[ \t]*(?:else)?if\s*\([^#\r\n]*(?<!\bNOT[ \t]+)\bMINGW\b[^#\r\n]*\)[ \t]*\r?\n(?:(?![ \t]*(?:else|elseif|endif)\b).*\r?\n)*?[ \t]*set\(\s*STDCPP_FLAG\b/m;
 const STDCPP_MINGW_ELSEIF=/^[ \t]*elseif\s*\([^#\r\n]*(?<!\bNOT[ \t]+)\bMINGW\b/m;
 const SHARED_LIB_WIN32_ENV_BLOCK=/^([ \t]*)if\s*\(\s*WIN32\s*\)[ \t]*(\r?\n[ \t]*list\(APPEND set_env_path "LIBRARY_PATH=\$\{CMAKE_BINARY_DIR\}\/lib\/;\$\{ENV_LIBRARY_PATH\}"\))/m;
+const SKIP_FIND_OPENSSL_LINE=/^([ \t]*)option\(\s*CANGJIE_SKIP_FIND_OPENSSL\s+("[^"]*")\s+OFF\s*\)(?=\r?$)/m;
 export function patchWindowsStdlibCmake(stdlib,os,{hostWin=true}={}){
   if(os!=='win32')return false;
   let changed=false;
+  // cangjie-runtime@cd3f2c0ced stdlib/CMakeLists.txt:157,251 unconditionally runs
+  // PrepareOpenSSL (requiring Windows OpenSSL 3 .dll.a) unless CANGJIE_SKIP_FIND_OPENSSL
+  // is ON, even though stdlib/libs/ never references OPENSSL_* link options.
+  const rootCmakeFile=path.join(stdlib,'CMakeLists.txt');
+  if(!hostWin&&fs.existsSync(rootCmakeFile)){
+    const before=fs.readFileSync(rootCmakeFile,'utf8');
+    const next=before.replace(SKIP_FIND_OPENSSL_LINE,'$1option(CANGJIE_SKIP_FIND_OPENSSL $2 ON)');
+    if(next!==before){
+      fs.writeFileSync(rootCmakeFile,next);
+      changed=true;
+    }
+  }
   // cangjie-runtime@de3d249886 stdlib/libs/std/ast/native/CMakeLists.txt:12-16 checks
   // NOT EXISTS ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc without ${CMAKE_EXECUTABLE_SUFFIX}.
   // Only append ${CMAKE_EXECUTABLE_SUFFIX} on Windows hosts; on Linux cross-builds
@@ -766,7 +779,7 @@ async function buildStdPass(a,crossSdk){
       ensureDir(modules);ensureDir(sdk+'/modules');rmrf(sdk+'/modules/'+tuple);
       fs.symlinkSync(modules,sdk+'/modules/'+tuple,'dir');
       buildArgs.push('--target','windows-x86_64','--target-toolchain',path.join(mingw,'bin'),
-        '--target-sysroot',path.join(mingw,'x86_64-w64-mingw32'),
+        '--target-sysroot',mingw,
         '--target-lib='+build+'/lib',...roots.map(rel=>'--target-lib='+sdk+'/'+rel));
     }else{
       const snap=work+'/runtime-input',arch=p.arch==='arm64'?'aarch64':'x86_64';

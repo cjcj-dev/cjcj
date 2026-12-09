@@ -120,6 +120,9 @@ export function computeReleasePlan(rawInputs = {}) {
     if (!RUN_ID_RE.test(seedRunId)) {
       throw Error('bootstrap_mode=fast requires a numeric seed_run_id');
     }
+    if (reuse.stage2) {
+      throw Error('reuse.stage2 is forbidden when bootstrap_mode=fast (fast mode skips stage2)');
+    }
   } else if (seedRunId !== '') {
     throw Error('seed_run_id is only allowed when bootstrap_mode=fast');
   }
@@ -134,29 +137,65 @@ export function computeReleasePlan(rawInputs = {}) {
     : CROSS_STD_TARGETS.filter(c => selectedSet.has(c.host));
   const crossBuiltSet = new Set(crossTargets.map(c => c.target));
 
-  // Determine which native hosts need extras (and therefore produce host-sdk + cross-std-{linux,windows}-x64).
+  // Determine which native hosts need extras (producing host-sdk + cross-std-{linux,windows}-x64).
   const extrasHosts = reuse.host ? [] : nativeSelected;
   const extrasBuiltSet = new Set(extrasHosts.map(h => h.platform));
 
   // Determine which native hosts need core (final-std + stage3).
-  // In fast mode, cross-std consumes host-sdk-core-<host>, so include cross hosts when core runs.
   const coreHostNames = new Set(reuse.core || reuse.host ? [] : extrasHosts.map(h => h.platform));
   if (bootstrapMode === 'fast' && !reuse.core && !reuse.host) {
     for (const c of crossTargets) coreHostNames.add(c.host);
   }
   const coreHosts = CORE_HOSTS.filter(h => coreHostNames.has(h.platform));
 
-  // Determine which native hosts need stage2 (full mode only, unless stage2/core/host is reused).
+  const runDarwinX64 = wantDarwinX64 && !reuse.host;
+
+  // Resolve input artifact + run ID for darwin-x64 and cross-std cleanly across all reuse modes.
+  let darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
+  let darwinX64Stage2RunId = '';
+  if (runDarwinX64) {
+    if (bootstrapMode === 'fast') {
+      darwinX64Stage2Artifact = 'host-sdk-darwin-arm64';
+      darwinX64Stage2RunId = seedRunId;
+    } else if (reuse.stage2) {
+      darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
+      darwinX64Stage2RunId = reuse.stage2;
+    } else if (reuse.core) {
+      darwinX64Stage2Artifact = 'host-sdk-core-darwin-arm64';
+      darwinX64Stage2RunId = reuse.core;
+    }
+  }
+
+  let crossStage2ArtifactPrefix = bootstrapMode === 'fast' ? 'host-sdk-core-' : 'stage2-sdk-';
+  let crossStage2RunId = '';
+  if (crossTargets.length > 0) {
+    if (reuse.stage2) {
+      crossStage2ArtifactPrefix = 'stage2-sdk-';
+      crossStage2RunId = reuse.stage2;
+    } else if (reuse.core) {
+      crossStage2ArtifactPrefix = 'host-sdk-core-';
+      crossStage2RunId = reuse.core;
+    } else if (reuse.host) {
+      crossStage2ArtifactPrefix = 'host-sdk-';
+      crossStage2RunId = reuse.host;
+    }
+  }
+
+  // Determine which native hosts need stage2 (full mode only, when a current-run consumer needs stage2-sdk-*).
   // windows-x64 is cross-compiled from linux-x64 stage2, so stage2 never runs on windows-2025.
   const stage2HostNames = new Set();
-  if (bootstrapMode === 'full' && !reuse.stage2 && !reuse.core && !reuse.host) {
-    for (const h of coreHosts) stage2HostNames.add(h.seed_platform);
-    if (wantDarwinX64 && !reuse.host) stage2HostNames.add('darwin-arm64');
-    for (const c of crossTargets) stage2HostNames.add(c.host);
+  if (bootstrapMode === 'full' && !reuse.stage2) {
+    if (!reuse.core && !reuse.host) {
+      for (const h of coreHosts) stage2HostNames.add(h.seed_platform);
+    }
+    if (runDarwinX64 && darwinX64Stage2RunId === '' && darwinX64Stage2Artifact === 'stage2-sdk-darwin-arm64') {
+      stage2HostNames.add('darwin-arm64');
+    }
+    if (crossTargets.length > 0 && crossStage2RunId === '' && crossStage2ArtifactPrefix === 'stage2-sdk-') {
+      for (const c of crossTargets) stage2HostNames.add(c.host);
+    }
   }
   const stage2Hosts = NATIVE_HOSTS.filter(h => stage2HostNames.has(h.platform));
-
-  const runDarwinX64 = wantDarwinX64 && !reuse.host;
 
   // Resolve where each cross overlay comes from for packaging.
   // Empty string "" means produced by the current workflow run.
@@ -178,6 +217,7 @@ export function computeReleasePlan(rawInputs = {}) {
   const packageTargets = [];
   for (const t of RELEASE_TARGETS) {
     if (!selectedSet.has(t.host)) continue;
+    const resolved = [];
     let ok = true;
     for (const dep of t.cross) {
       const src = overlaySource(dep);
@@ -185,57 +225,75 @@ export function computeReleasePlan(rawInputs = {}) {
         ok = false;
         break;
       }
-      crossRunIds[dep] = src;
+      resolved.push([dep, src]);
     }
-    if (ok) packageTargets.push(t);
+    if (ok) {
+      for (const [dep, src] of resolved) crossRunIds[dep] = src;
+      packageTargets.push(t);
+    }
   }
 
   if (!dryRun && packageTargets.length !== RELEASE_TARGETS.length) {
     throw Error(`dry_run=false requires all ${RELEASE_TARGETS.length} release targets, got ${packageTargets.length}`);
   }
 
-  // Build required external artifacts list for upfront API validation.
+  // Track artifacts produced by this run and verify every consumer has a real producer (fail-closed invariant).
+  const producedThisRun = new Set();
+  for (const h of stage2Hosts) producedThisRun.add(`stage2-sdk-${h.platform}`);
+  for (const h of coreHosts) producedThisRun.add(`host-sdk-core-${h.platform}`);
+  for (const h of extrasHosts) {
+    producedThisRun.add(`host-sdk-${h.platform}`);
+    if (h.platform === 'linux-x64') producedThisRun.add('cross-std-linux-x64');
+    if (h.platform === 'windows-x64') producedThisRun.add('cross-std-windows-x64');
+  }
+  if (runDarwinX64) producedThisRun.add('host-sdk-darwin-x64');
+  for (const c of crossTargets) producedThisRun.add(`cross-std-${c.target}`);
+
   const requiredArtifacts = new Map();
-  const needArtifact = (runId, name) => {
-    if (!runId) return;
+  const requireInput = (runId, name, consumer) => {
+    if (!runId) {
+      if (!producedThisRun.has(name)) {
+        throw Error(`plan invariant violated: ${consumer} requires current-run artifact '${name}' which is not produced`);
+      }
+      return;
+    }
     if (!requiredArtifacts.has(runId)) requiredArtifacts.set(runId, new Set());
     requiredArtifacts.get(runId).add(name);
   };
 
-  // Native bases needed from prepare_run_id
+  // Native bases & runtime tests needed from prepare_run_id
   const preparePlatforms = new Set([
     ...stage2Hosts.map(h => h.platform),
     ...coreHosts.map(h => h.platform),
     ...extrasHosts.map(h => h.platform),
     ...(runDarwinX64 ? ['darwin-x64'] : []),
   ]);
-  for (const p of preparePlatforms) needArtifact(prepareRunId, `native-base-${p}`);
+  for (const p of preparePlatforms) requireInput(prepareRunId, `native-base-${p}`, 'prepare');
   for (const t of packageTargets) {
     if (t.host === 'linux-x64' || t.host === 'linux-aarch64') {
-      needArtifact(prepareRunId, `runtime-tests-${t.host}`);
+      requireInput(prepareRunId, `runtime-tests-${t.host}`, `package(${t.key})`);
     }
   }
 
-  // Stage2 / seed / core / host / cross artifacts from prior runs
-  if (bootstrapMode === 'fast') {
-    for (const h of coreHosts) needArtifact(seedRunId, `host-sdk-${h.seed_platform}`);
-    if (runDarwinX64) needArtifact(seedRunId, 'host-sdk-darwin-arm64');
-  } else if (reuse.stage2) {
-    for (const h of coreHosts) needArtifact(reuse.stage2, `stage2-sdk-${h.seed_platform}`);
-    if (runDarwinX64) needArtifact(reuse.stage2, 'stage2-sdk-darwin-arm64');
-    for (const c of crossTargets) needArtifact(reuse.stage2, `stage2-sdk-${c.host}`);
+  const coreInputArtifactPrefix = bootstrapMode === 'fast' ? 'host-sdk-' : 'stage2-sdk-';
+  const coreInputRunId = bootstrapMode === 'fast' ? seedRunId : (reuse.stage2 || '');
+  for (const h of coreHosts) {
+    requireInput(coreInputRunId, `${coreInputArtifactPrefix}${h.seed_platform}`, `host-sdk-core(${h.platform})`);
   }
-  if (reuse.core && !reuse.host) {
-    for (const h of extrasHosts) needArtifact(reuse.core, `host-sdk-core-${h.platform}`);
-    if (bootstrapMode === 'fast') {
-      for (const c of crossTargets) needArtifact(reuse.core, `host-sdk-core-${c.host}`);
+  for (const h of extrasHosts) {
+    requireInput(reuse.core || '', `host-sdk-core-${h.platform}`, `host-sdk-extras(${h.platform})`);
+  }
+  if (runDarwinX64) {
+    requireInput(darwinX64Stage2RunId, darwinX64Stage2Artifact, 'host-sdk-darwin-x64');
+  }
+  for (const c of crossTargets) {
+    requireInput(crossStage2RunId, `${crossStage2ArtifactPrefix}${c.host}`, `cross-std(${c.target})`);
+  }
+  for (const t of packageTargets) {
+    requireInput(reuse.host || '', `host-sdk-${t.host}`, `package(${t.key})`);
+    for (const dep of t.cross) {
+      requireInput(crossRunIds[dep], `cross-std-${dep}`, `package(${t.key})`);
     }
-  }
-  if (reuse.host) {
-    for (const t of packageTargets) needArtifact(reuse.host, `host-sdk-${t.host}`);
-  }
-  for (const [dep, runId] of Object.entries(crossRunIds)) {
-    if (runId) needArtifact(runId, `cross-std-${dep}`);
   }
 
   const incremental = dryRun && bootstrapMode === 'fast';
@@ -252,12 +310,12 @@ export function computeReleasePlan(rawInputs = {}) {
     core_run_id: reuse.core || '',
     host_run_id: reuse.host || '',
     cross_run_id: reuse.cross || '',
-    core_input_artifact_prefix: bootstrapMode === 'fast' ? 'host-sdk-' : 'stage2-sdk-',
-    core_input_run_id: bootstrapMode === 'fast' ? seedRunId : (reuse.stage2 || ''),
-    darwin_x64_stage2_artifact: bootstrapMode === 'fast' ? 'host-sdk-darwin-arm64' : 'stage2-sdk-darwin-arm64',
-    darwin_x64_stage2_run_id: bootstrapMode === 'fast' ? seedRunId : (reuse.stage2 || ''),
-    cross_stage2_artifact_prefix: bootstrapMode === 'fast' ? 'host-sdk-core-' : 'stage2-sdk-',
-    cross_stage2_run_id: bootstrapMode === 'fast' ? (reuse.core || '') : (reuse.stage2 || ''),
+    core_input_artifact_prefix: coreInputArtifactPrefix,
+    core_input_run_id: coreInputRunId,
+    darwin_x64_stage2_artifact: darwinX64Stage2Artifact,
+    darwin_x64_stage2_run_id: darwinX64Stage2RunId,
+    cross_stage2_artifact_prefix: crossStage2ArtifactPrefix,
+    cross_stage2_run_id: crossStage2RunId,
     run_stage2: stage2Hosts.length > 0,
     run_core: coreHosts.length > 0,
     run_extras: extrasHosts.length > 0,

@@ -233,7 +233,7 @@ jobs:
     needs:
     - plan
     - stage2
-    if: ${{ always() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped') && needs.plan.outputs.run_core == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2.result == 'skipped')) && needs.plan.outputs.run_core == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -269,7 +269,8 @@ jobs:
         mkdir -p ../base ../stage2
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
         rm native-base.tar
-        arc=$(ls stage2.tar host-sdk.tar 2>/dev/null | head -n 1)
+        arc=""
+        for f in stage2.tar host-sdk.tar; do [[ ! -f "$f" ]] || { arc="$f"; break; }; done
         [[ -n "$arc" ]]
         node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
         rm "$arc"
@@ -291,14 +292,14 @@ jobs:
       id: std_cache
       uses: actions/cache/restore@v6.1.0
       with:
-        path: ../final-std-cache.tar
+        path: ${{ runner.temp }}/final-std-cache.tar
         key: final-std-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json') }}
     - name: Unpack cached final std
       if: needs.plan.outputs.incremental == 'true' && steps.std_cache.outputs.cache-hit == 'true'
       run: |-
         mkdir -p ../final-std
-        node build/setup.mjs unpack --archive ../final-std-cache.tar --dir ../final-std
-        rm -f ../final-std-cache.tar
+        node build/setup.mjs unpack --archive "$RUNNER_TEMP/final-std-cache.tar" --dir ../final-std
+        rm -f "$RUNNER_TEMP/final-std-cache.tar"
     - name: Build final std
       if: steps.std_cache.outputs.cache-hit != 'true'
       run: |-
@@ -308,19 +309,19 @@ jobs:
         node build/build-stdlib.mjs --stage stage3-std --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --out ../final-std
     - name: Pack final std cache (fast mode)
       if: needs.plan.outputs.incremental == 'true' && steps.std_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs pack --archive ../final-std-cache.tar --dir ../final-std
+      run: node build/setup.mjs pack --archive "$RUNNER_TEMP/final-std-cache.tar" --dir ../final-std
     - name: Save final std cache (fast mode)
       if: needs.plan.outputs.incremental == 'true' && steps.std_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6.1.0
       with:
-        path: ../final-std-cache.tar
+        path: ${{ runner.temp }}/final-std-cache.tar
         key: final-std-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json') }}
     - name: Restore incremental stage 3 target cache (fast mode)
       if: needs.plan.outputs.incremental == 'true'
       id: target_cache
       uses: actions/cache/restore@v6.1.0
       with:
-        path: ../stage3-target-cache.tar
+        path: ${{ runner.temp }}/stage3-target-cache.tar
         key: cjcj-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
         restore-keys: |
           cjcj-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-
@@ -328,8 +329,8 @@ jobs:
       if: needs.plan.outputs.incremental == 'true' && steps.target_cache.outputs.cache-matched-key != ''
       run: |-
         mkdir -p ../stage3.target
-        node build/setup.mjs unpack --archive ../stage3-target-cache.tar --dir ../stage3.target
-        rm -f ../stage3-target-cache.tar
+        node build/setup.mjs unpack --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
+        rm -f "$RUNNER_TEMP/stage3-target-cache.tar"
     - name: Build stage 3
       run: |-
         inc=()
@@ -342,12 +343,12 @@ jobs:
         rm -rf ../stage2 ../final-std ../linux-host
     - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
       if: needs.plan.outputs.incremental == 'true'
-      run: node build/setup.mjs pack --pax --archive ../stage3-target-cache.tar --dir ../stage3.target
+      run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
     - name: Save incremental stage 3 target cache (fast mode)
       if: needs.plan.outputs.incremental == 'true'
       uses: actions/cache/save@v6.1.0
       with:
-        path: ../stage3-target-cache.tar
+        path: ${{ runner.temp }}/stage3-target-cache.tar
         key: cjcj-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
     - name: Smoke test stage 3 (fast mode)
       if: needs.plan.outputs.incremental == 'true' && matrix.platform == matrix.seed_platform
@@ -406,7 +407,7 @@ jobs:
     needs:
     - plan
     - host-sdk-core
-    if: ${{ always() && needs.plan.result == 'success' && (needs.host-sdk-core.result == 'success' || needs.host-sdk-core.result == 'skipped') && needs.plan.outputs.run_extras == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-core.result == 'success' || (needs.plan.outputs.run_core != 'true' && needs.host-sdk-core.result == 'skipped')) && needs.plan.outputs.run_extras == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -538,7 +539,7 @@ jobs:
     needs:
     - plan
     - stage2
-    if: ${{ always() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped') && needs.plan.outputs.run_darwin_x64 == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2.result == 'skipped')) && needs.plan.outputs.run_darwin_x64 == 'true' }}
     runs-on: macos-15
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
@@ -565,7 +566,8 @@ jobs:
     - name: Unpack stage 2 and matching target native base
       run: |
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
-        arc=$(ls stage2.tar host-sdk.tar 2>/dev/null | head -n 1)
+        arc=""
+        for f in stage2.tar host-sdk-core.tar host-sdk.tar; do [[ ! -f "$f" ]] || { arc="$f"; break; }; done
         [[ -n "$arc" ]]
         node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
         rm native-base.tar "$arc"
@@ -586,7 +588,7 @@ jobs:
       id: target_cache
       uses: actions/cache/restore@v6.1.0
       with:
-        path: ../stage3-target-cache.tar
+        path: ${{ runner.temp }}/stage3-target-cache.tar
         key: cjcj-target-v1-darwin-x64-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
         restore-keys: |
           cjcj-target-v1-darwin-x64-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-
@@ -594,8 +596,8 @@ jobs:
       if: needs.plan.outputs.incremental == 'true' && steps.target_cache.outputs.cache-matched-key != ''
       run: |-
         mkdir -p ../stage3.target
-        node build/setup.mjs unpack --archive ../stage3-target-cache.tar --dir ../stage3.target
-        rm -f ../stage3-target-cache.tar
+        node build/setup.mjs unpack --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
+        rm -f "$RUNNER_TEMP/stage3-target-cache.tar"
     - name: Cross-build final std, stage 3 and stdx with ARM64 stage 2
       run: |
         inc=()
@@ -606,12 +608,12 @@ jobs:
         node build/build-extras.mjs --only stdx --platform darwin-x64 --sdk ../host-sdk --host-sdk ../stage2 --sources ../src --include ../base/native/include
     - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
       if: needs.plan.outputs.incremental == 'true'
-      run: node build/setup.mjs pack --pax --archive ../stage3-target-cache.tar --dir ../stage3.target
+      run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
     - name: Save incremental stage 3 target cache (fast mode)
       if: needs.plan.outputs.incremental == 'true'
       uses: actions/cache/save@v6.1.0
       with:
-        path: ../stage3-target-cache.tar
+        path: ${{ runner.temp }}/stage3-target-cache.tar
         key: cjcj-target-v1-darwin-x64-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
     - uses: actions/setup-node@v7.1.0
       with:
@@ -633,7 +635,7 @@ jobs:
     - plan
     - stage2
     - host-sdk-core
-    if: ${{ always() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped') && (needs.host-sdk-core.result == 'success' || needs.host-sdk-core.result == 'skipped') && needs.plan.outputs.run_cross == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2.result == 'skipped')) && (needs.host-sdk-core.result == 'success' || (needs.plan.outputs.run_core != 'true' && needs.host-sdk-core.result == 'skipped')) && needs.plan.outputs.run_cross == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -655,11 +657,16 @@ jobs:
         name: ${{ needs.plan.outputs.cross_stage2_artifact_prefix }}${{ matrix.host }}
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.cross_stage2_run_id || github.run_id }}
-    - name: Unpack stage 2 and fetch matching sources
+    - name: Unpack stage 2 SDK
       run: |-
         mkdir -p ../stage2
-        arc=$(ls stage2.tar host-sdk-core.tar 2>/dev/null | head -n 1 || true)
-        if [[ -n "$arc" ]]; then node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .; fi
+        arc=""
+        for f in stage2.tar host-sdk-core.tar host-sdk.tar; do [[ ! -f "$f" ]] || { arc="$f"; break; }; done
+        [[ -n "$arc" ]]
+        node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
+        rm "$arc"
+    - name: Fetch matching sources
+      run: |-
         ref_dir=../stage2
         [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
         repos=runtime,bounds,pcre2
@@ -690,7 +697,7 @@ jobs:
     - host-sdk-extras
     - host-sdk-darwin-x64
     - cross-std
-    if: ${{ always() && needs.plan.result == 'success' && (needs.host-sdk-extras.result == 'success' || needs.host-sdk-extras.result == 'skipped') && (needs.host-sdk-darwin-x64.result == 'success' || needs.host-sdk-darwin-x64.result == 'skipped') && (needs.cross-std.result == 'success' || needs.cross-std.result == 'skipped') && needs.plan.outputs.run_package == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-extras.result == 'success' || (needs.plan.outputs.run_extras != 'true' && needs.host-sdk-extras.result == 'skipped')) && (needs.host-sdk-darwin-x64.result == 'success' || (needs.plan.outputs.run_darwin_x64 != 'true' && needs.host-sdk-darwin-x64.result == 'skipped')) && (needs.cross-std.result == 'success' || (needs.plan.outputs.run_cross != 'true' && needs.cross-std.result == 'skipped')) && needs.plan.outputs.run_package == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

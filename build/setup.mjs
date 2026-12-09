@@ -129,7 +129,7 @@ async function setup(a) {
   }else if(sub==='windows-cross-toolchain'){
     await unpack(t.linuxWindowsLlvmMingw,out,true);
     for(const f of ['bin/x86_64-w64-mingw32-clang','bin/x86_64-w64-mingw32-clang++','bin/x86_64-w64-mingw32-gcc','bin/x86_64-w64-mingw32-g++',
-      'bin/llvm-readobj','bin/llvm-ar','bin/llvm-ranlib',
+      'bin/llvm-readobj','bin/llvm-ar','bin/llvm-ranlib','bin/llvm-objcopy',
       'x86_64-w64-mingw32/bin/libc++.dll','x86_64-w64-mingw32/bin/libunwind.dll',
       'x86_64-w64-mingw32/lib/libc++.dll.a','x86_64-w64-mingw32/lib/libunwind.dll.a'])fs.accessSync(path.join(out,f));
     appendGithubEnv('CJCJ_WINDOWS_TOOLCHAIN',out);appendGithubPath(path.join(out,'bin'));

@@ -42,10 +42,10 @@ jobs:
         for(const name of 'llvm runtime compiler stdx tools javaInterop bounds pcre2 flatbuffers'.split(' ')) assert.match(repos[name].sha,/^[0-9a-f]{40}$/);
         for(const p of Object.keys(PLATFORMS)){const h=hostSdk.platforms[p]; assert.ok(h.size>0 && h.url.endsWith(h.archive));assert.match(h.sha256,/^[0-9a-f]{64}$/);}
         for(const name of ['androidNdk','ohos','wasiSysroot']) assert.ok(crossSdks[name]);
-        for(const name of 'node sccache cmakeMacos libxml2 windowsLlvmMingw linuxCrossMingw staticLibs python cjbind'.split(' ')) assert.ok(toolchains[name]);
+        for(const name of 'node sccache cmakeMacos libxml2 windowsLlvmMingw linuxWindowsLlvmMingw linuxCrossMingw staticLibs python cjbind'.split(' ')) assert.ok(toolchains[name]);
         NODE
         python3 -m py_compile scripts/objc_preamble_unit.py test/store_strength/test_checker.py
-        node --test runtime_shim/tests/compiler_heap_defaults.test.mjs runtime_shim/tests/mimalloc_vendor.test.mjs tests/sdk_build/stages.test.mjs
+        node --test runtime_shim/tests/compiler_heap_defaults.test.mjs runtime_shim/tests/mimalloc_vendor.test.mjs tests/sdk_build/*.test.mjs
     - name: Lint workflows
       run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml
   build-and-smoke:

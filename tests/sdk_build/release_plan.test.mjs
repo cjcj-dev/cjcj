@@ -20,16 +20,26 @@ function put(file, content = 'fixture') {
   fs.writeFileSync(file, content);
 }
 
-test('release.yml stays within GitHub Actions 10 workflow_dispatch input limit and guards publish', () => {
+const linux = {skip: process.platform !== 'linux'};
+
+test('release.yml stays within GitHub Actions 10 workflow_dispatch input limit, guards publish/cancel, and avoids ../ in actions/cache paths', linux, () => {
   const res = spawnSync('/usr/bin/python3', [
     '-c',
-    'import json,sys,yaml; w=yaml.safe_load(sys.stdin); print(json.dumps({"inputs": list(w["on"]["workflow_dispatch"]["inputs"].keys()), "publish": w["jobs"]["publish"]}))',
+    'import json,sys,yaml; w=yaml.safe_load(sys.stdin); print(json.dumps({"inputs": list(w["on"]["workflow_dispatch"]["inputs"].keys()), "jobs": w["jobs"]}))',
   ], {input: fs.readFileSync(path.join(repo, '.github/workflows/release.yml')), encoding: 'utf8'});
   assert.equal(res.status, 0, res.stderr);
   const parsed = JSON.parse(res.stdout);
   assert.ok(parsed.inputs.length <= 10, `expected <=10 workflow_dispatch inputs, got ${parsed.inputs.length}: ${parsed.inputs.join(', ')}`);
-  assert.match(parsed.publish.if, /!inputs\.dry_run/);
-  assert.match(parsed.publish.if, /needs\.plan\.outputs\.publish_allowed == 'true'/);
+  assert.match(parsed.jobs.publish.if, /!inputs\.dry_run/);
+  assert.match(parsed.jobs.publish.if, /needs\.plan\.outputs\.publish_allowed == 'true'/);
+  for (const [name, job] of Object.entries(parsed.jobs)) {
+    if (job.if) assert.doesNotMatch(job.if, /\balways\s*\(/, `${name} must use !cancelled(), not always()`);
+    for (const step of job.steps || []) {
+      if (step.uses?.startsWith('actions/cache/')) {
+        assert.doesNotMatch(String(step.with?.path || ''), /\.\./, `${name}/${step.name}: actions/cache path must not contain '..'`);
+      }
+    }
+  }
 });
 
 test('dry_run=false fails closed on any shortcut flag and produces full clean release plan', () => {
@@ -88,6 +98,39 @@ test('breakpoint reuse skips completed upstream stages and tracks exact required
   assert.deepEqual(fromHost.package_matrix.include.map(r => r.key), ['win32-x64', 'win32-x64-android', 'win32-x64-wasm', 'win32-x64-ohos']);
   assert.equal(fromHost.cross_run_ids['android-aarch64'], '400');
   assert.equal(fromHost.cross_run_ids['linux-x64'], '400');
+
+  // Exhaustive reuse combinations must never leave dangling current-run artifacts.
+  const fullCoreReuseAll = computeReleasePlan({dryRun: true, prepareRunId: '100', reuse: 'core=300'});
+  assert.equal(fullCoreReuseAll.run_stage2, false);
+  assert.equal(fullCoreReuseAll.run_core, false);
+  assert.equal(fullCoreReuseAll.run_darwin_x64, true);
+  assert.equal(fullCoreReuseAll.darwin_x64_stage2_artifact, 'host-sdk-core-darwin-arm64');
+  assert.equal(fullCoreReuseAll.darwin_x64_stage2_run_id, '300');
+  assert.equal(fullCoreReuseAll.run_cross, true);
+  assert.equal(fullCoreReuseAll.cross_stage2_artifact_prefix, 'host-sdk-core-');
+  assert.equal(fullCoreReuseAll.cross_stage2_run_id, '300');
+  assert.ok(fullCoreReuseAll.required_artifacts['300'].includes('host-sdk-core-darwin-arm64'));
+
+  const fullHostNoCross = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'linux-x64', reuse: 'host=400'});
+  assert.equal(fullHostNoCross.run_stage2, false);
+  assert.equal(fullHostNoCross.run_core, false);
+  assert.equal(fullHostNoCross.run_cross, true);
+  assert.equal(fullHostNoCross.cross_stage2_artifact_prefix, 'host-sdk-');
+  assert.equal(fullHostNoCross.cross_stage2_run_id, '400');
+  assert.ok(fullHostNoCross.required_artifacts['400'].includes('host-sdk-linux-x64'));
+
+  const fastHostNoCross = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'linux-x64', bootstrapMode: 'fast', seedRunId: '500', reuse: 'host=400'});
+  assert.equal(fastHostNoCross.run_core, false);
+  assert.equal(fastHostNoCross.run_cross, true);
+  assert.equal(fastHostNoCross.cross_stage2_artifact_prefix, 'host-sdk-');
+  assert.equal(fastHostNoCross.cross_stage2_run_id, '400');
+
+  assert.throws(() => computeReleasePlan({dryRun: true, prepareRunId: '100', bootstrapMode: 'fast', seedRunId: '500', reuse: 'stage2=200'}), /reuse\.stage2 is forbidden/);
+
+  // Dropped package target (linux-x64-ohos needs windows-x64 overlay) must not leak stale keys into cross_run_ids.
+  const linOnly = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'linux-x64'});
+  assert.equal(linOnly.package_matrix.include.some(t => t.key === 'linux-x64-ohos'), false);
+  assert.equal('ohos-aarch64' in linOnly.cross_run_ids, false);
 });
 
 test('fast 1-stage mode skips stage2, enables incremental cache, and requires seed_run_id', () => {
@@ -212,10 +255,12 @@ test('withWindowsCompilerLinks deterministic mode uses fixed .native-link respon
   assert.equal(fs.existsSync(path.join(src, '.native-link')), false);
 });
 
-test('patchWindowsStdlibCmake skips flatc .exe suffix on Linux hosts and fixes WIN32 LIBRARY_PATH guard', t => {
+test('patchWindowsStdlibCmake skips flatc .exe suffix on Linux hosts, skips OpenSSL find, and fixes WIN32 LIBRARY_PATH guard', t => {
   const dir = fixture(t);
+  const rootCmake = path.join(dir, 'CMakeLists.txt');
   const ast = path.join(dir, 'libs/std/ast/native/CMakeLists.txt');
   const shared = path.join(dir, 'libs/cmake/MakeCJNATIVEStdSharedLib.cmake');
+  const rootOrig = 'option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package, OpenSSL library will be searched by linker" OFF)\n';
   const astOrig = 'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n';
   const sharedOrig = [
     '        if(WIN32)',
@@ -225,9 +270,11 @@ test('patchWindowsStdlibCmake skips flatc .exe suffix on Linux hosts and fixes W
     '        endif()',
     '',
   ].join('\n');
+  put(rootCmake, rootOrig);
   put(ast, astOrig);
   put(shared, sharedOrig);
   assert.equal(patchWindowsStdlibCmake(dir, 'win32', {hostWin: false}), true);
+  assert.match(fs.readFileSync(rootCmake, 'utf8'), /option\(CANGJIE_SKIP_FIND_OPENSSL "[^"]+" ON\)/);
   assert.equal(fs.readFileSync(ast, 'utf8'), astOrig, 'Linux host must keep flatc without .exe suffix');
   assert.match(fs.readFileSync(shared, 'utf8'), /if\(CMAKE_HOST_WIN32\)\n\s+list\(APPEND set_env_path "LIBRARY_PATH=\$\{CMAKE_BINARY_DIR\}\/lib\/;\$\{ENV_LIBRARY_PATH\}"\)/);
   assert.equal(patchWindowsStdlibCmake(dir, 'win32', {hostWin: false}), false, 'patch must be idempotent');
@@ -327,6 +374,7 @@ test('Linux->Windows stage3-std cross-build stages MinGW libs, skips flatc .exe,
   const mingw = path.join(dir, 'win-mingw'), inc = path.join(dir, 'win-include'), out = path.join(dir, 'out');
   const log = path.join(dir, 'win-std-log.json'), preload = path.join(dir, 'preload.mjs');
   const tuple = 'windows_x86_64_cjnative';
+  put(path.join(src, 'runtime/stdlib/CMakeLists.txt'), 'option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package" OFF)\n');
   put(path.join(src, 'runtime/stdlib/libs/std/ast/native/CMakeLists.txt'), 'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
   put(path.join(src, 'runtime/stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'if(WIN32)\n  list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")\nendif()\n');
   put(path.join(src, 'bounds/CMakeLists.txt'), 'bounds');
@@ -387,7 +435,8 @@ cp.spawnSync = (cmd, args, opts) => {
   const buildCall = calls.find(c => c.args[2] === 'build');
   assert.ok(buildCall.args.includes('--target') && buildCall.args.includes('windows-x86_64'));
   assert.equal(buildCall.args[buildCall.args.indexOf('--target-toolchain') + 1], path.join(mingw, 'bin'));
-  assert.equal(buildCall.args[buildCall.args.indexOf('--target-sysroot') + 1], path.join(mingw, 'x86_64-w64-mingw32'));
+  assert.equal(buildCall.args[buildCall.args.indexOf('--target-sysroot') + 1], mingw);
+  assert.match(fs.readFileSync(path.join(src, 'runtime/stdlib/CMakeLists.txt'), 'utf8'), /option\(CANGJIE_SKIP_FIND_OPENSSL "[^"]+" ON\)/);
   assert.equal(fs.readFileSync(path.join(src, 'runtime/stdlib/libs/std/ast/native/CMakeLists.txt'), 'utf8'),
     'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
   assert.match(fs.readFileSync(path.join(src, 'runtime/stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'utf8'), /if\(CMAKE_HOST_WIN32\)/);
