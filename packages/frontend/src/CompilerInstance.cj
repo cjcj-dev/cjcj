@@ -25,7 +25,7 @@ import cjcj::option.{CandidateEmitCHIRPhase, OutputMode}
 import cjcj::incremental_compilation.{ASTCache, ASTCacheCalculator, CompilationCache, FileMap,
     MemberDeclCache, OptEffectStrMap, RawMangled2DeclMap, SemanticInfo, TopLevelDeclCache, VarInitDepMap,
     VirtualWrapperDepMap, WriteCache}
-import cjcj::macro_pkg.{GetMethodPointer, MacroExpansion, OpenSymbolTable, OpenSymbolTableSafely, RuntimeInit}
+import cjcj::macro_pkg.{GetMethodPointer, GetTaskRuntimeMethodPointer, MacroExpansion, OpenSymbolTable, OpenSymbolTableSafely, RuntimeInit}
 import cjcj::parse.ASTHasher
 import cjcj::utils.FreeIdleMemoryToOS
 import cjcj::utils.ReleasePhaseFreeHeap
@@ -495,12 +495,10 @@ public class CompilerInstance {
         for ((name, value) in invocation.globalOptions.environment.allVariables) {
             initArgs.add((name, value))
         }
-        let _ = RuntimeInit.GetInstance().InitRuntime(invocation.GetRuntimeLibPath(), initArgs: initArgs)
-        let runtimeHandle = OpenSymbolTableSafely(invocation.GetRuntimeLibPath())
-        if (!runtimeHandle.opened) {
+        if (!RuntimeInit.GetInstance().InitRuntime(invocation.GetRuntimeLibPath(), initArgs: initArgs)) {
             return false
         }
-        let initLibPointer = GetMethodPointer(runtimeHandle, "InitCJLibrary")
+        let initLibPointer = GetTaskRuntimeMethodPointer("InitCJLibrary")
         if (initLibPointer.isNull()) {
             return false
         }

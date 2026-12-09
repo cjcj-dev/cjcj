@@ -34,8 +34,79 @@ private func GetCompileCjd(fptr: CPointer<Unit>): Bool {
     return lookupMacroCtx(fptr).ci.getOrThrow().GetGlobalOptions().compileCjd
 }
 
+@When[os == "Windows"]
+private let crtMallocLock = Mutex()
+@When[os == "Windows"]
+private var cachedCrtMalloc = CPointer<Unit>()
+
+// Buffers returned across the Windows host-dispatch ABI to libcangjie-std-ast.dll
+// are freed by std.ast via unwrapped msvcrt.dll!free(). Allocate them directly
+// from msvcrt.dll!malloc so they match even when cjcj-stage1.exe wraps malloc
+// with libmimalloc.dll (cjc_mimalloc_win_shim.c).
+@When[os == "Windows"]
+private func GetWindowsCrtMalloc(): CPointer<Unit> {
+    synchronized(crtMallocLock) {
+        if (!cachedCrtMalloc.isNull()) {
+            return cachedCrtMalloc
+        }
+        var fnPtr = CPointer<Unit>()
+        try (dllName = unsafe { LibC.mallocCString("msvcrt.dll") }.asResource(),
+            symName = unsafe { LibC.mallocCString("malloc") }.asResource()) {
+            var modHandle = unsafe { GetModuleHandleA(dllName.value) }
+            if (modHandle.isNull()) {
+                modHandle = unsafe { LoadLibraryA(dllName.value) }
+            }
+            if (!modHandle.isNull()) {
+                fnPtr = unsafe { GetProcAddress(modHandle, symName.value) }
+            }
+        } catch (_: Exception) {
+            fnPtr = CPointer<Unit>()
+        }
+        if (!fnPtr.isNull()) {
+            cachedCrtMalloc = fnPtr
+        }
+        return fnPtr
+    }
+}
+
+@When[os == "Windows"]
+internal func AllocCrtBytes(size: Int64): CPointer<UInt8> {
+    if (size <= 0) {
+        return CPointer<UInt8>()
+    }
+    let mallocPtr = GetWindowsCrtMalloc()
+    if (!mallocPtr.isNull()) {
+        let raw = unsafe { CFunc<(UIntNative) -> CPointer<Unit>>(mallocPtr)(UIntNative(size)) }
+        return CPointer<UInt8>(raw)
+    }
+    return unsafe { LibC.malloc<UInt8>(count: size) }
+}
+
+@When[os != "Windows"]
+internal func AllocCrtBytes(size: Int64): CPointer<UInt8> {
+    if (size <= 0) {
+        return CPointer<UInt8>()
+    }
+    return unsafe { LibC.malloc<UInt8>(count: size) }
+}
+
+@When[os == "Windows"]
+internal func AllocCrtParseRes(): CPointer<ParseRes> {
+    let mallocPtr = GetWindowsCrtMalloc()
+    if (!mallocPtr.isNull()) {
+        let raw = unsafe { CFunc<(UIntNative) -> CPointer<Unit>>(mallocPtr)(UIntNative(sizeOf<ParseRes>())) }
+        return CPointer<ParseRes>(raw)
+    }
+    return unsafe { LibC.malloc<ParseRes>() }
+}
+
+@When[os != "Windows"]
+internal func AllocCrtParseRes(): CPointer<ParseRes> {
+    return unsafe { LibC.malloc<ParseRes>() }
+}
+
 private func CloneString(value: String, size: Int64): CString {
-    let ret = unsafe { LibC.malloc<UInt8>(count: size) }
+    let ret = AllocCrtBytes(size)
     if (ret.isNull()) {
         return CString(ret)
     }
@@ -205,7 +276,7 @@ public func CJ_AST_Lex(fptr: CPointer<Unit>, code: CString, codeLen: Int64): CPo
                 break
             }
         }
-        result = unsafe { LibC.malloc<ParseRes>() }
+        result = AllocCrtParseRes()
         if (!result.isNull()) {
             if (diag.GetErrorCount() != 0) {
                 let errMsg = LexWithError(fptr, cangjieCode)
@@ -244,7 +315,7 @@ public func CJ_AST_ParseExpr(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt8>,
         while (parser.Skip(TokenKind.NL) || parser.Skip(TokenKind.SEMI)) {
             ()
         }
-        result = unsafe { LibC.malloc<ParseRes>() }
+        result = AllocCrtParseRes()
         if (!result.isNull()) {
             if (diag.GetErrorCount() != 0) {
                 let (ret, _) = diag.GetCategoryDiagnosticsString(DiagCategory.PARSE)
@@ -289,7 +360,7 @@ public func CJ_AST_ParsePattern(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt
         diag.EnableCheckRangeErrorCodeRatherICE()
         let parser = RealParser(tokens.toArray(), diag, sm, parseDeclFile: GetCompileCjd(fptr))
         let node = parser.ParsePattern()
-        result = unsafe { LibC.malloc<ParseRes>() }
+        result = AllocCrtParseRes()
         if (!result.isNull()) {
             if (diag.GetErrorCount() != 0) {
                 let (ret, _) = diag.GetCategoryDiagnosticsString(DiagCategory.PARSE)
@@ -335,7 +406,7 @@ public func CJ_AST_ParseType(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt8>,
         let parser = RealParser(tokens.toArray(), diag, sm, parseDeclFile: GetCompileCjd(fptr))
         diag.EmitCategoryDiagnostics(DiagCategory.PARSE)
         let node = parser.ParseType()
-        result = unsafe { LibC.malloc<ParseRes>() }
+        result = AllocCrtParseRes()
         if (!result.isNull()) {
             if (diag.GetErrorCount() != 0) {
                 unsafe { result.write(ParseRes(CPointer<UInt8>(), CString(CPointer<UInt8>()))) }
@@ -376,7 +447,7 @@ private func CJ_ParseDeclCommon(fptr: CPointer<Unit>, tokensBytes: CPointer<UInt
         diag.EnableCheckRangeErrorCodeRatherICE()
         let parser = RealParser(tokens.toArray(), diag, sm, parseDeclFile: GetCompileCjd(fptr))
         let decl = parser.ParseDecl(scopeKind)
-        result = unsafe { LibC.malloc<ParseRes>() }
+        result = AllocCrtParseRes()
         if (!result.isNull()) {
             if (diag.GetErrorCount() != 0) {
                 let (ret, _) = diag.GetCategoryDiagnosticsString(DiagCategory.PARSE)
@@ -439,7 +510,7 @@ public func CJ_AST_ParseTopLevel(fptr: CPointer<Unit>, tokensBytes: CPointer<UIn
         diag.EnableCheckRangeErrorCodeRatherICE()
         let parser = RealParser(tokens.toArray(), diag, sm, parseDeclFile: GetCompileCjd(fptr))
         let file = parser.ParseTopLevel()
-        result = unsafe { LibC.malloc<ParseRes>() }
+        result = AllocCrtParseRes()
         if (!result.isNull()) {
             if (diag.GetErrorCount() != 0) {
                 let (ret, _) = diag.GetCategoryDiagnosticsString(DiagCategory.PARSE)
@@ -480,7 +551,7 @@ public func CJ_AST_ParseAnnotationArguments(tokensBytes: CPointer<UInt8>): CPoin
         diag.EnableCheckRangeErrorCodeRatherICE()
         let parser = RealParser(tokens.toArray(), diag, sm)
         let annotation = parser.ParseCustomAnnotation()
-        result = unsafe { LibC.malloc<ParseRes>() }
+        result = AllocCrtParseRes()
         if (!result.isNull()) {
             unsafe {
                 result.write(ParseRes(NodeWriter(annotation).ExportNode(), CString(CPointer<UInt8>())))

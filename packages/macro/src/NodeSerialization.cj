@@ -1125,7 +1125,7 @@ public class NodeWriter {
                     bufferData.add(byte)
                 }
             }
-            let rawPtr = unsafe { LibC.malloc<UInt8>(count: bufferData.size) }
+            let rawPtr = AllocCrtBytes(bufferData.size)
             if (rawPtr.isNull()) {
                 Errorln("Memory Allocation Failed.")
                 return rawPtr

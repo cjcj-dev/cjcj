@@ -43,18 +43,50 @@ export function prepareToolsFrontend(sdk,work,p,env){
   return toolCjo;
 }
 
+// On Windows, CJCJ_NATIVE_OPENSSL_LIB points at MSYS2's full /mingw64/lib
+// directory, which also contains MSYS2's libmingw32.a / libmsvcrt.a. Passing
+// that directory to stdx --target-lib injects -L<msys2>/mingw64/lib globally
+// ahead of llvm-mingw's CRT libraries, breaking dllcrt2.o links. Stage an
+// isolated prefix containing only OpenSSL headers and import/static libraries.
+export function stageWindowsOpenSslPrefix(opensslLib,stageDir){
+  if(!opensslLib||!fs.existsSync(opensslLib))throw Error('missing Windows OpenSSL lib dir: '+opensslLib);
+  const srcInclude=path.join(path.dirname(opensslLib),'include','openssl');
+  if(!fs.existsSync(path.join(srcInclude,'opensslv.h'))){
+    throw Error('missing Windows OpenSSL headers under '+srcInclude);
+  }
+  const libDir=path.join(stageDir,'lib');
+  const includeDir=path.join(stageDir,'include','openssl');
+  rmrf(stageDir);
+  ensureDir(libDir);
+  copyTree(srcInclude,includeDir);
+  let hasCrypto=false,hasSsl=false;
+  for(const name of fs.readdirSync(opensslLib)){
+    if(!/^(?:lib)?(?:crypto|ssl)\./i.test(name))continue;
+    const srcPath=path.join(opensslLib,name);
+    if(!fs.statSync(srcPath).isFile())continue;
+    fs.copyFileSync(srcPath,path.join(libDir,name));
+    if(/^(?:lib)?crypto\./i.test(name))hasCrypto=true;
+    if(/^(?:lib)?ssl\./i.test(name))hasSsl=true;
+  }
+  if(!hasCrypto||!hasSsl){
+    throw Error('missing OpenSSL crypto/ssl libraries under '+opensslLib);
+  }
+  return libDir;
+}
+
 async function buildExtras(a){
 const p=sdkPlatform(a.platform),src=path.resolve(a.sources),sdk=path.resolve(a.sdk),host=path.resolve(a['host-sdk']||sdk);
 const work=path.resolve(a.work||sdk+'.extras'),env=cleanSdkEnvironment(sdk,p.key),py=await resolveHostPython(sdk),j=a.jobs||jobs;
 ensureDir(work);
 const setupSource=src+'/compiler/utils/envsetup/llvm_'+(p.os==='win32'?'windows_x86_64':p.os);
 for(const ext of p.os==='win32'?['sh','bat','ps1']:['sh'])copyTree(setupSource+'.'+ext,sdk+'/envsetup.'+ext);
-const openssl=p.os==='linux'?'/usr/lib/'+(p.arch==='arm64'?'aarch64':'x86_64')+'-linux-gnu':p.os==='win32'?env.CJCJ_NATIVE_OPENSSL_LIB:(env.CJCJ_NATIVE_OPENSSL_LIB||homebrewPrefix()+'/opt/openssl@3/lib');
 Object.assign(env,{CANGJIE_BUILD_JOBS:j,STDX_HOST_CANGJIE_HOME:sdk});
 for(const key of ['CFLAGS','CXXFLAGS'])env[key]=[env[key],'-ffile-prefix-map='+src+'=.','-fdebug-compilation-dir=.'].filter(Boolean).join(' ');
 if(p.os==='linux')Object.assign(env,{LDFLAGS:'-fuse-ld=lld',CC:'/usr/lib/llvm-15/bin/clang',CXX:'/usr/lib/llvm-15/bin/clang++'});
 const steps=(a.only||('stdx,tools'+(p.key==='linux-x64'?',java-interop':''))).split(',');
 if(steps.includes('stdx')){
+  const opensslRaw=p.os==='linux'?'/usr/lib/'+(p.arch==='arm64'?'aarch64':'x86_64')+'-linux-gnu':p.os==='win32'?env.CJCJ_NATIVE_OPENSSL_LIB:(env.CJCJ_NATIVE_OPENSSL_LIB||homebrewPrefix()+'/opt/openssl@3/lib');
+  const openssl=p.os==='win32'?stageWindowsOpenSslPrefix(opensslRaw,work+'/openssl-win'):opensslRaw;
   const compilerInclude=requireCompilerInclude(a.include);
   const cross=darwinX64OnArm(p),budget=parallelCompilerBudget(p,jobs,process.env,undefined,a.jobs);
   const buildStdX=stage2=>{

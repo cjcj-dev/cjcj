@@ -561,7 +561,8 @@ public class MacroCall {
         if (macroInfos.isEmpty()) {
             return CPointer<CPointer<CPointer<Unit>>>()
         }
-        let rawPtr = unsafe { LibC.malloc<CPointer<CPointer<Unit>>>(count: macroInfos.size + 1) }
+        let rawPtr = CPointer<CPointer<CPointer<Unit>>>(
+            AllocCrtBytes((macroInfos.size + 1) * Int64(sizeOf<CPointer<CPointer<Unit>>>())))
         if (rawPtr.isNull()) {
             Errorln("Macro With Context Memory Allocation Failed.")
             return rawPtr
@@ -569,7 +570,8 @@ public class MacroCall {
         var i: Int64 = 0
         while (i < macroInfos.size) {
             let items = macroInfos[i].items
-            let vecPtr = unsafe { LibC.malloc<CPointer<Unit>>(count: items.size * 3 + 1) }
+            let vecPtr = CPointer<CPointer<Unit>>(
+                AllocCrtBytes((items.size * 3 + 1) * Int64(sizeOf<CPointer<Unit>>())))
             if (vecPtr.isNull()) {
                 Errorln("Macro With Context Memory Allocation Failed.")
                 return rawPtr

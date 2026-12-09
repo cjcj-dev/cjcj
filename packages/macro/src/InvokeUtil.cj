@@ -392,9 +392,16 @@ private func closeNativeLibrary(handle: CPointer<Unit>): Int64 {
     return Int64(unsafe { dlclose(handle) })
 }
 
+internal func NormalizeWindowsFreeLibraryResult(res: Int32): Int64 {
+    if (res != 0) {
+        return 0
+    }
+    return -1
+}
+
 @When[os == "Windows"]
 private func closeNativeLibrary(handle: CPointer<Unit>): Int64 {
-    return Int64(unsafe { FreeLibrary(handle) })
+    return NormalizeWindowsFreeLibraryResult(unsafe { FreeLibrary(handle) })
 }
 
 private func getRuntimeEnv(envs: ArrayList<(String, String)>, key: String): Option<String> {
@@ -722,7 +729,7 @@ public func GetMethodPointer(handle: RuntimeHandle, name: String): CPointer<Unit
 // (PackageInit.cpp:242-252). LoadCJLibrary must register in that same image,
 // and RunCJTask must attach the thread there. Upstream resolves both from the
 // single opened handle (InvokeUtilCJNative.cpp:192-194).
-private func GetTaskRuntimeMethodPointer(name: String): CPointer<Unit> {
+public func GetTaskRuntimeMethodPointer(name: String): CPointer<Unit> {
     let runtime = RuntimeInit.GetInstance()
     if (runtime.taskOnOpenedRuntime) {
         if (let Some(opened) <- runtime.GetHandle()) {
@@ -748,6 +755,10 @@ private func GetHostRuntimeMethodPointer(name: String): CPointer<Unit> {
 
 // hostHasAdmission must be sampled before OpenSymbolTable. dlopen(NULL) after a
 // RTLD_GLOBAL open sees the pin and would treat it as the process image.
+internal func HostExportsPackageInitAdmission(): Bool {
+    return !GetHostRuntimeMethodPointer(CJ_PACKAGE_INIT_BEGIN).isNull()
+}
+
 private func AdmissionOnlyInOpenedImage(hostHasAdmission: Bool, opened: RuntimeHandle): Bool {
     if (hostHasAdmission) {
         return false
@@ -1010,7 +1021,28 @@ public class RuntimeInit {
     private func InitRuntimeLocked(runtimeLibPath: String, initArgs: ArrayList<(String, String)>): Bool {
         if (!initRuntime) {
             // Sample the process image before any second runtime is opened.
-            let hostHasAdmission = !GetHostRuntimeMethodPointer(CJ_PACKAGE_INIT_BEGIN).isNull()
+            let hostHasAdmission = HostExportsPackageInitAdmission()
+            if (hostHasAdmission) {
+                // Process host already exports the admission entry. Borrow it directly
+                // without loading/unloading a second copy of libcangjie-runtime (on
+                // Windows, LoadLibraryA on a different path maps a second DLL instance
+                // and executes its DllMain/ctors under LdrpLoaderLock).
+                handle = None
+                runtimeMethodFunc = GetHostRuntimeMethodPointer(CJ_NEW_TASK_FROM_C)
+                runtimeReleaseFunc = GetHostRuntimeMethodPointer(CJ_RELEASE_HANDLE_FROM_C)
+                runtimeTaskResultFunc = GetHostRuntimeMethodPointer(CJ_GET_TASK_RET)
+                if (runtimeMethodFunc.isNull() || runtimeReleaseFunc.isNull() || runtimeTaskResultFunc.isNull()) {
+                    var errorInfo = if (runtimeTaskResultFunc.isNull()) { CJ_GET_TASK_RET } else { CJ_RELEASE_HANDLE_FROM_C }
+                    if (runtimeMethodFunc.isNull()) {
+                        errorInfo = CJ_NEW_TASK_FROM_C
+                    }
+                    Errorln("could not find the create task method: " + errorInfo)
+                    return false
+                }
+                taskOnOpenedRuntime = false
+                initRuntime = true
+                return true
+            }
             if (let Some(bound) <- MaybeBindAdmissionNamespace(hostHasAdmission, runtimeLibPath, initArgs)) {
                 return bound
             }

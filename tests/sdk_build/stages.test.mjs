@@ -9,6 +9,7 @@ import test from 'node:test';
 import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,compilerHeap,downloadFile,loadPins,sdkPlatform} from '../../build/common.mjs';
 import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
 import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
+import {stageWindowsOpenSslPrefix} from '../../build/build-extras.mjs';
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
   const pins=loadPins();
@@ -22,7 +23,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
 
 test('source pins select the expected runtime revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'502be1a22e46b54aacf45644b38a6302ecd89ca1');
+  assert.equal(pins.repos.runtime.sha,'cd3f2c0ced81c012764013237c0a91111ca5c7e7');
 });
 
 test('source pins select Darwin cross stdx',()=>{
@@ -2279,4 +2280,47 @@ test('startStage rejects each missing toolchain CRT object and core archive even
       message:'missing Windows toolchain MinGW file: '+path.join(toolchainLib,omitted),
     });
   }
+});
+
+test('stageWindowsOpenSslPrefix isolates OpenSSL headers and libraries from MSYS2 MinGW CRT archives',t=>{
+  const dir=fixture(t);
+  const msys=path.join(dir,'msys64/mingw64');
+  const srcLib=path.join(msys,'lib');
+  const stage=path.join(dir,'openssl-win');
+  put(path.join(msys,'include/openssl/opensslv.h'),'#define OPENSSL_VERSION_NUMBER 0x30000000L\n');
+  put(path.join(msys,'include/openssl/ssl.h'),'/* ssl */\n');
+  put(path.join(msys,'include/stdio.h'),'/* non-openssl header */\n');
+  put(path.join(srcLib,'libcrypto.dll.a'),'crypto-dll-a');
+  put(path.join(srcLib,'libssl.dll.a'),'ssl-dll-a');
+  put(path.join(srcLib,'libcrypto.a'),'crypto-a');
+  put(path.join(srcLib,'libmingw32.a'),'msys2-mingw32-poison');
+  put(path.join(srcLib,'libmsvcrt.a'),'msys2-msvcrt-poison');
+
+  const stagedLib=stageWindowsOpenSslPrefix(srcLib,stage);
+
+  assert.equal(stagedLib,path.join(stage,'lib'));
+  assert.deepEqual(fs.readdirSync(stagedLib).sort(),['libcrypto.a','libcrypto.dll.a','libssl.dll.a']);
+  assert.equal(fs.existsSync(path.join(stagedLib,'libmingw32.a')),false);
+  assert.equal(fs.existsSync(path.join(stagedLib,'libmsvcrt.a')),false);
+  assert.equal(fs.existsSync(path.join(stage,'include/openssl/opensslv.h')),true);
+  assert.equal(fs.existsSync(path.join(stage,'include/openssl/ssl.h')),true);
+  assert.equal(fs.existsSync(path.join(stage,'include/stdio.h')),false);
+});
+
+test('stageWindowsOpenSslPrefix rejects missing OpenSSL directory, headers, or libraries',t=>{
+  const dir=fixture(t);
+  assert.throws(()=>stageWindowsOpenSslPrefix(path.join(dir,'missing/lib'),path.join(dir,'stage1')),
+    /missing Windows OpenSSL lib dir/);
+
+  const noHeaders=path.join(dir,'no-headers/lib');
+  put(path.join(noHeaders,'libcrypto.dll.a'),'crypto');
+  put(path.join(noHeaders,'libssl.dll.a'),'ssl');
+  assert.throws(()=>stageWindowsOpenSslPrefix(noHeaders,path.join(dir,'stage2')),
+    /missing Windows OpenSSL headers/);
+
+  const noSsl=path.join(dir,'no-ssl/lib');
+  put(path.join(dir,'no-ssl/include/openssl/opensslv.h'),'hdr');
+  put(path.join(noSsl,'libcrypto.dll.a'),'crypto');
+  assert.throws(()=>stageWindowsOpenSslPrefix(noSsl,path.join(dir,'stage3')),
+    /missing OpenSSL crypto\/ssl libraries/);
 });

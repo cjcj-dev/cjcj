@@ -210,7 +210,7 @@ public class TokenSerialization {
             Errorln("Memory Allocated Size is Not Valid.")
             return CPointer<UInt8>()
         }
-        let rawPtr = LibC.malloc<UInt8>(count: bufferSize)
+        let rawPtr = AllocCrtBytes(bufferSize)
         if (rawPtr.isNull()) {
             Errorln("Memory Allocation Failed.")
             return rawPtr

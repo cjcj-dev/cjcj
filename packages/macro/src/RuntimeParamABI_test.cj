@@ -113,11 +113,63 @@ public class RuntimeTaskLifecycleTest {
         @Expect(rejected, true)
     }
 
+    @TestCase
+    public func WindowsFreeLibraryResultNormalizesWin32Bool(): Unit {
+        @Expect(NormalizeWindowsFreeLibraryResult(1i32), 0)
+        @Expect(NormalizeWindowsFreeLibraryResult(-1i32), 0)
+        @Expect(NormalizeWindowsFreeLibraryResult(0i32), -1)
+    }
+
+    @TestCase
+    public func AllocCrtHelpersHandleValidAndNonPositiveSizes(): Unit {
+        @Expect(AllocCrtBytes(0).isNull(), true)
+        @Expect(AllocCrtBytes(-8).isNull(), true)
+        let bytes = AllocCrtBytes(16)
+        @Assert(!bytes.isNull())
+        unsafe {
+            bytes.write(0, 0x5au8)
+            bytes.write(15, 0xa5u8)
+            @Expect(bytes.read(0), 0x5au8)
+            @Expect(bytes.read(15), 0xa5u8)
+            LibC.free(bytes)
+        }
+        let parsed = AllocCrtParseRes()
+        @Assert(!parsed.isNull())
+        unsafe {
+            parsed.write(ParseRes(CPointer<UInt8>(), CString(CPointer<UInt8>())))
+            @Expect(parsed.read().node.isNull(), true)
+            LibC.free(parsed)
+        }
+    }
+
 }
 
 @When[os == "Linux" && arch == "x86_64"]
 @Test
 public class RuntimeTaskLifecycleHostTest {
+    @TestCase
+    public func BorrowedHostShortCircuitsWithoutOpeningRuntimePath(): Unit {
+        let hostHasAdmission = HostExportsPackageInitAdmission()
+        let runtime = RuntimeInit()
+        let ok = runtime.InitRuntime("/nonexistent/should-never-open/libcangjie-runtime.so")
+        if (hostHasAdmission) {
+            @Assert(ok)
+            @Expect(runtime.taskOnOpenedRuntime, false)
+            @Expect(runtime.GetHandle().isNone(), true)
+            try (argument = LibC.malloc<Int64>().asResource()) {
+                @Assert(!argument.value.isNull())
+                unsafe { argument.value.write(0) }
+                let task = runtime.SubmitTask(CPointer<Unit>(RuntimeLifecycleHostCallback),
+                    CPointer<Unit>(argument.value))
+                runtime.CompleteTask(task)
+                @Expect(unsafe { argument.value.read() }, 42)
+            }
+            runtime.CloseRuntime()
+        } else {
+            @Expect(ok, false)
+        }
+    }
+
     @TestCase
     public func BorrowedHostSurvivesCloseAndCompletesNullResult(): Unit {
         let library = getVariable("CANGJIE_HOME").getOrThrow() +

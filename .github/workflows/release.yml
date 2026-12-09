@@ -149,6 +149,20 @@ jobs:
           if (!run.stdout.includes('stage2-smoke-ok')) {
             throw new Error(`stage2 smoke run missing expected output: ${JSON.stringify(run.stdout)}`);
           }
+          const macroSrc = path.join(dir, 'macro_smoke.cj');
+          const macroOut = path.join(dir, 'macro_smoke' + exe);
+          fs.writeFileSync(macroSrc, 'import std.deriving.*\n@Derive[ToString]\nclass SmokeDerive { SmokeDerive() {} }\nmain(): Int64 { println("stage2-macro-ok:" + SmokeDerive().toString()); return 0 }\n');
+          const mc = spawnSync(cjc, [macroSrc, '-o', macroOut], {env, stdio: 'inherit', timeout: 120_000});
+          if (mc.error) throw mc.error;
+          if (mc.status !== 0) throw new Error(`stage2 smoke macro-compile exited ${mc.signal || mc.status}`);
+          const mrun = spawnSync(macroOut, [], {env, encoding: 'utf8', timeout: 30_000});
+          if (mrun.stdout) process.stdout.write(mrun.stdout);
+          if (mrun.stderr) process.stderr.write(mrun.stderr);
+          if (mrun.error) throw mrun.error;
+          if (mrun.status !== 0) throw new Error(`stage2 smoke macro-run exited ${mrun.signal || mrun.status}`);
+          if (!mrun.stdout.includes('stage2-macro-ok:SmokeDerive()')) {
+            throw new Error(`stage2 smoke macro run missing expected output: ${JSON.stringify(mrun.stdout)}`);
+          }
         } finally {
           fs.rmSync(dir, {recursive: true, force: true});
         }
