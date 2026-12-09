@@ -66,7 +66,7 @@ if(intelMac){
   fs.writeFileSync(wrapper,'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)\ninclude("'+toolchain+'")\nset(CMAKE_CROSSCOMPILING OFF)\n');
   toolchain=wrapper;
 }
-const child=[...targetArgs,...launch,'-DLLVM_PARALLEL_LINK_JOBS=1','-DCJ_LLVM_COMMIT='+sha,'-DCANGJIE_RUNTIME_SOURCE_DIR='+runtime,...(win?['-DCOMPILER_RT_INCLUDE_TESTS=OFF','-DLLVM_SPLIT_LLVM_DYLIB=ON']:[]),
+const child=[...targetArgs,...launch,'-DLLVM_PARALLEL_LINK_JOBS=1','-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly','-DCJ_LLVM_COMMIT='+sha,'-DCANGJIE_RUNTIME_SOURCE_DIR='+runtime,...(win?['-DCOMPILER_RT_INCLUDE_TESTS=OFF','-DLLVM_SPLIT_LLVM_DYLIB=ON']:[]),
   // An empty value clears a CJ_MIMALLOC_SOURCE_DIR cached by an earlier enabled build in the same --work.
   ...(win?[]:['-DCJ_MIMALLOC_SOURCE_DIR='+(useMimalloc?mimallocDir:'')])];
 const lldb=[...targetArgs,...ar,...pyArgs,...launch,'-DLLVM_PARALLEL_LINK_JOBS=1','-DLLDB_PYTHON_EXT_SUFFIX='+conf,'-DClang_DIR='+llvmBuild+'/lib/cmake/clang',
@@ -132,7 +132,9 @@ const dynamicSymbolArgs=['--dynamic','--defined-only','--extern-only'];
 const symbols=mac?runCapture('dyld_info',['-exports',library]):
   runCapture(tool(win?'llvm-readobj':'llvm-nm'),win?['--coff-exports',library]:[...dynamicSymbolArgs,library]);
 const dyldExports=mac?new Set(Array.from(symbols.matchAll(/^[ \t]*(?:0x[\da-fA-F]+|\[re-export\])[ \t]+(\S+)/gm),m=>m[1])):null;
-if(mac?!dyldExports.has('_LLVMInitializeX86TargetInfo'):!symbols.includes('LLVMInitializeX86TargetInfo'))throw Error('missing libLLVM X86 target export');
+for(const [target,sym] of [['X86','LLVMInitializeX86TargetInfo'],['WebAssembly','LLVMInitializeWebAssemblyTargetInfo']]){
+  if(mac?!dyldExports.has('_'+sym):!symbols.includes(sym))throw Error('missing libLLVM '+target+' target export');
+}
 // llvm-nm lines end in "<type> <name>". ELF names may carry a @VER/@@VER suffix; Mach-O prefixes
 // C names with '_'. Any defined (non-U) entry with exactly that name matches.
 const hasMimalloc=text=>text.split(/\r?\n/).some(line=>{

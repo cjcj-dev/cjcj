@@ -681,7 +681,7 @@ async function buildStdPass(a,crossSdk){
   const py=await resolveHostPython(parent);
   ensureDir(work);
   for(const [from,to] of [['bounds','boundscheck-v1.1.16'],['pcre2','pcre2']])copySource(src+'/'+from,stdlib+'/third_party/'+to);
-  const roots=['lib/'+tuple,'runtime/lib/'+tuple];
+  const roots=['lib/'+tuple,'runtime/lib/'+tuple],runtimeFirst=['runtime/lib/'+tuple,'lib/'+tuple];
   const hostKey=darwinSdk?'darwin-arm64':winCrossSdk?'linux-x64':p.key;
   const env=stdlibBuildEnvironment(sdk,hostKey,{cjHeapSize,jobs:j});
   const mingw=process.env.CJCJ_WINDOWS_TOOLCHAIN||process.env.MINGW_PATH;
@@ -771,7 +771,7 @@ async function buildStdPass(a,crossSdk){
       ensureDir(modules);ensureDir(sdk+'/modules');rmrf(sdk+'/modules/'+tuple);
       fs.symlinkSync(modules,sdk+'/modules/'+tuple,'dir');
       buildArgs.push(...darwinStdTargetArgs(env),'--target-lib='+build+'/lib',
-        '--target-lib='+homebrewPrefix()+'/opt/openssl@3/lib',...roots.map(rel=>'--target-lib='+sdk+'/'+rel));
+        '--target-lib='+homebrewPrefix()+'/opt/openssl@3/lib',...runtimeFirst.map(rel=>'--target-lib='+sdk+'/'+rel));
     }else if(winCrossSdk){
       delete env.CMAKE_TOOLCHAIN_FILE;
       const build=stdlib+'/build/build-libs-x86_64-w64-mingw32';
@@ -780,7 +780,7 @@ async function buildStdPass(a,crossSdk){
       fs.symlinkSync(modules,sdk+'/modules/'+tuple,'dir');
       buildArgs.push('--target','windows-x86_64','--target-toolchain',path.join(mingw,'bin'),
         '--target-sysroot',mingw,
-        '--target-lib='+build+'/lib',...roots.map(rel=>'--target-lib='+sdk+'/'+rel));
+        '--target-lib='+build+'/lib',...runtimeFirst.map(rel=>'--target-lib='+sdk+'/'+rel));
     }else{
       const snap=work+'/runtime-input',arch=p.arch==='arm64'?'aarch64':'x86_64';
       for(const rel of roots)copyTree(runtime+'/'+rel,snap+'/common/'+(p.os==='win32'?'windows':p.os)+'_'+buildType+'_'+arch+'/'+rel);
@@ -799,7 +799,7 @@ async function buildStdPass(a,crossSdk){
     rmrf(link);fs.symlinkSync(modules,link,'dir');
     const norm=value=>stdlibCmakePath(value,p.os);
     buildArgs.push('--target',cross,'--target-toolchain',norm(target.tool),'--target-sysroot',norm(target.sysroot),
-      ...[src+'/runtime/runtime/output',...roots.map(dir=>runtime+'/'+dir),...target.libs].map(lib=>'--target-lib='+norm(lib)));
+      ...[...runtimeFirst.map(dir=>runtime+'/'+dir),...target.libs].map(lib=>'--target-lib='+norm(lib)));
   }
   if(include)buildArgs.push('--include='+stdlibCmakePath(include,p.os));
   buildArgs.push(...stdlibBuildFlags(a.stage,cross));

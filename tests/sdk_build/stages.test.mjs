@@ -927,14 +927,14 @@ for(const platform of ['linux-x64','darwin-arm64']){
     assert.deepEqual(childArgs.filter(a=>a.startsWith(mimallocFlag)),[mimallocFlag+vendorDir]);
   });
 }
-const machoX86='  0x000002A8  _LLVMInitializeX86TargetInfo\n';
-const machoNlistX86='00000000000002a8 T _LLVMInitializeX86TargetInfo\n';
+const machoX86='  0x000002A8  _LLVMInitializeX86TargetInfo\n  0x000002B8  _LLVMInitializeWebAssemblyTargetInfo\n';
+const machoNlistX86='00000000000002a8 T _LLVMInitializeX86TargetInfo\n00000000000002b8 T _LLVMInitializeWebAssemblyTargetInfo\n';
 const dyldListing=rows=>'/fixture/libLLVM.dylib [arm64]:\n    -exports:\n        offset      symbol\n'+rows;
 const missingX86Nlist='                 U _LLVMInitializeX86TargetInfo\n';
 const leakCases={
   'linux-x64':[['mi_malloc',true],['mi_malloc@VER',true],['mi_malloc@@LLVM_15',true],
     ['_mi_malloc',false],['mi_malloc_helper',false],['my_mi_malloc',false]].map(([name,leaked])=>
-    ({label:name,library:'0000 T LLVMInitializeX86TargetInfo\n0000 T '+name+'\n',leaked})),
+    ({label:name,library:'0000 T LLVMInitializeX86TargetInfo\n0000 T LLVMInitializeWebAssemblyTargetInfo\n0000 T '+name+'\n',leaked})),
   'darwin-arm64':[
     {label:'public _mi_malloc',leaked:true,dyld:machoX86+'  0x00000298  _mi_malloc\n'},
     {label:'private external _mi_malloc',library:machoNlistX86+'00000000000002a0 T _mi_malloc\n',dyld:machoX86},
@@ -948,8 +948,25 @@ const leakCases={
     {label:'near X86 name',missingX86:true,dyld:'  0x00000298  _LLVMInitializeX86TargetInfo2\n  0x000002A0  __LLVMInitializeX86TargetInfo\n'}],
   'darwin-x64':[
     {label:'X86 in LC_DYLD_EXPORTS_TRIE',dyld:machoX86},
-    {label:'re-exported X86',dyld:'  [re-export] _LLVMInitializeX86TargetInfo (from libfoo)\n'}]
+    {label:'re-exported X86',dyld:'  [re-export] _LLVMInitializeX86TargetInfo (from libfoo)\n  [re-export] _LLVMInitializeWebAssemblyTargetInfo (from libfoo)\n'}]
 };
+for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64','windows-x64']){
+  test('build-llvm enables WebAssembly target alongside ARM, AArch64, and X86: '+platform,{skip:process.platform==='win32'},t=>{
+    const {childArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''});
+    assert.ok(childArgs,'cmake configure was not reached');
+    assert.ok(childArgs.includes('-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly'),childArgs.join(' '));
+  });
+}
+for(const platform of ['linux-x64','darwin-arm64']){
+  test('build-llvm rejects libLLVM missing WebAssembly target export: '+platform,{skip:process.platform==='win32'},t=>{
+    const mac=platform.startsWith('darwin');
+    const {child}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''},nmRespond(
+      mac?'00000000000002a8 T _LLVMInitializeX86TargetInfo\n':'0000 T LLVMInitializeX86TargetInfo\n',
+      {},mac?dyldListing('  0x000002A8  _LLVMInitializeX86TargetInfo\n'):''));
+    assert.equal(child.status,1);
+    assert.match(child.stderr,/^Error: missing libLLVM WebAssembly target export$/m);
+  });
+}
 for(const [platform,cases] of Object.entries(leakCases))for(const {label,library=machoNlistX86,dyld,leaked=false,missingX86=false} of cases){
   test(`build-llvm libLLVM mimalloc export guard: ${platform} ${label} leaked=${leaked}`,{skip:process.platform==='win32'},t=>{
     const mac=platform.startsWith('darwin');
@@ -970,7 +987,7 @@ const elfUnlinked='0000000000081780 T mi_malloc_helper\n';
 for(const [platform,linkedForms,unlinked] of [['linux-x64',elfMimalloc,elfUnlinked],['linux-aarch64',elfMimalloc,elfUnlinked],
   ['darwin-arm64',machoTool,'0000000100000000 T __mh_execute_header\n00000001000002f8 T _main\n00000001000002f0 t _mi_malloc_helper\n']]){
   const mac=platform.startsWith('darwin');
-  const library=mac?machoNlistX86:'0000 T LLVMInitializeX86TargetInfo\n';
+  const library=mac?machoNlistX86:'0000 T LLVMInitializeX86TargetInfo\n0000 T LLVMInitializeWebAssemblyTargetInfo\n';
   const respond=tools=>nmRespond(library,tools,mac?dyldListing(machoX86):'');
   const scanArgs=mac?['--defined-only']:['--dynamic','--defined-only','--extern-only'];
   const toolScans=calls=>calls.filter(c=>c.cmd.endsWith('/llvm-nm')&&/\/bin\/(opt|llc|lld)$/.test(c.args.at(-1))).map(c=>c.args.at(-1).split('/').at(-1));
@@ -1289,7 +1306,7 @@ for(const row of crossRows){
     for(const [arg,value] of [['--target',target],['--target-toolchain',tool],['--target-sysroot',sysroot]])assert.equal(build[build.indexOf(arg)+1],value);
     const libs=build.filter(v=>v.startsWith('--target-lib=')).map(v=>v.slice(13));
     const rt=path.dirname(sdk)+'/R',source=path.dirname(include)+'/..';
-    assert.deepEqual(libs,[path.resolve(source,'runtime/runtime/output'),rt+'/lib/'+tuple,rt+'/runtime/lib/'+tuple,
+    assert.deepEqual(libs,[rt+'/runtime/lib/'+tuple,rt+'/lib/'+tuple,
       ...(ios?[resource+'/lib/darwin']:android?[]:[resource+'/lib/'+triple,path.dirname(tool)+'/lib/'+triple])]);
     const moduleDir=stdlib+'/build/build-libs-'+triple+'/modules/'+tuple;
     assert.equal(fs.readFileSync(stdlib+'/module-path','utf8'),moduleDir);assert.equal(fs.realpathSync(link),moduleDir);
@@ -1450,6 +1467,10 @@ test('ARM64 final std consumes prepared Intel AST, installs the target macros an
     for(const arg of ['release','--include='+native+'/include'])assert.ok(b.args.includes(arg));
     assert.deepEqual(b.args.slice(b.args.indexOf('--target'),b.args.indexOf('--target')+6),
       ['--target','darwin-x86_64','--target-toolchain','/usr/bin','--target-sysroot','/fixture/MacOSX.sdk']);
+    const targetLibs=b.args.filter(v=>v.startsWith('--target-lib='));
+    const rtIdx=targetLibs.findIndex(v=>v.endsWith('/runtime/lib/'+macTuple));
+    const libIdx=targetLibs.findIndex(v=>v.endsWith('/lib/'+macTuple)&&!v.endsWith('/runtime/lib/'+macTuple));
+    assert.ok(rtIdx>=0&&libIdx>rtIdx,'runtime/lib must precede lib so ld64 resolves dynamic libcangjie-runtime.dylib: '+targetLibs.join(' '));
     assert.ok(!calls.some(c=>c.cmd==='cmake'));assert.ok(!fs.existsSync(parent+'/lib/'+macTuple));
   }
 });
