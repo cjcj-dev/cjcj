@@ -135,6 +135,14 @@ export function installToolLibraries(prefixLibDir,sdk,p){
   walk();
 }
 
+export function syncJavaInteropRuntimeHeader(sdk,interopDir){
+  const srcHeader=path.join(sdk,'runtime/include/Cangjie.h');
+  const dstHeader=path.join(interopDir,'java/src/interoplib/Cangjie.h');
+  if(!fs.statSync(srcHeader,{throwIfNoEntry:false})?.isFile())throw Error('missing SDK runtime header: '+srcHeader);
+  if(!fs.statSync(dstHeader,{throwIfNoEntry:false})?.isFile())throw Error('missing javaInterop vendored header: '+dstHeader);
+  copyTree(srcHeader,dstHeader);
+}
+
 export function prepareToolsFrontend(sdk,work,p,env){
   // The pinned tools accept one shim path; cjhead even passes it before the
   // frontend archives. Keep the backend in the archive that references it.
@@ -285,8 +293,9 @@ if(steps.includes('tools')){
 }
 if(steps.includes('java-interop')){
   if(p.key!=='linux-x64')throw Error('Java interop needs linux-x64');
-  const home=env.JAVA_HOME,jenv={cjHeapSize:env.cjHeapSize,cjHeapSwap:env.cjHeapSwap,LC_ALL:'C',TZ:'UTC',JAVA_HOME:home,CANGJIE_HOME:sdk,HOME:work+'/home',PATH:[home+'/bin',sdk+'/bin','/usr/lib/llvm-15/bin','/usr/bin','/bin'].join(':')};
+  const home=env.JAVA_HOME,jenv={cjHeapSize:env.cjHeapSize,cjHeapSwap:env.cjHeapSwap,LC_ALL:'C',TZ:'UTC',JAVA_HOME:home,CANGJIE_HOME:sdk,HOME:work+'/home',PATH:[home+'/bin',sdk+'/bin','/usr/lib/llvm-15/bin','/usr/bin','/bin'].join(':'),...(env[p.loader]?{[p.loader]:env[p.loader]}:{})};
   ensureDir(jenv.HOME);if(!/^javac 17(?:\.|$)/.test(runCapture(home+'/bin/javac',['-version']).trim()))throw Error('JDK 17 required');
+  syncJavaInteropRuntimeHeader(sdk,src+'/javaInterop');
   const javaOpts={cwd:src+'/javaInterop/java',env:jenv},prefix=work+'/java';
   run(py,['-I','-B','build/build.py','build','-t','release','--target-lib',p.tuple,'--target','x86_64-linux-gnu'],javaOpts);
   run(py,['-I','-B','build/build.py','install','--target',p.platform,'--prefix',prefix],javaOpts);

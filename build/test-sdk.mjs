@@ -496,7 +496,7 @@ async function consumeWindowsLint(sdk,work,env) {
     const args=['-f',src,'-o',report],r=spawnSync(exe,args,{cwd:dir,env,encoding:'utf8'});
     await fs.writeFile(path.join(dir,label+'.command.json'),JSON.stringify({argv:[exe,...args],cwd:dir,
       rc:r.status,signal:r.signal,error:r.error?.message,stdout:r.stdout,stderr:r.stderr},null,2));
-    if(r.error||r.status!==0)throw Object.assign(Error('WINDOWS_CJLINT_PROCESS '+label),{rc:r.status??1});
+    if(r.error||r.status!==0)throw Object.assign(Error(`WINDOWS_CJLINT_PROCESS ${label} (status=${r.status}, signal=${r.signal}, err=${r.error?.message||''})\nstderr:\n${r.stderr||''}\nstdout:\n${r.stdout||''}`),{rc:r.status??1});
     const findings=await readJson(report);
     const matches=findings.filter(row=>row.defectType==='G_VAR_01_prefer_immutable_var'
       &&path.resolve(dir,row.file)===file&&row.analyzerName==='cangjieCodeCheck');
@@ -515,7 +515,7 @@ export async function consumeWindowsProfiler(sdk,work,env) {
     await fs.writeFile(path.join(dir,label+'.json'),JSON.stringify({
       argv:[program,...args],cwd:dir,rc:r.status,signal:r.signal,error:r.error?.message,stdout:r.stdout,stderr:r.stderr
     },null,2));
-    if(r.error||r.status!==0)throw Object.assign(Error('WINDOWS_CJPROF_PROCESS '+label),{rc:r.status??1});
+    if(r.error||r.status!==0)throw Object.assign(Error(`WINDOWS_CJPROF_PROCESS ${label} (status=${r.status}, signal=${r.signal}, err=${r.error?.message||''})\nstderr:\n${r.stderr||''}\nstdout:\n${r.stdout||''}`),{rc:r.status??1});
     return r.stdout;
   }
   const heap=JSON.parse(await run('cli',path.join(sdk,'tools/bin/cjprof.exe'),['heap','-i',input,'--json'],env));

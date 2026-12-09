@@ -704,7 +704,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.package_matrix) }}
     env:
       PLATFORM: ${{ matrix.host }}
-      CROSS: ${{ toJSON(matrix.cross) }}
+      CROSS: ${{ join(matrix.cross, ',') }}
       CROSS_RUN_IDS: ${{ needs.plan.outputs.cross_run_ids }}
       TARGET: ${{ matrix.key }}
       VERSION: ${{ inputs.version }}
@@ -741,7 +741,7 @@ jobs:
         node --input-type=module <<'NODE'
         import {run,extractArchive} from './build/common.mjs';
         const runIds=JSON.parse(process.env.CROSS_RUN_IDS||'{}');
-        for(const target of JSON.parse(process.env.CROSS)){
+        for(const target of (process.env.CROSS||'').split(',').filter(Boolean)){
           const dir='../downloads/'+target;
           const runId=runIds[target]||process.env.GITHUB_RUN_ID;
           run('gh',['run','download',runId,'--name','cross-std-'+target,'--dir',dir]);

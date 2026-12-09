@@ -213,7 +213,6 @@ cp.spawnSync = (cmd, args) => {
     fs.writeFileSync(${JSON.stringify(path.join(target, 'release/bin/cjc'))}, 'fresh-cjc');
     return {status: 0};
   }
-  if (cmd === 'patchelf') return {status: 0};
   if (cmd.endsWith('/flatc')) return {status: 0};
   throw Error('unexpected command: ' + cmd + ' ' + JSON.stringify(args));
 };`);

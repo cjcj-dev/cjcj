@@ -385,19 +385,85 @@ function installNative(native,out,p,mingw) {
   }
 }
 
-function darwinRpaths(binary) {
-  const out=runCapture('otool',['-l',binary]);
-  const rpaths=[];
-  let inRpath=false;
-  for(const line of out.split('\n')){
-    if(/^\s*cmd\s+LC_RPATH\b/.test(line)){inRpath=true;continue;}
-    if(/^\s*cmd\s+/.test(line)){inRpath=false;continue;}
-    if(inRpath){
-      const match=/^\s*path\s+(.+?)\s+\(offset\s+\d+\)\s*$/.exec(line);
-      if(match){rpaths.push(match[1]);inRpath=false;}
+function stripRpathPairs(tokens) {
+  const out = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i] === '-rpath' && i + 1 < tokens.length) {
+      i++;
+      continue;
     }
+    out.push(tokens[i]);
   }
-  return rpaths;
+  return out;
+}
+function rewriteSinglePlatformLinkOption(text, platform, update) {
+  const triple = HOST_TRIPLES[platform];
+  if (!triple) throw Error('CJC_LINK_PLATFORM ' + platform);
+  const targetSection = 'target.' + triple;
+  const rows = linkOptionLines(text);
+  const section = rows.some(r => r.section === targetSection)
+    ? targetSection
+    : rows.some(r => r.section === 'package') ? 'package' : null;
+  if (!section) {
+    return text.replace(/\n*$/, '\n') + `[${targetSection}]\n  link-option = ${JSON.stringify(update(''))}\n`;
+  }
+  let result = '', last = 0;
+  for (const row of rows) {
+    if (row.section !== section) continue;
+    result += text.slice(last, row.start) + row.prefix + JSON.stringify(update(row.value));
+    last = row.end;
+  }
+  return result + text.slice(last);
+}
+export async function withUnixCompilerRpath(source, pkgPath, platform, p, {seed = false, host, native, darwinSdk = null}, build) {
+  const before = await fs.readFile(pkgPath, 'utf8');
+  let temp = null;
+  try {
+    if (p.os === 'linux') {
+      const rpath = seed
+        ? path.join(host, 'runtime/lib', p.tuple) + ':' + path.join(native, 'third_party/llvm/lib')
+        : '$ORIGIN/../runtime/lib/' + p.tuple + ':$ORIGIN/../third_party/llvm/lib';
+      if (/["\\\r\n]/.test(rpath)) throw Error('LINUX_RPATH_ARGUMENT ' + rpath);
+      temp = path.join(source, '.native-link');
+      rmrf(temp);
+      await fs.mkdir(temp, {recursive: true});
+      await fs.writeFile(path.join(temp, 'linux-rpath.rsp'), '--disable-new-dtags\n-rpath\n"' + rpath + '"\n');
+      const rspRef = '@.native-link/linux-rpath.rsp';
+      // Ensure link-option never starts with '@' so cjc forwards it to the linker
+      // instead of parsing it as a compiler response file.
+      const after = rewriteSinglePlatformLinkOption(before, platform, value => {
+        const trimmed = value.trim();
+        if (!trimmed) return '--export-dynamic ' + rspRef;
+        return trimmed.startsWith('@') ? '--export-dynamic ' + trimmed + ' ' + rspRef : trimmed + ' ' + rspRef;
+      });
+      await fs.writeFile(pkgPath, after);
+    } else if (p.os === 'darwin') {
+      const desired = seed
+        ? [path.join(host, 'runtime/lib', p.tuple), path.join(native, 'third_party/llvm/lib')]
+        : ['@executable_path/../runtime/lib/' + p.tuple, '@executable_path/../third_party/llvm/lib'];
+      if (desired.some(entry => /[\s"\r\n]/.test(entry))) throw Error('DARWIN_RPATH_ARGUMENT ' + desired.join(' '));
+      const oldLlvm = '${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib';
+      const newLlvm = path.join(native, 'third_party/llvm/lib/libLLVM.dylib');
+      if (!seed && darwinSdk) {
+        if (!effectiveLinkOptions(before, platform).includes(oldLlvm)) throw Error('missing Darwin LLVM link input');
+        if (/[\s"\r\n]/.test(newLlvm)) throw Error('DARWIN_LLVM_ARGUMENT ' + newLlvm);
+      }
+      const rpathArgs = desired.flatMap(dir => ['-rpath', dir]);
+      const rewritten = rewriteEffectiveLinkOptions(before, platform, value =>
+        stripRpathPairs(value.split(/\s+/).filter(Boolean))
+          .map(token => (!seed && darwinSdk && token === oldLlvm) ? newLlvm : token)
+          .join(' '));
+      const after = rewriteSinglePlatformLinkOption(rewritten, platform, value => {
+        const tokens = value.split(/\s+/).filter(Boolean);
+        return [...tokens, ...rpathArgs].join(' ');
+      });
+      await fs.writeFile(pkgPath, after);
+    }
+    return await build();
+  } finally {
+    await fs.writeFile(pkgPath, before);
+    if (temp) await fs.rm(temp, {recursive: true, force: true});
+  }
 }
 
 function copyWindowsHostRuntimeDlls(host,destBin,p) {
@@ -413,25 +479,12 @@ function copyWindowsHostRuntimeDlls(host,destBin,p) {
   }
 }
 
-export function installCompilerBinaries(out,product,p,{seed=false,host,native}={}) {
+export function installCompilerBinaries(out,product,p,{seed=false,host}={}) {
   const binDir=path.join(out,'bin'),toolsBin=path.join(out,'tools/bin');
   ensureDir(binDir);ensureDir(toolsBin);
   const cjc=path.join(binDir,'cjc'+p.exe);
   rmrf(cjc);copyTree(product,cjc);
-  if(p.os==='linux'){
-    const rpath=seed
-      ?path.join(host,'runtime/lib',p.tuple)+':'+path.join(native,'third_party/llvm/lib')
-      :'$ORIGIN/../runtime/lib/'+p.tuple+':$ORIGIN/../third_party/llvm/lib';
-    run('patchelf',['--force-rpath','--set-rpath',rpath,cjc]);
-  }else if(p.os==='darwin'){
-    const desired=seed
-      ?[path.join(host,'runtime/lib',p.tuple),path.join(native,'third_party/llvm/lib')]
-      :['@executable_path/../runtime/lib/'+p.tuple,'@executable_path/../third_party/llvm/lib'];
-    const existing=darwinRpaths(cjc);
-    for(const old of existing)if(!desired.includes(old))run('install_name_tool',['-delete_rpath',old,cjc]);
-    for(const entry of desired)if(!existing.includes(entry))run('install_name_tool',['-add_rpath',entry,cjc]);
-    run('codesign',['-s','-','-f',cjc]);
-  }else{
+  if(p.os==='win32'){
     const keep=new Set(WINDOWS_CXX_RUNTIME_DLLS.map(n=>n.toLowerCase()));
     for(const name of sync.readdirSync(binDir)){
       if(/\.dll$/i.test(name)&&!keep.has(name.toLowerCase()))rmrf(path.join(binDir,name));
@@ -596,14 +649,6 @@ async function assembleStage(a,crossSdk){
     }else{
       // Stamp the checkout before the build edits tracked version metadata.
       run(process.execPath,[source+'/runtime_shim/build_shim.mjs'],{cwd:source,env});
-      if(darwinSdk){
-        const old='${CANGJIE_HOME}/third_party/llvm/lib',lib=native+'/third_party/llvm/lib';
-        const before=saved[2][1].toString();
-        if(!effectiveLinkOptions(before,platform).includes(old+'/libLLVM.dylib'))throw Error('missing Darwin LLVM link input');
-        // Do not embed the build host's temporary SDK path into the cross-built compiler.
-        await fs.writeFile(pkg,rewriteEffectiveLinkOptions(before,platform,value=>value.split(' ').map(token=>
-          token===old+'/libLLVM.dylib'?lib+'/libLLVM.dylib':token===old?'@executable_path/../third_party/llvm/lib':token).join(' ')));
-      }
       if(a.version)await injectVersion(source,a.version);
     }
     await prepareTrimpath(source);
@@ -625,7 +670,8 @@ async function assembleStage(a,crossSdk){
     if(incremental)rmrf(path.join(release,'bin'));
     const build=()=>run(cjpm,['build',...(incremental?['--incremental']:[]),...(crossTarget?['--target',crossTarget]:[]),'--target-dir',target,'-j',budget.jobs],{cwd:source,env:cjpmEnv});
     try{
-      if(win)await withWindowsCompilerLinks(source,native,mingw,build,{deterministic:incremental});else build();
+      if(win)await withWindowsCompilerLinks(source,native,mingw,build,{deterministic:incremental});
+      else await withUnixCompilerRpath(source,pkg,platform,p,{seed,host,native,darwinSdk},build);
     }finally{
       if(cjpmStageDir)rmrf(cjpmStageDir);
     }
@@ -657,7 +703,7 @@ async function assembleStage(a,crossSdk){
     const rt=path.resolve(a.runtime);for(const rel of ['lib','runtime'])copyTree(rt+'/'+rel,out+'/'+rel);
     if(sync.existsSync(rt+'/include'))copyTree(rt+'/include',out+'/runtime/include');
   }
-  installCompilerBinaries(out,product,p,{seed,host,native});
+  installCompilerBinaries(out,product,p,{seed,host});
   if(!seed){
     const cjo=out+'/share/cjcj/cjo';rmrf(cjo);
     copyTree(release,cjo,{filter:file=>!['bin','runtime'].includes(path.relative(release,file).split(path.sep)[0])});

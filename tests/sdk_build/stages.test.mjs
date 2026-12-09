@@ -7,9 +7,9 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,sdkEnvironment,compilerHeap,downloadFile,loadPins,sdkPlatform} from '../../build/common.mjs';
-import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
+import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withUnixCompilerRpath,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
 import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
-import {stageWindowsOpenSslPrefix} from '../../build/build-extras.mjs';
+import {stageWindowsOpenSslPrefix,syncJavaInteropRuntimeHeader} from '../../build/build-extras.mjs';
 import {computeReleasePlan} from '../../build/release-plan.mjs';
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
@@ -24,7 +24,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
 
 test('source pins select the expected runtime revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'cd3f2c0ced81c012764013237c0a91111ca5c7e7');
+  assert.equal(pins.repos.runtime.sha,'57dde82f9e25ef90928691a3dfd9a4181456e46d');
 });
 
 test('source pins select Darwin cross stdx',()=>{
@@ -283,7 +283,6 @@ function compilerFixture(t){
   // Stand in for native tools: record which inputs the real stage scripts selected.
   put(dir+'/bin/cc','#!/bin/sh\nargs="$*"\nwhile [ "$1" != "-o" ]; do shift || exit 1; done\nprintf "%s" "$args" > "$2"\n',0o755);
   put(dir+'/bin/nm','#!/bin/sh\nexit 0\n',0o755);
-  put(dir+'/bin/patchelf','#!/bin/sh\nexit 0\n',0o755);
   put(host+'/LICENSE');put(host+'/Open_Source_Software_Notice.docx');
   put(dir+'/std/lib/'+tuple+'/current');put(dir+'/std/runtime/lib/'+tuple+'/current');
   put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
@@ -432,7 +431,6 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   put(parent+'/bin/cjc','old compiler');
   put(parent+'/bin/cjc-frontend','old compiler');
   put(parent+'/tools/bin/chir-dis','old compiler');
-  put(dir+'/bin/patchelf','#!/bin/sh\nexit 0\n',0o755);
   for(const stage of ['stage2','stage3']){
     const std=dir+'/'+stage+'-std',out=dir+'/'+stage;
     put(std+'/modules/'+tuple+'/current',stage);put(std+'/lib/'+tuple+'/current',stage);
@@ -1200,8 +1198,8 @@ test('release produces exactly one overlay for every package dependency',linux,(
   assert.deepEqual(RELEASE_TARGETS.map(p=>p.key).sort(),Object.keys(expected).sort());
   assert.deepEqual([...new Set(Object.values(expected).flat())].sort(),producers.sort());
   for(const p of RELEASE_TARGETS){assert.ok(hosts.includes(p.host)||workflow['host-sdk-'+p.host]?.steps.some(s=>s.with?.name==='host-sdk-'+p.host&&s.uses?.includes('upload-artifact')),p.key);assert.deepEqual(p.cross,expected[p.key],p.key);}
-  assert.equal(pkg.env.CROSS,'${{ toJSON(matrix.cross) }}');
-  const download=pkg.steps.find(s=>s.run?.includes('JSON.parse(process.env.CROSS)'));
+  assert.equal(pkg.env.CROSS,'${{ join(matrix.cross, \',\') }}');
+  const download=pkg.steps.find(s=>s.run?.includes("process.env.CROSS||'').split(',')"));
   assert.match(download.run,/'--name','cross-std-'\+target/);assert.match(download.run,/dir\+'\/cross\.tar'/);
 });
 
@@ -1557,13 +1555,14 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
         if(fs.readFileSync(env.CANGJIE_HOME+'/modules/${macTuple}/current','utf8')!=='final')throw Error('target modules');
         if(${fail})return {status:42};
         put('${release}/bin/cjc','intel');put('${release}/driver.cjo','intel');
-      }
-      if(cmd==='otool')return {status:0,stdout:''};
-      if(cmd==='install_name_tool'||cmd==='codesign')return {status:0};`,noHeap,hardware(dir,16,4));
+      }`,noHeap,hardware(dir,16,4));
     assert.equal(child.status,fail?1:0,child.stderr);
     assert.equal(fs.readFileSync(source+'/packages/cjc/cjpm.toml','utf8'),manifest);
     const during=fs.readFileSync(dir+'/during','utf8');
-    assert.ok(effectiveLinkOptions(during,'darwin_x86_64').includes(native+'/third_party/llvm/lib/libLLVM.dylib'));
+    const duringFlags=effectiveLinkOptions(during,'darwin_x86_64');
+    assert.ok(duringFlags.includes(native+'/third_party/llvm/lib/libLLVM.dylib'));
+    assert.ok(duringFlags.includes('@executable_path/../runtime/lib/darwin_x86_64_cjnative'));
+    assert.ok(duringFlags.includes('@executable_path/../third_party/llvm/lib'));
     assert.deepEqual(effectiveLinkOptions(during,'darwin_aarch64'),effectiveLinkOptions(manifest,'darwin_aarch64'));
     const build=calls.find(c=>c.cmd===host+'/tools/bin/cjpm');
     assert.deepEqual(build.args,['build','--target',triple,'--target-dir',out+'.target','-j','1']);assert.equal(build.heap,'12288MB');
@@ -1577,7 +1576,7 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
     assert.equal(fs.readFileSync(out+'/share/cjcj/cjo/driver.cjo','utf8'),'intel');
     assert.equal(fs.readFileSync(out+'/third_party/llvm/bin/opt','utf8'),'intel');
     assert.ok(calls.some(c=>c.cmd===build.home+'/third_party/flatbuffers/bin/flatc'));
-    assert.ok(calls.some(c=>c.cmd==='codesign'&&c.args.at(-1)===out+'/bin/cjc'));
+    assert.equal(calls.some(c=>['otool','install_name_tool','codesign'].includes(c.cmd)),false);
     for(const rel of ['bin/cjc',...objects.map(n=>'share/cjcj/runtime_shim/'+n+'.o')])
       assert.ok(calls.some(c=>c.cmd==='lipo' && c.args[1]===out+'/'+rel),rel);
   }
@@ -2496,4 +2495,70 @@ test('patchEnvsetupContent updates Linux and Darwin templates cleanly and reject
   assert.throws(()=>patchEnvsetupContent('sh','unrecognized\n',sdkPlatform('darwin-arm64')),/unexpected Darwin envsetup\.sh template/);
   assert.throws(()=>patchEnvsetupContent('bat','unrecognized\n',sdkPlatform('windows-x64')),/unexpected Windows envsetup\.bat template/);
   assert.throws(()=>patchEnvsetupContent('ps1','unrecognized\n',sdkPlatform('windows-x64')),/unexpected Windows envsetup\.ps1 template/);
+});
+
+test('withUnixCompilerRpath injects linker-time rpath without patchelf or install_name_tool',async t=>{
+  const dir=fixture(t),src=path.join(dir,'src'),pkg=path.join(src,'packages/cjc/cjpm.toml');
+  const manifest=fs.readFileSync(path.join(repo,'packages/cjc/cjpm.toml'),'utf8');
+  put(pkg,manifest);
+
+  // Linux stage0 (seed) and stage3 (relocatable $ORIGIN): response file + non-@ leading token.
+  for(const [seed,expectedRpath] of [
+    [true,path.join(dir,'host/runtime/lib/linux_x86_64_cjnative')+':'+path.join(dir,'native/third_party/llvm/lib')],
+    [false,'$ORIGIN/../runtime/lib/linux_x86_64_cjnative:$ORIGIN/../third_party/llvm/lib'],
+  ]){
+    let seenToml='',seenRsp='';
+    await withUnixCompilerRpath(src,pkg,'linux_x86_64',sdkPlatform('linux-x64'),
+      {seed,host:path.join(dir,'host'),native:path.join(dir,'native')},()=>{
+        seenToml=fs.readFileSync(pkg,'utf8');
+        seenRsp=fs.readFileSync(path.join(src,'.native-link/linux-rpath.rsp'),'utf8');
+      });
+    assert.equal(seenRsp,`--disable-new-dtags\n-rpath\n"${expectedRpath}"\n`);
+    const flags=effectiveLinkOptions(seenToml,'linux_x86_64');
+    assert.equal(flags.at(-1),'@.native-link/linux-rpath.rsp');
+    assert.notEqual(flags[0]?.[0],'@','link-option must never start with @');
+    assert.deepEqual(effectiveLinkOptions(seenToml,'linux_aarch64'),effectiveLinkOptions(manifest,'linux_aarch64'));
+    assert.equal(fs.readFileSync(pkg,'utf8'),manifest);
+    assert.equal(fs.existsSync(path.join(src,'.native-link')),false);
+  }
+
+  // Cleanup holds on build failure too.
+  await assert.rejects(
+    withUnixCompilerRpath(src,pkg,'linux_x86_64',sdkPlatform('linux-x64'),
+      {seed:false,host:path.join(dir,'host'),native:path.join(dir,'native')},()=>{throw Error('boom');}),
+    /boom/);
+  assert.equal(fs.readFileSync(pkg,'utf8'),manifest);
+  assert.equal(fs.existsSync(path.join(src,'.native-link')),false);
+
+  // Darwin stage0 (seed) and stage3 (native arm64): exact LC_RPATH entries at link time.
+  for(const [seed,expected] of [
+    [true,[path.join(dir,'host/runtime/lib/darwin_aarch64_cjnative'),path.join(dir,'native/third_party/llvm/lib')]],
+    [false,['@executable_path/../runtime/lib/darwin_aarch64_cjnative','@executable_path/../third_party/llvm/lib']],
+  ]){
+    let seenToml='';
+    await withUnixCompilerRpath(src,pkg,'darwin_aarch64',sdkPlatform('darwin-arm64'),
+      {seed,host:path.join(dir,'host'),native:path.join(dir,'native')},()=>{
+        seenToml=fs.readFileSync(pkg,'utf8');
+      });
+    const flags=effectiveLinkOptions(seenToml,'darwin_aarch64');
+    const rpaths=[];
+    for(let i=0;i<flags.length;i++)if(flags[i]==='-rpath')rpaths.push(flags[++i]);
+    assert.deepEqual(rpaths,expected);
+    assert.equal(flags.includes('${CANGJIE_HOME}/third_party/llvm/lib'),false);
+    assert.equal(fs.readFileSync(pkg,'utf8'),manifest);
+  }
+});
+
+test('syncJavaInteropRuntimeHeader updates vendored Cangjie.h and fails closed when missing',t=>{
+  const dir=fixture(t),sdk=path.join(dir,'sdk'),interop=path.join(dir,'javaInterop');
+  put(path.join(sdk,'runtime/include/Cangjie.h'),'/* current runtime ABI */\n');
+  put(path.join(interop,'java/src/interoplib/Cangjie.h'),'/* stale vendored ABI */\n');
+  syncJavaInteropRuntimeHeader(sdk,interop);
+  assert.equal(fs.readFileSync(path.join(interop,'java/src/interoplib/Cangjie.h'),'utf8'),'/* current runtime ABI */\n');
+
+  fs.unlinkSync(path.join(sdk,'runtime/include/Cangjie.h'));
+  assert.throws(()=>syncJavaInteropRuntimeHeader(sdk,interop),/missing SDK runtime header/);
+  put(path.join(sdk,'runtime/include/Cangjie.h'),'/* current */\n');
+  fs.unlinkSync(path.join(interop,'java/src/interoplib/Cangjie.h'));
+  assert.throws(()=>syncJavaInteropRuntimeHeader(sdk,interop),/missing javaInterop vendored header/);
 });
