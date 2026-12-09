@@ -143,7 +143,7 @@ async function windowsCxxImportLibrary(cxx,dll) {
     throw Error(`Windows C++ runtime import library required: ${file} (${error.message})`,{cause:error});
   }
 }
-export async function withWindowsCompilerLinks(source,sdk,mingw,build) {
+export async function withWindowsCompilerLinks(source,sdk,mingw,build,{deterministic=false}={}) {
   const packages=path.join(source,'packages'), saved=[], changes={};
   const libraries=(await compilerLlvmLibraries(sdk,sdkPlatform('windows_x86_64'))).map(row=>row.file);
   const cxx=path.join(mingw,'x86_64-w64-mingw32/lib');
@@ -154,7 +154,14 @@ export async function withWindowsCompilerLinks(source,sdk,mingw,build) {
   const winMimallocShim=path.join(source,'runtime_shim/cjc_mimalloc_win_shim.o');
   const useWindowsMimalloc=Boolean(mimallocLib&&sync.existsSync(winMimallocShim));
   const old='${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so';
-  const temp=await fs.mkdtemp(path.join(source,'native-link-'));
+  let temp;
+  if(deterministic){
+    temp=path.join(source,'.native-link');
+    rmrf(temp);
+    await fs.mkdir(temp,{recursive:true});
+  }else{
+    temp=await fs.mkdtemp(path.join(source,'native-link-'));
+  }
   try {
     for(const member of await fs.readdir(packages,{withFileTypes:true})) {
       if(!member.isDirectory())continue;
@@ -419,10 +426,12 @@ async function assemble(a){
   return assembleStage(a);
 }
 async function assembleStage(a,darwinSdk){
-  const p=sdkPlatform(a.platform),platform=p.platform,seed=a.stage==='stage0';
+  const p=sdkPlatform(a.platform),platform=p.platform,seed=a.stage==='stage0',incremental=Boolean(a.incremental);
   if(!['stage0','stage2','stage3','installed'].includes(a.stage))throw Error('invalid compiler stage '+a.stage);
+  if(incremental&&seed)throw Error('--incremental is not supported for stage0');
   const host=path.resolve(a['host-sdk']||a.sdk),parent=path.resolve(a.sdk||host),out=path.resolve(a.out);
   const source=path.resolve(a.source||repo),native=path.resolve(a.stage==='installed'?parent:a.native),target=path.resolve(a['target-dir']||(out+'.target'));
+  const release=path.join(target,...(darwinSdk?[HOST_TRIPLES[platform]]:[]),'release');
   const rebuild=a.stage==='installed',std=!seed&&!rebuild?path.resolve(a.std):null;
   const sdk=darwinSdk||(std?out:parent),hostPlatform=darwinSdk?'darwin-arm64':platform;
   const budget=compilerStageBudget(a.stage,p,a.jobs);
@@ -513,8 +522,11 @@ async function assembleStage(a,darwinSdk){
     const cjpm=path.join(host,'tools/bin/cjpm'+p.exe);
     // CJPM is a host executable. Its cjc child selects its own private loader domain.
     const cjpmEnv=cjpmBuildEnvironment(a.stage,cleanSdkEnvironment(seed?host:sdk,hostPlatform,env,host));
-    const build=()=>run(cjpm,['build',...(darwinSdk?['--target',HOST_TRIPLES[platform]]:[]),'--target-dir',target,'-j',budget.jobs],{cwd:source,env:cjpmEnv});
-    if(win)await withWindowsCompilerLinks(source,native,mingw,build);else build();
+    // cjpm --incremental checks exe existence without hashing external runtime_shim/*.o
+    // or CJCJ_COMMIT; clear release/bin so the final binary always relinks fresh.
+    if(incremental)rmrf(path.join(release,'bin'));
+    const build=()=>run(cjpm,['build',...(incremental?['--incremental']:[]),...(darwinSdk?['--target',HOST_TRIPLES[platform]]:[]),'--target-dir',target,'-j',budget.jobs],{cwd:source,env:cjpmEnv});
+    if(win)await withWindowsCompilerLinks(source,native,mingw,build,{deterministic:incremental});else build();
   }finally{
     for(const [file,prior] of objects){
       await fs.rm(file,{force:true});
@@ -524,7 +536,6 @@ async function assembleStage(a,darwinSdk){
     if(link)await fs.rm(link,{force:true});
     for(const [rel,before] of saved){const file=path.join(source,rel);if(before===null)await fs.rm(file,{force:true});else await fs.writeFile(file,before);}
   }
-  const release=path.join(target,...(darwinSdk?[HOST_TRIPLES[platform]]:[]),'release');
   const product=await resolveProductBinary(release+'/bin',a.stage,{windows:win});
   if(win){
     const tools=[path.join(mingw,'bin/llvm-readobj.exe'),path.join(native,'third_party/llvm/bin/llvm-readobj.exe')];

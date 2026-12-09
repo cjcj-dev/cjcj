@@ -96,7 +96,8 @@ async function setup(a) {
     const members=overlay?['modules/','lib/','runtime/lib/'].map(d=>d+tuple):['.'];
     if(windows)members.push('lib/libstdFFI.dll','lib/libstdFFI.dll.a');
     // -h follows links on both GNU tar and the Windows system bsdtar.
-    return run(tar(),[...(overlay||a.dereference?['-h']:[]),'-cf',a.archive,'-C',a.dir,...members]);
+    // --format=pax preserves sub-second mtimes for incremental cache archives.
+    return run(tar(),[...(a.pax?['--format=pax']:[]),...(overlay||a.dereference?['-h']:[]),'-cf',a.archive,'-C',a.dir,...members]);
   }
   if(sub==='unpack')return a['sdk-root']?extractSdkArchive(a.archive,a.dir,a['sdk-root']):extractArchive(a.archive,a.dir);
   if(sub==='swap'){

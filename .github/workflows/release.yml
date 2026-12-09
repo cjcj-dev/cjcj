@@ -30,6 +30,29 @@ name: Release
         type: boolean
         required: false
         default: false
+      platforms:
+        description: 'Host platforms (empty/all=all 5, or CSV: linux-x64,linux-aarch64,darwin-arm64,darwin-x64,windows-x64)'
+        type: string
+        required: false
+        default: ''
+      bootstrap_mode:
+        description: 'Bootstrap mode (fast requires dry_run=true and seed_run_id)'
+        type: choice
+        required: false
+        default: full
+        options:
+        - full
+        - fast
+      seed_run_id:
+        description: 'Prior green Release run supplying seed host-sdk for fast mode (dry_run=true only)'
+        type: string
+        required: false
+        default: ''
+      reuse:
+        description: 'Resume artifacts (dry_run=true only): CSV of stage2|core|host|cross=<run_id>'
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
   actions: read
@@ -37,20 +60,63 @@ defaults:
   run:
     shell: bash
 jobs:
-  host-sdk:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      publish_allowed: ${{ steps.plan.outputs.publish_allowed }}
+      bootstrap_mode: ${{ steps.plan.outputs.bootstrap_mode }}
+      incremental: ${{ steps.plan.outputs.incremental }}
+      prepare_run_id: ${{ steps.plan.outputs.prepare_run_id }}
+      seed_run_id: ${{ steps.plan.outputs.seed_run_id }}
+      stage2_run_id: ${{ steps.plan.outputs.stage2_run_id }}
+      core_run_id: ${{ steps.plan.outputs.core_run_id }}
+      host_run_id: ${{ steps.plan.outputs.host_run_id }}
+      cross_run_id: ${{ steps.plan.outputs.cross_run_id }}
+      core_input_artifact_prefix: ${{ steps.plan.outputs.core_input_artifact_prefix }}
+      core_input_run_id: ${{ steps.plan.outputs.core_input_run_id }}
+      darwin_x64_stage2_artifact: ${{ steps.plan.outputs.darwin_x64_stage2_artifact }}
+      darwin_x64_stage2_run_id: ${{ steps.plan.outputs.darwin_x64_stage2_run_id }}
+      cross_stage2_artifact_prefix: ${{ steps.plan.outputs.cross_stage2_artifact_prefix }}
+      cross_stage2_run_id: ${{ steps.plan.outputs.cross_stage2_run_id }}
+      run_stage2: ${{ steps.plan.outputs.run_stage2 }}
+      run_core: ${{ steps.plan.outputs.run_core }}
+      run_extras: ${{ steps.plan.outputs.run_extras }}
+      run_darwin_x64: ${{ steps.plan.outputs.run_darwin_x64 }}
+      run_cross: ${{ steps.plan.outputs.run_cross }}
+      run_package: ${{ steps.plan.outputs.run_package }}
+      stage2_matrix: ${{ steps.plan.outputs.stage2_matrix }}
+      core_matrix: ${{ steps.plan.outputs.core_matrix }}
+      extras_matrix: ${{ steps.plan.outputs.extras_matrix }}
+      cross_matrix: ${{ steps.plan.outputs.cross_matrix }}
+      package_matrix: ${{ steps.plan.outputs.package_matrix }}
+      cross_run_ids: ${{ steps.plan.outputs.cross_run_ids }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - name: Read tool versions
+      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
+      id: pins
+    - uses: actions/setup-node@v7.1.0
+      with:
+        node-version: ${{ steps.pins.outputs.node }}
+    - name: Compute release plan and validate referenced runs
+      id: plan
+      run: node build/release-plan.mjs --github-output "$GITHUB_OUTPUT"
+      env:
+        GH_TOKEN: ${{ github.token }}
+        INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        INPUT_PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
+        INPUT_PLATFORMS: ${{ inputs.platforms }}
+        INPUT_BOOTSTRAP_MODE: ${{ inputs.bootstrap_mode }}
+        INPUT_SEED_RUN_ID: ${{ inputs.seed_run_id }}
+        INPUT_REUSE: ${{ inputs.reuse }}
+
+  stage2:
+    needs: plan
+    if: ${{ needs.plan.outputs.run_stage2 == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-        - platform: linux-x64
-          runner: ubuntu-24.04
-        - platform: linux-aarch64
-          runner: ubuntu-24.04-arm
-        - platform: darwin-arm64
-          runner: macos-15
-        - platform: windows-x64
-          runner: windows-2025
+      matrix: ${{ fromJSON(needs.plan.outputs.stage2_matrix) }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: ${{ matrix.platform }}
@@ -66,42 +132,26 @@ jobs:
     - name: Enable Linux bootstrap swap
       if: runner.os == 'Linux'
       run: node build/setup.mjs swap
-    - name: Select successful Prepare run
-      run: |-
-        id="$PREPARE_RUN"
-        [[ "$id" =~ ^[0-9]+$ ]]
-        gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '[.path,.conclusion] | join(" ")' | grep -Fx '.github/workflows/prepare.yml success'
-        echo "run=$id" >> "$GITHUB_OUTPUT"
-      id: prepare
-      env:
-        GH_TOKEN: ${{ github.token }}
-        PREPARE_RUN: ${{ inputs.prepare_run_id }}
     - uses: actions/download-artifact@v8.0.2
       with:
         name: native-base-${{ matrix.platform }}
         github-token: ${{ github.token }}
-        run-id: ${{ steps.prepare.outputs.run }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - name: Unpack native base
       run: |-
         mkdir -p ../base
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
         rm native-base.tar
-    - name: Fetch bootstrap and SDK sources
-      run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2,tools,stdx,javaInterop,compiler --override "runtime=$(cat ../base/runtime.ref)"
+    - name: Fetch bootstrap sources
+      run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
       if: runner.os == 'Windows'
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
-    - uses: actions/setup-java@v5
-      with:
-        distribution: temurin
-        java-version: '17'
-      if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
     - name: Build H1 with the official SDK
-      run: node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out
-        ../stage0
+      run: node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage0
     - name: Bootstrap the standard library
       run: |-
         node build/build-stdlib.mjs --stage std-bootstrap --sources ../src --runtime ../base/runtime --sdk ../stage0 --out ../initial
@@ -167,28 +217,237 @@ jobs:
           fs.rmSync(dir, {recursive: true, force: true});
         }
         NODE
-    - name: Archive the cross-build SDK and source selections
+    - name: Archive the stage 2 SDK and source selections
       run: |-
         cp ../base/*.ref ../stage2/
         node build/setup.mjs pack --archive stage2.tar --dir ../stage2
         rm ../stage2/{llvm,runtime}.ref
-      if: matrix.platform == 'linux-x64' || matrix.platform == 'darwin-arm64'
     - uses: actions/upload-artifact@v7.0.2
       with:
         name: stage2-sdk-${{ matrix.platform }}
         path: stage2.tar
         if-no-files-found: error
         compression-level: 0
-      if: matrix.platform == 'linux-x64' || matrix.platform == 'darwin-arm64'
+
+  host-sdk-core:
+    needs:
+    - plan
+    - stage2
+    if: ${{ always() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped') && needs.plan.outputs.run_core == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.core_matrix) }}
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: ${{ matrix.platform }}
+      VERSION: ${{ inputs.version }}
+      INCREMENTAL: ${{ needs.plan.outputs.incremental }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - name: Read tool versions
+      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
+      id: pins
+    - uses: actions/setup-node@v7.1.0
+      with:
+        node-version: ${{ steps.pins.outputs.node }}
+    - name: Enable Linux bootstrap swap
+      if: runner.os == 'Linux'
+      run: node build/setup.mjs swap
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: native-base-${{ matrix.platform }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: ${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.platform }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.core_input_run_id || github.run_id }}
+    - name: Unpack native base and seed SDK
+      run: |-
+        mkdir -p ../base ../stage2
+        node build/setup.mjs unpack --archive native-base.tar --dir ../base
+        rm native-base.tar
+        arc=$(ls stage2.tar host-sdk.tar 2>/dev/null | head -n 1)
+        [[ -n "$arc" ]]
+        node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
+        rm "$arc"
+    - name: Fetch stdlib sources
+      run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+    - uses: ./.github/actions/native-windows-tools
+      with:
+        native-compiler: 'true'
+      if: runner.os == 'Windows'
+    - name: Install build dependencies
+      run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+    - name: Restore cached final std (fast mode)
+      if: needs.plan.outputs.incremental == 'true'
+      id: std_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ../final-std-cache.tar
+        key: final-std-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json') }}
+    - name: Unpack cached final std
+      if: needs.plan.outputs.incremental == 'true' && steps.std_cache.outputs.cache-hit == 'true'
+      run: |-
+        mkdir -p ../final-std
+        node build/setup.mjs unpack --archive ../final-std-cache.tar --dir ../final-std
+        rm -f ../final-std-cache.tar
     - name: Build final std
+      if: steps.std_cache.outputs.cache-hit != 'true'
       run: |-
         local_api=()
         [[ "$PLATFORM" != linux-x64 ]] || local_api=(--local-mode-api)
         node build/build-stdlib.mjs --stage stage3-std --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${local_api[@]}" --out ../final-std
+    - name: Pack final std cache (fast mode)
+      if: needs.plan.outputs.incremental == 'true' && steps.std_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs pack --archive ../final-std-cache.tar --dir ../final-std
+    - name: Save final std cache (fast mode)
+      if: needs.plan.outputs.incremental == 'true' && steps.std_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ../final-std-cache.tar
+        key: final-std-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json') }}
+    - name: Restore incremental stage 3 target cache (fast mode)
+      if: needs.plan.outputs.incremental == 'true'
+      id: target_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ../stage3-target-cache.tar
+        key: cjcj-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
+        restore-keys: |
+          cjcj-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-
+    - name: Unpack incremental stage 3 target cache
+      if: needs.plan.outputs.incremental == 'true' && steps.target_cache.outputs.cache-matched-key != ''
+      run: |-
+        mkdir -p ../stage3.target
+        node build/setup.mjs unpack --archive ../stage3-target-cache.tar --dir ../stage3.target
+        rm -f ../stage3-target-cache.tar
     - name: Build stage 3
       run: |-
-        node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
+        inc=()
+        [[ "$INCREMENTAL" != true ]] || inc=(--incremental --target-dir ../stage3.target)
+        node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION" "${inc[@]}"
         rm -rf ../stage2 ../final-std
+    - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
+      if: needs.plan.outputs.incremental == 'true'
+      run: node build/setup.mjs pack --pax --archive ../stage3-target-cache.tar --dir ../stage3.target
+    - name: Save incremental stage 3 target cache (fast mode)
+      if: needs.plan.outputs.incremental == 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ../stage3-target-cache.tar
+        key: cjcj-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
+    - name: Smoke test stage 3 (fast mode)
+      if: needs.plan.outputs.incremental == 'true'
+      run: |-
+        node --input-type=module <<'NODE'
+        import {spawnSync} from 'node:child_process';
+        import fs from 'node:fs';
+        import os from 'node:os';
+        import path from 'node:path';
+        import {cleanSdkEnvironment} from './build/common.mjs';
+
+        const sdk = path.resolve('../host-sdk');
+        const platform = process.env.PLATFORM;
+        const exe = process.platform === 'win32' ? '.exe' : '';
+        const cjc = path.join(sdk, 'bin', 'cjc' + exe);
+        const env = cleanSdkEnvironment(sdk, platform, process.env);
+        if (process.platform === 'win32') env.cjStackSize = '64MB';
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage3-smoke-'));
+        try {
+          const src = path.join(dir, 'macro_smoke.cj');
+          const out = path.join(dir, 'macro_smoke' + exe);
+          fs.writeFileSync(src, 'import std.deriving.*\n@Derive[ToString]\nclass SmokeDerive { SmokeDerive() {} }\nmain(): Int64 { println("stage3-macro-ok:" + SmokeDerive().toString()); return 0 }\n');
+          for (const [label, cmd, args, timeout] of [
+            ['version', cjc, ['--version'], 30_000],
+            ['compile', cjc, [src, '-o', out], 120_000],
+          ]) {
+            const r = spawnSync(cmd, args, {env, stdio: 'inherit', timeout});
+            if (r.error) throw r.error;
+            if (r.status !== 0) throw new Error(`stage3 smoke ${label} exited ${r.signal || r.status}`);
+          }
+          const run = spawnSync(out, [], {env, encoding: 'utf8', timeout: 30_000});
+          if (run.stdout) process.stdout.write(run.stdout);
+          if (run.stderr) process.stderr.write(run.stderr);
+          if (run.error) throw run.error;
+          if (run.status !== 0) throw new Error(`stage3 smoke run exited ${run.signal || run.status}`);
+          if (!run.stdout.includes('stage3-macro-ok:SmokeDerive()')) {
+            throw new Error(`stage3 smoke run missing expected output: ${JSON.stringify(run.stdout)}`);
+          }
+        } finally {
+          fs.rmSync(dir, {recursive: true, force: true});
+        }
+        NODE
+    - name: Archive host SDK core
+      run: |-
+        mkdir -p ../host-sdk/.host
+        cp ../base/*.ref ../host-sdk/.host/
+        node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: host-sdk-core-${{ matrix.platform }}
+        path: host-sdk-core.tar
+        if-no-files-found: error
+        compression-level: 0
+
+  host-sdk-extras:
+    needs:
+    - plan
+    - host-sdk-core
+    if: ${{ always() && needs.plan.result == 'success' && (needs.host-sdk-core.result == 'success' || needs.host-sdk-core.result == 'skipped') && needs.plan.outputs.run_extras == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.extras_matrix) }}
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: ${{ matrix.platform }}
+      VERSION: ${{ inputs.version }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - name: Read tool versions
+      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
+      id: pins
+    - uses: actions/setup-node@v7.1.0
+      with:
+        node-version: ${{ steps.pins.outputs.node }}
+    - name: Enable Linux bootstrap swap
+      if: runner.os == 'Linux'
+      run: node build/setup.mjs swap
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: native-base-${{ matrix.platform }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: host-sdk-core-${{ matrix.platform }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.core_run_id || github.run_id }}
+    - name: Unpack native base and host SDK core
+      run: |-
+        mkdir -p ../base ../host-sdk
+        node build/setup.mjs unpack --archive native-base.tar --dir ../base
+        node build/setup.mjs unpack --archive host-sdk-core.tar --dir ../host-sdk --sdk-root .
+        rm native-base.tar host-sdk-core.tar
+    - name: Fetch extras sources
+      run: |-
+        repos=tools,stdx,compiler
+        [[ "$PLATFORM" != linux-x64 ]] || repos+=,javaInterop
+        node build/setup.mjs sources --out ../src --repos "$repos"
+    - uses: ./.github/actions/native-windows-tools
+      with:
+        native-compiler: 'true'
+      if: runner.os == 'Windows'
+    - name: Install build dependencies
+      run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: '17'
+      if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
     - name: Prepare the Java annotation processor
       run: node build/setup.mjs lombok --out ../jars
       if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
@@ -225,18 +484,17 @@ jobs:
         path: cross.tar
         if-no-files-found: error
         compression-level: 0
-    - name: Read package matrix
-      run: node --input-type=module -e 'import {RELEASE_TARGETS as include} from "./build/common.mjs"; console.log("packages="+JSON.stringify({include}))'
-        >> "$GITHUB_OUTPUT"
-      id: matrix
-    outputs:
-      packages: ${{ steps.matrix.outputs.packages }}
+
   host-sdk-darwin-x64:
-    needs: host-sdk
+    needs:
+    - plan
+    - stage2
+    if: ${{ always() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped') && needs.plan.outputs.run_darwin_x64 == 'true' }}
     runs-on: macos-15
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       VERSION: ${{ inputs.version }}
+      INCREMENTAL: ${{ needs.plan.outputs.incremental }}
     steps:
     - uses: actions/checkout@v7.0.1
     - id: pins
@@ -249,28 +507,63 @@ jobs:
       with:
         name: native-base-darwin-x64
         github-token: ${{ github.token }}
-        run-id: ${{ inputs.prepare_run_id }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: stage2-sdk-darwin-arm64
+        name: ${{ needs.plan.outputs.darwin_x64_stage2_artifact }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}
     - name: Unpack stage 2 and matching target native base
       run: |
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
-        node build/setup.mjs unpack --archive stage2.tar --dir ../stage2 --sdk-root .
-        rm native-base.tar stage2.tar
-        cmp ../base/runtime.ref ../stage2/runtime.ref
-        cmp ../base/llvm.ref ../stage2/llvm.ref
+        arc=$(ls stage2.tar host-sdk.tar 2>/dev/null | head -n 1)
+        [[ -n "$arc" ]]
+        node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
+        rm native-base.tar "$arc"
+        if [[ -f ../stage2/runtime.ref ]]; then
+          cmp ../base/runtime.ref ../stage2/runtime.ref
+          cmp ../base/llvm.ref ../stage2/llvm.ref
+        elif [[ -f ../stage2/.host/runtime.ref ]]; then
+          cmp ../base/runtime.ref ../stage2/.host/runtime.ref
+          cmp ../base/llvm.ref ../stage2/.host/llvm.ref
+        fi
         node build/setup.mjs sources --repos runtime,bounds,pcre2,tools,stdx,compiler --out ../src --override "runtime=$(cat ../base/runtime.ref)"
     - name: Install dependencies and the ARM64 cjpm used to drive stage 2
       run: |
         node build/setup.mjs deps --platform darwin-x64 --mode full
         node build/setup.mjs host-sdk --platform darwin-arm64 --out ../arm-host
+    - name: Restore incremental stage 3 target cache (fast mode)
+      if: needs.plan.outputs.incremental == 'true'
+      id: target_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ../stage3-target-cache.tar
+        key: cjcj-target-v1-darwin-x64-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
+        restore-keys: |
+          cjcj-target-v1-darwin-x64-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-
+    - name: Unpack incremental stage 3 target cache
+      if: needs.plan.outputs.incremental == 'true' && steps.target_cache.outputs.cache-matched-key != ''
+      run: |-
+        mkdir -p ../stage3.target
+        node build/setup.mjs unpack --archive ../stage3-target-cache.tar --dir ../stage3.target
+        rm -f ../stage3-target-cache.tar
     - name: Cross-build final std, stage 3 and stdx with ARM64 stage 2
       run: |
+        inc=()
+        [[ "${INCREMENTAL:-false}" != true ]] || inc=(--incremental --target-dir ../stage3.target)
         node build/build-stdlib.mjs --stage stage3-std --platform darwin-x64 --sdk ../stage2 --sources ../src --runtime ../base/runtime --native ../base/native --include ../base/native/include --out ../final-std
-        node build/build-compiler.mjs --stage stage3 --platform darwin-x64 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../arm-host --out ../host-sdk --version "$VERSION"
+        node build/build-compiler.mjs --stage stage3 --platform darwin-x64 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../arm-host --out ../host-sdk --version "$VERSION" "${inc[@]}"
         rm -rf ../final-std ../host-sdk.target ../arm-host
         node build/build-extras.mjs --only stdx --platform darwin-x64 --sdk ../host-sdk --host-sdk ../stage2 --sources ../src --include ../base/native/include
+    - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
+      if: needs.plan.outputs.incremental == 'true'
+      run: node build/setup.mjs pack --pax --archive ../stage3-target-cache.tar --dir ../stage3.target
+    - name: Save incremental stage 3 target cache (fast mode)
+      if: needs.plan.outputs.incremental == 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ../stage3-target-cache.tar
+        key: cjcj-target-v1-darwin-x64-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
     - uses: actions/setup-node@v7.1.0
       with:
         node-version: ${{ steps.pins.outputs.node }}
@@ -285,41 +578,17 @@ jobs:
         path: host-sdk.tar
         if-no-files-found: error
         compression-level: 0
+
   cross-std:
-    needs: host-sdk
+    needs:
+    - plan
+    - stage2
+    - host-sdk-core
+    if: ${{ always() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || needs.stage2.result == 'skipped') && (needs.host-sdk-core.result == 'success' || needs.host-sdk-core.result == 'skipped') && needs.plan.outputs.run_cross == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-        - target: android-aarch64
-          host: linux-x64
-          runner: ubuntu-24.04
-          kind: android-ndk
-        - target: ohos-aarch64
-          host: linux-x64
-          runner: ubuntu-24.04
-          kind: ohos
-        - target: ohos-x86_64
-          host: linux-x64
-          runner: ubuntu-24.04
-          kind: ohos
-        - target: wasm32-wasi
-          host: linux-x64
-          runner: ubuntu-24.04
-          kind: wasi
-        - target: ios-aarch64
-          host: darwin-arm64
-          runner: macos-15
-          kind: xcode-ios
-        - target: ios-simulator-aarch64
-          host: darwin-arm64
-          runner: macos-15
-          kind: xcode-ios
-        - target: ios-simulator-x86_64
-          host: darwin-arm64
-          runner: macos-15
-          kind: xcode-ios
+      matrix: ${{ fromJSON(needs.plan.outputs.cross_matrix) }}
     env:
       PLATFORM: ${{ matrix.host }}
       TARGET: ${{ matrix.target }}
@@ -334,14 +603,19 @@ jobs:
         node-version: ${{ steps.pins.outputs.node }}
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: stage2-sdk-${{ matrix.host }}
+        name: ${{ needs.plan.outputs.cross_stage2_artifact_prefix }}${{ matrix.host }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.cross_stage2_run_id || github.run_id }}
     - name: Unpack stage 2 and fetch matching sources
       run: |-
         mkdir -p ../stage2
-        node build/setup.mjs unpack --archive stage2.tar --dir ../stage2 --sdk-root .
+        arc=$(ls stage2.tar host-sdk-core.tar 2>/dev/null | head -n 1 || true)
+        if [[ -n "$arc" ]]; then node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .; fi
+        ref_dir=../stage2
+        [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
         repos=runtime,bounds,pcre2
-        overrides=(--override "runtime=$(cat ../stage2/runtime.ref)")
-        if [[ "$TARGET" != wasm32-wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat ../stage2/llvm.ref)"); fi
+        overrides=(--override "runtime=$(cat "$ref_dir/runtime.ref")")
+        if [[ "$TARGET" != wasm32-wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")"); fi
         node build/setup.mjs sources --repos "$repos" --out ../src "${overrides[@]}"
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
@@ -360,18 +634,22 @@ jobs:
         path: cross.tar
         if-no-files-found: error
         compression-level: 0
+
   package:
     needs:
-    - host-sdk
+    - plan
+    - host-sdk-extras
     - host-sdk-darwin-x64
     - cross-std
+    if: ${{ always() && needs.plan.result == 'success' && (needs.host-sdk-extras.result == 'success' || needs.host-sdk-extras.result == 'skipped') && (needs.host-sdk-darwin-x64.result == 'success' || needs.host-sdk-darwin-x64.result == 'skipped') && (needs.cross-std.result == 'success' || needs.cross-std.result == 'skipped') && needs.plan.outputs.run_package == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.host-sdk.outputs.packages) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.package_matrix) }}
     env:
       PLATFORM: ${{ matrix.host }}
       CROSS: ${{ toJSON(matrix.cross) }}
+      CROSS_RUN_IDS: ${{ needs.plan.outputs.cross_run_ids }}
       TARGET: ${{ matrix.key }}
       VERSION: ${{ inputs.version }}
     steps:
@@ -398,15 +676,19 @@ jobs:
     - uses: actions/download-artifact@v8.0.2
       with:
         name: host-sdk-${{ matrix.host }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.host_run_id || github.run_id }}
     - name: Unpack host and required target libraries
       run: |-
         mkdir -p ../host
         node build/setup.mjs unpack --archive host-sdk.tar --dir ../host --sdk-root .
         node --input-type=module <<'NODE'
         import {run,extractArchive} from './build/common.mjs';
+        const runIds=JSON.parse(process.env.CROSS_RUN_IDS||'{}');
         for(const target of JSON.parse(process.env.CROSS)){
           const dir='../downloads/'+target;
-          run('gh',['run','download',process.env.GITHUB_RUN_ID,'--name','cross-std-'+target,'--dir',dir]);
+          const runId=runIds[target]||process.env.GITHUB_RUN_ID;
+          run('gh',['run','download',runId,'--name','cross-std-'+target,'--dir',dir]);
           extractArchive(dir+'/cross.tar','../overlays/'+target);
         }
         NODE
@@ -422,7 +704,7 @@ jobs:
       with:
         name: runtime-tests-${{ matrix.host }}
         github-token: ${{ github.token }}
-        run-id: ${{ inputs.prepare_run_id }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - name: Package and test relocated SDK
       run: |-
         overlays=()
@@ -435,8 +717,12 @@ jobs:
         path: archives/*
         if-no-files-found: error
         compression-level: 0
+
   publish:
-    needs: package
+    needs:
+    - plan
+    - package
+    if: ${{ !inputs.dry_run && needs.plan.outputs.publish_allowed == 'true' }}
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v7.0.1
@@ -462,7 +748,6 @@ jobs:
         CI_RUN: ${{ inputs.ci_run_id }}
         PRERELEASE: ${{ inputs.prerelease }}
         DRAFT: ${{ inputs.draft }}
-    if: ${{ !inputs.dry_run }}
     environment: release-publish
     permissions:
       contents: write
