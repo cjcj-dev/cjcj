@@ -42,6 +42,72 @@ export function patchWindowsFrontendCxxLibraries(toolsDir){
   return true;
 }
 
+const SHARED_LIB_FILE=/\.(?:dll|dylib|so(?:\.\d+)*)$/i;
+
+export function sdkProvidedSharedLibs(sdk,p){
+  const normalize=name=>p.os==='win32'?name.toLowerCase():name;
+  const provided=new Set();
+  const dirs=[
+    'runtime/lib/'+p.tuple,
+    'lib/'+p.tuple,
+    'third_party/llvm/'+p.llvmDirectory,
+    'tools/lib',
+    ...(p.os==='win32'?['stdx/'+p.tuple+'/dynamic/stdx']:[]),
+  ];
+  for(const rel of dirs){
+    const dir=path.join(sdk,rel);
+    if(!fs.existsSync(dir))continue;
+    for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
+      if(entry.isDirectory()||!SHARED_LIB_FILE.test(entry.name))continue;
+      try{
+        if(!fs.statSync(path.join(dir,entry.name)).isFile())continue;
+      }catch{
+        continue;
+      }
+      provided.add(normalize(entry.name));
+    }
+  }
+  return provided;
+}
+
+// Upstream cjcj-tools installs standalone runtime/LLVM shared libraries into
+// each tool prefix so tools can run outside an SDK. Inside the packaged SDK,
+// entry launchers already place the canonical SDK library directories on PATH
+// / LD_LIBRARY_PATH / DYLD_LIBRARY_PATH (package-sdk.mjs:35-36), so omit
+// redundant copies while retaining executables, configs, modules, truly
+// tool-private libraries, and cjlint's argv0-relative runtime marker.
+export function copyPrivateToolPayload(prefix,privateDir,sdk,p,name){
+  const provided=sdkProvidedSharedLibs(sdk,p);
+  const normalize=file=>p.os==='win32'?file.toLowerCase():file;
+  const cjlintRuntimeRel=name==='cjlint'?'runtime/lib/'+p.tuple:null;
+  rmrf(privateDir);
+  copyTree(prefix,privateDir,{
+    filter:src=>{
+      const rel=path.relative(prefix,src).split(path.sep).join('/');
+      if(!rel)return true;
+      if(name==='lsp'&&rel==='bin/cangjie-lsp'+p.exe)return false;
+      if(cjlintRuntimeRel&&rel.startsWith(cjlintRuntimeRel+'/'))return false;
+      const dir=path.posix.dirname(rel),base=path.posix.basename(rel);
+      if((dir==='bin'||dir==='lib')&&!fs.lstatSync(src).isDirectory()&&SHARED_LIB_FILE.test(base)&&provided.has(normalize(base))){
+        return false;
+      }
+      return true;
+    },
+  });
+  if(cjlintRuntimeRel){
+    const srcRuntimeDir=path.join(prefix,cjlintRuntimeRel);
+    if(fs.existsSync(srcRuntimeDir)){
+      const dstRuntimeDir=path.join(privateDir,cjlintRuntimeRel);
+      ensureDir(dstRuntimeDir);
+      for(const entry of fs.readdirSync(srcRuntimeDir)){
+        const srcFile=path.join(srcRuntimeDir,entry);
+        const realFile=fs.realpathSync(srcFile);
+        if(fs.statSync(realFile).isFile())fs.copyFileSync(realFile,path.join(dstRuntimeDir,entry));
+      }
+    }
+  }
+}
+
 export function prepareToolsFrontend(sdk,work,p,env){
   // The pinned tools accept one shim path; cjhead even passes it before the
   // frontend archives. Keep the backend in the archive that references it.
@@ -181,7 +247,7 @@ if(steps.includes('tools')){
     const tool=(phase,extra)=>run(process.execPath,[tools+'/build.mjs',phase,'--tool',name,'--build-root',work+'/build',...(phase==='install'?['--prefix',prefix]:[]),'--',...extra],{cwd:tools,env});
     tool('build',args);tool('install',name==='cjlint'?['--analysis-sdk',sdk]:[]);
     const privateDir=sdk+'/.target-tools/tools/'+name;
-    if(['cjlint','lsp','cjhead','cjtrace-recover'].includes(name))copyTree(prefix,privateDir);
+    if(['cjlint','lsp','cjhead','cjtrace-recover'].includes(name))copyPrivateToolPayload(prefix,privateDir,sdk,p,name);
     const binary=name==='lsp'?'cangjie-lsp':name,publicName=name==='lsp'?'LSPServer':name;
     const installed=[binary,...(name==='hle'?['main']:[])].map(n=>prefix+'/bin/'+n+p.exe).find(f=>fs.existsSync(f));
     if(!installed)throw Error('missing installed '+name+' binary under '+prefix);
@@ -190,7 +256,6 @@ if(steps.includes('tools')){
     for(const part of ['config','lib','share'])if(fs.existsSync(prefix+'/'+part)&&(!['cjlint','lsp','cjhead','cjtrace-recover'].includes(name)||part==='config')){
       copyTree(prefix+'/'+part,sdk+'/tools/'+part);if(name==='cjprof')copyTree(prefix+'/'+part,sdk+'/.target-tools/tools/'+part);
     }
-    if(name==='cjhead'&&p.os==='win32')for(const f of fs.readdirSync(prefix+'/bin').filter(n=>n.endsWith('.dll')))copyTree(prefix+'/bin/'+f,privateDir+'/lib/'+f);
   }
 
 }

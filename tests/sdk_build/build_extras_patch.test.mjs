@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {patchCjpmReleaseOpt,patchWindowsFrontendCxxLibraries} from '../../build/build-extras.mjs';
-import {loadPins,repo} from '../../build/common.mjs';
+import {copyPrivateToolPayload,patchCjpmReleaseOpt,patchWindowsFrontendCxxLibraries,sdkProvidedSharedLibs} from '../../build/build-extras.mjs';
+import {loadPins,repo,sdkPlatform} from '../../build/common.mjs';
 
 function fixture(t){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cjcj-extras-patch-'));
@@ -282,4 +282,94 @@ cp.spawnSync=(cmd,args)=>{
   assert.equal(child.status,0,child.stderr);
   const snapshot=JSON.parse(fs.readFileSync(log,'utf8'));
   assert.equal(snapshot.nativeHostContent,NATIVE_HOST_EXPECTED);
+});
+
+test('copyPrivateToolPayload deduplicates SDK-provided shared libraries while keeping private libs, configs, and cjlint runtime marker',t=>{
+  const dir=fixture(t),sdk=path.join(dir,'sdk'),win=sdkPlatform('windows-x64');
+  // Populate canonical SDK library directories
+  put(path.join(sdk,'runtime/lib',win.tuple,'libcangjie-runtime.dll'),'sdk-rt');
+  put(path.join(sdk,'runtime/lib',win.tuple,'libcangjie-std-core.dll'),'sdk-std');
+  put(path.join(sdk,'runtime/lib',win.tuple,'libboundscheck.dll'),'sdk-bc');
+  put(path.join(sdk,'third_party/llvm/bin/libLLVM-15.dll'),'sdk-llvm');
+  put(path.join(sdk,'third_party/llvm/bin/libLLVM-Foundation-15.dll'),'sdk-llvm-f');
+  put(path.join(sdk,'stdx',win.tuple,'dynamic/stdx/libstdx.chir.dll'),'sdk-stdx');
+  // Broken symlink in SDK must NOT be treated as provided
+  if(process.platform!=='win32'){
+    fs.mkdirSync(path.join(sdk,'tools/lib'),{recursive:true});
+    fs.symlinkSync('missing-target.dll',path.join(sdk,'tools/lib/libbroken.dll'));
+  }
+  const provided=sdkProvidedSharedLibs(sdk,win);
+  assert.ok(provided.has('libllvm-15.dll'));
+  assert.ok(provided.has('libcangjie-std-core.dll'));
+  assert.ok(provided.has('libstdx.chir.dll'));
+  assert.equal(provided.has('libbroken.dll'),false);
+
+  // 1) cjtrace-recover: strips SDK DLLs from bin/, preserves exe + share + private DLL
+  const tracePrefix=path.join(dir,'install/cjtrace-recover'),traceDst=path.join(sdk,'.target-tools/tools/cjtrace-recover');
+  put(path.join(tracePrefix,'bin/cjtrace-recover.exe'),'exe');
+  put(path.join(tracePrefix,'bin/libcangjie-std-core.dll'),'dup');
+  put(path.join(tracePrefix,'bin/libboundscheck.dll'),'dup');
+  put(path.join(tracePrefix,'bin/libtool-private.dll'),'priv');
+  put(path.join(tracePrefix,'share/cjtrace-recover/LICENSE'),'lic');
+  copyPrivateToolPayload(tracePrefix,traceDst,sdk,win,'cjtrace-recover');
+  assert.equal(fs.existsSync(path.join(traceDst,'bin/cjtrace-recover.exe')),true);
+  assert.equal(fs.existsSync(path.join(traceDst,'bin/libtool-private.dll')),true);
+  assert.equal(fs.existsSync(path.join(traceDst,'share/cjtrace-recover/LICENSE')),true);
+  assert.equal(fs.existsSync(path.join(traceDst,'bin/libcangjie-std-core.dll')),false);
+  assert.equal(fs.existsSync(path.join(traceDst,'bin/libboundscheck.dll')),false);
+
+  // 2) cjhead: strips case-mismatched libllvm-15.dll & runtime DLLs from bin/ and lib/
+  const headPrefix=path.join(dir,'install/cjhead'),headDst=path.join(sdk,'.target-tools/tools/cjhead');
+  put(path.join(headPrefix,'bin/cjhead.exe'),'exe');
+  put(path.join(headPrefix,'bin/libllvm-15.dll'),'dup');
+  put(path.join(headPrefix,'lib/libllvm-15.dll'),'dup');
+  put(path.join(headPrefix,'bin/libcangjie-runtime.dll'),'dup');
+  put(path.join(headPrefix,'share/cjhead/build-facts.json'),'{}');
+  copyPrivateToolPayload(headPrefix,headDst,sdk,win,'cjhead');
+  assert.equal(fs.existsSync(path.join(headDst,'bin/cjhead.exe')),true);
+  assert.equal(fs.existsSync(path.join(headDst,'share/cjhead/build-facts.json')),true);
+  assert.equal(fs.existsSync(path.join(headDst,'bin/libllvm-15.dll')),false);
+  assert.equal(fs.existsSync(path.join(headDst,'bin/libcangjie-runtime.dll')),false);
+  assert.equal(fs.existsSync(path.join(headDst,'lib/libllvm-15.dll')),false);
+
+  // 3) lsp: strips redundant bin/cangjie-lsp.exe and SDK DLLs in bin/ & lib/, retains private lib
+  const lspPrefix=path.join(dir,'install/lsp'),lspDst=path.join(sdk,'.target-tools/tools/lsp');
+  put(path.join(lspPrefix,'bin/cangjie-lsp.exe'),'exe');
+  put(path.join(lspPrefix,'bin/libllvm-15.dll'),'dup');
+  put(path.join(lspPrefix,'lib/libllvm-foundation-15.dll'),'dup');
+  put(path.join(lspPrefix,'lib/liblsp-only.dll'),'priv');
+  copyPrivateToolPayload(lspPrefix,lspDst,sdk,win,'lsp');
+  assert.equal(fs.existsSync(path.join(lspDst,'bin/cangjie-lsp.exe')),false);
+  assert.equal(fs.existsSync(path.join(lspDst,'bin/libllvm-15.dll')),false);
+  assert.equal(fs.existsSync(path.join(lspDst,'lib/libllvm-foundation-15.dll')),false);
+  assert.equal(fs.existsSync(path.join(lspDst,'lib/liblsp-only.dll')),true);
+
+  // 4) cjlint (Linux symlink dereference + Windows dedup): strips bin/ & lib/ SDK libs, keeps config/modules/runtime marker
+  const lin=sdkPlatform('linux-x64'),linSdk=path.join(dir,'lin-sdk');
+  put(path.join(linSdk,'runtime/lib',lin.tuple,'libcangjie-runtime.so'),'rt-so');
+  put(path.join(linSdk,'third_party/llvm/lib/libLLVM-15.so'),'llvm-so');
+  const lintPrefix=path.join(dir,'install/cjlint'),lintDst=path.join(linSdk,'.target-tools/tools/cjlint');
+  put(path.join(lintPrefix,'bin/cjlint'),'exe');
+  put(path.join(lintPrefix,'config/rule.json'),'{}');
+  put(path.join(lintPrefix,'modules/std.core.cjo'),'cjo');
+  put(path.join(lintPrefix,'lib/libcangjie-runtime.so'),'rt-so');
+  put(path.join(lintPrefix,'lib/libLLVM-15.so'),'llvm-so');
+  put(path.join(lintPrefix,'lib/liblint-private.so'),'priv');
+  const rtLinkDir=path.join(lintPrefix,'runtime/lib',lin.tuple);
+  fs.mkdirSync(rtLinkDir,{recursive:true});
+  if(process.platform!=='win32'){
+    fs.symlinkSync('../../../lib/libcangjie-runtime.so',path.join(rtLinkDir,'libcangjie-runtime.so'));
+  }else{
+    put(path.join(rtLinkDir,'libcangjie-runtime.so'),'rt-so');
+  }
+  copyPrivateToolPayload(lintPrefix,lintDst,linSdk,lin,'cjlint');
+  assert.equal(fs.existsSync(path.join(lintDst,'bin/cjlint')),true);
+  assert.equal(fs.existsSync(path.join(lintDst,'config/rule.json')),true);
+  assert.equal(fs.existsSync(path.join(lintDst,'modules/std.core.cjo')),true);
+  assert.equal(fs.existsSync(path.join(lintDst,'lib/liblint-private.so')),true);
+  assert.equal(fs.existsSync(path.join(lintDst,'lib/libcangjie-runtime.so')),false);
+  assert.equal(fs.existsSync(path.join(lintDst,'lib/libLLVM-15.so')),false);
+  const marker=path.join(lintDst,'runtime/lib',lin.tuple,'libcangjie-runtime.so');
+  assert.equal(fs.lstatSync(marker).isSymbolicLink(),false,'cjlint runtime marker must not dangle when lib/ is deduplicated');
+  assert.equal(fs.readFileSync(marker,'utf8'),'rt-so');
 });
