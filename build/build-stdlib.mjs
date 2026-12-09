@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {jobs,parallelCompilerBudget,darwinX64OnArm,winX64OnLinux,darwinStdTargetArgs,withDarwinWorkSdk,checkDarwinX64,homebrewPrefix,parseCliArgs,sdkPlatform,compilerHeap,linkCompilerRuntime,pathEnvironment,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,run,runCapture,copyTree,
+import {jobs,parallelCompilerBudget,darwinX64OnArm,winX64OnLinux,darwinStdTargetArgs,withDarwinWorkSdk,checkDarwinX64,homebrewPrefix,parseCliArgs,sdkPlatform,compilerHeap,pathEnvironment,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,run,runCapture,copyTree,
   copySource,rmrf,ensureDir,main,crossTuples,sha256File} from './common.mjs';
 import {stageWindowsMingwLib} from './build-compiler.mjs';
 
@@ -822,10 +822,7 @@ async function buildStdPass(a,crossSdk){
   }
   for(const rel of required)fs.accessSync(install+'/'+rel);
   // Only the bootstrap pass needs the previous SDK's public modules.
-  if(a.stage==='std-bootstrap'&&!cross){
-    copyTree(parent,out);
-    if(p.os==='win32')linkCompilerRuntime(out);
-  }
+  if(a.stage==='std-bootstrap'&&!cross)copyTree(parent,out);
   for(const rel of cross?roots:['lib','runtime'])if(fs.existsSync(runtime+'/'+rel))copyTree(runtime+'/'+rel,out+'/'+rel);
   if(!cross&&fs.existsSync(runtime+'/include'))copyTree(runtime+'/include',out+'/runtime/include');
   if(cross){

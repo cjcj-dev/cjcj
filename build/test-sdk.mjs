@@ -140,19 +140,17 @@ export async function macroInstall({sdk,work,platform}) {
   const row=await invoke(name,[cjc,input,...flags,'-o',output]);await artifact(output);return row;
  };
  try {
-  // Check the actual launcher recipe/runtime link, not a COMPLETE label. Macro
-  // task/loader API image binding remains enforced in InvokeUtil.cj.
-  const publicEntry=await fs.realpath(path.join(sdk,'bin',cjc));
-  const recipe=await fs.readFile(publicEntry+'.entry','utf8');
-  const recipeLines=lines(recipe);
-  const executionLib=path.join(sdk,recipeLines.slice(5).find(rel=>rel.endsWith('runtime/lib/'+native.tuple)));
-  if(recipeLines[0]!=='cjcj-sdk-entry-v1'||recipeLines[2]!=='libexec/compiler/cjcj-stage1'+native.exe
-    ||recipeLines.slice(5).some(line=>line.startsWith('.host/'))
-    ||!['runtime/lib/'+native.tuple,'.compiler-exec/runtime/lib/'+native.tuple].includes(path.relative(sdk,executionLib).split(path.sep).join('/')))throw new Error('MACRO_R_HOST_ENTRY');
-  const runtime=await fs.realpath(path.join(sdk,'libexec/runtime'));
-  if(await fs.realpath(path.join(runtime,'lib',native.tuple))!==await fs.realpath(executionLib))throw new Error('MACRO_R_HOST_RUNTIME');
-  result.entry={recipe,runtime,compilerSha256:await fileDigest(path.join(sdk,recipeLines[2])),
-   runtimeSha256:await fileDigest(path.join(runtime,'lib',native.tuple,'libcangjie-runtime'+native.shared))};
+  // Verify direct standard SDK layout (no entry wrapper/recipe or legacy hidden dirs).
+  for(const forbidden of ['.compiler-exec','.target-tools','libexec']){
+    if(sync.existsSync(path.join(sdk,forbidden)))throw new Error('LEGACY_SDK_DIR '+forbidden);
+  }
+  const publicCompiler=await fs.realpath(path.join(sdk,'bin',cjc));
+  if(sync.existsSync(publicCompiler+'.entry'))throw new Error('LEGACY_SDK_ENTRY');
+  const runtime=await fs.realpath(path.join(sdk,'runtime'));
+  const runtimeLib=path.join(runtime,'lib',native.tuple,'libcangjie-runtime'+native.shared);
+  await fs.access(runtimeLib);
+  result.entry={compiler:publicCompiler,runtime,compilerSha256:await fileDigest(publicCompiler),
+   runtimeSha256:await fileDigest(runtimeLib)};
   await record();
 
   const plain=await source('ordinary control.cj','func value(): Int64 { 40 + 2 }\nmain(): Int64 { if (value() != 42) { return 1 }; println("ORDINARY_CONTROL value=42"); return 0 }\n');
@@ -619,14 +617,14 @@ const smokeSources={
 };
 export async function installedLanguage(inputs,sdk,p,work,env){
   const root=path.resolve(inputs),runtime=root+'/runtime',unit=runtime+'/tests/gc_unit',bin=sdk+'/bin/cjc';
-  const dir=work+'/gc-unit',library=sdk+'/runtime/lib/'+p.tuple,hostRuntime=sdk+'/.compiler-exec/runtime/lib/'+p.tuple;
+  const dir=work+'/gc-unit',library=sdk+'/runtime/lib/'+p.tuple;
   ensureDir(dir);
   const status=Object.fromEntries((await fs.readFile(runtime+'/CMakebuild/gc-unit.status','utf8')).trim().split(/\r?\n/).map(s=>[s.split('=')[0],s.slice(s.indexOf('=')+1)]));
   assert.equal(status.GATE,'PASS');assert.equal(status.CPP_SUITE,'PASS');assert.equal(status.LANGUAGE_TESTS,'LANGUAGE_DEFERRED');
-  for(const file of [bin,hostRuntime+'/libcangjie-runtime.so',library+'/libcangjie-runtime.so',library+'/libboundscheck.so',sdk+'/runtime/include/schedule.h',
+  for(const file of [bin,library+'/libcangjie-runtime.so',library+'/libboundscheck.so',sdk+'/runtime/include/schedule.h',
     sdk+'/lib/'+p.tuple+'/libcangjie-std-core.a',sdk+'/third_party/llvm/bin/llc',sdk+'/third_party/llvm/bin/opt'])await fs.access(file);
   const opt={env:{...env,GC_UNIT_SOURCE_ROOT:root,GC_UNIT_OUT:dir,CJC:bin,CANGJIE_HOME:sdk,
-    GC_UNIT_CJC_RUNTIME_LIB_DIR:hostRuntime,GCV2_RUNTIME_LIB_DIR:library,GCV2_RUNTIME_OUTPUT_ROOT:sdk+'/runtime',
+    GC_UNIT_CJC_RUNTIME_LIB_DIR:library,GCV2_RUNTIME_LIB_DIR:library,GCV2_RUNTIME_OUTPUT_ROOT:sdk+'/runtime',
     GCV2_RUNTIME_BUILD_DIR:runtime+'/CMakebuild',SIGNAL_TEST_OUTPUT:dir+'/so-reentry'}};
   // Use the installed compiler and tuple for the legacy source payloads. The
   // pinned helper expects a producer workspace that is absent after unpacking.
@@ -648,6 +646,29 @@ export async function installedLanguage(inputs,sdk,p,work,env){
   }
 }
 
+
+function verifyEnvsetup(sdk,p,work) {
+  const realSdk=sync.realpathSync(sdk);
+  const clean=pathEnvironment({...process.env},p);
+  for(const key of ['CANGJIE_HOME','CANGJIE_PATH','LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH'])delete clean[key];
+  if(p.os==='win32'){
+    const bat=path.join(work,'check-envsetup.bat');
+    sync.writeFileSync(bat,`@echo off\r\ncall "${path.join(realSdk,'envsetup.bat')}"\r\ncjc.exe --version || exit /b 1\r\ncjpm.exe --version || exit /b 1\r\n`);
+    run('cmd.exe',['/d','/c',bat],{cwd:work,env:clean});
+    run('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-Command',
+      `& { $ErrorActionPreference = 'Stop'; . "${path.join(realSdk,'envsetup.ps1')}"; & cjc.exe --version; if (-not $? -or $LASTEXITCODE -ne 0) { exit 1 }; & cjpm.exe --version; if (-not $? -or $LASTEXITCODE -ne 0) { exit 1 } }`],
+      {cwd:work,env:clean});
+  }else{
+    const loaderVar=p.loader;
+    run('bash',['-c',
+      `set -euo pipefail; source "$1/envsetup.sh"; ` +
+      `test "$CANGJIE_HOME" = "$1"; ` +
+      `case ":\${${loaderVar}:-}:" in *":$1/runtime/lib/${p.tuple}:"*) ;; *) echo "missing runtime lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+      `case ":\${${loaderVar}:-}:" in *":$1/third_party/llvm/lib:"*) ;; *) echo "missing llvm lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+      `case ":\${${loaderVar}:-}:" in *":$1/third_party/python/lib:"*) ;; *) echo "missing python lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+      `cjc --version; cjpm --version`,'_',realSdk],{cwd:work,env:clean});
+  }
+}
 
 async function test(a,work) {
   const sdk=path.resolve(a.sdk),p=sdkPlatform(a.platform),platform=p.platform,env=cleanSdkEnvironment(sdk,p.key);
@@ -672,6 +693,7 @@ async function test(a,work) {
     run(python,['test/store_strength/test_checker.py'],{cwd:repo});
     run(process.execPath,['--test','runtime_shim/tests/compiler_heap_defaults.test.mjs'],{cwd:repo});
   }else if(a.mode==='installed'){
+    verifyEnvsetup(sdk,p,work);
     await fs.writeFile(work+'/hello.cj','main() { println("Hello, Cangjie") }\n');
     const bin=work+'/hello'+p.exe;run(cjc,['hello.cj','-o',bin],opts);
     assert.equal(runCapture(bin,[],opts).trim(),'Hello, Cangjie');
@@ -711,7 +733,7 @@ async function test(a,work) {
       assert.ok((await once()).equals(await once()),'repeated CJO bytes differ');
     }
   }else if(a.mode==='packages'){
-    const tree=path.resolve(a.repo||repo),fixture=work+'/objc',producer=sdk+'/libexec/compiler/cjcj-stage1'+p.exe;
+    const tree=path.resolve(a.repo||repo),fixture=work+'/objc',producer=sdk+'/bin/cjc'+p.exe;
     const tmp=path.join(work,'tmp');ensureDir(tmp);
     env.TMPDIR=tmp;env.TEMP=tmp;env.TMP=tmp;
     env.OBJC_PREAMBLE_PRODUCER=producer;env.OBJC_PREAMBLE_IMPORTS=fixture+'/imports';

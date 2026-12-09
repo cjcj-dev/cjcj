@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import {repo,loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,checkDarwinX64,nativeBuildEnvironment,pathEnvironment,resolveHostPython,run,runCapture,downloadFile,extractArchive,ensureDir,copySource,copyTree,jobs} from './common.mjs';
+import {repo,loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,checkDarwinX64,nativeBuildEnvironment,pathEnvironment,resolveHostPython,run,runCapture,downloadFile,extractArchive,ensureDir,copySource,copyTree,installCjdb,jobs} from './common.mjs';
 import {DEFAULT_VENDOR_DIR as mimallocDir} from '../runtime_shim/verify_mimalloc_vendor.mjs';
 
 const a=parseCliArgs(),p=sdkPlatform(a.platform),win=p.os==='win32',mac=p.os==='darwin';
@@ -69,7 +69,7 @@ if(intelMac){
 const child=[...targetArgs,...launch,'-DLLVM_PARALLEL_LINK_JOBS=1','-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly','-DCJ_LLVM_COMMIT='+sha,'-DCANGJIE_RUNTIME_SOURCE_DIR='+runtime,...(win?['-DCOMPILER_RT_INCLUDE_TESTS=OFF','-DLLVM_SPLIT_LLVM_DYLIB=ON']:[]),
   // An empty value clears a CJ_MIMALLOC_SOURCE_DIR cached by an earlier enabled build in the same --work.
   ...(win?[]:['-DCJ_MIMALLOC_SOURCE_DIR='+(useMimalloc?mimallocDir:'')])];
-const lldb=[...targetArgs,...ar,...pyArgs,...launch,'-DLLVM_PARALLEL_LINK_JOBS=1','-DLLDB_PYTHON_EXT_SUFFIX='+conf,'-DClang_DIR='+llvmBuild+'/lib/cmake/clang',
+const lldb=[...targetArgs,...ar,...pyArgs,...launch,'-DLLVM_PARALLEL_LINK_JOBS=1','-DLLDB_EMBED_PYTHON_HOME=ON','-DLLDB_PYTHON_HOME=../../python','-DLLDB_PYTHON_EXT_SUFFIX='+conf,'-DClang_DIR='+llvmBuild+'/lib/cmake/clang',
   '-DLLVM_TABLEGEN='+llvmBuild+'/bin/llvm-tblgen'+p.exe,'-DLIBXML2_INCLUDE_DIR='+build+'/third_party/xml2/include/libxml2','-DLIBXML2_LIBRARY='+build+'/third_party/xml2/lib/libxml2'+(win?'.dll.a':p.shared)];
 const args=['-G','Ninja','-S',compiler,'-B',build,'-DCMAKE_BUILD_TYPE=Release','-DCMAKE_TOOLCHAIN_FILE='+toolchain,
   '-DCMAKE_C_COMPILER='+cc,'-DCMAKE_CXX_COMPILER='+cxx,...launch,...ar,'-DCANGJIE_BUILD_CJC=ON','-DCANGJIE_BUILD_STD_SUPPORT=ON','-DCANGJIE_BUILD_CJDB=ON','-DCANGJIE_BUILD_TESTS=OFF',
@@ -82,6 +82,7 @@ const cmake=(...args)=>run('cmake',args,{env});
 cmake(...args.map(arg=>arg.replaceAll('\\','/')));
 cmake('--build',build,'--target','lldb','cangjie-ast-support',...(win?[]:['cjdb','lldb-boundscheck','lldb-cangjie-lsp','lldb-cangjie-frontend']),'-j',jobsCount);
 cmake('--build',build,'-j',jobsCount);cmake('--install',build);
+installCjdb(out,p);
 for(const component of ['clang','clang-resource-headers','llvm-headers'])cmake('--install',llvmBuild,'--prefix',native,'--component',component);
 for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld'])if(!fs.existsSync(native+'/bin/'+name+p.exe))
   copyTree(fs.realpathSync(llvmBuild+'/bin/'+(name==='wasm-ld'?'lld':name)+p.exe),native+'/bin/'+name+p.exe);
@@ -118,7 +119,7 @@ if(mac){
 }
 const fixed=native+'/fixed-llc',headers=work+'/shim-schema',object=fixed+'/cjselfhost_llvmshim.o';
 ensureDir(fixed);ensureDir(headers+'/flatbuffers');
-const clean={...process.env};for(const k of ['CPATH','CPLUS_INCLUDE_PATH','C_INCLUDE_PATH','OBJC_INCLUDE_PATH','LD_LIBRARY_PATH','DYLD_LIBRARY_PATH'])delete clean[k];
+const clean={...process.env};for(const k of ['CPATH','CPLUS_INCLUDE_PATH','C_INCLUDE_PATH','OBJC_INCLUDE_PATH','LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH'])delete clean[k];
 run(out+'/third_party/flatbuffers/bin/flatc'+p.exe,['--no-warnings','-c','-o',headers+'/flatbuffers',compiler+'/schema/CjoFormat.fbs'],{env:clean});
 const launcher=env.CMAKE_CXX_COMPILER_LAUNCHER;
 run(launcher||cxx,[...(launcher?[cxx]:[]),...(intelMac?['-arch','x86_64']:[]),'-std=c++17','-O2',...(!win?['-fPIC']:[]),'-fno-rtti','-fno-exceptions',

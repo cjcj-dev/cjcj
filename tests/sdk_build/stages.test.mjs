@@ -283,6 +283,7 @@ function compilerFixture(t){
   // Stand in for native tools: record which inputs the real stage scripts selected.
   put(dir+'/bin/cc','#!/bin/sh\nargs="$*"\nwhile [ "$1" != "-o" ]; do shift || exit 1; done\nprintf "%s" "$args" > "$2"\n',0o755);
   put(dir+'/bin/nm','#!/bin/sh\nexit 0\n',0o755);
+  put(dir+'/bin/patchelf','#!/bin/sh\nexit 0\n',0o755);
   put(host+'/LICENSE');put(host+'/Open_Source_Software_Notice.docx');
   put(dir+'/std/lib/'+tuple+'/current');put(dir+'/std/runtime/lib/'+tuple+'/current');
   put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
@@ -428,41 +429,42 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   put(src+'/cjpm.toml','[workspace]\ncompile-option = "-O2"\n');put(src+'/packages/cjc/cjpm.toml','[package]\n');
   put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
   put(src+'/schema/StdxChirFormat.fbs');put(src+'/packages/chir/src/Enums.cj','public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
-  put(parent+'/.compiler-exec/runtime/lib/'+tuple+'/previous','official private');
-  put(parent+'/libexec/compiler/cjcj-stage1','old compiler');
-  for(const entry of ['bin/cjc','bin/cjc-frontend','bin/cjcj-stage1','tools/bin/chir-dis']){
-    put(parent+'/'+entry);put(parent+'/'+entry+'.entry');
-  }
+  put(parent+'/bin/cjc','old compiler');
+  put(parent+'/bin/cjc-frontend','old compiler');
+  put(parent+'/tools/bin/chir-dis','old compiler');
+  put(dir+'/bin/patchelf','#!/bin/sh\nexit 0\n',0o755);
   for(const stage of ['stage2','stage3']){
     const std=dir+'/'+stage+'-std',out=dir+'/'+stage;
     put(std+'/modules/'+tuple+'/current',stage);put(std+'/lib/'+tuple+'/current',stage);
     put(std+'/runtime/lib/'+tuple+'/current','R');
     cli('build-compiler',['--stage',stage,'--sdk',parent,'--std',std,'--native',native,'--host-sdk',host,'--source',src,'--out',out],
-      {GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',cjHeapSwap:undefined,
+      {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',cjHeapSwap:undefined,
         cjRegionSize:'',cjExemptionThreshold:'',cjGarbageThreshold:'',
         EXPECTED_HEAP:stage==='stage2'?'15360MB':'4GB'},hardware(dir,16,4));
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
     assert.equal(fs.readFileSync(out+'/tools/bin/native-only','utf8'),'native');
     assert.equal(fs.readFileSync(out+'/LICENSE','utf8'),'host license');
-    assert.equal(fs.readFileSync(out+'/libexec/compiler/cjcj-stage1','utf8'),stage);
-    assert.equal(fs.readFileSync(out+'/libexec/runtime/lib/'+tuple+'/current','utf8'),'R');
-    assert.equal(fs.existsSync(out+'/.compiler-exec/runtime/lib/'+tuple+'/previous'),false);
+    assert.equal(fs.readFileSync(out+'/bin/cjc','utf8'),stage);
+    assert.equal(fs.readlinkSync(out+'/bin/cjc-frontend'),'cjc');
+    assert.equal(fs.readlinkSync(out+'/tools/bin/chir-dis'),'../../bin/cjc');
+    assert.equal(fs.existsSync(out+'/.compiler-exec'),false);
+    assert.equal(fs.existsSync(out+'/libexec'),false);
+    assert.equal(fs.existsSync(out+'/bin/cjc.entry'),false);
     parent=out;
   }
-  // Model an incoming transport that materialized the directory link as a file.
-  fs.unlinkSync(parent+'/libexec/runtime');put(parent+'/libexec/runtime','stale link payload');
   put(parent+'/.host/'+sentinel,'private');put(parent+'/envsetup.sh','export FIXTURE=1');
   cli('package-sdk',['--sdk',parent,'--platform','linux-x64','--version','1.0.0','--out',dir+'/dist']);
   cli('setup',['unpack','--archive',dir+'/dist/cjcj-1.0.0-linux-x64.tar.gz','--dir',dir+'/fresh']);
   const sdk=dir+'/fresh/cangjie';
   assert.equal(fs.existsSync(sdk+'/'+sentinel),false);assert.equal(fs.existsSync(sdk+'/.host'),false);
-  assert.equal(fs.realpathSync(sdk+'/libexec/runtime'),fs.realpathSync(sdk+'/.compiler-exec/runtime'));
+  assert.equal(fs.existsSync(sdk+'/.compiler-exec'),false);assert.equal(fs.existsSync(sdk+'/libexec'),false);
+  assert.equal(fs.readlinkSync(sdk+'/tools/bin/cjdb'),'../../third_party/llvm/bin/lldb');
   assert.equal(fs.readFileSync(sdk+'/tools/bin/native-only','utf8'),'native');
 });
 
 test('JS-only SDK overlay ships wasm-ld and the threaded stdlib',linux,t=>{
   const dir=fixture(t),sdk=dir+'/sdk',cross=dir+'/cross',tuple='wasm32_js_cjnative';
-  for(const name of ['LICENSE','envsetup.sh','libexec/compiler/cjcj-stage1','third_party/llvm/bin/lldb'])put(sdk+'/'+name);
+  for(const name of ['LICENSE','envsetup.sh','bin/cjc','third_party/llvm/bin/lldb'])put(sdk+'/'+name);
   const linker='#!/bin/sh\necho wasm-linker-fixture\n';
   put(sdk+'/third_party/llvm/bin/lld',linker,0o755);
   for(const name of ['modules/'+tuple+'/std/std.core.cjo','lib/'+tuple+'/std.a','runtime/lib/'+tuple+'/rt.a','install-ON/lib/'+tuple+'/std.a'])put(cross+'/'+name);
@@ -637,6 +639,19 @@ test('SDK environments resolve overrides and replace blank runtime heap settings
   assert.equal(compilerHeap(p,{cjHeapSwap:' off '}).cjHeapSwap,'off');
 });
 
+const ENVSETUP_FIXTURES={
+  linux:{sh:'export LD_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"\n'},
+  darwin:{sh:'export DYLD_FALLBACK_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/darwin_${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${DYLD_FALLBACK_LIBRARY_PATH:+:${DYLD_FALLBACK_LIBRARY_PATH}}"\n'},
+  windows_x86_64:{
+    sh:'export PATH="${CANGJIE_HOME}/bin:${CANGJIE_HOME}/tools/bin:${CANGJIE_HOME}/tools/lib:${CANGJIE_HOME}/runtime/lib/windows_x86_64_cjnative:${CANGJIE_HOME}/third_party/llvm/lldb/lib:${PATH}:${HOME}/.cjpm/bin"\n',
+    bat:'set "PATH=%CANGJIE_HOME%runtime\\lib\\windows_x86_64_cjnative;%CANGJIE_HOME%bin;%CANGJIE_HOME%tools\\bin;%CANGJIE_HOME%tools\\lib;%PATH%;%USERPROFILE%\\.cjpm\\bin"\r\n',
+    ps1:'$env:Path = $env:CANGJIE_HOME + "\\tools\\lib;" + $env:Path\r\n',
+  },
+};
+function seedEnvsetupTemplates(src,envOs){
+  for(const [ext,body] of Object.entries(ENVSETUP_FIXTURES[envOs]))put(src+'/compiler/utils/envsetup/llvm_'+envOs+'.'+ext,body);
+}
+
 function stdxStage(t,kind='compiler',env={},platform='linux-x64'){
   const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap',include=dir+'/native/include';
   const rel='/cangjie/CHIR/IR/AttributeInfo.h',wire=wireAttributeHeader(fs.readFileSync(path.join(repo,'packages/chir/src/Enums.cj'),'utf8'));
@@ -646,7 +661,7 @@ function stdxStage(t,kind='compiler',env={},platform='linux-x64'){
   if(kind==='declaration')put(include+rel,'/* class AttributeInfo {} */\nclass AttributeInfo;');
   for(const home of [sdk,host])put(home+'/bin/cjc','',0o755);
   const envOs=platform.startsWith('darwin')?'darwin':platform.startsWith('windows')?'windows_x86_64':'linux';
-  put(src+'/compiler/utils/envsetup/llvm_'+envOs+'.sh');
+  seedEnvsetupTemplates(src,envOs);
   put(src+'/stdx/build.py',`import json, os, shutil, sys
 with open('calls.jsonl','a') as f:
  print(json.dumps(dict(args=sys.argv[1:], home=os.environ['STDX_HOST_CANGJIE_HOME'], cjc=shutil.which('cjc'), heap=os.environ['cjHeapSize'])),file=f)
@@ -718,7 +733,7 @@ for(const platform of ['linux-x64','windows-x64']){
   test('frontend tools link the backend and LSP selects the stdx JSON layout for '+platform,linux,t=>{
     const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap',p=sdkPlatform(platform);
     const windows=p.os==='win32',tools=src+'/tools',log=dir+'/tools.jsonl',preload=dir+'/children.mjs';
-    for(const ext of windows?['sh','bat','ps1']:['sh'])put(src+'/compiler/utils/envsetup/llvm_'+(windows?'windows_x86_64':'linux')+'.'+ext);
+    seedEnvsetupTemplates(src,windows?'windows_x86_64':'linux');
     put(tools+'/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');put(dir+'/lombok.jar');
     const archive='codegen@cjcj/libcodegen@cjcj.a',backend=sdk+'/share/cjcj/runtime_shim/cjc_llvm_backend.o';
     const emptyArchive='!<arch>\n';
@@ -774,8 +789,11 @@ cp.spawnSync=(cmd,args)=>{
       assert.equal(option(tool,shimFlag),sdk+'/share/cjcj/runtime_shim/cjselfhost_llvmshim.o');
     }
     assert.equal(fs.readFileSync(sdk+'/share/cjcj/cjo/'+archive,'utf8'),emptyArchive);
-    assert.equal(option('lsp','--cjpm'),host+'/tools/bin/cjpm'+p.exe);
-    for(const tool of ['cjfmt','cjlint'])assert.equal(option(tool,'--cjpm-sdk'),host);
+    assert.equal(option('lsp','--cjpm'),sdk+'/tools/bin/cjpm'+p.exe);
+    for(const tool of ['cjfmt','cjlint'])assert.equal(option(tool,'--cjpm-sdk'),sdk);
+    assert.equal(fs.existsSync(sdk+'/.target-tools'),false);
+    assert.equal(fs.existsSync(sdk+'/tools/bin/LSPServer'+p.exe),true);
+    assert.equal(fs.existsSync(sdk+'/tools/bin/cjlint'+p.exe),true);
   });
 }
 
@@ -844,7 +862,7 @@ cp.spawnSync=(cmd,args,opts)=>{
 function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0,stdout:'arm64 x86_64'}; if(cmd.endsWith('/llvm-nm'))return {status:42};",{hideStatic=false,cjMimalloc=false,vendor=null}={}){
   const dir=fixture(t),src=dir+'/sources',work=dir+'/work',out=dir+'/out',llvm=out+'/third_party/llvm';
   put(src+'/bounds/header');put(src+'/flatbuffers/header');
-  for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','opt','llc','lld'])put(llvm+'/bin/'+name);
+  for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','opt','llc','lld','lldb'])put(llvm+'/bin/'+name+(platform==='windows-x64'?'.exe':''));
   for(const rel of ['lldb/__init__.py','six.py'])put(llvm+'/lib/python3.11/site-packages/'+rel);
   put(work+'/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
   if(cjMimalloc)put(src+'/llvm/llvm/cmake/modules/CJMimalloc.cmake');
@@ -870,7 +888,8 @@ registerHooks({resolve(specifier,ctx,next){
   result.calls=result.calls.filter(c=>c.cmd!=='<seed>');
   const configure=result.calls.find(c=>c.cmd==='cmake');
   const childArgs=configure?configure.args.find(a=>a.startsWith('-DCANGJIE_LLVM_BUILD_ARGS=')).slice(26).split(';'):null;
-  return {...result,childArgs,vendorDir,out};
+  const lldbArgs=configure?configure.args.find(a=>a.startsWith('-DCJCJ_LLDB_ARGS=')).slice(17).split(';'):null;
+  return {...result,childArgs,lldbArgs,vendorDir,out};
 }
 // LLVM 15 --dyldinfo-only returns no symbols for an LC_DYLD_EXPORTS_TRIE-only dylib.
 // Stripped ELF tools only have a dynamic symbol table. Mach-O tools still use nlist.
@@ -951,10 +970,12 @@ const leakCases={
     {label:'re-exported X86',dyld:'  [re-export] _LLVMInitializeX86TargetInfo (from libfoo)\n  [re-export] _LLVMInitializeWebAssemblyTargetInfo (from libfoo)\n'}]
 };
 for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64','windows-x64']){
-  test('build-llvm enables WebAssembly target alongside ARM, AArch64, and X86: '+platform,{skip:process.platform==='win32'},t=>{
-    const {childArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''});
+  test('build-llvm enables WebAssembly target and embedded LLDB Python home: '+platform,{skip:process.platform==='win32'},t=>{
+    const {childArgs,lldbArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''});
     assert.ok(childArgs,'cmake configure was not reached');
     assert.ok(childArgs.includes('-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly'),childArgs.join(' '));
+    assert.ok(lldbArgs.includes('-DLLDB_EMBED_PYTHON_HOME=ON'),lldbArgs.join(' '));
+    assert.ok(lldbArgs.includes('-DLLDB_PYTHON_HOME=../../python'),lldbArgs.join(' '));
   });
 }
 for(const platform of ['linux-x64','darwin-arm64']){
@@ -1020,7 +1041,7 @@ for(const platform of ['darwin-arm64','darwin-x64']){
     const dir=fixture(t),src=dir+'/sources',work=dir+'/work',out=dir+'/out';
     put(src+'/bounds/header');put(src+'/flatbuffers/header');
     const llvm=out+'/third_party/llvm';
-    for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld'])put(llvm+'/bin/'+name);
+    for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','lldb'])put(llvm+'/bin/'+name);
     for(const rel of ['lldb/__init__.py','six.py'])put(llvm+'/lib/python3.11/site-packages/'+rel);
     put(work+'/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
 
@@ -1484,7 +1505,7 @@ test('ARM64 stdx uses the stage2 compiler on PATH with the Intel std and budget'
     for(const rel of tuples)put(out+'/'+rel+'/target','x64');
     const fb='third_party/flatbuffers/modules/flatbuffers.cjo';
     put(parent+'/'+fb,'arm');put(out+'/'+fb,'x64');
-    put(src+'/compiler/utils/envsetup/llvm_darwin.sh');
+    seedEnvsetupTemplates(src,'darwin');
     const {calls,child}=darwinStage(dir,'build-extras',['--platform','darwin-x64','--only','stdx','--sdk',out,'--host-sdk',parent,
       '--include',native+'/include','--sources',src],`
       if(cmd==='lipo')return {status:0,stdout:args[1].split('/').at(-1)===${JSON.stringify(universal)}?'arm64 x86_64':'x86_64'};
@@ -1537,7 +1558,8 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
         if(${fail})return {status:42};
         put('${release}/bin/cjc','intel');put('${release}/driver.cjo','intel');
       }
-      if(args.includes('-std=c++17'))put(args[args.indexOf('-o')+1],'launcher');`,noHeap,hardware(dir,16,4));
+      if(cmd==='otool')return {status:0,stdout:''};
+      if(cmd==='install_name_tool'||cmd==='codesign')return {status:0};`,noHeap,hardware(dir,16,4));
     assert.equal(child.status,fail?1:0,child.stderr);
     assert.equal(fs.readFileSync(source+'/packages/cjc/cjpm.toml','utf8'),manifest);
     const during=fs.readFileSync(dir+'/during','utf8');
@@ -1547,11 +1569,16 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
     assert.deepEqual(build.args,['build','--target',triple,'--target-dir',out+'.target','-j','1']);assert.equal(build.heap,'12288MB');
     assert.equal(calls.find(c=>c.args[0]?.endsWith('build_shim.mjs')).targetArch,'x86_64');
     if(fail){assert.match(child.stderr,/exited 42/);continue;}
-    assert.equal(fs.readFileSync(out+'/libexec/compiler/cjcj-stage1','utf8'),'intel');
+    assert.equal(fs.readFileSync(out+'/bin/cjc','utf8'),'intel');
+    assert.equal(fs.readlinkSync(out+'/bin/cjc-frontend'),'cjc');
+    assert.equal(fs.readlinkSync(out+'/tools/bin/chir-dis'),'../../bin/cjc');
+    assert.equal(fs.existsSync(out+'/libexec'),false);
+    assert.equal(fs.existsSync(out+'/.compiler-exec'),false);
     assert.equal(fs.readFileSync(out+'/share/cjcj/cjo/driver.cjo','utf8'),'intel');
     assert.equal(fs.readFileSync(out+'/third_party/llvm/bin/opt','utf8'),'intel');
     assert.ok(calls.some(c=>c.cmd===build.home+'/third_party/flatbuffers/bin/flatc'));
-    for(const rel of ['libexec/compiler/cjcj-stage1','bin/cjc',...objects.map(n=>'share/cjcj/runtime_shim/'+n+'.o')])
+    assert.ok(calls.some(c=>c.cmd==='codesign'&&c.args.at(-1)===out+'/bin/cjc'));
+    for(const rel of ['bin/cjc',...objects.map(n=>'share/cjcj/runtime_shim/'+n+'.o')])
       assert.ok(calls.some(c=>c.cmd==='lipo' && c.args[1]===out+'/'+rel),rel);
   }
 });
@@ -1685,7 +1712,7 @@ test('windows mimalloc: both present with CJCJ_DISABLE_MIMALLOC=1 disables wrapp
 test('Rosetta tools validate the copied Node and all six installed executables',linux,t=>{
   const dir=fixture(t),{src,out}=macInputs(dir);
   put(out+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
-  put(src+'/compiler/utils/envsetup/llvm_darwin.sh');put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');
+  seedEnvsetupTemplates(src,'darwin');put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');
   const {calls,child}=darwinStage(dir,'build-extras',['--only','tools','--platform','darwin-x64','--sdk',out,
     '--sources',src,'--cjbind',dir+'/cjbind'],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};
@@ -1695,25 +1722,20 @@ test('Rosetta tools validate the copied Node and all six installed executables',
     }`,{},[],'x64');
   assert.equal(child.status,0,child.stderr);
   assert.deepEqual(calls.filter(c=>c.cmd==='lipo').map(c=>c.args),[
-    out+'/tools/bin/node',...['cjpm','cjfmt','hle','cjcov','cjtrace-recover','cjcompat'].map(n=>out+'/.target-tools/tools/bin/'+n)
+    out+'/tools/bin/node',...['cjpm','cjfmt','hle','cjcov','cjtrace-recover','cjcompat'].map(n=>out+'/tools/bin/'+n)
   ].map(f=>['-archs',f]));
+  assert.equal(fs.existsSync(out+'/.target-tools'),false);
   assert.ok(!calls.some(c=>c.args.includes('build.py')));
 });
 
-test('Intel packaging builds two thin launchers and verifies the requested platform',linux,t=>{
+test('Intel packaging installs direct cjdb symlink without entry wrappers and verifies the requested platform',linux,t=>{
   const dir=fixture(t),sdk=dir+'/sdk',out=dir+'/dist';
-  for(const rel of ['libexec/compiler/cjcj-stage1','third_party/llvm/bin/lldb','LICENSE','envsetup.sh'])put(sdk+'/'+rel);
+  for(const rel of ['bin/cjc','third_party/llvm/bin/lldb','LICENSE','envsetup.sh'])put(sdk+'/'+rel);
   const {child,calls}=darwinStage(dir,'package-sdk',['--sdk',sdk,'--target','darwin-x64','--out',out,'--version','1.0.0','--verify-relocated'],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};
-    if(args.includes('-o'))fs.writeFileSync(args[args.indexOf('-o')+1],'entry');
     if(args[0]==='-czf')fs.writeFileSync(args[1],'archive');`,{},[],'x64');
   assert.equal(child.status,0,child.stderr);
-  const compiles=calls.filter(c=>c.args.includes('-std=c++17'));
-  assert.equal(compiles.length,2);
-  for(const c of compiles){
-    assert.ok(c.args.includes('-arch'));assert.equal(c.args[c.args.indexOf('-arch')+1],'x86_64');
-    assert.ok(calls.some(l=>l.cmd==='lipo'&&l.args[1]===c.args[c.args.indexOf('-o')+1]));
-  }
+  assert.equal(calls.filter(c=>c.args.includes('-std=c++17')).length,0,'package-sdk must not compile entry wrappers');
   const verify=calls.find(c=>c.args[0]?.endsWith('test-sdk.mjs'));
   assert.equal(verify.args[verify.args.indexOf('--platform')+1],'darwin-x64');
 });
@@ -1725,8 +1747,7 @@ for(const platform of ['linux-x64','linux-aarch64']){
     const {tuple}=sdkPlatform(platform);
     put(runtime+'/CMakebuild/gc-unit.status','GATE=PASS\nCPP_SUITE=PASS\nLANGUAGE_TESTS=LANGUAGE_DEFERRED\n');
     put(sdk+'/bin/cjc','#!/bin/sh\ntest "$1" = --version\n',0o755);
-    for(const rel of [`.compiler-exec/runtime/lib/${tuple}/libcangjie-runtime.so`,
-      `runtime/lib/${tuple}/libcangjie-runtime.so`,`runtime/lib/${tuple}/libboundscheck.so`,
+    for(const rel of [`runtime/lib/${tuple}/libcangjie-runtime.so`,`runtime/lib/${tuple}/libboundscheck.so`,
       'runtime/include/schedule.h',`lib/${tuple}/libcangjie-std-core.a`,'third_party/llvm/bin/llc','third_party/llvm/bin/opt'])put(sdk+'/'+rel);
     put(unit+'/language_toolchain.sh','return 99\n');
     const admission=`set -euo pipefail
@@ -2137,12 +2158,9 @@ function startStageFixture(t,platformKey){
   }
   put(path.join(std,'modules',p.tuple,'std/std.core.cjo'),'std core');
   put(path.join(std,'runtime/lib',p.tuple,'libcangjie-runtime'+p.shared),'std runtime');
-  put(path.join(parent,'.compiler-exec/runtime/lib',p.tuple,'previous'),'prev runtime');
-  put(path.join(parent,'libexec/compiler/cjcj-stage1'+p.exe),'prev compiler');
-  for(const entry of ['bin/cjc','bin/cjc-frontend','bin/cjcj-stage1','tools/bin/chir-dis']){
-    put(path.join(parent,entry+p.exe),'launcher');
-    put(path.join(parent,entry+p.exe+'.entry'),'entry');
-  }
+  put(path.join(parent,'bin/cjc'+p.exe),'prev compiler');
+  put(path.join(parent,'bin/cjc-frontend'+p.exe),'prev compiler');
+  put(path.join(parent,'tools/bin/chir-dis'+p.exe),'prev compiler');
   return {parent,host,native,std,out,p};
 }
 function seedMingw(root,tag,objects=WINDOWS_CRT_OBJECTS){
@@ -2377,27 +2395,42 @@ test('Version.cj reports mingw32 Windows target triples matching cjpm.toml conve
   assert.doesNotMatch(src,/unknown-windows-gnu/);
 });
 
-test('sdkEnvironment and package-sdk include dynamic/stdx on Windows PATH for precompiled stdx macros',t=>{
+test('sdkEnvironment, envsetup, and package-sdk expose standard SDK library paths without entry wrappers',t=>{
   const winEnv=sdkEnvironment('/sdk','windows-x64',{PATH:'/sys'});
   assert.ok(winEnv.PATH.split(';').includes('/sdk/stdx/windows_x86_64_cjnative/dynamic/stdx'),
     'expected Windows sdkEnvironment PATH to include stdx dynamic dir: '+winEnv.PATH);
+  assert.ok(winEnv.PATH.split(';').includes('/sdk/third_party/python'));
   const linEnv=sdkEnvironment('/sdk','linux-x64',{PATH:'/sys'});
   assert.equal(linEnv.LD_LIBRARY_PATH.split(':').includes('/sdk/stdx/linux_x86_64_cjnative/dynamic/stdx'),false);
+  assert.ok(linEnv.LD_LIBRARY_PATH.split(':').includes('/sdk/third_party/python/lib'));
+  const macEnv=sdkEnvironment('/sdk','darwin-arm64',{PATH:'/sys'});
+  assert.equal(macEnv.DYLD_LIBRARY_PATH,undefined);
+  assert.ok(macEnv.DYLD_FALLBACK_LIBRARY_PATH.split(':').includes('/sdk/third_party/llvm/lib'));
 
   if(process.platform!=='linux')return;
-  const dir=fixture(t),sdk=path.join(dir,'sdk'),out=path.join(dir,'dist'),entryLog=path.join(dir,'win-entry.txt'),preload=path.join(dir,'preload.mjs');
-  for(const rel of ['libexec/compiler/cjcj-stage1.exe','third_party/llvm/bin/lldb.exe','LICENSE','envsetup.sh'])put(path.join(sdk,rel));
+  const dir=fixture(t),sdk=path.join(dir,'sdk'),out=path.join(dir,'dist'),compilerSrc=path.join(dir,'compiler'),checkLog=path.join(dir,'win-pack.json'),preload=path.join(dir,'preload.mjs');
+  for(const rel of ['bin/cjc.exe','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','tools/bin/libLLVM-15.dll','tools/bin/liblldb.dll','LICENSE'])put(path.join(sdk,rel));
+  seedEnvsetupTemplates(dir,'windows_x86_64');
   put(preload,`import fs from 'node:fs';
 import path from 'node:path';
 import cp from 'node:child_process';
 cp.spawnSync=(cmd,args)=>{
-  if(cmd.endsWith('clang++.exe')||cmd.endsWith('x86_64-w64-mingw32-clang++')){
-    fs.writeFileSync(args[args.indexOf('-o')+1],'entry-exe');
-    return {status:0};
-  }
   if(args.includes('--format')&&args.includes('zip')){
     const work=args[args.indexOf('-C')+1];
-    fs.writeFileSync(${JSON.stringify(entryLog)},fs.readFileSync(path.join(work,'cangjie/bin/cjc.exe.entry'),'utf8'));
+    const root=path.join(work,'cangjie');
+    fs.writeFileSync(${JSON.stringify(checkLog)},JSON.stringify({
+      bat:fs.readFileSync(path.join(root,'envsetup.bat'),'utf8'),
+      ps1:fs.readFileSync(path.join(root,'envsetup.ps1'),'utf8'),
+      sh:fs.readFileSync(path.join(root,'envsetup.sh'),'utf8'),
+      cjdb:fs.existsSync(path.join(root,'tools/bin/cjdb.exe')),
+      xmlInLlvm:fs.existsSync(path.join(root,'third_party/llvm/bin/libxml2.dll')),
+      xmlInTools:fs.existsSync(path.join(root,'tools/bin/libxml2.dll')),
+      dupLlvmInTools:fs.existsSync(path.join(root,'tools/bin/libLLVM-15.dll')),
+      dupLldbInTools:fs.existsSync(path.join(root,'tools/bin/liblldb.dll')),
+      hasEntry:fs.existsSync(path.join(root,'bin/cjc.exe.entry')),
+      hasLibexec:fs.existsSync(path.join(root,'libexec')),
+      hasTargetTools:fs.existsSync(path.join(root,'.target-tools')),
+    }));
     fs.writeFileSync(args[args.indexOf('-cf')+1],'zip-bytes');
     return {status:0};
   }
@@ -2406,10 +2439,61 @@ cp.spawnSync=(cmd,args)=>{
   const child=spawnSync(process.execPath,[
     '--import',preload,
     path.join(repo,'build/package-sdk.mjs'),
-    '--sdk',sdk,'--platform','windows-x64','--version','0.0.2','--out',out,
-  ],{cwd:dir,encoding:'utf8',env:{...process.env,CJCJ_WINDOWS_TOOLCHAIN:path.join(dir,'mingw')}});
+    '--sdk',sdk,'--platform','windows-x64','--compiler-source',compilerSrc,'--version','0.0.2','--out',out,
+  ],{cwd:dir,encoding:'utf8'});
   assert.equal(child.status,0,child.stderr);
-  const entryLines=fs.readFileSync(entryLog,'utf8').trim().split('\n');
-  assert.ok(entryLines.includes('stdx/windows_x86_64_cjnative/dynamic/stdx'),
-    'expected Windows cjc.exe.entry to include stdx dynamic dir: '+entryLines.join(','));
+  const pack=JSON.parse(fs.readFileSync(checkLog,'utf8'));
+  assert.equal(pack.cjdb,true);
+  assert.equal(pack.xmlInLlvm,true);
+  assert.equal(pack.xmlInTools,false);
+  assert.equal(pack.dupLlvmInTools,false);
+  assert.equal(pack.dupLldbInTools,false);
+  assert.equal(pack.hasEntry,false);
+  assert.equal(pack.hasLibexec,false);
+  assert.equal(pack.hasTargetTools,false);
+  assert.ok(pack.bat.includes('%CANGJIE_HOME%third_party\\llvm\\bin'));
+  assert.ok(pack.bat.includes('%CANGJIE_HOME%third_party\\python'));
+  assert.ok(pack.bat.includes('%CANGJIE_HOME%stdx\\windows_x86_64_cjnative\\dynamic\\stdx'));
+  assert.ok(pack.ps1.includes('\\third_party\\llvm\\bin;'));
+  assert.ok(pack.ps1.includes('\\third_party\\python;'));
+  assert.ok(pack.ps1.includes('\\stdx\\windows_x86_64_cjnative\\dynamic\\stdx;'));
+  assert.ok(pack.sh.includes('${CANGJIE_HOME}/third_party/llvm/bin'));
+  assert.ok(pack.sh.includes('${CANGJIE_HOME}/third_party/python'));
+  assert.ok(pack.sh.includes('${CANGJIE_HOME}/stdx/windows_x86_64_cjnative/dynamic/stdx'));
+
+  // Legacy .entry / .compiler-exec / .target-tools / libexec must fail closed during packaging.
+  for(const legacy of ['.compiler-exec/x','.target-tools/x','libexec/x','bin/cjc.exe.entry']){
+    const badSdk=path.join(dir,'bad-'+legacy.replace(/[^a-z0-9]/gi,'_'));
+    fs.cpSync(sdk,badSdk,{recursive:true});
+    put(path.join(badSdk,legacy),'legacy');
+    const bad=spawnSync(process.execPath,[
+      '--import',preload,
+      path.join(repo,'build/package-sdk.mjs'),
+      '--sdk',badSdk,'--platform','windows-x64','--compiler-source',compilerSrc,'--version','0.0.2','--out',path.join(dir,'dist-'+legacy.replace(/[^a-z0-9]/gi,'_')),
+    ],{cwd:dir,encoding:'utf8'});
+    assert.equal(bad.status,1,'expected package-sdk to reject legacy '+legacy);
+    assert.match(bad.stderr,/unexpected legacy (?:SDK directory|entry recipe)/);
+  }
+});
+
+test('patchEnvsetupContent updates Linux and Darwin templates cleanly and rejects unknown templates',async()=>{
+  const {patchEnvsetupContent}=await import('../../build/common.mjs');
+  const linOut=patchEnvsetupContent('sh',ENVSETUP_FIXTURES.linux.sh,sdkPlatform('linux-x64'));
+  assert.ok(linOut.includes('${CANGJIE_HOME}/lib/linux${hw_arch}_cjnative'));
+  assert.ok(linOut.includes('${CANGJIE_HOME}/third_party/llvm/lib'));
+  assert.ok(linOut.includes('${CANGJIE_HOME}/third_party/python/lib'));
+  assert.equal(patchEnvsetupContent('sh',linOut,sdkPlatform('linux-x64')),linOut,'Linux envsetup patch must be idempotent');
+
+  const macOut=patchEnvsetupContent('sh',ENVSETUP_FIXTURES.darwin.sh,sdkPlatform('darwin-x64'));
+  assert.ok(macOut.includes('${CANGJIE_HOME}/runtime/lib/darwin_x86_64_cjnative'));
+  assert.ok(macOut.includes('${CANGJIE_HOME}/lib/darwin_x86_64_cjnative'));
+  assert.ok(macOut.includes('${CANGJIE_HOME}/third_party/llvm/lib'));
+  assert.ok(macOut.includes('${CANGJIE_HOME}/third_party/python/lib'));
+  assert.equal(macOut.includes('DYLD_LIBRARY_PATH'),false,'Darwin envsetup must use DYLD_FALLBACK_LIBRARY_PATH');
+  assert.equal(patchEnvsetupContent('sh',macOut,sdkPlatform('darwin-x64')),macOut,'Darwin envsetup patch must be idempotent');
+
+  assert.throws(()=>patchEnvsetupContent('sh','unrecognized\n',sdkPlatform('linux-x64')),/unexpected Linux envsetup\.sh template/);
+  assert.throws(()=>patchEnvsetupContent('sh','unrecognized\n',sdkPlatform('darwin-arm64')),/unexpected Darwin envsetup\.sh template/);
+  assert.throws(()=>patchEnvsetupContent('bat','unrecognized\n',sdkPlatform('windows-x64')),/unexpected Windows envsetup\.bat template/);
+  assert.throws(()=>patchEnvsetupContent('ps1','unrecognized\n',sdkPlatform('windows-x64')),/unexpected Windows envsetup\.ps1 template/);
 });

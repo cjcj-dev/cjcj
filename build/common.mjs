@@ -102,11 +102,8 @@ export function tar() {
 export function extractArchive(archive,dest,args=[]) {
   ensureDir(dest);run(tar(),['-xf',archive,'-C',dest,...args]);
 }
-// A Windows directory link extracted from zip can lose its directory type.
-// Repair it relative to the new root, using the same unpack path for consumers and verification.
-export function extractSdkArchive(archive,dest,root) {
+export function extractSdkArchive(archive,dest) {
   extractArchive(archive,dest);
-  if(process.platform==='win32')linkCompilerRuntime(path.join(dest,root));
 }
 export function gitFetchCommit(url,sha,dest,{sparseNoZoneId=false}={}) {
   if(!/^[0-9a-f]{40}$/.test(sha)) throw Error('expected full source commit: '+sha);
@@ -144,7 +141,7 @@ const hosts=[
 export const PLATFORMS=Object.fromEntries(hosts.map(([key,platform,os,arch,runner])=>[key,{
   key,platform,os,arch,runner,tuple:platform+'_cjnative',exe:os==='win32'?'.exe':'',
   shared:{win32:'.dll',darwin:'.dylib',linux:'.so'}[os],
-  loader:{win32:'PATH',darwin:'DYLD_LIBRARY_PATH',linux:'LD_LIBRARY_PATH'}[os],
+  loader:{win32:'PATH',darwin:'DYLD_FALLBACK_LIBRARY_PATH',linux:'LD_LIBRARY_PATH'}[os],
   llvmDirectory:os==='win32'?'bin':'lib',llvmLibrary:{win32:'libLLVM-15.dll',darwin:'libLLVM.dylib',linux:'libLLVM-15.so'}[os],
   llvmFoundationLibrary:os==='win32'?'libLLVM-Foundation-15.dll':null,linker:os==='darwin'?'ld64.lld':'ld.lld',
 }]));
@@ -182,7 +179,7 @@ export function pathEnvironment(base=process.env,native=sdkPlatform()) {
 // Native shim compilers need host tools and headers even after SDK envsetup.
 export function shimCompileEnvironment(base,os=process.platform) {
   const env=pathEnvironment(base,{os}),paths=os==='win32'?path.win32:path.posix;
-  for(const key of ['LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','CPATH','CPLUS_INCLUDE_PATH','C_INCLUDE_PATH','OBJC_INCLUDE_PATH'])
+  for(const key of ['LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','CPATH','CPLUS_INCLUDE_PATH','C_INCLUDE_PATH','OBJC_INCLUDE_PATH'])
     delete env[key];
   const normalize=dir=>{
     const absolute=paths.resolve(dir);
@@ -221,7 +218,9 @@ export function sdkEnvironment(sdk, platform, base = process.env, runtimeRoot = 
   if (native.os === 'darwin' && process.platform === 'darwin' && !base.SDKROOT) base.SDKROOT = macosSdkRoot(base);
   const tools = [sdk+'/bin', sdk+'/tools/bin', sdk+'/third_party/llvm/bin'];
   const libraries = [runtimeRoot+'/runtime/lib/'+native.tuple, runtimeRoot+'/lib/'+native.tuple,
-    sdk+'/third_party/llvm/'+native.llvmDirectory, sdk+'/tools/lib',
+    sdk+'/third_party/llvm/'+native.llvmDirectory,
+    sdk+'/third_party/python'+(native.os === 'win32' ? '' : '/lib'),
+    sdk+'/tools/lib',
     ...(native.os === 'win32' ? [sdk+'/stdx/'+native.tuple+'/dynamic/stdx'] : [])];
   return {...base, CANGJIE_HOME:sdk,
     PATH:[...tools, ...(native.loader === 'PATH' ? libraries : []), base.PATH].filter(Boolean).join(delimiter),
@@ -288,8 +287,7 @@ export function compilerStageBudget(stage,native,explicitJobs,env=process.env,to
   return {jobs:String(count),cjHeapSize:Math.min(parseInt(cjHeapSize),Math.floor(budget/count))+'MB'};
 }
 
-// A launcher derives its SDK root from its own executable. Copy the host SDK
-// and overlay only target resources, retaining its host executables/private runtime.
+// Copy the host SDK and overlay only target resources, keeping host binaries intact.
 export async function withDarwinWorkSdk(parent,prefix,build) {
   ensureDir(path.dirname(prefix));
   const sdk=sync.mkdtempSync(prefix);
@@ -301,11 +299,6 @@ export function overlayDarwinStdTuple(source,sdk,tuple) {
     copyTree(path.join(source,dir),path.join(sdk,dir));
 }
 export const darwinStdTargetArgs=env=>['--target','darwin-x86_64','--target-toolchain','/usr/bin','--target-sysroot',env.SDKROOT];
-
-export function linkCompilerRuntime(sdk) {
-  const link=path.join(sdk,'libexec/runtime');
-  rmrf(link);sync.symlinkSync(path.join('..','.compiler-exec','runtime'),link,'dir');
-}
 
 // Installed consumers must not inherit an earlier SDK's module/library search
 // path. Keep unrelated build controls (including jobserver descriptors) intact.
@@ -353,18 +346,82 @@ export async function resolveHostPython(sdk, env = process.env) {
   throw new Error('Host Python 3 executable not found outside the SDK on PATH');
 }
 
-export function makeLauncher(file,p) {
-  ensureDir(path.dirname(file));
-  const args=['-std=c++17','-O2',path.join(repo,'build/entry.cpp'),'-o',file];
-  if(p.key==='darwin-x64')args.push('-arch','x86_64');
-  if(p.os==='win32')args.push('-static','-lshell32');
-  const winCxx=process.platform==='win32'?'bin/clang++.exe':'bin/x86_64-w64-mingw32-clang++';
-  run(p.os==='win32'?path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN,winCxx):(process.env.CXX||'c++'),args);
-  if(p.key==='darwin-x64')checkDarwinX64(file,{thin:true});
+export const WINDOWS_DUPLICATE_LLVM_TOOL_DLLS=Object.freeze([
+  'libLLVM-15.dll','libLLVM-Foundation-15.dll','libclang.dll','libclang-cpp.dll','libLTO.dll','liblldb.dll',
+]);
+
+export function installCjdb(sdk,p) {
+  const lldb=path.join(sdk,'third_party/llvm/bin/lldb'+p.exe);
+  sync.accessSync(lldb);
+  const toolsBin=path.join(sdk,'tools/bin');
+  ensureDir(toolsBin);
+  const cjdb=path.join(toolsBin,'cjdb'+p.exe);
+  if(p.os==='win32'){
+    const xmlInTools=path.join(toolsBin,'libxml2.dll');
+    const xmlInLlvm=path.join(sdk,'third_party/llvm/bin/libxml2.dll');
+    if(sync.existsSync(xmlInTools)){
+      if(!sync.existsSync(xmlInLlvm))copyTree(xmlInTools,xmlInLlvm);
+      rmrf(xmlInTools);
+    }
+    for(const dll of WINDOWS_DUPLICATE_LLVM_TOOL_DLLS)rmrf(path.join(toolsBin,dll));
+    rmrf(cjdb);
+    copyTree(lldb,cjdb);
+  }else{
+    rmrf(cjdb);
+    sync.symlinkSync('../../third_party/llvm/bin/lldb',cjdb);
+  }
 }
-export function installEntry(sdk,entry,real,libraries,launcher,p) {
-  const bin=path.join(sdk,entry);
-  sync.accessSync(path.join(sdk,real));
-  rmrf(bin);copyTree(launcher,bin);
-  sync.writeFileSync(bin+'.entry',['cjcj-sdk-entry-v1',entry.split('/').length-1,real,p.os==='win32'?'windows':p.os,'native-target:'+p.arch,...libraries].join('\n')+'\n');
+
+export function patchEnvsetupContent(ext,content,p) {
+  if(p.os==='linux'){
+    if(ext!=='sh'||content.includes('third_party/llvm/lib'))return content;
+    const target='export LD_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"';
+    if(!content.includes(target))throw Error('unexpected Linux envsetup.sh template');
+    return content.replace(target,
+      'export LD_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/third_party/llvm/lib:${CANGJIE_HOME}/third_party/python/lib:${CANGJIE_HOME}/tools/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"');
+  }
+  if(p.os==='darwin'){
+    if(ext!=='sh'||content.includes('third_party/llvm/lib'))return content;
+    const target='export DYLD_FALLBACK_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/darwin_${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${DYLD_FALLBACK_LIBRARY_PATH:+:${DYLD_FALLBACK_LIBRARY_PATH}}"';
+    if(!content.includes(target))throw Error('unexpected Darwin envsetup.sh template');
+    return content.replace(target,
+      `export DYLD_FALLBACK_LIBRARY_PATH="\${CANGJIE_HOME}/runtime/lib/${p.tuple}:\${CANGJIE_HOME}/lib/${p.tuple}:\${CANGJIE_HOME}/third_party/llvm/lib:\${CANGJIE_HOME}/third_party/python/lib:\${CANGJIE_HOME}/tools/lib\${DYLD_FALLBACK_LIBRARY_PATH:+:\${DYLD_FALLBACK_LIBRARY_PATH}}"`);
+  }
+  if(ext==='sh'){
+    if(content.includes('third_party/llvm/bin'))return content;
+    const target='export PATH="${CANGJIE_HOME}/bin:${CANGJIE_HOME}/tools/bin:${CANGJIE_HOME}/tools/lib:${CANGJIE_HOME}/runtime/lib/windows_x86_64_cjnative:${CANGJIE_HOME}/third_party/llvm/lldb/lib:${PATH}:${HOME}/.cjpm/bin"';
+    if(!content.includes(target))throw Error('unexpected Windows envsetup.sh template');
+    return content.replace(target,
+      'export PATH="${CANGJIE_HOME}/bin:${CANGJIE_HOME}/tools/bin:${CANGJIE_HOME}/tools/lib:${CANGJIE_HOME}/runtime/lib/windows_x86_64_cjnative:${CANGJIE_HOME}/lib/windows_x86_64_cjnative:${CANGJIE_HOME}/third_party/llvm/bin:${CANGJIE_HOME}/third_party/python:${CANGJIE_HOME}/stdx/windows_x86_64_cjnative/dynamic/stdx:${PATH}:${HOME}/.cjpm/bin"');
+  }
+  if(ext==='bat'){
+    if(content.includes('third_party\\llvm\\bin'))return content;
+    const target='set "PATH=%CANGJIE_HOME%runtime\\lib\\windows_x86_64_cjnative;%CANGJIE_HOME%bin;%CANGJIE_HOME%tools\\bin;%CANGJIE_HOME%tools\\lib;%PATH%;%USERPROFILE%\\.cjpm\\bin"';
+    if(!content.includes(target))throw Error('unexpected Windows envsetup.bat template');
+    return content.replace(target,
+      'set "PATH=%CANGJIE_HOME%runtime\\lib\\windows_x86_64_cjnative;%CANGJIE_HOME%lib\\windows_x86_64_cjnative;%CANGJIE_HOME%third_party\\llvm\\bin;%CANGJIE_HOME%third_party\\python;%CANGJIE_HOME%stdx\\windows_x86_64_cjnative\\dynamic\\stdx;%CANGJIE_HOME%bin;%CANGJIE_HOME%tools\\bin;%CANGJIE_HOME%tools\\lib;%PATH%;%USERPROFILE%\\.cjpm\\bin"');
+  }
+  if(ext==='ps1'){
+    if(content.includes('third_party\\llvm\\bin'))return content;
+    const target='$env:Path = $env:CANGJIE_HOME + "\\tools\\lib;" + $env:Path';
+    if(!content.includes(target))throw Error('unexpected Windows envsetup.ps1 template');
+    const eol=content.includes('\r\n')?'\r\n':'\n';
+    return content.replace(target,[
+      target,
+      '$env:Path = $env:CANGJIE_HOME + "\\third_party\\llvm\\bin;" + $env:Path',
+      '$env:Path = $env:CANGJIE_HOME + "\\third_party\\python;" + $env:Path',
+      '$env:Path = $env:CANGJIE_HOME + "\\stdx\\windows_x86_64_cjnative\\dynamic\\stdx;" + $env:Path',
+    ].join(eol));
+  }
+  throw Error('unsupported envsetup extension: '+ext);
+}
+
+export function installEnvsetup(sdk,compilerSource,p) {
+  const base=path.resolve(compilerSource,'utils/envsetup/llvm_'+(p.os==='win32'?'windows_x86_64':p.os));
+  for(const ext of p.os==='win32'?['sh','bat','ps1']:['sh']){
+    const src=base+'.'+ext,dst=path.join(sdk,'envsetup.'+ext);
+    const patched=patchEnvsetupContent(ext,sync.readFileSync(src,'utf8'),p);
+    sync.writeFileSync(dst,patched);
+    sync.chmodSync(dst,sync.statSync(src).mode);
+  }
 }

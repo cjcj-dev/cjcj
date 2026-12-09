@@ -184,12 +184,9 @@ test('build-compiler rejects --incremental on stage0 and clears release/bin befo
   for (const obj of ['cjselfhost_llvmshim', 'cjc_llvm_backend', 'cjc_runtime_config', 'cjc_heap_defaults', 'cjc_mimalloc']) {
     put(path.join(src, 'runtime_shim/' + obj + '.o'), 'obj');
   }
-  put(path.join(parent, '.compiler-exec/runtime/lib/' + tuple + '/libcangjie-runtime.so'), 'rt');
-  put(path.join(parent, 'libexec/compiler/cjcj-stage1'), 'bin');
-  for (const rel of ['bin/cjc', 'bin/cjc-frontend', 'bin/cjcj-stage1', 'tools/bin/chir-dis']) {
-    put(path.join(parent, rel), 'entry');
-    put(path.join(parent, rel + '.entry'), 'entry');
-  }
+  put(path.join(parent, 'bin/cjc'), 'bin');
+  put(path.join(parent, 'bin/cjc-frontend'), 'bin');
+  put(path.join(parent, 'tools/bin/chir-dis'), 'bin');
   put(path.join(host, 'LICENSE'), 'lic');
   put(path.join(host, 'Open_Source_Software_Notice.docx'), 'oss');
   put(path.join(host, 'tools/bin/cjpm'), 'cjpm');
@@ -216,10 +213,7 @@ cp.spawnSync = (cmd, args) => {
     fs.writeFileSync(${JSON.stringify(path.join(target, 'release/bin/cjc'))}, 'fresh-cjc');
     return {status: 0};
   }
-  if (args.includes('-std=c++17')) {
-    fs.writeFileSync(args[args.indexOf('-o') + 1], 'launcher');
-    return {status: 0};
-  }
+  if (cmd === 'patchelf') return {status: 0};
   if (cmd.endsWith('/flatc')) return {status: 0};
   throw Error('unexpected command: ' + cmd + ' ' + JSON.stringify(args));
 };`);
@@ -333,10 +327,6 @@ cp.spawnSync = (cmd, args, opts) => {
     const dll = img.endsWith('libc++.dll') ? 'libunwind.dll' : 'libc++.dll';
     return {status: 0, stdout: 'Import {\\n  Name: ' + dll + '\\n}\\n'};
   }
-  if (cmd.endsWith('/bin/x86_64-w64-mingw32-clang++')) {
-    fs.writeFileSync(args[args.indexOf('-o') + 1], 'win-entry');
-    return {status: 0};
-  }
   if (cmd.endsWith('/third_party/flatbuffers/bin/flatc')) {
     fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify(calls));
     return {status: 0};
@@ -362,9 +352,12 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.ok(cjpm.args.includes('--target') && cjpm.args.includes('x86_64-w64-mingw32'));
   assert.ok(cjpm.args.includes('--incremental'));
   assert.ok(calls.some(c => c.cmd === path.join(mingw, 'bin/llvm-readobj')));
-  assert.ok(calls.some(c => c.cmd === path.join(mingw, 'bin/x86_64-w64-mingw32-clang++')));
-  assert.ok(fs.existsSync(path.join(out, 'libexec/compiler/cjcj-stage1.exe')));
-  assert.ok(fs.existsSync(path.join(out, 'bin/cjc.exe.entry')));
+  assert.equal(fs.readFileSync(path.join(out, 'bin/cjc.exe'), 'utf8'), 'win-cjc');
+  assert.equal(fs.readFileSync(path.join(out, 'bin/cjc-frontend.exe'), 'utf8'), 'win-cjc');
+  assert.equal(fs.readFileSync(path.join(out, 'tools/bin/chir-dis.exe'), 'utf8'), 'win-cjc');
+  assert.equal(fs.existsSync(path.join(out, 'libexec')), false);
+  assert.equal(fs.existsSync(path.join(out, '.compiler-exec')), false);
+  assert.equal(fs.existsSync(path.join(out, 'bin/cjc.exe.entry')), false);
 });
 
 test('Linux->Windows stage3-std cross-build stages MinGW libs, skips flatc .exe, and checks Windows macro DLLs', t => {

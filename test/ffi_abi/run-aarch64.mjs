@@ -21,7 +21,7 @@ async function step(name, argv) {
     return result.exitCode;
 }
 fs.writeFileSync(path.join(output, 'inputs.json'), JSON.stringify({compiler, sdk, fixtures, checker,
-    compilerSha256: crypto.createHash('sha256').update(fs.readFileSync(path.join(sdk, 'libexec/compiler/cjcj-stage1'))).digest('hex'),
+    compilerSha256: crypto.createHash('sha256').update(fs.readFileSync(path.join(sdk, 'bin/cjc'))).digest('hex'),
     checkerSha256: crypto.createHash('sha256').update(fs.readFileSync(checker)).digest('hex'),
     semanticImports: path.join(sdk, 'modules/linux_x86_64_cjnative'),
     targetLibraries: 'NOT_USED (object output only)',

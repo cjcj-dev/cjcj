@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import sync from 'node:fs';
 import path from 'node:path';
-import {repo,compilerStageBudget,darwinX64OnArm,winX64OnLinux,withDarwinWorkSdk,overlayDarwinStdTuple,checkDarwinX64,parseCliArgs,sdkPlatform,linkCompilerRuntime,shimCompileEnvironment,shimCxx,cleanSdkEnvironment,ensureDir,copyTree,rmrf,run,runCapture,main,makeLauncher,installEntry} from './common.mjs';
+import {repo,compilerStageBudget,darwinX64OnArm,winX64OnLinux,withDarwinWorkSdk,overlayDarwinStdTuple,checkDarwinX64,parseCliArgs,sdkPlatform,shimCompileEnvironment,shimCxx,cleanSdkEnvironment,ensureDir,copyTree,rmrf,run,runCapture,main} from './common.mjs';
 export const HOST_TRIPLES = Object.freeze({
   linux_x86_64: 'x86_64-unknown-linux-gnu', linux_aarch64: 'aarch64-unknown-linux-gnu',
   darwin_x86_64: 'x86_64-apple-darwin', darwin_aarch64: 'aarch64-apple-darwin',
@@ -385,6 +385,70 @@ function installNative(native,out,p,mingw) {
   }
 }
 
+function darwinRpaths(binary) {
+  const out=runCapture('otool',['-l',binary]);
+  const rpaths=[];
+  let inRpath=false;
+  for(const line of out.split('\n')){
+    if(/^\s*cmd\s+LC_RPATH\b/.test(line)){inRpath=true;continue;}
+    if(/^\s*cmd\s+/.test(line)){inRpath=false;continue;}
+    if(inRpath){
+      const match=/^\s*path\s+(.+?)\s+\(offset\s+\d+\)\s*$/.exec(line);
+      if(match){rpaths.push(match[1]);inRpath=false;}
+    }
+  }
+  return rpaths;
+}
+
+function copyWindowsHostRuntimeDlls(host,destBin,p) {
+  ensureDir(destBin);
+  const skip=new Set(WINDOWS_CXX_RUNTIME_DLLS.map(n=>n.toLowerCase()));
+  for(const rel of ['runtime/lib/'+p.tuple,'lib/'+p.tuple]){
+    const dir=path.join(host,rel);
+    if(!isDirectory(dir))continue;
+    for(const name of sync.readdirSync(dir)){
+      if(/\.dll$/i.test(name)&&!skip.has(name.toLowerCase())&&isFile(path.join(dir,name)))
+        copyTree(path.join(dir,name),path.join(destBin,name));
+    }
+  }
+}
+
+export function installCompilerBinaries(out,product,p,{seed=false,host,native}={}) {
+  const binDir=path.join(out,'bin'),toolsBin=path.join(out,'tools/bin');
+  ensureDir(binDir);ensureDir(toolsBin);
+  const cjc=path.join(binDir,'cjc'+p.exe);
+  rmrf(cjc);copyTree(product,cjc);
+  if(p.os==='linux'){
+    const rpath=seed
+      ?path.join(host,'runtime/lib',p.tuple)+':'+path.join(native,'third_party/llvm/lib')
+      :'$ORIGIN/../runtime/lib/'+p.tuple+':$ORIGIN/../third_party/llvm/lib';
+    run('patchelf',['--force-rpath','--set-rpath',rpath,cjc]);
+  }else if(p.os==='darwin'){
+    const desired=seed
+      ?[path.join(host,'runtime/lib',p.tuple),path.join(native,'third_party/llvm/lib')]
+      :['@executable_path/../runtime/lib/'+p.tuple,'@executable_path/../third_party/llvm/lib'];
+    const existing=darwinRpaths(cjc);
+    for(const old of existing)if(!desired.includes(old))run('install_name_tool',['-delete_rpath',old,cjc]);
+    for(const entry of desired)if(!existing.includes(entry))run('install_name_tool',['-add_rpath',entry,cjc]);
+    run('codesign',['-s','-','-f',cjc]);
+  }else{
+    const keep=new Set(WINDOWS_CXX_RUNTIME_DLLS.map(n=>n.toLowerCase()));
+    for(const name of sync.readdirSync(binDir)){
+      if(/\.dll$/i.test(name)&&!keep.has(name.toLowerCase()))rmrf(path.join(binDir,name));
+    }
+    if(seed)copyWindowsHostRuntimeDlls(host,binDir,p);
+  }
+  const frontend=path.join(binDir,'cjc-frontend'+p.exe),chirDis=path.join(toolsBin,'chir-dis'+p.exe);
+  rmrf(frontend);rmrf(chirDis);
+  if(p.os==='win32'){
+    copyTree(cjc,frontend);
+    copyTree(cjc,chirDis);
+  }else{
+    sync.symlinkSync('cjc',frontend);
+    sync.symlinkSync('../../bin/cjc',chirDis);
+  }
+}
+
 export function startStage(parent,host,native,std,out,p,{winToolchain=process.env.CJCJ_WINDOWS_TOOLCHAIN||process.env.MINGW_PATH}={}) {
   const toolchain=typeof winToolchain==='string'?winToolchain.trim():'';
   installNative(native,out,p,toolchain);
@@ -404,11 +468,16 @@ export function startStage(parent,host,native,std,out,p,{winToolchain=process.en
   }
   copyTree(std,out); // fresh install of the selected std and R
   for(const legal of ['LICENSE','Open_Source_Software_Notice.docx'])copyTree(path.join(host,legal),path.join(out,legal));
-  // Run the preceding compiler against these public modules. Its private runtime
-  // is replaced with this stage's own execution libraries after the build.
-  for(const rel of ['.compiler-exec','libexec/compiler/cjcj-stage1'+p.exe,...['bin/cjc','bin/cjc-frontend','bin/cjcj-stage1','tools/bin/chir-dis']
-    .flatMap(n=>[n+p.exe,n+p.exe+'.entry'])])copyTree(path.join(parent,rel),path.join(out,rel));
-  linkCompilerRuntime(out);
+  // Carry the preceding stage's compiler binaries into the new stage directory.
+  // They are replaced by the newly built compiler after cjpm build completes.
+  for(const rel of ['bin/cjc'+p.exe,'bin/cjc-frontend'+p.exe,'tools/bin/chir-dis'+p.exe]){
+    if(sync.lstatSync(path.join(parent,rel),{throwIfNoEntry:false}))copyTree(path.join(parent,rel),path.join(out,rel));
+  }
+  if(p.os==='win32'&&isDirectory(path.join(parent,'bin'))){
+    for(const name of sync.readdirSync(path.join(parent,'bin'))){
+      if(/\.dll$/i.test(name)&&isFile(path.join(parent,'bin',name)))copyTree(path.join(parent,'bin',name),path.join(out,'bin',name));
+    }
+  }
 }
 
 export function cjpmBuildEnvironment(stage,env){
@@ -464,7 +533,7 @@ async function assembleStage(a,crossSdk){
     const legalSrc=winBaseHost||parent;
     for(const file of ['LICENSE','Open_Source_Software_Notice.docx'])copyTree(legalSrc+'/'+file,out+'/'+file);
   }else if(std)startStage(parent,host,native,std,out,p,{winToolchain:mingw});
-  const commit=runCapture('git',['-C',source,'rev-parse','HEAD']).trim(),runtime=seed?host:crossSdk?out:sdk;
+  const commit=runCapture('git',['-C',source,'rev-parse','HEAD']).trim();
   const shim='third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',env={
     ...cleanSdkEnvironment(seed?host:sdk,hostPlatform),CJCJ_COMMIT:commit,cjHeapSize:budget.cjHeapSize,
     ...(darwinSdk?{CJCJ_TARGET_ARCH:'x86_64'}:{}),
@@ -531,21 +600,35 @@ async function assembleStage(a,crossSdk){
         const old='${CANGJIE_HOME}/third_party/llvm/lib',lib=native+'/third_party/llvm/lib';
         const before=saved[2][1].toString();
         if(!effectiveLinkOptions(before,platform).includes(old+'/libLLVM.dylib'))throw Error('missing Darwin LLVM link input');
-        // The launcher supplies the shipped LLVM; do not embed the build host's temporary SDK path.
+        // Do not embed the build host's temporary SDK path into the cross-built compiler.
         await fs.writeFile(pkg,rewriteEffectiveLinkOptions(before,platform,value=>value.split(' ').map(token=>
-          token===old+'/libLLVM.dylib'?lib+'/libLLVM.dylib':token===old?'@executable_path/../../third_party/llvm/lib':token).join(' ')));
+          token===old+'/libLLVM.dylib'?lib+'/libLLVM.dylib':token===old?'@executable_path/../third_party/llvm/lib':token).join(' ')));
       }
       if(a.version)await injectVersion(source,a.version);
     }
     await prepareTrimpath(source);
-    const cjpm=path.join(host,'tools/bin/cjpm'+hostExe);
-    // CJPM is a host executable. Its cjc child selects its own private loader domain.
-    const cjpmEnv=cjpmBuildEnvironment(a.stage,cleanSdkEnvironment(seed?host:sdk,hostPlatform,env,host));
+    let cjpm=path.join(host,'tools/bin/cjpm'+hostExe),cjpmStageDir=null;
+    let cjpmEnv=cjpmBuildEnvironment(a.stage,cleanSdkEnvironment(seed?host:sdk,hostPlatform,env,host));
+    // Native Windows stage3 runs official host cjpm.exe (H) against stage2 cjc.exe (R).
+    // Stage H runtime DLLs beside a temporary cjpm.exe copy so PATH serves R to cjc.exe.
+    if(win&&!winCrossSdk&&a.stage==='stage3'){
+      cjpmStageDir=out+'.cjpm-host';
+      rmrf(cjpmStageDir);
+      ensureDir(cjpmStageDir);
+      copyTree(cjpm,path.join(cjpmStageDir,'cjpm.exe'));
+      copyWindowsHostRuntimeDlls(host,cjpmStageDir,p);
+      cjpm=path.join(cjpmStageDir,'cjpm.exe');
+      cjpmEnv=cjpmBuildEnvironment(a.stage,cleanSdkEnvironment(sdk,hostPlatform,env,sdk));
+    }
     // cjpm --incremental checks exe existence without hashing external runtime_shim/*.o
     // or CJCJ_COMMIT; clear release/bin so the final binary always relinks fresh.
     if(incremental)rmrf(path.join(release,'bin'));
     const build=()=>run(cjpm,['build',...(incremental?['--incremental']:[]),...(crossTarget?['--target',crossTarget]:[]),'--target-dir',target,'-j',budget.jobs],{cwd:source,env:cjpmEnv});
-    if(win)await withWindowsCompilerLinks(source,native,mingw,build,{deterministic:incremental});else build();
+    try{
+      if(win)await withWindowsCompilerLinks(source,native,mingw,build,{deterministic:incremental});else build();
+    }finally{
+      if(cjpmStageDir)rmrf(cjpmStageDir);
+    }
   }finally{
     for(const [file,prior] of objects){
       await fs.rm(file,{force:true});
@@ -570,30 +653,18 @@ async function assembleStage(a,crossSdk){
     copyHost(host,out,p);
     installNative(native,out,p,mingw);
   }else if(rebuild)copyTree(parent,out);
-  const body='libexec/compiler/cjcj-stage1'+p.exe,execRoot=out+'/.compiler-exec';rmrf(execRoot);copyTree(product,out+'/'+body);
-  for(const rel of ['runtime/lib/'+p.tuple,'lib/'+p.tuple])copyTree(runtime+'/'+rel,execRoot+'/'+rel);
-  for(const row of await compilerLlvmLibraries(native,p))copyTree(row.file,path.join(execRoot,row.relative));
-  if(win){
-    for(const dll of WINDOWS_CXX_RUNTIME_DLLS)
-      copyTree(windowsCxxRuntimeDll(native,mingw,dll),path.join(execRoot,'third_party/llvm/bin',dll));
-    if(sync.existsSync(path.join(native,WINDOWS_MIMALLOC_DLL)))
-      copyTree(path.join(native,WINDOWS_MIMALLOC_DLL),path.join(execRoot,WINDOWS_MIMALLOC_DLL));
-  }
-  linkCompilerRuntime(out);
   if(a.runtime){
     const rt=path.resolve(a.runtime);for(const rel of ['lib','runtime'])copyTree(rt+'/'+rel,out+'/'+rel);
     if(sync.existsSync(rt+'/include'))copyTree(rt+'/include',out+'/runtime/include');
   }
-  const libraries=['.compiler-exec/runtime/lib/'+p.tuple,'.compiler-exec/lib/'+p.tuple,'.compiler-exec/third_party/llvm/'+p.llvmDirectory,'third_party/llvm/'+p.llvmDirectory,'tools/lib'];
-  const launcher=out+'.entry'+p.exe;makeLauncher(launcher,p);
-  for(const rel of ['bin/cjc','bin/cjc-frontend','bin/cjcj-stage1','tools/bin/chir-dis'])installEntry(out,rel+p.exe,body,libraries,launcher,p);
+  installCompilerBinaries(out,product,p,{seed,host,native});
   if(!seed){
     const cjo=out+'/share/cjcj/cjo';rmrf(cjo);
     copyTree(release,cjo,{filter:file=>!['bin','runtime'].includes(path.relative(release,file).split(path.sep)[0])});
     const shimObjects=['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc']
       .map(name=>'runtime_shim/'+name+'.o');
     for(const object of shimObjects)copyTree(path.join(source,object),path.join(out,'share/cjcj',object));
-    if(darwinSdk)for(const rel of [body,'bin/cjc',...shimObjects.map(obj=>'share/cjcj/'+obj)])
+    if(darwinSdk)for(const rel of ['bin/cjc',...shimObjects.map(obj=>'share/cjcj/'+obj)])
       checkDarwinX64(out+'/'+rel,{thin:true});
     const schema='schema/StdxChirFormat.fbs',header=out+'/include/cangjie/CHIR/IR/AttributeInfo.h';
     copyTree(source+'/'+schema,out+'/'+schema);ensureDir(path.dirname(header));

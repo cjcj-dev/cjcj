@@ -18,7 +18,7 @@ const llvm = path.join(sdk, 'third_party/llvm/lib');
 const env = cleanSdkEnvironment(sdk,'linux_x86_64',{...process.env,PATH:'/usr/bin:/bin'});
 fs.mkdirSync(output);
 const digest = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const producer = fs.existsSync(path.join(sdk,'libexec/compiler/cjcj-stage1')) ? path.join(sdk,'libexec/compiler/cjcj-stage1') : compiler;
+const producer = fs.existsSync(path.join(sdk,'bin/cjc')) ? path.join(sdk,'bin/cjc') : compiler;
 const schema=path.join(sdk,'schema/StdxChirFormat.fbs');
 const generated=path.join(sdk,'include/flatbuffers/StdxChirFormat_generated.h');
 const flatc=path.join(sdk,'third_party/flatbuffers/bin/flatc');

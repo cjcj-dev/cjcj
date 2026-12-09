@@ -13,7 +13,7 @@ async function step(name,argv){const start=new Date().toISOString();const r=awai
  fs.writeFileSync(output+'/'+name+'.stdout',r.stdout);fs.writeFileSync(output+'/'+name+'.stderr',r.stderr);
  records.push({name,argv,start,end:new Date().toISOString(),rc:r.exitCode,signal:r.signal});fs.writeFileSync(output+'/results.json',JSON.stringify(records,null,2));console.log(name+' rc='+r.exitCode);return r.exitCode;}
 const hash=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-fs.writeFileSync(output+'/inputs.json',JSON.stringify({compiler,sdk,fixtures,checker,bounds,compilerSha256:hash(sdk+'/libexec/compiler/cjcj-stage1'),checkerSha256:hash(checker),
+fs.writeFileSync(output+'/inputs.json',JSON.stringify({compiler,sdk,fixtures,checker,bounds,compilerSha256:hash(sdk+'/bin/cjc'),checkerSha256:hash(checker),
  target:'aarch64-unknown-linux-gnu',semanticImports:sdk+'/modules/linux_x86_64_cjnative',nativeExecution:'NOT_RUN'},null,2));
 const c=await step('c-cross',['/usr/bin/clang','--target=aarch64-unknown-linux-gnu','-std=gnu11','-O0','-c',fixtures+'/hfa.c','-o',output+'/c.o']);
 const oracle=await step('c-oracle',['/usr/bin/clang','--target=aarch64-unknown-linux-gnu','-std=gnu11','-O0','-emit-llvm','-S',fixtures+'/hfa.c','-o',output+'/c.ll']);

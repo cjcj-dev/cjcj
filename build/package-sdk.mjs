@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {repo,parseCliArgs,sdkPlatform,RELEASE_TARGETS,crossTuples,run,runCapture,sha256File,extractSdkArchive,tar,
-  ensureDir,copyTree,rmrf,checkDarwinX64,linkCompilerRuntime,makeLauncher,installEntry} from './common.mjs';
+  ensureDir,copyTree,rmrf,installCjdb,installEnvsetup} from './common.mjs';
 
 const a=parseCliArgs(),out=path.resolve(a.out),version=a.version;
 if(!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version||''))throw Error('expected --version <SemVer>');
@@ -29,33 +29,17 @@ async function publish(){
   run('gh',['release','create',tag,'--verify-tag','--title',tag,'--generate-notes','--latest='+(a.latest===true?'true':'false'),
     ...(a.prerelease==='false'?[]:['--prerelease']),...(a.draft===true||a.draft==='true'?['--draft']:[]),...assets]);
 }
-function prepareEntries(sdk,p,work) {
-  const launcher=work+'/entry'+p.exe;makeLauncher(launcher,p);
-  const execLib=['.compiler-exec/runtime/lib/'+p.tuple,'.compiler-exec/lib/'+p.tuple,'.compiler-exec/third_party/llvm/'+p.llvmDirectory];
-  const libs=['runtime/lib/'+p.tuple,'lib/'+p.tuple,'third_party/llvm/'+p.llvmDirectory,'tools/lib',
-    ...(p.os==='win32'?['stdx/'+p.tuple+'/dynamic/stdx']:[])];
-  for(const rel of ['bin/cjc','bin/cjc-frontend','bin/cjcj-stage1','tools/bin/chir-dis'])
-    installEntry(sdk,rel+p.exe,'libexec/compiler/cjcj-stage1'+p.exe,[...execLib,...libs],launcher,p);
-  const tools=sdk+'/.target-tools/tools/bin';
-  if(fs.existsSync(tools))for(const name of fs.readdirSync(tools)){
-    const tool=name.replace(/\.exe$/,''),group=({LSPServer:'lsp'})[tool]||tool;
-    const dir='.target-tools/tools/'+group;
-    const privateBin=dir+'/bin/'+name;
-    const real=['cjlint','cjtrace-recover','cjhead'].includes(tool)&&fs.existsSync(sdk+'/'+privateBin)?privateBin:'.target-tools/tools/bin/'+name;
-    installEntry(sdk,'tools/bin/'+name,real,[dir+'/lib',...(tool==='cjlint'?[dir+'/runtime/lib/'+p.tuple]:[]),...libs],launcher,p);
+function assertCleanSdkLayout(sdk) {
+  for(const forbidden of ['.compiler-exec','.target-tools','libexec']){
+    if(fs.lstatSync(path.join(sdk,forbidden),{throwIfNoEntry:false}))throw Error('unexpected legacy SDK directory: '+forbidden);
   }
-  // Configure embedded Python before entry.cpp hands control to LLDB. Only
-  // cjdb gets this initializer; compiler and user processes keep their own env.
-  const file=work+'/cjdb.cpp',bin=work+'/cjdb'+p.exe;
-  fs.writeFileSync(file,'#include "entry.cpp"\n'+
-    'namespace { struct PythonHome { PythonHome() { auto sdk=self().parent_path().parent_path().parent_path(); auto py=sdk/"third_party/python";\n'+
-    '#ifdef _WIN32\nSetEnvironmentVariableW(L"PYTHONHOME",py.c_str()); SetEnvironmentVariableW(L"PYTHONPATH",(py/L"Lib/site-packages").c_str());\n'+
-    '#else\nsetenv("PYTHONHOME",py.c_str(),1); setenv("PYTHONPATH",(py/"lib/python3.11/site-packages").c_str(),1);\n#endif\n} } pythonHome; }\n');
-  const winCxx=process.platform==='win32'?'bin/clang++.exe':'bin/x86_64-w64-mingw32-clang++';
-  run(p.os==='win32'?path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN,winCxx):(process.env.CXX||'c++'),
-    ['-std=c++17','-O2','-I'+repo+'/build',file,'-o',bin,...(p.key==='darwin-x64'?['-arch','x86_64']:[]),...(p.os==='win32'?['-static','-lshell32']:[])]);
-  if(p.key==='darwin-x64')checkDarwinX64(bin,{thin:true});
-  installEntry(sdk,'tools/bin/cjdb'+p.exe,'third_party/llvm/bin/lldb'+p.exe,['third_party/python','third_party/python/lib',...libs],bin,p);
+  for(const dir of ['bin','tools/bin']){
+    const full=path.join(sdk,dir);
+    if(!fs.existsSync(full))continue;
+    for(const name of fs.readdirSync(full)){
+      if(name.endsWith('.entry'))throw Error('unexpected legacy entry recipe: '+dir+'/'+name);
+    }
+  }
 }
 function overlay(sdk,dirs,targets,p) {
   for(const cross of targets){
@@ -85,17 +69,15 @@ async function pack(){
   const p=sdkPlatform(t?.host||a.platform),source=path.resolve(a.sdk);
   ensureDir(out);const work=fs.mkdtempSync(path.join(path.dirname(out),'pack-')),sdk=work+'/cangjie';
   try{
-    copyTree(source,sdk,{filter:file=>!['.host','libexec/runtime'].includes(path.relative(source,file).split(path.sep).join('/'))});
-    linkCompilerRuntime(sdk);prepareEntries(sdk,p,work);
+    copyTree(source,sdk,{filter:file=>path.relative(source,file).split(path.sep)[0]!=='.host'});
+    installCjdb(sdk,p);
     const dirs=(a['cross-dir']||[]).map(d=>path.resolve(d));
     const targets=t?.cross??Object.keys(crossTuples).filter(k=>dirs.some(d=>fs.existsSync(d+'/modules/'+crossTuples[k]+'/std/std.core.cjo')));
     overlay(sdk,dirs,targets,p);
-    if(a['compiler-source']){
-      const base=path.resolve(a['compiler-source'],'utils/envsetup/llvm_'+(p.os==='win32'?'windows_x86_64':p.os));
-      for(const ext of p.os==='win32'?['sh','bat','ps1']:['sh'])copyTree(base+'.'+ext,sdk+'/envsetup.'+ext);
-    }
+    if(a['compiler-source'])installEnvsetup(sdk,a['compiler-source'],p);
     fs.accessSync(sdk+'/LICENSE');fs.accessSync(sdk+'/envsetup.sh');
-    if(p.os==='darwin')fs.appendFileSync(sdk+'/envsetup.sh','\nexport DYLD_LIBRARY_PATH="$CANGJIE_HOME/runtime/lib/'+p.tuple+':$CANGJIE_HOME/third_party/llvm/lib:$CANGJIE_HOME/tools/lib\${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"\n');
+    if(p.os==='win32'){fs.accessSync(sdk+'/envsetup.bat');fs.accessSync(sdk+'/envsetup.ps1');}
+    assertCleanSdkLayout(sdk);
     const [name,...checks]=filenames(t||{host:p.key,archiveKey:p.key}),archive=path.join(out,name);
     run(tar(),[...(p.os==='win32'?['--format','zip','-cf']:['-czf']),archive,'-C',work,'cangjie']);
     if(a['verify-relocated']){

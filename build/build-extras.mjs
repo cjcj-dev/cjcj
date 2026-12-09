@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import {loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,darwinStdTargetArgs,withDarwinWorkSdk,overlayDarwinStdTuple,parallelCompilerBudget,checkDarwinX64,homebrewPrefix,repo,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,jobs,run,runCapture,ensureDir,copyTree,rmrf,main} from './common.mjs';
+import {loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,darwinStdTargetArgs,withDarwinWorkSdk,overlayDarwinStdTuple,parallelCompilerBudget,checkDarwinX64,homebrewPrefix,repo,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,installEnvsetup,jobs,run,runCapture,ensureDir,copyTree,rmrf,main} from './common.mjs';
 
 const CJPM_DEBUG_ONLY_LINE=/^([ \t]*)if\(o\['build-type'\]==='debug'\)common\.push\('-g'\);(?=\r?$)(?!\r?\n[ \t]*else\b)/m;
 const CJPM_RELEASE_OPT_PATCHED="common.push(o['build-type']==='debug'?'-g':'-O2');";
@@ -42,6 +42,42 @@ export function patchWindowsFrontendCxxLibraries(toolsDir){
   return true;
 }
 
+const CJLINT_ANALYSIS_ROOT_BLOCK=/^([ \t]*)configuration\.executablePath = executable\r?\n\1\/\/ Keep the frontend's standard and third-party modules on the same SDK\.\r?\n\1let analysisRoot = if \(options\.modules\.isEmpty\(\)\) \{ options\.applicationRoot \} else \{ options\.modules \}\r?\n\1configuration\.cangjieHome = analysisRoot(?=\r?$)/m;
+const CJLINT_ANALYSIS_ROOT_GUARD=/let sdkCompiler = FileUtil\.JoinPath\(FileUtil\.JoinPath\(analysisRoot, "bin"\)/;
+
+// Upstream cjlint assumes <exe>/../../modules (a standalone install prefix)
+// instead of CANGJIE_HOME / <sdk>/modules when installed directly under
+// <sdk>/tools/bin/cjlint. Resolve -m -> CANGJIE_HOME -> applicationRoot ->
+// parent(applicationRoot) and bind executablePath to <analysisRoot>/bin/cjc.
+export function patchCjlintSdkAnalysisRoot(toolsDir){
+  const file=path.join(toolsDir,'packages/cjlint/src/FrontendPipeline.cj');
+  if(!fs.existsSync(file))return false;
+  const before=fs.readFileSync(file,'utf8');
+  if(CJLINT_ANALYSIS_ROOT_GUARD.test(before)||!CJLINT_ANALYSIS_ROOT_BLOCK.test(before))return false;
+  const eol=before.includes('\r\n')?'\r\n':'\n';
+  const next=before.replace(CJLINT_ANALYSIS_ROOT_BLOCK,(_,indent)=>[
+    `// Keep the frontend's standard and third-party modules on the same SDK.`,
+    `var analysisRoot = options.modules`,
+    `if (analysisRoot.isEmpty()) {`,
+    `    if (let Some(home) <- getVariable("CANGJIE_HOME")) {`,
+    `        if (exists(FileUtil.JoinPath(home, "modules"))) { analysisRoot = home }`,
+    `    }`,
+    `    if (analysisRoot.isEmpty()) {`,
+    `        analysisRoot = if (exists(FileUtil.JoinPath(options.applicationRoot, "modules"))) { options.applicationRoot } else { FileUtil.GetDirPath(options.applicationRoot) }`,
+    `    }`,
+    `}`,
+    `configuration.cangjieHome = analysisRoot`,
+    `@When[os == "Windows"]`,
+    `let sdkCompiler = FileUtil.JoinPath(FileUtil.JoinPath(analysisRoot, "bin"), "cjc.exe")`,
+    `@When[os != "Windows"]`,
+    `let sdkCompiler = FileUtil.JoinPath(FileUtil.JoinPath(analysisRoot, "bin"), "cjc")`,
+    `configuration.executablePath = if (exists(sdkCompiler)) { sdkCompiler } else { executable }`,
+  ].map(line=>indent+line).join(eol));
+  if(next===before)return false;
+  fs.writeFileSync(file,next);
+  return true;
+}
+
 const SHARED_LIB_FILE=/\.(?:dll|dylib|so(?:\.\d+)*)$/i;
 
 export function sdkProvidedSharedLibs(sdk,p){
@@ -51,61 +87,52 @@ export function sdkProvidedSharedLibs(sdk,p){
     'runtime/lib/'+p.tuple,
     'lib/'+p.tuple,
     'third_party/llvm/'+p.llvmDirectory,
-    'tools/lib',
-    ...(p.os==='win32'?['stdx/'+p.tuple+'/dynamic/stdx']:[]),
+    ...(p.os==='win32'?['bin','stdx/'+p.tuple+'/dynamic/stdx']:[]),
   ];
-  for(const rel of dirs){
-    const dir=path.join(sdk,rel);
-    if(!fs.existsSync(dir))continue;
+  const walk=(root,relDir='')=>{
+    const dir=relDir?path.join(root,relDir):root;
     for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
-      if(entry.isDirectory()||!SHARED_LIB_FILE.test(entry.name))continue;
+      const rel=relDir?relDir+'/'+entry.name:entry.name;
+      const full=path.join(dir,entry.name);
+      if(entry.isDirectory()){walk(root,rel);continue;}
+      if(!SHARED_LIB_FILE.test(entry.name))continue;
       try{
-        if(!fs.statSync(path.join(dir,entry.name)).isFile())continue;
+        if(!fs.statSync(full).isFile())continue;
       }catch{
         continue;
       }
-      provided.add(normalize(entry.name));
+      provided.add(normalize(rel));
     }
+  };
+  for(const rel of dirs){
+    const dir=path.join(sdk,rel);
+    if(fs.existsSync(dir))walk(dir);
   }
   return provided;
 }
 
 // Upstream cjcj-tools installs standalone runtime/LLVM shared libraries into
 // each tool prefix so tools can run outside an SDK. Inside the packaged SDK,
-// entry launchers already place the canonical SDK library directories on PATH
-// / LD_LIBRARY_PATH / DYLD_LIBRARY_PATH (package-sdk.mjs:35-36), so omit
-// redundant copies while retaining executables, configs, modules, truly
-// tool-private libraries, and cjlint's argv0-relative runtime marker.
-export function copyPrivateToolPayload(prefix,privateDir,sdk,p,name){
+// envsetup exposes the canonical SDK library directories, so only copy
+// genuinely tool-private libraries (e.g. cjprof JNI/Cangjie libs) into tools/lib.
+export function installToolLibraries(prefixLibDir,sdk,p){
+  if(!fs.existsSync(prefixLibDir))return;
   const provided=sdkProvidedSharedLibs(sdk,p);
   const normalize=file=>p.os==='win32'?file.toLowerCase():file;
-  const cjlintRuntimeRel=name==='cjlint'?'runtime/lib/'+p.tuple:null;
-  rmrf(privateDir);
-  copyTree(prefix,privateDir,{
-    filter:src=>{
-      const rel=path.relative(prefix,src).split(path.sep).join('/');
-      if(!rel)return true;
-      if(name==='lsp'&&rel==='bin/cangjie-lsp'+p.exe)return false;
-      if(cjlintRuntimeRel&&rel.startsWith(cjlintRuntimeRel+'/'))return false;
-      const dir=path.posix.dirname(rel),base=path.posix.basename(rel);
-      if((dir==='bin'||dir==='lib')&&!fs.lstatSync(src).isDirectory()&&SHARED_LIB_FILE.test(base)&&provided.has(normalize(base))){
-        return false;
-      }
-      return true;
-    },
-  });
-  if(cjlintRuntimeRel){
-    const srcRuntimeDir=path.join(prefix,cjlintRuntimeRel);
-    if(fs.existsSync(srcRuntimeDir)){
-      const dstRuntimeDir=path.join(privateDir,cjlintRuntimeRel);
-      ensureDir(dstRuntimeDir);
-      for(const entry of fs.readdirSync(srcRuntimeDir)){
-        const srcFile=path.join(srcRuntimeDir,entry);
-        const realFile=fs.realpathSync(srcFile);
-        if(fs.statSync(realFile).isFile())fs.copyFileSync(realFile,path.join(dstRuntimeDir,entry));
-      }
+  const dstRoot=path.join(sdk,'tools/lib');
+  const walk=(relDir='')=>{
+    const dir=relDir?path.join(prefixLibDir,relDir):prefixLibDir;
+    for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
+      const rel=relDir?relDir+'/'+entry.name:entry.name;
+      const src=path.join(dir,entry.name);
+      if(entry.isDirectory()){walk(rel);continue;}
+      if(SHARED_LIB_FILE.test(entry.name)&&(provided.has(normalize(rel))||provided.has(normalize(entry.name))))continue;
+      const dst=path.join(dstRoot,rel);
+      ensureDir(path.dirname(dst));
+      copyTree(src,dst);
     }
-  }
+  };
+  walk();
 }
 
 export function prepareToolsFrontend(sdk,work,p,env){
@@ -164,8 +191,7 @@ async function buildExtras(a){
 const p=sdkPlatform(a.platform),src=path.resolve(a.sources),sdk=path.resolve(a.sdk),host=path.resolve(a['host-sdk']||sdk);
 const work=path.resolve(a.work||sdk+'.extras'),env=cleanSdkEnvironment(sdk,p.key),py=await resolveHostPython(sdk),j=a.jobs||jobs;
 ensureDir(work);
-const setupSource=src+'/compiler/utils/envsetup/llvm_'+(p.os==='win32'?'windows_x86_64':p.os);
-for(const ext of p.os==='win32'?['sh','bat','ps1']:['sh'])copyTree(setupSource+'.'+ext,sdk+'/envsetup.'+ext);
+installEnvsetup(sdk,src+'/compiler',p);
 Object.assign(env,{CANGJIE_BUILD_JOBS:j,STDX_HOST_CANGJIE_HOME:sdk});
 for(const key of ['CFLAGS','CXXFLAGS'])env[key]=[env[key],'-ffile-prefix-map='+src+'=.','-fdebug-compilation-dir=.'].filter(Boolean).join(' ');
 if(p.os==='linux')Object.assign(env,{LDFLAGS:'-fuse-ld=lld',CC:'/usr/lib/llvm-15/bin/clang',CXX:'/usr/lib/llvm-15/bin/clang++'});
@@ -176,8 +202,7 @@ if(steps.includes('stdx')){
   const compilerInclude=requireCompilerInclude(a.include);
   const cross=darwinX64OnArm(p),budget=parallelCompilerBudget(p,jobs,process.env,undefined,a.jobs);
   const buildStdX=stage2=>{
-    // entry.cpp binds CANGJIE_HOME to the launcher's directory. The private
-    // stage2 copy must contain both tuples for host macros and target imports.
+    // The private stage2 copy must contain both tuples for host macros and target imports.
     const stdEnv=cross?cleanSdkEnvironment(stage2,'darwin-arm64',env):{...env};
     if(cross){
       overlayDarwinStdTuple(sdk,stage2,p.tuple);
@@ -214,21 +239,22 @@ if(steps.includes('tools')){
   const origin=p.os==='darwin'?'@loader_path':'$ORIGIN';
   const flags={
     cjpm:['-t','release','--jobs',j,...(p.os!=='win32'?['--set-rpath',origin+'/../../runtime/lib/'+p.tuple]:[])],
-    cjfmt:['-t','release','--jobs',j,'--cjpm-sdk',host],hle:['-t','release'],cjcov:['-t','release'],
-    'cjtrace-recover':['-t','release','--cangjie-sdk',sdk,'--mangle-source',repo+'/packages/mangle/src',...(p.os!=='win32'?['--set-rpath',origin+'/../lib']:[])],
+    cjfmt:['-t','release','--jobs',j,'--cjpm-sdk',sdk],hle:['-t','release'],cjcov:['-t','release'],
+    'cjtrace-recover':['-t','release','--cangjie-sdk',sdk,'--mangle-source',repo+'/packages/mangle/src',...(p.os!=='win32'?['--set-rpath',origin+'/../../runtime/lib/'+p.tuple]:[])],
     cjcompat:['--type','release','--sdk',sdk,'--compiler-source',repo,'--frontend-ref',sha,'--compiler-libs',toolCjo,'--runtime-config',rc,'--shim',shim,'--llvm',llvm,'--jobs',j,'--tools-revision',tsha],
   };
   if(['linux-x64','windows-x64'].includes(p.key)){
     const lombok=a.lombok||env.CJPROF_LOMBOK_JAR;
     if(!lombok||!fs.existsSync(lombok))throw Error('cjprof requires --lombok <jar>');
     Object.assign(flags,{
-      lsp:['--sdk',sdk,'--cjpm',host+'/tools/bin/cjpm'+p.exe,'--server','stdio','--jobs',j,'--frontend-packages',toolCjo,'--runtime-config',rc,'--json-build',p.os==='win32'?sdk+'/stdx':src+'/stdx/build_temp/build','--llvm-shim',shim,'--llvm-library',llvm],
+      lsp:['--sdk',sdk,'--cjpm',sdk+'/tools/bin/cjpm'+p.exe,'--server','stdio','--jobs',j,'--frontend-packages',toolCjo,'--runtime-config',rc,'--json-build',p.os==='win32'?sdk+'/stdx':src+'/stdx/build_temp/build','--llvm-shim',shim,'--llvm-library',llvm],
       cjhead:['--cjc',sdk+'/bin/cjc'+p.exe,'--frontend-dir',toolCjo,'--shim',shim,'--runtime-config',rc,'--llvm-lib',llvm,'--frontend-commit',sha,'--source-commit',tsha,'--runtime-dir',runtime,'--jobs',j],
-      cjlint:['--sdk',sdk,'--cjpm-sdk',host,'--analysis-sdk',sdk,'--frontend-source',repo,'--frontend-ref',sha,'--frontend-artifacts',toolCjo,'--frontend-runtime-object',rc,'--llvm-shim',shim,'--llvm-library',llvm,'--jobs',j],
+      cjlint:['--sdk',sdk,'--cjpm-sdk',sdk,'--analysis-sdk',sdk,'--frontend-source',repo,'--frontend-ref',sha,'--frontend-artifacts',toolCjo,'--frontend-runtime-object',rc,'--llvm-shim',shim,'--llvm-library',llvm,'--jobs',j],
       cjprof:['--sdk',sdk,'--jni-home',env.JAVA_HOME,'--runtime-header',sdk+'/runtime/include/Cangjie.h','--lombok-jar',path.resolve(lombok)],
     });
   }
-  const parser=sdk+'/tools/dtsparser';
+  const parser=work+'/dtsparser';
+  rmrf(parser);
   copyTree(tools+'/packages/hle/src/dtsparser',parser,{filter:f=>!f.endsWith('.cj')&&path.basename(f)!=='node_modules'});
   const npmCli=path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js');
   if(p.os==='win32')run(process.execPath,[npmCli,'install','--ignore-scripts','--no-package-lock','--no-audit','--no-fund'],{cwd:parser});
@@ -241,21 +267,19 @@ if(steps.includes('tools')){
     modules:{source:tools+'/packages/hle/src/dtsparser/package.json',version:tsha,path:parser+'/node_modules'},
     cjbind:{source:'cjbind',version:loadPins().toolchains.cjbind.version,path:path.resolve(a.cjbind)}}));
   if(p.os==='win32')patchWindowsFrontendCxxLibraries(tools);
+  patchCjlintSdkAnalysisRoot(tools);
   for(const [name,args] of Object.entries(flags)){
     if(name==='cjpm')patchCjpmReleaseOpt(tools);
     const prefix=work+'/install/'+name;
     const tool=(phase,extra)=>run(process.execPath,[tools+'/build.mjs',phase,'--tool',name,'--build-root',work+'/build',...(phase==='install'?['--prefix',prefix]:[]),'--',...extra],{cwd:tools,env});
     tool('build',args);tool('install',name==='cjlint'?['--analysis-sdk',sdk]:[]);
-    const privateDir=sdk+'/.target-tools/tools/'+name;
-    if(['cjlint','lsp','cjhead','cjtrace-recover'].includes(name))copyPrivateToolPayload(prefix,privateDir,sdk,p,name);
     const binary=name==='lsp'?'cangjie-lsp':name,publicName=name==='lsp'?'LSPServer':name;
     const installed=[binary,...(name==='hle'?['main']:[])].map(n=>prefix+'/bin/'+n+p.exe).find(f=>fs.existsSync(f));
     if(!installed)throw Error('missing installed '+name+' binary under '+prefix);
-    copyTree(installed,sdk+'/.target-tools/tools/bin/'+publicName+p.exe);
-    if(p.key==='darwin-x64')checkDarwinX64(sdk+'/.target-tools/tools/bin/'+publicName,{thin:true});
-    for(const part of ['config','lib','share'])if(fs.existsSync(prefix+'/'+part)&&(!['cjlint','lsp','cjhead','cjtrace-recover'].includes(name)||part==='config')){
-      copyTree(prefix+'/'+part,sdk+'/tools/'+part);if(name==='cjprof')copyTree(prefix+'/'+part,sdk+'/.target-tools/tools/'+part);
-    }
+    copyTree(installed,sdk+'/tools/bin/'+publicName+p.exe);
+    if(p.key==='darwin-x64')checkDarwinX64(sdk+'/tools/bin/'+publicName,{thin:true});
+    for(const part of ['config','share'])if(fs.existsSync(prefix+'/'+part))copyTree(prefix+'/'+part,sdk+'/tools/'+part);
+    installToolLibraries(prefix+'/lib',sdk,p);
   }
 
 }

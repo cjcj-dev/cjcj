@@ -39,8 +39,8 @@ async function run(label, sdk, argv) {
   return result.stdout + '\n' + result.stderr;
 }
 
-const compilerA = await digest(join(oldSdk, 'libexec/compiler/cjcj-stage1'));
-const compilerB = await digest(join(newSdk, 'libexec/compiler/cjcj-stage1'));
+const compilerA = await digest(join(oldSdk, 'bin/cjc'));
+const compilerB = await digest(join(newSdk, 'bin/cjc'));
 assert.notEqual(compilerA, compilerB, 'two actual compiler images');
 await writeFile(join(dir, 'compiler-sha256.json'), JSON.stringify({ compilerA, compilerB }) + '\n');
 assert.equal(await run('old-version', oldSdk, [join(oldSdk, 'bin/cjc'), '--version']),
