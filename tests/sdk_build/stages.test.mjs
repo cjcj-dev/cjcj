@@ -2575,13 +2575,15 @@ test('installCompilerBinaries isolates stage0 under cjc-stage0 and cleans it in 
   assert.equal(fs.readlinkSync(path.join(out,'bin/cjc-frontend')),'cjc-stage0');
   assert.equal(fs.readlinkSync(path.join(out,'tools/bin/chir-dis')),'../../bin/cjc-stage0');
 
-  // startStage carries cjc-stage0 + symlink so stage2 can run stage0 before replacing it.
+  // startStage carries cjc-stage0 + symlinks even when native ships a regular tools/bin/chir-dis.
   const next=path.join(dir,'stage2'),host=path.join(dir,'host'),native=path.join(dir,'native'),std=path.join(dir,'std');
   put(host+'/LICENSE');put(host+'/Open_Source_Software_Notice.docx');
-  put(native+'/third_party/llvm/lib/libLLVM-15.so');put(std+'/runtime/lib/'+tuple+'/libcangjie-runtime.so');
+  put(native+'/third_party/llvm/lib/libLLVM-15.so');put(native+'/tools/bin/chir-dis','native-chir-dis',0o755);
+  put(std+'/runtime/lib/'+tuple+'/libcangjie-runtime.so');
   startStage(out,host,native,std,next,p);
   assert.equal(fs.readFileSync(path.join(next,'bin/cjc-stage0'),'utf8'),'stage0-elf');
   assert.equal(fs.readlinkSync(path.join(next,'bin/cjc')),'cjc-stage0');
+  assert.equal(fs.readlinkSync(path.join(next,'tools/bin/chir-dis')),'../../bin/cjc-stage0');
 
   // stage2/stage3 replaces with direct bin/cjc and deletes bin/cjc-stage0.
   installCompilerBinaries(next,prod2,p,{seed:false});

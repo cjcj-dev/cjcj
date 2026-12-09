@@ -583,7 +583,10 @@ export function startStage(parent,host,native,std,out,p,{winToolchain=process.en
   // Carry the preceding stage's compiler binaries into the new stage directory.
   // They are replaced by the newly built compiler after cjpm build completes.
   for(const rel of ['bin/cjc'+p.exe,'bin/cjc-stage0'+p.exe,'bin/cjc-frontend'+p.exe,'tools/bin/chir-dis'+p.exe]){
-    if(sync.lstatSync(path.join(parent,rel),{throwIfNoEntry:false}))copyTree(path.join(parent,rel),path.join(out,rel));
+    if(sync.lstatSync(path.join(parent,rel),{throwIfNoEntry:false})){
+      rmrf(path.join(out,rel));
+      copyTree(path.join(parent,rel),path.join(out,rel));
+    }
   }
   if(p.os==='win32'&&isDirectory(path.join(parent,'bin'))){
     for(const name of sync.readdirSync(path.join(parent,'bin'))){
