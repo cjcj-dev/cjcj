@@ -128,19 +128,25 @@ export function buildWasmStdCore(
     run(...compilerInvocation(clang, args, env.CMAKE_C_COMPILER_LAUNCHER));
 
   const output = path.join(work, 'std.core');
-  run(path.join(sdk, 'bin', process.platform === 'win32' ? 'cjc.exe' : 'cjc'), [
-    target,
-    ...WASM_LOCAL_MODE_CJC_ARGS,
-    ...cjcArgs,
-    '--no-prelude',
-    '--no-sub-pkg',
-    '-p',
-    core,
-    '--output-type=staticlib',
-    '--disable-reflection',
-    `--output=${output}`,
-    '-V',
-  ]);
+  run(
+    ...compilerInvocation(
+      path.join(sdk, 'bin', process.platform === 'win32' ? 'cjc.exe' : 'cjc'),
+      [
+        target,
+        ...WASM_LOCAL_MODE_CJC_ARGS,
+        ...cjcArgs,
+        '--no-prelude',
+        '--no-sub-pkg',
+        '-p',
+        core,
+        '--output-type=staticlib',
+        '--disable-reflection',
+        `--output=${output}`,
+        '-V',
+      ],
+      env.CANGJIE_COMPILER_LAUNCHER,
+    ),
+  );
   const module = output + '.cjo';
   if (!fs.statSync(module).size || !fs.statSync(output).size)
     throw new Error('cjc did not produce both std.core outputs');
@@ -498,15 +504,21 @@ export function buildWasmStdFull({
       ];
       const errors = (out) =>
         (out.match(/error[^\n]*(\n[^\n]*){0,3}/g) || [out]).slice(0, 4).join(' | ').slice(0, 900);
-      let result = run(cjc, args, { cwd: pw, env });
+      let result = run(...compilerInvocation(cjc, args, env.CANGJIE_COMPILER_LAUNCHER), {
+        cwd: pw,
+        env,
+      });
       rec.opt = 'O2';
       if ((!result.ok || !fs.existsSync(out)) && fallbackOpt) {
         // Record the -O2 rejection verbatim, then build the package at the compiler's default
         // level so dependants can still be measured. Such a package is never reported as -O2.
         rec.o2Error = errors(result.out);
         result = run(
-          cjc,
-          args.filter((arg) => arg !== '-O2'),
+          ...compilerInvocation(
+            cjc,
+            args.filter((arg) => arg !== '-O2'),
+            env.CANGJIE_COMPILER_LAUNCHER,
+          ),
           { cwd: pw, env },
         );
         rec.opt = 'default';

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,8 +7,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { javaInteropBuildEnvironment } from '../../build/build-extras.mjs';
 import { pcre2Objects } from '../../build/build-stdlib.mjs';
-import { configureWindowsCpythonSccache, repo } from '../../build/common.mjs';
+import { configureWindowsCpythonSccache, loadPins, repo } from '../../build/common.mjs';
 import { patchCjprofBootstrap } from '../../build/extras/source-patches.mjs';
+import { installSccache, resolveSccacheSpec } from '../../build/install-sccache.mjs';
 
 const actionPath = './.github/actions/sccache';
 const succeeded = "${{ job.status == 'success' }}";
@@ -186,11 +188,14 @@ run(bootstrap);
   }
 });
 
-test('isolated Java interop builds inherit the launcher and sccache settings', () => {
+test('isolated Java interop builds inherit C/C++ and Cangjie launchers and sccache settings', () => {
   const base = { JAVA_HOME: '/jdk', CANGJIE_HOME: '/old-sdk' };
   const cache = {
     CMAKE_C_COMPILER_LAUNCHER: '/cache bin/sccache',
     CMAKE_CXX_COMPILER_LAUNCHER: '/cache bin/sccache',
+    CANGJIE_COMPILER_LAUNCHER: '/cache bin/sccache',
+    CMAKE_CANGJIE_COMPILER_LAUNCHER: '/cache bin/sccache',
+    CJPM_CJC_WRAPPER: '/cache bin/sccache',
     SCCACHE_DIR: '/cache',
   };
   const plain = javaInteropBuildEnvironment(base, '/sdk', '/work', 'LD_LIBRARY_PATH');
@@ -200,6 +205,100 @@ test('isolated Java interop builds inherit the launcher and sccache settings', (
     { ...plain, ...cache },
   );
 });
+
+test('cjcj-dev/sccache pin and installer verify SHA256, reject pre-existing/tampered files, and export Cangjie launchers',
+  { skip: process.platform !== 'linux' }, t => {
+    const pins = loadPins();
+    assert.equal(pins.toolchains.sccacheRepo, 'cjcj-dev/sccache');
+    assert.match(pins.toolchains.sccache, /^v\d+\.\d+\.\d+-cjcj\.\d+$/);
+    for (const [os, arch, key, triple] of [
+      ['Linux', 'X64', 'linux-x64', 'x86_64-unknown-linux-musl'],
+      ['Linux', 'ARM64', 'linux-aarch64', 'aarch64-unknown-linux-musl'],
+      ['macOS', 'ARM64', 'darwin-arm64', 'aarch64-apple-darwin'],
+      ['macOS', 'X64', 'darwin-x64', 'x86_64-apple-darwin'],
+      ['Windows', 'X64', 'windows-x64', 'x86_64-pc-windows-msvc'],
+    ]) {
+      const spec = resolveSccacheSpec({ pins, version: pins.toolchains.sccache, runnerOs: os, runnerArch: arch });
+      assert.equal(spec.platformKey, key);
+      assert.equal(spec.triple, triple);
+      assert.match(spec.expectedSha, /^[0-9a-f]{64}$/, key);
+      assert.equal(spec.url, `https://github.com/cjcj-dev/sccache/releases/download/${pins.toolchains.sccache}/sccache-${pins.toolchains.sccache}-${triple}.tar.gz`);
+    }
+    assert.throws(
+      () => resolveSccacheSpec({ pins, version: '../evil', runnerOs: 'Linux', runnerArch: 'X64' }),
+      /invalid sccache version tag/,
+    );
+
+    const { runs } = yaml(action);
+    const installStep = runs.steps.find(step => step.id === 'install');
+    const configScript = runs.steps.find(step => step.name.includes('Configure sccache')).run;
+    assert.match(installStep.run, /node build\/install-sccache\.mjs --version "\$SCCACHE_VERSION"/);
+    assert.doesNotMatch(installStep.run, /CJCJ_PINS_PATH|CJCJ_SCCACHE_DOWNLOAD_BASE/);
+    assert.match(configScript, /CANGJIE_COMPILER_LAUNCHER=\$SCCACHE_PATH/);
+    assert.match(configScript, /CMAKE_CANGJIE_COMPILER_LAUNCHER=\$SCCACHE_PATH/);
+
+    const dir = fixture(t);
+    const version = 'v0.21.0-cjcj.9';
+    const pkg = `sccache-${version}-x86_64-unknown-linux-musl`;
+    const stage = path.join(dir, 'stage', pkg);
+    fs.mkdirSync(stage, { recursive: true });
+    fs.writeFileSync(path.join(stage, 'sccache'), '#!/bin/sh\necho "sccache 0.21.0"\n', { mode: 0o755 });
+    const dist = path.join(dir, 'dist');
+    fs.mkdirSync(dist);
+    const archive = path.join(dist, `${pkg}.tar.gz`);
+    const tarRes = spawnSync('tar', ['-C', path.join(dir, 'stage'), '-czf', archive, pkg], { encoding: 'utf8' });
+    assert.equal(tarRes.status, 0, tarRes.stderr);
+    const sha = crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+
+    const testPins = {
+      toolchains: {
+        sccache: version,
+        sccacheRepo: 'cjcj-dev/sccache',
+        sccacheSha256: { 'linux-x64': sha },
+      },
+    };
+
+    const okTemp = path.join(dir, 'temp-ok');
+    const okEnv = path.join(dir, 'env-ok');
+    fs.mkdirSync(okTemp);
+    fs.writeFileSync(okEnv, '');
+    // Pre-create a stale/poisoned binary at the install destination: installer must wipe and verify SHA256.
+    const preExisting = path.join(okTemp, 'sccache-tool', pkg, pkg, 'sccache');
+    fs.mkdirSync(path.dirname(preExisting), { recursive: true });
+    fs.writeFileSync(preExisting, '#!/bin/sh\necho "poisoned 9.9.9"\n', { mode: 0o755 });
+
+    const installed = installSccache({
+      pins: testPins,
+      version,
+      runnerOs: 'Linux',
+      runnerArch: 'X64',
+      runnerTemp: okTemp,
+      githubEnv: okEnv,
+      downloadBase: `file://${dist}`,
+    });
+    assert.equal(installed.versionOut, 'sccache 0.21.0');
+    assert.match(fs.readFileSync(okEnv, 'utf8'), /^SCCACHE_PATH=.*\/sccache\n$/);
+
+    // Tamper 1 byte -> must fail closed on SHA256 verification even when destination already exists.
+    const bytes = fs.readFileSync(archive);
+    bytes[bytes.length - 1] ^= 0xff;
+    fs.writeFileSync(archive, bytes);
+    const badEnv = path.join(dir, 'env-bad');
+    fs.writeFileSync(badEnv, '');
+    assert.throws(
+      () => installSccache({
+        pins: testPins,
+        version,
+        runnerOs: 'Linux',
+        runnerArch: 'X64',
+        runnerTemp: okTemp,
+        githubEnv: badEnv,
+        downloadBase: `file://${dist}`,
+      }),
+      /sccache sha256 mismatch/,
+    );
+    assert.equal(fs.readFileSync(badEnv, 'utf8'), '');
+  });
 
 test('Windows CPython MSBuild sccache uses CLToolPath and rewrites ProgramDatabase to OldStyle', t => {
   const dir = fixture(t);

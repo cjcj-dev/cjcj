@@ -61,7 +61,9 @@ export function javaInteropBuildEnvironment(env, sdk, work, loader) {
   const home = env.JAVA_HOME;
   const cache = Object.fromEntries(
     Object.entries(env).filter(([key]) =>
-      key.startsWith('SCCACHE_') || /^CMAKE_(C|CXX)_COMPILER_LAUNCHER$/.test(key),
+      key.startsWith('SCCACHE_') ||
+      /^(?:CMAKE_(?:C|CXX|CANGJIE)|CANGJIE)_COMPILER_LAUNCHER$/.test(key) ||
+      key === 'CJPM_CJC_WRAPPER',
     ),
   );
   return {

@@ -7,7 +7,7 @@
     },
     "runtime": {
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
-      "sha": "2f9aa28919ac2e3b0e47e78b52f6fa82487957a8"
+      "sha": "b60b555911a7ad03348b7bf245f56d0ef812985a"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
@@ -15,11 +15,11 @@
     },
     "stdx": {
       "url": "https://github.com/cjcj-dev/cangjie-stdx.git",
-      "sha": "e173bb82e9f6fd3e1e51bfcf7322bd3e3aae5975"
+      "sha": "19fd585dae6683e9533cee9698901acc7dbfcf0d"
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",
-      "sha": "a281997857edca6c367fdc294454d9e951f5d726"
+      "sha": "12f7377e0895580da1384b06c2aff9d131e3787f"
     },
     "javaInterop": {
       "url": "https://gitcode.com/Cangjie/cangjie_multiplatform_interop.git",
@@ -105,7 +105,15 @@
   },
   "toolchains": {
     "node": "24.22.1",
-    "sccache": "v0.18.0",
+    "sccache": "v0.21.0-cjcj.9",
+    "sccacheRepo": "cjcj-dev/sccache",
+    "sccacheSha256": {
+      "linux-x64": "d48a6994ccde541903bb3a521e40980b01225132160a7fc053553a72c2b7f486",
+      "linux-aarch64": "db5d389833e16039aeebd5958164fd33feda0b15727e1658e011d785c673fd6c",
+      "darwin-arm64": "9c00476c2031f1dcc02b73fad5046c39264affeca3db793ffcc0cdd3dc552d49",
+      "darwin-x64": "48b250b50dbd3b8bf869e152b4737810d58589e8d420b3726b713a57190a2591",
+      "windows-x64": "d99885bd1dd0644453a41585d32cc341cc57f65c5c7ef12bb80add3c6cc1e9a2"
+    },
     "lombok": {
       "version": "1.18.36",
       "file": "lombok-1.18.36.jar",
