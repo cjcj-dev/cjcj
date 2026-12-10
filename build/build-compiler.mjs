@@ -674,20 +674,20 @@ function rewriteSinglePlatformLinkOption(text, platform, update) {
 export async function withUnixCompilerRpath(
   source,
   pkgPath,
+  platformName,
   platform,
-  hostPlatform,
   { seed = false, host, native, darwinSdk = null },
   build,
 ) {
   const before = await fs.readFile(pkgPath, 'utf8');
   let temp = null;
   try {
-    if (hostPlatform.os === 'linux') {
+    if (platform.os === 'linux') {
       const rpath = seed
-        ? path.join(host, 'runtime/lib', hostPlatform.tuple) +
+        ? path.join(host, 'runtime/lib', platform.tuple) +
           ':' +
           path.join(native, 'third_party/llvm/lib')
-        : '$ORIGIN/../runtime/lib/' + hostPlatform.tuple + ':$ORIGIN/../third_party/llvm/lib';
+        : '$ORIGIN/../runtime/lib/' + platform.tuple + ':$ORIGIN/../third_party/llvm/lib';
       if (/["\\\r\n]/.test(rpath)) throw Error('LINUX_RPATH_ARGUMENT ' + rpath);
       temp = path.join(source, '.native-link');
       rmrf(temp);
@@ -701,7 +701,7 @@ export async function withUnixCompilerRpath(
       // instead of parsing it as a compiler response file. Strip any pre-existing
       // Linux -rpath/--disable-new-dtags so installed bin/cjc only carries the
       // relocatable $ORIGIN rpath from linux-rpath.rsp.
-      const after = rewriteSinglePlatformLinkOption(before, platform, (value) => {
+      const after = rewriteSinglePlatformLinkOption(before, platformName, (value) => {
         const trimmed = stripLinuxRpathTokens(value.split(/\s+/).filter(Boolean)).join(' ');
         if (!trimmed) return '--export-dynamic ' + rspRef;
         return trimmed.startsWith('@')
@@ -709,14 +709,14 @@ export async function withUnixCompilerRpath(
           : trimmed + ' ' + rspRef;
       });
       await fs.writeFile(pkgPath, after);
-    } else if (hostPlatform.os === 'darwin') {
+    } else if (platform.os === 'darwin') {
       const desired = seed
         ? [
-            path.join(host, 'runtime/lib', hostPlatform.tuple),
+            path.join(host, 'runtime/lib', platform.tuple),
             path.join(native, 'third_party/llvm/lib'),
           ]
         : [
-            '@executable_path/../runtime/lib/' + hostPlatform.tuple,
+            '@executable_path/../runtime/lib/' + platform.tuple,
             '@executable_path/../third_party/llvm/lib',
           ];
       if (desired.some((entry) => /[\s"\r\n]/.test(entry)))
@@ -724,17 +724,17 @@ export async function withUnixCompilerRpath(
       const oldLlvm = '${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib';
       const newLlvm = path.join(native, 'third_party/llvm/lib/libLLVM.dylib');
       if (!seed && darwinSdk) {
-        if (!effectiveLinkOptions(before, platform).includes(oldLlvm))
+        if (!effectiveLinkOptions(before, platformName).includes(oldLlvm))
           throw Error('missing Darwin LLVM link input');
         if (/[\s"\r\n]/.test(newLlvm)) throw Error('DARWIN_LLVM_ARGUMENT ' + newLlvm);
       }
       const rpathArgs = desired.flatMap((dir) => ['-rpath', dir]);
-      const rewritten = rewriteEffectiveLinkOptions(before, platform, (value) =>
+      const rewritten = rewriteEffectiveLinkOptions(before, platformName, (value) =>
         stripRpathPairs(value.split(/\s+/).filter(Boolean))
           .map((token) => (!seed && darwinSdk && token === oldLlvm ? newLlvm : token))
           .join(' '),
       );
-      const after = rewriteSinglePlatformLinkOption(rewritten, platform, (value) => {
+      const after = rewriteSinglePlatformLinkOption(rewritten, platformName, (value) => {
         const tokens = value.split(/\s+/).filter(Boolean);
         return [...tokens, ...rpathArgs].join(' ');
       });
@@ -935,16 +935,16 @@ async function assemble(options) {
   return assembleStage(options);
 }
 async function assembleStage(options, crossSdk) {
-  const stagePlatform = sdkPlatform(options.platform);
-  const platform = stagePlatform.platform;
+  const platform = sdkPlatform(options.platform);
+  const platformName = platform.platform;
   const seed = options.stage === 'stage0';
   const incremental = Boolean(options.incremental);
   if (!['stage0', 'stage2', 'stage3', 'installed'].includes(options.stage))
     throw Error('invalid compiler stage ' + options.stage);
   if (incremental && seed) throw Error('--incremental is not supported for stage0');
-  const darwinSdk = crossSdk && darwinX64OnArm(stagePlatform) ? crossSdk : null;
-  const winCrossSdk = crossSdk && winX64OnLinux(stagePlatform) ? crossSdk : null;
-  const crossTarget = darwinSdk || winCrossSdk ? HOST_TRIPLES[platform] : null;
+  const darwinSdk = crossSdk && darwinX64OnArm(platform) ? crossSdk : null;
+  const winCrossSdk = crossSdk && winX64OnLinux(platform) ? crossSdk : null;
+  const crossTarget = darwinSdk || winCrossSdk ? HOST_TRIPLES[platformName] : null;
   const host = path.resolve(options['host-sdk'] || options.sdk);
   const parent = path.resolve(options.sdk || host);
   const out = path.resolve(options.out);
@@ -955,9 +955,9 @@ async function assembleStage(options, crossSdk) {
   const rebuild = options.stage === 'installed';
   const std = !seed && !rebuild ? path.resolve(options.std) : null;
   const sdk = crossSdk || (std ? out : parent);
-  const hostPlatform = darwinSdk ? 'darwin-arm64' : winCrossSdk ? 'linux-x64' : platform;
-  const hostExe = crossSdk ? '' : stagePlatform.exe;
-  const budget = compilerStageBudget(options.stage, stagePlatform, options.jobs);
+  const hostPlatformKey = darwinSdk ? 'darwin-arm64' : winCrossSdk ? 'linux-x64' : platformName;
+  const hostExe = crossSdk ? '' : platform.exe;
+  const budget = compilerStageBudget(options.stage, platform, options.jobs);
   if (
     [parent, host, native, std]
       .filter(Boolean)
@@ -966,12 +966,12 @@ async function assembleStage(options, crossSdk) {
     throw Error('stage requires a separate output');
   if (sync.existsSync(out) && sync.readdirSync(out).length)
     throw Error('stage output must be empty: ' + out);
-  const win = stagePlatform.os === 'win32';
+  const win = platform.os === 'win32';
   const mingw = process.env.CJCJ_WINDOWS_TOOLCHAIN || process.env.MINGW_PATH;
   if (darwinSdk) {
-    overlayDarwinStdTuple(std, sdk, stagePlatform.tuple);
+    overlayDarwinStdTuple(std, sdk, platform.tuple);
     copyTree(std + '/third_party/flatbuffers/modules', sdk + '/third_party/flatbuffers/modules');
-    installNative(native, out, stagePlatform);
+    installNative(native, out, platform);
     copyTree(std, out);
     for (const file of ['LICENSE', 'Open_Source_Software_Notice.docx'])
       copyTree(parent + '/' + file, out + '/' + file);
@@ -980,10 +980,10 @@ async function assembleStage(options, crossSdk) {
       throw Error(
         'CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Linux->Windows stage3 cross-build',
       );
-    overlayDarwinStdTuple(std, sdk, stagePlatform.tuple);
+    overlayDarwinStdTuple(std, sdk, platform.tuple);
     copyTree(std + '/third_party/flatbuffers/modules', sdk + '/third_party/flatbuffers/modules');
     stageWindowsMingwLib(path.join(sdk, 'third_party/mingw/lib'), mingw);
-    installNative(native, out, stagePlatform, mingw);
+    installNative(native, out, platform, mingw);
     const winBaseHost = options['windows-host'] ? path.resolve(options['windows-host']) : null;
     if (
       winBaseHost &&
@@ -997,12 +997,11 @@ async function assembleStage(options, crossSdk) {
     const legalSrc = winBaseHost || parent;
     for (const file of ['LICENSE', 'Open_Source_Software_Notice.docx'])
       copyTree(legalSrc + '/' + file, out + '/' + file);
-  } else if (std)
-    startStage(parent, host, native, std, out, stagePlatform, { winToolchain: mingw });
+  } else if (std) startStage(parent, host, native, std, out, platform, { winToolchain: mingw });
   const commit = runCapture('git', ['-C', source, 'rev-parse', 'HEAD']).trim();
   const shim = 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
   const env = {
-    ...cleanSdkEnvironment(seed ? host : sdk, hostPlatform),
+    ...cleanSdkEnvironment(seed ? host : sdk, hostPlatformKey),
     CJCJ_COMMIT: commit,
     cjHeapSize: budget.cjHeapSize,
     ...(darwinSdk ? { CJCJ_TARGET_ARCH: 'x86_64' } : {}),
@@ -1069,27 +1068,26 @@ async function assembleStage(options, crossSdk) {
       }
       const rootText = saved[0][1].toString();
       const pkgText = saved[2][1].toString();
-      const so =
-        host + '/runtime/lib/' + stagePlatform.tuple + '/libcangjie-runtime' + stagePlatform.shared;
+      const so = host + '/runtime/lib/' + platform.tuple + '/libcangjie-runtime' + platform.shared;
       const supports =
         win ||
-        runCapture('nm', [...(stagePlatform.os === 'linux' ? ['-D'] : ['-gU']), so]).includes(
+        runCapture('nm', [...(platform.os === 'linux' ? ['-D'] : ['-gU']), so]).includes(
           'CJ_MRT_CjRuntimeInitWithConfigV1',
         );
       if (!win) {
         const lib = path.join(
           native,
           'third_party/llvm',
-          stagePlatform.llvmDirectory,
-          stagePlatform.llvmLibrary,
+          platform.llvmDirectory,
+          platform.llvmLibrary,
         );
-        const linkFile = path.join(source, 'runtime_shim', 'h1-' + stagePlatform.llvmLibrary);
+        const linkFile = path.join(source, 'runtime_shim', 'h1-' + platform.llvmLibrary);
         await fs.symlink(lib, linkFile);
         link = linkFile;
         await fs.writeFile(
           pkg,
           h1PackageLinkOptions(pkgText, {
-            platform,
+            platform: platformName,
             source,
             linkFile: link,
             llvmLibraryFile: lib,
@@ -1099,11 +1097,11 @@ async function assembleStage(options, crossSdk) {
       }
       await fs.writeFile(manifest, withSeedOptimization(rootText));
       copyTree(path.join(native, shim), source + '/runtime_shim/cjselfhost_llvmshim.o');
-      const compileEnv = shimCompileEnvironment(process.env, stagePlatform.os);
+      const compileEnv = shimCompileEnvironment(process.env, platform.os);
       const pic = win ? [] : ['-fPIC'];
       // Historical H1 checkouts predate the standalone backend.
-      if (effectiveLinkOptions(pkgText, platform).includes(backendObject)) {
-        const cxx = env.CXX || shimCxx(compileEnv, stagePlatform.os);
+      if (effectiveLinkOptions(pkgText, platformName).includes(backendObject)) {
+        const cxx = env.CXX || shimCxx(compileEnv, platform.os);
         const cache = env.CMAKE_CXX_COMPILER_LAUNCHER;
         run(
           cache || cxx,
@@ -1129,7 +1127,7 @@ async function assembleStage(options, crossSdk) {
         ...(h1HeapDefaultsBuild({
           workspaceText: rootText,
           packageText: pkgText,
-          platform,
+          platform: platformName,
           sourcePresent: sync.existsSync(heap),
         })
           ? ['cjc_heap_defaults']
@@ -1161,7 +1159,7 @@ async function assembleStage(options, crossSdk) {
         h1MimallocBuild({
           workspaceText: rootText,
           packageText: pkgText,
-          platform,
+          platform: platformName,
           sourcePresent: sync.existsSync(mimallocSrc),
         })
       ) {
@@ -1169,7 +1167,7 @@ async function assembleStage(options, crossSdk) {
         const cache = env.CMAKE_C_COMPILER_LAUNCHER;
         const mimallocFlags = disableMimalloc
           ? ['-DCJCJ_DISABLE_MIMALLOC=1']
-          : stagePlatform.os === 'darwin'
+          : platform.os === 'darwin'
             ? [
                 '-DMI_MALLOC_OVERRIDE=1',
                 '-DMI_OSX_ZONE=1',
@@ -1227,7 +1225,7 @@ async function assembleStage(options, crossSdk) {
     let cjpmStageDir = null;
     let cjpmEnv = cjpmBuildEnvironment(
       options.stage,
-      cleanSdkEnvironment(seed ? host : sdk, hostPlatform, env, host),
+      cleanSdkEnvironment(seed ? host : sdk, hostPlatformKey, env, host),
     );
     // Native Windows stage3 runs official host cjpm.exe (H) against stage2 cjc.exe (R).
     // Stage H runtime DLLs beside a temporary cjpm.exe copy so PATH serves R to cjc.exe.
@@ -1236,11 +1234,11 @@ async function assembleStage(options, crossSdk) {
       rmrf(cjpmStageDir);
       ensureDir(cjpmStageDir);
       copyTree(cjpm, path.join(cjpmStageDir, 'cjpm.exe'));
-      copyWindowsHostRuntimeDlls(host, cjpmStageDir, stagePlatform);
+      copyWindowsHostRuntimeDlls(host, cjpmStageDir, platform);
       cjpm = path.join(cjpmStageDir, 'cjpm.exe');
       cjpmEnv = cjpmBuildEnvironment(
         options.stage,
-        cleanSdkEnvironment(sdk, hostPlatform, env, sdk),
+        cleanSdkEnvironment(sdk, hostPlatformKey, env, sdk),
       );
     }
     // cjpm --incremental checks exe existence without hashing external runtime_shim/*.o
@@ -1269,8 +1267,8 @@ async function assembleStage(options, crossSdk) {
         await withUnixCompilerRpath(
           source,
           pkg,
+          platformName,
           platform,
-          stagePlatform,
           { seed, host, native, darwinSdk },
           build,
         );
@@ -1313,15 +1311,15 @@ async function assembleStage(options, crossSdk) {
     ]);
   }
   if (seed) {
-    copyHost(host, out, stagePlatform);
-    installNative(native, out, stagePlatform, mingw);
+    copyHost(host, out, platform);
+    installNative(native, out, platform, mingw);
   } else if (rebuild) copyTree(parent, out);
   if (options.runtime) {
     const rt = path.resolve(options.runtime);
     for (const rel of ['lib', 'runtime']) copyTree(rt + '/' + rel, out + '/' + rel);
     if (sync.existsSync(rt + '/include')) copyTree(rt + '/include', out + '/runtime/include');
   }
-  installCompilerBinaries(out, product, stagePlatform, { seed, host, mingw });
+  installCompilerBinaries(out, product, platform, { seed, host, mingw });
   if (!seed) {
     const cjo = out + '/share/cjcj/cjo';
     rmrf(cjo);

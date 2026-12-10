@@ -1250,12 +1250,12 @@ function verifyEnvsetup(sdk, platform, work) {
 
 async function test(options, work) {
   const sdk = path.resolve(options.sdk);
-  const hostPlatform = sdkPlatform(options.platform);
-  const platform = hostPlatform.platform;
-  const env = cleanSdkEnvironment(sdk, hostPlatform.key);
-  if (hostPlatform.os === 'win32') env.cjStackSize = '64MB';
-  const cjc = path.join(sdk, 'bin/cjc' + hostPlatform.exe);
-  const cjpm = path.join(sdk, 'tools/bin/cjpm' + hostPlatform.exe);
+  const platform = sdkPlatform(options.platform);
+  const platformName = platform.platform;
+  const env = cleanSdkEnvironment(sdk, platform.key);
+  if (platform.os === 'win32') env.cjStackSize = '64MB';
+  const cjc = path.join(sdk, 'bin/cjc' + platform.exe);
+  const cjpm = path.join(sdk, 'tools/bin/cjpm' + platform.exe);
   const python = await resolveHostPython(sdk);
   const opts = { cwd: work, env };
   if (options.mode === 'smoke') {
@@ -1268,13 +1268,13 @@ async function test(options, work) {
     for (const [index, file] of Object.keys(smokeSources)
       .filter((name) => name.startsWith('0'))
       .entries()) {
-      const binary = path.join(work, path.basename(file, '.cj') + hostPlatform.exe);
+      const binary = path.join(work, path.basename(file, '.cj') + platform.exe);
       run(cjc, [file, '-o', binary], opts);
       assert.equal(runCapture(binary, [], opts).trim(), expected[index], file);
       console.log('PASS smoke ' + file);
     }
     const macros = work + '/macro_demo';
-    const app = macros + '/app/sample' + hostPlatform.exe;
+    const app = macros + '/app/sample' + platform.exe;
     run(cjc, ['--compile-macro', 'def.cj'], { cwd: macros + '/mymacros', env });
     run(cjc, ['main.cj', '--import-path', macros, '-o', app], { cwd: macros + '/app', env });
     assert.equal(runCapture(app, [], opts).trim().replaceAll('\r\n', '\n'), 'tick\ntick');
@@ -1284,9 +1284,9 @@ async function test(options, work) {
       cwd: repo,
     });
   } else if (options.mode === 'installed') {
-    verifyEnvsetup(sdk, hostPlatform, work);
+    verifyEnvsetup(sdk, platform, work);
     await fs.writeFile(work + '/hello.cj', 'main() { println("Hello, Cangjie") }\n');
-    const bin = work + '/hello' + hostPlatform.exe;
+    const bin = work + '/hello' + platform.exe;
     run(cjc, ['hello.cj', '-o', bin], opts);
     assert.equal(runCapture(bin, [], opts).trim(), 'Hello, Cangjie');
     ensureDir(work + '/src');
@@ -1300,24 +1300,25 @@ async function test(options, work) {
     );
     run(cjpm, ['build', '-j', jobs], opts);
     assert.equal(
-      runCapture(work + '/target/release/bin/main' + hostPlatform.exe, [], opts).trim(),
+      runCapture(work + '/target/release/bin/main' + platform.exe, [], opts).trim(),
       'Hello, Cangjie',
     );
-    await macroInstall({ sdk, work, platform });
-    if (sync.existsSync(sdk + '/stdx')) await precompiledStdxMacros({ sdk, work, platform });
-    if (hostPlatform.os === 'linux') {
-      await verifyInstalledRegex({ sdk, work, platform });
+    await macroInstall({ sdk, work, platform: platformName });
+    if (sync.existsSync(sdk + '/stdx'))
+      await precompiledStdxMacros({ sdk, work, platform: platformName });
+    if (platform.os === 'linux') {
+      await verifyInstalledRegex({ sdk, work, platform: platformName });
       if (options['language-inputs'])
-        await installedLanguage(options['language-inputs'], sdk, hostPlatform, work, env);
+        await installedLanguage(options['language-inputs'], sdk, platform, work, env);
     }
     if (
-      hostPlatform.key === 'linux-x64' &&
+      platform.key === 'linux-x64' &&
       env.JAVA_HOME &&
       sync.existsSync(sdk + '/lib/library-loader.jar') &&
       /^javac 17(?:\.|$)/.test(runCapture(env.JAVA_HOME + '/bin/javac', ['-version']).trim())
     )
       await verifyInstalledJava(sdk, work, env.JAVA_HOME);
-    const cjdb = sdk + '/tools/bin/cjdb' + hostPlatform.exe;
+    const cjdb = sdk + '/tools/bin/cjdb' + platform.exe;
     if (sync.existsSync(cjdb)) {
       const clean = { ...env };
       delete clean.PYTHONHOME;
@@ -1338,7 +1339,7 @@ async function test(options, work) {
         await fs.realpath(sdk + '/third_party/python'),
       );
     }
-    if (hostPlatform.os === 'win32') {
+    if (platform.os === 'win32') {
       run(
         process.execPath,
         [
@@ -1349,7 +1350,7 @@ async function test(options, work) {
         opts,
       );
       if (sync.existsSync(sdk + '/tools/bin/LSPServer.exe'))
-        await consumeInstalledLspMacro({ sdk, work, platform, env });
+        await consumeInstalledLspMacro({ sdk, work, platform: platformName, env });
       if (sync.existsSync(sdk + '/tools/bin/cjlint.exe')) await consumeWindowsLint(sdk, work, env);
       if (sync.existsSync(sdk + '/tools/bin/cjprof.exe'))
         await consumeWindowsProfiler(sdk, work, env);
@@ -1407,7 +1408,7 @@ async function test(options, work) {
   } else if (options.mode === 'packages') {
     const tree = path.resolve(options.repo || repo);
     const fixture = work + '/objc';
-    const producer = sdk + '/bin/cjc' + hostPlatform.exe;
+    const producer = sdk + '/bin/cjc' + platform.exe;
     const tmp = path.join(work, 'tmp');
     ensureDir(tmp);
     env.TMPDIR = tmp;
