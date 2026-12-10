@@ -23,7 +23,9 @@ export function compilerHeap(
   // The bootstrap runtime falls back to 256 MB if the requested heap exceeds RAM.
   const large = !bootstrap && totalMemory > 20 * GiB;
   // Leave room for native compiler allocations on small self-hosted-compiler workers.
-  const ratio = bootstrap ? 0.94 : large ? 0.8 : 0.75;
+  let ratio = 0.75;
+  if (bootstrap) ratio = 0.94;
+  else if (large) ratio = 0.8;
   const mb = Math.max(4, Math.min(large ? 49152 : 15360, Math.floor((totalMemory * ratio) / MiB)));
   return {
     cjHeapSize: explicit || `${mb}MB`,

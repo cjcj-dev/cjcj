@@ -140,21 +140,38 @@ if (win) {
   );
 }
 const bin = win ? path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN, 'bin') : null;
-const cc = win ? bin + '/clang.exe' : mac ? '/usr/bin/clang' : 'clang';
-const cxx = win ? bin + '/clang++.exe' : mac ? '/usr/bin/clang++' : 'clang++';
+function hostCompiler(name) {
+  if (win) return `${bin}/${name}.exe`;
+  if (mac) return `/usr/bin/${name}`;
+  return name;
+}
+// System directory holding the libedit that LLDB links against (none on Windows).
+function systemLibeditDirectory() {
+  if (win) return null;
+  if (mac) return '/usr/lib';
+  return '/usr/lib/' + (platform.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu';
+}
+function pythonLibrarySuffix() {
+  if (win) return '/libs/python311.lib';
+  if (mac) return '/lib/libpython3.11.dylib';
+  return '/lib/libpython3.11.so';
+}
+function compilerRtBuiltins() {
+  if (mac) return ['libclang_rt.osx.a'];
+  if (platform.arch === 'x64') return ['libclang_rt-builtins.a'];
+  return [];
+}
+const cc = hostCompiler('clang');
+const cxx = hostCompiler('clang++');
 const pyExe = python + (win ? '/python.exe' : '/bin/python3');
-const edit = win
-  ? null
-  : mac
-    ? '/usr/lib'
-    : '/usr/lib/' + (platform.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu';
+const libeditDirectory = systemLibeditDirectory();
 const env = {
   ...nativeBuildEnvironment(platform),
   TARGET_PYTHON_PATH: python,
   CMAKE_BUILD_PARALLEL_LEVEL: jobsCount,
 };
 env.PATH = [bin, python + (win ? '' : '/bin'), env.PATH].filter(Boolean).join(path.delimiter);
-if (!win) env[platform.loader] = [python + '/lib', edit].join(':');
+if (!win) env[platform.loader] = [python + '/lib', libeditDirectory].join(':');
 const conf = runCapture(
   pyExe,
   [
@@ -167,9 +184,7 @@ const conf = runCapture(
 const pyArgs = [
   '-DPython3_EXECUTABLE=' + pyExe,
   '-DPython3_INCLUDE_DIR=' + python + (win ? '/include' : '/include/python3.11'),
-  '-DPython3_LIBRARY=' +
-    python +
-    (win ? '/libs/python311.lib' : mac ? '/lib/libpython3.11.dylib' : '/lib/libpython3.11.so'),
+  '-DPython3_LIBRARY=' + python + pythonLibrarySuffix(),
 ];
 const launch = [
   '-DCMAKE_C_COMPILER_LAUNCHER=' + (env.CMAKE_C_COMPILER_LAUNCHER || ''),
@@ -335,11 +350,11 @@ if (!win) {
     fs.accessSync(file);
   }
 }
-if (edit)
+if (libeditDirectory)
   for (const name of fs
-    .readdirSync(edit)
+    .readdirSync(libeditDirectory)
     .filter((name) => (mac ? /^libedit.*\.dylib$/.test(name) : /^libedit\.so(\.|$)/.test(name))))
-    copyTree(path.join(edit, name), native + '/lib/' + name);
+    copyTree(path.join(libeditDirectory, name), native + '/lib/' + name);
 if (mac) {
   const lib = pyOut + '/lib/libpython3.11.dylib';
   run('install_name_tool', ['-id', '@rpath/libpython3.11.dylib', lib]);
@@ -500,7 +515,7 @@ if (platform.os === 'linux')
     if (/NEEDED.*libxml2/.test(runCapture('readelf', ['-d', file])))
       throw Error('unexpected libxml2 dependency: ' + file);
 for (const name of [
-  ...(mac ? ['libclang_rt.osx.a'] : platform.arch === 'x64' ? ['libclang_rt-builtins.a'] : []),
+  ...compilerRtBuiltins(),
   'libclang_rt-profile.a',
   ...(win ? [] : ['libclang_rt.fuzzer_no_main.a']),
 ])

@@ -186,9 +186,9 @@ export function buildWasmStdCore(
   fs.renameSync(output, archive);
   // Keep the existing std.core archive member order, including SIMD_support.o.
   // Fold ASCII case explicitly so the build host's collation cannot change it.
-  const compare = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
   objects.sort(
-    (left, right) => compare(left.toLowerCase(), right.toLowerCase()) || compare(left, right),
+    (left, right) =>
+      compareCodeUnits(left.toLowerCase(), right.toLowerCase()) || compareCodeUnits(left, right),
   );
   run(llvmAr, ['rs', archive, ...objects]);
   return { archive, module };
@@ -225,6 +225,13 @@ export function wasiNativeSources(files) {
   return cs.filter((file) => !replaced.has(file)).sort();
 }
 
+// Locale-independent ordering by UTF-16 code units.
+function compareCodeUnits(left, right) {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 export function archiveName(pkg) {
   return `libcangjie-${pkg.replace(/^std\./, 'std-').replace(/^std$/, 'std')}.a`;
 }
@@ -234,7 +241,7 @@ export function discoverPackages(stdRoot) {
   (function walk(dir) {
     const entries = fs
       .readdirSync(dir, { withFileTypes: true })
-      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+      .sort((left, right) => compareCodeUnits(left.name, right.name));
     const files = entries
       .filter((entry) => entry.isFile() && entry.name.endsWith('.cj'))
       .map((entry) => entry.name);
@@ -830,7 +837,8 @@ export function stdlibBuildFlags(stage, cross) {
   return flags;
 }
 export function requiredStdOutputs({ stage, cross, tuple, shared, os, include }) {
-  const suffix = cross ? (cross.startsWith('ios') ? '.dylib' : '.so') : shared;
+  let suffix = shared;
+  if (cross) suffix = cross.startsWith('ios') ? '.dylib' : '.so';
   const modules = 'modules/' + tuple + '/std/';
   return [
     modules + 'std.core.cjo',
@@ -1087,7 +1095,9 @@ async function buildStdPass(options, crossSdk) {
     copySource(src + '/' + from, stdlib + '/third_party/' + to);
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
   const runtimeFirst = ['runtime/lib/' + tuple, 'lib/' + tuple];
-  const hostKey = darwinSdk ? 'darwin-arm64' : winCrossSdk ? 'linux-x64' : platform.key;
+  let hostKey = platform.key;
+  if (darwinSdk) hostKey = 'darwin-arm64';
+  else if (winCrossSdk) hostKey = 'linux-x64';
   const env = stdlibBuildEnvironment(sdk, hostKey, { cjHeapSize, jobs: jobCount });
   const mingw = process.env.CJCJ_WINDOWS_TOOLCHAIN || process.env.MINGW_PATH;
   if (crossSdk) {

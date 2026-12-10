@@ -146,12 +146,11 @@ async function buildExtras(options) {
     options.only || 'stdx,tools' + (platform.key === 'linux-x64' ? ',java-interop' : '')
   ).split(',');
   if (steps.includes('stdx')) {
-    const opensslRaw =
-      platform.os === 'linux'
-        ? '/usr/lib/' + (platform.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu'
-        : platform.os === 'win32'
-          ? env.CJCJ_NATIVE_OPENSSL_LIB
-          : env.CJCJ_NATIVE_OPENSSL_LIB || homebrewPrefix() + '/opt/openssl@3/lib';
+    let opensslRaw;
+    if (platform.os === 'linux')
+      opensslRaw = '/usr/lib/' + (platform.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu';
+    else if (platform.os === 'win32') opensslRaw = env.CJCJ_NATIVE_OPENSSL_LIB;
+    else opensslRaw = env.CJCJ_NATIVE_OPENSSL_LIB || homebrewPrefix() + '/opt/openssl@3/lib';
     const openssl =
       platform.os === 'win32'
         ? stageWindowsOpenSslPrefix(opensslRaw, work + '/openssl-win')
@@ -173,6 +172,9 @@ async function buildExtras(options) {
       run(py, ['-I', 'build.py', 'clean'], opts);
       // stdx/build.py:481-512 searches PATH for clang/clang++ unless --target-toolchain
       // is set; select Apple /usr/bin rather than the SDK's LLVM 15 clang++ on native Darwin.
+      let stdxTargetArgs = [];
+      if (cross) stdxTargetArgs = darwinStdTargetArgs(stdEnv);
+      else if (platform.os === 'darwin') stdxTargetArgs = ['--target-toolchain', '/usr/bin'];
       run(
         py,
         [
@@ -181,11 +183,7 @@ async function buildExtras(options) {
           'build',
           '-t',
           'release',
-          ...(cross
-            ? darwinStdTargetArgs(stdEnv)
-            : platform.os === 'darwin'
-              ? ['--target-toolchain', '/usr/bin']
-              : []),
+          ...stdxTargetArgs,
           '--include=' + compilerInclude,
           '--target-lib=' + openssl,
           '--jobs',

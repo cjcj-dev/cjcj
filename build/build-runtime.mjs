@@ -102,7 +102,9 @@ function buildNativeRuntime() {
     version,
   ];
   const arch = tuple.includes('aarch64') ? 'aarch64' : 'x86_64';
-  const suffix = windows ? '.dll' : ios || (!cross && platform.os === 'darwin') ? '.dylib' : '.so';
+  let suffix = '.so';
+  if (windows) suffix = '.dll';
+  else if (ios || (!cross && platform.os === 'darwin')) suffix = '.dylib';
   const toolchain = path.join(work, 'runtime.cmake');
   if (!cross) {
     let cmake = windows ? 'cmake_minimum_required(VERSION 3.29)\nset(CMAKE_LINKER_TYPE LLD)\n' : '';
@@ -224,15 +226,18 @@ function buildNativeRuntime() {
         '#endif',
       ].join('\n'),
     );
+    const probeLinkFlags = [];
+    if (windows) probeLinkFlags.push('-static');
+    else if (platform.os === 'linux') probeLinkFlags.push('-ldl');
+    else {
+      if (intelMac) probeLinkFlags.push('-arch', 'x86_64');
+      probeLinkFlags.push('-isysroot', env.SDKROOT);
+    }
     run(windows ? path.join(env.CJCJ_NATIVE_LLVM_BIN, 'clang++.exe') : env.CXX || 'c++', [
       work + '/load.cpp',
       '-o',
       probe,
-      ...(windows
-        ? ['-static']
-        : platform.os === 'linux'
-          ? ['-ldl']
-          : [...(intelMac ? ['-arch', 'x86_64'] : []), '-isysroot', env.SDKROOT]),
+      ...probeLinkFlags,
     ]);
     for (const [name, sym] of [
       ['libcangjie-runtime', 'CJ_MCC_HandleReturnSafepoint'],

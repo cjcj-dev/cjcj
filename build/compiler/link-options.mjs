@@ -86,11 +86,8 @@ export function rewriteSinglePlatformLinkOption(text, platform, update) {
   if (!triple) throw Error('CJC_LINK_PLATFORM ' + platform);
   const targetSection = 'target.' + triple;
   const rows = linkOptionLines(text);
-  const section = rows.some((row) => row.section === targetSection)
-    ? targetSection
-    : rows.some((row) => row.section === 'package')
-      ? 'package'
-      : null;
+  const hasSection = (name) => rows.some((row) => row.section === name);
+  const section = [targetSection, 'package'].find(hasSection) ?? null;
   if (!section) {
     return (
       text.replace(/\n*$/, '\n') +

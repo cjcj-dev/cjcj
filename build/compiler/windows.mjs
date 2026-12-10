@@ -125,22 +125,14 @@ export async function withWindowsCompilerLinks(
                   '--wrap=_heapmin',
                 ]
               : [];
-          const args = [
-            ...value
-              .split(/\s+/)
-              .flatMap((arg) =>
-                arg === old
-                  ? libraries
-                  : arg === '-lstdc++'
-                    ? cxxImportLibraries
-                    : arg === '--export-dynamic'
-                      ? ['--stack=0x4000000']
-                      : arg.startsWith('runtime_shim/')
-                        ? [path.join(source, arg)]
-                        : [arg],
-              ),
-            ...extra,
-          ];
+          const rewriteLinkArg = (arg) => {
+            if (arg === old) return libraries;
+            if (arg === '-lstdc++') return cxxImportLibraries;
+            if (arg === '--export-dynamic') return ['--stack=0x4000000'];
+            if (arg.startsWith('runtime_shim/')) return [path.join(source, arg)];
+            return [arg];
+          };
+          const args = [...value.split(/\s+/).flatMap(rewriteLinkArg), ...extra];
           if (args.some((arg) => /["\r\n]/.test(arg))) throw Error('WINDOWS_LINK_ARGUMENT ' + rel);
           changes[rel] = { args, rsp: path.relative(source, rsp).split(path.sep).join('/') };
           return prefix + JSON.stringify('@' + changes[rel].rsp);

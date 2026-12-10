@@ -447,7 +447,9 @@ async function assembleStage(options, crossSdk) {
   const rebuild = options.stage === 'installed';
   const std = !seed && !rebuild ? path.resolve(options.std) : null;
   const sdk = crossSdk || (std ? out : parent);
-  const hostPlatformKey = darwinSdk ? 'darwin-arm64' : winCrossSdk ? 'linux-x64' : platformName;
+  let hostPlatformKey = platformName;
+  if (darwinSdk) hostPlatformKey = 'darwin-arm64';
+  else if (winCrossSdk) hostPlatformKey = 'linux-x64';
   const hostExe = crossSdk ? '' : platform.exe;
   const budget = compilerStageBudget(options.stage, platform, options.jobs);
   if (
@@ -500,20 +502,7 @@ async function assembleStage(options, crossSdk) {
     CJCJ_LLVM_INCLUDE_DIR: path.join(native, 'third_party/llvm/include'),
     CANGJIE_BUILD_JOBS: budget.jobs,
     CJCJ_LLVM_SHIM_O: path.join(native, shim),
-    ...(winCrossSdk
-      ? {
-          CJCJ_TARGET_OS: 'win32',
-          MINGW_PATH: mingw,
-          CC: path.join(mingw, 'bin/x86_64-w64-mingw32-clang'),
-          CXX: path.join(mingw, 'bin/x86_64-w64-mingw32-clang++'),
-        }
-      : win
-        ? {
-            MINGW_PATH: mingw,
-            CC: path.join(mingw, 'bin/clang.exe'),
-            CXX: path.join(mingw, 'bin/clang++.exe'),
-          }
-        : {}),
+    ...mingwCompilerEnvironment(mingw, { winCrossSdk, win }),
   };
   const files = [
     'cjpm.toml',
@@ -657,16 +646,7 @@ async function assembleStage(options, crossSdk) {
       ) {
         const cc = env.CC || 'cc';
         const cache = env.CMAKE_C_COMPILER_LAUNCHER;
-        const mimallocFlags = disableMimalloc
-          ? ['-DCJCJ_DISABLE_MIMALLOC=1']
-          : platform.os === 'darwin'
-            ? [
-                '-DMI_MALLOC_OVERRIDE=1',
-                '-DMI_OSX_ZONE=1',
-                '-DMI_OSX_INTERPOSE=0',
-                '-Iruntime_shim/third_party/mimalloc/include',
-              ]
-            : ['-DMI_MALLOC_OVERRIDE=1', '-Iruntime_shim/third_party/mimalloc/include'];
+        const mimallocFlags = mimallocShimFlags(disableMimalloc, platform.os);
         run(
           cache || cc,
           [
@@ -849,3 +829,29 @@ async function assembleStage(options, crossSdk) {
 }
 
 if (main(import.meta.url)) await assemble(parseCliArgs());
+
+// The Windows-cross stage targets MinGW from Linux; the native Windows stage uses MinGW's clang.
+function mingwCompilerEnvironment(mingw, { winCrossSdk, win }) {
+  if (winCrossSdk)
+    return {
+      CJCJ_TARGET_OS: 'win32',
+      MINGW_PATH: mingw,
+      CC: path.join(mingw, 'bin/x86_64-w64-mingw32-clang'),
+      CXX: path.join(mingw, 'bin/x86_64-w64-mingw32-clang++'),
+    };
+  if (win)
+    return {
+      MINGW_PATH: mingw,
+      CC: path.join(mingw, 'bin/clang.exe'),
+      CXX: path.join(mingw, 'bin/clang++.exe'),
+    };
+  return {};
+}
+
+function mimallocShimFlags(disableMimalloc, os) {
+  if (disableMimalloc) return ['-DCJCJ_DISABLE_MIMALLOC=1'];
+  const include = '-Iruntime_shim/third_party/mimalloc/include';
+  if (os === 'darwin')
+    return ['-DMI_MALLOC_OVERRIDE=1', '-DMI_OSX_ZONE=1', '-DMI_OSX_INTERPOSE=0', include];
+  return ['-DMI_MALLOC_OVERRIDE=1', include];
+}
