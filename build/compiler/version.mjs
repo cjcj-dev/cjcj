@@ -25,11 +25,6 @@ export function applyCangjieVersion(source, version, label = VERSION_SOURCE) {
   return source.replace(VERSION_LINE, `public let CANGJIE_VERSION: String = "${version}"`);
 }
 
-export function injectedCangjieVersion(source) {
-  const matches = [...source.matchAll(VERSION_LINE)];
-  return matches.length === 1 ? matches[0][1] : null;
-}
-
 export async function injectVersion(repoRoot, version) {
   const versionFile = path.join(repoRoot, VERSION_SOURCE);
   const source = await fs.readFile(versionFile, 'utf8');

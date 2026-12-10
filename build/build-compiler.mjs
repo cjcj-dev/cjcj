@@ -49,12 +49,7 @@ import {
   stripLinuxRpathTokens,
   stripRpathPairs,
 } from './compiler/link-options.mjs';
-import {
-  VERSION_SOURCE,
-  applyCangjieVersion,
-  injectVersion,
-  injectedCangjieVersion,
-} from './compiler/version.mjs';
+import { VERSION_SOURCE, applyCangjieVersion, injectVersion } from './compiler/version.mjs';
 import {
   H1_HEAP_DEFAULTS_OBJECT,
   H1_MIMALLOC_OBJECT,
@@ -81,7 +76,6 @@ export {
   h1MimallocBuild,
   h1PackageLinkOptions,
   injectVersion,
-  injectedCangjieVersion,
   linkOptionLines,
   rewriteEffectiveLinkOptions,
   stageWindowsMingwLib,
