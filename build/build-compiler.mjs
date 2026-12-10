@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   checkDarwinX64,
   cleanSdkEnvironment,
+  compilerInvocation,
   compilerStageBudget,
   copyTree,
   darwinX64OnArm,
@@ -573,15 +574,15 @@ async function assembleStage(options, crossSdk) {
       await fs.writeFile(manifest, withSeedOptimization(rootText));
       copyTree(path.join(native, shim), source + '/runtime_shim/cjselfhost_llvmshim.o');
       const compileEnv = shimCompileEnvironment(process.env, platform.os);
+      const compile = (compiler, args, launcher) =>
+        run(...compilerInvocation(compiler, args, launcher), { cwd: source, env: compileEnv });
       const pic = win ? [] : ['-fPIC'];
       // Historical H1 checkouts predate the standalone backend.
       if (effectiveLinkOptions(pkgText, platformName).includes(backendObject)) {
         const cxx = env.CXX || shimCxx(compileEnv, platform.os);
-        const cache = env.CMAKE_CXX_COMPILER_LAUNCHER;
-        run(
-          cache || cxx,
+        compile(
+          cxx,
           [
-            ...(cache ? [cxx] : []),
             '-std=c++17',
             '-O2',
             ...pic,
@@ -593,7 +594,7 @@ async function assembleStage(options, crossSdk) {
             '-o',
             backendObject,
           ],
-          { cwd: source, env: compileEnv },
+          env.CMAKE_CXX_COMPILER_LAUNCHER,
         );
       }
       const heap = source + '/runtime_shim/cjc_heap_defaults.c';
@@ -609,11 +610,9 @@ async function assembleStage(options, crossSdk) {
           : []),
       ]) {
         const cc = env.CC || 'cc';
-        const cache = env.CMAKE_C_COMPILER_LAUNCHER;
-        run(
-          cache || cc,
+        compile(
+          cc,
           [
-            ...(cache ? [cc] : []),
             '-std=c11',
             '-O2',
             ...pic,
@@ -625,7 +624,7 @@ async function assembleStage(options, crossSdk) {
             '-o',
             'runtime_shim/' + name + '.o',
           ],
-          { cwd: source, env: compileEnv },
+          env.CMAKE_C_COMPILER_LAUNCHER,
         );
       }
       const mimallocSrc = source + '/runtime_shim/cjc_mimalloc.c';
@@ -639,12 +638,10 @@ async function assembleStage(options, crossSdk) {
         })
       ) {
         const cc = env.CC || 'cc';
-        const cache = env.CMAKE_C_COMPILER_LAUNCHER;
         const mimallocFlags = mimallocShimFlags(disableMimalloc, platform.os);
-        run(
-          cache || cc,
+        compile(
+          cc,
           [
-            ...(cache ? [cc] : []),
             '-std=gnu11',
             '-O2',
             ...pic,
@@ -654,7 +651,7 @@ async function assembleStage(options, crossSdk) {
             '-o',
             'runtime_shim/cjc_mimalloc.o',
           ],
-          { cwd: source, env: compileEnv },
+          env.CMAKE_C_COMPILER_LAUNCHER,
         );
       }
       if (
@@ -664,11 +661,9 @@ async function assembleStage(options, crossSdk) {
         (await windowsMimallocImportLib(native))
       ) {
         const cc = env.CC || 'cc';
-        const cache = env.CMAKE_C_COMPILER_LAUNCHER;
-        run(
-          cache || cc,
+        compile(
+          cc,
           [
-            ...(cache ? [cc] : []),
             '-std=gnu11',
             '-O2',
             '-DMI_SHARED_LIB=1',
@@ -678,7 +673,7 @@ async function assembleStage(options, crossSdk) {
             '-o',
             'runtime_shim/cjc_mimalloc_win_shim.o',
           ],
-          { cwd: source, env: compileEnv },
+          env.CMAKE_C_COMPILER_LAUNCHER,
         );
       }
     } else {

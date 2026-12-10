@@ -7,7 +7,15 @@
 import sync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { copyTree, ensureDir, rmrf, run, sdkPlatform, shimCompileEnvironment } from '../common.mjs';
+import {
+  compilerInvocation,
+  copyTree,
+  ensureDir,
+  rmrf,
+  run,
+  sdkPlatform,
+  shimCompileEnvironment,
+} from '../common.mjs';
 import { linkOptionLines } from './link-options.mjs';
 
 const ELF_SECTION = 'target.x86_64-unknown-linux-gnu';
@@ -352,12 +360,18 @@ export function buildWindowsStage0Forwarder(dest, mingw) {
     process.platform === 'win32' ? 'bin/clang.exe' : 'bin/x86_64-w64-mingw32-clang',
   );
   const tmpSrc = dest + '.stage0-forwarder.c';
+  const object = dest + '.stage0-forwarder.o';
+  const env = shimCompileEnvironment(process.env, process.platform);
+  const launcher = env.CMAKE_C_COMPILER_LAUNCHER;
   sync.writeFileSync(tmpSrc, WINDOWS_STAGE0_FORWARDER);
   try {
-    run(cc, ['-municode', '-O2', '-static', tmpSrc, '-o', dest], {
-      env: shimCompileEnvironment(process.env, process.platform),
-    });
+    if (launcher)
+      run(...compilerInvocation(cc, ['-municode', '-O2', '-c', tmpSrc, '-o', object], launcher), {
+        env,
+      });
+    run(cc, ['-municode', '-O2', '-static', launcher ? object : tmpSrc, '-o', dest], { env });
   } finally {
     rmrf(tmpSrc);
+    if (launcher) rmrf(object);
   }
 }

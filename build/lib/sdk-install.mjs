@@ -149,6 +149,30 @@ export function patchEnvsetupContent(ext, content, platform) {
   throw Error('unsupported envsetup extension: ' + ext);
 }
 
+export function configureWindowsCpythonSccache(sccachePath, workDir, cpythonDir) {
+  if (!sccachePath) return [];
+  // MSBuild invokes cl.exe from CLToolPath; sccache dispatches by executable
+  // name and resolves the real cl.exe from the imported MSVC toolchain PATH.
+  const wrapperDir = path.join(workDir, 'cpython-sccache');
+  copyTree(sccachePath, path.join(wrapperDir, 'cl.exe'));
+  const props = path.join(cpythonDir, 'PCbuild/pyproject.props');
+  const source = sync.readFileSync(props, 'utf8');
+  // Embed debug info (/Z7) so each object owns its debug data for caching.
+  sync.writeFileSync(
+    props,
+    source.replaceAll(
+      '<DebugInformationFormat>ProgramDatabase</DebugInformationFormat>',
+      '<DebugInformationFormat>OldStyle</DebugInformationFormat>',
+    ),
+  );
+  return [
+    '"/p:CLToolPath=' + wrapperDir + '"',
+    '"/p:TrackFileAccess=false"',
+    '"/p:UseMultiToolTask=true"',
+    '"/p:EnforceProcessCountAcrossBuilds=true"',
+  ];
+}
+
 export function installEnvsetup(sdk, compilerSource, platform) {
   const base = path.resolve(
     compilerSource,

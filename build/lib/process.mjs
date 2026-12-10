@@ -5,6 +5,11 @@
 
 import childProcess from 'node:child_process';
 
+/** Build a spawn command for a compiler with an optional CMake launcher. */
+export function compilerInvocation(compiler, args, launcher) {
+  return launcher ? [launcher, [compiler, ...args]] : [compiler, args];
+}
+
 // Captured tool output (e.g. readelf/nm listings) can be large.
 const MAX_CAPTURE_BYTES = 256 * 1024 * 1024;
 

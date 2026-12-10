@@ -18,7 +18,7 @@ export {
   appendGithubEnv,
   appendGithubPath,
 } from './lib/cli.mjs';
-export { run, runCapture } from './lib/process.mjs';
+export { compilerInvocation, run, runCapture } from './lib/process.mjs';
 export {
   ensureDir,
   rmrf,
@@ -55,6 +55,7 @@ export { withDarwinWorkSdk, overlayDarwinStdTuple, darwinStdTargetArgs } from '.
 export {
   requireCompilerInclude,
   WINDOWS_DUPLICATE_LLVM_TOOL_DLLS,
+  configureWindowsCpythonSccache,
   installCjdb,
   patchEnvsetupContent,
   installEnvsetup,

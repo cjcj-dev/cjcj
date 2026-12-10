@@ -28,6 +28,7 @@ import {
 } from './common.mjs';
 import {
   patchCjlintSdkAnalysisRoot,
+  patchCjprofBootstrap,
   patchCjpmReleaseOpt,
   patchWindowsFrontendCxxLibraries,
 } from './extras/source-patches.mjs';
@@ -54,6 +55,27 @@ export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
   if (!fs.statSync(dstHeader, { throwIfNoEntry: false })?.isFile())
     throw Error('missing javaInterop vendored header: ' + dstHeader);
   copyTree(srcHeader, dstHeader);
+}
+
+export function javaInteropBuildEnvironment(env, sdk, work, loader) {
+  const home = env.JAVA_HOME;
+  const cache = Object.fromEntries(
+    Object.entries(env).filter(([key]) =>
+      key.startsWith('SCCACHE_') || /^CMAKE_(C|CXX)_COMPILER_LAUNCHER$/.test(key),
+    ),
+  );
+  return {
+    ...cache,
+    cjHeapSize: env.cjHeapSize,
+    cjHeapSwap: env.cjHeapSwap,
+    LC_ALL: 'C',
+    TZ: 'UTC',
+    JAVA_HOME: home,
+    CANGJIE_HOME: sdk,
+    HOME: work + '/home',
+    PATH: [home + '/bin', sdk + '/bin', '/usr/lib/llvm-15/bin', '/usr/bin', '/bin'].join(':'),
+    ...(env[loader] ? { [loader]: env[loader] } : {}),
+  };
 }
 
 export function prepareToolsFrontend(sdk, work, platform, env) {
@@ -169,6 +191,7 @@ async function buildExtras(options) {
       }
       Object.assign(stdEnv, { CANGJIE_BUILD_JOBS: budget.jobs, cjHeapSize: budget.cjHeapSize });
       const opts = { cwd: src + '/stdx', env: stdEnv };
+      // Keep the launcher environment for build.py's fresh CMake configure.
       run(py, ['-I', 'build.py', 'clean'], opts);
       // stdx/build.py:481-512 searches PATH for clang/clang++ unless --target-toolchain
       // is set; select Apple /usr/bin rather than the SDK's LLVM 15 clang++ on native Darwin.
@@ -399,6 +422,7 @@ async function buildExtras(options) {
     patchCjlintSdkAnalysisRoot(tools);
     for (const [name, args] of Object.entries(flags)) {
       if (name === 'cjpm') patchCjpmReleaseOpt(tools);
+      if (name === 'cjprof' && env.CMAKE_C_COMPILER_LAUNCHER) patchCjprofBootstrap(tools);
       const prefix = work + '/install/' + name;
       const tool = (phase, extra) =>
         run(
@@ -439,17 +463,7 @@ async function buildExtras(options) {
   if (steps.includes('java-interop')) {
     if (platform.key !== 'linux-x64') throw Error('Java interop needs linux-x64');
     const home = env.JAVA_HOME;
-    const jenv = {
-      cjHeapSize: env.cjHeapSize,
-      cjHeapSwap: env.cjHeapSwap,
-      LC_ALL: 'C',
-      TZ: 'UTC',
-      JAVA_HOME: home,
-      CANGJIE_HOME: sdk,
-      HOME: work + '/home',
-      PATH: [home + '/bin', sdk + '/bin', '/usr/lib/llvm-15/bin', '/usr/bin', '/bin'].join(':'),
-      ...(env[platform.loader] ? { [platform.loader]: env[platform.loader] } : {}),
-    };
+    const jenv = javaInteropBuildEnvironment(env, sdk, work, platform.loader);
     ensureDir(jenv.HOME);
     if (!/^javac 17(?:\.|$)/.test(runCapture(home + '/bin/javac', ['-version']).trim()))
       throw Error('JDK 17 required');

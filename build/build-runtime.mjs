@@ -6,6 +6,7 @@ import {
   sdkPlatform,
   darwinX64OnArm,
   checkDarwinX64,
+  compilerInvocation,
   crossTuples,
   nativeBuildEnvironment,
   loadPins,
@@ -106,21 +107,13 @@ function buildNativeRuntime() {
   if (windows) suffix = '.dll';
   else if (ios || (!cross && platform.os === 'darwin')) suffix = '.dylib';
   const toolchain = path.join(work, 'runtime.cmake');
+  let cmake = '';
   if (!cross) {
-    let cmake = windows ? 'cmake_minimum_required(VERSION 3.29)\nset(CMAKE_LINKER_TYPE LLD)\n' : '';
+    if (windows) cmake += 'cmake_minimum_required(VERSION 3.29)\nset(CMAKE_LINKER_TYPE LLD)\n';
     if (platform.os === 'darwin')
       cmake +=
         'set(CMAKE_C_COMPILER /usr/bin/clang CACHE FILEPATH "" FORCE)\nset(CMAKE_CXX_COMPILER /usr/bin/clang++ CACHE FILEPATH "" FORCE)\n';
     if (intelMac) cmake += 'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)\n';
-    if (env.SCCACHE_PATH)
-      for (const key of [
-        'CANGJIE_COMPILER_CACHE',
-        'CMAKE_C_COMPILER_LAUNCHER',
-        'CMAKE_CXX_COMPILER_LAUNCHER',
-      ])
-        cmake += 'set(' + key + ' "$ENV{SCCACHE_PATH}" CACHE STRING "" FORCE)\n';
-    fs.writeFileSync(toolchain, cmake);
-    env.CMAKE_TOOLCHAIN_FILE = toolchain.replaceAll('\\', '/');
     env.GC_UNIT_GATE_LANGUAGE_TESTS = platform.os === 'linux' ? 'defer' : 'all';
     env.GC_UNIT_GATE_STATUS = build + '/gc-unit.status';
     if (platform.os === 'linux') {
@@ -154,11 +147,20 @@ function buildNativeRuntime() {
     );
   } else if (ohos) {
     args.push('--ohos-public-sdk', env.OHOS_SDK_HOME + '/native');
-    if (options['local-export']) {
-      fs.writeFileSync(toolchain, 'set(GLOBAL_EXPORT_FLAG "0" CACHE STRING "" FORCE)\n');
-      env.CMAKE_TOOLCHAIN_FILE = toolchain;
-    }
+    if (options['local-export']) cmake += 'set(GLOBAL_EXPORT_FLAG "0" CACHE STRING "" FORCE)\n';
   } else args.push('--target-toolchain', path.join(env.ANDROID_NDK_ROOT, 'toolchains'));
+  // The runtime's auto-discovery prefers ccache. Use the job's selected cache.
+  if (env.SCCACHE_PATH)
+    for (const key of [
+      'CANGJIE_COMPILER_CACHE',
+      'CMAKE_C_COMPILER_LAUNCHER',
+      'CMAKE_CXX_COMPILER_LAUNCHER',
+    ])
+      cmake += 'set(' + key + ' "$ENV{SCCACHE_PATH}" CACHE STRING "" FORCE)\n';
+  if (!cross || cmake) {
+    fs.writeFileSync(toolchain, cmake);
+    env.CMAKE_TOOLCHAIN_FILE = toolchain.replaceAll('\\', '/');
+  }
   function buildPy(args) {
     if (!cross && windows) {
       run(
@@ -226,19 +228,23 @@ function buildNativeRuntime() {
         '#endif',
       ].join('\n'),
     );
+    const probeCompileFlags = [];
     const probeLinkFlags = [];
     if (windows) probeLinkFlags.push('-static');
     else if (platform.os === 'linux') probeLinkFlags.push('-ldl');
     else {
-      if (intelMac) probeLinkFlags.push('-arch', 'x86_64');
-      probeLinkFlags.push('-isysroot', env.SDKROOT);
+      if (intelMac) probeCompileFlags.push('-arch', 'x86_64');
+      probeCompileFlags.push('-isysroot', env.SDKROOT);
     }
-    run(windows ? path.join(env.CJCJ_NATIVE_LLVM_BIN, 'clang++.exe') : env.CXX || 'c++', [
-      work + '/load.cpp',
-      '-o',
-      probe,
-      ...probeLinkFlags,
-    ]);
+    const cxx = windows ? path.join(env.CJCJ_NATIVE_LLVM_BIN, 'clang++.exe') : env.CXX || 'c++';
+    const source = work + '/load.cpp';
+    const launcher = env.CMAKE_CXX_COMPILER_LAUNCHER;
+    let input = source;
+    if (launcher) {
+      input = work + '/load.o';
+      run(...compilerInvocation(cxx, [...probeCompileFlags, '-c', source, '-o', input], launcher));
+    }
+    run(cxx, [input, '-o', probe, ...probeCompileFlags, ...probeLinkFlags]);
     for (const [name, sym] of [
       ['libcangjie-runtime', 'CJ_MCC_HandleReturnSafepoint'],
       ['libboundscheck', 'memset_s'],

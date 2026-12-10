@@ -138,10 +138,12 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - name: Unpack native base
+      id: base
       run: |-
         mkdir -p ../base
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
         rm native-base.tar
+        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
     - name: Fetch bootstrap sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
     - uses: ./.github/actions/native-windows-tools
@@ -150,6 +152,12 @@ jobs:
       if: runner.os == 'Windows'
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+    - uses: ./.github/actions/sccache
+      with:
+        component: release-stage2
+        platform: ${{ matrix.platform }}
+        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build H1 with the official SDK
       run: node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage0
     - name: Bootstrap the standard library
@@ -228,6 +236,14 @@ jobs:
         path: stage2.tar
         if-no-files-found: error
         compression-level: 0
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: release-stage2
+        platform: ${{ matrix.platform }}
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
 
   host-sdk-core:
     needs:
@@ -265,6 +281,7 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.core_input_run_id || github.run_id }}
     - name: Unpack native base and seed SDK
+      id: base
       run: |-
         mkdir -p ../base ../stage2
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
@@ -274,6 +291,7 @@ jobs:
         [[ -n "$arc" ]]
         node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
         rm "$arc"
+        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
     - name: Fetch stdlib sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
     - name: Install Linux->Windows cross toolchain and Linux cjpm host SDK
@@ -300,6 +318,12 @@ jobs:
         mkdir -p ../final-std
         node build/setup.mjs unpack --archive "$RUNNER_TEMP/final-std-cache.tar" --dir ../final-std
         rm -f "$RUNNER_TEMP/final-std-cache.tar"
+    - uses: ./.github/actions/sccache
+      with:
+        component: release-host-core
+        platform: ${{ matrix.platform }}
+        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build final std
       if: steps.std_cache.outputs.cache-hit != 'true'
       run: |-
@@ -402,6 +426,14 @@ jobs:
         path: host-sdk-core.tar
         if-no-files-found: error
         compression-level: 0
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: release-host-core
+        platform: ${{ matrix.platform }}
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
 
   host-sdk-extras:
     needs:
@@ -438,11 +470,13 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.core_run_id || github.run_id }}
     - name: Unpack native base and host SDK core
+      id: base
       run: |-
         mkdir -p ../base ../host-sdk
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
         node build/setup.mjs unpack --archive host-sdk-core.tar --dir ../host-sdk --sdk-root .
         rm native-base.tar host-sdk-core.tar
+        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
     - name: Fetch extras sources
       run: |-
         repos=tools,stdx,compiler
@@ -501,6 +535,12 @@ jobs:
           fs.rmSync(dir, {recursive: true, force: true});
         }
         NODE
+    - uses: ./.github/actions/sccache
+      with:
+        component: release-host-extras
+        platform: ${{ matrix.platform }}
+        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build stdx, SDK tools and applicable interop libraries
       run: |-
         suffix=""
@@ -534,6 +574,14 @@ jobs:
         path: cross.tar
         if-no-files-found: error
         compression-level: 0
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: release-host-extras
+        platform: ${{ matrix.platform }}
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
 
   host-sdk-darwin-x64:
     needs:
@@ -548,7 +596,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7.0.1
     - id: pins
-      run: node -e 'console.log("node="+require("./build/pins.json").toolchains.node)' >> "$GITHUB_OUTPUT"
+      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
     - uses: actions/setup-node@v7.1.0
       with:
         node-version: ${{ steps.pins.outputs.node }}
@@ -564,6 +612,7 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}
     - name: Unpack stage 2 and matching target native base
+      id: base
       run: |
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
         arc=""
@@ -579,6 +628,7 @@ jobs:
           cmp ../base/llvm.ref ../stage2/.host/llvm.ref
         fi
         node build/setup.mjs sources --repos runtime,bounds,pcre2,tools,stdx,compiler --out ../src --override "runtime=$(cat ../base/runtime.ref)"
+        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
     - name: Install dependencies and the ARM64 cjpm used to drive stage 2
       run: |
         node build/setup.mjs deps --platform darwin-x64 --mode full
@@ -598,6 +648,12 @@ jobs:
         mkdir -p ../stage3.target
         node build/setup.mjs unpack --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
         rm -f "$RUNNER_TEMP/stage3-target-cache.tar"
+    - uses: ./.github/actions/sccache
+      with:
+        component: release-darwin-x64
+        platform: darwin-x64
+        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Cross-build final std, stage 3 and stdx with ARM64 stage 2
       run: |
         inc=()
@@ -623,6 +679,14 @@ jobs:
       run: |
         node build/build-extras.mjs --only tools --platform darwin-x64 --sdk ../host-sdk --host-sdk ../base/host --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind
         node build/setup.mjs pack --archive host-sdk.tar --dir ../host-sdk
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: release-darwin-x64
+        platform: darwin-x64
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
     - uses: actions/upload-artifact@v7.0.2
       with:
         name: host-sdk-darwin-x64
@@ -658,6 +722,7 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.cross_stage2_run_id || github.run_id }}
     - name: Unpack stage 2 SDK
+      id: base
       run: |-
         mkdir -p ../stage2
         arc=""
@@ -665,6 +730,9 @@ jobs:
         [[ -n "$arc" ]]
         node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
         rm "$arc"
+        ref_dir=../stage2
+        [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
+        echo "refs=$(cat "$ref_dir/llvm.ref").$(cat "$ref_dir/runtime.ref")" >> "$GITHUB_OUTPUT"
     - name: Fetch matching sources
       run: |-
         ref_dir=../stage2
@@ -677,6 +745,12 @@ jobs:
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
     - name: Install cross SDK
       run: node build/setup.mjs cross-sdk --kind "$KIND" --out ../cross-sdk
+    - uses: ./.github/actions/sccache
+      with:
+        component: release-cross-std
+        platform: ${{ matrix.host }}-${{ matrix.target }}
+        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build cross runtime and stdlib
       run: |-
         node build/build-runtime.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --out ../runtime
@@ -690,6 +764,14 @@ jobs:
         path: cross.tar
         if-no-files-found: error
         compression-level: 0
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: release-cross-std
+        platform: ${{ matrix.host }}-${{ matrix.target }}
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
 
   package:
     needs:

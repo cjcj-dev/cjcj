@@ -56,7 +56,7 @@ jobs:
         mkdir -p ../base
         git -C ../sources/llvm rev-parse HEAD > ../base/llvm.ref
         git -C ../sources/runtime rev-parse HEAD > ../base/runtime.ref
-        echo "llvm=$(cat ../base/llvm.ref)" >> "$GITHUB_OUTPUT"
+        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
       env:
         LLVM_REF: ${{ inputs.llvm_ref }}
         RUNTIME_REF: ${{ inputs.runtime_ref }}
@@ -71,7 +71,7 @@ jobs:
       with:
         component: native
         platform: ${{ matrix.platform }}
-        pin: ${{ steps.sources.outputs.llvm }}
+        pin: ${{ format('{0}.{1}', steps.sources.outputs.refs, hashFiles('build/pins.json')) }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
         cache-size: 5G
     - name: Install bootstrap SDK
@@ -105,7 +105,7 @@ jobs:
         mode: report
         component: native
         platform: ${{ matrix.platform }}
-        require-compiles: ${{ job.status == 'success' }}
+        require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
       if: always()
   ci-sdk:
@@ -132,10 +132,12 @@ jobs:
       with:
         name: native-base-linux-x64
     - name: Unpack native base
+      id: base
       run: |-
         mkdir -p ../base
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
         rm native-base.tar
+        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
     - name: Fetch bootstrap and SDK sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2,tools,stdx,javaInterop,compiler --override "runtime=$(cat ../base/runtime.ref)"
     - uses: ./.github/actions/native-windows-tools
@@ -149,6 +151,12 @@ jobs:
         distribution: temurin
         java-version: '17'
       if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
+    - uses: ./.github/actions/sccache
+      with:
+        component: prepare-ci-sdk
+        platform: linux-x64
+        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build H1 with the official SDK
       run: node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out
         ../stage0
@@ -191,3 +199,11 @@ jobs:
         path: ci-sdk.tar.gz
         if-no-files-found: error
         compression-level: 0
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: prepare-ci-sdk
+        platform: linux-x64
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}

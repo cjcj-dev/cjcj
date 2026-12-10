@@ -262,6 +262,9 @@ function cli(name,args,env={},options=[]){
   assert.equal(child.status,0,child.error?.message||child.stderr+child.stdout);
 }
 const linux={skip:process.platform!=='linux'};
+const launcherNames=['CMAKE_C_COMPILER_LAUNCHER','CMAKE_CXX_COMPILER_LAUNCHER'];
+const noLaunchers=Object.fromEntries(launcherNames.map(name=>[name,undefined]));
+const mockLaunchers=Object.fromEntries(launcherNames.map((name,index)=>[name,'/mock cache/launcher '+index]));
 function compilerFixture(t){
   const dir=fixture(t),src=dir+'/checkout',host=dir+'/host',native=dir+'/native',out=dir+'/stage0';
   const shim='runtime_shim/cjselfhost_llvmshim.o',selected=native+'/third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
@@ -405,6 +408,41 @@ echo built > "$3/release/bin/cjc"
     assert.ok(args.includes('-I'+(stage==='installed'?parent:native)+'/third_party/llvm/include'));
     assert.ok(args.includes('-c '+src+'/runtime_shim/cjc_llvm_backend.cpp'));
     assert.doesNotMatch(args,/flatbuffers|schema/i);
+    parent=dest;
+  }
+});
+
+test('compiler stages launch C and C++ shim compiles independently',linux,t=>{
+  const {dir,host,native,out,exec}=compilerFixture(t);
+  put(host+'/tools/bin/cjpm',`#!/bin/sh
+set -eu
+mkdir -p "$3/release/bin"
+echo built > "$3/release/bin/cjc"
+`,0o755);
+  for(const lang of ['C','CXX']){
+    put(dir+'/cache '+lang,`#!/bin/sh
+printf '%s\\n' "$*" >> "${dir}/${lang}.log"
+exec "$@"
+`,0o755);
+  }
+  let parent=host;
+  for(const [stage,launchers] of [['stage0',true],['stage2',true],['installed',false]]){
+    const dest=stage==='stage0'?out:dir+'/'+stage;
+    exec(process.execPath,['build/build-compiler.mjs','--stage',stage,'--host-sdk',host,'--native',native,
+      '--sdk',parent,'--std',dir+'/std','--out',dest],launchers?{
+        CMAKE_C_COMPILER_LAUNCHER:dir+'/cache C',CMAKE_CXX_COMPILER_LAUNCHER:dir+'/cache CXX',
+      }:noLaunchers);
+    for(const [lang,source] of [['C','cjc_runtime_config.c'],['CXX','cjc_llvm_backend.cpp']]){
+      const log=dir+'/'+lang+'.log';
+      if(launchers){
+        const commands=fs.readFileSync(log,'utf8').trim().split('\n');
+        assert.ok(commands.every(command=>command.startsWith(dir+'/bin/cc ')),stage+' '+lang);
+        assert.ok(commands.some(command=>command.includes(source)),stage+' '+lang);
+        fs.unlinkSync(log);
+      }else{
+        assert.equal(fs.existsSync(log),false);
+      }
+    }
     parent=dest;
   }
 });
@@ -665,7 +703,8 @@ function stdxStage(t,kind='compiler',env={},platform='linux-x64'){
   seedEnvsetupTemplates(src,envOs);
   put(src+'/stdx/build.py',`import json, os, shutil, sys
 with open('calls.jsonl','a') as f:
- print(json.dumps(dict(args=sys.argv[1:], home=os.environ['STDX_HOST_CANGJIE_HOME'], cjc=shutil.which('cjc'), heap=os.environ['cjHeapSize'])),file=f)
+ print(json.dumps(dict(args=sys.argv[1:], home=os.environ['STDX_HOST_CANGJIE_HOME'], cjc=shutil.which('cjc'), heap=os.environ['cjHeapSize'],
+    launchers={key: os.environ[key] for key in ${JSON.stringify(launcherNames)} if key in os.environ})),file=f)
 `);
   const args=['--platform',platform,'--sdk',sdk,'--host-sdk',host,'--sources',src,'--only','stdx'];
   if(kind!=='omitted')args.push('--include','native/include');
@@ -694,6 +733,14 @@ test('stdx macro host matches the cjc selected on PATH',linux,t=>{
   const build=calls.find(c=>c.args[0]==='build');
   assert.equal(build.cjc,sdk+'/bin/cjc');
   assert.equal(build.home,sdk);
+});
+
+test('extras passes both CMake launchers to stdx build.py when configured',linux,t=>{
+  for(const env of [mockLaunchers,noLaunchers]){
+    const {child,calls}=stdxStage(t,'compiler',env);
+    assert.equal(child.status,0,child.stderr);
+    assert.deepEqual(calls.find(c=>c.args[0]==='build').launchers,env===mockLaunchers?mockLaunchers:{});
+  }
 });
 
 test('stdx build receives the native include and preserves the SDK wire header',linux,t=>{
@@ -743,7 +790,7 @@ for(const platform of ['linux-x64','windows-x64']){
     put(preload,`import fs from 'node:fs';
 import cp from 'node:child_process';
 const spawn=cp.spawnSync;
-cp.spawnSync=(cmd,args)=>{
+cp.spawnSync=(cmd,args,options)=>{
   if(cmd.endsWith('/gendef.exe')){
     if(args[0]!=='-'||args[1]!==${JSON.stringify(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll')})throw Error('wrong DLL');
     return {status:0,stdout:'EXPORTS'};
@@ -765,7 +812,8 @@ cp.spawnSync=(cmd,args)=>{
   if(cmd==='npm'||args[0].endsWith('/npm-cli.js'))return {status:0};
   if(cmd!==process.execPath||args[0]!==${JSON.stringify(tools)}+'/build.mjs')throw Error('unexpected command: '+cmd+' '+args);
   const tool=args[args.indexOf('--tool')+1];
-  if(args[1]==='build')fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({tool,args})+'\\n');
+  const launchers=Object.fromEntries(${JSON.stringify(launcherNames)}.map(key=>[key,options.env[key]]));
+  if(args[1]==='build')fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({tool,args,launchers})+'\\n');
   if(args[1]==='install'){
     const bin=args[args.indexOf('--prefix')+1]+'/bin';
     fs.mkdirSync(bin,{recursive:true});fs.writeFileSync(bin+'/'+(tool==='lsp'?'cangjie-lsp':tool)+${JSON.stringify(p.exe)},'');
@@ -773,8 +821,9 @@ cp.spawnSync=(cmd,args)=>{
   return {status:0};
 };`);
     cli('build-extras',['--platform',platform,'--only','tools','--sdk',sdk,'--host-sdk',host,'--sources',src,
-      '--lombok',dir+'/lombok.jar','--cjbind',dir+'/cjbind'],{JAVA_HOME:dir+'/jdk',CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw'},['--import',preload]);
+      '--lombok',dir+'/lombok.jar','--cjbind',dir+'/cjbind'],{...mockLaunchers,JAVA_HOME:dir+'/jdk',CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw'},['--import',preload]);
     const calls=fs.readFileSync(log,'utf8').trimEnd().split('\n').map(JSON.parse);
+    for(const {tool,launchers} of calls)assert.deepEqual(launchers,mockLaunchers,tool);
     function option(tool,key){
       const {args}=calls.find(c=>c.tool===tool),i=args.indexOf(key);
       assert.notEqual(i,-1,tool+' '+key);return args[i+1];
@@ -1281,7 +1330,8 @@ esac\n`,0o755);
     'CMAKE_AR','CMAKE_RANLIB','CANGJIE_TARGET_TOOLCHAIN','CANGJIE_TARGET_SYSROOT','CMAKE_C_COMPILER_TARGET','CMAKE_CXX_COMPILER_TARGET',
     'CMAKE_TRY_COMPILE_PLATFORM_VARIABLES','CMAKE_ANDROID_NDK','CMAKE_ANDROID_API','CANGJIE_CJNATIVE_SOURCE_DIR','FLATBUFFERS_BUILD_FLATC'];
   const project='cmake_minimum_required(VERSION 3.16)\nproject(fixture LANGUAGES NONE)\n'+
-    'file(WRITE ${CMAKE_BINARY_DIR}/effective "'+keys.map(k=>k+'=${'+k+'}\\n').join('')+'hostSDK=$ENV{SDKROOT}\\n")\n';
+    'file(WRITE ${CMAKE_BINARY_DIR}/effective "'+keys.map(k=>k+'=${'+k+'}\\n').join('')+
+    launcherNames.map(k=>k+'=$ENV{'+k+'}\\n').join('')+'hostSDK=$ENV{SDKROOT}\\n")\n';
   put(src+'/compiler/CMakeLists.txt',project+'add_subdirectory(src)\n');
   put(src+'/flatbuffers/CMakeLists.txt',project);
   put(src+'/compiler/src/CMakeLists.txt',`add_custom_target(boundscheck COMMAND "\${CMAKE_COMMAND}" -E touch bounds.shared)
@@ -1293,11 +1343,12 @@ install(FILES "\${CMAKE_CURRENT_BINARY_DIR}/libcangjie-ast-support.a" DESTINATIO
   fs.appendFileSync(stdlib+'/build.py',`if sys.argv[1]=='build':
  link=pathlib.Path(os.environ['CANGJIE_HOME'])/'modules'/'${tuple}'
  pathlib.Path('module-path').write_text(str(link.resolve()) if link.is_dir() and link.is_symlink() else 'missing')
+ assert all(os.environ[key] == value for key, value in ${JSON.stringify(mockLaunchers)}.items())
 `);
   const args=['--platform',ios?'darwin-arm64':'linux-x64','--cross',target,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out];
   if(header!=='omitted')args.push('--include','src/compiler/include');
   const child=spawnSync(process.execPath,[...hardware(dir,16,4),path.join(repo,'build/build-stdlib.mjs'),...args],{cwd:dir,encoding:'utf8',
-    env:{...process.env,...noHeap,PATH:bin+':'+process.env.PATH,FIXTURE:dir,RESOURCE:resource,ANDROID_NDK_ROOT:ndk,OHOS_SDK_HOME:ohos,
+    env:{...process.env,...noHeap,...mockLaunchers,PATH:bin+':'+process.env.PATH,FIXTURE:dir,RESOURCE:resource,ANDROID_NDK_ROOT:ndk,OHOS_SDK_HOME:ohos,
       SDKROOT:'/inherited-sdk',CMAKE_TOOLCHAIN_FILE:'/inherited-toolchain'}});
   const log=stdlib+'/calls.jsonl',calls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse):[];
   return {child,calls,stdlib,out,sdk,include,tool,sysroot,resource,ndk,ios,android,link};
@@ -1341,7 +1392,7 @@ for(const row of crossRows){
     for(const loc of [ast,ast+'/third_party/flatbuffers-prefix/src/flatbuffers-build']){
       const defs=Object.fromEntries(fs.readFileSync(loc+'/effective','utf8').trimEnd().split('\n').map(line=>line.split('=')));
       const expected={tuple,CMAKE_C_COMPILER:tool+'/clang',CMAKE_CXX_COMPILER:tool+'/clang++',CMAKE_AR:tool+(ios?'/ar':'/llvm-ar'),
-        CMAKE_RANLIB:tool+(ios?'/ranlib':'/llvm-ranlib'),CANGJIE_TARGET_TOOLCHAIN:tool,CANGJIE_TARGET_SYSROOT:sysroot,hostSDK:''};
+        CMAKE_RANLIB:tool+(ios?'/ranlib':'/llvm-ranlib'),CANGJIE_TARGET_TOOLCHAIN:tool,CANGJIE_TARGET_SYSROOT:sysroot,hostSDK:'',...mockLaunchers};
       if(ios)Object.assign(expected,{CMAKE_IOS_SDK_ROOT:sysroot,CMAKE_OSX_SYSROOT:sysroot,CMAKE_OSX_ARCHITECTURES:triple.split('-')[0]});
       if(android)Object.assign(expected,{CMAKE_ANDROID_API:'23',CMAKE_ANDROID_NDK:ndk});
       else Object.assign(expected,{CMAKE_C_COMPILER_TARGET:triple,CMAKE_CXX_COMPILER_TARGET:triple});
@@ -1370,7 +1421,16 @@ test('WASI builds std.core without compiler sources or an include argument',linu
   put(sdk+'/bin/cjc','#!/bin/sh\n[ "$cjHeapSize/$CANGJIE_BUILD_JOBS" = 4096MB/3 ] || exit 43\nfor a do case "$a" in --output=*) f=${a#*=}; echo core > "$f"; echo mod > "$f.cjo"; exit 0;; esac; done; exit 1\n',0o755);
   put(bin+'/clang','#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; echo @Old > "$2"\n',0o755);
   put(bin+'/llvm-ar','#!/bin/sh\ntest -s "$2"\n',0o755);
-  cli('build-stdlib',['--cross','wasm32-wasi','--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],{...noHeap,CJCJ_WASI_SYSROOT:dir+'/sysroot'},hardware(dir,16,4));
+  put(dir+'/cache wrapper',`#!/bin/sh
+printf '%s\\n' "$*" >> "${dir}/launch.log"
+exec "$@"
+`,0o755);
+  cli('build-stdlib',['--cross','wasm32-wasi','--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],{
+    ...noHeap,CJCJ_WASI_SYSROOT:dir+'/sysroot',CMAKE_C_COMPILER_LAUNCHER:dir+'/cache wrapper',
+  },hardware(dir,16,4));
+  const commands=fs.readFileSync(dir+'/launch.log','utf8').trim().split('\n');
+  assert.equal(commands.length,3);
+  assert.ok(commands.every(command=>command.includes('/third_party/llvm/bin/clang --target=wasm32-wasi ')));
   assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.core.cjo','utf8'),'mod\n');
   assert.match(fs.readFileSync(out+'/lib/'+tuple+'/wasm-toolchain.id','utf8'),/^cjw2-[0-9a-f]{32}\n$/);
 });

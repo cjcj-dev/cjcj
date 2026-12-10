@@ -16,7 +16,9 @@ const fastFlags=['--stdlib-debug-info','off','--stdlib-build-lto-bc','off'];
 const deprecatedFlag='--build-args=--warn-off=deprecated';
 
 // Run the real build wrapper with a Python stand-in that records argv and installs only the requested fixture files.
-function runStd(t,stage,outputs,{include=false,cross}={}){
+const launcherNames=['CMAKE_C_COMPILER_LAUNCHER','CMAKE_CXX_COMPILER_LAUNCHER'];
+
+function runStd(t,stage,outputs,{include=false,cross,launchers={}}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cjcj-std-options-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const put=(file,content='fixture',mode)=>{
@@ -30,6 +32,8 @@ function runStd(t,stage,outputs,{include=false,cross}={}){
     `runtime/runtime/lib/${tuple}/libboundscheck.so`])put(file);
   const args=['--stage',stage,'--platform','linux-x64','--sources','sources','--sdk','sdk','--runtime','runtime','--out','out','--jobs','1'];
   const env={...process.env,CANGJIE_HOME:''};
+  for(const name of launcherNames)delete env[name];
+  Object.assign(env,launchers);
   if(include){
     put('include/cangjie/CHIR/IR/AttributeInfo.h','class AttributeInfo {};');
     args.push('--include','include');
@@ -49,9 +53,13 @@ fi
 `,0o755);
   }
   const stdlib='sources/runtime/stdlib';
-  put(`${stdlib}/build.py`,`import json, pathlib, sys
+  put(`${stdlib}/build.py`,`import json, os, pathlib, sys
 with open('argv.jsonl', 'a') as log:
     print(json.dumps(sys.argv[1:]), file=log)
+if sys.argv[1] == 'build':
+    pathlib.Path('launchers.json').write_text(json.dumps({
+        key: os.environ[key] for key in ${JSON.stringify(launcherNames)} if key in os.environ
+    }))
 if sys.argv[1] == 'install':
     for rel in ${JSON.stringify(outputs)}:
         dest = pathlib.Path(sys.argv[-1]) / rel
@@ -65,7 +73,8 @@ if sys.argv[1] == 'install':
   assert.ok(fs.existsSync(log),child.stderr);
   const calls=fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(calls.map(call=>call[0]),['clean','build','install'],child.stderr);
-  return {child,buildArgs:calls[1]};
+  const buildLaunchers=JSON.parse(fs.readFileSync(path.join(dir,stdlib,'launchers.json'),'utf8'));
+  return {child,buildArgs:calls[1],buildLaunchers};
 }
 
 function toggleArgs(args){
@@ -77,6 +86,18 @@ function toggleArgs(args){
 
 test('runtime pin supplies the stdlib build switches',()=>{
   assert.equal(loadPins().repos.runtime.sha,'2f9aa28919ac2e3b0e47e78b52f6fa82487957a8');
+});
+
+test('stdlib passes both CMake launchers to build.py when configured',{skip:process.platform!=='linux'},t=>{
+  const launchers={
+    CMAKE_C_COMPILER_LAUNCHER:'/mock cache/c launcher',
+    CMAKE_CXX_COMPILER_LAUNCHER:'/mock cache/cxx launcher',
+  };
+  for(const expected of [launchers,{}]){
+    const {child,buildLaunchers}=runStd(t,'std-bootstrap',[...coreOutputs,bc],{launchers:expected});
+    assert.equal(child.status,0,child.stderr);
+    assert.deepEqual(buildLaunchers,expected);
+  }
 });
 
 for(const [stage,flags] of [['std-bootstrap',fastFlags],['stage1-std',fastFlags],['stage3-std',[]]]){

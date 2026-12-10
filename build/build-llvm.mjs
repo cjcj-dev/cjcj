@@ -18,6 +18,7 @@ import {
   ensureDir,
   copySource,
   copyTree,
+  configureWindowsCpythonSccache,
   installCjdb,
   jobs,
 } from './common.mjs';
@@ -156,6 +157,7 @@ async function stageThirdPartyInputs() {
     Object.assign(env, selected);
     const opts = { cwd, env, windowsVerbatimArguments: true };
     await unpack(pyPin, cwd, true);
+    const cacheFlags = configureWindowsCpythonSccache(env.SCCACHE_PATH, work, cwd);
     const msbuild = env.MSBUILD;
     const version = runCapture(msbuild, ['-nologo', '-version'], { cwd, env }).trim();
     const toolset =
@@ -178,7 +180,8 @@ async function stageThirdPartyInputs() {
       'call PCbuild\\build.bat -p x64 -c Release -e --no-tkinter -M /m:' +
         jobsCount +
         ' "/p:KillPython=false"' +
-        (toolset ? ' "/p:PlatformToolset=' + toolset + '"' : ''),
+        (toolset ? ' "/p:PlatformToolset=' + toolset + '"' : '') +
+        (cacheFlags.length ? ' ' + cacheFlags.join(' ') : ''),
     ])
       run(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', batch], opts);
     run(

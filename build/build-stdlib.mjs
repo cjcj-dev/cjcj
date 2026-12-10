@@ -15,6 +15,7 @@ import {
   parseCliArgs,
   sdkPlatform,
   compilerHeap,
+  compilerInvocation,
   pathEnvironment,
   cleanSdkEnvironment,
   resolveHostPython,
@@ -123,6 +124,8 @@ export function buildWasmStdCore(
     if (error) throw error;
     if (status !== 0) throw new Error(`${cmd} failed (${signal ?? `exit ${status}`})`);
   }
+  const compile = (args) =>
+    run(...compilerInvocation(clang, args, env.CMAKE_C_COMPILER_LAUNCHER));
 
   const output = path.join(work, 'std.core');
   run(path.join(sdk, 'bin', process.platform === 'win32' ? 'cjc.exe' : 'cjc'), [
@@ -144,7 +147,7 @@ export function buildWasmStdCore(
 
   const wasi = [target, `--sysroot=${path.join(sdk, SYSROOT_DIR)}`, '-O2'];
   const irFile = path.join(work, 'typetemplate.ll');
-  run(clang, [
+  compile([
     ...wasi,
     `-I${path.join(sdk, 'include')}`,
     `-I${native}`,
@@ -169,17 +172,17 @@ export function buildWasmStdCore(
     throw new Error(
       `typetemplate IR lacks symbols from native rename recipe: ${missing.join(', ')}`,
     );
-  run(clang, [target, '-O2', '-c', irFile, '-o', 'typetemplate.o']);
+  compile([target, '-O2', '-c', irFile, '-o', 'typetemplate.o']);
   const objects = ['typetemplate.o'];
   const boundsInclude = `-I${path.join(bounds, 'include')}`;
   for (const name of nativeSources.filter((name) => name !== 'typetemplate.c')) {
     const obj = path.basename(name, '.c') + '.o';
-    run(clang, [...wasi, `-I${native}`, boundsInclude, '-c', path.join(native, name), '-o', obj]);
+    compile([...wasi, `-I${native}`, boundsInclude, '-c', path.join(native, name), '-o', obj]);
     objects.push(obj);
   }
   for (const name of boundsSources) {
     const obj = 'bc_' + path.basename(name, '.c') + '.o';
-    run(clang, [...wasi, boundsInclude, '-c', path.join(bounds, 'src', name), '-o', obj]);
+    compile([...wasi, boundsInclude, '-c', path.join(bounds, 'src', name), '-o', obj]);
     objects.push(obj);
   }
   const archive = path.join(work, 'libcangjie-std-core.a');
@@ -334,7 +337,7 @@ function runner(log) {
   };
 }
 
-export function pcre2Objects({ pcre2Source, clang, sysroot, work, run }) {
+export function pcre2Objects({ pcre2Source, clang, sysroot, work, run, env = process.env }) {
   const src = path.join(pcre2Source, 'src');
   fs.mkdirSync(work, { recursive: true });
   for (const [from, to] of [
@@ -375,7 +378,10 @@ export function pcre2Objects({ pcre2Source, clang, sysroot, work, run }) {
       work,
       'pcre2_' + path.basename(source, '.c').replace(/^pcre2_/, '') + '.o',
     );
-    const result = run(clang, [...flags, '-c', source, '-o', obj]);
+    const result = run(
+      ...compilerInvocation(clang, [...flags, '-c', source, '-o', obj], env.CMAKE_C_COMPILER_LAUNCHER),
+      { env },
+    );
     if (!result.ok)
       return {
         ok: false,
@@ -527,6 +533,7 @@ export function buildWasmStdFull({
             sysroot,
             work: path.join(work, 'pcre2'),
             run,
+            env,
           });
           rec.native.push({
             file: 'pcre2',
@@ -541,7 +548,7 @@ export function buildWasmStdFull({
         }
         for (const source of cs) {
           const obj = path.join(pw, `${path.basename(source, '.c')}.o`);
-          const cr = run(clang, [
+          const compileArgs = [
             target,
             `--sysroot=${sysroot}`,
             '-O2',
@@ -555,7 +562,10 @@ export function buildWasmStdFull({
             path.join(nativeDir, source),
             '-o',
             obj,
-          ]);
+          ];
+          const cr = run(...compilerInvocation(clang, compileArgs, env.CMAKE_C_COMPILER_LAUNCHER), {
+            env,
+          });
           rec.native.push({
             file: source,
             ok: cr.ok,
@@ -1228,6 +1238,8 @@ async function buildStdPass(options, crossSdk) {
   const buildType = stdlibBuildType(options.stage, cross);
   const install = fs.mkdtempSync(work + '/install-');
   const buildArgs = ['build', '-t', buildType, '--jobs', jobCount];
+  // build.py cleans the CMake trees and copies the environment into configure.
+  // This also initializes launchers in nested CMake builds such as pcre2.
   const buildPy = (...args) => run(py, ['-I', 'build.py', ...args], { cwd: stdlib, env });
   // Each pass consumes a different compiler/stdlib combination. An old Ninja
   // graph embeds the previous SDK paths even when the target tuple is unchanged.

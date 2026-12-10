@@ -18,7 +18,10 @@ function replaceIndentedLine(file, { guard, line, replacement }) {
   if (!fs.existsSync(file)) return false;
   const before = fs.readFileSync(file, 'utf8');
   if (guard.test(before) || !line.test(before)) return false;
-  const next = before.replace(line, (_, indent) => `${indent}${replacement}`);
+  const eol = before.includes('\r\n') ? '\r\n' : '\n';
+  const next = before.replace(line, (_, indent) =>
+    replacement.split('\n').map((line) => indent + line).join(eol),
+  );
   if (next === before) return false;
   fs.writeFileSync(file, next);
   return true;
@@ -41,6 +44,27 @@ export function patchCjpmReleaseOpt(toolsDir) {
     guard: CJPM_RELEASE_OPT_GUARD,
     line: CJPM_DEBUG_ONLY_LINE,
     replacement: CJPM_RELEASE_OPT_PATCHED,
+  });
+}
+
+// cjprof's JNI bootstrap passes a C source and link flags to one compiler call.
+// Give the launcher a compile-only command and keep the original linker inputs.
+export function patchCjprofBootstrap(toolsDir) {
+  return replaceIndentedLine(path.join(toolsDir, 'packages/cjprof/build/build.mjs'), {
+    guard: /CMAKE_C_COMPILER_LAUNCHER/,
+    line: /^([ \t]*)run\(bootstrap\);(?=\r?$)/m,
+    replacement: [
+      'const launcher = process.env.CMAKE_C_COMPILER_LAUNCHER;',
+      'if (launcher) {',
+      "  const source = path.join(root, 'native', 'jni-bootstrap.c');",
+      '  const sourceIndex = bootstrap.indexOf(source);',
+      "  if (sourceIndex < 1) throw Error('missing cjprof JNI bootstrap source');",
+      '  const [cc, ...compileFlags] = bootstrap.slice(0, sourceIndex);',
+      "  const object = path.join(build, 'jni-bootstrap.o');",
+      "  run([launcher, cc, ...compileFlags.filter(flag => flag !== '-shared'), '-c', source, '-o', object]);",
+      "  run([cc, '-shared', object, ...bootstrap.slice(sourceIndex + 1)]);",
+      '} else run(bootstrap);',
+    ].join('\n'),
   });
 }
 

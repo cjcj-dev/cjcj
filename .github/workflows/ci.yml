@@ -92,12 +92,20 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ steps.prepare.outputs.run }}
     - name: Unpack native base
+      id: base
       run: |-
         mkdir -p ../base
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
         rm native-base.tar
+        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+    - uses: ./.github/actions/sccache
+      with:
+        component: ci-build
+        platform: ${{ matrix.platform }}
+        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build and smoke test this checkout
       run: |-
         node build/setup.mjs sources --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src
@@ -107,6 +115,14 @@ jobs:
         node build/build-stdlib.mjs --stage stage1-std --sources ../src --sdk ../initial --runtime ../base/runtime --out ../stage1
         node build/build-compiler.mjs --stage stage2 --sdk ../initial --std ../stage1 --native ../base/native --host-sdk ../base/host --out ../current
         node build/test-sdk.mjs --sdk ../current --mode smoke
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: ci-build
+        platform: ${{ matrix.platform }}
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
   package-tests:
     runs-on: ubuntu-24.04
     env:
@@ -144,9 +160,23 @@ jobs:
         run-id: ${{ steps.prepare.outputs.run }}
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+    - uses: ./.github/actions/sccache
+      with:
+        component: ci-package-tests
+        platform: linux-x64
+        pin: ${{ format('{0}.{1}', steps.prepare.outputs.run, hashFiles('build/pins.json')) }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build this checkout and run workspace package tests
       run: |-
         mkdir -p ../prepared
         node build/setup.mjs unpack --archive ci-sdk.tar.gz --dir ../prepared --sdk-root cangjie
         node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current
         node build/test-sdk.mjs --sdk ../current --mode packages
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: ci-package-tests
+        platform: linux-x64
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
