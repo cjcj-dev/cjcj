@@ -20,31 +20,31 @@ import {
   installEnvsetup,
 } from './common.mjs';
 
-const a = parseCliArgs();
-const out = path.resolve(a.out);
-const version = a.version;
+const options = parseCliArgs();
+const out = path.resolve(options.out);
+const version = options.version;
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version || ''))
   throw Error('expected --version <SemVer>');
-const filenames = (t) => {
-  const stem = 'cjcj-' + version + '-' + t.archiveKey;
-  const archive = stem + (t.host === 'windows-x64' ? '.zip' : '.tar.gz');
+const filenames = (target) => {
+  const stem = 'cjcj-' + version + '-' + target.archiveKey;
+  const archive = stem + (target.host === 'windows-x64' ? '.zip' : '.tar.gz');
   return [archive, archive + '.sha256', stem + '.SHA256SUMS'];
 };
 async function publish() {
   const assets = [];
-  for (const t of RELEASE_TARGETS) {
-    const [file, ...checks] = filenames(t);
+  for (const target of RELEASE_TARGETS) {
+    const [file, ...checks] = filenames(target);
     const line = (await sha256File(path.join(out, file))) + '  ' + file + '\n';
     for (const check of checks)
       if (fs.readFileSync(path.join(out, check), 'utf8') !== line)
         throw Error('checksum mismatch: ' + check);
-    assets.push(...[file, ...checks].map((n) => path.join(out, n)));
+    assets.push(...[file, ...checks].map((name) => path.join(out, name)));
   }
   const sha = process.env.GITHUB_SHA || runCapture('git', ['rev-parse', 'HEAD']).trim();
-  if (a['ci-run-id']) {
-    if (!/^\d+$/.test(a['ci-run-id'])) throw Error('invalid CI run id');
+  if (options['ci-run-id']) {
+    if (!/^\d+$/.test(options['ci-run-id'])) throw Error('invalid CI run id');
     const check = JSON.parse(
-      runCapture('gh', ['api', 'repos/{owner}/{repo}/actions/runs/' + a['ci-run-id']]),
+      runCapture('gh', ['api', 'repos/{owner}/{repo}/actions/runs/' + options['ci-run-id']]),
     );
     if (
       check.path !== '.github/workflows/ci.yml' ||
@@ -72,9 +72,9 @@ async function publish() {
     '--title',
     tag,
     '--generate-notes',
-    '--latest=' + (a.latest === true ? 'true' : 'false'),
-    ...(a.prerelease === 'false' ? [] : ['--prerelease']),
-    ...(a.draft === true || a.draft === 'true' ? ['--draft'] : []),
+    '--latest=' + (options.latest === true ? 'true' : 'false'),
+    ...(options.prerelease === 'false' ? [] : ['--prerelease']),
+    ...(options.draft === true || options.draft === 'true' ? ['--draft'] : []),
     ...assets,
   ]);
 }
@@ -98,21 +98,23 @@ function assertCleanSdkLayout(sdk) {
     }
   }
 }
-function overlay(sdk, dirs, targets, p) {
+function overlay(sdk, dirs, targets, platform) {
   for (const cross of targets) {
     const tuple = crossTuples[cross];
     const from = dirs.find((dir) => fs.existsSync(dir + '/modules/' + tuple + '/std/std.core.cjo'));
     if (!from) throw Error('missing cross std: ' + tuple);
     for (const rel of ['modules/' + tuple, 'lib/' + tuple, 'runtime/lib/' + tuple]) {
       rmrf(sdk + '/' + rel);
-      copyTree(from + '/' + rel, sdk + '/' + rel, { filter: (f) => !/\.(?:O0|O1)\.a$/.test(f) });
+      copyTree(from + '/' + rel, sdk + '/' + rel, {
+        filter: (file) => !/\.(?:O0|O1)\.a$/.test(file),
+      });
     }
     if (cross === 'windows-x64')
-      for (const f of ['libstdFFI.dll', 'libstdFFI.dll.a'])
-        copyTree(from + '/lib/' + f, sdk + '/lib/' + f);
+      for (const file of ['libstdFFI.dll', 'libstdFFI.dll.a'])
+        copyTree(from + '/lib/' + file, sdk + '/lib/' + file);
     if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
-      const lld = fs.realpathSync(sdk + '/third_party/llvm/bin/lld' + p.exe);
-      const wasm = sdk + '/third_party/llvm/bin/wasm-ld' + p.exe;
+      const lld = fs.realpathSync(sdk + '/third_party/llvm/bin/lld' + platform.exe);
+      const wasm = sdk + '/third_party/llvm/bin/wasm-ld' + platform.exe;
       if (!fs.existsSync(wasm)) copyTree(lld, wasm);
       for (const kind of ['lib', 'runtime/lib', 'modules']) {
         const rel = 'install-ON/' + kind + '/' + tuple;
@@ -127,10 +129,12 @@ function overlay(sdk, dirs, targets, p) {
   }
 }
 async function pack() {
-  const t = RELEASE_TARGETS.find((t) => t.key === a.target || t.archiveKey === a.target);
-  if (a.target && !t) throw Error('unknown release target ' + a.target);
-  const p = sdkPlatform(t?.host || a.platform);
-  const source = path.resolve(a.sdk);
+  const target = RELEASE_TARGETS.find(
+    (candidate) => candidate.key === options.target || candidate.archiveKey === options.target,
+  );
+  if (options.target && !target) throw Error('unknown release target ' + options.target);
+  const platform = sdkPlatform(target?.host || options.platform);
+  const source = path.resolve(options.sdk);
   ensureDir(out);
   const work = fs.mkdtempSync(path.join(path.dirname(out), 'pack-'));
   const sdk = work + '/cangjie';
@@ -138,32 +142,34 @@ async function pack() {
     copyTree(source, sdk, {
       filter: (file) => path.relative(source, file).split(path.sep)[0] !== '.host',
     });
-    installCjdb(sdk, p);
-    const dirs = (a['cross-dir'] || []).map((d) => path.resolve(d));
+    installCjdb(sdk, platform);
+    const dirs = (options['cross-dir'] || []).map((dir) => path.resolve(dir));
     const targets =
-      t?.cross ??
-      Object.keys(crossTuples).filter((k) =>
-        dirs.some((d) => fs.existsSync(d + '/modules/' + crossTuples[k] + '/std/std.core.cjo')),
+      target?.cross ??
+      Object.keys(crossTuples).filter((key) =>
+        dirs.some((dir) =>
+          fs.existsSync(dir + '/modules/' + crossTuples[key] + '/std/std.core.cjo'),
+        ),
       );
-    overlay(sdk, dirs, targets, p);
-    if (a['compiler-source']) installEnvsetup(sdk, a['compiler-source'], p);
+    overlay(sdk, dirs, targets, platform);
+    if (options['compiler-source']) installEnvsetup(sdk, options['compiler-source'], platform);
     fs.accessSync(sdk + '/LICENSE');
     fs.accessSync(sdk + '/envsetup.sh');
-    if (p.os === 'win32') {
+    if (platform.os === 'win32') {
       fs.accessSync(sdk + '/envsetup.bat');
       fs.accessSync(sdk + '/envsetup.ps1');
     }
     assertCleanSdkLayout(sdk);
-    const [name, ...checks] = filenames(t || { host: p.key, archiveKey: p.key });
+    const [name, ...checks] = filenames(target || { host: platform.key, archiveKey: platform.key });
     const archive = path.join(out, name);
     run(tar(), [
-      ...(p.os === 'win32' ? ['--format', 'zip', '-cf'] : ['-czf']),
+      ...(platform.os === 'win32' ? ['--format', 'zip', '-cf'] : ['-czf']),
       archive,
       '-C',
       work,
       'cangjie',
     ]);
-    if (a['verify-relocated']) {
+    if (options['verify-relocated']) {
       const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-'));
       fs.renameSync(sdk, work + '/hidden');
       const hidden = source + '.relocation-' + process.pid;
@@ -175,13 +181,13 @@ async function pack() {
           '--mode',
           'installed',
           '--platform',
-          p.key,
+          platform.key,
           '--sdk',
           fresh + '/cangjie',
           '--repo',
           repo,
-          ...(a['language-inputs']
-            ? ['--language-inputs', path.resolve(a['language-inputs'])]
+          ...(options['language-inputs']
+            ? ['--language-inputs', path.resolve(options['language-inputs'])]
             : []),
         ]);
       } finally {
@@ -195,5 +201,5 @@ async function pack() {
     rmrf(work);
   }
 }
-if (a.publish) await publish();
+if (options.publish) await publish();
 else await pack();

@@ -42,9 +42,9 @@ const RUN_ID_RE = /^[0-9]+$/;
 export function parseBool(value, defaultValue = false) {
   if (value === undefined || value === null || value === '') return defaultValue;
   if (typeof value === 'boolean') return value;
-  const s = String(value).trim().toLowerCase();
-  if (s === 'true') return true;
-  if (s === 'false') return false;
+  const text = String(value).trim().toLowerCase();
+  if (text === 'true') return true;
+  if (text === 'false') return false;
   throw Error(`invalid boolean value: ${value}`);
 }
 
@@ -53,15 +53,15 @@ export function parsePlatforms(raw) {
   if (!trimmed || trimmed.toLowerCase() === 'all') return [...ALL_PLATFORMS];
   const seen = new Set();
   for (const token of trimmed.split(',')) {
-    const p = token.trim();
-    if (!p) continue;
-    if (!ALL_PLATFORMS.includes(p)) {
-      throw Error(`unknown platform '${p}' (expected one of: ${ALL_PLATFORMS.join(', ')})`);
+    const name = token.trim();
+    if (!name) continue;
+    if (!ALL_PLATFORMS.includes(name)) {
+      throw Error(`unknown platform '${name}' (expected one of: ${ALL_PLATFORMS.join(', ')})`);
     }
-    seen.add(p);
+    seen.add(name);
   }
   if (!seen.size) return [...ALL_PLATFORMS];
-  return ALL_PLATFORMS.filter((p) => seen.has(p));
+  return ALL_PLATFORMS.filter((platform) => seen.has(platform));
 }
 
 export function parseReuse(raw) {
@@ -129,23 +129,27 @@ export function computeReleasePlan(rawInputs = {}) {
   }
 
   const selectedSet = new Set(selectedPlatforms);
-  const nativeSelected = NATIVE_HOSTS.filter((h) => selectedSet.has(h.platform));
+  const nativeSelected = NATIVE_HOSTS.filter((host) => selectedSet.has(host.platform));
   const wantDarwinX64 = selectedSet.has('darwin-x64');
 
   // Determine which cross-std targets to build in this run.
-  const crossTargets = reuse.cross ? [] : CROSS_STD_TARGETS.filter((c) => selectedSet.has(c.host));
-  const crossBuiltSet = new Set(crossTargets.map((c) => c.target));
+  const crossTargets = reuse.cross
+    ? []
+    : CROSS_STD_TARGETS.filter((target) => selectedSet.has(target.host));
+  const crossBuiltSet = new Set(crossTargets.map((target) => target.target));
 
   // Determine which native hosts need extras (producing host-sdk + cross-std-{linux,windows}-x64).
   const extrasHosts = reuse.host ? [] : nativeSelected;
-  const extrasBuiltSet = new Set(extrasHosts.map((h) => h.platform));
+  const extrasBuiltSet = new Set(extrasHosts.map((host) => host.platform));
 
   // Determine which native hosts need core (final-std + stage3).
-  const coreHostNames = new Set(reuse.core || reuse.host ? [] : extrasHosts.map((h) => h.platform));
+  const coreHostNames = new Set(
+    reuse.core || reuse.host ? [] : extrasHosts.map((host) => host.platform),
+  );
   if (bootstrapMode === 'fast' && !reuse.core && !reuse.host) {
-    for (const c of crossTargets) coreHostNames.add(c.host);
+    for (const target of crossTargets) coreHostNames.add(target.host);
   }
-  const coreHosts = CORE_HOSTS.filter((h) => coreHostNames.has(h.platform));
+  const coreHosts = CORE_HOSTS.filter((host) => coreHostNames.has(host.platform));
 
   const runDarwinX64 = wantDarwinX64 && !reuse.host;
 
@@ -185,7 +189,7 @@ export function computeReleasePlan(rawInputs = {}) {
   const stage2HostNames = new Set();
   if (bootstrapMode === 'full' && !reuse.stage2) {
     if (!reuse.core && !reuse.host) {
-      for (const h of coreHosts) stage2HostNames.add(h.seed_platform);
+      for (const host of coreHosts) stage2HostNames.add(host.seed_platform);
     }
     if (
       runDarwinX64 &&
@@ -199,10 +203,10 @@ export function computeReleasePlan(rawInputs = {}) {
       crossStage2RunId === '' &&
       crossStage2ArtifactPrefix === 'stage2-sdk-'
     ) {
-      for (const c of crossTargets) stage2HostNames.add(c.host);
+      for (const target of crossTargets) stage2HostNames.add(target.host);
     }
   }
-  const stage2Hosts = NATIVE_HOSTS.filter((h) => stage2HostNames.has(h.platform));
+  const stage2Hosts = NATIVE_HOSTS.filter((host) => stage2HostNames.has(host.platform));
 
   // Resolve where each cross overlay comes from for packaging.
   // Empty string "" means produced by the current workflow run.
@@ -222,11 +226,11 @@ export function computeReleasePlan(rawInputs = {}) {
 
   const crossRunIds = {};
   const packageTargets = [];
-  for (const t of RELEASE_TARGETS) {
-    if (!selectedSet.has(t.host)) continue;
+  for (const target of RELEASE_TARGETS) {
+    if (!selectedSet.has(target.host)) continue;
     const resolved = [];
     let ok = true;
-    for (const dep of t.cross) {
+    for (const dep of target.cross) {
       const src = overlaySource(dep);
       if (src === null) {
         ok = false;
@@ -236,7 +240,7 @@ export function computeReleasePlan(rawInputs = {}) {
     }
     if (ok) {
       for (const [dep, src] of resolved) crossRunIds[dep] = src;
-      packageTargets.push(t);
+      packageTargets.push(target);
     }
   }
 
@@ -248,15 +252,15 @@ export function computeReleasePlan(rawInputs = {}) {
 
   // Track artifacts produced by this run and verify every consumer has a real producer (fail-closed invariant).
   const producedThisRun = new Set();
-  for (const h of stage2Hosts) producedThisRun.add(`stage2-sdk-${h.platform}`);
-  for (const h of coreHosts) producedThisRun.add(`host-sdk-core-${h.platform}`);
-  for (const h of extrasHosts) {
-    producedThisRun.add(`host-sdk-${h.platform}`);
-    if (h.platform === 'linux-x64') producedThisRun.add('cross-std-linux-x64');
-    if (h.platform === 'windows-x64') producedThisRun.add('cross-std-windows-x64');
+  for (const host of stage2Hosts) producedThisRun.add(`stage2-sdk-${host.platform}`);
+  for (const host of coreHosts) producedThisRun.add(`host-sdk-core-${host.platform}`);
+  for (const host of extrasHosts) {
+    producedThisRun.add(`host-sdk-${host.platform}`);
+    if (host.platform === 'linux-x64') producedThisRun.add('cross-std-linux-x64');
+    if (host.platform === 'windows-x64') producedThisRun.add('cross-std-windows-x64');
   }
   if (runDarwinX64) producedThisRun.add('host-sdk-darwin-x64');
-  for (const c of crossTargets) producedThisRun.add(`cross-std-${c.target}`);
+  for (const target of crossTargets) producedThisRun.add(`cross-std-${target.target}`);
 
   const requiredArtifacts = new Map();
   const requireInput = (runId, name, consumer) => {
@@ -274,44 +278,49 @@ export function computeReleasePlan(rawInputs = {}) {
 
   // Native bases & runtime tests needed from prepare_run_id
   const preparePlatforms = new Set([
-    ...stage2Hosts.map((h) => h.platform),
-    ...coreHosts.map((h) => h.platform),
-    ...extrasHosts.map((h) => h.platform),
+    ...stage2Hosts.map((host) => host.platform),
+    ...coreHosts.map((host) => host.platform),
+    ...extrasHosts.map((host) => host.platform),
     ...(runDarwinX64 ? ['darwin-x64'] : []),
   ]);
-  for (const p of preparePlatforms) requireInput(prepareRunId, `native-base-${p}`, 'prepare');
-  for (const t of packageTargets) {
-    if (t.host === 'linux-x64' || t.host === 'linux-aarch64') {
-      requireInput(prepareRunId, `runtime-tests-${t.host}`, `package(${t.key})`);
+  for (const platform of preparePlatforms)
+    requireInput(prepareRunId, `native-base-${platform}`, 'prepare');
+  for (const target of packageTargets) {
+    if (target.host === 'linux-x64' || target.host === 'linux-aarch64') {
+      requireInput(prepareRunId, `runtime-tests-${target.host}`, `package(${target.key})`);
     }
   }
 
   const coreInputArtifactPrefix = bootstrapMode === 'fast' ? 'host-sdk-' : 'stage2-sdk-';
   const coreInputRunId = bootstrapMode === 'fast' ? seedRunId : reuse.stage2 || '';
-  for (const h of coreHosts) {
+  for (const host of coreHosts) {
     requireInput(
       coreInputRunId,
-      `${coreInputArtifactPrefix}${h.seed_platform}`,
-      `host-sdk-core(${h.platform})`,
+      `${coreInputArtifactPrefix}${host.seed_platform}`,
+      `host-sdk-core(${host.platform})`,
     );
   }
-  for (const h of extrasHosts) {
-    requireInput(reuse.core || '', `host-sdk-core-${h.platform}`, `host-sdk-extras(${h.platform})`);
+  for (const host of extrasHosts) {
+    requireInput(
+      reuse.core || '',
+      `host-sdk-core-${host.platform}`,
+      `host-sdk-extras(${host.platform})`,
+    );
   }
   if (runDarwinX64) {
     requireInput(darwinX64Stage2RunId, darwinX64Stage2Artifact, 'host-sdk-darwin-x64');
   }
-  for (const c of crossTargets) {
+  for (const target of crossTargets) {
     requireInput(
       crossStage2RunId,
-      `${crossStage2ArtifactPrefix}${c.host}`,
-      `cross-std(${c.target})`,
+      `${crossStage2ArtifactPrefix}${target.host}`,
+      `cross-std(${target.target})`,
     );
   }
-  for (const t of packageTargets) {
-    requireInput(reuse.host || '', `host-sdk-${t.host}`, `package(${t.key})`);
-    for (const dep of t.cross) {
-      requireInput(crossRunIds[dep], `cross-std-${dep}`, `package(${t.key})`);
+  for (const target of packageTargets) {
+    requireInput(reuse.host || '', `host-sdk-${target.host}`, `package(${target.key})`);
+    for (const dep of target.cross) {
+      requireInput(crossRunIds[dep], `cross-std-${dep}`, `package(${target.key})`);
     }
   }
 
@@ -407,7 +416,7 @@ function validateReferencedRuns(plan, repoSlug) {
 }
 
 export function formatGithubOutputs(plan) {
-  const scalar = (v) => (typeof v === 'object' ? JSON.stringify(v) : String(v));
+  const scalar = (value) => (typeof value === 'object' ? JSON.stringify(value) : String(value));
   const keys = [
     'publish_allowed',
     'bootstrap_mode',
@@ -437,26 +446,26 @@ export function formatGithubOutputs(plan) {
     'package_matrix',
     'cross_run_ids',
   ];
-  return keys.map((k) => `${k}=${scalar(plan[k])}`).join('\n') + '\n';
+  return keys.map((key) => `${key}=${scalar(plan[key])}`).join('\n') + '\n';
 }
 
 if (main(import.meta.url)) {
-  const a = parseCliArgs();
+  const options = parseCliArgs();
   const plan = computeReleasePlan({
-    dryRun: a['dry-run'] ?? process.env.INPUT_DRY_RUN ?? 'true',
-    prepareRunId: a['prepare-run-id'] ?? process.env.INPUT_PREPARE_RUN_ID ?? '',
-    platforms: a.platforms ?? process.env.INPUT_PLATFORMS ?? '',
-    bootstrapMode: a['bootstrap-mode'] ?? process.env.INPUT_BOOTSTRAP_MODE ?? 'full',
-    seedRunId: a['seed-run-id'] ?? process.env.INPUT_SEED_RUN_ID ?? '',
-    reuse: a.reuse ?? process.env.INPUT_REUSE ?? '',
+    dryRun: options['dry-run'] ?? process.env.INPUT_DRY_RUN ?? 'true',
+    prepareRunId: options['prepare-run-id'] ?? process.env.INPUT_PREPARE_RUN_ID ?? '',
+    platforms: options.platforms ?? process.env.INPUT_PLATFORMS ?? '',
+    bootstrapMode: options['bootstrap-mode'] ?? process.env.INPUT_BOOTSTRAP_MODE ?? 'full',
+    seedRunId: options['seed-run-id'] ?? process.env.INPUT_SEED_RUN_ID ?? '',
+    reuse: options.reuse ?? process.env.INPUT_REUSE ?? '',
   });
-  if (!a['skip-api-check']) {
-    const repoSlug = a.repo || process.env.GITHUB_REPOSITORY;
+  if (!options['skip-api-check']) {
+    const repoSlug = options.repo || process.env.GITHUB_REPOSITORY;
     if (!repoSlug) throw Error('GITHUB_REPOSITORY or --repo is required for API validation');
     validateReferencedRuns(plan, repoSlug);
   }
-  if (a['github-output']) {
-    fs.appendFileSync(a['github-output'], formatGithubOutputs(plan));
+  if (options['github-output']) {
+    fs.appendFileSync(options['github-output'], formatGithubOutputs(plan));
   } else {
     process.stdout.write(JSON.stringify(plan, null, 2) + '\n');
   }

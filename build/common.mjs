@@ -32,15 +32,16 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
   return opts;
 }
 function execute(cmd, args, opts, capture) {
-  const r = childProcess.spawnSync(cmd, args, {
+  const result = childProcess.spawnSync(cmd, args, {
     stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
     ...opts,
   });
-  if (r.error) throw r.error;
-  if (r.status !== 0) throw Error([cmd, ...args].join(' ') + ' exited ' + (r.signal || r.status));
-  return r.stdout;
+  if (result.error) throw result.error;
+  if (result.status !== 0)
+    throw Error([cmd, ...args].join(' ') + ' exited ' + (result.signal || result.status));
+  return result.stdout;
 }
 export const run = (cmd, args = [], opts = {}) => execute(cmd, args, opts, false);
 export const runCapture = (cmd, args = [], opts = {}) => execute(cmd, args, opts, true);
@@ -115,9 +116,9 @@ export async function downloadFile(
       if (!(await valid(tmp))) throw Error('size or sha256 mismatch: ' + url);
       await fs.rename(tmp, dest);
       return dest;
-    } catch (e) {
+    } catch (error) {
       rmrf(tmp);
-      if (!retry || attempt >= maxAttempts) throw e;
+      if (!retry || attempt >= maxAttempts) throw error;
       await sleepImpl(wait);
     }
   }
@@ -149,8 +150,8 @@ export function gitFetchCommit(url, sha, dest, { sparseNoZoneId = false } = {}) 
     try {
       git('-c', 'http.version=HTTP/1.1', 'fetch', '--depth=1', 'origin', sha);
       break;
-    } catch (e) {
-      if (attempt === 3) throw e;
+    } catch (error) {
+      if (attempt === 3) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, retryBackoff(attempt));
     }
   }
@@ -195,10 +196,10 @@ export const PLATFORMS = Object.fromEntries(
   ]),
 );
 export function sdkPlatform(name) {
-  const host = Object.values(PLATFORMS).find((p) =>
+  const host = Object.values(PLATFORMS).find((platform) =>
     name
-      ? p.platform === name || p.key === name
-      : p.os === process.platform && p.arch === process.arch,
+      ? platform.platform === name || platform.key === name
+      : platform.os === process.platform && platform.arch === process.arch,
   );
   if (!host) throw Error('unsupported native platform: ' + name);
   return host;
@@ -249,7 +250,7 @@ export function pathEnvironment(base = process.env, native = sdkPlatform()) {
   const env = { ...base };
   if (native.os === 'win32') {
     // A plain object copied from process.env loses Windows' case folding.
-    const keys = Object.keys(env).filter((k) => k.toUpperCase() === 'PATH');
+    const keys = Object.keys(env).filter((key) => key.toUpperCase() === 'PATH');
     const value = env.PATH ?? env[keys[0]];
     for (const key of keys) delete env[key];
     if (value !== undefined) env.PATH = value;
@@ -344,9 +345,10 @@ export function sdkEnvironment(sdk, platform, base = process.env, runtimeRoot = 
   };
 }
 
-export const darwinX64OnArm = (p) => p.key === 'darwin-x64' && process.arch === 'arm64';
-export const winX64OnLinux = (p) =>
-  p.key === 'windows-x64' && process.platform === 'linux' && process.arch === 'x64';
+export const darwinX64OnArm = (platform) =>
+  platform.key === 'darwin-x64' && process.arch === 'arm64';
+export const winX64OnLinux = (platform) =>
+  platform.key === 'windows-x64' && process.platform === 'linux' && process.arch === 'x64';
 export const homebrewPrefix = () =>
   sync.existsSync('/opt/homebrew/bin/brew') ? '/opt/homebrew' : '/usr/local';
 export function checkDarwinX64(file, { thin = false } = {}) {
@@ -490,11 +492,11 @@ export function cleanSdkEnvironment(sdk, platform, base = process.env, runtimeRo
     delete clean[key];
   if (base.CANGJIE_HOME) {
     const delimiter = sdkPlatform(platform).os === 'win32' ? ';' : ':';
-    const key = (p) => (native.os === 'win32' ? p.replaceAll('\\', '/').toLowerCase() : p);
+    const key = (dir) => (native.os === 'win32' ? dir.replaceAll('\\', '/').toLowerCase() : dir);
     const previous = key(base.CANGJIE_HOME).replace(/\/+$/, '');
     clean.PATH = (clean.PATH || '')
       .split(delimiter)
-      .filter((p) => key(p) !== previous && !key(p).startsWith(previous + '/'))
+      .filter((dir) => key(dir) !== previous && !key(dir).startsWith(previous + '/'))
       .join(delimiter);
   }
   appendMacBinutils(clean, native);
@@ -561,13 +563,17 @@ export function isElfBinary(file) {
   }
 }
 
-export function installCjdb(sdk, p, { readelfCapture = runCapture, patchelfRun = run } = {}) {
-  const lldb = path.join(sdk, 'third_party/llvm/bin/lldb' + p.exe);
+export function installCjdb(
+  sdk,
+  platform,
+  { readelfCapture = runCapture, patchelfRun = run } = {},
+) {
+  const lldb = path.join(sdk, 'third_party/llvm/bin/lldb' + platform.exe);
   sync.accessSync(lldb);
   const toolsBin = path.join(sdk, 'tools/bin');
   ensureDir(toolsBin);
-  const cjdb = path.join(toolsBin, 'cjdb' + p.exe);
-  if (p.os === 'win32') {
+  const cjdb = path.join(toolsBin, 'cjdb' + platform.exe);
+  if (platform.os === 'win32') {
     const xmlInTools = path.join(toolsBin, 'libxml2.dll');
     const xmlInLlvm = path.join(sdk, 'third_party/llvm/bin/libxml2.dll');
     if (sync.existsSync(xmlInTools)) {
@@ -580,7 +586,7 @@ export function installCjdb(sdk, p, { readelfCapture = runCapture, patchelfRun =
   } else {
     rmrf(cjdb);
     sync.symlinkSync('../../third_party/llvm/bin/lldb', cjdb);
-    if (p.os === 'linux') {
+    if (platform.os === 'linux') {
       const pyLib = path.join(sdk, 'third_party/python/lib');
       const llvmLib = path.join(sdk, 'third_party/llvm/lib');
       if (sync.existsSync(pyLib) && sync.existsSync(llvmLib)) {
@@ -598,7 +604,7 @@ export function installCjdb(sdk, p, { readelfCapture = runCapture, patchelfRun =
       if (sync.existsSync(toolsLib)) {
         const rpath = [
           '$ORIGIN',
-          '$ORIGIN/../../runtime/lib/' + p.tuple,
+          '$ORIGIN/../../runtime/lib/' + platform.tuple,
           '$ORIGIN/../../third_party/llvm/lib',
         ].join(':');
         for (const entry of sync.readdirSync(toolsLib, { withFileTypes: true })) {
@@ -616,8 +622,8 @@ export function installCjdb(sdk, p, { readelfCapture = runCapture, patchelfRun =
   }
 }
 
-export function patchEnvsetupContent(ext, content, p) {
-  if (p.os === 'linux') {
+export function patchEnvsetupContent(ext, content, platform) {
+  if (platform.os === 'linux') {
     if (ext !== 'sh' || content.includes('${CANGJIE_HOME}/lib/linux${hw_arch}_cjnative:'))
       return content;
     const target =
@@ -628,14 +634,14 @@ export function patchEnvsetupContent(ext, content, p) {
       'export LD_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"',
     );
   }
-  if (p.os === 'darwin') {
+  if (platform.os === 'darwin') {
     if (ext !== 'sh' || content.includes('third_party/llvm/lib')) return content;
     const target =
       'export DYLD_FALLBACK_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/darwin_${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${DYLD_FALLBACK_LIBRARY_PATH:+:${DYLD_FALLBACK_LIBRARY_PATH}}"';
     if (!content.includes(target)) throw Error('unexpected Darwin envsetup.sh template');
     return content.replace(
       target,
-      `export DYLD_FALLBACK_LIBRARY_PATH="\${CANGJIE_HOME}/runtime/lib/${p.tuple}:\${CANGJIE_HOME}/lib/${p.tuple}:\${CANGJIE_HOME}/third_party/llvm/lib:\${CANGJIE_HOME}/third_party/python/lib:\${CANGJIE_HOME}/tools/lib\${DYLD_FALLBACK_LIBRARY_PATH:+:\${DYLD_FALLBACK_LIBRARY_PATH}}"`,
+      `export DYLD_FALLBACK_LIBRARY_PATH="\${CANGJIE_HOME}/runtime/lib/${platform.tuple}:\${CANGJIE_HOME}/lib/${platform.tuple}:\${CANGJIE_HOME}/third_party/llvm/lib:\${CANGJIE_HOME}/third_party/python/lib:\${CANGJIE_HOME}/tools/lib\${DYLD_FALLBACK_LIBRARY_PATH:+:\${DYLD_FALLBACK_LIBRARY_PATH}}"`,
     );
   }
   if (ext === 'sh') {
@@ -676,15 +682,15 @@ export function patchEnvsetupContent(ext, content, p) {
   throw Error('unsupported envsetup extension: ' + ext);
 }
 
-export function installEnvsetup(sdk, compilerSource, p) {
+export function installEnvsetup(sdk, compilerSource, platform) {
   const base = path.resolve(
     compilerSource,
-    'utils/envsetup/llvm_' + (p.os === 'win32' ? 'windows_x86_64' : p.os),
+    'utils/envsetup/llvm_' + (platform.os === 'win32' ? 'windows_x86_64' : platform.os),
   );
-  for (const ext of p.os === 'win32' ? ['sh', 'bat', 'ps1'] : ['sh']) {
+  for (const ext of platform.os === 'win32' ? ['sh', 'bat', 'ps1'] : ['sh']) {
     const src = base + '.' + ext;
     const dst = path.join(sdk, 'envsetup.' + ext);
-    const patched = patchEnvsetupContent(ext, sync.readFileSync(src, 'utf8'), p);
+    const patched = patchEnvsetupContent(ext, sync.readFileSync(src, 'utf8'), platform);
     sync.writeFileSync(dst, patched);
     sync.chmodSync(dst, sync.statSync(src).mode);
   }

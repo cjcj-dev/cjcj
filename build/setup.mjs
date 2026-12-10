@@ -26,15 +26,15 @@ import {
   resolveHostPython,
 } from './common.mjs';
 
-const { toolchains: t, hostSdk, crossSdks, repos } = loadPins();
+const { toolchains: toolchains, hostSdk, crossSdks, repos } = loadPins();
 async function unpack(pin, dir, strip = false) {
   const file = path.join(dir + '.downloads', path.basename(new URL(pin.url).pathname));
   await downloadFile(pin.url, file, pin);
   extractArchive(file, dir, strip ? ['--strip-components=1'] : []);
   return file;
 }
-function rosetta(p) {
-  if (process.platform !== 'darwin' || !darwinX64OnArm(p)) return;
+function rosetta(platform) {
+  if (process.platform !== 'darwin' || !darwinX64OnArm(platform)) return;
   const probe = () => run('arch', ['-x86_64', '/usr/bin/true']);
   try {
     probe();
@@ -43,9 +43,9 @@ function rosetta(p) {
     probe();
   }
 }
-async function deps(p, mode) {
+async function deps(platform, mode) {
   if (!['full', 'prepare'].includes(mode)) throw Error('expected prepare or full');
-  if (p.os === 'linux') {
+  if (platform.os === 'linux') {
     const old = /^VERSION_ID="?22\.04"?$/m.test(fs.readFileSync('/etc/os-release', 'utf8'));
     const packages =
       'clang llvm lld cmake ninja-build make gdb coreutils swig libedit-dev libffi-dev patchelf binutils'.split(
@@ -70,8 +70,8 @@ async function deps(p, mode) {
       ...packages,
       ...(old ? ['libtinfo5', 'libncurses5-dev'] : ['libtinfo6', 'libncurses-dev']),
     ]);
-  } else if (p.os === 'darwin') {
-    rosetta(p);
+  } else if (platform.os === 'darwin') {
+    rosetta(platform);
     const pkgs = [
       'ninja',
       'llvm@16',
@@ -81,16 +81,19 @@ async function deps(p, mode) {
       'gnu-tar',
       'swig',
       'coreutils',
-      ...(p.arch === 'x64' ? ['uv'] : []),
+      ...(platform.arch === 'x64' ? ['uv'] : []),
     ];
     const deps = runCapture('brew', ['deps', '--formula', '--union', ...pkgs])
       .split(/\s+/)
-      .filter((s) => /^python@\d+\.\d+$/.test(s));
+      .filter((formula) => /^python@\d+\.\d+$/.test(formula));
     run('brew', ['install', '--skip-link', ...new Set(['python@3.11', ...deps])]);
     run('brew', ['install', ...pkgs]);
     appendGithubPath(runCapture('brew', ['--prefix', 'python@3.11']).trim() + '/libexec/bin');
-    const dir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'cmake-' + t.cmakeMacos.version);
-    await unpack(t.cmakeMacos, dir, true);
+    const dir = path.join(
+      process.env.RUNNER_TEMP || os.tmpdir(),
+      'cmake-' + toolchains.cmakeMacos.version,
+    );
+    await unpack(toolchains.cmakeMacos, dir, true);
     appendGithubPath(path.join(dir, 'CMake.app/Contents/bin'));
   } else {
     if (!runCapture('git', ['--version']).includes('.windows.'))
@@ -99,7 +102,7 @@ async function deps(p, mode) {
   }
 }
 async function mingw(out) {
-  const pin = t.linuxCrossMingw;
+  const pin = toolchains.linuxCrossMingw;
   const src = out + '.src';
   const target = out + '/x86_64-w64-mingw32';
   await unpack(pin, src, true);
@@ -137,14 +140,14 @@ async function mingw(out) {
   appendGithubEnv('MINGW_PATH', out);
 }
 async function staticLibs(out) {
-  const pin = t.staticLibs;
-  const n = out + '/ncurses-' + pin.ncursesVersion;
-  const e = out + '/' + pin.libeditTarball;
+  const pin = toolchains.staticLibs;
+  const ncursesDir = out + '/ncurses-' + pin.ncursesVersion;
+  const libeditTarball = out + '/' + pin.libeditTarball;
   const cc = [process.env.CMAKE_C_COMPILER_LAUNCHER, 'clang'].filter(Boolean).join(' ');
   for (const [url, cwd, args, extra, install] of [
     [
       pin.ncursesUrl,
-      n + '.src',
+      ncursesDir + '.src',
       [
         '--prefix=/usr',
         '--libdir=/usr/lib',
@@ -159,15 +162,15 @@ async function staticLibs(out) {
         CXXFLAGS: '-fstack-protector-strong -Wl,-z,relro,-z,now,-z,noexecstack',
         CXX: [process.env.CMAKE_CXX_COMPILER_LAUNCHER, 'clang++'].filter(Boolean).join(' '),
       },
-      ['DESTDIR=' + n],
+      ['DESTDIR=' + ncursesDir],
     ],
     [
       pin.libeditUrl,
-      e + '.src',
-      ['--with-pic', '--enable-shared=no', '--prefix=' + e],
+      libeditTarball + '.src',
+      ['--with-pic', '--enable-shared=no', '--prefix=' + libeditTarball],
       {
-        CPPFLAGS: '-I' + n + '/usr/include -I' + n + '/usr/include/ncurses',
-        LDFLAGS: '-L' + n + '/usr/lib',
+        CPPFLAGS: '-I' + ncursesDir + '/usr/include -I' + ncursesDir + '/usr/include/ncurses',
+        LDFLAGS: '-L' + ncursesDir + '/usr/lib',
       },
       [],
     ],
@@ -180,7 +183,7 @@ async function staticLibs(out) {
   }
   appendGithubEnv(
     'CMAKE_PREFIX_PATH',
-    [e, n + '/usr', process.env.CMAKE_PREFIX_PATH].filter(Boolean).join(':'),
+    [libeditTarball, ncursesDir + '/usr', process.env.CMAKE_PREFIX_PATH].filter(Boolean).join(':'),
   );
 }
 async function crossSdk(kind, out) {
@@ -216,31 +219,33 @@ async function crossSdk(kind, out) {
     appendGithubEnv('OHOS_SDK_HOME', sdk);
   } else throw Error('unknown cross SDK ' + kind);
 }
-async function setup(a) {
-  const [sub, dest] = a._;
-  const p = sdkPlatform(a.platform);
+async function setup(options) {
+  const [sub, dest] = options._;
+  const platform = sdkPlatform(options.platform);
   if (sub === 'pack') {
-    const windows = a['windows-overlay'];
-    const overlay = windows || a['linux-overlay'];
+    const windows = options['windows-overlay'];
+    const overlay = windows || options['linux-overlay'];
     const tuple = sdkPlatform(windows ? 'windows-x64' : 'linux-x64').tuple;
-    const members = overlay ? ['modules/', 'lib/', 'runtime/lib/'].map((d) => d + tuple) : ['.'];
+    const members = overlay
+      ? ['modules/', 'lib/', 'runtime/lib/'].map((dir) => dir + tuple)
+      : ['.'];
     if (windows) members.push('lib/libstdFFI.dll', 'lib/libstdFFI.dll.a');
     // -h follows links on both GNU tar and the Windows system bsdtar.
     // --format=pax preserves sub-second mtimes for incremental cache archives.
     return run(tar(), [
-      ...(a.pax ? ['--format=pax'] : []),
-      ...(overlay || a.dereference ? ['-h'] : []),
+      ...(options.pax ? ['--format=pax'] : []),
+      ...(overlay || options.dereference ? ['-h'] : []),
       '-cf',
-      a.archive,
+      options.archive,
       '-C',
-      a.dir,
+      options.dir,
       ...members,
     ]);
   }
   if (sub === 'unpack')
-    return a['sdk-root']
-      ? extractSdkArchive(a.archive, a.dir, a['sdk-root'])
-      : extractArchive(a.archive, a.dir);
+    return options['sdk-root']
+      ? extractSdkArchive(options.archive, options.dir, options['sdk-root'])
+      : extractArchive(options.archive, options.dir);
   if (sub === 'swap') {
     appendGithubEnv('cjHeapSwap', process.env.cjHeapSwap || 'on');
     const file = '/mnt/cjcj-bootstrap.swap';
@@ -252,13 +257,13 @@ async function setup(a) {
     run('sudo', ['swapon', file]);
     return;
   }
-  if (sub === 'rosetta') return rosetta(p);
-  if (sub === 'deps') return deps(p, a.mode || 'full');
-  const out = path.resolve(a.out || dest);
+  if (sub === 'rosetta') return rosetta(platform);
+  if (sub === 'deps') return deps(platform, options.mode || 'full');
+  const out = path.resolve(options.out || dest);
   ensureDir(out);
   if (sub === 'sources') {
-    const overrides = Object.fromEntries((a.override || []).map((pair) => pair.split('=')));
-    const keys = a.repos.split(',');
+    const overrides = Object.fromEntries((options.override || []).map((pair) => pair.split('=')));
+    const keys = options.repos.split(',');
     for (const name of Object.keys(overrides))
       if (!keys.includes(name)) throw Error('unused source override ' + name);
     for (const name of keys) {
@@ -269,14 +274,14 @@ async function setup(a) {
       });
     }
   } else if (sub === 'lombok') {
-    const pin = t.lombok;
+    const pin = toolchains.lombok;
     await downloadFile(pin.url, path.join(out, pin.file), pin);
   } else if (sub === 'host-sdk') {
-    await unpack(hostSdk.platforms[p.key], out, true);
-    fs.accessSync(out + '/bin/cjc' + p.exe);
+    await unpack(hostSdk.platforms[platform.key], out, true);
+    fs.accessSync(out + '/bin/cjc' + platform.exe);
   } else if (sub === 'windows-toolchain') {
-    await unpack(t.windowsLlvmMingw, out, true);
-    for (const f of [
+    await unpack(toolchains.windowsLlvmMingw, out, true);
+    for (const file of [
       'bin/clang.exe',
       'bin/clang++.exe',
       'bin/llvm-readobj.exe',
@@ -285,12 +290,12 @@ async function setup(a) {
       'x86_64-w64-mingw32/lib/libc++.dll.a',
       'x86_64-w64-mingw32/lib/libunwind.dll.a',
     ])
-      fs.accessSync(path.join(out, f));
+      fs.accessSync(path.join(out, file));
     appendGithubEnv('CJCJ_WINDOWS_TOOLCHAIN', out);
     appendGithubPath(path.join(out, 'bin'));
   } else if (sub === 'windows-cross-toolchain') {
-    await unpack(t.linuxWindowsLlvmMingw, out, true);
-    for (const f of [
+    await unpack(toolchains.linuxWindowsLlvmMingw, out, true);
+    for (const file of [
       'bin/x86_64-w64-mingw32-clang',
       'bin/x86_64-w64-mingw32-clang++',
       'bin/x86_64-w64-mingw32-gcc',
@@ -304,20 +309,27 @@ async function setup(a) {
       'x86_64-w64-mingw32/lib/libc++.dll.a',
       'x86_64-w64-mingw32/lib/libunwind.dll.a',
     ])
-      fs.accessSync(path.join(out, f));
+      fs.accessSync(path.join(out, file));
     appendGithubEnv('CJCJ_WINDOWS_TOOLCHAIN', out);
     appendGithubPath(path.join(out, 'bin'));
-  } else if (sub === 'cross-sdk') await crossSdk(a.kind, out);
+  } else if (sub === 'cross-sdk') await crossSdk(options.kind, out);
   else if (sub === 'static-libs') await staticLibs(out);
   else if (sub === 'cjbind') {
-    const file = path.join(out, 'cjbind' + p.exe);
-    if (p.key === 'darwin-x64') {
-      const pin = t.cjbind['darwin-x64-source'];
+    const file = path.join(out, 'cjbind' + platform.exe);
+    if (platform.key === 'darwin-x64') {
+      const pin = toolchains.cjbind['darwin-x64-source'];
       const src = out + '.src';
       gitFetchCommit(pin.url, pin.sha, src);
-      const opts = { cwd: src, env: cleanSdkEnvironment(path.resolve(a['host-sdk']), p.key) };
-      const uv = ['run', '--python', darwinX64OnArm(p) ? 'cpython-3.13-macos-x86_64' : '3.13'];
-      if (darwinX64OnArm(p))
+      const opts = {
+        cwd: src,
+        env: cleanSdkEnvironment(path.resolve(options['host-sdk']), platform.key),
+      };
+      const uv = [
+        'run',
+        '--python',
+        darwinX64OnArm(platform) ? 'cpython-3.13-macos-x86_64' : '3.13',
+      ];
+      if (darwinX64OnArm(platform))
         run(
           'uv',
           [
@@ -332,9 +344,9 @@ async function setup(a) {
       run('uv', [...uv, './scripts/download.py'], opts);
       run('uv', [...uv, './scripts/cjpm.py', 'build', '--cfg_verbose', '-V'], opts);
       copyTree(src + '/target/release/bin/main', file);
-      if (darwinX64OnArm(p)) checkDarwinX64(file, { thin: true });
+      if (darwinX64OnArm(platform)) checkDarwinX64(file, { thin: true });
     } else {
-      const pin = t.cjbind[p.key];
+      const pin = toolchains.cjbind[platform.key];
       await downloadFile(pin.url, file, pin);
     }
     fs.chmodSync(file, 0o755);

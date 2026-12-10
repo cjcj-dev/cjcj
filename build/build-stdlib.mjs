@@ -186,8 +186,10 @@ export function buildWasmStdCore(
   fs.renameSync(output, archive);
   // Keep the existing std.core archive member order, including SIMD_support.o.
   // Fold ASCII case explicitly so the build host's collation cannot change it.
-  const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-  objects.sort((a, b) => compare(a.toLowerCase(), b.toLowerCase()) || compare(a, b));
+  const compare = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
+  objects.sort(
+    (left, right) => compare(left.toLowerCase(), right.toLowerCase()) || compare(left, right),
+  );
   run(llvmAr, ['rs', archive, ...objects]);
   return { archive, module };
 }
@@ -211,16 +213,16 @@ const FOREIGN_NATIVE = /(_win|_macos|_darwin)\.c$/;
 // `<stem>_unix.c` and `<stem>_linux.c` (WASI Preview 1 lacks the POSIX APIs they need), and
 // `net_wasi.c` replaces every other source of the package (std.net has no sockets on WASI).
 export function wasiNativeSources(files) {
-  const cs = files.filter((f) => f.endsWith('.c') && !FOREIGN_NATIVE.test(f));
-  const wasi = cs.filter((f) => f.endsWith('_wasi.c'));
+  const cs = files.filter((file) => file.endsWith('.c') && !FOREIGN_NATIVE.test(file));
+  const wasi = cs.filter((file) => file.endsWith('_wasi.c'));
   if (wasi.includes('net_wasi.c')) return wasi.sort();
   const replaced = new Set(
-    wasi.flatMap((f) => {
-      const stem = f.slice(0, -'_wasi.c'.length);
+    wasi.flatMap((file) => {
+      const stem = file.slice(0, -'_wasi.c'.length);
       return [stem + '.c', stem + '_unix.c', stem + '_linux.c'];
     }),
   );
-  return cs.filter((f) => !replaced.has(f)).sort();
+  return cs.filter((file) => !replaced.has(file)).sort();
 }
 
 export function archiveName(pkg) {
@@ -232,16 +234,18 @@ export function discoverPackages(stdRoot) {
   (function walk(dir) {
     const entries = fs
       .readdirSync(dir, { withFileTypes: true })
-      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const files = entries.filter((e) => e.isFile() && e.name.endsWith('.cj')).map((e) => e.name);
+      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+    const files = entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.cj'))
+      .map((entry) => entry.name);
     if (files.length) {
       const rel = path.relative(stdRoot, dir).split(path.sep).filter(Boolean);
       const name = ['std', ...rel].join('.');
       pkgs.set(name, { name, dir, files });
     }
-    for (const e of entries) {
-      if (e.isDirectory() && !['native', 'test', 'tests'].includes(e.name))
-        walk(path.join(dir, e.name));
+    for (const entry of entries) {
+      if (entry.isDirectory() && !['native', 'test', 'tests'].includes(entry.name))
+        walk(path.join(dir, entry.name));
     }
   })(stdRoot);
   return pkgs;
@@ -250,15 +254,15 @@ export function discoverPackages(stdRoot) {
 export function importsOf(text) {
   const out = new Set();
   for (const line of text.split('\n')) {
-    const m = /^\s*(?:public\s+|internal\s+|protected\s+)?import\s+(.*)$/.exec(line);
-    if (!m) continue;
-    const spec = m[1].replace(/\/\/.*$/, '');
+    const match = /^\s*(?:public\s+|internal\s+|protected\s+)?import\s+(.*)$/.exec(line);
+    if (!match) continue;
+    const spec = match[1].replace(/\/\/.*$/, '');
     const braced = /^std\.\{([^}]*)\}/.exec(spec);
     if (braced) {
       for (const part of braced[1].split(',')) out.add('std.' + part.trim());
       continue;
     }
-    for (const x of spec.matchAll(/\bstd(?:\.[A-Za-z_]\w*)+/g)) out.add(x[0]);
+    for (const match of spec.matchAll(/\bstd(?:\.[A-Za-z_]\w*)+/g)) out.add(match[0]);
   }
   return out;
 }
@@ -268,18 +272,18 @@ export function packageGraph(stdRoot) {
   const names = [...pkgs.keys()];
   const resolve = (ref) => {
     const parts = ref.split('.');
-    for (let n = parts.length; n >= 1; n--) {
-      const cand = parts.slice(0, n).join('.');
+    for (let count = parts.length; count >= 1; count--) {
+      const cand = parts.slice(0, count).join('.');
       if (pkgs.has(cand)) return cand;
     }
     return undefined;
   };
   for (const pkg of pkgs.values()) {
     const deps = new Set();
-    for (const f of pkg.files) {
-      for (const ref of importsOf(fs.readFileSync(path.join(pkg.dir, f), 'utf8'))) {
-        const d = resolve(ref);
-        if (d && d !== pkg.name) deps.add(d);
+    for (const file of pkg.files) {
+      for (const ref of importsOf(fs.readFileSync(path.join(pkg.dir, file), 'utf8'))) {
+        const dep = resolve(ref);
+        if (dep && dep !== pkg.name) deps.add(dep);
       }
     }
     if (pkg.name !== 'std.core') deps.add('std.core');
@@ -287,34 +291,38 @@ export function packageGraph(stdRoot) {
   }
   const order = [];
   const state = new Map();
-  const visit = (n, stack) => {
-    if (state.get(n) === 2) return;
-    if (state.get(n) === 1) throw new Error(`std import cycle: ${[...stack, n].join(' -> ')}`);
-    state.set(n, 1);
-    for (const d of pkgs.get(n).deps) visit(d, [...stack, n]);
-    state.set(n, 2);
-    order.push(n);
+  const visit = (name, stack) => {
+    if (state.get(name) === 2) return;
+    if (state.get(name) === 1)
+      throw new Error(`std import cycle: ${[...stack, name].join(' -> ')}`);
+    state.set(name, 1);
+    for (const dep of pkgs.get(name).deps) visit(dep, [...stack, name]);
+    state.set(name, 2);
+    order.push(name);
   };
-  for (const n of names.sort()) visit(n, []);
+  for (const name of names.sort()) visit(name, []);
   return { pkgs, order };
 }
 
 function runner(log) {
   return function run(cmd, args, opts = {}) {
-    const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 28, ...opts });
+    const result = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 28, ...opts });
     const rec = {
       cmd,
       args,
       cwd: opts.cwd,
-      status: r.status,
-      signal: r.signal,
-      error: r.error?.message,
+      status: result.status,
+      signal: result.signal,
+      error: result.error?.message,
     };
-    fs.appendFileSync(log, JSON.stringify(rec) + '\n' + (r.stdout || '') + (r.stderr || '') + '\n');
+    fs.appendFileSync(
+      log,
+      JSON.stringify(rec) + '\n' + (result.stdout || '') + (result.stderr || '') + '\n',
+    );
     return {
-      ok: r.status === 0 && !r.error,
-      status: r.status,
-      out: (r.stdout || '') + (r.stderr || ''),
+      ok: result.status === 0 && !result.error,
+      status: result.status,
+      out: (result.stdout || '') + (result.stderr || ''),
     };
   };
 }
@@ -335,7 +343,7 @@ export function pcre2Objects({ pcre2Source, clang, sysroot, work, run }) {
     /^(pcre2_jit_match|pcre2_jit_misc|pcre2_jit_test|pcre2_ucptables|pcre2_fuzzsupport|pcre2_dftables|pcre2grep|pcre2test|pcre2demo|pcre2posix.*|pcre2_printint)\.c$/;
   const files = fs
     .readdirSync(src)
-    .filter((f) => /^pcre2_.*\.c$/.test(f) && !skip.test(f))
+    .filter((file) => /^pcre2_.*\.c$/.test(file) && !skip.test(file))
     .sort();
   const objects = [];
   const flags = [
@@ -352,15 +360,21 @@ export function pcre2Objects({ pcre2Source, clang, sysroot, work, run }) {
     `-I${work}`,
     `-I${src}`,
   ];
-  for (const f of [...files.map((f) => path.join(src, f)), path.join(work, 'pcre2_chartables.c')]) {
-    const obj = path.join(work, 'pcre2_' + path.basename(f, '.c').replace(/^pcre2_/, '') + '.o');
-    const r = run(clang, [...flags, '-c', f, '-o', obj]);
-    if (!r.ok)
+  for (const source of [
+    ...files.map((file) => path.join(src, file)),
+    path.join(work, 'pcre2_chartables.c'),
+  ]) {
+    const obj = path.join(
+      work,
+      'pcre2_' + path.basename(source, '.c').replace(/^pcre2_/, '') + '.o',
+    );
+    const result = run(clang, [...flags, '-c', source, '-o', obj]);
+    if (!result.ok)
       return {
         ok: false,
         objects,
         include: work,
-        error: `pcre2 ${path.basename(f)}: ${r.out.slice(0, 400)}`,
+        error: `pcre2 ${path.basename(source)}: ${result.out.slice(0, 400)}`,
       };
     objects.push(obj);
   }
@@ -412,7 +426,7 @@ export function buildWasmStdFull({
       rec.reason = HOST_ONLY.get(name);
       continue;
     }
-    const blocked = pkg.deps.filter((d) => failed.has(d));
+    const blocked = pkg.deps.filter((dep) => failed.has(dep));
     if (blocked.length) {
       rec.status = 'BLOCKED';
       rec.reason = `dependency failed: ${blocked.join(', ')}`;
@@ -436,10 +450,10 @@ export function buildWasmStdFull({
           built = buildWasmStdCore(sdk, pw, inputs, { cjcArgs, env });
           rec.opt = level;
           break;
-        } catch (e) {
+        } catch (error) {
           rec.attempts = [
             ...(rec.attempts || []),
-            { level, error: String(e.message).slice(0, 300) },
+            { level, error: String(error.message).slice(0, 300) },
           ];
         }
       }
@@ -471,22 +485,22 @@ export function buildWasmStdFull({
       ];
       const errors = (out) =>
         (out.match(/error[^\n]*(\n[^\n]*){0,3}/g) || [out]).slice(0, 4).join(' | ').slice(0, 900);
-      let r = run(cjc, args, { cwd: pw, env });
+      let result = run(cjc, args, { cwd: pw, env });
       rec.opt = 'O2';
-      if ((!r.ok || !fs.existsSync(out)) && fallbackOpt) {
+      if ((!result.ok || !fs.existsSync(out)) && fallbackOpt) {
         // Record the -O2 rejection verbatim, then build the package at the compiler's default
         // level so dependants can still be measured. Such a package is never reported as -O2.
-        rec.o2Error = errors(r.out);
-        r = run(
+        rec.o2Error = errors(result.out);
+        result = run(
           cjc,
-          args.filter((a) => a !== '-O2'),
+          args.filter((arg) => arg !== '-O2'),
           { cwd: pw, env },
         );
         rec.opt = 'default';
       }
-      if (!r.ok || !fs.existsSync(out) || !fs.existsSync(out + '.cjo')) {
+      if (!result.ok || !fs.existsSync(out) || !fs.existsSync(out + '.cjo')) {
         rec.status = 'CJC_FAILED';
-        rec.reason = errors(r.out);
+        rec.reason = errors(result.out);
         failed.add(name);
         continue;
       }
@@ -518,8 +532,8 @@ export function buildWasmStdFull({
             objects.push(...pcre2.objects);
           }
         }
-        for (const c of cs) {
-          const obj = path.join(pw, `${path.basename(c, '.c')}.o`);
+        for (const source of cs) {
+          const obj = path.join(pw, `${path.basename(source, '.c')}.o`);
           const cr = run(clang, [
             target,
             `--sysroot=${sysroot}`,
@@ -531,12 +545,12 @@ export function buildWasmStdFull({
             '-DPCRE2_STATIC',
             ...incs,
             '-c',
-            path.join(nativeDir, c),
+            path.join(nativeDir, source),
             '-o',
             obj,
           ]);
           rec.native.push({
-            file: c,
+            file: source,
             ok: cr.ok,
             error: cr.ok
               ? undefined
@@ -555,7 +569,7 @@ export function buildWasmStdFull({
         }
       }
       if (rec.opt !== 'O2') rec.status = 'BUILT_DEFAULT_OPT';
-      if (rec.native.some((n) => !n.ok)) rec.status = 'BUILT_NATIVE_PARTIAL';
+      if (rec.native.some((entry) => !entry.ok)) rec.status = 'BUILT_NATIVE_PARTIAL';
       fs.copyFileSync(out, path.join(libDir, rec.archive));
       fs.copyFileSync(out + '.cjo', path.join(modDir, rec.cjo));
     }
@@ -696,7 +710,7 @@ function crossToolchain(cross, env) {
   });
   return { name, triple, tool, sysroot, defs, libs };
 }
-function crossAst(src, { name, sysroot, defs }, out, j) {
+function crossAst(src, { name, sysroot, defs }, out, jobCount) {
   const env = pathEnvironment();
   // The ExternalProject also builds a flatc that must run on the host.
   delete env.CMAKE_TOOLCHAIN_FILE;
@@ -758,7 +772,7 @@ function crossAst(src, { name, sysroot, defs }, out, j) {
     'boundscheck',
     'boundscheck-static',
     '--parallel',
-    j,
+    jobCount,
   );
   // Only src installs the AST archive. The OHOS top-level install also requires external-deps-ohos.
   cmake('--install', build + '/src');
@@ -789,17 +803,19 @@ function installStd(install, out, tuple) {
     fs.symlinkSync('../../' + rt + '/libboundscheck.so', link);
   }
 }
-async function buildStd(a) {
-  const p = sdkPlatform(a.platform);
+async function buildStd(options) {
+  const platform = sdkPlatform(options.platform);
   if (
-    a.stage === 'stage3-std' &&
-    !a.cross &&
-    (darwinX64OnArm(p) || (winX64OnLinux(p) && Boolean(a.native)))
+    options.stage === 'stage3-std' &&
+    !options.cross &&
+    (darwinX64OnArm(platform) || (winX64OnLinux(platform) && Boolean(options.native)))
   )
-    return withDarwinWorkSdk(path.resolve(a.sdk), path.resolve(a.out) + '.stage2-', (sdk) =>
-      buildStdPass(a, sdk),
+    return withDarwinWorkSdk(
+      path.resolve(options.sdk),
+      path.resolve(options.out) + '.stage2-',
+      (sdk) => buildStdPass(options, sdk),
     );
-  return buildStdPass(a);
+  return buildStdPass(options);
 }
 export function stdlibBuildType(stage, cross) {
   return cross || stage === 'stage3-std' ? 'release' : 'relwithdebinfo';
@@ -832,11 +848,11 @@ export function stdlibCmakePath(value, os) {
   return os === 'win32' ? value.replaceAll('\\', '/') : value;
 }
 export function stdlibBuildEnvironment(sdk, platform, { cjHeapSize, jobs: buildJobs, base } = {}) {
-  const p = sdkPlatform(platform);
-  const env = cleanSdkEnvironment(sdk, p.key, base);
+  const hostPlatform = sdkPlatform(platform);
+  const env = cleanSdkEnvironment(sdk, hostPlatform.key, base);
   // stdlib/libs/std/core/native/CMakeLists.txt:61 expands $ENV{CANGJIE_HOME} unquoted in CMake.
-  if (p.os === 'win32' && env.CANGJIE_HOME)
-    env.CANGJIE_HOME = stdlibCmakePath(env.CANGJIE_HOME, p.os);
+  if (hostPlatform.os === 'win32' && env.CANGJIE_HOME)
+    env.CANGJIE_HOME = stdlibCmakePath(env.CANGJIE_HOME, hostPlatform.os);
   if (cjHeapSize !== undefined) env.cjHeapSize = cjHeapSize;
   if (buildJobs !== undefined) env.CANGJIE_BUILD_JOBS = buildJobs;
   return env;
@@ -1029,32 +1045,38 @@ export function patchWindowsStdlibCmake(stdlib, os, { hostWin = true } = {}) {
   }
   return changed;
 }
-async function buildStdPass(a, crossSdk) {
-  const src = path.resolve(a.sources);
+async function buildStdPass(options, crossSdk) {
+  const src = path.resolve(options.sources);
   const stdlib = src + '/runtime/stdlib';
-  const out = path.resolve(a.out);
-  const parent = path.resolve(a.sdk);
-  const cross = a.cross;
-  const p = sdkPlatform(a.platform);
-  const tuple = cross ? crossTuples[cross] : p.tuple;
-  const darwinSdk = crossSdk && darwinX64OnArm(p) ? crossSdk : null;
-  const winCrossSdk = crossSdk && winX64OnLinux(p) ? crossSdk : null;
+  const out = path.resolve(options.out);
+  const parent = path.resolve(options.sdk);
+  const cross = options.cross;
+  const platform = sdkPlatform(options.platform);
+  const tuple = cross ? crossTuples[cross] : platform.tuple;
+  const darwinSdk = crossSdk && darwinX64OnArm(platform) ? crossSdk : null;
+  const winCrossSdk = crossSdk && winX64OnLinux(platform) ? crossSdk : null;
   const wasm = cross === 'wasm32-wasi' || cross === 'wasm32-js';
   if (
     !tuple ||
     (cross && !wasm && !Object.hasOwn(crossAstTargets, cross)) ||
-    (!cross && !['std-bootstrap', 'stage1-std', 'stage3-std'].includes(a.stage))
+    (!cross && !['std-bootstrap', 'stage1-std', 'stage3-std'].includes(options.stage))
   )
     throw Error('unknown std stage or target');
-  const { jobs: j, cjHeapSize } = parallelCompilerBudget(p, jobs, process.env, undefined, a.jobs);
-  const runtime = path.resolve(a.runtime || a.native);
+  const { jobs: jobCount, cjHeapSize } = parallelCompilerBudget(
+    platform,
+    jobs,
+    process.env,
+    undefined,
+    options.jobs,
+  );
+  const runtime = path.resolve(options.runtime || options.native);
   const work = out + '.work';
   const sdk = crossSdk || (cross ? work + '/sdk' : parent);
   if (fs.existsSync(out) && fs.readdirSync(out).length)
     throw Error('std output must be empty: ' + out);
   const include =
-    crossSdk || (cross ? !wasm : a.include !== undefined)
-      ? requireCompilerInclude(a.include)
+    crossSdk || (cross ? !wasm : options.include !== undefined)
+      ? requireCompilerInclude(options.include)
       : undefined;
   const py = await resolveHostPython(parent);
   ensureDir(work);
@@ -1065,11 +1087,11 @@ async function buildStdPass(a, crossSdk) {
     copySource(src + '/' + from, stdlib + '/third_party/' + to);
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
   const runtimeFirst = ['runtime/lib/' + tuple, 'lib/' + tuple];
-  const hostKey = darwinSdk ? 'darwin-arm64' : winCrossSdk ? 'linux-x64' : p.key;
-  const env = stdlibBuildEnvironment(sdk, hostKey, { cjHeapSize, jobs: j });
+  const hostKey = darwinSdk ? 'darwin-arm64' : winCrossSdk ? 'linux-x64' : platform.key;
+  const env = stdlibBuildEnvironment(sdk, hostKey, { cjHeapSize, jobs: jobCount });
   const mingw = process.env.CJCJ_WINDOWS_TOOLCHAIN || process.env.MINGW_PATH;
   if (crossSdk) {
-    const native = path.resolve(a.native || runtime);
+    const native = path.resolve(options.native || runtime);
     copyTree(native + '/' + roots[0], sdk + '/' + roots[0]);
     for (const rel of roots) copyTree(runtime + '/' + rel, sdk + '/' + rel);
     // The native install can place the AST archive at the prefix root.
@@ -1091,7 +1113,7 @@ async function buildStdPass(a, crossSdk) {
     const excluded = [...roots, 'modules/' + tuple];
     if (wasm) excluded.push('install-ON');
     copyTree(parent, sdk, {
-      filter: (f) => !excluded.includes(path.relative(parent, f).split(path.sep).join('/')),
+      filter: (file) => !excluded.includes(path.relative(parent, file).split(path.sep).join('/')),
     });
     for (const rel of roots)
       if (fs.existsSync(runtime + '/' + rel)) copyTree(runtime + '/' + rel, sdk + '/' + rel);
@@ -1137,7 +1159,7 @@ async function buildStdPass(a, crossSdk) {
           ],
           { env },
         );
-        run('cmake', ['--build', guest, '--parallel', j], { env });
+        run('cmake', ['--build', guest, '--parallel', jobCount], { env });
         run('cmake', ['--install', guest, '--prefix', install], { env });
       } else if (!prefix) {
         const { results } = buildWasmStdFull({
@@ -1151,7 +1173,7 @@ async function buildStdPass(a, crossSdk) {
           work: work + '/wasm',
         });
         const bad = results.filter(
-          (r) => !['BUILT', 'BUILT_CORE_DEFAULT_OPT', 'HOST_ONLY'].includes(r.status),
+          (record) => !['BUILT', 'BUILT_CORE_DEFAULT_OPT', 'HOST_ONLY'].includes(record.status),
         );
         if (bad.length) throw Error('WASI std packages: ' + JSON.stringify(bad));
       }
@@ -1166,17 +1188,17 @@ async function buildStdPass(a, crossSdk) {
       if (prefix && !cmakeGuest) continue;
       const archives = fs
         .readdirSync(install + '/' + lib)
-        .filter((x) => x.endsWith('.a'))
+        .filter((name) => name.endsWith('.a'))
         .sort()
-        .map((n) => prefix + lib + '/' + n);
+        .map((name) => prefix + lib + '/' + name);
       for (const archive of archives) run(bin + '/llvm-ar', ['s', sdk + '/' + archive]);
       inputs.push(
         ...archives,
         ...fs
           .readdirSync(install + '/' + mods)
-          .filter((x) => x.endsWith('.cjo'))
+          .filter((name) => name.endsWith('.cjo'))
           .sort()
-          .map((n) => prefix + mods + '/' + n),
+          .map((name) => prefix + mods + '/' + name),
       );
       outputs.push(prefix + lib, prefix + 'modules/' + tuple);
     }
@@ -1193,16 +1215,16 @@ async function buildStdPass(a, crossSdk) {
     }
     return;
   }
-  const buildType = stdlibBuildType(a.stage, cross);
+  const buildType = stdlibBuildType(options.stage, cross);
   const install = fs.mkdtempSync(work + '/install-');
-  const buildArgs = ['build', '-t', buildType, '--jobs', j];
+  const buildArgs = ['build', '-t', buildType, '--jobs', jobCount];
   const buildPy = (...args) => run(py, ['-I', 'build.py', ...args], { cwd: stdlib, env });
   // Each pass consumes a different compiler/stdlib combination. An old Ninja
   // graph embeds the previous SDK paths even when the target tuple is unchanged.
   buildPy('clean');
-  patchWindowsStdlibCmake(stdlib, p.os, { hostWin: !winCrossSdk });
+  patchWindowsStdlibCmake(stdlib, platform.os, { hostWin: !winCrossSdk });
   if (!cross) {
-    const hostExe = crossSdk ? '' : p.exe;
+    const hostExe = crossSdk ? '' : platform.exe;
     for (const rel of [
       'lib/' + tuple + '/libcangjie-ast-support.a',
       'schema/StdAstFormat.fbs',
@@ -1245,13 +1267,13 @@ async function buildStdPass(a, crossSdk) {
       );
     } else {
       const snap = work + '/runtime-input';
-      const arch = p.arch === 'arm64' ? 'aarch64' : 'x86_64';
+      const arch = platform.arch === 'arm64' ? 'aarch64' : 'x86_64';
       for (const rel of roots)
         copyTree(
           runtime + '/' + rel,
           snap +
             '/common/' +
-            (p.os === 'win32' ? 'windows' : p.os) +
+            (platform.os === 'win32' ? 'windows' : platform.os) +
             '_' +
             buildType +
             '_' +
@@ -1259,14 +1281,14 @@ async function buildStdPass(a, crossSdk) {
             '/' +
             rel,
         );
-      buildArgs.push(...stdlibNativeTargetArgs({ os: p.os, stdlib, snap }));
+      buildArgs.push(...stdlibNativeTargetArgs({ os: platform.os, stdlib, snap }));
     }
-    if (a['local-mode-api']) buildArgs.push('--local_mode_api');
+    if (options['local-mode-api']) buildArgs.push('--local_mode_api');
   } else {
     delete env.CMAKE_TOOLCHAIN_FILE;
     const target = crossToolchain(cross, env);
     const ast = work + '/ast';
-    crossAst(src, target, ast, j);
+    crossAst(src, target, ast, jobCount);
     const rel = roots[0] + '/libcangjie-ast-support.a';
     copyTree(ast + '/' + rel, sdk + '/' + rel);
     const modules = stdlib + '/build/build-libs-' + target.triple + '/modules/' + tuple;
@@ -1275,7 +1297,7 @@ async function buildStdPass(a, crossSdk) {
     const link = sdk + '/modules/' + tuple;
     rmrf(link);
     fs.symlinkSync(modules, link, 'dir');
-    const norm = (value) => stdlibCmakePath(value, p.os);
+    const norm = (value) => stdlibCmakePath(value, platform.os);
     buildArgs.push(
       '--target',
       cross,
@@ -1288,16 +1310,16 @@ async function buildStdPass(a, crossSdk) {
       ),
     );
   }
-  if (include) buildArgs.push('--include=' + stdlibCmakePath(include, p.os));
-  buildArgs.push(...stdlibBuildFlags(a.stage, cross));
+  if (include) buildArgs.push('--include=' + stdlibCmakePath(include, platform.os));
+  buildArgs.push(...stdlibBuildFlags(options.stage, cross));
   buildPy(...buildArgs);
   buildPy('install', '--prefix', install);
   const required = requiredStdOutputs({
-    stage: a.stage,
+    stage: options.stage,
     cross,
     tuple,
-    shared: p.shared,
-    os: p.os,
+    shared: platform.shared,
+    os: platform.os,
     include,
   });
   if (darwinSdk) {
@@ -1317,7 +1339,7 @@ async function buildStdPass(a, crossSdk) {
   }
   for (const rel of required) fs.accessSync(install + '/' + rel);
   // Only the bootstrap pass needs the previous SDK's public modules.
-  if (a.stage === 'std-bootstrap' && !cross) copyTree(parent, out);
+  if (options.stage === 'std-bootstrap' && !cross) copyTree(parent, out);
   for (const rel of cross ? roots : ['lib', 'runtime'])
     if (fs.existsSync(runtime + '/' + rel)) copyTree(runtime + '/' + rel, out + '/' + rel);
   if (!cross && fs.existsSync(runtime + '/include'))

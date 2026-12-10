@@ -23,10 +23,10 @@ import {
 } from './common.mjs';
 import { DEFAULT_VENDOR_DIR as mimallocDir } from '../runtime_shim/verify_mimalloc_vendor.mjs';
 
-const a = parseCliArgs();
-const p = sdkPlatform(a.platform);
-const win = p.os === 'win32';
-const mac = p.os === 'darwin';
+const options = parseCliArgs();
+const platform = sdkPlatform(options.platform);
+const win = platform.os === 'win32';
+const mac = platform.os === 'darwin';
 // cjcj-llvm links the vendored mimalloc privately into opt/llc/lld on Unix; libLLVM and MinGW stay untouched.
 const useMimalloc = !win && process.env.CJCJ_DISABLE_MIMALLOC !== '1';
 const mimallocStatic = path.join(mimallocDir, 'src', 'static.c');
@@ -37,9 +37,9 @@ if (useMimalloc && mimallocDir.includes('\\'))
   throw Error('mimalloc source path must not contain "\\" on Unix: ' + mimallocDir);
 if (useMimalloc && !fs.existsSync(mimallocStatic))
   throw Error('missing vendored mimalloc source: ' + mimallocStatic);
-const sources = path.resolve(a.sources);
-const out = path.resolve(a.out);
-const work = path.resolve(a.work || out + '.build');
+const sources = path.resolve(options.sources);
+const out = path.resolve(options.out);
+const work = path.resolve(options.work || out + '.build');
 const compiler = sources + '/compiler';
 const llvm = sources + '/llvm';
 const runtime = sources + '/runtime';
@@ -50,7 +50,7 @@ const sha = runCapture('git', ['-C', llvm, 'rev-parse', 'HEAD']).trim();
 const pins = loadPins().toolchains;
 const python = work + '/python';
 const xml = work + '/xml2';
-const jobsCount = a.jobs || jobs;
+const jobsCount = options.jobs || jobs;
 ensureDir(work);
 for (const name of ['bounds', 'flatbuffers'])
   copySource(
@@ -63,10 +63,10 @@ async function unpack(pin, dest, strip, args = []) {
   extractArchive(archive, dest, [...(strip ? ['--strip-components=1'] : []), ...args]);
 }
 await unpack(pins.libxml2, xml, true);
-const pyPin = pins.python[win ? 'windows-x64-source' : p.key];
+const pyPin = pins.python[win ? 'windows-x64-source' : platform.key];
 if (win) {
   const cwd = work + '/cpython';
-  const env = pathEnvironment(process.env, p);
+  const env = pathEnvironment(process.env, platform);
   const selected = {
     PYTHON: await resolveHostPython(),
     MSBUILD: runCapture('where.exe', ['msbuild.exe']).trim().split(/\r?\n/)[0],
@@ -80,7 +80,7 @@ if (win) {
     'PYTHONHOME',
     'PYTHONPATH',
     'VIRTUAL_ENV',
-    ...Object.keys(selected).map((k) => k.toUpperCase()),
+    ...Object.keys(selected).map((key) => key.toUpperCase()),
   ]);
   for (const key of Object.keys(env)) if (clear.has(key.toUpperCase())) delete env[key];
   Object.assign(env, selected);
@@ -136,7 +136,7 @@ if (win) {
     pyPin,
     python,
     !!pyPin.prefix,
-    ['bin', 'lib', 'include', 'share'].map((n) => (pyPin.prefix || '.') + '/' + n),
+    ['bin', 'lib', 'include', 'share'].map((dir) => (pyPin.prefix || '.') + '/' + dir),
   );
 }
 const bin = win ? path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN, 'bin') : null;
@@ -147,14 +147,14 @@ const edit = win
   ? null
   : mac
     ? '/usr/lib'
-    : '/usr/lib/' + (p.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu';
+    : '/usr/lib/' + (platform.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu';
 const env = {
-  ...nativeBuildEnvironment(p),
+  ...nativeBuildEnvironment(platform),
   TARGET_PYTHON_PATH: python,
   CMAKE_BUILD_PARALLEL_LEVEL: jobsCount,
 };
 env.PATH = [bin, python + (win ? '' : '/bin'), env.PATH].filter(Boolean).join(path.delimiter);
-if (!win) env[p.loader] = [python + '/lib', edit].join(':');
+if (!win) env[platform.loader] = [python + '/lib', edit].join(':');
 const conf = runCapture(
   pyExe,
   [
@@ -178,9 +178,10 @@ const launch = [
 const ar = win
   ? ['-DCMAKE_AR=' + bin + '/llvm-ar.exe', '-DCMAKE_RANLIB=' + bin + '/llvm-ranlib.exe']
   : [];
-const intelMac = darwinX64OnArm(p);
+const intelMac = darwinX64OnArm(platform);
 const triple = 'x86_64-apple-darwin';
-let toolchain = compiler + '/cmake/' + (win ? 'mingw_x86_64' : p.platform) + '_toolchain.cmake';
+let toolchain =
+  compiler + '/cmake/' + (win ? 'mingw_x86_64' : platform.platform) + '_toolchain.cmake';
 const targetArgs = intelMac
   ? [
       '-DCMAKE_OSX_ARCHITECTURES=x86_64',
@@ -225,9 +226,12 @@ const lldb = [
   '-DLLDB_PYTHON_HOME=../../python',
   '-DLLDB_PYTHON_EXT_SUFFIX=' + conf,
   '-DClang_DIR=' + llvmBuild + '/lib/cmake/clang',
-  '-DLLVM_TABLEGEN=' + llvmBuild + '/bin/llvm-tblgen' + p.exe,
+  '-DLLVM_TABLEGEN=' + llvmBuild + '/bin/llvm-tblgen' + platform.exe,
   '-DLIBXML2_INCLUDE_DIR=' + build + '/third_party/xml2/include/libxml2',
-  '-DLIBXML2_LIBRARY=' + build + '/third_party/xml2/lib/libxml2' + (win ? '.dll.a' : p.shared),
+  '-DLIBXML2_LIBRARY=' +
+    build +
+    '/third_party/xml2/lib/libxml2' +
+    (win ? '.dll.a' : platform.shared),
 ];
 const args = [
   '-G',
@@ -263,7 +267,7 @@ const args = [
     ? [
         '-DCANGJIE_TOOLCHAIN_RUNTIME_FILES=' +
           ['libc++.dll', 'libunwind.dll']
-            .map((n) => process.env.CJCJ_WINDOWS_TOOLCHAIN + '/x86_64-w64-mingw32/bin/' + n)
+            .map((tool) => process.env.CJCJ_WINDOWS_TOOLCHAIN + '/x86_64-w64-mingw32/bin/' + tool)
             .join(';'),
       ]
     : []),
@@ -287,14 +291,14 @@ cmake('--install', build);
 for (const component of ['clang', 'clang-resource-headers', 'llvm-headers'])
   cmake('--install', llvmBuild, '--prefix', native, '--component', component);
 for (const name of ['llvm-ar', 'llvm-ranlib', 'llvm-nm', 'wasm-ld'])
-  if (!fs.existsSync(native + '/bin/' + name + p.exe))
+  if (!fs.existsSync(native + '/bin/' + name + platform.exe))
     copyTree(
-      fs.realpathSync(llvmBuild + '/bin/' + (name === 'wasm-ld' ? 'lld' : name) + p.exe),
-      native + '/bin/' + name + p.exe,
+      fs.realpathSync(llvmBuild + '/bin/' + (name === 'wasm-ld' ? 'lld' : name) + platform.exe),
+      native + '/bin/' + name + platform.exe,
     );
 const pyOut = out + '/third_party/python';
 copyTree(python, pyOut);
-installCjdb(out, p);
+installCjdb(out, platform);
 const site = win ? 'Lib/site-packages' : 'lib/python3.11/site-packages';
 for (const name of ['lldb', 'six.py']) {
   const src = [
@@ -302,8 +306,8 @@ for (const name of ['lldb', 'six.py']) {
     native + '/lib/python3.11/site-packages',
     build + '/third_party/lldb-build/' + site,
   ]
-    .map((s) => s + '/' + name)
-    .find((s) => fs.existsSync(s));
+    .map((searchDir) => searchDir + '/' + name)
+    .find((candidate) => fs.existsSync(candidate));
   if (!src) throw Error('missing LLDB Python module ' + name);
   copyTree(src, pyOut + '/' + site + '/' + name);
 }
@@ -323,7 +327,7 @@ if (!win) {
     ];
     if (name === 'lldb-argdumper' && !fs.existsSync(native + '/bin/' + name))
       copyTree(built + '/bin/' + name, native + '/bin/' + name);
-    const target = locations.find((f) => fs.existsSync(f));
+    const target = locations.find((location) => fs.existsSync(location));
     if (target) {
       fs.unlinkSync(file);
       fs.symlinkSync(path.relative(pkg, target), file);
@@ -334,7 +338,7 @@ if (!win) {
 if (edit)
   for (const name of fs
     .readdirSync(edit)
-    .filter((n) => (mac ? /^libedit.*\.dylib$/.test(n) : /^libedit\.so(\.|$)/.test(n))))
+    .filter((name) => (mac ? /^libedit.*\.dylib$/.test(name) : /^libedit\.so(\.|$)/.test(name))))
     copyTree(path.join(edit, name), native + '/lib/' + name);
 if (mac) {
   const lib = pyOut + '/lib/libpython3.11.dylib';
@@ -343,8 +347,8 @@ if (mac) {
     native + '/bin/lldb',
     ...fs
       .readdirSync(native + '/lib')
-      .filter((n) => /^liblldb.*\.dylib$/.test(n))
-      .map((n) => native + '/lib/' + n),
+      .filter((name) => /^liblldb.*\.dylib$/.test(name))
+      .map((name) => native + '/lib/' + name),
   ]) {
     for (const line of runCapture('otool', ['-L', file]).split('\n').slice(1)) {
       const dep = line.trim().split(' (')[0];
@@ -364,7 +368,7 @@ const object = fixed + '/cjselfhost_llvmshim.o';
 ensureDir(fixed);
 ensureDir(headers + '/flatbuffers');
 const clean = { ...process.env };
-for (const k of [
+for (const key of [
   'CPATH',
   'CPLUS_INCLUDE_PATH',
   'C_INCLUDE_PATH',
@@ -373,9 +377,9 @@ for (const k of [
   'DYLD_LIBRARY_PATH',
   'DYLD_FALLBACK_LIBRARY_PATH',
 ])
-  delete clean[k];
+  delete clean[key];
 run(
-  out + '/third_party/flatbuffers/bin/flatc' + p.exe,
+  out + '/third_party/flatbuffers/bin/flatc' + platform.exe,
   ['--no-warnings', '-c', '-o', headers + '/flatbuffers', compiler + '/schema/CjoFormat.fbs'],
   { env: clean },
 );
@@ -408,8 +412,8 @@ run(
   ],
   { env: clean },
 );
-const tool = (name) => llvmBuild + '/bin/' + name + p.exe;
-const library = native + '/' + p.llvmDirectory + '/' + p.llvmLibrary;
+const tool = (name) => llvmBuild + '/bin/' + name + platform.exe;
+const library = native + '/' + platform.llvmDirectory + '/' + platform.llvmLibrary;
 if (intelMac)
   for (const file of [
     out + '/third_party/flatbuffers/bin/flatc',
@@ -433,7 +437,7 @@ const dyldExports = mac
   ? new Set(
       Array.from(
         symbols.matchAll(/^[ \t]*(?:0x[\da-fA-F]+|\[re-export\])[ \t]+(\S+)/gm),
-        (m) => m[1],
+        (match) => match[1],
       ),
     )
   : null;
@@ -456,7 +460,7 @@ const hasMimalloc = (text) =>
 if (mac ? dyldExports.has('_mi_malloc') : !win && hasMimalloc(symbols))
   throw Error('libLLVM must not export mimalloc symbol mi_malloc: ' + library);
 if (useMimalloc) {
-  const tools = ['opt', 'llc', 'lld'].map((name) => native + '/bin/' + name + p.exe);
+  const tools = ['opt', 'llc', 'lld'].map((name) => native + '/bin/' + name + platform.exe);
   for (const file of tools) fs.accessSync(file);
   // CJMimalloc.cmake exports the Linux tool symbols in .dynsym, which survives release stripping.
   // Mach-O tools can keep mimalloc as a private external or local symbol, so scan all defined symbols.
@@ -488,16 +492,16 @@ for (const name of new Set([
   'LLVMSelfhostInitTargetComponent',
   'CJOFPackageViewOpen',
   'LLVMGlobalObjectAddStringAttribute',
-  ...Array.from(declarations, (m) => m[1]),
+  ...Array.from(declarations, (match) => match[1]),
 ]))
   if (!defined.has(name)) throw Error('missing shim export ' + name);
-if (p.os === 'linux')
-  for (const f of [library, ...['llc', 'opt', 'lld'].map((n) => native + '/bin/' + n)])
-    if (/NEEDED.*libxml2/.test(runCapture('readelf', ['-d', f])))
-      throw Error('unexpected libxml2 dependency: ' + f);
+if (platform.os === 'linux')
+  for (const file of [library, ...['llc', 'opt', 'lld'].map((tool) => native + '/bin/' + tool)])
+    if (/NEEDED.*libxml2/.test(runCapture('readelf', ['-d', file])))
+      throw Error('unexpected libxml2 dependency: ' + file);
 for (const name of [
-  ...(mac ? ['libclang_rt.osx.a'] : p.arch === 'x64' ? ['libclang_rt-builtins.a'] : []),
+  ...(mac ? ['libclang_rt.osx.a'] : platform.arch === 'x64' ? ['libclang_rt-builtins.a'] : []),
   'libclang_rt-profile.a',
   ...(win ? [] : ['libclang_rt.fuzzer_no_main.a']),
 ])
-  fs.accessSync(out + '/lib/' + p.tuple + '/' + name);
+  fs.accessSync(out + '/lib/' + platform.tuple + '/' + name);

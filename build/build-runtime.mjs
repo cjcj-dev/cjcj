@@ -18,35 +18,35 @@ import {
   resolveHostPython,
 } from './common.mjs';
 
-const a = parseCliArgs();
-const p = sdkPlatform(a.platform);
-const cross = a.cross;
-const tuple = cross ? crossTuples[cross] : p.tuple;
+const options = parseCliArgs();
+const platform = sdkPlatform(options.platform);
+const cross = options.cross;
+const tuple = cross ? crossTuples[cross] : platform.tuple;
 if (!tuple) throw Error('unknown cross target: ' + cross);
-const sources = path.resolve(a.sources);
+const sources = path.resolve(options.sources);
 const cwd = path.join(sources, 'runtime/runtime');
-const out = path.resolve(a.out);
+const out = path.resolve(options.out);
 const build = cwd + '/CMakebuild';
 const work = out + '.work';
 ensureDir(work);
 copySource(sources + '/bounds', cwd + '/third_party/third_party_bounds_checking_function');
 const version = loadPins().runtimeVersion;
 const env = {
-  ...nativeBuildEnvironment(p),
+  ...nativeBuildEnvironment(platform),
   RUNTIME_VERSION: version,
-  CANGJIE_BUILD_JOBS: a.jobs || jobs,
+  CANGJIE_BUILD_JOBS: options.jobs || jobs,
 };
 // The pinned runtime derives its native target from platform.machine().
-const intelMac = !cross && darwinX64OnArm(p);
+const intelMac = !cross && darwinX64OnArm(platform);
 const opts = { cwd, env };
-const python = intelMac ? '/usr/bin/python3' : await resolveHostPython(a.sdk, env);
+const python = intelMac ? '/usr/bin/python3' : await resolveHostPython(options.sdk, env);
 if (intelMac) {
   env.CMAKE_OSX_ARCHITECTURES = 'x86_64';
   env.CMAKE_APPLE_SILICON_PROCESSOR = 'x86_64';
 }
 if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
-  const bin = path.resolve(a.sdk, 'third_party/llvm/bin');
-  env.LD_LIBRARY_PATH = [path.resolve(a.sdk, 'third_party/llvm/lib'), env.LD_LIBRARY_PATH]
+  const bin = path.resolve(options.sdk, 'third_party/llvm/bin');
+  env.LD_LIBRARY_PATH = [path.resolve(options.sdk, 'third_party/llvm/lib'), env.LD_LIBRARY_PATH]
     .filter(Boolean)
     .join(':');
   const archive = '/runtime/lib/' + tuple + '/libcangjie-runtime.a';
@@ -82,7 +82,7 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
     run(bin + '/llvm-ar', ['s', prefix + archive], opts);
   }
 } else {
-  const windows = (cross || p.key) === 'windows-x64';
+  const windows = (cross || platform.key) === 'windows-x64';
   const ios = cross?.startsWith('ios-');
   const ohos = cross?.startsWith('ohos-');
   const target =
@@ -99,11 +99,11 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
     version,
   ];
   const arch = tuple.includes('aarch64') ? 'aarch64' : 'x86_64';
-  const suffix = windows ? '.dll' : ios || (!cross && p.os === 'darwin') ? '.dylib' : '.so';
+  const suffix = windows ? '.dll' : ios || (!cross && platform.os === 'darwin') ? '.dylib' : '.so';
   const toolchain = path.join(work, 'runtime.cmake');
   if (!cross) {
     let cmake = windows ? 'cmake_minimum_required(VERSION 3.29)\nset(CMAKE_LINKER_TYPE LLD)\n' : '';
-    if (p.os === 'darwin')
+    if (platform.os === 'darwin')
       cmake +=
         'set(CMAKE_C_COMPILER /usr/bin/clang CACHE FILEPATH "" FORCE)\nset(CMAKE_CXX_COMPILER /usr/bin/clang++ CACHE FILEPATH "" FORCE)\n';
     if (intelMac) cmake += 'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)\n';
@@ -116,13 +116,13 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
         cmake += 'set(' + key + ' "$ENV{SCCACHE_PATH}" CACHE STRING "" FORCE)\n';
     fs.writeFileSync(toolchain, cmake);
     env.CMAKE_TOOLCHAIN_FILE = toolchain.replaceAll('\\', '/');
-    env.GC_UNIT_GATE_LANGUAGE_TESTS = p.os === 'linux' ? 'defer' : 'all';
+    env.GC_UNIT_GATE_LANGUAGE_TESTS = platform.os === 'linux' ? 'defer' : 'all';
     env.GC_UNIT_GATE_STATUS = build + '/gc-unit.status';
-    if (p.os === 'linux') {
+    if (platform.os === 'linux') {
       run('gdb', ['--version']);
       run('timeout', ['--version']);
     }
-    if (p.os === 'darwin')
+    if (platform.os === 'darwin')
       env.SDKROOT = runCapture('xcrun', ['--sdk', 'macosx', '--show-sdk-path']).trim();
     if (windows) {
       env.MSYSTEM = 'MINGW64';
@@ -149,7 +149,7 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
     );
   } else if (ohos) {
     args.push('--ohos-public-sdk', env.OHOS_SDK_HOME + '/native');
-    if (a['local-export']) {
+    if (options['local-export']) {
       fs.writeFileSync(toolchain, 'set(GLOBAL_EXPORT_FLAG "0" CACHE STRING "" FORCE)\n');
       env.CMAKE_TOOLCHAIN_FILE = toolchain;
     }
@@ -166,7 +166,7 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
           cwd.replaceAll('\\', '/'),
           python.replaceAll('\\', '/'),
           'build.py',
-          ...args.map((x) => x.replaceAll('\\', '/')),
+          ...args.map((arg) => arg.replaceAll('\\', '/')),
         ],
         opts,
       );
@@ -199,7 +199,7 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
       if (!fs.existsSync(dest)) {
         const found = fs
           .readdirSync(build + '/cjthread-build', { recursive: true })
-          .find((f) => path.basename(f) === name);
+          .find((file) => path.basename(file) === name);
         if (!found) throw Error('missing ' + name);
         copyTree(build + '/cjthread-build/' + found, dest);
       }
@@ -207,7 +207,7 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
     if (intelMac)
       for (const name of ['libcangjie-runtime', 'libboundscheck'])
         checkDarwinX64(lib + '/' + name + suffix, { thin: true });
-    const probe = work + '/load' + p.exe;
+    const probe = work + '/load' + platform.exe;
     fs.writeFileSync(
       work + '/load.cpp',
       [
@@ -227,7 +227,7 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
       probe,
       ...(windows
         ? ['-static']
-        : p.os === 'linux'
+        : platform.os === 'linux'
           ? ['-ldl']
           : [...(intelMac ? ['-arch', 'x86_64'] : []), '-isysroot', env.SDKROOT]),
     ]);
@@ -238,7 +238,7 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
       run(probe, [lib + '/' + name + suffix, sym], {
         env: {
           ...env,
-          [p.loader]: [lib, ...(windows ? [env.CJCJ_NATIVE_LLVM_BIN, env.PATH] : [])].join(
+          [platform.loader]: [lib, ...(windows ? [env.CJCJ_NATIVE_LLVM_BIN, env.PATH] : [])].join(
             path.delimiter,
           ),
         },
@@ -247,15 +247,15 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
 }
 // Keep inputs for the deferred Linux language tests outside the SDK archive.
 // The C++ result and its optional gtest executable must come from this build.
-if (!cross && p.os === 'linux' && a['language-inputs']) {
-  const dest = path.resolve(a['language-inputs'], 'runtime');
+if (!cross && platform.os === 'linux' && options['language-inputs']) {
+  const dest = path.resolve(options['language-inputs'], 'runtime');
   const status = build + '/gc-unit.status';
   const fields = new Map(
     fs
       .readFileSync(status, 'utf8')
       .trim()
       .split(/\r?\n/)
-      .map((s) => [s.split('=')[0], s.slice(s.indexOf('=') + 1)]),
+      .map((field) => [field.split('=')[0], field.slice(field.indexOf('=') + 1)]),
   );
   if (
     fields.get('GATE') !== 'PASS' ||
@@ -275,7 +275,7 @@ if (!cross && p.os === 'linux' && a['language-inputs']) {
     'CMakebuild/gc-unit.status',
   ])
     copyTree(cwd + '/' + rel, dest + '/' + rel, {
-      filter: (f) => !['__pycache__', 'build_standalone', '.git'].includes(path.basename(f)),
+      filter: (file) => !['__pycache__', 'build_standalone', '.git'].includes(path.basename(file)),
     });
   copyTree(build + '/runtime-staging/include', out + '/include');
   if (fields.get('SEGMENTED_ARRAY_MANAGED_CAN_RUN') === '1')

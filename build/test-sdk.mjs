@@ -59,13 +59,13 @@ export async function precompiledStdxMacros({ sdk, work, platform }) {
         env: environment,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      child.stdout.on('data', (b) => {
-        stdout += b;
-        process.stdout.write(b);
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk;
+        process.stdout.write(chunk);
       });
-      child.stderr.on('data', (b) => {
-        stderr += b;
-        process.stderr.write(b);
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk;
+        process.stderr.write(chunk);
       });
       child.once('error', (error) =>
         resolve({ rc: null, signal: null, error: error.message, stdout, stderr }),
@@ -218,13 +218,13 @@ export async function macroInstall({ sdk, work, platform }) {
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      child.stdout.on('data', (b) => {
-        stdout += b;
-        process.stdout.write(b);
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk;
+        process.stdout.write(chunk);
       });
-      child.stderr.on('data', (b) => {
-        stderr += b;
-        process.stderr.write(b);
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk;
+        process.stderr.write(chunk);
       });
       child.once('error', (error) =>
         resolve({ rc: null, signal: null, error: error.message, stdout, stderr }),
@@ -803,8 +803,10 @@ export async function consumeInstalledLspMacro({ sdk, platform, work, env = proc
       ? uri
           .replace(
             /^file:\/\/\/([A-Za-z]):/,
-            (_, d) =>
-              'file:///' + (d === d.toUpperCase() ? d.toLowerCase() : d.toUpperCase()) + ':',
+            (_, group) =>
+              'file:///' +
+              (group === group.toUpperCase() ? group.toLowerCase() : group.toUpperCase()) +
+              ':',
           )
           .replace(/consumer\.cj$/, 'CONSUMER.cj')
       : uri;
@@ -852,7 +854,7 @@ export async function consumeInstalledLspMacro({ sdk, platform, work, env = proc
   await fs.writeFile(path.join(cwd, 'requests.lsp'), input);
   const rows = messages(await run('server', [lsp, '--sdk', sdk], input));
   const response = (id) => {
-    const matches = rows.filter((r) => r.id === id);
+    const matches = rows.filter((row) => row.id === id);
     assert.equal(matches.length, 1, 'LSP_MACRO_RESPONSE ' + id);
     return matches[0].result;
   };
@@ -862,14 +864,16 @@ export async function consumeInstalledLspMacro({ sdk, platform, work, env = proc
     [3, 2, 'Bool'],
   ]) {
     const batch = rows.filter(
-      (r) =>
-        r.method === 'textDocument/publishDiagnostics' &&
-        r.params.uri === uri &&
-        r.params.version === version,
+      (row) =>
+        row.method === 'textDocument/publishDiagnostics' &&
+        row.params.uri === uri &&
+        row.params.version === version,
     );
     assert.ok(batch.length, 'LSP_MACRO_DIAGNOSTICS ' + version);
     assert.deepEqual(
-      batch.flatMap((r) => r.params.diagnostics.filter((d) => d.severity === 1)),
+      batch.flatMap((row) =>
+        row.params.diagnostics.filter((diagnostic) => diagnostic.severity === 1),
+      ),
       [],
       'LSP_MACRO_SEMA ' + version,
     );
@@ -898,29 +902,29 @@ async function consumeWindowsLint(sdk, work, env) {
       `package example\n${keyword} value = 1\nfunc api(): Int64 { value }\n`,
     );
     const args = ['-f', src, '-o', report];
-    const r = spawnSync(exe, args, { cwd: dir, env, encoding: 'utf8' });
+    const result = spawnSync(exe, args, { cwd: dir, env, encoding: 'utf8' });
     await fs.writeFile(
       path.join(dir, label + '.command.json'),
       JSON.stringify(
         {
           argv: [exe, ...args],
           cwd: dir,
-          rc: r.status,
-          signal: r.signal,
-          error: r.error?.message,
-          stdout: r.stdout,
-          stderr: r.stderr,
+          rc: result.status,
+          signal: result.signal,
+          error: result.error?.message,
+          stdout: result.stdout,
+          stderr: result.stderr,
         },
         null,
         2,
       ),
     );
-    if (r.error || r.status !== 0)
+    if (result.error || result.status !== 0)
       throw Object.assign(
         Error(
-          `WINDOWS_CJLINT_PROCESS ${label} (status=${r.status}, signal=${r.signal}, err=${r.error?.message || ''})\nstderr:\n${r.stderr || ''}\nstdout:\n${r.stdout || ''}`,
+          `WINDOWS_CJLINT_PROCESS ${label} (status=${result.status}, signal=${result.signal}, err=${result.error?.message || ''})\nstderr:\n${result.stderr || ''}\nstdout:\n${result.stdout || ''}`,
         ),
-        { rc: r.status ?? 1 },
+        { rc: result.status ?? 1 },
       );
     const findings = await readJson(report);
     const matches = findings.filter(
@@ -951,7 +955,7 @@ export async function consumeWindowsProfiler(sdk, work, env) {
     '// Exercise the Java API in the installed jar. No producer classpath is used.\nimport com.cjprof.jni.Cjprof;\nimport java.util.Collections;\n\nclass CjprofInstalled {\n    public static void main(String[] args) {\n        Cjprof.initialize();\n        if (!Cjprof.queryAllHeapSnapshot().isEmpty()) throw new AssertionError("unexpected initial snapshot");\n        if (!Cjprof.parseHeapSnapshotFiles(Collections.singletonList(args[0]))) throw new AssertionError("heap file was not parsed");\n        long id = Cjprof.getSnapshotIDByFilePath(args[0]);\n        if (Cjprof.queryAllHeapSnapshot().size() != 1 || Cjprof.getConstructorNodesBySnapshotID(id).isEmpty())\n            throw new AssertionError("heap graph not available through JNI");\n        Cjprof.cleanHeapSnapshotFiles(Collections.singletonList(id));\n        if (!Cjprof.queryAllHeapSnapshot().isEmpty()) throw new AssertionError("cleanup did not remove the snapshot");\n        System.out.println("CJPROF_INSTALLED_HEAP_GRAPH");\n    }\n}\n',
   );
   async function run(label, program, args, environment) {
-    const r = spawnSync(program, args, {
+    const result = spawnSync(program, args, {
       cwd: dir,
       env: environment,
       encoding: 'utf8',
@@ -963,29 +967,32 @@ export async function consumeWindowsProfiler(sdk, work, env) {
         {
           argv: [program, ...args],
           cwd: dir,
-          rc: r.status,
-          signal: r.signal,
-          error: r.error?.message,
-          stdout: r.stdout,
-          stderr: r.stderr,
+          rc: result.status,
+          signal: result.signal,
+          error: result.error?.message,
+          stdout: result.stdout,
+          stderr: result.stderr,
         },
         null,
         2,
       ),
     );
-    if (r.error || r.status !== 0)
+    if (result.error || result.status !== 0)
       throw Object.assign(
         Error(
-          `WINDOWS_CJPROF_PROCESS ${label} (status=${r.status}, signal=${r.signal}, err=${r.error?.message || ''})\nstderr:\n${r.stderr || ''}\nstdout:\n${r.stdout || ''}`,
+          `WINDOWS_CJPROF_PROCESS ${label} (status=${result.status}, signal=${result.signal}, err=${result.error?.message || ''})\nstderr:\n${result.stderr || ''}\nstdout:\n${result.stdout || ''}`,
         ),
-        { rc: r.status ?? 1 },
+        { rc: result.status ?? 1 },
       );
-    return r.stdout;
+    return result.stdout;
   }
   const heap = JSON.parse(
     await run('cli', path.join(sdk, 'tools/bin/cjprof.exe'), ['heap', '-i', input, '--json'], env),
   );
-  if (!heap.objects.some((o) => o.retainedSize > o.shallowSize) || !heap.constructors.length)
+  if (
+    !heap.objects.some((heapObject) => heapObject.retainedSize > heapObject.shallowSize) ||
+    !heap.constructors.length
+  )
     throw Error('WINDOWS_CJPROF_HEAP_GRAPH');
   const lib = path.join(sdk, 'tools/lib');
   env = pathEnvironment(env, sdkPlatform('windows-x64'));
@@ -1113,19 +1120,19 @@ const smokeSources = {
   'macro_demo/mymacros/def.cj':
     'macro package mymacros\n\nimport std.ast.*\n\npublic macro Twice(input: Tokens): Tokens {\n    return quote($input; $input)\n}',
 };
-export async function installedLanguage(inputs, sdk, p, work, env) {
+export async function installedLanguage(inputs, sdk, platform, work, env) {
   const root = path.resolve(inputs);
   const runtime = root + '/runtime';
   const unit = runtime + '/tests/gc_unit';
   const bin = sdk + '/bin/cjc';
   const dir = work + '/gc-unit';
-  const library = sdk + '/runtime/lib/' + p.tuple;
+  const library = sdk + '/runtime/lib/' + platform.tuple;
   ensureDir(dir);
   const status = Object.fromEntries(
     (await fs.readFile(runtime + '/CMakebuild/gc-unit.status', 'utf8'))
       .trim()
       .split(/\r?\n/)
-      .map((s) => [s.split('=')[0], s.slice(s.indexOf('=') + 1)]),
+      .map((field) => [field.split('=')[0], field.slice(field.indexOf('=') + 1)]),
   );
   assert.equal(status.GATE, 'PASS');
   assert.equal(status.CPP_SUITE, 'PASS');
@@ -1135,7 +1142,7 @@ export async function installedLanguage(inputs, sdk, p, work, env) {
     library + '/libcangjie-runtime.so',
     library + '/libboundscheck.so',
     sdk + '/runtime/include/schedule.h',
-    sdk + '/lib/' + p.tuple + '/libcangjie-std-core.a',
+    sdk + '/lib/' + platform.tuple + '/libcangjie-std-core.a',
     sdk + '/third_party/llvm/bin/llc',
     sdk + '/third_party/llvm/bin/opt',
   ])
@@ -1159,7 +1166,7 @@ export async function installedLanguage(inputs, sdk, p, work, env) {
   const scripts = dir + '/payloads';
   await fs.cp(unit, scripts, {
     recursive: true,
-    filter: (f) => path.basename(f) !== 'language_toolchain.sh',
+    filter: (file) => path.basename(file) !== 'language_toolchain.sh',
   });
   await fs.writeFile(
     scripts + '/language_toolchain.sh',
@@ -1182,9 +1189,9 @@ export async function installedLanguage(inputs, sdk, p, work, env) {
   }
 }
 
-function verifyEnvsetup(sdk, p, work) {
+function verifyEnvsetup(sdk, platform, work) {
   const realSdk = sync.realpathSync(sdk);
-  const clean = pathEnvironment({ ...process.env }, p);
+  const clean = pathEnvironment({ ...process.env }, platform);
   for (const key of [
     'CANGJIE_HOME',
     'CANGJIE_PATH',
@@ -1193,7 +1200,7 @@ function verifyEnvsetup(sdk, p, work) {
     'DYLD_FALLBACK_LIBRARY_PATH',
   ])
     delete clean[key];
-  if (p.os === 'win32') {
+  if (platform.os === 'win32') {
     const bat = path.join(work, 'check-envsetup.bat');
     sync.writeFileSync(
       bat,
@@ -1212,17 +1219,17 @@ function verifyEnvsetup(sdk, p, work) {
       { cwd: work, env: clean },
     );
   } else {
-    const loaderVar = p.loader;
+    const loaderVar = platform.loader;
     const loaderChecks =
-      p.os === 'linux'
-        ? `case ":\${${loaderVar}:-}:" in *":$1/runtime/lib/${p.tuple}:"*) ;; *) echo "missing runtime lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
-          `case ":\${${loaderVar}:-}:" in *":$1/lib/${p.tuple}:"*) ;; *) echo "missing std lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+      platform.os === 'linux'
+        ? `case ":\${${loaderVar}:-}:" in *":$1/runtime/lib/${platform.tuple}:"*) ;; *) echo "missing runtime lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+          `case ":\${${loaderVar}:-}:" in *":$1/lib/${platform.tuple}:"*) ;; *) echo "missing std lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
           `case ":\${${loaderVar}:-}:" in *":$1/tools/lib:"*) ;; *) echo "missing tools lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
           `case ":\${${loaderVar}:-}:" in *":$1/third_party/llvm/lib:"*) echo "unexpected llvm lib in Linux ${loaderVar}" >&2; exit 1 ;; esac; ` +
           `case ":\${${loaderVar}:-}:" in *":$1/third_party/python/lib:"*) echo "unexpected python lib in Linux ${loaderVar}" >&2; exit 1 ;; esac; ` +
           `cjdb --version; ` +
           `if [ -x /usr/lib/llvm-15/bin/clang ]; then /usr/lib/llvm-15/bin/clang --version; fi; `
-        : `case ":\${${loaderVar}:-}:" in *":$1/runtime/lib/${p.tuple}:"*) ;; *) echo "missing runtime lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
+        : `case ":\${${loaderVar}:-}:" in *":$1/runtime/lib/${platform.tuple}:"*) ;; *) echo "missing runtime lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
           `case ":\${${loaderVar}:-}:" in *":$1/third_party/llvm/lib:"*) ;; *) echo "missing llvm lib in ${loaderVar}" >&2; exit 1 ;; esac; ` +
           `case ":\${${loaderVar}:-}:" in *":$1/third_party/python/lib:"*) ;; *) echo "missing python lib in ${loaderVar}" >&2; exit 1 ;; esac; `;
     run(
@@ -1241,33 +1248,33 @@ function verifyEnvsetup(sdk, p, work) {
   }
 }
 
-async function test(a, work) {
-  const sdk = path.resolve(a.sdk);
-  const p = sdkPlatform(a.platform);
-  const platform = p.platform;
-  const env = cleanSdkEnvironment(sdk, p.key);
-  if (p.os === 'win32') env.cjStackSize = '64MB';
-  const cjc = path.join(sdk, 'bin/cjc' + p.exe);
-  const cjpm = path.join(sdk, 'tools/bin/cjpm' + p.exe);
+async function test(options, work) {
+  const sdk = path.resolve(options.sdk);
+  const hostPlatform = sdkPlatform(options.platform);
+  const platform = hostPlatform.platform;
+  const env = cleanSdkEnvironment(sdk, hostPlatform.key);
+  if (hostPlatform.os === 'win32') env.cjStackSize = '64MB';
+  const cjc = path.join(sdk, 'bin/cjc' + hostPlatform.exe);
+  const cjpm = path.join(sdk, 'tools/bin/cjpm' + hostPlatform.exe);
   const python = await resolveHostPython(sdk);
   const opts = { cwd: work, env };
-  if (a.mode === 'smoke') {
+  if (options.mode === 'smoke') {
     for (const [file, source] of Object.entries(smokeSources)) {
-      const f = path.join(work, file);
-      ensureDir(path.dirname(f));
-      await fs.writeFile(f, source);
+      const filePath = path.join(work, file);
+      ensureDir(path.dirname(filePath));
+      await fs.writeFile(filePath, source);
     }
     const expected = ['hello from cjcj', '42 hi 7', '30', '12.560000 3', '7'];
-    for (const [i, file] of Object.keys(smokeSources)
-      .filter((n) => n.startsWith('0'))
+    for (const [index, file] of Object.keys(smokeSources)
+      .filter((name) => name.startsWith('0'))
       .entries()) {
-      const binary = path.join(work, path.basename(file, '.cj') + p.exe);
+      const binary = path.join(work, path.basename(file, '.cj') + hostPlatform.exe);
       run(cjc, [file, '-o', binary], opts);
-      assert.equal(runCapture(binary, [], opts).trim(), expected[i], file);
+      assert.equal(runCapture(binary, [], opts).trim(), expected[index], file);
       console.log('PASS smoke ' + file);
     }
     const macros = work + '/macro_demo';
-    const app = macros + '/app/sample' + p.exe;
+    const app = macros + '/app/sample' + hostPlatform.exe;
     run(cjc, ['--compile-macro', 'def.cj'], { cwd: macros + '/mymacros', env });
     run(cjc, ['main.cj', '--import-path', macros, '-o', app], { cwd: macros + '/app', env });
     assert.equal(runCapture(app, [], opts).trim().replaceAll('\r\n', '\n'), 'tick\ntick');
@@ -1276,10 +1283,10 @@ async function test(a, work) {
     run(process.execPath, ['--test', 'runtime_shim/tests/compiler_heap_defaults.test.mjs'], {
       cwd: repo,
     });
-  } else if (a.mode === 'installed') {
-    verifyEnvsetup(sdk, p, work);
+  } else if (options.mode === 'installed') {
+    verifyEnvsetup(sdk, hostPlatform, work);
     await fs.writeFile(work + '/hello.cj', 'main() { println("Hello, Cangjie") }\n');
-    const bin = work + '/hello' + p.exe;
+    const bin = work + '/hello' + hostPlatform.exe;
     run(cjc, ['hello.cj', '-o', bin], opts);
     assert.equal(runCapture(bin, [], opts).trim(), 'Hello, Cangjie');
     ensureDir(work + '/src');
@@ -1293,23 +1300,24 @@ async function test(a, work) {
     );
     run(cjpm, ['build', '-j', jobs], opts);
     assert.equal(
-      runCapture(work + '/target/release/bin/main' + p.exe, [], opts).trim(),
+      runCapture(work + '/target/release/bin/main' + hostPlatform.exe, [], opts).trim(),
       'Hello, Cangjie',
     );
     await macroInstall({ sdk, work, platform });
     if (sync.existsSync(sdk + '/stdx')) await precompiledStdxMacros({ sdk, work, platform });
-    if (p.os === 'linux') {
+    if (hostPlatform.os === 'linux') {
       await verifyInstalledRegex({ sdk, work, platform });
-      if (a['language-inputs']) await installedLanguage(a['language-inputs'], sdk, p, work, env);
+      if (options['language-inputs'])
+        await installedLanguage(options['language-inputs'], sdk, hostPlatform, work, env);
     }
     if (
-      p.key === 'linux-x64' &&
+      hostPlatform.key === 'linux-x64' &&
       env.JAVA_HOME &&
       sync.existsSync(sdk + '/lib/library-loader.jar') &&
       /^javac 17(?:\.|$)/.test(runCapture(env.JAVA_HOME + '/bin/javac', ['-version']).trim())
     )
       await verifyInstalledJava(sdk, work, env.JAVA_HOME);
-    const cjdb = sdk + '/tools/bin/cjdb' + p.exe;
+    const cjdb = sdk + '/tools/bin/cjdb' + hostPlatform.exe;
     if (sync.existsSync(cjdb)) {
       const clean = { ...env };
       delete clean.PYTHONHOME;
@@ -1330,7 +1338,7 @@ async function test(a, work) {
         await fs.realpath(sdk + '/third_party/python'),
       );
     }
-    if (p.os === 'win32') {
+    if (hostPlatform.os === 'win32') {
       run(
         process.execPath,
         [
@@ -1346,8 +1354,8 @@ async function test(a, work) {
       if (sync.existsSync(sdk + '/tools/bin/cjprof.exe'))
         await consumeWindowsProfiler(sdk, work, env);
     }
-    if (a.repo) {
-      const packages = path.resolve(a.repo, 'packages');
+    if (options.repo) {
+      const packages = path.resolve(options.repo, 'packages');
       const imports = sdk + '/share/cjcj/cjo';
       const compile = (args, cwd = work) => run(cjc, args, { cwd, env, timeout: 900000 });
       for (const pkg of 'option conditional_compilation mangle frontend_tool incremental_compilation modules driver meta_transformation lex ast frontend cjc basic codegen macro'.split(
@@ -1388,7 +1396,7 @@ async function test(a, work) {
           ],
           dir,
         );
-        const files = (await fs.readdir(dir)).filter((n) => n.endsWith('.cjo'));
+        const files = (await fs.readdir(dir)).filter((name) => name.endsWith('.cjo'));
         assert.equal(files.length, 1);
         const bytes = await fs.readFile(path.join(dir, files[0]));
         assert.ok(bytes.length);
@@ -1396,10 +1404,10 @@ async function test(a, work) {
       };
       assert.ok((await once()).equals(await once()), 'repeated CJO bytes differ');
     }
-  } else if (a.mode === 'packages') {
-    const tree = path.resolve(a.repo || repo);
+  } else if (options.mode === 'packages') {
+    const tree = path.resolve(options.repo || repo);
     const fixture = work + '/objc';
-    const producer = sdk + '/bin/cjc' + p.exe;
+    const producer = sdk + '/bin/cjc' + hostPlatform.exe;
     const tmp = path.join(work, 'tmp');
     ensureDir(tmp);
     env.TMPDIR = tmp;
@@ -1437,7 +1445,7 @@ async function test(a, work) {
       ],
       { cwd: tree, env },
     );
-  } else throw Error('unknown test mode ' + a.mode);
+  } else throw Error('unknown test mode ' + options.mode);
 }
 if (main(import.meta.url)) {
   const args = parseCliArgs();
