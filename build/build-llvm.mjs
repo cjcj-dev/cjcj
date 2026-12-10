@@ -51,94 +51,7 @@ const pins = loadPins().toolchains;
 const python = work + '/python';
 const xml = work + '/xml2';
 const jobsCount = options.jobs || jobs;
-ensureDir(work);
-for (const name of ['bounds', 'flatbuffers'])
-  copySource(
-    sources + '/' + name,
-    compiler + '/third_party/' + (name === 'bounds' ? 'boundscheck' : name),
-  );
-async function unpack(pin, dest, strip, args = []) {
-  const archive = work + '/' + path.basename(new URL(pin.url).pathname);
-  await downloadFile(pin.url, archive, pin);
-  extractArchive(archive, dest, [...(strip ? ['--strip-components=1'] : []), ...args]);
-}
-await unpack(pins.libxml2, xml, true);
-const pyPin = pins.python[win ? 'windows-x64-source' : platform.key];
-if (win) {
-  const cwd = work + '/cpython';
-  const env = pathEnvironment(process.env, platform);
-  const selected = {
-    PYTHON: await resolveHostPython(),
-    MSBUILD: runCapture('where.exe', ['msbuild.exe']).trim().split(/\r?\n/)[0],
-    IncludeTkinter: 'false',
-    IncludeCTypes: 'true',
-    IncludeSSL: 'true',
-    IncludeLibffi: 'true',
-    IncludeExternals: 'true',
-  };
-  const clear = new Set([
-    'PYTHONHOME',
-    'PYTHONPATH',
-    'VIRTUAL_ENV',
-    ...Object.keys(selected).map((key) => key.toUpperCase()),
-  ]);
-  for (const key of Object.keys(env)) if (clear.has(key.toUpperCase())) delete env[key];
-  Object.assign(env, selected);
-  const opts = { cwd, env, windowsVerbatimArguments: true };
-  await unpack(pyPin, cwd, true);
-  const msbuild = env.MSBUILD;
-  const version = runCapture(msbuild, ['-nologo', '-version'], { cwd, env }).trim();
-  const toolset =
-    Number(version.split('.')[0]) >= 18
-      ? runCapture(
-          msbuild,
-          [
-            'PCbuild/pythoncore.vcxproj',
-            '-nologo',
-            '-p:Configuration=Release',
-            '-p:Platform=x64',
-            '-getProperty:DefaultPlatformToolset',
-          ],
-          { cwd, env },
-        ).trim()
-      : null;
-  if (toolset && !/^v\d+$/.test(toolset)) throw Error('invalid VS toolset ' + toolset);
-  for (const batch of [
-    'call PCbuild\\get_externals.bat --no-tkinter',
-    'call PCbuild\\build.bat -p x64 -c Release -e --no-tkinter -M /m:' +
-      jobsCount +
-      ' "/p:KillPython=false"' +
-      (toolset ? ' "/p:PlatformToolset=' + toolset + '"' : ''),
-  ])
-    run(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', batch], opts);
-  run(
-    cwd + '/PCbuild/amd64/python.exe',
-    [
-      '-B',
-      cwd + '/PC/layout',
-      '--source',
-      cwd,
-      '--build',
-      cwd + '/PCbuild/amd64',
-      '--arch',
-      'amd64',
-      '--copy',
-      python,
-      '--temp',
-      work + '/layout-temp',
-      '--include-dev',
-      '--include-stable',
-    ],
-    { cwd, env },
-  );
-} else {
-  await unpack(
-    pyPin,
-    python,
-    !!pyPin.prefix,
-    ['bin', 'lib', 'include', 'share'].map((dir) => (pyPin.prefix || '.') + '/' + dir),
-  );
-}
+await stageThirdPartyInputs();
 const bin = win ? path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN, 'bin') : null;
 function hostCompiler(name) {
   if (win) return `${bin}/${name}.exe`;
@@ -194,329 +107,452 @@ const ar = win
   ? ['-DCMAKE_AR=' + bin + '/llvm-ar.exe', '-DCMAKE_RANLIB=' + bin + '/llvm-ranlib.exe']
   : [];
 const intelMac = darwinX64OnArm(platform);
-const triple = 'x86_64-apple-darwin';
-let toolchain =
-  compiler + '/cmake/' + (win ? 'mingw_x86_64' : platform.platform) + '_toolchain.cmake';
-const targetArgs = intelMac
-  ? [
-      '-DCMAKE_OSX_ARCHITECTURES=x86_64',
-      '-DLLVM_HOST_TRIPLE=' + triple,
-      '-DLLVM_DEFAULT_TARGET_TRIPLE=' + triple,
-      '-DCMAKE_SYSTEM_PROCESSOR=x86_64',
-    ]
-  : [];
-if (intelMac) {
-  // flatc configures without the parent toolchain. Give nested CMake processes
-  // the same target architecture even when they initialize their own caches.
-  env.CMAKE_OSX_ARCHITECTURES = 'x86_64';
-  env.CMAKE_APPLE_SILICON_PROCESSOR = 'x86_64';
-  // Xml2 configures separately with this same file. Rosetta can run the generated tools.
-  const wrapper = work + '/darwin_x86_64_cross_toolchain.cmake';
-  fs.writeFileSync(
-    wrapper,
-    'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)\ninclude("' +
-      toolchain +
-      '")\nset(CMAKE_CROSSCOMPILING OFF)\n',
-  );
-  toolchain = wrapper;
-}
-const child = [
-  ...targetArgs,
-  ...launch,
-  '-DLLVM_PARALLEL_LINK_JOBS=1',
-  '-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly',
-  '-DCJ_LLVM_COMMIT=' + sha,
-  '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
-  ...(win ? ['-DCOMPILER_RT_INCLUDE_TESTS=OFF', '-DLLVM_SPLIT_LLVM_DYLIB=ON'] : []),
-  // An empty value clears a CJ_MIMALLOC_SOURCE_DIR cached by an earlier enabled build in the same --work.
-  ...(win ? [] : ['-DCJ_MIMALLOC_SOURCE_DIR=' + (useMimalloc ? mimallocDir : '')]),
-];
-const lldb = [
-  ...targetArgs,
-  ...ar,
-  ...pyArgs,
-  ...launch,
-  '-DLLVM_PARALLEL_LINK_JOBS=1',
-  '-DLLDB_EMBED_PYTHON_HOME=ON',
-  '-DLLDB_PYTHON_HOME=../../python',
-  '-DLLDB_PYTHON_EXT_SUFFIX=' + conf,
-  '-DClang_DIR=' + llvmBuild + '/lib/cmake/clang',
-  '-DLLVM_TABLEGEN=' + llvmBuild + '/bin/llvm-tblgen' + platform.exe,
-  '-DLIBXML2_INCLUDE_DIR=' + build + '/third_party/xml2/include/libxml2',
-  '-DLIBXML2_LIBRARY=' +
-    build +
-    '/third_party/xml2/lib/libxml2' +
-    (win ? '.dll.a' : platform.shared),
-];
-const args = [
-  '-G',
-  'Ninja',
-  '-S',
-  compiler,
-  '-B',
-  build,
-  '-DCMAKE_BUILD_TYPE=Release',
-  '-DCMAKE_TOOLCHAIN_FILE=' + toolchain,
-  '-DCMAKE_C_COMPILER=' + cc,
-  '-DCMAKE_CXX_COMPILER=' + cxx,
-  ...launch,
-  ...ar,
-  '-DCANGJIE_BUILD_CJC=ON',
-  '-DCANGJIE_BUILD_STD_SUPPORT=ON',
-  '-DCANGJIE_BUILD_CJDB=ON',
-  '-DCANGJIE_BUILD_TESTS=OFF',
-  '-DCJCJ_NATIVE_NODE=' + process.execPath,
-  '-DCJ_LLVM_COMMIT=' + sha,
-  '-DCANGJIE_CJNATIVE_SOURCE_DIR=' + llvm,
-  '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
-  '-DCANGJIE_XML2_SOURCE_DIR=' + xml,
-  '-DCANGJIE_LLVM_BUILD_TYPE=Release',
-  '-DCANGJIE_CJDB_BUILD_TYPE=Release',
-  '-DCANGJIE_LLVM_BUILD_ARGS=' + child.join(';'),
-  '-DCJCJ_LLDB_ARGS=' + lldb.join(';'),
-  '-DLLVM_BUILD_ARG=' + pyArgs.join(';'),
-  pyArgs[0],
-  '-DCMAKE_PREFIX_PATH=' +
-    [python, build + '/third_party/xml2', ...(!win ? ['/usr'] : [])].join(';'),
-  ...(win
-    ? [
-        '-DCANGJIE_TOOLCHAIN_RUNTIME_FILES=' +
-          ['libc++.dll', 'libunwind.dll']
-            .map((tool) => process.env.CJCJ_WINDOWS_TOOLCHAIN + '/x86_64-w64-mingw32/bin/' + tool)
-            .join(';'),
-      ]
-    : []),
-  '-DCANGJIE_LINK_JOB_POOL=1',
-  '-DCMAKE_INSTALL_PREFIX=' + out,
-];
-const cmake = (...args) => run('cmake', args, { env });
-cmake(...args.map((arg) => arg.replaceAll('\\', '/')));
-cmake(
-  '--build',
-  build,
-  '--target',
-  'lldb',
-  'cangjie-ast-support',
-  ...(win ? [] : ['cjdb', 'lldb-boundscheck', 'lldb-cangjie-lsp', 'lldb-cangjie-frontend']),
-  '-j',
-  jobsCount,
-);
-cmake('--build', build, '-j', jobsCount);
-cmake('--install', build);
-for (const component of ['clang', 'clang-resource-headers', 'llvm-headers'])
-  cmake('--install', llvmBuild, '--prefix', native, '--component', component);
-for (const name of ['llvm-ar', 'llvm-ranlib', 'llvm-nm', 'wasm-ld'])
-  if (!fs.existsSync(native + '/bin/' + name + platform.exe))
-    copyTree(
-      fs.realpathSync(llvmBuild + '/bin/' + (name === 'wasm-ld' ? 'lld' : name) + platform.exe),
-      native + '/bin/' + name + platform.exe,
-    );
-const pyOut = out + '/third_party/python';
-copyTree(python, pyOut);
-installCjdb(out, platform);
-const site = win ? 'Lib/site-packages' : 'lib/python3.11/site-packages';
-for (const name of ['lldb', 'six.py']) {
-  const src = [
-    native + '/' + site,
-    native + '/lib/python3.11/site-packages',
-    build + '/third_party/lldb-build/' + site,
-  ]
-    .map((searchDir) => searchDir + '/' + name)
-    .find((candidate) => fs.existsSync(candidate));
-  if (!src) throw Error('missing LLDB Python module ' + name);
-  copyTree(src, pyOut + '/' + site + '/' + name);
-}
-// Unix LLDB installs relative links to its library and argument dumper. The
-// Python prefix is a sibling of LLVM, so rebase those links after the move.
-if (!win) {
-  const pkg = pyOut + '/' + site + '/lldb';
-  const built = build + '/third_party/lldb-build';
-  for (const member of fs.readdirSync(pkg)) {
-    const file = pkg + '/' + member;
-    if (!fs.lstatSync(file).isSymbolicLink()) continue;
-    const name = path.basename(fs.readlinkSync(file));
-    const locations = [
-      native + '/lib/' + name,
-      native + '/bin/' + name,
-      pyOut + '/' + site + '/' + name,
-    ];
-    if (name === 'lldb-argdumper' && !fs.existsSync(native + '/bin/' + name))
-      copyTree(built + '/bin/' + name, native + '/bin/' + name);
-    const target = locations.find((location) => fs.existsSync(location));
-    if (target) {
-      fs.unlinkSync(file);
-      fs.symlinkSync(path.relative(pkg, target), file);
-    }
-    fs.accessSync(file);
-  }
-}
-if (libeditDirectory)
-  for (const name of fs
-    .readdirSync(libeditDirectory)
-    .filter((name) => (mac ? /^libedit.*\.dylib$/.test(name) : /^libedit\.so(\.|$)/.test(name))))
-    copyTree(path.join(libeditDirectory, name), native + '/lib/' + name);
-if (mac) {
-  const lib = pyOut + '/lib/libpython3.11.dylib';
-  run('install_name_tool', ['-id', '@rpath/libpython3.11.dylib', lib]);
-  for (const file of [
-    native + '/bin/lldb',
-    ...fs
-      .readdirSync(native + '/lib')
-      .filter((name) => /^liblldb.*\.dylib$/.test(name))
-      .map((name) => native + '/lib/' + name),
-  ]) {
-    for (const line of runCapture('otool', ['-L', file]).split('\n').slice(1)) {
-      const dep = line.trim().split(' (')[0];
-      if (/3\.11/.test(dep) && /\/(Python3?|libpython3\.11.*\.dylib)$/.test(dep))
-        run('install_name_tool', [
-          '-change',
-          dep,
-          '@loader_path/' + path.relative(path.dirname(file), lib),
-          file,
-        ]);
-    }
-  }
-}
+buildAndInstallLlvm();
+bundlePythonAndLldb();
 const fixed = native + '/fixed-llc';
 const headers = work + '/shim-schema';
 const object = fixed + '/cjselfhost_llvmshim.o';
-ensureDir(fixed);
-ensureDir(headers + '/flatbuffers');
-const clean = { ...process.env };
-for (const key of [
-  'CPATH',
-  'CPLUS_INCLUDE_PATH',
-  'C_INCLUDE_PATH',
-  'OBJC_INCLUDE_PATH',
-  'LD_LIBRARY_PATH',
-  'DYLD_LIBRARY_PATH',
-  'DYLD_FALLBACK_LIBRARY_PATH',
-])
-  delete clean[key];
-run(
-  out + '/third_party/flatbuffers/bin/flatc' + platform.exe,
-  ['--no-warnings', '-c', '-o', headers + '/flatbuffers', compiler + '/schema/CjoFormat.fbs'],
-  { env: clean },
-);
-const launcher = env.CMAKE_CXX_COMPILER_LAUNCHER;
-run(
-  launcher || cxx,
-  [
-    ...(launcher ? [cxx] : []),
-    ...(intelMac ? ['-arch', 'x86_64'] : []),
-    '-std=c++17',
-    '-O2',
-    ...(!win ? ['-fPIC'] : []),
-    '-fno-rtti',
-    '-fno-exceptions',
-    ...(/^LLVM_ENABLE_ASSERTIONS:BOOL=ON$/m.test(
-      fs.readFileSync(llvmBuild + '/CMakeCache.txt', 'utf8'),
-    )
-      ? []
-      : ['-DNDEBUG']),
-    ...[
-      llvm + '/llvm/include',
-      llvmBuild + '/include',
-      sources + '/flatbuffers/include',
-      headers,
-    ].map((dir) => '-I' + dir),
-    '-c',
-    repo + '/runtime_shim/cjselfhost_llvmshim.cpp',
-    '-o',
-    object,
-  ],
-  { env: clean },
-);
+buildLlvmShim();
 const tool = (name) => llvmBuild + '/bin/' + name + platform.exe;
 const library = native + '/' + platform.llvmDirectory + '/' + platform.llvmLibrary;
-if (intelMac)
-  for (const file of [
-    out + '/third_party/flatbuffers/bin/flatc',
-    library,
-    native + '/lib/liblldb.dylib',
-    native + '/bin/llc',
-    native + '/lib/libxml2.dylib',
-    object,
-  ])
-    checkDarwinX64(file);
-// Xcode's dyld_info reads both Mach-O export trie load commands and excludes private externals.
-// Its export rows start with an offset or [re-export], followed by the exported name.
-const dynamicSymbolArgs = ['--dynamic', '--defined-only', '--extern-only'];
-const symbols = mac
-  ? runCapture('dyld_info', ['-exports', library])
-  : runCapture(
-      tool(win ? 'llvm-readobj' : 'llvm-nm'),
-      win ? ['--coff-exports', library] : [...dynamicSymbolArgs, library],
+verifyNativeBinaries();
+verifyShimExports();
+verifyInstalledLibraries();
+
+// Copy the bounds/flatbuffers sources into the compiler tree and unpack libxml2 and Python.
+async function stageThirdPartyInputs() {
+  ensureDir(work);
+  for (const name of ['bounds', 'flatbuffers'])
+    copySource(
+      sources + '/' + name,
+      compiler + '/third_party/' + (name === 'bounds' ? 'boundscheck' : name),
     );
-const dyldExports = mac
-  ? new Set(
-      Array.from(
-        symbols.matchAll(/^[ \t]*(?:0x[\da-fA-F]+|\[re-export\])[ \t]+(\S+)/gm),
-        (match) => match[1],
-      ),
-    )
-  : null;
-for (const [target, sym] of [
-  ['X86', 'LLVMInitializeX86TargetInfo'],
-  ['WebAssembly', 'LLVMInitializeWebAssemblyTargetInfo'],
-]) {
-  if (mac ? !dyldExports.has('_' + sym) : !symbols.includes(sym))
-    throw Error('missing libLLVM ' + target + ' target export');
+  async function unpack(pin, dest, strip, args = []) {
+    const archive = work + '/' + path.basename(new URL(pin.url).pathname);
+    await downloadFile(pin.url, archive, pin);
+    extractArchive(archive, dest, [...(strip ? ['--strip-components=1'] : []), ...args]);
+  }
+  await unpack(pins.libxml2, xml, true);
+  const pyPin = pins.python[win ? 'windows-x64-source' : platform.key];
+  if (win) {
+    const cwd = work + '/cpython';
+    const env = pathEnvironment(process.env, platform);
+    const selected = {
+      PYTHON: await resolveHostPython(),
+      MSBUILD: runCapture('where.exe', ['msbuild.exe']).trim().split(/\r?\n/)[0],
+      IncludeTkinter: 'false',
+      IncludeCTypes: 'true',
+      IncludeSSL: 'true',
+      IncludeLibffi: 'true',
+      IncludeExternals: 'true',
+    };
+    const clear = new Set([
+      'PYTHONHOME',
+      'PYTHONPATH',
+      'VIRTUAL_ENV',
+      ...Object.keys(selected).map((key) => key.toUpperCase()),
+    ]);
+    for (const key of Object.keys(env)) if (clear.has(key.toUpperCase())) delete env[key];
+    Object.assign(env, selected);
+    const opts = { cwd, env, windowsVerbatimArguments: true };
+    await unpack(pyPin, cwd, true);
+    const msbuild = env.MSBUILD;
+    const version = runCapture(msbuild, ['-nologo', '-version'], { cwd, env }).trim();
+    const toolset =
+      Number(version.split('.')[0]) >= 18
+        ? runCapture(
+            msbuild,
+            [
+              'PCbuild/pythoncore.vcxproj',
+              '-nologo',
+              '-p:Configuration=Release',
+              '-p:Platform=x64',
+              '-getProperty:DefaultPlatformToolset',
+            ],
+            { cwd, env },
+          ).trim()
+        : null;
+    if (toolset && !/^v\d+$/.test(toolset)) throw Error('invalid VS toolset ' + toolset);
+    for (const batch of [
+      'call PCbuild\\get_externals.bat --no-tkinter',
+      'call PCbuild\\build.bat -p x64 -c Release -e --no-tkinter -M /m:' +
+        jobsCount +
+        ' "/p:KillPython=false"' +
+        (toolset ? ' "/p:PlatformToolset=' + toolset + '"' : ''),
+    ])
+      run(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', batch], opts);
+    run(
+      cwd + '/PCbuild/amd64/python.exe',
+      [
+        '-B',
+        cwd + '/PC/layout',
+        '--source',
+        cwd,
+        '--build',
+        cwd + '/PCbuild/amd64',
+        '--arch',
+        'amd64',
+        '--copy',
+        python,
+        '--temp',
+        work + '/layout-temp',
+        '--include-dev',
+        '--include-stable',
+      ],
+      { cwd, env },
+    );
+  } else {
+    await unpack(
+      pyPin,
+      python,
+      !!pyPin.prefix,
+      ['bin', 'lib', 'include', 'share'].map((dir) => (pyPin.prefix || '.') + '/' + dir),
+    );
+  }
 }
-// llvm-nm lines end in "<type> <name>". ELF names may carry a @VER/@@VER suffix; Mach-O prefixes
-// C names with '_'. Any defined (non-U) entry with exactly that name matches.
-const hasMimalloc = (text) =>
-  text.split(/\r?\n/).some((line) => {
-    const field = line.trim().split(/\s+/);
-    if (field.length < 2 || field.at(-2) === 'U') return false;
-    const name = field.at(-1);
-    return mac ? name === '_mi_malloc' : name.replace(/@.*$/, '') === 'mi_malloc';
-  });
-if (mac ? dyldExports.has('_mi_malloc') : !win && hasMimalloc(symbols))
-  throw Error('libLLVM must not export mimalloc symbol mi_malloc: ' + library);
-if (useMimalloc) {
-  const tools = ['opt', 'llc', 'lld'].map((name) => native + '/bin/' + name + platform.exe);
-  for (const file of tools) fs.accessSync(file);
-  // CJMimalloc.cmake exports the Linux tool symbols in .dynsym, which survives release stripping.
-  // Mach-O tools can keep mimalloc as a private external or local symbol, so scan all defined symbols.
-  if (fs.existsSync(llvm + '/llvm/cmake/modules/CJMimalloc.cmake'))
-    for (const file of tools)
-      if (
-        !hasMimalloc(
-          runCapture(
-            tool('llvm-nm'),
-            mac ? ['--defined-only', file] : [...dynamicSymbolArgs, file],
-          ),
-        )
-      )
-        throw Error('mimalloc is not linked into ' + file);
-}
-const exports = runCapture(tool('llvm-nm'), ['--defined-only', '--extern-only', object]);
-const defined = new Set(
-  exports
-    .trim()
-    .split(/\r?\n/)
-    .map((line) => line.trim().split(/\s+/).at(-1).replace(/^_/, '')),
-);
-const declarations = fs
-  .readFileSync(repo + '/runtime_shim/cjselfhost_llvmshim.cpp', 'utf8')
-  .matchAll(
-    /^extern "C" [^\n(]*?\b(LLVMSelfhost\w+|CJOF\w+|LLVMGlobalObjectAddStringAttribute)\s*\(/gm,
+
+// Configure, build and install the cjnative LLVM toolchain (clang, lld, lldb and tools).
+function buildAndInstallLlvm() {
+  const triple = 'x86_64-apple-darwin';
+  let toolchain =
+    compiler + '/cmake/' + (win ? 'mingw_x86_64' : platform.platform) + '_toolchain.cmake';
+  const targetArgs = intelMac
+    ? [
+        '-DCMAKE_OSX_ARCHITECTURES=x86_64',
+        '-DLLVM_HOST_TRIPLE=' + triple,
+        '-DLLVM_DEFAULT_TARGET_TRIPLE=' + triple,
+        '-DCMAKE_SYSTEM_PROCESSOR=x86_64',
+      ]
+    : [];
+  if (intelMac) {
+    // flatc configures without the parent toolchain. Give nested CMake processes
+    // the same target architecture even when they initialize their own caches.
+    env.CMAKE_OSX_ARCHITECTURES = 'x86_64';
+    env.CMAKE_APPLE_SILICON_PROCESSOR = 'x86_64';
+    // Xml2 configures separately with this same file. Rosetta can run the generated tools.
+    const wrapper = work + '/darwin_x86_64_cross_toolchain.cmake';
+    fs.writeFileSync(
+      wrapper,
+      'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)\ninclude("' +
+        toolchain +
+        '")\nset(CMAKE_CROSSCOMPILING OFF)\n',
+    );
+    toolchain = wrapper;
+  }
+  const child = [
+    ...targetArgs,
+    ...launch,
+    '-DLLVM_PARALLEL_LINK_JOBS=1',
+    '-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly',
+    '-DCJ_LLVM_COMMIT=' + sha,
+    '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
+    ...(win ? ['-DCOMPILER_RT_INCLUDE_TESTS=OFF', '-DLLVM_SPLIT_LLVM_DYLIB=ON'] : []),
+    // An empty value clears a CJ_MIMALLOC_SOURCE_DIR cached by an earlier enabled build in the same --work.
+    ...(win ? [] : ['-DCJ_MIMALLOC_SOURCE_DIR=' + (useMimalloc ? mimallocDir : '')]),
+  ];
+  const lldb = [
+    ...targetArgs,
+    ...ar,
+    ...pyArgs,
+    ...launch,
+    '-DLLVM_PARALLEL_LINK_JOBS=1',
+    '-DLLDB_EMBED_PYTHON_HOME=ON',
+    '-DLLDB_PYTHON_HOME=../../python',
+    '-DLLDB_PYTHON_EXT_SUFFIX=' + conf,
+    '-DClang_DIR=' + llvmBuild + '/lib/cmake/clang',
+    '-DLLVM_TABLEGEN=' + llvmBuild + '/bin/llvm-tblgen' + platform.exe,
+    '-DLIBXML2_INCLUDE_DIR=' + build + '/third_party/xml2/include/libxml2',
+    '-DLIBXML2_LIBRARY=' +
+      build +
+      '/third_party/xml2/lib/libxml2' +
+      (win ? '.dll.a' : platform.shared),
+  ];
+  const args = [
+    '-G',
+    'Ninja',
+    '-S',
+    compiler,
+    '-B',
+    build,
+    '-DCMAKE_BUILD_TYPE=Release',
+    '-DCMAKE_TOOLCHAIN_FILE=' + toolchain,
+    '-DCMAKE_C_COMPILER=' + cc,
+    '-DCMAKE_CXX_COMPILER=' + cxx,
+    ...launch,
+    ...ar,
+    '-DCANGJIE_BUILD_CJC=ON',
+    '-DCANGJIE_BUILD_STD_SUPPORT=ON',
+    '-DCANGJIE_BUILD_CJDB=ON',
+    '-DCANGJIE_BUILD_TESTS=OFF',
+    '-DCJCJ_NATIVE_NODE=' + process.execPath,
+    '-DCJ_LLVM_COMMIT=' + sha,
+    '-DCANGJIE_CJNATIVE_SOURCE_DIR=' + llvm,
+    '-DCANGJIE_RUNTIME_SOURCE_DIR=' + runtime,
+    '-DCANGJIE_XML2_SOURCE_DIR=' + xml,
+    '-DCANGJIE_LLVM_BUILD_TYPE=Release',
+    '-DCANGJIE_CJDB_BUILD_TYPE=Release',
+    '-DCANGJIE_LLVM_BUILD_ARGS=' + child.join(';'),
+    '-DCJCJ_LLDB_ARGS=' + lldb.join(';'),
+    '-DLLVM_BUILD_ARG=' + pyArgs.join(';'),
+    pyArgs[0],
+    '-DCMAKE_PREFIX_PATH=' +
+      [python, build + '/third_party/xml2', ...(!win ? ['/usr'] : [])].join(';'),
+    ...(win
+      ? [
+          '-DCANGJIE_TOOLCHAIN_RUNTIME_FILES=' +
+            ['libc++.dll', 'libunwind.dll']
+              .map((tool) => process.env.CJCJ_WINDOWS_TOOLCHAIN + '/x86_64-w64-mingw32/bin/' + tool)
+              .join(';'),
+        ]
+      : []),
+    '-DCANGJIE_LINK_JOB_POOL=1',
+    '-DCMAKE_INSTALL_PREFIX=' + out,
+  ];
+  const cmake = (...args) => run('cmake', args, { env });
+  cmake(...args.map((arg) => arg.replaceAll('\\', '/')));
+  cmake(
+    '--build',
+    build,
+    '--target',
+    'lldb',
+    'cangjie-ast-support',
+    ...(win ? [] : ['cjdb', 'lldb-boundscheck', 'lldb-cangjie-lsp', 'lldb-cangjie-frontend']),
+    '-j',
+    jobsCount,
   );
-for (const name of new Set([
-  'LLVMSelfhostInitTargetComponent',
-  'CJOFPackageViewOpen',
-  'LLVMGlobalObjectAddStringAttribute',
-  ...Array.from(declarations, (match) => match[1]),
-]))
-  if (!defined.has(name)) throw Error('missing shim export ' + name);
-if (platform.os === 'linux')
-  for (const file of [library, ...['llc', 'opt', 'lld'].map((tool) => native + '/bin/' + tool)])
-    if (/NEEDED.*libxml2/.test(runCapture('readelf', ['-d', file])))
-      throw Error('unexpected libxml2 dependency: ' + file);
-for (const name of [
-  ...compilerRtBuiltins(),
-  'libclang_rt-profile.a',
-  ...(win ? [] : ['libclang_rt.fuzzer_no_main.a']),
-])
-  fs.accessSync(out + '/lib/' + platform.tuple + '/' + name);
+  cmake('--build', build, '-j', jobsCount);
+  cmake('--install', build);
+  for (const component of ['clang', 'clang-resource-headers', 'llvm-headers'])
+    cmake('--install', llvmBuild, '--prefix', native, '--component', component);
+  for (const name of ['llvm-ar', 'llvm-ranlib', 'llvm-nm', 'wasm-ld'])
+    if (!fs.existsSync(native + '/bin/' + name + platform.exe))
+      copyTree(
+        fs.realpathSync(llvmBuild + '/bin/' + (name === 'wasm-ld' ? 'lld' : name) + platform.exe),
+        native + '/bin/' + name + platform.exe,
+      );
+}
+
+// Bundle Python, the LLDB Python bindings, cjdb and libedit next to LLVM and fix their library
+// references.
+function bundlePythonAndLldb() {
+  const pyOut = out + '/third_party/python';
+  copyTree(python, pyOut);
+  installCjdb(out, platform);
+  const site = win ? 'Lib/site-packages' : 'lib/python3.11/site-packages';
+  for (const name of ['lldb', 'six.py']) {
+    const src = [
+      native + '/' + site,
+      native + '/lib/python3.11/site-packages',
+      build + '/third_party/lldb-build/' + site,
+    ]
+      .map((searchDir) => searchDir + '/' + name)
+      .find((candidate) => fs.existsSync(candidate));
+    if (!src) throw Error('missing LLDB Python module ' + name);
+    copyTree(src, pyOut + '/' + site + '/' + name);
+  }
+  // Unix LLDB installs relative links to its library and argument dumper. The
+  // Python prefix is a sibling of LLVM, so rebase those links after the move.
+  if (!win) {
+    const pkg = pyOut + '/' + site + '/lldb';
+    const built = build + '/third_party/lldb-build';
+    for (const member of fs.readdirSync(pkg)) {
+      const file = pkg + '/' + member;
+      if (!fs.lstatSync(file).isSymbolicLink()) continue;
+      const name = path.basename(fs.readlinkSync(file));
+      const locations = [
+        native + '/lib/' + name,
+        native + '/bin/' + name,
+        pyOut + '/' + site + '/' + name,
+      ];
+      if (name === 'lldb-argdumper' && !fs.existsSync(native + '/bin/' + name))
+        copyTree(built + '/bin/' + name, native + '/bin/' + name);
+      const target = locations.find((location) => fs.existsSync(location));
+      if (target) {
+        fs.unlinkSync(file);
+        fs.symlinkSync(path.relative(pkg, target), file);
+      }
+      fs.accessSync(file);
+    }
+  }
+  if (libeditDirectory)
+    for (const name of fs
+      .readdirSync(libeditDirectory)
+      .filter((name) => (mac ? /^libedit.*\.dylib$/.test(name) : /^libedit\.so(\.|$)/.test(name))))
+      copyTree(path.join(libeditDirectory, name), native + '/lib/' + name);
+  if (mac) {
+    const lib = pyOut + '/lib/libpython3.11.dylib';
+    run('install_name_tool', ['-id', '@rpath/libpython3.11.dylib', lib]);
+    for (const file of [
+      native + '/bin/lldb',
+      ...fs
+        .readdirSync(native + '/lib')
+        .filter((name) => /^liblldb.*\.dylib$/.test(name))
+        .map((name) => native + '/lib/' + name),
+    ]) {
+      for (const line of runCapture('otool', ['-L', file]).split('\n').slice(1)) {
+        const dep = line.trim().split(' (')[0];
+        if (/3\.11/.test(dep) && /\/(Python3?|libpython3\.11.*\.dylib)$/.test(dep))
+          run('install_name_tool', [
+            '-change',
+            dep,
+            '@loader_path/' + path.relative(path.dirname(file), lib),
+            file,
+          ]);
+      }
+    }
+  }
+}
+
+// Generate the CJO flatbuffers headers and compile the self-hosting LLVM shim object.
+function buildLlvmShim() {
+  ensureDir(fixed);
+  ensureDir(headers + '/flatbuffers');
+  const clean = { ...process.env };
+  for (const key of [
+    'CPATH',
+    'CPLUS_INCLUDE_PATH',
+    'C_INCLUDE_PATH',
+    'OBJC_INCLUDE_PATH',
+    'LD_LIBRARY_PATH',
+    'DYLD_LIBRARY_PATH',
+    'DYLD_FALLBACK_LIBRARY_PATH',
+  ])
+    delete clean[key];
+  run(
+    out + '/third_party/flatbuffers/bin/flatc' + platform.exe,
+    ['--no-warnings', '-c', '-o', headers + '/flatbuffers', compiler + '/schema/CjoFormat.fbs'],
+    { env: clean },
+  );
+  const launcher = env.CMAKE_CXX_COMPILER_LAUNCHER;
+  run(
+    launcher || cxx,
+    [
+      ...(launcher ? [cxx] : []),
+      ...(intelMac ? ['-arch', 'x86_64'] : []),
+      '-std=c++17',
+      '-O2',
+      ...(!win ? ['-fPIC'] : []),
+      '-fno-rtti',
+      '-fno-exceptions',
+      ...(/^LLVM_ENABLE_ASSERTIONS:BOOL=ON$/m.test(
+        fs.readFileSync(llvmBuild + '/CMakeCache.txt', 'utf8'),
+      )
+        ? []
+        : ['-DNDEBUG']),
+      ...[
+        llvm + '/llvm/include',
+        llvmBuild + '/include',
+        sources + '/flatbuffers/include',
+        headers,
+      ].map((dir) => '-I' + dir),
+      '-c',
+      repo + '/runtime_shim/cjselfhost_llvmshim.cpp',
+      '-o',
+      object,
+    ],
+    { env: clean },
+  );
+}
+
+// Check architectures, exported symbols and the mimalloc linkage of the installed binaries.
+function verifyNativeBinaries() {
+  if (intelMac)
+    for (const file of [
+      out + '/third_party/flatbuffers/bin/flatc',
+      library,
+      native + '/lib/liblldb.dylib',
+      native + '/bin/llc',
+      native + '/lib/libxml2.dylib',
+      object,
+    ])
+      checkDarwinX64(file);
+  // Xcode's dyld_info reads both Mach-O export trie load commands and excludes private externals.
+  // Its export rows start with an offset or [re-export], followed by the exported name.
+  const dynamicSymbolArgs = ['--dynamic', '--defined-only', '--extern-only'];
+  const symbols = mac
+    ? runCapture('dyld_info', ['-exports', library])
+    : runCapture(
+        tool(win ? 'llvm-readobj' : 'llvm-nm'),
+        win ? ['--coff-exports', library] : [...dynamicSymbolArgs, library],
+      );
+  const dyldExports = mac
+    ? new Set(
+        Array.from(
+          symbols.matchAll(/^[ \t]*(?:0x[\da-fA-F]+|\[re-export\])[ \t]+(\S+)/gm),
+          (match) => match[1],
+        ),
+      )
+    : null;
+  for (const [target, sym] of [
+    ['X86', 'LLVMInitializeX86TargetInfo'],
+    ['WebAssembly', 'LLVMInitializeWebAssemblyTargetInfo'],
+  ]) {
+    if (mac ? !dyldExports.has('_' + sym) : !symbols.includes(sym))
+      throw Error('missing libLLVM ' + target + ' target export');
+  }
+  // llvm-nm lines end in "<type> <name>". ELF names may carry a @VER/@@VER suffix; Mach-O prefixes
+  // C names with '_'. Any defined (non-U) entry with exactly that name matches.
+  const hasMimalloc = (text) =>
+    text.split(/\r?\n/).some((line) => {
+      const field = line.trim().split(/\s+/);
+      if (field.length < 2 || field.at(-2) === 'U') return false;
+      const name = field.at(-1);
+      return mac ? name === '_mi_malloc' : name.replace(/@.*$/, '') === 'mi_malloc';
+    });
+  if (mac ? dyldExports.has('_mi_malloc') : !win && hasMimalloc(symbols))
+    throw Error('libLLVM must not export mimalloc symbol mi_malloc: ' + library);
+  if (useMimalloc) {
+    const tools = ['opt', 'llc', 'lld'].map((name) => native + '/bin/' + name + platform.exe);
+    for (const file of tools) fs.accessSync(file);
+    // CJMimalloc.cmake exports the Linux tool symbols in .dynsym, which survives release stripping.
+    // Mach-O tools can keep mimalloc as a private external or local symbol, so scan all defined symbols.
+    if (fs.existsSync(llvm + '/llvm/cmake/modules/CJMimalloc.cmake'))
+      for (const file of tools)
+        if (
+          !hasMimalloc(
+            runCapture(
+              tool('llvm-nm'),
+              mac ? ['--defined-only', file] : [...dynamicSymbolArgs, file],
+            ),
+          )
+        )
+          throw Error('mimalloc is not linked into ' + file);
+  }
+}
+
+// Every symbol the shim declares must be defined by the compiled shim object.
+function verifyShimExports() {
+  const exports = runCapture(tool('llvm-nm'), ['--defined-only', '--extern-only', object]);
+  const defined = new Set(
+    exports
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => line.trim().split(/\s+/).at(-1).replace(/^_/, '')),
+  );
+  const declarations = fs
+    .readFileSync(repo + '/runtime_shim/cjselfhost_llvmshim.cpp', 'utf8')
+    .matchAll(
+      /^extern "C" [^\n(]*?\b(LLVMSelfhost\w+|CJOF\w+|LLVMGlobalObjectAddStringAttribute)\s*\(/gm,
+    );
+  for (const name of new Set([
+    'LLVMSelfhostInitTargetComponent',
+    'CJOFPackageViewOpen',
+    'LLVMGlobalObjectAddStringAttribute',
+    ...Array.from(declarations, (match) => match[1]),
+  ]))
+    if (!defined.has(name)) throw Error('missing shim export ' + name);
+}
+
+// Reject a libxml2 dependency on Linux and require the compiler-rt archives.
+function verifyInstalledLibraries() {
+  if (platform.os === 'linux')
+    for (const file of [library, ...['llc', 'opt', 'lld'].map((tool) => native + '/bin/' + tool)])
+      if (/NEEDED.*libxml2/.test(runCapture('readelf', ['-d', file])))
+        throw Error('unexpected libxml2 dependency: ' + file);
+  for (const name of [
+    ...compilerRtBuiltins(),
+    'libclang_rt-profile.a',
+    ...(win ? [] : ['libclang_rt.fuzzer_no_main.a']),
+  ])
+    fs.accessSync(out + '/lib/' + platform.tuple + '/' + name);
+}
