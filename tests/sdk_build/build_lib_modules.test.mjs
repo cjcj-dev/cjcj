@@ -38,6 +38,23 @@ test('build/lib modules only import node builtins and sibling lib modules', () =
   }
 });
 
+test('entrypoint helper modules import only node builtins, common.mjs and siblings', () => {
+  for (const dir of ['compiler', 'extras', 'sdk-checks']) {
+    const files = fs.readdirSync(path.join(buildDir, dir)).filter((name) => name.endsWith('.mjs'));
+    assert.ok(files.length > 0, `build/${dir} is empty`);
+    for (const file of files) {
+      const source = fs.readFileSync(path.join(buildDir, dir, file), 'utf8');
+      for (const specifier of importSpecifiers(source)) {
+        const sibling = /^\.\/[a-z0-9-]+\.mjs$/.test(specifier) && files.includes(specifier.slice(2));
+        assert.ok(
+          specifier.startsWith('node:') || specifier === '../common.mjs' || sibling,
+          `build/${dir}/${file} imports ${specifier}`,
+        );
+      }
+    }
+  }
+});
+
 test('build entrypoints import shared helpers through common.mjs, not build/lib', () => {
   for (const file of fs.readdirSync(buildDir).filter((name) => name.endsWith('.mjs'))) {
     if (file === 'common.mjs') continue;

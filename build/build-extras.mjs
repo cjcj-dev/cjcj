@@ -2,212 +2,49 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  loadPins,
-  parseCliArgs,
-  sdkPlatform,
-  darwinX64OnArm,
-  darwinStdTargetArgs,
-  withDarwinWorkSdk,
-  overlayDarwinStdTuple,
-  parallelCompilerBudget,
   checkDarwinX64,
-  homebrewPrefix,
-  repo,
   cleanSdkEnvironment,
-  resolveHostPython,
-  requireCompilerInclude,
+  copyTree,
+  darwinStdTargetArgs,
+  darwinX64OnArm,
+  ensureDir,
+  homebrewPrefix,
   installCjdb,
   installEnvsetup,
-  isElfBinary,
   jobs,
+  loadPins,
+  main,
+  overlayDarwinStdTuple,
+  parallelCompilerBudget,
+  parseCliArgs,
+  repo,
+  requireCompilerInclude,
+  resolveHostPython,
+  rmrf,
   run,
   runCapture,
-  ensureDir,
-  copyTree,
-  rmrf,
-  main,
+  sdkPlatform,
+  withDarwinWorkSdk,
 } from './common.mjs';
+import {
+  patchCjlintSdkAnalysisRoot,
+  patchCjpmReleaseOpt,
+  patchWindowsFrontendCxxLibraries,
+} from './extras/source-patches.mjs';
+import {
+  ensureLinuxToolRunpath,
+  installToolLibraries,
+  sdkProvidedSharedLibs,
+} from './extras/tool-libraries.mjs';
 
-const CJPM_DEBUG_ONLY_LINE =
-  /^([ \t]*)if\(o\['build-type'\]==='debug'\)common\.push\('-g'\);(?=\r?$)(?!\r?\n[ \t]*else\b)/m;
-const CJPM_RELEASE_OPT_PATCHED = "common.push(o['build-type']==='debug'?'-g':'-O2');";
-const CJPM_RELEASE_OPT_GUARD =
-  /^[ \t]*(?:common\.push\(\s*o\['build-type'\]\s*===\s*'debug'\s*\?\s*'-g'\s*:\s*'-O2'\s*\)|(?:else\s+|if\([^;\r\n]*\)\s*)common\.push\(\s*'-O2'\s*\))/m;
-
-// cjcj-tools@a281997857ed packages/cjpm/build/build.mjs:52-57,69 adds -g for debug
-// but omits -O2 for release when compiling the six cjpm staticlib packages (only
-// passing -O2 to the final src/ binary link), leaving cjpm.implement at -O0 where
-// AArch64 llc fails with "fixup value out of range".
-export function patchCjpmReleaseOpt(toolsDir) {
-  const file = path.join(toolsDir, 'packages/cjpm/build/build.mjs');
-  if (!fs.existsSync(file)) return false;
-  const before = fs.readFileSync(file, 'utf8');
-  if (CJPM_RELEASE_OPT_GUARD.test(before) || !CJPM_DEBUG_ONLY_LINE.test(before)) return false;
-  const next = before.replace(
-    CJPM_DEBUG_ONLY_LINE,
-    (_, indent) => `${indent}${CJPM_RELEASE_OPT_PATCHED}`,
-  );
-  if (next === before) return false;
-  fs.writeFileSync(file, next);
-  return true;
-}
-
-const WIN_FRONTEND_CXX_LINE =
-  /^([ \t]*)return \['-L'\+path\.join\(mingw,'x86_64-w64-mingw32\/lib'\),'-lc\+\+','-lunwind'\];(?=\r?$)/m;
-const WIN_FRONTEND_CXX_PATCHED =
-  "return ['-L'+path.join(mingw,'x86_64-w64-mingw32/lib'),path.join(mingw,'x86_64-w64-mingw32/lib/libc++.dll.a'),path.join(mingw,'x86_64-w64-mingw32/lib/libunwind.dll.a')];";
-const WIN_FRONTEND_CXX_GUARD = /^[ \t]*return \[[^\r\n]*libc\+\+\.dll\.a[^\r\n]*libunwind\.dll\.a/m;
-
-// MinGW_CJNATIVE.cj searches <sdk>/third_party/mingw/lib before user -L flags,
-// and build-compiler.mjs strips libc++.dll.a/libunwind.dll.a from that directory.
-// Passing bare -lc++ -lunwind therefore resolves static libc++.a/libunwind.a
-// against libLLVM-15.dll (dynamic libc++.dll). Pass explicit .dll.a import
-// archives so cjcompat/lsp/cjhead/cjlint unify on dynamic libc++.dll.
-export function patchWindowsFrontendCxxLibraries(toolsDir) {
-  const file = path.join(toolsDir, 'packages/build/native-host.mjs');
-  if (!fs.existsSync(file)) return false;
-  const before = fs.readFileSync(file, 'utf8');
-  if (WIN_FRONTEND_CXX_GUARD.test(before) || !WIN_FRONTEND_CXX_LINE.test(before)) return false;
-  const next = before.replace(
-    WIN_FRONTEND_CXX_LINE,
-    (_, indent) => `${indent}${WIN_FRONTEND_CXX_PATCHED}`,
-  );
-  if (next === before) return false;
-  fs.writeFileSync(file, next);
-  return true;
-}
-
-const CJLINT_ANALYSIS_ROOT_BLOCK =
-  /^([ \t]*)configuration\.executablePath = executable\r?\n\1\/\/ Keep the frontend's standard and third-party modules on the same SDK\.\r?\n\1let analysisRoot = if \(options\.modules\.isEmpty\(\)\) \{ options\.applicationRoot \} else \{ options\.modules \}\r?\n\1configuration\.cangjieHome = analysisRoot(?=\r?$)/m;
-const CJLINT_ANALYSIS_ROOT_GUARD =
-  /let sdkCompiler = FileUtil\.JoinPath\(FileUtil\.JoinPath\(analysisRoot, "bin"\)/;
-
-// Upstream cjlint assumes <exe>/../../modules (a standalone install prefix)
-// instead of CANGJIE_HOME / <sdk>/modules when installed directly under
-// <sdk>/tools/bin/cjlint. Resolve -m -> CANGJIE_HOME -> applicationRoot ->
-// parent(applicationRoot) and bind executablePath to <analysisRoot>/bin/cjc.
-export function patchCjlintSdkAnalysisRoot(toolsDir) {
-  const file = path.join(toolsDir, 'packages/cjlint/src/FrontendPipeline.cj');
-  if (!fs.existsSync(file)) return false;
-  const before = fs.readFileSync(file, 'utf8');
-  if (CJLINT_ANALYSIS_ROOT_GUARD.test(before) || !CJLINT_ANALYSIS_ROOT_BLOCK.test(before))
-    return false;
-  const eol = before.includes('\r\n') ? '\r\n' : '\n';
-  const next = before.replace(CJLINT_ANALYSIS_ROOT_BLOCK, (_, indent) =>
-    [
-      `// Keep the frontend's standard and third-party modules on the same SDK.`,
-      `var analysisRoot = options.modules`,
-      `if (analysisRoot.isEmpty()) {`,
-      `    if (let Some(home) <- getVariable("CANGJIE_HOME")) {`,
-      `        if (exists(FileUtil.JoinPath(home, "modules"))) { analysisRoot = home }`,
-      `    }`,
-      `    if (analysisRoot.isEmpty()) {`,
-      `        analysisRoot = if (exists(FileUtil.JoinPath(options.applicationRoot, "modules"))) { options.applicationRoot } else { FileUtil.GetDirPath(options.applicationRoot) }`,
-      `    }`,
-      `}`,
-      `configuration.cangjieHome = analysisRoot`,
-      `@When[os == "Windows"]`,
-      `let sdkCompiler = FileUtil.JoinPath(FileUtil.JoinPath(analysisRoot, "bin"), "cjc.exe")`,
-      `@When[os != "Windows"]`,
-      `let sdkCompiler = FileUtil.JoinPath(FileUtil.JoinPath(analysisRoot, "bin"), "cjc")`,
-      `configuration.executablePath = if (exists(sdkCompiler)) { sdkCompiler } else { executable }`,
-    ]
-      .map((line) => indent + line)
-      .join(eol),
-  );
-  if (next === before) return false;
-  fs.writeFileSync(file, next);
-  return true;
-}
-
-const SHARED_LIB_FILE = /\.(?:dll|dylib|so(?:\.\d+)*)$/i;
-
-export function sdkProvidedSharedLibs(sdk, platform) {
-  const normalize = (name) => (platform.os === 'win32' ? name.toLowerCase() : name);
-  const provided = new Set();
-  const dirs = [
-    'runtime/lib/' + platform.tuple,
-    'lib/' + platform.tuple,
-    'third_party/llvm/' + platform.llvmDirectory,
-    ...(platform.os === 'win32' ? ['bin', 'stdx/' + platform.tuple + '/dynamic/stdx'] : []),
-  ];
-  const walk = (root, relDir = '') => {
-    const dir = relDir ? path.join(root, relDir) : root;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const rel = relDir ? relDir + '/' + entry.name : entry.name;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(root, rel);
-        continue;
-      }
-      if (!SHARED_LIB_FILE.test(entry.name)) continue;
-      try {
-        if (!fs.statSync(full).isFile()) continue;
-      } catch {
-        continue;
-      }
-      provided.add(normalize(rel));
-    }
-  };
-  for (const rel of dirs) {
-    const dir = path.join(sdk, rel);
-    if (fs.existsSync(dir)) walk(dir);
-  }
-  return provided;
-}
-
-// Upstream cjcj-tools installs standalone runtime/LLVM shared libraries into
-// each tool prefix so tools can run outside an SDK. Inside the packaged SDK,
-// envsetup exposes the canonical SDK library directories, so only copy
-// genuinely tool-private libraries (e.g. cjprof JNI/Cangjie libs) into tools/lib.
-export function installToolLibraries(prefixLibDir, sdk, platform) {
-  if (!fs.existsSync(prefixLibDir)) return;
-  const provided = sdkProvidedSharedLibs(sdk, platform);
-  const normalize = (file) => (platform.os === 'win32' ? file.toLowerCase() : file);
-  const dstRoot = path.join(sdk, 'tools/lib');
-  const walk = (relDir = '') => {
-    const dir = relDir ? path.join(prefixLibDir, relDir) : prefixLibDir;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const rel = relDir ? relDir + '/' + entry.name : entry.name;
-      const src = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(rel);
-        continue;
-      }
-      if (
-        SHARED_LIB_FILE.test(entry.name) &&
-        (provided.has(normalize(rel)) || provided.has(normalize(entry.name)))
-      )
-        continue;
-      const dst = path.join(dstRoot, rel);
-      ensureDir(path.dirname(dst));
-      copyTree(src, dst);
-    }
-  };
-  walk();
-}
-
-// Keep Linux third_party/llvm/lib out of global LD_LIBRARY_PATH so SDK
-// libclang-cpp.so.15/libLLVM-15.so cannot hijack system LLVM tools (e.g.
-// /usr/lib/llvm-15/bin/clang during java-interop or user builds). Instead,
-// give LLVM-linked ELF tools under tools/bin/ a relocatable $ORIGIN DT_RPATH.
-export function ensureLinuxToolRunpath(
-  binary,
-  platform,
-  { readelfCapture = runCapture, patchelfRun = run } = {},
-) {
-  if (platform.os !== 'linux' || !isElfBinary(binary)) return false;
-  const dynamic = readelfCapture('readelf', ['-d', binary]);
-  if (!/\(NEEDED\).*libLLVM/.test(dynamic)) return false;
-  const rpath = [
-    '$ORIGIN/../lib',
-    '$ORIGIN/../../runtime/lib/' + platform.tuple,
-    '$ORIGIN/../../lib/' + platform.tuple,
-    '$ORIGIN/../../third_party/llvm/lib',
-  ].join(':');
-  patchelfRun('patchelf', ['--force-rpath', '--set-rpath', rpath, binary]);
-  return true;
-}
+export {
+  ensureLinuxToolRunpath,
+  installToolLibraries,
+  patchCjlintSdkAnalysisRoot,
+  patchCjpmReleaseOpt,
+  patchWindowsFrontendCxxLibraries,
+  sdkProvidedSharedLibs,
+};
 
 export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
   const srcHeader = path.join(sdk, 'runtime/include/Cangjie.h');
@@ -657,4 +494,5 @@ async function buildExtras(options) {
       copyTree(prefix + '/' + file, sdk + '/' + file);
   }
 }
+
 if (main(import.meta.url)) await buildExtras(parseCliArgs());
