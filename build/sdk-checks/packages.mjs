@@ -298,11 +298,11 @@ export async function macroInstall({ sdk, work, platform }) {
     // Preserve the existing identity macro and its 42 runtime assertion verbatim.
     const def = await source(
       'def.cj',
-      await fs.readFile(new URL('../test/macro_same_runtime/def.cj', import.meta.url), 'utf8'),
+      await fs.readFile(new URL('../../test/macro_same_runtime/def.cj', import.meta.url), 'utf8'),
     );
     const use = await source(
       'use.cj',
-      await fs.readFile(new URL('../test/macro_same_runtime/use.cj', import.meta.url), 'utf8'),
+      await fs.readFile(new URL('../../test/macro_same_runtime/use.cj', import.meta.url), 'utf8'),
     );
     await invoke('macro-definition', [cjc, '--compile-macro', def]);
     await artifact(path.join(work, 'lib-macro_f1def' + native.shared));

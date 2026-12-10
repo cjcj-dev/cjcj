@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import * as common from '../../build/common.mjs';
 
 const buildDir = path.join(common.repo, 'build');
@@ -109,4 +109,30 @@ test('appendGithubEnv and appendGithubPath append single lines and reject multi-
   delete process.env.GITHUB_ENV;
   common.appendGithubEnv('IGNORED', 'value');
   assert.equal(fs.readFileSync(envFile, 'utf8'), 'KEY=value\n');
+});
+
+test('all static new URL(..., import.meta.url) paths under build/ resolve to existing files', () => {
+  const walk = (dir) => {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walk(full));
+      else if (entry.name.endsWith('.mjs')) out.push(full);
+    }
+    return out;
+  };
+  let checked = 0;
+  for (const file of walk(buildDir)) {
+    const source = fs.readFileSync(file, 'utf8');
+    const fileUrl = pathToFileURL(file);
+    for (const match of source.matchAll(/new URL\(\s*'([^']+)'\s*,\s*import\.meta\.url\s*\)/g)) {
+      const resolved = fileURLToPath(new URL(match[1], fileUrl));
+      assert.ok(
+        fs.existsSync(resolved),
+        `${path.relative(common.repo, file)} URL '${match[1]}' resolved to missing path ${resolved}`,
+      );
+      checked += 1;
+    }
+  }
+  assert.ok(checked >= 3, `expected at least 3 static import.meta.url fixtures, saw ${checked}`);
 });
