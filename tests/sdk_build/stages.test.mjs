@@ -65,6 +65,8 @@ test('setup lombok writes verified bytes and rejects incorrect pins',t=>{
   const dir=fixture(t),out=path.join(dir,'jars'),body=Buffer.from('offline jar fixture');
   fs.copyFileSync(path.join(repo,'build/setup.mjs'),path.join(dir,'setup.mjs'));
   fs.copyFileSync(path.join(repo,'build/common.mjs'),path.join(dir,'fixture-common.mjs'));
+  // common.mjs re-exports its implementation from build/lib/.
+  fs.cpSync(path.join(repo,'build/lib'),path.join(dir,'lib'),{recursive:true});
   put(path.join(dir,'common.mjs'),`import {downloadFile as download} from './fixture-common.mjs';
 export * from './fixture-common.mjs';
 export const downloadFile=(url,dest,pin)=>download(url,dest,{...pin,sleepImpl:async()=>{}});`);
@@ -264,6 +266,7 @@ function compilerFixture(t){
   const dir=fixture(t),src=dir+'/checkout',host=dir+'/host',native=dir+'/native',out=dir+'/stage0';
   const shim='runtime_shim/cjselfhost_llvmshim.o',selected=native+'/third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
   for(const file of ['.gitignore','cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml','build/common.mjs',
+    ...fs.readdirSync(path.join(repo,'build/lib')).map(name=>'build/lib/'+name),
     'packages/basic/src/Version.cj','schema/StdxChirFormat.fbs','packages/chir/src/Enums.cj',
     'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjc_llvm_backend.cpp','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
     put(src+'/'+file,fs.readFileSync(path.join(repo,file)));
@@ -1638,6 +1641,7 @@ test('Darwin shim passes -arch to all target compiles and selects zone override 
   for(const disabled of [false,true]){
     const dir=fixture(t),src=dir+'/runtime_shim',cc=dir+'/cc';
     put(dir+'/build/common.mjs',fs.readFileSync(repo+'/build/common.mjs'));
+    fs.cpSync(repo+'/build/lib',dir+'/build/lib',{recursive:true});
     put(src+'/build_shim.mjs',fs.readFileSync(repo+'/runtime_shim/build_shim.mjs'));
     put(dir+'/prebuilt','intel');
     put(dir+'/sdk/third_party/llvm/include/llvm/IR/Module.h');
