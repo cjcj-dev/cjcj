@@ -822,8 +822,6 @@ async function assembleStage(options, crossSdk) {
   }
 }
 
-if (main(import.meta.url)) await assemble(parseCliArgs());
-
 // The Windows-cross stage targets MinGW from Linux; the native Windows stage uses MinGW's clang.
 function mingwCompilerEnvironment(mingw, { winCrossSdk, win }) {
   if (winCrossSdk)
@@ -849,3 +847,5 @@ function mimallocShimFlags(disableMimalloc, os) {
     return ['-DMI_MALLOC_OVERRIDE=1', '-DMI_OSX_ZONE=1', '-DMI_OSX_INTERPOSE=0', include];
   return ['-DMI_MALLOC_OVERRIDE=1', include];
 }
+
+if (main(import.meta.url)) await assemble(parseCliArgs());
