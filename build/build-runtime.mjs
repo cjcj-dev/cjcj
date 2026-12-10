@@ -44,7 +44,8 @@ if (intelMac) {
   env.CMAKE_OSX_ARCHITECTURES = 'x86_64';
   env.CMAKE_APPLE_SILICON_PROCESSOR = 'x86_64';
 }
-if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
+
+function buildWasmRuntime() {
   const bin = path.resolve(options.sdk, 'third_party/llvm/bin');
   env.LD_LIBRARY_PATH = [path.resolve(options.sdk, 'third_party/llvm/lib'), env.LD_LIBRARY_PATH]
     .filter(Boolean)
@@ -81,7 +82,9 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
       copyTree(prefix + '/runtime/lib/wasi_wasm32_cjnative/libcangjie-runtime.a', prefix + archive);
     run(bin + '/llvm-ar', ['s', prefix + archive], opts);
   }
-} else {
+}
+
+function buildNativeRuntime() {
   const windows = (cross || platform.key) === 'windows-x64';
   const ios = cross?.startsWith('ios-');
   const ohos = cross?.startsWith('ohos-');
@@ -245,9 +248,10 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
       });
   }
 }
+
 // Keep inputs for the deferred Linux language tests outside the SDK archive.
 // The C++ result and its optional gtest executable must come from this build.
-if (!cross && platform.os === 'linux' && options['language-inputs']) {
+function stageLanguageInputs() {
   const dest = path.resolve(options['language-inputs'], 'runtime');
   const status = build + '/gc-unit.status';
   const fields = new Map(
@@ -281,3 +285,7 @@ if (!cross && platform.os === 'linux' && options['language-inputs']) {
   if (fields.get('SEGMENTED_ARRAY_MANAGED_CAN_RUN') === '1')
     copyTree(fields.get('EVIDENCE_DIR') + '/cj_gc_unit', dest + '/CMakebuild/cj_gc_unit');
 }
+
+if (cross === 'wasm32-wasi' || cross === 'wasm32-js') buildWasmRuntime();
+else buildNativeRuntime();
+if (!cross && platform.os === 'linux' && options['language-inputs']) stageLanguageInputs();
