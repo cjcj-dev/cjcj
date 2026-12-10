@@ -20,21 +20,21 @@ import {
   installEnvsetup,
 } from './common.mjs';
 
-const a = parseCliArgs(),
-  out = path.resolve(a.out),
-  version = a.version;
+const a = parseCliArgs();
+const out = path.resolve(a.out);
+const version = a.version;
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version || ''))
   throw Error('expected --version <SemVer>');
 const filenames = (t) => {
-  const stem = 'cjcj-' + version + '-' + t.archiveKey,
-    archive = stem + (t.host === 'windows-x64' ? '.zip' : '.tar.gz');
+  const stem = 'cjcj-' + version + '-' + t.archiveKey;
+  const archive = stem + (t.host === 'windows-x64' ? '.zip' : '.tar.gz');
   return [archive, archive + '.sha256', stem + '.SHA256SUMS'];
 };
 async function publish() {
   const assets = [];
   for (const t of RELEASE_TARGETS) {
-    const [file, ...checks] = filenames(t),
-      line = (await sha256File(path.join(out, file))) + '  ' + file + '\n';
+    const [file, ...checks] = filenames(t);
+    const line = (await sha256File(path.join(out, file))) + '  ' + file + '\n';
     for (const check of checks)
       if (fs.readFileSync(path.join(out, check), 'utf8') !== line)
         throw Error('checksum mismatch: ' + check);
@@ -100,8 +100,8 @@ function assertCleanSdkLayout(sdk) {
 }
 function overlay(sdk, dirs, targets, p) {
   for (const cross of targets) {
-    const tuple = crossTuples[cross],
-      from = dirs.find((dir) => fs.existsSync(dir + '/modules/' + tuple + '/std/std.core.cjo'));
+    const tuple = crossTuples[cross];
+    const from = dirs.find((dir) => fs.existsSync(dir + '/modules/' + tuple + '/std/std.core.cjo'));
     if (!from) throw Error('missing cross std: ' + tuple);
     for (const rel of ['modules/' + tuple, 'lib/' + tuple, 'runtime/lib/' + tuple]) {
       rmrf(sdk + '/' + rel);
@@ -111,8 +111,8 @@ function overlay(sdk, dirs, targets, p) {
       for (const f of ['libstdFFI.dll', 'libstdFFI.dll.a'])
         copyTree(from + '/lib/' + f, sdk + '/lib/' + f);
     if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
-      const lld = fs.realpathSync(sdk + '/third_party/llvm/bin/lld' + p.exe),
-        wasm = sdk + '/third_party/llvm/bin/wasm-ld' + p.exe;
+      const lld = fs.realpathSync(sdk + '/third_party/llvm/bin/lld' + p.exe);
+      const wasm = sdk + '/third_party/llvm/bin/wasm-ld' + p.exe;
       if (!fs.existsSync(wasm)) copyTree(lld, wasm);
       for (const kind of ['lib', 'runtime/lib', 'modules']) {
         const rel = 'install-ON/' + kind + '/' + tuple;
@@ -129,11 +129,11 @@ function overlay(sdk, dirs, targets, p) {
 async function pack() {
   const t = RELEASE_TARGETS.find((t) => t.key === a.target || t.archiveKey === a.target);
   if (a.target && !t) throw Error('unknown release target ' + a.target);
-  const p = sdkPlatform(t?.host || a.platform),
-    source = path.resolve(a.sdk);
+  const p = sdkPlatform(t?.host || a.platform);
+  const source = path.resolve(a.sdk);
   ensureDir(out);
-  const work = fs.mkdtempSync(path.join(path.dirname(out), 'pack-')),
-    sdk = work + '/cangjie';
+  const work = fs.mkdtempSync(path.join(path.dirname(out), 'pack-'));
+  const sdk = work + '/cangjie';
   try {
     copyTree(source, sdk, {
       filter: (file) => path.relative(source, file).split(path.sep)[0] !== '.host',
@@ -154,8 +154,8 @@ async function pack() {
       fs.accessSync(sdk + '/envsetup.ps1');
     }
     assertCleanSdkLayout(sdk);
-    const [name, ...checks] = filenames(t || { host: p.key, archiveKey: p.key }),
-      archive = path.join(out, name);
+    const [name, ...checks] = filenames(t || { host: p.key, archiveKey: p.key });
+    const archive = path.join(out, name);
     run(tar(), [
       ...(p.os === 'win32' ? ['--format', 'zip', '-cf'] : ['-czf']),
       archive,

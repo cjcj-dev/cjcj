@@ -99,9 +99,9 @@ async function deps(p, mode) {
   }
 }
 async function mingw(out) {
-  const pin = t.linuxCrossMingw,
-    src = out + '.src',
-    target = out + '/x86_64-w64-mingw32';
+  const pin = t.linuxCrossMingw;
+  const src = out + '.src';
+  const target = out + '/x86_64-w64-mingw32';
   await unpack(pin, src, true);
   gitFetchCommit(pin.llvmProjectUrl, pin.llvmProjectSha, src + '/llvm-project');
   run('git', ['clone', '--depth=1', pin.mingwW64Url, src + '/mingw-w64']);
@@ -137,9 +137,9 @@ async function mingw(out) {
   appendGithubEnv('MINGW_PATH', out);
 }
 async function staticLibs(out) {
-  const pin = t.staticLibs,
-    n = out + '/ncurses-' + pin.ncursesVersion,
-    e = out + '/' + pin.libeditTarball;
+  const pin = t.staticLibs;
+  const n = out + '/ncurses-' + pin.ncursesVersion;
+  const e = out + '/' + pin.libeditTarball;
   const cc = [process.env.CMAKE_C_COMPILER_LAUNCHER, 'clang'].filter(Boolean).join(' ');
   for (const [url, cwd, args, extra, install] of [
     [
@@ -190,8 +190,8 @@ async function crossSdk(kind, out) {
     fs.accessSync(out + '/wasi-sysroot/lib/wasm32-wasi/libc.a');
     appendGithubEnv('CJCJ_WASI_SYSROOT', out + '/wasi-sysroot');
   } else if (kind === 'android-ndk') {
-    const home = process.env.ANDROID_HOME,
-      ver = crossSdks.androidNdk.version;
+    const home = process.env.ANDROID_HOME;
+    const ver = crossSdks.androidNdk.version;
     const manager = path.join(home, 'cmdline-tools/latest/bin/sdkmanager');
     if (process.platform === 'win32')
       run(
@@ -206,9 +206,9 @@ async function crossSdk(kind, out) {
     run('sudo', ['xcode-select', '--switch', dev]);
     appendGithubEnv('DEVELOPER_DIR', dev);
   } else if (kind === 'ohos') {
-    const host = process.platform === 'win32' ? 'windows' : process.platform,
-      pin = crossSdks.ohos[host],
-      archive = path.join(out, pin.archive);
+    const host = process.platform === 'win32' ? 'windows' : process.platform;
+    const pin = crossSdks.ohos[host];
+    const archive = path.join(out, pin.archive);
     await downloadFile(pin.url, archive, pin);
     run(await resolveHostPython(), ['-I', '-c', ohosExtract, archive, out, host]);
     const sdk = path.join(out, 'sdk');
@@ -217,11 +217,11 @@ async function crossSdk(kind, out) {
   } else throw Error('unknown cross SDK ' + kind);
 }
 async function setup(a) {
-  const [sub, dest] = a._,
-    p = sdkPlatform(a.platform);
+  const [sub, dest] = a._;
+  const p = sdkPlatform(a.platform);
   if (sub === 'pack') {
-    const windows = a['windows-overlay'],
-      overlay = windows || a['linux-overlay'];
+    const windows = a['windows-overlay'];
+    const overlay = windows || a['linux-overlay'];
     const tuple = sdkPlatform(windows ? 'windows-x64' : 'linux-x64').tuple;
     const members = overlay ? ['modules/', 'lib/', 'runtime/lib/'].map((d) => d + tuple) : ['.'];
     if (windows) members.push('lib/libstdFFI.dll', 'lib/libstdFFI.dll.a');
@@ -312,8 +312,8 @@ async function setup(a) {
   else if (sub === 'cjbind') {
     const file = path.join(out, 'cjbind' + p.exe);
     if (p.key === 'darwin-x64') {
-      const pin = t.cjbind['darwin-x64-source'],
-        src = out + '.src';
+      const pin = t.cjbind['darwin-x64-source'];
+      const src = out + '.src';
       gitFetchCommit(pin.url, pin.sha, src);
       const opts = { cwd: src, env: cleanSdkEnvironment(path.resolve(a['host-sdk']), p.key) };
       const uv = ['run', '--python', darwinX64OnArm(p) ? 'cpython-3.13-macos-x86_64' : '3.13'];

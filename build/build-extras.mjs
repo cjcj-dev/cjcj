@@ -222,8 +222,8 @@ export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
 export function prepareToolsFrontend(sdk, work, p, env) {
   // The pinned tools accept one shim path; cjhead even passes it before the
   // frontend archives. Keep the backend in the archive that references it.
-  const toolCjo = work + '/frontend-cjo',
-    codegen = toolCjo + '/codegen@cjcj/libcodegen@cjcj.a';
+  const toolCjo = work + '/frontend-cjo';
+  const codegen = toolCjo + '/codegen@cjcj/libcodegen@cjcj.a';
   rmrf(toolCjo);
   fs.cpSync(sdk + '/share/cjcj/cjo', toolCjo, {
     recursive: true,
@@ -236,10 +236,10 @@ export function prepareToolsFrontend(sdk, work, p, env) {
   // The tools accept one LLVM DLL. Include the split Foundation DLL's import
   // records for LLVMCore and LLVMSupport so MinGW can resolve them as well.
   if (p.llvmFoundationLibrary) {
-    const bin = env.CJCJ_WINDOWS_TOOLCHAIN + '/bin',
-      dll = p.llvmFoundationLibrary;
-    const def = work + '/llvm-foundation.def',
-      imports = work + '/' + dll + '.a';
+    const bin = env.CJCJ_WINDOWS_TOOLCHAIN + '/bin';
+    const dll = p.llvmFoundationLibrary;
+    const def = work + '/llvm-foundation.def';
+    const imports = work + '/' + dll + '.a';
     fs.writeFileSync(
       def,
       runCapture(bin + '/gendef.exe', ['-', sdk + '/third_party/llvm/bin/' + dll], { env }),
@@ -267,8 +267,8 @@ export function stageWindowsOpenSslPrefix(opensslLib, stageDir) {
   rmrf(stageDir);
   ensureDir(libDir);
   copyTree(srcInclude, includeDir);
-  let hasCrypto = false,
-    hasSsl = false;
+  let hasCrypto = false;
+  let hasSsl = false;
   for (const name of fs.readdirSync(opensslLib)) {
     if (!/^(?:lib)?(?:crypto|ssl)\./i.test(name)) continue;
     const srcPath = path.join(opensslLib, name);
@@ -284,14 +284,14 @@ export function stageWindowsOpenSslPrefix(opensslLib, stageDir) {
 }
 
 async function buildExtras(a) {
-  const p = sdkPlatform(a.platform),
-    src = path.resolve(a.sources),
-    sdk = path.resolve(a.sdk),
-    host = path.resolve(a['host-sdk'] || sdk);
-  const work = path.resolve(a.work || sdk + '.extras'),
-    env = cleanSdkEnvironment(sdk, p.key),
-    py = await resolveHostPython(sdk),
-    j = a.jobs || jobs;
+  const p = sdkPlatform(a.platform);
+  const src = path.resolve(a.sources);
+  const sdk = path.resolve(a.sdk);
+  const host = path.resolve(a['host-sdk'] || sdk);
+  const work = path.resolve(a.work || sdk + '.extras');
+  const env = cleanSdkEnvironment(sdk, p.key);
+  const py = await resolveHostPython(sdk);
+  const j = a.jobs || jobs;
   ensureDir(work);
   installEnvsetup(sdk, src + '/compiler', p);
   Object.assign(env, { CANGJIE_BUILD_JOBS: j, STDX_HOST_CANGJIE_HOME: sdk });
@@ -318,8 +318,8 @@ async function buildExtras(a) {
     const openssl =
       p.os === 'win32' ? stageWindowsOpenSslPrefix(opensslRaw, work + '/openssl-win') : opensslRaw;
     const compilerInclude = requireCompilerInclude(a.include);
-    const cross = darwinX64OnArm(p),
-      budget = parallelCompilerBudget(p, jobs, process.env, undefined, a.jobs);
+    const cross = darwinX64OnArm(p);
+    const budget = parallelCompilerBudget(p, jobs, process.env, undefined, a.jobs);
     const buildStdX = (stage2) => {
       // The private stage2 copy must contain both tuples for host macros and target imports.
       const stdEnv = cross ? cleanSdkEnvironment(stage2, 'darwin-arm64', env) : { ...env };
@@ -372,15 +372,15 @@ async function buildExtras(a) {
     else buildStdX(sdk);
   }
   if (steps.includes('tools')) {
-    const tools = src + '/tools',
-      sha = runCapture('git', ['-C', repo, 'rev-parse', 'HEAD']).trim(),
-      tsha = runCapture('git', ['-C', tools, 'rev-parse', 'HEAD']).trim();
-    const cjo = sdk + '/share/cjcj/cjo',
-      rc = sdk + '/share/cjcj/runtime_shim/cjc_runtime_config.o',
-      shim = sdk + '/share/cjcj/runtime_shim/cjselfhost_llvmshim.o';
+    const tools = src + '/tools';
+    const sha = runCapture('git', ['-C', repo, 'rev-parse', 'HEAD']).trim();
+    const tsha = runCapture('git', ['-C', tools, 'rev-parse', 'HEAD']).trim();
+    const cjo = sdk + '/share/cjcj/cjo';
+    const rc = sdk + '/share/cjcj/runtime_shim/cjc_runtime_config.o';
+    const shim = sdk + '/share/cjcj/runtime_shim/cjselfhost_llvmshim.o';
     const toolCjo = prepareToolsFrontend(sdk, work, p, env);
-    const llvm = sdk + '/third_party/llvm/' + p.llvmDirectory + '/' + p.llvmLibrary,
-      runtime = sdk + '/runtime/lib/' + p.tuple;
+    const llvm = sdk + '/third_party/llvm/' + p.llvmDirectory + '/' + p.llvmLibrary;
+    const runtime = sdk + '/runtime/lib/' + p.tuple;
     Object.assign(env, {
       CANGJIE_STDX_PATH: sdk + '/stdx/' + p.tuple + '/static/stdx',
       CJFMT_FRONTEND_CJO: cjo,
@@ -577,8 +577,8 @@ async function buildExtras(a) {
         );
       tool('build', args);
       tool('install', name === 'cjlint' ? ['--analysis-sdk', sdk] : []);
-      const binary = name === 'lsp' ? 'cangjie-lsp' : name,
-        publicName = name === 'lsp' ? 'LSPServer' : name;
+      const binary = name === 'lsp' ? 'cangjie-lsp' : name;
+      const publicName = name === 'lsp' ? 'LSPServer' : name;
       const installed = [binary, ...(name === 'hle' ? ['main'] : [])]
         .map((n) => prefix + '/bin/' + n + p.exe)
         .find((f) => fs.existsSync(f));
@@ -595,24 +595,24 @@ async function buildExtras(a) {
   }
   if (steps.includes('java-interop')) {
     if (p.key !== 'linux-x64') throw Error('Java interop needs linux-x64');
-    const home = env.JAVA_HOME,
-      jenv = {
-        cjHeapSize: env.cjHeapSize,
-        cjHeapSwap: env.cjHeapSwap,
-        LC_ALL: 'C',
-        TZ: 'UTC',
-        JAVA_HOME: home,
-        CANGJIE_HOME: sdk,
-        HOME: work + '/home',
-        PATH: [home + '/bin', sdk + '/bin', '/usr/lib/llvm-15/bin', '/usr/bin', '/bin'].join(':'),
-        ...(env[p.loader] ? { [p.loader]: env[p.loader] } : {}),
-      };
+    const home = env.JAVA_HOME;
+    const jenv = {
+      cjHeapSize: env.cjHeapSize,
+      cjHeapSwap: env.cjHeapSwap,
+      LC_ALL: 'C',
+      TZ: 'UTC',
+      JAVA_HOME: home,
+      CANGJIE_HOME: sdk,
+      HOME: work + '/home',
+      PATH: [home + '/bin', sdk + '/bin', '/usr/lib/llvm-15/bin', '/usr/bin', '/bin'].join(':'),
+      ...(env[p.loader] ? { [p.loader]: env[p.loader] } : {}),
+    };
     ensureDir(jenv.HOME);
     if (!/^javac 17(?:\.|$)/.test(runCapture(home + '/bin/javac', ['-version']).trim()))
       throw Error('JDK 17 required');
     syncJavaInteropRuntimeHeader(sdk, src + '/javaInterop');
-    const javaOpts = { cwd: src + '/javaInterop/java', env: jenv },
-      prefix = work + '/java';
+    const javaOpts = { cwd: src + '/javaInterop/java', env: jenv };
+    const prefix = work + '/java';
     run(
       py,
       [

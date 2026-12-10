@@ -285,8 +285,8 @@ export function packageGraph(stdRoot) {
     if (pkg.name !== 'std.core') deps.add('std.core');
     pkg.deps = [...deps].sort();
   }
-  const order = [],
-    state = new Map();
+  const order = [];
+  const state = new Map();
   const visit = (n, stack) => {
     if (state.get(n) === 2) return;
     if (state.get(n) === 1) throw new Error(`std import cycle: ${[...stack, n].join(' -> ')}`);
@@ -652,9 +652,12 @@ const crossAstTargets = {
 };
 function crossToolchain(cross, env) {
   const [name, triple] = crossAstTargets[cross];
-  let tool, sysroot, ar, ranlib;
-  const defs = {},
-    libs = [];
+  let tool;
+  let sysroot;
+  let ar;
+  let ranlib;
+  const defs = {};
+  const libs = [];
   if (cross.startsWith('ios-')) {
     const id = cross.includes('simulator') ? 'iphonesimulator' : 'iphoneos';
     const xcrun = (...args) => runCapture('xcrun', ['--sdk', id, ...args]).trim();
@@ -665,8 +668,8 @@ function crossToolchain(cross, env) {
     defs.CMAKE_OSX_ARCHITECTURES = triple.split('-')[0];
     env.SDKROOT = sysroot;
   } else if (cross === 'android-aarch64') {
-    const ndk = env.ANDROID_NDK_ROOT,
-      pre = ndk + '/toolchains/llvm/prebuilt/linux-x86_64';
+    const ndk = env.ANDROID_NDK_ROOT;
+    const pre = ndk + '/toolchains/llvm/prebuilt/linux-x86_64';
     tool = pre + '/bin';
     sysroot = pre + '/sysroot';
     defs.CMAKE_ANDROID_NDK = ndk;
@@ -698,9 +701,9 @@ function crossAst(src, { name, sysroot, defs }, out, j) {
   // The ExternalProject also builds a flatc that must run on the host.
   delete env.CMAKE_TOOLCHAIN_FILE;
   delete env.SDKROOT;
-  const source = src + '/compiler',
-    build = out + '.build',
-    flat = source + '/third_party/flatbuffers';
+  const source = src + '/compiler';
+  const build = out + '.build';
+  const flat = source + '/third_party/flatbuffers';
   copySource(src + '/bounds', source + '/third_party/boundscheck');
   copySource(src + '/flatbuffers', flat);
   let toolchain = source + '/cmake/' + name + '_toolchain.cmake';
@@ -761,9 +764,9 @@ function crossAst(src, { name, sysroot, defs }, out, j) {
   cmake('--install', build + '/src');
 }
 function installStd(install, out, tuple) {
-  const lib = 'lib/' + tuple,
-    rt = 'runtime/' + lib,
-    modules = 'third_party/flatbuffers/modules';
+  const lib = 'lib/' + tuple;
+  const rt = 'runtime/' + lib;
+  const modules = 'third_party/flatbuffers/modules';
   copyTree(install, out, {
     filter: (file) => {
       const rel = path.relative(install, file).split(path.sep).join('/');
@@ -1027,13 +1030,13 @@ export function patchWindowsStdlibCmake(stdlib, os, { hostWin = true } = {}) {
   return changed;
 }
 async function buildStdPass(a, crossSdk) {
-  const src = path.resolve(a.sources),
-    stdlib = src + '/runtime/stdlib',
-    out = path.resolve(a.out),
-    parent = path.resolve(a.sdk);
-  const cross = a.cross,
-    p = sdkPlatform(a.platform),
-    tuple = cross ? crossTuples[cross] : p.tuple;
+  const src = path.resolve(a.sources);
+  const stdlib = src + '/runtime/stdlib';
+  const out = path.resolve(a.out);
+  const parent = path.resolve(a.sdk);
+  const cross = a.cross;
+  const p = sdkPlatform(a.platform);
+  const tuple = cross ? crossTuples[cross] : p.tuple;
   const darwinSdk = crossSdk && darwinX64OnArm(p) ? crossSdk : null;
   const winCrossSdk = crossSdk && winX64OnLinux(p) ? crossSdk : null;
   const wasm = cross === 'wasm32-wasi' || cross === 'wasm32-js';
@@ -1044,9 +1047,9 @@ async function buildStdPass(a, crossSdk) {
   )
     throw Error('unknown std stage or target');
   const { jobs: j, cjHeapSize } = parallelCompilerBudget(p, jobs, process.env, undefined, a.jobs);
-  const runtime = path.resolve(a.runtime || a.native),
-    work = out + '.work',
-    sdk = crossSdk || (cross ? work + '/sdk' : parent);
+  const runtime = path.resolve(a.runtime || a.native);
+  const work = out + '.work';
+  const sdk = crossSdk || (cross ? work + '/sdk' : parent);
   if (fs.existsSync(out) && fs.readdirSync(out).length)
     throw Error('std output must be empty: ' + out);
   const include =
@@ -1060,8 +1063,8 @@ async function buildStdPass(a, crossSdk) {
     ['pcre2', 'pcre2'],
   ])
     copySource(src + '/' + from, stdlib + '/third_party/' + to);
-  const roots = ['lib/' + tuple, 'runtime/lib/' + tuple],
-    runtimeFirst = ['runtime/lib/' + tuple, 'lib/' + tuple];
+  const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
+  const runtimeFirst = ['runtime/lib/' + tuple, 'lib/' + tuple];
   const hostKey = darwinSdk ? 'darwin-arm64' : winCrossSdk ? 'linux-x64' : p.key;
   const env = stdlibBuildEnvironment(sdk, hostKey, { cjHeapSize, jobs: j });
   const mingw = process.env.CJCJ_WINDOWS_TOOLCHAIN || process.env.MINGW_PATH;
@@ -1095,18 +1098,18 @@ async function buildStdPass(a, crossSdk) {
   }
   if (wasm) {
     copyTree(process.env.CJCJ_WASI_SYSROOT, sdk + '/' + SYSROOT_DIR);
-    const bin = sdk + '/third_party/llvm/bin',
-      lib = 'lib/' + tuple,
-      mods = 'modules/' + tuple + '/std',
-      rt = 'runtime/lib/' + tuple + '/libcangjie-runtime.a';
+    const bin = sdk + '/third_party/llvm/bin';
+    const lib = 'lib/' + tuple;
+    const mods = 'modules/' + tuple + '/std';
+    const rt = 'runtime/lib/' + tuple + '/libcangjie-runtime.a';
     // cjc validates the target module directory before compiling std.core.
     ensureDir(sdk + '/modules/' + tuple);
     run(bin + '/llvm-ar', ['s', sdk + '/' + rt]);
     const threaded = fs.existsSync(runtime + '/install-ON/' + rt);
     const cmakeGuest =
       fs.existsSync(stdlib + '/cmake/wasm32_toolchain.cmake') || cross === 'wasm32-js';
-    const inputs = [],
-      outputs = [SYSROOT_DIR];
+    const inputs = [];
+    const outputs = [SYSROOT_DIR];
     for (const prefix of threaded ? ['', 'install-ON/'] : ['']) {
       const install = path.join(sdk, prefix);
       if (prefix) copyTree(runtime + '/' + prefix + rt, install + '/' + rt);
@@ -1190,9 +1193,9 @@ async function buildStdPass(a, crossSdk) {
     }
     return;
   }
-  const buildType = stdlibBuildType(a.stage, cross),
-    install = fs.mkdtempSync(work + '/install-'),
-    buildArgs = ['build', '-t', buildType, '--jobs', j];
+  const buildType = stdlibBuildType(a.stage, cross);
+  const install = fs.mkdtempSync(work + '/install-');
+  const buildArgs = ['build', '-t', buildType, '--jobs', j];
   const buildPy = (...args) => run(py, ['-I', 'build.py', ...args], { cwd: stdlib, env });
   // Each pass consumes a different compiler/stdlib combination. An old Ninja
   // graph embeds the previous SDK paths even when the target tuple is unchanged.
@@ -1241,8 +1244,8 @@ async function buildStdPass(a, crossSdk) {
         ...runtimeFirst.map((rel) => '--target-lib=' + sdk + '/' + rel),
       );
     } else {
-      const snap = work + '/runtime-input',
-        arch = p.arch === 'arm64' ? 'aarch64' : 'x86_64';
+      const snap = work + '/runtime-input';
+      const arch = p.arch === 'arm64' ? 'aarch64' : 'x86_64';
       for (const rel of roots)
         copyTree(
           runtime + '/' + rel,
@@ -1261,8 +1264,8 @@ async function buildStdPass(a, crossSdk) {
     if (a['local-mode-api']) buildArgs.push('--local_mode_api');
   } else {
     delete env.CMAKE_TOOLCHAIN_FILE;
-    const target = crossToolchain(cross, env),
-      ast = work + '/ast';
+    const target = crossToolchain(cross, env);
+    const ast = work + '/ast';
     crossAst(src, target, ast, j);
     const rel = roots[0] + '/libcangjie-ast-support.a';
     copyTree(ast + '/' + rel, sdk + '/' + rel);

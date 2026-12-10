@@ -54,8 +54,8 @@ export const rmrf = (dir) => {
 export function requireCompilerInclude(includeDir) {
   if (typeof includeDir !== 'string' || !includeDir)
     throw Error('--include requires a compiler include directory');
-  const include = path.resolve(includeDir),
-    header = path.join(include, 'cangjie/CHIR/IR/AttributeInfo.h');
+  const include = path.resolve(includeDir);
+  const header = path.join(include, 'cangjie/CHIR/IR/AttributeInfo.h');
   const source = sync.readFileSync(header, 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
   if (!/\bclass\s+AttributeInfo\s*\{/.test(source))
     throw Error(
@@ -258,8 +258,8 @@ export function pathEnvironment(base = process.env, native = sdkPlatform()) {
 }
 // Native shim compilers need host tools and headers even after SDK envsetup.
 export function shimCompileEnvironment(base, os = process.platform) {
-  const env = pathEnvironment(base, { os }),
-    paths = os === 'win32' ? path.win32 : path.posix;
+  const env = pathEnvironment(base, { os });
+  const paths = os === 'win32' ? path.win32 : path.posix;
   for (const key of [
     'LD_LIBRARY_PATH',
     'DYLD_LIBRARY_PATH',
@@ -314,8 +314,8 @@ function macosSdkRoot(env) {
 }
 
 export function sdkEnvironment(sdk, platform, base = process.env, runtimeRoot = sdk) {
-  const native = sdkPlatform(platform),
-    delimiter = native.os === 'win32' ? ';' : ':';
+  const native = sdkPlatform(platform);
+  const delimiter = native.os === 'win32' ? ';' : ':';
   base = pathEnvironment(base, native);
   if (native.os === 'darwin' && process.platform === 'darwin' && !base.SDKROOT)
     base.SDKROOT = macosSdkRoot(base);
@@ -374,8 +374,8 @@ export function nativeBuildEnvironment(native, base = process.env) {
   return env;
 }
 
-const MiB = 1024 ** 2,
-  GiB = 1024 * MiB;
+const MiB = 1024 ** 2;
+const GiB = 1024 * MiB;
 const explicitHeap = (env) => env.cjHeapSize?.trim() || env.CJCJ_HEAP_SIZE?.trim();
 export function compilerHeap(
   native,
@@ -471,8 +471,8 @@ export const darwinStdTargetArgs = (env) => [
 // Installed consumers must not inherit an earlier SDK's module/library search
 // path. Keep unrelated build controls (including jobserver descriptors) intact.
 export function cleanSdkEnvironment(sdk, platform, base = process.env, runtimeRoot = sdk) {
-  const native = sdkPlatform(platform),
-    clean = pathEnvironment(base, native);
+  const native = sdkPlatform(platform);
+  const clean = pathEnvironment(base, native);
   for (const key of [
     'CANGJIE_HOME',
     'CANGJIE_PATH',
@@ -581,8 +581,8 @@ export function installCjdb(sdk, p, { readelfCapture = runCapture, patchelfRun =
     rmrf(cjdb);
     sync.symlinkSync('../../third_party/llvm/bin/lldb', cjdb);
     if (p.os === 'linux') {
-      const pyLib = path.join(sdk, 'third_party/python/lib'),
-        llvmLib = path.join(sdk, 'third_party/llvm/lib');
+      const pyLib = path.join(sdk, 'third_party/python/lib');
+      const llvmLib = path.join(sdk, 'third_party/llvm/lib');
       if (sync.existsSync(pyLib) && sync.existsSync(llvmLib)) {
         for (const entry of sync.readdirSync(pyLib)) {
           if (!/^libpython3\.11\.so(?:\.\d+)*$/.test(entry)) continue;
@@ -682,8 +682,8 @@ export function installEnvsetup(sdk, compilerSource, p) {
     'utils/envsetup/llvm_' + (p.os === 'win32' ? 'windows_x86_64' : p.os),
   );
   for (const ext of p.os === 'win32' ? ['sh', 'bat', 'ps1'] : ['sh']) {
-    const src = base + '.' + ext,
-      dst = path.join(sdk, 'envsetup.' + ext);
+    const src = base + '.' + ext;
+    const dst = path.join(sdk, 'envsetup.' + ext);
     const patched = patchEnvsetupContent(ext, sync.readFileSync(src, 'utf8'), p);
     sync.writeFileSync(dst, patched);
     sync.chmodSync(dst, sync.statSync(src).mode);

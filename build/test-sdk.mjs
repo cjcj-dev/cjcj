@@ -24,8 +24,8 @@ import {
   sha256File as fileDigest,
 } from './common.mjs';
 
-const execute = promisify(execFile),
-  privateRoot = path.resolve.bind(path);
+const execute = promisify(execFile);
+const privateRoot = path.resolve.bind(path);
 const atomicJson = (file, value) => fs.writeFile(file, JSON.stringify(value, null, 2) + '\n');
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 const command = ([cmd, ...args], opts) =>
@@ -52,8 +52,8 @@ export async function precompiledStdxMacros({ sdk, work, platform }) {
   async function run(name, argv, environment = env, marker) {
     const started = new Date().toISOString();
     const row = await new Promise((resolve) => {
-      let stdout = '',
-        stderr = '';
+      let stdout = '';
+      let stderr = '';
       const child = spawn(argv[0], argv.slice(1), {
         cwd: work,
         env: environment,
@@ -132,8 +132,8 @@ main(): Int64 {
       ],
     ];
     for (const [name, text, marker, flags] of cases) {
-      const input = path.join(work, name + '.cj'),
-        output = path.join(work, name + native.exe);
+      const input = path.join(work, name + '.cj');
+      const output = path.join(work, name + native.exe);
       await fs.writeFile(input, text);
       await run(name + '-compile', [
         path.join(sdk, 'bin', 'cjc' + native.exe),
@@ -190,9 +190,9 @@ export async function macroInstall({ sdk, work, platform }) {
     'LIBRARY_PATH',
   ])
     delete base[key];
-  const env = cleanSdkEnvironment(sdk, platform, base),
-    commands = [],
-    artifacts = [];
+  const env = cleanSdkEnvironment(sdk, platform, base);
+  const commands = [];
+  const artifacts = [];
   const result = { sdk, platform, work, status: 'WIP', commands, artifacts };
   const record = () => atomicJson(path.join(work, 'macro-result.json'), result);
   const lines = (text) => text.replace(/\r\n/g, '\n').split('\n');
@@ -211,8 +211,8 @@ export async function macroInstall({ sdk, work, platform }) {
     const start = performance.now();
     console.log(JSON.stringify({ event: 'installed-macro-command', name, argv, cwd: work }));
     const row = await new Promise((resolve) => {
-      let stdout = '',
-        stderr = '';
+      let stdout = '';
+      let stderr = '';
       const child = spawn(argv[0], argv.slice(1), {
         cwd: work,
         env,
@@ -330,8 +330,8 @@ import sdkleaf.*
 public func helperValue(): Int64 { leafValue() + 2 }
 `,
     );
-    const leafLib = path.join(work, 'libsdkleaf.a'),
-      helperLib = path.join(work, 'libsdkhelper.a');
+    const leafLib = path.join(work, 'libsdkleaf.a');
+    const helperLib = path.join(work, 'libsdkhelper.a');
     await compile('leaf-compile', leaf, leafLib, ['--output-type=staticlib']);
     await compile('helper-compile', helper, helperLib, [
       '--output-type=staticlib',
@@ -709,8 +709,8 @@ public class Base {
 }
 `,
   );
-  const runtime = path.join(sdk, 'runtime/lib/linux_x86_64_cjnative'),
-    cp = '.' + path.delimiter + path.join(sdk, 'lib/library-loader.jar');
+  const runtime = path.join(sdk, 'runtime/lib/linux_x86_64_cjnative');
+  const cp = '.' + path.delimiter + path.join(sdk, 'lib/library-loader.jar');
   const env = {
     ...compilerHeap(sdkPlatform('linux-x64')),
     CANGJIE_HOME: sdk,
@@ -760,8 +760,8 @@ export async function consumeInstalledLspMacro({ sdk, platform, work, env = proc
   const base = path.resolve(work, 'lsp-macro');
   await fs.mkdir(base, { recursive: true });
   const cwd = await fs.mkdtemp(path.join(base, 'analysis '));
-  const cjc = path.join(sdk, 'bin', 'cjc' + native.exe),
-    lsp = path.join(sdk, 'tools/bin', 'LSPServer' + native.exe);
+  const cjc = path.join(sdk, 'bin', 'cjc' + native.exe);
+  const lsp = path.join(sdk, 'tools/bin', 'LSPServer' + native.exe);
   const environment = cleanSdkEnvironment(sdk, platform, env);
   async function run(name, argv, input) {
     const result = spawnSync(argv[0], argv.slice(1), {
@@ -794,8 +794,8 @@ export async function consumeInstalledLspMacro({ sdk, platform, work, env = proc
   await run('compile', [cjc, '--compile-macro', def]);
   for (const name of ['sdkprobe.cjo', 'lib-macro_sdkprobe' + native.shared])
     await fs.access(path.join(cwd, name));
-  const file = path.join(cwd, 'consumer.cj'),
-    uri = pathToFileURL(file).href;
+  const file = path.join(cwd, 'consumer.cj');
+  const uri = pathToFileURL(file).href;
   // Keep the opened URI for diagnostics; later requests name the same on-disk
   // file through another valid URI, including drive and filename case on Windows.
   const alias =
@@ -812,8 +812,8 @@ export async function consumeInstalledLspMacro({ sdk, platform, work, env = proc
     'package sdkclient\nimport sdkprobe.*\nfunc inspect(): Unit {\n    let inferred = ' +
     value +
     '\n    println(inferred)\n}\n';
-  const plain = source('17'),
-    expanded = source('@FromBody(17)');
+  const plain = source('17');
+  const expanded = source('@FromBody(17)');
   await fs.writeFile(file, plain);
   const database = path.join(cwd, 'compile_commands.json');
   await atomicJson(database, [
@@ -883,9 +883,9 @@ export async function consumeInstalledLspMacro({ sdk, platform, work, env = proc
   assert.equal(response(4), null);
 }
 async function consumeWindowsLint(sdk, work, env) {
-  const dir = path.resolve(work, 'cjlint'),
-    src = path.join(dir, 'src'),
-    file = path.join(src, 'main.cj');
+  const dir = path.resolve(work, 'cjlint');
+  const src = path.join(dir, 'src');
+  const file = path.join(src, 'main.cj');
   await fs.mkdir(src, { recursive: true });
   const exe = path.join(sdk, 'tools/bin/cjlint.exe');
   for (const [label, keyword] of [
@@ -897,8 +897,8 @@ async function consumeWindowsLint(sdk, work, env) {
       file,
       `package example\n${keyword} value = 1\nfunc api(): Int64 { value }\n`,
     );
-    const args = ['-f', src, '-o', report],
-      r = spawnSync(exe, args, { cwd: dir, env, encoding: 'utf8' });
+    const args = ['-f', src, '-o', report];
+    const r = spawnSync(exe, args, { cwd: dir, env, encoding: 'utf8' });
     await fs.writeFile(
       path.join(dir, label + '.command.json'),
       JSON.stringify(
@@ -935,8 +935,8 @@ async function consumeWindowsLint(sdk, work, env) {
 }
 
 export async function consumeWindowsProfiler(sdk, work, env) {
-  const dir = path.join(work, 'cjprof'),
-    input = path.join(dir, 'heap input.data');
+  const dir = path.join(work, 'cjprof');
+  const input = path.join(dir, 'heap input.data');
   const fixtures = dir;
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(
@@ -1114,12 +1114,12 @@ const smokeSources = {
     'macro package mymacros\n\nimport std.ast.*\n\npublic macro Twice(input: Tokens): Tokens {\n    return quote($input; $input)\n}',
 };
 export async function installedLanguage(inputs, sdk, p, work, env) {
-  const root = path.resolve(inputs),
-    runtime = root + '/runtime',
-    unit = runtime + '/tests/gc_unit',
-    bin = sdk + '/bin/cjc';
-  const dir = work + '/gc-unit',
-    library = sdk + '/runtime/lib/' + p.tuple;
+  const root = path.resolve(inputs);
+  const runtime = root + '/runtime';
+  const unit = runtime + '/tests/gc_unit';
+  const bin = sdk + '/bin/cjc';
+  const dir = work + '/gc-unit';
+  const library = sdk + '/runtime/lib/' + p.tuple;
   ensureDir(dir);
   const status = Object.fromEntries(
     (await fs.readFile(runtime + '/CMakebuild/gc-unit.status', 'utf8'))
@@ -1242,15 +1242,15 @@ function verifyEnvsetup(sdk, p, work) {
 }
 
 async function test(a, work) {
-  const sdk = path.resolve(a.sdk),
-    p = sdkPlatform(a.platform),
-    platform = p.platform,
-    env = cleanSdkEnvironment(sdk, p.key);
+  const sdk = path.resolve(a.sdk);
+  const p = sdkPlatform(a.platform);
+  const platform = p.platform;
+  const env = cleanSdkEnvironment(sdk, p.key);
   if (p.os === 'win32') env.cjStackSize = '64MB';
-  const cjc = path.join(sdk, 'bin/cjc' + p.exe),
-    cjpm = path.join(sdk, 'tools/bin/cjpm' + p.exe);
-  const python = await resolveHostPython(sdk),
-    opts = { cwd: work, env };
+  const cjc = path.join(sdk, 'bin/cjc' + p.exe);
+  const cjpm = path.join(sdk, 'tools/bin/cjpm' + p.exe);
+  const python = await resolveHostPython(sdk);
+  const opts = { cwd: work, env };
   if (a.mode === 'smoke') {
     for (const [file, source] of Object.entries(smokeSources)) {
       const f = path.join(work, file);
@@ -1266,8 +1266,8 @@ async function test(a, work) {
       assert.equal(runCapture(binary, [], opts).trim(), expected[i], file);
       console.log('PASS smoke ' + file);
     }
-    const macros = work + '/macro_demo',
-      app = macros + '/app/sample' + p.exe;
+    const macros = work + '/macro_demo';
+    const app = macros + '/app/sample' + p.exe;
     run(cjc, ['--compile-macro', 'def.cj'], { cwd: macros + '/mymacros', env });
     run(cjc, ['main.cj', '--import-path', macros, '-o', app], { cwd: macros + '/app', env });
     assert.equal(runCapture(app, [], opts).trim().replaceAll('\r\n', '\n'), 'tick\ntick');
@@ -1347,8 +1347,8 @@ async function test(a, work) {
         await consumeWindowsProfiler(sdk, work, env);
     }
     if (a.repo) {
-      const packages = path.resolve(a.repo, 'packages'),
-        imports = sdk + '/share/cjcj/cjo';
+      const packages = path.resolve(a.repo, 'packages');
+      const imports = sdk + '/share/cjcj/cjo';
       const compile = (args, cwd = work) => run(cjc, args, { cwd, env, timeout: 900000 });
       for (const pkg of 'option conditional_compilation mangle frontend_tool incremental_compilation modules driver meta_transformation lex ast frontend cjc basic codegen macro'.split(
         ' ',
@@ -1367,8 +1367,8 @@ async function test(a, work) {
           work + '/' + pkg + '.a',
         ]);
       }
-      const src = packages + '/conditional_compilation/src',
-        dir = work + '/selfdet';
+      const src = packages + '/conditional_compilation/src';
+      const dir = work + '/selfdet';
       const once = async () => {
         rmrf(dir);
         ensureDir(dir);
@@ -1397,9 +1397,9 @@ async function test(a, work) {
       assert.ok((await once()).equals(await once()), 'repeated CJO bytes differ');
     }
   } else if (a.mode === 'packages') {
-    const tree = path.resolve(a.repo || repo),
-      fixture = work + '/objc',
-      producer = sdk + '/bin/cjc' + p.exe;
+    const tree = path.resolve(a.repo || repo);
+    const fixture = work + '/objc';
+    const producer = sdk + '/bin/cjc' + p.exe;
     const tmp = path.join(work, 'tmp');
     ensureDir(tmp);
     env.TMPDIR = tmp;
@@ -1440,8 +1440,8 @@ async function test(a, work) {
   } else throw Error('unknown test mode ' + a.mode);
 }
 if (main(import.meta.url)) {
-  const args = parseCliArgs(),
-    work = await fs.mkdtemp(path.join(os.tmpdir(), 'cjcj-tests-'));
+  const args = parseCliArgs();
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'cjcj-tests-'));
   try {
     await test(args, work);
     rmrf(work);

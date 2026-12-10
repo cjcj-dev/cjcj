@@ -23,13 +23,13 @@ import {
 } from './common.mjs';
 import { DEFAULT_VENDOR_DIR as mimallocDir } from '../runtime_shim/verify_mimalloc_vendor.mjs';
 
-const a = parseCliArgs(),
-  p = sdkPlatform(a.platform),
-  win = p.os === 'win32',
-  mac = p.os === 'darwin';
+const a = parseCliArgs();
+const p = sdkPlatform(a.platform);
+const win = p.os === 'win32';
+const mac = p.os === 'darwin';
 // cjcj-llvm links the vendored mimalloc privately into opt/llc/lld on Unix; libLLVM and MinGW stay untouched.
-const useMimalloc = !win && process.env.CJCJ_DISABLE_MIMALLOC !== '1',
-  mimallocStatic = path.join(mimallocDir, 'src', 'static.c');
+const useMimalloc = !win && process.env.CJCJ_DISABLE_MIMALLOC !== '1';
+const mimallocStatic = path.join(mimallocDir, 'src', 'static.c');
 if (useMimalloc && mimallocDir.includes(';'))
   throw Error('mimalloc source path must not contain ";": ' + mimallocDir);
 // The CMake configure call rewrites '\' to '/' for Windows paths, which would silently change a Unix path.
@@ -37,20 +37,20 @@ if (useMimalloc && mimallocDir.includes('\\'))
   throw Error('mimalloc source path must not contain "\\" on Unix: ' + mimallocDir);
 if (useMimalloc && !fs.existsSync(mimallocStatic))
   throw Error('missing vendored mimalloc source: ' + mimallocStatic);
-const sources = path.resolve(a.sources),
-  out = path.resolve(a.out),
-  work = path.resolve(a.work || out + '.build');
-const compiler = sources + '/compiler',
-  llvm = sources + '/llvm',
-  runtime = sources + '/runtime',
-  build = work + '/compiler';
-const native = out + '/third_party/llvm',
-  llvmBuild = build + '/third_party/cjnative-prefix/src/cjnative-build';
-const sha = runCapture('git', ['-C', llvm, 'rev-parse', 'HEAD']).trim(),
-  pins = loadPins().toolchains;
-const python = work + '/python',
-  xml = work + '/xml2',
-  jobsCount = a.jobs || jobs;
+const sources = path.resolve(a.sources);
+const out = path.resolve(a.out);
+const work = path.resolve(a.work || out + '.build');
+const compiler = sources + '/compiler';
+const llvm = sources + '/llvm';
+const runtime = sources + '/runtime';
+const build = work + '/compiler';
+const native = out + '/third_party/llvm';
+const llvmBuild = build + '/third_party/cjnative-prefix/src/cjnative-build';
+const sha = runCapture('git', ['-C', llvm, 'rev-parse', 'HEAD']).trim();
+const pins = loadPins().toolchains;
+const python = work + '/python';
+const xml = work + '/xml2';
+const jobsCount = a.jobs || jobs;
 ensureDir(work);
 for (const name of ['bounds', 'flatbuffers'])
   copySource(
@@ -65,8 +65,8 @@ async function unpack(pin, dest, strip, args = []) {
 await unpack(pins.libxml2, xml, true);
 const pyPin = pins.python[win ? 'windows-x64-source' : p.key];
 if (win) {
-  const cwd = work + '/cpython',
-    env = pathEnvironment(process.env, p);
+  const cwd = work + '/cpython';
+  const env = pathEnvironment(process.env, p);
   const selected = {
     PYTHON: await resolveHostPython(),
     MSBUILD: runCapture('where.exe', ['msbuild.exe']).trim().split(/\r?\n/)[0],
@@ -86,8 +86,8 @@ if (win) {
   Object.assign(env, selected);
   const opts = { cwd, env, windowsVerbatimArguments: true };
   await unpack(pyPin, cwd, true);
-  const msbuild = env.MSBUILD,
-    version = runCapture(msbuild, ['-nologo', '-version'], { cwd, env }).trim();
+  const msbuild = env.MSBUILD;
+  const version = runCapture(msbuild, ['-nologo', '-version'], { cwd, env }).trim();
   const toolset =
     Number(version.split('.')[0]) >= 18
       ? runCapture(
@@ -140,14 +140,14 @@ if (win) {
   );
 }
 const bin = win ? path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN, 'bin') : null;
-const cc = win ? bin + '/clang.exe' : mac ? '/usr/bin/clang' : 'clang',
-  cxx = win ? bin + '/clang++.exe' : mac ? '/usr/bin/clang++' : 'clang++';
-const pyExe = python + (win ? '/python.exe' : '/bin/python3'),
-  edit = win
-    ? null
-    : mac
-      ? '/usr/lib'
-      : '/usr/lib/' + (p.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu';
+const cc = win ? bin + '/clang.exe' : mac ? '/usr/bin/clang' : 'clang';
+const cxx = win ? bin + '/clang++.exe' : mac ? '/usr/bin/clang++' : 'clang++';
+const pyExe = python + (win ? '/python.exe' : '/bin/python3');
+const edit = win
+  ? null
+  : mac
+    ? '/usr/lib'
+    : '/usr/lib/' + (p.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu';
 const env = {
   ...nativeBuildEnvironment(p),
   TARGET_PYTHON_PATH: python,
@@ -178,8 +178,8 @@ const launch = [
 const ar = win
   ? ['-DCMAKE_AR=' + bin + '/llvm-ar.exe', '-DCMAKE_RANLIB=' + bin + '/llvm-ranlib.exe']
   : [];
-const intelMac = darwinX64OnArm(p),
-  triple = 'x86_64-apple-darwin';
+const intelMac = darwinX64OnArm(p);
+const triple = 'x86_64-apple-darwin';
 let toolchain = compiler + '/cmake/' + (win ? 'mingw_x86_64' : p.platform) + '_toolchain.cmake';
 const targetArgs = intelMac
   ? [
@@ -310,8 +310,8 @@ for (const name of ['lldb', 'six.py']) {
 // Unix LLDB installs relative links to its library and argument dumper. The
 // Python prefix is a sibling of LLVM, so rebase those links after the move.
 if (!win) {
-  const pkg = pyOut + '/' + site + '/lldb',
-    built = build + '/third_party/lldb-build';
+  const pkg = pyOut + '/' + site + '/lldb';
+  const built = build + '/third_party/lldb-build';
   for (const member of fs.readdirSync(pkg)) {
     const file = pkg + '/' + member;
     if (!fs.lstatSync(file).isSymbolicLink()) continue;
@@ -358,9 +358,9 @@ if (mac) {
     }
   }
 }
-const fixed = native + '/fixed-llc',
-  headers = work + '/shim-schema',
-  object = fixed + '/cjselfhost_llvmshim.o';
+const fixed = native + '/fixed-llc';
+const headers = work + '/shim-schema';
+const object = fixed + '/cjselfhost_llvmshim.o';
 ensureDir(fixed);
 ensureDir(headers + '/flatbuffers');
 const clean = { ...process.env };
@@ -408,8 +408,8 @@ run(
   ],
   { env: clean },
 );
-const tool = (name) => llvmBuild + '/bin/' + name + p.exe,
-  library = native + '/' + p.llvmDirectory + '/' + p.llvmLibrary;
+const tool = (name) => llvmBuild + '/bin/' + name + p.exe;
+const library = native + '/' + p.llvmDirectory + '/' + p.llvmLibrary;
 if (intelMac)
   for (const file of [
     out + '/third_party/flatbuffers/bin/flatc',

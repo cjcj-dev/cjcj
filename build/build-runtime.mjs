@@ -18,28 +18,28 @@ import {
   resolveHostPython,
 } from './common.mjs';
 
-const a = parseCliArgs(),
-  p = sdkPlatform(a.platform),
-  cross = a.cross,
-  tuple = cross ? crossTuples[cross] : p.tuple;
+const a = parseCliArgs();
+const p = sdkPlatform(a.platform);
+const cross = a.cross;
+const tuple = cross ? crossTuples[cross] : p.tuple;
 if (!tuple) throw Error('unknown cross target: ' + cross);
-const sources = path.resolve(a.sources),
-  cwd = path.join(sources, 'runtime/runtime'),
-  out = path.resolve(a.out);
-const build = cwd + '/CMakebuild',
-  work = out + '.work';
+const sources = path.resolve(a.sources);
+const cwd = path.join(sources, 'runtime/runtime');
+const out = path.resolve(a.out);
+const build = cwd + '/CMakebuild';
+const work = out + '.work';
 ensureDir(work);
 copySource(sources + '/bounds', cwd + '/third_party/third_party_bounds_checking_function');
-const version = loadPins().runtimeVersion,
-  env = {
-    ...nativeBuildEnvironment(p),
-    RUNTIME_VERSION: version,
-    CANGJIE_BUILD_JOBS: a.jobs || jobs,
-  };
+const version = loadPins().runtimeVersion;
+const env = {
+  ...nativeBuildEnvironment(p),
+  RUNTIME_VERSION: version,
+  CANGJIE_BUILD_JOBS: a.jobs || jobs,
+};
 // The pinned runtime derives its native target from platform.machine().
 const intelMac = !cross && darwinX64OnArm(p);
-const opts = { cwd, env },
-  python = intelMac ? '/usr/bin/python3' : await resolveHostPython(a.sdk, env);
+const opts = { cwd, env };
+const python = intelMac ? '/usr/bin/python3' : await resolveHostPython(a.sdk, env);
 if (intelMac) {
   env.CMAKE_OSX_ARCHITECTURES = 'x86_64';
   env.CMAKE_APPLE_SILICON_PROCESSOR = 'x86_64';
@@ -54,8 +54,8 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
   const threads =
     hasThreadRuntime && fs.existsSync(env.CJCJ_WASI_SYSROOT + '/lib/wasm32-wasi-threads/libc.a');
   for (const mode of threads ? ['OFF', 'ON'] : ['OFF']) {
-    const buildDir = work + '/build-' + mode,
-      prefix = mode === 'ON' ? out + '/install-ON' : out;
+    const buildDir = work + '/build-' + mode;
+    const prefix = mode === 'ON' ? out + '/install-ON' : out;
     run(
       'cmake',
       [
@@ -82,9 +82,9 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
     run(bin + '/llvm-ar', ['s', prefix + archive], opts);
   }
 } else {
-  const windows = (cross || p.key) === 'windows-x64',
-    ios = cross?.startsWith('ios-'),
-    ohos = cross?.startsWith('ohos-');
+  const windows = (cross || p.key) === 'windows-x64';
+  const ios = cross?.startsWith('ios-');
+  const ohos = cross?.startsWith('ohos-');
   const target =
     cross === 'windows-x64' ? 'windows-x86_64' : cross || (windows ? 'windows-x86_64' : 'native');
   const args = [
@@ -98,8 +98,8 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
     '-v',
     version,
   ];
-  const arch = tuple.includes('aarch64') ? 'aarch64' : 'x86_64',
-    suffix = windows ? '.dll' : ios || (!cross && p.os === 'darwin') ? '.dylib' : '.so';
+  const arch = tuple.includes('aarch64') ? 'aarch64' : 'x86_64';
+  const suffix = windows ? '.dll' : ios || (!cross && p.os === 'darwin') ? '.dylib' : '.so';
   const toolchain = path.join(work, 'runtime.cmake');
   if (!cross) {
     let cmake = windows ? 'cmake_minimum_required(VERSION 3.29)\nset(CMAKE_LINKER_TYPE LLD)\n' : '';
@@ -176,14 +176,14 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
   if (cross) buildPy(['clean']);
   buildPy(args);
   buildPy(['install', '--prefix', out]);
-  const lib = out + '/runtime/lib/' + tuple,
-    staging = build + '/runtime-staging/' + (windows ? 'bin' : 'lib') + '/' + arch + '_Release';
+  const lib = out + '/runtime/lib/' + tuple;
+  const staging = build + '/runtime-staging/' + (windows ? 'bin' : 'lib') + '/' + arch + '_Release';
   if (!fs.existsSync(lib + '/libboundscheck' + suffix))
     copyTree(staging + '/libboundscheck' + suffix, lib + '/libboundscheck' + suffix);
   if (ios)
     for (const name of ['libboundscheck', 'libcangjie-runtime']) {
-      const file = lib + '/' + name + suffix,
-        info = runCapture('otool', ['-l', file]);
+      const file = lib + '/' + name + suffix;
+      const info = runCapture('otool', ['-l', file]);
       if (
         !info.includes('@rpath/' + name + suffix) ||
         !/LC_BUILD_VERSION|LC_VERSION_MIN_IPHONEOS/.test(info) ||
@@ -248,8 +248,8 @@ if (cross === 'wasm32-wasi' || cross === 'wasm32-js') {
 // Keep inputs for the deferred Linux language tests outside the SDK archive.
 // The C++ result and its optional gtest executable must come from this build.
 if (!cross && p.os === 'linux' && a['language-inputs']) {
-  const dest = path.resolve(a['language-inputs'], 'runtime'),
-    status = build + '/gc-unit.status';
+  const dest = path.resolve(a['language-inputs'], 'runtime');
+  const status = build + '/gc-unit.status';
   const fields = new Map(
     fs
       .readFileSync(status, 'utf8')
