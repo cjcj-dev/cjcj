@@ -110,6 +110,8 @@ def check_row_view(frontend_ir, optimized_ir):
     assert ".peel" in frontend, "checked row accesses were not peeled"
     assert re.search(r"\bphi i64\b", optimized), "missing matrix induction"
     assert "@llvm.cj.gcread.ref(" in optimized, "matrix lost its managed read barrier"
+    short = function(frontend_ir, r"_CN7default15shortRowProduct[^\s(]+")
+    assert ".peel" not in short, "a short counted loop was peeled"
 
 
 def check_checked_sum(ir):

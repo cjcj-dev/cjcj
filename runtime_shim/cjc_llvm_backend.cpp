@@ -17,6 +17,7 @@
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/InitializePasses.h"
@@ -74,6 +75,15 @@ bool isArrayViewBackingRead(const Instruction &inst)
     const auto *call = dyn_cast<IntrinsicInst>(&inst);
     if (!call || call->getIntrinsicID() != Intrinsic::cj_gcread_ref)
         return false;
+    // A native Array argument exposes the view storage to alias analysis.
+    // A view fetched from a mutable field may need another read each trip.
+    const auto *backing = dyn_cast<LoadInst>(call->getArgOperand(0));
+    const auto *view = backing ? dyn_cast<Argument>(getUnderlyingObject(backing->getPointerOperand())) : nullptr;
+    if (!view || view->getDereferenceableBytes() == 0)
+        return false;
+    const auto layoutAttr = view->getParent()->getAttributes().getParamAttr(view->getArgNo(), "cj-agg-type");
+    if (!layoutAttr.isStringAttribute() || layoutAttr.getValueAsString() != "record.std.core:Array<T>")
+        return false;
     const auto *slot = dyn_cast<GetElementPtrInst>(call->getArgOperand(1));
     const auto *layout = slot ? dyn_cast<StructType>(slot->getSourceElementType()) : nullptr;
     if (!layout || !layout->hasName())
@@ -123,10 +133,15 @@ bool canPeelFrontendLoop(Loop &loop)
     });
 }
 
-bool shouldPeelArrayViewLoop(Loop &loop, const DominatorTree &dom)
+bool shouldPeelArrayViewLoop(Loop &loop, const DominatorTree &dom, ScalarEvolution &evolution)
 {
     constexpr unsigned maxBlocks = 16;
     if (loop.getNumBlocks() > maxBlocks || !canPeelFrontendLoop(loop))
+        return false;
+    // Leave short counted loops for normal unrolling. A first-iteration
+    // copy is most valuable when the removed reads repeat many times.
+    auto *count = dyn_cast<SCEVConstant>(evolution.getExitCount(&loop, loop.getLoopLatch()));
+    if (count && count->getAPInt().ult(7))
         return false;
     for (const auto *block : loop.blocks()) {
         if (!dom.dominates(block, loop.getLoopLatch()))
@@ -554,7 +569,7 @@ static void optimizeFrontendFunctionLoops(Function &function)
                 sum && foldCheckedSum(*loop, *sum, loopInfo, evolution, dom, assumptions))
                 return;
         }
-        if (arrayView && shouldPeelArrayViewLoop(*loop, dom))
+        if (arrayView && shouldPeelArrayViewLoop(*loop, dom, evolution))
             peelLoop(loop, 1, &loopInfo, &evolution, dom, &assumptions, /*PreserveLCSSA=*/true);
     }
 }

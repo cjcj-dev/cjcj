@@ -69,6 +69,15 @@ public func rowProduct(result: Array<Array<Int64>>, a: Array<Array<Int64>>, b: A
     return result[row][column]
 }
 
+public func shortRowProduct(result: Array<Array<Int64>>, a: Array<Array<Int64>>, b: Array<Array<Int64>>,
+    row: Int64, column: Int64): Int64 {
+    result[row][column] = 0
+    for (i in 0..3) {
+        result[row][column] = result[row][column] + a[row][i] * b[i][column]
+    }
+    return result[row][column]
+}
+
 @OverflowThrowing
 public func checkedSum(initial: Int64, first: Int64, second: Int64): Int64 {
     var total = initial
@@ -220,7 +229,7 @@ main(args: Array<String>): Int64 {
     let left = [Array<Int64>(3, { i => i + 1 })]
     let right = [Array<Int64>(1, repeat: 4), Array<Int64>(1, repeat: 5), Array<Int64>(1, repeat: 6)]
     let result = [Array<Int64>(1, repeat: -1)]
-    if (rowProduct(result, left, right, 0, 0, 3) != 32 ||
+    if (rowProduct(result, left, right, 0, 0, 3) != 32 || shortRowProduct(result, left, right, 0, 0) != 32 ||
         rowProduct(result, Array<Array<Int64>>(), Array<Array<Int64>>(), 0, 0, 0) != 0) {
         return 10
     }
