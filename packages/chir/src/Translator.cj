@@ -1774,11 +1774,15 @@ class Translator {
         let member = expr.baseFunc.flatMap({ base => base as AstMemberAccess }) ?? return None
         let receiver = member.baseExpr ?? return None
         if (RequireAstTy(receiver).kind != extendedTy.kind) { return None }
+        let step: Option<AstExpr> = if (advance) {
+            let arg = TranslatorAST.RequireFuncArgExpr(expr.args[0], "Countable.next step")
+            if (!RequireAstTy(arg).IsInteger()) { return None }
+            Some(arg)
+        } else { None }
         let value = GetDerefedValue(TranslateExprArg(receiver))
         // std.core's integer Countable methods use modular casts and addition,
         // including the unsigned implementations that spell negative steps as subtraction.
-        if (!advance) { return EmitWrappingIntegerCast(builder.context.GetInt64Ty(), value) }
-        let arg = TranslatorAST.RequireFuncArgExpr(expr.args[0], "Countable.next step")
+        let arg = step ?? return EmitWrappingIntegerCast(builder.context.GetInt64Ty(), value)
         let delta = EmitWrappingIntegerCast(value.ty, GetDerefedValue(TranslateExprArg(arg)))
         let result = emit.CreateBinaryExpression(ExprKind.ADD, value.ty, value, delta, CurrentBlock(),
             overflowStrategy: OverflowStrategy.WRAPPING)
@@ -3975,6 +3979,7 @@ class Translator {
         let stepTy = builder.context.GetInt64Ty()
         if (let Some(range) <- (input as AstRangeExpr) &&
             let Some(start) <- range.startExpr && let Some(stop) <- range.stopExpr &&
+            RequireAstTy(start).IsInteger() && RequireAstTy(stop).IsInteger() &&
             let Some(stepExpr) <- range.stepExpr && stepExpr.isConst) {
             let step = stepExpr.constNumValue.asInt.`Int64`()
             if (step != 0) {
@@ -4191,8 +4196,8 @@ class Translator {
         }
         TranslateForInBodyBlockGroup(expr)
         if (let Some(pattern) <- expr.pattern) {
-            if (let Some(varPattern) <- (pattern as AstVarPattern)) {
-                localValSymbolTable.Erase(varPattern.varDecl.getOrThrow())
+            if (let Some(varDecl) <- TranslatorAST.ForInPatternVarDecl(pattern)) {
+                localValSymbolTable.Erase(varDecl)
             }
         }
         blockGroupStack.remove(at: blockGroupStack.size - 1)

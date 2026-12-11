@@ -699,6 +699,14 @@ class ArenaDispatchTables {
 private class ArenaDevirtProgress {
     var analysis: Option<ArenaTypeAnalysis> = None
     var next = 0i64
+    private var protectedValues: Option<HashSet<ValId>> = None
+
+    func ProtectedValues(body: ChirFuncArena): HashSet<ValId> {
+        if (let Some(values) <- protectedValues) { return values }
+        let values = ArenaOptProtectedValues(body)
+        protectedValues = Some(values)
+        return values
+    }
 }
 
 public class ArenaDevirtualization {
@@ -824,7 +832,8 @@ public class ArenaDevirtualization {
             progress.analysis = Some(facts)
             while (progress.next < calls.size) {
                 let expr = calls[progress.next]
-                if (let Some(edit) <- ResolveCall(body, expr, facts, tables, closedWorld, packageName, subtypes)) {
+                if (let Some(edit) <- ResolveCall(body, expr, facts, tables, closedWorld, packageName, subtypes,
+                    progress)) {
                     edits.add(edit)
                 }
                 progress.next++
@@ -846,11 +855,11 @@ public class ArenaDevirtualization {
 
     private static func ResolveCall(body: ChirFuncArena, expr: ExprId, analysis: ArenaTypeAnalysis,
         tables: ArenaDispatchTables, closedWorld: Bool, packageName: StrId,
-        subtypes: HashMap<UInt64, Bool>): Option<ExprId> {
+        subtypes: HashMap<UInt64, Bool>, progress: ArenaDevirtProgress): Option<ExprId> {
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         let staticCall = kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC
         let value = body.Operand(expr, 1)
-        if (!staticCall && (let Some(apply) <- ResolveBoxedCall(body, expr, value, tables, subtypes))) {
+        if (!staticCall && (let Some(apply) <- ResolveBoxedCall(body, expr, value, tables, subtypes, progress))) {
             return apply
         }
         let base = ArenaOptValueType(body.Types(), body.ReadValue(value).typeId)
@@ -871,7 +880,8 @@ public class ArenaDevirtualization {
     }
 
     private static func ResolveBoxedCall(body: ChirFuncArena, expr: ExprId, boxed: ValId,
-        tables: ArenaDispatchTables, subtypes: HashMap<UInt64, Bool>): Option<ExprId> {
+        tables: ArenaDispatchTables, subtypes: HashMap<UInt64, Bool>,
+        progress: ArenaDevirtProgress): Option<ExprId> {
         let value = body.ReadValue(boxed)
         let box = value.defExpr
         if (box == ARENA_INVALID_ID || value.userLen != 1 || ArenaExprKind(body.ReadExpr(box).kind) != ExprKind.BOX) {
@@ -882,7 +892,7 @@ public class ArenaDevirtualization {
         let receiverKind = ArenaWireTypeKind(body.Types().ReadType(receiver).kind)
         if (!ArenaOptIsValueKind(receiverKind) || ArenaOptGeneric(body.Types(), receiver)) { return None }
         let target = tables.ResolveBoxedValue(body, expr, receiver, value.typeId)
-        if (target == ARENA_INVALID_ID || ArenaOptProtectedValues(body).contains(boxed)) { return None }
+        if (target == ARENA_INVALID_ID || progress.ProtectedValues(body).contains(boxed)) { return None }
         let apply = Rewrite(body, expr, target, receiver, receiver, false, subtypes, unboxed: Some(input)) ??
             return None
         body.RemoveExpr(box)

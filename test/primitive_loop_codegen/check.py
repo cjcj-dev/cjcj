@@ -14,14 +14,21 @@ def function(ir, symbol):
     return match[1]
 
 
-def check_vectorization(ir):
+def check_vectorization(sdk, env, ir, binaries):
     kernels = (
-        ("_CN7default9transformHv", r"xor <[0-9]+ x i16>"),
-        ("_CN7default6divideHv", r"sdiv <[0-9]+ x i8>"),
+        ("_CN7default9transformHv", r"xor <[0-9]+ x i16>", r"v?(?:pxor|pcmpeqw)"),
+        ("_CN7default6divideHv", r"sdiv <[0-9]+ x i8>", r"v?(?:pmulhw|pmullw)"),
     )
     assert not re.search(r"<(?:vscale x )?[0-9]+ x ptr addrspace\(1\)>", ir), "managed pointer vector"
-    for symbol, vector_op in kernels:
+    objdump = sdk / "third_party/llvm/bin/llvm-objdump"
+    for symbol, vector_op, packed_op in kernels:
         assert re.search(vector_op, function(ir, symbol)), f"missing vector arithmetic in {symbol}"
+        for binary in binaries:
+            result = subprocess.run(
+                [objdump, f"--disassemble-symbols={symbol}", binary], env=env, capture_output=True, text=True,
+            )
+            assert result.returncode == 0, f"llvm-objdump failed for {binary.name}:{symbol} (rc={result.returncode})"
+            assert re.search(rf"\b{packed_op}\b", result.stdout), f"missing packed arithmetic in {binary.name}:{symbol}"
 
     infinite_loop = function(ir, r"_CN7default13unboundedLoop[A-Za-z0-9]+")
     assert re.search(r"@llvm\.cj\.gc\.statepoint.*@CJ_MCC_HandleSafepoint", infinite_loop), (
@@ -57,19 +64,20 @@ def check_optimized_view(ir):
     assert re.search(r"getelementptr inbounds %ArrayLayout\.Int64, ptr addrspace\(1\)", body), \
         "element access does not index the backing array"
     assert "@llvm.memcpy" not in body, "array view is still copied as an aggregate"
-    blocks = dict(re.findall(r"^([\w.\-]+):[^\n]*\n(.*?)(?=^[\w.\-]+:|\Z)", body, re.M | re.S))
-    edges = {name: re.findall(r"\blabel %([\w.\-]+)", instructions) for name, instructions in blocks.items()}
+    label = r'(?:"[^"\n]*"|[\w.$-]+)'
+    blocks = dict(re.findall(rf"^({label}):[^\n]*\n(.*?)(?=^{label}:|\Z)", body, re.M | re.S))
+    edges = {name: re.findall(rf"\blabel %({label})", instructions) for name, instructions in blocks.items()}
     read_blocks = [name for name, instructions in blocks.items() if "@llvm.cj.gcread.ref(" in instructions]
     assert read_blocks, "missing backing read block"
     for name in read_blocks:
         seen = set()
-        pending = list(edges[name])
+        pending = list(edges.get(name, ()))
         while pending:
             block = pending.pop()
             assert block != name, "array view's backing read is still inside a loop"
             if block not in seen:
                 seen.add(block)
-                pending.extend(edges[block])
+                pending.extend(edges.get(block, ()))
 
 
 def check_stepped_ranges(ir):
@@ -110,11 +118,13 @@ def main():
     ir = subprocess.check_output([dis, out / "main.opt.bc", "-o", "-"], env=env, text=True)
     (out / "main.opt.ll").write_text(ir)
     if args.check in ("all", "vector"):
-        check_vectorization(ir)
+        check_vectorization(sdk, env, ir, (external, in_process))
     if args.check in ("all", "mask"):
         check_mask(ir)
     if args.check in ("all", "range"):
         check_stepped_ranges(ir)
+    if args.check in ("all"):
+        check_allocations(ir)
     if args.check in ("all", "view"):
         frontend_ir = subprocess.check_output([dis, out / "main.bc", "-o", "-"], env=env, text=True)
         (out / "main.ll").write_text(frontend_ir)

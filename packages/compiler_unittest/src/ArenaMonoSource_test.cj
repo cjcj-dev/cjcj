@@ -3,7 +3,7 @@ package cjcj::compiler_unittest
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import cjcj::chir.{ChirArenaVerifier, ChirFuncArena, ExprKind, ArenaExprKind}
+import cjcj::chir.{ChirArenaVerifier, ChirFuncArena, ExprKind, ArenaExprKind, TypeKind, TypeKindIndex}
 import cjcj::ast.ASTCloner
 import cjcj::option.{MockMode, OptimizationLevel}
 import std.env.getVariable
@@ -216,12 +216,13 @@ class ArenaMonoSourceTest {
         }
     }
 
-    private func CompileToRawCHIR(source: String): Unit {
+    private func CompileToRawCHIR(source: String, check!: (FrontendInstance) -> Unit = { _ => () }): Unit {
         let dir = FSDirectory.createTemp(getVariable("TMPDIR") ?? "/tmp").toString()
         try {
             let ci = CompileFixture(dir, "mono_source", source)
             ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
             @Assert(ci.PerformCHIRCompilation())
+            check(ci)
         } finally {
             removeIfExists(dir, recursive: true)
         }
@@ -272,6 +273,64 @@ class ArenaMonoSourceTest {
         } finally {
             removeIfExists(dir, recursive: true)
         }
+    }
+
+    @TestCase
+    func primitiveRangeBoundsCanExit(): Unit {
+        CompileToRawCHIR("""
+            package mono_source
+            public func throwingStart(): Int64 {
+                for (i in (throw Exception("start"))..10 : 2) { return i }
+                return 0
+            }
+            public func returningStop(): Int64 {
+                for (i in 0..(return 1) : 2) { return i }
+                return 0
+            }
+            """, check: { ci =>
+            let data = ci.chirData.getOrThrow()
+            let arena = data.GetArenaPackage().getOrThrow()
+            let functions = data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
+            let nothing = UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))
+            for (name in ["throwingStart", "returningStop"]) {
+                let fn = functions.filter({ fn => fn.GetSrcCodeIdentifier() == name })[0]
+                let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+                ChirArenaVerifier.Verify(body)
+                let types = body.Types()
+                for (expr in 0..body.ExprCount()) {
+                    let row = body.ReadExpr(expr)
+                    match (ArenaExprKind(row.kind)) {
+                        case ExprKind.ALLOCATE =>
+                            let refTy = body.ReadValue(row.result).typeId
+                            let base = types.TypeArgument(refTy, 0)
+                            @Expect(types.ReadType(base).kind != nothing)
+                        case ExprKind.LE | ExprKind.GE =>
+                            for (operand in 0u32..2u32) {
+                                let ty = body.ReadValue(body.Operand(expr, operand)).typeId
+                                @Expect(types.ReadType(ty).kind != nothing)
+                            }
+                        case _ => ()
+                    }
+                }
+            }
+        })
+    }
+
+    @TestCase
+    func concreteCountableStepCanExit(): Unit {
+        CompileToRawCHIR("""
+            package mono_source
+            public func returningStep(): Int64 {
+                return 1.next(return 0)
+            }
+            """, check: { ci =>
+            let data = ci.chirData.getOrThrow()
+            let arena = data.GetArenaPackage().getOrThrow()
+            let fn = data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
+                .filter({ fn => fn.GetSrcCodeIdentifier() == "returningStep" })[0]
+            let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+            @Expect(!HasOperation(body, ExprKind.NUMERIC_CAST))
+        })
     }
 
     @TestCase
