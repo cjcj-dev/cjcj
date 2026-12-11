@@ -106,7 +106,7 @@ jobs:
         save: ${{ job.status == 'success' }}
   package-tests:
     needs: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       cjHeapSwap: 'on'

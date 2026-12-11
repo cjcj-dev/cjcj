@@ -17,6 +17,7 @@ import {
   run,
   runCapture,
   sdkPlatform,
+  verifyLinuxElfGlibcCeiling,
 } from './common.mjs';
 import {
   consumeInstalledLspMacro,
@@ -118,6 +119,11 @@ function verifyEnvsetup(sdk, platform, work) {
 async function test(options, work) {
   const sdk = path.resolve(options.sdk);
   const platform = sdkPlatform(options.platform);
+  if (platform.os === 'linux' && ['smoke', 'installed'].includes(options.mode))
+    verifyLinuxElfGlibcCeiling(sdk, {
+      hostTuple: platform.tuple,
+      requireAnchors: ['bin/cjc', 'runtime/lib/' + platform.tuple + '/libcangjie-runtime.so'],
+    });
   const platformName = platform.platform;
   const env = cleanSdkEnvironment(sdk, platform.key);
   if (platform.os === 'win32') env.cjStackSize = '64MB';

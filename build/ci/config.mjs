@@ -27,15 +27,13 @@ const runner = (platform) => {
 
 /**
  * Runner image overrides relative to PLATFORMS[*].runner.
- * - prepare: linux-x64 native bases are built on the oldest supported glibc.
  * - core: windows-x64 final std + stage 3 are cross-built on Linux.
  */
 export const RUNNER_OVERRIDES = Object.freeze({
-  prepare: Object.freeze({ 'linux-x64': 'ubuntu-22.04' }),
-  core: Object.freeze({ 'windows-x64': runner('linux-x64') }),
+  core: Object.freeze({ 'windows-x64': 'ubuntu-24.04' }),
 });
 
-export const prepareRunner = (platform) => RUNNER_OVERRIDES.prepare[platform] ?? runner(platform);
+export const prepareRunner = runner;
 
 /** Hosts whose native base feeds the CI SDK built by Prepare/ci-sdk. */
 export const CI_SDK_PLATFORM = 'linux-x64';
@@ -73,14 +71,17 @@ export const CORE_HOSTS = Object.freeze(
 
 export const CROSS_STD_TARGETS = Object.freeze(
   [
-    ['android-aarch64', 'linux-x64', 'android-ndk'],
-    ['ohos-aarch64', 'linux-x64', 'ohos'],
-    ['ohos-x86_64', 'linux-x64', 'ohos'],
-    ['wasm32-wasi', 'linux-x64', 'wasi'],
+    // Android uses the newer image's preinstalled ANDROID_HOME.
+    ['android-aarch64', 'linux-x64', 'android-ndk', 'ubuntu-24.04'],
+    ['ohos-aarch64', 'linux-x64', 'ohos', 'ubuntu-24.04'],
+    ['ohos-x86_64', 'linux-x64', 'ohos', 'ubuntu-24.04'],
+    ['wasm32-wasi', 'linux-x64', 'wasi', 'ubuntu-24.04'],
     ['ios-aarch64', 'darwin-arm64', 'xcode-ios'],
     ['ios-simulator-aarch64', 'darwin-arm64', 'xcode-ios'],
     ['ios-simulator-x86_64', 'darwin-arm64', 'xcode-ios'],
-  ].map(([target, host, kind]) => Object.freeze({ target, host, runner: runner(host), kind })),
+  ].map(([target, host, kind, image = runner(host)]) =>
+    Object.freeze({ target, host, runner: image, kind }),
+  ),
 );
 
 /**

@@ -100,6 +100,8 @@ function makeFakeInputs(dir) {
     pins,
     gitHead,
     hostOs: 'linux/x64/ubuntu22',
+    hostOsRelease: 'ID=ubuntu\nVERSION_ID="22.04"\nNAME="Ubuntu"\n',
+    hostGlibcVersion: 'ldd (Ubuntu GLIBC 2.35-0ubuntu3) 2.35',
     hostCompilerVersion: 'Ubuntu clang version 14.0.0-1ubuntu1.1',
   };
 }
@@ -167,6 +169,8 @@ test('computeLlvmFingerprint ignores unrelated changes and invalidates on any LL
       disableMimalloc: false,
       gitHead: f.gitHead,
       hostOs: f.hostOs,
+      hostOsRelease: f.hostOsRelease,
+      hostGlibcVersion: f.hostGlibcVersion,
       hostCompilerVersion: f.hostCompilerVersion,
       ...overrides,
     });
@@ -190,6 +194,14 @@ test('computeLlvmFingerprint ignores unrelated changes and invalidates on any LL
   assert.notEqual(compute({ platform: 'windows-x64' }), base);
   assert.notEqual(compute({ disableMimalloc: true }), base);
   assert.notEqual(compute({ hostOs: 'linux/x64/ubuntu24' }), base);
+  assert.notEqual(compute({ hostOsRelease: f.hostOsRelease.replace('ID=ubuntu', 'ID=debian') }), base);
+  assert.notEqual(compute({ hostOsRelease: f.hostOsRelease.replace('22.04', '24.04') }), base);
+  assert.notEqual(compute({ hostGlibcVersion: 'ldd (Ubuntu GLIBC 2.39-0ubuntu8) 2.39' }), base);
+  assert.equal(compute({ hostOsRelease: f.hostOsRelease.replace('"Ubuntu"', '"Ubuntu LTS"') }), base);
+  assert.equal(compute({ hostGlibcVersion: f.hostGlibcVersion + '\nCopyright notice' }), base);
+  const newPython = structuredClone(f.pins);
+  newPython.toolchains.python['linux-x64'].sha256 = 'a'.repeat(64);
+  assert.notEqual(compute({ pins: newPython }), base);
   assert.notEqual(compute({ hostCompilerVersion: 'Ubuntu clang version 18.1.3' }), base);
   assert.notEqual(
     compute({ gitHead: (d) => (path.basename(d) === 'llvm' ? '0'.repeat(40) : f.gitHead(d)) }),

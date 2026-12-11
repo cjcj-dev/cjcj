@@ -17,6 +17,7 @@ import {
   rmrf,
   installCjdb,
   installEnvsetup,
+  verifyLinuxElfGlibcCeiling,
 } from './common.mjs';
 import {
   alignHleLayout,
@@ -147,6 +148,15 @@ async function pack() {
       fs.accessSync(sdk + '/envsetup.ps1');
     }
     assertCleanSdkLayout(sdk);
+    if (platform.os === 'linux')
+      verifyLinuxElfGlibcCeiling(sdk, {
+        hostTuple: platform.tuple,
+        requireAnchors: [
+          'bin/cjc',
+          'runtime/lib/' + platform.tuple + '/libcangjie-runtime.so',
+          'third_party/llvm/' + platform.llvmDirectory + '/' + platform.llvmLibrary,
+        ],
+      });
     const [name, ...checks] = filenames(target || { host: platform.key, archiveKey: platform.key });
     const archive = path.join(out, name);
     run(tar(), [

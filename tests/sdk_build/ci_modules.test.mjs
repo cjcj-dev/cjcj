@@ -109,7 +109,7 @@ test('config owns the runner topology the workflows consume', () => {
   assert.deepEqual(ALL_PLATFORMS, ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'darwin-x64', 'windows-x64']);
   assert.deepEqual(planPrepare({}).native_matrix.include, [
     { platform: 'linux-x64', runner: 'ubuntu-22.04' },
-    { platform: 'linux-aarch64', runner: 'ubuntu-24.04-arm' },
+    { platform: 'linux-aarch64', runner: 'ubuntu-22.04-arm' },
     { platform: 'darwin-arm64', runner: 'macos-15' },
     { platform: 'darwin-x64', runner: 'macos-15' },
     { platform: 'windows-x64', runner: 'windows-2025' },
@@ -119,8 +119,21 @@ test('config owns the runner topology the workflows consume', () => {
   assert.deepEqual(CORE_HOSTS.find((h) => h.platform === 'windows-x64'), { platform: 'windows-x64', runner: 'ubuntu-24.04', seed_platform: 'linux-x64' });
   assert.equal(NATIVE_HOSTS.find((h) => h.platform === 'windows-x64').runner, 'windows-2025');
   assert.equal(CROSS_STD_TARGETS.length, 7);
+  assert.deepEqual(
+    CROSS_STD_TARGETS.filter((target) => target.host === 'linux-x64')
+      .map(({ target, runner }) => [target, runner]),
+    [
+      ['android-aarch64', 'ubuntu-24.04'],
+      ['ohos-aarch64', 'ubuntu-24.04'],
+      ['ohos-x86_64', 'ubuntu-24.04'],
+      ['wasm32-wasi', 'ubuntu-24.04'],
+    ],
+  );
   assert.deepEqual(planCi().build_matrix.include, CI_HOSTS.map((h) => ({ ...h })));
-  assert.deepEqual(CI_HOSTS.map((h) => h.platform), ['linux-x64', 'linux-aarch64']);
+  assert.deepEqual(CI_HOSTS.map(({ platform, runner }) => [platform, runner]), [
+    ['linux-x64', 'ubuntu-22.04'],
+    ['linux-aarch64', 'ubuntu-22.04-arm'],
+  ]);
 });
 
 test('dispatch parsers fail closed with actionable messages', () => {

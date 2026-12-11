@@ -32,6 +32,14 @@ export {
 } from './lib/files.mjs';
 export { downloadFile, gitFetchCommit } from './lib/download.mjs';
 export {
+  LINUX_MAX_GLIBC,
+  LINUX_MAX_GLIBCXX,
+  compareDottedVersion,
+  isExecutableOrSharedElf,
+  parseVersionNeeds,
+  verifyLinuxElfGlibcCeiling,
+} from './lib/elf-glibc.mjs';
+export {
   PLATFORMS,
   sdkPlatform,
   crossTuples,

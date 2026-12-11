@@ -17,6 +17,7 @@ import {
   run,
   runCapture,
   resolveHostPython,
+  verifyLinuxElfGlibcCeiling,
 } from './common.mjs';
 
 const options = parseCliArgs();
@@ -256,6 +257,11 @@ function buildNativeRuntime() {
             path.delimiter,
           ),
         },
+      });
+    if (platform.os === 'linux')
+      verifyLinuxElfGlibcCeiling(out, {
+        hostTuple: tuple,
+        requireAnchors: ['runtime/lib/' + tuple + '/libcangjie-runtime.so'],
       });
   }
 }

@@ -150,6 +150,8 @@ export function computeLlvmFingerprint({
   disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1',
   gitHead = (dir) => runCapture('git', ['-C', dir, 'rev-parse', 'HEAD']).trim(),
   hostOs = `${process.platform}/${process.arch}/${process.env.ImageOS || ''}`,
+  hostOsRelease,
+  hostGlibcVersion,
   hostCompilerVersion,
 }) {
   const native = sdkPlatform(platform);
@@ -161,9 +163,21 @@ export function computeLlvmFingerprint({
     hostCompilerVersion !== undefined ? String(hostCompilerVersion) : detectHostClangVersion(native);
   const hash = crypto.createHash('sha256');
 
-  updateField(hash, 'schema', 'llvm-inputs-v2');
+  updateField(hash, 'schema', 'llvm-inputs-v3');
   updateField(hash, 'platform', native.key);
   updateField(hash, 'hostOs', hostOs);
+  if (native.os === 'linux') {
+    const release = (hostOsRelease ?? fs.readFileSync('/etc/os-release', 'utf8')).split(/\r?\n/);
+    for (const key of ['ID', 'VERSION_ID']) {
+      const value = release.find((line) => line.startsWith(key + '='));
+      updateField(hash, 'hostOs:' + key, value ?? '');
+    }
+    const ldd = hostGlibcVersion ??
+      runCapture('ldd', ['--version'], { env: { ...process.env, LC_ALL: 'C' } });
+    const firstLine = ldd.split(/\r?\n/, 1)[0].trim();
+    if (!firstLine) throw Error('empty ldd --version output');
+    updateField(hash, 'hostGlibcVersion', firstLine);
+  }
   updateField(hash, 'hostCompiler', compilerVersion);
   updateField(hash, 'disableMimalloc', disableMimalloc ? '1' : '0');
 

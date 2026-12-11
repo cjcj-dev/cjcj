@@ -161,15 +161,17 @@
     "python": {
       "linux-x64": {
         "version": "3.11.9",
-        "url": "https://github.com/actions/python-versions/releases/download/3.11.9-9947079978/python-3.11.9-linux-22.04-x64.tar.gz",
-        "size": 118991790,
-        "sha256": "6f32bd7be4a7ec53a419afc41e14237c42bcdf654a4397fde5bd66290ba92718"
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20240726/cpython-3.11.9+20240726-x86_64-unknown-linux-gnu-install_only.tar.gz",
+        "size": 29713170,
+        "sha256": "f6e955dc9ddfcad74e77abe6f439dac48ebca14b101ed7c85a5bf3206ed2c53d",
+        "prefix": "python"
       },
       "linux-aarch64": {
         "version": "3.11.9",
-        "url": "https://github.com/actions/python-versions/releases/download/3.11.9-9947079978/python-3.11.9-linux-24.04-arm64.tar.gz",
-        "size": 117137740,
-        "sha256": "3681d081b289bc53eecacb306442b530c25456dc6268d37ac60c201fa67073be"
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20240726/cpython-3.11.9+20240726-aarch64-unknown-linux-gnu-install_only.tar.gz",
+        "size": 25922355,
+        "sha256": "4d17cf988abe24449d649aad3ef974091ab76807904d41839907061925b4c9e3",
+        "prefix": "python"
       },
       "darwin-arm64": {
         "version": "3.11.9",

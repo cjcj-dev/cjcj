@@ -20,6 +20,7 @@ import {
   copyTree,
   configureWindowsCpythonSccache,
   installCjdb,
+  verifyLinuxElfGlibcCeiling,
   jobs,
 } from './common.mjs';
 import { DEFAULT_VENDOR_DIR as mimallocDir } from '../runtime_shim/verify_mimalloc_vendor.mjs';
@@ -548,10 +549,12 @@ function verifyShimExports() {
 
 // Reject a libxml2 dependency on Linux and require the compiler-rt archives.
 function verifyInstalledLibraries() {
-  if (platform.os === 'linux')
+  if (platform.os === 'linux') {
     for (const file of [library, ...['llc', 'opt', 'lld'].map((tool) => native + '/bin/' + tool)])
       if (/NEEDED.*libxml2/.test(runCapture('readelf', ['-d', file])))
         throw Error('unexpected libxml2 dependency: ' + file);
+    verifyLinuxElfGlibcCeiling(out, { hostTuple: platform.tuple, requireAnchors: [library] });
+  }
   for (const name of [
     ...compilerRtBuiltins(),
     'libclang_rt-profile.a',

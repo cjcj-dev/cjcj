@@ -54,6 +54,12 @@ test('publish modes fail closed on any shortcut and produces full clean release 
   assert.equal(full.run_cross, true);
   assert.equal(full.run_package, true);
   assert.equal(full.package_matrix.include.length, RELEASE_TARGETS.length);
+  const linuxRunners = {'linux-x64': 'ubuntu-22.04', 'linux-aarch64': 'ubuntu-22.04-arm'};
+  for (const matrix of [full.stage2_matrix, full.core_matrix, full.extras_matrix, full.package_matrix]) {
+    const linuxJobs = matrix.include.filter(row => Object.hasOwn(linuxRunners, row.host ?? row.platform));
+    assert.deepEqual(new Set(linuxJobs.map(row => row.host ?? row.platform)), new Set(Object.keys(linuxRunners)));
+    for (const row of linuxJobs) assert.equal(row.runner, linuxRunners[row.host ?? row.platform]);
+  }
 
   assert.throws(() => computeReleasePlan({mode: 'publish-release', prepareRunId: '1', platforms: 'windows-x64'}), /platforms filter is forbidden/);
   for (const mode of ['publish-prerelease', 'publish-release', 'publish-draft', 'publish-draft-release']) {

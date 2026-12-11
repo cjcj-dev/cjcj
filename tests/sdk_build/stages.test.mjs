@@ -12,6 +12,7 @@ import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNat
 import {stageWindowsOpenSslPrefix,syncJavaInteropRuntimeHeader} from '../../build/build-extras.mjs';
 import {computeReleasePlan} from '../../build/release-plan.mjs';
 import {downloadOverlays} from '../../build/ci/artifacts.mjs';
+import {elfHeader,fixtureNativeTools,versionNeeds} from './fixtures/elf.mjs';
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
   const pins=loadPins();
@@ -493,9 +494,14 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     parent=out;
   }
   put(parent+'/.host/'+sentinel,'private');put(parent+'/envsetup.sh','export FIXTURE=1');
-  cli('package-sdk',['--sdk',parent,'--platform','linux-x64','--version','1.0.0','--out',dir+'/dist']);
+  const cjc=Buffer.concat([elfHeader(2),fs.readFileSync(parent+'/bin/cjc')]);
+  put(parent+'/bin/cjc',cjc);
+  put(parent+'/runtime/lib/'+tuple+'/libcangjie-runtime.so',elfHeader());
+  put(parent+'/third_party/llvm/lib/libLLVM-15.so',elfHeader());
+  cli('package-sdk',['--sdk',parent,'--platform','linux-x64','--version','1.0.0','--out',dir+'/dist'],{},fixtureNativeTools(dir));
   cli('setup',['unpack','--archive',dir+'/dist/cjcj-1.0.0-linux-x64.tar.gz','--dir',dir+'/fresh']);
   const sdk=dir+'/fresh/cangjie';
+  assert.deepEqual(fs.readFileSync(sdk+'/bin/cjc'),cjc);
   assert.equal(fs.existsSync(sdk+'/'+sentinel),false);assert.equal(fs.existsSync(sdk+'/.host'),false);
   assert.equal(fs.existsSync(sdk+'/.compiler-exec'),false);assert.equal(fs.existsSync(sdk+'/libexec'),false);
   assert.equal(fs.readlinkSync(sdk+'/tools/bin/cjdb'),'../../third_party/llvm/bin/lldb');
@@ -503,17 +509,19 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
 });
 
 test('JS-only SDK overlay ships wasm-ld and the threaded stdlib',linux,t=>{
-  const dir=fixture(t),sdk=dir+'/sdk',cross=dir+'/cross',tuple='wasm32_js_cjnative';
-  for(const name of ['LICENSE','envsetup.sh','bin/cjc','third_party/llvm/bin/lldb'])put(sdk+'/'+name);
+  const dir=fixture(t),sdk=dir+'/sdk',cross=dir+'/cross',wasiTuple='wasm32_js_cjnative';
+  for(const name of ['LICENSE','envsetup.sh','third_party/llvm/bin/lldb'])put(sdk+'/'+name);
+  for(const name of ['bin/cjc','runtime/lib/'+tuple+'/libcangjie-runtime.so','third_party/llvm/lib/libLLVM-15.so'])
+    put(sdk+'/'+name,elfHeader());
   const linker='#!/bin/sh\necho wasm-linker-fixture\n';
   put(sdk+'/third_party/llvm/bin/lld',linker,0o755);
-  for(const name of ['modules/'+tuple+'/std/std.core.cjo','lib/'+tuple+'/std.a','runtime/lib/'+tuple+'/rt.a','install-ON/lib/'+tuple+'/std.a'])put(cross+'/'+name);
-  cli('package-sdk',['--sdk',sdk,'--cross-dir',cross,'--platform','linux-x64','--version','1.0.0','--out',dir+'/dist']);
+  for(const name of ['modules/'+wasiTuple+'/std/std.core.cjo','lib/'+wasiTuple+'/std.a','runtime/lib/'+wasiTuple+'/rt.a','install-ON/lib/'+wasiTuple+'/std.a'])put(cross+'/'+name);
+  cli('package-sdk',['--sdk',sdk,'--cross-dir',cross,'--platform','linux-x64','--version','1.0.0','--out',dir+'/dist'],{},fixtureNativeTools(dir));
   cli('setup',['unpack','--archive',dir+'/dist/cjcj-1.0.0-linux-x64.tar.gz','--dir',dir+'/fresh']);
   const run=spawnSync(dir+'/fresh/cangjie/third_party/llvm/bin/wasm-ld',[],{encoding:'utf8'});
   assert.equal(run.status,0,run.error?.message);
   assert.equal(run.stdout,'wasm-linker-fixture\n');
-  assert.ok(fs.existsSync(dir+'/fresh/cangjie/install-ON/lib/'+tuple+'/std.a'));
+  assert.ok(fs.existsSync(dir+'/fresh/cangjie/install-ON/lib/'+wasiTuple+'/std.a'));
 });
 
 function stdlibFixture(t,tuple,suffix,withAst=false){
@@ -909,6 +917,28 @@ cp.spawnSync=(cmd,args,opts)=>{
   return {child,calls:fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse)};
 }
 
+test('Linux runtime checks the installed ELF after both load probes',linux,t=>{
+  const dir=fixture(t),src=dir+'/src',out=dir+'/runtime',lib=out+'/runtime/lib/'+tuple;
+  const python=dir+'/bin/python3',runtime=lib+'/libcangjie-runtime.so';
+  put(python,'#!/bin/sh\nexit 0\n',0o755);
+  put(src+'/bounds/header');
+  put(out+'/lib/'+tuple+'/libcangjie-thread.a');
+  put(out+'/lib/'+tuple+'/libcangjie-aio.a');
+  put(lib+'/libboundscheck.so');
+  const {child,calls}=darwinStage(dir,'build-runtime',['--platform','linux-x64','--sources',src,'--out',out],`
+    if (cmd===${JSON.stringify(python)} && args.includes('install')) {
+      fs.writeFileSync(${JSON.stringify(runtime)},Buffer.from(${JSON.stringify([...elfHeader()])}));
+    }
+    if (cmd==='readelf' && args.join(' ')===${JSON.stringify('-W -V '+runtime)})
+      return {status:0,stdout:${JSON.stringify(versionNeeds('GLIBC_2.38'))}};
+  `,{PATH:dir+'/bin:'+process.env.PATH});
+  assert.equal(child.status,1,child.stderr);
+  assert.ok(child.stderr.includes(runtime+' requires GLIBC_2.38'),child.stderr);
+  const scan=calls.findIndex(({cmd})=>cmd==='readelf');
+  assert.deepEqual(calls.slice(0,scan).filter(({cmd})=>cmd===out+'.work/load').map(({args})=>args[1]),
+    ['CJ_MCC_HandleReturnSafepoint','memset_s']);
+});
+
 // Drive build-llvm.mjs to its first failing subprocess and return the recorded calls.
 // The loader also hides host /usr/lib/<arch>-linux-gnu so Linux runs do not depend on the host.
 function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0,stdout:'arm64 x86_64'}; if(cmd.endsWith('/llvm-nm'))return {status:42};",{hideStatic=false,cjMimalloc=false,vendor=null}={}){
@@ -958,6 +988,31 @@ const nmRespond=(library,tools={},dyld='')=>`const file=args.at(-1),data=${JSON.
     return {status:0,stdout:file.endsWith('.o')||args.includes('--dyldinfo-only')?'':data.library};
   }`;
 const nmArgs=(calls,pattern)=>calls.filter(c=>c.cmd.endsWith('/llvm-nm')&&pattern.test(c.args.at(-1))).map(c=>c.args.slice(0,-1));
+test('Linux LLVM checks both the installed library and embedded Python ELF',linux,t=>{
+  const shim=fs.readFileSync(path.join(repo,'runtime_shim/cjselfhost_llvmshim.cpp'),'utf8');
+  const shimSymbols=[...shim.matchAll(/^extern "C" [^\n(]*?\b(LLVMSelfhost\w+|CJOF\w+|LLVMGlobalObjectAddStringAttribute)\s*\(/gm)]
+    .map(match=>'0000 T '+match[1]).join('\n');
+  const {child,calls,out}=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1'},`
+    if(cmd==='cmake' && args[0]==='--install' && args.length===2){
+      const out=args[1].replace(/work\\/compiler$/,'out');
+      for(const rel of ['third_party/llvm/lib/libLLVM-15.so','third_party/python/bin/python3.11',
+        'lib/${tuple}/libclang_rt-builtins.a','lib/${tuple}/libclang_rt-profile.a','lib/${tuple}/libclang_rt.fuzzer_no_main.a']){
+        const target=out+'/'+rel;
+        fs.mkdirSync(target.slice(0,target.lastIndexOf('/')),{recursive:true});
+        fs.writeFileSync(target,rel.endsWith('.a')?'':Buffer.from(${JSON.stringify([...elfHeader()])}));
+      }
+    }
+    if(cmd.endsWith('/llvm-nm'))
+      return {status:0,stdout:args.at(-1).endsWith('.o')?${JSON.stringify(shimSymbols)}:
+        '0000 T LLVMInitializeX86TargetInfo\\n0000 T LLVMInitializeWebAssemblyTargetInfo\\n'};
+    if(cmd==='readelf' && args[0]==='-W' && args[1]==='-V')
+      return {status:0,stdout:args[2].endsWith('/python3.11')?${JSON.stringify(versionNeeds('GLIBC_2.38'))}:
+        ${JSON.stringify(versionNeeds('GLIBC_2.35'))}};
+  `);
+  assert.equal(child.status,1,child.stderr);
+  assert.ok(child.stderr.includes(out+'/third_party/python/bin/python3.11 requires GLIBC_2.38'),child.stderr);
+  assert.ok(calls.some(({cmd,args})=>cmd==='readelf'&&args.join(' ')==='-W -V '+out+'/third_party/llvm/lib/libLLVM-15.so'));
+});
 const mimallocFlag='-DCJ_MIMALLOC_SOURCE_DIR=';
 const vendoredMimalloc=path.join(repo,'runtime_shim','third_party','mimalloc');
 for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
@@ -1038,6 +1093,25 @@ for(const platform of ['linux-x64','darwin-arm64']){
       {},mac?dyldListing('  0x000002A8  _LLVMInitializeX86TargetInfo\n'):''));
     assert.equal(child.status,1);
     assert.match(child.stderr,/^Error: missing libLLVM WebAssembly target export$/m);
+  });
+}
+for(const [platform,arch,size,sha256] of [
+  ['linux-x64','x86_64',29713170,'f6e955dc9ddfcad74e77abe6f439dac48ebca14b101ed7c85a5bf3206ed2c53d'],
+  ['linux-aarch64','aarch64',25922355,'4d17cf988abe24449d649aad3ef974091ab76807904d41839907061925b4c9e3'],
+]){
+  test('build-llvm extracts the pinned standalone Python with a stripped prefix: '+platform,{skip:process.platform==='win32'},t=>{
+    const archive=`cpython-3.11.9+20240726-${arch}-unknown-linux-gnu-install_only.tar.gz`;
+    assert.deepEqual(loadPins().toolchains.python[platform],{
+      version:'3.11.9',
+      url:'https://github.com/astral-sh/python-build-standalone/releases/download/20240726/'+archive,
+      size,sha256,prefix:'python',
+    });
+    const {calls}=llvmStage(t,platform);
+    const extract=calls.find(({args})=>args[0]==='-xf'&&args[1].endsWith('/'+archive));
+    assert.ok(extract,'embedded Python archive was not extracted');
+    assert.match(extract.args[3],/\/work\/python$/);
+    assert.deepEqual(extract.args.slice(4),['--strip-components=1','python/bin','python/lib','python/include','python/share']);
+    assert.ok(calls.some(({cmd,args})=>cmd===extract.args[3]+'/bin/python3'&&args.includes('-I')));
   });
 }
 for(const [platform,cases] of Object.entries(leakCases))for(const {label,library=machoNlistX86,dyld,leaked=false,missingX86=false} of cases){

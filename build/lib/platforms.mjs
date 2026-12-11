@@ -8,8 +8,8 @@ import sync from 'node:fs';
 import { runCapture } from './process.mjs';
 
 const hosts = [
-  ['linux-x64', 'linux_x86_64', 'linux', 'x64', 'ubuntu-24.04'],
-  ['linux-aarch64', 'linux_aarch64', 'linux', 'arm64', 'ubuntu-24.04-arm'],
+  ['linux-x64', 'linux_x86_64', 'linux', 'x64', 'ubuntu-22.04'],
+  ['linux-aarch64', 'linux_aarch64', 'linux', 'arm64', 'ubuntu-22.04-arm'],
   ['darwin-arm64', 'darwin_aarch64', 'darwin', 'arm64', 'macos-15'],
   ['darwin-x64', 'darwin_x86_64', 'darwin', 'x64', 'macos-15'],
   ['windows-x64', 'windows_x86_64', 'win32', 'x64', 'windows-2025'],

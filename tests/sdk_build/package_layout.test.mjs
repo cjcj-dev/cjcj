@@ -23,6 +23,7 @@ import {
   writeChecksums,
 } from '../../build/package/layout.mjs';
 import { prependLoaderPath } from '../../build/sdk-checks/packages.mjs';
+import { elfHeader, fixtureNativeTools } from './fixtures/elf.mjs';
 
 const tmp = (t, prefix) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -81,7 +82,11 @@ const PRUNED_PYTHON = [
 function fakeHostSdk(root) {
   put(root + '/LICENSE', 'license');
   put(root + '/envsetup.sh', 'export CANGJIE_HOME=fixture\n');
-  put(root + '/bin/cjc', '#!/bin/sh\n');
+  for (const rel of [
+    'bin/cjc',
+    'runtime/lib/linux_x86_64_cjnative/libcangjie-runtime.so',
+    'third_party/llvm/lib/libLLVM-15.so',
+  ]) put(root + '/' + rel, elfHeader());
   put(root + '/share/cjcj/cjo/.build-logs/build.log', 'log');
   put(root + '/share/cjcj/cjo/compiler_unittest@cjcj/x.cjo', 'cjo');
   put(root + '/share/cjcj/runtime_shim/cjc_runtime_config.o', 'obj');
@@ -106,7 +111,7 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   fakeHostSdk(source);
   const result = spawnSync(
     process.execPath,
-    [repo + '/build/package-sdk.mjs', '--sdk', source, '--platform', 'linux-x64', '--version', '1.0.0', '--out', dir + '/dist'],
+    [...fixtureNativeTools(dir), repo + '/build/package-sdk.mjs', '--sdk', source, '--platform', 'linux-x64', '--version', '1.0.0', '--out', dir + '/dist'],
     { encoding: 'utf8' },
   );
   assert.equal(result.status, 0, result.stderr);
@@ -158,12 +163,41 @@ test('package-sdk fails closed when a per-host stdx release target has no stdx i
     put(cross + '/' + rel, rel);
   const result = spawnSync(
     process.execPath,
-    [repo + '/build/package-sdk.mjs', '--sdk', source, '--target', 'linux-x64', '--cross-dir', cross, '--version', '1.0.0', '--out', dir + '/dist'],
+    [...fixtureNativeTools(dir), repo + '/build/package-sdk.mjs', '--sdk', source, '--target', 'linux-x64', '--cross-dir', cross, '--version', '1.0.0', '--out', dir + '/dist'],
     { encoding: 'utf8' },
   );
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /stdx install is missing linux_x86_64_cjnative\/static\/stdx/);
 });
+
+test('Linux packaging rejects an incompatible ELF before writing the SDK archive', (t) => {
+  const dir = tmp(t, 'pkg-glibc-');
+  const sdk = dir + '/host-sdk';
+  fakeHostSdk(sdk);
+  put(sdk + '/lib/linux_x86_64_cjnative/too-new.so', elfHeader());
+  const result = spawnSync(process.execPath, [
+    ...fixtureNativeTools(dir), repo + '/build/package-sdk.mjs',
+    '--sdk', sdk, '--platform', 'linux-x64', '--version', '1.0.0', '--out', dir + '/dist',
+  ], { encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /lib\/linux_x86_64_cjnative\/too-new\.so requires GLIBC_2\.38/);
+  assert.deepEqual(fs.readdirSync(dir + '/dist'), []);
+});
+
+for (const mode of ['smoke', 'installed']) {
+  test(`Linux SDK ${mode} checks the installed runtime anchor`, (t) => {
+    const dir = tmp(t, 'sdk-glibc-');
+    const sdk = dir + '/host-sdk';
+    fakeHostSdk(sdk);
+    fs.unlinkSync(sdk + '/runtime/lib/linux_x86_64_cjnative/libcangjie-runtime.so');
+    const result = spawnSync(process.execPath, [
+      ...fixtureNativeTools(dir), repo + '/build/test-sdk.mjs',
+      '--sdk', sdk, '--platform', 'linux-x64', '--mode', mode,
+    ], { encoding: 'utf8', env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir } });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /required anchor runtime\/lib\/linux_x86_64_cjnative\/libcangjie-runtime\.so was not scanned/);
+  });
+}
 
 test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', (t) => {
   const forbidden = [
