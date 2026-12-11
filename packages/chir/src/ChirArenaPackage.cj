@@ -10,6 +10,7 @@ public class ChirArenaPackage {
     public let globals = ArrayList<GlobalId>()
     public let definitions = ArrayList<DefId>()
     public let srcCodeImportedFuncs = ArrayList<FuncId>()
+    let localFrozenFuncs = HashSet<FuncId>()
     public let srcCodeImportedVars = ArrayList<GlobalId>()
     public let initFuncsForConstVar = ArrayList<FuncId>()
     public let maybeUnreachable = HashMap<UInt64, ExprId>()

@@ -1045,6 +1045,13 @@ public class ArenaAST2CHIR {
         initializerBodies.clear()
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C FunctionBodies")) {
             TranslateFunctionBodies(arena, bodies, workers)
+            if (chirOptOverO2) {
+                for ((decl, fn, _) in bodies) {
+                    if (let Some(funcDecl) <- (decl as AstFuncDecl) && funcDecl.isFrozen) {
+                        arena.localFrozenFuncs.add(types.ImportFunctionDecl(fn))
+                    }
+                }
+            }
         }
         var missingBodies = 0i64
         var missingUserBodies = 0i64

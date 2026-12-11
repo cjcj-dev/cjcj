@@ -104,6 +104,8 @@ public class ArenaFunctionInline {
     private let pkg: ChirArenaPackage
     private let policy: ArenaInlinePolicy
     private let forced: HashSet<FuncId>
+    private let frozen: HashSet<FuncId>
+    private let tinyMethods = HashSet<FuncId>()
     private let effects = ArenaOptEffectMap()
     private let concreteTypes: Array<Bool>
     private let graph: ArenaCallGraph
@@ -114,21 +116,31 @@ public class ArenaFunctionInline {
         this.policy = policy
         this.jobs = jobs
         forced = HashSet<FuncId>(policy.alwaysInline)
+        frozen = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
+        for (id in pkg.localFrozenFuncs) { frozen.add(id) }
         concreteTypes = ArenaInlineConcreteTypes(pkg.typeArena)
         graph = ArenaCallGraph(pkg, directOnly: true, jobs: jobs)
     }
 
     public func GetEffectMap(): ArenaOptEffectMap { effects }
+    public func GetTinyMethods(): HashSet<FuncId> { tinyMethods }
 
     public func RunOnPackage(): Int64 {
         let types = pkg.typeArena
         let bodies = pkg.SnapshotBodies()
         let preserve = Array<Bool>(Int64(types.FunctionCount()), repeat: false)
+        let small = Array<Bool>(preserve.size, repeat: false)
         types.WithReadOnlyTypes({ =>
-            ArenaForEachFunction(pkg, jobs, { id, body => preserve[Int64(id)] = HasThrowBoundary(id, body) })
+            ArenaForEachFunction(pkg, jobs, { id, body =>
+                let row = types.ReadFunction(id)
+                preserve[Int64(id)] = HasThrowBoundary(id, body)
+                small[Int64(id)] = row.owner != ARENA_INVALID_ID && row.kind == UInt8(FuncKindIndex(FuncKind.DEFAULT)) &&
+                    !ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.STATIC) && FitsInlineSize(body, 8, countDebug: false)
+            })
         })
         for (i in 0..preserve.size) {
             if (preserve[i]) { ArenaSetFuncAttr(types, UInt32(i), Attribute.NO_INLINE) }
+            if (small[i]) { tinyMethods.add(UInt32(i)) }
         }
 
         var changed = 0i64
@@ -153,8 +165,15 @@ public class ArenaFunctionInline {
                     return
                 }
                 var budgetCount = 0i64
-                for (expr in 0..body.ExprCount()) {
-                    let (didInline, counted) = TryInlineInternal(body, expr, budgetCount, false,
+                // A copied Array constructor exposes the callback loop only after substitution.
+                // Revisit those helper calls without chasing arbitrary newly direct call edges.
+                let originalEnd = body.ExprCount()
+                var expr = 0u32
+                while (expr < body.ExprCount()) {
+                    let current = expr
+                    expr++
+                    if (current >= originalEnd && !IsArrayInitializerCall(body, current)) { continue }
+                    let (didInline, counted) = TryInlineInternal(body, current, budgetCount, false,
                         localEffects: Some(local), waveBodies: Some(bodies))
                     if (didInline) {
                         results[index]++
@@ -226,6 +245,20 @@ public class ArenaFunctionInline {
         TryInlineInternal(body, expr, count, force, localEffects: localEffects)[0]
     }
 
+    // Account for the body after inlining its dependencies as well as the
+    // original accessor size. Only the newly devirtualized edge is revisited.
+    func TryInlineDevirtualizedTiny(body: ChirFuncArena, expr: ExprId, original: HashSet<FuncId>,
+        localEffects: ArenaOptEffectMap): Bool {
+        if (body.IsDeleted(expr)) { return false }
+        let callee = body.Operand(expr, 0)
+        if (ArenaValueTag(callee) != ARENA_FUNCTION) { return false }
+        let target = body.ReadValue(callee).meta
+        if (!original.contains(target)) { return false }
+        let source = pkg.GetBody(target) ?? return false
+        return FitsInlineSize(source, 64, countDebug: false) &&
+            TryInline(body, expr, force: true, localEffects: Some(localEffects))
+    }
+
     private func TryInlineInternal(body: ChirFuncArena, expr: ExprId, count: Int64, force: Bool,
         localEffects!: Option<ArenaOptEffectMap> = None,
         waveBodies!: Option<Array<Option<ChirFuncArena>>> = None): (Bool, Bool) {
@@ -248,12 +281,17 @@ public class ArenaFunctionInline {
         let row = types.ReadFunction(target)
         if (row.signature == ARENA_INVALID_ID || Blacklisted(types, row)) { return (false, false) }
         let parent = body.ReadBlock(body.ReadLink(expr).parent)
-        if (parent.exprCount >= 10000 || (parent.lastExpr != ARENA_INVALID_ID &&
-            ArenaExprKind(body.ReadExpr(parent.lastExpr).kind) == ExprKind.RAISE_EXCEPTION)) { return (false, false) }
-        let unlimited = force || forced.contains(target) || Whitelisted(types, row)
-        if (!unlimited) {
-            if (count >= 20 || !WithinCost(source, row, body, expr)) { return (false, false) }
-        }
+        if (parent.lastExpr != ARENA_INVALID_ID &&
+            ArenaExprKind(body.ReadExpr(parent.lastExpr).kind) == ExprKind.RAISE_EXCEPTION) { return (false, false) }
+        let largeBlock = parent.exprCount >= 10000
+        if (largeBlock && !FitsInlineSize(source, 8, countDebug: false)) { return (false, false) }
+        let arrayInitializer = ArenaOptFunctionNamed(types, row, "std.core", "", "arrayInitByFunction")
+        if (arrayInitializer && !HasDirectCallback(source, body, expr)) { return (false, false) }
+        let optimizeSize = enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.Os)
+        let unlimited = force || forced.contains(target) || Whitelisted(source, row) ||
+            (!optimizeSize && FitsInlineSize(source, if (frozen.contains(target)) { 16 } else { 8 }, countDebug: false))
+        if (!unlimited && (count >= (if (optimizeSize) { 20 } else { 64 }) ||
+            !WithinCost(source, row, body, expr))) { return (false, false) }
         let root = source.RootGroup()
         if (root == ARENA_INVALID_ID) { return (false, false) }
         let group = source.ReadGroup(root)
@@ -261,8 +299,9 @@ public class ArenaFunctionInline {
         if (group.paramLen + 1 != body.FirstSuccessor(expr)) { return (false, false) }
         let expansion = ArenaInlineExpansion(types, body, expr, source, concreteTypes)
         if (!expansion.Prepare()) { return (false, false) }
+        if (largeBlock && !expansion.CanInlineStraightLine()) { return (false, false) }
         if (localEffects.isNone()) { pkg.MarkGlobalUsesDirty() }
-        expansion.Run()
+        expansion.Run(straightLine: largeBlock)
         if (let Some(local) <- localEffects) {
             local.Record(target, body.FunctionId())
         } else {
@@ -551,8 +590,7 @@ public class ArenaFunctionInline {
             fn.kind == UInt8(FuncKindIndex(FuncKind.MACRO_FUNC)) ||
             fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
             fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY))) { return true }
-        if (ArenaOptFunctionNamed(types, fn, "std.core", "Future", "init") ||
-            ArenaOptFunctionNamed(types, fn, "std.core", "", "arrayInitByFunction")) { return true }
+        if (ArenaOptFunctionNamed(types, fn, "std.core", "Future", "init")) { return true }
         if (fn.packageName == ARENA_INVALID_ID || fn.sourceName == ARENA_INVALID_ID) { return false }
         let name = types.ReadString(fn.sourceName)
         let pkgName = types.ReadString(fn.packageName)
@@ -560,7 +598,8 @@ public class ArenaFunctionInline {
             (pkgName == "std.overflow" && (name == "wrappingShl" || name == "wrappingShr"))
     }
 
-    private func Whitelisted(types: ChirTypeReader, fn: FuncSlot): Bool {
+    private func Whitelisted(body: ChirFuncArena, fn: FuncSlot): Bool {
+        let types = body.Types()
         if (fn.kind == UInt8(FuncKindIndex(FuncKind.INSTANCEVAR_INIT)) ||
             ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.OBJ_C_FOREIGN)) { return true }
         if (fn.owner == ARENA_INVALID_ID || fn.sourceName == ARENA_INVALID_ID || fn.packageName == ARENA_INVALID_ID) {
@@ -570,7 +609,9 @@ public class ArenaFunctionInline {
         if (def.sourceName == ARENA_INVALID_ID) { return false }
         let name = types.ReadString(fn.sourceName)
         match ((types.ReadString(fn.packageName), types.ReadString(def.sourceName))) {
-            case ("std.core", "Array") => ["get", "set", "[]", "copyTo"].contains(name)
+            case ("std.core", "Array") =>
+                ["get", "set", "[]", "copyTo"].contains(name) || (ArenaIsConstructorFunc(fn) && FitsInlineSize(body, 96))
+            case ("std.core", "Option") => ["getOrThrow", "isSome", "isNone", "getOrDefault"].contains(name)
             case ("std.core", "Rune") => name == "utf8Size"
             case ("std.core", "String") => name == "[]"
             case ("std.collection", "ArrayList") =>
@@ -590,19 +631,32 @@ public class ArenaFunctionInline {
             for (i in 0..(max(1u32, signature.argLen) - 1)) {
                 if (ArenaOptKind(types, types.TypeArgument(fn.signature, i), TypeKind.TYPE_FUNC)) {
                     threshold = 40
-                    if (singleCaller && HasDirectCallback(body, caller, call)) { threshold = 96 }
+                    if (HasDirectCallback(body, caller, call)) { threshold = 96 }
                     break
                 }
             }
         }
+        return FitsInlineSize(body, threshold)
+    }
+
+    private func FitsInlineSize(body: ChirFuncArena, threshold: Int64, countDebug!: Bool = true): Bool {
         var size = 0i64
         for (id in 0..body.ExprCount()) {
-            if (!body.IsDeleted(id) && ArenaExprKind(body.ReadExpr(id).kind) != ExprKind.LAMBDA) {
+            if (!body.IsDeleted(id) && (countDebug || ArenaKind(body, id) != ExprKind.DEBUGEXPR)) {
                 size++
                 if (size > threshold) { return false }
             }
         }
         return true
+    }
+
+    private func IsArrayInitializerCall(body: ChirFuncArena, expr: ExprId): Bool {
+        if (body.IsDeleted(expr)) { return false }
+        let kind = ArenaKind(body, expr)
+        if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return false }
+        let callee = body.Operand(expr, 0)
+        return ArenaValueTag(callee) == ARENA_FUNCTION && ArenaOptFunctionNamed(body.Types(),
+            body.Types().ReadFunction(body.ReadValue(callee).meta), "std.core", "", "arrayInitByFunction")
     }
 
     private func HasDirectCallback(body: ChirFuncArena, caller: ChirFuncArena, call: ExprId): Bool {
@@ -613,11 +667,13 @@ public class ArenaFunctionInline {
         let params = ArenaSpan(start: group.paramStart, len: group.paramLen)
         for (i in 0..group.paramLen) {
             let actual = caller.Operand(call, i + 1)
-            if (ArenaValueTag(actual) != ARENA_FUNCTION) { continue }
+            let actualRow = caller.ReadValue(actual)
+            let def = actualRow.defExpr
+            if (ArenaValueTag(actual) != ARENA_FUNCTION &&
+                (def == ARENA_INVALID_ID || ArenaKind(caller, def) != ExprKind.LAMBDA)) { continue }
             let formal = body.IdAt(params, i)
             let param = body.ReadValue(formal)
-            if (param.typeId != caller.ReadValue(actual).typeId ||
-                !ArenaOptKind(body.Types(), param.typeId, TypeKind.TYPE_FUNC)) { continue }
+            if (!ArenaOptKind(body.Types(), param.typeId, TypeKind.TYPE_FUNC)) { continue }
             // A direct application after substitution avoids allocating the callback
             // environment and gives LLVM a visible target, even inside a loop.
             for (j in 0..param.userLen) {
@@ -900,17 +956,30 @@ class ArenaInlineExpansion {
         return true
     }
 
-    func Run(): Unit {
+    func CanInlineStraightLine(): Bool {
+        if (throwing || used || source.returnValue != ARENA_INVALID_ID || source.blockLen != 1) { return false }
+        let block = src.ReadBlock(source.entry)
+        if (block.predLen != 0 || block.lastExpr == ARENA_INVALID_ID || (block.flags & ARENA_LANDING_PAD) != 0 ||
+            ArenaKind(src, block.lastExpr) != ExprKind.EXIT) { return false }
+        var expr = block.firstExpr
+        while (expr != ARENA_INVALID_ID) {
+            if (src.OwnedGroups(expr).len != 0) { return false }
+            expr = src.ReadLink(expr).next
+        }
+        return true
+    }
+
+    func Run(straightLine!: Bool = false): Unit {
         dst.Unfreeze()
         let callRow = dst.ReadExpr(call)
         let callerBlock = dst.ReadLink(call).parent
         let targetGroup = dst.ReadBlock(callerBlock).group
-        let continuation = dst.CreateBlock(targetGroup)
+        let continuation = if (straightLine) { ARENA_INVALID_ID } else { dst.CreateBlock(targetGroup) }
         let entry = dst.CreateBlock(targetGroup)
         let handler = if (throwing) { dst.Operand(call, dataEnd + 1) } else { ARENA_INVALID_ID }
         if (throwing) {
             dst.AppendExpr(continuation, ExprKind.GOTO, [dst.Operand(call, dataEnd)], loc: callRow.packedLoc)
-        } else {
+        } else if (!straightLine) {
             MoveSuffix(dst.ReadLink(call).next, continuation)
         }
         for (i in 0..source.paramLen) {
@@ -968,6 +1037,7 @@ class ArenaInlineExpansion {
             if (dst.ReadBlock(block).group != targetGroup) { continue }
             let row = dst.ReadExpr(expr)
             if (kind == ExprKind.EXIT) {
+                if (straightLine) { continue }
                 if (explicitSlot != ARENA_INVALID_ID) {
                     dst.InsertBefore(expr, ExprKind.STORE, [dst.Operand(expr, 0), explicitSlot], loc: row.packedLoc)
                 }
@@ -975,6 +1045,19 @@ class ArenaInlineExpansion {
             } else if (throwing) {
                 RedirectThrow(expr, kind, handler, targetGroup)
             }
+        }
+        if (straightLine) {
+            // Move the cloned body rather than the potentially huge caller suffix.
+            dst.RemoveExpr(dst.ReadBlock(entry).lastExpr)
+            var expr = dst.ReadBlock(entry).firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                let next = dst.ReadLink(expr).next
+                dst.MoveExpr(expr, callerBlock, before: call)
+                expr = next
+            }
+            dst.RemoveBlock(entry)
+            dst.RemoveExpr(call)
+            return
         }
         if (used) {
             let replacement = ResultAt(continuation, callRow.packedLoc)

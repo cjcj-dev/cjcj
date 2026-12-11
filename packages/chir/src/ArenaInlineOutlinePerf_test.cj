@@ -404,43 +404,69 @@ class ArenaInlineOutlinePerfTest {
         arrIdx.Exit(arrIdx.entry, args: [arrIdx.params[1]])
         arrIdx.Verify()
 
-        let small = f.Fn("smallId", params: [f.int], ret: f.int)
-        small.Exit(small.entry, args: [small.params[0]])
-        small.Verify()
+        let ordinary = f.Fn("ordinaryId", params: [f.int], ret: f.int)
+        for (i in 0..9) {
+            let literal = ArenaOptLiteral(ordinary.body, f.int, LiteralKind.INT, bits: UInt64(i))
+            ordinary.body.AppendExpr(ordinary.entry, ExprKind.CONSTANT, [literal], result: ordinary.Value(f.int))
+        }
+        ordinary.Exit(ordinary.entry, args: [ordinary.params[0]])
+        ordinary.Verify()
 
-        // 22 whitelisted Array.[] calls + 2 ordinary smallId calls: all 24 must inline.
+        // The 66 whitelisted calls leave room for both ordinary calls.
         let caller = f.Fn("caller", params: [arrayTy, f.int], ret: f.int)
         var cur = caller.params[1]
-        for (_ in 0..22) {
+        for (_ in 0..66) {
             let next = caller.Value(f.int)
             let _ = caller.Apply(caller.entry, arrIdx.id, args: [caller.params[0], cur], result: next)
             cur = next
         }
         for (_ in 0..2) {
             let next = caller.Value(f.int)
-            let _ = caller.Apply(caller.entry, small.id, args: [cur], result: next)
+            let _ = caller.Apply(caller.entry, ordinary.id, args: [cur], result: next)
             cur = next
         }
         caller.Exit(caller.entry, args: [cur])
         caller.Verify()
 
-        // Control: 22 non-whitelisted calls in one caller still hit the 20-inline cap.
+        // The same ordinary callee hits the 64-inline cap on its own.
         let capped = f.Fn("capped", params: [f.int], ret: f.int)
         var ccur = capped.params[0]
-        for (_ in 0..22) {
+        for (_ in 0..66) {
             let next = capped.Value(f.int)
-            let _ = capped.Apply(capped.entry, small.id, args: [ccur], result: next)
+            let _ = capped.Apply(capped.entry, ordinary.id, args: [ccur], result: next)
             ccur = next
         }
         capped.Exit(capped.entry, args: [ccur])
         capped.Verify()
 
         let total = ArenaFunctionInline(f.pkg).RunOnPackage()
-        @Expect(total, 44)
+        @Expect(total, 132)
         @Expect(caller.Count(ExprKind.APPLY), 0)
         @Expect(capped.Count(ExprKind.APPLY), 2)
         caller.Verify()
         capped.Verify()
+    }
+
+    @TestCase
+    func tinyVoidCallInlinesInsideALargeBlock(): Unit {
+        let f = OptPackageFixture()
+        let tiny = f.Fn("tiny")
+        tiny.Exit(tiny.entry)
+        tiny.Verify()
+
+        let caller = f.Fn("caller")
+        let literal = ArenaOptLiteral(caller.body, f.int, LiteralKind.INT, bits: 1)
+        for (_ in 0..10000) {
+            caller.body.AppendExpr(caller.entry, ExprKind.CONSTANT, [literal], result: caller.Value(f.int))
+        }
+        caller.Apply(caller.entry, tiny.id)
+        caller.Exit(caller.entry)
+        caller.Verify()
+
+        @Expect(ArenaFunctionInline(f.pkg).RunOnPackage(), 1)
+        @Expect(caller.Count(ExprKind.APPLY), 0)
+        @Expect(caller.Count(ExprKind.GOTO), 0)
+        caller.Verify()
     }
 
     @TestCase

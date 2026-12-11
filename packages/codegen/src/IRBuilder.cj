@@ -4442,11 +4442,17 @@ public class IRBuilder2 <: Resource {
         }
         CheckNoWriteBarrierRec()
         let call = CreateIntrinsicCallNoInvoke(name, ArrayList<LLVMTypeRef>(), args)
-        if (isOrdinary && !call.isNull() && GetCGContext().IsProvenHeapSlot(fieldPtr) &&
-            (GetPointerAddressSpace(fieldPtr) ?? 0u32) == 1u32 && IsProvenManagedHeapBase(baseObj)) {
-            LLVMSetInstructionMetadata(GetLLVMContext(), call, "cj.heap.slot", GetCGContext().GetEmptyMDTuple())
-        }
+        if (isOrdinary) { SetHeapSlotMetadata(call, baseObj, fieldPtr) }
         return call
+    }
+
+    private func SetHeapSlotMetadata(call: LLVMValueRef, owner: LLVMValueRef, slot: LLVMValueRef): Unit {
+        if (call.isNull() || !GetCGContext().IsProvenHeapSlot(slot)) { return }
+        let base = StripSameAddrSpacePointerOffsets(slot, 1u32)
+        if (base.isNull() ||
+            base.toUIntNative() != StripSameAddrSpacePointerOffsets(owner, 1u32).toUIntNative() ||
+            !IsProvenManagedHeapBase(base)) { return }
+        LLVMSetInstructionMetadata(GetLLVMContext(), call, "cj.heap.slot", GetCGContext().GetEmptyMDTuple())
     }
 
     public func CallGCWriteStaticRef(value: LLVMValueRef, place: LLVMValueRef): LLVMValueRef {
@@ -4657,10 +4663,7 @@ public class IRBuilder2 <: Resource {
         args.add(CreatePointerCast(baseObject, refTy, name: "gcread.ref.base"))
         args.add(CreatePointerCast(place, refPlaceTy, name: "gcread.ref.place"))
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.ref", ArrayList<LLVMTypeRef>(), args, name: "gcread.ref")
-        if (!call.isNull() && GetCGContext().IsProvenHeapSlot(place) &&
-            (GetPointerAddressSpace(place) ?? 0u32) == 1u32 && IsProvenManagedHeapBase(baseObject)) {
-            LLVMSetInstructionMetadata(GetLLVMContext(), call, "cj.heap.slot", GetCGContext().GetEmptyMDTuple())
-        }
+        SetHeapSlotMetadata(call, baseObject, place)
         return call
     }
 
@@ -4792,6 +4795,7 @@ public class IRBuilder2 <: Resource {
         CheckNoWriteBarrierRec()
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcwrite.struct", overloadedTypes, args)
         SetAggTypeMetadata(call, structType)
+        SetHeapSlotMetadata(call, baseObject, dest)
         return call
     }
 
@@ -4865,6 +4869,7 @@ public class IRBuilder2 <: Resource {
         fixedArgs.add(CreateZExtOrTrunc(sizeValue, i64Type, name: "gcwrite.agg.size"))
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcwrite.struct", overloadedTypes, fixedArgs)
         SetAggTypeMetadata(call, structType)
+        SetHeapSlotMetadata(call, args[0], args[1])
         return call
     }
 
@@ -4889,6 +4894,7 @@ public class IRBuilder2 <: Resource {
         args.add(size)
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, args)
         SetAggTypeMetadata(call, structType)
+        SetHeapSlotMetadata(call, baseObject, source)
         return call
     }
 
@@ -4920,6 +4926,7 @@ public class IRBuilder2 <: Resource {
         fixedArgs.add(CreateZExtOrTrunc(args[3], i64Type, name: "gcread.agg.size"))
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, fixedArgs)
         SetAggTypeMetadata(call, structType)
+        SetHeapSlotMetadata(call, args[1], args[2])
         return call
     }
 
@@ -6271,11 +6278,22 @@ public class IRBuilder2 <: Resource {
         let _ = CreateUnreachable()
     }
 
-    // Global declarations retain the cache address; runtime consumers get a
-    // normal String value read through the mutable root's aggregate barrier.
+    // Every module literal slices the same managed array. Referent identity
+    // stays fixed, while the static root itself can be updated by ZGC.
     private func ReadStringLiteralCache(cache: LLVMValueRef): LLVMValueRef {
         if (GetInsertBlock().isNull()) { return cache }
-        return CreateLoad(GetCGContext().GetCjStringType(), cache)
+        let ctx = GetCGContext()
+        let layout = ctx.GetCjStringType()
+        let backing = CallGCReadStaticRef(ctx.GetOrCreateCjStringBacking(cgMod.GetLLVMModule().getOrThrow()))
+        let value = CreateEntryAlloca(layout, name: "string.literal")
+        CreateStore(backing, CreateStructGEP(layout, value, 0u32))
+        for (index in 1u32..3u32) {
+            let field = CreateStructGEP(layout, cache, index)
+            let loaded = CreateLoad(unsafe { LLVMStructGetTypeAtIndex(layout, index) }, field)
+            LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "invariant.load", ctx.GetEmptyMDTuple())
+            CreateStore(loaded, CreateStructGEP(layout, value, index))
+        }
+        return value
     }
 
     private func CreateLocalStringLiteral(value: String): LLVMValueRef {
@@ -6349,7 +6367,7 @@ public class IRBuilder2 <: Resource {
                 addAttribute(result, CJGLOBAL_VALUE_ATTR)
                 LLVMSetLinkage(result, LLVMLinkageValue(LLVMLinkage.Private))
             }
-            cgCtx.AddCJString(cjStringName, value)
+            cgCtx.AddCJString(cjStringName, value, privateLiteral: true)
             return ReadStringLiteralCache(result)
         }
         throw IllegalStateException("cannot create string literal without an LLVM module")

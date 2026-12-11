@@ -116,11 +116,18 @@ private func InitializeOneCjStringLiteral(irBuilder: IRBuilder2, moduleHandle: L
     if (globalValue.isNull()) { return }
     let pos = offsets.get(cjStringContent).getOrThrow()
     let stringType = irBuilder.GetCGContext().GetCjStringType()
-    // Publish only a complete slice; the reference leaf uses the normal global barrier.
-    irBuilder.CreateStore(irBuilder.GetInt32(pos),
-        irBuilder.CreateStructGEP(stringType, globalValue, 1u32))
-    irBuilder.CreateStore(irBuilder.GetInt32(cjStringContent.size),
-        irBuilder.CreateStructGEP(stringType, globalValue, 2u32))
+    let start = irBuilder.GetInt32(pos)
+    let size = irBuilder.GetInt32(cjStringContent.size)
+    if (irBuilder.GetCGContext().IsPrivateCjString(cjStringName)) {
+        // invariant.load requires these fields to have the same value even
+        // before the package initializer. Only the GC root is published there.
+        let nullRef = unsafe { LLVMConstNull(LLVMStructGetTypeAtIndex(stringType, 0u32)) }
+        let initializer = TypeInfoConstStruct(stringType, ArrayList<LLVMValueRef>([nullRef, start, size]))
+        unsafe { LLVMSetInitializer(globalValue, initializer) }
+    } else {
+        irBuilder.CreateStore(start, irBuilder.CreateStructGEP(stringType, globalValue, 1u32))
+        irBuilder.CreateStore(size, irBuilder.CreateStructGEP(stringType, globalValue, 2u32))
+    }
     let refSlot = irBuilder.CreateStructGEP(stringType, globalValue, 0u32)
     let cgMod = irBuilder.GetCGModule()
     let chirContext = irBuilder.GetCGContext().GetCHIRBuilder().context
@@ -168,6 +175,10 @@ private func EmitCjStringMaterializationBody(cgMod: CGModule, irBuilder: IRBuild
     // No derived payload address survives a call that may collect.
     for ((name, content) in cjStrings) {
         InitializeOneCjStringLiteral(irBuilder, moduleHandle, array, rawArrayTy, offsets, name, content)
+    }
+    let backing = cgMod.GetCGContext().GetCjStringBacking()
+    if (!backing.isNull()) {
+        let _ = irBuilder.CallGCWriteStaticRef(array, backing)
     }
 }
 

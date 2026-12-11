@@ -933,8 +933,11 @@ private class ArenaClosureConversionPass {
         defaults: HashMap<ValId, ArrayList<ValId>>): Bool {
         let value = body.ReadExpr(lambda).result
         let sig = ValueType(body, value)
+        // AST lowering also sets the local-function flag on lambda literals.
+        // Named local functions keep their separate linkage and defaults.
+        let namedLocal = (Word(body, lambda, 3) & 1) != 0 && Name(UInt32(Word(body, lambda, 2))) != "$lambda"
         if (!InlineSignature(sig) || defaults.contains(value) || ArenaSpan.Unpack(Word(body, lambda, 4)).len != 0 ||
-            Word(body, lambda, 5) != UInt64(ARENA_INVALID_ID) || (Word(body, lambda, 3) & 1) != 0) {
+            Word(body, lambda, 5) != UInt64(ARENA_INVALID_ID) || namedLocal) {
             return false
         }
         let lambdaGroup = body.IdAt(body.OwnedGroups(lambda), 0)

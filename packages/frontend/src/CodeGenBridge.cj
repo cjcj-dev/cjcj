@@ -519,6 +519,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     // Incremental effect maps do not track dependencies on subtype hierarchies.
     let devirtualize = !options.enIncrementalCompilation &&
         options.IsOptimizationExisted(OptimizationFlag.DEVIRTUALIZATION)
+    var tinyMethods: Option<HashSet<FuncId>> = None
     let closedWorld = options.outputMode == OutputMode.EXECUTABLE
     small.RunUnit2Void()
     if (optimize) {
@@ -534,6 +535,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     if (options.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)) {
         let inliner = ArenaFunctionInline(arena, policy: ArenaInlinePolicy(optimizationLevel: options.optimizationLevel), jobs: jobs)
         inliner.RunOnPackage()
+        if (devirtualize && optimize) { tinyMethods = Some(inliner.GetTinyMethods()) }
         small.GetEffectMap().Merge(inliner.GetEffectMap())
         dump("FunctionInline")
         if (mergeBlocks) { small.RunMergeBlocks() }
@@ -570,7 +572,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     }
     if (devirtualize) {
         let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena,
-            closedWorld: closedWorld, jobs: jobs, inlineFrozen: true)
+            closedWorld: closedWorld, jobs: jobs, inlineFrozen: true, tinyMethods: tinyMethods)
         if (hadCandidates) { dump("Devirtualization") }
     }
     if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) {

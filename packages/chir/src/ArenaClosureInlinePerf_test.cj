@@ -79,7 +79,8 @@ private class ClosureInlineFixture {
         body.SetGroupEntry(group, entry)
         let name = UInt64(types.strings.Intern("_CLinitElement"))
         let value = Value(body, block, ExprKind.LAMBDA, [], callback,
-            payload: [UInt64(callback), name, name, 0u64, 0u64, inlineAbsent, inlineAbsent])
+            payload: [UInt64(callback), name, UInt64(types.strings.Intern("$lambda")), 1u64,
+                0u64, inlineAbsent, inlineAbsent])
         body.SetOwnedGroups(body.ReadValue(value).defExpr, [group])
         let param = body.CreateValue(ARENA_PARAMETER, int, meta: 0)
         body.SetGroupParameters(group, [param])
@@ -174,6 +175,73 @@ private class ClosureInlineFixture {
 
 @Test
 class ArenaClosureInlinePerfTest {
+    @TestCase
+    func smallAndFrozenCallsDoNotConsumeCallerBudget(): Unit {
+        let f = ClosureInlineFixture()
+        let (medium, mediumEntry, mediumArgs) = f.Function("medium", [f.int], f.int)
+        let (tiny, tinyEntry, tinyArgs) = f.Function("getter", [f.int], f.int)
+        let (frozen, frozenEntry, frozenArgs) = f.Function("frozen", [f.int], f.int, pkgName: "dependency")
+        let (option, optionEntry, optionArgs) = f.Function("getOrThrow", [f.int], f.int,
+            pkgName: "std.core", owner: f.Owner("Option"))
+        f.pkg.srcCodeImportedFuncs.add(frozen.FunctionId())
+        for ((body, entry, value, count) in [(medium, mediumEntry, mediumArgs[0], 5),
+            (tiny, tinyEntry, tinyArgs[0], 0), (frozen, frozenEntry, frozenArgs[0], 5),
+            (option, optionEntry, optionArgs[0], 12)]) {
+            var sum = value
+            for (_ in 0..count) {
+                let one = f.Int(body, entry, 1)
+                sum = f.Value(body, entry, ExprKind.ADD, [sum, one], f.int, payload: [2u64])
+            }
+            f.Exit(body, entry, sum)
+        }
+        let (caller, entry, args) = f.Function("manyCalls", [f.int], f.int)
+        var sum = args[0]
+        for (_ in 0..70) {
+            sum = f.Value(caller, entry, ExprKind.APPLY, [f.Ref(caller, medium), sum], f.int, payload: inlineApply)
+        }
+        for (callee in [tiny, frozen, option]) {
+            sum = f.Value(caller, entry, ExprKind.APPLY, [f.Ref(caller, callee), sum], f.int, payload: inlineApply)
+        }
+        f.Exit(caller, entry, sum)
+
+        ArenaFunctionInline(f.pkg).RunOnPackage()
+
+        let calls = f.Instructions(caller, ExprKind.APPLY)
+        @Expect(calls.size, 6)
+        @Expect(calls.filter({ call => caller.ReadValue(caller.Operand(call, 0)).meta != medium.FunctionId() }).size, 0)
+        ChirArenaVerifier.Verify(caller)
+    }
+
+    @TestCase
+    func twoArrayConstructorWrappersExposeCallbacksAtEachCaller(): Unit {
+        let f = ClosureInlineFixture()
+        let helper = f.ArrayHelper()
+        let (array, arrayEntry, arrayArgs) = f.Function("init", [f.raw, f.callback], f.raw,
+            pkgName: "std.core", owner: f.Owner("Array"))
+        let (list, listEntry, listArgs) = f.Function("init", [f.raw, f.callback], f.raw,
+            pkgName: "std.collection", owner: f.Owner("ArrayList"))
+        let (target, targetEntry, targetArgs) = f.Function("element", [f.int], f.int)
+        f.Exit(target, targetEntry, targetArgs[0])
+        for ((body, entry, args, callee) in [(array, arrayEntry, arrayArgs, helper), (list, listEntry, listArgs, array)]) {
+            let result = f.Value(body, entry, ExprKind.APPLY, [f.Ref(body, callee), args[0], args[1]], f.raw,
+                payload: inlineApply)
+            f.Exit(body, entry, result)
+        }
+        let (caller, entry, args) = f.Function("makeLists", [f.raw, f.callback], f.raw)
+        let known = f.Ref(caller, target)
+        let first = f.Value(caller, entry, ExprKind.APPLY, [f.Ref(caller, list), args[0], known], f.raw, payload: inlineApply)
+        let second = f.Value(caller, entry, ExprKind.APPLY, [f.Ref(caller, list), first, known], f.raw, payload: inlineApply)
+        let result = f.Value(caller, entry, ExprKind.APPLY, [f.Ref(caller, list), second, args[1]], f.raw, payload: inlineApply)
+        f.Exit(caller, entry, result)
+
+        ArenaFunctionInline(f.pkg).RunOnPackage()
+
+        let calls = f.Instructions(caller, ExprKind.APPLY)
+        @Expect(calls.filter({ call => caller.ReadValue(caller.Operand(call, 0)).meta == target.FunctionId() }).size, 2)
+        @Expect(calls.filter({ call => caller.ReadValue(caller.Operand(call, 0)).meta == helper.FunctionId() }).size, 1)
+        ChirArenaVerifier.Verify(caller)
+    }
+
     @TestCase
     func singleCallerWithKnownFunctionArgumentEliminatesIndirectCall(): Unit {
         for (known in [true, false]) {

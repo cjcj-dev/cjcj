@@ -83,6 +83,7 @@ public class CGContext {
     private let genericTypeWithUpperBoundsMap: HashMap<String, ArrayList<ArrayList<String>>> =
         HashMap<String, ArrayList<ArrayList<String>>>()
     private let cjStrings: HashMap<String, String> = HashMap<String, String>()
+    private let privateCjStrings = HashSet<String>()
     private let codegenAddedFuncsOrVars: HashMap<String, HashSet<String>> = HashMap<String, HashSet<String>>()
     private let llvmUsedGVs: HashSet<String> = HashSet<String>()
     private let callBasesToInline: ArrayList<(LLVMValueRef, LLVMValueRef)> = ArrayList<(LLVMValueRef, LLVMValueRef)>()
@@ -95,6 +96,7 @@ public class CGContext {
     private let nonRefBox2RefMap: HashMap<UIntNative, LLVMValueRef> = HashMap<UIntNative, LLVMValueRef>()
     private let vtableSizeMap: HashMap<CustomTypeDef, UInt16> = HashMap<CustomTypeDef, UInt16>()
     private var cjStringType: LLVMTypeRef = LLVMNullType()
+    private var cjStringBacking: LLVMValueRef = LLVMNullValue()
     private var emptyMDTuple: LLVMMetadataRef = LLVMNullMetadata()
     private var arrayLengthRange: LLVMMetadataRef = LLVMNullMetadata()
     private var coldTrueBranchWeightsMD: LLVMMetadataRef = LLVMNullMetadata()
@@ -122,6 +124,7 @@ public class CGContext {
         reflectGeneratedStaticGINames.clear()
         genericTypeWithUpperBoundsMap.clear()
         cjStrings.clear()
+        privateCjStrings.clear()
         codegenAddedFuncsOrVars.clear()
         llvmUsedGVs.clear()
         callBasesToInline.clear()
@@ -132,6 +135,7 @@ public class CGContext {
         nonRefBox2RefMap.clear()
         vtableSizeMap.clear()
         cjStringType = LLVMNullType()
+        cjStringBacking = LLVMNullValue()
         emptyMDTuple = LLVMNullMetadata()
         arrayLengthRange = LLVMNullMetadata()
         coldTrueBranchWeightsMD = LLVMNullMetadata()
@@ -314,9 +318,12 @@ public class CGContext {
         return cjStringType
     }
 
-    public func AddCJString(cjStringName: String, cjStringContent: String): Unit {
+    public func AddCJString(cjStringName: String, cjStringContent: String, privateLiteral!: Bool = false): Unit {
         cjStrings[cjStringName] = cjStringContent
+        if (privateLiteral) { privateCjStrings.add(cjStringName) }
     }
+
+    func IsPrivateCjString(name: String): Bool { return privateCjStrings.contains(name) }
 
     public func GetCJString(cjStringName: String): Option<String> {
         return cjStrings.get(cjStringName)
@@ -324,6 +331,22 @@ public class CGContext {
 
     public func GetCJStringsRef(): HashMap<String, String> {
         return cjStrings
+    }
+
+    func GetCjStringBacking(): LLVMValueRef { return cjStringBacking }
+
+    func GetOrCreateCjStringBacking(moduleHandle: LLVMModuleHandle): LLVMValueRef {
+        if (!cjStringBacking.isNull()) { return cjStringBacking }
+        let refType = CGType.GetRefType(llvmContext)
+        try (name = unsafe { LibC.mallocCString(".cjstring.backing") }.asResource()) {
+            unsafe {
+                cjStringBacking = LLVMAddGlobal(moduleHandle.raw, refType, name.value)
+                LLVMSetInitializer(cjStringBacking, LLVMConstNull(refType))
+                LLVMSetLinkage(cjStringBacking, LLVMLinkageValue(LLVMLinkage.Private))
+            }
+        }
+        addAttribute(cjStringBacking, CJGLOBAL_VALUE_ATTR)
+        return cjStringBacking
     }
 
     public func GetCJStrings(): HashMap<String, String> {

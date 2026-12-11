@@ -718,7 +718,7 @@ public class ArenaDevirtualization {
 
     public static func RunOnPackageWithCandidates(pkg: ChirArenaPackage, instantiatedOnly!: Bool = false,
         closedWorld!: Bool = false, jobs!: Int64 = Int64(GetHardwareConcurrency()),
-        inlineFrozen!: Bool = false): (Int64, Bool) {
+        inlineFrozen!: Bool = false, tinyMethods!: Option<HashSet<FuncId>> = None): (Int64, Bool) {
         let types = pkg.typeArena
         let candidates = Array<Option<ArrayList<ExprId>>>(Int64(types.FunctionCount()), repeat: None)
         types.WithReadOnlyTypes({ =>
@@ -762,6 +762,7 @@ public class ArenaDevirtualization {
         var hadCandidates = false
         let frozen = ArenaFrozenInstances(pkg)
         let callers = ArrayList<(ChirFuncArena, ArrayList<ExprId>)>()
+        let tinyCallers = ArrayList<(ChirFuncArena, ArrayList<ExprId>)>()
         for (i in 0..calls.size) {
             let edits = calls[i] ?? continue
             hadCandidates = true
@@ -770,10 +771,16 @@ public class ArenaDevirtualization {
             let body = pkg.GetBody(UInt32(i)).getOrThrow()
             ArenaOptClearWirePredecessors(pkg, body)
             let specialized = ArrayList<ExprId>()
+            let tiny = ArrayList<ExprId>()
             for (expr in edits) {
-                if (let Some(apply) <- frozen.Specialize(body, expr, tables)) { specialized.add(apply) }
+                if (let Some(apply) <- frozen.Specialize(body, expr, tables)) {
+                    specialized.add(apply)
+                } else if (let Some(methods) <- tinyMethods && methods.contains(body.ReadValue(body.Operand(expr, 0)).meta)) {
+                    tiny.add(expr)
+                }
             }
             if (!specialized.isEmpty()) { callers.add((body, specialized)) }
+            if (!tiny.isEmpty()) { tinyCallers.add((body, tiny)) }
         }
         let frozenSubtypes = HashMap<UInt64, Bool>()
         for (id in frozen.functions) {
@@ -781,7 +788,7 @@ public class ArenaDevirtualization {
             let sites = DispatchCalls(body) ?? continue
             if (let Some(edits) <- Run(body, sites, tables, summaries, closedWorld, name, frozenSubtypes)) { changed += edits.size }
         }
-        if (inlineFrozen && !callers.isEmpty()) {
+        if (inlineFrozen && (!callers.isEmpty() || !tinyCallers.isEmpty())) {
             let inliner = ArenaFunctionInline(pkg, policy: ArenaInlinePolicy(alwaysInline: frozen.functions.toArray()), jobs: jobs)
             for (id in frozen.functions) {
                 let body = pkg.GetBody(id).getOrThrow()
@@ -804,6 +811,22 @@ public class ArenaDevirtualization {
             })
             for (i in 0..edited.size) {
                 if (edited[i]) { ArenaOptClearWirePredecessors(pkg, callers[i][0]) }
+            }
+            if (let Some(methods) <- tinyMethods) {
+                // Ordinary callees can also contain edited sites. Read them
+                // serially so cloning cannot race a caller's edits.
+                for ((body, expressions) in tinyCallers) {
+                    let effects = ArenaOptEffectMap()
+                    var inlined = false
+                    for (expr in expressions) {
+                        if (inliner.TryInlineDevirtualizedTiny(body, expr, methods, effects)) { inlined = true }
+                    }
+                    if (inlined) {
+                        body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+                        body.Unfreeze()
+                        ArenaOptClearWirePredecessors(pkg, body)
+                    }
+                }
             }
         }
         if (changed != 0) { pkg.MarkGlobalUsesDirty() }

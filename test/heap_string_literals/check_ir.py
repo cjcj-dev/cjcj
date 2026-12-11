@@ -41,7 +41,9 @@ for ir in irs:
             continue
         cache_count += 1
         symbol = name[1:].strip('"')
-        check(f'{ir.name}.{symbol}.mutable', ' global ' in ' '+definition and 'zeroinitializer' in definition)
+        private_literal = "cjstring_literal" in definition or symbol.startswith("$const_cjstring.")
+        initializer = "zeroinitializer" in definition or (private_literal and "null, i32" in definition)
+        check(f'{ir.name}.{symbol}.mutable', ' global ' in ' '+definition and initializer)
         check(f'{ir.name}.{symbol}.heap_source', any(
             '@llvm.cj.gcwrite.static.ref(' in x and name in x and '%rawarray' in x
             for x in text.splitlines()))
@@ -51,9 +53,9 @@ for ir in irs:
             check(f'{ir.name}.native_bytes', re.search(r'private constant \[\d+ x i8\]', line) is not None)
             check(f'{ir.name}.native_not_root', line.split(' = ')[0][2:-1] not in '\n'.join(roots))
     if re.search(r'(?:call|invoke)[^\n]*@llvm.cj.malloc.array\([^\n]*, i64 [1-9][0-9]*, i64 1\)', text):
-        check(f'{ir.name}.payload_copy', '@llvm.memcpy.p1i8.p0i8.i64(' in text)
+        check(f'{ir.name}.payload_copy', bool(re.search(r'@llvm\.memcpy\.p1(?:i8)?\.p0(?:i8)?\.i64\(', text)))
 check('cache_input_present', cache_count > 0)
-check('native_typeinfo_control', '%TypeInfo* @"RawArray<UInt8>.ti"' in all_ir)
+check('native_typeinfo_control', bool(re.search(r'(?:%TypeInfo\*|ptr) @"RawArray<UInt8>\.ti"', all_ir)))
 check('runtime_allocator', 'CJ_MCC_NewArray8' in all_asm)
 check('runtime_static_store', 'CJ_MCC_WriteStaticRef' in all_asm)
 helpers = set(re.findall(r'define[^\n]* @([^ (]*\.cjstring\.materialize\.\d+)\(', all_ir))

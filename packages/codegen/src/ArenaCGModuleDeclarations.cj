@@ -136,6 +136,7 @@ class ArenaCGFunctionSignature {
                 AddAggregateParamAttribute(fn, realArgs[Int64(i)], layout.valueType, size: size)
             }
         }
+        SetReceiverAttributes(fn)
         if (receiverBase) {
             AddFnStringAttr(fn, STRUCT_MUT_FUNC_ATTR)
             AddFnStringAttr(fn, THIS_PARAM_HAS_BP)
@@ -144,6 +145,25 @@ class ArenaCGFunctionSignature {
             try (text = unsafe { LibC.mallocCString(name) }.asResource()) {
                 unsafe { LLVMSetValueName2(LLVMGetParam(fn, idx), text.value, UIntNative(name.size)) }
             }
+        }
+    }
+
+    private func SetReceiverAttributes(fn: LLVMValueRef): Unit {
+        if (decl.owner == ARENA_INVALID_ID || wrapped || wrapperEntry || realArgs.isEmpty() ||
+            ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.STATIC) ||
+            layouts.target.IsWasm() || layouts.target.Is32BitPointer()) { return }
+        let index = realArgs[0]
+        let raw = args[Int64(index)]
+        if (unsafe { LLVMGetTypeKind(raw) } != 12 || unsafe { LLVMGetPointerAddressSpace(raw) } != 1u32) { return }
+        let param = signature.Arg(0)
+        let receiver = if (param.kind == TypeKind.TYPE_REFTYPE) { param.Arg(0) } else { param }
+        if (receiver.kind == TypeKind.TYPE_RAWARRAY) {
+            AddDereferenceableParamAttribute(fn, index, RuntimeLayout.ArrayHeaderSize)
+        } else if (receiver.kind == TypeKind.TYPE_CLASS &&
+            !layouts.declarations.types.ReadDefinition(receiver.row.defId).isInterface) {
+            // A generic receiver may have only its header size known here.
+            let payload = layouts.Resolve(receiver).flatMap({ layout => layout.knownSize }) ?? 0i64
+            AddDereferenceableParamAttribute(fn, index, RuntimeLayout.ObjectHeaderSize + UInt64(payload))
         }
     }
 }
