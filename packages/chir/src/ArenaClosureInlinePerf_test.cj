@@ -175,6 +175,37 @@ private class ClosureInlineFixture {
 @Test
 class ArenaClosureInlinePerfTest {
     @TestCase
+    func singleCallerWithKnownFunctionArgumentEliminatesIndirectCall(): Unit {
+        for (known in [true, false]) {
+            let f = ClosureInlineFixture()
+            let (target, targetEntry, targetParams) = f.Function("identity", [f.int], f.int)
+            f.Exit(target, targetEntry, targetParams[0])
+            let (helper, helperEntry, helperParams) = f.Function("applyKnown", [f.callback, f.int], f.int)
+            var next = helperParams[1]
+            for (_ in 0..42) {
+                let one = f.Int(helper, helperEntry, 1)
+                next = f.Value(helper, helperEntry, ExprKind.ADD, [next, one], f.int, payload: [2u64])
+            }
+            let mapped = f.Value(helper, helperEntry, ExprKind.APPLY, [helperParams[0], next], f.int,
+                payload: inlineApply)
+            f.Exit(helper, helperEntry, mapped)
+            let (caller, callerEntry, callerParams) = f.Function("runApply", [f.callback, f.int], f.int)
+            let callback = if (known) { f.Ref(caller, target) } else { callerParams[0] }
+            let value = f.Value(caller, callerEntry, ExprKind.APPLY, [f.Ref(caller, helper), callback, callerParams[1]],
+                f.int, payload: inlineApply)
+            f.Exit(caller, callerEntry, value)
+
+            ArenaFunctionInline(f.pkg).RunOnPackage()
+
+            let calls = f.Instructions(caller, ExprKind.APPLY)
+            @Assert(calls.size, 1)
+            @Expect(caller.ReadValue(caller.Operand(calls[0], 0)).meta,
+                if (known) { target.FunctionId() } else { helper.FunctionId() })
+            ChirArenaVerifier.Verify(caller)
+        }
+    }
+
+    @TestCase
     func arrayInitializerAndCapturedCallbackShareCaller(): Unit {
         let f = ClosureInlineFixture()
         let helper = f.ArrayHelper()

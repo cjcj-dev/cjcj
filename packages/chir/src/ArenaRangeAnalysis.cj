@@ -892,12 +892,22 @@ public class ArenaRangeAnalysis {
                     return ArenaInterval(rank, rank)
                 }
             }
-            if (x.Single() && lhsNum.width > 1 && num.width > 1) {
+            if (lhsNum.width > 1 && num.width > 1) {
                 let strategy = ArenaOverflow(body, e)
-                let cast = lhsNum.Cast(x.lo, num, strategy)
-                if (!cast.isOverflow || strategy == OverflowStrategy.WRAPPING || strategy == OverflowStrategy.SATURATING) {
-                    let rank = num.Rank(BCHIRUInt64FromCell(cast.value))
-                    return ArenaInterval(rank, rank)
+                let low = lhsNum.Cast(x.lo, num, strategy)
+                if (x.Single()) {
+                    if (!low.isOverflow || strategy == OverflowStrategy.WRAPPING || strategy == OverflowStrategy.SATURATING) {
+                        let rank = num.Rank(BCHIRUInt64FromCell(low.value))
+                        return ArenaInterval(rank, rank)
+                    }
+                } else if (refine && !low.isOverflow) {
+                    // Exact casts preserve order over the whole interval when
+                    // both endpoints fit, including signed and unsigned changes.
+                    let high = lhsNum.Cast(x.hi, num, strategy)
+                    if (!high.isOverflow) {
+                        return ArenaInterval(num.Rank(BCHIRUInt64FromCell(low.value)),
+                            num.Rank(BCHIRUInt64FromCell(high.value)))
+                    }
                 }
             }
             return num.Top()

@@ -252,7 +252,7 @@ public class ArenaFunctionInline {
             ArenaExprKind(body.ReadExpr(parent.lastExpr).kind) == ExprKind.RAISE_EXCEPTION)) { return (false, false) }
         let unlimited = force || forced.contains(target) || Whitelisted(types, row)
         if (!unlimited) {
-            if (count >= 20 || !WithinCost(source, row)) { return (false, false) }
+            if (count >= 20 || !WithinCost(source, row, body, expr)) { return (false, false) }
         }
         let root = source.RootGroup()
         if (root == ARENA_INVALID_ID) { return (false, false) }
@@ -580,8 +580,9 @@ public class ArenaFunctionInline {
         }
     }
 
-    private func WithinCost(body: ChirFuncArena, fn: FuncSlot): Bool {
-        var threshold = if (graph.DirectCallCount(body.FunctionId()) == 1) { 24i64 } else { 20i64 }
+    private func WithinCost(body: ChirFuncArena, fn: FuncSlot, caller: ChirFuncArena, call: ExprId): Bool {
+        let singleCaller = graph.DirectCallCount(body.FunctionId()) == 1
+        var threshold = if (singleCaller) { 24i64 } else { 20i64 }
         let types = body.Types()
         if (enumIndex(policy.optimizationLevel) < enumIndex(OptimizationLevel.Os)) {
             if (ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.OPERATOR)) { threshold = 24 }
@@ -589,6 +590,7 @@ public class ArenaFunctionInline {
             for (i in 0..(max(1u32, signature.argLen) - 1)) {
                 if (ArenaOptKind(types, types.TypeArgument(fn.signature, i), TypeKind.TYPE_FUNC)) {
                     threshold = 40
+                    if (singleCaller && HasDirectCallback(body, caller, call)) { threshold = 96 }
                     break
                 }
             }
@@ -601,6 +603,32 @@ public class ArenaFunctionInline {
             }
         }
         return true
+    }
+
+    private func HasDirectCallback(body: ChirFuncArena, caller: ChirFuncArena, call: ExprId): Bool {
+        let root = body.RootGroup()
+        if (root == ARENA_INVALID_ID) { return false }
+        let group = body.ReadGroup(root)
+        if (group.paramLen + 1 != caller.FirstSuccessor(call)) { return false }
+        let params = ArenaSpan(start: group.paramStart, len: group.paramLen)
+        for (i in 0..group.paramLen) {
+            let actual = caller.Operand(call, i + 1)
+            if (ArenaValueTag(actual) != ARENA_FUNCTION) { continue }
+            let formal = body.IdAt(params, i)
+            let param = body.ReadValue(formal)
+            if (param.typeId != caller.ReadValue(actual).typeId ||
+                !ArenaOptKind(body.Types(), param.typeId, TypeKind.TYPE_FUNC)) { continue }
+            // A direct application after substitution avoids allocating the callback
+            // environment and gives LLVM a visible target, even inside a loop.
+            for (j in 0..param.userLen) {
+                let use = body.User(formal, j)
+                let kind = ArenaKind(body, use)
+                if ((kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) && body.Operand(use, 0) == formal) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 }
 

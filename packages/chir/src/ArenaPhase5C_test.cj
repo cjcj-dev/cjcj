@@ -603,6 +603,28 @@ class ArenaPhase5CTest {
         body.Freeze(verify: true)
     }
 
+    @TestCase func integerCastPreservesBoundsForCheckedArithmetic(): Unit {
+        for (fits in [true, false]) {
+            let f = Phase5Fixture()
+            let input = if (fits) { f.c.GetUInt8Ty() } else { f.c.GetInt16Ty() }
+            let target = f.c.GetInt64Ty()
+            let (fn, _, entry) = f.Func("extend", args: [input])
+            let cast = f.b.CreateNumericCast(target, fn.GetParam(0), entry, overflowStrategy: OverflowStrategy.NA)
+            entry.AppendExpression(cast)
+            f.Binary(entry, target, ExprKind.ADD, cast.GetResult().getOrThrow(),
+                f.Lit(entry, target, UInt64(Int64.Max) - 255), strategy: OverflowStrategy.THROWING)
+            f.Exit(entry)
+
+            let pkg = f.Import()
+            ArenaRangePropagation.RunOnPackage(pkg, 1)
+            let body = pkg.GetBody(0).getOrThrow()
+            let sum = body.ReadLink(body.ReadBlock(0).lastExpr).prev
+            @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(sum), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0),
+                if (fits) { 1u64 } else { 0u64 })
+            ChirArenaVerifier.Verify(body)
+        }
+    }
+
     @TestCase func readOnlyAssignmentMatchesVariableInitialization(): Unit {
         let f = Phase5Fixture()
         let (_, _, entry) = f.Func("assign")
