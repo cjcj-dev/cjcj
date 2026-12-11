@@ -15,7 +15,7 @@ export function versionNeeds(...versions) {
   return [
     `Version needs section '.gnu.version_r' contains ${versions.length} entries:`,
     ...versions.flatMap((version, i) => [
-      `  ${i}0: Version: 1  File: ${version.startsWith('GLIBCXX_') ? 'libstdc++.so.6' : 'libc.so.6'}  Cnt: 1`,
+      `  ${i}0: Version: 1  File: ${/^(?:GLIBCXX|CXXABI)_/.test(version) ? 'libstdc++.so.6' : 'libc.so.6'}  Cnt: 1`,
       `  0x${i}1:   Name: ${version}  Flags: none  Version: ${i + 2}`,
     ]),
   ].join('\n');

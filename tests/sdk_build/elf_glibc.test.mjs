@@ -80,14 +80,17 @@ test('ELF type detection honors endianness and rejects relocatables and short he
 for (const [version, detail] of [
   ['GLIBC_2.38', 'from libc.so.6, above GLIBC_2.35'],
   ['GLIBC_PRIVATE', 'from libc.so.6'],
+  ['GLIBC_ABI_DT_RELR', 'from libc.so.6'],
   ['GLIBCXX_3.4.32', 'from libstdc++.so.6, above GLIBCXX_3.4.30'],
+  ['CXXABI_1.3.14', 'from libstdc++.so.6, above CXXABI_1.3.13'],
 ]) {
   test(`the ELF gate rejects ${version} and names the exact file and library`, (t) => {
     const { root, elf } = fixture(t);
     const binary = elf('bin/newer tool');
+    const forbidden = version === 'GLIBC_PRIVATE' || version.startsWith('GLIBC_ABI_');
     assert.throws(
       () => verifyLinuxElfGlibcCeiling(root, { readelf: () => needs('GLIBC_2.17', version) }),
-      (error) => error.message.includes(`${binary} requires ${version === 'GLIBC_PRIVATE' ? 'forbidden ' : ''}${version} ${detail}`),
+      (error) => error.message.includes(`${binary} requires ${forbidden ? 'forbidden ' : ''}${version} ${detail}`),
     );
   });
 }

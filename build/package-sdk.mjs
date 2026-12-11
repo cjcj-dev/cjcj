@@ -157,6 +157,13 @@ async function pack() {
           'third_party/llvm/' + platform.llvmDirectory + '/' + platform.llvmLibrary,
         ],
       });
+    const stdxSource = path.join(source, 'stdx');
+    const packStdx = target ? isStdxHost(target) : fs.existsSync(stdxSource);
+    if (packStdx) {
+      assertStdxInstall(stdxSource, platform.tuple);
+      if (platform.os === 'linux')
+        verifyLinuxElfGlibcCeiling(stdxSource, { hostTuple: platform.tuple });
+    }
     const [name, ...checks] = filenames(target || { host: platform.key, archiveKey: platform.key });
     const archive = path.join(out, name);
     run(tar(), [
@@ -168,11 +175,8 @@ async function pack() {
     ]);
     // Official cangjie-stdx ships as one zip per host; pack it once, from the
     // release target whose archive key is the host itself.
-    const stdxSource = path.join(source, 'stdx');
-    const packStdx = target ? isStdxHost(target) : fs.existsSync(stdxSource);
     let stdxArchive = null;
     if (packStdx) {
-      assertStdxInstall(stdxSource, platform.tuple);
       const stdxNames = stdxArchiveNames(version, platform.key);
       stdxArchive = path.join(out, stdxNames[0]);
       zipDirectoryContents(stdxSource, stdxArchive);

@@ -9,7 +9,7 @@
  *  - the embedded Python keeps only what LLDB/cjdb loads at runtime.
  *
  * This module deliberately lives outside build/lib: every build/lib/*.mjs file
- * feeds the Prepare `llvm-inputs-v2` fingerprint (build/lib/llvm-fingerprint.mjs),
+ * feeds the Prepare `llvm-inputs-v3` fingerprint (build/lib/llvm-fingerprint.mjs),
  * and packaging policy must not invalidate cached LLVM inputs.
  */
 import fs from 'node:fs';
@@ -289,6 +289,7 @@ export function stripPackagedBinaries(sdk, platform, { exec = run } = {}) {
     for (const name of fs.readdirSync(root).sort()) {
       const file = path.join(root, name);
       if (!fs.lstatSync(file).isFile() || nativeBinaryKind(file) !== kind) continue;
+      if (kind === 'pe' && !name.toLowerCase().endsWith('.exe')) continue;
       if (kind === 'elf') {
         exec(onPath('strip') ? 'strip' : llvmStrip, ['--strip-unneeded', file]);
       } else if (kind === 'macho') {

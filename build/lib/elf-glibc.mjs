@@ -4,6 +4,7 @@ import { runCapture } from './process.mjs';
 
 export const LINUX_MAX_GLIBC = '2.35';
 export const LINUX_MAX_GLIBCXX = '3.4.30';
+export const LINUX_MAX_CXXABI = '1.3.13';
 
 export function compareDottedVersion(a, b) {
   const left = a.split('.').map(BigInt);
@@ -34,7 +35,10 @@ export function parseVersionNeeds(readelfOutput) {
     }
     const file = /^\s*[\da-fx]+:\s+Version:\s+\d+\s+File:\s+(\S+)/.exec(line);
     if (file) library = file[1];
-    const need = /^\s*[\da-fx]+:\s+Name:\s+(GLIBC_PRIVATE|GLIBC(?:XX)?_\d+(?:\.\d+)*)(?=\s|$)/.exec(line);
+    const need =
+      /^\s*[\da-fx]+:\s+Name:\s+(GLIBC_PRIVATE|GLIBC_ABI_[A-Za-z0-9_]+|(?:GLIBC(?:XX)?|CXXABI)_\d+(?:\.\d+)*)(?=\s|$)/.exec(
+        line,
+      );
     if (library && need) entries.push({ library, version: need[1] });
   }
   return entries;
@@ -72,6 +76,7 @@ export function verifyLinuxElfGlibcCeiling(
   {
     maxGlibc = LINUX_MAX_GLIBC,
     maxGlibcxx = LINUX_MAX_GLIBCXX,
+    maxCxxabi = LINUX_MAX_CXXABI,
     hostTuple,
     requireAnchors = [],
     skipDirNames = [],
@@ -98,12 +103,13 @@ export function verifyLinuxElfGlibcCeiling(
       if (!entry.isFile() || !isExecutableOrSharedElf(file)) continue;
       let glibcEntries = 0;
       for (const { library, version } of parseVersionNeeds(readelf(file))) {
-        if (version === 'GLIBC_PRIVATE') {
+        if (version === 'GLIBC_PRIVATE' || version.startsWith('GLIBC_ABI_')) {
           violations.push(`${file} requires forbidden ${version} from ${library}`);
           continue;
         }
         const [family, required] = version.split('_');
-        const ceiling = family === 'GLIBC' ? maxGlibc : maxGlibcxx;
+        const ceiling =
+          family === 'GLIBC' ? maxGlibc : family === 'GLIBCXX' ? maxGlibcxx : maxCxxabi;
         if (family === 'GLIBC') glibcEntries++;
         if (compareDottedVersion(required, ceiling) > 0)
           violations.push(`${file} requires ${version} from ${library}, above ${family}_${ceiling}`);

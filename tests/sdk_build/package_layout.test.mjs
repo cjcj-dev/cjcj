@@ -91,7 +91,7 @@ function fakeHostSdk(root) {
   put(root + '/share/cjcj/cjo/compiler_unittest@cjcj/x.cjo', 'cjo');
   put(root + '/share/cjcj/runtime_shim/cjc_runtime_config.o', 'obj');
   put(root + '/stdx/linux_x86_64_cjnative/static/stdx/stdx.chir.cjo', 'static');
-  put(root + '/stdx/linux_x86_64_cjnative/dynamic/stdx/libstdx.chir.so', 'dynamic');
+  put(root + '/stdx/linux_x86_64_cjnative/dynamic/stdx/libstdx.chir.so', elfHeader());
   put(root + '/tools/bin/hle', 'hle');
   put(root + '/tools/bin/node', 'node binary');
   for (const name of ['analysis.js', 'download-binary.js', 'package.json'])
@@ -143,7 +143,7 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   extractZip(zip, dir + '/stdx');
   assert.deepEqual(fs.readdirSync(dir + '/stdx'), ['linux_x86_64_cjnative']);
   assert.equal(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/static/stdx/stdx.chir.cjo', 'utf8'), 'static');
-  assert.equal(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/dynamic/stdx/libstdx.chir.so', 'utf8'), 'dynamic');
+  assert.deepEqual(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/dynamic/stdx/libstdx.chir.so'), elfHeader());
   assert.ok(exists(source, 'share/cjcj/cjo') && exists(source, 'stdx'), 'host SDK handoffs stay intact');
 });
 
@@ -181,6 +181,20 @@ test('Linux packaging rejects an incompatible ELF before writing the SDK archive
   ], { encoding: 'utf8' });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /lib\/linux_x86_64_cjnative\/too-new\.so requires GLIBC_2\.38/);
+  assert.deepEqual(fs.readdirSync(dir + '/dist'), []);
+});
+
+test('Linux packaging rejects an incompatible standalone stdx ELF before writing any archive', (t) => {
+  const dir = tmp(t, 'pkg-stdx-glibc-');
+  const sdk = dir + '/host-sdk';
+  fakeHostSdk(sdk);
+  put(sdk + '/stdx/linux_x86_64_cjnative/dynamic/stdx/too-new.so', elfHeader());
+  const result = spawnSync(process.execPath, [
+    ...fixtureNativeTools(dir), repo + '/build/package-sdk.mjs',
+    '--sdk', sdk, '--platform', 'linux-x64', '--version', '1.0.0', '--out', dir + '/dist',
+  ], { encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /stdx\/linux_x86_64_cjnative\/dynamic\/stdx\/too-new\.so requires GLIBC_2\.38/);
   assert.deepEqual(fs.readdirSync(dir + '/dist'), []);
 });
 
@@ -376,6 +390,7 @@ test('stripPackagedBinaries strips only regular native executables in bin/ and t
   put(sdk + '/tools/bin/LSPServer', macho);
   put(sdk + '/tools/bin/cjfmt', fat);
   put(sdk + '/tools/bin/Probe.class', javaClass);
+  put(sdk + '/bin/libc++.dll', pe);
   put(sdk + '/tools/bin/cjlint.exe', pe);
   put(sdk + '/third_party/llvm/bin/lldb', elf);
   fs.symlinkSync('../../third_party/llvm/bin/lldb', sdk + '/tools/bin/cjdb');

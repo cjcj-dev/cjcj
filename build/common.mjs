@@ -34,6 +34,7 @@ export { downloadFile, gitFetchCommit } from './lib/download.mjs';
 export {
   LINUX_MAX_GLIBC,
   LINUX_MAX_GLIBCXX,
+  LINUX_MAX_CXXABI,
   compareDottedVersion,
   isExecutableOrSharedElf,
   parseVersionNeeds,

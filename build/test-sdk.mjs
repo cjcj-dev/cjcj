@@ -184,7 +184,10 @@ async function test(options, work) {
       : sync.existsSync(sdk + '/stdx')
         ? sdk + '/stdx'
         : null;
-    if (stdx) await precompiledStdxMacros({ sdk, stdx, work, platform: platformName });
+    if (stdx) {
+      if (platform.os === 'linux') verifyLinuxElfGlibcCeiling(stdx, { hostTuple: platform.tuple });
+      await precompiledStdxMacros({ sdk, stdx, work, platform: platformName });
+    }
     if (platform.os === 'linux') {
       await verifyInstalledRegex({ sdk, work, platform: platformName });
       if (options['language-inputs'])
