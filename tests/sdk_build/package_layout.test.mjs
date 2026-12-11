@@ -10,15 +10,19 @@ import { patchEnvsetupContent } from '../../build/lib/sdk-install.mjs';
 import {
   STDX_HOSTS,
   assertCleanSdkLayout,
+  extractZip,
   isStdxHost,
+  nativeBinaryKind,
   prunedPythonPath,
   relocatedTestArgs,
   releaseArchiveSets,
   scrubEnvsetupStdx,
   scrubEnvsetupStdxContent,
+  stripPackagedBinaries,
   verifiedReleaseAssets,
   writeChecksums,
 } from '../../build/package/layout.mjs';
+import { prependLoaderPath } from '../../build/sdk-checks/packages.mjs';
 
 const tmp = (t, prefix) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -131,7 +135,7 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   for (const rel of PRUNED_PYTHON) assert.equal(exists(sdk, PY + rel), false, 'pruned ' + rel);
   assert.doesNotThrow(() => assertCleanSdkLayout(sdk));
   fs.mkdirSync(dir + '/stdx');
-  assert.equal(spawnSync('unzip', ['-q', zip, '-d', dir + '/stdx']).status, 0);
+  extractZip(zip, dir + '/stdx');
   assert.deepEqual(fs.readdirSync(dir + '/stdx'), ['linux_x86_64_cjnative']);
   assert.equal(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/static/stdx/stdx.chir.cjo', 'utf8'), 'static');
   assert.equal(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/dynamic/stdx/libstdx.chir.so', 'utf8'), 'dynamic');
@@ -168,6 +172,8 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
     'stdx',
     'tools/bin/node',
     'tools/bin/node.exe',
+    'tools/share/hle',
+    'tools/share/hle/dtsparser',
     'tools/share/hle/dtsparser/node_modules',
     PY + 'lib/python3.11/test',
     PY + 'lib/python3.11/config-3.11-x86_64-linux-gnu',
@@ -296,4 +302,93 @@ test('relocated verification passes the separately extracted stdx and compiler C
     fs.readFileSync(path.join(repo, 'build/sdk-checks/packages.mjs'), 'utf8'),
     /precompiledStdxMacros\(\{ sdk, stdx, work, platform \}\)/,
   );
+});
+
+test('precompiled stdx macros see dynamic/stdx on the loader path while compiling', () => {
+  const win = sdkPlatform('windows-x64');
+  const stdxDll = 'C:\\stdx\\windows_x86_64_cjnative\\dynamic\\stdx';
+  assert.deepEqual(prependLoaderPath({ PATH: 'C:\\sdk\\runtime;C:\\Windows', X: '1' }, win, stdxDll), {
+    PATH: stdxDll + ';C:\\sdk\\runtime;C:\\Windows',
+    X: '1',
+  });
+  const linux = sdkPlatform('linux-x64');
+  assert.deepEqual(prependLoaderPath({}, linux, '/stdx/dynamic/stdx'), { LD_LIBRARY_PATH: '/stdx/dynamic/stdx' });
+  assert.equal(
+    prependLoaderPath({ LD_LIBRARY_PATH: '/sdk/runtime' }, linux, '/stdx/dynamic/stdx').LD_LIBRARY_PATH,
+    '/stdx/dynamic/stdx:/sdk/runtime',
+  );
+  const source = fs.readFileSync(path.join(repo, 'build/sdk-checks/packages.mjs'), 'utf8');
+  const body = source.slice(source.indexOf('export async function precompiledStdxMacros'), source.indexOf('export async function macroInstall'));
+  // One loader environment, with dynamic/stdx first, serves -compile and -run.
+  assert.match(body, /const env = prependLoaderPath\(cleanSdkEnvironment\(sdk, platform\), native, libraries\);/);
+  assert.match(body, /await run\(name \+ '-compile', \[/);
+  assert.doesNotMatch(body, /-compile', \[[^\]]*\], [a-zA-Z]/, '-compile must use the shared env');
+  assert.match(body, /await run\(name \+ '-run', \[output\], env, marker\);/);
+  assert.doesNotMatch(body, /runEnv/);
+});
+
+test('stripPackagedBinaries strips only regular native executables in bin/ and tools/bin/', (t) => {
+  const sdk = tmp(t, 'strip-');
+  const elf = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
+  const macho = Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
+  const fat = Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]);
+  const javaClass = Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52]);
+  const pe = Buffer.from([0x4d, 0x5a, 0x90, 0, 3, 0, 0, 0]);
+  put(sdk + '/bin/cjc', elf);
+  put(sdk + '/bin/cjc.sh', '#!/bin/sh\n');
+  fs.symlinkSync('cjc', sdk + '/bin/cjc-frontend');
+  put(sdk + '/tools/bin/cjpm', elf);
+  put(sdk + '/tools/bin/build.mjs', 'export {};\n');
+  put(sdk + '/tools/bin/LSPServer', macho);
+  put(sdk + '/tools/bin/cjfmt', fat);
+  put(sdk + '/tools/bin/Probe.class', javaClass);
+  put(sdk + '/tools/bin/cjlint.exe', pe);
+  put(sdk + '/third_party/llvm/bin/lldb', elf);
+  fs.symlinkSync('../../third_party/llvm/bin/lldb', sdk + '/tools/bin/cjdb');
+  put(sdk + '/tools/lib/libcjfmt.so', elf);
+  assert.deepEqual(
+    ['bin/cjc', 'bin/cjc.sh', 'tools/bin/LSPServer', 'tools/bin/cjfmt', 'tools/bin/Probe.class', 'tools/bin/cjlint.exe'].map((rel) => nativeBinaryKind(sdk + '/' + rel)),
+    ['elf', null, 'macho', 'macho', null, 'pe'],
+  );
+  const record = (platform) => {
+    const calls = [];
+    const stripped = stripPackagedBinaries(sdk, sdkPlatform(platform), { exec: (cmd, args) => calls.push([cmd, ...args]) });
+    return { calls, stripped };
+  };
+  const linux = record('linux-x64');
+  assert.deepEqual(linux.stripped, ['bin/cjc', 'tools/bin/cjpm']);
+  const llvmStrip = path.join(sdk, 'third_party/llvm/bin/llvm-strip');
+  for (const [i, rel] of linux.stripped.entries()) {
+    assert.ok(['strip', llvmStrip].includes(linux.calls[i][0]), linux.calls[i][0]);
+    assert.deepEqual(linux.calls[i].slice(1), ['--strip-unneeded', path.join(sdk, rel)]);
+  }
+  const darwin = record('darwin-arm64');
+  assert.deepEqual(darwin.stripped, ['tools/bin/LSPServer', 'tools/bin/cjfmt']);
+  assert.deepEqual(
+    darwin.calls,
+    darwin.stripped.flatMap((rel) => [
+      ['strip', '-x', path.join(sdk, rel)],
+      ['codesign', '-s', '-', '-f', path.join(sdk, rel)],
+    ]),
+  );
+  assert.deepEqual(record('windows-x64'), { calls: [], stripped: [] }, 'PE images stay as linked without llvm-strip.exe');
+  put(sdk + '/third_party/llvm/bin/llvm-strip.exe', 'tool');
+  const win = record('windows-x64');
+  assert.deepEqual(win.stripped, ['tools/bin/cjlint.exe']);
+  assert.deepEqual(win.calls, [[llvmStrip + '.exe', '--strip-unneeded', path.join(sdk, 'tools/bin/cjlint.exe')]]);
+  assert.ok(fs.lstatSync(sdk + '/bin/cjc-frontend').isSymbolicLink());
+});
+
+test('stripPackagedBinaries strips a real Linux executable and keeps it runnable', (t) => {
+  if (process.platform !== 'linux') return t.skip('host strip check runs on Linux');
+  const sdk = tmp(t, 'strip-real-');
+  put(sdk + '/probe.c', 'int main(void) { return 7; }\n');
+  fs.mkdirSync(sdk + '/bin');
+  const cc = spawnSync('cc', ['-g', sdk + '/probe.c', '-o', sdk + '/bin/probe'], { encoding: 'utf8' });
+  if (cc.error?.code === 'ENOENT') return t.skip('no C compiler');
+  assert.equal(cc.status, 0, cc.stderr);
+  const before = fs.statSync(sdk + '/bin/probe').size;
+  assert.deepEqual(stripPackagedBinaries(sdk, sdkPlatform('linux-x64')), ['bin/probe']);
+  assert.ok(fs.statSync(sdk + '/bin/probe').size < before);
+  assert.equal(spawnSync(sdk + '/bin/probe').status, 7);
 });

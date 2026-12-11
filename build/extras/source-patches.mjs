@@ -132,3 +132,47 @@ export function patchCjlintSdkAnalysisRoot(toolsDir) {
   fs.writeFileSync(file, next);
   return true;
 }
+
+const HLE_INSTALLED_PATH_BLOCK =
+  /^([ \t]*)func installedHlePath\(relative: String\): String \{\r?\n\1    return canonicalize\(Path\(getCommand\(\)\)\)\.parent\.parent\.join\(relative\)\.toString\(\)\r?\n\1\}(?=\r?$)/m;
+
+const HLE_LEGACY_DTSPARSER = /installedHlePath\("share\/hle\/dtsparser\//;
+
+const HLE_DTSPARSER_GUARD = /func installedDtsparserPath\(/;
+
+// cjcj-tools@12f7377e packages/hle/src/main.cj:229-241 default -j/-b/-r to
+// <sdk>/tools/share/hle/dtsparser/..., but the official layout ships the parser
+// in <sdk>/tools/dtsparser/. Resolve there first and fall back to the legacy
+// staging directory only where it still exists (unpackaged build trees).
+export function patchHleDtsparserPaths(toolsDir) {
+  const file = path.join(toolsDir, 'packages/hle/src/main.cj');
+  if (!fs.existsSync(file)) return false;
+  const before = fs.readFileSync(file, 'utf8');
+  if (
+    HLE_DTSPARSER_GUARD.test(before) ||
+    !HLE_INSTALLED_PATH_BLOCK.test(before) ||
+    !HLE_LEGACY_DTSPARSER.test(before)
+  )
+    return false;
+  const eol = before.includes('\r\n') ? '\r\n' : '\n';
+  const next = before
+    .replace(new RegExp(HLE_LEGACY_DTSPARSER.source, 'g'), 'installedDtsparserPath("')
+    .replace(HLE_INSTALLED_PATH_BLOCK, (block, indent) =>
+      [
+        block,
+        '',
+        ...[
+          '// Official SDKs ship the parser in tools/dtsparser; unpackaged build trees',
+          '// may still stage it in tools/share/hle/dtsparser.',
+          'func installedDtsparserPath(relative: String): String {',
+          '    let official = installedHlePath("dtsparser/" + relative)',
+          '    let legacy = installedHlePath("share/hle/dtsparser/" + relative)',
+          '    return if (!exists(official) && exists(legacy)) { legacy } else { official }',
+          '}',
+        ].map((line) => indent + line),
+      ].join(eol),
+    );
+  if (next === before) return false;
+  fs.writeFileSync(file, next);
+  return true;
+}

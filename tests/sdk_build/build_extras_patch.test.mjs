@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {installToolLibraries,patchCjlintSdkAnalysisRoot,patchCjpmReleaseOpt,patchWindowsFrontendCxxLibraries,sdkProvidedSharedLibs} from '../../build/build-extras.mjs';
+import {installToolLibraries,patchCjlintSdkAnalysisRoot,patchHleDtsparserPaths,patchCjpmReleaseOpt,patchWindowsFrontendCxxLibraries,sdkProvidedSharedLibs} from '../../build/build-extras.mjs';
 import {loadPins,repo,sdkPlatform} from '../../build/common.mjs';
 
 function fixture(t){
@@ -357,4 +357,59 @@ test('installToolLibraries copies only tool-private shared libs and skips SDK-pr
   assert.equal(fs.existsSync(path.join(linSdk,'tools/lib/libcangjie-runtime.so')),false);
   assert.equal(fs.existsSync(path.join(linSdk,'tools/lib/libLLVM-15.so')),false);
   assert.equal(fs.existsSync(path.join(linSdk,'tools/lib/pcre2')),false,'nested SDK pcre2 subdir must not leak into tools/lib');
+});
+
+// Verbatim cjcj-tools@12f7377e packages/hle/src/main.cj:215-243.
+const HLE_MAIN_PINNED = `// Resolve installed defaults from the executable, never the caller's cwd.
+// Explicit -b/-j/-r retain std.argopt's original value and precedence.
+func installedHlePath(relative: String): String {
+    return canonicalize(Path(getCommand())).parent.parent.join(relative).toString()
+}
+
+func parseCommandLine(pa: ParsedArguments): Unit {
+    let currentPath = getHomeDirectory().toString()
+
+    cla.arkpath = (pa.options.get("i") ?? "") //  输入的 d.ts 或 d.ets 文件路径
+    cla.outDir = (pa.options.get("o") ?? currentPath) //   输出的Cangjie文件目录
+    if (!cla.outDir.endsWith("/")) {
+        cla.outDir += "/"
+    }
+    cla.jsASTPath = (pa.options.get("j") ?? installedHlePath("share/hle/dtsparser/analysis.js")) //  ArkTS文件分析器路径
+    cla.bindingsPath = (pa.options.get("b") ?? installedHlePath("share/hle/dtsparser/node_modules/.bin/" + if (OS == OS_WINDOWS) { "cjbind.exe" } else { "cjbind" }))
+    cla.cjModuleName = (pa.options.get("module-name") ?? "")
+    cla.is3rd = pa.options.contains("lib")
+    cla.autoDect = pa.options.contains("no-detect-include-path")
+    cla.bindings2C = pa.options.contains("c")
+    cla.clangArgs = (pa.options.get("clang-args") ?? "")
+
+    @When[cjc_version < "0.59.4"]
+    let pathName = pa.options.get("r") ?? installedHlePath("share/hle/dtsparser/node_modules/typescript")
+
+    @When[cjc_version >= "0.59.4"]
+    let pathName = Path(pa.options.get("r") ?? installedHlePath("share/hle/dtsparser/node_modules/typescript")).normalize().toString()
+
+    cla.tsPath = pathName
+`;
+
+test('patchHleDtsparserPaths resolves hle parser defaults from tools/dtsparser', t => {
+  for (const eol of ['\n', '\r\n']) {
+    const dir = fixture(t);
+    const file = path.join(dir, 'packages/hle/src/main.cj');
+    assert.equal(patchHleDtsparserPaths(dir), false, 'absent main.cj is not an error');
+    put(file, HLE_MAIN_PINNED.replace(/\n/g, eol));
+    assert.equal(patchHleDtsparserPaths(dir), true);
+    const patched = fs.readFileSync(file, 'utf8');
+    assert.equal(patched.match(/installedHlePath\("share\/hle\/dtsparser\//g).length, 1, 'only the legacy fallback remains');
+    assert.equal(patched.match(/installedDtsparserPath\("/g).length, 4);
+    for (const rel of ['analysis.js', 'node_modules/.bin/', 'node_modules/typescript'])
+      assert.ok(patched.includes('installedDtsparserPath("' + rel), rel);
+    assert.match(patched, /let official = installedHlePath\("dtsparser\/" \+ relative\)/);
+    assert.match(patched, /return if \(!exists\(official\) && exists\(legacy\)\) \{ legacy \} else \{ official \}/);
+    if (eol === '\r\n') assert.doesNotMatch(patched, /[^\r]\n/, 'CRLF is preserved');
+    assert.equal(patchHleDtsparserPaths(dir), false, 'patch must be idempotent');
+    assert.equal(fs.readFileSync(file, 'utf8'), patched);
+  }
+  const drifted = fixture(t);
+  put(path.join(drifted, 'packages/hle/src/main.cj'), HLE_MAIN_PINNED.replaceAll('share/hle/dtsparser/', 'parser/'));
+  assert.equal(patchHleDtsparserPaths(drifted), false, 'upstream drift is left untouched');
 });

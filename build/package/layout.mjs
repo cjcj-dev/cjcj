@@ -147,7 +147,7 @@ const FORBIDDEN_SDK_PATHS = Object.freeze([
   'share',
   'stdx',
   ...NODE_BINARIES,
-  HLE_NODE_MODULES,
+  HLE_SHARE,
 ]);
 
 /** Fails closed when a packaged SDK contains any build-internal or unaligned path. */
@@ -239,6 +239,68 @@ export function zipDirectoryContents(dir, archive) {
   if (process.platform === 'win32')
     run(tar(), ['--format', 'zip', '-cf', path.resolve(archive), '-C', dir, ...entries]);
   else run('zip', ['-q', '-r', '-y', path.resolve(archive), ...entries], { cwd: dir });
+}
+
+const STRIPPED_BINARY_DIRS = Object.freeze(['bin', 'tools/bin']);
+const onPath = (name) =>
+  (process.env.PATH || '').split(path.delimiter).some((dir) => dir && fs.existsSync(path.join(dir, name)));
+
+/** Native image kind from leading magic bytes: 'elf', 'macho', 'pe' or null. */
+export function nativeBinaryKind(file) {
+  const header = Buffer.alloc(8);
+  const fd = fs.openSync(file, 'r');
+  let size;
+  try {
+    size = fs.readSync(fd, header, 0, 8, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (size < 4) return null;
+  const magic = header.readUInt32BE(0);
+  if (magic === 0x7f454c46) return 'elf';
+  if ([0xcffaedfe, 0xfeedfacf, 0xcefaedfe, 0xfeedface, 0xbebafeca].includes(magic)) return 'macho';
+  // Fat Mach-O shares 0xcafebabe with Java class files, whose version word is >= 45.
+  if ((magic === 0xcafebabe || magic === 0xcafebabf) && size === 8 && header.readUInt32BE(4) < 45)
+    return 'macho';
+  if (header[0] === 0x4d && header[1] === 0x5a) return 'pe';
+  return null;
+}
+
+/**
+ * Strips the regular native executables directly in bin/ and tools/bin/ in
+ * place, as the official toolchain links release binaries with -s. Symlinks
+ * (bin/cjc-frontend, tools/bin/cjdb) are never followed; scripts are skipped.
+ *  - Linux ELF: strip --strip-unneeded (falls back to the SDK's llvm-strip);
+ *    .dynsym survives, keeping e.g. the exported CJMimalloc symbols.
+ *  - macOS Mach-O: strip -x, then an ad-hoc re-sign (codesign -s - -f): the
+ *    edit invalidates the existing (linker) signature arm64 requires.
+ *  - Windows PE: only with the SDK's llvm-strip.exe --strip-unneeded (MinGW
+ *    PE-safe: drops debug sections and local COFF symbols, exports live in the
+ *    export table); without it PE images are left as linked.
+ * Returns the stripped paths relative to `sdk`.
+ */
+export function stripPackagedBinaries(sdk, platform, { exec = run } = {}) {
+  const llvmStrip = path.join(sdk, 'third_party', 'llvm', 'bin', 'llvm-strip' + platform.exe);
+  const kind = { linux: 'elf', darwin: 'macho', win32: 'pe' }[platform.os];
+  const stripped = [];
+  for (const dir of STRIPPED_BINARY_DIRS) {
+    const root = path.join(sdk, dir);
+    if (!fs.existsSync(root)) continue;
+    for (const name of fs.readdirSync(root).sort()) {
+      const file = path.join(root, name);
+      if (!fs.lstatSync(file).isFile() || nativeBinaryKind(file) !== kind) continue;
+      if (kind === 'elf') {
+        exec(onPath('strip') ? 'strip' : llvmStrip, ['--strip-unneeded', file]);
+      } else if (kind === 'macho') {
+        exec('strip', ['-x', file]);
+        exec('codesign', ['-s', '-', '-f', file]);
+      } else if (fs.existsSync(llvmStrip)) {
+        exec(llvmStrip, ['--strip-unneeded', file]);
+      } else continue;
+      stripped.push(dir + '/' + name);
+    }
+  }
+  return stripped;
 }
 
 export function extractZip(archive, dest) {

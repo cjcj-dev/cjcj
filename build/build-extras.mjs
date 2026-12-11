@@ -28,6 +28,7 @@ import {
 } from './common.mjs';
 import {
   patchCjlintSdkAnalysisRoot,
+  patchHleDtsparserPaths,
   patchCjprofBootstrap,
   patchCjpmReleaseOpt,
   patchWindowsFrontendCxxLibraries,
@@ -42,6 +43,7 @@ export {
   ensureLinuxToolRunpath,
   installToolLibraries,
   patchCjlintSdkAnalysisRoot,
+  patchHleDtsparserPaths,
   patchCjpmReleaseOpt,
   patchWindowsFrontendCxxLibraries,
   sdkProvidedSharedLibs,
@@ -422,6 +424,7 @@ async function buildExtras(options) {
     );
     if (platform.os === 'win32') patchWindowsFrontendCxxLibraries(tools);
     patchCjlintSdkAnalysisRoot(tools);
+    patchHleDtsparserPaths(tools);
     for (const [name, args] of Object.entries(flags)) {
       if (name === 'cjpm') patchCjpmReleaseOpt(tools);
       if (name === 'cjprof' && env.CMAKE_C_COMPILER_LAUNCHER) patchCjprofBootstrap(tools);

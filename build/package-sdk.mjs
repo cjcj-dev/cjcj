@@ -32,6 +32,7 @@ import {
   verifiedReleaseAssets,
   writeChecksums,
   zipDirectoryContents,
+  stripPackagedBinaries,
 } from './package/layout.mjs';
 
 const options = parseCliArgs();
@@ -126,6 +127,7 @@ async function pack() {
     // and dead embedded-Python weight never enter the packaged user SDK.
     copyTree(source, sdk, { filter: packagedSdkFilter(source) });
     installCjdb(sdk, platform);
+    stripPackagedBinaries(sdk, platform);
     const dirs = (options['cross-dir'] || []).map((dir) => path.resolve(dir));
     const targets =
       target?.cross ??

@@ -31,6 +31,19 @@ const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 const command = ([cmd, ...args], opts) =>
   run(cmd, args, { ...opts, env: { ...pathEnvironment(), ...pathEnvironment(opts.env || {}) } });
 
+/**
+ * Returns `env` with `directory` first on the platform loader path
+ * (PATH/LD_LIBRARY_PATH/DYLD_FALLBACK_LIBRARY_PATH).
+ */
+export function prependLoaderPath(env, native, directory) {
+  return {
+    ...env,
+    [native.loader]: [directory, env[native.loader]]
+      .filter(Boolean)
+      .join(native.os === 'win32' ? ';' : ':'),
+  };
+}
+
 export async function precompiledStdxMacros({ sdk, stdx, work, platform }) {
   const native = sdkPlatform(platform);
   if (process.platform !== native.os || process.arch !== native.arch)
@@ -47,7 +60,10 @@ export async function precompiledStdxMacros({ sdk, stdx, work, platform }) {
     path.join(modules, 'stdx.' + name + '.cjo'),
     path.join(modules, 'lib-macro_stdx.' + name + native.shared),
   ]);
-  const env = cleanSdkEnvironment(sdk, platform);
+  // cjc loads the precompiled macros while compiling, so dynamic/stdx must be
+  // on the loader path for -compile as well as -run: Windows resolves the
+  // macro DLLs' stdx dependencies through PATH only.
+  const env = prependLoaderPath(cleanSdkEnvironment(sdk, platform), native, libraries);
   env.CANGJIE_STDX_PATH = modules;
   const result = { sdk, work, platform, inputs, status: 'WIP', commands: [] };
   const save = () => atomicJson(path.join(work, 'precompiled-macros.json'), result);
@@ -146,13 +162,7 @@ main(): Int64 {
         '-o',
         output,
       ]);
-      const runEnv = {
-        ...env,
-        [native.loader]: [libraries, env[native.loader]]
-          .filter(Boolean)
-          .join(native.os === 'win32' ? ';' : ':'),
-      };
-      await run(name + '-run', [output], runEnv, marker);
+      await run(name + '-run', [output], env, marker);
       if (name !== 'ordinary') {
         const body =
           'PRECOMPILED_' + (name === 'to-string' ? 'TOSTRING' : 'PLUGIN') + '_BODY_EXECUTED';
