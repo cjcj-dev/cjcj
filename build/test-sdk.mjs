@@ -152,6 +152,9 @@ async function test(options, work) {
     run(cjc, ['main.cj', '--import-path', macros, '-o', app], { cwd: macros + '/app', env });
     assert.equal(runCapture(app, [], opts).trim().replaceAll('\r\n', '\n'), 'tick\ntick');
     console.log('PASS smoke 06_macro');
+    if (platform.os === 'linux' && platform.arch === 'x64') {
+      run(python, [repo + '/test/primitive_loop_codegen/check.py', sdk, work + '/primitive-loop'], opts);
+    }
     run(python, ['test/store_strength/test_checker.py'], { cwd: repo });
     run(process.execPath, ['--test', 'runtime_shim/tests/compiler_heap_defaults.test.mjs'], {
       cwd: repo,
