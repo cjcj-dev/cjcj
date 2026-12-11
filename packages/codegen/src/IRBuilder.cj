@@ -1259,7 +1259,9 @@ public class IRBuilder2 <: Resource {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), sizeInBytes, 0)
         }
         if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
-            if (IsTypeContainsRef(elementType)) {
+            if (TryLoadArrayView(elementType, addr, baseObject, tempVal)) {
+                return tempVal
+            } else if (IsTypeContainsRef(elementType)) {
                 CallGCReadAgg(elementType, ArrayList<LLVMValueRef>([tempVal, baseObject, addr, size]))
             } else {
                 CopyNoRefOrMemCpy(elementType, tempVal, addr, size)
@@ -1287,6 +1289,36 @@ public class IRBuilder2 <: Resource {
             CreateMemCpy(tempVal, align, addr, align, size)
         }
         return tempVal
+    }
+
+    private func TryLoadArrayView(layout: LLVMTypeRef, source: LLVMValueRef, owner: LLVMValueRef,
+        destination: LLVMValueRef): Bool {
+        let options = GetCGContext().GetCompileOptions()
+        if (options.target.IsWasm() ||
+            (options.optimizationLevel != OptimizationLevel.O2 && options.optimizationLevel != OptimizationLevel.O3) ||
+            unsafe { LLVMGetTypeKind(layout) } != LLVM_STRUCT_TYPE_KIND ||
+            (LLVMCStringToString(unsafe { LLVMGetStructName(layout) }) ?? "") != "record.std.core:Array<T>" ||
+            unsafe { LLVMIsPackedStruct(layout) } != 0 ||
+            unsafe { LLVMCountStructElementTypes(layout) } != 3u32 ||
+            GetPointerAddressSpace(source) != Some(1u32)) {
+            return false
+        }
+        let refTy = CGType.GetRefType(GetLLVMContext())
+        let i64Ty = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+        if (unsafe { LLVMStructGetTypeAtIndex(layout, 0u32) }.toUIntNative() != refTy.toUIntNative() ||
+            unsafe { LLVMStructGetTypeAtIndex(layout, 1u32) }.toUIntNative() != i64Ty.toUIntNative() ||
+            unsafe { LLVMStructGetTypeAtIndex(layout, 2u32) }.toUIntNative() != i64Ty.toUIntNative()) {
+            return false
+        }
+        // Preserve the field types for alias analysis before LLVM splits
+        // aggregate barriers. Keep the scalar read barrier on the backing array.
+        let backing = CallGCReadRef(owner, CreateStructGEP(layout, source, 0u32))
+        CreateStore(backing, CreateStructGEP(layout, destination, 0u32))
+        for (index in 1u32..3u32) {
+            let value = BuildPlainLoad(i64Ty, CreateStructGEP(layout, source, index), "")
+            CreateStore(value, CreateStructGEP(layout, destination, index))
+        }
+        return true
     }
 
     internal func TryCreateContextualLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name: String,

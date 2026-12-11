@@ -47,11 +47,17 @@ def check_mask(ir):
     assert re.search(r"\band\s+(?:i64|<)", unknown), "unknown reduction was folded"
 
 
+def check_view(ir):
+    body = function(ir, "_CN7default10updateViewHCNY_10ViewHolderE")
+    assert "@llvm.cj.gcread.struct." not in body, "array view uses an aggregate read barrier"
+    assert "@llvm.cj.gcread.ref(" in body, "missing managed array backing read"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("sdk", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--check", choices=("all", "vector", "mask"), default="all")
+    parser.add_argument("--check", choices=("all", "vector", "mask", "view"), default="all")
     args = parser.parse_args()
     sdk, out = args.sdk.resolve(), args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -68,14 +74,17 @@ def main():
     for binary in (external, in_process):
         subprocess.run([binary], cwd=out, env=env, check=True)
 
-    ir = subprocess.check_output(
-        [sdk / "third_party/llvm/bin/llvm-dis", out / "main.opt.bc", "-o", "-"], env=env, text=True,
-    )
+    dis = sdk / "third_party/llvm/bin/llvm-dis"
+    ir = subprocess.check_output([dis, out / "main.opt.bc", "-o", "-"], env=env, text=True)
     (out / "main.opt.ll").write_text(ir)
     if args.check in ("all", "vector"):
         check_vectorization(sdk, env, ir, (external, in_process))
     if args.check in ("all", "mask"):
         check_mask(ir)
+    if args.check in ("all", "view"):
+        frontend_ir = subprocess.check_output([dis, out / "main.bc", "-o", "-"], env=env, text=True)
+        (out / "main.ll").write_text(frontend_ir)
+        check_view(frontend_ir)
     print(f"PASS primitive loop codegen ({args.check})")
 
 

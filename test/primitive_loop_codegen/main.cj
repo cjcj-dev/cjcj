@@ -42,6 +42,19 @@ public func allocatingLoop(count: Int64): Array<Array<Int64>> {
     return Array<Array<Int64>>(count, { index => Array<Int64>(1, repeat: index) })
 }
 
+public class ViewHolder {
+    var values: Array<Int64>
+    init(values: Array<Int64>) { this.values = values }
+}
+
+public func updateView(holder: ViewHolder): Int64 {
+    let count = holder.values.size
+    for (index in 0..count) {
+        holder.values[index] += 10
+    }
+    return count
+}
+
 main(args: Array<String>): Int64 {
     if (args.size != 0) {
         unboundedLoop(Array<Int64>(1, repeat: 0))
@@ -61,6 +74,12 @@ main(args: Array<String>): Int64 {
     let nested = allocatingLoop(7)
     if (nested.size != 7 || nested[6][0] != 6) {
         return 3
+    }
+    let storage = Array<Int64>(6, { index => index })
+    let holder = ViewHolder(storage[1..4])
+    if (updateView(holder) != 3 || storage[0] != 0 || storage[1] != 11 ||
+        storage[3] != 13 || storage[4] != 4) {
+        return 4
     }
     return 0
 }
