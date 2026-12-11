@@ -1291,10 +1291,12 @@ public class IRBuilder2 <: Resource {
         return tempVal
     }
 
-    private func TryLoadArrayView(layout: LLVMTypeRef, source: LLVMValueRef, owner: LLVMValueRef,
+    func TryLoadArrayView(layout: LLVMTypeRef, source: LLVMValueRef, owner: LLVMValueRef,
         destination: LLVMValueRef): Bool {
         let options = GetCGContext().GetCompileOptions()
-        if (options.target.IsWasm() ||
+        // The field check below assumes 64-bit words; the LLVM barrier split
+        // (CJBarrierSplit.cpp:454) skips 32-bit pointer targets as well.
+        if (options.target.IsWasm() || options.target.Is32BitPointer() ||
             (options.optimizationLevel != OptimizationLevel.O2 && options.optimizationLevel != OptimizationLevel.O3) ||
             unsafe { LLVMGetTypeKind(layout) } != LLVM_STRUCT_TYPE_KIND ||
             (LLVMCStringToString(unsafe { LLVMGetStructName(layout) }) ?? "") != "record.std.core:Array<T>" ||

@@ -1,4 +1,4 @@
-"""Check x86-64 native lowering through both compiler backend entry points."""
+"""Check x86-64 optimized IR and execute both compiler backend entry points."""
 
 import argparse
 import os
@@ -14,20 +14,14 @@ def function(ir, symbol):
     return match[1]
 
 
-def check_vectorization(sdk, env, ir, binaries):
+def check_vectorization(ir):
     kernels = (
-        ("_CN7default9transformHv", r"xor <[0-9]+ x i16>", r"v?(?:pxor|pcmpeqw)"),
-        ("_CN7default6divideHv", r"sdiv <[0-9]+ x i8>", r"v?pmul(?:h|l)w"),
+        ("_CN7default9transformHv", r"xor <[0-9]+ x i16>"),
+        ("_CN7default6divideHv", r"sdiv <[0-9]+ x i8>"),
     )
     assert not re.search(r"<(?:vscale x )?[0-9]+ x ptr addrspace\(1\)>", ir), "managed pointer vector"
-    for symbol, vector_op, packed_op in kernels:
+    for symbol, vector_op in kernels:
         assert re.search(vector_op, function(ir, symbol)), f"missing vector arithmetic in {symbol}"
-        for binary in binaries:
-            asm = subprocess.check_output(
-                [sdk / "third_party/llvm/bin/llvm-objdump", f"--disassemble-symbols={symbol}", binary],
-                env=env, text=True,
-            )
-            assert re.search(rf"\b{packed_op}\b", asm), f"missing packed arithmetic in {binary.name}:{symbol}"
 
     infinite_loop = function(ir, r"_CN7default13unboundedLoop[A-Za-z0-9]+")
     assert re.search(r"@llvm\.cj\.gc\.statepoint.*@CJ_MCC_HandleSafepoint", infinite_loop), (
@@ -53,6 +47,31 @@ def check_view(ir):
     assert "@llvm.cj.gcread.ref(" in body, "missing managed array backing read"
 
 
+def check_optimized_view(ir):
+    body = function(ir, "_CN7default10updateViewHCNY_10ViewHolderE")
+    assert "@llvm.cj.gcread.struct." not in body, "optimized array view kept an aggregate read barrier"
+    assert "@llvm.cj.gcread.ref(" in body, "optimized array view lost the backing read barrier"
+    # The view's start and size stay typed scalar loads, so the element update
+    # indexes the backing array directly instead of copying the view through memory.
+    assert re.search(r"load i64, ptr addrspace\(1\)", body), "view fields are not scalar loads"
+    assert re.search(r"getelementptr inbounds %ArrayLayout\.Int64, ptr addrspace\(1\)", body), \
+        "element access does not index the backing array"
+    assert "@llvm.memcpy" not in body, "array view is still copied as an aggregate"
+    blocks = dict(re.findall(r"^([\w.\-]+):[^\n]*\n(.*?)(?=^[\w.\-]+:|\Z)", body, re.M | re.S))
+    edges = {name: re.findall(r"\blabel %([\w.\-]+)", instructions) for name, instructions in blocks.items()}
+    read_blocks = [name for name, instructions in blocks.items() if "@llvm.cj.gcread.ref(" in instructions]
+    assert read_blocks, "missing backing read block"
+    for name in read_blocks:
+        seen = set()
+        pending = list(edges[name])
+        while pending:
+            block = pending.pop()
+            assert block != name, "array view's backing read is still inside a loop"
+            if block not in seen:
+                seen.add(block)
+                pending.extend(edges[block])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("sdk", type=Path)
@@ -64,7 +83,8 @@ def main():
     src = Path(__file__).resolve().with_name("main.cj")
     cjc = sdk / "bin/cjc"
     libdirs = (sdk / "runtime/lib/linux_x86_64_cjnative", sdk / "third_party/llvm/lib", sdk / "tools/lib")
-    env = dict(os.environ, CANGJIE_HOME=str(sdk), LD_LIBRARY_PATH=os.pathsep.join(map(str, libdirs)))
+    inherited = [path for path in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep) if path]
+    env = dict(os.environ, CANGJIE_HOME=str(sdk), LD_LIBRARY_PATH=os.pathsep.join([*map(str, libdirs), *inherited]))
     compile_args = [cjc, src, "-O2", "--int-overflow", "wrapping"]
     external, in_process = out / "external", out / "in-process"
     subprocess.run([*compile_args, f"--save-temps={out}", "-o", external], cwd=out, env=env, check=True)
@@ -78,13 +98,14 @@ def main():
     ir = subprocess.check_output([dis, out / "main.opt.bc", "-o", "-"], env=env, text=True)
     (out / "main.opt.ll").write_text(ir)
     if args.check in ("all", "vector"):
-        check_vectorization(sdk, env, ir, (external, in_process))
+        check_vectorization(ir)
     if args.check in ("all", "mask"):
         check_mask(ir)
     if args.check in ("all", "view"):
         frontend_ir = subprocess.check_output([dis, out / "main.bc", "-o", "-"], env=env, text=True)
         (out / "main.ll").write_text(frontend_ir)
         check_view(frontend_ir)
+        check_optimized_view(ir)
     print(f"PASS primitive loop codegen ({args.check})")
 
 

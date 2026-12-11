@@ -83,9 +83,39 @@ struct ArenaNumber {
         varying |= varying >> 32
         return ((range.lo ^ sign) | varying) & range.possibleBits
     }
+
+    // A mask that admits every bit the interval allows adds nothing. Dropping
+    // it keeps a widened sub-64-bit Top equal to Top(), so it is not recorded
+    // as a refinement. A singleton is exact without a mask; on an infeasible
+    // EQUAL edge the operand masks may even exclude it.
+    func Normalize(range: ArenaInterval): ArenaInterval {
+        if (range.possibleBits == UInt64.Max) { return range }
+        let span = PossibleBits(ArenaInterval(range.lo, range.hi))
+        if (range.Single() || (range.possibleBits & mask) == mask || (span & range.possibleBits) == span) {
+            return ArenaInterval(range.lo, range.hi)
+        }
+        return range
+    }
     func Text(rank: UInt64): String {
         return if (sign != 0) { BCHIRCellFromUInt64(Bits(rank)).toString() } else { Bits(rank).toString() }
     }
+}
+
+// Joins the state reaching a block into its recorded input fact. Returns the
+// new fact and whether widening dropped information. A widened fact also drops
+// its bit mask: otherwise each newly possible bit would requeue the loop, up to
+// once per bit of the width, instead of the O(1) bound interval widening gives.
+func ArenaJoinFact(num: ArenaNumber, old: ArenaInterval, rhs: ArenaInterval, refine: Bool,
+    widen: Bool): (ArenaInterval, Bool) {
+    let joinsBits = refine && num.width > 1 &&
+        (old.possibleBits != UInt64.Max || rhs.possibleBits != UInt64.Max || (old.Single() && rhs.Single()))
+    let oldBits = if (joinsBits) { num.PossibleBits(old) } else { UInt64.Max }
+    let possibleBits = if (joinsBits) { oldBits | num.PossibleBits(rhs) } else { UInt64.Max }
+    if (rhs.lo >= old.lo && rhs.hi <= old.hi && possibleBits == oldBits) { return (old, false) }
+    let lo = if (widen && rhs.lo < old.lo) { 0u64 } else { min(old.lo, rhs.lo) }
+    let hi = if (widen && rhs.hi > old.hi) { num.mask } else { max(old.hi, rhs.hi) }
+    let widened = widen && (lo < min(old.lo, rhs.lo) || hi > max(old.hi, rhs.hi) || possibleBits != oldBits)
+    return (num.Normalize(ArenaInterval(lo, hi, if (widened) { UInt64.Max } else { possibleBits })), widened)
 }
 
 func ArenaNumberFor(body: ChirFuncArena, value: ValId,
@@ -515,7 +545,8 @@ public class ArenaRangeAnalysis {
     func VisitCount(block: BlockId): Int64 { visits[Int64(block)] }
     public func Range(value: ValId): ArenaInterval { state[ArenaIndexOfValue(value)] }
 
-    private func Write(i: Int64, bounds: ArenaInterval): Unit {
+    private func Write(i: Int64, raw: ArenaInterval): Unit {
+        let bounds = numbers[i].Normalize(raw)
         if (!written[i] && !initial[i].Same(bounds)) {
             written[i] = true
             touched.add(i)
@@ -685,26 +716,16 @@ public class ArenaRangeAnalysis {
             Queue(block)
             return
         }
+        // Every cycle crosses a backward RPO edge. Forward edges can keep the
+        // guard's exact bounds, even after repeated visits.
+        let widen = !narrowing && visits[b] >= 4 && work.IsBackedge(ascendingBlock, block)
         var link = inputs.heads[b]
         while (link != ARENA_INVALID_ID) {
             var fact = inputs.facts[link]
-            let rhs = state[fact.index]
-            let old = fact.bounds
-            let num = numbers[fact.index]
-            let joinsBits = refine && num.width > 1 &&
-                (old.possibleBits != UInt64.Max || rhs.possibleBits != UInt64.Max || (old.Single() && rhs.Single()))
-            let oldBits = if (joinsBits) { num.PossibleBits(old) } else { UInt64.Max }
-            let possibleBits = if (joinsBits) {
-                oldBits | num.PossibleBits(rhs)
-            } else { UInt64.Max }
-            if (rhs.lo < old.lo || rhs.hi > old.hi || possibleBits != oldBits) {
-                // Every cycle crosses a backward RPO edge. Forward edges can
-                // keep the guard's exact bounds, even after repeated visits.
-                let widen = !narrowing && visits[b] >= 4 && work.IsBackedge(ascendingBlock, block)
-                let lo = if (widen && rhs.lo < old.lo) { 0u64 } else { min(old.lo, rhs.lo) }
-                let hi = if (widen && rhs.hi > old.hi) { numbers[fact.index].mask } else { max(old.hi, rhs.hi) }
-                if (widen && (lo < min(old.lo, rhs.lo) || hi > max(old.hi, rhs.hi))) { widenedAny = true }
-                fact.bounds = ArenaInterval(lo, hi, possibleBits)
+            let (bounds, widened) = ArenaJoinFact(numbers[fact.index], fact.bounds, state[fact.index], refine, widen)
+            if (widened) { widenedAny = true }
+            if (!bounds.Same(fact.bounds)) {
+                fact.bounds = bounds
                 inputs.facts[link] = fact
                 Queue(block)
             }
@@ -1045,6 +1066,8 @@ public class ArenaRangeAnalysis {
                     return
                 }
                 if ((k == ExprKind.EQUAL && truth) || (k == ExprKind.NOTEQUAL && !truth)) {
+                    // Write normalizes the meet: a singleton keeps no mask, so the
+                    // operand masks cannot contradict Single() after this edge.
                     let common = ArenaInterval(max(x.lo, y.lo), min(x.hi, y.hi), x.possibleBits & y.possibleBits)
                     Write(ArenaIndexOfValue(l), common)
                     Write(ArenaIndexOfValue(r), common)
