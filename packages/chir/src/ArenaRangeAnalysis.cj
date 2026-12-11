@@ -8,9 +8,19 @@ import std.collection.{ArrayList, HashMap}
 public struct ArenaInterval {
     public let lo: UInt64
     public let hi: UInt64
+    let possibleBits: UInt64
 
-    public init(lo: UInt64, hi: UInt64) { this.lo = lo; this.hi = hi }
+    public init(lo: UInt64, hi: UInt64) { this(lo, hi, UInt64.Max) }
+
+    init(lo: UInt64, hi: UInt64, possibleBits: UInt64) {
+        this.lo = lo
+        this.hi = hi
+        this.possibleBits = possibleBits
+    }
+
     public func Single(): Bool { lo == hi }
+
+    func Same(other: ArenaInterval): Bool { lo == other.lo && hi == other.hi && possibleBits == other.possibleBits }
 }
 
 struct ArenaNumber {
@@ -59,6 +69,19 @@ struct ArenaNumber {
     func Bits(rank: UInt64): UInt64 {
         let raw = rank ^ sign
         return if ((raw & sign) != 0) { raw | (UInt64.Max ^ mask) } else { raw }
+    }
+
+    func PossibleBits(range: ArenaInterval): UInt64 {
+        // All ranks in the interval have the same prefix above the highest
+        // differing bit. Lower bits may vary independently.
+        var varying = range.lo ^ range.hi
+        varying |= varying >> 1
+        varying |= varying >> 2
+        varying |= varying >> 4
+        varying |= varying >> 8
+        varying |= varying >> 16
+        varying |= varying >> 32
+        return ((range.lo ^ sign) | varying) & range.possibleBits
     }
     func Text(rank: UInt64): String {
         return if (sign != 0) { BCHIRCellFromUInt64(Bits(rank)).toString() } else { Bits(rank).toString() }
@@ -428,7 +451,7 @@ public class ArenaRangeAnalysis {
             while (link != ARENA_INVALID_ID) {
                 let fact = inputs.facts[link]
                 let old = state[fact.index]
-                if (old.lo != fact.bounds.lo || old.hi != fact.bounds.hi) { return false }
+                if (!old.Same(fact.bounds)) { return false }
                 if (written[fact.index]) { count++ }
                 link = fact.next
             }
@@ -493,7 +516,7 @@ public class ArenaRangeAnalysis {
     public func Range(value: ValId): ArenaInterval { state[ArenaIndexOfValue(value)] }
 
     private func Write(i: Int64, bounds: ArenaInterval): Unit {
-        if (!written[i] && (initial[i].lo != bounds.lo || initial[i].hi != bounds.hi)) {
+        if (!written[i] && !initial[i].Same(bounds)) {
             written[i] = true
             touched.add(i)
         }
@@ -591,7 +614,7 @@ public class ArenaRangeAnalysis {
                 if (relation == ARENA_ORDER_LT && other.hi == 0) { continue }
                 hi = min(hi, other.hi - (if (relation == ARENA_ORDER_LT) { 1u64 } else { 0u64 }))
             }
-            if (lo <= hi) { result = ArenaInterval(lo, hi) }
+            if (lo <= hi) { result = ArenaInterval(lo, hi, result.possibleBits) }
         }
         return result
     }
@@ -652,7 +675,7 @@ public class ArenaRangeAnalysis {
         let b = Int64(block)
         if (!IsReachable(block)) {
             for (i in touched) {
-                if (state[i].lo != initial[i].lo || state[i].hi != initial[i].hi) {
+                if (!state[i].Same(initial[i])) {
                     inputs.heads[b] = inputs.facts.Add(ArenaIncomingRange(i, state[i], inputs.heads[b]))
                 }
             }
@@ -667,14 +690,21 @@ public class ArenaRangeAnalysis {
             var fact = inputs.facts[link]
             let rhs = state[fact.index]
             let old = fact.bounds
-            if (rhs.lo < old.lo || rhs.hi > old.hi) {
+            let num = numbers[fact.index]
+            let joinsBits = refine && num.width > 1 &&
+                (old.possibleBits != UInt64.Max || rhs.possibleBits != UInt64.Max || (old.Single() && rhs.Single()))
+            let oldBits = if (joinsBits) { num.PossibleBits(old) } else { UInt64.Max }
+            let possibleBits = if (joinsBits) {
+                oldBits | num.PossibleBits(rhs)
+            } else { UInt64.Max }
+            if (rhs.lo < old.lo || rhs.hi > old.hi || possibleBits != oldBits) {
                 // Every cycle crosses a backward RPO edge. Forward edges can
                 // keep the guard's exact bounds, even after repeated visits.
                 let widen = !narrowing && visits[b] >= 4 && work.IsBackedge(ascendingBlock, block)
                 let lo = if (widen && rhs.lo < old.lo) { 0u64 } else { min(old.lo, rhs.lo) }
                 let hi = if (widen && rhs.hi > old.hi) { numbers[fact.index].mask } else { max(old.hi, rhs.hi) }
                 if (widen && (lo < min(old.lo, rhs.lo) || hi > max(old.hi, rhs.hi))) { widenedAny = true }
-                fact.bounds = ArenaInterval(lo, hi)
+                fact.bounds = ArenaInterval(lo, hi, possibleBits)
                 inputs.facts[link] = fact
                 Queue(block)
             }
@@ -854,6 +884,15 @@ public class ArenaRangeAnalysis {
         if (op == ExprKind.BITNOT) {
             return ArenaInterval(num.mask - x.hi, num.mask - x.lo)
         }
+        if (refine && op == ExprKind.BITAND && num.width > 1 && lhsNum.kind == num.kind &&
+            Number(right).kind == num.kind && !(x.Single() && y.Single())) {
+            let bits = num.PossibleBits(x) & num.PossibleBits(y)
+            // Keep the bit mask through joins, e.g. when a reduction merges
+            // its initial value with zero on the backedge.
+            let lo = if ((bits & num.sign) == 0) { num.sign } else { 0u64 }
+            let hi = if ((bits & num.sign) == 0) { num.Rank(bits) } else { num.mask }
+            return ArenaInterval(lo, hi, bits)
+        }
         if (op == ExprKind.BITAND || op == ExprKind.BITOR || op == ExprKind.BITXOR ||
             op == ExprKind.LSHIFT || op == ExprKind.RSHIFT || op == ExprKind.EXP) {
             if (op == ExprKind.EXP && lhsNum.kind == UInt8(TypeKindIndex(TypeKind.TYPE_INT64)) &&
@@ -1006,7 +1045,7 @@ public class ArenaRangeAnalysis {
                     return
                 }
                 if ((k == ExprKind.EQUAL && truth) || (k == ExprKind.NOTEQUAL && !truth)) {
-                    let common = ArenaInterval(max(x.lo, y.lo), min(x.hi, y.hi))
+                    let common = ArenaInterval(max(x.lo, y.lo), min(x.hi, y.hi), x.possibleBits & y.possibleBits)
                     Write(ArenaIndexOfValue(l), common)
                     Write(ArenaIndexOfValue(r), common)
                 } else if (k != ExprKind.EQUAL && k != ExprKind.NOTEQUAL) {
@@ -1017,8 +1056,8 @@ public class ArenaRangeAnalysis {
                     let delta = if (strict) { 1u64 } else { 0u64 }
                     // Feasibility gives a.lo < b.hi on a strict edge, so both offsets fit.
                     let floor = state[a].lo + delta
-                    Write(a, ArenaInterval(state[a].lo, min(state[a].hi, state[b].hi - delta)))
-                    Write(b, ArenaInterval(max(state[b].lo, floor), state[b].hi))
+                    Write(a, ArenaInterval(state[a].lo, min(state[a].hi, state[b].hi - delta), state[a].possibleBits))
+                    Write(b, ArenaInterval(max(state[b].lo, floor), state[b].hi, state[b].possibleBits))
                 }
                 if (local) { MergeSymbolicEdge(l, r, k, truth, source, dest) }
                 else { Merge(dest) }
