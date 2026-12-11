@@ -39,7 +39,7 @@ test('build/lib modules only import node builtins and sibling lib modules', () =
 });
 
 test('entrypoint helper modules import only node builtins, common.mjs and siblings', () => {
-  for (const dir of ['compiler', 'extras', 'sdk-checks']) {
+  for (const dir of ['ci', 'compiler', 'extras', 'sdk-checks']) {
     const files = fs.readdirSync(path.join(buildDir, dir)).filter((name) => name.endsWith('.mjs'));
     assert.ok(files.length > 0, `build/${dir} is empty`);
     for (const file of files) {

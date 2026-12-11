@@ -7,49 +7,30 @@ name: Release
         type: string
         required: true
         default: 0.0.2
+      mode:
+        description: 'verify: build + test only | fast: incremental rehearsal (needs resume seed=) | publish-*: clean full build, then publish (prerelease, release, draft prerelease, draft release)'
+        type: choice
+        required: true
+        default: verify
+        options:
+        - verify
+        - fast
+        - publish-prerelease
+        - publish-release
+        - publish-draft
+        - publish-draft-release
       prepare_run_id:
-        description: Successful Prepare run
+        description: "'auto' = newest green master Prepare matching build/pins.json with every required artifact, or an explicit Prepare run id"
         type: string
         required: true
-      ci_run_id:
-        description: Successful CI run for this commit
-        type: string
-        required: false
-      dry_run:
-        description: Build and verify without publishing
-        type: boolean
-        required: false
-        default: true
-      prerelease:
-        description: Mark as prerelease
-        type: boolean
-        required: false
-        default: true
-      draft:
-        description: Create a draft release
-        type: boolean
-        required: false
-        default: false
+        default: auto
       platforms:
-        description: 'Host platforms (empty/all=all 5, or CSV: linux-x64,linux-aarch64,darwin-arm64,darwin-x64,windows-x64)'
+        description: 'Host platforms, non-publish modes only (empty/all = all 5, or CSV: linux-x64,linux-aarch64,darwin-arm64,darwin-x64,windows-x64)'
         type: string
         required: false
         default: ''
-      bootstrap_mode:
-        description: 'Bootstrap mode (fast requires dry_run=true and seed_run_id)'
-        type: choice
-        required: false
-        default: full
-        options:
-        - full
-        - fast
-      seed_run_id:
-        description: 'Prior green Release run supplying seed host-sdk for fast mode (dry_run=true only)'
-        type: string
-        required: false
-        default: ''
-      reuse:
-        description: 'Resume artifacts (dry_run=true only): CSV of stage2|core|host|cross=<run_id>'
+      resume:
+        description: 'Resume pointers, non-publish modes only: CSV of seed|stage2|core|host|cross|ci=<run_id> (mode=fast requires seed=)'
         type: string
         required: false
         default: ''
@@ -63,7 +44,11 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     outputs:
+      mode: ${{ steps.plan.outputs.mode }}
       publish_allowed: ${{ steps.plan.outputs.publish_allowed }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      draft: ${{ steps.plan.outputs.draft }}
+      ci_run_id: ${{ steps.plan.outputs.ci_run_id }}
       bootstrap_mode: ${{ steps.plan.outputs.bootstrap_mode }}
       incremental: ${{ steps.plan.outputs.incremental }}
       prepare_run_id: ${{ steps.plan.outputs.prepare_run_id }}
@@ -92,23 +77,17 @@ jobs:
       cross_run_ids: ${{ steps.plan.outputs.cross_run_ids }}
     steps:
     - uses: actions/checkout@v7.0.1
-    - name: Read tool versions
-      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/setup-runner
       id: pins
-    - uses: actions/setup-node@v7.1.0
-      with:
-        node-version: ${{ steps.pins.outputs.node }}
     - name: Compute release plan and validate referenced runs
       id: plan
       run: node build/release-plan.mjs --github-output "$GITHUB_OUTPUT"
       env:
         GH_TOKEN: ${{ github.token }}
-        INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        INPUT_MODE: ${{ inputs.mode }}
         INPUT_PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
         INPUT_PLATFORMS: ${{ inputs.platforms }}
-        INPUT_BOOTSTRAP_MODE: ${{ inputs.bootstrap_mode }}
-        INPUT_SEED_RUN_ID: ${{ inputs.seed_run_id }}
-        INPUT_REUSE: ${{ inputs.reuse }}
+        INPUT_RESUME: ${{ inputs.resume }}
 
   stage2:
     needs: plan
@@ -123,15 +102,10 @@ jobs:
       VERSION: ${{ inputs.version }}
     steps:
     - uses: actions/checkout@v7.0.1
-    - name: Read tool versions
-      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/setup-runner
       id: pins
-    - uses: actions/setup-node@v7.1.0
       with:
-        node-version: ${{ steps.pins.outputs.node }}
-    - name: Enable Linux bootstrap swap
-      if: runner.os == 'Linux'
-      run: node build/setup.mjs swap
+        swap: 'true'
     - uses: actions/download-artifact@v8.0.2
       with:
         name: native-base-${{ matrix.platform }}
@@ -139,12 +113,7 @@ jobs:
         run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - name: Unpack native base
       id: base
-      run: |-
-        mkdir -p ../base
-        node build/setup.mjs unpack --archive native-base.tar --dir ../base
-        rm native-base.tar
-        node build/setup.mjs verify-native-base --base ../base
-        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
+      run: node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
     - name: Fetch bootstrap sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
     - uses: ./.github/actions/native-windows-tools
@@ -173,59 +142,7 @@ jobs:
         node build/build-compiler.mjs --stage stage2 --sdk ../initial --std ../stage1 --native ../base/native --host-sdk ../base/host --out ../stage2 --version "$VERSION"
         rm -rf ../initial ../stage1
     - name: Smoke test stage 2
-      run: |-
-        node --input-type=module <<'NODE'
-        import {spawnSync} from 'node:child_process';
-        import fs from 'node:fs';
-        import os from 'node:os';
-        import path from 'node:path';
-        import {cleanSdkEnvironment} from './build/common.mjs';
-
-        const sdk = path.resolve('../stage2');
-        const platform = process.env.PLATFORM;
-        const exe = process.platform === 'win32' ? '.exe' : '';
-        const cjc = path.join(sdk, 'bin', 'cjc' + exe);
-        const env = cleanSdkEnvironment(sdk, platform, process.env);
-        if (process.platform === 'win32') env.cjStackSize = '64MB';
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage2-smoke-'));
-        try {
-          const src = path.join(dir, 'hello.cj');
-          const out = path.join(dir, 'hello' + exe);
-          fs.writeFileSync(src, 'main(): Int64 { println("stage2-smoke-ok"); return 0 }\n');
-          for (const [label, cmd, args, timeout] of [
-            ['version', cjc, ['--version'], 30_000],
-            ['compile', cjc, [src, '-o', out], 120_000],
-          ]) {
-            const r = spawnSync(cmd, args, {env, stdio: 'inherit', timeout});
-            if (r.error) throw r.error;
-            if (r.status !== 0) throw new Error(`stage2 smoke ${label} exited ${r.signal || r.status}`);
-          }
-          const run = spawnSync(out, [], {env, encoding: 'utf8', timeout: 30_000});
-          if (run.stdout) process.stdout.write(run.stdout);
-          if (run.stderr) process.stderr.write(run.stderr);
-          if (run.error) throw run.error;
-          if (run.status !== 0) throw new Error(`stage2 smoke run exited ${run.signal || run.status}`);
-          if (!run.stdout.includes('stage2-smoke-ok')) {
-            throw new Error(`stage2 smoke run missing expected output: ${JSON.stringify(run.stdout)}`);
-          }
-          const macroSrc = path.join(dir, 'macro_smoke.cj');
-          const macroOut = path.join(dir, 'macro_smoke' + exe);
-          fs.writeFileSync(macroSrc, 'import std.deriving.*\n@Derive[ToString]\nclass SmokeDerive { SmokeDerive() {} }\nmain(): Int64 { println("stage2-macro-ok:" + SmokeDerive().toString()); return 0 }\n');
-          const mc = spawnSync(cjc, [macroSrc, '-o', macroOut], {env, stdio: 'inherit', timeout: 120_000});
-          if (mc.error) throw mc.error;
-          if (mc.status !== 0) throw new Error(`stage2 smoke macro-compile exited ${mc.signal || mc.status}`);
-          const mrun = spawnSync(macroOut, [], {env, encoding: 'utf8', timeout: 30_000});
-          if (mrun.stdout) process.stdout.write(mrun.stdout);
-          if (mrun.stderr) process.stderr.write(mrun.stderr);
-          if (mrun.error) throw mrun.error;
-          if (mrun.status !== 0) throw new Error(`stage2 smoke macro-run exited ${mrun.signal || mrun.status}`);
-          if (!mrun.stdout.includes('stage2-macro-ok:SmokeDerive()')) {
-            throw new Error(`stage2 smoke macro run missing expected output: ${JSON.stringify(mrun.stdout)}`);
-          }
-        } finally {
-          fs.rmSync(dir, {recursive: true, force: true});
-        }
-        NODE
+      run: node build/ci.mjs smoke --sdk ../stage2 --label stage2 --checks hello,macro
     - name: Archive the stage 2 SDK and source selections
       run: |-
         cp ../base/*.ref ../stage2/
@@ -262,15 +179,10 @@ jobs:
       INCREMENTAL: ${{ needs.plan.outputs.incremental }}
     steps:
     - uses: actions/checkout@v7.0.1
-    - name: Read tool versions
-      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/setup-runner
       id: pins
-    - uses: actions/setup-node@v7.1.0
       with:
-        node-version: ${{ steps.pins.outputs.node }}
-    - name: Enable Linux bootstrap swap
-      if: runner.os == 'Linux'
-      run: node build/setup.mjs swap
+        swap: 'true'
     - uses: actions/download-artifact@v8.0.2
       with:
         name: native-base-${{ matrix.platform }}
@@ -284,16 +196,8 @@ jobs:
     - name: Unpack native base and seed SDK
       id: base
       run: |-
-        mkdir -p ../base ../stage2
-        node build/setup.mjs unpack --archive native-base.tar --dir ../base
-        rm native-base.tar
-        arc=""
-        for f in stage2.tar host-sdk.tar; do [[ ! -f "$f" ]] || { arc="$f"; break; }; done
-        [[ -n "$arc" ]]
-        node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
-        rm "$arc"
-        node build/setup.mjs verify-native-base --base ../base
-        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
+        node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
+        node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar --dir ../stage2 --verify required --fast-seed "$INCREMENTAL"
     - name: Fetch stdlib sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
     - name: Install Linux->Windows cross toolchain and Linux cjpm host SDK
@@ -378,45 +282,7 @@ jobs:
         key: cjcj-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
     - name: Smoke test stage 3 (fast mode)
       if: needs.plan.outputs.incremental == 'true' && matrix.platform == matrix.seed_platform
-      run: |-
-        node --input-type=module <<'NODE'
-        import {spawnSync} from 'node:child_process';
-        import fs from 'node:fs';
-        import os from 'node:os';
-        import path from 'node:path';
-        import {cleanSdkEnvironment} from './build/common.mjs';
-
-        const sdk = path.resolve('../host-sdk');
-        const platform = process.env.PLATFORM;
-        const exe = process.platform === 'win32' ? '.exe' : '';
-        const cjc = path.join(sdk, 'bin', 'cjc' + exe);
-        const env = cleanSdkEnvironment(sdk, platform, process.env);
-        if (process.platform === 'win32') env.cjStackSize = '64MB';
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage3-smoke-'));
-        try {
-          const src = path.join(dir, 'macro_smoke.cj');
-          const out = path.join(dir, 'macro_smoke' + exe);
-          fs.writeFileSync(src, 'import std.deriving.*\n@Derive[ToString]\nclass SmokeDerive { SmokeDerive() {} }\nmain(): Int64 { println("stage3-macro-ok:" + SmokeDerive().toString()); return 0 }\n');
-          for (const [label, cmd, args, timeout] of [
-            ['version', cjc, ['--version'], 30_000],
-            ['compile', cjc, [src, '-o', out], 120_000],
-          ]) {
-            const r = spawnSync(cmd, args, {env, stdio: 'inherit', timeout});
-            if (r.error) throw r.error;
-            if (r.status !== 0) throw new Error(`stage3 smoke ${label} exited ${r.signal || r.status}`);
-          }
-          const run = spawnSync(out, [], {env, encoding: 'utf8', timeout: 30_000});
-          if (run.stdout) process.stdout.write(run.stdout);
-          if (run.stderr) process.stderr.write(run.stderr);
-          if (run.error) throw run.error;
-          if (run.status !== 0) throw new Error(`stage3 smoke run exited ${run.signal || run.status}`);
-          if (!run.stdout.includes('stage3-macro-ok:SmokeDerive()')) {
-            throw new Error(`stage3 smoke run missing expected output: ${JSON.stringify(run.stdout)}`);
-          }
-        } finally {
-          fs.rmSync(dir, {recursive: true, force: true});
-        }
-        NODE
+      run: node build/ci.mjs smoke --sdk ../host-sdk --label stage3 --checks macro
     - name: Archive host SDK core
       run: |-
         mkdir -p ../host-sdk/.host
@@ -452,15 +318,10 @@ jobs:
       VERSION: ${{ inputs.version }}
     steps:
     - uses: actions/checkout@v7.0.1
-    - name: Read tool versions
-      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/setup-runner
       id: pins
-    - uses: actions/setup-node@v7.1.0
       with:
-        node-version: ${{ steps.pins.outputs.node }}
-    - name: Enable Linux bootstrap swap
-      if: runner.os == 'Linux'
-      run: node build/setup.mjs swap
+        swap: 'true'
     - uses: actions/download-artifact@v8.0.2
       with:
         name: native-base-${{ matrix.platform }}
@@ -474,13 +335,8 @@ jobs:
     - name: Unpack native base and host SDK core
       id: base
       run: |-
-        mkdir -p ../base ../host-sdk
-        node build/setup.mjs unpack --archive native-base.tar --dir ../base
-        node build/setup.mjs unpack --archive host-sdk-core.tar --dir ../host-sdk --sdk-root .
-        rm native-base.tar host-sdk-core.tar
-        node build/setup.mjs verify-native-base --base ../base
-        if [[ -f ../host-sdk/.host/runtime.ref ]]; then node build/setup.mjs verify-native-base --base ../host-sdk/.host; fi
-        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
+        node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
+        node build/ci.mjs unpack-sdk --archives host-sdk-core.tar --dir ../host-sdk --verify if-present
     - name: Fetch extras sources
       run: |-
         repos=tools,stdx,compiler
@@ -502,43 +358,7 @@ jobs:
       if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
     - name: Smoke test cross-built Windows stage 3
       if: matrix.platform == 'windows-x64'
-      run: |-
-        node --input-type=module <<'NODE'
-        import {spawnSync} from 'node:child_process';
-        import fs from 'node:fs';
-        import os from 'node:os';
-        import path from 'node:path';
-        import {cleanSdkEnvironment} from './build/common.mjs';
-
-        const sdk = path.resolve('../host-sdk');
-        const cjc = path.join(sdk, 'bin', 'cjc.exe');
-        const env = cleanSdkEnvironment(sdk, 'windows-x64', process.env);
-        env.cjStackSize = '64MB';
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-cross-smoke-'));
-        try {
-          const src = path.join(dir, 'macro_smoke.cj');
-          const out = path.join(dir, 'macro_smoke.exe');
-          fs.writeFileSync(src, 'import std.deriving.*\n@Derive[ToString]\nclass SmokeDerive { SmokeDerive() {} }\nmain(): Int64 { println("win-cross-macro-ok:" + SmokeDerive().toString()); return 0 }\n');
-          for (const [label, cmd, args, timeout] of [
-            ['version', cjc, ['--version'], 30_000],
-            ['compile', cjc, [src, '-o', out], 120_000],
-          ]) {
-            const r = spawnSync(cmd, args, {env, stdio: 'inherit', timeout});
-            if (r.error) throw r.error;
-            if (r.status !== 0) throw new Error(`win cross smoke ${label} exited ${r.signal || r.status}`);
-          }
-          const run = spawnSync(out, [], {env, encoding: 'utf8', timeout: 30_000});
-          if (run.stdout) process.stdout.write(run.stdout);
-          if (run.stderr) process.stderr.write(run.stderr);
-          if (run.error) throw run.error;
-          if (run.status !== 0) throw new Error(`win cross smoke run exited ${run.signal || run.status}`);
-          if (!run.stdout.includes('win-cross-macro-ok:SmokeDerive()')) {
-            throw new Error(`win cross smoke run missing expected output: ${JSON.stringify(run.stdout)}`);
-          }
-        } finally {
-          fs.rmSync(dir, {recursive: true, force: true});
-        }
-        NODE
+      run: node build/ci.mjs smoke --sdk ../host-sdk --platform windows-x64 --label win-cross --checks macro
     - uses: ./.github/actions/sccache
       with:
         component: release-host-extras
@@ -599,11 +419,9 @@ jobs:
       INCREMENTAL: ${{ needs.plan.outputs.incremental }}
     steps:
     - uses: actions/checkout@v7.0.1
-    - id: pins
-      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
-    - uses: actions/setup-node@v7.1.0
+    - uses: ./.github/actions/setup-runner
+      id: pins
       with:
-        node-version: ${{ steps.pins.outputs.node }}
         architecture: arm64
     - uses: actions/download-artifact@v8.0.2
       with:
@@ -618,22 +436,9 @@ jobs:
     - name: Unpack stage 2 and matching target native base
       id: base
       run: |
-        node build/setup.mjs unpack --archive native-base.tar --dir ../base
-        arc=""
-        for f in stage2.tar host-sdk-core.tar host-sdk.tar; do [[ ! -f "$f" ]] || { arc="$f"; break; }; done
-        [[ -n "$arc" ]]
-        node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
-        rm native-base.tar "$arc"
-        node build/setup.mjs verify-native-base --base ../base
-        if [[ -f ../stage2/runtime.ref ]]; then
-          cmp ../base/runtime.ref ../stage2/runtime.ref
-          cmp ../base/llvm.ref ../stage2/llvm.ref
-        elif [[ -f ../stage2/.host/runtime.ref ]]; then
-          cmp ../base/runtime.ref ../stage2/.host/runtime.ref
-          cmp ../base/llvm.ref ../stage2/.host/llvm.ref
-        fi
+        node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
+        node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar --dir ../stage2 --verify required --match-base ../base --fast-seed "$INCREMENTAL"
         node build/setup.mjs sources --repos runtime,bounds,pcre2,tools,stdx,compiler --out ../src --override "runtime=$(cat ../base/runtime.ref)"
-        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
     - name: Install dependencies and the ARM64 cjpm used to drive stage 2
       run: |
         node build/setup.mjs deps --platform darwin-x64 --mode full
@@ -676,13 +481,15 @@ jobs:
       with:
         path: ${{ runner.temp }}/stage3-target-cache.tar
         key: cjcj-target-v1-darwin-x64-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
-    - uses: actions/setup-node@v7.1.0
+    - uses: ./.github/actions/setup-runner
       with:
-        node-version: ${{ steps.pins.outputs.node }}
         architecture: x64
+        rosetta: 'true'
     - name: Build x64 tools under Rosetta and archive the host SDK
       run: |
         node build/build-extras.mjs --only tools --platform darwin-x64 --sdk ../host-sdk --host-sdk ../base/host --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind
+        mkdir -p ../host-sdk/.host
+        cp ../base/llvm.ref ../base/runtime.ref ../host-sdk/.host/
         node build/setup.mjs pack --archive host-sdk.tar --dir ../host-sdk
     - uses: ./.github/actions/sccache
       if: always()
@@ -715,12 +522,8 @@ jobs:
       KIND: ${{ matrix.kind }}
     steps:
     - uses: actions/checkout@v7.0.1
-    - name: Read tool versions
-      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/setup-runner
       id: pins
-    - uses: actions/setup-node@v7.1.0
-      with:
-        node-version: ${{ steps.pins.outputs.node }}
     - uses: actions/download-artifact@v8.0.2
       with:
         name: ${{ needs.plan.outputs.cross_stage2_artifact_prefix }}${{ matrix.host }}
@@ -728,17 +531,7 @@ jobs:
         run-id: ${{ needs.plan.outputs.cross_stage2_run_id || github.run_id }}
     - name: Unpack stage 2 SDK
       id: base
-      run: |-
-        mkdir -p ../stage2
-        arc=""
-        for f in stage2.tar host-sdk-core.tar host-sdk.tar; do [[ ! -f "$f" ]] || { arc="$f"; break; }; done
-        [[ -n "$arc" ]]
-        node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
-        rm "$arc"
-        ref_dir=../stage2
-        [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
-        node build/setup.mjs verify-native-base --base "$ref_dir"
-        echo "refs=$(cat "$ref_dir/llvm.ref").$(cat "$ref_dir/runtime.ref")" >> "$GITHUB_OUTPUT"
+      run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar --dir ../stage2 --verify required --github-output "$GITHUB_OUTPUT"
     - name: Fetch matching sources
       run: |-
         ref_dir=../stage2
@@ -798,21 +591,11 @@ jobs:
       VERSION: ${{ inputs.version }}
     steps:
     - uses: actions/checkout@v7.0.1
-    - name: Read tool versions
-      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/setup-runner
       id: pins
-    - name: Ensure Rosetta before selecting x64 Node
-      if: matrix.host == 'darwin-x64'
-      run: node build/setup.mjs rosetta --platform darwin-x64
-    - uses: actions/setup-node@v7.1.0
-      if: matrix.host != 'darwin-x64'
       with:
-        node-version: ${{ steps.pins.outputs.node }}
-    - uses: actions/setup-node@v7.1.0
-      if: matrix.host == 'darwin-x64'
-      with:
-        architecture: x64
-        node-version: ${{ steps.pins.outputs.node }}
+        architecture: ${{ matrix.host == 'darwin-x64' && 'x64' || '' }}
+        rosetta: ${{ matrix.host == 'darwin-x64' }}
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
@@ -824,19 +607,8 @@ jobs:
         run-id: ${{ needs.plan.outputs.host_run_id || github.run_id }}
     - name: Unpack host and required target libraries
       run: |-
-        mkdir -p ../host
-        node build/setup.mjs unpack --archive host-sdk.tar --dir ../host --sdk-root .
-        if [[ -f ../host/.host/runtime.ref ]]; then node build/setup.mjs verify-native-base --base ../host/.host; fi
-        node --input-type=module <<'NODE'
-        import {run,extractArchive} from './build/common.mjs';
-        const runIds=JSON.parse(process.env.CROSS_RUN_IDS||'{}');
-        for(const target of (process.env.CROSS||'').split(',').filter(Boolean)){
-          const dir='../downloads/'+target;
-          const runId=runIds[target]||process.env.GITHUB_RUN_ID;
-          run('gh',['run','download',runId,'--name','cross-std-'+target,'--dir',dir]);
-          extractArchive(dir+'/cross.tar','../overlays/'+target);
-        }
-        NODE
+        node build/ci.mjs unpack-sdk --archives host-sdk.tar --dir ../host --verify if-present
+        node build/ci.mjs overlays
       env:
         GH_TOKEN: ${{ github.token }}
     - uses: actions/setup-java@v5
@@ -867,16 +639,12 @@ jobs:
     needs:
     - plan
     - package
-    if: ${{ !inputs.dry_run && needs.plan.outputs.publish_allowed == 'true' }}
+    if: ${{ needs.plan.outputs.publish_allowed == 'true' && startsWith(inputs.mode, 'publish-') }}
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v7.0.1
-    - name: Read tool versions
-      run: node -e 'const p=require("./build/pins.json").toolchains; console.log("node="+p.node+"\nsccache="+p.sccache)' >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/setup-runner
       id: pins
-    - uses: actions/setup-node@v7.1.0
-      with:
-        node-version: ${{ steps.pins.outputs.node }}
     - uses: actions/download-artifact@v8.0.2
       with:
         pattern: pkg-*
@@ -884,15 +652,14 @@ jobs:
         path: archives
     - name: Verify all assets and publish tag
       run: |-
-        opts=()
-        [[ -z "$CI_RUN" ]] || opts+=(--ci-run-id "$CI_RUN")
-        node build/package-sdk.mjs --publish --version "$VERSION" --out archives --prerelease="$PRERELEASE" --draft="$DRAFT" "${opts[@]}"
+        [[ -n "$CI_RUN" ]] || { echo '::error::publish requires the plan CI attestation'; exit 1; }
+        node build/package-sdk.mjs --publish --version "$VERSION" --out archives --prerelease="$PRERELEASE" --draft="$DRAFT" --ci-run-id "$CI_RUN"
       env:
         GH_TOKEN: ${{ github.token }}
         VERSION: ${{ inputs.version }}
-        CI_RUN: ${{ inputs.ci_run_id }}
-        PRERELEASE: ${{ inputs.prerelease }}
-        DRAFT: ${{ inputs.draft }}
+        CI_RUN: ${{ needs.plan.outputs.ci_run_id }}
+        PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        DRAFT: ${{ needs.plan.outputs.draft }}
     environment: release-publish
     permissions:
       contents: write

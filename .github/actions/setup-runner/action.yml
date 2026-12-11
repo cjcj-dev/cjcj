@@ -1,0 +1,45 @@
+name: Setup runner
+description: >-
+  Export the build/pins.json tool versions (node, sccache) and install the pinned
+  Node.js. Optionally ensures Rosetta 2 before an x64 Node on Apple Silicon and
+  enables the Linux bootstrap swap file. Call it right after actions/checkout
+  with `id: pins` so later steps can use steps.pins.outputs.{node,sccache}.
+inputs:
+  architecture:
+    description: actions/setup-node architecture ('' = the runner's native architecture)
+    required: false
+    default: ''
+  rosetta:
+    description: Ensure Rosetta 2 is installed before selecting Node (darwin-x64 tooling)
+    required: false
+    default: 'false'
+  swap:
+    description: Enable the Linux bootstrap swap file (no-op on other runners)
+    required: false
+    default: 'false'
+outputs:
+  node:
+    description: Pinned Node.js version from build/pins.json
+    value: ${{ steps.pins.outputs.node }}
+  sccache:
+    description: Pinned cjcj-dev/sccache release from build/pins.json
+    value: ${{ steps.pins.outputs.sccache }}
+runs:
+  using: composite
+  steps:
+  - name: Read tool versions
+    id: pins
+    shell: bash
+    run: node build/ci.mjs pins --github-output "$GITHUB_OUTPUT"
+  - name: Ensure Rosetta before selecting x64 Node
+    if: inputs.rosetta == 'true'
+    shell: bash
+    run: node build/setup.mjs rosetta --platform darwin-x64
+  - uses: actions/setup-node@v7.1.0
+    with:
+      node-version: ${{ steps.pins.outputs.node }}
+      architecture: ${{ inputs.architecture }}
+  - name: Enable Linux bootstrap swap
+    if: inputs.swap == 'true' && runner.os == 'Linux'
+    shell: bash
+    run: node build/setup.mjs swap

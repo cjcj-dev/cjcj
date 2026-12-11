@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {RELEASE_TARGETS, repo} from '../../build/common.mjs';
-import {computeReleasePlan, formatGithubOutputs, parsePlatforms, parseReuse} from '../../build/release-plan.mjs';
+import {computeReleasePlan, formatGithubOutputs, parsePlatforms, parseResume} from '../../build/release-plan.mjs';
 import {withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
 import {patchWindowsStdlibCmake} from '../../build/build-stdlib.mjs';
 
@@ -22,15 +22,15 @@ function put(file, content = 'fixture') {
 
 const linux = {skip: process.platform !== 'linux'};
 
-test('release.yml stays within GitHub Actions 10 workflow_dispatch input limit, guards publish/cancel, and avoids ../ in actions/cache paths', linux, () => {
+test('release.yml keeps at most 6 workflow_dispatch inputs, guards publish/cancel, and avoids ../ in actions/cache paths', linux, () => {
   const res = spawnSync('/usr/bin/python3', [
     '-c',
     'import json,sys,yaml; w=yaml.safe_load(sys.stdin); print(json.dumps({"inputs": list(w["on"]["workflow_dispatch"]["inputs"].keys()), "jobs": w["jobs"]}))',
   ], {input: fs.readFileSync(path.join(repo, '.github/workflows/release.yml')), encoding: 'utf8'});
   assert.equal(res.status, 0, res.stderr);
   const parsed = JSON.parse(res.stdout);
-  assert.ok(parsed.inputs.length <= 10, `expected <=10 workflow_dispatch inputs, got ${parsed.inputs.length}: ${parsed.inputs.join(', ')}`);
-  assert.match(parsed.jobs.publish.if, /!inputs\.dry_run/);
+  assert.ok(parsed.inputs.length <= 6, `expected <=6 workflow_dispatch inputs, got ${parsed.inputs.length}: ${parsed.inputs.join(', ')}`);
+  assert.match(parsed.jobs.publish.if, /startsWith\(inputs\.mode, 'publish-'\)/);
   assert.match(parsed.jobs.publish.if, /needs\.plan\.outputs\.publish_allowed == 'true'/);
   for (const [name, job] of Object.entries(parsed.jobs)) {
     if (job.if) assert.doesNotMatch(job.if, /\balways\s*\(/, `${name} must use !cancelled(), not always()`);
@@ -42,8 +42,8 @@ test('release.yml stays within GitHub Actions 10 workflow_dispatch input limit, 
   }
 });
 
-test('dry_run=false fails closed on any shortcut flag and produces full clean release plan', () => {
-  const full = computeReleasePlan({dryRun: false, prepareRunId: '48219181432'});
+test('publish modes fail closed on any shortcut and produces full clean release plan', () => {
+  const full = computeReleasePlan({mode: 'publish-release', prepareRunId: '48219181432'});
   assert.equal(full.publish_allowed, true);
   assert.equal(full.incremental, false);
   assert.equal(full.bootstrap_mode, 'full');
@@ -55,14 +55,23 @@ test('dry_run=false fails closed on any shortcut flag and produces full clean re
   assert.equal(full.run_package, true);
   assert.equal(full.package_matrix.include.length, RELEASE_TARGETS.length);
 
-  assert.throws(() => computeReleasePlan({dryRun: false, prepareRunId: '1', platforms: 'windows-x64'}), /platforms filter is forbidden/);
-  assert.throws(() => computeReleasePlan({dryRun: false, prepareRunId: '1', bootstrapMode: 'fast', seedRunId: '2'}), /bootstrap_mode=fast is forbidden/);
-  assert.throws(() => computeReleasePlan({dryRun: false, prepareRunId: '1', seedRunId: '2'}), /seed_run_id is forbidden/);
-  assert.throws(() => computeReleasePlan({dryRun: false, prepareRunId: '1', reuse: 'core=2'}), /reuse is forbidden/);
+  assert.throws(() => computeReleasePlan({mode: 'publish-release', prepareRunId: '1', platforms: 'windows-x64'}), /platforms filter is forbidden/);
+  for (const mode of ['publish-prerelease', 'publish-release', 'publish-draft', 'publish-draft-release']) {
+    assert.equal(computeReleasePlan({mode, prepareRunId: '1'}).publish_allowed, true, mode);
+    assert.throws(() => computeReleasePlan({mode, prepareRunId: '1', platforms: 'linux-x64,darwin-arm64'}), /platforms filter is forbidden/, mode);
+    for (const resume of ['seed=2', 'stage2=2', 'core=2', 'host=2', 'cross=2', 'ci=2', 'seed=2,host=3']) {
+      assert.throws(() => computeReleasePlan({mode, prepareRunId: '1', resume}), /resume is forbidden/, `${mode} ${resume}`);
+    }
+  }
+  // An explicit full platform list is not a shortcut.
+  assert.equal(computeReleasePlan({mode: 'publish-release', prepareRunId: '1', platforms: 'all'}).package_matrix.include.length, RELEASE_TARGETS.length);
+  assert.throws(() => computeReleasePlan({mode: 'publish', prepareRunId: '1'}), /invalid mode/);
+  assert.throws(() => computeReleasePlan({mode: 'verify', prepareRunId: 'latest'}), /invalid prepare_run_id/);
+  assert.throws(() => computeReleasePlan({mode: 'verify', prepareRunId: '0'}), /invalid prepare_run_id/);
 });
 
 test('single-platform rerun routes windows-x64 core to ubuntu-24.04 cross-build and skips Windows stage2', () => {
-  const plan = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'windows-x64'});
+  const plan = computeReleasePlan({mode: 'verify', prepareRunId: '100', platforms: 'windows-x64'});
   assert.equal(plan.publish_allowed, false);
   assert.deepEqual(plan.stage2_matrix.include.map(r => r.platform), ['linux-x64']);
   assert.deepEqual(plan.core_matrix.include, [{platform: 'windows-x64', runner: 'ubuntu-24.04', seed_platform: 'linux-x64'}]);
@@ -73,7 +82,7 @@ test('single-platform rerun routes windows-x64 core to ubuntu-24.04 cross-build 
 });
 
 test('breakpoint reuse skips completed upstream stages and tracks exact required artifacts', () => {
-  const fromStage2 = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'windows-x64', reuse: 'stage2=200'});
+  const fromStage2 = computeReleasePlan({mode: 'verify', prepareRunId: '100', platforms: 'windows-x64', resume: 'stage2=200'});
   assert.equal(fromStage2.run_stage2, false);
   assert.equal(fromStage2.run_core, true);
   assert.equal(fromStage2.run_extras, true);
@@ -81,14 +90,14 @@ test('breakpoint reuse skips completed upstream stages and tracks exact required
   assert.equal(fromStage2.core_input_run_id, '200');
   assert.deepEqual(fromStage2.required_artifacts['200'], ['stage2-sdk-linux-x64']);
 
-  const fromCore = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'windows-x64', reuse: 'core=300'});
+  const fromCore = computeReleasePlan({mode: 'verify', prepareRunId: '100', platforms: 'windows-x64', resume: 'core=300'});
   assert.equal(fromCore.run_stage2, false);
   assert.equal(fromCore.run_core, false);
   assert.equal(fromCore.run_extras, true);
   assert.equal(fromCore.core_run_id, '300');
   assert.deepEqual(fromCore.required_artifacts['300'], ['host-sdk-core-windows-x64']);
 
-  const fromHost = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'windows-x64', reuse: 'host=400,cross=400'});
+  const fromHost = computeReleasePlan({mode: 'verify', prepareRunId: '100', platforms: 'windows-x64', resume: 'host=400,cross=400'});
   assert.equal(fromHost.run_stage2, false);
   assert.equal(fromHost.run_core, false);
   assert.equal(fromHost.run_extras, false);
@@ -100,7 +109,7 @@ test('breakpoint reuse skips completed upstream stages and tracks exact required
   assert.equal(fromHost.cross_run_ids['linux-x64'], '400');
 
   // Exhaustive reuse combinations must never leave dangling current-run artifacts.
-  const fullCoreReuseAll = computeReleasePlan({dryRun: true, prepareRunId: '100', reuse: 'core=300'});
+  const fullCoreReuseAll = computeReleasePlan({mode: 'verify', prepareRunId: '100', resume: 'core=300'});
   assert.equal(fullCoreReuseAll.run_stage2, false);
   assert.equal(fullCoreReuseAll.run_core, false);
   assert.equal(fullCoreReuseAll.run_darwin_x64, true);
@@ -111,7 +120,7 @@ test('breakpoint reuse skips completed upstream stages and tracks exact required
   assert.equal(fullCoreReuseAll.cross_stage2_run_id, '300');
   assert.ok(fullCoreReuseAll.required_artifacts['300'].includes('host-sdk-core-darwin-arm64'));
 
-  const fullHostNoCross = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'linux-x64', reuse: 'host=400'});
+  const fullHostNoCross = computeReleasePlan({mode: 'verify', prepareRunId: '100', platforms: 'linux-x64', resume: 'host=400'});
   assert.equal(fullHostNoCross.run_stage2, false);
   assert.equal(fullHostNoCross.run_core, false);
   assert.equal(fullHostNoCross.run_cross, true);
@@ -119,25 +128,25 @@ test('breakpoint reuse skips completed upstream stages and tracks exact required
   assert.equal(fullHostNoCross.cross_stage2_run_id, '400');
   assert.ok(fullHostNoCross.required_artifacts['400'].includes('host-sdk-linux-x64'));
 
-  const fastHostNoCross = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'linux-x64', bootstrapMode: 'fast', seedRunId: '500', reuse: 'host=400'});
+  const fastHostNoCross = computeReleasePlan({mode: 'fast', prepareRunId: '100', platforms: 'linux-x64', resume: 'seed=500,host=400'});
   assert.equal(fastHostNoCross.run_core, false);
   assert.equal(fastHostNoCross.run_cross, true);
   assert.equal(fastHostNoCross.cross_stage2_artifact_prefix, 'host-sdk-');
   assert.equal(fastHostNoCross.cross_stage2_run_id, '400');
 
-  assert.throws(() => computeReleasePlan({dryRun: true, prepareRunId: '100', bootstrapMode: 'fast', seedRunId: '500', reuse: 'stage2=200'}), /reuse\.stage2 is forbidden/);
+  assert.throws(() => computeReleasePlan({mode: 'fast', prepareRunId: '100', resume: 'seed=500,stage2=200'}), /resume\.stage2 is forbidden/);
 
   // Dropped package target (linux-x64-ohos needs windows-x64 overlay) must not leak stale keys into cross_run_ids.
-  const linOnly = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'linux-x64'});
+  const linOnly = computeReleasePlan({mode: 'verify', prepareRunId: '100', platforms: 'linux-x64'});
   assert.equal(linOnly.package_matrix.include.some(t => t.key === 'linux-x64-ohos'), false);
   assert.equal('ohos-aarch64' in linOnly.cross_run_ids, false);
 });
 
-test('fast 1-stage mode skips stage2, enables incremental cache, and requires seed_run_id', () => {
-  assert.throws(() => computeReleasePlan({dryRun: true, prepareRunId: '100', bootstrapMode: 'fast'}), /requires a numeric seed_run_id/);
-  assert.throws(() => computeReleasePlan({dryRun: true, prepareRunId: '100', bootstrapMode: 'full', seedRunId: '200'}), /only allowed when bootstrap_mode=fast/);
+test('fast 1-stage mode skips stage2, enables incremental cache, and requires resume seed=', () => {
+  assert.throws(() => computeReleasePlan({mode: 'fast', prepareRunId: '100'}), /mode=fast requires resume seed=/);
+  assert.throws(() => computeReleasePlan({mode: 'verify', prepareRunId: '100', resume: 'seed=200'}), /resume\.seed is only allowed in mode=fast/);
 
-  const fast = computeReleasePlan({dryRun: true, prepareRunId: '100', platforms: 'windows-x64', bootstrapMode: 'fast', seedRunId: '500'});
+  const fast = computeReleasePlan({mode: 'fast', prepareRunId: '100', platforms: 'windows-x64', resume: 'seed=500'});
   assert.equal(fast.publish_allowed, false);
   assert.equal(fast.incremental, true);
   assert.equal(fast.run_stage2, false);
@@ -151,12 +160,49 @@ test('fast 1-stage mode skips stage2, enables incremental cache, and requires se
   assert.match(out, /^run_stage2=false$/m);
 });
 
-test('parsePlatforms and parseReuse reject invalid inputs cleanly', () => {
+test('release modes map to publish/prerelease/draft flags and outputs refuse unresolved run ids', () => {
+  const expected = {
+    verify: [false, false, false, 'full'],
+    'publish-prerelease': [true, true, false, 'full'],
+    'publish-release': [true, false, false, 'full'],
+    'publish-draft': [true, true, true, 'full'],
+    'publish-draft-release': [true, false, true, 'full'],
+  };
+  for (const [mode, [publish, prerelease, draft, bootstrap]] of Object.entries(expected)) {
+    const plan = computeReleasePlan({mode, prepareRunId: '100'});
+    assert.deepEqual([plan.publish_allowed, plan.prerelease, plan.draft, plan.bootstrap_mode], [publish, prerelease, draft, bootstrap], mode);
+  }
+  assert.equal(computeReleasePlan({prepareRunId: '100'}).mode, 'verify');
+
+  // 'auto' defers Prepare resolution: required_artifacts omit it, prepare_artifacts lists it.
+  const auto = computeReleasePlan({mode: 'publish-release'});
+  assert.equal(auto.prepare_run_id, 'auto');
+  assert.equal(Object.keys(auto.required_artifacts).length, 0);
+  assert.ok(auto.prepare_artifacts.includes('native-base-darwin-x64'));
+  assert.ok(auto.prepare_artifacts.includes('runtime-tests-linux-aarch64'));
+  assert.throws(() => formatGithubOutputs(auto), /unresolved prepare_run_id/);
+  const resolved = computeReleasePlan({mode: 'publish-release', prepareRunId: '100'});
+  assert.deepEqual(resolved.required_artifacts['100'], auto.prepare_artifacts);
+
+  // A publish plan never leaves the planner without a CI attestation.
+  assert.throws(() => formatGithubOutputs(resolved), /without a CI attestation/);
+  const out = formatGithubOutputs({...resolved, ci_run_id: '777'});
+  assert.match(out, /^mode=publish-release$/m);
+  assert.match(out, /^publish_allowed=true$/m);
+  assert.match(out, /^prerelease=false$/m);
+  assert.match(out, /^ci_run_id=777$/m);
+
+  const rehearsal = computeReleasePlan({mode: 'verify', prepareRunId: '100', resume: 'ci=42'});
+  assert.equal(rehearsal.ci_run_id, '42');
+  assert.equal(rehearsal.publish_allowed, false);
+});
+
+test('parsePlatforms and parseResume reject invalid inputs cleanly', () => {
   assert.throws(() => parsePlatforms('solaris-sparc'), /unknown platform/);
-  assert.throws(() => parseReuse('badtoken'), /invalid reuse token/);
-  assert.throws(() => parseReuse('foo=123'), /unknown reuse key/);
-  assert.throws(() => parseReuse('core=abc'), /invalid run id/);
-  assert.throws(() => parseReuse('core=1,core=2'), /duplicate reuse key/);
+  assert.throws(() => parseResume('badtoken'), /invalid resume token/);
+  assert.throws(() => parseResume('foo=123'), /unknown resume key/);
+  assert.throws(() => parseResume('core=abc'), /invalid run id/);
+  assert.throws(() => parseResume('core=1,core=2'), /duplicate resume key/);
 });
 
 test('build-compiler rejects --incremental on stage0 and clears release/bin before incremental stage3', t => {

@@ -1,0 +1,131 @@
+/**
+ * Single source of truth for CI/CD topology: runner images, host platform
+ * tables, cross-std targets, workflow_dispatch modes and their defaults.
+ *
+ * Workflows never embed these tables (no inline fromJSON('{...}') maps); the
+ * planners in ./plans.mjs and ../release-plan.mjs turn them into job matrices,
+ * and tests/sdk_build/ci_modules.test.mjs keeps the workflow_dispatch
+ * defaults/options in .github/workflows/*.yml in sync with this module.
+ */
+
+import { PLATFORMS } from '../common.mjs';
+
+/** Every host SDK the project ships, in release order. */
+export const ALL_PLATFORMS = Object.freeze([
+  'linux-x64',
+  'linux-aarch64',
+  'darwin-arm64',
+  'darwin-x64',
+  'windows-x64',
+]);
+
+const runner = (platform) => {
+  const entry = PLATFORMS[platform];
+  if (!entry) throw Error(`unknown platform '${platform}'`);
+  return entry.runner;
+};
+
+/**
+ * Runner image overrides relative to PLATFORMS[*].runner.
+ * - prepare: linux-x64 native bases are built on the oldest supported glibc.
+ * - core: windows-x64 final std + stage 3 are cross-built on Linux.
+ */
+export const RUNNER_OVERRIDES = Object.freeze({
+  prepare: Object.freeze({ 'linux-x64': 'ubuntu-22.04' }),
+  core: Object.freeze({ 'windows-x64': runner('linux-x64') }),
+});
+
+export const prepareRunner = (platform) => RUNNER_OVERRIDES.prepare[platform] ?? runner(platform);
+
+/** Hosts whose native base feeds the CI SDK built by Prepare/ci-sdk. */
+export const CI_SDK_PLATFORM = 'linux-x64';
+
+/** ci.yml build-and-smoke matrix. */
+export const CI_HOSTS = Object.freeze(
+  ['linux-x64', 'linux-aarch64'].map((platform) => Object.freeze({ platform, runner: runner(platform) })),
+);
+
+/** Prepare artifacts ci.yml consumes: one native base per CI host plus the CI SDK. */
+export const CI_PREPARE_ARTIFACTS = Object.freeze([
+  ...CI_HOSTS.map(({ platform }) => `native-base-${platform}`),
+  `ci-sdk-${CI_SDK_PLATFORM}`,
+]);
+
+/** Hosts that build stage 2 / extras natively (darwin-x64 is cross-built from darwin-arm64). */
+export const NATIVE_HOSTS = Object.freeze(
+  ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'windows-x64'].map((platform) =>
+    Object.freeze({ platform, runner: runner(platform) }),
+  ),
+);
+
+// Core (final-std + stage3) builds windows-x64 on Linux using linux-x64's
+// stage2/seed SDK and llvm-mingw, eliminating Windows bootstrap passes.
+const CORE_SEED = Object.freeze({ 'windows-x64': 'linux-x64' });
+export const CORE_HOSTS = Object.freeze(
+  NATIVE_HOSTS.map(({ platform }) =>
+    Object.freeze({
+      platform,
+      runner: RUNNER_OVERRIDES.core[platform] ?? runner(platform),
+      seed_platform: CORE_SEED[platform] ?? platform,
+    }),
+  ),
+);
+
+export const CROSS_STD_TARGETS = Object.freeze(
+  [
+    ['android-aarch64', 'linux-x64', 'android-ndk'],
+    ['ohos-aarch64', 'linux-x64', 'ohos'],
+    ['ohos-x86_64', 'linux-x64', 'ohos'],
+    ['wasm32-wasi', 'linux-x64', 'wasi'],
+    ['ios-aarch64', 'darwin-arm64', 'xcode-ios'],
+    ['ios-simulator-aarch64', 'darwin-arm64', 'xcode-ios'],
+    ['ios-simulator-x86_64', 'darwin-arm64', 'xcode-ios'],
+  ].map(([target, host, kind]) => Object.freeze({ target, host, runner: runner(host), kind })),
+);
+
+/**
+ * Release workflow_dispatch `mode` choices. Every non-verify mode is either a
+ * dev shortcut (fast) or a publish mode; publish modes require a clean, full,
+ * all-platform build (enforced by computeReleasePlan, fail closed).
+ */
+export const RELEASE_MODES = Object.freeze({
+  verify: Object.freeze({ publish: false, bootstrap: 'full', prerelease: false, draft: false }),
+  fast: Object.freeze({ publish: false, bootstrap: 'fast', prerelease: false, draft: false }),
+  'publish-prerelease': Object.freeze({ publish: true, bootstrap: 'full', prerelease: true, draft: false }),
+  'publish-release': Object.freeze({ publish: true, bootstrap: 'full', prerelease: false, draft: false }),
+  'publish-draft': Object.freeze({ publish: true, bootstrap: 'full', prerelease: true, draft: true }),
+  'publish-draft-release': Object.freeze({ publish: true, bootstrap: 'full', prerelease: false, draft: true }),
+});
+
+/**
+ * Release `resume` CSV keys (`key=<run_id>`), all dev-only and forbidden in
+ * publish modes:
+ *   seed   prior green Release supplying host-sdk-* seeds (required by mode=fast)
+ *   stage2 reuse stage2-sdk-* artifacts
+ *   core   reuse host-sdk-core-* artifacts
+ *   host   reuse host-sdk-* (+ cross-std-{linux,windows}-x64) artifacts
+ *   cross  reuse cross-std-* artifacts
+ *   ci     rehearse the CI attestation against an explicit ci.yml run
+ *          (publish modes always resolve the attestation themselves)
+ */
+export const RESUME_KEYS = Object.freeze(['seed', 'stage2', 'core', 'host', 'cross', 'ci']);
+
+/** Prepare `reuse_llvm` sentinels; any other value must be a numeric run id. */
+export const REUSE_LLVM_MODES = Object.freeze(['auto', 'none']);
+
+/** Prepare `source_refs` CSV keys (`key=<40-hex sha>`). */
+export const SOURCE_REF_KEYS = Object.freeze(['llvm', 'runtime']);
+
+/** workflow_dispatch defaults mirrored by the workflow YAML (sync-tested). */
+export const DISPATCH_DEFAULTS = Object.freeze({
+  release: Object.freeze({ version: '0.0.2', mode: 'verify', prepare_run_id: 'auto', platforms: '', resume: '' }),
+  prepare: Object.freeze({ version: '0.0.2', platforms: '', source_refs: '', reuse_llvm: 'auto' }),
+  ci: Object.freeze({ prepare_run_id: '' }),
+});
+
+/** Workflow files referenced by run validation. */
+export const WORKFLOW_PATHS = Object.freeze({
+  ci: '.github/workflows/ci.yml',
+  prepare: '.github/workflows/prepare.yml',
+  release: '.github/workflows/release.yml',
+});

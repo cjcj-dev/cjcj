@@ -17,7 +17,7 @@ const action = '.github/actions/sccache/action.yml';
 const workflowJobs = {
   ci: {
     'build-and-smoke': ['ci-build', '${{ matrix.platform }}', 'base', 'refs'],
-    'package-tests': ['ci-package-tests', 'linux-x64', 'prepare', 'run'],
+    'package-tests': ['ci-package-tests', 'linux-x64', 'needs.plan', 'prepare_run'],
   },
   prepare: {
     'native-base': ['native', '${{ matrix.platform }}', 'sources', 'refs'],
@@ -40,6 +40,16 @@ function yaml(file) {
   return JSON.parse(result.stdout);
 }
 
+// A pin producer is either a step that writes `<output>=` itself or a build/ci.mjs
+// subcommand that emits it to $GITHUB_OUTPUT (unit-tested in ci_modules.test.mjs).
+const ciOutputProducers = {
+  refs: /\bnode build\/ci\.mjs unpack-(?:base|sdk)\b[^\n]*--github-output "\$GITHUB_OUTPUT"/,
+  run: /\bnode build\/ci\.mjs resolve-prepare\b[^\n]*--github-output "\$GITHUB_OUTPUT"/,
+};
+const producesOutput = (step, output) =>
+  Boolean(step.run?.includes(`"${output}=`) || ciOutputProducers[output]?.test(step.run ?? ''));
+const setupRunner = './.github/actions/setup-runner';
+
 const compilerBuild = /\bbuild\/build-(?:compiler|stdlib|extras|runtime|llvm)\.mjs\b/;
 for (const [workflow, expected] of Object.entries(workflowJobs)) {
   test(`${workflow} wraps every native SDK build in a scoped sccache session`,
@@ -50,7 +60,10 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         jobs[job].steps.some(step => compilerBuild.test(step.run ?? ''))), Object.keys(expected));
       assert.equal(inputs.mode.default, 'start');
       assert.equal(inputs['require-requests'].default, 'true');
-      assert.match(runs.steps.find(step => step.id === 'stats').run, /stats\.compile_requests/);
+      // The zero-compile guard and save=<bool> output live in build/ci/sccache.mjs
+      // (behaviour exercised below and in ci_modules.test.mjs).
+      assert.match(runs.steps.find(step => step.id === 'stats').run,
+        /node build\/ci\.mjs sccache-report --stats "\$stats"[^\n]*\\\n[^\n]*--github-output "\$GITHUB_OUTPUT" --require-requests "\$REQUIRE_REQUESTS"/);
       assert.match(runs.steps.find(step => step.id === 'restore').with.key,
         /inputs\.component.*inputs\.platform.*inputs\.pin.*github\.run_id.*github\.run_attempt/);
 
@@ -65,14 +78,21 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         assert.equal(start.with.mode ?? inputs.mode.default, 'start', job);
         assert.equal(start.with.component, component, job);
         assert.equal(start.with.platform, platform, job);
+        const pinSource = pinStep.startsWith('needs.') ? `${pinStep}.outputs.${pinOutput}` : `steps.${pinStep}.outputs.${pinOutput}`;
         assert.equal(start.with.pin,
-          `${'${{'} format('{0}.{1}', steps.${pinStep}.outputs.${pinOutput}, hashFiles('build/pins.json')) }}`,
+          `${'${{'} format('{0}.{1}', ${pinSource}, hashFiles('build/pins.json')) }}`,
           job);
-        assert.ok(steps.slice(0, first).some(step =>
-          step.id === pinStep && step.run?.includes(`"${pinOutput}=`)), job);
+        if (pinStep.startsWith('needs.')) {
+          // Job-level pin: the upstream plan job resolves it once for every consumer.
+          const upstream = pinStep.slice('needs.'.length);
+          assert.ok([jobs[job].needs].flat().includes(upstream), job);
+          const [, stepId, output] = jobs[upstream].outputs[pinOutput].match(/^\$\{\{ steps\.([\w-]+)\.outputs\.(\w+) \}\}$/);
+          assert.ok(jobs[upstream].steps.some(step => step.id === stepId && producesOutput(step, output)), job);
+        } else {
+          assert.ok(steps.slice(0, first).some(step => step.id === pinStep && producesOutput(step, pinOutput)), job);
+        }
         assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}', job);
-        assert.ok(steps.slice(0, first).some(step =>
-          step.id === 'pins' && step.run?.includes('p.sccache')), job);
+        assert.ok(steps.slice(0, first).some(step => step.id === 'pins' && step.uses === setupRunner), job);
         assert.deepEqual(report.with, {
           mode: 'report', component, platform, 'require-requests': succeeded, save: succeeded,
         }, job);
@@ -83,6 +103,18 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
       }
     });
 }
+
+test('setup-runner exports the pinned sccache release consumed by every sccache session',
+  { skip: process.platform !== 'linux' }, () => {
+    const runner = yaml('.github/actions/setup-runner/action.yml');
+    assert.equal(runner.outputs.sccache.value, '${{ steps.pins.outputs.sccache }}');
+    assert.equal(runner.outputs.node.value, '${{ steps.pins.outputs.node }}');
+    const pinsStep = runner.runs.steps.find(step => step.id === 'pins');
+    assert.equal(pinsStep.run, 'node build/ci.mjs pins --github-output "$GITHUB_OUTPUT"');
+    const out = spawnSync(process.execPath, [path.join(repo, 'build/ci.mjs'), 'pins'], { encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, new RegExp(`^sccache=${loadPins().toolchains.sccache.replaceAll('.', '\\.')}$`, 'm'));
+  });
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-sccache-'));

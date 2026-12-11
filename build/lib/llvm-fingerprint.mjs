@@ -191,11 +191,13 @@ export function computeLlvmFingerprint({
   for (const rel of ['build/build-llvm.mjs', 'build/common.mjs', 'build/setup.mjs']) {
     updateField(hash, 'repo:' + rel, fs.readFileSync(path.join(root, rel)));
   }
-  updateField(
-    hash,
-    'repo:.github/actions/native-windows-tools/action.yml',
-    readOptionalFile(path.join(root, '.github/actions/native-windows-tools/action.yml')),
-  );
+  // Composite actions that run before the LLVM build (toolchain, Node, swap).
+  for (const rel of [
+    '.github/actions/native-windows-tools/action.yml',
+    '.github/actions/setup-runner/action.yml',
+  ]) {
+    updateField(hash, 'repo:' + rel, readOptionalFile(path.join(root, rel)));
+  }
   for (const file of collectFiles(path.join(root, 'build/lib'), {
     filter: (_, name) => name.endsWith('.mjs'),
   })) {

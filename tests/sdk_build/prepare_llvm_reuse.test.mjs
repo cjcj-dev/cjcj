@@ -60,6 +60,7 @@ function makeFakeInputs(dir) {
     path.join(repoRoot, '.github/actions/native-windows-tools/action.yml'),
     'win-tools-v1\n',
   );
+  writeFile(path.join(repoRoot, '.github/actions/setup-runner/action.yml'), 'setup-runner-v1\n');
   writeFile(path.join(repoRoot, 'runtime_shim/build_shim.mjs'), 'shim-v1\n');
   writeFile(path.join(repoRoot, 'runtime_shim/third_party/mimalloc/src/static.c'), 'mi-v1\n');
   writeFile(path.join(repoRoot, 'runtime_shim/tests/foo.test.mjs'), 'test-v1\n');
@@ -195,7 +196,7 @@ test('computeLlvmFingerprint ignores unrelated changes and invalidates on any LL
     base,
   );
 
-  // Changing build/setup.mjs or native-windows-tools/action.yml invalidates.
+  // Changing build/setup.mjs, native-windows-tools/action.yml or setup-runner/action.yml invalidates.
   writeFile(path.join(f.repoRoot, 'build/setup.mjs'), 'setup-v2\n');
   const setupChanged = compute();
   assert.notEqual(setupChanged, base);
@@ -206,6 +207,10 @@ test('computeLlvmFingerprint ignores unrelated changes and invalidates on any LL
   );
   const winToolsChanged = compute();
   assert.notEqual(winToolsChanged, setupChanged);
+
+  writeFile(path.join(f.repoRoot, '.github/actions/setup-runner/action.yml'), 'setup-runner-v2\n');
+  const setupRunnerChanged = compute();
+  assert.notEqual(setupRunnerChanged, winToolsChanged);
 
   // Adding a 7th file to generate-runtime-layout.py SOURCES automatically hashes it!
   writeFile(path.join(f.runtimeDir, 'runtime/src/ExtraLayout.h'), 'extra-v1\n');
@@ -449,7 +454,9 @@ test('prepare.yml wires LLVM reuse after deps and release.yml guards every base-
       return JSON.parse(res.stdout);
     };
     const prepare = parse('.github/workflows/prepare.yml');
-    assert.equal(prepare.on.workflow_dispatch.inputs.reuse_llvm_run_id.default, 'auto');
+    assert.equal(prepare.on.workflow_dispatch.inputs.reuse_llvm.default, 'auto');
+    // The plan job normalises reuse_llvm and the fingerprint step consumes the planned value.
+    assert.equal(prepare.jobs.plan.outputs.reuse_llvm, '${{ steps.plan.outputs.reuse_llvm }}');
     const steps = prepare.jobs['native-base'].steps;
     const depsIdx = steps.findIndex(s => s.name === 'Install build dependencies');
     const priorIdx = steps.findIndex(s => s.id === 'prior_prepare');
@@ -458,19 +465,53 @@ test('prepare.yml wires LLVM reuse after deps and release.yml guards every base-
     assert.ok(depsIdx >= 0 && depsIdx < priorIdx && priorIdx < reuseIdx);
     assert.match(steps[priorIdx].run, /setup\.mjs llvm-fingerprint/);
     assert.match(steps[priorIdx].run, /setup\.mjs resolve-prior-prepare/);
+    assert.equal(steps[priorIdx].env.REUSE_LLVM_RUN_ID, '${{ needs.plan.outputs.reuse_llvm }}');
     assert.match(steps[reuseIdx].run, /setup\.mjs reuse-llvm/);
     assert.equal(buildLlvm.if, "steps.llvm_reuse.outputs.reused != 'true'");
 
+    // Every base/SDK-consuming Release job verifies the refs it unpacks against build/pins.json.
+    // unpack-sdk resolves refs at the SDK root (stage2) or under .host/ (host SDKs); see ci_modules.test.mjs.
     const release = parse('.github/workflows/release.yml');
-    for (const jobName of ['stage2', 'host-sdk-core', 'host-sdk-extras', 'host-sdk-darwin-x64', 'cross-std']) {
+    const verifiedBase = /node build\/ci\.mjs unpack-base --dir \.\.\/base --verify --github-output "\$GITHUB_OUTPUT"/;
+    const expectations = {
+      stage2: [verifiedBase],
+      // mode=fast seeds host-sdk.tar from a prior Release whose refs are legitimately stale: --fast-seed
+      // skips only that archive's ref checks; stage2/host-sdk-core inputs stay --verify required.
+      'host-sdk-core': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"$/m],
+      'host-sdk-extras': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
+      'host-sdk-darwin-x64': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --match-base \.\.\/base --fast-seed "\$INCREMENTAL"$/m],
+      'cross-std': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
+    };
+    for (const [jobName, patterns] of Object.entries(expectations)) {
       const baseStep = release.jobs[jobName].steps.find(s => s.id === 'base');
       assert.ok(baseStep, `missing base step in ${jobName}`);
-      assert.match(baseStep.run, /setup\.mjs verify-native-base --base/);
+      for (const pattern of patterns) assert.match(baseStep.run, pattern, jobName);
     }
-    const extrasBase = release.jobs['host-sdk-extras'].steps.find(s => s.id === 'base');
-    assert.match(extrasBase.run, /verify-native-base --base \.\.\/host-sdk\/\.host/);
     const pkgUnpack = release.jobs.package.steps.find(s => s.name === 'Unpack host and required target libraries');
-    assert.match(pkgUnpack.run, /verify-native-base --base \.\.\/host\/\.host/);
+    assert.match(pkgUnpack.run, /unpack-sdk --archives host-sdk\.tar --dir \.\.\/host --verify if-present/);
+    // No Release job may unpack a native base without verification or opt out of SDK verification.
+    for (const [jobName, job] of Object.entries(release.jobs)) {
+      for (const step of job.steps) {
+        const run = step.run ?? '';
+        if (/ci\.mjs unpack-base/.test(run)) assert.match(run, /unpack-base[^\n]*--verify\b/, jobName);
+        assert.doesNotMatch(run, /--verify none|setup\.mjs unpack --archive (?:native-base|stage2|host-sdk)/, jobName);
+        // Only the two jobs that consume the mode=fast seed may relax SDK ref checks, and only via INCREMENTAL.
+        if (/--fast-seed/.test(run)) {
+          assert.ok(['host-sdk-core', 'host-sdk-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
+          assert.match(run, /--fast-seed "\$INCREMENTAL"/, jobName);
+          assert.equal(job.env?.INCREMENTAL, '${{ needs.plan.outputs.incremental }}', jobName);
+        }
+      }
+    }
+    for (const jobName of ['host-sdk-extras', 'cross-std', 'package']) {
+      assert.doesNotMatch(JSON.stringify(release.jobs[jobName]), /fast-seed/, jobName);
+    }
+    // darwin-x64 ships its native-base refs in .host like host-sdk-core, and builds tools under Rosetta.
+    const darwin = release.jobs['host-sdk-darwin-x64'];
+    const x64Setup = darwin.steps.filter(s => s.uses === './.github/actions/setup-runner').at(-1);
+    assert.deepEqual(x64Setup.with, { architecture: 'x64', rosetta: 'true' });
+    const pack = darwin.steps.find(s => /setup\.mjs pack --archive host-sdk\.tar/.test(s.run ?? ''));
+    assert.match(pack.run, /mkdir -p \.\.\/host-sdk\/\.host\ncp \.\.\/base\/llvm\.ref \.\.\/base\/runtime\.ref \.\.\/host-sdk\/\.host\/\nnode build\/setup\.mjs pack --archive host-sdk\.tar/);
   });
 
 test('verifyNativeBaseRefs accepts matching refs and fails closed on stale llvm/runtime refs', t => {
