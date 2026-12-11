@@ -214,9 +214,15 @@ IntrinsicInst *getCheckedAdd(Value *value, unsigned component)
 
 BasicBlock *latchExit(Loop &loop)
 {
-    auto *branch = cast<BranchInst>(loop.getLoopLatch()->getTerminator());
+    auto *latch = loop.getLoopLatch();
+    auto *branch = dyn_cast_or_null<BranchInst>(latch ? latch->getTerminator() : nullptr);
+    if (!branch || !branch->isConditional() || !loop.isLoopExiting(latch))
+        return nullptr;
     auto *first = branch->getSuccessor(0);
-    return loop.contains(first) ? branch->getSuccessor(1) : first;
+    auto *second = branch->getSuccessor(1);
+    if (loop.contains(first) == loop.contains(second))
+        return nullptr;
+    return loop.contains(first) ? second : first;
 }
 
 struct CheckedSum {
@@ -235,6 +241,8 @@ std::optional<CheckedSum> matchCheckedSum(Loop &loop, ScalarEvolution &evolution
 
     auto *latch = loop.getLoopLatch();
     auto *exit = latchExit(loop);
+    if (!exit)
+        return std::nullopt;
     // The latch count describes executions that complete the body. A checked
     // arithmetic exit can still throw earlier on the original path.
     const auto *count = dyn_cast<SCEVConstant>(evolution.getExitCount(&loop, latch));
@@ -284,7 +292,9 @@ std::optional<CheckedSum> matchCheckedSum(Loop &loop, ScalarEvolution &evolution
                 if (!isSignedInt64CheckedAdd(inst) && call->getIntrinsicID() != Intrinsic::expect &&
                     !isa<DbgInfoIntrinsic>(inst))
                     return std::nullopt;
-            } else if (inst.mayHaveSideEffects() || inst.mayReadFromMemory()) {
+            } else if (inst.mayHaveSideEffects() || inst.mayReadFromMemory() ||
+                       inst.isIntDivRem() || isa<AllocaInst>(inst) ||
+                       (!isa<PHINode>(inst) && !inst.isTerminator() && !isSafeToSpeculativelyExecute(&inst))) {
                 return std::nullopt;
             }
         }
@@ -296,6 +306,9 @@ std::optional<CheckedSum> matchCheckedSum(Loop &loop, ScalarEvolution &evolution
 bool foldCheckedSum(Loop &loop, const CheckedSum &sum, LoopInfo &loopInfo, ScalarEvolution &evolution,
                     DominatorTree &dom, AssumptionCache &assumptions)
 {
+    if (!latchExit(loop))
+        return false;
+
     auto &function = *loop.getHeader()->getParent();
     auto &context = function.getContext();
     // LLVM's peeler owns the clone map. Use temporary markers to identify the
@@ -318,6 +331,9 @@ bool foldCheckedSum(Loop &loop, const CheckedSum &sum, LoopInfo &loopInfo, Scala
     if (!peelLoop(&loop, 1, &loopInfo, &evolution, dom, &assumptions, /*PreserveLCSSA=*/true))
         return false;
 
+    auto *exit = latchExit(loop);
+    if (!exit || exit->phis().empty())
+        return false;
     auto *preheader = loop.getLoopPreheader();
     auto *branch = preheader->getTerminator();
     DenseMap<MDNode *, Value *> copies;
@@ -333,10 +349,6 @@ bool foldCheckedSum(Loop &loop, const CheckedSum &sum, LoopInfo &loopInfo, Scala
             return false;
         terms.push_back(copy);
     }
-    auto *exit = latchExit(loop);
-    if (exit->phis().empty())
-        return false;
-
     // Each prefix follows an affine sequence across iterations. Checking its
     // first and last value bounds every intermediate checked addition,
     // including mixed-sign additions whose complete sum fits.
@@ -557,7 +569,12 @@ static void optimizeFrontendFunctionLoops(Function &function)
     prepare.addPass(SimplifyCFGPass());
     prepare.addPass(createFunctionToLoopPassAdaptor(LoopRotatePass()));
     prepare.addPass(LCSSAPass());
-    prepare.run(function, functions);
+    {
+        const bool previousPipeline = CJPipeline;
+        auto restorePipeline = make_scope_exit([&] { CJPipeline = previousPipeline; });
+        CJPipeline = true;
+        prepare.run(function, functions);
+    }
 
     auto &dom = functions.getResult<DominatorTreeAnalysis>(function);
     auto &loopInfo = functions.getResult<LoopAnalysis>(function);

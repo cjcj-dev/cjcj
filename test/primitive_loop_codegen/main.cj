@@ -95,6 +95,34 @@ public func varyingSum(initial: Int64): Int64 {
     return total
 }
 
+@OverflowThrowing
+public func checkedSumWithSibling(initial: Int64, term: Int64, selector: UInt64): Int64 {
+    var total = initial
+    var state = selector
+    while (state != 0) {
+        total = total ^ Int64(state)
+        state = match (state & 3) {
+            case 0 => state >> 1
+            case 1 => state >> 2
+            case 2 => state >> 3
+            case _ => state >> 4
+        }
+    }
+    for (_ in 0..64) { total += term }
+    return total
+}
+
+@OverflowThrowing
+public func checkedDivRem(initial: Int64, term: Int64, cutoff: Int64, remainder: Bool): Int64 {
+    var total = initial
+    for (i in 0..64) {
+        let divisor = cutoff - i
+        total += term
+        total += if (remainder) { 42 % divisor } else { 42 / divisor }
+    }
+    return total
+}
+
 public class ViewHolder {
     var values: Array<Int64>
     init(values: Array<Int64>) { this.values = values }
@@ -253,5 +281,17 @@ main(args: Array<String>): Int64 {
         checkedSum(Int64.Min + 66, -4, 3)
         return 16
     } catch (_: ArithmeticException) {}
+    if (checkedSumWithSibling(5, 2, 9) != 142 || checkedSumWithSibling(5, 2, 0) != 133) {
+        return 17
+    }
+    if (checkedDivRem(5, 2, 128, false) != 133 || checkedDivRem(5, 2, 128, true) != 2821) {
+        return 18
+    }
+    for (remainder in [false, true]) {
+        try {
+            checkedDivRem(5, 2, 17, remainder)
+            return 19
+        } catch (_: ArithmeticException) {}
+    }
     return 0
 }

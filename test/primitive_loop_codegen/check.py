@@ -14,7 +14,7 @@ def function(ir, symbol):
     return match[1]
 
 
-def check_vectorization(sdk, env, ir, binaries):
+def check_vectorization(sdk, env, ir, binary):
     kernels = (
         ("_CN7default9transformHv", r"xor <[0-9]+ x i16>", r"v?(?:pxor|pcmpeqw)"),
         ("_CN7default6divideHv", r"sdiv <[0-9]+ x i8>", r"v?(?:pmulhw|pmullw)"),
@@ -23,12 +23,11 @@ def check_vectorization(sdk, env, ir, binaries):
     objdump = sdk / "third_party/llvm/bin/llvm-objdump"
     for symbol, vector_op, packed_op in kernels:
         assert re.search(vector_op, function(ir, symbol)), f"missing vector arithmetic in {symbol}"
-        for binary in binaries:
-            result = subprocess.run(
-                [objdump, f"--disassemble-symbols={symbol}", binary], env=env, capture_output=True, text=True,
-            )
-            assert result.returncode == 0, f"llvm-objdump failed for {binary.name}:{symbol} (rc={result.returncode})"
-            assert re.search(rf"\b{packed_op}\b", result.stdout), f"missing packed arithmetic in {binary.name}:{symbol}"
+        result = subprocess.run(
+            [objdump, f"--disassemble-symbols={symbol}", binary], env=env, capture_output=True, text=True,
+        )
+        assert result.returncode == 0, f"llvm-objdump failed for {binary.name}:{symbol} (rc={result.returncode})"
+        assert re.search(rf"\b{packed_op}\b", result.stdout), f"missing packed arithmetic in {binary.name}:{symbol}"
 
     infinite_loop = function(ir, r"_CN7default13unboundedLoop[A-Za-z0-9]+")
     assert re.search(r"@llvm\.cj\.gc\.statepoint.*@CJ_MCC_HandleSafepoint", infinite_loop), (
@@ -116,12 +115,51 @@ def check_row_view(frontend_ir, optimized_ir):
 
 def check_checked_sum(ir):
     checked = function(ir, "_CN7default10checkedSumHlll")
+    sibling = function(ir, r"_CN7default21checkedSumWithSiblingH[^\s(]+")
     varying = function(ir, "_CN7default10varyingSumHl")
-    assert "checked.sum.fast:" in checked, "invariant checked sum has no fast path"
-    assert "checked.sum.loop:" in checked and "@llvm.sadd.with.overflow.i64" in checked, (
-        "invariant checked sum lost its original overflow path"
-    )
+    div_rem = function(ir, r"_CN7default13checkedDivRemH[^\s(]+")
+    for body in (checked, sibling):
+        assert "checked.sum.fast:" in body, "invariant checked sum has no fast path"
+        assert "checked.sum.loop:" in body and "@llvm.sadd.with.overflow.i64" in body, (
+            "invariant checked sum lost its original overflow path"
+        )
     assert "checked.sum.fast:" not in varying, "loop-varying additions were folded"
+    assert "checked.sum.fast:" not in div_rem, "loop with division or remainder was folded"
+    for op in ("sdiv", "srem"):
+        assert re.search(rf"\b{op} i64\b", div_rem), f"missing {op} in the checked loop"
+
+
+def build_probe(llvm, source, output, env, *flags):
+    subprocess.run([
+        os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-fno-rtti", "-fno-exceptions",
+        "-I", llvm / "include", source, "-L", llvm / "lib", f"-Wl,-rpath,{llvm / 'lib'}",
+        "-lLLVM", *flags, "-o", output,
+    ], env=env, check=True)
+
+
+def read_ir(llvm, bitcode, env):
+    ir = subprocess.check_output([llvm / "bin/llvm-dis", bitcode, "-o", "-"], env=env, text=True)
+    bitcode.with_suffix(".ll").write_text(ir)
+    return ir
+
+
+def check_backend(sdk, env, check, binary, frontend_ir, optimized_ir):
+    if check in ("all", "vector"):
+        check_vectorization(sdk, env, optimized_ir, binary)
+    if check in ("all", "mask"):
+        check_mask(optimized_ir)
+    if check in ("all", "range"):
+        check_stepped_ranges(optimized_ir)
+    if check in ("all", "alloc"):
+        check_allocations(optimized_ir)
+    if check in ("all", "view"):
+        check_view(frontend_ir)
+        check_optimized_view(optimized_ir)
+    if check in ("all", "row"):
+        check_row_view(frontend_ir, optimized_ir)
+    if check in ("all", "sum"):
+        check_checked_sum(frontend_ir)
+    print(f"PASS primitive loop codegen ({check}, {binary.name})")
 
 
 def main():
@@ -136,40 +174,43 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     src = Path(__file__).resolve().with_name("main.cj")
     cjc = sdk / "bin/cjc"
-    libdirs = (sdk / "runtime/lib/linux_x86_64_cjnative", sdk / "third_party/llvm/lib", sdk / "tools/lib")
+    llvm = sdk / "third_party/llvm"
+    libdirs = (sdk / "runtime/lib/linux_x86_64_cjnative", llvm / "lib", sdk / "tools/lib")
     inherited = [path for path in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep) if path]
     env = dict(os.environ, CANGJIE_HOME=str(sdk), LD_LIBRARY_PATH=os.pathsep.join([*map(str, libdirs), *inherited]))
     compile_args = [cjc, src, "-O2", "--int-overflow", "wrapping"]
     external, in_process = out / "external", out / "in-process"
-    subprocess.run([*compile_args, f"--save-temps={out}", "-o", external], cwd=out, env=env, check=True)
+    in_process_ir = out / "in-process-ir"
+    in_process_ir.mkdir(exist_ok=True)
+    for directory in (out, in_process_ir):
+        for name in ("main.bc", "main.opt.bc"):
+            (directory / name).unlink(missing_ok=True)
+    capture = out / "capture-in-process.so"
+    build_probe(llvm, src.with_name("capture_in_process.cpp"), capture, env, "-shared", "-fPIC", "-ldl")
+    preload = os.pathsep.join(filter(None, (str(capture), env.get("LD_PRELOAD"))))
     subprocess.run(
-        [*compile_args, "-o", in_process], cwd=out, env=dict(env, CJCJ_INPROCESS_BACKEND="1"), check=True,
+        [*compile_args, f"--save-temps={out}", "-o", external], cwd=out,
+        env=dict(env, CJCJ_INPROCESS_BACKEND="0"), check=True,
     )
-    for binary in (external, in_process):
+    subprocess.run(
+        [*compile_args, "-o", in_process], cwd=out,
+        env=dict(env, CJCJ_INPROCESS_BACKEND="1", CJCJ_TEST_IR_DIR=str(in_process_ir), LD_PRELOAD=preload),
+        check=True,
+    )
+    frontend = []
+    for binary, directory in ((external, out), (in_process, in_process_ir)):
         subprocess.run([binary], cwd=out, env=env, check=True)
-
-    dis = sdk / "third_party/llvm/bin/llvm-dis"
-    ir = subprocess.check_output([dis, out / "main.opt.bc", "-o", "-"], env=env, text=True)
-    (out / "main.opt.ll").write_text(ir)
-    if args.check in ("all", "vector"):
-        check_vectorization(sdk, env, ir, (external, in_process))
-    if args.check in ("all", "mask"):
-        check_mask(ir)
-    if args.check in ("all", "range"):
-        check_stepped_ranges(ir)
-    if args.check in ("all", "alloc"):
-        check_allocations(ir)
-    if args.check in ("all", "view", "row", "sum"):
-        frontend_ir = subprocess.check_output([dis, out / "main.bc", "-o", "-"], env=env, text=True)
-        (out / "main.ll").write_text(frontend_ir)
-        if args.check in ("all", "view"):
-            check_view(frontend_ir)
-            check_optimized_view(ir)
-        if args.check in ("all", "row"):
-            check_row_view(frontend_ir, ir)
-        if args.check in ("all", "sum"):
-            check_checked_sum(frontend_ir)
-    print(f"PASS primitive loop codegen ({args.check})")
+        frontend_ir = read_ir(llvm, directory / "main.bc", env)
+        optimized_ir = read_ir(llvm, directory / "main.opt.bc", env)
+        check_backend(sdk, env, args.check, binary, frontend_ir, optimized_ir)
+        # llvm-dis adds a ModuleID comment containing the input bitcode path.
+        frontend.append(frontend_ir.split("\n", 1)[1])
+    assert frontend[0] == frontend[1], "frontend LLVM IR differs between backends"
+    print("PASS external/in-process frontend IR parity")
+    if args.check in ("all", "sum"):
+        native_test = out / "checked-sum-test"
+        build_probe(llvm, src.with_name("checked_sum_test.cpp"), native_test, env)
+        subprocess.run([native_test], cwd=out, env=env, check=True)
 
 
 if __name__ == "__main__":

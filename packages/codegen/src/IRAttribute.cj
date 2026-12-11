@@ -218,8 +218,10 @@ func AddAggregateParamAttribute(fn: LLVMValueRef, paramIdx: UInt32, storage: LLV
             // when the array is empty. The promise covers the view's
             // storage only, independent of the backing array or its bounds.
             let kind = GetAttributeKind("dereferenceable")
-            let attr = unsafe { LLVMCreateEnumAttribute(GetLLVMValueContext(fn), kind, UInt64(size)) }
-            unsafe { LLVMAddAttributeAtIndex(fn, paramIdx + 1, attr) }
+            if (kind != 0u32 && !HasAttributeAtIndex(fn, paramIdx + 1, "dereferenceable")) {
+                let attr = unsafe { LLVMCreateEnumAttribute(GetLLVMValueContext(fn), kind, UInt64(size)) }
+                unsafe { LLVMAddAttributeAtIndex(fn, paramIdx + 1, attr) }
+            }
         }
     }
 }

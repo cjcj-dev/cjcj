@@ -700,6 +700,7 @@ class OpaquePointerCodeGenTest {
             let fn = module.GetOrInsertFunction("view_arguments",
                 CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([native, managed])))
             AddAggregateParamAttribute(fn, 0u32, view, size: 24)
+            AddAggregateParamAttribute(fn, 0u32, view, size: 8)
             AddAggregateParamAttribute(fn, 1u32, view, size: 24)
             let attr = GetAttributeAtIndex(fn, 1u32, "dereferenceable")
             @Assert(!attr.isNull())
