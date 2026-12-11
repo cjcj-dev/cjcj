@@ -17,7 +17,9 @@ export function sdkProvidedSharedLibs(sdk, platform) {
     'runtime/lib/' + platform.tuple,
     'lib/' + platform.tuple,
     'third_party/llvm/' + platform.llvmDirectory,
-    ...(platform.os === 'win32' ? ['bin', 'stdx/' + platform.tuple + '/dynamic/stdx'] : []),
+    // stdx ships as a standalone archive, never inside the packaged SDK: a tool
+    // that loads a stdx DLL at runtime must carry it in tools/lib.
+    ...(platform.os === 'win32' ? ['bin'] : []),
   ];
   const walk = (root, relDir = '') => {
     const dir = relDir ? path.join(root, relDir) : root;

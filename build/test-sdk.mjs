@@ -171,8 +171,14 @@ async function test(options, work) {
       'Hello, Cangjie',
     );
     await macroInstall({ sdk, work, platform: platformName });
-    if (sync.existsSync(sdk + '/stdx'))
-      await precompiledStdxMacros({ sdk, work, platform: platformName });
+    // Packaged SDKs ship stdx as a standalone archive: --stdx-dir points at its
+    // separately extracted root; legacy/host SDKs may still carry sdk/stdx.
+    const stdx = options['stdx-dir']
+      ? path.resolve(options['stdx-dir'])
+      : sync.existsSync(sdk + '/stdx')
+        ? sdk + '/stdx'
+        : null;
+    if (stdx) await precompiledStdxMacros({ sdk, stdx, work, platform: platformName });
     if (platform.os === 'linux') {
       await verifyInstalledRegex({ sdk, work, platform: platformName });
       if (options['language-inputs'])
@@ -224,7 +230,10 @@ async function test(options, work) {
     }
     if (options.repo) {
       const packages = path.resolve(options.repo, 'packages');
-      const imports = sdk + '/share/cjcj/cjo';
+      // share/cjcj/cjo is a build handoff that packaged SDKs do not ship.
+      const imports = options['compiler-cjo']
+        ? path.resolve(options['compiler-cjo'])
+        : sdk + '/share/cjcj/cjo';
       const compile = (args, cwd = work) => run(cjc, args, { cwd, env, timeout: 900000 });
       for (const pkg of 'option conditional_compilation mangle frontend_tool incremental_compilation modules driver meta_transformation lex ast frontend cjc basic codegen macro'.split(
         ' ',

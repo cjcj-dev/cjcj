@@ -31,7 +31,7 @@ const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 const command = ([cmd, ...args], opts) =>
   run(cmd, args, { ...opts, env: { ...pathEnvironment(), ...pathEnvironment(opts.env || {}) } });
 
-export async function precompiledStdxMacros({ sdk, work, platform }) {
+export async function precompiledStdxMacros({ sdk, stdx, work, platform }) {
   const native = sdkPlatform(platform);
   if (process.platform !== native.os || process.arch !== native.arch)
     throw Error('MACRO_NATIVE_RUNNER_REQUIRED');
@@ -39,8 +39,10 @@ export async function precompiledStdxMacros({ sdk, work, platform }) {
   work = await privateRoot(work);
   await fs.mkdir(work, { recursive: true });
   work = await fs.mkdtemp(path.join(work, 'published stdx '));
-  const modules = path.join(sdk, 'stdx', native.tuple, 'static', 'stdx');
-  const libraries = path.join(sdk, 'stdx', native.tuple, 'dynamic', 'stdx');
+  // stdx defaults to sdk/stdx; packaged SDKs pass the standalone stdx archive root.
+  stdx = await fs.realpath(stdx ?? path.join(sdk, 'stdx'));
+  const modules = path.join(stdx, native.tuple, 'static', 'stdx');
+  const libraries = path.join(stdx, native.tuple, 'dynamic', 'stdx');
   const inputs = ['chir.to_string_macro', 'plugin'].flatMap((name) => [
     path.join(modules, 'stdx.' + name + '.cjo'),
     path.join(modules, 'lib-macro_stdx.' + name + native.shared),

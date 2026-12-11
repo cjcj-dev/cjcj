@@ -1,0 +1,266 @@
+/**
+ * Packaged (user-facing) SDK layout policy, aligned with the official Cangjie
+ * release layout:
+ *  - no build-internal handoffs (`share/cjcj` CJO/runtime-shim objects, logs);
+ *  - stdx ships as one standalone `cjcj-stdx-<version>-<host>.zip` per host
+ *    (`<tuple>/{static,dynamic}/stdx` at the zip root), never inside the SDK;
+ *  - hle parser assets live in `tools/dtsparser/` without a bundled Node.js
+ *    binary or `node_modules`;
+ *  - the embedded Python keeps only what LLDB/cjdb loads at runtime.
+ *
+ * This module deliberately lives outside build/lib: every build/lib/*.mjs file
+ * feeds the Prepare `llvm-inputs-v2` fingerprint (build/lib/llvm-fingerprint.mjs),
+ * and packaging policy must not invalidate cached LLVM inputs.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { RELEASE_TARGETS, ensureDir, rmrf, run, sha256File, tar } from '../common.mjs';
+
+const toPosix = (rel) => rel.split(path.sep).join('/');
+
+/** Top-level SDK entries that never belong in a packaged user SDK. */
+export const EXCLUDED_SDK_ROOTS = Object.freeze(['.host', 'share', 'stdx']);
+const NODE_BINARIES = Object.freeze(['tools/bin/node', 'tools/bin/node.exe']);
+const HLE_SHARE = 'tools/share/hle';
+const HLE_NODE_MODULES = HLE_SHARE + '/dtsparser/node_modules';
+/** Official layout: tools/dtsparser/{analysis.js,download-binary.js,package.json}. */
+export const DTSPARSER_FILES = Object.freeze(['analysis.js', 'download-binary.js', 'package.json']);
+
+const PYTHON_ROOT = 'third_party/python/';
+// Stdlib packages LLDB/cjdb never import (POSIX lib/python3.X/<name>, Windows Lib/<name>).
+const PYTHON_DEAD_STDLIB = new Set([
+  'test',
+  'idlelib',
+  'tkinter',
+  'turtledemo',
+  'ensurepip',
+  'lib2to3',
+  'pydoc_data',
+  'unittest',
+]);
+// build/build-llvm.mjs (bundlePythonAndLldb) installs the LLDB Python bindings
+// into site-packages; cjdb's `script` command imports them, so they stay while
+// everything else in site-packages (pip, setuptools, ...) is dropped.
+const LLDB_SITE_PACKAGES = new Set(['lldb', 'six.py']);
+const prunedSitePackage = (entries) =>
+  entries.length > 0 && !LLDB_SITE_PACKAGES.has(entries[0]);
+// Directories directly under the Python root that are build/dev-only.
+const PYTHON_DEAD_ROOTS = new Set(['include', 'Scripts', 'tcl', 'Tools', 'Doc', 'libs']);
+
+/**
+ * True when `rel` (SDK-relative, any separator) is embedded-Python dead weight.
+ * Rules are anchored to the Python root or its stdlib directory, so unrelated
+ * trees (e.g. third_party/llvm/lib/python3.11/site-packages/lldb) are kept.
+ */
+export function prunedPythonPath(rel) {
+  rel = toPosix(rel);
+  if (!rel.startsWith(PYTHON_ROOT)) return false;
+  const parts = rel.slice(PYTHON_ROOT.length).split('/').filter(Boolean);
+  if (!parts.length) return false;
+  const name = parts[parts.length - 1];
+  if (name === '__pycache__' || /\.py[co]$/.test(name)) return true;
+  if (PYTHON_DEAD_ROOTS.has(parts[0])) return true;
+  if (parts.length === 1) return false;
+  const [top, second] = parts;
+  if (top === 'share' && second === 'man') return true;
+  if (top === 'bin' && parts.length === 2)
+    return /^(?:2to3|idle|pip|pydoc)/.test(second) || /^python[\d.]*-config$/.test(second);
+  if (top === 'lib') {
+    if (second === 'pkgconfig') return true;
+    if (parts.length === 2) return /^libpython.*\.a$/.test(second);
+    if (/^python3\.\d+$/.test(second)) {
+      if (parts[2] === 'site-packages') return prunedSitePackage(parts.slice(3));
+      return PYTHON_DEAD_STDLIB.has(parts[2]) || /^config-/.test(parts[2]);
+    }
+    return false;
+  }
+  if (top === 'Lib') {
+    if (second === 'site-packages') return prunedSitePackage(parts.slice(2));
+    return PYTHON_DEAD_STDLIB.has(second);
+  }
+  return false;
+}
+
+/** fs.cpSync filter that stages a packaged SDK from a host SDK tree. */
+export function packagedSdkFilter(source) {
+  return (file) => {
+    const rel = toPosix(path.relative(source, file));
+    if (!rel) return true;
+    if (EXCLUDED_SDK_ROOTS.includes(rel.split('/')[0])) return false;
+    if (NODE_BINARIES.includes(rel)) return false;
+    if (rel === HLE_NODE_MODULES || rel.startsWith(HLE_NODE_MODULES + '/')) return false;
+    return !prunedPythonPath(rel);
+  };
+}
+
+/**
+ * Moves the hle parser scripts to the official tools/dtsparser/ location and
+ * drops tools/share/hle (node_modules, dependency manifest). hle then runs the
+ * parser with `node` from PATH, exactly like the official release.
+ */
+export function alignHleLayout(sdk) {
+  const share = path.join(sdk, HLE_SHARE);
+  const parser = path.join(share, 'dtsparser');
+  if (fs.existsSync(parser)) {
+    const dest = path.join(sdk, 'tools/dtsparser');
+    ensureDir(dest);
+    for (const name of DTSPARSER_FILES) {
+      const from = path.join(parser, name);
+      if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dest, name));
+    }
+  }
+  rmrf(share);
+  const toolsShare = path.join(sdk, 'tools/share');
+  if (fs.existsSync(toolsShare) && fs.readdirSync(toolsShare).length === 0) fs.rmdirSync(toolsShare);
+}
+
+const STDX_PATH_REFERENCE = /stdx[\\/]/;
+
+/** Removes the stdx library directory that build/lib/sdk-install.mjs adds to envsetup PATHs. */
+export function scrubEnvsetupStdxContent(ext, content) {
+  if (ext === 'sh') return content.replace(/:\$\{CANGJIE_HOME\}\/stdx\/[^:"]*/g, '');
+  if (ext === 'bat') return content.replace(/%CANGJIE_HOME%stdx\\[^;"]*;?/g, '');
+  if (ext === 'ps1') return content.replace(/^[^\r\n]*\\stdx\\[^\r\n]*(?:\r?\n)?/gm, '');
+  throw Error('unsupported envsetup extension: ' + ext);
+}
+
+export function scrubEnvsetupStdx(sdk) {
+  for (const ext of ['sh', 'bat', 'ps1']) {
+    const file = path.join(sdk, 'envsetup.' + ext);
+    if (!fs.existsSync(file)) continue;
+    const before = fs.readFileSync(file, 'utf8');
+    const after = scrubEnvsetupStdxContent(ext, before);
+    if (after !== before) fs.writeFileSync(file, after);
+    if (STDX_PATH_REFERENCE.test(after)) throw Error('envsetup.' + ext + ' still references stdx');
+  }
+}
+
+const LEGACY_SDK_DIRECTORIES = Object.freeze([
+  '.compiler-exec',
+  '.target-tools',
+  'libexec',
+  'bin/cjc-stage0',
+  'bin/cjc-stage0.exe',
+]);
+const FORBIDDEN_SDK_PATHS = Object.freeze([
+  '.host',
+  'share',
+  'stdx',
+  ...NODE_BINARIES,
+  HLE_NODE_MODULES,
+]);
+
+/** Fails closed when a packaged SDK contains any build-internal or unaligned path. */
+export function assertCleanSdkLayout(sdk) {
+  const exists = (rel) => fs.lstatSync(path.join(sdk, rel), { throwIfNoEntry: false });
+  for (const rel of LEGACY_SDK_DIRECTORIES)
+    if (exists(rel)) throw Error('unexpected legacy SDK directory: ' + rel);
+  for (const dir of ['bin', 'tools/bin']) {
+    const full = path.join(sdk, dir);
+    if (!fs.existsSync(full)) continue;
+    for (const name of fs.readdirSync(full)) {
+      if (name.endsWith('.entry')) throw Error('unexpected legacy entry recipe: ' + dir + '/' + name);
+      if (dir === 'bin' && name.startsWith('cjc-stage0'))
+        throw Error('unexpected legacy SDK directory: bin/' + name);
+    }
+  }
+  for (const rel of FORBIDDEN_SDK_PATHS)
+    if (exists(rel)) throw Error('forbidden packaged SDK path: ' + rel);
+  const python = path.join(sdk, PYTHON_ROOT);
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = toPosix(path.relative(sdk, full));
+      if (prunedPythonPath(rel)) throw Error('forbidden packaged SDK path: ' + rel);
+      if (entry.isDirectory()) walk(full);
+    }
+  };
+  if (fs.existsSync(python)) walk(python);
+}
+
+/** stdx is packed once per host, by the release target whose archive key is the host. */
+export const isStdxHost = (target) => target.archiveKey === target.host;
+export const STDX_HOSTS = Object.freeze([
+  ...new Set(RELEASE_TARGETS.filter(isStdxHost).map((target) => target.host)),
+]);
+
+export function sdkArchiveNames(version, target) {
+  const stem = 'cjcj-' + version + '-' + target.archiveKey;
+  const archive = stem + (target.host === 'windows-x64' ? '.zip' : '.tar.gz');
+  return [archive, archive + '.sha256', stem + '.SHA256SUMS'];
+}
+
+export function stdxArchiveNames(version, host) {
+  const stem = 'cjcj-stdx-' + version + '-' + host;
+  return [stem + '.zip', stem + '.zip.sha256', stem + '.SHA256SUMS'];
+}
+
+/** Every release archive with its checksum files: 15 SDK targets + 5 stdx hosts. */
+export function releaseArchiveSets(version) {
+  return [
+    ...RELEASE_TARGETS.map((target) => sdkArchiveNames(version, target)),
+    ...STDX_HOSTS.map((host) => stdxArchiveNames(version, host)),
+  ];
+}
+
+export async function writeChecksums(out, [archive, ...checks]) {
+  const line = (await sha256File(path.join(out, archive))) + '  ' + archive + '\n';
+  for (const file of checks) fs.writeFileSync(path.join(out, file), line);
+}
+
+/** Verifies every release archive against its checksum files; returns upload paths. */
+export async function verifiedReleaseAssets(out, version) {
+  const assets = [];
+  for (const [archive, ...checks] of releaseArchiveSets(version)) {
+    if (!fs.existsSync(path.join(out, archive))) throw Error('missing release asset: ' + archive);
+    const line = (await sha256File(path.join(out, archive))) + '  ' + archive + '\n';
+    for (const check of checks) {
+      const file = path.join(out, check);
+      if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== line)
+        throw Error('checksum mismatch: ' + check);
+    }
+    assets.push(...[archive, ...checks].map((name) => path.join(out, name)));
+  }
+  return assets;
+}
+
+/** Fails closed unless the stdx install has the official per-tuple layout. */
+export function assertStdxInstall(stdx, tuple) {
+  for (const kind of ['static', 'dynamic'])
+    if (!fs.existsSync(path.join(stdx, tuple, kind, 'stdx')))
+      throw Error('stdx install is missing ' + tuple + '/' + kind + '/stdx under ' + stdx);
+}
+
+/** Zips the contents of `dir` (tuple directories at the zip root, like official cangjie-stdx). */
+export function zipDirectoryContents(dir, archive) {
+  const entries = fs.readdirSync(dir).sort();
+  if (!entries.length) throw Error('nothing to archive in ' + dir);
+  rmrf(archive);
+  if (process.platform === 'win32')
+    run(tar(), ['--format', 'zip', '-cf', path.resolve(archive), '-C', dir, ...entries]);
+  else run('zip', ['-q', '-r', '-y', path.resolve(archive), ...entries], { cwd: dir });
+}
+
+export function extractZip(archive, dest) {
+  ensureDir(dest);
+  if (process.platform === 'win32') run(tar(), ['-xf', archive, '-C', dest]);
+  else run('unzip', ['-q', archive, '-d', dest]);
+}
+
+/** Arguments for `test-sdk.mjs --mode installed` against a relocated packaged SDK. */
+export function relocatedTestArgs({ repo, platform, sdk, stdxDir, compilerCjo, languageInputs }) {
+  return [
+    path.join(repo, 'build/test-sdk.mjs'),
+    '--mode',
+    'installed',
+    '--platform',
+    platform,
+    '--sdk',
+    sdk,
+    '--repo',
+    repo,
+    ...(stdxDir ? ['--stdx-dir', stdxDir] : []),
+    ...(compilerCjo ? ['--compiler-cjo', compilerCjo] : []),
+    ...(languageInputs ? ['--language-inputs', languageInputs] : []),
+  ];
+}

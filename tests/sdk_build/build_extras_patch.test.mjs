@@ -326,7 +326,8 @@ test('installToolLibraries copies only tool-private shared libs and skips SDK-pr
   assert.ok(provided.has('libc++.dll'));
   assert.ok(provided.has('libllvm-15.dll'));
   assert.ok(provided.has('libcangjie-std-core.dll'));
-  assert.ok(provided.has('libstdx.chir.dll'));
+  // stdx ships as a standalone archive, so the SDK never provides stdx DLLs to tools.
+  assert.equal(provided.has('libstdx.chir.dll'),false);
   assert.equal(provided.has('libbroken.dll'),false);
 
   const profLib=path.join(dir,'install/cjprof/lib');

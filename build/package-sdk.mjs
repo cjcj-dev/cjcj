@@ -10,7 +10,6 @@ import {
   crossTuples,
   run,
   runCapture,
-  sha256File,
   extractSdkArchive,
   tar,
   ensureDir,
@@ -19,27 +18,31 @@ import {
   installCjdb,
   installEnvsetup,
 } from './common.mjs';
+import {
+  alignHleLayout,
+  assertCleanSdkLayout,
+  assertStdxInstall,
+  extractZip,
+  isStdxHost,
+  packagedSdkFilter,
+  relocatedTestArgs,
+  scrubEnvsetupStdx,
+  sdkArchiveNames,
+  stdxArchiveNames,
+  verifiedReleaseAssets,
+  writeChecksums,
+  zipDirectoryContents,
+} from './package/layout.mjs';
 
 const options = parseCliArgs();
 const out = path.resolve(options.out);
 const version = options.version;
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version || ''))
   throw Error('expected --version <SemVer>');
-const filenames = (target) => {
-  const stem = 'cjcj-' + version + '-' + target.archiveKey;
-  const archive = stem + (target.host === 'windows-x64' ? '.zip' : '.tar.gz');
-  return [archive, archive + '.sha256', stem + '.SHA256SUMS'];
-};
+const filenames = (target) => sdkArchiveNames(version, target);
 async function publish() {
-  const assets = [];
-  for (const target of RELEASE_TARGETS) {
-    const [file, ...checks] = filenames(target);
-    const line = (await sha256File(path.join(out, file))) + '  ' + file + '\n';
-    for (const check of checks)
-      if (fs.readFileSync(path.join(out, check), 'utf8') !== line)
-        throw Error('checksum mismatch: ' + check);
-    assets.push(...[file, ...checks].map((name) => path.join(out, name)));
-  }
+  // All 15 SDK archives plus the 5 standalone per-host stdx zips, checksum-verified.
+  const assets = await verifiedReleaseAssets(out, version);
   const sha = process.env.GITHUB_SHA || runCapture('git', ['rev-parse', 'HEAD']).trim();
   if (options['ci-run-id']) {
     if (!/^\d+$/.test(options['ci-run-id'])) throw Error('invalid CI run id');
@@ -77,26 +80,6 @@ async function publish() {
     ...(options.draft === true || options.draft === 'true' ? ['--draft'] : []),
     ...assets,
   ]);
-}
-function assertCleanSdkLayout(sdk) {
-  for (const forbidden of [
-    '.compiler-exec',
-    '.target-tools',
-    'libexec',
-    'bin/cjc-stage0',
-    'bin/cjc-stage0.exe',
-  ]) {
-    if (fs.lstatSync(path.join(sdk, forbidden), { throwIfNoEntry: false }))
-      throw Error('unexpected legacy SDK directory: ' + forbidden);
-  }
-  for (const dir of ['bin', 'tools/bin']) {
-    const full = path.join(sdk, dir);
-    if (!fs.existsSync(full)) continue;
-    for (const name of fs.readdirSync(full)) {
-      if (name.endsWith('.entry'))
-        throw Error('unexpected legacy entry recipe: ' + dir + '/' + name);
-    }
-  }
 }
 function overlay(sdk, dirs, targets, platform) {
   for (const cross of targets) {
@@ -139,9 +122,9 @@ async function pack() {
   const work = fs.mkdtempSync(path.join(path.dirname(out), 'pack-'));
   const sdk = work + '/cangjie';
   try {
-    copyTree(source, sdk, {
-      filter: (file) => path.relative(source, file).split(path.sep)[0] !== '.host',
-    });
+    // Build handoffs (share/), stdx (standalone zip), bundled Node.js/node_modules
+    // and dead embedded-Python weight never enter the packaged user SDK.
+    copyTree(source, sdk, { filter: packagedSdkFilter(source) });
     installCjdb(sdk, platform);
     const dirs = (options['cross-dir'] || []).map((dir) => path.resolve(dir));
     const targets =
@@ -153,6 +136,8 @@ async function pack() {
       );
     overlay(sdk, dirs, targets, platform);
     if (options['compiler-source']) installEnvsetup(sdk, options['compiler-source'], platform);
+    alignHleLayout(sdk);
+    scrubEnvsetupStdx(sdk);
     fs.accessSync(sdk + '/LICENSE');
     fs.accessSync(sdk + '/envsetup.sh');
     if (platform.os === 'win32') {
@@ -169,34 +154,49 @@ async function pack() {
       work,
       'cangjie',
     ]);
+    // Official cangjie-stdx ships as one zip per host; pack it once, from the
+    // release target whose archive key is the host itself.
+    const stdxSource = path.join(source, 'stdx');
+    const packStdx = target ? isStdxHost(target) : fs.existsSync(stdxSource);
+    let stdxArchive = null;
+    if (packStdx) {
+      assertStdxInstall(stdxSource, platform.tuple);
+      const stdxNames = stdxArchiveNames(version, platform.key);
+      stdxArchive = path.join(out, stdxNames[0]);
+      zipDirectoryContents(stdxSource, stdxArchive);
+      await writeChecksums(out, stdxNames);
+    }
     if (options['verify-relocated']) {
       const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-'));
+      // Extract stdx separately so relocated stdx use is proven without sdk/stdx.
+      const stdxDir = stdxArchive ? fs.mkdtempSync(path.join(os.tmpdir(), 'stdx-')) : null;
       fs.renameSync(sdk, work + '/hidden');
       const hidden = source + '.relocation-' + process.pid;
       fs.renameSync(source, hidden);
       try {
         extractSdkArchive(archive, fresh, 'cangjie');
-        run(process.execPath, [
-          repo + '/build/test-sdk.mjs',
-          '--mode',
-          'installed',
-          '--platform',
-          platform.key,
-          '--sdk',
-          fresh + '/cangjie',
-          '--repo',
-          repo,
-          ...(options['language-inputs']
-            ? ['--language-inputs', path.resolve(options['language-inputs'])]
-            : []),
-        ]);
+        if (stdxDir) extractZip(stdxArchive, stdxDir);
+        // share/cjcj/cjo is a build handoff, not SDK content: compile the
+        // compiler packages against the (hidden) host SDK's copy instead.
+        const compilerCjo = path.join(hidden, 'share/cjcj/cjo');
+        run(
+          process.execPath,
+          relocatedTestArgs({
+            repo,
+            platform: platform.key,
+            sdk: fresh + '/cangjie',
+            stdxDir,
+            compilerCjo: fs.existsSync(compilerCjo) ? compilerCjo : null,
+            languageInputs: options['language-inputs'] && path.resolve(options['language-inputs']),
+          }),
+        );
       } finally {
         fs.renameSync(hidden, source);
         rmrf(fresh);
+        if (stdxDir) rmrf(stdxDir);
       }
     }
-    const line = (await sha256File(archive)) + '  ' + name + '\n';
-    for (const file of checks) fs.writeFileSync(path.join(out, file), line);
+    await writeChecksums(out, [name, ...checks]);
   } finally {
     rmrf(work);
   }

@@ -1808,14 +1808,18 @@ test('Rosetta tools validate the copied Node and all six installed executables',
 
 test('Intel packaging installs direct cjdb symlink without entry wrappers and verifies the requested platform',linux,t=>{
   const dir=fixture(t),sdk=dir+'/sdk',out=dir+'/dist';
-  for(const rel of ['bin/cjc','third_party/llvm/bin/lldb','LICENSE','envsetup.sh'])put(sdk+'/'+rel);
+  for(const rel of ['bin/cjc','third_party/llvm/bin/lldb','LICENSE','envsetup.sh','stdx/darwin_x86_64_cjnative/static/stdx/stdx.chir.cjo','stdx/darwin_x86_64_cjnative/dynamic/stdx/libstdx.chir.dylib'])put(sdk+'/'+rel);
   const {child,calls}=darwinStage(dir,'package-sdk',['--sdk',sdk,'--target','darwin-x64','--out',out,'--version','1.0.0','--verify-relocated'],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};
-    if(args[0]==='-czf')fs.writeFileSync(args[1],'archive');`,{},[],'x64');
+    if(args[0]==='-czf')fs.writeFileSync(args[1],'archive');
+    if(cmd==='zip')fs.writeFileSync(args[3],'stdx');`,{},[],'x64');
   assert.equal(child.status,0,child.stderr);
   assert.equal(calls.filter(c=>c.args.includes('-std=c++17')).length,0,'package-sdk must not compile entry wrappers');
   const verify=calls.find(c=>c.args[0]?.endsWith('test-sdk.mjs'));
   assert.equal(verify.args[verify.args.indexOf('--platform')+1],'darwin-x64');
+  assert.ok(verify.args.includes('--stdx-dir'),'relocated verification must consume the standalone stdx archive');
+  assert.ok(calls.some(c=>c.cmd==='unzip'&&c.args.includes(out+'/cjcj-stdx-1.0.0-darwin-x64.zip')));
+  assert.equal(fs.readFileSync(out+'/cjcj-stdx-1.0.0-darwin-x64.zip.sha256','utf8').endsWith('  cjcj-stdx-1.0.0-darwin-x64.zip\n'),true);
 });
 
 for(const platform of ['linux-x64','linux-aarch64']){
@@ -2546,13 +2550,13 @@ cp.spawnSync=(cmd,args)=>{
   assert.equal(pack.hasTargetTools,false);
   assert.ok(pack.bat.includes('%CANGJIE_HOME%third_party\\llvm\\bin'));
   assert.ok(pack.bat.includes('%CANGJIE_HOME%third_party\\python'));
-  assert.ok(pack.bat.includes('%CANGJIE_HOME%stdx\\windows_x86_64_cjnative\\dynamic\\stdx'));
+  assert.equal(pack.bat.includes('stdx'),false,'stdx ships as a standalone archive');
   assert.ok(pack.ps1.includes('\\third_party\\llvm\\bin;'));
   assert.ok(pack.ps1.includes('\\third_party\\python;'));
-  assert.ok(pack.ps1.includes('\\stdx\\windows_x86_64_cjnative\\dynamic\\stdx;'));
+  assert.equal(pack.ps1.includes('stdx'),false,'stdx ships as a standalone archive');
   assert.ok(pack.sh.includes('${CANGJIE_HOME}/third_party/llvm/bin'));
   assert.ok(pack.sh.includes('${CANGJIE_HOME}/third_party/python'));
-  assert.ok(pack.sh.includes('${CANGJIE_HOME}/stdx/windows_x86_64_cjnative/dynamic/stdx'));
+  assert.equal(pack.sh.includes('stdx'),false,'stdx ships as a standalone archive');
 
   // Legacy .entry / .compiler-exec / .target-tools / libexec / stage0 binary must fail closed during packaging.
   for(const legacy of ['.compiler-exec/x','.target-tools/x','libexec/x','bin/cjc.exe.entry','bin/cjc-stage0','bin/cjc-stage0.exe']){

@@ -1,0 +1,299 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { RELEASE_TARGETS, repo, sdkPlatform } from '../../build/common.mjs';
+import { patchEnvsetupContent } from '../../build/lib/sdk-install.mjs';
+import {
+  STDX_HOSTS,
+  assertCleanSdkLayout,
+  isStdxHost,
+  prunedPythonPath,
+  relocatedTestArgs,
+  releaseArchiveSets,
+  scrubEnvsetupStdx,
+  scrubEnvsetupStdxContent,
+  verifiedReleaseAssets,
+  writeChecksums,
+} from '../../build/package/layout.mjs';
+
+const tmp = (t, prefix) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+const put = (file, content = '') => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+};
+const sha256 = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const exists = (root, rel) => fs.existsSync(path.join(root, rel));
+
+const PY = 'third_party/python/';
+const KEPT_PYTHON = [
+  'bin/python3.11',
+  'lib/libpython3.11.so.1.0',
+  'lib/python3.11/os.py',
+  'lib/python3.11/re/__init__.py',
+  'lib/python3.11/encodings/__init__.py',
+  'lib/python3.11/json/__init__.py',
+  'lib/python3.11/ctypes/__init__.py',
+  'lib/python3.11/collections/__init__.py',
+  'lib/python3.11/lib-dynload/_ctypes.cpython-311-x86_64-linux-gnu.so',
+  // LLDB bindings installed by build-llvm.mjs bundlePythonAndLldb (cjdb `script`).
+  'lib/python3.11/site-packages/lldb/__init__.py',
+  'lib/python3.11/site-packages/six.py',
+];
+const PRUNED_PYTHON = [
+  'bin/pip3',
+  'bin/2to3-3.11',
+  'bin/idle3',
+  'bin/pydoc3',
+  'bin/python3.11-config',
+  'include/python3.11/Python.h',
+  'share/man/man1/python3.11.1',
+  'lib/libpython3.11.a',
+  'lib/pkgconfig/python3.pc',
+  'lib/python3.11/test/test_os.py',
+  'lib/python3.11/site-packages/pip/__init__.py',
+  'lib/python3.11/site-packages/setuptools/__init__.py',
+  'lib/python3.11/site-packages/lldb/__pycache__/x.cpython-311.pyc',
+  'lib/python3.11/idlelib/idle.py',
+  'lib/python3.11/tkinter/__init__.py',
+  'lib/python3.11/turtledemo/__init__.py',
+  'lib/python3.11/ensurepip/__init__.py',
+  'lib/python3.11/lib2to3/__init__.py',
+  'lib/python3.11/pydoc_data/topics.py',
+  'lib/python3.11/unittest/__init__.py',
+  'lib/python3.11/config-3.11-x86_64-linux-gnu/libpython3.11.a',
+  'lib/python3.11/__pycache__/os.cpython-311.pyc',
+  'lib/python3.11/encodings/__pycache__/utf_8.cpython-311.pyc',
+  'lib/python3.11/stray.pyc',
+];
+
+function fakeHostSdk(root) {
+  put(root + '/LICENSE', 'license');
+  put(root + '/envsetup.sh', 'export CANGJIE_HOME=fixture\n');
+  put(root + '/bin/cjc', '#!/bin/sh\n');
+  put(root + '/share/cjcj/cjo/.build-logs/build.log', 'log');
+  put(root + '/share/cjcj/cjo/compiler_unittest@cjcj/x.cjo', 'cjo');
+  put(root + '/share/cjcj/runtime_shim/cjc_runtime_config.o', 'obj');
+  put(root + '/stdx/linux_x86_64_cjnative/static/stdx/stdx.chir.cjo', 'static');
+  put(root + '/stdx/linux_x86_64_cjnative/dynamic/stdx/libstdx.chir.so', 'dynamic');
+  put(root + '/tools/bin/hle', 'hle');
+  put(root + '/tools/bin/node', 'node binary');
+  for (const name of ['analysis.js', 'download-binary.js', 'package.json'])
+    put(root + '/tools/share/hle/dtsparser/' + name, name);
+  put(root + '/tools/share/hle/dtsparser/node_modules/typescript/package.json', '{}');
+  put(root + '/tools/share/hle/dtsparser/node_modules/.bin/cjbind', 'cjbind');
+  put(root + '/tools/share/hle/dependencies.json', '{}');
+  put(root + '/tools/share/java/cjprof.jar', 'jar');
+  put(root + '/third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py', 'lldb');
+  put(root + '/third_party/llvm/bin/lldb', 'lldb');
+  for (const rel of [...KEPT_PYTHON, ...PRUNED_PYTHON]) put(root + '/' + PY + rel, rel);
+}
+
+test('package-sdk stages an official-layout main SDK and a standalone stdx zip', (t) => {
+  const dir = tmp(t, 'pkg-layout-');
+  const source = dir + '/host-sdk';
+  fakeHostSdk(source);
+  const result = spawnSync(
+    process.execPath,
+    [repo + '/build/package-sdk.mjs', '--sdk', source, '--platform', 'linux-x64', '--version', '1.0.0', '--out', dir + '/dist'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const main = dir + '/dist/cjcj-1.0.0-linux-x64.tar.gz';
+  const zip = dir + '/dist/cjcj-stdx-1.0.0-linux-x64.zip';
+  for (const [archive, sums] of [
+    [main, dir + '/dist/cjcj-1.0.0-linux-x64.SHA256SUMS'],
+    [zip, dir + '/dist/cjcj-stdx-1.0.0-linux-x64.SHA256SUMS'],
+  ]) {
+    const line = sha256(archive) + '  ' + path.basename(archive) + '\n';
+    assert.equal(fs.readFileSync(archive + '.sha256', 'utf8'), line);
+    assert.equal(fs.readFileSync(sums, 'utf8'), line);
+  }
+  fs.mkdirSync(dir + '/fresh');
+  assert.equal(spawnSync('tar', ['-xzf', main, '-C', dir + '/fresh']).status, 0);
+  const sdk = dir + '/fresh/cangjie';
+  for (const rel of ['share', 'stdx', 'tools/bin/node', 'tools/share/hle'])
+    assert.equal(exists(sdk, rel), false, rel + ' must not ship in the main SDK');
+  for (const name of ['analysis.js', 'download-binary.js', 'package.json'])
+    assert.equal(fs.readFileSync(sdk + '/tools/dtsparser/' + name, 'utf8'), name);
+  assert.deepEqual(fs.readdirSync(sdk + '/tools/dtsparser').sort(), ['analysis.js', 'download-binary.js', 'package.json']);
+  assert.ok(exists(sdk, 'tools/bin/hle'));
+  assert.ok(exists(sdk, 'tools/share/java/cjprof.jar'), 'unrelated tools/share content is kept');
+  assert.ok(exists(sdk, 'third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py'), 'LLDB Python module is kept');
+  for (const rel of KEPT_PYTHON) assert.ok(exists(sdk, PY + rel), 'kept ' + rel);
+  for (const rel of PRUNED_PYTHON) assert.equal(exists(sdk, PY + rel), false, 'pruned ' + rel);
+  assert.doesNotThrow(() => assertCleanSdkLayout(sdk));
+  fs.mkdirSync(dir + '/stdx');
+  assert.equal(spawnSync('unzip', ['-q', zip, '-d', dir + '/stdx']).status, 0);
+  assert.deepEqual(fs.readdirSync(dir + '/stdx'), ['linux_x86_64_cjnative']);
+  assert.equal(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/static/stdx/stdx.chir.cjo', 'utf8'), 'static');
+  assert.equal(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/dynamic/stdx/libstdx.chir.so', 'utf8'), 'dynamic');
+  assert.ok(exists(source, 'share/cjcj/cjo') && exists(source, 'stdx'), 'host SDK handoffs stay intact');
+});
+
+test('package-sdk fails closed when a per-host stdx release target has no stdx install', (t) => {
+  const dir = tmp(t, 'pkg-nostdx-');
+  const source = dir + '/host-sdk';
+  fakeHostSdk(source);
+  fs.rmSync(source + '/stdx', { recursive: true });
+  const cross = dir + '/cross';
+  for (const rel of [
+    'modules/windows_x86_64_cjnative/std/std.core.cjo',
+    'lib/windows_x86_64_cjnative/libstd.a',
+    'runtime/lib/windows_x86_64_cjnative/libcangjie-runtime.dll',
+    'lib/libstdFFI.dll',
+    'lib/libstdFFI.dll.a',
+  ])
+    put(cross + '/' + rel, rel);
+  const result = spawnSync(
+    process.execPath,
+    [repo + '/build/package-sdk.mjs', '--sdk', source, '--target', 'linux-x64', '--cross-dir', cross, '--version', '1.0.0', '--out', dir + '/dist'],
+    { encoding: 'utf8' },
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /stdx install is missing linux_x86_64_cjnative\/static\/stdx/);
+});
+
+test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', (t) => {
+  const forbidden = [
+    'share',
+    'share/cjcj',
+    'stdx',
+    'tools/bin/node',
+    'tools/bin/node.exe',
+    'tools/share/hle/dtsparser/node_modules',
+    PY + 'lib/python3.11/test',
+    PY + 'lib/python3.11/config-3.11-x86_64-linux-gnu',
+    PY + 'lib/python3.11/site-packages/pip',
+    PY + 'lib/python3.11/idlelib',
+    PY + 'lib/python3.11/ensurepip',
+    PY + 'lib/python3.11/tkinter',
+    PY + 'lib/python3.11/encodings/__pycache__',
+    PY + 'Lib/test',
+    PY + 'Lib/site-packages/setuptools',
+    PY + 'Lib/tkinter',
+    PY + 'Lib/idlelib',
+    PY + 'Lib/ensurepip',
+    '.host',
+    '.compiler-exec',
+    '.target-tools',
+    'libexec',
+    'bin/cjc-stage0',
+    'bin/cjc-stage0.exe',
+    'bin/cjc.entry',
+    'tools/bin/cjpm.entry',
+  ];
+  for (const rel of forbidden) {
+    const sdk = tmp(t, 'clean-');
+    put(sdk + '/bin/cjc');
+    put(sdk + '/' + PY + 'lib/python3.11/os.py');
+    if (/\.(?:entry|exe)$|\/node$|stage0$/.test(rel)) put(sdk + '/' + rel, 'x');
+    else fs.mkdirSync(sdk + '/' + rel, { recursive: true });
+    assert.throws(() => assertCleanSdkLayout(sdk), /forbidden packaged SDK path|unexpected legacy/, rel);
+  }
+  const clean = tmp(t, 'clean-ok-');
+  for (const rel of [
+    'bin/cjc',
+    'tools/bin/hle',
+    'tools/dtsparser/analysis.js',
+    'third_party/llvm/lib/python3.11/site-packages/lldb/__init__.py',
+    ...KEPT_PYTHON.map((rel) => PY + rel),
+    PY + 'python311.dll',
+    PY + 'DLLs/_ctypes.pyd',
+    PY + 'Lib/os.py',
+  ])
+    put(clean + '/' + rel);
+  assert.doesNotThrow(() => assertCleanSdkLayout(clean));
+});
+
+test('embedded Python pruning is anchored to the Python root on POSIX and Windows', () => {
+  for (const rel of PRUNED_PYTHON) assert.equal(prunedPythonPath(PY + rel), true, rel);
+  for (const rel of KEPT_PYTHON) assert.equal(prunedPythonPath(PY + rel), false, rel);
+  for (const rel of ['Lib/test', 'Lib/site-packages/pip', 'Lib/unittest', 'Lib/lib2to3', 'Lib/encodings/__pycache__', 'libs', 'Scripts', 'tcl', 'Tools', 'Doc', 'include'])
+    assert.equal(prunedPythonPath(PY + rel), true, rel);
+  for (const rel of ['Lib/site-packages', 'Lib/site-packages/lldb/__init__.py', 'Lib/site-packages/six.py', 'python311.dll', 'python.exe', 'DLLs/_ctypes.pyd', 'Lib/os.py', 'Lib/encodings/utf_8.py', 'Lib/ctypes/__init__.py', 'lib/python3.11/lib-dynload'])
+    assert.equal(prunedPythonPath(PY + rel), false, rel);
+  for (const rel of ['include/cangjie/Cangjie.h', 'third_party/llvm/lib/python3.11/site-packages/lldb', 'tools/lib/test', 'lib/linux_x86_64_cjnative/test'])
+    assert.equal(prunedPythonPath(rel), false, rel);
+});
+
+test('envsetup scripts carry no stdx paths after packaging', (t) => {
+  const win = sdkPlatform('windows-x64');
+  const templates = {
+    sh: 'export PATH="${CANGJIE_HOME}/bin:${CANGJIE_HOME}/tools/bin:${CANGJIE_HOME}/tools/lib:${CANGJIE_HOME}/runtime/lib/windows_x86_64_cjnative:${CANGJIE_HOME}/third_party/llvm/lldb/lib:${PATH}:${HOME}/.cjpm/bin"\n',
+    bat: 'set "PATH=%CANGJIE_HOME%runtime\\lib\\windows_x86_64_cjnative;%CANGJIE_HOME%bin;%CANGJIE_HOME%tools\\bin;%CANGJIE_HOME%tools\\lib;%PATH%;%USERPROFILE%\\.cjpm\\bin"\r\n',
+    ps1: '$env:Path = $env:CANGJIE_HOME + "\\tools\\lib;" + $env:Path\r\n',
+  };
+  const sdk = tmp(t, 'envsetup-');
+  for (const [ext, template] of Object.entries(templates)) {
+    const patched = patchEnvsetupContent(ext, template, win);
+    assert.match(patched, /stdx/, 'fixture must exercise the stdx PATH entry for ' + ext);
+    const scrubbed = scrubEnvsetupStdxContent(ext, patched);
+    assert.doesNotMatch(scrubbed, /stdx/i, ext);
+    assert.match(scrubbed, /third_party.llvm.bin/, ext);
+    assert.match(scrubbed, /third_party.python/, ext);
+    assert.match(scrubbed, /tools.lib/, ext);
+    put(sdk + '/envsetup.' + ext, patched);
+  }
+  scrubEnvsetupStdx(sdk);
+  for (const ext of Object.keys(templates))
+    assert.doesNotMatch(fs.readFileSync(sdk + '/envsetup.' + ext, 'utf8'), /stdx/i, ext);
+  put(sdk + '/envsetup.sh', 'export CANGJIE_STDX_PATH="${CANGJIE_HOME}/stdx/linux_x86_64_cjnative/static/stdx"\n');
+  assert.throws(() => scrubEnvsetupStdx(sdk), /still references stdx/);
+});
+
+test('stdx is packed once per host and publish verifies 15 SDK + 5 stdx archives', async (t) => {
+  assert.deepEqual([...STDX_HOSTS].sort(), ['darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64']);
+  assert.equal(RELEASE_TARGETS.filter(isStdxHost).length, 5);
+  assert.equal(isStdxHost(RELEASE_TARGETS.find((x) => x.key === 'linux-arm64')), true);
+  assert.equal(isStdxHost(RELEASE_TARGETS.find((x) => x.key === 'win32-x64')), true);
+  assert.equal(isStdxHost(RELEASE_TARGETS.find((x) => x.key === 'linux-x64-ohos')), false);
+  const sets = releaseArchiveSets('1.0.0');
+  assert.equal(sets.length, 20);
+  assert.equal(sets.filter(([name]) => name.startsWith('cjcj-stdx-')).length, 5);
+  assert.ok(sets.every(([name]) => !name.startsWith('cjcj-stdx-') || name.endsWith('.zip')));
+  const out = tmp(t, 'publish-');
+  for (const set of sets) {
+    put(out + '/' + set[0], set[0]);
+    await writeChecksums(out, set);
+  }
+  const assets = await verifiedReleaseAssets(out, '1.0.0');
+  assert.equal(assets.length, 60);
+  for (const host of STDX_HOSTS)
+    assert.ok(assets.includes(path.join(out, 'cjcj-stdx-1.0.0-' + host + '.zip')), host);
+  const stdxZip = out + '/cjcj-stdx-1.0.0-windows-x64.zip';
+  fs.renameSync(stdxZip, stdxZip + '.bak');
+  await assert.rejects(verifiedReleaseAssets(out, '1.0.0'), /missing release asset: cjcj-stdx-1\.0\.0-windows-x64\.zip/);
+  fs.renameSync(stdxZip + '.bak', stdxZip);
+  fs.appendFileSync(stdxZip, 'tampered');
+  await assert.rejects(verifiedReleaseAssets(out, '1.0.0'), /checksum mismatch: cjcj-stdx-1\.0\.0-windows-x64\.zip\.sha256/);
+});
+
+test('relocated verification passes the separately extracted stdx and compiler CJO', () => {
+  const args = relocatedTestArgs({
+    repo: '/r',
+    platform: 'linux-x64',
+    sdk: '/fresh/cangjie',
+    stdxDir: '/stdx-root',
+    compilerCjo: '/hidden/share/cjcj/cjo',
+    languageInputs: '/lang',
+  });
+  assert.equal(args[0], path.join('/r', 'build/test-sdk.mjs'));
+  assert.deepEqual(args.slice(args.indexOf('--stdx-dir'), args.indexOf('--stdx-dir') + 2), ['--stdx-dir', '/stdx-root']);
+  assert.deepEqual(args.slice(args.indexOf('--compiler-cjo'), args.indexOf('--compiler-cjo') + 2), ['--compiler-cjo', '/hidden/share/cjcj/cjo']);
+  assert.ok(!relocatedTestArgs({ repo: '/r', platform: 'linux-x64', sdk: '/s' }).includes('--stdx-dir'));
+  const testSdk = fs.readFileSync(path.join(repo, 'build/test-sdk.mjs'), 'utf8');
+  assert.match(testSdk, /options\['stdx-dir'\]/);
+  assert.match(testSdk, /options\['compiler-cjo'\]/);
+  assert.match(
+    fs.readFileSync(path.join(repo, 'build/sdk-checks/packages.mjs'), 'utf8'),
+    /precompiledStdxMacros\(\{ sdk, stdx, work, platform \}\)/,
+  );
+});
