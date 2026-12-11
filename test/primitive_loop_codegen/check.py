@@ -52,6 +52,10 @@ def check_view(ir):
     body = function(ir, "_CN7default10updateViewHCNY_10ViewHolderE")
     assert "@llvm.cj.gcread.struct." not in body, "array view uses an aggregate read barrier"
     assert "@llvm.cj.gcread.ref(" in body, "missing managed array backing read"
+    argument = re.search(r"^define [^\n]*@_CN7default13arrayArgument[^\n]*", ir, re.M)
+    assert argument and re.search(r"\bptr [^,]*dereferenceable\(24\)[^,]* %values\b", argument[0]), (
+        "array argument is missing dereferenceable view storage"
+    )
 
 
 def check_optimized_view(ir):
@@ -92,11 +96,18 @@ def check_stepped_ranges(ir):
         )
 
 
+def check_allocations(ir):
+    discarded = function(ir, "_CN7default15discardedValuesHv")
+    retained = function(ir, "_CN7default14retainedValuesHl")
+    assert "@CJ_MCC_NewObject" not in discarded, "discarded array elements still allocate"
+    assert "@CJ_MCC_NewObject" in retained, "escaping array elements lost their allocations"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("sdk", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--check", choices=("all", "vector", "mask", "view", "range"), default="all")
+    parser.add_argument("--check", choices=("all", "vector", "mask", "view", "range", "alloc"), default="all")
     args = parser.parse_args()
     sdk, out = args.sdk.resolve(), args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -123,7 +134,7 @@ def main():
         check_mask(ir)
     if args.check in ("all", "range"):
         check_stepped_ranges(ir)
-    if args.check in ("all"):
+    if args.check in ("all", "alloc"):
         check_allocations(ir)
     if args.check in ("all", "view"):
         frontend_ir = subprocess.check_output([dis, out / "main.bc", "-o", "-"], env=env, text=True)

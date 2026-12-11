@@ -42,6 +42,24 @@ public func allocatingLoop(count: Int64): Array<Array<Int64>> {
     return Array<Array<Int64>>(count, { index => Array<Int64>(1, repeat: index) })
 }
 
+public class LoopValue {
+    public let value: Int64
+    init(value: Int64) { this.value = value }
+}
+
+public func discardedValues(): Int64 {
+    let values = Array<LoopValue>(64, { index => LoopValue(index) })
+    return values.size
+}
+
+public func retainedValues(count: Int64): Array<LoopValue> {
+    return Array<LoopValue>(count, { index => LoopValue(index) })
+}
+
+public func arrayArgument(values: Array<Int64>, index: Int64): Int64 {
+    return values[index]
+}
+
 public class ViewHolder {
     var values: Array<Int64>
     init(values: Array<Int64>) { this.values = values }
@@ -167,5 +185,11 @@ main(args: Array<String>): Int64 {
     }
     if (!checkSteppedRanges()) { return 5 }
     if (!constructorEffects()) { return 6 }
+    if (discardedValues() != 64 || retainedValues(3)[2].value != 2) { return 7 }
+    if (arrayArgument(storage[1..4], 2) != 13) { return 8 }
+    try {
+        arrayArgument(Array<Int64>(), 0)
+        return 9
+    } catch (_: IndexOutOfBoundsException) {}
     return 0
 }

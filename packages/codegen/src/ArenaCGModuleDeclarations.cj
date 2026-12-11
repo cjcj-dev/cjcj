@@ -132,7 +132,9 @@ class ArenaCGFunctionSignature {
         }
         for (i in 0..signature.row.argLen - 1) {
             let layout = layouts.Resolve(signature.Arg(i)).getOrThrow()
-            if (layout.knownSize.isSome()) { AddAggregateParamAttribute(fn, realArgs[Int64(i)], layout.valueType) }
+            if (let Some(size) <- layout.knownSize) {
+                AddAggregateParamAttribute(fn, realArgs[Int64(i)], layout.valueType, size: size)
+            }
         }
         if (receiverBase) {
             AddFnStringAttr(fn, STRUCT_MUT_FUNC_ATTR)

@@ -677,6 +677,35 @@ class OpaquePointerCodeGenTest {
             @Expect(text.contains("call ptr addrspace(1) @direct()"))
             @Expect(text.contains('call "cj.repr.ret"="plain_safe" ptr addrspace(1) @specialized()'))
             @Expect(text.contains("@llvm.ptr.annotation.p1("))
+            @Expect(text.contains("{ readnone willreturn }"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func nativeArrayViewArgumentHasDereferenceableStorage(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("array_arguments"))
+        try {
+            let ctx = module.GetLLVMContext()
+            let ref = CGType.GetRefType(ctx)
+            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let view = GetOrCreateNamedStructType(ctx, "record.std.core:Array<T>")
+            SetStructTypeBody(view, ArrayList<LLVMTypeRef>([ref, word, word]))
+            let native = unsafe { LLVMPointerType(view, 0u32) }
+            let managed = unsafe { LLVMPointerType(view, 1u32) }
+            let fn = module.GetOrInsertFunction("view_arguments",
+                CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([native, managed])))
+            AddAggregateParamAttribute(fn, 0u32, view, size: 24)
+            AddAggregateParamAttribute(fn, 1u32, view, size: 24)
+            let attr = GetAttributeAtIndex(fn, 1u32, "dereferenceable")
+            @Assert(!attr.isNull())
+            @Expect(unsafe { LLVMGetEnumAttributeValue(attr) }, 24u64)
+            @Expect(!HasAttributeAtIndex(fn, 2u32, "dereferenceable"))
+            @Assert(module.Verify())
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()

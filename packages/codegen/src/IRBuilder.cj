@@ -4045,8 +4045,15 @@ public class IRBuilder2 <: Resource {
             GetInt32(0),
             unsafe { LLVMConstNull(i8PtrType) }
         ])
-        return CreateIntrinsicCallNoInvoke(PTR_ANNOTATION_INTRINSIC_NAME,
+        let annotation = CreateIntrinsicCallNoInvoke(PTR_ANNOTATION_INTRINSIC_NAME,
             ArrayList<LLVMTypeRef>([valueType]), args, name: "repr.plain_safe")
+        if (!annotation.isNull()) {
+            // This marker describes a value for the ABI verifier. It has no
+            // runtime effect and can disappear when the value becomes dead.
+            AddFnAttr(annotation, "readnone")
+            AddFnAttr(annotation, "willreturn")
+        }
+        return annotation
     }
 
     private func GetOrCreateRepresentationMarkerString(i8PtrType: LLVMTypeRef): LLVMValueRef {

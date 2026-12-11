@@ -164,9 +164,9 @@ public class CGFunctionType <: CGType {
         let indices = GetRealArgIndices()
         for (i in 0..params.size) {
             let storage = CGType.GetOrCreate(cgMod, params[i])
-            if (storage.GetSize().isSome()) {
+            if (let Some(size) <- storage.GetSize()) {
                 let idx = indices[i] - (if (omitReceiverBase && i > 0) { 1 } else { 0 })
-                AddAggregateParamAttribute(fn, UInt32(idx), storage.GetLLVMType())
+                AddAggregateParamAttribute(fn, UInt32(idx), storage.GetLLVMType(), size: size)
             }
         }
     }

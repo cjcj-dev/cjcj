@@ -202,7 +202,7 @@ public func RemoveAttributeAtIndex(llvmValue: LLVMValueRef, idx: UInt32, attrNam
 
 // Only named struct value storage has a name the backend can look up. In
 // particular a VArray's value storage is an LLVM array, even for reference elements.
-func AddAggregateParamAttribute(fn: LLVMValueRef, paramIdx: UInt32, storage: LLVMTypeRef): Unit {
+func AddAggregateParamAttribute(fn: LLVMValueRef, paramIdx: UInt32, storage: LLVMTypeRef, size!: Int64 = 0): Unit {
     if (unsafe { LLVMGetTypeKind(storage) } != LLVM_STRUCT_TYPE_KIND || unsafe { LLVMIsLiteralStruct(storage) } != 0 ||
         paramIdx >= unsafe { LLVMCountParams(fn) }) {
         return
@@ -213,6 +213,14 @@ func AddAggregateParamAttribute(fn: LLVMValueRef, paramIdx: UInt32, storage: LLV
     }
     if (let Some(name) <- LLVMCStringToString(unsafe { LLVMGetStructName(storage) }) && !name.isEmpty()) {
         AddStringAttributeAtIndex(fn, paramIdx + 1, "cj-agg-type", attrValue: name)
+        if (name == "record.std.core:Array<T>" && size > 0) {
+            // The native value argument points to a full Array view even
+            // when the array is empty. The promise covers the view's
+            // storage only, independent of the backing array or its bounds.
+            let kind = GetAttributeKind("dereferenceable")
+            let attr = unsafe { LLVMCreateEnumAttribute(GetLLVMValueContext(fn), kind, UInt64(size)) }
+            unsafe { LLVMAddAttributeAtIndex(fn, paramIdx + 1, attr) }
+        }
     }
 }
 
