@@ -390,6 +390,7 @@ class ArenaDispatchTables {
     private let subtypeLists = HashMap<DefId, Array<DefId>>()
     private let subtypeMutex = Mutex()
     private let exactTables = HashMap<UInt64, ArrayList<(DefId, UInt32)>>()
+    private let primitiveTables = HashMap<UInt64, ArrayList<(DefId, UInt32)>>()
 
     init(types: ChirTypeArena, forResolution!: Bool = false, metadata!: Option<WireMetadata> = None) {
         this.types = types
@@ -408,6 +409,11 @@ class ArenaDispatchTables {
                     IndexTable(parent, id, id, table)
                     let extended = Definition(def.extendedType)
                     if (extended != ARENA_INVALID_ID && extended != id) { IndexTable(parent, extended, id, table) }
+                    if (extended == ARENA_INVALID_ID && def.extendedType != ARENA_INVALID_ID) {
+                        let key = (UInt64(parent) << 32) | UInt64(def.extendedType)
+                        if (!primitiveTables.contains(key)) { primitiveTables[key] = ArrayList<(DefId, UInt32)>() }
+                        primitiveTables[key].add((id, table))
+                    }
                 }
             }
             if (forResolution) {
@@ -636,11 +642,26 @@ class ArenaDispatchTables {
             (closedWorld || ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.PRIVATE))
     }
 
-    private func ExactTarget(slot: ArenaDispatchSlot, receiver: ChirTypeId, expectedParent: ChirTypeId): FuncId {
+    func ResolveBoxedValue(body: ChirBodyReader, expr: ExprId, receiver: ChirTypeId,
+        boxedType: ChirTypeId): FuncId {
+        let slot = Slot(body, expr) ?? return ARENA_INVALID_ID
+        let hint = ArenaOptValueType(types, UInt32(body.WordAt(body.Payload(expr), 1)))
+        let declared = ArenaOptValueType(types, boxedType)
+        let parent = if (Definition(hint) == slot.owner) { hint } else { declared }
+        if (Definition(parent) != slot.owner) { return ARENA_INVALID_ID }
+        return ExactTarget(slot, receiver, parent, boxedValue: true)
+    }
+
+    private func ExactTarget(slot: ArenaDispatchSlot, receiver: ChirTypeId, expectedParent: ChirTypeId,
+        boxedValue!: Bool = false): FuncId {
         let receiverDef = Definition(receiver)
         var target = ARENA_INVALID_ID
-        let key = (UInt64(slot.owner) << 32) | UInt64(receiverDef)
-        let candidates = exactTables.get(key) ?? return target
+        let prefix = UInt64(slot.owner) << 32
+        let candidates = (if (receiverDef == ARENA_INVALID_ID) {
+            primitiveTables.get(prefix | UInt64(receiver))
+        } else {
+            exactTables.get(prefix | UInt64(receiverDef))
+        }) ?? return target
         for ((id, tableId) in candidates) {
             let def = types.ReadDefinition(id)
             let extended = def.extendedType
@@ -654,6 +675,11 @@ class ArenaDispatchTables {
             } else if (types.ReadType(parent).argLen != 0) { continue }
             let found = Method(table, slot)
             if (found == ARENA_INVALID_ID) { continue }
+            // A conditional extension may not implement this slot for the
+            // boxed receiver's type arguments.
+            if (boxedValue && extended != ARENA_INVALID_ID && def.genericParams.len != 0) {
+                return ARENA_INVALID_ID
+            }
             if (target != ARENA_INVALID_ID && target != found) { return ARENA_INVALID_ID }
             target = found
         }
@@ -824,6 +850,9 @@ public class ArenaDevirtualization {
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         let staticCall = kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC
         let value = body.Operand(expr, 1)
+        if (!staticCall && (let Some(apply) <- ResolveBoxedCall(body, expr, value, tables, subtypes))) {
+            return apply
+        }
         let base = ArenaOptValueType(body.Types(), body.ReadValue(value).typeId)
         if (!staticCall && base == ARENA_INVALID_ID) { return None }
         let concrete = if (!staticCall) { analysis.ConcreteType(value) } else {
@@ -841,8 +870,28 @@ public class ArenaDevirtualization {
         return Rewrite(body, expr, callee, receiver, thisType, staticCall, subtypes)
     }
 
+    private static func ResolveBoxedCall(body: ChirFuncArena, expr: ExprId, boxed: ValId,
+        tables: ArenaDispatchTables, subtypes: HashMap<UInt64, Bool>): Option<ExprId> {
+        let value = body.ReadValue(boxed)
+        let box = value.defExpr
+        if (box == ARENA_INVALID_ID || value.userLen != 1 || ArenaExprKind(body.ReadExpr(box).kind) != ExprKind.BOX) {
+            return None
+        }
+        let input = body.Operand(box, 0)
+        let receiver = body.ReadValue(input).typeId
+        let receiverKind = ArenaWireTypeKind(body.Types().ReadType(receiver).kind)
+        if (!ArenaOptIsValueKind(receiverKind) || ArenaOptGeneric(body.Types(), receiver)) { return None }
+        let target = tables.ResolveBoxedValue(body, expr, receiver, value.typeId)
+        if (target == ARENA_INVALID_ID || ArenaOptProtectedValues(body).contains(boxed)) { return None }
+        let apply = Rewrite(body, expr, target, receiver, receiver, false, subtypes, unboxed: Some(input)) ??
+            return None
+        body.RemoveExpr(box)
+        return apply
+    }
+
     private static func Rewrite(body: ChirFuncArena, expr: ExprId, target: FuncId, receiver: ChirTypeId,
-        thisType: ChirTypeId, staticCall: Bool, subtypes: HashMap<UInt64, Bool>): Option<ExprId> {
+        thisType: ChirTypeId, staticCall: Bool, subtypes: HashMap<UInt64, Bool>,
+        unboxed!: Option<ValId> = None): Option<ExprId> {
         let types = (body.Types() as ChirTypeArena).getOrThrow()
         let fn = types.ReadFunction(target)
         if (fn.signature == ARENA_INVALID_ID) { return None }
@@ -865,9 +914,14 @@ public class ArenaDevirtualization {
         let arguments = Array<ChirTypeId>(Int64(dataEnd - firstArg), repeat: ARENA_INVALID_ID)
         let conversions = Array<ExprKind>(arguments.size, repeat: ExprKind.INVALID)
         for (i in firstArg..dataEnd) {
+            let expected = ArenaOptSubstitute(types, types.TypeArgument(fn.signature, i - firstArg), bindings)
+            if (i == firstArg && (let Some(input) <- unboxed)) {
+                // Forwarding the original copy is valid only for a by-value method.
+                if (expected != body.ReadValue(input).typeId) { return None }
+                continue
+            }
             let actual = body.ReadValue(body.Operand(expr, i)).typeId
             let at = Int64(i - firstArg)
-            let expected = ArenaOptSubstitute(types, types.TypeArgument(fn.signature, i - firstArg), bindings)
             arguments[at] = expected
             if (actual == expected) { continue }
             let self = !staticCall && i == firstArg
@@ -895,6 +949,7 @@ public class ArenaDevirtualization {
         let callee = body.CreateValue(ARENA_FUNCTION, fn.signature, meta: target)
         let args = ArrayList<ValId>([callee])
         for (i in firstArg..body.OperandCount(expr)) { args.add(body.Operand(expr, i)) }
+        if (let Some(input) <- unboxed) { args[1] = input }
         for (i in 0..conversions.size) {
             if (conversions[i] == ExprKind.INVALID) { continue }
             let converted = body.CreateValue(ARENA_LOCAL, arguments[i])

@@ -1045,7 +1045,7 @@ public class ArenaSmallOpts {
     }
 }
 
-private func ArenaOptProtectedValues(body: ChirBodyReader): HashSet<ValId> {
+func ArenaOptProtectedValues(body: ChirBodyReader): HashSet<ValId> {
     let values = HashSet<ValId>()
     for (id in 0..body.GroupCount()) { values.add(body.ReadGroup(id).returnValue) }
     for (i in 0..body.ValueCount()) {

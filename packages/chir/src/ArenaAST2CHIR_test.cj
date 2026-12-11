@@ -614,6 +614,7 @@ class ArenaAST2CHIRTest {
         let f = ArenaASTFixture()
         let decl = StructDecl()
         decl.identifier = SrcIdentifier("Range")
+        decl.fullPackageName = "std.core"
         let param = GenericParamDecl()
         param.SetTy(GenericsTy("T", param))
         let generic = Generic()

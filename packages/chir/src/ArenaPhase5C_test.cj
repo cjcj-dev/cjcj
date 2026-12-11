@@ -417,6 +417,35 @@ class ArenaPhase5CTest {
         @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(proven), tag, 0), 1u64)
     }
 
+    @TestCase func divisionProofRequiresNonzeroAndExcludesSignedMinOverMinusOne(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt64Ty()
+        let (fn, group, entry) = f.Func("boundedDivide", args: [ty, ty])
+        let dividend = fn.GetParam(0)
+        let divisor = fn.GetParam(1)
+        let minusOne = f.Lit(entry, ty, UInt64.Max)
+        let zero = f.Lit(entry, ty, 0)
+        f.Binary(entry, ty, ExprKind.MOD, dividend, minusOne, strategy: OverflowStrategy.THROWING)
+        f.Binary(entry, ty, ExprKind.DIV, dividend, divisor, strategy: OverflowStrategy.THROWING)
+        let cond = f.Binary(entry, f.c.GetBoolTy(), ExprKind.GT, divisor, zero)
+        let positive = f.b.CreateBlock(group)
+        let other = f.b.CreateBlock(group)
+        entry.AppendExpression(f.b.CreateBranch(cond, positive, other, entry))
+        f.Binary(positive, ty, ExprKind.MOD, dividend, divisor, strategy: OverflowStrategy.WRAPPING)
+        f.Exit(positive)
+        f.Exit(other)
+        let pkg = f.Import()
+        let body = pkg.GetBody(0).getOrThrow()
+        let unguarded = body.ReadBlock(0).lastExpr - 3
+        let guarded = body.ReadBlock(1).firstExpr
+        ArenaRangePropagation.RunOnPackage(pkg, 1)
+        body.Freeze(verify: true)
+        let tag = CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO
+        @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(unguarded), tag, 0), 0u64)
+        @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(unguarded + 1), tag, 0), 0u64)
+        @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(guarded), tag, 0), 1u64)
+    }
+
     @TestCase func branchFactsDoNotLeakThroughJoin(): Unit {
         let f = Phase5Fixture()
         let ty = f.c.GetUInt64Ty()

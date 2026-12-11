@@ -163,10 +163,10 @@ public class ArenaRangePropagation {
                     plan().bounds.add(e)
                 }
             }
-            if (ArenaArith(PlainExprKind(kind)) && result != ARENA_INVALID_ID &&
-                ArenaOverflow(body, e) == OverflowStrategy.THROWING &&
+            let op = PlainExprKind(kind)
+            if (ArenaArith(op) && result != ARENA_INVALID_ID &&
                 ArenaAnnotationBits(body, body.ExprAnnotations(e), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0) == 0 &&
-                ProvesNoOverflow(body, analysis, e, PlainExprKind(kind), result)) { plan().overflow.add(e) }
+                ProvesNoOverflow(body, analysis, e, op, result)) { plan().overflow.add(e) }
         })
         return edits.value
     }
@@ -188,9 +188,17 @@ public class ArenaRangePropagation {
         op: ExprKind, result: ValId): Bool {
         let num = analysis.Number(result)
         if (num.width == 0 || num.kind == 15) { return false }
+        let division = op == ExprKind.DIV || op == ExprKind.MOD
+        let strategy = ArenaOverflow(body, e)
+        if (!division && strategy != OverflowStrategy.THROWING) { return false }
         let x = analysis.Range(body.Operand(e, 0))
         let y = if (op == ExprKind.NEG) { x } else { analysis.Range(body.Operand(e, 1)) }
-        if ((op == ExprKind.DIV || op == ExprKind.MOD) && y.lo <= num.sign && y.hi >= num.sign) { return false }
+        if (division) {
+            if (y.lo <= num.sign && y.hi >= num.sign) { return false }
+            // Both LLVM sdiv and srem require excluding MIN / -1, even when
+            // the Cangjie remainder or wrapping quotient is representable.
+            return num.sign == 0 || x.lo != 0 || y.lo > num.sign - 1 || y.hi < num.sign - 1
+        }
         for (a in 0..(if (x.Single()) { 1 } else { 2 })) {
             let lhs = if (a == 0) { x.lo } else { x.hi }
             for (b in 0..(if (y.Single()) { 1 } else { 2 })) {

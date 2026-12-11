@@ -631,6 +631,35 @@ public class ArenaCodeGenTest {
         @Expect(!ir.contains("CreateOverflowException_msg.cold."))
     }
 
+    @TestCase
+    public func provenIntegerDivisionAndRemainderUsePlainOperations(): Unit {
+        for (op in [ExprKind.DIV, ExprKind.MOD]) {
+            for (proven in [true, false]) {
+                let b = CHIRBuilder(CHIRContext())
+                let pkg = b.CreatePackage(fixtureName)
+                let ty = if (op == ExprKind.DIV) { b.context.GetInt64Ty() } else { b.context.GetUInt64Ty() }
+                let fn = FixtureFunction(b, "divide", ArrayList<Type>([ty, ty]))
+                let left = b.CreateParameter(ty, FixtureLocation(2), fn)
+                let right = b.CreateParameter(ty, FixtureLocation(2), fn)
+                let body = FixtureBody(b, fn)
+                let entry = body.GetEntryBlock().getOrThrow()
+                let success = b.CreateBlock(body)
+                let unwind = b.CreateBlock(body)
+                unwind.SetExceptions(ArrayList<ClassType>())
+                let div = b.CreateTryBinaryExpression(ty, op, left, right, success, unwind, entry)
+                div.SetOverflowStrategy(OverflowStrategy.THROWING)
+                if (proven) { div.SetNeverOverflowInfo(true) }
+                entry.AppendTerminator(div)
+                success.AppendTerminator(b.CreateExit(None, success))
+                unwind.AppendTerminator(b.CreateExit(None, unwind))
+                let ir = EmitFixture(b, pkg, [fn])
+                @Expect(ir.contains(if (op == ExprKind.DIV) { "sdiv i64" } else { "urem i64" }))
+                @Expect(ir.contains("CreateArithmeticException_msg.cold."), !proven)
+                @Expect(ir.contains("div.neg.one"), op == ExprKind.DIV && !proven)
+            }
+        }
+    }
+
     private func EmitNegation(proven: Bool): String {
         let c = CHIRContext()
         let b = CHIRBuilder(c)

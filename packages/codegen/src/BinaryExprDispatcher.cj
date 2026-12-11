@@ -8,6 +8,15 @@ public func HandleBinaryExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
     if (IsBooleanBinaryExprKind(kind)) {
         return GenerateBooleanOperation(irBuilder, chirExpr)
     }
+    if ((kind == ExprKind.DIV || kind == ExprKind.MOD) &&
+        (chirExpr.Annotation(CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO) ?? 0) == 1 &&
+        (let Some(ty) <- chirExpr.ResultType()) && ty.IsInteger()) {
+        // Older CHIR can mark signed MIN % -1 as representable. LLVM srem
+        // still needs protection from that operand pair.
+        if (kind == ExprKind.DIV || ty.IsUnsignedInteger()) {
+            return GenerateArithmeticOperation(irBuilder, chirExpr)
+        }
+    }
     let overflowStrategy = ArithmeticOverflowStrategy(chirExpr, chirExpr.GetOverflowStrategy())
     if (ShouldUseOverflowBinary(kind, overflowStrategy)) {
         if (let Some(resultTy) <- chirExpr.ResultType()) {

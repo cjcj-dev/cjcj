@@ -228,6 +228,84 @@ class ArenaMonoSourceTest {
     }
 
     @TestCase
+    func primitiveRangeOperandsUseScalarLoops(): Unit {
+        let dir = FSDirectory.createTemp(getVariable("TMPDIR") ?? "/tmp").toString()
+        try {
+            let ci = CompileFixture(dir, "range_source", """
+                package range_source
+                public func literal(start: Int64, end: Int64): Int64 {
+                    var result = 0
+                    for (i in start..end : 3) { result += i }
+                    result
+                }
+                public func stored(range: Range<UInt8>): UInt64 {
+                    var result = 0u64
+                    for (i in range) { result += UInt64(i) }
+                    result
+                }
+                public func nonInteger(range: Range<Rune>): UInt64 {
+                    var result = 0u64
+                    for (i in range) { result += UInt64(UInt32(i)) }
+                    result
+                }
+                """)
+            ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
+            @Assert(ci.PerformCHIRCompilation())
+            let data = ci.chirData.getOrThrow()
+            let arena = data.GetArenaPackage().getOrThrow()
+            let observed = HashSet<String>()
+            for (fn in data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions()) {
+                let name = fn.GetSrcCodeIdentifier()
+                if (!["literal", "stored", "nonInteger"].contains(name)) { continue }
+                let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+                ChirArenaVerifier.Verify(body)
+                observed.add(name)
+                if (name == "nonInteger") {
+                    @Expect(HasOperation(body, ExprKind.INVOKE))
+                } else {
+                    @Expect(HasOperation(body, ExprKind.MOD))
+                    @Expect(!HasOperation(body, ExprKind.INVOKE))
+                    @Expect(!HasOperation(body, ExprKind.BOX))
+                }
+            }
+            @Expect(observed.size, 3)
+        } finally {
+            removeIfExists(dir, recursive: true)
+        }
+    }
+
+    @TestCase
+    func concreteCountableUsesWrappingValueOperations(): Unit {
+        let dir = FSDirectory.createTemp(getVariable("TMPDIR") ?? "/tmp").toString()
+        try {
+            let ci = CompileFixture(dir, "countable_source", """
+                package countable_source
+                func advance<T>(value: T, step: Int64): T where T <: Countable<T> {
+                    value.next(step)
+                }
+                public func probe(value: UInt8, step: Int64): UInt8 {
+                    advance(value, step)
+                }
+                """)
+            let catalog = ci.GetSourcePackages()[0].monoCatalog.getOrThrow()
+            let item = catalog.funcItems.toArray().filter({ f => f.genericDecl.identifier.Val() == "advance" })[0]
+            ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
+            @Assert(ci.PerformCHIRCompilation())
+            let data = ci.chirData.getOrThrow()
+            let arena = data.GetArenaPackage().getOrThrow()
+            let fn = data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
+                .filter({ f => f.GetIdentifierWithoutPrefix() == item.mangledName })[0]
+            let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+            @Expect(HasOperation(body, ExprKind.ADD, strategy: OverflowStrategy.WRAPPING))
+            @Expect(!HasOperation(body, ExprKind.APPLY))
+            @Expect(!HasOperation(body, ExprKind.INVOKE))
+            @Expect(!HasOperation(body, ExprKind.BOX))
+        } finally {
+            removeIfExists(dir, recursive: true)
+        }
+    }
+
+    @TestCase
     func generatedGenericMockConstructorIsCollected(): Unit {
         let dir = FSDirectory.createTemp(getVariable("TMPDIR") ?? "/tmp").toString()
         try {

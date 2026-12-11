@@ -72,11 +72,23 @@ def check_optimized_view(ir):
                 pending.extend(edges[block])
 
 
+def check_stepped_ranges(ir):
+    for symbol in (r"_CN7default10steppedSumHll", r"_CN7default9storedSumH[^\s(]+"):
+        body = function(ir, symbol)
+        assert re.search(r"\bphi i(?:8|64)\b", body), f"missing scalar induction in {symbol}"
+        assert not re.search(r"@CJ_MCC_NewObject|\b(?:call|invoke)\b[^\n]*Countable", body), (
+            f"boxed range iteration in {symbol}"
+        )
+        assert not re.search(r"@llvm\.cj\.gc\.statepoint[^\n]*ptr(?: addrspace\(1\))? %", body), (
+            f"indirect range dispatch in {symbol}"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("sdk", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--check", choices=("all", "vector", "mask", "view"), default="all")
+    parser.add_argument("--check", choices=("all", "vector", "mask", "view", "range"), default="all")
     args = parser.parse_args()
     sdk, out = args.sdk.resolve(), args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -101,6 +113,8 @@ def main():
         check_vectorization(ir)
     if args.check in ("all", "mask"):
         check_mask(ir)
+    if args.check in ("all", "range"):
+        check_stepped_ranges(ir)
     if args.check in ("all", "view"):
         frontend_ir = subprocess.check_output([dis, out / "main.bc", "-o", "-"], env=env, text=True)
         (out / "main.ll").write_text(frontend_ir)

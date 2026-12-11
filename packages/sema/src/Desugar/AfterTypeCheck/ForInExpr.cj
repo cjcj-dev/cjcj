@@ -356,7 +356,8 @@ private func IsStepOne(rangeExpr: RangeExpr): Bool {
 private func IsCallRangeConstructor(callExpr: CallExpr): Bool {
     let rangeConstructorParamSize: Int64 = 6
     let rangeConstructorIntLength: Int64 = 3
-    if (callExpr.callKind != CallKind.CALL_OBJECT_CREATION) {
+    if (callExpr.callKind != CallKind.CALL_OBJECT_CREATION ||
+        !(callExpr.GetTy().map({ ty => ty.IsPrimitiveRange() }) ?? false)) {
         return false
     }
     let callee = (callExpr.baseFunc ?? return false) as RefExpr
@@ -385,7 +386,8 @@ private func IsCallRangeConstructor(callExpr: CallExpr): Bool {
     index = rangeConstructorIntLength
     while (index < rangeConstructorParamSize) {
         let argTy = callExpr.args[index].GetTy() ?? return false
-        if (!argTy.IsBoolean()) {
+        let argExpr = callExpr.args[index].expr ?? return false
+        if (!argTy.IsBoolean() || !(argExpr is LitConstExpr)) {
             return false
         }
         index++
@@ -969,11 +971,17 @@ public func ReArrangeForInExpr(typeManager: TypeManager, forInExpr: ForInExpr,
         if (let Some(inTy) <- inExpr.GetTy()) {
             if (inTy.IsRange() && !inTy.typeArgs.isEmpty() && inTy.typeArgs[0].IsInteger()) {
                 if (let Some(rangeExpr) <- (inExpr as RangeExpr)) {
-                    if (IsStepOne(rangeExpr)) {
+                    // The old compound update uses the step's Int64 type.
+                    if (IsStepOne(rangeExpr) &&
+                        (rangeExpr.stepExpr.isNone() || inTy.typeArgs[0].kind == TypeKind.TYPE_INT64)) {
                         ReArrangeForInRangeExpr(forInExpr, rangeExpr, context, synthesizer)
                         return
                     }
                 }
+            }
+            // Keep the typed range operand and loop body for scalar CHIR lowering.
+            if (inTy.IsPrimitiveRange()) {
+                return
             }
             if (inTy.IsString()) {
                 ReArrangeForInStringExpr(typeManager, forInExpr, context, synthesizer)

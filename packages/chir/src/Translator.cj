@@ -63,6 +63,7 @@ import cjcj::ast.MemberAccess as AstMemberAccess
 import cjcj::ast.NameReferenceExpr as AstNameReferenceExpr
 import cjcj::ast.Node as AstNode
 import cjcj::ast.ParenExpr as AstParenExpr
+import cjcj::ast.RangeExpr as AstRangeExpr
 import cjcj::ast.Pattern as AstPattern
 import cjcj::ast.PointerExpr as AstPointerExpr
 import cjcj::ast.Position as AstPosition
@@ -1731,6 +1732,9 @@ class Translator {
         }
         let original = expr.resolvedFunction ?? ResolveCalleeFromBase(expr)
         let calleeDecl = ResolvedMethod(expr.baseFunc.flatMap({ base => base as AstNameReferenceExpr }), original)
+        if (let Some(value) <- TranslateIntegerCountableCall(expr, calleeDecl)) {
+            return value
+        }
         if (calleeDecl.TestAttr(AstAttribute.ENUM_CONSTRUCTOR)) {
             return TranslateEnumCtorCall(expr, calleeDecl)
         }
@@ -1753,6 +1757,33 @@ class Translator {
         let instTypeArgs = TranslateFuncInstArgs(expr, calleeDecl)
         return CreateAndAppendApplyCallFromCallExpr(resultTy, callee, Call(args: argValues,
             instTypeArgs: instTypeArgs), expr)
+    }
+
+    private func TranslateIntegerCountableCall(expr: AstCallExpr, target: AstFuncDecl): Option<IrVal> {
+        if (target.fullPackageName != "std.core") { return None }
+        let advance = target.identifier.Val() == "next"
+        if (!advance && target.identifier.Val() != "position") { return None }
+        if (expr.args.size != (if (advance) { 1 } else { 0 })) { return None }
+        let extension = target.outerDecl.flatMap({ decl => decl as AstExtendDecl }) ?? return None
+        let extendedTy = extension.extendedType.flatMap({ node => node.GetTy() }) ?? return None
+        if (!extendedTy.IsSignedInteger() && !extendedTy.IsUnsignedInteger()) { return None }
+        if (!extension.GetSuperInterfaceTys().any({ ty =>
+            let decl = ty.declPtr ?? return false
+            decl.fullPackageName == "std.core" && decl.identifier.Val() == "Countable"
+        })) { return None }
+        let member = expr.baseFunc.flatMap({ base => base as AstMemberAccess }) ?? return None
+        let receiver = member.baseExpr ?? return None
+        if (RequireAstTy(receiver).kind != extendedTy.kind) { return None }
+        let value = GetDerefedValue(TranslateExprArg(receiver))
+        // std.core's integer Countable methods use modular casts and addition,
+        // including the unsigned implementations that spell negative steps as subtraction.
+        if (!advance) { return EmitWrappingIntegerCast(builder.context.GetInt64Ty(), value) }
+        let arg = TranslatorAST.RequireFuncArgExpr(expr.args[0], "Countable.next step")
+        let delta = EmitWrappingIntegerCast(value.ty, GetDerefedValue(TranslateExprArg(arg)))
+        let result = emit.CreateBinaryExpression(ExprKind.ADD, value.ty, value, delta, CurrentBlock(),
+            overflowStrategy: OverflowStrategy.WRAPPING)
+        SetExpressionLocation(result, TranslateLocation(expr))
+        return result
     }
 
     private func ProcessMapExpr(originExpr: AstNode, isSubScript: Bool): Unit {
@@ -3846,6 +3877,9 @@ class Translator {
         if (TranslatorAST.IsClosedRangeOne(expr)) {
             return TranslateForInClosedRangeOne(expr)
         }
+        if (let Some(input) <- expr.inExpression && RequireAstTy(input).IsPrimitiveRange()) {
+            return TranslateForInPrimitiveRange(expr, input)
+        }
         throw IllegalArgumentException("faithful AST2CHIR unsupported ForInExpr kind FORIN_INVALID")
     }
 
@@ -3894,6 +3928,8 @@ class Translator {
         let preCondKind = if (isIncrement) { ExprKind.LE } else { ExprKind.GE }
         let preCond = emit.CreateBinaryExpression(preCondKind, builder.context.GetBoolTy(),
             beginValue, endValue, CurrentBlock())
+        let one = emit.CreateConstant(beginValue.ty, IntLiteral(1), CurrentBlock())
+        let op = if (isIncrement) { ExprKind.ADD } else { ExprKind.SUB }
         let parentGroup = emit.body.ReadBlock(CurrentBlock()).group
         let preCondTrueBlock = emit.CreateBlock(parentGroup)
         let preCondFalseBlock = emit.CreateBlock(parentGroup)
@@ -3902,6 +3938,117 @@ class Translator {
         SetBranchSource(preCondBranch, SourceExpr.FOR_IN_EXPR)
 
         currentBlock = preCondTrueBlock
+        TranslateScalarForIn(expr, beginValue, endValue, op, one, preCondFalseBlock)
+        return None
+    }
+
+    private func TranslateForInPrimitiveRange(expr: AstForInExpr, input: AstExpr): Option<IrVal> {
+        let (beginValue, endValue, step, closed, direction) = PrimitiveRangeOperands(input)
+        let parentGroup = emit.body.ReadBlock(CurrentBlock()).group
+        let run = emit.CreateBlock(parentGroup)
+        let done = emit.CreateBlock(parentGroup)
+        SetBlockSkip(done, SkipKind.SKIP_DCE_WARNING)
+        let lastSlot = emit.CreateAllocate(builder.context.GetRefTy(beginValue.ty), beginValue.ty, CurrentBlock())
+        if (let Some(increasing) <- direction) {
+            PreparePrimitiveRange(beginValue, endValue, step, closed, increasing, lastSlot, run, done)
+        } else {
+            let forward = emit.CreateBlock(parentGroup)
+            let backward = emit.CreateBlock(parentGroup)
+            let zero = emit.CreateConstant(step.ty, IntLiteral(0), CurrentBlock())
+            let increasing = emit.CreateBinaryExpression(ExprKind.GT, builder.context.GetBoolTy(),
+                step, zero, CurrentBlock())
+            emit.CreateBranch(increasing, forward, backward, CurrentBlock())
+            currentBlock = forward
+            PreparePrimitiveRange(beginValue, endValue, step, closed, true, lastSlot, run, done)
+            currentBlock = backward
+            PreparePrimitiveRange(beginValue, endValue, step, closed, false, lastSlot, run, done)
+        }
+        currentBlock = run
+        let last = Load(beginValue.ty, lastSlot, CurrentBlock())
+        let stride = EmitWrappingIntegerCast(beginValue.ty, step)
+        TranslateScalarForIn(expr, beginValue, last, ExprKind.ADD, stride, done)
+        return None
+    }
+
+    private func PrimitiveRangeOperands(input: AstExpr): (IrVal, IrVal, IrVal, IrVal, Option<Bool>) {
+        let boolTy = builder.context.GetBoolTy()
+        let stepTy = builder.context.GetInt64Ty()
+        if (let Some(range) <- (input as AstRangeExpr) &&
+            let Some(start) <- range.startExpr && let Some(stop) <- range.stopExpr &&
+            let Some(stepExpr) <- range.stepExpr && stepExpr.isConst) {
+            let step = stepExpr.constNumValue.asInt.`Int64`()
+            if (step != 0) {
+                let beginValue = GetDerefedValue(TranslateExprArg(start))
+                let endValue = GetDerefedValue(TranslateExprArg(stop))
+                let stepValue = emit.CreateConstant(stepTy, IntLiteral(step), CurrentBlock())
+                let closed = emit.CreateConstant(boolTy, BoolLiteral(range.isClosed), CurrentBlock())
+                return (beginValue, endValue, stepValue, closed, Some(step > 0))
+            }
+        }
+        // Evaluate the complete operand once. Its constructor performs the zero-step check
+        // after evaluating the bounds and step, and can unwind to the surrounding handler.
+        let value = GetDerefedValue(TranslateExprArg(input))
+        let elemTy = TranslateType(RequireAstTy(input).typeArgs[0])
+        return (emit.CreateFieldByName(elemTy, value, ["start"], CurrentBlock()),
+            emit.CreateFieldByName(elemTy, value, ["end"], CurrentBlock()),
+            emit.CreateFieldByName(stepTy, value, ["step"], CurrentBlock()),
+            emit.CreateFieldByName(boolTy, value, ["isClosed"], CurrentBlock()), None)
+    }
+
+    private func EmitWrappingIntegerCast(ty: Type, value: IrVal): IrVal {
+        if (refEq(ty, value.ty)) { return value }
+        return emit.CreateNumericCast(ty, value, CurrentBlock(), overflowStrategy: OverflowStrategy.WRAPPING)
+    }
+
+    private func PreparePrimitiveRange(beginValue: IrVal, endValue: IrVal, step: IrVal, closed: IrVal,
+        increasing: Bool, lastSlot: IrVal, run: BlockId, done: BlockId): Unit {
+        let boolTy = builder.context.GetBoolTy()
+        let uintTy = builder.context.GetUInt64Ty()
+        let earlier = if (increasing) { beginValue } else { endValue }
+        let later = if (increasing) { endValue } else { beginValue }
+        let earlierBits = EmitWrappingIntegerCast(uintTy, earlier)
+        let laterBits = EmitWrappingIntegerCast(uintTy, later)
+        let stepBits = EmitWrappingIntegerCast(uintTy, step)
+        let sub = { left: IrVal, right: IrVal =>
+            emit.CreateBinaryExpression(ExprKind.SUB, uintTy, left, right, CurrentBlock(),
+                overflowStrategy: OverflowStrategy.WRAPPING)
+        }
+        let stride = if (increasing) { stepBits } else {
+            sub(emit.CreateConstant(uintTy, IntLiteral(0), CurrentBlock()), stepBits)
+        }
+        // The ordered distance fits in UInt64, even from Int64.Min to Int64.Max.
+        // Subtract one for an exclusive bound before rounding down to a stride.
+        let one = emit.CreateConstant(uintTy, IntLiteral(1), CurrentBlock())
+        let skipEnd = sub(one, EmitWrappingIntegerCast(uintTy, closed))
+        let distance = sub(sub(laterBits, earlierBits), skipEnd)
+        let remainder = if (let Some(handler) <- CurrentTryCatchBlock()) {
+            let success = CreateBlock()
+            let value = emit.CreateTryBinaryExpression(uintTy, ExprKind.MOD, distance, stride,
+                success, handler, CurrentBlock(), overflowStrategy: OverflowStrategy.WRAPPING)
+            currentBlock = success
+            value
+        } else {
+            emit.CreateBinaryExpression(ExprKind.MOD, uintTy, distance, stride, CurrentBlock(),
+                overflowStrategy: OverflowStrategy.WRAPPING)
+        }
+        let offset = emit.CreateBinaryExpression(ExprKind.ADD, uintTy, skipEnd, remainder,
+            CurrentBlock(), overflowStrategy: OverflowStrategy.WRAPPING)
+        let endBits = if (increasing) { laterBits } else { earlierBits }
+        let lastBits = emit.CreateBinaryExpression(if (increasing) { ExprKind.SUB } else { ExprKind.ADD },
+            uintTy, endBits, offset, CurrentBlock(), overflowStrategy: OverflowStrategy.WRAPPING)
+        emit.CreateStore(EmitWrappingIntegerCast(beginValue.ty, lastBits), lastSlot, CurrentBlock())
+
+        let ordered = emit.CreateBinaryExpression(ExprKind.LE, boolTy, earlier, later, CurrentBlock())
+        let distinct = emit.CreateBinaryExpression(ExprKind.NOTEQUAL, boolTy, earlier, later, CurrentBlock())
+        let included = emit.CreateBinaryExpression(ExprKind.BITOR, boolTy, closed, distinct, CurrentBlock())
+        let nonempty = emit.CreateBinaryExpression(ExprKind.BITAND, boolTy, ordered, included, CurrentBlock())
+        let branch = emit.CreateBranch(nonempty, run, done, CurrentBlock())
+        SetBranchSource(branch, SourceExpr.FOR_IN_EXPR)
+    }
+
+    private func TranslateScalarForIn(expr: AstForInExpr, beginValue: IrVal, lastValue: IrVal, update: ExprKind,
+        step: IrVal, continuation: BlockId): Unit {
+        let parentGroup = emit.body.ReadBlock(CurrentBlock()).group
         let iterVar = CreateClosedRangeIterVar(expr, beginValue)
         let forInEntryBlock = emit.CreateBlock(parentGroup)
         emit.CreateGoTo(forInEntryBlock, CurrentBlock())
@@ -3916,16 +4063,15 @@ class Translator {
         }
 
         let iterValue = TranslateForInClosedRangeBody(expr, iterVar, forIn)
-        TranslateForInClosedRangeCond(expr, iterValue, endValue, condVar, forIn)
-        TranslateForInClosedRangeLatch(iterVar, iterValue, isIncrement, condVar, forIn)
+        TranslateForInClosedRangeCond(expr, iterValue, lastValue, condVar, forIn)
+        TranslateForInClosedRangeLatch(iterVar, iterValue, update, step, condVar, forIn)
 
         let endBlock = emit.CreateBlock(parentGroup)
         emit.CreateGoTo(endBlock, forInEntryBlock)
         currentBlock = endBlock
         UpdateDelayExitSignalInForInEnd(forIn)
-        emit.CreateGoTo(preCondFalseBlock, CurrentBlock())
-        currentBlock = preCondFalseBlock
-        return None
+        emit.CreateGoTo(continuation, CurrentBlock())
+        currentBlock = continuation
     }
 
     private func InitForInExprSkeleton(expr: AstForInExpr, inductiveVar: IrVal, condVar: IrVal,
@@ -4125,7 +4271,7 @@ class Translator {
         blockGroupStack.remove(at: blockGroupStack.size - 1)
     }
 
-    private func TranslateForInClosedRangeLatch(iterVar: IrVal, iterValue: IrVal, isIncrement: Bool,
+    private func TranslateForInClosedRangeLatch(iterVar: IrVal, iterValue: IrVal, op: ExprKind, step: IrVal,
         condVar: IrVal, forIn: IrVal): Unit {
         blockGroupStack.add(Part(forIn, 1))
         currentBlock = Entry(Part(forIn, 1)) ??
@@ -4149,9 +4295,8 @@ class Translator {
         SetBranchSource(condBranch, SourceExpr.FOR_IN_EXPR)
         currentBlock = updateBlock
         let iterTy = iterValue.ty
-        let one = emit.CreateConstant(iterTy, IntLiteral(1), CurrentBlock())
-        let op = if (isIncrement) { ExprKind.ADD } else { ExprKind.SUB }
-        let newValue = emit.CreateBinaryExpression(op, iterTy, iterValue, one, CurrentBlock())
+        let newValue = emit.CreateBinaryExpression(op, iterTy, iterValue, step, CurrentBlock(),
+            overflowStrategy: OverflowStrategy.WRAPPING)
         emit.CreateStore(newValue, iterVar, CurrentBlock())
         emit.CreateGoTo(exitBlock, CurrentBlock())
         currentBlock = exitBlock

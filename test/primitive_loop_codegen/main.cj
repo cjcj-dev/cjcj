@@ -55,6 +55,90 @@ public func updateView(holder: ViewHolder): Int64 {
     return count
 }
 
+public func steppedSum(start: Int64, end: Int64): Int64 {
+    var sum = 0
+    for (i in start..end : 3) { sum += i }
+    return sum
+}
+
+public func storedSum(range: Range<UInt8>): UInt64 {
+    var sum = 0u64
+    for (i in range) { sum += UInt64(i) }
+    return sum
+}
+
+func checkSteppedRanges(): Bool {
+    if (steppedSum(-2, 7) != 3 || steppedSum(7, -2) != 0 ||
+        storedSum(UInt8.Max..=1u8 : -254) != 256 ||
+        storedSum(1u8..=UInt8.Max : -254) != 0 ||
+        storedSum(3u8..3u8 : 2) != 0 || storedSum(3u8..=3u8 : 2) != 3) {
+        return false
+    }
+
+    var count = 0
+    for (i in -100i8..=106i8 : 206) { count += Int64(i) }
+    for (i in 1i16..=9i16 : 4) { count += Int64(i) }
+    for (i in 9i32..1i32 : -4) { count += Int64(i) }
+    for (i in IntNative(1)..IntNative(9) : 4) { count += Int64(i) }
+    for (i in 9u16..=1u16 : -4) { count += Int64(i) }
+    for (i in 1u32..9u32 : 4) { count += Int64(i) }
+    for (i in UIntNative(9)..=UIntNative(1) : -4) { count += Int64(i) }
+    for (i in 3u8..0u8 : -1) { count += Int64(i) }
+    if (count != 83) { return false }
+
+    var wide = 0
+    for (i in Int64.Max..=Int64.Min : Int64.Min) {
+        if (wide >= 2 || (wide == 0 && i != Int64.Max) || (wide == 1 && i != -1)) {
+            return false
+        }
+        wide++
+    }
+    if (wide != 2) { return false }
+    wide = 0
+    for (i in 0u64..=UInt64.Max : Int64.Max) {
+        if (wide >= 3 || (wide == 0 && i != 0) ||
+            (wide == 1 && i != UInt64(Int64.Max)) || (wide == 2 && i != UInt64.Max - 1)) {
+            return false
+        }
+        wide++
+    }
+    if (wide != 3) { return false }
+
+    var trace = 0
+    func take(tag: Int64, value: Int64): Int64 {
+        trace = trace * 10 + tag
+        return value
+    }
+    var total = 0
+    for (i in take(1, 10)..=take(2, 0) : take(3, -3) where i != 7) {
+        try {
+            if (i == 10) { continue }
+            total += i
+            break
+        } finally {
+            total += 100
+        }
+    }
+    if (trace != 123 || total != 204) { return false }
+    try {
+        for (_ in take(4, 10)..take(5, 0) : take(6, 0)) { return false }
+        return false
+    } catch (_: IllegalArgumentException) {
+        return trace == 123456
+    }
+}
+
+func constructorEffects(): Bool {
+    var trace = 0
+    func take(tag: Int64): Bool {
+        trace = trace * 10 + tag
+        return true
+    }
+    var total = 0
+    for (i in Range<Int64>(2, 3, 1, take(1), take(2), true)) { total += i }
+    return trace == 12 && total == 5
+}
+
 main(args: Array<String>): Int64 {
     if (args.size != 0) {
         unboundedLoop(Array<Int64>(1, repeat: 0))
@@ -81,5 +165,7 @@ main(args: Array<String>): Int64 {
         storage[3] != 13 || storage[4] != 4) {
         return 4
     }
+    if (!checkSteppedRanges()) { return 5 }
+    if (!constructorEffects()) { return 6 }
     return 0
 }

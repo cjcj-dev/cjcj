@@ -265,7 +265,8 @@ class TranslatorAST {
     static func IsCallRangeConstructor(callExpr: AstCallExpr): Bool {
         let rangeConstructorParamSize: Int64 = 6
         let rangeConstructorIntLength: Int64 = 3
-        if (callExpr.callKind != AstCallKind.CALL_OBJECT_CREATION) {
+        if (callExpr.callKind != AstCallKind.CALL_OBJECT_CREATION ||
+            !(callExpr.GetTy().map({ ty => ty.IsPrimitiveRange() }) ?? false)) {
             return false
         }
         let callee = (callExpr.baseFunc ?? return false) as AstRefExpr
@@ -294,7 +295,8 @@ class TranslatorAST {
         idx = rangeConstructorIntLength
         while (idx < rangeConstructorParamSize) {
             let argTy = callExpr.args[idx].GetTy() ?? return false
-            if (!argTy.IsBoolean()) {
+            let argExpr = callExpr.args[idx].expr ?? return false
+            if (!argTy.IsBoolean() || !(argExpr is AstLitConstExpr)) {
                 return false
             }
             idx++

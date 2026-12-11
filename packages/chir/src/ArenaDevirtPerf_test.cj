@@ -61,6 +61,44 @@ private func ArenaDevirtTestCast(fn: OptBodyFixture, value: ValId, to: ChirTypeI
 @Test
 class ArenaDevirtPerfTest {
     @TestCase
+    func concretePrimitiveBoxDispatchUsesTheValueReceiver(): Unit {
+        let f = OptPackageFixture()
+        let iface = f.Nominal("Countable", interfaceDef: true)
+        let ifaceRef = ArenaOptRef(f.types, iface)
+        let ext = f.Nominal("IntCountable", kind: TypeKind.TYPE_STRUCT)
+        let extId = f.types.ReadType(ext).defId
+        var definition = f.types.ReadDefinition(extId)
+        definition.extendedType = f.int
+        f.types.SetDefinition(extId, definition)
+        let slot = f.Decl("position", [ifaceRef], f.int, owner: f.types.ReadType(iface).defId,
+            attrs: ArenaAttr(Attribute.ABSTRACT))
+        let method = f.Decl("position", [f.int], f.int, owner: extId)
+        f.Table(ext, iface, slot, method)
+
+        let caller = f.Fn("position", params: [f.int])
+        let boxed = caller.Value(ifaceRef)
+        let box = caller.body.AppendExpr(caller.entry, ExprKind.BOX, [caller.params[0]], result: boxed)
+        let result = caller.Value(f.int)
+        caller.Invoke(slot, boxed, iface, result)
+        caller.Exit(caller.entry)
+        caller.Verify()
+
+        let dynamic = f.Fn("positionDynamic", params: [ifaceRef])
+        dynamic.Invoke(slot, dynamic.params[0], iface, dynamic.Value(f.int))
+        dynamic.Exit(dynamic.entry)
+
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 2), 1)
+        @Expect(caller.body.IsDeleted(box))
+        let apply = caller.body.ReadValue(result).defExpr
+        @Assert(ArenaKind(caller.body, apply), ExprKind.APPLY)
+        @Expect(caller.body.ReadValue(caller.body.Operand(apply, 0)).meta, method)
+        @Expect(caller.body.Operand(apply, 1), caller.params[0])
+        @Expect(dynamic.Count(ExprKind.INVOKE), 1)
+        caller.Verify()
+        dynamic.Verify()
+    }
+
+    @TestCase
     func closedWorldFindsImplementationThroughAnInterfaceDiamond(): Unit {
         let f = OptPackageFixture()
         let base = f.Nominal("Base", interfaceDef: true)

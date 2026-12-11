@@ -645,6 +645,12 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
         return kindIndex == tyKindIndexSTRUCT && name == "Range" && typeArgs.size == 1
     }
 
+    public func IsPrimitiveRange(): Bool {
+        let range = (this as StructTy) ?? return false
+        return hasCoreStructDecl(range.declPtr, "Range") && typeArgs.size == 1 &&
+            (typeArgs[0].IsSignedInteger() || typeArgs[0].IsUnsignedInteger())
+    }
+
     public func Contains(ty: Ty): Bool {
         return containsMatch(this, { child: Ty => refEq(child, ty) })
     }
