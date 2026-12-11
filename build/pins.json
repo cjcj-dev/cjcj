@@ -105,14 +105,14 @@
   },
   "toolchains": {
     "node": "24.22.1",
-    "sccache": "v0.21.0-cjcj.9",
+    "sccache": "v0.21.0-cjcj.10",
     "sccacheRepo": "cjcj-dev/sccache",
     "sccacheSha256": {
-      "linux-x64": "d48a6994ccde541903bb3a521e40980b01225132160a7fc053553a72c2b7f486",
-      "linux-aarch64": "db5d389833e16039aeebd5958164fd33feda0b15727e1658e011d785c673fd6c",
-      "darwin-arm64": "9c00476c2031f1dcc02b73fad5046c39264affeca3db793ffcc0cdd3dc552d49",
-      "darwin-x64": "48b250b50dbd3b8bf869e152b4737810d58589e8d420b3726b713a57190a2591",
-      "windows-x64": "d99885bd1dd0644453a41585d32cc341cc57f65c5c7ef12bb80add3c6cc1e9a2"
+      "linux-x64": "5e9784af0a2b61a3db0727bc1e6fdc1074614eae330ae40728f66517b8eba95b",
+      "linux-aarch64": "deda4dd24d3d7cada1947136c1237411dee5cb013778d115071b45e9aa001f61",
+      "darwin-arm64": "e5d2db59c4c59fb8a4bdc4cff421f1bbeaf866418cd2de6c0a5c86b33d87e3fa",
+      "darwin-x64": "4d37eada6e1882c6ff902260b36a25a2abdf6fa7ef6acdba3053a6564665c286",
+      "windows-x64": "f32444200d6f1a3a2439bef0589b11b6b9e8b0609630868dd5b3da372492577e"
     },
     "lombok": {
       "version": "1.18.36",
