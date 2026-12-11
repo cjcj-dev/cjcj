@@ -60,6 +60,32 @@ public func arrayArgument(values: Array<Int64>, index: Int64): Int64 {
     return values[index]
 }
 
+public func rowProduct(result: Array<Array<Int64>>, a: Array<Array<Int64>>, b: Array<Array<Int64>>,
+    row: Int64, column: Int64, count: Int64): Int64 {
+    result[row][column] = 0
+    for (i in 0..count) {
+        result[row][column] = result[row][column] + a[row][i] * b[i][column]
+    }
+    return result[row][column]
+}
+
+@OverflowThrowing
+public func checkedSum(initial: Int64, first: Int64, second: Int64): Int64 {
+    var total = initial
+    for (_ in 0..64) {
+        total += first
+        total += second
+    }
+    return total
+}
+
+@OverflowThrowing
+public func varyingSum(initial: Int64): Int64 {
+    var total = initial
+    for (i in 0..64) { total += i }
+    return total
+}
+
 public class ViewHolder {
     var values: Array<Int64>
     init(values: Array<Int64>) { this.values = values }
@@ -191,5 +217,32 @@ main(args: Array<String>): Int64 {
         arrayArgument(Array<Int64>(), 0)
         return 9
     } catch (_: IndexOutOfBoundsException) {}
+    let left = [Array<Int64>(3, { i => i + 1 })]
+    let right = [Array<Int64>(1, repeat: 4), Array<Int64>(1, repeat: 5), Array<Int64>(1, repeat: 6)]
+    let result = [Array<Int64>(1, repeat: -1)]
+    if (rowProduct(result, left, right, 0, 0, 3) != 32 ||
+        rowProduct(result, Array<Array<Int64>>(), Array<Array<Int64>>(), 0, 0, 0) != 0) {
+        return 10
+    }
+    try {
+        rowProduct(result, left, right, 0, 0, 4)
+        return 11
+    } catch (_: IndexOutOfBoundsException) {
+        if (result[0][0] != 32) { return 12 }
+    }
+    let aliased = [Array<Int64>(3, { i => i + 2 })]
+    if (rowProduct(aliased, aliased, right, 0, 0, 3) != 39) { return 13 }
+    if (checkedSum(5, 4, -2) != 133 || checkedSum(Int64.Max - 1, 1, -1) != Int64.Max - 1 ||
+        checkedSum(Int64.Min + 1, -1, 1) != Int64.Min + 1 || varyingSum(1) != 2017) {
+        return 14
+    }
+    try {
+        checkedSum(Int64.Max - 66, 4, -3)
+        return 15
+    } catch (_: ArithmeticException) {}
+    try {
+        checkedSum(Int64.Min + 66, -4, 3)
+        return 16
+    } catch (_: ArithmeticException) {}
     return 0
 }

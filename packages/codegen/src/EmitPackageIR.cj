@@ -14,7 +14,7 @@ import cjcj::chir.Function
 import cjcj::chir.LocalLoweringTargetChecker
 import cjcj::chir.Type
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{ArchType, EnvironmentType, OSType}
+import cjcj::option.{ArchType, EnvironmentType, OSType, OptimizationLevel}
 import cjcj::mangle.MANGLE_FUNC_PARAM_TYPE_PREFIX
 import cjcj::mangle.MANGLE_VOID_TY_SUFFIX
 import cjcj::mangle.SPECIAL_NAME_FOR_IMPORTS_INIT_FUNCTION
@@ -400,6 +400,11 @@ private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
     let names = SetSymbolLinkageType(module)
     module.EraseUselessGVAndFunctions()
     module.FinalizeDebugInfo()
+    let options = module.GetCGContext().GetCompileOptions()
+    if (!options.disableBackendOpt && !options.target.IsWasm() && !options.target.Is32BitPointer() &&
+        (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3)) {
+        unsafe { LLVMSelfhostOptimizeFrontendLoops(module.GetLLVMModule().getOrThrow().raw) }
+    }
     return names
 }
 

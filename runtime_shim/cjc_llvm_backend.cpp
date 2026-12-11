@@ -1,8 +1,10 @@
 // In-process LLVM optimization and object emission for the self-hosted compiler.
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -10,12 +12,20 @@
 #include "llvm-c/Core.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/Analysis/AssumptionCache.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/DiagnosticPrinter.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
@@ -29,6 +39,14 @@
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetLoweringObjectFile.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/InstCombine/InstCombine.h"
+#include "llvm/Transforms/Scalar/LoopRotation.h"
+#include "llvm/Transforms/Scalar/SROA.h"
+#include "llvm/Transforms/Scalar/SimplifyCFG.h"
+#include "llvm/Transforms/Utils/LCSSA.h"
+#include "llvm/Transforms/Utils/LoopPeel.h"
+#include "llvm/Transforms/Utils/LoopUtils.h"
+#include "llvm/Transforms/Utils/Mem2Reg.h"
 
 using namespace llvm;
 
@@ -50,6 +68,298 @@ namespace {
 std::mutex backendMutex;
 std::once_flag backendOnce;
 std::vector<std::string> backendArgs;
+
+bool isArrayViewBackingRead(const Instruction &inst)
+{
+    const auto *call = dyn_cast<IntrinsicInst>(&inst);
+    if (!call || call->getIntrinsicID() != Intrinsic::cj_gcread_ref)
+        return false;
+    const auto *slot = dyn_cast<GetElementPtrInst>(call->getArgOperand(1));
+    const auto *layout = slot ? dyn_cast<StructType>(slot->getSourceElementType()) : nullptr;
+    if (!layout || !layout->hasName())
+        return false;
+    // After InstCombine the zero-offset backing field GEP can disappear.
+    if (layout->getName() == "ArrayLayout.std.core:Array<T>")
+        return true;
+    if (layout->getName() != "record.std.core:Array<T>")
+        return false;
+    const auto *element = dyn_cast<GetElementPtrInst>(slot->getPointerOperand());
+    const auto *array = element ? dyn_cast<StructType>(element->getSourceElementType()) : nullptr;
+    return array && array->hasName() && array->getName() == "ArrayLayout.std.core:Array<T>";
+}
+
+// This is a profitability test. Loads through an invariant address can still
+// change in the loop. LLVM's LICM must independently prove memory invariance.
+bool hasInvariantInputs(const Value *value, const Loop &loop, bool checkedSum, unsigned depth = 0)
+{
+    if (loop.isLoopInvariant(value))
+        return true;
+    constexpr unsigned maxAddressDepth = 8;
+    if (depth == maxAddressDepth)
+        return false;
+    const auto *inst = dyn_cast<Instruction>(value);
+    const auto *load = dyn_cast_or_null<LoadInst>(inst);
+    const auto *call = dyn_cast_or_null<IntrinsicInst>(inst);
+    const bool pure = checkedSum && (isa_and_nonnull<ExtractValueInst>(inst) ||
+                                    (call && call->getIntrinsicID() == Intrinsic::sadd_with_overflow));
+    if (!inst || !(isa<GetElementPtrInst>(inst) || isa<CastInst>(inst) ||
+                   isa<BinaryOperator>(inst) || (load && load->isSimple()) || pure))
+        return false;
+    return llvm::all_of(inst->operand_values(), [&](const Value *operand) {
+        return hasInvariantInputs(operand, loop, checkedSum, depth + 1);
+    });
+}
+
+bool canPeelFrontendLoop(Loop &loop)
+{
+    if (!loop.isInnermost() || !canPeel(&loop) || !loop.isSafeToClone() ||
+        hasDisableAllTransformsHint(&loop) || getOptionalIntLoopAttribute(&loop, "llvm.loop.peeled.count"))
+        return false;
+    return llvm::none_of(loop.blocks(), [](const BasicBlock *block) {
+        return llvm::any_of(*block, [](const Instruction &inst) {
+            const auto *call = dyn_cast<CallBase>(&inst);
+            return call && call->isConvergent();
+        });
+    });
+}
+
+bool shouldPeelArrayViewLoop(Loop &loop, const DominatorTree &dom)
+{
+    constexpr unsigned maxBlocks = 16;
+    if (loop.getNumBlocks() > maxBlocks || !canPeelFrontendLoop(loop))
+        return false;
+    for (const auto *block : loop.blocks()) {
+        if (!dom.dominates(block, loop.getLoopLatch()))
+            continue;
+        for (const auto &inst : *block) {
+            if (isArrayViewBackingRead(inst) &&
+                hasInvariantInputs(cast<CallInst>(inst).getArgOperand(1), loop, false))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool isSignedInt64CheckedAdd(const Instruction &inst)
+{
+    const auto *call = dyn_cast<IntrinsicInst>(&inst);
+    return call && call->getIntrinsicID() == Intrinsic::sadd_with_overflow &&
+           call->getArgOperand(0)->getType()->isIntegerTy(64);
+}
+
+bool mayFoldCheckedSum(const Loop &loop)
+{
+    if (!loop.isInnermost() || loop.getNumBlocks() > 32)
+        return false;
+    bool checkedAdd = false;
+    bool constantExit = false;
+    for (const auto *block : loop.blocks()) {
+        for (const auto &inst : *block) {
+            if (const auto *call = dyn_cast<IntrinsicInst>(&inst)) {
+                if (isSignedInt64CheckedAdd(inst))
+                    checkedAdd = true;
+                else if (call->getIntrinsicID() != Intrinsic::expect && !isa<DbgInfoIntrinsic>(inst))
+                    return false;
+            } else if (const auto *store = dyn_cast<StoreInst>(&inst)) {
+                if (!store->isSimple() || !isa<AllocaInst>(store->getPointerOperand()))
+                    return false;
+            } else if (inst.mayHaveSideEffects()) {
+                return false;
+            }
+        }
+        const auto *branch = dyn_cast<BranchInst>(block->getTerminator());
+        if (branch && branch->isConditional() && loop.isLoopExiting(block)) {
+            const auto *compare = dyn_cast<ICmpInst>(branch->getCondition());
+            constantExit |= compare && (isa<ConstantInt>(compare->getOperand(0)) ||
+                                        isa<ConstantInt>(compare->getOperand(1)));
+        }
+    }
+    return checkedAdd && constantExit;
+}
+
+Value *singleIncomingValue(Value *value)
+{
+    for (unsigned i = 0; i < 8; ++i) {
+        auto *phi = dyn_cast<PHINode>(value);
+        if (!phi || phi->getNumIncomingValues() != 1 || phi->getIncomingValue(0) == phi)
+            break;
+        value = phi->getIncomingValue(0);
+    }
+    return value;
+}
+
+IntrinsicInst *getCheckedAdd(Value *value, unsigned component)
+{
+    auto *extract = dyn_cast<ExtractValueInst>(singleIncomingValue(value));
+    if (!extract || extract->getNumIndices() != 1 || *extract->idx_begin() != component)
+        return nullptr;
+    auto *call = dyn_cast<IntrinsicInst>(extract->getAggregateOperand());
+    return call && isSignedInt64CheckedAdd(*call) ? call : nullptr;
+}
+
+BasicBlock *latchExit(Loop &loop)
+{
+    auto *branch = cast<BranchInst>(loop.getLoopLatch()->getTerminator());
+    auto *first = branch->getSuccessor(0);
+    return loop.contains(first) ? branch->getSuccessor(1) : first;
+}
+
+struct CheckedSum {
+    PHINode *accumulator;
+    uint64_t remainingIterations;
+    SmallVector<Value *, 8> terms;
+};
+
+std::optional<CheckedSum> matchCheckedSum(Loop &loop, ScalarEvolution &evolution, DominatorTree &dom)
+{
+    constexpr unsigned maxBlocks = 20;
+    constexpr unsigned minRemainingIterations = 16;
+    constexpr unsigned maxTerms = 8;
+    if (loop.getNumBlocks() > maxBlocks || !canPeelFrontendLoop(loop))
+        return std::nullopt;
+
+    auto *latch = loop.getLoopLatch();
+    auto *exit = latchExit(loop);
+    // The latch count describes executions that complete the body. A checked
+    // arithmetic exit can still throw earlier on the original path.
+    const auto *count = dyn_cast<SCEVConstant>(evolution.getExitCount(&loop, latch));
+    if (!count || count->getAPInt().getActiveBits() > 31 ||
+        count->getAPInt().getZExtValue() < minRemainingIterations || exit->phis().empty())
+        return std::nullopt;
+
+    auto *last = singleIncomingValue(exit->phis().begin()->getIncomingValueForBlock(latch));
+    auto *value = last;
+    SmallVector<Value *, maxTerms> terms;
+    SmallPtrSet<const IntrinsicInst *, maxTerms> updates;
+    while (auto *add = getCheckedAdd(value, 0)) {
+        auto *term = add->getArgOperand(1);
+        if (!loop.contains(add) || !dom.dominates(add->getParent(), latch) ||
+            terms.size() == maxTerms || !updates.insert(add).second ||
+            !hasInvariantInputs(term, loop, true))
+            return std::nullopt;
+        terms.push_back(term);
+        value = singleIncomingValue(add->getArgOperand(0));
+    }
+    auto *accumulator = dyn_cast<PHINode>(value);
+    if (!accumulator || accumulator->getParent() != loop.getHeader() || terms.empty() ||
+        singleIncomingValue(accumulator->getIncomingValueForBlock(latch)) != last)
+        return std::nullopt;
+    for (auto &phi : exit->phis()) {
+        if (singleIncomingValue(phi.getIncomingValueForBlock(latch)) != last)
+            return std::nullopt;
+    }
+    for (auto *block : loop.blocks()) {
+        const auto *branch = dyn_cast<BranchInst>(block->getTerminator());
+        if (!branch)
+            return std::nullopt;
+        if (block != latch && branch->isConditional()) {
+            auto *flag = branch->getCondition();
+            if (auto *expect = dyn_cast<IntrinsicInst>(flag); expect && expect->getIntrinsicID() == Intrinsic::expect)
+                flag = expect->getArgOperand(0);
+            const auto *add = getCheckedAdd(flag, 1);
+            if (!add || loop.contains(branch->getSuccessor(0)) || !loop.contains(branch->getSuccessor(1)) ||
+                (!updates.count(add) && !hasInvariantInputs(add, loop, true)))
+                return std::nullopt;
+        }
+        for (const auto &inst : *block) {
+            if (const auto *load = dyn_cast<LoadInst>(&inst)) {
+                if (!load->isSimple() || !hasInvariantInputs(load->getPointerOperand(), loop, false))
+                    return std::nullopt;
+            } else if (const auto *call = dyn_cast<IntrinsicInst>(&inst)) {
+                if (!isSignedInt64CheckedAdd(inst) && call->getIntrinsicID() != Intrinsic::expect &&
+                    !isa<DbgInfoIntrinsic>(inst))
+                    return std::nullopt;
+            } else if (inst.mayHaveSideEffects() || inst.mayReadFromMemory()) {
+                return std::nullopt;
+            }
+        }
+    }
+    std::reverse(terms.begin(), terms.end());
+    return CheckedSum{accumulator, count->getAPInt().getZExtValue(), terms};
+}
+
+bool foldCheckedSum(Loop &loop, const CheckedSum &sum, LoopInfo &loopInfo, ScalarEvolution &evolution,
+                    DominatorTree &dom, AssumptionCache &assumptions)
+{
+    auto &function = *loop.getHeader()->getParent();
+    auto &context = function.getContext();
+    // LLVM's peeler owns the clone map. Use temporary markers to identify the
+    // values actually computed by the original first iteration.
+    const auto kind = context.getMDKindID("cj.checked.sum.term");
+    DenseMap<Value *, MDNode *> markers;
+    for (auto *term : sum.terms) {
+        if (!loop.isLoopInvariant(term) && !markers.count(term)) {
+            auto *marker = MDNode::getDistinct(context, {});
+            markers[term] = marker;
+            cast<Instruction>(term)->setMetadata(kind, marker);
+        }
+    }
+    auto clearMarkers = make_scope_exit([&] {
+        for (auto &inst : instructions(function)) {
+            if (inst.getMetadata(kind))
+                inst.setMetadata(kind, nullptr);
+        }
+    });
+    if (!peelLoop(&loop, 1, &loopInfo, &evolution, dom, &assumptions, /*PreserveLCSSA=*/true))
+        return false;
+
+    auto *preheader = loop.getLoopPreheader();
+    auto *branch = preheader->getTerminator();
+    DenseMap<MDNode *, Value *> copies;
+    for (auto &inst : instructions(function)) {
+        if (auto *marker = inst.getMetadata(kind); marker && !loop.contains(&inst) && dom.dominates(&inst, branch))
+            copies[marker] = &inst;
+    }
+    SmallVector<Value *, 8> terms;
+    for (auto *term : sum.terms) {
+        auto *marker = markers.lookup(term);
+        auto *copy = marker ? copies.lookup(marker) : term;
+        if (!copy)
+            return false;
+        terms.push_back(copy);
+    }
+    auto *exit = latchExit(loop);
+    if (exit->phis().empty())
+        return false;
+
+    // Each prefix follows an affine sequence across iterations. Checking its
+    // first and last value bounds every intermediate checked addition,
+    // including mixed-sign additions whose complete sum fits.
+    IRBuilder<> builder(branch);
+    auto *wide = builder.getInt128Ty();
+    auto *start = builder.CreateSExt(sum.accumulator->getIncomingValueForBlock(preheader), wide);
+    Value *step = ConstantInt::get(wide, 0);
+    SmallVector<Value *, 8> prefixes;
+    for (auto *term : terms) {
+        step = builder.CreateAdd(step, builder.CreateSExt(term, wide));
+        prefixes.push_back(step);
+    }
+    // Eight signed 64-bit terms times fewer than 2^31 iterations fit in i128.
+    auto *tail = builder.CreateMul(step, ConstantInt::get(wide, sum.remainingIterations - 1));
+    auto *min = ConstantInt::getSigned(wide, std::numeric_limits<int64_t>::min());
+    auto *max = ConstantInt::getSigned(wide, std::numeric_limits<int64_t>::max());
+    Value *valid = builder.getTrue();
+    for (auto *prefix : prefixes) {
+        auto *first = builder.CreateAdd(start, prefix);
+        auto *last = builder.CreateAdd(first, tail);
+        for (auto *value : {first, last}) {
+            auto *fits = builder.CreateAnd(builder.CreateICmpSGE(value, min), builder.CreateICmpSLE(value, max));
+            valid = builder.CreateAnd(valid, fits);
+        }
+    }
+    auto *total = builder.CreateTrunc(builder.CreateAdd(start, builder.CreateAdd(tail, step)), builder.getInt64Ty());
+    auto *fast = BasicBlock::Create(context, "checked.sum.fast", &function, exit);
+    auto *slow = BasicBlock::Create(context, "checked.sum.loop", &function, loop.getHeader());
+    builder.CreateCondBr(valid, fast, slow);
+    branch->eraseFromParent();
+    BranchInst::Create(loop.getHeader(), slow);
+    BranchInst::Create(exit, fast);
+    for (auto &phi : loop.getHeader()->phis())
+        phi.setIncomingBlock(phi.getBasicBlockIndex(preheader), slow);
+    for (auto &phi : exit->phis())
+        phi.addIncoming(total, fast);
+    return true;
+}
 
 template <typename T> class ScopedBackendOption {
     cl::opt<T> *option;
@@ -191,6 +501,69 @@ Error optimizeBackendModule(Module &m, TargetMachine &tm, const TargetLibraryInf
     return Error::success();
 }
 } // namespace
+
+static void optimizeFrontendFunctionLoops(Function &function)
+{
+    if (function.isDeclaration() || !llvm::any_of(instructions(function), [](const Instruction &inst) {
+            return isArrayViewBackingRead(inst) || isSignedInt64CheckedAdd(inst);
+        }))
+        return;
+    DominatorTree initialDom(function);
+    LoopInfo initialLoops(initialDom);
+    const bool checkedSum = llvm::any_of(initialLoops.getLoopsInPreorder(), [](const Loop *loop) {
+        return mayFoldCheckedSum(*loop);
+    });
+    const bool arrayView = llvm::any_of(instructions(function), [&](const Instruction &inst) {
+        return isArrayViewBackingRead(inst) && initialLoops.getLoopFor(inst.getParent());
+    });
+    if (!checkedSum && !arrayView)
+        return;
+
+    // Run before either backend consumes the frontend IR. Keep the first
+    // iteration's guards and effects in their original order. The resulting
+    // control flow lets LICM use the accesses that already succeeded.
+    std::lock_guard<std::mutex> lock(backendMutex);
+    PassBuilder builder;
+    LoopAnalysisManager loops;
+    FunctionAnalysisManager functions;
+    CGSCCAnalysisManager sccs;
+    ModuleAnalysisManager modules;
+    functions.registerPass([&] { return builder.buildDefaultAAPipeline(); });
+    builder.registerLoopAnalyses(loops);
+    builder.registerFunctionAnalyses(functions);
+    builder.registerCGSCCAnalyses(sccs);
+    builder.registerModuleAnalyses(modules);
+    builder.crossRegisterProxies(loops, functions, sccs, modules);
+
+    FunctionPassManager prepare;
+    prepare.addPass(PromotePass());
+    prepare.addPass(SROAPass());
+    prepare.addPass(InstCombinePass());
+    prepare.addPass(SimplifyCFGPass());
+    prepare.addPass(createFunctionToLoopPassAdaptor(LoopRotatePass()));
+    prepare.addPass(LCSSAPass());
+    prepare.run(function, functions);
+
+    auto &dom = functions.getResult<DominatorTreeAnalysis>(function);
+    auto &loopInfo = functions.getResult<LoopAnalysis>(function);
+    auto &evolution = functions.getResult<ScalarEvolutionAnalysis>(function);
+    auto &assumptions = functions.getResult<AssumptionAnalysis>(function);
+    for (auto *loop : loopInfo.getLoopsInPreorder()) {
+        if (checkedSum) {
+            if (auto sum = matchCheckedSum(*loop, evolution, dom);
+                sum && foldCheckedSum(*loop, *sum, loopInfo, evolution, dom, assumptions))
+                return;
+        }
+        if (arrayView && shouldPeelArrayViewLoop(*loop, dom))
+            peelLoop(loop, 1, &loopInfo, &evolution, dom, &assumptions, /*PreserveLCSSA=*/true);
+    }
+}
+
+extern "C" void LLVMSelfhostOptimizeFrontendLoops(LLVMModuleRef rawModule)
+{
+    for (auto &function : *unwrap(rawModule))
+        optimizeFrontendFunctionLoops(function);
+}
 
 extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char **outError)
 {

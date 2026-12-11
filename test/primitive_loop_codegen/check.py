@@ -103,11 +103,32 @@ def check_allocations(ir):
     assert "@CJ_MCC_NewObject" in retained, "escaping array elements lost their allocations"
 
 
+def check_row_view(frontend_ir, optimized_ir):
+    symbol = r"_CN7default10rowProduct[^\s(]+"
+    frontend = function(frontend_ir, symbol)
+    optimized = function(optimized_ir, symbol)
+    assert ".peel" in frontend, "checked row accesses were not peeled"
+    assert re.search(r"\bphi i64\b", optimized), "missing matrix induction"
+    assert "@llvm.cj.gcread.ref(" in optimized, "matrix lost its managed read barrier"
+
+
+def check_checked_sum(ir):
+    checked = function(ir, "_CN7default10checkedSumHlll")
+    varying = function(ir, "_CN7default10varyingSumHl")
+    assert "checked.sum.fast:" in checked, "invariant checked sum has no fast path"
+    assert "checked.sum.loop:" in checked and "@llvm.sadd.with.overflow.i64" in checked, (
+        "invariant checked sum lost its original overflow path"
+    )
+    assert "checked.sum.fast:" not in varying, "loop-varying additions were folded"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("sdk", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--check", choices=("all", "vector", "mask", "view", "range", "alloc"), default="all")
+    parser.add_argument(
+        "--check", choices=("all", "vector", "mask", "view", "range", "alloc", "row", "sum"), default="all",
+    )
     args = parser.parse_args()
     sdk, out = args.sdk.resolve(), args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -136,11 +157,16 @@ def main():
         check_stepped_ranges(ir)
     if args.check in ("all", "alloc"):
         check_allocations(ir)
-    if args.check in ("all", "view"):
+    if args.check in ("all", "view", "row", "sum"):
         frontend_ir = subprocess.check_output([dis, out / "main.bc", "-o", "-"], env=env, text=True)
         (out / "main.ll").write_text(frontend_ir)
-        check_view(frontend_ir)
-        check_optimized_view(ir)
+        if args.check in ("all", "view"):
+            check_view(frontend_ir)
+            check_optimized_view(ir)
+        if args.check in ("all", "row"):
+            check_row_view(frontend_ir, ir)
+        if args.check in ("all", "sum"):
+            check_checked_sum(frontend_ir)
     print(f"PASS primitive loop codegen ({args.check})")
 
 
