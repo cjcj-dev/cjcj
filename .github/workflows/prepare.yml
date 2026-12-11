@@ -20,6 +20,11 @@ name: Prepare
         description: Runtime commit override (full SHA)
         type: string
         required: false
+      reuse_llvm_run_id:
+        description: Prior Prepare run ID to reuse ../base/native when llvm-inputs.sha256 matches ('auto' or 'none')
+        type: string
+        required: false
+        default: auto
 permissions:
   contents: read
   actions: read
@@ -67,6 +72,29 @@ jobs:
       if: runner.os == 'Windows'
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode prepare
+    - name: Compute LLVM fingerprint and resolve prior Prepare run
+      id: prior_prepare
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REUSE_LLVM_RUN_ID: ${{ inputs.reuse_llvm_run_id }}
+      run: |-
+        node build/setup.mjs llvm-fingerprint --platform "$PLATFORM" --sources ../sources --out ../base/llvm-inputs.sha256
+        node build/setup.mjs resolve-prior-prepare --platform "$PLATFORM" --run-id="$REUSE_LLVM_RUN_ID" --current-run-id="$GITHUB_RUN_ID" --repo="$GITHUB_REPOSITORY"
+    - name: Download prior native base for LLVM reuse
+      if: steps.prior_prepare.outputs.run_id != ''
+      uses: actions/download-artifact@v8.0.2
+      continue-on-error: true
+      with:
+        name: native-base-${{ matrix.platform }}
+        github-token: ${{ github.token }}
+        run-id: ${{ steps.prior_prepare.outputs.run_id }}
+        path: ../prior-native-base
+    - name: Reuse verified LLVM native base
+      id: llvm_reuse
+      if: steps.prior_prepare.outputs.run_id != ''
+      run: |-
+        node build/setup.mjs reuse-llvm --platform "$PLATFORM" --prior-archive ../prior-native-base/native-base.tar --fingerprint ../base/llvm-inputs.sha256 --out ../base/native --work ../prior-base-work
+        rm -rf ../prior-native-base ../prior-base-work
     - uses: ./.github/actions/sccache
       with:
         component: native
@@ -89,6 +117,7 @@ jobs:
         compression-level: 0
         if-no-files-found: error
     - name: Build LLVM, CJDB and the compiler shim
+      if: steps.llvm_reuse.outputs.reused != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
     - name: Install cjbind
       run: node build/setup.mjs cjbind --platform "$PLATFORM" --host-sdk ../base/host --out ../base/tools

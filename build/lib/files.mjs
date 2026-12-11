@@ -15,7 +15,7 @@ export const rmrf = (dir) => {
   const st = sync.lstatSync(dir, { throwIfNoEntry: false });
   if (!st) return;
   if (st.isSymbolicLink()) sync.unlinkSync(dir);
-  else sync.rmSync(dir, { recursive: true, force: true });
+  else sync.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 };
 
 export function copyTree(src, dst, options = {}) {

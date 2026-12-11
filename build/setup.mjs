@@ -8,6 +8,10 @@ import {
   loadPins,
   parseCliArgs,
   sdkPlatform,
+  computeLlvmFingerprint,
+  resolvePriorPrepareRun,
+  tryReuseLlvmNative,
+  verifyNativeBaseRefs,
   darwinX64OnArm,
   checkDarwinX64,
   cleanSdkEnvironment,
@@ -259,6 +263,50 @@ async function setup(options) {
   }
   if (sub === 'rosetta') return rosetta(platform);
   if (sub === 'deps') return deps(platform, options.mode || 'full');
+  if (sub === 'llvm-fingerprint') {
+    const fp = computeLlvmFingerprint({ platform: platform.key, sources: options.sources });
+    const outFile = path.resolve(options.out);
+    ensureDir(path.dirname(outFile));
+    fs.writeFileSync(outFile, fp + '\n');
+    console.log(fp);
+    return;
+  }
+  if (sub === 'reuse-llvm') {
+    const result = tryReuseLlvmNative({
+      priorArchive: options['prior-archive'],
+      expectedFingerprintFile: options.fingerprint,
+      outNativeDir: options.out,
+      workDir: options.work,
+    });
+    console.log(
+      result.reused
+        ? `LLVM_REUSE_HIT fingerprint=${result.expected}`
+        : `LLVM_REUSE_MISS reason=${result.reason} expected=${result.expected}` +
+            (result.actual ? ` actual=${result.actual}` : ''),
+    );
+    if (process.env.GITHUB_OUTPUT) {
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, `reused=${result.reused}\n`);
+    }
+    return;
+  }
+  if (sub === 'resolve-prior-prepare') {
+    const result = resolvePriorPrepareRun({
+      platform: platform.key,
+      requestedRunId: options['run-id'],
+      currentRunId: options['current-run-id'] || process.env.GITHUB_RUN_ID || '',
+      repository: options.repo || process.env.GITHUB_REPOSITORY || '',
+    });
+    if (result.warning) console.log(`::warning::${result.warning}`);
+    console.log(`PRIOR_PREPARE run_id=${result.runId || 'none'} reason=${result.reason}`);
+    if (process.env.GITHUB_OUTPUT) {
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, `run_id=${result.runId}\n`);
+    }
+    return;
+  }
+  if (sub === 'verify-native-base') {
+    verifyNativeBaseRefs({ baseDir: options.base });
+    return;
+  }
   const out = path.resolve(options.out || dest);
   ensureDir(out);
   if (sub === 'sources') {

@@ -44,7 +44,7 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     }
     const [key, inline] = arg.slice(2).split(/=(.*)/s);
     const next = argv[index + 1];
-    const value = inline ?? (next && !next.startsWith('--') ? argv[++index] : true);
+    const value = inline ?? (next !== undefined && !next.startsWith('--') ? argv[++index] : true);
     if (REPEATABLE_OPTIONS.includes(key)) {
       (options[key] ??= []).push(value);
     } else if (Object.hasOwn(options, key)) {

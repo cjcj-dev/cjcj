@@ -143,6 +143,7 @@ jobs:
         mkdir -p ../base
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
         rm native-base.tar
+        node build/setup.mjs verify-native-base --base ../base
         echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
     - name: Fetch bootstrap sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
@@ -291,6 +292,7 @@ jobs:
         [[ -n "$arc" ]]
         node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
         rm "$arc"
+        node build/setup.mjs verify-native-base --base ../base
         echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
     - name: Fetch stdlib sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
@@ -476,6 +478,8 @@ jobs:
         node build/setup.mjs unpack --archive native-base.tar --dir ../base
         node build/setup.mjs unpack --archive host-sdk-core.tar --dir ../host-sdk --sdk-root .
         rm native-base.tar host-sdk-core.tar
+        node build/setup.mjs verify-native-base --base ../base
+        if [[ -f ../host-sdk/.host/runtime.ref ]]; then node build/setup.mjs verify-native-base --base ../host-sdk/.host; fi
         echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
     - name: Fetch extras sources
       run: |-
@@ -620,6 +624,7 @@ jobs:
         [[ -n "$arc" ]]
         node build/setup.mjs unpack --archive "$arc" --dir ../stage2 --sdk-root .
         rm native-base.tar "$arc"
+        node build/setup.mjs verify-native-base --base ../base
         if [[ -f ../stage2/runtime.ref ]]; then
           cmp ../base/runtime.ref ../stage2/runtime.ref
           cmp ../base/llvm.ref ../stage2/llvm.ref
@@ -732,6 +737,7 @@ jobs:
         rm "$arc"
         ref_dir=../stage2
         [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
+        node build/setup.mjs verify-native-base --base "$ref_dir"
         echo "refs=$(cat "$ref_dir/llvm.ref").$(cat "$ref_dir/runtime.ref")" >> "$GITHUB_OUTPUT"
     - name: Fetch matching sources
       run: |-
@@ -820,6 +826,7 @@ jobs:
       run: |-
         mkdir -p ../host
         node build/setup.mjs unpack --archive host-sdk.tar --dir ../host --sdk-root .
+        if [[ -f ../host/.host/runtime.ref ]]; then node build/setup.mjs verify-native-base --base ../host/.host; fi
         node --input-type=module <<'NODE'
         import {run,extractArchive} from './build/common.mjs';
         const runIds=JSON.parse(process.env.CROSS_RUN_IDS||'{}');
