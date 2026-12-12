@@ -26,7 +26,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
 
 test('source pins select the expected runtime revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'b6bf86e28462509ac3ba445647a1f87756ecaae6');
+  assert.equal(pins.repos.runtime.sha,'527830deb71985ff811fb58b9e1cb83569f5fa73');
 });
 
 test('source pins select Darwin cross stdx',()=>{
@@ -35,7 +35,7 @@ test('source pins select Darwin cross stdx',()=>{
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'7be23a5642942724859e075e938b4f349696a38c');
+  assert.equal(pins.repos.llvm.sha,'4e90a4336f9765c1ae9ca5834dd6cbdbd81c3f22');
 });
 
 test('WASI sysroot pin selects the 21.0 release archive',()=>{
