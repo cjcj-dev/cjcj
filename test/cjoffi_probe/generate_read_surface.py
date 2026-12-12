@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generate official/manual CJO walkers and the schema-field inventory.
+"""Reproduce the walkers and inventory for CJO-READ-SURFACE-DIFF-REPORT.md.
 
-The generator consumes the compiler's authoritative ModuleFormat.fbs.  It does
-not modify the compiler or SDK tree; all generated files live in this probe.
+The report used the schema at 2e1109118d4c:schema/ModuleFormat.fbs (217 fields).
+Revision 0c984a7b105c contains the historical surface_probe.cpp and its shim bindings.
 """
 
 from __future__ import annotations

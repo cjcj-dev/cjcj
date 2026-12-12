@@ -19,63 +19,33 @@ const STDX_RPATH = '$ORIGIN/../../../../runtime/lib/' + TUPLE + ':$ORIGIN/../../
 const capture = (cmd, args, options = {}) =>
   spawnSync(cmd, args, { encoding: 'utf8', timeout: 120000, ...options });
 
-// System LLVM releases that still provide StringRef::startswith; LLVM 15 is
-// the base of the pinned cjcj-llvm fork.
-function findLlvm() {
-  for (const version of [15, 16, 17, 18]) {
-    for (const config of ['llvm-config-' + version, `/usr/lib/llvm-${version}/bin/llvm-config`]) {
-      const include = capture(config, ['--includedir']);
-      if (include.status !== 0) continue;
-      const libs = capture(config, ['--link-shared', '--libs', 'object', 'support']);
-      const headers = path.join(include.stdout.trim(), 'llvm', 'Object', 'ELFObjectFile.h');
-      if (libs.status !== 0 || !fs.existsSync(headers)) continue;
-      return {
-        include: include.stdout.trim(),
-        libdir: capture(config, ['--libdir']).stdout.trim(),
-        libs: libs.stdout.trim().split(/\s+/),
-      };
-    }
-  }
-  return null;
-}
-
-const HARNESS = `#include ${JSON.stringify(binding)}
-#include <cstdio>
+// Match the POSIX feature level used by cjselfhost_support.c.
+const HARNESS = `#define _XOPEN_SOURCE 700
+#include <stdio.h>
+#include ${JSON.stringify(binding)}
 int main(int argc, char **argv)
 {
     if (argc != 3) return 2;
-    std::printf("%d\\n", CJSelfhostCheckMacroRuntimeBinding(argv[1], argv[2]));
+    printf("%d\\n", CJSelfhostCheckMacroRuntimeBinding(argv[1], argv[2]));
     return 0;
 }
 `;
 
-function compileHarness(dir, llvm) {
-  const source = path.join(dir, 'harness.cpp');
+function compileHarness(dir) {
+  const source = path.join(dir, 'harness.c');
   const executable = path.join(dir, 'harness');
   fs.writeFileSync(source, HARNESS);
-  for (const cxx of ['clang++', 'c++', 'g++']) {
-    const result = capture(cxx, [
-      '-std=c++17', '-fno-rtti', '-fno-exceptions', '-Wall', '-Wno-deprecated-declarations',
-      '-D__STDC_CONSTANT_MACROS', '-D__STDC_LIMIT_MACROS', '-I' + llvm.include,
-      source, '-o', executable, '-L' + llvm.libdir, '-Wl,-rpath,' + llvm.libdir, ...llvm.libs,
-    ]);
-    if (result.error?.code === 'ENOENT') continue;
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stderr);
-    assert.doesNotMatch(result.stderr, /macro_runtime_binding\.inc:\d+:\d+: warning/);
-    return executable;
-  }
-  return null;
+  const result = capture('cc', ['-std=c11', '-Wall', '-Werror', source, '-o', executable]);
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return executable;
 }
 
 test('macro runtime binding admits standalone stdx only through the current runtime', async (t) => {
   if (process.platform !== 'linux') return t.skip('the macro runtime binding check is Linux-only');
-  const llvm = findLlvm();
-  if (!llvm) return t.skip('LLVM 15-18 development headers and libLLVM are not installed');
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-macro-binding-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = compileHarness(root, llvm);
-  if (!harness) return t.skip('no C++ compiler is installed');
+  const harness = compileHarness(root);
 
   const put = (file, content = '') => {
     fs.mkdirSync(path.dirname(file), { recursive: true });

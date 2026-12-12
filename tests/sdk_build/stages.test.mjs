@@ -979,10 +979,23 @@ const nmRespond=(library,tools={},dyld='')=>`const file=args.at(-1),data=${JSON.
     return {status:0,stdout:file.endsWith('.o')||args.includes('--dyldinfo-only')?'':data.library};
   }`;
 const nmArgs=(calls,pattern)=>calls.filter(c=>c.cmd.endsWith('/llvm-nm')&&pattern.test(c.args.at(-1))).map(c=>c.args.slice(0,-1));
-test('Linux LLVM checks both the installed library and embedded Python ELF',linux,t=>{
+function linuxShimNm(missing){
   const shim=fs.readFileSync(path.join(repo,'runtime_shim/cjselfhost_llvmshim.cpp'),'utf8');
-  const shimSymbols=[...shim.matchAll(/^extern "C" [^\n(]*?\b(LLVMSelfhost\w+|CJOF\w+|LLVMGlobalObjectAddStringAttribute)\s*\(/gm)]
+  const symbols=[...shim.matchAll(/^[ \t]*extern "C" [^\n(]*?\b(\w+)\s*\(/gm)]
+    .filter(match=>match[1]!==missing)
     .map(match=>'0000 T '+match[1]).join('\n');
+  return `
+    if(cmd.endsWith('/llvm-nm'))
+      return {status:0,stdout:args.at(-1).endsWith('.o')?${JSON.stringify(symbols)}:
+        '0000 T LLVMInitializeX86TargetInfo\\n0000 T LLVMInitializeWebAssemblyTargetInfo\\n'};
+  `;
+}
+test('build-llvm rejects a shim missing an LLVM export',linux,t=>{
+  const {child}=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1'},linuxShimNm('LLVMSelfhostCreateAtomicLoad'));
+  assert.equal(child.status,1);
+  assert.match(child.stderr,/^Error: missing shim export LLVMSelfhostCreateAtomicLoad$/m);
+});
+test('Linux LLVM checks both the installed library and embedded Python ELF',linux,t=>{
   const {child,calls,out}=llvmStage(t,'linux-x64',{CJCJ_DISABLE_MIMALLOC:'1'},`
     if(cmd==='cmake' && args[0]==='--install' && args.length===2){
       const out=args[1].replace(/work\\/compiler$/,'out');
@@ -993,17 +1006,20 @@ test('Linux LLVM checks both the installed library and embedded Python ELF',linu
         fs.writeFileSync(target,rel.endsWith('.a')?'':Buffer.from(${JSON.stringify([...elfHeader()])}));
       }
     }
-    if(cmd.endsWith('/llvm-nm'))
-      return {status:0,stdout:args.at(-1).endsWith('.o')?${JSON.stringify(shimSymbols)}:
-        '0000 T LLVMInitializeX86TargetInfo\\n0000 T LLVMInitializeWebAssemblyTargetInfo\\n'};
+    ${linuxShimNm()}
     if(cmd==='readelf' && args[0]==='-W' && args[1]==='-V')
       return {status:0,stdout:args[2].endsWith('/python3.11')?${JSON.stringify(versionNeeds('GLIBC_2.38'))}:
         ${JSON.stringify(versionNeeds('GLIBC_2.35'))}};
   `);
   assert.equal(child.status,1,child.stderr);
   assert.ok(child.stderr.includes(out+'/third_party/python/bin/python3.11 requires GLIBC_2.38'),child.stderr);
-  const flatc=calls.find(({cmd})=>cmd.endsWith('/flatc'));
-  assert.equal(flatc.args.at(-1),path.join(repo,'schema/CjoFormat.fbs'));
+  assert.ok(!calls.some(({cmd})=>cmd.endsWith('/flatc')));
+  const compile=calls.find(({args})=>args.includes(path.join(repo,'runtime_shim/cjselfhost_llvmshim.cpp')));
+  assert.deepEqual(compile.args.filter(arg=>arg.startsWith('-I')),[
+    '-I'+path.join(out,'../sources/llvm/llvm/include'),
+    '-I'+path.join(out,'../work/compiler/third_party/cjnative-prefix/src/cjnative-build/include'),
+  ]);
+  assert.deepEqual(nmArgs(calls,/\/cjselfhost_llvmshim\.o$/),[['--defined-only','--extern-only']]);
   assert.ok(calls.some(({cmd,args})=>cmd==='cmake' && args.includes('lldb') && args.includes('cangjie-ast-support')));
   assert.ok(calls.some(({cmd,args})=>cmd==='readelf'&&args.join(' ')==='-W -V '+out+'/third_party/llvm/lib/libLLVM-15.so'));
 });
@@ -1737,8 +1753,7 @@ for(const [osName,platform,cxx] of [
     const delimiter=osName==='win32'?';':':',hostBin=dir+'/bin';
     const shadow=[host+'/bin',host+'/tools/bin',native+'/third_party/llvm/bin/',hostBin].join(delimiter);
     const pollution=['LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','CPATH','CPLUS_INCLUDE_PATH','C_INCLUDE_PATH','OBJC_INCLUDE_PATH'];
-    // Stop stage0 at its backend compile. Record the standalone compiles too,
-    // including the legacy shim rebuilt from the selected source tree.
+    // Stop stage0 at its backend compile, then rebuild the shim against the host SDK.
     put(preload,`import cp from 'node:child_process';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
@@ -1756,12 +1771,8 @@ cp.spawnSync=(cmd,args,opts)=>{
   return original(cmd,args,opts);
 };
 syncBuiltinESMExports();`);
-    const cpp=dir+'/cpp';
-    for(const file of ['third_party/llvm-project/llvm/include/llvm/IR/Module.h',
-      'build/build/third_party/llvm/include/llvm/Config/llvm-config.h','build/build/include/flatbuffers.h',
-      'build/build/schema/flatbuffers/CjoFormat_generated.h'])put(cpp+'/'+file);
     const env={...Object.fromEntries(pollution.map(k=>[k,dir+'/polluted'])),CXX:'',CANGJIE_HOME:host,PATH:shadow,
-      CJCJ_WINDOWS_TOOLCHAIN:mingw,CANGJIE_CPP_SRC:cpp,CJCJ_LLVM_SHIM_O:'',SDKROOT:'/fixture/MacOSX.sdk'};
+      CJCJ_WINDOWS_TOOLCHAIN:mingw,CJCJ_LLVM_INCLUDE_DIR:'',CJCJ_LLVM_SHIM_O:'',SDKROOT:'/fixture/MacOSX.sdk'};
     const stopped=exec(process.execPath,['--import',preload,'build/build-compiler.mjs','--platform',platform,'--stage','stage0',
       '--host-sdk',host,'--native',native,'--out',out],{...env,STOP_AT_COMPILE:'1'},1);
     assert.match(stopped,/exited 42/);
@@ -1769,7 +1780,9 @@ syncBuiltinESMExports();`);
     const [seed,...standalone]=fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
     assert.equal(seed.cmd,osName==='win32'?mingw+'/bin/clang++.exe':cxx);
     assert.ok(seed.args.includes('runtime_shim/cjc_llvm_backend.cpp'));
-    assert.deepEqual(standalone.filter(call=>call.args.includes('-std=c++17')).map(call=>call.cmd),[cxx,cxx]);
+    const cppCalls=standalone.filter(call=>call.args.includes('-std=c++17'));
+    assert.deepEqual(cppCalls.map(call=>call.cmd),[cxx,cxx]);
+    for(const call of cppCalls)assert.ok(call.args.includes('-I'+host+'/third_party/llvm/include'));
     for(const call of [seed,...standalone]){
       assert.equal(call.path,hostBin);
       assert.deepEqual(call.leaked,[]);
