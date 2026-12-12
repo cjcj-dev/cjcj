@@ -138,14 +138,14 @@ public open class Base <: Hashable & Equatable<Base> {
         return Get<EnumCaseIndex, Option<Int64>>()
     }
 
-    func GetAnnotations(): Option<Array<(TypeIndex, AnnotationBase)>> {
+    func GetAnnotations(): Option<Array<(AnnotationKey, AnnotationBase)>> {
         if (let Some(mutex) <- attributeMutex) {
             synchronized(mutex) { return SnapshotAnnotations() }
         }
         return SnapshotAnnotations()
     }
 
-    private func SnapshotAnnotations(): Option<Array<(TypeIndex, AnnotationBase)>> {
+    private func SnapshotAnnotations(): Option<Array<(AnnotationKey, AnnotationBase)>> {
         if (let Some(map) <- annotationMap) { return Some(map.Snapshot()) }
         return None
     }

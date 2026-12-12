@@ -2,32 +2,53 @@ package cjcj::chir
 
 import cjcj::basic.Linkage as BasicLinkage
 import std.collection.*
-import std.sync.AtomicInt64
 import std.sync.Mutex
 
-// C++ ConstAnalysis.h:242-247 producer is ported by ConstAnalysis.MarkExpressionAsMustNotOverflow.
+// The tag is also the canonical wire ordering. Factory info is arena-only.
+public enum AnnotationKey <: Hashable & Equatable<AnnotationKey> {
+    NEED_CHECK_ARRAY_BOUND
+    | NEED_CHECK_CAST
+    | DEBUG_LOCATION_INFO_FOR_WARNING
+    | GENERATED_FROM_FOR_IN
+    | IS_AUTO_ENV_CLASS
+    | IS_CAPTURED_CLASS_IN_CC
+    | LINK_TYPE_INFO
+    | SKIP_CHECK
+    | NEVER_OVERFLOW_INFO
+    | ENUM_CASE_INDEX
+    | VIR_METHOD_OFFSET
+    | WRAPPED_RAW_METHOD
+    | OVERRIDE_SRC_FUNC_TYPE
+    | MATCH_CASE_ID
+    | ANNO_FACTORY_INFO
 
-private class TypeIndexIdAllocator {
-    private static let nextId = AtomicInt64(1)
-
-    public static func Next(): Int64 {
-        return nextId.fetchAdd(1)
+    func Tag(): UInt8 {
+        match (this) {
+            case NEED_CHECK_ARRAY_BOUND => CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND
+            case NEED_CHECK_CAST => CHIRFB_ANNOTATION_NEED_CHECK_CAST
+            case DEBUG_LOCATION_INFO_FOR_WARNING => CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING
+            case GENERATED_FROM_FOR_IN => CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN
+            case IS_AUTO_ENV_CLASS => CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS
+            case IS_CAPTURED_CLASS_IN_CC => CHIRFB_ANNOTATION_IS_CAPTURED_CLASS_IN_CC
+            case LINK_TYPE_INFO => CHIRFB_ANNOTATION_LINK_TYPE_INFO
+            case SKIP_CHECK => CHIRFB_ANNOTATION_SKIP_CHECK
+            case NEVER_OVERFLOW_INFO => CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO
+            case ENUM_CASE_INDEX => CHIRFB_ANNOTATION_ENUM_CASE_INDEX
+            case VIR_METHOD_OFFSET => CHIRFB_ANNOTATION_VIR_METHOD_OFFSET
+            case WRAPPED_RAW_METHOD => CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD
+            case OVERRIDE_SRC_FUNC_TYPE => CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE
+            case MATCH_CASE_ID => CHIRFB_ANNOTATION_MATCH_CASE_ID
+            case ANNO_FACTORY_INFO => ARENA_ANNOTATION_FACTORY_INFO
+        }
     }
-}
 
-// Mirrors std::type_index in Annotation.h:363-434 with one process-local token per annotation class.
-public class TypeIndex <: Hashable & Equatable<TypeIndex> {
-    private let objectId: Int64 = TypeIndexIdAllocator.Next()
-
-    public init() {}
-
-    public operator func ==(right: TypeIndex): Bool { return objectId == right.objectId }
-    public operator func !=(right: TypeIndex): Bool { return objectId != right.objectId }
-    public func hashCode(): Int64 { return objectId.hashCode() }
+    public operator func ==(right: AnnotationKey): Bool { Tag() == right.Tag() }
+    public operator func !=(right: AnnotationKey): Bool { Tag() != right.Tag() }
+    public func hashCode(): Int64 { Int64(Tag()) }
 }
 
 public interface AnnotationBase {
-    static func GetTypeIndex(): TypeIndex
+    static func GetAnnotationKey(): AnnotationKey
     func Clone(): AnnotationBase
     func ToString(): String
 }
@@ -40,10 +61,9 @@ public interface Annotation<T> <: AnnotationBase {
 }
 
 public class AnnoFactoryInfo <: Annotation<ArrayList<GlobalVar>> {
-    private static let typeIndex = TypeIndex()
     private let value: ArrayList<GlobalVar> = ArrayList<GlobalVar>()
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.ANNO_FACTORY_INFO }
 
     public init() {}
 
@@ -79,10 +99,9 @@ public class AnnoFactoryInfo <: Annotation<ArrayList<GlobalVar>> {
 }
 
 public class NeedCheckArrayBound <: Annotation<Bool> {
-    private static let typeIndex = TypeIndex()
     private let need: Bool
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.NEED_CHECK_ARRAY_BOUND }
 
     public init() {
         need = true
@@ -116,10 +135,9 @@ public class NeedCheckArrayBound <: Annotation<Bool> {
 }
 
 public class NeedCheckCast <: Annotation<Bool> {
-    private static let typeIndex = TypeIndex()
     private let need: Bool
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.NEED_CHECK_CAST }
 
     public init() {
         need = true
@@ -153,10 +171,9 @@ public class NeedCheckCast <: Annotation<Bool> {
 }
 
 public class DebugLocationInfoForWarning <: Annotation<DebugLocation> {
-    private static let typeIndex = TypeIndex()
     private let location: DebugLocation
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.DEBUG_LOCATION_INFO_FOR_WARNING }
 
     public init() {
         location = DebugLocation()
@@ -190,10 +207,9 @@ public class DebugLocationInfoForWarning <: Annotation<DebugLocation> {
 }
 
 public class GeneratedFromForIn <: Annotation<Bool> {
-    private static let typeIndex = TypeIndex()
     private let value: Bool
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.GENERATED_FROM_FOR_IN }
 
     public init() {
         value = false
@@ -231,10 +247,9 @@ public class GeneratedFromForIn <: Annotation<Bool> {
 }
 
 public class LinkTypeInfo <: Annotation<BasicLinkage> {
-    private static let typeIndex = TypeIndex()
     private let linkType: BasicLinkage
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.LINK_TYPE_INFO }
 
     public init() {
         linkType = BasicLinkage.EXTERNAL
@@ -290,10 +305,9 @@ public class LinkTypeInfo <: Annotation<BasicLinkage> {
 }
 
 public class WrappedRawMethod <: Annotation<Option<Function>> {
-    private static let typeIndex = TypeIndex()
     private let rawMethod: Option<Function>
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.WRAPPED_RAW_METHOD }
 
     public init() {
         rawMethod = None
@@ -356,10 +370,9 @@ extend SkipKind <: Equatable<SkipKind> {
 }
 
 public class SkipCheck <: Annotation<SkipKind> {
-    private static let typeIndex = TypeIndex()
     private let kind: SkipKind
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.SKIP_CHECK }
 
     public init() {
         kind = SkipKind.NO_SKIP
@@ -402,10 +415,9 @@ public class SkipCheck <: Annotation<SkipKind> {
 }
 
 public class NeverOverflowInfo <: Annotation<Bool> {
-    private static let typeIndex = TypeIndex()
     private let neverOverflowInfo: Bool
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.NEVER_OVERFLOW_INFO }
 
     public init() {
         neverOverflowInfo = false
@@ -444,10 +456,9 @@ public class NeverOverflowInfo <: Annotation<Bool> {
 }
 
 public class IsAutoEnvClass <: Annotation<Bool> {
-    private static let typeIndex = TypeIndex()
     private let isAutoEnv: Bool
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.IS_AUTO_ENV_CLASS }
 
     public init() {
         isAutoEnv = false
@@ -481,10 +492,9 @@ public class IsAutoEnvClass <: Annotation<Bool> {
 }
 
 public class IsCapturedClassInCC <: Annotation<Bool> {
-    private static let typeIndex = TypeIndex()
     private let flag: Bool
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.IS_CAPTURED_CLASS_IN_CC }
 
     public init() {
         flag = false
@@ -518,10 +528,9 @@ public class IsCapturedClassInCC <: Annotation<Bool> {
 }
 
 public class EnumCaseIndex <: Annotation<Option<Int64>> {
-    private static let typeIndex = TypeIndex()
     private let index: Option<Int64>
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.ENUM_CASE_INDEX }
 
     public init() {
         index = None
@@ -562,10 +571,9 @@ public class EnumCaseIndex <: Annotation<Option<Int64>> {
 }
 
 public class VirMethodOffset <: Annotation<Option<Int64>> {
-    private static let typeIndex = TypeIndex()
     private let offset: Option<Int64>
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.VIR_METHOD_OFFSET }
 
     public init() {
         offset = None
@@ -602,10 +610,9 @@ public class VirMethodOffset <: Annotation<Option<Int64>> {
 }
 
 public class OverrideSrcFuncType <: Annotation<Option<FuncType>> {
-    private static let typeIndex = TypeIndex()
     private let ty: Option<FuncType>
 
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.OVERRIDE_SRC_FUNC_TYPE }
 
     public init() {
         ty = None
@@ -641,10 +648,10 @@ public class OverrideSrcFuncType <: Annotation<Option<FuncType>> {
     }
 }
 
-private let EMPTY_ANNOTATIONS: Array<(TypeIndex, AnnotationBase)> = []
+private let EMPTY_ANNOTATIONS: Array<(AnnotationKey, AnnotationBase)> = []
 
 public class AnnotationMap {
-    private let annotations: HashMap<TypeIndex, AnnotationBase> = HashMap<TypeIndex, AnnotationBase>(0)
+    private let annotations: HashMap<AnnotationKey, AnnotationBase> = HashMap<AnnotationKey, AnnotationBase>(0)
 
     public init() {}
 
@@ -654,24 +661,24 @@ public class AnnotationMap {
 
     // Set annotation T for this node, updating its value if it already exists. Annotation.h:363.
     public func Set<T, R>(value: R): Unit where T <: Annotation<R> {
-        let index = T.GetTypeIndex()
+        let index = T.GetAnnotationKey()
         annotations[index] = T.Create(value)
     }
 
     public func Remove<T>(): Unit where T <: AnnotationBase {
-        annotations.remove(T.GetTypeIndex())
+        annotations.remove(T.GetAnnotationKey())
     }
 
     // Get the value of the annotation T, returning the default empty value when absent. Annotation.h:370.
     public func Get<T, R>(): R where T <: Annotation<R> {
-        if (let Some(annotation) <- annotations.get(T.GetTypeIndex())) {
+        if (let Some(annotation) <- annotations.get(T.GetAnnotationKey())) {
             return T.Extract((annotation as Annotation<R>).getOrThrow())
         }
         return T.DefaultValue()
     }
 
     public func GetAnno<T, R>(): T where T <: Annotation<R> {
-        let index = T.GetTypeIndex()
+        let index = T.GetAnnotationKey()
         if (let Some(annotation) <- annotations.get(index)) {
             return (annotation as T).getOrThrow()
         }
@@ -681,13 +688,13 @@ public class AnnotationMap {
     }
 
     // Annotation.h:432 GetAnnos().
-    public func GetAnnos(): ArrayList<(TypeIndex, AnnotationBase)> {
-        let result = ArrayList<(TypeIndex, AnnotationBase)>()
+    public func GetAnnos(): ArrayList<(AnnotationKey, AnnotationBase)> {
+        let result = ArrayList<(AnnotationKey, AnnotationBase)>()
         for ((index, annotation) in annotations) { result.add((index, annotation)) }
         return result
     }
 
-    func Snapshot(): Array<(TypeIndex, AnnotationBase)> {
+    func Snapshot(): Array<(AnnotationKey, AnnotationBase)> {
         if (IsEmpty()) { return EMPTY_ANNOTATIONS }
         return annotations.toArray()
     }
@@ -861,11 +868,10 @@ public class AnnoInfo {
 
 // Upstream Annotation.h:127: source-case identity, retained across CHIR serialization.
 public class MatchCaseId <: Annotation<Option<Int64>> {
-    private static let typeIndex = TypeIndex()
     private let id: Option<Int64>
     public init() { id = None }
     public init(value: Option<Int64>) { id = value }
-    public static func GetTypeIndex(): TypeIndex { return typeIndex }
+    public static func GetAnnotationKey(): AnnotationKey { return AnnotationKey.MATCH_CASE_ID }
     public static func DefaultValue(): Option<Int64> { return None }
 
     public static func Create(): Annotation<Option<Int64>> { return MatchCaseId() }

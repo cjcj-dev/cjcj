@@ -395,7 +395,7 @@ private class ChirLegacyBodyImport {
         }
     }
 
-    private func ImportAnnotations(entries: Array<(TypeIndex, AnnotationBase)>): Array<ArenaAnnotationSlot> {
+    private func ImportAnnotations(entries: Array<(AnnotationKey, AnnotationBase)>): Array<ArenaAnnotationSlot> {
         let encoder = ArenaAnnotationEncoder({ loc => EncodeLocation(loc) }, { ty => TypeId(ty) },
             { fn => FunctionDecl(fn) }, { gv => GlobalDecl(gv) }, { ids => StoreIds(ids) })
         return encoder.Encode(entries)
@@ -649,20 +649,12 @@ internal class ArenaAnnotationEncoder {
         this.EncodeFactoryInfo = factoryInfo
     }
 
-    func Encode(entries: Array<(TypeIndex, AnnotationBase)>): Array<ArenaAnnotationSlot> {
-        let annotations = HashMap<TypeIndex, AnnotationBase>(entries.size)
-        for ((kind, annotation) in entries) { annotations[kind] = annotation }
-        let order = [
-            NeedCheckArrayBound.GetTypeIndex(), NeedCheckCast.GetTypeIndex(),
-            DebugLocationInfoForWarning.GetTypeIndex(), GeneratedFromForIn.GetTypeIndex(),
-            IsAutoEnvClass.GetTypeIndex(), IsCapturedClassInCC.GetTypeIndex(), LinkTypeInfo.GetTypeIndex(),
-            SkipCheck.GetTypeIndex(), NeverOverflowInfo.GetTypeIndex(), EnumCaseIndex.GetTypeIndex(),
-            VirMethodOffset.GetTypeIndex(), WrappedRawMethod.GetTypeIndex(), OverrideSrcFuncType.GetTypeIndex(),
-            MatchCaseId.GetTypeIndex(), AnnoFactoryInfo.GetTypeIndex()
-        ]
+    func Encode(entries: Array<(AnnotationKey, AnnotationBase)>): Array<ArenaAnnotationSlot> {
+        let annotations = Array<Option<AnnotationBase>>(Int64(ARENA_ANNOTATION_FACTORY_INFO) + 1, repeat: None)
+        for ((key, annotation) in entries) { annotations[Int64(key.Tag())] = annotation }
         let rows = ArrayList<ArenaAnnotationSlot>(entries.size)
-        for (kind in order) {
-            if ((let Some(annotation) <- annotations.get(kind)) && (let Some(row) <- ImportAnnotation(annotation))) {
+        for (entry in annotations) {
+            if ((let Some(annotation) <- entry) && (let Some(row) <- ImportAnnotation(annotation))) {
                 rows.add(row)
             }
         }
@@ -722,7 +714,7 @@ internal class ArenaAnnotationEncoder {
     }
 }
 
-func ImportArenaAnnotations(entries: Array<(TypeIndex, AnnotationBase)>, encodeLocation: (DebugLocation) -> UInt64,
+func ImportArenaAnnotations(entries: Array<(AnnotationKey, AnnotationBase)>, encodeLocation: (DebugLocation) -> UInt64,
     functionId: (Function) -> FuncId, typeId: (Type) -> ChirTypeId,
     factoryInfo!: Option<(ArrayList<GlobalVar>) -> ArenaSpan> = None): Array<ArenaAnnotationSlot> {
     return ArenaAnnotationEncoder(encodeLocation, typeId, functionId, factoryInfo: factoryInfo).Encode(entries)
