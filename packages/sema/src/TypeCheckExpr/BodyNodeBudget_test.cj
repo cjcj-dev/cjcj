@@ -44,7 +44,6 @@ class BodyNodeBudgetTest {
         }
         @Expect(visits, Array<Int64>(sizes.size, repeat: 1))
         @Expect(largeByRound[0] <= 1 && largeByRound[1] <= 1)
-        @Expect(largeByRound[0] <= 1 || largeByRound[1] <= 1)
 
         let oversized = BodyNodeBudget([101, 1], 10, 2)
         @Assert(oversized.Claim(), Some(0))

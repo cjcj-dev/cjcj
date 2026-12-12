@@ -3,7 +3,7 @@ package cjcj::compiler_unittest
 import std.collection.*
 import std.env.*
 import cjcj::ast.*
-import cjcj::driver.{GetApplicationPath, HostTripleInfo, StringifyEnvironment}
+import cjcj::driver.{GetApplicationPath, HostTripleInfo, StringifyEnvironment, ToolID, ToolName}
 import cjcj::frontend.*
 import cjcj::option.{EnvironmentType, MockMode, OutputMode}
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
@@ -32,13 +32,16 @@ public class TestCompileResult {
     }
 }
 
-private func CompilerPathForTest(): String {
+public func ConfigureTestCompilerPaths(opts: GlobalOptions): Unit {
+    let compiler = ToolName(ToolID.CJC)
     let home = getVariable("CANGJIE_HOME") ?? ""
     if (!home.isEmpty()) {
-        return FileUtil.JoinPath(FileUtil.JoinPath(home, "bin"), "cjc")
+        opts.executablePath = FileUtil.JoinPath(FileUtil.JoinPath(home, "bin"), compiler)
+    } else {
+        opts.executablePath = GetApplicationPath(compiler, StringifyEnvironment()) ??
+            throw IllegalStateException("Set CANGJIE_HOME or add cjc to PATH to run compiler tests")
     }
-    return GetApplicationPath("cjc", StringifyEnvironment()) ??
-        throw IllegalStateException("Set CANGJIE_HOME or add cjc to PATH to run compiler tests")
+    opts.cangjieHome = FileUtil.GetDirPath(FileUtil.GetDirPath(opts.executablePath))
 }
 
 private func NewTestSourcePath(): String {
@@ -49,8 +52,7 @@ private func NewTestSourcePath(): String {
 private func ConfigureInvocation(invocation: CompilerInvocation, sourcePath: String, mockOn: Bool): Unit {
     let opts = invocation.globalOptions
     opts.srcFiles.add(sourcePath)
-    opts.executablePath = CompilerPathForTest()
-    opts.cangjieHome = FileUtil.GetDirPath(FileUtil.GetDirPath(opts.executablePath))
+    ConfigureTestCompilerPaths(opts)
     opts.host = HostTripleInfo()
     opts.target = HostTripleInfo()
     opts.outputMode = OutputMode.STATIC_LIB

@@ -321,20 +321,26 @@ async function test(options, work) {
       ],
       { cwd: tree, env },
     );
-    run(
-      cjpm,
-      [
-        'test',
-        '-j',
-        jobs,
-        '--no-color',
-        '--report-format=xml',
-        '--report-path=' + work + '/reports',
-        '--target-dir',
-        work + '/target',
-      ],
-      { cwd: tree, env },
-    );
+    // CJPM excludes members outside build-members from the workspace test run.
+    function runTests(reportDir, ...args) {
+      run(
+        cjpm,
+        [
+          'test',
+          ...args,
+          '-j',
+          jobs,
+          '--no-color',
+          '--report-format=xml',
+          '--report-path=' + reportDir,
+          '--target-dir',
+          work + '/target',
+        ],
+        { cwd: tree, env },
+      );
+    }
+    runTests(work + '/reports');
+    runTests(work + '/reports/compiler_unittest', '-m', 'packages/compiler_unittest');
   } else throw Error('unknown test mode ' + options.mode);
 }
 

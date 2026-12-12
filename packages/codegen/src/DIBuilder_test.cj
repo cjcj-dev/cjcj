@@ -53,7 +53,8 @@ class DIBuilderTest {
 
     @TestCase
     func memberScopeFollowsTargetOS(): Unit {
-        for ((os, apple) in [(OSType.LINUX, false), (OSType.DARWIN, true), (OSType.IOS, true)]) {
+        for ((os, apple) in [(OSType.LINUX, false), (OSType.WINDOWS, false),
+            (OSType.DARWIN, true), (OSType.IOS, true)]) {
             let lines = MemberIR(os)
             let definitions = lines.filter({ line => line.contains("distinct !DISubprogram(name: \"run\"") }).toArray()
             @Assert(definitions.size, 1)

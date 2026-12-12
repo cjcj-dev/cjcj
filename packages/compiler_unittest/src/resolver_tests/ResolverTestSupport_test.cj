@@ -6,7 +6,7 @@ import cjcj::frontend.*
 import cjcj::driver.HostTripleInfo
 import cjcj::option.{OutputMode, OptimizationLevel}
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
-import std.env.{getTempDirectory, getVariable}
+import std.env.getTempDirectory
 
 func ResolverTestTempDir(): String {
     return getTempDirectory().toString()
@@ -21,9 +21,7 @@ func CompileResolverSource(code: String, localMode!: Bool = false, importPath!: 
     let _ = FileUtil.WriteToFile(path, code)
     let invocation = CompilerInvocation()
     let opts = invocation.globalOptions
-    let home = getVariable("CANGJIE_HOME").getOrThrow()
-    opts.cangjieHome = home
-    opts.executablePath = home + "/bin/cjc"
+    ConfigureTestCompilerPaths(opts)
     opts.host = HostTripleInfo()
     opts.target = HostTripleInfo()
     if (jobs > 0u64) { opts.jobs.hasValue = true; opts.jobs.value = jobs }
