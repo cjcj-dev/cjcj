@@ -237,8 +237,12 @@ class ArenaClosureInlinePerfTest {
         ArenaFunctionInline(f.pkg).RunOnPackage()
 
         let calls = f.Instructions(caller, ExprKind.APPLY)
-        @Expect(calls.filter({ call => caller.ReadValue(caller.Operand(call, 0)).meta == target.FunctionId() }).size, 2)
-        @Expect(calls.filter({ call => caller.ReadValue(caller.Operand(call, 0)).meta == helper.FunctionId() }).size, 1)
+        @Assert(calls.size, 1)
+        @Expect(caller.ReadValue(caller.Operand(calls[0], 0)).meta, helper.FunctionId())
+        let writes = f.Instructions(caller, ExprKind.INTRINSIC).filter({ expr =>
+            caller.WordAt(caller.Payload(expr), 1) == UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_SET))
+        })
+        @Expect(writes.size, 2)
         ChirArenaVerifier.Verify(caller)
     }
 
@@ -266,9 +270,13 @@ class ArenaClosureInlinePerfTest {
             ArenaFunctionInline(f.pkg).RunOnPackage()
 
             let calls = f.Instructions(caller, ExprKind.APPLY)
-            @Assert(calls.size, 1)
-            @Expect(caller.ReadValue(caller.Operand(calls[0], 0)).meta,
-                if (known) { target.FunctionId() } else { helper.FunctionId() })
+            if (known) {
+                @Expect(calls.size, 0)
+                @Expect(f.Instructions(caller, ExprKind.ADD).size, 42)
+            } else {
+                @Assert(calls.size, 1)
+                @Expect(caller.ReadValue(caller.Operand(calls[0], 0)).meta, helper.FunctionId())
+            }
             ChirArenaVerifier.Verify(caller)
         }
     }
@@ -424,7 +432,7 @@ class ArenaClosureInlinePerfTest {
     }
 
     @TestCase
-    func repeatedHelperParameterStaysLifted(): Unit {
+    func repeatedHelperParameterInlinesBothCalls(): Unit {
         let f = ClosureInlineFixture()
         let (helper, helperEntry, params) = f.Function("applyTwice", [f.callback, f.int], f.int)
         let first = f.Value(helper, helperEntry, ExprKind.APPLY, params, f.int, payload: inlineApply)
@@ -440,9 +448,10 @@ class ArenaClosureInlinePerfTest {
         f.Run()
 
         @Assert(f.Instructions(caller, ExprKind.LAMBDA).size, 0)
-        @Expect(f.Instructions(caller, ExprKind.APPLY).size, 1)
+        @Expect(f.Instructions(caller, ExprKind.APPLY).size, 0)
+        @Expect(f.Instructions(caller, ExprKind.ADD).size, 2)
         @Expect(f.Instructions(helper, ExprKind.INVOKE).size, 2)
-        @Expect(f.LambdaEnvironments().size, 1)
+        @Expect(f.LambdaEnvironments().size, 0)
     }
 
     private func CheckCallbackMethod(readsThis: Bool): Unit {

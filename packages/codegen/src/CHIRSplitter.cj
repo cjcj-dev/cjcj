@@ -314,8 +314,9 @@ private func BodyExprNum(body: ChirFuncArena): Int64 {
 
 private func CollectDefinedFuncInfos(pkg: Package, arenaPackage: ChirArenaPackage): ArrayList<DefinedFuncInfo> {
     let result = ArrayList<DefinedFuncInfo>()
+    let imported = arenaPackage.codegenSourceImports
     for (fn in pkg.GetGlobalFunctionsRef()) {
-        if (let Some(body) <- GetExecutableArenaBody(arenaPackage, fn)) {
+        if ((let Some(body) <- GetExecutableArenaBody(arenaPackage, fn)) && !imported.contains(body.FunctionId())) {
             result.add(DefinedFuncInfo(fn, body, BodyExprNum(body)))
         }
     }
@@ -327,9 +328,12 @@ private func HasExecutableBody(fn: Function, arenaPackage: ChirArenaPackage): Bo
 }
 
 func CodeGenDefinedFunctions(pkg: Package, arenaPackage: ChirArenaPackage): ArrayList<Function> {
+    let imported = arenaPackage.codegenSourceImports
     let result = ArrayList<Function>()
-    for (fn in pkg.GetGlobalFunctionsRef() where HasExecutableBody(fn, arenaPackage)) {
-        result.add(fn)
+    for (fn in pkg.GetGlobalFunctionsRef()) {
+        if ((let Some(body) <- GetExecutableArenaBody(arenaPackage, fn)) && !imported.contains(body.FunctionId())) {
+            result.add(fn)
+        }
     }
     return result
 }
@@ -359,6 +363,7 @@ public class CHIRSplitter {
             idx++
         }
         SplitCHIRFuncs(packages, definedFuncs)
+        AddSourceImports(packages)
         SplitCHIRClasses(packages)
         SplitCHIREnums(packages)
         SplitCHIRStructs(packages)
@@ -385,6 +390,41 @@ public class CHIRSplitter {
             for (i in 0..packages.size) { packages[i].subCHIRPackageIdx = i }
         }
         return packages
+    }
+
+    private func AddSourceImports(packages: ArrayList<SubCHIRPackage>): Unit {
+        let arena = cgPkgCtx.arenaSymbols.pkg
+        let types = arena.typeArena
+        let sourceImports = arena.codegenSourceImports
+        if (sourceImports.isEmpty()) { return }
+        let shells = HashMap<FuncId, Function>()
+        for (fn in cgPkgCtx.GetCHIRPackage().GetGlobalFunctionsRef()) {
+            if ((let Some(id) <- arena.FindFunctionId(fn)) && sourceImports.contains(id) &&
+                arena.GetBody(id).isSome() && types.strings.Lookup(fn.GetIdentifier()) == Some(types.ReadFunction(id).name)) {
+                shells[id] = fn
+            }
+        }
+        if (shells.isEmpty()) { return }
+        for (part in packages) {
+            let callers = part.chirFuncs.clone()
+            callers.add(all: part.chirImportedInlineFuncs)
+            for (caller in callers) {
+                let body = GetExecutableArenaBody(arena, caller) ?? continue
+                for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
+                    let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+                    if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { continue }
+                    let value = body.Operand(expr, 0)
+                    if (ArenaValueTag(value) != ARENA_FUNCTION) { continue }
+                    let id = body.ReadValue(value).meta
+                    let fn = shells.get(id) ?? continue
+                    let (name, _) = body.ValueNames(value)
+                    if (name != ARENA_INVALID_ID && name != types.ReadFunction(id).name) { continue }
+                    if (part.AddImportedInlineFunc(fn)) {
+                        part.importedExprNum += FunctionExprNum(fn)
+                    }
+                }
+            }
+        }
     }
 
     private static func ComputeAdaptiveSplitNumFromStats(options: GlobalOptions, bodyFuncCount: Int64,

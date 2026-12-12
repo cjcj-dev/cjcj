@@ -105,7 +105,6 @@ public class ArenaFunctionInline {
     private let policy: ArenaInlinePolicy
     private let forced: HashSet<FuncId>
     private let frozen: HashSet<FuncId>
-    private let tinyMethods = HashSet<FuncId>()
     private let effects = ArenaOptEffectMap()
     private let concreteTypes: Array<Bool>
     private let graph: ArenaCallGraph
@@ -123,26 +122,22 @@ public class ArenaFunctionInline {
     }
 
     public func GetEffectMap(): ArenaOptEffectMap { effects }
-    public func GetTinyMethods(): HashSet<FuncId> { tinyMethods }
 
     public func RunOnPackage(): Int64 {
         let types = pkg.typeArena
         let bodies = pkg.SnapshotBodies()
         let preserve = Array<Bool>(Int64(types.FunctionCount()), repeat: false)
-        let small = Array<Bool>(preserve.size, repeat: false)
         types.WithReadOnlyTypes({ =>
             ArenaForEachFunction(pkg, jobs, { id, body =>
-                let row = types.ReadFunction(id)
                 preserve[Int64(id)] = HasThrowBoundary(id, body)
-                small[Int64(id)] = row.owner != ARENA_INVALID_ID && row.kind == UInt8(FuncKindIndex(FuncKind.DEFAULT)) &&
-                    !ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.STATIC) && FitsInlineSize(body, 8, countDebug: false)
             })
         })
         for (i in 0..preserve.size) {
             if (preserve[i]) { ArenaSetFuncAttr(types, UInt32(i), Attribute.NO_INLINE) }
-            if (small[i]) { tinyMethods.add(UInt32(i)) }
         }
 
+        let finished = Array<Bool>(preserve.size, repeat: false)
+        let allowTransitive = enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.O2)
         var changed = 0i64
         for (wave in InlineWaves(preserve.size)) {
             let ids = ArrayList<FuncId>()
@@ -165,19 +160,23 @@ public class ArenaFunctionInline {
                     return
                 }
                 var budgetCount = 0i64
-                // A copied Array constructor exposes the callback loop only after substitution.
-                // Revisit those helper calls without chasing arbitrary newly direct call edges.
-                let originalEnd = body.ExprCount()
                 var expr = 0u32
-                while (expr < body.ExprCount()) {
-                    let current = expr
-                    expr++
-                    if (current >= originalEnd && !IsArrayInitializerCall(body, current)) { continue }
-                    let (didInline, counted) = TryInlineInternal(body, current, budgetCount, false,
-                        localEffects: Some(local), waveBodies: Some(bodies))
-                    if (didInline) {
-                        results[index]++
-                        if (counted) { budgetCount++ }
+                var transitive = 0i64
+                for (depth in 0..3) {
+                    let end = body.ExprCount()
+                    if (expr == end) { break }
+                    while (expr < end) {
+                        let current = expr
+                        expr++
+                        if (depth != 0 && (transitive >= 32 ||
+                            !CanRevisit(body, current, finished, allowTransitive))) { continue }
+                        let (didInline, counted) = TryInlineInternal(body, current, budgetCount, false,
+                            localEffects: Some(local), waveBodies: Some(bodies))
+                        if (didInline) {
+                            results[index]++
+                            if (counted) { budgetCount++ }
+                            if (depth != 0) { transitive++ }
+                        }
                     }
                 }
                 outlines[index] = FindThrowConstructions(id, body)
@@ -217,8 +216,10 @@ public class ArenaFunctionInline {
                     ArenaOptClearWirePredecessors(pkg, body)
                 }
                 changed += results[i]
+                finished[Int64(id)] = true
             }
         }
+        if (changed != 0) { pkg.MarkGlobalUsesDirty() }
         return changed
     }
 
@@ -243,20 +244,6 @@ public class ArenaFunctionInline {
     func TryInline(body: ChirFuncArena, expr: ExprId, count!: Int64 = 0, force!: Bool = false,
         localEffects!: Option<ArenaOptEffectMap> = None): Bool {
         TryInlineInternal(body, expr, count, force, localEffects: localEffects)[0]
-    }
-
-    // Account for the body after inlining its dependencies as well as the
-    // original accessor size. Only the newly devirtualized edge is revisited.
-    func TryInlineDevirtualizedTiny(body: ChirFuncArena, expr: ExprId, original: HashSet<FuncId>,
-        localEffects: ArenaOptEffectMap): Bool {
-        if (body.IsDeleted(expr)) { return false }
-        let callee = body.Operand(expr, 0)
-        if (ArenaValueTag(callee) != ARENA_FUNCTION) { return false }
-        let target = body.ReadValue(callee).meta
-        if (!original.contains(target)) { return false }
-        let source = pkg.GetBody(target) ?? return false
-        return FitsInlineSize(source, 64, countDebug: false) &&
-            TryInline(body, expr, force: true, localEffects: Some(localEffects))
     }
 
     private func TryInlineInternal(body: ChirFuncArena, expr: ExprId, count: Int64, force: Bool,
@@ -615,7 +602,7 @@ public class ArenaFunctionInline {
             case ("std.core", "Rune") => name == "utf8Size"
             case ("std.core", "String") => name == "[]"
             case ("std.collection", "ArrayList") =>
-                ["init", "get", "set", "append", "[]", "checkRange", "remove"].contains(name)
+                ["init", "get", "set", "add", "[]", "checkRange", "remove"].contains(name)
             case ("std.collection", "HashSet") => name == "==" || name == "!="
             case _ => false
         }
@@ -636,7 +623,7 @@ public class ArenaFunctionInline {
                 }
             }
         }
-        return FitsInlineSize(body, threshold)
+        return FitsInlineSize(body, threshold, countDebug: false)
     }
 
     private func FitsInlineSize(body: ChirFuncArena, threshold: Int64, countDebug!: Bool = true): Bool {
@@ -650,13 +637,18 @@ public class ArenaFunctionInline {
         return true
     }
 
-    private func IsArrayInitializerCall(body: ChirFuncArena, expr: ExprId): Bool {
+    private func CanRevisit(body: ChirFuncArena, expr: ExprId, finished: Array<Bool>, automatic: Bool): Bool {
         if (body.IsDeleted(expr)) { return false }
         let kind = ArenaKind(body, expr)
         if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return false }
         let callee = body.Operand(expr, 0)
-        return ArenaValueTag(callee) == ARENA_FUNCTION && ArenaOptFunctionNamed(body.Types(),
-            body.Types().ReadFunction(body.ReadValue(callee).meta), "std.core", "", "arrayInitByFunction")
+        if (ArenaValueTag(callee) != ARENA_FUNCTION) { return false }
+        let target = body.ReadValue(callee).meta
+        // Substitution can expose edges absent from the original call graph.
+        // A previous wave has finished writing any body this worker reads.
+        return Int64(target) < finished.size && finished[Int64(target)] &&
+            (automatic || ArenaOptFunctionNamed(body.Types(), body.Types().ReadFunction(target),
+                "std.core", "", "arrayInitByFunction"))
     }
 
     private func HasDirectCallback(body: ChirFuncArena, caller: ChirFuncArena, call: ExprId): Bool {
@@ -1155,6 +1147,7 @@ class ArenaInlineExpansion {
                 }
                 else { ExprKind.TRY_APPLY }
             case ExprKind.INVOKE => ExprKind.TRY_INVOKE
+            case ExprKind.INTRINSIC => ArenaInlineIntrinsicThrowingForm(body, expr)
             case ExprKind.ALLOCATE =>
                 let raw = UInt32(body.WordAt(body.Payload(expr), 0))
                 let allocated = if (substitute) { ArenaOptSubstitute(types, raw, bindings) } else { raw }
@@ -1194,8 +1187,22 @@ class ArenaInlineExpansion {
                 ExprKind.AND | ExprKind.OR | ExprKind.LOAD | ExprKind.STORE | ExprKind.GET_ELEMENT_REF |
                 ExprKind.STORE_ELEMENT_REF | ExprKind.CONSTANT | ExprKind.DEBUGEXPR |
                 ExprKind.TUPLE | ExprKind.FIELD | ExprKind.INSTANCEOF |
+                ExprKind.BOX | ExprKind.UNBOX_TO_VALUE | ExprKind.UNBOX_TO_REF |
+                ExprKind.CAST_TO_CONCRETE | ExprKind.CAST_TO_GENERIC |
                 ExprKind.GET_EXCEPTION | ExprKind.START_REGION | ExprKind.END_REGION => kind
             case _ => ExprKind.INVALID
         }
+    }
+}
+
+func ArenaInlineIntrinsicThrowingForm(body: ChirBodyReader, expr: ExprId): ExprKind {
+    return match (ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(expr), 1)))) {
+        case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_SET | IntrinsicKind.VARRAY_GET |
+            IntrinsicKind.VARRAY_SET => ExprKind.TRY_INTRINSIC
+        case IntrinsicKind.ARRAY_SIZE | IntrinsicKind.ARRAY_GET_UNCHECKED |
+            IntrinsicKind.ARRAY_SET_UNCHECKED | IntrinsicKind.ARRAY_GET_REF_UNCHECKED |
+            IntrinsicKind.ARRAY_ACQUIRE_RAW_DATA | IntrinsicKind.ARRAY_RELEASE_RAW_DATA |
+            IntrinsicKind.BEGIN_CATCH => ExprKind.INTRINSIC
+        case _ => ExprKind.INVALID
     }
 }

@@ -8,6 +8,7 @@ import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::option.MockMode
 
 private let MAX_INLINE_NODE_NUMBER: Int64 = 32
+private let MAX_AUTO_INLINE_NODE_NUMBER: Int64 = 48
 private let MAIN_INVOKE_NAME: String = "$mainInvoke"
 private let TEST_ENTRY_NAME: String = "$test.entry"
 private let CPOINTER_NAME: String = "CPointer"
@@ -32,15 +33,16 @@ private func CanExportForInline(fd: FuncDecl): Bool {
     return checkFd.IsExportedDecl() && outerExported
 }
 
-private func CanCountedRefExprOrMemberExpr(expr: Expr): Bool {
+private func CanCountedRefExprOrMemberExpr(expr: Expr, localPackage: Option<String>): Bool {
     if (let Some(target) <- expr.GetTarget()) {
+        let local = !target.TestAttr(Attribute.IMPORTED) && localPackage == Some(target.fullPackageName)
         if (target.astKind == ASTKind.VAR_DECL) {
-            if (target.TestAttr(Attribute.GLOBAL) && !target.IsExportedDecl()) {
+            if (target.TestAttr(Attribute.GLOBAL) && !target.IsExportedDecl() && !local) {
                 return false
             }
             if (target.TestAttr(Attribute.STATIC)) {
                 if (let Some(outer) <- target.outerDecl) {
-                    if (outer.IsNominalDecl() && (!outer.IsExportedDecl() || !target.IsExportedDecl())) {
+                    if (outer.IsNominalDecl() && (!outer.IsExportedDecl() || (!target.IsExportedDecl() && !local))) {
                         return false
                     }
                 }
@@ -50,7 +52,8 @@ private func CanCountedRefExprOrMemberExpr(expr: Expr): Bool {
                 if (funcDecl.TestAttr(Attribute.INTRINSIC)) {
                     return true
                 }
-                if (IsExternalForeign(funcDecl) || funcDecl.TestAttr(Attribute.C) || !CanExportForInline(funcDecl)) {
+                if (IsExternalForeign(funcDecl) || funcDecl.TestAttr(Attribute.C) ||
+                    (!local && !CanExportForInline(funcDecl))) {
                     return false
                 }
             }
@@ -108,8 +111,9 @@ private func ContainsInternalType(ty: Option<Ty>): Bool {
     return true
 }
 
-private func CountNodeNumber(expr: Expr, state: InlineDecision): VisitAction {
-    if (state.nodeNum >= MAX_INLINE_NODE_NUMBER) {
+private func CountNodeNumber(expr: Expr, state: InlineDecision, localPackage: Option<String>): VisitAction {
+    let budget = if (localPackage.isSome()) { MAX_AUTO_INLINE_NODE_NUMBER } else { MAX_INLINE_NODE_NUMBER }
+    if (state.nodeNum >= budget) {
         state.result = false
         return VisitAction.STOP_NOW
     }
@@ -123,12 +127,12 @@ private func CountNodeNumber(expr: Expr, state: InlineDecision): VisitAction {
     if (expr.astKind == ASTKind.BLOCK) {
         return VisitAction.WALK_CHILDREN
     }
-    if (expr.astKind == ASTKind.LAMBDA_EXPR) {
+    if (expr.astKind == ASTKind.LAMBDA_EXPR && localPackage.isNone()) {
         state.result = false
         return VisitAction.STOP_NOW
     }
     if (expr.astKind == ASTKind.REF_EXPR || expr.astKind == ASTKind.MEMBER_ACCESS) {
-        if (!CanCountedRefExprOrMemberExpr(expr)) {
+        if (!CanCountedRefExprOrMemberExpr(expr, localPackage)) {
             state.result = false
             return VisitAction.STOP_NOW
         }
@@ -139,36 +143,18 @@ private func CountNodeNumber(expr: Expr, state: InlineDecision): VisitAction {
     return VisitAction.WALK_CHILDREN
 }
 
-public func IsInlineFunction(fd: FuncDecl): Bool {
-    if (!CanExportForInline(fd)) {
+public func IsInlineFunction(fd: FuncDecl, automatic!: Bool = false): Bool {
+    if (fd.TestAnyAttr(Attribute.IMPORTED, Attribute.GENERIC_INSTANTIATED, Attribute.MACRO_FUNC) ||
+        fd.TestAnyAttr(Attribute.ENUM_CONSTRUCTOR, Attribute.ABSTRACT) || IsStaticInitializer(fd) || fd.IsFinalizer()) {
         return false
     }
-    if (fd.TestAnyAttr(Attribute.ENUM_CONSTRUCTOR, Attribute.CONSTRUCTOR)) {
+    if (!automatic && !IsLegacyInlineCandidate(fd)) {
         return false
-    }
-    if (let Some(propDecl) <- fd.propDecl) {
-        if (!propDecl.HasAnno(AstAnnotationKind.FROZEN) && !propDecl.isConst) {
-            return false
-        }
-    } else if (let Some(owner) <- fd.ownerFunc) {
-        if (!owner.HasAnno(AstAnnotationKind.FROZEN) && !owner.isConst) {
-            return false
-        }
-    } else if (!fd.isFrozen && !fd.isConst) {
-        return false
-    }
-    if (let Some(ownerFunc) <- fd.ownerFunc) {
-        if (ownerFunc.TestAttr(Attribute.CONSTRUCTOR)) {
-            return false
-        }
     }
     if (fd.TestAttr(Attribute.C) || IsExternalForeign(fd)) {
         return false
     }
     if (fd.TestAttr(Attribute.OPEN) || fd.TestAttr(Attribute.INTRINSIC)) {
-        return false
-    }
-    if (fd.TestAttr(Attribute.ABSTRACT) && (fd.isGetter || fd.isSetter)) {
         return false
     }
     if (fd.TestAttr(Attribute.MAIN_ENTRY) || fd.identifier == MAIN_INVOKE_NAME || fd.identifier == TEST_ENTRY_NAME) {
@@ -179,8 +165,9 @@ public func IsInlineFunction(fd: FuncDecl): Bool {
             return false
         }
     }
-    if (let Some(body) <- fd.funcBody) {
+    if ((let Some(body) <- fd.funcBody) && body.body.isSome()) {
         let state = InlineDecision()
+        let localPackage: Option<String> = if (automatic) { Some(fd.fullPackageName) } else { None }
         let walker = Walker(body, visitPre: { curNode: Node =>
             if (let Some(arg) <- (curNode as FuncArg)) {
                 if (arg.TestAttr(Attribute.HAS_INITIAL)) {
@@ -188,9 +175,9 @@ public func IsInlineFunction(fd: FuncDecl): Bool {
                 }
             }
             if (let Some(expr) <- (curNode as Expr)) {
-                return CountNodeNumber(expr, state)
+                return CountNodeNumber(expr, state, localPackage)
             }
-            if (curNode.astKind == ASTKind.FUNC_DECL && !curNode.TestAttr(Attribute.HAS_INITIAL)) {
+            if (!automatic && curNode.astKind == ASTKind.FUNC_DECL && !curNode.TestAttr(Attribute.HAS_INITIAL)) {
                 state.result = false
                 return VisitAction.STOP_NOW
             }
@@ -202,29 +189,37 @@ public func IsInlineFunction(fd: FuncDecl): Bool {
     return false
 }
 
-private func CheckDefaultParameterFunctionIsInline(fd: FuncDecl): Unit {
-    let params = fd.funcBody.getOrThrow().paramLists[0].params
-    for (param in params) {
+private func IsLegacyInlineCandidate(fd: FuncDecl): Bool {
+    if (!CanExportForInline(fd) || fd.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.GENERIC)) {
+        return false
+    }
+    if (let Some(propDecl) <- fd.propDecl) {
+        return propDecl.HasAnno(AstAnnotationKind.FROZEN) || propDecl.isConst
+    }
+    if (let Some(owner) <- fd.ownerFunc) {
+        return !owner.TestAttr(Attribute.CONSTRUCTOR) && (owner.HasAnno(AstAnnotationKind.FROZEN) || owner.isConst)
+    }
+    return fd.isFrozen || fd.isConst
+}
+
+public func ProcessFuncDeclWithInline(fd: FuncDecl, automatic!: Bool = false): Unit {
+    if (fd.isInline || !IsInlineFunction(fd, automatic: automatic)) { return }
+    fd.isInline = true
+    let body = fd.funcBody.getOrThrow()
+    if (body.paramLists.isEmpty()) { return }
+    for (param in body.paramLists[0].params) {
         if (let Some(desugarDecl) <- param.desugarDecl) {
-            desugarDecl.isInline = desugarDecl.ownerFunc.getOrThrow().isInline
+            desugarDecl.isInline = true
         }
     }
 }
 
-public func ProcessFuncDeclWithInline(fd: FuncDecl): Unit {
-    if (fd.TestAttr(Attribute.GENERIC) || fd.TestAttr(Attribute.MACRO_FUNC)) {
-        return
-    }
-    fd.isInline = IsInlineFunction(fd)
-    if (CanExportForInline(fd) && !fd.TestAttr(Attribute.GENERIC) && !fd.TestAttr(Attribute.COMPILER_ADD)) {
-        CheckDefaultParameterFunctionIsInline(fd)
-    }
-}
-
-public func CheckFuncDeclIsInline(pkg: Package): Unit {
+public func CheckFuncDeclIsInline(pkg: Package, automatic!: Bool = false): Unit {
     let walker = Walker(pkg, visitPre: { curNode: Node =>
         if (let Some(funcDecl) <- (curNode as FuncDecl)) {
-            ProcessFuncDeclWithInline(funcDecl)
+            if (IsGlobalOrMember(funcDecl) && CanExportForInline(funcDecl)) {
+                ProcessFuncDeclWithInline(funcDecl, automatic: automatic)
+            }
             return VisitAction.SKIP_CHILDREN
         }
         if (curNode.astKind == ASTKind.VAR_DECL || curNode.astKind == ASTKind.INTERFACE_DECL) {
@@ -282,7 +277,7 @@ public func CheckInlineFunctionsForPackages(pkgs: ArrayList<Package>, opts: Opti
     }
     for (pkg in pkgs) {
         if (!pkg.TestAttr(Attribute.IMPORTED) && !pkg.isMacroPackage) {
-            CheckFuncDeclIsInline(pkg)
+            CheckFuncDeclIsInline(pkg, automatic: opts.IsCHIROptimizationLevelOverO2())
         }
     }
     for (pkg in pkgs) {

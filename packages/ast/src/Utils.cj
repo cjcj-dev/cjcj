@@ -719,10 +719,19 @@ public func IsMemberVarShouldBeSrcExported(vd: VarDecl): Bool {
     }
     if (let Some(outer) <- vd.outerDecl) {
         if (let Some(structDecl) <- (outer as StructDecl)) {
-            return structDecl.HasConstOrFrozenInit()
+            return structDecl.HasConstOrFrozenInit() || HasInlineInit(structDecl)
         }
         if (let Some(classDecl) <- (outer as ClassDecl)) {
-            return classDecl.HasConstOrFrozenInit()
+            return classDecl.HasConstOrFrozenInit() || HasInlineInit(classDecl)
+        }
+    }
+    return false
+}
+
+private func HasInlineInit(owner: InheritableDecl): Bool {
+    for (member in owner.GetMemberDecls()) {
+        if (IsInstanceConstructor(member) && (let Some(fn) <- (member as FuncDecl)) && fn.isInline) {
+            return true
         }
     }
     return false

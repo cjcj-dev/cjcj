@@ -585,7 +585,7 @@ public func IsSizeTrustedInCompileUnit(cgMod: CGModule, chirTy: Type): Bool {
     let classDef = (chirTy as ClassType).getOrThrow().GetClassDef()
     let typePackageName = classDef.GetPackageName()
     let compileUnitPkgName = cgMod.GetCGContext().GetCHIRPackage().GetName()
-    CJC_ASSERT(!typePackageName.isEmpty() && !compileUnitPkgName.isEmpty())
+    if (typePackageName.isEmpty() || compileUnitPkgName.isEmpty()) { return false }
     var pos: Int64 = 0
     var ch = typePackageName[pos]
     while (ch == compileUnitPkgName[pos]) {

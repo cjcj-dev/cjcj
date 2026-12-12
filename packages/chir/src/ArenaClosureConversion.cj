@@ -8,6 +8,10 @@ import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 // All executable state stays in the arena. The package owns the generated
 // declaration rows and the original lambda signatures used by debug emission.
 public class ArenaClosureConversion {
+    public static func InlineEarly(pkg: ChirArenaPackage, opts: GlobalOptions, jobs: Int64): Unit {
+        ArenaClosureConversionPass(pkg, opts, jobs).InlineEarly()
+    }
+
     public static func RunOnPackage(pkg: ChirArenaPackage, opts!: GlobalOptions = GlobalOptions(),
         jobs!: Int64 = 0): ArenaClosureConversionResult {
         let workers = if (jobs > 0) {
@@ -204,6 +208,27 @@ private class ArenaClosureConversionPass {
         } else {
             RunPassWorkers(count, jobs, { _ => body })
         }
+    }
+
+    func InlineEarly(): Unit {
+        let count = types.FunctionCount()
+        let bodies = pkg.SnapshotBodies()
+        mutated = Array<Bool>(Int64(count), repeat: false)
+        let hasLambda = Array<Bool>(Int64(count), repeat: false)
+        RunParallel(bodies.size, { i =>
+            if (Skip(UInt32(i))) { return }
+            let body = bodies[i] ?? return;
+            for (expr in 0..body.ExprCount()) {
+                if (!body.IsDeleted(expr) && body.ReadExpr(expr).kind == ccLambdaKind) {
+                    hasLambda[i] = true
+                    break
+                }
+            }
+        })
+        InlineLambdas(count, bodies, hasLambda, Array<Option<ArrayList<ExprId>>>(Int64(count), repeat: None))
+        RunParallel(bodies.size, { i =>
+            if (mutated[i]) { bodies[i].getOrThrow().Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault()) }
+        })
     }
 
     func Run(): ArenaClosureConversionResult {
@@ -906,20 +931,20 @@ private class ArenaClosureConversionPass {
 
     // Count operand occurrences, including repeated arguments of the same call.
     // A use in a different group could run in a closure or on another thread.
-    private func SingleCall(body: ChirFuncArena, value: ValId, group: GroupId): ExprId {
-        if (IsReturnSlot(body, value)) { return ARENA_INVALID_ID }
-        var call = ARENA_INVALID_ID
+    private func CallSites(body: ChirFuncArena, value: ValId, group: GroupId): Option<ArrayList<ExprId>> {
+        if (IsReturnSlot(body, value)) { return None }
+        let calls = ArrayList<ExprId>()
         for (i in 0..body.ReadValue(value).userLen) {
             let user = body.User(value, i)
             let kind = ArenaKind(body, user)
             if (kind == ExprKind.DEBUGEXPR) { continue }
-            if (call != ARENA_INVALID_ID || !DirectCall(kind) ||
+            if (calls.size == 4 || calls.contains(user) || !DirectCall(kind) ||
                 body.ReadBlock(body.ReadLink(user).parent).group != group || Word(body, user, 2) != 0) {
-                return ARENA_INVALID_ID
+                return None
             }
-            call = user
+            calls.add(user)
         }
-        return call
+        return Some(calls)
     }
 
     private func IsReturnSlot(body: ChirFuncArena, value: ValId): Bool {
@@ -943,10 +968,11 @@ private class ArenaClosureConversionPass {
         let lambdaGroup = body.IdAt(body.OwnedGroups(lambda), 0)
         let lambdaBlock = body.ReadLink(lambda).parent
         let outer = body.ReadBlock(lambdaBlock).group
-        let call = SingleCall(body, value, outer)
-        if (call == ARENA_INVALID_ID) { return TryEraseUnusedLambda(body, lambda, value, lambdaGroup) }
+        let calls = CallSites(body, value, outer) ?? return TryEraseUnusedLambda(body, lambda, value, lambdaGroup)
+        if (calls.isEmpty()) { return TryEraseUnusedLambda(body, lambda, value, lambdaGroup) }
         if (ArenaHasAttr(body.ValueAttributes(body.ReadGroup(lambdaGroup).value), Attribute.NO_INLINE)) { return false }
 
+        let call = calls[0]
         let callee = body.Operand(call, 0)
         let captures = HashMap<ValId, ValId>()
         for (capture in CollectCaptures(body, lambdaGroup, value, ArrayList<GroupId>())) {
@@ -954,14 +980,17 @@ private class ArenaClosureConversionPass {
         }
         let lambdaReturn = CallReturn(sig)
         if (ArenaOptKind(types, StripRefs(lambdaReturn), TypeKind.TYPE_NOTHING)) { return false }
-        let outerHandler = ArenaKind(body, call) == ExprKind.TRY_APPLY
         if (callee == value) {
-            if (!InlineCompatible(body, lambdaGroup, body, call, lambdaReturn, outerHandler)) {
-                return false
+            if (calls.size > 1 && Expressions(body, lambdaGroup).size > 32) { return false }
+            for (site in calls) {
+                if (body.Operand(site, 0) != value || !InlineCompatible(body, lambdaGroup, body, site,
+                    lambdaReturn, ArenaKind(body, site) == ExprKind.TRY_APPLY)) { return false }
             }
             EnsureUnfrozen(body)
-            InlineGroup(body, lambdaGroup, body, call, lambdaReturn, captures)
+            for (site in calls) { InlineGroup(body, lambdaGroup, body, site, lambdaReturn, captures) }
         } else {
+            if (calls.size != 1) { return false }
+            let outerHandler = ArenaKind(body, call) == ExprKind.TRY_APPLY
             let ret = types.ReadType(StripRefs(lambdaReturn))
             if (ret.kind == ccClassKind) {
                 let def = types.ReadDefinition(ret.defId)
@@ -985,19 +1014,23 @@ private class ArenaClosureConversionPass {
                 fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
                 fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY))) { return false }
             let method = fn.owner != ARENA_INVALID_ID
-            if (method && (types.ReadDefinition(fn.owner).genericParams.len != 0 ||
-                fn.kind != UInt8(FuncKindIndex(FuncKind.DEFAULT)))) { return false }
+            if (method && fn.kind != UInt8(FuncKindIndex(FuncKind.DEFAULT)) &&
+                fn.kind != UInt8(FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR)) &&
+                fn.kind != UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) &&
+                fn.kind != UInt8(FuncKindIndex(FuncKind.PRIMAL_STRUCT_CONSTRUCTOR)) &&
+                fn.kind != UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR))) { return false }
             let helperParams = ArenaOptParameters(helper, helper.ReadGroup(helperGroup))
             if (UInt32(helperParams.size) + 1 != body.FirstSuccessor(call)) { return false }
             var index = 1u32
             while (index < body.FirstSuccessor(call) && body.Operand(call, index) != value) { index++ }
             if (index == body.FirstSuccessor(call)) { return false }
             let formal = helperParams[Int64(index - 1)]
-            let callback = SingleCall(helper, formal, helperGroup)
-            if (callback == ARENA_INVALID_ID || helper.Operand(callback, 0) != formal) { return false }
-            let callbackHandler = outerHandler || ArenaKind(helper, callback) == ExprKind.TRY_APPLY
-            if (!InlineCompatible(body, lambdaGroup, helper, callback, lambdaReturn, callbackHandler)) {
-                return false
+            let callbacks = CallSites(helper, formal, helperGroup) ?? return false
+            if (callbacks.isEmpty() || (callbacks.size > 1 && Expressions(body, lambdaGroup).size > 32)) { return false }
+            for (callback in callbacks) {
+                let callbackHandler = outerHandler || ArenaKind(helper, callback) == ExprKind.TRY_APPLY
+                if (helper.Operand(callback, 0) != formal ||
+                    !InlineCompatible(body, lambdaGroup, helper, callback, lambdaReturn, callbackHandler)) { return false }
             }
             let helperReturn = CallReturn(fn.signature)
             if (!InlineCompatible(helper, helperGroup, body, call, helperReturn, outerHandler)) {
@@ -1017,10 +1050,11 @@ private class ArenaClosureConversionPass {
                 EnsureUnfrozen(body)
                 InlineGroup(helper, helperGroup, body, call, helperReturn, HashMap<ValId, ValId>())
             }
-            let expandedCall = SingleCall(body, value, outer)
-            ArenaRequire(expandedCall != ARENA_INVALID_ID && body.Operand(expandedCall, 0) == value,
-                "inlined helper must use its callback exactly once")
-            InlineGroup(body, lambdaGroup, body, expandedCall, lambdaReturn, captures)
+            let expandedCalls = CallSites(body, value, outer).getOrThrow()
+            ArenaRequire(expandedCalls.size == callbacks.size, "inlined helper changed its callback uses")
+            for (site in expandedCalls) {
+                InlineGroup(body, lambdaGroup, body, site, lambdaReturn, captures)
+            }
         }
         for (user in Users(body, value)) {
             ArenaRequire(ArenaKind(body, user) == ExprKind.DEBUGEXPR, "inlined lambda still has a runtime user")
@@ -1195,15 +1229,7 @@ private class ArenaClosureConversionPass {
                 if (ArenaOptKind(types, ty, TypeKind.TYPE_CLASS)) { ExprKind.TRY_ALLOCATE }
                 else if (HasGenerics(ty)) { ExprKind.INVALID }
                 else { kind }
-            case ExprKind.INTRINSIC =>
-                match (ArenaIntrinsicKind(UInt16(Word(body, expr, 1)))) {
-                    case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_SET | IntrinsicKind.VARRAY_GET |
-                        IntrinsicKind.VARRAY_SET => ExprKind.TRY_INTRINSIC
-                    case IntrinsicKind.ARRAY_SIZE | IntrinsicKind.ARRAY_GET_UNCHECKED |
-                        IntrinsicKind.ARRAY_SET_UNCHECKED | IntrinsicKind.ARRAY_GET_REF_UNCHECKED |
-                        IntrinsicKind.BEGIN_CATCH => kind
-                    case _ => ExprKind.INVALID
-                }
+            case ExprKind.INTRINSIC => ArenaInlineIntrinsicThrowingForm(body, expr)
             case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.EXP =>
                 if (!InlineIntegerResult(body, expr) ||
                     Word(body, expr, 0) != UInt64(OverflowStrategyIndex(OverflowStrategy.THROWING))) { kind }
@@ -1228,6 +1254,8 @@ private class ArenaClosureConversionPass {
                 ExprKind.CONSTANT | ExprKind.DEBUGEXPR | ExprKind.NOT | ExprKind.BITNOT | ExprKind.BITAND |
                 ExprKind.BITOR | ExprKind.BITXOR | ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE |
                 ExprKind.EQUAL | ExprKind.NOTEQUAL | ExprKind.AND | ExprKind.OR |
+                ExprKind.BOX | ExprKind.UNBOX_TO_VALUE | ExprKind.UNBOX_TO_REF |
+                ExprKind.CAST_TO_CONCRETE | ExprKind.CAST_TO_GENERIC |
                 ExprKind.START_REGION | ExprKind.END_REGION => kind
             case _ => ExprKind.INVALID
         }

@@ -263,7 +263,10 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 if (phase != CandidateEmitCHIRPhase.RAW) {
                     let optimized = phase == CandidateEmitCHIRPhase.OPT
                     stages.add(all: ["RulesChecking", "RunArrayListConstStartOpt"])
-                    stages.add(all: ["FunctionInline", "MergingBlockAfterInline"])
+                    if (optimized) { stages.add("PreInlineDevirtualization") }
+                    stages.add("FunctionInline")
+                    if (optimized) { stages.add("LambdaInline") }
+                    stages.add("MergingBlockAfterInline")
                     if (optimized) { stages.add("UselessFuncElimination") }
                     stages.add(all: ["RedundantLoadElimination", "RangePropagation", "MergingBlockAfterRangeAnalysis"])
                     if (optimized) { stages.add("Devirtualization") }

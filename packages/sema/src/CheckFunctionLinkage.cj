@@ -5,6 +5,7 @@ import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, MakeRange, Position}
 import cjcj::option.GlobalOptions as OptionGlobalOptions
+import cjcj::option.MockMode
 
 private let CORE_PACKAGE_NAME: String = "std.core"
 private let AST_PACKAGE_NAME: String = "std.ast"
@@ -260,15 +261,19 @@ private func IsMemberInMemLayout(member: Decl): Bool {
 
 private class ExternalLinkageAnalyzer {
     private let pkg: Package
+    private let automaticInline: Bool
     private let srcExportedDecls: ArrayList<Decl> = ArrayList<Decl>()
     private let exportedTys: ArrayList<Ty> = ArrayList<Ty>()
     private let srcExportedExprs = ArrayList<(Expr, LinkageSourceKey)>()
     private let scheduledDecls = HashSet<LinkageSourceKey>()
     private let scheduledTys = HashSet<Ptr<Ty>>()
     private let queuedExprKeys = HashSet<LinkageSourceKey>()
+    private let checkedInline = HashSet<FuncDecl>()
+    private let inlineCtorOwners = HashSet<InheritableDecl>()
 
-    public init(pkg: Package) {
+    public init(pkg: Package, automaticInline: Bool) {
         this.pkg = pkg
+        this.automaticInline = automaticInline
     }
 
     public func Run(): Unit {
@@ -414,6 +419,16 @@ private class ExternalLinkageAnalyzer {
             }
             if (CanBeSrcExported(fd)) {
                 AddSrcExportedDecl(fd)
+                // Constructor lowering inserts these expressions in the consumer.
+                // Their referenced symbols must be exported with the body.
+                if (fd.isInline && IsInstanceConstructor(fd) && (let Some(outer) <- fd.outerDecl) &&
+                    (let Some(owner) <- (outer as InheritableDecl)) && inlineCtorOwners.add(owner)) {
+                    IterateAllVariableInStruct(owner, { field: VarDecl =>
+                        if (!field.TestAttr(Attribute.STATIC) && field.initializer.isSome()) {
+                            SetVarTargetLinkage(field)
+                        }
+                    })
+                }
             }
             return VisitAction.WALK_CHILDREN
         }
@@ -521,11 +536,11 @@ private class ExternalLinkageAnalyzer {
     }
 
     private func SetFuncTargetLinkage(fd: FuncDecl, byTy!: Bool = false): Unit {
-        let _ = byTy // maybe_unused: kept for API parity with SetProp/SetVarTargetLinkage
         if (!IsGlobalOrMember(fd)) {
             return
         }
         MarkFunctionLinkage(fd, Linkage.EXTERNAL)
+        if (!byTy) { CheckReferencedInlineBody(fd) }
         if (CanBeSrcExported(fd)) {
             AddSrcExportedDecl(fd)
         }
@@ -539,19 +554,28 @@ private class ExternalLinkageAnalyzer {
         }
     }
 
+    private func CheckReferencedInlineBody(fd: FuncDecl): Unit {
+        if (automaticInline && fd.fullPackageName == pkg.fullPackageName && !CanBeSrcExported(fd) &&
+            checkedInline.add(fd)) {
+            ProcessFuncDeclWithInline(fd, automatic: true)
+        }
+    }
+
     private func SetPropTargetLinkage(pd: PropDecl, byTy!: Bool = false): Unit {
         SetVarTargetLinkage(pd, byTy: byTy)
         let canBeSrcExported = pd.isConst || pd.HasAnno(AstAnnotationKind.FROZEN) ||
             IsInDeclWithAttribute(pd, Attribute.GENERIC)
         for (getter in pd.getters) {
             MarkFunctionLinkage(getter, Linkage.EXTERNAL)
-            if (canBeSrcExported) {
+            if (!byTy) { CheckReferencedInlineBody(getter) }
+            if (canBeSrcExported || CanBeSrcExported(getter)) {
                 AddSrcExportedDecl(getter)
             }
         }
         for (setter in pd.setters) {
             MarkFunctionLinkage(setter, Linkage.EXTERNAL)
-            if (canBeSrcExported) {
+            if (!byTy) { CheckReferencedInlineBody(setter) }
+            if (canBeSrcExported || CanBeSrcExported(setter)) {
                 AddSrcExportedDecl(setter)
             }
         }
@@ -592,7 +616,9 @@ private func FinalizeInternalNominalMembers(pkg: Package): Unit {
 
 public func AnalyzeFunctionLinkage(pkg: Package, opt: OptionGlobalOptions, diag: DiagnosticEngine): Unit {
     AnalyzeLinkageBasedOnModifier(pkg, opt)
-    ExternalLinkageAnalyzer(pkg).Run()
+    let automaticInline = opt.chirLLVM && opt.IsCHIROptimizationLevelOverO2() &&
+        !opt.enableCompileTest && !opt.enableHotReload && opt.mock != MockMode.ON && !pkg.isMacroPackage
+    ExternalLinkageAnalyzer(pkg, automaticInline).Run()
     FinalizeInternalNominalMembers(pkg)
     let privateDeclMap = HashMap<String, Decl>()
     IterateToplevelDecls(pkg, { decl: Decl =>

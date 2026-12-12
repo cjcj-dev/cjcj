@@ -3610,7 +3610,9 @@ public class ArenaAST2CHIR {
             return true
         }
         if (let Some(funcDecl) <- (decl as AstFuncDecl)) {
-            if (chirOptOverO2 && funcDecl.isFrozen && !funcDecl.TestAttr(AstAttribute.ABSTRACT)) {
+            if (chirOptOverO2 && (funcDecl.isFrozen || funcDecl.isInline) &&
+                !funcDecl.TestAttr(AstAttribute.ABSTRACT) && (let Some(body) <- funcDecl.funcBody) &&
+                body.body.isSome()) {
                 return true
             }
         }

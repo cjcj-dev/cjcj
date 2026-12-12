@@ -60,6 +60,8 @@ public func arrayArgument(values: Array<Int64>, index: Int64): Int64 {
     return values[index]
 }
 
+private var arrayArgumentControl: (Array<Int64>, Int64) -> Int64 = arrayArgument
+
 public func rowProduct(result: Array<Array<Int64>>, a: Array<Array<Int64>>, b: Array<Array<Int64>>,
     row: Int64, column: Int64, count: Int64): Int64 {
     result[row][column] = 0
@@ -249,7 +251,7 @@ main(args: Array<String>): Int64 {
     if (!checkSteppedRanges()) { return 5 }
     if (!constructorEffects()) { return 6 }
     if (discardedValues() != 64 || retainedValues(3)[2].value != 2) { return 7 }
-    if (arrayArgument(storage[1..4], 2) != 13) { return 8 }
+    if (arrayArgumentControl(storage[1..4], 2) != 13) { return 8 }
     try {
         arrayArgument(Array<Int64>(), 0)
         return 9

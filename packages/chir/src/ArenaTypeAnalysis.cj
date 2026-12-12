@@ -234,7 +234,9 @@ public class ArenaTypeAnalysis {
                 if (body.FirstSuccessor(expr) >= 2 && ArenaOptConstructorReturnsReceiver(types.ReadFunction(id))) {
                     return Fact(body.Operand(expr, 1))
                 }
-                if (let Some(info) <- summaries) { return info.CallResult(body, expr, id, resultType) }
+                if (let Some(info) <- summaries) {
+                    return info.CallResult(body, expr, id, resultType, { value => Fact(value) })
+                }
             case ExprKind.LOAD =>
                 if (let Some(info) <- summaries) { return info.Load(body, body.Operand(expr, 0), resultType) }
             case ExprKind.FIELD =>
@@ -247,6 +249,7 @@ public class ArenaTypeAnalysis {
 
 private class ArenaLocalTypeSummary {
     var returned = ARENA_INVALID_ID
+    var returnedParam = ARENA_INVALID_ID
     let members = HashMap<UInt32, ChirTypeId>()
     let globals = HashMap<GlobalId, ChirTypeId>()
 }
@@ -256,6 +259,7 @@ private class ArenaLocalTypeSummary {
 class ArenaTypeSummaries {
     private let types: ChirTypeArena
     private let returns = HashMap<FuncId, ChirTypeId>()
+    private let returnedParams = HashMap<FuncId, UInt32>()
     private let members = HashMap<UInt32, ChirTypeId>()
     private let globals = HashMap<GlobalId, ChirTypeId>()
 
@@ -306,6 +310,7 @@ class ArenaTypeSummaries {
             let local = if (deferred[i]) { Collect(pkg.GetBody(id).getOrThrow(), subtypes) } else { locals[i] }
             if (let Some(summary) <- local) {
                 if (summary.returned != ARENA_INVALID_ID) { returns[id] = summary.returned }
+                if (summary.returnedParam != ARENA_INVALID_ID) { returnedParams[id] = summary.returnedParam }
                 for ((member, ty) in summary.members) { members[member] = MergeWrite(members[member], ty) }
                 for ((global, ty) in summary.globals) { globals[global] = MergeWrite(globals[global], ty) }
             }
@@ -325,19 +330,43 @@ class ArenaTypeSummaries {
         let summary = ArenaLocalTypeSummary()
         var analysis: Option<ArenaTypeAnalysis> = None
         if (collectReturn) {
-            let facts = ArenaTypeAnalysis(body, None, subtypes: subtypes)
-            analysis = Some(facts)
-            let found = ReturnFact(body, body.RootGroup(), facts)
-            if (found != ARENA_INVALID_ID && ArenaCachedSubtype(types, found, result, subtypes)) {
-                summary.returned = found
+            let root = body.RootGroup()
+            let group = body.ReadGroup(root)
+            let params = ArenaSpan(start: group.paramStart, len: group.paramLen)
+            summary.returnedParam = ReturnFact(body, root, { value => ReturnedParameter(body, params, value) },
+                allowLambda: false)
+            if (summary.returnedParam == ARENA_INVALID_ID) {
+                let facts = ArenaTypeAnalysis(body, None, subtypes: subtypes)
+                analysis = Some(facts)
+                let found = ReturnFact(body, root, { value => facts.ConcreteType(value) })
+                if (found != ARENA_INVALID_ID && ArenaCachedSubtype(types, found, result, subtypes)) {
+                    summary.returned = found
+                }
             }
         }
         if (collectWrites) { CollectWrites(body, analysis, summary, subtypes) }
         return Some(summary)
     }
 
-    private func ReturnFact(body: ChirBodyReader, group: GroupId, analysis: ArenaTypeAnalysis,
-        allowLambda!: Bool = true): ChirTypeId {
+    private func ReturnedParameter(body: ChirBodyReader, params: ArenaSpan, value: ValId): UInt32 {
+        var operand = value
+        while (ArenaValueTag(operand) == ARENA_LOCAL) {
+            let def = body.ReadValue(operand).defExpr
+            if (def == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(def).kind) != ExprKind.CLASS_STATIC_CAST) {
+                return ARENA_INVALID_ID
+            }
+            operand = body.Operand(def, 0)
+        }
+        if (ArenaValueTag(operand) == ARENA_PARAMETER) {
+            for (i in 0..params.len) {
+                if (body.IdAt(params, i) == operand) { return i }
+            }
+        }
+        return ARENA_INVALID_ID
+    }
+
+    private func ReturnFact(body: ChirBodyReader, group: GroupId, resolve: (ValId) -> UInt32,
+        allowLambda!: Bool = true): UInt32 {
         let row = body.ReadGroup(group)
         if (row.returnValue != ARENA_INVALID_ID) {
             var found = ARENA_INVALID_ID
@@ -363,12 +392,12 @@ class ArenaTypeSummaries {
                     if (lambda != ARENA_INVALID_ID && ArenaExprKind(body.ReadExpr(lambda).kind) == ExprKind.LAMBDA) {
                         let groups = body.OwnedGroups(lambda)
                         if (groups.len == 1) {
-                            return ReturnFact(body, body.IdAt(groups, 0), analysis, allowLambda: false)
+                            return ReturnFact(body, body.IdAt(groups, 0), resolve, allowLambda: false)
                         }
                     }
                 }
             }
-            return analysis.ConcreteType(found)
+            return resolve(found)
         }
         var found = ARENA_TYPE_UNSEEN
         let blocks = ArenaSpan(start: row.blockStart, len: row.blockLen)
@@ -377,7 +406,7 @@ class ArenaTypeSummaries {
             let exit = body.ReadBlock(block).lastExpr
             if (exit == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(exit).kind) != ExprKind.EXIT) { continue }
             if (body.OperandCount(exit) != 1) { return ARENA_INVALID_ID }
-            let ty = analysis.ConcreteType(body.Operand(exit, 0))
+            let ty = resolve(body.Operand(exit, 0))
             if (found != ARENA_TYPE_UNSEEN && found != ty) { return ARENA_INVALID_ID }
             found = ty
         }
@@ -532,7 +561,13 @@ class ArenaTypeSummaries {
         return ARENA_INVALID_ID
     }
 
-    func CallResult(body: ChirBodyReader, expr: ExprId, id: FuncId, declared: ChirTypeId): ChirTypeId {
+    func CallResult(body: ChirBodyReader, expr: ExprId, id: FuncId, declared: ChirTypeId,
+        operandType: (ValId) -> ChirTypeId): ChirTypeId {
+        if (let Some(index) <- returnedParams.get(id)) {
+            if (index + 1 >= body.FirstSuccessor(expr)) { return ARENA_INVALID_ID }
+            let exact = operandType(body.Operand(expr, index + 1))
+            return if (exact == ARENA_TYPE_UNSEEN) { exact } else { Result(exact, declared) }
+        }
         let exact = returns.get(id) ?? return ARENA_INVALID_ID
         let fn = types.ReadFunction(id)
         let payload = body.Payload(expr)

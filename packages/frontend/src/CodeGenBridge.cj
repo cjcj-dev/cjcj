@@ -344,7 +344,10 @@ class ToCHIR {
             }
         }
         ArenaReplaceSrcCodeImportedVal().Run(arena, uselessClasses: closure.uselessClasses.toArray(),
-            uselessLambda: closure.uselessLambdas.toArray(), jobs: jobs)
+            uselessLambda: closure.uselessLambdas.toArray(), jobs: jobs,
+            keepForCodegen: optimize && !options.enIncrementalCompilation && !options.enableCompileDebug &&
+                !options.enableCoverage && !options.IsSancovOptionEnabled() && !options.IsLTOEnabled() &&
+                !options.IsObfuscationEnabled() && !options.disableBackendOpt && !options.target.IsWasm())
         if (!ArenaAnnotationChecker(arena, diag).Run(jobs: jobs)) { return None }
         if (options.IsSancovOptionEnabled()) {
             try (recorder = ProfileRecorder("CHIR", "Sanitizer Coverage")) {
@@ -519,7 +522,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     // Incremental effect maps do not track dependencies on subtype hierarchies.
     let devirtualize = !options.enIncrementalCompilation &&
         options.IsOptimizationExisted(OptimizationFlag.DEVIRTUALIZATION)
-    var tinyMethods: Option<HashSet<FuncId>> = None
+    let inline = options.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)
     let closedWorld = options.outputMode == OutputMode.EXECUTABLE
     small.RunUnit2Void()
     if (optimize) {
@@ -527,17 +530,20 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         dump("RunArrayListConstStartOpt")
         small.RunUnitUnify()
     }
-    if (devirtualize && options.cjcjOptimization) {
-        let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena, instantiatedOnly: true,
+    if (devirtualize && (optimize || options.cjcjOptimization)) {
+        let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena, instantiatedOnly: !optimize,
             closedWorld: closedWorld, jobs: jobs)
-        if (hadCandidates) { dump("Devirtualization") }
+        if (hadCandidates) { dump("PreInlineDevirtualization") }
     }
-    if (options.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)) {
+    if (inline) {
         let inliner = ArenaFunctionInline(arena, policy: ArenaInlinePolicy(optimizationLevel: options.optimizationLevel), jobs: jobs)
         inliner.RunOnPackage()
-        if (devirtualize && optimize) { tinyMethods = Some(inliner.GetTinyMethods()) }
         small.GetEffectMap().Merge(inliner.GetEffectMap())
         dump("FunctionInline")
+        if (optimize && !options.enableCompileDebug && !options.enIncrementalCompilation) {
+            ArenaClosureConversion.InlineEarly(arena, options, jobs)
+            dump("LambdaInline")
+        }
         if (mergeBlocks) { small.RunMergeBlocks() }
         dump("MergingBlockAfterInline")
         if (eliminateFunctions) {
@@ -572,7 +578,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     }
     if (devirtualize) {
         let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena,
-            closedWorld: closedWorld, jobs: jobs, inlineFrozen: true, tinyMethods: tinyMethods)
+            closedWorld: closedWorld, jobs: jobs, inlineFrozen: inline, inlineDirect: optimize && inline)
         if (hadCandidates) { dump("Devirtualization") }
     }
     if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) {

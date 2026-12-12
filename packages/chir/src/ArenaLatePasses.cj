@@ -3,6 +3,7 @@ package cjcj::chir
 import std.collection.*
 import cjcj::basic.DiagKindRefactor
 import cjcj::basic.LinkageToInt as BasicLinkageIndex
+import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::mangle.{MANGLE_CANGJIE_PREFIX as CangjieManglePrefix,
@@ -486,8 +487,9 @@ public class ArenaReplaceSrcCodeImportedVal {
     public init() {}
 
     public func Run(pkg: ChirArenaPackage, uselessClasses!: Array<DefId> = [], uselessLambda!: Array<FuncId> = [],
-        jobs!: Int64 = 1): Unit {
+        jobs!: Int64 = 1, keepForCodegen!: Bool = false): Unit {
         let dead = HashSet<FuncId>()
+        let classes = HashSet<DefId>(uselessClasses)
         for (id in uselessLambda) { dead.add(id) }
         let types = pkg.typeArena
         for (id in uselessClasses) {
@@ -495,11 +497,20 @@ public class ArenaReplaceSrcCodeImportedVal {
             if (row.initializer != ARENA_INVALID_ID) { dead.add(row.initializer) }
             for (i in 0..row.methods.len) { dead.add(types.DeclarationIdAt(row.methods, i)) }
         }
+        for (id in pkg.globals) {
+            let row = types.ReadGlobal(id)
+            if ((row.attrBits & ArenaAttr(Attribute.IMPORTED)) != 0 && row.initializerKind == 2) {
+                dead.add(row.initializer)
+            }
+        }
+        let retained = pkg.codegenSourceImports
+        retained.clear()
+        if (keepForCodegen) { SelectCodegenImports(pkg, dead, classes, jobs) }
         let detachedParams = HashMap<UInt64, ValId>()
         for (body in ArenaBodies(pkg)) {
             let id = body.FunctionId()
             var fn = types.ReadFunction(id)
-            if ((fn.attrBits & ArenaAttr(Attribute.IMPORTED)) == 0) { continue }
+            if ((fn.attrBits & ArenaAttr(Attribute.IMPORTED)) == 0 || retained.contains(id)) { continue }
             let root = body.ReadGroup(body.RootGroup())
             let span = ArenaSpan(start: root.paramStart, len: root.paramLen)
             let params = ArrayList<WireParameter>(Int64(span.len))
@@ -527,7 +538,6 @@ public class ArenaReplaceSrcCodeImportedVal {
         for (id in pkg.globals) {
             var row = types.ReadGlobal(id)
             if ((row.attrBits & ArenaAttr(Attribute.IMPORTED)) == 0) { continue }
-            if (row.initializerKind == 2) { dead.add(row.initializer) }
             row.initializerKind = 0
             row.initializer = ARENA_INVALID_ID
             types.SetGlobal(id, row)
@@ -581,7 +591,6 @@ public class ArenaReplaceSrcCodeImportedVal {
                 if (needsCompaction) { CompactBody(pkg, body) }
             }
         }
-        let classes = HashSet<DefId>(uselessClasses)
         var index = pkg.definitions.size
         while (index > 0) {
             index--
@@ -592,6 +601,114 @@ public class ArenaReplaceSrcCodeImportedVal {
                 pkg.wireMetadata.defs.remove(id)
             }
         }
+    }
+
+    private func SelectCodegenImports(pkg: ChirArenaPackage, dead: HashSet<FuncId>, deadTypes: HashSet<DefId>,
+        jobs: Int64): Unit {
+        let retained = pkg.codegenSourceImports
+        if (pkg.srcCodeImportedFuncs.isEmpty()) { return }
+        let types = pkg.typeArena
+        let trustedTypes = HashMap<ChirTypeId, Bool>()
+        pkg.EnsureGlobalUses(jobs: jobs)
+        let uses = pkg.funcUses
+        for (id in pkg.srcCodeImportedFuncs) {
+            let body = pkg.GetBody(id) ?? continue
+            let fn = types.ReadFunction(id)
+            if (dead.contains(id) || fn.genericParams.len != 0 || fn.sourceSignature != ARENA_INVALID_ID ||
+                fn.signature == ARENA_INVALID_ID || ArenaIsGenericOrThisType(types, fn.signature) ||
+                (types.ReadType(fn.signature).flags & 3) != 0 || fn.isCFFIWrapper ||
+                pkg.FunctionLinkTypeInfo(id) != BasicLinkage.EXTERNAL ||
+                ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.NO_INLINE) ||
+                ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.EXCLAVE) ||
+                ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.SYSTEM_STACK) ||
+                (fn.owner != ARENA_INVALID_ID && types.ReadDefinition(fn.owner).genericParams.len != 0)) { continue }
+            let sites = uses.get(id) ?? continue
+            if (!sites.any({ site =>
+                let (caller, expr) = site
+                let row = types.ReadFunction(caller)
+                if (dead.contains(caller) || ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.IMPORTED)) { return false }
+                let source = pkg.GetBody(caller).getOrThrow()
+                let kind = ArenaKind(source, expr)
+                if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return false }
+                let callee = source.Operand(expr, 0)
+                return ArenaValueTag(callee) == ARENA_FUNCTION && source.ReadValue(callee).meta == id
+            })) { continue }
+            if (CanKeepCodegenBody(pkg, body, dead, deadTypes, trustedTypes)) { retained.add(id) }
+        }
+        if (retained.isEmpty()) { return }
+        let graph = ArenaCallGraph(pkg, directOnly: true, jobs: jobs)
+        for (id in retained.toArray()) {
+            if (graph.IsDirectRecursive(id)) { retained.remove(id) }
+        }
+    }
+
+    private func CanKeepCodegenBody(pkg: ChirArenaPackage, body: ChirFuncArena, dead: HashSet<FuncId>,
+        deadTypes: HashSet<DefId>, trustedTypes: HashMap<ChirTypeId, Bool>): Bool {
+        var size = 0i64
+        let safeType = { id: ChirTypeId => CodegenImportType(pkg.typeArena, id, deadTypes, trustedTypes) }
+        for (expr in 0..body.ExprCount()) {
+            if (body.IsDeleted(expr)) { continue }
+            let kind = ArenaKind(body, expr)
+            if (kind == ExprKind.DEBUGEXPR) { continue }
+            size++
+            if (size > 40 || kind == ExprKind.SPAWN || kind == ExprKind.TRY_SPAWN || kind == ExprKind.LAMBDA ||
+                kind == ExprKind.EXCLAVE || kind == ExprKind.START_REGION || kind == ExprKind.END_REGION) { return false }
+            let result = body.ReadExpr(expr).result
+            if (result != ARENA_INVALID_ID && !safeType(body.ReadValue(result).typeId)) { return false }
+            let payload = body.Payload(expr)
+            match (ArenaOpcodePayload(kind)) {
+                case ArenaPayloadFormat.Type =>
+                    if (!safeType(UInt32(body.WordAt(payload, 0)))) { return false }
+                case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch =>
+                    if (!safeType(UInt32(body.WordAt(payload, 1)))) { return false }
+                    let args = ArenaSpan.Unpack(body.WordAt(payload, 0))
+                    for (i in 0..args.len) { if (!safeType(body.IdAt(args, i))) { return false } }
+                case ArenaPayloadFormat.Intrinsic | ArenaPayloadFormat.Instantiation =>
+                    let args = ArenaSpan.Unpack(body.WordAt(payload, 0))
+                    for (i in 0..args.len) { if (!safeType(body.IdAt(args, i))) { return false } }
+                case _ => ()
+            }
+            for (i in 0..body.FirstSuccessor(expr)) {
+                let value = body.Operand(expr, i)
+                let row = body.ReadValue(value)
+                if (!safeType(row.typeId)) { return false }
+                let id = row.meta
+                if (ArenaValueTag(value) == ARENA_FUNCTION &&
+                    (dead.contains(id) || pkg.FunctionLinkTypeInfo(id) == BasicLinkage.INTERNAL)) { return false }
+                if (ArenaValueTag(value) == ARENA_GLOBAL &&
+                    pkg.GlobalLinkTypeInfo(id) == BasicLinkage.INTERNAL) { return false }
+            }
+        }
+        for (block in 0..body.BlockCount()) {
+            let catches = body.CatchTypes(block)
+            for (i in 0..catches.len) { if (!safeType(body.IdAt(catches, i))) { return false } }
+        }
+        return size != 0
+    }
+
+    private func CodegenImportType(types: ChirTypeArena, id: ChirTypeId, dead: HashSet<DefId>,
+        cache: HashMap<ChirTypeId, Bool>): Bool {
+        if (id == ARENA_INVALID_ID) { return true }
+        if (let Some(safe) <- cache.get(id)) { return safe }
+        let ty = types.ReadType(id)
+        if (ty.defId != ARENA_INVALID_ID) {
+            let def = types.ReadDefinition(ty.defId)
+            // Closure conversion can synthesize an environment for an imported
+            // body and schedule its class for deletion independently of its uses.
+            if (dead.contains(ty.defId) || def.name == ARENA_INVALID_ID ||
+                def.packageName == ARENA_INVALID_ID || types.ReadString(def.packageName).isEmpty()) {
+                cache[id] = false
+                return false
+            }
+        }
+        for (i in 0..ty.argLen) {
+            if (!CodegenImportType(types, types.TypeArgument(id, i), dead, cache)) {
+                cache[id] = false
+                return false
+            }
+        }
+        cache[id] = true
+        return true
     }
 
     private func CompactBody(pkg: ChirArenaPackage, source: ChirFuncArena): Unit {

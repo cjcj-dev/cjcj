@@ -760,6 +760,17 @@ private class MonoCollector {
     private func CollectImported(decl: Decl): Unit {
         if (decl.TestAttr(Attribute.SRC_IMPORTED) && catalog.usedSrcImportedDecls.add(decl)) {
             PushWalk(decl, MonoBindings(TypeSubst()), None)
+            if (IsInstanceConstructor(decl) && (let Some(owner) <- GetOuterStructDecl(decl)) &&
+                owner.GetGeneric().isNone()) {
+                // Non-generic imported constructors are lowered with their field
+                // initializers, which are outside the function's AST subtree.
+                for (member in owner.GetMemberDeclPtrs()) {
+                    if ((let Some(field) <- (member as VarDecl)) && !IsStaticVar(field) &&
+                        field.initializer.isSome()) {
+                        CollectImported(field)
+                    }
+                }
+            }
         }
     }
 

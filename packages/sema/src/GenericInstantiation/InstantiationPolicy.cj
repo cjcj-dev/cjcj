@@ -121,6 +121,11 @@ public struct InstantiationPolicy {
         if (!IsInDeclWithAttribute(decl, Attribute.IMPORTED)) {
             return true
         }
-        return decl.HasAnno(AstAnnotationKind.FROZEN)
+        if (decl.HasAnno(AstAnnotationKind.FROZEN)) { return true }
+        if ((let Some(fn) <- (decl as FuncDecl)) && fn.isInline && fn.TestAttr(Attribute.SRC_IMPORTED) &&
+            (let Some(body) <- fn.funcBody)) {
+            return body.body.isSome()
+        }
+        return false
     }
 }
