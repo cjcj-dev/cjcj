@@ -3,10 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 const [source, output] = process.argv.slice(2);
-const code = fs.readFileSync(path.join(source, 'packages/codegen/src/CGCFFI.cj'), 'utf8');
-const arm = code.slice(code.indexOf('public open class LinuxAarch64CJNativeCGCFFI'), code.indexOf('@When[os == "macOS"]'));
-const limit = Number(arm.match(/membersBox.value <= (\d+)u64/)[1]);
+const code = fs.readFileSync(path.join(source, 'packages/codegen/src/ArenaCGCFunctionType.cj'), 'utf8');
+const homogeneous = code.split('func Homogeneous(')[1];
+assert.ok(homogeneous, 'missing ArenaCGCFunctionType.Homogeneous');
+const limit = Number(homogeneous.match(/count\s*>\s*(\d+)/)?.[1]);
 assert.equal(limit, 4);
+assert.equal(Number(homogeneous.match(/n\s*\*\s*elements\s*>\s*(\d+)/)?.[1]), limit);
 const f = {name:'Float32', c:'float', size:4, init:'1.0f32', value:'1.0f'},
     d = {name:'Float64', c:'double', size:8, init:'2.0f64', value:'2.0'},
     u = {name:'UInt32', c:'unsigned int', size:4, init:'3u32', value:'3'};
