@@ -137,11 +137,18 @@ public class HashedASTLoader {
     }
 
     public func DeserializeData(mangledName2DeclMap: RawMangled2DeclMap): (Bool, CompilationCache) {
-        if (!VerifyData()) { return (false, CompilationCache()) }
-        let packageInfo = GetHashedPackage(serializedData)
-        if (packageInfo.version().getOrThrow().str() != CANGJIE_VERSION) {
-            return (false, CompilationCache())
+        if (let Some(cache) <- TryDeserializeData(mangledName2DeclMap)) {
+            return (true, cache)
         }
+        return (false, CompilationCache())
+    }
+
+    internal func TryDeserializeData(mangledName2DeclMap: RawMangled2DeclMap): ?CompilationCache {
+        if (!VerifyData()) { return None }
+        let packageInfo = GetHashedPackage(serializedData)
+        let version = packageInfo.version() ?? return None
+        if (version.str() != CANGJIE_VERSION) { return None }
+        fileMap.clear()
         let cached = CompilationCache()
         if (let Some(args) <- packageInfo.compileOptionArgs()) {
             var idx: UInt32 = 0u32
@@ -179,7 +186,7 @@ public class HashedASTLoader {
         LoadVirtualFuncDep(packageInfo, cached)
         LoadVarInitDep(packageInfo, cached)
         LoadCCOutFunc(packageInfo, cached)
-        return (true, cached)
+        return Some(cached)
     }
 
     private func Load(decl: CachedASTFormat_MemberDecl): MemberDeclCache {

@@ -8,7 +8,7 @@ import cjcj::option.GlobalOptions
 import cjcj::parse.{ASTHasher, GetTrimmedPath}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, FileUtil, IncrementalCompilationLogger, NotIn, TO_ANY}
 
-private class DumpInfo {
+private struct DumpInfo {
     public let identifier: String
     public let fileName: String
     public let lineNum: Int64
@@ -147,8 +147,7 @@ private func GetName(decl: Decl): String {
 }
 
 private func OutputDeclInfo(rawMangled2Decl: RawMangled2DeclMap, rawMangledName: String): String {
-    if (let None <- rawMangled2Decl.get(rawMangledName)) { return rawMangledName }
-    let decl = rawMangled2Decl[rawMangledName]
+    let decl = rawMangled2Decl.get(rawMangledName) ?? return rawMangledName
     return GetName(decl) + "(l:" + decl.begin.line.toString() + ", c:" + decl.begin.column.toString() + ")"
 }
 
@@ -226,10 +225,7 @@ public func DeleteRecompiledNodesInCHIROptEffectMap(recompiledNodes: HashSet<Dec
 private func LoadCacheInfo(path: String, mangledName2DeclMap: RawMangled2DeclMap): Option<CompilationCache> {
     let (success, data, _) = FileUtil.ReadBinaryFileToBuffer(path)
     if (!success) { return None }
-    let loader = HashedASTLoader(data)
-    let result = loader.DeserializeData(mangledName2DeclMap)
-    if (!result[0]) { return None }
-    return Some(result[1])
+    return HashedASTLoader(data).TryDeserializeData(mangledName2DeclMap)
 }
 
 private class ImportPackageWalker {

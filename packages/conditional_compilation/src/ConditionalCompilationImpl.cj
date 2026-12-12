@@ -7,7 +7,6 @@ import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.MakeRange as BasicMakeRange
 import cjcj::basic.SplitString
 import cjcj::option.BackendToString
-import cjcj::option.BackendType
 import cjcj::option.OSType
 import cjcj::option.TripleInfo
 import cjcj::utils.{DynamicCast, EraseIf as UtilsEraseIf}
@@ -25,48 +24,32 @@ let TEST_STR: String = "test"
 let ENV_STR: String = "env"
 let CONDITION_TRUE: String = "1"
 
-private class VersionInfo {
-    public var major: UInt32 = 0u32
-    public var minor: UInt32 = 0u32
-    public var patch: UInt32 = 0u32
-    public var isValid: Bool = false
+private struct VersionInfo {
+    let major: UInt32
+    let minor: UInt32
+    let patch: UInt32
 
-    public init() {}
-
-    public init(major: UInt32, minor: UInt32, patch: UInt32) {
+    init(major: UInt32, minor: UInt32, patch: UInt32) {
         this.major = major
         this.minor = minor
         this.patch = patch
-        isValid = true
     }
 }
 
-class JudgeConditionInfo {
-    public let conditionStr: String
-    public let rightValue: String
-    public let relatedInfo: Option<String>
+private struct JudgeConditionInfo {
+    let conditionStr: String
+    let rightValue: String
+    let relatedInfo: ?String
 
-    public init(conditionStr: String, rightValue: String, relatedInfo: Option<String>) {
+    init(conditionStr: String, rightValue: String, relatedInfo: ?String) {
         this.conditionStr = conditionStr
         this.rightValue = rightValue
         this.relatedInfo = relatedInfo
     }
 }
 
-class UnaryConditionInfo {
-    public let relatedInfo: String
-
-    public init(relatedInfo: String) {
-        this.relatedInfo = relatedInfo
-    }
-}
-
 class ConditionalCompilationImpl {
-    private var backendType: BackendType = BackendType.CJNATIVE
-    private var triple: TripleInfo = TripleInfo()
-    private var cjcVersionInfo: VersionInfo = VersionInfo()
-    private var debug: Bool = false
-    private var test: Bool = false
+    private let cjcVersionInfo: VersionInfo
     private let diag: BasicDiagnosticEngine
     private let passedCondition: HashMap<String, String> = HashMap<String, String>()
     private let builtinConditionCache: HashMap<String, String> = HashMap<String, String>()
@@ -76,11 +59,7 @@ class ConditionalCompilationImpl {
     private let checkUnexpectedCfgNames: Bool
 
     public init(config: ConditionalCompilationConfig) {
-        backendType = config.backendType
-        triple = CopyTripleInfo(config.target)
-        cjcVersionInfo = ParseVersion(config.cjcVersion)
-        debug = config.debug
-        test = config.test
+        cjcVersionInfo = ParseVersion(config.cjcVersion) ?? VersionInfo(0, 0, 0)
         diag = config.diag
         for ((key, value) in config.passedCondition) {
             passedCondition.add(key, value)
@@ -89,38 +68,24 @@ class ConditionalCompilationImpl {
             expectedConditionNames.add(name)
         }
         checkUnexpectedCfgNames = config.checkUnexpectedCfgNames
-        InitBuiltinConditionCache()
+        InitBuiltinConditionCache(config)
     }
 
-    private func InitBuiltinConditionCache(): Unit {
-        builtinConditionCache.add(ARCH_STR, GetArchType())
-        builtinConditionCache.add(BACKEND_STR, GetBackendType())
+    private func InitBuiltinConditionCache(config: ConditionalCompilationConfig): Unit {
+        let triple = config.target
+        builtinConditionCache.add(ARCH_STR, triple.ArchToString())
+        builtinConditionCache.add(BACKEND_STR, BackendToString(config.backendType))
         builtinConditionCache.add(CJC_VERSION_STR, GetCJCVersion())
-        builtinConditionCache.add(DEBUG_STR, GetDebug())
-        builtinConditionCache.add(ENV_STR, GetEnv())
-        builtinConditionCache.add(TEST_STR, GetTest())
-        builtinConditionCache.add(OS_STR, GetOSType())
+        builtinConditionCache.add(DEBUG_STR, if (config.debug) { "1" } else { "0" })
+        builtinConditionCache.add(ENV_STR, triple.EnvironmentToSimpleString())
+        builtinConditionCache.add(TEST_STR, if (config.test) { "1" } else { "0" })
+        builtinConditionCache.add(OS_STR, GetOSType(triple))
         builtinConditionCache.add(WASM_STR, if (triple.IsWasm()) { "1" } else { "0" })
         builtinConditionCache.add(WASI_STR, if (triple.os == OSType.WASI) { "1" } else { "0" })
         builtinConditionCache.add(JS_STR, if (triple.os == OSType.JS) { "1" } else { "0" })
     }
 
-    private func GetBackendType(): String {
-        if (backendType == BackendType.CJNATIVE) {
-            return "cjnative"
-        }
-        return BackendToString(backendType)
-    }
-
-    private func GetArchType(): String {
-        return triple.ArchToString()
-    }
-
-    private func GetEnv(): String {
-        return triple.EnvironmentToSimpleString()
-    }
-
-    private func GetOSType(): String {
+    private func GetOSType(triple: TripleInfo): String {
         match (triple.os) {
             case OSType.DARWIN => return "macOS"
             case OSType.IOS => return "iOS"
@@ -137,23 +102,11 @@ class ConditionalCompilationImpl {
             cjcVersionInfo.patch.toString()
     }
 
-    private func GetDebug(): String {
-        return if (debug) { "1" } else { "0" }
-    }
-
-    private func GetTest(): String {
-        return if (test) { "1" } else { "0" }
-    }
-
-    private func GetUserDefinedInfoByName(name: String): Option<String> {
-        return passedCondition.get(name)
-    }
-
     private func GetRelatedInfo(target: String): Option<String> {
         if (let Some(value) <- builtinConditionCache.get(target)) {
             return value
         }
-        return GetUserDefinedInfoByName(target)
+        return passedCondition.get(target)
     }
 
     private func EvalConditionExpr(condition: Expr): Bool {
@@ -306,10 +259,6 @@ class ConditionalCompilationImpl {
         return true
     }
 
-    private func CheckJudgeConditionExpr(be: BinaryExpr): Bool {
-        return CheckAndGetJudgeConditionInfo(be).isSome()
-    }
-
     private func GetJudgeConditionInfo(be: BinaryExpr): JudgeConditionInfo {
         let right = (be.rightExpr.getOrThrow() as LitConstExpr).getOrThrow()
         let left = (be.leftExpr.getOrThrow() as RefExpr).getOrThrow()
@@ -318,21 +267,11 @@ class ConditionalCompilationImpl {
         return JudgeConditionInfo(conditionStr, rightValue, GetRelatedInfo(conditionStr))
     }
 
-    private func CheckAndGetJudgeConditionInfo(be: BinaryExpr): Option<JudgeConditionInfo> {
-        if (!CheckJudgeBinaryExpr(be)) {
-            return None
-        }
-        let conditionInfo = GetJudgeConditionInfo(be)
-        if (!ConditionCheck(conditionInfo.conditionStr, be.begin, conditionInfo.rightValue)) {
-            return None
-        }
-        if (conditionInfo.relatedInfo.isNone()) {
-            return None
-        }
-        if (!CheckConditionOp(be, conditionInfo.conditionStr)) {
-            return None
-        }
-        return conditionInfo
+    private func CheckJudgeConditionExpr(be: BinaryExpr): Bool {
+        if (!CheckJudgeBinaryExpr(be)) { return false }
+        let info = GetJudgeConditionInfo(be)
+        return ConditionCheck(info.conditionStr, be.begin, info.rightValue) &&
+            info.relatedInfo.isSome() && CheckConditionOp(be, info.conditionStr)
     }
 
     private func EvalJudgeBinaryExpr(be: BinaryExpr): Bool {
@@ -341,20 +280,17 @@ class ConditionalCompilationImpl {
         if (let Some(cached) <- judgeConditionCache.get(cacheKey)) {
             return cached
         }
-        if (conditionInfo.relatedInfo.isNone()) {
-            return false
-        }
-        var evalResult = false
-        if (conditionInfo.conditionStr == CJC_VERSION_STR) {
-            let rightVersion = ParseVersion(conditionInfo.rightValue)
-            if (!rightVersion.isValid) {
+        let relatedInfo = conditionInfo.relatedInfo ?? return false
+        let evalResult = if (conditionInfo.conditionStr == CJC_VERSION_STR) {
+            if (let Some(rightVersion) <- ParseVersion(conditionInfo.rightValue)) {
+                EvalVersion(be, cjcVersionInfo, rightVersion)
+            } else {
                 diag.DiagnoseRefactor(
                     BasicDiagKindRefactor.conditional_compilation_not_support_cjc_version_format, be.begin).Emit()
                 return false
             }
-            evalResult = EvalVersion(be, cjcVersionInfo, rightVersion)
         } else {
-            evalResult = Eval(be, conditionInfo.relatedInfo.getOrThrow(), conditionInfo.rightValue)
+            Eval(be, relatedInfo, conditionInfo.rightValue)
         }
         judgeConditionCache.add(cacheKey, evalResult)
         return evalResult
@@ -378,10 +314,10 @@ class ConditionalCompilationImpl {
     }
 
     private func CheckUnaryExpr(ue: UnaryExpr): Bool {
-        return CheckAndGetUnaryConditionInfo(ue).isSome()
+        return CheckAndGetUnaryCondition(ue).isSome()
     }
 
-    private func CheckAndGetUnaryConditionInfo(ue: UnaryExpr): Option<UnaryConditionInfo> {
+    private func CheckAndGetUnaryCondition(ue: UnaryExpr): ?String {
         if (ue.expr.isNone() || ue.expr.getOrThrow().astKind != ASTKind.REF_EXPR) {
             diag.DiagnoseRefactor(BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, ue.begin).Emit()
             return None
@@ -398,7 +334,7 @@ class ConditionalCompilationImpl {
             builder.Emit()
             return None
         }
-        return UnaryConditionInfo(relatedInfo.getOrThrow())
+        return relatedInfo
     }
 
     private func CheckRefExpr(re: RefExpr): Bool {
@@ -406,8 +342,8 @@ class ConditionalCompilationImpl {
     }
 
     private func EvalUnaryExpr(ue: UnaryExpr): Bool {
-        if (let Some(conditionInfo) <- CheckAndGetUnaryConditionInfo(ue)) {
-            return conditionInfo.relatedInfo != CONDITION_TRUE
+        if (let Some(value) <- CheckAndGetUnaryCondition(ue)) {
+            return value != CONDITION_TRUE
         }
         return false
     }
@@ -650,7 +586,7 @@ private func ParseVersionNumber(version: String, begin: Int64, end: Int64): Opti
 }
 
 // Parse the first major.minor.patch sequence and ignore a following prerelease suffix.
-private func ParseVersion(version: String): VersionInfo {
+private func ParseVersion(version: String): ?VersionInfo {
     var searchBegin: Int64 = 0
     while (searchBegin < version.size) {
         while (searchBegin < version.size && (version[searchBegin] < b'0' || version[searchBegin] > b'9')) {
@@ -683,16 +619,12 @@ private func ParseVersion(version: String): VersionInfo {
             searchBegin = minorEnd + 1
             continue
         }
-        if (let Some(major) <- ParseVersionNumber(version, majorBegin, majorEnd)) {
-            if (let Some(minor) <- ParseVersionNumber(version, minorBegin, minorEnd)) {
-                if (let Some(patch) <- ParseVersionNumber(version, patchBegin, patchEnd)) {
-                    return VersionInfo(major, minor, patch)
-                }
-            }
-        }
-        return VersionInfo()
+        let major = ParseVersionNumber(version, majorBegin, majorEnd) ?? return None
+        let minor = ParseVersionNumber(version, minorBegin, minorEnd) ?? return None
+        let patch = ParseVersionNumber(version, patchBegin, patchEnd) ?? return None
+        return Some(VersionInfo(major, minor, patch))
     }
-    return VersionInfo()
+    return None
 }
 
 private func CompareVersion(left: VersionInfo, right: VersionInfo): Int64 {

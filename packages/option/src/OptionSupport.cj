@@ -78,21 +78,23 @@ public func GetHardwareConcurrency(): UInt64 {
     return 1u64
 }
 
-@When[os == "Windows"]
-public func GetDefaultOutputNameLength(): Int64 {
-    return 8
+public func GetDefaultOutputNameLength(target!: TripleInfo = TripleInfo()): Int64 {
+    return DEFAULT_EXECUTABLE_NAME.size + TempFileKindSuffix(TempFileKind.O_EXE, target).size
 }
 
-@When[os != "Windows"]
-public func GetDefaultOutputNameLength(): Int64 {
-    return 4
-}
-
+// Driver and frontend callers can still set the presence flag and payload independently.
 public class MaybeString {
     public var hasValue: Bool = false
     public var value: String = ""
     public init() {}
     public init(value: String) { this.hasValue = true; this.value = value }
+    public func ToOption(): ?String {
+        return if (hasValue) { Some(value) } else { None }
+    }
+    internal init(path: ?String) {
+        hasValue = path.isSome()
+        value = path ?? ""
+    }
     internal init(other: MaybeString) {
         hasValue = other.hasValue
         value = other.value
@@ -104,19 +106,12 @@ public class MaybeUInt64 {
     public var value: UInt64 = 0u64
     public init() {}
     public init(value: UInt64) { this.hasValue = true; this.value = value }
+    public func ToOption(): ?UInt64 {
+        return if (hasValue) { Some(value) } else { None }
+    }
     internal init(other: MaybeUInt64) {
         hasValue = other.hasValue
         value = other.value
-    }
-}
-
-public class TextFileReadResult {
-    public let content: MaybeString
-    public let failedReason: String
-
-    public init(content: MaybeString, failedReason: String) {
-        this.content = content
-        this.failedReason = failedReason
     }
 }
 
@@ -176,12 +171,9 @@ public func IsAbsolutePath(path: String): Bool {
     return FileUtil.IsAbsolutePath(path)
 }
 
-public func GetAbsPath(path: String): MaybeString {
-    if (path.isEmpty()) { return MaybeString() }
-    if (let Some(absPath) <- FileUtil.GetAbsPath(path)) {
-        return MaybeString(absPath)
-    }
-    return MaybeString()
+public func GetAbsPath(path: String): ?String {
+    if (path.isEmpty()) { return None }
+    return FileUtil.GetAbsPath(path)
 }
 
 public func IsPathAboveLengthLimit(path: String): Bool {
@@ -205,11 +197,8 @@ public func IsAccessOK(result: UtilsAccessResultType): Bool {
     }
 }
 
-public func GetRelativePath(basePath: String, path: String): MaybeString {
-    if (let Some(relativePath) <- FileUtil.GetRelativePath(basePath, path)) {
-        return MaybeString(relativePath)
-    }
-    return MaybeString()
+public func GetRelativePath(basePath: String, path: String): ?String {
+    return FileUtil.GetRelativePath(basePath, path)
 }
 
 public func GetAllFilesUnderCurrentPath(
@@ -226,18 +215,6 @@ public func GetAllFilesUnderCurrentPath(
     )
 }
 
-public func ReadTextFileWithReason(path: String): TextFileReadResult {
-    let failedReason = Box<String>("")
-    if (let Some(content) <- FileUtil.ReadFileContent(path, failedReason)) {
-        return TextFileReadResult(MaybeString(content), failedReason.value)
-    }
-    return TextFileReadResult(MaybeString(), failedReason.value)
-}
-
-public func ReadTextFile(path: String): MaybeString {
-    return ReadTextFileWithReason(path).content
-}
-
 public func CreateDirectory(path: String): Bool {
     if (path.isEmpty()) { return false }
     if (IsDir(path)) { return true }
@@ -248,19 +225,6 @@ public func CreateDirectory(path: String): Bool {
 
 public func BoolToSerializedString(value: Bool): String {
     return if (value) { "t" } else { "f" }
-}
-
-public func TryParseUInt64(value: String): MaybeUInt64 {
-    if (value.isEmpty()) { return MaybeUInt64() }
-    var result: UInt64 = 0u64
-    var idx: Int64 = 0
-    while (idx < value.size) {
-        let ch = value[idx]
-        if (ch < b'0' || ch > b'9') { return MaybeUInt64() }
-        result = result * 10u64 + UInt64(ch - b'0')
-        idx++
-    }
-    return MaybeUInt64(result)
 }
 
 private func hexDigit(value: UInt64): String {

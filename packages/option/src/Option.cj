@@ -29,9 +29,8 @@ private func emitOptionDiag(kind: BasicDiagKindRefactor): Unit {
     diag.DiagnoseRefactor(kind, BasicDefaultPosition).Emit()
 }
 
-private func emitOptionDiag(kind: BasicDiagKindRefactor, arg: String): Unit {
-    let diag = BasicDiagnosticEngine()
-    diag.DiagnoseRefactor(kind, BasicDefaultPosition, arguments: [arg]).Emit()
+private func emitOptionDiag(kind: BasicDiagKindRefactor, arg: String, diag!: ?BasicDiagnosticEngine = None): Unit {
+    (diag ?? BasicDiagnosticEngine()).DiagnoseRefactor(kind, BasicDefaultPosition, arguments: [arg]).Emit()
 }
 
 private func emitOptionDiag(kind: BasicDiagKindRefactor, first: String, second: String): Unit {
@@ -825,7 +824,7 @@ public open class GlobalOptions <: Option {
                 }
             }
         }
-        let multiBC = aggressiveParallelCompile.hasValue && aggressiveParallelCompile.value > 1u64
+        let multiBC = (aggressiveParallelCompile.ToOption() ?? 0u64) > 1u64
         if (!frontendOutputFiles.isEmpty() && !multiBC) {
             out.add("-o")
             out.add(frontendOutputFiles[0].filePath)
@@ -911,7 +910,7 @@ public open class GlobalOptions <: Option {
     public func GetStackTraceFormat(): String { return "--" + StackTraceFormatToSerializedString() }
     public func GetJobs(): UInt64 {
         let hardwareParallelism = GetHardwareConcurrency()
-        let requestedParallelism = if (jobs.hasValue) { jobs.value } else { hardwareParallelism }
+        let requestedParallelism = jobs.ToOption() ?? hardwareParallelism
         return UInt64(ConcurrencyBudget.Get().GetParallelism(
             Int64(requestedParallelism), Int64(hardwareParallelism)))
     }
@@ -925,7 +924,7 @@ public open class GlobalOptions <: Option {
             replaceStrings(environment.cangjiePaths, SplitEnvironmentPaths(value))
         }
         if (let Some(value) <- environmentVars.get("CANGJIE_HOME")) {
-            environment.cangjieHome = GetAbsPath(value)
+            environment.cangjieHome = MaybeString(GetAbsPath(value))
         }
         if (let Some(value) <- environmentVars.get("LIBRARY_PATH")) {
             replaceStrings(environment.libraryPaths, SplitEnvironmentPaths(value))
@@ -934,7 +933,7 @@ public open class GlobalOptions <: Option {
             replaceStrings(environment.paths, SplitEnvironmentPaths(value))
         }
         if (let Some(value) <- environmentVars.get("SDKROOT")) {
-            environment.macOSSDKRoot = GetAbsPath(value)
+            environment.macOSSDKRoot = MaybeString(GetAbsPath(value))
         }
     }
 
@@ -961,8 +960,8 @@ public open class GlobalOptions <: Option {
     }
 
     public func SetCompilationCachedPath(): Unit {
-        if (outputDir.hasValue) {
-            compilationCachedPath = outputDir.value
+        if (let Some(dir) <- outputDir.ToOption()) {
+            compilationCachedPath = dir
         } else if (IsDir(output)) {
             compilationCachedPath = output
         } else {
@@ -983,11 +982,8 @@ public open class GlobalOptions <: Option {
 
     public func GetCacheRelativeFilePath(filePath: String): String {
         if (compilationCachedPath.isEmpty()) { return GetFileName(filePath) }
-        let absFilePath = GetAbsPath(filePath)
-        if (!absFilePath.hasValue) { return GetFileName(filePath) }
-        let relativePath = GetRelativePath(JoinPath(compilationCachedPath, ""), absFilePath.value)
-        if (relativePath.hasValue) { return relativePath.value }
-        return GetFileName(filePath)
+        let absFilePath = GetAbsPath(filePath) ?? return GetFileName(filePath)
+        return GetRelativePath(JoinPath(compilationCachedPath, ""), absFilePath) ?? GetFileName(filePath)
     }
 
     public func GenerateNamesOfCachedDirAndFile(fullPackageName: String): CachePathName {
@@ -1033,122 +1029,107 @@ public open class GlobalOptions <: Option {
         compilationCachedFileName = names.file
     }
 
+    // DriverOptions still consumes these two results through hasValue and value.
     public func CheckDirectoryPath(path: String): MaybeString {
+        return MaybeString(CheckedDirectoryPath(path))
+    }
+
+    public static func ValidateInputFilePath(path: String, notFoundError: BasicDiagKindRefactor): MaybeString {
+        return MaybeString(ValidateInputFilePath(path, notFoundError, None))
+    }
+
+    internal func CheckedDirectoryPath(path: String): ?String {
         if (!FileExist(path)) {
             emitOptionDiag(BasicDiagKindRefactor.driver_warning_no_such_directory, path, ARGUMENT_IGNORED_SUFFIX)
-            return MaybeString()
+            return None
         }
         if (!IsDir(path)) {
             emitOptionDiag(BasicDiagKindRefactor.driver_warning_not_a_directory, path, ARGUMENT_IGNORED_SUFFIX)
-            return MaybeString()
+            return None
         }
         let absPath = GetAbsPath(path)
-        if (!absPath.hasValue) {
+        if (absPath.isNone()) {
             emitOptionDiag(BasicDiagKindRefactor.driver_warning_invalid_path, path, ARGUMENT_IGNORED_SUFFIX)
         }
         return absPath
     }
 
-    public func ValidateDirectoryPath(path: String, mode!: UtilsFileMode = UtilsFileMode.FM_EXIST): MaybeString {
+    public func ValidateDirectoryPath(path: String, mode!: UtilsFileMode = UtilsFileMode.FM_EXIST): ?String {
         let accessResult = AccessFileWithResult(path, mode)
         if (!IsAccessOK(accessResult)) {
             emitDirectoryAccessFailure(path, accessResult)
-            return MaybeString()
+            return None
         }
         if (!IsDir(path)) {
             emitOptionDiag(BasicDiagKindRefactor.not_a_directory, path)
-            return MaybeString()
+            return None
         }
         if (mode == UtilsFileMode.FM_WRITE) {
             let execResult = AccessFileWithResult(path, UtilsFileMode.FM_EXE)
             if (!IsAccessOK(execResult)) {
                 emitDirectoryAccessFailure(path, execResult)
-                return MaybeString()
+                return None
             }
         }
         let absPath = GetAbsPath(path)
-        if (!absPath.hasValue) {
+        if (absPath.isNone()) {
             emitOptionDiag(BasicDiagKindRefactor.invalid_path, path)
         }
         return absPath
     }
 
-    public func CheckInputFilePath(path: String): MaybeString {
+    public func CheckInputFilePath(path: String): ?String {
         if (!FileExist(path)) {
             emitOptionDiag(BasicDiagKindRefactor.driver_warning_no_such_file_or_directory, path, ARGUMENT_IGNORED_SUFFIX)
-            return MaybeString()
+            return None
         }
         if (!CanAccessFile(path, UtilsFileMode.FM_READ)) {
             emitOptionDiag(BasicDiagKindRefactor.driver_warning_permission_denied, path, ARGUMENT_IGNORED_SUFFIX)
-            return MaybeString()
+            return None
         }
         if (IsDir(path)) {
             emitOptionDiag(BasicDiagKindRefactor.driver_warning_not_a_file, path, ARGUMENT_IGNORED_SUFFIX)
-            return MaybeString()
+            return None
         }
         let absPath = GetAbsPath(path)
-        if (!absPath.hasValue) {
+        if (absPath.isNone()) {
             emitOptionDiag(BasicDiagKindRefactor.driver_warning_invalid_path, path, ARGUMENT_IGNORED_SUFFIX)
         }
         return absPath
     }
 
-    public static func ValidateInputFilePath(path: String): MaybeString {
-        return ValidateInputFilePath(path, BasicDiagKindRefactor.driver_invalid_source_file)
-    }
-
-    public static func ValidateInputFilePath(path: String, notFoundError: BasicDiagKindRefactor): MaybeString {
-        if (IsPathAboveLengthLimit(path)) {
-            emitOptionDiag(BasicDiagKindRefactor.driver_path_exceeds_length_limit, path, FILE_PATH_MAX_LENGTH.toString())
-            return MaybeString()
-        }
-        if (!FileExist(path)) {
-            emitOptionDiag(notFoundError, path)
-            return MaybeString()
-        }
-        if (!CanAccessFile(path, UtilsFileMode.FM_READ)) {
-            emitOptionDiag(BasicDiagKindRefactor.permission_denied, path)
-            return MaybeString()
-        }
-        if (IsDir(path)) {
-            emitOptionDiag(BasicDiagKindRefactor.not_a_file, path)
-            return MaybeString()
-        }
-        let absPath = GetAbsPath(path)
-        if (!absPath.hasValue) {
-            emitOptionDiag(BasicDiagKindRefactor.invalid_path, path)
-        }
-        return absPath
+    public static func ValidateInputFilePath(path: String): ?String {
+        return ValidateInputFilePath(path, BasicDiagKindRefactor.driver_invalid_source_file, None)
     }
 
     public static func ValidateInputFilePath(
         path: String,
         notFoundError: BasicDiagKindRefactor,
-        diag: BasicDiagnosticEngine
-    ): MaybeString {
+        diag: ?BasicDiagnosticEngine
+    ): ?String {
         if (IsPathAboveLengthLimit(path)) {
-            diag.DiagnoseRefactor(
+            (diag ?? BasicDiagnosticEngine()).DiagnoseRefactor(
                 BasicDiagKindRefactor.driver_path_exceeds_length_limit,
                 BasicDefaultPosition,
                 path,
                 FILE_PATH_MAX_LENGTH.toString()).Emit()
-            return MaybeString()
+            return None
         }
         if (!FileExist(path)) {
-            diag.DiagnoseRefactor(notFoundError, BasicDefaultPosition, path).Emit()
-            return MaybeString()
+            emitOptionDiag(notFoundError, path, diag: diag)
+            return None
         }
         if (!CanAccessFile(path, UtilsFileMode.FM_READ)) {
-            diag.DiagnoseRefactor(BasicDiagKindRefactor.permission_denied, BasicDefaultPosition, path).Emit()
-            return MaybeString()
+            emitOptionDiag(BasicDiagKindRefactor.permission_denied, path, diag: diag)
+            return None
         }
         if (IsDir(path)) {
-            diag.DiagnoseRefactor(BasicDiagKindRefactor.not_a_file, BasicDefaultPosition, path).Emit()
-            return MaybeString()
+            emitOptionDiag(BasicDiagKindRefactor.not_a_file, path, diag: diag)
+            return None
         }
         let absPath = GetAbsPath(path)
-        if (!absPath.hasValue) {
-            diag.DiagnoseRefactor(BasicDiagKindRefactor.invalid_path, BasicDefaultPosition, path).Emit()
+        if (absPath.isNone()) {
+            emitOptionDiag(BasicDiagKindRefactor.invalid_path, path, diag: diag)
         }
         return absPath
     }
@@ -1194,9 +1175,7 @@ public open class GlobalOptions <: Option {
     }
 
     private func HandleArchiveExtension(value: String): Bool {
-        let maybePath = ValidateInputFilePath(value, BasicDiagKindRefactor.driver_invalid_binary_file)
-        if (!maybePath.hasValue) { return false }
-        let fullPath = maybePath.value
+        let fullPath = ValidateInputFilePath(value, BasicDiagKindRefactor.driver_invalid_binary_file, None) ?? return false
         let extension = GetFileExtension(value)
         if (!VerifyFileExtension(value, fullPath, extension)) { return true }
         inputObjs.add(fullPath)
@@ -1205,9 +1184,8 @@ public open class GlobalOptions <: Option {
     }
 
     private func HandleCJOExtension(value: String): Bool {
-        let maybePath = ValidateInputFilePath(value, BasicDiagKindRefactor.driver_invalid_binary_file)
-        if (!maybePath.hasValue) { return false }
-        if (!VerifyFileExtension(value, maybePath.value, CJO_EXTENSION)) { return true }
+        let fullPath = ValidateInputFilePath(value, BasicDiagKindRefactor.driver_invalid_binary_file, None) ?? return false
+        if (!VerifyFileExtension(value, fullPath, CJO_EXTENSION)) { return true }
         if (!inputCjoFile.isEmpty()) {
             emitOptionDiag(BasicDiagKindRefactor.driver_require_one_package_directory_scan_dependency, "--scan-dependency")
             return false
@@ -1221,9 +1199,8 @@ public open class GlobalOptions <: Option {
             emitOptionDiag(BasicDiagKindRefactor.driver_unsupport_compile_package_with_source_file, value)
             return false
         }
-        let maybePath = ValidateInputFilePath(value, BasicDiagKindRefactor.driver_invalid_source_file)
-        if (!maybePath.hasValue) { return false }
-        if (!VerifyFileExtension(value, maybePath.value, CJ_EXTENSION)) { return true }
+        let fullPath = ValidateInputFilePath(value) ?? return false
+        if (!VerifyFileExtension(value, fullPath, CJ_EXTENSION)) { return true }
         srcFiles.add(value)
         return true
     }
@@ -1233,17 +1210,13 @@ public open class GlobalOptions <: Option {
             emitOptionDiag(BasicDiagKindRefactor.driver_unsupport_compile_package_with_source_file, value)
             return false
         }
-        if (!ValidateInputFilePath(value, BasicDiagKindRefactor.driver_invalid_source_file).hasValue) {
-            return false
-        }
+        if (ValidateInputFilePath(value).isNone()) { return false }
         srcFiles.add(value)
         return true
     }
 
     private func HandleBCExtension(value: String): Bool {
-        let maybePath = ValidateInputFilePath(value, BasicDiagKindRefactor.driver_invalid_source_file)
-        if (!maybePath.hasValue) { return false }
-        let fullPath = maybePath.value
+        let fullPath = ValidateInputFilePath(value) ?? return false
         if (!VerifyFileExtension(value, fullPath, BC_EXTENSION)) { return true }
         bcInputFiles.add(fullPath)
         ReplaceInputFileName(value, fullPath)
@@ -1267,7 +1240,7 @@ public open class GlobalOptions <: Option {
             if (!compilePackage) {
                 emitOptionDiag(BasicDiagKindRefactor.driver_unsupport_compile_source_file_with_path, value)
             }
-            if (!ValidateDirectoryPath(value, mode: UtilsFileMode.FM_EXIST).hasValue) { return false }
+            if (ValidateDirectoryPath(value).isNone()) { return false }
             packagePaths.add(value)
         } else {
             emitOptionDiag(BasicDiagKindRefactor.driver_warning_argument_unused, value)
@@ -1300,8 +1273,7 @@ public open class GlobalOptions <: Option {
         if (compilePackage && packagePaths.size > 1) {
             let seenPaths = ArrayList<String>()
             for (packagePath in packagePaths) {
-                let absPath = GetAbsPath(packagePath)
-                let canonical = if (absPath.hasValue) { absPath.value } else { NormalizePath(packagePath) }
+                let canonical = GetAbsPath(packagePath) ?? NormalizePath(packagePath)
                 if (containsString(seenPaths, canonical)) {
                     Errorln("duplicate package path '" + packagePath + "' specified with '-p'")
                     return false
@@ -1313,7 +1285,7 @@ public open class GlobalOptions <: Option {
     }
 
     private func CheckOutputPathLength(): Bool {
-        let defaultOutputNameLen = GetDefaultOutputNameLength()
+        let defaultOutputNameLen = GetDefaultOutputNameLength(target: target)
         let fullLength = if (IsDir(output)) { output.size + defaultOutputNameLen } else { output.size }
         if (fullLength > FILE_PATH_MAX_LENGTH) {
             emitOptionDiag(
@@ -1334,23 +1306,21 @@ public open class GlobalOptions <: Option {
     }
 
     private func ReprocessOutputs(): Bool {
-        if (outputDir.hasValue) {
+        if (let Some(dir) <- outputDir.ToOption()) {
             if (IsAbsolutePath(output)) {
                 Errorln("'-o' does not accept absolute path when '--output-dir' is specified")
                 return false
             }
-            output = JoinPath(outputDir.value, output)
-            let outputDirAbs = ValidateDirectoryPath(outputDir.value, mode: UtilsFileMode.FM_WRITE)
-            if (!outputDirAbs.hasValue) { return false }
-            outputDir = MaybeString(outputDirAbs.value)
+            output = JoinPath(dir, output)
+            let outputDirAbs = ValidateDirectoryPath(dir, mode: UtilsFileMode.FM_WRITE) ?? return false
+            outputDir = MaybeString(outputDirAbs)
         }
 
         let outputIsDir = IsDir(output)
         let dirPath = GetDirPath(output)
         let saveDir = if (outputIsDir) { output } else if (dirPath.isEmpty()) { "/" } else { dirPath }
-        let saveDirAbs = ValidateDirectoryPath(saveDir, mode: UtilsFileMode.FM_WRITE)
-        if (!saveDirAbs.hasValue) { return false }
-        output = if (outputIsDir) { saveDirAbs.value } else { JoinPath(saveDirAbs.value, GetFileName(output)) }
+        let saveDirAbs = ValidateDirectoryPath(saveDir, mode: UtilsFileMode.FM_WRITE) ?? return false
+        output = if (outputIsDir) { saveDirAbs } else { JoinPath(saveDirAbs, GetFileName(output)) }
         if (!CheckOutputPathLength()) { return false }
         if (!compileMacroPackage && StartsWith(GetFileName(output), "lib-macro_")) {
             Errorln("Cannot support specify file prefix 'lib-macro_' without '--compile-macro' option.")
@@ -1371,15 +1341,13 @@ public open class GlobalOptions <: Option {
             }
         }
         for (inputFile in inputsToCheck) {
-            let absInputFile = GetAbsPath(inputFile)
-            if (!absInputFile.hasValue) {
-                emitOptionDiag(BasicDiagKindRefactor.no_such_file_or_directory, inputFile)
-                return false
-            }
-            if (absInputFile.value == output) {
+            if (let Some(absInputFile) <- GetAbsPath(inputFile)) {
+                if (absInputFile != output) { continue }
                 emitOptionDiag(BasicDiagKindRefactor.input_file_overwritten_by_generated_output, inputFile)
-                return false
+            } else {
+                emitOptionDiag(BasicDiagKindRefactor.no_such_file_or_directory, inputFile)
             }
+            return false
         }
         return true
     }
@@ -1620,8 +1588,8 @@ public open class GlobalOptions <: Option {
             Errorln("'--apc-split-num' cannot be used together with '--apc'.")
             return false
         }
-        RefactJobs()
-        RefactAggressiveParallelCompileOption()
+        if (!jobs.hasValue) { jobs = MaybeUInt64(GetHardwareConcurrency()) }
+        RefactAggressiveParallelCompileOption(jobs.value)
         if (target.env == EnvironmentType.OHOS) {
             if (let Some(staticStd) <- linkStaticStd) {
                 if (staticStd) {
@@ -1633,12 +1601,7 @@ public open class GlobalOptions <: Option {
         return true
     }
 
-    private func RefactJobs(): Unit {
-        if (jobs.hasValue) { return }
-        jobs = MaybeUInt64(GetHardwareConcurrency())
-    }
-
-    private func RefactAggressiveParallelCompileOption(): Unit {
+    private func RefactAggressiveParallelCompileOption(jobCount: UInt64): Unit {
         adaptiveOptimizedAPC = false
         limitDefaultAPCForSmallPackages = false
         if (target.os == OSType.WINDOWS || target.os == OSType.DARWIN || target.os == OSType.IOS) {
@@ -1656,8 +1619,7 @@ public open class GlobalOptions <: Option {
             return
         }
         if (frontendMode && !IsDir(output)) {
-            if ((aggressiveParallelCompile.hasValue && aggressiveParallelCompile.value > 1u64) ||
-                aggressiveParallelCompileWithoutArg) {
+            if ((aggressiveParallelCompile.ToOption() ?? 0u64) > 1u64 || aggressiveParallelCompileWithoutArg) {
                 Warningln("'--apc' is not supported for a frontend output file.")
             }
             aggressiveParallelCompile = MaybeUInt64(1u64)
@@ -1666,10 +1628,10 @@ public open class GlobalOptions <: Option {
         if (aggressiveParallelCompile.hasValue) { return }
         if (aggressiveParallelCompileWithoutArg) {
             aggressiveParallelCompile = jobs
-            UtilsSemaphore.Get().SetCount(Int64(jobs.value + 2u64))
+            UtilsSemaphore.Get().SetCount(Int64(jobCount + 2u64))
         } else if (aggressiveParallelCompileSplitNum.hasValue) {
             aggressiveParallelCompile = aggressiveParallelCompileSplitNum
-            UtilsSemaphore.Get().SetCount(Int64(jobs.value + 2u64))
+            UtilsSemaphore.Get().SetCount(Int64(jobCount + 2u64))
         } else if (target.IsWasm() && wasmThreads) {
             // The bundled wasm-ld cannot resolve external TLS in a relocatable link.
             aggressiveParallelCompile = MaybeUInt64(1u64)
@@ -1679,8 +1641,8 @@ public open class GlobalOptions <: Option {
             aggressiveParallelCompile = MaybeUInt64(1u64)
             if (!enIncrementalCompilation && !target.IsWasm()) {
                 adaptiveOptimizedAPC = true
-                if (jobs.hasValue && jobs.value > 1u64) {
-                    UtilsSemaphore.Get().SetCount(Int64(jobs.value + 2u64))
+                if (jobCount > 1u64) {
+                    UtilsSemaphore.Get().SetCount(Int64(jobCount + 2u64))
                 }
             }
         } else {
@@ -1688,7 +1650,7 @@ public open class GlobalOptions <: Option {
             // Small single-file builds can use the in-process backend when codegen emits one module.
             limitDefaultAPCForSmallPackages = backend == BackendType.CJNATIVE && !target.IsWasm() &&
                 !enIncrementalCompilation && !frontendMode && !compilePackage && !compileCjd && srcFiles.size == 1
-            UtilsSemaphore.Get().SetCount(Int64(jobs.value + 2u64))
+            UtilsSemaphore.Get().SetCount(Int64(jobCount + 2u64))
         }
     }
 
@@ -1887,8 +1849,8 @@ public open class GlobalOptions <: Option {
     // A cache built with another count must not be reused: codegen would restore the cached count while the driver
     // follows the current one, and a later unchanged build links an object that was not refreshed.
     private func AggressiveParallelCompileToSerializedString(): String {
-        if (aggressiveParallelCompile.hasValue) {
-            return "apc:${aggressiveParallelCompile.value}"
+        if (let Some(count) <- aggressiveParallelCompile.ToOption()) {
+            return "apc:${count}"
         }
         return "apc:unset"
     }

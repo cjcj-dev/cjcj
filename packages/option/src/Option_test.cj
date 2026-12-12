@@ -136,6 +136,25 @@ class OptionTest {
     }
 
     @TestCase
+    func DefaultOutputLengthFollowsTarget(): Unit {
+        for ((target, name) in [("x86_64-unknown-linux-gnu", "main"), ("x86_64-w64-mingw32", "main.exe"),
+            ("wasm32-wasi", "main.wasm"), ("wasm32-js", "main.wasm")]) {
+            let opts = GlobalOptions()
+            @Assert(ParseTargetTriple(opts, target))
+            @Expect(GetDefaultOutputNameLength(target: opts.target), name.size)
+        }
+    }
+
+    @TestCase
+    func UnsignedOptionValuesRequireDecimalDigitsInRange(): Unit {
+        @Expect(TryParseUInt64("000"), Some(0u64))
+        @Expect(TryParseUInt64("18446744073709551615"), Some(UInt64.Max))
+        for (invalid in ["", "+1", "-1", " 1", "1_0", "0xff", "18446744073709551616"]) {
+            @Expect(TryParseUInt64(invalid).isNone())
+        }
+    }
+
+    @TestCase
     func WasmTargetAliasesAndLayouts(): Unit {
         for (spelling in ["wasm32-wasi", "wasm32-wasip1", "wasm32-unknown-wasi", "wasm32-unknown-wasip1",
             "wasm32-js", "wasm32-unknown-js"]) {

@@ -15,7 +15,7 @@ public struct MetaKindCHIR {
 }
 
 public class MetaTransformPluginManager<MetaKindT> {
-    private let mtConcepts: ArrayList<MetaTransformConcept> = ArrayList<MetaTransformConcept>()
+    private var mtConcepts: ArrayList<MetaTransformConcept> = ArrayList<MetaTransformConcept>()
 
     public init() {}
 
@@ -24,14 +24,9 @@ public class MetaTransformPluginManager<MetaKindT> {
     }
 
     public func MoveAssignFrom(rhs: MetaTransformPluginManager<MetaKindT>): MetaTransformPluginManager<MetaKindT> {
-        let moved = ArrayList<MetaTransformConcept>()
-        for (mtc in rhs.mtConcepts) {
-            moved.add(mtc)
-        }
-        rhs.mtConcepts.clear()
-        mtConcepts.clear()
-        for (mtc in moved) {
-            mtConcepts.add(mtc)
+        if (!refEq(this, rhs)) {
+            mtConcepts = rhs.mtConcepts
+            rhs.mtConcepts = ArrayList<MetaTransformConcept>()
         }
         return this
     }

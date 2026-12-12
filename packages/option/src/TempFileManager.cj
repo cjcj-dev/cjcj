@@ -7,6 +7,8 @@ import std.fs.Directory as FSDirectory
 import std.sync.AtomicUInt8
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
 
+internal let DEFAULT_EXECUTABLE_NAME = "main"
+
 @When[os != "Windows"]
 foreign {
     func unlink(path: CString): Int32
@@ -84,7 +86,7 @@ private struct TempFileOptions {
 
     init(options: GlobalOptions) {
         output = options.output
-        outputDir = if (options.outputDir.hasValue) { Some(options.outputDir.value) } else { None }
+        outputDir = options.outputDir.ToOption()
         saveTemps = options.saveTemps
         tempFolderPath = options.tempFolderPath
         tempDirFromEnv = options.environment.allVariables.get(TMP_DIR_ENVIRONMENT_KEY)
@@ -329,7 +331,7 @@ public class TempFileManager {
     private func CreateOutputFileInfo(info: TempFileInfo, kind: TempFileKind): TempFileInfo {
         if (outputName.isEmpty()) {
             let fileName = match (kind) {
-                case TempFileKind.O_EXE => "main"
+                case TempFileKind.O_EXE => DEFAULT_EXECUTABLE_NAME
                 case TempFileKind.O_DYLIB => "lib" + info.fileName
                 case TempFileKind.O_STATICLIB => "lib" + info.fileName
                 case TempFileKind.O_MACRO => "lib-macro_" + info.fileName

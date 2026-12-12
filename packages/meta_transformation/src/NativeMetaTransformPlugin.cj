@@ -2,12 +2,10 @@ package cjcj::meta_transformation
 
 import cjcj::basic.{CANGJIE_VERSION, Errorln}
 
-@When[os == "Linux"]
+@When[os == "Linux" || os == "macOS" || os == "iOS"]
 private let RTLD_LAZY: Int32 = 0x1
 @When[os == "Linux"]
 private let RTLD_GLOBAL: Int32 = 0x100
-@When[os == "macOS" || os == "iOS"]
-private let RTLD_LAZY: Int32 = 0x1
 @When[os == "macOS" || os == "iOS"]
 private let RTLD_GLOBAL: Int32 = 0x8
 
@@ -32,13 +30,12 @@ foreign {
 
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
 private func OpenNativeLibrary(path: String, pathCString: CString): CPointer<Unit> {
-    var handle = CPointer<Unit>()
     let realpathRes = unsafe { realpath(pathCString, CString(CPointer<UInt8>())) }
     if (realpathRes.isNull()) {
         Errorln("could not get realpath of library: " + path)
-        return handle
+        return CPointer<Unit>()
     }
-    handle = unsafe { dlopen(realpathRes, RTLD_LAZY | RTLD_GLOBAL) }
+    let handle = unsafe { dlopen(realpathRes, RTLD_LAZY | RTLD_GLOBAL) }
     unsafe { free(realpathRes) }
     if (handle.isNull()) {
         Errorln("could not load the dynamic library: " + path)
@@ -48,8 +45,8 @@ private func OpenNativeLibrary(path: String, pathCString: CString): CPointer<Uni
 }
 
 @When[os == "Windows"]
-private func OpenNativeLibrary(path: CString): CPointer<Unit> {
-    return unsafe { LoadLibraryA(path) }
+private func OpenNativeLibrary(_: String, pathCString: CString): CPointer<Unit> {
+    return unsafe { LoadLibraryA(pathCString) }
 }
 
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
@@ -72,22 +69,10 @@ private func CloseNativeLibrary(handle: CPointer<Unit>): Int64 {
     return Int64(unsafe { FreeLibrary(handle) })
 }
 
-@When[os == "Linux" || os == "macOS" || os == "iOS"]
 private func LoadNativeLibrary(path: String): CPointer<Unit> {
     var result = CPointer<Unit>()
     try (pathCString = unsafe { LibC.mallocCString(path) }.asResource()) {
         result = OpenNativeLibrary(path, pathCString.value)
-    } catch (e: Exception) {
-        result = CPointer<Unit>()
-    }
-    return result
-}
-
-@When[os == "Windows"]
-private func LoadNativeLibrary(path: String): CPointer<Unit> {
-    var result = CPointer<Unit>()
-    try (pathCString = unsafe { LibC.mallocCString(path) }.asResource()) {
-        result = OpenNativeLibrary(pathCString.value)
     } catch (e: Exception) {
         result = CPointer<Unit>()
     }
@@ -123,12 +108,6 @@ public class NativeMetaTransformPlugin {
     private let pluginPath: String
     private let metaTransformPluginInfo: MetaTransformPluginInfo
     private var handle: CPointer<Unit>
-
-    private init() {
-        pluginPath = ""
-        metaTransformPluginInfo = MetaTransformPluginInfo()
-        handle = CPointer<Unit>()
-    }
 
     private init(pluginPath: String, metaTransformPluginInfo: MetaTransformPluginInfo, handle: CPointer<Unit>) {
         this.pluginPath = pluginPath

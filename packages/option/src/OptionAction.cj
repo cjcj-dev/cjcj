@@ -16,7 +16,7 @@ import cjcj::utils.StringToOverflowStrategy
 import cjcj::utils.TryParseInt as UtilsTryParseInt
 import cjcj::utils.ValidOverflowStrategy
 import std.collection.*
-
+import std.convert.*
 
 public class ActionResult {
     public let handled: Bool
@@ -32,19 +32,13 @@ public class ActionResult {
 private func handled(success!: Bool = true): ActionResult { return ActionResult(true, success) }
 private func missing(): ActionResult { return ActionResult(false, true) }
 
-private func emitDiag(kind: BasicDiagKindRefactor): Unit {
-    let diag = BasicDiagnosticEngine()
-    diag.DiagnoseRefactor(kind, BasicDefaultPosition).Emit()
+private func emitDiag(kind: BasicDiagKindRefactor, diag!: ?BasicDiagnosticEngine = None): Unit {
+    (diag ?? BasicDiagnosticEngine()).DiagnoseRefactor(kind, BasicDefaultPosition).Emit()
 }
 
 private func emitDiag(kind: BasicDiagKindRefactor, arg: String): Unit {
     let diag = BasicDiagnosticEngine()
     diag.DiagnoseRefactor(kind, BasicDefaultPosition, arguments: [arg]).Emit()
-}
-
-private func emitDiag(kind: BasicDiagKindRefactor, first: String, second: String): Unit {
-    let diag = BasicDiagnosticEngine()
-    diag.DiagnoseRefactor(kind, BasicDefaultPosition, arguments: [first, second]).Emit()
 }
 
 public func ParsePreAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResult {
@@ -98,37 +92,29 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.MODULE_NAME) { emitDiag(BasicDiagKindRefactor.driver_useless_option, arg.name); return handled() }
     if (id == ID.PACKAGE_COMPILE) { opts.compilePackage = true; return handled() }
     if (id == ID.IMPORT_PATH) {
-        let path = opts.CheckDirectoryPath(arg.value)
-        if (path.hasValue) { opts.importPaths.add(path.value) }
+        if (let Some(path) <- opts.CheckedDirectoryPath(arg.value)) { opts.importPaths.add(path) }
         return handled()
     }
     if (id == ID.PLUGIN_PATH) {
-        let pluginPath = opts.CheckInputFilePath(arg.value)
-        if (!pluginPath.hasValue) {
-            Errorln("'" + arg.name + "' only accepts an existing dynamic library path.")
-            return handled(success: false)
+        if (let Some(pluginPath) <- opts.CheckInputFilePath(arg.value)) {
+            let suffix = GetSharedLibraryExtension(opts.host.os)
+            if ("." + GetFileExtension(pluginPath) != suffix) {
+                Errorln("'" + arg.name + "' requires a dynamic library path with '" + suffix + "' suffix.")
+                return handled(success: false)
+            }
+            opts.pluginPaths.add(pluginPath)
+            return handled()
         }
-        let suffix = GetSharedLibraryExtension(opts.host.os)
-        if ("." + GetFileExtension(pluginPath.value) != suffix) {
-            Errorln("'" + arg.name + "' requires a dynamic library path with '" + suffix + "' suffix.")
-            return handled(success: false)
-        }
-        opts.pluginPaths.add(pluginPath.value)
-        return handled()
+        Errorln("'" + arg.name + "' only accepts an existing dynamic library path.")
+        return handled(success: false)
     }
-    if (id == ID.COMMON_PART_CJO) {
-        let commonCjo = GlobalOptions.ValidateInputFilePath(arg.value, BasicDiagKindRefactor.driver_invalid_binary_file)
-        if (commonCjo.hasValue) {
-            opts.commonPartCjos.add(commonCjo.value)
-        } else {
-            emitDiag(BasicDiagKindRefactor.no_such_file_or_directory, arg.value)
-        }
-        return handled()
-    }
-    if (id == ID.COMMON_PART_CHIR) {
-        let commonChir = GlobalOptions.ValidateInputFilePath(arg.value, BasicDiagKindRefactor.no_such_file_or_directory)
-        if (commonChir.hasValue) {
-            opts.commonPartChirs.add(commonChir.value)
+    if (id == ID.COMMON_PART_CJO || id == ID.COMMON_PART_CHIR) {
+        let isCjo = id == ID.COMMON_PART_CJO
+        let error = if (isCjo) { BasicDiagKindRefactor.driver_invalid_binary_file }
+            else { BasicDiagKindRefactor.no_such_file_or_directory }
+        if (let Some(path) <- GlobalOptions.ValidateInputFilePath(arg.value, error, None)) {
+            let paths = if (isCjo) { opts.commonPartCjos } else { opts.commonPartChirs }
+            paths.add(path)
         } else {
             emitDiag(BasicDiagKindRefactor.no_such_file_or_directory, arg.value)
         }
@@ -336,9 +322,8 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.JOBS) { return parseJobs(opts, arg, false) }
     if (id == ID.AGGRESSIVE_PARALLEL_COMPILE) { return parseJobs(opts, arg, true) }
     if (id == ID.APC_SPLIT_NUM) {
-        let parsed = parseJobsValue(arg.name, arg.value, clampToHardware: false)
-        if (!parsed.hasValue) { return handled(success: false) }
-        opts.aggressiveParallelCompileSplitNum = parsed
+        let count = parseJobsValue(arg.name, arg.value, clampToHardware: false) ?? return handled(success: false)
+        opts.aggressiveParallelCompileSplitNum = MaybeUInt64(count)
         return handled()
     }
     return missing()
@@ -505,16 +490,14 @@ private func parsePassedWhen(opts: GlobalOptions, value: String): ActionResult {
             emitDiag(BasicDiagKindRefactor.driver_cfg_value_err)
             return handled(success: false)
         }
-        let maybeKey = parseCfgKey(rawKey, opts.passedWhenKeyValue)
-        if (!maybeKey.hasValue) { return handled(success: false) }
-        opts.passedWhenKeyValue.add(maybeKey.value, val)
+        let key = parseCfgKey(rawKey, opts.passedWhenKeyValue) ?? return handled(success: false)
+        opts.passedWhenKeyValue.add(key, val)
     }
     return handled()
 }
 
 private func isPositiveRuntimeInteger(value: String): Bool {
-    let parsed = TryParseUInt64(value)
-    return parsed.hasValue && parsed.value > 0u64
+    return (TryParseUInt64(value) ?? 0u64) > 0u64
 }
 
 private func isRuntimeSize(value: String): Bool {
@@ -648,30 +631,28 @@ private func isBuiltinCondition(key: String): Bool {
         key == "cjc_version" || key == "test" || key == "wasm" || key == "wasm32_wasi" || key == "wasm32_js"
 }
 
-private func checkCfgIdentifier(rawKey: String): Bool {
-    if (!FileUtil.IsIdentifier(rawKey)) {
-        emitDiag(BasicDiagKindRefactor.dirver_cfg_invaild_identifier)
-        return false
+private func normalizeCfgName(rawName: String, diag: ?BasicDiagnosticEngine): ?String {
+    if (!FileUtil.IsIdentifier(rawName)) {
+        emitDiag(BasicDiagKindRefactor.dirver_cfg_invaild_identifier, diag: diag)
+        return None
     }
-    return true
+    if (rawName.size > 2 && rawName[0] == b'`' && rawName[rawName.size - 1] == b'`') {
+        return Some(UtilsNFC(rawName[1..rawName.size - 1]))
+    }
+    return Some(UtilsNFC(rawName))
 }
 
-private func parseCfgKey(rawKey: String, map: HashMap<String, String>): MaybeString {
-    if (!checkCfgIdentifier(rawKey)) { return MaybeString() }
-    var key = rawKey
-    if (key.size > 2 && key[0] == b'`') {
-        key = key[1..key.size - 1]
-    }
-    key = UtilsNFC(key)
+private func parseCfgKey(rawKey: String, map: HashMap<String, String>, diag!: ?BasicDiagnosticEngine = None): ?String {
+    let key = normalizeCfgName(rawKey, diag) ?? return None
     if (isBuiltinCondition(key)) {
-        emitDiag(BasicDiagKindRefactor.dirver_cfg_same_with_builtin)
-        return MaybeString()
+        emitDiag(BasicDiagKindRefactor.dirver_cfg_same_with_builtin, diag: diag)
+        return None
     }
     if (map.contains(key)) {
-        emitDiag(BasicDiagKindRefactor.dirver_cfg_key_repeat)
-        return MaybeString()
+        emitDiag(BasicDiagKindRefactor.dirver_cfg_key_repeat, diag: diag)
+        return None
     }
-    return MaybeString(key)
+    return Some(key)
 }
 
 private func isEscaped(input: String, index: Int64): Bool {
@@ -699,38 +680,25 @@ private func findTomlComment(line: String): Int64 {
     return -1
 }
 
-private func seeingTomlComment(line: String): Bool {
-    if (line.isEmpty() || !line.contains("#")) { return false }
-    var idx: Int64 = 0
-    while (idx < line.size) {
-        if (line[idx] == b' ' || line[idx] == b'\t') {
-            idx++
-            continue
-        }
-        return line[idx] == b'#'
-    }
-    return true
-}
-
-private func parseConditionKeyValueLine(line: String, map: HashMap<String, String>): Bool {
+private func parseConditionKeyValueLine(line: String, map: HashMap<String, String>,
+    diag: BasicDiagnosticEngine): Bool {
     let commentPos = findTomlComment(line)
     let processedLine = if (commentPos >= 0) { line[0..commentPos] } else { line }
     let kv = SplitString(processedLine, "=")
     if (kv.size != 2) {
-        emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err)
+        emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err, diag: diag)
         return false
     }
     let rawKey = kv[0].trimAscii()
     let quotedValue = kv[1].trimAscii()
     if (rawKey.isEmpty() || quotedValue.size <= 2 || quotedValue[0] != b'"' ||
         quotedValue[quotedValue.size - 1] != b'"') {
-        emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err)
+        emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err, diag: diag)
         return false
     }
-    let maybeKey = parseCfgKey(rawKey, map)
-    if (!maybeKey.hasValue) { return false }
+    let key = parseCfgKey(rawKey, map, diag: diag) ?? return false
     let unquotedValue = quotedValue[1..quotedValue.size - 1].replace("\\\"", "\"")
-    map.add(maybeKey.value, unquotedValue)
+    map.add(key, unquotedValue)
     return true
 }
 
@@ -741,7 +709,6 @@ private func collectCfgTomlStatements(content: String): Array<String> {
     var inString = false
     var escaped = false
     for (rawLine in SplitLines(content)) {
-        if (rawLine.isEmpty() || seeingTomlComment(rawLine)) { continue }
         let commentPos = findTomlComment(rawLine)
         let line = (if (commentPos >= 0) { rawLine[0..commentPos] } else { rawLine }).trimAscii()
         if (line.isEmpty()) { continue }
@@ -778,19 +745,11 @@ private func collectCfgTomlStatements(content: String): Array<String> {
     return statements.toArray()
 }
 
-private func normalizeExpectedCfgName(rawName: String): MaybeString {
-    if (!checkCfgIdentifier(rawName)) { return MaybeString() }
-    var name = rawName
-    if (name.size > 2 && name[0] == b'`') {
-        name = name[1..name.size - 1]
-    }
-    return MaybeString(UtilsNFC(name))
-}
-
-private func parseExpectedCfgNames(value: String, expectedNames: HashSet<String>): Bool {
+private func parseExpectedCfgNames(value: String, expectedNames: HashSet<String>,
+    diag: BasicDiagnosticEngine): Bool {
     let trimmed = value.trimAscii()
     if (trimmed.size < 2 || trimmed[0] != b'[' || trimmed[trimmed.size - 1] != b']') {
-        emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err)
+        emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err, diag: diag)
         return false
     }
     let body = trimmed[1..trimmed.size - 1]
@@ -800,26 +759,25 @@ private func parseExpectedCfgNames(value: String, expectedNames: HashSet<String>
             body[idx] == b'\n')) { idx++ }
         if (idx == body.size) { return true }
         if (body[idx] != b'"') {
-            emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err)
+            emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err, diag: diag)
             return false
         }
         let nameBegin = idx + 1
         idx++
         while (idx < body.size && (body[idx] != b'"' || isEscaped(body, idx - 1))) { idx++ }
         if (idx == body.size) {
-            emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err)
+            emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err, diag: diag)
             return false
         }
         let rawName = body[nameBegin..idx]
-        let maybeName = normalizeExpectedCfgName(rawName)
-        if (!maybeName.hasValue) { return false }
-        expectedNames.add(maybeName.value)
+        let name = normalizeCfgName(rawName, diag) ?? return false
+        expectedNames.add(name)
         idx++
         while (idx < body.size && (body[idx] == b' ' || body[idx] == b'\t' || body[idx] == b'\r' ||
             body[idx] == b'\n')) { idx++ }
         if (idx == body.size) { return true }
         if (body[idx] != b',') {
-            emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err)
+            emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err, diag: diag)
             return false
         }
         idx++
@@ -827,31 +785,41 @@ private func parseExpectedCfgNames(value: String, expectedNames: HashSet<String>
     return true
 }
 
-private func loadConditionalCompilationCfgFromFile(filePath: String, map: HashMap<String, String>,
-    expectedNames: HashSet<String>, loadValues: Bool): (Bool, Bool) {
-    let readResult = ReadTextFileWithReason(filePath)
-    if (!readResult.content.hasValue) {
-        emitDiag(BasicDiagKindRefactor.driver_cfg_file_read_failed, filePath, readResult.failedReason)
-        return (false, false)
+// The driver emits diagnostics immediately. LSP callers supply their own diagnostic engine.
+public func LoadConditionalCompilationCfgFromFile(filePath: String, map: HashMap<String, String>,
+    expectedNames: HashSet<String>, loadValues: Bool, diag!: BasicDiagnosticEngine = BasicDiagnosticEngine()): (Bool, Bool) {
+    let failedReason = Box<String>("")
+    if (let Some(content) <- FileUtil.ReadFileContent(filePath, failedReason)) {
+        return parseCfgToml(content, map, expectedNames, loadValues, diag)
     }
+    diag.DiagnoseRefactor(BasicDiagKindRefactor.driver_cfg_file_read_failed, BasicDefaultPosition,
+        arguments: [filePath, failedReason.value]).Emit()
+    return (false, false)
+}
+
+private func parseCfgToml(content: String, map: HashMap<String, String>, expectedNames: HashSet<String>,
+    loadValues: Bool, diag: BasicDiagnosticEngine): (Bool, Bool) {
     var foundExpectedNames = false
-    for (statement in collectCfgTomlStatements(readResult.content.value)) {
+    for (statement in collectCfgTomlStatements(content)) {
         let equalPos = statement.indexOf("=") ?? -1
         if (equalPos < 0) {
             if (loadValues) {
-                emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err)
+                emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err, diag: diag)
                 return (false, foundExpectedNames)
             }
             continue
         }
         let key = statement[0..equalPos].trimAscii()
         if (key == "cfg.names") {
-            if (foundExpectedNames || !parseExpectedCfgNames(statement[equalPos + 1..], expectedNames)) {
-                if (foundExpectedNames) { emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err) }
+            if (foundExpectedNames) {
+                emitDiag(BasicDiagKindRefactor.driver_cfg_toml_content_err, diag: diag)
+                return (false, true)
+            }
+            if (!parseExpectedCfgNames(statement[equalPos + 1..], expectedNames, diag)) {
                 return (false, true)
             }
             foundExpectedNames = true
-        } else if (loadValues && !parseConditionKeyValueLine(statement, map)) {
+        } else if (loadValues && !parseConditionKeyValueLine(statement, map, diag)) {
             return (false, foundExpectedNames)
         }
     }
@@ -860,7 +828,7 @@ private func loadConditionalCompilationCfgFromFile(filePath: String, map: HashMa
 
 public func SetupConditionalCompilationCfgFromFile(filePath: String, map: HashMap<String, String>): Bool {
     let expectedNames = HashSet<String>()
-    let (success, _) = loadConditionalCompilationCfgFromFile(filePath, map, expectedNames, true)
+    let (success, _) = LoadConditionalCompilationCfgFromFile(filePath, map, expectedNames, true)
     return success
 }
 
@@ -868,7 +836,7 @@ private func loadExpectedCfgNamesForKeyValueMode(opts: GlobalOptions): Bool {
     for (path in opts.passedWhenCfgPaths) {
         let filePath = JoinPath(path, "cfg.toml")
         if (FileExist(filePath)) {
-            let (success, foundExpectedNames) = loadConditionalCompilationCfgFromFile(
+            let (success, foundExpectedNames) = LoadConditionalCompilationCfgFromFile(
                 filePath, opts.passedWhenKeyValue, opts.expectedWhenNames, false)
             opts.checkUnexpectedCfgNames = foundExpectedNames
             return success
@@ -877,7 +845,7 @@ private func loadExpectedCfgNamesForKeyValueMode(opts: GlobalOptions): Bool {
     if (opts.packagePaths.isEmpty()) { return true }
     let filePath = JoinPath(opts.packagePaths[0], "cfg.toml")
     if (!FileExist(filePath)) { return true }
-    let (success, foundExpectedNames) = loadConditionalCompilationCfgFromFile(
+    let (success, foundExpectedNames) = LoadConditionalCompilationCfgFromFile(
         filePath, opts.passedWhenKeyValue, opts.expectedWhenNames, false)
     opts.checkUnexpectedCfgNames = foundExpectedNames
     return success
@@ -893,7 +861,7 @@ public func SetupConditionalCompilationCfg(opts: GlobalOptions): Bool {
     for (path in opts.passedWhenCfgPaths) {
         let filePath = JoinPath(path, "cfg.toml")
         if (FileExist(filePath)) {
-            let (success, foundExpectedNames) = loadConditionalCompilationCfgFromFile(
+            let (success, foundExpectedNames) = LoadConditionalCompilationCfgFromFile(
                 filePath, opts.passedWhenKeyValue, opts.expectedWhenNames, true)
             opts.checkUnexpectedCfgNames = foundExpectedNames
             return success
@@ -902,7 +870,7 @@ public func SetupConditionalCompilationCfg(opts: GlobalOptions): Bool {
     }
     let defaultCfgFilePath = if (opts.packagePaths.isEmpty()) { "cfg.toml" } else { JoinPath(opts.packagePaths[0], "cfg.toml") }
     if (!FileExist(defaultCfgFilePath)) { return true }
-    let (success, foundExpectedNames) = loadConditionalCompilationCfgFromFile(
+    let (success, foundExpectedNames) = LoadConditionalCompilationCfgFromFile(
         defaultCfgFilePath, opts.passedWhenKeyValue, opts.expectedWhenNames, true)
     opts.checkUnexpectedCfgNames = foundExpectedNames
     return success
@@ -981,32 +949,35 @@ private func isAsciiDigitsOnly(value: String): Bool {
     return true
 }
 
-private func parseJobsValue(optionName: String, value: String, clampToHardware!: Bool = true): MaybeUInt64 {
+public func TryParseUInt64(value: String): ?UInt64 {
+    if (!isAsciiDigitsOnly(value)) { return None }
+    return UInt64.tryParse(value, radix: 10)
+}
+
+private func parseJobsValue(optionName: String, value: String, clampToHardware!: Bool = true): ?UInt64 {
     let maxLen: Int64 = 9
     if (value.isEmpty()) {
         Errorln("'" + optionName + "' requires a non-empty value.")
-        return MaybeUInt64()
+        return None
     }
     if (!isAsciiDigitsOnly(value)) {
         Errorln("'" + optionName + "' only accepts a positive integer number as value.")
-        return MaybeUInt64()
+        return None
     }
     if (value.size > maxLen) {
         Errorln("'" + optionName + "' gets an invalid number input.")
-        return MaybeUInt64()
+        return None
     }
-    let parsed = UtilsTryParseInt(value)
-    if (let None <- parsed) { return MaybeUInt64() }
-    let parsedValue = UInt64(parsed.getOrThrow())
+    let parsedValue = UInt64.tryParse(value, radix: 10) ?? return None
     if (parsedValue < 1u64) {
         Warningln("'" + optionName + "' value must be greater than 0, the compiler will use 1 as the value.")
-        return MaybeUInt64(1u64)
+        return Some(1u64)
     }
     if (clampToHardware) {
         let threadNum = GetHardwareConcurrency()
-        if (parsedValue > threadNum) { return MaybeUInt64(threadNum) }
+        if (parsedValue > threadNum) { return Some(threadNum) }
     }
-    return MaybeUInt64(parsedValue)
+    return Some(parsedValue)
 }
 
 private func parseJobs(opts: GlobalOptions, arg: OptionArgInstance, aggressive: Bool): ActionResult {
@@ -1014,13 +985,12 @@ private func parseJobs(opts: GlobalOptions, arg: OptionArgInstance, aggressive: 
         opts.aggressiveParallelCompileWithoutArg = true
         return handled()
     }
-    let parsed = parseJobsValue(arg.name, arg.value)
-    if (!parsed.hasValue) { return handled(success: false) }
+    let count = parseJobsValue(arg.name, arg.value) ?? return handled(success: false)
     if (aggressive) {
-        opts.aggressiveParallelCompile = parsed
-        UtilsSemaphore.Get().SetCount(Int64(parsed.value + 2u64))
+        opts.aggressiveParallelCompile = MaybeUInt64(count)
+        UtilsSemaphore.Get().SetCount(Int64(count + 2u64))
     } else {
-        opts.jobs = parsed
+        opts.jobs = MaybeUInt64(count)
     }
     return handled()
 }
