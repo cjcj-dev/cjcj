@@ -687,19 +687,6 @@ test('SDK environments resolve overrides and replace blank runtime heap settings
   assert.equal(compilerHeap(p,{cjHeapSwap:' off '}).cjHeapSwap,'off');
 });
 
-const ENVSETUP_FIXTURES={
-  linux:{sh:'export LD_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"\n'},
-  darwin:{sh:'export DYLD_FALLBACK_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/darwin_${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${DYLD_FALLBACK_LIBRARY_PATH:+:${DYLD_FALLBACK_LIBRARY_PATH}}"\n'},
-  windows_x86_64:{
-    sh:'export PATH="${CANGJIE_HOME}/bin:${CANGJIE_HOME}/tools/bin:${CANGJIE_HOME}/tools/lib:${CANGJIE_HOME}/runtime/lib/windows_x86_64_cjnative:${CANGJIE_HOME}/third_party/llvm/lldb/lib:${PATH}:${HOME}/.cjpm/bin"\n',
-    bat:'set "PATH=%CANGJIE_HOME%runtime\\lib\\windows_x86_64_cjnative;%CANGJIE_HOME%bin;%CANGJIE_HOME%tools\\bin;%CANGJIE_HOME%tools\\lib;%PATH%;%USERPROFILE%\\.cjpm\\bin"\r\n',
-    ps1:'$env:Path = $env:CANGJIE_HOME + "\\tools\\lib;" + $env:Path\r\n',
-  },
-};
-function seedEnvsetupTemplates(src,envOs){
-  for(const [ext,body] of Object.entries(ENVSETUP_FIXTURES[envOs]))put(src+'/compiler/utils/envsetup/llvm_'+envOs+'.'+ext,body);
-}
-
 function stdxStage(t,kind='compiler',env={},platform='linux-x64'){
   const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap',include=dir+'/native/include';
   const rel='/cangjie/CHIR/IR/AttributeInfo.h',wire=wireAttributeHeader(fs.readFileSync(path.join(repo,'packages/chir/src/Enums.cj'),'utf8'));
@@ -708,8 +695,6 @@ function stdxStage(t,kind='compiler',env={},platform='linux-x64'){
   if(kind==='wire')put(include+rel,wire);
   if(kind==='declaration')put(include+rel,'/* class AttributeInfo {} */\nclass AttributeInfo;');
   for(const home of [sdk,host])put(home+'/bin/cjc','',0o755);
-  const envOs=platform.startsWith('darwin')?'darwin':platform.startsWith('windows')?'windows_x86_64':'linux';
-  seedEnvsetupTemplates(src,envOs);
   put(src+'/stdx/build.py',`import json, os, shutil, sys
 with open('calls.jsonl','a') as f:
  print(json.dumps(dict(args=sys.argv[1:], home=os.environ['STDX_HOST_CANGJIE_HOME'], cjc=shutil.which('cjc'), heap=os.environ['cjHeapSize'],
@@ -790,7 +775,6 @@ for(const platform of ['linux-x64','windows-x64']){
   test('frontend tools link the backend and LSP selects the stdx JSON layout for '+platform,linux,t=>{
     const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap',p=sdkPlatform(platform);
     const windows=p.os==='win32',tools=src+'/tools',log=dir+'/tools.jsonl',preload=dir+'/children.mjs';
-    seedEnvsetupTemplates(src,windows?'windows_x86_64':'linux');
     put(tools+'/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');put(dir+'/lombok.jar');
     const archive='codegen@cjcj/libcodegen@cjcj.a',backend=sdk+'/share/cjcj/runtime_shim/cjc_llvm_backend.o';
     const emptyArchive='!<arch>\n';
@@ -1011,6 +995,9 @@ test('Linux LLVM checks both the installed library and embedded Python ELF',linu
   `);
   assert.equal(child.status,1,child.stderr);
   assert.ok(child.stderr.includes(out+'/third_party/python/bin/python3.11 requires GLIBC_2.38'),child.stderr);
+  const flatc=calls.find(({cmd})=>cmd.endsWith('/flatc'));
+  assert.equal(flatc.args.at(-1),path.join(repo,'schema/CjoFormat.fbs'));
+  assert.ok(calls.some(({cmd,args})=>cmd==='cmake' && args.includes('lldb') && args.includes('cangjie-ast-support')));
   assert.ok(calls.some(({cmd,args})=>cmd==='readelf'&&args.join(' ')==='-W -V '+out+'/third_party/llvm/lib/libLLVM-15.so'));
 });
 const mimallocFlag='-DCJ_MIMALLOC_SOURCE_DIR=';
@@ -1655,7 +1642,6 @@ test('ARM64 stdx uses the stage2 compiler on PATH with the Intel std and budget'
     for(const rel of tuples)put(out+'/'+rel+'/target','x64');
     const fb='third_party/flatbuffers/modules/flatbuffers.cjo';
     put(parent+'/'+fb,'arm');put(out+'/'+fb,'x64');
-    seedEnvsetupTemplates(src,'darwin');
     const {calls,child}=darwinStage(dir,'build-extras',['--platform','darwin-x64','--only','stdx','--sdk',out,'--host-sdk',parent,
       '--include',native+'/include','--sources',src],`
       if(cmd==='lipo')return {status:0,stdout:args[1].split('/').at(-1)===${JSON.stringify(universal)}?'arm64 x86_64':'x86_64'};
@@ -1864,7 +1850,7 @@ test('windows mimalloc: both present with CJCJ_DISABLE_MIMALLOC=1 disables wrapp
 test('Rosetta tools validate the copied Node and all six installed executables',linux,t=>{
   const dir=fixture(t),{src,out}=macInputs(dir);
   put(out+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
-  seedEnvsetupTemplates(src,'darwin');put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');
+  put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');
   const {calls,child}=darwinStage(dir,'build-extras',['--only','tools','--platform','darwin-x64','--sdk',out,
     '--sources',src,'--cjbind',dir+'/cjbind'],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};
@@ -2581,7 +2567,6 @@ test('sdkEnvironment, envsetup, and package-sdk expose standard SDK library path
   if(process.platform!=='linux')return;
   const dir=fixture(t),sdk=path.join(dir,'sdk'),out=path.join(dir,'dist'),compilerSrc=path.join(dir,'compiler'),checkLog=path.join(dir,'win-pack.json'),preload=path.join(dir,'preload.mjs');
   for(const rel of ['bin/cjc.exe','third_party/llvm/bin/lldb.exe','tools/bin/libxml2.dll','tools/bin/libLLVM-15.dll','tools/bin/liblldb.dll','LICENSE'])put(path.join(sdk,rel));
-  seedEnvsetupTemplates(dir,'windows_x86_64');
   put(preload,`import fs from 'node:fs';
 import path from 'node:path';
 import cp from 'node:child_process';
@@ -2647,29 +2632,6 @@ cp.spawnSync=(cmd,args)=>{
   }
 });
 
-test('patchEnvsetupContent updates Linux and Darwin templates cleanly and rejects unknown templates',async()=>{
-  const {patchEnvsetupContent}=await import('../../build/common.mjs');
-  const linOut=patchEnvsetupContent('sh',ENVSETUP_FIXTURES.linux.sh,sdkPlatform('linux-x64'));
-  assert.ok(linOut.includes('${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative'));
-  assert.ok(linOut.includes('${CANGJIE_HOME}/lib/linux${hw_arch}_cjnative'));
-  assert.ok(linOut.includes('${CANGJIE_HOME}/tools/lib'));
-  assert.equal(linOut.includes('third_party/llvm/lib'),false,'Linux envsetup.sh must not pollute LD_LIBRARY_PATH with third_party/llvm/lib');
-  assert.equal(linOut.includes('third_party/python/lib'),false,'Linux envsetup.sh must not pollute LD_LIBRARY_PATH with third_party/python/lib');
-  assert.equal(patchEnvsetupContent('sh',linOut,sdkPlatform('linux-x64')),linOut,'Linux envsetup patch must be idempotent');
-
-  const macOut=patchEnvsetupContent('sh',ENVSETUP_FIXTURES.darwin.sh,sdkPlatform('darwin-x64'));
-  assert.ok(macOut.includes('${CANGJIE_HOME}/runtime/lib/darwin_x86_64_cjnative'));
-  assert.ok(macOut.includes('${CANGJIE_HOME}/lib/darwin_x86_64_cjnative'));
-  assert.ok(macOut.includes('${CANGJIE_HOME}/third_party/llvm/lib'));
-  assert.ok(macOut.includes('${CANGJIE_HOME}/third_party/python/lib'));
-  assert.equal(macOut.includes('DYLD_LIBRARY_PATH'),false,'Darwin envsetup must use DYLD_FALLBACK_LIBRARY_PATH');
-  assert.equal(patchEnvsetupContent('sh',macOut,sdkPlatform('darwin-x64')),macOut,'Darwin envsetup patch must be idempotent');
-
-  assert.throws(()=>patchEnvsetupContent('sh','unrecognized\n',sdkPlatform('linux-x64')),/unexpected Linux envsetup\.sh template/);
-  assert.throws(()=>patchEnvsetupContent('sh','unrecognized\n',sdkPlatform('darwin-arm64')),/unexpected Darwin envsetup\.sh template/);
-  assert.throws(()=>patchEnvsetupContent('bat','unrecognized\n',sdkPlatform('windows-x64')),/unexpected Windows envsetup\.bat template/);
-  assert.throws(()=>patchEnvsetupContent('ps1','unrecognized\n',sdkPlatform('windows-x64')),/unexpected Windows envsetup\.ps1 template/);
-});
 
 test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensureLinuxToolRunpath sets RUNPATH for LLVM-linked tools',async t=>{
   if(process.platform!=='linux')return;

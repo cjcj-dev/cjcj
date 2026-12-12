@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   repo,
@@ -26,6 +27,13 @@ import {
 import { DEFAULT_VENDOR_DIR as mimallocDir } from '../runtime_shim/verify_mimalloc_vendor.mjs';
 
 const options = parseCliArgs();
+// Prepare fingerprints this file. Update the digest with schema changes so
+// the native cache cannot reuse a shim generated for an earlier CJO format.
+const cjoSchema = path.join(repo, 'schema/CjoFormat.fbs');
+const cjoDigest = 'd2bc3237479a89c6ee25ff65976356f335ece6afd2ba8df800078184d70749bf';
+const schemaText = fs.readFileSync(cjoSchema, 'utf8').replaceAll('\r\n', '\n');
+if (createHash('sha256').update(schemaText).digest('hex') !== cjoDigest)
+  throw Error('update the CjoFormat.fbs digest in build/build-llvm.mjs');
 const platform = sdkPlatform(options.platform);
 const win = platform.os === 'win32';
 const mac = platform.os === 'darwin';
@@ -42,6 +50,7 @@ if (useMimalloc && !fs.existsSync(mimallocStatic))
 const sources = path.resolve(options.sources);
 const out = path.resolve(options.out);
 const work = path.resolve(options.work || out + '.build');
+// The pinned CMake project still supplies the toolchains, LLDB and cangjie-ast-support.
 const compiler = sources + '/compiler';
 const llvm = sources + '/llvm';
 const runtime = sources + '/runtime';
@@ -424,7 +433,7 @@ function buildLlvmShim() {
     delete clean[key];
   run(
     out + '/third_party/flatbuffers/bin/flatc' + platform.exe,
-    ['--no-warnings', '-c', '-o', headers + '/flatbuffers', compiler + '/schema/CjoFormat.fbs'],
+    ['--no-warnings', '-c', '-o', headers + '/flatbuffers', cjoSchema],
     { env: clean },
   );
   const launcher = env.CMAKE_CXX_COMPILER_LAUNCHER;

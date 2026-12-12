@@ -69,10 +69,18 @@ function verifyEnvsetup(sdk, platform, work) {
   ])
     delete clean[key];
   if (platform.os === 'win32') {
+    clean.CJCJ_TEST_SDK = realSdk;
     const bat = path.join(work, 'check-envsetup.bat');
     sync.writeFileSync(
       bat,
-      `@echo off\r\ncall "${path.join(realSdk, 'envsetup.bat')}"\r\ncjc.exe --version || exit /b 1\r\ncjpm.exe --version || exit /b 1\r\n`,
+      [
+        '@echo off',
+        'call "%CJCJ_TEST_SDK%\\envsetup.bat" || exit /b 1',
+        'if /i not "%CANGJIE_HOME%"=="%CJCJ_TEST_SDK%\\" exit /b 1',
+        'cjc.exe --version || exit /b 1',
+        'cjpm.exe --version || exit /b 1',
+        '',
+      ].join('\r\n'),
     );
     run('cmd.exe', ['/d', '/c', bat], { cwd: work, env: clean });
     run(
@@ -82,7 +90,12 @@ function verifyEnvsetup(sdk, platform, work) {
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        `& { $ErrorActionPreference = 'Stop'; . "${path.join(realSdk, 'envsetup.ps1')}"; & cjc.exe --version; if (-not $? -or $LASTEXITCODE -ne 0) { exit 1 }; & cjpm.exe --version; if (-not $? -or $LASTEXITCODE -ne 0) { exit 1 } }`,
+        [
+          "$ErrorActionPreference = 'Stop'",
+          ". (Join-Path $env:CJCJ_TEST_SDK 'envsetup.ps1')",
+          'if ($env:CANGJIE_HOME -ne $env:CJCJ_TEST_SDK) { exit 1 }',
+          'foreach ($tool in "cjc.exe", "cjpm.exe") { & $tool --version; if ($LASTEXITCODE -ne 0) { exit 1 } }',
+        ].join('; '),
       ],
       { cwd: work, env: clean },
     );

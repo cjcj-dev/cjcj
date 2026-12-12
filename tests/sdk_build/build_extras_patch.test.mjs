@@ -115,8 +115,6 @@ test('build-extras CLI patches packages/cjpm/build/build.mjs before invoking too
   const dir=fixture(t),src=path.join(dir,'src'),sdk=path.join(dir,'sdk'),host=path.join(dir,'host');
   const tools=path.join(src,'tools'),cjpmBuild=path.join(tools,'packages/cjpm/build/build.mjs');
   const log=path.join(dir,'cjpm-snapshot.json'),preload=path.join(dir,'preload.mjs');
-  put(path.join(src,'compiler/utils/envsetup/llvm_linux.sh'),
-    'export LD_LIBRARY_PATH="${CANGJIE_HOME}/runtime/lib/linux${hw_arch}_cjnative:${CANGJIE_HOME}/tools/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"\n');
   put(path.join(tools,'packages/hle/src/dtsparser/package.json'),'{}');
   put(cjpmBuild,CJPM_BUILD_ORIG);
   put(sdk+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
@@ -245,12 +243,6 @@ test('build-extras CLI patches native-host.mjs before invoking Windows tools',t=
   const tools=path.join(src,'tools'),nativeHost=path.join(tools,'packages/build/native-host.mjs');
   const log=path.join(dir,'win-tools-snapshot.json'),preload=path.join(dir,'preload.mjs');
   const mingw=path.join(dir,'mingw'),lombok=path.join(dir,'lombok.jar');
-  put(path.join(src,'compiler/utils/envsetup/llvm_windows_x86_64.sh'),
-    'export PATH="${CANGJIE_HOME}/bin:${CANGJIE_HOME}/tools/bin:${CANGJIE_HOME}/tools/lib:${CANGJIE_HOME}/runtime/lib/windows_x86_64_cjnative:${CANGJIE_HOME}/third_party/llvm/lldb/lib:${PATH}:${HOME}/.cjpm/bin"\n');
-  put(path.join(src,'compiler/utils/envsetup/llvm_windows_x86_64.bat'),
-    'set "PATH=%CANGJIE_HOME%runtime\\lib\\windows_x86_64_cjnative;%CANGJIE_HOME%bin;%CANGJIE_HOME%tools\\bin;%CANGJIE_HOME%tools\\lib;%PATH%;%USERPROFILE%\\.cjpm\\bin"\r\n');
-  put(path.join(src,'compiler/utils/envsetup/llvm_windows_x86_64.ps1'),
-    '$env:Path = $env:CANGJIE_HOME + "\\tools\\lib;" + $env:Path\r\n');
   put(path.join(tools,'packages/hle/src/dtsparser/package.json'),'{}');
   put(nativeHost,NATIVE_HOST_ORIG);
   put(sdk+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');

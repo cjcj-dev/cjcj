@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { RELEASE_TARGETS, repo, sdkPlatform } from '../../build/common.mjs';
-import { patchEnvsetupContent } from '../../build/lib/sdk-install.mjs';
+import { installEnvsetup } from '../../build/lib/sdk-install.mjs';
 import {
   STDX_HOSTS,
   assertCleanSdkLayout,
@@ -280,24 +280,20 @@ test('embedded Python pruning is anchored to the Python root on POSIX and Window
 
 test('envsetup scripts carry no stdx paths after packaging', (t) => {
   const win = sdkPlatform('windows-x64');
-  const templates = {
-    sh: 'export PATH="${CANGJIE_HOME}/bin:${CANGJIE_HOME}/tools/bin:${CANGJIE_HOME}/tools/lib:${CANGJIE_HOME}/runtime/lib/windows_x86_64_cjnative:${CANGJIE_HOME}/third_party/llvm/lldb/lib:${PATH}:${HOME}/.cjpm/bin"\n',
-    bat: 'set "PATH=%CANGJIE_HOME%runtime\\lib\\windows_x86_64_cjnative;%CANGJIE_HOME%bin;%CANGJIE_HOME%tools\\bin;%CANGJIE_HOME%tools\\lib;%PATH%;%USERPROFILE%\\.cjpm\\bin"\r\n',
-    ps1: '$env:Path = $env:CANGJIE_HOME + "\\tools\\lib;" + $env:Path\r\n',
-  };
   const sdk = tmp(t, 'envsetup-');
-  for (const [ext, template] of Object.entries(templates)) {
-    const patched = patchEnvsetupContent(ext, template, win);
+  installEnvsetup(sdk, win);
+  const extensions = ['sh', 'bat', 'ps1'];
+  for (const ext of extensions) {
+    const patched = fs.readFileSync(sdk + '/envsetup.' + ext, 'utf8');
     assert.match(patched, /stdx/, 'fixture must exercise the stdx PATH entry for ' + ext);
     const scrubbed = scrubEnvsetupStdxContent(ext, patched);
     assert.doesNotMatch(scrubbed, /stdx/i, ext);
     assert.match(scrubbed, /third_party.llvm.bin/, ext);
     assert.match(scrubbed, /third_party.python/, ext);
     assert.match(scrubbed, /tools.lib/, ext);
-    put(sdk + '/envsetup.' + ext, patched);
   }
   scrubEnvsetupStdx(sdk);
-  for (const ext of Object.keys(templates))
+  for (const ext of extensions)
     assert.doesNotMatch(fs.readFileSync(sdk + '/envsetup.' + ext, 'utf8'), /stdx/i, ext);
   put(sdk + '/envsetup.sh', 'export CANGJIE_STDX_PATH="${CANGJIE_HOME}/stdx/linux_x86_64_cjnative/static/stdx"\n');
   assert.throws(() => scrubEnvsetupStdx(sdk), /still references stdx/);

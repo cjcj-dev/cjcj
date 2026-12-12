@@ -1,0 +1,10 @@
+$env:CANGJIE_HOME = $PSScriptRoot
+$env:Path = $env:CANGJIE_HOME + "\runtime\lib\@tuple@;" + $env:Path
+$env:Path = $env:CANGJIE_HOME + "\lib\@tuple@;" + $env:Path
+$env:Path = $env:CANGJIE_HOME + "\bin;" + $env:Path
+$env:Path = $env:CANGJIE_HOME + "\tools\bin;" + $env:Path
+$env:Path = $env:CANGJIE_HOME + "\tools\lib;" + $env:Path
+$env:Path = $env:CANGJIE_HOME + "\third_party\llvm\bin;" + $env:Path
+$env:Path = $env:CANGJIE_HOME + "\third_party\python;" + $env:Path
+$env:Path = $env:CANGJIE_HOME + "\stdx\@tuple@\dynamic\stdx;" + $env:Path
+$env:Path += ";" + $env:USERPROFILE + "\.cjpm\bin"
