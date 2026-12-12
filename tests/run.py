@@ -40,10 +40,17 @@ def discover():
     return entries
 
 
+def wrap_windows_script(argv):
+    executable = str(argv[0])
+    if os.name == "nt" and executable.lower().endswith((".cmd", ".bat")):
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/c", executable, *argv[1:]]
+    return argv
+
+
 def local_zx():
     executable = shutil.which("zx")
     if executable:
-        version = subprocess.run([executable, "--version"], capture_output=True, text=True)
+        version = subprocess.run(wrap_windows_script([executable, "--version"]), capture_output=True, text=True)
         if version.returncode == 0 and version.stdout.startswith("8."):
             return Path(executable).resolve()
 
@@ -59,8 +66,8 @@ def command(file):
         if "zx" in source.readline():
             zx = local_zx()
             if zx:
-                return [zx, file]
-            return [shutil.which("npx") or "npx", "--yes", "zx@8", file]
+                return wrap_windows_script([zx, file])
+            return wrap_windows_script([shutil.which("npx") or "npx", "--yes", "zx@8", file])
     return ["node", file]
 
 
