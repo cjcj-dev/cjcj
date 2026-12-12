@@ -605,3 +605,91 @@ public func ChkTryExpr(typeManager: TypeManager, target: Ty, te: TryExpr,
     let _ = TryInvalid(te)
     return false
 }
+
+extend TypeChecker {
+    private func SynthesizeTryCatchPatternTypes(ctx: ASTContext, pattern: Pattern): Unit {
+        if (let Some(exceptPattern) <- (pattern as ExceptTypePattern)) {
+            for (typeNode in exceptPattern.types) {
+                SynthesizeTypeNode(ctx, Some(typeNode))
+            }
+            return
+        }
+        if (let Some(commandPattern) <- (pattern as CommandTypePattern)) {
+            for (typeNode in commandPattern.types) {
+                SynthesizeTypeNode(ctx, Some(typeNode))
+            }
+            return
+        }
+        if (let Some(varOrEnum) <- (pattern as VarOrEnumPattern)) {
+            if (let Some(inner2) <- varOrEnum.pattern) {
+                SynthesizeTryCatchPatternTypes(ctx, inner2)
+                return
+            }
+        }
+    }
+
+    func SynTryExpr(ctx: ASTContext, te: TryExpr): Ty {
+        let _ = LookupCoreTy(ctx, "Object")
+        let _ = LookupCoreTy(ctx, "Exception")
+        let _ = LookupCoreTy(ctx, "Error")
+        for (pattern in te.catchPatterns) {
+            SynthesizeTryCatchPatternTypes(ctx, pattern)
+        }
+        for (handler in te.handlers) {
+            if (let Some(commandPattern) <- handler.commandPattern) {
+                SynthesizeTryCatchPatternTypes(ctx, commandPattern)
+            }
+        }
+        let commandTy: Option<Ty> = if (let Some(commandDecl) <-
+            lookupResolvedPackageDecl(ctx, "stdx.effect", "Command")) {
+            commandDecl.GetTy()
+        } else { None }
+        let tryTy = SynTryExpr(impl.typeManager, te, impl.diag.getOrThrow(),
+            resourceTy: LookupCoreTy(ctx, "Resource"), exceptionTy: LookupCoreTy(ctx, "Exception"),
+            errorTy: LookupCoreTy(ctx, "Error"),
+            commandTy: commandTy,
+            patternChecker: Some({ targetTy: Ty, pattern: Pattern =>
+                ChkPattern(impl.typeManager, ctx, targetTy, pattern, isPatternInMatch: false,
+                    exprChecker: Some({ patternExpectedTy: Ty, patternExpr: Expr =>
+                        Check(ctx, patternExpectedTy, patternExpr)
+                    }), refInferer: Some({ refExpr: RefExpr => InferRefExpr(ctx, refExpr) }), diag: impl.diag)
+            }), resourceSynthesizer: Some({ resource: VarDecl =>
+                SynthesizeAndReplaceIdealTy(ctx, SynPos.NONE, resource)
+            }), synthesizer: Some({ pos: SynPos, expr: Expr => Synthesize(ctx, pos, expr) }),
+            checker: Some({ target: Ty, expr: Expr => Check(ctx, target, expr) }))
+        return FinishSynthesize(ctx, te, tryTy)
+    }
+
+    func ChkTryExpr(ctx: ASTContext, target: Ty, te: TryExpr): Bool {
+        let _ = LookupCoreTy(ctx, "Object")
+        let _ = LookupCoreTy(ctx, "Exception")
+        let _ = LookupCoreTy(ctx, "Error")
+        for (pattern in te.catchPatterns) {
+            SynthesizeTryCatchPatternTypes(ctx, pattern)
+        }
+        for (handler in te.handlers) {
+            if (let Some(commandPattern) <- handler.commandPattern) {
+                SynthesizeTryCatchPatternTypes(ctx, commandPattern)
+            }
+        }
+        let commandTy: Option<Ty> = if (let Some(manager) <- impl.importManager) {
+            if (let Some(commandDecl) <- manager.GetImportedDecl("stdx.effect", "Command")) {
+                commandDecl.GetTy()
+            } else { None }
+        } else { None }
+        let ok = ChkTryExpr(impl.typeManager, target, te,
+            resourceTy: LookupCoreTy(ctx, "Resource"), exceptionTy: LookupCoreTy(ctx, "Exception"),
+            errorTy: LookupCoreTy(ctx, "Error"),
+            commandTy: commandTy, diag: impl.diag,
+            patternChecker: Some({ targetTy: Ty, pattern: Pattern =>
+                ChkPattern(impl.typeManager, ctx, targetTy, pattern, isPatternInMatch: false,
+                    exprChecker: Some({ patternExpectedTy: Ty, patternExpr: Expr =>
+                        Check(ctx, patternExpectedTy, patternExpr)
+                    }), refInferer: Some({ refExpr: RefExpr => InferRefExpr(ctx, refExpr) }), diag: impl.diag)
+            }), resourceSynthesizer: Some({ resource: VarDecl =>
+                SynthesizeAndReplaceIdealTy(ctx, SynPos.NONE, resource)
+            }), synthesizer: Some({ pos: SynPos, expr: Expr => Synthesize(ctx, pos, expr) }),
+            checker: Some({ expected: Ty, expr: Expr => Check(ctx, expected, expr) }))
+        return ok
+    }
+}

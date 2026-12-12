@@ -9,6 +9,8 @@ import cjcj::sema.TypeManager
 import cjcj::sema.TypeSubst
 import cjcj::sema.FieldLookup
 import cjcj::sema.LookupInfo
+import cjcj::sema.Promotion
+import cjcj::sema.DiagMismatchedTypes
 
 private let SPAWN_SCHEDULER_HANDLE: String = "getSchedulerHandle"
 
@@ -136,4 +138,114 @@ public func ChkSpawnExpr(typeManager: TypeManager, target: Ty, se: SpawnExpr,
 }
 
 extend TypeChecker {
+    private func LookupCoreDeclForSpawn(ctx: ASTContext, name: String): Option<Decl> {
+        let _ = ctx
+        if (let Some(manager) <- impl.importManager) {
+            return manager.GetCoreDecl<Decl>(name)
+        }
+        return None
+    }
+
+    private func LookupCoreFutureForSpawn(ctx: ASTContext): Option<ClassDecl> {
+        let _ = ctx
+        if (let Some(manager) <- impl.importManager) {
+            return manager.GetCoreDecl<ClassDecl>("Future")
+        }
+        return None
+    }
+
+    private func LookupCoreThreadContextTyForSpawn(ctx: ASTContext): Option<Ty> {
+        if (let Some(decl) <- LookupCoreDeclForSpawn(ctx, "ThreadContext")) {
+            return decl.GetTy()
+        }
+        return None
+    }
+
+    internal func SynthesizeSpawnExpr(ctx: ASTContext, expr: SpawnExpr): Ty {
+        var isWellTyped = true
+        if (let Some(arg) <- expr.arg) {
+            let _ = Synthesize(ctx, arg)
+            isWellTyped = CheckSpawnArgValid(impl.typeManager, arg,
+                threadContextTy: LookupCoreThreadContextTyForSpawn(ctx), diag: impl.diag) && isWellTyped
+        }
+        if (let Some(task) <- expr.task) {
+            let taskTy = Synthesize(ctx, task)
+            isWellTyped = (Ty.IsTyCorrect(taskTy) && taskTy.IsFunc()) && isWellTyped
+        } else {
+            isWellTyped = false
+        }
+        if (!isWellTyped) {
+            expr.SetTy(TypeManager.GetInvalidTy())
+            return TypeManager.GetInvalidTy()
+        }
+        let futureClass = LookupCoreFutureForSpawn(ctx)
+        let spawnTy = SynSpawnExpr(impl.typeManager, expr, futureClass: futureClass,
+            threadContextTy: LookupCoreThreadContextTyForSpawn(ctx), diag: impl.diag)
+        return FinishSynthesize(ctx, expr, spawnTy)
+    }
+
+    private func SelectSpawnFutureTy(ctx: ASTContext, target: Ty): Option<Ty> {
+        if (TypeManager.IsCoreFutureType(target)) {
+            return Some(target)
+        }
+        if (let Some(futureClass) <- LookupCoreFutureForSpawn(ctx)) {
+            if (let Some(futureTy) <- futureClass.GetTy()) {
+                let fuTys = Promotion(impl.typeManager).Downgrade(futureTy, target)
+                if (!fuTys.values.isEmpty()) {
+                    return Some(fuTys.values[0])
+                }
+            }
+        }
+        return None
+    }
+
+    internal func CheckSpawnExprWithTarget(ctx: ASTContext, target: Ty, expr: SpawnExpr): Bool {
+        if (let Some(fuTy) <- SelectSpawnFutureTy(ctx, target)) {
+            if (fuTy.typeArgs.isEmpty()) {
+                expr.SetTy(TypeManager.GetInvalidTy())
+                return false
+            }
+            var isWellTyped = true
+            if (let Some(arg) <- expr.arg) {
+                let _ = Synthesize(ctx, arg)
+                isWellTyped = CheckSpawnArgValid(impl.typeManager, arg,
+                    threadContextTy: LookupCoreThreadContextTyForSpawn(ctx), diag: impl.diag) && isWellTyped
+            }
+            if (let Some(task) <- expr.task) {
+                let funcTy = impl.typeManager.GetFunctionTy(Array<Ty>(), fuTy.typeArgs[0])
+                isWellTyped = Check(ctx, funcTy, task) && isWellTyped
+            } else {
+                isWellTyped = false
+            }
+            if (!isWellTyped) {
+                expr.SetTy(TypeManager.GetInvalidTy())
+                return false
+            }
+            expr.SetTy(fuTy)
+            return true
+        }
+        if (!TypeManager.IsCoreFutureType(target)) {
+            if (let None <- LookupCoreFutureForSpawn(ctx)) {
+                if (let Some(diagValue) <- impl.diag) {
+                    let builder = diagValue.Diagnose(expr.begin, expr.end, BasicDiagKind.sema_no_core_object)
+                    builder.Emit()
+                }
+                expr.SetTy(TypeManager.GetInvalidTy())
+                return false
+            }
+        }
+        // C++ ChkSpawnExprSimple: IsSubtype(se.GetTy(), &tgtTy) — leaf=syn, root=target
+        // (SpawnExpr.cpp:70-82). Wrong order blocks Option-box of Future (WarmupCache).
+        let synTy = SynthesizeSpawnExpr(ctx, expr)
+        if (Ty.IsTyCorrect(synTy)) {
+            if (impl.typeManager.IsSubtype(synTy, target)) {
+                return true
+            }
+            if (let Some(diagValue) <- impl.diag) {
+                DiagMismatchedTypes(diagValue, expr, target)
+            }
+        }
+        expr.SetTy(TypeManager.GetInvalidTy())
+        return false
+    }
 }

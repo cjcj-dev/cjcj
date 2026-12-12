@@ -94,4 +94,11 @@ public func SynThrowExpr(typeManager: TypeManager, te: ThrowExpr,
 }
 
 extend TypeChecker {
+    internal func SynthesizeThrowExpr(ctx: ASTContext, throwExpr: ThrowExpr): Ty {
+        if (let Some(innerExpr) <- throwExpr.expr) {
+            let _ = Synthesize(ctx, innerExpr)
+        }
+        return FinishSynthesize(ctx, throwExpr, SynThrowExpr(impl.typeManager, throwExpr,
+            exceptionTy: LookupCoreTy(ctx, "Exception"), errorTy: LookupCoreTy(ctx, "Error"), diag: impl.diag))
+    }
 }

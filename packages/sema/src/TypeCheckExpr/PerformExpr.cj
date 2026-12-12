@@ -44,6 +44,3 @@ public func SynPerformExpr(typeManager: TypeManager, pe: PerformExpr, commandTy!
     pe.SetTy(TypeManager.GetInvalidTy())
     return pe.GetTy().getOrThrow()
 }
-
-extend TypeChecker {
-}
