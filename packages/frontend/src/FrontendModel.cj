@@ -12,7 +12,6 @@ import cjcj::flatbuffers.{Vector, VerifierTemplate}
 import cjcj::basic.Diagnostic as BasicDiagnostic
 import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
-import cjcj::basic.FaithfulUnorderedMap
 import cjcj::basic.Range as BasicRange
 import cjcj::chir.{ArenaCodeGenHandles, ChirArenaPackage}
 import cjcj::chir.CHIRContext as RealCHIRContext
@@ -5807,7 +5806,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     private var peakPrefetchedCjoBytes: Int64 = 0
     private let depPkgCjdPaths: HashMap<String, String> = HashMap<String, String>()
     private let stdDepsMap: HashMap<String, StdDepEntry> = HashMap<String, StdDepEntry>()
-    private let packageNameMap: FaithfulUnorderedMap<CjoPackageInfo> = FaithfulUnorderedMap<CjoPackageInfo>()
+    private let packageNameMap = TreeMap<String, CjoPackageInfo>()
     private var dependencyGraph: Option<DependencyGraph> = None
     private let loadingPackages: HashSet<String> = HashSet<String>()
     private let loadedPackages: HashSet<String> = HashSet<String>()
