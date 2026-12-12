@@ -38,4 +38,5 @@
   "cjcj::utils" = { path = "../utils" }
 
 [test-dependencies]
+  "cjcj::incremental_compilation" = { path = "../incremental_compilation" }
   "cjcj::mangle" = { path = "../mangle" }

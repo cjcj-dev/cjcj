@@ -849,6 +849,12 @@ private func FilterExtendImplAbstractFunc(typeManager: TypeManager, candidates: 
     }
 }
 
+@When[test]
+public func FilterCandidatesForTest(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>,
+    call: CallExpr, candidates: ArrayList<FuncDecl>): ArrayList<FuncDecl> {
+    return FilterCandidates(typeManager, diag, None, call, candidates)
+}
+
 internal func FilterCandidates(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ctx: Option<ASTContext>,
     ce: CallExpr, candidates: ArrayList<FuncDecl>,
     importManager!: Option<SemaImportManager> = None): ArrayList<FuncDecl> {

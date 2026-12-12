@@ -1,4 +1,4 @@
-package cjcj::sema.resolver_tests
+package cjcj::compiler_unittest.resolver_tests
 
 import cjcj::ast.*
 import cjcj::basic.Position
@@ -7,7 +7,7 @@ import cjcj::driver.HostTripleInfo
 import cjcj::frontend.{CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine}
 import cjcj::option.{OptimizationLevel, OutputMode}
 import cjcj::sema.TypeManager
-import cjcj::sema.TypeCheckExpr.{BodySemaObserver, WithBodySemaObserver}
+import cjcj::sema.TypeCheckExpr.WithBodySemaObserver
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
 import std.collection.ArrayList
 import std.env.getVariable
@@ -68,7 +68,9 @@ public class BodyTypeckResultsTest {
         let packageUnderTest: Array<Option<Package>> = [None]
         let clones = [-1]
         let checkedBeforeApply = [false]
-        let observer = BodySemaObserver({ pkg, ctx, slots =>
+        let result = WithBodySemaObserver<TestCompileResult>({ =>
+            CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
+        }, { pkg, ctx, slots =>
             let decl = FindBody(pkg, "probe")
             parsed[0] = Some(decl)
             @Assert(pkg.semaTable.isNone())
@@ -107,9 +109,6 @@ public class BodyTypeckResultsTest {
                 storage.GetSymbolTarget(argument).getOrThrow()))
             checkedBeforeApply[0] = true
         })
-        let result = WithBodySemaObserver<TestCompileResult>(observer, { =>
-            CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
-        })
         @Assert(checkedBeforeApply[0])
         let root = parsed[0].getOrThrow()
         let block = root.funcBody.getOrThrow().body.getOrThrow()
@@ -137,7 +136,9 @@ public class BodyTypeckResultsTest {
         let parsed: Array<Option<FuncDecl>> = [None]
         let checkedBeforeApply = [false]
         let forcedDiscard = [false]
-        let observer = BodySemaObserver({ pkg, _, _ =>
+        let parallel = WithBodySemaObserver<TestCompileResult>({ =>
+            CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
+        }, { pkg, _, _ =>
             let decl = FindBody(pkg, "probe")
             parsed[0] = Some(decl)
             frozen[0] = FrozenBody(decl)
@@ -150,9 +151,6 @@ public class BodyTypeckResultsTest {
             let discard = decl.identifier.Val() == "probe"
             if (discard) { forcedDiscard[0] = true }
             discard
-        })
-        let parallel = WithBodySemaObserver<TestCompileResult>(observer, { =>
-            CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
         })
         let serial = CompileResolverSource(code, jobs: 1u64, stage: CompileStage.SEMA)
         @Assert(forcedDiscard[0] && checkedBeforeApply[0] && parallel.ok && serial.ok)
@@ -217,7 +215,9 @@ public class BodyTypeckResultsTest {
         let parsed: Array<Option<SubscriptExpr>> = [None]
         let comma = [Position()]
         let observedDefer = [false]
-        let observer = BodySemaObserver({ pkg, _, _ =>
+        let result = WithBodySemaObserver<TestCompileResult>({ =>
+            CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
+        }, { pkg, _, _ =>
             let decl = FindBody(pkg, "probe")
             WalkBodySyntax(decl, { node: Node =>
                 if (let Some(subscript) <- (node as SubscriptExpr)) {
@@ -236,9 +236,6 @@ public class BodyTypeckResultsTest {
             @Expect(subscript.commaPos[0], comma[0])
             observedDefer[0] = true
         }, deferAfterCheck: { decl => decl.identifier.Val() == "probe" })
-        let result = WithBodySemaObserver<TestCompileResult>(observer, { =>
-            CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
-        })
         @Assert(result.ok && observedDefer[0])
         let subscript = parsed[0].getOrThrow()
         @Assert(subscript.commaPos.size, 1)

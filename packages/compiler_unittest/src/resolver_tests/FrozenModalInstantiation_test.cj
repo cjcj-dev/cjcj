@@ -1,4 +1,4 @@
-package cjcj::sema.resolver_tests
+package cjcj::compiler_unittest.resolver_tests
 
 import std.collection.*
 import std.fs.{Directory, removeIfExists}

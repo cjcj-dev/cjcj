@@ -1,4 +1,4 @@
-package cjcj::sema.initialization_tests
+package cjcj::compiler_unittest.initialization_tests
 
 import std.unittest.*
 import std.unittest.testmacro.*

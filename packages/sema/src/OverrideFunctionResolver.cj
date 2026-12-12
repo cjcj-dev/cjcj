@@ -47,15 +47,15 @@ public class OverrideFunctionResolver {
     private static let memberCacheMutex = Mutex()
     private static let memberCache = HashMap<ResolverCacheKey, MemberFuncsWithInstTys>()
 
-    static prop instTy2MembersCache: HashMap<ResolverCacheKey, MemberFuncsWithInstTys> {
-        get() {
-            synchronized(memberCacheMutex) {
-                let snapshot = HashMap<ResolverCacheKey, MemberFuncsWithInstTys>(memberCache.size)
-                for ((key, funcs) in memberCache) {
-                    snapshot[key] = CopyFuncs(funcs)
-                }
-                return snapshot
-            }
+    @When[test]
+    public static func IsCacheEmptyForTest(): Bool {
+        synchronized(memberCacheMutex) { return memberCache.isEmpty() }
+    }
+
+    @When[test]
+    public static func HasCachedMemberForTest(ty: Ty, identifier: String): Bool {
+        synchronized(memberCacheMutex) {
+            return memberCache.contains(ResolverCacheKey(ty.objectId, identifier))
         }
     }
 

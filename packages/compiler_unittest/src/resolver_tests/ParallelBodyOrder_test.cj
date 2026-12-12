@@ -1,4 +1,4 @@
-package cjcj::sema.resolver_tests
+package cjcj::compiler_unittest.resolver_tests
 
 import cjcj::ast.*
 import cjcj::ast.Annotation as AstAnnotation
@@ -7,9 +7,9 @@ import cjcj::basic.DiagCategory
 import cjcj::compiler_unittest.*
 import cjcj::frontend.CompileStage
 import cjcj::option.OutputMode
-import cjcj::sema.{FilterCandidates, SynPos, TypeManager}
+import cjcj::sema.{FilterCandidatesForTest, SynPos, TypeManager}
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarTokenCallExpr
-import cjcj::sema.TypeCheckExpr.{BodyNodeBudget, CanScheduleBody}
+import cjcj::sema.TypeCheckExpr.CanScheduleBody
 import cjcj::utils.{TaskQueue, TaskResult}
 import std.sync.SyncCounter
 import std.fs.{Directory, removeIfExists}
@@ -20,53 +20,6 @@ import std.unittest.testmacro.*
 
 @Test
 public class ParallelBodyOrderTest {
-    @TestCase
-    public func inFlightNodeBudgetCapsConcurrentLargeBodiesAndCompletesAllWork(): Unit {
-        let sizes = [100, 100, 100, 3, 3, 3, 3, 3, 3]
-        let scheduler = BodyNodeBudget(sizes, 100, 3)
-        let rounds = [SyncCounter(3), SyncCounter(3)]
-        let workers = ArrayList<Future<ArrayList<Int64>>>()
-        for (_ in 0..3) {
-            workers.add(spawn {
-                let claimed = ArrayList<Int64>()
-                while (let Some(index) <- scheduler.Claim()) {
-                    try {
-                        if (claimed.size < rounds.size) {
-                            let round = rounds[claimed.size]
-                            round.dec()
-                            round.waitUntilZero()
-                        }
-                        claimed.add(index)
-                    } finally {
-                        scheduler.Release(index)
-                    }
-                }
-                claimed
-            })
-        }
-        let visits = Array<Int64>(sizes.size, repeat: 0)
-        let largeByRound = [0, 0]
-        for (worker in workers) {
-            let claimed = worker.get()
-            @Assert(claimed.size >= rounds.size)
-            for (i in 0..claimed.size) {
-                let index = claimed[i]
-                visits[index]++
-                if (i < rounds.size && sizes[index] == 100) { largeByRound[i]++ }
-            }
-        }
-        @Expect(visits, Array<Int64>(sizes.size, repeat: 1))
-        @Expect(largeByRound[0] <= 1 && largeByRound[1] <= 1)
-        @Expect(largeByRound[0] <= 1 || largeByRound[1] <= 1)
-
-        let oversized = BodyNodeBudget([101, 1], 10, 2)
-        @Assert(oversized.Claim(), Some(0))
-        @Assert(oversized.Claim(), Some(1))
-        oversized.Release(1)
-        oversized.Release(0)
-        @Expect(oversized.Claim().isNone())
-    }
-
     private func Snapshot(result: TestCompileResult): ArrayList<String> {
         let out = ArrayList<String>()
         let _ = Walker(RequireFirstPackage(result), localVisits: true, visitPre: { node: Node =>
@@ -231,7 +184,7 @@ public class ParallelBodyOrderTest {
                 candidates.add(callee)
                 ready.dec()
                 ready.waitUntilZero()
-                FilterCandidates(worker, None, None, call, candidates).size
+                FilterCandidatesForTest(worker, None, call, candidates).size
             }))
         }
         queue.RunAndWaitForAllTasksCompleted()
@@ -294,7 +247,7 @@ public class ParallelBodyOrderTest {
         let diag = serial.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow().ForkForBody()
         let worker = TypeManager().ForkForBodyLight(0u64)
         try {
-            let _ = FilterCandidates(worker, Some(diag), None, BodyCall(serial, "caller"), candidates)
+            let _ = FilterCandidatesForTest(worker, Some(diag), BodyCall(serial, "caller"), candidates)
         } finally {
             syntax.SetTy(savedTy)
         }

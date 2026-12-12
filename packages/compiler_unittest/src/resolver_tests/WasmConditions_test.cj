@@ -1,4 +1,4 @@
-package cjcj::sema.resolver_tests
+package cjcj::compiler_unittest.resolver_tests
 
 import cjcj::compiler_unittest.{CompileSource, FindTopLevelFunc, RequireFirstPackage}
 import cjcj::frontend.CompileStage

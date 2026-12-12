@@ -1,8 +1,8 @@
-package cjcj::sema.GenericInstantiation.tests
+package cjcj::compiler_unittest.GenericInstantiation
 
 import std.collection.*
 import std.sort.sort
-import std.env.getVariable
+import std.env.{getTempDirectory, getVariable}
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
@@ -110,7 +110,7 @@ private func compileImportFixture(code: String, dir: String, name: String): Test
 }
 
 private func checkImportedFrozenParity(libCode: String, useCode: String, expectedFunction: String): Unit {
-    let dir = (getVariable("TMPDIR") ?? "/tmp") + "/mono-import-" + GenerateRandomHexString()
+    let dir = FileUtil.JoinPath(getTempDirectory().toString(), "mono-import-" + GenerateRandomHexString())
     let _ = FileUtil.CreateDirs(dir + "/")
     let lib = compileImportFixture(libCode, dir, "dep")
     @Assert(lib.ok)
@@ -588,7 +588,7 @@ class MonoCollectorTest {
 
     @TestCase
     func importedDefaultHelperAndConst(): Unit {
-        let dir = (getVariable("TMPDIR") ?? "/tmp") + "/mono-import-" + GenerateRandomHexString()
+        let dir = FileUtil.JoinPath(getTempDirectory().toString(), "mono-import-" + GenerateRandomHexString())
         let _ = FileUtil.CreateDirs(dir + "/")
         let lib = compileImportFixture("""
             package dep

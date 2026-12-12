@@ -75,12 +75,12 @@ private func GetBodyNodeBudget(largest: Int64, median: Int64, width: Int64): Int
     return if (largest > scaled) { largest } else { scaled }
 }
 
-protected class BodySemaObserver {
+private class BodySemaObserver {
     let beforeWorkers: (Package, ASTContext, Array<Int32>) -> Unit
     let beforeApply: (Int64, Int64) -> Unit
     let deferAfterCheck: (FuncDecl) -> Bool
 
-    protected init(beforeWorkers: (Package, ASTContext, Array<Int32>) -> Unit,
+    init(beforeWorkers: (Package, ASTContext, Array<Int32>) -> Unit,
         beforeApply: (Int64, Int64) -> Unit, deferAfterCheck!: (FuncDecl) -> Bool = { _ => false }) {
         this.deferAfterCheck = deferAfterCheck
         this.beforeWorkers = beforeWorkers
@@ -90,7 +90,10 @@ protected class BodySemaObserver {
 
 private let bodySemaObserver = ThreadLocal<BodySemaObserver>()
 
-protected func WithBodySemaObserver<T>(observer: BodySemaObserver, run: () -> T): T {
+@When[test]
+public func WithBodySemaObserver<T>(run: () -> T, beforeWorkers: (Package, ASTContext, Array<Int32>) -> Unit,
+    beforeApply: (Int64, Int64) -> Unit, deferAfterCheck!: (FuncDecl) -> Bool = { _ => false }): T {
+    let observer = BodySemaObserver(beforeWorkers, beforeApply, deferAfterCheck: deferAfterCheck)
     let previous = bodySemaObserver.get()
     bodySemaObserver.set(Some(observer))
     try { return run() } finally { bodySemaObserver.set(previous) }

@@ -1,4 +1,4 @@
-package cjcj::sema.resolver_tests
+package cjcj::compiler_unittest.resolver_tests
 
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -20,10 +20,10 @@ public class OverrideFunctionResolverTest {
         let resolver = OverrideFunctionResolver(result.instance.faithfulSemaInstance.getOrThrow().typeManager)
         OverrideFunctionResolver.ClearCache()
         // Nonfatal: a cut must still execute the post-population reset assertion.
-        @Expect(OverrideFunctionResolver.instTy2MembersCache.isEmpty())
+        @Expect(OverrideFunctionResolver.IsCacheEmptyForTest())
         let first = resolver.GetInstMemberFuncWithInstTy(baseTy, "foo")
         @Assert(!first.isEmpty())
-        @Expect(OverrideFunctionResolver.instTy2MembersCache.contains(ResolverCacheKey(baseTy.objectId, "foo")))
+        @Expect(OverrideFunctionResolver.HasCachedMemberForTest(baseTy, "foo"))
         let second = resolver.GetInstMemberFuncWithInstTy(baseTy, "foo")
         @Expect(first.size, second.size)
         for ((fd, tys) in first) {
@@ -31,10 +31,10 @@ public class OverrideFunctionResolverTest {
             @Expect(tys.size, second.get(fd).getOrThrow().size)
         }
         OverrideFunctionResolver.ClearCache()
-        println("RESOLVER_ASSERT reset_empty=${OverrideFunctionResolver.instTy2MembersCache.isEmpty()}")
-        @Expect(OverrideFunctionResolver.instTy2MembersCache.isEmpty())
+        println("RESOLVER_ASSERT reset_empty=${OverrideFunctionResolver.IsCacheEmptyForTest()}")
+        @Expect(OverrideFunctionResolver.IsCacheEmptyForTest())
         let third = resolver.GetInstMemberFuncWithInstTy(baseTy, "foo")
-        @Expect(!OverrideFunctionResolver.instTy2MembersCache.isEmpty())
+        @Expect(!OverrideFunctionResolver.IsCacheEmptyForTest())
         @Expect(first.size, third.size)
         for ((fd, tys) in first) {
             @Assert(third.contains(fd))

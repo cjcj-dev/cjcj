@@ -9,7 +9,7 @@ import cjcj::sema.NativeFFI.ArkTS.{SetExperimentalEnabled, SetTargetSupported, A
     DiagnoseCapabilityGate, ExperimentalEnabled, CapabilityEnabled, PassEnabled, PrepareVariablesAndEnums,
     LowerArkTSClasses, LowerArkTSForeignFunctions, LowerArkTSVariables, arktsSupportRefs, ValidateArkTSHasThisTypes,
     CheckArkTSExportedVariables, ArkTSForeignClassLikeMember, IsArkTSPreparedInterface, IsArkTSWrapperDesugarReturn,
-    ApplyArkTSHasThisType}
+    ApplyArkTSHasThisType, ArkTSLoweringContext, CreateArkTSLoweringContext}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
@@ -1306,6 +1306,15 @@ extend TypeChecker {
 
     public func CheckAllDeclAttributes(pkg: Package): ArrayList<DeclAttributeIssue> {
         return CheckDeclAttributesForPackage(pkg, impl.diag.getOrThrow(), opts: GlobalOptions())
+    }
+
+    private func ArkTSLowering(ctx: ASTContext): ArkTSLoweringContext {
+        let diagnostics = impl.diag.getOrThrow()
+        let collector = Collector(scopeManager: impl.scopeManager,
+            enableMacroInLsp: impl.ci?.globalOptions.enableMacroInLSP ?? false)
+        return CreateArkTSLoweringContext(ctx, diagnostics, diagnostics.GetSourceManager(), impl.importManager.getOrThrow(),
+            { written => impl.SetTypeTy(ctx, written) },
+            { node => collector.BuildSymbolTable(ctx, node, impl.diag, buildTrie: impl.ci?.buildTrie ?? false) })
     }
 
     private func PreTypeCheck(pkgs: ArrayList<Package>): ArrayList<ASTContext> {
@@ -2688,7 +2697,7 @@ extend TypeChecker {
             for (ctx in activeContexts) { impl.ResolveTypeAlias(ctx) }
             for (ctx in activeContexts) {
                 if (let Some(pkg) <- contextPackage(ctx) && PassEnabled(pkg)) {
-                    let lower = impl.ArkTSLowering(ctx)
+                    let lower = ArkTSLowering(ctx)
                     LowerArkTSClasses(lower, { fd => GetSingleParamFunc(fd) },
                         { ty => FFICreateOptionNoneRef(impl.importManager.getOrThrow(), impl.typeManager, ty) },
                         { params, result => impl.typeManager.GetFunctionTy(params, result) })
@@ -2863,7 +2872,7 @@ extend TypeChecker {
                 CheckLegalityOfUsage(ctx, pkg)
                 if (PassEnabled(pkg)) {
                     ValidateArkTSHasThisTypes(pkg, impl.diag.getOrThrow(), manager)
-                    CheckArkTSExportedVariables(impl.ArkTSLowering(ctx))
+                    CheckArkTSExportedVariables(ArkTSLowering(ctx))
                 }
                 mpImpl.CheckReturnAndVariableTypes(pkg)
                 mpImpl.ValidateMatchedAnnotationsAndModifiers(pkg)
