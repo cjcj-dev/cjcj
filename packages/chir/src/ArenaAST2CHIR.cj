@@ -3640,21 +3640,31 @@ public class ArenaAST2CHIR {
 
     private func CanImportInlineBody(fn: AstFuncDecl): Bool {
         if (let Some(allowed) <- inlineBodyCache.get(fn.objectId)) { return allowed }
-        let allowed = inlinePackages.contains(fn.fullPackageName) &&
-            (fn.funcBody.map({ body => body.body.isSome() && CheckInlineDependencies(fn, body) }) ?? false)
+        // Cache only the root result. A recursive callee can reach unchecked dependencies through its caller.
+        let allowed = CheckInlineDependencies(fn, HashSet<Int64>())
         inlineBodyCache[fn.objectId] = allowed
         return allowed
     }
 
-    private func CheckInlineDependencies(fn: AstFuncDecl, body: AstNode): Bool {
+    private func CheckInlineDependencies(fn: AstFuncDecl, visitedDecls: HashSet<Int64>): Bool {
+        if (!visitedDecls.add(fn.objectId)) { return true }
+        if (!inlinePackages.contains(fn.fullPackageName)) { return false }
+        let body = fn.funcBody ?? return false
+        if (body.body.isNone()) { return false }
         let visited = HashSet<Int64>()
         if (!IsInlineTargetAvailable(fn, visited)) { return false }
         let walker = AstWalker(body, localVisits: true, visitPre: { node: AstNode =>
             if (let Some(target) <- node.GetTarget() && !IsInlineTargetAvailable(target, visited)) {
                 return AstVisitAction.STOP_NOW
             }
-            if (let Some(call) <- (node as AstCallExpr) && (let Some(callee) <- call.resolvedFunction) &&
-                !IsInlineTargetAvailable(callee, visited)) { return AstVisitAction.STOP_NOW }
+            if (let Some(call) <- (node as AstCallExpr) && (let Some(callee) <- call.resolvedFunction)) {
+                if (!IsInlineTargetAvailable(callee, visited)) { return AstVisitAction.STOP_NOW }
+                // Const wrappers must also be evaluation-only when a callee needs a temporary instance.
+                if (fn.IsConst() && callee.IsConst() && callee.TestAttr(AstAttribute.IMPORTED) &&
+                    !(inlineBodyCache.get(callee.objectId) ?? CheckInlineDependencies(callee, visitedDecls))) {
+                    return AstVisitAction.STOP_NOW
+                }
+            }
             if (let Some(ty) <- node.GetTy() && !IsInlineTypeAvailable(ty, visited)) { return AstVisitAction.STOP_NOW }
             if (let Some(ref) <- (node as NameReferenceExpr) && let Some(args) <- ref.GetInstantiationTypesOrNone()) {
                 for (arg in args) {

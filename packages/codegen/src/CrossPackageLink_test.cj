@@ -17,7 +17,7 @@ class CrossPackageLinkTest {
     }
 
     private func CheckLink(leaf: String, provider: String, caller: String, requiredSymbol!: String = "",
-        checkO0!: Bool = false): Unit {
+        checkO0!: Bool = false, expectedIR!: String = ""): Unit {
         let cjc = getVariable("CJCJ_CUTOVER_TEST_CJC") ?? return
         let sdk = getVariable("CANGJIE_HOME").getOrThrow()
         let target = GlobalOptions().GetCangjieLibHostPathName()
@@ -33,9 +33,11 @@ class CrossPackageLinkTest {
             // Exercise both CHIR inlining and LLVM's available_externally bodies.
             let optimized = [["-O2"], ["-O2", "--fno-chir-function-inlining"]]
             let modes = if (checkO0) { optimized.concat([["-O0"]]) } else { optimized }
+            let dump = if (expectedIR.isEmpty()) { Array<String>() } else { ["--dump-ir", "--dump-to-screen"] }
             for (flags in modes) {
-                Run(cjc, flags.concat(["--output-type=staticlib", dir + "/pkgA.cj", "--import-path=" + dir,
-                    "-o", dir + "/libpkgA.a"]))
+                let ir = Run(cjc, flags.concat(dump).concat(["--output-type=staticlib", dir + "/pkgA.cj",
+                    "--import-path=" + dir, "-o", dir + "/libpkgA.a"]))
+                if (!expectedIR.isEmpty()) { @Expect(ir.contains(expectedIR)) }
                 let undefined = Run("nm", ["-u", dir + "/libpkgA.a"])
                 @Expect(!undefined.contains("pkgC"))
                 if (!requiredSymbol.isEmpty()) { @Expect(undefined.contains(requiredSymbol)) }
@@ -89,17 +91,19 @@ class CrossPackageLinkTest {
 
     @TestCase
     func genericConstFunctionThroughImportedWrapper(): Unit {
+        // The type test requires a concrete instance. Ignoring x lets the generic body fold too.
         CheckLink("""
             public const func sum(x: Int64): Int64 {
                 if (x <= 1) { x } else { x + sum(x - 1) }
             }
             """, """
-            public const func read<T>(x: T, n: Int64): Int64 { sum(n) }
+            public const func read<T>(x: T, n: Int64): Int64 { if (x is Int64) { sum(n) } else { 0 } }
             public const func wrap(n: Int64): Int64 { read(n, n) }
             """, """
             public const check = wrap(4)
             public func run(x: Int64): Int64 { wrap(x) }
-            """)
+            """, requiredSymbol: "pkgB4wrapH", checkO0: true,
+            expectedIR: "@_CN4pkgA5checkE = weak_odr constant i64 10,")
     }
 
     @TestCase
@@ -116,7 +120,7 @@ class CrossPackageLinkTest {
             public open class GenericBase<T> { public open func value(): Int64 { 1 } }
             public open class Derived <: GenericBase<Item> { public open override func value(): Int64 { 2 } }
             public func read(x: Derived): Int64 { x.value() }
-            """, "public func run(x: Derived): Int64 { read(x) }")
+            """, "public func run(x: Derived): Int64 { read(x) }", requiredSymbol: "pkgB4readH", checkO0: true)
     }
 
     @TestCase
@@ -163,7 +167,7 @@ class CrossPackageLinkTest {
             public open class Base { public let item: Item = Item() }
             public class Derived<T> <: Base {}
             public func check(x: Any): Bool { x is Derived<Int64> }
-            """, "public func run(x: Any): Bool { check(x) }")
+            """, "public func run(x: Any): Bool { check(x) }", requiredSymbol: "pkgB5checkH", checkO0: true)
     }
 
     @TestCase
