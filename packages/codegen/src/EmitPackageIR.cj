@@ -403,7 +403,9 @@ private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
     let options = module.GetCGContext().GetCompileOptions()
     if (!options.disableBackendOpt && !options.target.IsWasm() && !options.target.Is32BitPointer() &&
         (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3)) {
-        unsafe { LLVMSelfhostOptimizeFrontendLoops(module.GetLLVMModule().getOrThrow().raw) }
+        let rawModule = module.GetLLVMModule().getOrThrow().raw
+        unsafe { LLVMSelfhostOptimizeFrontendLoops(rawModule) }
+        if (!options.enableCompileDebug && !options.enableCoverage) { HintSingleUseStructReturns(rawModule) }
     }
     return names
 }

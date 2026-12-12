@@ -347,6 +347,8 @@ foreign {
     @FastNative
     func LLVMGetCalledValue(inst: LLVMValueRef): LLVMValueRef
     @FastNative
+    func LLVMGetNumArgOperands(inst: LLVMValueRef): UInt32
+    @FastNative
     func LLVMGetInstructionParent(inst: LLVMValueRef): LLVMBasicBlockRef
     @FastNative
     func LLVMGetInstructionOpcode(inst: LLVMValueRef): Int32

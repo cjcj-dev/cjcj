@@ -218,6 +218,55 @@ public class ColdRaiseOutlinerTest {
     }
 
     @TestCase
+    public func hintsSingleUseStructReturnWithLiteralArgument(): Unit {
+        let module = NewModule(CHIRBuilder(CHIRContext()))
+        try (ir = IRBuilder2(module)) {
+            let context = ir.GetLLVMContext().raw
+            let i64 = unsafe { LLVMInt64TypeInContext(context) }
+            let record = MakeNamedRecordType(context, "hint.pair", ArrayList<LLVMTypeRef>([i64, i64]))
+            let ptr = unsafe { LLVMPointerType(record, 0u32) }
+            let voidType = unsafe { LLVMVoidTypeInContext(context) }
+            let signature = MakeType(voidType, [ptr, i64])
+            let callees = ArrayList<LLVMValueRef>()
+            for (name in ["literal", "dynamic", "shared", "noinline", "forwarded"]) {
+                let callee = module.GetOrInsertFunction("hint." + name, signature)
+                AddSRetAttribute(callee, record)
+                if (name == "noinline") { AddFnAttr(callee, "noinline") }
+                ir.SetInsertPoint(ir.CreateEntryBasicBlock(callee, "entry"))
+                let out = unsafe { LLVMGetParam(callee, 0u32) }
+                let value = unsafe { LLVMGetParam(callee, 1u32) }
+                let _ = ir.CreateStore(value, ir.CreateStructGEP(record, out, 0u32))
+                let _ = ir.CreateStore(value, ir.CreateStructGEP(record, out, 1u32))
+                ir.CreateRetVoid()
+                callees.add(callee)
+            }
+            let caller = module.GetOrInsertFunction("hint.caller", signature)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(caller, "entry"))
+            let slot = ir.CreateEntryAlloca(record)
+            let literal = unsafe { LLVMConstInt(i64, 8u64, 0) }
+            let parameter = unsafe { LLVMGetParam(caller, 1u32) }
+            let forwarded = unsafe { LLVMGetParam(caller, 0u32) }
+            for ((callee, dest, arg) in [(callees[0], slot, literal), (callees[1], slot, parameter),
+                (callees[2], slot, literal), (callees[2], slot, literal), (callees[3], slot, literal),
+                (callees[4], forwarded, literal)]) {
+                let call = ir.CreateCall(callee, signature, ArrayList<LLVMValueRef>([dest, arg]))
+                AddSRetAttribute(call, record)
+            }
+            ir.CreateRetVoid()
+
+            HintSingleUseStructReturns(module.GetLLVMModule().getOrThrow().raw)
+            @Expect(HasAttributeAtIndex(callees[0], UInt32.Max, "inlinehint"), true)
+            for (i in 1..callees.size) {
+                @Expect(HasAttributeAtIndex(callees[i], UInt32.Max, "inlinehint"), false)
+            }
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     public func hintsAccessorWhoseOnlyCallsAreColdExits(): Unit {
         let builder = CHIRBuilder(CHIRContext())
         let module = NewModule(builder)

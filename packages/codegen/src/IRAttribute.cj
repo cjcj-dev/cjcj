@@ -276,6 +276,38 @@ public func AddSRetAttribute(value: LLVMValueRef, sretType: LLVMTypeRef): Unit {
     AddTypeAttributeAtIndex(value, 1u32, "sret", sretType)
 }
 
+// Inlining can expose constant fields in a caller's result slot to scalar replacement.
+// Give this shape the ordinary LLVM inline-hint budget when the module has one direct use.
+func HintSingleUseStructReturns(module: LLVMModuleRef): Unit {
+    var fn = unsafe { LLVMGetFirstFunction(module) }
+    while (!fn.isNull()) {
+        HintSingleUseStructReturn(fn)
+        fn = unsafe { LLVMGetNextFunction(fn) }
+    }
+}
+
+private func HintSingleUseStructReturn(fn: LLVMValueRef): Unit {
+    let count = unsafe { LLVMCountParams(fn) }
+    if (count < 2 || unsafe { LLVMIsDeclaration(fn) } != 0) { return }
+    let useRef = unsafe { LLVMGetFirstUse(fn) }
+    if (useRef.isNull() || !unsafe { LLVMGetNextUse(useRef) }.isNull()) { return }
+    let call = unsafe { LLVMGetUser(useRef) }
+    if (unsafe { LLVMIsACallInst(call) }.isNull() ||
+        unsafe { LLVMGetCalledValue(call) }.toUIntNative() != fn.toUIntNative() ||
+        unsafe { LLVMGetNumArgOperands(call) } != count ||
+        unsafe { LLVMGetBasicBlockParent(LLVMGetInstructionParent(call)) }.toUIntNative() == fn.toUIntNative() ||
+        unsafe { LLVMIsAAllocaInst(LLVMGetOperand(call, 0u32)) }.isNull()) { return }
+    let result = GetTypeAttributeValueAtIndex(fn, 1u32, "sret") ?? return ()
+    if (unsafe { LLVMGetTypeKind(result) } != LLVM_STRUCT_TYPE_KIND ||
+        unsafe { LLVMCountStructElementTypes(result) } < 2 || HasAttributeAtIndex(fn, UInt32.Max, "noinline")) { return }
+    for (i in 1u32..count) {
+        if (unsafe { LLVMSelfhostIsConstantInt(LLVMGetOperand(call, i)) } != 0) {
+            AddFnAttr(fn, "inlinehint")
+            return
+        }
+    }
+}
+
 public func AddByValAttribute(value: LLVMValueRef, byValType: LLVMTypeRef, align!: UInt64 = 8u64): Unit {
     AddByValAttribute(value, 0u32, byValType, align: align)
 }
