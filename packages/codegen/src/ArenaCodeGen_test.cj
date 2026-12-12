@@ -697,6 +697,55 @@ public class ArenaCodeGenTest {
         }
     }
 
+    private func EmitSignedRemainder(level: OptimizationLevel, constant!: Bool = false): String {
+        let b = CHIRBuilder(CHIRContext())
+        let pkg = b.CreatePackage(fixtureName)
+        let ty = b.context.GetInt64Ty()
+        let fn = FixtureFunction(b, "remainder", ArrayList<Type>([ty, ty]))
+        let left = b.CreateParameter(ty, FixtureLocation(2), fn)
+        let divisor = b.CreateParameter(ty, FixtureLocation(2), fn)
+        let body = FixtureBody(b, fn)
+        let entry = body.GetEntryBlock().getOrThrow()
+        let right: Value = if (constant) {
+            let literal = b.CreateConstant(ty, IntLiteral(ty, 7u64), entry)
+            entry.AppendNonTerminatorExpression(literal)
+            literal.GetResult().getOrThrow()
+        } else { divisor }
+        let success = b.CreateBlock(body)
+        let unwind = b.CreateBlock(body)
+        unwind.SetExceptions(ArrayList<ClassType>())
+        let rem = b.CreateTryBinaryExpression(ty, ExprKind.MOD, left, right, success, unwind, entry)
+        rem.SetOverflowStrategy(OverflowStrategy.THROWING)
+        entry.AppendTerminator(rem)
+        success.AppendTerminator(b.CreateExit(None, success))
+        unwind.AppendTerminator(b.CreateExit(None, unwind))
+        let mod = FixtureModule(b, pkg, ChirArenaPackage.BuildFromLegacyPackage(pkg), optimization: level)
+        try {
+            EmitFunctionIR(mod, fn)
+            return VerifiedFixtureIR(mod)
+        } finally { mod.Clear() }
+    }
+
+    @TestCase
+    public func variableRemainderBypassesDivisionOnlyForNonnegativeSmallerDividend(): Unit {
+        let ir = EmitSignedRemainder(OptimizationLevel.O2)
+        @Expect(ir.contains("icmp sge i64"))
+        @Expect(ir.contains("icmp slt i64"))
+        @Expect(ir.contains("br i1 %rem.in.range"))
+        @Expect(ir.contains("srem i64"))
+        @Expect(ir.contains("div.neg.one"))
+        @Expect(ir.contains("CreateArithmeticException_msg"))
+    }
+
+    @TestCase
+    public func constantAndUnoptimizedRemaindersKeepDirectLowering(): Unit {
+        for (ir in [EmitSignedRemainder(OptimizationLevel.O0),
+            EmitSignedRemainder(OptimizationLevel.O2, constant: true)]) {
+            @Expect(ir.contains("srem i64"))
+            @Expect(!ir.contains("rem.in.range"))
+        }
+    }
+
     private func EmitNegation(proven: Bool): String {
         let c = CHIRContext()
         let b = CHIRBuilder(c)

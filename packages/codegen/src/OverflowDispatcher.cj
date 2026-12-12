@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 import cjcj::chir.*
+import cjcj::option.{ArchType, OptimizationLevel}
 import std.collection.*
 import cjcj::utils.{CJC_ASSERT, OverflowStrategy}
 
@@ -588,6 +589,9 @@ private func GenerateOverflowDivOrMod(irBuilder: IRBuilder2, strategy: OverflowS
     let resultSlot = irBuilder.CreateEntryAlloca(ifType)
 
     irBuilder.SetInsertPoint(blocks[0])
+    if (kind == ExprKind.MOD && strategy != OverflowStrategy.CHECKED && bitWidth == 64u32) {
+        TryBypassSignedRemainder(irBuilder, lhsValue, rhsValue, resultSlot, blocks[2])
+    }
     let normalValue = GenerateCheckedDivOrMod(irBuilder, kind, lhs, lhsValue, rhsValue, resultType)
     if (strategy == OverflowStrategy.CHECKED) {
         GenerateOverflowOption(irBuilder, true, normalValue, resultSlot, ifType)
@@ -617,6 +621,25 @@ private func GenerateOverflowDivOrMod(irBuilder: IRBuilder2, strategy: OverflowS
 
     irBuilder.SetInsertPoint(blocks[2])
     return irBuilder.CreateLoad(ifType, resultSlot)
+}
+
+// A loop index is often already in range. Skip the variable-latency divide
+// for 0 <= lhs < rhs. This implies rhs > 0, so zero and negative divisors
+// still take the normal checked path. Keep constants for LLVM strength reduction.
+private func TryBypassSignedRemainder(irBuilder: IRBuilder2, lhs: LLVMValueRef, rhs: LLVMValueRef,
+    resultSlot: LLVMValueRef, endBlock: LLVMBasicBlockRef): Unit {
+    let options = irBuilder.GetCGContext().GetCompileOptions()
+    if (options.target.arch != ArchType.X86_64 ||
+        (options.optimizationLevel != OptimizationLevel.O2 && options.optimizationLevel != OptimizationLevel.O3) ||
+        unsafe { LLVMSelfhostIsConstantInt(rhs) } != 0) { return }
+
+    let nonnegative = irBuilder.CreateICmp(LLVMIntPredicate.SGE, lhs, irBuilder.GetInt64(0))
+    let smaller = irBuilder.CreateICmp(LLVMIntPredicate.SLT, lhs, rhs)
+    let inRange = irBuilder.CreateBinary(ExprKind.BITAND, nonnegative, smaller, name: "rem.in.range")
+    let fallback = irBuilder.CreateAndInsertBasicBlock("rem.compute")
+    irBuilder.CreateStore(lhs, resultSlot)
+    irBuilder.CreateCondBr(inRange, endBlock, fallback)
+    irBuilder.SetInsertPoint(fallback)
 }
 
 private func GenerateOverflowLogicCondition(irBuilder: IRBuilder2, condLeft: () -> LLVMValueRef,
