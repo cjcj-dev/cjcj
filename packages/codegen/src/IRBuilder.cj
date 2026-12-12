@@ -6278,6 +6278,57 @@ public class IRBuilder2 <: Resource {
         let _ = CreateUnreachable()
     }
 
+    internal func EmitShortStringEquality(address: LLVMValueRef, bytes: Array<UInt8>): LLVMValueRef {
+        let layout = GetCGContext().GetCjStringType()
+        let ctx = GetLLVMContext().raw
+        let i32 = unsafe { LLVMInt32TypeInContext(ctx) }
+        let length = BuildPlainLoad(i32, CreateStructGEP(layout, address, 2u32), "string.length")
+        let matchesLength = CreateICmp(LLVMIntPredicate.EQ, length, GetInt32(bytes.size))
+        if (bytes.isEmpty()) { return matchesLength }
+
+        let from = GetInsertBlock()
+        let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(["string.compare.bytes", "string.compare.end"]))
+        let compare = blocks[0]
+        let end = blocks[1]
+        CreateCondBr(matchesLength, compare, end)
+        SetInsertPoint(compare)
+        let backing = CreateReferenceLoad(CGType.GetRefType(GetLLVMContext()), CreateStructGEP(layout, address, 0u32),
+            "string.backing")
+        let start = BuildPlainLoad(i32, CreateStructGEP(layout, address, 1u32), "string.start")
+        let index = CreateZExt(start, unsafe { LLVMInt64TypeInContext(ctx) })
+        let byteType = unsafe { LLVMInt8TypeInContext(ctx) }
+        let data = CreateInBoundsGEP(byteType, backing,
+            ArrayList<LLVMValueRef>([CreateBinary(ExprKind.ADD, index, GetInt64(Int64(RuntimeLayout.ArrayHeaderSize)))]))
+
+        // A non-power-of-two length uses two overlapping chunks within the
+        // slice. This neither reads beyond the view nor assumes alignment.
+        let width = match (bytes.size) {
+            case 8 => 8i64
+            case 4 | 5 | 6 | 7 => 4i64
+            case 2 | 3 => 2i64
+            case _ => 1i64
+        }
+        let chunkType = unsafe { LLVMIntTypeInContext(ctx, UInt32(width * 8)) }
+        let chunkPtrType = unsafe { LLVMPointerType(chunkType, 1u32) }
+        let compareChunk = { offset: Int64 =>
+            var bits = 0u64
+            for (i in 0..width) { bits |= UInt64(bytes[offset + i]) << UInt64(8 * i) }
+            let position = CreateInBoundsGEP(byteType, data, ArrayList<LLVMValueRef>([GetInt64(offset)]))
+            let value = BuildPlainLoad(chunkType, CreateBitCast(position, chunkPtrType), "string.bytes")
+            CreateICmp(LLVMIntPredicate.EQ, value, unsafe { LLVMConstInt(chunkType, bits, 0) })
+        }
+        var equal = compareChunk(0)
+        if (width != bytes.size) {
+            equal = CreateBinary(ExprKind.AND, equal, compareChunk(bytes.size - width))
+        }
+        CreateBr(end)
+        SetInsertPoint(end)
+        let result = CreatePHI(unsafe { LLVMInt1TypeInContext(ctx) }, name: "string.equal")
+        AddIncoming(result, ArrayList<LLVMValueRef>([GetFalse(), equal]),
+            ArrayList<LLVMBasicBlockRef>([from, compare]))
+        return result
+    }
+
     // Every module literal slices the same managed array. Referent identity
     // stays fixed, while the static root itself can be updated by ZGC.
     private func ReadStringLiteralCache(cache: LLVMValueRef): LLVMValueRef {

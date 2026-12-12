@@ -20,8 +20,6 @@ public type LLVMDIBuilderRef = CPointer<Unit>
 public type LLVMSelfhostLoopInfoRef = CPointer<Unit>
 public type LLVMSelfhostLoopRef = CPointer<Unit>
 public type LLVMSelfhostValueToValueMapRef = CPointer<Unit>
-public type LLVMSelfhostCallGraphRef = CPointer<Unit>
-public type LLVMSelfhostCallGraphNodeRef = CPointer<Unit>
 
 @When[os != "Windows"]
 foreign {
@@ -402,14 +400,7 @@ foreign {
     @FastNative
     func LLVMSelfhostCallBaseGetArgOperand(callBase: LLVMValueRef, index: UInt32): LLVMValueRef
     func LLVMSelfhostCallBaseGetStructRetAttr(callBase: LLVMValueRef): LLVMAttributeRef
-    func LLVMSelfhostCreateCallGraphWrapperPass(module: LLVMModuleRef): LLVMSelfhostCallGraphRef
-    func LLVMSelfhostDisposeCallGraphWrapperPass(callGraph: LLVMSelfhostCallGraphRef): Unit
-    func LLVMSelfhostCallGraphGetNode(callGraph: LLVMSelfhostCallGraphRef,
-        function: LLVMValueRef): LLVMSelfhostCallGraphNodeRef
-    func LLVMSelfhostCallGraphNodeSize(node: LLVMSelfhostCallGraphNodeRef): UInt32
-    func LLVMSelfhostCallGraphNodeGetCallee(node: LLVMSelfhostCallGraphNodeRef,
-        index: UInt32): LLVMSelfhostCallGraphNodeRef
-    func LLVMSelfhostCallGraphNodeGetFunction(node: LLVMSelfhostCallGraphNodeRef): LLVMValueRef
+    func LLVMSelfhostMarkPackageInitFunctions(root: LLVMValueRef): Unit
     func LLVMSelfhostGlobalObjectHasEmptySection(globalObject: LLVMValueRef): Int32
     func LLVMSelfhostCallBaseAddAttributeAtIndex(callBase: LLVMValueRef, index: UInt32,
         attr: LLVMAttributeRef): Unit

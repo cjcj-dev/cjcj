@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::chir.*
 import std.collection.*
-import cjcj::option.{ArchType, OSType}
+import cjcj::option.{ArchType, OptimizationLevel, OSType}
 import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 
 private let LLVM_POINTER_TYPE_KIND: Int32 = 12
@@ -12,8 +12,40 @@ public func EmitCallLikeExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
     CJC_ASSERT_WITH_MSG(Int64(chirExpr.TypesSpan(0).len) == expected,
         "Incorrect ApplyExpr from CHIR, type arguments are missing.")
     irBuilder.EmitLocation(chirExpr)
+    if (let Some(result) <- TryEmitStringLiteralComparison(irBuilder, chirExpr)) { return result }
     return GenerateApply(irBuilder, chirExpr.Operand(0), chirExpr.GetArgs(), thisType: chirExpr.GetThisType(),
         instTypeArgs: chirExpr.GetInstantiatedTypeArgs())
+}
+
+// Lower equality with short UTF-8 literals to a length guard followed by
+// unaligned loads of exactly the bytes in the view.
+private func TryEmitStringLiteralComparison(ir: IRBuilder2, expr: ArenaExpr): Option<LLVMValueRef> {
+    if (expr.Kind() != ExprKind.APPLY) { return None }
+    let callee = expr.Operand(0)
+    if (callee.GetIdentifierWithoutPrefix() != "_CNat6StringeqHRNatY0_E") { return None }
+    let target = callee.AsFunction() ?? return None
+    if (target.GetPackageName() != "std.core") { return None }
+    let options = ir.GetCGContext().GetCompileOptions()
+    if (options.disableBackendOpt || options.target.arch != ArchType.X86_64 ||
+        (options.optimizationLevel != OptimizationLevel.O2 && options.optimizationLevel != OptimizationLevel.O3)) {
+        return None
+    }
+    let args = expr.GetArgs()
+    if (args.size != 2) { return None }
+    for (i in 0..2) {
+        let def = args[i].DefExpr() ?? continue
+        if (def.Kind() != ExprKind.CONSTANT) { continue }
+        let constant = def.Operand(0)
+        let slot = constant.ConstSlot()
+        if (slot.kind != UInt8(LiteralKindIndex(LiteralKind.STRING))) { continue }
+        let literal = constant.state.reader.Types().ReadString(UInt32(slot.bits))
+        if (literal.size > 8) { continue }
+        let other = args[1 - i]
+        let raw = ir.GetCGModule().GetMappedCGValue(other).GetRawValue()
+        if (ir.GetPointerAddressSpace(raw) != Some(0u32) || !ir.IsPlainLocalReferenceAddress(raw)) { continue }
+        return Some(ir.EmitShortStringEquality(raw, literal.toArray()))
+    }
+    return None
 }
 
 public func GenerateApply(irBuilder: IRBuilder2, callee: ArenaVal, args: ArenaOperands): LLVMValueRef {

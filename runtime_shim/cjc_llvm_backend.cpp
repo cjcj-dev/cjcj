@@ -13,6 +13,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/AssumptionCache.h"
+#include "llvm/Analysis/CallGraph.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
@@ -595,6 +596,55 @@ extern "C" void LLVMSelfhostOptimizeFrontendLoops(LLVMModuleRef rawModule)
 {
     for (auto &function : *unwrap(rawModule))
         optimizeFrontendFunctionLoops(function);
+}
+
+// Keep the startup section for package initialization and functions that run
+// exclusively within it. Moving a shared constructor alone separates it from
+// the methods usually called on the resulting object.
+extern "C" void LLVMSelfhostMarkPackageInitFunctions(LLVMValueRef InitRef)
+{
+    auto *init = unwrap<Function>(InitRef);
+    CallGraph graph(*init->getParent());
+    auto *root = graph[init];
+    SmallPtrSet<CallGraphNode *, 32> startup{root};
+    std::vector<CallGraphNode *> pending{root};
+    for (size_t i = 0; i < pending.size(); ++i) {
+        for (auto &edge : *pending[i]) {
+            auto *callee = edge.second;
+            auto *fn = callee->getFunction();
+            if (fn && !fn->isDeclaration() && fn->hasLocalLinkage() &&
+                !fn->hasAddressTaken() && startup.insert(callee).second)
+                pending.push_back(callee);
+        }
+    }
+
+    // Remove helpers that also have a caller outside the startup set, then
+    // propagate that fact through their callees, including recursive groups.
+    std::vector<CallGraphNode *> shared;
+    for (auto *node : pending) {
+        if (node == root)
+            continue;
+        for (const auto &use : node->getFunction()->uses()) {
+            const auto *call = dyn_cast<CallBase>(use.getUser());
+            if (!call || !call->isCallee(&use) || !startup.contains(graph[call->getFunction()])) {
+                shared.push_back(node);
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < shared.size(); ++i) {
+        if (!startup.erase(shared[i]))
+            continue;
+        for (auto &edge : *shared[i])
+            if (edge.second != root && startup.contains(edge.second))
+                shared.push_back(edge.second);
+    }
+
+    for (auto *node : startup) {
+        auto *fn = node->getFunction();
+        if (!fn->hasSection())
+            fn->addFnAttr("cjinit");
+    }
 }
 
 extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char **outError)
