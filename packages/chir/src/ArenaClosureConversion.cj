@@ -267,7 +267,8 @@ private class ArenaClosureConversionPass {
                     EnsureUnfrozen(body)
                     RecordChange(types.ReadFunction(id))
                     let defaults = ParameterDefaults(body)
-                    for (lambda in lambdas) { LiftLambda(body, lambda, defaults) }
+                    let imported = pkg.srcCodeImportedFuncs.contains(id)
+                    for (lambda in lambdas) { LiftLambda(body, lambda, defaults, imported) }
                     UpdateFunctionDefaults(body, body.RootGroup())
                 }
             }
@@ -1458,7 +1459,7 @@ private class ArenaClosureConversionPass {
     }
 
     private func LiftLambda(source: ChirFuncArena, lambda: ExprId,
-        defaults: HashMap<ValId, ArrayList<ValId>>): Unit {
+        defaults: HashMap<ValId, ArrayList<ValId>>, imported: Bool): Unit {
         let value = source.ReadExpr(lambda).result
         let payload = Words(source, lambda)
         let sig = UInt32(payload[0])
@@ -1536,11 +1537,13 @@ private class ArenaClosureConversionPass {
         UpdateFunctionDefaults(target, root, oldHost: source.FunctionId(),
             oldParams: Ids(source, ArenaSpan(start: original.paramStart, len: original.paramLen)))
         pkg.AddFunctionBody(fn, target)
+        // A direct-call lambda can allocate a nested closure's environment even
+        // when it needs no class of its own. Drop both with the imported body.
+        if (imported) {
+            result.uselessLambdas.add(fn)
+            if (requiresClass) { result.uselessClasses.add(def) }
+        }
         if (requiresClass) {
-            if (pkg.srcCodeImportedFuncs.contains(source.FunctionId())) {
-                result.uselessClasses.add(def)
-                result.uselessLambdas.add(fn)
-            }
             MakeOverrides(def, fn, Substitute(sig, mapping), generics, hasEnv,
                 ARENA_INVALID_ID, name)
         }
