@@ -2,7 +2,6 @@ package cjcj::frontend
 
 import cjcj::ast.*
 import cjcj::modules.{ABSENT_CJO_SLOT, CjoFlatBuffer, CjoPackageIndex, PrebuildCjoArtifacts, PrebuiltCjoArtifacts}
-import cjcj::modules.CjoSignatureMaterializer as ModuleLoader
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagCategory
 import cjcj::mangle.BaseMangler
@@ -464,7 +463,7 @@ class CjoPackageIndexTest {
 
     @TestCase
     func SlotHasOnlyPrimitiveFields(): Unit {
-        let (hasRef, fields) = SlotLayout("cjcj/frontend:CjoDeclIndexSlot")
+        let (hasRef, fields) = SlotLayout("cjcj/modules:CjoDeclIndexSlot")
         @Expect(fields, 12u16)
         @Expect(!hasRef)
         @Expect(SlotLayout("cjcj/lex:Token")[0])
@@ -650,7 +649,7 @@ class CjoPackageIndexTest {
             f.CorruptReturnType("BY")
             @Assert(reader.LoadPackageDependencies(data))
             @Assert(owner.LoadPackageDependencies(f.bytes))
-            let peers = HashMap<String, ModuleLoader>([("client", reader), ("indexed", owner)])
+            let peers = HashMap<String, CjoSignatureMaterializer>([("client", reader), ("indexed", owner)])
             reader.SetPeerLoaders(peers)
             owner.SetPeerLoaders(peers)
 

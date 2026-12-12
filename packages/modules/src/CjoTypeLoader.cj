@@ -205,8 +205,8 @@ extend CjoSignatureMaterializer {
         let slot = (typeCache, Int64(index))
         if (isLoadCache || !pendingDecls.isEmpty()) {
             pendingTypes.add(slot)
-        } else if (let Some(peers) <- peerLoaders) {
-            for ((_, peer) in peers where !peer.pendingDecls.isEmpty()) { peer.pendingTypes.add(slot) }
+        } else {
+            trackPeerType(slot)
         }
         typeCache[Int64(index)] = Some(ty)
     }

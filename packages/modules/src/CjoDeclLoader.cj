@@ -980,8 +980,7 @@ extend CjoSignatureMaterializer {
     }
 
     func ReservePeerExport(name: String, exportId: String): Option<Decl> {
-        let peers = peerLoaders ?? return None
-        let loader = peers.get(name) ?? return None
+        let loader = findPeer(name) ?? return None
         if (loader.decodeFailed) { throw IllegalStateException("failed CJO dependency '${name}'") }
         if (!loader.selective) { return None }
         let index = loader.packageIndex ?? return None

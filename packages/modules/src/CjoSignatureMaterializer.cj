@@ -17,7 +17,8 @@ public open class CjoSignatureMaterializer {
     let importedPackages: ArrayList<Package>
     let packageDecls: HashMap<String, PackageDecl>
     let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>>
-    var peerLoaders: Option<HashMap<String, CjoSignatureMaterializer>> = None
+    var findPeer: (String) -> Option<CjoSignatureMaterializer> = { _ => None }
+    var trackPeerType: ((Array<Option<Ty>>, Int64)) -> Unit = { _ => () }
     let diag: CjoDiagnostics
     var flat: Option<CjoFlatBuffer> = None
     var flatAllDecls: Int64 = -1
@@ -61,8 +62,14 @@ public open class CjoSignatureMaterializer {
 
     public func GetPackageIndex(): Option<CjoPackageIndex> { return packageIndex }
 
-    public func SetPeerLoaders(loaders: HashMap<String, CjoSignatureMaterializer>): Unit {
-        peerLoaders = Some(loaders)
+    // Keep a live view of the map as imports are added, including frontend loader subclasses.
+    public func SetPeerLoaders<T>(loaders: HashMap<String, T>): Unit where T <: CjoSignatureMaterializer {
+        findPeer = { name =>
+            if (let Some(peer) <- loaders.get(name)) { Some<CjoSignatureMaterializer>(peer) } else { None }
+        }
+        trackPeerType = { slot =>
+            for ((_, peer) in loaders where !peer.pendingDecls.isEmpty()) { peer.pendingTypes.add(slot) }
+        }
     }
 
     func CanSkipAliasSubstitution(packageToNormalize: Package): Bool {
