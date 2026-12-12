@@ -521,6 +521,43 @@ private func EmitSplitDiagnostics(): Array<Diagnostic> {
 @Test
 public class ArenaCodeGenTest {
     @TestCase
+    public func landingPadAttachesPersonalityToRetainedImport(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let pkg = b.CreatePackage(fixtureName)
+        let mod = FixtureModule(b, pkg, ChirArenaPackage.BuildFromLegacyPackage(pkg))
+        try {
+            try (irBuilder = IRBuilder2(mod)) {
+                let fnTy = unsafe {
+                    LLVMFunctionType(LLVMVoidTypeInContext(mod.GetLLVMContext().raw), CPointer<LLVMTypeRef>(), 0u32, 0)
+                }
+                let callee = mod.GetOrInsertFunction("may_throw", fnTy)
+                let function = mod.GetOrInsertFunction("retained_import", fnTy)
+                AddLinkageTypeMetadata(function, LLVMLinkage.AvailableExternally, false)
+                irBuilder.SetInsertPoint(irBuilder.CreateEntryBasicBlock(function, "entry"))
+                let normal = irBuilder.CreateBasicBlockAtEnd(function, "normal")
+                let unwind = irBuilder.CreateBasicBlockAtEnd(function, "unwind")
+                irBuilder.CreateInvoke(callee, fnTy, normal, unwind, ArrayList<LLVMValueRef>())
+                irBuilder.SetInsertPoint(normal)
+                irBuilder.CreateRetVoid()
+                irBuilder.SetInsertPoint(unwind)
+
+                @Assert(!mod.HasPersonalityFunction(function))
+                let pad = irBuilder.CreateLandingPad(0u32)
+                irBuilder.SetLandingPadCleanup(pad, true)
+                irBuilder.CreateResume(pad)
+
+                let personality = mod.GetPersonalityFunction(function)
+                @Assert(!personality.isNull())
+                @Expect(LLVMCStringToString(unsafe { LLVMGetValueName(personality) }).getOrThrow(),
+                    "__cj_personality_v0$")
+            }
+            let _ = VerifiedFixtureIR(mod)
+        } finally {
+            mod.Clear()
+        }
+    }
+
+    @TestCase
     public func overshiftEmitsArithmeticExceptionMessage(): Unit {
         let b = CHIRBuilder(CHIRContext())
         let pkg = b.CreatePackage(fixtureName)

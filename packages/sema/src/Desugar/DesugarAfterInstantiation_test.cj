@@ -147,6 +147,26 @@ class DesugarAfterInstantiationTest {
     }
 
     @TestCase
+    func referenceInstantiationTypesMarkImportedStructs(): Unit {
+        let tm = TypeManager()
+        let sizeTy = tm.GetFunctionTy([], TypeManager.GetPrimitiveTy(TypeKind.TYPE_UINT_NATIVE))
+        let references: Array<NameReferenceExpr> = [RefExpr(), MemberAccess()]
+        for (reference in references) {
+            let fx = PackageFixture()
+            let sockAddr = StructDecl()
+            sockAddr.identifier = SrcIdentifier("SockAddrIn")
+            sockAddr.EnableAttr(Attribute.IMPORTED)
+            reference.SetTy(sizeTy)
+            reference.instantiationTypes.add(tm.GetStructTy(sockAddr, []))
+            fx.block.body.add(reference)
+
+            @Assert(!sockAddr.isUsedImports)
+            fx.run(false, Some(ArrayList<Decl>()))
+            @Expect(sockAddr.isUsedImports)
+        }
+    }
+
+    @TestCase
     func marksOnlyInitializedVarDeclsDefaultUnderEveryPackageRoot(): Unit {
         let fx = PackageFixture()
         let localWithInit = VarDecl()

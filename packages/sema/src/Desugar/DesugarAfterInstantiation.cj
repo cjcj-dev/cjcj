@@ -13,6 +13,8 @@ private let KIND_PROP_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.PROP_DECL))
 private let KIND_FUNC_PARAM: UInt8 = UInt8(ASTKindIndex(ASTKind.FUNC_PARAM))
 private let KIND_MACRO_EXPAND_PARAM: UInt8 = UInt8(ASTKindIndex(ASTKind.MACRO_EXPAND_PARAM))
 private let KIND_FUNC_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.FUNC_DECL))
+private let KIND_REF_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.REF_EXPR))
+private let KIND_MEMBER_ACCESS: UInt8 = UInt8(ASTKindIndex(ASTKind.MEMBER_ACCESS))
 private let KIND_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.TYPE))
 private let KIND_INVALID_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.INVALID_TYPE))
 
@@ -202,6 +204,12 @@ private class UsedImportMarker {
         if (let Some(ty) <- node.GetTy()) { MarkTy(ty) }
         if (node.IsDecl() && (let Some(decl) <- (node as Decl))) {
             return MarkUsedDecl(decl)
+        }
+        if ((node.astKindIndex == KIND_REF_EXPR || node.astKindIndex == KIND_MEMBER_ACCESS) &&
+            (let Some(reference) <- (node as NameReferenceExpr))) {
+            if (let Some(args) <- reference.GetInstantiationTypesOrNone()) {
+                for (arg in args) { MarkTy(arg) }
+            }
         }
         if (IsTypeKindIndex(node.astKindIndex) && (let Some(typeNode) <- (node as Type))) {
             let aliasTy = typeNode.aliasTy

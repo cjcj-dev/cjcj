@@ -6037,6 +6037,11 @@ public class IRBuilder2 <: Resource {
 
     public func CreateLandingPad(landingPadType: LLVMTypeRef, numClauses: UInt32,
         name!: String = "landingpad"): LLVMValueRef {
+        // A retained import can have a declaration cached before its body is emitted.
+        let function = GetInsertFunction()
+        if (!function.isNull() && !cgMod.HasPersonalityFunction(function)) {
+            cgMod.SetExceptionIntrinsicPersonality(function)
+        }
         var result = LLVMNullValue()
         try (nameCString = InstructionName(name)) {
             result = unsafe {
