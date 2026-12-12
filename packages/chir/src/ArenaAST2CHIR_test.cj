@@ -13,7 +13,7 @@ import cjcj::ast.{
     MatchCase, MatchCaseOther, MatchExpr, MemberAccess, Node, NothingTy, Package as AstPackage, Pattern, Position as AstPosition,
     PrimitiveTy, RangeExpr, RefExpr, SpawnExpr, SrcIdentifier, StructBody, StructDecl, StructTy, SubscriptExpr,
     ThrowExpr, TokenKind, TryExpr, TupleTy, Ty, TypeKind as AstTypeKind, UnaryExpr, VArrayTy,
-    VarDecl, VarPattern, WhileExpr, WildcardExpr, WildcardPattern
+    ExtendDecl, IntersectionTy, UnionTy, VarDecl, VarPattern, WhileExpr, WildcardExpr, WildcardPattern
 }
 import cjcj::basic.{Diagnostic, DiagnosticEngine, DiagnosticHandler, DiagHandlerKind, DiagKind, Linkage as BasicLinkage, LinkageToInt as BasicLinkageToInt, SourceManager}
 import cjcj::incremental_compilation.IncreKind
@@ -237,6 +237,57 @@ class ArenaAST2CHIRTest {
         @Expect(direct.IsSrcCodeImportedGlobalDecl(wrapper))
         @Expect(direct.IsSrcCodeImportedGlobalDecl(read))
         @Expect(direct.IsSrcCodeImportedGlobalDecl(ctor))
+    }
+
+    @TestCase
+    func inlineSourceChecksResolvedCallsAndCompositeTypes(): Unit {
+        let f = ArenaASTFixture()
+        let leaf = f.Add("leaf", [f.Integer(1)], f.intTy)
+        leaf.fullPackageName = "pkgC"
+        let base = f.Add("base", [f.Integer(2)], f.intTy)
+        base.fullPackageName = "pkgB"
+        let call = (f.Call(base, f.intTy, []) as CallExpr).getOrThrow()
+        call.resolvedFunction = leaf
+        let wrapper = f.Add("wrapper", [call], f.intTy)
+        wrapper.isConst = true
+
+        let hidden = ClassDecl()
+        hidden.fullPackageName = "pkgC"
+        let hiddenTy = ClassTy("Hidden", hidden, [])
+        let ext = ExtendDecl()
+        ext.fullPackageName = "pkgB"
+        ext.extendedType = CreateRefType(hidden, hiddenTy)
+        let method = f.Add("method", [f.Integer(3)], f.intTy)
+        method.outerDecl = ext
+        let union = f.Add("unionArg", [], f.unitTy, params: [f.Parameter("x", UnionTy([f.intTy, hiddenTy]))])
+        let intersection = f.Add("intersectionArg", [], f.unitTy,
+            params: [f.Parameter("x", IntersectionTy([f.intTy, hiddenTy]))])
+
+        let owner = ClassDecl()
+        owner.fullPackageName = "pkgB"
+        owner.body = ClassBody()
+        let nodeTy = ClassTy("Node", owner, [f.intTy])
+        let next = VarDecl()
+        next.SetTy(nodeTy)
+        owner.GetMemberDecls().add(next)
+        let recursive = f.Add("recursive", [], f.unitTy, params: [f.Parameter("x", nodeTy)])
+        let functions = [wrapper, method, union, intersection, recursive]
+        for (fn in functions) {
+            fn.EnableAttr(AstAttr.IMPORTED)
+            fn.isInline = true
+            fn.fullPackageName = "pkgB"
+        }
+        for (direct in [false, true]) {
+            let builder = CHIRBuilder(CHIRContext())
+            let imports = ArrayList<AstPackage>([AstPackage("pkgB")])
+            if (direct) { imports.add(AstPackage("pkgC")) }
+            let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources,
+                directImportedPkgs: imports, chirOptOverO2: true)
+            @Expect(lower.NeedsImportedFunctionBody(wrapper))
+            for (fn in functions) {
+                @Expect(lower.IsSrcCodeImportedGlobalDecl(fn), direct || fn == recursive)
+            }
+        }
     }
 
     @TestCase

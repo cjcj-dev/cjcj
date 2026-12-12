@@ -73,6 +73,8 @@ class ArenaMonoFunctions {
     let manager: TypeManager
     private let options: GlobalOptions
     let policy: InstantiationPolicy
+    // Aliases of a specialization share a symbol and must agree on whether to emit it.
+    let useGenericSymbol: HashSet<String>
     private let aliases: HashMap<MonoKey, MonoItem>
     private let shells: HashMap<MonoKey, Function>
     private let byId: HashMap<FuncId, Function>
@@ -81,6 +83,7 @@ class ArenaMonoFunctions {
         this.options = options
         policy = InstantiationPolicy(options)
         this.catalog = catalog
+        useGenericSymbol = HashSet<String>()
         aliases = catalog.BuildFunctionAliases()
         this.manager = manager
         shells = HashMap<MonoKey, Function>()
@@ -93,6 +96,7 @@ class ArenaMonoFunctions {
         options = registry.options
         policy = InstantiationPolicy(options)
         catalog = registry.catalog
+        useGenericSymbol = registry.useGenericSymbol
         aliases = registry.aliases
         shells = registry.shells
         byId = registry.byId
@@ -109,7 +113,21 @@ class ArenaMonoFunctions {
     }
 
     func IsLoweredFunction(item: MonoItem): Bool {
-        return !IsAlias(item) && !IsNestedLambda(item) && !item.genericDecl.TestAttr(AstAttr.ENUM_CONSTRUCTOR)
+        return !IsAlias(item) && !IsNestedLambda(item) && !item.genericDecl.TestAttr(AstAttr.ENUM_CONSTRUCTOR) &&
+            (item.isConst || !useGenericSymbol.contains(item.mangledName))
+    }
+
+    // Imported const instances are mandatory for evaluation, but an ordinary
+    // runtime call must still dispatch to the generic symbol in the provider.
+    func CanUseInstance(item: MonoItem, caller: Function): Bool {
+        if (useGenericSymbol.isEmpty() || !useGenericSymbol.contains(item.mangledName)) { return true }
+        return item.isConst && caller.TestAttr(Attribute.CONST) &&
+            (caller.TestAttr(Attribute.INITIALIZER) || caller.TestAttr(Attribute.IMPORTED))
+    }
+
+    func DefaultHelper(host: MonoItem, helper: Decl, caller: Function): Option<MonoItem> {
+        let item = catalog.DefaultHelper(host, helper) ?? return None
+        return if (CanUseInstance(item, caller)) { item } else { None }
     }
 
     func MatchesLexicalScope(item: MonoItem, active: Option<TypeSubst>): Bool {
@@ -138,7 +156,7 @@ class ArenaMonoFunctions {
             let offset = fn.GetNumOfParams() - params.size
             for (i in 0..params.size) {
                 let helper = params[i].desugarDecl ?? continue
-                if (let Some(defaultFn) <- catalog.DefaultHelper(item, helper)) {
+                if (let Some(defaultFn) <- DefaultHelper(item, helper, fn)) {
                     Shell(defaultFn).SetParamDftValHostParam(fn.GetParam(i + offset))
                 }
             }
@@ -213,8 +231,15 @@ class ArenaMonoFunctions {
         return if (required) { Some(mapping) } else { None }
     }
 
-    func Find(decl: Decl, mapping: TypeSubst): Option<Function> {
-        FindItem(decl, mapping).map({ item => Shell(item) })
+    func Find(decl: Decl, mapping: TypeSubst, requireCatalogEntry!: Bool = false): Option<Function> {
+        if (let Some(item) <- FindItem(decl, mapping)) {
+            if (useGenericSymbol.contains(item.mangledName)) { return None }
+            return Shell(item)
+        }
+        if (requireCatalogEntry) {
+            throw IllegalStateException("missing catalog specialization of " + decl.identifier.Val())
+        }
+        return None
     }
 
     func FindItem(decl: Decl, mapping: TypeSubst): Option<MonoItem> {

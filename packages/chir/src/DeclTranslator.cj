@@ -259,6 +259,9 @@ struct DeclTranslator {
         if (funcDecl.HasAnno(AstAnnotationKind.SYSTEM_STACK)) { fn.EnableAttr(Attribute.SYSTEM_STACK) }
         if (funcDecl.isConst) {
             fn.EnableAttr(Attribute.CONST)
+            if (funcDecl.TestAttr(AstAttribute.IMPORTED) && !driver.IsSrcCodeImportedGlobalDecl(funcDecl)) {
+                fn.EnableAttr(Attribute.NO_INLINE)
+            }
         }
         if (IsLocalConstFuncInStaticMember(funcDecl)) {
             fn.DisableAttr(Attribute.STATIC)
@@ -315,7 +318,7 @@ struct DeclTranslator {
         if (funcDecl.TestAttr(AstAttribute.GENERIC)) {
             TranslateFunctionGenericUpperBounds(funcDecl)
         }
-        if (driver.kind == IncreKind.INCR && !funcDecl.toBeCompiled && !driver.IsSrcCodeImportedGlobalDecl(funcDecl)) {
+        if (driver.kind == IncreKind.INCR && !funcDecl.toBeCompiled && !driver.NeedsImportedFunctionBody(funcDecl)) {
             CreatePseudoImportedFuncSignatureAndSetGlobalCache(funcDecl)
             return
         }

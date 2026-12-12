@@ -43,9 +43,13 @@ extend Translator {
     private func ConcreteItem(ref: Option<AstNameReferenceExpr>, target: AstFuncDecl, result: Option<AstTy>): Option<MonoItem> {
         let registry = mono ?? return None
         if ((let Some(site) <- ref) && (let Some(item) <- registry.catalog.FindCallee(site, subst ?? TypeSubst())) &&
-            item.genericDecl == target) { return item }
+            item.genericDecl == target) {
+            return if (registry.CanUseInstance(item, shell)) { item } else { None }
+        }
         let mapping = registry.ConcreteBindings(ref, target, result, subst) ?? return None
-        if (let Some(item) <- registry.FindItem(target, mapping)) { return item }
+        if (let Some(item) <- registry.FindItem(target, mapping)) {
+            return if (registry.CanUseInstance(item, shell)) { item } else { None }
+        }
         if (!registry.policy.RequireInstantiation(target) ||
             registry.policy.IsDeferredLocalFrozenMember(target)) { return None }
         if ((let Some(owner) <- target.outerDecl) && owner.IsNominalDecl() && owner.GetGeneric().isSome() &&
@@ -78,11 +82,9 @@ extend Translator {
                 if (ty.HasGeneric()) { return (GetSymbolTable(target), false) }
                 args.add(ty)
             }
-            if (let Some(fn) <- registry.Find(target, GenerateTypeMapping(target, args))) {
+            if (let Some(fn) <- registry.Find(target, GenerateTypeMapping(target, args),
+                requireCatalogEntry: !OutsideCollection(registry))) {
                 return (External(fn), true)
-            }
-            if (!OutsideCollection(registry)) {
-                throw IllegalStateException("missing catalog specialization of " + target.identifier.Val())
             }
         }
         return (GetSymbolTable(target), false)
@@ -738,7 +740,8 @@ extend Translator {
         if (arg.TestAttr(AstAttribute.HAS_INITIAL)) {
             let helper = DefaultValueFuncDecl(calleeDecl, idx)
             let host = ConcreteItem(expr.baseFunc.flatMap({ base => base as AstNameReferenceExpr }), calleeDecl, expr.GetTy())
-            let specialized = host.flatMap({ item => mono.getOrThrow().catalog.DefaultHelper(item, helper) }).map({ item => MonoValue(item) })
+            let specialized = host.flatMap({ item => mono.getOrThrow().DefaultHelper(item, helper, shell) })
+                .map({ item => MonoValue(item) })
             let defaultFunc = specialized ?? GetSymbolTable(helper)
             let retTy = TranslateType(arg)
             let instArgs = if (specialized.isSome() || calleeDecl.TestAttr(AstAttribute.CONSTRUCTOR)) {

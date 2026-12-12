@@ -51,6 +51,7 @@ class NominalDeclTranslator {
     private let globalSymbolTable: FaithfulAST2CHIRNodeMap
     private let deserializedVals: HashMap<String, Value>
     private let opts: GlobalOptions
+    private let isSourceImport: (AstDecl) -> Bool
     private let annoFactoryFuncs: ArrayList<(AstDecl, Function)>
     private let isComputingAnnos: Bool
     private let initFuncsForAnnoFactory: ArrayList<Function>
@@ -61,6 +62,7 @@ class NominalDeclTranslator {
 
     init(builder: CHIRBuilder, chirTy: CHIRType, globals: FaithfulAST2CHIRNodeMap,
         deserializedVals!: HashMap<String, Value>, opts!: GlobalOptions = GlobalOptions(),
+        isSourceImport!: (AstDecl) -> Bool = { decl => decl.IsConst() },
         annoFactoryFuncs!: ArrayList<(AstDecl, Function)> = ArrayList<(AstDecl, Function)>(),
         isComputingAnnos!: Bool = false, initFuncsForAnnoFactory!: ArrayList<Function> = ArrayList<Function>(),
         memberInitializers!: ArrayList<(AstDecl, Function)> = ArrayList<(AstDecl, Function)>()) {
@@ -69,6 +71,7 @@ class NominalDeclTranslator {
         this.globalSymbolTable = globals
         this.deserializedVals = deserializedVals
         this.opts = opts
+        this.isSourceImport = isSourceImport
         this.annoFactoryFuncs = annoFactoryFuncs
         this.isComputingAnnos = isComputingAnnos
         this.initFuncsForAnnoFactory = initFuncsForAnnoFactory
@@ -660,7 +663,7 @@ class NominalDeclTranslator {
         if (decl.TestAttr(AstAttribute.STATIC)) {
             let globalVar = (globalSymbolTable.Get(decl) as GlobalVar).getOrThrow()
             def.AddStaticMemberVar(globalVar)
-            if (!decl.TestAttr(AstAttribute.IMPORTED) || IsSrcCodeImportedGlobalDecl(decl, opts)) {
+            if (!decl.TestAttr(AstAttribute.IMPORTED) || isSourceImport(decl)) {
                 CreateAnnotationInfo(decl, globalVar, Some(def))
             }
             return

@@ -8,7 +8,9 @@ import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
 import cjcj::ast.{IsInstanceConstructor, MonoItem, NameReferenceExpr, TypeSubst}
-import cjcj::sema.TypeManager
+import cjcj::ast.{ClassTy, FuncTy, IntersectionTy, UnionTy}
+import cjcj::sema.{OverrideFunctionResolver, TypeManager}
+import cjcj::sema.GenericInstantiation.InstantiationPolicy
 import cjcj::option.GlobalOptions
 import cjcj::option.OutputMode
 import std.collection.*
@@ -835,6 +837,7 @@ public class ArenaAST2CHIR {
     private let importedPackages: ArrayList<AstPackage>
     private let directImportedPackages: ArrayList<AstPackage>
     private let inlinePackages = HashSet<String>([CORE_PACKAGE_NAME])
+    private let inlineBodyCache = HashMap<Int64, Bool>()
     private let clonedDecls: ArrayList<AstDecl>
     private let clonesOf: Option<(AstDecl) -> ArrayList<AstDecl>>
     private let overrideSrcFuncResolver: Option<(AstFuncDecl) -> Option<AstFuncDecl>>
@@ -1007,7 +1010,7 @@ public class ArenaAST2CHIR {
         let scheduled = HashSet<Int64>()
         let schedule = { decl: AstDecl =>
             if (kind == IncreKind.INCR && decl.astKind == ASTKind.FUNC_DECL && !decl.toBeCompiled &&
-                !IsSrcCodeImportedGlobalDecl(decl)) { return }
+                !NeedsImportedFunctionBody(decl)) { return }
             let fn = ChIRFunction(decl).getOrThrow()
             if (scheduled.add(fn.nodeId)) { bodies.add((decl, fn, None)) }
         }
@@ -1034,7 +1037,8 @@ public class ArenaAST2CHIR {
             TranslateFunctionBodies(arena, bodies, workers)
             if (chirOptOverO2) {
                 for ((decl, fn, _) in bodies) {
-                    if (let Some(funcDecl) <- (decl as AstFuncDecl) && funcDecl.isFrozen) {
+                    if (let Some(funcDecl) <- (decl as AstFuncDecl) && funcDecl.isFrozen &&
+                        !fn.TestAttr(Attribute.IMPORTED)) {
                         arena.localFrozenFuncs.add(types.ImportFunctionDecl(fn))
                     }
                 }
@@ -1209,10 +1213,16 @@ public class ArenaAST2CHIR {
             CollectDecls(decl, instantiated: true)
         }
         if (let Some(registry) <- mono) {
+            // Keep instances required even at O0 (e.g. const evaluation). Optional
+            // specializations must obey the same link boundary as ordinary inlining.
+            let required = InstantiationPolicy()
             for (item in registry.catalog.funcItems) {
                 let decl = RequireFuncDecl(item.genericDecl)
                 if (decl.TestAttr(AstAttribute.IMPORTED) && !registry.IsNestedLambda(item) &&
                     !decl.TestAttr(AstAttribute.ENUM_CONSTRUCTOR)) {
+                    if ((item.isConst || !required.RequireInstantiation(decl)) && !CanImportInlineBody(decl)) {
+                        registry.useGenericSymbol.add(item.mangledName)
+                    }
                     CollectImportedFuncDeclAndDesugarParams(decl)
                 }
             }
@@ -1314,7 +1324,7 @@ public class ArenaAST2CHIR {
                 CollectDeclToList(outer, importedNominalDecls, importedNominalDeclSet)
             }
         }
-        if (IsSrcCodeImportedGlobalDecl(funcDecl)) {
+        if (NeedsImportedFunctionBody(funcDecl)) {
             CollectDeclToList(funcDecl, globalAndMemberFuncs, globalAndMemberFuncSet)
             CollectDesugaredDefaultParams(funcDecl, globalAndMemberFuncs, globalAndMemberFuncSet)
             return
@@ -2434,6 +2444,7 @@ public class ArenaAST2CHIR {
 
     func CreateNominalTranslator(): NominalDeclTranslator {
         NominalDeclTranslator(builder, chirType, globalCache, deserializedVals: deserializedVals, opts: opts,
+            isSourceImport: { decl => IsSrcCodeImportedGlobalDecl(decl) },
             annoFactoryFuncs: annoFactoryFuncs, isComputingAnnos: isComputingAnnos,
             initFuncsForAnnoFactory: initFuncsForAnnoFactory, memberInitializers: memberInitializers)
     }
@@ -3538,20 +3549,79 @@ public class ArenaAST2CHIR {
 
     private func IsInlineTypeAvailable(ty: AstTy, visited: HashSet<Int64>): Bool {
         if (!visited.add(ty.objectId)) { return true }
-        if (let Some(decl) <- AstTy.GetDeclPtrOfTy(ty) && IsIndirectImport(decl)) { return false }
+        if (let Some(unionTy) <- (ty as UnionTy)) {
+            for (part in unionTy.tys where !IsInlineTypeAvailable(part, visited)) { return false }
+        }
+        if (let Some(intersection) <- (ty as IntersectionTy)) {
+            for (part in intersection.tys where !IsInlineTypeAvailable(part, visited)) { return false }
+        }
         for (i in 0..ty.TypeArgCount()) {
             if (!IsInlineTypeAvailable(ty.TypeArgAt(i), visited)) { return false }
+        }
+        let decl = AstTy.GetDeclPtrOfTy(ty) ?? return true
+        if (IsIndirectImport(decl)) { return false }
+        if (ty.TypeArgCount() == 0) { return true }
+
+        // The caller emits TypeInfo for a generic instance, including its layout.
+        if (let Some(cls) <- (ty as ClassTy) && (let Some(parent) <- cls.GetSuperClassTy()) &&
+            !IsInlineTypeAvailable(parent, visited)) { return false }
+        for (member in decl.GetMemberDecls()) {
+            if (let Some(field) <- (member as AstVarDecl) && !field.TestAttr(AstAttribute.STATIC) &&
+                (let Some(fieldTy) <- field.GetTy()) && !IsInlineTypeAvailable(fieldTy, visited)) { return false }
+        }
+        if (let Some(enumDecl) <- (decl as AstEnumDecl)) {
+            for (ctor in enumDecl.constructors) {
+                if (let Some(sig) <- ctor.GetTy().flatMap({ t => t as FuncTy })) {
+                    for (payload in sig.paramTys where !IsInlineTypeAvailable(payload, visited)) { return false }
+                }
+            }
         }
         return true
     }
 
-    // Both CHIR and LLVM can inline an imported body. Keep a symbol-only declaration
-    // if the body would make the caller link against a dependency of the provider.
-    private func CanImportInlineBody(fn: AstFuncDecl, body: AstNode): Bool {
-        if (!inlinePackages.contains(fn.fullPackageName)) { return false }
+    private func IsInlineOwnerAvailable(decl: AstDecl, visited: HashSet<Int64>): Bool {
+        if (IsIndirectImport(decl)) { return false }
+        let owner = decl.outerDecl ?? return true
+        if (IsIndirectImport(owner)) { return false }
+        if (let Some(ext) <- (owner as AstExtendDecl) && (let Some(base) <- ext.extendedType) &&
+            (let Some(ty) <- base.GetTy()) && !IsInlineTypeAvailable(ty, visited)) { return false }
+        return true
+    }
+
+    private func IsInlineTargetAvailable(target: AstDecl, visited: HashSet<Int64>): Bool {
+        if (!IsInlineOwnerAvailable(target, visited)) { return false }
+        let fn = (target as AstFuncDecl) ?? return true
+        if (!TranslatorAST.FuncDeclIsOpen(fn) && !fn.TestAttr(AstAttribute.OVERRIDE)) { return true }
+        // Dispatch uses the introducing type, which can live outside the override's package.
+        if (let Some(manager) <- monoTypeManager && (let Some(owner) <- fn.outerDecl) &&
+            (let Some(base) <- owner.GetTy())) {
+            let seed = fn.genericDecl.flatMap({ d => d as AstFuncDecl }) ?? fn
+            for (root in OverrideFunctionResolver(manager).GetTopOverriddenFuncs(base, seed)) {
+                if (!IsInlineOwnerAvailable(root, visited)) { return false }
+            }
+        } else if (let Some(resolve) <- overrideSrcFuncResolver && (let Some(root) <- resolve(fn))) {
+            return IsInlineOwnerAvailable(root, visited)
+        }
+        return true
+    }
+
+    private func CanImportInlineBody(fn: AstFuncDecl): Bool {
+        if (let Some(allowed) <- inlineBodyCache.get(fn.objectId)) { return allowed }
+        let allowed = inlinePackages.contains(fn.fullPackageName) &&
+            (fn.funcBody.map({ body => body.body.isSome() && CheckInlineDependencies(fn, body) }) ?? false)
+        inlineBodyCache[fn.objectId] = allowed
+        return allowed
+    }
+
+    private func CheckInlineDependencies(fn: AstFuncDecl, body: AstNode): Bool {
         let visited = HashSet<Int64>()
+        if (!IsInlineTargetAvailable(fn, visited)) { return false }
         let walker = AstWalker(body, localVisits: true, visitPre: { node: AstNode =>
-            if (let Some(target) <- node.GetTarget() && IsIndirectImport(target)) { return AstVisitAction.STOP_NOW }
+            if (let Some(target) <- node.GetTarget() && !IsInlineTargetAvailable(target, visited)) {
+                return AstVisitAction.STOP_NOW
+            }
+            if (let Some(call) <- (node as AstCallExpr) && (let Some(callee) <- call.resolvedFunction) &&
+                !IsInlineTargetAvailable(callee, visited)) { return AstVisitAction.STOP_NOW }
             if (let Some(ty) <- node.GetTy() && !IsInlineTypeAvailable(ty, visited)) { return AstVisitAction.STOP_NOW }
             if (let Some(ref) <- (node as NameReferenceExpr) && let Some(args) <- ref.GetInstantiationTypesOrNone()) {
                 for (arg in args) {
@@ -3561,32 +3631,30 @@ public class ArenaAST2CHIR {
             AstVisitAction.WALK_CHILDREN
         })
         if (walker.Walk().isStopNow()) { return false }
-        // Constructor lowering inserts field initializers from outside the function body.
+        // Constructor lowering inserts field initializers and conversions to the declared types.
         if (IsInstanceConstructor(fn) && (let Some(owner) <- fn.outerDecl)) {
             for (member in owner.GetMemberDecls()) {
                 if (let Some(field) <- (member as AstVarDecl) && !field.TestAttr(AstAttribute.STATIC) &&
-                    (let Some(initializer) <- field.initializer) && walker.WalkNode(initializer).isStopNow()) {
-                    return false
-                }
+                    field.initializer.isSome() && walker.WalkNode(field).isStopNow()) { return false }
             }
         }
         return true
+    }
+
+    // Const evaluation needs the body even when runtime callers must use the provider's symbol.
+    func NeedsImportedFunctionBody(decl: AstDecl): Bool {
+        return (decl.TestAttr(AstAttribute.IMPORTED) && decl.IsConst()) || IsSrcCodeImportedGlobalDecl(decl)
     }
 
     private func IsSrcImportedDecl(decl: AstDecl): Bool {
         if (!decl.TestAttr(AstAttribute.IMPORTED)) {
             return false
         }
-        if (decl.IsConst()) {
-            return true
+        if (let Some(fn) <- (decl as AstFuncDecl)) {
+            return (decl.IsConst() || (chirOptOverO2 && (fn.isFrozen || fn.isInline))) &&
+                !fn.TestAttr(AstAttribute.ABSTRACT) && CanImportInlineBody(fn)
         }
-        if (let Some(funcDecl) <- (decl as AstFuncDecl)) {
-            if (chirOptOverO2 && (funcDecl.isFrozen || funcDecl.isInline) &&
-                !funcDecl.TestAttr(AstAttribute.ABSTRACT) && (let Some(body) <- funcDecl.funcBody) &&
-                body.body.isSome()) {
-                return CanImportInlineBody(funcDecl, body)
-            }
-        }
+        if (decl.IsConst()) { return true }
         if (let Some(varDecl) <- (decl as AstVarDecl)) {
             if (varDecl.TestAttr(AstAttribute.STATIC)) {
                 if (let Some(outer) <- varDecl.outerDecl) {

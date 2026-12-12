@@ -58,52 +58,6 @@ internal class SecondSwitchInfo {
     }
 }
 
-// C++: CHIR/AST2CHIR/Utils.cpp:173-176.
-func CollectFrozenFuncDecl(funcDecl: AstFuncDecl, opts: GlobalOptions): Bool {
-    return opts.IsCHIROptimizationLevelOverO2() && funcDecl.isFrozen &&
-        !funcDecl.TestAttr(AstAttribute.ABSTRACT)
-}
-
-// C++: CHIR/AST2CHIR/Utils.cpp:178-182.
-func IsLocalVarDecl(decl: AstDecl): Bool {
-    return decl.astKind == ASTKind.VAR_DECL && !decl.TestAttr(AstAttribute.STATIC) &&
-        !decl.TestAttr(AstAttribute.GLOBAL)
-}
-
-// C++: CHIR/AST2CHIR/Utils.cpp:184-208.
-func IsSrcImportedDecl(decl: AstDecl, opts: GlobalOptions): Bool {
-    if (!decl.TestAttr(AstAttribute.IMPORTED)) {
-        return false
-    }
-    if (decl.IsConst()) {
-        return true
-    }
-    if (let Some(funcDecl) <- (decl as AstFuncDecl)) {
-        if (CollectFrozenFuncDecl(funcDecl, opts)) {
-            return true
-        }
-    }
-    if (decl.TestAttr(AstAttribute.STATIC) && decl.astKind == ASTKind.VAR_DECL) {
-        if (let Some(outerDecl) <- decl.outerDecl) {
-            if (outerDecl.IsNominalDecl()) {
-                for (member in outerDecl.GetMemberDecls()) {
-                    if (member.TestAttr(AstAttribute.CONSTRUCTOR) &&
-                        member.TestAttr(AstAttribute.STATIC) &&
-                        IsSrcCodeImportedGlobalDecl(member, opts)) {
-                        return true
-                    }
-                }
-            }
-        }
-    }
-    return false
-}
-
-// C++: CHIR/AST2CHIR/Utils.cpp:210-213.
-func IsSrcCodeImportedGlobalDecl(decl: AstDecl, opts: GlobalOptions): Bool {
-    return IsSrcImportedDecl(decl, opts) && !IsLocalVarDecl(decl)
-}
-
 // Static member func and global func should create alloc node for print `unused variable` warning.
 internal func ShouldCreateAlloc(decl: AstVarDecl, opts: GlobalOptions, rValueIsEmpty: Bool): Bool {
     if (decl.isConst) {
