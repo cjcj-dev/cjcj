@@ -589,6 +589,55 @@ class ArenaDispatchTables {
         return (target, thisType)
     }
 
+    // Only specialize small, local interface families. Keep the dispatch on a
+    // miss, so completeness of the nominal subtype catalog is never required.
+    func GuardTargets(body: ChirBodyReader, expr: ExprId, packageName: StrId): ArrayList<FuncId> {
+        let empty = ArrayList<FuncId>()
+        let receiver = body.ReadValue(body.Operand(expr, 1)).typeId
+        if (!ArenaOptKind(types, receiver, TypeKind.TYPE_REFTYPE)) { return empty }
+        let base = types.TypeArgument(receiver, 0)
+        if (!ArenaOptKind(types, base, TypeKind.TYPE_CLASS) || types.ReadType(base).argLen != 0) { return empty }
+        let owner = Definition(base)
+        if (owner == ARENA_INVALID_ID) { return empty }
+        let iface = types.ReadDefinition(owner)
+        if (!iface.isInterface || iface.packageName != packageName) { return empty }
+        let slot = Slot(body, expr) ?? return empty
+        let payload = body.Payload(expr)
+        if (slot.owner != owner || ArenaOptValueType(types, UInt32(body.WordAt(payload, 1))) != base ||
+            ArenaSpan.Unpack(body.WordAt(payload, 0)).len != 0) { return empty }
+        let targets = ArrayList<FuncId>()
+        for (id in SubtypesOf(owner)) {
+            let def = types.ReadDefinition(id)
+            if (def.isInterface || ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.ABSTRACT)) { continue }
+            if (targets.size == 4 || def.packageName != packageName || def.extendedType != ARENA_INVALID_ID ||
+                def.genericParams.len != 0 || !ArenaOptFinal(types, def.typeId)) { return empty }
+            let method = ExactTarget(slot, def.typeId, base)
+            if (method == ARENA_INVALID_ID) { return empty }
+            let fn = types.ReadFunction(method)
+            if (!fn.defined || fn.owner != id || fn.genericParams.len != 0 ||
+                fn.signature == ARENA_INVALID_ID || types.ReadType(fn.signature).argLen != body.OperandCount(expr)) {
+                return empty
+            }
+            // Require an identical call ABI except for the guarded downcast.
+            let self = types.TypeArgument(fn.signature, 0)
+            if (!ArenaOptKind(types, self, TypeKind.TYPE_REFTYPE) || types.TypeArgument(self, 0) != def.typeId) {
+                return empty
+            }
+            for (i in 2u32..body.OperandCount(expr)) {
+                if (body.ReadValue(body.Operand(expr, i)).typeId != types.TypeArgument(fn.signature, i - 1)) {
+                    return empty
+                }
+            }
+            let result = body.ReadExpr(expr).result
+            if (result == ARENA_INVALID_ID ||
+                body.ReadValue(result).typeId != types.TypeArgument(fn.signature, body.OperandCount(expr) - 1)) {
+                return empty
+            }
+            targets.add(method)
+        }
+        return targets
+    }
+
     private func Ancestors(child: ChirTypeId, owner: DefId): ArrayList<ChirTypeId> {
         let result = ArrayList<ChirTypeId>()
         let seen = HashSet<ChirTypeId>([child])
@@ -766,9 +815,28 @@ public class ArenaDevirtualization {
         let frozen = ArenaFrozenInstances(pkg)
         let callers = ArrayList<(ChirFuncArena, ArrayList<ExprId>)>()
         let directCallers = ArrayList<(ChirFuncArena, ArrayList<ExprId>)>()
+        let guarded = ArrayList<(ChirFuncArena, ArrayList<ExprId>)>()
         for (i in 0..calls.size) {
             let edits = calls[i] ?? continue
             hadCandidates = true
+            // Expand only in the late pass, after ordinary CHA and inlining.
+            if (closedWorld && inlineDirect && pkg.nativeTypeGuards) {
+                let body = pkg.GetBody(UInt32(i)).getOrThrow()
+                let caller = types.ReadFunction(UInt32(i))
+                if (!ArenaOptAttr(caller.attrBits, caller.attrHigh, Attribute.CONST) &&
+                    !ArenaOptAttr(caller.attrBits, caller.attrHigh, Attribute.IMPORTED)) {
+                    let arms = ArrayList<ExprId>()
+                    for (expr in candidates[i].getOrThrow()) {
+                        if (body.IsDeleted(expr) || ArenaKind(body, expr) != ExprKind.INVOKE) { continue }
+                        let targets = tables.GuardTargets(body, expr, name)
+                        if (targets.size >= 2) { GuardDispatch(body, expr, targets, arms) }
+                    }
+                    if (!arms.isEmpty()) {
+                        guarded.add((body, arms))
+                        edits.add(all: arms)
+                    }
+                }
+            }
             changed += edits.size
             if (edits.isEmpty()) { continue }
             let body = pkg.GetBody(UInt32(i)).getOrThrow()
@@ -816,6 +884,7 @@ public class ArenaDevirtualization {
                 if (edited[i]) { ArenaOptClearWirePredecessors(pkg, callers[i][0]) }
             }
             // A callee can also contain edited sites. Clone these bodies serially.
+            if (!guarded.isEmpty()) { inliner.InlineGuardedDispatch(guarded) }
             for ((body, expressions) in directCallers) {
                 let effects = ArenaOptEffectMap()
                 var inlined = 0i64
@@ -832,6 +901,74 @@ public class ArenaDevirtualization {
         }
         if (changed != 0) { pkg.MarkGlobalUsesDirty() }
         return (changed, hadCandidates)
+    }
+
+    private static func GuardDispatch(body: ChirFuncArena, expr: ExprId, targets: ArrayList<FuncId>,
+        edits: ArrayList<ExprId>): Unit {
+        let types = (body.Types() as ChirTypeArena).getOrThrow()
+        let row = body.ReadExpr(expr)
+        let result = body.ReadValue(row.result)
+        let used = result.userLen != 0
+        if (ArenaOptKind(types, result.typeId, TypeKind.TYPE_NOTHING) ||
+            (used && ArenaOptKind(types, result.typeId, TypeKind.TYPE_UNIT)) ||
+            ArenaOptProtectedValues(body).contains(row.result)) { return }
+        body.Unfreeze()
+        var test = body.ReadLink(expr).parent
+        let group = body.ReadBlock(test).group
+        let join = body.CreateBlock(group)
+        let loc = row.packedLoc
+        let slot = if (used) {
+            let address = body.CreateValue(ARENA_LOCAL, ArenaOptRef(types, result.typeId))
+            body.InsertBefore(expr, ExprKind.ALLOCATE, [], result: address, payload: [UInt64(result.typeId)], loc: loc)
+            let merged = body.CreateValue(ARENA_LOCAL, result.typeId)
+            body.AppendExpr(join, ExprKind.LOAD, [address], result: merged, loc: loc)
+            body.ReplaceUses(row.result, merged)
+            address
+        } else { ARENA_INVALID_ID }
+        let finish = { block: BlockId, value: ValId =>
+            if (used) { body.AppendExpr(block, ExprKind.STORE, [value, slot], loc: loc) }
+            body.AppendExpr(block, ExprKind.GOTO, [body.ReadBlock(join).value], loc: loc)
+        }
+        while (body.ReadLink(expr).next != ARENA_INVALID_ID) {
+            body.MoveExpr(body.ReadLink(expr).next, join)
+        }
+        let fallback = body.CreateBlock(group)
+        body.MoveExpr(expr, fallback)
+        finish(fallback, row.result)
+        let receiver = body.Operand(expr, 1)
+        let args = ArenaOptOperands(body, expr)
+        let bool = ArenaSmallOptType(types, TypeKind.TYPE_BOOLEAN)
+        // RTTI is an unmanaged TypeInfo pointer. Use its actual representation
+        // for equality, since the Unit placeholder for static dispatch would
+        // make all comparisons fold to true.
+        var pointer = TypeSlot()
+        pointer.kind = UInt8(TypeKindIndex(TypeKind.TYPE_CPOINTER))
+        let rtti = types.InternType(pointer, [ArenaSmallOptType(types, TypeKind.TYPE_VOID)])
+        let actual = body.CreateValue(ARENA_LOCAL, rtti)
+        body.AppendExpr(test, ExprKind.GET_RTTI, [receiver], result: actual, loc: loc)
+        for (i in 0..targets.size) {
+            let target = targets[i]
+            let fn = types.ReadFunction(target)
+            let concrete = types.ReadDefinition(fn.owner).typeId
+            let hit = body.CreateBlock(group)
+            let miss = if (i + 1 == targets.size) { fallback } else { body.CreateBlock(group) }
+            let expected = body.CreateValue(ARENA_LOCAL, rtti)
+            body.AppendExpr(test, ExprKind.GET_RTTI_STATIC, [], result: expected, payload: [UInt64(concrete)], loc: loc)
+            let matches = body.CreateValue(ARENA_LOCAL, bool)
+            body.AppendExpr(test, ExprKind.EQUAL, [actual, expected], result: matches, payload: [0u64], loc: loc)
+            body.AppendExpr(test, ExprKind.BRANCH, [matches, body.ReadBlock(hit).value, body.ReadBlock(miss).value],
+                payload: [0u64], loc: loc)
+            args[0] = body.CreateValue(ARENA_FUNCTION, fn.signature, meta: target)
+            args[1] = body.CreateValue(ARENA_LOCAL, types.TypeArgument(fn.signature, 0))
+            body.AppendExpr(hit, ExprKind.CLASS_STATIC_CAST, [receiver], result: args[1], loc: loc)
+            let value = body.CreateValue(ARENA_LOCAL, result.typeId)
+            edits.add(body.AppendExpr(hit, ExprKind.APPLY, args, result: value,
+                payload: [0u64, UInt64(concrete), 0u64], loc: loc))
+            finish(hit, value)
+            test = miss
+        }
+        body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+        body.Unfreeze()
     }
 
     private static func DispatchCalls(body: ChirFuncArena): Option<ArrayList<ExprId>> {

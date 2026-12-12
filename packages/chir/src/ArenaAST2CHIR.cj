@@ -1015,6 +1015,7 @@ public class ArenaAST2CHIR {
         }
         let arena = ChirArenaPackage(types, name: cold.GetName(),
             access: UInt8(AccessLevelIndex(cold.GetPackageAccessLevel())))
+        arena.nativeTypeGuards = !opts.interpFullBchir && !opts.target.IsWasm()
         PreserveCommonInput(arena)
         let bodies = ArrayList<(AstDecl, Function, Option<TypeSubst>)>()
         let scheduled = HashSet<Int64>()

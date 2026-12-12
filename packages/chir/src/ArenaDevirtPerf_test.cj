@@ -61,6 +61,91 @@ private func ArenaDevirtTestCast(fn: OptBodyFixture, value: ValId, to: ChirTypeI
 @Test
 class ArenaDevirtPerfTest {
     @TestCase
+    func guardedInterfaceCallsKeepFallbackAndMergeResults(): Unit {
+        CheckGuardedDispatch(2, true, 2)
+        CheckGuardedDispatch(4, true, 4)
+    }
+
+    @TestCase
+    func guardedSingleUseDispatcherInlinesIntoCaller(): Unit {
+        CheckGuardedDispatch(4, true, 4, inlineCaller: true)
+    }
+
+    @TestCase
+    func separateCompilationAndWideDispatchStayVirtual(): Unit {
+        CheckGuardedDispatch(2, false, 0)
+        CheckGuardedDispatch(5, true, 0)
+        CheckGuardedDispatch(2, true, 0, native: false)
+        CheckGuardedDispatch(2, true, 0, openLeaf: true)
+    }
+
+    private func CheckGuardedDispatch(count: Int64, executable: Bool, guards: Int64,
+        native!: Bool = true, openLeaf!: Bool = false, inlineCaller!: Bool = false): Unit {
+        let f = OptPackageFixture()
+        f.pkg.nativeTypeGuards = native
+        let iface = f.Nominal("Op", interfaceDef: true)
+        let ref = ArenaOptRef(f.types, iface)
+        let slot = f.Decl("eval", [ref, f.int], f.int, owner: f.types.ReadType(iface).defId)
+        for (i in 0..count) {
+            let attrs = if (openLeaf && i == 0) { ArenaAttr(Attribute.VIRTUAL) } else { 0u64 }
+            let cls = f.Nominal("Impl${i}", parents: [iface], attrs: attrs)
+            let method = f.Fn("eval", params: [ArenaOptRef(f.types, cls), f.int], ret: f.int,
+                owner: f.types.ReadType(cls).defId)
+            method.Exit(method.entry, args: [method.params[1]])
+            method.Verify()
+            f.Table(cls, iface, slot, method.id)
+        }
+        let caller = f.Fn("apply", params: [ref, f.int], ret: f.int)
+        let result = caller.Value(f.int)
+        let invoke = caller.body.AppendExpr(caller.entry, ExprKind.INVOKE,
+            [caller.Ref(slot), caller.params[0], caller.params[1]], result: result,
+            payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+        let exit = caller.Exit(caller.entry, args: [result])
+        caller.Verify()
+        if (inlineCaller) {
+            let outer = f.Fn("outer", params: [ref, f.int], ret: f.int)
+            let returned = outer.Value(f.int)
+            let call = outer.Apply(outer.entry, caller.id, args: outer.params, result: returned)
+            outer.Exit(outer.entry, args: [returned])
+            outer.Verify()
+            ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: true,
+                jobs: 2, inlineDirect: true, inlineFrozen: true)
+            @Expect(outer.body.IsDeleted(call))
+            @Expect(outer.Count(ExprKind.GET_RTTI_STATIC), guards)
+            @Expect(outer.Count(ExprKind.INVOKE), 1)
+            outer.Verify()
+            caller.Verify()
+            return
+        }
+        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: executable,
+            jobs: 2, inlineDirect: true)
+        @Expect(caller.Count(ExprKind.INVOKE), 1)
+        @Expect(caller.Count(ExprKind.BRANCH), guards)
+        @Expect(caller.Count(ExprKind.APPLY), guards)
+        if (guards != 0) {
+            @Expect(caller.Count(ExprKind.GET_RTTI), 1)
+            @Expect(caller.Count(ExprKind.GET_RTTI_STATIC), guards)
+            @Expect(caller.Count(ExprKind.EQUAL), guards)
+            let typeInfo = caller.body.ReadExpr(caller.First(ExprKind.GET_RTTI)).result
+            @Expect(ArenaOptKind(f.types, caller.body.ReadValue(typeInfo).typeId, TypeKind.TYPE_CPOINTER))
+            @Expect(caller.Count(ExprKind.STORE), guards + 1)
+            let merged = caller.body.Operand(exit, 0)
+            @Expect(ArenaKind(caller.body, caller.body.ReadValue(merged).defExpr), ExprKind.LOAD)
+            for (expr in 0..caller.body.ExprCount()) {
+                if (caller.body.IsDeleted(expr) || ArenaKind(caller.body, expr) != ExprKind.APPLY) { continue }
+                let callee = f.types.ReadFunction(caller.body.ReadValue(caller.body.Operand(expr, 0)).meta)
+                let cast = caller.body.ReadValue(caller.body.Operand(expr, 1))
+                @Expect(cast.typeId, f.types.TypeArgument(callee.signature, 0))
+                @Expect(caller.body.Operand(cast.defExpr, 0), caller.params[0])
+                @Expect(caller.body.Operand(expr, 2), caller.params[1])
+            }
+        } else {
+            @Expect(!caller.body.IsDeleted(invoke))
+        }
+        caller.Verify()
+    }
+
+    @TestCase
     func concretePrimitiveBoxDispatchUsesTheValueReceiver(): Unit {
         let f = OptPackageFixture()
         let iface = f.Nominal("Countable", interfaceDef: true)

@@ -11,6 +11,8 @@ public class ChirArenaPackage {
     public let definitions = ArrayList<DefId>()
     public let srcCodeImportedFuncs = ArrayList<FuncId>()
     public let codegenSourceImports = HashSet<FuncId>()
+    // The BCHIR interpreter does not support GET_RTTI or GET_RTTI_STATIC.
+    var nativeTypeGuards = false
     let localFrozenFuncs = HashSet<FuncId>()
     public let srcCodeImportedVars = ArrayList<GlobalId>()
     public let initFuncsForConstVar = ArrayList<FuncId>()

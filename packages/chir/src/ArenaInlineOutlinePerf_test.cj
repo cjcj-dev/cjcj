@@ -112,6 +112,51 @@ private func MakeArenaThrowFixture(pkgName: String,
 @Test
 class ArenaInlineOutlinePerfTest {
     @TestCase
+    func largeSharedFieldCallbackBodyKeepsCallBoundary(): Unit {
+        @Expect(CallbackBoundary(100, 2), true)
+        @Expect(CallbackBoundary(100, 1), false)
+        @Expect(CallbackBoundary(4, 2), false)
+    }
+
+    private func CallbackBoundary(size: Int64, calls: Int64): Bool {
+        let f = OptPackageFixture()
+        let callback = f.Ty(TypeKind.TYPE_FUNC, args: [f.int, f.int])
+        let owner = f.Nominal("Visitor")
+        f.Member(owner, "visit", callback)
+        let params = [ArenaOptRef(f.types, owner), f.int]
+        let worker = f.Fn("work", params: params, ret: f.int, owner: f.types.ReadType(owner).defId)
+        var value = worker.params[1]
+        for (_ in 0..2) {
+            let field = worker.Value(ArenaOptRef(f.types, callback))
+            worker.body.AppendExpr(worker.entry, ExprKind.GET_ELEMENT_REF, [worker.params[0]],
+                result: field, payload: [0u64])
+            let fn = worker.Value(callback)
+            worker.body.AppendExpr(worker.entry, ExprKind.LOAD, [field], result: fn)
+            let result = worker.Value(f.int)
+            worker.body.AppendExpr(worker.entry, ExprKind.APPLY, [fn, value], result: result,
+                payload: [0u64, inlineTestAbsent, 0u64])
+            value = result
+        }
+        for (_ in 0..size) {
+            let next = worker.Value(f.int)
+            worker.body.AppendExpr(worker.entry, ExprKind.ADD, [value, worker.params[1]], result: next, payload: [0u64])
+            value = next
+        }
+        worker.Exit(worker.entry, args: [value])
+        worker.Verify()
+        let caller = f.Fn("caller", params: params)
+        for (_ in 0..calls) {
+            caller.Apply(caller.entry, worker.id, args: caller.params, result: caller.Value(f.int))
+        }
+        caller.Exit(caller.entry)
+        caller.Verify()
+        ArenaFunctionInline(f.pkg).RunOnPackage()
+        caller.Verify()
+        let row = f.types.ReadFunction(worker.id)
+        return ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.NO_INLINE)
+    }
+
+    @TestCase
     func wave5dInlinesBottomUpAndOutlinesDeterministically(): Unit {
         let compile = { jobs: Int64 =>
             let (f, guarded, cold, _, _, _) = MakeArenaThrowFixture("wave5d_outline", false)

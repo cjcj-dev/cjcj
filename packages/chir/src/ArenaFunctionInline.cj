@@ -222,12 +222,37 @@ public class ArenaFunctionInline {
                     }
                     ArenaOptClearWirePredecessors(pkg, body)
                 }
+                if (allowTransitive && PreserveSharedCallbackBody(id, body)) {
+                    ArenaSetFuncAttr(types, id, Attribute.NO_INLINE)
+                }
                 changed += results[i]
                 finished[Int64(id)] = true
             }
         }
         if (changed != 0) { pkg.MarkGlobalUsesDirty() }
         return changed
+    }
+
+    // LLVM decides whether to inline before lowering managed reads and GC
+    // statepoints. Duplicating large bodies with several field callbacks also
+    // duplicates their barriers and live roots, with no direct callback to bind.
+    private func PreserveSharedCallbackBody(id: FuncId, body: ChirFuncArena): Bool {
+        if (graph.DirectCallCount(id) < 2 || body.ExprCount() <= 96 || forced.contains(id) ||
+            frozen.contains(id) || FitsInlineSize(body, 96, countDebug: false)) { return false }
+        var callbacks = 0
+        for (expr in 0..body.ExprCount()) {
+            if (body.IsDeleted(expr) || ArenaKind(body, expr) != ExprKind.APPLY) { continue }
+            let callee = body.Operand(expr, 0)
+            if (ArenaValueTag(callee) != ARENA_LOCAL) { continue }
+            let load = body.ReadValue(callee).defExpr
+            if (load == ARENA_INVALID_ID || ArenaKind(body, load) != ExprKind.LOAD) { continue }
+            let field = body.ReadValue(body.Operand(load, 0)).defExpr
+            if (field != ARENA_INVALID_ID && ArenaKind(body, field) == ExprKind.GET_ELEMENT_REF) {
+                callbacks++
+                if (callbacks == 2) { return true }
+            }
+        }
+        return false
     }
 
     private func InlineWaves(count: Int64): ArrayList<ArrayList<Array<FuncId>>> {
@@ -244,6 +269,42 @@ public class ArenaFunctionInline {
             waves[level].add(component)
         }
         return waves
+    }
+
+    // Guard expansion can push a small single-use dispatcher over the backend
+    // inline threshold. Keep it in its caller, with a bounded budget for arms
+    // that have no other direct call site. TryInline still checks legality.
+    func InlineGuardedDispatch(guarded: ArrayList<(ChirFuncArena, ArrayList<ExprId>)>): Unit {
+        pkg.MarkGlobalUsesDirty()
+        pkg.EnsureGlobalUses(jobs: jobs)
+        let uses = pkg.funcUses
+        for ((dispatch, arms) in guarded) {
+            let id = dispatch.FunctionId()
+            let sites = uses.get(id) ?? continue
+            if (sites.size != 1 || graph.IsDirectRecursive(id) || !FitsInlineSize(dispatch, 128, countDebug: false)) {
+                continue
+            }
+            let (callerId, call) = sites[0]
+            let caller = pkg.GetBody(callerId) ?? continue
+            if (caller.IsDeleted(call) || ArenaKind(caller, call) != ExprKind.APPLY ||
+                ArenaValueTag(caller.Operand(call, 0)) != ARENA_FUNCTION ||
+                caller.ReadValue(caller.Operand(call, 0)).meta != id) { continue }
+            for (arm in arms) {
+                if (dispatch.IsDeleted(arm)) { continue }
+                let target = dispatch.ReadValue(dispatch.Operand(arm, 0)).meta
+                let source = pkg.GetBody(target) ?? continue
+                if (graph.DirectCallCount(target) == 1 && FitsInlineSize(source, 384, countDebug: false) &&
+                    FitsInlineSize(dispatch, 512, countDebug: false)) {
+                    TryInline(dispatch, arm, force: true)
+                }
+            }
+            dispatch.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+            dispatch.Unfreeze()
+            if (TryInline(caller, call, force: true)) {
+                caller.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+                caller.Unfreeze()
+            }
+        }
     }
 
     // This entry point also serves the ArrayList-specific inliner. Forced
