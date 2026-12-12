@@ -43,6 +43,7 @@ public class ArenaCGTypeLayouts {
     let ctx: LLVMContextHandle
     let data: LLVMTargetDataHandle
     let target: TripleInfo
+    let cABI: CTargetABI
     let owner: Option<CGContext>
     private let pendingRecords = HashMap<String, String>()
     private let provisionalRecords = HashMap<String, ArenaCGTypeLayout>()
@@ -57,6 +58,7 @@ public class ArenaCGTypeLayouts {
         this.ctx = ctx
         this.data = data
         this.target = target
+        cABI = CTargetABI(target)
         this.owner = owner
         resolving = Array<Bool>(Int64(types.TypeCount()), repeat: false)
         slots = Array<Option<ArenaCGTypeLayout>>(Int64(types.TypeCount()), repeat: None)

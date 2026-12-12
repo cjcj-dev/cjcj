@@ -349,6 +349,35 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
+    func narrowCRecordCoercionDependsOnTargetAndDirection(): Unit {
+        let f = DeclarationFixture()
+        let byte = f.Ty(TypeKind.TYPE_INT8)
+        let (_, record) = f.Nominal("ByteRecord", CustomDefKind.TYPE_STRUCT, fields: [byte])
+        let id = f.Foreign("@roundTrip", [record, record])
+        for ((arch, os, expected) in [
+            (ArchType.X86_64, OSType.LINUX, "i8 (i8)"),
+            (ArchType.X86_64, OSType.WINDOWS, "i8 (i8)"),
+            (ArchType.AARCH64, OSType.LINUX, "i64 (i64)"),
+            (ArchType.AARCH64, OSType.DARWIN, "i8 (i64)"),
+            (ArchType.ARM64, OSType.IOS, "i8 (i64)"),
+            (ArchType.ARM32, OSType.LINUX, "i32 ([1 x i32])"),
+            (ArchType.WASM32, OSType.WASI, "i8 (i8)")]) {
+            let target = TripleInfo()
+            target.arch = arch
+            target.os = os
+            let (cold, module) = SyncedModule(f.pkg, target: target)
+            try {
+                let ty = cold.TryGetGlobalFunc("@roundTrip").getOrThrow().GetFuncType().getOrThrow()
+                let adapter = module.GetCGCFFI()
+                @Expect(Print(adapter.GetCFuncType(ty)), expected)
+                @Expect(adapter.GetLoweredParamCount(ty, 0), 1i64)
+                let fn = module.GetArenaLLVMDeclarations().TryDeclareFunction(id).getOrThrow()
+                @Expect(Print(unsafe { LLVMGlobalGetValueType(fn) }), expected)
+            } finally { module.Clear() }
+        }
+    }
+
+    @TestCase
     func cFunctionSignaturesMatchTargetABI(): Unit {
         let f = DeclarationFixture()
         let word = f.Ty(TypeKind.TYPE_UINT64)

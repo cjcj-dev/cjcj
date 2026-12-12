@@ -226,8 +226,8 @@ public class CGFunctionType <: CGType {
         }
         let raw = sig.LLVMType()
         BindDeclaredSignature(sig, raw)
-        if (let Some(abi) <- sig.cABI && let Some(adapter) <- (cgMod.GetCGCFFI() as LinuxCJNativeCGCFFI)) {
-            adapter.RememberArenaSignature((chirType as FuncType).getOrThrow(), abi, raw)
+        if (let Some(abi) <- sig.cABI) {
+            cgMod.GetCGCFFI().RememberArenaSignature((chirType as FuncType).getOrThrow(), abi, raw)
         }
         return true
     }

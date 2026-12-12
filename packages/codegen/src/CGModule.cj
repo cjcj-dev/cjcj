@@ -25,7 +25,6 @@ import cjcj::chir.GetCustomTypeDefIdentifier
 import cjcj::option.GlobalOptions
 import cjcj::option.ArchType
 import cjcj::option.EnvironmentType
-import cjcj::option.OSType
 import cjcj::option.TripleInfo
 import cjcj::utils.{CJC_ASSERT, InternalError}
 
@@ -213,7 +212,7 @@ public class CGModule {
             cgCtx.GetCompileOptions().target, isLTO: cgCtx.GetCompileOptions().IsLTOEnabled()))
         moduleHandle.SetTargetTriple(CGModule.GetTargetTripleString(cgCtx.GetCompileOptions().target))
         InitDebugInfo()
-        cffi = CreateCGCFFI()
+        cffi = CTargetABI(cgCtx.GetCompileOptions().target).CreateCFFI(this)
         let arena = cgPkgCtx.arenaSymbols.pkg
         for (fn in subCHIRPackage.chirImportedInlineFuncs) {
             let owner = arena.FindFunctionId(fn).getOrThrow()
@@ -622,8 +621,8 @@ public class CGModule {
             let ty = CGFunctionType(this, cgCtx, fn, extra)
             let llvmSignature = unsafe { LLVMGlobalGetValueType(raw) }
             ty.BindDeclaredSignature(sig, llvmSignature)
-            if (let Some(abi) <- sig.cABI && let Some(adapter) <- (GetCGCFFI() as LinuxCJNativeCGCFFI)) {
-                adapter.RememberArenaSignature(fn.GetFuncType().getOrThrow(), abi, llvmSignature)
+            if (let Some(abi) <- sig.cABI) {
+                GetCGCFFI().RememberArenaSignature(fn.GetFuncType().getOrThrow(), abi, llvmSignature)
             }
             let function = CGFunction(raw, ty, fn, this, declared: true)
             AddGenericParamMappings(raw, function, fn, ty)
@@ -1545,32 +1544,8 @@ public class CGModule {
         return enumClassificationStack.contains(typeKey)
     }
 
-    private func CreateCGCFFI(): CGCFFI {
-        let target = cgCtx.GetCompileOptions().target
-        if (target.os == OSType.WINDOWS && target.arch == ArchType.X86_64) {
-            return WindowsAmd64CJNativeCGCFFI(this)
-        } else if ((target.os == OSType.LINUX || target.os == OSType.DARWIN) && target.arch == ArchType.X86_64) {
-            return LinuxAmd64CJNativeCGCFFI(this)
-        } else if (target.arch == ArchType.AARCH64 && target.os == OSType.LINUX) {
-            return LinuxAarch64CJNativeCGCFFI(this)
-        } else if (target.arch == ArchType.AARCH64 && target.os == OSType.DARWIN) {
-            return CreateAppleAArch64CGCFFI()
-        } else if (target.arch == ArchType.AARCH64 && target.os == OSType.IOS) {
-            return CreateAppleAArch64CGCFFI()
-        } else if (target.arch == ArchType.WASM32) {
-            return Wasm32CJNativeCGCFFI(this)
-        } else if (target.arch == ArchType.ARM32) {
-            return LinuxOhosArm32CJNativeCGCFFI(this)
-        }
-        return LinuxAmd64CJNativeCGCFFI(this)
-    }
-
-    private func CreateAppleAArch64CGCFFI(): CGCFFI {
-        return MacAArch64CJNativeCGCFFI(this)
-    }
-
     public static func GetDataLayoutString(target: TripleInfo, isLTO!: Bool = false): String {
-        if (target.IsMacOS() && target.arch == ArchType.AARCH64) {
+        if (target.IsMacOS() && (target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64)) {
             return "e-m:o-i64:64-i128:128-n32:64-S128"
         }
         if (isLTO && target.IsMacOS() && target.arch == ArchType.X86_64) {

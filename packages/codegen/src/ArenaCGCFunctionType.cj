@@ -4,12 +4,37 @@ import std.collection.*
 import cjcj::chir.*
 import cjcj::option.{ArchType, OSType, TripleInfo}
 
+// Use the same target decision for signature classification and argument conversion.
+struct CTargetABI {
+    let sysV: Bool
+    let windows: Bool
+    let wasm: Bool
+    let arm32: Bool
+    let apple: Bool
+
+    init(target: TripleInfo) {
+        wasm = target.IsWasm()
+        windows = target.arch == ArchType.X86_64 && target.os == OSType.WINDOWS
+        arm32 = target.IsArm32()
+        let arm64 = target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64
+        apple = arm64 && (target.os == OSType.DARWIN || target.os == OSType.IOS)
+        sysV = !windows && !wasm && !arm32 && !apple && !(arm64 && target.os == OSType.LINUX)
+    }
+
+    func CreateCFFI(module: CGModule): CGCFFI {
+        if (sysV) { return LinuxAmd64CJNativeCGCFFI(module) }
+        if (windows) { return WindowsAmd64CJNativeCGCFFI(module) }
+        if (wasm) { return Wasm32CJNativeCGCFFI(module) }
+        return LinuxAarch64CJNativeCGCFFI(module)
+    }
+}
+
 // The C ABI classifies source fields against their actual LLVM offsets.
 // Explicit alignment wrappers and tail padding occupy storage but consume no
 // registers of their own.
 class ArenaCGCFunctionType {
     let layouts: ArenaCGTypeLayouts
-    let target: TripleInfo
+    private let abi: CTargetABI
     let ctx: LLVMContextHandle
     let processKinds = ArrayList<ProcessKind>()
     let paramClasses = ArrayList<(Int64, ABIArgInfo)>()
@@ -19,31 +44,18 @@ class ArenaCGCFunctionType {
     private var integerRegs = 6
     private var floatRegs = 8
     private var indirectResult: Option<ArenaCGTypeLayout> = None
-    private let sysV: Bool
-    private let wasm: Bool
-    private let windows: Bool
-    private let apple: Bool
 
     init(layouts: ArenaCGTypeLayouts) {
         this.layouts = layouts
         ctx = layouts.ctx
-        target = layouts.target
-        wasm = target.arch == ArchType.WASM32
-        windows = target.arch == ArchType.X86_64 && target.os == OSType.WINDOWS
-        apple = IsAppleABI(target)
-        sysV = !windows && !apple && !(target.arch == ArchType.AARCH64 && target.os == OSType.LINUX) &&
-            !wasm && target.arch != ArchType.ARM32
-    }
-
-    private static func IsAppleABI(target: TripleInfo): Bool {
-        target.arch == ArchType.AARCH64 && (target.os == OSType.DARWIN || target.os == OSType.IOS)
+        abi = layouts.cABI
     }
 
     func ReturnType(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout, params: ArrayList<LLVMTypeRef>): LLVMTypeRef {
         let voidTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }
         if (ty.kind == TypeKind.TYPE_UNIT || ty.kind == TypeKind.TYPE_NOTHING) { return voidTy }
         if (ty.kind != TypeKind.TYPE_STRUCT) { return layout.valueType }
-        if (layout.size == 0 && !windows) { return voidTy }
+        if (layout.size == 0 && !abi.windows) { return voidTy }
         let info = Classify(ty, layout, false)
         returnClass = info
         if (info.IsIndirect()) {
@@ -57,7 +69,7 @@ class ArenaCGCFunctionType {
     }
 
     func AddParam(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout, args: ArrayList<LLVMTypeRef>): Unit {
-        if (layout.size == 0 && !windows) { processKinds.add(ProcessKind.SKIP); return }
+        if (layout.size == 0 && !abi.windows) { processKinds.add(ProcessKind.SKIP); return }
         let index = UInt32(args.size)
         if (ty.kind != TypeKind.TYPE_STRUCT) {
             let raw = if (ty.kind == TypeKind.TYPE_VARRAY) { unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0) } }
@@ -79,13 +91,13 @@ class ArenaCGCFunctionType {
             let kind = unsafe { LLVMGetTypeKind(info[i]) }
             if (kind == 8 || kind == 12) { gpr++ } else { sse++ }
         }
-        if (info.IsIndirect() || (sysV && (gpr > integerRegs || sse > floatRegs))) {
+        if (info.IsIndirect() || (abi.sysV && (gpr > integerRegs || sse > floatRegs))) {
             processKinds.add(ProcessKind.INDIRECT)
             args.add(unsafe { LLVMPointerType(layout.valueType, 0) })
-            if (sysV || wasm) { byVal.add((index, layout.valueType, UInt64(layout.alignment))) }
+            if (abi.sysV || abi.wasm) { byVal.add((index, layout.valueType, UInt64(layout.alignment))) }
             return
         }
-        if (sysV) {
+        if (abi.sysV) {
             integerRegs -= gpr
             floatRegs -= sse
         }
@@ -95,7 +107,7 @@ class ArenaCGCFunctionType {
 
     private func Classify(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout, param: Bool): ABIArgInfo {
         let size = layouts.data.GetTypeAllocSize(layout.valueType)
-        if (sysV) {
+        if (abi.sysV) {
             if (size > 16) { return ABIArgInfo.GetIndirect() }
             let leaves = ArrayList<(UInt64, LLVMTypeRef)>()
             if (!CollectLeaves(ty, layout, 0, leaves) || leaves.isEmpty()) { return ABIArgInfo.GetIndirect() }
@@ -103,14 +115,14 @@ class ArenaCGCFunctionType {
             if (size <= 8 || leaves[leaves.size - 1][0] < 8) { return ABIArgInfo.GetDirect(low) }
             return ABIArgInfo.GetExpand(low, RegisterType(leaves, 8, size))
         }
-        if (windows) {
+        if (abi.windows) {
             if (size != 1 && size != 2 && size != 4 && size != 8) { return ABIArgInfo.GetIndirect() }
             return ABIArgInfo.GetDirect(IntType(size))
         }
-        if (wasm) {
+        if (abi.wasm) {
             return ClassifyWasmAggregate(layouts.data, layout.valueType, UInt64(layout.size), UInt64(layout.alignment))
         }
-        if (target.arch == ArchType.ARM32) {
+        if (abi.arm32) {
             if (!param) {
                 return if (size > 4) { ABIArgInfo.GetIndirect() } else { ABIArgInfo.GetDirect(IntType(4)) }
             }
@@ -118,9 +130,9 @@ class ArenaCGCFunctionType {
             return ABIArgInfo.GetDirect(unsafe { LLVMArrayType(IntType(align), UInt32(AlignedUpTo(size, align) / align)) })
         }
         if (let Some((base, count)) <- Homogeneous(layout.valueType)) {
-            return ABIArgInfo.GetDirect(if (apple && !param) { layout.valueType } else { unsafe { LLVMArrayType(base, count) } })
+            return ABIArgInfo.GetDirect(if (abi.apple && !param) { layout.valueType } else { unsafe { LLVMArrayType(base, count) } })
         }
-        if (apple && !param && size < 8) { return ABIArgInfo.GetDirect(IntType(size)) }
+        if (abi.apple && !param && size < 8) { return ABIArgInfo.GetDirect(IntType(size)) }
         if (size > 16) { return ABIArgInfo.GetIndirect() }
         if (size > 8 && layouts.data.GetABITypeAlignment(layout.valueType) < 16) {
             return ABIArgInfo.GetDirect(unsafe { LLVMArrayType(IntType(8), 2) })
@@ -207,19 +219,19 @@ class ArenaCGCFunctionType {
         if (let Some(layout) <- indirectResult) {
             AddSRetAttribute(fn, layout.valueType)
             AddAlignAttributeAtIndex(fn, 1, UInt64(layout.alignment))
-            if (windows) { AddNoAliasAttribute(fn) }
+            if (abi.windows) { AddNoAliasAttribute(fn) }
         }
         for ((idx, ty, align) in byVal) { AddByValAttribute(fn, idx, ty, align: align) }
-        if (sysV || windows) {
+        if (abi.sysV || abi.windows) {
             let fnTy = unsafe { LLVMGlobalGetValueType(fn) }
             if (IsBool(unsafe { LLVMGetReturnType(fnTy) })) { AddRetAttr(fn, "zeroext") }
             for (idx in 0..unsafe { LLVMCountParams(fn) }) {
                 if (IsBool(unsafe { LLVMTypeOf(LLVMGetParam(fn, idx)) })) { AddParamAttr(fn, idx, "zeroext") }
             }
-        } else if (wasm) {
+        } else if (abi.wasm) {
             AddWasmScalarExtension(fn, 0, ret.kind)
             for ((idx, ty) in integers) { AddWasmScalarExtension(fn, idx + 1, ty.kind) }
-        } else if (apple) {
+        } else if (abi.apple) {
             for ((idx, ty) in integers) {
                 if (!IsInteger(ty)) { continue }
                 AddParamAttr(fn, idx, "noundef")
