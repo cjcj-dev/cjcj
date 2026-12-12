@@ -15,7 +15,8 @@ namespace {
 void capture(const llvm::Module &module, const char *name)
 {
     const auto *directory = std::getenv("CJCJ_TEST_IR_DIR");
-    if (!directory || !module.getFunction("_CN7default10checkedSumHlll"))
+    const auto *anchor = std::getenv("CJCJ_TEST_IR_ANCHOR");
+    if (!directory || !module.getFunction(anchor ? anchor : "_CN7default10checkedSumHlll"))
         return;
     std::error_code error;
     llvm::raw_fd_ostream output(std::string(directory) + "/" + name, error);

@@ -597,7 +597,9 @@ private func GenerateArraySyscall(irBuilder: IRBuilder2, kind: IntrinsicKind, ar
                 let arrayValue = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
                 let elementValue = irBuilder.GetCGModule().GetMappedCGValue(args[1]).GetRawValue()
                 let sizeValue = irBuilder.GetCGModule().GetMappedCGValue(args[2]).GetRawValue()
-                let _ = irBuilder.CallArrayInit(arrayValue, sizeValue, elementValue, rawArrayTy)
+                let expr = args.expr
+                let fresh = ArenaIsFreshArrayFill(expr.state.reader, expr.id, args[0].id, args[2].id)
+                irBuilder.CallArrayInit(arrayValue, sizeValue, elementValue, rawArrayTy, fresh: fresh)
                 if (let Some(resultTy) <- resultType) {
                     return irBuilder.CreateNullValue(resultTy)
                 }

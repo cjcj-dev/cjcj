@@ -26,6 +26,35 @@ private func OptIntrinsic(body: ChirBodyReader, expr: ExprId, kind: IntrinsicKin
         body.WordAt(body.Payload(expr), 1) == UInt64(ArenaIntrinsicOrdinal(kind))
 }
 
+// The matching allocation must reach the fill with its zeroed payload intact.
+public func ArenaIsFreshArrayFill(body: ChirBodyReader, initialization: ExprId, array: ValId, length: ValId): Bool {
+    if (ArenaValueTag(array) != ARENA_LOCAL) { return false }
+    let alloc = body.ReadValue(array).defExpr
+    if (alloc == ARENA_INVALID_ID) { return false }
+    let source = body.ReadLink(alloc).parent
+    let target = body.ReadLink(initialization).parent
+    var expr = match (ArenaExprKind(body.ReadExpr(alloc).kind)) {
+        case ExprKind.RAW_ARRAY_ALLOCATE =>
+            if (source != target) { return false }
+            body.ReadLink(alloc).next
+        case ExprKind.TRY_RAW_ARRAY_ALLOCATE =>
+            let normal = body.Operand(alloc, body.FirstSuccessor(alloc))
+            let block = body.ReadBlock(target)
+            if (source == target || normal != block.value || block.predLen != 1) { return false }
+            block.firstExpr
+        case _ => return false
+    }
+    if (body.Operand(alloc, 0) != length) { return false }
+    while (expr != ARENA_INVALID_ID && expr != initialization) {
+        if (body.OwnedGroups(expr).len != 0) { return false }
+        for (i in 0..body.OperandCount(expr)) {
+            if (body.Operand(expr, i) == array) { return false }
+        }
+        expr = body.ReadLink(expr).next
+    }
+    return expr == initialization
+}
+
 public class ArenaSmallOpts {
     private let jobs: Int64
     private let pkg: ChirArenaPackage
@@ -209,7 +238,7 @@ public class ArenaSmallOpts {
         let result = body.ReadExpr(expr).result
         if (zero == ARENA_INVALID_ID || !OptIntrinsic(body, zero, IntrinsicKind.OBJECT_ZERO_VALUE) ||
             (result != ARENA_INVALID_ID && body.ReadValue(result).userLen != 0)) { return false }
-        if (!IsFreshArrayInit(body, expr)) { return false }
+        if (!ArenaIsFreshArrayFill(body, expr, body.Operand(expr, 0), body.Operand(expr, 1))) { return false }
         body.RemoveExpr(expr)
         let zeroResult = body.ReadExpr(zero).result
         if (body.ReadValue(zeroResult).userLen == 1) {
@@ -218,37 +247,6 @@ public class ArenaSmallOpts {
         }
         if (body.ReadValue(zeroResult).userLen == 0) { body.RemoveExpr(zero) }
         return true
-    }
-
-    private func IsFreshArrayInit(body: ChirBodyReader, initialization: ExprId): Bool {
-        let array = body.Operand(initialization, 0)
-        if (ArenaValueTag(array) != ARENA_LOCAL) { return false }
-        let alloc = body.ReadValue(array).defExpr
-        if (alloc == ARENA_INVALID_ID) { return false }
-        let source = body.ReadLink(alloc).parent
-        let target = body.ReadLink(initialization).parent
-        var expr = match (ArenaExprKind(body.ReadExpr(alloc).kind)) {
-            case ExprKind.RAW_ARRAY_ALLOCATE =>
-                if (source != target) { return false }
-                body.ReadLink(alloc).next
-            case ExprKind.TRY_RAW_ARRAY_ALLOCATE =>
-                let normal = body.Operand(alloc, body.FirstSuccessor(alloc))
-                let block = body.ReadBlock(target)
-                if (source == target || normal != block.value || block.predLen != 1) { return false }
-                block.firstExpr
-            case _ => return false
-        }
-        if (body.Operand(alloc, 0) != body.Operand(initialization, 1)) { return false }
-        // Both allocation forms return zeroed native storage. Any intervening
-        // use can observe, write, or expose the array.
-        while (expr != ARENA_INVALID_ID && expr != initialization) {
-            if (body.OwnedGroups(expr).len != 0) { return false }
-            for (i in 0..body.OperandCount(expr)) {
-                if (body.Operand(expr, i) == array) { return false }
-            }
-            expr = body.ReadLink(expr).next
-        }
-        return expr == initialization
     }
 
     public func RunRedundantFutureOpt(): Int64 {

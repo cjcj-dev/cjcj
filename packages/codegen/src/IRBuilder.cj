@@ -444,7 +444,8 @@ private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayL
 }
 
 private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen: LLVMValueRef,
-    value: LLVMValueRef, arrayType: LLVMTypeRef, arrTy: RawArrayType, writeKind: ModalWriteKind): Unit {
+    value: LLVMValueRef, arrayType: LLVMTypeRef, arrTy: RawArrayType, writeKind: ModalWriteKind,
+    fresh: Bool): Unit {
     let preheader = irBuilder.GetInsertBlock()
     let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("arr.init.body"),
         GenNameForBB("arr.init.end")]))
@@ -470,7 +471,9 @@ private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen
     }
     let elemKind = unsafe { LLVMGetTypeKind(elemType) }
     if (elemKind == LLVM_STRUCT_TYPE_KIND || elemKind == LLVM_ARRAY_TYPE_KIND) {
-        irBuilder.StoreHeapPayload(elemType, arrPtr, elemPtr, value)
+        if (!fresh || !isOrdinaryWrite || !irBuilder.TryFillFreshArrayElement(elemType, arrPtr, elemPtr, value)) {
+            irBuilder.StoreHeapPayload(elemType, arrPtr, elemPtr, value)
+        }
     } else if (elemType.toUIntNative() == CGType.GetRefType(irBuilder.GetLLVMContext()).toUIntNative()) {
         irBuilder.CallGCWrite(value, arrPtr, elemPtr, GCWriteStrength.STRONG, writeKind: writeKind)
     } else {
@@ -2163,12 +2166,42 @@ public class IRBuilder2 <: Resource {
             (GetPointerAddressSpace(source) ?? 1u32) != 0u32) {
             return false
         }
-        CopyAggregateTyped(ty, source, payload, box: box)
+        CopyAggregateTyped(ty, source, payload, owner: box)
+        return true
+    }
+
+    func TryFillFreshArrayElement(layout: LLVMTypeRef, array: LLVMValueRef, destination: LLVMValueRef,
+        source: LLVMValueRef): Bool {
+        let options = GetCGContext().GetCompileOptions()
+        if ((options.optimizationLevel != OptimizationLevel.O2 && options.optimizationLevel != OptimizationLevel.O3) ||
+            options.enableCompileDebug || !GetCGContext().IsProvenHeapSlot(destination) ||
+            unsafe { LLVMGetTypeKind(layout) } != LLVM_STRUCT_TYPE_KIND ||
+            (GetPointerAddressSpace(source) ?? 1u32) != 0u32 ||
+            unsafe { LLVMIsAAllocaInst(source) }.isNull() ||
+            unsafe { LLVMGetAllocatedType(source) }.toUIntNative() != layout.toUIntNative() ||
+            cgMod.GetTypeSize(layout) > 64u64 || !IsTypeContainsRef(layout) || !HasScalarFillFields(layout)) {
+            return false
+        }
+        CopyAggregateTyped(layout, source, destination, owner: array, fresh: true)
+        return true
+    }
+
+    private func HasScalarFillFields(layout: LLVMTypeRef): Bool {
+        let count = unsafe { LLVMCountStructElementTypes(layout) }
+        for (index in 0u32..count) {
+            let field = unsafe { LLVMStructGetTypeAtIndex(layout, index) }
+            let kind = unsafe { LLVMGetTypeKind(field) }
+            if (cgMod.GetTypeSize(field) == 0u64 || kind == LLVM_ARRAY_TYPE_KIND ||
+                kind == LLVM_VECTOR_TYPE_KIND || kind == LLVM_SCALABLE_VECTOR_TYPE_KIND) {
+                return false
+            }
+            if (kind == LLVM_STRUCT_TYPE_KIND && !HasScalarFillFields(field)) { return false }
+        }
         return true
     }
 
     private func CopyAggregateTyped(aggregateType: LLVMTypeRef, source: LLVMValueRef,
-        destination: LLVMValueRef, box!: LLVMValueRef = LLVMNullValue()): Unit {
+        destination: LLVMValueRef, owner!: LLVMValueRef = LLVMNullValue(), fresh!: Bool = false): Unit {
         let kind = unsafe { LLVMGetTypeKind(aggregateType) }
         if (kind == LLVM_STRUCT_TYPE_KIND) {
             CJC_ASSERT(unsafe { LLVMIsOpaqueStruct(aggregateType) } == 0)
@@ -2179,7 +2212,7 @@ public class IRBuilder2 <: Resource {
                 let sourceField = CreateStructGEP(aggregateType, source, index, name: "typed.copy.src.field")
                 let destinationField = CreateStructGEP(
                     aggregateType, destination, index, name: "typed.copy.dst.field")
-                CopyAggregateTyped(fieldType, sourceField, destinationField, box: box)
+                CopyAggregateTyped(fieldType, sourceField, destinationField, owner: owner, fresh: fresh)
                 index++
             }
             return
@@ -2194,7 +2227,7 @@ public class IRBuilder2 <: Resource {
                     aggregateType, source, indices, name: "typed.copy.src.element")
                 let destinationElement = CreateInBoundsGEP(
                     aggregateType, destination, indices, name: "typed.copy.dst.element")
-                CopyAggregateTyped(elementType, sourceElement, destinationElement, box: box)
+                CopyAggregateTyped(elementType, sourceElement, destinationElement, owner: owner, fresh: fresh)
                 index++
             }
             return
@@ -2204,8 +2237,21 @@ public class IRBuilder2 <: Resource {
             leaf = unsafe { LLVMBuildLoad2(builder.raw, aggregateType, source, nameCString.value) }
         }
         SetMemoryAlignment(leaf, source)
-        if (!box.isNull() && kind == LLVM_POINTER_TYPE_KIND && unsafe { LLVMGetPointerAddressSpace(aggregateType) } == 1u32) {
-            CallGCWrite(leaf, box, destination, GCWriteStrength.STRONG)
+        if (!owner.isNull() && kind == LLVM_POINTER_TYPE_KIND && unsafe { LLVMGetPointerAddressSpace(aggregateType) } == 1u32) {
+            if (fresh) {
+                // Each element is visited once before the array is published. A
+                // null source leaves the existing null slot and needs no barrier.
+                let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(["arr.init.write.ref", "arr.init.next.field"]))
+                let nonNull = CreateICmp(LLVMIntPredicate.NE, leaf, unsafe { LLVMConstNull(aggregateType) })
+                CreateCondBr(nonNull, blocks[0], blocks[1])
+                SetInsertPoint(blocks[0])
+                GetCGContext().MarkProvenHeapSlot(destination)
+                CallGCWrite(leaf, owner, destination, GCWriteStrength.STRONG)
+                CreateBr(blocks[1])
+                SetInsertPoint(blocks[1])
+            } else {
+                CallGCWrite(leaf, owner, destination, GCWriteStrength.STRONG)
+            }
         } else {
             let _ = CreateStore(leaf, destination)
         }
@@ -5610,7 +5656,7 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CallArrayInit(arrPtr: LLVMValueRef, arrayLen: LLVMValueRef, elemValue: LLVMValueRef,
-        arrTy: RawArrayType): Unit {
+        arrTy: RawArrayType, fresh!: Bool = false): Unit {
         if (unsafe { LLVMSelfhostIsNullConstant(elemValue) } != 0) {
             return
         }
@@ -5647,7 +5693,7 @@ public class IRBuilder2 <: Resource {
             SetInsertPoint(optBB)
             return
         }
-        InitArrayData(this, arrPtr, arrayLen, elemValue, arrayType, arrTy, RegionWriteKind(arrTy))
+        InitArrayData(this, arrPtr, arrayLen, elemValue, arrayType, arrTy, RegionWriteKind(arrTy), fresh)
         CreateBr(optBB)
         SetInsertPoint(optBB)
     }
@@ -7532,7 +7578,8 @@ public class IRBuilder2 <: Resource {
         _ = CreateArrayCopyIntrinsic(intrinsicName, arrayCopyToInfo.dstBP, dst, arrayCopyToInfo.srcBP, src, dataSize)
     }
 
-    // Canonical 3bda7b24: one bounded copy per iteration, including the final segment.
+    // Keep the final segment outside the loop so a single copy bypasses the
+    // loop backedge, including its GC safepoint.
     private func ArrayCopyInChunks(arrayCopyToInfo: ArrayCopyToInfo): Unit {
         let copyLen = arrayCopyToInfo.dataSize
         if (unsafe { LLVMSelfhostIsConstantInt(copyLen) } != 0 &&
@@ -7542,41 +7589,50 @@ public class IRBuilder2 <: Resource {
         }
 
         let blocks = CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("arr.copy.cond"),
-            GenNameForBB("arr.copy.body"), GenNameForBB("arr.copy.exit")]))
-        CJC_ASSERT(blocks.size >= 3)
-        let whileLoopHeader = blocks[0]
-        let whileLoopBody = blocks[1]
-        let afterWhileLoop = blocks[2]
+            GenNameForBB("arr.copy.body"), GenNameForBB("arr.copy.remainder"),
+            GenNameForBB("arr.copy.tail"), GenNameForBB("arr.copy.exit")]))
+        let header = blocks[0]
+        let body = blocks[1]
+        let remainder = blocks[2]
+        let tail = blocks[3]
+        let exit = blocks[4]
         // CodeGen/Base/IntrinsicsDispatcher.cpp:231-233: fixed 8-byte-aligned INT32_MAX chunk.
         // Do not query elemType.GetSize() here: for generic/unknown element types it is 0/None and
         // incorrectly ICE'd std.unittest* while upstream still emits the copy loop.
         let sizeOfSingleCopy = GetInt64(2147483640)
         let i64Ty = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
         let preBlock = GetInsertBlock()
-        CreateBr(whileLoopHeader)
+        CreateBr(header)
 
-        SetInsertPoint(whileLoopHeader)
+        SetInsertPoint(header)
         let offset = CreatePHI(i64Ty, name: "offset")
         AddIncoming(offset, ArrayList<LLVMValueRef>([GetInt64(0)]), ArrayList<LLVMBasicBlockRef>([preBlock]))
         let remaining = CreateBinary(ExprKind.SUB, copyLen, offset)
-        let cmpResult = CreateICmp(LLVMIntPredicate.UGT, remaining, GetInt64(0), name: "should_continue")
-        CreateCondBr(cmpResult, whileLoopBody, afterWhileLoop)
+        let isLarge = CreateICmp(LLVMIntPredicate.UGT, remaining, sizeOfSingleCopy, name: "arr.copy.large")
+        CreateCondBr(isLarge, body, remainder)
 
-        SetInsertPoint(whileLoopBody)
-        let isLarge = CreateICmp(LLVMIntPredicate.UGT, remaining, sizeOfSingleCopy, name: "is_large")
-        let segmentSize = CreateSelect(isLarge, sizeOfSingleCopy, remaining, name: "segment_size")
-        let byteType = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
-        let indices = ArrayList<LLVMValueRef>([offset])
-        let src = CreateGEP(byteType, arrayCopyToInfo.srcArrPtr, indices, name: "src.arr.chunk")
-        let dst = CreateGEP(byteType, arrayCopyToInfo.dstArrPtr, indices, name: "dst.arr.chunk")
-        CreateCopyTo(ArrayCopyToInfo(arrayCopyToInfo.srcBP, arrayCopyToInfo.dstBP, src, dst, segmentSize,
-            arrayCopyToInfo.elemType))
-        let nextOffset = CreateBinary(ExprKind.ADD, offset, segmentSize)
+        SetInsertPoint(body)
+        CopyArraySegment(arrayCopyToInfo, offset, sizeOfSingleCopy)
+        let nextOffset = CreateBinary(ExprKind.ADD, offset, sizeOfSingleCopy)
         let backEdge = GetInsertBlock()
-        CreateBr(whileLoopHeader)
+        CreateBr(header)
         AddIncoming(offset, ArrayList<LLVMValueRef>([nextOffset]), ArrayList<LLVMBasicBlockRef>([backEdge]))
 
-        SetInsertPoint(afterWhileLoop)
+        SetInsertPoint(remainder)
+        let hasRemainder = CreateICmp(LLVMIntPredicate.NE, remaining, GetInt64(0), name: "arr.copy.nonempty")
+        CreateCondBr(hasRemainder, tail, exit)
+        SetInsertPoint(tail)
+        CopyArraySegment(arrayCopyToInfo, offset, remaining)
+        CreateBr(exit)
+        SetInsertPoint(exit)
+    }
+
+    private func CopyArraySegment(copy: ArrayCopyToInfo, offset: LLVMValueRef, size: LLVMValueRef): Unit {
+        let byteType = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
+        let indices = ArrayList<LLVMValueRef>([offset])
+        let src = CreateGEP(byteType, copy.srcArrPtr, indices, name: "src.arr.chunk")
+        let dst = CreateGEP(byteType, copy.dstArrPtr, indices, name: "dst.arr.chunk")
+        CreateCopyTo(ArrayCopyToInfo(copy.srcBP, copy.dstBP, src, dst, size, copy.elemType))
     }
 
     private func CreateArrayCopyIntrinsic(intrinsicName: String, dstBase: LLVMValueRef, dstData: LLVMValueRef,

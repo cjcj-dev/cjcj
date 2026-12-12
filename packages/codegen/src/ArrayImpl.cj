@@ -183,7 +183,9 @@ public func GenerateRawArrayInitByValue(irBuilder: IRBuilder2, chirExpr: ArenaEx
     if (isNullValue) {
         return array
     }
-    irBuilder.CallArrayInit(array, sizeVal, elemValue.GetRawValue(), arrTy)
+    let fresh = ArenaIsFreshArrayFill(chirExpr.state.reader, chirExpr.id,
+        chirExpr.Operand(0).id, chirExpr.Operand(1).id)
+    irBuilder.CallArrayInit(array, sizeVal, elemValue.GetRawValue(), arrTy, fresh: fresh)
     return array
 }
 

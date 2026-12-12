@@ -154,6 +154,7 @@ async function test(options, work) {
     console.log('PASS smoke 06_macro');
     if (platform.os === 'linux' && platform.arch === 'x64') {
       run(python, [repo + '/test/primitive_loop_codegen/check.py', sdk, work + '/primitive-loop'], opts);
+      run(python, [repo + '/tests/fresh_array_fill/run.py', sdk, work + '/fresh-array-fill'], opts);
     }
     run(python, ['test/store_strength/test_checker.py'], { cwd: repo });
     run(process.execPath, ['--test', 'runtime_shim/tests/compiler_heap_defaults.test.mjs'], {
