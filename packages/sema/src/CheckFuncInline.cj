@@ -33,6 +33,28 @@ private func CanExportForInline(fd: FuncDecl): Bool {
     return checkFd.IsExportedDecl() && outerExported
 }
 
+private func CanInlineFunctionReference(fd: FuncDecl, local: Bool, checked: HashMap<FuncDecl, Bool>): Bool {
+    if (fd.TestAttr(Attribute.INTRINSIC)) { return true }
+    if (IsExternalForeign(fd) || fd.TestAttr(Attribute.C) || (!local && !CanExportForInline(fd))) {
+        return false
+    }
+    if (local && IsGlobalOrMember(fd) && IsInDeclWithAttribute(fd, Attribute.GENERIC) && !CanBeSrcExported(fd)) {
+        // The consumer needs the source body to instantiate a new specialization.
+        return CheckInlineFunction(fd, true, checked)
+    }
+    return true
+}
+
+private func CanInlinePropertyReference(pd: PropDecl, local: Bool, checked: HashMap<FuncDecl, Bool>): Bool {
+    for (getter in pd.getters) {
+        if (!CanInlineFunctionReference(getter, local, checked)) { return false }
+    }
+    for (setter in pd.setters) {
+        if (!CanInlineFunctionReference(setter, local, checked)) { return false }
+    }
+    return true
+}
+
 private func CanCountedRefExprOrMemberExpr(expr: Expr, localPackage: Option<String>,
     checked: HashMap<FuncDecl, Bool>): Bool {
     // A generic argument can require export even if it does not appear in the reference's type.
@@ -55,21 +77,12 @@ private func CanCountedRefExprOrMemberExpr(expr: Expr, localPackage: Option<Stri
                     }
                 }
             }
-        } else if (target.astKind == ASTKind.FUNC_DECL) {
-            if (let Some(funcDecl) <- (target as FuncDecl)) {
-                if (funcDecl.TestAttr(Attribute.INTRINSIC)) {
-                    return true
-                }
-                if (IsExternalForeign(funcDecl) || funcDecl.TestAttr(Attribute.C) ||
-                    (!local && !CanExportForInline(funcDecl))) {
-                    return false
-                }
-                if (local && IsGlobalOrMember(funcDecl) && IsInDeclWithAttribute(funcDecl, Attribute.GENERIC) &&
-                    !CanBeSrcExported(funcDecl)) {
-                    // The consumer needs the source body to instantiate a new specialization.
-                    return CheckInlineFunction(funcDecl, true, checked)
-                }
-            }
+        } else if (target.astKind == ASTKind.FUNC_DECL && (let Some(fd) <- (target as FuncDecl))) {
+            // Property reads and writes can already be lowered to calls to their accessors.
+            if (let Some(pd) <- fd.propDecl) { return CanInlinePropertyReference(pd, local, checked) }
+            return CanInlineFunctionReference(fd, local, checked)
+        } else if (let Some(pd) <- (target as PropDecl)) {
+            return CanInlinePropertyReference(pd, local, checked)
         }
     }
     return true
@@ -204,6 +217,11 @@ private func CheckInlineBody(fd: FuncDecl, automatic: Bool, checked: HashMap<Fun
             }
             if (let Some(expr) <- (curNode as Expr)) {
                 return CountNodeNumber(expr, state, localPackage, checked)
+            } else if ((let Some(typeNode) <- (curNode as Type)) && (let Some(ty) <- typeNode.GetTy())) {
+                if (ContainsInternalType(ty, automatic)) {
+                    state.result = false
+                    return VisitAction.STOP_NOW
+                }
             }
             if (!automatic && curNode.astKind == ASTKind.FUNC_DECL && !curNode.TestAttr(Attribute.HAS_INITIAL)) {
                 state.result = false

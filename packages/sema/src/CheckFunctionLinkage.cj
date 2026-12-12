@@ -332,6 +332,8 @@ private class ExternalLinkageAnalyzer {
         }
         if (let Some(fd) <- (target as FuncDecl)) {
             SetFuncTargetLinkage(fd)
+        } else if (let Some(pd) <- (target as PropDecl)) {
+            SetPropTargetLinkage(pd)
         } else if (let Some(vd) <- (target as VarDecl)) {
             SetVarTargetLinkage(vd)
         } else if (let Some(tad) <- (target as TypeAliasDecl)) {
