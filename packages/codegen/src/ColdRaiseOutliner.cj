@@ -17,6 +17,7 @@ foreign func LLVMGetVolatile(inst: LLVMValueRef): Int32
 foreign func LLVMGetOrdering(inst: LLVMValueRef): Int32
 
 // llvm-c/Core.h LLVMOpcode / LLVMTypeKind values used by the cold raise outliner.
+private const COLD_RAISE_OPCODE_RET: Int32 = 1
 private const COLD_RAISE_OPCODE_UNREACHABLE: Int32 = 7
 private const COLD_RAISE_OPCODE_LOAD: Int32 = 27
 private const COLD_RAISE_OPCODE_STORE: Int32 = 28
@@ -165,14 +166,56 @@ func MarkColdExitAccessorInlineHint(rawFunction: LLVMValueRef): Bool {
     return true
 }
 
+private func IsColdExit(block: LLVMBasicBlockRef): Bool {
+    let term = unsafe { LLVMGetBasicBlockTerminator(block) }
+    if (term.isNull()) { return false }
+    let opcode = unsafe { LLVMGetInstructionOpcode(term) }
+    if (opcode == COLD_RAISE_OPCODE_UNREACHABLE) { return true }
+    // CHIR ends an outlined throw with APPLY + EXIT. The ret becomes
+    // unreachable only later, during CGFunction.RemoveUnreachableBlocks.
+    if (opcode != COLD_RAISE_OPCODE_RET) { return false }
+    var inst = unsafe { LLVMGetFirstInstruction(block) }
+    while (inst.toUIntNative() != term.toUIntNative()) {
+        if (!unsafe { LLVMIsACallInst(inst) }.isNull()) {
+            let callee = unsafe { LLVMGetCalledValue(inst) }
+            if (!unsafe { LLVMIsAFunction(callee) }.isNull() && HasAttributeAtIndex(callee, UInt32.Max, "cold") &&
+                HasAttributeAtIndex(callee, UInt32.Max, "noreturn")) {
+                return true
+            }
+        }
+        inst = unsafe { LLVMGetNextInstruction(inst) }
+    }
+    return false
+}
+
+// CHIR-inlined checks branch to throw blocks just like intrinsic checks, but
+// only the latter have weights when the function body is first emitted.
+private func WeightColdExit(ctx: CGContext, block: LLVMBasicBlockRef): Unit {
+    let branch = unsafe { LLVMGetBasicBlockTerminator(block) }
+    if (branch.isNull() || unsafe { LLVMSelfhostIsBranchInst(branch) == 0 || LLVMGetNumSuccessors(branch) != 2 }) {
+        return
+    }
+    let coldTrue = IsColdExit(unsafe { LLVMGetSuccessor(branch, 0u32) })
+    let coldFalse = IsColdExit(unsafe { LLVMGetSuccessor(branch, 1u32) })
+    if (coldTrue == coldFalse || LLVMGetInstructionMetadata(ctx.GetLLVMContext(), branch, "prof").isSome()) {
+        return
+    }
+    let weights = if (coldTrue) { ctx.GetColdTrueBranchWeightsMD() } else { ctx.GetColdFalseBranchWeightsMD() }
+    LLVMSetInstructionMetadata(ctx.GetLLVMContext(), branch, "prof", weights)
+}
+
 func OutlineColdRaiseBlocksUnchecked(cgMod: CGModule, rawFunction: LLVMValueRef): Int64 {
-    if (rawFunction.isNull() || unsafe { LLVMIsDeclaration(rawFunction) } != 0) {
+    // CHIR may already have split the exception constructor into a cold
+    // helper. Another outline adds a managed frame on the same cold path.
+    if (rawFunction.isNull() || unsafe { LLVMIsDeclaration(rawFunction) } != 0 ||
+        HasAttributeAtIndex(rawFunction, UInt32.Max, "cold")) {
         return 0
     }
     let entry = unsafe { LLVMGetEntryBasicBlock(rawFunction) }
     let candidates = ArrayList<(LLVMBasicBlockRef, LLVMValueRef)>()
     var block = unsafe { LLVMGetFirstBasicBlock(rawFunction) }
     while (!block.isNull()) {
+        WeightColdExit(cgMod.GetCGContext(), block)
         if (block.toUIntNative() != entry.toUIntNative()) {
             let throwCall = FindColdRaiseThrow(block)
             if (!throwCall.isNull()) {
@@ -380,11 +423,8 @@ private func CollectRaisePrivateInitializers(alloca: LLVMValueRef, block: LLVMBa
         }
         let opcode = unsafe { LLVMGetInstructionOpcode(user) }
         if (opcode == COLD_RAISE_OPCODE_STORE) {
-            let stored = unsafe { LLVMGetOperand(user, 0u32) }
             if (unsafe { LLVMGetOperand(user, 1u32) }.toUIntNative() != alloca.toUIntNative() ||
-                unsafe { LLVMTypeOf(stored) }.toUIntNative() != allocatedType.toUIntNative() ||
-                unsafe { LLVMIsNull(stored) } == 0 || unsafe { LLVMGetVolatile(user) } != 0 ||
-                unsafe { LLVMGetOrdering(user) } != 0) {
+                !IsPlainStructZeroStore(user, allocatedType)) {
                 return false
             }
             initializers.add(user)

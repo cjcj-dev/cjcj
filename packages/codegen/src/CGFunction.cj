@@ -5,11 +5,21 @@ import cjcj::chir.Attribute
 import cjcj::chir.FuncType
 import cjcj::chir.Function
 import cjcj::chir.Value
+import cjcj::option.OptimizationLevel
 import cjcj::utils.CJC_ASSERT
 
 private let LLVM_ALLOCA_OPCODE: Int32 = 26
 private let LLVM_STORE_OPCODE: Int32 = 28
 private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
+
+// The caller has matched a store to this alloca. With opaque pointers the
+// stored type can still differ from the allocated type.
+func IsPlainStructZeroStore(store: LLVMValueRef, allocatedType: LLVMTypeRef): Bool {
+    let value = unsafe { LLVMGetOperand(store, 0u32) }
+    return unsafe { LLVMTypeOf(value) }.toUIntNative() == allocatedType.toUIntNative() &&
+        unsafe { LLVMIsNull(value) } != 0 && unsafe { LLVMGetVolatile(store) } == 0 &&
+        unsafe { LLVMGetOrdering(store) } == 0
+}
 
 // !2316: declare the headered entry while the payload entry is still being
 // constructed. The temporary CHIR mapping selects this body during emission;
@@ -429,16 +439,23 @@ public class CGFunction <: CGValue {
                 inst = unsafe { LLVMGetNextInstruction(inst) }
             }
 
+            let options = cgMod.GetCGContext().GetCompileOptions()
+            let foldZeroStore = !options.enableCompileDebug &&
+                (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3)
             var loopInfo = LLVMSelfhostNullLoopInfo()
             for (alloca in structAllocas) {
-                // An immediate use in the entry block is the earliest possible
-                // use and dominates all subsequent ones. Keep both forms of
-                // GC initialization in their original order.
+                // The verifier requires cj.memset. When it immediately precedes
+                // the full zero store from CreateEntryAlloca, it already clears
+                // every root before the first possible safepoint.
                 let next = unsafe { LLVMGetNextInstruction(alloca) }
                 if (!next.isNull() && unsafe { LLVMGetInstructionOpcode(next) } == LLVM_STORE_OPCODE &&
                     unsafe { LLVMGetOperand(next, 1u32) }.toUIntNative() == alloca.toUIntNative()) {
                     builder.SetInsertPointBefore(next)
-                    builder.CreateCJMemSetStructWith0(alloca)
+                    let clear = builder.CreateCJMemSetStructWith0(alloca)
+                    if (foldZeroStore && !clear.isNull() &&
+                        IsPlainStructZeroStore(next, unsafe { LLVMGetAllocatedType(alloca) })) {
+                        unsafe { LLVMInstructionEraseFromParent(next) }
+                    }
                     continue
                 }
                 if (loopInfo.isNull()) {

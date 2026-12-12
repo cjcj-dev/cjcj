@@ -169,6 +169,111 @@ public class ColdRaiseOutlinerTest {
     }
 
     @TestCase
+    public func keepsOneBirthClearForReferenceStructs(): Unit {
+        let module = NewModule(CHIRBuilder(CHIRContext()))
+        try (ir = IRBuilder2(module)) {
+            let ctx = ir.GetLLVMContext()
+            let record = GetOrCreateNamedStructType(ctx, "View")
+            SetStructTypeBody(record, ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx),
+                unsafe { LLVMInt64TypeInContext(ctx.raw) }]))
+            let fn = module.GetOrInsertFunction("birth", MakeType(unsafe { LLVMVoidTypeInContext(ctx.raw) }, []))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let _ = ir.CreateEntryAlloca(record, name: "view")
+            let observable = ir.CreateEntryAlloca(record, name: "observable")
+            unsafe { LLVMSetVolatile(LLVMGetNextInstruction(observable), 1) }
+            let _ = ir.CreateEntryAlloca(CGType.GetRefType(ctx), name: "root")
+            ir.CreateRetVoid()
+            CGFunction.AddZeroInitForStructWithRefField(module, fn)
+            @Assert(module.Verify())
+            let text = module.GetLLVMModule().getOrThrow().PrintToString()
+            @Expect(text.split("call void @llvm.cj.memset").size - 1, 2)
+            @Expect(text.contains("store %View zeroinitializer"), false)
+            @Expect(text.contains("store volatile %View zeroinitializer"))
+            @Expect(text.contains("store ptr addrspace(1) null, ptr %root"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func skipsSecondOutlineInsideColdFunction(): Unit {
+        let module = NewModule(CHIRBuilder(CHIRContext()))
+        try (ir = IRBuilder2(module)) {
+            let fn = EmitCheckedAccessor(ir, module, "already.cold", landingPad: false)
+            AddFnAttr(fn, "cold")
+            AddFnAttr(fn, "noinline")
+            @Expect(OutlineColdRaiseBlocks(module, fn), 0)
+            @Expect(Callees(fn).size, 3)
+            @Expect(module.Verify())
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func weightsRaiseEdgesAndPreservesExistingProfile(): Unit {
+        let module = NewModule(CHIRBuilder(CHIRContext()))
+        try (ir = IRBuilder2(module)) {
+            let ctx = ir.GetLLVMContext()
+            for (profiled in [false, true]) {
+                let fn = EmitCheckedAccessor(ir, module, "guard.${profiled}", landingPad: false)
+                let branch = unsafe { LLVMGetBasicBlockTerminator(LLVMGetEntryBasicBlock(fn)) }
+                if (profiled) { ir.AttachColdBranchWeights(branch, false) }
+                @Assert(OutlineColdRaiseBlocks(module, fn), 1)
+                let expected = if (profiled) { module.GetCGContext().GetColdFalseBranchWeightsMD() }
+                    else { module.GetCGContext().GetColdTrueBranchWeightsMD() }
+                let profile = LLVMGetInstructionMetadata(ctx, branch, "prof")
+                @Assert(profile.isSome())
+                @Expect(profile.getOrThrow().toUIntNative(), LLVMMetadataToValue(ctx, expected).toUIntNative())
+            }
+            let invoke = EmitCheckedAccessor(ir, module, "caught", landingPad: true)
+            @Expect(OutlineColdRaiseBlocks(module, invoke), 0)
+            let branch = unsafe { LLVMGetBasicBlockTerminator(LLVMGetEntryBasicBlock(invoke)) }
+            @Expect(LLVMGetInstructionMetadata(ctx, branch, "prof").isNone())
+            @Expect(module.Verify())
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func weightsOutlinedThrowBeforeExitCleanup(): Unit {
+        let module = NewModule(CHIRBuilder(CHIRContext()))
+        try (ir = IRBuilder2(module)) {
+            let ctx = ir.GetLLVMContext()
+            let i64 = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let helper = module.GetOrInsertFunction("raise", MakeType(unsafe { LLVMVoidTypeInContext(ctx.raw) }, []))
+            AddFnAttr(helper, "cold")
+            AddFnAttr(helper, "noreturn")
+            let fn = module.GetOrInsertFunction("checked", MakeType(i64, [i64]))
+            let entry = AppendBlock(ir, fn, "entry")
+            let normal = AppendBlock(ir, fn, "normal")
+            let failure = AppendBlock(ir, fn, "failure")
+            let index = unsafe { LLVMGetParam(fn, 0u32) }
+            ir.SetInsertPoint(entry)
+            let valid = ir.CreateICmp(LLVMIntPredicate.SGE, index, ir.GetInt64(0))
+            let branch = ir.CreateCondBr(valid, normal, failure)
+            ir.SetInsertPoint(normal)
+            ir.CreateRet(index)
+            ir.SetInsertPoint(failure)
+            ir.CreateCall(helper, unsafe { LLVMGlobalGetValueType(helper) }, ArrayList<LLVMValueRef>())
+            ir.CreateRet(ir.GetInt64(0))
+            @Expect(OutlineColdRaiseBlocks(module, fn), 0)
+            @Assert(module.Verify())
+            let profile = LLVMGetInstructionMetadata(ctx, branch, "prof")
+            @Assert(profile.isSome())
+            let expected = LLVMMetadataToValue(ctx, module.GetCGContext().GetColdFalseBranchWeightsMD())
+            @Expect(profile.getOrThrow().toUIntNative(), expected.toUIntNative())
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     public func outlinesBoundsCheckRaiseIntoColdNoinlineHelper(): Unit {
         let builder = CHIRBuilder(CHIRContext())
         let module = NewModule(builder)
