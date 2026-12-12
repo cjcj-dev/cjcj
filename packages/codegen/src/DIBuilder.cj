@@ -7,7 +7,7 @@ import cjcj::basic.SourceManager
 import cjcj::mangle.MANGLE_CANGJIE_PREFIX
 import cjcj::mangle.MANGLE_FUNC_PARA_INIT_PREFIX
 import cjcj::mangle.MANGLE_GLOBAL_VARIABLE_INIT_PREFIX
-import cjcj::option.MockMode
+import cjcj::option.{MockMode, OSType}
 import cjcj::utils.{CC_DEF_PREFIX, CJC_ASSERT, OBJECT_NAME, StaticCast}
 
 // GAP_TODO(C07-debug-location-parity):
@@ -29,7 +29,6 @@ private let DW_ATE_UTF: UInt32 = 16u32
 private let DW_OP_deref: UInt64 = 0x06u64
 private let DW_TAG_const_type: UInt32 = 0x26u32
 private let DW_TAG_typedef: UInt32 = 0x16u32
-@When[os != "macOS" && os != "iOS"]
 private let DW_TAG_subprogram: UInt32 = 0x2eu32
 private let DW_TAG_structure_type: UInt32 = 0x13u32
 private let DW_TAG_class_type: UInt32 = 0x02u32
@@ -154,9 +153,7 @@ public class DIBuilder {
         let isCompilerAddInit = chirFunc.GetSrcCodeIdentifier() == "init" && chirFunc.TestAttr(Attribute.NO_DEBUG_INFO)
         var scopeLine = if (isGV) { 0u32 } else { position.GetBeginPos().line }
         scopeLine = if (isCompilerAddInit) { position.GetEndPos().line } else { scopeLine }
-        let scopeAndDecl = SetSubprogramPart2(chirFunc, funcName)
-        let scope = scopeAndDecl[0]
-        let declaration = scopeAndDecl[1]
+        let (scope, declaration) = SubprogramScopeAndDeclaration(chirFunc, funcName)
         let funcType = if (lineInfoOnly || chirFunc.TestAttr(Attribute.NO_DEBUG_INFO)) {
             CreateDefaultFunctionType()
         } else {
@@ -181,49 +178,40 @@ public class DIBuilder {
         }
     }
 
-    @When[os == "macOS" || os == "iOS"]
-    private func SetSubprogramPart2(chirFunc: Function, funcName: String): (LLVMMetadataRef, LLVMMetadataRef) {
-        let _ = chirFunc
-        let _ = funcName
-        return (namespaceScope, LLVMNullMetadata())
-    }
+    private func SubprogramScopeAndDeclaration(chirFunc: Function, funcName: String): (LLVMMetadataRef, LLVMMetadataRef) {
+        let options = cgMod.GetCGContext().GetCompileOptions()
+        // Apple targets describe member definitions directly in the package namespace.
+        if (options.target.os == OSType.DARWIN || options.target.os == OSType.IOS ||
+            !options.enableCompileDebug || chirFunc.GetParentCustomTypeDef().isNone()) {
+            return (namespaceScope, LLVMNullMetadata())
+        }
+        let parentTy = GetOuterTypeOfMemberFunc(chirFunc)
+        if (parentTy.IsPrimitive()) {
+            return (namespaceScope, LLVMNullMetadata())
+        }
+        if (let Some(classTy) <- (parentTy as ClassType) && classTy.IsAutoEnv()) {
+            return (namespaceScope, LLVMNullMetadata())
+        }
 
-    @When[os != "macOS" && os != "iOS"]
-    private func SetSubprogramPart2(chirFunc: Function, funcName: String): (LLVMMetadataRef, LLVMMetadataRef) {
-        var scope = namespaceScope
-        var declaration = LLVMNullMetadata()
-        let isMemberFunc = chirFunc.GetParentCustomTypeDef().isSome()
-        if (isMemberFunc && cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
-            let parentTy = GetOuterTypeOfMemberFunc(chirFunc)
-            let isWrapperFunc = if (let Some(classTy) <- (parentTy as ClassType)) {
-                classTy.IsAutoEnv()
-            } else {
-                false
+        let scope = GetOrCreateType(parentTy)
+        let realScope = if (unsafe { LLVMSelfhostDINodeGetTag(scope) } == DW_TAG_typedef) {
+            unsafe { LLVMSelfhostDIDerivedTypeGetBaseType(scope) }
+        } else {
+            scope
+        }
+        for (element in getElements(realScope)) {
+            if (unsafe { LLVMSelfhostDINodeGetTag(element) } != DW_TAG_subprogram) {
+                continue
             }
-            if (!parentTy.IsPrimitive() && !isWrapperFunc) {
-                scope = GetOrCreateType(parentTy)
-                let realScope = if (unsafe { LLVMSelfhostDINodeGetTag(scope) } == DW_TAG_typedef) {
-                    unsafe { LLVMSelfhostDIDerivedTypeGetBaseType(scope) }
-                } else {
-                    scope
-                }
-                for (element in getElements(realScope)) {
-                    if (unsafe { LLVMSelfhostDINodeGetTag(element) } != DW_TAG_subprogram) {
-                        continue
-                    }
-                    var linkageName = ""
-                    try (length = LibC.malloc<UIntNative>().asResource()) {
-                        let rawName = unsafe { LLVMSelfhostDISubprogramGetLinkageName(element, length.value) }
-                        linkageName = LLVMCStringToString(rawName, unsafe { length.value.read() }) ?? ""
-                    }
-                    if (linkageName == funcName) {
-                        declaration = element
-                        break
-                    }
+            try (length = LibC.malloc<UIntNative>().asResource()) {
+                let rawName = unsafe { LLVMSelfhostDISubprogramGetLinkageName(element, length.value) }
+                let linkageName = LLVMCStringToString(rawName, unsafe { length.value.read() }) ?? ""
+                if (linkageName == funcName) {
+                    return (scope, element)
                 }
             }
         }
-        return (scope, declaration)
+        return (scope, LLVMNullMetadata())
     }
 
     // Mirrors CodeGen/DIBuilder.cpp:154-185 DIBuilder::CreateGlobalVar.
@@ -2136,7 +2124,6 @@ private func GetOptionLikeArgTy(enumTy: EnumType, cgMod: CGModule): Type {
     return DeRef(someCtor.funcType.getOrThrow().GetParamTypes()[0])
 }
 
-@When[os != "macOS" && os != "iOS"]
 private func GetOuterTypeOfMemberFunc(chirFunc: Function): Type {
     let parent = chirFunc.GetParentCustomTypeDef().getOrThrow()
     if (parent.GetCustomKind() != CustomDefKind.TYPE_EXTEND) {
