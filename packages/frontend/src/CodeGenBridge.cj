@@ -298,7 +298,7 @@ class ToCHIR {
             return Some(cold)
         }
 
-        let mergeBlocks = !options.enableCompileDebug && !options.enableCoverage
+        let mergeBlocks = !options.disableChirMergeBlocks && !options.enableCompileDebug && !options.enableCoverage
         let optimize = options.IsCHIROptimizationLevelOverO2()
         let eliminateFunctions = optimize && !options.enableCoverage && !options.enIncrementalCompilation &&
             cold.GetName() != REFLECT_PACKAGE_NAME

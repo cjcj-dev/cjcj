@@ -436,6 +436,7 @@ public open class GlobalOptions <: Option {
     public var chirDeserializePath: String = ""
     public var disableSemaVic: Bool = false
     public var enableChirRGetOrThrowE: Bool = false
+    public var disableChirMergeBlocks: Bool = false
     public var disableChirUselessImportElimination: Bool = false
     public var enableOpaque: Bool = false
     public var chirRenderMode: CHIRMode = CHIRMode.NA
@@ -647,6 +648,7 @@ public open class GlobalOptions <: Option {
         chirDeserializePath = other.chirDeserializePath
         disableSemaVic = other.disableSemaVic
         enableChirRGetOrThrowE = other.enableChirRGetOrThrowE
+        disableChirMergeBlocks = other.disableChirMergeBlocks
         disableChirUselessImportElimination = other.disableChirUselessImportElimination
         enableOpaque = other.enableOpaque
         chirRenderMode = other.chirRenderMode
@@ -1870,8 +1872,10 @@ public open class GlobalOptions <: Option {
             BoolToSerializedString(enableArktsInterop),
             AggressiveParallelCompileToSerializedString(),
         ]
-        if (!target.IsWasm()) { return compileArgs }
+        if (!target.IsWasm() && !disableChirMergeBlocks) { return compileArgs }
         let args = ArrayList<String>(compileArgs)
+        if (disableChirMergeBlocks) { args.add("no-chir-merge-blocks") }
+        if (!target.IsWasm()) { return args.toArray() }
         args.add("wasm-threads=" + BoolToSerializedString(wasmThreads))
         args.add("wasm-tail-call=" + BoolToSerializedString(wasmTailCall))
         args.add("wasm-relaxed-simd=" + BoolToSerializedString(wasmRelaxedSimd))

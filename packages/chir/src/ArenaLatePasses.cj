@@ -616,6 +616,7 @@ public class ArenaReplaceSrcCodeImportedVal {
             let fn = types.ReadFunction(id)
             if (dead.contains(id) || fn.genericParams.len != 0 || fn.sourceSignature != ARENA_INVALID_ID ||
                 fn.signature == ARENA_INVALID_ID || ArenaIsGenericOrThisType(types, fn.signature) ||
+                !CodegenImportType(types, fn.signature, deadTypes, trustedTypes) ||
                 (types.ReadType(fn.signature).flags & 3) != 0 || fn.isCFFIWrapper ||
                 pkg.FunctionLinkTypeInfo(id) != BasicLinkage.EXTERNAL ||
                 ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.NO_INLINE) ||

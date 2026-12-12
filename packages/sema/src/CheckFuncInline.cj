@@ -33,7 +33,15 @@ private func CanExportForInline(fd: FuncDecl): Bool {
     return checkFd.IsExportedDecl() && outerExported
 }
 
-private func CanCountedRefExprOrMemberExpr(expr: Expr, localPackage: Option<String>): Bool {
+private func CanCountedRefExprOrMemberExpr(expr: Expr, localPackage: Option<String>,
+    checked: HashMap<FuncDecl, Bool>): Bool {
+    // A generic argument can require export even if it does not appear in the reference's type.
+    if (localPackage.isSome() && (let Some(reference) <- (expr as NameReferenceExpr)) &&
+        (let Some(args) <- reference.GetInstantiationTypesOrNone())) {
+        for (arg in args) {
+            if (ContainsInternalType(arg, true)) { return false }
+        }
+    }
     if (let Some(target) <- expr.GetTarget()) {
         let local = !target.TestAttr(Attribute.IMPORTED) && localPackage == Some(target.fullPackageName)
         if (target.astKind == ASTKind.VAR_DECL) {
@@ -55,6 +63,11 @@ private func CanCountedRefExprOrMemberExpr(expr: Expr, localPackage: Option<Stri
                 if (IsExternalForeign(funcDecl) || funcDecl.TestAttr(Attribute.C) ||
                     (!local && !CanExportForInline(funcDecl))) {
                     return false
+                }
+                if (local && IsGlobalOrMember(funcDecl) && IsInDeclWithAttribute(funcDecl, Attribute.GENERIC) &&
+                    !CanBeSrcExported(funcDecl)) {
+                    // The consumer needs the source body to instantiate a new specialization.
+                    return CheckInlineFunction(funcDecl, true, checked)
                 }
             }
         }
@@ -91,18 +104,19 @@ private func DeclOfTy(ty: Ty): Option<Decl> {
     return None
 }
 
-private func ContainsInternalType(ty: Option<Ty>): Bool {
+private func ContainsInternalType(ty: Option<Ty>, automatic: Bool): Bool {
     if (let Some(value) <- ty) {
         if (!Ty.IsTyCorrect(value)) {
             return true
         }
         if (let Some(decl) <- DeclOfTy(value)) {
-            if (!decl.IsExportedDecl() && !decl.TestAttr(Attribute.GENERIC)) {
+            if (!decl.IsExportedDecl() && (!decl.TestAttr(Attribute.GENERIC) ||
+                (automatic && decl.IsNominalDecl() && decl.TestAttr(Attribute.PRIVATE)))) {
                 return true
             }
         }
         for (arg in value.typeArgs) {
-            if (ContainsInternalType(arg)) {
+            if (ContainsInternalType(arg, automatic)) {
                 return true
             }
         }
@@ -111,7 +125,8 @@ private func ContainsInternalType(ty: Option<Ty>): Bool {
     return true
 }
 
-private func CountNodeNumber(expr: Expr, state: InlineDecision, localPackage: Option<String>): VisitAction {
+private func CountNodeNumber(expr: Expr, state: InlineDecision, localPackage: Option<String>,
+    checked: HashMap<FuncDecl, Bool>): VisitAction {
     let budget = if (localPackage.isSome()) { MAX_AUTO_INLINE_NODE_NUMBER } else { MAX_INLINE_NODE_NUMBER }
     if (state.nodeNum >= budget) {
         state.result = false
@@ -120,7 +135,7 @@ private func CountNodeNumber(expr: Expr, state: InlineDecision, localPackage: Op
     if (let Some(_) <- expr.desugarExpr) {
         return VisitAction.WALK_CHILDREN
     }
-    if (ContainsInternalType(expr.GetTy())) {
+    if (ContainsInternalType(expr.GetTy(), localPackage.isSome())) {
         state.result = false
         return VisitAction.STOP_NOW
     }
@@ -132,7 +147,7 @@ private func CountNodeNumber(expr: Expr, state: InlineDecision, localPackage: Op
         return VisitAction.STOP_NOW
     }
     if (expr.astKind == ASTKind.REF_EXPR || expr.astKind == ASTKind.MEMBER_ACCESS) {
-        if (!CanCountedRefExprOrMemberExpr(expr, localPackage)) {
+        if (!CanCountedRefExprOrMemberExpr(expr, localPackage, checked)) {
             state.result = false
             return VisitAction.STOP_NOW
         }
@@ -144,6 +159,19 @@ private func CountNodeNumber(expr: Expr, state: InlineDecision, localPackage: Op
 }
 
 public func IsInlineFunction(fd: FuncDecl, automatic!: Bool = false): Bool {
+    return CheckInlineFunction(fd, automatic, HashMap<FuncDecl, Bool>())
+}
+
+private func CheckInlineFunction(fd: FuncDecl, automatic: Bool, checked: HashMap<FuncDecl, Bool>): Bool {
+    if (let Some(result) <- checked.get(fd)) { return result }
+    // A back edge cannot establish that the entire dependency chain is exportable.
+    checked[fd] = false
+    let result = CheckInlineBody(fd, automatic, checked)
+    checked[fd] = result
+    return result
+}
+
+private func CheckInlineBody(fd: FuncDecl, automatic: Bool, checked: HashMap<FuncDecl, Bool>): Bool {
     if (fd.TestAnyAttr(Attribute.IMPORTED, Attribute.GENERIC_INSTANTIATED, Attribute.MACRO_FUNC) ||
         fd.TestAnyAttr(Attribute.ENUM_CONSTRUCTOR, Attribute.ABSTRACT) || IsStaticInitializer(fd) || fd.IsFinalizer()) {
         return false
@@ -168,14 +196,14 @@ public func IsInlineFunction(fd: FuncDecl, automatic!: Bool = false): Bool {
     if ((let Some(body) <- fd.funcBody) && body.body.isSome()) {
         let state = InlineDecision()
         let localPackage: Option<String> = if (automatic) { Some(fd.fullPackageName) } else { None }
-        let walker = Walker(body, visitPre: { curNode: Node =>
+        let walker = Walker(body, localVisits: automatic, visitPre: { curNode: Node =>
             if (let Some(arg) <- (curNode as FuncArg)) {
                 if (arg.TestAttr(Attribute.HAS_INITIAL)) {
                     return VisitAction.SKIP_CHILDREN
                 }
             }
             if (let Some(expr) <- (curNode as Expr)) {
-                return CountNodeNumber(expr, state, localPackage)
+                return CountNodeNumber(expr, state, localPackage, checked)
             }
             if (!automatic && curNode.astKind == ASTKind.FUNC_DECL && !curNode.TestAttr(Attribute.HAS_INITIAL)) {
                 state.result = false
@@ -184,6 +212,16 @@ public func IsInlineFunction(fd: FuncDecl, automatic!: Bool = false): Bool {
             VisitAction.WALK_CHILDREN
         })
         let _ = walker.Walk()
+        if (state.result && IsInstanceConstructor(fd) && (let Some(outer) <- fd.outerDecl) &&
+            (let Some(owner) <- (outer as InheritableDecl))) {
+            for (member in owner.GetMemberDecls()) {
+                if (member.astKind == ASTKind.VAR_DECL && !member.IsStaticOrGlobal() &&
+                    (let Some(field) <- (member as VarDecl)) &&
+                    (let Some(initializer) <- field.initializer)) {
+                    if (walker.WalkNode(initializer).isStopNow()) { break }
+                }
+            }
+        }
         return state.result
     }
     return false

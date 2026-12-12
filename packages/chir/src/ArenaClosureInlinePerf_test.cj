@@ -497,6 +497,110 @@ class ArenaClosureInlinePerfTest {
     func methodHelperKeepsItsReceiverContext(): Unit { CheckCallbackMethod(true) }
 
     @TestCase
+    func earlyInlineLeavesBodyMutableWithoutBlockMerging(): Unit {
+        let f = ClosureInlineFixture()
+        let (caller, entry, args) = f.Function("earlyInline", [f.int], f.int)
+        let (lambda, child, arg) = f.Lambda(caller, entry)
+        f.Exit(caller, child, arg)
+        let result = f.Value(caller, entry, ExprKind.APPLY, [lambda, args[0]], f.int, payload: inlineApply)
+        f.Exit(caller, entry, result)
+        caller.Freeze(verify: true)
+
+        let opts = GlobalOptions()
+        opts.SetOptimizationLevel(OptimizationLevel.O2)
+        ArenaClosureConversion.InlineEarly(f.pkg, opts, 1)
+        @Assert(f.Instructions(caller, ExprKind.APPLY).size, 0)
+        let exit = f.Instructions(caller, ExprKind.EXIT)[0]
+        caller.SetExprLocation(exit, caller.ReadExpr(exit).packedLoc)
+        ChirArenaVerifier.Verify(caller)
+    }
+
+    private func TryInlineWithHandler(lambda: Bool,
+        emit: (ClosureInlineFixture, ChirFuncArena, BlockId, ValId, ValId) -> Unit):
+        (ClosureInlineFixture, ChirFuncArena, ValId, ExprId) {
+        let f = ClosureInlineFixture()
+        let (caller, entry, args) = f.Function("caught", [f.int, f.raw], f.int)
+        let normal = caller.CreateBlock(caller.RootGroup())
+        let handler = caller.CreateBlock(caller.RootGroup())
+        let unwind = caller.ReadBlock(handler).value
+        caller.SetCatchTypes(handler, [f.int])
+        let operands: Array<ValId>
+        if (lambda) {
+            let (value, child, arg) = f.Lambda(caller, entry)
+            emit(f, caller, child, arg, args[1])
+            f.Exit(caller, child, arg)
+            operands = [value, args[0]]
+        } else {
+            let (callee, helperEntry, params) = f.Function("helper", [f.int, f.raw], f.int)
+            emit(f, callee, helperEntry, params[0], params[1])
+            f.Exit(callee, helperEntry, params[0])
+            callee.Freeze(verify: true)
+            operands = [f.Ref(caller, callee), args[0], args[1]]
+        }
+        let returned = f.Value(caller, entry, ExprKind.TRY_APPLY,
+            operands.concat([caller.ReadBlock(normal).value, unwind]), f.int, payload: inlineApply)
+        let call = caller.ReadValue(returned).defExpr
+        f.Exit(caller, normal, returned)
+        f.Exit(caller, handler, args[0])
+        caller.Freeze(verify: true)
+        if (lambda) {
+            let opts = GlobalOptions()
+            opts.SetOptimizationLevel(OptimizationLevel.O2)
+            ArenaClosureConversion.InlineEarly(f.pkg, opts, 1)
+        } else {
+            ArenaFunctionInline(f.pkg).RunOnPackage()
+        }
+        ChirArenaVerifier.Verify(caller)
+        return (f, caller, unwind, call)
+    }
+
+    @TestCase
+    func allocatingCastsKeepTheirCallUnwindEdge(): Unit {
+        for (lambda in [false, true]) {
+            for (kind in [ExprKind.BOX, ExprKind.CAST_TO_GENERIC, ExprKind.CAST_TO_CONCRETE]) {
+                let (_, caller, unwind, call) = TryInlineWithHandler(lambda, { f, body, entry, arg, _ =>
+                    let boxed = ClosureInlineType(f.types, TypeKind.TYPE_BOXTYPE, [f.int])
+                    let generic = ClosureInlineType(f.types, TypeKind.TYPE_GENERIC, [])
+                    match (kind) {
+                        case ExprKind.BOX => f.Value(body, entry, kind, [arg], boxed)
+                        case ExprKind.CAST_TO_GENERIC => f.Value(body, entry, kind, [arg], generic)
+                        case _ =>
+                            let input = ArenaOptLiteral(body, generic, LiteralKind.NULL)
+                            f.Value(body, entry, kind, [input], f.int)
+                    }
+                    ()
+                })
+                @Expect(!caller.IsDeleted(call), true)
+                if (!caller.IsDeleted(call)) {
+                    @Expect(caller.Operand(call, caller.FirstSuccessor(call) + 1), unwind)
+                }
+            }
+        }
+    }
+
+    @TestCase
+    func rawDataIntrinsicsInheritTheirCallUnwindEdge(): Unit {
+        for (lambda in [false, true]) {
+            let (f, caller, unwind, _) = TryInlineWithHandler(lambda, { f, body, entry, _, raw =>
+                let pointer = ClosureInlineType(f.types, TypeKind.TYPE_CPOINTER, [f.int])
+                let unit = ClosureInlineType(f.types, TypeKind.TYPE_UNIT, [])
+                let typeArgs = body.StoreIds([f.int]).Pack()
+                let data = f.Value(body, entry, ExprKind.INTRINSIC, [raw], pointer,
+                    payload: [typeArgs, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_ACQUIRE_RAW_DATA))])
+                f.Value(body, entry, ExprKind.INTRINSIC, [raw, data], unit,
+                    payload: [typeArgs, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_RELEASE_RAW_DATA))])
+                ()
+            })
+            @Expect(f.Instructions(caller, ExprKind.TRY_APPLY).size, 0)
+            let invokes = f.Instructions(caller, ExprKind.TRY_INTRINSIC)
+            @Expect(invokes.size, 2)
+            for (expr in invokes) {
+                @Expect(caller.Operand(expr, caller.FirstSuccessor(expr) + 1), unwind)
+            }
+        }
+    }
+
+    @TestCase
     func throwingCallbackTargetsOriginalHandler(): Unit {
         let f = ClosureInlineFixture()
         let (helper, helperEntry, params) = f.Function("applyAt", [f.callback, f.int], f.int)

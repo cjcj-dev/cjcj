@@ -1187,8 +1187,7 @@ class ArenaInlineExpansion {
                 ExprKind.AND | ExprKind.OR | ExprKind.LOAD | ExprKind.STORE | ExprKind.GET_ELEMENT_REF |
                 ExprKind.STORE_ELEMENT_REF | ExprKind.CONSTANT | ExprKind.DEBUGEXPR |
                 ExprKind.TUPLE | ExprKind.FIELD | ExprKind.INSTANCEOF |
-                ExprKind.BOX | ExprKind.UNBOX_TO_VALUE | ExprKind.UNBOX_TO_REF |
-                ExprKind.CAST_TO_CONCRETE | ExprKind.CAST_TO_GENERIC |
+                ExprKind.UNBOX_TO_VALUE | ExprKind.UNBOX_TO_REF |
                 ExprKind.GET_EXCEPTION | ExprKind.START_REGION | ExprKind.END_REGION => kind
             case _ => ExprKind.INVALID
         }
@@ -1198,10 +1197,10 @@ class ArenaInlineExpansion {
 func ArenaInlineIntrinsicThrowingForm(body: ChirBodyReader, expr: ExprId): ExprKind {
     return match (ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(expr), 1)))) {
         case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_SET | IntrinsicKind.VARRAY_GET |
-            IntrinsicKind.VARRAY_SET => ExprKind.TRY_INTRINSIC
+            IntrinsicKind.VARRAY_SET |
+            IntrinsicKind.ARRAY_ACQUIRE_RAW_DATA | IntrinsicKind.ARRAY_RELEASE_RAW_DATA => ExprKind.TRY_INTRINSIC
         case IntrinsicKind.ARRAY_SIZE | IntrinsicKind.ARRAY_GET_UNCHECKED |
             IntrinsicKind.ARRAY_SET_UNCHECKED | IntrinsicKind.ARRAY_GET_REF_UNCHECKED |
-            IntrinsicKind.ARRAY_ACQUIRE_RAW_DATA | IntrinsicKind.ARRAY_RELEASE_RAW_DATA |
             IntrinsicKind.BEGIN_CATCH => ExprKind.INTRINSIC
         case _ => ExprKind.INVALID
     }

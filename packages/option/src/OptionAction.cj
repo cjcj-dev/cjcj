@@ -267,6 +267,7 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.NO_CONST_PROPAGATION) { opts.DeselectCHIROpt(OptimizationFlag.CONST_PROPAGATION); return handled() }
     if (id == ID.FUNC_INLINING) { opts.SelectCHIROpt(OptimizationFlag.FUNC_INLINING); return handled() }
     if (id == ID.NO_FUNC_INLINING) { opts.DeselectCHIROpt(OptimizationFlag.FUNC_INLINING); return handled() }
+    if (id == ID.NO_CHIR_MERGE_BLOCKS) { opts.disableChirMergeBlocks = true; return handled() }
     if (id == ID.DEVIRTUALIZATION) { opts.SelectCHIROpt(OptimizationFlag.DEVIRTUALIZATION); return handled() }
     if (id == ID.NO_DEVIRTUALIZATION) { opts.DeselectCHIROpt(OptimizationFlag.DEVIRTUALIZATION); return handled() }
     if (id == ID.SROA_OPT) { opts.SelectCHIROpt(OptimizationFlag.SROA_OPT); return handled() }

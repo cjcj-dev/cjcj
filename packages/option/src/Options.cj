@@ -305,6 +305,8 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.GlobalStableVisible, "Enable function inlining optimizaion in CHIR"),
         OptionDefinition("--fno-chir-function-inlining", ID.NO_FUNC_INLINING, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStableVisible, "Disable function inlining optimizaion in CHIR"),
+        OptionDefinition("--fno-chir-merge-blocks", ID.NO_CHIR_MERGE_BLOCKS, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.GlobalStableVisible, "Disable merging blocks in CHIR"),
         OptionDefinition("--fchir-devirtualization", ID.DEVIRTUALIZATION, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStableVisible, "Enable devirtualization optimizaion in CHIR"),
         OptionDefinition("--fno-chir-devirtualization", ID.NO_DEVIRTUALIZATION, Kind.FLAG, Backend.CJNATIVE,

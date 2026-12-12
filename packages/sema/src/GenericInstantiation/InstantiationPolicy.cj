@@ -102,6 +102,14 @@ public struct InstantiationPolicy {
                     if (RequireInstantiation(member, eager: eager)) {
                         return true
                     }
+                    if (let Some(property) <- (member as PropDecl)) {
+                        for (getter in property.getters) {
+                            if (RequireInstantiation(getter, eager: eager)) { return true }
+                        }
+                        for (setter in property.setters) {
+                            if (RequireInstantiation(setter, eager: eager)) { return true }
+                        }
+                    }
                 }
             }
             return false

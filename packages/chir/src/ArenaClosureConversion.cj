@@ -227,7 +227,11 @@ private class ArenaClosureConversionPass {
         })
         InlineLambdas(count, bodies, hasLambda, Array<Option<ArrayList<ExprId>>>(Int64(count), repeat: None))
         RunParallel(bodies.size, { i =>
-            if (mutated[i]) { bodies[i].getOrThrow().Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault()) }
+            if (mutated[i]) {
+                let body = bodies[i].getOrThrow()
+                body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+                body.Unfreeze()
+            }
         })
     }
 
@@ -1254,8 +1258,7 @@ private class ArenaClosureConversionPass {
                 ExprKind.CONSTANT | ExprKind.DEBUGEXPR | ExprKind.NOT | ExprKind.BITNOT | ExprKind.BITAND |
                 ExprKind.BITOR | ExprKind.BITXOR | ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE |
                 ExprKind.EQUAL | ExprKind.NOTEQUAL | ExprKind.AND | ExprKind.OR |
-                ExprKind.BOX | ExprKind.UNBOX_TO_VALUE | ExprKind.UNBOX_TO_REF |
-                ExprKind.CAST_TO_CONCRETE | ExprKind.CAST_TO_GENERIC |
+                ExprKind.UNBOX_TO_VALUE | ExprKind.UNBOX_TO_REF |
                 ExprKind.START_REGION | ExprKind.END_REGION => kind
             case _ => ExprKind.INVALID
         }
