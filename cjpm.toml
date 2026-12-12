@@ -44,9 +44,10 @@
     "packages/frontend",
     "packages/frontend_tool",
     "packages/driver",
-    "packages/compiler_unittest",
     "packages/cjc"
   ]
+  # CJPM requires test-members to be build-members. Run the downstream
+  # integration suite with cjpm test -m packages/compiler_unittest.
   test-members = [
     "packages/basic",
     "packages/utils",
@@ -67,7 +68,6 @@
     "packages/frontend",
     "packages/frontend_tool",
     "packages/driver",
-    "packages/compiler_unittest",
     "packages/cjc"
   ]
   # -O2 restored: the patched LLVM 15 llc SelectionDAG memory-corruption bug (relocate(undef)

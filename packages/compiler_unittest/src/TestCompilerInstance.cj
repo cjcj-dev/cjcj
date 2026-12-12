@@ -3,12 +3,10 @@ package cjcj::compiler_unittest
 import std.collection.*
 import std.env.*
 import cjcj::ast.*
-import cjcj::driver.HostTripleInfo
+import cjcj::driver.{GetApplicationPath, HostTripleInfo, StringifyEnvironment, ToolID, ToolName}
 import cjcj::frontend.*
 import cjcj::option.{EnvironmentType, MockMode, OutputMode}
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
-
-private let DEFAULT_TEST_CANGJIE_HOME: String = "/root/.cjv/toolchains/nightly-1.2.0-alpha.20260619020029"
 
 public class TestCompileResult {
     public let ok: Bool
@@ -34,31 +32,31 @@ public class TestCompileResult {
     }
 }
 
-private func CangjieHomeForTest(): String {
-    for (entry in getVariables()) {
-        if (entry[0] == "CANGJIE_HOME" && !entry[1].isEmpty()) {
-            return entry[1]
-        }
+public func ConfigureTestCompilerPaths(opts: GlobalOptions): Unit {
+    let compiler = ToolName(ToolID.CJC)
+    let home = getVariable("CANGJIE_HOME") ?? ""
+    if (!home.isEmpty()) {
+        opts.executablePath = FileUtil.JoinPath(FileUtil.JoinPath(home, "bin"), compiler)
+    } else {
+        opts.executablePath = GetApplicationPath(compiler, StringifyEnvironment()) ??
+            throw IllegalStateException("Set CANGJIE_HOME or add cjc to PATH to run compiler tests")
     }
-    return DEFAULT_TEST_CANGJIE_HOME
+    opts.cangjieHome = FileUtil.GetDirPath(FileUtil.GetDirPath(opts.executablePath))
 }
 
 private func NewTestSourcePath(): String {
-    let dir = FileUtil.JoinPath("/tmp", "cangjie-selfhost-unittest")
-    let _ = FileUtil.CreateDirs(dir + "/")
+    let dir = FileUtil.JoinPath(getTempDirectory().toString(), "cangjie-selfhost-unittest")
     return FileUtil.JoinPath(dir, "test_" + GenerateRandomHexString() + ".cj")
 }
 
 private func ConfigureInvocation(invocation: CompilerInvocation, sourcePath: String, mockOn: Bool): Unit {
-    let home = CangjieHomeForTest()
     let opts = invocation.globalOptions
     opts.srcFiles.add(sourcePath)
-    opts.cangjieHome = home
-    opts.executablePath = FileUtil.JoinPath(FileUtil.JoinPath(home, "bin"), "cjc")
+    ConfigureTestCompilerPaths(opts)
     opts.host = HostTripleInfo()
     opts.target = HostTripleInfo()
     opts.outputMode = OutputMode.STATIC_LIB
-    opts.output = FileUtil.JoinPath("/tmp", "cangjie-selfhost-unittest/out")
+    opts.output = sourcePath + ".a"
     opts.disableCodeGen = true
     opts.SetCompilationCachedPath()
     opts.UpdateCachedDirName("default")
@@ -70,7 +68,9 @@ private func ConfigureInvocation(invocation: CompilerInvocation, sourcePath: Str
 public func CompileSource(code: String, stage!: CompileStage = CompileStage.GENERIC_INSTANTIATION,
     mockOn!: Bool = false, localMode!: Bool = false, arkTS!: Bool = false, importDir!: String = ""): TestCompileResult {
     let sourcePath = NewTestSourcePath()
-    let _ = FileUtil.WriteToFile(sourcePath, code)
+    if (!FileUtil.WriteToFile(sourcePath, code)) {
+        throw IllegalStateException("Cannot write compiler test source to " + sourcePath)
+    }
     let diag = DiagnosticEngine()
     let invocation = CompilerInvocation()
     ConfigureInvocation(invocation, sourcePath, mockOn)

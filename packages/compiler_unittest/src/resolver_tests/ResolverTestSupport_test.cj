@@ -1,4 +1,4 @@
-package cjcj::sema.resolver_tests
+package cjcj::compiler_unittest.resolver_tests
 
 import cjcj::ast.*
 import cjcj::compiler_unittest.*
@@ -6,15 +6,10 @@ import cjcj::frontend.*
 import cjcj::driver.HostTripleInfo
 import cjcj::option.{OutputMode, OptimizationLevel}
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
-import std.env.getVariable
+import std.env.getTempDirectory
 
 func ResolverTestTempDir(): String {
-    for (key in ["TMPDIR", "TEMP", "TMP"]) {
-        if (let Some(value) <- getVariable(key)) {
-            if (!value.isEmpty()) { return value }
-        }
-    }
-    return "/tmp"
+    return getTempDirectory().toString()
 }
 
 func CompileResolverSource(code: String, localMode!: Bool = false, importPath!: String = "",
@@ -26,9 +21,7 @@ func CompileResolverSource(code: String, localMode!: Bool = false, importPath!: 
     let _ = FileUtil.WriteToFile(path, code)
     let invocation = CompilerInvocation()
     let opts = invocation.globalOptions
-    let home = getVariable("CANGJIE_HOME").getOrThrow()
-    opts.cangjieHome = home
-    opts.executablePath = home + "/bin/cjc"
+    ConfigureTestCompilerPaths(opts)
     opts.host = HostTripleInfo()
     opts.target = HostTripleInfo()
     if (jobs > 0u64) { opts.jobs.hasValue = true; opts.jobs.value = jobs }

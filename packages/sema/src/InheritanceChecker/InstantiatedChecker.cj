@@ -197,6 +197,29 @@ private func GetInstantiatedOverloads(
     return groups
 }
 
+@When[test]
+public func CheckInstMemberSignaturesForTest(checker: StructInheritanceChecker, decl: InheritableDecl,
+    instTys: ArrayList<Ty>): Unit {
+    CheckInstMemberSignatures(checker, decl, instTys)
+}
+
+@When[test]
+extend StructInheritanceChecker {
+    public func HasCheckedSignaturesForTest(key: DeclTySeqKey): Bool {
+        return checkedInstantiatedMemberKeys.contains(key)
+    }
+
+    public func DiagnosticGroupCountForTest(): Int64 {
+        return instantiatedMemberDiagnostics.size
+    }
+
+    public func DiagnosticPairsForTest(key: DeclTySeqKey): Option<Array<(Decl, Decl)>> {
+        return instantiatedMemberDiagnostics.get(key).map({ pairs =>
+            pairs.toArray().map({ pair => (pair.parentDecl, pair.childDecl) })
+        })
+    }
+}
+
 func CheckInstMemberSignatures(
     checker: StructInheritanceChecker,
     decl: InheritableDecl,

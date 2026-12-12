@@ -35,9 +35,3 @@
   "cjcj::option" = { path = "../option" }
   "cjcj::parse" = { path = "../parse" }
   "cjcj::utils" = { path = "../utils" }
-
-[test-dependencies]
-  "cjcj::chir" = { path = "../chir" }
-  "cjcj::compiler_unittest" = { path = "../compiler_unittest" }
-  "cjcj::driver" = { path = "../driver" }
-  "cjcj::frontend" = { path = "../frontend" }

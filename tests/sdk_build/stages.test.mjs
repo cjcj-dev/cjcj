@@ -2360,7 +2360,7 @@ test('patchWindowsStdlibCmake idempotently guards BoundsCheck.cmake compiler ove
   assert.equal(patchWindowsStdlibCmake(bothDir,'win32'),false);
 });
 
-test('test-sdk mode=packages provisions an isolated work/tmp directory for TMPDIR, TEMP and TMP',linux,t=>{
+test('test-sdk packages runs workspace and compiler_unittest with separate XML reports and an isolated tmp',linux,t=>{
   const dir=fixture(t),sdk=path.join(dir,'sdk'),fakeRepo=path.join(dir,'repo'),records=path.join(dir,'records.jsonl');
   put(fakeRepo+'/scripts/objc_preamble_unit.py',`import json, os, sys
 out = sys.argv[sys.argv.index('--out') + 1]
@@ -2373,25 +2373,19 @@ with open(${JSON.stringify(records)}, 'a') as f:
         'exists': bool(tmp) and os.path.isdir(tmp),
     }), file=f)
 `);
-  put(sdk+'/tools/bin/cjpm',`#!/bin/sh
-set -eu
-target=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "--target-dir" ]; then target="$arg"; fi
-  prev="$arg"
-done
-python3 - "$target" <<'PY'
+  put(sdk+'/tools/bin/cjpm',`#!/usr/bin/env python3
 import json, os, sys
 tmp = os.environ.get('TMPDIR')
+target = sys.argv[sys.argv.index('--target-dir') + 1]
 with open(${JSON.stringify(records)}, 'a') as f:
     print(json.dumps({
         'step': 'cjpm',
-        'work': os.path.dirname(sys.argv[1]),
+        'args': sys.argv[1:],
+        'work': os.path.dirname(target),
+        'imports': os.environ['OBJC_PREAMBLE_IMPORTS'],
         'TMPDIR': tmp, 'TEMP': os.environ.get('TEMP'), 'TMP': os.environ.get('TMP'),
         'exists': bool(tmp) and os.path.isdir(tmp),
     }), file=f)
-PY
 `,0o755);
   for(const extra of [{},{TMPDIR:'',TEMP:'',TMP:''}]){
     fs.rmSync(records,{force:true});
@@ -2399,7 +2393,18 @@ PY
       {cwd:repo,env:{PATH:process.env.PATH,HOME:dir,...extra},encoding:'utf8'});
     assert.equal(child.status,0,child.stderr);
     const rows=fs.readFileSync(records,'utf8').trim().split('\n').map(JSON.parse);
-    assert.deepEqual(rows.map(r=>r.step),['objc','cjpm']);
+    assert.deepEqual(rows.map(r=>r.step),['objc','cjpm','cjpm']);
+    const [fixture, workspace, compiler] = rows;
+    assert.equal(workspace.args[0], 'test');
+    assert.ok(!workspace.args.includes('-m'));
+    assert.deepEqual(compiler.args.slice(0, 3), ['test', '-m', 'packages/compiler_unittest']);
+    for (const run of [workspace, compiler]) {
+      assert.equal(run.imports, path.join(fixture.work, 'objc/imports'));
+      assert.ok(run.args.includes('--report-format=xml'));
+    }
+    const reports = '--report-path=' + path.join(fixture.work, 'reports');
+    assert.ok(workspace.args.includes(reports));
+    assert.ok(compiler.args.includes(reports + '/compiler_unittest'));
     for(const row of rows){
       const expected=path.join(row.work,'tmp');
       assert.equal(row.TMPDIR,expected);
@@ -2408,6 +2413,24 @@ PY
       assert.equal(row.exists,true);
     }
     assert.equal(fs.existsSync(rows[0].work),false,'work dir should be cleaned up on exit');
+  }
+});
+
+test('test-sdk packages propagates failures from either cjpm test run', linux, t => {
+  const dir = fixture(t);
+  put(dir + '/scripts/objc_preamble_unit.py', '');
+  put(dir + '/tools/bin/cjpm', `#!/usr/bin/env python3
+import os, sys
+suite = 'compiler_unittest' if '-m' in sys.argv else 'workspace'
+if os.environ['FAIL_SUITE'] == suite:
+    sys.exit(42)
+`, 0o755);
+  for (const suite of ['workspace', 'compiler_unittest']) {
+    const child = spawnSync(process.execPath, [
+      path.join(repo, 'build/test-sdk.mjs'), '--mode', 'packages', '--sdk', dir, '--repo', dir,
+    ], { env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, FAIL_SUITE: suite }, encoding: 'utf8' });
+    assert.notEqual(child.status, 0);
+    assert.match(child.stderr, /cjpm test .* exited 42/);
   }
 });
 

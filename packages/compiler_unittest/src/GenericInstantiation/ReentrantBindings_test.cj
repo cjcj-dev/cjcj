@@ -1,4 +1,4 @@
-package cjcj::sema.GenericInstantiation.tests
+package cjcj::compiler_unittest.GenericInstantiation
 
 import std.collection.*
 import std.unittest.*

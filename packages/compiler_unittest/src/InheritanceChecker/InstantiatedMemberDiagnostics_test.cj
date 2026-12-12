@@ -1,4 +1,4 @@
-package cjcj::sema.InheritanceChecker.tests
+package cjcj::compiler_unittest.InheritanceChecker
 
 import std.collection.*
 import std.unittest.*
@@ -7,7 +7,7 @@ import cjcj::ast.*
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
 import cjcj::compiler_unittest.*
 import cjcj::frontend.CompileStage
-import cjcj::sema.InheritanceChecker.{CheckInstMemberSignatures, DeclTySeqKey, StructInheritanceChecker}
+import cjcj::sema.InheritanceChecker.{CheckInstMemberSignaturesForTest, DeclTySeqKey, StructInheritanceChecker}
 import cjcj::sema.TypeManager
 
 private func CheckAmbiguitySites(extended: Bool): Unit {
@@ -72,8 +72,8 @@ public class InstantiatedMemberDiagnosticsTest {
         let members = checker.GetStoredMembersForDecl(legal)
         for (name in ["scope", "mode", "typed"]) { @Expect(members.Get(name).size, 2) }
         let key = DeclTySeqKey(legal, [TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)])
-        @Assert(checker.checkedInstantiatedMemberKeys.contains(key))
-        @Expect(checker.instantiatedMemberDiagnostics.size, 0)
+        @Assert(checker.HasCheckedSignaturesForTest(key))
+        @Expect(checker.DiagnosticGroupCountForTest(), 0)
         @Expect(ci.diag.getOrThrow().GetErrorCount(), 0u64)
     }
 
@@ -97,14 +97,14 @@ public class InstantiatedMemberDiagnosticsTest {
         let args = ArrayList<Ty>([integer, integer])
         let key = DeclTySeqKey(decl, args.toArray())
         checker.PushInstantiationTrigger(RequireTopLevelFunc(pkg, "use"), decl, args)
-        CheckInstMemberSignatures(checker, decl, args)
+        CheckInstMemberSignaturesForTest(checker, decl, args)
         checker.PopInstantiationTrigger()
-        let pairs = checker.instantiatedMemberDiagnostics.get(key).getOrThrow()
+        let pairs = checker.DiagnosticPairsForTest(key).getOrThrow()
         @Assert(pairs.size, 3)
         let candidates: Array<(Int64, Int64)> = [(3, 2), (3, 4), (2, 4)]
         for (i in 0..pairs.size) {
-            @Expect(pairs[i].parentDecl.begin.line, candidates[i][0])
-            @Expect(pairs[i].childDecl.begin.line, candidates[i][1])
+            @Expect(pairs[i][0].begin.line, candidates[i][0])
+            @Expect(pairs[i][1].begin.line, candidates[i][1])
         }
         // Diagnostics at the same use site deduplicate. The first pair is observable.
         let errors = diag.GetCategoryDiagnostic(DiagCategory.SEMA)
@@ -120,12 +120,12 @@ public class InstantiatedMemberDiagnosticsTest {
         let boolean = TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN)
         let nextArgs = ArrayList<Ty>([boolean, boolean])
         checker.PushInstantiationTrigger(RequireTopLevelFunc(pkg, "nextUse"), decl, nextArgs)
-        CheckInstMemberSignatures(checker, decl, nextArgs)
+        CheckInstMemberSignaturesForTest(checker, decl, nextArgs)
         checker.PopInstantiationTrigger()
-        let nextPairs = checker.instantiatedMemberDiagnostics.get(DeclTySeqKey(decl, nextArgs.toArray())).getOrThrow()
+        let nextPairs = checker.DiagnosticPairsForTest(DeclTySeqKey(decl, nextArgs.toArray())).getOrThrow()
         @Assert(nextPairs.size, 1)
-        @Expect(nextPairs[0].parentDecl.begin.line, 2)
-        @Expect(nextPairs[0].childDecl.begin.line, 4)
+        @Expect(nextPairs[0][0].begin.line, 2)
+        @Expect(nextPairs[0][1].begin.line, 4)
         let allErrors = diag.GetCategoryDiagnostic(DiagCategory.SEMA)
         @Assert(allErrors.size, 2)
         // The diagnostic handler returns the most recently saved site first.
@@ -162,8 +162,8 @@ public class InstantiatedMemberDiagnosticsTest {
         @Expect(members.Size(), 8)
         @Expect(members.Get("overload").size, 2)
         let key = DeclTySeqKey(decl, [TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)])
-        @Expect(checker.checkedInstantiatedMemberKeys.contains(key))
-        @Expect(!checker.instantiatedMemberDiagnostics.contains(key))
+        @Expect(checker.HasCheckedSignaturesForTest(key))
+        @Expect(checker.DiagnosticPairsForTest(key).isNone())
     }
 
     @TestCase
@@ -188,10 +188,10 @@ public class InstantiatedMemberDiagnosticsTest {
         let key = DeclTySeqKey(decl, args.toArray())
         for (site in [RequireTopLevelFunc(pkg, "first"), RequireTopLevelFunc(pkg, "second")]) {
             checker.PushInstantiationTrigger(site, decl, args)
-            CheckInstMemberSignatures(checker, decl, args)
+            CheckInstMemberSignaturesForTest(checker, decl, args)
             checker.PopInstantiationTrigger()
-            @Expect(checker.checkedInstantiatedMemberKeys.contains(key))
-            @Expect(checker.instantiatedMemberDiagnostics.get(key).getOrThrow().size, 1)
+            @Expect(checker.HasCheckedSignaturesForTest(key))
+            @Expect(checker.DiagnosticPairsForTest(key).getOrThrow().size, 1)
         }
     }
 }
