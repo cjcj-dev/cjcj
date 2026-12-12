@@ -1,5 +1,62 @@
 package cjcj::codegen
 
+import std.collection.ArrayList
+import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, OSType}
+
+// Resolve target-machine policy before translating to the shim's integer ABI.
+public struct BackendOptions {
+    public let level: OptimizationLevel
+    public let relocation: LLVMRelocMode
+    public let largeCodeModel: Bool
+    public let framePointer: String
+    public let triple: String
+    public let cpu: String
+    public let features: String
+    public let functionSections: Bool
+    public let dataSections: Bool
+    public let fastMathContract: Bool
+    public let passes: String
+
+    public init(opts: GlobalOptions, cpu: String) {
+        level = if (opts.disableBackendOpt) { OptimizationLevel.O0 } else { opts.optimizationLevel }
+        relocation = if (opts.target.IsWasm()) { LLVMRelocMode.RelocStatic } else { LLVMRelocMode.RelocPIC }
+        largeCodeModel = opts.target.os == OSType.IOS && opts.target.arch == ArchType.AARCH64
+        framePointer = if (opts.target.arch == ArchType.ARM32 && opts.optimizationLevel == OptimizationLevel.O2) {
+            "all"
+        } else { "non-leaf" }
+        triple = if (opts.IsCrossCompiling() || opts.target.IsMinGW()) {
+            opts.target.GetEffectiveTripleString()
+        } else { "" }
+        this.cpu = cpu
+        let attrs = ArrayList<String>()
+        if (opts.EnableHwAsan()) { attrs.add("+tagged-globals") }
+        if (!cpu.isEmpty() && opts.target.arch == ArchType.X86_64) { attrs.add("-avx") }
+        features = String.join(attrs.toArray(), delimiter: ",")
+        functionSections = opts.enableFuncSections
+        dataSections = opts.enableDataSections
+        fastMathContract = opts.fastMathMode
+        let name = if (opts.disableBackendOpt) { "O0" } else { opts.OptimizationLevelToSerializedString() }
+        let pipeline = ArrayList<String>(["default<" + name + ">"])
+        if (opts.enableCoverage) { pipeline.add("insert-gcov-profiling") }
+        if (opts.EnableAsan()) { pipeline.add("asan-module") }
+        if (opts.EnableTsan()) { pipeline.add("tsan") }
+        if (opts.EnableHwAsan()) { pipeline.add("hwasan") }
+        if (!opts.optPassOptions.isEmpty()) { pipeline.add(opts.optPassOptions) }
+        passes = String.join(pipeline.toArray(), delimiter: ",")
+    }
+
+    public prop codegenLevel: LLVMCodeGenOptLevel {
+        get() {
+            match (level) {
+                case OptimizationLevel.O0 => LLVMCodeGenOptLevel.CodeGenLevelNone
+                case OptimizationLevel.O1 => LLVMCodeGenOptLevel.CodeGenLevelLess
+                case OptimizationLevel.O3 => LLVMCodeGenOptLevel.CodeGenLevelAggressive
+                case _ => LLVMCodeGenOptLevel.CodeGenLevelDefault
+            }
+        }
+    }
+}
+
 public class InProcessBackendConfig {
     public var clArgs = Array<String>()
     public var passes = "default<O2>"
@@ -17,6 +74,24 @@ public class InProcessBackendConfig {
     public var useDefaultDataSections = true
     public var fastMathContract = false
     public var verifyOut = true
+
+    public init() {}
+
+    public init(opts: GlobalOptions, cpu: String) {
+        let options = BackendOptions(opts, cpu)
+        passes = options.passes
+        triple = options.triple
+        this.cpu = options.cpu
+        features = options.features
+        framePointer = options.framePointer
+        cgOptLevel = LLVMCodeGenOptLevelValue(options.codegenLevel)
+        relocMode = LLVMRelocModeValue(options.relocation)
+        codeModel = if (options.largeCodeModel) { 1 } else { 0 }
+        functionSections = options.functionSections
+        dataSections = options.dataSections
+        useDefaultDataSections = !options.dataSections
+        fastMathContract = options.fastMathContract
+    }
 }
 
 @C
@@ -54,6 +129,8 @@ struct NativeBackendConfig {
 }
 
 foreign {
+    func LLVMSelfhostBeginFrontendLoops(): Unit
+    func LLVMSelfhostEndFrontendLoops(): Unit
     func LLVMSelfhostOptimizeFrontendLoops(module: LLVMModuleRef): Unit
     func LLVMSelfhostInitBackend(argc: Int32, argv: CPointer<CString>, outError: CPointer<CString>): Int32
     func LLVMSelfhostCompileModuleToObject(mod: LLVMModuleRef, cfg: CPointer<NativeBackendConfig>, path: CString,

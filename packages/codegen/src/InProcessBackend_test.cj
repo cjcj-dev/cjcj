@@ -1,5 +1,6 @@
 package cjcj::codegen
 
+import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, OSType}
 import std.env.getVariable
 import std.fs.{Directory, File, removeIfExists}
 import std.process.executeWithOutput
@@ -330,6 +331,34 @@ class InProcessBackendTest {
 
 @Test
 class InProcessBackendDestinationTest {
+    @TestCase
+    func typedTargetOptionsReachBackendConfig(): Unit {
+        let opts = GlobalOptions()
+        opts.target.arch = ArchType.X86_64
+        opts.optimizationLevel = OptimizationLevel.Oz
+        opts.enableDataSections = true
+        opts.fastMathMode = true
+        let cfg = InProcessBackendConfig(opts, "generic")
+        @Expect(cfg.passes, "default<Oz>")
+        @Expect(cfg.cgOptLevel, 2i32)
+        @Expect(cfg.features, "-avx")
+        @Expect(cfg.cpu, "generic")
+        @Expect(cfg.dataSections && !cfg.useDefaultDataSections && cfg.fastMathContract)
+        @Expect(cfg.relocMode, 2i32)
+        @Expect(cfg.framePointer, "non-leaf")
+        opts.target.arch = ArchType.ARM32
+        opts.optimizationLevel = OptimizationLevel.O2
+        opts.disableBackendOpt = true
+        let arm = InProcessBackendConfig(opts, "")
+        @Expect(arm.passes, "default<O0>")
+        @Expect(arm.cgOptLevel, 0i32)
+        @Expect(arm.framePointer, "all")
+        @Expect(arm.features, "")
+        opts.target.arch = ArchType.AARCH64
+        opts.target.os = OSType.IOS
+        @Expect(InProcessBackendConfig(opts, "").codeModel, 1i32)
+    }
+
     @TestCase
     func emitsObjectAtFreshDestination(): Unit {
         WithBackend({ root =>

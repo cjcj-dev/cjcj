@@ -305,7 +305,13 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }
         let streamPaths = ArrayList<String>()
         let stream = PlanFinalizedModuleStream(cgPkgContext, writer.isSome(), streamPaths)
-        FinalizeSplitModules(cgPkgContext, localizedSymbols, writer, stream, streamPaths)
+        let optimizeLoops = ShouldOptimizeFrontendLoops(options)
+        if (optimizeLoops) { unsafe { LLVMSelfhostBeginFrontendLoops() } }
+        try {
+            FinalizeSplitModules(cgPkgContext, localizedSymbols, writer, stream, streamPaths)
+        } finally {
+            if (optimizeLoops) { unsafe { LLVMSelfhostEndFrontendLoops() } }
+        }
         if (options.NeedDumpIRToScreen()) {
             for (cgModule in cgModules) {
                 DumpIR(cgModule.GetLLVMModule().getOrThrow(), "")
@@ -395,14 +401,18 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
     }
 }
 
+private func ShouldOptimizeFrontendLoops(options: GlobalOptions): Bool {
+    return !options.disableBackendOpt && !options.target.IsWasm() && !options.target.Is32BitPointer() &&
+        (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3)
+}
+
 private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
     let names = SetSymbolLinkageType(module)
     GenerateBinarySectionInfo(module)
     module.EraseUselessGVAndFunctions()
     module.FinalizeDebugInfo()
     let options = module.GetCGContext().GetCompileOptions()
-    if (!options.disableBackendOpt && !options.target.IsWasm() && !options.target.Is32BitPointer() &&
-        (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3)) {
+    if (ShouldOptimizeFrontendLoops(options)) {
         let rawModule = module.GetLLVMModule().getOrThrow().raw
         unsafe { LLVMSelfhostOptimizeFrontendLoops(rawModule) }
         if (!options.enableCompileDebug && !options.enableCoverage) { HintSingleUseStructReturns(rawModule) }

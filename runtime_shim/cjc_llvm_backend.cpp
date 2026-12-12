@@ -65,11 +65,17 @@ extern cl::opt<bool> DisableGCSupport, EnableBarrierOnly, EnableSafepointOnly;
 extern cl::opt<cl::boolOrDefault> EnableGlobalISelOption;
 
 namespace {
-// LLVM passes can write to the process-wide option registry during both
-// optimization and codegen. Hold the same lock through initialization and compilation.
-std::mutex backendMutex;
+// Temporary until cjcj-llvm stops writing global cl::opts inside opt and llc
+// passes. Guard the entire write/use/restore interval, including argv resets.
+// Frontend loop passes use worker-private IR and only read initialized options.
+class ScopedGlobalClOptLock {
+    inline static std::mutex mutex;
+    std::lock_guard<std::mutex> lock{mutex};
+};
 std::once_flag backendOnce;
 std::vector<std::string> backendArgs;
+unsigned frontendBatches = 0;
+bool savedPipeline = false;
 
 bool isArrayViewBackingRead(const Instruction &inst)
 {
@@ -548,7 +554,6 @@ static void optimizeFrontendFunctionLoops(Function &function)
     // Run before either backend consumes the frontend IR. Keep the first
     // iteration's guards and effects in their original order. The resulting
     // control flow lets LICM use the accesses that already succeeded.
-    std::lock_guard<std::mutex> lock(backendMutex);
     PassBuilder builder;
     LoopAnalysisManager loops;
     FunctionAnalysisManager functions;
@@ -568,12 +573,7 @@ static void optimizeFrontendFunctionLoops(Function &function)
     prepare.addPass(SimplifyCFGPass());
     prepare.addPass(createFunctionToLoopPassAdaptor(LoopRotatePass()));
     prepare.addPass(LCSSAPass());
-    {
-        const bool previousPipeline = CJPipeline;
-        auto restorePipeline = make_scope_exit([&] { CJPipeline = previousPipeline; });
-        CJPipeline = true;
-        prepare.run(function, functions);
-    }
+    prepare.run(function, functions);
 
     auto &dom = functions.getResult<DominatorTreeAnalysis>(function);
     auto &loopInfo = functions.getResult<LoopAnalysis>(function);
@@ -590,6 +590,27 @@ static void optimizeFrontendFunctionLoops(Function &function)
     }
 }
 
+// Called on the dispatch thread before starting any finalizers and after
+// joining all of them. Even external opt builds need CJ's SROA and InstCombine
+// semantics (in particular, FP conversion overflow) during loop preparation.
+extern "C" void LLVMSelfhostBeginFrontendLoops()
+{
+    ScopedGlobalClOptLock lock;
+    if (frontendBatches++ == 0) {
+        savedPipeline = CJPipeline;
+        if (!savedPipeline)
+            CJPipeline = true;
+    }
+}
+
+extern "C" void LLVMSelfhostEndFrontendLoops()
+{
+    ScopedGlobalClOptLock lock;
+    if (--frontendBatches == 0 && !savedPipeline)
+        CJPipeline = false;
+}
+
+// Each worker owns its module, context and pass managers for the whole call.
 extern "C" void LLVMSelfhostOptimizeFrontendLoops(LLVMModuleRef rawModule)
 {
     for (auto &function : *unwrap(rawModule))
@@ -652,11 +673,13 @@ extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char *
     if (!argv || argc < 1 || std::find(argv, argv + argc, nullptr) != argv + argc)
         return backendError(outError, "expected LLVM argv including the program name");
 
-    std::lock_guard<std::mutex> lock(backendMutex);
-    std::call_once(backendOnce, initializeBackendPasses);
+    ScopedGlobalClOptLock lock;
     std::vector<std::string> args(argv, argv + argc);
     if (args == backendArgs)
         return 0;
+    if (frontendBatches)
+        return backendError(outError, "cannot change LLVM options during frontend loop optimization");
+    std::call_once(backendOnce, initializeBackendPasses);
     if (!backendArgs.empty())
         cl::ResetAllOptionOccurrences();
     // Some registered options store StringRefs into argv. Keep the backing
@@ -694,7 +717,7 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     if (cfg->triple && *cfg->triple)
         m.setTargetTriple(Triple::normalize(cfg->triple));
     Triple tt(m.getTargetTriple().empty() ? sys::getDefaultTargetTriple() : m.getTargetTriple());
-    std::lock_guard<std::mutex> lock(backendMutex);
+    ScopedGlobalClOptLock lock;
     if (backendArgs.empty())
         return backendError(outError, "initialize the LLVM backend before compiling");
 

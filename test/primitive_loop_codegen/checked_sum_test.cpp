@@ -2,14 +2,91 @@
 #include "../../runtime_shim/cjc_llvm_backend.cpp"
 
 #include "llvm/AsmParser/Parser.h"
+#include "llvm/IR/ValueHandle.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Transforms/Utils/Cloning.h"
+
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+namespace {
+constexpr unsigned workers = 8;
+constexpr unsigned rounds = 32;
+
+// InstCombine deletes the constant conversion. Rendezvous inside the pass so
+// parallel parsing or verification cannot mask serialized loop preparation.
+struct PassBarrier {
+    std::atomic<unsigned> arrived{0};
+    std::atomic<bool> failed{false};
+};
+
+class ConversionObserver : public CallbackVH {
+    PassBarrier &barrier;
+
+public:
+    ConversionObserver(Value *conversion, PassBarrier &barrier) : CallbackVH(conversion), barrier(barrier) {}
+
+    void deleted() override
+    {
+        CallbackVH::deleted();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        ++barrier.arrived;
+        while (barrier.arrived < workers && !barrier.failed) {
+            if (std::chrono::steady_clock::now() >= deadline)
+                barrier.failed = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+};
+
+bool stressFrontendLoops(StringRef ir, StringRef expected)
+{
+    PassBarrier barrier;
+    std::vector<std::thread> threads;
+    bool success[workers] = {};
+    LLVMSelfhostBeginFrontendLoops();
+    for (unsigned i = 0; i < workers; ++i) {
+        threads.emplace_back([&, i] {
+            for (unsigned round = 0; round < rounds; ++round) {
+                LLVMContext context;
+                SMDiagnostic diagnostic;
+                auto module = parseAssemblyString(ir, diagnostic, context);
+                if (!module)
+                    return;
+                auto &entry = module->getFunction("checked_sum")->getEntryBlock();
+                ConversionObserver observer(round == 0 ? &entry.front() : nullptr, barrier);
+                LLVMSelfhostOptimizeFrontendLoops(wrap(module.get()));
+                std::string result;
+                raw_string_ostream output(result);
+                module->print(output, nullptr);
+                if (verifyModule(*module) || result != expected)
+                    return;
+            }
+            success[i] = true;
+        });
+    }
+    for (auto &thread : threads)
+        thread.join();
+    LLVMSelfhostEndFrontendLoops();
+    if (barrier.failed || barrier.arrived != workers) {
+        errs() << "frontend loop passes failed to overlap across " << workers << " workers\n";
+        return false;
+    }
+    if (!llvm::all_of(success, [](bool ok) { return ok; })) {
+        errs() << "invalid or nondeterministic parallel frontend IR\n";
+        return false;
+    }
+    outs() << "PASS parallel frontend loops (" << workers << " workers x " << rounds << " modules)\n";
+    return true;
+}
+} // namespace
 
 int main()
 {
     LLVMContext context;
     SMDiagnostic diagnostic;
-    auto module = parseAssemblyString(R"(
+    const char *ir = R"(
         declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
         declare i64 @llvm.cj.get.fp.state.i64(i64)
         declare void @overflow_trap() noreturn
@@ -56,7 +133,8 @@ int main()
           %result = phi i64 [ %sum, %latch ]
           ret i64 %result
         }
-    )", diagnostic, context);
+    )";
+    auto module = parseAssemblyString(ir, diagnostic, context);
     if (!module) {
         diagnostic.print("checked-sum", errs());
         return 1;
@@ -115,7 +193,9 @@ int main()
     for (const bool pipeline : {false, true}) {
         CJPipeline = pipeline;
         auto arm = CloneModule(*module);
+        LLVMSelfhostBeginFrontendLoops();
         LLVMSelfhostOptimizeFrontendLoops(wrap(arm.get()));
+        LLVMSelfhostEndFrontendLoops();
         if (CJPipeline != pipeline) {
             errs() << "frontend loop preparation did not restore CJPipeline\n";
             return 1;
@@ -136,5 +216,5 @@ int main()
     }
     if (passed)
         outs() << "PASS raw LLVM latch, div/rem, alloca, and CJPipeline checks\n";
-    return passed ? 0 : 1;
+    return passed && stressFrontendLoops(ir, prepared[1]) ? 0 : 1;
 }
