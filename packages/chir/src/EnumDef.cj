@@ -101,23 +101,6 @@ public class EnumDef <: CustomTypeDef {
             (ctors[1].payloadTypes.isEmpty() && ctors[0].payloadTypes.size == 1)
     }
 
-    public func IsAntiOptionLike(): Bool {
-        return IsOptionLike() && ctors[0].payloadTypes.isEmpty()
-    }
-
-    public func GetOptionLikeAssociatedValueType(): Option<Type> {
-        if (!IsOptionLike()) {
-            return None
-        }
-        if (!ctors[0].payloadTypes.isEmpty()) {
-            return Some(ctors[0].payloadTypes[0])
-        }
-        if (!ctors[1].payloadTypes.isEmpty()) {
-            return Some(ctors[1].payloadTypes[0])
-        }
-        return None
-    }
-
     protected override func LocalVarToString(indent: Int64): String {
         var out = ""
         for (ctor in ctors) {

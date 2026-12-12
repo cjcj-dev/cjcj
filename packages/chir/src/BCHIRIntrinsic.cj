@@ -21,11 +21,6 @@ public class BCHIRIntrinsic {
         }
     }
 
-    public static func IsReferenceEquality(kind: IntrinsicKind): Bool {
-        return kind == IntrinsicKind.OBJECT_REFEQ || kind == IntrinsicKind.RAW_ARRAY_REFEQ ||
-            kind == IntrinsicKind.FUNC_REFEQ
-    }
-
     public static func IsReferenceEquality(kind: Int64): Bool {
         return kind == 40 || kind == 41 || kind == 42
     }

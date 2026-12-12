@@ -28,7 +28,6 @@ private func TypePtrEqual(ptr1: Option<Type>, ptr2: Option<Type>): Bool {
 public class CHIRContext {
     private var curPackage: Option<Package> = None
     private var fileNameMap: HashMap<UInt32, String> = HashMap<UInt32, String>()
-    private var threadsNum: UIntNative = 1
     private let dynamicAllocatedTysMtx: Mutex = Mutex()
     private var constTypes = HashMap<Int64, ArrayList<Type>>()
     private var dynamicTypes = HashMap<Int64, ArrayList<Type>>()
@@ -219,18 +218,6 @@ public class CHIRContext {
         return fileNameMap.get(fileId) ?? INVALID_NAME
     }
 
-    public func GetFileNameMap(): HashMap<UInt32, String> {
-        return fileNameMap
-    }
-
-    public func SetFileNameMap(fnMap: HashMap<UInt32, String>): Unit {
-        fileNameMap = fnMap
-    }
-
-    public func SetThreadNum(num: UIntNative): Unit {
-        threadsNum = num
-    }
-
     public func GetInvalidTy(): Type { return invalidTy }
     public func GetNothingType(): NothingType { return nothingTy }
     public func GetUnitTy(): UnitType { return unitTy }
@@ -251,10 +238,6 @@ public class CHIRContext {
     public func GetFloat64Ty(): FloatType { return float64Ty }
     public func GetCStringTy(): CStringType { return cstringTy }
     public func GetVoidTy(): VoidType { return voidTy }
-
-    public func GetStringTy(): Option<StructType> {
-        return GetStructType("std.core", "String")
-    }
 
     public func GetStructType(packageName: String, name: String,
         genericType!: ArrayList<String> = ArrayList<String>()): Option<StructType> {
@@ -657,13 +640,6 @@ public class CHIRContext {
         }
     }
 
-    public func ToSelectorType(kind: TypeKind): Type {
-        return match (kind) {
-            case TypeKind.TYPE_UINT32 => uint32Ty
-            case _ => boolTy
-        }
-    }
-
     public func RegisterStruct(def: StructDef): Unit {
         allocatedStructs.add(def)
     }
@@ -696,14 +672,6 @@ public class CHIRContext {
         return allocatedExtends
     }
 
-    public func GetTypesNum(): Int64 {
-        var count: Int64 = 0
-        for ((_, bucket) in dynamicAllocatedTys) {
-            count += bucket.size
-        }
-        return count
-    }
-
     // The owner replays a plugin result at a phase boundary. Keep the old package
     // and registries alive until both the replay and reference rebinding succeed.
     func WithPackageReplacement(replace: () -> Bool): Bool {
@@ -718,7 +686,6 @@ public class CHIRContext {
         let previousDynamicTypes = dynamicTypes
         let previousObject = objectTy
         let previousAny = anyTy
-        let previousThreads = threadsNum
         let restoreTypes = ArrayList<() -> Unit>()
         let nextConstTypes = CopyTypes(previousConstTypes, restoreTypes)
         let nextDynamicTypes = CopyTypes(previousDynamicTypes, restoreTypes)
@@ -750,7 +717,6 @@ public class CHIRContext {
                 dynamicTypes = previousDynamicTypes
                 objectTy = previousObject
                 anyTy = previousAny
-                threadsNum = previousThreads
                 for (restore in restoreTypes) { restore() }
             }
         }
@@ -772,14 +738,5 @@ public class CHIRContext {
             }
         }
         return copy
-    }
-
-    public func FreeWholePackage(): Unit {
-        RequirePackageAccess()
-        curPackage = None
-        allocatedStructs.clear()
-        allocatedClasses.clear()
-        allocatedEnums.clear()
-        allocatedExtends.clear()
     }
 }

@@ -23,10 +23,6 @@ public class Package {
         this.name = name
     }
 
-    public func Dump(): Unit {
-        println(ToString())
-    }
-
     public func ToString(): String {
         var out = "package: " + name + "\n"
         out += "packageAccessLevel: " + PackageAccessLevelToString(pkgAccessLevel) + "\n"
@@ -83,16 +79,6 @@ public class Package {
         return None
     }
 
-    public func GetGlobalVarsWithoutInit(): ArrayList<GlobalVar> {
-        let out = ArrayList<GlobalVar>()
-        for (item in globalVars) {
-            if (item.GetInitializerValue().isNone() && item.GetInitFunc().isNone()) {
-                out.add(item)
-            }
-        }
-        return out
-    }
-
     public func GetGlobalVarsWithInit(includeSrcCodeImported!: Bool = true): ArrayList<GlobalVar> {
         let out = ArrayList<GlobalVar>()
         for (item in globalVars) {
@@ -127,20 +113,6 @@ public class Package {
 
     public func TryGetGlobalFunc(identifier: String): Option<Function> {
         return globalFuncIndex.get(identifier)
-    }
-
-    public func GetGlobalFuncsWithoutBody(includePureAbstract!: Bool = false): ArrayList<Function> {
-        let out = ArrayList<Function>()
-        for (item in globalFuncs) {
-            if (item.GetBody().isSome()) {
-                continue
-            }
-            if (!includePureAbstract && item.IsPureAbstract()) {
-                continue
-            }
-            out.add(item)
-        }
-        return out
     }
 
     public func GetGlobalFuncsWithBody(includeSrcCodeImported!: Bool = true): ArrayList<Function> {
@@ -191,8 +163,6 @@ public class Package {
     public func GetStructs(): ArrayList<StructDef> { return CopyStructList(structs) }
     public func SetStructs(items: ArrayList<StructDef>): Unit { ReplaceStructList(structs, items) }
     public func AddImportedStruct(item: StructDef): Unit { importedStructs.add(item) }
-    public func GetImportedStructs(): ArrayList<StructDef> { return CopyStructList(importedStructs) }
-    public func GetImportedStructsRef(): ArrayList<StructDef> { return importedStructs }
     public func SetImportedStructs(items: ArrayList<StructDef>): Unit { ReplaceStructList(importedStructs, items) }
 
     public func AddClass(item: ClassDef): Unit { classes.add(item) }
@@ -200,7 +170,6 @@ public class Package {
     public func SetClasses(items: ArrayList<ClassDef>): Unit { ReplaceClassList(classes, items) }
     public func AddImportedClass(item: ClassDef): Unit { importedClasses.add(item) }
     public func GetImportedClasses(): ArrayList<ClassDef> { return CopyClassList(importedClasses) }
-    public func GetImportedClassesRef(): ArrayList<ClassDef> { return importedClasses }
     public func SetImportedClasses(items: ArrayList<ClassDef>): Unit { ReplaceClassList(importedClasses, items) }
 
     public func AddEnum(item: EnumDef): Unit { enums.add(item) }
@@ -208,7 +177,6 @@ public class Package {
     public func SetEnums(items: ArrayList<EnumDef>): Unit { ReplaceEnumList(enums, items) }
     public func AddImportedEnum(item: EnumDef): Unit { importedEnums.add(item) }
     public func GetImportedEnums(): ArrayList<EnumDef> { return CopyEnumList(importedEnums) }
-    public func GetImportedEnumsRef(): ArrayList<EnumDef> { return importedEnums }
     public func SetImportedEnums(items: ArrayList<EnumDef>): Unit { ReplaceEnumList(importedEnums, items) }
 
     public func AddExtend(item: ExtendDef): Unit { extends.add(item) }
@@ -216,7 +184,6 @@ public class Package {
     public func SetExtends(items: ArrayList<ExtendDef>): Unit { ReplaceExtendList(extends, items) }
     public func AddImportedExtend(item: ExtendDef): Unit { importedExtends.add(item) }
     public func GetImportedExtends(): ArrayList<ExtendDef> { return CopyExtendList(importedExtends) }
-    public func GetImportedExtendsRef(): ArrayList<ExtendDef> { return importedExtends }
     public func SetImportedExtends(items: ArrayList<ExtendDef>): Unit { ReplaceExtendList(importedExtends, items) }
 
     public func GetAllStructDef(): ArrayList<StructDef> {

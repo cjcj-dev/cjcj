@@ -132,14 +132,6 @@ internal func ShouldCreateAlloc(decl: AstVarDecl, opts: GlobalOptions, rValueIsE
     return false
 }
 
-internal class ControlType {
-    public static const BREAK: Int64 = 0
-    public static const CONTINUE: Int64 = 1
-    public static const RETURN: Int64 = 2
-    public static const NORMAL: Int64 = 3
-    public static const MAX_TYPES: Int64 = 4
-}
-
 internal class ScopeContext <: Resource {
     internal let scopeInfo: ArrayList<Int64>
     internal var closed: Bool = false

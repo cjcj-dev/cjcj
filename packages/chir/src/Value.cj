@@ -61,31 +61,10 @@ public open class Value <: Base & Hashable & Equatable<Value> {
         return nodeId.hashCode()
     }
 
-    public func GetValueKind(): ValueKind {
-        return kind
-    }
-
     public func IsBlock(): Bool { return kind == ValueKind.KIND_BLOCK }
-    public func IsBlockGroup(): Bool { return kind == ValueKind.KIND_BLOCK_GROUP }
-    public func IsFunc(): Bool { return kind == ValueKind.KIND_FUNC }
     public func IsGlobal(): Bool { return kind == ValueKind.KIND_GLOBALVAR || kind == ValueKind.KIND_FUNC }
-    public func IsGlobalVar(): Bool { return kind == ValueKind.KIND_GLOBALVAR }
     public func IsLiteral(): Bool { return kind == ValueKind.KIND_LITERAL }
     public func IsLocalVar(): Bool { return kind == ValueKind.KIND_LOCALVAR }
-    public func IsParameter(): Bool { return kind == ValueKind.KIND_PARAMETER }
-
-    public func IsImportedFunc(): Bool {
-        return IsFunc() && TestAttr(Attribute.IMPORTED)
-    }
-
-    public func IsImportedVar(): Bool {
-        return IsGlobalVar() && TestAttr(Attribute.IMPORTED)
-    }
-
-    public func IsImportedSymbol(): Bool {
-        return IsImportedFunc() || IsImportedVar()
-    }
-
     public func IsFuncWithBody(): Bool {
         if (let Some(fn) <- AsFunction()) {
             return fn.GetBody().isSome()
@@ -372,10 +351,6 @@ public open class Value <: Base & Hashable & Equatable<Value> {
         return TestAttr(Attribute.CONST)
     }
 
-    public func Dump(): Unit {
-        println(ToString(0))
-    }
-
     public open func ToString(indent: Int64): String {
         let typeText = if (let Some(valueTy) <- ty) { valueTy.ToString() } else { "<none>" }
         return IndentToString(indent) + identifier + ": " + typeText
@@ -482,17 +457,6 @@ public class Parameter <: Value {
 
     public func SetAnnoInfo(info: AnnoInfo): Unit {
         annoInfo = info
-    }
-
-    public func GetDebugExpr(): Option<Debug> {
-        var idx = GetUsersRef().size - 1
-        while (idx >= 0) {
-            if (let Some(debugExpr) <- (GetUsersRef()[idx] as Debug)) {
-                return debugExpr
-            }
-            idx--
-        }
-        return None
     }
 
     public override func ToString(indent: Int64): String {
@@ -653,15 +617,6 @@ public class Block <: Value & Hashable & Equatable<Block> {
         return exceptions.isSome()
     }
 
-    public func IsEntry(): Bool {
-        if (let Some(group) <- parentGroup) {
-            if (let Some(entry) <- group.GetEntryBlock()) {
-                return entry.nodeId == nodeId
-            }
-        }
-        return false
-    }
-
     public func AppendExpressions(expressions: ArrayList<Expression>): Unit {
         for (expression in expressions) {
             AppendExpression(expression)
@@ -756,16 +711,6 @@ public class Block <: Value & Hashable & Equatable<Block> {
         return res
     }
 
-    public func GetNonTerminatorExpressions(): ArrayList<Expression> {
-        let out = ArrayList<Expression>()
-        for (expr in exprs) {
-            if (!expr.IsTerminator()) {
-                out.add(expr)
-            }
-        }
-        return out
-    }
-
     public func GetTerminator(): Option<Expression> {
         if (exprs.isEmpty()) {
             return None
@@ -790,25 +735,6 @@ public class Block <: Value & Hashable & Equatable<Block> {
             return group.GetTopLevelFunc()
         }
         return None
-    }
-
-    public func GetFuncOrLambdaBody(): Option<BlockGroup> {
-        if (let Some(group) <- parentGroup) {
-            return group.GetFuncOrLambdaBody()
-        }
-        return None
-    }
-
-    public func MoveTo(newBlockGroup: BlockGroup): Unit {
-        if (let Some(group) <- parentGroup) {
-            group.RemoveBlock(this)
-            if (let Some(entry) <- group.GetEntryBlock()) {
-                if (refEq(entry, this)) {
-                    group.SetEntryBlock(None)
-                }
-            }
-        }
-        newBlockGroup.AddBlock(this)
     }
 
     public func RemoveSelfFromBlockGroup(): Unit {
@@ -996,31 +922,12 @@ public class BlockGroup <: Value & Hashable & Equatable<BlockGroup> {
         }
     }
 
-    public func AddBlocks(newBlocks: ArrayList<Block>): Unit {
-        for (block in newBlocks) {
-            AddBlock(block)
-        }
-    }
-
     public func GetBlockByIdx(idx: Int64): Block {
         return blocks[idx]
     }
 
     public func GetBlocks(): ArrayList<Block> {
         return blocks.clone()
-    }
-
-    public func GetAllBlocks(): ArrayList<Block> {
-        let result = blocks.clone()
-        for (block in blocks) {
-            for (expr in block.GetExpressions()) {
-                if (expr.GetExprKind() == ExprKind.LAMBDA) {
-                    let lambdaBlocks = (expr as Lambda).getOrThrow().GetBody().getOrThrow().GetAllBlocks()
-                    result.add(all: lambdaBlocks)
-                }
-            }
-        }
-        return result
     }
 
     public func GetBlocksRef(): ArrayList<Block> {
@@ -1058,19 +965,6 @@ public class BlockGroup <: Value & Hashable & Equatable<BlockGroup> {
             return expr.GetTopLevelFunc()
         }
         return None
-    }
-
-    public func GetFuncOrLambdaBody(): Option<BlockGroup> {
-        if (ownerFunc.isSome()) {
-            return this
-        }
-        if (let Some(expr) <- ownerExpression) {
-            if (let Some(lambdaExpr) <- (expr as Lambda)) {
-                return lambdaExpr.GetBody()
-            }
-            return expr.GetFuncOrLambdaBody()
-        }
-        return this
     }
 
     public func GetOwnerFunc(): Option<Function> {
@@ -1358,8 +1252,6 @@ public abstract class GlobalValue <: Value {
         return Get<LinkTypeInfo, BasicLinkage>()
     }
 
-    public open func DestroySelf(): Unit {}
-
     public func GlobalValueCommentToString(): String {
         let result = ArrayList<String>()
         result.add(BaseCommentToString())
@@ -1430,33 +1322,11 @@ public class GlobalVar <: GlobalValue & Hashable & Equatable<GlobalVar> {
 
     func ClearInitializer(): Unit { initializer = None }
 
-    public func DestroyInitializer(): Unit {
-        if (let Some(fn) <- GetInitFunc()) {
-            for (user in fn.GetUsers()) {
-                user.RemoveSelfFromBlock()
-            }
-            fn.DestroySelf()
-        }
-        initializer = None
-    }
-
     public func GetInitFunc(): Option<Function> {
         if (let Some(value) <- initializer) {
             return value as Function
         }
         return None
-    }
-
-    public override func DestroySelf(): Unit {
-        if (let Some(parentDef) <- GetParentCustomTypeDef()) {
-            let variables = ArrayList<GlobalVar>()
-            for (variable in parentDef.GetStaticMemberVars()) {
-                if (variable.nodeId != nodeId) {
-                    variables.add(variable)
-                }
-            }
-            parentDef.SetStaticMemberVars(variables)
-        }
     }
 
     public override func ToString(indent: Int64): String {
@@ -1517,10 +1387,6 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
     public func IsFinalizer(): Bool { return funcKind == FuncKind.FINALIZER }
     public func IsGVInit(): Bool { return funcKind == FuncKind.GLOBALVAR_INIT }
     public func IsLambda(): Bool { return funcKind == FuncKind.LAMBDA }
-    public func IsPrimalConstructor(): Bool {
-        return funcKind == FuncKind.PRIMAL_CLASS_CONSTRUCTOR || funcKind == FuncKind.PRIMAL_STRUCT_CONSTRUCTOR
-    }
-    public func IsInstanceVarInit(): Bool { return funcKind == FuncKind.INSTANCEVAR_INIT }
     public func IsStaticInit(): Bool {
         return (funcKind == FuncKind.CLASS_CONSTRUCTOR || funcKind == FuncKind.STRUCT_CONSTRUCTOR) &&
             GetSrcCodeIdentifier() == "static.init"
@@ -1578,16 +1444,6 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
         return GetGenericTypeParams()
     }
 
-    public func GetOriginalGenericTypeParamsRef(): ArrayList<GenericType> {
-        if (funcKind == FuncKind.LAMBDA) {
-            if (let Some(info) <- originalLambdaInfo) {
-                return info.genericTypeParams
-            }
-            return ArrayList<GenericType>()
-        }
-        return genericTypeParams
-    }
-
     public func IsFastNative(): Bool { return TestAttr(Attribute.FAST_NATIVE) }
     public func SetFastNative(fastNative: Bool): Unit {
         if (fastNative) { EnableAttr(Attribute.FAST_NATIVE) } else { DisableAttr(Attribute.FAST_NATIVE) }
@@ -1632,24 +1488,6 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
         return id
     }
 
-    public func SetLocalId(id: UInt64): Unit {
-        localId = id
-    }
-
-    public func SetBlockId(id: UInt64): Unit {
-        blockId = id
-    }
-
-    public func SetBlockGroupId(id: UInt64): Unit {
-        blockGroupId = id
-    }
-
-    public func InheritIDFromFunc(fn: Function): Unit {
-        blockId = fn.blockId
-        blockGroupId = fn.blockGroupId
-        localId = fn.localId
-    }
-
     public func GetPropLocation(): DebugLocation { return propLocation }
     public func SetPropLocation(loc: DebugLocation): Unit { propLocation = loc }
 
@@ -1677,8 +1515,6 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
 
     public func GetWrappedRawMethod(): Option<Function> { return Get<WrappedRawMethod, Option<Function>>() }
     public func SetWrappedRawMethod(method: Function): Unit { Set<WrappedRawMethod, Option<Function>>(Some(method)) }
-    public func ClearWrappedRawMethod(): Unit { Remove<WrappedRawMethod>() }
-
     public func GetBody(): Option<BlockGroup> { return body }
 
     public func RemoveBody(): Unit {
@@ -1697,11 +1533,6 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
         if (updateOwner) {
             newBody.SetOwnerFunc(this)
         }
-    }
-
-    public func ReplaceBody(newBody: BlockGroup): Unit {
-        DestroyFuncBody()
-        InitBody(newBody)
     }
 
     public func DestroyFuncBody(): Unit {
@@ -1745,7 +1576,6 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
     }
 
     public func GetReturnValue(): Option<LocalVar> { return returnValue }
-    public func HasReturnValue(): Bool { return returnValue.isSome() }
     public func SetReturnValue(ret: LocalVar): Unit {
         returnValue = ret
         ret.SetRetValue(true)
@@ -1810,23 +1640,9 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
         return GetParentCustomTypeDef().isSome()
     }
 
-    public func IsClassMethod(): Bool {
-        if (let Some(outerDef) <- GetOuterDeclaredOrExtendedDef()) {
-            return outerDef.IsClass()
-        }
-        return false
-    }
-
     public func IsStructMethod(): Bool {
         if (let Some(outerDef) <- GetOuterDeclaredOrExtendedDef()) {
             return outerDef.IsStruct()
-        }
-        return false
-    }
-
-    public func IsEnumMethod(): Bool {
-        if (let Some(outerDef) <- GetOuterDeclaredOrExtendedDef()) {
-            return outerDef.IsEnum()
         }
         return false
     }
@@ -1838,25 +1654,11 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
         return false
     }
 
-    public func IsInGenericContext(): Bool {
-        if (TestAttr(Attribute.GENERIC)) {
-            return true
-        }
-        if (let Some(def) <- GetParentCustomTypeDef()) {
-            return def.TestAttr(Attribute.GENERIC)
-        }
-        return false
-    }
-
     public func IsCFunc(): Bool {
         if (let Some(valueTy) <- GetType()) {
             return valueTy.IsCFunc()
         }
         return false
-    }
-
-    public func IsVirtualFunc(): Bool {
-        return TestAttr(Attribute.VIRTUAL) || TestAttr(Attribute.FINAL)
     }
 
     public func IsPureAbstract(): Bool {
@@ -1865,19 +1667,6 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
 
     public override func IsSrcCodeImported(): Bool {
         return TestAttr(Attribute.IMPORTED) && body.isSome()
-    }
-
-    public override func DestroySelf(): Unit {
-        if (let Some(parentDef) <- GetParentCustomTypeDef()) {
-            let methods = ArrayList<Function>()
-            for (method in parentDef.GetMethods()) {
-                if (method.nodeId != nodeId) {
-                    methods.add(method)
-                }
-            }
-            parentDef.SetMethods(methods)
-        }
-        DestroyFuncBody()
     }
 
     public override func ToString(indent: Int64): String {

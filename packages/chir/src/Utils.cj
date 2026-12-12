@@ -425,31 +425,6 @@ private func DescribeInstParentMismatch(candidate: ArrayList<ClassType>, callee:
     return text
 }
 
-public func GetInstParentType(instSubType: Type, genericParentType: Type, builder: CHIRBuilder): Type {
-    if (!genericParentType.IsGenericRelated()) {
-        return genericParentType
-    }
-    if (instSubType == genericParentType) {
-        return genericParentType
-    }
-    let parentDerefType = genericParentType.StripAllRefs()
-    var pair = parentDerefType.CalculateGenericTyMapping(instSubType)
-    var res = pair[0]
-    var replaceTable = pair[1]
-    if (!res) {
-        for (parent in GetSuperTypesRecusively(instSubType, builder)) {
-            pair = parentDerefType.CalculateGenericTyMapping(parent)
-            res = pair[0]
-            replaceTable = pair[1]
-            if (res) {
-                break
-            }
-        }
-    }
-    CJC_ASSERT(res)
-    return ReplaceRawGenericArgType(genericParentType, replaceTable, builder)
-}
-
 public func GetInstParentCustomTyOfCallee(value: Value, args: ArrayList<Value>, thisType: Option<Type>,
     builder: CHIRBuilder): Option<Type> {
     let callee = value.AsFunction() ?? return None
@@ -519,32 +494,6 @@ public func GetInstParentCustomTyOfCallee(value: Value, args: ArrayList<Value>, 
         return Some(derefThisType)
     }
     return Some(GetInstParentType(matchedTypes, callee, args, builder))
-}
-
-public func ComputeUnsetVirtualMethodOffset(callee: Function, methodName: String): UInt64 {
-    let def = callee.GetParentCustomTypeDef().getOrThrow()
-    let defType = (def.GetType().getOrThrow() as ClassType).getOrThrow()
-    let virtualMethods = def.GetDefVTable().GetExpectedTypeVTable(defType).GetVirtualMethods()
-    var i: Int64 = 0
-    while (i < virtualMethods.size) {
-        let item = virtualMethods[i]
-        if (let Some(method) <- item.GetVirtualMethod()) {
-            if (method == callee && item.GetMethodName() == methodName) {
-                return UInt64(i)
-            }
-        }
-        i++
-    }
-    CJC_ABORT()
-    throw IllegalStateException("virtual method offset is not available name=${methodName} owner=${defType.ToString()} callee=${callee.GetIdentifier()} type=${callee.GetFuncType().getOrThrow().ToString()}")
-}
-
-public func GetInstParentCustomTypeForApplyCallee(expr: Apply, builder: CHIRBuilder): Option<Type> {
-    return GetInstParentCustomTyOfCallee(expr.GetCallee(), expr.GetArgs(), expr.GetThisType(), builder)
-}
-
-public func GetInstParentCustomTypeForAweCallee(expr: TryApply, builder: CHIRBuilder): Option<Type> {
-    return GetInstParentCustomTyOfCallee(expr.GetCallee(), expr.GetArgs(), expr.GetThisType(), builder)
 }
 
 public func ToPosInfo(loc: DebugLocation, isPrintFileName!: Bool = false): String {
@@ -631,10 +580,6 @@ public func IsCurrentReceiver(value: Value, firstParam: Value): Bool {
         return IsCurrentReceiver(value, firstParam, owner, owner.GetReturnValue())
     }
     return IsCurrentReceiver(value, firstParam, None, None)
-}
-
-public func IsCurrentReceiver(value: Value, firstParam: Parameter, fn: Function, returnSlot: Option<LocalVar>): Bool {
-    return IsCurrentReceiver(value, firstParam, Some(fn), returnSlot)
 }
 
 private func IsCurrentReceiver(value: Value, firstParam: Value, fn: Option<Function>,

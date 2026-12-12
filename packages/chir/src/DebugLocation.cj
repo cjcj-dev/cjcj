@@ -176,10 +176,6 @@ public struct DebugLocation <: Equatable<DebugLocation> {
         return beginPos.line == 0u32 || beginPos.column == 0u32 || endPos.line == 0u32 || endPos.column == 0u32
     }
 
-    public func IsInvalidMacroPos(): Bool {
-        return beginPos.line == 0u32 || beginPos.column == 0u32
-    }
-
     private func PathId(): UInt32 {
         if (ids < 0x80000000u32) { return ids >> 16 }
         return UInt32(indirectIds.Lookup(ids) >> 32)
@@ -230,10 +226,6 @@ public struct DebugLocation <: Equatable<DebugLocation> {
         return DebugLocationFileName(GetAbsPath())
     }
 
-    public func IsValid(): Bool {
-        return !IsInvalidPos()
-    }
-
     public func ToString(): String {
         if (fileID == 0u32 && beginPos.IsZero() && endPos.IsZero()) {
             return ""
@@ -248,10 +240,6 @@ public struct DebugLocation <: Equatable<DebugLocation> {
             }
         }
         return out
-    }
-
-    public func Dump(): Unit {
-        println(ToString())
     }
 
     public operator func ==(right: DebugLocation): Bool {

@@ -7,14 +7,6 @@ public enum ToCHIRPhase {
     | OPT
     | PLUGIN
     | ANALYSIS_FOR_CJLINT
-
-    public static prop PHASE_MIN: ToCHIRPhase {
-        get() { RAW }
-    }
-
-    public static prop PHASE_MAX: ToCHIRPhase {
-        get() { ANALYSIS_FOR_CJLINT }
-    }
 }
 
 public func ToCHIRPhaseIndex(phase: ToCHIRPhase): UInt8 {

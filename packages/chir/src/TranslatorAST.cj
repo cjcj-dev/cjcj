@@ -131,31 +131,6 @@ class TranslatorAST {
         }
     }
 
-    static func IfConditionHasLetPattern(expr: AstExpr): Bool {
-        if (let Some(_) <- (expr as AstLetPatternDestructor)) {
-            return true
-        }
-        if (let Some(parenExpr) <- (expr as AstParenExpr)) {
-            if (let Some(inner) <- parenExpr.expr) {
-                return IfConditionHasLetPattern(inner)
-            }
-            return false
-        }
-        if (let Some(binaryExpr) <- (expr as AstBinaryExpr)) {
-            if (binaryExpr.op == AstTokenKind.AND || binaryExpr.op == AstTokenKind.OR) {
-                if (let Some(left) <- binaryExpr.leftExpr) {
-                    if (IfConditionHasLetPattern(left)) {
-                        return true
-                    }
-                }
-                if (let Some(right) <- binaryExpr.rightExpr) {
-                    return IfConditionHasLetPattern(right)
-                }
-            }
-        }
-        return false
-    }
-
     static func CollectReplaceTableForExtendedType(extendedType: Type, instCustomType: Type,
         replaceTable: HashMap<GenericType, Type>): Bool {
         let instTypeArgs = instCustomType.GetTypeArgs()

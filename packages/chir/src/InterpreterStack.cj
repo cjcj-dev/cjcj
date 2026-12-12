@@ -36,13 +36,6 @@ public class InterpreterStack {
         return value
     }
 
-    public func ArgsTopIVal(): InterpreterValue {
-        if (argStack.isEmpty()) {
-            return InterpreterValue.MakeInvalid()
-        }
-        return argStack[argStack.size - 1]
-    }
-
     public func ArgsPopBack(): Unit {
         if (!argStack.isEmpty()) {
             argStack.remove(at: argStack.size - 1)
@@ -86,18 +79,6 @@ public class InterpreterStack {
         return ArgsGet(realIndex)
     }
 
-    public func ArgsSwapFromEnd(left: Int64, right: Int64, offsetFromEnd: Int64): Bool {
-        let leftIndex = (argStack.size - offsetFromEnd) + left
-        let rightIndex = (argStack.size - offsetFromEnd) + right
-        if (leftIndex < 0 || rightIndex < 0 || leftIndex >= argStack.size || rightIndex >= argStack.size) {
-            return false
-        }
-        let tmp = argStack[leftIndex]
-        argStack[leftIndex] = argStack[rightIndex]
-        argStack[rightIndex] = tmp
-        return true
-    }
-
     public func ArgsSize(): Int64 {
         return argStack.size
     }
@@ -120,34 +101,6 @@ public class InterpreterStack {
         return state
     }
 
-    public func CtrlTop(): Option<ControlState> {
-        if (controlStack.isEmpty()) {
-            return None
-        }
-        return controlStack[controlStack.size - 1]
-    }
-
-    public func CtrlDrop(): Unit {
-        if (!controlStack.isEmpty()) {
-            controlStack.remove(at: controlStack.size - 1)
-        }
-    }
-
-    public func CtrlIsEmpty(): Bool {
-        return controlStack.isEmpty()
-    }
-
-    public func CtrlSize(): Int64 {
-        return controlStack.size
-    }
-
-    public func GetCtrlStack(): ArrayList<ControlState> {
-        let out = ArrayList<ControlState>()
-        for (state in controlStack) {
-            out.add(state)
-        }
-        return out
-    }
 }
 
 private func ReverseValues(values: ArrayList<InterpreterValue>): Unit {

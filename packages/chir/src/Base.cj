@@ -106,10 +106,6 @@ public open class Base <: Hashable & Equatable<Base> {
         Set<EnumCaseIndex, Option<Int64>>(value)
     }
 
-    public func RemoveGeneratedFromForIn(): Unit {
-        Remove<GeneratedFromForIn>()
-    }
-
     public func RemoveSkipCheck(): Unit {
         Remove<SkipCheck>()
     }

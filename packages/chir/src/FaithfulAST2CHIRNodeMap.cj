@@ -23,10 +23,6 @@ public class AST2CHIRNodeMap<T> {
         }
     }
 
-    public func Has(node: AstNode): Bool {
-        return cache.contains(node)
-    }
-
     public func Set(node: AstNode, chirNode: T): Unit {
         if (cache.contains(node)) {
             throw IllegalStateException("AST2CHIRNodeMap duplicate node: ${ASTKindName(node.astKind)}")
@@ -66,16 +62,6 @@ public class AST2CHIRNodeMap<T> {
         }
     }
 
-}
-
-public class FaithfulAST2CHIRNodeMapEntry {
-    public let decl: AstDecl
-    public var value: Value
-
-    public init(decl: AstDecl, value: Value) {
-        this.decl = decl
-        this.value = value
-    }
 }
 
 public class FaithfulAST2CHIRNodeMap {
@@ -121,14 +107,6 @@ public class FaithfulAST2CHIRNodeMap {
 
     public func Has(decl: AstDecl): Bool {
         return TryGet(decl).isSome()
-    }
-
-    public func Entries(): ArrayList<FaithfulAST2CHIRNodeMapEntry> {
-        let out = ArrayList<FaithfulAST2CHIRNodeMapEntry>()
-        for ((decl, value) in cache) {
-            out.add(FaithfulAST2CHIRNodeMapEntry(decl, value))
-        }
-        return out
     }
 }
 

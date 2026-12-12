@@ -131,10 +131,6 @@ public class MultiBranch <: Terminator {
         return out
     }
 
-    public func GetCaseValByIndex(index: Int64): UInt64 {
-        return caseVals[index]
-    }
-
     public func GetCaseBlockByIndex(index: Int64): Block {
         return GetSuccessor(index + 1)
     }
@@ -254,19 +250,8 @@ public open class FuncCallWithException <: ExpressionWithException {
         return thisType
     }
 
-    public func SetThisType(ty: Type): Unit {
-        thisType = ty
-    }
-
     public func GetInstantiatedTypeArgs(): ArrayList<Type> {
         return instantiatedTypeArgs.clone()
-    }
-
-    public func SetInstantiatedTypeArgs(args: ArrayList<Type>): Unit {
-        instantiatedTypeArgs.clear()
-        for (ty in args) {
-            instantiatedTypeArgs.add(ty)
-        }
     }
 
     protected func CallTargetPrefix(): String {
@@ -297,10 +282,6 @@ public class TryApply <: FuncCallWithException {
 
     public func GetCallee(): Value {
         return GetOperand(0)
-    }
-
-    public func GetInstParentCustomTyOfCallee(builder: CHIRBuilder): Option<Type> {
-        return GetInstParentCustomTypeForAweCallee(this, builder)
     }
 
     public override func GetArgs(): ArrayList<Value> {
@@ -369,36 +350,6 @@ public open class DynamicDispatchWithException <: FuncCallWithException {
 
     public func GetStoredVirMethodOffset(): Option<UInt64> {
         return virtualMethodOffset
-    }
-
-    public func GetVirtualMethodOffset(): UInt64 {
-        if (let Some(offset) <- virtualMethodOffset) {
-            return offset
-        }
-        return ComputeUnsetVirtualMethodOffset(GetCallee(), GetMethodName())
-    }
-
-    public func GetInstSrcParentCustomTypeOfMethod(builder: CHIRBuilder): ClassType {
-        // #275 AutoEnv kept; the lookup itself matches 09/04 GetInstParentCustomTyOfCallee.
-        if (let Some(thisTy) <- GetThisType()) {
-            let stripped = thisTy.StripAllRefs()
-            if (stripped.IsAutoEnv()) {
-                if (let Some(ct) <- (stripped as ClassType)) {
-                    return ct
-                }
-            }
-        }
-        var thisTypeDeref = (GetThisType() ??
-            throw IllegalStateException("dynamic dispatch with exception thisType is missing")).StripAllRefs()
-        if (thisTypeDeref.IsThis()) {
-            thisTypeDeref = GetTopLevelFunc().getOrThrow().GetParentCustomTypeDef().getOrThrow().GetType().getOrThrow()
-        }
-        let parent = GetInstParentCustomTyOfCallee(GetCallee(), GetArgs(), Some(thisTypeDeref), builder).getOrThrow()
-        return (parent as ClassType).getOrThrow()
-    }
-
-    public func GetVirtualMethodAttr(): AttributeInfo {
-        return GetCallee().GetAttributeInfo()
     }
 
     public override func OperandsToString(): String {
@@ -554,13 +505,6 @@ public class TryIntrinsic <: ExpressionWithException {
 
     public func GetInstantiatedTypeArgs(): ArrayList<Type> {
         return instantiatedTypeArgs.clone()
-    }
-
-    public func SetInstantiatedTypeArgs(args: ArrayList<Type>): Unit {
-        instantiatedTypeArgs.clear()
-        for (ty in args) {
-            instantiatedTypeArgs.add(ty)
-        }
     }
 
     public func GetArgs(): ArrayList<Value> {

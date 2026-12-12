@@ -47,16 +47,6 @@ public struct ModalInfo <: Equatable<ModalInfo> {
         return local != other.local
     }
 
-    // NONE and MUST can each be passed where MAYBE is expected.
-    public func IsSubModal(other: ModalInfo): Bool {
-        return (local == CHIRMode.NONE && other.local == CHIRMode.MAYBE) ||
-            (local == CHIRMode.MUST && other.local == CHIRMode.MAYBE)
-    }
-
-    public func IsEqualOrSubModal(other: ModalInfo): Bool {
-        return this == other || IsSubModal(other)
-    }
-
     public func ToString(): String {
         return match (local) {
             case CHIRMode.NONE => "@~local"

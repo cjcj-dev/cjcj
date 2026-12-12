@@ -79,10 +79,6 @@ public class InterpreterEnv {
         return basePointer
     }
 
-    public func GetNumGlobals(): Int64 {
-        return globalValues.size
-    }
-
     private func EnsureLocalSize(size: Int64): Unit {
         while (localValues.size < size) {
             localValues.add(InterpreterValue.MakeInvalid())

@@ -1,9 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
-import cjcj::utils.InternalError
 import cjcj::ast.Attribute as AstAttribute
-import cjcj::ast.ConstPattern as AstConstPattern
 import cjcj::ast.Decl as AstDecl
 import cjcj::ast.EnumDecl as AstEnumDecl
 import cjcj::ast.EnumPattern as AstEnumPattern
@@ -20,7 +18,6 @@ import cjcj::ast.TuplePattern as AstTuplePattern
 import cjcj::ast.TypePattern as AstTypePattern
 import cjcj::ast.VarOrEnumPattern as AstVarOrEnumPattern
 import cjcj::ast.VarPattern as AstVarPattern
-import cjcj::ast.WildcardPattern as AstWildcardPattern
 
 extend Translator {
     internal func TranslateSubExprToDiscarded(node: AstNode): Unit {
@@ -125,44 +122,6 @@ extend Translator {
         SetValueAnnotation(value.id, CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(SkipKind.SKIP_DCE_WARNING)))
     }
 
-    private func TranslateSinglePatternBranch(pattern: AstPattern, selector: IrVal, trueBlock: BlockId,
-        falseBlock: BlockId): Unit {
-        if (let Some(_) <- (pattern as AstWildcardPattern)) {
-            emit.CreateGoTo(trueBlock, CurrentBlock())
-            return
-        }
-        if (let Some(_) <- (pattern as AstVarPattern)) {
-            emit.CreateGoTo(trueBlock, CurrentBlock())
-            return
-        }
-        if (let Some(varOrEnum) <- (pattern as AstVarOrEnumPattern)) {
-            if (let Some(realPattern) <- varOrEnum.pattern) {
-                TranslateSinglePatternBranch(realPattern, selector, trueBlock, falseBlock)
-                return
-            }
-            emit.CreateGoTo(trueBlock, CurrentBlock())
-            return
-        }
-        if (let Some(constPattern) <- (pattern as AstConstPattern)) {
-            let cond = TranslateConstPatternCondition(constPattern, selector)
-            emit.CreateBranch(cond, trueBlock, falseBlock, CurrentBlock())
-            return
-        }
-        if (let Some(enumPattern) <- (pattern as AstEnumPattern)) {
-            TranslateEnumPatternBranch(enumPattern, selector, trueBlock, falseBlock)
-            return
-        }
-        if (let Some(tuplePattern) <- (pattern as AstTuplePattern)) {
-            TranslateTuplePatternBranch(tuplePattern, selector, trueBlock, falseBlock)
-            return
-        }
-        if (let Some(typePattern) <- (pattern as AstTypePattern)) {
-            TranslateTypePatternBranch(typePattern, selector, trueBlock, falseBlock)
-            return
-        }
-        InternalError("translating unsupported pattern")
-    }
-
     internal func BindPatternValues(pattern: AstPattern, selector: IrVal): Unit {
         BindPatternValues(pattern, selector, CurrentBlock())
     }
@@ -234,114 +193,6 @@ extend Translator {
             return TranslateType(astTy)
         }
         return value.ty
-    }
-
-    private func TranslateEnumPatternCondition(pattern: AstEnumPattern, selector: IrVal): IrVal {
-        let tagValue = GetEnumTagValue(pattern, selector)
-        let tagConst = CreateEnumSelectorConstant(TranslatorAST.RequireEnumPatternConstructor(pattern))
-        return emit.CreateBinaryExpression(ExprKind.EQUAL, builder.context.GetBoolTy(), tagValue,
-            tagConst, CurrentBlock())
-    }
-
-    private func TranslateEnumPatternBranch(pattern: AstEnumPattern, selector: IrVal, trueBlock: BlockId,
-        falseBlock: BlockId): Unit {
-        let cond = TranslateEnumPatternCondition(pattern, selector)
-        if (pattern.patterns.isEmpty()) {
-            emit.CreateBranch(cond, trueBlock, falseBlock, CurrentBlock())
-            return
-        }
-        let payloadBlock = emit.CreateBlock(emit.body.ReadBlock(CurrentBlock()).group)
-        emit.CreateBranch(cond, payloadBlock, falseBlock, CurrentBlock())
-        currentBlock = payloadBlock
-        let payloadSelector = EnumPatternPayloadSelector(selector, pattern)
-        TranslatePatternSequenceWithTypes(pattern.patterns, EnumPatternPayloadTypes(pattern), payloadSelector, 1,
-            trueBlock, falseBlock)
-    }
-
-    private func TranslateTuplePatternBranch(pattern: AstTuplePattern, selector: IrVal, trueBlock: BlockId,
-        falseBlock: BlockId): Unit {
-        TranslatePatternSequence(pattern.patterns, selector, 0, trueBlock, falseBlock)
-    }
-
-    private func TranslateTypePatternBranch(pattern: AstTypePattern, selector: IrVal, trueBlock: BlockId,
-        falseBlock: BlockId): Unit {
-        let (matches, check) = TypePatternFlags(pattern)
-        if (matches) {
-            if (let Some(inner) <- pattern.pattern) {
-                if (let Some(desugar) <- pattern.desugarExpr) {
-                    if (let Some(varPattern) <- pattern.desugarVarPattern) {
-                        BindVarPatternValue(varPattern, selector, CurrentBlock())
-                    }
-                    let newValue = Translator.TranslateASTNode(desugar, this) ??
-                        throw IllegalStateException("faithful AST2CHIR type pattern desugar produced no value")
-                    TranslateSinglePatternBranch(inner, newValue, trueBlock, falseBlock)
-                } else {
-                    TranslateSinglePatternBranch(inner, selector, trueBlock, falseBlock)
-                }
-            } else {
-                emit.CreateGoTo(trueBlock, CurrentBlock())
-            }
-            return
-        }
-        if (check) {
-            let typeCond = emit.CreateInstanceOf(builder.context.GetBoolTy(), selector,
-                TranslateType(pattern), CurrentBlock())
-            if (let Some(inner) <- pattern.pattern) {
-                let innerBlock = emit.CreateBlock(emit.body.ReadBlock(CurrentBlock()).group)
-                emit.CreateBranch(typeCond, innerBlock, falseBlock, CurrentBlock())
-                currentBlock = innerBlock
-                TranslateSinglePatternBranch(inner, selector, trueBlock, falseBlock)
-            } else {
-                emit.CreateBranch(typeCond, trueBlock, falseBlock, CurrentBlock())
-            }
-            return
-        }
-        let constantFalse = emit.CreateConstant(builder.context.GetBoolTy(), BoolLiteral(false),
-            CurrentBlock())
-        emit.CreateBranch(constantFalse, trueBlock, falseBlock, CurrentBlock())
-    }
-
-    private func TranslatePatternSequence(patterns: ArrayList<AstPattern>, selector: IrVal, fieldOffset: Int64,
-        trueBlock: BlockId, falseBlock: BlockId): Unit {
-        TranslatePatternSequenceWithTypes(patterns, ArrayList<Type>(), selector, fieldOffset, trueBlock, falseBlock)
-    }
-
-    private func TranslatePatternSequenceWithTypes(patterns: ArrayList<AstPattern>, fieldTys: ArrayList<Type>,
-        selector: IrVal, fieldOffset: Int64, trueBlock: BlockId, falseBlock: BlockId): Unit {
-        if (patterns.isEmpty()) {
-            emit.CreateGoTo(trueBlock, CurrentBlock())
-            return
-        }
-        let group = emit.body.ReadBlock(CurrentBlock()).group
-        var idx: Int64 = 0
-        while (idx < patterns.size) {
-            let subPattern = patterns[idx]
-            let nextBlock = if (idx == patterns.size - 1) { trueBlock } else { emit.CreateBlock(group) }
-            let fieldTy = if (idx < fieldTys.size) {
-                fieldTys[idx]
-            } else {
-                TranslateType(subPattern)
-            }
-            let fieldValue = ExtractPatternField(selector, idx + fieldOffset, fieldTy)
-            TranslateSinglePatternBranch(subPattern, fieldValue, nextBlock, falseBlock)
-            if (idx != patterns.size - 1) {
-                currentBlock = nextBlock
-            }
-            idx++
-        }
-    }
-
-    private func TranslateConstPatternCondition(pattern: AstConstPattern, selector: IrVal): IrVal {
-        if (let Some(callExpr) <- pattern.operatorCallExpr) {
-            let base = TranslatorAST.ConstPatternOperatorBase(callExpr)
-            SetExprValue(base, selector)
-            return Translator.TranslateASTNode(callExpr, this) ??
-                throw IllegalStateException("faithful AST2CHIR const pattern operator call produced no value")
-        }
-        let litValue = Translator.TranslateASTNode(TranslatorAST.RequireExpr(pattern.literal, "const pattern literal"), this) ??
-            throw IllegalStateException("faithful AST2CHIR const pattern literal produced no value")
-        return emit.CreateBinaryExpression(ExprKind.EQUAL, builder.context.GetBoolTy(), selector,
-            litValue, CurrentBlock())
     }
 
     internal func SetExprValue(expr: AstExpr, value: IrVal): Unit {
@@ -423,18 +274,6 @@ extend Translator {
         let resultValue = TypeCastOrBoxIfNeeded(value, builder.context.GetTupleTy(fieldTys), ValueLocation(value))
         SetValueAnnotation(resultValue.id, CHIRFB_ANNOTATION_ENUM_CASE_INDEX, UInt64(TranslatorAST.GetEnumCtorId(constructor)))
         return resultValue
-    }
-
-    private func GetEnumTagValue(pattern: AstEnumPattern, selector: IrVal): IrVal {
-        let constructor = TranslatorAST.RequireEnumPatternConstructor(pattern)
-        let path = ArrayList<UInt64>()
-        path.add(0u64)
-        return emit.CreateField(GetEnumSelectorType(constructor), GetDerefedValue(selector), path.toArray(),
-            CurrentBlock())
-    }
-
-    private func CreateEnumSelectorConstant(constructor: AstDecl): IrVal {
-        return CreateEnumSelectorConstant(GetEnumSelectorType(constructor), TranslatorAST.GetEnumCtorId(constructor))
     }
 
     internal func CreateEnumSelectorConstantForName(enumTy: Type, ctorName: String): IrVal {

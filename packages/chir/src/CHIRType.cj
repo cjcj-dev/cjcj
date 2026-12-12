@@ -161,26 +161,6 @@ public class CHIRType {
             throw IllegalStateException("nominal declaration is not registered in CHIRType cache: ${decl.identifier.Val()}")
     }
 
-    public func TryGetGlobalNominalCache(decl: AstDecl): Option<CustomTypeDef> {
-        return chirTypeCache.TryGetNominal(decl)
-    }
-
-    public func Has(decl: AstDecl): Bool {
-        return chirTypeCache.TryGetNominal(decl).isSome()
-    }
-
-    public func GetAllTypeDef(): ArrayList<CHIRNominalCacheEntry> {
-        return chirTypeCache.globalNominalCache
-    }
-
-    public func GetTypeMap(): ArrayList<CHIRTypeCacheEntry> {
-        return chirTypeCache.typeMap
-    }
-
-    public func GetGlobalNominalCache(): ArrayList<CHIRNominalCacheEntry> {
-        return chirTypeCache.globalNominalCache
-    }
-
     // Official CHIRType::TranslateType(AST::ModalTy) (CHIRType.cpp:271-297 @63bf237b): a local mode is
     // derived from the NOT translation and interned through WithModal, which looks through the Ref that
     // reference types already carry. `mode` must be the Sema-resolved mode of the declaration or

@@ -77,10 +77,6 @@ public class AttributeInfo {
         bits = AttributeInfoBits(0u64)
     }
 
-    public init(attrs: UInt64) {
-        bits = AttributeInfoBits(attrs)
-    }
-
     public init(other: AttributeInfo) {
         bits = other.bits
     }
@@ -109,20 +105,12 @@ public class AttributeInfo {
         return bits.GetRawAttrs()
     }
 
-    public func Append(info: AttributeInfo): Unit {
-        bits.Append(info.bits)
-    }
-
     public func Clear(): Unit {
         bits = AttributeInfoBits(0u64)
     }
 
     public func CopyFrom(info: AttributeInfo): Unit {
         bits = info.bits
-    }
-
-    func CopyFrom(other: Base): Unit {
-        bits = other.SnapshotAttrs()
     }
 
     public func ToString(): String {

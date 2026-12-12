@@ -171,7 +171,8 @@ extend Translator {
         })) { return None }
         let member = expr.baseFunc.flatMap({ base => base as AstMemberAccess }) ?? return None
         let receiver = member.baseExpr ?? return None
-        if (RequireAstTy(receiver).kind != extendedTy.kind) { return None }
+        let receiverKind: AstTypeKind = RequireAstTy(receiver).kind
+        if (receiverKind != extendedTy.kind) { return None }
         let step: Option<AstExpr> = if (advance) {
             let arg = TranslatorAST.RequireFuncArgExpr(expr.args[0], "Countable.next step")
             if (!RequireAstTy(arg).IsInteger()) { return None }

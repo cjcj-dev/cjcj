@@ -56,10 +56,6 @@ public class MemberVarInfo {
     public func TestAttr(attr: Attribute): Bool {
         return attributeInfo.Test(attr)
     }
-
-    public func IsImmutable(): Bool {
-        return isReadOnly || attributeInfo.Test(Attribute.READONLY) || attributeInfo.Test(Attribute.CONST)
-    }
 }
 
 public class FuncSigInfo {
@@ -100,10 +96,6 @@ public class FuncSigInfo {
         }
         return out
     }
-
-    public func Dump(): Unit {
-        println(ToString())
-    }
 }
 
 public class FuncCallType {
@@ -125,10 +117,6 @@ public class FuncCallType {
         let paramText = TypeVecToString("", funcType.GetParamTypes(), "")
         return "@" + funcName + genericTypeText + "(" + paramText + ") -> " +
             funcType.GetReturnType().ToString()
-    }
-
-    public func Dump(): Unit {
-        println(ToString())
     }
 }
 
@@ -157,10 +145,6 @@ public class VirtualMethodInfo {
 
     public func GetAttributeInfo(): AttributeInfo {
         return AttributeInfo(attr)
-    }
-
-    public func GetCondition(): FuncSigInfo {
-        return condition
     }
 
     public func GetGenericTypeParams(): ArrayList<GenericType> {
@@ -196,98 +180,6 @@ public class VirtualMethodInfo {
             instance.getOrThrow().GetIdentifier()
     }
 
-    public func Dump(): Unit {
-        println(ToString(0))
-    }
-
-    public func SetFuncName(newName: String): Unit {
-        condition.funcName = newName
-    }
-
-    public func SetInstParentType(newParentTy: Type): Unit {
-        parentType = newParentTy
-    }
-
-    public func SetOriginalFuncType(newFuncType: FuncType): Unit {
-        originalType = newFuncType
-    }
-
-    public func SetVirtualMethod(newFunc: Option<Function>): Unit {
-        instance = newFunc
-    }
-
-    public func UpdateInstanceAttributeInfo(): Unit {
-        attr.CopyFrom(instance.getOrThrow())
-    }
-
-    public func UpdateMethodInfo(newInfo: VirtualMethodInfo): Unit {
-        instance = newInfo.instance
-        attr.CopyFrom(newInfo.attr)
-        originalType = newInfo.originalType
-        parentType = newInfo.parentType
-        returnType = newInfo.returnType
-    }
-
-    public func ConvertPrivateType(convertFuncParamsAndRetType: (FuncType) -> FuncType,
-        convertType: (Type) -> Type): Unit {
-        condition.funcType = convertFuncParamsAndRetType(condition.funcType)
-        if (let Some(fn) <- instance) {
-            fn.SetType(convertFuncParamsAndRetType(fn.GetFuncType().getOrThrow()))
-        }
-        originalType = convertFuncParamsAndRetType(originalType)
-        parentType = convertType(parentType)
-        returnType = convertType(returnType)
-    }
-
-    public func FuncSigIsMatched(other: FuncSigInfo, builder: CHIRBuilder): Bool {
-        let args = ArrayList<Type>()
-        for (ty in other.genericTypeParams) { args.add(ty) }
-        return FuncSigIsMatched(FuncCallType(other.funcType, funcName: other.funcName, genericTypeArgs: args),
-            HashMap<Int64, Type>(), builder)
-    }
-
-    public func FuncSigIsMatched(other: FuncCallType, replaceTable: HashMap<Int64, Type>,
-        builder: CHIRBuilder): Bool {
-        if (condition.funcName != other.funcName) {
-            return false
-        }
-        let genericParamTys = condition.funcType.GetParamTypes()
-        let instArgTys = other.funcType.GetParamTypes()
-        if (genericParamTys.size != instArgTys.size) {
-            return false
-        }
-        let genericTypeParams = condition.GetGenericTypeParams()
-        let funcInstTypeArgs = other.genericTypeArgs
-        if (genericTypeParams.size != funcInstTypeArgs.size) {
-            return false
-        }
-        let localReplaceTable = HashMap<Int64, Type>()
-        for ((key, value) in replaceTable) {
-            localReplaceTable[key] = value
-        }
-        var idx: Int64 = 0
-        while (idx < genericTypeParams.size) {
-            localReplaceTable[genericTypeParams[idx].objectId] = funcInstTypeArgs[idx]
-            idx++
-        }
-        var paramIdx: Int64 = 0
-        while (paramIdx < genericParamTys.size) {
-            let declaredInstType = ReplaceRawGenericArgType(genericParamTys[paramIdx], localReplaceTable, builder)
-            if (paramIdx == 0 && !TestAttr(Attribute.STATIC)) {
-                if (declaredInstType.StripAllRefs().GetModalInfo() != instArgTys[0].StripAllRefs().GetModalInfo()) {
-                    return false
-                }
-            } else if (!ParamTypeIsEquivalent(declaredInstType, instArgTys[paramIdx])) {
-                return false
-            }
-            paramIdx++
-        }
-        return true
-    }
-
-    public func TestAttr(attr: Attribute): Bool {
-        return this.attr.Test(attr)
-    }
 }
 
 public class VTableInType {
@@ -295,8 +187,6 @@ public class VTableInType {
     static let empty = VTableInType(sharedEmpty: true)
     private var sharedEmpty: Bool = false
     private let virtualMethods: ArrayList<VirtualMethodInfo> = ArrayList<VirtualMethodInfo>(0)
-
-    public init() {}
 
     private init(sharedEmpty!: Bool) { this.sharedEmpty = sharedEmpty }
 
@@ -309,10 +199,6 @@ public class VTableInType {
         for (method in methods) {
             virtualMethods.add(method)
         }
-    }
-
-    public func GetMethodNum(): Int64 {
-        return virtualMethods.size
     }
 
     public func GetModifiableVirtualMethods(): ArrayList<VirtualMethodInfo> {
@@ -337,16 +223,6 @@ public class VTableInType {
         virtualMethods.add(newMethod)
     }
 
-    public func ConvertPrivateType(convertFuncParamsAndRetType: (FuncType) -> FuncType,
-        convertType: (Type) -> Type): Unit {
-        if (let Some(parentTy) <- srcParentType) {
-            srcParentType = (convertType(parentTy) as ClassType).getOrThrow()
-        }
-        for (method in virtualMethods) {
-            method.ConvertPrivateType(convertFuncParamsAndRetType, convertType)
-        }
-    }
-
     public func IsEmpty(): Bool {
         return srcParentType.isNone()
     }
@@ -365,10 +241,6 @@ public class VTableInType {
         out += IndentToString(curIndent) + "}\n"
         return out
     }
-
-    public func Dump(): Unit {
-        print(ToString(0))
-    }
 }
 
 public class VTableInDef {
@@ -384,10 +256,6 @@ public class VTableInDef {
             }
             return VTableInType.empty
         }
-    }
-
-    public func GetModifiableTypeVTables(): ArrayList<VTableInType> {
-        return vtables
     }
 
     public func GetTypeVTables(): ArrayList<VTableInType> {
@@ -411,10 +279,6 @@ public class VTableInDef {
         curIndent--
         out += IndentToString(curIndent) + "}\n"
         return out
-    }
-
-    public func Dump(): Unit {
-        print(ToString(0))
     }
 
     // Both Add overloads hold metadataInitMutex through publication AND the
@@ -452,54 +316,6 @@ public class VTableInDef {
         }
     }
 
-    public func UpdateItemInTypeVTable(srcClassTy: ClassType, index: Int64, newFunc: Option<Function>,
-        newParentTy: Option<Type>, newName: String): Unit {
-        for (vtableIt in vtables) {
-            let srcParentType = vtableIt.GetSrcParentType() ?? continue
-            if (srcParentType != srcClassTy) {
-                continue
-            }
-            let methodInfo = vtableIt.GetModifiableVirtualMethods()[index]
-            methodInfo.SetVirtualMethod(newFunc)
-            if (let Some(fn) <- newFunc) {
-                methodInfo.SetOriginalFuncType(fn.GetFuncType().getOrThrow())
-            }
-            if (let Some(parentTy) <- newParentTy) {
-                methodInfo.SetInstParentType(parentTy)
-            }
-            if (!newName.isEmpty()) {
-                methodInfo.SetFuncName(newName)
-            }
-        }
-    }
-
-    public func ConvertPrivateType(convertFuncParamsAndRetType: (FuncType) -> FuncType,
-        convertType: (Type) -> Type): Unit {
-        // Exclusive conversion phase: the callback also rewrites the table contents.
-        for (vtable in vtables) {
-            vtable.ConvertPrivateType(convertFuncParamsAndRetType, convertType)
-        }
-        let indices = srcParentIndex ?? return ()
-        let newTypeMap = HashMap<Int64, Int64>()
-        for ((_, value) in indices) {
-            let srcParentType = vtables[value].GetSrcParentType().getOrThrow()
-            newTypeMap[srcParentType.objectId] = value
-        }
-        srcParentIndex = Some(newTypeMap)
-    }
-}
-
-public class VTableSearchRes {
-    public var instSrcParentType: Option<ClassType> = None
-    public var halfInstSrcParentType: Option<ClassType> = None
-    public var originalFuncType: Option<FuncType> = None
-    public var instance: Option<Function> = None
-    public var originalDef: Option<CustomTypeDef> = None
-    public let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>(0)
-    public var attr: AttributeInfo = AttributeInfo()
-    public var offset: UInt64 = 0u64
-
-    public init() {}
 }
 
 private func MethodLookupName(method: Function): String {
@@ -592,13 +408,6 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
 
     public func GetPackageName(): String {
         return packageName
-    }
-
-    public func GetFullName(): String {
-        if (packageName.isEmpty()) {
-            return identifier
-        }
-        return packageName + "." + identifier
     }
 
     public func AddGenericTypeParam(param: GenericType): Unit {
@@ -708,10 +517,6 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
         return out
     }
 
-    public func GetImplementedInterfacesNum(): Int64 {
-        return implementedInterfaceTys.size
-    }
-
     public func GetSuperTypesInCurDef(): ArrayList<ClassType> {
         let out = ArrayList<ClassType>()
         if (let Some(classDef) <- (this as ClassDef)) {
@@ -725,27 +530,9 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
         return out
     }
 
-    public func GetSuperTypesRecusively(builder: CHIRBuilder): ArrayList<ClassType> {
-        let inheritanceList = ArrayList<ClassType>()
-        for (interfaceTy in GetImplementedInterfaceTys()) {
-            GetAllInstantiatedParentType(interfaceTy, builder, inheritanceList)
-        }
-        if (IsClassLike()) {
-            let classDef = (this as ClassDef).getOrThrow()
-            if (let Some(superClass) <- classDef.GetSuperClassTy()) {
-                GetAllInstantiatedParentType(superClass, builder, inheritanceList)
-            }
-        }
-        return inheritanceList
-    }
-
     public func AddInstanceVar(info: MemberVarInfo): Unit {
         info.outerDef = this
         instanceVars.add(info)
-    }
-
-    public func GetInstanceVars(): ArrayList<MemberVarInfo> {
-        return GetAllInstanceVars()
     }
 
     public func GetAllInstanceVars(): ArrayList<MemberVarInfo> {
@@ -879,22 +666,6 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
         synchronized(metadataInitMutex) { vtable = Some(table) }
     }
 
-    public func UpdateVtableItem(srcClassTy: ClassType, index: Int64, newFunc: Option<Function>,
-        newParentTy: Option<Type>, newName: String): Unit {
-        let table = GetVTableIfPresent() ?? return ()
-        table.UpdateItemInTypeVTable(srcClassTy, index, newFunc, newParentTy, newName)
-    }
-
-    public func AddVtableItem(srcClassTy: ClassType, info: VirtualMethodInfo): Unit {
-        let table = GetVTableIfPresent() ?? return ()
-        for (vtableIt in table.GetModifiableTypeVTables()) {
-            let srcParentType = vtableIt.GetSrcParentType() ?? continue
-            if (srcParentType == srcClassTy) {
-                vtableIt.AppendNewMethod(info)
-            }
-        }
-    }
-
     public func GetExpectedFunc(funcName: String, funcType: FuncType, isStatic: Bool,
         replaceTable: HashMap<GenericType, Type>, funcInstTypeArgs: ArrayList<Type>, builder: CHIRBuilder,
         checkAbstractMethod: Bool): Option<Function> {
@@ -975,56 +746,8 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
         return result
     }
 
-    public func GetFuncIndexInVTable(funcCallType: FuncCallType, replaceTable: HashMap<Int64, Type>,
-        builder: CHIRBuilder): ArrayList<VTableSearchRes> {
-        let res = ArrayList<VTableSearchRes>()
-        let candidateTypes = ArrayList<FuncType>()
-        let table = GetVTableIfPresent() ?? return res
-        for (vtableIt in table.GetTypeVTables()) {
-            var methodIdx: Int64 = 0
-            while (methodIdx < vtableIt.GetMethodNum()) {
-                let funcInfo = vtableIt.GetVirtualMethods()[methodIdx]
-                if (funcInfo.FuncSigIsMatched(funcCallType, replaceTable, builder)) {
-                    let originalParentType = vtableIt.GetSrcParentType().getOrThrow()
-                    let instSrcParentTy = ReplaceRawGenericArgType(originalParentType, replaceTable, builder)
-                    let item = VTableSearchRes()
-                    item.instSrcParentType = (instSrcParentTy as ClassType).getOrThrow()
-                    item.halfInstSrcParentType = originalParentType
-                    item.originalFuncType = funcInfo.GetOriginalFuncType()
-                    item.instance = funcInfo.GetVirtualMethod()
-                    item.originalDef = this
-                    for (genericParam in funcInfo.GetGenericTypeParams()) {
-                        item.genericTypeParams.add(genericParam)
-                    }
-                    item.attr = funcInfo.GetAttributeInfo()
-                    item.offset = UInt64(methodIdx)
-                    res.add(item)
-                    let instTy = ReplaceRawGenericArgType(funcInfo.GetCondition().funcType, replaceTable, builder)
-                    candidateTypes.add((instTy as FuncType).getOrThrow())
-                }
-                methodIdx++
-            }
-        }
-        return GetWellMatchingResults(res, candidateTypes, builder)
-    }
-
-    // C++ CustomTypeDef::GetFuncIndexInVTable accepts GenericType* keys. This overload preserves that
-    // interface for callers while the serialized-ID representation remains in the existing implementation.
-    public func GetFuncIndexInVTable(funcCallType: FuncCallType, replaceTable: HashMap<GenericType, Type>,
-        builder: CHIRBuilder): ArrayList<VTableSearchRes> {
-        let idReplaceTable = HashMap<Int64, Type>()
-        for ((genericTy, instTy) in replaceTable) {
-            idReplaceTable[genericTy.objectId] = instTy
-        }
-        return GetFuncIndexInVTable(funcCallType, idReplaceTable, builder)
-    }
-
     public func GetGenericDecl(): Option<CustomTypeDef> {
         return genericDecl
-    }
-
-    public func SetGenericDecl(decl: CustomTypeDef): Unit {
-        genericDecl = decl
     }
 
     public func SetLinkTypeInfo(linkType: BasicLinkage): Unit {
@@ -1173,193 +896,6 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
     public func ToString(): String {
         return ToString(0)
     }
-
-    public func Dump(): Unit {
-        println(ToString())
-    }
-}
-
-private func GetWellMatchingResults(candidateRes: ArrayList<VTableSearchRes>, candidateTypes: ArrayList<FuncType>,
-    builder: CHIRBuilder): ArrayList<VTableSearchRes> {
-    if (candidateRes.size <= 1) {
-        return candidateRes.clone()
-    }
-    CJC_ASSERT(candidateRes.size == candidateTypes.size)
-    let candidateNum = candidateTypes.size
-    let targetMark = ArrayList<Bool>()
-    var markIdx: Int64 = 0
-    while (markIdx < candidateNum) {
-        targetMark.add(true)
-        markIdx++
-    }
-    var idx: Int64 = 0
-    while (idx < candidateNum) {
-        if (!targetMark[idx]) {
-            idx++
-            continue
-        }
-        var nextIdx = idx + 1
-        while (nextIdx < candidateNum) {
-            if (!targetMark[nextIdx]) {
-                nextIdx++
-                continue
-            }
-            let iToJ = candidateTypes[idx].IsEqualOrInstantiatedTypeOf(candidateTypes[nextIdx], builder)
-            let jToI = candidateTypes[nextIdx].IsEqualOrInstantiatedTypeOf(candidateTypes[idx], builder)
-            if (iToJ && !jToI) {
-                targetMark[nextIdx] = false
-            } else if (!iToJ && jToI) {
-                targetMark[idx] = false
-                break
-            }
-            nextIdx++
-        }
-        idx++
-    }
-    let result = ArrayList<VTableSearchRes>()
-    let instances = HashSet<Function>()
-    var resIdx: Int64 = 0
-    while (resIdx < candidateNum) {
-        if (targetMark[resIdx]) {
-            result.add(candidateRes[resIdx])
-            let function = candidateRes[resIdx].instance.getOrThrow()
-            instances.add(function.GetWrappedRawMethod() ?? function)
-        }
-        resIdx++
-    }
-    CJC_ASSERT(!result.isEmpty())
-    CJC_ASSERT(instances.size == 1)
-    return result
-}
-
-private func CollectGenericReplaceTable(mayBeGeneric: Type, instType: Type,
-    replaceTable: HashMap<Int64, Type>): Unit {
-    if (let Some(genericType) <- (mayBeGeneric as GenericType)) {
-        if (!replaceTable.contains(genericType.objectId)) {
-            replaceTable[genericType.objectId] = instType
-        }
-    } else {
-        let genericTypeArgs = mayBeGeneric.GetTypeArgs()
-        let instTypeArgs = instType.GetTypeArgs()
-        if (genericTypeArgs.size != instTypeArgs.size) {
-            return
-        }
-        var typeIdx: Int64 = 0
-        while (typeIdx < genericTypeArgs.size) {
-            CollectGenericReplaceTable(genericTypeArgs[typeIdx], instTypeArgs[typeIdx], replaceTable)
-            typeIdx++
-        }
-    }
-}
-
-public func GetFuncIndexInVTable(root: Type, funcCallType: FuncCallType,
-    builder: CHIRBuilder): ArrayList<VTableSearchRes> {
-    var result = ArrayList<VTableSearchRes>()
-    if (let Some(genericTy) <- (root as GenericType)) {
-        let upperBounds = genericTy.GetUpperBounds()
-        CJC_ASSERT(!upperBounds.isEmpty())
-        for (upperBound in upperBounds) {
-            let upperClassType = ((upperBound as RefType).getOrThrow().GetBaseType() as ClassType).getOrThrow()
-            result = GetFuncIndexInVTable(upperClassType, funcCallType, builder)
-            if (!result.isEmpty()) {
-                break
-            }
-        }
-    } else if (let Some(customTy) <- (root as CustomType)) {
-        let replaceTable = HashMap<Int64, Type>()
-        let classInstArgs = customTy.GetTypeArgs()
-        let classGenericArgs = customTy.GetCustomTypeDef().GetGenericTypeParams()
-        if (!classGenericArgs.isEmpty()) {
-            CJC_ASSERT(classInstArgs.size == classGenericArgs.size)
-        }
-        var genericIdx: Int64 = 0
-        while (genericIdx < classGenericArgs.size) {
-            replaceTable[classGenericArgs[genericIdx].objectId] = classInstArgs[genericIdx]
-            genericIdx++
-        }
-        result = customTy.GetCustomTypeDef().GetFuncIndexInVTable(funcCallType, replaceTable, builder)
-        if (!result.isEmpty()) {
-            return result
-        }
-        for (extendDef in customTy.GetCustomTypeDef().GetExtends()) {
-            replaceTable.clear()
-            let extendedTyGenericArgs = extendDef.GetExtendedType().getOrThrow().GetTypeArgs()
-            CJC_ASSERT(classInstArgs.size == extendedTyGenericArgs.size)
-            var typeIdx: Int64 = 0
-            while (typeIdx < classInstArgs.size) {
-                CollectGenericReplaceTable(extendedTyGenericArgs[typeIdx], classInstArgs[typeIdx], replaceTable)
-                typeIdx++
-            }
-            result = extendDef.GetFuncIndexInVTable(funcCallType, replaceTable, builder)
-            if (!result.isEmpty()) {
-                return result
-            }
-        }
-    } else {
-        let empty = HashMap<Int64, Type>()
-        let extendDefs = root.GetExtends(builder)
-        CJC_ASSERT(!extendDefs.isEmpty())
-        for (extendDef in extendDefs) {
-            result = extendDef.GetFuncIndexInVTable(funcCallType, empty, builder)
-            if (!result.isEmpty()) {
-                break
-            }
-        }
-    }
-    return result
-}
-
-public func TypeIsMatched(type1: Type, type2: Type): Bool {
-    if (type1.GetTypeKind() != type2.GetTypeKind()) {
-        return false
-    }
-    let typeArgs1 = type1.GetTypeArgs()
-    let typeArgs2 = type2.GetTypeArgs()
-    if (typeArgs1.size != typeArgs2.size) {
-        return false
-    }
-    var typeIdx: Int64 = 0
-    while (typeIdx < typeArgs1.size) {
-        if (!TypeIsMatched(typeArgs1[typeIdx], typeArgs2[typeIdx])) {
-            return false
-        }
-        typeIdx++
-    }
-    return true
-}
-
-public func VirMethodTypeIsMatched(type1: FuncType, type2: FuncType): Bool {
-    let type1ParamTypes = type1.GetParamTypes()
-    let type2ParamTypes = type2.GetParamTypes()
-    if (type1ParamTypes.size != type2ParamTypes.size) {
-        return false
-    }
-    var paramIdx: Int64 = 0
-    while (paramIdx < type1ParamTypes.size) {
-        if (!VirMethodParamTypeIsMatched(type1ParamTypes[paramIdx], type2ParamTypes[paramIdx])) {
-            return false
-        }
-        paramIdx++
-    }
-    return VirMethodReturnTypeIsMatched(type1.GetReturnType(), type2.GetReturnType())
-}
-
-public func VirMethodParamTypeIsMatched(type1: Type, type2: Type): Bool {
-    if ((type1.IsGeneric() || type1.IsRef() || type1.IsCJFunc()) &&
-        (type2.IsGeneric() || type2.IsRef() || type2.IsCJFunc())) {
-        return true
-    }
-    return TypeIsMatched(type1, type2)
-}
-
-public func VirMethodReturnTypeIsMatched(type1: Type, type2: Type): Bool {
-    if (type1.IsGeneric() && type2.IsGeneric()) {
-        return true
-    }
-    if ((type1.IsRef() || type1.IsCJFunc()) && (type2.IsRef() || type2.IsCJFunc())) {
-        return true
-    }
-    return TypeIsMatched(type1, type2)
 }
 
 private func ContainsClassDef(values: ArrayList<ClassDef>, classDef: ClassDef): Bool {

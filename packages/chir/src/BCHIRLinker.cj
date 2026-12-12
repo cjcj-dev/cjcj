@@ -97,10 +97,6 @@ public class BCHIRLinker {
         return topBchir
     }
 
-    public func GetGlobalId(name: String): Option<Int64> {
-        return globalIds.get(name)
-    }
-
     public func GetGVARId(name: String): Int64 {
         return globalIds.get(name) ?? -1
     }

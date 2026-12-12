@@ -90,10 +90,6 @@ public open class Type <: Hashable & Equatable<Type> {
         return modal.local == CHIRMode.MUST && !IsCopyable()
     }
 
-    public func IsMaybeLocalRegion(): Bool {
-        return modal.local == CHIRMode.MAYBE && !IsCopyable()
-    }
-
     // Official Type::IsCopyable (Type.cpp:184-226 @63bf237b).
     public func IsCopyable(): Bool {
         if (IsPrimitive() || IsCPointer() || IsCString() || IsVoid() || IsVArray()) {
@@ -154,14 +150,6 @@ public open class Type <: Hashable & Equatable<Type> {
 
     public open func ToString(): String {
         return FormatWithModal(TypeKindName(kind))
-    }
-
-    public open func ToSrcCodeString(): String {
-        return ToString()
-    }
-
-    public func Dump(): Unit {
-        println(ToString())
     }
 
     public func GetTypeKind(): TypeKind {
@@ -230,10 +218,6 @@ public open class Type <: Hashable & Equatable<Type> {
         return IsNominal()
     }
 
-    public func IsClassOrStruct(): Bool {
-        return IsClass() || IsStruct()
-    }
-
     public func IsClassOrArray(): Bool {
         return IsClass() || IsRawArray()
     }
@@ -269,24 +253,8 @@ public open class Type <: Hashable & Equatable<Type> {
             IsCString() || IsFunc()
     }
 
-    public func IsValueOrGenericType(): Bool {
-        return IsValueType() || IsGeneric()
-    }
-
     public func IsReferenceType(): Bool {
         return IsClassOrArray() || IsBox() || IsThis()
-    }
-
-    public open func IsConstant(): Bool {
-        if (!IsTuple()) {
-            return IsInteger() || IsFloat() || IsRune() || IsBoolean() || IsUnit() || IsString()
-        }
-        for (ty in argTys) {
-            if (!ty.IsConstant()) {
-                return false
-            }
-        }
-        return true
     }
 
     public open func IsString(): Bool {
@@ -302,13 +270,6 @@ public open class Type <: Hashable & Equatable<Type> {
     public open func IsAny(): Bool {
         if (let Some(classTy) <- (this as ClassType)) {
             return CheckCustomTypeDefIsExpected(classTy.GetCustomTypeDef(), "std.core", "Any")
-        }
-        return false
-    }
-
-    public open func IsCJFunc(): Bool {
-        if (let Some(funcTy) <- (this as FuncType)) {
-            return funcTy.IsCJFunc()
         }
         return false
     }
@@ -569,12 +530,6 @@ public open class Type <: Hashable & Equatable<Type> {
             }
         }
         return true
-    }
-
-    // Upstream 6e125215 Type.cpp: CanBeInherited.
-    public func CanBeInherited(): Bool {
-        if (let Some(customTy) <- (this as CustomType)) { return customTy.GetCustomTypeDef().CanBeInherited() }
-        return false
     }
 
     public func SatisfyGenericConstraints(genericType: GenericType, builder: CHIRBuilder,
@@ -863,10 +818,6 @@ public class FuncType <: Type {
         return isCFunc
     }
 
-    public override func IsCJFunc(): Bool {
-        return !isCFunc
-    }
-
     public func GetReturnType(): Type {
         return argTys[argTys.size - 1]
     }
@@ -901,20 +852,6 @@ public class FuncType <: Type {
         }
         let funcText = "(" + JoinStrings(params, ", ") + ") -> " + GetReturnType().ToString()
         return FormatWithModal(if (isCFunc) { "CFunc<" + funcText + ">" } else { funcText })
-    }
-
-    public override func ToSrcCodeString(): String {
-        let params = ArrayList<String>()
-        var idx: Int64 = 0
-        while (idx + 1 < argTys.size) {
-            params.add(argTys[idx].ToSrcCodeString())
-            idx++
-        }
-        if (isCFunc && hasVarArg) {
-            params.add("...")
-        }
-        let funcText = "(" + JoinStrings(params, ", ") + ") -> " + GetReturnType().ToSrcCodeString()
-        return if (isCFunc) { "CFunc<" + funcText + ">" } else { funcText }
     }
 
     public override func Hash(): Int64 {
@@ -963,18 +900,6 @@ public class RawArrayType <: BuiltinType {
         return FormatWithModal(prefix + GetElementType().ToString() + suffix)
     }
 
-    public override func ToSrcCodeString(): String {
-        var prefix = ""
-        var suffix = ""
-        var idx: UInt64 = 0u64
-        while (idx < dims) {
-            prefix += "RawArray<"
-            suffix += ">"
-            idx++
-        }
-        return prefix + GetElementType().ToSrcCodeString() + suffix
-    }
-
     public override func Hash(): Int64 {
         var hashVal = HashArgTypes(argTys)
         hashVal = HashValue(hashVal, dims)
@@ -1010,10 +935,6 @@ public class VArrayType <: BuiltinType {
 
     public override func ToString(): String {
         return FormatWithModal("VArray<" + GetElementType().ToString() + ", $" + "${size}" + ">")
-    }
-
-    public override func ToSrcCodeString(): String {
-        return "VArray<" + GetElementType().ToSrcCodeString() + ", $" + "${size}" + ">"
     }
 
     public override func Hash(): Int64 {
@@ -1058,10 +979,6 @@ public class CPointerType <: BuiltinType {
     public override func ToString(): String {
         return FormatWithModal("CPointer<${GetElementType().ToString()}>")
     }
-
-    public override func ToSrcCodeString(): String {
-        return "CPointer<${GetElementType().ToSrcCodeString()}>"
-    }
 }
 
 public class RefType <: Type {
@@ -1089,10 +1006,6 @@ public class RefType <: Type {
     public override func ToString(): String {
         return GetBaseType().ToString() + "&"
     }
-
-    public override func ToSrcCodeString(): String {
-        return GetBaseType().ToSrcCodeString()
-    }
 }
 
 public class BoxType <: Type {
@@ -1107,10 +1020,6 @@ public class BoxType <: Type {
 
     public override func ToString(): String {
         return "Box<${GetBaseType().ToString()}>"
-    }
-
-    public override func ToSrcCodeString(): String {
-        return "Box<${GetBaseType().ToSrcCodeString()}>"
     }
 }
 
@@ -1144,10 +1053,6 @@ public class GenericType <: Type & Equatable<GenericType> {
 
     public func GetSrcCodeIdentifier(): String {
         return srcCodeIdentifier
-    }
-
-    public func SetSrcCodeIdentifier(srcName: String): Unit {
-        srcCodeIdentifier = srcName
     }
 
     func SaveUpperBounds(): () -> Unit {
@@ -1186,10 +1091,6 @@ public class GenericType <: Type & Equatable<GenericType> {
         }
     }
 
-    public func GetInstMemberTypeByPath(path: ArrayList<UInt64>, builder: CHIRBuilder): Type {
-        return GetInstMemberTypeByPathCheckingReadOnly(path, builder)[0]
-    }
-
     public func GetInstMemberTypeByPathCheckingReadOnly(path: ArrayList<UInt64>, builder: CHIRBuilder): (Type, Bool) {
         var concretType: Option<Type> = None
         for (upperBound in GetUpperBounds()) {
@@ -1224,10 +1125,6 @@ public class GenericType <: Type & Equatable<GenericType> {
         return FormatWithModal("Generic-" + name)
     }
 
-    public override func ToSrcCodeString(): String {
-        return srcCodeIdentifier
-    }
-
     public override func Hash(): Int64 {
         var hashVal: Int64 = 0
         hashVal = HashValue(hashVal, name)
@@ -1249,10 +1146,6 @@ public class ThisType <: Type {
 
     public override func ToString(): String {
         return FormatWithModal("This")
-    }
-
-    public override func ToSrcCodeString(): String {
-        return "This"
     }
 }
 
@@ -1584,17 +1477,6 @@ public open class CustomType <: Type {
         return out
     }
 
-    public override func ToSrcCodeString(): String {
-        let args = ArrayList<String>()
-        for (ty in argTys) {
-            args.add(ty.ToSrcCodeString())
-        }
-        if (args.isEmpty()) {
-            return def.GetSrcCodeIdentifier()
-        }
-        return def.GetSrcCodeIdentifier() + "<" + JoinStrings(args, ",") + ">"
-    }
-
     public override func Hash(): Int64 {
         var hashVal = HashArgTypes(argTys)
         hashVal = HashValue(hashVal, def.nodeId)
@@ -1790,71 +1672,6 @@ public func GetAllInstantiatedParentType(cur: ClassType, builder: CHIRBuilder, p
     parents.add(cur)
 }
 
-public func ReplaceRawGenericArgType(ty: Type, replaceTable: HashMap<Int64, Type>): Type {
-    if (replaceTable.isEmpty()) {
-        return ty
-    }
-    if (let Some(genericTy) <- (ty as GenericType)) {
-        if (let Some(instTy) <- replaceTable.get(genericTy.objectId)) {
-            return instTy
-        }
-        return ty
-    }
-    if (let Some(refTy) <- (ty as RefType)) {
-        return RefType(ReplaceRawGenericArgType(refTy.GetBaseType(), replaceTable))
-    }
-    if (let Some(rawArrayTy) <- (ty as RawArrayType)) {
-        return RawArrayType(ReplaceRawGenericArgType(rawArrayTy.GetElementType(), replaceTable),
-            dims: rawArrayTy.GetDims(), modal: ty.GetModalInfo())
-    }
-    if (let Some(varrayTy) <- (ty as VArrayType)) {
-        return VArrayType(ReplaceRawGenericArgType(varrayTy.GetElementType(), replaceTable), varrayTy.size, modal: ty.GetModalInfo())
-    }
-    if (let Some(pointerTy) <- (ty as CPointerType)) {
-        return CPointerType(ReplaceRawGenericArgType(pointerTy.GetElementType(), replaceTable), modal: ty.GetModalInfo())
-    }
-    if (let Some(boxTy) <- (ty as BoxType)) {
-        return BoxType(ReplaceRawGenericArgType(boxTy.GetBaseType(), replaceTable))
-    }
-    if (let Some(tupleTy) <- (ty as TupleType)) {
-        let args = ArrayList<Type>()
-        for (arg in tupleTy.GetTypeArgs()) {
-            args.add(ReplaceRawGenericArgType(arg, replaceTable))
-        }
-        return TupleType(args, modal: ty.GetModalInfo())
-    }
-    if (let Some(funcTy) <- (ty as FuncType)) {
-        let params = ArrayList<Type>()
-        for (param in funcTy.GetParamTypes()) {
-            params.add(ReplaceRawGenericArgType(param, replaceTable))
-        }
-        let retTy = ReplaceRawGenericArgType(funcTy.GetReturnType(), replaceTable)
-        return FuncType(params, retTy, hasVarLenParam: funcTy.HasVarArg(), isCFunc: funcTy.IsCFunc(), modal: ty.GetModalInfo())
-    }
-    if (let Some(structTy) <- (ty as StructType)) {
-        let args = ArrayList<Type>()
-        for (arg in structTy.GetGenericArgs()) {
-            args.add(ReplaceRawGenericArgType(arg, replaceTable))
-        }
-        return StructType(structTy.GetStructDef(), args, modal: ty.GetModalInfo())
-    }
-    if (let Some(classTy) <- (ty as ClassType)) {
-        let args = ArrayList<Type>()
-        for (arg in classTy.GetGenericArgs()) {
-            args.add(ReplaceRawGenericArgType(arg, replaceTable))
-        }
-        return ClassType(classTy.GetClassDef(), args, modal: ty.GetModalInfo())
-    }
-    if (let Some(enumTy) <- (ty as EnumType)) {
-        let args = ArrayList<Type>()
-        for (arg in enumTy.GetGenericArgs()) {
-            args.add(ReplaceRawGenericArgType(arg, replaceTable))
-        }
-        return EnumType(enumTy.GetEnumDef(), args, modal: ty.GetModalInfo())
-    }
-    return ty
-}
-
 public func CreateNewTypeWithArgs(oldType: Type, newArgs: ArrayList<Type>, builder: CHIRBuilder): Type {
     if (newArgs.isEmpty()) {
         return oldType
@@ -2001,70 +1818,6 @@ public func ReplaceRawGenericArgType(ty: Type, replaceTable: HashMap<Int64, (Gen
         newArgs.add(ReplaceRawGenericArgType(argTy, replaceTable, builder))
     }
     return CreateNewTypeWithArgs(ty, newArgs, builder)
-}
-
-private func ReplaceRawGenericArgType(ty: Type, genericParams: ArrayList<GenericType>,
-    genericArgs: ArrayList<Type>): Type {
-    if (genericParams.isEmpty() || genericArgs.isEmpty()) {
-        return ty
-    }
-    if (let Some(genericTy) <- (ty as GenericType)) {
-        var idx: Int64 = 0
-        while (idx < genericParams.size && idx < genericArgs.size) {
-            if (genericTy.IsEqual(genericParams[idx])) {
-                return genericArgs[idx]
-            }
-            idx++
-        }
-        return ty
-    }
-    if (let Some(refTy) <- (ty as RefType)) {
-        return RefType(ReplaceRawGenericArgType(refTy.GetBaseType(), genericParams, genericArgs))
-    }
-    if (let Some(rawArrayTy) <- (ty as RawArrayType)) {
-        return RawArrayType(ReplaceRawGenericArgType(rawArrayTy.GetElementType(), genericParams, genericArgs),
-            dims: rawArrayTy.GetDims(), modal: ty.modal)
-    }
-    if (let Some(varrayTy) <- (ty as VArrayType)) {
-        return VArrayType(ReplaceRawGenericArgType(varrayTy.GetElementType(), genericParams, genericArgs),
-            varrayTy.size, modal: ty.modal)
-    }
-    if (let Some(pointerTy) <- (ty as CPointerType)) {
-        return CPointerType(ReplaceRawGenericArgType(pointerTy.GetElementType(), genericParams, genericArgs), modal: ty.modal)
-    }
-    if (let Some(boxTy) <- (ty as BoxType)) {
-        return BoxType(ReplaceRawGenericArgType(boxTy.GetBaseType(), genericParams, genericArgs))
-    }
-    if (let Some(tupleTy) <- (ty as TupleType)) {
-        return TupleType(ReplaceRawGenericArgTypes(tupleTy.GetTypeArgs(), genericParams, genericArgs), modal: ty.modal)
-    }
-    if (let Some(funcTy) <- (ty as FuncType)) {
-        let params = ReplaceRawGenericArgTypes(funcTy.GetParamTypes(), genericParams, genericArgs)
-        let retTy = ReplaceRawGenericArgType(funcTy.GetReturnType(), genericParams, genericArgs)
-        return FuncType(params, retTy, hasVarLenParam: funcTy.HasVarArg(), isCFunc: funcTy.IsCFunc(), modal: ty.modal)
-    }
-    if (let Some(structTy) <- (ty as StructType)) {
-        return StructType(structTy.GetStructDef(),
-            ReplaceRawGenericArgTypes(structTy.GetGenericArgs(), genericParams, genericArgs), modal: ty.modal)
-    }
-    if (let Some(classTy) <- (ty as ClassType)) {
-        return ClassType(classTy.GetClassDef(),
-            ReplaceRawGenericArgTypes(classTy.GetGenericArgs(), genericParams, genericArgs), modal: ty.modal)
-    }
-    if (let Some(enumTy) <- (ty as EnumType)) {
-        return EnumType(enumTy.GetEnumDef(),
-            ReplaceRawGenericArgTypes(enumTy.GetGenericArgs(), genericParams, genericArgs), modal: ty.modal)
-    }
-    return ty
-}
-
-private func ReplaceRawGenericArgTypes(values: ArrayList<Type>, genericParams: ArrayList<GenericType>,
-    genericArgs: ArrayList<Type>): ArrayList<Type> {
-    let out = ArrayList<Type>()
-    for (value in values) {
-        out.add(ReplaceRawGenericArgType(value, genericParams, genericArgs))
-    }
-    return out
 }
 
 public class StructType <: CustomType {

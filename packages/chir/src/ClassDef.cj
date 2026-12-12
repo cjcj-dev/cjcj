@@ -33,10 +33,6 @@ public class ClassDef <: CustomTypeDef {
         throw IllegalArgumentException("ClassDef requires ClassType")
     }
 
-    public func IsAbstract(): Bool {
-        return TestAttr(Attribute.ABSTRACT)
-    }
-
     public override func IsInterface(): Bool {
         return !isClass
     }
@@ -77,10 +73,6 @@ public class ClassDef <: CustomTypeDef {
             return ty.GetClassDef()
         }
         return None
-    }
-
-    public func HasSuperClass(): Bool {
-        return GetSuperClassDef().isSome()
     }
 
     public func SetSuperClassTy(ty: ClassType): Unit {

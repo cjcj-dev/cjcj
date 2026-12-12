@@ -3,8 +3,6 @@ package cjcj::chir
 import std.collection.*
 import cjcj::utils.CJC_ASSERT
 
-const BYTECODE_CONTENT_MAX: Int64 = 4294967295
-
 public class BCHIRCodePosition {
     public let fileID: Int64
     public let line: Int64
@@ -14,10 +12,6 @@ public class BCHIRCodePosition {
         this.fileID = fileID
         this.line = line
         this.column = column
-    }
-
-    public func ToString(): String {
-        return "${fileID}:${line}:${column}"
     }
 }
 
@@ -78,18 +72,6 @@ public class BCHIRDefinition {
         }
     }
 
-    public func GetByteCode(): ArrayList<Int64> {
-        let out = ArrayList<Int64>()
-        for (cell in bytecode) {
-            out.add(cell)
-        }
-        return out
-    }
-
-    public func GetByteCodeRef(): ArrayList<Int64> {
-        return bytecode
-    }
-
     public func SetNumLVars(num: Int64): Unit {
         numLVars = num
     }
@@ -100,10 +82,6 @@ public class BCHIRDefinition {
 
     public func SetNumArgs(num: Int64): Unit {
         numArgs = num
-    }
-
-    public func GetNumArgs(): Int64 {
-        return numArgs
     }
 
     public func AddMangledNameAnnotation(index: Int64, mangledName: String): Unit {
@@ -120,14 +98,6 @@ public class BCHIRDefinition {
 
     public func GetCodePositionAnnotation(index: Int64): Option<BCHIRCodePosition> {
         return codePositionsAnnotations.get(index)
-    }
-
-    public func GetMangledNamesAnnotations(): HashMap<Int64, String> {
-        return mangledNamesAnnotations
-    }
-
-    public func GetCodePositionsAnnotations(): HashMap<Int64, BCHIRCodePosition> {
-        return codePositionsAnnotations
     }
 
     public func Clone(): BCHIRDefinition {
@@ -256,7 +226,6 @@ public class BCHIR {
     private let sClassTable: HashMap<String, BCHIRSClassInfo> = HashMap<String, BCHIRSClassInfo>()
     private let types: ArrayList<Type> = ArrayList<Type>()
     private let strings: ArrayList<String> = ArrayList<String>()
-    private let stringArrays: ArrayList<InterpreterValue> = ArrayList<InterpreterValue>()
     private let fileNames: ArrayList<String> = ArrayList<String>()
     private var mainMangledName: String = ""
     private let linkedByteCode: BCHIRDefinition = BCHIRDefinition()
@@ -326,10 +295,7 @@ public class BCHIR {
     }
 
     public func GetLinkedByteCode(): BCHIRDefinition { return linkedByteCode }
-    public func Get(index: Int64): Int64 { return linkedByteCode.Get(index) }
-    public func Get8Bytes(index: Int64): Int64 { return linkedByteCode.Get8Bytes(index) }
     public func Set(index: Int64, value: Int64): Unit { linkedByteCode.Set(index, value) }
-    public func SetOp(index: Int64, opCode: OpCode): Unit { linkedByteCode.SetOp(index, opCode) }
     public func Resize(newSize: Int64): Unit { linkedByteCode.Resize(newSize) }
 
     public func AddString(text: String): Int64 {
@@ -350,11 +316,6 @@ public class BCHIR {
         return out
     }
 
-    public func StoreStringArray(array: InterpreterValue): InterpreterValue {
-        stringArrays.add(array.Clone())
-        return InterpreterValue.MakePointer(stringArrays.size - 1)
-    }
-
     public func GetTypes(): ArrayList<Type> {
         let out = ArrayList<Type>()
         for (ty in types) { out.add(ty) }
@@ -364,13 +325,6 @@ public class BCHIR {
     public func AddType(ty: Type): Int64 {
         types.add(ty)
         return types.size - 1
-    }
-
-    public func GetTypeAt(index: Int64): Option<Type> {
-        if (index < 0 || index >= types.size) {
-            return None
-        }
-        return types[index]
     }
 
     public func AddFunction(mangledName: String, definition: BCHIRDefinition): Unit {
@@ -407,17 +361,10 @@ public class BCHIR {
         return out
     }
 
-    public func SetFileNames(names: ArrayList<String>): Unit {
-        fileNames.clear()
-        for (name in names) { fileNames.add(name) }
-    }
-
     public func GetNumGlobalVars(): Int64 { return numGlobalVars }
     public func SetNumGlobalVars(num: Int64): Unit { numGlobalVars = num }
     public func SetGlobalInitFunc(name: String): Unit { globalInitFunc = name }
-    public func GetGlobalInitFunc(): String { return globalInitFunc }
     public func SetGlobalInitLiteralFunc(name: String): Unit { globalInitLiteralFunc = name }
-    public func GetGlobalInitLiteralFunc(): String { return globalInitLiteralFunc }
     public func GetMainMangledName(): String { return mainMangledName }
     public func SetMainMangledName(mangledName: String): Unit { mainMangledName = mangledName }
     public func GetMainExpectedArgs(): Int64 { return expectedNumberOfArgumentsByMain }
@@ -449,33 +396,11 @@ public class BCHIR {
         return classTable.contains(id)
     }
 
-    public func SetVtableEntry(classId: Int64, methodId: Int64, index: Int64): Unit {
-        if (!classTable.contains(classId)) {
-            classTable[classId] = BCHIRClassInfo()
-        }
-        if (let Some(info) <- classTable.get(classId)) {
-            info.vtable[methodId] = index
-        }
-    }
-
-    public func SetClassFinalizer(classId: Int64, index: Int64): Unit {
-        if (!classTable.contains(classId)) {
-            classTable[classId] = BCHIRClassInfo()
-        }
-        if (let Some(info) <- classTable.get(classId)) {
-            info.finalizerIdx = index
-        }
-    }
-
     public func GetClassFinalizer(classId: Int64): Int64 {
         if (let Some(info) <- classTable.get(classId)) {
             return info.finalizerIdx
         }
         return 0
-    }
-
-    public func GetClassTable(): HashMap<Int64, BCHIRClassInfo> {
-        return classTable
     }
 
     public func GetDefaultFunctionPointer(kind: BCHIRDefaultFunctionKind): Int64 {
@@ -484,13 +409,6 @@ public class BCHIR {
             return 0
         }
         return defaultFuncPtrs[idx]
-    }
-
-    public func SetDefaultFunctionPointer(kind: BCHIRDefaultFunctionKind, index: Int64): Unit {
-        let idx = BCHIRDefaultFunctionKindIndex(kind)
-        if (idx >= 0 && idx < defaultFuncPtrs.size) {
-            defaultFuncPtrs[idx] = index
-        }
     }
 
     public func GetDefaultFuncPtrs(): ArrayList<Int64> {
@@ -513,22 +431,12 @@ public class BCHIR {
         }
     }
 
-    public func RemoveFunction(name: String): Unit {
-        RemoveNamedDefinition(functions, name)
-    }
-
     public func RemoveGlobalVar(name: String): Unit {
         RemoveNamedDefinition(globalVars, name)
     }
 
     public func RemoveClass(name: String): Unit {
         sClassTable.remove(name)
-    }
-
-    public func RemoveDefinition(name: String): Unit {
-        RemoveFunction(name)
-        RemoveGlobalVar(name)
-        RemoveClass(name)
     }
 }
 

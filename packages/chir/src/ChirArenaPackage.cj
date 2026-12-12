@@ -216,6 +216,8 @@ public class ChirArenaPackage {
 
     public static func BuildFromLegacyPackageParallel(pkg: Package, threadNum: Int64, detachLegacy!: Bool = false,
         context!: Option<CHIRContext> = None): ChirArenaPackage {
+        // Legacy callers still pass a context. Import now owns its type arena.
+        let _ = context
         ArenaRequire(threadNum > 0, "arena import needs at least one worker")
         let types = ChirTypeArena()
         types.ImportPackageDecls(pkg, distinctDefinitions: true)

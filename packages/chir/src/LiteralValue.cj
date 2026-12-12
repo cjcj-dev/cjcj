@@ -25,11 +25,7 @@ public abstract class LiteralValue <: Value {
     }
 
     public func IsNullLit(): Bool { return literalKind == LiteralKind.NULL }
-    public func IsBoolLit(): Bool { return literalKind == LiteralKind.BOOL }
     public func IsIntLit(): Bool { return literalKind == LiteralKind.INT }
-    public func IsFloatLit(): Bool { return literalKind == LiteralKind.FLOAT }
-    public func IsRuneLit(): Bool { return literalKind == LiteralKind.RUNE }
-    public func IsStringLit(): Bool { return literalKind == LiteralKind.STRING }
     public func IsUnitLit(): Bool { return literalKind == LiteralKind.UNIT }
 }
 

@@ -195,7 +195,6 @@ public class InterpreterValue {
     public func GetFloat(): Float64 { return floatContent }
     public func GetBool(): Bool { return boolContent }
     public func GetText(): String { return textContent }
-    public func GetLiteral(): Option<LiteralValue> { return literalContent }
     public func GetClassId(): Int64 { return classId }
     public func GetPointerRootKind(): InterpreterPointerRootKind { return pointerRootKind }
     public func GetPointerIndex(): Int64 { return pointerIndex }

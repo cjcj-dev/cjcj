@@ -29,11 +29,4 @@ public class InterpreterArena {
         return true
     }
 
-    public func Size(): Int64 {
-        return values.size
-    }
-
-    public func Clear(): Unit {
-        values.clear()
-    }
 }

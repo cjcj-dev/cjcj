@@ -7,21 +7,16 @@ public class CHIRBuilder {
     // Pass workers use the shared type interner. The context denies mutable
     // package access for the duration of their callbacks.
     public let context: CHIRContext
-    private var markAsCompileTimeValue: Bool = false
     var bodyMethods: Option<BodyMethodIndex> = None
     private let functionWorker: Bool
-    private let deferPackagePublication: Bool
-    private var pendingDeclarations: ArrayList<Value> = ArrayList<Value>()
     private var allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
     private var allocatedClasses: ArrayList<ClassDef> = ArrayList<ClassDef>()
     private var allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
     private var allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
 
-    public init(context: CHIRContext, deferPackagePublication!: Bool = false,
-        functionWorker!: Bool = false) {
+    public init(context: CHIRContext, functionWorker!: Bool = false) {
         this.context = context
         this.functionWorker = functionWorker
-        this.deferPackagePublication = deferPackagePublication || functionWorker
     }
 
     private func RequirePackageOwner(): Unit {
@@ -30,25 +25,6 @@ public class CHIRBuilder {
 
     public func GetChirContext(): CHIRContext {
         return context
-    }
-
-    public func GetAllCustomTypes(): HashSet<Type> {
-        let result = HashSet<Type>()
-        for ((_, bucket) in context.dynamicAllocatedTys) {
-            for (ty in bucket) {
-                if (let Some(customTy) <- (ty as CustomType)) {
-                    result.add(customTy)
-                }
-            }
-        }
-        for ((_, bucket) in context.constAllocatedTys) {
-            for (ty in bucket) {
-                if (let Some(customTy) <- (ty as CustomType)) {
-                    result.add(customTy)
-                }
-            }
-        }
-        return result
     }
 
     public func GetStructType(packageName: String, name: String,
@@ -182,9 +158,7 @@ public class CHIRBuilder {
         genericTypeParams!: ArrayList<GenericType> = ArrayList<GenericType>()): Function {
         let fn = Function(funcType, GLOBAL_VALUE_PREFIX + identifier, srcCodeIdentifier, rawMangledName, packageName,
             genericTypeParams: genericTypeParams)
-        if (deferPackagePublication) {
-            pendingDeclarations.add(fn)
-        } else {
+        if (!functionWorker) {
             if (let Some(pkg) <- context.GetCurPackage()) { pkg.AddGlobalFunc(fn) }
         }
         return fn
@@ -193,9 +167,7 @@ public class CHIRBuilder {
     public func CreateGlobalVar(ty: Type, identifier: String, srcCodeIdentifier!: String = "",
         rawMangledName!: String = "", packageName!: String = ""): GlobalVar {
         let globalVar = GlobalVar(ty, GLOBAL_VALUE_PREFIX + identifier, srcCodeIdentifier, rawMangledName, packageName)
-        if (deferPackagePublication) {
-            pendingDeclarations.add(globalVar)
-        } else {
+        if (!functionWorker) {
             context.GetCurPackage().getOrThrow().AddGlobalVar(globalVar)
         }
         return globalVar
@@ -216,11 +188,7 @@ public class CHIRBuilder {
     public func CreateBlock(parentGroup: BlockGroup): Block {
         let fn = parentGroup.GetTopLevelFunc() ??
             throw IllegalArgumentException("block parent group has no top-level function")
-        let block = CreateBlock("#${fn.GenerateBlockId()}", parentGroup)
-        if (markAsCompileTimeValue) {
-            block.EnableAttr(Attribute.CONST)
-        }
-        return block
+        return CreateBlock("#${fn.GenerateBlockId()}", parentGroup)
     }
 
     public func SplitBlock(separator: Expression): (Block, Block) {
@@ -279,47 +247,20 @@ public class CHIRBuilder {
         return param
     }
 
-    public func SetCompileTimeValueMark(val: Bool): Unit {
-        markAsCompileTimeValue = val
-    }
-
-    public func GetCompileTimeValueMark(): Bool {
-        return markAsCompileTimeValue
-    }
-
     public func UpdateTypeInCorePackage(): Unit {
         RequirePackageOwner()
         context.SetObjectTy(context.SearchObjectTyInPackage())
         context.SetAnyTy(context.SearchAnyTyInPackage())
     }
 
-    // A lowering worker owns these allocations until its ordered join. Package indices are
-    // immutable during body translation; publication is performed by the joining thread.
-    public func GetUnpublishedValues(): ArrayList<Value> {
-        return pendingDeclarations
-    }
-
-    public func PublishPackageValues(): Unit {
-        RequirePackageOwner()
-        if (!deferPackagePublication) { return }
-        let pkg = context.GetCurPackage().getOrThrow()
-        for (value in pendingDeclarations) {
-            if (let Some(fn) <- (value as Function)) { pkg.AddGlobalFunc(fn) }
-            if (let Some(gv) <- (value as GlobalVar)) { pkg.AddGlobalVar(gv) }
-        }
-    }
-
     func WithReplacementAllocations(replace: () -> Bool): Bool {
         RequirePackageOwner()
-        let previousValues = pendingDeclarations
         let previousStructs = allocatedStructs
         let previousClasses = allocatedClasses
         let previousEnums = allocatedEnums
         let previousExtends = allocatedExtends
-        let previousMark = markAsCompileTimeValue
         var committed = false
         try {
-            pendingDeclarations = ArrayList<Value>()
             allocatedStructs = ArrayList<StructDef>()
             allocatedClasses = ArrayList<ClassDef>()
             allocatedEnums = ArrayList<EnumDef>()
@@ -328,19 +269,16 @@ public class CHIRBuilder {
             return committed
         } finally {
             if (!committed) {
-                pendingDeclarations = previousValues
                 allocatedStructs = previousStructs
                 allocatedClasses = previousClasses
                 allocatedEnums = previousEnums
                 allocatedExtends = previousExtends
-                markAsCompileTimeValue = previousMark
             }
         }
     }
 
     public func MergeAllocatedInstance(): Unit {
         RequirePackageOwner()
-        pendingDeclarations.clear()
         if (!allocatedStructs.isEmpty()) {
             context.GetAllocatedStructs().add(all: allocatedStructs)
             allocatedStructs.clear()
@@ -696,8 +634,7 @@ public class CHIRBuilder {
         let expr = Lambda(funcTy, parent, isLocalFunc: isLocalFunc, identifier: identifier,
             srcCodeIdentifier: srcCodeIdentifier, genericTypeParams: genericTypeParams)
         expr.ConnectOperandsAndGroups()
-        let bg = parent.GetFuncOrLambdaBody().getOrThrow()
-        let res = LocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
+        CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
 

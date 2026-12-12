@@ -2,21 +2,6 @@ package cjcj::chir
 
 import cjcj::utils.CJC_ASSERT
 
-public func BCHIRMangledName(value: Value): String {
-    let identifier = value.GetIdentifier()
-    if (identifier.size > 0) {
-        let first = identifier[0]
-        if (first == b'@' || first == b'%' || first == b'$') {
-            return identifier[1..]
-        }
-    }
-    return identifier
-}
-
-public func BCHIRMangledName(def: CustomTypeDef): String {
-    return def.GetIdentifierWithoutPrefix()
-}
-
 public func BCHIRPrimitiveTypeKindToOpCode(kind: TypeKind): OpCode {
     return match (kind) {
         case TypeKind.TYPE_INT8 => OpCode.INT8
@@ -86,33 +71,6 @@ public func BCHIRBinaryExprKindWithExceptionToOpCode(kind: ExprKind): OpCode {
         case ExprKind.NEG => OpCode.UN_NEG_EXC
         case _ => OpCode.INVALID
     }
-}
-
-public func BCHIRTypeKindCell(ty: Option<Type>): Int64 {
-    if (let Some(valueTy) <- ty) {
-        return TypeKindIndex(valueTy.GetTypeKind())
-    }
-    return TypeKindIndex(TypeKind.TYPE_INVALID)
-}
-
-public func BCHIRTypeKindCell(ty: Type): Int64 {
-    return TypeKindIndex(ty.GetTypeKind())
-}
-
-public func BCHIRClassMangledNameForType(ty: Type): String {
-    if (let Some(classTy) <- (ty as ClassType)) {
-        return BCHIRMangledName(classTy.GetClassDef())
-    }
-    if (let Some(structTy) <- (ty as StructType)) {
-        return BCHIRMangledName(structTy.GetStructDef())
-    }
-    if (let Some(enumTy) <- (ty as EnumType)) {
-        return BCHIRMangledName(enumTy.GetEnumDef())
-    }
-    if (let Some(customTy) <- (ty as CustomType)) {
-        return BCHIRMangledName(customTy.GetCustomTypeDef())
-    }
-    return ty.ToString()
 }
 
 public func BCHIRCellFromUInt64(value: UInt64): Int64 {

@@ -153,78 +153,17 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     public func GetExprKindName(): String { return ExprKindName(kind) }
     public func GetExprMajorKind(): ExprMajorKind { return ExprKindMajor(kind) }
 
-    public func IsApply(): Bool { return kind == ExprKind.APPLY }
-    public func IsTryApply(): Bool { return kind == ExprKind.TRY_APPLY }
-    public func IsBinaryExpr(): Bool { return GetExprMajorKind() == ExprMajorKind.BINARY_EXPR }
     public func IsConstant(): Bool { return kind == ExprKind.CONSTANT }
-    public func IsDebug(): Bool { return kind == ExprKind.DEBUGEXPR }
-    public func IsDynamicDispatch(): Bool { return kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC }
-    public func IsField(): Bool { return kind == ExprKind.FIELD }
-    public func IsFuncCall(): Bool { return kind == ExprKind.APPLY || kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC }
     public func IsTryUnaryExpression(): Bool { return kind == ExprKind.TRY_NEG }
     public func IsTryBinaryExpression(): Bool {
         let index = ExprKindIndex(kind)
         return index >= ExprKindIndex(ExprKind.TRY_ADD) &&
             index <= ExprKindIndex(ExprKind.TRY_RSHIFT)
     }
-    public func IsInvoke(): Bool { return kind == ExprKind.INVOKE }
-    public func IsInvokeStaticBase(): Bool {
-        return kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC
-    }
     public func IsLambda(): Bool { return kind == ExprKind.LAMBDA }
-    public func IsLoad(): Bool { return kind == ExprKind.LOAD }
     public func IsTerminator(): Bool { return GetExprMajorKind() == ExprMajorKind.TERMINATOR }
     public func IsNumericCast(): Bool { return kind == ExprKind.NUMERIC_CAST }
     public func IsTypeCast(): Bool { return (this as TypeCast).isSome() }
-    public func IsUnaryExpr(): Bool { return GetExprMajorKind() == ExprMajorKind.UNARY_EXPR }
-
-    // Canonical Expression.cpp: paired successors exist only on throwing expressions.
-    public func GetSuccessAndErrorBlocks(): (Option<Block>, Option<Block>) {
-        if (IsTryBinaryExpression() || IsTryUnaryExpression() ||
-            kind == ExprKind.TRY_APPLY || kind == ExprKind.TRY_INVOKE ||
-            kind == ExprKind.TRY_INVOKESTATIC || kind == ExprKind.TRY_SPAWN ||
-            kind == ExprKind.TRY_NUMERIC_CAST || kind == ExprKind.TRY_INTRINSIC ||
-            kind == ExprKind.TRY_ALLOCATE || kind == ExprKind.TRY_RAW_ARRAY_ALLOCATE) {
-            return (Some(GetSuccessor(0)), Some(GetSuccessor(1)))
-        }
-        return (None, None)
-    }
-
-    public func IsConstantNull(): Bool {
-        if (let Some(constant) <- (this as Constant)) {
-            return constant.IsNullLit()
-        }
-        return false
-    }
-
-    public func IsConstantBool(): Bool {
-        if (let Some(constant) <- (this as Constant)) {
-            return constant.IsBoolLit()
-        }
-        return false
-    }
-
-    public func IsConstantInt(): Bool {
-        if (let Some(constant) <- (this as Constant)) {
-            return constant.IsIntLit()
-        }
-        return false
-    }
-
-    public func IsConstantFloat(): Bool {
-        if (let Some(constant) <- (this as Constant)) {
-            return constant.IsFloatLit()
-        }
-        return false
-    }
-
-    public func IsConstantString(): Bool {
-        if (let Some(constant) <- (this as Constant)) {
-            return constant.IsStringLit()
-        }
-        return false
-    }
-
     public func HasExceptionBranch(): Bool {
         return kind == ExprKind.TRY_APPLY || kind == ExprKind.TRY_INVOKE ||
             kind == ExprKind.TRY_INVOKESTATIC ||
@@ -308,13 +247,6 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         operandsAndGroupsConnected = true
     }
 
-    public func GetResultType(): Option<Type> {
-        if (let Some(value) <- result) {
-            return value.GetType()
-        }
-        return None
-    }
-
     public func GetParentBlock(): Option<Block> {
         return parent
     }
@@ -346,16 +278,6 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     public func GetParentBlockGroup(): Option<BlockGroup> {
         if (let Some(parentBlock) <- parent) {
             return parentBlock.GetParentBlockGroup()
-        }
-        return None
-    }
-
-    public func GetFuncOrLambdaBody(): Option<BlockGroup> {
-        if (let Some(lambdaExpr) <- (this as Lambda)) {
-            return lambdaExpr.GetBody()
-        }
-        if (let Some(group) <- GetParentBlockGroup()) {
-            return group.GetFuncOrLambdaBody()
         }
         return None
     }
@@ -594,27 +516,6 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         ClearOperandsOnly()
     }
 
-    public func MoveAfter(expr: Expression): Unit {
-        if (let Some(targetBlock) <- expr.GetParentBlock()) {
-            DetachFromBlockOnly()
-            let exprList = targetBlock.GetExpressionsRef()
-            var idx: Int64 = 0
-            while (idx < exprList.size) {
-                if (exprList[idx].nodeId == expr.nodeId) {
-                    exprList.add(this, at: idx + 1)
-                    SetParent(targetBlock)
-                    SetInBlock(true)
-                    if (let Some(terminator) <- (this as Terminator)) {
-                        terminator.UpdateSuccessorPredecessors(targetBlock, true)
-                    }
-                    return
-                }
-                idx++
-            }
-            targetBlock.AppendExpression(this)
-        }
-    }
-
     public func MoveBefore(expr: Expression): Unit {
         if (let Some(targetBlock) <- expr.GetParentBlock()) {
             DetachFromBlockOnly()
@@ -631,18 +532,6 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
             }
             targetBlock.InsertExprIntoHead(this)
         }
-    }
-
-    public func MoveTo(block: Block): Unit {
-        let parentBlock = parent ?? throw IllegalStateException("expression has no parent block")
-        if (IsDebugAssertEnabled()) {
-            CJC_ASSERT(refEq(GetParentBlockGroup().getOrThrow(), block.GetParentBlockGroup().getOrThrow()))
-        }
-        parentBlock.RemoveExprOnly(this)
-        if (let Some(term) <- AsTerminator()) {
-            term.UpdateSuccessorPredecessors(parentBlock, false)
-        }
-        block.AppendExpression(this)
     }
 
     public open func DetachFromBlockOnly(): Unit {
@@ -761,10 +650,6 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
             }
         }
         return out
-    }
-
-    public func Dump(): Unit {
-        println(ToString(0))
     }
 }
 
@@ -923,10 +808,7 @@ public class Constant <: Expression {
         return intLiteral.GetUnsignedVal()
     }
     public func IsNullLit(): Bool { return GetValue().IsNullLit() }
-    public func IsBoolLit(): Bool { return GetValue().IsBoolLit() }
     public func IsIntLit(): Bool { return GetValue().IsIntLit() }
-    public func IsFloatLit(): Bool { return GetValue().IsFloatLit() }
-    public func IsRuneLit(): Bool { return GetValue().IsRuneLit() }
     public func IsSignedIntLit(): Bool {
         if (!IsIntLit()) {
             return false
@@ -939,7 +821,6 @@ public class Constant <: Expression {
         }
         return !IsSignedIntLit()
     }
-    public func IsStringLit(): Bool { return GetValue().IsStringLit() }
     public func IsUnitLit(): Bool { return GetValue().IsUnitLit() }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -982,10 +863,6 @@ public open class AllocateBase <: Expression {
 
     public func GetType(): Type {
         return allocatedType
-    }
-
-    public func SetType(ty: Type): Unit {
-        allocatedType = ty
     }
 
     public override func OperandsToString(): String {
@@ -1262,19 +1139,8 @@ public open class FuncCall <: Expression {
         thisType = ty
     }
 
-    public func ClearThisType(): Unit {
-        thisType = None
-    }
-
     public func GetInstantiatedTypeArgs(): ArrayList<Type> {
         return instantiatedTypeArgs.clone()
-    }
-
-    public func SetInstantiatedTypeArgs(args: ArrayList<Type>): Unit {
-        instantiatedTypeArgs.clear()
-        for (ty in args) {
-            instantiatedTypeArgs.add(ty)
-        }
     }
 
     protected func CallTargetPrefix(): String {
@@ -1310,10 +1176,6 @@ public class Apply <: FuncCall {
 
     public func GetCallee(): Value {
         return GetOperand(0)
-    }
-
-    public func GetInstParentCustomTyOfCallee(builder: CHIRBuilder): Option<Type> {
-        return GetInstParentCustomTypeForApplyCallee(this, builder)
     }
 
     public override func GetArgs(): ArrayList<Value> {
@@ -1399,13 +1261,6 @@ public open class DynamicDispatch <: FuncCall {
         return virtualMethodOffset
     }
 
-    public func GetVirtualMethodOffset(): UInt64 {
-        if (let Some(offset) <- virtualMethodOffset) {
-            return offset
-        }
-        return ComputeUnsetVirtualMethodOffset(GetCallee(), GetMethodName())
-    }
-
     public func GetInstSrcParentCustomTypeOfMethod(builder: CHIRBuilder): ClassType {
         // #275 AutoEnv: codegen CreateOuterTypeInfo only needs a ClassType. Keep before the 09/04 lookup.
         if (let Some(thisTy) <- GetThisType()) {
@@ -1423,10 +1278,6 @@ public open class DynamicDispatch <: FuncCall {
         }
         let parent = GetInstParentCustomTyOfCallee(GetCallee(), GetArgs(), Some(thisTypeDeref), builder).getOrThrow()
         return (parent as ClassType).getOrThrow()
-    }
-
-    public func GetVirtualMethodAttr(): AttributeInfo {
-        return GetCallee().GetAttributeInfo()
     }
 
     protected func DynamicDispatchPrefix(): String {
@@ -1599,10 +1450,6 @@ public class GetRTTIStatic <: Expression {
         return rttiType
     }
 
-    public func SetRTTIType(ty: Type): Unit {
-        rttiType = ty
-    }
-
     public override func OperandsToString(): String {
         return rttiType.ToString()
     }
@@ -1624,8 +1471,6 @@ public open class TypeCast <: Expression {
     }
 
     public func GetSourceValue(): Value { return GetOperand(0) }
-    public func GetSourceType(): Option<Type> { return GetSourceValue().GetType() }
-    public func GetTargetType(): Option<Type> { return GetResultType() }
 }
 
 public open class NumericCastBase <: TypeCast {
@@ -1695,10 +1540,6 @@ public class InstanceOf <: Expression {
 
     public func GetType(): Type {
         return testedType
-    }
-
-    public func SetTestedType(ty: Type): Unit {
-        testedType = ty
     }
 
     public override func OperandsToString(): String {
@@ -1779,16 +1620,6 @@ public class Tuple <: Expression {
 
     public func GetElementValues(): ArrayList<Value> {
         return GetOperands()
-    }
-
-    public func GetElementTypes(): ArrayList<Type> {
-        let out = ArrayList<Type>(0)
-        for (value in GetElementValues()) {
-            if (let Some(valueTy) <- value.GetType()) {
-                out.add(valueTy)
-            }
-        }
-        return out
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -1895,10 +1726,6 @@ public open class RawArrayAllocateBase <: Expression {
         return elementType
     }
 
-    public func SetElementType(ty: Type): Unit {
-        elementType = ty
-    }
-
     public override func OperandsToString(): String {
         return elementType.ToString() + ", " + GetSize().GetIdentifier()
     }
@@ -1929,10 +1756,6 @@ public class RawArrayLiteralInit <: Expression {
 
     public func GetRawArray(): Value {
         return GetOperand(0)
-    }
-
-    public func GetSize(): Int64 {
-        return GetNumOfOperands() - 1
     }
 
     public func GetElements(): ArrayList<Value> {
@@ -1984,10 +1807,6 @@ public class RawArrayInitByValue <: Expression {
 public class `VArray` <: Expression {
     public init(elements: ArrayList<Value>, parent: Option<Block>) {
         super(ExprKind.VARRAY, elements, parent)
-    }
-
-    public func GetSize(): Int64 {
-        return GetNumOfOperands()
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -2066,13 +1885,6 @@ public class Intrinsic <: Expression {
         return instantiatedTypeArgs.clone()
     }
 
-    public func SetInstantiatedTypeArgs(args: ArrayList<Type>): Unit {
-        instantiatedTypeArgs.clear()
-        for (ty in args) {
-            instantiatedTypeArgs.add(ty)
-        }
-    }
-
     public func GetArgs(): ArrayList<Value> {
         return GetOperands()
     }
@@ -2123,10 +1935,6 @@ public class Debug <: Expression {
 public open class SpawnBase <: Expression {
     private var executeClosure: Option<Function> = None
 
-    protected init(kind: ExprKind, operands: ArrayList<Value>, successors: ArrayList<Block>, parent: Option<Block>) {
-        super(kind, parent, values: operands, successors: successors)
-    }
-
     protected init(kind: ExprKind, value: Value, parent: Option<Block>) {
         super(kind, value, parent)
     }
@@ -2154,26 +1962,8 @@ public open class SpawnBase <: Expression {
         return None
     }
 
-    public func IsExecuteClosure(): Bool {
-        return executeClosure.isSome()
-    }
-
     public func SetExecuteClosure(fn: Function): Unit {
         executeClosure = fn
-    }
-
-    public func GetFuture(): Value {
-        if (IsExecuteClosure()) {
-            throw IllegalStateException("spawn future is unavailable for execute closure")
-        }
-        return GetOperand(0)
-    }
-
-    public func GetClosure(): Value {
-        if (!IsExecuteClosure()) {
-            throw IllegalStateException("spawn closure is unavailable without execute closure")
-        }
-        return GetOperand(0)
     }
 
     public func GetExecuteClosure(): Option<Function> {
@@ -2296,19 +2086,11 @@ public open class ForIn <: Expression {
         AppendBlockGroup(latch)
         AppendBlockGroup(cond)
     }
-
-    public open func GetExecutionOrder(): ArrayList<BlockGroup> {
-        return ArrayList<BlockGroup>(0)
-    }
 }
 
 public class ForInRange <: ForIn {
     public init(inductionVar: Value, loopCondVar: Value, parent: Option<Block>) {
         super(ExprKind.FORIN_RANGE, inductionVar, loopCondVar, parent)
-    }
-
-    public override func GetExecutionOrder(): ArrayList<BlockGroup> {
-        return MakeForInExecutionOrder(GetCond(), GetBody(), GetLatch())
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -2353,10 +2135,6 @@ public class ForInIter <: ForIn {
         super(ExprKind.FORIN_ITER, inductionVar, loopCondVar, parent)
     }
 
-    public override func GetExecutionOrder(): ArrayList<BlockGroup> {
-        return MakeForInExecutionOrder(GetLatch(), GetCond(), GetBody())
-    }
-
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
         let parentGroup = parent.GetParentBlockGroup() ??
             throw IllegalArgumentException("for-in clone requires parent block group")
@@ -2397,10 +2175,6 @@ public class ForInIter <: ForIn {
 public class ForInClosedRange <: ForIn {
     public init(inductionVar: Value, loopCondVar: Value, parent: Option<Block>) {
         super(ExprKind.FORIN_CLOSED_RANGE, inductionVar, loopCondVar, parent)
-    }
-
-    public override func GetExecutionOrder(): ArrayList<BlockGroup> {
-        return MakeForInExecutionOrder(GetBody(), GetCond(), GetLatch())
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -2487,15 +2261,7 @@ public class Lambda <: Expression {
         return funcTy
     }
 
-    public func SetFuncType(ty: FuncType): Unit {
-        funcTy = ty
-    }
-
     public func GetIdentifier(): String {
-        return identifier
-    }
-
-    public func GetIdentifierWithoutPrefix(): String {
         return identifier
     }
 
@@ -2533,26 +2299,11 @@ public class Lambda <: Expression {
         AppendBlockGroup(newBody)
     }
 
-    public func GetEntryBlock(): Option<Block> {
-        if (let Some(lambdaBody) <- body) {
-            return lambdaBody.GetEntryBlock()
-        }
-        return None
-    }
-
     public func AddParam(param: Parameter): Unit {
         if (!ContainsParameter(params, param)) {
             params.add(param)
         }
         param.SetOwnerLambda(this)
-    }
-
-    public func GetNumOfParams(): Int64 {
-        return params.size
-    }
-
-    public func GetParam(index: Int64): Parameter {
-        return params[index]
     }
 
     public func GetParams(): ArrayList<Parameter> {
@@ -2591,12 +2342,6 @@ public class Lambda <: Expression {
         if (let Some(lambdaBody) <- body) {
             lambdaBody.ClearBlockGroup()
         }
-        body = None
-        ClearBlockGroups()
-        super.RemoveSelfFromBlock()
-    }
-
-    public func DetachLiftedBodyAndRemoveSelf(): Unit {
         body = None
         ClearBlockGroups()
         super.RemoveSelfFromBlock()
@@ -2669,14 +2414,6 @@ public class Lambda <: Expression {
 private func MakeLambdaGroups(body: BlockGroup): ArrayList<BlockGroup> {
     let groups = ArrayList<BlockGroup>(0)
     groups.add(body)
-    return groups
-}
-
-private func MakeForInExecutionOrder(first: BlockGroup, second: BlockGroup, third: BlockGroup): ArrayList<BlockGroup> {
-    let groups = ArrayList<BlockGroup>(0)
-    groups.add(first)
-    groups.add(second)
-    groups.add(third)
     return groups
 }
 
