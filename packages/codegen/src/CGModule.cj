@@ -595,8 +595,8 @@ public class CGModule {
         if (let Some(mapped) <- localValueMapping.get(chirValue)) {
             return (mapped as CGFunction).getOrThrow()
         }
-        if (useArenaDeclarations && let Some(fn) <- (chirValue as Function) &&
-            let Some(id) <- declarationTypes.BoundFunction(fn)) {
+        let fn = (chirValue as Function).getOrThrow()
+        if (useArenaDeclarations && let Some(id) <- declarationTypes.BoundFunction(fn)) {
             var row = declarationTypes.ReadFunction(id)
             let name = declarationTypes.strings.Lookup(fn.GetIdentifier()) ?? ARENA_INVALID_ID
             if (name != row.name) {
@@ -621,9 +621,6 @@ public class CGModule {
             let ty = CGFunctionType(this, cgCtx, fn, extra)
             let llvmSignature = unsafe { LLVMGlobalGetValueType(raw) }
             ty.BindDeclaredSignature(sig, llvmSignature)
-            if (let Some(abi) <- sig.cABI) {
-                GetCGCFFI().RememberArenaSignature(fn.GetFuncType().getOrThrow(), abi, llvmSignature)
-            }
             let function = CGFunction(raw, ty, fn, this, declared: true)
             AddGenericParamMappings(raw, function, fn, ty)
             functions[raw.toUIntNative()] = function
@@ -632,28 +629,12 @@ public class CGModule {
             return function
         }
         legacyDeclCount++
-        let name = GetCodeGenGlobalName(chirValue)
-        let cgFuncType = CGType.GetOrCreateWithNode(this, chirValue, allowBasePtr: true,
-            forWrapper: forWrapper, forWithTIWrapper: forWithTIWrapper)
-        let functionType = if (let Some(chirType) <- chirValue.GetType()) {
-            if (let Some(funcTy) <- (chirType as FuncType)) {
-                if (funcTy.IsCFunc()) {
-                    GetCGCFFI().GetCFuncType(funcTy)
-                } else if (let Some(functionCGType) <- (cgFuncType as CGFunctionType)) {
-                    functionCGType.GetLLVMFunctionType()
-                } else {
-                    cgFuncType.GetLLVMType()
-                }
-            } else if (let Some(functionCGType) <- (cgFuncType as CGFunctionType)) {
-                functionCGType.GetLLVMFunctionType()
-            } else {
-                cgFuncType.GetLLVMType()
-            }
-        } else if (let Some(functionCGType) <- (cgFuncType as CGFunctionType)) {
-            functionCGType.GetLLVMFunctionType()
-        } else {
-            cgFuncType.GetLLVMType()
-        }
+        let name = GetCodeGenGlobalName(fn)
+        let cgFuncType = (CGType.GetOrCreateWithNode(this, fn, allowBasePtr: true,
+            forWrapper: forWrapper, forWithTIWrapper: forWithTIWrapper) as CGFunctionType).getOrThrow()
+        let funcType = fn.GetFuncType().getOrThrow()
+        let functionType = if (funcType.IsCFunc()) { GetCGCFFI().GetCFuncType(funcType) }
+            else { cgFuncType.GetLLVMFunctionType() }
         let rawFunction = if (let Some(moduleHandle) <- module) {
             GetOrInsertFunctionDeclaration(moduleHandle, name, functionType)
         } else {
@@ -665,80 +646,60 @@ public class CGModule {
         if (forWithTIWrapper) {
             AddFnAttr(rawFunction, THIS_PARAM_HAS_TI_ATTR)
         }
-        if (chirValue.TestAttr(Attribute.NO_INLINE)) {
+        if (fn.TestAttr(Attribute.NO_INLINE)) {
             AddFnAttr(rawFunction, "noinline")
         }
         // Declarations too: a split module may only call another module's copy.
-        if (let Some(throwBoundary) <- (chirValue as Function)) {
-            if (IsColdNoReturnSignature(throwBoundary.TestAttr(Attribute.NO_INLINE),
-                throwBoundary.TestAttr(Attribute.FOREIGN), throwBoundary.GetReturnType())) {
-                AddFnAttr(rawFunction, "noreturn")
-                AddFnAttr(rawFunction, "cold")
-            }
+        if (IsColdNoReturnSignature(fn.TestAttr(Attribute.NO_INLINE), fn.TestAttr(Attribute.FOREIGN), fn.GetReturnType())) {
+            AddFnAttr(rawFunction, "noreturn")
+            AddFnAttr(rawFunction, "cold")
         }
-        if (let Some(functionCGType) <- (cgFuncType as CGFunctionType)) {
-            if (functionCGType.ReceiverHasBasePtr()) {
-                AddFnStringAttr(rawFunction, STRUCT_MUT_FUNC_ATTR)
-                AddFnStringAttr(rawFunction, THIS_PARAM_HAS_BP)
-            }
+        if (cgFuncType.ReceiverHasBasePtr()) {
+            AddFnStringAttr(rawFunction, STRUCT_MUT_FUNC_ATTR)
+            AddFnStringAttr(rawFunction, THIS_PARAM_HAS_BP)
         }
-        let chirFunc = (chirValue as Function).getOrThrow()
-        let chirLinkage = chirFunc.GetLinkTypeInfo()
-        let hasBody = HasFunctionBody(chirFunc)
+        let chirLinkage = fn.GetLinkTypeInfo()
+        let hasBody = HasFunctionBody(fn)
         if (hasBody) {
-            let markByMD = cgCtx.IsCGParallelEnabled() && !IsCHIRWrapper(chirValue.GetIdentifierWithoutPrefix())
+            let markByMD = cgCtx.IsCGParallelEnabled() && !IsCHIRWrapper(fn.GetIdentifierWithoutPrefix())
             AddLinkageTypeMetadata(rawFunction, CHIRLinkage2LLVMLinkage(chirLinkage), markByMD)
         } else if (chirLinkage == Linkage.EXTERNAL_WEAK) {
             unsafe { LLVMSetLinkage(rawFunction, LLVMLinkageValue(LLVMLinkage.ExternalWeak)) }
         }
-        let cgFunc = CGFunction(rawFunction, cgFuncType, chirValue, this)
-        AddGenericParamMappings(rawFunction, cgFunc, chirValue, cgFuncType)
-        if (let Some(functionCGType) <- (cgFuncType as CGFunctionType)) {
-            if (let Some(thisTypeInfoIndex) <- functionCGType.GetThisTypeInfoIndex()) {
-                let thisTypeInfoArg = unsafe { LLVMGetParam(rawFunction, UInt32(thisTypeInfoIndex)) }
-                try (nameCString = unsafe { LibC.mallocCString("thisTI") }.asResource()) {
-                    unsafe { LLVMSetValueName2(thisTypeInfoArg, nameCString.value, UIntNative("thisTI".size)) }
-                }
+        let cgFunc = CGFunction(rawFunction, cgFuncType, fn, this)
+        AddGenericParamMappings(rawFunction, cgFunc, fn, cgFuncType)
+        if (let Some(thisTypeInfoIndex) <- cgFuncType.GetThisTypeInfoIndex()) {
+            let thisTypeInfoArg = unsafe { LLVMGetParam(rawFunction, UInt32(thisTypeInfoIndex)) }
+            try (nameCString = unsafe { LibC.mallocCString("thisTI") }.asResource()) {
+                unsafe { LLVMSetValueName2(thisTypeInfoArg, nameCString.value, UIntNative("thisTI".size)) }
             }
         }
-        if (hasBody && chirFunc.IsCFunc()) {
-            SetCFFIStub(chirFunc.IsCFFIWrapper(), chirFunc.GetIdentifier(), rawFunction)
+        if (hasBody && fn.IsCFunc()) {
+            SetCFFIStub(fn.IsCFFIWrapper(), fn.GetIdentifier(), rawFunction)
         }
-        ApplyFunctionABIAttributes(rawFunction, chirValue, cgFuncType)
-        MaybeSetCangjieGC(rawFunction, chirFunc, hasBody)
-        if (let Some(chirType) <- chirValue.GetType()) {
-            if (let Some(funcType) <- (chirType as FuncType)) {
-                if (!funcType.IsCFunc()) {
-                    if (let Some(functionCGType) <- (cgFuncType as CGFunctionType)) {
-                        functionCGType.SetAggregateParamAttributes(rawFunction)
-                        let realArgIndices = functionCGType.GetRealArgIndices()
-                        let chirParamTypes = funcType.GetParamTypes()
-                        var idx: Int64 = 0
-                        while (idx < chirParamTypes.size) {
-                            if (chirParamTypes[idx].IsStruct()) {
-                                AddParamAttr(rawFunction, UInt32(realArgIndices[idx]), "readonly")
-                                AddParamAttr(rawFunction, UInt32(realArgIndices[idx]), "nocapture")
-                            }
-                            idx++
-                        }
-                    }
-                }
+        if (funcType.IsCFunc()) { GetCGCFFI().AddFunctionAttr(funcType, rawFunction) }
+        MaybeSetCangjieGC(rawFunction, fn, hasBody)
+        if (!funcType.IsCFunc()) {
+            cgFuncType.SetAggregateParamAttributes(rawFunction)
+            let realArgIndices = cgFuncType.GetRealArgIndices()
+            let params = funcType.GetParamTypes()
+            for (idx in 0..params.size where params[idx].IsStruct()) {
+                AddParamAttr(rawFunction, UInt32(realArgIndices[idx]), "readonly")
+                AddParamAttr(rawFunction, UInt32(realArgIndices[idx]), "nocapture")
             }
         }
-        if (chirValue.TestAttr(Attribute.NO_SIDE_EFFECT)) {
+        if (fn.TestAttr(Attribute.NO_SIDE_EFFECT)) {
             AddFnAttr(rawFunction, "nounwind")
             AddFnAttr(rawFunction, "readonly")
             AddFnAttr(rawFunction, "willreturn")
         }
         functions[rawFunction.toUIntNative()] = cgFunc
-        localValueMapping[chirValue] = cgFunc
+        localValueMapping[fn] = cgFunc
         return cgFunc
     }
 
-    private func AddGenericParamMappings(rawFunction: LLVMValueRef, cgFunc: CGFunction, chirValue: Value,
-        cgType: CGType): Unit {
-        let fn = (chirValue as Function) ?? return
-        let functionType = (cgType as CGFunctionType) ?? return
+    private func AddGenericParamMappings(rawFunction: LLVMValueRef, cgFunc: CGFunction, fn: Function,
+        functionType: CGFunctionType): Unit {
         let _ = functionType.GetLLVMFunctionType()
         for ((genericTy, paramIdx) in functionType.GetGenericParamIndicesMap()) {
             let typeInfoParam = unsafe { LLVMGetParam(rawFunction, UInt32(paramIdx)) }
@@ -952,25 +913,6 @@ public class CGModule {
         }
     }
 
-    private func ApplyFunctionABIAttributes(rawFunction: LLVMValueRef, chirValue: Value, cgFuncType: CGType): Unit {
-        if (rawFunction.isNull()) {
-            return
-        }
-        if (let Some(functionCGType) <- (cgFuncType as CGFunctionType)) {
-            if (functionCGType.ReceiverHasBasePtr()) {
-                AddFnStringAttr(rawFunction, STRUCT_MUT_FUNC_ATTR)
-                AddFnStringAttr(rawFunction, THIS_PARAM_HAS_BP)
-            }
-            if (let Some(chirType) <- chirValue.GetType()) {
-                if (let Some(funcType) <- (chirType as FuncType)) {
-                    if (funcType.IsCFunc()) {
-                        GetCGCFFI().AddFunctionAttr(funcType, rawFunction)
-                    }
-                }
-            }
-        }
-    }
-
     public func GetOrInsertGlobalVariable(chirGV: GlobalVar): CGValue {
         if (let Some(mappedValue) <- localValueMapping.get(chirGV)) {
             return mappedValue
@@ -982,7 +924,7 @@ public class CGModule {
             throw IllegalArgumentException("global variable has no CHIR type: " + name)
         }
         let cgType = CGType.GetOrCreate(this, chirType)
-        if (useArenaDeclarations && let Some(id) <- declarationTypes.BoundGlobal(chirGV)) {
+        let rawGlobal = if (useArenaDeclarations && let Some(id) <- declarationTypes.BoundGlobal(chirGV)) {
             var row = declarationTypes.ReadGlobal(id)
             let reference = declarationTypes.strings.Lookup(chirGV.GetIdentifier()) ?? ARENA_INVALID_ID
             if (reference != row.name) {
@@ -996,25 +938,21 @@ public class CGModule {
             } else { None }
             let raw = GetArenaLLVMDeclarations().DeclareGlobal(id, row, reference, referenceLinkage: linkage) ??
                 throw IllegalStateException("missing arena global layout for " + name)
-            let value = CGValue(raw, cgType)
-            globalVariables[name] = value
-            localValueMapping[chirGV] = value
             arenaGlobalCount++
-            return value
-        }
-        legacyDeclCount++
-        let globalType = if (let Some(elementType) <- cgType.GetPointeeCGType()) {
-            elementType.GetLLVMType()
+            raw
         } else {
-            cgType.GetLLVMType()
+            legacyDeclCount++
+            let globalType = if (let Some(element) <- cgType.GetPointeeCGType()) {
+                element.GetLLVMType()
+            } else { cgType.GetLLVMType() }
+            let raw = if (let Some(handle) <- module) {
+                GetOrInsertLLVMGlobal(handle, name, globalType)
+            } else { LLVMNullValue() }
+            SetGlobalDeclAttributes(raw, chirGV.GetLinkTypeInfo(), !chirGV.TestAttr(Attribute.IMPORTED) ||
+                chirGV.IsLocalConst(), cgCtx.IsCGParallelEnabled(), cgCtx.GetCompileOptions(),
+                chirGV.TestAttr(Attribute.NON_RECOMPILE))
+            raw
         }
-        let rawGlobal = if (let Some(moduleHandle) <- module) {
-            GetOrInsertLLVMGlobal(moduleHandle, name, globalType)
-        } else {
-            LLVMNullValue()
-        }
-        SetGlobalDeclAttributes(rawGlobal, chirGV.GetLinkTypeInfo(), !chirGV.TestAttr(Attribute.IMPORTED) ||
-            chirGV.IsLocalConst(), cgCtx.IsCGParallelEnabled(), cgCtx.GetCompileOptions(), chirGV.TestAttr(Attribute.NON_RECOMPILE))
         let cgValue = CGValue(rawGlobal, cgType)
         globalVariables[name] = cgValue
         localValueMapping[chirGV] = cgValue
@@ -1358,10 +1296,6 @@ public class CGModule {
         return LLVMTargetDataHandle(LLVMNullTargetData(), owned: false)
     }
 
-    public func CopyDataLayoutString(): String {
-        return GetModuleTargetData().CopyStringRep()
-    }
-
     public func GetPointerSize(addressSpace!: UInt32 = 0u32): UInt32 {
         return GetModuleTargetData().GetPointerSize(addressSpace: addressSpace)
     }
@@ -1409,12 +1343,6 @@ public class CGModule {
     public func ClearLinkNameUsedInMeta(): Unit {
         linkNameUsedInMeta.clear()
         linkNameUsedInMetaHasNul = false
-    }
-    public func IsLinkNameUsedInMeta(linkageName: String): Bool {
-        if (linkNameUsedInMeta.isEmpty()) {
-            CollectLinkNameUsedInMeta()
-        }
-        return linkNameUsedInMeta.contains(linkageName)
     }
     public func GetLinkNamesUsedInMeta(): HashSet<String> {
         if (linkNameUsedInMeta.isEmpty()) {

@@ -9,23 +9,13 @@ import cjcj::chir.GenericType
 import cjcj::chir.Type
 import cjcj::utils.CJC_ASSERT
 
-private class GenericParamIndex {
-    public let chirGenericTy: GenericType
-    public let llvmParamIndex: Int64
-
-    public init(chirGenericTy: GenericType, llvmParamIndex: Int64) {
-        this.chirGenericTy = chirGenericTy
-        this.llvmParamIndex = llvmParamIndex
-    }
-}
-
 public class CGFunctionType <: CGType {
     private var hasSRet: Bool = false
     private var hasBasePtr: Bool = false
     private var llvmFunctionType: Option<LLVMTypeRef> = None
     private let realParamIndices: ArrayList<Int64> = ArrayList<Int64>()
     private let structParamNeedsBasePtr: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
-    private let genericParamIndicesMap: ArrayList<GenericParamIndex> = ArrayList<GenericParamIndex>()
+    private let genericParamIndicesMap = ArrayList<(GenericType, Int64)>()
     private var methodTypeInfoIndex: Option<Int64> = None
     private var staticMethodTypeInfoIndex: Option<Int64> = None
     private let chirFunc: Option<Function>
@@ -132,26 +122,11 @@ public class CGFunctionType <: CGType {
         }
         return out
     }
-    public func GetGenericParamIndex(genericTy: Type): Option<Int64> {
-        Complete()
-        for (item in genericParamIndicesMap) {
-            if (genericTy == item.chirGenericTy) {
-                return Some(item.llvmParamIndex)
-            }
-        }
-        return None
-    }
     public func GetGenericParamIndicesMap(): ArrayList<(GenericType, Int64)> {
         Complete()
-        let out = ArrayList<(GenericType, Int64)>()
-        for (item in genericParamIndicesMap) {
-            out.add((item.chirGenericTy, item.llvmParamIndex))
-        }
-        return out
+        return ArrayList<(GenericType, Int64)>(genericParamIndicesMap)
     }
-    public func GetMethodTypeInfoIndex(): Option<Int64> { Complete(); return methodTypeInfoIndex }
     public func GetOuterTypeInfoIndex(): Option<Int64> { Complete(); return methodTypeInfoIndex }
-    public func GetStaticMethodTypeInfoIndex(): Option<Int64> { Complete(); return staticMethodTypeInfoIndex }
     public func GetThisTypeInfoIndex(): Option<Int64> { Complete(); return staticMethodTypeInfoIndex }
     public func GetParamType(idx: Int64): CGType {
         let types = GetContainedTypes()
@@ -174,29 +149,40 @@ public class CGFunctionType <: CGType {
     func BindDeclaredSignature(sig: ArenaCGFunctionSignature, raw: LLVMTypeRef): Unit {
         llvmFunctionType = raw
         llvmType = if (sig.cFunc) { unsafe { LLVMPointerType(raw, 0) } } else { CGType.GetRefType(cgCtx.GetLLVMContext()) }
+        InitFunctionLayout()
+        CalculateSizeAndAlign()
+        hasSRet = !sig.sret.isNull()
+        if (let Some(abi) <- sig.cABI) {
+            let ty = chirFunc.flatMap({ fn => fn.GetFuncType() }) ?? (chirType as FuncType).getOrThrow()
+            cgMod.GetCGCFFI().RememberArenaSignature(ty, abi, raw)
+            return
+        }
+        BindArgumentIndices(sig)
+    }
+
+    private func InitFunctionLayout(): Unit {
         let layout = GetOrCreateNamedStructType(cgCtx.GetLLVMContext(), "Func.Type")
         if (unsafe { LLVMIsOpaqueStruct(layout) } != 0) {
             let ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgCtx.GetLLVMContext().raw), 0) }
             SetStructTypeBody(layout, ArrayList<LLVMTypeRef>([ptr]))
         }
         layoutType = layout
-        CalculateSizeAndAlign()
-        hasSRet = !sig.sret.isNull()
-        if (!sig.cFunc) {
-            for (idx in sig.realArgs) { realParamIndices.add(Int64(idx)) }
-            for ((idx, contained) in sig.baseParams) { structParamNeedsBasePtr[Int64(idx)] = Int64(contained) }
-            hasBasePtr = !sig.baseParams.isEmpty()
-            var i = instantiatedParamTypes.size
-            if (let Some(fn) <- chirFunc) {
-                i = 0
-                for (param in fn.GetGenericTypeParamsRef()) {
-                    genericParamIndicesMap.add(GenericParamIndex(param, Int64(sig.names[i][0])))
-                    i++
-                }
+    }
+
+    private func BindArgumentIndices(sig: ArenaCGFunctionSignature): Unit {
+        for (idx in sig.realArgs) { realParamIndices.add(Int64(idx)) }
+        for ((idx, contained) in sig.baseParams) { structParamNeedsBasePtr[Int64(idx)] = Int64(contained) }
+        hasBasePtr = !sig.baseParams.isEmpty()
+        var i = instantiatedParamTypes.size
+        if (let Some(fn) <- chirFunc) {
+            i = 0
+            for (param in fn.GetGenericTypeParamsRef()) {
+                genericParamIndicesMap.add((param, Int64(sig.names[i][0])))
+                i++
             }
-            if (methodType) { methodTypeInfoIndex = Int64(sig.names[i][0]); i++ }
-            if (staticMethodType) { staticMethodTypeInfoIndex = Int64(sig.names[i][0]) }
         }
+        if (methodType) { methodTypeInfoIndex = Int64(sig.names[i][0]); i++ }
+        if (staticMethodType) { staticMethodTypeInfoIndex = Int64(sig.names[i][0]) }
     }
 
     public func GetLLVMFunctionType(): LLVMTypeRef {
@@ -226,9 +212,6 @@ public class CGFunctionType <: CGType {
         }
         let raw = sig.LLVMType()
         BindDeclaredSignature(sig, raw)
-        if (let Some(abi) <- sig.cABI) {
-            cgMod.GetCGCFFI().RememberArenaSignature((chirType as FuncType).getOrThrow(), abi, raw)
-        }
         return true
     }
 
@@ -238,15 +221,7 @@ public class CGFunctionType <: CGType {
             cgMod.legacyLayoutCount++
         }
         let funcTy = (chirType as FuncType).getOrThrow()
-        let int8Ty = unsafe { LLVMInt8TypeInContext(cgCtx.GetLLVMContext().raw) }
-        let int8PtrTy = unsafe { LLVMPointerType(int8Ty, 0u32) }
-        let funcLayout = GetOrCreateNamedStructType(cgCtx.GetLLVMContext(), "Func.Type")
-        if (unsafe { LLVMCountStructElementTypes(funcLayout) } == 0u32) {
-            let body = ArrayList<LLVMTypeRef>()
-            body.add(int8PtrTy)
-            SetStructTypeBody(funcLayout, body)
-        }
-        layoutType = funcLayout
+        InitFunctionLayout()
         if (funcTy.IsCFunc()) {
             incompleteCFunc = true
             llvmType = unsafe {
@@ -317,7 +292,7 @@ public class CGFunctionType <: CGType {
         }
         if (let Some(fn) <- chirFunc) {
             for (chirGenericTy in fn.GetGenericTypeParams()) {
-                genericParamIndicesMap.add(GenericParamIndex(chirGenericTy, realArgIdx))
+                genericParamIndicesMap.add((chirGenericTy, realArgIdx))
                 paramLLVMTypes.add(CGType.GetOrCreateTypeInfoPtrType(cgCtx.GetLLVMContext()))
                 realArgIdx++
             }
@@ -339,13 +314,7 @@ public class CGFunctionType <: CGType {
         }
         llvmFunctionType = CGType.GetCodeGenFunctionType(cgCtx.GetLLVMContext(), retLLVMType, paramLLVMTypes,
             variadic: funcTy.HasVarArg())
-        if (let Some(rawFunctionType) <- llvmFunctionType) {
-            if (!funcTy.IsCFunc()) {
-                return CGType.GetRefType(cgCtx.GetLLVMContext())
-            }
-            return unsafe { LLVMPointerType(rawFunctionType, 0u32) }
-        }
-        return LLVMNullType()
+        return CGType.GetRefType(cgCtx.GetLLVMContext())
     }
 
     protected override func GenContainedCGTypes(): Unit {

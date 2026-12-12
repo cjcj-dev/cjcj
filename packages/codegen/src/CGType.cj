@@ -166,7 +166,7 @@ public open class CGType {
     protected var typeInfo: Option<LLVMValueRef> = None
     protected var typeTemplate: Option<LLVMValueRef> = None
     private var containedGenerated: Bool = false
-    private var cgGenericKind: CGGenericKind
+    private let cgGenericKind: CGGenericKind
 
     public init(cgMod: CGModule, cgCtx: CGContext, chirType: Type, cgTypeKind!: CGTypeKind = CGTypeKind.OTHERS) {
         this.cgMod = cgMod
@@ -213,8 +213,6 @@ public open class CGType {
 
     func GetCGModule(): CGModule { return cgMod }
     public func GetOriginal(): Type { return chirType }
-    public func IsFloatType(): Bool { return chirType.IsFloat() }
-    public func IsBooleanType(): Bool { return chirType.IsBoolean() }
 
     public func IsPointerType(addrSpace!: UInt32 = 0u32): Bool {
         if (chirType.IsRef()) {
@@ -282,8 +280,6 @@ public open class CGType {
         CJC_ASSERT(!elementType.isNull())
         return unsafe { LLVMGetTypeKind(elementType) } == LLVM_FUNCTION_TYPE_KIND
     }
-    public func IsCGEnum(): Bool { return cgTypeKind == CGTypeKind.CG_ENUM }
-    public func IsCGRef(): Bool { return cgTypeKind == CGTypeKind.CG_REF }
     public func IsCGFunction(): Bool { return cgTypeKind == CGTypeKind.CG_FUNCTION }
     public func IsCGTI(): Bool { return cgTypeKind == CGTypeKind.CG_TI }
     public func IsLoadablePtrType(): Bool {
@@ -617,63 +613,12 @@ public open class CGType {
         return GetRefTypeOf(chirBuilder, chirBuilder.context.GetInt8Ty())
     }
 
-    public static func GetObjectCGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetObjectTy().getOrThrow())
-    }
-
-    public static func GetInt8CGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetInt8Ty())
-    }
-
-    public static func GetInt8PtrCGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, CGType.GetRefTypeOfCHIRInt8(cgMod.GetCGContext().GetCHIRBuilder()))
-    }
-
-    public static func GetInt16CGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetInt16Ty())
-    }
-
-    public static func GetInt32CGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetInt32Ty())
-    }
-
     public static func GetInt64CGType(cgMod: CGModule): CGType {
         return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetInt64Ty())
     }
 
-    public static func GetIntNativeCGType(cgMod: CGModule): CGType {
-        if (cgMod.GetCGContext().GetCompileOptions().target.Is32BitPointer()) {
-            return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetInt32Ty())
-        }
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetInt64Ty())
-    }
-
-    public static func GetUInt8CGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetUInt8Ty())
-    }
-
-    public static func GetUInt16CGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetUInt16Ty())
-    }
-
     public static func GetUInt32CGType(cgMod: CGModule): CGType {
         return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetUInt32Ty())
-    }
-
-    public static func GetUInt64CGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetUInt64Ty())
-    }
-
-    public static func GetFloat16CGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetFloat16Ty())
-    }
-
-    public static func GetFloat32CGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetFloat32Ty())
-    }
-
-    public static func GetFloat64CGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetFloat64Ty())
     }
 
     public static func GetUnitCGType(cgMod: CGModule): CGType {
@@ -686,10 +631,6 @@ public open class CGType {
 
     public static func GetZeroSizedCGType(cgMod: CGModule): CGType {
         return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().GetZeroSizedTy())
-    }
-
-    public static func GetBoolCGType(cgMod: CGModule): CGType {
-        return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetBoolTy())
     }
 
     public static func GetCStringCGType(cgMod: CGModule): CGType {

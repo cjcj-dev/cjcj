@@ -53,12 +53,6 @@ public func GetOrInsertCodeGenGlobal(cgMod: CGModule, globalName: String, global
     return GetOrInsertLLVMGlobal(moduleHandle, globalName, globalType)
 }
 
-public func GetOrCreateTypeInfoGlobal(cgMod: CGModule, chirTy: Type, genericKind: CGGenericKind): LLVMValueRef {
-    let typeInfo = DeclareTypeInfoGlobal(cgMod, chirTy, genericKind)
-    DefineTypeInfoGlobalIfNeeded(cgMod, chirTy, typeInfo)
-    return typeInfo
-}
-
 public func DeclareTypeInfoGlobal(cgMod: CGModule, chirTy: Type, genericKind: CGGenericKind): LLVMValueRef {
     let typeInfoTy = CGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
     let typeInfoName = TypeInfoGlobalName(cgMod, chirTy)
@@ -409,15 +403,7 @@ public func RedefineTypeInfoGlobal(cgMod: CGModule, chirTy: Type): Unit {
     if (IsGenericRelatedCustomType(chirTy)) {
         return
     }
-    if (cgMod.GetLLVMModule().isSome()) {
-        let initializer = BuildConcreteTypeInfoInitializer(cgMod, chirTy, typeInfo, typeInfoTy)
-        unsafe {
-            LLVMSetInitializer(typeInfo, initializer)
-            SetConcreteTypeInfoLinkage(cgMod, typeInfo, chirTy)
-        }
-        LLVMSetGlobalStringMetadata(cgMod.GetLLVMContext(), typeInfo, GC_TYPE_META_NAME,
-            GetLayoutMetadataName(cgMod, chirTy))
-    }
+    SetConcreteTypeInfoInitializer(cgMod, chirTy, typeInfo, typeInfoTy)
 }
 
 private func DefineConcreteTypeInfoIfNeeded(cgMod: CGModule, chirTy: Type, typeInfo: LLVMValueRef,
@@ -455,6 +441,11 @@ private func DefineConcreteTypeInfoIfNeeded(cgMod: CGModule, chirTy: Type, typeI
     if (IsGenericRelatedCustomType(chirTy)) {
         return
     }
+    SetConcreteTypeInfoInitializer(cgMod, chirTy, typeInfo, typeInfoTy)
+}
+
+private func SetConcreteTypeInfoInitializer(cgMod: CGModule, chirTy: Type, typeInfo: LLVMValueRef,
+    typeInfoTy: LLVMTypeRef): Unit {
     if (cgMod.GetLLVMModule().isSome()) {
         let initializer = BuildConcreteTypeInfoInitializer(cgMod, chirTy, typeInfo, typeInfoTy)
         unsafe {
