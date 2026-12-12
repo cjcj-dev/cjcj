@@ -610,7 +610,10 @@ extern "C" void LLVMSelfhostBeginFrontendLoops()
 {
     std::call_once(passesOnce, initializeBackendPasses);
     int count = backendState.load();
-    while (count >= 0 || count == parsing) {
+    for (;;) {
+        // Both terminal states are immutable. Workers skip the passes on failure.
+        if (count == ready || count == failed)
+            return;
         if (count == parsing) {
             std::this_thread::yield();
             count = backendState.load();
@@ -629,6 +632,8 @@ extern "C" void LLVMSelfhostEndFrontendLoops()
 // Each worker owns its module, context and pass managers for the whole call.
 extern "C" void LLVMSelfhostOptimizeFrontendLoops(LLVMModuleRef rawModule)
 {
+    if (backendState.load(std::memory_order_acquire) == failed)
+        return;
     for (auto &function : *unwrap(rawModule))
         optimizeFrontendFunctionLoops(function);
 }
@@ -698,7 +703,12 @@ extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char *
     if (!backendState.compare_exchange_strong(idle, parsing) && idle > 0)
         return backendError(outError, "cannot initialize LLVM options during frontend loop optimization");
     std::call_once(optionsOnce, [&] {
-        auto publish = make_scope_exit([&] { backendState.store(initError.empty() ? ready : failed); });
+        bool succeeded = false;
+        auto publish = make_scope_exit([&] {
+            if (!succeeded)
+                cl::ResetAllOptionOccurrences();
+            backendState.store(succeeded ? ready : failed);
+        });
         args.assign(argv, argv + argc);
         std::vector<const char *> pointers;
         for (const auto &arg : args)
@@ -715,8 +725,9 @@ extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char *
             return;
         }
         initializeAArch64Passes();
+        succeeded = true;
     });
-    if (!initError.empty())
+    if (backendState.load() == failed)
         return backendError(outError, initError);
     if (!std::equal(args.begin(), args.end(), argv, argv + argc))
         return backendError(outError, "LLVM backend options are fixed at initialization");

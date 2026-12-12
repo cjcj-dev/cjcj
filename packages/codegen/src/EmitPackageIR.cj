@@ -401,7 +401,7 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
     }
 }
 
-private func ShouldOptimizeFrontendLoops(options: GlobalOptions): Bool {
+public func ShouldOptimizeFrontendLoops(options: GlobalOptions): Bool {
     return !options.disableBackendOpt && !options.target.IsWasm() && !options.target.Is32BitPointer() &&
         (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3)
 }
