@@ -20,34 +20,17 @@ import cjcj::utils.FileUtil
 import cjcj::utils.ProfileRecorder
 import cjcj::utils.ProfileRecorderType
 
-public class DriverOptions {
-    public let sourceFiles: ArrayList<String> = ArrayList<String>()
-    public let inputObjs: ArrayList<String> = ArrayList<String>()
-    public let packagePaths: ArrayList<String> = ArrayList<String>()
-    public let importPaths: ArrayList<String> = ArrayList<String>()
-    public let pluginPaths: ArrayList<String> = ArrayList<String>()
-    public let commonPartCjos: ArrayList<String> = ArrayList<String>()
-    public let commonPartChirs: ArrayList<String> = ArrayList<String>()
-    public let bcPackageNames: ArrayList<String> = ArrayList<String>()
-    public let frontendOutputFiles: ArrayList<OptionTempFileInfo> = ArrayList<OptionTempFileInfo>()
-    public let cjoOutputFiles: ArrayList<OptionTempFileInfo> = ArrayList<OptionTempFileInfo>()
-    public let inputLibraryOrder: ArrayList<OptionOrderedInput> = ArrayList<OptionOrderedInput>()
-    public let directBuiltinDependencies: HashSet<String> = HashSet<String>()
-    public let indirectBuiltinDependencies: HashSet<String> = HashSet<String>()
-    public let symbolsNeedLocalized: ArrayList<String> = ArrayList<String>()
-    public let symbolsNeedLocalizedPerPkg: HashMap<String, ArrayList<String>> =
-        HashMap<String, ArrayList<String>>()
-    public var output: String = ""
-    public var executablePath: String = ""
-    public var cangjieHome: String = ""
-    public var moduleSrcPath: String = ""
-    public var inputCjoFile: String = ""
-    public var compilationCachedPath: String = ""
-    public var compilationCachedDir: String = ""
-    public var compilationCachedFileName: String = ""
+// Both the standalone tool and the driver publish results through the option model.
+public open class FrontendOutputs <: OptionBaseGlobalOptions {
     public var incrementalCompileNoChange: Bool = false
+    public prop sourceFiles: ArrayList<String> {
+        get() { return srcFiles }
+    }
 
-    public init() {}
+    public init(output!: String = "") {
+        super()
+        this.output = output
+    }
 
     public func CopyFromOptions(opts: GlobalOptions, incrementalNoChange: Bool): Unit {
         CopyStringList(sourceFiles, opts.srcFiles)
@@ -77,17 +60,18 @@ public class DriverOptions {
     }
 }
 
-public class Driver {
-    public let driverOptions: DriverOptions
-
-    public init(driverOptions!: DriverOptions = DriverOptions()) {
-        this.driverOptions = driverOptions
-    }
-}
+// Compatibility names used by the driver bridge.
+public type DriverOptions = FrontendOutputs
+public type Driver = FrontendExecutionResult
 
 public class FrontendExecutionResult {
     public let exitCode: Int64
     public let driverOptions: DriverOptions
+
+    public init(driverOptions!: DriverOptions = DriverOptions()) {
+        this.exitCode = 0
+        this.driverOptions = driverOptions
+    }
 
     public init(exitCode: Int64, driverOptions!: DriverOptions = DriverOptions()) {
         this.exitCode = exitCode

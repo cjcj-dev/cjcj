@@ -80,74 +80,6 @@ private class PendingMangledDecl {
     }
 }
 
-public enum CompileStage {
-    | LOAD_PLUGINS
-    | PARSE
-    | CONDITION_COMPILE
-    | IMPORT_PACKAGE
-    | MACRO_EXPAND
-    | AST_DIFF
-    | SEMA
-    | DESUGAR_AFTER_SEMA
-    | GENERIC_INSTANTIATION
-    | OVERFLOW_STRATEGY
-    | MANGLING
-    | SAVE_CJO
-    | CHIR
-    | CODEGEN
-    | SAVE_RESULTS
-    | COMPILE_STAGE_NUMBER
-}
-
-public func CompileStageIndex(stage: CompileStage): Int64 {
-    return match (stage) {
-        case CompileStage.LOAD_PLUGINS => 0
-        case CompileStage.PARSE => 1
-        case CompileStage.CONDITION_COMPILE => 2
-        case CompileStage.IMPORT_PACKAGE => 3
-        case CompileStage.MACRO_EXPAND => 4
-        case CompileStage.AST_DIFF => 5
-        case CompileStage.SEMA => 6
-        case CompileStage.DESUGAR_AFTER_SEMA => 7
-        case CompileStage.GENERIC_INSTANTIATION => 8
-        case CompileStage.OVERFLOW_STRATEGY => 9
-        case CompileStage.MANGLING => 10
-        case CompileStage.SAVE_CJO => 11
-        case CompileStage.CHIR => 12
-        case CompileStage.CODEGEN => 13
-        case CompileStage.SAVE_RESULTS => 14
-        case CompileStage.COMPILE_STAGE_NUMBER => 15
-    }
-}
-
-extend CompileStage <: Equatable<CompileStage> {
-    public operator func ==(rhs: CompileStage): Bool {
-        return CompileStageIndex(this) == CompileStageIndex(rhs)
-    }
-
-    public operator func !=(rhs: CompileStage): Bool {
-        return !(this == rhs)
-    }
-}
-
-private func StageFromIndex(idx: Int64): CompileStage {
-    if (idx == 0) { return CompileStage.LOAD_PLUGINS }
-    if (idx == 1) { return CompileStage.PARSE }
-    if (idx == 2) { return CompileStage.CONDITION_COMPILE }
-    if (idx == 3) { return CompileStage.IMPORT_PACKAGE }
-    if (idx == 4) { return CompileStage.MACRO_EXPAND }
-    if (idx == 5) { return CompileStage.AST_DIFF }
-    if (idx == 6) { return CompileStage.SEMA }
-    if (idx == 7) { return CompileStage.DESUGAR_AFTER_SEMA }
-    if (idx == 8) { return CompileStage.GENERIC_INSTANTIATION }
-    if (idx == 9) { return CompileStage.OVERFLOW_STRATEGY }
-    if (idx == 10) { return CompileStage.MANGLING }
-    if (idx == 11) { return CompileStage.SAVE_CJO }
-    if (idx == 12) { return CompileStage.CHIR }
-    if (idx == 13) { return CompileStage.CODEGEN }
-    return CompileStage.SAVE_RESULTS
-}
-
 public class CHIRInfo {
     public let optEffectMap: OptEffectStrMap = OptEffectStrMap()
     public let ccTys: HashSet<RealASTStructTy> = HashSet<RealASTStructTy>()
@@ -209,7 +141,7 @@ private class ToBeDestroyInfo {
     public let pkgCtxMap: ArrayList<ASTContext> = ArrayList<ASTContext>(0)
 }
 
-public class CompilerInstance {
+public class CompilerInstance <: CompilerStages {
     public let invocation: CompilerInvocation
     public var cangjieHome: String = ""
     public var cangjieModules: String = ""
@@ -401,44 +333,7 @@ public class CompilerInstance {
     }
 
     public func Compile(stage!: CompileStage = CompileStage.CHIR): Bool {
-        if (!InitCompilerInstance()) {
-            diag.ReportErrorAndWarningCount()
-            return false
-        }
-        let endStageNum = CompileStageIndex(stage)
-        var idx: Int64 = 0
-        var success = true
-        while (idx <= endStageNum) {
-            if (!performStage(StageFromIndex(idx))) {
-                success = false
-                break
-            }
-            idx++
-        }
-        if (invocation.globalOptions.NeedDumpASTToScreen() && idx < CompileStageIndex(CompileStage.MANGLING)) {
-            DumpASTToScreen(GetSourcePackages())
-        }
-        diag.ReportErrorAndWarningCount()
-        return success
-    }
-
-    private func performStage(stage: CompileStage): Bool {
-        if (stage == CompileStage.LOAD_PLUGINS) { return PerformPluginLoad() }
-        if (stage == CompileStage.PARSE) { return PerformParse() }
-        if (stage == CompileStage.CONDITION_COMPILE) { return PerformConditionCompile() }
-        if (stage == CompileStage.IMPORT_PACKAGE) { return PerformImportPackage() }
-        if (stage == CompileStage.MACRO_EXPAND) { return PerformMacroExpand() }
-        if (stage == CompileStage.AST_DIFF) { return PerformIncrementalScopeAnalysis() }
-        if (stage == CompileStage.SEMA) { return PerformSema() }
-        if (stage == CompileStage.DESUGAR_AFTER_SEMA) { return PerformDesugarAfterSema() }
-        if (stage == CompileStage.GENERIC_INSTANTIATION) { return PerformGenericInstantiation() }
-        if (stage == CompileStage.OVERFLOW_STRATEGY) { return PerformOverflowStrategy() }
-        if (stage == CompileStage.MANGLING) { return PerformMangling() }
-        if (stage == CompileStage.SAVE_CJO) { return PerformCjoSaving() }
-        if (stage == CompileStage.CHIR) { return PerformCHIRCompilation() }
-        if (stage == CompileStage.CODEGEN) { return PerformCodeGen() }
-        if (stage == CompileStage.SAVE_RESULTS) { return PerformResultsSaving() }
-        return true
+        return RunCompileStages(this, this, stage)
     }
 
     public func PerformPluginLoad(): Bool {
@@ -1684,7 +1579,7 @@ private var astDumpDir: String = ""
 private var astDumpDirInitialized: Bool = false
 private var astDumpFileNum: Int64 = 0
 
-private func DumpASTToScreen(srcPkgs: ArrayList<Package>): Unit {
+func DumpASTToScreen(srcPkgs: ArrayList<Package>): Unit {
     for (pkg in srcPkgs) {
         print(PrintNode(pkg))
     }

@@ -3,14 +3,14 @@ package cjcj::frontend_tool
 import std.collection.*
 import cjcj::frontend.*
 import cjcj::ast.{ASTKindName, Annotation, Attribute, Decl, File, FuncArg, FuncDecl, GenericConstraint,
-    GenericParamDecl, GetImportedItemFullName, Package, PrintNode}
+    GenericParamDecl, GetImportedItemFullName, Package}
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{OutputMode, TempFileInfo, TempFileKind, TempFileManager}
 import cjcj::utils.FileUtil
 import cjcj::utils.ProfileRecorder
 import cjcj::utils.STANDARD_LIBS
 
-public open class DefaultCompilerInstance <: Resource {
+public open class DefaultCompilerInstance <: Resource & CompilerStages {
     public let invocation: CompilerInvocation
     public let diag: DiagnosticEngine
     public let core: CompilerInstance
@@ -58,25 +58,7 @@ public open class DefaultCompilerInstance <: Resource {
     }
 
     public func Compile(stage!: CompileStage = CompileStage.CHIR): Bool {
-        if (!InitCompilerInstance()) {
-            diag.ReportErrorAndWarningCount()
-            return false
-        }
-        let endStageNum = CompileStageIndex(stage)
-        var idx: Int64 = 0
-        var success = true
-        while (idx <= endStageNum) {
-            if (!PerformStage(FrontendToolStageFromIndex(idx))) {
-                success = false
-                break
-            }
-            idx++
-        }
-        if (invocation.globalOptions.NeedDumpASTToScreen() && idx < CompileStageIndex(CompileStage.MANGLING)) {
-            DumpASTToScreen(core.GetSourcePackages())
-        }
-        diag.ReportErrorAndWarningCount()
-        return success
+        return RunCompileStages(core, this, stage)
     }
 
     public open func PerformPluginLoad(): Bool {
@@ -401,43 +383,6 @@ public open class DefaultCompilerInstance <: Resource {
             PreMangleDeclTree(mangler, pkgName, member, seen)
         }
     }
-
-    private func PerformStage(stage: CompileStage): Bool {
-        if (stage == CompileStage.LOAD_PLUGINS) { return PerformPluginLoad() }
-        if (stage == CompileStage.PARSE) { return PerformParse() }
-        if (stage == CompileStage.CONDITION_COMPILE) { return PerformConditionCompile() }
-        if (stage == CompileStage.IMPORT_PACKAGE) { return PerformImportPackage() }
-        if (stage == CompileStage.MACRO_EXPAND) { return PerformMacroExpand() }
-        if (stage == CompileStage.AST_DIFF) { return PerformIncrementalScopeAnalysis() }
-        if (stage == CompileStage.SEMA) { return PerformSema() }
-        if (stage == CompileStage.DESUGAR_AFTER_SEMA) { return PerformDesugarAfterSema() }
-        if (stage == CompileStage.GENERIC_INSTANTIATION) { return PerformGenericInstantiation() }
-        if (stage == CompileStage.OVERFLOW_STRATEGY) { return PerformOverflowStrategy() }
-        if (stage == CompileStage.MANGLING) { return PerformMangling() }
-        if (stage == CompileStage.SAVE_CJO) { return PerformCjoSaving() }
-        if (stage == CompileStage.CHIR) { return PerformCHIRCompilation() }
-        if (stage == CompileStage.CODEGEN) { return PerformCodeGen() }
-        if (stage == CompileStage.SAVE_RESULTS) { return PerformResultsSaving() }
-        return true
-    }
-}
-
-private func FrontendToolStageFromIndex(idx: Int64): CompileStage {
-    if (idx == 0) { return CompileStage.LOAD_PLUGINS }
-    if (idx == 1) { return CompileStage.PARSE }
-    if (idx == 2) { return CompileStage.CONDITION_COMPILE }
-    if (idx == 3) { return CompileStage.IMPORT_PACKAGE }
-    if (idx == 4) { return CompileStage.MACRO_EXPAND }
-    if (idx == 5) { return CompileStage.AST_DIFF }
-    if (idx == 6) { return CompileStage.SEMA }
-    if (idx == 7) { return CompileStage.DESUGAR_AFTER_SEMA }
-    if (idx == 8) { return CompileStage.GENERIC_INSTANTIATION }
-    if (idx == 9) { return CompileStage.OVERFLOW_STRATEGY }
-    if (idx == 10) { return CompileStage.MANGLING }
-    if (idx == 11) { return CompileStage.SAVE_CJO }
-    if (idx == 12) { return CompileStage.CHIR }
-    if (idx == 13) { return CompileStage.CODEGEN }
-    return CompileStage.SAVE_RESULTS
 }
 
 private func ProfiledBool(title: String, subtitle: String, action: () -> Bool): Bool {
@@ -446,12 +391,6 @@ private func ProfiledBool(title: String, subtitle: String, action: () -> Bool): 
         return action()
     } finally {
         recorder.close()
-    }
-}
-
-private func DumpASTToScreen(srcPkgs: ArrayList<Package>): Unit {
-    for (pkg in srcPkgs) {
-        print(PrintNode(pkg))
     }
 }
 

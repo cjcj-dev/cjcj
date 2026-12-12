@@ -2,12 +2,13 @@ package cjcj::driver
 
 import std.collection.*
 import cjcj::basic.{DEFAULT_POSITION, DiagnosticEngine, DiagKindRefactor}
+import cjcj::frontend_tool.FrontendOutputs
 import cjcj::option.{Errorln, GlobalOptions, ID, OptionArgInstance, OutputMode, Warningln}
 
 public let OBFUCATION_LEVEL_MIN: Int64 = 1
 public let OBFUCATION_LEVEL_MAX: Int64 = 9
 
-public class DriverOptions <: GlobalOptions {
+public class DriverOptions <: FrontendOutputs {
     // Explicit --static-std / --dy-std takes precedence over the output default.
     public func IsStaticStdLink(): Bool {
         return linkStaticStd ?? (outputMode != OutputMode.SHARED_LIB)
@@ -30,7 +31,6 @@ public class DriverOptions <: GlobalOptions {
     public var customizedSysroot: Bool = false
     public var useRuntimeRpath: Bool = false
     public var sanitizerEnableRpath: Bool = false
-    public var incrementalCompileNoChange: Bool = false
     public var enableObfAll: Bool = false
     public var enableObfExportSyms: Option<Bool> = None
     public var enableObfLineNumber: Option<Bool> = None
@@ -49,7 +49,7 @@ public class DriverOptions <: GlobalOptions {
     public var obfuscationSeed: Option<Int64> = 0
 
     public init() {
-        super()
+        super(output: "./")
     }
 
     public override func IsObfuscationEnabled(): Bool {
