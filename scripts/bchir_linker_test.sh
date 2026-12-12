@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the BCHIR linker regression with the real compiler shim, in a private
-# build copy. The package's normal link contract is restored on every exit.
+# build copy using the workspace CHIR manifest.
 # Usage: CANGJIE_HOME=<sdk> BCHIR_TEST_CORES=<cores> bash scripts/bchir_linker_test.sh \
 #          <private-source> <target-dir> <evidence-dir> [test-filter]
 set -euo pipefail
@@ -13,33 +13,10 @@ sdk=${CANGJIE_HOME:?CANGJIE_HOME must name the SDK used to build the compiler}
 cores=${BCHIR_TEST_CORES:?BCHIR_TEST_CORES must name the reserved core domain}
 mkdir -p "$evidence_dir" "$evidence_dir/tmp"
 manifest=$source_dir/packages/chir/cjpm.toml
-backup=$(mktemp "$evidence_dir/chir-manifest.XXXXXX")
-cp -p "$manifest" "$backup"
-# Invoked by the EXIT trap below, including the final explicit exit.
-# shellcheck disable=SC2317,SC2329
-restore_manifest() {
-    local rc=$?
-    cp -p "$backup" "$manifest"
-    sha256sum "$manifest" > "$evidence_dir/manifest.after.sha256"
-    cmp "$backup" "$manifest" > "$evidence_dir/manifest.restore.log" 2>&1 || rc=1
-    printf '%s\n' "$rc" > "$evidence_dir/harness.rc"
-    exit "$rc"
-}
-trap restore_manifest EXIT
 sha256sum "$manifest" > "$evidence_dir/manifest.before.sha256"
-
-# This is the existing CHIRRelease test recipe and the product cjc package's
-# actual shim, not a replacement implementation of a missing symbol.
-python3 - "$manifest" <<'PY'
-from pathlib import Path
-import sys
-p = Path(sys.argv[1])
-text = p.read_text()
-expected = ('  link-option = "runtime_shim/cjselfhost_llvmshim.o '
-    '${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"')
-if text.count(expected) != 1:
-    raise SystemExit("expected the CHIR shim/LLVM link-option in the private copy")
-PY
+# The shared shim and per-target LLVM flags now live in separate entries.
+grep -Fq 'link-option = "runtime_shim/cjselfhost_llvmshim.o"' "$manifest"
+grep -Fq '${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++' "$manifest"
 
 export PATH="$sdk/bin:$sdk/tools/bin:$sdk/third_party/llvm/bin:/usr/bin:/bin"
 export LD_LIBRARY_PATH="$sdk/runtime/lib/linux_x86_64_cjnative:$sdk/lib/linux_x86_64_cjnative:$sdk/third_party/llvm/lib:$sdk/tools/lib:/usr/lib/x86_64-linux-gnu"
@@ -71,4 +48,7 @@ if [[ -f "$test_elf" ]]; then
     cp -p "$test_elf" "$evidence_dir/chir-test"
     sha256sum "$evidence_dir/chir-test" > "$evidence_dir/test.sha256"
 fi
+sha256sum "$manifest" > "$evidence_dir/manifest.after.sha256"
+cmp "$evidence_dir/manifest.before.sha256" "$evidence_dir/manifest.after.sha256" || rc=1
+printf '%s\n' "$rc" > "$evidence_dir/harness.rc"
 exit "$rc"

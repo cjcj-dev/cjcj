@@ -30,7 +30,7 @@ failures do not count as this targeted failure.
 For a Cangjie stage1 host, use the bootstrap host/target split: the compiler
 process uses its official host runtime and std, while `CANGJIE_HOME` and the
 compiler-relative macro runtime point to the matching coloured target SDK.
-Validate the target std/runtime pair with `ci/bootstrap/std_runtime_colour.py`.
+Use the std and runtime from the same SDK build.
 An official-runtime-only host can reach the unrelated macro initialization
 failure tracked by cjcj#258; do not interpret that process failure as this test's
 expected red result. The qualified red result is compilation rc=0 followed by

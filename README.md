@@ -4,7 +4,7 @@
 
 ## 状态
 
-v0.0.1（预发布）。编译器已能编译自身源码，与官方编译器的字节级一致性比对在 CI 中持续运行。
+v0.0.1（预发布）。编译器已能编译自身源码。CI 执行构建、SDK 冒烟测试与工作区包测试。
 
 支持平台：Linux x64、Linux aarch64、macOS x64、macOS arm64、Windows x64。
 
@@ -14,24 +14,40 @@ v0.0.1（预发布）。编译器已能编译自身源码，与官方编译器�
 校验后解压。压缩包是一套可重定位的完整 SDK，自带运行时与标准库：
 
 ```sh
-tar xf cjcj-0.0.1-linux-x64.tar.gz
-source cjcj-0.0.1-linux-x64/envsetup.sh
+mkdir -p cangjie
+tar xf cjcj-0.0.1-linux-x64.tar.gz --strip-components=1 -C cangjie
+source cangjie/envsetup.sh
 cjc hello.cj -o hello
 ```
 
-Windows 解压后直接使用 `bin\cjc.exe`。
+Windows 解压后在 SDK 根目录用 cmd 运行 `call envsetup.bat`，或在 PowerShell 中运行
+`. .\envsetup.ps1`，再执行 `cjc --version`。
 
 ## 从源码构建
 
-需要官方仓颉 SDK 与 Node.js。完整步骤以 CI 为准（`.github/workflows/ci.yml`），最小路径：
+在 Linux x64 上，下载 Prepare 工作流的 `ci-sdk-linux-x64` 构件并将其中的
+`ci-sdk.tar.gz` 放到仓库上一级目录。在仓库根目录使用 Node.js 执行与 CI 包测试相同的步骤。
+输出目录 `../current` 需为空。
 
 ```sh
-npx --yes zx@8 ci/setup_sdk.mjs   # 安装并配置官方 SDK
-node build/sdk/producers/release/trimpath.mjs .     # 发布构建裁剪本次源码根路径
-cjpm build                        # 构建编译器
+node build/setup.mjs deps --platform linux-x64 --mode full
+mkdir -p ../prepared
+node build/setup.mjs unpack --archive ../ci-sdk.tar.gz --dir ../prepared --sdk-root cangjie
+node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current
+node build/test-sdk.mjs --sdk ../current --mode packages
 ```
 
-调试构建先运行 `node build/sdk/producers/release/trimpath.mjs . --debug`，再运行 `cjpm build -g`，以保留源码位置。
+五平台原生工具链与引导 SDK 的构建见 [Prepare](.github/workflows/prepare.yml)，
+编译器分阶段自举和冒烟测试见 [CI](.github/workflows/ci.yml)。
+
+## 测试
+
+```sh
+python3 tests/run.py --list
+node --test tests/sdk_build/*.test.mjs
+```
+
+独立回归、差分语料、平台要求与夹具对应关系见[测试索引](tests/README.md)。
 
 ## 文档
 

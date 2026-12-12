@@ -38,3 +38,11 @@ the definition with `--compile-macro`, compile the use with its output directory
 as `--import-path`, then execute the resulting ELF under the target runtime.
 Success requires all three rc values to be zero and `MACRO_VALUE_ASSERT value=42`.
 A failure before that assertion is not a successful integration test.
+
+The `stack/` consumer checks the default and overridden coroutine stack sizes
+passed to a native `InitCJRuntime` by the macro package's `CallRuntime`.
+Run `python3 tests/run.py macro_stack "$OUT"` with cjpm, a C compiler and
+the matching workspace shim available. Set `CJCJ_LLVM_SHIM_O` and
+`CJCJ_RUNTIME_CONFIG_O` for objects outside the default `runtime_shim/`
+directory. The probe reads the 64-bit trailing
+record offsets checked by `RuntimeParamABITest.NativeTrailingRecordsRemainAligned`.

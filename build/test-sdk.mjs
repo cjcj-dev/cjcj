@@ -47,8 +47,9 @@ const smokeSources = {
     'class Box<T> {\n    let v: T\n    init(x: T) { v = x }\n    func get(): T { v }\n}\n\nfunc firstOf<T>(xs: Array<T>): T { xs[0] }\n\nmain(): Int64 {\n    let b = Box<Int64>(42)\n    let s = Box<String>("hi")\n    println("${b.get()} ${s.get()} ${firstOf<Int64>([7, 8, 9])}")\n    return 0\n}',
   '03_closures.cj':
     'func adder(n: Int64): (Int64) -> Int64 { { x => x + n } }\n\nmain(): Int64 {\n    let add5 = adder(5)\n    var acc = 0\n    let nums = [1, 2, 3, 4]\n    for (x in nums) { acc += add5(x) }\n    println(acc)\n    return 0\n}',
-  '04_iface_enum.cj':
-    'interface Shape { func area(): Float64 }\n\nclass Circle <: Shape {\n    let r: Float64\n    init(r: Float64) { this.r = r }\n    public func area(): Float64 { 3.14 * r * r }\n}\n\nenum Tree { Leaf | Node(Int64, Tree, Tree) }\n\nfunc sum(t: Tree): Int64 {\n    match (t) {\n        case Leaf => 0\n        case Node(v, l, r) => v + sum(l) + sum(r)\n    }\n}\n\nmain(): Int64 {\n    let c: Shape = Circle(2.0)\n    let t = Tree.Node(1, Tree.Node(2, Tree.Leaf, Tree.Leaf), Tree.Leaf)\n    println("${c.area()} ${sum(t)}")\n    return 0\n}',
+  '04_iface_enum.cj': sync.readFileSync(
+    path.join(repo, 'tests/bchir_constant/ordinary/04_iface_enum.cj'), 'utf8',
+  ),
   '05_ffi.cj':
     'foreign func abs(i: Int32): Int32\n\nmain(): Int64 {\n    unsafe { println(abs(-7)) }\n    return 0\n}',
   'macro_demo/app/main.cj':

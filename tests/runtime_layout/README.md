@@ -1,13 +1,13 @@
-Run `ci/test-codegen-runtime-layout.sh COMPILER HOST_SDK PAIRED_LIBLLVM LLVM_REPO RUNTIME_REPO OUTPUT`.
-The compiler must be the real candidate product; the runner copies it into a private
-`cjc-frontend` entry. Bootstrap stage0 runs this on Linux x64, including seed cache hits. The two source repositories
-must contain the commits named by the pins. The host SDK supplies its matching runtime
-and std; the paired LLVM library must both produce and read the bitcode.
+# Runtime layout fixtures
+
+Use the candidate's `cjc-frontend` with the paired host SDK, LLVM library
+and runtime sources from the pinned revisions. Inspect the emitted bitcode
+with that LLVM build.
 
 The object fixture compiles with debug information to reach boxed parameter stores.
 The array fixture compiles together with the pinned std.core sources, because RawArray
 is registered only for that package (TypeChecker.cj:1427). No compiler implementation
-is rebuilt into the verifier. The verifier calls LLVM's C API on the resulting bitcode.
+is rebuilt into the verifier. Use LLVM's C API on the resulting bitcode.
 Presence and value assertions are independent. Missing witnesses are failures.
 
 This checks frontend IR and numeric layout, not target execution or runtime build

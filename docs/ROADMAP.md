@@ -30,7 +30,7 @@ cjcj 的编译器主线复刻与自举闭环已经完成。后续工作不再以
 | 结构化差分资产 | 18 例：12 个多包/import、3 个宏包、3 个增量双轮 case |
 | 发布 | v0.0.1 已公开为 pre-release，5 个平台、每个平台 SDK 包及 SHA-256，共 10 个发布产物 |
 | 性能 | Goal-2 权威比值 4.28x（旗开）/4.29x（旗关），同箱同窗 N=5 中位数 |
-| 构建编排 | 仓内 `build/` 与 CI 使用 zx 8 的 `.mjs` 脚本；早期 Python 编排器已删除 |
+| 构建编排 | 仓内 `build/` 与 CI 使用 Node.js，部分独立测试使用 zx 8 |
 
 ## R1：v0.0.2 发布准备
 
@@ -47,7 +47,7 @@ v0.0.2 的目标是把已经完成的自举编译器变成可重复验证的多�
 - 发布前冻结 SDK、runtime、LLVM 与 cjpm 的来源 SHA，并在 release 元数据中保留。
 
 验收入口以 `.github/workflows/release.yml` 与
-`.github/workflows/sdk-build.yml` 为准。v0.0.1 是当前公开预发布，v0.0.2
+`.github/workflows/prepare.yml` 为准。v0.0.1 是当前公开预发布，v0.0.2
 仍处于准备阶段。
 
 ## R2：测试从样本门扩展到结构门
@@ -104,15 +104,8 @@ WebAssembly 当前是调研结论，尚未立项。线性内存路线需要重�
 
 ## 验收入口
 
-本地开发和 CI 的权威入口均在仓内：
+从仓库根目录运行 `python3 tests/run.py --list` 查看可执行套件。差分测试需分别指定
+参考和候选工具链。命令、语料及平台要求见[测试索引](../tests/README.md)。
 
-```sh
-cjpm build
-npx --yes zx@8 scripts/difftest.mjs -j 10
-python3 scripts/bcgate.py --self target/release/bin/cjc -j 10
-JOBS=4 CJC_JOBS=1 bash scripts/difftestx_corpus/run.sh
-```
-
-发布构建与完整源码构建分别以 `.github/workflows/release.yml`、
-`.github/workflows/sdk-build.yml` 为准。命令中的并发度是示例，受共享构建环境约束时应显式
-降低外层与编译器内层并发。
+原生构建、日常验证与发布分别见 [Prepare](../.github/workflows/prepare.yml)、
+[CI](../.github/workflows/ci.yml) 和 [Release](../.github/workflows/release.yml)。

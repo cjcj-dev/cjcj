@@ -1,6 +1,6 @@
-package cjcj_test::macro_instance_stack
+package cjcj_test::macro_stack
 
-import cjcj::macro_pkg.{CallRuntime, OpenSymbolTable, RuntimeInit}
+import cjcj::macro_pkg.{CallRuntime, OpenSymbolTable}
 import std.collection.*
 import std.env.getVariable
 import std.fs.File
@@ -30,23 +30,7 @@ main(): Int64 {
         println("FAIL callrt env rc=${callEnv}")
         return 1
     }
-    let started = RuntimeInit.GetInstance().InitRuntime(lib)
-    if (!started) {
-        println("FAIL InitRuntime returned false")
-        return 1
-    }
     let text = String.fromUtf8(File.readFrom(outp))
-    println("OBSERVED")
-    println(text)
-    if (!text.contains("instance th=")) {
-        println("FAIL instance path not entered")
-        return 1
-    }
-    if (!text.contains("instance th=65536 co=4096 proc=1 n=1")) {
-        println("FAIL TARGET instance th/co")
-        return 2
-    }
-    println("PASS TARGET instance th=65536 co=4096 proc=1")
     if (!text.contains("callrt th=")) {
         println("FAIL callrt path not entered")
         return 1

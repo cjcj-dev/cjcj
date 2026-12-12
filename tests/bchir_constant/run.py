@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 
@@ -25,7 +26,10 @@ def main():
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--fixtures', type=Path, default=Path(__file__).parent)
     p.add_argument('--ordinary-dir', type=Path, action='append', default=[])
+    p.add_argument('--verify', action='store_true', help='check the emitted CHIR for each compiler')
     args = p.parse_args()
+    args.out = args.out.resolve()
+    args.sdk = args.sdk.resolve()
     arms = dict(item.split('=', 1) for item in args.arm)
     inputs = [(f, True) for f in sorted(args.fixtures.glob('*.cj'))]
     for directory in args.ordinary_dir:
@@ -47,14 +51,14 @@ def main():
         label = ('core-' if no_prelude else 'ordinary-') + source.stem
         dest = args.out / arm / label
         dest.mkdir(parents=True, exist_ok=True)
-        cmd = [compiler, str(source), '--emit-chir=opt', '--dump-chir',
+        cmd = [str(Path(compiler).resolve()), str(source.resolve()), '--emit-chir=opt', '--dump-chir',
                '--output-type=staticlib', '--jobs', '1', '-o', str(dest / 'output.chir')]
         if no_prelude:
             cmd.append('--no-prelude')
         start = time.monotonic()
         with (dest / 'compile.log').open('w') as log:
             try:
-                rc = subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                rc = subprocess.run(cmd, cwd=dest, env=env, stdout=log, stderr=subprocess.STDOUT,
                                     timeout=180).returncode
             except subprocess.TimeoutExpired:
                 rc = 124
@@ -74,7 +78,9 @@ def main():
             (args.out / 'result.json').write_text(json.dumps(summary, indent=2) + '\n')
     summary['uptime_after'] = subprocess.check_output(['uptime'], text=True)
     (args.out / 'result.json').write_text(json.dumps(summary, indent=2) + '\n')
-    # This collector reports every real exit code; verify.py evaluates the arms.
+    if args.verify:
+        for name in arms:
+            subprocess.run([sys.executable, Path(__file__).with_name('verify.py'), args.out / name], check=True)
 
 
 if __name__ == '__main__':

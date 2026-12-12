@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { repo } from '../../build/common.mjs';
+
+test('test index covers each tracked suite, fixture directory and top-level script', () => {
+  const index = fs.readFileSync(path.join(repo, 'tests/README.md'), 'utf8');
+  const tracked = execFileSync('git', ['ls-files', 'tests', 'test', 'scripts', 'unittests'],
+    { cwd: repo, encoding: 'utf8' });
+  const entries = new Set();
+  for (const file of tracked.trim().split('\n')) {
+    const [area, name, child] = file.split('/');
+    if (child || area === 'scripts') entries.add(name);
+  }
+  const referenced = new Set([...index.matchAll(/`([^`\n]+)`/g)]
+    .map(match => match[1].split('/').at(-1)));
+  assert.deepEqual([...entries].filter(name => !referenced.has(name)), []);
+});
+
+test('documented repository scripts and workflow entry points resolve', () => {
+  const files = ['README.md', 'tests/README.md', ...fs.globSync(
+    ['docs/**/*.md', '.github/workflows/*.yml'], { cwd: repo },
+  )];
+  const script = /(?:\b(?:scripts|tests?|ci|build|runtime_shim|schema)\/|\.github\/workflows\/)[\w*./-]+\.(?:py|mjs|sh|ps1|bat|yml|fbs)\b/g;
+  for (const file of files) {
+    const body = fs.readFileSync(path.join(repo, file), 'utf8');
+    for (const ref of new Set(body.match(script))) {
+      assert.ok(fs.globSync(ref, { cwd: repo }).length, file + ' references missing ' + ref);
+    }
+  }
+});
+
+test('unified runner resolves suites from both test trees and forwards arguments', () => {
+  const runner = path.join(repo, 'tests/run.py');
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  const list = execFileSync(python, [runner, '--list'], { encoding: 'utf8' });
+  for (const row of list.trim().split('\n')) {
+    const [name, entry] = row.split('\t');
+    if (name === 'host' || name === 'sdk_build' || name.startsWith('codegen ')) continue;
+    assert.ok(fs.statSync(path.join(repo, entry)).isFile(), name);
+  }
+  for (const name of ['primitive_loop_codegen', 'fresh_array_fill', 'native_programs', 'bcgate.py']) {
+    assert.ok(list.includes(name + '\t'), name);
+    const help = execFileSync(python, [runner, name, '--help'], { encoding: 'utf8' });
+    assert.match(help, /usage:/);
+  }
+});

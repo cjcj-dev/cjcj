@@ -2,7 +2,7 @@
 set -u
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
-REPO=$(cd "$ROOT/.." && pwd)
+REPO=$(cd "$ROOT/../.." && pwd)
 OFFICIAL_TC=${OFFICIAL_TC:-${CANGJIE_HOME:-/root/.cjv/toolchains/nightly-1.2.0-alpha.20260721165458}}
 SELFHOST_TC=${SELFHOST_TC:-$OFFICIAL_TC}
 OFFICIAL_CJC=${OFFICIAL_CJC:-$OFFICIAL_TC/bin/cjc}

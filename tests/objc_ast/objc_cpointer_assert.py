@@ -92,7 +92,7 @@ def run(work, test_filter):
                diagnostics=[s for s in cp_log.splitlines() if 'error:' in s]))
     neg = (work / 'negative' / 'compiler.log').read_text()
     check('NonCompatible.rejected', rc('negative') == 1 and
-          'param type of Objective-C mirror constructor must be Objective-C compatible' in neg,
+          "parameter type of initializer in '@ObjC' foreign declaration must be Objective-C compatible" in neg,
           dict(rc=rc('negative'), target_diagnostic='must be Objective-C compatible' in neg))
     check('Integer.control', rc('control') == 0 and bool(ast('control')),
           dict(rc=rc('control'), desugar=bool(ast('control'))))
@@ -125,33 +125,47 @@ def run(work, test_filter):
 
     impl_text = ast('impl')
     impl_classes = classes(impl_text)
-    impl_targets = {}
+    # The registry ABI puts a registry ID before the marker in the base
+    # constructor. Public wrappers call the separate registration overloads.
+    registration = {}
+    bases = {}
     for cname in ('PointerImpl', 'PointerImplChild'):
         cls = impl_classes.get(cname)
         fs = functions(cls) if cls else []
-        internal = [f for f in fs if names(params(f))[:1] == ['$obj']]
-        expected = [['$obj', '$mrk', 'pointer'], ['$obj', '$mrk']] if cname == 'PointerImpl' else [['$obj', '$mrk', 'pointer']]
-        actual = [names(params(f)) for f in internal]
-        marker_types = [own_field(params(f)[1], 'ty')[1] if len(params(f)) > 1 else 'missing' for f in internal]
-        check(cname + '.impl_formals', sorted(actual) == sorted(expected) and
-              all(t == 'Struct-NativeObjCIdMarker' for t in marker_types),
-              dict(params=actual, marker_types=marker_types))
-        for fn in internal:
-            impl_targets[ptr(fn)] = fn
-    impl_calls = []
-    for cls in impl_classes.values():
-        for fn in functions(cls):
-            for target in impl_targets:
-                impl_calls.extend(calls_to(fn, target))
-    check('Impl.this_super_actuals', bool(impl_calls) and all(marker_argument(c) for c in impl_calls),
-          [dict(arity=len(args(c)), marker=marker_argument(c)) for c in impl_calls])
+        base = [f for f in fs if names(params(f)) == ['$obj', '$registryId', '$mrk']]
+        overloads = [f for f in fs if names(params(f))[:1] == ['$regData']]
+        expected = [['$regData', 'pointer']]
+        if cname == 'PointerImpl':
+            expected.append(['$regData'])
+        actual = [names(params(f)) for f in overloads]
+        marker = own_field(params(base[0])[2], 'ty') if len(base) == 1 else None
+        check(cname + '.impl_formals', bool(marker) and marker[1] == 'Struct-NativeObjCIdMarker'
+              and sorted(actual) == sorted(expected), dict(params=actual, bases=len(base)))
+        if len(base) == 1:
+            bases[cname] = base[0]
+        for fn in overloads:
+            registration[ptr(fn)] = names(params(fn))
+    base_calls = []
+    if len(bases) == 2:
+        base_calls = calls_to(bases['PointerImplChild'], ptr(bases['PointerImpl']))
+    forwarded = [args(call) for call in base_calls]
+    check('Impl.this_super_actuals', len(forwarded) == 1 and len(forwarded[0]) == 3 and
+          'RefExpr: $registryId {' in forwarded[0][1][1] and
+          'RefExpr: __NATIVE_OBJC_ID_MARKER {' in forwarded[0][2][1],
+          [len(actuals) for actuals in forwarded])
     wrappers = [f for f in nodes(impl_text, 'FuncDecl: CJImpl_ObjC_') if '_init_' in f[0]]
-    check('Impl.wrapper_formals', len(wrappers) == len(impl_targets) and bool(wrappers) and
-          all('$mrk' not in names(params(f)) for f in wrappers), [names(params(f)) for f in wrappers])
-    wrapper_calls = [c for f in wrappers for t in impl_targets for c in calls_to(f, t)]
-    check('Impl.wrapper_actuals', len(wrapper_calls) == len(wrappers) and bool(wrappers) and
-          all(marker_argument(c) for c in wrapper_calls),
-          [dict(arity=len(args(c)), marker=marker_argument(c)) for c in wrapper_calls])
+    signatures = [names(params(f)) for f in wrappers]
+    check('Impl.wrapper_formals', sorted(signatures) == [['$obj'], ['$obj', 'pointer'], ['$obj', 'pointer']],
+          signatures)
+    targets = []
+    for wrapper in wrappers:
+        for target, formals in registration.items():
+            for call in calls_to(wrapper, target):
+                actuals = args(call)
+                if len(actuals) == len(formals) and 'RefExpr: $obj {' in actuals[0][1] and all(
+                        'RefExpr: ' + name + ' {' in arg[1] for name, arg in zip(formals[1:], actuals[1:])):
+                    targets.append(target)
+    check('Impl.wrapper_actuals', len(targets) == 3 and sorted(targets) == sorted(registration), targets)
 
     string_cls = classes(ast('strings')).get('StringMirror')
     string_fs = functions(string_cls) if string_cls else []

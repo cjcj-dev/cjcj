@@ -8,11 +8,11 @@ execution or runtime glue correctness (cjcj#201).
 ```
 CANGJIE_HOME=/absolute/private/sdk \
 LD_LIBRARY_PATH=/absolute/private/sdk/runtime/lib/linux_x86_64_cjnative:/absolute/private/sdk/lib/linux_x86_64_cjnative:/absolute/private/sdk/third_party/llvm/lib \
-  scripts/objc_cpointer_gate.sh /absolute/cjcj-stage1 /absolute/evidence \
+  python3 tests/run.py objc_ast cpointer /absolute/cjcj-stage1 /absolute/evidence \
   '^(CPointer|NonCompatible|Integer|PointerMirror|PointerChild|Mirror)\.'
 ```
 
-The optional third argument selects assertion names with a regular expression;
+The optional filter after the evidence directory selects assertion names with a regular expression;
 omitting it runs every assertion. It does not change the compiler inputs. Each
 fixture runs in parallel with a separate output directory and records the real
 compiler exit status, AST, diagnostics, source hashes and compiler hash. The
@@ -27,7 +27,7 @@ No failing assertion is removed or treated as a success.
 The stub module's generic bodies only make declarations serializable; they are
 never executed as an ObjC runtime. The fixture compiler uses `--emit-chir=raw`.
 
-For fault-injection arms, pass a fourth argument naming the green arm’s `import`
-directory. The runner physically copies those exact modules and hashes them, so
+For fault-injection arms, pass the green arm’s `import` path after the filter.
+The runner physically copies those exact modules and hashes them, so
 only the compiler ELF changes between arms. Without that argument the modules
 are built by the supplied compiler. Each compiler process has its own directory.

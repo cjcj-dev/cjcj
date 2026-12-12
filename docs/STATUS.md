@@ -1,6 +1,6 @@
 # cjcj 当前状态
 
-最后核实：2026-07-25。仓库为 `cjcj-dev/cjcj`，模块名 `cjcj`，主分支 `master`；
+性能和发布数据基于 2026-07-25 的记录。仓库为 `cjcj-dev/cjcj`，模块名 `cjcj`，主分支 `master`；
 编译器发布产物名为 `cjc`。
 
 ## 摘要
@@ -18,7 +18,7 @@ cjcj 是仓颉编写的仓颉编译器，忠实复刻官方 C++ 编译器的 par
 | 公开发布 | **v0.0.1 pre-release**，5 平台的 SDK 包及 SHA-256，共 10 个发布产物 |
 | 下一发布 | **v0.0.2 正在准备** |
 | 性能 | Goal-2 当前权威比值 **4.28x**（旗开）/4.29x（旗关），同箱同窗 N=5 中位数 |
-| 构建编排 | `build/` 与 CI 使用 zx 8 `.mjs`；早期 Python 编排器已删除 |
+| 构建编排 | `build/` 与 CI 直接使用 Node.js，部分独立测试依赖 zx 8 |
 
 自举完成前的部分一致性计数、stage2 崩溃状态和旧性能口径均已过时，不能用于描述当前
 master。
@@ -35,37 +35,41 @@ v0.0.1 已由 GitHub Releases 公开为预发布。release workflow 当前覆盖
 
 每个平台发布一个可重定位 SDK 压缩包和一个同名 `.sha256`。SDK 中的编译器入口是
 `bin/cjc`，Windows 为 `bin/cjc.exe`。工作流定义见 `.github/workflows/release.yml` 与
-`.github/workflows/sdk-build.yml`；v0.0.2 的发布准备继续沿用这五个平台。
+`.github/workflows/prepare.yml`；v0.0.2 的发布准备继续沿用这五个平台。
 
 ## 一致性与测试
 
-默认编译路径以官方 C++ 编译器为 oracle，当前固定基线是 2490 个共享函数全部字节一致。
-bcgate 主要比较单文件语料的逐函数 bitcode，不能替代所有用户可观察面，因此测试分层为：
-
-| 层 | 入口 | 覆盖 |
-|---|---|---|
-| 快速行为差分 | `npx --yes zx@8 scripts/difftest.mjs` | 114 个单文件 compile/run case |
-| 字节一致性 | `python3 scripts/bcgate.py --self <cjc>` | 114 个样本、2490 个共享函数 |
-| 结构化差分 | `scripts/difftestx_corpus/run.sh` | 多包/import、macro package、incremental 双轮重建 |
-| 专项 golden gates | `scripts/*_gate.mjs` | generic、macro、test/mock、诊断、序列化等窄面 |
-| 发布 smoke | `ci/smoke/run_smoke.mjs` | 解包后的编译、链接、运行与宏/包行为 |
-
-结构化语料由 `685f4fa5`（`test: add structural differential corpus`）加入，
-`c2b53c37` 固定外层 `JOBS` 与编译器内层 `CJC_JOBS`。它补充而不替代 114 例快速门。
+[测试索引](../tests/README.md) 列出 CI 入口、独立回归、专用夹具和差分语料。
+从仓库根目录执行 `python3 tests/run.py --list` 可查看各套件的实际入口。
+CI 通过 `build/test-sdk.mjs` 的 `smoke` 与 `packages` 模式验证编译器与工作区包。
+发布打包阶段通过 `installed` 模式验证重定位后的 SDK。历史差分计数见上表。
 
 ## 构建体系
 
-源码构建入口是 `cjpm build`。完整 SDK/source build 的编排已从早期 Python 工具迁移到
-仓内 zx 脚本：
+- `.github/workflows/prepare.yml` 调用 `build/setup.mjs`、`build/build-runtime.mjs` 与
+  `build/build-llvm.mjs` 准备原生依赖，生成原生基础构件和 Linux x64 CI SDK。
+- `.github/workflows/ci.yml` 调用 `build/build-compiler.mjs` 与 `build/build-stdlib.mjs`
+  交替构建编译器和标准库。编译器阶段自行设置 trimpath。
+- `.github/workflows/release.yml` 使用 `build/build-extras.mjs` 构建 stdx、工具与互操作库，
+  通过 `build/package-sdk.mjs` 打包。源码版本固定在 `build/pins.json`。
 
-- `build/cli.mjs`：源码构建 CLI；
-- `build/srcbuild/stages/*.mjs`：compiler、runtime、stdlib、stdx、tools、package、verify；
-- `build/toolchain/*.mjs`：平台依赖、静态库、sccache、MinGW 与 target Python；
-- `.github/workflows/sdk-build.yml`：完整源码构建；
-- `.github/workflows/ci.yml`：日常 master/PR 构建与 smoke。
+### 仓内输入和外部依赖
 
-统一调用 zx 8：`npx --yes zx@8 <script>.mjs`。迁移提交为 `dc5d6fef`；旧 Python
-目录和它的工作流、测试已在同一提交删除。
+`build/lib/sdk-install.mjs` 从 `build/templates/` 生成可重定位的 Bash、zsh、sh、cmd
+和 PowerShell 环境脚本。目标架构取自 SDK 平台。Windows 构建目录包含 stdx 动态库路径，
+打包时移除该路径，stdx 单独发布。旧调用传入的编译器路径只用于兼容调用签名。
+
+LLVM shim 的 FlatBuffers 头由仓内 `schema/CjoFormat.fbs` 生成。初始版本来自
+`cangjie-compiler` 的 `2f91adb378873d428827c75321bde24352e05261`。变更时需检查
+CJO 版本兼容性，并同步更新 `build/build-llvm.mjs` 中按 LF 计算的 SHA-256，
+使 Prepare 的 LLVM 缓存随格式变化失效。
+
+完整原生构建仍使用固定版本的 C++ 工程提供 CMake、平台工具链、LLDB、调试器前端、
+`cangjie-ast-support`、FlatBuffers 工具和头文件。交叉标准库的 AST 支持同样使用该工程。
+`build/extras/source-patches.mjs` 处理的是 `cjcj-tools`。
+SDK 构建通过 `CJCJ_LLVM_SHIM_O` 传递已生成的 shim。手动调用
+`runtime_shim/build_shim.mjs` 从头编译 shim 的备用路径仍需要
+`CANGJIE_CPP_SRC` 和对应的生成头文件。
 
 ## 性能
 

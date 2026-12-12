@@ -111,12 +111,12 @@ def run(work, pattern):
           'VarDecl: value' not in remaining and 'VarDecl: shared' not in remaining,
           dict(companion=moved, impl=remaining))
     moved_methods = [f[0] for f in fns(companion)]
-    proxy_methods = [f[0] for f in fns(impl) if 'OBJ_C_IMPL_MOVED_MEMBER_PROXY' in attrs(f)]
+    proxy_methods = [f[0] for f in fns(impl) if 'OBJ_C_EXPORT_MOVED_MEMBER_PROXY' in attrs(f)]
     check('Members.static_proxy', any(n.startswith('FuncDecl: readShared ') for n in moved_methods) and
           any(n.startswith('FuncDecl: readShared ') for n in proxy_methods),
           dict(moved=moved_methods, proxies=proxy_methods))
     props = nodes(impl[1], 'PropDecl: ') if impl else []
-    proxy_props = [p[0] for p in props if 'OBJ_C_IMPL_MOVED_MEMBER_PROXY' in attrs(p)]
+    proxy_props = [p[0] for p in props if 'OBJ_C_EXPORT_MOVED_MEMBER_PROXY' in attrs(p)]
     check('Members.field_proxies', 'PropDecl: value' in proxy_props and 'PropDecl: shared' in proxy_props, proxy_props)
     check('Members.finalizer_moved', any('FINALIZER' in attrs(f) for f in fns(classes.get('RegistryChild$reg'))),
           [f[0] for f in fns(classes.get('RegistryChild$reg'))])
@@ -154,7 +154,7 @@ def run(work, pattern):
         check(name.capitalize() + '.compiler_completed', rc == '0', rc)
     broken_rc = compiler_rc(work, 'broken')
     broken_log = compiler_log(work, 'broken')
-    diag = 'param type of Objective-C mirror constructor must be Objective-C compatible'
+    diag = "parameter type of initializer in '@ObjC' foreign declaration must be Objective-C compatible"
     crash = 'AST2CHIR' in broken_log or 'func_param' in broken_log
     check('Broken.expected_diagnostic', broken_rc != '0' and diag in broken_log and not crash,
           dict(rc=broken_rc, diagnostic=diag in broken_log, unexpected_crash=crash))
