@@ -11,37 +11,7 @@ public let HELP_COLOR: DiagColor = DiagColor.GREEN
 public let NO_COLOR: DiagColor = DiagColor.NO_COLOR
 public let MACROCALL_CODE: String = "the code after the macro is expanded as follows"
 
-public enum DiagArgumentKind {
-    | INT
-    | STRING
-    | CHAR
-    | POSITION
-}
-
-private let DIAG_INT_MODULUS: Int64 = 4294967296
-private let DIAG_INT_SIGN_BIT: Int64 = 2147483648
-private let DIAG_UINT_MASK: UInt64 = 0xffffffffu64
-private let DIAG_UINT_SIGN_BIT: UInt64 = 0x80000000u64
 private let DIAG_INT64_SIGN_BIT: UInt64 = 0x8000000000000000u64
-
-private func NarrowDiagnosticInt(value: Int64): Int64 {
-    var remainder = value % DIAG_INT_MODULUS
-    if (remainder < 0) {
-        remainder += DIAG_INT_MODULUS
-    }
-    if (remainder >= DIAG_INT_SIGN_BIT) {
-        return remainder - DIAG_INT_MODULUS
-    }
-    return remainder
-}
-
-private func NarrowDiagnosticUInt(value: UInt64): Int64 {
-    let lowBits = value & DIAG_UINT_MASK
-    if (lowBits >= DIAG_UINT_SIGN_BIT) {
-        return Int64(lowBits) - DIAG_INT_MODULUS
-    }
-    return Int64(lowBits)
-}
 
 private func SignedDiagnosticInt64Bits(value: Int64): UInt64 {
     if (value >= 0) {
@@ -56,71 +26,42 @@ private func HashForPosition(pos: Position): UInt64 {
         (SignedDiagnosticInt64Bits(pos.column) << 20)
 }
 
-private func DiagArgumentKindIndex(kind: DiagArgumentKind): Int64 {
-    return match (kind) {
-        case DiagArgumentKind.INT => 0
-        case DiagArgumentKind.STRING => 1
-        case DiagArgumentKind.CHAR => 2
-        case DiagArgumentKind.POSITION => 3
-    }
+enum DiagArgumentValue {
+    | Integer(Int32)
+    | Text(String)
+    | Character(String)
+    | Location(Position)
 }
 
-extend DiagArgumentKind <: Equatable<DiagArgumentKind> {
-    public operator func ==(right: DiagArgumentKind): Bool {
-        return DiagArgumentKindIndex(this) == DiagArgumentKindIndex(right)
-    }
-
-    public operator func !=(right: DiagArgumentKind): Bool {
-        return !(this == right)
-    }
-}
-
-public class DiagArgument {
-    public let kind: DiagArgumentKind
-    public let intValue: Int64
-    public let stringValue: String
-    public let positionValue: Position
+// Keep the overloaded DiagArgument(...) constructors used by diagnostic callers.
+public struct DiagArgument {
+    let payload: DiagArgumentValue
 
     public init() {
-        kind = DiagArgumentKind.INT
-        intValue = 0
-        stringValue = ""
-        positionValue = DEFAULT_POSITION
+        payload = DiagArgumentValue.Integer(0)
     }
 
+    // The %d formatter uses the low 32 bits as a signed integer.
+    @OverflowWrapping
     public init(value: Int64) {
-        kind = DiagArgumentKind.INT
-        intValue = NarrowDiagnosticInt(value)
-        stringValue = ""
-        positionValue = DEFAULT_POSITION
+        payload = DiagArgumentValue.Integer(Int32(value))
     }
 
+    @OverflowWrapping
     public init(value: UInt64) {
-        kind = DiagArgumentKind.INT
-        intValue = NarrowDiagnosticUInt(value)
-        stringValue = ""
-        positionValue = DEFAULT_POSITION
+        payload = DiagArgumentValue.Integer(Int32(value))
     }
 
     public init(value: UInt8) {
-        kind = DiagArgumentKind.CHAR
-        intValue = 0
-        stringValue = String.fromUtf8([value])
-        positionValue = DEFAULT_POSITION
+        payload = DiagArgumentValue.Character(String.fromUtf8([value]))
     }
 
     public init(value: String) {
-        kind = DiagArgumentKind.STRING
-        intValue = 0
-        stringValue = value
-        positionValue = DEFAULT_POSITION
+        payload = DiagArgumentValue.Text(value)
     }
 
     public init(position: Position) {
-        kind = DiagArgumentKind.POSITION
-        intValue = 0
-        stringValue = ""
-        positionValue = position
+        payload = DiagArgumentValue.Location(position)
     }
 }
 

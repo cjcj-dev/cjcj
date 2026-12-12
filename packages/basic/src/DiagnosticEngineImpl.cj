@@ -236,7 +236,7 @@ public class DiagnosticEngineImpl {
             if (pos + 1 >= formatStr.size) {
                 return
             }
-            let argStr = getArgStr(formatStr[pos + 1], diagnostic.args, index, diagnostic)
+            let argStr = getArgStr(formatStr[pos + 1], index, diagnostic)
             if (!argStr.isEmpty()) {
                 formatStr = formatStr[0..pos] + argStr + formatStr[pos + 2..]
                 formatPos = formatStr.indexOf("%", pos + argStr.size)
@@ -251,42 +251,22 @@ public class DiagnosticEngineImpl {
         }
     }
 
-    private func getArgStr(formatChar: UInt8, formatArgs: ArrayList<DiagArgument>, index: Int64, diagnostic: Diagnostic): String {
-        let arg = formatArgs[index]
-        if (formatChar == b'd') {
-            if (arg.kind == DiagArgumentKind.INT) {
-                return "${arg.intValue}"
-            }
-            Errorln("The num ${index}format parameter does not match")
-            return ""
-        }
-        if (formatChar == b's') {
-            if (arg.kind == DiagArgumentKind.STRING) {
-                if (arg.stringValue.isEmpty()) {
+    private func getArgStr(formatChar: UInt8, index: Int64, diagnostic: Diagnostic): String {
+        match ((formatChar, diagnostic.args[index].payload)) {
+            case (b'd', DiagArgumentValue.Integer(value)) => return "${value}"
+            case (b's', DiagArgumentValue.Text(value)) =>
+                if (value.isEmpty()) {
                     diagnostic.kind = DEFAULT_KIND
                 }
-                return arg.stringValue
-            }
-            Errorln("The num ${index}format parameter does not match")
-            return ""
-        }
-        if (formatChar == b'c') {
-            if (arg.kind == DiagArgumentKind.CHAR) {
-                return arg.stringValue
-            }
-            Errorln("The num ${index}format parameter does not match")
-            return ""
-        }
-        if (formatChar == b'p') {
-            if (arg.kind == DiagArgumentKind.POSITION) {
-                let pos = arg.positionValue
+                return value
+            case (b'c', DiagArgumentValue.Character(value)) => return value
+            case (b'p', DiagArgumentValue.Location(pos)) =>
                 let path = GetSourceManager().GetSource(pos.fileID).path
-                return path + ":" + "${pos.line}" + ":" + "${pos.column}"
-            }
-            Errorln("The num ${index}format parameter does not match")
-            return ""
+                return "${path}:${pos.line}:${pos.column}"
+            case (b'd', _) | (b's', _) | (b'c', _) | (b'p', _) =>
+                Errorln("The num ${index}format parameter does not match")
+            case _ => Errorln("%" + String.fromUtf8([formatChar]) + " is illegal format")
         }
-        Errorln("%" + String.fromUtf8([formatChar]) + " is illegal format")
         return ""
     }
 

@@ -23,6 +23,43 @@ private class LSPDiagnosticHandlerTest <: DiagnosticHandler {
 
 @Test
 class EngineTest {
+    @TestCase
+    func diagnosticArgumentNarrowing(): Unit {
+        let args = [DiagArgument(), DiagArgument(2147483648i64), DiagArgument(-4294967297i64),
+            DiagArgument(UInt64.Max), DiagArgument(4294967297u64)]
+        let expected: Array<Int32> = [0, Int32.Min, -1, -1, 1]
+        for (i in 0..args.size) {
+            match (args[i].payload) {
+                case DiagArgumentValue.Integer(value) => @Expect(value, expected[i])
+                case _ => @Assert(false)
+            }
+        }
+        match (DiagArgument(b'x').payload) {
+            case DiagArgumentValue.Character(value) => @Expect(value, "x")
+            case _ => @Assert(false)
+        }
+    }
+
+    @TestCase
+    func diagnosticArgumentFormatting(): Unit {
+        let engine = DiagnosticEngine()
+        let sm = SourceManager()
+        let fileID = sm.AddSource("capture.cj", "")
+        engine.SetSourceManager(sm)
+        let first = Position(fileID, 2, 3)
+        let second = Position(fileID, 4, 5)
+        let diagnostic = Diagnostic(first, second, DiagKind.sema_capture_has_shadow_variable,
+            args: [DiagArgument("x"), DiagArgument(first), DiagArgument(second)])
+        engine.ConvertArgsToDiagMessage(diagnostic)
+        let path = sm.GetSource(fileID).path
+        @Expect(diagnostic.diagMessage,
+            "the variable 'x' actually captures this decl ${path}:2:3, can not captures the decl ${path}:4:5")
+
+        let empty = Diagnostic(first, second, DiagKind.chir_used_before_initialization, args: [DiagArgument("")])
+        engine.ConvertArgsToDiagMessage(empty)
+        @Expect(empty.kind, DEFAULT_KIND)
+    }
+
     private func warning(group: WarnGroup): Diagnostic {
         let diagnostic = Diagnostic()
         diagnostic.diagSeverity = DiagSeverity.DS_WARNING
