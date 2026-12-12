@@ -64,9 +64,7 @@ import std.env.getVariable
 import std.fs.File as CjoPrefetchFile
 import std.fs.OpenMode
 
-foreign {
-    func CJOFVerifyPackageBuffer(data: CPointer<UInt8>, size: UIntNative): Int32
-}
+import cjcj::flatbuffers.VerifyCjoPackage
 
 public class DiagnosticEngine <: Resource {
     private let impl: BasicDiagnosticEngine = BasicDiagnosticEngine()
@@ -813,23 +811,8 @@ class CjoFlatBuffer {
     }
 
     public func VerifyPackageBuffer(): Bool {
-        if (data.isEmpty()) {
-            return false
-        }
-        let result = try {
-            let handle = unsafe { acquireArrayRawData(data) }
-            try {
-                unsafe { CJOFVerifyPackageBuffer(handle.pointer, UIntNative(data.size)) != 0 }
-            } finally {
-                unsafe { releaseArrayRawData(handle) }
-            }
-        } catch (_: Exception) {
-            false
-        }
-        // The native header predates field 9. It verifies the surrounding
-        // vectors/tables, but cannot validate the new slot before U8Field reads it.
-        if (!result || !VerifyImportExtensions()) { return false }
-        // The installed native shim predates FuncTyInfo's appended mode fields.
+        if (!VerifyCjoPackage(data) || !VerifyImportExtensions()) { return false }
+        // Enforce the mode values and parameter arity after wire verification.
         let types = VectorField(RootTable(), 18)
         let verifier = VerifierTemplate(data)
         for (index in 0..VectorLength(types)) {
