@@ -3,6 +3,35 @@ package cjcj::codegen
 import std.collection.ArrayList
 import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, OSType}
 
+public enum LLVMCodeGenOptLevel {
+    | CodeGenLevelNone | CodeGenLevelLess | CodeGenLevelDefault | CodeGenLevelAggressive
+}
+
+public enum LLVMRelocMode {
+    | RelocDefault | RelocStatic | RelocPIC | RelocDynamicNoPic | RelocROPI | RelocRWPI | RelocROPI_RWPI
+}
+
+public func LLVMCodeGenOptLevelValue(level: LLVMCodeGenOptLevel): Int32 {
+    return match (level) {
+        case LLVMCodeGenOptLevel.CodeGenLevelNone => 0
+        case LLVMCodeGenOptLevel.CodeGenLevelLess => 1
+        case LLVMCodeGenOptLevel.CodeGenLevelDefault => 2
+        case LLVMCodeGenOptLevel.CodeGenLevelAggressive => 3
+    }
+}
+
+public func LLVMRelocModeValue(mode: LLVMRelocMode): Int32 {
+    return match (mode) {
+        case LLVMRelocMode.RelocDefault => 0
+        case LLVMRelocMode.RelocStatic => 1
+        case LLVMRelocMode.RelocPIC => 2
+        case LLVMRelocMode.RelocDynamicNoPic => 3
+        case LLVMRelocMode.RelocROPI => 4
+        case LLVMRelocMode.RelocRWPI => 5
+        case LLVMRelocMode.RelocROPI_RWPI => 6
+    }
+}
+
 // Resolve target-machine policy before translating to the shim's integer ABI.
 public struct BackendOptions {
     public let level: OptimizationLevel
