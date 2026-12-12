@@ -6,7 +6,7 @@ import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
-import cjcj::option.{ArchType, GlobalOptions, OSType, TripleInfo, Vendor}
+import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo, Vendor}
 
 foreign {
     func LLVMPrintValueToString(value: LLVMValueRef): CString
@@ -326,6 +326,26 @@ class ArenaCGDeclarationsTest {
                 @Expect(Print(callback.valueType), Print(CGType.GetOrCreate(module, old.TypeAt(fnTy)).GetLLVMType()))
             } finally { module.Clear() }
         }
+    }
+
+    @TestCase
+    func crossTargetTripleUsesRequestedArchitectureAndEnvironment(): Unit {
+        let target = TripleInfo()
+        target.vendor = Vendor.UNKNOWN
+        target.os = OSType.LINUX
+        target.arch = ArchType.AARCH64
+        target.env = EnvironmentType.GNU
+        @Expect(CGModule.GetTargetTripleString(target).startsWith("aarch64-"))
+        target.env = EnvironmentType.ANDROID
+        target.apiLevel = "29"
+        @Expect(CGModule.GetTargetTripleString(target), "aarch64-linux-android29")
+        target.arch = ArchType.ARM32
+        @Expect(CGModule.GetTargetTripleString(target), "armv7a-linux-androideabi29")
+        target.arch = ArchType.X86_64
+        target.os = OSType.WINDOWS
+        target.env = EnvironmentType.GNU
+        target.vendor = Vendor.PC
+        @Expect(CGModule.GetTargetTripleString(target), "x86_64-w64-mingw32")
     }
 
     @TestCase

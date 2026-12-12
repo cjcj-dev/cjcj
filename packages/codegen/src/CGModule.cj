@@ -1599,15 +1599,19 @@ public class CGModule {
         if (target.arch == ArchType.AARCH64 && target.env == EnvironmentType.OHOS) {
             return target.ArchToString() + "-unknown-linux-ohos"
         }
+        if (target.env == EnvironmentType.ANDROID) {
+            return target.GetEffectiveTripleString()
+        }
         if (target.arch == ArchType.ARM32) {
             return "armv7a-linux-gnu"
         }
         if (target.IsWasm()) {
             return target.ToTripleString()
         }
-        let defaultTriple = LLVMGetDefaultTargetTripleString()
-        if (!defaultTriple.isEmpty()) {
-            return defaultTriple
+        // Preserve LLVM's native vendor spelling only for the host target.
+        if (target.Equal(TripleInfo())) {
+            let defaultTriple = LLVMGetDefaultTargetTripleString()
+            if (!defaultTriple.isEmpty()) { return defaultTriple }
         }
         return target.GetEffectiveTripleString()
     }
