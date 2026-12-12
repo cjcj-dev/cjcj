@@ -153,7 +153,7 @@ public class CHIRMetaCompactionTest {
         let borrowedPre = { e: Expression => borrowed.add(e.nodeId); VisitResult.CONTINUE }
         let borrowedPost = { e: Expression => borrowed.add(-e.nodeId); VisitResult.CONTINUE }
         Visitor.Visit(ReadOnlyIterator(), fn, borrowedPre, borrowedPost)
-        let expected = [lambda.nodeId, a.nodeId, -a.nodeId, -lambda.nodeId, b.nodeId, -b.nodeId]
+        let expected: Array<Int64> = [lambda.nodeId, a.nodeId, -a.nodeId, -lambda.nodeId, b.nodeId, -b.nodeId]
         @Expect(borrowed.size, expected.size)
         @Expect(snapshot.size, expected.size)
         for (i in 0..expected.size) {
