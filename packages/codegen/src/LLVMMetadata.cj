@@ -4,7 +4,7 @@ import std.collection.*
 
 private type LLVMReplaceMDNodeOperandWithFunc = CFunc<(LLVMValueRef, UInt32, LLVMMetadataRef) -> Unit>
 
-public func LLVMNullNamedMDNode(): LLVMNamedMDNodeRef { return CPointer<Unit>() }
+public func LLVMNullNamedMDNode(): LLVMNamedMDNodeRef { return LLVMNamedMDNodeRef() }
 
 private func LLVMGetModuleContextHandle(module: LLVMModuleHandle): Option<LLVMContextHandle> {
     return module.context

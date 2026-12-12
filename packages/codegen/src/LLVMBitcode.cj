@@ -188,7 +188,7 @@ public func LLVMCreateMemoryBufferFromFileChecked(path: String): LLVMMemoryBuffe
     try (pathCString = unsafe { LibC.mallocCString(path) }.asResource(),
         outMemBuf = LibC.malloc<LLVMMemoryBufferRef>().asResource(),
         outMessage = LibC.malloc<CString>().asResource()) {
-        unsafe { outMemBuf.value.write(CPointer<Unit>()) }
+        unsafe { outMemBuf.value.write(LLVMMemoryBufferRef()) }
         unsafe { outMessage.value.write(CString(CPointer<UInt8>())) }
         let status = unsafe {
             LLVMCreateMemoryBufferWithContentsOfFile(pathCString.value, outMemBuf.value, outMessage.value)

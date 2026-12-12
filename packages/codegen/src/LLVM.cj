@@ -3,23 +3,46 @@ package cjcj::codegen
 import std.collection.HashMap
 import std.sync.{AtomicReference, Mutex}
 
-public type LLVMContextRef = CPointer<Unit>
-public type LLVMModuleRef = CPointer<Unit>
-public type LLVMTypeRef = CPointer<Unit>
-public type LLVMValueRef = CPointer<Unit>
-public type LLVMBasicBlockRef = CPointer<Unit>
-public type LLVMBuilderRef = CPointer<Unit>
-public type LLVMMemoryBufferRef = CPointer<Unit>
-public type LLVMMetadataRef = CPointer<Unit>
-public type LLVMNamedMDNodeRef = CPointer<Unit>
-public type LLVMValueMetadataEntry = CPointer<Unit>
-public type LLVMAttributeRef = CPointer<Unit>
-public type LLVMUseRef = CPointer<Unit>
-public type LLVMComdatRef = CPointer<Unit>
-public type LLVMDIBuilderRef = CPointer<Unit>
-public type LLVMSelfhostLoopInfoRef = CPointer<Unit>
-public type LLVMSelfhostLoopRef = CPointer<Unit>
-public type LLVMSelfhostValueToValueMapRef = CPointer<Unit>
+// Match LLVM's opaque C pointer types. Only the pointers cross the ABI.
+// Passing a one-field struct by value can introduce byval after the SysV
+// argument registers fill up, or coerce the pointer to i64 on other targets.
+@C public struct LLVMOpaqueContext {}
+@C public struct LLVMOpaqueModule {}
+@C public struct LLVMOpaqueType {}
+@C public struct LLVMOpaqueValue {}
+@C public struct LLVMOpaqueBasicBlock {}
+@C public struct LLVMOpaqueBuilder {}
+@C public struct LLVMOpaqueMemoryBuffer {}
+@C public struct LLVMOpaqueMetadata {}
+@C public struct LLVMOpaqueNamedMDNode {}
+@C public struct LLVMOpaqueValueMetadataEntry {}
+@C public struct LLVMOpaqueAttribute {}
+@C public struct LLVMOpaqueUse {}
+@C public struct LLVMOpaqueComdat {}
+@C public struct LLVMOpaqueDIBuilder {}
+@C public struct LLVMOpaqueSelfhostLoopInfo {}
+@C public struct LLVMOpaqueSelfhostLoop {}
+@C public struct LLVMOpaqueSelfhostValueToValueMap {}
+@C public struct LLVMOpaqueTargetData {}
+
+public type LLVMContextRef = CPointer<LLVMOpaqueContext>
+public type LLVMModuleRef = CPointer<LLVMOpaqueModule>
+public type LLVMTypeRef = CPointer<LLVMOpaqueType>
+public type LLVMValueRef = CPointer<LLVMOpaqueValue>
+public type LLVMBasicBlockRef = CPointer<LLVMOpaqueBasicBlock>
+public type LLVMBuilderRef = CPointer<LLVMOpaqueBuilder>
+public type LLVMMemoryBufferRef = CPointer<LLVMOpaqueMemoryBuffer>
+public type LLVMMetadataRef = CPointer<LLVMOpaqueMetadata>
+public type LLVMNamedMDNodeRef = CPointer<LLVMOpaqueNamedMDNode>
+public type LLVMValueMetadataEntry = CPointer<LLVMOpaqueValueMetadataEntry>
+public type LLVMAttributeRef = CPointer<LLVMOpaqueAttribute>
+public type LLVMUseRef = CPointer<LLVMOpaqueUse>
+public type LLVMComdatRef = CPointer<LLVMOpaqueComdat>
+public type LLVMDIBuilderRef = CPointer<LLVMOpaqueDIBuilder>
+public type LLVMSelfhostLoopInfoRef = CPointer<LLVMOpaqueSelfhostLoopInfo>
+public type LLVMSelfhostLoopRef = CPointer<LLVMOpaqueSelfhostLoop>
+public type LLVMSelfhostValueToValueMapRef = CPointer<LLVMOpaqueSelfhostValueToValueMap>
+public type LLVMTargetDataRef = CPointer<LLVMOpaqueTargetData>
 
 @When[os != "Windows"]
 foreign {
@@ -833,18 +856,18 @@ foreign {
     func LLVMSelfhostNamedMetadataEraseFromParent(module: LLVMModuleRef, name: CString, nameLen: UInt32): Unit
 }
 
-public func LLVMNullContext(): LLVMContextRef { return CPointer<Unit>() }
-public func LLVMNullModule(): LLVMModuleRef { return CPointer<Unit>() }
-public func LLVMNullType(): LLVMTypeRef { return CPointer<Unit>() }
-public func LLVMNullValue(): LLVMValueRef { return CPointer<Unit>() }
-public func LLVMNullBasicBlock(): LLVMBasicBlockRef { return CPointer<Unit>() }
-public func LLVMNullBuilder(): LLVMBuilderRef { return CPointer<Unit>() }
-public func LLVMNullMetadata(): LLVMMetadataRef { return CPointer<Unit>() }
-public func LLVMNullAttribute(): LLVMAttributeRef { return CPointer<Unit>() }
-public func LLVMNullUse(): LLVMUseRef { return CPointer<Unit>() }
-public func LLVMNullDIBuilder(): LLVMDIBuilderRef { return CPointer<Unit>() }
-public func LLVMSelfhostNullLoopInfo(): LLVMSelfhostLoopInfoRef { return CPointer<Unit>() }
-public func LLVMSelfhostNullLoop(): LLVMSelfhostLoopRef { return CPointer<Unit>() }
+public func LLVMNullContext(): LLVMContextRef { return LLVMContextRef() }
+public func LLVMNullModule(): LLVMModuleRef { return LLVMModuleRef() }
+public func LLVMNullType(): LLVMTypeRef { return LLVMTypeRef() }
+public func LLVMNullValue(): LLVMValueRef { return LLVMValueRef() }
+public func LLVMNullBasicBlock(): LLVMBasicBlockRef { return LLVMBasicBlockRef() }
+public func LLVMNullBuilder(): LLVMBuilderRef { return LLVMBuilderRef() }
+public func LLVMNullMetadata(): LLVMMetadataRef { return LLVMMetadataRef() }
+public func LLVMNullAttribute(): LLVMAttributeRef { return LLVMAttributeRef() }
+public func LLVMNullUse(): LLVMUseRef { return LLVMUseRef() }
+public func LLVMNullDIBuilder(): LLVMDIBuilderRef { return LLVMDIBuilderRef() }
+public func LLVMSelfhostNullLoopInfo(): LLVMSelfhostLoopInfoRef { return LLVMSelfhostLoopInfoRef() }
+public func LLVMSelfhostNullLoop(): LLVMSelfhostLoopRef { return LLVMSelfhostLoopRef() }
 
 // Process-lifetime read-only CStrings for the highest-frequency LLVM-C calls.
 internal let EMPTY_CSTRING: CString = unsafe { LibC.mallocCString("") }

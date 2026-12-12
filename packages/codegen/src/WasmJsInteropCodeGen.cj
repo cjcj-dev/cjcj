@@ -71,7 +71,9 @@ private func EmitWasmJsFunction(module: LLVMModuleHandle, ir: LLVMBuilderRef, ta
                 else if (classes.contains(binding.result)) { i32 } else { LLVMGetReturnType(managed) }
             let abi = LLVMFunctionType(result, buffer.value + offset, UInt32(count - offset), 0)
             entry = StartWasmJsEntry(module, ir, abi, symbol, label)
-            if (offset == 1) { buffer.value.write(LLVMBuildAlloca(ir, slot.getOrThrow(), label)) }
+            // LLVMFunctionType copied the types. Refill the same pointer slots with call arguments.
+            let args = CPointer<LLVMValueRef>(buffer.value)
+            if (offset == 1) { args.write(LLVMBuildAlloca(ir, slot.getOrThrow(), label)) }
             for (i in offset..count) {
                 let arg = LLVMGetParam(entry, UInt32(i-offset))
                 let typeName = binding.parameters[i-offset]
@@ -79,9 +81,9 @@ private func EmitWasmJsFunction(module: LLVMModuleHandle, ir: LLVMBuilderRef, ta
                     let obj = WasmJsHandleCall(module, ir, "deref", typeName, arg, label)
                     LLVMBuildPointerCast(ir, obj, LLVMTypeOf(LLVMGetParam(target,UInt32(i))), label)
                 } else { arg }
-                (buffer.value + i).write(value)
+                (args + i).write(value)
             }
-            let call = LLVMBuildCall2(ir, managed, target, buffer.value, UInt32(count), label)
+            let call = LLVMBuildCall2(ir, managed, target, args, UInt32(count), label)
             if (offset == 1) { AddSRetAttribute(call, slot.getOrThrow()) }
             if (unit) { LLVMBuildRetVoid(ir) }
             else if (classes.contains(binding.result)) {

@@ -77,10 +77,10 @@ struct LLVMOperandScratch {
     private var data = CPointer<CPointer<Unit>>()
     private var capacity: Int64 = 0
 
-    mut func Copy(operands: ArrayList<CPointer<Unit>>): CPointer<CPointer<Unit>> {
+    mut func Copy<T>(operands: ArrayList<CPointer<T>>): CPointer<CPointer<T>> where T <: CType {
         let count = operands.size
         if (count == 0) {
-            return CPointer<CPointer<Unit>>()
+            return CPointer<CPointer<T>>()
         }
         if (count > capacity) {
             let doubled = capacity * 2
@@ -96,10 +96,12 @@ struct LLVMOperandScratch {
             data = next
             capacity = nextCapacity
         }
+        // Each copy overwrites the shared pointer slots with one kind of LLVM handle.
+        let slots = CPointer<CPointer<T>>(data)
         for (i in 0..count) {
-            unsafe { (data + i).write(operands[i]) }
+            unsafe { (slots + i).write(operands[i]) }
         }
-        return data
+        return slots
     }
 
     mut func Release(): Unit {

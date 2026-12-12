@@ -1,7 +1,5 @@
 package cjcj::codegen
 
-public type LLVMTargetDataRef = CPointer<Unit>
-
 foreign {
     func LLVMGetDefaultTargetTriple(): CString
     func LLVMGetModuleDataLayout(module: LLVMModuleRef): LLVMTargetDataRef
@@ -24,7 +22,7 @@ foreign {
     func LLVMOffsetOfElement(targetData: LLVMTargetDataRef, structTy: LLVMTypeRef, element: UInt32): UInt64
 }
 
-public func LLVMNullTargetData(): LLVMTargetDataRef { return CPointer<Unit>() }
+public func LLVMNullTargetData(): LLVMTargetDataRef { return LLVMTargetDataRef() }
 
 public func LLVMGetDefaultTargetTripleString(): String {
     return LLVMConsumeMessage(unsafe { LLVMGetDefaultTargetTriple() })
@@ -162,12 +160,26 @@ public class LLVMTargetDataHandle <: Resource {
 
 // Only the partition linkage test runs LLVM's optimization pipeline directly.
 @When[test]
+@C struct LLVMOpaqueTargetMachine {}
+@When[test]
+@C struct LLVMOpaquePassBuilderOptions {}
+@When[test]
+@C struct LLVMOpaqueError {}
+
+@When[test]
+type LLVMTargetMachineRef = CPointer<LLVMOpaqueTargetMachine>
+@When[test]
+type LLVMPassBuilderOptionsRef = CPointer<LLVMOpaquePassBuilderOptions>
+@When[test]
+type LLVMErrorRef = CPointer<LLVMOpaqueError>
+
+@When[test]
 foreign {
-    func LLVMRunPasses(module: LLVMModuleRef, passes: CString, targetMachine: CPointer<Unit>,
-        options: CPointer<Unit>): CPointer<Unit>
-    func LLVMCreatePassBuilderOptions(): CPointer<Unit>
-    func LLVMDisposePassBuilderOptions(options: CPointer<Unit>): Unit
-    func LLVMGetErrorMessage(error: CPointer<Unit>): CString
+    func LLVMRunPasses(module: LLVMModuleRef, passes: CString, targetMachine: LLVMTargetMachineRef,
+        options: LLVMPassBuilderOptionsRef): LLVMErrorRef
+    func LLVMCreatePassBuilderOptions(): LLVMPassBuilderOptionsRef
+    func LLVMDisposePassBuilderOptions(options: LLVMPassBuilderOptionsRef): Unit
+    func LLVMGetErrorMessage(error: LLVMErrorRef): CString
     func LLVMDisposeErrorMessage(message: CString): Unit
 }
 
@@ -175,7 +187,7 @@ foreign {
 func RunLLVMPasses(module: LLVMModuleHandle, passes: String): LLVMModuleVerifyResult {
     try (pipeline = unsafe { LibC.mallocCString(passes) }.asResource()) {
         let options = unsafe { LLVMCreatePassBuilderOptions() }
-        let error = unsafe { LLVMRunPasses(module.raw, pipeline.value, CPointer<Unit>(), options) }
+        let error = unsafe { LLVMRunPasses(module.raw, pipeline.value, LLVMTargetMachineRef(), options) }
         unsafe { LLVMDisposePassBuilderOptions(options) }
         if (!error.isNull()) {
             let message = unsafe { LLVMGetErrorMessage(error) }
