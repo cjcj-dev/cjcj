@@ -16,7 +16,8 @@ class CrossPackageLinkTest {
         return String.fromUtf8(out)
     }
 
-    private func CheckLink(leaf: String, provider: String, caller: String, requiredSymbol!: String = ""): Unit {
+    private func CheckLink(leaf: String, provider: String, caller: String, requiredSymbol!: String = "",
+        checkO0!: Bool = false): Unit {
         let cjc = getVariable("CJCJ_CUTOVER_TEST_CJC") ?? return
         let sdk = getVariable("CANGJIE_HOME").getOrThrow()
         let target = GlobalOptions().GetCangjieLibHostPathName()
@@ -30,9 +31,11 @@ class CrossPackageLinkTest {
             Run(cjc, ["-O2", "--output-type=dylib", dir + "/pkgB.cj", "--import-path=" + dir,
                 "-L", dir, "-lpkgC", "-o", dir + "/libpkgB.so"])
             // Exercise both CHIR inlining and LLVM's available_externally bodies.
-            for (inlineFlags in [Array<String>(), ["--fno-chir-function-inlining"]]) {
-                Run(cjc, ["-O2", "--output-type=staticlib", dir + "/pkgA.cj", "--import-path=" + dir,
-                    "-o", dir + "/libpkgA.a"].concat(inlineFlags))
+            let optimized = [["-O2"], ["-O2", "--fno-chir-function-inlining"]]
+            let modes = if (checkO0) { optimized.concat([["-O0"]]) } else { optimized }
+            for (flags in modes) {
+                Run(cjc, flags.concat(["--output-type=staticlib", dir + "/pkgA.cj", "--import-path=" + dir,
+                    "-o", dir + "/libpkgA.a"]))
                 let undefined = Run("nm", ["-u", dir + "/libpkgA.a"])
                 @Expect(!undefined.contains("pkgC"))
                 if (!requiredSymbol.isEmpty()) { @Expect(undefined.contains(requiredSymbol)) }
@@ -81,6 +84,21 @@ class CrossPackageLinkTest {
             """, "public const func read<T>(x: T, n: Int64): Int64 { sum(n) }", """
             public const check = read(2, 4)
             public func run(x: Int64): Int64 { read(x, x) }
+            """, requiredSymbol: "pkgB4readIG_", checkO0: true)
+    }
+
+    @TestCase
+    func genericConstFunctionThroughImportedWrapper(): Unit {
+        CheckLink("""
+            public const func sum(x: Int64): Int64 {
+                if (x <= 1) { x } else { x + sum(x - 1) }
+            }
+            """, """
+            public const func read<T>(x: T, n: Int64): Int64 { sum(n) }
+            public const func wrap(n: Int64): Int64 { read(n, n) }
+            """, """
+            public const check = wrap(4)
+            public func run(x: Int64): Int64 { wrap(x) }
             """)
     }
 
@@ -88,6 +106,15 @@ class CrossPackageLinkTest {
     func virtualCallUsesIntroducingClass(): Unit {
         CheckLink("public open class Base { public open func value(): Int64 { 1 } }", """
             public open class Derived <: Base { public open override func value(): Int64 { 2 } }
+            public func read(x: Derived): Int64 { x.value() }
+            """, "public func run(x: Derived): Int64 { read(x) }")
+    }
+
+    @TestCase
+    func virtualCallUsesInstantiatedIntroducingClass(): Unit {
+        CheckLink("public class Item {}", """
+            public open class GenericBase<T> { public open func value(): Int64 { 1 } }
+            public open class Derived <: GenericBase<Item> { public open override func value(): Int64 { 2 } }
             public func read(x: Derived): Int64 { x.value() }
             """, "public func run(x: Derived): Int64 { read(x) }")
     }
@@ -125,6 +152,15 @@ class CrossPackageLinkTest {
     @TestCase
     func genericSuperclassTypeInfo(): Unit {
         CheckLink("public open class Base {}", """
+            public class Derived<T> <: Base {}
+            public func check(x: Any): Bool { x is Derived<Int64> }
+            """, "public func run(x: Any): Bool { check(x) }")
+    }
+
+    @TestCase
+    func genericInheritedFieldTypeInfo(): Unit {
+        CheckLink("public class Item {}", """
+            public open class Base { public let item: Item = Item() }
             public class Derived<T> <: Base {}
             public func check(x: Any): Bool { x is Derived<Int64> }
             """, "public func run(x: Any): Bool { check(x) }")

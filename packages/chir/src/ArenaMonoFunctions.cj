@@ -117,12 +117,14 @@ class ArenaMonoFunctions {
             (item.isConst || !useGenericSymbol.contains(item.mangledName))
     }
 
-    // Imported const instances are mandatory for evaluation, but an ordinary
-    // runtime call must still dispatch to the generic symbol in the provider.
-    func CanUseInstance(item: MonoItem, caller: Function): Bool {
+    // Imported const wrappers eligible for inlining can escape into runtime code.
+    // Only initializers and evaluation-only imports may call a temporary instance.
+    func CanUseInstance(item: MonoItem, caller: Option<Function>): Bool {
         if (useGenericSymbol.isEmpty() || !useGenericSymbol.contains(item.mangledName)) { return true }
-        return item.isConst && caller.TestAttr(Attribute.CONST) &&
-            (caller.TestAttr(Attribute.INITIALIZER) || caller.TestAttr(Attribute.IMPORTED))
+        let fn = caller ?? return false
+        return item.isConst && fn.TestAttr(Attribute.CONST) &&
+            (fn.TestAttr(Attribute.INITIALIZER) ||
+            (fn.TestAttr(Attribute.IMPORTED) && fn.TestAttr(Attribute.NO_INLINE)))
     }
 
     func DefaultHelper(host: MonoItem, helper: Decl, caller: Function): Option<MonoItem> {
@@ -231,9 +233,10 @@ class ArenaMonoFunctions {
         return if (required) { Some(mapping) } else { None }
     }
 
-    func Find(decl: Decl, mapping: TypeSubst, requireCatalogEntry!: Bool = false): Option<Function> {
+    func Find(decl: Decl, mapping: TypeSubst, caller!: Option<Function> = None,
+        requireCatalogEntry!: Bool = false): Option<Function> {
         if (let Some(item) <- FindItem(decl, mapping)) {
-            if (useGenericSymbol.contains(item.mangledName)) { return None }
+            if (!CanUseInstance(item, caller)) { return None }
             return Shell(item)
         }
         if (requireCatalogEntry) {

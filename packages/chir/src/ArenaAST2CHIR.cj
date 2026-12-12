@@ -8,7 +8,7 @@ import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
 import cjcj::ast.{IsInstanceConstructor, MonoItem, NameReferenceExpr, TypeSubst}
-import cjcj::ast.{ClassTy, FuncTy, IntersectionTy, UnionTy}
+import cjcj::ast.{ClassTy, FuncTy, InheritableDecl, IntersectionTy, TypeAliasTy, UnionTy}
 import cjcj::sema.{OverrideFunctionResolver, TypeManager}
 import cjcj::sema.GenericInstantiation.InstantiationPolicy
 import cjcj::option.GlobalOptions
@@ -989,7 +989,8 @@ public class ArenaAST2CHIR {
         if (let Some(registry) <- mono) {
             for (item in registry.catalog.funcItems) {
                 if (registry.IsLoweredFunction(item)) {
-                    registry.Register(item, declarations.CreateMonoFunction(item))
+                    let constEvalOnly = item.isConst && registry.useGenericSymbol.contains(item.mangledName)
+                    registry.Register(item, declarations.CreateMonoFunction(item, constEvalOnly))
                 }
             }
             registry.LinkDefaultParameters()
@@ -3558,16 +3559,25 @@ public class ArenaAST2CHIR {
         for (i in 0..ty.TypeArgCount()) {
             if (!IsInlineTypeAvailable(ty.TypeArgAt(i), visited)) { return false }
         }
+        if (let Some(alias) <- (ty as TypeAliasTy) && (let Some(aliasDecl) <- alias.declPtr) &&
+            (let Some(underlying) <- (aliasDecl.typeNode?.GetTy() ?? None)) &&
+            !IsInlineTypeAvailable(underlying, visited)) { return false }
         let decl = AstTy.GetDeclPtrOfTy(ty) ?? return true
         if (IsIndirectImport(decl)) { return false }
         if (ty.TypeArgCount() == 0) { return true }
 
-        // The caller emits TypeInfo for a generic instance, including its layout.
-        if (let Some(cls) <- (ty as ClassTy) && (let Some(parent) <- cls.GetSuperClassTy()) &&
-            !IsInlineTypeAvailable(parent, visited)) { return false }
-        for (member in decl.GetMemberDecls()) {
-            if (let Some(field) <- (member as AstVarDecl) && !field.TestAttr(AstAttribute.STATIC) &&
-                (let Some(fieldTy) <- field.GetTy()) && !IsInlineTypeAvailable(fieldTy, visited)) { return false }
+        // Generic TypeInfo includes inherited fields even across non-generic bases.
+        if (!AreInlineFieldsAvailable(decl, visited)) { return false }
+        if (let Some(cls) <- (ty as ClassTy)) {
+            let ancestors = HashSet<Int64>()
+            var cur = cls.GetSuperClassTy()
+            while (let Some(parent) <- cur) {
+                if (!ancestors.add(parent.objectId)) { break }
+                if (!IsInlineTypeAvailable(parent, visited)) { return false }
+                if (let Some(base) <- AstTy.GetDeclPtrOfTy(parent) &&
+                    !AreInlineFieldsAvailable(base, visited)) { return false }
+                cur = parent.GetSuperClassTy()
+            }
         }
         if (let Some(enumDecl) <- (decl as AstEnumDecl)) {
             for (ctor in enumDecl.constructors) {
@@ -3575,6 +3585,27 @@ public class ArenaAST2CHIR {
                     for (payload in sig.paramTys where !IsInlineTypeAvailable(payload, visited)) { return false }
                 }
             }
+        }
+        return true
+    }
+
+    private func AreInlineFieldsAvailable(decl: AstDecl, visited: HashSet<Int64>): Bool {
+        for (member in decl.GetMemberDecls()) {
+            if (let Some(field) <- (member as AstVarDecl) && !field.TestAttr(AstAttribute.STATIC) &&
+                (let Some(fieldTy) <- field.GetTy()) && !IsInlineTypeAvailable(fieldTy, visited)) { return false }
+        }
+        return true
+    }
+
+    private func AreInlineSupertypesAvailable(owner: InheritableDecl, visited: HashSet<Int64>,
+        seen: HashSet<Int64>): Bool {
+        if (!seen.add(owner.objectId)) { return true }
+        // Check each instantiated superclass and interface before following its declaration.
+        for (node in owner.inheritedTypes) {
+            let ty = node.GetTy() ?? continue
+            if (!IsInlineTypeAvailable(ty, visited)) { return false }
+            if (let Some(parent) <- AstTy.GetInheritableDeclPtrOfTy(ty) &&
+                !AreInlineSupertypesAvailable(parent, visited, seen)) { return false }
         }
         return true
     }
@@ -3593,6 +3624,8 @@ public class ArenaAST2CHIR {
         let fn = (target as AstFuncDecl) ?? return true
         if (!TranslatorAST.FuncDeclIsOpen(fn) && !fn.TestAttr(AstAttribute.OVERRIDE)) { return true }
         // Dispatch uses the introducing type, which can live outside the override's package.
+        if (let Some(owner) <- fn.outerDecl.flatMap({ d => d as InheritableDecl }) &&
+            !AreInlineSupertypesAvailable(owner, visited, HashSet<Int64>())) { return false }
         if (let Some(manager) <- monoTypeManager && (let Some(owner) <- fn.outerDecl) &&
             (let Some(base) <- owner.GetTy())) {
             let seed = fn.genericDecl.flatMap({ d => d as AstFuncDecl }) ?? fn

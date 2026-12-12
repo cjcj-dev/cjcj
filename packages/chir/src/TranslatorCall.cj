@@ -82,7 +82,7 @@ extend Translator {
                 if (ty.HasGeneric()) { return (GetSymbolTable(target), false) }
                 args.add(ty)
             }
-            if (let Some(fn) <- registry.Find(target, GenerateTypeMapping(target, args),
+            if (let Some(fn) <- registry.Find(target, GenerateTypeMapping(target, args), caller: shell,
                 requireCatalogEntry: !OutsideCollection(registry))) {
                 return (External(fn), true)
             }

@@ -291,7 +291,7 @@ struct DeclTranslator {
         fn.SetFastNative(funcDecl.isFastNative)
     }
 
-    func CreateMonoFunction(item: MonoItem): Function {
+    func CreateMonoFunction(item: MonoItem, constEvalOnly: Bool): Function {
         let decl = driver.RequireFuncDecl(item.genericDecl)
         let receiver = item.ownerMono.map({ owner => driver.chirType.TranslateType(owner.instTy) })
         let sig = AdjustFuncType(decl, driver.RequireFuncType(driver.chirType.TranslateType(item.instTy)), receiver: receiver)
@@ -301,7 +301,13 @@ struct DeclTranslator {
         SetFuncAttributeAndLinkageType(decl, fn)
         if (item.isConst) { fn.EnableAttr(Attribute.CONST) }
         fn.DisableAttr(Attribute.GENERIC)
-        fn.DisableAttr(Attribute.IMPORTED)
+        if (constEvalOnly) {
+            // Detach the evaluation body with other imports after ConstEval, including at O0.
+            fn.EnableAttr(Attribute.IMPORTED)
+            fn.EnableAttr(Attribute.NO_INLINE)
+        } else {
+            fn.DisableAttr(Attribute.IMPORTED)
+        }
         fn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
         fn.EnableAttr(Attribute.GENERIC_INSTANTIATED)
         fn.EnableAttr(Attribute.NO_REFLECT_INFO)
