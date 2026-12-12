@@ -129,6 +129,28 @@ class InProcessBackendTest {
     }
 
     @TestCase
+    func typedOptionsProducePortableVectorObject(): Unit {
+        WithBackend({ root =>
+            let opts = GlobalOptions()
+            opts.host = opts.target
+            opts.target.arch = ArchType.X86_64
+            opts.host.arch = ArchType.X86_64
+            opts.optimizationLevel = OptimizationLevel.Oz
+            opts.enableFuncSections = true
+            let input = root + "/vector.ll"
+            let bc = root + "/vector.bc"
+            let expected = root + "/reference.o"
+            let actual = root + "/typed.o"
+            File.writeTo(input, BACKEND_VECTOR_IR.toArray())
+            Tool("opt", ["--cangjie-pipeline", "-passes=default<Oz>", "-function-sections", input, "-o", bc])
+            Tool("llc", ["--cangjie-pipeline", "-O2", "-function-sections", "--frame-pointer=non-leaf",
+                "--relocation-model=pic", "-mcpu=x86-64", "-mattr=-avx", "-filetype=obj", bc, "-o", expected])
+            CheckSuccess(Compile(InProcessBackendConfig(opts, "x86-64"), actual, ir: BACKEND_VECTOR_IR))
+            @Expect(File.readFrom(actual) == File.readFrom(expected))
+        })
+    }
+
+    @TestCase
     func getterSetterUnrollMatchesOptBeforeLlcTargetOptions(): Unit {
         WithBackend({ root =>
             let cfg = Config(2)
