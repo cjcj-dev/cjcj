@@ -8,6 +8,8 @@ import cjcj::chir.ClassType
 import cjcj::chir.CustomTypeDef
 import cjcj::chir.CustomType
 import cjcj::chir.DebugLocation
+import cjcj::chir.ExprKind
+import cjcj::chir.Expression
 import cjcj::chir.Function
 import cjcj::chir.GlobalVar
 import cjcj::chir.Package
@@ -73,6 +75,8 @@ public class CGContext {
     private let subCHIRPackage: SubCHIRPackage
     private let cgPkgContext: CGPkgContext
     private let llvmContext: LLVMContextHandle
+    // Each CGU owns the detached CHIR node used to report arena expression locations.
+    internal let localDiagnosticPosition = Expression(ExprKind.DEBUGEXPR, None)
     private let defaultChirType2CGTypeMap: HashMap<Type, CGType> = HashMap<Type, CGType>()
     private let chirType2CGTypeMap:
         HashMap<Int64, ArrayList<(CGTypeCacheKey, HashMap<Type, CGType>)>> =

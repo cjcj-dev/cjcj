@@ -1,7 +1,6 @@
 package cjcj::codegen
 
 import cjcj::chir.*
-import std.sync.Mutex
 import std.collection.*
 import cjcj::option.{OptimizationLevel, enumIndex}
 import cjcj::utils.{CJC_ASSERT, InternalError}
@@ -11,8 +10,6 @@ internal let MALLOC_ARRAY_GENERIC_INTRINSIC_NAME: String = "llvm.cj.malloc.array
 internal let ALLOCA_GENERIC_INTRINSIC_NAME: String = "llvm.cj.alloca.generic"
 private let GCREAD_GENERIC_PAYLOAD_INTRINSIC_NAME: String = "llvm.cj.gcread.generic.payload"
 internal let MALLOC_OBJECT_INTRINSIC_NAME: String = "llvm.cj.malloc.object"
-private let localDiagnosticMutex = Mutex()
-private let localDiagnosticPosition = Expression(ExprKind.DEBUGEXPR, None)
 internal let SEQ_CST_AS_INT32: Int64 = 5
 internal let BUILDER_LLVM_INTEGER_TYPE_KIND: Int32 = 8
 private let LLVM_FUNCTION_TYPE_KIND: Int32 = 9
@@ -171,20 +168,18 @@ public class IRBuilder2 <: Resource {
     // before LLVMLookupIntrinsicID or the runtime declaration, so an unsupported target never sees the name.
     public func GuardLocalLowering(symbol: String): Unit {
         if (!IsLocalLoweringSymbol(symbol)) { return }
-        let checker = GetCGContext().GetCGPkgContext().GetLocalLoweringChecker()
+        let context = GetCGContext()
+        let checker = context.GetCGPkgContext().GetLocalLoweringChecker()
         if (checker.IsSupported()) { return }
         var chirFunction: Option<Function> = None
         if (let Some(currentFunction) <- cgFunction) {
             chirFunction = (currentFunction.GetOriginal() as Function)
         }
         if (let Some(expr) <- chirExpr) {
-            // The checker takes a CHIR node solely to read its warning and source positions.
-            // Reuse one detached location carrier across unsupported-target diagnostics.
-            synchronized(localDiagnosticMutex) {
-                localDiagnosticPosition.SetDebugLocation(expr.GetDebugLocation())
-                localDiagnosticPosition.SetDebugLocationInfoForWarning(expr.WarningLocation())
-                checker.Check(symbol, chirFunction, Some(localDiagnosticPosition))
-            }
+            let position = context.localDiagnosticPosition
+            position.SetDebugLocation(expr.GetDebugLocation())
+            position.SetDebugLocationInfoForWarning(expr.WarningLocation())
+            checker.Check(symbol, chirFunction, Some(position))
         } else { checker.Check(symbol, chirFunction, None) }
     }
 
