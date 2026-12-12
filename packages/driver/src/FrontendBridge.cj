@@ -44,9 +44,9 @@ func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
     LLCSetTripleOptions({ option => cfg.triple = option["--mtriple=".size..] }, opts)
     LLCSetOptimizationLevelOptions({ option => cfg.cgOptLevel = Int32.parse(option[2..]) }, opts)
     let args = ArrayList<String>(["cjc"])
+    OPTSetOptions({ option => args.add(option) }, opts)
     let features = ArrayList<String>()
-    // The shim takes TargetMachine settings per module. All remaining switches are
-    // registered LLVM command-line options shared by opt and llc in this process.
+    // Keep llc TargetMachine settings separate from opt's LLVM command-line options.
     let collect = { option: String =>
         if (option == "-function-sections") {
             cfg.functionSections = true
@@ -71,7 +71,6 @@ func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
             args.add(option)
         }
     }
-    OPTSetOptions(collect, opts)
     LLCSetOptions(collect, opts)
     cfg.clArgs = args.toArray()
     cfg.features = String.join(features.toArray(), delimiter: ",")

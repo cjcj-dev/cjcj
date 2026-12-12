@@ -36,6 +36,47 @@ private let BACKEND_GC_INVOKE_IR = """
 
 private let BACKEND_OBJECT_IR = "define i32 @object_probe() { ret i32 42 }"
 
+// Reduced from the loop in propertyaccess's GetterSetterTest.
+private let BACKEND_REMAINDER_IR = """
+    source_filename = "getter-setter.cj"
+    target datalayout = "e-m:e-i64:64-f80:128-n8:16:32:64-S128"
+    target triple = "x86_64-unknown-linux-gnu"
+    define void @GetterSetterTest(ptr %data, ptr %values) {
+    entry:
+      br label %loop
+    loop:
+      %i = phi i64 [ 0, %entry ], [ %next, %latch ]
+      %index = urem i64 %i, 10
+      %p = getelementptr inbounds i64, ptr %data, i64 %index
+      %q = getelementptr inbounds i64, ptr %values, i64 %index
+      %x = load i64, ptr %p
+      %y = load i64, ptr %q
+      %equal = icmp eq i64 %x, %y
+      br i1 %equal, label %update, label %latch
+    update:
+      store i64 %index, ptr %p
+      br label %latch
+    latch:
+      %next = add nuw nsw i64 %i, 1
+      %end = icmp eq i64 %next, 10000000
+      br i1 %end, label %done, label %loop
+    done:
+      ret void
+    }
+    """
+
+private let BACKEND_VECTOR_IR = """
+    source_filename = "vector.cj"
+    target triple = "x86_64-unknown-linux-gnu"
+    define void @vector_add(ptr %out, ptr %left, ptr %right) "target-features"="+avx" {
+      %x = load <4 x float>, ptr %left, align 16
+      %y = load <4 x float>, ptr %right, align 16
+      %sum = fadd <4 x float> %x, %y
+      store <4 x float> %sum, ptr %out, align 16
+      ret void
+    }
+    """
+
 private func CheckSuccess(result: (Bool, String)): Unit {
     let (ok, message) = result
     @Assert(message, "")
@@ -84,6 +125,62 @@ class InProcessBackendTest {
         let (rc, output, error) = executeWithOutput(bin + tool, args)
         if (rc != 0) { throw Exception(tool + ": " + String.fromUtf8(error)) }
         return String.fromUtf8(output)
+    }
+
+    @TestCase
+    func getterSetterUnrollMatchesOptBeforeLlcTargetOptions(): Unit {
+        WithBackend({ root =>
+            let cfg = Config(2)
+            cfg.cpu = "generic"
+            cfg.features = "-avx"
+            let input = root + "/getter-setter.ll"
+            let bc = root + "/reference.bc"
+            let expected = root + "/reference.o"
+            let actual = root + "/in-process.o"
+            File.writeTo(input, BACKEND_REMAINDER_IR.toArray())
+            Tool("opt", ["--cangjie-pipeline", "-passes=" + cfg.passes, "--only-verify-out", input, "-o", bc])
+            @Assert(!Tool("llvm-dis", [bc, "-o", "-"]).contains("urem i64"))
+            Tool("llc", ["--cangjie-pipeline", "-O2", "-function-sections", "--frame-pointer=non-leaf",
+                "--relocation-model=pic", "-mcpu=generic", "-mattr=-avx", "-filetype=obj", bc, "-o", expected])
+            try (ctx = LLVMContextHandle.Create(),
+                buffer = LLVMMemoryBufferHandle.CreateFromStringCopy(BACKEND_REMAINDER_IR).getOrThrow()) {
+                let parsed = LLVMParseIRModule(ctx, buffer)
+                @Assert(parsed.ok)
+                try (mod = parsed.module) {
+                    CheckSuccess(CompileModuleToObjectInProcess(mod, cfg, actual))
+                    @Expect(!mod.PrintToString().contains("urem i64"))
+                    @Expect(File.readFrom(actual) == File.readFrom(expected))
+                }
+            }
+        })
+    }
+
+    @TestCase
+    func llcFeaturesOverrideExistingFeaturesForDefaultAndExplicitCpus(): Unit {
+        WithBackend({ root =>
+            let cfg = Config(2)
+            let input = root + "/vector.ll"
+            let bc = root + "/reference.bc"
+            let expected = root + "/reference.o"
+            let actual = root + "/in-process.o"
+            File.writeTo(input, BACKEND_VECTOR_IR.toArray())
+            Tool("opt", ["--cangjie-pipeline", "-passes=" + cfg.passes, input, "-o", bc])
+            let llc = ["--cangjie-pipeline", "-O2", "-function-sections", "--frame-pointer=non-leaf",
+                "--relocation-model=pic", bc]
+            let avx = Tool("llc", llc.concat(["-mcpu=x86-64", "-filetype=asm", "-o", "-"]))
+            @Assert(avx.contains("vaddps"))
+            cfg.features = "-avx"
+            for (cpu in ["generic", "skylake", "native", "x86-64"]) {
+                cfg.cpu = cpu
+                let args = llc.concat(["-mcpu=" + cpu, "-mattr=" + cfg.features])
+                let assembly = Tool("llc", args.concat(["-filetype=asm", "-o", "-"]))
+                @Expect(assembly.contains("\taddps"))
+                @Expect(!assembly.contains("vaddps"))
+                Tool("llc", args.concat(["-filetype=obj", "-o", expected]))
+                CheckSuccess(Compile(cfg, actual, ir: BACKEND_VECTOR_IR))
+                @Expect(File.readFrom(actual) == File.readFrom(expected))
+            }
+        })
     }
 
     @TestCase

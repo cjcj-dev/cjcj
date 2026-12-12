@@ -486,13 +486,11 @@ void applyBackendAttributes(Module &m, StringRef cpu, StringRef features, String
     for (Function &f : m) {
         if (!framePointer.empty() && !f.hasFnAttribute("frame-pointer"))
             f.addFnAttr("frame-pointer", framePointer);
-        // CommandFlags appends features. Preserve the IR's attributes across
-        // both applications, including those already set by the optimizer.
-        codegen::setFunctionAttributes(cpu, f.hasFnAttribute("target-features") ? StringRef() : features, f);
+        codegen::setFunctionAttributes(cpu, features, f);
     }
 }
 
-Error optimizeBackendModule(Module &m, TargetMachine &tm, const TargetLibraryInfoImpl &tli,
+Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInfoImpl &tli,
                            const LLVMSelfhostBackendConfig &cfg)
 {
     LoopAnalysisManager lam;
@@ -503,7 +501,7 @@ Error optimizeBackendModule(Module &m, TargetMachine &tm, const TargetLibraryInf
     StandardInstrumentations si(false, false);
     si.registerCallbacks(pic, &fam);
     PipelineTuningOptions pto;
-    PassBuilder pb(&tm, pto, None, &pic);
+    PassBuilder pb(tm, pto, None, &pic);
     AAManager aa;
     if (auto err = pb.parseAAPipeline(aa, "default"))
         return err;
@@ -719,25 +717,6 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     ScopedBackendOption<int> maxRecursionInline("max-recursion-inline");
     ScopedBackendOption<int> countedLoopTripWidth("spp-counted-loop-trip-width");
 
-    // opt.cpp overrides process globals for the duration of an ARM compile.
-    const bool arm = tt.isARM() && CJPipeline;
-    const bool barrier = EnableCJBarrierSplit, array = EnableCJNewArrayFast;
-    const bool escape = CJDisableEscapeAnalysis, pea = CJDisablePEA;
-    auto restoreArm = make_scope_exit([&] {
-        if (arm) {
-            EnableCJBarrierSplit = barrier;
-            EnableCJNewArrayFast = array;
-            CJDisableEscapeAnalysis = escape;
-            CJDisablePEA = pea;
-        }
-    });
-    if (arm) {
-        EnableCJBarrierSplit = false;
-        EnableCJNewArrayFast = false;
-        CJDisableEscapeAnalysis = true;
-        CJDisablePEA = true;
-    }
-
     LLVMContext &ctx = m.getContext();
     ctx.enableDebugTypeODRUniquing();
     std::string errors;
@@ -749,6 +728,47 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     const Target *target = TargetRegistry::lookupTarget(tt.str(), lookupError);
     if (!target)
         return backendError(outError, lookupError);
+
+    auto options = codegen::InitTargetOptionsFromCodeGenFlags(tt);
+    TargetLibraryInfoImpl tli{Triple(m.getTargetTriple())};
+    {
+        // opt overrides these options on ARM. Restore their values before llc's passes.
+        const bool arm = tt.isARM() && CJPipeline;
+        const bool barrier = EnableCJBarrierSplit, array = EnableCJNewArrayFast;
+        const bool escape = CJDisableEscapeAnalysis, pea = CJDisablePEA;
+        auto restoreArm = make_scope_exit([&] {
+            if (arm) {
+                EnableCJBarrierSplit = barrier;
+                EnableCJNewArrayFast = array;
+                CJDisableEscapeAnalysis = escape;
+                CJDisablePEA = pea;
+            }
+        });
+        if (arm) {
+            EnableCJBarrierSplit = false;
+            EnableCJNewArrayFast = false;
+            CJDisableEscapeAnalysis = true;
+            CJDisablePEA = true;
+        }
+
+        // opt -passes= uses the input DataLayout and the default codegen level (None).
+        std::unique_ptr<TargetMachine> optTM;
+        std::string optCPU, optFeatures;
+        if (Triple(m.getTargetTriple()).getArch() != Triple::UnknownArch) {
+            optCPU = codegen::getCPUStr();
+            optFeatures = codegen::getFeaturesStr();
+            optTM.reset(target->createTargetMachine(tt.str(), optCPU, optFeatures, options,
+                codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOpt::None));
+            if (!optTM)
+                return backendError(outError, "could not create LLVM optimizer target machine");
+        }
+        codegen::setFunctionAttributes(optCPU, optFeatures, m);
+        if (auto err = optimizeBackendModule(m, optTM.get(), tli, *cfg))
+            return backendError(outError, toString(std::move(err)));
+        if (!errors.empty())
+            return backendError(outError, errors);
+    }
+
     StringRef cpu(cfg->cpu), framePointer(cfg->framePointer);
     SubtargetFeatures features;
     if (cpu == "native") {
@@ -763,7 +783,6 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     for (StringRef f : requested)
         features.AddFeature(f);
     std::string featureString = features.getString();
-    auto options = codegen::InitTargetOptionsFromCodeGenFlags(tt);
     options.FunctionSections = cfg->functionSections;
     options.DataSections = cfg->useDefaultDataSections ? tt.hasDefaultDataSections() : cfg->dataSections;
     options.AllowFPOpFusion = cfg->fastMathContract ? FPOpFusion::Fast : FPOpFusion::Standard;
@@ -781,12 +800,6 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     if (!tm)
         return backendError(outError, "could not create LLVM target machine");
     m.setDataLayout(tm->createDataLayout());
-    TargetLibraryInfoImpl tli(tt);
-    applyBackendAttributes(m, cpu, featureString, framePointer);
-    if (auto err = optimizeBackendModule(m, *tm, tli, *cfg))
-        return backendError(outError, toString(std::move(err)));
-    if (!errors.empty())
-        return backendError(outError, errors);
     applyBackendAttributes(m, cpu, featureString, framePointer);
 
     // Publish only a complete object, including when overwriting an earlier build.

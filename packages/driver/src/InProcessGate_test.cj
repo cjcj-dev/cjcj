@@ -270,6 +270,8 @@ class InProcessGateTest {
         @Expect(cfg.fastMathContract && cfg.verifyOut)
         @Expect(cfg.framePointer, "non-leaf")
         @Expect(cfg.relocMode, 2i32)
+        @Expect(cfg.clArgs.contains("-function-sections"))
+        @Expect(cfg.clArgs.contains("-data-sections"))
         @Expect(cfg.clArgs.contains("-cj-hwasan=true"))
         @Expect(cfg.clArgs.contains(opts.GetStackTraceFormat()))
 
@@ -298,5 +300,25 @@ class InProcessGateTest {
         linuxOpts.target.os = OSType.LINUX
         linuxOpts.target.env = EnvironmentType.GNU
         @Expect(!BuildInProcessBackendConfig(linuxOpts).clArgs.contains("--cj-stack-grow=false"))
+    }
+
+    @TestCase
+    func explicitCpuAndPortableFeaturesAreLlcOptions(): Unit {
+        let opts = DriverOptions()
+        opts.target.arch = ArchType.X86_64
+        for (cpu in ["generic", "skylake", "native", "x86-64"]) {
+            opts.targetCPU = Some(cpu)
+            let opt = ArrayList<String>()
+            OPTSetOptions({ option => opt.add(option) }, opts)
+            let cfg = BuildInProcessBackendConfig(opts)
+            @Expect(opt.toArray(), ["--cangjie-pipeline"])
+            @Expect(cfg.cpu, cpu)
+            @Expect(cfg.features, "-avx")
+            @Expect(cfg.framePointer, "non-leaf")
+            for (arg in cfg.clArgs) {
+                @Expect(!arg.startsWith("-mcpu=") && !arg.startsWith("-mattr=") &&
+                    !arg.startsWith("--frame-pointer="))
+            }
+        }
     }
 }
