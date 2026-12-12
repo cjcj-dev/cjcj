@@ -22,7 +22,7 @@ class ArrayViewLoadTest {
 
     // Loads a three-field record from a managed object into a local and
     // returns whether the typed view path handled it, plus the function body.
-    private func Emit(arch: ArchType, name: String): (Bool, String) {
+    private func Emit(arch: ArchType, name: String, indexWidth!: UInt32 = 64u32): (Bool, String) {
         let b = CHIRBuilder(CHIRContext())
         let module = Module(b, arch)
         // try-with-resources is Unit-typed, so the result leaves through a local.
@@ -30,7 +30,7 @@ class ArrayViewLoadTest {
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ref = CGType.GetRefType(ctx)
-            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let word = unsafe { LLVMIntTypeInContext(ctx.raw, indexWidth) }
             let layout = GetOrCreateNamedStructType(ctx, name)
             SetStructTypeBody(layout, ArrayList<LLVMTypeRef>([ref, word, word]))
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
@@ -41,7 +41,7 @@ class ArrayViewLoadTest {
             let owner = unsafe { LLVMGetParam(fn, 0u32) }
             let source = ir.GetPayloadFromObject(owner)
             let destination = ir.CreateEntryAlloca(layout, name: "view")
-            let typed = ir.TryLoadArrayView(layout, source, owner, destination)
+            let typed = ir.TryLoadManagedView(layout, source, owner, destination)
             ir.CreateRetVoid()
             let handle = module.GetLLVMModule().getOrThrow()
             let verified = VerifyModule(handle)
@@ -62,6 +62,54 @@ class ArrayViewLoadTest {
         @Expect(!body.contains("@llvm.cj.gcread.struct."))
         @Expect(body.split("load i64, ptr addrspace(1)").size, 3)
         @Expect(body.split("store i64 ").size, 3)
+    }
+
+    @TestCase
+    func managedStringViewUsesTypedScalarLoads(): Unit {
+        let (typed, body) = Emit(ArchType.X86_64, "record.std.core:String", indexWidth: 32u32)
+        @Expect(typed)
+        @Expect(body.contains("call ptr addrspace(1) @llvm.cj.gcread.ref("))
+        @Expect(body.split("load i32, ptr addrspace(1)").size, 3)
+        @Expect(body.split("store i32 ").size, 3)
+        let (wrongLayout, _) = Emit(ArchType.X86_64, "record.std.core:String")
+        @Expect(!wrongLayout)
+    }
+
+    @TestCase
+    func stringViewEqualityComparesOneByteAndKeepsGeneralFallback(): Unit {
+        let module = Module(CHIRBuilder(CHIRContext()), ArchType.X86_64)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let i1 = unsafe { LLVMInt1TypeInContext(ctx.raw) }
+            let record = module.GetCGContext().GetCjStringType()
+            let ptr = unsafe { LLVMPointerType(record, 0u32) }
+            let fnType = CGType.GetCodeGenFunctionType(ctx, i1, ArrayList<LLVMTypeRef>([ptr, ptr]))
+            let fallback = module.GetOrInsertFunction("compare_contents", fnType)
+            let fn = module.GetOrInsertFunction("string_equal", fnType)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let left = unsafe { LLVMGetParam(fn, 0u32) }
+            let right = unsafe { LLVMGetParam(fn, 1u32) }
+            let result = ir.EmitStringViewEquality(left, right, {
+                => ir.CreateCall(fallback, fnType, ArrayList<LLVMValueRef>([left, right]))
+            })
+            ir.CreateRet(result)
+            let handle = module.GetLLVMModule().getOrThrow()
+            let verified = VerifyModule(handle)
+            @Assert(verified.ok)
+            let text = handle.PrintToString().split("define i1 @string_equal(")[1]
+            @Expect(text.contains("br i1 %string.same.length, label %string.compare.view, label %string.compare.end"))
+            @Expect(text.contains("br i1 %string.length.is.one, label %string.compare.byte, label %string.compare.contents"))
+            @Assert(text.contains("string.compare.byte:"))
+            let byteBlock = text.split("string.compare.byte:")[1].split("string.compare.contents:")[0]
+            @Expect(byteBlock.split("load i8, ptr addrspace(1)").size, 3)
+            @Assert(text.contains("string.compare.contents:"))
+            let fallbackBlock = text.split("string.compare.contents:")[1].split("string.compare.end:")[0]
+            @Expect(fallbackBlock.contains("call i1 @compare_contents("))
+            @Expect(text.contains("phi i1 [ false, %entry ], [ true, %string.compare.view ]"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
     }
 
     @TestCase

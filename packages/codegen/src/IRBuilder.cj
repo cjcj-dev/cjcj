@@ -1262,7 +1262,7 @@ public class IRBuilder2 <: Resource {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), sizeInBytes, 0)
         }
         if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
-            if (TryLoadArrayView(elementType, addr, baseObject, tempVal)) {
+            if (TryLoadManagedView(elementType, addr, baseObject, tempVal)) {
                 return tempVal
             } else if (IsTypeContainsRef(elementType)) {
                 CallGCReadAgg(elementType, ArrayList<LLVMValueRef>([tempVal, baseObject, addr, size]))
@@ -1294,7 +1294,7 @@ public class IRBuilder2 <: Resource {
         return tempVal
     }
 
-    func TryLoadArrayView(layout: LLVMTypeRef, source: LLVMValueRef, owner: LLVMValueRef,
+    func TryLoadManagedView(layout: LLVMTypeRef, source: LLVMValueRef, owner: LLVMValueRef,
         destination: LLVMValueRef): Bool {
         let options = GetCGContext().GetCompileOptions()
         // The field check below assumes 64-bit words; the LLVM barrier split
@@ -1302,17 +1302,20 @@ public class IRBuilder2 <: Resource {
         if (options.target.IsWasm() || options.target.Is32BitPointer() ||
             (options.optimizationLevel != OptimizationLevel.O2 && options.optimizationLevel != OptimizationLevel.O3) ||
             unsafe { LLVMGetTypeKind(layout) } != LLVM_STRUCT_TYPE_KIND ||
-            (LLVMCStringToString(unsafe { LLVMGetStructName(layout) }) ?? "") != "record.std.core:Array<T>" ||
             unsafe { LLVMIsPackedStruct(layout) } != 0 ||
             unsafe { LLVMCountStructElementTypes(layout) } != 3u32 ||
             GetPointerAddressSpace(source) != Some(1u32)) {
             return false
         }
         let refTy = CGType.GetRefType(GetLLVMContext())
-        let i64Ty = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+        let indexTy = match (LLVMCStringToString(unsafe { LLVMGetStructName(layout) }) ?? "") {
+            case "record.std.core:Array<T>" => unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+            case "record.std.core:String" => unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }
+            case _ => return false
+        }
         if (unsafe { LLVMStructGetTypeAtIndex(layout, 0u32) }.toUIntNative() != refTy.toUIntNative() ||
-            unsafe { LLVMStructGetTypeAtIndex(layout, 1u32) }.toUIntNative() != i64Ty.toUIntNative() ||
-            unsafe { LLVMStructGetTypeAtIndex(layout, 2u32) }.toUIntNative() != i64Ty.toUIntNative()) {
+            unsafe { LLVMStructGetTypeAtIndex(layout, 1u32) }.toUIntNative() != indexTy.toUIntNative() ||
+            unsafe { LLVMStructGetTypeAtIndex(layout, 2u32) }.toUIntNative() != indexTy.toUIntNative()) {
             return false
         }
         // Preserve the field types for alias analysis before LLVM splits
@@ -1320,7 +1323,7 @@ public class IRBuilder2 <: Resource {
         let backing = CallGCReadRef(owner, CreateStructGEP(layout, source, 0u32))
         CreateStore(backing, CreateStructGEP(layout, destination, 0u32))
         for (index in 1u32..3u32) {
-            let value = BuildPlainLoad(i64Ty, CreateStructGEP(layout, source, index), "")
+            let value = BuildPlainLoad(indexTy, CreateStructGEP(layout, source, index), "")
             CreateStore(value, CreateStructGEP(layout, destination, index))
         }
         return true
@@ -6329,6 +6332,66 @@ public class IRBuilder2 <: Resource {
         let _ = CreateUnreachable()
     }
 
+    internal func EmitStringViewEquality(left: LLVMValueRef, right: LLVMValueRef,
+        compareContents: () -> LLVMValueRef): LLVMValueRef {
+        // Read only the view for length and identity checks. One-byte views
+        // have exactly one byte to compare after both lengths are known.
+        let layout = GetCGContext().GetCjStringType()
+        let i32 = unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }
+        let i1 = unsafe { LLVMInt1TypeInContext(GetLLVMContext().raw) }
+        let field = { address: LLVMValueRef, index: UInt32 =>
+            BuildPlainLoad(i32, CreateStructGEP(layout, address, index), "")
+        }
+        let leftLength = field(left, 2u32)
+        let rightLength = field(right, 2u32)
+        let sameLength = CreateICmp(LLVMIntPredicate.EQ, leftLength, rightLength, name: "string.same.length")
+        let start = GetInsertBlock()
+        let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(["string.compare.view", "string.compare.size",
+            "string.compare.byte", "string.compare.contents", "string.compare.end"]))
+        let end = blocks[4]
+        CreateCondBr(sameLength, blocks[0], end)
+
+        SetInsertPoint(blocks[0])
+        let refType = CGType.GetRefType(GetLLVMContext())
+        let leftBacking = CreateReferenceLoad(refType, CreateStructGEP(layout, left, 0u32), "string.left.backing")
+        let rightBacking = CreateReferenceLoad(refType, CreateStructGEP(layout, right, 0u32), "string.right.backing")
+        let leftStart = field(left, 1u32)
+        let rightStart = field(right, 1u32)
+        let sameBacking = CreateICmp(LLVMIntPredicate.EQ, leftBacking, rightBacking)
+        let sameStart = CreateICmp(LLVMIntPredicate.EQ, leftStart, rightStart)
+        let empty = CreateICmp(LLVMIntPredicate.EQ, leftLength, GetInt32(0))
+        let sameView = CreateOr(empty, CreateAnd(sameBacking, sameStart))
+        CreateCondBr(sameView, end, blocks[1])
+
+        SetInsertPoint(blocks[1])
+        let oneByte = CreateICmp(LLVMIntPredicate.EQ, leftLength, GetInt32(1), name: "string.length.is.one")
+        CreateCondBr(oneByte, blocks[2], blocks[3])
+
+        SetInsertPoint(blocks[2])
+        let byteType = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
+        let leftByte = BuildPlainLoad(byteType, GetStringDataAddress(leftBacking, leftStart), "string.left.byte")
+        let rightByte = BuildPlainLoad(byteType, GetStringDataAddress(rightBacking, rightStart), "string.right.byte")
+        let bytesEqual = CreateICmp(LLVMIntPredicate.EQ, leftByte, rightByte)
+        CreateBr(end)
+
+        SetInsertPoint(blocks[3])
+        let contentsEqual = compareContents()
+        let contentsEnd = GetInsertBlock()
+        CreateBr(end)
+        SetInsertPoint(end)
+        let result = CreatePHI(i1, name: "string.equal")
+        AddIncoming(result, ArrayList<LLVMValueRef>([GetFalse(), GetTrue(), bytesEqual, contentsEqual]),
+            ArrayList<LLVMBasicBlockRef>([start, blocks[0], blocks[2], contentsEnd]))
+        return result
+    }
+
+    private func GetStringDataAddress(backing: LLVMValueRef, start: LLVMValueRef): LLVMValueRef {
+        let ctx = GetLLVMContext().raw
+        let index = CreateZExt(start, unsafe { LLVMInt64TypeInContext(ctx) })
+        let offset = CreateBinary(ExprKind.ADD, index, GetInt64(Int64(RuntimeLayout.ArrayHeaderSize)))
+        return CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(ctx) }, backing, ArrayList<LLVMValueRef>([offset]))
+    }
+
     internal func EmitShortStringEquality(address: LLVMValueRef, bytes: Array<UInt8>): LLVMValueRef {
         let layout = GetCGContext().GetCjStringType()
         let ctx = GetLLVMContext().raw
@@ -6346,10 +6409,8 @@ public class IRBuilder2 <: Resource {
         let backing = CreateReferenceLoad(CGType.GetRefType(GetLLVMContext()), CreateStructGEP(layout, address, 0u32),
             "string.backing")
         let start = BuildPlainLoad(i32, CreateStructGEP(layout, address, 1u32), "string.start")
-        let index = CreateZExt(start, unsafe { LLVMInt64TypeInContext(ctx) })
         let byteType = unsafe { LLVMInt8TypeInContext(ctx) }
-        let data = CreateInBoundsGEP(byteType, backing,
-            ArrayList<LLVMValueRef>([CreateBinary(ExprKind.ADD, index, GetInt64(Int64(RuntimeLayout.ArrayHeaderSize)))]))
+        let data = GetStringDataAddress(backing, start)
 
         // A non-power-of-two length uses two overlapping chunks within the
         // slice. This neither reads beyond the view nor assumes alignment.
