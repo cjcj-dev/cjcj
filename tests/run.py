@@ -55,12 +55,12 @@ def command(file):
         return ["bash", file]
     if file.name.endswith(".test.mjs"):
         return ["node", "--test", file]
-    with file.open() as source:
+    with file.open(encoding="utf-8") as source:
         if "zx" in source.readline():
             zx = local_zx()
             if zx:
                 return [zx, file]
-            return ["npx", "--yes", "zx@8", file]
+            return [shutil.which("npx") or "npx", "--yes", "zx@8", file]
     return ["node", file]
 
 

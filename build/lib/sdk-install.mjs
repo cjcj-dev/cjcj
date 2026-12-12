@@ -114,7 +114,7 @@ export function configureWindowsCpythonSccache(sccachePath, workDir, cpythonDir)
 }
 
 function readTemplate(name) {
-  return sync.readFileSync(new URL('../templates/' + name, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  return sync.readFileSync(new URL('../templates/' + name, import.meta.url), 'utf8');
 }
 
 // Keep the common.mjs export. Only expand explicit slots in cjcj's own templates.
@@ -126,7 +126,7 @@ export function patchEnvsetupContent(ext, content, platform) {
     throw Error('unsupported envsetup extension: ' + ext);
   }
   if (!content.includes('@tuple@')) throw Error('unexpected envsetup.' + ext + ' template');
-  const script = content.replaceAll('@tuple@', platform.tuple);
+  const script = content.replaceAll('\r\n', '\n').replaceAll('@tuple@', platform.tuple);
   return ext === 'sh' ? script : script.replaceAll('\n', '\r\n');
 }
 

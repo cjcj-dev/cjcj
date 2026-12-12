@@ -37,7 +37,7 @@ for (const key of ['linux-x64', 'linux-aarch64', 'darwin-x64', 'darwin-arm64', '
     }
     const env = {
       HOME: sdk,
-      CANGJIE_HOME: '/old sdk',
+      CANGJIE_HOME: '/old sdk/',
       PATH: '/old sdk/bin:' + sdk + ':/usr/bin:/bin:' + sdk + '/.cjpm/bin',
       LD_LIBRARY_PATH: '/old sdk/lib:/keep',
     };
@@ -87,18 +87,49 @@ test('Linux envsetup resolves a relative source in zsh', unix, t => {
   assert.equal(result.stdout.trim(), sdk);
 });
 
+test('Windows envsetup handles unset and empty PATH before and after stdx removal', unix, t => {
+  const win = sdkPlatform('windows-x64');
+  const sdk = install(t, win);
+  const file = path.join(sdk, 'envsetup.sh');
+  const dirs = ['bin', 'tools/bin', 'tools/lib', 'runtime/lib/' + win.tuple, 'lib/' + win.tuple,
+    'third_party/llvm/bin', 'third_party/python'];
+  for (const scrubbed of [false, true]) {
+    if (scrubbed) scrubEnvsetupStdx(sdk);
+    const stdx = scrubbed ? [] : ['stdx/' + win.tuple + '/dynamic/stdx'];
+    const expected = [...dirs, ...stdx, '.cjpm/bin'].map(dir => path.join(sdk, dir));
+    for (const init of ['unset PATH', 'PATH=']) {
+      const result = spawnSync('bash', ['-c', [
+        'set -euo pipefail',
+        init,
+        'source "$1"',
+        'printf "%s" "$PATH"',
+      ].join('\n'), '_', file], { env: { HOME: sdk }, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(result.stdout.split(':'), expected);
+    }
+  }
+});
+
 test('Windows cmd and PowerShell resolve the script directory and ship all DLL paths', t => {
   const win = sdkPlatform('windows-x64');
   const sdk = install(t, win);
   scrubEnvsetupStdx(sdk);
   for (const ext of ['bat', 'ps1']) {
     const script = fs.readFileSync(path.join(sdk, 'envsetup.' + ext), 'utf8');
-    assert.match(script, ext === 'bat' ? /CANGJIE_HOME=%~dp0/ : /\$env:CANGJIE_HOME = \$PSScriptRoot/);
+    assert.match(script, ext === 'bat' ? /CANGJIE_HOME=%~dp0/ :
+      /\$env:CANGJIE_HOME = Split-Path -Parent \$MyInvocation\.MyCommand\.Definition/);
     assert.doesNotMatch(script, /@tuple@|stdx|(?<!\r)\n/);
     for (const dir of ['runtime\\lib\\' + win.tuple, 'lib\\' + win.tuple, 'tools\\bin', 'tools\\lib',
       'third_party\\llvm\\bin', 'third_party\\python', '.cjpm\\bin']) {
       assert.ok(script.includes(dir), ext + ' missing ' + dir);
     }
+  }
+});
+
+test('Windows envsetup normalizes mixed line endings to CRLF', () => {
+  const win = sdkPlatform('windows-x64');
+  for (const ext of ['bat', 'ps1']) {
+    assert.equal(patchEnvsetupContent(ext, '@tuple@\r\nnext\n', win), win.tuple + '\r\nnext\r\n');
   }
 });
 

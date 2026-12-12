@@ -118,7 +118,7 @@ const STDX_PATH_REFERENCE = /stdx[\\/]/;
 
 /** Removes the stdx library directory that build/lib/sdk-install.mjs adds to envsetup PATHs. */
 export function scrubEnvsetupStdxContent(ext, content) {
-  if (ext === 'sh') return content.replace(/:\$\{CANGJIE_HOME\}\/stdx\/[^:"]*/g, '');
+  if (ext === 'sh') return content.replace(/:\$\{CANGJIE_HOME\}\/stdx\/[^:"$]*/g, '');
   if (ext === 'bat') return content.replace(/%CANGJIE_HOME%stdx\\[^;"]*;?/g, '');
   if (ext === 'ps1') return content.replace(/^[^\r\n]*\\stdx\\[^\r\n]*(?:\r?\n)?/gm, '');
   throw Error('unsupported envsetup extension: ' + ext);

@@ -10,7 +10,7 @@ test('test index covers each tracked suite, fixture directory and top-level scri
   const tracked = execFileSync('git', ['ls-files', 'tests', 'test', 'scripts', 'unittests'],
     { cwd: repo, encoding: 'utf8' });
   const entries = new Set();
-  for (const file of tracked.trim().split('\n')) {
+  for (const file of tracked.trim().split(/\r?\n/)) {
     const [area, name, child] = file.split('/');
     if (child || area === 'scripts') entries.add(name);
   }
@@ -36,7 +36,7 @@ test('unified runner resolves suites from both test trees and forwards arguments
   const runner = path.join(repo, 'tests/run.py');
   const python = process.platform === 'win32' ? 'python' : 'python3';
   const list = execFileSync(python, [runner, '--list'], { encoding: 'utf8' });
-  for (const row of list.trim().split('\n')) {
+  for (const row of list.trim().split(/\r?\n/)) {
     const [name, entry] = row.split('\t');
     if (name === 'host' || name === 'sdk_build' || name.startsWith('codegen ')) continue;
     assert.ok(fs.statSync(path.join(repo, entry)).isFile(), name);

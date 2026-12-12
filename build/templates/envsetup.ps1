@@ -1,4 +1,4 @@
-$env:CANGJIE_HOME = $PSScriptRoot
+$env:CANGJIE_HOME = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $env:Path = $env:CANGJIE_HOME + "\runtime\lib\@tuple@;" + $env:Path
 $env:Path = $env:CANGJIE_HOME + "\lib\@tuple@;" + $env:Path
 $env:Path = $env:CANGJIE_HOME + "\bin;" + $env:Path
