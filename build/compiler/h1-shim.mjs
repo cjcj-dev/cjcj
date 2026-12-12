@@ -4,10 +4,9 @@
  * options that pull them into cjc.
  */
 
-import fs from 'node:fs';
 import path from 'node:path';
-import { buildSupport, supportArchive } from './support.mjs';
-import { sdkPlatform, shimCompileEnvironment } from '../common.mjs';
+import { supportArchive } from './support.mjs';
+import { sdkPlatform } from '../common.mjs';
 import {
   HOST_TRIPLES,
   effectiveLinkOptions,
@@ -102,13 +101,6 @@ export function h1PackageLinkOptions(
         'H1_PACKAGE_DARWIN_LINK_SET ' +
           effective.filter((token) => !expected.includes(token)).join(' '),
       );
-  }
-  // The seed build bypasses build_shim.mjs. Build its support library when
-  // staging the native link, using the same host C toolchain as the seed.
-  if (effective.includes(supportArchive) && fs.existsSync(linkFile) &&
-      fs.existsSync(path.join(source, 'runtime_shim/cjselfhost_support.c'))) {
-    const env = shimCompileEnvironment(process.env, native.os);
-    buildSupport(source, env, { cc: env.CC || 'cc', targetWin: false });
   }
   return result;
 }

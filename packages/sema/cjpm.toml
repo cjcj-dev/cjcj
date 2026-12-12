@@ -13,6 +13,17 @@
   link-option = "runtime_shim/libcjselfhost_support.a"
   package-configuration = {}
 
+# sema tests import compiler_unittest. CJPM only propagates the Linux ffi.c
+# entries, so these test executables need their own Mach-O and MinGW inputs.
+[target.aarch64-apple-darwin]
+  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o -export_dynamic ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+
+[target.x86_64-apple-darwin]
+  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o -export_dynamic ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+
+[target.x86_64-w64-mingw32]
+  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o --stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"
+
 [dependencies]
   "cjcj::ast" = { path = "../ast" }
   "cjcj::basic" = { path = "../basic" }

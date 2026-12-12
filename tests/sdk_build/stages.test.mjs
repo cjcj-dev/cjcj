@@ -299,6 +299,8 @@ function compilerFixture(t){
 
 test('stage0 leaves a clean checkout for the stage2 shim build',linux,t=>{
   const {dir,src,host,native,out,shim,selected,commit,exec}=compilerFixture(t);
+  const support=['cjselfhost_support.o','libcjselfhost_support.a','libcjselfhost_test.a'];
+  for(const name of support)put(src+'/runtime_shim/'+name,'previous '+name);
   put(host+'/tools/bin/cjpm',`#!/bin/sh
 set -eu
 test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage0 shim'
@@ -306,6 +308,9 @@ test -f runtime_shim/h1-libLLVM-15.so
 test -s runtime_shim/cjc_llvm_backend.o
 test -s runtime_shim/cjc_heap_defaults.o
 test -s runtime_shim/cjc_mimalloc.o
+grep -Fqx 'INPUT(cjselfhost_llvmshim.o cjc_llvm_backend.o -lstdc++)' runtime_shim/libcjselfhost_test.a
+ar t runtime_shim/libcjselfhost_support.a | grep -Fx cjselfhost_support.o
+ar t runtime_shim/libcjselfhost_support.a | grep -Fx cjc_runtime_config.o
 grep -q -- '-DCJCJ_LEGACY_HOST_RUNTIME' runtime_shim/cjc_runtime_config.o
 echo changed > cjpm.lock
 [ "$FAIL_CJPM" = no ] || exit 42
@@ -321,6 +326,7 @@ echo stage0 > "$3/release/bin/cjc"
     assert.equal(fs.readFileSync(src+'/'+shim,'utf8'),'existing shim');
     assert.equal(fs.readFileSync(src+'/runtime_shim/cjc_llvm_backend.o','utf8'),'existing backend');
     assert.equal(fs.readFileSync(src+'/runtime_shim/cjc_runtime_config.o','utf8'),'existing config');
+    for(const name of support)assert.equal(fs.readFileSync(src+'/runtime_shim/'+name,'utf8'),'previous '+name);
     assert.ok(!fs.existsSync(src+'/runtime_shim/cjc_heap_defaults.o'));
     assert.ok(!fs.existsSync(src+'/runtime_shim/cjc_mimalloc.o'));
     assert.deepEqual(fs.readdirSync(src+'/runtime_shim').filter(f=>f.startsWith('h1-')),[]);
@@ -329,6 +335,7 @@ echo stage0 > "$3/release/bin/cjc"
   assert.ok(!fs.existsSync(src+'/target'),'stage0 wrote into checkout/target');
   assert.equal(fs.readFileSync(out+'.target/release/bin/cjc','utf8').trim(),'stage0');
   // Build stage2 with a version that differs from the tracked source.
+  for(const name of support)fs.unlinkSync(src+'/runtime_shim/'+name);
   put(selected,'stage2 shim');
   put(host+'/tools/bin/cjpm',`#!/bin/sh
 set -eu
@@ -1785,10 +1792,50 @@ syncBuiltinESMExports();`);
   });
 }
 
+test('darwin_x86_64 stage0 compiles support for the target and restores the checkout',linux,t=>{
+  const {src,host,native,out,exec}=compilerFixture(t);
+  put(native+'/third_party/llvm/lib/libLLVM.dylib');
+  put(src+'/runtime_shim/cjselfhost_support.c');
+  put(host+'/tools/bin/cjpm',`#!/bin/sh
+set -e
+grep -Fq -- '-arch x86_64' runtime_shim/cjselfhost_support.o
+ar t runtime_shim/libcjselfhost_support.a | grep -Fx cjselfhost_support.o
+exit 42
+`,0o755);
+  const error=exec(process.execPath,['build/build-compiler.mjs','--stage','stage0','--platform','darwin-x64',
+    '--host-sdk',host,'--native',native,'--out',out],{SDKROOT:'/fixture/MacOSX.sdk'},1);
+  assert.match(error,/cjpm build .* exited 42/);
+  for(const name of ['cjselfhost_support.o','libcjselfhost_support.a','libcjselfhost_test.a'])
+    assert.ok(!fs.existsSync(src+'/runtime_shim/'+name),name);
+});
+
+test('Windows shim uses MinGW llvm-ar and llvm-nm with the clean compile environment',linux,t=>{
+  const {dir,src,native,selected,shim,exec}=compilerFixture(t);
+  put(src+'/runtime_shim/cjselfhost_support.c');
+  put(native+'/third_party/llvm/include/llvm/Config/llvm-config.h');
+  for(const [root,suffix] of [[dir+'/mingw/bin',''],[dir+'/bin','.exe']]){
+    for(const tool of ['llvm-ar','llvm-nm']){
+      put(root+'/'+tool+suffix,`#!/bin/sh
+test -z "$CPATH" || exit 3
+echo "${tool} $*" >> "${root}/tools.log"
+`,0o755);
+    }
+    const env={CJCJ_TARGET_OS:'win32',MINGW_PATH:root===dir+'/bin'?'':dir+'/mingw',
+      CANGJIE_HOME:native,CJCJ_LLVM_SHIM_O:selected,AR:'/invalid/host/ar',CPATH:'/polluted'};
+    exec(process.execPath,['runtime_shim/build_shim.mjs'],env);
+    const log=fs.readFileSync(root+'/tools.log','utf8');
+    assert.match(log,/llvm-ar rcs runtime_shim\/libcjselfhost_support\.a/);
+    assert.ok(log.includes('llvm-nm '+selected+'\n'));
+    assert.equal(fs.readFileSync(src+'/'+shim,'utf8'),'stage0 shim');
+    assert.ok(fs.existsSync(src+'/runtime_shim/libcjselfhost_test.a'),'CJPM validates Linux host ffi.c during cross builds');
+  }
+});
+
 test('Darwin shim passes -arch to all target compiles and selects zone override or disabled stub',linux,t=>{
   for(const disabled of [false,true]){
     const dir=fixture(t),src=dir+'/runtime_shim',cc=dir+'/cc';
     put(dir+'/build/common.mjs',fs.readFileSync(repo+'/build/common.mjs'));
+    put(dir+'/build/compiler/support.mjs',fs.readFileSync(repo+'/build/compiler/support.mjs'));
     fs.cpSync(repo+'/build/lib',dir+'/build/lib',{recursive:true});
     put(src+'/build_shim.mjs',fs.readFileSync(repo+'/runtime_shim/build_shim.mjs'));
     put(dir+'/prebuilt','intel');
@@ -2097,8 +2144,40 @@ test('stdlib helpers normalize Windows drive paths for CMake and select Apple /u
   ]);
 });
 
-function windowsCompilerLinkFixture(t){
-  const dir=fixture(t),source=dir+'/src',sdk=dir+'/sdk',mingw=dir+'/mingw toolchain';
+const windowsLinkMembers=['cjc','codegen','driver','frontend','frontend_tool','compiler_unittest','sema'];
+
+test('standalone Linux harness resolves both libraries from the member directory',()=>{
+  const manifest=fs.readFileSync(path.join(repo,'packages/compiler_unittest/cjpm.toml'),'utf8');
+  for(const arch of ['x86_64','aarch64']){
+    const section='[target.'+arch+'-unknown-linux-gnu.ffi.c]';
+    const ffi=manifest.split(section)[1].split('[')[0];
+    assert.ok(ffi.includes('cjselfhost_test = { path = "../../runtime_shim" }'));
+    const flags=effectiveLinkOptions(manifest,'linux_'+arch);
+    assert.ok(flags.includes('-lcjselfhost_support'));
+    assert.ok(!flags.some(arg=>arg.startsWith('runtime_shim/')));
+  }
+});
+
+test('sema and compiler_unittest test links include the native inputs on both Darwin targets and MinGW',()=>{
+  for(const platform of ['darwin_aarch64','darwin_x86_64','windows_x86_64']){
+    const windows=platform==='windows_x86_64';
+    const flags=windows
+      ? ['--stack=0x4000000','${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll',
+        '${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll',
+        '${CANGJIE_HOME}/bin/libc++.dll','${CANGJIE_HOME}/bin/libunwind.dll']
+      : ['-export_dynamic','-lc++','${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib',
+        '-rpath','${CANGJIE_HOME}/third_party/llvm/lib'];
+    for(const name of ['compiler_unittest','sema']){
+      const manifest=fs.readFileSync(path.join(repo,'packages',name,'cjpm.toml'),'utf8');
+      const options=effectiveLinkOptions(manifest,platform);
+      for(const input of ['runtime_shim/cjselfhost_llvmshim.o','runtime_shim/cjc_llvm_backend.o',...flags])
+        assert.ok(options.includes(input),name+' '+platform+' '+input);
+    }
+  }
+});
+
+function windowsCompilerLinkFixture(t,toolchain='mingw toolchain'){
+  const dir=fixture(t),source=dir+'/src',sdk=dir+'/sdk',mingw=dir+'/'+toolchain;
   const lib=path.join(mingw,'x86_64-w64-mingw32/lib');
   put(sdk+'/third_party/llvm/bin/libLLVM-15.dll','dll');
   put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll','dll');
@@ -2106,16 +2185,52 @@ function windowsCompilerLinkFixture(t){
     put(path.join(lib,name+'.a'),'static');
     put(path.join(lib,name+'.dll.a'),'import');
   }
-  for(const rel of ['packages/cjc/cjpm.toml','packages/codegen/cjpm.toml','packages/frontend_tool/cjpm.toml']){
+  for(const member of windowsLinkMembers){
+    const rel='packages/'+member+'/cjpm.toml';
     put(source+'/'+rel,fs.readFileSync(path.join(repo,rel),'utf8'));
   }
   return {source,sdk,mingw,lib};
 }
 
+test('ordinary Windows stage links are direct and all tracked manifests work after cleanup',async t=>{
+  const {source,sdk,mingw}=windowsCompilerLinkFixture(t,'mingw');
+  const verifyDirect=(restored=false)=>{
+    for(const name of windowsLinkMembers){
+      const rel='packages/'+name+'/cjpm.toml';
+      const text=fs.readFileSync(path.join(source,rel),'utf8');
+      const flags=effectiveLinkOptions(text,'windows_x86_64');
+      assert.ok(!flags.some(arg=>arg.startsWith('@')),name);
+      if(restored){
+        assert.equal(text,fs.readFileSync(path.join(repo,rel),'utf8'));
+        assert.ok(flags.includes('${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll'),name);
+      }
+    }
+  };
+  await withWindowsCompilerLinks(source,sdk,mingw,verifyDirect);
+  verifyDirect(true);
+  await assert.rejects(withWindowsCompilerLinks(source,sdk,mingw,()=>{throw Error('build failed');}),/build failed/);
+  verifyDirect(true);
+  put(source+'/.native-link/owned.rsp','existing');
+  await assert.rejects(withWindowsCompilerLinks(source,sdk,mingw,verifyDirect,{deterministic:true}),/already in use/);
+  assert.equal(fs.readFileSync(source+'/.native-link/owned.rsp','utf8'),'existing');
+});
+
+test('Windows seeds accept a Linux-only target and restore the original manifest',async t=>{
+  const {source,sdk,mingw}=windowsCompilerLinkFixture(t);
+  const file=path.join(source,'packages/cjc/cjpm.toml');
+  const before=fs.readFileSync(file,'utf8').replace(/\[target\.x86_64-w64-mingw32\]\n.*\n/,'');
+  fs.writeFileSync(file,before);
+  const changes=await withWindowsCompilerLinks(source,sdk,mingw,()=>{});
+  const args=changes['packages/cjc/cjpm.toml'].args;
+  assert.ok(args.includes(path.join(source,'runtime_shim/cjselfhost_llvmshim.o')));
+  assert.ok(!args.some(arg=>arg.includes('heap_defaults.o')||arg.includes('libLLVM-15.so')));
+  assert.equal(fs.readFileSync(file,'utf8'),before);
+});
+
 test('Windows response files link both shim objects and the exact C++ runtime import libraries',async t=>{
   const {source,sdk,mingw,lib}=windowsCompilerLinkFixture(t);
   const changes=await withWindowsCompilerLinks(source,sdk,mingw,async()=>{
-    for(const name of ['cjc','codegen','frontend_tool']){
+    for(const name of windowsLinkMembers){
       const manifest=fs.readFileSync(path.join(source,'packages',name,'cjpm.toml'),'utf8');
       const response=effectiveLinkOptions(manifest,'windows_x86_64').find(arg=>arg.startsWith('@'));
       assert.ok(response,name);
@@ -2126,7 +2241,9 @@ test('Windows response files link both shim objects and the exact C++ runtime im
       }
     }
   });
-  for(const name of ['cjc','codegen','frontend_tool']){
+  for(const name of windowsLinkMembers){
+    const manifest=fs.readFileSync(path.join(source,'packages',name,'cjpm.toml'),'utf8');
+    assert.doesNotMatch(manifest,/@.*\.rsp/);
     const args=changes['packages/'+name+'/cjpm.toml'].args;
     assert.ok(args.includes(path.join(source,'runtime_shim/cjc_llvm_backend.o')),name);
     assert.ok(args.includes(path.join(source,'runtime_shim/cjselfhost_llvmshim.o')),name);

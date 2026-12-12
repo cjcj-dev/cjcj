@@ -7,6 +7,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 import {shimCompileEnvironment, shimCxx} from '../build/common.mjs';
+import {buildSupport, shimTool} from '../build/compiler/support.mjs';
 
 const compileEnv = shimCompileEnvironment(process.env);
 const targetWin = (process.env.CJCJ_TARGET_OS || process.platform) === 'win32';
@@ -22,6 +23,7 @@ const llvmInclude = process.env.CJCJ_LLVM_INCLUDE_DIR ||
   (process.env.CANGJIE_HOME && path.join(process.env.CANGJIE_HOME, 'third_party/llvm/include'));
 if (!llvmInclude) throw Error('Set CJCJ_LLVM_INCLUDE_DIR or CANGJIE_HOME for the LLVM headers');
 const cxx = shimCxx(compileEnv);
+const nm = shimTool('nm', compileEnv, cxx, targetWin);
 const archArgs = process.platform === 'darwin' && process.env.CJCJ_TARGET_ARCH === 'x86_64' ? ['-arch','x86_64'] : [];
 const cc = process.env.CC || 'cc';
 // The same launcher cmake-driven builds use (sccache on GitHub Actions), so the
@@ -63,8 +65,6 @@ if (hasSupport) {
     const file = path.join(llvmInclude, header);
     if (!(await isFile(file))) throw Error('Missing LLVM header: ' + file);
   }
-  const {buildSupport} = await import('../build/compiler/support.mjs');
-  buildSupport(repo, compileEnv, {cc, archArgs, targetWin});
 }
 // Installed frontend tools take a single native runtime object. Include the
 // helpers there too when staging an SDK, with the config's feature macros first.
@@ -74,6 +74,9 @@ const configInputs = sourceBuiltObject && hasSupport
   : ['-c', configSource];
 compile([...ccLauncher, cc, ...archArgs, '-std=c11', '-O2', ...pic, '-D_POSIX_C_SOURCE=200809L',
   commitDefine, ...configInputs, '-o', here + '/cjc_runtime_config.o']);
+if (hasSupport) {
+  buildSupport(repo, compileEnv, {cc, archArgs, targetWin, configIncludesSupport: Boolean(sourceBuiltObject)});
+}
 compile([...ccLauncher, cc, ...archArgs, '-std=c11','-O2',...pic,'-c',here+'/cjc_heap_defaults.c','-o',here+'/cjc_heap_defaults.o']);
 const disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1';
 const mimallocInc = `${here}/third_party/mimalloc/include`;
@@ -101,8 +104,10 @@ if (useInstalled) {
   // Older SDK objects still export the support functions. Rebuild against
   // their installed LLVM headers to avoid duplicate definitions.
   if (hasSupport) {
-    const names = spawnSync('nm', [sourceBuiltObject], {encoding: 'utf8'});
-    useInstalled = names.status === 0 && !/CJSelfhost(StrtoldToFloat32|CheckMacroRuntimeBinding)/.test(names.stdout);
+    const names = spawnSync(nm, [sourceBuiltObject], {env: compileEnv, encoding: 'utf8'});
+    if (names.error) throw names.error;
+    if (names.status !== 0) throw Error(`${nm} failed for ${sourceBuiltObject}: ${names.stderr}`);
+    useInstalled = !/CJSelfhost(StrtoldToFloat32|CheckMacroRuntimeBinding)/.test(names.stdout);
   }
 }
 if (useInstalled) {
@@ -121,8 +126,10 @@ compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', ...pic, '-fno-rt
   '-I' + llvmInclude, '-c', here+'/cjc_llvm_backend.cpp', '-o', here+'/cjc_llvm_backend.o']);
 console.log(`built: ${here}/cjc_llvm_backend.o`);
 console.log(`built: ${here}/cjc_runtime_config.o`);
-const symbols = spawnSync("nm", ["-C", shimObject], {encoding: "utf8"});
-console.log("exported LLVMSelfhost* symbols:", (symbols.stdout?.match(/ T (LLVMGlobalObjectAddStringAttribute|LLVMSelfhost)/g) || []).length);
+const symbols = spawnSync(nm, ['-C', shimObject], {env: compileEnv, encoding: 'utf8'});
+if (symbols.status === 0) {
+  console.log("exported LLVMSelfhost* symbols:", (symbols.stdout.match(/ T (LLVMGlobalObjectAddStringAttribute|LLVMSelfhost)/g) || []).length);
+}
 // Macro runtime layout. The compiler resolves its runtime relative to its binary,
 // so the build-tree binary needs a sibling runtime symlink. Installed SDKs already
 // have that layout and need no special handling.

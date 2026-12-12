@@ -2,6 +2,7 @@
 // its constructors. The supported Linux hosts use native ELF64 DSOs.
 #include <ctype.h>
 #include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
@@ -71,7 +72,12 @@ static int CheckRPath(char *entry, const char *origin, const char *runtime)
 
 static int ReadAt(int fd, uint64_t offset, void *out, size_t size)
 {
-    return offset <= INT64_MAX && pread(fd, out, size, (off_t)offset) == (ssize_t)size;
+    if (offset > INT64_MAX || size > SSIZE_MAX) return 0;
+    ssize_t count;
+    do {
+        count = pread(fd, out, size, (off_t)offset);
+    } while (count < 0 && errno == EINTR);
+    return count == (ssize_t)size;
 }
 
 static int ReadMacroRPath(int fd, const char *origin, const char *runtime)
@@ -149,9 +155,10 @@ int CJSelfhostCheckMacroRuntimeBinding(const char *image, const char *runtimeDir
     if (!name) return -1;
     int fd = open(realImage, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) return -1;
+    const char *origin = name == realImage ? "/" : realImage;
     *name++ = 0;
-    int standard = !strcmp(realImage, runtime) && !strncmp(name, "libcangjie-std-", 15);
-    int result = standard ? 0 : ReadMacroRPath(fd, realImage, runtime);
+    int standard = !strcmp(origin, runtime) && !strncmp(name, "libcangjie-std-", 15);
+    int result = standard ? 0 : ReadMacroRPath(fd, origin, runtime);
     close(fd);
     return result;
 }

@@ -26,7 +26,7 @@
   link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
 
 [target.x86_64-w64-mingw32]
-  link-option = "@.native-link/codegen.rsp"
+  link-option = "${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"
 
 [dependencies]
   "cjcj::ast" = { path = "../ast" }
