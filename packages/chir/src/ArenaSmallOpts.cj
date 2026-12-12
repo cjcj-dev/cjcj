@@ -9,7 +9,7 @@ private func OptDefinition(body: ChirBodyReader, value: ValId, kind: ExprKind): 
     if (def != ARENA_INVALID_ID && ArenaExprKind(body.ReadExpr(def).kind) == kind) { def } else { ARENA_INVALID_ID }
 }
 
-private func OptType(types: ChirTypeArena, kind: TypeKind): ChirTypeId {
+func ArenaSmallOptType(types: ChirTypeArena, kind: TypeKind): ChirTypeId {
     var row = TypeSlot()
     row.kind = UInt8(TypeKindIndex(kind))
     return types.InternType(row, [])
@@ -28,6 +28,11 @@ private func OptIntrinsic(body: ChirBodyReader, expr: ExprId, kind: IntrinsicKin
 
 // The matching allocation must reach the fill with its zeroed payload intact.
 public func ArenaIsFreshArrayFill(body: ChirBodyReader, initialization: ExprId, array: ValId, length: ValId): Bool {
+    FreshArrayFill(body, initialization, array, length, ARENA_INVALID_ID)
+}
+
+private func FreshArrayFill(body: ChirBodyReader, initialization: ExprId, array: ValId, length: ValId,
+    constantLambda: ExprId): Bool {
     if (ArenaValueTag(array) != ARENA_LOCAL) { return false }
     let alloc = body.ReadValue(array).defExpr
     if (alloc == ARENA_INVALID_ID) { return false }
@@ -46,7 +51,7 @@ public func ArenaIsFreshArrayFill(body: ChirBodyReader, initialization: ExprId, 
     }
     if (body.Operand(alloc, 0) != length) { return false }
     while (expr != ARENA_INVALID_ID && expr != initialization) {
-        if (body.OwnedGroups(expr).len != 0) { return false }
+        if (expr != constantLambda && body.OwnedGroups(expr).len != 0) { return false }
         for (i in 0..body.OperandCount(expr)) {
             if (body.Operand(expr, i) == array) { return false }
         }
@@ -159,7 +164,7 @@ public class ArenaSmallOpts {
     }
 
     public func RunArrayLambdaOpt(): Int64 {
-        let unit = OptType(types, TypeKind.TYPE_UNIT)
+        let unit = ArenaSmallOptType(types, TypeKind.TYPE_UNIT)
         RunLocal({ body => ArrayLambdaOpt(body, unit) })
     }
 
@@ -167,12 +172,14 @@ public class ArenaSmallOpts {
         var changed = 0i64
         for (expr in 0..body.ExprCount()) {
             if (body.IsDeleted(expr)) { continue }
-            if (RewriteArrayLambda(body, expr, unit) || DropZeroArrayInit(body, expr)) { changed++ }
+            if (RewriteConstantArrayLambda(body, expr, unit) || DropZeroArrayInit(body, expr)) { changed++ }
         }
         return changed
     }
 
-    private func RewriteArrayLambda(body: ChirFuncArena, expr: ExprId, unit: ChirTypeId): Bool {
+    internal static func RewriteConstantArrayLambda(body: ChirFuncArena, expr: ExprId, unit: ChirTypeId,
+        freshIntegerOnly!: Bool = false): Bool {
+        let types = body.Types()
         let row = body.ReadExpr(expr)
         if (ArenaExprKind(row.kind) != ExprKind.APPLY || body.FirstSuccessor(expr) != 3) { return false }
         let callee = body.Operand(expr, 0)
@@ -185,15 +192,22 @@ public class ArenaSmallOpts {
         if (kind != ExprKind.RAW_ARRAY_ALLOCATE && kind != ExprKind.TRY_RAW_ARRAY_ALLOCATE) { return false }
         let lambda = OptDefinition(body, body.Operand(expr, 2), ExprKind.LAMBDA)
         if (lambda == ARENA_INVALID_ID) { return false }
-        let constant = ConstantLambda(body, lambda)
+        let constant = ConstantArrayLambda(body, lambda)
         if (constant == ARENA_INVALID_ID) { return false }
         if (row.result != ARENA_INVALID_ID && body.ReadValue(raw).typeId != body.ReadValue(row.result).typeId) {
             return false
         }
-        let value = body.CreateValue(ARENA_LOCAL, body.ReadValue(body.ReadExpr(constant).result).typeId)
-        body.InsertBefore(expr, ExprKind.CONSTANT, [body.Operand(constant, 0)], result: value,
+        let literal = body.Operand(constant, 0)
+        let valueType = body.ReadValue(body.ReadExpr(constant).result).typeId
+        let length = body.Operand(def, 0)
+        if (freshIntegerOnly && (ArenaValueTag(literal) != ARENA_LITERAL ||
+            types.ReadConstant(body.ReadValue(literal).meta).kind !=
+            UInt8(LiteralKindIndex(LiteralKind.INT)) || !FreshArrayFill(body, expr, raw, length, lambda))) { return false }
+        body.Unfreeze()
+        let value = body.CreateValue(ARENA_LOCAL, valueType)
+        body.InsertBefore(expr, ExprKind.CONSTANT, [literal], result: value,
             loc: body.ReadExpr(constant).packedLoc)
-        let initialization = body.InsertBefore(expr, ExprKind.RAW_ARRAY_INIT_BY_VALUE, [raw, body.Operand(def, 0), value],
+        let initialization = body.InsertBefore(expr, ExprKind.RAW_ARRAY_INIT_BY_VALUE, [raw, length, value],
             result: body.CreateValue(ARENA_LOCAL, unit), loc: row.packedLoc)
         CopyExprInfo(body, expr, initialization)
         if (row.result != ARENA_INVALID_ID) {
@@ -204,7 +218,7 @@ public class ArenaSmallOpts {
         return true
     }
 
-    private func ConstantLambda(body: ChirBodyReader, lambda: ExprId): ExprId {
+    private static func ConstantArrayLambda(body: ChirBodyReader, lambda: ExprId): ExprId {
         let groups = body.OwnedGroups(lambda)
         if (groups.len != 1) { return ARENA_INVALID_ID }
         let group = body.ReadGroup(body.IdAt(groups, 0))
@@ -392,7 +406,7 @@ public class ArenaSmallOpts {
         body.RemoveExpr(expr)
     }
 
-    private func CopyExprInfo(body: ChirFuncArena, from: ExprId, to: ExprId): Unit {
+    private static func CopyExprInfo(body: ChirFuncArena, from: ExprId, to: ExprId): Unit {
         let (low, high) = body.ExprAttributes(from)
         let span = body.ExprAnnotations(from)
         ArenaOptCopyExprInfo(body, to, low, high,
@@ -538,7 +552,7 @@ public class ArenaSmallOpts {
             }
             let uses = usesByFunction.getOrThrow().get(id) ?? noUses
             if (!OnlyDirectCalls(id, uses)) { continue }
-            if (voidTy == ARENA_INVALID_ID) { voidTy = OptType(types, TypeKind.TYPE_VOID) }
+            if (voidTy == ARENA_INVALID_ID) { voidTy = ArenaSmallOptType(types, TypeKind.TYPE_VOID) }
             let signatureVoid = voidTy
             let oldSignature = fn.signature
             let args = Array<ChirTypeId>(Int64(sig.argLen), { i =>

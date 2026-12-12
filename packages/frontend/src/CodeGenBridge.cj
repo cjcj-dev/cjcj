@@ -523,6 +523,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     let devirtualize = !options.enIncrementalCompilation &&
         options.IsOptimizationExisted(OptimizationFlag.DEVIRTUALIZATION)
     let inline = options.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)
+    let arrayLambdaOpt = options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)
     let closedWorld = options.outputMode == OutputMode.EXECUTABLE
     small.RunUnit2Void()
     if (optimize) {
@@ -536,7 +537,8 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         if (hadCandidates) { dump("PreInlineDevirtualization") }
     }
     if (inline) {
-        let inliner = ArenaFunctionInline(arena, policy: ArenaInlinePolicy(optimizationLevel: options.optimizationLevel), jobs: jobs)
+        let policy = ArenaInlinePolicy(optimizationLevel: options.optimizationLevel, arrayLambdaOpt: arrayLambdaOpt)
+        let inliner = ArenaFunctionInline(arena, policy: policy, jobs: jobs)
         inliner.RunOnPackage()
         small.GetEffectMap().Merge(inliner.GetEffectMap())
         dump("FunctionInline")
@@ -581,7 +583,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
             closedWorld: closedWorld, jobs: jobs, inlineFrozen: inline, inlineDirect: optimize && inline)
         if (hadCandidates) { dump("Devirtualization") }
     }
-    if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) {
+    if (arrayLambdaOpt) {
         small.RunArrayLambdaOpt()
         dump("ArrayLambdaOpt")
     }

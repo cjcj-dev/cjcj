@@ -947,22 +947,7 @@ class ArenaPhase5DOptTest {
         let fn = f.Fn("caller", params: [f.int])
         let raw = fn.Value(rawTy)
         fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, fn.params, result: raw, payload: [UInt64(f.int)])
-        let child = fn.body.CreateGroup()
-        let block = fn.body.CreateBlock(child)
-        fn.body.SetGroupEntry(child, block)
-        let param = fn.body.CreateValue(ARENA_PARAMETER, f.int, meta: 0)
-        let slot = fn.Value(ArenaOptRef(f.types, f.int))
-        fn.body.SetGroupParameters(child, [param], returnValue: slot)
-        fn.body.AppendExpr(block, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(f.int)])
-        let value = fn.Value(f.int)
-        fn.body.AppendExpr(block, ExprKind.CONSTANT, [ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 17)],
-            result: value)
-        fn.body.AppendExpr(block, ExprKind.STORE, [value, slot])
-        fn.Exit(block)
-        let closure = fn.Value(closureTy)
-        let lambda = fn.body.AppendExpr(fn.entry, ExprKind.LAMBDA, [], result: closure,
-            payload: [UInt64(closureTy), optAbsent, optAbsent, 0u64, 0u64, optAbsent, optAbsent])
-        fn.body.SetOwnedGroups(lambda, [child])
+        let (lambda, child, closure, value) = ArrayIntegerLambda(f, fn, closureTy, 17u64)
         let old = fn.Value(rawTy)
         let apply = fn.Apply(fn.entry, helper, args: [raw, closure], result: old)
         let exit = fn.Exit(fn.entry, args: [old])
@@ -982,6 +967,64 @@ class ArenaPhase5DOptTest {
         fn.Verify()
         @Expect(fn.body.IsDeleted(lambda))
         @Expect((fn.body.ReadGroup(child).flags & ARENA_GROUP_FLAG_DELETED) != 0)
+    }
+
+    private func ArrayIntegerLambda(f: OptPackageFixture, fn: OptBodyFixture, closureTy: ChirTypeId,
+        bits: UInt64): (ExprId, GroupId, ValId, ValId) {
+        let child = fn.body.CreateGroup()
+        let block = fn.body.CreateBlock(child)
+        fn.body.SetGroupEntry(child, block)
+        let param = fn.body.CreateValue(ARENA_PARAMETER, f.int, meta: 0)
+        let slot = fn.Value(ArenaOptRef(f.types, f.int))
+        fn.body.SetGroupParameters(child, [param], returnValue: slot)
+        fn.body.AppendExpr(block, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(f.int)])
+        let value = fn.Value(f.int)
+        fn.body.AppendExpr(block, ExprKind.CONSTANT, [ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: bits)],
+            result: value)
+        fn.body.AppendExpr(block, ExprKind.STORE, [value, slot])
+        fn.Exit(block)
+        let closure = fn.Value(closureTy)
+        let lambda = fn.body.AppendExpr(fn.entry, ExprKind.LAMBDA, [], result: closure,
+            payload: [UInt64(closureTy), optAbsent, optAbsent, 0u64, 0u64, optAbsent, optAbsent])
+        fn.body.SetOwnedGroups(lambda, [child])
+        (lambda, child, closure, value)
+    }
+
+    @TestCase
+    func functionInliningPreservesFreshConstantArrayFill(): Unit {
+        for ((enabled, escapes, expected) in [(true, false, 1i64), (true, true, 0i64), (false, false, 0i64)]) {
+            let f = OptPackageFixture()
+            let rawTy = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [f.int]))
+            let closureTy = f.Ty(TypeKind.TYPE_FUNC, args: [f.int, f.int])
+            let helper = f.Fn("arrayInitByFunction", params: [rawTy, closureTy], ret: rawTy, pkgName: "std.core")
+            let index = ArenaOptLiteral(helper.body, f.int, LiteralKind.INT)
+            let item = helper.Value(f.int)
+            helper.body.AppendExpr(helper.entry, ExprKind.APPLY, [helper.params[1], index], result: item,
+                payload: [0u64, optAbsent, 0u64])
+            helper.body.AppendExpr(helper.entry, ExprKind.INTRINSIC, [helper.params[0], index, item],
+                result: helper.Value(f.unit), payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_SET))])
+            helper.Exit(helper.entry, args: [helper.params[0]])
+            helper.Verify()
+
+            let fn = f.Fn("caller", params: [f.int], ret: rawTy)
+            let raw = fn.Value(rawTy)
+            fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, fn.params, result: raw,
+                payload: [UInt64(f.int)])
+            let (_, _, closure, _) = ArrayIntegerLambda(f, fn, closureTy, 0u64)
+            if (escapes) {
+                let consume = f.Decl("consume", [rawTy], f.unit)
+                fn.Apply(fn.entry, consume, args: [raw])
+            }
+            let result = fn.Value(rawTy)
+            fn.Apply(fn.entry, helper.id, args: [raw, closure], result: result)
+            let exit = fn.Exit(fn.entry, args: [result])
+            fn.Verify()
+
+            ArenaFunctionInline(f.pkg, policy: ArenaInlinePolicy(arrayLambdaOpt: enabled)).RunOnPackage()
+            @Expect(fn.Count(ExprKind.RAW_ARRAY_INIT_BY_VALUE), expected)
+            if (expected != 0) { @Expect(fn.body.Operand(exit, 0), raw) }
+            fn.Verify()
+        }
     }
 
     @TestCase

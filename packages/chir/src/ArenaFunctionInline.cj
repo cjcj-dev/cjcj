@@ -71,13 +71,16 @@ private func ArenaIsScalarCaptureType(types: ChirTypeReader, id: ChirTypeId): Bo
 
 public struct ArenaInlinePolicy {
     public let optimizationLevel: OptimizationLevel
+    public let arrayLambdaOpt: Bool
     // CHIR has no serialized ALWAYS_INLINE attribute. Feature wiring can
     // supply forced inline requests here without allocating declaration metadata.
     public let alwaysInline: Array<FuncId>
 
-    public init(optimizationLevel!: OptimizationLevel = OptimizationLevel.O2, alwaysInline!: Array<FuncId> = []) {
+    public init(optimizationLevel!: OptimizationLevel = OptimizationLevel.O2, alwaysInline!: Array<FuncId> = [],
+        arrayLambdaOpt!: Bool = false) {
         this.optimizationLevel = optimizationLevel
         this.alwaysInline = alwaysInline
+        this.arrayLambdaOpt = arrayLambdaOpt
     }
 }
 
@@ -109,6 +112,7 @@ public class ArenaFunctionInline {
     private let concreteTypes: Array<Bool>
     private let graph: ArenaCallGraph
     private let jobs: Int64
+    private let arrayInitUnit: ChirTypeId
 
     public init(pkg: ChirArenaPackage, policy!: ArenaInlinePolicy = ArenaInlinePolicy(), jobs!: Int64 = 1) {
         this.pkg = pkg
@@ -117,6 +121,9 @@ public class ArenaFunctionInline {
         forced = HashSet<FuncId>(policy.alwaysInline)
         frozen = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
         for (id in pkg.localFrozenFuncs) { frozen.add(id) }
+        arrayInitUnit = if (policy.arrayLambdaOpt) {
+            ArenaSmallOptType(pkg.typeArena, TypeKind.TYPE_UNIT)
+        } else { ARENA_INVALID_ID }
         concreteTypes = ArenaInlineConcreteTypes(pkg.typeArena)
         graph = ArenaCallGraph(pkg, directOnly: true, jobs: jobs)
     }
@@ -273,6 +280,13 @@ public class ArenaFunctionInline {
         let largeBlock = parent.exprCount >= 10000
         if (largeBlock && !FitsInlineSize(source, 8, countDebug: false)) { return (false, false) }
         let arrayInitializer = ArenaOptFunctionNamed(types, row, "std.core", "", "arrayInitByFunction")
+        // Preserve the constant-return pattern before substituting the callback into the helper loop.
+        if (arrayInitializer && arrayInitUnit != ARENA_INVALID_ID &&
+            ArenaSmallOpts.RewriteConstantArrayLambda(body, expr, arrayInitUnit, freshIntegerOnly: true)) {
+            if (localEffects.isNone()) { pkg.MarkGlobalUsesDirty() }
+            RecordChange(body, target, localEffects)
+            return (true, false)
+        }
         if (arrayInitializer && !HasDirectCallback(source, body, expr)) { return (false, false) }
         let optimizeSize = enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.Os)
         let unlimited = force || forced.contains(target) || Whitelisted(source, row) ||
@@ -289,13 +303,17 @@ public class ArenaFunctionInline {
         if (largeBlock && !expansion.CanInlineStraightLine()) { return (false, false) }
         if (localEffects.isNone()) { pkg.MarkGlobalUsesDirty() }
         expansion.Run(straightLine: largeBlock)
+        RecordChange(body, target, localEffects)
+        return (true, !unlimited)
+    }
+
+    private func RecordChange(body: ChirFuncArena, target: FuncId, localEffects: Option<ArenaOptEffectMap>): Unit {
         if (let Some(local) <- localEffects) {
             local.Record(target, body.FunctionId())
         } else {
             ArenaOptClearWirePredecessors(pkg, body)
             effects.Record(target, body.FunctionId())
         }
-        return (true, !unlimited)
     }
 
     // Mark acyclic Nothing-returning exception-raising helpers NO_INLINE so
