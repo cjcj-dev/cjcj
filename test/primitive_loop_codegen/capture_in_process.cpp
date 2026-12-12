@@ -6,6 +6,7 @@
 #include <system_error>
 
 #include "llvm/Bitcode/BitcodeWriter.h"
+#include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -34,12 +35,12 @@ template <typename T> T nextSymbol(const char *name)
 }
 } // namespace
 
-void llvm::Module::setDataLayout(const DataLayout &layout)
+void llvm::codegen::setFunctionAttributes(StringRef cpu, StringRef features, Module &module)
 {
-    using SetDataLayout = void (*)(Module *, const DataLayout &);
-    static auto original = nextSymbol<SetDataLayout>("_ZN4llvm6Module13setDataLayoutERKNS_10DataLayoutE");
-    capture(*this, "main.bc");
-    original(this, layout);
+    using SetAttrs = void (*)(StringRef, StringRef, Module &);
+    static auto original = nextSymbol<SetAttrs>("_ZN4llvm7codegen21setFunctionAttributesENS_9StringRefES1_RNS_6ModuleE");
+    capture(module, "main.bc");
+    original(cpu, features, module);
 }
 
 bool llvm::legacy::PassManager::run(Module &module)
