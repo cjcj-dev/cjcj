@@ -1,7 +1,6 @@
 package cjcj::driver
 
 import std.collection.*
-import std.convert.*
 import std.env.getVariable
 import cjcj::utils.ConcurrencyBudget
 import cjcj::basic.DiagFormat as BasicDiagFormat
@@ -15,65 +14,37 @@ func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64): Bool {
     let arch = opts.target.arch
     let supported = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64 ||
         arch == ArchType.ARM32
-    if (!supported || opts.backend != BackendType.CJNATIVE || opts.IsLTOEnabled() || opts.saveTemps ||
-        opts.NeedDumpIRToScreen() || opts.target.IsWasm() || opts.enIncrementalCompilation ||
+    if (moduleCount <= 0 || !supported || opts.backend != BackendType.CJNATIVE || opts.IsLTOEnabled() || opts.saveTemps ||
+        opts.NeedDumpIRToScreen() || opts.NeedDumpIRToFile() || opts.target.IsWasm() ||
+        opts.enIncrementalCompilation || opts.EnableSanitizer() || opts.IsSancovOptionEnabled() ||
         !opts.optArg.isEmpty() || !opts.llcArg.isEmpty() || !opts.optPassOptions.isEmpty() ||
         opts.enablePgoInstrGen || opts.enablePgoInstrUse || opts.IsObfuscationEnabled() ||
         opts.outputMode == OutputMode.CJO || opts.outputMode == OutputMode.CHIR || opts.IsEmitCHIREnable()) {
         return false
     }
     if (let Some(value) <- getVariable("CJCJ_INPROCESS_BACKEND")) { return value == "1" }
-    // Keep package builds on their existing backend even when one package emits a single module.
-    return moduleCount == 1 && opts.srcFiles.size == 1 && !opts.compilePackage && !opts.compileCjd && !opts.compileMacroPackage &&
+    return (opts.compilePackage || !opts.srcFiles.isEmpty()) && !opts.compileCjd && !opts.compileMacroPackage &&
         !opts.IsCompilingCJMPSpecific() && opts.bcInputFiles.isEmpty() && !opts.IsCrossCompiling() &&
-        !opts.enableCoverage && !opts.enableCompileDebug && !opts.EnableSanitizer()
-}
-
-func BackendPassPipeline(opts: DriverOptions): String {
-    let items = ArrayList<String>()
-    OPTSetOptimizationLevelOptions({ option => items.add(option) }, opts)
-    OPTSetNewPassManagerOptions({ option =>
-        items.add(if (option.startsWith("-")) { option[1..] } else { option })
-    }, opts)
-    return String.join(items.toArray(), delimiter: ",")
+        !opts.enableCoverage && !opts.enableCompileDebug
 }
 
 func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
-    let cfg = InProcessBackendConfig()
-    cfg.passes = BackendPassPipeline(opts)
-    LLCSetTripleOptions({ option => cfg.triple = option["--mtriple=".size..] }, opts)
-    LLCSetOptimizationLevelOptions({ option => cfg.cgOptLevel = Int32.parse(option[2..]) }, opts)
+    let cfg = InProcessBackendConfig(opts, opts.targetCPU ?? "")
+    // LLVM parses these process-wide flags once. Each module gets its target settings from cfg.
     let args = ArrayList<String>(["cjc"])
     OPTSetOptions({ option => args.add(option) }, opts)
-    let features = ArrayList<String>()
-    // Keep llc TargetMachine settings separate from opt's LLVM command-line options.
-    let collect = { option: String =>
-        if (option == "-function-sections") {
-            cfg.functionSections = true
-        } else if (option == "-data-sections") {
-            cfg.dataSections = true
-            cfg.useDefaultDataSections = false
-        } else if (option.startsWith("-mcpu=")) {
-            cfg.cpu = option["-mcpu=".size..]
-        } else if (option.startsWith("-mattr=")) {
-            features.add(option["-mattr=".size..])
-        } else if (option.startsWith("--frame-pointer=")) {
-            cfg.framePointer = option["--frame-pointer=".size..]
-        } else if (option == "--relocation-model=pic") {
-            cfg.relocMode = 2
-        } else if (option == "--relocation-model=static") {
-            cfg.relocMode = 1
-        } else if (option == "--code-model=large") {
-            cfg.codeModel = 1
-        } else if (option == "-fp-contract=fast") {
-            cfg.fastMathContract = true
-        } else if (!args.contains(option)) {
-            args.add(option)
-        }
+    if (!opts.enableCompileDebug && !opts.enableCoverage && opts.displayLineInfo) {
+        args.add("-disable-debug-info-print")
     }
-    LLCSetOptions(collect, opts)
+    args.add(opts.GetStackTraceFormat())
+    if (opts.target.os == OSType.DARWIN || opts.target.os == OSType.IOS ||
+        opts.target.env == EnvironmentType.OHOS || opts.target.env == EnvironmentType.ANDROID) {
+        args.add("--cj-stack-grow=false")
+    }
+    if (GetEffectiveOptimizationLevel(opts) == OptimizationLevel.O2) {
+        args.add("--cj-safepoint-outline=false")
+    }
     cfg.clArgs = args.toArray()
-    cfg.features = String.join(features.toArray(), delimiter: ",")
     return cfg
 }
 

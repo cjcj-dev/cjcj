@@ -42,9 +42,9 @@ class InProcessSingleSourceTest {
                         @Assert(manager.Init(opts, false))
                         try (instance = DefaultCompilerInstance(invocation, driver.diag)) {
                             @Assert(instance.Compile(stage: CompileStage.CHIR))
-                            @Expect(instance.CodegenOnePackage(false), explicitApc)
-                            @Expect(attempts.size, if (explicitApc) { 0 } else { 1 })
-                            @Expect(opts.frontendOutputFiles.size, if (explicitApc) { 4 } else { 0 })
+                            @Expect(!instance.CodegenOnePackage(false))
+                            @Expect(attempts.size, 1)
+                            @Expect(opts.frontendOutputFiles.size, 0)
                         } finally {
                             manager.DeleteTempFiles()
                         }
@@ -127,18 +127,37 @@ class InProcessGateTest {
     }
 
     @TestCase
+    func multiModuleSourcesAndPackagesUseInProcessByDefault(): Unit {
+        let key = "CJCJ_INPROCESS_BACKEND"
+        let previous = getVariable(key)
+        try {
+            let files = singleSourceOptions()
+            files.srcFiles.add("other.cj")
+            let pkg = DriverOptions()
+            pkg.host = HostTripleInfo()
+            pkg.target = HostTripleInfo()
+            pkg.compilePackage = true
+            for (opts in [singleSourceOptions(), files, pkg]) {
+                for (count in [1, 4]) {
+                    removeVariable(key)
+                    @Expect(ShouldUseInProcessBackend(opts, count))
+                    for (value in ["0", "true"]) {
+                        setVariable(key, value)
+                        @Expect(!ShouldUseInProcessBackend(opts, count))
+                    }
+                }
+            }
+        } finally {
+            if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
+        }
+    }
+
+    @TestCase
     func activationGate(): Unit {
         let key = "CJCJ_INPROCESS_BACKEND"
         let previous = getVariable(key)
         try {
-            removeVariable(key)
             let base = singleSourceOptions()
-            @Expect(ShouldUseInProcessBackend(base, 1))
-            @Expect(!ShouldUseInProcessBackend(base, 2))
-            for (value in ["0", "true"]) {
-                setVariable(key, value)
-                @Expect(!ShouldUseInProcessBackend(base, 1))
-            }
             setVariable(key, "1")
             for (arch in [ArchType.X86_64, ArchType.AARCH64, ArchType.ARM64, ArchType.ARM32]) {
                 base.target.arch = arch
@@ -150,7 +169,13 @@ class InProcessGateTest {
                 { o => o.ltoMod = LTOMode.THIN_LTO },
                 { o => o.ltoMod = LTOMode.FULL_LTO },
                 { o => o.saveTemps = true },
+                { o => o.dumpIR = true; o.dumpToScreen = false },
                 { o => o.dumpIR = true; o.dumpToScreen = true },
+                { o => o.codegenDebugMode = true },
+                { o => o.sanitizerType = SanitizerType.ADDRESS },
+                { o => o.sanitizerType = SanitizerType.THREAD },
+                { o => o.sanitizerType = SanitizerType.HWADDRESS },
+                { o => o.sancovOption.traceCmp = true },
                 { o => o.target.arch = ArchType.WASM32 },
                 { o => o.enIncrementalCompilation = true },
                 { o => o.optArg = "-custom-opt" },
@@ -168,23 +193,22 @@ class InProcessGateTest {
             for (exclude in hardExclusions) {
                 let opts = singleSourceOptions()
                 exclude(opts)
-                removeVariable(key)
-                @Expect(!ShouldUseInProcessBackend(opts, 1))
-                setVariable(key, "1")
-                @Expect(!ShouldUseInProcessBackend(opts, 1))
+                for (count in [1, 4]) {
+                    removeVariable(key)
+                    @Expect(!ShouldUseInProcessBackend(opts, count))
+                    setVariable(key, "1")
+                    @Expect(!ShouldUseInProcessBackend(opts, count))
+                }
             }
 
             let defaultExclusions: Array<(DriverOptions) -> Unit> = [
-                { o => o.srcFiles.add("other.cj") },
-                { o => o.compilePackage = true },
                 { o => o.compileCjd = true },
                 { o => o.compileMacroPackage = true },
                 { o => o.commonPartChirs.add("common.chir") },
                 { o => o.bcInputFiles.add("foreign.bc") },
                 { o => o.target.env = EnvironmentType.OHOS },
                 { o => o.enableCoverage = true },
-                { o => o.enableCompileDebug = true },
-                { o => o.sanitizerType = SanitizerType.ADDRESS }
+                { o => o.enableCompileDebug = true }
             ]
             for (exclude in defaultExclusions) {
                 let opts = singleSourceOptions()
@@ -244,9 +268,25 @@ class InProcessGateTest {
             let cfg = BuildInProcessBackendConfig(opts)
             @Expect(cfg.passes, "default<" + names[i] + ">")
             @Expect(cfg.cgOptLevel, codeLevels[i])
+            @Expect(cfg.clArgs.contains("--cj-safepoint-outline=false"), levels[i] == OptimizationLevel.O2)
         }
+        opts.optimizationLevel = OptimizationLevel.O2
         opts.disableBackendOpt = true
-        @Expect(BuildInProcessBackendConfig(opts).passes, "default<O0>")
+        let disabled = BuildInProcessBackendConfig(opts)
+        @Expect(disabled.passes, "default<O0>")
+        @Expect(disabled.cgOptLevel, 0i32)
+        @Expect(!disabled.clArgs.contains("--cj-safepoint-outline=false"))
+    }
+
+    @TestCase
+    func typedTripleIsIndependentOfAdditionalTargetFlags(): Unit {
+        // Wasm emits both --mtriple and -mattr through LLCSetTripleOptions.
+        let opts = singleSourceOptions()
+        opts.target.arch = ArchType.WASM32
+        let cfg = BuildInProcessBackendConfig(opts)
+        @Expect(cfg.triple, opts.target.GetEffectiveTripleString())
+        @Expect(cfg.relocMode, 1i32)
+        @Expect(!ShouldUseInProcessBackend(opts, 4))
     }
 
     @TestCase

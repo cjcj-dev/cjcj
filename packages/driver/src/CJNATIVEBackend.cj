@@ -3,6 +3,15 @@ package cjcj::driver
 import std.collection.*
 import cjcj::utils.{CJC_ASSERT_WITH_MSG, ConcurrencyBudget, ProfileRecorder}
 
+private func BackendPassPipeline(opts: DriverOptions): String {
+    let items = ArrayList<String>()
+    OPTSetOptimizationLevelOptions({ option => items.add(option) }, opts)
+    OPTSetNewPassManagerOptions({ option =>
+        items.add(if (option.startsWith("-")) { option[1..] } else { option })
+    }, opts)
+    return String.join(items.toArray(), delimiter: ",")
+}
+
 public class CJNATIVEBackend <: Backend {
     private var optPath: String = ""
     private var llcPath: String = ""
