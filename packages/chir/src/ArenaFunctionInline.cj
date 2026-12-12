@@ -602,7 +602,7 @@ public class ArenaFunctionInline {
             case ("std.core", "Rune") => name == "utf8Size"
             case ("std.core", "String") => name == "[]"
             case ("std.collection", "ArrayList") =>
-                ["init", "get", "set", "add", "[]", "checkRange", "remove"].contains(name)
+                ["init", "get", "set", "[]", "checkRange", "remove"].contains(name)
             case ("std.collection", "HashSet") => name == "==" || name == "!="
             case _ => false
         }

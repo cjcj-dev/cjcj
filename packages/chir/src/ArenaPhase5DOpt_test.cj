@@ -605,6 +605,46 @@ class ArenaPhase5DOptTest {
     }
 
     @TestCase
+    func arrayListAddUsesOrdinaryInlineCost(): Unit {
+        for (size in [0, 25]) {
+            let f = OptPackageFixture()
+            let list = f.Nominal("ArrayList", pkgName: "std.collection")
+            let params = [ArenaOptRef(f.types, list), f.int]
+            let add = f.Fn("add", params: params, pkgName: "std.collection", owner: f.types.ReadType(list).defId)
+            let literal = ArenaOptLiteral(add.body, f.int, LiteralKind.INT, bits: 1)
+            for (_ in 0..size) {
+                add.body.AppendExpr(add.entry, ExprKind.CONSTANT, [literal], result: add.Value(f.int))
+            }
+            add.Exit(add.entry)
+            add.Verify()
+
+            let caller = f.Fn("appendTwice", params: params)
+            let normal = caller.Block()
+            let handler = caller.Block()
+            let exception = f.Nominal("AppendFailure")
+            caller.body.SetCatchTypes(handler, [exception])
+            let direct = caller.Apply(caller.entry, add.id, args: caller.params)
+            let throwing = caller.body.AppendExpr(caller.entry, ExprKind.TRY_APPLY,
+                [caller.Ref(add.id)].concat(caller.params).concat([caller.Target(normal), caller.Target(handler)]),
+                payload: [0u64, optAbsent, 0u64])
+            caller.Exit(normal)
+            caller.Exit(handler)
+            caller.Verify()
+
+            let shouldInline = size == 0
+            @Expect(ArenaFunctionInline(f.pkg).RunOnPackage(), if (shouldInline) { 2 } else { 0 })
+            @Expect(caller.body.IsDeleted(direct), shouldInline)
+            @Expect(caller.body.IsDeleted(throwing), shouldInline)
+            if (!shouldInline && !caller.body.IsDeleted(throwing)) {
+                @Expect(caller.body.Operand(throwing, 3), caller.Target(normal))
+                @Expect(caller.body.Operand(throwing, 4), caller.Target(handler))
+                @Expect(caller.body.ReadBlock(handler).predLen, 1u32)
+            }
+            caller.Verify()
+        }
+    }
+
+    @TestCase
     func tryApplyInlinePreservesClassAllocAndShiftExceptionsAndSkipsRawArrayAlloc(): Unit {
         let f = OptPackageFixture()
         let cls = f.Nominal("C")
