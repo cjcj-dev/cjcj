@@ -29,10 +29,12 @@
   link-option = "${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"
 
 [dependencies]
-  "cjcj::ast" = { path = "../ast" }
   "cjcj::basic" = { path = "../basic" }
   "cjcj::chir" = { path = "../chir" }
   "cjcj::incremental_compilation" = { path = "../incremental_compilation" }
   "cjcj::mangle" = { path = "../mangle" }
   "cjcj::option" = { path = "../option" }
   "cjcj::utils" = { path = "../utils" }
+
+[test-dependencies]
+  "cjcj::ast" = { path = "../ast" }

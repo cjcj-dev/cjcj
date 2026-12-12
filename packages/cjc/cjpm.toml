@@ -35,6 +35,5 @@
 [dependencies]
   "cjcj::driver" = { path = "../driver" }
   "cjcj::utils" = { path = "../utils" }
-  "cjcj::frontend" = { path = "../frontend" }
   "cjcj::chir" = { path = "../chir" }
   "cjcj::basic" = { path = "../basic" }
