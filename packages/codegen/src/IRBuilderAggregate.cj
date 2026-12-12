@@ -28,19 +28,6 @@ extend IRBuilder2 {
         let kind = unsafe { LLVMGetTypeKind(aggregateType) }
         if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND) {
             CJC_ASSERT(unsafe { LLVMIsOpaqueStruct(aggregateType) } == 0)
-        }
-        if ((kind == BUILDER_LLVM_STRUCT_TYPE_KIND || kind == BUILDER_LLVM_ARRAY_TYPE_KIND) &&
-            !IsTypeContainsRef(aggregateType)) {
-            // Copy the whole layout, including nested arrays. Keep heap-derived
-            // addresses in AS1 so statepoint rewriting can relocate them.
-            let bytes = cgMod.GetTypeSize(aggregateType)
-            if (bytes != 0u64) {
-                let size = unsafe { LLVMConstInt(GetSizetLLVMType(), bytes, 0) }
-                CreateMemCpy(destination, 1u32, source, 1u32, size)
-            }
-            return
-        }
-        if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND) {
             let fieldCount = unsafe { LLVMCountStructElementTypes(aggregateType) }
             var index = 0u32
             while (index < fieldCount) {
@@ -54,7 +41,7 @@ extend IRBuilder2 {
             return
         }
         if (kind == BUILDER_LLVM_ARRAY_TYPE_KIND) {
-            CopyReferenceArray(aggregateType, source, destination, owner, fresh)
+            CopyArrayElements(aggregateType, source, destination, owner, fresh)
             return
         }
         var leaf = LLVMNullValue()
@@ -82,10 +69,21 @@ extend IRBuilder2 {
         }
     }
 
-    private func CopyReferenceArray(arrayType: LLVMTypeRef, source: LLVMValueRef, destination: LLVMValueRef,
+    private func CopyArrayElements(arrayType: LLVMTypeRef, source: LLVMValueRef, destination: LLVMValueRef,
         owner: LLVMValueRef, fresh: Bool): Unit {
-        let elementType = unsafe { LLVMGetElementType(arrayType) }
         let count = Int64(unsafe { LLVMGetArrayLength(arrayType) })
+        let bytes = cgMod.GetTypeSize(arrayType)
+        if (count == 0 || bytes == 0u64) { return }
+
+        // A reference-free field can still belong to a managed array of reference-bearing records.
+        let unrollLimit = 8
+        if (count > unrollLimit && (GetPointerAddressSpace(source) ?? 1u32) == 0u32 &&
+            (GetPointerAddressSpace(destination) ?? 1u32) == 0u32 && !IsTypeContainsRef(arrayType)) {
+            let size = unsafe { LLVMConstInt(GetSizetLLVMType(), bytes, 0) }
+            CreateMemCpy(destination, 1u32, source, 1u32, size)
+            return
+        }
+        let elementType = unsafe { LLVMGetElementType(arrayType) }
         let copyElement = { index: LLVMValueRef =>
             let indices = ArrayList<LLVMValueRef>([GetInt32(0), index])
             let src = CreateInBoundsGEP(arrayType, source, indices, name: "typed.copy.src.element")
@@ -93,13 +91,13 @@ extend IRBuilder2 {
             CopyAggregateTyped(elementType, src, dst, owner: owner, fresh: fresh)
         }
         // Only unroll leaves so nested arrays cannot multiply the IR size.
-        if (count <= 8 && unsafe { LLVMGetTypeKind(elementType) } == BUILDER_LLVM_POINTER_TYPE_KIND) {
+        let kind = unsafe { LLVMGetTypeKind(elementType) }
+        if (count <= unrollLimit && kind != BUILDER_LLVM_STRUCT_TYPE_KIND && kind != BUILDER_LLVM_ARRAY_TYPE_KIND) {
             for (index in 0..count) { copyElement(GetInt32(index)) }
             return
         }
 
-        // IsTypeContainsRef excludes empty arrays. A nested copy or a fresh
-        // slot's null check can move the insertion point to a new latch.
+        // A nested copy or a fresh slot's null check can move the insertion point to a new latch.
         let preheader = GetInsertBlock()
         let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(["typed.copy.body", "typed.copy.end"]))
         CreateBr(blocks[0])

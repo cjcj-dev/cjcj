@@ -31,6 +31,20 @@ class OpaquePointerCodeGenTest {
         return handle.PrintToString()
     }
 
+    private func CheckCJIR(module: CGModule): Unit {
+        let dir = Directory.createTemp(".").toString()
+        try {
+            let path = dir + "/copies.bc"
+            @Assert(LLVMWriteBitcodeToFileChecked(module.GetLLVMModule().getOrThrow(), path).ok)
+            let opt = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/opt"
+            let (rc, _, err) = executeWithOutput(opt, [path, "-passes=cj-ir-verifier", "-disable-output"])
+            @Expect(String.fromUtf8(err), "")
+            @Expect(rc, 0)
+        } finally {
+            let _ = removeIfExists(dir, recursive: true)
+        }
+    }
+
     @TestCase
     func defaultContextEmitsOpaquePointerIR(): Unit {
         try (context = LLVMContextHandle.Create(),
@@ -186,7 +200,6 @@ class OpaquePointerCodeGenTest {
         object.SetType(objectTy)
         c.SetObjectTy(Some(objectTy))
         let module = Module(b, pkg)
-        let dir = Directory.createTemp(".").toString()
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ref = CGType.GetRefType(ctx)
@@ -222,14 +235,8 @@ class OpaquePointerCodeGenTest {
             @Expect(managed.contains("call void @llvm.cj.array.copy.ref"))
             @Expect(!managed.contains("@llvm.memmove"))
 
-            let path = dir + "/copies.bc"
-            @Assert(LLVMWriteBitcodeToFileChecked(module.GetLLVMModule().getOrThrow(), path).ok)
-            let opt = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/opt"
-            let (rc, _, err) = executeWithOutput(opt, [path, "-passes=cj-ir-verifier", "-disable-output"])
-            @Expect(String.fromUtf8(err), "")
-            @Expect(rc, 0)
+            CheckCJIR(module)
         } finally {
-            let _ = removeIfExists(dir, recursive: true)
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
         }
@@ -984,24 +991,117 @@ class OpaquePointerCodeGenTest {
         let module = Module(b, b.CreatePackage("primitive_varray_copy"))
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let word = unsafe { LLVMInt32TypeInContext(ctx.raw) }
             let varray = b.context.GetVArrayTy(b.context.GetRuneTy(), 4096u64)
             let array = CGType.GetOrCreate(module, varray).GetLLVMType()
-            let record = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([word, array]))
             let fn = module.GetOrInsertFunction("copy_arrays",
                 CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
-                    ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx)])))
+                    ArrayList<LLVMTypeRef>()))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             ir.CopyNativeAggregate(array, ir.CreateEntryAlloca(array), ir.CreateEntryAlloca(array))
-            ir.CopyNativeAggregate(record, ir.CreateEntryAlloca(record), unsafe { LLVMGetParam(fn, 0u32) })
             ir.CreateRetVoid()
             let body = VerifiedIR(module).split("@copy_arrays(")[1].split("\n}")[0]
             let instructions = body.split("\n").filter({ line => line.startsWith("  ") }).toArray()
             @Expect(instructions.size <= 8)
             let copies = instructions.filter({ line => line.contains("call void @llvm.memcpy.") }).toArray()
-            @Assert(copies.size, 2)
+            @Assert(copies.size, 1)
             @Expect(copies[0].contains("memcpy.p0.p0.i64") && copies[0].contains("i64 16384,"))
-            @Expect(copies[1].contains("memcpy.p1.p0.i64") && copies[1].contains("i64 16388,"))
+            CheckCJIR(module)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func primitiveVArrayInsideManagedArrayUsesTypedCopies(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("heap_varray_copy")
+        let payload = c.GetTupleTy(ArrayList<Type>([c.GetInt64Ty(), c.GetVArrayTy(c.GetRuneTy(), 4096u64)]))
+        let entry = b.CreateStructDef(pkg.GetName(), "Entry")
+        let entryTy = c.GetStructTy(entry, ArrayList<Type>())
+        entry.SetType(entryTy)
+        entry.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(c.GetUInt8Ty()))))
+        entry.AddInstanceVar(MemberVarInfo("payload", payload))
+        pkg.AddStruct(entry)
+        let module = Module(b, pkg)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let layout = CGType.GetOrCreate(module, entryTy).GetLLVMType()
+            let field = CGType.GetOrCreate(module, payload).GetLLVMType()
+            @Assert(ir.IsTypeContainsRef(layout) && !ir.IsTypeContainsRef(field))
+            let fn = module.GetOrInsertFunction("copy_fields",
+                CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                    ArrayList<LLVMTypeRef>([unsafe { LLVMPointerType(field, 0u32) }])))
+            SetCangjieGC(fn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let native = unsafe { LLVMGetParam(fn, 0u32) }
+            let arrayTy = c.GetRawArrayTy(entryTy)
+            let array = ir.AllocateArray(arrayTy, ir.GetInt64(2))
+            let first = ir.CreateStructGEP(layout, ir.GetArrayElementAddr(arrayTy, array, ir.GetInt64(0), false), 1u32)
+            let second = ir.CreateStructGEP(layout, ir.GetArrayElementAddr(arrayTy, array, ir.GetInt64(1), false), 1u32)
+            ir.CopyNativeAggregate(field, native, first)
+            ir.CopyNativeAggregate(field, first, second)
+            ir.CopyNativeAggregate(field, second, native)
+            ir.CreateRetVoid()
+            let body = VerifiedIR(module).split("@copy_fields(")[1].split("\n}")[0]
+            @Expect(body.contains("@llvm.cj.malloc.array("))
+            @Expect(!body.contains("llvm.memcpy") && !body.contains("llvm.memmove"))
+            let instructions = body.split("\n").filter({ line => line.startsWith("  ") }).toArray()
+            @Expect(instructions.size < 70)
+            @Expect(instructions.filter({ line => line.contains("phi i64") }).toArray().size, 3)
+            let bounds = instructions.filter({ line => line.contains("icmp ne i64") && line.contains(", 4096") })
+            @Expect(bounds.toArray().size, 3)
+            @Expect(instructions.filter({ line => line.contains("load i32, ptr addrspace(1)") }).toArray().size, 2)
+            let stores = instructions.filter({ line => line.contains("store i32") && line.contains("ptr addrspace(1)") })
+            @Expect(stores.toArray().size, 2)
+            CheckCJIR(module)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func freshNestedReferenceArraysAndEmptyCopies(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("nested_varray_copy"))
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let ref = CGType.GetRefType(ctx)
+            let nested = unsafe { LLVMArrayType(LLVMArrayType(ref, 16u32), 16u32) }
+            let empty = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>())
+            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArrayList<LLVMTypeRef>([ref, unsafe { LLVMPointerType(nested, 0u32) }]))
+            for (name in ["nested_copy", "empty_copy"]) {
+                let fn = module.GetOrInsertFunction(name, signature)
+                SetCangjieGC(fn)
+                ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+                let owner = unsafe { LLVMGetParam(fn, 0u32) }
+                let source = unsafe { LLVMGetParam(fn, 1u32) }
+                let dest = ir.GetPayloadFromObject(owner)
+                if (name == "nested_copy") {
+                    ir.CopyAggregateTyped(nested, source, dest, owner: owner, fresh: true)
+                } else {
+                    for (ty in [unsafe { LLVMArrayType(ref, 0u32) }, unsafe { LLVMArrayType(empty, 4096u32) }]) {
+                        ir.CopyAggregateTyped(ty, source, dest, owner: owner, fresh: true)
+                    }
+                }
+                ir.CreateRetVoid()
+            }
+            let text = VerifiedIR(module)
+            let body = text.split("@nested_copy(")[1].split("\n}")[0]
+            let instructions = body.split("\n").filter({ line => line.startsWith("  ") }).toArray()
+            @Expect(instructions.size < 32)
+            @Expect(instructions.filter({ line => line.contains("phi i64") }).toArray().size, 2)
+            let bounds = instructions.filter({ line => line.contains("icmp ne i64") && line.contains(", 16") })
+            @Expect(bounds.toArray().size, 2)
+            @Expect(body.contains("icmp ne ptr addrspace(1)"))
+            @Expect(instructions.filter({ line => line.contains("@llvm.cj.gcwrite.ref(") }).toArray().size, 1)
+            @Expect(!body.contains("store ptr addrspace(1)") && !body.contains("llvm.memcpy"))
+            let zero = text.split("@empty_copy(")[1].split("\n}")[0]
+            @Expect(!zero.contains("typed.copy") && !zero.contains("call ") && !zero.contains("br "))
+            CheckCJIR(module)
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
