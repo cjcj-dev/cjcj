@@ -10,7 +10,7 @@
   output-type = "static"
   compile-option = ""
   override-compile-option = ""
-  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o"
+  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o runtime_shim/libcjselfhost_support.a"
   package-configuration = {}
 
 [target.x86_64-unknown-linux-gnu]
@@ -18,6 +18,15 @@
 
 [target.aarch64-unknown-linux-gnu]
   link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++ --disable-new-dtags -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+
+[target.aarch64-apple-darwin]
+  link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+
+[target.x86_64-apple-darwin]
+  link-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+
+[target.x86_64-w64-mingw32]
+  link-option = "@.native-link/frontend_tool.rsp"
 
 [dependencies]
   "cjcj::ast" = { path = "../ast" }

@@ -4,8 +4,10 @@
  * options that pull them into cjc.
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
-import { sdkPlatform } from '../common.mjs';
+import { buildSupport, supportArchive } from './support.mjs';
+import { sdkPlatform, shimCompileEnvironment } from '../common.mjs';
 import {
   HOST_TRIPLES,
   effectiveLinkOptions,
@@ -93,12 +95,20 @@ export function h1PackageLinkOptions(
       ...(fromElf ? ['runtime_shim/cjc_runtime_config.o'] : ['runtime_shim/cjc_mimalloc.o']),
     ];
     if (effectiveLinkOptions(text, platform).includes(backendObject)) expected.push(backendObject);
+    if (effectiveLinkOptions(text, platform).includes(supportArchive)) expected.push(supportArchive);
     const sorted = (tokens) => [...tokens].sort().join('\n');
     if (sorted(effective) !== sorted(expected))
       throw Error(
         'H1_PACKAGE_DARWIN_LINK_SET ' +
           effective.filter((token) => !expected.includes(token)).join(' '),
       );
+  }
+  // The seed build bypasses build_shim.mjs. Build its support library when
+  // staging the native link, using the same host C toolchain as the seed.
+  if (effective.includes(supportArchive) && fs.existsSync(linkFile) &&
+      fs.existsSync(path.join(source, 'runtime_shim/cjselfhost_support.c'))) {
+    const env = shimCompileEnvironment(process.env, native.os);
+    buildSupport(source, env, { cc: env.CC || 'cc', targetWin: false });
   }
   return result;
 }

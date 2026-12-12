@@ -16,27 +16,8 @@ import {
   sdkPlatform,
   shimCompileEnvironment,
 } from '../common.mjs';
-import { linkOptionLines } from './link-options.mjs';
-
-const ELF_SECTION = 'target.x86_64-unknown-linux-gnu';
-
-const ELF_FLAGS = new Set(['--export-dynamic']);
-
-function windowsValue(text, old) {
-  const rows = linkOptionLines(text);
-  const pkg = rows.find((row) => row.section === 'package');
-  if (!pkg) return null;
-  if (pkg.value.includes(old)) return { row: pkg, value: pkg.value };
-  const elf = rows.find((row) => row.section === ELF_SECTION && row.value.includes(old));
-  if (!elf) return null;
-  const tokens = elf.value.split(/\s+/).filter(Boolean);
-  const own = pkg.value.split(/\s+/).filter(Boolean);
-  const libraries = tokens.filter((token) => token === old || token === '-lstdc++');
-  return {
-    row: pkg,
-    value: [...tokens.filter((token) => ELF_FLAGS.has(token)), ...own, ...libraries].join(' '),
-  };
-}
+import { effectiveLinkOptions, linkOptionLines } from './link-options.mjs';
+import { buildSupport, supportArchive } from './support.mjs';
 
 // Windows wraps the CRT allocator into mimalloc only when the import library
 // AND the runtime DLL it binds to are both present in the SDK: the DLL is the
@@ -72,16 +53,28 @@ async function windowsCxxImportLibrary(cxx, dll) {
   }
 }
 
-export async function withWindowsCompilerLinks(
-  source,
-  sdk,
-  mingw,
-  build,
-  { deterministic = false } = {},
-) {
+// Historical bootstrap checkouts lack a Windows section. Stage a temporary
+// executable manifest and put the original file back, including its metadata.
+async function legacyCompilerOverlay(temp, file, manifest, rsp) {
+  const row = linkOptionLines(manifest).find((line) => line.section === 'package');
+  const elf = effectiveLinkOptions(manifest, 'linux_x86_64');
+  if (!row || !elf.some((arg) => arg.endsWith('/libLLVM-15.so')))
+    throw Error('WINDOWS_COMPILER_LINK_INPUT');
+  const overlay = path.join(temp, 'windows.toml');
+  const original = path.join(temp, 'original.toml');
+  await fs.writeFile(
+    overlay,
+    manifest.slice(0, row.start) + row.prefix + JSON.stringify('@' + rsp) + manifest.slice(row.end),
+  );
+  // Keep the existing manifest in place until the overlay is ready. If
+  // replacement fails the caller can discard the temporary directory safely.
+  await fs.link(file, original);
+  await fs.rename(overlay, file);
+  return () => fs.rename(original, file);
+}
+
+export async function withWindowsCompilerLinks(source, sdk, mingw, build) {
   const packages = path.join(source, 'packages');
-  const saved = [];
-  const changes = {};
   const libraries = (await compilerLlvmLibraries(sdk, sdkPlatform('windows_x86_64'))).map(
     (row) => row.file,
   );
@@ -94,77 +87,60 @@ export async function withWindowsCompilerLinks(
   const mimallocLib = disableMimalloc ? null : await windowsMimallocImportLib(sdk);
   const winMimallocShim = path.join(source, 'runtime_shim/cjc_mimalloc_win_shim.o');
   const useWindowsMimalloc = Boolean(mimallocLib && sync.existsSync(winMimallocShim));
-  const old = '${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so';
-  let temp;
-  if (deterministic) {
-    temp = path.join(source, '.native-link');
-    rmrf(temp);
-    await fs.mkdir(temp, { recursive: true });
-  } else {
-    temp = await fs.mkdtemp(path.join(source, 'native-link-'));
-  }
+  const temp = path.join(source, '.native-link');
+  // Claim the response directory exclusively. Never remove another build's inputs.
+  await fs.mkdir(temp);
+  const changes = {};
+  let restore;
   try {
     for (const member of await fs.readdir(packages, { withFileTypes: true })) {
       if (!member.isDirectory()) continue;
       const rel = 'packages/' + member.name + '/cjpm.toml';
       const file = path.join(source, rel);
-      const before = await fs.readFile(file, 'utf8').catch((error) => {
-        if (error.code !== 'ENOENT') throw error;
-        return '';
-      });
-      if (!before.includes(old)) continue;
-      const rsp = path.join(temp, member.name + '.rsp');
-      const selected = windowsValue(before, old);
-      if (!selected) throw Error('WINDOWS_LINK_INPUT ' + rel);
-      const after =
-        before.slice(0, selected.row.start) +
-        (() => {
-          const { prefix } = selected.row;
-          const value = selected.value;
-          const extra =
-            rel === 'packages/cjc/cjpm.toml' && useWindowsMimalloc
-              ? [
-                  winMimallocShim,
-                  mimallocLib,
-                  '--wrap=malloc',
-                  '--wrap=calloc',
-                  '--wrap=realloc',
-                  '--wrap=free',
-                  '--wrap=_heapmin',
-                ]
-              : [];
-          const rewriteLinkArg = (arg) => {
-            if (arg === old) return libraries;
-            if (arg === '-lstdc++') return cxxImportLibraries;
-            if (arg === '--export-dynamic') return ['--stack=0x4000000'];
-            if (arg.startsWith('runtime_shim/')) return [path.join(source, arg)];
-            return [arg];
-          };
-          const args = [...value.split(/\s+/).flatMap(rewriteLinkArg), ...extra];
-          if (args.some((arg) => /["\r\n]/.test(arg))) throw Error('WINDOWS_LINK_ARGUMENT ' + rel);
-          changes[rel] = { args, rsp: path.relative(source, rsp).split(path.sep).join('/') };
-          return prefix + JSON.stringify('@' + changes[rel].rsp);
-        })() +
-        before.slice(selected.row.end);
-      if (
-        linkOptionLines(after)
-          .find((row) => row.section === 'package')
-          ?.value.includes(old) ||
-        !changes[rel]
-      )
-        throw Error('WINDOWS_LINK_INPUT ' + rel);
+      if (!isFile(file)) continue;
+      const manifest = await fs.readFile(file, 'utf8');
+      const rsp = '.native-link/' + member.name + '.rsp';
+      const options = effectiveLinkOptions(manifest, 'windows_x86_64');
+      const isCompiler = member.name === 'cjc';
+      const args = [...libraries, ...cxxImportLibraries];
+      const absolute = (arg) => (arg.startsWith('runtime_shim/') ? path.join(source, arg) : arg);
+      let inputs = options.filter((arg) => arg !== '@' + rsp).map(absolute);
+      if (!options.includes('@' + rsp)) {
+        if (!isCompiler) continue;
+        restore = await legacyCompilerOverlay(temp, file, manifest, rsp);
+        const objects = options.filter((arg) => arg.startsWith('runtime_shim/'));
+        args.unshift('--stack=0x4000000', ...objects.map(absolute));
+        inputs = [];
+      }
+      if (isCompiler && useWindowsMimalloc) {
+        args.push(
+          winMimallocShim,
+          mimallocLib,
+          '--wrap=malloc',
+          '--wrap=calloc',
+          '--wrap=realloc',
+          '--wrap=free',
+          '--wrap=_heapmin',
+        );
+      }
+      if (isCompiler && options.includes(supportArchive) &&
+          isFile(path.join(source, 'runtime_shim/cjselfhost_support.c'))) {
+        const env = shimCompileEnvironment({ ...process.env, MINGW_PATH: mingw });
+        const compiler = process.platform === 'win32' ? 'clang.exe' : 'x86_64-w64-mingw32-clang';
+        buildSupport(source, env, { cc: path.join(mingw, 'bin', compiler), targetWin: true });
+      }
+      if (args.some((arg) => /["\r\n]/.test(arg))) throw Error('WINDOWS_LINK_ARGUMENT ' + rel);
       await fs.writeFile(
-        rsp,
-        changes[rel].args.map((arg) => '"' + arg.replaceAll('\\', '/') + '"').join('\n') + '\n',
+        path.join(source, rsp),
+        args.map((arg) => '"' + arg.replaceAll('\\', '/') + '"').join('\n') + '\n',
       );
-      saved.push([file, before]);
-      await fs.writeFile(file, after);
+      changes[rel] = { args: [...inputs, ...args], rsp };
     }
     if (!changes['packages/cjc/cjpm.toml']) throw Error('WINDOWS_COMPILER_LINK_INPUT');
     await build();
     return changes;
   } finally {
-    for (const [file, before] of saved) await fs.writeFile(file, before);
+    if (restore) await restore();
     await fs.rm(temp, { recursive: true, force: true });
   }
 }
