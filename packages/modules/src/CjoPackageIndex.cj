@@ -1,13 +1,12 @@
-package cjcj::frontend
+package cjcj::modules
 
-import cjcj::ast.{Attribute, AttributeIndex}
-import cjcj::modules.MF_DECL_KIND_EXTEND_DECL
+import cjcj::ast.AttributeIndex
 import cjcj::utils.{TaskQueue, TaskResult}
 import std.collection.ArrayList
 import std.core.Range as WireRange
 import std.env.getVariable
 
-const ABSENT_CJO_SLOT: UInt32 = 0xFFFF_FFFFu32
+public const ABSENT_CJO_SLOT: UInt32 = 0xFFFF_FFFFu32
 const CJO_TOP_LEVEL: UInt16 = 1
 const CJO_ELIGIBLE: UInt16 = 2
 const CJO_GENERIC: UInt16 = 4
@@ -21,19 +20,19 @@ const CJO_PROTECTED: UInt16 = 512
 const CJO_INTERNAL: UInt16 = 1024
 const CJO_PRIVATE: UInt16 = 2048
 
-struct CjoDeclIndexSlot {
-    var wireDeclIndex: UInt32 = 0
-    var tableOffset: UInt32 = 0
-    var kind: UInt16 = 0
-    var flags: UInt16 = 0
-    var fileIndex: UInt32 = 0
-    var nameHash: UInt64 = 0
-    var nameOff: UInt32 = 0
-    var nameLen: UInt32 = 0
-    var exportIdOff: UInt32 = 0
-    var exportIdLen: UInt32 = 0
-    var nextNameSlot: UInt32 = ABSENT_CJO_SLOT
-    var nextExportSlot: UInt32 = ABSENT_CJO_SLOT
+public struct CjoDeclIndexSlot {
+    public var wireDeclIndex: UInt32 = 0
+    public var tableOffset: UInt32 = 0
+    public var kind: UInt16 = 0
+    public var flags: UInt16 = 0
+    public var fileIndex: UInt32 = 0
+    public var nameHash: UInt64 = 0
+    public var nameOff: UInt32 = 0
+    public var nameLen: UInt32 = 0
+    public var exportIdOff: UInt32 = 0
+    public var exportIdLen: UInt32 = 0
+    public var nextNameSlot: UInt32 = ABSENT_CJO_SLOT
+    public var nextExportSlot: UInt32 = ABSENT_CJO_SLOT
 
     init() {}
 }
@@ -86,7 +85,7 @@ private func IndexFlags(reader: CjoFlatBuffer, attrs: Int64, topLevel: Bool, kin
 }
 
 // The loader transfers a private verified buffer. Only slot/state values escape this owner.
-class CjoPackageIndex {
+public class CjoPackageIndex {
     private let bytes: Array<UInt8>
     private let rows: Array<CjoDeclIndexSlot>
     private let names: Array<UInt32>
@@ -94,7 +93,7 @@ class CjoPackageIndex {
     let implicitAndExtend = ArrayList<UInt32>()
     let state: Array<UInt8>
 
-    init(reader: CjoFlatBuffer, vector: Int64, source: Bool, macroPkg: Bool, jobs: Int64, pkg: String) {
+    public init(reader: CjoFlatBuffer, vector: Int64, source: Bool, macroPkg: Bool, jobs: Int64, pkg: String) {
         bytes = reader.data
         let count = reader.VectorLength(vector)
         rows = Array<CjoDeclIndexSlot>(count, repeat: CjoDeclIndexSlot())
@@ -173,12 +172,16 @@ class CjoPackageIndex {
 
     private func Bucket(hash: UInt64): Int64 { return Int64(hash % UInt64(names.size)) }
 
-    func SlotForWire(wire: UInt32): UInt32 {
+    public func SlotStates(): Array<UInt8> { return state.clone() }
+
+    public func ImplicitAndExtendSlots(): ArrayList<UInt32> { return implicitAndExtend.clone() }
+
+    public func SlotForWire(wire: UInt32): UInt32 {
         if (wire == 0 || Int64(wire) > rows.size) { return ABSENT_CJO_SLOT }
         return wire - 1
     }
 
-    func Row(slot: UInt32): CjoDeclIndexSlot { return rows[Int64(slot)] }
+    public func Row(slot: UInt32): CjoDeclIndexSlot { return rows[Int64(slot)] }
 
     private func Matches(key: Array<UInt8>, off: UInt32, len: UInt32): Bool {
         if (key.size != Int64(len)) { return false }
@@ -188,7 +191,7 @@ class CjoPackageIndex {
         return true
     }
 
-    func LookupByName(name: String): ArrayList<UInt32> {
+    public func LookupByName(name: String): ArrayList<UInt32> {
         let result = ArrayList<UInt32>()
         // Read-only view of the UTF-8 bytes; the key is never mutated, so no copy is needed.
         let key = unsafe { name.rawData() }
@@ -202,7 +205,7 @@ class CjoPackageIndex {
         return result
     }
 
-    func LookupByExportId(exportId: String): UInt32 {
+    public func LookupByExportId(exportId: String): UInt32 {
         let key = unsafe { exportId.rawData() }
         var slot = exports[Bucket(CjoSpanHash(key, 0, UInt32(key.size)))]
         while (slot != ABSENT_CJO_SLOT) {
@@ -213,7 +216,7 @@ class CjoPackageIndex {
         return 0
     }
 
-    func EnumerateTopLevel(): ArrayList<UInt32> {
+    public func EnumerateTopLevel(): ArrayList<UInt32> {
         let result = ArrayList<UInt32>()
         for (row in rows) {
             if ((row.flags & CJO_ELIGIBLE) != 0) { result.add(row.wireDeclIndex) }
@@ -221,5 +224,5 @@ class CjoPackageIndex {
         return result
     }
 
-    func EnumerateAll(): WireRange<Int64> { return 1..rows.size + 1 }
+    public func EnumerateAll(): WireRange<Int64> { return 1..rows.size + 1 }
 }

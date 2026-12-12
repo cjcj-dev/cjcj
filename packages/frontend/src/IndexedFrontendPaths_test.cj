@@ -2,6 +2,7 @@ package cjcj::frontend
 
 import cjcj::ast.{Attribute, Decl, File, FuncDecl, Package}
 import cjcj::basic.CompilerDiagnosticHandler
+import cjcj::modules.CjoFlatBuffer
 import cjcj::option.{MaybeUInt64, OutputMode}
 import std.collection.ArrayList
 import std.env.getVariable

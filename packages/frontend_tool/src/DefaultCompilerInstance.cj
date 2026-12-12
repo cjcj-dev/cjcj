@@ -2,7 +2,8 @@ package cjcj::frontend_tool
 
 import std.collection.*
 import cjcj::frontend.*
-import cjcj::ast.PrintNode
+import cjcj::ast.{ASTKindName, Annotation, Attribute, Decl, File, FuncArg, FuncDecl, GenericConstraint,
+    GenericParamDecl, GetImportedItemFullName, Package, PrintNode}
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{OutputMode, TempFileInfo, TempFileKind, TempFileManager}
 import cjcj::utils.FileUtil

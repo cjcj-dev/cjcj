@@ -94,3 +94,5 @@ public func Tokenize(fileID: UInt64, input: String, diag: DiagnosticEngine, sm: 
     }
     return out
 }
+
+public let DIR_SEPARATOR: String = "/"

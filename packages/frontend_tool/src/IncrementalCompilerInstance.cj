@@ -1,5 +1,8 @@
 package cjcj::frontend_tool
 
+import cjcj::basic.Linkage
+import cjcj::ast.{ASTKind, Attribute, Decl, FuncDecl, IsGlobalOrStaticVar, IsInDeclWithAttribute,
+    IterateAllExportableDecls, LitConstExpr, LitConstKind, Package, StructTy, Ty, VarDecl}
 import std.collection.*
 import cjcj::basic.Errorln
 import cjcj::codegen.ReadCodeGenSplitCounts

@@ -1,7 +1,6 @@
 package cjcj::frontend
 
-import cjcj::ast.AddCurFile
-import cjcj::ast.TokenKind
+import cjcj::ast.{AccessLevel, AddCurFile, File, Package, TokenKind}
 import cjcj::conditional_compilation.ConditionalCompilation
 import cjcj::lex.TokenVecMap
 import cjcj::option.OSType

@@ -1,5 +1,6 @@
 package cjcj::frontend
 
+import cjcj::ast.{Decl, Package, StructDecl, StructTy, VarDecl}
 import cjcj::incremental_compilation.{CachedMangleMap, SemaUsage, TopLevelDeclCache}
 import cjcj::mangle.ManglerContext
 import cjcj::option.{MaybeUInt64, OptimizationLevel, OutputMode, TempFileManager}

@@ -1,5 +1,7 @@
 package cjcj::frontend
 
+import cjcj::ast.{ASTKind, ASTKindName, Attribute, Decl, File, GetImportedItemFullName, ImportSpec, Node, Package,
+    PackageSpec, PrintNode, Symbol}
 import cjcj::basic.{PrintIndent, PrintIndentOnly, PrintNoSplit, Println}
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK}
 import std.collection.*

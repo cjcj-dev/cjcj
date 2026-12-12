@@ -5,7 +5,8 @@ import cjcj::option.OSType as WasmTargetOS
 
 import cjcj::ast.PackageDecl as RealASTPackageDecl
 import cjcj::ast.StructTy as RealASTStructTy
-import cjcj::ast.{ASTCloner, PrintNode}
+import cjcj::ast.{ASTCloner, ASTContext, ASTKind, Annotation, Attribute, Candidate, Decl, Expr, ExtendDecl, File,
+    InheritableDecl, LambdaExpr, MacroDecl, MainDecl, Node, Package, PrintNode, Ty, VisitAction, Walker}
 import cjcj::mangle.BaseMangler as RealBaseMangler
 import cjcj::mangle.CHIRMangler as RealCHIRMangler
 import cjcj::mangle.ManglerContext as RealManglerContext

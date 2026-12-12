@@ -1,5 +1,6 @@
 package cjcj::frontend
 
+import cjcj::ast.MacroExpandExpr
 import std.collection.ArrayList
 import std.env.getVariable
 import std.fs.Directory as FSDirectory

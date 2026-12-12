@@ -18,5 +18,6 @@
   "cjcj::basic" = { path = "../basic" }
   "cjcj::flatbuffers" = { path = "../flatbuffers" }
   "cjcj::lex" = { path = "../lex" }
+  "cjcj::mangle" = { path = "../mangle" }
   "cjcj::option" = { path = "../option" }
   "cjcj::utils" = { path = "../utils" }

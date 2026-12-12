@@ -1,4 +1,4 @@
-package cjcj::frontend
+package cjcj::modules
 
 import std.unittest.*
 import std.unittest.testmacro.*

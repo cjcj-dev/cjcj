@@ -1,0 +1,514 @@
+package cjcj::modules
+
+import cjcj::ast.*
+import cjcj::basic.{DiagCategory, DiagKindRefactor, DiagHelp}
+import cjcj::option.{GlobalOptions, OptimizationLevel, enumIndex}
+import cjcj::utils.{AST_PACKAGE_NAME, CORE_PACKAGE_NAME, EraseIf, CJ_D_FILE_EXTENSION, SERIALIZED_FILE_EXTENSION,
+    SYNC_PACKAGE_NAME, FileUtil, STANDARD_LIBS}
+import cjcj::basic.Range as BasicRange
+import std.collection.*
+
+private const NO_CJO_HELP_INFO: String =
+    "check if the .cjo file of the package exists in CANGJIE_PATH or CANGJIE_HOME, or use " +
+    "'--import-path' to specify the .cjo file path"
+
+extend ImportManager {
+    private func SaveDepPkgCjoPath(fullPackageName: String, cjoPath: String): Unit {
+        if (!cjoFilePaths.contains(fullPackageName)) {
+            cjoFilePaths[fullPackageName] = cjoPath
+        }
+        let end = cjoPath.lastIndexOf(SERIALIZED_FILE_EXTENSION) ?? cjoPath.size
+        depPkgCjdPaths[fullPackageName] = cjoPath[0..end] + CJ_D_FILE_EXTENSION
+    }
+
+    func GetPackageCjo(importSpec: ImportSpec): (String, String) {
+        let mapped = GetPackageNameByImport(importSpec)
+        if (!mapped.isEmpty()) {
+            return (mapped, FileUtil.FindSerializationFile(mapped, ".cjo", searchPath.toArray()))
+        }
+        var cjoPath = ""
+        var cjoPackageName = ""
+        var inGroupPackageName = ""
+        for (candidate in importSpec.content.GetPossiblePackageNames()) {
+            cjoPackageName = candidate
+            if (inGroupPackageName.isEmpty() && GetPackageInfo(cjoPackageName).isSome()) {
+                inGroupPackageName = cjoPackageName
+            }
+            cjoPath = FileUtil.FindSerializationFile(cjoPackageName, ".cjo", searchPath.toArray())
+            if (!cjoPath.isEmpty()) {
+                break
+            }
+        }
+        if (!inGroupPackageName.isEmpty() && inGroupPackageName != cjoPackageName) {
+            cjoPackageName = inGroupPackageName
+            cjoPath = ""
+        }
+        if (cjoPackageName.isEmpty()) {
+            cjoPackageName = importSpec.content.GetImportedPackageName()
+        }
+        AddImportedPackageName(importSpec, cjoPackageName)
+        return (cjoPackageName, cjoPath)
+    }
+
+    func ResolveImportedPackages(packages: ArrayList<Package>): Bool {
+        var success = true
+        for (pkg in packages) {
+            curPackage = Some(pkg)
+            if (!LoadFilesOfCommonPart(pkg)) {
+                return false
+            }
+            success = ResolveImportedPackageHeaders(pkg, isRecursive: false) && success
+            pkg.ClearAllDependentStdPkgs()
+            for (cjoPath in stdDepsMap.keys()) {
+                if (let Some(entry) <- stdDepsMap.get(cjoPath)) {
+                    pkg.AddDependentStdPkg(entry.fullPackageName)
+                }
+            }
+        }
+        ClearPrefetchedCjoBytes()
+        LoadPackageDeclsOnDemand(packages)
+        for (pkg2 in packages) {
+            AddPackageDeclMap(pkg2.fullPackageName)
+        }
+        return success
+    }
+
+    private func AddLoadedPackages(pkgName: String): Bool {
+        if (loadedPackages.contains(pkgName)) {
+            return false
+        }
+        loadedPackages.add(pkgName)
+        return true
+    }
+
+    private func AlreadyLoaded(pkgName: String): Bool {
+        return loadedPackages.contains(pkgName)
+    }
+
+    private func IsReExportBy(srcPackage: String, reExportPackage: String): Bool {
+        if (let Some(info) <- GetPackageInfo(srcPackage)) {
+            for (file in info.pkg.files) {
+                for (importSpec in file.imports) {
+                    if (!importSpec.IsReExport()) {
+                        continue
+                    }
+                    if (GetPackageNameByImport(importSpec) == reExportPackage) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private func NeedCollectDependency(curName: String, isCurMacro: Bool, depName: String): Bool {
+        if (depName == curName || AlreadyLoaded(depName)) {
+            return false
+        }
+        if (let Some(depPd) <- GetPackageDecl(depName)) {
+            let isDepMacro = depPd.srcPackage.isMacroPackage
+            if (!isCurMacro || isDepMacro || depName == AST_PACKAGE_NAME || IsReExportBy(curName, depName)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func LoadFilesOfCommonPart(pkg: Package): Bool {
+        if (!globalOptions.IsCompilingCJMPSpecific() && globalOptions.commonPartCjos.isEmpty()) {
+            return true
+        }
+        EraseIf<File>(pkg.files, { file: File => file.TestAttr(Attribute.FROM_COMMON_PART) })
+        for (commonLoader in GetCommonPartCjos(pkg.fullPackageName)) {
+            if (!commonLoader.PreloadCommonPartOfPackage(pkg, globalOptions)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func LoadPackageDeclsOnDemand(packages: ArrayList<Package>, fromLsp!: Bool = false): Unit {
+        let queue = ArrayList<CjoPackageInfo>()
+        let loaders = ArrayList<CjoSignatureMaterializer>()
+        let names = HashMap<String, HashSet<String>>()
+        let enumerate = HashSet<String>()
+        for (pkg in packages) {
+            if (fromLsp) {
+                if (let Some(info) <- GetPackageInfo(pkg.fullPackageName)) {
+                    queue.add(info)
+                }
+            }
+            for (file in pkg.files) {
+                for (importSpec in file.imports) {
+                    let pkgName = GetPackageNameByImport(importSpec)
+                    if (!pkgName.isEmpty()) {
+                        if (let Some(info) <- GetPackageInfo(pkgName)) {
+                            queue.add(info)
+                            if (fromLsp || importSpec.IsImportAll() || IsImportPackage(importSpec) ||
+                                info.pkg.isMacroPackage || globalOptions.IsCompilingCJMPSpecific() ||
+                                !globalOptions.commonPartCjos.isEmpty() || pkgName == CORE_PACKAGE_NAME ||
+                                pkgName == SYNC_PACKAGE_NAME || pkgName == AST_PACKAGE_NAME) {
+                                enumerate.add(pkgName)
+                            } else {
+                                if (!names.contains(pkgName)) { names[pkgName] = HashSet<String>() }
+                                names.get(pkgName).getOrThrow().add(importSpec.content.identifier.Val())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (pkg in packages) {
+            if (globalOptions.IsCompilingCJMPSpecific() || !globalOptions.commonPartCjos.isEmpty()) {
+                for (commonLoader in GetCommonPartCjos(pkg.fullPackageName)) {
+                    commonLoader.LoadPackageDecls()
+                    loaders.add(commonLoader)
+                }
+            }
+        }
+        let commonCount = loaders.size
+        var head: Int64 = 0
+        while (head < queue.size) {
+            let cur = queue[head]
+            head++
+            if (let None <- cur.loader) {
+                continue
+            }
+            let loader = cur.loader.getOrThrow()
+            let pkgName = loader.GetImportedPackageName()
+            if (!AddLoadedPackages(pkgName)) {
+                continue
+            }
+            loaders.add(loader)
+            let isCurMacro = cur.pkg.isMacroPackage
+            for (depPkg in loader.GetDependentPackageNames()) {
+                if (depPkg != pkgName) { enumerate.add(depPkg) }
+                if (NeedCollectDependency(pkgName, isCurMacro, depPkg)) {
+                    if (let Some(depInfo) <- GetPackageInfo(depPkg)) {
+                        queue.add(depInfo)
+                    }
+                }
+            }
+        }
+        for (i in commonCount..loaders.size) {
+            let loader = loaders[i]
+            let name = loader.GetImportedPackageName()
+            if (!enumerate.contains(name) && names.contains(name)) {
+                loader.ReserveNamedImports(names.get(name).getOrThrow())
+            } else {
+                loader.LoadPackageDecls()
+            }
+        }
+        CjoSignatureMaterializer.CompleteImports(loaders)
+        if (!fromLsp) {
+            SubstituteImportedTypeAliasTy(packages, globalOptions)
+        }
+    }
+
+    private func GetCommonPartCjos(expectedName: String): ArrayList<CjoSignatureMaterializer> {
+        if (!commonPartLoaders.isEmpty()) {
+            return commonPartLoaders
+        }
+        if (globalOptions.commonPartCjos.isEmpty()) {
+            diag.DiagnoseRefactor(DiagKindRefactor.module_common_part_path_is_required, DEFAULT_POSITION, arguments: [])
+        }
+        for (commonPartCjo in globalOptions.commonPartCjos) {
+            if (let Some(loader) <- ReadCjo(expectedName, commonPartCjo)) {
+                commonPartLoaders.add(loader)
+            }
+        }
+        return commonPartLoaders
+    }
+
+    func ReadCjo(fullPackageName: String, cjoPath: String, printErr!: Bool = true,
+        sourcePackage!: Option<Package> = None): Option<CjoSignatureMaterializer> {
+        let (ok, data, reason) = FileUtil.ReadBinaryFileToBuffer(cjoPath)
+        if (!ok && printErr) {
+            diag.DiagnoseRefactor(DiagKindRefactor.module_read_file_to_buffer_failed, DEFAULT_POSITION,
+                arguments: [cjoPath, reason])
+            return None
+        }
+        let pkg = sourcePackage ?? CreatePackage(fullPackageName)
+        let filesByIndex = HashMap<UInt32, File>()
+        let idToFileMap = HashMap<UInt64, File>()
+        if (sourcePackage.isSome()) {
+            var fileIndex: Int64 = 0
+            while (fileIndex < pkg.files.size) {
+                let file = pkg.files[fileIndex]
+                filesByIndex.add(UInt32(fileIndex + 1), file)
+                idToFileMap.add(file.begin.fileID, file)
+                fileIndex++
+            }
+        }
+        let materializer = CjoSignatureMaterializer(fullPackageName, pkg, filesByIndex, idToFileMap, importedPackages,
+            packageDecls, exportIdDeclMaps, diag, typeManager, importSrcCode: importSrcCode,
+            deserializingCommon: sourcePackage.isNone(), canInline: canInlineImportedSource,
+            recordDecodeJobs: Int64(globalOptions.GetJobs()))
+        materializer.SetOwnedData(data)
+        materializer.SetCjoPath(cjoPath)
+        return Some(materializer)
+    }
+
+    // CjoManager.cpp:487-500 CjoManager::LoadCachedPackage.
+    public func LoadCachedPackage(pkg: Package, cjoPath: String,
+        mangledName2DeclMap: HashMap<String, Decl>): HashSet<String> {
+        let loader = ReadCjo(pkg.fullPackageName, cjoPath, printErr: false, sourcePackage: Some(pkg))
+        if (loader.isNone()) {
+            return HashSet<String>()
+        }
+        let result = loader.getOrThrow().LoadCachedTypeForPackage(pkg, mangledName2DeclMap)
+        for (file in pkg.files) {
+            let _ = ReplaceTypeAliasInNode(file)
+        }
+        return result
+    }
+
+    // ImportManager.cpp:365-370 ImportManager::LoadCachedTypeForPackage.
+    public func LoadCachedTypeForPackage(pkg: Package,
+        mangledName2DeclMap: HashMap<String, Decl>): HashSet<String> {
+        let cachedCjo = globalOptions.GenerateCachedPathName(
+            pkg.fullPackageName, SERIALIZED_FILE_EXTENSION)
+        return LoadCachedPackage(pkg, cachedCjo, mangledName2DeclMap)
+    }
+
+    // ImportManager.cpp:322-341 ImportManager::ExportASTSignature.
+    public func ExportASTSignature(pkg: Package): Array<UInt8> {
+        return SerializePackageToCjoFlatBuffer(pkg, "", GetCjoManager(),
+            globalOptions.enableCompileDebug, globalOptions.optimizationLevel, diag: diag,
+            typeManager: typeManager.NewWriterTypes(),
+            exportContent: true, exportForIncr: true, exportFuncBody: true,
+            compileCjd: globalOptions.compileCjd)
+    }
+
+    private func ResolveImportedPackageHeaders(pkg: Package, isRecursive!: Bool = false): Bool {
+        let window = DiscoverImportedCjoPaths(pkg)
+        try {
+            var success = true
+            for (file in pkg.files) {
+                if (!ResolveImportedPackageForFile(file, window, isRecursive: isRecursive)) {
+                    success = false
+                }
+            }
+            return success
+        } finally {
+            // Paths bypassed by name binding/re-exports must not retain speculative bytes.
+            for (path in window.paths) { RemovePrefetchedCjoBytes(path) }
+        }
+    }
+
+    private func ResolveImportedPackageForFile(file: File, window: ImportedCjoPrefetchWindow,
+        isRecursive!: Bool = false): Bool {
+        var success = true
+        if (let None <- file.curPackage) {
+            throw IllegalStateException("ResolveImportedPackageForFile requires file.curPackage")
+        }
+        let curPkg = file.curPackage.getOrThrow()
+        let isMacroRelated = curPkg.isMacroPackage || IsMacroRelatedPackageName(curPkg.fullPackageName)
+        if (let None <- curPackage) {
+            throw IllegalStateException("ResolveImportedPackageForFile requires curPackage")
+        }
+        let rootPkg = curPackage.getOrThrow()
+        let relation = GetPackageRelation(rootPkg.fullPackageName, curPkg.fullPackageName)
+        for (importSpec in file.imports) {
+            if (importSpec.IsImportMulti() || !importSpec.withImplicitExport) {
+                continue
+            }
+            let isVisibleImport = importSpec.IsReExport() && IsVisibleFromPackage(importSpec, relation)
+            let packageAndPath = GetPackageCjo(importSpec)
+            let fullPackageName = packageAndPath[0]
+            let cjoPath = packageAndPath[1]
+            SaveDepPkgCjoPath(fullPackageName, cjoPath)
+            if (let Some(importPkg) <- GetPackage(fullPackageName)) {
+                if (importPkg.TestAttr(Attribute.IMPORTED) && !importPkg.TestAttr(Attribute.TOOL_ADD) &&
+                    cjoPath.isEmpty()) {
+                    throw IllegalStateException("already-parsed imported package has empty cjo path")
+                }
+                if (!importPkg.TestAttr(Attribute.IMPORTED) && curPkg.TestAttr(Attribute.IMPORTED)) {
+                    success = false
+                    diag.DiagnoseRefactor(DiagKindRefactor.module_same_name_with_indirect_dependent_pkg,
+                        DEFAULT_POSITION, arguments: [fullPackageName, curPkg.fullPackageName])
+                } else {
+                    success = HandleParsedPackage(importPkg, cjoPath, !isMacroRelated || isVisibleImport,
+                        isRecursive) && success
+                }
+                continue
+            }
+            let isMainPartPkgForTestPkg = globalOptions.compileTestsOnly && IsTestPackage(curPkg.fullPackageName) &&
+                GetMainPartPkgNameForTestPkg(curPkg.fullPackageName) == fullPackageName
+            if (!CheckCjoPathLegality(importSpec, cjoPath, fullPackageName, isRecursive, isMainPartPkgForTestPkg) ||
+                !LoadImportedPackageFromCjo(fullPackageName, cjoPath, window)) {
+                success = false
+                continue
+            }
+            if (let Some(importPkg) <- GetPackage(fullPackageName)) {
+                if (importPkg.isMacroPackage && isRecursive && !isVisibleImport && isMacroRelated) {
+                    RemovePackage(fullPackageName, importPkg)
+                    continue
+                }
+                let macroReExportCommonPackage = isVisibleImport && isMacroRelated && !importPkg.isMacroPackage
+                if ((!IsMacroRelatedPackageName(curPkg.fullPackageName) && !importPkg.isMacroPackage) ||
+                    rootPkg.isMacroPackage || macroReExportCommonPackage) {
+                    HandleStdPackage(fullPackageName, cjoPath, isRecursive: isRecursive)
+                    for (depStdPkg in importPkg.GetAllDependentStdPkgs()) {
+                        HandleStdPackage(depStdPkg, FindAndSaveDepStdCjoPath(depStdPkg), isRecursive: true)
+                    }
+                } else {
+                    SetOnlyUsedByMacro(fullPackageName, true)
+                }
+                success = ResolveImportedPackageHeaders(importPkg, isRecursive: true) && success
+            }
+        }
+        return success
+    }
+
+    private func HandleParsedPackage(pkg: Package, filePath: String, isUsedAsCommon: Bool, isRecursive: Bool): Bool {
+        var shouldPromoteMacroUse = false
+        if (let Some(root) <- curPackage) {
+            shouldPromoteMacroUse = root.isMacroPackage || (isUsedAsCommon && !pkg.isMacroPackage)
+        }
+        if (IsOnlyUsedByMacro(pkg.fullPackageName) && shouldPromoteMacroUse) {
+            SetOnlyUsedByMacro(pkg.fullPackageName, false)
+            HandleStdPackage(pkg.fullPackageName, filePath, isRecursive: isRecursive)
+            for (depStdPkg in pkg.GetAllDependentStdPkgs()) {
+                HandleStdPackage(depStdPkg, FindAndSaveDepStdCjoPath(depStdPkg), isRecursive: true)
+            }
+            return ResolveImportedPackageHeaders(pkg, isRecursive: true)
+        }
+        return true
+    }
+
+    public func RemovePackage(fullPkgName: String, pkg: Package): Unit {
+        indexedLoaders.remove(fullPkgName)
+        packageNameMap.remove(fullPkgName)
+        packageDecls.remove(fullPkgName)
+        var idx: Int64 = 0
+        while (idx < importedPackages.size) {
+            if (importedPackages[idx].fullPackageName == pkg.fullPackageName) {
+                importedPackages.remove(at: idx)
+                return
+            }
+            idx++
+        }
+    }
+
+    func LoadImportedPackageFromCjo(fullPackageName: String, cjoPath: String): Bool {
+        return LoadImportedPackageFromCjo(fullPackageName, cjoPath, ImportedCjoPrefetchWindow())
+    }
+
+    func LoadImportedPackageFromCjo(fullPackageName: String, cjoPath: String,
+        window: ImportedCjoPrefetchWindow): Bool {
+        if ((let Some(_) <- GetPackage(fullPackageName)) || loadingPackages.contains(fullPackageName)) {
+            return true
+        }
+        loadingPackages.add(fullPackageName)
+        let (ok, data, reason, prebuilt) = ConsumeImportedCjoBytes(cjoPath, window)
+        if (!ok) {
+            loadingPackages.remove(fullPackageName)
+            diag.Diagnose(DiagCategory.IMPORT_PACKAGE, DEFAULT_POSITION,
+                "failed to load imported package '${fullPackageName}' from '${cjoPath}': ${reason}")
+            return false
+        }
+        let pkg = CreatePackage(fullPackageName)
+        pkg.EnableAttr(Attribute.IMPORTED)
+        let filesByIndex = HashMap<UInt32, File>()
+        let idToFileMap = HashMap<UInt64, File>()
+        let materializer = CjoSignatureMaterializer(fullPackageName, pkg, filesByIndex, idToFileMap, importedPackages,
+            packageDecls, exportIdDeclMaps, diag, typeManager, importSrcCode: importSrcCode,
+            canInline: canInlineImportedSource, recordDecodeJobs: Int64(globalOptions.GetJobs()))
+        materializer.SetCjoPath(cjoPath)
+        if (!materializer.LoadOwnedPackageDependencies(data, prebuilt)) {
+            loadingPackages.remove(fullPackageName)
+            return false
+        }
+        indexedLoaders[fullPackageName] = materializer
+        materializer.SetPeerLoaders(indexedLoaders)
+        let info = CjoPackageInfo(pkg, materializer)
+        packageNameMap.add(fullPackageName, info)
+        packageDecls[fullPackageName] = info.pkgDecl
+        importedPackages.add(pkg)
+        loadingPackages.remove(fullPackageName)
+        return true
+    }
+
+    func CanInlineImportedSource(opts: GlobalOptions): Bool {
+        return opts.chirLLVM && enumIndex(opts.optimizationLevel) > enumIndex(OptimizationLevel.O1) &&
+            !opts.enableCompileTest && !opts.enableHotReload
+    }
+
+    private func FindAndSaveDepStdCjoPath(fullPackageName: String): String {
+        if (let Some(cachedPath) <- cjoFilePaths.get(fullPackageName)) {
+            return cachedPath
+        }
+        let cjoPath = FileUtil.FindSerializationFile(fullPackageName, ".cjo", searchPath.toArray())
+        if (!cjoPath.isEmpty()) {
+            cjoFilePaths[fullPackageName] = cjoPath
+        }
+        return cjoPath
+    }
+
+    func HandleStdPackage(fullPackageName: String, cjoPath: String, isRecursive!: Bool = false): Unit {
+        let depType = if (isRecursive) { DepType.INDIRECT } else { DepType.DIRECT }
+        if (let Some(entry) <- stdDepsMap.get(cjoPath)) {
+            if (entry.depType != depType) {
+                entry.depType = DepType.BOTH
+            }
+            return
+        }
+        if (STANDARD_LIBS.contains(fullPackageName) && !cjoPath.isEmpty() && FileUtil.FileExist(cjoPath)) {
+            stdDepsMap[cjoPath] = StdDepEntry(depType, fullPackageName)
+        }
+    }
+
+    private func CheckCjoPathLegality(
+        importSpec: ImportSpec,
+        cjoPath: String,
+        fullPackageName: String,
+        isRecursive: Bool,
+        isMainPartPkgForTestPkg: Bool
+    ): Bool {
+        if (!cjoPath.isEmpty()) {
+            return true
+        }
+        let kind = if (isMainPartPkgForTestPkg) {
+            DiagKindRefactor.package_missed_cjo_main_pkg_part_for_test_pkg
+        } else {
+            DiagKindRefactor.package_search_error
+        }
+        let range = if (isRecursive) {
+            MakeRange(importSpec.begin, importSpec.begin + 1)
+        } else {
+            GetPackageNameRange(importSpec)
+        }
+        let builder = diag.AsBasicDiagnosticEngine().DiagnoseRefactor(kind, range, arguments: [fullPackageName])
+        builder.AddHelp(DiagHelp(NO_CJO_HELP_INFO))
+        builder.Emit()
+        return false
+    }
+
+    func GetImportNameRange(importSpec: ImportSpec): BasicRange {
+        if (importSpec.TestAttr(Attribute.IMPORTED)) {
+            // The flat CJO has an exact spec range but no per-token positions.
+            // Do not manufacture a prefix/identifier position from its spelling.
+            return MakeRange(importSpec.begin, importSpec.end)
+        }
+        let im = importSpec.content
+        let begin = if (im.prefixPoses.isEmpty()) { im.identifier.Begin() } else { im.prefixPoses[0] }
+        return MakeRange(begin, im.identifier.End())
+    }
+
+    func GetPackageNameRange(importSpec: ImportSpec): BasicRange {
+        let im = importSpec.content
+        if (importSpec.TestAttr(Attribute.IMPLICIT_ADD)) {
+            return MakeRange(DEFAULT_POSITION, im.identifier.Val())
+        }
+        if (importSpec.TestAttr(Attribute.IMPORTED) ||
+            IsPackageImportForCheck(importSpec, im.GetImportedPackageNameWithIsDecl(), sourcePackagesForMembers)) {
+            return GetImportNameRange(importSpec)
+        }
+        if (im.prefixPoses.isEmpty() || im.prefixPaths.isEmpty()) {
+            return MakeRange(im.identifier.Begin(), im.identifier.End())
+        }
+        return MakeRange(im.prefixPoses[0],
+            im.prefixPoses[im.prefixPoses.size - 1] + im.prefixPaths[im.prefixPaths.size - 1].size)
+    }
+}

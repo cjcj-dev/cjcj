@@ -1,6 +1,8 @@
 package cjcj::frontend
 
 import cjcj::ast.*
+import cjcj::modules.{ABSENT_CJO_SLOT, CjoFlatBuffer, CjoPackageIndex, PrebuildCjoArtifacts, PrebuiltCjoArtifacts}
+import cjcj::modules.CjoSignatureMaterializer as ModuleLoader
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagCategory
 import cjcj::mangle.BaseMangler
@@ -9,7 +11,7 @@ import cjcj::sema.NativeFFI.ArkTS.{ArkTSClassifyType, AttachEnumMembers}
 import cjcj::sema.NativeFFI.ArkTS.Utils.ArkTSTypeDesc
 import cjcj::sema.NativeFFI.IsJArray
 import cjcj::sema.NativeFFI.Java.JavaInteropManager
-import cjcj::utils.FileUtil
+import cjcj::utils.{FileUtil, TaskQueue, TaskResult}
 import std.collection.*
 import std.env.getVariable
 import std.fs.Directory
@@ -474,7 +476,7 @@ class CjoPackageIndexTest {
         try {
             let loader = f.Loader()
             @Assert(loader.LoadPackageDependencies(f.bytes))
-            let index = loader.packageIndex.getOrThrow()
+            let index = loader.GetPackageIndex().getOrThrow()
             @Expect(index.SlotForWire(0), ABSENT_CJO_SLOT)
             @Expect(index.SlotForWire(1), 0u32)
             @Expect(index.Row(0).wireDeclIndex, 1u32)
@@ -488,7 +490,7 @@ class CjoPackageIndexTest {
         try {
             let loader = f.Loader()
             @Assert(loader.LoadPackageDependencies(f.bytes))
-            let index = loader.packageIndex.getOrThrow()
+            let index = loader.GetPackageIndex().getOrThrow()
             let reader = CjoFlatBuffer(f.bytes)
             let vec = reader.VectorField(reader.RootTable(), 20)
             let expected = ArrayList<UInt32>()
@@ -510,8 +512,8 @@ class CjoPackageIndexTest {
             f.bytes[Int64(az.nameOff)] = b'X'
             @Expect(loader.MaterializeByName("Az").size, 2)
             let unused = index.LookupByName("unused")[0]
-            @Expect(index.state[Int64(index.SlotForWire(unused))], 0u8)
-            @Expect(index.state[Int64(index.SlotForWire(other[0]))], 0u8)
+            @Expect(index.SlotStates()[Int64(index.SlotForWire(unused))], 0u8)
+            @Expect(index.SlotStates()[Int64(index.SlotForWire(other[0]))], 0u8)
             @Expect(f.producer.diag.GetErrorCount(), 0u64)
         } finally { f.Close() }
     }
@@ -522,7 +524,7 @@ class CjoPackageIndexTest {
         try {
             let loader = f.Loader()
             @Assert(loader.LoadPackageDependencies(f.bytes))
-            let index = loader.packageIndex.getOrThrow()
+            let index = loader.GetPackageIndex().getOrThrow()
             let left = (loader.MaterializeByName("Left")[0] as ClassDecl).getOrThrow()
             let right = (loader.MaterializeByName("Right")[0] as ClassDecl).getOrThrow()
             for ((owner, peer) in [(left, right), (right, left)]) {
@@ -536,10 +538,10 @@ class CjoPackageIndexTest {
                 }
                 @Expect(found)
                 let wire = index.LookupByName(owner.identifier.Val())[0]
-                @Expect(index.state[Int64(index.SlotForWire(wire))], 2u8)
+                @Expect(index.SlotStates()[Int64(index.SlotForWire(wire))], 2u8)
             }
             let unused = index.LookupByName("unused")[0]
-            @Expect(index.state[Int64(index.SlotForWire(unused))], 0u8)
+            @Expect(index.SlotStates()[Int64(index.SlotForWire(unused))], 0u8)
         } finally { f.Close() }
     }
 
@@ -552,17 +554,17 @@ class CjoPackageIndexTest {
             f.CorruptReturnType("BY")
             let key = reader.StringField(f.DeclTable("BY"), 30)
             @Assert(loader.LoadPackageDependencies(f.bytes))
-            let index = loader.packageIndex.getOrThrow()
+            let index = loader.GetPackageIndex().getOrThrow()
             let wire = index.LookupByName("BY")[0]
             @Expect(loader.MaterializeDeclByWireIndex(wire).isNone())
-            @Expect(index.state[Int64(index.SlotForWire(wire))], 3u8)
+            @Expect(index.SlotStates()[Int64(index.SlotForWire(wire))], 3u8)
             @Expect(!f.exports.get("indexed").getOrThrow().contains(key))
             @Expect(loader.MaterializeDeclByWireIndex(wire).isNone())
             @Expect(f.producer.diag.GetErrorCount(), 1u64)
             f.producer.diag.AsBasicDiagnosticEngine().Reset()
             let invalid = f.Loader()
             @Expect(!invalid.LoadPackageDependencies([1u8, 2u8]))
-            @Expect(invalid.packageIndex.isNone())
+            @Expect(invalid.GetPackageIndex().isNone())
             @Expect(f.producer.diag.GetErrorCount(), 1u64)
         } finally { f.Close() }
     }
@@ -648,26 +650,26 @@ class CjoPackageIndexTest {
             f.CorruptReturnType("BY")
             @Assert(reader.LoadPackageDependencies(data))
             @Assert(owner.LoadPackageDependencies(f.bytes))
-            let peers = HashMap<String, CjoSignatureMaterializer>([("client", reader), ("indexed", owner)])
-            reader.peerLoaders = Some(peers)
-            owner.peerLoaders = Some(peers)
+            let peers = HashMap<String, ModuleLoader>([("client", reader), ("indexed", owner)])
+            reader.SetPeerLoaders(peers)
+            owner.SetPeerLoaders(peers)
 
-            let index = reader.packageIndex.getOrThrow()
+            let index = reader.GetPackageIndex().getOrThrow()
             let echo = index.Row(index.SlotForWire(index.LookupByName("echo")[0]))
             let flat = CjoFlatBuffer(data)
             let body = flat.OffsetField(flat.OffsetField(Int64(echo.tableOffset), 38), 4)
             let nominal = flat.U32Field(body, 6, 0)
             let leftKey = CjoFlatBuffer(f.bytes).StringField(f.DeclTable("Left"), 30)
-            let owned = owner.packageIndex.getOrThrow()
+            let owned = owner.GetPackageIndex().getOrThrow()
             let slot = Int64(owned.SlotForWire(owned.LookupByName("Left")[0]))
             owner.ReserveNamedImports(HashSet<String>(["Left", "BY"]))
-            @Assert(owned.state[slot], 1u8)
+            @Assert(owned.SlotStates()[slot], 1u8)
             let shell = f.exports.get("indexed").getOrThrow().get(leftKey).getOrThrow()
             @Assert(Ty.GetDeclPtrOfTy(Some(reader.LoadType(nominal))).getOrThrow(), shell)
-            for (state in index.state) { @Assert(state, 0u8) }
+            for (state in index.SlotStates()) { @Assert(state, 0u8) }
 
             owner.LoadRefs()
-            @Assert(owned.state[slot], 3u8)
+            @Assert(owned.SlotStates()[slot], 3u8)
             @Assert(f.producer.diag.GetErrorCount(), 1u64)
             var message = ""
             try {
@@ -714,9 +716,9 @@ class CjoPackageIndexTest {
         try {
             let manager = f.producer.importManager.getOrThrow()
             let core = manager.GetPackage("std.core").getOrThrow()
-            @Assert(manager.indexedLoaders.contains("std.core"))
+            @Assert(manager.HasIndexedLoader("std.core"))
             manager.RemovePackage("std.core", core)
-            @Expect(!manager.indexedLoaders.contains("std.core"))
+            @Expect(!manager.HasIndexedLoader("std.core"))
         } finally { f.Close() }
     }
 
@@ -834,7 +836,7 @@ class CjoPackageIndexJobsParityTest {
             for (jobs in [2, 4, 7]) {
                 let parallel = Build(f.bytes, jobs)
                 @Expect(Seq(parallel.EnumerateTopLevel()), Seq(serial.EnumerateTopLevel()))
-                @Expect(Seq(parallel.implicitAndExtend), Seq(serial.implicitAndExtend))
+                @Expect(Seq(parallel.ImplicitAndExtendSlots()), Seq(serial.ImplicitAndExtendSlots()))
                 for (i in 0..count) {
                     let left = serial.Row(UInt32(i))
                     let right = parallel.Row(UInt32(i))
@@ -881,7 +883,7 @@ class CjoPrebuiltArtifactsParityTest {
         let reader = CjoFlatBuffer(bytes)
         let vec = reader.VectorField(reader.RootTable(), 20)
         @Expect(Seq(right.EnumerateTopLevel()), Seq(left.EnumerateTopLevel()))
-        @Expect(Seq(right.implicitAndExtend), Seq(left.implicitAndExtend))
+        @Expect(Seq(right.ImplicitAndExtendSlots()), Seq(left.ImplicitAndExtendSlots()))
         for (i in 0..reader.VectorLength(vec)) {
             let lhs = left.Row(UInt32(i))
             let rhs = right.Row(UInt32(i))
@@ -948,4 +950,23 @@ class CjoPrebuiltArtifactsParityTest {
             first.Close()
         }
     }
+}
+
+// One independent slot per buffer, collected in input order regardless of completion order.
+private func PrebuildCjoArtifactsBatch(buffers: ArrayList<Array<UInt8>>, source: Bool,
+    jobs: Int64): ArrayList<PrebuiltCjoArtifacts> {
+    let out = ArrayList<PrebuiltCjoArtifacts>()
+    let buildIndex = buffers.size >= 2
+    if (jobs <= 1 || buffers.size < 2) {
+        for (buffer in buffers) { out.add(PrebuildCjoArtifacts(buffer, source, buildIndex)) }
+        return out
+    }
+    let queue = TaskQueue(jobs)
+    let results = ArrayList<TaskResult<PrebuiltCjoArtifacts>>()
+    for (buffer in buffers) {
+        results.add(queue.AddTask<PrebuiltCjoArtifacts>({ => PrebuildCjoArtifacts(buffer, source, buildIndex) }))
+    }
+    queue.RunAndWaitForAllTasksCompleted()
+    for (result in results) { out.add(result.get()) }
+    return out
 }

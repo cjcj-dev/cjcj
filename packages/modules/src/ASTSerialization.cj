@@ -26,7 +26,7 @@ public func ReadPackageVersionForDiagnostic(data: Array<UInt8>): String {
     return version.getOrThrow().str()
 }
 
-// Binary header reader. Full package materialization belongs to the frontend loader.
+// Binary header reader. CjoSignatureMaterializer loads the complete package.
 public class ASTLoader {
     private let data: Array<UInt8>
     private let requestedPackageName: String
