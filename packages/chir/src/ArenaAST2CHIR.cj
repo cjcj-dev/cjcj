@@ -62,21 +62,6 @@ import cjcj::incremental_compilation.{CompilationCache, IncreKind}
 import cjcj::utils.{ANNOTATION_VAR_POSTFIX, CJC_ABORT, CJC_ASSERT, FileUtil,
     MAIN_INVOKE, ProfileRecorder, STATIC_INIT_VAR}
 
-internal func ArenaCompactLambdaParams(values: ArrayList<Value>, start: Int64): Unit {
-    let total = values.size
-    if (total <= start) { return }
-    var write = start
-    for (read in start..total) {
-        let value = values[read]
-        if ((let Some(param) <- (value as Parameter)) && param.GetOwnerLambda().isSome()) {
-            continue
-        }
-        if (write != read) { values[write] = value }
-        write++
-    }
-    if (write < total) { values.remove(write..total) }
-}
-
 class ArenaInitFileVars {
     public let file: AstFile
     public let vars: ArrayList<AstDecl> = ArrayList<AstDecl>()
@@ -1036,7 +1021,7 @@ public class ArenaAST2CHIR {
                 if (fn.GetBody().isSome()) { bodies.add((item.genericDecl, fn, Some(item.subst))) }
             }
         }
-        MergeColdAllocations()
+        builder.MergeAllocatedInstance()
         for ((decl, fn) in memberInitializers) {
             EmitInitializer(arena, fn, { trans => trans.LowerMemberInitializer(decl) })
         }
@@ -1066,7 +1051,7 @@ public class ArenaAST2CHIR {
             }
             initializerSteps.clear()
             initializerOrder.clear()
-            MergeColdAllocations()
+            builder.MergeAllocatedInstance()
             for (fn in cold.GetGlobalFunctionsRef()) {
                 let id = types.ImportFunctionDecl(fn)
                 arena.RegisterFunctionId(fn, id)
@@ -1090,15 +1075,6 @@ public class ArenaAST2CHIR {
         let result = ArenaAST2CHIRBuildResult(arena, directTranslatedCount, missingBodies)
         outputPackage = Some(cold)
         return result
-    }
-
-    private func MergeColdAllocations(): Unit {
-        let values = builder.context.GetAllocatedValues()
-        let start = values.size
-        builder.MergeAllocatedInstance()
-        // CHIRBuilder puts lambda parameters in the global allocation list.
-        // Their owner edge keeps the lambda and its result reachable after detachment.
-        ArenaCompactLambdaParams(values, start)
     }
 
     func ChIRFunction(decl: AstDecl): Option<Function> {
@@ -2258,7 +2234,7 @@ public class ArenaAST2CHIR {
 
     private func ReleaseDeclarationShell(shell: Function): Unit {
         if (let Some(group) <- shell.GetBody()) {
-            builder.context.FreeMemoryInFunc(group)
+            DetachLegacyGroup(group)
             shell.DestroyFuncBody()
         }
     }
@@ -3977,7 +3953,7 @@ public class ArenaAST2CHIR {
     private func CreateInitShell(name: String, sourceName: String, rawName: String, pkgName: String,
         linkage: BasicLinkage, loc: DebugLocation, isConst: Bool): Function {
         let fn = if (let Some(cached) <- TryGetFromCache<Function>(GLOBAL_VALUE_PREFIX + name, deserializedVals)) {
-            ChirArenaImporter.ReleaseLegacyBody(cached, Some(builder.context))
+            ChirArenaImporter.ReleaseLegacyBody(cached)
             cached
         } else {
             let signature = builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetUnitTy())

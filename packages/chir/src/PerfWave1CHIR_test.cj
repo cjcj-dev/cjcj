@@ -58,7 +58,7 @@ public class PerfWave1CHIRTest {
     }
 
     @TestCase
-    public func freeMemoryInFuncBulkClearsAndUnlinksExternalUsers(): Unit {
+    public func detachLegacyGroupBulkClearsAndUnlinksExternalUsers(): Unit {
         let builder = CHIRBuilder(CHIRContext())
         let _ = builder.CreatePackage("perf_wave1_free")
         let ctx = builder.context
@@ -93,7 +93,7 @@ public class PerfWave1CHIRTest {
         @Expect(externalGlobal.GetUsersCount(), 514)
 
         builder.MergeAllocatedInstance()
-        ctx.FreeMemoryInFunc(victimBody)
+        DetachLegacyGroup(victimBody)
 
         @Expect(victimBlock.GetExpressionsRef().isEmpty(), true)
         @Expect(nestedBlock.GetExpressionsRef().isEmpty(), true)

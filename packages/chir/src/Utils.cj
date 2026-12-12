@@ -11,49 +11,10 @@ import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.MakeRange as BasicMakeRange
 import cjcj::basic.Position as BasicPosition
 import cjcj::basic.Range as BasicRange
-import cjcj::utils.{ANY_NAME, CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, CORE_PACKAGE_NAME, FileUtil, OBJECT_NAME,
-    STD_LIB_FUTURE}
-import std.sync.*
+import cjcj::utils.{ANY_NAME, CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, CORE_PACKAGE_NAME, FileUtil, OBJECT_NAME}
 
-// C++ Analysis/Utils.cpp:17-45.
-private let g_superClassMap: HashMap<Type, ArrayList<ClassType>> = HashMap<Type, ArrayList<ClassType>>()
-private let g_mtx: Mutex = Mutex()
-
-private func GetAllFathers(clsTy: ClassType, builder: CHIRBuilder): ArrayList<ClassType> {
-    synchronized(g_mtx) {
-        if (let Some(fathers) <- g_superClassMap.get(clsTy)) {
-            return fathers.clone()
-        }
-        let tys = ArrayList<ClassType>()
-        let fathers = ArrayList<ClassType>()
-        tys.add(clsTy)
-        fathers.add(clsTy)
-
-        var index: Int64 = 0
-        while (index < tys.size) {
-            let ty = tys[index]
-            index++
-
-            for (superType in ty.GetImplementedInterfaceTys(builder)) {
-                tys.add(superType)
-                fathers.add(superType)
-            }
-
-            if (let Some(superType) <- ty.GetSuperClassTy(builder: builder)) {
-                tys.add(superType)
-                fathers.add(superType)
-            }
-        }
-        g_superClassMap[clsTy] = fathers.clone()
-        return fathers
-    }
-}
-
-public let ANY_TYPE: String = "ANY_TYPE"
-public let NOT_CARE: String = "NOT_CARE"
 // C++: CHIR/Utils/Utils.h:119.
 public let GV_PKG_INIT_ONCE_FLAG: String = "$has_applied_pkg_init_func"
-private let STD_PACKAGE_PREFIX: String = "std."
 
 public func GetNameOfDefinedPackage(funcDecl: AstFuncDecl): String {
     if (let Some(outerDecl) <- funcDecl.outerDecl) {
@@ -65,10 +26,6 @@ public func GetNameOfDefinedPackage(funcDecl: AstFuncDecl): String {
         return genericDecl.fullPackageName
     }
     return funcDecl.fullPackageName
-}
-
-public func IsCoreFuture(def: CustomTypeDef): Bool {
-    return CheckCustomTypeDefIsExpected(def, CORE_PACKAGE_NAME, STD_LIB_FUTURE)
 }
 
 public func IsCoreObject(def: CustomTypeDef): Bool {
@@ -117,10 +74,6 @@ public func GetBuiltinTypeWithVTable(ty: BuiltinType, builder: CHIRBuilder): Bui
     return ty
 }
 
-public func IsEnumSelectorType(ty: Type): Bool {
-    return ty.GetTypeKind() == TypeKind.TYPE_UINT32 || ty.GetTypeKind() == TypeKind.TYPE_BOOLEAN
-}
-
 public func TryGetFromCache<T>(key: String, cache: HashMap<String, Value>): Option<T> where T <: Value {
     let value = cache.get(key) ?? return None
     return value as T
@@ -144,53 +97,6 @@ public func AdjustVarInitType(funcType: FuncType, outerDecl: AstDecl, builder: C
 
 public type OptEffectCHIRMap = HashMap<Value, HashSet<Value>>
 
-public class FuncInfo {
-    public let funcName: String
-    public let parentTy: String
-    public let params: Array<String>
-    public let returnTy: String
-    public let pkgName: String
-
-    public init(funcName: String, parentTy: String, params: Array<String>, returnTy: String, pkgName: String) {
-        this.funcName = funcName
-        this.parentTy = parentTy
-        this.params = params
-        this.returnTy = returnTy
-        this.pkgName = pkgName
-    }
-}
-
-public func MergeEffectMap(from: OptEffectCHIRMap, to: OptEffectCHIRMap): Unit {
-    for ((value, fromValues) in from) {
-        if (let Some(toValues) <- to.get(value)) {
-            for (affected in fromValues) {
-                toValues.add(affected)
-            }
-        } else {
-            let values = HashSet<Value>()
-            for (affected in fromValues) {
-                values.add(affected)
-            }
-            to[value] = values
-        }
-    }
-}
-
-public class GenericTypeConvertor {
-    private let instMap: HashMap<GenericType, Type>
-    private let builder: CHIRBuilder
-
-    public init(instMap: HashMap<GenericType, Type>, builder: CHIRBuilder) {
-        this.instMap = instMap
-        this.builder = builder
-    }
-
-    public func ConvertToInstantiatedType(ty: Type): Type {
-        return ReplaceRawGenericArgType(ty, instMap, builder)
-    }
-}
-
-// C++: CHIR/Utils/Utils.cpp:751-769.
 public func GetInstMapFromCustomDefAndParent(def: CustomTypeDef,
     instMap: HashMap<Int64, (GenericType, Type)>, builder: CHIRBuilder): Unit {
     if (def.IsExtend()) {
@@ -338,46 +244,6 @@ public func GetOutDefDeclaredTypes(innerDef: Value): ArrayList<Type> {
     return instArgs
 }
 
-public func GetInstMapFromCurDefToCurType(curType: CustomType): HashMap<GenericType, Type> {
-    let genericTypeArgs = curType.GetCustomTypeDef().GetGenericTypeParams()
-    let instTypeArgs = curType.GetTypeArgs()
-    if (!genericTypeArgs.isEmpty()) {
-        CJC_ASSERT(genericTypeArgs.size == instTypeArgs.size)
-    }
-    let replaceTable = HashMap<GenericType, Type>()
-    var idx: Int64 = 0
-    while (idx < genericTypeArgs.size) {
-        replaceTable[genericTypeArgs[idx]] = instTypeArgs[idx]
-        idx++
-    }
-    return replaceTable
-}
-
-public func GetInstMapFromCurDefAndExDefToCurType(curType: CustomType): HashMap<GenericType, Type> {
-    let replaceTable = GetInstMapFromCurDefToCurType(curType)
-    for (extendDef in curType.GetCustomTypeDef().GetExtends()) {
-        let tempTable = extendDef.GetExtendedType().getOrThrow().CalculateGenericTyMapping(curType)[1]
-        for ((key, value) in tempTable) {
-            if (!replaceTable.contains(key)) {
-                replaceTable[key] = value
-            }
-        }
-    }
-    return replaceTable
-}
-
-public func ReplaceThisTypeToConcreteType(ty: Type, concreteType: Type, builder: CHIRBuilder): Type {
-    let derefType = ty.StripAllRefs()
-    if (derefType.IsThis()) {
-        return builder.context.WithModal(concreteType, derefType.modal)
-    }
-    let newArgs = ArrayList<Type>()
-    for (argTy in ty.GetTypeArgs()) {
-        newArgs.add(ReplaceThisTypeToConcreteType(argTy, concreteType, builder))
-    }
-    return CreateNewTypeWithArgs(ty, newArgs, builder)
-}
-
 private func GetMemberVarIndex(def: CustomTypeDef, varName: String): Int64 {
     let vars = def.GetAllInstanceVars()
     var idx = vars.size
@@ -443,184 +309,6 @@ public func GetInstMemberTypeByNameCheckingReadOnly(rootType: GenericType, names
     CJC_NULLPTR_CHECK(concreteType)
     return GetInstMemberTypeByNameCheckingReadOnly(
         (concreteType.getOrThrow().StripAllRefs() as CustomType).getOrThrow(), names, builder)
-}
-
-public func IsExpectedFunction(fn: Function, funcInfo: FuncInfo): Bool {
-    return CheckFuncName(fn, funcInfo) && CheckParentTy(fn, funcInfo) && CheckParametersTy(fn, funcInfo) &&
-        CheckReturnTy(fn, funcInfo) && CheckPkgName(fn, funcInfo)
-}
-
-public func PrintOptInfo(expr: Expression, debug: Bool, optName: String): Unit {
-    if (!debug) {
-        return
-    }
-    let position = expr.GetDebugLocation().GetBeginPos()
-    let strPos = "in the line:" + position.line.toString() + " and the column:" + position.column.toString()
-    let message = "The " + expr.GetExprKindName() + " node " + strPos + ", was optimized by " + optName
-    println(message)
-}
-
-public func IsSTDFunction(fn: Function): Bool {
-    return fn.GetPackageName().startsWith(STD_PACKAGE_PREFIX)
-}
-
-private func CheckFuncName(fn: Function, funcInfo: FuncInfo): Bool {
-    return fn.GetSrcCodeIdentifier() == funcInfo.funcName
-}
-
-private func CheckParentTy(fn: Function, funcInfo: FuncInfo): Bool {
-    if (funcInfo.parentTy == NOT_CARE) {
-        return true
-    }
-    if (let Some(parentTy) <- fn.GetParentCustomTypeOrExtendedType()) {
-        if (funcInfo.parentTy == ANY_TYPE) {
-            return true
-        }
-        if (let Some(customTy) <- (parentTy as CustomType)) {
-            return customTy.GetCustomTypeDef().GetSrcCodeIdentifier() == funcInfo.parentTy
-        }
-        return parentTy.ToSrcCodeString() == funcInfo.parentTy
-    }
-    return funcInfo.parentTy.isEmpty()
-}
-
-private func CheckParametersTy(fn: Function, funcInfo: FuncInfo): Bool {
-    if (let Some(funcTy) <- fn.GetFuncType()) {
-        let paramTys = funcTy.GetParamTypes()
-        if (fn.IsMemberFunc() && !fn.TestAttr(Attribute.STATIC) && !paramTys.isEmpty()) {
-            paramTys.remove(at: 0)
-        }
-        var needToMatchArgsNum = true
-        let loopCnt = if (funcInfo.params.size < paramTys.size) { funcInfo.params.size } else { paramTys.size }
-        var idx: Int64 = 0
-        while (idx < loopCnt) {
-            let expectedTy = funcInfo.params[idx]
-            if (expectedTy == ANY_TYPE) {
-                idx++
-                continue
-            }
-            if (expectedTy == NOT_CARE) {
-                needToMatchArgsNum = false
-                break
-            }
-            if (expectedTy != paramTys[idx].ToSrcCodeString()) {
-                return false
-            }
-            idx++
-        }
-        if (funcInfo.params.size > loopCnt && funcInfo.params[loopCnt] == NOT_CARE) {
-            needToMatchArgsNum = false
-        }
-        if (needToMatchArgsNum && funcInfo.params.size != paramTys.size) {
-            return false
-        }
-        return true
-    }
-    return funcInfo.params.isEmpty()
-}
-
-private func CheckReturnTy(fn: Function, funcInfo: FuncInfo): Bool {
-    if (funcInfo.returnTy == NOT_CARE || funcInfo.returnTy == ANY_TYPE) {
-        return true
-    }
-    if (let Some(returnTy) <- fn.GetReturnType()) {
-        return returnTy.ToSrcCodeString() == funcInfo.returnTy
-    }
-    return false
-}
-
-private func CheckPkgName(fn: Function, funcInfo: FuncInfo): Bool {
-    if (funcInfo.pkgName == NOT_CARE || funcInfo.pkgName == ANY_TYPE) {
-        return true
-    }
-    return fn.GetPackageName() == funcInfo.pkgName
-}
-
-public func IsGetOrThrowFunction(expr: Expression): Bool {
-    // Both Apply and TryApply carry the callee at operand 0 and the first argument at operand 1
-    // (upstream Analysis/Utils.cpp IsGetOrThrowFunction accepts ApplyBase, cangjie_compiler !2344).
-    let kind = expr.GetExprKind()
-    if ((kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) || expr.GetNumOfOperands() == 0) {
-        return false
-    }
-    if (let Some(callee) <- expr.GetOperand(0).AsFunction()) {
-        let getOrThrowInfo = FuncInfo("getOrThrow", NOT_CARE, [NOT_CARE], NOT_CARE, "std.core")
-        return IsExpectedFunction(callee, getOrThrowInfo)
-    }
-    return false
-}
-
-// C++ Analysis/Utils.cpp:133-149.
-public func LeastCommonSuperClass(ty1: ClassType, ty2: ClassType, builder: CHIRBuilder): Option<ClassType> {
-    let allFathers1 = GetAllFathers(ty1, builder)
-    let allFathers2 = GetAllFathers(ty2, builder)
-
-    let allFathersSet = HashSet<Type>()
-    for (father in allFathers1) {
-        allFathersSet.add(father)
-    }
-
-    for (ty in allFathers2) {
-        if (allFathersSet.contains(ty)) {
-            return Some(ty)
-        }
-    }
-    return None
-}
-
-public func ReplaceUsesWithWrapper(curFunc: Value, apply: Option<Apply>, wrapperFunc: Value,
-    isForeign!: Bool = false): Unit {
-    for (user in curFunc.GetUsers()) {
-        if (let Some(wrapperApply) <- apply) {
-            if (refEq(user, wrapperApply)) {
-                continue
-            }
-        }
-        if (user.GetExprKind() == ExprKind.APPLY) {
-            let applyNode = (user as Apply).getOrThrow()
-            if (!isForeign && refEq(applyNode.GetCallee(), curFunc)) {
-                continue
-            }
-        }
-        if (user.GetExprKind() == ExprKind.TRY_APPLY) {
-            let applyNode = (user as TryApply).getOrThrow()
-            if (!isForeign && refEq(applyNode.GetCallee(), curFunc)) {
-                continue
-            }
-        }
-        user.ReplaceOperand(curFunc, wrapperFunc)
-    }
-}
-
-public func IsStructEnum(typeValue: Type): Bool {
-    if (let Some(enumTy) <- (typeValue as EnumType)) {
-        return !enumTy.GetEnumDef().GetCtors().isEmpty()
-    }
-    return false
-}
-
-public func GetFuncParams(funcBody: BlockGroup): ArrayList<Parameter> {
-    if (let Some(fn) <- funcBody.GetOwnerFunc()) {
-        return fn.GetParams()
-    }
-    let lambdaExpr = (funcBody.GetOwnerExpression().getOrThrow() as Lambda).getOrThrow()
-    return lambdaExpr.GetParams()
-}
-
-public func GetReturnValue(funcBody: BlockGroup): Option<LocalVar> {
-    if (let Some(fn) <- funcBody.GetOwnerFunc()) {
-        return fn.GetReturnValue()
-    }
-    let lambdaExpr = (funcBody.GetOwnerExpression().getOrThrow() as Lambda).getOrThrow()
-    return lambdaExpr.GetReturnValue()
-}
-
-public func GetFuncType(funcBody: BlockGroup): Option<FuncType> {
-    if (let Some(fn) <- funcBody.GetOwnerFunc()) {
-        return fn.GetFuncType()
-    }
-    let lambdaExpr = (funcBody.GetOwnerExpression().getOrThrow() as Lambda).getOrThrow()
-    return lambdaExpr.GetFuncType()
 }
 
 public func GetSuperTypesRecusively(subType: Type, builder: CHIRBuilder): ArrayList<ClassType> {
@@ -851,52 +539,6 @@ public func ComputeUnsetVirtualMethodOffset(callee: Function, methodName: String
     throw IllegalStateException("virtual method offset is not available name=${methodName} owner=${defType.ToString()} callee=${callee.GetIdentifier()} type=${callee.GetFuncType().getOrThrow().ToString()}")
 }
 
-public func GetCalleeInSrcParentType(callee: Function, methodName: String, expectedOffset: Option<UInt64>): Function {
-    let def = callee.GetParentCustomTypeDef().getOrThrow()
-    var srcParentDef: Option<ClassDef> = None
-    var offset: Int64 = 0
-    for (typeVtable in def.GetDefVTable().GetTypeVTables()) {
-        let virtualMethods = typeVtable.GetVirtualMethods()
-        var i: Int64 = 0
-        var found = false
-        while (i < virtualMethods.size) {
-            let item = virtualMethods[i]
-            let methodMatch = if (let Some(method) <- item.GetVirtualMethod()) {
-                method == callee
-            } else {
-                false
-            }
-            let offsetMatch = if (let Some(expected) <- expectedOffset) {
-                UInt64(i) == expected
-            } else {
-                true
-            }
-            if (methodMatch && item.GetMethodName() == methodName && offsetMatch) {
-                srcParentDef = Some(typeVtable.GetSrcParentType().getOrThrow().GetClassDef())
-                offset = i
-                found = true
-                break
-            }
-            i++
-        }
-        if (found) {
-            break
-        }
-    }
-    let parentDef = srcParentDef.getOrThrow()
-    if (def.IsClass()) {
-        if (let Some(classTy) <- (def.GetType().getOrThrow() as ClassType)) {
-            if (parentDef.nodeId == classTy.GetClassDef().nodeId) {
-                return callee
-            }
-        }
-    }
-    let srcParentType = (parentDef.GetType().getOrThrow() as ClassType).getOrThrow()
-    let parentMethods = parentDef.GetDefVTable().GetExpectedTypeVTable(srcParentType).GetVirtualMethods()
-    CJC_ASSERT(offset < parentMethods.size)
-    return parentMethods[offset].GetVirtualMethod().getOrThrow()
-}
-
 public func GetInstParentCustomTypeForApplyCallee(expr: Apply, builder: CHIRBuilder): Option<Type> {
     return GetInstParentCustomTyOfCallee(expr.GetCallee(), expr.GetArgs(), expr.GetThisType(), builder)
 }
@@ -909,26 +551,6 @@ public func ToPosInfo(loc: DebugLocation, isPrintFileName!: Bool = false): Strin
     let beginPos = loc.GetBeginPos()
     let fileName = if (isPrintFileName) { FileUtil.GetFileName(loc.GetAbsPath()) + "," } else { "" }
     return " at [" + fileName + beginPos.line.toString() + "," + beginPos.column.toString() + "]"
-}
-
-// C++: CHIR/Utils/Utils.cpp:301-319.
-public func AddExpressionsToGlobalInitFunc(initFunc: Function, insertExpr: ArrayList<Expression>): Unit {
-    let visitAction: VisitExprActionFunc = { expr =>
-        if (expr.GetExprKind() != ExprKind.STORE) {
-            return VisitResult.CONTINUE
-        }
-        let storeNode = (expr as Store).getOrThrow()
-        if (storeNode.GetLocation().GetSrcCodeIdentifier() != GV_PKG_INIT_ONCE_FLAG) {
-            return VisitResult.CONTINUE
-        }
-        let parent = expr.GetParentBlock().getOrThrow()
-        let exprs = parent.GetExpressions()
-        for (item in insertExpr) {
-            item.MoveBefore(exprs[exprs.size - 1])
-        }
-        return VisitResult.STOP
-    }
-    Visitor.Visit(initFunc, visitAction)
 }
 
 public func ToPosition(loc: DebugLocation): BasicPosition {
@@ -1036,11 +658,9 @@ private func IsCurrentReceiver(value: Value, firstParam: Value, fn: Option<Funct
     }
     let kind = expr.GetExprKind()
     if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) {
-        let apply = ApplyBase(expr)
-        let callee = apply.GetCallee().AsFunction() ?? return false
-        let args = apply.GetArgs()
-        return ConstructorReturnsReceiver(callee) && !args.isEmpty() &&
-            IsCurrentReceiver(args[0], firstParam, fn, returnSlot)
+        let callee = expr.GetOperand(0).AsFunction() ?? return false
+        return ConstructorReturnsReceiver(callee) && expr.GetNumOfNonSuccessorOperands() > 1 &&
+            IsCurrentReceiver(expr.GetOperand(1), firstParam, fn, returnSlot)
     }
     if (let Some(intrinsic) <- (expr as Intrinsic)) {
         return intrinsic.GetIntrinsicKind() == IntrinsicKind.REGISTER_FINALIZER &&
@@ -1091,28 +711,6 @@ public func JoinStrings(values: ArrayList<String>, delimiter: String): String {
     return out
 }
 
-public func RequiredResultType(expr: Expression): Type {
-    if (let Some(resultTy) <- expr.GetResultType()) {
-        return resultTy
-    }
-    throw IllegalArgumentException("expression clone requires a result type: " + expr.GetExprKindName())
-}
-
-public func IsApplyToLambda(expr: Expression): Option<Lambda> {
-    if (expr.GetExprKind() != ExprKind.APPLY && expr.GetExprKind() != ExprKind.TRY_APPLY) {
-        return None
-    }
-    if (expr.GetNumOfOperands() == 0) {
-        throw IllegalStateException("IsApplyToLambda expected at least one operand")
-    }
-    if (let Some(callee) <- expr.GetOperand(0).AsLocalVar()) {
-        let calleeExpr = callee.GetExpr() ??
-            throw IllegalStateException("IsApplyToLambda expected callee expression")
-        return calleeExpr as Lambda
-    }
-    return None
-}
-
 // C++: CHIR/Utils/Utils.cpp:1159-1177.
 public func IsStructOrExtendMethod(value: Value): Bool {
     let functionValue = (value as Function) ?? return false
@@ -1125,33 +723,6 @@ public func IsStructOrExtendMethod(value: Value): Bool {
         }
     }
     return false
-}
-
-public func IsInitialisingMemberVar(functionValue: Function, store: StoreElementRef): Option<Int64> {
-    let location = store.GetLocation()
-    if (functionValue.IsConstructor() || functionValue.GetFuncKind() == FuncKind.INSTANCEVAR_INIT) {
-        let paths = store.GetPath()
-        if (IsCurrentReceiver(location, functionValue.GetParam(0)) && paths.size == 1) {
-            return Int64(paths[0])
-        }
-    }
-    return None
-}
-
-public func TryGetInstanceVarInitFromApply(expr: Expression): Option<Function> {
-    if (expr.GetExprKind() == ExprKind.APPLY) {
-        if (let Some(applyExpr) <- (expr as Apply)) {
-            let callee = applyExpr.GetCallee()
-            if (callee.IsFuncWithBody()) {
-                if (let Some(fn) <- callee.AsFunction()) {
-                    if (fn.IsInstanceVarInit()) {
-                        return fn
-                    }
-                }
-            }
-        }
-    }
-    return None
 }
 
 public func GetReachableSuccessors(block: Block): ArrayList<Block> {
@@ -1204,112 +775,4 @@ public func TopologicalSort(entryBlock: Block): ArrayList<Block> {
     }
     result.reverse()
     return result
-}
-
-public func GetLambdaCapturedVarsRecursively(lambda: Lambda): ArrayList<Value> {
-    let capturedVars = ArrayList<Value>()
-    let visitedLambdas = ArrayList<Lambda>()
-    CollectLambdaCapturedVarsRecursively(lambda, capturedVars, visitedLambdas)
-    return capturedVars
-}
-
-private func CollectLambdaCapturedVarsRecursively(lambda: Lambda, capturedVars: ArrayList<Value>,
-    visitedLambdas: ArrayList<Lambda>): Unit {
-    for (visited in visitedLambdas) {
-        if (refEq(visited, lambda)) {
-            return
-        }
-    }
-    visitedLambdas.add(lambda)
-    if (let Some(lambdaBody) <- lambda.GetBody()) {
-        VisitLambdaBodyForCapturedVars(lambdaBody, capturedVars, visitedLambdas)
-    }
-    for (captured in lambda.GetCapturedVariables()) {
-        var hasCaptured = false
-        for (value in capturedVars) {
-            if (refEq(value, captured)) {
-                hasCaptured = true
-                break
-            }
-        }
-        if (IsRefValue(captured) && !hasCaptured) {
-            capturedVars.add(captured)
-        }
-    }
-}
-
-private func VisitLambdaBodyForCapturedVars(body: BlockGroup, capturedVars: ArrayList<Value>,
-    visitedLambdas: ArrayList<Lambda>): Unit {
-    for (block in body.GetBlocksRef()) {
-        for (expr in block.GetExpressionsRef()) {
-            if (let Some(appliedLambda) <- IsApplyToLambda(expr)) {
-                CollectLambdaCapturedVarsRecursively(appliedLambda, capturedVars, visitedLambdas)
-            }
-            for (group in expr.GetBlockGroups()) {
-                VisitLambdaBodyForCapturedVars(group, capturedVars, visitedLambdas)
-            }
-        }
-    }
-}
-
-private func IsRefValue(value: Value): Bool {
-    if (let Some(ty) <- value.GetType()) {
-        return ty.IsRef()
-    }
-    return false
-}
-
-// Upstream 6e125215 Utils.cpp:729-770.
-public func GetInstMapFromApply(apply: ApplyBase, builder: CHIRBuilder): HashMap<GenericType, Type> {
-    var instMap = HashMap<GenericType, Type>()
-    let callee = apply.GetCallee()
-    let typeArgs = apply.GetInstantiatedTypeArgs()
-    if (let Some(local) <- callee.AsLocalVar()) {
-        let lambda = (local.GetExpr().getOrThrow() as Lambda).getOrThrow()
-        let generics = lambda.GetGenericTypeParams()
-        CJC_ASSERT(generics.size == typeArgs.size)
-        for (i in 0..generics.size) { instMap[generics[i]] = typeArgs[i] }
-        return instMap
-    }
-    let fn = callee.AsFunction() ?? return instMap
-    if (let Some(def) <- fn.GetParentCustomTypeDef()) {
-        if (def.IsGenericDef()) {
-            let parentTy = apply.GetInstParentCustomTyOfCallee(builder).getOrThrow()
-            if (let Some(ex) <- (def as ExtendDef)) {
-                let mapping = ex.GetExtendedType().getOrThrow().CalculateGenericTyMapping(parentTy)
-                CJC_ASSERT(mapping[0])
-                instMap = mapping[1]
-            } else {
-                instMap = GetInstMapFromCurDefToCurType((parentTy as CustomType).getOrThrow())
-            }
-        }
-    }
-    let generics = fn.GetGenericTypeParams()
-    CJC_ASSERT(generics.size == typeArgs.size)
-    for (i in 0..generics.size) { if (!instMap.contains(generics[i])) { instMap[generics[i]] = typeArgs[i] } }
-    return instMap
-}
-
-// Upstream e242ecf4 Utils.cpp:1753-1755. TryApply is FuncCallWithException, not FuncCall.
-public func AddTypeCastForReturnVal(expr: Expression, expectedTy: Type, builder: CHIRBuilder): Unit {
-    CJC_ASSERT(expr.IsApply() || expr.IsTryApply())
-    let result = expr.GetResult().getOrThrow()
-    if (result.GetType().getOrThrow() == expectedTy) { return }
-    if (expr.IsTerminator()) {
-        for (user in result.GetUsers()) {
-            let (cast, expressions) = TypeCastOrBoxIfNeeded(result, expectedTy, builder, user.GetParentBlock().getOrThrow())
-            for (expression in expressions) { expression.MoveBefore(user) }
-            user.ReplaceOperand(result, cast)
-        }
-    } else {
-        let (cast, expressions) = TypeCastOrBoxIfNeeded(result, expectedTy, builder, expr.GetParentBlock().getOrThrow())
-        var insertAfter = expr
-        for (expression in expressions) {
-            expression.MoveAfter(insertAfter)
-            insertAfter = expression
-        }
-        for (user in result.GetUsers()) {
-            if (!expressions.contains(user)) { user.ReplaceOperand(result, cast) }
-        }
-    }
 }

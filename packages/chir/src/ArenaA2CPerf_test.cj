@@ -15,7 +15,7 @@ import cjcj::ast.{
 @Test
 class ArenaA2CPerfTest {
     @TestCase
-    func mergeAllocatedInstanceResetsPtrMapAndPreservesPointers(): Unit {
+    func mergePublishesOnlyDeclarationsAndTracksLiveBodies(): Unit {
         let ctx = CHIRContext()
         let builder = CHIRBuilder(ctx)
         let _ = builder.CreatePackage("s2_merge_reset")
@@ -36,29 +36,17 @@ class ArenaA2CPerfTest {
             groups.add(bg)
         }
 
-        let beforeMap = builder.AllocatedPtrMapRefForTest()
-        @Assert(beforeMap.size, 128)
         builder.MergeAllocatedInstance()
-
-        let afterMap = builder.AllocatedPtrMapRefForTest()
-        @Expect(afterMap.isEmpty(), true)
-        @Expect(refEq(beforeMap, afterMap), false)
-
-        // Calling MergeAllocatedInstance when empty keeps the fresh small map untouched.
+        @Expect(ctx.GetAllocatedValues().size, groups.size)
+        @Expect(ctx.GetAllocatedExpressions().size, groups.size * 2)
         builder.MergeAllocatedInstance()
-        @Expect(refEq(afterMap, builder.AllocatedPtrMapRefForTest()), true)
-
-        // All merged pointers were transferred to CHIRContext and can be freed cleanly.
-        let nodesBeforeFree = ctx.GetAllNodesNum()
-        @Assert(nodesBeforeFree > 128)
-        for (bg in groups) {
-            ctx.FreeMemoryInFunc(bg)
-        }
-        @Expect(ctx.GetAllNodesNum() < nodesBeforeFree, true)
+        @Expect(ctx.GetAllocatedValues().size, groups.size)
+        for (bg in groups) { DetachLegacyGroup(bg) }
+        @Expect(ctx.GetAllocatedExpressions().isEmpty())
     }
 
     @TestCase
-    func freeMemoryInFuncSmallBodyRemovesExternalUsesAndEntry(): Unit {
+    func detachSmallBodyRemovesExternalUses(): Unit {
         let ctx = CHIRContext()
         let builder = CHIRBuilder(ctx)
         let _ = builder.CreatePackage("s2_free_small")
@@ -88,11 +76,9 @@ class ArenaA2CPerfTest {
         @Assert(shared.GetUsersCount(), 42)
 
         builder.MergeAllocatedInstance()
-        let nodesBefore = ctx.GetAllNodesNum()
-        ctx.FreeMemoryInFunc(victimBg)
+        DetachLegacyGroup(victimBg)
         @Expect(shared.GetUsersCount(), 32)
-        // Both victim's pointers and its map entry are removed.
-        @Expect(ctx.GetAllNodesNum() < nodesBefore - 10, true)
+        @Expect(ctx.GetAllocatedExpressions().size, 32)
     }
 
     @TestCase
@@ -143,7 +129,7 @@ class ArenaA2CPerfTest {
     }
 
     @TestCase
-    func compactLambdaParamsRemovesOnlyLambdaParamsAfterStartInOrder(): Unit {
+    func bodyValuesStayOutOfDeclarationSnapshots(): Unit {
         let ctx = CHIRContext()
         let builder = CHIRBuilder(ctx)
         let _ = builder.CreatePackage("s2_compact")
@@ -158,22 +144,16 @@ class ArenaA2CPerfTest {
         bg.SetEntryBlock(blk)
         let lambda = builder.CreateLambda(fnTy, fnTy, blk)
 
-        let prefixLam = Parameter(intTy, "%p_pre", lambda)
-        let keep0 = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "g0")
-        let lam1 = Parameter(intTy, "%p1", lambda)
-        let keep1 = Parameter(intTy, "%fn_param", Some(fn))
-        let lam2 = Parameter(intTy, "%p2", lambda)
-        let lam3 = Parameter(intTy, "%p3", lambda)
-        let keep2 = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "g2")
-
-        let values = ArrayList<Value>([prefixLam, keep0, lam1, keep1, lam2, lam3, keep2])
-        ArenaCompactLambdaParams(values, 1)
-
-        @Assert(values.size, 4)
-        @Expect(refEq(values[0], prefixLam), true)
-        @Expect(refEq(values[1], keep0), true)
-        @Expect(refEq(values[2], keep1), true)
-        @Expect(refEq(values[3], keep2), true)
+        let first = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "g0")
+        lambda.AddParam(builder.CreateParameter(intTy, DebugLocation(), lambda))
+        fn.AddParam(builder.CreateParameter(intTy, DebugLocation(), fn))
+        let second = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "g1")
+        builder.MergeAllocatedInstance()
+        let values = ctx.GetAllocatedValues()
+        @Assert(values.size, 3)
+        @Expect(refEq(values[0], fn))
+        @Expect(refEq(values[1], first))
+        @Expect(refEq(values[2], second))
     }
 
     @TestCase
@@ -288,7 +268,7 @@ class ArenaA2CPerfTest {
                     let fn = f.Add("fb_try_macro_${i}", [local, assign, tryExpr], f.intTy, params: [divisor])
                     earlyRet.refFuncBody = fn.funcBody
                 } else if (kind == 2) {
-                    // CONST function with lambda (SetCompileTimeValueFlagRecursively + ArenaCompactLambdaParams)
+                    // CONST function with lambda (SetCompileTimeValueFlagRecursively)
                     let x = f.Parameter("x", f.intTy)
                     let lamParam = f.Parameter("y", f.intTy)
                     let lamSig = FuncTy([f.intTy], f.intTy)

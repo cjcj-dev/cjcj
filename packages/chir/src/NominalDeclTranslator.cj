@@ -267,7 +267,7 @@ class NominalDeclTranslator {
             let oldType = TranslatorAST.RequireFuncType(cachedFunc.GetType().getOrThrow())
             cachedFunc.SetType(builder.context.GetFuncTy(oldType.GetParamTypes(), returnType,
                 hasVarLenParam: oldType.HasVarArg(), isCFunc: oldType.IsCFunc(), modal: oldType.GetModalInfo()))
-            ChirArenaImporter.ReleaseLegacyBody(cachedFunc, Some(builder.context))
+            ChirArenaImporter.ReleaseLegacyBody(cachedFunc)
             cachedFunc.SetDebugLocation(DebugLocation())
             cachedFunc
         } else {

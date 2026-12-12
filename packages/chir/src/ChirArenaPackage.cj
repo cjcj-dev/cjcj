@@ -214,7 +214,6 @@ public class ChirArenaPackage {
         return arena
     }
 
-    // Pass the legacy context when it owns allocation lists for these bodies.
     public static func BuildFromLegacyPackageParallel(pkg: Package, threadNum: Int64, detachLegacy!: Bool = false,
         context!: Option<CHIRContext> = None): ChirArenaPackage {
         ArenaRequire(threadNum > 0, "arena import needs at least one worker")
@@ -261,7 +260,7 @@ public class ChirArenaPackage {
         }
         // Release the input only after every body has been imported and published.
         if (detachLegacy) {
-            for (fn in work) { ChirArenaImporter.ReleaseLegacyBody(fn, context) }
+            for (fn in work) { ChirArenaImporter.ReleaseLegacyBody(fn) }
         }
         return arena
     }

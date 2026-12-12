@@ -7,6 +7,76 @@ import cjcj::basic.LinkageToInt as BasicLinkageIndex
 // AnnoFactoryInfo is arena-only and has no CHIRFB union arm.
 let ARENA_ANNOTATION_FACTORY_INFO: UInt8 = 15
 
+// Compatibility for legacy CodeGen fixtures. Inspect the live package on demand
+// so neither projected bodies nor their operands become context roots.
+extend CHIRContext {
+    public func GetAllocatedValues(): ArrayList<Value> {
+        let values = ArrayList<Value>()
+        if (let Some(pkg) <- GetCurPackage()) {
+            for (fn in pkg.GetGlobalFunctionsRef()) { values.add(fn) }
+            for (global in pkg.GetGlobalVarsRef()) { values.add(global) }
+        }
+        return values
+    }
+
+    public func GetAllocatedExpressions(): ArrayList<Expression> {
+        let expressions = ArrayList<Expression>()
+        if (let Some(pkg) <- GetCurPackage()) {
+            for (fn in pkg.GetGlobalFunctionsRef()) {
+                if (let Some(group) <- fn.GetBody()) { CollectLegacyExpressions(group, expressions) }
+            }
+        }
+        return expressions
+    }
+
+    public func FreeMemoryInFunc(group: BlockGroup): Unit { DetachLegacyGroup(group) }
+}
+
+private func CollectLegacyExpressions(group: BlockGroup, expressions: ArrayList<Expression>): Unit {
+    for (block in group.GetBlocksRef()) {
+        for (expr in block.GetExpressionsRef()) {
+            expressions.add(expr)
+            if (let Some(children) <- expr.GetBlockGroupsRef()) {
+                for (child in children) { CollectLegacyExpressions(child, expressions) }
+            }
+        }
+    }
+}
+
+// Unlink each external use list once, including repeated uses and nested lambdas.
+func DetachLegacyGroup(group: BlockGroup): Unit {
+    let dead = HashSet<Int64>()
+    let operands = HashMap<Int64, Value>()
+    UnlinkLegacyGroup(group, dead, operands, IsSkippingSharedUserTracking())
+    for ((_, operand) in operands) { operand.RemoveUsersByIds(dead) }
+}
+
+private func UnlinkLegacyGroup(group: BlockGroup, dead: HashSet<Int64>, operands: HashMap<Int64, Value>,
+    skipShared: Bool): Unit {
+    for (block in group.GetBlocksRef()) {
+        for (expr in block.GetExpressionsRef()) {
+            if (let Some(children) <- expr.GetBlockGroupsRef()) {
+                for (child in children) { UnlinkLegacyGroup(child, dead, operands, skipShared) }
+                if (let Some(lambda) <- (expr as Lambda)) { lambda.RemoveBody() }
+                expr.ClearBlockGroups()
+            }
+            for (i in 0..expr.GetNumOfOperands()) {
+                let operand = expr.StoredOperand(i)
+                if (skipShared && operand.IsSharedUserList()) { continue }
+                operands[operand.nodeId] = operand
+                dead.add(expr.nodeId)
+            }
+            expr.ClearOperandsOnly()
+            expr.ClearParent()
+            expr.SetInBlock(false)
+        }
+        block.ClearPredecessorsOnly()
+        block.ClearUsersOnly()
+        block.ClearExprsOnly()
+    }
+    group.ClearOwnedGroupFast()
+}
+
 public class ChirArenaImporter {
     public static func ImportFunction(fn: Function, typeArena: ChirTypeArena): ChirFuncArena {
         return ChirLegacyBodyImport(typeArena, fn).Run(fn)
@@ -24,25 +94,11 @@ public class ChirArenaImporter {
         ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg), prepared: true).Run(fn)
     }
 
-    static func ReleaseLegacyBody(fn: Function, context: Option<CHIRContext>): Unit {
+    static func ReleaseLegacyBody(fn: Function): Unit {
         if (let Some(group) <- fn.GetBody()) {
-            ReleaseLegacyGroup(group, context)
+            DetachLegacyGroup(group)
             fn.DestroyFuncBody()
         }
-    }
-
-    private static func ReleaseLegacyGroup(group: BlockGroup, context: Option<CHIRContext>): Unit {
-        for (block in group.GetBlocksRef()) {
-            for (expr in block.GetExpressionsRef()) {
-                if (let Some(children) <- expr.GetBlockGroupsRef()) {
-                    for (child in children) { ReleaseLegacyGroup(child, context) }
-                }
-            }
-        }
-        group.ClearBlockGroup()
-        // Clear the context allocation lists after removing the legacy edges.
-        // Builders can still own unpublished allocations at this point.
-        if (let Some(owner) <- context) { owner.FreeMemoryInFunc(group) }
     }
 
     static func ImportForMaterialization(fn: Function, types: ChirTypeArena, pkg!: Option<ChirArenaPackage> = None):

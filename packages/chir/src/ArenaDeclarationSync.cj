@@ -326,7 +326,7 @@ class ColdDeclarationProjection {
             let known = if (registered.isSome()) { registered } else { types.BoundFunction(fn) }
             let hadBody = fn.IsFuncWithBody()
             arena.ClearFunctionId(fn)
-            ChirArenaImporter.ReleaseLegacyBody(fn, Some(context))
+            ChirArenaImporter.ReleaseLegacyBody(fn)
             if (let Some(id) <- known) {
                 let row = types.ReadFunction(id)
                 if (row.name == ARENA_INVALID_ID) { continue }
@@ -364,9 +364,7 @@ class ColdDeclarationProjection {
                 }
             }
             let fn = if (let Some(original) <- shell) { original } else {
-                let created = Function(Sig(row.signature), name, Name(row.sourceName), Name(row.linkageName), pkg)
-                context.RegisterValue(created)
-                created
+                Function(Sig(row.signature), name, Name(row.sourceName), Name(row.linkageName), pkg)
             }
             types.BindFunctionShell(fn, id)
             funcs[id] = fn
@@ -398,9 +396,7 @@ class ColdDeclarationProjection {
             let global = if (let Some(existing) <- old.get(id)) {
                 existing
             } else {
-                let created = GlobalVar(Ty(row.typeId), name, Name(row.sourceName), Name(row.linkageName), Name(row.packageName))
-                context.RegisterValue(created)
-                created
+                GlobalVar(Ty(row.typeId), name, Name(row.sourceName), Name(row.linkageName), Name(row.packageName))
             }
             types.BindGlobalShell(global, id)
             globals[id] = global
@@ -493,7 +489,6 @@ class ColdDeclarationProjection {
     }
 
     func InitAlias(alias: GlobalValue, canonical: GlobalValue): Unit {
-        context.RegisterValue(alias)
         alias.CopyBaseInfoFrom(canonical)
         alias.SetLinkage(canonical.GetLinkage())
         alias.declaredParent = canonical.GetParentCustomTypeDef()
@@ -704,9 +699,7 @@ class ColdDeclarationProjection {
         for (i in 0..signature.size) {
             let ty = signature[i]
             let param = if (i < old.size) { old[i] } else {
-                let created = Parameter(ty, "%" + i.toString(), None)
-                context.RegisterValue(created)
-                created
+                Parameter(ty, "%" + i.toString(), None)
             }
             param.SetType(ty)
             var helper = if (UInt32(i) < row.defaultHelpers.len) { types.DeclarationIdAt(row.defaultHelpers, UInt32(i)) }

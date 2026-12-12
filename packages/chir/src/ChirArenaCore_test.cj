@@ -166,11 +166,12 @@ class ChirArenaCoreTest {
         ExpectUses(serial, fixture.modal.GetUsers(), serial.funcUses.get(modal) ?? ArrayList<(FuncId, ExprId)>())
         ExpectUses(serial, fixture.heap.GetUsers(), serial.funcUses.get(heap) ?? ArrayList<(FuncId, ExprId)>())
         ExpectUses(serial, fixture.global.GetUsers(), serial.globalUses.get(global) ?? ArrayList<(FuncId, ExprId)>())
-        let before = fixture.ctx.GetAllNodesNum()
+        let before = fixture.ctx.GetAllocatedExpressions().size
         let parallel = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 8, detachLegacy: true,
             context: Some(fixture.ctx))
         parallel.RebuildGlobalUses(jobs: 8)
-        @Expect(fixture.ctx.GetAllNodesNum() * 100 <= before * 40)
+        @Assert(before > 0)
+        @Expect(fixture.ctx.GetAllocatedExpressions().isEmpty())
         @Expect(parallel.typeArena.TypeCount(), serial.typeArena.TypeCount())
         @Expect(parallel.typeArena.FunctionCount(), serial.typeArena.FunctionCount())
         @Expect(parallel.initFunc, modal)
@@ -291,7 +292,7 @@ class ChirArenaCoreTest {
         let broken = blocks[blocks.size - 1].GetExpressionsRef()[4]
         // Prepare succeeds, but the worker sees two operands and only one legacy user.
         fixture.modal.RemoveUserOnly(broken)
-        let nodes = fixture.ctx.GetAllNodesNum()
+        let nodes = fixture.ctx.GetAllocatedExpressions().size
         let users = fixture.modal.GetUsersCount()
         for (workers in [1i64, 8i64]) {
             @Expect(ArgumentError({ =>
@@ -300,7 +301,7 @@ class ChirArenaCoreTest {
                 ()
             }), "legacy arena user count differs")
             @Expect(pkg.GetGlobalFuncsWithBody().size, funcs.size)
-            @Expect(fixture.ctx.GetAllNodesNum(), nodes)
+            @Expect(fixture.ctx.GetAllocatedExpressions().size, nodes)
             @Expect(fixture.modal.GetUsersCount(), users)
             for (i in 0..funcs.size) {
                 @Expect(refEq(funcs[i].GetBody().getOrThrow(), groups[i]))

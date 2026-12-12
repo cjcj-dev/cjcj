@@ -13,7 +13,6 @@ class ColdBodyProjection {
     private let blocks = HashMap<BlockId, Block>()
     private let values = HashMap<ValId, Value>()
     private let lambdas = HashMap<ExprId, Lambda>()
-    private let allocations = HashMap<Int64, ArrayList<Base>>()
 
     init(projection: ColdDeclarationProjection, body: ChirFuncArena, fn: Function) {
         this.projection = projection
@@ -28,7 +27,6 @@ class ColdBodyProjection {
             let group = BlockGroup(Name(row.value))
             groups[id] = group
             values[row.value] = group
-            allocations[group.nodeId] = ArrayList<Base>()
             FillValue(row.value, group)
             if (id == root) { fn.InitBody(group) }
             for (blockId in ArenaGroupBlocks(body, id)) {
@@ -37,7 +35,6 @@ class ColdBodyProjection {
                 group.AddBlock(block)
                 blocks[blockId] = block
                 values[blockRow.value] = block
-                allocations[group.nodeId].add(block)
                 FillValue(blockRow.value, block)
                 if ((blockRow.flags & ARENA_LANDING_PAD) != 0) {
                     let catches = body.CatchTypes(blockId)
@@ -64,12 +61,9 @@ class ColdBodyProjection {
                     let (low, high) = body.ExprAttributes(exprId)
                     expr.SetAttrBits(AttributeInfoBits(low, hi: high))
                     FillAnnotations(expr, body.ExprAnnotations(exprId))
-                    let owned = allocations[groups[id].nodeId]
-                    owned.add(expr)
                     if (row.result != ARENA_INVALID_ID) {
                         let result = Local(row.result)
                         result.SetExpr(expr)
-                        owned.add(result)
                     }
                     expr.ConnectOperandsAndGroups()
                     block.AppendExpression(expr)
@@ -92,7 +86,6 @@ class ColdBodyProjection {
             if (host != ARENA_INVALID_ID) { lambda.SetParamDftValHostParam((ValueAt(host) as Parameter).getOrThrow()) }
             if (generic != ARENA_INVALID_ID) { lambda.SetGenericDecl(lambdas[generic]) }
         }
-        projection.context.MergeAllocatedPtrInFuncOrLambdaOwned(allocations)
     }
 
     private func Name(id: ValId): String {
@@ -293,7 +286,6 @@ class ColdBodyProjection {
             lambda.AddParam(param)
             let helper = body.ParameterDefaultValue(id)
             if (helper != ARENA_INVALID_ID) { param.paramDftValFunc = ValueAt(helper) }
-            allocations[groups[group].nodeId].add(param)
         }
         if (row.returnValue != ARENA_INVALID_ID) { lambda.SetReturnValue(Local(row.returnValue)) }
         lambdas[id] = lambda

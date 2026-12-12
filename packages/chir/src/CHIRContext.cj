@@ -34,13 +34,10 @@ public class CHIRContext {
     private var dynamicTypes = HashMap<Int64, ArrayList<Type>>()
     public prop constAllocatedTys: HashMap<Int64, ArrayList<Type>> { get() { constTypes } }
     public prop dynamicAllocatedTys: HashMap<Int64, ArrayList<Type>> { get() { dynamicTypes } }
-    private var allocatedValues: ArrayList<Value> = ArrayList<Value>()
-    private var allocatedExpressions: ArrayList<Expression> = ArrayList<Expression>()
     private var allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
     private var allocatedClasses: ArrayList<ClassDef> = ArrayList<ClassDef>()
     private var allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
     private var allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
-    private var allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
 
     private let invalidTy: BuiltinType = BuiltinType(TypeKind.TYPE_INVALID)
     private let unitTy: UnitType = UnitType()
@@ -667,15 +664,6 @@ public class CHIRContext {
         }
     }
 
-    public func RegisterValue(value: Value): Unit {
-        allocatedValues.add(value)
-    }
-
-    public func RegisterExpression(expr: Expression): Unit {
-        expr.ConnectOperandsAndGroups()
-        allocatedExpressions.add(expr)
-    }
-
     public func RegisterStruct(def: StructDef): Unit {
         allocatedStructs.add(def)
     }
@@ -690,14 +678,6 @@ public class CHIRContext {
 
     public func RegisterExtend(def: ExtendDef): Unit {
         allocatedExtends.add(def)
-    }
-
-    public func GetAllocatedValues(): ArrayList<Value> {
-        return allocatedValues
-    }
-
-    public func GetAllocatedExpressions(): ArrayList<Expression> {
-        return allocatedExpressions
     }
 
     public func GetAllocatedStructs(): ArrayList<StructDef> {
@@ -724,146 +704,15 @@ public class CHIRContext {
         return count
     }
 
-    public func GetAllNodesNum(): Int64 {
-        var count = allocatedValues.size + allocatedExpressions.size + allocatedStructs.size + allocatedClasses.size +
-            allocatedEnums.size + allocatedExtends.size
-        for ((_, ptrs) in allocatedPtrInFuncOrLambda) {
-            count += ptrs.size + 1
-        }
-        return count
-    }
-
-    public func MergeAllocatedPtrInFuncOrLambda(input: HashMap<Int64, ArrayList<Base>>): Unit {
-        if (input.isEmpty()) { return }
-        for ((blockGroupId, ptrs) in input) {
-            if (let Some(allocatedPtrs) <- allocatedPtrInFuncOrLambda.get(blockGroupId)) {
-                allocatedPtrs.add(all: ptrs)
-            } else {
-                allocatedPtrInFuncOrLambda[blockGroupId] = ptrs.clone()
-            }
-        }
-    }
-
-    internal func MergeAllocatedPtrInFuncOrLambdaOwned(input: HashMap<Int64, ArrayList<Base>>): Unit {
-        if (input.isEmpty()) { return }
-        for ((blockGroupId, ptrs) in input) {
-            if (let Some(allocatedPtrs) <- allocatedPtrInFuncOrLambda.get(blockGroupId)) {
-                allocatedPtrs.add(all: ptrs)
-            } else {
-                allocatedPtrInFuncOrLambda[blockGroupId] = ptrs
-            }
-        }
-    }
-
-    private func ClearBlocksInFuncFast(bg: BlockGroup): Unit {
-        for (block in bg.GetBlocksRef()) {
-            for (expr in block.GetExpressionsRef()) {
-                if (let Some(groups) <- expr.GetBlockGroupsRef()) {
-                    for (group in groups) {
-                        ClearBlocksInFuncFast(group)
-                    }
-                }
-                expr.ClearParent()
-                expr.SetInBlock(false)
-            }
-            block.ClearPredecessorsOnly()
-            block.ClearUsersOnly()
-            block.ClearExprsOnly()
-        }
-    }
-
-    public func FreeMemoryInFunc(funcBody: BlockGroup): Unit {
-        ClearBlocksInFuncFast(funcBody)
-        let skipShared = IsSkippingSharedUserTracking()
-        if (let Some(ptrs) <- allocatedPtrInFuncOrLambda.remove(funcBody.nodeId)) {
-            for (ptr in ptrs) {
-                if (let Some(localVal) <- (ptr as Value)) {
-                    if (localVal.IsLocalVar() || localVal.IsBlock() || localVal.IsBlockGroup()) {
-                        localVal.ClearUsersOnly()
-                    }
-                }
-            }
-            var deadExprIds: Option<HashSet<Int64>> = None
-            var externalOperands: Option<ArrayList<Value>> = None
-            var externalOperandIds: Option<HashSet<Int64>> = None
-            for (ptr in ptrs) {
-                if (let Some(expr) <- (ptr as Expression)) {
-                    if (let Some(lambdaExpr) <- (expr as Lambda)) {
-                        if (let Some(lambdaBody) <- lambdaExpr.GetBody()) {
-                            FreeMemoryInFunc(lambdaBody)
-                            lambdaBody.ClearOwnedGroupFast()
-                        }
-                        lambdaExpr.RemoveBody()
-                        lambdaExpr.ClearBlockGroups()
-                    }
-                    if (expr.IsInBlock()) {
-                        expr.DetachFromBlockOnly()
-                    } else {
-                        expr.ClearParent()
-                    }
-                    let exprOperands = expr.GetOperandsRef()
-                    var addedExpr = false
-                    for (operand in exprOperands) {
-                        if (skipShared && operand.IsSharedUserList()) {
-                            continue
-                        }
-                        if ((operand.IsLocalVar() || operand.IsBlock() || operand.IsBlockGroup()) &&
-                            operand.GetUsersRef().isEmpty()) {
-                            continue
-                        }
-                        if (!addedExpr) {
-                            let ids = if (let Some(existing) <- deadExprIds) {
-                                existing
-                            } else {
-                                let fresh = HashSet<Int64>()
-                                deadExprIds = Some(fresh)
-                                fresh
-                            }
-                            ids.add(expr.nodeId)
-                            addedExpr = true
-                        }
-                        let opIds = if (let Some(existing) <- externalOperandIds) {
-                            existing
-                        } else {
-                            let fresh = HashSet<Int64>()
-                            externalOperandIds = Some(fresh)
-                            fresh
-                        }
-                        if (opIds.add(operand.nodeId)) {
-                            let ops = if (let Some(existing) <- externalOperands) {
-                                existing
-                            } else {
-                                let fresh = ArrayList<Value>()
-                                externalOperands = Some(fresh)
-                                fresh
-                            }
-                            ops.add(operand)
-                        }
-                    }
-                    expr.ClearOperandsOnly()
-                }
-            }
-            if ((let Some(ids) <- deadExprIds) && (let Some(ops) <- externalOperands)) {
-                for (operand in ops) {
-                    operand.RemoveUsersByIds(ids)
-                }
-            }
-            ptrs.clear()
-        }
-    }
-
     // The owner replays a plugin result at a phase boundary. Keep the old package
     // and registries alive until both the replay and reference rebinding succeed.
     func WithPackageReplacement(replace: () -> Bool): Bool {
         RequirePackageAccess()
         let previousPackage = curPackage
-        let previousValues = allocatedValues
-        let previousExpressions = allocatedExpressions
         let previousStructs = allocatedStructs
         let previousClasses = allocatedClasses
         let previousEnums = allocatedEnums
         let previousExtends = allocatedExtends
-        let previousPtrInFuncOrLambda = allocatedPtrInFuncOrLambda
         let previousFiles = fileNameMap
         let previousConstTypes = constTypes
         let previousDynamicTypes = dynamicTypes
@@ -878,13 +727,10 @@ public class CHIRContext {
 
         var committed = false
         try {
-            allocatedValues = ArrayList<Value>()
-            allocatedExpressions = ArrayList<Expression>()
             allocatedStructs = ArrayList<StructDef>()
             allocatedClasses = ArrayList<ClassDef>()
             allocatedEnums = ArrayList<EnumDef>()
             allocatedExtends = ArrayList<ExtendDef>()
-            allocatedPtrInFuncOrLambda = HashMap<Int64, ArrayList<Base>>()
             curPackage = None
             constTypes = nextConstTypes
             dynamicTypes = nextDynamicTypes
@@ -895,13 +741,10 @@ public class CHIRContext {
         } finally {
             if (!committed) {
                 curPackage = previousPackage
-                allocatedValues = previousValues
-                allocatedExpressions = previousExpressions
                 allocatedStructs = previousStructs
                 allocatedClasses = previousClasses
                 allocatedEnums = previousEnums
                 allocatedExtends = previousExtends
-                allocatedPtrInFuncOrLambda = previousPtrInFuncOrLambda
                 fileNameMap = previousFiles
                 constTypes = previousConstTypes
                 dynamicTypes = previousDynamicTypes
@@ -934,12 +777,9 @@ public class CHIRContext {
     public func FreeWholePackage(): Unit {
         RequirePackageAccess()
         curPackage = None
-        allocatedValues.clear()
-        allocatedExpressions.clear()
         allocatedStructs.clear()
         allocatedClasses.clear()
         allocatedEnums.clear()
         allocatedExtends.clear()
-        allocatedPtrInFuncOrLambda.clear()
     }
 }

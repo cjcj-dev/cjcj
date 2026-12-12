@@ -11,12 +11,11 @@ public class CHIRBuilder {
     var bodyMethods: Option<BodyMethodIndex> = None
     private let functionWorker: Bool
     private let deferPackagePublication: Bool
-    private var allocatedValues: ArrayList<Value> = ArrayList<Value>()
+    private var pendingDeclarations: ArrayList<Value> = ArrayList<Value>()
     private var allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
     private var allocatedClasses: ArrayList<ClassDef> = ArrayList<ClassDef>()
     private var allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
     private var allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
-    private var allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
 
     public init(context: CHIRContext, deferPackagePublication!: Bool = false,
         functionWorker!: Bool = false) {
@@ -183,8 +182,9 @@ public class CHIRBuilder {
         genericTypeParams!: ArrayList<GenericType> = ArrayList<GenericType>()): Function {
         let fn = Function(funcType, GLOBAL_VALUE_PREFIX + identifier, srcCodeIdentifier, rawMangledName, packageName,
             genericTypeParams: genericTypeParams)
-        allocatedValues.add(fn)
-        if (!deferPackagePublication) {
+        if (deferPackagePublication) {
+            pendingDeclarations.add(fn)
+        } else {
             if (let Some(pkg) <- context.GetCurPackage()) { pkg.AddGlobalFunc(fn) }
         }
         return fn
@@ -193,15 +193,16 @@ public class CHIRBuilder {
     public func CreateGlobalVar(ty: Type, identifier: String, srcCodeIdentifier!: String = "",
         rawMangledName!: String = "", packageName!: String = ""): GlobalVar {
         let globalVar = GlobalVar(ty, GLOBAL_VALUE_PREFIX + identifier, srcCodeIdentifier, rawMangledName, packageName)
-        allocatedValues.add(globalVar)
-        if (!deferPackagePublication) { context.GetCurPackage().getOrThrow().AddGlobalVar(globalVar) }
+        if (deferPackagePublication) {
+            pendingDeclarations.add(globalVar)
+        } else {
+            context.GetCurPackage().getOrThrow().AddGlobalVar(globalVar)
+        }
         return globalVar
     }
 
     public func CreateBlockGroup(identifier: String): BlockGroup {
-        let group = BlockGroup(identifier)
-        StoreAllocatedPtrInFuncOrLambda(group)
-        return group
+        return BlockGroup(identifier)
     }
 
     public func CreateBlockGroup(fn: Function): BlockGroup {
@@ -209,11 +210,7 @@ public class CHIRBuilder {
     }
 
     public func CreateBlock(identifier: String, parentGroup: Option<BlockGroup>): Block {
-        let block = Block(identifier, parentGroup)
-        if (let Some(group) <- block.GetFuncOrLambdaBody()) {
-            StoreAllocatedPtrInFuncOrLambda(group, ptr: Some(block))
-        }
-        return block
+        return Block(identifier, parentGroup)
     }
 
     public func CreateBlock(parentGroup: BlockGroup): Block {
@@ -270,7 +267,6 @@ public class CHIRBuilder {
         let param = Parameter(ty, "%${ownerFunc.GenerateLocalId()}", Some(ownerFunc))
         param.EnableAttr(Attribute.READONLY)
         param.SetDebugLocation(loc)
-        allocatedValues.add(param)
         return param
     }
 
@@ -280,7 +276,6 @@ public class CHIRBuilder {
         let param = Parameter(ty, "%${topFunc.GenerateLocalId()}", ownerLambda)
         param.EnableAttr(Attribute.READONLY)
         param.SetDebugLocation(loc)
-        allocatedValues.add(param)
         return param
     }
 
@@ -301,14 +296,14 @@ public class CHIRBuilder {
     // A lowering worker owns these allocations until its ordered join. Package indices are
     // immutable during body translation; publication is performed by the joining thread.
     public func GetUnpublishedValues(): ArrayList<Value> {
-        return allocatedValues
+        return pendingDeclarations
     }
 
     public func PublishPackageValues(): Unit {
         RequirePackageOwner()
         if (!deferPackagePublication) { return }
         let pkg = context.GetCurPackage().getOrThrow()
-        for (value in allocatedValues) {
+        for (value in pendingDeclarations) {
             if (let Some(fn) <- (value as Function)) { pkg.AddGlobalFunc(fn) }
             if (let Some(gv) <- (value as GlobalVar)) { pkg.AddGlobalVar(gv) }
         }
@@ -316,31 +311,28 @@ public class CHIRBuilder {
 
     func WithReplacementAllocations(replace: () -> Bool): Bool {
         RequirePackageOwner()
-        let previousValues = allocatedValues
+        let previousValues = pendingDeclarations
         let previousStructs = allocatedStructs
         let previousClasses = allocatedClasses
         let previousEnums = allocatedEnums
         let previousExtends = allocatedExtends
-        let previousPtrInFuncOrLambda = allocatedPtrInFuncOrLambda
         let previousMark = markAsCompileTimeValue
         var committed = false
         try {
-            allocatedValues = ArrayList<Value>()
+            pendingDeclarations = ArrayList<Value>()
             allocatedStructs = ArrayList<StructDef>()
             allocatedClasses = ArrayList<ClassDef>()
             allocatedEnums = ArrayList<EnumDef>()
             allocatedExtends = ArrayList<ExtendDef>()
-            allocatedPtrInFuncOrLambda = HashMap<Int64, ArrayList<Base>>()
             committed = replace()
             return committed
         } finally {
             if (!committed) {
-                allocatedValues = previousValues
+                pendingDeclarations = previousValues
                 allocatedStructs = previousStructs
                 allocatedClasses = previousClasses
                 allocatedEnums = previousEnums
                 allocatedExtends = previousExtends
-                allocatedPtrInFuncOrLambda = previousPtrInFuncOrLambda
                 markAsCompileTimeValue = previousMark
             }
         }
@@ -348,10 +340,7 @@ public class CHIRBuilder {
 
     public func MergeAllocatedInstance(): Unit {
         RequirePackageOwner()
-        if (!allocatedValues.isEmpty()) {
-            context.GetAllocatedValues().add(all: allocatedValues)
-            allocatedValues.clear()
-        }
+        pendingDeclarations.clear()
         if (!allocatedStructs.isEmpty()) {
             context.GetAllocatedStructs().add(all: allocatedStructs)
             allocatedStructs.clear()
@@ -368,43 +357,14 @@ public class CHIRBuilder {
             context.GetAllocatedExtends().add(all: allocatedExtends)
             allocatedExtends.clear()
         }
-        if (!allocatedPtrInFuncOrLambda.isEmpty()) {
-            let bodies = allocatedPtrInFuncOrLambda
-            allocatedPtrInFuncOrLambda = HashMap<Int64, ArrayList<Base>>()
-            context.MergeAllocatedPtrInFuncOrLambdaOwned(bodies)
-        }
-    }
-
-    @When[test]
-    internal func AllocatedPtrMapRefForTest(): HashMap<Int64, ArrayList<Base>> {
-        return allocatedPtrInFuncOrLambda
-    }
-
-    private func StoreAllocatedPtrInFuncOrLambda(bg: BlockGroup, ptr!: Option<Base> = None): Unit {
-        if (let Some(ptrs) <- allocatedPtrInFuncOrLambda.get(bg.nodeId)) {
-            if (let Some(allocatedPtr) <- ptr) {
-                ptrs.add(allocatedPtr)
-            }
-        } else {
-            let ptrs = ArrayList<Base>()
-            if (let Some(allocatedPtr) <- ptr) {
-                ptrs.add(allocatedPtr)
-            }
-            allocatedPtrInFuncOrLambda[bg.nodeId] = ptrs
-        }
     }
 
     public func CreateLocalVar(ty: Type, identifier: String, expr: Option<Expression>): LocalVar {
-        let local = LocalVar(ty, identifier, expr)
-        if (let Some(ownerExpr) <- expr) {
-            StoreAllocatedPtrInFuncOrLambda(ownerExpr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(local))
-        }
-        return local
+        return LocalVar(ty, identifier, expr)
     }
 
     public func CreateLiteralValue<T>(literal: T, resultTy: Type): T where T <: LiteralValue {
         literal.SetType(resultTy)
-        allocatedValues.add(literal)
         return literal
     }
 
@@ -414,7 +374,6 @@ public class CHIRBuilder {
         parent: Block): Expression {
         let expr = Expression(kind, operands, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         if (let Some(ty) <- resultTy) {
             let localName = "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}"
             CreateLocalVar(ty, localName, expr)
@@ -426,7 +385,6 @@ public class CHIRBuilder {
         overflowStrategy!: OverflowStrategy = OverflowStrategy.NA): UnaryExpression {
         let expr = UnaryExpression(kind, operand, parent, overflowStrategy: overflowStrategy)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -435,7 +393,6 @@ public class CHIRBuilder {
         parent: Block, overflowStrategy!: OverflowStrategy = OverflowStrategy.NA): BinaryExpression {
         let expr = BinaryExpression(kind, left, right, parent, overflowStrategy: overflowStrategy)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -444,7 +401,6 @@ public class CHIRBuilder {
         literal.SetType(resultTy)
         let expr = Constant(literal, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -457,7 +413,6 @@ public class CHIRBuilder {
     public func CreateAllocate(resultTy: Type, allocatedTy: Type, parent: Block): Allocate {
         let expr = Allocate(allocatedTy, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -465,7 +420,6 @@ public class CHIRBuilder {
     public func CreateLoad(resultTy: Type, location: Value, parent: Block): Load {
         let expr = Load(location, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -473,7 +427,6 @@ public class CHIRBuilder {
     public func CreateStore(value: Value, location: Value, parent: Block): Store {
         let expr = Store(value, location, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(context.GetUnitTy(), "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -482,7 +435,6 @@ public class CHIRBuilder {
         parent: Block): GetElementRef {
         let expr = GetElementRef(location, path, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -491,7 +443,6 @@ public class CHIRBuilder {
         parent: Block): GetElementByName {
         let expr = GetElementByName(location, names, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -500,7 +451,6 @@ public class CHIRBuilder {
         parent: Block): StoreElementRef {
         let expr = StoreElementRef(value, location, path, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(context.GetUnitTy(), "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -509,7 +459,6 @@ public class CHIRBuilder {
         parent: Block): StoreElementByName {
         let expr = StoreElementByName(value, location, names, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(context.GetUnitTy(), "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -517,7 +466,6 @@ public class CHIRBuilder {
     public func CreateApply(resultTy: Type, callee: Value, callContext: FuncCallContext, parent: Block): Apply {
         let expr = Apply(callee, callContext, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -525,7 +473,6 @@ public class CHIRBuilder {
     public func CreateInvoke(resultTy: Type, callContext: InvokeCallContext, parent: Block): Invoke {
         let expr = Invoke(callContext, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -533,7 +480,6 @@ public class CHIRBuilder {
     public func CreateInvokeStatic(resultTy: Type, callContext: InvokeCallContext, parent: Block): InvokeStatic {
         let expr = InvokeStatic(callContext, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -541,7 +487,6 @@ public class CHIRBuilder {
     public func CreateGetRTTI(resultTy: Type, value: Value, parent: Block): GetRTTI {
         let expr = GetRTTI(value, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -549,7 +494,6 @@ public class CHIRBuilder {
     public func CreateGetRTTIStatic(resultTy: Type, ty: Type, parent: Block): GetRTTIStatic {
         let expr = GetRTTIStatic(ty, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -557,7 +501,6 @@ public class CHIRBuilder {
     public func CreateClassStaticCast(resultTy: Type, source: Value, parent: Block): ClassStaticCast {
         let expr = ClassStaticCast(source, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -566,7 +509,6 @@ public class CHIRBuilder {
         overflowStrategy!: OverflowStrategy): NumericCast {
         let expr = NumericCast(source, parent, overflowStrategy: overflowStrategy)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -574,7 +516,6 @@ public class CHIRBuilder {
     public func CreateInstanceOf(resultTy: Type, value: Value, ty: Type, parent: Block): InstanceOf {
         let expr = InstanceOf(value, ty, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -582,7 +523,6 @@ public class CHIRBuilder {
     public func CreateBox(resultTy: Type, source: Value, parent: Block): Box {
         let expr = Box(source, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -590,7 +530,6 @@ public class CHIRBuilder {
     public func CreateUnBoxToValue(resultTy: Type, source: Value, parent: Block): UnBoxToValue {
         let expr = UnBoxToValue(source, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -598,7 +537,6 @@ public class CHIRBuilder {
     public func CreateCastToGeneric(resultTy: Type, source: Value, parent: Block): CastToGeneric {
         let expr = CastToGeneric(source, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -606,7 +544,6 @@ public class CHIRBuilder {
     public func CreateCastToConcrete(resultTy: Type, source: Value, parent: Block): CastToConcrete {
         let expr = CastToConcrete(source, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -614,7 +551,6 @@ public class CHIRBuilder {
     public func CreateUnBoxToRef(resultTy: Type, source: Value, parent: Block): UnBoxToRef {
         let expr = UnBoxToRef(source, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -622,7 +558,6 @@ public class CHIRBuilder {
     public func CreateTuple(resultTy: Type, values: ArrayList<Value>, parent: Block): Tuple {
         let expr = Tuple(values, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -630,7 +565,6 @@ public class CHIRBuilder {
     public func CreateField(resultTy: Type, value: Value, path: ArrayList<UInt64>, parent: Block): Field {
         let expr = Field(value, path, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -638,7 +572,6 @@ public class CHIRBuilder {
     public func CreateFieldByName(resultTy: Type, value: Value, names: ArrayList<String>, parent: Block): FieldByName {
         let expr = FieldByName(value, names, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -647,7 +580,6 @@ public class CHIRBuilder {
         parent: Block): RawArrayAllocate {
         let expr = RawArrayAllocate(elementTy, size, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -656,7 +588,6 @@ public class CHIRBuilder {
         parent: Block): RawArrayLiteralInit {
         let expr = RawArrayLiteralInit(rawArray, elements, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -665,7 +596,6 @@ public class CHIRBuilder {
         parent: Block): RawArrayInitByValue {
         let expr = RawArrayInitByValue(rawArray, size, initValue, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -673,7 +603,6 @@ public class CHIRBuilder {
     public func CreateVArray(resultTy: Type, elements: ArrayList<Value>, parent: Block): `VArray` {
         let expr = `VArray`(elements, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -682,14 +611,12 @@ public class CHIRBuilder {
         parent: Block): VArrayBuilder {
         let expr = VArrayBuilder(size, item, initFunc, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
 
     public func CreateExclave(parent: Block): Exclave {
         let expr = Exclave(parent)
-        StoreAllocatedPtrInFuncOrLambda(parent.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         return expr
     }
 
@@ -701,7 +628,6 @@ public class CHIRBuilder {
     public func CreateGetException(resultTy: Type, parent: Block): GetException {
         let expr = GetException(parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -709,7 +635,6 @@ public class CHIRBuilder {
     public func CreateIntrinsic(resultTy: Type, callContext: IntrisicCallContext, parent: Block): Intrinsic {
         let expr = Intrinsic(callContext, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -717,7 +642,6 @@ public class CHIRBuilder {
     public func CreateDebug(resultTy: Type, value: Value, srcCodeIdentifier: String, parent: Block): Debug {
         let expr = Debug(value, srcCodeIdentifier, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -725,7 +649,6 @@ public class CHIRBuilder {
     public func CreateSpawn(resultTy: Type, value: Value, parent: Block): Spawn {
         let expr = Spawn(value, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -733,7 +656,6 @@ public class CHIRBuilder {
     public func CreateSpawn(resultTy: Type, value: Value, arg: Value, parent: Block): Spawn {
         let expr = Spawn(value, arg, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -741,7 +663,6 @@ public class CHIRBuilder {
     public func CreateForInRange(resultTy: Type, inductionVar: Value, loopCondVar: Value, parent: Block): ForInRange {
         let expr = ForInRange(inductionVar, loopCondVar, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -749,7 +670,6 @@ public class CHIRBuilder {
     public func CreateForInIter(resultTy: Type, inductionVar: Value, loopCondVar: Value, parent: Block): ForInIter {
         let expr = ForInIter(inductionVar, loopCondVar, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -758,7 +678,6 @@ public class CHIRBuilder {
         parent: Block): ForInClosedRange {
         let expr = ForInClosedRange(inductionVar, loopCondVar, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -767,7 +686,6 @@ public class CHIRBuilder {
         parent: Block): GetInstantiateValue {
         let expr = GetInstantiateValue(value, instantiatedTypes, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -779,16 +697,13 @@ public class CHIRBuilder {
             srcCodeIdentifier: srcCodeIdentifier, genericTypeParams: genericTypeParams)
         expr.ConnectOperandsAndGroups()
         let bg = parent.GetFuncOrLambdaBody().getOrThrow()
-        StoreAllocatedPtrInFuncOrLambda(bg, ptr: Some(expr))
         let res = LocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
-        StoreAllocatedPtrInFuncOrLambda(bg, ptr: Some(res))
         return expr
     }
 
     public func CreateLambda(resultTy: Type, operands: ArrayList<Value>, body: BlockGroup, parent: Block): Lambda {
         let expr = Lambda(operands, body, parent)
         expr.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(expr.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(expr))
         CreateLocalVar(resultTy, "%${expr.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", expr)
         return expr
     }
@@ -796,14 +711,12 @@ public class CHIRBuilder {
     public func CreateGoTo(target: Block, parent: Block): GoTo {
         let term = GoTo(target, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         return term
     }
 
     public func CreateBranch(cond: Value, trueBlock: Block, falseBlock: Block, parent: Block): Branch {
         let term = Branch(cond, trueBlock, falseBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         return term
     }
 
@@ -811,28 +724,24 @@ public class CHIRBuilder {
         succs: ArrayList<Block>, parent: Block): MultiBranch {
         let term = MultiBranch(cond, defaultBlock, vals, succs, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         return term
     }
 
     public func CreateExit(value: Option<Value>, parent: Block): Exit {
         let term = Exit(value, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         return term
     }
 
     public func CreateRaiseException(value: Value, parent: Block): RaiseException {
         let term = RaiseException(value, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         return term
     }
 
     public func CreateRaiseException(value: Value, exceptionBlock: Block, parent: Block): RaiseException {
         let term = RaiseException(value, exceptionBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         return term
     }
 
@@ -840,7 +749,6 @@ public class CHIRBuilder {
         successBlock: Block, errorBlock: Block, parent: Block): TryApply {
         let term = TryApply(callee, callContext, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
@@ -849,7 +757,6 @@ public class CHIRBuilder {
         errorBlock: Block, parent: Block): TryInvoke {
         let term = TryInvoke(callContext, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
@@ -858,7 +765,6 @@ public class CHIRBuilder {
         errorBlock: Block, parent: Block): TryInvokeStatic {
         let term = TryInvokeStatic(callContext, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
@@ -867,7 +773,6 @@ public class CHIRBuilder {
         errorBlock: Block, parent: Block): TryUnaryExpression {
         let term = TryUnaryExpression(ToUnaryExprKind(opKind), operand, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
@@ -876,7 +781,6 @@ public class CHIRBuilder {
         successBlock: Block, errorBlock: Block, parent: Block): TryBinaryExpression {
         let term = TryBinaryExpression(ToBinaryExprKind(opKind), left, right, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
@@ -885,7 +789,6 @@ public class CHIRBuilder {
         parent: Block): TryNumericCast {
         let term = TryNumericCast(source, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
@@ -894,7 +797,6 @@ public class CHIRBuilder {
         errorBlock: Block, parent: Block): TryIntrinsic {
         let term = TryIntrinsic(callContext, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
@@ -903,7 +805,6 @@ public class CHIRBuilder {
         parent: Block): TryAllocate {
         let term = TryAllocate(allocatedTy, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
@@ -912,7 +813,6 @@ public class CHIRBuilder {
         successBlock: Block, errorBlock: Block, parent: Block): TryRawArrayAllocate {
         let term = TryRawArrayAllocate(elementTy, size, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
@@ -921,7 +821,6 @@ public class CHIRBuilder {
         parent: Block): TrySpawn {
         let term = TrySpawn(value, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
@@ -930,7 +829,6 @@ public class CHIRBuilder {
         errorBlock: Block, parent: Block): TrySpawn {
         let term = TrySpawn(value, arg, successBlock, errorBlock, parent)
         term.ConnectOperandsAndGroups()
-        StoreAllocatedPtrInFuncOrLambda(term.GetFuncOrLambdaBody().getOrThrow(), ptr: Some(term))
         CreateLocalVar(resultTy, "%${term.GetTopLevelFunc().getOrThrow().GenerateLocalId()}", term)
         return term
     }
