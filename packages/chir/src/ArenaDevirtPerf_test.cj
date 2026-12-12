@@ -99,6 +99,87 @@ class ArenaDevirtPerfTest {
     }
 
     @TestCase
+    func sharedBoxDispatchReadsTheBoxAtEachCall(): Unit {
+        let f = OptPackageFixture()
+        let iface = f.Nominal("Readable", interfaceDef: true)
+        let ifaceRef = ArenaOptRef(f.types, iface)
+        let record = f.Nominal("Record", kind: TypeKind.TYPE_STRUCT)
+        f.Member(record, "value", f.int)
+        let slot = f.Decl("read", [ifaceRef], f.int, owner: f.types.ReadType(iface).defId,
+            attrs: ArenaAttr(Attribute.ABSTRACT))
+        let method = f.Decl("read", [record], f.int, owner: f.types.ReadType(record).defId)
+        f.Table(record, iface, slot, method)
+        let passBox = f.Decl("passBox", [ifaceRef], f.unit)
+
+        let caller = f.Fn("caller", params: [record])
+        let boxed = caller.Value(ifaceRef)
+        let box = caller.body.AppendExpr(caller.entry, ExprKind.BOX, [caller.params[0]], result: boxed)
+        let before = caller.Value(f.int)
+        let after = caller.Value(f.int)
+        caller.Invoke(slot, boxed, iface, before)
+        let escape = caller.Apply(caller.entry, passBox, args: [boxed])
+        caller.Invoke(slot, boxed, iface, after)
+        caller.Exit(caller.entry)
+        caller.Verify()
+
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 2), 2)
+        @Expect(!caller.body.IsDeleted(box))
+        for (result in [before, after]) {
+            let apply = caller.body.ReadValue(result).defExpr
+            @Assert(ArenaKind(caller.body, apply), ExprKind.APPLY)
+            @Expect(caller.body.ReadValue(caller.body.Operand(apply, 0)).meta, method)
+            let unbox = caller.body.ReadValue(caller.body.Operand(apply, 1)).defExpr
+            @Assert(ArenaKind(caller.body, unbox), ExprKind.UNBOX_TO_VALUE)
+            @Expect(caller.body.Operand(unbox, 0), boxed)
+            @Expect(caller.body.ReadLink(apply).prev, unbox)
+        }
+        @Expect(caller.body.Operand(escape, 1), boxed)
+        caller.Verify()
+    }
+
+    @TestCase
+    func boxedGenericExtensionRequiresAnUnconstrainedMatch(): Unit {
+        for (constrained in [false, true]) {
+            let f = OptPackageFixture()
+            let types = f.types
+            let iface = f.Nominal("Readable", interfaceDef: true)
+            let ifaceRef = ArenaOptRef(types, iface)
+            let owner = types.ReadType(f.Nominal("Record", kind: TypeKind.TYPE_STRUCT)).defId
+            let ext = f.Nominal("RecordExtension", kind: TypeKind.TYPE_STRUCT)
+            let extId = types.ReadType(ext).defId
+            var binder = TypeSlot()
+            binder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+            binder.binderId = 0
+            binder.nameId = types.strings.Intern("T")
+            let param = types.InternType(binder, [])
+            if (constrained) { types.SetTypeAuxiliary(param, [ArenaOptRef(types, iface)]) }
+            let pattern = f.Ty(TypeKind.TYPE_STRUCT, def: owner, args: [param])
+            let concrete = f.Ty(TypeKind.TYPE_STRUCT, def: owner, args: [f.int])
+            var definition = types.ReadDefinition(extId)
+            definition.extendedType = pattern
+            definition.genericParams = types.StoreDeclarationIds([param])
+            types.SetDefinition(extId, definition)
+            let slot = f.Decl("read", [ifaceRef], f.int, owner: types.ReadType(iface).defId,
+                attrs: ArenaAttr(Attribute.ABSTRACT))
+            let method = f.Decl("read", [pattern], f.int, owner: extId)
+            f.Table(ext, iface, slot, method)
+            let caller = f.Fn("caller", params: [concrete])
+            let box = caller.Value(ifaceRef)
+            caller.body.AppendExpr(caller.entry, ExprKind.BOX, [caller.params[0]], result: box)
+            let result = caller.Value(f.int)
+            caller.Invoke(slot, box, iface, result)
+            caller.Exit(caller.entry)
+            caller.Verify()
+
+            @Expect(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 2), if (constrained) { 0i64 } else { 1i64 })
+            let call = caller.body.ReadValue(result).defExpr
+            @Expect(ArenaKind(caller.body, call), if (constrained) { ExprKind.INVOKE } else { ExprKind.APPLY })
+            if (!constrained) { @Expect(caller.body.Operand(call, 1), caller.params[0]) }
+            caller.Verify()
+        }
+    }
+
+    @TestCase
     func closedWorldFindsImplementationThroughAnInterfaceDiamond(): Unit {
         let f = OptPackageFixture()
         let base = f.Nominal("Base", interfaceDef: true)

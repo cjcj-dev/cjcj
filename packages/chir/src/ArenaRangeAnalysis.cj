@@ -84,6 +84,18 @@ struct ArenaNumber {
         return ((range.lo ^ sign) | varying) & range.possibleBits
     }
 
+    func FromPossibleBits(bits: UInt64): ArenaInterval {
+        let allowed = bits & mask
+        return if ((allowed & sign) == 0) { ArenaInterval(sign, Rank(allowed), allowed) }
+            else { ArenaInterval(0, mask, allowed) }
+    }
+
+    func ShiftRight(rank: UInt64, amount: UInt64): UInt64 {
+        let bits = Bits(rank)
+        return Rank(if (sign == 0) { bits >> amount }
+            else { BCHIRUInt64FromCell(BCHIRCellFromUInt64(bits) >> amount) })
+    }
+
     // A mask that admits every bit the interval allows adds nothing. Dropping
     // it keeps a widened sub-64-bit Top equal to Top(), so it is not recorded
     // as a refinement. A singleton is exact without a mask; on an infeasible
@@ -917,12 +929,25 @@ public class ArenaRangeAnalysis {
         }
         if (refine && op == ExprKind.BITAND && num.width > 1 && lhsNum.kind == num.kind &&
             Number(right).kind == num.kind && !(x.Single() && y.Single())) {
-            let bits = num.PossibleBits(x) & num.PossibleBits(y)
             // Keep the bit mask through joins, e.g. when a reduction merges
             // its initial value with zero on the backedge.
-            let lo = if ((bits & num.sign) == 0) { num.sign } else { 0u64 }
-            let hi = if ((bits & num.sign) == 0) { num.Rank(bits) } else { num.mask }
-            return ArenaInterval(lo, hi, bits)
+            return num.FromPossibleBits(num.PossibleBits(x) & num.PossibleBits(y))
+        }
+        if ((op == ExprKind.LSHIFT || op == ExprKind.RSHIFT) && lhsNum.kind == num.kind &&
+            num.width > 1 && y.Single() && (refine || x.Single())) {
+            let amount = Number(right).Bits(y.lo)
+            if (amount >= num.width) { return num.Top() }
+            if (op == ExprKind.RSHIFT) {
+                // Arithmetic and logical right shifts preserve order in their respective types.
+                return ArenaInterval(num.ShiftRight(x.lo, amount), num.ShiftRight(x.hi, amount))
+            }
+            if (x.Single()) {
+                let rank = num.Rank(num.Bits(x.lo) << amount)
+                return ArenaInterval(rank, rank)
+            }
+            // Left shift may discard high bits or set the sign bit. Shift the
+            // bit mask so the interval remains valid across signed wraparound.
+            return num.FromPossibleBits(num.PossibleBits(x) << amount)
         }
         if (op == ExprKind.BITAND || op == ExprKind.BITOR || op == ExprKind.BITXOR ||
             op == ExprKind.LSHIFT || op == ExprKind.RSHIFT || op == ExprKind.EXP) {
@@ -944,12 +969,7 @@ public class ArenaRangeAnalysis {
                 case ExprKind.BITAND => a & b
                 case ExprKind.BITOR => a | b
                 case ExprKind.BITXOR => a ^ b
-                case ExprKind.LSHIFT => if (b < lhsNum.width) { a << b } else { return num.Top() }
-                case ExprKind.RSHIFT =>
-                    if (b >= lhsNum.width) { return num.Top() }
-                    if (lhsNum.sign != 0 && x.lo < lhsNum.sign) {
-                        BCHIRUInt64FromCell(BCHIRCellFromUInt64(a) >> b)
-                    } else { a >> b }
+                case ExprKind.LSHIFT | ExprKind.RSHIFT => return num.Top()
                 case _ =>
                     if (lhsNum.kind != UInt8(TypeKindIndex(TypeKind.TYPE_INT64)) || rhs.sign != 0) { return num.Top() }
                     let strategy = ArenaOverflow(body, e)
@@ -968,6 +988,7 @@ public class ArenaRangeAnalysis {
             (op == ExprKind.MOD && y.Single() && num.Bits(y.lo) == 1)) { return zero }
         if ((op == ExprKind.DIV || op == ExprKind.MOD) && y.lo <= num.sign && y.hi >= num.sign) { return num.Top() }
         let point = x.Single() && y.Single()
+        if (!point && refine && op == ExprKind.MUL) { return ProductBounds(num, x, y) }
         if (!point && (!refine || (op != ExprKind.ADD && op != ExprKind.SUB))) { return num.Top() }
         let strategy = ArenaOverflow(body, e)
         let low = ArenaArithmeticPoint(num, op, x.lo, if (op == ExprKind.SUB) { y.hi } else { y.lo }, strategy)
@@ -975,6 +996,25 @@ public class ArenaRangeAnalysis {
         if ((low.isOverflow || high.isOverflow) && (!point || (strategy != OverflowStrategy.WRAPPING &&
             strategy != OverflowStrategy.SATURATING))) { return num.Top() }
         return ArenaInterval(num.Rank(low.value), num.Rank(high.value))
+    }
+
+    private func ProductBounds(num: ArenaNumber, x: ArenaInterval, y: ArenaInterval): ArenaInterval {
+        // The extrema of an integer product over two intervals occur at the
+        // four corners. If any corner can overflow, keep the result unknown.
+        var lo = num.mask
+        var hi = 0u64
+        for (a in 0..(if (x.Single()) { 1 } else { 2 })) {
+            let lhs = if (a == 0) { x.lo } else { x.hi }
+            for (b in 0..(if (y.Single()) { 1 } else { 2 })) {
+                let rhs = if (b == 0) { y.lo } else { y.hi }
+                let product = ArenaArithmeticPoint(num, ExprKind.MUL, lhs, rhs, OverflowStrategy.THROWING)
+                if (product.isOverflow) { return num.Top() }
+                let rank = num.Rank(product.value)
+                lo = min(lo, rank)
+                hi = max(hi, rank)
+            }
+        }
+        return ArenaInterval(lo, hi)
     }
 
     // Returns the successor ordinal (default is zero for MULTIBRANCH).

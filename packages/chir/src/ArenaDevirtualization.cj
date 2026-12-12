@@ -675,10 +675,13 @@ class ArenaDispatchTables {
             } else if (types.ReadType(parent).argLen != 0) { continue }
             let found = Method(table, slot)
             if (found == ARENA_INVALID_ID) { continue }
-            // A conditional extension may not implement this slot for the
-            // boxed receiver's type arguments.
-            if (boxedValue && extended != ARENA_INVALID_ID && def.genericParams.len != 0) {
-                return ARENA_INVALID_ID
+            if (boxedValue && extended != ARENA_INVALID_ID) {
+                // A matching type pattern proves an unconstrained extension
+                // applies. Conditional extensions need a separate bounds proof.
+                for (i in 0..def.genericParams.len) {
+                    let binder = types.DeclarationIdAt(def.genericParams, i)
+                    if (!bindings.contains(binder) || types.ReadType(binder).auxLen != 0) { return ARENA_INVALID_ID }
+                }
             }
             if (target != ARENA_INVALID_ID && target != found) { return ARENA_INVALID_ID }
             target = found
@@ -905,7 +908,7 @@ public class ArenaDevirtualization {
         progress: ArenaDevirtProgress): Option<ExprId> {
         let value = body.ReadValue(boxed)
         let box = value.defExpr
-        if (box == ARENA_INVALID_ID || value.userLen != 1 || ArenaExprKind(body.ReadExpr(box).kind) != ExprKind.BOX) {
+        if (box == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(box).kind) != ExprKind.BOX) {
             return None
         }
         let input = body.Operand(box, 0)
@@ -913,16 +916,17 @@ public class ArenaDevirtualization {
         let receiverKind = ArenaWireTypeKind(body.Types().ReadType(receiver).kind)
         if (!ArenaOptIsValueKind(receiverKind) || ArenaOptGeneric(body.Types(), receiver)) { return None }
         let target = tables.ResolveBoxedValue(body, expr, receiver, value.typeId)
-        if (target == ARENA_INVALID_ID || progress.ProtectedValues(body).contains(boxed)) { return None }
-        let apply = Rewrite(body, expr, target, receiver, receiver, false, subtypes, unboxed: Some(input)) ??
-            return None
-        body.RemoveExpr(box)
+        if (target == ARENA_INVALID_ID) { return None }
+        let removeBox = value.userLen == 1 && !progress.ProtectedValues(body).contains(boxed)
+        let apply = Rewrite(body, expr, target, receiver, receiver, false, subtypes,
+            boxedInput: Some(input), readBox: !removeBox) ?? return None
+        if (removeBox) { body.RemoveExpr(box) }
         return apply
     }
 
     private static func Rewrite(body: ChirFuncArena, expr: ExprId, target: FuncId, receiver: ChirTypeId,
         thisType: ChirTypeId, staticCall: Bool, subtypes: HashMap<UInt64, Bool>,
-        unboxed!: Option<ValId> = None): Option<ExprId> {
+        boxedInput!: Option<ValId> = None, readBox!: Bool = false): Option<ExprId> {
         let types = (body.Types() as ChirTypeArena).getOrThrow()
         let fn = types.ReadFunction(target)
         if (fn.signature == ARENA_INVALID_ID) { return None }
@@ -946,9 +950,14 @@ public class ArenaDevirtualization {
         let conversions = Array<ExprKind>(arguments.size, repeat: ExprKind.INVALID)
         for (i in firstArg..dataEnd) {
             let expected = ArenaOptSubstitute(types, types.TypeArgument(fn.signature, i - firstArg), bindings)
-            if (i == firstArg && (let Some(input) <- unboxed)) {
-                // Forwarding the original copy is valid only for a by-value method.
+            if (i == firstArg && (let Some(input) <- boxedInput)) {
+                // Only by-value entries can use this rewrite. Other uses may
+                // mutate the boxed copy, so read it at the original call site.
                 if (expected != body.ReadValue(input).typeId) { return None }
+                if (readBox) {
+                    arguments[0] = expected
+                    conversions[0] = ExprKind.UNBOX_TO_VALUE
+                }
                 continue
             }
             let actual = body.ReadValue(body.Operand(expr, i)).typeId
@@ -980,7 +989,7 @@ public class ArenaDevirtualization {
         let callee = body.CreateValue(ARENA_FUNCTION, fn.signature, meta: target)
         let args = ArrayList<ValId>([callee])
         for (i in firstArg..body.OperandCount(expr)) { args.add(body.Operand(expr, i)) }
-        if (let Some(input) <- unboxed) { args[1] = input }
+        if (!readBox && (let Some(input) <- boxedInput)) { args[1] = input }
         for (i in 0..conversions.size) {
             if (conversions[i] == ExprKind.INVALID) { continue }
             let converted = body.CreateValue(ARENA_LOCAL, arguments[i])

@@ -417,6 +417,65 @@ class ArenaPhase5CTest {
         @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(proven), tag, 0), 1u64)
     }
 
+    @TestCase func boundedShiftsAndProductsProveChainedArithmetic(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt64Ty()
+        let (fn, _, entry) = f.Func("boundedArithmetic", args: [ty, ty])
+        let x = fn.GetParam(0)
+        let y = fn.GetParam(1)
+        let mask = f.Lit(entry, ty, 0x3fff)
+        let amount = f.Lit(entry, f.c.GetUInt64Ty(), 14)
+        let lowX = f.Binary(entry, ty, ExprKind.BITAND, x, mask)
+        let lowY = f.Binary(entry, ty, ExprKind.BITAND, y, mask)
+        let highX = f.Binary(entry, ty, ExprKind.RSHIFT, x, amount)
+        let shifted = f.Binary(entry, ty, ExprKind.LSHIFT, lowX, amount)
+        let product = f.Binary(entry, ty, ExprKind.MUL, lowX, lowY, strategy: OverflowStrategy.THROWING)
+        f.Binary(entry, ty, ExprKind.MUL, highX, lowY, strategy: OverflowStrategy.THROWING)
+        f.Binary(entry, ty, ExprKind.ADD, product, shifted, strategy: OverflowStrategy.THROWING)
+        f.Binary(entry, ty, ExprKind.ADD, product, x, strategy: OverflowStrategy.THROWING)
+        f.Exit(entry)
+
+        let pkg = f.Import()
+        let body = pkg.GetBody(0).getOrThrow()
+        let exit = body.ReadBlock(0).lastExpr
+        ArenaRangePropagation.RunOnPackage(pkg, 1)
+        body.Freeze(verify: true)
+        for ((distance, proven) in [(4u32, 1u64), (3u32, 1u64), (2u32, 1u64), (1u32, 0u64)]) {
+            let e = exit - distance
+            @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(e), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0), proven)
+        }
+    }
+
+    @TestCase func productBoundsAccountForSignsAndWrapping(): Unit {
+        for ((kind, signed) in [(TypeKind.TYPE_INT8, true), (TypeKind.TYPE_UINT8, false)]) {
+            let f = OptPackageFixture()
+            let ty = f.Ty(kind)
+            let fn = f.Fn("product", params: [ty])
+            let num = ArenaNumberFor(fn.body, fn.params[0])
+            let mask = ArenaOptLiteral(fn.body, ty, LiteralKind.INT, bits: 7)
+            let factor = ArenaOptLiteral(fn.body, ty, LiteralKind.INT, bits: if (signed) { 0xfd } else { 3u64 })
+            let tooLarge = ArenaOptLiteral(fn.body, ty, LiteralKind.INT, bits: 64)
+            let masked = fn.Value(ty)
+            let exact = fn.Value(ty)
+            let wrapping = fn.Value(ty)
+            fn.body.AppendExpr(fn.entry, ExprKind.BITAND, [fn.params[0], mask], result: masked, payload: [0u64])
+            fn.body.AppendExpr(fn.entry, ExprKind.MUL, [masked, factor], result: exact, payload: [2u64])
+            fn.body.AppendExpr(fn.entry, ExprKind.MUL, [masked, tooLarge], result: wrapping, payload: [2u64])
+            fn.Exit(fn.entry)
+            fn.Verify()
+
+            let flow = ArenaRangeAnalysis(fn.body)
+            flow.Visit({ e =>
+                if (ArenaKind(fn.body, e) == ExprKind.EXIT) {
+                    let expected = if (signed) { ArenaInterval(num.Rank(0xeb), num.Rank(0)) }
+                        else { ArenaInterval(0, 21) }
+                    @Expect(flow.Range(exact).Same(expected))
+                    @Expect(flow.Range(wrapping).Same(num.Top()))
+                }
+            })
+        }
+    }
+
     @TestCase func divisionProofRequiresNonzeroAndExcludesSignedMinOverMinusOne(): Unit {
         let f = Phase5Fixture()
         let ty = f.c.GetInt64Ty()
