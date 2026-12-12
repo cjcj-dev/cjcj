@@ -21,7 +21,7 @@ public class ArenaLocalInternPool {
     public prop declarations: ChirTypeReader { get() { types } }
     private let strings = ArrayList<String>()
     private let stringIds = HashMap<String, StrId>()
-    private let localTypes = ArrayList<Type>()
+    private let localTypes = ArrayList<Option<Type>>()
     private let typeIds = HashMap<Int64, ChirTypeId>()
     private let rows = ArrayList<TypeSlot>()
     private let arguments = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
@@ -63,7 +63,7 @@ public class ArenaLocalInternPool {
             row.binderId = id
             row.nameId = InternString(generic.GetIdentifier())
             row.auxBits = UInt64(InternString(generic.GetSrcCodeIdentifier()))
-            Remember(ty, row, ARENA_INVALID_ID)
+            Remember(Some(ty), row, ARENA_INVALID_ID)
             let upper = generic.GetUpperBounds()
             let span = bounds.Append(Array<ChirTypeId>(upper.size, { i => ImportType(upper[i]) }))
             row.auxStart = span.start
@@ -81,13 +81,21 @@ public class ArenaLocalInternPool {
                 return id
             }
         }
+        let id = InternLocalType(row, args, Some(ty))
+        typeIds[ty.objectId] = id
+        return id
+    }
+
+    // Optimizer descriptors already carry their binder and string identities.
+    // Only AST import needs to bind a cold Type object on commit.
+    func InternLocalType(descriptor: TypeSlot, args: Array<ChirTypeId>, source: Option<Type>): ChirTypeId {
+        var row = descriptor
         let hash = ArenaTypeHash(row, args)
         let head = typeHeads.get(hash) ?? ARENA_INVALID_ID
         var current = head
         while (current != ARENA_INVALID_ID) {
             let existing = ReadType(current)
             if (ArenaSameTypeDescriptor(existing, row) && SameArguments(existing, args)) {
-                typeIds[ty.objectId] = current
                 return current
             }
             current = typeNext[ArenaProvisionalIndex(current)]
@@ -95,14 +103,16 @@ public class ArenaLocalInternPool {
         let span = arguments.Append(args)
         row.argStart = span.start
         row.argLen = span.len
-        let id = Remember(ty, row, head)
+        row.auxStart = 0
+        row.auxLen = 0
+        let id = Remember(source, row, head)
         typeHeads[hash] = id
         return id
     }
 
-    private func Remember(ty: Type, row: TypeSlot, next: ChirTypeId): ChirTypeId {
+    private func Remember(ty: Option<Type>, row: TypeSlot, next: ChirTypeId): ChirTypeId {
         let id = Provisional(rows.size)
-        typeIds[ty.objectId] = id
+        if (let Some(source) <- ty) { typeIds[source.objectId] = id }
         localTypes.add(ty)
         rows.add(row)
         typeNext.add(next)
@@ -179,6 +189,21 @@ public class ArenaLocalInternPool {
     public func LookupGlobal(global: GlobalVar): GlobalId { types.BoundGlobal(global).getOrThrow() }
     public func LookupDefinition(def: CustomTypeDef): DefId { types.BoundDefinition(def).getOrThrow() }
 
+    // Modal variants can acquire bounds even when the descriptor already
+    // exists in the shared snapshot. Keep those writes local until the join.
+    private var modalBounds: Option<HashMap<ChirTypeId, Array<ChirTypeId>>> = None
+
+    func SetModalBounds(id: ChirTypeId, upper: Array<ChirTypeId>): Unit {
+        let pending = modalBounds ?? HashMap<ChirTypeId, Array<ChirTypeId>>()
+        pending[id] = upper
+        modalBounds = Some(pending)
+    }
+
+    func ModalBounds(id: ChirTypeId): Option<Array<ChirTypeId>> {
+        let pending = modalBounds ?? return None
+        return pending.get(id)
+    }
+
     public func CommitTo(target: ChirTypeArena): ProvisionalIdMaps {
         ArenaRequire(refEq(types, target) && !target.IsReadOnly(), "invalid local intern pool commit")
         let strMap = Array<StrId>(strings.size, { i => target.strings.Intern(strings[i]) })
@@ -186,7 +211,7 @@ public class ArenaLocalInternPool {
         let newBinders = ArrayList<Int64>()
         for (i in 0..rows.size) {
             var row = rows[i]
-            if (localTypes[i] is GenericType) {
+            if (let Some(source) <- localTypes[i] && source is GenericType) {
                 row.nameId = ArenaRemapId(row.nameId, strMap)
                 row.auxBits = UInt64(ArenaRemapId(UInt32(row.auxBits), strMap))
             }
@@ -194,15 +219,27 @@ public class ArenaLocalInternPool {
             let args = Array<ChirTypeId>(Int64(row.argLen), { j =>
                 ArenaRemapId(arguments[start + UInt32(j)], typeMap)
             })
-            let (id, newBinder) = target.CommitBodyType(localTypes[i], row, args)
-            typeMap[i] = id
-            if (newBinder) { newBinders.add(i) }
+            if (let Some(source) <- localTypes[i]) {
+                let (id, newBinder) = target.CommitBodyType(source, row, args)
+                typeMap[i] = id
+                if (newBinder) { newBinders.add(i) }
+            } else {
+                typeMap[i] = target.InternType(row, args)
+            }
         }
         for (i in newBinders) {
             let row = rows[i]
             target.SetTypeAuxiliary(typeMap[i], Array<ChirTypeId>(Int64(row.auxLen), { j =>
                 ArenaRemapId(bounds[row.auxStart + UInt32(j)], typeMap)
             }))
+        }
+        if (let Some(pending) <- modalBounds) {
+            for ((key, upper) in pending) {
+                let id = ArenaRemapId(key, typeMap)
+                if (target.ReadType(id).auxLen == 0) {
+                    target.SetTypeAuxiliary(id, upper.map({ ty => ArenaRemapId(ty, typeMap) }))
+                }
+            }
         }
         let constMap = Array<ConstId>(constants.size, { i =>
             var row = constants[i]

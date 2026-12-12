@@ -3,8 +3,18 @@ package cjcj::chir
 import std.collection.*
 import std.sync.{AtomicInt64, Mutex}
 
-class ArenaOptTypeNotPrepared <: Exception {
-    init() { super("type required by optimization was not prepared") }
+// One worker handles a sequence of ordered slots. A miss creates a pool
+// for just that slot, so the scheduler never determines committed type IDs.
+private class ArenaOptTypeWorker {
+    var pool: Option<ArenaLocalInternPool> = None
+    let subtypes = HashMap<UInt64, Bool>()
+
+    func Pool(types: ChirTypeArena): ArenaLocalInternPool {
+        if (let Some(current) <- pool) { return current }
+        let fresh = ArenaLocalInternPool(types)
+        pool = Some(fresh)
+        return fresh
+    }
 }
 
 public struct TypeSlot {
@@ -217,6 +227,7 @@ public class ChirTypeArena <: ChirTypeReader {
         return epoch + 1
     }
 
+    private let optWorker = ThreadLocal<ArenaOptTypeWorker>()
     private let phase = ChirTypeReadPhase()
     private prop readOnly: Bool { get() { phase.readOnly } }
     private let mutex = Mutex()
@@ -291,7 +302,14 @@ public class ChirTypeArena <: ChirTypeReader {
         synchronized(mutex) { types.size }
     }
     public func ReadType(id: ChirTypeId): TypeSlot {
-        if (readOnly) { return types[id] }
+        if (readOnly) {
+            var row = if (ArenaIsProvisionalId(id)) { optWorker.get().getOrThrow().pool.getOrThrow().ReadType(id) }
+                else { types[id] }
+            if (row.auxLen == 0 && row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) {
+                if (let Some(upper) <- PendingBounds(id)) { row.auxLen = UInt32(upper.size) }
+            }
+            return row
+        }
         synchronized(mutex) { types[id] }
     }
     public func ReadString(id: StrId): String { strings.Read(id) }
@@ -377,7 +395,10 @@ public class ChirTypeArena <: ChirTypeReader {
     }
 
     public func TypeArgument(id: ChirTypeId, index: UInt32): ChirTypeId {
-        if (readOnly) { return TypeArgumentImpl(id, index) }
+        if (readOnly) {
+            if (ArenaIsProvisionalId(id)) { return optWorker.get().getOrThrow().pool.getOrThrow().TypeArgument(id, index) }
+            return TypeArgumentImpl(id, index)
+        }
         synchronized(mutex) { TypeArgumentImpl(id, index) }
     }
 
@@ -387,7 +408,11 @@ public class ChirTypeArena <: ChirTypeReader {
     }
 
     public func TypeAuxiliary(id: ChirTypeId, index: UInt32): ChirTypeId {
-        if (readOnly) { return TypeAuxiliaryImpl(id, index) }
+        if (readOnly) {
+            if (let Some(upper) <- PendingBounds(id)) { return upper[Int64(index)] }
+            if (ArenaIsProvisionalId(id)) { return optWorker.get().getOrThrow().pool.getOrThrow().TypeAuxiliary(id, index) }
+            return TypeAuxiliaryImpl(id, index)
+        }
         synchronized(mutex) { TypeAuxiliaryImpl(id, index) }
     }
 
@@ -425,13 +450,56 @@ public class ChirTypeArena <: ChirTypeReader {
         }
     }
 
-    // A speculative analysis may reuse a prepared type and defer new shapes
-    // until the writable phase.
+    // The phase guard closes before any shared table is updated. Patch
+    // completed slots in input order, including when another worker fails.
+    func RunTypeWorkers(count: Int64, jobs: Int64, visit: (Int64, HashMap<UInt64, Bool>) -> Unit,
+        patch: (Int64, ProvisionalIdMaps) -> Unit): Unit {
+        let pending = Array<Option<ArenaLocalInternPool>>(count, repeat: None)
+        try {
+            WithReadOnlyTypes({ =>
+                ArenaRunSlotWorkers(count, max(1, jobs), { _ =>
+                    let worker = ArenaOptTypeWorker()
+                    { i: Int64 =>
+                        optWorker.set(Some(worker))
+                        try {
+                            visit(i, worker.subtypes)
+                        } finally {
+                            optWorker.set(None)
+                            if (worker.pool.isSome()) {
+                                pending[i] = worker.pool
+                                worker.pool = None
+                                // Provisional IDs are reused by the next slot.
+                                worker.subtypes.clear()
+                            }
+                        }
+                    }
+                })
+            })
+        } finally {
+            for (i in 0..count) {
+                if (let Some(pool) <- pending[i]) { patch(i, pool.CommitTo(this)) }
+            }
+        }
+    }
+
     func ResolveOptType(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
         if (!readOnly) { return InternType(descriptor, args) }
-        let id = LookupTypeImpl(descriptor, args)
-        if (id == ARENA_INVALID_ID) { throw ArenaOptTypeNotPrepared() }
-        return id
+        if (!args.any({ arg => ArenaIsProvisionalId(arg) })) {
+            let id = LookupTypeImpl(descriptor, args)
+            if (id != ARENA_INVALID_ID) { return id }
+        }
+        return optWorker.get().getOrThrow().Pool(this).InternLocalType(descriptor, args, None)
+    }
+
+    private func PendingBounds(id: ChirTypeId): Option<Array<ChirTypeId>> {
+        let worker = optWorker.get() ?? return None
+        let pool = worker.pool ?? return None
+        return pool.ModalBounds(id)
+    }
+
+    func SetOptBounds(id: ChirTypeId, bounds: Array<ChirTypeId>): Unit {
+        if (readOnly) { optWorker.get().getOrThrow().Pool(this).SetModalBounds(id, bounds) }
+        else { SetTypeAuxiliary(id, bounds) }
     }
 
     private func TypeHash(descriptor: TypeSlot, args: Array<ChirTypeId>): Int64 {

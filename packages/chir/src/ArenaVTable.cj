@@ -41,15 +41,14 @@ public class ArenaVTable {
             let defs = ArrayList<DefId>(definitions.toArray().filter({ id =>
                 !VTableAttr(types.ReadDefinition(id), Attribute.GENERIC_INSTANTIATED)
             }))
-            // Workers only look up interned types. Replay misses in declaration order so
-            // both newly interned types and published method/table IDs are deterministic.
-            let results = types.WithReadOnlyTypes({ =>
-                MapPassInputs<DefId, Option<VTableRows>>(defs, jobs, { id =>
-                    try { Some(generator.Generate(id)) } catch (_: ArenaOptTypeNotPrepared) { None<VTableRows> }
-                })
+            let results = Array<Option<VTableRows>>(defs.size, repeat: None)
+            types.RunTypeWorkers(defs.size, jobs, { i, _ =>
+                results[i] = Some(generator.Generate(defs[i]))
+            }, { i, maps =>
+                if (let Some(rows) <- results[i]) { PatchTableTypes(rows, maps.typeMap) }
             })
             for (i in 0..defs.size) {
-                let rows = results[i] ?? generator.Generate(defs[i])
+                let rows = results[i].getOrThrow()
                 let tables = ArrayList<UInt32>()
                 for ((parent, entries) in rows) {
                     let methods = entries.toArray().map({ entry =>
@@ -65,6 +64,21 @@ public class ArenaVTable {
                 for ((_, entries) in rows) {
                     for (slot in entries) { SetFinal(slot.implementation) }
                 }
+            }
+        }
+    }
+
+    private func PatchTableTypes(rows: VTableRows, ids: Array<ChirTypeId>): Unit {
+        for (i in 0..rows.size) {
+            let (parent, methods) = rows[i]
+            rows[i] = (ArenaRemapId(parent, ids), methods)
+            for (j in 0..methods.size) {
+                var slot = methods[j]
+                slot.signature = ArenaRemapId(slot.signature, ids)
+                slot.originalType = ArenaRemapId(slot.originalType, ids)
+                slot.parent = ArenaRemapId(slot.parent, ids)
+                slot.returnType = ArenaRemapId(slot.returnType, ids)
+                methods[j] = slot
             }
         }
     }

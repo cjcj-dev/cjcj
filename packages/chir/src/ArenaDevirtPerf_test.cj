@@ -322,7 +322,7 @@ class ArenaDevirtPerfTest {
     }
 
     @TestCase
-    func wave5dDispatchRetriesMissingSpecializedResultType(): Unit {
+    func wave5dDispatchCommitsMissingSpecializedResultType(): Unit {
         let d = ArenaIteratorDispatchFixture()
         let f = d.f
         let iface = d.Interface(f.int)
@@ -340,9 +340,11 @@ class ArenaDevirtPerfTest {
         caller.Verify()
         let desc = f.types.ReadType(boxed)
         f.types.WithReadOnlyTypes({ =>
-            @Expect(ArenaThrows<ArenaOptTypeNotPrepared>({ => let _ = f.types.ResolveOptType(desc, [f.int]) }))
+            @Expect(f.types.LookupType(desc, [f.int]), ARENA_INVALID_ID)
         })
         @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 8), 1)
+        @Expect(f.types.LookupType(desc, [f.int]) != ARENA_INVALID_ID)
+        @Expect(!caller.body.hasProvisionalIds)
         @Expect(caller.body.IsDeleted(invoke))
         @Expect(caller.Count(ExprKind.APPLY), 1)
         @Expect(ArenaExprKind(caller.body.ReadExpr(caller.body.ReadValue(result).defExpr).kind), ExprKind.UNBOX_TO_VALUE)

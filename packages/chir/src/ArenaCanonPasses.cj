@@ -519,24 +519,13 @@ public class ArenaBoxRecursionValueType {
         }
         let boxedDefs = types.WithReadOnlyTypes({ => BoxedDefinitions(types) })
         if (boxedDefs.isEmpty()) { return }
-        let deferred = Array<Option<(ChirFuncArena, ExprId, ExprId)>>(Int64(types.FunctionCount()), repeat: None)
-        types.WithReadOnlyTypes({ =>
-            ArenaForEachFunction(pkg, jobs, { id, body =>
-                let end = body.ExprCount()
-                body.Unfreeze()
-                for (expr in 0..end) {
-                    try { RunOnExpr(body, types, boxedDefs, expr) }
-                    catch (_: ArenaOptTypeNotPrepared) {
-                        deferred[Int64(id)] = Some((body, expr, end))
-                        break
-                    }
-                }
-            })
-        })
-        for (entry in deferred) {
-            let (body, start, end) = entry ?? continue
-            for (expr in start..end) { RunOnExpr(body, types, boxedDefs, expr) }
-        }
+        let bodies = pkg.SnapshotBodies()
+        types.RunTypeWorkers(bodies.size, jobs, { i, _ =>
+            let body = bodies[i] ?? return;
+            let end = body.ExprCount()
+            body.Unfreeze()
+            for (expr in 0..end) { RunOnExpr(body, types, boxedDefs, expr) }
+        }, { i, maps => bodies[i].getOrThrow().PatchProvisionalIds(maps) })
     }
 
     private func BoxedDefinitions(types: ChirTypeArena): HashSet<DefId> {

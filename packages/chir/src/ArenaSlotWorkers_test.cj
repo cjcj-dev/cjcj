@@ -5,6 +5,29 @@ import std.unittest.testmacro.*
 
 @Test
 public class ArenaSlotWorkersTest {
+    @TestCase
+    public func specializedTypesCommitInSlotOrderAcrossWorkerCounts(): Unit {
+        for (jobs in [1i64, 8i64]) {
+            let types = ChirTypeArena()
+            let ctx = CHIRContext()
+            let seeds = [types.ImportType(ctx.GetInt64Ty()), types.ImportType(ctx.GetBoolTy())]
+            let first = types.TypeCount()
+            let ids = Array<ChirTypeId>(32, repeat: ARENA_INVALID_ID)
+            types.RunTypeWorkers(ids.size, jobs, { i, _ =>
+                let inner = ArenaOptRef(types, seeds[i % 2])
+                let outer = ArenaOptRef(types, inner)
+                ArenaRequire(types.TypeCount() == first && types.TypeArgument(outer, 0) == inner,
+                    "worker must resolve nested types without modifying the snapshot")
+                ids[i] = outer
+            }, { i, maps => ids[i] = ArenaRemapId(ids[i], maps.typeMap) })
+            @Expect(types.TypeCount(), first + 4)
+            for (i in 0..ids.size) {
+                @Expect(ids[i], first + UInt32(i % 2) * 2 + 1)
+                @Expect(types.TypeArgument(types.TypeArgument(ids[i], 0), 0), seeds[i % 2])
+            }
+        }
+    }
+
     private func VisitCounts(count: Int64, jobs: Int64): (Array<Int64>, Array<Int64>) {
         let seen = Array<Int64>(count, repeat: 0)
         let owner = Array<Int64>(count, repeat: -1)

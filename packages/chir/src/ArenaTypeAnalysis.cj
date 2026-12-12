@@ -252,6 +252,12 @@ private class ArenaLocalTypeSummary {
     var returnedParam = ARENA_INVALID_ID
     let members = HashMap<UInt32, ChirTypeId>()
     let globals = HashMap<GlobalId, ChirTypeId>()
+
+    func PatchTypes(ids: Array<ChirTypeId>): Unit {
+        returned = ArenaRemapId(returned, ids)
+        for (id in members.keys().toArray()) { members[id] = ArenaRemapId(members[id], ids) }
+        for (id in globals.keys().toArray()) { globals[id] = ArenaRemapId(globals[id], ids) }
+    }
 }
 
 // Read-only package facts are built before the parallel rewrite. An unknown or
@@ -291,24 +297,15 @@ class ArenaTypeSummaries {
             }
         }
         let locals = Array<Option<ArenaLocalTypeSummary>>(Int64(types.FunctionCount()), repeat: None)
-        let deferred = Array<Bool>(locals.size, repeat: false)
-        types.WithReadOnlyTypes({ =>
-            ArenaForEachFunctionWorker(pkg, jobs, { _ =>
-                let subtypes = HashMap<UInt64, Bool>()
-                { id: FuncId, body: ChirFuncArena =>
-                    try {
-                        locals[Int64(id)] = Collect(body, subtypes)
-                    } catch (_: ArenaOptTypeNotPrepared) {
-                        deferred[Int64(id)] = true
-                    }
-                }
-            })
+        let bodies = pkg.SnapshotBodies()
+        types.RunTypeWorkers(bodies.size, jobs, { i, subtypes =>
+            if (let Some(body) <- bodies[i]) { locals[i] = Collect(body, subtypes) }
+        }, { i, maps =>
+            if (let Some(summary) <- locals[i]) { summary.PatchTypes(maps.typeMap) }
         })
-        let subtypes = HashMap<UInt64, Bool>()
         for (i in 0..locals.size) {
             let id = UInt32(i)
-            let local = if (deferred[i]) { Collect(pkg.GetBody(id).getOrThrow(), subtypes) } else { locals[i] }
-            if (let Some(summary) <- local) {
+            if (let Some(summary) <- locals[i]) {
                 if (summary.returned != ARENA_INVALID_ID) { returns[id] = summary.returned }
                 if (summary.returnedParam != ARENA_INVALID_ID) { returnedParams[id] = summary.returnedParam }
                 for ((member, ty) in summary.members) { members[member] = MergeWrite(members[member], ty) }
