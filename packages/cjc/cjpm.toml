@@ -9,7 +9,7 @@
   output-type = "executable"
   compile-option = ""
   override-compile-option = ""
-  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o"
+  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o runtime_shim/libcjselfhost_support.a"
   package-configuration = {}
 
 # ELF link inputs (in-process libLLVM-15.so, libstdc++, dynamic export) and the
@@ -28,6 +28,9 @@
 
 [target.x86_64-apple-darwin]
   link-option = "-headerpad_max_install_names -export_dynamic ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib runtime_shim/cjc_mimalloc.o -lc++ -rpath ${CANGJIE_HOME}/third_party/llvm/lib"
+
+[target.x86_64-w64-mingw32]
+  link-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"
 
 [dependencies]
   "cjcj::driver" = { path = "../driver" }

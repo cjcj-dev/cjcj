@@ -1,0 +1,181 @@
+package cjcj::flatbuffers
+
+import std.collection.ArrayList
+import std.unittest.*
+import std.unittest.testmacro.*
+
+// Package at 24. fullPkgName and imports[0] share the string at 44.
+private func sampleCjo(): Array<UInt8> {
+    return [
+        24, 0, 0, 0, b'C', b'J', b'O', b'F',
+        14, 0, 12, 0, 0, 0, 0, 0, 4, 0, 0, 0, 8, 0, 0, 0,
+        16, 0, 0, 0, 16, 0, 0, 0, 4, 0, 0, 0,
+        1, 0, 0, 0, 4, 0, 0, 0,
+        3, 0, 0, 0, b'p', b'k', b'g', 0
+    ]
+}
+
+private func nestedCjo(depth: Int64): Array<UInt8> {
+    let builder = FlatBufferBuilder()
+    builder.StartTable(0)
+    var pattern = builder.EndTable()
+    for (_ in 1..depth) {
+        let children = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([pattern]))
+        builder.StartTable(4)
+        builder.AddOffset(3, children)
+        pattern = builder.EndTable()
+    }
+    let patterns = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([pattern]))
+    builder.StartTable(1)
+    builder.AddOffset(0, patterns)
+    let info = builder.EndTable()
+    builder.StartTable(9)
+    builder.AddU8(7, 16u8) // ExprInfo.LetPatternDestructorInfo
+    builder.AddOffset(8, info)
+    let expr = builder.EndTable()
+    let expressions = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([expr]))
+    builder.StartTable(10)
+    builder.AddOffset(9, expressions)
+    builder.Finish(builder.EndTable(), "CJOF")
+    return builder.GetBufferArray()
+}
+
+private func constantCjo(tags: Array<UInt8>): Array<UInt8> {
+    let builder = FlatBufferBuilder()
+    let text = builder.CreateString("abc")
+    let types = builder.CreateVectorU8(ArrayList<UInt8>(tags))
+    let values = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([text]))
+    builder.StartTable(2)
+    builder.AddOffset(0, types)
+    builder.AddOffset(1, values)
+    let array = builder.EndTable()
+    builder.StartTable(4)
+    builder.AddU8(2, 11u8) // MemberValue.value is an ArrayValue.
+    builder.AddOffset(3, array)
+    let member = builder.EndTable()
+    let fields = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([member]))
+    builder.StartTable(2)
+    builder.AddOffset(1, fields)
+    let composite = builder.EndTable()
+    let composites = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([composite]))
+    builder.StartTable(11)
+    builder.AddOffset(10, composites)
+    builder.Finish(builder.EndTable(), "CJOF")
+    return builder.GetBufferArray()
+}
+
+@Test
+class CjoVerifierTest {
+    private func rejectChange(index: Int64, value: UInt8): Unit {
+        let data = sampleCjo()
+        data[index] = value
+        @Expect(!VerifyCjoPackage(data))
+    }
+
+    @TestCase
+    func sharedStringAndEveryTruncation(): Unit {
+        let data = sampleCjo()
+        @Expect(VerifyCjoPackage(data))
+        for (length in 0..data.size) {
+            @Expect(!VerifyCjoPackage(data[0..length]))
+        }
+    }
+
+    @TestCase
+    func identifierAndRoot(): Unit {
+        rejectChange(4, b'X')
+        rejectChange(0, 0)
+        rejectChange(0, 25)
+        rejectChange(0, 52)
+        rejectChange(3, 128)
+    }
+
+    @TestCase
+    func signedVtableAndObjectBounds(): Unit {
+        rejectChange(24, 25)
+        rejectChange(24, 15)
+        rejectChange(27, 128)
+        rejectChange(8, 2)
+        rejectChange(8, 13)
+        rejectChange(8, 64)
+        rejectChange(10, 64)
+        rejectChange(10, 11)
+        rejectChange(16, 2)
+        rejectChange(16, 5)
+        rejectChange(16, 52)
+    }
+
+    @TestCase
+    func vectorAndElementOffsets(): Unit {
+        rejectChange(32, 0)
+        rejectChange(32, 5)
+        rejectChange(32, 20)
+        rejectChange(36, 4)
+        rejectChange(39, 255)
+        rejectChange(40, 0)
+        rejectChange(40, 5)
+        rejectChange(40, 12)
+        rejectChange(43, 255)
+    }
+
+    @TestCase
+    func stringOffsetsLengthsAndTerminator(): Unit {
+        rejectChange(28, 0)
+        rejectChange(28, 15)
+        rejectChange(31, 255)
+        rejectChange(44, 4)
+        rejectChange(47, 255)
+        rejectChange(51, 1)
+    }
+
+    @TestCase
+    func depthCountsPackageExpressionAndInfo(): Unit {
+        // Repeated patterns share vtables, including forward vtable references.
+        @Expect(VerifyCjoPackage(nestedCjo(125)))
+        @Expect(!VerifyCjoPackage(nestedCjo(126)))
+    }
+
+    @TestCase
+    func unionVectorsRequireMatchingTagsAndValidPayloads(): Unit {
+        let data = constantCjo([12]) // ConstValue.StringValue
+        @Expect(VerifyCjoPackage(data))
+        data[data.size - 1] = 1
+        @Expect(!VerifyCjoPackage(data))
+        @Expect(!VerifyCjoPackage(constantCjo([])))
+        @Expect(!VerifyCjoPackage(constantCjo([12, 12])))
+        @Expect(!VerifyCjoPackage(constantCjo([11])))
+    }
+
+    @TestCase
+    func requiredLambdaBodyAndInlineFieldWidths(): Unit {
+        let builder = FlatBufferBuilder()
+        builder.StartTable(0)
+        let info = builder.EndTable()
+        builder.StartTable(9)
+        builder.AddU8(7, 7u8) // ExprInfo.LambdaInfo
+        builder.AddOffset(8, info)
+        let expr = builder.EndTable()
+        let expressions = builder.CreateVectorOffsets(ArrayList<FlatBufferOffset>([expr]))
+        builder.StartTable(10)
+        builder.AddOffset(9, expressions)
+        builder.Finish(builder.EndTable(), "CJOF")
+        @Expect(!VerifyCjoPackage(builder.GetBufferArray()))
+
+        let data = sampleCjo()
+        data[14] = 10 // CjoVersion needs three bytes, only two remain.
+        @Expect(!VerifyCjoPackage(data))
+    }
+
+    @TestCase
+    func tableAndSizeBudgets(): Unit {
+        let data = nestedCjo(2)
+        var limits = VerifierOptions()
+        limits.maxTables = 5
+        @Expect(verifyCjoBuffer(data, limits))
+        limits.maxTables = 4
+        @Expect(!verifyCjoBuffer(data, limits))
+        limits.maxTables = 5
+        limits.maxSize = data.size
+        @Expect(!verifyCjoBuffer(data, limits))
+    }
+}

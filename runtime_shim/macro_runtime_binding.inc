@@ -1,138 +1,164 @@
-// Validate the existing ELF producer's dynamic search path before dlmopen can
-// run constructors. Use LLVM's ELF reader; no private link_map access, ELF
-// rewriting, sidecar identity, or process-wide loader environment changes.
-#include <cstdlib>
-#include <cstring>
-#include <string>
-#include "llvm/ADT/SmallString.h"
-#include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/StringExtras.h"
-#include "llvm/Object/Binary.h"
-#include "llvm/Object/ELFObjectFile.h"
-#include "llvm/Support/Error.h"
-#include "llvm/Support/Path.h"
-#include "llvm/Support/FileSystem.h"
+// Check the producer's search path before loading a Linux macro or running
+// its constructors. The supported Linux hosts use native ELF64 DSOs.
+#include <ctype.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-static bool MacroSameDirectory(llvm::StringRef path, llvm::StringRef expected)
+static int SameDirectory(const char *path, const char *runtime)
 {
-    llvm::SmallString<256> actual;
-    return !llvm::sys::fs::real_path(path, actual) && actual == expected;
+    char real[PATH_MAX];
+    return realpath(*path ? path : ".", real) && strcmp(real, runtime) == 0;
 }
 
-// ld.so reads an empty search path entry as the working directory.
-static llvm::StringRef MacroSearchDirectory(llvm::StringRef entry)
+static int HasRuntime(const char *dir)
 {
-    return entry.empty() ? llvm::StringRef(".") : entry;
+    char file[PATH_MAX];
+    int len = snprintf(file, sizeof(file), "%s/libcangjie-runtime.so", *dir ? dir : ".");
+    return len < 0 || (size_t)len >= sizeof(file) || access(file, F_OK) == 0;
 }
 
-// A directory holding libcangjie-runtime.so is an SDK runtime directory: ld.so
-// would resolve the macro's libcangjie-* dependencies from it.
-static bool MacroHasRuntime(llvm::StringRef entry)
+// Empty search path entries name the working directory. The first runtime
+// found on LD_LIBRARY_PATH must be the selected SDK's.
+static int CheckLibraryPath(const char *runtime)
 {
-    return llvm::sys::fs::exists(MacroSearchDirectory(entry) + "/libcangjie-runtime.so");
-}
-
-// Expand a leading ${ORIGIN} or $ORIGIN the way ld.so does ($ORIGIN must not
-// continue an identifier). OpenInLinkMap opens the canonical image, so ORIGIN
-// is its parent directory. Returns whether the entry was ORIGIN-relative.
-static bool MacroExpandOrigin(llvm::StringRef entry, llvm::StringRef image, std::string &expanded)
-{
-    llvm::StringRef rest = entry;
-    bool origin = rest.consume_front("${ORIGIN}") ||
-        (rest.consume_front("$ORIGIN") && (rest.empty() || !(llvm::isAlnum(rest.front()) || rest.front() == '_')));
-    expanded = origin ? (llvm::sys::path::parent_path(image) + rest).str() : entry.str();
-    return origin;
-}
-
-// ld.so consults LD_LIBRARY_PATH (split on ':' and ';', fixed at process
-// start, never modified here) after DT_RPATH. The first listed directory that
-// holds a Cangjie runtime must be the current one; dynamic string tokens this
-// check cannot evaluate fail closed.
-static bool MacroLibraryPathBindsRuntime(llvm::StringRef runtime)
-{
-    const char *value = std::getenv("LD_LIBRARY_PATH");
-    if (!value || !*value) return false;
-    llvm::StringRef list(value);
+    const char *entry = getenv("LD_LIBRARY_PATH");
+    if (!entry || !*entry) return -1;
     for (;;) {
-        size_t separator = list.find_first_of(":;");
-        llvm::StringRef entry = list.substr(0, separator);
-        if (entry.contains('$')) return false;
-        if (MacroHasRuntime(entry)) return MacroSameDirectory(MacroSearchDirectory(entry), runtime);
-        if (separator == llvm::StringRef::npos) return false;
-        list = list.drop_front(separator + 1);
+        char path[PATH_MAX];
+        size_t len = strcspn(entry, ":;");
+        if (len >= sizeof(path) || memchr(entry, '$', len)) return -1;
+        memcpy(path, entry, len);
+        path[len] = 0;
+        if (HasRuntime(path)) return SameDirectory(path, runtime) ? 0 : -1;
+        if (!entry[len]) return -1;
+        entry += len + 1;
     }
 }
 
-template <class ELFT>
-static int CheckMacroRPath(const llvm::object::ELFObjectFile<ELFT> &object,
-    llvm::StringRef image, llvm::StringRef runtime)
+static int CheckRPath(char *entry, const char *origin, const char *runtime)
 {
-    const auto &elf = object.getELFFile();
-    auto entries = elf.dynamicEntries();
-    if (!entries) { llvm::consumeError(entries.takeError()); return -1; }
-    uint64_t strings = 0, size = 0, offset = 0;
-    bool found = false;
-    for (const auto &entry : *entries) {
-        if (entry.d_tag == llvm::ELF::DT_NULL) break;
-        // RUNPATH cannot provide the inherited target dependency search that
-        // this macro namespace requires. Do not accept RPATH+RUNPATH either.
-        if (entry.d_tag == llvm::ELF::DT_RUNPATH) return -1;
-        if (entry.d_tag == llvm::ELF::DT_STRTAB) strings = entry.d_un.d_ptr;
-        if (entry.d_tag == llvm::ELF::DT_STRSZ) size = entry.d_un.d_val;
-        if (entry.d_tag == llvm::ELF::DT_RPATH) {
-            if (found) return -1;
-            found = true;
+    for (int first = 1;; first = 0) {
+        char *next = strchr(entry, ':');
+        if (next) *next++ = 0;
+        char path[PATH_MAX];
+        const char *suffix = NULL;
+        if (strncmp(entry, "${ORIGIN}", 9) == 0) {
+            suffix = entry + 9;
+        } else if (strncmp(entry, "$ORIGIN", 7) == 0 &&
+                   !isalnum((unsigned char)entry[7]) && entry[7] != '_') {
+            suffix = entry + 7;
+        }
+        if (suffix) {
+            int len = snprintf(path, sizeof(path), "%s%s", origin, suffix);
+            if (len < 0 || (size_t)len >= sizeof(path)) return -1;
+            entry = path;
+        }
+        if (first && SameDirectory(entry, runtime)) return 0;
+        // A relocated standalone stdx can fall back to LD_LIBRARY_PATH only
+        // when its original ORIGIN-relative paths supply no runtime.
+        if ((first && !suffix) || strchr(entry, '$') || HasRuntime(entry)) return -1;
+        if (!next) return CheckLibraryPath(runtime);
+        entry = next;
+    }
+}
+
+static int ReadAt(int fd, uint64_t offset, void *out, size_t size)
+{
+    if (offset > INT64_MAX || size > SSIZE_MAX) return 0;
+    ssize_t count;
+    do {
+        count = pread(fd, out, size, (off_t)offset);
+    } while (count < 0 && errno == EINTR);
+    return count == (ssize_t)size;
+}
+
+static int ReadMacroRPath(int fd, const char *origin, const char *runtime)
+{
+    Elf64_Ehdr header;
+    struct stat file;
+    if (fstat(fd, &file) || !S_ISREG(file.st_mode) || !ReadAt(fd, 0, &header, sizeof(header)) ||
+        memcmp(header.e_ident, ELFMAG, SELFMAG) || header.e_ident[EI_CLASS] != ELFCLASS64 ||
+        header.e_ident[EI_DATA] != ELFDATA2LSB || header.e_type != ET_DYN ||
+        header.e_phentsize != sizeof(Elf64_Phdr) || !header.e_phnum) return -1;
+
+    const uint64_t length = (uint64_t)file.st_size;
+    const size_t bytes = header.e_phnum * sizeof(Elf64_Phdr);
+    if (header.e_phoff > length || bytes > length - header.e_phoff) return -1;
+    Elf64_Phdr *segments = (Elf64_Phdr *)malloc(bytes);
+    if (!segments) return -1;
+    int result = -1;
+    const Elf64_Phdr *dynamic = NULL;
+    uint64_t strings = 0, size = 0, offset = UINT64_MAX;
+    int terminated = 0;
+    if (!ReadAt(fd, header.e_phoff, segments, bytes)) goto done;
+    for (size_t i = 0; i < header.e_phnum; ++i) {
+        const Elf64_Phdr *segment = &segments[i];
+        if (segment->p_offset > length || segment->p_filesz > length - segment->p_offset) goto done;
+        if (segment->p_type == PT_DYNAMIC) {
+            if (dynamic) goto done;
+            dynamic = segment;
+        }
+    }
+    if (!dynamic) goto done;
+    for (uint64_t i = 0; i < dynamic->p_filesz / sizeof(Elf64_Dyn); ++i) {
+        Elf64_Dyn entry;
+        if (!ReadAt(fd, dynamic->p_offset + i * sizeof(entry), &entry, sizeof(entry))) goto done;
+        if (entry.d_tag == DT_NULL) { terminated = 1; break; }
+        // RUNPATH does not propagate to dependencies in the macro namespace.
+        if (entry.d_tag == DT_RUNPATH) goto done;
+        if (entry.d_tag == DT_STRTAB) strings = entry.d_un.d_ptr;
+        if (entry.d_tag == DT_STRSZ) size = entry.d_un.d_val;
+        if (entry.d_tag == DT_RPATH) {
+            if (offset != UINT64_MAX) goto done;
             offset = entry.d_un.d_val;
         }
     }
-    if (!found || !strings || !size || offset >= size) return -1;
-    auto mapped = elf.toMappedAddr(strings);
-    if (!mapped) { llvm::consumeError(mapped.takeError()); return -1; }
-    if (size > static_cast<uint64_t>(elf.end() - *mapped)) return -1;
-    const char *start = reinterpret_cast<const char *>(*mapped) + offset;
-    const char *end = static_cast<const char *>(std::memchr(start, 0, size - offset));
-    if (!end) return -1;
-    llvm::StringRef rpath(start, end - start);
-    llvm::SmallVector<llvm::StringRef, 4> paths;
-    rpath.split(paths, ':', -1, true);
-    if (paths.empty()) return -1;
-    llvm::SmallVector<std::string, 4> expanded(paths.size());
-    bool origin = MacroExpandOrigin(paths.front(), image, expanded.front());
-    for (size_t i = 1; i < paths.size(); ++i) MacroExpandOrigin(paths[i], image, expanded[i]);
-    // The first entry must bind the current logical SDK. This also accepts a
-    // normally linked $ORIGIN path after relocation of the macro with its SDK.
-    if (MacroSameDirectory(expanded.front(), runtime)) return 0;
-    if (!origin) return -1;
-    // A standalone stdx extracted outside <sdk>/stdx keeps its ORIGIN-relative
-    // <sdk>/runtime/lib/<tuple> entry, which then names no SDK. Defer to
-    // LD_LIBRARY_PATH only when no DT_RPATH entry, searched first by ld.so,
-    // can supply a Cangjie runtime or hides an unexpanded token.
-    for (const std::string &path : expanded) {
-        if (path.find('$') != std::string::npos || MacroHasRuntime(path)) return -1;
+    if (!terminated || !strings || offset >= size) goto done;
+    // Map the virtual DT_STRTAB address through the file-backed PT_LOAD.
+    for (size_t i = 0; i < header.e_phnum; ++i) {
+        const Elf64_Phdr *segment = &segments[i];
+        if (segment->p_type != PT_LOAD || strings < segment->p_vaddr) continue;
+        uint64_t delta = strings - segment->p_vaddr;
+        if (delta >= segment->p_filesz) continue;
+        if (size > segment->p_filesz - delta) goto done;
+        char *path = (char *)malloc(size - offset);
+        if (!path) goto done;
+        if (ReadAt(fd, segment->p_offset + delta + offset, path, size - offset) &&
+            memchr(path, 0, size - offset)) {
+            result = CheckRPath(path, origin, runtime);
+        }
+        free(path);
+        break;
     }
-    return MacroLibraryPathBindsRuntime(runtime) ? 0 : -1;
+done:
+    free(segments);
+    return result;
 }
 
-extern "C" int CJSelfhostCheckMacroRuntimeBinding(const char *image, const char *runtimeDirectory)
+#ifdef __cplusplus
+extern "C"
+#endif
+int CJSelfhostCheckMacroRuntimeBinding(const char *image, const char *runtimeDirectory)
 {
-    if (!image || !runtimeDirectory) return -1;
-    llvm::SmallString<256> realImage, realRuntime;
-    if (llvm::sys::fs::real_path(image, realImage) ||
-        llvm::sys::fs::real_path(runtimeDirectory, realRuntime)) return -1;
-    // Standard macro DSOs are selected from the current SDK runtime directory,
-    // not the imported user-macro cache. Their normal std producer uses ORIGIN.
-    if (llvm::sys::path::parent_path(realImage) == realRuntime &&
-        llvm::sys::path::filename(realImage).startswith("libcangjie-std-")) return 0;
-    auto binary = llvm::object::createBinary(realImage);
-    if (!binary) { llvm::consumeError(binary.takeError()); return -1; }
-    auto *raw = binary->getBinary();
-#define CHECK_MACRO_ELF(TYPE) \
-    if (auto *elf = llvm::dyn_cast<llvm::object::ELFObjectFile<llvm::object::TYPE>>(raw)) \
-        return CheckMacroRPath(*elf, realImage, realRuntime)
-    CHECK_MACRO_ELF(ELF64LE);
-    CHECK_MACRO_ELF(ELF32LE);
-    CHECK_MACRO_ELF(ELF64BE);
-    CHECK_MACRO_ELF(ELF32BE);
-#undef CHECK_MACRO_ELF
-    return -1;
+    char realImage[PATH_MAX], runtime[PATH_MAX];
+    if (!image || !runtimeDirectory || !realpath(image, realImage) ||
+        !realpath(runtimeDirectory, runtime)) return -1;
+    char *name = strrchr(realImage, '/');
+    if (!name) return -1;
+    int fd = open(realImage, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return -1;
+    const char *origin = name == realImage ? "/" : realImage;
+    *name++ = 0;
+    int standard = !strcmp(origin, runtime) && !strncmp(name, "libcangjie-std-", 15);
+    int result = standard ? 0 : ReadMacroRPath(fd, origin, runtime);
+    close(fd);
+    return result;
 }

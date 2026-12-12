@@ -50,6 +50,7 @@ import {
   stripLinuxRpathTokens,
   stripRpathPairs,
 } from './compiler/link-options.mjs';
+import { buildSupport, supportArchive } from './compiler/support.mjs';
 import { VERSION_SOURCE, applyCangjieVersion, injectVersion } from './compiler/version.mjs';
 import {
   H1_HEAP_DEFAULTS_OBJECT,
@@ -525,6 +526,9 @@ async function assembleStage(options, crossSdk) {
   try {
     if (seed) {
       for (const name of [
+        'cjselfhost_support.o',
+        'libcjselfhost_support.a',
+        'libcjselfhost_test.a',
         'cjselfhost_llvmshim.o',
         'cjc_llvm_backend.o',
         'cjc_runtime_config.o',
@@ -574,8 +578,13 @@ async function assembleStage(options, crossSdk) {
       await fs.writeFile(manifest, withSeedOptimization(rootText));
       copyTree(path.join(native, shim), source + '/runtime_shim/cjselfhost_llvmshim.o');
       const compileEnv = shimCompileEnvironment(process.env, platform.os);
+      if (win) compileEnv.MINGW_PATH = mingw;
+      const archArgs = platformName === 'darwin_x86_64' ? ['-arch', 'x86_64'] : [];
       const compile = (compiler, args, launcher) =>
-        run(...compilerInvocation(compiler, args, launcher), { cwd: source, env: compileEnv });
+        run(...compilerInvocation(compiler, [...archArgs, ...args], launcher), {
+          cwd: source,
+          env: compileEnv,
+        });
       const pic = win ? [] : ['-fPIC'];
       // Historical H1 checkouts predate the standalone backend.
       if (effectiveLinkOptions(pkgText, platformName).includes(backendObject)) {
@@ -626,6 +635,10 @@ async function assembleStage(options, crossSdk) {
           ],
           env.CMAKE_C_COMPILER_LAUNCHER,
         );
+      }
+      // The seed build bypasses build_shim.mjs. Older H1 manifests predate support.
+      if (effectiveLinkOptions(pkgText, platformName).includes(supportArchive)) {
+        buildSupport(source, compileEnv, { cc: env.CC || 'cc', archArgs, targetWin: win });
       }
       const mimallocSrc = source + '/runtime_shim/cjc_mimalloc.c';
       const disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1';

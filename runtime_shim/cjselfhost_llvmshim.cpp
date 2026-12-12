@@ -6,7 +6,7 @@
 // link-option). Undefined LLVM symbols resolve against libLLVM-15.so, which
 // cjc already links at runtime.
 //
-// Build: runtime_shim/build_shim.sh
+// Build: runtime_shim/build_shim.mjs
 //
 // Entries (grow as more LLVM-C gaps surface during the port):
 //   LLVM 15 C API gaps consumed by packages/codegen/src/LLVM.cj:406,529,530
@@ -56,10 +56,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <new>
 #include <vector>
-
-#include "macro_runtime_binding.inc"
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -89,106 +86,11 @@
 #include "llvm/Transforms/Utils/ValueMapper.h"
 #include "llvm/IR/Value.h"
 
-#include "flatbuffers/CjoFormat_generated.h"
 #include "llvm/Analysis/CallGraph.h"
 
 using namespace llvm;
 
-constexpr int CJOF_FB_MAX_DEPTH = 128;
-constexpr int CJOF_FB_MAX_TABLES = 2000000;
-
 namespace {
-// Owns the immutable buffer behind every pointer returned by the CJOF package
-// accessors below.  Returned string bytes are borrowed from this buffer and are
-// valid until CJOFPackageViewClose is called; callers must copy them before then.
-struct CJOFPackageView {
-    unsigned char *data = nullptr;
-    size_t size = 0;
-    const PackageFormat::Package *package = nullptr;
-};
-
-const unsigned char *CJOFStringBytes(const flatbuffers::String *value, size_t *length)
-{
-    if (length == nullptr) {
-        return nullptr;
-    }
-    *length = 0;
-    if (value == nullptr) {
-        return nullptr;
-    }
-    *length = value->size();
-    return value->Data();
-}
-
-bool CJOFStringBytesEqual(const flatbuffers::String *left, const flatbuffers::String *right)
-{
-    if (left == nullptr || right == nullptr || left->size() != right->size()) {
-        return false;
-    }
-    return left->size() == 0 || std::memcmp(left->Data(), right->Data(), left->size()) == 0;
-}
-
-template <typename T>
-size_t CJOFVectorSize(const T *value)
-{
-    return value == nullptr ? 0 : value->size();
-}
-
-const PackageFormat::Decl *CJOFDeclAt(const CJOFPackageView *view, size_t index)
-{
-    if (view == nullptr || view->package == nullptr) {
-        return nullptr;
-    }
-    const auto *decls = view->package->allDecls();
-    return decls == nullptr || index >= decls->size() ? nullptr : decls->Get(index);
-}
-
-constexpr size_t CJOF_READ_SURFACE_FIELD_COUNT = 217;
-
-struct CJOFReadSurfaceFingerprint {
-    uint64_t hits[CJOF_READ_SURFACE_FIELD_COUNT] = {};
-    uint64_t fnv[CJOF_READ_SURFACE_FIELD_COUNT] = {};
-    uint64_t mix[CJOF_READ_SURFACE_FIELD_COUNT] = {};
-};
-
-void CJOFReadSurfaceByte(CJOFReadSurfaceFingerprint &out, size_t field, unsigned char byte)
-{
-    out.fnv[field] ^= byte;
-    out.fnv[field] *= 1099511628211ULL;
-    out.mix[field] ^= static_cast<uint64_t>(byte) + 0x9eU;
-    out.mix[field] *= 0x9e3779b185ebca87ULL;
-}
-
-void CJOFReadSurfaceAdd(CJOFReadSurfaceFingerprint &out, size_t field, uint64_t value)
-{
-    for (unsigned int shift = 0; shift < 64; shift += 8) {
-        CJOFReadSurfaceByte(out, field, static_cast<unsigned char>(value >> shift));
-    }
-}
-
-void CJOFReadSurfaceBegin(CJOFReadSurfaceFingerprint &out, size_t field)
-{
-    if (out.hits[field]++ == 0) {
-        out.fnv[field] = 14695981039346656037ULL;
-        out.mix[field] = 0xd6e8feb86659fd93ULL;
-    }
-    CJOFReadSurfaceAdd(out, field, 0xc10f000000000000ULL | field);
-}
-
-void CJOFReadSurfaceString(
-    CJOFReadSurfaceFingerprint &out, size_t field, const flatbuffers::String *value)
-{
-    const size_t length = value == nullptr ? 0 : value->size();
-    CJOFReadSurfaceAdd(out, field, length);
-    if (value != nullptr) {
-        for (size_t index = 0; index < length; ++index) {
-            CJOFReadSurfaceByte(out, field, value->Data()[index]);
-        }
-    }
-}
-
-#include "cjo_read_surface_official.inc"
-
 struct LLVMSelfhostLoopInfoState {
     DominatorTree domTree;
     LoopInfoBase<BasicBlock, Loop> loopInfo;
@@ -308,11 +210,6 @@ extern "C" int LLVMSelfhostInitTargetComponent(const char *name, unsigned compon
     default: break;
     }
     return found;
-}
-
-extern "C" double CJSelfhostStrtoldToFloat32(const char *Value)
-{
-    return static_cast<float>(strtold(Value, nullptr));
 }
 
 // Mirror C++ `llvm::ArrayType::get(Type*, uint64_t)` as used by CGVArrayType::GenLLVMType
@@ -1012,257 +909,6 @@ extern "C" LLVMUseRef LLVMSelfhostGetNextUse(LLVMUseRef UseRef)
 extern "C" LLVMValueRef LLVMSelfhostGetUserInstruction(LLVMUseRef UseRef)
 {
     return wrap(dyn_cast<Instruction>(unwrap(UseRef)->getUser()));
-}
-
-extern "C" int CJOFVerifyPackageBuffer(const unsigned char *Data, size_t Size)
-{
-    if (Data == nullptr) {
-        return 0;
-    }
-    flatbuffers::Verifier verifier(Data, Size, CJOF_FB_MAX_DEPTH, CJOF_FB_MAX_TABLES);
-    return PackageFormat::VerifyPackageBuffer(verifier) ? 1 : 0;
-}
-
-extern "C" void *CJOFPackageViewOpen(const unsigned char *Data, size_t Size)
-{
-    if (CJOFVerifyPackageBuffer(Data, Size) == 0) {
-        return nullptr;
-    }
-    auto *view = new (std::nothrow) CJOFPackageView();
-    if (view == nullptr) {
-        return nullptr;
-    }
-    view->data = static_cast<unsigned char *>(std::malloc(Size));
-    if (view->data == nullptr) {
-        delete view;
-        return nullptr;
-    }
-    std::memcpy(view->data, Data, Size);
-    view->size = Size;
-    view->package = PackageFormat::GetPackage(view->data);
-    return view;
-}
-
-extern "C" void CJOFPackageViewClose(void *RawView)
-{
-    auto *view = static_cast<CJOFPackageView *>(RawView);
-    if (view == nullptr) {
-        return;
-    }
-    std::free(view->data);
-    delete view;
-}
-
-// The returned bytes are not NUL-terminated API strings.  The (pointer,
-// length) pair is borrowed from RawView and becomes invalid at Close.
-extern "C" const unsigned char *CJOFPackageViewGetFullPkgName(const void *RawView, size_t *Length)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return CJOFStringBytes(view == nullptr ? nullptr : view->package->fullPkgName(), Length);
-}
-
-extern "C" size_t CJOFPackageViewGetDependencyCount(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    if (view == nullptr) {
-        return 0;
-    }
-    const auto *imports = view->package->imports();
-    const auto *fullPkgName = view->package->fullPkgName();
-    if (imports == nullptr) {
-        return 0;
-    }
-    size_t count = 0;
-    for (const auto *name : *imports) {
-        if (!CJOFStringBytesEqual(name, fullPkgName)) {
-            ++count;
-        }
-    }
-    return count;
-}
-
-// DependencyIndex addresses the filtered imports table (the package's own
-// fullPkgName entry is excluded).  The returned (pointer, length) pair has the
-// same RawView-owned lifetime as CJOFPackageViewGetFullPkgName.
-extern "C" const unsigned char *CJOFPackageViewGetDependencyName(
-    const void *RawView, size_t DependencyIndex, size_t *Length)
-{
-    if (Length == nullptr) {
-        return nullptr;
-    }
-    *Length = 0;
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    if (view == nullptr) {
-        return nullptr;
-    }
-    const auto *imports = view->package->imports();
-    const auto *fullPkgName = view->package->fullPkgName();
-    if (imports == nullptr) {
-        return nullptr;
-    }
-    size_t currentIndex = 0;
-    for (const auto *name : *imports) {
-        if (CJOFStringBytesEqual(name, fullPkgName)) {
-            continue;
-        }
-        if (currentIndex == DependencyIndex) {
-            return CJOFStringBytes(name, Length);
-        }
-        ++currentIndex;
-    }
-    return nullptr;
-}
-
-extern "C" const unsigned char *CJOFPackageViewGetPkgDepInfo(const void *RawView, size_t *Length)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return CJOFStringBytes(view == nullptr ? nullptr : view->package->pkgDepInfo(), Length);
-}
-
-extern "C" size_t CJOFPackageViewGetImportCount(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return view == nullptr ? 0 : CJOFVectorSize(view->package->imports());
-}
-
-extern "C" const unsigned char *CJOFPackageViewGetImportName(
-    const void *RawView, size_t Index, size_t *Length)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    const auto *values = view == nullptr ? nullptr : view->package->imports();
-    return CJOFStringBytes(values == nullptr || Index >= values->size() ? nullptr : values->Get(Index), Length);
-}
-
-extern "C" size_t CJOFPackageViewGetAllFileCount(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return view == nullptr ? 0 : CJOFVectorSize(view->package->allFiles());
-}
-
-extern "C" const unsigned char *CJOFPackageViewGetAllFileName(
-    const void *RawView, size_t Index, size_t *Length)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    const auto *values = view == nullptr ? nullptr : view->package->allFiles();
-    return CJOFStringBytes(values == nullptr || Index >= values->size() ? nullptr : values->Get(Index), Length);
-}
-
-extern "C" size_t CJOFPackageViewGetAllFileImportCount(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return view == nullptr ? 0 : CJOFVectorSize(view->package->allFileImports());
-}
-
-extern "C" size_t CJOFPackageViewGetAllTypeCount(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return view == nullptr ? 0 : CJOFVectorSize(view->package->allTypes());
-}
-
-extern "C" size_t CJOFPackageViewGetAllDeclCount(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return view == nullptr ? 0 : CJOFVectorSize(view->package->allDecls());
-}
-
-extern "C" size_t CJOFPackageViewGetAllExprCount(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return view == nullptr ? 0 : CJOFVectorSize(view->package->allExprs());
-}
-
-extern "C" unsigned char CJOFPackageViewGetKind(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return view == nullptr ? 0 : static_cast<unsigned char>(view->package->kind());
-}
-
-extern "C" unsigned char CJOFPackageViewGetAccess(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return view == nullptr ? 0 : static_cast<unsigned char>(view->package->access());
-}
-
-extern "C" size_t CJOFPackageViewGetAllFileInfoCount(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return view == nullptr ? 0 : CJOFVectorSize(view->package->allFileInfo());
-}
-
-extern "C" size_t CJOFPackageViewGetDependentStdPkgCount(const void *RawView)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    return view == nullptr ? 0 : CJOFVectorSize(view->package->allDependentStdPkgs());
-}
-
-extern "C" const unsigned char *CJOFPackageViewGetDependentStdPkgName(
-    const void *RawView, size_t Index, size_t *Length)
-{
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    const auto *values = view == nullptr ? nullptr : view->package->allDependentStdPkgs();
-    return CJOFStringBytes(values == nullptr || Index >= values->size() ? nullptr : values->Get(Index), Length);
-}
-
-extern "C" unsigned short CJOFPackageViewGetDeclKind(const void *RawView, size_t Index)
-{
-    const auto *decl = CJOFDeclAt(static_cast<const CJOFPackageView *>(RawView), Index);
-    return decl == nullptr ? 0 : static_cast<unsigned short>(decl->kind());
-}
-
-extern "C" unsigned char CJOFPackageViewGetDeclIsTopLevel(const void *RawView, size_t Index)
-{
-    const auto *decl = CJOFDeclAt(static_cast<const CJOFPackageView *>(RawView), Index);
-    return decl != nullptr && decl->isTopLevel() ? 1 : 0;
-}
-
-#define CJOF_DECL_STRING_GETTER(Name, Accessor) \
-    extern "C" const unsigned char *Name(const void *RawView, size_t Index, size_t *Length) \
-    { \
-        const auto *decl = CJOFDeclAt(static_cast<const CJOFPackageView *>(RawView), Index); \
-        return CJOFStringBytes(decl == nullptr ? nullptr : decl->Accessor(), Length); \
-    }
-
-CJOF_DECL_STRING_GETTER(CJOFPackageViewGetDeclIdentifier, identifier)
-CJOF_DECL_STRING_GETTER(CJOFPackageViewGetDeclFullPkgName, fullPkgName)
-CJOF_DECL_STRING_GETTER(CJOFPackageViewGetDeclExportId, exportId)
-CJOF_DECL_STRING_GETTER(CJOFPackageViewGetDeclMangledName, mangledName)
-CJOF_DECL_STRING_GETTER(CJOFPackageViewGetDeclMangledBeforeSema, mangledBeforeSema)
-
-#undef CJOF_DECL_STRING_GETTER
-
-extern "C" size_t CJOFPackageViewGetDeclGenericArity(const void *RawView, size_t Index)
-{
-    const auto *decl = CJOFDeclAt(static_cast<const CJOFPackageView *>(RawView), Index);
-    const auto *generic = decl == nullptr ? nullptr : decl->generic();
-    return generic == nullptr ? 0 : CJOFVectorSize(generic->typeParameters());
-}
-
-extern "C" unsigned int CJOFPackageViewGetDeclType(const void *RawView, size_t Index)
-{
-    const auto *decl = CJOFDeclAt(static_cast<const CJOFPackageView *>(RawView), Index);
-    return decl == nullptr ? 0 : decl->type();
-}
-
-extern "C" unsigned char CJOFPackageViewGetDeclInfoType(const void *RawView, size_t Index)
-{
-    const auto *decl = CJOFDeclAt(static_cast<const CJOFPackageView *>(RawView), Index);
-    return decl == nullptr ? 0 : static_cast<unsigned char>(decl->info_type());
-}
-
-extern "C" int CJOFPackageViewGetReadSurfaceFingerprint(const void *RawView, uint64_t *Hits,
-    uint64_t *Fnv, uint64_t *Mix, size_t FieldCount)
-{
-    if (RawView == nullptr || Hits == nullptr || Fnv == nullptr || Mix == nullptr ||
-        FieldCount < CJOF_READ_SURFACE_FIELD_COUNT) {
-        return 0;
-    }
-    const auto *view = static_cast<const CJOFPackageView *>(RawView);
-    CJOFReadSurfaceFingerprint result;
-    CJOFWalkOfficial_Package(view->package, result);
-    std::copy_n(result.hits, CJOF_READ_SURFACE_FIELD_COUNT, Hits);
-    std::copy_n(result.fnv, CJOF_READ_SURFACE_FIELD_COUNT, Fnv);
-    std::copy_n(result.mix, CJOF_READ_SURFACE_FIELD_COUNT, Mix);
-    return 1;
 }
 
 // ---------------------------------------------------------------------------

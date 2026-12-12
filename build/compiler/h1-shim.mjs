@@ -5,6 +5,7 @@
  */
 
 import path from 'node:path';
+import { supportArchive } from './support.mjs';
 import { sdkPlatform } from '../common.mjs';
 import {
   HOST_TRIPLES,
@@ -93,6 +94,7 @@ export function h1PackageLinkOptions(
       ...(fromElf ? ['runtime_shim/cjc_runtime_config.o'] : ['runtime_shim/cjc_mimalloc.o']),
     ];
     if (effectiveLinkOptions(text, platform).includes(backendObject)) expected.push(backendObject);
+    if (effectiveLinkOptions(text, platform).includes(supportArchive)) expected.push(supportArchive);
     const sorted = (tokens) => [...tokens].sort().join('\n');
     if (sorted(effective) !== sorted(expected))
       throw Error(
