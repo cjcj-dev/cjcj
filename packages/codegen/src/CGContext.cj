@@ -15,7 +15,7 @@ import cjcj::chir.Type
 import cjcj::chir.Value
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.GlobalOptions
-import cjcj::utils.{CJC_ASSERT, DynamicCast}
+import cjcj::utils.CJC_ASSERT
 
 public class CallBaseToReplaceInfo {
     public let callWithoutTI: LLVMValueRef
@@ -73,7 +73,14 @@ public class CGContext {
     private let subCHIRPackage: SubCHIRPackage
     private let cgPkgContext: CGPkgContext
     private let llvmContext: LLVMContextHandle
-    private let impl: CGContextImpl = CGContextImpl()
+    private let defaultChirType2CGTypeMap: HashMap<Type, CGType> = HashMap<Type, CGType>()
+    private let chirType2CGTypeMap:
+        HashMap<Int64, ArrayList<(CGTypeCacheKey, HashMap<Type, CGType>)>> =
+        HashMap<Int64, ArrayList<(CGTypeCacheKey, HashMap<Type, CGType>)>>()
+    private let valueAndBasePtrMap: HashMap<UIntNative, LLVMValueRef> = HashMap<UIntNative, LLVMValueRef>()
+    private let provenHeapSlotAddrs: HashSet<UIntNative> = HashSet<UIntNative>()
+    private let isTypeContainsRefCache: HashMap<UIntNative, Bool> = HashMap<UIntNative, Bool>()
+    private let llvmTypeAlignments: HashMap<UIntNative, UInt32> = HashMap<UIntNative, UInt32>()
     private let unwindBlockStack: ArrayList<LLVMBasicBlockRef> = ArrayList<LLVMBasicBlockRef>()
     private let generatedStructType: TreeSet<String> = TreeSet<String>()
     private let globalsOfCompileUnit: HashSet<String> = HashSet<String>()
@@ -116,7 +123,12 @@ public class CGContext {
     }
 
     public func Clear(): Unit {
-        impl.Clear()
+        defaultChirType2CGTypeMap.clear()
+        chirType2CGTypeMap.clear()
+        valueAndBasePtrMap.clear()
+        provenHeapSlotAddrs.clear()
+        isTypeContainsRefCache.clear()
+        llvmTypeAlignments.clear()
         unwindBlockStack.clear()
         generatedStructType.clear()
         globalsOfCompileUnit.clear()
@@ -291,11 +303,11 @@ public class CGContext {
     }
 
     public func SetBasePtr(value: LLVMValueRef, basePtr: LLVMValueRef): Unit {
-        impl.SetBasePtr(value, basePtr)
+        valueAndBasePtrMap[value.toUIntNative()] = basePtr
     }
 
     public func GetBasePtrOf(value: LLVMValueRef): Option<LLVMValueRef> {
-        return impl.GetBasePtr(value)
+        return valueAndBasePtrMap.get(value.toUIntNative())
     }
 
     public func GetCjStringType(): LLVMTypeRef {
@@ -356,19 +368,24 @@ public class CGContext {
     }
 
     public func MarkProvenHeapSlot(addr: LLVMValueRef): Unit {
-        impl.MarkProvenHeapSlot(addr)
+        if (!addr.isNull()) {
+            provenHeapSlotAddrs.add(addr.toUIntNative())
+        }
     }
 
     public func IsProvenHeapSlot(addr: LLVMValueRef): Bool {
-        return impl.IsProvenHeapSlot(addr)
+        if (addr.isNull()) {
+            return false
+        }
+        return provenHeapSlotAddrs.contains(addr.toUIntNative())
     }
 
     public func GetTypeContainsRef(llvmTy: LLVMTypeRef): Option<Bool> {
-        return impl.GetTypeContainsRef(llvmTy)
+        return isTypeContainsRefCache.get(llvmTy.toUIntNative())
     }
 
     public func SetTypeContainsRef(llvmTy: LLVMTypeRef, containsRef: Bool): Unit {
-        impl.SetTypeContainsRef(llvmTy, containsRef)
+        isTypeContainsRefCache[llvmTy.toUIntNative()] = containsRef
     }
 
     public func GetEmptyMDTuple(): LLVMMetadataRef {
@@ -590,60 +607,87 @@ public class CGContext {
         return ContainsCString(values, name)
     }
 
-    public func Add2CGTypePool(cgType: CGType): Unit {
-        impl.AddCGType(cgType)
-    }
-
     public func SetLLVMTypeAlignment(llvmType: LLVMTypeRef, alignment: UInt32): Unit {
-        impl.SetLLVMTypeAlignment(llvmType, alignment)
+        if (!llvmType.isNull()) { llvmTypeAlignments[llvmType.toUIntNative()] = alignment }
     }
 
     public func GetLLVMTypeAlignment(llvmType: LLVMTypeRef): Option<UInt32> {
-        return impl.GetLLVMTypeAlignment(llvmType)
+        if (llvmType.isNull()) { return None }
+        return llvmTypeAlignments.get(llvmType.toUIntNative())
+    }
+
+    private func FindCGType(extraInfo: TypeExtraInfo, chirTy: Type): Option<CGType> {
+        let hashValue = CGTypeCacheHash(extraInfo)
+        if (let Some(bucket) <- chirType2CGTypeMap.get(hashValue)) {
+            for ((key, cache) in bucket) {
+                if (key == extraInfo) {
+                    return cache.get(chirTy)
+                }
+            }
+        }
+        return None
+    }
+
+    private func SetCGType(extraInfo: TypeExtraInfo, chirTy: Type, cgType: CGType): Unit {
+        let hashValue = CGTypeCacheHash(extraInfo)
+        if (let Some(bucket) <- chirType2CGTypeMap.get(hashValue)) {
+            for ((key, cache) in bucket) {
+                if (key == extraInfo) {
+                    cache[chirTy] = cgType
+                    return
+                }
+            }
+            let cache = HashMap<Type, CGType>()
+            cache[chirTy] = cgType
+            bucket.add((CGTypeCacheKey(extraInfo), cache))
+            return
+        }
+        let cache = HashMap<Type, CGType>()
+        cache[chirTy] = cgType
+        let bucket = ArrayList<(CGTypeCacheKey, HashMap<Type, CGType>)>()
+        bucket.add((CGTypeCacheKey(extraInfo), cache))
+        chirType2CGTypeMap[hashValue] = bucket
+    }
+
+    private func NormalizeCGType(ty: Type): Type {
+        if (let Some(classTy) <- (ty as ClassType) && IsAutoEnvInstBaseType(ty)) {
+            let base = classTy.GetSuperClassTy(builder: Some(GetCHIRBuilder())).getOrThrow()
+            CJC_ASSERT(IsAutoEnvBaseType(base) && !base.GetTypeArgs().isEmpty())
+            return base
+        }
+        return ty
     }
 
     public func GetOrCreateDefaultCGType(cgMod: CGModule, chirTy: Type): CGType {
-        var normalizedTy = chirTy
-        let classTyOpt = DynamicCast<ClassType>(normalizedTy)
-        if (classTyOpt.isSome() && IsAutoEnvInstBaseType(normalizedTy)) {
-            let classTy = classTyOpt.getOrThrow()
-            normalizedTy = classTy.GetSuperClassTy(builder: Some(cgMod.GetCGContext().GetCHIRBuilder())).getOrThrow()
-            CJC_ASSERT(IsAutoEnvBaseType(normalizedTy) && !normalizedTy.GetTypeArgs().isEmpty())
-        }
-        if (let Some(cached) <- impl.FindDefaultCGType(normalizedTy)) {
+        let normalizedTy = NormalizeCGType(chirTy)
+        if (let Some(cached) <- defaultChirType2CGTypeMap.get(normalizedTy)) {
             if (!cached.HasIncompleteCFuncType()) {
                 return cached
             }
         }
         let defaultExtraInfo = TypeExtraInfo()
-        if (let Some(cached) <- impl.FindCGType(defaultExtraInfo, normalizedTy)) {
+        if (let Some(cached) <- FindCGType(defaultExtraInfo, normalizedTy)) {
             if (!cached.HasIncompleteCFuncType()) {
-                impl.SetDefaultCGType(normalizedTy, cached)
+                defaultChirType2CGTypeMap[normalizedTy] = cached
                 return cached
             }
         }
         let created = CGTypeMgr.GetConcreteCGTypeFor(cgMod, normalizedTy, extraInfo: defaultExtraInfo)
-        impl.SetCGType(defaultExtraInfo, normalizedTy, created)
-        impl.SetDefaultCGType(normalizedTy, created)
+        SetCGType(defaultExtraInfo, normalizedTy, created)
+        defaultChirType2CGTypeMap[normalizedTy] = created
         created.Complete()
         return created
     }
 
     public func GetOrCreateCGType(cgMod: CGModule, chirTy: Type, extraInfo: TypeExtraInfo): CGType {
-        var normalizedTy = chirTy
-        let classTyOpt = DynamicCast<ClassType>(normalizedTy)
-        if (classTyOpt.isSome() && IsAutoEnvInstBaseType(normalizedTy)) {
-            let classTy = classTyOpt.getOrThrow()
-            normalizedTy = classTy.GetSuperClassTy(builder: Some(cgMod.GetCGContext().GetCHIRBuilder())).getOrThrow()
-            CJC_ASSERT(IsAutoEnvBaseType(normalizedTy) && !normalizedTy.GetTypeArgs().isEmpty())
-        }
-        if (let Some(cached) <- impl.FindCGType(extraInfo, normalizedTy)) {
+        let normalizedTy = NormalizeCGType(chirTy)
+        if (let Some(cached) <- FindCGType(extraInfo, normalizedTy)) {
             if (!cached.HasIncompleteCFuncType()) {
                 return cached
             }
         }
         let created = CGTypeMgr.GetConcreteCGTypeFor(cgMod, normalizedTy, extraInfo: extraInfo)
-        impl.SetCGType(extraInfo, normalizedTy, created)
+        SetCGType(extraInfo, normalizedTy, created)
         created.Complete()
         return created
     }
