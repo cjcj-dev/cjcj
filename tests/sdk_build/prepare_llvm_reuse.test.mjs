@@ -52,7 +52,6 @@ function makeFakeInputs(dir) {
   writeFile(path.join(runtimeDir, 'runtime/src/UnwindStack/MachineFrame.cpp'), 'v1\n');
 
   const repoRoot = path.join(dir, 'repo');
-  writeFile(path.join(repoRoot, 'schema/CjoFormat.fbs'), 'table Cjo {}\n');
   writeFile(path.join(repoRoot, 'build/build-llvm.mjs'), 'build-llvm-v1\n');
   writeFile(path.join(repoRoot, 'build/common.mjs'), 'common-v1\n');
   writeFile(path.join(repoRoot, 'build/setup.mjs'), 'setup-v1\n');
@@ -158,15 +157,16 @@ test('parseCliArgs preserves empty string values so resolve-prior-prepare --run-
   assert.equal(parsedInline['current-run-id'], '');
 });
 
-test('computeLlvmFingerprint tracks CJO schema changes independently of checkout line endings', t => {
+test('computeLlvmFingerprint ignores CJO schema edits and removal', t => {
   const inputs = makeFakeInputs(fixture(t));
   const compute = () => computeLlvmFingerprint({ ...inputs, platform: 'linux-x64' });
   const schema = path.join(inputs.repoRoot, 'schema/CjoFormat.fbs');
+  writeFile(schema, 'table Cjo {}\n');
   const base = compute();
-  writeFile(schema, 'table Cjo {}\r\n');
+  writeFile(schema, 'table Cjo { version:int; }\n');
   assert.equal(compute(), base);
-  writeFile(schema, 'table Cjo { version:int; }\r\n');
-  assert.notEqual(compute(), base);
+  fs.unlinkSync(schema);
+  assert.equal(compute(), base);
 });
 
 test('computeLlvmFingerprint ignores unrelated changes and invalidates on any LLVM, layout, host OS, compiler, or setup change', t => {

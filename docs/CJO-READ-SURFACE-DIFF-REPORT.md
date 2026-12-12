@@ -1,5 +1,9 @@
 # CJO handwritten-reader true-denominator differential (2026-08-14)
 
+> The `test/cjoffi_probe/` and C++ shim citations below refer to the historical
+> sources at revision `0c984a7b105c`. Inspect the archived probe with
+> `git show 0c984a7b105c:test/cjoffi_probe/surface_probe.cpp`.
+
 ## Verdict
 
 **Read from the final kkk2 evidence:** `FORMAL_SUMMARY=SUMMARY N=383 A=0 B=0

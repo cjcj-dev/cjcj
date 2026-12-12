@@ -56,9 +56,10 @@ v0.0.2 的目标是把已经完成的自举编译器变成可重复验证的多�
 重建天然覆盖不足。已经入库的 18 例结构化语料补上了这三类形态，下一步是把它从独立
 资产提升为稳定门禁。
 
-- 保持 `scripts/difftest.mjs` 的 114 例快速门与 `scripts/bcgate.py` 的 2490 函数字节门。
-- 使用 `scripts/difftestx_corpus/run.sh` 验证多包/import、macro package 与 incremental
-  两轮重建；固定外层 `JOBS` 和编译器内层 `CJC_JOBS`。
+- 通过 `python3 tests/run.py` 运行 `difftest.mjs` 和 `bcgate.py`，保持 114 例快速门
+  与 2490 个函数的字节一致性检查。
+- 使用 `python3 tests/run.py difftestx_corpus` 验证多包/import、macro package 与
+  incremental 两轮重建，固定外层 `JOBS` 和编译器内层 `CJC_JOBS`。
 - 将结构化语料接入 CI 时保留 case manifest 与逐例结果，避免只输出总计。
 - 继续维护 macro、generic、test/mock 等专项 golden gate；文档不固化易漂移的 selfhost
   结果，当前结果由同一 HEAD 的实跑输出给出。

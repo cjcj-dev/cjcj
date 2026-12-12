@@ -42,11 +42,14 @@ node build/test-sdk.mjs --sdk ../current --mode packages
 
 ## 测试
 
+从仓库根目录列出测试套件，并运行 SDK 构建测试：
+
 ```sh
 python3 tests/run.py --list
 node --test tests/sdk_build/*.test.mjs
 ```
 
+也可用 `python3 tests/run.py sdk_build` 运行同一组 Node.js 测试。
 独立回归、差分语料、平台要求与夹具对应关系见[测试索引](tests/README.md)。
 
 ## 文档

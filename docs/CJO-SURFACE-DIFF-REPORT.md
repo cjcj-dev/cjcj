@@ -70,9 +70,11 @@ Thus the apparatus can observe a non-zero C count and is not merely returning D.
 The first Cangjie-hosted versions of the extended probe were rejected as an
 authoritative device. Under load they produced transient B values, signal 11, and
 even impossible zero hash words; immediate serial retries returned D. The final
-device is the C++ `surface_probe.cpp`: the official arm still calls the shim C ABI,
-while the manual arm ports the same bounds, vtable, indirect-offset, vector, and
-string operations without allocating results in the colored Cangjie heap.
+run used the C++ probe archived at revision `0c984a7b105c`. Inspect it with
+`git show 0c984a7b105c:test/cjoffi_probe/surface_probe.cpp`.
+The official arm called the shim C ABI, while the manual arm reproduced the same
+bounds, vtable, indirect-offset, vector, and string operations without allocating
+results in the colored Cangjie heap.
 
 The final run was pinned to cores 0-95 and reported:
 

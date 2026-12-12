@@ -202,8 +202,6 @@ export function computeLlvmFingerprint({
   };
   updateField(hash, 'pins', JSON.stringify(llvmPins));
 
-  const cjoSchema = fs.readFileSync(path.join(root, 'schema/CjoFormat.fbs'), 'utf8');
-  updateField(hash, 'repo:schema/CjoFormat.fbs', cjoSchema.replaceAll('\r\n', '\n'));
   for (const rel of ['build/build-llvm.mjs', 'build/common.mjs', 'build/setup.mjs']) {
     updateField(hash, 'repo:' + rel, fs.readFileSync(path.join(root, rel)));
   }

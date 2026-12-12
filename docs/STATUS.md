@@ -59,17 +59,21 @@ CI 通过 `build/test-sdk.mjs` 的 `smoke` 与 `packages` 模式验证编译器�
 和 PowerShell 环境脚本。目标架构取自 SDK 平台。Windows 构建目录包含 stdx 动态库路径，
 打包时移除该路径，stdx 单独发布。旧调用传入的编译器路径只用于兼容调用签名。
 
-LLVM shim 的 FlatBuffers 头由仓内 `schema/CjoFormat.fbs` 生成。初始版本来自
-`cangjie-compiler` 的 `2f91adb378873d428827c75321bde24352e05261`。变更时需检查
-CJO 版本兼容性，并同步更新 `build/build-llvm.mjs` 中按 LF 计算的 SHA-256，
-使 Prepare 的 LLVM 缓存随格式变化失效。
+前端调用 `packages/flatbuffers/src/CjoVerifier.cj` 中的 `VerifyCjoPackage`，用纯仓颉
+代码校验 CJO 的 FlatBuffers 结构。修改 `schema/CjoFormat.fbs` 时需检查 CJO 版本兼容性、
+字段布局和校验逻辑。单独修改该文件不会使 Prepare 的 LLVM 原生基础构件缓存失效。
+
+`build/build-llvm.mjs` 直接用 LLVM 源码和构建目录中的头文件编译
+`runtime_shim/cjselfhost_llvmshim.cpp`。这一步无需 `schema/CjoFormat.fbs`、FlatBuffers、
+`flatc` 或 `CANGJIE_CPP_SRC`。SDK 构建通过 `CJCJ_LLVM_SHIM_O` 传递预编译的 shim。
+手动运行 `runtime_shim/build_shim.mjs` 时，可通过 `CJCJ_LLVM_INCLUDE_DIR` 或
+`CANGJIE_HOME` 指定 LLVM 头文件的位置。浮点数解析和 Linux 宏运行时绑定检查等
+非 LLVM 辅助函数独立放在 `runtime_shim/cjselfhost_support.c` 中。
 
 完整原生构建仍使用固定版本的 C++ 工程提供 CMake、平台工具链、LLDB、调试器前端、
 `cangjie-ast-support`、FlatBuffers 工具和头文件。交叉标准库的 AST 支持同样使用该工程。
-`build/extras/source-patches.mjs` 处理的是 `cjcj-tools`。
-SDK 构建通过 `CJCJ_LLVM_SHIM_O` 传递已生成的 shim。手动调用
-`runtime_shim/build_shim.mjs` 从头编译 shim 的备用路径仍需要
-`CANGJIE_CPP_SRC` 和对应的生成头文件。
+SDK 提供的 `flatc` 用于处理 `schema/StdxChirFormat.fbs` 等下游输入，因此 Prepare 的
+LLVM 指纹仍包含 FlatBuffers 源码版本。`build/extras/source-patches.mjs` 处理的是 `cjcj-tools`。
 
 ## 性能
 
@@ -94,6 +98,7 @@ Goal-2 使用同箱同窗、fresh target、相同 workload 与固定核域比较
 |---|---|---|
 | `basic` | `Basic` | source、position、diagnostic |
 | `utils` | `Utils` | file/path、hash、Unicode、platform FFI |
+| `flatbuffers` | FlatBuffers | 缓冲区读写与 CJO 结构校验 |
 | `option` | `Option` | compiler options 与 target 配置 |
 | `lex` | `Lex` | token 与 lexer |
 | `parse` | `Parse` | parser |
@@ -113,7 +118,7 @@ Goal-2 使用同箱同窗、fresh target、相同 workload 与固定核域比较
 | `cjc` | `main.cpp` / driver entry | 编译器可执行目标 |
 | `compiler_unittest` | C++ unittests | 仓颉 `std.unittest` 移植 |
 
-LLVM、runtime、FlatBuffers、libffi、boundscheck 与平台 linker 等原生依赖通过 C FFI 或薄
+LLVM、runtime、libffi、boundscheck 与平台 linker 等原生依赖通过 C FFI 或薄
 adapter 使用，不在仓颉中重新实现。
 
 ## 当前工作面
