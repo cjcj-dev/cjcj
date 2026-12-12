@@ -2335,7 +2335,6 @@ extend ParserImpl {
             let paramList = FuncParamList()
             paramList.leftParenPos = lastView.Begin()
             paramList.begin = paramList.leftParenPos
-            let index = Box<Int64>(1)
             // C++: Parse/ParseDecl.cpp:1227-1250 ParserImpl::ParseEnumConstructorWithArgs.
             ParseOneOrMoreWithSeparator(
                 TokenKind.COMMA,
@@ -2345,14 +2344,13 @@ extend ParserImpl {
                 { =>
                     let param = FuncParam()
                     let ty = ParseType()
-                    param.identifier = SrcIdentifier(
-                        "p${index.value}", "p${index.value}", ty.begin, ty.begin, false)
+                    let name = "p${paramList.params.size + 1}"
+                    param.identifier = SrcIdentifier(name, name, ty.begin, ty.begin, false)
                     param.isIdentifierCompilerAdd = true
                     param.typeNode = ty
                     param.begin = ty.begin
                     param.end = ty.end
                     paramList.params.add(param)
-                    index.value++
                 })
             if (!Skip(TokenKind.RPAREN)) {
                 DiagExpectedRightDelimiter("(", paramList.leftParenPos)

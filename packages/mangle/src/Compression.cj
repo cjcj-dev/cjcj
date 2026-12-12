@@ -311,12 +311,6 @@ private func needCompressed(identifier: String): Bool {
     return false
 }
 
-private func isGlobalEncode(mangled: String): Bool {
-    return StartsWith(mangled, MANGLE_GLOBAL_VARIABLE_INIT_PREFIX) ||
-        StartsWith(mangled, MANGLE_GLOBAL_PACKAGE_INIT_PREFIX) ||
-        StartsWith(mangled, MANGLE_GLOBAL_FILE_INIT_PREFIX)
-}
-
 public func IsVarDeclEncode(mangled: String): Bool {
     let n = mangled.size
     if (n == 0) {
@@ -657,66 +651,38 @@ public func ForwardTypes(mangled: String, tys: ArrayList<CJType>, startId!: Int6
 }
 
 public func CJMangledCompression(mangled: String, isType!: Bool = false): String {
-    let preIdx = IntRef(0)
-    var cMangled = mangled
-    cMangled = stripCangjieAt(cMangled, preIdxRef: preIdx)
-    if (cMangled.isEmpty() || isType || !StartsWith(cMangled, MANGLE_CANGJIE_PREFIX) || needCompressed(cMangled)) {
+    let name = if (mangled.startsWith("@")) { mangled[MANGLE_CHAR_LEN..] } else { mangled }
+    if (isType || !StartsWith(name, MANGLE_CANGJIE_PREFIX) || needCompressed(name)) {
         return mangled
     }
-    cMangled = stripCangjiePrefix(cMangled, preIdxRef: preIdx)
-    if (isGlobalEncode(cMangled)) {
+    let body = name[MANGLE_PREFIX_LEN..]
+    let isDefaultParam = IsDefaultParamFuncEncode(body)
+    let nestedName = if (isDefaultParam) {
+        body[MANGLE_PREFIX_LEN..]
+    } else if (body.startsWith(MANGLE_NESTED_PREFIX)) {
+        body[MANGLE_CHAR_LEN..]
+    } else {
         return mangled
     }
     let rest = StringRef("")
     let state = ParseState()
-    if (IsDefaultParamFuncEncode(cMangled)) {
-        let compressed = StringRef("")
-        let nestedName = cMangled[MANGLE_PREFIX_LEN..]
-        preIdx.value += MANGLE_PREFIX_LEN
-        let entities = TryParsePath(nestedName, restRef: rest, state: state)
-        if (state.isCompressed) {
-            return mangled
-        }
-        if (SpanningDefaultParamFuncDeclTree(entities, rest.value, compressedRef: compressed)) {
-            return mangled
-        }
-        return if (preIdx.value == 0) { compressed.value } else { mangled[0..preIdx.value] + compressed.value }
+    let entities = TryParsePath(nestedName, restRef: rest, state: state)
+    if (state.isCompressed) {
+        return mangled
     }
-    if (!cMangled.isEmpty() && cMangled[0] == b'N') {
-        let compressed = StringRef("")
-        let nestedName = cMangled[MANGLE_CHAR_LEN..]
-        preIdx.value += MANGLE_CHAR_LEN
-        let entities = TryParsePath(nestedName, restRef: rest, state: state)
-        if (state.isCompressed) {
-            return mangled
-        }
-        let failed = if (IsVarDeclEncode(rest.value)) {
-            SpanningVarDeclTree(entities, rest.value, compressedRef: compressed)
-        } else {
-            SpanningFuncDeclTree(entities, rest.value, compressedRef: compressed)
-        }
-        if (failed) {
-            return mangled
-        }
-        return if (preIdx.value == 0) { compressed.value } else { mangled[0..preIdx.value] + compressed.value }
+    let compressed = StringRef("")
+    let failed = if (isDefaultParam) {
+        SpanningDefaultParamFuncDeclTree(entities, rest.value, compressedRef: compressed)
+    } else if (IsVarDeclEncode(rest.value)) {
+        SpanningVarDeclTree(entities, rest.value, compressedRef: compressed)
+    } else {
+        SpanningFuncDeclTree(entities, rest.value, compressedRef: compressed)
     }
-    return mangled
-}
-
-private func stripCangjieAt(identifier: String, preIdxRef!: IntRef): String {
-    if (!identifier.isEmpty() && identifier[0] == b'@') {
-        preIdxRef.value += MANGLE_CHAR_LEN
-        return identifier[MANGLE_CHAR_LEN..]
+    if (failed) {
+        return mangled
     }
-    return identifier
-}
-
-private func stripCangjiePrefix(identifier: String, preIdxRef!: IntRef): String {
-    if (identifier.size > MANGLE_PREFIX_LEN) {
-        preIdxRef.value += MANGLE_PREFIX_LEN
-        return identifier[MANGLE_PREFIX_LEN..]
-    }
-    return identifier
+    let prefixLen = mangled.size - nestedName.size
+    return mangled[0..prefixLen] + compressed.value
 }
 
 private func isGeneralEntity(entityTy: EntityType): Bool {

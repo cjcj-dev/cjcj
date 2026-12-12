@@ -2521,19 +2521,12 @@ public class LexerImpl {
     private func ScanByteUInt8(pStart: Int64): ScannedToken {
         let intByteGapLen: Int64 = 3
         var token = ScanChar(pStart, isByteLiteral: true)[0]
-        if (let Some(position) <- token.text.indexOf("\\u")) {
-            let leftCurl = token.text.indexOf("{", position)
-            let rightCurl = token.text.indexOf("}", position)
-            if (let Some(lCurl) <- leftCurl) {
-                if (let Some(rCurl) <- rightCurl) {
-                    if (rCurl - lCurl > intByteGapLen && success) {
-                        lexDiagnose(
-                            diag, DiagKindRefactor.lex_too_many_digits, GetPos(pStart + intByteGapLen), token.text
-                        )
-                        success = false
-                    }
-                }
-            }
+        if (let Some(position) <- token.text.indexOf("\\u") &&
+            let Some(lCurl) <- token.text.indexOf("{", position) &&
+            let Some(rCurl) <- token.text.indexOf("}", position) &&
+            rCurl - lCurl > intByteGapLen && success) {
+            lexDiagnose(diag, DiagKindRefactor.lex_too_many_digits, GetPos(pStart + intByteGapLen), token.text)
+            success = false
         }
         let codepoints = UTF8ToChar32(token.text)
         if (!codepoints.isEmpty() && codepoints[0] > UInt32(ASCII_BASE) && success) {

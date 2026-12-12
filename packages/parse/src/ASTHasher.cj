@@ -12,25 +12,6 @@ private let NON_POSITION: Int64 = 2
 private var g_needLineInfo: Bool = false
 private var g_packagePath: Option<String> = None
 private let g_trimPaths: ArrayList<String> = ArrayList<String>()
-private var g_print: Bool = false
-
-private class DebugWhen {
-    public init(decl: Decl, m: String) {
-        if (decl.rawMangleName == m) {
-            g_print = true
-        }
-    }
-
-    public init(v: Bool) {
-        if (v) {
-            g_print = true
-        }
-    }
-
-    ~init() {
-        g_print = false
-    }
-}
 
 public func TrimPackagePath(path: String): String {
     if (!g_trimPaths.isEmpty()) {
@@ -48,30 +29,16 @@ public func TrimPackagePath(path: String): String {
     return path
 }
 
-@When[os == "Windows"]
 public func GetTrimmedPath(file: Option<File>): String {
-    if (let None <- file) {
-        return ""
+    let source = match (file) {
+        case Some(value) => value
+        case None => return ""
     }
-    let fileValue = file.getOrThrow()
-    var path = fileValue.filePath
-    if (let Some(pkg) <- fileValue.curPackage) {
+    var path = source.filePath
+    if (let Some(pkg) <- source.curPackage) {
+        @When[os == "Windows"]
         let pkgName = pkg.fullPackageName + "\\"
-        if (path.startsWith(pkgName)) {
-            path = path[pkgName.size..]
-        }
-    }
-    return TrimPackagePath(path)
-}
-
-@When[os != "Windows"]
-public func GetTrimmedPath(file: Option<File>): String {
-    if (let None <- file) {
-        return ""
-    }
-    let fileValue = file.getOrThrow()
-    var path = fileValue.filePath
-    if (let Some(pkg) <- fileValue.curPackage) {
+        @When[os != "Windows"]
         let pkgName = pkg.fullPackageName + "/"
         if (path.startsWith(pkgName)) {
             path = path[pkgName.size..]

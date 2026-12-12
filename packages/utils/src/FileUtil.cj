@@ -755,11 +755,7 @@ public class FileUtil {
     }
 
     public static func GetFileExtensionSeparatorPos(filePath: String): Option<Int64> {
-        let dotOpt = filePath.lastIndexOf(".")
-        if (let None <- dotOpt) {
-            return None
-        }
-        let dotPos = dotOpt.getOrThrow()
+        let dotPos = filePath.lastIndexOf(".") ?? 0
         if (dotPos == 0) {
             return None
         }
@@ -930,11 +926,10 @@ public class FileUtil {
     }
 
     public static func ReadBinaryFileToBuffer(filePath: String): (Bool, Array<UInt8>, String) {
-        let realFilePath = GetAbsPath(filePath)
-        if (let None <- realFilePath) {
-            return (false, Array<UInt8>(), "open file failed")
+        let actualPath = match (GetAbsPath(filePath)) {
+            case Some(path) => path
+            case None => return (false, Array<UInt8>(), "open file failed")
         }
-        let actualPath = realFilePath.getOrThrow()
         try {
             let fileLength = FileInfo(actualPath).size
             if (fileLength == 0) {
@@ -968,11 +963,11 @@ public class FileUtil {
                 return false
             }
         }
-        let normalizedDir = GetAbsPath(GetDirPath(filePath))
-        if (let None <- normalizedDir) {
-            return false
+        let normalizedDir = match (GetAbsPath(GetDirPath(filePath))) {
+            case Some(path) => path
+            case None => return false
         }
-        let normalizedFilePath = JoinPath(normalizedDir.getOrThrow(), GetFileName(filePath))
+        let normalizedFilePath = JoinPath(normalizedDir, GetFileName(filePath))
         try {
             File.writeTo(normalizedFilePath, data.toArray())
             return true
@@ -988,13 +983,13 @@ public class FileUtil {
                 return false
             }
         }
-        let realFilePath = GetAbsPath(baseDir)
-        if (let None <- realFilePath) {
-            return false
+        let normalizedDir = match (GetAbsPath(baseDir)) {
+            case Some(path) => path
+            case None => return false
         }
         let fileName = GetFileName(filePath)
         try {
-            File.writeTo(JoinPath(realFilePath.getOrThrow(), fileName), buffer)
+            File.writeTo(JoinPath(normalizedDir, fileName), buffer)
             return true
         } catch (e: Exception) {
             return false
@@ -1006,13 +1001,13 @@ public class FileUtil {
             failedReason.value = "file not exist"
             return None
         }
-        let realFilePath = GetAbsPath(filePath)
-        if (let None <- realFilePath) {
-            failedReason.value = "file path illegal"
-            return None
+        let actualPath = match (GetAbsPath(filePath)) {
+            case Some(path) => path
+            case None =>
+                failedReason.value = "file path illegal"
+                return None
         }
         try {
-            let actualPath = realFilePath.getOrThrow()
             let fileLength = FileInfo(actualPath).size
             if (fileLength >= FILE_LEN_LIMIT) {
                 failedReason.value = "exceed the max file length: " + FILE_LEN_LIMIT_STR

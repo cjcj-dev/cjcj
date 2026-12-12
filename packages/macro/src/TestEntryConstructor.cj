@@ -230,7 +230,6 @@ private func isUnitFunction(fd: FuncDecl): Bool {
 
 private func IsRightClassConstructor(classDecl: ClassDecl): Bool {
     let hasConstructorWithInput = Box<Bool>(false)
-    let hasConstructorWithoutInput = Box<Bool>(false)
     let primaryConstructor = classDecl.identifier
     let preVisit = {node: Node =>
         if (node.TestAttr(Attribute.IS_BROKEN)) {
@@ -239,11 +238,10 @@ private func IsRightClassConstructor(classDecl: ClassDecl): Bool {
         if (ASTKindEquals(node.astKind, ASTKind.FUNC_DECL)) {
             let funcDecl = (node as FuncDecl).getOrThrow()
             let paramLists = funcDecl.funcBody.getOrThrow().paramLists
-            if (funcDecl.TestAttr(Attribute.CONSTRUCTOR) && !paramLists.isEmpty() && paramLists[0].params.isEmpty()) {
-                hasConstructorWithoutInput.value = true
-                return VisitAction.STOP_NOW
-            }
-            if (funcDecl.TestAttr(Attribute.CONSTRUCTOR) && !paramLists.isEmpty() && !paramLists[0].params.isEmpty()) {
+            if (funcDecl.TestAttr(Attribute.CONSTRUCTOR) && !paramLists.isEmpty()) {
+                if (paramLists[0].params.isEmpty()) {
+                    return VisitAction.STOP_NOW
+                }
                 hasConstructorWithInput.value = true
             }
             return VisitAction.SKIP_CHILDREN
@@ -251,25 +249,18 @@ private func IsRightClassConstructor(classDecl: ClassDecl): Bool {
         if (ASTKindEquals(node.astKind, ASTKind.PRIMARY_CTOR_DECL)) {
             let primaryCtorDecl = (node as PrimaryCtorDecl).getOrThrow()
             let paramLists = primaryCtorDecl.funcBody.getOrThrow().paramLists
-            if (primaryCtorDecl.identifier == primaryConstructor && !paramLists.isEmpty() && paramLists[0].params.isEmpty()) {
-                hasConstructorWithoutInput.value = true
-                return VisitAction.STOP_NOW
-            }
-            if (primaryCtorDecl.identifier == primaryConstructor && !paramLists.isEmpty() && !paramLists[0].params.isEmpty()) {
+            if (primaryCtorDecl.identifier == primaryConstructor && !paramLists.isEmpty()) {
+                if (paramLists[0].params.isEmpty()) {
+                    return VisitAction.STOP_NOW
+                }
                 hasConstructorWithInput.value = true
             }
             return VisitAction.SKIP_CHILDREN
         }
         return VisitAction.WALK_CHILDREN
     }
-    let _ = Walker(classDecl.body.getOrThrow(), visitPre: preVisit).Walk()
-    if (hasConstructorWithoutInput.value) {
-        return true
-    }
-    if (hasConstructorWithInput.value) {
-        return false
-    }
-    return true
+    let foundNoArgConstructor = Walker(classDecl.body.getOrThrow(), visitPre: preVisit).Walk().isStopNow()
+    return foundNoArgConstructor || !hasConstructorWithInput.value
 }
 
 private func isTestPackageName(packageName: String): Bool {

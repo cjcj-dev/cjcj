@@ -606,12 +606,12 @@ public func GetApplicationPath(argv0: String, environmentVars: HashMap<String, S
     } else {
         Array<String>()
     }
-    let exePath = FileUtil.GetAbsPath(FileUtil.FindProgramByName(argv0, paths))
-    if (let None <- exePath) {
-        Errorf("Get path of ${argv0} failed.")
-        return None
+    let path = match (FileUtil.GetAbsPath(FileUtil.FindProgramByName(argv0, paths))) {
+        case Some(value) => value
+        case None =>
+            Errorf("Get path of ${argv0} failed.")
+            return None
     }
-    let path = exePath.getOrThrow()
     let environmentPathsSpecialCharacters = ":;"
     if (path.contains(":") || path.contains(";")) {
         Errorf("Invalid cjc installation path: ${path}")

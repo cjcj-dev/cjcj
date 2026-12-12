@@ -392,6 +392,7 @@ private func closeNativeLibrary(handle: CPointer<Unit>): Int64 {
     return Int64(unsafe { dlclose(handle) })
 }
 
+@When[os == "Windows" || test]
 internal func NormalizeWindowsFreeLibraryResult(res: Int32): Int64 {
     if (res != 0) {
         return 0
@@ -963,11 +964,10 @@ public class RuntimeInit {
         // Remember the obligation before any subsequent symbol/layout failure.
         ownsInitializedRuntime = true
         opened.retain = true
-        let mapId = ReadLinkMapId(opened.raw)
-        if (let None <- mapId) {
-            return Some(false)
+        let lmid = match (ReadLinkMapId(opened.raw)) {
+            case Some(id) => id
+            case None => return Some(false)
         }
-        let lmid = mapId.getOrThrow()
         runtimeMethodFunc = GetMethodPointer(opened, CJ_NEW_TASK_FROM_C)
         runtimeReleaseFunc = GetMethodPointer(opened, CJ_RELEASE_HANDLE_FROM_C)
         runtimeTaskResultFunc = GetMethodPointer(opened, CJ_GET_TASK_RET)

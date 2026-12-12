@@ -40,6 +40,15 @@ class CompressionBufferParityTest {
     }
 
     @TestCase
+    func compressionPreservesNestedAndDefaultParameterPrefixes(): Unit {
+        let name = "9cjcj:chir7Builder3ptrHPCN9cjcj:chir5ValueECN9cjcj:chir5ValueE"
+        let compressed = "9cjcj:chir7Builder3ptrHPCNY_5ValueEY4_"
+        for (prefix in ["@_CN", "_CPI", "@_CPI"]) {
+            @Expect(CJMangledCompression(prefix + name), prefix + compressed)
+        }
+    }
+
+    @TestCase
     func fileNameNumberEndsAtDelimiterOrFullHash(): Unit {
         @Expect(ForwardFileNameNumber("U-$tail", 1), 3)
         @Expect(ForwardFileNameNumber("U0123456789abc!", 1), 14)
