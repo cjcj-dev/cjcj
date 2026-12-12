@@ -114,7 +114,7 @@ private class ArenaLiveCode {
                 let children = body.OwnedGroups(expr)
                 for (i in 0u32..children.len) { Group(body.IdAt(children, i)) }
                 if (ArenaExprKind(body.ReadExpr(expr).kind) == ExprKind.LAMBDA) {
-                    Expr(UInt32(body.WordAt(body.Payload(expr), 6)))
+                    Expr(ArenaLambdaPayload(body, body.Payload(expr)).genericDecl)
                 }
             }
         }

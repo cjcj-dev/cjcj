@@ -103,7 +103,7 @@ public class ArenaCallGraph {
                         AddEdge(outgoing, seen, caller, target)
                     }
                 } else if (kind == ExprKind.SPAWN || kind == ExprKind.TRY_SPAWN) {
-                    let target = UInt32(body.WordAt(body.Payload(expr), 0))
+                    let target = ArenaSpawnClosure(body, body.Payload(expr))
                     if (target != ARENA_INVALID_ID) { AddEdge(outgoing, seen, caller, target) }
                     let value = body.Operand(expr, 0)
                     if (ArenaValueTag(value) == ARENA_FUNCTION) {

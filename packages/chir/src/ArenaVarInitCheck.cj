@@ -17,7 +17,7 @@ private class ArenaInitSlots {
             let row = body.ReadExpr(id)
             let kind = ArenaExprKind(row.kind)
             if ((kind == ExprKind.ALLOCATE || kind == ExprKind.TRY_ALLOCATE) && row.result != ARENA_INVALID_ID) {
-                let ty = UInt32(body.WordAt(body.Payload(id), 0))
+                let ty = ArenaPayloadType(body, id)
                 let span = ArenaSpan(start: count, len: SlotCount(ty))
                 IndexLocation(row.result, ty, span)
                 count += span.len

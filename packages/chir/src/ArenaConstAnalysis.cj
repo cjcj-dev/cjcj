@@ -255,7 +255,7 @@ public class ArenaConstAnalysis {
             if (def == ARENA_INVALID_ID) { continue }
             let kind = ArenaKind(body, def)
             if (kind != ExprKind.ALLOCATE && kind != ExprKind.TRY_ALLOCATE) { continue }
-            let ty = UInt32(body.WordAt(body.Payload(def), 0))
+            let ty = ArenaPayloadType(body, def)
             if (ty == ARENA_INVALID_ID) { continue }
             let typeKind = ArenaWireTypeKind(body.Types().ReadType(ty).kind)
             let core = ConstCoreType(body.Types(), ty)
@@ -433,7 +433,7 @@ public class ArenaConstAnalysis {
     }
 
     private func VArrayElement(expr: ExprId, operand: ValId): ArenaConstCell {
-        if (ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(expr), 1))) != IntrinsicKind.VARRAY_GET) {
+        if (ArenaPayloadIntrinsic(body, expr) != IntrinsicKind.VARRAY_GET) {
             return unknown
         }
         var fact = Value(operand)

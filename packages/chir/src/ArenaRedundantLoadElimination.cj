@@ -254,7 +254,7 @@ public class ArenaRedundantLoadElimination {
             if (kind != ExprKind.ALLOCATE && kind != ExprKind.TRY_ALLOCATE) { continue }
             let result = row.result
             if (result == ARENA_INVALID_ID) { continue }
-            let ty = UInt32(arena.WordAt(arena.Payload(expr), 0))
+            let ty = ArenaPayloadType(arena, expr)
             if (CanTrack(arena.Types(), ty)) {
                 let tracked = slots ?? Array<Int64>(Int64(arena.ValueCount()), repeat: -1)
                 tracked[ArenaIndexOfValue(result)] = count

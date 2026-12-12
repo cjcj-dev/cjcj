@@ -223,7 +223,7 @@ public class ArenaTypeAnalysis {
                     return fact
                 }
             case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE =>
-                let allocated = UInt32(body.WordAt(body.Payload(expr), 0))
+                let allocated = ArenaPayloadType(body, expr)
                 if (ArenaOptKind(types, resultType, TypeKind.TYPE_REFTYPE) &&
                     types.TypeArgument(resultType, 0) == allocated &&
                     ArenaOptKind(types, allocated, TypeKind.TYPE_CLASS)) { return allocated }
@@ -567,17 +567,17 @@ class ArenaTypeSummaries {
         }
         let exact = returns.get(id) ?? return ARENA_INVALID_ID
         let fn = types.ReadFunction(id)
-        let payload = body.Payload(expr)
-        let args = ArenaSpan.Unpack(body.WordAt(payload, 0))
+        let payload = ArenaCallPayload(body, body.Payload(expr))
+        let args = payload.typeArgs
         let bindings = HashMap<ChirTypeId, ChirTypeId>()
         if (args.len != fn.genericParams.len) { return ARENA_INVALID_ID }
         for (i in 0..args.len) {
-            bindings[types.DeclarationIdAt(fn.genericParams, i)] = body.IdAt(args, i)
+            bindings[types.DeclarationIdAt(fn.genericParams, i)] = args.At(body, i)
         }
         if (fn.owner != ARENA_INVALID_ID) {
             let owner = types.ReadDefinition(fn.owner)
             let pattern = if (owner.extendedType == ARENA_INVALID_ID) { owner.typeId } else { owner.extendedType }
-            var receiver = ArenaOptValueType(types, UInt32(body.WordAt(payload, 1)))
+            var receiver = ArenaOptValueType(types, payload.receiver)
             if (receiver == ARENA_INVALID_ID && body.FirstSuccessor(expr) >= 2 &&
                 !ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.STATIC)) {
                 receiver = ArenaOptValueType(types, body.ReadValue(body.Operand(expr, 1)).typeId)

@@ -475,7 +475,8 @@ class ArenaDispatchTables {
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         let staticCall = kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC
         let payload = body.Payload(expr)
-        let overflow = body.WordAt(payload, 2)
+        let dispatch = ArenaCallPayload(body, payload)
+        let overflow = dispatch.overflow
         var name = fn.sourceName
         var overflowName: Option<String> = None
         if (overflow != 0 && name != ARENA_INVALID_ID) {
@@ -485,8 +486,8 @@ class ArenaDispatchTables {
             if (types.IsReadOnly()) { overflowName = Some(spelling) }
             else { name = types.strings.Intern(spelling) }
         }
-        if (body.WordAt(payload, 3) != 0) {
-            return Some(ArenaDispatchSlot(fn.owner, body.WordAt(payload, 4), name, overflowName, staticCall))
+        if (let Some(offset) <- dispatch.virtualOffset) {
+            return Some(ArenaDispatchSlot(fn.owner, offset, name, overflowName, staticCall))
         }
         for ((def, table) in tables[Int64(fn.owner)]) {
             if (def != fn.owner) { continue }
@@ -545,7 +546,7 @@ class ArenaDispatchTables {
         let receiver = if (concrete == ARENA_INVALID_ID) { declared } else { concrete }
         let owner = Definition(receiver)
         if (owner == ARENA_INVALID_ID) { return (ARENA_INVALID_ID, ARENA_INVALID_ID) }
-        let parentHint = ArenaOptValueType(types, UInt32(body.WordAt(body.Payload(expr), 1)))
+        let parentHint = ArenaOptValueType(types, ArenaCallPayload(body, body.Payload(expr)).receiver)
         let expectedParent = if (Definition(parentHint) == slot.owner) { parentHint } else if (
             Definition(declared) == slot.owner) { declared } else { ARENA_INVALID_ID }
         if (!slot.staticCall && !ArenaCachedSubtype(types, receiver, declared, subtypes)) {
@@ -601,9 +602,9 @@ class ArenaDispatchTables {
         let iface = types.ReadDefinition(owner)
         if (!iface.isInterface || iface.packageName != packageName) { return empty }
         let slot = Slot(body, expr) ?? return empty
-        let payload = body.Payload(expr)
-        if (slot.owner != owner || ArenaOptValueType(types, UInt32(body.WordAt(payload, 1))) != base ||
-            ArenaSpan.Unpack(body.WordAt(payload, 0)).len != 0) { return empty }
+        let call = ArenaCallPayload(body, body.Payload(expr))
+        if (slot.owner != owner || ArenaOptValueType(types, call.receiver) != base ||
+            call.typeArgs.len != 0) { return empty }
         let targets = ArrayList<FuncId>()
         for (id in SubtypesOf(owner)) {
             let def = types.ReadDefinition(id)
@@ -693,7 +694,7 @@ class ArenaDispatchTables {
     func ResolveBoxedValue(body: ChirBodyReader, expr: ExprId, receiver: ChirTypeId,
         boxedType: ChirTypeId): FuncId {
         let slot = Slot(body, expr) ?? return ARENA_INVALID_ID
-        let hint = ArenaOptValueType(types, UInt32(body.WordAt(body.Payload(expr), 1)))
+        let hint = ArenaOptValueType(types, ArenaCallPayload(body, body.Payload(expr)).receiver)
         let declared = ArenaOptValueType(types, boxedType)
         let parent = if (Definition(hint) == slot.owner) { hint } else { declared }
         if (Definition(parent) != slot.owner) { return ARENA_INVALID_ID }
@@ -1012,7 +1013,7 @@ public class ArenaDevirtualization {
             if (def == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(def).kind) != ExprKind.GET_RTTI_STATIC) {
                 return None
             }
-            ArenaOptStripRefs(body.Types(), UInt32(body.WordAt(body.Payload(def), 0)))
+            ArenaOptStripRefs(body.Types(), ArenaPayloadType(body, def))
         }
         let (callee, receiver) = tables.Resolve(body, expr, concrete, base, closedWorld, packageName, subtypes)
         if (callee == ARENA_INVALID_ID || receiver == ARENA_INVALID_ID) { return None }
@@ -1050,14 +1051,13 @@ public class ArenaDevirtualization {
         let fn = types.ReadFunction(target)
         if (fn.signature == ARENA_INVALID_ID) { return None }
         let sig = types.ReadType(fn.signature)
-        let words = ArenaOptWords(body, expr)
-        let generics = ArenaSpan.Unpack(words[0])
+        let generics = ArenaCallPayload(body, body.Payload(expr)).typeArgs
         let firstArg = if (staticCall) { 2u32 } else { 1u32 }
         let dataEnd = body.FirstSuccessor(expr)
         if (sig.argLen != dataEnd - firstArg + 1 || generics.len != fn.genericParams.len) { return None }
         let bindings = HashMap<ChirTypeId, ChirTypeId>()
         for (i in 0..generics.len) {
-            bindings[types.DeclarationIdAt(fn.genericParams, i)] = body.IdAt(generics, i)
+            bindings[types.DeclarationIdAt(fn.genericParams, i)] = generics.At(body, i)
         }
         if (fn.owner != ARENA_INVALID_ID) {
             let owner = types.ReadDefinition(fn.owner)
@@ -1117,7 +1117,7 @@ public class ArenaDevirtualization {
         }
         let throwing = body.IsTerminator(expr)
         let kind = if (throwing) { ExprKind.TRY_APPLY } else { ExprKind.APPLY }
-        let payload = [words[0], UInt64(thisType), 0u64]
+        let payload = [generics.span.Pack(), UInt64(thisType), 0u64]
         if (resultCast == ExprKind.INVALID) { return Some(ArenaOptRewrite(body, expr, kind, args.toArray(), payload)) }
 
         let callResult = body.CreateValue(ARENA_LOCAL, expectedRet)
@@ -1236,13 +1236,15 @@ private class ArenaFrozenInstances {
                 case ArenaPayloadFormat.Type =>
                     register(UInt32(source.WordAt(payload, 0)))
                 case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch =>
-                    register(UInt32(source.WordAt(payload, 1)))
-                    RegisterTypeList(source, source.WordAt(payload, 0), register)
+                    let call = ArenaCallPayload(source, payload)
+                    register(call.receiver)
+                    RegisterTypeList(source, call.typeArgs, register)
                 case ArenaPayloadFormat.Intrinsic | ArenaPayloadFormat.Instantiation =>
-                    RegisterTypeList(source, source.WordAt(payload, 0), register)
+                    RegisterTypeList(source, ArenaTypeArgs(source.WordAt(payload, 0)), register)
                 case ArenaPayloadFormat.Lambda =>
-                    register(UInt32(source.WordAt(payload, 0)))
-                    RegisterTypeList(source, source.WordAt(payload, 4), register)
+                    let lambda = ArenaLambdaPayload(source, payload)
+                    register(lambda.signature)
+                    RegisterTypeList(source, lambda.generics, register)
                 case _ => ()
             }
         }
@@ -1307,9 +1309,8 @@ private class ArenaFrozenInstances {
         return next
     }
 
-    private func RegisterTypeList(body: ChirBodyReader, word: UInt64, register: (ChirTypeId) -> ChirTypeId): Unit {
-        let span = ArenaSpan.Unpack(word)
-        for (i in 0..span.len) { register(body.IdAt(span, i)) }
+    private func RegisterTypeList(body: ChirBodyReader, args: ArenaTypeArgs, register: (ChirTypeId) -> ChirTypeId): Unit {
+        for (i in 0..args.len) { register(args.At(body, i)) }
     }
 
     private func RegisterAnnotations(body: ChirBodyReader, span: ArenaSpan,

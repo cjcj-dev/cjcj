@@ -626,7 +626,7 @@ public class ArenaVTable {
                     if (wrappedIds.contains(body.FunctionId())) { continue }
                     let callee = body.Operand(expr, 0)
                     if (ArenaValueTag(callee) != ARENA_FUNCTION) { continue }
-                    let receiver = ArenaStripRefs(types, UInt32(body.WordAt(body.Payload(expr), 1)))
+                    let receiver = ArenaStripRefs(types, ArenaCallPayload(body, body.Payload(expr)).receiver)
                     if (!ArenaTypeIs(types, receiver, TypeKind.TYPE_STRUCT)) { continue }
                     let def = types.ReadType(receiver).defId
                     let candidates = mutWrappers.get(def).flatMap({ table => table.get(body.ReadValue(callee).meta) }) ??
@@ -643,7 +643,7 @@ public class ArenaVTable {
     private func ResolveMutWrapper(body: ChirBodyReader, expr: ExprId, receiver: ChirTypeId,
         candidates: ArrayList<FuncId>): Option<FuncId> {
         let types = body.Types()
-        let args = ArenaSpan.Unpack(body.WordAt(body.Payload(expr), 0))
+        let args = ArenaCallPayload(body, body.Payload(expr)).typeArgs
         let count = body.FirstSuccessor(expr)
         var matched: Option<FuncId> = None
         var ambiguous = false
@@ -657,7 +657,7 @@ public class ArenaVTable {
             if (types.ReadType(sig).argLen != count || fn.genericParams.len != args.len) { continue }
             for (i in 0..args.len) {
                 let param = types.DeclarationIdAt(fn.genericParams, i)
-                bindings[types.ReadType(param).binderId] = body.IdAt(args, i)
+                bindings[types.ReadType(param).binderId] = args.At(body, i)
             }
             var matches = true
             for (i in 2u32..count) {

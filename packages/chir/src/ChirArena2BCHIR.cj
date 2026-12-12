@@ -343,7 +343,7 @@ private class ArenaBytecodeBody {
     }
 
     private func Allocate(id: ExprId, throwing: Bool): Unit {
-        let row = types.ReadType(UInt32(body.WordAt(body.Payload(id), 0)))
+        let row = types.ReadType(ArenaPayloadType(body, id))
         match (ArenaWireTypeKind(row.kind)) {
             case TypeKind.TYPE_STRUCT =>
                 code.PushOp(if (throwing) { OpCode.ALLOCATE_STRUCT_EXC } else { OpCode.ALLOCATE_STRUCT })
@@ -409,7 +409,7 @@ private class ArenaBytecodeBody {
     }
 
     private func Intrinsic(id: ExprId): Unit {
-        let kind = ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(id), 1)))
+        let kind = ArenaPayloadIntrinsic(body, id)
         if (kind == IntrinsicKind.CG_UNSAFE_BEGIN || kind == IntrinsicKind.CG_UNSAFE_END || kind == IntrinsicKind.BEGIN_CATCH) { return }
         if (kind == IntrinsicKind.VARRAY_GET) {
             WithPosition(OpCode.VARRAY_GET, id)
@@ -468,7 +468,7 @@ private class ArenaBytecodeBody {
                 WithPosition(if (kind == ExprKind.INVOKE) { OpCode.INVOKE } else { OpCode.INVOKE_EXC }, id)
                 code.PushCell(count - 1)
                 code.PushCell(0)
-                let strategy = body.WordAt(span, 2)
+                let strategy = ArenaCallPayload(body, span).overflow
                 let prefix = match (strategy) {
                     case 0 => ""
                     case 2 => OverflowStrategyPrefix(OverflowStrategy.WRAPPING)

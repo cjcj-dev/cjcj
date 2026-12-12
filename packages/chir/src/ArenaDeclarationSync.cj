@@ -463,8 +463,8 @@ class ColdDeclarationProjection {
                 if (kind != ExprKind.SPAWN && kind != ExprKind.TRY_SPAWN) { continue }
                 let payload = body.Payload(expr)
                 if (payload.len < 2) { continue }
-                let id = UInt32(body.WordAt(payload, 0))
-                let name = UInt32(body.WordAt(payload, 1))
+                let id = ArenaSpawnClosure(body, payload)
+                let name = ArenaSpawnIdentifier(body, payload)
                 let original = funcs.get(id) ?? continue
                 let row = types.ReadFunction(id)
                 if (name == ARENA_INVALID_ID || name == row.name || !original.TestAttr(Attribute.IMPORTED) ||

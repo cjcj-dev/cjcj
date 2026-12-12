@@ -449,7 +449,7 @@ private class ArenaClosureConversionPass {
     private func SubstituteCallThisType(body: ChirFuncArena, expr: ExprId,
         mapping: HashMap<ChirTypeId, ChirTypeId>): Unit {
         // Rewrite the payload separately from types shared with values in the clone map.
-        let old = UInt32(Word(body, expr, 1))
+        let old = ArenaCallPayload(body, body.Payload(expr)).receiver
         let updated = Substitute(old, mapping, callThisType: true)
         if (old == updated) { return }
         let words = Words(body, expr)
@@ -960,9 +960,10 @@ private class ArenaClosureConversionPass {
         let sig = ValueType(body, value)
         // AST lowering also sets the local-function flag on lambda literals.
         // Named local functions keep their separate linkage and defaults.
-        let namedLocal = (Word(body, lambda, 3) & 1) != 0 && Name(UInt32(Word(body, lambda, 2))) != "$lambda"
-        if (!InlineSignature(sig) || defaults.contains(value) || ArenaSpan.Unpack(Word(body, lambda, 4)).len != 0 ||
-            Word(body, lambda, 5) != UInt64(ARENA_INVALID_ID) || namedLocal) {
+        let payload = ArenaLambdaPayload(body, body.Payload(lambda))
+        let namedLocal = (payload.flags & 1) != 0 && Name(payload.sourceName) != "$lambda"
+        if (!InlineSignature(sig) || defaults.contains(value) || payload.generics.len != 0 ||
+            payload.defaultHost != ARENA_INVALID_ID || namedLocal) {
             return false
         }
         let lambdaGroup = body.IdAt(body.OwnedGroups(lambda), 0)
@@ -1225,7 +1226,7 @@ private class ArenaClosureConversionPass {
             case ExprKind.INVOKESTATIC => ExprKind.TRY_INVOKESTATIC
             case ExprKind.RAW_ARRAY_ALLOCATE => ExprKind.TRY_RAW_ARRAY_ALLOCATE
             case ExprKind.ALLOCATE =>
-                let ty = UInt32(Word(body, expr, 0))
+                let ty = ArenaPayloadType(body, expr)
                 if (ArenaOptKind(types, ty, TypeKind.TYPE_CLASS)) { ExprKind.TRY_ALLOCATE }
                 else if (HasGenerics(ty)) { ExprKind.INVALID }
                 else { kind }
@@ -1372,8 +1373,9 @@ private class ArenaClosureConversionPass {
         var current = lambda
         while (current != ARENA_INVALID_ID) {
             if (ArenaKind(body, current) == ExprKind.LAMBDA) {
-                inCFunc = inCFunc || !IsCJFunction(UInt32(Word(body, current, 0)))
-                scopes.add(Ids(body, ArenaSpan.Unpack(Word(body, current, 4))))
+                let payload = ArenaLambdaPayload(body, body.Payload(current))
+                inCFunc = inCFunc || !IsCJFunction(payload.signature)
+                scopes.add(Ids(body, payload.generics.span))
             }
             let block = body.ReadLink(current).parent
             current = body.ReadGroup(body.ReadBlock(block).group).ownerExpr
@@ -1595,7 +1597,7 @@ private class ArenaClosureConversionPass {
                 for (i in 0..body.FirstSuccessor(expr)) { valueType(body.Operand(expr, i)) }
                 let kind = ArenaKind(body, expr)
                 match (ArenaOpcodePayload(kind)) {
-                    case ArenaPayloadFormat.Type => record(UInt32(Word(body, expr, 0)))
+                    case ArenaPayloadFormat.Type => record(ArenaPayloadType(body, expr))
                     case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch | ArenaPayloadFormat.Intrinsic |
                         ArenaPayloadFormat.Instantiation =>
                         for (ty in Ids(body, ArenaSpan.Unpack(Word(body, expr, 0)))) { record(ty) }
@@ -2869,7 +2871,7 @@ private class ArenaClosureConversionPass {
             let format = ArenaOpcodePayload(kind)
             match (format) {
                 case ArenaPayloadFormat.Type =>
-                    let old = UInt32(Word(body, expr, 0))
+                    let old = ArenaPayloadType(body, expr)
                     let genericArray = kind == ExprKind.RAW_ARRAY_ALLOCATE || kind == ExprKind.TRY_RAW_ARRAY_ALLOCATE
                     let ty = ConvertType(old, concrete: !genericArray)
                     if (old != ty) {
@@ -2992,7 +2994,7 @@ private class ArenaClosureConversionPass {
         let isDispatch = Dispatch(kind)
         let argStart = if (isDispatch) { 2u32 } else { 1u32 }
         let hasClosureArg = HasClosureOperand(body, expr, argStart)
-        let thisType = UInt32(Word(body, expr, 1))
+        let thisType = ArenaCallPayload(body, body.Payload(expr)).receiver
         let isCgDispatch = isDispatch && thisType != ARENA_INVALID_ID && IsGenericBase(thisType)
         let result = body.ReadExpr(expr).result
         let actualRet = if (result != ARENA_INVALID_ID) { ValueType(body, result) } else { ARENA_INVALID_ID }
@@ -3244,7 +3246,7 @@ private class ArenaClosureConversionPass {
                             }
                         }
                         if (isDisp) {
-                            let thisType = UInt32(Word(body, expr, 1))
+                            let thisType = ArenaCallPayload(body, body.Payload(expr)).receiver
                             if (thisType != ARENA_INVALID_ID && (typeFlags[Int64(thisType)] & ccReconcileGeneric) != 0) {
                                 needsReconcile[id] = true
                                 return
@@ -3386,7 +3388,7 @@ private class ArenaClosureConversionPass {
                     }
                 case ExprKind.SPAWN | ExprKind.TRY_SPAWN =>
                     if (HasClosureOperand(body, expr, 0)) {
-                        let execute = UInt32(Word(body, expr, 0))
+                        let execute = ArenaSpawnClosure(body, body.Payload(expr))
                         if (execute != ARENA_INVALID_ID) {
                             let args = Args(types.ReadFunction(execute).signature)
                             CastArguments(body, expr, 0, args[0..args.size - 1])

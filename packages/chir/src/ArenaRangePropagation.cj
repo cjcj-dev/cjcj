@@ -40,7 +40,7 @@ func ArenaSetExprAnnotation(body: ChirFuncArena, e: ExprId, kind: UInt8, bits: U
 func ArenaVArrayTarget(body: ChirFuncArena, e: ExprId, check: (ValId, UInt64, UInt32) -> UInt32): UInt32 {
     let kind = ArenaKind(body, e)
     if (kind != ExprKind.INTRINSIC && kind != ExprKind.TRY_INTRINSIC) { return ARENA_INVALID_ID }
-    let intrinsic = ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(e), 1)))
+    let intrinsic = ArenaPayloadIntrinsic(body, e)
     if (intrinsic != IntrinsicKind.VARRAY_GET && intrinsic != IntrinsicKind.VARRAY_SET) { return ARENA_INVALID_ID }
     let start = if (intrinsic == IntrinsicKind.VARRAY_GET) { 1u32 } else { 2u32 }
     if (body.FirstSuccessor(e) <= start) { return ARENA_INVALID_ID }

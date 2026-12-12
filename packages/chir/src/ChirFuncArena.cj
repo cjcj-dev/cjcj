@@ -1148,9 +1148,9 @@ public class ChirFuncArena <: ChirArenaEditor {
         if (index == 1 && row.kind == UInt8(ExprKindIndex(ExprKind.INVOKE))) {
             let payload = Payload(id)
             if (payload.len >= 2) {
-                let oldType = UInt32(WordAt(payload, 1))
+                let oldType = ArenaCallPayload(this, payload).receiver
                 let replacement = ReadValue(value).typeId
-                let offset = payload.start + 1
+                let offset = payload.start + ARENA_CALL_RECEIVER
                 if (ArenaIsProvisionalId(oldType) || ArenaIsProvisionalId(replacement) ||
                     SparseGet(receiverUpdates, offset).isSome()) {
                     let updates = receiverUpdates ?? HashMap<UInt32, ArrayList<ChirTypeId>>()
@@ -1216,7 +1216,7 @@ public class ChirFuncArena <: ChirArenaEditor {
             case ArenaPayloadFormat.NamePath => TrackSpan(words, 0, true)
             case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch =>
                 TrackSpan(words, 0, false)
-                TrackWord(words, 1, false)
+                TrackWord(words, ARENA_CALL_RECEIVER, false)
             case ArenaPayloadFormat.Intrinsic | ArenaPayloadFormat.Instantiation => TrackSpan(words, 0, false)
             case ArenaPayloadFormat.Debug => TrackWord(words, 0, true)
             case ArenaPayloadFormat.Spawn => TrackWord(words, 1, true)
@@ -1328,8 +1328,8 @@ public class ChirFuncArena <: ChirArenaEditor {
         let kind = ArenaExprKind(Active(expr).kind)
         ArenaRequire(kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY, "expected an arena apply")
         let payload = Payload(expr)
-        extraData[payload.start + 1] = UInt64(typeId)
-        TrackWord(payload, 1, false)
+        extraData[payload.start + ARENA_CALL_RECEIVER] = UInt64(typeId)
+        TrackWord(payload, ARENA_CALL_RECEIVER, false)
     }
 
     func RedirectExit(expr: ExprId, target: BlockId): Unit {

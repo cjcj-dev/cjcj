@@ -474,7 +474,7 @@ public class ArenaFunctionInline {
             return false
         }
         let aggregateTy = body.ReadValue(msgRes).typeId
-        let allocTy = UInt32(body.WordAt(body.Payload(exprs[1]), 0))
+        let allocTy = ArenaPayloadType(body, exprs[1])
         if ((!ArenaOptKind(types, aggregateTy, TypeKind.TYPE_STRUCT) &&
             !ArenaOptKind(types, aggregateTy, TypeKind.TYPE_TUPLE)) ||
             !ArenaOptKind(types, allocTy, TypeKind.TYPE_CLASS) ||
@@ -496,12 +496,12 @@ public class ArenaFunctionInline {
         if (!hasMsg) { return false }
         for (call in [exprs[0], exprs[2]]) {
             if (ArenaValueTag(body.Operand(call, 0)) != ARENA_FUNCTION) { return false }
-            let payload = body.Payload(call)
-            let thisTy = UInt32(body.WordAt(payload, 1))
+            let payload = ArenaCallPayload(body, body.Payload(call))
+            let thisTy = payload.receiver
             if (thisTy != ARENA_INVALID_ID && ArenaIsGenericOrThisType(types, thisTy)) { return false }
-            let instArgs = ArenaSpan.Unpack(body.WordAt(payload, 0))
+            let instArgs = payload.typeArgs
             for (i in 0..instArgs.len) {
-                if (ArenaIsGenericOrThisType(types, body.IdAt(instArgs, i))) { return false }
+                if (ArenaIsGenericOrThisType(types, instArgs.At(body, i))) { return false }
             }
         }
         return true
@@ -812,18 +812,18 @@ class ArenaInlineExpansion {
 
     func Prepare(concreteBody!: Bool = false): Bool {
         let fn = types.ReadFunction(src.FunctionId())
-        let payload = dst.Payload(call)
+        let payload = ArenaCallPayload(dst, dst.Payload(call))
         let signature = types.ReadType(fn.signature)
         if (signature.argLen == 0 || (signature.flags & 1) != 0 ||
             ArenaOptKind(types, types.TypeArgument(fn.signature, signature.argLen - 1), TypeKind.TYPE_NOTHING)) {
             return false
         }
-        let args = ArenaSpan.Unpack(dst.WordAt(payload, 0))
+        let args = payload.typeArgs
         if (args.len != fn.genericParams.len) { return false }
         for (i in 0..args.len) {
-            bindings[types.DeclarationIdAt(fn.genericParams, i)] = dst.IdAt(args, i)
+            bindings[types.DeclarationIdAt(fn.genericParams, i)] = args.At(dst, i)
         }
-        var thisType = UInt32(dst.WordAt(payload, 1))
+        var thisType = payload.receiver
         if (thisType == ARENA_INVALID_ID && fn.owner != ARENA_INVALID_ID &&
             !ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.STATIC) &&
             source.paramLen > 0 && dataEnd > 1) {
@@ -883,13 +883,15 @@ class ArenaInlineExpansion {
             match (ArenaOpcodePayload(ArenaExprKind(src.ReadExpr(expr).kind))) {
                 case ArenaPayloadFormat.Type => RegisterType(UInt32(src.WordAt(span, 0)), thisType)
                 case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch =>
-                    RegisterType(UInt32(src.WordAt(span, 1)), thisType)
-                    RegisterTypeList(src.WordAt(span, 0), thisType)
+                    let call = ArenaCallPayload(src, span)
+                    RegisterType(call.receiver, thisType)
+                    RegisterTypeList(call.typeArgs, thisType)
                 case ArenaPayloadFormat.Intrinsic | ArenaPayloadFormat.Instantiation =>
-                    RegisterTypeList(src.WordAt(span, 0), thisType)
+                    RegisterTypeList(ArenaTypeArgs(src.WordAt(span, 0)), thisType)
                 case ArenaPayloadFormat.Lambda =>
-                    RegisterType(UInt32(src.WordAt(span, 0)), thisType)
-                    RegisterTypeList(src.WordAt(span, 4), thisType)
+                    let lambda = ArenaLambdaPayload(src, span)
+                    RegisterType(lambda.signature, thisType)
+                    RegisterTypeList(lambda.generics, thisType)
                 case _ => ()
             }
         }
@@ -913,9 +915,8 @@ class ArenaInlineExpansion {
         if (next != id) { bindings[id] = next }
     }
 
-    private func RegisterTypeList(word: UInt64, thisType: ChirTypeId): Unit {
-        let span = ArenaSpan.Unpack(word)
-        for (i in 0..span.len) { RegisterType(src.IdAt(span, i), thisType) }
+    private func RegisterTypeList(args: ArenaTypeArgs, thisType: ChirTypeId): Unit {
+        for (i in 0..args.len) { RegisterType(args.At(src, i), thisType) }
     }
 
     private func RegisterAnnotationTypes(span: ArenaSpan, thisType: ChirTypeId): Unit {
@@ -1140,7 +1141,7 @@ class ArenaInlineExpansion {
     }
 
     private func PreserveBoundsLocation(expr: ExprId): Unit {
-        let intrinsic = ArenaIntrinsicKind(UInt16(dst.WordAt(dst.Payload(expr), 1)))
+        let intrinsic = ArenaPayloadIntrinsic(dst, expr)
         let loc = dst.ReadExpr(expr).packedLoc
         let warning = CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING
         if ((intrinsic == IntrinsicKind.VARRAY_GET || intrinsic == IntrinsicKind.VARRAY_SET) && loc != 0 &&
@@ -1221,14 +1222,14 @@ class ArenaInlineExpansion {
                     if (ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.FOREIGN)) { return ExprKind.INVALID }
                 }
                 if (signature == ARENA_INVALID_ID || (types.ReadType(signature).flags & 2) != 0 ||
-                    body.WordAt(body.Payload(expr), 2) != 0) {
+                    ArenaCallPayload(body, body.Payload(expr)).isSuperCall) {
                     ExprKind.INVALID
                 }
                 else { ExprKind.TRY_APPLY }
             case ExprKind.INVOKE => ExprKind.TRY_INVOKE
             case ExprKind.INTRINSIC => ArenaInlineIntrinsicThrowingForm(body, expr)
             case ExprKind.ALLOCATE =>
-                let raw = UInt32(body.WordAt(body.Payload(expr), 0))
+                let raw = ArenaPayloadType(body, expr)
                 let allocated = if (substitute) { ArenaOptSubstitute(types, raw, bindings) } else { raw }
                 if (ArenaOptKind(types, allocated, TypeKind.TYPE_CLASS)) { ExprKind.TRY_ALLOCATE }
                 else if (ArenaOptKind(types, allocated, TypeKind.TYPE_THIS) || ArenaOptIsGenericRelated(types, allocated)) {
@@ -1274,7 +1275,7 @@ class ArenaInlineExpansion {
 }
 
 func ArenaInlineIntrinsicThrowingForm(body: ChirBodyReader, expr: ExprId): ExprKind {
-    return match (ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(expr), 1)))) {
+    return match (ArenaPayloadIntrinsic(body, expr)) {
         case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_SET | IntrinsicKind.VARRAY_GET |
             IntrinsicKind.VARRAY_SET |
             IntrinsicKind.ARRAY_ACQUIRE_RAW_DATA | IntrinsicKind.ARRAY_RELEASE_RAW_DATA => ExprKind.TRY_INTRINSIC

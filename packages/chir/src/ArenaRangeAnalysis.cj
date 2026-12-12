@@ -427,7 +427,7 @@ public class ArenaRangeAnalysis {
             }
             let privateCell = PrivateCell(body, methodTable, value, row)
             if (privateCell) {
-                let cellType = types.ReadType(UInt32(body.WordAt(body.Payload(row.defExpr), 0)))
+                let cellType = types.ReadType(ArenaPayloadType(body, row.defExpr))
                 num = ArenaNumber(cellType.kind, targetPtrBits: targetPtrBits)
                 if (names.IsArrayType(types, cellType)) { num = ArenaNumber(4); lengths[i] = true }
                 tracked[i] = num.width != 0 || num.IsFloat()

@@ -311,7 +311,7 @@ public class ArenaSmallOpts {
         if (allocate == ARENA_INVALID_ID || !OnlyUser(body, allocated, ctor)) { return false }
         let allocKind = ArenaExprKind(body.ReadExpr(allocate).kind)
         if (allocKind != ExprKind.ALLOCATE && allocKind != ExprKind.TRY_ALLOCATE) { return false }
-        let allocatedType = UInt32(body.WordAt(body.Payload(allocate), 0))
+        let allocatedType = ArenaPayloadType(body, allocate)
         if (types.ReadType(allocatedType).defId != row.owner) { return false }
         body.ReplaceUses(future, closure)
         DeleteOrBypass(body, ctor)
@@ -1067,7 +1067,7 @@ func ArenaOptProtectedValues(body: ChirBodyReader): HashSet<ValId> {
     for (id in 0..body.ExprCount()) {
         if (body.IsDeleted(id) || ArenaExprKind(body.ReadExpr(id).kind) != ExprKind.LAMBDA) { continue }
         let payload = body.Payload(id)
-        let declaration = UInt32(body.WordAt(payload, 6))
+        let declaration = ArenaLambdaPayload(body, payload).genericDecl
         if (declaration != ARENA_INVALID_ID) { values.add(body.ReadExpr(declaration).result) }
     }
     return values
@@ -1201,7 +1201,7 @@ private class ArenaDeadRegion {
         for (id in 0..body.ExprCount()) {
             if (!exprs[Int64(id)]) { continue }
             if (ArenaExprKind(body.ReadExpr(id).kind) == ExprKind.LAMBDA) {
-                let declaration = UInt32(body.WordAt(body.Payload(id), 6))
+                let declaration = ArenaLambdaPayload(body, body.Payload(id)).genericDecl
                 if (declaration != ARENA_INVALID_ID && !exprs[Int64(declaration)]) { return false }
             }
             for (i in 0..body.FirstSuccessor(id)) {

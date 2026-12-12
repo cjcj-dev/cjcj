@@ -81,8 +81,8 @@ class ColdBodyProjection {
         }
         for ((id, lambda) in lambdas) {
             let payload = body.Payload(id)
-            let host = UInt32(body.WordAt(payload, 5))
-            let generic = UInt32(body.WordAt(payload, 6))
+            let host = ArenaLambdaPayload(body, payload).defaultHost
+            let generic = ArenaLambdaPayload(body, payload).genericDecl
             if (host != ARENA_INVALID_ID) { lambda.SetParamDftValHostParam((ValueAt(host) as Parameter).getOrThrow()) }
             if (generic != ARENA_INVALID_ID) { lambda.SetGenericDecl(lambdas[generic]) }
         }
@@ -156,7 +156,7 @@ class ColdBodyProjection {
             ArrayList<Type>(Int64(span.len), { i => projection.Ty(body.IdAt(span, UInt32(i))) })
         }
         let call = { start: UInt32 =>
-            let receiver = UInt32(word(1))
+            let receiver = ArenaCallPayload(body, payload).receiver
             FuncCallContext(args: args(start), instTypeArgs: typeArgs(0),
                 thisType: if (receiver == ARENA_INVALID_ID) { None } else { Some(projection.Ty(receiver)) })
         }
@@ -217,12 +217,12 @@ class ColdBodyProjection {
                 expr
             case ExprKind.APPLY =>
                 let expr = Apply(arg(0), call(1), parent)
-                if (word(2) != 0) { expr.SetSuperCall() }
+                if (ArenaCallPayload(body, payload).isSuperCall) { expr.SetSuperCall() }
                 expr
             case ExprKind.TRY_APPLY => TryApply(arg(0), call(1), successor(0), successor(1), parent)
             case ExprKind.INVOKE | ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKE | ExprKind.TRY_INVOKESTATIC =>
                 let invoke = InvokeCallContext((arg(0) as Function).getOrThrow(), arg(1), call(2),
-                    overflowStrategy: ProjectOverflow(word(2)))
+                    overflowStrategy: ProjectOverflow(ArenaCallPayload(body, payload).overflow))
                 match (kind) {
                     case ExprKind.INVOKE => Invoke(invoke, parent)
                     case ExprKind.INVOKESTATIC => InvokeStatic(invoke, parent)
@@ -241,7 +241,7 @@ class ColdBodyProjection {
                     if (count == 1) { TrySpawn(arg(0), successor(0), successor(1), parent) }
                     else { TrySpawn(arg(0), arg(1), successor(0), successor(1), parent) }
                 }
-                if (let Some(closure) <- projection.funcs.get(UInt32(word(0)))) { spawnExpr.SetExecuteClosure(closure) }
+                if (let Some(closure) <- projection.funcs.get(ArenaSpawnClosure(body, payload))) { spawnExpr.SetExecuteClosure(closure) }
                 spawnExpr
             case ExprKind.LAMBDA => MakeLambda(id, args(0), typeArgs(4), parent)
             case ExprKind.TRY_NEG =>
@@ -263,17 +263,17 @@ class ColdBodyProjection {
     }
 
     private func MakeLambda(id: ExprId, captures: ArrayList<Value>, args: ArrayList<Type>, parent: Option<Block>): Lambda {
-        let span = body.Payload(id)
+        let payload = ArenaLambdaPayload(body, body.Payload(id))
         let group = body.IdAt(body.OwnedGroups(id), 0)
-        let signature = UInt32(body.WordAt(span, 0))
-        let flags = body.WordAt(span, 3)
+        let signature = payload.signature
+        let flags = payload.flags
         let lambda = if (signature == ARENA_INVALID_ID) {
             Lambda(captures, groups[group], parent)
         } else {
             let generics = ArrayList<GenericType>(args.size, { i => (args[i] as GenericType).getOrThrow() })
             let result = Lambda(projection.Sig(signature), parent, isLocalFunc: (flags & 1) != 0,
-                identifier: projection.Name(UInt32(body.WordAt(span, 1))),
-                srcCodeIdentifier: projection.Name(UInt32(body.WordAt(span, 2))), genericTypeParams: generics)
+                identifier: projection.Name(payload.identifier),
+                srcCodeIdentifier: projection.Name(payload.sourceName), genericTypeParams: generics)
             result.ConnectOperandsAndGroups()
             result.InitBody(groups[group])
             for (capture in captures) { result.AppendOperand(capture) }

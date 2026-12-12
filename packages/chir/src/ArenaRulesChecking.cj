@@ -824,7 +824,7 @@ public class ArenaRulesChecking {
             case ArenaRule.Bounds =>
                 let report = diag.DiagnoseRefactor(DiagKindRefactor.chir_idx_out_of_bounds, range)
                 let intrinsic = kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC
-                let first = if (intrinsic && ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(f.expr), 1))) ==
+                let first = if (intrinsic && ArenaPayloadIntrinsic(body, f.expr) ==
                     IntrinsicKind.VARRAY_GET) { 1u32 } else { 2u32 }
                 let num = ArenaNumberFor(body, body.Operand(f.expr, first + f.dimension), targetPtrBits: targetPtrBits)
                 report.AddMainHintArguments(ArenaBoundsHint(num, ArenaInterval(f.a, f.upper), f.b, f.dimension))
@@ -1047,7 +1047,7 @@ private func ArenaReceiver(body: ChirFuncArena, value: ValId): Bool {
             fn.kind != UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR))) ||
             ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.FOREIGN)) { return false }
         if (kind == ExprKind.LOAD) { return body.Operand(def, 0) == root.returnValue }
-        if (kind == ExprKind.INTRINSIC && ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(def), 1))) == IntrinsicKind.REGISTER_FINALIZER) {
+        if (kind == ExprKind.INTRINSIC && ArenaPayloadIntrinsic(body, def) == IntrinsicKind.REGISTER_FINALIZER) {
             v = body.Operand(def, 0)
             continue
         }
@@ -1170,7 +1170,7 @@ private class ArenaConstructorCheck {
                 if (ArenaValueTag(callee) == ARENA_FUNCTION) {
                     let called = owner.ReadValue(callee).meta
                     let row = pkg.typeArena.ReadFunction(called)
-                    if (owner.WordAt(owner.Payload(e), 2) != 0) {
+                    if (ArenaCallPayload(owner, owner.Payload(e)).isSuperCall) {
                         effects.add(ArenaFieldEffect(ArenaFieldOp.Super, id, e))
                     } else if (row.owner == fn.owner && ArenaConstructor(row) && owner.FirstSuccessor(e) > 1 &&
                         ArenaReceiver(owner, owner.Operand(e, 1))) { effects.add(ArenaFieldEffect(ArenaFieldOp.Delegate, id, e)) }

@@ -1,5 +1,7 @@
 package cjcj::chir
 
+// The wire format and CodeGen expose these 32-bit IDs. Keep packed storage
+// at that boundary and decode payload fields through domain-specific views.
 public type ExprId = UInt32
 public type ValId = UInt32
 public type BlockId = UInt32

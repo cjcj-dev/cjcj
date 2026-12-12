@@ -966,7 +966,7 @@ private class ArenaRegionMarker {
                 owners.add(captured)
             }
         }
-        let ty = UInt32(body.WordAt(body.Payload(expr), 0))
+        let ty = ArenaPayloadType(body, expr)
         return ArenaLocalMode(types, ty) != 0 && !IsInExclave(parent)
     }
 
@@ -987,9 +987,9 @@ private class ArenaRegionMarker {
         } else if (ArenaValueTag(callee) == ARENA_LOCAL) {
             let def = body.ReadValue(callee).defExpr
             if (def == ARENA_INVALID_ID || !IsLambda(def)) { return false }
-            let decl = UInt32(body.WordAt(body.Payload(def), 6))
+            let decl = ArenaLambdaPayload(body, body.Payload(def)).genericDecl
             let lambda = if (decl == ARENA_INVALID_ID) { def } else { decl }
-            let signature = UInt32(body.WordAt(body.Payload(lambda), 0))
+            let signature = ArenaLambdaPayload(body, body.Payload(lambda)).signature
             if (ArenaLocalMode(types, ArenaFuncResult(types, signature)) != 0) { return true }
             let params = body.LambdaParameters(lambda)
             for (i in 0..params.len) {

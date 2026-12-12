@@ -99,8 +99,8 @@ private class ChirGroupClone {
                     for (k in 0..src.OperandCount(expr)) { references.add(src.Operand(expr, k)) }
                     if (ArenaExprKind(row.kind) == ExprKind.LAMBDA) {
                         let payload = src.Payload(expr)
-                        references.add(UInt32(src.WordAt(payload, 5)))
-                        genericDecls.add(UInt32(src.WordAt(payload, 6)))
+                        references.add(ArenaLambdaPayload(src, payload).defaultHost)
+                        genericDecls.add(ArenaLambdaPayload(src, payload).genericDecl)
                     }
                     let children = src.OwnedGroups(expr)
                     for (k in 0..children.len) { pending.add(src.IdAt(children, k)) }

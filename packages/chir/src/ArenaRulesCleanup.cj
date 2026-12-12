@@ -177,7 +177,7 @@ private class NothingCleanup {
         for (expr in 0..body.ExprCount()) {
             if (body.IsDeleted(expr) || ArenaKind(body, expr) != ExprKind.LAMBDA) { continue }
             let payload = body.Payload(expr)
-            let decl = UInt32(body.WordAt(payload, 6))
+            let decl = ArenaLambdaPayload(body, payload).genericDecl
             if (decl != ARENA_INVALID_ID && body.IsDeleted(decl)) {
                 let words = Array<UInt64>(7, { i => body.WordAt(payload, UInt32(i)) })
                 words[6] = UInt64(ARENA_INVALID_ID)
@@ -359,7 +359,7 @@ private func SweepForInUnreachable(body: ChirFuncArena): Unit {
                 for (j in 0..body.OperandCount(expr)) { mark(body.Operand(expr, j)) }
                 let children = body.OwnedGroups(expr)
                 for (j in 0..children.len) { mark(body.ReadGroup(body.IdAt(children, j)).value) }
-                if (ArenaKind(body, expr) == ExprKind.LAMBDA) { markParent(UInt32(body.WordAt(body.Payload(expr), 6))) }
+                if (ArenaKind(body, expr) == ExprKind.LAMBDA) { markParent(ArenaLambdaPayload(body, body.Payload(expr)).genericDecl) }
                 expr = body.ReadLink(expr).next
             }
         } else { markParent(row.defExpr) }
