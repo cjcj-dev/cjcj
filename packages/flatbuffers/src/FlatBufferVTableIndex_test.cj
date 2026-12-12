@@ -4,10 +4,6 @@ import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
 
-private class IndexedTable <: Table {
-    public init(bytes: Array<UInt8>, pos: Int64) { super(bytes, pos) }
-}
-
 @Test
 class FlatBufferVTableIndexTest {
     @TestCase
@@ -34,8 +30,8 @@ class FlatBufferVTableIndexTest {
         builder.Finish(builder.EndTable())
 
         let bytes = builder.GetBufferArray()
-        let root = IndexedTable(bytes, Int64(ReadScalar<UInt32>(bytes, 0)))
-        let child = IndexedTable(bytes, root.GetPointer(4u16).getOrThrow())
+        let root = TableView(bytes, Int64(ReadScalar<UInt32>(bytes, 0)))
+        let child = TableView(bytes, root.GetPointer(4u16).getOrThrow())
         @Expect(child.GetField(4u16, 0i32), 22i32)
         @Expect(FlatBufferString(bytes, root.GetPointer(6u16).getOrThrow()).str(), value)
     }
@@ -62,11 +58,11 @@ class FlatBufferVTableIndexTest {
         builder.Finish(rootOffset)
 
         let bytes = builder.GetBufferArray()
-        let root = IndexedTable(bytes, Int64(ReadScalar<UInt32>(bytes, 0)))
-        let tables = Vector<Offset<IndexedTable>>(bytes, root.GetPointer(4u16).getOrThrow())
+        let root = TableView(bytes, Int64(ReadScalar<UInt32>(bytes, 0)))
+        let tables = Vector<Offset<TableView>>(bytes, root.GetPointer(4u16).getOrThrow())
         let vtables = Array<Int64>(4, repeat: 0)
         for (i in 0..4) {
-            let table = IndexedTable(bytes, tables.GetOffset(UInt32(i)))
+            let table = TableView(bytes, tables.GetOffset(UInt32(i)))
             @Expect(table.GetField(4u16, 0i32), 11i32)
             @Expect(table.GetField(6u16, 0i32), 22i32)
             vtables[i] = table.GetVTable()
@@ -95,7 +91,7 @@ class FlatBufferVTableIndexTest {
         builder.Finish(rootOffset)
 
         let bytes = builder.GetBufferArray()
-        let root = IndexedTable(bytes, Int64(ReadScalar<UInt32>(bytes, 0)))
+        let root = TableView(bytes, Int64(ReadScalar<UInt32>(bytes, 0)))
         @Expect(root.GetOptionalFieldOffset(130u16), 0u16)
         @Expect(FlatBufferString(bytes, root.GetPointer(4u16).getOrThrow()).str(), value)
     }

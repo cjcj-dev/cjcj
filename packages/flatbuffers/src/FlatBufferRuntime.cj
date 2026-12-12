@@ -204,14 +204,8 @@ public class IndirectHelper<T> {
 // flatbuffers/table.h:27-74. The C++ data_ pointer is represented by data and
 // pos; nullable result pointers are represented by Option<Int64> offsets into
 // the same byte array.
-public open class Table {
-    protected let data: Array<UInt8>
-    protected let pos: Int64
-
-    protected init(data: Array<UInt8>, pos: Int64) {
-        this.data = data
-        this.pos = pos
-    }
+public struct TableView {
+    public TableView(public let data: Array<UInt8>, public let pos: Int64) {}
 
     public func GetVTable(): Int64 {
         return pos - Int64(ReadScalar(data, pos, 0i32))
@@ -314,16 +308,67 @@ public open class Table {
     }
 }
 
+// Generated bindings inherit Table and initialize it with super(data, pos).
+// Keep their view inline and forward the typed reads without boxing scalars.
+public open class Table {
+    private let view: TableView
+
+    protected init(data: Array<UInt8>, pos: Int64) {
+        view = TableView(data, pos)
+    }
+
+    protected prop data: Array<UInt8> { get() { view.data } }
+    protected prop pos: Int64 { get() { view.pos } }
+
+    public func GetVTable(): Int64 { return view.GetVTable() }
+    public func GetOptionalFieldOffset(field: UInt16): UInt16 { return view.GetOptionalFieldOffset(field) }
+    public func GetPointer(field: UInt16): Option<Int64> { return view.GetPointer(field) }
+    public func GetStruct(field: UInt16): Option<Int64> { return view.GetStruct(field) }
+
+    public func GetField<T>(field: UInt16, defaultval: T): T { return view.GetField<T>(field, defaultval) }
+    public func GetField(field: UInt16, value: UInt8): UInt8 { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: Int8): Int8 { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: Bool): Bool { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: UInt16): UInt16 { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: Int16): Int16 { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: Float16): Float16 { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: UInt32): UInt32 { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: Int32): Int32 { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: Float32): Float32 { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: Rune): Rune { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: UInt64): UInt64 { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: Int64): Int64 { return view.GetField(field, value) }
+    public func GetField(field: UInt16, value: Float64): Float64 { return view.GetField(field, value) }
+
+    public func VerifyTableStart(verifier: VerifierTemplate): Bool {
+        return view.VerifyTableStart(verifier)
+    }
+
+    public func VerifyField<T>(verifier: VerifierTemplate, field: UInt16, align: Int64): Bool {
+        return view.VerifyField<T>(verifier, field, align)
+    }
+
+    public func VerifyFieldRequired<T>(verifier: VerifierTemplate, field: UInt16, align: Int64): Bool {
+        return view.VerifyFieldRequired<T>(verifier, field, align)
+    }
+
+    public func VerifyOffset(verifier: VerifierTemplate, field: UInt16): Bool {
+        return view.VerifyOffset(verifier, field)
+    }
+
+    public func VerifyOffsetRequired(verifier: VerifierTemplate, field: UInt16): Bool {
+        return view.VerifyOffsetRequired(verifier, field)
+    }
+
+    public func VerifyStructField(verifier: VerifierTemplate, field: UInt16, structSize: Int64, align: Int64): Bool {
+        return view.VerifyStructField(verifier, field, structSize, align)
+    }
+}
+
 // flatbuffers/vector.h:158-195,269-278. The C++ length_ address is represented
 // by pos; Data() is the first byte after its four-byte uoffset_t length.
-public open class Vector<T> {
-    public let data: Array<UInt8>
-    public let pos: Int64
-
-    public init(data: Array<UInt8>, pos: Int64) {
-        this.data = data
-        this.pos = pos
-    }
+public struct Vector<T> {
+    public Vector(public let data: Array<UInt8>, public let pos: Int64) {}
 
     public func size(): UInt32 {
         return EndianScalar(ReadScalar(data, pos, 0u32))
@@ -414,19 +459,12 @@ public open class Vector<T> {
     public func Data(): Int64 {
         return pos + 4
     }
-
-    private func element_stride(): Int64 {
-        return IndirectHelper<T>.element_stride()
-    }
 }
 
-// flatbuffers/string.h:25-28. The namespace-qualified C++ name
-// flatbuffers::String is flattened to avoid shadowing Cangjie's core String.
-public class FlatBufferString <: Vector<UInt8> {
-    public init(data: Array<UInt8>, pos: Int64) {
-        super(data, pos)
-    }
+// A FlatBuffers string is a byte vector whose length excludes the terminator.
+public type FlatBufferString = Vector<UInt8>
 
+extend Vector<UInt8> {
     public func str(): String {
         return String.fromUtf8(data[Data()..Data() + Int64(size())])
     }
@@ -704,7 +742,7 @@ public class VerifierTemplate {
 }
 
 // flatbuffers/table.h:117-162 verifier-facing Table methods.
-extend Table {
+extend TableView {
     public func VerifyTableStart(verifier: VerifierTemplate): Bool {
         return verifier.VerifyTableStart(pos)
     }
