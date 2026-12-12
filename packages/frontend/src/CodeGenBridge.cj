@@ -3,13 +3,9 @@ package cjcj::frontend
 import std.collection.*
 import std.sync.{Condition, Mutex}
 import cjcj::chir.{
-    ArenaAST2CHIR, ArenaAnnotationChecker, ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, ArenaCFFIFuncWrapper, ArenaClearMatchMetadata,
-    ArenaClearUnreachableMarkBlock, ArenaClosureConversion, ArenaConstEval, ArenaDevirtualization,
-    ArenaEraseDebugExpr, ArenaFunctionInline, ArenaInlinePolicy, ArenaLocalOptRunner, ArenaMarkClassHasInited,
-    ArenaNoHeapAllocChecker, ArenaNoSideEffectMarker, ArenaNoWriteBarrierRecChecker, ArenaNothingTypeExprElimination,
-    ArenaRangePropagation, ArenaReplaceSrcCodeImportedVal, ArenaRulesChecking,
-    ArenaRunConstantPropagation, ArenaSanitizerCoverage, ArenaSetMemRegion, ArenaSmallOpts, ArenaUpdateMemberVarPath,
-    ArenaVTable, ArenaBoxRecursionValueType, PrepareArenaCodeGenHandles, FuncId, ToCHIRPhaseIndex,
+    ArenaAST2CHIR, ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, ArenaClosureConversion, ArenaDevirtualization,
+    ArenaFunctionInline, ArenaInlinePolicy, ArenaLocalOptRunner, ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker,
+    ArenaRangePropagation, ArenaSmallOpts, PrepareArenaCodeGenHandles, FuncId, ToCHIRPhaseIndex,
     ChirArenaDeserializer, ChirArenaPrinter, ChirArenaSerializer, ChirArenaWirePackage, RebindArenaPipelineMetadata
 }
 import cjcj::chir.Attribute as ChirAttribute
@@ -17,7 +13,6 @@ import cjcj::chir.CHIRBuilder as ChirBuilder
 import cjcj::chir.CHIRType
 import cjcj::chir.CHIRTypeCache
 import cjcj::chir.ChirArenaPackage
-import cjcj::chir.BCHIR
 import cjcj::chir.CustomTypeDef as ChirCustomTypeDef
 import cjcj::chir.FuncKind as ChirFuncKind
 import cjcj::chir.Function as ChirFunction
@@ -38,7 +33,7 @@ import cjcj::codegen.GenPackageModules as CodegenGenPackageModules
 import cjcj::codegen.LLVMModuleHandle as LLVMModuleHandle
 import cjcj::codegen.SavePackageModule
 import cjcj::meta_transformation.TryRunCHIRMetaTransforms
-import cjcj::option.{OptimizationFlag, OSType}
+import cjcj::option.OptimizationFlag
 import cjcj::option.CandidateEmitCHIRPhase
 import cjcj::option.OutputMode
 import cjcj::option.TempFileInfo
@@ -49,7 +44,6 @@ import cjcj::utils.CJC_ASSERT
 import cjcj::utils.DEFAULT_PACKAGE_NAME
 import cjcj::utils.FileUtil
 import cjcj::utils.ProfileRecorder
-import cjcj::utils.REFLECT_PACKAGE_NAME
 import cjcj::utils.ReleasePhaseFreeHeap
 import cjcj::utils.{TaskQueue, TaskResult}
 
