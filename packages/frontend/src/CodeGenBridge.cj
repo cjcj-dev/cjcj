@@ -273,92 +273,18 @@ class ToCHIR {
             result
         } else { (lowered, declarations) }
 
-        try (recorder = ProfileRecorder("CHIR", "Canonicalization")) {
-            let definitions = cold.GetAllCustomTypeDef()
-            let vtables = ArenaVTable(arena, builder)
-            vtables.CreateDeclarationTables(definitions, UInt64(jobs))
-            vtables.UpdateOperatorVirFunc(cold)
-            vtables.CreateWrapperBodies(definitions, targetIsWin: options.target.os == OSType.WINDOWS,
-                incrementalKind: instance.kind, cache: instance.cachedInfo, currentWrappers: curVirtFuncWrapDep,
-                deletedWrappers: delVirtFuncWrapForIncr, jobs: jobs)
-            vtables.UpdateFuncCall(jobs: jobs)
-            DumpCHIRToFile(arena, "CreateVTable")
-
-            ArenaMarkClassHasInited().RunOnPackage(arena, jobs: jobs)
-            ArenaUpdateMemberVarPath().RunOnPackage(arena, jobs: jobs)
-            ArenaNoSideEffectMarker().RunOnPackage(arena, jobs: jobs)
-            ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: jobs)
-            ArenaSetMemRegion().RunOnPackage(arena, jobs: jobs)
-            DumpCHIRToFile(arena, "SetMemoryRegion")
-        }
-        DumpCHIRToFile(arena, "Canonicalization")
+        let dump = { stage: String => DumpCHIRToFile(arena, stage) }
+        let passes = arena.PassManager(cold, options, diag, jobs, dump)
+        passes.Canonicalize(instance.kind, instance.cachedInfo, curVirtFuncWrapDep, delVirtFuncWrapForIncr)
         if (options.emitCHIRPhase == CandidateEmitCHIRPhase.RAW) {
             EmitCHIR(outputPath, ArenaPhase5BWirePackage(arena), options.NeedDumpCHIR())
             instance.chirData.getOrThrow().SetArenaPackage(cold.GetName(), arena)
             return Some(cold)
         }
 
-        let mergeBlocks = !options.disableChirMergeBlocks && !options.enableCompileDebug && !options.enableCoverage
-        let optimize = options.IsCHIROptimizationLevelOverO2()
-        let eliminateFunctions = optimize && !options.enableCoverage && !options.enIncrementalCompilation &&
-            cold.GetName() != REFLECT_PACKAGE_NAME
-        let small = ArenaSmallOpts(arena, jobs: jobs)
-        try (recorder = ProfileRecorder("CHIR", "RulesChecking")) {
-            // Keep unreachable and match metadata live until diagnostics consume it.
-            if (!ArenaRulesChecking(diag).RunOnPackage(arena, jobs, options: options)) {
-                return None
-            }
-            ArenaClearUnreachableMarkBlock(arena, jobs)
-            if (mergeBlocks) { small.RunMergeBlocks() }
-            ArenaNothingTypeExprElimination(arena, jobs)
-            ArenaClearMatchMetadata(arena, jobs)
-            let pointerBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
-            small.RunRemoveUnreachableBlocks(pointerBits: pointerBits)
-            if (mergeBlocks) { small.RunMergeBlocks() }
-            if (eliminateFunctions) { small.RunUselessFuncElimination(compileExecutable: options.CompileExecutable()) }
-            if (optimize) { small.RunDeadCodeElimination() }
-            ArenaRunConstantPropagation(arena, jobs, opts: options)
-        }
-        DumpCHIRToFile(arena, "RulesChecking")
-        try (recorder = ProfileRecorder("CHIR", "CHIR Opt")) {
-            if (!RunArenaOptimization(arena, small, options, diag, jobs, mergeBlocks, eliminateFunctions,
-                { stage => DumpCHIRToFile(arena, stage) })) {
-                return None
-            }
-        }
-        DumpCHIRToFile(arena, "Optimization")
-        let recorder = ProfileRecorder("CHIR", "ClosureConversion")
-        let closure = try {
-            ArenaClosureConversion.RunOnPackage(arena, opts: options)
-        } finally {
-            recorder.close()
-        }
-        for (name in closure.changedRawMangles) { ccOutFuncsRawMangle.add(name) }
-        DumpCHIRToFile(arena, "ClosureConversion")
-        if (options.IsConstEvalEnabled() && !options.enIncrementalCompilation && options.commonPartCjos.isEmpty()) {
-            try (recorder = ProfileRecorder("CHIR", "ConstEval")) {
-                // Lowering records the first-run order independently of the runtime init guard.
-                ArenaConstEval(diag, opts: options, is32BitPointer: options.target.Is32BitPointer())
-                    .RunOnPackage(arena, ArrayList<BCHIR>(), initFuncs: Some(arena.initFuncsForConstVar.toArray()),
-                        skipWhenEmpty: true, jobs: jobs)
-            }
-        }
-        ArenaReplaceSrcCodeImportedVal().Run(arena, uselessClasses: closure.uselessClasses.toArray(),
-            uselessLambda: closure.uselessLambdas.toArray(), jobs: jobs,
-            keepForCodegen: optimize && !options.enIncrementalCompilation && !options.enableCompileDebug &&
-                !options.enableCoverage && !options.IsSancovOptionEnabled() && !options.IsLTOEnabled() &&
-                !options.IsObfuscationEnabled() && !options.disableBackendOpt && !options.target.IsWasm())
-        if (!ArenaAnnotationChecker(arena, diag).Run(jobs: jobs)) { return None }
-        if (options.IsSancovOptionEnabled()) {
-            try (recorder = ProfileRecorder("CHIR", "Sanitizer Coverage")) {
-                if (!ArenaSanitizerCoverage(options).RunOnPackage(arena, diag)) { return None }
-                DumpCHIRToFile(arena, "Sanitizer_Coverage")
-            }
-        }
-        ArenaEraseDebugExpr().RunOnPackage(arena, jobs: jobs)
-        DumpCHIRToFile(arena, "EraseUselessDebugExpr")
-        ArenaCFFIFuncWrapper().RunOnPackage(arena, jobs: jobs)
-        DumpCHIRToFile(arena, "CFFIFuncWrapper")
+        let effects = passes.Run(ccOutFuncsRawMangle, { small, mergeBlocks, eliminateFunctions =>
+            RunArenaOptimization(arena, small, options, diag, jobs, mergeBlocks, eliminateFunctions, dump)
+        }) ?? return None
         if (options.NeedDumpCHIRToScreen() || options.emitCHIRPhase == CandidateEmitCHIRPhase.OPT || options.saveTemps) {
             let wire = ArenaPhase5BWirePackage(arena, phase: Some(ToCHIRPhaseIndex(ToCHIRPhase.OPT)))
             if (options.NeedDumpCHIRToScreen()) { println(ChirArenaPrinter.PrintPackage(wire)) }
@@ -374,7 +300,6 @@ class ToCHIR {
             instance.chirData.getOrThrow().SetCodeGenHandles(cold.GetName(), PrepareArenaCodeGenHandles(arena, cold, builder))
         }
         if (options.enIncrementalCompilation) {
-            let effects = small.GetEffectMap()
             let effectMap = ChirOptEffectCHIRMap()
             let shells = HashMap<FuncId, ChirFunction>()
             for (fn in cold.GetGlobalFunctionsRef()) {
