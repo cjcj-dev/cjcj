@@ -28,6 +28,19 @@ extend IRBuilder2 {
         let kind = unsafe { LLVMGetTypeKind(aggregateType) }
         if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND) {
             CJC_ASSERT(unsafe { LLVMIsOpaqueStruct(aggregateType) } == 0)
+        }
+        if ((kind == BUILDER_LLVM_STRUCT_TYPE_KIND || kind == BUILDER_LLVM_ARRAY_TYPE_KIND) &&
+            !IsTypeContainsRef(aggregateType)) {
+            // Copy the whole layout, including nested arrays. Keep heap-derived
+            // addresses in AS1 so statepoint rewriting can relocate them.
+            let bytes = cgMod.GetTypeSize(aggregateType)
+            if (bytes != 0u64) {
+                let size = unsafe { LLVMConstInt(GetSizetLLVMType(), bytes, 0) }
+                CreateMemCpy(destination, 1u32, source, 1u32, size)
+            }
+            return
+        }
+        if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND) {
             let fieldCount = unsafe { LLVMCountStructElementTypes(aggregateType) }
             var index = 0u32
             while (index < fieldCount) {
@@ -41,18 +54,7 @@ extend IRBuilder2 {
             return
         }
         if (kind == BUILDER_LLVM_ARRAY_TYPE_KIND) {
-            let elementType = unsafe { LLVMGetElementType(aggregateType) }
-            let elementCount = unsafe { LLVMGetArrayLength(aggregateType) }
-            var index = 0u32
-            while (index < elementCount) {
-                let indices = ArrayList<LLVMValueRef>([GetInt32(0), GetInt32(Int64(index))])
-                let sourceElement = CreateInBoundsGEP(
-                    aggregateType, source, indices, name: "typed.copy.src.element")
-                let destinationElement = CreateInBoundsGEP(
-                    aggregateType, destination, indices, name: "typed.copy.dst.element")
-                CopyAggregateTyped(elementType, sourceElement, destinationElement, owner: owner, fresh: fresh)
-                index++
-            }
+            CopyReferenceArray(aggregateType, source, destination, owner, fresh)
             return
         }
         var leaf = LLVMNullValue()
@@ -80,9 +82,39 @@ extend IRBuilder2 {
         }
     }
 
-    // Keep managed addresses and unconstrained native aliases on the typed
-    // leaf path. This complete no-ref result copy has two distinct owners:
-    // a local entry alloca and the current function's typed noalias sret.
+    private func CopyReferenceArray(arrayType: LLVMTypeRef, source: LLVMValueRef, destination: LLVMValueRef,
+        owner: LLVMValueRef, fresh: Bool): Unit {
+        let elementType = unsafe { LLVMGetElementType(arrayType) }
+        let count = Int64(unsafe { LLVMGetArrayLength(arrayType) })
+        let copyElement = { index: LLVMValueRef =>
+            let indices = ArrayList<LLVMValueRef>([GetInt32(0), index])
+            let src = CreateInBoundsGEP(arrayType, source, indices, name: "typed.copy.src.element")
+            let dst = CreateInBoundsGEP(arrayType, destination, indices, name: "typed.copy.dst.element")
+            CopyAggregateTyped(elementType, src, dst, owner: owner, fresh: fresh)
+        }
+        // Only unroll leaves so nested arrays cannot multiply the IR size.
+        if (count <= 8 && unsafe { LLVMGetTypeKind(elementType) } == BUILDER_LLVM_POINTER_TYPE_KIND) {
+            for (index in 0..count) { copyElement(GetInt32(index)) }
+            return
+        }
+
+        // IsTypeContainsRef excludes empty arrays. A nested copy or a fresh
+        // slot's null check can move the insertion point to a new latch.
+        let preheader = GetInsertBlock()
+        let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(["typed.copy.body", "typed.copy.end"]))
+        CreateBr(blocks[0])
+        SetInsertPoint(blocks[0])
+        let index = CreatePHI(unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }, name: "typed.copy.index")
+        copyElement(index)
+        let next = CreateBinary(ExprKind.ADD, index, GetInt64(1))
+        AddIncoming(index, ArrayList<LLVMValueRef>([GetInt64(0), next]),
+            ArrayList<LLVMBasicBlockRef>([preheader, GetInsertBlock()]))
+        CreateCondBr(CreateICmp(LLVMIntPredicate.NE, next, GetInt64(count)), blocks[0], blocks[1])
+        SetInsertPoint(blocks[1])
+    }
+
+    // Reserve the native no-ref intrinsic for a local entry alloca copied
+    // into the current function's typed noalias sret.
     private func TryCopyNativeResultAggregate(aggregateType: LLVMTypeRef, source: LLVMValueRef,
         destination: LLVMValueRef): Bool {
         if (unsafe { LLVMGetTypeKind(aggregateType) } != BUILDER_LLVM_STRUCT_TYPE_KIND ||

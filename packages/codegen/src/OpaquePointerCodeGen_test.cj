@@ -979,6 +979,94 @@ class OpaquePointerCodeGenTest {
     }
 
     @TestCase
+    func largePrimitiveVArrayUsesOneCopyPerAggregate(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("primitive_varray_copy"))
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let word = unsafe { LLVMInt32TypeInContext(ctx.raw) }
+            let varray = b.context.GetVArrayTy(b.context.GetRuneTy(), 4096u64)
+            let array = CGType.GetOrCreate(module, varray).GetLLVMType()
+            let record = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([word, array]))
+            let fn = module.GetOrInsertFunction("copy_arrays",
+                CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                    ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx)])))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            ir.CopyNativeAggregate(array, ir.CreateEntryAlloca(array), ir.CreateEntryAlloca(array))
+            ir.CopyNativeAggregate(record, ir.CreateEntryAlloca(record), unsafe { LLVMGetParam(fn, 0u32) })
+            ir.CreateRetVoid()
+            let body = VerifiedIR(module).split("@copy_arrays(")[1].split("\n}")[0]
+            let instructions = body.split("\n").filter({ line => line.startsWith("  ") }).toArray()
+            @Expect(instructions.size <= 8)
+            let copies = instructions.filter({ line => line.contains("call void @llvm.memcpy.") }).toArray()
+            @Assert(copies.size, 2)
+            @Expect(copies[0].contains("memcpy.p0.p0.i64") && copies[0].contains("i64 16384,"))
+            @Expect(copies[1].contains("memcpy.p1.p0.i64") && copies[1].contains("i64 16388,"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func largeReferenceVArrayPreservesTypedWrites(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let objectDef = b.CreateClassDef("std.core", "Object")
+        let objectTy = c.GetClassTy(objectDef, ArrayList<Type>())
+        objectDef.SetType(objectTy)
+        c.SetObjectTy(Some(objectTy))
+        let varray = c.GetVArrayTy(c.GetRefTy(objectTy), 1024u64)
+        let module = Module(b, b.CreatePackage("reference_varray_copy"))
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let ref = CGType.GetRefType(ctx)
+            let record = CGType.GetOrCreate(module, varray).GetLayoutType()
+            let ptr = unsafe { LLVMPointerType(record, 0u32) }
+            let names = ["native_copy", "owned_copy", "fresh_copy"]
+            for (name in names) {
+                let destType = if (name == "native_copy") { ptr } else { ref }
+                let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                    ArrayList<LLVMTypeRef>([destType, ptr]))
+                let fn = module.GetOrInsertFunction(name, signature)
+                SetCangjieGC(fn)
+                ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+                let dest = unsafe { LLVMGetParam(fn, 0u32) }
+                let source = unsafe { LLVMGetParam(fn, 1u32) }
+                if (name == "native_copy") {
+                    ir.CopyNativeAggregate(record, source, dest)
+                } else {
+                    ir.CopyAggregateTyped(record, source, ir.GetPayloadFromObject(dest),
+                        owner: dest, fresh: name == "fresh_copy")
+                }
+                ir.CreateRetVoid()
+            }
+            let text = VerifiedIR(module)
+            for (name in names) {
+                let body = text.split("@${name}(")[1].split("\n}")[0]
+                let instructions = body.split("\n").filter({ line => line.startsWith("  ") }).toArray()
+                @Assert(instructions.size < 24)
+                @Expect(body.contains("phi i64") && body.contains(", 1024"))
+                @Expect(!body.contains("llvm.memcpy"))
+                @Expect(body.contains("icmp ne ptr addrspace(1)"), name == "fresh_copy")
+                let writes = instructions.filter({ line => line.contains("@llvm.cj.gcwrite.") }).toArray()
+                if (name == "native_copy") {
+                    @Expect(writes.size, 0)
+                    @Expect(body.contains("store ptr addrspace(1) %typed.copy.leaf, ptr %typed.copy.dst.element"))
+                } else {
+                    @Assert(writes.size, 1)
+                    @Expect(writes[0].contains("@llvm.cj.gcwrite.ref(ptr addrspace(1) %typed.copy.leaf, " +
+                        "ptr addrspace(1) %0, ptr addrspace(1) %typed.copy.dst.element, i32 1)"))
+                    @Expect(!body.contains("store ptr addrspace(1)"))
+                }
+            }
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func nativeCopyUsesSizeOverload(): Unit {
         let b = CHIRBuilder(CHIRContext())
         let module = Module(b, b.CreatePackage("opaque_copy"))
