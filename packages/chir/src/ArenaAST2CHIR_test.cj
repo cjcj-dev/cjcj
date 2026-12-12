@@ -197,6 +197,49 @@ func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): I
 @Test
 class ArenaAST2CHIRTest {
     @TestCase
+    func inlineSourceRequiresDirectDependencies(): Unit {
+        let f = ArenaASTFixture()
+        let leaf = f.Add("leaf", [f.Integer(1)], f.intTy)
+        let wrapper = f.Add("wrapper", [f.Call(leaf, f.intTy, [])], f.intTy)
+        let simple = f.Add("simple", [f.Integer(2)], f.intTy)
+        let builderType = ClassDecl()
+        builderType.fullPackageName = "pkgC"
+        let field = VarDecl()
+        field.fullPackageName = "pkgB"
+        field.SetTy(ClassTy("Builder", builderType, []))
+        let read = f.Add("read", [CreateRefExpr(field), f.Integer(3)], f.intTy)
+        let owner = ClassDecl()
+        owner.body = ClassBody()
+        let initialized = VarDecl()
+        initialized.initializer = f.Call(leaf, f.intTy, [])
+        owner.GetMemberDecls().add(initialized)
+        let ctor = f.Add("init", [], f.unitTy)
+        ctor.EnableAttr(AstAttr.CONSTRUCTOR)
+        ctor.outerDecl = owner
+        for (fn in [leaf, wrapper, simple, read, ctor]) {
+            fn.EnableAttr(AstAttr.IMPORTED)
+            fn.isInline = true
+            fn.fullPackageName = "pkgB"
+        }
+        leaf.fullPackageName = "pkgC"
+        let lower = { direct: Array<AstPackage> =>
+            let builder = CHIRBuilder(CHIRContext())
+            ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources,
+                directImportedPkgs: ArrayList<AstPackage>(direct), chirOptOverO2: true)
+        }
+        let indirect = lower([AstPackage("pkgB")])
+        @Expect(indirect.IsSrcCodeImportedGlobalDecl(simple))
+        @Expect(!indirect.IsSrcCodeImportedGlobalDecl(wrapper))
+        @Expect(!indirect.IsSrcCodeImportedGlobalDecl(read))
+        @Expect(!indirect.IsSrcCodeImportedGlobalDecl(ctor))
+        @Expect(!indirect.IsSrcCodeImportedGlobalDecl(leaf))
+        let direct = lower([AstPackage("pkgB"), AstPackage("pkgC")])
+        @Expect(direct.IsSrcCodeImportedGlobalDecl(wrapper))
+        @Expect(direct.IsSrcCodeImportedGlobalDecl(read))
+        @Expect(direct.IsSrcCodeImportedGlobalDecl(ctor))
+    }
+
+    @TestCase
     func preparedArkTSWrapperExecutesAsManagedFunction(): Unit {
         let f = ArenaASTFixture()
         let wrapper = f.Add("wrapper", [f.Integer(42)], f.intTy)

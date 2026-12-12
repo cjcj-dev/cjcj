@@ -7,7 +7,7 @@ import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
-import cjcj::ast.{MonoItem, TypeSubst}
+import cjcj::ast.{IsInstanceConstructor, MonoItem, NameReferenceExpr, TypeSubst}
 import cjcj::sema.TypeManager
 import cjcj::option.GlobalOptions
 import cjcj::option.OutputMode
@@ -58,7 +58,7 @@ import cjcj::ast.Walker as AstWalker
 import cjcj::ast.WildcardPattern as AstWildcardPattern
 import cjcj::ast.IsStaticInitializer as AstIsStaticInitializer
 import cjcj::incremental_compilation.{CompilationCache, IncreKind}
-import cjcj::utils.{ANNOTATION_VAR_POSTFIX, CJC_ABORT, CJC_ASSERT, FileUtil,
+import cjcj::utils.{ANNOTATION_VAR_POSTFIX, CJC_ABORT, CJC_ASSERT, CORE_PACKAGE_NAME, FileUtil,
     MAIN_INVOKE, ProfileRecorder, STATIC_INIT_VAR}
 
 class ArenaInitFileVars {
@@ -834,6 +834,7 @@ public class ArenaAST2CHIR {
     private let sourceManager: BasicSourceManager
     private let importedPackages: ArrayList<AstPackage>
     private let directImportedPackages: ArrayList<AstPackage>
+    private let inlinePackages = HashSet<String>([CORE_PACKAGE_NAME])
     private let clonedDecls: ArrayList<AstDecl>
     private let clonesOf: Option<(AstDecl) -> ArrayList<AstDecl>>
     private let overrideSrcFuncResolver: Option<(AstFuncDecl) -> Option<AstFuncDecl>>
@@ -915,6 +916,7 @@ public class ArenaAST2CHIR {
         this.sourceManager = sourceManager
         this.importedPackages = importedPkgs
         this.directImportedPackages = directImportedPkgs
+        for (pkg in directImportedPkgs) { inlinePackages.add(pkg.fullPackageName) }
         this.clonesOf = clonesOf
         this.clonedDecls = clonedDecls
         this.overrideSrcFuncResolver = overrideSrcFuncResolver
@@ -3530,6 +3532,47 @@ public class ArenaAST2CHIR {
         return decl.TestAttr(AstAttribute.IMPORTED) && !IsSrcImportedDecl(decl)
     }
 
+    private func IsIndirectImport(decl: AstDecl): Bool {
+        return !decl.fullPackageName.isEmpty() && !inlinePackages.contains(decl.fullPackageName)
+    }
+
+    private func IsInlineTypeAvailable(ty: AstTy, visited: HashSet<Int64>): Bool {
+        if (!visited.add(ty.objectId)) { return true }
+        if (let Some(decl) <- AstTy.GetDeclPtrOfTy(ty) && IsIndirectImport(decl)) { return false }
+        for (i in 0..ty.TypeArgCount()) {
+            if (!IsInlineTypeAvailable(ty.TypeArgAt(i), visited)) { return false }
+        }
+        return true
+    }
+
+    // Both CHIR and LLVM can inline an imported body. Keep a symbol-only declaration
+    // if the body would make the caller link against a dependency of the provider.
+    private func CanImportInlineBody(fn: AstFuncDecl, body: AstNode): Bool {
+        if (!inlinePackages.contains(fn.fullPackageName)) { return false }
+        let visited = HashSet<Int64>()
+        let walker = AstWalker(body, localVisits: true, visitPre: { node: AstNode =>
+            if (let Some(target) <- node.GetTarget() && IsIndirectImport(target)) { return AstVisitAction.STOP_NOW }
+            if (let Some(ty) <- node.GetTy() && !IsInlineTypeAvailable(ty, visited)) { return AstVisitAction.STOP_NOW }
+            if (let Some(ref) <- (node as NameReferenceExpr) && let Some(args) <- ref.GetInstantiationTypesOrNone()) {
+                for (arg in args) {
+                    if (!IsInlineTypeAvailable(arg, visited)) { return AstVisitAction.STOP_NOW }
+                }
+            }
+            AstVisitAction.WALK_CHILDREN
+        })
+        if (walker.Walk().isStopNow()) { return false }
+        // Constructor lowering inserts field initializers from outside the function body.
+        if (IsInstanceConstructor(fn) && (let Some(owner) <- fn.outerDecl)) {
+            for (member in owner.GetMemberDecls()) {
+                if (let Some(field) <- (member as AstVarDecl) && !field.TestAttr(AstAttribute.STATIC) &&
+                    (let Some(initializer) <- field.initializer) && walker.WalkNode(initializer).isStopNow()) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
     private func IsSrcImportedDecl(decl: AstDecl): Bool {
         if (!decl.TestAttr(AstAttribute.IMPORTED)) {
             return false
@@ -3541,7 +3584,7 @@ public class ArenaAST2CHIR {
             if (chirOptOverO2 && (funcDecl.isFrozen || funcDecl.isInline) &&
                 !funcDecl.TestAttr(AstAttribute.ABSTRACT) && (let Some(body) <- funcDecl.funcBody) &&
                 body.body.isSome()) {
-                return true
+                return CanImportInlineBody(funcDecl, body)
             }
         }
         if (let Some(varDecl) <- (decl as AstVarDecl)) {
