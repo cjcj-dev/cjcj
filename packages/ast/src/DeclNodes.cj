@@ -97,12 +97,10 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
         }
     }
 
-    private static let bodyAnnotationsArray = BodyField<Decl, Option<ArrayLit>>(
-        { node, value => node.storedAnnotationsArray = value })
     private var storedAnnotationsArray: Option<ArrayLit> = None
     public mut prop annotationsArray: Option<ArrayLit> {
-        get() { return bodyAnnotationsArray.Read(this, storedAnnotationsArray) }
-        set(value) { if (!bodyAnnotationsArray.Write(this, this, value)) { storedAnnotationsArray = value } }
+        get() { return storedAnnotationsArray }
+        set(value) { RequirePrivateBodySyntax(this); storedAnnotationsArray = value }
     }
     public var identifier: SrcIdentifier = SrcIdentifier()
     public var generic: Option<Generic> = None
@@ -203,7 +201,7 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     private static let bodyCheckFlag = BodyField<Decl, InheritanceVisitStatus>(
-        { node, value => node.storedCheckFlag = value }, index: 47)
+        { node, value => node.storedCheckFlag = value })
     private var storedCheckFlag: InheritanceVisitStatus = InheritanceVisitStatus.UNVISITED
     public mut prop checkFlag: InheritanceVisitStatus {
         get() { return bodyCheckFlag.Read(this, storedCheckFlag) }
@@ -463,7 +461,7 @@ public open class InheritableDecl <: Decl & Hashable & Equatable<InheritableDecl
 
 private func addInterfaceTyUnique(values: ArrayList<InterfaceTy>, ty: InterfaceTy): Unit {
     for (value in values) {
-        if (sameInterfaceTy(value, ty)) {
+        if (refEq(value, ty)) {
             return
         }
     }
@@ -483,10 +481,6 @@ private func insertInterfaceTyByName(values: ArrayList<InterfaceTy>, ty: Interfa
         idx++
     }
     values.add(ty)
-}
-
-private func sameInterfaceTy(left: InterfaceTy, right: InterfaceTy): Bool {
-    return Ptr<InterfaceTy>(left) == Ptr<InterfaceTy>(right)
 }
 
 private func sameInterfaceTyForStableOrder(left: InterfaceTy, right: InterfaceTy): Bool {
@@ -681,14 +675,20 @@ public class GenericParamDecl <: Decl {
 public open class VarDeclAbstract <: Decl {
     public var typeNode: Option<Type> = None
     public var colonPos: Position = INVALID_POSITION
-    private static let bodyInitializer = BodyField<VarDeclAbstract, Option<Expr>>(
-        { node, value => node.storedInitializer = value }, index: 48,
-        sema: ({ table, node => table.FindInitializer(node) }, { table, node, value => table.SetInitializer(node, value) }))
     private var storedInitializer: Option<Expr> = None
     func SetStoredInitializer(value: Option<Expr>): Unit { storedInitializer = value }
     public mut prop initializer: Option<Expr> {
-        get() { return bodyInitializer.Read(this, storedInitializer) }
-        set(value) { if (!bodyInitializer.Write(this, this, value)) { storedInitializer = value } }
+        get() {
+            if (let Some(table) <- ReadSemaTable()) { return table.FindInitializer(this) ?? storedInitializer }
+            return storedInitializer
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) { table.SetInitializer(this, value) }
+            else {
+                RequirePrivateBodySyntax(this)
+                storedInitializer = value
+            }
+        }
     }
     public var assignPos: Position = INVALID_POSITION
     public var isVar: Bool = false
@@ -823,12 +823,10 @@ public class FuncParamList <: Node {
     public let params: ArrayList<FuncParam> = ArrayList<FuncParam>(0)
     public var rightParenPos: Position = INVALID_POSITION
     public var variadicArgIndex: UInt64 = 0
-    private static let bodyHasVariableLenArg = BodyField<FuncParamList, Bool>(
-        { node, value => node.storedHasVariableLenArg = value })
     private var storedHasVariableLenArg: Bool = false
     public mut prop hasVariableLenArg: Bool {
-        get() { return bodyHasVariableLenArg.Read(this, storedHasVariableLenArg) }
-        set(value) { if (!bodyHasVariableLenArg.Write(this, this, value)) { storedHasVariableLenArg = value } }
+        get() { return storedHasVariableLenArg }
+        set(value) { RequirePrivateBodySyntax(this); storedHasVariableLenArg = value }
     }
 
     public init() {
@@ -855,7 +853,7 @@ public class FuncBody <: Node {
     public var doubleArrowPos: Position = INVALID_POSITION
     public var colonPos: Position = INVALID_POSITION
     private static let bodyRetType = BodyField<FuncBody, Option<Type>>(
-        { node, value => node.storedRetType = value }, index: 49)
+        { node, value => node.storedRetType = value })
     private var storedRetType: Option<Type> = None
     public mut prop retType: Option<Type> {
         get() { return bodyRetType.Read(this, storedRetType) }
@@ -864,7 +862,7 @@ public class FuncBody <: Node {
     public var body: Option<Block> = None
     public var generic: Option<Generic> = None
     private static let bodyFuncDecl = BodyField<FuncBody, Option<FuncDecl>>(
-        { node, value => node.storedFuncDecl = value }, index: 50)
+        { node, value => node.storedFuncDecl = value })
     private var storedFuncDecl: Option<FuncDecl> = None
     public mut prop funcDecl: Option<FuncDecl> {
         get() { return bodyFuncDecl.Read(this, storedFuncDecl) }
@@ -874,7 +872,7 @@ public class FuncBody <: Node {
         }
     }
     private static let bodyCapturedVars = BodyField<FuncBody, ArrayList<NameReferenceExpr>>(
-        { node, value => WriteBackBodyList(node.storedCapturedVars, value) }, index: 51)
+        { node, value => WriteBackBodyList(node.storedCapturedVars, value) })
     private let storedCapturedVars = ArrayList<NameReferenceExpr>(0)
     public prop capturedVars: ArrayList<NameReferenceExpr> {
         get() { return MutableCapturedVars() }
@@ -895,7 +893,7 @@ public class FuncBody <: Node {
     }
     public var outerFunc: Option<FuncBody> = None
     private static let bodyParentClassLike = BodyField<FuncBody, Option<ClassLikeDecl>>(
-        { node, value => node.storedParentClassLike = value }, index: 52)
+        { node, value => node.storedParentClassLike = value })
     private var storedParentClassLike: Option<ClassLikeDecl> = None
     public mut prop parentClassLike: Option<ClassLikeDecl> {
         get() { return bodyParentClassLike.Read(this, storedParentClassLike) }
@@ -905,7 +903,7 @@ public class FuncBody <: Node {
         }
     }
     private static let bodyParentStruct = BodyField<FuncBody, Option<StructDecl>>(
-        { node, value => node.storedParentStruct = value }, index: 53)
+        { node, value => node.storedParentStruct = value })
     private var storedParentStruct: Option<StructDecl> = None
     public mut prop parentStruct: Option<StructDecl> {
         get() { return bodyParentStruct.Read(this, storedParentStruct) }
@@ -915,7 +913,7 @@ public class FuncBody <: Node {
         }
     }
     private static let bodyParentEnum = BodyField<FuncBody, Option<EnumDecl>>(
-        { node, value => node.storedParentEnum = value }, index: 54)
+        { node, value => node.storedParentEnum = value })
     private var storedParentEnum: Option<EnumDecl> = None
     public mut prop parentEnum: Option<EnumDecl> {
         get() { return bodyParentEnum.Read(this, storedParentEnum) }
@@ -980,21 +978,17 @@ public class FuncDecl <: Decl {
     public var ownerFunc: Option<FuncDecl> = None
     public var propDecl: Option<PropDecl> = None
     public var overflowStrategy: OverflowStrategy = OverflowStrategy.NA
-    private static let bodyConstructorCall = BodyField<FuncDecl, ConstructorCall>(
-        { node, value => node.storedConstructorCall = value })
     private var storedConstructorCall: ConstructorCall = ConstructorCall.NONE
     public mut prop constructorCall: ConstructorCall {
-        get() { return bodyConstructorCall.Read(this, storedConstructorCall) }
-        set(value) { if (!bodyConstructorCall.Write(this, this, value)) { storedConstructorCall = value } }
+        get() { return storedConstructorCall }
+        set(value) { RequirePrivateBodySyntax(this); storedConstructorCall = value }
     }
     public var op: TokenKind = TokenKind.ILLEGAL
     public var variadicArgIndex: UInt64 = 0
-    private static let bodyHasVariableLenArg = BodyField<FuncDecl, Bool>(
-        { node, value => node.storedHasVariableLenArg = value })
     private var storedHasVariableLenArg: Bool = false
     public mut prop hasVariableLenArg: Bool {
-        get() { return bodyHasVariableLenArg.Read(this, storedHasVariableLenArg) }
-        set(value) { if (!bodyHasVariableLenArg.Write(this, this, value)) { storedHasVariableLenArg = value } }
+        get() { return storedHasVariableLenArg }
+        set(value) { RequirePrivateBodySyntax(this); storedHasVariableLenArg = value }
     }
     public var isConst: Bool = false
     public var isSetter: Bool = false

@@ -33,7 +33,7 @@ private func CompTyByNames(left: Ty, right: Ty): Bool {
             return CompNodeByPos(leftDeclValue, rightDeclValue)
         }
     }
-    return Ptr<Ty>(left) < Ptr<Ty>(right)
+    return left.objectId < right.objectId
 }
 
 private func stableTypeArgsString(values: ArrayList<Ty>, delimiter: String): String {
@@ -164,13 +164,9 @@ private func containsMatch(ty: Ty, pred: (Ty) -> Bool): Bool {
     return matchShallowArgs(ty, pred, 0) ?? anyTypeMatches(ty, HashSet<Int64>(), pred)
 }
 
-private func sameGenericArg(left: Ty, right: Ty): Bool {
-    return Ptr<Ty>(left) == Ptr<Ty>(right)
-}
-
 private func containsGenericArg(values: ArrayList<Ty>, ty: Ty): Bool {
     for (value in values) {
-        if (sameGenericArg(value, ty)) {
+        if (refEq(value, ty)) {
             return true
         }
     }
@@ -179,7 +175,7 @@ private func containsGenericArg(values: ArrayList<Ty>, ty: Ty): Bool {
 
 private func containsGenericCandidate(values: ArrayList<GenericsTy>, ty: GenericsTy): Bool {
     for (value in values) {
-        if (sameGenericArg(value, ty)) {
+        if (refEq(value, ty)) {
             return true
         }
     }
@@ -233,7 +229,7 @@ private func HashNominalTy(ty: Ty, declHash: Int64): Int64 {
     var out: Int64 = 0
     out = hashCombine(out, ty.name.hashCode())
     for (i in 0..ty.TypeArgCount()) {
-        out = hashCombine(out, Ptr<Ty>(ty.TypeArgAt(i)).hashCode())
+        out = hashCombine(out, ty.TypeArgAt(i).objectId.hashCode())
     }
     out = hashCombine(out, declHash)
     return out
@@ -765,7 +761,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public open func Hash(): Int64 {
-        return Ptr<Ty>(this).hashCode()
+        return this.objectId.hashCode()
     }
 
     public open operator func ==(right: Ty): Bool {
@@ -1075,7 +1071,7 @@ public class ArrayTy <: Ty {
     public override func Hash(): Int64 {
         var out: Int64 = 0
         if (!typeArgs.isEmpty()) {
-            out = hashCombine(out, Ptr<Ty>(typeArgs[0]).hashCode())
+            out = hashCombine(out, typeArgs[0].objectId.hashCode())
         }
         out = hashCombine(out, Int64(dims))
         return hashCombine(out, TypeKindIndex(TypeKind.TYPE_ARRAY))
@@ -1119,7 +1115,7 @@ public class VArrayTy <: Ty {
     public override func Hash(): Int64 {
         var out: Int64 = 0
         if (!typeArgs.isEmpty()) {
-            out = hashCombine(out, Ptr<Ty>(typeArgs[0]).hashCode())
+            out = hashCombine(out, typeArgs[0].objectId.hashCode())
         }
         out = hashCombine(out, size)
         return hashCombine(out, TypeKindIndex(TypeKind.TYPE_VARRAY))
@@ -1160,7 +1156,7 @@ public class PointerTy <: Ty {
     public override func Hash(): Int64 {
         var out: Int64 = 0
         if (!typeArgs.isEmpty()) {
-            out = hashCombine(out, Ptr<Ty>(typeArgs[0]).hashCode())
+            out = hashCombine(out, typeArgs[0].objectId.hashCode())
         }
         return hashCombine(out, TypeKindIndex(TypeKind.TYPE_POINTER))
     }
@@ -1211,7 +1207,7 @@ public class TupleTy <: Ty {
     public override func Hash(): Int64 {
         var out = hashCombine(0, boolHash(isClosureTy))
         for (typeArg in typeArgs) {
-            out = hashCombine(out, Ptr<Ty>(typeArg).hashCode())
+            out = hashCombine(out, typeArg.objectId.hashCode())
         }
         return hashCombine(out, TypeKindIndex(TypeKind.TYPE_TUPLE))
     }
@@ -1381,9 +1377,9 @@ public class FuncTy <: Ty {
     }
 
     public override func Hash(): Int64 {
-        var out = hashCombine(0, Ptr<Ty>(retTy).hashCode())
+        var out = hashCombine(0, retTy.objectId.hashCode())
         for (paramTy in paramTys) {
-            out = hashCombine(out, Ptr<Ty>(paramTy).hashCode())
+            out = hashCombine(out, paramTy.objectId.hashCode())
         }
         for (i in 0..paramModes.size) {
             if (paramModes[i] != ASTMode.NOT) { out = hashCombine(out, i * 3 + Int64(paramModes[i].WireValue())) }
@@ -1416,6 +1412,14 @@ public class FuncTy <: Ty {
     }
 }
 
+private func hashTypeSet(tys: ArrayList<Ty>, kind: TypeKind): Int64 {
+    let ids = Array<Int64>(tys.size, { i => tys[i].objectId })
+    sort(ids)
+    var out: Int64 = 0
+    for (id in ids) { out = hashCombine(out, id.hashCode()) }
+    return hashCombine(out, TypeKindIndex(kind))
+}
+
 public class UnionTy <: Ty {
     public let tys: ArrayList<Ty>
 
@@ -1435,16 +1439,7 @@ public class UnionTy <: Ty {
     }
 
     public override func Hash(): Int64 {
-        let orderedTys = ArrayList<Ptr<Ty>>()
-        for (ty in tys) {
-            orderedTys.add(Ptr<Ty>(ty))
-        }
-        sort(orderedTys, by: { left: Ptr<Ty>, right: Ptr<Ty> => left.compare(right) }, stable: true)
-        var out: Int64 = 0
-        for (ty in orderedTys) {
-            out = hashCombine(out, ty.hashCode())
-        }
-        return hashCombine(out, TypeKindIndex(TypeKind.TYPE_UNION))
+        return hashTypeSet(tys, TypeKind.TYPE_UNION)
     }
 
     public override operator func ==(right: Ty): Bool {
@@ -1489,16 +1484,7 @@ public class IntersectionTy <: Ty {
     }
 
     public override func Hash(): Int64 {
-        let orderedTys = ArrayList<Ptr<Ty>>()
-        for (ty in tys) {
-            orderedTys.add(Ptr<Ty>(ty))
-        }
-        sort(orderedTys, by: { left: Ptr<Ty>, right: Ptr<Ty> => left.compare(right) }, stable: true)
-        var out: Int64 = 0
-        for (ty in orderedTys) {
-            out = hashCombine(out, ty.hashCode())
-        }
-        return hashCombine(out, TypeKindIndex(TypeKind.TYPE_INTERSECTION))
+        return hashTypeSet(tys, TypeKind.TYPE_INTERSECTION)
     }
 
     public override operator func ==(right: Ty): Bool {

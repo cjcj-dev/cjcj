@@ -39,12 +39,10 @@ private func exprJoinFuncArgs(values: ArrayList<FuncArg>, delimiter: String): St
 }
 
 public open class Expr <: Node {
-    private static let bodyExpectedLocalMode = BodyField<Expr, Option<ASTMode>>(
-        { node, value => node.storedExpectedLocalMode = value }, index: 14)
     private var storedExpectedLocalMode: Option<ASTMode> = None
     public mut prop expectedLocalMode: Option<ASTMode> {
-        get() { return bodyExpectedLocalMode.Read(this, storedExpectedLocalMode) }
-        set(value) { if (!bodyExpectedLocalMode.Write(this, this, value)) { storedExpectedLocalMode = value } }
+        get() { return storedExpectedLocalMode }
+        set(value) { RequirePrivateBodySyntax(this); storedExpectedLocalMode = value }
     }
     private var storedDesugarExpr: Option<Expr> = None
     public mut prop desugarExpr: Option<Expr> {
@@ -57,12 +55,10 @@ public open class Expr <: Node {
             else { storedDesugarExpr = value }
         }
     }
-    private static let bodySourceExpr = BodyField<Expr, Option<Expr>>(
-        { node, value => node.storedSourceExpr = value }, index: 15)
     private var storedSourceExpr: Option<Expr> = None
     public mut prop sourceExpr: Option<Expr> {
-        get() { return bodySourceExpr.Read(this, storedSourceExpr) }
-        set(value) { if (!bodySourceExpr.Write(this, this, value)) { storedSourceExpr = value } }
+        get() { return storedSourceExpr }
+        set(value) { RequirePrivateBodySyntax(this); storedSourceExpr = value }
     }
     private var storedMapExpr: Option<Expr> = None
     public mut prop mapExpr: Option<Expr> {
@@ -88,7 +84,7 @@ public open class Expr <: Node {
     private static let bodyConstNumValue = BodyField<Expr, Option<ConstNumValue>>(
         { node, value =>
             synchronized(node.LazyFieldLock()) { node.constNumValueOpt.store(value) }
-        }, index: 16)
+        })
     private let constNumValueOpt = AtomicOptionReference<ConstNumValue>(None)
 
     private static func CopyConstNum(stored: Option<ConstNumValue>): Option<ConstNumValue> {
@@ -171,33 +167,25 @@ public open class Expr <: Node {
             synchronized(LazyFieldLock()) { constNumValueOpt.store(None) }
         }
     }
-    private static let bodyOverflowStrategy = BodyField<Expr, OverflowStrategy>(
-        { node, value => node.storedOverflowStrategy = value }, index: 17)
     private var storedOverflowStrategy: OverflowStrategy = OverflowStrategy.NA
     public mut prop overflowStrategy: OverflowStrategy {
-        get() { return bodyOverflowStrategy.Read(this, storedOverflowStrategy) }
-        set(value) { if (!bodyOverflowStrategy.Write(this, this, value)) { storedOverflowStrategy = value } }
+        get() { return storedOverflowStrategy }
+        set(value) { RequirePrivateBodySyntax(this); storedOverflowStrategy = value }
     }
-    private static let bodyIsConst = BodyField<Expr, Bool>(
-        { node, value => node.storedIsConst = value }, index: 18, sema: SemaFlagAccess(SemaFlag.isConst))
     private var storedIsConst: Bool = false
     public mut prop isConst: Bool {
-        get() { return bodyIsConst.Read(this, storedIsConst) }
-        set(value) { if (!bodyIsConst.Write(this, this, value)) { storedIsConst = value } }
+        get() { return ReadSemaFlag(SemaFlag.isConst, storedIsConst) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.isConst, value)) { storedIsConst = value } }
     }
-    private static let bodyIsBaseFunc = BodyField<Expr, Bool>(
-        { node, value => node.storedIsBaseFunc = value }, index: 19, sema: SemaFlagAccess(SemaFlag.isBaseFunc))
     private var storedIsBaseFunc: Bool = false
     public mut prop isBaseFunc: Bool {
-        get() { return bodyIsBaseFunc.Read(this, storedIsBaseFunc) }
-        set(value) { if (!bodyIsBaseFunc.Write(this, this, value)) { storedIsBaseFunc = value } }
+        get() { return ReadSemaFlag(SemaFlag.isBaseFunc, storedIsBaseFunc) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.isBaseFunc, value)) { storedIsBaseFunc = value } }
     }
-    private static let bodyIsInFlowExpr = BodyField<Expr, Bool>(
-        { node, value => node.storedIsInFlowExpr = value }, index: 62, sema: SemaFlagAccess(SemaFlag.isInFlowExpr))
     private var storedIsInFlowExpr: Bool = false
     public mut prop isInFlowExpr: Bool {
-        get() { return bodyIsInFlowExpr.Read(this, storedIsInFlowExpr) }
-        set(value) { if (!bodyIsInFlowExpr.Write(this, this, value)) { storedIsInFlowExpr = value } }
+        get() { return ReadSemaFlag(SemaFlag.isInFlowExpr, storedIsInFlowExpr) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.isInFlowExpr, value)) { storedIsInFlowExpr = value } }
     }
     public var hasSemi: Bool = false
     public var hasQuestSuffix: Bool = false
@@ -529,15 +517,16 @@ public class Handler {
     public mut prop commandResultTy: Option<Ty> {
         get() {
             if ((let Some(results) <- CurrentBodyResults()) &&
-                (let Some(edit) <- results.handlerResults.get(bodyId))) { return edit.value }
+                (let Some(edits) <- results.handlerResults) &&
+                (let Some((_, value)) <- edits.get(bodyId))) { return value }
             return storedCommandResultTy
         }
         set(value) {
             if ((let Some(results) <- CurrentBodyResults()) && bodyAllocation != results.allocation) {
                 let owner = commandPattern ?? throw ForeignBodyWriteException()
-                let offset = results.WriteOffset(owner)
-                if (offset < 0) { throw ForeignBodyWriteException() }
-                results.handlerResults[bodyId] = BodyReceiverEdit(offset, this, value)
+                if (results.WriteOffset(owner) < 0) { throw ForeignBodyWriteException() }
+                if (results.handlerResults.isNone()) { results.handlerResults = HandlerEdits(0) }
+                results.handlerResults.getOrThrow()[bodyId] = (this, value)
                 return
             }
             storedCommandResultTy = value
@@ -670,7 +659,7 @@ public class ResumeExpr <: Expr {
     public var throwingPos: Position = INVALID_POSITION
     public var throwingExpr: Option<Expr> = None
     private static let bodyEnclosing = BodyField<ResumeExpr, Option<Handler>>(
-        { node, value => node.storedEnclosing = value }, index: 20)
+        { node, value => node.storedEnclosing = value })
     private var storedEnclosing: Option<Handler> = None
     public mut prop enclosing: Option<Handler> {
         get() { return bodyEnclosing.Read(this, storedEnclosing) }
@@ -700,12 +689,10 @@ public class ResumeExpr <: Expr {
 public class ReturnExpr <: Expr {
     public var returnPos: Position = INVALID_POSITION
     public var expr: Option<Expr> = None
-    private static let bodyRefFuncBody = BodyField<ReturnExpr, Option<FuncBody>>(
-        { node, value => node.storedRefFuncBody = value }, index: 21)
     private var storedRefFuncBody: Option<FuncBody> = None
     public mut prop refFuncBody: Option<FuncBody> {
-        get() { return bodyRefFuncBody.Read(this, storedRefFuncBody) }
-        set(value) { if (!bodyRefFuncBody.Write(this, this, value)) { storedRefFuncBody = value } }
+        get() { return storedRefFuncBody }
+        set(value) { RequirePrivateBodySyntax(this); storedRefFuncBody = value }
     }
     public init() { super(ASTKind.RETURN_EXPR) }
 
@@ -725,7 +712,7 @@ public class ReturnExpr <: Expr {
 
 public class JumpExpr <: Expr {
     private static let bodyRefLoop = BodyField<JumpExpr, Option<Expr>>(
-        { node, value => node.storedRefLoop = value }, index: 22)
+        { node, value => node.storedRefLoop = value })
     private var storedRefLoop: Option<Expr> = None
     public mut prop refLoop: Option<Expr> {
         get() { return bodyRefLoop.Read(this, storedRefLoop) }
@@ -829,31 +816,25 @@ public class DoWhileExpr <: Expr {
 }
 
 public open class OverloadableExpr <: Expr {
-    private static let bodyOp = BodyField<OverloadableExpr, TokenKind>(
-        { node, value => node.storedOp = value }, index: 23)
     private var storedOp: TokenKind = TokenKind.ILLEGAL
     public mut prop op: TokenKind {
-        get() { return bodyOp.Read(this, storedOp) }
-        set(value) { if (!bodyOp.Write(this, this, value)) { storedOp = value } }
+        get() { return storedOp }
+        set(value) { RequirePrivateBodySyntax(this); storedOp = value }
     }
     public init(kind: ASTKind) { super(kind) }
 }
 
 public class AssignExpr <: OverloadableExpr {
-    private static let bodyLeftValue = BodyField<AssignExpr, Option<Expr>>(
-        { node, value => node.storedLeftValue = value }, index: 24)
     private var storedLeftValue: Option<Expr> = None
     public mut prop leftValue: Option<Expr> {
-        get() { return bodyLeftValue.Read(this, storedLeftValue) }
-        set(value) { if (!bodyLeftValue.Write(this, this, value)) { storedLeftValue = value } }
+        get() { return storedLeftValue }
+        set(value) { RequirePrivateBodySyntax(this); storedLeftValue = value }
     }
     public var assignPos: Position = INVALID_POSITION
-    private static let bodyRightExpr = BodyField<AssignExpr, Option<Expr>>(
-        { node, value => node.storedRightExpr = value }, index: 25)
     private var storedRightExpr: Option<Expr> = None
     public mut prop rightExpr: Option<Expr> {
-        get() { return bodyRightExpr.Read(this, storedRightExpr) }
-        set(value) { if (!bodyRightExpr.Write(this, this, value)) { storedRightExpr = value } }
+        get() { return storedRightExpr }
+        set(value) { RequirePrivateBodySyntax(this); storedRightExpr = value }
     }
     public var isCompound: Bool = false
     public init() { super(ASTKind.ASSIGN_EXPR) }
@@ -997,13 +978,11 @@ public class SubscriptExpr <: OverloadableExpr {
     public let indexExprs: ArrayList<Expr> = ArrayList<Expr>(0)
     public let commaPos: ArrayList<Position> = ArrayList<Position>(0)
     public var rightParenPos: Position = INVALID_POSITION
-    private static let bodyIsTupleAccess = BodyField<SubscriptExpr, Bool>(
-        { node, value => node.storedIsTupleAccess = value }, index: 26, sema: SemaFlagAccess(SemaFlag.isTupleAccess))
     private var storedIsTupleAccess: Bool = false
     func SetStoredIsTupleAccess(value: Bool): Unit { storedIsTupleAccess = value }
     public mut prop isTupleAccess: Bool {
-        get() { return bodyIsTupleAccess.Read(this, storedIsTupleAccess) }
-        set(value) { if (!bodyIsTupleAccess.Write(this, this, value)) { storedIsTupleAccess = value } }
+        get() { return ReadSemaFlag(SemaFlag.isTupleAccess, storedIsTupleAccess) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.isTupleAccess, value)) { storedIsTupleAccess = value } }
     }
 
     public init() {
@@ -1109,7 +1088,7 @@ extend LitConstKind <: Equatable<LitConstKind> {
 
 public class LitConstExpr <: Expr {
     private static let bodyRef = BodyField<LitConstExpr, Option<RefType>>(
-        { node, value => node.storedRef = value }, index: 27)
+        { node, value => node.storedRef = value })
     private var storedRef: Option<RefType> = None
     public mut prop ref: Option<RefType> {
         get() { return bodyRef.Read(this, storedRef) }
@@ -1270,16 +1249,21 @@ public class LitConstExpr <: Expr {
 
 public class FuncArg <: Node {
     private static let bodyCheckedMode = BodyField<FuncArg, Option<ASTMode>>(
-        { node, value => node.storedCheckedMode = value }, index: 28)
+        { node, value => node.storedCheckedMode = value })
     private var storedCheckedMode: Option<ASTMode> = None
     public mut prop checkedMode: Option<ASTMode> {
         get() { return bodyCheckedMode.Read(this, storedCheckedMode) }
-        set(value) { if (!bodyCheckedMode.Write(this, this, value)) { storedCheckedMode = value } }
+        set(value) {
+            // With local mode disabled, cache hits and argument checks both write None.
+            if (!bodyCheckedMode.Write(this, this, value, matchesStored: value == storedCheckedMode)) {
+                storedCheckedMode = value
+            }
+        }
     }
     public var name: SrcIdentifier = SrcIdentifier()
     public var colonPos: Position = INVALID_POSITION
     private static let bodyExpr = BodyField<FuncArg, Option<Expr>>(
-        { node, value => node.storedExpr = value }, index: 29)
+        { node, value => node.storedExpr = value })
     private var storedExpr: Option<Expr> = None
     public mut prop expr: Option<Expr> {
         get() { return bodyExpr.Read(this, storedExpr) }
@@ -1364,7 +1348,7 @@ extend CallKind <: Equatable<CallKind> {
 
 public class CallExpr <: Expr {
     private static let bodyBaseFunc = BodyField<CallExpr, Option<Expr>>(
-        { node, value => node.storedBaseFunc = value }, index: 30)
+        { node, value => node.storedBaseFunc = value })
     private var storedBaseFunc: Option<Expr> = None
     public mut prop baseFunc: Option<Expr> {
         get() { return bodyBaseFunc.Read(this, storedBaseFunc) }
@@ -1412,7 +1396,7 @@ public class CallExpr <: Expr {
     }
 
     private static let bodyDesugarArgs = BodyField<CallExpr, Option<ArrayList<Option<FuncArg>>>>(
-        { node, value => node.storedDesugarArgs = value }, index: 31)
+        { node, value => node.storedDesugarArgs = value })
     private var storedDesugarArgs: Option<ArrayList<Option<FuncArg>>> = None
     public mut prop desugarArgs: Option<ArrayList<Option<FuncArg>>> {
         get() { return bodyDesugarArgs.Read(this, storedDesugarArgs) }
@@ -1423,7 +1407,7 @@ public class CallExpr <: Expr {
             synchronized(node.LazyFieldLock()) {
                 node.storedDefaultArgs.store(ApplyBodyList(node.storedDefaultArgs.load(), value, cleared))
             }
-        }, index: 32)
+        })
     private let storedDefaultArgs = AtomicOptionReference<ArrayList<FuncArg>>(None)
     public prop defaultArgs: ArrayList<FuncArg> {
         get() {
@@ -1471,19 +1455,15 @@ public class CallExpr <: Expr {
         }
     }
 
-    private static let bodyNeedCheckToTokens = BodyField<CallExpr, Bool>(
-        { node, value => node.storedNeedCheckToTokens = value })
     private var storedNeedCheckToTokens: Bool = false
     public mut prop needCheckToTokens: Bool {
-        get() { return bodyNeedCheckToTokens.Read(this, storedNeedCheckToTokens) }
-        set(value) { if (!bodyNeedCheckToTokens.Write(this, this, value)) { storedNeedCheckToTokens = value } }
+        get() { return storedNeedCheckToTokens }
+        set(value) { RequirePrivateBodySyntax(this); storedNeedCheckToTokens = value }
     }
-    private static let bodySugarKind = BodyField<CallExpr, SugarKind>(
-        { node, value => node.storedSugarKind = value })
     private var storedSugarKind: SugarKind = SugarKind.NO_SUGAR
     public mut prop sugarKind: SugarKind {
-        get() { return bodySugarKind.Read(this, storedSugarKind) }
-        set(value) { if (!bodySugarKind.Write(this, this, value)) { storedSugarKind = value } }
+        get() { return storedSugarKind }
+        set(value) { RequirePrivateBodySyntax(this); storedSugarKind = value }
     }
 
     public init() {
@@ -1524,7 +1504,7 @@ public open class NameReferenceExpr <: Expr {
             synchronized(node.LazyFieldLock()) {
                 node.storedTypeArguments.store(ApplyBodyList(node.storedTypeArguments.load(), value, cleared))
             }
-        }, index: 33)
+        })
     private let storedTypeArguments = AtomicOptionReference<ArrayList<Type>>(None)
     public prop typeArguments: ArrayList<Type> {
         get() {
@@ -1588,7 +1568,7 @@ public open class NameReferenceExpr <: Expr {
                     if (let Some(info) <- table.GetNameRefInfo(this)) { return info.EnsureInstantiationTypes() }
                 } else {
                     let info = EditNameRef(table)
-                    let types = if (let Some(existing) <- info.GetStoredInstantiationTypes(table)) {
+                    let types = if (let Some(existing) <- info.GetStoredInstantiationTypes()) {
                         if (info.typesEdited) { return existing }
                         table.RememberTypeList(this, existing)
                         ArrayList<Ty>(existing.toArray())
@@ -1626,7 +1606,7 @@ public open class NameReferenceExpr <: Expr {
     public func GetInstantiationTypesOrNone(): Option<ArrayList<Ty>> {
         if (let Some(table) <- semaStorage) {
             if (table.CanRead(this) && (let Some(info) <- table.GetNameRefInfo(this))) {
-                return info.GetStoredInstantiationTypes(table)
+                return info.GetStoredInstantiationTypes()
             }
             return storedInstantiationTypes.load()
         }
@@ -1637,8 +1617,8 @@ public open class NameReferenceExpr <: Expr {
         if (let Some(table) <- semaStorage) {
             let info = EditNameRef(table)
             if (info.typesEdited || !table.IsBodyPhaseActive()) {
-                ClearBodyList(info.GetStoredInstantiationTypes(table))
-            } else if (let Some(original) <- info.GetStoredInstantiationTypes(table)) {
+                ClearBodyList(info.GetStoredInstantiationTypes())
+            } else if (let Some(original) <- info.GetStoredInstantiationTypes()) {
                 table.RememberTypeList(this, original)
             }
             table.SetNameRefInfo(this, info.WithTypes(None, cleared: true))
@@ -1665,73 +1645,69 @@ public open class NameReferenceExpr <: Expr {
     public prop instTys: ArrayList<Ty> {
         get() { return instantiationTypes }
     }
-    private static let bodyCallOrPattern = BodyField<NameReferenceExpr, Option<Node>>(
-        { node, value => node.storedCallOrPattern = value }, index: 34)
     private var storedCallOrPattern: Option<Node> = None
     public mut prop callOrPattern: Option<Node> {
         get() {
-            if (let Some(table) <- semaStorage) {
-                if (table.CanRead(this) && (let Some(info) <- table.GetNameRefInfo(this))) { return info.callOrPattern }
-                return storedCallOrPattern
+            if ((let Some(table) <- ReadSemaTable()) && (let Some(info) <- table.GetNameRefInfo(this))) {
+                return info.callOrPattern
             }
-            return bodyCallOrPattern.Read(this, storedCallOrPattern)
+            return storedCallOrPattern
         }
         set(value) {
             if (let Some(table) <- semaStorage) {
                 let info = EditNameRef(table)
                 table.SetNameRefInfo(this, info.WithFacts((value, info.matchedParentTy, info.aliasTarget)))
-            } else if (!bodyCallOrPattern.Write(this, this, value)) { storedCallOrPattern = value }
+            } else {
+                RequirePrivateBodySyntax(this)
+                storedCallOrPattern = value
+            }
         }
     }
-    private static let bodyMatchedParentTy = BodyField<NameReferenceExpr, Option<Ty>>(
-        { node, value => node.storedMatchedParentTy = value }, index: 35)
     private var storedMatchedParentTy: Option<Ty> = None
     public mut prop matchedParentTy: Option<Ty> {
         get() {
-            if (let Some(table) <- semaStorage) {
-                if (table.CanRead(this) && (let Some(info) <- table.GetNameRefInfo(this))) { return info.matchedParentTy }
-                return storedMatchedParentTy
+            if ((let Some(table) <- ReadSemaTable()) && (let Some(info) <- table.GetNameRefInfo(this))) {
+                return info.matchedParentTy
             }
-            return bodyMatchedParentTy.Read(this, storedMatchedParentTy)
+            return storedMatchedParentTy
         }
         set(value) {
             if (let Some(table) <- semaStorage) {
                 let info = EditNameRef(table)
                 table.SetNameRefInfo(this, info.WithFacts((info.callOrPattern, value, info.aliasTarget)))
-            } else if (!bodyMatchedParentTy.Write(this, this, value)) { storedMatchedParentTy = value }
+            } else {
+                RequirePrivateBodySyntax(this)
+                storedMatchedParentTy = value
+            }
         }
     }
-    private static let bodyAliasTarget = BodyField<NameReferenceExpr, Option<TypeAliasDecl>>(
-        { node, value => node.storedAliasTarget = value }, index: 36)
     private var storedAliasTarget: Option<TypeAliasDecl> = None
     public mut prop aliasTarget: Option<TypeAliasDecl> {
         get() {
-            if (let Some(table) <- semaStorage) {
-                if (table.CanRead(this) && (let Some(info) <- table.GetNameRefInfo(this))) { return info.aliasTarget }
-                return storedAliasTarget
+            if ((let Some(table) <- ReadSemaTable()) && (let Some(info) <- table.GetNameRefInfo(this))) {
+                return info.aliasTarget
             }
-            return bodyAliasTarget.Read(this, storedAliasTarget)
+            return storedAliasTarget
         }
         set(value) {
             if (let Some(table) <- semaStorage) {
                 let info = EditNameRef(table)
                 table.SetNameRefInfo(this, info.WithFacts((info.callOrPattern, info.matchedParentTy, value)))
-            } else if (!bodyAliasTarget.Write(this, this, value)) { storedAliasTarget = value }
+            } else {
+                RequirePrivateBodySyntax(this)
+                storedAliasTarget = value
+            }
         }
     }
-    private static let bodyIsAlone = BodyField<NameReferenceExpr, Bool>(
-        { node, value => node.storedIsAlone = value }, index: 37, sema: SemaFlagAccess(SemaFlag.isAlone))
     private var storedIsAlone: Bool = true
     public mut prop isAlone: Bool {
-        get() { return bodyIsAlone.Read(this, storedIsAlone) }
-        set(value) { if (!bodyIsAlone.Write(this, this, value)) { storedIsAlone = value } }
+        get() { return ReadSemaFlag(SemaFlag.isAlone, storedIsAlone) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.isAlone, value)) { storedIsAlone = value } }
     }
-    private static let bodyCompilerAddedTyArgs = BodyField<NameReferenceExpr, Bool>(
-        { node, value => node.storedCompilerAddedTyArgs = value }, sema: SemaFlagAccess(SemaFlag.compilerAddedTyArgs))
     private var storedCompilerAddedTyArgs: Bool = false
     public mut prop compilerAddedTyArgs: Bool {
-        get() { return bodyCompilerAddedTyArgs.Read(this, storedCompilerAddedTyArgs) }
-        set(value) { if (!bodyCompilerAddedTyArgs.Write(this, this, value)) { storedCompilerAddedTyArgs = value } }
+        get() { return ReadSemaFlag(SemaFlag.compilerAddedTyArgs, storedCompilerAddedTyArgs) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.compilerAddedTyArgs, value)) { storedCompilerAddedTyArgs = value } }
     }
 
     public init(kind: ASTKind) {
@@ -1765,26 +1741,24 @@ public open class NameReferenceExpr <: Expr {
 
 public class MemberAccess <: NameReferenceExpr {
     private static let bodyBaseExpr = BodyField<MemberAccess, Option<Expr>>(
-        { node, value => node.storedBaseExpr = value }, index: 38)
+        { node, value => node.storedBaseExpr = value })
     private var storedBaseExpr: Option<Expr> = None
     public mut prop baseExpr: Option<Expr> {
         get() { return bodyBaseExpr.Read(this, storedBaseExpr) }
         set(value) { if (!bodyBaseExpr.Write(this, this, value)) { storedBaseExpr = value } }
     }
     public var dotPos: Position = INVALID_POSITION
-    private static let bodyField = BodyField<MemberAccess, SrcIdentifier>(
-        { node, value => node.storedField = value }, index: 39)
     private var storedField: SrcIdentifier = SrcIdentifier()
     public mut prop field: SrcIdentifier {
-        get() { return bodyField.Read(this, storedField) }
-        set(value) { if (!bodyField.Write(this, this, value)) { storedField = value } }
+        get() { return storedField }
+        set(value) { RequirePrivateBodySyntax(this); storedField = value }
     }
     private static let bodyTargets = BodyField<MemberAccess, Option<ArrayList<Option<FuncDecl>>>>(
         { node, value, cleared =>
             synchronized(node.LazyFieldLock()) {
                 node.storedTargets.store(ApplyBodyList(node.storedTargets.load(), value, cleared))
             }
-        }, index: 40)
+        })
     private let storedTargets = AtomicOptionReference<ArrayList<Option<FuncDecl>>>(None)
     public prop targets: ArrayList<Option<FuncDecl>> {
         get() {
@@ -1849,7 +1823,7 @@ public class MemberAccess <: NameReferenceExpr {
             synchronized(node.LazyFieldLock()) {
                 node.storedFoundUpperBoundMap.store(ApplyBodyList(node.storedFoundUpperBoundMap.load(), value, cleared))
             }
-        }, index: 41)
+        })
     private let storedFoundUpperBoundMap = AtomicOptionReference<ArrayList<(Decl, ArrayList<Ty>)>>(None)
     public prop foundUpperBoundMap: ArrayList<(Decl, ArrayList<Ty>)> {
         get() {
@@ -1897,21 +1871,17 @@ public class MemberAccess <: NameReferenceExpr {
         }
     }
 
-    private static let bodyIsExposedAccess = BodyField<MemberAccess, Bool>(
-        { node, value => node.storedIsExposedAccess = value }, index: 61, sema: SemaFlagAccess(SemaFlag.isExposedAccess))
     private var storedIsExposedAccess: Bool = false
     func SetStoredIsExposedAccess(value: Bool): Unit { storedIsExposedAccess = value }
     public mut prop isExposedAccess: Bool {
-        get() { return bodyIsExposedAccess.Read(this, storedIsExposedAccess) }
-        set(value) { if (!bodyIsExposedAccess.Write(this, this, value)) { storedIsExposedAccess = value } }
+        get() { return ReadSemaFlag(SemaFlag.isExposedAccess, storedIsExposedAccess) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.isExposedAccess, value)) { storedIsExposedAccess = value } }
     }
-    private static let bodyIsPattern = BodyField<MemberAccess, Bool>(
-        { node, value => node.storedIsPattern = value }, sema: SemaFlagAccess(SemaFlag.isPattern))
     private var storedIsPattern: Bool = false
     func SetStoredIsPattern(value: Bool): Unit { storedIsPattern = value }
     public mut prop isPattern: Bool {
-        get() { return bodyIsPattern.Read(this, storedIsPattern) }
-        set(value) { if (!bodyIsPattern.Write(this, this, value)) { storedIsPattern = value } }
+        get() { return ReadSemaFlag(SemaFlag.isPattern, storedIsPattern) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.isPattern, value)) { storedIsPattern = value } }
     }
 
     public init() {
@@ -2057,7 +2027,7 @@ public class ArrayLit <: Expr {
     public let commaPosVector: ArrayList<Position> = ArrayList<Position>(0)
     public var rightSquarePos: Position = INVALID_POSITION
     private static let bodyInitFunc = BodyField<ArrayLit, Option<FuncDecl>>(
-        { node, value => node.storedInitFunc = value }, index: 42)
+        { node, value => node.storedInitFunc = value })
     private var storedInitFunc: Option<FuncDecl> = None
     public mut prop initFunc: Option<FuncDecl> {
         get() { return bodyInitFunc.Read(this, storedInitFunc) }
@@ -2083,7 +2053,7 @@ public class ArrayExpr <: Expr {
     public let commaPosVector: ArrayList<Position> = ArrayList<Position>(0)
     public var rightParenPos: Position = INVALID_POSITION
     private static let bodyInitFunc = BodyField<ArrayExpr, Option<FuncDecl>>(
-        { node, value => node.storedInitFunc = value }, index: 43)
+        { node, value => node.storedInitFunc = value })
     private var storedInitFunc: Option<FuncDecl> = None
     public mut prop initFunc: Option<FuncDecl> {
         get() { return bodyInitFunc.Read(this, storedInitFunc) }
@@ -2174,21 +2144,17 @@ public class RefExpr <: NameReferenceExpr {
             storedRef = value
         }
     }
-    private static let bodyIsThis = BodyField<RefExpr, Bool>(
-        { node, value => node.storedIsThis = value }, sema: SemaFlagAccess(SemaFlag.isThis))
     private var storedIsThis: Bool = false
     func SetStoredIsThis(value: Bool): Unit { storedIsThis = value }
     public mut prop isThis: Bool {
-        get() { return bodyIsThis.Read(this, storedIsThis) }
-        set(value) { if (!bodyIsThis.Write(this, this, value)) { storedIsThis = value } }
+        get() { return ReadSemaFlag(SemaFlag.isThis, storedIsThis) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.isThis, value)) { storedIsThis = value } }
     }
-    private static let bodyIsSuper = BodyField<RefExpr, Bool>(
-        { node, value => node.storedIsSuper = value }, sema: SemaFlagAccess(SemaFlag.isSuper))
     private var storedIsSuper: Bool = false
     func SetStoredIsSuper(value: Bool): Unit { storedIsSuper = value }
     public mut prop isSuper: Bool {
-        get() { return bodyIsSuper.Read(this, storedIsSuper) }
-        set(value) { if (!bodyIsSuper.Write(this, this, value)) { storedIsSuper = value } }
+        get() { return ReadSemaFlag(SemaFlag.isSuper, storedIsSuper) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.isSuper, value)) { storedIsSuper = value } }
     }
     public var isQuoteDollar: Bool = false
 

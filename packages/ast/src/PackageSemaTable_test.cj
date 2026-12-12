@@ -839,7 +839,7 @@ class PackageSemaTableTest {
         ctx.AssignPackageNodeIds(pkg)
         let nodes = ctx.GetPackageSemaNodes(pkg)
         let slots = Array<Int32>(nodes.size, repeat: PackageSemaTable.SERIAL_SLOT)
-        let table = ctx.AttachPackageSemaTable(nodes, slots, 0)
+        let _ = ctx.AttachPackageSemaTable(nodes, slots, 0)
 
         let sym = Symbol("rebound", node: firstOwner)
         firstOwner.symbol = Some(sym)

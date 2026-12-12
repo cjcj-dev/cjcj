@@ -112,7 +112,7 @@ public open class Node <: Hashable & Equatable<Node> {
     public var scopeName: String = ""
     public var exportId: String = ""
     private static let bodyCurFile = BodyField<Node, Option<File>>(
-        { node, value => node.storedCurFile = value }, index: 11)
+        { node, value => node.storedCurFile = value })
     private var storedCurFile: Option<File> = None
     public mut prop curFile: Option<File> {
         get() { return bodyCurFile.Read(this, storedCurFile) }
@@ -141,6 +141,23 @@ public open class Node <: Hashable & Equatable<Node> {
         let table = semaStorage ?? return None
         return if (table.CanRead(this)) { Some(table) } else { None }
     }
+
+    func ReadSemaFlag(flag: SemaFlag, stored: Bool): Bool {
+        if (let Some(table) <- ReadSemaTable()) { return table.FindFlag(this, flag) ?? stored }
+        return stored
+    }
+
+    // Parsed worker nodes publish through the table. Only private syntax
+    // can bypass the table during body checking.
+    func WriteSemaFlag(flag: SemaFlag, enabled: Bool): Bool {
+        if (let Some(table) <- semaStorage) {
+            table.SetFlag(this, flag, enabled)
+            return true
+        }
+        RequirePrivateBodySyntax(this)
+        return false
+    }
+
     public let astKind: ASTKind
     public let astKindIndex: UInt8
     public var isInMacroCall: Bool = false
@@ -249,9 +266,9 @@ public open class Node <: Hashable & Equatable<Node> {
 
     func StoredAttributeBits(): ASTAttributeBits { attributes }
 
-    private func AttributeBits(): ASTAttributeBits {
+    func AttributeBits(): ASTAttributeBits {
         if (let Some(table) <- semaStorage) {
-            return if (table.CanRead(this)) { table.GetAttrs(this).GetBits() } else { attributes }
+            return if (table.CanRead(this)) { table.GetAttributeBits(this) } else { attributes }
         }
         return attributes
     }
@@ -897,18 +914,13 @@ public class Reference {
         return Some(node)
     }
 
-    private static let bodyIdentifier = BodyField<Reference, SrcIdentifier>(
-        { ref, value => ref.storedIdentifier = value }, index: 12)
     private var storedIdentifier = SrcIdentifier()
     public mut prop identifier: SrcIdentifier {
-        get() {
-            if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- owner) &&
-                (let Some(value) <- bodyIdentifier.Find(results, node)) && IsAttachedTo(node)) { return value }
-            return storedIdentifier
-        }
+        get() { return storedIdentifier }
         set(value) {
-            if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- WriteOwner(results)) &&
-                bodyIdentifier.Write(results, this, node, value)) { return }
+            if ((let Some(results) <- CurrentBodyResults()) && allocation != results.allocation) {
+                throw ForeignBodyWriteException()
+            }
             storedIdentifier = value
         }
     }
@@ -936,7 +948,7 @@ public class Reference {
             synchronized(targetsLocks[Int64(ref.targetsStripe)]) {
                 ref.storedTargets.store(ApplyBodyList(ref.storedTargets.load(), value, cleared))
             }
-        }, index: 13)
+        })
     private let storedTargets = AtomicOptionReference<ArrayList<Option<Decl>>>(None)
     public prop targets: ArrayList<Option<Decl>> {
         get() {

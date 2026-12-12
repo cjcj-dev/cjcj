@@ -5,12 +5,6 @@ import std.collection.*
 public let LINUX_LINE_TERMINATOR_LENGTH: UInt8 = 1u8
 public let WINDOWS_LINE_TERMINATOR_LENGTH: UInt8 = 2u8
 
-@When[os != "Windows"]
-private let LIBSTDCXX_HASH_SEED: UInt64 = 0xc70f6907u64
-@When[os != "Windows"]
-private let LIBSTDCXX_HASH_MIX: UInt64 = 0xc6a4a7935bd1e995u64
-@When[os != "Windows"]
-private let LIBSTDCXX_HASH_SHIFT: UInt64 = 47u64
 @When[os == "Windows"]
 private let MSVC_HASH_OFFSET: UInt64 = 0xcbf29ce484222325u64
 @When[os == "Windows"]
@@ -25,50 +19,6 @@ public func repeatString(unit: String, count: Int64): String {
         builder.append(unit)
     }
     return builder.toString()
-}
-
-@When[os != "Windows"]
-private func loadUInt64LittleEndian(bytes: Array<UInt8>, start: Int64): UInt64 {
-    var value = 0u64
-    var idx = 0
-    while (idx < 8) {
-        value |= UInt64(bytes[start + idx]) << UInt64(idx * 8)
-        idx++
-    }
-    return value
-}
-
-@When[os != "Windows"]
-@OverflowWrapping
-func libStdCxxHashBytes(bytes: Array<UInt8>): UInt64 {
-    var remaining = bytes.size
-    var cursor = 0
-    var hash = LIBSTDCXX_HASH_SEED ^ (UInt64(remaining) * LIBSTDCXX_HASH_MIX)
-    while (remaining >= 8) {
-        var k = loadUInt64LittleEndian(bytes, cursor)
-        k *= LIBSTDCXX_HASH_MIX
-        k ^= k >> LIBSTDCXX_HASH_SHIFT
-        k *= LIBSTDCXX_HASH_MIX
-        hash ^= k
-        hash *= LIBSTDCXX_HASH_MIX
-        cursor += 8
-        remaining -= 8
-    }
-    let tailSize = remaining
-    var shift = 0u64
-    while (remaining > 0) {
-        hash ^= UInt64(bytes[cursor]) << shift
-        cursor++
-        shift += 8u64
-        remaining--
-    }
-    if (tailSize > 0) {
-        hash *= LIBSTDCXX_HASH_MIX
-    }
-    hash ^= hash >> LIBSTDCXX_HASH_SHIFT
-    hash *= LIBSTDCXX_HASH_MIX
-    hash ^= hash >> LIBSTDCXX_HASH_SHIFT
-    return hash
 }
 
 @When[os == "Windows"]

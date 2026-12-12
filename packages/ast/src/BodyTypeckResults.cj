@@ -7,7 +7,7 @@ private let parallelBodySemaActive = AtomicBool(false)
 private let bodySemaPhase = Mutex()
 private let activeBodyResults = ThreadLocal<BodyTypeckResults>()
 private let nextBodyAllocation = AtomicInt64(1)
-private let nextColdBodyField = AtomicInt64(63)
+private let nextBodyField = AtomicInt64(0)
 
 public class ForeignBodyWriteException <: Exception {
     public init() { super("parallel Sema write outside the active body") }
@@ -51,7 +51,7 @@ private func RequireBodyCommitPhase(): Unit {
 // when explicit walker IDs are reused.
 public class BodyWalkerScratch {
     private var walkerEpoch: Array<UInt32> = []
-    private var coldEditedMask: Array<UInt64> = []
+    private var coldEditedMask: Array<UInt32> = []
 
     public init() {}
 
@@ -64,9 +64,9 @@ public class BodyWalkerScratch {
         return walkerEpoch
     }
 
-    func PrepareColdEdits(count: Int64): Array<UInt64> {
+    func PrepareColdEdits(count: Int64): Array<UInt32> {
         if (coldEditedMask.size < count) {
-            coldEditedMask = Array<UInt64>(count, repeat: 0)
+            coldEditedMask = Array<UInt32>(count, repeat: 0)
         } else {
             for (i in 0..count) { coldEditedMask[i] = 0 }
         }
@@ -74,19 +74,8 @@ public class BodyWalkerScratch {
     }
 }
 
-private let bodyColdBit = 1u64 << 63
-
-struct BodyReceiverEdit<R, T> {
-    let offset: Int64
-    let receiver: R
-    let value: T
-
-    init(offset: Int64, receiver: R, value: T) {
-        this.offset = offset
-        this.receiver = receiver
-        this.value = value
-    }
-}
+type SymbolEdits = HashMap<SymbolId, (Symbol, Option<Decl>)>
+type HandlerEdits = HashMap<Int64, (Handler, Option<Ty>)>
 
 public class BodyTypeckResults {
     private let baseId: Int64
@@ -95,12 +84,11 @@ public class BodyTypeckResults {
     private let slot: Int32
     private let ownerSlotByNodeId: Array<Int32>
     let allocation = nextBodyAllocation.fetchAdd(1)
-    let editedMask: Array<UInt64>
+    let editedMask: Array<UInt32>
     private let walkerEpoch: Array<UInt32>
-    var hasAnyColdEdit = false
     let edits = HashMap<UInt64, BodyEdit>(0)
-    let symbolTargets = HashMap<SymbolId, BodyReceiverEdit<Symbol, Option<Decl>>>(0)
-    let handlerResults = HashMap<Int64, BodyReceiverEdit<Handler, Option<Ty>>>(0)
+    var symbolTargets: Option<SymbolEdits> = None
+    var handlerResults: Option<HandlerEdits> = None
     private var sealed = false
 
     public init(root: Node, baseId: Int64, count: Int64, slot: Int32, ownerSlotByNodeId: Array<Int32>,
@@ -164,7 +152,7 @@ public class BodyTypeckResults {
     }
 
     public func SealColdEdits(): Option<BodyTypeckDelta> {
-        if (edits.isEmpty() && symbolTargets.isEmpty() && handlerResults.isEmpty()) { return None }
+        if (edits.isEmpty() && symbolTargets.isNone() && handlerResults.isNone()) { return None }
         return Some(Seal())
     }
 
@@ -176,13 +164,13 @@ public class BodyTypeckResults {
 
 public class BodyTypeckDelta {
     private let edits: HashMap<UInt64, BodyEdit>
-    private let symbolTargets: HashMap<SymbolId, BodyReceiverEdit<Symbol, Option<Decl>>>
-    private let handlerResults: HashMap<Int64, BodyReceiverEdit<Handler, Option<Ty>>>
+    private let symbolTargets: Option<SymbolEdits>
+    private let handlerResults: Option<HandlerEdits>
     private var applied = false
 
     init(edits: HashMap<UInt64, BodyEdit>,
-        symbolTargets: HashMap<SymbolId, BodyReceiverEdit<Symbol, Option<Decl>>>,
-        handlerResults: HashMap<Int64, BodyReceiverEdit<Handler, Option<Ty>>>) {
+        symbolTargets: Option<SymbolEdits>,
+        handlerResults: Option<HandlerEdits>) {
         this.edits = edits
         this.symbolTargets = symbolTargets
         this.handlerResults = handlerResults
@@ -193,12 +181,14 @@ public class BodyTypeckDelta {
         if (applied) { throw IllegalStateException("body delta already applied") }
         applied = true
         for ((_, edit) in edits) { edit.Apply() }
-        for ((_, edit) in symbolTargets) { edit.receiver.target = edit.value }
-        for ((_, edit) in handlerResults) { edit.receiver.commandResultTy = edit.value }
+        if (let Some(targets) <- symbolTargets) {
+            for ((_, (symbol, target)) in targets) { symbol.target = target }
+        }
+        if (let Some(results) <- handlerResults) {
+            for ((_, (handler, ty)) in results) { handler.commandResultTy = ty }
+        }
     }
 }
-
-type SemaFieldAccess<T> = ((PackageSemaTable, Node) -> Option<T>, (PackageSemaTable, Node, T) -> Unit)
 
 func SameBodyReference<T>(first: Option<T>, second: Option<T>): Bool where T <: Object {
     if (let Some(left) <- first) {
@@ -206,10 +196,6 @@ func SameBodyReference<T>(first: Option<T>, second: Option<T>): Bool where T <: 
         return false
     }
     return second.isNone()
-}
-
-func SemaFlagAccess(flag: SemaFlag): SemaFieldAccess<Bool> {
-    return ({ table, node => table.FindFlag(node, flag) }, { table, node, enabled => table.SetFlag(node, flag, enabled) })
 }
 
 abstract class BodyEdit {
@@ -233,32 +219,27 @@ private class TypedBodyEdit<R, T> <: BodyEdit {
     }
 }
 
-// Hot descriptors have dedicated mask bits. All remaining descriptors share
-// bit 63 and retain unique sparse keys.
+// Static descriptors only cover syntax edits that can survive a worker check.
+// The mask is a fast negative lookup. Additional fields can share its last
+// bit because the sparse key always contains the full descriptor index.
 class BodyField<R, T> {
     private let index: UInt64
-    private let bit: UInt64
+    private let bit: UInt32
     private let store: (R, T, Bool) -> Unit
 
-    private let sema: Option<SemaFieldAccess<T>>
-
-    init(store: (R, T) -> Unit, index!: Int64 = -1, sema!: Option<SemaFieldAccess<T>> = None) {
-        this({ receiver, value, _ => store(receiver, value) }, index: index, sema: sema)
+    init(store: (R, T) -> Unit) {
+        this({ receiver, value, _ => store(receiver, value) })
     }
 
-    init(store: (R, T, Bool) -> Unit, index!: Int64 = -1, sema!: Option<SemaFieldAccess<T>> = None) {
-        this.sema = sema
-        this.index = UInt64(if (index >= 0) { index } else { nextColdBodyField.fetchAdd(1) })
-        bit = if (this.index < 63) { 1u64 << this.index } else { bodyColdBit }
+    init(store: (R, T, Bool) -> Unit) {
+        index = UInt64(nextBodyField.fetchAdd(1))
+        bit = 1u32 << min(index, 31u64)
         this.store = store
     }
 
     private func Key(offset: Int64): UInt64 { return (UInt64(offset) << 32) | index }
 
     func Read(node: Node, stored: T): T {
-        if ((let Some((read, _)) <- sema) && (let Some(table) <- node.semaStorage)) {
-            return if (table.CanRead(node)) { read(table, node) ?? stored } else { stored }
-        }
         if (node.astIdentity == 0) { return stored }
         if ((let Some(table) <- node.semaStorage) && !table.MayHaveColdEdit(node)) { return stored }
         let results = CurrentBodyResults() ?? return stored
@@ -266,13 +247,16 @@ class BodyField<R, T> {
     }
 
     func Find(results: BodyTypeckResults, node: Node): Option<T> {
-        if (bit == bodyColdBit && !results.hasAnyColdEdit) { return None }
         let offset = results.Offset(node)
-        if (offset < 0 || (results.editedMask[offset] & bit) == 0) { return None }
-        if (let Some(edit) <- results.edits.get(Key(offset))) {
-            return Some((edit as TypedBodyEdit<R, T>).getOrThrow().value)
-        }
-        return None
+        if (offset < 0) { return None }
+        let edit = Existing(results, offset) ?? return None
+        return Some(edit.value)
+    }
+
+    private func Existing(results: BodyTypeckResults, offset: Int64): Option<TypedBodyEdit<R, T>> {
+        if ((results.editedMask[offset] & bit) == 0) { return None }
+        let edit = results.edits.get(Key(offset)) ?? return None
+        return (edit as TypedBodyEdit<R, T>).getOrThrow()
     }
 
     private func Put(results: BodyTypeckResults, node: Node, offset: Int64, receiver: R, value: T): TypedBodyEdit<R, T> {
@@ -281,26 +265,16 @@ class BodyField<R, T> {
         results.edits[key] = edit
         results.editedMask[offset] |= bit
         if (let Some(table) <- node.semaStorage) { table.MarkColdEdit(node) }
-        if (bit == bodyColdBit) { results.hasAnyColdEdit = true }
         return edit
     }
 
-    func Write(receiver: R, node: Node, value: T): Bool {
-        if ((let Some((_, write)) <- sema) && (let Some(table) <- node.semaStorage)) {
-            write(table, node, value)
-            return true
-        }
+    func Write(receiver: R, node: Node, value: T, matchesStored!: Bool = false): Bool {
         let results = CurrentBodyResults() ?? return false
-        return Write(results, receiver, node, value)
-    }
-
-    func Write(results: BodyTypeckResults, receiver: R, node: Node, value: T): Bool {
         let offset = results.WriteOffset(node)
         if (offset < 0) { return false }
-        if (let Some(edit) <- results.edits.get(Key(offset))) {
-            let typed = (edit as TypedBodyEdit<R, T>).getOrThrow()
+        if (let Some(typed) <- Existing(results, offset)) {
             typed.value = value
-        } else {
+        } else if (!matchesStored) {
             Put(results, node, offset, receiver, value)
         }
         return true
@@ -311,8 +285,7 @@ class BodyField<R, T> {
     func Edit(results: BodyTypeckResults, receiver: R, node: Node, snapshot: () -> T, ensure: (T) -> T): Option<T> {
         let offset = results.WriteOffset(node)
         if (offset < 0) { return None }
-        if (let Some(edit) <- results.edits.get(Key(offset))) {
-            let typed = (edit as TypedBodyEdit<R, T>).getOrThrow()
+        if (let Some(typed) <- Existing(results, offset)) {
             typed.value = ensure(typed.value)
             return Some(typed.value)
         }
@@ -324,8 +297,7 @@ class BodyField<R, T> {
     func Clear(results: BodyTypeckResults, receiver: R, node: Node, empty: T, clear: (T) -> Unit): Bool {
         let offset = results.WriteOffset(node)
         if (offset < 0) { return false }
-        let edit = if (let Some(existing) <- results.edits.get(Key(offset))) {
-            let typed = (existing as TypedBodyEdit<R, T>).getOrThrow()
+        let edit = if (let Some(typed) <- Existing(results, offset)) {
             clear(typed.value)
             typed.value = empty
             typed

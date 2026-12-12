@@ -45,10 +45,7 @@ class SemaLazyValue<T> where T <: Object {
         this.lock = lock
     }
 
-    func Get(table!: Option<PackageSemaTable> = None): Option<T> {
-        let _ = table
-        return value.load()
-    }
+    func Get(): Option<T> { value.load() }
 
     func GetOrCreate(create: () -> T): T {
         if (let Some(existing) <- value.load()) { return existing }
@@ -73,8 +70,8 @@ private func NextNameRefLazyLock(): Mutex {
 
 public struct NameRefResolution {
     private let types: SemaLazyValue<ArrayList<Ty>>
-    func GetStoredInstantiationTypes(table: PackageSemaTable): Option<ArrayList<Ty>> {
-        return types.Get(table: table)
+    func GetStoredInstantiationTypes(): Option<ArrayList<Ty>> {
+        return types.Get()
     }
     let typesEdited: Bool
     let typesCleared: Bool
@@ -299,21 +296,22 @@ public class PackageSemaTable {
             throw IllegalArgumentException("Invalid package Sema layout")
         }
         this.ownerSlotByNodeId = ownerSlotByNodeId.clone()
-        slotSizes = Array<Int64>(Int64(slotCount), repeat: 0)
-        for (i in 0..nodeCount) {
+        let sizes = Array<Int64>(Int64(slotCount), repeat: 0)
+        attrs = Array<ASTAttributeBits>(nodeCount, { i =>
             let slot = ownerSlotByNodeId[i]
             if (Int64(ctx.GetNodeId(parsedNodes[i]).raw) != i || slot < SERIAL_SLOT || slot >= slotCount) {
                 throw IllegalArgumentException("Invalid package Sema layout at local ID ${i}")
             }
             if (slot != SERIAL_SLOT) {
-                if (slotSizes[Int64(slot)] > 0 && ownerSlotByNodeId[i - 1] != slot) {
+                if (sizes[Int64(slot)] > 0 && ownerSlotByNodeId[i - 1] != slot) {
                     throw IllegalArgumentException("Non-contiguous Sema body slot ${slot}")
                 }
-                slotSizes[Int64(slot)]++
+                sizes[Int64(slot)]++
             }
-        }
+            parsedNodes[i].AttributeBits()
+        })
+        slotSizes = sizes
         tys = Array<Option<Ty>>(nodeCount, repeat: None)
-        attrs = Array<ASTAttributeBits>(nodeCount, { i => parsedNodes[i].GetAttrs().GetBits() })
         resolvedModes = Array<UInt8>(nodeCount, repeat: UInt8.Max)
         flags = Array<UInt32>(nodeCount, repeat: 0)
         sparseFields = Array<UInt16>(nodeCount, repeat: 0)
@@ -345,7 +343,7 @@ public class PackageSemaTable {
                 let nameRefs = bucket.EnsureNameRefInfo()
                 for ((id, original) in retained) {
                     let info = nameRefs[id]
-                    let types = ApplyBodyList(Some(original), info.GetStoredInstantiationTypes(this), info.typesCleared)
+                    let types = ApplyBodyList(Some(original), info.GetStoredInstantiationTypes(), info.typesCleared)
                     nameRefs[id] = info.WithTypes(types)
                 }
                 bucket.retainedTypeLists = None
@@ -512,7 +510,8 @@ public class PackageSemaTable {
     }
 
     public func TestAttr(node: Node, attr: Attribute): Bool { AttrsAt(Index(node)).TestAttr(attr) }
-    public func GetAttrs(node: Node): AttributePack { AttributePack(AttrsAt(Index(node))) }
+    func GetAttributeBits(node: Node): ASTAttributeBits { AttrsAt(Index(node)) }
+    public func GetAttrs(node: Node): AttributePack { AttributePack(GetAttributeBits(node)) }
 
     func SetAttrs(node: Node, bits: ASTAttributeBits): Unit {
         StoreAttrs(WriteIndex(node), bits)
@@ -605,7 +604,7 @@ public class PackageSemaTable {
     public func GetConstNumValue(node: Node): Option<ConstNumValue> { FindConstNumValue(node) ?? None }
 
     func FindConstNumValue(node: Node): Option<Option<ConstNumValue>> {
-        return FindConstNumStorage(node).map { stored => stored.Get(table: this) }
+        return FindConstNumStorage(node).map { stored => stored.Get() }
     }
 
     func FindConstNumStorage(node: Node): Option<SemaLazyValue<ConstNumValue>> {
@@ -903,7 +902,7 @@ public class PackageSemaTable {
             if ((sparse & nameRefInfoBit) != 0u16) {
                 if ((let Some(map) <- bucket.nameRefInfo) && (let Some(info) <- map.get(key))) {
                     if (let Some(nre) <- (node as NameReferenceExpr)) {
-                        nre.SetStoredNameRefInfo(info.GetStoredInstantiationTypes(this),
+                        nre.SetStoredNameRefInfo(info.GetStoredInstantiationTypes(),
                             info.callOrPattern, info.matchedParentTy, info.aliasTarget)
                     }
                 }

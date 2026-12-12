@@ -29,14 +29,20 @@ public open class Type <: Node {
     public var typeParameterName: String = ""
     public var typeParameterNameIsRawId: Bool = false
     public var modal: Option<ASTModalInfo> = None
-    private static let bodyAliasTy = BodyField<Type, Option<Ty>>(
-        { node, value => node.storedAliasTy = value }, index: 44,
-        sema: ({ table, node => table.FindAliasTy(node) }, { table, node, value => table.SetAliasTy(node, value) }))
     private var storedAliasTy: Option<Ty> = Ty.GetInitialTy()
     func SetStoredAliasTy(value: Option<Ty>): Unit { storedAliasTy = value }
     public mut prop aliasTy: Option<Ty> {
-        get() { return bodyAliasTy.Read(this, storedAliasTy) }
-        set(value) { if (!bodyAliasTy.Write(this, this, value)) { storedAliasTy = value } }
+        get() {
+            if (let Some(table) <- ReadSemaTable()) { return table.FindAliasTy(this) ?? storedAliasTy }
+            return storedAliasTy
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) { table.SetAliasTy(this, value) }
+            else {
+                RequirePrivateBodySyntax(this)
+                storedAliasTy = value
+            }
+        }
     }
 
     public init() {
@@ -84,19 +90,10 @@ public class RefType <: Type {
         }
     }
     public var leftAnglePos: Position = INVALID_POSITION
-    private static let bodyTypeArguments = BodyField<RefType, Option<ArrayList<Type>>>(
-        { node, value, cleared =>
-            synchronized(node.LazyFieldLock()) {
-                node.storedTypeArguments.store(ApplyBodyList(node.storedTypeArguments.load(), value, cleared))
-            }
-        }, index: 45)
     private let storedTypeArguments = AtomicOptionReference<ArrayList<Type>>(None)
     public prop typeArguments: ArrayList<Type> {
         get() {
-            if ((let Some(results) <- CurrentBodyResults()) &&
-                (let Some(value) <- bodyTypeArguments.Edit(results, this, this,
-                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments.load()) } },
-                    EnsureBodyList<Type>))) { return value.getOrThrow() }
+            RequirePrivateBodySyntax(this)
             if (let Some(value) <- storedTypeArguments.load()) {
                 return value
             }
@@ -122,14 +119,11 @@ public class RefType <: Type {
     }
 
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
-        if ((let Some(results) <- CurrentBodyResults()) &&
-            (let Some(value) <- bodyTypeArguments.Find(results, this))) { return value }
         return storedTypeArguments.load()
     }
 
     public func ClearTypeArguments(): Unit {
-        if ((let Some(results) <- CurrentBodyResults()) &&
-            bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
+        RequirePrivateBodySyntax(this)
         synchronized(LazyFieldLock()) {
             let old = storedTypeArguments.load()
             storedTypeArguments.store(None)
@@ -278,19 +272,10 @@ public class QualifiedType <: Type {
     public var dotPos: Position = INVALID_POSITION
     public var field: SrcIdentifier = SrcIdentifier()
     public var leftAnglePos: Position = INVALID_POSITION
-    private static let bodyTypeArguments = BodyField<QualifiedType, Option<ArrayList<Type>>>(
-        { node, value, cleared =>
-            synchronized(node.LazyFieldLock()) {
-                node.storedTypeArguments.store(ApplyBodyList(node.storedTypeArguments.load(), value, cleared))
-            }
-        }, index: 46)
     private let storedTypeArguments = AtomicOptionReference<ArrayList<Type>>(None)
     public prop typeArguments: ArrayList<Type> {
         get() {
-            if ((let Some(results) <- CurrentBodyResults()) &&
-                (let Some(value) <- bodyTypeArguments.Edit(results, this, this,
-                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments.load()) } },
-                    EnsureBodyList<Type>))) { return value.getOrThrow() }
+            RequirePrivateBodySyntax(this)
             if (let Some(value) <- storedTypeArguments.load()) {
                 return value
             }
@@ -316,14 +301,11 @@ public class QualifiedType <: Type {
     }
 
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
-        if ((let Some(results) <- CurrentBodyResults()) &&
-            (let Some(value) <- bodyTypeArguments.Find(results, this))) { return value }
         return storedTypeArguments.load()
     }
 
     public func ClearTypeArguments(): Unit {
-        if ((let Some(results) <- CurrentBodyResults()) &&
-            bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
+        RequirePrivateBodySyntax(this)
         synchronized(LazyFieldLock()) {
             let old = storedTypeArguments.load()
             storedTypeArguments.store(None)

@@ -45,7 +45,7 @@ public struct CacheKey <: Hashable & Equatable<CacheKey> {
     }
 
     public operator func ==(right: CacheKey): Bool {
-        return sameTy(target, right.target) && isDesugared == right.isDesugared && diagKey == right.diagKey &&
+        return SameBodyReference(target, right.target) && isDesugared == right.isDesugared && diagKey == right.diagKey &&
             expectedMode == right.expectedMode
     }
 
@@ -63,19 +63,6 @@ public struct CacheKey <: Hashable & Equatable<CacheKey> {
             out = out ^ value.objectId.hashCode()
         }
         return out
-    }
-
-    private func sameTy(left: Option<Ty>, right: Option<Ty>): Bool {
-        if (let Some(l) <- left) {
-            if (let Some(r) <- right) {
-                return Ptr<Ty>(l) == Ptr<Ty>(r)
-            }
-            return false
-        }
-        if (let Some(_) <- right) {
-            return false
-        }
-        return true
     }
 }
 

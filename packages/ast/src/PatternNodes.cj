@@ -21,7 +21,7 @@ private func joinPatternTypeStrings(values: ArrayList<Type>, delimiter: String):
 
 public open class Pattern <: Node {
     private static let bodyCtxExpr = BodyField<Pattern, Option<Expr>>(
-        { node, value => node.storedCtxExpr = value }, index: 55)
+        { node, value => node.storedCtxExpr = value })
     private var storedCtxExpr: Option<Expr> = None
     public mut prop ctxExpr: Option<Expr> {
         get() { return bodyCtxExpr.Read(this, storedCtxExpr) }
@@ -54,7 +54,7 @@ public class InvalidPattern <: Pattern {
 public class ConstPattern <: Pattern {
     public var literal: Option<Expr> = None
     private static let bodyOperatorCallExpr = BodyField<ConstPattern, Option<CallExpr>>(
-        { node, value => node.storedOperatorCallExpr = value }, index: 56)
+        { node, value => node.storedOperatorCallExpr = value })
     private var storedOperatorCallExpr: Option<CallExpr> = None
     public mut prop operatorCallExpr: Option<CallExpr> {
         get() { return bodyOperatorCallExpr.Read(this, storedOperatorCallExpr) }
@@ -89,14 +89,20 @@ public class WildcardPattern <: Pattern {
 
 public class VarPattern <: Pattern {
     public var varDecl: Option<VarDecl> = None
-    private static let bodyDesugarExpr = BodyField<VarPattern, Option<Expr>>(
-        { node, value => node.storedDesugarExpr = value }, index: 57,
-        sema: ({ table, node => table.FindDesugarExpr(node) }, { table, node, value => table.SetDesugarExpr(node, value) }))
     private var storedDesugarExpr: Option<Expr> = None
     func SetStoredDesugarExpr(value: Option<Expr>): Unit { storedDesugarExpr = value }
     public mut prop desugarExpr: Option<Expr> {
-        get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
-        set(value) { if (!bodyDesugarExpr.Write(this, this, value)) { storedDesugarExpr = value } }
+        get() {
+            if (let Some(table) <- ReadSemaTable()) { return table.FindDesugarExpr(this) ?? storedDesugarExpr }
+            return storedDesugarExpr
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) { table.SetDesugarExpr(this, value) }
+            else {
+                RequirePrivateBodySyntax(this)
+                storedDesugarExpr = value
+            }
+        }
     }
 
     public init() {
@@ -166,31 +172,33 @@ public class TypePattern <: Pattern {
     public var pattern: Option<Pattern> = None
     public var colonPos: Position = INVALID_POSITION
     public var typeNode: Option<Type> = None
-    private static let bodyDesugarExpr = BodyField<TypePattern, Option<Expr>>(
-        { node, value => node.storedDesugarExpr = value }, index: 58,
-        sema: ({ table, node => table.FindDesugarExpr(node) }, { table, node, value => table.SetDesugarExpr(node, value) }))
     private var storedDesugarExpr: Option<Expr> = None
     func SetStoredDesugarExpr(value: Option<Expr>): Unit { storedDesugarExpr = value }
     public mut prop desugarExpr: Option<Expr> {
-        get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
-        set(value) { if (!bodyDesugarExpr.Write(this, this, value)) { storedDesugarExpr = value } }
+        get() {
+            if (let Some(table) <- ReadSemaTable()) { return table.FindDesugarExpr(this) ?? storedDesugarExpr }
+            return storedDesugarExpr
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) { table.SetDesugarExpr(this, value) }
+            else {
+                RequirePrivateBodySyntax(this)
+                storedDesugarExpr = value
+            }
+        }
     }
     public var desugarVarPattern: Option<VarPattern> = None
-    private static let bodyNeedRuntimeTypeCheck = BodyField<TypePattern, Bool>(
-        { node, value => node.storedNeedRuntimeTypeCheck = value }, index: 59, sema: SemaFlagAccess(SemaFlag.needRuntimeTypeCheck))
     private var storedNeedRuntimeTypeCheck: Bool = true
     func SetStoredNeedRuntimeTypeCheck(value: Bool): Unit { storedNeedRuntimeTypeCheck = value }
     public mut prop needRuntimeTypeCheck: Bool {
-        get() { return bodyNeedRuntimeTypeCheck.Read(this, storedNeedRuntimeTypeCheck) }
-        set(value) { if (!bodyNeedRuntimeTypeCheck.Write(this, this, value)) { storedNeedRuntimeTypeCheck = value } }
+        get() { return ReadSemaFlag(SemaFlag.needRuntimeTypeCheck, storedNeedRuntimeTypeCheck) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.needRuntimeTypeCheck, value)) { storedNeedRuntimeTypeCheck = value } }
     }
-    private static let bodyMatchBeforeRuntime = BodyField<TypePattern, Bool>(
-        { node, value => node.storedMatchBeforeRuntime = value }, sema: SemaFlagAccess(SemaFlag.matchBeforeRuntime))
     private var storedMatchBeforeRuntime: Bool = true
     func SetStoredMatchBeforeRuntime(value: Bool): Unit { storedMatchBeforeRuntime = value }
     public mut prop matchBeforeRuntime: Bool {
-        get() { return bodyMatchBeforeRuntime.Read(this, storedMatchBeforeRuntime) }
-        set(value) { if (!bodyMatchBeforeRuntime.Write(this, this, value)) { storedMatchBeforeRuntime = value } }
+        get() { return ReadSemaFlag(SemaFlag.matchBeforeRuntime, storedMatchBeforeRuntime) }
+        set(value) { if (!WriteSemaFlag(SemaFlag.matchBeforeRuntime, value)) { storedMatchBeforeRuntime = value } }
     }
 
     public init() {
@@ -254,7 +262,7 @@ public class EnumPattern <: Pattern {
 public class VarOrEnumPattern <: Pattern {
     public var identifier: SrcIdentifier = SrcIdentifier()
     private static let bodyPattern = BodyField<VarOrEnumPattern, Option<Pattern>>(
-        { node, value => node.storedPattern = value }, index: 60)
+        { node, value => node.storedPattern = value })
     private var storedPattern: Option<Pattern> = None
     public mut prop pattern: Option<Pattern> {
         get() { return bodyPattern.Read(this, storedPattern) }

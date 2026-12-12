@@ -8,6 +8,65 @@ import std.unittest.testmacro.*
 @Test
 public class BodyTypeckResultsStorageTest {
     @TestCase
+    public func unchangedArgumentModeStillChecksOwnershipAndResetsPriorEdits(): Unit {
+        let ctx = ASTContext(Package("modes"))
+        let arg = FuncArg()
+        let sibling = FuncArg()
+        ctx.AssignNodeId(arg)
+        ctx.AssignNodeId(sibling)
+        let results = BodyTypeckResults(arg, 0, 2, 0, [0i32, 1i32])
+        WithParallelBodySema({ =>
+            results.Run<Unit>({ =>
+                arg.checkedMode = None
+                @Expect(results.edits.isEmpty())
+                var rejected = false
+                try { sibling.checkedMode = None } catch (_: ForeignBodyWriteException) { rejected = true }
+                @Expect(rejected)
+                arg.checkedMode = Some(ASTMode.FULL)
+                @Expect(arg.checkedMode == Some(ASTMode.FULL))
+                arg.checkedMode = None
+                @Expect(arg.checkedMode.isNone())
+            })
+        })
+        results.ApplyToAST()
+        @Expect(arg.checkedMode.isNone())
+    }
+
+    @TestCase
+    public func workerCannotMutateForeignSyntaxOrTableFacts(): Unit {
+        let ctx = ASTContext(Package("ownership"))
+        let own = RefExpr()
+        let sibling = RefExpr()
+        let qualified = QualifiedType()
+        let nodes: Array<Node> = [own, sibling, qualified]
+        for (node in nodes) { ctx.AssignNodeId(node) }
+        let slots = [0i32, 1i32, 1i32]
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 2)
+        let results = BodyTypeckResults(own, 0, 1, 0, slots)
+        let writes: Array<() -> Unit> = [
+            { => sibling.sourceExpr = Some(own) },
+            { => sibling.ref.identifier = SrcIdentifier("changed") },
+            { => qualified.typeArguments.add(RefType()) },
+            { => sibling.isConst = true },
+            { => sibling.callOrPattern = Some(own) }
+        ]
+        table.RunBodyWorkers({ =>
+            try (guard = table.BeginSlotWrite(0)) {
+                results.Run<Unit>({ =>
+                    for (write in writes) {
+                        var rejected = false
+                        try { write() } catch (_: ForeignBodyWriteException) { rejected = true }
+                        @Expect(rejected)
+                    }
+                })
+            }
+        })
+        ctx.DetachPackageSemaTable(nodes)
+        @Expect(sibling.sourceExpr.isNone() && sibling.ref.identifier.Empty())
+        @Expect(!qualified.HasTypeArguments() && !sibling.isConst && sibling.callOrPattern.isNone())
+    }
+
+    @TestCase
     public func discardingColdEditsPreservesBackingListsAndWalkerMarks(): Unit {
         let pkg = Package("storage")
         let file = File()

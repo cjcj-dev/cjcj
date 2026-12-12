@@ -60,7 +60,8 @@ public class Symbol <: Identifiable {
                 return storedTarget
             }
             if ((let Some(results) <- CurrentBodyResults()) &&
-                (let Some(edit) <- results.symbolTargets.get(symbolId))) { return edit.value }
+                (let Some(edits) <- results.symbolTargets) &&
+                (let Some((_, value)) <- edits.get(symbolId))) { return value }
             return storedTarget
         }
         set(value) {
@@ -70,9 +71,9 @@ public class Symbol <: Identifiable {
                     table.SetSymbolBinding(owner, this, value)
                     return
                 }
-                let offset = results.WriteOffset(owner)
-                if (offset < 0) { throw ForeignBodyWriteException() }
-                results.symbolTargets[symbolId] = BodyReceiverEdit(offset, this, value)
+                if (results.WriteOffset(owner) < 0) { throw ForeignBodyWriteException() }
+                if (results.symbolTargets.isNone()) { results.symbolTargets = SymbolEdits(0) }
+                results.symbolTargets.getOrThrow()[symbolId] = (this, value)
                 return
             }
             if (!IsParallelBodySemaActive() && (let Some(owner) <- node) &&
