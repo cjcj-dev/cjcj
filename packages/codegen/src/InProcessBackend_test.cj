@@ -90,7 +90,6 @@ private func WithBackend(test: (String) -> Unit): Unit {
         CheckSuccess(InitInProcessLLVMBackend(["backend", "--cangjie-pipeline"]))
         test(root)
     } finally {
-        let _ = InitInProcessLLVMBackend(["backend"])
         let _ = removeIfExists(root, recursive: true)
     }
 }
@@ -287,17 +286,19 @@ class InProcessBackendTest {
     }
 
     @TestCase
-    func removingPipelineChangesStackMapFormat(): Unit {
+    func changingProcessOptionsCannotInvalidateStackMaps(): Unit {
         WithBackend({ root =>
             let obj = root + "/gc.o"
             let cfg = Config(0)
             CheckSuccess(Compile(cfg, obj))
             @Assert(Tool("llvm-objdump", ["-h", obj]).contains(".cjmetadata.stackmap "))
-            CheckSuccess(InitInProcessLLVMBackend(["backend"]))
+            let reference = File.readFrom(obj)
+            let (ok, message) = InitInProcessLLVMBackend(["backend"])
+            @Expect(!ok)
+            @Expect(message.contains("fixed at initialization"))
+            CheckSuccess(InitInProcessLLVMBackend(["backend", "--cangjie-pipeline"]))
             CheckSuccess(Compile(cfg, obj))
-            let sections = Tool("llvm-objdump", ["-h", obj])
-            @Expect(!sections.contains(".cjmetadata.stackmap "))
-            @Expect(sections.contains(".llvm_stackmaps "))
+            @Expect(File.readFrom(obj) == reference)
         })
     }
 

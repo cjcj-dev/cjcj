@@ -16,13 +16,16 @@ func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64): Bool {
         arch == ArchType.ARM32
     if (moduleCount <= 0 || !supported || opts.backend != BackendType.CJNATIVE || opts.IsLTOEnabled() || opts.saveTemps ||
         opts.NeedDumpIRToScreen() || opts.NeedDumpIRToFile() || opts.target.IsWasm() ||
-        opts.enIncrementalCompilation || opts.EnableSanitizer() || opts.IsSancovOptionEnabled() ||
+        opts.enIncrementalCompilation || opts.IsSancovOptionEnabled() ||
         !opts.optArg.isEmpty() || !opts.llcArg.isEmpty() || !opts.optPassOptions.isEmpty() ||
         opts.enablePgoInstrGen || opts.enablePgoInstrUse || opts.IsObfuscationEnabled() ||
         opts.outputMode == OutputMode.CJO || opts.outputMode == OutputMode.CHIR || opts.IsEmitCHIREnable()) {
         return false
     }
-    if (let Some(value) <- getVariable("CJCJ_INPROCESS_BACKEND")) { return value == "1" }
+    if (let Some(value) <- getVariable("CJCJ_INPROCESS_BACKEND")) {
+        if (value == "0") { return false }
+        if (value == "1") { return true }
+    }
     return (opts.compilePackage || !opts.srcFiles.isEmpty()) && !opts.compileCjd && !opts.compileMacroPackage &&
         !opts.IsCompilingCJMPSpecific() && opts.bcInputFiles.isEmpty() && !opts.IsCrossCompiling() &&
         !opts.enableCoverage && !opts.enableCompileDebug
@@ -33,6 +36,9 @@ func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
     // LLVM parses these process-wide flags once. Each module gets its target settings from cfg.
     let args = ArrayList<String>(["cjc"])
     OPTSetOptions({ option => args.add(option) }, opts)
+    // BackendOptions selects the IR pass. The late atomic instrumentation
+    // in LLVM's code generator also needs llc's separate switch.
+    if (opts.EnableTsan()) { args.add("-tsan") }
     if (!opts.enableCompileDebug && !opts.enableCoverage && opts.displayLineInfo) {
         args.add("-disable-debug-info-print")
     }
@@ -82,7 +88,19 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     let frontendGlobalOptions = DriverFrontendOptions(driver)
     compilerInvocation.globalOptions = frontendGlobalOptions
     let opts = driver.driverOptions
-    if (opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 && !opts.saveTemps &&
+    let inProcess = ShouldUseInProcessBackend(opts, 1)
+    let level = GetEffectiveOptimizationLevel(opts)
+    if (!inProcess && !opts.target.IsWasm() && !opts.target.Is32BitPointer() &&
+        (level == OptimizationLevel.O2 || level == OptimizationLevel.O3)) {
+        // Frontend SROA and InstCombine need CJ semantics even with external opt.
+        let (ok, message) = InitInProcessLLVMBackend(["cjc", "--cangjie-pipeline"])
+        if (!ok) {
+            eprintln("error: failed to initialize LLVM frontend passes: " + message)
+            return false
+        }
+    }
+    // In-process finalizers emit objects directly on the codegen task queue.
+    if (!inProcess && opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 && !opts.saveTemps &&
         opts.bcInputFiles.isEmpty() && !ConcurrencyBudget.Get().IsEnabled()) {
         let stream = CJNATIVEBackend(Job(), opts, driver)
         compilerInvocation.globalOptions.bitcodeReady = Some({ file: TempFileInfo => stream.StartBitcode(file) })

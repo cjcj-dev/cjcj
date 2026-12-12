@@ -141,12 +141,55 @@ class InProcessGateTest {
                 for (count in [1, 4]) {
                     removeVariable(key)
                     @Expect(ShouldUseInProcessBackend(opts, count))
-                    for (value in ["0", "true"]) {
-                        setVariable(key, value)
-                        @Expect(!ShouldUseInProcessBackend(opts, count))
-                    }
+                    setVariable(key, "true")
+                    @Expect(ShouldUseInProcessBackend(opts, count))
+                    setVariable(key, "0")
+                    @Expect(!ShouldUseInProcessBackend(opts, count))
                 }
             }
+        } finally {
+            if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
+        }
+    }
+
+    @TestCase
+    func emptyBatchDoesNotInitializeOrPublish(): Unit {
+        let driver = Driver(Array<String>(), DiagnosticEngine())
+        driver.driverOptions.srcFiles.add("main.cj")
+        driver.driverOptions.host = HostTripleInfo()
+        driver.driverOptions.target = HostTripleInfo()
+        let opts = DriverFrontendOptions(driver, initBackend: { _ => (false, "unexpected initialization") })
+        opts.PrepareFinalizedBitcode(0)
+        @Expect(!opts.FinalizedStreamFailed())
+        @Expect(opts.GetInProcessBackendConfig().isNone())
+        @Expect(driver.streamObjects.isEmpty())
+    }
+
+    @TestCase
+    func sanitizerPassesAndCodegenOptions(): Unit {
+        let key = "CJCJ_INPROCESS_BACKEND"
+        let previous = getVariable(key)
+        try {
+            removeVariable(key)
+            let opts = singleSourceOptions()
+            opts.optimizationLevel = OptimizationLevel.O2
+            opts.sanitizerType = SanitizerType.THREAD
+            @Expect(ShouldUseInProcessBackend(opts, 8))
+            let thread = BuildInProcessBackendConfig(opts)
+            @Expect(thread.passes, "default<O2>,tsan")
+            for (flag in ["-cj-tsan=true", "-tsan-instrument-atomics=false", "--cj-tsan-support-for-mutexopt", "-tsan"]) {
+                @Expect(thread.clArgs.contains(flag))
+            }
+            opts.sanitizerType = SanitizerType.ADDRESS
+            @Expect(ShouldUseInProcessBackend(opts, 8))
+            let address = BuildInProcessBackendConfig(opts)
+            @Expect(address.passes, "default<O2>,asan-module")
+            @Expect(address.clArgs.contains("-cj-asan=true") && !address.clArgs.contains("-tsan"))
+            opts.sanitizerType = SanitizerType.HWADDRESS
+            @Expect(ShouldUseInProcessBackend(opts, 8))
+            let hardware = BuildInProcessBackendConfig(opts)
+            @Expect(hardware.passes, "default<O2>,hwasan")
+            @Expect(hardware.clArgs.contains("-cj-hwasan=true") && hardware.features.contains("+tagged-globals"))
         } finally {
             if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
         }
@@ -172,9 +215,6 @@ class InProcessGateTest {
                 { o => o.dumpIR = true; o.dumpToScreen = false },
                 { o => o.dumpIR = true; o.dumpToScreen = true },
                 { o => o.codegenDebugMode = true },
-                { o => o.sanitizerType = SanitizerType.ADDRESS },
-                { o => o.sanitizerType = SanitizerType.THREAD },
-                { o => o.sanitizerType = SanitizerType.HWADDRESS },
                 { o => o.sancovOption.traceCmp = true },
                 { o => o.target.arch = ArchType.WASM32 },
                 { o => o.enIncrementalCompilation = true },

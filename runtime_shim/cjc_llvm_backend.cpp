@@ -1,11 +1,13 @@
 // In-process LLVM optimization and object emission for the self-hosted compiler.
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -14,6 +16,7 @@
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/CallGraph.h"
+#include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
@@ -59,23 +62,15 @@ struct LLVMSelfhostBackendConfig {
 };
 
 namespace llvm {
-extern cl::opt<bool> CJPipeline, EnableCJBarrierSplit, EnableCJNewArrayFast, CJDisableEscapeAnalysis, CJDisablePEA;
-extern cl::opt<bool> DisableGCSupport, EnableBarrierOnly, EnableSafepointOnly;
+extern cl::opt<bool> CJPipeline, DisableGCSupport, EnableBarrierOnly, EnableSafepointOnly;
 }
-extern cl::opt<cl::boolOrDefault> EnableGlobalISelOption;
 
 namespace {
-// Temporary until cjcj-llvm stops writing global cl::opts inside opt and llc
-// passes. Guard the entire write/use/restore interval, including argv resets.
-// Frontend loop passes use worker-private IR and only read initialized options.
-class ScopedGlobalClOptLock {
-    inline static std::mutex mutex;
-    std::lock_guard<std::mutex> lock{mutex};
-};
-std::once_flag backendOnce;
-std::vector<std::string> backendArgs;
-unsigned frontendBatches = 0;
-bool savedPipeline = false;
+std::once_flag passesOnce, optionsOnce;
+// Before argv is frozen, count standalone frontend batches so parsing cannot
+// race their option reads. Once configured, dispatch and workers only read.
+constexpr int parsing = -1, ready = -2, failed = -3;
+std::atomic<int> backendState{0};
 
 bool isArrayViewBackingRead(const Instruction &inst)
 {
@@ -395,27 +390,9 @@ bool foldCheckedSum(Loop &loop, const CheckedSum &sum, LoopInfo &loopInfo, Scala
     return true;
 }
 
-template <typename T> class ScopedBackendOption {
-    cl::opt<T> *option;
-    T saved;
-
-public:
-    explicit ScopedBackendOption(StringRef name)
-        : option(static_cast<cl::opt<T> *>(cl::getRegisteredOptions().lookup(name))),
-          saved(option ? option->getValue() : T()) {}
-    ScopedBackendOption(const ScopedBackendOption &) = delete;
-    ScopedBackendOption &operator=(const ScopedBackendOption &) = delete;
-    ~ScopedBackendOption() { set(saved); }
-
-    void set(T value)
-    {
-        if (option)
-            *option = value;
-    }
-};
-
 void initializeBackendPasses()
 {
+    // LLVM 15's InitializeAllTargets also calls InitializeAllTargetInfos.
     InitializeAllTargets();
     InitializeAllTargetMCs();
     InitializeAllAsmPrinters();
@@ -427,7 +404,7 @@ void initializeBackendPasses()
     initializeObjCARCOpts(registry);
     initializeVectorization(registry);
     initializeIPO(registry);
-    initializeAnalysis(registry);
+    initializeAnalysis(registry); // LLVMInitializeIPA also delegates here in LLVM 15.
     initializeTransformUtils(registry);
     initializeInstCombine(registry);
     initializeAggressiveInstCombine(registry);
@@ -458,11 +435,34 @@ void initializeBackendPasses()
     initializeReplaceWithVeclibLegacyPass(registry);
     initializeJMCInstrumenterPass(registry);
     initializeCodeGen(registry);
+    initializeGlobalISel(registry);
+    initializeCJBarrierLoweringPass(registry);
+    initializeCJMemsetLoweringLegacyPassPass(registry);
+    initializeThreadSanitizerPassPass(registry);
+    initializeRegAllocScoringPass(registry);
+    initializeBreakFalseDepsPass(registry);
     initializeLoopStrengthReducePass(registry);
     initializeLowerIntrinsicsPass(registry);
     initializeConstantHoistingLegacyPassPass(registry);
     initializeTLSVariableHoistLegacyPassPass(registry);
     initializeScavengerTestPass(registry);
+}
+
+// LLVM 15 omits AArch64CondBrTuning from target registration and keeps its
+// initializer private. Construct the optimized pipeline once to register it.
+void initializeAArch64Passes()
+{
+    constexpr auto triple = "aarch64-unknown-linux-gnu";
+    std::string error;
+    const Target *target = TargetRegistry::lookupTarget(triple, error);
+    if (!target)
+        return;
+    std::unique_ptr<TargetMachine> tm(target->createTargetMachine(triple, "generic", "", TargetOptions(), Reloc::PIC_));
+    if (tm) {
+        raw_null_ostream sink;
+        legacy::PassManager pm;
+        tm->addPassesToEmitFile(pm, sink, nullptr, CGFT_Null);
+    }
 }
 
 int backendError(char **outError, const Twine &message)
@@ -566,6 +566,20 @@ static void optimizeFrontendFunctionLoops(Function &function)
     builder.registerModuleAnalyses(modules);
     builder.crossRegisterProxies(loops, functions, sccs, modules);
 
+    // Standalone users can enter with LLVM's generic pipeline. Preserve CJ's
+    // FP overflow result before generic InstCombine folds the cast to poison.
+    if (!CJPipeline) {
+        for (auto &inst : instructions(function)) {
+            auto *state = dyn_cast<IntrinsicInst>(&inst);
+            if (!state || state->getIntrinsicID() != Intrinsic::cj_get_fp_state)
+                continue;
+            auto *cast = dyn_cast<Instruction>(state->getArgOperand(0));
+            if (cast && (isa<FPToSIInst>(cast) || isa<FPToUIInst>(cast)) &&
+                isa_and_nonnull<PoisonValue>(ConstantFoldInstruction(cast, function.getParent()->getDataLayout())))
+                state->replaceAllUsesWith(ConstantInt::get(state->getType(), 1));
+        }
+    }
+
     FunctionPassManager prepare;
     prepare.addPass(PromotePass());
     prepare.addPass(SROAPass());
@@ -590,24 +604,26 @@ static void optimizeFrontendFunctionLoops(Function &function)
     }
 }
 
-// Called on the dispatch thread before starting any finalizers and after
-// joining all of them. Even external opt builds need CJ's SROA and InstCombine
-// semantics (in particular, FP conversion overflow) during loop preparation.
+// Standalone frontend batches can precede backend setup. Finish registry
+// initialization before dispatch and keep the first parse out of that batch.
 extern "C" void LLVMSelfhostBeginFrontendLoops()
 {
-    ScopedGlobalClOptLock lock;
-    if (frontendBatches++ == 0) {
-        savedPipeline = CJPipeline;
-        if (!savedPipeline)
-            CJPipeline = true;
+    std::call_once(passesOnce, initializeBackendPasses);
+    int count = backendState.load();
+    while (count >= 0 || count == parsing) {
+        if (count == parsing) {
+            std::this_thread::yield();
+            count = backendState.load();
+        } else if (backendState.compare_exchange_weak(count, count + 1)) {
+            return;
+        }
     }
 }
 
 extern "C" void LLVMSelfhostEndFrontendLoops()
 {
-    ScopedGlobalClOptLock lock;
-    if (--frontendBatches == 0 && !savedPipeline)
-        CJPipeline = false;
+    int count = backendState.load();
+    while (count > 0 && !backendState.compare_exchange_weak(count, count - 1)) {}
 }
 
 // Each worker owns its module, context and pass managers for the whole call.
@@ -673,32 +689,37 @@ extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char *
     if (!argv || argc < 1 || std::find(argv, argv + argc, nullptr) != argv + argc)
         return backendError(outError, "expected LLVM argv including the program name");
 
-    ScopedGlobalClOptLock lock;
-    std::vector<std::string> args(argv, argv + argc);
-    if (args == backendArgs)
-        return 0;
-    if (frontendBatches)
-        return backendError(outError, "cannot change LLVM options during frontend loop optimization");
-    std::call_once(backendOnce, initializeBackendPasses);
-    if (!backendArgs.empty())
-        cl::ResetAllOptionOccurrences();
-    // Some registered options store StringRefs into argv. Keep the backing
-    // strings alive until the next reset, independently of the FFI caller.
-    backendArgs = std::move(args);
-    std::vector<const char *> pointers;
-    pointers.reserve(backendArgs.size());
-    for (const auto &arg : backendArgs)
-        pointers.push_back(arg.c_str());
-    std::string errors;
-    raw_string_ostream os(errors);
-    if (!cl::ParseCommandLineOptions(argc, pointers.data(), "", &os) ||
-        DisableGCSupport + EnableBarrierOnly + EnableSafepointOnly > 1) {
-        cl::ResetAllOptionOccurrences();
-        backendArgs.clear();
-        return backendError(outError, errors.empty() ? "incompatible Cangjie GC options" : errors);
-    }
-    if (CJPipeline)
-        EnableGlobalISelOption = cl::BOU_FALSE;
+    // LLVM retains StringRefs into argv. Own the strings for the lifetime of
+    // the process and never reset the registry underneath an active worker.
+    static std::vector<std::string> args;
+    static std::string initError;
+    std::call_once(passesOnce, initializeBackendPasses);
+    int idle = 0;
+    if (!backendState.compare_exchange_strong(idle, parsing) && idle > 0)
+        return backendError(outError, "cannot initialize LLVM options during frontend loop optimization");
+    std::call_once(optionsOnce, [&] {
+        auto publish = make_scope_exit([&] { backendState.store(initError.empty() ? ready : failed); });
+        args.assign(argv, argv + argc);
+        std::vector<const char *> pointers;
+        for (const auto &arg : args)
+            pointers.push_back(arg.c_str());
+        pointers.push_back(nullptr);
+        raw_string_ostream os(initError);
+        if (!cl::ParseCommandLineOptions(argc, pointers.data(), "", &os)) {
+            if (initError.empty())
+                initError = "invalid LLVM backend options";
+            return;
+        }
+        if (DisableGCSupport + EnableBarrierOnly + EnableSafepointOnly > 1) {
+            initError = "incompatible Cangjie GC options";
+            return;
+        }
+        initializeAArch64Passes();
+    });
+    if (!initError.empty())
+        return backendError(outError, initError);
+    if (!std::equal(args.begin(), args.end(), argv, argv + argc))
+        return backendError(outError, "LLVM backend options are fixed at initialization");
     return 0;
 }
 
@@ -713,32 +734,12 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
         cfg->codeModel < 0 || cfg->codeModel > 1)
         return backendError(outError, "invalid LLVM backend configuration");
 
+    if (backendState.load(std::memory_order_acquire) != ready)
+        return backendError(outError, "initialize the LLVM backend before compiling");
     Module &m = *unwrap(module);
     if (cfg->triple && *cfg->triple)
         m.setTargetTriple(Triple::normalize(cfg->triple));
     Triple tt(m.getTargetTriple().empty() ? sys::getDefaultTargetTriple() : m.getTargetTriple());
-    ScopedGlobalClOptLock lock;
-    if (backendArgs.empty())
-        return backendError(outError, "initialize the LLVM backend before compiling");
-
-    // Older Cangjie LLVM builds use this switch to put GC pointers in callee-saved
-    // registers. Match llc's O0 guard so invoke statepoints spill before unwinding.
-    // The pinned LLVM handles that decision per statepoint and has no such switch.
-    ScopedBackendOption<bool> calleeSavedStackMap("enable-callee-saved-stackmap");
-    ScopedBackendOption<unsigned> maxGCRegisters("max-registers-for-gc-values");
-    ScopedBackendOption<bool> landingPadGCRegisters("use-registers-for-gc-values-in-landing-pad");
-    ScopedBackendOption<bool> gcPointersInCSR("fixup-allow-gcptr-in-csr");
-    const bool useCalleeSavedStackMap = CJPipeline && cfg->cgOptLevel != 0;
-    calleeSavedStackMap.set(useCalleeSavedStackMap);
-    if (!useCalleeSavedStackMap) {
-        maxGCRegisters.set(0);
-        landingPadGCRegisters.set(false);
-        gcPointersInCSR.set(false);
-    }
-
-    // Restore the init-time values after passes that tune these options by opt level.
-    ScopedBackendOption<int> maxRecursionInline("max-recursion-inline");
-    ScopedBackendOption<int> countedLoopTripWidth("spp-counted-loop-trip-width");
 
     LLVMContext &ctx = m.getContext();
     ctx.enableDebugTypeODRUniquing();
@@ -755,25 +756,6 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     auto options = codegen::InitTargetOptionsFromCodeGenFlags(tt);
     TargetLibraryInfoImpl tli{Triple(m.getTargetTriple())};
     {
-        // opt overrides these options on ARM. Restore their values before llc's passes.
-        const bool arm = tt.isARM() && CJPipeline;
-        const bool barrier = EnableCJBarrierSplit, array = EnableCJNewArrayFast;
-        const bool escape = CJDisableEscapeAnalysis, pea = CJDisablePEA;
-        auto restoreArm = make_scope_exit([&] {
-            if (arm) {
-                EnableCJBarrierSplit = barrier;
-                EnableCJNewArrayFast = array;
-                CJDisableEscapeAnalysis = escape;
-                CJDisablePEA = pea;
-            }
-        });
-        if (arm) {
-            EnableCJBarrierSplit = false;
-            EnableCJNewArrayFast = false;
-            CJDisableEscapeAnalysis = true;
-            CJDisablePEA = true;
-        }
-
         // opt -passes= uses the input DataLayout and the default codegen level (None).
         std::unique_ptr<TargetMachine> optTM;
         std::string optCPU, optFeatures;
@@ -822,6 +804,9 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
         reloc, model, static_cast<CodeGenOpt::Level>(cfg->cgOptLevel)));
     if (!tm)
         return backendError(outError, "could not create LLVM target machine");
+    // Match llc's CJ instruction selector on targets defaulting to GlobalISel.
+    if (CJPipeline)
+        tm->setGlobalISel(false);
     m.setDataLayout(tm->createDataLayout());
     applyBackendAttributes(m, cpu, featureString, framePointer);
 
