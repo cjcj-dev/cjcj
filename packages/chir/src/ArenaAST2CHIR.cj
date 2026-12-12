@@ -15,7 +15,6 @@ import std.collection.*
 import std.convert.*
 import std.core.Box as CoreBox
 import std.sort.*
-import std.sync.{AtomicInt64}
 
 import cjcj::ast.ASTKind
 import cjcj::ast.ASTKindName
@@ -2126,30 +2125,14 @@ public class ArenaAST2CHIR {
             let discovered = Array<Option<ArrayList<AstFuncDecl>>>(itemCount, repeat: None)
             let unique = HashSet<Int64>()
             let scan = Array<Bool>(itemCount, { i => unique.add(items[i][0].objectId) })
-            let activeWorkers = min(workerCount, itemCount)
-            let nextIdx = AtomicInt64(0)
-            let tasks = Array<Future<Unit>>(activeWorkers, { _ =>
-                spawn {
-                    while (true) {
-                        let start = nextIdx.fetchAdd(16)
-                        if (start >= itemCount) { break }
-                        let end = min(start + 16, itemCount)
-                        for (i in start..end) {
-                            let decl = items[i][0]
-                            if (scan[i]) {
-                                discovered[i] = DiscoverLoweringGenericBounds(decl, rootIds, localVisits: true)
-                            }
-                        }
+            ArenaRunSlotWorkers(itemCount, workerCount, { _ =>
+                { i: Int64 =>
+                    let decl = items[i][0]
+                    if (scan[i]) {
+                        discovered[i] = DiscoverLoweringGenericBounds(decl, rootIds, localVisits: true)
                     }
                 }
             })
-            var firstError: Option<Exception> = None
-            for (task in tasks) {
-                try { task.get() } catch (e: Exception) {
-                    if (firstError.isNone()) { firstError = Some(e) }
-                }
-            }
-            if (let Some(e) <- firstError) { throw e }
             for (i in 0..itemCount) {
                 if (let Some(fns) <- discovered[i]) {
                     for (fnDecl in fns) { ApplyLoweringGenericBounds(fnDecl, seenGenericFuncs) }
@@ -2663,115 +2646,99 @@ public class ArenaAST2CHIR {
         let slotVars = Array<Option<ArrayList<AstDecl>>>(total, repeat: None)
         let slotFuncs = Array<Option<ArrayList<AstDecl>>>(total, repeat: None)
         let needsReplay = Array<Bool>(total, repeat: false)
-        let activeWorkers = min(workers, total)
-        let nextIdx = AtomicInt64(0)
-        let tasks = Array<Future<Unit>>(activeWorkers, { _ =>
-            spawn {
-                while (true) {
-                    let start = nextIdx.fetchAdd(16)
-                    if (start >= total) { break }
-                    let end = min(start + 16, total)
-                    for (i in start..end) {
-                        let decl = decls[i]
-                        let funcStack = Array<Int64>(1, repeat: if (rootIsGlobalDecl) { 0 } else { 1 })
-                        let foundVars = CoreBox<Option<ArrayList<AstDecl>>>(None)
-                        let foundFuncs = CoreBox<Option<ArrayList<AstDecl>>>(None)
-                        let replay = CoreBox<Bool>(false)
-                        let preVisit = { node: AstNode =>
-                            if (let Some(funcDecl) <- (node as AstFuncDecl)) {
-                                if (funcDecl.ownerFunc.isSome() && funcStack[0] == 1) {
+        ArenaRunSlotWorkers(total, workers, { _ =>
+            { i: Int64 =>
+                let decl = decls[i]
+                let funcStack = Array<Int64>(1, repeat: if (rootIsGlobalDecl) { 0 } else { 1 })
+                let foundVars = CoreBox<Option<ArrayList<AstDecl>>>(None)
+                let foundFuncs = CoreBox<Option<ArrayList<AstDecl>>>(None)
+                let replay = CoreBox<Bool>(false)
+                let preVisit = { node: AstNode =>
+                    if (let Some(funcDecl) <- (node as AstFuncDecl)) {
+                        if (funcDecl.ownerFunc.isSome() && funcStack[0] == 1) {
+                            funcStack[0]++
+                            return AstVisitAction.SKIP_CHILDREN
+                        }
+                        if (funcDecl.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) {
+                            let genericDecl = funcDecl.genericDecl ??
+                                throw IllegalStateException("faithful CollectLocalConstDecl generic instantiated func has no generic decl")
+                            let genericFunc = (genericDecl as AstFuncDecl) ??
+                                throw IllegalStateException("faithful CollectLocalConstDecl generic decl is not FuncDecl")
+                            if (rootIsGlobalDecl) {
+                                if (!genericFunc.IsConst()) {
                                     funcStack[0]++
                                     return AstVisitAction.SKIP_CHILDREN
                                 }
-                                if (funcDecl.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) {
-                                    let genericDecl = funcDecl.genericDecl ??
-                                        throw IllegalStateException("faithful CollectLocalConstDecl generic instantiated func has no generic decl")
-                                    let genericFunc = (genericDecl as AstFuncDecl) ??
-                                        throw IllegalStateException("faithful CollectLocalConstDecl generic decl is not FuncDecl")
-                                    if (rootIsGlobalDecl) {
-                                        if (!genericFunc.IsConst()) {
-                                            funcStack[0]++
-                                            return AstVisitAction.SKIP_CHILDREN
-                                        }
-                                        replay.value = true
-                                        return AstVisitAction.STOP_NOW
-                                    } else if (!localConstFuncs.HasElement(genericFunc)) {
-                                        funcStack[0]++
-                                        return AstVisitAction.SKIP_CHILDREN
-                                    }
-                                }
-                            }
-                            if (funcStack[0] != 0) {
-                                if (let Some(varDecl) <- (node as AstVarDecl)) {
-                                    if (varDecl.IsConst()) {
-                                        let list = if (let Some(existing) <- foundVars.value) {
-                                            existing
-                                        } else {
-                                            let fresh = ArrayList<AstDecl>()
-                                            foundVars.value = Some(fresh)
-                                            fresh
-                                        }
-                                        list.add(varDecl)
-                                    }
-                                } else if (let Some(funcDecl) <- (node as AstFuncDecl)) {
-                                    if (funcDecl.IsConst()) {
-                                        let list = if (let Some(existing) <- foundFuncs.value) {
-                                            existing
-                                        } else {
-                                            let fresh = ArrayList<AstDecl>()
-                                            foundFuncs.value = Some(fresh)
-                                            fresh
-                                        }
-                                        list.add(funcDecl)
-                                        let funcBody = funcDecl.funcBody ??
-                                            throw IllegalStateException("faithful CollectLocalConstDecl const func has no FuncBody")
-                                        if (!funcBody.paramLists.isEmpty()) {
-                                            for (param in funcBody.paramLists[0].params) {
-                                                if (let Some(desugarDecl) <- param.desugarDecl) {
-                                                    list.add(desugarDecl)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (node.astKind == ASTKind.LAMBDA_EXPR || node.astKind == ASTKind.MACRO_DECL ||
-                                node.astKind == ASTKind.FUNC_DECL) {
+                                replay.value = true
+                                return AstVisitAction.STOP_NOW
+                            } else if (!localConstFuncs.HasElement(genericFunc)) {
                                 funcStack[0]++
+                                return AstVisitAction.SKIP_CHILDREN
                             }
-                            if (let Some(funcDecl) <- (node as AstFuncDecl)) {
-                                if (ShouldSkipChildren(funcDecl)) {
-                                    return AstVisitAction.SKIP_CHILDREN
-                                }
-                            }
-                            return AstVisitAction.WALK_CHILDREN
-                        }
-                        let postVisit = { node: AstNode =>
-                            if (node.astKind == ASTKind.LAMBDA_EXPR || node.astKind == ASTKind.MACRO_DECL ||
-                                node.astKind == ASTKind.FUNC_DECL) {
-                                funcStack[0]--
-                                CJC_ASSERT(funcStack[0] >= 0)
-                            }
-                            return AstVisitAction.WALK_CHILDREN
-                        }
-                        AstWalker(decl, localVisits: true, visitPre: preVisit, visitPost: postVisit).Walk()
-                        if (replay.value) {
-                            needsReplay[i] = true
-                        } else {
-                            slotVars[i] = foundVars.value
-                            slotFuncs[i] = foundFuncs.value
                         }
                     }
+                    if (funcStack[0] != 0) {
+                        if (let Some(varDecl) <- (node as AstVarDecl)) {
+                            if (varDecl.IsConst()) {
+                                let list = if (let Some(existing) <- foundVars.value) {
+                                    existing
+                                } else {
+                                    let fresh = ArrayList<AstDecl>()
+                                    foundVars.value = Some(fresh)
+                                    fresh
+                                }
+                                list.add(varDecl)
+                            }
+                        } else if (let Some(funcDecl) <- (node as AstFuncDecl)) {
+                            if (funcDecl.IsConst()) {
+                                let list = if (let Some(existing) <- foundFuncs.value) {
+                                    existing
+                                } else {
+                                    let fresh = ArrayList<AstDecl>()
+                                    foundFuncs.value = Some(fresh)
+                                    fresh
+                                }
+                                list.add(funcDecl)
+                                let funcBody = funcDecl.funcBody ??
+                                    throw IllegalStateException("faithful CollectLocalConstDecl const func has no FuncBody")
+                                if (!funcBody.paramLists.isEmpty()) {
+                                    for (param in funcBody.paramLists[0].params) {
+                                        if (let Some(desugarDecl) <- param.desugarDecl) {
+                                            list.add(desugarDecl)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (node.astKind == ASTKind.LAMBDA_EXPR || node.astKind == ASTKind.MACRO_DECL ||
+                        node.astKind == ASTKind.FUNC_DECL) {
+                        funcStack[0]++
+                    }
+                    if (let Some(funcDecl) <- (node as AstFuncDecl)) {
+                        if (ShouldSkipChildren(funcDecl)) {
+                            return AstVisitAction.SKIP_CHILDREN
+                        }
+                    }
+                    return AstVisitAction.WALK_CHILDREN
+                }
+                let postVisit = { node: AstNode =>
+                    if (node.astKind == ASTKind.LAMBDA_EXPR || node.astKind == ASTKind.MACRO_DECL ||
+                        node.astKind == ASTKind.FUNC_DECL) {
+                        funcStack[0]--
+                        CJC_ASSERT(funcStack[0] >= 0)
+                    }
+                    return AstVisitAction.WALK_CHILDREN
+                }
+                AstWalker(decl, localVisits: true, visitPre: preVisit, visitPost: postVisit).Walk()
+                if (replay.value) {
+                    needsReplay[i] = true
+                } else {
+                    slotVars[i] = foundVars.value
+                    slotFuncs[i] = foundFuncs.value
                 }
             }
         })
-        var firstError: Option<Exception> = None
-        for (task in tasks) {
-            try { task.get() } catch (e: Exception) {
-                if (firstError.isNone()) { firstError = Some(e) }
-            }
-        }
-        if (let Some(e) <- firstError) { throw e }
         for (i in 0..total) {
             if (needsReplay[i]) {
                 CollectLocalConstDeclSingle(decls[i], rootIsGlobalDecl)
@@ -2930,34 +2897,18 @@ public class ArenaAST2CHIR {
             return
         }
         let results = Array<Option<(ArrayList<AstDecl>, ArrayList<AstDecl>)>>(total, repeat: None)
-        let activeWorkers = min(workers, total)
-        let nextIdx = AtomicInt64(0)
-        let tasks = Array<Future<Unit>>(activeWorkers, { _ =>
-            spawn {
-                while (true) {
-                    let start = nextIdx.fetchAdd(16)
-                    if (start >= total) { break }
-                    let end = min(start + 16, total)
-                    for (i in start..end) {
-                        let node = nodes[i]
-                        if (let Some(varDecl) <- (node as AstVarDecl)) {
-                            if (varDecl.TestAttr(AstAttribute.STATIC) && !varDecl.TestAttr(AstAttribute.DEFAULT)) {
-                                continue
-                            }
-                        }
-                        results[i] = Some(CollectDirectDependencies(node, candidateSet, globalVarSet,
-                            patternOwnerMap, localVisits: true))
+        ArenaRunSlotWorkers(total, workers, { _ =>
+            { i: Int64 =>
+                let node = nodes[i]
+                if (let Some(varDecl) <- (node as AstVarDecl)) {
+                    if (varDecl.TestAttr(AstAttribute.STATIC) && !varDecl.TestAttr(AstAttribute.DEFAULT)) {
+                        return
                     }
                 }
+                results[i] = Some(CollectDirectDependencies(node, candidateSet, globalVarSet,
+                    patternOwnerMap, localVisits: true))
             }
         })
-        var firstError: Option<Exception> = None
-        for (task in tasks) {
-            try { task.get() } catch (e: Exception) {
-                if (firstError.isNone()) { firstError = Some(e) }
-            }
-        }
-        if (let Some(e) <- firstError) { throw e }
         for (i in 0..total) {
             if (let Some((dependencies, localConstVarDeps)) <- results[i]) {
                 let node = nodes[i]

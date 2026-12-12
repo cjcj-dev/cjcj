@@ -202,12 +202,7 @@ private class ArenaClosureConversionPass {
     }
 
     private func RunParallel(count: Int64, body: (Int64) -> Unit): Unit {
-        if (count <= 0) { return }
-        if (jobs <= 1 || count <= 1) {
-            for (i in 0..count) { body(i) }
-        } else {
-            RunPassWorkers(count, jobs, { _ => body })
-        }
+        ArenaRunSlotWorkers(count, max(1, jobs), { _ => body })
     }
 
     func InlineEarly(): Unit {

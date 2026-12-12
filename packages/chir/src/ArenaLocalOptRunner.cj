@@ -85,6 +85,18 @@ func ArenaRunSlotWorkers(count: Int64, jobs: Int64, worker: (Int64) -> ((Int64) 
     if (let Some(e) <- failure) { throw e }
 }
 
+func MapPassInputs<I, O>(items: ArrayList<I>, jobs: Int64, visit: (I) -> O): ArrayList<O> {
+    let result = ArrayList<O>(items.size)
+    if (jobs <= 1 || items.size <= 1) {
+        for (item in items) { result.add(visit(item)) }
+    } else {
+        let slots = Array<Option<O>>(items.size, repeat: None)
+        ArenaRunSlotWorkers(items.size, jobs, { _ => { i: Int64 => slots[i] = Some(visit(items[i])) } })
+        for (slot in slots) { result.add(slot.getOrThrow()) }
+    }
+    return result
+}
+
 // These passes only drop CFG edges. A saved CR01 predecessor permutation
 // remains valid exactly while its block retains the same predecessor count.
 func RunArenaLocalPass(pkg: ChirArenaPackage, jobs: Int64, run: (ChirFuncArena) -> Int64): Int64 {

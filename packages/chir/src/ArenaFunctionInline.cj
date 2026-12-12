@@ -196,7 +196,7 @@ public class ArenaFunctionInline {
             if (width == 1) {
                 for (i in 0..ids.size) { visit(i, localEffects[0]) }
             } else {
-                RunPassWorkers(ids.size, jobs, { w =>
+                ArenaRunSlotWorkers(ids.size, jobs, { w =>
                     { i: Int64 =>
                         if (!graph.IsDirectRecursive(ids[i])) { visit(i, localEffects[w]) }
                     }

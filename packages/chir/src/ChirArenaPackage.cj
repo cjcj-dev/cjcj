@@ -233,24 +233,9 @@ public class ChirArenaPackage {
 
         let imported = Array<Option<ChirFuncArena>>(work.size, repeat: None)
         types.WithReadOnlyTypes({ =>
-            let workerCount = min(work.size, threadNum)
-            let workers = Array<Future<Unit>>(if (workerCount > 1) { workerCount } else { 0 }, { worker =>
-                spawn {
-                    var i = worker
-                    while (i < work.size) {
-                        imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena)
-                        i += workerCount
-                    }
-                }
+            ArenaRunSlotWorkers(work.size, threadNum, { _ =>
+                { i: Int64 => imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena) }
             })
-            if (workerCount == 1) {
-                for (i in 0..work.size) { imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena) }
-            }
-            var failure: Option<Exception> = None
-            for (worker in workers) {
-                try { worker.get() } catch (e: Exception) { if (failure.isNone()) { failure = Some(e) } }
-            }
-            if (let Some(e) <- failure) { throw e }
         })
         for (i in 0..imported.size) {
             let body = imported[i].getOrThrow()
@@ -429,7 +414,7 @@ public class ChirArenaPackage {
             }
         } else {
             let rows = Array<Option<ArrayList<(Bool, UInt32, ExprId)>>>(bodies.size, repeat: None)
-            RunPassWorkers(rows.size, jobs, { _ =>
+            ArenaRunSlotWorkers(rows.size, jobs, { _ =>
                 { i: Int64 =>
                     if (let Some(body) <- bodies[i]) {
                         let uses = ArrayList<(Bool, UInt32, ExprId)>()
