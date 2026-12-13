@@ -87,15 +87,15 @@ private func DesugarTry(expr: TryExpr): Unit {
     }
 }
 
-extend ParserImpl {
-    public func TypeArgsMaybeConfusedWithExprWithComma(typeArgs: ArrayList<Type>): Bool {
+extend Parser {
+    func TypeArgsMaybeConfusedWithExprWithComma(typeArgs: ArrayList<Type>): Bool {
         if (typeArgs.size <= 1) {
             return false
         }
         return TypesMaybeConfusedWithExprWithComma(typeArgs)
     }
 
-    public func TypesMaybeConfusedWithExprWithComma(types: ArrayList<Type>): Bool {
+    func TypesMaybeConfusedWithExprWithComma(types: ArrayList<Type>): Bool {
         var index = types.size - 1
         while (index >= 0) {
             let ty = types[index]
@@ -125,7 +125,7 @@ extend ParserImpl {
         return true
     }
 
-    public func IsLegFollowForGenArgInExprWithComma(ek: ExprKind): Bool {
+    func IsLegFollowForGenArgInExprWithComma(ek: ExprKind): Bool {
         CJC_ASSERT(IsExprFollowedComma(ek))
         let followedCommas = LookupExprsFollowedCommas(ek).getOrThrow()
         if (Seeing(followedCommas[1])) {
@@ -145,11 +145,13 @@ extend ParserImpl {
         return Precedence(PeekView().kind) != INVALID_PRECEDENCE
     }
 
+    public func ParseExprLibast(): Expr { return ParseExpr(ExprKind.UNKNOWN_EXPR) }
+
     public func ParseExpr(): Expr {
         return ParseExpr(ExprKind.ALL)
     }
 
-    public func ParseExpr(ek: ExprKind): Expr {
+    func ParseExpr(ek: ExprKind): Expr {
         if (ExprKindEquals(ek, ExprKind.UNKNOWN_EXPR) && Seeing(TokenKind.LET)) {
             return ParseLetPattern(ek)
         }
@@ -201,11 +203,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseUnaryExpr(): Expr {
-        return ParseUnaryExpr(ExprKind.ALL)
-    }
-
-    public func ParseUnaryExpr(ek: ExprKind): Expr {
+    func ParseUnaryExpr(ek: ExprKind): Expr {
         if (Seeing([TokenKind.SUB, TokenKind.NL], skipNewline: false) ||
             Seeing([TokenKind.NOT, TokenKind.NL], skipNewline: false)) {
             DiagExpectedNoNewLine()
@@ -239,7 +237,7 @@ extend ParserImpl {
         return ParseBaseExpr(ParseAtom(ek), ek)
     }
 
-    public func RemoveParsingIfCondExpr(ek: ExprKind): ExprKind {
+    func RemoveParsingIfCondExpr(ek: ExprKind): ExprKind {
         if (ExprKindEquals(ek, ExprKind.EXPR_IN_IF_COND_TUPLE) ||
             ExprKindEquals(ek, ExprKind.EXPR_IN_WHILE_COND_TUPLE) ||
             ExprKindEquals(ek, ExprKind.IF_COND_EXPR) ||
@@ -291,10 +289,6 @@ extend ParserImpl {
     }
 
     // C++: Parse/ParseExpr.cpp:155-205 ParserImpl::MakeOperatorExpr.
-    public func MakeOperatorExpr(leftExpr: Expr, operatorToken: Token): Expr {
-        return MakeOperatorExpr(leftExpr, lexer.stream.store(operatorToken))
-    }
-
     private func MakeOperatorExpr(leftExpr: Expr, operatorToken: TokenView): Expr {
         if (operatorToken.kind == TokenKind.IS) {
             let isExpr = IsExpr()
@@ -344,15 +338,11 @@ extend ParserImpl {
         return binaryExpr
     }
 
-    public func ParseBaseExpr(expr: Expr): Expr {
-        return ParseBaseExpr(Some(expr), ExprKind.ALL)
-    }
-
-    public func ParseBaseExpr(expr: Expr, ek: ExprKind): Expr {
+    func ParseBaseExpr(expr: Expr, ek: ExprKind): Expr {
         return ParseBaseExpr(Some(expr), ek)
     }
 
-    public func ParseBaseExpr(expr: Option<Expr>, ek: ExprKind): Expr {
+    func ParseBaseExpr(expr: Option<Expr>, ek: ExprKind): Expr {
         if (expr.isNone() && (Seeing(TokenKind.SUB) || Seeing(TokenKind.NOT))) {
             return ParseUnaryExpr(ek)
         }
@@ -405,7 +395,7 @@ extend ParserImpl {
         return base
     }
 
-    public func ParseCallExpr(baseExpr: Expr): Expr {
+    func ParseCallExpr(baseExpr: Expr): Expr {
         let callExpr = CallExpr()
         try (cs = ChainScope(this, callExpr)) {
             callExpr.begin = baseExpr.begin
@@ -433,7 +423,7 @@ extend ParserImpl {
         return callExpr
     }
 
-    public func ParseSubscriptExpr(baseExpr: Expr): Expr {
+    func ParseSubscriptExpr(baseExpr: Expr): Expr {
         let ret = SubscriptExpr()
         try (cs = ChainScope(this, ret)) {
             ret.begin = baseExpr.begin
@@ -455,7 +445,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseMemberAccess(baseExpr: Expr, ek: ExprKind): MemberAccess {
+    func ParseMemberAccess(baseExpr: Expr, ek: ExprKind): MemberAccess {
         let ret = MemberAccess()
         try (cs = ChainScope(this, ret)) {
             ret.begin = baseExpr.begin
@@ -532,7 +522,7 @@ extend ParserImpl {
     }
 
     // C++: Parse/ParserImpl.h:154-165 ParserImpl::SeeingTrailingClosure.
-    public func SeeingTrailingClosure(baseExpr: Expr): Bool {
+    func SeeingTrailingClosure(baseExpr: Expr): Bool {
         if (Seeing(TokenKind.LCURL)) {
             return true
         }
@@ -544,7 +534,7 @@ extend ParserImpl {
     }
 
     // C++: Parse/ParseExpr.cpp:786-809 ParserImpl::ParseTrailingClosureExpr.
-    public func ParseTrailingClosureExpr(baseExpr: Expr): TrailingClosureExpr {
+    func ParseTrailingClosureExpr(baseExpr: Expr): TrailingClosureExpr {
         let ret = TrailingClosureExpr()
         let annos = ArrayList<Annotation>()
         ParseAnnotations(annos)
@@ -568,13 +558,13 @@ extend ParserImpl {
         return ret
     }
 
-    public func SeeingOptionalSuffix(): Bool {
+    func SeeingOptionalSuffix(): Bool {
         return Seeing([TokenKind.QUEST, TokenKind.DOT]) || Seeing([TokenKind.QUEST, TokenKind.LPAREN], skipNewline: false) ||
             Seeing([TokenKind.QUEST, TokenKind.LSQUARE], skipNewline: false) ||
             Seeing([TokenKind.QUEST, TokenKind.LCURL], skipNewline: false)
     }
 
-    public func ParseQuestSuffixExpr(expr: Expr): OptionalExpr {
+    func ParseQuestSuffixExpr(expr: Expr): OptionalExpr {
         let token = ExpectView(TokenKind.QUEST, "expected '?'")
         let ret = OptionalExpr()
         ret.baseExpr = expr
@@ -584,14 +574,10 @@ extend ParserImpl {
         return ret
     }
 
-    public func IsConditionExpr(ek: ExprKind): Bool {
+    func IsConditionExpr(ek: ExprKind): Bool {
         return ExprKindEquals(ek, ExprKind.IF_COND_EXPR) || ExprKindEquals(ek, ExprKind.WHILE_COND_EXPR) ||
             ExprKindEquals(ek, ExprKind.EXPR_IN_IF_COND_TUPLE) ||
             ExprKindEquals(ek, ExprKind.EXPR_IN_WHILE_COND_TUPLE)
-    }
-
-    public func ParseExpr(preT: Token, expr!: Option<Expr> = None, ek!: ExprKind = ExprKind.ALL): Expr {
-        return ParseExpr(lexer.stream.store(preT), expr: expr, ek: ek)
     }
 
     private func ParseExpr(preT: TokenView, expr!: Option<Expr> = None, ek!: ExprKind = ExprKind.ALL): Expr {
@@ -778,11 +764,11 @@ extend ParserImpl {
         return ParseExpr(INITIAL_DOT, expr: Some(ret), ek: ExprKind.INDEX_EXPR)
     }
 
-    public func Precedence(kind: TokenKind): UInt8 {
+    func Precedence(kind: TokenKind): UInt8 {
         return TokenPrecedence(kind)
     }
 
-    public func SeeingExprOperator(): Bool {
+    func SeeingExprOperator(): Bool {
         let token = PeekView()
         if (newlineSkipped && (token.kind == TokenKind.SUB || token.kind == TokenKind.QUEST)) {
             return false
@@ -825,7 +811,7 @@ extend ParserImpl {
         return false
     }
 
-    public func IsAssignment(kind: TokenKind): Bool {
+    func IsAssignment(kind: TokenKind): Bool {
         return match (kind) {
             case TokenKind.ASSIGN | TokenKind.ADD_ASSIGN | TokenKind.SUB_ASSIGN | TokenKind.MUL_ASSIGN |
                 TokenKind.EXP_ASSIGN | TokenKind.DIV_ASSIGN | TokenKind.MOD_ASSIGN | TokenKind.AND_ASSIGN |
@@ -934,7 +920,7 @@ extend ParserImpl {
         return false
     }
 
-    public func ParseLetPattern(ek: ExprKind): LetPatternDestructor {
+    func ParseLetPattern(ek: ExprKind): LetPatternDestructor {
         let ret = LetPatternDestructor()
         let letToken = ExpectView(TokenKind.LET, "expected 'let'")
         let conditionName = if (ExprKindEquals(ek, ExprKind.WHILE_COND_EXPR)) { "while-let" } else { "if-let" }
@@ -973,7 +959,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseFuncArg(): FuncArg {
+    func ParseFuncArg(): FuncArg {
         let arg = FuncArg()
         arg.begin = PeekView().Begin()
         if (SeeingNamedFuncArgs()) {
@@ -992,7 +978,7 @@ extend ParserImpl {
         return arg
     }
 
-    public func ParseIfAvailable(): IfAvailableExpr {
+    func ParseIfAvailable(): IfAvailableExpr {
         let _ = Skip(TokenKind.AT)
         let begin = lastView.Begin()
         let _ = Skip(TokenKind.IDENTIFIER)
@@ -1085,7 +1071,7 @@ extend ParserImpl {
         return parsedIfAvailable
     }
 
-    public func ParseUnsafeBlock(): Expr {
+    func ParseUnsafeBlock(): Expr {
         let unsafeToken = ExpectView(TokenKind.UNSAFE, "expected 'unsafe'")
         if (!Seeing(TokenKind.LCURL)) {
             return GetInvalidExprInAtom(PeekView().Begin())
@@ -1098,11 +1084,7 @@ extend ParserImpl {
         return block
     }
 
-    public func ParseBlock(): Block {
-        return ParseBlock(ScopeKind.UNKNOWN_SCOPE)
-    }
-
-    public func ParseExpressionOrDeclarations(scopeKind: ScopeKind): Block {
+    func ParseExpressionOrDeclarations(scopeKind: ScopeKind): Block {
         let result = Block()
         result.begin = lastView.Begin()
         result.leftCurlPos = lastView.Begin()
@@ -1151,7 +1133,7 @@ extend ParserImpl {
         return result
     }
 
-    public func DiagForBlock(block: Block): Bool {
+    func DiagForBlock(block: Block): Bool {
         if (SeeingAny([TokenKind.RPAREN, TokenKind.RSQUARE, TokenKind.GT])) {
             if (CanMatchBracketInStack()) {
                 DiagExpectedRightDelimiter("{", block.begin)
@@ -1166,7 +1148,7 @@ extend ParserImpl {
         return false
     }
 
-    public func ParseBlock(scopeKind: ScopeKind): Block {
+    func ParseBlock(scopeKind: ScopeKind): Block {
         if (!Skip(TokenKind.LCURL)) {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookView,
                 ConvertToken(lookView)).Emit()
@@ -1179,7 +1161,7 @@ extend ParserImpl {
         return ParseExpressionOrDeclarations(scopeKind)
     }
 
-    public func ParseExprOrDecl(scopeKind: ScopeKind): Node {
+    func ParseExprOrDecl(scopeKind: ScopeKind): Node {
         if (SeeingKeywordAndOperater()) {
             return ParseExpr()
         }
@@ -1188,7 +1170,7 @@ extend ParserImpl {
                 if (SeeingIfAvailable()) {
                     return ParseIfAvailable()
                 }
-                return ParseDecl(scopeKind)
+                return ParseDeclWithModifiers(scopeKind)
             }
             let expr = MacroExpandExpr()
             try (cs = ChainScope(this, expr)) {
@@ -1211,16 +1193,16 @@ extend ParserImpl {
             }
             return ParseExpr(INITIAL_DOT, expr: Some(ParseBaseExpr(expr, ExprKind.ALL)))
         } else if (SeeingMacroCallDecl()) {
-            return ParseDecl(scopeKind)
+            return ParseDeclWithModifiers(scopeKind)
         } else if (CheckIfSeeingDecl(scopeKind)) {
-            return ParseDecl(scopeKind)
+            return ParseDeclWithModifiers(scopeKind)
         } else if (SeeingExpr()) {
             return ParseExpr()
         }
         return InvalidExpr(PeekView().Begin())
     }
 
-    public func CheckIfSeeingDecl(scopeKind: ScopeKind): Bool {
+    func CheckIfSeeingDecl(scopeKind: ScopeKind): Bool {
         if (SeeingIfAvailable()) {
             return false
         }
@@ -1228,7 +1210,7 @@ extend ParserImpl {
             SeeingPrimaryCtorDecl(scopeKind) || SeeingEnumConstructor(scopeKind)
     }
 
-    public func SeeingIfAvailable(): Bool {
+    func SeeingIfAvailable(): Bool {
         if (!Seeing(TokenKind.AT)) {
             return false
         }
@@ -1236,31 +1218,31 @@ extend ParserImpl {
         return !tokens.isEmpty() && tokens[0].kind == TokenKind.IDENTIFIER && tokens[0].Value() == IF_AVAILABLE
     }
 
-    public func SeeingPrimaryCtorDecl(scopeKind: ScopeKind): Bool {
+    func SeeingPrimaryCtorDecl(scopeKind: ScopeKind): Bool {
         if (!ScopeKindEquals(scopeKind, ScopeKind.STRUCT_BODY) && !ScopeKindEquals(scopeKind, ScopeKind.CLASS_BODY)) {
             return false
         }
         return Seeing(TokenKind.INIT) || SeeingPrimaryIdentifer()
     }
 
-    public func SeeingEnumConstructor(scopeKind: ScopeKind): Bool {
+    func SeeingEnumConstructor(scopeKind: ScopeKind): Bool {
         return (Seeing(TokenKind.IDENTIFIER) || SeeingContextualKeyword()) &&
             (ScopeKindEquals(scopeKind, ScopeKind.ENUM_BODY) || ScopeKindEquals(scopeKind, ScopeKind.ENUM_CONSTRUCTOR))
     }
 
-    public func SeeingIllegalDeclInBlock(): Bool {
+    func SeeingIllegalDeclInBlock(): Bool {
         return SeeingAny([TokenKind.CLASS, TokenKind.INIT, TokenKind.INTERFACE, TokenKind.EXTEND, TokenKind.STRUCT,
             TokenKind.PROP]) || SeeingImport()
     }
 
     // C++: src/Parse/ParseAtom.cpp:404-409 ParserImpl::ConsumeUntilIfExprEnd.
-    public func ConsumeUntilIfExprEnd(): Unit {
+    func ConsumeUntilIfExprEnd(): Unit {
         ConsumeUntil(TokenKind.LCURL)
         ConsumeUntil(TokenKind.RCURL)
         SkipBlank(TokenKind.NL, blank1: TokenKind.SEMI)
     }
 
-    public func ParseIfExpr(): Expr {
+    func ParseIfExpr(): Expr {
         let ret = IfExpr()
         let token = ExpectView(TokenKind.IF, "expected 'if'")
         ret.ifPos = token.Begin()
@@ -1269,7 +1251,7 @@ extend ParserImpl {
             DiagExpectedLeftParenAfter(ret.begin, "if")
             ConsumeUntilIfExprEnd()
             ret.EnableAttr(Attribute.IS_BROKEN)
-            return ParserImpl.MakeInvalid(InvalidExpr(), ret.begin)
+            return Parser.MakeInvalid(InvalidExpr(), ret.begin)
         }
         ret.leftParenPos = lastView.Begin()
         let cond = ParseExpr(ExprKind.IF_COND_EXPR)
@@ -1285,7 +1267,7 @@ extend ParserImpl {
                 DiagExpectedRightDelimiter("(", ret.leftParenPos)
             }
             ret.EnableAttr(Attribute.IS_BROKEN)
-            ret.thenBody = ParserImpl.MakeInvalid(Block(), lookView.Begin())
+            ret.thenBody = Parser.MakeInvalid(Block(), lookView.Begin())
             ret.end = lookView.Begin()
             ConsumeUntilIfExprEnd()
             if (lastView.kind == TokenKind.RCURL && Skip(TokenKind.ELSE)) {
@@ -1305,7 +1287,7 @@ extend ParserImpl {
     }
 
     // C++: src/Parse/ParseAtom.cpp:455-469 ParserImpl::ParseElse.
-    public func ParseElse(ret: IfExpr): Unit {
+    func ParseElse(ret: IfExpr): Unit {
         ret.hasElse = true
         ret.elsePos = lastView.Begin()
         if (Seeing(TokenKind.IF)) {
@@ -1317,7 +1299,7 @@ extend ParserImpl {
         ret.end = lastView.End()
     }
 
-    public func ParseMatchExpr(): MatchExpr {
+    func ParseMatchExpr(): MatchExpr {
         let ret = MatchExpr()
         let token = ExpectView(TokenKind.MATCH, "expected 'match'")
         ret.begin = token.Begin()
@@ -1375,7 +1357,7 @@ extend ParserImpl {
     }
 
     // C++: src/Parse/ParseAtom.cpp:764-775 ParserImpl::ParsePatternsInCase.
-    public func ParsePatternsInCase(matchCase: MatchCase, matchExpr: MatchExpr): Unit {
+    func ParsePatternsInCase(matchCase: MatchCase, matchExpr: MatchExpr): Unit {
         let first = ParsePattern()
         first.ctxExpr = matchExpr.selector
         matchCase.patterns.add(first)
@@ -1388,7 +1370,7 @@ extend ParserImpl {
     }
 
     // C++: src/Parse/ParseAtom.cpp:777-817 ParserImpl::ParseMatchCases.
-    public func ParseMatchCases(matchExpr: MatchExpr): Unit {
+    func ParseMatchCases(matchExpr: MatchExpr): Unit {
         let consumeTarget = { =>
             SeeingAny([TokenKind.CASE, TokenKind.RCURL, TokenKind.DOUBLE_ARROW]) ||
                 SeeingCombinator([TokenKind.ASSIGN, TokenKind.GT])
@@ -1436,7 +1418,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseMatchNoSelector(ret: MatchExpr): Unit {
+    func ParseMatchNoSelector(ret: MatchExpr): Unit {
         ret.matchMode = false
         ret.leftCurlPos = PeekView().Begin()
         Next()
@@ -1482,7 +1464,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseExprOrDeclsInMatchCase(): Block {
+    func ParseExprOrDeclsInMatchCase(): Block {
         let exprOrDecls = Block()
         exprOrDecls.begin = lookView.Begin()
         var flag = false
@@ -1514,7 +1496,7 @@ extend ParserImpl {
         return exprOrDecls
     }
 
-    public func ParseTryExpr(): TryExpr {
+    func ParseTryExpr(): TryExpr {
         let ret = TryExpr()
         let token = ExpectView(TokenKind.TRY, "expected 'try'")
         ret.tryPos = token.Begin()
@@ -1565,7 +1547,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseTryWithResource(ret: TryExpr, scopeKind: ScopeKind): Unit {
+    func ParseTryWithResource(ret: TryExpr, scopeKind: ScopeKind): Unit {
         ret.lParen = ExpectView(TokenKind.LPAREN, "expected '(' after try").Begin()
         let resourceNames = ArrayList<(String, Position)>()
         do {
@@ -1614,7 +1596,7 @@ extend ParserImpl {
         ret.tryBlock = ParseBlock(scopeKind)
     }
 
-    public func ParseCatchBlock(ret: TryExpr): Unit {
+    func ParseCatchBlock(ret: TryExpr): Unit {
         ret.catchPosVector.add(lastView.Begin())
         var leftParenPos = INVALID_POSITION
         if (Skip(TokenKind.LPAREN)) {
@@ -1634,7 +1616,7 @@ extend ParserImpl {
         ret.catchBlocks.add(ParseBlock(ScopeKind.FUNC_BODY))
     }
 
-    public func ParseHandleBlock(ret: TryExpr): Unit {
+    func ParseHandleBlock(ret: TryExpr): Unit {
         let handler = Handler()
         handler.pos = lastView.Begin()
         var leftParenPos = INVALID_POSITION
@@ -1667,7 +1649,7 @@ extend ParserImpl {
         } while (Skip(TokenKind.BITOR))
     }
 
-    public func ParseExceptTypePattern(): Pattern {
+    func ParseExceptTypePattern(): Pattern {
         if (Skip(TokenKind.WILDCARD)) {
             let wildcard = WildcardPattern(lastView.Begin())
             if (!Skip(TokenKind.COLON)) {
@@ -1706,7 +1688,7 @@ extend ParserImpl {
         return InvalidPattern(token.Begin())
     }
 
-    public func ParseCommandTypePattern(): Pattern {
+    func ParseCommandTypePattern(): Pattern {
         if (Skip(TokenKind.WILDCARD)) {
             let wildcard = WildcardPattern(lastView.Begin())
             if (!Skip(TokenKind.COLON)) {
@@ -1763,7 +1745,7 @@ extend ParserImpl {
         return InvalidPattern(token.Begin())
     }
 
-    public func ParseWhileExpr(): WhileExpr {
+    func ParseWhileExpr(): WhileExpr {
         let ret = WhileExpr()
         let token = ExpectView(TokenKind.WHILE, "expected 'while'")
         ret.whilePos = token.Begin()
@@ -1786,7 +1768,7 @@ extend ParserImpl {
             } else {
                 DiagExpectedRightDelimiter("(", ret.leftParenPos)
             }
-            ret.body = ParserImpl.MakeInvalid(Block(), lookView.Begin())
+            ret.body = Parser.MakeInvalid(Block(), lookView.Begin())
             ret.end = lookView.Begin()
             ConsumeUntilIfExprEnd()
             return ret
@@ -1801,7 +1783,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseDoWhileExpr(): DoWhileExpr {
+    func ParseDoWhileExpr(): DoWhileExpr {
         let ret = DoWhileExpr()
         let token = ExpectView(TokenKind.DO, "expected 'do'")
         ret.doPos = token.Begin()
@@ -1836,7 +1818,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseForInExpr(): ForInExpr {
+    func ParseForInExpr(): ForInExpr {
         let ret = ForInExpr()
         let token = ExpectView(TokenKind.FOR, "expected 'for'")
         ret.begin = token.Begin()
@@ -1878,7 +1860,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseReturnExpr(): ReturnExpr {
+    func ParseReturnExpr(): ReturnExpr {
         let ret = ReturnExpr()
         let token = ExpectView(TokenKind.RETURN, "expected 'return'")
         ret.returnPos = token.Begin()
@@ -1915,7 +1897,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseThrowExpr(): ThrowExpr {
+    func ParseThrowExpr(): ThrowExpr {
         let ret = ThrowExpr()
         let token = ExpectView(TokenKind.THROW, "expected 'throw'")
         ret.throwPos = token.Begin()
@@ -1927,7 +1909,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParsePerformExpr(): PerformExpr {
+    func ParsePerformExpr(): PerformExpr {
         let ret = PerformExpr()
         let token = ExpectView(TokenKind.PERFORM, "expected 'perform'")
         ret.performPos = token.Begin()
@@ -1937,7 +1919,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseResumeExpr(): ResumeExpr {
+    func ParseResumeExpr(): ResumeExpr {
         let ret = ResumeExpr()
         let token = ExpectView(TokenKind.RESUME, "expected 'resume'")
         ret.resumePos = token.Begin()
@@ -1955,7 +1937,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseSpawnExpr(): SpawnExpr {
+    func ParseSpawnExpr(): SpawnExpr {
         let ret = SpawnExpr()
         let token = ExpectView(TokenKind.SPAWN, "expected 'spawn'")
         ret.spawnPos = token.Begin()
@@ -2005,7 +1987,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseSynchronizedExpr(): SynchronizedExpr {
+    func ParseSynchronizedExpr(): SynchronizedExpr {
         let ret = SynchronizedExpr()
         let token = ExpectView(TokenKind.SYNCHRONIZED, "expected 'synchronized'")
         ret.syncPos = token.Begin()
@@ -2027,7 +2009,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseLambdaExprWithTrailingClosure(): LambdaExpr {
+    func ParseLambdaExprWithTrailingClosure(): LambdaExpr {
         // C++: Parse/ParseAtom.cpp:1613-1621 ParserImpl::ParseLambdaExprWithTrailingClosure.
         let ret = ParseBaseLambdaExpr()
         try (cs = ChainScope(this, ret)) {
@@ -2040,7 +2022,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseLambdaExpr(): LambdaExpr {
+    func ParseLambdaExpr(): LambdaExpr {
         // C++: Parse/ParseAtom.cpp:1566-1574 ParserImpl::ParseLambdaExpr.
         let ret = ParseBaseLambdaExpr()
         try (cs = ChainScope(this, ret)) {
@@ -2081,7 +2063,7 @@ extend ParserImpl {
     }
 
     // C++: Parse/ParseAtom.cpp:1520-1564 ParserImpl::ParseFuncBodyInLambdaExpr.
-    public func ParseFuncBodyInLambdaExpr(isTailClosure: Bool): AstFuncBody {
+    func ParseFuncBodyInLambdaExpr(isTailClosure: Bool): AstFuncBody {
         let funcBody = AstFuncBody()
         try (cs = ChainScope(this, funcBody)) {
             let paramList = ParseFuncParamListInLambdaExpr()
@@ -2127,7 +2109,7 @@ extend ParserImpl {
     }
 
     // C++: Parse/ParseAtom.cpp:1623-1640 ParserImpl::ParseBaseLambdaExpr.
-    public func ParseBaseLambdaExpr(): LambdaExpr {
+    func ParseBaseLambdaExpr(): LambdaExpr {
         let ret = LambdaExpr()
         ret.begin = lastView.Begin()
         if (SeeingInvaildOperaterInLambdaExpr()) {
@@ -2143,7 +2125,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func CheckCondition(expr: Expr): Bool {
+    func CheckCondition(expr: Expr): Bool {
         if (let Some(paren) <- (expr as ParenExpr)) {
             if (let Some(child) <- paren.expr) {
                 return CheckCondition(child)

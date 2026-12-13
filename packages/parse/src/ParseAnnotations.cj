@@ -11,8 +11,8 @@ private func IsHasThisTypeReference(expr: Option<Expr>): Bool {
     return false
 }
 
-extend ParserImpl {
-    public func SeeingBuiltinAnnotation(): Bool {
+extend Parser {
+    func SeeingBuiltinAnnotation(): Bool {
         if (!Seeing(TokenKind.AT)) {
             return false
         }
@@ -23,15 +23,15 @@ extend ParserImpl {
         return ahead[0].kind == TokenKind.IDENTIFIER && IsBuiltinAnnotationName(ahead[0].Value())
     }
 
-    public func SeeingAtWhen(): Bool {
+    func SeeingAtWhen(): Bool {
         return SeeingCombinator([TokenKind.AT, TokenKind.IDENTIFIER])
     }
 
-    public func SeeingAnnotationLambdaExpr(): Bool {
+    func SeeingAnnotationLambdaExpr(): Bool {
         return Seeing([TokenKind.AT, TokenKind.IDENTIFIER, TokenKind.LCURL]) && SeeingBuiltinAnnotation()
     }
 
-    public func ParseAnnotations(annos: ArrayList<Annotation>): Unit {
+    func ParseAnnotations(annos: ArrayList<Annotation>): Unit {
         while (SeeingBuiltinAnnotation() || (enableCustomAnno && SeeingMacroCallDecl())) {
             let annotation = ParseAnnotation()
             for (anno in annos) {
@@ -46,7 +46,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseAnnotation(): Annotation {
+    func ParseAnnotation(): Annotation {
         if (enableCustomAnno && SeeingMacroCallDecl()) {
             return ParseCustomAnnotation()
         }
@@ -177,7 +177,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseAnnotationArgument(): FuncArg {
+    func ParseAnnotationArgument(): FuncArg {
         let arg = FuncArg()
         let start = PeekView()
         if (SeeingNamedFuncArgs()) {
@@ -191,7 +191,7 @@ extend ParserImpl {
         return arg
     }
 
-    public func ParseAttributeAnnotation(anno: Annotation): Unit {
+    func ParseAttributeAnnotation(anno: Annotation): Unit {
         if (!Skip(TokenKind.LSQUARE)) {
             return
         }
@@ -217,7 +217,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseOverflowAnnotation(anno: Annotation): Unit {
+    func ParseOverflowAnnotation(anno: Annotation): Unit {
         if (Skip(TokenKind.LSQUARE)) {
             let pos = lastView.Begin()
             anno.lsquarePos = pos
@@ -241,7 +241,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseWhenAnnotation(anno: Annotation): Unit {
+    func ParseWhenAnnotation(anno: Annotation): Unit {
         if (!Skip(TokenKind.LSQUARE)) {
             anno.isBroken = true
             DiagExpectedLsquareAfter(anno, "@When", "when annotation must have condition")
@@ -266,7 +266,7 @@ extend ParserImpl {
         }
     }
 
-    public func CheckDeprecatedAnnotation(anno: Annotation): Unit {
+    func CheckDeprecatedAnnotation(anno: Annotation): Unit {
         var messageFound = false
         var sinceFound = false
         var strictFound = false

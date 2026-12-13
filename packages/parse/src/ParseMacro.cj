@@ -13,12 +13,12 @@ private let G_EXPRS_CONNECTED_BY_COMMA_LIST: Array<ASTKind> = [
     ASTKind.ARRAY_LIT, ASTKind.TUPLE_LIT, ASTKind.FUNC_ARG
 ]
 
-extend ParserImpl {
+extend Parser {
     private func IsBuiltinMacro(identifier: String): Bool {
         return identifier == "sourcePackage" || identifier == "sourceFile" || identifier == "sourceLine"
     }
 
-    public func SeeingParamInMacroCallExpr(): Bool {
+    func SeeingParamInMacroCallExpr(): Bool {
         if (SeeingContextualKeyword() || Seeing(TokenKind.IDENTIFIER) || Seeing(TokenKind.WILDCARD)) {
             let tokens = lexer.LookAheadViewsSkipNL(1)
             if (tokens[0].kind == TokenKind.COLON || tokens[0].kind == TokenKind.NOT) {
@@ -28,7 +28,7 @@ extend ParserImpl {
         return false
     }
 
-    public func SeeingMacroCall(): Bool {
+    func SeeingMacroCall(): Bool {
         if (!Seeing(TokenKind.AT)) {
             return false
         }
@@ -42,7 +42,7 @@ extend ParserImpl {
         return !IsBuiltinAnnotationName(ahead[0].Value())
     }
 
-    public func SeeingMacroCallDecl(): Bool {
+    func SeeingMacroCallDecl(): Bool {
         if (!Seeing(TokenKind.AT) && !Seeing(TokenKind.AT_EXCL)) {
             return false
         }
@@ -56,11 +56,11 @@ extend ParserImpl {
         return !IsBuiltinAnnotationName(ahead[0].Value())
     }
 
-    public func ParseAnnotationLambdaExpr(): LambdaExpr {
+    func ParseAnnotationLambdaExpr(): LambdaExpr {
         return ParseAnnotationLambdaExpr(false)
     }
 
-    public func ParseAnnotationLambdaExpr(isTailClosure: Bool): LambdaExpr {
+    func ParseAnnotationLambdaExpr(isTailClosure: Bool): LambdaExpr {
         let annos = ArrayList<Annotation>()
         ParseAnnotations(annos)
         // C++ ParseAtom.cpp:1427-1432 ParseAnnotationLambdaExpr.
@@ -82,7 +82,7 @@ extend ParserImpl {
         return expr
     }
 
-    public func ParseMacroExprOrLambdaExpr(): Expr {
+    func ParseMacroExprOrLambdaExpr(): Expr {
         if (SeeingAnnotationLambdaExpr()) {
             return ParseAnnotationLambdaExpr()
         }
@@ -113,7 +113,7 @@ extend ParserImpl {
         return expr
     }
 
-    public func ParseMacroCall(scopeKind: ScopeKind): MacroExpandParam {
+    func ParseMacroCall(scopeKind: ScopeKind): MacroExpandParam {
         CJC_ASSERT(SeeingMacroCallDecl())
         let macroCall = MacroExpandParam()
         try (cs = ChainScope(this, macroCall)) {
@@ -169,7 +169,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseMacroCall(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): MacroExpandDecl {
+    func ParseMacroCall(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): MacroExpandDecl {
         let decl = MacroExpandDecl()
         try (cs = ChainScope(this, decl)) {
             if (let Some(file) <- currentFile) {
@@ -229,7 +229,7 @@ extend ParserImpl {
         return decl
     }
 
-    public func ParseMacroInvocation(
+    func ParseMacroInvocation(
         scopeKind: ScopeKind,
         modifiers: ArrayList<Modifier>,
         invocation: MacroInvocation
@@ -350,7 +350,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseMacroCallTokens(left: TokenKind, right: TokenKind, tokens: ArrayList<Token>, isAttr: Bool): Bool {
+    func ParseMacroCallTokens(left: TokenKind, right: TokenKind, tokens: ArrayList<Token>, isAttr: Bool): Bool {
         let oldSkipNL = skipNL
         skipNL = false
         var leftDepth: Int64 = 1
@@ -379,7 +379,7 @@ extend ParserImpl {
         return true
     }
 
-    public func ParseMacroCallIdentifier(invocation: MacroInvocation, node: Node): Bool {
+    func ParseMacroCallIdentifier(invocation: MacroInvocation, node: Node): Bool {
         let atToken = PeekView()
         if (!Skip(TokenKind.AT)) {
             Skip(TokenKind.AT_EXCL)
@@ -646,6 +646,9 @@ extend ParserImpl {
             nodes.add(node)
         }
         AttachCommentToNodes(nodes)
+        for (node in nodes) {
+            if (let Some(decl) <- (node as Decl)) { FinalizeDeclTree(decl) }
+        }
         return nodes
     }
 }

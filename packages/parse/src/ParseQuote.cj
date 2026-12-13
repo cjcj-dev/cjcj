@@ -3,21 +3,13 @@ package cjcj::parse
 import std.collection.*
 import cjcj::ast.CreateRefExpr
 
-extend ParserImpl {
-    public func EnterQuoteExprMod(): Unit {
+extend Parser {
+    func EnterQuoteExprMod(): Unit {
         lexer.EnterQuoteMod()
     }
 
-    public func ExitQuoteExprMod(): Unit {
+    func ExitQuoteExprMod(): Unit {
         lexer.ExitQuoteMod()
-    }
-
-    public func EnterQuoteInterpolateMod(): Unit {
-        lexer.EnterNormalMod()
-    }
-
-    public func ExitQuoteInterpolateMod(): Unit {
-        lexer.ExitNormalMod()
     }
 
     private func GenerateTokenPart(qe: QuoteExpr, tokens: ArrayList<Token>): Unit {
@@ -132,7 +124,7 @@ extend ParserImpl {
         GenerateTokenPart(qe, tokens)
     }
 
-    public func ParseQuoteExpr(): QuoteExpr {
+    func ParseQuoteExpr(): QuoteExpr {
         let ret = QuoteExpr()
         ret.begin = lastView.Begin()
         ret.quotePos = lastView.Begin()

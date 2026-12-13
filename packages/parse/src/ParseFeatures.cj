@@ -2,8 +2,8 @@ package cjcj::parse
 
 import std.collection.*
 
-extend ParserImpl {
-    public func ParseTopLvlFeatures(annos: ArrayList<Annotation>): FeaturesDirective {
+extend Parser {
+    func ParseTopLvlFeatures(annos: ArrayList<Annotation>): FeaturesDirective {
         let directive = FeaturesDirective()
         let token = ExpectView(TokenKind.FEATURES, "expected 'features'")
         directive.featuresPos = token.Begin()
@@ -27,7 +27,7 @@ extend ParserImpl {
         return directive
     }
 
-    public func ParseFeatureDirective(features: FeaturesDirective): Unit {
+    func ParseFeatureDirective(features: FeaturesDirective): Unit {
         let set = FeaturesSet()
         features.featuresSet = set
         var isBroken = false
@@ -56,7 +56,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseFeaturesSet(features: FeaturesSet): Unit {
+    func ParseFeaturesSet(features: FeaturesSet): Unit {
         var isBroken = false
         while (!Seeing(TokenKind.END)) {
             if (Seeing(TokenKind.RCURL) || isBroken) {
@@ -85,7 +85,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseFeatureId(features: FeaturesSet): Unit {
+    func ParseFeatureId(features: FeaturesSet): Unit {
         let content = FeatureId()
         var first = true
         var isBroken = false

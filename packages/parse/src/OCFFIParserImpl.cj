@@ -4,9 +4,9 @@ import std.collection.*
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT}
 
 public class OCFFIParserImpl {
-    public let parser: ParserImpl
+    public let parser: Parser
 
-    public init(parser: ParserImpl) {
+    public init(parser: Parser) {
         this.parser = parser
     }
 

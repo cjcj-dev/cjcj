@@ -71,7 +71,7 @@ private func WasmJsOptionType(importing: Bool, key: String): String {
     return if (key == "ignore") { "a boolean literal" } else { "" }
 }
 
-extend ParserImpl {
+extend Parser {
     func SeeingWasmJsAnnotation(): Bool {
         if (!wasmJsInteropEnabled || !Seeing(TokenKind.AT)) { return false }
         let ahead = lexer.LookAheadViewsSkipNL(1)

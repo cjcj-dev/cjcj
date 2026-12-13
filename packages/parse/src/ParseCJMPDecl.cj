@@ -5,10 +5,10 @@ import cjcj::option.OutputModeIndex as OptionOutputModeIndex
 import std.collection.*
 
 public class MPParserImpl {
-    public let parser: ParserImpl
+    public let parser: Parser
     private var opts: Option<GlobalOptions> = None
 
-    public init(parser: ParserImpl) {
+    public init(parser: Parser) {
         this.parser = parser
         this.opts = parser.compileOptions
     }
@@ -18,7 +18,7 @@ public class MPParserImpl {
     }
 
     public func ParseCJMPDecl(scopeKind: ScopeKind): Decl {
-        let decl = parser.ParseDecl(scopeKind)
+        let decl = parser.ParseDeclWithModifiers(scopeKind)
         CheckCJMPDecl(decl)
         return decl
     }
@@ -195,7 +195,7 @@ public class MPParserImpl {
     }
 }
 
-private func CheckGenericDeclFrozen(decl: Decl, parser: ParserImpl): Bool {
+private func CheckGenericDeclFrozen(decl: Decl, parser: Parser): Bool {
     if (decl.HasAnno(AnnotationKind.FROZEN)) {
         var reportAt: Node = decl
         for (anno in decl.annotations) {
