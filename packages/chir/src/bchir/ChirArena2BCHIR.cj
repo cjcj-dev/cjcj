@@ -38,18 +38,6 @@ public class ChirArena2BCHIR {
         compiler = CHIR2BCHIR(dest, sourceManager)
     }
 
-    private var typeTable: Option<ArenaBchirTypes> = None
-
-    private func Types(source: ChirTypeReader): ArenaBchirTypes {
-        let arena = (source as ChirTypeArena).getOrThrow()
-        if (let Some(table) <- typeTable) {
-            if (refEq(table.arena, arena)) { return table }
-        }
-        let fresh = ArenaBchirTypes(arena)
-        typeTable = fresh
-        return fresh
-    }
-
     func Compile(pkg: ChirArenaWirePackage, initializers: Array<FuncId>, forConstEval: Bool,
         incremental: Bool, constClasses: Array<String>, constFunctions: Array<String>): Unit {
         dest.packageName = pkg.name
@@ -58,7 +46,6 @@ public class ChirArena2BCHIR {
             dest.AddSClass("_CN8std$core6ObjectE", BCHIRSClassInfo())
         }
         let types = pkg.types
-        let table = Types(types)
         let methods = HashMap<DefId, ArrayList<FuncId>>()
         for (id in pkg.definitions) {
             let row = types.ReadDefinition(id)
@@ -87,7 +74,7 @@ public class ChirArena2BCHIR {
                     if (fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER))) { info.finalizer = ArenaBchirName(types, fn.name) }
                 }
             }
-            CollectMethods(types, table, row, info)
+            CollectMethods(types, row, info)
             let name = ArenaBchirNominalName(types, row.name)
             if (incremental) { dest.RemoveClass(name) }
             dest.AddSClass(name, info)
@@ -98,12 +85,12 @@ public class ChirArena2BCHIR {
             let target = row.extendedType
             ArenaRequire(target != ARENA_INVALID_ID, "BCHIR extension requires its extended type")
             let nominal = types.ReadType(target).defId
-            let name = if (nominal == ARENA_INVALID_ID) { table.Get(target).ToString() }
+            let name = if (nominal == ARENA_INVALID_ID) { ArenaBchirTypeName(types, target) }
                 else { ArenaBchirNominalName(types, types.ReadDefinition(nominal).name) }
-            if (let Some(info) <- dest.GetSClass(name)) { CollectMethods(types, table, row, info) }
+            if (let Some(info) <- dest.GetSClass(name)) { CollectMethods(types, row, info) }
             else if (nominal == ARENA_INVALID_ID) {
                 let info = BCHIRSClassInfo()
-                CollectMethods(types, table, row, info)
+                CollectMethods(types, row, info)
                 dest.AddSClass(name, info)
             } else { ArenaRequire(forConstEval, "missing extended BCHIR class") }
         }
@@ -138,7 +125,7 @@ public class ChirArena2BCHIR {
         }
     }
 
-    private func CollectMethods(types: ChirTypeReader, table: ArenaBchirTypes, row: DefSlot, info: BCHIRSClassInfo): Unit {
+    private func CollectMethods(types: ChirTypeReader, row: DefSlot, info: BCHIRSClassInfo): Unit {
         for (i in 0..row.vtables.len) {
             let vt = types.ReadVTable(types.DeclarationIdAt(row.vtables, i))
             for (j in 0..vt.methods.len) {
@@ -146,8 +133,8 @@ public class ChirArena2BCHIR {
                 if (m.implementation == ARENA_INVALID_ID) { continue }
                 let fn = types.ReadFunction(m.implementation)
                 if (!fn.defined && AttributeInfoBits(fn.attrBits).Test(Attribute.ABSTRACT)) { continue }
-                let sig = (table.Get(m.signature) as FuncType).getOrThrow()
-                info.vtable[MangleMethodName(types.ReadString(m.name), sig, omitFirstArg: true)] = ArenaBchirName(types, fn.name)
+                let key = ArenaBchirMethodName(types, types.ReadString(m.name), m.signature)
+                info.vtable[key] = ArenaBchirName(types, fn.name)
             }
         }
     }
@@ -155,7 +142,7 @@ public class ChirArena2BCHIR {
     public func TranslateFunction(arena: ChirFuncArena): BCHIRDefinition {
         let body = arena.Freeze()
         let fn = body.Types().ReadFunction(body.FunctionId())
-        let lowering = ArenaBytecodeBody(body, compiler, Types(body.Types()), is32BitPointer)
+        let lowering = ArenaBytecodeBody(body, compiler, is32BitPointer)
         let code = lowering.Run()
         let name = ArenaBchirName(body.Types(), fn.name)
         dest.AddFunction(name, code)
@@ -181,7 +168,6 @@ private func ArenaBchirName(types: ChirTypeReader, id: StrId): String {
 }
 
 private class ArenaBytecodeBody {
-    private let table: ArenaBchirTypes
     private let body: ChirBodyReader
     private let types: ChirTypeReader
     private let compiler: CHIR2BCHIR
@@ -191,8 +177,7 @@ private class ArenaBytecodeBody {
     private let blocks = HashMap<BlockId, Int64>()
     private let patches = ArrayList<(Int64, BlockId)>()
 
-    init(body: ChirBodyReader, compiler: CHIR2BCHIR, table: ArenaBchirTypes, is32BitPointer: Bool) {
-        this.table = table
+    init(body: ChirBodyReader, compiler: CHIR2BCHIR, is32BitPointer: Bool) {
         this.body = body
         this.types = body.Types()
         this.compiler = compiler
@@ -372,7 +357,7 @@ private class ArenaBytecodeBody {
     }
 
     private func TypeIndex(value: ValId): Int64 {
-        compiler.GetTypeIdx(table.Get(body.ReadValue(value).typeId))
+        compiler.GetTypeIdx(types, body.ReadValue(value).typeId)
     }
 
     private func Apply(id: ExprId): Unit {
@@ -398,11 +383,11 @@ private class ArenaBytecodeBody {
                 for (i in 1u32..count) { code.PushCell(TypeIndex(body.Operand(id, i))) }
             }
         } else if ((types.ReadType(row.typeId).flags & 2) != 0) {
-            let sig = (table.Get(row.typeId) as FuncType).getOrThrow()
+            let params = types.ReadType(row.typeId).argLen - 1
             WithPosition(OpCode.CAPPLY, id)
-            code.PushCell(sig.GetParamTypes().size)
-            code.PushCell(compiler.GetTypeIdx(sig.GetReturnType()))
-            for (p in sig.GetParamTypes()) { code.PushCell(compiler.GetTypeIdx(p)) }
+            code.PushCell(Int64(params))
+            code.PushCell(compiler.GetTypeIdx(types, types.TypeArgument(row.typeId, params)))
+            for (i in 0..params) { code.PushCell(compiler.GetTypeIdx(types, types.TypeArgument(row.typeId, i))) }
         } else {
             WithPosition(OpCode.APPLY, id)
             code.PushCell(Int64(count))
@@ -425,9 +410,12 @@ private class ArenaBytecodeBody {
         if (array || element) {
             let raw = types.TypeArgument(body.ReadValue(body.Operand(id, 0)).typeId, 0)
             let elem = types.TypeArgument(raw, 0)
-            let ty = table.Get(elem)
-            let cType = ty.IsPrimitive() || ty.IsCString() || (ty.IsStruct() && types.ReadDefinition(types.ReadType(elem).defId).isCStruct)
-            code.PushCell(if (cType) { compiler.GetTypeIdx(table.Get(if (array) { raw } else { elem })) } else { 0xffffffff })
+            let ty = types.ReadType(elem)
+            let primitive = Int64(ty.kind) >= TypeKindIndex(TypeKind.TYPE_INT8) &&
+                Int64(ty.kind) <= TypeKindIndex(TypeKind.TYPE_NOTHING)
+            let cType = primitive || ty.typeKind == TypeKind.TYPE_CSTRING ||
+                (ty.typeKind == TypeKind.TYPE_STRUCT && types.ReadDefinition(ty.defId).isCStruct)
+            code.PushCell(if (cType) { compiler.GetTypeIdx(types, if (array) { raw } else { elem }) } else { 0xffffffff })
         }
     }
 
@@ -478,8 +466,7 @@ private class ArenaBytecodeBody {
                     case _ => throw IllegalArgumentException("invalid invoke overflow strategy")
                 }
                 let name = prefix + types.ReadString(method.sourceName)
-                code.AddMangledNameAnnotation(idx, MangleMethodName(name, (table.Get(method.signature) as FuncType).getOrThrow(),
-                    omitFirstArg: true))
+                code.AddMangledNameAnnotation(idx, ArenaBchirMethodName(types, name, method.signature))
                 if (kind == ExprKind.TRY_INVOKE) { TryJumps(id) }
             case ExprKind.INTRINSIC => Intrinsic(id)
             case ExprKind.BOX | ExprKind.INSTANCEOF =>
@@ -489,7 +476,7 @@ private class ArenaBytecodeBody {
                     types.TypeArgument(ty, 0)
                 } else { ty }
                 let row = types.ReadType(src)
-                let name = if (row.defId == ARENA_INVALID_ID) { table.Get(src).ToString() }
+                let name = if (row.defId == ARENA_INVALID_ID) { ArenaBchirTypeName(types, src) }
                     else { ArenaBchirNominalName(types, types.ReadDefinition(row.defId).name) }
                 BCHIRPushOpWithName(code, if (kind == ExprKind.INSTANCEOF) { OpCode.INSTANCEOF } else { OpCode.BOX }, name)
                 code.PushCell(0)
@@ -546,81 +533,74 @@ private func ArenaBchirLiteral(compiler: CHIR2BCHIR, code: BCHIRDefinition, type
     }
 }
 
-// BCHIR's public type pool and method-name ABI take Type objects. Only types
-// used by those operations are projected, once per package and arena type ID.
-private class ArenaBchirTypes {
-    let arena: ChirTypeArena
-    private let cache = HashMap<ChirTypeId, Type>()
-    private let defs = HashMap<DefId, CustomTypeDef>()
-
-    init(arena: ChirTypeArena) { this.arena = arena }
-
-    func Get(id: ChirTypeId): Type {
-        if (let Some(ty) <- cache.get(id)) { return ty }
-        let row = arena.ReadType(id)
-        let kind = ArenaWireTypeKind(row.kind)
-        let modal = match (row.modal) {
-            case 0 => ModalInfo()
-            case 1 => ModalInfo(CHIRMode.MAYBE)
-            case 2 => ModalInfo(CHIRMode.MUST)
-            case _ => throw IllegalArgumentException("invalid type modal")
-        }
-        let args = ArrayList<Type>()
-        for (i in 0..row.argLen) { args.add(Get(arena.TypeArgument(id, i))) }
-        let ty: Type = match (kind) {
-            case TypeKind.TYPE_FUNC =>
-                let ret = args.remove(at: args.size - 1)
-                FuncType(args, ret, hasVarLenParam: (row.flags & 1) != 0, isCFunc: (row.flags & 2) != 0, modal: modal)
-            case TypeKind.TYPE_TUPLE => TupleType(args, modal: modal)
-            case TypeKind.TYPE_RAWARRAY => RawArrayType(args[0], dims: row.auxBits, modal: modal)
-            case TypeKind.TYPE_VARRAY => VArrayType(args[0], row.auxBits, modal: modal)
-            case TypeKind.TYPE_REFTYPE => RefType(args[0])
-            case TypeKind.TYPE_BOXTYPE => BoxType(args[0])
-            case TypeKind.TYPE_CPOINTER => CPointerType(args[0], modal: modal)
-            case TypeKind.TYPE_STRUCT => StructType((Def(row.defId) as StructDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_ENUM => EnumType((Def(row.defId) as EnumDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_CLASS => ClassType((Def(row.defId) as ClassDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_GENERIC => GenericType(arena.ReadString(row.nameId), arena.ReadString(UInt32(row.auxBits)), modal: modal)
-            case TypeKind.TYPE_THIS => ThisType(modal: modal)
-            case TypeKind.TYPE_CSTRING => CStringType(modal: modal)
-            case TypeKind.TYPE_BOOLEAN => BooleanType(modal: modal)
-            case TypeKind.TYPE_RUNE => RuneType(modal: modal)
-            case TypeKind.TYPE_UNIT => UnitType(modal: modal)
-            case TypeKind.TYPE_NOTHING => NothingType(modal: modal)
-            case TypeKind.TYPE_VOID => VoidType(modal: modal)
-            case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 => FloatType(kind, modal: modal)
-            case TypeKind.TYPE_INVALID => Type(kind)
-            case _ => IntType(kind, modal: modal)
-        }
-        cache[id] = ty
-        if (let Some(generic) <- (ty as GenericType)) {
-            let bounds = ArrayList<Type>()
-            for (i in 0..row.auxLen) { bounds.add(Get(arena.TypeAuxiliary(id, i))) }
-            generic.SetUpperBounds(bounds)
-        }
-        return ty
+// Dispatch names omit the receiver and return value, and include a space after each parameter.
+private func ArenaBchirMethodName(types: ChirTypeReader, name: String, signature: ChirTypeId): String {
+    let sig = types.ReadType(signature)
+    ArenaRequire(sig.typeKind == TypeKind.TYPE_FUNC && sig.argLen > 0, "invalid BCHIR method signature")
+    var result = name + "("
+    for (i in 1u32..sig.argLen - 1) {
+        result += ArenaBchirTypeName(types, types.TypeArgument(signature, i)) + " "
     }
+    return result + ")"
+}
 
-    private func Def(id: DefId): CustomTypeDef {
-        if (let Some(d) <- defs.get(id)) { return d }
-        let row = arena.ReadDefinition(id)
-        let pkg = arena.ReadString(row.packageName)
-        let name = arena.ReadString(row.name)
-        let src = arena.ReadString(row.sourceName)
-        let result: CustomTypeDef = match (row.kind) {
-            case 0 =>
-                let def = StructDef(pkg, name, src)
-                def.SetCStruct(row.isCStruct)
-                def.SetPacked(row.isPacked)
-                if (row.hasAlignment) { def.SetAlignment(Some(row.alignment)) }
-                def
-            case 1 => EnumDef(pkg, name, src)
-            case 2 => ClassDef(pkg, name, src, isClass: !row.isInterface)
-            case _ => throw IllegalArgumentException("invalid nominal type")
-        }
-        defs[id] = result
-        return result
+// These spellings are part of the bytecode ABI for dispatch, boxing and extensions.
+private func ArenaBchirTypeName(types: ChirTypeReader, id: ChirTypeId): String {
+    let row = types.ReadType(id)
+    let args = ArrayList<String>()
+    for (i in 0..row.argLen) { args.add(ArenaBchirTypeName(types, types.TypeArgument(id, i))) }
+    let kind = row.typeKind
+    let name = match (kind) {
+        case TypeKind.TYPE_REFTYPE => return args[0] + "&"
+        case TypeKind.TYPE_BOXTYPE => return "Box<" + args[0] + ">"
+        case TypeKind.TYPE_GENERIC => "Generic-" + types.ReadString(row.nameId)
+        case TypeKind.TYPE_TUPLE => "Tuple(" + JoinStrings(args, ",") + ")"
+        case TypeKind.TYPE_FUNC =>
+            let ret = args.remove(at: args.size - 1)
+            if ((row.flags & 3) == 3) { args.add("...") }
+            let signature = "(" + JoinStrings(args, ", ") + ") -> " + ret
+            if ((row.flags & 2) != 0) { "CFunc<" + signature + ">" } else { signature }
+        case TypeKind.TYPE_STRUCT | TypeKind.TYPE_CLASS | TypeKind.TYPE_ENUM =>
+            let nominal = ArenaBchirNominalName(types, types.ReadDefinition(row.defId).name)
+            let suffix = if (args.isEmpty()) { "" } else { "<" + JoinStrings(args, ", ") + ">" }
+            TypeKindName(kind) + "-" + nominal + suffix
+        case TypeKind.TYPE_RAWARRAY =>
+            var array = args[0]
+            for (_ in 0..row.auxBits) { array = "RawArray<" + array + ">" }
+            array
+        case TypeKind.TYPE_VARRAY => "VArray<" + args[0] + ", $" + row.auxBits.toString() + ">"
+        case TypeKind.TYPE_CPOINTER => "CPointer<" + args[0] + ">"
+        case TypeKind.TYPE_INVALID => return TypeKindName(kind)
+        case _ => TypeKindName(kind)
     }
+    return match (row.modal) {
+        case 0 => name
+        case 1 => name + " @local?"
+        case 2 => name + " @local!"
+        case _ => throw IllegalArgumentException("invalid type modal")
+    }
+}
+
+// Pool keys cross arena boundaries. Encode names by length and content, and follow
+// ordered arguments only. Generic bounds are auxiliary edges and may be cyclic.
+private func AppendBchirTypeKey(key: StringBuilder, types: ChirTypeReader, id: ChirTypeId): Unit {
+    let row = types.ReadType(id)
+    key.append("${row.kind}:${row.modal}:${row.flags}:")
+    if (row.defId != ARENA_INVALID_ID) {
+        let def = types.ReadDefinition(row.defId)
+        let pkg = types.ReadString(def.packageName)
+        let name = types.ReadString(def.name)
+        key.append("${pkg.size}:${pkg}${name.size}:${name}")
+    } else if (row.typeKind == TypeKind.TYPE_GENERIC) {
+        let name = types.ReadString(row.nameId)
+        let source = types.ReadString(UInt32(row.auxBits))
+        key.append("${name.size}:${name}${source.size}:${source}")
+    } else {
+        key.append(row.auxBits.toString())
+    }
+    key.append("(")
+    for (i in 0..row.argLen) { AppendBchirTypeKey(key, types, types.TypeArgument(id, i)) }
+    key.append(")")
 }
 
 private let CONST_EXCEPTIONS: Array<String> = [
@@ -679,43 +659,25 @@ extend CHIR2BCHIR {
         return next
     }
 
-    public func GetTypeIdx(ty: Type): Int64 {
-        let key = ty.objectId
-        if (let Some(index) <- typeMemo.get(key)) {
-            return index
+    public func GetTypeIdx(types: ChirTypeReader, id: ChirTypeId): Int64 {
+        let arena = (types as ChirTypeArena).getOrThrow()
+        if (let Some(previous) <- typeArena) {
+            if (!refEq(previous, arena)) { typeMemo.clear() }
         }
-        let next = bchir.AddType(ty)
-        typeMemo[key] = next
-        match (ty.GetTypeKind()) {
-            case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 | TypeKind.TYPE_INT32 | TypeKind.TYPE_INT64 |
-                TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_UINT32 |
-                TypeKind.TYPE_UINT64 | TypeKind.TYPE_UINT_NATIVE | TypeKind.TYPE_FLOAT16 |
-                TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 | TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_RUNE |
-                TypeKind.TYPE_NOTHING | TypeKind.TYPE_CSTRING | TypeKind.TYPE_ENUM | TypeKind.TYPE_STRUCT |
-                TypeKind.TYPE_UNIT => ()
-            case TypeKind.TYPE_CPOINTER =>
-                let cPointerTy = (ty as CPointerType).getOrThrow()
-                let _ = GetTypeIdx(cPointerTy.GetElementType())
-            case TypeKind.TYPE_TUPLE =>
-                let tupleTy = (ty as TupleType).getOrThrow()
-                for (elementTy in tupleTy.GetTypeArgs()) {
-                    let _ = GetTypeIdx(elementTy)
-                }
-            case TypeKind.TYPE_FUNC =>
-                let funcTy = (ty as FuncType).getOrThrow()
-                for (paramTy in funcTy.GetParamTypes()) {
-                    let _ = GetTypeIdx(paramTy)
-                }
-                let _ = GetTypeIdx(funcTy.GetReturnType())
-            case TypeKind.TYPE_RAWARRAY =>
-                let rawArrayTy = (ty as RawArrayType).getOrThrow()
-                let _ = GetTypeIdx(rawArrayTy.GetElementType())
-            case TypeKind.TYPE_REFTYPE =>
-                let refTy = (ty as RefType).getOrThrow()
-                let _ = GetTypeIdx(refTy.GetBaseType())
-            case TypeKind.TYPE_CLASS => ()
+        typeArena = arena
+        if (let Some(index) <- typeMemo.get(id)) { return index }
+
+        let key = StringBuilder()
+        AppendBchirTypeKey(key, types, id)
+        let index = bchir.AddType(key.toString())
+        typeMemo[id] = index
+        let row = types.ReadType(id)
+        match (row.typeKind) {
+            case TypeKind.TYPE_CPOINTER | TypeKind.TYPE_TUPLE | TypeKind.TYPE_FUNC |
+                TypeKind.TYPE_RAWARRAY | TypeKind.TYPE_REFTYPE =>
+                for (i in 0..row.argLen) { GetTypeIdx(types, types.TypeArgument(id, i)) }
             case _ => ()
         }
-        return next
+        return index
     }
 }

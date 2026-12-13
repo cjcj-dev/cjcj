@@ -9,7 +9,6 @@ public class BCHIRLinker {
     private let functionBodyIndex: HashMap<String, Int64> = HashMap<String, Int64>()
     private let functionPlaceholders: HashMap<String, ArrayList<Int64>> = HashMap<String, ArrayList<Int64>>()
     private let fileNameIds: HashMap<String, Int64> = HashMap<String, Int64>()
-    private let typeIds: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
     private let stringIds: HashMap<String, Int64> = HashMap<String, Int64>()
     private let globalIds: HashMap<String, Int64> = HashMap<String, Int64>()
     private let classIds: HashMap<String, Int64> = HashMap<String, Int64>()
@@ -441,18 +440,9 @@ public class BCHIRLinker {
         return out
     }
 
-    private func UnlinkedTypes2LinkedTypes(types: ArrayList<Type>): ArrayList<Int64> {
+    private func UnlinkedTypes2LinkedTypes(types: ArrayList<String>): ArrayList<Int64> {
         let out = ArrayList<Int64>()
-        for (ty in types) {
-            let key = ty.objectId
-            if (let Some(index) <- typeIds.get(key)) {
-                out.add(index)
-            } else {
-                let next = topBchir.AddType(ty)
-                typeIds[key] = next
-                out.add(next)
-            }
-        }
+        for (key in types) { out.add(topBchir.AddType(key)) }
         return out
     }
 

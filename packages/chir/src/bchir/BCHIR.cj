@@ -225,7 +225,8 @@ public class BCHIR {
     private var globalInitFunc: String = ""
     private var globalInitLiteralFunc: String = ""
     private let sClassTable: HashMap<String, BCHIRSClassInfo> = HashMap<String, BCHIRSClassInfo>()
-    private let types: ArrayList<Type> = ArrayList<Type>()
+    private let types = ArrayList<String>()
+    private let typeIds = HashMap<String, Int64>()
     private let strings: ArrayList<String> = ArrayList<String>()
     private let fileNames: ArrayList<String> = ArrayList<String>()
     private var mainMangledName: String = ""
@@ -264,8 +265,8 @@ public class BCHIR {
                 out.AddSClass(name, info.Clone())
             }
         }
-        for (ty in types) {
-            out.AddType(ty)
+        for (key in types) {
+            out.AddType(key)
         }
         for (text in strings) {
             out.AddString(text)
@@ -317,15 +318,14 @@ public class BCHIR {
         return out
     }
 
-    public func GetTypes(): ArrayList<Type> {
-        let out = ArrayList<Type>()
-        for (ty in types) { out.add(ty) }
-        return out
-    }
+    public func GetTypes(): ArrayList<String> { return ArrayList<String>(types) }
 
-    public func AddType(ty: Type): Int64 {
-        types.add(ty)
-        return types.size - 1
+    public func AddType(key: String): Int64 {
+        if (let Some(index) <- typeIds.get(key)) { return index }
+        let index = types.size
+        types.add(key)
+        typeIds[key] = index
+        return index
     }
 
     public func AddFunction(mangledName: String, definition: BCHIRDefinition): Unit {

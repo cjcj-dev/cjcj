@@ -1,6 +1,5 @@
 package cjcj::chir.bchir
 
-import cjcj::chir.*
 import std.collection.*
 
 public enum InterpreterValueKind {
@@ -79,7 +78,6 @@ public class InterpreterValue {
     private let floatContent: Float64
     private let boolContent: Bool
     private let textContent: String
-    private let literalContent: Option<LiteralValue>
     private let classId: Int64
     private let pointerRootKind: InterpreterPointerRootKind
     private let pointerIndex: Int64
@@ -88,7 +86,7 @@ public class InterpreterValue {
     private let elements: ArrayList<InterpreterValue> = ArrayList<InterpreterValue>()
 
     public init(kind: InterpreterValueKind, intContent!: Int64 = 0, floatContent!: Float64 = 0.0,
-        boolContent!: Bool = false, textContent!: String = "", literalContent!: Option<LiteralValue> = None,
+        boolContent!: Bool = false, textContent!: String = "",
         classId!: Int64 = 0, pointerRootKind!: InterpreterPointerRootKind = InterpreterPointerRootKind.PINVALID,
         pointerIndex!: Int64 = -1, pointerPath!: Option<ArrayList<Int64>> = None, functionIndex!: Int64 = 0,
         elements!: Option<ArrayList<InterpreterValue>> = None) {
@@ -97,7 +95,6 @@ public class InterpreterValue {
         this.floatContent = floatContent
         this.boolContent = boolContent
         this.textContent = textContent
-        this.literalContent = literalContent
         this.classId = classId
         this.pointerRootKind = pointerRootKind
         this.pointerIndex = pointerIndex
@@ -121,13 +118,13 @@ public class InterpreterValue {
     public static func MakeInt(kind: InterpreterValueKind, value: Int64,
         is32BitPointer!: Bool = sizeOf<IntNative>() == 4): InterpreterValue {
         let normalized = NormalizeIntegerForKind(kind, value, is32BitPointer: is32BitPointer)
-        return InterpreterValue(kind, intContent: normalized, literalContent: IntLiteral(normalized))
+        return InterpreterValue(kind, intContent: normalized)
     }
 
     public static func MakeUInt(kind: InterpreterValueKind, value: Int64,
         is32BitPointer!: Bool = sizeOf<IntNative>() == 4): InterpreterValue {
         let normalized = NormalizeIntegerForKind(kind, value, is32BitPointer: is32BitPointer)
-        return InterpreterValue(kind, intContent: normalized, literalContent: IntLiteral(normalized))
+        return InterpreterValue(kind, intContent: normalized)
     }
 
     public static func MakeFloat(kind: InterpreterValueKind, value: Float64): InterpreterValue {
@@ -136,28 +133,27 @@ public class InterpreterValue {
         } else {
             value
         }
-        return InterpreterValue(kind, floatContent: normalized, literalContent: FloatLiteral(normalized))
+        return InterpreterValue(kind, floatContent: normalized)
     }
 
     public static func MakeBool(value: Bool): InterpreterValue {
-        return InterpreterValue(InterpreterValueKind.IBOOL, boolContent: value, literalContent: BoolLiteral(value))
+        return InterpreterValue(InterpreterValueKind.IBOOL, boolContent: value)
     }
 
     public static func MakeRune(value: Rune): InterpreterValue {
-        return InterpreterValue(InterpreterValueKind.IRUNE, intContent: Int64(UInt32(value)),
-            literalContent: RuneLiteral(value))
+        return InterpreterValue(InterpreterValueKind.IRUNE, intContent: Int64(UInt32(value)))
     }
 
     public static func MakeString(value: String): InterpreterValue {
-        return InterpreterValue(InterpreterValueKind.ISTRING, textContent: value, literalContent: StringLiteral(value))
+        return InterpreterValue(InterpreterValueKind.ISTRING, textContent: value)
     }
 
     public static func MakeUnit(): InterpreterValue {
-        return InterpreterValue(InterpreterValueKind.IUNIT, literalContent: UnitLiteral())
+        return InterpreterValue(InterpreterValueKind.IUNIT)
     }
 
     public static func MakeNull(): InterpreterValue {
-        return InterpreterValue(InterpreterValueKind.INULLPTR, literalContent: NullLiteral())
+        return InterpreterValue(InterpreterValueKind.INULLPTR)
     }
 
     public static func MakePointer(index: Int64): InterpreterValue {
@@ -236,7 +232,7 @@ public class InterpreterValue {
 
     public func Clone(): InterpreterValue {
         return InterpreterValue(kind, intContent: intContent, floatContent: floatContent, boolContent: boolContent,
-            textContent: textContent, literalContent: literalContent, classId: classId,
+            textContent: textContent, classId: classId,
             pointerRootKind: pointerRootKind, pointerIndex: pointerIndex, pointerPath: pointerPath,
             functionIndex: functionIndex, elements: elements)
     }
