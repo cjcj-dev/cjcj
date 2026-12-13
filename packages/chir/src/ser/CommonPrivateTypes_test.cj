@@ -8,53 +8,29 @@ import std.unittest.testmacro.*
 @Test
 class CommonPrivateTypesTest {
     private func CheckDispatch(kind: ExprKind): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let cold = builder.CreatePackage("dispatch")
-        let int = context.GetInt64Ty()
-        let signature = context.GetFuncTy(ArrayList<Type>([int]), int)
-        let method = builder.CreateFunction(signature, "method")
-        let owner = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()), "owner")
-        let group = FixtureGroup(builder, owner)
-        let block = group.Block()
-        let success = group.Block()
-        let failure = group.Block()
-        success.Exit()
-        failure.Exit()
-        let allocate = block.Allocate(context.GetRefTy(int), int)
-        let object = block.Constant(int, IntLiteral(1))
-        let receiver = if (kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC) {
-            let rtti = block.GetRTTIStatic(context.GetUnitTy(), int)
-            rtti
-        } else { object }
-        let call = FixtureDispatch(method, receiver,
-            FixtureCall(instTypeArgs: ArrayList<Type>([int]), thisType: Some(int)))
-        let expr: FixtureInst = match (kind) {
-            case ExprKind.INVOKE => block.Invoke(int, call)
-            case ExprKind.INVOKESTATIC => block.InvokeStatic(int, call)
-            case ExprKind.TRY_INVOKE => block.TryInvoke(int, call, success, failure)
-            case _ => block.TryInvokeStatic(int, call, success, failure)
-        }
-        if (kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC) { block.Exit() }
-
-        let pkg = FixturePackage(cold, freeze: true, metadata: false)
-        let types = pkg.typeArena
-        let intId = types.ImportType(int)
-        let boolId = types.ImportType(context.GetBoolTy())
-        let ownerId = pkg.FindFunctionId(owner).getOrThrow()
-        let methodId = types.ImportFunctionDecl(method)
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types, name: "dispatch")
+        let intId = types.GetInt64Ty()
+        let methodId = SerFunction(pkg, "method", types.GetFuncTy([intId], intId))
+        let ownerId = SerFunction(pkg, "owner", types.GetFuncTy([], types.GetUnitTy()))
+        let f = SerBody(pkg, ownerId)
+        let allocate = f.b.DefExpr(f.b.CreateAllocate(types.GetRefTy(intId), intId, f.entry))
+        let object = f.b.CreateIntConstant(intId, 1, f.entry)
+        let expr = f.Dispatch(kind, methodId, object, inst: [intId])
+        f.Finish().Freeze()
+        let boolId = types.GetBoolTy()
         let mapping = HashMap<ChirTypeId, ChirTypeId>()
         mapping[intId] = boolId
         ChirArenaDeserializer.ConvertCommonPrivateTypes(pkg, HashSet<FuncId>([ownerId]), mapping)
 
         let body = pkg.GetBody(ownerId).getOrThrow()
-        @Expect(body.WordAt(body.Payload(allocate.id), 0), UInt64(boolId))
-        @Expect(types.TypeArgument(body.ReadValue(body.ReadExpr(allocate.id).result).typeId, 0), boolId)
+        @Expect(body.WordAt(body.Payload(allocate), 0), UInt64(boolId))
+        @Expect(types.TypeArgument(body.ReadValue(body.ReadExpr(allocate).result).typeId, 0), boolId)
         let dispatches = ArrayList<ExprId>()
         for (id in 0..body.ExprCount() where ArenaKind(body, id) == kind) { dispatches.add(id) }
         @Assert(dispatches.size, 1)
         let dispatch = dispatches[0]
-        @Expect(dispatch, expr.id)
+        @Expect(dispatch, expr)
         let target = body.ReadValue(body.Operand(dispatch, 0))
         @Expect(target.meta, methodId)
         let calleeSig = types.ReadFunction(methodId).signature
@@ -75,27 +51,25 @@ class CommonPrivateTypesTest {
 
     @TestCase
     func functionAndParameterTypes(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let cold = builder.CreatePackage("signature")
-        let int = context.GetInt64Ty()
-        let signature = context.GetFuncTy(ArrayList<Type>([int]), int)
-        let generic = context.GetGenericTy("T")
-        let replacement = context.GetGenericTy("U")
-        let fn = builder.CreateFunction(signature, "function", genericTypeParams: ArrayList<GenericType>([generic]))
-        fn.SetOverrideSrcFuncType(signature)
-        builder.CreateParameter(int, INVALID_LOCATION, fn)
-        let group = FixtureGroup(builder, fn)
-        let block = group.Block()
-        block.Exit()
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types, name: "signature")
+        let int = types.GetInt64Ty()
+        let signature = types.GetFuncTy([int], int)
+        let generic = types.InternGenericType("T", "T")
+        let replacement = types.InternGenericType("U", "U")
+        let id = SerFunction(pkg, "function", signature, generics: [generic])
+        var fn = types.ReadFunction(id)
+        fn.sourceSignature = signature
+        types.SetFunction(id, fn)
+        let f = SerBody(pkg, id)
+        f.b.CreateParameter(int, INVALID_LOCATION, f.group)
+        f.b.CreateExit(None, f.entry)
+        f.Finish().Freeze()
 
-        let pkg = FixturePackage(cold, freeze: true, metadata: false)
-        let types = pkg.typeArena
-        let boolId = types.ImportType(context.GetBoolTy())
+        let boolId = types.GetBoolTy()
         let mapping = HashMap<ChirTypeId, ChirTypeId>()
-        mapping[types.ImportType(int)] = boolId
-        mapping[types.ImportType(generic)] = types.ImportType(replacement)
-        let id = pkg.FindFunctionId(fn).getOrThrow()
+        mapping[int] = boolId
+        mapping[generic] = replacement
         ChirArenaDeserializer.ConvertCommonPrivateTypes(pkg, HashSet<FuncId>([id]), mapping)
         let row = types.ReadFunction(id)
         @Expect(types.TypeArgument(row.signature, 0), boolId)

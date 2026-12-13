@@ -6,7 +6,6 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 private class BodyBuilderFixture {
-    let ctx = CHIRContext()
     let types = ChirTypeArena()
     let fid: FuncId
     let pool: ArenaLocalInternPool
@@ -70,14 +69,14 @@ class ArenaBodyBuilderTest {
     func individualStorageDomainsFailVerificationBeforePatch(): Unit {
         for (site in 0..10) {
             let f = BodyBuilderFixture()
-            let ty = f.types.ImportType(f.ctx.GetInt64Ty())
+            let ty = f.types.GetInt64Ty()
             let value = f.body.CreateValue(ARENA_LOCAL, ty)
             let groupValue = f.body.ReadGroup(f.group).value
             let expr = f.body.AppendExpr(f.entry, ExprKind.GET_EXCEPTION, [], result: value)
             f.types.WithReadOnlyTypes({ =>
-                let t = f.pool.ImportType(f.ctx.GetRefTy(f.ctx.GetInt64Ty()))
+                let t = f.pool.GetRefTy(f.pool.GetInt64Ty())
                 let s = f.pool.InternString("worker")
-                let c = f.pool.ImportConstant(IntLiteral(17), f.ctx.GetInt64Ty())
+                let c = f.pool.InternIntConstant(ty, 17)
                 let annotation = [ArenaAnnotationSlot(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE, UInt64(t))]
                 match (site) {
                     case 0 => f.body.UpdateValueType(value, t)
@@ -109,7 +108,7 @@ class ArenaBodyBuilderTest {
     func patchesPayloadsMetadataLocationsAndOnlyTypedWords(): Unit {
         let f = BodyBuilderFixture()
         let body = f.body
-        let base = f.types.ImportType(f.ctx.GetInt64Ty())
+        let base = f.types.GetInt64Ty()
         let callee = body.CreateValue(ARENA_FUNCTION, base, meta: f.fid)
         let absent = UInt64(ARENA_INVALID_ID)
         let local = body.CreateValue(ARENA_LOCAL, base)
@@ -118,11 +117,11 @@ class ArenaBodyBuilderTest {
         let child = body.CreateGroup()
         let emitted = ArrayList<ExprId>()
         let literal = f.types.WithReadOnlyTypes({ =>
-            let refTy = f.pool.ImportType(f.ctx.GetRefTy(f.ctx.GetInt64Ty()))
-            let sig = f.pool.ImportType(f.ctx.GetFuncTy(ArrayList<Type>(), f.ctx.GetUnitTy()))
+            let refTy = f.pool.GetRefTy(f.pool.GetInt64Ty())
+            let sig = f.pool.GetFuncTy([], f.pool.GetUnitTy())
             let name = f.pool.InternString("field")
             let other = f.pool.InternString("source")
-            let c = f.pool.ImportConstant(StringLiteral("field"), f.ctx.GetInt64Ty())
+            let c = f.pool.InternStringConstant(base, "field")
             let lit = body.CreateValue(ARENA_LITERAL, base, meta: c)
             let typeList = body.StoreIds([refTy]).Pack()
             let nameList = body.StoreIds([name, other]).Pack()
@@ -156,8 +155,8 @@ class ArenaBodyBuilderTest {
         })
         ExpectProvisionalRejection(body)
         f.Commit()
-        let ty = f.types.ImportType(f.ctx.GetRefTy(f.ctx.GetInt64Ty()))
-        let sig = f.types.ImportType(f.ctx.GetFuncTy(ArrayList<Type>(), f.ctx.GetUnitTy()))
+        let ty = f.types.GetRefTy(f.types.GetInt64Ty())
+        let sig = f.types.GetFuncTy([], f.types.GetUnitTy())
         let name = f.types.strings.Intern("field")
         let other = f.types.strings.Intern("source")
         @Expect(f.Word(emitted[0], 0), UInt64(ty))
@@ -193,31 +192,29 @@ class ArenaBodyBuilderTest {
     @TestCase
     func readThroughStructuralTypesBindersLiteralsAndNames(): Unit {
         let f = BodyBuilderFixture()
-        let other = CHIRContext()
-        let existing = f.types.ImportType(other.GetRefTy(other.GetInt64Ty()))
+        let intTy = f.types.GetInt64Ty()
+        let existing = f.types.GetRefTy(intTy)
         let names = ArenaBodyNames(f.types)
         let b = ArenaBodyBuilder(f.body, f.types, f.pool, names: names)
-        let intTy = f.ctx.GetInt64Ty()
         let prepared = f.types.strings.Intern("present")
         var row = ConstSlot()
         row.kind = UInt8(LiteralKindIndex(LiteralKind.INT))
-        row.typeId = f.types.ImportType(intTy)
+        row.typeId = intTy
         row.bits = 23
         let number = f.types.InternConstant(row)
-        let generic = f.ctx.GetGenericTy("T")
-        generic.SetUpperBounds(ArrayList<Type>([f.ctx.GetRefTy(generic)]))
         let count = f.types.TypeCount()
         let id = f.types.WithReadOnlyTypes({ =>
-            @Expect(f.pool.ImportType(f.ctx.GetRefTy(intTy)), existing)
+            @Expect(f.pool.GetRefTy(intTy), existing)
             @Expect(f.pool.InternString("present"), prepared)
-            @Expect(f.pool.ImportConstant(IntLiteral(23), intTy), number)
-            let derived = f.pool.ImportType(f.ctx.GetRefTy(f.ctx.GetBoolTy()))
+            @Expect(f.pool.InternIntConstant(intTy, 23), number)
+            let derived = f.pool.GetRefTy(f.pool.GetBoolTy())
             @Expect(ArenaIsProvisionalId(derived))
-            @Expect(f.pool.ImportType(other.GetRefTy(other.GetBoolTy())), derived)
-            @Expect(b.body.ValueNames(b.CreateLocalVar(f.pool.ImportType(intTy)).id)[0], names.locals[0])
+            @Expect(f.pool.GetRefTy(f.pool.GetBuiltinTy(TypeKind.TYPE_BOOLEAN)), derived)
+            @Expect(b.body.ValueNames(b.CreateLocalVar(intTy).id)[0], names.locals[0])
             @Expect(b.body.ValueNames(b.body.ReadBlock(b.CreateBlock(f.group)).value)[0], names.blocks[1])
-            let g = f.pool.ImportType(generic)
-            @Expect(f.pool.ImportType(generic), g)
+            let g = f.pool.InternGenericType("T", "T")
+            f.pool.SetGenericBounds(g, [f.pool.GetRefTy(g)])
+            @Expect(f.pool.InternGenericType("T", "T"), g)
             @Expect(f.pool.TypeArgument(f.pool.TypeAuxiliary(g, 0), 0), g)
             @Expect(f.pool.ReadString(f.pool.ReadType(g).nameId), "T")
             @Expect(f.types.TypeCount(), count)
@@ -417,7 +414,7 @@ class ArenaBodyBuilderTest {
         let body = f.body
         // Arrange for identical provisional indices to map to different committed IDs.
         for (i in 0..10) { f.types.strings.Intern("prepared${i}") }
-        let t = f.pool.ImportType(f.ctx.GetBoolTy())
+        let t = f.pool.GetBoolTy()
         let s = f.pool.InternString("name")
         @Assert(t, s)
         let value = body.CreateValue(ARENA_LOCAL, t)
@@ -439,18 +436,14 @@ class ArenaBodyBuilderTest {
     @TestCase
     func receiverRewriteResolvesProvisionalClassHierarchyAfterCommit(): Unit {
         let f = BodyBuilderFixture()
-        let decls = CHIRBuilder(f.ctx)
-        let first = decls.CreateClassDef("lookup", "First")
-        let second = decls.CreateClassDef("lookup", "Second")
-        f.types.ImportDefinition(first)
-        f.types.ImportDefinition(second)
-        let a = f.ctx.GetRefTy(f.ctx.GetClassTy(first, ArrayList<Type>()))
-        let b = f.ctx.GetRefTy(f.ctx.GetClassTy(second, ArrayList<Type>()))
+        let pkg = ChirArenaPackage(f.types, name: "lookup")
+        let first = SerNominal(pkg, CustomDefKind.TYPE_CLASS, "First")
+        let second = SerNominal(pkg, CustomDefKind.TYPE_CLASS, "Second")
         let expr = f.types.WithReadOnlyTypes({ =>
-            let x = f.b.CreateLocalVar(f.pool.ImportType(a))
-            let y = f.b.CreateLocalVar(f.pool.ImportType(b))
+            let x = f.b.CreateLocalVar(f.pool.GetRefTy(f.pool.GetClassTy(first, [])))
+            let y = f.b.CreateLocalVar(f.pool.GetRefTy(f.pool.GetClassTy(second, [])))
             let fn = f.body.CreateValue(ARENA_FUNCTION, f.types.invalidType, meta: f.fid)
-            let receiver = f.pool.ImportType(a)
+            let receiver = x.ty
             @Assert(ArenaIsProvisionalId(receiver))
             let e = f.body.AppendExpr(f.entry, ExprKind.INVOKE, [fn, x.id],
                 payload: [0u64, UInt64(receiver), 0u64, 0u64, 0u64])
@@ -458,37 +451,32 @@ class ArenaBodyBuilderTest {
             e
         })
         f.Commit()
-        @Expect(f.Word(expr, 1), UInt64(f.types.ImportType(b)))
+        @Expect(f.Word(expr, 1), UInt64(f.types.GetRefTy(f.types.GetClassTy(second, []))))
         f.body.Freeze(verify: true)
     }
 
     @TestCase
     func retypeLiteralAndLookUpFrozenDeclarations(): Unit {
         let f = BodyBuilderFixture()
-        let decls = CHIRBuilder(f.ctx)
-        let pkg = decls.CreatePackage("lookup")
-        let sig = f.ctx.GetFuncTy(ArrayList<Type>(), f.ctx.GetUnitTy())
-        let fn = decls.CreateFunction(sig, "run", packageName: pkg.GetName())
-        let global = decls.CreateGlobalVar(f.ctx.GetInt64Ty(), "global", packageName: pkg.GetName())
-        let def = decls.CreateStructDef(pkg.GetName(), "Record")
-        f.types.ImportPackageDecls(pkg)
-        let fid = f.types.ImportFunctionDecl(fn)
-        let gid = f.types.ImportGlobal(global)
-        let did = f.types.ImportDefinition(def)
+        let pkg = ChirArenaPackage(f.types, name: "lookup")
+        let sig = f.types.GetFuncTy([], f.types.GetUnitTy())
+        let fid = SerFunction(pkg, "run", sig)
+        let gid = SerGlobal(pkg, "global", f.types.GetInt64Ty())
+        let did = SerNominal(pkg, CustomDefKind.TYPE_STRUCT, "Record")
         let lit = f.types.WithReadOnlyTypes({ =>
-            @Expect(f.pool.LookupFunction(fn), fid)
-            @Expect(f.pool.LookupGlobal(global), gid)
-            @Expect(f.pool.LookupDefinition(def), did)
-            let ty = f.ctx.GetInt32Ty()
-            let constant = f.pool.ImportConstant(IntLiteral(11), ty)
-            let lit = f.body.CreateValue(ARENA_LITERAL, f.pool.ImportType(ty), meta: constant)
-            f.body.UpdateValueType(lit, f.pool.ImportType(f.ctx.GetInt16Ty()))
+            @Expect(f.pool.ReadString(f.pool.ReadFunction(fid).name), "@run")
+            @Expect(f.pool.ReadString(f.pool.ReadGlobal(gid).name), "@global")
+            @Expect(f.pool.ReadString(f.pool.ReadDefinition(did).name), "_Record")
+            let ty = f.pool.GetInt32Ty()
+            let constant = f.pool.InternIntConstant(ty, 11)
+            let lit = f.body.CreateValue(ARENA_LITERAL, ty, meta: constant)
+            f.body.UpdateValueType(lit, f.pool.GetInt16Ty())
             lit
         })
         f.Commit()
         let data = f.types.ReadConstant(f.body.ReadValue(lit).meta)
         @Expect(data.bits, 11u64)
-        @Expect(data.typeId, f.types.ImportType(f.ctx.GetInt16Ty()))
+        @Expect(data.typeId, f.types.GetInt16Ty())
         f.body.Freeze(verify: true)
     }
 
@@ -496,17 +484,14 @@ class ArenaBodyBuilderTest {
 
 private func BuilderWire(jobs: Int64): (Array<UInt8>, Array<UInt32>) {
     let types = ChirTypeArena()
-    let ctx = CHIRContext()
-    let decls = CHIRBuilder(ctx)
-    let pkg = decls.CreatePackage("workers")
-    let sig = ctx.GetFuncTy(ArrayList<Type>(), ctx.GetInt64Ty())
+    let pkg = ChirArenaPackage(types, name: "workers")
+    let sig = types.GetFuncTy([], types.GetInt64Ty())
     let chunks = ArrayList<Int64>()
     let functions = ArrayList<FuncId>()
     let chunkSize = 32 / jobs
     for (i in 0..jobs) { chunks.add(i) }
     for (i in 0..32) {
-        let fn = decls.CreateFunction(sig, "func${i}", packageName: pkg.GetName())
-        functions.add(types.ImportFunctionDecl(fn))
+        functions.add(SerFunction(pkg, "func${i}", sig))
     }
     let bodies = Array<ChirFuncArena>(functions.size, { i => ChirFuncArena(types, functionId: functions[i]) })
     let pools = types.WithReadOnlyTypes({ =>
@@ -561,7 +546,7 @@ private func BuilderWire(jobs: Int64): (Array<UInt8>, Array<UInt32>) {
             }
         }
     }
-    let wire = ChirArenaSerializer.Serialize(ChirArenaWirePackage(pkg.GetName(), types, bodies))
+    let wire = ChirArenaSerializer.Serialize(ChirArenaWirePackage(pkg.name, types, bodies))
     try {
         return (Array<UInt8>(wire.size, { i => unsafe { wire.GetBufferPointer().read(i) } }), orderedIds.toArray())
     } finally { wire.close() }

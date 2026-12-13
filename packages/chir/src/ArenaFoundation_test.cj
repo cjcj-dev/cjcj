@@ -513,27 +513,25 @@ class ArenaFoundationTest {
     }
 
     @TestCase
-    func AstTypesAndWorkerForkMatchLegacy(): Unit {
+    func AstTypesAndWorkerForkMatchExpectedNames(): Unit {
         let types = ChirTypeArena()
         let translator = ArenaCHIRType(types, localSlots: true)
-        let builder = CHIRBuilder(CHIRContext())
-        let legacy = CHIRType(builder, CHIRTypeCache(), localSlots: true)
         let cls = ClassDecl()
         let iface = InterfaceDecl()
         let record = StructDecl()
         let choice = EnumDecl()
-        let classDef = builder.CreateClassDef("test", "_C4Node")
-        let ifaceDef = builder.CreateClassDef("test", "_C5Bound", isClass: false)
-        let recordDef = builder.CreateStructDef("test", "_C4Pair")
-        let choiceDef = builder.CreateEnumDef("test", "_C6Choice")
-        legacy.SetGlobalNominalCache(cls, classDef)
-        legacy.SetGlobalNominalCache(iface, ifaceDef)
-        legacy.SetGlobalNominalCache(record, recordDef)
-        legacy.SetGlobalNominalCache(choice, choiceDef)
-        translator.SetGlobalNominalCache(cls, types.ImportDefinition(classDef))
-        translator.SetGlobalNominalCache(iface, types.ImportDefinition(ifaceDef))
-        translator.SetGlobalNominalCache(record, types.ImportDefinition(recordDef))
-        translator.SetGlobalNominalCache(choice, types.ImportDefinition(choiceDef))
+        let nominal = { kind: CustomDefKind, name: String, isInterface: Bool =>
+            var def = DefSlot()
+            def.kind = UInt8(CustomDefKindIndex(kind))
+            def.name = types.InternString(name)
+            def.packageName = types.InternString("test")
+            def.isInterface = isInterface
+            types.ReserveDefinition(def)
+        }
+        translator.SetGlobalNominalCache(cls, nominal(CustomDefKind.TYPE_CLASS, "_C4Node", false))
+        translator.SetGlobalNominalCache(iface, nominal(CustomDefKind.TYPE_CLASS, "_C5Bound", true))
+        translator.SetGlobalNominalCache(record, nominal(CustomDefKind.TYPE_STRUCT, "_C4Pair", false))
+        translator.SetGlobalNominalCache(choice, nominal(CustomDefKind.TYPE_ENUM, "_C6Choice", false))
         let decl = GenericParamDecl()
         decl.mangledName = "Node.T"
         let generic = GenericsTy("T", decl)
@@ -542,14 +540,13 @@ class ArenaFoundationTest {
         generic.upperBounds.add(recursive)
         generic.upperBounds.add(bound)
         let genericId = translator.TranslateType(generic)
-        legacy.TranslateType(generic)
         translator.FillGenericArgType(generic)
-        legacy.FillGenericArgType(generic)
         let local = translator.TranslateType(generic, ASTMode.FULL)
-        let old = (legacy.TranslateType(generic, ASTMode.FULL) as GenericType).getOrThrow()
+        let bounds = ["Class-C4Node<Generic-Node.T> @local!&", "Class-C5Bound<Generic-Node.T> @local!&"]
+        @Expect(types.ReadType(local).auxLen, 2u32)
         for (i in 0..2) {
             let upper = types.TypeAuxiliary(local, UInt32(i))
-            @Expect(ArenaTypeName(types, upper), old.GetUpperBounds()[i].ToString())
+            @Expect(ArenaTypeName(types, upper), bounds[i])
             @Expect(types.TypeArgument(StripRef(types, upper), 0), genericId)
         }
 
@@ -577,8 +574,15 @@ class ArenaFoundationTest {
         @Expect(pool.ReadType(ids[4]).flags, 3u16)
         @Expect(IsRef(pool, pool.TypeArgument(ids[4], 0)))
         @Expect(pool.ReadType(ReturnTypeOf(pool, ids[4])).modal, 1u8)
+        let nodeName = "Class-C4Node<Int32>&"
+        let pairName = "Struct-C4Pair<" + nodeName + ", Int32>"
+        let expected = ["Int32", nodeName, pairName,
+            "Tuple(" + pairName + ",Enum-C6Choice,RawArray<RawArray<" + nodeName + ">>&,CPointer<Int32>)",
+            "CFunc<(VArray<Int32, $5> @local!&, " + nodeName + ", ...) -> " + pairName + " @local?>",
+            "VArray<Int32, $5>", "Generic-Node.T", "Class-C4Node<Generic-Node.T>&", "Class-C5Bound<Generic-Node.T>&",
+            nodeName, "Int64", "Float64"]
         for (i in 0..cases.size) {
-            @Expect(ArenaTypeName(pool, ids[i]), legacy.TranslateType(cases[i]).ToString())
+            @Expect(ArenaTypeName(pool, ids[i]), expected[i])
         }
         let maps = pool.CommitTo(types)
         for (i in 0..cases.size) {
@@ -586,7 +590,6 @@ class ArenaFoundationTest {
         }
         translator.MergeFrom(worker, maps)
         @Expect(translator.TranslateType(fn), ArenaRemapId(ids[4], maps.typeMap))
-        @Expect(ArenaTypeName(types, translator.TranslateType(node, ASTMode.HALF)),
-            legacy.TranslateType(node, ASTMode.HALF).ToString())
+        @Expect(ArenaTypeName(types, translator.TranslateType(node, ASTMode.HALF)), "Class-C4Node<Int32> @local?&")
     }
 }

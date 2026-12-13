@@ -32,9 +32,8 @@ private class CoreCloneLandingPadFixture {
     let landing: BlockId
 
     init() {
-        let ctx = CHIRContext()
         let types = ChirTypeArena()
-        ty = types.ImportType(ctx.GetInt64Ty())
+        ty = types.GetInt64Ty()
         var row = ConstSlot()
         row.typeId = ty
         row.kind = UInt8(LiteralKindIndex(LiteralKind.INT))
@@ -74,51 +73,38 @@ private class CoreCloneLandingPadFixture {
     }
 }
 
-private class CoreImportFixture {
-    let ctx = CHIRContext()
-    let builder: CHIRBuilder
-    let pkg: Package
-    let global: GlobalVar
-    let modal: Function
-    let heap: Function
+private class CorePackageFixture {
+    let pkg = ChirArenaPackage(ChirTypeArena(), name: "arena.core")
+    let modal: FuncId
+    let heap: FuncId
 
     init() {
-        builder = CHIRBuilder(ctx)
-        pkg = builder.CreatePackage("arena.core")
-        let intTy = ctx.GetInt64Ty()
-        let unit = ctx.GetUnitTy()
-        global = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "cell", packageName: pkg.GetName())
-        let empty = ArrayList<Type>()
-        let modalSig = ctx.GetFuncTy(empty, unit, modal: ModalInfo(CHIRMode.MUST))
-        let heapSig = ctx.GetFuncTy(empty, unit)
-        modal = builder.CreateFunction(modalSig, "modal", rawMangledName: "shared", packageName: pkg.GetName())
-        heap = builder.CreateFunction(heapSig, "heap", rawMangledName: "shared", packageName: pkg.GetName())
-        pkg.SetPackageInitFunc(modal)
-        pkg.SetPackageLiteralInitFunc(heap)
+        let types = pkg.typeArena
+        let intTy = types.GetInt64Ty()
+        let unit = types.GetUnitTy()
+        let global = SerGlobal(pkg, "cell", types.GetRefTy(intTy))
+        let sig = types.GetFuncTy([], unit)
+        modal = SerFunction(pkg, "modal", types.WithModal(sig, 2), linkageName: "shared")
+        heap = SerFunction(pkg, "heap", sig, linkageName: "shared")
+        types.SetPackageInitFuncIds(modal, heap)
         for (fn in [modal, heap]) {
-            let block = MakeBody(fn)
-            block.Exit()
+            let f = SerBody(pkg, fn)
+            f.b.CreateExit(None, f.entry)
+            f.Finish()
         }
         for (i in 0..16) {
-            let fn = builder.CreateFunction(heapSig, "caller${i}", packageName: pkg.GetName())
-            let block = MakeBody(fn)
+            let f = SerBody(pkg, SerFunction(pkg, "caller${i}", sig))
             let loc = DebugLocation("caller${i}.cj", UInt32(i), Position(7, 3), Position(7, 12))
-            let constant = block.Constant(intTy, IntLiteral(i + 100))
-            constant.SetDebugLocation(loc)
-            block.Store(constant, global)
-            block.Apply(unit, modal)
-            block.Apply(unit, heap)
-            block.Apply(unit, modal)
-            block.Exit()
+            let constant = f.b.CreateIntConstant(intTy, i + 100, f.entry)
+            f.body.SetExprLocation(f.b.DefExpr(constant), f.b.Encode(loc))
+            f.b.CreateStore(constant, f.Global(global), f.entry)
+            let target = f.Callee(modal)
+            f.b.CreateApply(unit, target, ArenaCallContext(), f.entry)
+            f.b.CreateApply(unit, f.Callee(heap), ArenaCallContext(), f.entry)
+            f.b.CreateApply(unit, target, ArenaCallContext(), f.entry)
+            f.b.CreateExit(None, f.entry)
+            f.Finish()
         }
-        builder.MergeAllocatedInstance()
-    }
-
-    func MakeBody(fn: Function): FixtureBlock {
-        let group = FixtureGroup(builder, fn)
-        let block = group.Block()
-        group.SetEntryBlock(block)
-        return block
     }
 }
 
@@ -135,13 +121,11 @@ private func CoreWireBytes(pkg: ChirArenaPackage): Array<UInt8> {
 class ChirArenaCoreTest {
     @TestCase
     func parallelUseRebuildMatchesSerialDeterministically(): Unit {
-        let fixture = CoreImportFixture()
-        let pkg = fixture.pkg
-        let serial = FixturePackage(pkg, metadata: false)
-        let full = FixturePackage(pkg, metadata: false)
-        let functions = pkg.GetGlobalFunctionsRef()
-        let modal = serial.FindFunctionId(fixture.modal).getOrThrow()
-        let heap = serial.FindFunctionId(fixture.heap).getOrThrow()
+        let fixture = CorePackageFixture()
+        let serial = fixture.pkg
+        let full = CorePackageFixture().pkg
+        let modal = fixture.modal
+        let heap = fixture.heap
         let global = serial.globals[0]
         @Assert(modal != heap)
         @Expect(serial.initFunc, modal)
@@ -149,7 +133,7 @@ class ChirArenaCoreTest {
         @Expect(serial.typeArena.ReadFunction(modal).linkageName, serial.typeArena.ReadFunction(heap).linkageName)
         @Expect(serial.typeArena.ReadFunction(modal).signature != serial.typeArena.ReadFunction(heap).signature)
         serial.RebuildGlobalUses()
-        let parallel = FixturePackage(pkg, metadata: false)
+        let parallel = CorePackageFixture().pkg
         parallel.RebuildGlobalUses(jobs: 8)
         @Expect(parallel.typeArena.TypeCount(), serial.typeArena.TypeCount())
         @Expect(parallel.typeArena.FunctionCount(), serial.typeArena.FunctionCount())
@@ -167,10 +151,11 @@ class ChirArenaCoreTest {
             }
         }
         @Expect(parallel.globalUses.get(global).getOrThrow().size, 16)
-        for (fn in functions where serial.FindFunctionId(fn).isSome()) {
-            let id = serial.FindFunctionId(fn).getOrThrow()
-            @Expect(parallel.FindFunctionId(fn), Some(id))
-            @Expect(full.FindFunctionId(fn), Some(id))
+        for (id in 0..serial.FunctionCount()) {
+            let name = serial.typeArena.ReadFunction(id).name
+            @Expect(parallel.typeArena.ReadFunction(id).name, name)
+            @Expect(full.typeArena.ReadFunction(id).name, name)
+            @Expect(full.GetBody(id).getOrThrow().FunctionId(), id)
             let body = parallel.GetBody(id).getOrThrow()
             let expected = serial.GetBody(id).getOrThrow()
             @Expect(body.FunctionId(), id)
@@ -194,7 +179,7 @@ class ChirArenaCoreTest {
         let wire = CoreWireBytes(serial)
         @Expect(CoreWireBytes(full) == wire)
         @Expect(CoreWireBytes(parallel) == wire)
-        let last = parallel.FindFunctionId(functions[functions.size - 1]).getOrThrow()
+        let last = parallel.FunctionCount() - 1
         parallel.DetachBody(last)
         parallel.RebuildGlobalUses()
         @Expect(!parallel.HasBody(last))
@@ -203,43 +188,35 @@ class ChirArenaCoreTest {
 
     @TestCase
     func rebuildGlobalUsesCapturesSpawnExecuteClosureAndAnnotations(): Unit {
-        let fixture = CoreImportFixture()
-        let b = fixture.builder
-        let ctx = fixture.ctx
-        let unit = ctx.GetUnitTy()
-        let sig = ctx.GetFuncTy(ArrayList<Type>(), unit)
-        let owner = b.CreateFunction(sig, "spawn_owner")
-        let entry = fixture.MakeBody(owner)
-        let group = entry.group
-        let success = group.Block()
-        let error = group.Block()
-        let spawned = b.CreateFunction(sig, "execute_spawn")
-        let tried = b.CreateFunction(sig, "execute_try_spawn")
-        let wrapped = b.CreateFunction(sig, "annotation_method")
+        let pkg = CorePackageFixture().pkg
+        let types = pkg.typeArena
+        let unit = types.GetUnitTy()
+        let sig = types.GetFuncTy([], unit)
+        let ownerId = SerFunction(pkg, "spawn_owner", sig)
+        let f = SerBody(pkg, ownerId)
+        let success = f.b.CreateBlock(f.group)
+        let error = f.b.CreateBlock(f.group)
+        let spawned = SerFunction(pkg, "execute_spawn", sig)
+        let tried = SerFunction(pkg, "execute_try_spawn", sig)
+        let wrapped = SerFunction(pkg, "annotation_method", sig)
         for (fn in [spawned, tried, wrapped]) {
-            let block = fixture.MakeBody(fn)
-            block.Exit()
+            let target = SerBody(pkg, fn)
+            target.b.CreateExit(None, target.entry)
+            target.Finish()
         }
-        let factory = b.CreateGlobalVar(ctx.GetRefTy(ctx.GetInt64Ty()), "annotation_global")
-        let object = entry.Constant(ctx.GetInt64Ty(), IntLiteral(7))
-        let spawnExpr = entry.Spawn(unit, object, closure: spawned)
-        entry.TrySpawn(unit, object, success, error, closure: tried)
-        for (block in [success, error]) { block.Exit() }
-        b.MergeAllocatedInstance()
-
-        let pkg = FixturePackage(fixture.pkg, metadata: false)
-        let ownerId = pkg.FindFunctionId(owner).getOrThrow()
-        let body = pkg.GetBody(ownerId).getOrThrow()
-        let methodId = pkg.typeArena.ImportFunctionDecl(wrapped)
-        let factoryId = pkg.typeArena.ImportGlobal(factory)
-        body.SetExprAnnotations(spawnExpr.id, [
-            ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(methodId)),
+        let factoryId = SerGlobal(pkg, "annotation_global", types.GetRefTy(types.GetInt64Ty()))
+        let object = f.b.CreateIntConstant(types.GetInt64Ty(), 7, f.entry)
+        let spawnExpr = f.b.CreateSpawn(unit, object, f.entry, closure: spawned)
+        f.b.CreateTrySpawn(unit, object, success, error, f.entry, closure: tried)
+        for (block in [success, error]) { f.b.CreateExit(None, block) }
+        let body = f.Finish()
+        body.SetExprAnnotations(f.b.DefExpr(spawnExpr), [
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(wrapped)),
             ArenaAnnotationSlot(ARENA_ANNOTATION_FACTORY_INFO, body.StoreIds([factoryId]).Pack())
         ])
         ChirArenaVerifier.Verify(body)
         pkg.RebuildGlobalUses()
-        for ((fn, expr) in [(spawned, 1u32), (tried, 2u32), (wrapped, 1u32)]) {
-            let id = pkg.FindFunctionId(fn).getOrThrow()
+        for ((id, expr) in [(spawned, 1u32), (tried, 2u32), (wrapped, 1u32)]) {
             let uses = pkg.funcUses.get(id) ?? ArrayList<(FuncId, ExprId)>()
             @Assert(uses.size, 1)
             @Expect(uses[0][0], ownerId)
@@ -253,10 +230,9 @@ class ChirArenaCoreTest {
 
     @TestCase
     func cloneGroupIntoPreservesCFGAndRemapsCapturesAndArgs(): Unit {
-        let ctx = CHIRContext()
         let types = ChirTypeArena()
-        let intTy = types.ImportType(ctx.GetInt64Ty())
-        let substituted = types.ImportType(ctx.GetUInt64Ty())
+        let intTy = types.GetInt64Ty()
+        let substituted = types.GetUInt64Ty()
         let src = CoreBody(types)
         let outer = src.arena
         let argument = outer.CreateValue(ARENA_PARAMETER, intTy, meta: 0)
@@ -425,10 +401,9 @@ class ChirArenaCoreTest {
 
     @TestCase
     func updateValueTypeKeepsLiteralConstSlotSyncedAndRejectsBadLocation(): Unit {
-        let ctx = CHIRContext()
         let types = ChirTypeArena()
-        let int32 = types.ImportType(ctx.GetInt32Ty())
-        let int64 = types.ImportType(ctx.GetInt64Ty())
+        let int32 = types.GetInt32Ty()
+        let int64 = types.GetInt64Ty()
         var row = ConstSlot()
         row.typeId = int32
         row.kind = UInt8(LiteralKindIndex(LiteralKind.INT))
@@ -462,14 +437,29 @@ class ChirArenaCoreTest {
 
     @TestCase
     func wireCatalogPreservesExplicitOrderAndSignatureDisambiguatesSameRawName(): Unit {
-        let fixture = CoreImportFixture()
-        let pkg = FixturePackage(fixture.pkg, metadata: false)
+        let fixture = CorePackageFixture()
+        let pkg = fixture.pkg
         let types = pkg.typeArena
-        let modal = pkg.FindFunctionId(fixture.modal).getOrThrow()
-        let heap = pkg.FindFunctionId(fixture.heap).getOrThrow()
-        let decl = fixture.builder.CreateFunction(fixture.heap.GetFuncType().getOrThrow(), "heap_external",
-            rawMangledName: "shared", packageName: fixture.pkg.GetName())
-        @Expect(types.ImportFunctionDecl(decl), heap)
+        let modal = fixture.modal
+        let heap = fixture.heap
+        // An alias of the non-modal declaration must still call the right directory row.
+        let signature = types.GetFuncTy([], types.GetUnitTy())
+        let caller = SerBody(pkg, SerFunction(pkg, "alias_caller", signature))
+        let alias = caller.Callee(heap)
+        caller.body.SetValueMetadata(alias.id, signature, 0, 0, name: types.InternString("@heap_external"))
+        let call = caller.b.CreateApply(types.GetUnitTy(), alias, ArenaCallContext(), caller.entry)
+        caller.b.CreateExit(None, caller.entry)
+        caller.Finish()
+        let decoded = ChirArenaDeserializer.Deserialize(CoreWireBytes(pkg))
+        let restored = decoded.functions[decoded.functions.size - 1]
+        let target = restored.ReadValue(restored.Operand(caller.b.DefExpr(call), 0))
+        @Expect(target.meta, decoded.literalInit)
+        let heapRow = decoded.types.ReadFunction(decoded.literalInit)
+        let modalRow = decoded.types.ReadFunction(decoded.initFunc)
+        @Expect(decoded.types.ReadString(heapRow.linkageName), "shared")
+        @Expect(heapRow.linkageName, modalRow.linkageName)
+        @Expect(target.typeId, heapRow.signature)
+        @Expect(target.typeId != modalRow.signature)
         @Expect(heap != modal)
 
         let g0 = types.AddGlobal(GlobalSlot())
@@ -548,7 +538,7 @@ class ChirArenaCoreTest {
         let types = ChirTypeArena()
         let f = CoreBody(types)
         let body = f.arena
-        let ty = types.ImportType(CHIRContext().GetInt64Ty())
+        let ty = types.GetInt64Ty()
         let dead = body.CreateBlock(f.group)
         let target = body.CreateBlock(f.group)
         body.RemoveBlock(dead)
@@ -607,7 +597,7 @@ class ChirArenaCoreTest {
         let types = ChirTypeArena()
         let f = CoreBody(types)
         let body = f.arena
-        let i64Ty = types.ImportType(CHIRContext().GetInt64Ty())
+        let i64Ty = types.GetInt64Ty()
         let result = body.CreateValue(ARENA_LOCAL, i64Ty)
         let customName = types.strings.Intern("keep_name")
         let sourceName = types.strings.Intern("src_var")
@@ -628,8 +618,7 @@ class ChirArenaCoreTest {
         for (constrained in [false, true]) {
             let pkg = ChirArenaPackage(ChirTypeArena())
             let types = pkg.typeArena
-            let ctx = CHIRContext()
-            let sig = types.ImportType(ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy()))
+            let sig = types.GetFuncTy([], types.GetUnitTy())
             var fnRow = FuncSlot()
             fnRow.name = types.strings.Intern("f")
             fnRow.signature = sig

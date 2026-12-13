@@ -1,7 +1,6 @@
 package cjcj::chir.ser
 
 import cjcj::chir.*
-import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::utils.{CJC_ABORT, OverflowStrategy}
@@ -56,25 +55,20 @@ public class CHIRDeSerialzierTest {
 public class ExpressionFamilySerializationTest {
     @TestCase
     public func DistinctCastTags(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("cast_tags")
-        let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()), "cast_tags")
-        pkg.SetPackageInitFunc(fn)
-        pkg.SetPackageLiteralInitFunc(fn)
-        let body = FixtureGroup(builder, fn)
-        let block = body.Block()
-        body.SetEntryBlock(block)
-        let source = block.Constant(context.GetInt32Ty(), IntLiteral(7))
-        let classDef = builder.CreateClass(DebugLocation(), "A", "A", "cast_tags", true, false)
-        let classTy = context.GetClassTy(classDef, ArrayList<Type>())
-        classDef.SetType(classTy)
-        let classRef = context.GetRefTy(classTy)
-        let classSource = block.Constant(classRef, NullLiteral())
-        let classCast = block.ClassStaticCast(classRef, classSource)
-        let numericCast = block.NumericCast(context.GetInt64Ty(), source, overflowStrategy: OverflowStrategy.NA)
-        block.Exit()
-        let nativeBytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(pkg)))
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types, name: "cast_tags")
+        let fn = SerFunction(pkg, "cast_tags", types.GetFuncTy([], types.GetUnitTy()))
+        types.SetPackageInitFuncIds(fn, fn)
+        let f = SerBody(pkg, fn)
+        let source = f.b.CreateIntConstant(types.GetInt32Ty(), 7, f.entry)
+        let owner = SerNominal(pkg, CustomDefKind.TYPE_CLASS, "A")
+        let classRef = types.GetRefTy(types.ReadDefinition(owner).typeId)
+        let classSource = f.b.CreateNullConstant(classRef, f.entry)
+        let classCast = f.b.DefExpr(f.b.CreateClassStaticCast(classRef, classSource, f.entry))
+        let numericCast = f.b.DefExpr(f.b.CreateNumericCast(types.GetInt64Ty(), source, f.entry))
+        f.b.CreateExit(None, f.entry)
+        f.Finish()
+        let nativeBytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(pkg))
         let bytes = Array<UInt8>(nativeBytes.size, { i => unsafe { nativeBytes.GetBufferPointer().read(i) } })
         nativeBytes.close()
         let serialized = GetCHIRPackage(bytes)
@@ -97,10 +91,10 @@ public class ExpressionFamilySerializationTest {
         @Expect(classTags, 1)
         @Expect(numericTags, 1)
         let restored = ChirArenaDeserializer.Deserialize(bytes).functions[0]
-        @Expect(ArenaKind(restored, classCast.id), ExprKind.CLASS_STATIC_CAST)
-        @Expect(ArenaKind(restored, numericCast.id), ExprKind.NUMERIC_CAST)
-        @Expect(restored.Payload(classCast.id).len, 0u32)
-        @Expect(restored.Payload(numericCast.id).len, 1u32)
+        @Expect(ArenaKind(restored, classCast), ExprKind.CLASS_STATIC_CAST)
+        @Expect(ArenaKind(restored, numericCast), ExprKind.NUMERIC_CAST)
+        @Expect(restored.Payload(classCast).len, 0u32)
+        @Expect(restored.Payload(numericCast).len, 1u32)
     }
 }
 
@@ -142,23 +136,19 @@ public class TryKindRenameTest {
 
     @TestCase
     public func TryNegWireOrdinalUnchanged(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("try_neg_wire")
-        let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()), "try_neg_wire")
-        pkg.SetPackageInitFunc(fn)
-        pkg.SetPackageLiteralInitFunc(fn)
-        let body = FixtureGroup(builder, fn)
-        let source = body.Block()
-        let normal = body.Block()
-        let error = body.Block()
-        body.SetEntryBlock(source)
-        let valueExpr = source.Constant(context.GetInt64Ty(), IntLiteral(7))
-        let value = valueExpr
-        let neg = source.TryUnary(context.GetInt64Ty(), ExprKind.NEG, value, normal, error)
-        normal.Exit()
-        error.Exit()
-        let nativeBytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(pkg)))
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types, name: "try_neg_wire")
+        let fn = SerFunction(pkg, "try_neg_wire", types.GetFuncTy([], types.GetUnitTy()))
+        types.SetPackageInitFuncIds(fn, fn)
+        let f = SerBody(pkg, fn)
+        let normal = f.b.CreateBlock(f.group)
+        let error = f.b.CreateBlock(f.group)
+        let value = f.b.CreateIntConstant(types.GetInt64Ty(), 7, f.entry)
+        let neg = f.b.DefExpr(f.b.CreateTryUnaryExpression(value.ty, ExprKind.NEG, value, normal, error, f.entry))
+        f.b.CreateExit(None, normal)
+        f.b.CreateExit(None, error)
+        f.Finish()
+        let nativeBytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(pkg))
         let bytes = Array<UInt8>(nativeBytes.size, { i => unsafe { nativeBytes.GetBufferPointer().read(i) } })
         nativeBytes.close()
         let serialized = GetCHIRPackage(bytes)
@@ -178,8 +168,8 @@ public class TryKindRenameTest {
         println("TRY_NEG_WIRE_ASSERT_RAN tags=${tryNegTags} ordinal=${CHIRFB_CHIR_EXPR_KIND_TRY_NEG}")
         @Expect(tryNegTags, 1)
         let restored = ChirArenaDeserializer.Deserialize(bytes).functions[0]
-        @Expect(ArenaKind(restored, neg.id), ExprKind.TRY_NEG)
-        @Expect(restored.FirstSuccessor(neg.id), 1u32)
-        @Expect(restored.OperandCount(neg.id), 3u32)
+        @Expect(ArenaKind(restored, neg), ExprKind.TRY_NEG)
+        @Expect(restored.FirstSuccessor(neg), 1u32)
+        @Expect(restored.OperandCount(neg), 3u32)
     }
 }
