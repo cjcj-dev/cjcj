@@ -592,9 +592,13 @@ private func AppendBchirTypeKey(key: StringBuilder, types: ChirTypeReader, id: C
         let name = types.ReadString(def.name)
         key.append("${pkg.size}:${pkg}${name.size}:${name}")
     } else if (row.typeKind == TypeKind.TYPE_GENERIC) {
-        let name = types.ReadString(row.nameId)
-        let source = types.ReadString(UInt32(row.auxBits))
-        key.append("${name.size}:${name}${source.size}:${source}")
+        // GenericType.IsEqual compares name and modal. Only unnamed generics need binder identity.
+        let name = if (row.nameId == ARENA_INVALID_ID) { "" } else { types.ReadString(row.nameId) }
+        if (name.isEmpty()) {
+            key.append("b:${row.binderId}")
+        } else {
+            key.append("n:${name.size}:${name}")
+        }
     } else {
         key.append(row.auxBits.toString())
     }

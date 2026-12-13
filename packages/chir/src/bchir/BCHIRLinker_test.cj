@@ -58,6 +58,107 @@ public class BCHIRLinkerTest {
     }
 
     @TestCase
+    public func structuralKeysIncludeOrderedArguments(): Unit {
+        let compiler = CHIR2BCHIR(BCHIR(), BasicSourceManager())
+        let types = ChirTypeArena()
+        let intTy = ArenaPrimitive(types, TypeKind.TYPE_INT64)
+        let boolTy = ArenaPrimitive(types, TypeKind.TYPE_BOOLEAN)
+        for ((kind, size) in [(TypeKind.TYPE_RAWARRAY, 1u64), (TypeKind.TYPE_VARRAY, 4u64),
+            (TypeKind.TYPE_CPOINTER, 0u64), (TypeKind.TYPE_BOXTYPE, 0u64)]) {
+            var row = TypeSlot()
+            row.kind = UInt8(TypeKindIndex(kind))
+            row.auxBits = size
+            let index = compiler.GetTypeIdx(types, types.InternType(row, [intTy]))
+            @Expect(compiler.GetTypeIdx(types, types.InternType(row, [boolTy])) != index)
+            if (kind == TypeKind.TYPE_VARRAY) {
+                row.auxBits = 8
+                @Expect(compiler.GetTypeIdx(types, types.InternType(row, [intTy])) != index)
+            }
+        }
+        for (kind in [TypeKind.TYPE_TUPLE, TypeKind.TYPE_FUNC]) {
+            var row = TypeSlot()
+            row.kind = UInt8(TypeKindIndex(kind))
+            let index = compiler.GetTypeIdx(types, types.InternType(row, [intTy, boolTy]))
+            @Expect(compiler.GetTypeIdx(types, types.InternType(row, [boolTy, boolTy])) != index)
+            @Expect(compiler.GetTypeIdx(types, types.InternType(row, [intTy, intTy])) != index)
+            @Expect(compiler.GetTypeIdx(types, types.InternType(row, [boolTy, intTy])) != index)
+        }
+    }
+
+    @TestCase
+    public func namedGenericsMatchByNameAndModalAcrossArenas(): Unit {
+        let compiler = CHIR2BCHIR(BCHIR(), BasicSourceManager())
+        let first = ChirTypeArena()
+        first.strings.Intern("unrelated")
+        var generic = TypeSlot()
+        generic.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        generic.nameId = first.strings.Intern("T")
+        generic.binderId = first.ReserveBinder()
+        let index = compiler.GetTypeIdx(first, first.InternType(generic, []))
+
+        let second = ChirTypeArena()
+        generic.nameId = second.strings.Intern("U")
+        generic.binderId = second.ReserveBinder()
+        @Expect(compiler.GetTypeIdx(second, second.InternType(generic, [])) != index)
+        let source = second.strings.Intern("source")
+        generic.nameId = second.strings.Intern("T")
+        generic.binderId = second.ReserveBinder()
+        @Expect(compiler.GetTypeIdx(second, second.InternType(generic, [])), index)
+        generic.auxBits = UInt64(source)
+        @Expect(compiler.GetTypeIdx(second, second.InternType(generic, [])), index)
+        generic.modal = 1
+        @Expect(compiler.GetTypeIdx(second, second.InternType(generic, [])) != index)
+    }
+
+    @TestCase
+    public func unnamedGenericsKeepBinderIdentity(): Unit {
+        let compiler = CHIR2BCHIR(BCHIR(), BasicSourceManager())
+        let types = ChirTypeArena()
+        var generic = TypeSlot()
+        generic.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        generic.binderId = types.ReserveBinder()
+        let first = compiler.GetTypeIdx(types, types.InternType(generic, []))
+        generic.binderId = types.ReserveBinder()
+        let second = compiler.GetTypeIdx(types, types.InternType(generic, []))
+        @Expect(first != second)
+        generic.nameId = types.strings.Intern("")
+        @Expect(compiler.GetTypeIdx(types, types.InternType(generic, [])), second)
+        generic.binderId = types.ReserveBinder()
+        @Expect(compiler.GetTypeIdx(types, types.InternType(generic, [])) != second)
+    }
+
+    @TestCase
+    public func nominalDispatchStripsPrefixesAndKeysIncludePackage(): Unit {
+        let compiler = CHIR2BCHIR(BCHIR(), BasicSourceManager())
+        for ((kind, defKind, name, expected) in [
+            (TypeKind.TYPE_STRUCT, CustomDefKind.TYPE_STRUCT, "_Point", "Point"),
+            (TypeKind.TYPE_CLASS, CustomDefKind.TYPE_CLASS, "@Node", "Node"),
+            (TypeKind.TYPE_ENUM, CustomDefKind.TYPE_ENUM, "_Color", "Color")
+        ]) {
+            let types = ChirTypeArena()
+            var def = DefSlot()
+            def.kind = UInt8(CustomDefKindIndex(defKind))
+            def.name = types.strings.Intern(name)
+            def.packageName = types.strings.Intern("left")
+            var row = TypeSlot()
+            row.kind = UInt8(TypeKindIndex(kind))
+            row.defId = types.ReserveDefinition(def)
+            let index = compiler.GetTypeIdx(types, types.InternType(row, []))
+            let wire = ChirArenaWirePackage("left", types, [], definitions: [row.defId])
+            let pkg = BCHIR()
+            CHIR2BCHIR.CompilePackage(wire, pkg, BasicSourceManager())
+            @Expect(pkg.GetSClass(expected).isSome())
+            @Expect(pkg.GetSClass(name).isNone())
+
+            let other = ChirTypeArena()
+            def.name = other.strings.Intern(name)
+            def.packageName = other.strings.Intern("right")
+            row.defId = other.ReserveDefinition(def)
+            @Expect(compiler.GetTypeIdx(other, other.InternType(row, [])) != index)
+        }
+    }
+
+    @TestCase
     public func cApplyRemapsReturnAndParameterAcrossPackages(): Unit {
         let types = ChirTypeArena()
         let arg = ArenaPrimitive(types, TypeKind.TYPE_INT64)
@@ -114,6 +215,15 @@ public class BCHIRLinkerTest {
         tuple.kind = UInt8(TypeKindIndex(TypeKind.TYPE_TUPLE))
         tuple.modal = 2
         let target = types.InternType(tuple, [intTy, ArenaRefType(types, intTy)])
+        var pointer = TypeSlot()
+        pointer.kind = UInt8(TypeKindIndex(TypeKind.TYPE_CPOINTER))
+        var array = TypeSlot()
+        array.kind = UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))
+        array.auxBits = 4
+        let pointers = types.InternType(array, [types.InternType(pointer, [intTy])])
+        var box = TypeSlot()
+        box.kind = UInt8(TypeKindIndex(TypeKind.TYPE_BOXTYPE))
+        let boxed = types.InternType(box, [pointers])
         var signature = TypeSlot()
         signature.kind = UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))
         signature.flags = 3
@@ -121,7 +231,7 @@ public class BCHIRLinkerTest {
         signature.flags = 0
         var fn = FuncSlot()
         fn.name = types.strings.Intern("@impl")
-        fn.signature = types.InternType(signature, [target, callback, target, unit])
+        fn.signature = types.InternType(signature, [target, callback, target, boxed, unit])
         var method = ArenaVirtualMethodSlot()
         method.name = types.strings.Intern("visit")
         method.signature = fn.signature
@@ -136,6 +246,7 @@ public class BCHIRLinkerTest {
         let pkg = BCHIR()
         CHIR2BCHIR.CompilePackage(wire, pkg, BasicSourceManager(), forConstEval: true)
         let info = pkg.GetSClass("Tuple(Int64,Int64&) @local!").getOrThrow()
-        @Expect(info.vtable["visit(CFunc<(Int64, ...) -> Unit> Tuple(Int64,Int64&) @local! )"], "impl")
+        let key = "visit(CFunc<(Int64, ...) -> Unit> Tuple(Int64,Int64&) @local! Box<VArray<CPointer<Int64>, $4>> )"
+        @Expect(info.vtable[key], "impl")
     }
 }
