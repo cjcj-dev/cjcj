@@ -807,7 +807,6 @@ function main() {
   const manifest = {
     schema: 1,
     startedAt: new Date().toISOString(),
-    flagMode: 'off (--cjcj-optimization absent)',
     affinity,
     rounds: opts.rounds,
     samples: opts.samples,

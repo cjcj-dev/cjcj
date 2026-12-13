@@ -39,7 +39,6 @@ public open class ImportManager <: SemaCjoManager & MacroHostImportManager {
     // Same lifetime and keys as prefetchedCjoData; filled in path order on the owner thread.
     let prebuiltCjoArtifacts = HashMap<String, PrebuiltCjoArtifacts>()
     var prefetchedCjoBytes: Int64 = 0
-    var peakPrefetchedCjoBytes: Int64 = 0
     let depPkgCjdPaths: HashMap<String, String> = HashMap<String, String>()
     let stdDepsMap: HashMap<String, StdDepEntry> = HashMap<String, StdDepEntry>()
     let packageNameMap = TreeMap<String, CjoPackageInfo>()

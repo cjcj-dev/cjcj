@@ -8,9 +8,9 @@ must be checked from the actual emitted IR. This is a normal CLI consumer for th
 it does not reproduce or explain the historical LLVM getName fault by itself.
 
 With an independently installed candidate and its matching target SDK, compile
-`consumer.cj` using `--apc=4 --jobs 4 --save-temps=<new-directory>` and
-`CJCJ_BACKEND_CONCURRENCY_TRACE=1`. Use a new output path and retain the actual
-compiler command, exit status, trace and emitted IR. No LLVM/runtime substitution,
+`consumer.cj` using `--apc=4 --jobs 4 --save-temps=<new-directory>`.
+Use a new output path and retain the actual compiler command, exit status,
+task timings and emitted IR. No LLVM/runtime substitution,
 debugger, retry loop or disabled concurrency is required.
 
 Before running the produced executable, require all of these compilation checks:

@@ -11,7 +11,7 @@ private func SupportsLocalModeSyntax(): Bool { return false }
 @When[env != "ohos"]
 private func SupportsLocalModeSyntax(): Bool { return true }
 
-extend ParserImpl {
+extend Parser {
     public func ParseType(): Type { return ParseType(false) }
 
     internal func ParseType(parameterSlot: Bool): Type {
@@ -119,7 +119,7 @@ extend ParserImpl {
         return false
     }
 
-    public func ParsePrefixType(): Type {
+    func ParsePrefixType(): Type {
         if (Seeing(TokenKind.QUEST)) {
             let opt = OptionType()
             opt.begin = PeekView().Begin()
@@ -151,7 +151,7 @@ extend ParserImpl {
         return ParseBaseType()
     }
 
-    public func ParseBaseType(): Type {
+    func ParseBaseType(): Type {
         let token = PeekView()
         if (SeeingPrimitiveType()) {
             Next()
@@ -178,12 +178,12 @@ extend ParserImpl {
         return InvalidType(token.Begin())
     }
 
-    public func SeeingPrimitiveType(): Bool {
+    func SeeingPrimitiveType(): Bool {
         let idx = TokenKindIndex(PeekView().kind)
         return idx >= TokenKindIndex(TokenKind.INT8) && idx <= TokenKindIndex(TokenKind.UNIT)
     }
 
-    public func ParseRefType(onlyRef: Bool): RefType {
+    func ParseRefType(onlyRef: Bool): RefType {
         let ref = RefType()
         try (cs = ChainScope(this, ref)) {
             ref.ref.identifier = ExpectIdentifierWithPos(ref)
@@ -207,7 +207,7 @@ extend ParserImpl {
         return ref
     }
 
-    public func ParseQualifiedType(): Type {
+    func ParseQualifiedType(): Type {
         var current: Type = ParseRefType(false)
         while (Skip(TokenKind.DOT)) {
             let q = QualifiedType()
@@ -233,7 +233,7 @@ extend ParserImpl {
         return current
     }
 
-    public func ParseVarrayType(): Type {
+    func ParseVarrayType(): Type {
         let ret = VArrayType()
         let token = ExpectView(TokenKind.VARRAY, "expected 'VArray'")
         ret.varrayPos = token.Begin()
@@ -387,7 +387,7 @@ extend ParserImpl {
         return funcTy
     }
 
-    public func ParseTypeWithParen(): Type {
+    func ParseTypeWithParen(): Type {
         let left = ExpectView(TokenKind.LPAREN, "expected '('")
         let types = ArrayList<Type>()
         let typeNameMap = HashMap<String, Position>()

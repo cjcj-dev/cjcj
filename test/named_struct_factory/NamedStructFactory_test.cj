@@ -33,7 +33,7 @@ public class NamedStructFactoryTest {
     @TestCase
     public func UnitFirstCreationHasEmptyBody(): Unit {
         try (context = LLVMContextHandle.Create()) {
-            let ty = CGType.GetUnitType(context)
+            let ty = ArenaCGType.GetUnitType(context)
             @Assert(!ty.isNull())
             @Assert(unsafe { LLVMIsOpaqueStruct(ty) } == 0)
             @Assert(unsafe { LLVMCountStructElementTypes(ty) } == 0u32)
@@ -44,9 +44,9 @@ public class NamedStructFactoryTest {
     @TestCase
     public func UnitRepeatedLookupReusesCompletedType(): Unit {
         try (context = LLVMContextHandle.Create()) {
-            let first = CGType.GetUnitType(context)
+            let first = ArenaCGType.GetUnitType(context)
             println("NAMED_STRUCT_UNIT_FIRST opaque=${unsafe { LLVMIsOpaqueStruct(first) }}")
-            let second = CGType.GetUnitType(context)
+            let second = ArenaCGType.GetUnitType(context)
             println("NAMED_STRUCT_UNIT_SECOND_RETURNED")
             @Assert(SameType(first, second))
             @Assert(unsafe { LLVMIsOpaqueStruct(second) } == 0)
@@ -58,7 +58,7 @@ public class NamedStructFactoryTest {
     @TestCase
     public func BitMapFirstCreationHasRuntimeLayout(): Unit {
         try (context = LLVMContextHandle.Create()) {
-            let ty = CGType.GetBitMapType(context)
+            let ty = ArenaCGType.GetBitMapType(context)
             let i8 = unsafe { LLVMInt8TypeInContext(context.raw) }
             let i32 = unsafe { LLVMInt32TypeInContext(context.raw) }
             @Assert(unsafe { LLVMIsOpaqueStruct(ty) } == 0)
@@ -74,9 +74,9 @@ public class NamedStructFactoryTest {
     @TestCase
     public func BitMapRepeatedLookupReusesCompletedType(): Unit {
         try (context = LLVMContextHandle.Create()) {
-            let first = CGType.GetBitMapType(context)
+            let first = ArenaCGType.GetBitMapType(context)
             println("NAMED_STRUCT_BITMAP_FIRST fields=${unsafe { LLVMCountStructElementTypes(first) }}")
-            let second = CGType.GetBitMapType(context)
+            let second = ArenaCGType.GetBitMapType(context)
             println("NAMED_STRUCT_BITMAP_SECOND_RETURNED")
             @Assert(SameType(first, second))
             @Assert(unsafe { LLVMCountStructElementTypes(second) } == 2u32)
@@ -87,11 +87,11 @@ public class NamedStructFactoryTest {
     @TestCase
     public func TypeTemplateFirstCreationHasRuntimeLayout(): Unit {
         try (context = LLVMContextHandle.Create()) {
-            let ty = CGType.GetOrCreateTypeTemplateType(context)
+            let ty = ArenaCGType.GetOrCreateTypeTemplateType(context)
             let i8 = unsafe { LLVMInt8TypeInContext(context.raw) }
             let i16 = unsafe { LLVMInt16TypeInContext(context.raw) }
             let ptr = unsafe { LLVMPointerType(i8, 0u32) }
-            let extPtr = CGType.GetOrCreateExtensionDefPtrType(context)
+            let extPtr = ArenaCGType.GetOrCreateExtensionDefPtrType(context)
             let extPtrPtr = unsafe { LLVMPointerType(extPtr, 0u32) }
             @Assert(unsafe { LLVMIsOpaqueStruct(ty) } == 0)
             @Assert(unsafe { LLVMCountStructElementTypes(ty) } == 11u32)
@@ -106,9 +106,9 @@ public class NamedStructFactoryTest {
     @TestCase
     public func TypeTemplateRepeatedLookupReusesCompletedType(): Unit {
         try (context = LLVMContextHandle.Create()) {
-            let first = CGType.GetOrCreateTypeTemplateType(context)
+            let first = ArenaCGType.GetOrCreateTypeTemplateType(context)
             println("NAMED_STRUCT_TYPETEMPLATE_FIRST fields=${unsafe { LLVMCountStructElementTypes(first) }}")
-            let second = CGType.GetOrCreateTypeTemplateType(context)
+            let second = ArenaCGType.GetOrCreateTypeTemplateType(context)
             println("NAMED_STRUCT_TYPETEMPLATE_SECOND_RETURNED")
             @Assert(SameType(first, second))
             @Assert(unsafe { LLVMCountStructElementTypes(second) } == 11u32)
@@ -178,8 +178,8 @@ public class NamedStructFactoryTest {
     @TestCase
     public func TypeInfoGcTibUsesBitMap(): Unit {
         try (context = LLVMContextHandle.Create()) {
-            let typeInfo = CGType.GetOrCreateTypeInfoType(context)
-            let bitMap = CGType.GetBitMapType(context)
+            let typeInfo = ArenaCGType.GetOrCreateTypeInfoType(context)
+            let bitMap = ArenaCGType.GetBitMapType(context)
             @Assert(!typeInfo.isNull())
             @Assert(unsafe { LLVMIsOpaqueStruct(typeInfo) } == 0)
             @Assert(unsafe { LLVMCountStructElementTypes(typeInfo) } == 18u32)

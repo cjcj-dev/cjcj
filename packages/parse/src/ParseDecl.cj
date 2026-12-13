@@ -15,9 +15,9 @@ import cjcj::utils.{CJC_ABORT, CJC_ASSERT, FileUtil}
 import std.collection.*
 import cjcj::lex.{TokenId, TokenView}
 
-extend ParserImpl {
+extend Parser {
     // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1913-1921
-    public func HasAnnotation(annos: ArrayList<Annotation>, annotationKind: AnnotationKind): Bool {
+    func HasAnnotation(annos: ArrayList<Annotation>, annotationKind: AnnotationKind): Bool {
         for (anno in annos) {
             if (anno.kind == annotationKind) {
                 return true
@@ -324,7 +324,7 @@ extend ParserImpl {
         return allowPackageKeyword && (SeeingPackage() || SeeingMacroPackage())
     }
 
-    public func SeeingDecl(): Bool {
+    func SeeingDecl(): Bool {
         if (SeeingIfAvailable()) {
             return false
         }
@@ -335,7 +335,7 @@ extend ParserImpl {
             (SeeingBuiltinAnnotation() && !SeeingAnnotationLambdaExpr())
     }
 
-    public func SeeingDeclInScope(scopeKind: ScopeKind): Bool {
+    func SeeingDeclInScope(scopeKind: ScopeKind): Bool {
         if (SeeingIfAvailable()) {
             return false
         }
@@ -349,6 +349,12 @@ extend ParserImpl {
     }
 
     public func ParseDecl(scopeKind: ScopeKind): Decl {
+        let decl = ParseDecl(scopeKind, CopiedForeignBlockModifiers(), ArrayList<Annotation>())
+        FinalizeDeclTree(decl)
+        return decl
+    }
+
+    func ParseDeclWithModifiers(scopeKind: ScopeKind): Decl {
         let annos = ArrayList<Annotation>()
         let modifiers = ArrayList<Modifier>()
         ParseAnnotations(annos)
@@ -356,7 +362,7 @@ extend ParserImpl {
         return ParseDecl(scopeKind, modifiers, annos)
     }
 
-    public func ParseDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Decl {
+    func ParseDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Decl {
         if (SeeingBuiltinAnnotation() && !modifiers.isEmpty() && annos.isEmpty() &&
             !(SeeingWasmJsAnnotation() && OnlyWasmJsVisibilityModifiers(modifiers))) {
             DiagExpectNoModifierBefore(SortModifierByPos(modifiers)[0], "annotation")
@@ -539,7 +545,7 @@ extend ParserImpl {
         }
     }
 
-    public func CheckAnnotationAnno(annos: ArrayList<Annotation>, decl: Decl): Unit {
+    func CheckAnnotationAnno(annos: ArrayList<Annotation>, decl: Decl): Unit {
         for (anno in annos) {
             if (anno.kind != AnnotationKind.ANNOTATION) {
                 continue
@@ -585,7 +591,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseFuncDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): FuncDecl {
+    func ParseFuncDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): FuncDecl {
         let ret = FuncDecl()
         try (cs = ChainScope(this, ret)) {
             ret.keywordPos = PeekView().Begin()
@@ -691,7 +697,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseMacroDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): MacroDecl {
+    func ParseMacroDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): MacroDecl {
         let ret = MacroDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
@@ -835,7 +841,7 @@ extend ParserImpl {
         return identifier == "sourcePackage" || identifier == "sourceFile" || identifier == "sourceLine"
     }
 
-    public func ParseMainDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): MainDecl {
+    func ParseMainDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): MainDecl {
         let ret = MainDecl()
         try (cs = ChainScope(this, ret)) {
             CheckNoDeprecatedAnno(annos, "main")
@@ -871,34 +877,6 @@ extend ParserImpl {
             }
         }
         return ret
-    }
-
-    public func ParseFuncLikeHeader(ret: FuncDecl, keyword: TokenKind, scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Unit {
-        ApplyModifiersAndAnnotations(ret, modifiers, annos)
-        EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.FUNC))
-        if (HasModifier(modifiers, TokenKind.CONST)) {
-            ret.isConst = true
-        }
-        let keywordToken = ExpectView(keyword, "expected function keyword")
-        ret.keywordPos = keywordToken.Begin()
-        if (ret.begin.IsZero()) { ret.begin = keywordToken.Begin() }
-        if (keyword != TokenKind.MAIN) {
-            if (ret.TestAttr(Attribute.OPERATOR)) {
-                ret.identifier = ExpectOperatorIdentifier(ret)
-            } else if (Skip(TokenKind.OPERATOR)) {
-                ret.EnableAttr(Attribute.OPERATOR)
-                ret.identifier = ExpectOperatorIdentifier(ret)
-            } else {
-                ret.identifier = ExpectIdentifierWithPos(ret)
-            }
-        }
-        let body = ParseFuncBody(scopeKind)
-        ret.funcBody = body
-        if (HasModifier(modifiers, TokenKind.UNSAFE) || HasModifier(modifiers, TokenKind.FOREIGN)) {
-            SetUnsafe(ret, modifiers: modifiers)
-        }
-        CheckFuncBody(scopeKind, ret)
-        ret.end = body.end
     }
 
     private func CheckFuncBody(scopeKind: ScopeKind, decl: FuncDecl): Unit {
@@ -1473,7 +1451,7 @@ extend ParserImpl {
         }
     }
 
-    public func ExpectOperatorIdentifier(ret: FuncDecl): SrcIdentifier {
+    func ExpectOperatorIdentifier(ret: FuncDecl): SrcIdentifier {
         let operatorToken = SkipOverloadingOperatorView()
         if (operatorToken.kind == TokenKind.ILLEGAL) {
             DiagInvalidOverloadedOperator()
@@ -1486,11 +1464,6 @@ extend ParserImpl {
         }
         ret.op = operatorToken.kind
         return SrcIdentifier(operatorToken.Value(), operatorToken.Value(), operatorToken.Begin(), operatorToken.End(), false)
-    }
-
-    public func SkipAndReturnOverloadingOperator(): Token {
-        let token = SkipOverloadingOperatorView()
-        return if (token.kind == TokenKind.ILLEGAL) { Token(TokenKind.ILLEGAL) } else { token.materialize() }
     }
 
     private func SkipOverloadingOperatorView(): TokenView {
@@ -1530,14 +1503,14 @@ extend ParserImpl {
         return invalid
     }
 
-    public func SkipOperator(): Bool {
+    func SkipOperator(): Bool {
         return Skip(TokenKind.NOT) || Skip(TokenKind.ADD) || Skip(TokenKind.SUB) || Skip(TokenKind.EXP) ||
             Skip(TokenKind.MUL) || Skip(TokenKind.DIV) || Skip(TokenKind.MOD) || Skip(TokenKind.LSHIFT) ||
             Skip(TokenKind.LT) || Skip(TokenKind.LE) || Skip(TokenKind.GT) || Skip(TokenKind.EQUAL) ||
             Skip(TokenKind.NOTEQ) || Skip(TokenKind.BITAND) || Skip(TokenKind.BITXOR) || Skip(TokenKind.BITOR)
     }
 
-    public func ParseFuncBody(scopeKind: ScopeKind): FuncBody {
+    func ParseFuncBody(scopeKind: ScopeKind): FuncBody {
         let body = FuncBody()
         body.begin = lastView.Begin()
         try (cs = ChainScope(this, body)) {
@@ -1585,7 +1558,7 @@ extend ParserImpl {
     }
 
     // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:2368-2379
-    public func ParseFuncGenericConstraints(fb: FuncBody): Unit {
+    func ParseFuncGenericConstraints(fb: FuncBody): Unit {
         if (Skip(TokenKind.WHERE)) {
             if (let None <- fb.generic) {
                 DiagUnexpectedWhere(MakeRange(lastView.Begin(), lastView.End()))
@@ -1600,7 +1573,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseFuncParameters(scopeKind: ScopeKind, body: FuncBody): Unit {
+    func ParseFuncParameters(scopeKind: ScopeKind, body: FuncBody): Unit {
         if (Seeing(TokenKind.LPAREN)) {
             do {
                 if (ScopeKindEquals(scopeKind, ScopeKind.PRIMARY_CONSTRUCTOR_BODY_FOR_CLASS) ||
@@ -1628,7 +1601,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseParameterList(scopeKind: ScopeKind): FuncParamList {
+    func ParseParameterList(scopeKind: ScopeKind): FuncParamList {
         if (!Skip(TokenKind.LPAREN)) {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookView,
                 ConvertToken(lookView)).Emit()
@@ -1698,7 +1671,7 @@ extend ParserImpl {
         return list
     }
 
-    public func ParseFuncParam(): FuncParam {
+    func ParseFuncParam(): FuncParam {
         // C++: Parse/ParseAtom.cpp:1459-1490 ParserImpl::ParseFuncParam.
         let consumeTarget = { =>
             SeeingAny([TokenKind.DOUBLE_ARROW, TokenKind.COLON, TokenKind.COMMA, TokenKind.NL, TokenKind.SEMI,
@@ -1764,7 +1737,7 @@ extend ParserImpl {
         return memberStartPos
     }
 
-    public func ParseParameter(scopeKind: ScopeKind): FuncParam {
+    func ParseParameter(scopeKind: ScopeKind): FuncParam {
         let param = FuncParam()
         try (cs = ChainScope(this, param)) {
             ParseAnnotations(param.annotations)
@@ -1860,7 +1833,7 @@ extend ParserImpl {
         return param
     }
 
-    public func ParseParamInParamList(
+    func ParseParamInParamList(
         scopeKind: ScopeKind,
         meetNamedParameter: Option<FuncParam>,
         meetMemberParams: Option<FuncParam>
@@ -1898,7 +1871,7 @@ extend ParserImpl {
         return (param, namedParameter, memberParameter)
     }
 
-    public func ParseVarOrLet(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Decl {
+    func ParseVarOrLet(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Decl {
         let key = PeekView()
         let isVar = key.kind == TokenKind.VAR
         let isConst = key.kind == TokenKind.CONST
@@ -2043,7 +2016,7 @@ extend ParserImpl {
         return decl
     }
 
-    public func ParseTypeAndExpr(ret: VarDeclAbstract): Unit {
+    func ParseTypeAndExpr(ret: VarDeclAbstract): Unit {
         if (Skip(TokenKind.COLON)) {
             ret.colonPos = lastView.Begin()
             ret.typeNode = ParseType(compileOptions.IsLocalModeAnalysis())
@@ -2113,7 +2086,7 @@ extend ParserImpl {
         return HasModifier(modifiers, TokenKind.CONST) && lastView.kind == TokenKind.CONST
     }
 
-    public func ParseClassDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): ClassDecl {
+    func ParseClassDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): ClassDecl {
         let ret = ClassDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
@@ -2135,7 +2108,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseInterfaceDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): InterfaceDecl {
+    func ParseInterfaceDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): InterfaceDecl {
         let ret = InterfaceDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
@@ -2155,7 +2128,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseStructDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): StructDecl {
+    func ParseStructDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): StructDecl {
         let ret = StructDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
@@ -2186,7 +2159,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseEnumDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): EnumDecl {
+    func ParseEnumDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): EnumDecl {
         let ret = EnumDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
@@ -2261,7 +2234,7 @@ extend ParserImpl {
                     DiagExpectedRightDelimiter("{", ret.leftCurlPos)
                     break
                 }
-                let member = ParseDecl(ScopeKind.ENUM_BODY)
+                let member = ParseDeclWithModifiers(ScopeKind.ENUM_BODY)
                 if (member.IsInvalid()) {
                     continue
                 }
@@ -2277,8 +2250,8 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseCaseBody(enumDecl: EnumDecl): Unit {
-        let caseBody = ParseDecl(ScopeKind.ENUM_CONSTRUCTOR)
+    func ParseCaseBody(enumDecl: EnumDecl): Unit {
+        let caseBody = ParseDeclWithModifiers(ScopeKind.ENUM_CONSTRUCTOR)
         if (caseBody.astKind == ASTKind.FUNC_DECL) {
             enumDecl.hasArguments = true
         }
@@ -2294,7 +2267,7 @@ extend ParserImpl {
         enumDecl.constructors.add(caseBody)
     }
 
-    public func SetMemberParentInheritableDecl(ret: InheritableDecl, decl: Decl): Unit {
+    func SetMemberParentInheritableDecl(ret: InheritableDecl, decl: Decl): Unit {
         decl.outerDecl = ret
         if (let Some(macroExpandDecl) <- (decl as MacroExpandDecl)) {
             if (let Some(inputDecl) <- macroExpandDecl.invocation.decl) {
@@ -2323,7 +2296,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseEnumConstructor(modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Decl {
+    func ParseEnumConstructor(modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Decl {
         let identifier = ExpectIdentifierWithPos(Node())
         let decl: Decl = if (Skip(TokenKind.LPAREN)) {
             let funcDecl = FuncDecl()
@@ -2392,7 +2365,7 @@ extend ParserImpl {
     }
 
     // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1282-1289
-    public func ParseConstraints(decl: Decl): Unit {
+    func ParseConstraints(decl: Decl): Unit {
         if (let None <- decl.generic) {
             DiagUnexpectedWhere(MakeRange(lastView.Begin(), lastView.End()))
         } else if (let Some(generic) <- decl.generic) {
@@ -2403,7 +2376,7 @@ extend ParserImpl {
     }
 
     // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1312-1330
-    public func ParseInterfaceDeclOrClassDeclGeneric(ret: InheritableDecl): Unit {
+    func ParseInterfaceDeclOrClassDeclGeneric(ret: InheritableDecl): Unit {
         if (Skip(TokenKind.LT)) {
             ret.EnableAttr(Attribute.GENERIC)
             ret.generic = ParseGeneric()
@@ -2421,7 +2394,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseInheritedTypes(decl: InheritableDecl): Unit {
+    func ParseInheritedTypes(decl: InheritableDecl): Unit {
         decl.upperBoundPos = lastView.Begin()
         while (true) {
             let inheritedType = ParseNonModalBound(decl)
@@ -2443,7 +2416,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseStructInheritedTypes(structDecl: StructDecl): Unit {
+    func ParseStructInheritedTypes(structDecl: StructDecl): Unit {
         while (true) {
             let interfaceType = ParseNonModalBound(structDecl)
             if (interfaceType.astKind == ASTKind.REF_TYPE || interfaceType.astKind == ASTKind.QUALIFIED_TYPE) {
@@ -2489,7 +2462,7 @@ extend ParserImpl {
             if (!ret.decls.isEmpty() && !hasNLorSEMI) {
                 DiagExpectSemiOrNewline()
             }
-            let decl = ParseDecl(ScopeKind.CLASS_BODY)
+            let decl = ParseDeclWithModifiers(ScopeKind.CLASS_BODY)
             if (decl.IsInvalid()) {
                 continue
             }
@@ -2527,7 +2500,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseClassLikeBody(ret: InheritableDecl, scopeKind: ScopeKind): Unit {
+    func ParseClassLikeBody(ret: InheritableDecl, scopeKind: ScopeKind): Unit {
         if (!Skip(TokenKind.LCURL)) {
             if (let Some(interfaceDecl) <- (ret as InterfaceDecl)) {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookView,
@@ -2575,7 +2548,7 @@ extend ParserImpl {
                     break
                 }
             }
-            let member = ParseDecl(scopeKind)
+            let member = ParseDeclWithModifiers(scopeKind)
             if (let Some(ctor) <- (member as FuncDecl)) {
                 if (ctor.TestAttr(Attribute.CONSTRUCTOR)) {
                     if (let Some(structDecl) <- (ret as StructDecl)) {
@@ -2690,7 +2663,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseExtendDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): ExtendDecl {
+    func ParseExtendDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): ExtendDecl {
         let ret = ExtendDecl()
         try (cs = ChainScope(this, ret)) {
             CheckNoDeprecatedAnno(annos, "extend")
@@ -2761,7 +2734,7 @@ extend ParserImpl {
                 DiagExpectedRightDelimiter("{", ed.leftCurlPos)
                 break
             }
-            let decl = ParseDecl(ScopeKind.EXTEND_BODY)
+            let decl = ParseDeclWithModifiers(ScopeKind.EXTEND_BODY)
             if (decl.IsInvalid()) {
                 continue
             }
@@ -2784,7 +2757,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseTypeAlias(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): TypeAliasDecl {
+    func ParseTypeAlias(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): TypeAliasDecl {
         let ret = TypeAliasDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
@@ -2812,7 +2785,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParsePropDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): PropDecl {
+    func ParsePropDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): PropDecl {
         let ret = PropDecl()
         try (cs = ChainScope(this, ret)) {
             let key = ExpectView(TokenKind.PROP, "expected 'prop'")
@@ -3161,7 +3134,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseConstructor(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): FuncDecl {
+    func ParseConstructor(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): FuncDecl {
         let ret = FuncDecl()
         try (cs = ChainScope(this, ret)) {
             if (HasModifier(modifiers, TokenKind.STATIC)) {
@@ -3197,7 +3170,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseFinalizer(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): FuncDecl {
+    func ParseFinalizer(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): FuncDecl {
         let ret = FuncDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
@@ -3241,7 +3214,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParsePrimaryConstructor(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): PrimaryCtorDecl {
+    func ParsePrimaryConstructor(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): PrimaryCtorDecl {
         if (HasModifier(modifiers, TokenKind.STATIC)) {
             CheckNoDeprecatedAnno(annos, "static constructor")
         }

@@ -754,7 +754,7 @@ class CjoPackageIndexJobsParityTest {
     private func Build(bytes: Array<UInt8>, jobs: Int64): CjoPackageIndex {
         let reader = CjoFlatBuffer(bytes)
         let vec = reader.VectorField(reader.RootTable(), 20)
-        return CjoPackageIndex(reader, vec, false, false, jobs, "indexed")
+        return CjoPackageIndex(reader, vec, false, false, jobs)
     }
 
     private func Seq(values: ArrayList<UInt32>): String {
@@ -875,7 +875,7 @@ class CjoPrebuiltArtifactsParityTest {
         let root = reader.RootTable()
         let vec = reader.VectorField(root, 20)
         let macroPkg = reader.U8Field(root, 26, 0u8) != 0u8
-        return CjoPackageIndex(reader, vec, false, macroPkg, 4, reader.StringField(root, 8))
+        return CjoPackageIndex(reader, vec, false, macroPkg, 4)
     }
 
     private func ExpectSameIndex(bytes: Array<UInt8>, left: CjoPackageIndex, right: CjoPackageIndex): Unit {

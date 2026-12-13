@@ -1,20 +1,13 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
 import std.env.getVariable
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
-import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
-import cjcj::chir.Attribute
-import cjcj::chir.ChirArenaPackage
-import cjcj::chir.CustomDefKind
-import cjcj::chir.EnumType
-import cjcj::chir.ExprKind
-import cjcj::chir.Function
-import cjcj::chir.LocalLoweringTargetChecker
-import cjcj::chir.Type
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{ArchType, EnvironmentType, OSType, OptimizationLevel}
+import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops}
+internal import cjcj::option.FinalizedModuleStream
 import cjcj::mangle.MANGLE_FUNC_PARAM_TYPE_PREFIX
 import cjcj::mangle.MANGLE_VOID_TY_SUFFIX
 import cjcj::mangle.SPECIAL_NAME_FOR_IMPORTS_INIT_FUNCTION
@@ -23,7 +16,7 @@ import cjcj::mangle.SPECIAL_NAME_FOR_INIT_FLAG_RESET_FUNCTION
 import cjcj::mangle.SPECIAL_NAME_FOR_INIT_LITERAL_FUNCTION
 import cjcj::mangle.SPECIAL_NAME_FOR_INIT_RESET_FUNCTION
 import cjcj::option.GlobalOptions
-import cjcj::utils.{CJC_ASSERT, CORE_PACKAGE_NAME, ProfileRecorder, StaticCast, TaskQueue, TaskResult}
+import cjcj::utils.{CJC_ASSERT, CORE_PACKAGE_NAME, ProfileRecorder, TaskQueue, TaskResult}
 
 // Mirror EmitPackageIR.cpp:48-52: the SDK global is sourced from the compiler build-version
 // configuration. Version.cj is the selfhost compile-time configuration carrier for the same
@@ -151,25 +144,17 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
 private func GenPackageEntryIR(cgMod: CGModule): Unit {
     let subCHIRPackage = cgMod.GetCGContext().GetSubCHIRPackage()
     if (!subCHIRPackage.mainModule) { return }
-    let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
-    let index = subCHIRPackage.subCHIRPackageIdx
-    let worker = Thread.currentThread.id
-    if (trace) { eprintln("CJCJ_MODULE_TASK begin phase=package module=${index} worker=${worker}") }
-    try {
-        // Mirror C++ EmitPackageIR.cpp:359: the main-module block runs for every output type,
-        // including libraries. Emitting the SDK version and the package-init-reset function is
-        // required for a shared/static library to be loadable by the runtime (the runtime reads
-        // the SDK version at dlopen time via CheckPackageCompatibility). Only the executable
-        // entry (main/cj_entry$) is output-type-specific, so its guard lives inside
-        // EmitMain (mirroring C++ EmitMain's internal CompileExecutable() early-return).
-        EmitCJSDKVersion(cgMod)
-        EmitMain(cgMod)
-        RegisterExceptionRaiser(cgMod)
-        CreatePackageInitResetFunction(cgMod)
-        SpecifyPackageInitFunc(cgMod)
-    } finally {
-        if (trace) { eprintln("CJCJ_MODULE_TASK end phase=package module=${index} worker=${worker}") }
-    }
+    // Mirror C++ EmitPackageIR.cpp:359: the main-module block runs for every output type,
+    // including libraries. Emitting the SDK version and the package-init-reset function is
+    // required for a shared/static library to be loadable by the runtime (the runtime reads
+    // the SDK version at dlopen time via CheckPackageCompatibility). Only the executable
+    // entry (main/cj_entry$) is output-type-specific, so its guard lives inside
+    // EmitMain (mirroring C++ EmitMain's internal CompileExecutable() early-return).
+    EmitCJSDKVersion(cgMod)
+    EmitMain(cgMod)
+    RegisterExceptionRaiser(cgMod)
+    CreatePackageInitResetFunction(cgMod)
+    SpecifyPackageInitFunc(cgMod)
 }
 
 // Module-local finalization remains parallel after the cross-module reader ends.
@@ -179,11 +164,8 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     var subDirNum: Int64 = 0
     GenerateInterfaceExtensionDefs(cgMod)
     InitializeCjStringLiteral(cgMod)
-    // Mirror C++ EmitPackageIR.cpp:370 cgMod.GenTypeTemplate(): drain delayed generic
-    // TypeTemplate definitions before TypeInfo generation.
+    // Callbacks require the extension tables and may request concrete TypeInfos.
     cgMod.GenTypeTemplate()
-    // Mirror C++ EmitPackageIR.cpp:372 cgMod.GenTypeInfo(): drain the delayed concrete-TypeInfo
-    // definitions (queued by CGType.GetOrCreateTypeInfo) before optimization.
     cgMod.GenTypeInfo()
     ReplaceFunction(cgMod)
     cgMod.Opt()
@@ -194,46 +176,9 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     cgMod.GenIncremental()
     subDirNum = DumpIRIfNeeded(cgMod, "GenIncremental", subDirNum)
     EmitStaticGenericTIsAndLLVMUsed(cgMod)
-    if (options.cjcjOptimization) {
+    if (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3) {
         EmitPrespecializedTypeInfos(cgMod)
     }
-}
-
-// Optional execution trace records the worker that actually runs each task, including width one.
-private func RunModuleGenerationTask(cgModule: CGModule, finalize: Bool): Unit {
-    let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
-    let phase = if (finalize) { "finalize" } else { "definitions" }
-    let index = cgModule.GetCGContext().GetSubCHIRPackage().subCHIRPackageIdx
-    let worker = Thread.currentThread.id
-    if (trace) { eprintln("CJCJ_MODULE_TASK begin phase=${phase} module=${index} worker=${worker}") }
-    try {
-        if (finalize) { GenSubCHIRPackagePart2(cgModule) }
-        else { GenSubCHIRPackage(cgModule) }
-    } finally {
-        if (trace) { eprintln("CJCJ_MODULE_TASK end phase=${phase} module=${index} worker=${worker}") }
-    }
-}
-
-// The consumer borrows a module only for the duration of the call. Its bitcode
-// can outlive CodeGen and be consumed while subsequent modules finish linkage.
-public type FinalizedModuleWriter = (LLVMModuleHandle, Int64, Int64) -> Unit
-
-public interface ModuleEmission {
-    func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter>
-}
-
-// The frontend thread allocates output paths and publishes results in split order.
-// Each finalizer owns its module through bitcode or object emission.
-public interface FinalizedModuleStream {
-    // The actual module count is available before the frontend plans output paths.
-    func PrepareFinalizedBitcode(_: Int64): Unit {}
-    func GetInProcessBackendConfig(): Option<InProcessBackendConfig> { return None }
-    // Calling thread, before any finalizer is queued. Returns one output path per split
-    // module in split order, or None to keep every module for the caller.
-    func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>>
-    // Calling thread, in split order, once module `index` is written and released.
-    // `saved` is false when emission failed.
-    func PublishFinalizedBitcode(index: Int64, saved: Bool): Unit
 }
 
 // GenPackageModules collects names directly. Other callers retain them in cgPkgContext.
@@ -246,10 +191,6 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             ClearOldIRDumpFiles(options.output, cgPkgContext.GetCurrentPkgName())
         }
         let threadNum = GetModuleGenerationWidth(cgPkgContext)
-        if ((getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1") {
-            let width = if (IsModuleGenerationSerial(options)) { 1 } else { threadNum }
-            eprintln("CJCJ_BACKEND_CONCURRENCY threadNum=${width} cgModules.size=${cgModules.size}")
-        }
         let priorities = if (IsModuleGenerationSerial(options)) {
             Array<UInt64>()
         } else {
@@ -264,7 +205,7 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             let results = ArrayList<TaskResult<Unit>>()
             for (i in 0..cgModules.size) {
                 let cgModule = cgModules[i]
-                results.add(taskQueueDefinitions.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, false) },
+                results.add(taskQueueDefinitions.AddTask<Unit>({ => GenSubCHIRPackage(cgModule) },
                     priority: priorities[i]))
             }
             taskQueueDefinitions.RunAndWaitForAllTasksCompleted()
@@ -286,29 +227,21 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             let results = ArrayList<TaskResult<Unit>>()
             for (i in 0..cgModules.size) {
                 let cgModule = cgModules[i]
-                results.add(taskQueueFinalize.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, true) },
+                results.add(taskQueueFinalize.AddTask<Unit>({ => GenSubCHIRPackagePart2(cgModule) },
                     priority: priorities[i]))
             }
             taskQueueFinalize.RunAndWaitForAllTasksCompleted()
             ConsumeModuleGenerationResults(results)
         }
-        cgPkgContext.TraceDeclarationCounts()
         cgPkgContext.CollectCrossModuleReferences()
-        // A singleton has no subsequent module to overlap. Keep its direct
-        // writer and avoid starting a separate driver worker for it.
-        let writer: Option<FinalizedModuleWriter> = if (cgModules.size > 1 &&
-            let Some(emission) <- (options as ModuleEmission)) {
-            emission.GetFinalizedModuleWriter()
-        } else {
-            None
-        }
+        for (mod in cgModules) { mod.ReleaseArenaCaches() }
         if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }
         let streamPaths = ArrayList<String>()
-        let stream = PlanFinalizedModuleStream(cgPkgContext, writer.isSome(), streamPaths)
+        let stream = PlanFinalizedModuleStream(cgPkgContext, streamPaths)
         let optimizeLoops = ShouldOptimizeFrontendLoops(options)
         if (optimizeLoops) { unsafe { LLVMSelfhostBeginFrontendLoops() } }
         try {
-            FinalizeSplitModules(cgPkgContext, localizedSymbols, writer, stream, streamPaths)
+            FinalizeSplitModules(cgPkgContext, localizedSymbols, stream, streamPaths)
         } finally {
             if (optimizeLoops) { unsafe { LLVMSelfhostEndFrontendLoops() } }
         }
@@ -317,18 +250,17 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
                 DumpIR(cgModule.GetLLVMModule().getOrThrow(), "")
             }
         }
-        CGValueRepresentationCensus.Dump()
     }
 }
 
 // Streaming is declined whenever something still reads the modules after finalization:
-// a borrowed-module writer, the wasm root pass, the screen dump and the incremental cache.
+// the wasm root pass, the screen dump and the incremental cache.
 // CJCJ_FINALIZED_STREAM controls the legacy split bitcode stream.
-private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext, hasWriter: Bool,
+private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext,
     paths: ArrayList<String>): Option<FinalizedModuleStream> {
     let options = cgPkgContext.GetGlobalOptions()
     let total = cgPkgContext.GetCGModules().size
-    if (hasWriter || total == 0 || cgPkgContext.IsIncrementEnabled() || options.enIncrementalCompilation ||
+    if (total == 0 || cgPkgContext.IsIncrementEnabled() || options.enIncrementalCompilation ||
         options.target.IsWasm() || options.NeedDumpIRToScreen()) {
         return None
     }
@@ -349,7 +281,7 @@ private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext, hasWriter: Bo
 // CollectCrossModuleReferences has published the complete owner-reference set. Both
 // linkage and DCE now touch only the worker's module and read that immutable set.
 private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option<HashSet<String>>,
-    writer: Option<FinalizedModuleWriter>, stream: Option<FinalizedModuleStream>,
+    stream: Option<FinalizedModuleStream>,
     streamPaths: ArrayList<String>): Unit {
     let modules = pkgCtx.GetCGModules()
     let cfg: Option<InProcessBackendConfig> = if (let Some(sink) <- stream) {
@@ -361,11 +293,6 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
             output.add(all: names)
         } else {
             for (name in names) { pkgCtx.AddLocalizedSymbol(name) }
-        }
-        if (let Some(write) <- writer) {
-            let module = modules[index]
-            module.FinalizeDebugInfo()
-            write(module.GetLLVMModule().getOrThrow(), index, modules.size)
         }
         if (let Some(sink) <- stream) {
             sink.PublishFinalizedBitcode(index, saved)
@@ -396,14 +323,9 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
             finish(i, names, saved)
         }
     } finally {
-        // Also join on a writer or worker failure before the caller frees modules.
+        // Also join on a stream or worker failure before the caller frees modules.
         queue.WaitForAllTasksCompleted()
     }
-}
-
-public func ShouldOptimizeFrontendLoops(options: GlobalOptions): Bool {
-    return !options.disableBackendOpt && !options.target.IsWasm() && !options.target.Is32BitPointer() &&
-        (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3)
 }
 
 private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
@@ -424,7 +346,7 @@ private func FinalizeSplitModule(module: CGModule, streamed: Bool, path: String,
     cfg: Option<InProcessBackendConfig>): (ArrayList<String>, Bool) {
     let names = FinalizeModuleLinkage(module)
     if (module.GetCGContext().GetCompileOptions().target.IsWasm()) {
-        // Root slots depend on final linkage. Finish them before a split writer consumes the module.
+        // Root slots depend on final linkage. Finish them before the backend consumes the module.
         EmitWasmRoots(ArrayList<CGModule>([module]), module.GetCGContext().GetCGPkgContext().GetLocalizedSymbols())
         let roots = GetNamedGlobal(module.GetLLVMModule().getOrThrow(), ".cj.wasm.static_roots")
         if (!roots.isNull()) { SetWasmMetadataSection(roots, "gcroots") }
@@ -488,12 +410,12 @@ internal func WithDeferredConstraintReports(checkers: ArrayList<(() -> Unit, () 
     if (let Some(e) <- failure) { throw e }
 }
 
-public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enableIncrement: Bool,
+public func GenPackageModules(options: GlobalOptions, enableIncrement: Bool,
     arenaPackage: ChirArenaPackage, arenaNoHeapAllocChecker: ArenaNoHeapAllocChecker,
     arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker,
     cachedMangleMap!: CachedMangleMap = CachedMangleMap(),
     localLoweringChecker!: Option<LocalLoweringTargetChecker> = None): ArrayList<LLVMModuleHandle> {
-    let cgPkgContext = CGPkgContext(chirData, options, enableIncrement, arenaPackage,
+    let cgPkgContext = CGPkgContext(options, enableIncrement, arenaPackage,
         arenaNoHeapAllocChecker, arenaNoWriteBarrierRecChecker, cachedMangleMap,
         localLoweringChecker: localLoweringChecker)
     var failed = false
@@ -534,8 +456,7 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     let localizedSymbols = HashSet<String>()
     let generate = { => GenSubCHIRPackages(cgPkgContext, localizedSymbols: localizedSymbols) }
     WithDeferredConstraintReports(checkers, { =>
-        if (cgPkgContext.handles.isSome()) { arenaPackage.typeArena.WithReadOnlyTypes(generate) }
-        else { generate() }
+        arenaPackage.typeArena.WithReadOnlyTypes(generate)
     })
     let localizedSymbolsVec = ArrayList<String>()
     for (symbol in localizedSymbols) {
@@ -550,7 +471,7 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     for (symbol in localizedSymbolsVec) {
         localizedSymbolsForPkg.add(symbol)
     }
-    options.symbolsNeedLocalizedPerPkg[cgPkgContext.GetCHIRPackage().GetName()] = localizedSymbolsForPkg
+    options.symbolsNeedLocalizedPerPkg[cgPkgContext.GetDeclarations().GetName()] = localizedSymbolsForPkg
     return cgPkgContext.ReleaseLLVMModules()
     } catch (e: Exception) {
         failed = true
@@ -717,7 +638,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
             let oldCall = item.callWithoutTI
             irBuilder.SetInsertPointBefore(oldCall)
             let hasSRet = unsafe { LLVMSelfhostCallBaseHasStructRetAttr(oldCall) } != 0
-            let receiverType = item.cgFuncCallee.GetCGFunctionType().getOrThrow()
+            let receiverType = item.cgFuncCallee.signature
             let thisParamOffset = receiverType.GetReceiverIndex()
             let thisParamWithoutTI = unsafe { LLVMSelfhostCallBaseGetArgOperand(oldCall, UInt32(thisParamOffset)) }
             let argsVal = ArrayList<LLVMValueRef>()
@@ -738,7 +659,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
             let typeInfoCacheMap = cgMod.GetCGContext().genericParamsCacheMap
             let insertFunctionKey = irBuilder.GetInsertFunction().toUIntNative()
             if (!typeInfoCacheMap.contains(insertFunctionKey)) {
-                typeInfoCacheMap[insertFunctionKey] = HashMap<Int64, LLVMValueRef>()
+                typeInfoCacheMap[insertFunctionKey] = HashMap<ChirTypeId, LLVMValueRef>()
             }
             typeInfoCacheMap[insertFunctionKey].clear()
             let blockKey = irBuilder.GetInsertBlock().toUIntNative()
@@ -758,7 +679,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
             argsVal[thisParamOffset] = thisParamWithTI
 
             let payloadPtr = irBuilder.GetPayloadFromObject(thisParamWithTI)
-            let thisCGType = CGType.GetOrCreate(cgMod, thisCHIRType)
+            let thisCGType = cgMod.GetArenaCGType(thisCHIRType)
             let thisLLVMType = thisCGType.GetLLVMType()
             if (receiverType.HasHeaderedValueReceiver()) {
                 // Already a fresh headered value; the wrapper makes its own
@@ -868,24 +789,24 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
 private func EmitTIOrTTForCustomDefs(cgMod: CGModule): Unit {
     for (def in cgMod.GetCGContext().GetSubCHIRPackage().chirCustomDefs) {
         if (!def.IsExtend()) {
-            let cgType = CGType.GetOrCreate(cgMod, def.GetType().getOrThrow())
+            let cgType = cgMod.GetArenaCGType(def.GetType().getOrThrow())
             if (cgType.IsConcrete()) {
-                cgType.GetOrCreateTypeInfo()
+                cgType.GetTypeInfo()
             }
             if (def.IsGenericDef()) {
-                cgType.GetOrCreateTypeTemplate()
+                cgType.GetTypeTemplate()
             }
         }
         if (def.TestAttr(Attribute.IMPORTED) || def.TestAttr(Attribute.NON_RECOMPILE)) {
             continue
         }
         if (def.GetCustomKind() == CustomDefKind.TYPE_ENUM) {
-            let enumTy = StaticCast<EnumType>(def.GetType().getOrThrow())
-            let cgEnumType = StaticCast<CGEnumType>(CGType.GetOrCreate(cgMod, enumTy))
+            let enumTy = def.GetType().getOrThrow()
+            let cgEnumType = cgMod.GetArenaCGType(enumTy)
             if ((!cgEnumType.IsTrivial() && !cgEnumType.IsZeroSizeEnum()) ||
                 (!cgMod.GetCGContext().GetCompileOptions().disableReflection &&
                     cgMod.GetCGContext().GetCompileOptions().target.env != EnvironmentType.OHOS)) {
-                let ctors = enumTy.GetConstructorInfos(cgMod.GetCGContext().GetCHIRBuilder())
+                let ctors = enumTy.GetConstructorInfos(cgMod.GetCGContext().declarations)
                 var idx: Int64 = 0
                 while (idx < ctors.size) {
                     cgMod.GetOrCreateEnumCtorTIOrTT(enumTy, idx)
@@ -1135,16 +1056,16 @@ private func CreateCJEntryFunction(cgMod: CGModule, moduleHandle: LLVMModuleHand
 
 private func CreateCJEntryTryScope(cgMod: CGModule, irBuilder: IRBuilder2, userMain: LLVMValueRef,
     i32Type: LLVMTypeRef): Unit {
-    let initFn = cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc().getOrThrow()
+    let initFn = cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc().getOrThrow()
     let cgInit = cgMod.GetOrInsertCGFunction(initFn)
     let _ = irBuilder.CreateCallOrInvoke(cgInit.GetRawFunction(), ArrayList<LLVMValueRef>())
 
     let userMainArgs = ArrayList<LLVMValueRef>()
     if (unsafe { LLVMCountParams(userMain) } > 0u32) {
         let getCommandLineArgsFuncCHIRNode = (cgMod.GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(
-            "_CNat18getCommandLineArgsHv").getOrThrow() as Function).getOrThrow()
+            "_CNat18getCommandLineArgsHv").getOrThrow() as ArenaFunction).getOrThrow()
         let getCommandLineArgsFuncReturnType = getCommandLineArgsFuncCHIRNode.GetFuncType().getOrThrow().GetReturnType()
-        let retCGType = CGType.GetOrCreate(cgMod, getCommandLineArgsFuncReturnType)
+        let retCGType = cgMod.GetArenaCGType(getCommandLineArgsFuncReturnType)
         let commandLineArgs = irBuilder.CreateEntryAlloca(retCGType.GetLLVMType())
         let _ = irBuilder.CreateCJMemSetStructWith0(commandLineArgs)
         let commandLineArgsCallArgs = ArrayList<LLVMValueRef>()
@@ -1159,7 +1080,7 @@ private func CreateCJEntryTryScope(cgMod: CGModule, irBuilder: IRBuilder2, userM
 }
 
 private func CreateUnwindBlockForTryCatchWrapper(cgMod: CGModule, irBuilder: IRBuilder2, i32Type: LLVMTypeRef): Unit {
-    let landingPad = irBuilder.CreateLandingPad(CGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
+    let landingPad = irBuilder.CreateLandingPad(ArenaCGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
     irBuilder.AddLandingPadCatchAllClause(landingPad)
     let exceptionWrapper = irBuilder.CallExceptionIntrinsicGetExceptionValue()
     let exceptionValue = irBuilder.CallPostThrowExceptionIntrinsic(exceptionWrapper)
@@ -1212,7 +1133,7 @@ private func CreateUnwindBlockForTryCatchWrapper(cgMod: CGModule, irBuilder: IRB
     let _ = irBuilder.CreateRet(unsafe { LLVMConstInt(i32Type, 1u64, 0) })
 
     irBuilder.SetInsertPoint(rethrowBb)
-    let landingPad1 = irBuilder.CreateLandingPad(CGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
+    let landingPad1 = irBuilder.CreateLandingPad(ArenaCGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
     irBuilder.AddLandingPadCatchAllClause(landingPad1)
     irBuilder.CreateExecAtExitCallbacksCall()
     let _ = irBuilder.CreateRet(unsafe { LLVMConstInt(i32Type, 1u64, 0) })
@@ -1222,20 +1143,20 @@ private func CreatePrintStackTraceCall(cgMod: CGModule, irBuilder: IRBuilder2, e
     let printStackTraceName = "_CNat5Error15printStackTraceHv"
     if (let Some(printStackTraceValue) <-
         cgMod.GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(printStackTraceName)) {
-        if (let Some(printStackTraceFunc) <- (printStackTraceValue as Function)) {
+        if (let Some(printStackTraceFunc) <- (printStackTraceValue as ArenaFunction)) {
             if (let Some(printStackTraceType) <- printStackTraceFunc.GetFuncType()) {
                 let exceptionTypeInfo = irBuilder.GetTypeInfoFromObject(exceptionValue)
                 let parentDef = printStackTraceFunc.GetParentCustomTypeDef() ?? return
                 let ownerTy = parentDef.GetType() ?? return
                 let funcPtrRaw = irBuilder.CallIntrinsicGetVTableFunc(exceptionTypeInfo, irBuilder.GetInt64(1),
                     irBuilder.GetInt64(2), irBuilder.CreateTypeInfo(ownerTy))
-                let cgFuncType = (CGType.GetOrCreate(cgMod, printStackTraceType) as CGFunctionType) ?? return
+                let cgFuncType = cgMod.BuildCallSignature(printStackTraceType)
                 let callee = irBuilder.CreateBitCast(funcPtrRaw,
-                    unsafe { LLVMPointerType(cgFuncType.GetLLVMFunctionType(), 0u32) })
+                    unsafe { LLVMPointerType(cgFuncType.LLVMType(), 0u32) })
                 let paramRefTy =
-                    cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(printStackTraceType.GetParamType(0))
+                    cgMod.GetCGContext().declarations.GetRefTy(printStackTraceType.GetParamType(0))
                 let args = ArrayList<CGValue>()
-                args.add(CGValue(exceptionValue, CGType.GetOrCreate(cgMod, paramRefTy)))
+                args.add(CGValue(exceptionValue, cgMod.GetArenaCGType(paramRefTy)))
                 let _ = irBuilder.CreateCallOrInvoke(cgFuncType, callee, args)
             }
         }
@@ -1245,7 +1166,7 @@ private func CreatePrintStackTraceCall(cgMod: CGModule, irBuilder: IRBuilder2, e
 private func RegisterExceptionRaiser(cgMod: CGModule): Unit {
     if (cgMod.GetCGContext().GetCurrentPkgName() == CORE_PACKAGE_NAME) {
         let moduleHandle = cgMod.GetLLVMModule().getOrThrow()
-        let chirPkgInitFunc = cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc().getOrThrow()
+        let chirPkgInitFunc = cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc().getOrThrow()
         let pkgInitFuncName = chirPkgInitFunc.GetIdentifierWithoutPrefix()
         let llvmPkgInitFunc = GetNamedFunction(moduleHandle, pkgInitFuncName)
         let entryBlock = unsafe { LLVMGetEntryBasicBlock(llvmPkgInitFunc) }
@@ -1276,10 +1197,10 @@ private func RegisterExceptionRaiser(cgMod: CGModule): Unit {
     }
 }
 
-private func GetTypeFromImplicitUsedFuncParam(cgMod: CGModule, funcName: String, paramIndex: Int64): Type {
+private func GetTypeFromImplicitUsedFuncParam(cgMod: CGModule, funcName: String, paramIndex: Int64): ArenaTypeRef {
     let helperValue = cgMod.GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(funcName) ??
         throw IllegalStateException("missing implicit used function: " + funcName)
-    let helperFunc = (helperValue as Function) ??
+    let helperFunc = (helperValue as ArenaFunction) ??
         throw IllegalStateException("implicit used global is not a function: " + funcName)
     let funcType = helperFunc.GetFuncType() ?? throw IllegalStateException("missing function type: " + funcName)
     return funcType.GetParamType(paramIndex).StripAllRefs()
@@ -1329,7 +1250,7 @@ private func SaturatingIntegerValue(irBuilder: IRBuilder2, sourceValue: LLVMValu
     return result
 }
 
-private func EmitImportedCFuncIR(cgMod: CGModule, chirFunc: Function): Unit {
+private func EmitImportedCFuncIR(cgMod: CGModule, chirFunc: ArenaFunction): Unit {
     let chirFuncTy = if (let Some(funcTy) <- chirFunc.GetFuncType()) { funcTy } else { return }
     if (!chirFuncTy.IsCFunc() || (!chirFunc.TestAttr(Attribute.PRIVATE) && !chirFunc.TestAttr(Attribute.FOREIGN))) {
         return
@@ -1349,7 +1270,7 @@ private func EmitImportedCFuncIR(cgMod: CGModule, chirFunc: Function): Unit {
 }
 
 private func SpecifyPackageInitFunc(cgMod: CGModule): Unit {
-    if (let Some(initFn) <- cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc()) {
+    if (let Some(initFn) <- cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc()) {
         let initFuncName = GetCodeGenGlobalName(initFn)
         if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
             LLVMAddNamedMetadataStringOperand(moduleHandle, PKG_INIT_FUNC_METADATA, initFuncName)
@@ -1364,14 +1285,14 @@ private func SpecifyPackageInitFunc(cgMod: CGModule): Unit {
 // CjWasmReactor calls each table entry through a C void(void) function pointer.
 private func EmitWasmPackageInitSlot(cgMod: CGModule, initializer: LLVMValueRef): Unit {
     let context = cgMod.GetLLVMContext()
-    let abi = CGType.GetCodeGenFunctionType(context, unsafe { LLVMVoidTypeInContext(context.raw) })
+    let abi = ArenaCGType.GetCodeGenFunctionType(context, unsafe { LLVMVoidTypeInContext(context.raw) })
     let callback = cgMod.GetOrInsertFunction(".cj.wasm.package_init", abi)
     unsafe { LLVMSetLinkage(callback, LLVMLinkageValue(LLVMLinkage.Private)) }
     try (ir = IRBuilder2(cgMod)) {
         ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(callback, "entry"))
         let args = ArrayList<LLVMValueRef>()
         if (unsafe { LLVMCountParams(initializer) } != 0u32) {
-            args.add(ir.CreateEntryAlloca(CGType.GetUnitType(context)))
+            args.add(ir.CreateEntryAlloca(ArenaCGType.GetUnitType(context)))
         }
         let _ = ir.CreateCallOrInvoke(initializer, args)
         ir.CreateRetVoid()
@@ -1435,7 +1356,7 @@ private func EmitResetExportFailure(cgMod: CGModule, irBuilder: IRBuilder2, rese
     // Even when H cannot record it, rethrow the original in R for its executor's
     // existing diagnostic path. H also rejects a missing completion notification.
     let _ = EmitResetNotification(cgMod, irBuilder, resetFunc, kind, detail: detail)
-    irBuilder.CallExceptionIntrinsicThrow(irBuilder.CreateLoad(CGType.GetRefType(cgMod.GetLLVMContext()), originalRoot))
+    irBuilder.CallExceptionIntrinsicThrow(irBuilder.CreateLoad(ArenaCGType.GetRefType(cgMod.GetLLVMContext()), originalRoot))
 }
 
 private func CreatePackageInitResetFunction(cgMod: CGModule): Unit {
@@ -1458,7 +1379,7 @@ private func CreatePackageInitResetFunction(cgMod: CGModule): Unit {
     try (irBuilder = IRBuilder2(cgMod)) {
         let entry = irBuilder.CreateEntryBasicBlock(resetFunc, "entry")
         irBuilder.SetInsertPoint(entry)
-        let originalRoot = irBuilder.CreateEntryAlloca(CGType.GetRefType(cgMod.GetLLVMContext()),
+        let originalRoot = irBuilder.CreateEntryAlloca(ArenaCGType.GetRefType(cgMod.GetLLVMContext()),
             name: "macro.reset.original.exception")
         let unwind = irBuilder.CreateAndInsertBasicBlock("reset.catch")
         try (scope = CodeGenUnwindBlockScope(cgMod, unwind)) {
@@ -1479,7 +1400,7 @@ private func CreatePackageInitResetFunction(cgMod: CGModule): Unit {
             unsafe { LLVMConstNull(pointer) }, context))
 
         irBuilder.SetInsertPoint(unwind)
-        let landingPad = irBuilder.CreateLandingPad(CGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
+        let landingPad = irBuilder.CreateLandingPad(ArenaCGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
         irBuilder.AddLandingPadCatchAllClause(landingPad)
         let original = irBuilder.CallPostThrowExceptionIntrinsic(irBuilder.CallExceptionIntrinsicGetExceptionValue())
         let _ = irBuilder.CreateStore(original, originalRoot)
@@ -1508,7 +1429,7 @@ private func CreatePackageInitResetFunction(cgMod: CGModule): Unit {
         EmitResetExportFailure(cgMod, irBuilder, resetFunc, originalRoot, 4,
             "reportResetFailureV1 returned a status outside its declared contract; original details unavailable")
         irBuilder.SetInsertPoint(exportUnwind)
-        let secondaryPad = irBuilder.CreateLandingPad(CGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
+        let secondaryPad = irBuilder.CreateLandingPad(ArenaCGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
         irBuilder.AddLandingPadCatchAllClause(secondaryPad)
         let _ = irBuilder.CallPostThrowExceptionIntrinsic(irBuilder.CallExceptionIntrinsicGetExceptionValue())
         EmitResetExportFailure(cgMod, irBuilder, resetFunc, originalRoot, 4,
@@ -1631,7 +1552,7 @@ private func CollectDependentPackages(cgPkgContext: CGPkgContext, llvmFunc: LLVM
 private func GenerateBinarySectionInfo(cgMod: CGModule): Unit {
     if (cgMod.GetCGContext().GetCGPkgContext().IsCGParallelEnabled()) { return }
     let moduleHandle = cgMod.GetLLVMModule().getOrThrow()
-    let globalInitFuncName = cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc().getOrThrow()
+    let globalInitFuncName = cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc().getOrThrow()
         .GetIdentifierWithoutPrefix()
     let pkgInit = GetNamedFunction(moduleHandle, globalInitFuncName)
     CJC_ASSERT(!pkgInit.isNull())
@@ -1690,7 +1611,7 @@ private func ReplaceLastMangleSpecialName(pkgInitFuncName: String, specialName: 
 }
 
 private func GetPackageInitFuncName(cgMod: CGModule): Option<String> {
-    if (let Some(initFn) <- cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc()) {
+    if (let Some(initFn) <- cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc()) {
         return Some(GetCodeGenGlobalName(initFn))
     }
     return None
@@ -1920,8 +1841,8 @@ private func EmitStaticGenericTIsAndLLVMUsed(cgMod: CGModule): Unit {
 
 internal func EmitStaticGenericTITable(cgMod: CGModule): LLVMValueRef {
     let staticGINames = cgMod.GetCGContext().GetStaticGINames()
-    let typeInfoType = CGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
-    let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+    let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
+    let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
     let values = ArrayList<LLVMValueRef>()
     let emittedNames = HashSet<String>()
     let orderedStaticGINames = ArrayList<String>()
@@ -1960,7 +1881,7 @@ internal func EmitStaticGenericTITable(cgMod: CGModule): LLVMValueRef {
     let arrayType = unsafe { LLVMArrayType(typeInfoPtrType, UInt32(values.size)) }
     let table = GetOrInsertCodeGenGlobal(cgMod, "StaticGenericTIs", arrayType)
     unsafe {
-        LLVMSetInitializer(table, ConstLLVMArray(typeInfoPtrType, sortedValues))
+        LLVMSetInitializer(table, TypeInfoConstArray(typeInfoPtrType, sortedValues))
         LLVMSetLinkage(table, LLVMLinkageValue(LLVMLinkage.Private))
         LLVMSetGlobalConstant(table, 0)
     }
@@ -1968,16 +1889,13 @@ internal func EmitStaticGenericTITable(cgMod: CGModule): LLVMValueRef {
     return table
 }
 
-// TYPEINFO_METADATA_V2.md C1 requires the cjcj-only path to reuse the existing static-GI
-// instantiation surface. Keep the ordinary static-GI emitter byte-for-byte unchanged and perform
-// this second pass only after the explicit optimization flag has been selected. CFileKlass sends
-// each clone through the existing FE TypeInfo section and CJFileLoader::RegisterTypeInfoCreatedByFE.
+// Reuse the static-GI instantiations for FE TypeInfo registration.
 private func EmitPrespecializedTypeInfos(cgMod: CGModule): Unit {
     let options = cgMod.GetCGContext().GetCompileOptions()
     if (options.target.os != OSType.LINUX || options.target.arch != ArchType.X86_64) {
         return
     }
-    let typeInfoType = CGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
+    let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
     let emittedNames = HashSet<String>()
     let orderedStaticGINames = ArrayList<String>()
     for (typeInfoName in cgMod.GetCGContext().GetStaticGINames()) {
@@ -2016,11 +1934,6 @@ private func EmitPrespecializedTypeInfos(cgMod: CGModule): Unit {
 // clone in the ordinary FE TypeInfo registration section.
 private func EmitPrespecializedTypeInfoRecord(cgMod: CGModule, typeInfoName: String,
     typeInfo: LLVMValueRef): Unit {
-    let options = cgMod.GetCGContext().GetCompileOptions()
-    if (!options.cjcjOptimization || options.target.os != OSType.LINUX ||
-        options.target.arch != ArchType.X86_64) {
-        return
-    }
     let moduleHandle = if (let Some(handle) <- cgMod.GetLLVMModule()) { handle } else { return }
     let prespecializedName = typeInfoName + ".cjcj.prespec"
     var record = LLVMNullValue()

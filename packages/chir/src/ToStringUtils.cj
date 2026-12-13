@@ -1,7 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
-import cjcj::utils.{CJC_ASSERT, OverflowStrategy}
+import cjcj::utils.OverflowStrategy
 
 public func IndentToString(indent: Int64): String {
     let unit: Int64 = 2
@@ -12,25 +12,6 @@ public func IndentToString(indent: Int64): String {
         idx++
     }
     return out
-}
-
-public func GetGenericTypeConstaintsStr(genericTypeParams: ArrayList<GenericType>): String {
-    if (genericTypeParams.isEmpty()) {
-        return ""
-    }
-    let genericTypeStr = ArrayList<String>()
-    for (genericTypeParam in genericTypeParams) {
-        let upperBounds = genericTypeParam.GetUpperBounds()
-        if (upperBounds.isEmpty()) {
-            continue
-        }
-        let constaintStr = TypeVecToString("", upperBounds, "", delimiter: " & ")
-        genericTypeStr.add(genericTypeParam.ToString() + " <: " + constaintStr)
-    }
-    if (genericTypeStr.isEmpty()) {
-        return ""
-    }
-    return "genericConstraints: [" + StringJoin(genericTypeStr, ", ") + "]"
 }
 
 public func PackageAccessLevelToString(level: AccessLevel): String {
@@ -66,42 +47,6 @@ public func StringJoin(candidates: ArrayList<String>, delimiter: String): String
         result += candidate
     }
     return result
-}
-
-public func ValueIdVecToString(prefix: String, values: ArrayList<Value>, suffix: String,
-    hasExceptionBranch!: Bool = false): String {
-    if (values.isEmpty()) {
-        return ""
-    }
-    let ids = ArrayList<String>()
-    for (value in values) {
-        if (value.IsLiteral()) {
-            ids.add(value.ToString(0))
-        } else {
-            ids.add(value.GetIdentifier())
-        }
-    }
-    // C++ ToStringUtils.h:56-62 — CJC_ASSERT(ids.size() >= 2), not a thrown exception.
-    if (hasExceptionBranch) {
-        CJC_ASSERT(ids.size >= 2)
-        if (ids.size >= 2) {
-            ids[ids.size - 2] = "normal: " + ids[ids.size - 2]
-            ids[ids.size - 1] = "exception: " + ids[ids.size - 1]
-        }
-    }
-    return prefix + StringJoin(ids, ", ") + suffix
-}
-
-public func TypeVecToString<T>(prefix: String, types: ArrayList<T>, suffix: String,
-    delimiter!: String = ", "): String where T <: Type {
-    if (types.isEmpty()) {
-        return ""
-    }
-    let ids = ArrayList<String>()
-    for (ty in types) {
-        ids.add(ty.ToString())
-    }
-    return prefix + StringJoin(ids, delimiter) + suffix
 }
 
 public func IntrinsicKindToString(kind: IntrinsicKind): String {

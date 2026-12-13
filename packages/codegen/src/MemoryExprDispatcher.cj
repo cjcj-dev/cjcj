@@ -41,9 +41,9 @@ public func HandleMemoryExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
 public func HandleLoadExpr(irBuilder: IRBuilder2, load: ArenaExpr): LLVMValueRef {
     irBuilder.EmitLocation(load)
     let value = irBuilder.GetCGModule().GetMappedCGValue(load.Operand(0))
-    CJC_ASSERT(value.GetCGType().getOrThrow().GetOriginal().IsRef())
+    CJC_ASSERT(value.GetCGType().getOrThrow().kind == TypeKind.TYPE_REFTYPE)
     let elementType = value.GetCGType().getOrThrow().GetPointeeCGType().getOrThrow().GetLLVMType()
-    if (elementType.toUIntNative() == CGType.GetRefType(irBuilder.GetLLVMContext()).toUIntNative() &&
+    if (elementType.toUIntNative() == ArenaCGType.GetRefType(irBuilder.GetLLVMContext()).toUIntNative() &&
         IsWeakReferentLoad(irBuilder, load.Operand(0), load)) {
         let addr = value.GetRawValue()
         let base = irBuilder.GetTrackedManagedBase(addr).getOrThrow()
@@ -73,7 +73,7 @@ private func TryGetSpecialRetValueStorage(irBuilder: IRBuilder2, allocateExpr: A
     if (!allocateExpr.TypeArg(0).StripAllRefs().IsBox()) {
         return None
     }
-    let retValueCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), overrideSrcFuncType.GetReturnType())
+    let retValueCGType = irBuilder.GetCGModule().GetArenaCGType(overrideSrcFuncType.GetReturnType())
     if (retValueCGType.GetSize().isSome()) {
         return Some(irBuilder.CreateEntryAlloca(retValueCGType))
     }

@@ -1,7 +1,7 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
+import cjcj::chir.{ARENA_LITERAL, ARENA_LOCAL, Attribute, AttributeIndex, ExprKind, INVALID_LOCATION}
 import cjcj::option.{ArchType, GlobalOptions, TripleInfo}
 import std.collection.ArrayList
 import std.unittest.*
@@ -9,12 +9,6 @@ import std.unittest.testmacro.*
 
 @Test
 class ArenaCodeGenPerfTest {
-    private func Entry(builder: CHIRBuilder, fn: Function): Block {
-        let group = builder.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        return builder.CreateBlock(group)
-    }
-
     private func Options(): GlobalOptions {
         let options = GlobalOptions()
         options.target = TripleInfo()
@@ -24,27 +18,21 @@ class ArenaCodeGenPerfTest {
 
     @TestCase
     func emissionMapsOnlyLiveValuesAndBlocks(): Unit {
-        let c = CHIRContext()
-        let builder = CHIRBuilder(c)
-        let pkg = builder.CreatePackage("arena_bridge_perf")
+        let c = CGFixture("arena_bridge_perf")
+        let pkg = c.pkg
         let int = c.GetInt64Ty()
-        let fn = builder.CreateFunction(c.GetFuncTy(ArrayList<Type>([int]), int), "live", packageName: pkg.GetName())
-        let param = builder.CreateParameter(int, INVALID_LOCATION, fn)
-        param.EnableAttr(Attribute.READONLY)
-        let entry = Entry(builder, fn)
-        entry.EnableAttr(Attribute.INITIALIZER)
-        let slot = builder.CreateAllocate(c.GetRefTy(int), int, entry)
-        entry.AppendNonTerminatorExpression(slot)
-        let ret = slot.GetResult().getOrThrow()
-        fn.SetReturnValue(ret)
-        let literal = builder.CreateConstant(int, IntLiteral(int, 1u64), entry)
-        entry.AppendNonTerminatorExpression(literal)
-        let copy = builder.CreateStore(param, ret, entry)
-        entry.AppendNonTerminatorExpression(copy)
-        entry.AppendTerminator(builder.CreateExit(None, entry))
+        let fn = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([int]), int), "live", packageName: pkg.name)
+        let param = fn.Param(int, INVALID_LOCATION)
+        let entry = CGGroup(fn).Block()
+        entry.group.body.SetBlockAttributes(entry.id, 1u64 << UInt64(AttributeIndex(Attribute.INITIALIZER)), 0)
+        let slot = entry.Allocate(c.GetRefTy(int), int)
+        slot.ReturnSlot()
+        entry.Constant(int, 1u64)
+        entry.Store(param, slot)
+        entry.Exit()
 
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
-        let id = arena.FindFunctionId(fn).getOrThrow()
+        let arena = FrozenPackage(pkg)
+        let id = fn.id
         let reader = arena.GetBody(id).getOrThrow()
         reader.Unfreeze()
         let root = reader.ReadGroup(reader.RootGroup())
@@ -65,13 +53,13 @@ class ArenaCodeGenPerfTest {
         reader.RemoveGroup(deadGroup)
         reader.Freeze(verify: true)
 
-        let context = TestCodeGenContext(CHIRData(c, pkg), Options(), false, DiagnosticEngine(), arenaPackage: Some(arena))
+        let context = TestCodeGenContext(arena, Options(), false, DiagnosticEngine())
         let part = SubCHIRPackage(1)
         part.AddFunction(fn)
         let cgMod = CGModule(part, context)
         try {
             cgMod.WithArenaBody(fn, reader, { body =>
-                @Expect(refEq(body.ParameterAt(0).state.function, fn))
+                @Expect(body.ParameterAt(0).state.function.id == reader.FunctionId())
                 @Expect(body.ParameterAt(0).TestAttr(Attribute.READONLY))
                 @Expect(body.ReturnValue().getOrThrow().IsRetValue())
                 @Expect(body.ReturnValue().getOrThrow().DefExpr().getOrThrow() == body.ExpressionAt(block.firstExpr))
@@ -107,28 +95,25 @@ class ArenaCodeGenPerfTest {
     @TestCase
     func constraintPresenceMatchesEmittedDiagnostics(): Unit {
         for (constrained in [false, true]) {
-            let c = CHIRContext()
-            let b = CHIRBuilder(c)
-            let pkg = b.CreatePackage("arena_bridge_constraints")
-            let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy()), "probe", packageName: pkg.GetName())
+            let c = CGFixture("arena_bridge_constraints")
+            let pkg = c.pkg
+            let fn = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>(), c.GetUnitTy()), "probe", packageName: pkg.name)
             if (constrained) {
                 fn.EnableAttr(Attribute.NO_HEAP_ALLOC)
                 fn.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
             }
-            let block = Entry(b, fn)
-            let obj = b.CreateClassDef(pkg.GetName(), "Container")
-            pkg.AddClass(obj)
-            let ty = c.GetClassTy(obj, ArrayList<Type>())
+            let block = CGGroup(fn).Block()
+            let obj = c.CreateClassDef(pkg.name, "Container")
+            pkg.definitions.add(obj.id)
+            let ty = c.GetClassTy(obj, ArrayList<ArenaTypeRef>())
             obj.SetType(ty)
             let refTy = c.GetRefTy(ty)
-            obj.AddInstanceVar(MemberVarInfo("child", refTy))
-            let alloc = b.CreateAllocate(refTy, ty, block)
-            let value = alloc.GetResult().getOrThrow()
-            block.AppendNonTerminatorExpression(alloc)
-            block.AppendNonTerminatorExpression(b.CreateStoreElementRef(value, value, ArrayList<UInt64>([0]), block))
-            block.AppendTerminator(b.CreateExit(None, block))
+            obj.AddField("child", refTy)
+            let alloc = block.Allocate(refTy, ty)
+            block.StoreElementRef(alloc, alloc, ArrayList<UInt64>([0]))
+            block.Exit()
             let diag = DiagnosticEngine().ForkForBody()
-            let context = TestCodeGenContext(CHIRData(c, pkg), Options(), false, diag)
+            let context = TestCodeGenContext(FrozenPackage(pkg), Options(), false, diag)
             @Expect(context.arenaNoHeapAllocChecker.HasConstraints(), constrained)
             @Expect(context.arenaNoWriteBarrierRecChecker.HasConstraints(), constrained)
             let part = SubCHIRPackage(1)
@@ -147,35 +132,26 @@ class ArenaCodeGenPerfTest {
     @TestCase
     func declarationSyncPreservesCanonicalAndAliasedOperands(): Unit {
         for (aliased in [false, true]) {
-            let c = CHIRContext()
-            let b = CHIRBuilder(c)
-            let pkg = b.CreatePackage("arena_bridge_aliases")
-            let signature = c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy())
-            let canonical = b.CreateFunction(signature, "canonical", rawMangledName: "symbol", packageName: "dep")
+            let c = CGFixture("arena_bridge_aliases")
+            let pkg = c.pkg
+            let signature = c.GetFuncTy(ArrayList<ArenaTypeRef>(), c.GetUnitTy())
+            let canonical = c.CreateFunction(signature, "canonical", rawMangledName: "symbol", packageName: "dep")
             let callee = if (aliased) {
                 canonical.EnableAttr(Attribute.IMPORTED)
-                let alias = b.CreateFunction(signature, "alias", rawMangledName: "symbol", packageName: "dep")
-                alias.EnableAttr(Attribute.IMPORTED)
-                alias
+                canonical.Alias("alias")
             } else { canonical }
-            let caller = b.CreateFunction(signature, "caller", packageName: pkg.GetName())
-            let block = Entry(b, caller)
-            block.AppendNonTerminatorExpression(b.CreateApply(c.GetUnitTy(), callee, FuncCallContext(), block))
-            block.AppendTerminator(b.CreateExit(None, block))
-            let arena = BuildArenaPhase5BPackage(pkg)
-            let cold = CHIRBuilder(CHIRContext())
-            let projected = cold.CreatePackage(pkg.GetName())
-            SyncArenaDeclarationsToColdPackage(arena, projected, cold)
-            let types = arena.typeArena
-            let id = types.ImportFunctionDecl(canonical)
-            let symbols = ArenaCodeGenSymbols(arena, projected, cold.context)
-            let body = arena.GetBody(types.ImportFunctionDecl(caller)).getOrThrow()
+            let caller = c.CreateFunction(signature, "caller", packageName: pkg.name)
+            let block = CGGroup(caller).Block()
+            block.Apply(c.GetUnitTy(), callee)
+            block.Exit()
+            let types = pkg.typeArena
+            let id = canonical.id
+            let symbols = ArenaCGDeclarations(pkg)
+            let body = pkg.GetBody(caller.id).getOrThrow()
             let operand = body.Operand(body.ReadBlock(body.ReadGroup(body.RootGroup()).entry).firstExpr, 0)
             let name = body.ValueNames(operand)[0]
             @Expect(name != types.ReadFunction(id).name, aliased)
-            @Expect(projected.TryGetGlobalFunc("@alias").isSome(), aliased)
-            @Expect(refEq(symbols.FunctionReference(id, name),
-                projected.TryGetGlobalFunc(callee.GetIdentifier()).getOrThrow()))
+            @Expect(symbols.FunctionName(id, referenceName: name), callee.GetIdentifier())
         }
     }
 }

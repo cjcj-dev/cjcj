@@ -4,9 +4,9 @@ import std.collection.*
 
 // cangjie_compiler 0ea00df1, src/Parse/NativeFFI/ArkTS/ArkTSParserImpl.cpp:38-115.
 class ArkTSParserImpl {
-    let parser: ParserImpl
+    let parser: Parser
 
-    init(parser: ParserImpl) { this.parser = parser }
+    init(parser: Parser) { this.parser = parser }
 
     // Constructors and accessor declarations are checked before their outerDecl is installed.
     private func EnclosingClass(decl: Decl, scope: ScopeKind): Option<ClassLikeDecl> {

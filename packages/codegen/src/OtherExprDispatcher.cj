@@ -6,7 +6,7 @@ import std.collection.ArrayList
 public func HandleStructedControlFlowExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
     if (chirExpr.Kind() == ExprKind.LAMBDA) {
         if (let Some(resultTy) <- chirExpr.ResultType()) {
-            return unsafe { LLVMConstNull(CGType.GetOrCreate(irBuilder.GetCGModule(), resultTy).GetLLVMType()) }
+            return unsafe { LLVMConstNull(irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType()) }
         }
     }
     return LLVMNullValue()
@@ -26,7 +26,7 @@ public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
     }
     if (kind == ExprKind.GET_INSTANTIATE_VALUE) {
         if (let Some(resultTy) <- chirExpr.ResultType()) {
-            return unsafe { LLVMConstNull(CGType.GetOrCreate(irBuilder.GetCGModule(), resultTy).GetLLVMType()) }
+            return unsafe { LLVMConstNull(irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType()) }
         }
         return LLVMNullValue()
     }
@@ -119,8 +119,8 @@ public func HandleDebugExpr(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMVal
         return LLVMNullValue()
     }
     let ty = DeRef(debug.Operand(0).GetType().getOrThrow())
-    let isBoxClass = ty.IsClass() && IsCapturedClass((ty as ClassType).getOrThrow().GetClassDef())
-    let hasSize = CGType.GetOrCreate(cgMod, ty).GetSize().isSome()
+    let isBoxClass = ty.IsClass() && ty.decls.pkg.IsCapturedClass(ty.row.defId)
+    let hasSize = cgMod.GetArenaCGType(ty).GetSize().isSome()
     if (!IsReferenceType(ty, cgMod) && hasSize && ty.IsGenericRelated()) {
         irBuilder.CreateBoxedValueForValueType(debug, cgVal)
     } else if (debug.Operand(0).IsParameter()) {
@@ -141,7 +141,7 @@ private func HandleTypecastExpr(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLV
 }
 
 private func GenerateRTTIExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
-    let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(irBuilder.GetLLVMContext())
+    let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(irBuilder.GetLLVMContext())
     if (let Some(getRTTI) <- chirExpr.OfKind(ExprKind.GET_RTTI)) {
         let objectValue = irBuilder.GetCGModule().GetMappedCGValue(getRTTI.Operand(0)).GetRawValue()
         let typeInfo = irBuilder.GetTypeInfoFromObject(objectValue)

@@ -1,7 +1,7 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
+import cjcj::chir.{ChirArenaPackage, INVALID_LOCATION}
 import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo}
 import std.collection.ArrayList
 import std.unittest.*
@@ -9,13 +9,13 @@ import std.unittest.testmacro.*
 
 @Test
 class LoadEmissionTest {
-    private func Module(b: CHIRBuilder, pkg: Package, arch: ArchType,
+    private func Module(pkg: ChirArenaPackage, arch: ArchType,
         part!: SubCHIRPackage = SubCHIRPackage(1)): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = arch
         options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
-        let context = TestCodeGenContext(CHIRData(b.context, pkg), options, false, DiagnosticEngine())
+        let context = TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine())
         return CGModule(part, context, llvmContext: LLVMContextHandle.Create())
     }
 
@@ -30,13 +30,13 @@ class LoadEmissionTest {
     @TestCase
     func plainLoadsKeepNamesAndAlignment(): Unit {
         for (arch in [ArchType.X86_64, ArchType.WASM32]) {
-            let b = CHIRBuilder(CHIRContext())
-            let module = Module(b, b.CreatePackage("plain_loads"), arch)
+            let b = CGFixture("plain_loads")
+            let module = Module(b.pkg, arch)
             try (ir = IRBuilder2(module)) {
                 let ctx = module.GetLLVMContext()
                 let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
                 let pointer = unsafe { LLVMPointerType(word, 0u32) }
-                let fn = module.GetOrInsertFunction("plain", CGType.GetCodeGenFunctionType(ctx, word))
+                let fn = module.GetOrInsertFunction("plain", ArenaCGType.GetCodeGenFunctionType(ctx, word))
                 ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
                 let slot = ir.CreateEntryAlloca(word, name: "word")
                 unsafe { LLVMSetAlignment(slot, 4u32) }
@@ -59,11 +59,11 @@ class LoadEmissionTest {
 
     @TestCase
     func referenceLoadsRespectStorageOwner(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("reference_loads"), ArchType.X86_64)
+        let b = CGFixture("reference_loads")
+        let module = Module(b.pkg, ArchType.X86_64)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
+            let ref = ArenaCGType.GetRefType(ctx)
             let record = GetOrCreateNamedStructType(ctx, "RefRecord")
             SetStructTypeBody(record, ArrayList<LLVMTypeRef>([ref]))
             let handle = module.GetLLVMModule().getOrThrow()
@@ -76,7 +76,7 @@ class LoadEmissionTest {
             }
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let fn = module.GetOrInsertFunction("references",
-                CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref])))
+                ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref])))
             SetCangjieGC(fn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let slot = ir.CreateEntryAlloca(ref, name: "local")
@@ -110,23 +110,20 @@ class LoadEmissionTest {
 
     @TestCase
     func genericLoadKeepsTheKindBranchAndMerge(): Unit {
-        let c = CHIRContext()
-        let b = CHIRBuilder(c)
-        let pkg = b.CreatePackage("generic_loads")
+        let c = CGFixture("generic_loads")
+        let pkg = c.pkg
         let t = c.GetGenericTy("T")
         let slotType = c.GetRefTy(t)
-        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([slotType]), c.GetVoidTy()), "generic_load",
-            packageName: pkg.GetName(), genericTypeParams: ArrayList<GenericType>([t]))
-        let slot = b.CreateParameter(slotType, INVALID_LOCATION, fn)
-        let group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let entry = b.CreateBlock(group)
-        group.SetEntryBlock(entry)
-        entry.AppendNonTerminatorExpression(b.CreateLoad(t, slot, entry))
-        entry.AppendTerminator(b.CreateExit(None, entry))
+        let fn = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([slotType]), c.GetVoidTy()), "generic_load",
+            packageName: pkg.name, genericTypeParams: ArrayList<ArenaTypeRef>([t]))
+        let slot = fn.Param(slotType, INVALID_LOCATION)
+        let group = CGGroup(fn)
+        let entry = group.Block()
+        entry.Load(t, slot)
+        entry.Exit()
         let part = SubCHIRPackage(1)
+        let module = Module(pkg, ArchType.X86_64, part: part)
         part.AddFunction(fn)
-        let module = Module(b, pkg, ArchType.X86_64, part: part)
         try {
             EmitFunctionIR(module, fn)
             let body = VerifiedIR(module).split("@generic_load(")[1].split("\n}")[0]
@@ -143,8 +140,8 @@ class LoadEmissionTest {
     @TestCase
     func cffiReturnCoercionsEmitUnnamedLoads(): Unit {
         for (arch in [ArchType.X86_64, ArchType.AARCH64]) {
-            let b = CHIRBuilder(CHIRContext())
-            let module = Module(b, b.CreatePackage("cffi_loads"), arch)
+            let b = CGFixture("cffi_loads")
+            let module = Module(b.pkg, arch)
             try (ir = IRBuilder2(module)) {
                 let ctx = module.GetLLVMContext()
                 let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
@@ -152,20 +149,16 @@ class LoadEmissionTest {
                 let record = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([word, word]))
                 let narrow = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([byte]))
                 let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
-                let fn = module.GetOrInsertFunction("coerce", CGType.GetCodeGenFunctionType(ctx, unit))
+                let fn = module.GetOrInsertFunction("coerce", ArenaCGType.GetCodeGenFunctionType(ctx, unit))
                 ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
                 let source = ir.CreateEntryAlloca(record, name: "source")
                 unsafe { LLVMSetAlignment(source, 8u32) }
+                let abi = ArenaCGCFunctionType(module.GetArenaLLVMDeclarations().layouts)
+                let _ = abi.ProcessRetValue(record, record, source, ir)
+                let _ = abi.ProcessRetValue(word, record, source, ir)
                 if (arch == ArchType.AARCH64) {
-                    let cffi = (module.GetCGCFFI() as LinuxAarch64CJNativeCGCFFI).getOrThrow()
-                    let _ = cffi.ProcessRetValue(record, record, source, ir)
-                    let _ = cffi.ProcessRetValue(word, record, source, ir)
                     let narrowSource = ir.CreateEntryAlloca(narrow, name: "narrow")
-                    let _ = cffi.ProcessRetValue(word, narrow, narrowSource, ir)
-                } else {
-                    let cffi = (module.GetCGCFFI() as LinuxAmd64CJNativeCGCFFI).getOrThrow()
-                    let _ = cffi.ProcessRetValue(record, record, source, ir)
-                    let _ = cffi.ProcessRetValue(word, record, source, ir)
+                    let _ = abi.ProcessRetValue(word, narrow, narrowSource, ir)
                 }
                 ir.CreateRetVoid()
 
@@ -194,42 +187,43 @@ class LoadEmissionTest {
             (ArchType.WASM32, OSType.WASI, EnvironmentType.NOT_AVAILABLE, false, "ptr addrspace(1) null")
         ]
         for ((arch, os, env, expectBit63, expectBase) in cases) {
-            let b = CHIRBuilder(CHIRContext())
-            let pkg = b.CreatePackage("global_struct_arg")
-            let clsDef = b.CreateClass(INVALID_LOCATION, "Box", "Box", pkg.GetName(), true, false)
-            let clsTy = b.context.GetClassTy(clsDef, ArrayList<Type>())
+            let b = CGFixture("global_struct_arg")
+            let pkg = b.pkg
+            let clsDef = b.CreateClassDef(pkg.name, "Box", "Box")
+            pkg.definitions.add(clsDef.id)
+            let clsTy = b.GetClassTy(clsDef, ArrayList<ArenaTypeRef>())
             clsDef.SetType(clsTy)
-            let refObjTy = b.context.GetRefTy(clsTy)
+            let refObjTy = b.GetRefTy(clsTy)
 
-            let structDef = b.CreateStructDef(pkg.GetName(), "Holder")
-            pkg.AddStruct(structDef)
-            structDef.AddInstanceVar(MemberVarInfo("item", refObjTy))
-            let structTy = b.context.GetStructTy(structDef, ArrayList<Type>())
+            let structDef = b.CreateStructDef(pkg.name, "Holder")
+            pkg.definitions.add(structDef.id)
+            structDef.AddField("item", refObjTy)
+            let structTy = b.GetStructTy(structDef, ArrayList<ArenaTypeRef>())
             structDef.SetType(structTy)
-            let refStructTy = b.context.GetRefTy(structTy)
-            let calleeChirTy = b.context.GetFuncTy(ArrayList<Type>([refStructTy]), b.context.GetUnitTy())
+            let refStructTy = b.GetRefTy(structTy)
+            let calleeChirTy = b.GetFuncTy(ArrayList<ArenaTypeRef>([refStructTy]), b.GetUnitTy())
 
             let options = GlobalOptions()
             options.target = TripleInfo()
             options.target.arch = arch
             options.target.os = os
             options.target.env = env
-            let context = TestCodeGenContext(CHIRData(b.context, pkg), options, false, DiagnosticEngine())
+            let context = TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine())
             let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
             try (ir = IRBuilder2(module)) {
                 let ctx = module.GetLLVMContext()
                 let handle = module.GetLLVMModule().getOrThrow()
-                let calleeCGType = (CGType.GetOrCreate(module, calleeChirTy) as CGFunctionType).getOrThrow()
-                let calleeFn = module.GetOrInsertFunction("take_holder", calleeCGType.GetLLVMFunctionType())
+                let calleeCGType = module.BuildCallSignature(calleeChirTy)
+                let calleeFn = module.GetOrInsertFunction("take_holder", calleeCGType.LLVMType())
                 SetCangjieGC(calleeFn)
 
-                let structCGType = CGType.GetOrCreate(module, structTy)
+                let structCGType = module.GetArenaCGType(structTy)
                 let globalVal = GetOrInsertLLVMGlobal(handle, "g_holder", structCGType.GetLLVMType())
                 unsafe { LLVMSetInitializer(globalVal, LLVMConstNull(structCGType.GetLLVMType())) }
-                let globalAddrType = CGType.GetOrCreate(module, refStructTy, extraInfo: TypeExtraInfo(0u32))
+                let globalAddrType = module.GetArenaCGType(refStructTy, addrSpace: 0u32)
 
                 let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
-                let callerFn = module.GetOrInsertFunction("caller", CGType.GetCodeGenFunctionType(ctx, unit))
+                let callerFn = module.GetOrInsertFunction("caller", ArenaCGType.GetCodeGenFunctionType(ctx, unit))
                 SetCangjieGC(callerFn)
                 ir.SetInsertPoint(ir.CreateEntryBasicBlock(callerFn, "entry"))
                 let _ = ir.CreateCallOrInvoke(calleeCGType, calleeFn,

@@ -2,8 +2,8 @@ package cjcj::compiler_unittest
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import cjcj::chir.{ArenaExprKind, BlockGroup, CHIRBuilder, ExprKind}
-import cjcj::chir.Package as ChirPackage
+import cjcj::chir.{ArenaExprKind, ExprKind}
+import cjcj::chir.ChirArenaPackage as ChirPackage
 import cjcj::frontend.CompileStage
 import cjcj::meta_transformation.CHIRPluginManager
 import cjcj::meta_transformation.MetaTransform
@@ -25,26 +25,12 @@ class CanonicalizationOrderProbe <: MetaTransform<ChirPackage> {
 }
 
 private func CountNameAccess(pkg: ChirPackage): Int64 {
-    var count: Int64 = 0
-    for (fn in pkg.GetGlobalFuncsWithBody()) {
-        if (let Some(body) <- fn.GetBody()) {
-            count = count + CountNameAccessInGroup(body)
-        }
-    }
-    return count
-}
-
-private func CountNameAccessInGroup(group: BlockGroup): Int64 {
-    var count: Int64 = 0
-    for (block in group.GetBlocks()) {
-        for (expr in block.GetExpressions()) {
-            let kind = expr.GetExprKind()
-            if (kind == ExprKind.GET_ELEMENT_BY_NAME || kind == ExprKind.FIELD_BY_NAME) {
-                count++
-            }
-            for (sub in expr.GetBlockGroups()) {
-                count = count + CountNameAccessInGroup(sub)
-            }
+    var count = 0i64
+    for (id in 0..pkg.FunctionCount()) {
+        let body = pkg.GetBody(id) ?? continue
+        for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
+            let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+            if (kind == ExprKind.GET_ELEMENT_BY_NAME || kind == ExprKind.FIELD_BY_NAME) { count++ }
         }
     }
     return count
@@ -72,23 +58,19 @@ public class CanonicalizationOrderTest {
         instance.invocation.globalOptions.pluginPaths.add("order-probe")
         instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
         instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({
-            manager: CHIRPluginManager, _: CHIRBuilder => manager.AddMetaTransform(probe)
+            manager: CHIRPluginManager => manager.AddMetaTransform(probe)
         })
         let chirOk = instance.PerformCHIRCompilation()
         @Assert(chirOk)
         @Assert(probe.ran)
-        let arena = instance.chirData.getOrThrow().GetArenaPackage().getOrThrow()
-        var finalCount = 0i64
-        var bodies = 0i64
-        for (id in 0..arena.FunctionCount()) {
-            let body = arena.GetBody(id) ?? continue
-            bodies++
-            for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
-                let kind = ArenaExprKind(body.ReadExpr(expr).kind)
-                if (kind == ExprKind.GET_ELEMENT_BY_NAME || kind == ExprKind.FIELD_BY_NAME) { finalCount++ }
-            }
+        let arena = instance.chirData.getOrThrow().GetCurrentArenaPackage().getOrThrow()
+        let finalCount = CountNameAccess(arena)
+        var hasBody = false
+        for (id in 0..arena.FunctionCount() where arena.HasBody(id)) {
+            hasBody = true
+            break
         }
-        @Assert(bodies > 0)
+        @Assert(hasBody)
         println("ORDER_ASSERT plugin_name_access=${probe.nameAccessAtPlugin} final_name_access=${finalCount}")
         @Assert(probe.nameAccessAtPlugin > 0)
         @Assert(finalCount == 0)

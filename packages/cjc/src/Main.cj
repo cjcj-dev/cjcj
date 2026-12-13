@@ -3,6 +3,7 @@ package cjc
 import std.env.*
 import std.collection.*
 import cjcj::driver.RunDriverMain
+import cjcj::frontend.RegisterCodeGenBackend
 import cjcj::utils.{FileUtil, StringifyArgumentVector}
 
 @When[os == "Windows"]
@@ -34,5 +35,6 @@ main(): Int64 {
         let name = FileUtil.GetFileName(args[0])
         if (name == "chir-dis" || name == "chir-dis.exe") { return RunChirDis(args) }
     }
+    RegisterCodeGenBackend(LLVMCodeGenBackend())
     return RunDriverMain(args)
 }

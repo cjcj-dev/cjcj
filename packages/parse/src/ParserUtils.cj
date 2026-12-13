@@ -40,15 +40,15 @@ func GetMemberAccessEndPos(memberAccess: MemberAccess): Unit {
     }
 }
 
-extend ParserImpl {
-    public func SeeingNamedFuncArgs(): Bool {
+extend Parser {
+    func SeeingNamedFuncArgs(): Bool {
         if (SeeingContextualKeyword() || Seeing(TokenKind.IDENTIFIER)) {
             return lexer.Seeing([TokenKind.COLON], skipNewline: true)
         }
         return false
     }
 
-    public func LookupExprsFollowedCommas(ek: ExprKind): Option<(TokenKind, TokenKind)> {
+    func LookupExprsFollowedCommas(ek: ExprKind): Option<(TokenKind, TokenKind)> {
         if (ExprKindEquals(ek, ExprKind.EXPR_IN_TUPLE)) {
             return Some((TokenKind.LPAREN, TokenKind.RPAREN))
         }
@@ -64,11 +64,11 @@ extend ParserImpl {
         return None
     }
 
-    public func IsExprFollowedComma(ek: ExprKind): Bool {
+    func IsExprFollowedComma(ek: ExprKind): Bool {
         return LookupExprsFollowedCommas(ek).isSome()
     }
 
-    public func ParseOneOrMoreSepTrailing(
+    func ParseOneOrMoreSepTrailing(
         storeSeparator: (Position) -> Unit,
         parseElement: () -> Unit,
         end: TokenKind,
@@ -85,7 +85,7 @@ extend ParserImpl {
     }
 
     // C++: Parse/ParserUtils.cpp:303-314 ParserImpl::ParseZeroOrMoreSepTrailing.
-    public func ParseZeroOrMoreSepTrailing(
+    func ParseZeroOrMoreSepTrailing(
         storeSeparator: (Position) -> Unit,
         parseElement: () -> Unit,
         end: TokenKind,
@@ -102,7 +102,7 @@ extend ParserImpl {
     }
 
     // C++: Parse/ParserUtils.cpp:279-288 ParserImpl::ParseOneOrMoreWithSeparator.
-    public func ParseOneOrMoreWithSeparator(
+    func ParseOneOrMoreWithSeparator(
         separator: TokenKind,
         storeSeparator: (Position) -> Unit,
         parseElement: () -> Unit
@@ -114,7 +114,7 @@ extend ParserImpl {
         }
     }
 
-    public func CanMatchBracketInStack(): Bool {
+    func CanMatchBracketInStack(): Bool {
         let matchingBracket = LookupMatchingOpenBracket(lookView.kind)
         if (matchingBracket != TokenKind.ILLEGAL) {
             var bracketIndex: Int64 = 0
@@ -133,7 +133,7 @@ extend ParserImpl {
         return false
     }
 
-    public func SkipPairedBrackets(): Unit {
+    func SkipPairedBrackets(): Unit {
         if (Seeing(TokenKind.LPAREN)) {
             Next()
             ConsumeUntil(TokenKind.RPAREN, targetTokenConsumed: false)
@@ -146,11 +146,11 @@ extend ParserImpl {
         }
     }
 
-    public func ConsumeUntilDecl(): Unit {
+    func ConsumeUntilDecl(): Unit {
         ConsumeUntilDecl(TokenKind.SENTINEL)
     }
 
-    public func ConsumeUntilDecl(kind: TokenKind): Unit {
+    func ConsumeUntilDecl(kind: TokenKind): Unit {
         while (!SeeingDecl() && !SeeingMacroCallDecl() && !Seeing(kind)) {
             if (Seeing(TokenKind.END)) {
                 break
@@ -160,7 +160,7 @@ extend ParserImpl {
         }
     }
 
-    public func ConsumeCommon(flag: Bool): (Bool, Bool) {
+    func ConsumeCommon(flag: Bool): (Bool, Bool) {
         var resultFlag = flag
         if (Seeing(TokenKind.NL)) {
             resultFlag = true
@@ -174,7 +174,7 @@ extend ParserImpl {
         return (true, resultFlag)
     }
 
-    public func TargetTokenConsumedControl(flag: Bool, targetTokenConsumed: Bool): Unit {
+    func TargetTokenConsumedControl(flag: Bool, targetTokenConsumed: Bool): Unit {
         var resultFlag = flag
         let seeingNL = Seeing(TokenKind.NL)
         skipNL = true
@@ -189,7 +189,7 @@ extend ParserImpl {
         }
     }
 
-    public func ConsumeUntil(kind: TokenKind, targetTokenConsumed!: Bool = true): Unit {
+    func ConsumeUntil(kind: TokenKind, targetTokenConsumed!: Bool = true): Unit {
         skipNL = false
         var flag = false
         while (!Seeing(kind)) {
@@ -211,7 +211,7 @@ extend ParserImpl {
         skipNL = true
     }
 
-    public func ConsumeUntilAny(kinds: Array<TokenKind>, targetTokenConsumed!: Bool = true): Unit {
+    func ConsumeUntilAny(kinds: Array<TokenKind>, targetTokenConsumed!: Bool = true): Unit {
         skipNL = false
         var flag = false
         while (true) {
@@ -234,7 +234,7 @@ extend ParserImpl {
         TargetTokenConsumedControl(flag, targetTokenConsumed)
     }
 
-    public func TryConsumeUntilAny(kinds: Array<TokenKind>): Bool {
+    func TryConsumeUntilAny(kinds: Array<TokenKind>): Bool {
         let current = PeekView()
         let ahead = lexer.LookAheadViewsSkipNL(2)
         var location: Int64 = -1
@@ -257,14 +257,14 @@ extend ParserImpl {
     }
 
     // C++ anchor: cangjie_compiler/src/Parse/ParserUtils.cpp:331-337
-    public func SpreadAttrAndConsume(source: Node, target: Node, kinds: Array<TokenKind>): Unit {
+    func SpreadAttrAndConsume(source: Node, target: Node, kinds: Array<TokenKind>): Unit {
         if (source.TestAttr(Attribute.IS_BROKEN)) {
             target.EnableAttr(Attribute.IS_BROKEN)
             TryConsumeUntilAny(kinds)
         }
     }
 
-    public func ConsumeUntilAny(functor: () -> Bool, targetTokenConsumed!: Bool = true): Unit {
+    func ConsumeUntilAny(functor: () -> Bool, targetTokenConsumed!: Bool = true): Unit {
         skipNL = false
         var flag = false
         while (!functor()) {
@@ -277,7 +277,7 @@ extend ParserImpl {
         TargetTokenConsumedControl(flag, targetTokenConsumed)
     }
 
-    public func ImplementConsumeStrategy(sc: ScopeKind): Unit {
+    func ImplementConsumeStrategy(sc: ScopeKind): Unit {
         let normalDeclConsume = { => SeeingDecl() || Seeing(TokenKind.RCURL) }
         let normalFuncBodyConsume = { => SeeingDecl() || SeeingExpr() || Seeing(TokenKind.RCURL) }
         let normalEnumBodyConsume = { =>
@@ -299,11 +299,7 @@ extend ParserImpl {
         }
     }
 
-    public func ConsumeUntilDeclOrNL(): Unit {
-        ConsumeUntilDeclOrNL(TokenKind.SENTINEL)
-    }
-
-    public func ConsumeUntilDeclOrNL(kind: TokenKind): Unit {
+    func ConsumeUntilDeclOrNL(kind: TokenKind): Unit {
         skipNL = false
         var flag = false
         while (!Seeing(TokenKind.NL) && !SeeingDecl() && !SeeingMacroCallDecl() && !Seeing(kind)) {
@@ -319,7 +315,7 @@ extend ParserImpl {
         skipNL = true
     }
 
-    public func DetectPrematureEnd(): Bool {
+    func DetectPrematureEnd(): Bool {
         if (deadlocked || Seeing(TokenKind.END)) {
             Next()
             return true
@@ -391,7 +387,7 @@ extend ParserImpl {
         return true
     }
 
-    public func SkipCombinedDoubleArrow(): Bool {
+    func SkipCombinedDoubleArrow(): Bool {
         if (!SeeingCombinator([TokenKind.ASSIGN, TokenKind.GT])) {
             return false
         }
@@ -401,7 +397,7 @@ extend ParserImpl {
         return true
     }
 
-    public func SkipCombinedBackarrow(): Bool {
+    func SkipCombinedBackarrow(): Bool {
         if (!SeeingCombinator([TokenKind.LT, TokenKind.SUB])) {
             return false
         }
@@ -411,11 +407,11 @@ extend ParserImpl {
         return true
     }
 
-    public func SeeingDoubleArrow(): Bool {
+    func SeeingDoubleArrow(): Bool {
         return Seeing(TokenKind.DOUBLE_ARROW) || SeeingCombinator([TokenKind.ASSIGN, TokenKind.GT])
     }
 
-    public func SeeingContextualKeyword(): Bool {
+    func SeeingContextualKeyword(): Bool {
         for (kind in GetContextualKeyword()) {
             if (Seeing(kind)) {
                 return true
@@ -424,7 +420,7 @@ extend ParserImpl {
         return false
     }
 
-    public func SeeingKeywordAndOperater(): Bool {
+    func SeeingKeywordAndOperater(): Bool {
         if (SeeingContextualKeyword()) {
             let ahead = lexer.LookAheadViewsSkipNL(1)
             if (ahead.isEmpty()) {
@@ -441,7 +437,7 @@ extend ParserImpl {
         return false
     }
 
-    public func SeeingKeywordWithDecl(): Bool {
+    func SeeingKeywordWithDecl(): Bool {
         let tokenKinds: Array<TokenKind> = [TokenKind.STRUCT, TokenKind.ENUM, TokenKind.PACKAGE,
             TokenKind.IMPORT, TokenKind.CLASS, TokenKind.INTERFACE, TokenKind.FUNC, TokenKind.MACRO,
             TokenKind.TYPE, TokenKind.LET, TokenKind.VAR, TokenKind.EXTEND, TokenKind.MAIN]
@@ -456,11 +452,11 @@ extend ParserImpl {
         return false
     }
 
-    public func SeeingSoftKeyword(): Bool {
+    func SeeingSoftKeyword(): Bool {
         return PeekView().kind == TokenKind.FEATURES
     }
 
-    public func SeeingExpr(): Bool {
+    func SeeingExpr(): Bool {
         let exprFirstTokens: Array<TokenKind> = [
             TokenKind.SUB,
             TokenKind.NOT,
@@ -496,15 +492,7 @@ extend ParserImpl {
             SeeingMacroCall() || SeeingBuiltinAnnotation() || SeeingSoftKeyword()
     }
 
-    public func SeeingBackarrow(): Bool {
-        return Seeing(TokenKind.BACKARROW) || SeeingCombinator([TokenKind.LT, TokenKind.SUB])
-    }
-
-    public func SkipDoubleArrow(): Bool {
-        return Skip(TokenKind.DOUBLE_ARROW) || SkipCombinedDoubleArrow()
-    }
-
-    public func SkipBackarrow(): Bool {
+    func SkipBackarrow(): Bool {
         return Skip(TokenKind.BACKARROW) || SkipCombinedBackarrow()
     }
 
@@ -536,11 +524,7 @@ extend ParserImpl {
         return lexer.stream.synthetic(kind, text, begin, begin + text.size)
     }
 
-    public func LookupSeenCombinator(): Option<Token> {
-        return CombinedKind().map({ kind => CombinedView(kind).materialize() })
-    }
-
-    public func SkipAmbiguousToken(): Bool {
+    func SkipAmbiguousToken(): Bool {
         if (let Some(kind) <- CombinedKind()) {
             let token = CombinedView(kind)
             let consumed = match (token.kind) {
@@ -558,7 +542,7 @@ extend ParserImpl {
         return false
     }
 
-    public func IsIdentifierOrContextualKeyword(kind: TokenKind): Bool {
+    func IsIdentifierOrContextualKeyword(kind: TokenKind): Bool {
         if (kind == TokenKind.IDENTIFIER) {
             return true
         }
@@ -570,15 +554,15 @@ extend ParserImpl {
         return false
     }
 
-    public func IsPackageIdentifierOrContextualKeyword(kind: TokenKind): Bool {
+    func IsPackageIdentifierOrContextualKeyword(kind: TokenKind): Bool {
         return kind == TokenKind.PACKAGE_IDENTIFIER || IsIdentifierOrContextualKeyword(kind)
     }
 
-    public func SeeingIdentifierLike(): Bool {
+    func SeeingIdentifierLike(): Bool {
         return IsIdentifierOrContextualKeyword(PeekView().kind)
     }
 
-    public func SkipKeyWordIdentifier(): Bool {
+    func SkipKeyWordIdentifier(): Bool {
         for (kind in GetContextualKeyword()) {
             if (Skip(kind)) {
                 return true
@@ -587,7 +571,7 @@ extend ParserImpl {
         return false
     }
 
-    public func SeeingIdentifierAndTargetOp(tokenKinds: Array<TokenKind>): Bool {
+    func SeeingIdentifierAndTargetOp(tokenKinds: Array<TokenKind>): Bool {
         if (!IsIdentifierOrContextualKeyword(PeekView().kind)) {
             return false
         }
@@ -603,26 +587,26 @@ extend ParserImpl {
         return false
     }
 
-    public func SeeingPrimaryIdentifer(): Bool {
+    func SeeingPrimaryIdentifer(): Bool {
         return SeeingIdentifierAndTargetOp(
             [TokenKind.LT, TokenKind.LPAREN, TokenKind.LSQUARE, TokenKind.LCURL]) &&
             LevenshteinDistance(PeekView().Value(), GetPrimaryDeclIdentRawValue()) <= 1u64
     }
 
-    public func SeeingPrimaryConstructor(scopeKind: ScopeKind): Bool {
+    func SeeingPrimaryConstructor(scopeKind: ScopeKind): Bool {
         return (ScopeKindEquals(scopeKind, ScopeKind.CLASS_BODY) || ScopeKindEquals(scopeKind, ScopeKind.STRUCT_BODY)) &&
             SeeingPrimaryIdentifer()
     }
 
-    public func SeeingInitializer(): Bool {
+    func SeeingInitializer(): Bool {
         return Seeing(TokenKind.INIT)
     }
 
-    public func SeeingFinalizer(): Bool {
+    func SeeingFinalizer(): Bool {
         return Seeing([TokenKind.BITNOT, TokenKind.INIT], skipNewline: false)
     }
 
-    public func SeeingInvaildParamListInLambdaExpr(): Bool {
+    func SeeingInvaildParamListInLambdaExpr(): Bool {
         let validKinds = [TokenKind.COMMA, TokenKind.COLON, TokenKind.DOUBLE_ARROW]
         if (SeeingIdentifierLike() || Seeing(TokenKind.WILDCARD)) {
             let combinedDoubleArrowSize: Int64 = 2
@@ -653,7 +637,7 @@ extend ParserImpl {
     }
 
     // C++: Parse/ParserUtils.cpp:734-765 ParserImpl::SeeingInvaildOperaterInLambdaExpr.
-    public func SeeingInvaildOperaterInLambdaExpr(): Bool {
+    func SeeingInvaildOperaterInLambdaExpr(): Bool {
         let tokenKinds = [TokenKind.COMMA, TokenKind.COLON, TokenKind.DOUBLE_ARROW]
         if (SeeingIdentifierLike()) {
             let combinedDoubleArrowSize: Int64 = 2
@@ -687,7 +671,7 @@ extend ParserImpl {
     }
 
     // C++: Parse/ParserUtils.cpp:767-779 ParserImpl::SeeingAnnotationTrailingClosure.
-    public func SeeingAnnotationTrailingClosure(tokenKinds: Array<TokenKind>): Bool {
+    func SeeingAnnotationTrailingClosure(tokenKinds: Array<TokenKind>): Bool {
         if (!SeeingAny([TokenKind.AT, TokenKind.AT_EXCL])) {
             return false
         }
@@ -699,37 +683,37 @@ extend ParserImpl {
         return false
     }
 
-    public func SeeingPrimitiveTypeToken(kind: TokenKind): Bool {
+    func SeeingPrimitiveTypeToken(kind: TokenKind): Bool {
         let idx = TokenKindIndex(kind)
         return idx >= TokenKindIndex(TokenKind.INT8) && idx <= TokenKindIndex(TokenKind.UNIT)
     }
 
-    public func SeeingOperator(): Bool {
+    func SeeingOperator(): Bool {
         return Seeing(TokenKind.DOT, TokenKind.WILDCARD)
     }
 
-    public func SeeingTypeConvertiblePrimitiveToken(kind: TokenKind): Bool {
+    func SeeingTypeConvertiblePrimitiveToken(kind: TokenKind): Bool {
         let idx = TokenKindIndex(kind)
         return idx >= TokenKindIndex(TokenKind.INT8) && idx <= TokenKindIndex(TokenKind.RUNE)
     }
 
-    public func SeeingPrimitiveTypeAndLParen(): Bool {
+    func SeeingPrimitiveTypeAndLParen(): Bool {
         return SeeingTypeConvertiblePrimitiveToken(PeekView().kind) &&
             Seeing([PeekView().kind, TokenKind.LPAREN])
     }
 
-    public func SeeingPrimitiveTypeAndDot(): Bool {
+    func SeeingPrimitiveTypeAndDot(): Bool {
         return SeeingPrimitiveTypeToken(PeekView().kind) && Seeing([PeekView().kind, TokenKind.DOT])
     }
 
-    public func IsRawIdentifier(identifier: String): Bool {
+    func IsRawIdentifier(identifier: String): Bool {
         if (identifier.size <= "``".size) {
             return false
         }
         return identifier[0] == b'`'
     }
 
-    public func ParseNameFromRawIdentifier(rawIdentifier: String): String {
+    func ParseNameFromRawIdentifier(rawIdentifier: String): String {
         return unsafe { String.fromUtf8Unchecked(rawIdentifier.toArray()[1..(rawIdentifier.size - 1)]) }
     }
 
@@ -739,12 +723,7 @@ extend ParserImpl {
         return ParseIdentifierFromName(token.Value(), begin, end, end.column - begin.column)
     }
 
-    public func ParseIdentifierFromToken(token: Token): SrcIdentifier {
-        let len = token.End().column - token.Begin().column
-        return ParseIdentifierFromName(token.Value(), token.Begin(), token.End(), len)
-    }
-
-    public func ParseIdentifierFromName(
+    func ParseIdentifierFromName(
         identifier: String,
         tkPos: Position,
         end: Position,
@@ -758,7 +737,7 @@ extend ParserImpl {
         return SrcIdentifier(name, pos, endPos, isRaw)
     }
 
-    public func ExpectIdentifierWithPos(node: Node): SrcIdentifier {
+    func ExpectIdentifierWithPos(node: Node): SrcIdentifier {
         if (node.astKind == ASTKind.FUNC_DECL && Skip(TokenKind.MAIN)) {
             return ParseIdentifierFromToken(lastView)
         }
@@ -773,7 +752,7 @@ extend ParserImpl {
         return SrcIdentifier(INVALID_IDENTIFIER, INVALID_IDENTIFIER, pos, pos, false)
     }
 
-    public func ParseOptionalGeneric(): Option<Generic> {
+    func ParseOptionalGeneric(): Option<Generic> {
         if (!Seeing(TokenKind.LT)) {
             return None
         }
@@ -801,7 +780,7 @@ extend ParserImpl {
     }
 
     // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1774-1822
-    public func ParseGenericParamDecl(): GenericParamDecl {
+    func ParseGenericParamDecl(): GenericParamDecl {
         let ret = GenericParamDecl()
         try (cs = ChainScope(this, ret)) {
             ret.identifier = ParseIdentifierFromToken(lookView)
@@ -813,7 +792,7 @@ extend ParserImpl {
     }
 
     // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1785-1822
-    public func ParseGeneric(): Generic {
+    func ParseGeneric(): Generic {
         CJC_ASSERT(lastView.kind == TokenKind.LT)
         let ret = Generic()
         ret.leftAnglePos = lastView.Begin()
@@ -867,7 +846,7 @@ extend ParserImpl {
         return bound
     }
 
-    public func ParseGenericUpperBound(genericConstraint: GenericConstraint): Bool {
+    func ParseGenericUpperBound(genericConstraint: GenericConstraint): Bool {
         var illegalConstraint = false
         if (!Skip(TokenKind.UPPERBOUND)) {
             if (!genericConstraint.TestAttr(Attribute.HAS_BROKEN)) {
@@ -901,7 +880,7 @@ extend ParserImpl {
         return illegalConstraint
     }
 
-    public func ParseGenericConstraints(): ArrayList<GenericConstraint> {
+    func ParseGenericConstraints(): ArrayList<GenericConstraint> {
         let out = ArrayList<GenericConstraint>()
         do {
             let constraint = GenericConstraint()
@@ -939,7 +918,7 @@ extend ParserImpl {
         return out
     }
 
-    public func ApplyModifiersAndAnnotations(decl: Decl, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Unit {
+    func ApplyModifiersAndAnnotations(decl: Decl, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Unit {
         for (modifier in modifiers) {
             decl.modifiers.add(modifier)
             if (let Some(attr) <- GetAttributeByModifier(modifier.modifier)) {
@@ -1019,12 +998,12 @@ extend ParserImpl {
         let _ = walker.Walk()
     }
 
-    public func AtTerminator(): Bool {
+    func AtTerminator(): Bool {
         return Seeing(TokenKind.END) || Seeing(TokenKind.RCURL) || Seeing(TokenKind.RPAREN) ||
             Seeing(TokenKind.RSQUARE) || Seeing(TokenKind.COMMA) || Seeing(TokenKind.SEMI) || Seeing(TokenKind.NL)
     }
 
-    public func MarkEndFromLast(node: Node): Unit {
+    func MarkEndFromLast(node: Node): Unit {
         if (!lastView.End().IsZero()) {
             node.end = lastView.End()
         } else {
@@ -1032,7 +1011,7 @@ extend ParserImpl {
         }
     }
 
-    public func FinalizeDeclTree(decl: Decl): Unit {
+    func FinalizeDeclTree(decl: Decl): Unit {
         FinalizeWasmJsDecl(decl)
         if (let Some(macroDecl) <- (decl as MacroExpandDecl)) {
             if (let Some(inputDecl) <- macroDecl.invocation.decl) {

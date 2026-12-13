@@ -1,7 +1,8 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
+import cjcj::chir.{ARENA_INVALID_ID, Attribute, CHIRMode, ChirArenaPackage, CustomDefKind, FuncKind,
+    INVALID_LOCATION, IntrinsicKind, ModalInfo}
 import cjcj::option.{ArchType, GlobalOptions, OSType, TripleInfo}
 import std.collection.*
 import std.env.getVariable
@@ -12,14 +13,14 @@ import std.unittest.testmacro.*
 
 @Test
 class OpaquePointerCodeGenTest {
-    private func Module(b: CHIRBuilder, pkg: Package, debug!: Bool = false,
+    private func Module(pkg: ChirArenaPackage, debug!: Bool = false,
         arch!: ArchType = ArchType.X86_64): CGModule {
         let options = GlobalOptions()
         options.enableCompileDebug = debug
         options.target = TripleInfo()
         options.target.arch = arch
         options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
-        let context = TestCodeGenContext(CHIRData(b.context, pkg), options, false, DiagnosticEngine())
+        let context = TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine())
         return CGModule(SubCHIRPackage(1), context)
     }
 
@@ -76,15 +77,15 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func indexedGEPKeepsObjectHeaderOffsetRaw(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("gep_bounds"), debug: true)
+        let b = CGFixture("gep_bounds")
+        let module = Module(b.pkg, debug: true)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let ptr = CGType.GetRefType(ctx)
+            let ptr = ArenaCGType.GetRefType(ctx)
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
             let fn = module.GetOrInsertFunction("offsets",
-                CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ptr, word])))
+                ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ptr, word])))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let object = unsafe { LLVMGetParam(fn, 0u32) }
             let offset = unsafe { LLVMGetParam(fn, 1u32) }
@@ -103,12 +104,12 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func objectTypeInfoLoadIsInvariant(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("object_type_info"))
+        let b = CGFixture("object_type_info")
+        let module = Module(b.pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
-                ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx)]))
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArrayList<LLVMTypeRef>([ArenaCGType.GetRefType(ctx)]))
             let fn = module.GetOrInsertFunction("read_header", signature)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let ti = ir.GetTypeInfoFromObject(unsafe { LLVMGetParam(fn, 0u32) })
@@ -123,34 +124,32 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func localClassAllocationMarksFinalizerFirst(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("local_finalizer")
+        let b = CGFixture("local_finalizer")
+        let pkg = b.pkg
         let object = b.CreateClassDef("std.core", "Object", "Object")
-        let objectTy = c.GetClassTy(object, ArrayList<Type>())
+        let objectTy = b.GetClassTy(object, ArrayList<ArenaTypeRef>())
         object.SetType(objectTy)
-        c.SetObjectTy(Some(objectTy))
-        let resource = b.CreateClassDef(pkg.GetName(), "Resource")
-        let resourceTy = c.GetClassTy(resource, ArrayList<Type>())
+        b.pkg.typeArena.SetObjectDef(objectTy.row.defId)
+        let resource = b.CreateClassDef(pkg.name, "Resource")
+        let resourceTy = b.GetClassTy(resource, ArrayList<ArenaTypeRef>())
         resource.SetType(resourceTy)
         resource.SetSuperClassTy(objectTy)
-        pkg.AddClass(resource)
-        let receiver = c.GetRefTy(resourceTy)
-        let finalizer = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([receiver]), c.GetUnitTy()), "finalizeResource")
+        pkg.definitions.add(resource.id)
+        let receiver = b.GetRefTy(resourceTy)
+        let finalizer = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([receiver]), b.GetUnitTy()), "finalizeResource")
         finalizer.SetFuncKind(FuncKind.FINALIZER)
-        finalizer.SetOuterDeclaredOrExtendedDef(resource)
         resource.AddMethod(finalizer)
-        b.CreateParameter(receiver, INVALID_LOCATION, finalizer)
-        let module = Module(b, pkg)
+
+        let module = Module(pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
                 ArrayList<LLVMTypeRef>())
             let fn = module.GetOrInsertFunction("allocate_local", signature)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let modal = ModalInfo(CHIRMode.MUST)
-            let plain = ir.CallClassIntrinsicAlloc(c.GetClassTy(object, ArrayList<Type>(), modal: modal))
-            let alloc = ir.CallClassIntrinsicAlloc(c.GetClassTy(resource, ArrayList<Type>(), modal: modal))
+            let plain = ir.CallClassIntrinsicAlloc(b.GetClassTy(object, ArrayList<ArenaTypeRef>(), modal: modal))
+            let alloc = ir.CallClassIntrinsicAlloc(b.GetClassTy(resource, ArrayList<ArenaTypeRef>(), modal: modal))
             ir.CreateRetVoid()
             @Assert(VerifiedIR(module).contains("@llvm.cj.malloc.local.object("))
             @Expect(LLVMGetInstructionMetadata(ctx, plain, "MallocType").isNone())
@@ -166,14 +165,11 @@ class OpaquePointerCodeGenTest {
     @TestCase
     func arrayDebugInfoUsesPaddedObjectHeader(): Unit {
         for ((arch, pointerBits) in [(ArchType.WASM32, "32"), (ArchType.X86_64, "64")]) {
-            let b = CHIRBuilder(CHIRContext())
-            let c = b.context
-            let pkg = b.CreatePackage("array_debug_layout")
-            let array = b.CreateGlobalVar(c.GetRefTy(c.GetRawArrayTy(c.GetInt64Ty())), "values",
-                srcCodeIdentifier: "values", packageName: pkg.GetName())
-            array.SetDebugLocation(DebugLocation("/fixture/array_layout.cj", 1u32, Position(1u32, 1u32),
-                Position(1u32, 6u32)))
-            let module = Module(b, pkg, debug: true, arch: arch)
+            let b = CGFixture("array_debug_layout")
+            let pkg = b.pkg
+            let array = b.CreateGlobalVar(b.GetRefTy(b.GetRawArrayTy(b.GetInt64Ty())), "values",
+                srcCodeIdentifier: "values", packageName: pkg.name)
+            let module = Module(pkg, debug: true, arch: arch)
             try {
                 module.GetDIBuilder().getOrThrow().CreateGlobalVar(array)
                 let lines = VerifiedIR(module).split("\n")
@@ -192,22 +188,21 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func primitiveArrayCopyKeepsLayoutAndManagedArrayCopyKeepsBarrier(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("array_copy_gep")
+        let b = CGFixture("array_copy_gep")
+        let pkg = b.pkg
         let object = b.CreateClassDef("std.core", "Object")
-        let objectTy = c.GetClassTy(object, ArrayList<Type>())
+        let objectTy = b.GetClassTy(object, ArrayList<ArenaTypeRef>())
         object.SetType(objectTy)
-        c.SetObjectTy(Some(objectTy))
-        let module = Module(b, pkg)
+        b.pkg.typeArena.SetObjectDef(objectTy.row.defId)
+        let module = Module(pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
+            let ref = ArenaCGType.GetRefType(ctx)
             let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
-            let signature = CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref, ref, word, word]))
-            let elements: Array<(String, Type)> = [("primitive_copy", c.GetInt64Ty()),
-                ("managed_copy", c.GetRefTy(objectTy))]
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref, ref, word, word]))
+            let elements: Array<(String, ArenaTypeRef)> = [("primitive_copy", b.GetInt64Ty()),
+                ("managed_copy", b.GetRefTy(objectTy))]
             for ((name, elem) in elements) {
                 let fn = module.GetOrInsertFunction(name, signature)
                 SetCangjieGC(fn)
@@ -216,7 +211,7 @@ class OpaquePointerCodeGenTest {
                 let dst = unsafe { LLVMGetParam(fn, 1u32) }
                 let start = unsafe { LLVMGetParam(fn, 2u32) }
                 let count = unsafe { LLVMGetParam(fn, 3u32) }
-                ir.CallArrayIntrinsicCopyTo(c.GetRawArrayTy(elem), src, dst, start, ir.GetInt64(3), count)
+                ir.CallArrayIntrinsicCopyTo(b.GetRawArrayTy(elem), src, dst, start, ir.GetInt64(3), count)
                 ir.CreateRetVoid()
             }
             let text = VerifiedIR(module)
@@ -244,35 +239,33 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func referenceArrayCastAndStaticStoreUseAggregateBarriers(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("reference_aggregate_copy")
-        let def = b.CreateStructDef("std.core", "Array")
-        def.SetSrcCodeIdentifier("Array")
-        let t = c.GetGenericTy("T")
+        let b = CGFixture("reference_aggregate_copy")
+        let pkg = b.pkg
+        let def = b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "Array", source: "Array")
+        let t = b.GetGenericTy("T")
         def.AddGenericTypeParam(t)
-        def.SetType(c.GetStructTy(def, ArrayList<Type>([t])))
-        def.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(t))))
-        pkg.AddStruct(def)
-        let sourceTy = c.GetRefTy(c.GetStructTy(def, ArrayList<Type>([c.GetInt64Ty()])))
-        let targetRecord = c.GetStructTy(def, ArrayList<Type>([c.GetUInt64Ty()]))
-        let targetTy = c.GetRefTy(targetRecord)
-        let module = Module(b, pkg)
+        def.SetType(b.GetStructTy(def, ArrayList<ArenaTypeRef>([t])))
+        def.AddField("data", b.GetRefTy(b.GetRawArrayTy(t)))
+        pkg.definitions.add(def.id)
+        let sourceTy = b.GetRefTy(b.GetStructTy(def, ArrayList<ArenaTypeRef>([b.GetInt64Ty()])))
+        let targetRecord = b.GetStructTy(def, ArrayList<ArenaTypeRef>([b.GetUInt64Ty()]))
+        let targetTy = b.GetRefTy(targetRecord)
+        let module = Module(pkg)
         try (ir = IRBuilder2(module), globalName = unsafe { LibC.mallocCString("static_array") }.asResource()) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
-            let targetCGType = CGType.GetOrCreate(module, targetTy)
+            let ref = ArenaCGType.GetRefType(ctx)
+            let targetCGType = module.GetArenaCGType(targetTy)
             let native = targetCGType.GetLLVMType()
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let fn = module.GetOrInsertFunction("copy_reference_aggregate",
-                CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref, native])))
+                ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref, native])))
             SetCangjieGC(fn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let owner = unsafe { LLVMGetParam(fn, 0u32) }
             let nativeBase = unsafe { LLVMGetParam(fn, 1u32) }
             let payload = ir.GetPayloadFromObject(owner)
             let stack = CastValueToType(ir, payload, sourceTy, targetTy, native)
-            let layout = CGType.GetOrCreate(module, targetRecord).GetLLVMType()
+            let layout = module.GetArenaCGType(targetRecord).GetLLVMType()
             @Expect(unsafe { LLVMGetAllocatedType(stack) }.toUIntNative(), layout.toUIntNative())
             let handle = module.GetLLVMModule().getOrThrow()
             let dest = unsafe { LLVMAddGlobal(handle.raw, layout, globalName.value) }
@@ -291,15 +284,14 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func referenceStructStoreReadsMutableStaticSourceBeforeWrite(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("static_aggregate_source")
-        let record = b.CreateStructDef(pkg.GetName(), "RefRecord")
-        let recordTy = c.GetStructTy(record, ArrayList<Type>())
+        let b = CGFixture("static_aggregate_source")
+        let pkg = b.pkg
+        let record = b.CreateStructDef(pkg.name, "RefRecord")
+        let recordTy = b.GetStructTy(record, ArrayList<ArenaTypeRef>())
         record.SetType(recordTy)
-        record.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(c.GetInt64Ty()))))
-        pkg.AddStruct(record)
-        let module = Module(b, pkg, debug: true)
+        record.AddField("data", b.GetRefTy(b.GetRawArrayTy(b.GetInt64Ty())))
+        pkg.definitions.add(record.id)
+        let module = Module(pkg, debug: true)
         try (ir = IRBuilder2(module),
             sourceName = unsafe { LibC.mallocCString("mutable_record") }.asResource(),
             wrapperName = unsafe { LibC.mallocCString("mutable_wrapper") }.asResource(),
@@ -307,8 +299,8 @@ class OpaquePointerCodeGenTest {
             destName = unsafe { LibC.mallocCString("dest_record") }.asResource()) {
             let ctx = module.GetLLVMContext()
             let handle = module.GetLLVMModule().getOrThrow()
-            let layout = CGType.GetOrCreate(module, recordTy).GetLLVMType()
-            let refCGType = CGType.GetOrCreate(module, c.GetRefTy(recordTy))
+            let layout = module.GetArenaCGType(recordTy).GetLLVMType()
+            let refCGType = module.GetArenaCGType(b.GetRefTy(recordTy))
             let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
             let wrapper = GetOrCreateNamedStructType(ctx, "RecordWrapper")
             SetStructTypeBody(wrapper, ArrayList<LLVMTypeRef>([word, layout]))
@@ -324,7 +316,7 @@ class OpaquePointerCodeGenTest {
                 LLVMSetInitializer(dest, LLVMConstNull(layout))
             }
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
-            let signature = CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx)]))
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ArenaCGType.GetRefType(ctx)]))
             let cases = [("global_to_global", source, false, false),
                 ("global_to_global_struct_base", source, false, true),
                 ("global_field_to_heap", wrappedSource, true, false),
@@ -380,29 +372,28 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func typedAggregateStoresReadMutableStaticSources(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("typed_aggregate_source")
-        let record = b.CreateStructDef(pkg.GetName(), "RefRecord")
-        let recordTy = c.GetStructTy(record, ArrayList<Type>())
+        let b = CGFixture("typed_aggregate_source")
+        let pkg = b.pkg
+        let record = b.CreateStructDef(pkg.name, "RefRecord")
+        let recordTy = b.GetStructTy(record, ArrayList<ArenaTypeRef>())
         record.SetType(recordTy)
-        record.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(c.GetInt64Ty()))))
-        pkg.AddStruct(record)
-        let module = Module(b, pkg)
+        record.AddField("data", b.GetRefTy(b.GetRawArrayTy(b.GetInt64Ty())))
+        pkg.definitions.add(record.id)
+        let module = Module(pkg)
         try (ir = IRBuilder2(module),
             sourceName = unsafe { LibC.mallocCString("mutable_source") }.asResource(),
             destName = unsafe { LibC.mallocCString("mutable_dest") }.asResource()) {
             let ctx = module.GetLLVMContext()
             let handle = module.GetLLVMModule().getOrThrow()
-            let layout = CGType.GetOrCreate(module, recordTy).GetLLVMType()
-            let refCGType = CGType.GetOrCreate(module, c.GetRefTy(recordTy))
+            let layout = module.GetArenaCGType(recordTy).GetLLVMType()
+            let refCGType = module.GetArenaCGType(b.GetRefTy(recordTy))
             let source = unsafe { LLVMAddGlobal(handle.raw, layout, sourceName.value) }
             let dest = unsafe { LLVMAddGlobal(handle.raw, layout, destName.value) }
             unsafe {
                 LLVMSetInitializer(source, LLVMConstNull(layout))
                 LLVMSetInitializer(dest, LLVMConstNull(layout))
             }
-            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
                 ArrayList<LLVMTypeRef>())
             for ((name, toStack) in [("to_stack", true), ("to_static", false), ("stack_to_stack", true)]) {
                 let fn = module.GetOrInsertFunction(name, signature)
@@ -429,21 +420,20 @@ class OpaquePointerCodeGenTest {
     }
 
     private func CheckAggregateStoreToManagedLocal(staticSource: Bool): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("managed_local_aggregate_dest")
-        let record = b.CreateStructDef(pkg.GetName(), "RefRecord")
-        let recordTy = c.GetStructTy(record, ArrayList<Type>())
+        let b = CGFixture("managed_local_aggregate_dest")
+        let pkg = b.pkg
+        let record = b.CreateStructDef(pkg.name, "RefRecord")
+        let recordTy = b.GetStructTy(record, ArrayList<ArenaTypeRef>())
         record.SetType(recordTy)
-        record.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(c.GetInt64Ty()))))
-        pkg.AddStruct(record)
-        let module = Module(b, pkg)
+        record.AddField("data", b.GetRefTy(b.GetRawArrayTy(b.GetInt64Ty())))
+        pkg.definitions.add(record.id)
+        let module = Module(pkg)
         try (ir = IRBuilder2(module), name = unsafe { LibC.mallocCString("mutable_source") }.asResource()) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
-            let layout = CGType.GetOrCreate(module, recordTy).GetLLVMType()
-            let recordPtr = CGType.GetOrCreate(module, c.GetRefTy(recordTy))
-            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+            let ref = ArenaCGType.GetRefType(ctx)
+            let layout = module.GetArenaCGType(recordTy).GetLLVMType()
+            let recordPtr = module.GetArenaCGType(b.GetRefTy(recordTy))
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
                 ArrayList<LLVMTypeRef>([ref]))
             let fn = module.GetOrInsertFunction("copy_to_managed_local", signature)
             SetCangjieGC(fn)
@@ -486,13 +476,13 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func heapReferenceArrayStoreUsesStructReadTemporary(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("heap_ref_array_source"))
+        let b = CGFixture("heap_ref_array_source")
+        let module = Module(b.pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
+            let ref = ArenaCGType.GetRefType(ctx)
             let layout = unsafe { LLVMArrayType(ref, 2u32) }
-            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
                 ArrayList<LLVMTypeRef>([ref, ref]))
             let fn = module.GetOrInsertFunction("copy_reference_array", signature)
             SetCangjieGC(fn)
@@ -519,25 +509,22 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func rawArrayLiteralReadsMutableStaticAggregate(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("raw_array_static_source")
-        let record = b.CreateStructDef(pkg.GetName(), "RefRecord")
-        let recordTy = c.GetStructTy(record, ArrayList<Type>())
+        let b = CGFixture("raw_array_static_source")
+        let pkg = b.pkg
+        let record = b.CreateStructDef(pkg.name, "RefRecord")
+        let recordTy = b.GetStructTy(record, ArrayList<ArenaTypeRef>())
         record.SetType(recordTy)
-        record.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(c.GetInt64Ty()))))
-        pkg.AddStruct(record)
-        let source = b.CreateGlobalVar(c.GetRefTy(recordTy), "mutable_source", packageName: pkg.GetName())
-        let arrayTy = c.GetRefTy(c.GetRawArrayTy(recordTy))
-        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([arrayTy]), c.GetVoidTy()), "init_elements")
-        let array = b.CreateParameter(arrayTy, INVALID_LOCATION, fn)
-        let group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let bb = b.CreateBlock(group)
-        group.SetEntryBlock(bb)
-        bb.AppendNonTerminatorExpression(b.CreateRawArrayLiteralInit(c.GetUnitTy(), array, ArrayList<Value>([source]), bb))
-        bb.AppendTerminator(b.CreateExit(None, bb))
-        let module = Module(b, pkg)
+        record.AddField("data", b.GetRefTy(b.GetRawArrayTy(b.GetInt64Ty())))
+        pkg.definitions.add(record.id)
+        let source = b.CreateGlobalVar(b.GetRefTy(recordTy), "mutable_source", packageName: pkg.name)
+        let arrayTy = b.GetRefTy(b.GetRawArrayTy(recordTy))
+        let fn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([arrayTy]), b.GetVoidTy()), "init_elements")
+        let array = fn.Param(arrayTy, INVALID_LOCATION)
+        let group = CGGroup(fn)
+        let bb = group.Block()
+        bb.RawArrayLiteralInit(b.GetUnitTy(), array, [bb.Symbol(source)])
+        bb.Exit()
+        let module = Module(pkg)
         try {
             EmitFunctionIR(module, fn)
             let calls = VerifiedIR(module).split("\n").filter({ line => line.contains("call void @llvm.cj.gc") }).toArray()
@@ -554,16 +541,16 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func heapAggregateStoreReadsSourceBeforeWriting(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("heap_aggregate_source"))
+        let b = CGFixture("heap_aggregate_source")
+        let module = Module(b.pkg)
         try (ir = IRBuilder2(module), name = unsafe { LibC.mallocCString("mutable_source") }.asResource()) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
+            let ref = ArenaCGType.GetRefType(ctx)
             let layout = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([ref]))
             let handle = module.GetLLVMModule().getOrThrow()
             let global = unsafe { LLVMAddGlobal(handle.raw, layout, name.value) }
             unsafe { LLVMSetInitializer(global, LLVMConstNull(layout)) }
-            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
                 ArrayList<LLVMTypeRef>([ref, ref]))
             for ((fnName, staticSource) in [("static_to_heap", true), ("heap_to_heap", false)]) {
                 let fn = module.GetOrInsertFunction(fnName, signature)
@@ -598,14 +585,14 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func structZeroInitKeepsCangjieMemset(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("struct_zero"))
+        let b = CGFixture("struct_zero")
+        let module = Module(b.pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let layout = GetOrCreateNamedStructType(ctx, "Zeroed")
             SetStructTypeBody(layout, ArrayList<LLVMTypeRef>([unsafe { LLVMInt64TypeInContext(ctx.raw) }]))
-            let fn = module.GetOrInsertFunction("zero_struct", CGType.GetCodeGenFunctionType(ctx, unit))
+            let fn = module.GetOrInsertFunction("zero_struct", ArenaCGType.GetCodeGenFunctionType(ctx, unit))
             SetCangjieGC(fn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let slot = ir.CreateEntryAlloca(layout)
@@ -621,17 +608,17 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func castFunctionCallRoundTripsBitcode(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("opaque_call"))
+        let b = CGFixture("opaque_call")
+        let module = Module(b.pkg)
         let dir = Directory.createTemp(".").toString()
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
-            let declTy = CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([word, word]))
-            let callTy = CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([word]))
+            let declTy = ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([word, word]))
+            let callTy = ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([word]))
             let target = module.GetOrInsertFunction("target", declTy)
-            let fn = module.GetOrInsertFunction("caller", CGType.GetCodeGenFunctionType(ctx, unit))
+            let fn = module.GetOrInsertFunction("caller", ArenaCGType.GetCodeGenFunctionType(ctx, unit))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let callee = ir.CreateBitCast(target, unsafe { LLVMPointerType(callTy, 0) })
             @Assert(callee.toUIntNative(), target.toUIntNative())
@@ -656,20 +643,19 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func specializedManagedCallUsesCallSiteContract(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("opaque_managed")
-        let object = b.CreateClassDef(pkg.GetName(), "Object")
-        let objectTy = c.GetClassTy(object, ArrayList<Type>())
+        let b = CGFixture("opaque_managed")
+        let pkg = b.pkg
+        let object = b.CreateClassDef(pkg.name, "Object")
+        let objectTy = b.GetClassTy(object, ArrayList<ArenaTypeRef>())
         object.SetType(objectTy)
-        pkg.AddClass(object)
-        let module = Module(b, pkg)
+        pkg.definitions.add(object.id)
+        let module = Module(pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let signature = c.GetFuncTy(ArrayList<Type>(), c.GetRefTy(objectTy))
-            let callTy = (CGType.GetOrCreate(module, signature) as CGFunctionType).getOrThrow()
-            let raw = callTy.GetLLVMFunctionType()
-            let declTy = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMGetReturnType(raw) },
+            let signature = b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetRefTy(objectTy))
+            let callTy = module.BuildCallSignature(signature)
+            let raw = callTy.LLVMType()
+            let declTy = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMGetReturnType(raw) },
                 ArrayList<LLVMTypeRef>([unsafe { LLVMInt64TypeInContext(ctx.raw) }]))
             let target = module.GetOrInsertFunction("specialized", declTy)
             AddFnStringAttr(target, HAS_WITH_TI_WRAPPER_ATTR)
@@ -693,11 +679,11 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func nativeArrayViewArgumentHasDereferenceableStorage(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("array_arguments"))
+        let b = CGFixture("array_arguments")
+        let module = Module(b.pkg)
         try {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
+            let ref = ArenaCGType.GetRefType(ctx)
             let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let view = GetOrCreateNamedStructType(ctx, "record.std.core:Array<T>")
@@ -705,7 +691,7 @@ class OpaquePointerCodeGenTest {
             let native = unsafe { LLVMPointerType(view, 0u32) }
             let managed = unsafe { LLVMPointerType(view, 1u32) }
             let fn = module.GetOrInsertFunction("view_arguments",
-                CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([native, managed])))
+                ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([native, managed])))
             AddAggregateParamAttribute(fn, 0u32, view, size: 24)
             AddAggregateParamAttribute(fn, 0u32, view, size: 8)
             AddAggregateParamAttribute(fn, 1u32, view, size: 24)
@@ -722,14 +708,14 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func tupleTypeIntrinsicUsesPointerAddressSpace(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("opaque_tuple"))
+        let b = CGFixture("opaque_tuple")
+        let module = Module(b.pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let byte = unsafe { LLVMInt8TypeInContext(ctx.raw) }
             let ti = unsafe { LLVMConstNull(LLVMPointerType(byte, 0)) }
-            let fn = module.GetOrInsertFunction("check", CGType.GetCodeGenFunctionType(ctx, unit))
+            let fn = module.GetOrInsertFunction("check", ArenaCGType.GetCodeGenFunctionType(ctx, unit))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             for (space in [0u32, 1u32]) {
                 let obj = unsafe { LLVMConstNull(LLVMPointerType(byte, space)) }
@@ -747,59 +733,54 @@ class OpaquePointerCodeGenTest {
     }
 
     private func CheckManagedAggregateStore(rawArray: Bool): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("opaque_barriers")
-        let array = b.CreateStructDef(pkg.GetName(), "Array")
-        let t = c.GetGenericTy("T")
+        let b = CGFixture("opaque_barriers")
+        let pkg = b.pkg
+        let array = b.CreateStructDef(pkg.name, "Array")
+        let t = b.GetGenericTy("T")
         array.AddGenericTypeParam(t)
-        array.SetType(c.GetStructTy(array, ArrayList<Type>([t])))
-        array.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(t))))
-        pkg.AddStruct(array)
-        let bytes = c.GetStructTy(array, ArrayList<Type>([c.GetUInt8Ty()]))
-        let handle = b.CreateStructDef(pkg.GetName(), "CPointerHandle")
-        let handleTy = c.GetStructTy(handle, ArrayList<Type>())
+        array.SetType(b.GetStructTy(array, ArrayList<ArenaTypeRef>([t])))
+        array.AddField("data", b.GetRefTy(b.GetRawArrayTy(t)))
+        pkg.definitions.add(array.id)
+        let bytes = b.GetStructTy(array, ArrayList<ArenaTypeRef>([b.GetUInt8Ty()]))
+        let handle = b.CreateStructDef(pkg.name, "CPointerHandle")
+        let handleTy = b.GetStructTy(handle, ArrayList<ArenaTypeRef>())
         handle.SetType(handleTy)
-        handle.AddInstanceVar(MemberVarInfo("ptr", c.GetCPointerTy(c.GetUInt8Ty())))
-        handle.AddInstanceVar(MemberVarInfo("array", bytes))
-        pkg.AddStruct(handle)
+        handle.AddField("ptr", b.GetCPointerTy(b.GetUInt8Ty()))
+        handle.AddField("array", bytes)
+        pkg.definitions.add(handle.id)
         let payload = if (rawArray) { bytes } else { handleTy }
         let object = b.CreateClassDef("std.core", "Object", "Object")
-        let objectTy = c.GetClassTy(object, ArrayList<Type>())
+        let objectTy = b.GetClassTy(object, ArrayList<ArenaTypeRef>())
         object.SetType(objectTy)
-        c.SetObjectTy(Some(objectTy))
-        let holder = b.CreateClassDef(pkg.GetName(), "Holder")
+        b.pkg.typeArena.SetObjectDef(objectTy.row.defId)
+        let holder = b.CreateClassDef(pkg.name, "Holder")
         holder.SetSuperClassTy(objectTy)
-        let holderTy = c.GetClassTy(holder, ArrayList<Type>())
+        let holderTy = b.GetClassTy(holder, ArrayList<ArenaTypeRef>())
         holder.SetType(holderTy)
-        holder.AddInstanceVar(MemberVarInfo("value", payload))
-        pkg.AddClass(holder)
-        let srcTy = c.GetRefTy(holderTy)
-        let dstTy = if (rawArray) { c.GetRefTy(c.GetRawArrayTy(payload)) } else { srcTy }
-        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([srcTy, dstTy]), c.GetVoidTy()), "store_payload")
-        let src = b.CreateParameter(srcTy, INVALID_LOCATION, fn)
-        let dest = b.CreateParameter(dstTy, INVALID_LOCATION, fn)
-        let group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let bb = b.CreateBlock(group)
-        group.SetEntryBlock(bb)
+        holder.AddField("value", payload)
+        pkg.definitions.add(holder.id)
+        let srcTy = b.GetRefTy(holderTy)
+        let dstTy = if (rawArray) { b.GetRefTy(b.GetRawArrayTy(payload)) } else { srcTy }
+        let fn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([srcTy, dstTy]), b.GetVoidTy()), "store_payload")
+        let src = fn.Param(srcTy, INVALID_LOCATION)
+        let dest = fn.Param(dstTy, INVALID_LOCATION)
+        let group = CGGroup(fn)
+        let bb = group.Block()
         let field = ArrayList<UInt64>([0])
-        let address = b.CreateGetElementRef(c.GetRefTy(payload), src, field, bb)
-        bb.AppendNonTerminatorExpression(address)
-        let value = address.GetResult().getOrThrow()
+        let address = bb.GetElementRef(b.GetRefTy(payload), src, field)
         if (rawArray) {
-            bb.AppendNonTerminatorExpression(b.CreateRawArrayLiteralInit(c.GetUnitTy(), dest, ArrayList<Value>([value]), bb))
+            bb.RawArrayLiteralInit(b.GetUnitTy(), dest, [address])
         } else {
-            bb.AppendNonTerminatorExpression(b.CreateStoreElementRef(value, dest, field, bb))
+            bb.StoreElementRef(address, dest, field)
         }
-        bb.AppendTerminator(b.CreateExit(None, bb))
-        let module = Module(b, pkg, debug: !rawArray)
+        bb.Exit()
+        let module = Module(pkg, debug: !rawArray)
         let dir = Directory.createTemp(".").toString()
         try {
             EmitFunctionIR(module, fn)
             module.Opt()
             let ir = VerifiedIR(module)
-            let layout = CGType.GetOrCreate(module, payload).GetLLVMType()
+            let layout = module.GetArenaCGType(payload).GetLLVMType()
             let name = LLVMCStringToString(unsafe { LLVMGetStructName(layout) }).getOrThrow()
             for (intrinsic in ["gcread.struct", "gcwrite.struct"]) {
                 let calls = ir.split("\n").filter({ line => line.contains("call void @llvm.cj." + intrinsic) }).toArray()
@@ -829,58 +810,58 @@ class OpaquePointerCodeGenTest {
     @TestCase
     func debugMemberCopyReadsAndWritesNestedAggregate(): Unit { CheckManagedAggregateStore(false) }
 
-    private func ArrayTestEnum(b: CHIRBuilder, pkg: Package, name: String, variants: Array<Array<Type>>): Type {
-        let def = b.CreateEnumDef(pkg.GetName(), name)
-        let ty = b.context.GetEnumTy(def, ArrayList<Type>())
+    private func ArrayTestEnum(b: ArenaCGDeclarations, name: String, variants: Array<Array<ArenaTypeRef>>): ArenaTypeRef {
+        let pkg = b.pkg
+        let def = b.CreateEnumDef(pkg.name, name)
+        let ty = b.GetEnumTy(def, ArrayList<ArenaTypeRef>())
         def.SetType(ty)
         for (i in 0..variants.size) {
-            let args = ArrayList<Type>(variants[i])
-            def.AddCtor(EnumCtorInfo("Case${i}", args, funcType: b.context.GetFuncTy(args, ty)))
+            let args = ArrayList<ArenaTypeRef>(variants[i])
+            def.AddCtor("Case${i}", args)
         }
-        pkg.AddEnum(def)
+        pkg.definitions.add(def.id)
         return ty
     }
 
     @TestCase
     func heapArrayInitSetGetUseElementReferenceLayout(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("array_barriers")
+        let b = CGFixture("array_barriers")
+        let pkg = b.pkg
         let stringDef = b.CreateStructDef("std.core", "String")
-        let stringTy = c.GetStructTy(stringDef, ArrayList<Type>())
+        let stringTy = b.GetStructTy(stringDef, ArrayList<ArenaTypeRef>())
         stringDef.SetType(stringTy)
-        stringDef.AddInstanceVar(MemberVarInfo("myData", c.GetRefTy(c.GetRawArrayTy(c.GetUInt8Ty()))))
-        stringDef.AddInstanceVar(MemberVarInfo("start", c.GetUInt32Ty()))
-        stringDef.AddInstanceVar(MemberVarInfo("length", c.GetUInt32Ty()))
-        pkg.AddStruct(stringDef)
+        stringDef.AddField("myData", b.GetRefTy(b.GetRawArrayTy(b.GetUInt8Ty())))
+        stringDef.AddField("start", b.GetUInt32Ty())
+        stringDef.AddField("length", b.GetUInt32Ty())
+        pkg.definitions.add(stringDef.id)
         let objectDef = b.CreateClassDef("std.core", "Object")
-        let objectTy = c.GetClassTy(objectDef, ArrayList<Type>())
+        let objectTy = b.GetClassTy(objectDef, ArrayList<ArenaTypeRef>())
         objectDef.SetType(objectTy)
-        c.SetObjectTy(Some(objectTy))
-        let objects = c.GetVArrayTy(c.GetRefTy(objectTy), 4u64)
-        let numbers = c.GetVArrayTy(c.GetInt64Ty(), 3u64)
-        let strings = c.GetVArrayTy(stringTy, 3u64)
-        let emptyStrings = c.GetVArrayTy(stringTy, 0u64)
-        let format = ArrayTestEnum(b, pkg, "FormatType", [[c.GetInt64Ty()], [c.GetRuneTy()], []])
-        let option = ArrayTestEnum(b, pkg, "MaybeString", [[stringTy], []])
-        let boxed = ArrayTestEnum(b, pkg, "StringOrInt", [[stringTy], [c.GetInt64Ty()]])
-        let nested = ArrayTestEnum(b, pkg, "StringsOrInt", [[strings], [c.GetInt64Ty()]])
-        let initFn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy()), "package_init")
+        b.pkg.typeArena.SetObjectDef(objectTy.row.defId)
+        let objects = b.GetVArrayTy(b.GetRefTy(objectTy), 4u64)
+        let numbers = b.GetVArrayTy(b.GetInt64Ty(), 3u64)
+        let strings = b.GetVArrayTy(stringTy, 3u64)
+        let emptyStrings = b.GetVArrayTy(stringTy, 0u64)
+        let format = ArrayTestEnum(b, "FormatType", [[b.GetInt64Ty()], [b.GetRuneTy()], []])
+        let option = ArrayTestEnum(b, "MaybeString", [[stringTy], []])
+        let boxed = ArrayTestEnum(b, "StringOrInt", [[stringTy], [b.GetInt64Ty()]])
+        let nested = ArrayTestEnum(b, "StringsOrInt", [[strings], [b.GetInt64Ty()]])
+        let initFn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetUnitTy()), "package_init")
         initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-        initFn.ReplaceReturnValue(None, b)
-        pkg.SetPackageInitFunc(initFn)
-        let module = Module(b, pkg)
+        initFn.SetType(b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetVoidTy()))
+        pkg.typeArena.SetPackageInitFuncIds(initFn.id, ARENA_INVALID_ID)
+        let module = Module(pkg)
         let pkgCtx = module.GetCGContext().GetCGPkgContext()
         pkgCtx.AddCGModule(module)
         let dir = Directory.createTemp(".").toString()
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
+            let ref = ArenaCGType.GetRefType(ctx)
             let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
             let voidTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             // The native verifier disallows stack arrays of bare managed pointers.
             // Check their storage here and exercise managed array copies with String below.
-            let objectArray = CGType.GetOrCreate(module, objects)
+            let objectArray = module.GetArenaCGType(objects)
             @Expect(ir.IsTypeContainsRef(objectArray.GetLLVMType()))
             @Expect(ir.IsTypeContainsRef(objectArray.GetLayoutType()))
             for ((name, elem, hasRef, scalar) in [
@@ -889,7 +870,7 @@ class OpaquePointerCodeGenTest {
                 ("empty_strings", emptyStrings, false, false), ("option", option, true, false),
                 ("boxed", boxed, true, true), ("nested", nested, true, true)
             ]) {
-                let ty = CGType.GetOrCreate(module, elem)
+                let ty = module.GetArenaCGType(elem)
                 let storage = ty.GetLLVMType()
                 @Expect(ir.IsTypeContainsRef(storage), hasRef)
                 @Expect(ir.IsTypeContainsRef(ty.GetLayoutType()), hasRef)
@@ -899,13 +880,13 @@ class OpaquePointerCodeGenTest {
                 let isBoxed = storage.toUIntNative() == ref.toUIntNative()
                 @Expect(isBoxed, scalar)
                 let input = if (isBoxed) { ref } else { unsafe { LLVMPointerType(storage, 0u32) } }
-                let fn = module.GetOrInsertFunction(name, CGType.GetCodeGenFunctionType(ctx, voidTy,
+                let fn = module.GetOrInsertFunction(name, ArenaCGType.GetCodeGenFunctionType(ctx, voidTy,
                     ArrayList<LLVMTypeRef>([ref, word, input])))
                 SetCangjieGC(fn)
                 ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
                 let arr = unsafe { LLVMGetParam(fn, 0u32) }
                 let count = unsafe { LLVMGetParam(fn, 1u32) }
-                let arrayTy = c.GetRawArrayTy(elem)
+                let arrayTy = b.GetRawArrayTy(elem)
                 ir.CallArrayInit(arr, count, unsafe { LLVMGetParam(fn, 2u32) }, arrayTy)
                 let value = ir.CallArrayIntrinsicGet(arrayTy, arr, ir.GetInt64(0), false)
                 let write = ir.CallArrayIntrinsicSet(arrayTy, arr, ir.GetInt64(1), CGValue(value, ty), false)
@@ -931,7 +912,7 @@ class OpaquePointerCodeGenTest {
                     if (scalar) { @Expect(body.contains("@llvm.cj." + op + ".ref")) }
                 }
             }
-            // Package finalization retains the named layouts for bitcode readers
+            // ChirArenaPackage finalization retains the named layouts for bitcode readers
             // that resolve AggType after opaque pointers have erased pointee types.
             GenSubCHIRPackages(pkgCtx)
             let finalIR = VerifiedIR(module)
@@ -951,16 +932,16 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func unnamedBarrierLayoutsResolveToSizedStructs(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("unnamed_barriers"))
+        let b = CGFixture("unnamed_barriers")
+        let module = Module(b.pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
-            let literal = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([word, CGType.GetRefType(ctx)]))
+            let literal = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([word, ArenaCGType.GetRefType(ctx)]))
             let array = unsafe { LLVMArrayType(literal, 3u32) }
             let fn = module.GetOrInsertFunction("store",
-                CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
-                    ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx)])))
+                ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                    ArrayList<LLVMTypeRef>([ArenaCGType.GetRefType(ctx)])))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let dest = unsafe { LLVMGetParam(fn, 0u32) }
             for (ty in [literal, array]) {
@@ -987,14 +968,14 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func largePrimitiveVArrayUsesOneCopyPerAggregate(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("primitive_varray_copy"))
+        let b = CGFixture("primitive_varray_copy")
+        let module = Module(b.pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let varray = b.context.GetVArrayTy(b.context.GetRuneTy(), 4096u64)
-            let array = CGType.GetOrCreate(module, varray).GetLLVMType()
+            let varray = b.GetVArrayTy(b.GetRuneTy(), 4096u64)
+            let array = module.GetArenaCGType(varray).GetLLVMType()
             let fn = module.GetOrInsertFunction("copy_arrays",
-                CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
                     ArrayList<LLVMTypeRef>()))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             ir.CopyNativeAggregate(array, ir.CreateEntryAlloca(array), ir.CreateEntryAlloca(array))
@@ -1014,29 +995,28 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func primitiveVArrayInsideManagedArrayUsesTypedCopies(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("heap_varray_copy")
-        let payload = c.GetTupleTy(ArrayList<Type>([c.GetInt64Ty(), c.GetVArrayTy(c.GetRuneTy(), 4096u64)]))
-        let entry = b.CreateStructDef(pkg.GetName(), "Entry")
-        let entryTy = c.GetStructTy(entry, ArrayList<Type>())
+        let b = CGFixture("heap_varray_copy")
+        let pkg = b.pkg
+        let payload = b.GetTupleTy(ArrayList<ArenaTypeRef>([b.GetInt64Ty(), b.GetVArrayTy(b.GetRuneTy(), 4096u64)]))
+        let entry = b.CreateStructDef(pkg.name, "Entry")
+        let entryTy = b.GetStructTy(entry, ArrayList<ArenaTypeRef>())
         entry.SetType(entryTy)
-        entry.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(c.GetUInt8Ty()))))
-        entry.AddInstanceVar(MemberVarInfo("payload", payload))
-        pkg.AddStruct(entry)
-        let module = Module(b, pkg)
+        entry.AddField("data", b.GetRefTy(b.GetRawArrayTy(b.GetUInt8Ty())))
+        entry.AddField("payload", payload)
+        pkg.definitions.add(entry.id)
+        let module = Module(pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let layout = CGType.GetOrCreate(module, entryTy).GetLLVMType()
-            let field = CGType.GetOrCreate(module, payload).GetLLVMType()
+            let layout = module.GetArenaCGType(entryTy).GetLLVMType()
+            let field = module.GetArenaCGType(payload).GetLLVMType()
             @Assert(ir.IsTypeContainsRef(layout) && !ir.IsTypeContainsRef(field))
             let fn = module.GetOrInsertFunction("copy_fields",
-                CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
                     ArrayList<LLVMTypeRef>([unsafe { LLVMPointerType(field, 0u32) }])))
             SetCangjieGC(fn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let native = unsafe { LLVMGetParam(fn, 0u32) }
-            let arrayTy = c.GetRawArrayTy(entryTy)
+            let arrayTy = b.GetRawArrayTy(entryTy)
             let array = ir.AllocateArray(arrayTy, ir.GetInt64(2))
             let first = ir.CreateStructGEP(layout, ir.GetArrayElementAddr(arrayTy, array, ir.GetInt64(0), false), 1u32)
             let second = ir.CreateStructGEP(layout, ir.GetArrayElementAddr(arrayTy, array, ir.GetInt64(1), false), 1u32)
@@ -1064,14 +1044,14 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func freshNestedReferenceArraysAndEmptyCopies(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("nested_varray_copy"))
+        let b = CGFixture("nested_varray_copy")
+        let module = Module(b.pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
+            let ref = ArenaCGType.GetRefType(ctx)
             let nested = unsafe { LLVMArrayType(LLVMArrayType(ref, 16u32), 16u32) }
             let empty = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>())
-            let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
                 ArrayList<LLVMTypeRef>([ref, unsafe { LLVMPointerType(nested, 0u32) }]))
             for (name in ["nested_copy", "empty_copy"]) {
                 let fn = module.GetOrInsertFunction(name, signature)
@@ -1110,23 +1090,22 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func largeReferenceVArrayPreservesTypedWrites(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
+        let b = CGFixture("reference_varray_copy")
         let objectDef = b.CreateClassDef("std.core", "Object")
-        let objectTy = c.GetClassTy(objectDef, ArrayList<Type>())
+        let objectTy = b.GetClassTy(objectDef, ArrayList<ArenaTypeRef>())
         objectDef.SetType(objectTy)
-        c.SetObjectTy(Some(objectTy))
-        let varray = c.GetVArrayTy(c.GetRefTy(objectTy), 1024u64)
-        let module = Module(b, b.CreatePackage("reference_varray_copy"))
+        b.pkg.typeArena.SetObjectDef(objectTy.row.defId)
+        let varray = b.GetVArrayTy(b.GetRefTy(objectTy), 1024u64)
+        let module = Module(b.pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
-            let record = CGType.GetOrCreate(module, varray).GetLayoutType()
+            let ref = ArenaCGType.GetRefType(ctx)
+            let record = module.GetArenaCGType(varray).GetLayoutType()
             let ptr = unsafe { LLVMPointerType(record, 0u32) }
             let names = ["native_copy", "owned_copy", "fresh_copy"]
             for (name in names) {
                 let destType = if (name == "native_copy") { ptr } else { ref }
-                let signature = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
                     ArrayList<LLVMTypeRef>([destType, ptr]))
                 let fn = module.GetOrInsertFunction(name, signature)
                 SetCangjieGC(fn)
@@ -1168,14 +1147,14 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func nativeCopyUsesSizeOverload(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("opaque_copy"))
+        let b = CGFixture("opaque_copy")
+        let module = Module(b.pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ty = GetOrCreateNamedStructType(ctx, "Payload")
             SetStructTypeBody(ty, ArrayList<LLVMTypeRef>([unsafe { LLVMInt64TypeInContext(ctx.raw) }]))
             let fn = module.GetOrInsertFunction("copy",
-                CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) }))
+                ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) }))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             ir.CallCopyNoRefStruct(ty, ir.CreateEntryAlloca(ty), ir.CreateEntryAlloca(ty), ir.GetInt64(8))
             ir.CreateRetVoid()
@@ -1188,35 +1167,34 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func sysvStructCallsCarrySRetAndByValTypes(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("opaque_abi")
+        let b = CGFixture("opaque_abi")
+        let pkg = b.pkg
         let record = b.CreateStructDef("opaque_abi", "Record")
-        record.SetCStruct(true)
-        pkg.AddStruct(record)
-        let ty = c.GetStructTy(record, ArrayList<Type>())
+        var def = record.row
+        def.isCStruct = true
+        pkg.typeArena.SetDefinition(record.id, def)
+        pkg.definitions.add(record.id)
+        let ty = b.GetStructTy(record, ArrayList<ArenaTypeRef>())
         record.SetType(ty)
-        let ptr = c.GetCPointerTy(c.GetInt64Ty())
-        for (field in ["first", "second", "third"]) { record.AddInstanceVar(MemberVarInfo(field, ptr)) }
-        let sig = c.GetFuncTy(ArrayList<Type>([ty, ptr]), ty, isCFunc: true)
+        let ptr = b.GetCPointerTy(b.GetInt64Ty())
+        for (field in ["first", "second", "third"]) { record.AddField(field, ptr) }
+        let sig = b.GetFuncTy(ArrayList<ArenaTypeRef>([ty, ptr]), ty, isCFunc: true)
         let direct = b.CreateFunction(sig, "external_record")
         direct.EnableAttr(Attribute.FOREIGN)
-        let caller = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([sig, ty, ptr]), c.GetVoidTy()), "caller")
-        let indirect = b.CreateParameter(sig, INVALID_LOCATION, caller)
-        let src = b.CreateParameter(ty, INVALID_LOCATION, caller)
-        let addr = b.CreateParameter(ptr, INVALID_LOCATION, caller)
-        let group = b.CreateBlockGroup(caller)
-        caller.InitBody(group)
-        let bb = b.CreateBlock(group)
-        group.SetEntryBlock(bb)
-        let args = FuncCallContext(args: ArrayList<Value>([src, addr]))
-        bb.AppendNonTerminatorExpression(b.CreateApply(ty, direct, args, bb))
-        bb.AppendNonTerminatorExpression(b.CreateApply(ty, indirect, args, bb))
-        bb.AppendTerminator(b.CreateExit(None, bb))
-        let module = Module(b, pkg)
+        let caller = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([sig, ty, ptr]), b.GetVoidTy()), "caller")
+        let indirect = caller.Param(sig, INVALID_LOCATION)
+        let src = caller.Param(ty, INVALID_LOCATION)
+        let addr = caller.Param(ptr, INVALID_LOCATION)
+        let group = CGGroup(caller)
+        let bb = group.Block()
+        let args = [src, addr]
+        bb.Apply(ty, direct, args: args)
+        bb.Apply(ty, indirect, args: args)
+        bb.Exit()
+        let module = Module(pkg)
         try {
             EmitFunctionIR(module, caller)
-            let layout = CGType.GetOrCreate(module, ty).GetLLVMType()
+            let layout = module.GetArenaCGType(ty).GetLLVMType()
             let decl = module.GetOrInsertCGFunction(direct).GetRawFunction()
             @Expect(GetTypeAttributeValueAtIndex(decl, 1u32, "sret").getOrThrow().toUIntNative(), layout.toUIntNative())
             @Expect(GetTypeAttributeValueAtIndex(decl, 2u32, "byval").getOrThrow().toUIntNative(), layout.toUIntNative())
@@ -1237,29 +1215,22 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func constantVArrayAndCPointerWriteUseArrayStorage(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let c = b.context
-        let pkg = b.CreatePackage("opaque_varray")
-        let int = c.GetInt64Ty()
-        let array = c.GetVArrayTy(int, 2u64)
-        let ptr = c.GetCPointerTy(array)
-        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([ptr, int]), c.GetVoidTy()), "write_array")
-        let dest = b.CreateParameter(ptr, INVALID_LOCATION, fn)
-        let index = b.CreateParameter(int, INVALID_LOCATION, fn)
-        let group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let bb = b.CreateBlock(group)
-        group.SetEntryBlock(bb)
-        let item = b.CreateConstant(int, IntLiteral(int, 17u64), bb)
-        bb.AppendNonTerminatorExpression(item)
-        let value = item.GetResult().getOrThrow()
-        let literal = b.CreateVArray(array, ArrayList<Value>([value, value]), bb)
-        bb.AppendNonTerminatorExpression(literal)
-        bb.AppendNonTerminatorExpression(b.CreateIntrinsic(c.GetUnitTy(), IntrisicCallContext(
-            kind: IntrinsicKind.CPOINTER_WRITE, instTypeArgs: ArrayList<Type>([array]),
-            args: ArrayList<Value>([dest, index, literal.GetResult().getOrThrow()])), bb))
-        bb.AppendTerminator(b.CreateExit(None, bb))
-        let module = Module(b, pkg)
+        let b = CGFixture("opaque_varray")
+        let pkg = b.pkg
+        let int = b.GetInt64Ty()
+        let array = b.GetVArrayTy(int, 2u64)
+        let ptr = b.GetCPointerTy(array)
+        let fn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([ptr, int]), b.GetVoidTy()), "write_array")
+        let dest = fn.Param(ptr, INVALID_LOCATION)
+        let index = fn.Param(int, INVALID_LOCATION)
+        let group = CGGroup(fn)
+        let bb = group.Block()
+        let item = bb.Constant(int, 17u64)
+        let literal = bb.ArrayValue(array, [item, item])
+        bb.Intrinsic(b.GetUnitTy(), IntrinsicKind.CPOINTER_WRITE,
+            inst: [array], args: [dest, index, literal])
+        bb.Exit()
+        let module = Module(pkg)
         try {
             EmitFunctionIR(module, fn)
             let text = VerifiedIR(module)
@@ -1273,9 +1244,9 @@ class OpaquePointerCodeGenTest {
 
     @TestCase
     func packedGlobalAndAllocaPreserveFieldAlignment(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let pkg = b.CreatePackage("opaque_alignment")
-        let module = Module(b, pkg)
+        let b = CGFixture("opaque_alignment")
+        let pkg = b.pkg
+        let module = Module(pkg)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ty = GetOrCreateNamedStructType(ctx, "Packed")

@@ -1,7 +1,6 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
 import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, OSType, TripleInfo}
 import std.collection.ArrayList
 import std.unittest.*
@@ -9,13 +8,13 @@ import std.unittest.testmacro.*
 
 @Test
 class ArrayViewLoadTest {
-    private func Module(b: CHIRBuilder, arch: ArchType): CGModule {
+    private func Module(b: ArenaCGDeclarations, arch: ArchType): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = arch
         options.target.os = OSType.LINUX
         options.optimizationLevel = OptimizationLevel.O2
-        let context = TestCodeGenContext(CHIRData(b.context, b.CreatePackage("array_view")), options, false,
+        let context = TestCodeGenContext(FrozenPackage(b.pkg), options, false,
             DiagnosticEngine())
         return CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
     }
@@ -23,19 +22,19 @@ class ArrayViewLoadTest {
     // Loads a three-field record from a managed object into a local and
     // returns whether the typed view path handled it, plus the function body.
     private func Emit(arch: ArchType, name: String, indexWidth!: UInt32 = 64u32): (Bool, String) {
-        let b = CHIRBuilder(CHIRContext())
+        let b = CGFixture("array_view")
         let module = Module(b, arch)
         // try-with-resources is Unit-typed, so the result leaves through a local.
         var result = (false, "")
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
+            let ref = ArenaCGType.GetRefType(ctx)
             let word = unsafe { LLVMIntTypeInContext(ctx.raw, indexWidth) }
             let layout = GetOrCreateNamedStructType(ctx, name)
             SetStructTypeBody(layout, ArrayList<LLVMTypeRef>([ref, word, word]))
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let fn = module.GetOrInsertFunction("copy",
-                CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref])))
+                ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref])))
             SetCangjieGC(fn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let owner = unsafe { LLVMGetParam(fn, 0u32) }
@@ -77,13 +76,13 @@ class ArrayViewLoadTest {
 
     @TestCase
     func stringViewEqualityComparesOneByteAndKeepsGeneralFallback(): Unit {
-        let module = Module(CHIRBuilder(CHIRContext()), ArchType.X86_64)
+        let module = Module(CGFixture("array_view"), ArchType.X86_64)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let i1 = unsafe { LLVMInt1TypeInContext(ctx.raw) }
             let record = module.GetCGContext().GetCjStringType()
             let ptr = unsafe { LLVMPointerType(record, 0u32) }
-            let fnType = CGType.GetCodeGenFunctionType(ctx, i1, ArrayList<LLVMTypeRef>([ptr, ptr]))
+            let fnType = ArenaCGType.GetCodeGenFunctionType(ctx, i1, ArrayList<LLVMTypeRef>([ptr, ptr]))
             let fallback = module.GetOrInsertFunction("compare_contents", fnType)
             let fn = module.GetOrInsertFunction("string_equal", fnType)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))

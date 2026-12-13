@@ -1,0 +1,45 @@
+package cjcj::frontend
+
+import cjcj::incremental_compilation.CachedMangleMap
+import std.sync.Mutex
+
+public interface CodeGenBackend {
+    func EmitPackageBitcode(instance: CompilerInstance, enableIncrement: Bool,
+        cachedMangleMap: CachedMangleMap, multiPackage: Bool): Bool
+    func InitInProcessLLVMBackend(argv: Array<String>): (Bool, String)
+    // The open status and optional source name distinguish I/O from parse errors.
+    func ReadBitcodeModuleInfo(bcPath: String): (Bool, String, Option<String>)
+}
+
+// Serialize writers for the full override, but allow compiler workers to read
+// the active backend while the invoking thread waits for them.
+private let overrideLock = Mutex()
+private let backendLock = Mutex()
+private var registeredBackend: Option<CodeGenBackend> = None
+
+public func RegisterCodeGenBackend(backend: CodeGenBackend): Unit {
+    synchronized(overrideLock) {
+        synchronized(backendLock) { registeredBackend = Some(backend) }
+    }
+}
+
+public func WithCodeGenBackend<T>(backend: Option<CodeGenBackend>, body: () -> T): T {
+    return synchronized(overrideLock) {
+        let previous = synchronized(backendLock) {
+            let saved = registeredBackend
+            registeredBackend = backend
+            saved
+        }
+        try {
+            body()
+        } finally {
+            synchronized(backendLock) { registeredBackend = previous }
+        }
+    }
+}
+
+public func GetCodeGenBackend(): CodeGenBackend {
+    return synchronized(backendLock) {
+        registeredBackend ?? throw IllegalStateException("no CodeGenBackend registered")
+    }
+}

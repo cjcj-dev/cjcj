@@ -5,6 +5,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import std.core.Option as CoreOption
 import std.env.getVariable
+import std.fs.{Directory, File, remove}
 import std.collection.ArrayList
 
 // Upstream: unittests/Option/OptionTest.cpp:18-35 (SetUp).
@@ -193,6 +194,44 @@ class OptionTest {
                 @Expect(serialized[serialized.size - 1], "wasm-js-asset=data/second.json")
             }
         }
+    }
+
+    @TestCase
+    func ObjectCompilationIsStable(): Unit {
+        for ((target, expected) in [("exe", CompileTarget.EXECUTABLE), ("staticlib", CompileTarget.STATIC_LIB),
+            ("dylib", CompileTarget.SHARED_LIB)]) {
+            let (parsed, args) = parseArgs(["cjc", "--output-type=obj", "--compile-target=${target}", srcFile])
+            @Assert(parsed)
+            let opts = GlobalOptions()
+            @Assert(opts.ParseFromArgs(args))
+            @Expect(opts.outputMode, OutputMode.OBJ)
+            @Expect(opts.compileTarget, expected)
+            @Expect(!opts.experimentalMode)
+        }
+    }
+
+    @TestCase
+    func ObjectOnlyLinkIsStable(): Unit {
+        let dir = Directory.createTemp(".")
+        try {
+            let obj = dir.join("main.o")
+            File.writeTo(obj, [])
+            let (parsed, args) = parseArgs(["cjc", obj.toString(), "--output-type=exe"])
+            @Assert(parsed)
+            let opts = GlobalOptions()
+            @Assert(opts.ParseFromArgs(args))
+            @Expect(opts.inputObjs.size, 1)
+            @Expect(!opts.experimentalMode)
+        } finally {
+            remove(dir, recursive: true)
+        }
+    }
+
+    @TestCase
+    func ObjectCompilationStillRequiresOptInForEffects(): Unit {
+        let (parsed, args) = parseArgs(["cjc", "--output-type=obj", "--compile-target=exe", "--enable-eh", srcFile])
+        @Assert(parsed)
+        @Expect(!GlobalOptions().ParseFromArgs(args))
     }
 
     @TestCase

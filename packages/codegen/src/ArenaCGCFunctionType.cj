@@ -1,8 +1,16 @@
 package cjcj::codegen
 
-import std.collection.*
 import cjcj::chir.*
+import std.collection.*
+import cjcj::utils.CJC_ASSERT
 import cjcj::option.{ArchType, OSType, TripleInfo}
+
+private let LLVM_FLOAT_TYPE_KIND: Int32 = 2
+private let LLVM_DOUBLE_TYPE_KIND: Int32 = 3
+private let LLVM_INTEGER_TYPE_KIND: Int32 = 8
+private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
+private let LLVM_ARRAY_TYPE_KIND: Int32 = 11
+private let LLVM_POINTER_TYPE_KIND: Int32 = 12
 
 // Use the same target decision for signature classification and argument conversion.
 struct CTargetABI {
@@ -10,6 +18,7 @@ struct CTargetABI {
     let windows: Bool
     let wasm: Bool
     let arm32: Bool
+    let aarch64: Bool
     let apple: Bool
 
     init(target: TripleInfo) {
@@ -18,14 +27,64 @@ struct CTargetABI {
         arm32 = target.IsArm32()
         let arm64 = target.arch == ArchType.AARCH64 || target.arch == ArchType.ARM64
         apple = arm64 && (target.os == OSType.DARWIN || target.os == OSType.IOS)
-        sysV = !windows && !wasm && !arm32 && !apple && !(arm64 && target.os == OSType.LINUX)
+        aarch64 = arm64 && target.os == OSType.LINUX
+        sysV = !windows && !wasm && !arm32 && !apple && !aarch64
+    }
+}
+
+private enum ProcessKind {
+    | NO_PROCESS
+    | SKIP
+    | VARRAY
+    | DIRECT(LLVMTypeRef, Int64)
+    | INDIRECT(Int64)
+    | EXPAND(ABIArgInfo, Int64)
+}
+
+// A C aggregate occupies zero (indirect), one or two register types.
+public struct ABIArgInfo {
+    private let low: LLVMTypeRef
+    private let high: LLVMTypeRef
+
+    private init(low: LLVMTypeRef, high: LLVMTypeRef) {
+        this.low = low
+        this.high = high
     }
 
-    func CreateCFFI(module: CGModule): CGCFFI {
-        if (sysV) { return LinuxAmd64CJNativeCGCFFI(module) }
-        if (windows) { return WindowsAmd64CJNativeCGCFFI(module) }
-        if (wasm) { return Wasm32CJNativeCGCFFI(module) }
-        return LinuxAarch64CJNativeCGCFFI(module)
+    public static func GetIndirect(): ABIArgInfo { ABIArgInfo(LLVMNullType(), LLVMNullType()) }
+    public static func GetDirect(ty: LLVMTypeRef): ABIArgInfo { ABIArgInfo(ty, LLVMNullType()) }
+    public static func GetExpand(low: LLVMTypeRef, high: LLVMTypeRef): ABIArgInfo { ABIArgInfo(low, high) }
+
+    public func IsDirect(): Bool { !low.isNull() && high.isNull() }
+    public func IsIndirect(): Bool { low.isNull() }
+    public func IsExpand(): Bool { !high.isNull() }
+    public func ArgNums(): Int64 { if (IsIndirect()) { 0 } else if (IsDirect()) { 1 } else { 2 } }
+
+    public operator func [](idx: Int64): LLVMTypeRef {
+        CJC_ASSERT(idx >= 0 && idx < ArgNums())
+        return if (idx == 0) { low } else { high }
+    }
+}
+
+public class LLVMFuncArgIt {
+    private let llvmFunc: LLVMValueRef
+    public var idx: UInt32
+
+    public init(llvmFunc: LLVMValueRef, idx: UInt32) {
+        this.llvmFunc = llvmFunc
+        this.idx = idx
+    }
+
+    public func GetValue(): LLVMValueRef {
+        return unsafe { LLVMGetParam(llvmFunc, idx) }
+    }
+
+    public func GetType(): LLVMTypeRef {
+        return unsafe { LLVMTypeOf(GetValue()) }
+    }
+
+    public func Increment(): Unit {
+        idx++
     }
 }
 
@@ -34,11 +93,11 @@ struct CTargetABI {
 // registers of their own.
 class ArenaCGCFunctionType {
     let layouts: ArenaCGTypeLayouts
-    private let abi: CTargetABI
+    let target: CTargetABI
     let ctx: LLVMContextHandle
-    let processKinds = ArrayList<ProcessKind>()
-    let paramClasses = ArrayList<(Int64, ABIArgInfo)>()
-    var returnClass: Option<ABIArgInfo> = None
+    // Each source position owns its coercion, including register exhaustion.
+    private let processKinds = ArrayList<ProcessKind>()
+    private var directResultSize: Option<Int64> = None
     private let byVal = ArrayList<(UInt32, LLVMTypeRef, UInt64)>()
     private let integers = ArrayList<(UInt32, ArenaCGTypeUse)>()
     private var integerRegs = 6
@@ -48,33 +107,36 @@ class ArenaCGCFunctionType {
     init(layouts: ArenaCGTypeLayouts) {
         this.layouts = layouts
         ctx = layouts.ctx
-        abi = layouts.cABI
+        target = layouts.cABI
     }
 
     func ReturnType(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout, params: ArrayList<LLVMTypeRef>): LLVMTypeRef {
         let voidTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }
         if (ty.kind == TypeKind.TYPE_UNIT || ty.kind == TypeKind.TYPE_NOTHING) { return voidTy }
         if (ty.kind != TypeKind.TYPE_STRUCT) { return layout.valueType }
-        if (layout.size == 0 && !abi.windows) { return voidTy }
+        if (layout.size == 0 && !target.windows) { return voidTy }
         let info = Classify(ty, layout, false)
-        returnClass = info
         if (info.IsIndirect()) {
             params.add(unsafe { LLVMPointerType(layout.valueType, 0) })
             indirectResult = Some(layout)
             integerRegs--
             return voidTy
         }
+        directResultSize = layout.size
         if (info.IsDirect()) { return info[0] }
         return LiteralStruct(ctx, [info[0], info[1]])
     }
 
     func AddParam(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout, args: ArrayList<LLVMTypeRef>): Unit {
-        if (layout.size == 0 && !abi.windows) { processKinds.add(ProcessKind.SKIP); return }
+        if (ty.kind == TypeKind.TYPE_UNIT || ty.kind == TypeKind.TYPE_NOTHING || (layout.size == 0 && !target.windows)) {
+            processKinds.add(ProcessKind.SKIP)
+            return
+        }
         let index = UInt32(args.size)
         if (ty.kind != TypeKind.TYPE_STRUCT) {
             let raw = if (ty.kind == TypeKind.TYPE_VARRAY) { unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0) } }
                 else { layout.valueType }
-            processKinds.add(ProcessKind.NO_PROCESS)
+            processKinds.add(if (ty.kind == TypeKind.TYPE_VARRAY) { ProcessKind.VARRAY } else { ProcessKind.NO_PROCESS })
             args.add(raw)
             let kind = unsafe { LLVMGetTypeKind(raw) }
             if (kind == 8 || kind == 12) {
@@ -84,30 +146,159 @@ class ArenaCGCFunctionType {
             return
         }
         let info = Classify(ty, layout, true)
-        paramClasses.add((processKinds.size, info))
         var gpr = 0
         var sse = 0
         for (i in 0..info.ArgNums()) {
             let kind = unsafe { LLVMGetTypeKind(info[i]) }
             if (kind == 8 || kind == 12) { gpr++ } else { sse++ }
         }
-        if (info.IsIndirect() || (abi.sysV && (gpr > integerRegs || sse > floatRegs))) {
-            processKinds.add(ProcessKind.INDIRECT)
+        if (info.IsIndirect() || (target.sysV && (gpr > integerRegs || sse > floatRegs))) {
+            processKinds.add(ProcessKind.INDIRECT(layout.size))
             args.add(unsafe { LLVMPointerType(layout.valueType, 0) })
-            if (abi.sysV || abi.wasm) { byVal.add((index, layout.valueType, UInt64(layout.alignment))) }
+            if (target.sysV || target.wasm) { byVal.add((index, layout.valueType, UInt64(layout.alignment))) }
             return
         }
-        if (abi.sysV) {
+        if (target.sysV) {
             integerRegs -= gpr
             floatRegs -= sse
         }
-        processKinds.add(if (info.IsDirect()) { ProcessKind.DIRECT } else { ProcessKind.EXPAND })
+        processKinds.add(if (info.IsDirect()) { ProcessKind.DIRECT(info[0], layout.size) }
+            else { ProcessKind.EXPAND(info, layout.size) })
         for (i in 0..info.ArgNums()) { args.add(info[i]) }
+    }
+
+    func HasIndirectResult(): Bool { indirectResult.isSome() }
+
+    func GetLoweredParamCount(index: Int64): Int64 {
+        match (processKinds[index]) {
+            case ProcessKind.SKIP => 0
+            case ProcessKind.EXPAND(_, _) => 2
+            case _ => 1
+        }
+    }
+
+    func IsIndirectParam(index: Int64): Bool {
+        match (processKinds[index]) {
+            case ProcessKind.INDIRECT(_) => true
+            case _ => false
+        }
+    }
+
+    func NeedProcessParam(index: Int64): Bool {
+        match (processKinds[index]) {
+            case ProcessKind.VARRAY | ProcessKind.DIRECT(_, _) | ProcessKind.EXPAND(_, _) => true
+            case _ => false
+        }
+    }
+
+    func ProcessParam(index: Int64, ty: ArenaCGType, arg: LLVMFuncArgIt, builder: IRBuilder2): LLVMValueRef {
+        match (processKinds[index]) {
+            case ProcessKind.VARRAY => return ScalarAddress(arg.GetValue(), ty.GetLLVMType(), builder)
+            case ProcessKind.DIRECT(_, size) =>
+                let place = builder.CreateEntryAlloca(ty)
+                if (target.sysV || target.wasm) {
+                    builder.CreateStore(arg.GetValue(), ScalarAddress(place, arg.GetType(), builder))
+                } else {
+                    StoreCoercion(arg.GetValue(), place, size, builder)
+                }
+                return place
+            case ProcessKind.EXPAND(info, size) =>
+                let place = builder.CreateEntryAlloca(ty)
+                let pair = LiteralStruct(ctx, [info[0], info[1]])
+                let tmp = builder.CreateEntryAlloca(pair)
+                builder.CreateStore(arg.GetValue(), builder.CreateStructGEP(pair, tmp, 0))
+                arg.Increment()
+                builder.CreateStore(arg.GetValue(), builder.CreateStructGEP(pair, tmp, 1))
+                CopyStorage(place, tmp, min(size, Int64(layouts.data.GetTypeAllocSize(pair))), builder)
+                return place
+            case _ => return arg.GetValue()
+        }
+    }
+
+    func ProcessInvocation(args: ArrayList<CGValue>, builder: IRBuilder2): Bool {
+        let module = builder.GetCGModule()
+        var idx = 0
+        for (kind in processKinds) {
+            match (kind) {
+                case ProcessKind.SKIP => continue
+                case ProcessKind.DIRECT(raw, size) =>
+                    let arg = args[idx]
+                    let value = LoadCoercion(raw, arg.GetRawValue(), size, builder)
+                    // Wasm scalar extension applies only to declared scalars.
+                    let ty = if (target.wasm) {
+                        arg.GetCGType().getOrThrow().StripRefs()
+                    } else { GetCGType(module, raw) }
+                    args[idx] = module.CreateGhostCFuncArgValue(value, ty)
+                case ProcessKind.INDIRECT(size) =>
+                    if (target.windows) {
+                        let arg = args[idx]
+                        let ty = arg.GetCGType().getOrThrow()
+                        let copy = builder.CreateEntryAlloca(ty.GetPointeeCGType().getOrThrow(), name: "arg.copy")
+                        CopyStorage(copy, arg.GetRawValue(), size, builder)
+                        args[idx] = module.CreateGhostCFuncArgValue(copy, ty)
+                    }
+                case ProcessKind.EXPAND(info, size) =>
+                    let pair = LiteralStruct(ctx, [info[0], info[1]])
+                    let tmp = builder.CreateEntryAlloca(pair, name: "arg.copy")
+                    CopyStorage(tmp, args[idx].GetRawValue(), min(size, Int64(layouts.data.GetTypeAllocSize(pair))), builder)
+                    let low = builder.CreateLoad(info[0], builder.CreateStructGEP(pair, tmp, 0))
+                    let high = builder.CreateLoad(info[1], builder.CreateStructGEP(pair, tmp, 1))
+                    args[idx] = module.CreateGhostCFuncArgValue(low, GetCGType(module, info[0]))
+                    idx++
+                    args.add(module.CreateGhostCFuncArgValue(high, GetCGType(module, info[1])), at: idx)
+                case _ => ()
+            }
+            idx++
+        }
+        return directResultSize.isSome()
+    }
+
+    func ProcessRetValue(retType: LLVMTypeRef, sourceType: LLVMTypeRef, value: LLVMValueRef,
+        builder: IRBuilder2): LLVMValueRef {
+        return LoadCoercion(retType, value, Int64(layouts.data.GetTypeAllocSize(sourceType)), builder)
+    }
+
+    func ProcessCallRet(ret: LLVMValueRef, place: LLVMValueRef, builder: IRBuilder2): LLVMValueRef {
+        if (target.wasm) {
+            builder.CreateStore(ret, ScalarAddress(place, unsafe { LLVMTypeOf(ret) }, builder))
+        } else {
+            StoreCoercion(ret, place, directResultSize.getOrThrow(), builder)
+        }
+        return place
+    }
+
+    private func ScalarAddress(address: LLVMValueRef, raw: LLVMTypeRef, builder: IRBuilder2): LLVMValueRef {
+        let space = unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(address)) }
+        return builder.CreateBitCast(address, unsafe { LLVMPointerType(raw, space) })
+    }
+
+    private func CopyStorage(dest: LLVMValueRef, src: LLVMValueRef, size: Int64, builder: IRBuilder2): Unit {
+        builder.CreateMemCpy(dest, builder.GetAddressAlignment(dest), src, builder.GetAddressAlignment(src),
+            builder.GetInt64(size))
+    }
+
+    private func StoreCoercion(value: LLVMValueRef, place: LLVMValueRef, size: Int64, builder: IRBuilder2): Unit {
+        let raw = unsafe { LLVMTypeOf(value) }
+        let tmp = builder.CreateEntryAlloca(raw, name: "cffi")
+        builder.CreateStore(value, tmp)
+        CopyStorage(place, tmp, min(size, Int64(layouts.data.GetTypeAllocSize(raw))), builder)
+    }
+
+    private func LoadCoercion(raw: LLVMTypeRef, source: LLVMValueRef, size: Int64, builder: IRBuilder2): LLVMValueRef {
+        // ARM register containers may be wider than the source allocation.
+        // Copy only the source bytes, preserving their in-memory byte order.
+        if (size < Int64(layouts.data.GetTypeAllocSize(raw))) {
+            let tmp = builder.CreateEntryAlloca(raw, name: "cffi.coerce")
+            builder.CreateStore(unsafe { LLVMConstNull(raw) }, tmp)
+            CopyStorage(tmp, source, size, builder)
+            return builder.CreateLoad(raw, tmp, EMPTY_CSTRING)
+        }
+        return builder.CreateLoad(raw, ScalarAddress(source, raw, builder), EMPTY_CSTRING)
     }
 
     private func Classify(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout, param: Bool): ABIArgInfo {
         let size = layouts.data.GetTypeAllocSize(layout.valueType)
-        if (abi.sysV) {
+        if (target.sysV) {
             if (size > 16) { return ABIArgInfo.GetIndirect() }
             let leaves = ArrayList<(UInt64, LLVMTypeRef)>()
             if (!CollectLeaves(ty, layout, 0, leaves) || leaves.isEmpty()) { return ABIArgInfo.GetIndirect() }
@@ -115,14 +306,14 @@ class ArenaCGCFunctionType {
             if (size <= 8 || leaves[leaves.size - 1][0] < 8) { return ABIArgInfo.GetDirect(low) }
             return ABIArgInfo.GetExpand(low, RegisterType(leaves, 8, size))
         }
-        if (abi.windows) {
+        if (target.windows) {
             if (size != 1 && size != 2 && size != 4 && size != 8) { return ABIArgInfo.GetIndirect() }
             return ABIArgInfo.GetDirect(IntType(size))
         }
-        if (abi.wasm) {
+        if (target.wasm) {
             return ClassifyWasmAggregate(layouts.data, layout.valueType, UInt64(layout.size), UInt64(layout.alignment))
         }
-        if (abi.arm32) {
+        if (target.arm32) {
             if (!param) {
                 return if (size > 4) { ABIArgInfo.GetIndirect() } else { ABIArgInfo.GetDirect(IntType(4)) }
             }
@@ -130,9 +321,9 @@ class ArenaCGCFunctionType {
             return ABIArgInfo.GetDirect(unsafe { LLVMArrayType(IntType(align), UInt32(AlignedUpTo(size, align) / align)) })
         }
         if (let Some((base, count)) <- Homogeneous(layout.valueType)) {
-            return ABIArgInfo.GetDirect(if (abi.apple && !param) { layout.valueType } else { unsafe { LLVMArrayType(base, count) } })
+            return ABIArgInfo.GetDirect(if (target.apple && !param) { layout.valueType } else { unsafe { LLVMArrayType(base, count) } })
         }
-        if (abi.apple && !param && size < 8) { return ABIArgInfo.GetDirect(IntType(size)) }
+        if (target.apple && !param && size < 8) { return ABIArgInfo.GetDirect(IntType(size)) }
         if (size > 16) { return ABIArgInfo.GetIndirect() }
         if (size > 8 && layouts.data.GetABITypeAlignment(layout.valueType) < 16) {
             return ABIArgInfo.GetDirect(unsafe { LLVMArrayType(IntType(8), 2) })
@@ -219,19 +410,19 @@ class ArenaCGCFunctionType {
         if (let Some(layout) <- indirectResult) {
             AddSRetAttribute(fn, layout.valueType)
             AddAlignAttributeAtIndex(fn, 1, UInt64(layout.alignment))
-            if (abi.windows) { AddNoAliasAttribute(fn) }
+            if (target.windows) { AddNoAliasAttribute(fn) }
         }
         for ((idx, ty, align) in byVal) { AddByValAttribute(fn, idx, ty, align: align) }
-        if (abi.sysV || abi.windows) {
+        if (target.sysV || target.windows) {
             let fnTy = unsafe { LLVMGlobalGetValueType(fn) }
             if (IsBool(unsafe { LLVMGetReturnType(fnTy) })) { AddRetAttr(fn, "zeroext") }
             for (idx in 0..unsafe { LLVMCountParams(fn) }) {
                 if (IsBool(unsafe { LLVMTypeOf(LLVMGetParam(fn, idx)) })) { AddParamAttr(fn, idx, "zeroext") }
             }
-        } else if (abi.wasm) {
+        } else if (target.wasm) {
             AddWasmScalarExtension(fn, 0, ret.kind)
             for ((idx, ty) in integers) { AddWasmScalarExtension(fn, idx + 1, ty.kind) }
-        } else if (abi.apple) {
+        } else if (target.apple) {
             for ((idx, ty) in integers) {
                 if (!IsInteger(ty)) { continue }
                 AddParamAttr(fn, idx, "noundef")
@@ -240,8 +431,9 @@ class ArenaCGCFunctionType {
                 }
             }
             if (IsInteger(ret)) {
-                if (unsafe { LLVMGetIntTypeWidth(LLVMGetReturnType(LLVMGlobalGetValueType(fn))) } >= 32) { return }
-                AddRetAttr(fn, Extension(ret))
+                if (unsafe { LLVMGetIntTypeWidth(LLVMGetReturnType(LLVMGlobalGetValueType(fn))) } < 32) {
+                    AddRetAttr(fn, Extension(ret))
+                }
             }
         }
         AddFnAttr(fn, CFUNC_ATTR)
@@ -267,4 +459,172 @@ func LiteralStruct(ctx: LLVMContextHandle, fields: Array<LLVMTypeRef>): LLVMType
         raw = unsafe { LLVMStructTypeInContext(ctx.raw, ptr.value, UInt32(fields.size), 0) }
     }
     return raw
+}
+
+func IsZeroSizedTypeInC(module: CGModule, id: ChirTypeId): Bool {
+    let layouts = module.GetArenaLLVMDeclarations().layouts
+    let ty = ArenaCGTypeUse(layouts.declarations, id).StripRefs()
+    if (ty.kind == TypeKind.TYPE_UNIT || ty.kind == TypeKind.TYPE_NOTHING) { return true }
+    if (layouts.cABI.windows) { return false }
+    let layout = layouts.Resolve(ty) ?? return false
+    return layout.knownSize == Some(0i64)
+}
+
+private func GetCGType(cgMod: CGModule, llvmTy: LLVMTypeRef): ArenaCGType {
+    let chirContext = cgMod.GetCGContext().declarations
+    if (isIntegerTy(llvmTy, 1u32)) {
+        return cgMod.GetArenaCGType(chirContext.GetBoolTy())
+    }
+    if (isIntegerTy(llvmTy, 8u32)) {
+        return cgMod.GetArenaCGType(chirContext.GetInt8Ty())
+    }
+    if (isIntegerTy(llvmTy, 16u32)) {
+        return cgMod.GetArenaCGType(chirContext.GetInt16Ty())
+    }
+    if (isIntegerTy(llvmTy, 32u32)) {
+        return cgMod.GetArenaCGType(chirContext.GetInt32Ty())
+    }
+    if (isIntegerTy(llvmTy, 64u32)) {
+        return cgMod.GetArenaCGType(chirContext.GetInt64Ty())
+    }
+    if (isFloatTy(llvmTy)) {
+        return cgMod.GetArenaCGType(chirContext.GetFloat32Ty())
+    }
+    if (isDoubleTy(llvmTy)) {
+        return cgMod.GetArenaCGType(chirContext.GetFloat64Ty())
+    }
+    return cgMod.GetArenaCGType(chirContext.GetInt8Ty())
+}
+
+private func isIntegerTy(llvmType: LLVMTypeRef): Bool {
+    return !llvmType.isNull() && unsafe { LLVMGetTypeKind(llvmType) } == LLVM_INTEGER_TYPE_KIND
+}
+
+private func isIntegerTy(llvmType: LLVMTypeRef, bits: UInt32): Bool {
+    return isIntegerTy(llvmType) && unsafe { LLVMGetIntTypeWidth(llvmType) } == bits
+}
+
+private func isPointerTy(llvmType: LLVMTypeRef): Bool {
+    return !llvmType.isNull() && unsafe { LLVMGetTypeKind(llvmType) } == LLVM_POINTER_TYPE_KIND
+}
+
+private func isIntOrPtrTy(llvmType: LLVMTypeRef): Bool {
+    return isIntegerTy(llvmType) || isPointerTy(llvmType)
+}
+
+private func isStructTy(llvmType: LLVMTypeRef): Bool {
+    return !llvmType.isNull() && unsafe { LLVMGetTypeKind(llvmType) } == LLVM_STRUCT_TYPE_KIND
+}
+
+private func isArrayTy(llvmType: LLVMTypeRef): Bool {
+    return !llvmType.isNull() && unsafe { LLVMGetTypeKind(llvmType) } == LLVM_ARRAY_TYPE_KIND
+}
+
+private func isFloatTy(llvmType: LLVMTypeRef): Bool {
+    return !llvmType.isNull() && unsafe { LLVMGetTypeKind(llvmType) } == LLVM_FLOAT_TYPE_KIND
+}
+
+private func isDoubleTy(llvmType: LLVMTypeRef): Bool {
+    return !llvmType.isNull() && unsafe { LLVMGetTypeKind(llvmType) } == LLVM_DOUBLE_TYPE_KIND
+}
+
+func GetStructElements(llvmType: LLVMTypeRef): ArrayList<LLVMTypeRef> {
+    let out = ArrayList<LLVMTypeRef>()
+    let count = unsafe { LLVMCountStructElementTypes(llvmType) }
+    if (count == 0u32) {
+        return out
+    }
+    try (elements = LibC.malloc<LLVMTypeRef>(count: Int64(count)).asResource()) {
+        unsafe { LLVMGetStructElementTypes(llvmType, elements.value) }
+        var idx: UInt32 = 0u32
+        while (idx < count) {
+            out.add(unsafe { (elements.value + Int64(idx)).read() })
+            idx++
+        }
+    }
+    return out
+}
+
+func SameLLVMType(left: LLVMTypeRef, right: LLVMTypeRef): Bool {
+    if (left.isNull() || right.isNull()) {
+        return left.isNull() && right.isNull()
+    }
+    if (unsafe { LLVMGetTypeKind(left) } != unsafe { LLVMGetTypeKind(right) }) {
+        return false
+    }
+    if (isIntegerTy(left)) {
+        return unsafe { LLVMGetIntTypeWidth(left) } == unsafe { LLVMGetIntTypeWidth(right) }
+    }
+    if (isPointerTy(left)) {
+        if (unsafe { LLVMGetPointerAddressSpace(left) != LLVMGetPointerAddressSpace(right) }) { return false }
+        if (unsafe { LLVMPointerTypeIsOpaque(left) != 0 || LLVMPointerTypeIsOpaque(right) != 0 }) {
+            return unsafe { LLVMPointerTypeIsOpaque(left) == LLVMPointerTypeIsOpaque(right) }
+        }
+        return SameLLVMType(unsafe { LLVMGetElementType(left) }, unsafe { LLVMGetElementType(right) })
+    }
+    if (isArrayTy(left)) {
+        return unsafe { LLVMGetArrayLength(left) } == unsafe { LLVMGetArrayLength(right) } &&
+            SameLLVMType(unsafe { LLVMGetElementType(left) }, unsafe { LLVMGetElementType(right) })
+    }
+    return left.toUIntNative() == right.toUIntNative()
+}
+
+public func AddAlignAttributeAtIndex(value: LLVMValueRef, idx: UInt32, align: UInt64): Unit {
+    if (value.isNull()) {
+        return
+    }
+    let alignKind = GetAttributeKind("align")
+    if (alignKind == 0u32) {
+        return
+    }
+    let attrContext = unsafe { LLVMGetTypeContext(LLVMTypeOf(value)) }
+    if (attrContext.isNull()) {
+        return
+    }
+    let attr = unsafe { LLVMCreateEnumAttribute(attrContext, alignKind, align) }
+    if (!unsafe { LLVMIsAFunction(value) }.isNull()) {
+        unsafe { LLVMAddAttributeAtIndex(value, idx, attr) }
+    } else {
+        unsafe { LLVMAddCallSiteAttribute(value, idx, attr) }
+    }
+}
+
+func AddWasmScalarExtension(fn: LLVMValueRef, index: UInt32, kind: TypeKind): Unit {
+    match (kind) {
+        case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 => AddAttributeAtIndex(fn, index, "signext")
+        case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 =>
+            AddAttributeAtIndex(fn, index, "zeroext")
+        case _ => ()
+    }
+}
+
+func ClassifyWasmAggregate(data: LLVMTargetDataHandle, raw: LLVMTypeRef, size: UInt64, alignment: UInt64): ABIArgInfo {
+    let scalar = FindWasmSingletonScalar(data, raw)
+    if (!scalar.isNull() && size == data.GetTypeAllocSize(scalar) && alignment <= UInt64(data.GetABITypeAlignment(scalar))) {
+        return ABIArgInfo.GetDirect(scalar)
+    }
+    return ABIArgInfo.GetIndirect()
+}
+
+private func FindWasmSingletonScalar(data: LLVMTargetDataHandle, ty: LLVMTypeRef): LLVMTypeRef {
+    if (isStructTy(ty)) {
+        var scalar = LLVMNullType()
+        for (field in GetStructElements(ty)) {
+            if (data.GetTypeAllocSize(field) == 0u64) {
+                continue
+            }
+            if (!scalar.isNull()) {
+                return LLVMNullType()
+            }
+            scalar = FindWasmSingletonScalar(data, field)
+            if (scalar.isNull()) {
+                return scalar
+            }
+        }
+        return scalar
+    }
+    if (isArrayTy(ty) && unsafe { LLVMGetArrayLength(ty) } == 1u32) {
+        return FindWasmSingletonScalar(data, unsafe { LLVMGetElementType(ty) })
+    }
+    return if (isIntOrPtrTy(ty) || isFloatTy(ty) || isDoubleTy(ty)) { ty } else { LLVMNullType() }
 }

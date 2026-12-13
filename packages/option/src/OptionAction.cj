@@ -214,11 +214,6 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
         return handled()
     }
     if (id == ID.EMIT_CHIR) { return parseEmitCHIR(opts, arg.value) }
-    if (id == ID.CHIR_EA) {
-        if (arg.value != "on" && arg.value != "off") { return handled(success: false) }
-        opts.chirEA = arg.value == "on"
-        return handled()
-    }
     if (id == ID.CHIR_WFC) {
         if (arg.value != "on" && arg.value != "off") { return handled(success: false) }
         opts.chirWFC = arg.value == "on"
@@ -226,7 +221,6 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     }
     if (id == ID.DISABLE_CHIR_OPT) { opts.disableChirOpt = true; return handled() }
     if (id == ID.DISABLE_BACKEND_OPT) { opts.disableBackendOpt = true; return handled() }
-    if (id == ID.CJCJ_OPTIMIZATION) { opts.cjcjOptimization = true; return handled() }
     if (id == ID.DISABLE_MANGLING_CONCURRENCY) { opts.disableManglingConcurrency = true; return handled() }
     if (id == ID.CJCJ_DISABLE_PARSE_CONCURRENCY) { opts.disableParseConcurrency = true; return handled() }
     if (id == ID.CJCJ_DISABLE_GENERIC_CONCURRENCY) { opts.disableGenericConcurrency = true; return handled() }
@@ -236,10 +230,6 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.ENABLE_CHIR_REDUNDANT_GETORTHROW_ELIMINATION) {
         opts.SelectCHIROpt(OptimizationFlag.REDUNDANT_LOAD)
         opts.enableChirRGetOrThrowE = true
-        return handled()
-    }
-    if (id == ID.DISABLE_CHIR_USELESS_IMPORT_ELIMINATION) {
-        opts.disableChirUselessImportElimination = true
         return handled()
     }
     if (id == ID.DISABLE_SEMA_VIC) { opts.disableSemaVic = true; return handled() }
@@ -268,8 +258,6 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.SWITCH_OPT) { opts.SelectCHIROpt(OptimizationFlag.SWITCH_OPT); return handled() }
     if (id == ID.REF_FOLDING) { opts.SelectCHIROpt(OptimizationFlag.REF_FOLDING); return handled() }
     if (id == ID.ARRAY_LAMBDA_OPT) { opts.SelectCHIROpt(OptimizationFlag.ARRAY_LAMBDA_OPT); return handled() }
-    if (id == ID.LOOP_INVARIANT_CODE_MOTION) { opts.chirLICM = true; return handled() }
-    if (id == ID.NO_LOOP_INVARIANT_CODE_MOTION) { opts.chirLICM = false; return handled() }
     if (id == ID.SANCOV_INLINE_8BIT) { opts.sancovOption.inline8bitCounters = true; return handled() }
     if (id == ID.SANCOV_INLINE_BOOL_FLAG) { opts.sancovOption.inlineBoolFlag = true; return handled() }
     if (id == ID.SANCOV_TRACE_PC_GUARD) { opts.sancovOption.tracePCGuard = true; return handled() }

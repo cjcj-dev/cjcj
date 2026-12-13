@@ -2,7 +2,7 @@ package cjcj::parse
 
 import std.collection.*
 
-extend ParserImpl {
+extend Parser {
     // Leave ordinary identifiers alone unless a declaration modifier follows.
     private func LocalModifier(): Option<TokenKind> {
         if (!compileOptions.IsLocalModeAnalysis() || !Seeing(TokenKind.IDENTIFIER)) { return None }
@@ -17,12 +17,12 @@ extend ParserImpl {
         return if (spelling == "demode") { TokenKind.DEMODE } else { TokenKind.EXCLAVE }
     }
 
-    public func SeeingModifier(): Bool {
+    func SeeingModifier(): Bool {
         return LocalModifier().isSome() || Seeing(TokenKind.STATIC, TokenKind.OPERATOR) || Seeing(TokenKind.CONST) ||
             Seeing(TokenKind.COMMON) || Seeing(TokenKind.SPECIFIC)
     }
 
-    public func ParseModifiers(modifiers: ArrayList<Modifier>): Unit {
+    func ParseModifiers(modifiers: ArrayList<Modifier>): Unit {
         while (SeeingModifier() && !SeeingKeywordAndOperater()) {
             let token = PeekView()
             let modifier = Modifier(LocalModifier() ?? token.kind, token.Begin())

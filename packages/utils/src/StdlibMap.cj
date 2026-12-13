@@ -5,7 +5,13 @@ import std.collection.*
 public let GET_COMMAND_LINE_ARGS: String = "getCommandLineArgs"
 public let MODULE_SPLIT: String = "/"
 
-public let STANDARD_LIBS: HashMap<String, String> = { =>
+public let STANDARD_LIBS: HashMap<String, String> = StandardLibMap()
+
+public func StandardLibName(fullPackageName: String): Option<String> {
+    STANDARD_LIBS.get(fullPackageName)
+}
+
+public func StandardLibMap(): HashMap<String, String> {
     let values = HashMap<String, String>()
     values.add("std.core", "core")
     values.add("std.binary", "binary")
@@ -59,4 +65,4 @@ public let STANDARD_LIBS: HashMap<String, String> = { =>
     values.add("std.ffi.python", "ffi.python")
     values.add("fuzz.fuzz", "fuzz")
     values
-}()
+}

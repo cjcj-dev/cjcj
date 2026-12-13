@@ -18,8 +18,8 @@ public class ChirArenaPackage {
     public let initFuncsForConstVar = ArrayList<FuncId>()
     public let maybeUnreachable = HashMap<UInt64, ExprId>()
     private let globalUsesDirtyFlag = AtomicBool(true)
-    private let functionUseIndex = HashMap<FuncId, ArrayList<(FuncId, ExprId)>>()
-    private let globalUseIndex = HashMap<GlobalId, ArrayList<(FuncId, ExprId)>>()
+    private var functionUseIndex = HashMap<FuncId, ArrayList<(FuncId, ExprId)>>()
+    private var globalUseIndex = HashMap<GlobalId, ArrayList<(FuncId, ExprId)>>()
     public prop funcUses: HashMap<FuncId, ArrayList<(FuncId, ExprId)>> {
         get() { EnsureGlobalUses(); functionUseIndex }
     }
@@ -34,13 +34,6 @@ public class ChirArenaPackage {
     private let bodies = ArrayList<Option<ChirFuncArena>>()
     private var secondaryUseBodies = 0i64
     private let cachedSharedEpoch = AtomicInt64(-1)
-    @When[test]
-    private var rebuildCount = 0i64
-    @When[test]
-    prop globalUsesRebuildCount: Int64 { get() { synchronized(bodyMutex) { rebuildCount } } }
-    private let functionIds = HashMap<Int64, FuncId>()
-    // Keep the defining shell after its legacy body has been released.
-    private let definedDeclarations = HashMap<FuncId, Function>()
     let access: UInt8
     private let phase: UInt8
     private let path: String
@@ -48,6 +41,8 @@ public class ChirArenaPackage {
     private var wireFuncIds: Option<Array<FuncId>> = None
     private var wireDeclIds: Option<Array<DefId>> = None
     var wireMetadata = WireMetadata()
+    private var reflectionParameters: Option<HashMap<FuncId, Array<ArenaParameterMetadata>>> = None
+    private var reflectionReleased = false
 
     // A declaration can have a row without a wire sidecar. Match the defaults
     // used by declaration projection and let the last annotation win.
@@ -64,6 +59,12 @@ public class ChirArenaPackage {
 
     public func IsAutoEnvClass(id: DefId): Bool {
         let entry = DeclarationAnnotation(wireMetadata.defs.get(id), CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS) ?? return false
+        return entry.bits != 0
+    }
+
+    public func IsCapturedClass(id: DefId): Bool {
+        let entry = DeclarationAnnotation(wireMetadata.defs.get(id), CHIRFB_ANNOTATION_IS_CAPTURED_CLASS_IN_CC) ??
+            return false
         return entry.bits != 0
     }
 
@@ -95,6 +96,65 @@ public class ChirArenaPackage {
         return if (factory == ARENA_INVALID_ID) { "none" } else { typeArena.ReadString(factory) }
     }
     public func DefinitionAnnotationFactory(id: DefId): String { FactoryName(wireMetadata.defs.get(id)) }
+    public func MemberAnnotationFactory(id: UInt32): String { FactoryName(wireMetadata.members.get(id)) }
+
+    private func DeclarationLocation(extra: Option<WireDeclExtra>): DebugLocation {
+        typeArena.DecodeFunctionLocation(extra.map({ row => row.loc }) ?? 0u64)
+    }
+
+    public func FunctionLocation(id: FuncId): DebugLocation { DeclarationLocation(wireMetadata.funcs.get(id)) }
+    public func GlobalLocation(id: GlobalId): DebugLocation { DeclarationLocation(wireMetadata.globals.get(id)) }
+    public func DefinitionLocation(id: DefId): DebugLocation { DeclarationLocation(wireMetadata.defs.get(id)) }
+    public func MemberLocation(id: UInt32): DebugLocation { DeclarationLocation(wireMetadata.members.get(id)) }
+    public func ConstructorLocation(id: UInt32): DebugLocation { DeclarationLocation(wireMetadata.ctors.get(id)) }
+
+    public func FunctionOriginalName(id: FuncId): StrId {
+        wireMetadata.funcs.get(id).map({ row => row.originalName }) ?? ARENA_INVALID_ID
+    }
+
+    public func FunctionOriginalSignature(id: FuncId): ChirTypeId {
+        wireMetadata.funcs.get(id).map({ row => row.originalSig }) ?? ARENA_INVALID_ID
+    }
+
+    public func FunctionOriginalGenerics(id: FuncId): ArenaSpan {
+        wireMetadata.funcs.get(id).map({ row => row.originalGenerics }) ?? ArenaSpan()
+    }
+
+    // Share the compact snapshot made before declaration-only bodies are detached.
+    public func BindReflectionParameters(parameters: HashMap<FuncId, Array<ArenaParameterMetadata>>): Unit {
+        reflectionParameters = Some(parameters)
+    }
+
+    public func FunctionParameters(id: FuncId): Array<ArenaParameterMetadata> {
+        if (let Some(parameters) <- reflectionParameters) {
+            return parameters.get(id) ?? Array<ArenaParameterMetadata>()
+        }
+        if (wireMetadata.captureWire && !reflectionReleased) { return ReadWireParameters(id) }
+        return Array<ArenaParameterMetadata>()
+    }
+
+    private func ReadWireParameters(id: FuncId): Array<ArenaParameterMetadata> {
+        let current = GetBody(id)
+        if (current.isNone() && typeArena.ReadFunction(id).defined) { return Array<ArenaParameterMetadata>() }
+        let body = current ?? WireDeclaration(id)
+        let values = if (body.RootGroup() != ARENA_INVALID_ID) {
+            ArenaOptParameters(body, body.ReadGroup(body.RootGroup()))
+        } else {
+            let params = ArrayList<ValId>()
+            for (i in 0..body.ValueCount()) {
+                let value = body.ValueIdAt(i)
+                if (ArenaValueTag(value) == ARENA_PARAMETER) { params.add(value) }
+            }
+            params.toArray()
+        }
+        return values.map({ value =>
+            let (_, source) = body.ValueNames(value)
+            let name = if (source == ARENA_INVALID_ID) { "" } else { typeArena.ReadString(source) }
+            let key = (UInt64(id) << 32) | UInt64(value)
+            let factory = wireMetadata.params.get(key).map({ extra => extra.factory }) ?? ARENA_INVALID_ID
+            ArenaParameterMetadata(name, body.ReadValue(value).typeId, factory)
+        })
+    }
 
     public func FunctionLinkTypeInfo(id: FuncId): BasicLinkage {
         LinkageOf(wireMetadata.funcs.get(id), typeArena.ReadFunction(id).linkage)
@@ -124,6 +184,90 @@ public class ChirArenaPackage {
         for (body in wire.functions) { pkg.AddFunctionBody(body.FunctionId(), body) }
         pkg.wireFuncIds = Some(Array<FuncId>(wire.functions.size, { i => wire.functions[i].FunctionId() }))
         return pkg
+    }
+
+    private func NeedsRuntimeConstraintLocations(): Bool {
+        let constraintMask = ArenaAttr(Attribute.NO_HEAP_ALLOC) | ArenaAttr(Attribute.NO_WRITE_BARRIER) |
+            ArenaAttr(Attribute.NO_WRITE_BARRIER_REC)
+        for (body in SnapshotBodies()) {
+            if (let Some(fnBody) <- body) {
+                if ((typeArena.ReadFunction(fnBody.FunctionId()).attrHigh & constraintMask) != 0) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // Full wire packages still need their complete serialization directory.
+    public func ReleaseWireMetadataForCodeGen(keepFuncLocations!: Bool = false, keepLocations!: Bool = false,
+        keepDebugOriginals!: Bool = false, keepReflection!: Bool = false, keepWarnings!: Bool = false): Unit {
+        MarkGlobalUsesDirty()
+        reflectionReleased = !keepReflection
+        if (!keepReflection) { reflectionParameters = None }
+        if (keepReflection && reflectionParameters.isNone()) {
+            let parameters = HashMap<FuncId, Array<ArenaParameterMetadata>>()
+            for (id in 0..FunctionCount()) {
+                let params = ReadWireParameters(id)
+                if (!params.isEmpty()) { parameters[id] = params }
+            }
+            reflectionParameters = Some(parameters)
+        }
+        if (wireMetadata.captureWire) { return }
+        let runtimeDiagnostics = keepWarnings || NeedsRuntimeConstraintLocations()
+        let kept = WireMetadata()
+        kept.captureWire = false
+        for ((source, target) in [(wireMetadata.funcs, kept.funcs), (wireMetadata.globals, kept.globals),
+            (wireMetadata.defs, kept.defs), (wireMetadata.ctors, kept.ctors)]) {
+            let isFunction = refEq(source, wireMetadata.funcs)
+            let keepLoc = keepLocations || (isFunction && (keepFuncLocations || runtimeDiagnostics))
+            let keepCaptured = (keepDebugOriginals || keepLocations) && refEq(source, wireMetadata.defs)
+            for ((id, extra) in source) {
+                var row = WireDeclExtra()
+                row.factory = extra.factory
+                if (keepLoc) { row.loc = extra.loc }
+                if (isFunction && keepDebugOriginals) {
+                    row.originalName = extra.originalName
+                    row.originalSig = extra.originalSig
+                    row.originalGenerics = extra.originalGenerics
+                }
+                let start = kept.annotations.size
+                for (i in 0..extra.annotations.len) {
+                    let entry = wireMetadata.annotations[extra.annotations.start + i]
+                    if (entry.kind == CHIRFB_ANNOTATION_LINK_TYPE_INFO ||
+                        entry.kind == CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS ||
+                        entry.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD ||
+                        (keepCaptured && entry.kind == CHIRFB_ANNOTATION_IS_CAPTURED_CLASS_IN_CC) ||
+                        (isFunction && runtimeDiagnostics &&
+                            entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING)) {
+                        kept.annotations.Add(entry)
+                    }
+                }
+                row.annotations = ArenaSpan(start: start, len: kept.annotations.size - start)
+                if (!row.IsEmpty()) { target[id] = row }
+            }
+        }
+        if (keepLocations || keepReflection) {
+            for ((id, extra) in wireMetadata.members) {
+                var row = WireDeclExtra()
+                if (keepLocations) { row.loc = extra.loc }
+                if (keepReflection) { row.factory = extra.factory }
+                if (!row.IsEmpty()) { kept.members[id] = row }
+            }
+        }
+        wireMetadata = kept
+    }
+
+    // Call after ReleaseWireMetadataForCodeGen has saved the reflection parameters.
+    public func FreezeCodeGenBodies(): Unit {
+        for (id in 0..FunctionCount()) {
+            let row = typeArena.ReadFunction(id)
+            if (row.name == ARENA_INVALID_ID || !row.defined) {
+                DetachBody(id)
+            } else if (let Some(body) <- GetBody(id)) {
+                body.Freeze()
+            }
+        }
     }
 
     public func ToWirePackage(): ChirArenaWirePackage {
@@ -198,130 +342,6 @@ public class ChirArenaPackage {
         return body
     }
 
-    public static func BuildFromLegacyPackage(pkg: Package): ChirArenaPackage {
-        let arena = BuildFromLegacyPackageParallel(pkg, 1)
-        for (body in arena.bodies) {
-            if (let Some(fn) <- body) {
-                try {
-                    fn.Freeze()
-                } catch (e: IllegalArgumentException) {
-                    let row = arena.typeArena.ReadFunction(fn.FunctionId())
-                    throw IllegalArgumentException("cannot freeze " + arena.typeArena.ReadString(row.name) +
-                        " for CodeGen: " + e.message)
-                }
-            }
-        }
-        return arena
-    }
-
-    public static func BuildFromLegacyPackageParallel(pkg: Package, threadNum: Int64, detachLegacy!: Bool = false,
-        context!: Option<CHIRContext> = None): ChirArenaPackage {
-        // Legacy callers still pass a context. Import now owns its type arena.
-        let _ = context
-        ArenaRequire(threadNum > 0, "arena import needs at least one worker")
-        let types = ChirTypeArena()
-        types.ImportPackageDecls(pkg, distinctDefinitions: true)
-        let arena = ChirArenaPackage(types, name: pkg.GetName(), access: UInt8(AccessLevelIndex(pkg.GetPackageAccessLevel())))
-        arena.ImportPackageMetadata(pkg)
-        let work = ArrayList<Function>()
-        // Ordered pre-registration followed by read-only Prepared* lookups
-        // gives every worker count the same shared IDs.
-        for (fn in pkg.GetGlobalFuncsWithBody()) {
-            if (arena.functionIds.contains(fn.nodeId)) { continue }
-            arena.functionIds[fn.nodeId] = types.ImportFunctionDecl(fn)
-            ChirArenaImporter.PrepareFunction(fn, arena)
-            work.add(fn)
-        }
-
-        let imported = Array<Option<ChirFuncArena>>(work.size, repeat: None)
-        types.WithReadOnlyTypes({ =>
-            ArenaRunSlotWorkers(work.size, threadNum, { _ =>
-                { i: Int64 => imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena) }
-            })
-        })
-        for (i in 0..imported.size) {
-            let body = imported[i].getOrThrow()
-            let id = body.FunctionId()
-            arena.AddFunctionBody(id, body)
-            arena.RecordDefinedDeclaration(id, work[i])
-        }
-        // Release the input only after every body has been imported and published.
-        if (detachLegacy) {
-            for (fn in work) { ChirArenaImporter.ReleaseLegacyBody(fn) }
-        }
-        return arena
-    }
-
-    private func ImportPackageMetadata(pkg: Package): Unit {
-        let seenGlobals = HashSet<GlobalId>()
-        let seenDefs = HashSet<DefId>()
-        let seenFuncs = HashSet<FuncId>()
-        let seenConstInits = HashSet<FuncId>()
-        for (global in pkg.GetGlobalVarsRef()) {
-            let id = typeArena.ImportGlobal(global)
-            if (seenGlobals.contains(id)) { continue }
-            seenGlobals.add(id)
-            globals.add(id)
-            if (global.IsSrcCodeImported()) { srcCodeImportedVars.add(id) }
-            if (global.TestAttr(Attribute.CONST) && (let Some(initializer) <- global.GetInitFunc())) {
-                let initId = typeArena.ImportFunctionDecl(initializer)
-                if (!seenConstInits.contains(initId)) {
-                    seenConstInits.add(initId)
-                    initFuncsForConstVar.add(initId)
-                }
-            }
-        }
-        for (def in pkg.GetAllCustomTypeDef()) {
-            let id = typeArena.ImportDefinition(def)
-            if (seenDefs.contains(id)) { continue }
-            seenDefs.add(id)
-            definitions.add(id)
-        }
-        for (fn in pkg.GetGlobalFunctionsRef()) {
-            if (!fn.IsSrcCodeImported()) { continue }
-            let id = typeArena.ImportFunctionDecl(fn)
-            if (!seenFuncs.contains(id)) {
-                seenFuncs.add(id)
-                srcCodeImportedFuncs.add(id)
-            }
-        }
-    }
-
-    public func RegisterFunctionId(fn: Function, id: FuncId): Unit {
-        typeArena.ReadFunction(id)
-        synchronized(bodyMutex) {
-            if ((let Some(active) <- functionIds.get(fn.nodeId)) && active != id) {
-                throw IllegalStateException("clear the registered function ID before rebinding it")
-            }
-            functionIds[fn.nodeId] = id
-            if (fn.IsFuncWithBody()) { definedDeclarations[id] = fn }
-        }
-    }
-
-    func RecordDefinedDeclaration(id: FuncId, fn: Function): Unit {
-        synchronized(bodyMutex) { definedDeclarations[id] = fn }
-    }
-
-    func IsDefinedDeclaration(id: FuncId, fn: Function): Bool {
-        synchronized(bodyMutex) {
-            let defined = definedDeclarations.get(id) ?? return false
-            return refEq(defined, fn)
-        }
-    }
-
-    public func ClearFunctionId(fn: Function): Unit {
-        synchronized(bodyMutex) {
-            if ((let Some(id) <- functionIds.remove(fn.nodeId)) &&
-                (let Some(defined) <- definedDeclarations.get(id)) && refEq(defined, fn)) {
-                definedDeclarations.remove(id)
-            }
-        }
-    }
-
-    public func FindFunctionId(fn: Function): Option<FuncId> {
-        synchronized(bodyMutex) { functionIds.get(fn.nodeId) }
-    }
-
     public func FunctionCount(): UInt32 { typeArena.FunctionCount() }
 
     public func GetBody(id: FuncId): Option<ChirFuncArena> {
@@ -382,7 +402,14 @@ public class ChirArenaPackage {
     }
 
     // Passes can request a rebuild directly after a batch of edits.
-    public func MarkGlobalUsesDirty(): Unit { globalUsesDirtyFlag.store(true) }
+    public func MarkGlobalUsesDirty(): Unit {
+        synchronized(bodyMutex) {
+            globalUsesDirtyFlag.store(true)
+            // Readers may still own a snapshot of the previous pass.
+            if (!functionUseIndex.isEmpty()) { functionUseIndex = HashMap<FuncId, ArrayList<(FuncId, ExprId)>>() }
+            if (!globalUseIndex.isEmpty()) { globalUseIndex = HashMap<GlobalId, ArrayList<(FuncId, ExprId)>>() }
+        }
+    }
 
     public func EnsureGlobalUses(jobs!: Int64 = 1): Unit {
         if (!UsesNeedRebuild()) { return }
@@ -391,7 +418,7 @@ public class ChirArenaPackage {
         }
     }
 
-    private func UsesNeedRebuild(): Bool {
+    func UsesNeedRebuild(): Bool {
         if (globalUsesDirtyFlag.load()) { return true }
         let epoch = cachedSharedEpoch.load()
         return epoch >= 0 && epoch != typeArena.sharedUseEpoch.load()
@@ -435,8 +462,6 @@ public class ChirArenaPackage {
             }
         }
         cachedSharedEpoch.store(if (secondaryUseBodies == 0) { -1 } else { typeArena.ObserveSharedUses() })
-        @When[test]
-        let _ = rebuildCount++
         globalUsesDirtyFlag.store(false)
     }
 

@@ -1,16 +1,62 @@
 package cjcj::frontend_tool
 
-import cjcj::codegen.ShouldOptimizeFrontendLoops
-import cjcj::frontend.{GlobalOptions, InitInProcessLLVMBackend}
-import cjcj::option.{ArchType, OptimizationLevel, TempFileManager}
-import std.collection.HashMap
-import std.env.getVariable
-import std.fs.{Directory, File, removeIfExists}
+import cjcj::frontend.{CodeGenBackend, CompilerInstance, CompilerInvocation, DiagnosticEngine, GlobalOptions,
+    WithCodeGenBackend}
+import cjcj::incremental_compilation.CachedMangleMap
+import cjcj::option.{ArchType, OptimizationLevel, ShouldOptimizeFrontendLoops}
 import std.unittest.*
 import std.unittest.testmacro.*
 
+private class RecordingBackend <: CodeGenBackend {
+    var emission: Option<(CompilerInstance, Bool, CachedMangleMap, Bool)> = None
+
+    public func EmitPackageBitcode(instance: CompilerInstance, enableIncrement: Bool,
+        cachedMangleMap: CachedMangleMap, multiPackage: Bool): Bool {
+        emission = Some((instance, enableIncrement, cachedMangleMap, multiPackage))
+        return false
+    }
+
+    public func InitInProcessLLVMBackend(_: Array<String>): (Bool, String) {
+        throw IllegalStateException("unexpected initialization")
+    }
+
+    public func ReadBitcodeModuleInfo(_: String): (Bool, String, Option<String>) {
+        throw IllegalStateException("unexpected bitcode input")
+    }
+}
+
 @Test
 class FrontendToolTest {
+    @TestCase
+    func codegenForwardsIncrementalStateAndBackendFailure(): Unit {
+        let invocation = CompilerInvocation()
+        let cache = CachedMangleMap()
+        try (diag = DiagnosticEngine(), instance = DefaultCompilerInstance(invocation, diag)) {
+            let backend = RecordingBackend()
+            WithCodeGenBackend<Unit>(Some(backend), { =>
+                let message = try {
+                    WithCodeGenBackend<Bool>(None, { =>
+                        invocation.globalOptions.disableCodeGen = true
+                        @Expect(instance.CodegenOnePackage(false))
+                        invocation.globalOptions.disableCodeGen = false
+                        instance.CodegenOnePackage(false)
+                    })
+                    ""
+                } catch (e: IllegalStateException) {
+                    e.message
+                }
+                @Expect(message, "no CodeGenBackend registered")
+                // The throwing inner scope must restore the recording backend.
+                @Expect(!instance.CodegenOnePackage(true, cachedMangleMap: cache, multiPackage: true))
+            })
+            let (core, incremental, forwarded, multiPackage) = backend.emission.getOrThrow()
+            @Expect(refEq(core, instance.core))
+            @Expect(incremental)
+            @Expect(refEq(forwarded, cache))
+            @Expect(multiPackage)
+        }
+    }
+
     @TestCase
     func frontendLoopOptions(): Unit {
         let opts = GlobalOptions()
@@ -29,31 +75,6 @@ class FrontendToolTest {
         for (arch in [ArchType.WASM32, ArchType.ARM32]) {
             opts.target.arch = arch
             @Expect(!ShouldOptimizeFrontendLoops(opts))
-        }
-    }
-
-    @TestCase
-    func standaloneO2InitializesCangjiePipeline(): Unit {
-        let root = Directory.createTemp(".").toString()
-        try {
-            let sdk = getVariable("CANGJIE_HOME").getOrThrow()
-            let exe = sdk + "/bin/cjc-frontend"
-            let input = root + "/main.cj"
-            File.writeTo(input, "main(): Int64 { 0 }\n".toArray())
-            let args = [exe, "-O2", input, "-o", root + "/main.bc"]
-            let env = HashMap<String, String>()
-            env["CANGJIE_HOME"] = sdk
-            @Assert(ExecuteFrontendWithResult(exe, args, env).exitCode, 0)
-
-            // LLVM freezes argv on first use. Probe the wrong argv first so the
-            // test cannot initialize the expected pipeline on the tool's behalf.
-            let (accepted, _) = InitInProcessLLVMBackend(["cjc-frontend"])
-            @Assert(!accepted)
-            let (ok, _) = InitInProcessLLVMBackend(["cjc-frontend", "--cangjie-pipeline"])
-            @Expect(ok)
-        } finally {
-            TempFileManager.Instance().DeleteTempFiles()
-            let _ = removeIfExists(root, recursive: true)
         }
     }
 }

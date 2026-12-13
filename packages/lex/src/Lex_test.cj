@@ -181,7 +181,7 @@ class LexerTest {
 
     @TestCase
     func KeywordLookupPreservesSpellingsInBothEffectModes(): Unit {
-        let lexer = LexerImpl("", DiagnosticEngine(), SourceManager(), LexerConfig(fileID: 0u64))
+        let lexer = Lexer("", DiagnosticEngine(), SourceManager())
         let extraKinds = [TokenKind.AT_EXCL, TokenKind.COMMON, TokenKind.SPECIFIC, TokenKind.DOUBLE_COLON,
             TokenKind.FEATURES]
         let effectKinds = [TokenKind.PERFORM, TokenKind.RESUME, TokenKind.THROWING, TokenKind.HANDLE]

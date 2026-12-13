@@ -4,11 +4,12 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
+import cjcj::chir.{CHIRMode, IsLocalLoweringSymbol, LOCAL_LOWERING_TARGET_MESSAGE, LocalLoweringReport,
+    LocalLoweringTargetChecker, LocalLoweringUnsupportedException, ModalInfo}
 import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo}
 
 // Drive the real IRBuilder2 emitters. The gate observes the symbol CodeGen itself selects from
-// Type.IsLocalRegion() (IRBuilder.AllocateArray) and the region boundary runtime call, so the
+// ArenaTypeRef.IsLocalRegion() (IRBuilder.AllocateArray) and the region boundary runtime call, so the
 // verdict is exactly the IR that would otherwise reach LLVMLookupIntrinsicID.
 @Test
 public class LocalLoweringTargetTest {
@@ -21,24 +22,23 @@ public class LocalLoweringTargetTest {
     }
 
     private func Emit(target: TripleInfo, local: Bool, region: Bool): (Bool, ArrayList<LocalLoweringReport>) {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("local_lowering_target_test")
+        let context = CGFixture("local_lowering_target_test")
+        let pkg = context.pkg
         let options = GlobalOptions()
         options.host = TripleInfo()
         options.target = target
         let diag = DiagnosticEngine()
         let checker = LocalLoweringTargetChecker(options.SupportsLocalModeLowering())
-        let pkgContext = TestCodeGenContext(CHIRData(context, pkg), options, false,
+        let pkgContext = TestCodeGenContext(FrozenPackage(pkg), options, false,
             diag,
             localLoweringChecker: checker)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
         var rejected = false
         var other = ""
         try {
-            let fnTy = context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy())
-            let functionType = (CGType.GetOrCreate(module, fnTy) as CGFunctionType).getOrThrow()
-            let fn = module.GetOrInsertFunction("emit_local_probe", functionType.GetLLVMFunctionType())
+            let fnTy = context.GetFuncTy(ArrayList<ArenaTypeRef>(), context.GetUnitTy())
+            let functionType = module.BuildCallSignature(fnTy)
+            let fn = module.GetOrInsertFunction("emit_local_probe", functionType.LLVMType())
             try (ir = IRBuilder2(module)) {
                 ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(fn, "entry"))
                 try {

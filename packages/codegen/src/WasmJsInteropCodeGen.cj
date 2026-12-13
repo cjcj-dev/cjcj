@@ -145,7 +145,7 @@ private unsafe func WasmJsHandleCall(module: LLVMModuleHandle, ir: LLVMBuilderRe
         case "release" => LLVMVoidTypeInContext(context.raw)
         case _ => i32
     }
-    let ty = CGType.GetCodeGenFunctionType(context, result, ArrayList<LLVMTypeRef>([
+    let ty = ArenaCGType.GetCodeGenFunctionType(context, result, ArrayList<LLVMTypeRef>([
         if (op == "acquire") { ptr } else { i32 }, i32]))
     var call = LLVMNullValue()
     try (name = LibC.mallocCString("cjw_handle_" + op).asResource(),
@@ -173,7 +173,7 @@ private func EmitWasmJsLifecycle(module: LLVMModuleHandle, ir: LLVMBuilderRef, b
         let i32 = LLVMInt32TypeInContext(context.raw)
         let release = b.kind == "release"
         let result = if (release) { LLVMVoidTypeInContext(context.raw) } else { i32 }
-        let ty = CGType.GetCodeGenFunctionType(context, result, ArrayList<LLVMTypeRef>([i32]))
+        let ty = ArenaCGType.GetCodeGenFunctionType(context, result, ArrayList<LLVMTypeRef>([i32]))
         let entry = StartWasmJsEntry(module, ir, ty, symbol, label)
         let object = WasmJsHandleCall(module, ir, if (release) { "release" } else { "deref" },
             b.parameters[0], LLVMGetParam(entry, 0u32), label)

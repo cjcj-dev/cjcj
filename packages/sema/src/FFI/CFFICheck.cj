@@ -2,7 +2,7 @@ package cjcj::sema.FFI
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.ArkTS.{IsArkTSDecl, IsGatedArkTSDecl, CheckAnnoRawValue}
+import cjcj::sema.Interop.{IsArkTSDecl, IsGatedArkTSDecl, CheckAnnoRawValue}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::sema.*
 import cjcj::basic.DiagArgument as BasicDiagArgument

@@ -2,6 +2,7 @@ package cjcj::codegen
 
 import cjcj::chir.*
 
+
 public struct ArenaVal <: Equatable<ArenaVal> {
     let state: ArenaEmitState
     let id: ValId
@@ -17,7 +18,8 @@ public struct ArenaVal <: Equatable<ArenaVal> {
     func IsParameter(): Bool { Tag() == ARENA_PARAMETER }
     func IsLocalVar(): Bool { Tag() == ARENA_LOCAL }
     func IsRetValue(): Bool { IsLocalVar() && state.reader.ReadValue(id).meta == 1 }
-    func GetType(): Option<Type> { state.symbols.OptionalType(state.reader.ReadValue(id).typeId) }
+    func TypeId(): ChirTypeId { state.reader.ReadValue(id).typeId }
+    func GetType(): Option<ArenaTypeRef> { state.symbols.OptionalType(TypeId()) }
     func DefExpr(): Option<ArenaExpr> {
         let expr = state.reader.ReadValue(id).defExpr
         if (expr == ARENA_INVALID_ID) { return None }
@@ -28,13 +30,13 @@ public struct ArenaVal <: Equatable<ArenaVal> {
         if (row.userLen != 1) { return None }
         return state.ExpressionAt(state.reader.User(id, 0))
     }
-    func AsFunction(): Option<Function> {
+    func AsFunction(): Option<ArenaFunction> {
         if (Tag() != ARENA_FUNCTION) { return None }
-        return state.symbols.FunctionReference(state.reader.ReadValue(id).meta, state.reader.ValueNames(id)[0])
+        return state.symbols.FunctionReference(state.reader.ReadValue(id).meta, state.reader.ValueNames(id)[0], TypeId())
     }
-    func AsGlobal(): Option<GlobalVar> {
+    func AsGlobal(): Option<ArenaGlobal> {
         if (Tag() != ARENA_GLOBAL) { return None }
-        return state.symbols.GlobalReference(state.reader.ReadValue(id).meta, state.reader.ValueNames(id)[0])
+        return state.symbols.GlobalReference(state.reader.ReadValue(id).meta, state.reader.ValueNames(id)[0], TypeId())
     }
     func AsLocalVar(): Option<ArenaVal> { if (IsLocalVar()) { Some(this) } else { None } }
     func GetEnumCaseIndex(): Option<Int64> {

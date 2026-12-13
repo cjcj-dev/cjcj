@@ -267,7 +267,7 @@ extend IRBuilder2 {
         return proven
     }
 
-    internal func IsStaticHeapClassOrRawArrayType(chirTy: Type): Bool {
+    internal func IsStaticHeapClassOrRawArrayType(chirTy: ArenaTypeRef): Bool {
         if (chirTy.IsModal()) {
             return false
         }
@@ -275,7 +275,7 @@ extend IRBuilder2 {
         if (baseTy.IsModal()) {
             return false
         }
-        if (let Some(classTy) <- (baseTy as ClassType)) {
+        if (let Some(classTy) <- (baseTy.AsClassType())) {
             return !classTy.GetClassDef().IsInterface()
         }
         return baseTy.IsRawArray()
@@ -325,14 +325,14 @@ extend IRBuilder2 {
         if (IsVArrayPtrValue(valueCGType) && destElementCGType.IsVArrayType()) {
             return Some(StoreVArrayManagedMemberValue(baseObject, dest.GetRawValue(), value, valueCGType))
         }
-        if (valueCGType.IsReference() || IsOptionLikeRefValue(valueCGType)) {
+        if (valueCGType.IsReference() || valueCGType.IsOptionLikeRef()) {
             return Some(CallGCWrite(value.GetRawValue(), baseObject, dest.GetRawValue(), strength, writeKind: writeKind))
         }
         return None
     }
 
     private func StoreUnknownSizeManagedMemberValue(baseObject: LLVMValueRef, dest: LLVMValueRef, value: CGValue,
-        valueCGType: CGType, destElementCGType: CGType, strength: GCWriteStrength, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
+        valueCGType: ArenaCGType, destElementCGType: ArenaCGType, strength: GCWriteStrength, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
         let destTy = destElementCGType.GetOriginal()
         let blockNames = ArrayList<String>()
         blockNames.add("gcwrite_ref")
@@ -358,7 +358,7 @@ extend IRBuilder2 {
     }
 
     private func StoreStructManagedMemberValue(baseObject: LLVMValueRef, dest: LLVMValueRef, value: CGValue,
-        valueCGType: CGType): LLVMValueRef {
+        valueCGType: ArenaCGType): LLVMValueRef {
         let structCGType = valueCGType.GetPointeeCGType() ?? return CreateStore(value.GetRawValue(), dest)
         let structType = structCGType.GetLLVMType()
         let size = unsafe {
@@ -372,7 +372,7 @@ extend IRBuilder2 {
     }
 
     private func StoreVArrayManagedMemberValue(baseObject: LLVMValueRef, dest: LLVMValueRef, value: CGValue,
-        valueCGType: CGType): LLVMValueRef {
+        valueCGType: ArenaCGType): LLVMValueRef {
         let varrayCGType = valueCGType.GetPointeeCGType() ?? return CreateStore(value.GetRawValue(), dest)
         let varrayType = varrayCGType.GetLLVMType()
         let size = unsafe {
@@ -418,7 +418,7 @@ extend IRBuilder2 {
         return address
     }
 
-    private func IsVArrayPtrValue(cgType: CGType): Bool {
+    private func IsVArrayPtrValue(cgType: ArenaCGType): Bool {
         if (!cgType.IsPointerType()) {
             return false
         }
@@ -480,7 +480,7 @@ extend IRBuilder2 {
             case _ => throw IllegalArgumentException("invalid Reference runtime operation")
         }
         let returnType = match (kind) {
-            case IntrinsicKind.REFERENCE_WAIT_PENDING => CGType.GetRefType(GetLLVMContext())
+            case IntrinsicKind.REFERENCE_WAIT_PENDING => ArenaCGType.GetRefType(GetLLVMContext())
             case IntrinsicKind.REFERENCE_RUNTIME_RUNNING => unsafe { LLVMInt1TypeInContext(GetLLVMContext().raw) }
             case IntrinsicKind.REFERENCE_NANO_TIME => unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
             case _ => unsafe { LLVMVoidTypeInContext(GetLLVMContext().raw) }
@@ -497,7 +497,7 @@ extend IRBuilder2 {
 
     public func CallReferenceVolatileLoad(address: LLVMValueRef): LLVMValueRef {
         let base = GetTrackedManagedBase(address).getOrThrow()
-        let refPlaceTy = unsafe { LLVMPointerType(CGType.GetRefType(GetLLVMContext()), 1u32) }
+        let refPlaceTy = unsafe { LLVMPointerType(ArenaCGType.GetRefType(GetLLVMContext()), 1u32) }
         let args = ArrayList<LLVMValueRef>([base, CreatePointerCast(address, refPlaceTy),
             GetInt32(SEQ_CST_AS_INT32)])
         return CallMappedLLVMIntrinsic(IntrinsicKind.ATOMIC_LOAD, args, ArrayList<LLVMTypeRef>())
@@ -505,7 +505,7 @@ extend IRBuilder2 {
 
     public func CallReferenceVolatileStore(value: LLVMValueRef, address: LLVMValueRef): LLVMValueRef {
         let base = GetTrackedManagedBase(address).getOrThrow()
-        let refTy = CGType.GetRefType(GetLLVMContext())
+        let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let refPlaceTy = unsafe { LLVMPointerType(refTy, 1u32) }
         let args = ArrayList<LLVMValueRef>([CreatePointerCast(value, refTy), base,
             CreatePointerCast(address, refPlaceTy), GetInt32(SEQ_CST_AS_INT32)])
@@ -514,7 +514,7 @@ extend IRBuilder2 {
 
     public func CallGCReadWeakRef(args: ArrayList<LLVMValueRef>): LLVMValueRef {
         CJC_ASSERT(args.size == 2)
-        let refTy = CGType.GetRefType(GetLLVMContext())
+        let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let refPlaceTy = unsafe { LLVMPointerType(refTy, 1u32) }
         let fixedArgs = ArrayList<LLVMValueRef>()
         fixedArgs.add(CreatePointerCast(args[0], refTy, name: "gcread.weak.base"))
@@ -621,7 +621,7 @@ extend IRBuilder2 {
     }
 
     public func CreateVArrayStore(cgValue: CGValue, place: LLVMValueRef): Unit {
-        var basePtr = unsafe { LLVMConstNull(CGType.GetRefType(GetLLVMContext())) }
+        var basePtr = unsafe { LLVMConstNull(ArenaCGType.GetRefType(GetLLVMContext())) }
         var isBaseObjStruct = true
         if (!unsafe { LLVMIsAGetElementPtrInst(place) }.isNull()) {
             var operand = unsafe { LLVMGetOperand(place, 0u32) }
@@ -656,7 +656,7 @@ extend IRBuilder2 {
 
     public func CallGCWrite(value: LLVMValueRef, baseObj: LLVMValueRef, fieldPtr: LLVMValueRef,
         strength: GCWriteStrength, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
-        let gcRefType = CGType.GetRefType(GetLLVMContext())
+        let gcRefType = ArenaCGType.GetRefType(GetLLVMContext())
         let gcRefPtrType = unsafe { LLVMPointerType(gcRefType, 1u32) }
         let args = ArrayList<LLVMValueRef>()
         args.add(CreatePointerCast(value, gcRefType, name: "gcwrite.val"))
@@ -804,7 +804,7 @@ extend IRBuilder2 {
     public func CallGCWriteGeneric(baseObject: LLVMValueRef, dest: LLVMValueRef, source: LLVMValueRef,
         size: LLVMValueRef, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
-        let basePtrTy = CGType.GetRefType(GetLLVMContext())
+        let basePtrTy = ArenaCGType.GetRefType(GetLLVMContext())
         let destPtrTy = unsafe { LLVMPointerType(i8Type, 1u32) }
         let args = ArrayList<LLVMValueRef>()
         args.add(CreatePointerCast(baseObject, basePtrTy, name: "gcwrite.generic.base"))
@@ -890,7 +890,7 @@ extend IRBuilder2 {
     }
 
     public func CallGCReadRef(baseObject: LLVMValueRef, place: LLVMValueRef): LLVMValueRef {
-        let refTy = CGType.GetRefType(GetLLVMContext())
+        let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let refPlaceTy = unsafe { LLVMPointerType(refTy, 1u32) }
         let args = ArrayList<LLVMValueRef>()
         args.add(CreatePointerCast(baseObject, refTy, name: "gcread.ref.base"))
@@ -906,7 +906,7 @@ extend IRBuilder2 {
     }
 
     public func CallGCReadStaticRef(place: LLVMValueRef): LLVMValueRef {
-        let refTy = CGType.GetRefType(GetLLVMContext())
+        let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let refPlaceTy = unsafe { LLVMPointerType(refTy, 0u32) }
         let args = ArrayList<LLVMValueRef>()
         args.add(CreatePointerCast(place, refPlaceTy, name: "gcread.static.place"))
@@ -947,7 +947,7 @@ extend IRBuilder2 {
         }
         let args = ArrayList<LLVMValueRef>()
         args.add(dest)
-        args.add(CreatePointerCast(baseObject, CGType.GetRefType(GetLLVMContext()), name: "gcread.generic.base"))
+        args.add(CreatePointerCast(baseObject, ArenaCGType.GetRefType(GetLLVMContext()), name: "gcread.generic.base"))
         args.add(CreatePointerCast(source,
             unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32) },
             name: "gcread.generic.source"))
@@ -972,7 +972,7 @@ extend IRBuilder2 {
         overloadedTypes.add(sourcePtrTy)
         overloadedTypes.add(i64Type)
         let args = ArrayList<LLVMValueRef>()
-        args.add(CreatePointerCast(baseObject, CGType.GetRefType(GetLLVMContext()), name: "gcwrite.struct.base"))
+        args.add(CreatePointerCast(baseObject, ArenaCGType.GetRefType(GetLLVMContext()), name: "gcwrite.struct.base"))
         args.add(CreatePointerCast(dest, destPtrTy, name: "gcwrite.struct.dest"))
         args.add(CreatePointerCast(source, sourcePtrTy, name: "gcwrite.struct.source"))
         args.add(size)
@@ -1047,7 +1047,7 @@ extend IRBuilder2 {
         overloadedTypes.add(sourcePtrTy)
         overloadedTypes.add(i64Type)
         let fixedArgs = ArrayList<LLVMValueRef>()
-        fixedArgs.add(CreatePointerCast(args[0], CGType.GetRefType(GetLLVMContext()), name: "gcwrite.agg.base"))
+        fixedArgs.add(CreatePointerCast(args[0], ArenaCGType.GetRefType(GetLLVMContext()), name: "gcwrite.agg.base"))
         fixedArgs.add(CreatePointerCast(args[1], destPtrTy, name: "gcwrite.agg.dest"))
         fixedArgs.add(CreatePointerCast(source, sourcePtrTy, name: "gcwrite.agg.source"))
         fixedArgs.add(CreateZExtOrTrunc(sizeValue, i64Type, name: "gcwrite.agg.size"))
@@ -1073,7 +1073,7 @@ extend IRBuilder2 {
         overloadedTypes.add(i64Type)
         let args = ArrayList<LLVMValueRef>()
         args.add(CreatePointerCast(dest, destPtrTy, name: "gcread.struct.dest"))
-        args.add(CreatePointerCast(baseObject, CGType.GetRefType(GetLLVMContext()), name: "gcread.struct.base"))
+        args.add(CreatePointerCast(baseObject, ArenaCGType.GetRefType(GetLLVMContext()), name: "gcread.struct.base"))
         args.add(CreatePointerCast(source, sourcePtrTy, name: "gcread.struct.source"))
         args.add(size)
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, args)
@@ -1105,7 +1105,7 @@ extend IRBuilder2 {
         overloadedTypes.add(i64Type)
         let fixedArgs = ArrayList<LLVMValueRef>()
         fixedArgs.add(CreatePointerCast(args[0], destPtrTy, name: "gcread.agg.dest"))
-        fixedArgs.add(CreatePointerCast(args[1], CGType.GetRefType(GetLLVMContext()), name: "gcread.agg.base"))
+        fixedArgs.add(CreatePointerCast(args[1], ArenaCGType.GetRefType(GetLLVMContext()), name: "gcread.agg.base"))
         fixedArgs.add(CreatePointerCast(args[2], sourcePtrTy, name: "gcread.agg.source"))
         fixedArgs.add(CreateZExtOrTrunc(args[3], i64Type, name: "gcread.agg.size"))
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, fixedArgs)

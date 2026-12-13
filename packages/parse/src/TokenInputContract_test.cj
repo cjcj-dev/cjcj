@@ -42,7 +42,7 @@ private func expectContractCoalescing(expr: Expr): Unit {
 class TokenInputContractTest {
     @TestCase
     func splitOperatorBeforeFirstPeek(): Unit {
-        let parser = ParserImpl(">>= x", DiagnosticEngine(), SourceManager(), Position(1, 1, 1), false, false)
+        let parser = Parser(">>= x", DiagnosticEngine(), SourceManager(), pos: Position(1, 1, 1))
         @Expect(parser.SeeingAny([]), false)
         @Expect(parser.lookahead.kind == TokenKind.SENTINEL, true)
         @Assert(parser.CombinedKind().getOrThrow() == TokenKind.RSHIFT_ASSIGN)

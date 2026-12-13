@@ -1,6 +1,10 @@
 package cjcj::frontend_tool
 
-import cjcj::frontend.{CHIRPackage, CompileStage, CompilerInvocation, DiagnosticEngine}
+import cjcj::chir.{ChirArenaPackage, ChirTypeArena}
+import cjcj::frontend.{CodeGenBackend, CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine,
+    WithCodeGenBackend}
+import cjcj::incremental_compilation.CachedMangleMap
+import std.collection.ArrayList
 import cjcj::option.{OutputMode, TempFileManager}
 import std.env.getVariable
 import std.fs.Directory as FSDirectory
@@ -19,11 +23,37 @@ private class RssCodegenTestInstance <: DefaultCompilerInstance {
     }
 }
 
+private class RssBackend <: CodeGenBackend {
+    let names = ArrayList<String>()
+    let failAt: String
+
+    init(failAt: String) { this.failAt = failAt }
+
+    public func EmitPackageBitcode(instance: CompilerInstance, _: Bool, _: CachedMangleMap, multiPackage: Bool): Bool {
+        @Expect(multiPackage)
+        let data = instance.chirData.getOrThrow()
+        let pkg = data.GetCurrentArenaPackage().getOrThrow()
+        @Expect(refEq(pkg, data.GetAllArenaPackages()[0]))
+        names.add(pkg.name)
+        if (pkg.name == failAt) { return false }
+        instance.ReleaseGeneratedCHIR(pkg.name)
+        return true
+    }
+
+    public func InitInProcessLLVMBackend(_: Array<String>): (Bool, String) {
+        throw IllegalStateException("unexpected initialization")
+    }
+
+    public func ReadBitcodeModuleInfo(_: String): (Bool, String, Option<String>) {
+        throw IllegalStateException("unexpected bitcode input")
+    }
+}
+
 @Test
 class CompilerRssLifetimeTest {
     @TestCase
-    func codegenRejectsMissingOrMismatchedRealChirPackages(): Unit {
-        for (clearRealPackages in [true, false]) {
+    func codegenReleasesCurrentAndPendingArenasOnFailure(): Unit {
+        for (failAt in ["rss_actual", "rss_pending"]) {
             let root = FSDirectory.createTemp(".").toString()
             try {
                 let input = root + "/input.cj"
@@ -41,22 +71,23 @@ class CompilerRssLifetimeTest {
                 try (instance = RssCodegenTestInstance(invocation)) {
                     @Assert(instance.core.Compile(stage: CompileStage.CHIR))
                     let data = instance.core.chirData.getOrThrow()
-                    @Assert(data.GetAllCHIRPackages().size, 1)
-                    @Assert(data.GetAllRealCHIRPackages().size, 1)
-                    @Assert(data.GetAllRealCHIRPackages()[0].GetName(), "rss_actual")
-                    data.AppendNewPackage(CHIRPackage("rss_pending"))
-                    if (clearRealPackages) {
-                        data.ClearRealPackages()
-                    } else {
-                        data.GetAllCHIRPackages()[0].name = "rss_expected"
-                    }
+                    @Assert(data.GetAllArenaPackages().size, 1)
+                    @Assert(data.GetCurrentArenaPackage().getOrThrow().name, "rss_actual")
+                    let pending = ChirArenaPackage(ChirTypeArena(), name: "rss_pending")
+                    data.GetAllArenaPackages().add(pending)
+                    data.SetCurrentArenaPackage(Some(pending))
 
                     let bitcodeDir = root + "/bitcode"
                     FSDirectory.create(bitcodeDir)
                     options.saveTemps = true
                     options.tempFolderPath = bitcodeDir
                     @Assert(TempFileManager.Instance().Init(options, false))
-                    @Expect(instance.RunCodegen(), false)
+                    let backend = RssBackend(failAt)
+                    WithCodeGenBackend<Unit>(Some(backend), { => @Expect(instance.RunCodegen(), false) })
+                    let expected = if (failAt == "rss_actual") { ["rss_actual"] } else { ["rss_actual", "rss_pending"] }
+                    @Expect(backend.names.toArray(), expected)
+                    @Expect(data.GetAllArenaPackages().isEmpty())
+                    @Expect(data.GetCurrentArenaPackage().isNone())
                     @Expect(instance.core.chirData.isNone())
                     @Expect(options.frontendOutputFiles.size, 0)
                     var artifactCount = 0

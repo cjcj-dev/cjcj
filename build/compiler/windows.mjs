@@ -51,10 +51,8 @@ async function windowsCxxImportLibrary(cxx, dll) {
   }
 }
 
-// Stages can link a different LLVM than the SDK running CJPM. Keep the
-// checkout usable by plain cjpm build/test after the stage finishes.
-async function windowsLinkDirectory(source, deterministic) {
-  if (!deterministic) return fs.mkdtemp(path.join(source, 'native-link-'));
+// Exclusive creation serializes workspace switches at a stable incremental path.
+async function windowsLinkDirectory(source) {
   const temp = path.join(source, '.native-link');
   try {
     await fs.mkdir(temp);
@@ -65,14 +63,36 @@ async function windowsLinkDirectory(source, deterministic) {
   return temp;
 }
 
-export async function withWindowsCompilerLinks(
-  source,
-  sdk,
-  mingw,
-  build,
-  { deterministic = false } = {},
-) {
-  const packages = path.join(source, 'packages');
+function windowsWorkspace(manifest) {
+  let foundCompiler = false;
+  const staged = manifest.replace(
+    /^\s*(?:build-|test-)?members\s*=\s*\[[^\]]*\]/gm,
+    (list) => list.replace(/(["'])(?:\.\/)?packages\/([^"']+)\1/g, (_, quote, member) => {
+      if (member === 'cjc') foundCompiler = true;
+      return quote + '.native-link/packages/' + member + quote;
+    }),
+  );
+  if (!foundCompiler) throw Error('WINDOWS_COMPILER_WORKSPACE: missing packages/cjc');
+  return staged;
+}
+
+// Exit handlers must restore synchronously. Match rmrf's retry count and
+// backoff for transient Windows file locks on either workspace switch.
+function renameWorkspace(from, to) {
+  makeWritable(from);
+  makeWritable(to);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      sync.renameSync(from, to);
+      return;
+    } catch (error) {
+      if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200 * (attempt + 1));
+    }
+  }
+}
+
+export async function withWindowsCompilerLinks(source, sdk, mingw, build, { prepareWorkspace } = {}) {
   const llvm = await compilerLlvmLibraries(sdk, sdkPlatform('windows_x86_64'));
   const sdkLibraries = new Set([
     ...llvm.map((row) => '${CANGJIE_HOME}/' + row.relative),
@@ -87,14 +107,50 @@ export async function withWindowsCompilerLinks(
   const mimallocLib = disableMimalloc ? null : await windowsMimallocImportLib(sdk);
   const winMimallocShim = path.join(source, 'runtime_shim/cjc_mimalloc_win_shim.o');
   const useWindowsMimalloc = Boolean(mimallocLib && sync.existsSync(winMimallocShim));
-  const temp = await windowsLinkDirectory(source, deterministic);
+  const workspace = path.join(source, 'cjpm.toml');
+  const mode = (await fs.stat(workspace)).mode;
+  const temp = await windowsLinkDirectory(source);
+  const packages = path.join(temp, 'packages');
+  const original = path.join(temp, 'workspace.original');
+  const overlay = path.join(temp, 'cjpm.toml');
   const changes = {};
-  const originals = [];
+  let published = false;
+  let cleaned = false;
+  const restore = () => {
+    if (cleaned) return;
+    if (published) {
+      renameWorkspace(original, workspace);
+      published = false;
+    }
+    try {
+      makeWritable(temp);
+      rmrf(temp);
+      cleaned = true;
+    } finally {
+      // The backup is a hard link, so making it writable affects the original.
+      if (!(mode & 0o200)) sync.chmodSync(workspace, mode);
+    }
+  };
+  const onSignal = (signal) => {
+    restore();
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  process.once('exit', restore);
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
   try {
+    // CJPM rejects source paths outside the module, including symlink targets.
+    await fs.cp(path.join(source, 'packages'), packages, {
+      recursive: true, preserveTimestamps: true, dereference: true,
+    });
+    // Package-relative ffi.c paths use ../../runtime_shim. Linker inputs
+    // continue to resolve from CJPM's working directory in source.
+    const shim = path.resolve(source, 'runtime_shim');
+    if (isDirectory(shim)) await fs.symlink(shim, path.join(temp, 'runtime_shim'), 'junction');
     for (const member of await fs.readdir(packages, { withFileTypes: true })) {
       if (!member.isDirectory()) continue;
       const rel = 'packages/' + member.name + '/cjpm.toml';
-      const file = path.join(source, rel);
+      const file = path.join(packages, member.name, 'cjpm.toml');
       if (!isFile(file)) continue;
       const manifest = await fs.readFile(file, 'utf8');
       const options = effectiveLinkOptions(manifest, 'windows_x86_64');
@@ -136,26 +192,30 @@ export async function withWindowsCompilerLinks(
         await fs.writeFile(response, normalized.map((arg) => '"' + arg + '"').join('\n') + '\n');
         value = '@' + rsp;
       }
-      const overlay = path.join(temp, member.name + '.toml');
-      const original = path.join(temp, member.name + '.original');
       const after = rewriteSinglePlatformLinkOption(manifest, 'windows_x86_64', (before) => {
         if (legacy) return value;
         // Keep relative shim inputs and flags in front of any linker response.
         const prefix = before.split(/\s+/).filter((arg) => !stageLibrary(arg));
         return [...prefix, value].join(' ');
       });
-      await fs.writeFile(overlay, after);
-      await fs.link(file, original);
-      await fs.rename(overlay, file);
-      originals.push([original, file]);
+      makeWritable(file);
+      await fs.writeFile(file, after);
       changes[rel] = { args: legacy ? args : [...inputs, ...args], rsp };
     }
     if (!changes['packages/cjc/cjpm.toml']) throw Error('WINDOWS_COMPILER_LINK_INPUT');
+    // Trim the staging root so release paths start at packages/<member>/src.
+    await fs.writeFile(overlay, windowsWorkspace(await fs.readFile(workspace, 'utf8')));
+    await prepareWorkspace?.(temp);
+    await fs.link(workspace, original);
+    renameWorkspace(overlay, workspace);
+    published = true;
     await build();
     return changes;
   } finally {
-    await Promise.all(originals.map(([original, file]) => fs.rename(original, file)));
-    await fs.rm(temp, { recursive: true, force: true });
+    process.off('SIGTERM', onSignal);
+    process.off('SIGINT', onSignal);
+    process.off('exit', restore);
+    restore();
   }
 }
 

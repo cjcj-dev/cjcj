@@ -10,11 +10,11 @@ public let CONFLICTED_FFI_ANNOS: Array<AnnotationKind> = [
 ]
 
 public open class FFIParserImpl {
-    public let parser: ParserImpl
+    public let parser: Parser
     private let jp: JFFIParserImpl
     private let op: OCFFIParserImpl
 
-    public init(parser: ParserImpl) {
+    public init(parser: Parser) {
         this.parser = parser
         this.jp = JFFIParserImpl(parser)
         this.op = OCFFIParserImpl(parser)

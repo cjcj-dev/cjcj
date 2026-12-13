@@ -61,7 +61,7 @@ class ArkTSAnnotationTest {
             opts.experimentalMode = true
             opts.target.env = EnvironmentType.OHOS
             let diag = DiagnosticEngine()
-            let p = ParserImpl("@" + name + suffix, diag, SourceManager(), Position(0, 1, 1), false, false)
+            let p = Parser("@" + name + suffix, diag, SourceManager())
             p.SetCompileOptions(opts)
             p.EnableCustomAnno()
             let anno = p.ParseAnnotation()

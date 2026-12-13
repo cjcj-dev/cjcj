@@ -1,7 +1,6 @@
 package cjcj::mangle
 
 import std.collection.*
-import std.env.getVariable
 import cjcj::ast.*
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, TaskQueue, TaskResult}
 
@@ -1139,29 +1138,21 @@ public open class BaseMangler {
         let workerCount = if (threadNum < work.size) { threadNum } else { work.size }
         let queue = TaskQueue(workerCount)
         let results = ArrayList<TaskResult<Unit>>(workerCount)
-        let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
         for (stride in 0..workerCount) {
             results.add(queue.AddTask<Unit>({ =>
                 // The table itself is worker-local; its contexts are read-only here.
                 let worker = BaseMangler(moduleDelimiter)
                 worker.exportIdMode = true
                 for ((name, context) in manglerCtxTable) { worker.manglerCtxTable[name] = context }
-                let id = Thread.currentThread.id
                 var groupIndex = stride
                 while (groupIndex < work.size) {
                     let group = work[groupIndex]
-                    let first = group.entries[0][0]
-                    if (trace) { eprintln("export-id-worker begin group=${first} thread=${id}") }
-                    try {
-                        for ((index, decl) in group.entries) {
-                            try { decl.exportId = worker.ComputeExportId(decl, dirty) } catch (e: Exception) {
-                                group.failedIndex = index
-                                group.error = Some(e)
-                                break
-                            }
+                    for ((index, decl) in group.entries) {
+                        try { decl.exportId = worker.ComputeExportId(decl, dirty) } catch (e: Exception) {
+                            group.failedIndex = index
+                            group.error = Some(e)
+                            break
                         }
-                    } finally {
-                        if (trace) { eprintln("export-id-worker end group=${first} thread=${id}") }
                     }
                     groupIndex += workerCount
                 }

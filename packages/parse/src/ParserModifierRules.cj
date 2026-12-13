@@ -3,8 +3,8 @@ package cjcj::parse
 import cjcj::ast.SortModifierByPos
 import std.collection.*
 
-extend ParserImpl {
-    public func CheckDeclModifiers(modifiers: ArrayList<Modifier>, scopeKind: ScopeKind, defKind: DefKind,
+extend Parser {
+    func CheckDeclModifiers(modifiers: ArrayList<Modifier>, scopeKind: ScopeKind, defKind: DefKind,
         arktsAnnotated!: Bool = false, wasmJsImported!: Bool = false): ArrayList<Attribute> {
         let attrs = ArrayList<Attribute>()
         if (ScopeKindEquals(scopeKind, ScopeKind.UNKNOWN_SCOPE)) {
@@ -89,7 +89,7 @@ extend ParserImpl {
         return attrs
     }
 
-    public func GetModifierAttr(modifier: Option<Modifier>, kind: ASTKind): Attribute {
+    func GetModifierAttr(modifier: Option<Modifier>, kind: ASTKind): Attribute {
         if (let Some(it) <- modifier) {
             if (let Some(attr) <- GetAttributeByModifier(it.modifier)) {
                 return attr

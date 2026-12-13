@@ -207,7 +207,7 @@ struct Stat {
     }
 }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "iOS"]
 @C
 struct Timespec {
     var tv_sec: Int64
@@ -219,7 +219,7 @@ struct Timespec {
     }
 }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "iOS"]
 @C
 struct Stat {
     var st_dev: Int32
@@ -267,17 +267,30 @@ struct Stat {
 foreign {
     func access(pathname: CString, mode: Int32): Int32
     func realpath(path: CString, resolvedPath: CString): CString
-    func stat(pathname: CString, statbuf: CPointer<Stat>): Int32
     func opendir(dirname: CString): CPointer<Unit>
     func closedir(dirp: CPointer<Unit>): Int32
 }
 
-@When[os == "Linux"]
-foreign {
-    func __errno_location(): CPointer<Int32>
+@When[os == "Linux" || os == "iOS" || (os == "macOS" && arch != "x86_64")]
+foreign func stat(pathname: CString, statbuf: CPointer<Stat>): Int32
+
+// On Intel macOS the plain stat symbol uses the old 32-bit inode layout.
+@When[os == "macOS" && arch == "x86_64"]
+foreign func stat64(pathname: CString, statbuf: CPointer<Stat>): Int32
+
+@When[os == "Linux" && env != "android"]
+foreign func __errno_location(): CPointer<Int32>
+
+@When[os == "Linux" && env == "android"]
+foreign func __errno(): CPointer<Int32>
+
+// StdUtils also uses this entry point to reset errno before numeric conversions.
+@When[os == "Linux" && env == "android"]
+func __errno_location(): CPointer<Int32> {
+    return unsafe { __errno() }
 }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "iOS"]
 foreign {
     func __error(): CPointer<Int32>
 }
@@ -312,6 +325,11 @@ private let S_IFDIR: UInt32 = 0x4000u32
 @When[os != "Windows"]
 private func S_ISDIR(mode: UInt32): Bool {
     return (mode & S_IFMT) == S_IFDIR
+}
+
+@When[os != "Windows"]
+func S_ISFIFO(mode: UInt32): Bool {
+    return (mode & S_IFMT) == 0x1000u32
 }
 
 @When[os == "Windows"]
@@ -426,7 +444,7 @@ private func fileModeAccessFlag(mode: FileMode): Int32 {
 }
 
 @When[os == "Linux"]
-private func currentErrno(): Int32 {
+func currentErrno(): Int32 {
     unsafe {
         let errnoPtr = __errno_location()
         if (errnoPtr.isNull()) {
@@ -436,8 +454,8 @@ private func currentErrno(): Int32 {
     }
 }
 
-@When[os == "macOS"]
-private func currentErrno(): Int32 {
+@When[os == "macOS" || os == "iOS"]
+func currentErrno(): Int32 {
     unsafe {
         let errnoPtr = __error()
         if (errnoPtr.isNull()) {
@@ -447,8 +465,8 @@ private func currentErrno(): Int32 {
     }
 }
 
-@When[os != "Linux" && os != "macOS"]
-private func currentErrno(): Int32 {
+@When[os != "Linux" && os != "macOS" && os != "iOS"]
+func currentErrno(): Int32 {
     return 0
 }
 
@@ -829,7 +847,7 @@ public class FileUtil {
         return (dwAttr & FILE_ATTRIBUTE_DIRECTORY) != 0u32
     }
 
-    @When[os == "Linux"]
+    @When[os != "Windows"]
     public static func IsDir(filePath: String): Bool {
         let noPermission = match (AccessWithResult(filePath, FileMode.FM_READ)) {
             case AccessResultType.NO_PERMISSION => true
@@ -842,43 +860,11 @@ public class FileUtil {
                     return false
                 }
                 unsafe { statbuf.value.write(Stat()) }
-                if (unsafe { stat(cPath.value, statbuf.value) } != 0) {
-                    return false
-                }
-                return S_ISDIR(unsafe { statbuf.value.read().st_mode })
-            } catch (e: Exception) {
-                return false
-            }
-        }
-        try (cPath = unsafe { LibC.mallocCString(filePath) }.asResource()) {
-            if (cPath.value.isNull()) {
-                return false
-            }
-            let dp = unsafe { opendir(cPath.value) }
-            if (!dp.isNull()) {
-                let _ = unsafe { closedir(dp) }
-                return true
-            }
-        } catch (e: Exception) {
-            return false
-        }
-        return false
-    }
-
-    @When[os == "macOS"]
-    public static func IsDir(filePath: String): Bool {
-        let noPermission = match (AccessWithResult(filePath, FileMode.FM_READ)) {
-            case AccessResultType.NO_PERMISSION => true
-            case _ => false
-        }
-        if (noPermission) {
-            try (cPath = unsafe { LibC.mallocCString(filePath) }.asResource(),
-                statbuf = LibC.malloc<Stat>().asResource()) {
-                if (cPath.value.isNull() || statbuf.value.isNull()) {
-                    return false
-                }
-                unsafe { statbuf.value.write(Stat()) }
-                if (unsafe { stat(cPath.value, statbuf.value) } != 0) {
+                @When[os == "macOS" && arch == "x86_64"]
+                let statRc = unsafe { stat64(cPath.value, statbuf.value) }
+                @When[os == "Linux" || os == "iOS" || (os == "macOS" && arch != "x86_64")]
+                let statRc = unsafe { stat(cPath.value, statbuf.value) }
+                if (statRc != 0) {
                     return false
                 }
                 return S_ISDIR(UInt32(unsafe { statbuf.value.read().st_mode }))

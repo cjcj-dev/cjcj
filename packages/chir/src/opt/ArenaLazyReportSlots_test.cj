@@ -1,0 +1,153 @@
+package cjcj::chir.opt
+
+import cjcj::chir.*
+import std.collection.*
+import std.unittest.*
+import std.unittest.testmacro.*
+import cjcj::basic.{DiagCategory, Diagnostic, DiagnosticEngine, DiagKindRefactor, DiagSeverityIndex, SourceManager}
+import cjcj::utils.OverflowStrategy
+
+// Rule findings and range reports live in per-function slots that stay empty
+// until a worker has something to keep. A package that mixes silent and
+// reporting functions must replay the same diagnostics, in the same order,
+// for every job count.
+private class LazySlotFixture {
+    let b: OptIR
+    let c: ChirTypeArena
+    let pkg: ChirArenaPackage
+    let sm = SourceManager()
+    let file: UInt32
+
+    init() {
+        b = OptIR("lazy_slots")
+        c = b.types
+        pkg = b.pkg
+        file = UInt32(sm.AddSource("lazy_slots.cj",
+            "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nv\nw\nx\n"))
+    }
+
+    func Location(line: UInt32): DebugLocation {
+        DebugLocation("lazy_slots.cj", file, Position(line, 1), Position(line, 2))
+    }
+
+    func Diag(): DiagnosticEngine {
+        let diag = DiagnosticEngine()
+        diag.SetSourceManager(sm)
+        diag.SetIsEmitter(false)
+        return diag
+    }
+
+    func Entry(name: String, args: Array<ChirTypeId>): (OptFn, OptGroup, OptBlock) {
+        let fn = b.Declare(c.GetFuncTy(args, c.GetUnitTy()), name, packageName: pkg.name)
+        let group = fn.Group()
+        let entry = group.Block()
+        return (fn, group, entry)
+    }
+
+    // OptFn `i` divides its parameter on line `i + 1`; only the odd ones divide by zero.
+    func AddDivisors(count: Int64): Unit {
+        let ty = c.GetInt64Ty()
+        for (i in 0..count) {
+            let (fn, _, block) = Entry("div${i}", [ty])
+            let divisor = block.Int(ty, if (i % 2 == 1) { 0 } else { 3 })
+            let quotient = block.Binary(ExprKind.DIV, ty, fn.Param(0), divisor, overflowStrategy: OverflowStrategy.NA)
+            block.Locate(quotient, Location(UInt32(i + 1)))
+            block.Exit()
+        }
+    }
+
+    // OptFn `i` reads a four-element VArray on line `i + 1`; only the odd ones read past the end.
+    func AddVArrayReads(count: Int64): Unit {
+        let element = c.GetInt64Ty()
+        let array = c.GetVArrayTy(element, 4u64)
+        for (i in 0..count) {
+            let (fn, _, entry) = Entry("read${i}", [array])
+            let index = entry.Int(element, if (i % 2 == 1) { 4 } else { 3 })
+            let args = [fn.Param(0), index]
+            // The pass checks plain and try intrinsics on one path; the plain form keeps each body to one block.
+            let probe = entry.emit.CreateIntrinsic(element, IntrinsicKind.VARRAY_GET, args, [], entry.id)
+            entry.Locate(probe, Location(UInt32(i + 1)))
+            entry.Exit()
+        }
+    }
+
+    func Rules(jobs: Int64): Array<Diagnostic> {
+        let arena = b.Finish()
+        let diag = Diag()
+        ArenaRulesChecking(diag).RunOnPackage(arena, jobs, reportUnused: false)
+        return diag.GetCategoryDiagnostic(DiagCategory.CHIR)
+    }
+
+    func Ranges(jobs: Int64, count: Int64): Array<Diagnostic> {
+        AddVArrayReads(count)
+        let arena = b.Finish()
+        let diag = Diag()
+        ArenaRangePropagation.RunOnPackage(arena, jobs, diag: Some(diag))
+        let reports = ArrayList<Diagnostic>()
+        for (diagnostic in diag.GetCategoryDiagnostic(DiagCategory.CHIR)) {
+            if (diagnostic.rKind == DiagKindRefactor.chir_idx_out_of_bounds) { reports.add(diagnostic) }
+        }
+        return reports.toArray()
+    }
+}
+
+@Test
+class ArenaLazyReportSlotsTest {
+    private func SameReports(serial: Array<Diagnostic>, parallel: Array<Diagnostic>, expected: Int64): Unit {
+        @Assert(serial.size, expected)
+        @Assert(parallel.size, expected)
+        for (i in 0..expected) {
+            @Expect(parallel[i].rKind == serial[i].rKind)
+            @Expect(parallel[i].mainHint.range == serial[i].mainHint.range)
+            @Expect(DiagSeverityIndex(parallel[i].diagSeverity), DiagSeverityIndex(serial[i].diagSeverity))
+            @Expect(parallel[i].mainHint.str, serial[i].mainHint.str)
+            @Expect(parallel[i].errorMessage, serial[i].errorMessage)
+        }
+    }
+
+    @TestCase
+    func sparseRuleFindingsReplayInFunctionOrder(): Unit {
+        let f = LazySlotFixture()
+        f.AddDivisors(12)
+        let serial = f.Rules(1)
+        SameReports(serial, f.Rules(4), 6)
+        SameReports(serial, f.Rules(3), 6)
+        for (k in 0..6) {
+            // CompilerDiagnosticHandler prepends each report, so the last reporting function comes first.
+            @Expect(serial[k].mainHint.range == ToRange(f.Location(UInt32(12 - 2 * k))))
+        }
+    }
+
+    @TestCase
+    func silentFunctionsLeaveNoRuleFindings(): Unit {
+        let f = LazySlotFixture()
+        let ty = f.c.GetInt64Ty()
+        for (i in 0..6) {
+            let (_, _, block) = f.Entry("quiet${i}", [ty])
+            block.Exit()
+        }
+        SameReports(f.Rules(1), f.Rules(4), 0)
+    }
+
+    @TestCase
+    func sparseRangeReportsMatchAcrossJobs(): Unit {
+        let f = LazySlotFixture()
+        let serial = f.Ranges(1, 10)
+        SameReports(serial, LazySlotFixture().Ranges(4, 10), 5)
+        SameReports(serial, LazySlotFixture().Ranges(3, 10), 5)
+        let lines = HashSet<Int64>()
+        for (report in serial) {
+            for (i in 0..10) {
+                if (report.mainHint.range == ToRange(f.Location(UInt32(i + 1)))) { lines.add(i + 1) }
+            }
+        }
+        @Expect(lines.size, 5)
+        for (line in [2, 4, 6, 8, 10]) { @Expect(lines.contains(line)) }
+    }
+
+    @TestCase
+    func inBoundsReadsLeaveNoRangeReports(): Unit {
+        let f = LazySlotFixture()
+        SameReports(f.Ranges(1, 1), LazySlotFixture().Ranges(4, 1), 0)
+    }
+}

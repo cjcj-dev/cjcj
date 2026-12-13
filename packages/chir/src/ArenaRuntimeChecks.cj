@@ -124,7 +124,7 @@ private class ArenaStaticCallConstraints {
         synchronized(reportMutex) {
             if (!roots.contains(fn)) { return }
             let current = pkg.getOrThrow()
-            var location = FunctionLocation(current, fn)
+            var location = ArenaFunctionWarningLocation(current, fn)
             var action = operation
             // CodeGen can detach the body before the deferred reports are flushed.
             let reader = if (body.isSome()) { body } else { current.GetBody(fn) }
@@ -192,19 +192,6 @@ private class ArenaStaticCallConstraints {
         return body.DecodeLocation(packedLoc)
     }
 
-    private func FunctionLocation(current: ChirArenaPackage, fn: FuncId): DebugLocation {
-        if (let Some(extra) <- current.wireMetadata.funcs.get(fn)) {
-            for (i in 0..extra.annotations.len) {
-                let row = current.wireMetadata.annotations[extra.annotations.start + i]
-                if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
-                    let warning = current.typeArena.DecodeFunctionLocation(row.bits)
-                    if (RuntimeConstraintRange(warning).isSome()) { return warning }
-                }
-            }
-        }
-        return ArenaFunctionDebugLocation(current, fn)
-    }
-
     private func Report(site: ArenaConstraintReport): Unit {
         let current = pkg ?? return
         let fn = site.fn
@@ -213,8 +200,8 @@ private class ArenaStaticCallConstraints {
         if (seen.isEmpty()) { reported[fn] = seen }
         if (!seen.add(site.expr ?? ARENA_INVALID_ID)) { return }
         let types = current.typeArena
-        let fnPos = RuntimeConstraintRange(FunctionLocation(current, fn))
-        let rootPos = RuntimeConstraintRange(FunctionLocation(current, root))
+        let fnPos = RuntimeConstraintRange(ArenaFunctionWarningLocation(current, fn))
+        let rootPos = RuntimeConstraintRange(ArenaFunctionWarningLocation(current, root))
         let exprPos = RuntimeConstraintRange(site.location)
         let annotation = if (!writeBarrier) { "NoHeapAlloc" }
             else if ((types.ReadFunction(root).attrHigh & ArenaAttr(recursiveAttr)) != 0) { "NoWriteBarrierRec" }
@@ -267,6 +254,19 @@ public class ArenaNoWriteBarrierRecChecker {
     }
 }
 
+public func ArenaFunctionWarningLocation(current: ChirArenaPackage, fn: FuncId): DebugLocation {
+    if (let Some(extra) <- current.wireMetadata.funcs.get(fn)) {
+        for (i in 0..extra.annotations.len) {
+            let row = current.wireMetadata.annotations[extra.annotations.start + i]
+            if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
+                let warning = current.typeArena.DecodeFunctionLocation(row.bits)
+                if (RuntimeConstraintRange(warning).isSome()) { return warning }
+            }
+        }
+    }
+    return ArenaFunctionDebugLocation(current, fn)
+}
+
 func RuntimeConstraintRange(loc: DebugLocation): Option<BasicRange> {
     let (valid, range) = ToRangeIfNotZero(loc)
     if (valid && range.begin.line > 0 && range.end >= range.begin) { return Some(range) }
@@ -288,4 +288,100 @@ func EmitRuntimeConstraintDiagnostic(diag: BasicDiagnosticEngine, annotation: St
     }
     diag.Diagnose(Diagnostic(true, BasicRange(), kind,
         arguments: [annotation, message + " (static call path: " + path + ")"])).Emit()
+}
+
+// Every LLVM symbol CodeGen can request only while lowering Local Mode. Each name is selected in
+// IRBuilder/OtherExprDispatcher from the same predicate that SetMemRegion used to place the region:
+// region boundaries (START_REGION/END_REGION), Type.IsLocalRegion()/IsMustLocalRegion() allocations and
+// generic copies, and ModalWrite MAYBE_LOCAL/DEMODE barriers. Ordinary heap code never requests them.
+public let LOCAL_LOWERING_SYMBOLS: Array<String> = [
+    "CJ_MCC_StartLocalRegion",
+    "CJ_MCC_EndLocalRegion",
+    "llvm.cj.malloc.local.object",
+    "llvm.cj.malloc.local.array",
+    "llvm.cj.malloc.local.array.generic",
+    "llvm.cj.alloca.local.generic",
+    "llvm.cj.assign.local.generic",
+    "llvm.cj.maybe.local.write.ref",
+    "llvm.cj.maybe.local.write.generic",
+    "llvm.cj.demode.write.ref"
+]
+
+public func IsLocalLoweringSymbol(name: String): Bool {
+    for (symbol in LOCAL_LOWERING_SYMBOLS) {
+        if (symbol == name) { return true }
+    }
+    return false
+}
+
+public const LOCAL_LOWERING_TARGET_MESSAGE: String = "local mode lowering is only supported on Linux x86_64 GNU targets"
+
+// Thrown from the emission point so no unsupported symbol ever reaches LLVMLookupIntrinsicID.
+public class LocalLoweringUnsupportedException <: Exception {
+    public init(symbol: String) {
+        super(LOCAL_LOWERING_TARGET_MESSAGE + ": codegen requested '" + symbol + "'")
+    }
+}
+
+public class LocalLoweringReport {
+    public let functionName: String
+    public let symbol: String
+    public let position: (Bool, BasicRange)
+
+    public init(functionName: String, symbol: String, position: (Bool, BasicRange)) {
+        this.functionName = functionName
+        this.symbol = symbol
+        this.position = position
+    }
+
+    public func Message(): String {
+        return LOCAL_LOWERING_TARGET_MESSAGE + ": '" + functionName + "' needs '" + symbol + "'"
+    }
+}
+
+private func CompareLocalLoweringReport(left: LocalLoweringReport, right: LocalLoweringReport): Ordering {
+    let l = left.position[1].begin
+    let r = right.position[1].begin
+    if (l.fileID != r.fileID) { return if (l.fileID < r.fileID) { Ordering.LT } else { Ordering.GT } }
+    if (l.line != r.line) { return if (l.line < r.line) { Ordering.LT } else { Ordering.GT } }
+    if (l.column != r.column) { return if (l.column < r.column) { Ordering.LT } else { Ordering.GT } }
+    if (left.functionName != right.functionName) {
+        return if (left.functionName < right.functionName) { Ordering.LT } else { Ordering.GT }
+    }
+    if (left.symbol != right.symbol) { return if (left.symbol < right.symbol) { Ordering.LT } else { Ordering.GT } }
+    return Ordering.EQ
+}
+
+// Target capability gate consulted by CodeGen at the exact point a Local Mode symbol is requested.
+// It therefore covers exactly the declarations, instantiations and imported bodies that CHIR handed
+// to CodeGen, with no AST-side approximation of SetMemRegion or FaithfulAST2CHIR selection.
+public class LocalLoweringTargetChecker {
+    private let supported: Bool
+    private let reportMutex: Mutex = Mutex()
+    private let reports: ArrayList<LocalLoweringReport> = ArrayList<LocalLoweringReport>()
+
+    public init(supported: Bool) {
+        this.supported = supported
+    }
+
+    public func IsSupported(): Bool { return supported }
+
+    public func CheckAt(symbol: String, name: String, location: Option<DebugLocation>,
+        warning: Option<DebugLocation>, fallback: () -> (Bool, BasicRange)): Unit {
+        if (supported || !IsLocalLoweringSymbol(symbol)) { return }
+        var position = (false, BasicRange())
+        if (let Some(loc) <- warning) { position = ToRangeIfNotZero(loc) }
+        if (!position[0] && let Some(loc) <- location) { position = ToRangeIfNotZero(loc) }
+        if (!position[0]) { position = fallback() }
+        synchronized(reportMutex) {
+            reports.add(LocalLoweringReport(name, symbol, position))
+        }
+        throw LocalLoweringUnsupportedException(symbol)
+    }
+
+    public func GetReports(): ArrayList<LocalLoweringReport> {
+        let sorted = synchronized(reportMutex) { ArrayList<LocalLoweringReport>(reports) }
+        sort(sorted, by: CompareLocalLoweringReport, stable: true)
+        return sorted
+    }
 }

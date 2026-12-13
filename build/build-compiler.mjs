@@ -620,7 +620,7 @@ async function assembleStage(options, crossSdk) {
       run(process.execPath, [source + '/runtime_shim/build_shim.mjs'], { cwd: source, env });
       if (options.version) await injectVersion(source, options.version);
     }
-    await prepareTrimpath(source);
+    if (!win) await prepareTrimpath(source);
     let cjpm = path.join(host, 'tools/bin/cjpm' + hostExe);
     let cjpmStageDir = null;
     let cjpmEnv = cjpmBuildEnvironment(
@@ -660,11 +660,11 @@ async function assembleStage(options, crossSdk) {
       ),
     );
     try {
-      if (win)
+      if (win) {
         await withWindowsCompilerLinks(source, native, mingw, build, {
-          deterministic: incremental,
+          prepareWorkspace: prepareTrimpath,
         });
-      else
+      } else {
         await withUnixCompilerRpath(
           source,
           pkg,
@@ -673,6 +673,7 @@ async function assembleStage(options, crossSdk) {
           { seed, host, native, darwinSdk },
           build,
         );
+      }
     } finally {
       if (cjpmStageDir) rmrf(cjpmStageDir);
     }
@@ -685,8 +686,13 @@ async function assembleStage(options, crossSdk) {
     if (link) await fs.rm(link, { force: true });
     for (const [rel, before] of saved) {
       const file = path.join(source, rel);
-      if (before === null) await fs.rm(file, { force: true });
-      else await fs.writeFile(file, before);
+      if (before === null) {
+        await fs.rm(file, { force: true });
+        continue;
+      }
+      // Windows staging already restored the original, possibly read-only, manifest.
+      if (win && isFile(file) && (await fs.readFile(file)).equals(before)) continue;
+      await fs.writeFile(file, before);
     }
   }
   const product = await resolveProductBinary(release + '/bin', options.stage, { windows: win });

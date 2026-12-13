@@ -1,6 +1,8 @@
 package cjcj::codegen
 
 foreign {
+    func LLVMContextSetDiagnosticHandler(context: LLVMContextRef,
+        handler: CFunc<(CPointer<Unit>, CPointer<Unit>) -> Unit>, data: CPointer<Unit>): Unit
     func LLVMCreateMemoryBufferWithContentsOfFile(path: CString, outMemBuf: CPointer<LLVMMemoryBufferRef>,
         outMessage: CPointer<CString>): Int32
     func LLVMCreateMemoryBufferWithMemoryRange(inputData: CString, inputDataLength: UIntNative, bufferName: CString,
@@ -320,6 +322,32 @@ public func LLVMParseIRFile(context: LLVMContextHandle, path: String, name!: Str
         return parseResult
     }
     return LLVMModuleParseResult("failed to open LLVM memory buffer: " + path)
+}
+
+// LLVM's default error handler exits on invalid bitcode. The driver reports
+// the parse failure with the input path using the parser's return status.
+@C
+private func IgnoreBitcodeDiagnostic(_: CPointer<Unit>, _: CPointer<Unit>): Unit {}
+
+// A missing source name after a successful open signals a parse failure to the driver.
+public func ReadBitcodeSourceFileName(bcPath: String): (Bool, String, Option<String>) {
+    try {
+        let opened = LLVMCreateMemoryBufferFromFileChecked(bcPath)
+        if (!opened.ok) { return (false, opened.message, None) }
+        var sourceName: Option<String> = None
+        try (buffer = opened.buffer.getOrThrow(), context = LLVMContextHandle.Create()) {
+            unsafe { LLVMContextSetDiagnosticHandler(context.raw, IgnoreBitcodeDiagnostic, CPointer<Unit>()) }
+            let parsed = LLVMParseBitcodeModule(context, buffer)
+            if (!parsed.ok) { return (true, "", None) }
+            try (module = parsed.module, len = LibC.malloc<UIntNative>().asResource()) {
+                let name = unsafe { LLVMGetSourceFileName(module.raw, len.value) }
+                sourceName = LLVMCStringToString(name, unsafe { len.value.read() })
+            }
+        }
+        return (true, "", sourceName)
+    } catch (_: Exception) {
+        return (true, "", None)
+    }
 }
 
 public func LLVMParseBitcodeFile(context: LLVMContextHandle, path: String,

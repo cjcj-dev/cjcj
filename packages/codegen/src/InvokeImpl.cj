@@ -22,9 +22,8 @@ private func GenerateInvoke(irBuilder: IRBuilder2, invoke: ArenaExpr): LLVMValue
     let objectRawValue = cgMod.GetMappedCGValue(invoke.Operand(1)).GetRawValue()
     let objectType = DeRef(invoke.Operand(1).GetType().getOrThrow())
     let instTypeArgs = invoke.GetInstantiatedTypeArgs()
-    let typeExtra = TypeExtraInfo(0u32, true, false, true, instTypeArgs)
-    let concreteFuncType =
-        (CGType.GetOrCreate(cgMod, invoke.GetMethodType(), extraInfo: typeExtra) as CGFunctionType).getOrThrow()
+    let concreteFuncType = cgMod.BuildCallSignature(invoke.GetMethodType(),
+        instantiatedCount: instTypeArgs.size, isMethod: true)
     let rawFuncPtr = if (IsAutoEnvType(objectType)) {
         GenerateFuncPtrForAutoEnv(irBuilder, invoke)
     } else {
@@ -33,7 +32,7 @@ private func GenerateInvoke(irBuilder: IRBuilder2, invoke: ArenaExpr): LLVMValue
             outerTypeInfoArgNeeded: concreteFuncType.IsMethodType())
     }
     let typedFuncPtr = irBuilder.CreateBitCast(rawFuncPtr,
-        unsafe { LLVMPointerType(concreteFuncType.GetLLVMFunctionType(), 0u32) })
+        unsafe { LLVMPointerType(concreteFuncType.LLVMType(), 0u32) })
     let result = irBuilder.CreateCallOrInvokeWithMethodTypeInfo(concreteFuncType, typedFuncPtr, argValues,
         None, instTypeArgs)
     CJC_ASSERT(!irBuilder.HasFusedOuterTypeInfo())
@@ -52,7 +51,7 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
         irBuilder.CreateBr(prepForVirtualCallBB)
         irBuilder.SetInsertPoint(prepForVirtualCallBB)
     }
-    let introType = (invokeExpr.GetOuterType(cgCtx.GetCHIRBuilder()) as ClassType).getOrThrow()
+    let introType = invokeExpr.GetOuterType(cgCtx.declarations)
     let introTi = irBuilder.CreateTypeInfo(introType)
     let vtableOffset = invokeExpr.InvokeMethodOffset()
     let idxOfVFunc = irBuilder.GetInt64(Int64(vtableOffset))
@@ -78,7 +77,7 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
         let rawPtr = irBuilder.CallIntrinsicGetVTableFunc(thisTI, irBuilder.GetInt64(vtableSizeOfIntroType - 1),
             idxOfVFunc, introTi)
         LLVMSetInstructionMetadata(irBuilder.GetLLVMContext(), rawPtr, "IntroType",
-            LLVMCreateMDTupleFromString(irBuilder.GetLLVMContext(), GetTypeQualifiedName(introType)))
+            LLVMCreateMDTupleFromString(irBuilder.GetLLVMContext(), ArenaQualifiedName(introType)))
         lookupCall = rawPtr
         rawPtr
     }
@@ -105,7 +104,7 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
 // AutoEnv receivers and LICM-prepared sites keep the original two lookups.
 // Each execution still performs its own runtime lookup; nothing is cached.
 private func CanFuseOuterTypeInfoLookup(irBuilder: IRBuilder2, invokeExpr: ArenaExpr,
-    introType: ClassType): Bool {
+    introType: ArenaTypeRef): Bool {
     if (!invokeExpr.state.prepForVirtualCallBB.isNull()) {
         return false
     }
@@ -166,14 +165,14 @@ private func GenIRToUnboxResult(irBuilder: IRBuilder2, thisValue: LLVMValueRef, 
     irBuilder.SetInsertPoint(handleEndBB)
 }
 
-private func GetVTableSizeOf(ownerTy: Type): Int64 {
-    if (let Some(classTy) <- (ownerTy.StripAllRefs() as ClassType)) {
+private func GetVTableSizeOf(ownerTy: ArenaTypeRef): Int64 {
+    if (let Some(classTy) <- (ownerTy.StripAllRefs().AsClassType())) {
         let classDef = classTy.GetClassDef()
         if (classDef.IsInterface()) {
             return 0
         }
         var count: Int64 = 0
-        var current: Option<ClassDef> = classDef
+        var current: Option<ArenaDefinition> = classDef
         while (let Some(def) <- current) {
             count++
             current = def.GetSuperClassDef()
@@ -195,11 +194,10 @@ private func GenerateInvokeStatic(irBuilder: IRBuilder2, invokeStatic: ArenaExpr
     let thisTI = cgMod.GetMappedCGValue(invokeStatic.Operand(1)).GetRawValue()
     let rawFuncPtr = GenerateFuncPtrForNonAutoEnv(irBuilder, thisTI, invokeStatic)
     let instTypeArgs = invokeStatic.GetInstantiatedTypeArgs()
-    let typeExtra = TypeExtraInfo(0u32, true, true, false, instTypeArgs)
-    let concreteFuncType =
-        (CGType.GetOrCreate(cgMod, invokeStatic.GetMethodType(), extraInfo: typeExtra) as CGFunctionType).getOrThrow()
+    let concreteFuncType = cgMod.BuildCallSignature(invokeStatic.GetMethodType(),
+        instantiatedCount: instTypeArgs.size, isMethod: true, isStatic: true)
     let typedFuncPtr = irBuilder.CreateBitCast(rawFuncPtr,
-        unsafe { LLVMPointerType(concreteFuncType.GetLLVMFunctionType(), 0u32) })
+        unsafe { LLVMPointerType(concreteFuncType.LLVMType(), 0u32) })
     return irBuilder.CreateCallOrInvokeWithMethodTypeInfo(concreteFuncType, typedFuncPtr, argValues, None,
         instTypeArgs, thisTypeInfoArg: Some(thisTI))
 }

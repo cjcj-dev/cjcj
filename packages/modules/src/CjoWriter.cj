@@ -5,7 +5,6 @@ import cjcj::basic.CANGJIE_VERSION
 import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset}
 import cjcj::option.OptimizationLevel
 import cjcj::utils.{MAIN_INVOKE, CJC_ASSERT, InternalError, FileUtil}
-import std.env.getVariable
 import cjcj::mangle.BaseMangler as RealBaseMangler
 import std.collection.*
 import std.sort.*
@@ -476,11 +475,7 @@ extend ASTWriter {
         builder.AddOffset(0, version)
         let root = builder.EndTable()
         builder.Finish(root, CJO_FILE_IDENTIFIER)
-        let data = builder.GetBufferArray()
-        if ((debugOption || getVariable("CJCJ_VERIFY_CJO") == Some("1")) && !VerifySemaTyContracts(data)) {
-            throw IllegalStateException("serialized CJO violates the SemaTy kind/info union contract")
-        }
-        return data
+        return builder.GetBufferArray()
     }
 
     // ASTWriter.cpp:907-930 ASTWriterImpl::SaveFileInfo.

@@ -5,12 +5,12 @@ import cjcj::ast.MemberAccess as AstMemberAccess
 import cjcj::ast.RefExpr as AstRefExpr
 import cjcj::utils.CJC_ASSERT
 
-extend ParserImpl {
+extend Parser {
     public func ParsePattern(): Pattern {
         return ParsePattern(ArrayList<Attribute>(), false, false)
     }
 
-    public func ParsePattern(attributes: ArrayList<Attribute>, isVar: Bool, inDecl: Bool): Pattern {
+    func ParsePattern(attributes: ArrayList<Attribute>, isVar: Bool, inDecl: Bool): Pattern {
         if (SeeingAny([TokenKind.BOOL_LITERAL, TokenKind.INTEGER_LITERAL, TokenKind.RUNE_BYTE_LITERAL,
             TokenKind.STRING_LITERAL, TokenKind.MULTILINE_STRING, TokenKind.MULTILINE_RAW_STRING, TokenKind.SUB,
             TokenKind.RUNE_LITERAL, TokenKind.FLOAT_LITERAL]) || Seeing([TokenKind.LPAREN, TokenKind.RPAREN])) {
@@ -37,7 +37,7 @@ extend ParserImpl {
         return InvalidPattern(token.Begin())
     }
 
-    public func ParseConstPattern(): ConstPattern {
+    func ParseConstPattern(): ConstPattern {
         let constPat = ConstPattern()
         constPat.begin = PeekView().Begin()
         constPat.literal = if (Seeing([TokenKind.LPAREN, TokenKind.RPAREN])) {
@@ -62,7 +62,7 @@ extend ParserImpl {
         return LitConstExpr(LitConstKind.UNIT, Token(TokenKind.UNIT_LITERAL, "()", left.Begin(), right.End()))
     }
 
-    public func ParseTypePattern(begin: Position): TypePattern {
+    func ParseTypePattern(begin: Position): TypePattern {
         let typePat = TypePattern()
         typePat.pattern = WildcardPattern(begin)
         typePat.colonPos = lastView.Begin()
@@ -72,7 +72,7 @@ extend ParserImpl {
         return typePat
     }
 
-    public func ParseTypePatternOrVarOrEnumPattern(
+    func ParseTypePatternOrVarOrEnumPattern(
         attributes: ArrayList<Attribute>,
         isVar: Bool,
         inDecl: Bool
@@ -96,7 +96,7 @@ extend ParserImpl {
         return ParseVarOrEnumPattern(identifier)
     }
 
-    public func ParseVarPattern(
+    func ParseVarPattern(
         attributes: ArrayList<Attribute>,
         identifier: SrcIdentifier,
         begin: Position,
@@ -113,14 +113,14 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseVarOrEnumPattern(identifier: SrcIdentifier): VarOrEnumPattern {
+    func ParseVarOrEnumPattern(identifier: SrcIdentifier): VarOrEnumPattern {
         let varOrEnum = VarOrEnumPattern(identifier)
         varOrEnum.begin = identifier.Begin()
         varOrEnum.end = identifier.End()
         return varOrEnum
     }
 
-    public func ParseEnumPattern(attributes: ArrayList<Attribute>, isVar: Bool, inDecl: Bool): EnumPattern {
+    func ParseEnumPattern(attributes: ArrayList<Attribute>, isVar: Bool, inDecl: Bool): EnumPattern {
         let enumPat = EnumPattern()
         var constructor = ParseAtom()
         while (Skip(TokenKind.DOT)) {
@@ -188,7 +188,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseTuplePattern(isEnumPatternParams: Bool, attributes: ArrayList<Attribute>, isVar: Bool, inDecl: Bool): TuplePattern {
+    func ParseTuplePattern(isEnumPatternParams: Bool, attributes: ArrayList<Attribute>, isVar: Bool, inDecl: Bool): TuplePattern {
         let tuple = TuplePattern()
         tuple.leftParenPos = ExpectView(TokenKind.LPAREN, "expected '('").Begin()
         tuple.leftBracePos = tuple.leftParenPos

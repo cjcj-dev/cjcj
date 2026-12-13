@@ -1,8 +1,8 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.*
+import cjcj::chir.{Attribute, ChirArenaPackage, INVALID_LOCATION}
+import cjcj::chir.opt.ArenaCFFIFuncWrapper
 import cjcj::option.{ArchType, GlobalOptions, OSType, OutputMode, TripleInfo}
 import cjcj::utils.CFFI_FUNC_SUFFIX
 import std.collection.ArrayList
@@ -10,65 +10,79 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 private class WasmCABIFixture {
-    let c = CHIRContext()
-    let b: CHIRBuilder
-    let pkg: Package
-
-    init() {
-        b = CHIRBuilder(c)
-        pkg = b.CreatePackage("wasm_abi")
-    }
+    let c = CGFixture("wasm_abi")
+    prop pkg: ChirArenaPackage { get() { c.pkg } }
 
     func Module(mode!: OutputMode = OutputMode.SHARED_LIB, arch!: ArchType = ArchType.WASM32,
-        arena!: Option<ChirArenaPackage> = None): CGModule {
+        os!: OSType = OSType.LINUX): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = arch
-        options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
+        options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { os }
         options.outputMode = mode
-        let context = TestCodeGenContext(CHIRData(c, pkg), options, false, DiagnosticEngine(), arenaPackage: arena)
+        let context = TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine())
         let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
         context.AddCGModule(module)
         return module
     }
 
-    func Signature(params: Array<Type>, result: Type): FuncType {
-        return c.GetFuncTy(ArrayList<Type>(params), result, isCFunc: true)
+    func Signature(params: Array<ArenaTypeRef>, result: ArenaTypeRef): ArenaTypeRef {
+        return c.GetFuncTy(ArrayList<ArenaTypeRef>(params), result, isCFunc: true)
     }
 
-    func Record(name: String, fields: Array<Type>, alignment!: Option<Int64> = None): StructType {
-        let def = b.CreateStructDef(pkg.GetName(), name)
-        def.SetCStruct(true)
-        def.SetAlignment(alignment)
-        pkg.AddStruct(def)
-        let ty = c.GetStructTy(def, ArrayList<Type>())
+    func Record(name: String, fields: Array<ArenaTypeRef>, alignment!: Option<Int64> = None): ArenaTypeRef {
+        let def = c.CreateStructDef(pkg.name, name)
+        var row = def.row
+        row.isCStruct = true
+        row.hasAlignment = alignment.isSome()
+        row.alignment = alignment ?? 0
+        pkg.typeArena.SetDefinition(def.id, row)
+        pkg.definitions.add(def.id)
+        let ty = c.GetStructTy(def, ArrayList<ArenaTypeRef>())
         def.SetType(ty)
         for (index in 0..fields.size) {
-            def.AddInstanceVar(MemberVarInfo("field" + index.toString(), fields[index]))
+            def.AddField("field" + index.toString(), fields[index])
         }
         return ty
     }
 
-    func Declare(name: String, sig: FuncType): Function {
-        let fn = b.CreateFunction(sig, name, srcCodeIdentifier: name, packageName: pkg.GetName())
+    func Declare(name: String, sig: ArenaTypeRef): ArenaFunction {
+        let fn = c.CreateFunction(sig, name, srcCodeIdentifier: name, packageName: pkg.name)
         fn.EnableAttr(Attribute.FOREIGN)
-        fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
         return fn
     }
 
-    func Entry(fn: Function): Block {
-        let group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let entry = b.CreateBlock(group)
-        group.SetEntryBlock(entry)
+    func Entry(fn: ArenaFunction): CGBlock {
+        let group = CGGroup(fn)
+        let entry = group.Block()
         return entry
     }
 
-    func UnitFunction(name: String, sourceName: String, sig: FuncType): Function {
-        let fn = b.CreateFunction(sig, name, srcCodeIdentifier: sourceName, packageName: pkg.GetName())
-        fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+    func RoundTrip(name: String, ty: ArenaTypeRef): Array<ArenaFunction> {
+        let sig = Signature([ty], ty)
+        let id = c.CreateFunction(sig, name)
+        let param = id.Param(ty, INVALID_LOCATION)
+        let entry = Entry(id)
+        let ret = entry.Allocate(c.GetRefTy(ty), ty)
+        ret.ReturnSlot()
+        entry.Store(param, ret)
+        entry.Exit()
+
+        let caller = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([sig, ty]), c.GetUnitTy()), "call_" + name)
+        let callback = caller.Param(sig, INVALID_LOCATION)
+        let arg = caller.Param(ty, INVALID_LOCATION)
+        let body = Entry(caller)
+        let args = [arg]
+        body.Apply(ty, id, args: args)
+        body.Apply(ty, callback, args: args)
+        body.Exit()
+        return [id, caller]
+    }
+
+    func UnitFunction(name: String, sourceName: String, sig: ArenaTypeRef): ArenaFunction {
+        let fn = c.CreateFunction(sig, name, srcCodeIdentifier: sourceName, packageName: pkg.name)
         let entry = Entry(fn)
-        entry.AppendTerminator(b.CreateExit(None, entry))
+        entry.Exit()
         return fn
     }
 }
@@ -88,7 +102,7 @@ class WasmCABITest {
         let f = WasmCABIFixture()
         let c = f.c
         let pointer = c.GetCPointerTy(c.GetInt32Ty())
-        let scalars: Array<(String, Type, String, String)> = [
+        let scalars: Array<(String, ArenaTypeRef, String, String)> = [
             ("bool", c.GetBoolTy(), "i1", "zeroext"),
             ("i8", c.GetInt8Ty(), "i8", "signext"), ("u8", c.GetUInt8Ty(), "i8", "zeroext"),
             ("i16", c.GetInt16Ty(), "i16", "signext"), ("u16", c.GetUInt16Ty(), "i16", "zeroext"),
@@ -97,7 +111,7 @@ class WasmCABITest {
             ("f32", c.GetFloat32Ty(), "float", ""), ("f64", c.GetFloat64Ty(), "double", ""),
             ("ptr", pointer, "ptr", "")
         ]
-        let declarations = ArrayList<Function>()
+        let declarations = ArrayList<ArenaFunction>()
         for ((name, ty, _, _) in scalars) {
             declarations.add(f.Declare("scalar_" + name, f.Signature([ty], ty)))
         }
@@ -132,14 +146,14 @@ class WasmCABITest {
         let pointer = c.GetCPointerTy(c.GetInt32Ty())
         let floating = f.Record("FloatLeaf", [c.GetFloat64Ty()])
         let nested = f.Record("Nested", [floating])
-        let examples: Array<(String, Type, Type)> = [
+        let examples: Array<(String, ArenaTypeRef, ArenaTypeRef)> = [
             ("narrow", f.Record("Narrow", [c.GetInt8Ty()]), c.GetInt8Ty()),
             ("pointer", f.Record("Pointer", [pointer]), pointer),
             ("floating", floating, c.GetFloat64Ty()),
             ("nested", nested, c.GetFloat64Ty()),
             ("array", f.Record("ArrayLeaf", [c.GetVArrayTy(c.GetUInt16Ty(), 1u64)]), c.GetUInt16Ty())
         ]
-        let declarations = ArrayList<Function>()
+        let declarations = ArrayList<ArenaFunction>()
         for ((name, record, _) in examples) {
             declarations.add(f.Declare("singleton_" + name, f.Signature([record], record)))
         }
@@ -148,7 +162,7 @@ class WasmCABITest {
             for (index in 0..examples.size) {
                 let (_, _, scalar) = examples[index]
                 let raw = module.GetOrInsertCGFunction(declarations[index]).GetRawFunction()
-                let ty = CGType.GetOrCreate(module, scalar).GetLLVMType()
+                let ty = module.GetArenaCGType(scalar).GetLLVMType()
                 @Assert(unsafe { LLVMCountParams(raw) }, 1u32)
                 @Expect(SameLLVMType(unsafe { LLVMGetReturnType(LLVMGlobalGetValueType(raw)) }, ty))
                 @Expect(SameLLVMType(unsafe { LLVMTypeOf(LLVMGetParam(raw, 0u32)) }, ty))
@@ -165,12 +179,12 @@ class WasmCABITest {
         let f = WasmCABIFixture()
         let c = f.c
         let empty = f.Record("Empty", [])
-        let records: Array<(String, Type, UInt64)> = [
+        let records: Array<(String, ArenaTypeRef, UInt64)> = [
             ("pair", f.Record("Pair", [c.GetFloat32Ty(), c.GetFloat32Ty()]), 4u64),
             ("large", f.Record("Large", [c.GetInt64Ty(), c.GetInt64Ty(), c.GetInt64Ty()]), 8u64),
             ("aligned", f.Record("Aligned", [c.GetInt32Ty()], alignment: Some(16)), 16u64)
         ]
-        let declarations = ArrayList<Function>()
+        let declarations = ArrayList<ArenaFunction>()
         for ((name, record, _) in records) {
             declarations.add(f.Declare("aggregate_" + name, f.Signature([empty, record, c.GetUInt16Ty()], record)))
         }
@@ -179,7 +193,7 @@ class WasmCABITest {
             for (index in 0..records.size) {
                 let (_, record, alignment) = records[index]
                 let raw = module.GetOrInsertCGFunction(declarations[index]).GetRawFunction()
-                let layout = CGType.GetOrCreate(module, record).GetLLVMType()
+                let layout = module.GetArenaCGType(record).GetLLVMType()
                 @Expect(unsafe { LLVMGetTypeKind(LLVMGetReturnType(LLVMGlobalGetValueType(raw))) }, 0)
                 @Expect(unsafe { LLVMCountParams(raw) }, 3u32)
                 @Expect(GetTypeAttributeValueAtIndex(raw, 1u32, "sret").map({ t => t.toUIntNative() }),
@@ -218,29 +232,9 @@ class WasmCABITest {
         let c = f.c
         let singleton = f.Record("SinglePtr", [c.GetCPointerTy(c.GetInt32Ty())])
         let pair = f.Record("Pair", [c.GetFloat32Ty(), c.GetFloat32Ty()])
-        let functions = ArrayList<Function>()
+        let functions = ArrayList<ArenaFunction>()
         for ((name, ty) in [("single_ptr", singleton), ("pair", pair)]) {
-            let sig = f.Signature([ty], ty)
-            let id = f.b.CreateFunction(sig, name)
-            let param = f.b.CreateParameter(ty, INVALID_LOCATION, id)
-            let entry = f.Entry(id)
-            let slot = f.b.CreateAllocate(c.GetRefTy(ty), ty, entry)
-            let ret = slot.GetResult().getOrThrow()
-            id.SetReturnValue(ret)
-            entry.AppendNonTerminatorExpression(slot)
-            entry.AppendNonTerminatorExpression(f.b.CreateStore(param, ret, entry))
-            entry.AppendTerminator(f.b.CreateExit(None, entry))
-            functions.add(id)
-
-            let caller = f.b.CreateFunction(c.GetFuncTy(ArrayList<Type>([sig, ty]), c.GetUnitTy()), "call_" + name)
-            let callback = f.b.CreateParameter(sig, INVALID_LOCATION, caller)
-            let arg = f.b.CreateParameter(ty, INVALID_LOCATION, caller)
-            let body = f.Entry(caller)
-            let args = FuncCallContext(args: ArrayList<Value>([arg]))
-            body.AppendNonTerminatorExpression(f.b.CreateApply(ty, id, args, body))
-            body.AppendNonTerminatorExpression(f.b.CreateApply(ty, callback, args, body))
-            body.AppendTerminator(f.b.CreateExit(None, body))
-            functions.add(caller)
+            for (fn in f.RoundTrip(name, ty)) { functions.add(fn) }
         }
         let module = f.Module()
         try {
@@ -251,6 +245,29 @@ class WasmCABITest {
             @Expect(pairCalls.size, 3)
             for (line in pairCalls) { @Expect(line.contains("byval(")) }
         } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+    }
+
+    @TestCase
+    func recordDefinitionsAndCallsUseTargetCoercions(): Unit {
+        for ((arch, os, result) in [
+            (ArchType.X86_64, OSType.LINUX, "{ i64, i64 }"),
+            (ArchType.X86_64, OSType.WINDOWS, "void"),
+            (ArchType.AARCH64, OSType.LINUX, "[2 x i64]"),
+            (ArchType.AARCH64, OSType.DARWIN, "[2 x i64]"),
+            (ArchType.ARM32, OSType.LINUX, "void"),
+            (ArchType.WASM32, OSType.WASI, "void")]) {
+            let f = WasmCABIFixture()
+            let pair = f.Record("Words", [f.c.GetInt64Ty(), f.c.GetInt64Ty()])
+            let functions = f.RoundTrip("words", pair)
+            let module = f.Module(arch: arch, os: os)
+            try {
+                for (fn in functions) { EmitFunctionIR(module, fn) }
+                let ir = VerifyWasmABIIR(module)
+                @Expect(ir.contains("call " + result + " @words("))
+                @Expect(ir.contains("call " + result + " @wrapper."))
+                if (os == OSType.WINDOWS) { @Expect(ir.contains("arg.copy")) }
+            } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+        }
     }
 
     @TestCase
@@ -267,13 +284,12 @@ class WasmCABITest {
             privateFn.EnableAttr(Attribute.PRIVATE)
             let foreignDecl = f.Declare("reactor_foreign", sig)
             let managed = f.UnitFunction("reactor_managed", "reactor_managed",
-                f.c.GetFuncTy(ArrayList<Type>(), f.c.GetUnitTy()))
-            let arena = ChirArenaPackage.BuildFromLegacyPackage(f.pkg)
-            ArenaCFFIFuncWrapper().RunOnPackage(arena, declarations: Some(f.pkg))
-            SyncArenaDeclarationsToColdPackage(arena, f.pkg, f.b)
-            let publicEntry = f.pkg.TryGetGlobalFunc("@" + publicName).getOrThrow()
-            let privateEntry = f.pkg.TryGetGlobalFunc("@" + f.pkg.GetName() + ":" + privateName).getOrThrow()
-            let module = f.Module(mode: mode, arch: arch, arena: Some(arena))
+                f.c.GetFuncTy(ArrayList<ArenaTypeRef>(), f.c.GetUnitTy()))
+            let arena = FrozenPackage(f.pkg)
+            ArenaCFFIFuncWrapper().RunOnPackage(arena)
+            let publicEntry = f.c.FindFunction("@" + publicName)
+            let privateEntry = f.c.FindFunction("@" + f.pkg.name + ":" + privateName)
+            let module = f.Module(mode: mode, arch: arch)
             try {
                 @Assert(publicEntry.IsCFFIWrapper() && privateEntry.IsCFFIWrapper())
                 let entry = EmitFunctionIR(module, publicEntry).getOrThrow().GetRawFunction()

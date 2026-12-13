@@ -27,9 +27,9 @@ sha256sum "$sdk/bin/cjc" "$sdk/tools/bin/cjpm" \
     "$sdk/runtime/lib/linux_x86_64_cjnative/libboundscheck.so" \
     "$sdk/third_party/llvm/lib/libLLVM-15.so" \
     "$source_dir/runtime_shim/cjselfhost_llvmshim.o" > "$evidence_dir/inputs.sha256"
-sha256sum "$source_dir/packages/chir/src/BCHIRLinker.cj" \
-    "$source_dir/packages/chir/src/BCHIR.cj" \
-    "$source_dir/packages/chir/src/BCHIRLinker_test.cj" > "$evidence_dir/source.sha256"
+sha256sum "$source_dir/packages/chir/src/bchir/BCHIRLinker.cj" \
+    "$source_dir/packages/chir/src/bchir/BCHIR.cj" \
+    "$source_dir/packages/chir/src/bchir/BCHIRLinker_test.cj" > "$evidence_dir/source.sha256"
 printf 'cores=%s filter=%s flags=-g -i --member=packages/chir\n' "$cores" "$test_filter" > "$evidence_dir/recipe.txt"
 date -Ins > "$evidence_dir/build.before"
 uptime > "$evidence_dir/uptime.before"
@@ -43,7 +43,7 @@ set -e
 printf '%s\n' "$rc" > "$evidence_dir/test.rc"
 date -Ins > "$evidence_dir/build.after"
 uptime > "$evidence_dir/uptime.after"
-test_elf=$target_dir/debug/unittest_bin/chir@cjcj
+test_elf=$target_dir/debug/unittest_bin/chir.bchir@cjcj
 if [[ -f "$test_elf" ]]; then
     cp -p "$test_elf" "$evidence_dir/chir-test"
     sha256sum "$evidence_dir/chir-test" > "$evidence_dir/test.sha256"

@@ -2,7 +2,8 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.*
+import cjcj::chir.{ARENA_INVALID_ID, Attribute, CHIRMode, ChirArenaPackage, DebugLocation, FuncKind,
+    INVALID_LOCATION, ModalInfo}
 import cjcj::option.{ArchType, GlobalOptions, LTOMode, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
 import std.collection.*
 import std.unittest.*
@@ -10,20 +11,21 @@ import std.unittest.testmacro.*
 @Test
 
 public class PerfWave1CodeGenTest {
-    private func FixtureState(builder: CHIRBuilder, fn: Function): ArenaEmitState {
-        let pkg = builder.context.GetCurPackage().getOrThrow()
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
-        let reader = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
-        return ArenaEmitState(reader, fn, ArenaCodeGenSymbols(arena, pkg, builder.context))
+    private func FixtureState(builder: ArenaCGDeclarations, fn: ArenaFunction): ArenaEmitState {
+        let pkg = builder.pkg
+        let arena = FrozenPackage(pkg)
+        let reader = arena.GetBody(fn.id).getOrThrow()
+        let decls = ArenaCGDeclarations(arena)
+        return ArenaEmitState(reader, decls.FunctionReference(reader.FunctionId()), decls)
     }
 
-    private func NewModule(builder: CHIRBuilder, pkgName!: String = "perf_wave1_cg"): CGModule {
+    private func NewModule(builder: ArenaCGDeclarations): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
-        let data = CHIRData(builder.context, builder.CreatePackage(pkgName))
-        return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag))
+        let data = builder.pkg
+        return CGModule(SubCHIRPackage(1), TestCodeGenContext(FrozenPackage(data), options, false, diag))
     }
 
     private func TwoParamFunction(result: LLVMTypeRef, p0: LLVMTypeRef, p1: LLVMTypeRef): LLVMTypeRef {
@@ -56,50 +58,41 @@ public class PerfWave1CodeGenTest {
         return unsafe { LLVMFunctionType(result, CPointer<LLVMTypeRef>(), 0u32, 0) }
     }
 
-    private func MakeSyntheticPackage(funcCount: Int64, exprsPerFunc: Int64, context!: CHIRContext = CHIRContext()): Package {
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("adaptive_apc_test")
-        let fnTy = context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy())
+    private func MakeSyntheticPackage(funcCount: Int64, exprsPerFunc: Int64, context!: ArenaCGDeclarations = CGFixture("adaptive_apc_test")): ChirArenaPackage {
+        let pkg = context.pkg
+        let fnTy = context.GetFuncTy(ArrayList<ArenaTypeRef>(), context.GetUnitTy())
         let intTy = context.GetInt64Ty()
         for (f in 0..funcCount) {
-            let fn = builder.CreateFunction(fnTy, "fn_${f}")
-            let body = builder.CreateBlockGroup(fn)
-            fn.InitBody(body)
-            let entry = builder.CreateBlock(body)
-            body.SetEntryBlock(entry)
+            let fn = context.CreateFunction(fnTy, "fn_${f}")
+            let body = CGGroup(fn)
+            let entry = body.Block()
             for (e in 0..exprsPerFunc) {
-                let c = builder.CreateConstant(intTy, IntLiteral(intTy, UInt64(e)), entry)
-                entry.AppendNonTerminatorExpression(c)
+                entry.Constant(intTy, UInt64(e))
             }
-            entry.AppendTerminator(builder.CreateExit(None, entry))
+            entry.Exit()
         }
         return pkg
     }
 
     @TestCase
     public func isConstantArrayElementsSerializesLinearly(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let _ = builder.CreatePackage("const_arr_test")
-        let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()), "f")
-        let body = builder.CreateBlockGroup(fn)
-        fn.InitBody(body)
-        let entry = builder.CreateBlock(body)
-        body.SetEntryBlock(entry)
+        let context = CGFixture("const_arr_test")
+        let fn = context.CreateFunction(context.GetFuncTy(ArrayList<ArenaTypeRef>(), context.GetUnitTy()), "f")
+        let body = CGGroup(fn)
+        let entry = body.Block()
         let intTy = context.GetInt64Ty()
 
-        let elems = ArrayList<Value>(2048)
+        let elems = ArrayList<CGOperand>(2048)
         for (i in 0..2048) {
-            let c = builder.CreateConstant(intTy, IntLiteral(intTy, UInt64(i)), entry)
-            entry.AppendNonTerminatorExpression(c)
-            elems.add(c.GetResult().getOrThrow())
+            let c = entry.Constant(intTy, UInt64(i))
+            elems.add(c)
         }
-        entry.AppendExpression(builder.CreateTuple(context.GetUnitTy(), elems, entry))
-        let param = builder.CreateParameter(intTy, DebugLocation(), fn)
+        entry.Tuple(context.GetUnitTy(), elems.toArray())
+        let param = fn.Param(intTy, DebugLocation())
         elems.add(param)
-        entry.AppendExpression(builder.CreateTuple(context.GetUnitTy(), elems, entry))
-        entry.AppendTerminator(builder.CreateExit(None, entry))
-        let state = FixtureState(builder, fn)
+        entry.Tuple(context.GetUnitTy(), elems.toArray())
+        entry.Exit()
+        let state = FixtureState(context, fn)
         let exit = state.ExpressionAt(state.reader.ReadBlock(state.Root().entry).lastExpr)
         let mixed = state.ExpressionAt(exit.Prev())
         let constants = state.ExpressionAt(mixed.Prev())
@@ -115,9 +108,8 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func createStringLiteralDedupsWithoutMapCopy(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let module = NewModule(builder, pkgName: "str_dedup_test")
+        let context = CGFixture("str_dedup_test")
+        let module = NewModule(context)
         try (ir = IRBuilder2(module)) {
             let g1 = ir.CreateStringLiteral("alpha_literal")
             let g2 = ir.CreateStringLiteral("alpha_literal")
@@ -130,6 +122,15 @@ public class PerfWave1CodeGenTest {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
         }
+    }
+
+    private func AddLargeFunction(pkg: ChirArenaPackage, count: Int64): Unit {
+        let context = ArenaCGDeclarations(pkg)
+        let fn = context.CreateFunction(context.GetFuncTy(ArrayList<ArenaTypeRef>(), context.GetUnitTy()), "giant_fn")
+        let entry = CGGroup(fn).Block()
+        let ty = context.GetInt64Ty()
+        for (i in 0..count) { entry.Constant(ty, UInt64(i)) }
+        entry.Exit()
     }
 
     @TestCase
@@ -146,42 +147,16 @@ public class PerfWave1CodeGenTest {
         // Amdahl-dominated package: 1 giant function (20000 exprs) + 70 tiny functions (10 exprs each).
         // The remaining work is below the 6000-expression floor.
         let amdahlPkg = MakeSyntheticPackage(70, 10)
-        let amdahlBuilder = CHIRBuilder(CHIRContext())
-        let giantFn = amdahlBuilder.CreateFunction(
-            amdahlBuilder.context.GetFuncTy(ArrayList<Type>(), amdahlBuilder.context.GetUnitTy()), "giant_fn")
-        let giantBody = amdahlBuilder.CreateBlockGroup(giantFn)
-        giantFn.InitBody(giantBody)
-        let giantEntry = amdahlBuilder.CreateBlock(giantBody)
-        giantBody.SetEntryBlock(giantEntry)
-        let giantIntTy = amdahlBuilder.context.GetInt64Ty()
-        for (e in 0..20000) {
-            let c = amdahlBuilder.CreateConstant(giantIntTy, IntLiteral(giantIntTy, UInt64(e)), giantEntry)
-            giantEntry.AppendNonTerminatorExpression(c)
-        }
-        giantEntry.AppendTerminator(amdahlBuilder.CreateExit(None, giantEntry))
-        amdahlPkg.AddGlobalFunc(giantFn)
+        AddLargeFunction(amdahlPkg, 20000)
         @Expect(TestAdaptiveSplitNum(opts, amdahlPkg), 1)
 
         // Monolithic giant-function relative-share guard: 1 giant function (50000 exprs) + 70 helpers (100 exprs each).
         // Even with remaining work above 6000, a <15% remaining share keeps the package in one module.
         let monoPkg = MakeSyntheticPackage(70, 100)
-        let monoBuilder = CHIRBuilder(CHIRContext())
-        let monoFn = monoBuilder.CreateFunction(
-            monoBuilder.context.GetFuncTy(ArrayList<Type>(), monoBuilder.context.GetUnitTy()), "monolithic_fn")
-        let monoBody = monoBuilder.CreateBlockGroup(monoFn)
-        monoFn.InitBody(monoBody)
-        let monoEntry = monoBuilder.CreateBlock(monoBody)
-        monoBody.SetEntryBlock(monoEntry)
-        let monoIntTy = monoBuilder.context.GetInt64Ty()
-        for (e in 0..50000) {
-            let c = monoBuilder.CreateConstant(monoIntTy, IntLiteral(monoIntTy, UInt64(e)), monoEntry)
-            monoEntry.AppendNonTerminatorExpression(c)
-        }
-        monoEntry.AppendTerminator(monoBuilder.CreateExit(None, monoEntry))
-        monoPkg.AddGlobalFunc(monoFn)
+        AddLargeFunction(monoPkg, 50000)
         @Expect(TestAdaptiveSplitNum(opts, monoPkg), 1)
         let manyHelpers = MakeSyntheticPackage(130, 50)
-        manyHelpers.AddGlobalFunc(monoFn)
+        AddLargeFunction(manyHelpers, 50000)
         @Expect(TestAdaptiveSplitNum(opts, manyHelpers), 1)
 
         // Each synthetic body also has one exit expression.
@@ -218,13 +193,13 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func adaptiveSplitAssignmentIsIndependentOfPreviousPackageWidth(): Unit {
-        let context = CHIRContext()
+        let context = CGFixture("perf_wave1_cg")
         let pkg = MakeSyntheticPackage(99, 80, context: context)
         let opts = GlobalOptions()
         opts.adaptiveOptimizedAPC = true
         opts.jobs = MaybeUInt64(32u64)
         let diag = DiagnosticEngine()
-        let ctx = TestCodeGenContext(CHIRData(context, pkg), opts, false, diag)
+        let ctx = TestCodeGenContext(FrozenPackage(pkg), opts, false, diag)
         let snapshot = { =>
             let parts = CHIRSplitter(ctx).SplitCHIRPackage()
             @Expect(parts.size, 3)
@@ -255,51 +230,45 @@ public class PerfWave1CodeGenTest {
         return opts
     }
 
-    private func SplitContext(b: CHIRBuilder, opts: GlobalOptions): CGPkgContext {
+    private func SplitContext(b: ArenaCGDeclarations, opts: GlobalOptions): CGPkgContext {
         let diag = DiagnosticEngine()
-        return TestCodeGenContext(CHIRData(b.context, b.context.GetCurPackage().getOrThrow()), opts, false,
+        return TestCodeGenContext(FrozenPackage(b.pkg), opts, false,
             diag)
     }
 
-    private func SplitFunction(b: CHIRBuilder, name: String, padding: Int64): Function {
-        let fn = b.CreateFunction(b.context.GetFuncTy(ArrayList<Type>(), b.context.GetUnitTy()), name,
+    private func SplitFunction(b: ArenaCGDeclarations, name: String, padding: Int64): ArenaFunction {
+        let fn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetUnitTy()), name,
             packageName: "split_test")
-        fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-        let body = b.CreateBlockGroup(fn)
-        fn.InitBody(body)
-        let entry = b.CreateBlock(body)
-        body.SetEntryBlock(entry)
-        let ty = b.context.GetInt64Ty()
+        let body = CGGroup(fn)
+        let entry = body.Block()
+        let ty = b.GetInt64Ty()
         for (i in 0..padding) {
-            entry.AppendNonTerminatorExpression(b.CreateConstant(ty, IntLiteral(ty, UInt64(i)), entry))
+            entry.Constant(ty, UInt64(i))
         }
         return fn
     }
 
-    private func Entry(fn: Function): Block { return fn.GetBody().getOrThrow().GetEntryBlock().getOrThrow() }
-
-    private func Call(b: CHIRBuilder, block: Block, callee: Function): Unit {
-        block.AppendNonTerminatorExpression(b.CreateApply(b.context.GetUnitTy(), callee, FuncCallContext(), block))
+    private func Call(b: ArenaCGDeclarations, block: CGBlock, callee: ArenaFunction): Unit {
+        block.Apply(b.GetUnitTy(), callee)
     }
 
     @TestCase
     public func callGraphAwareSplitCoLocatesLoopHotCalleeDeterministically(): Unit {
         let snapshot = { reverse: Bool =>
-            let b = CHIRBuilder(CHIRContext())
-            b.CreatePackage("split_test")
+            let b = CGFixture("split_test")
             let caller = SplitFunction(b, "caller", 159)
             let a = SplitFunction(b, if (reverse) { "hot" } else { "cold" }, 76)
             let z = SplitFunction(b, if (reverse) { "cold" } else { "hot" }, 76)
             let hot = if (reverse) { a } else { z }
             let cold = if (reverse) { z } else { a }
-            for (fn in [a, z]) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
-            let entry = Entry(caller)
+            for (fn in [a, z]) { CGGroup(fn).Entry().Exit() }
+            let entry = CGGroup(caller).Entry()
             Call(b, entry, cold)
             Call(b, entry, cold)
-            let loopBlock = b.CreateBlock(caller.GetBody().getOrThrow())
-            entry.AppendTerminator(b.CreateGoTo(loopBlock, entry))
+            let loopBlock = entry.group.Block()
+            entry.Jump(loopBlock)
             Call(b, loopBlock, hot)
-            loopBlock.AppendTerminator(b.CreateGoTo(loopBlock, loopBlock))
+            loopBlock.Jump(loopBlock)
             let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
             @Expect(parts.size, 2)
             @Expect(parts[0].OwnsFunction(caller) != parts[1].OwnsFunction(caller), true)
@@ -314,57 +283,53 @@ public class PerfWave1CodeGenTest {
 
     // Each caller exceeds the cluster cap. The shared leaf can have only one
     // owner; all other callers must see an optimization-only definition.
-    private func ImportFixture(width: Int64): (CHIRBuilder, Function, ArrayList<Function>) {
-        let b = CHIRBuilder(CHIRContext())
-        b.CreatePackage("split_test")
+    private func ImportFixture(width: Int64): (ArenaCGDeclarations, ArenaFunction, ArrayList<ArenaFunction>) {
+        let b = CGFixture("split_test")
         let leaf = SplitFunction(b, "leaf", 2)
         leaf.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-        Entry(leaf).AppendTerminator(b.CreateExit(None, Entry(leaf)))
-        let callers = ArrayList<Function>()
+        CGGroup(leaf).Entry().Exit()
+        let callers = ArrayList<ArenaFunction>()
         for (i in 0..width) {
             let caller = SplitFunction(b, "caller_" + i.toString(), 300)
-            Call(b, Entry(caller), leaf)
+            Call(b, CGGroup(caller).Entry(), leaf)
             callers.add(caller)
         }
         return (b, leaf, callers)
     }
 
-    private func FixturePackageInit(b: CHIRBuilder): Function {
+    private func FixturePackageInit(b: ArenaCGDeclarations): ArenaFunction {
         let initFn = SplitFunction(b, "_CGP10split_testiiHv", 0)
         initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-        initFn.ReplaceReturnValue(None, b) // Lowered package initializers return void without an sret slot.
-        Entry(initFn).AppendTerminator(b.CreateExit(None, Entry(initFn)))
-        b.context.GetCurPackage().getOrThrow().SetPackageInitFunc(initFn)
+        initFn.SetType(b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetVoidTy())) // Lowered package initializers return void without an sret slot.
+        CGGroup(initFn).Entry().Exit()
+        b.pkg.typeArena.SetPackageInitFuncIds(initFn.id, ARENA_INVALID_ID)
         return initFn
     }
 
-    private func EmitFixture(b: CHIRBuilder, opts: GlobalOptions, expectReleased!: Option<Function> = None): ArrayList<LLVMModuleHandle> {
-        // Package reset generation expects the implicit std.core declaration.
-        let c = b.context
+    private func EmitFixture(b: ArenaCGDeclarations, opts: GlobalOptions, expectReleased!: Option<ArenaFunction> = None): ArrayList<LLVMModuleHandle> {
+        // ChirArenaPackage reset generation expects the implicit std.core declaration.
         let anyDef = b.CreateClassDef("std.core", "Any", "Any", isClass: false)
-        let anyTy = c.GetClassTy(anyDef, ArrayList<Type>())
+        let anyTy = b.GetClassTy(anyDef, ArrayList<ArenaTypeRef>())
         anyDef.SetType(anyTy)
-        let ptr = c.GetCPointerTy(c.GetUnitTy())
-        let args = ArrayList<Type>([c.GetRefTy(anyTy), c.GetCPointerTy(c.GetUInt8Ty()), ptr, ptr])
-        let report = b.CreateFunction(c.GetFuncTy(args, c.GetInt32Ty()), "reportResetFailureV1",
+        let ptr = b.GetCPointerTy(b.GetUnitTy())
+        let args = ArrayList<ArenaTypeRef>([b.GetRefTy(anyTy), b.GetCPointerTy(b.GetUInt8Ty()), ptr, ptr])
+        let report = b.CreateFunction(b.GetFuncTy(args, b.GetInt32Ty()), "reportResetFailureV1",
             srcCodeIdentifier: "reportResetFailureV1", packageName: "std.core")
-        report.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
         report.EnableAttr(Attribute.IMPORTED)
         FixturePackageInit(b)
-        let pkg = b.context.GetCurPackage().getOrThrow()
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
-        let bodyId = expectReleased.map({ fn => arena.FindFunctionId(fn).getOrThrow() })
+        let pkg = b.pkg
+        let arena = FrozenPackage(pkg)
+        let bodyId = expectReleased.map({ fn => fn.id })
         if (let Some(id) <- bodyId) { @Assert(arena.HasBody(id)) }
-        let modules = TestGenPackageModules(CHIRData(b.context, pkg), opts, false,
-            DiagnosticEngine(), arenaPackage: Some(arena))
+        let modules = TestGenPackageModules(arena, opts, false,
+            DiagnosticEngine())
         if (let Some(id) <- bodyId) { @Expect(!arena.HasBody(id)) }
         return modules
     }
 
     @TestCase
     public func importedGenericChainEmitsVerifiedOptimizationBodies(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        b.CreatePackage("split_test")
+        let b = CGFixture("split_test")
         let outer = SplitFunction(b, "upstream_instance", 85)
         outer.EnableAttr(Attribute.IMPORTED)
         outer.EnableAttr(Attribute.GENERIC_INSTANTIATED)
@@ -374,13 +339,13 @@ public class PerfWave1CodeGenTest {
         let leaf = SplitFunction(b, "frozen_leaf", 25)
         leaf.EnableAttr(Attribute.IMPORTED)
         leaf.SetLinkTypeInfo(BasicLinkage.WEAK_ODR)
-        Call(b, Entry(outer), middle)
-        Call(b, Entry(middle), leaf)
-        for (fn in [outer, middle, leaf]) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
+        Call(b, CGGroup(outer).Entry(), middle)
+        Call(b, CGGroup(middle).Entry(), leaf)
+        for (fn in [outer, middle, leaf]) { CGGroup(fn).Entry().Exit() }
         for (i in 0..4) {
             let caller = SplitFunction(b, "caller_" + i.toString(), 320)
-            Call(b, Entry(caller), outer)
-            Entry(caller).AppendTerminator(b.CreateExit(None, Entry(caller)))
+            Call(b, CGGroup(caller).Entry(), outer)
+            CGGroup(caller).Entry().Exit()
         }
         let mods = EmitFixture(b, SplitOptions(4u64))
         try {
@@ -407,15 +372,14 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func sharedGenericOverlapChoosesTheHeavierFeasiblePartition(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        b.CreatePackage("split_test")
+        let b = CGFixture("split_test")
         let first = SplitFunction(b, "first", 350)
         let filler = SplitFunction(b, "unrelated", 310)
         let second = SplitFunction(b, "second", 300)
         let shared = SplitFunction(b, "shared", 74)
         shared.EnableAttr(Attribute.GENERIC_INSTANTIATED)
-        for (caller in [first, second]) { Call(b, Entry(caller), shared) }
-        for (fn in [first, second, filler, shared]) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
+        for (caller in [first, second]) { Call(b, CGGroup(caller).Entry(), shared) }
+        for (fn in [first, second, filler, shared]) { CGGroup(fn).Entry().Exit() }
         let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
         @Expect(parts[0].OwnsFunction(first) && parts[0].OwnsFunction(second), true)
         @Expect(parts[1].OwnsFunction(filler), true)
@@ -424,21 +388,20 @@ public class PerfWave1CodeGenTest {
     @TestCase
     public func streamingOrderRanksWorkAndKeepsInitWithItsOwner(): Unit {
         for (reverse in [false, true]) {
-            let b = CHIRBuilder(CHIRContext())
-            b.CreatePackage("split_test")
+            let b = CGFixture("split_test")
             let initFn = SplitFunction(b, "init", 0)
-            b.context.GetCurPackage().getOrThrow().SetPackageInitFunc(initFn)
-            Entry(initFn).AppendTerminator(b.CreateExit(None, Entry(initFn)))
+            b.pkg.typeArena.SetPackageInitFuncIds(initFn.id, ARENA_INVALID_ID)
+            CGGroup(initFn).Entry().Exit()
             let parent = b.CreateStructDef("split_test", "Record")
-            parent.SetType(b.context.GetStructTy(parent, ArrayList<Type>()))
+            parent.SetType(b.GetStructTy(parent, ArrayList<ArenaTypeRef>()))
             let ctor = SplitFunction(b, "new_record", 60)
             ctor.SetFuncKind(FuncKind.STRUCT_CONSTRUCTOR)
-            ctor.SetOuterDeclaredOrExtendedDef(parent)
-            Entry(ctor).AppendTerminator(b.CreateExit(None, Entry(ctor)))
+            ctor.SetOwner(parent)
+            CGGroup(ctor).Entry().Exit()
             for (size in if (reverse) { [320, 350] } else { [350, 320] }) {
                 let fn = SplitFunction(b, "f" + size.toString(), size)
-                Call(b, Entry(fn), ctor)
-                Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn)))
+                Call(b, CGGroup(fn).Entry(), ctor)
+                CGGroup(fn).Entry().Exit()
             }
             let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
             for (i in 0..parts.size) {
@@ -451,17 +414,16 @@ public class PerfWave1CodeGenTest {
             // Ranking by owned expressions alone would put it first.
             @Expect(parts[1].OwnsFunction(initFn) && parts[1].OwnsFunction(ctor), true)
             @Expect(parts[0].exprNumInChirFuncs < parts[1].exprNumInChirFuncs, true)
-            @Expect(parts[0].importedExprNum, ctor.GetExpressionsNum())
+            @Expect(parts[0].importedExprNum, 61i64)
         }
     }
 
     @TestCase
     public func graphSplitKeepsOneOwnerForSameNameNodes(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        b.CreatePackage("split_test")
+        let b = CGFixture("split_test")
         for (size in [350, 300]) {
             let fn = SplitFunction(b, "same_name", size)
-            Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn)))
+            CGGroup(fn).Entry().Exit()
         }
         let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
         @Assert(parts.size == 2)
@@ -474,21 +436,21 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func addressTakenLinkOnceOwnerSurvivesPartitionOptimization(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        b.CreatePackage("split_test")
+        let b = CGFixture("split_test")
         let leaf = SplitFunction(b, "odr_leaf", 0)
         leaf.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
-        Entry(leaf).AppendTerminator(b.CreateExit(None, Entry(leaf)))
+        CGGroup(leaf).Entry().Exit()
         let caller = SplitFunction(b, "odr_caller", 0)
-        Call(b, Entry(caller), leaf)
-        Entry(caller).AppendTerminator(b.CreateExit(None, Entry(caller)))
+        Call(b, CGGroup(caller).Entry(), leaf)
+        CGGroup(caller).Entry().Exit()
 
         // Fix the partition boundary: no local uses in the owner, both a direct call
         // and an escaping function pointer in the module that borrows its body.
+        let initFn = FixturePackageInit(b)
         let ctx = SplitContext(b, SplitOptions(2u64))
         let owner = SubCHIRPackage(2, index: 0)
         let consumer = SubCHIRPackage(2, index: 1)
-        owner.AddFunction(FixturePackageInit(b))
+        owner.AddFunction(initFn)
         owner.AddFunction(leaf)
         consumer.AddFunction(caller)
         consumer.AddImportedInlineFunc(leaf)
@@ -546,10 +508,10 @@ public class PerfWave1CodeGenTest {
         outlined.EnableAttr(Attribute.NO_INLINE)
         outlined.EnableAttr(Attribute.COMPILER_ADD)
         outlined.EnableAttr(Attribute.NO_REFLECT_INFO)
-        Entry(outlined).AppendTerminator(b.CreateExit(None, Entry(outlined)))
+        CGGroup(outlined).Entry().Exit()
         for (fn in callers) {
-            Call(b, Entry(fn), outlined)
-            Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn)))
+            Call(b, CGGroup(fn).Entry(), outlined)
+            CGGroup(fn).Entry().Exit()
         }
         let opts = SplitOptions(2u64)
         let mods = EmitFixture(b, opts)
@@ -581,48 +543,47 @@ public class PerfWave1CodeGenTest {
         let noInline = SplitFunction(b, "no_inline", 0)
         noInline.EnableAttr(Attribute.NO_INLINE)
         let recursive = SplitFunction(b, "recursive", 0)
-        Call(b, Entry(recursive), recursive)
+        Call(b, CGGroup(recursive).Entry(), recursive)
         let dispatched = SplitFunction(b, "dispatched", 0)
-        let block = Entry(dispatched)
-        let intTy = b.context.GetInt64Ty()
-        let receiver = b.CreateConstant(intTy, IntLiteral(17), block)
-        block.AppendNonTerminatorExpression(receiver)
-        block.AppendNonTerminatorExpression(b.CreateInvoke(b.context.GetUnitTy(), InvokeCallContext(dispatched,
-            receiver.GetResult().getOrThrow(), FuncCallContext(thisType: Some(intTy))), block))
+        let block = CGGroup(dispatched).Entry()
+        let intTy = b.GetInt64Ty()
+        let receiver = block.Constant(intTy, 17)
+        block.Invoke(b.GetUnitTy(), dispatched, receiver, intTy)
         let generic = SplitFunction(b, "generic", 0)
-        generic.AddGenericTypeParam(b.context.GetGenericTy("T"))
-        let param = b.context.GetGenericTy("Element")
-        let args = ArrayList<Type>([param])
+        generic.AddGenericTypeParam(b.GetGenericTy("T"))
+        let param = b.GetGenericTy("Element")
+        let args = ArrayList<ArenaTypeRef>([param])
         let genericStruct = b.CreateStructDef("split_test", "Container")
         let genericClass = b.CreateClassDef("split_test", "Node")
         let genericEnum = b.CreateEnumDef("split_test", "Choice")
-        genericStruct.SetType(b.context.GetStructTy(genericStruct, args))
-        genericClass.SetType(b.context.GetClassTy(genericClass, args))
-        genericEnum.SetType(b.context.GetEnumTy(genericEnum, args))
+        genericStruct.SetType(b.GetStructTy(genericStruct, args))
+        genericClass.SetType(b.GetClassTy(genericClass, args))
+        genericEnum.SetType(b.GetEnumTy(genericEnum, args))
         let withLambda = SplitFunction(b, "with_lambda", 0)
         let ty = leaf.GetFuncType().getOrThrow()
-        let lambda = b.CreateLambda(ty, ty, Entry(withLambda))
-        lambda.InitBody(b.CreateBlockGroup("lambda_body"))
-        Entry(withLambda).AppendNonTerminatorExpression(lambda)
-        let excluded = ArrayList<Function>([noInline, recursive, dispatched, generic, withLambda])
-        let genericParents: Array<CustomTypeDef> = [genericStruct, genericClass, genericEnum]
+        let nested = CGGroup(withLambda, nested: true)
+        CGGroup(withLambda).Entry().Lambda(nested, ty)
+        nested.Block().Exit()
+        let excluded = ArrayList<ArenaFunction>([noInline, recursive, dispatched, generic, withLambda])
+        let genericParents: Array<ArenaDefinition> = [genericStruct, genericClass, genericEnum]
         for (parent in genericParents) {
             parent.EnableAttr(Attribute.GENERIC)
+            parent.AddGenericTypeParam(param)
             let method = SplitFunction(b, parent.GetIdentifier() + "_method", 0)
-            method.SetOuterDeclaredOrExtendedDef(parent)
+            method.SetOwner(parent)
             excluded.add(method)
         }
-        for (fn in excluded) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
+        for (fn in excluded) { CGGroup(fn).Entry().Exit() }
         for (caller in callers) {
-            for (fn in excluded) { Call(b, Entry(caller), fn) }
-            Entry(caller).AppendTerminator(b.CreateExit(None, Entry(caller)))
+            for (fn in excluded) { Call(b, CGGroup(caller).Entry(), fn) }
+            CGGroup(caller).Entry().Exit()
         }
         let ctx = SplitContext(b, opts)
         let parts = CHIRSplitter(ctx).SplitCHIRPackage()
         var imports: Int64 = 0
         for (part in parts) {
             for (fn in part.chirImportedInlineFuncs) {
-                @Expect(fn.nodeId, leaf.nodeId)
+                @Expect(fn.GetIdentifier(), leaf.GetIdentifier())
                 @Expect(part.OwnsFunction(fn), false)
                 imports++
             }
@@ -643,7 +604,7 @@ public class PerfWave1CodeGenTest {
         }
         // Emit production-ready CHIR (lambda lowering normally precedes CodeGen).
         let (ready, shared, workers) = ImportFixture(4)
-        for (fn in workers) { Entry(fn).AppendTerminator(ready.CreateExit(None, Entry(fn))) }
+        for (fn in workers) { CGGroup(fn).Entry().Exit() }
         let mods = EmitFixture(ready, SplitOptions(4u64), expectReleased: Some(shared))
         try {
             @Expect(mods.size, 4)
@@ -658,39 +619,38 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func heapSlotMetadataIsProvenForClassAndRawArrayAndFailClosedOtherwise(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let module = NewModule(builder, pkgName: "heap_slot_md_test")
+        let context = CGFixture("heap_slot_md_test")
+        let module = NewModule(context)
         try (ir = IRBuilder2(module)) {
-            let classDef = builder.CreateClassDef("heap_slot_md_test", "HeapNode")
-            let classTy = context.GetClassTy(classDef, ArrayList<Type>())
+            let classDef = context.CreateClassDef("heap_slot_md_test", "HeapNode")
+            let classTy = context.GetClassTy(classDef, ArrayList<ArenaTypeRef>())
             classDef.SetType(classTy)
             let classRefTy = context.GetRefTy(classTy)
-            classDef.AddInstanceVar(MemberVarInfo("next", classRefTy))
+            classDef.AddField("next", classRefTy)
 
-            let modalClassTy = context.GetClassTy(classDef, ArrayList<Type>(), modal: ModalInfo(CHIRMode.MUST))
+            let modalClassTy = context.GetClassTy(classDef, ArrayList<ArenaTypeRef>(), modal: ModalInfo(CHIRMode.MUST))
             let modalClassRefTy = context.GetRefTy(modalClassTy)
 
-            let ifaceDef = builder.CreateClassDef("heap_slot_md_test", "IfaceNode", isClass: false)
-            let ifaceTy = context.GetClassTy(ifaceDef, ArrayList<Type>())
+            let ifaceDef = context.CreateClassDef("heap_slot_md_test", "IfaceNode", isClass: false)
+            let ifaceTy = context.GetClassTy(ifaceDef, ArrayList<ArenaTypeRef>())
             ifaceDef.SetType(ifaceTy)
-            ifaceDef.AddInstanceVar(MemberVarInfo("next", classRefTy))
+            ifaceDef.AddField("next", classRefTy)
             let ifaceRefTy = context.GetRefTy(ifaceTy)
 
-            let structDef = builder.CreateStructDef("heap_slot_md_test", "PlainBox")
-            let structTy = context.GetStructTy(structDef, ArrayList<Type>())
+            let structDef = context.CreateStructDef("heap_slot_md_test", "PlainBox")
+            let structTy = context.GetStructTy(structDef, ArrayList<ArenaTypeRef>())
             structDef.SetType(structTy)
-            structDef.AddInstanceVar(MemberVarInfo("item", classRefTy))
+            structDef.AddField("item", classRefTy)
 
-            let enumDef = builder.CreateEnumDef("heap_slot_md_test", "TagEnum")
-            let enumTy = context.GetEnumTy(enumDef, ArrayList<Type>())
+            let enumDef = context.CreateEnumDef("heap_slot_md_test", "TagEnum")
+            let enumTy = context.GetEnumTy(enumDef, ArrayList<ArenaTypeRef>())
             let genericTy = context.GetGenericTy("T")
 
             let heapArrTy = context.GetRawArrayTy(classRefTy)
             let localArrTy = context.GetRawArrayTy(classRefTy, modal: ModalInfo(CHIRMode.MUST))
             let maybeLocalArrTy = context.GetRawArrayTy(classRefTy, modal: ModalInfo(CHIRMode.MAYBE))
 
-            // Type-level positive & fail-closed checks.
+            // ArenaTypeRef-level positive & fail-closed checks.
             @Expect(ir.IsStaticHeapClassOrRawArrayType(classTy), true)
             @Expect(ir.IsStaticHeapClassOrRawArrayType(classRefTy), true)
             @Expect(ir.IsStaticHeapClassOrRawArrayType(heapArrTy), true)
@@ -704,7 +664,7 @@ public class PerfWave1CodeGenTest {
             @Expect(ir.IsStaticHeapClassOrRawArrayType(maybeLocalArrTy), false)
 
             let llvmCtx = module.GetLLVMContext().raw
-            let refLLVM = CGType.GetRefType(module.GetLLVMContext())
+            let refLLVM = ArenaCGType.GetRefType(module.GetLLVMContext())
             let i8Ty = unsafe { LLVMInt8TypeInContext(llvmCtx) }
             let i1Ty = unsafe { LLVMInt1TypeInContext(llvmCtx) }
             let i64Ty = unsafe { LLVMInt64TypeInContext(llvmCtx) }
@@ -734,7 +694,7 @@ public class PerfWave1CodeGenTest {
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "heap.obj")
             let mallocObjCast = ir.CreateBitCast(ir.CreateBitCast(mallocObj, i64Ptr1, name: "mobj.c1"), refLLVM,
                 name: "mobj.c2")
-            let mallocObjCG = CGValue(mallocObjCast, CGType.GetOrCreate(module, classRefTy))
+            let mallocObjCG = CGValue(mallocObjCast, module.GetArenaCGType(classRefTy))
             let mallocField = ir.CreateGEP(mallocObjCG, ArrayList<UInt64>([0u64]), name: "mobj.next")
             let _ = ir.CallGCReadRef(mallocObjCast, mallocField.GetRawValue())
             let _ = ir.CallGCWrite(unsafe { LLVMGetParam(mallocFn, 1u32) }, mallocObjCast, mallocField.GetRawValue(),
@@ -744,7 +704,7 @@ public class PerfWave1CodeGenTest {
                 invokedArr = ir.CreateIntrinsicCall(MALLOC_ARRAY_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(),
                     ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt64(4), ir.GetInt64(8)]), name: "heap.arr.inv")
             }
-            let invElemVal = CGValue(unsafe { LLVMGetParam(mallocFn, 1u32) }, CGType.GetOrCreate(module, classRefTy))
+            let invElemVal = CGValue(unsafe { LLVMGetParam(mallocFn, 1u32) }, module.GetArenaCGType(classRefTy))
             let _ = ir.CallArrayIntrinsicGet(heapArrTy, invokedArr, ir.GetInt64(0), false)
             let _ = ir.CallArrayIntrinsicSet(heapArrTy, invokedArr, ir.GetInt64(0), invElemVal, false)
             let genericArr = ir.CreateIntrinsicCallNoInvoke(MALLOC_ARRAY_GENERIC_INTRINSIC_NAME,
@@ -765,20 +725,20 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(globalRootFn, "entry"))
             let grVal = unsafe { LLVMGetParam(globalRootFn, 1u32) }
             let staticObj = ir.CallGCReadStaticRef(staticRootGlobal)
-            let staticObjField = ir.CreateGEP(CGValue(staticObj, CGType.GetOrCreate(module, classRefTy)),
+            let staticObjField = ir.CreateGEP(CGValue(staticObj, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "static.next")
             let childFromStatic = ir.CallGCReadRef(staticObj, staticObjField.GetRawValue())
             let _ = ir.CallGCWrite(grVal, staticObj, staticObjField.GetRawValue(), GCWriteStrength.STRONG)
-            let childField = ir.CreateGEP(CGValue(childFromStatic, CGType.GetOrCreate(module, classRefTy)),
+            let childField = ir.CreateGEP(CGValue(childFromStatic, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "child.next")
             let grandChild = ir.CallGCReadRef(childFromStatic, childField.GetRawValue())
             let _ = ir.CallGCWrite(grVal, childFromStatic, childField.GetRawValue(), GCWriteStrength.STRONG)
-            let grandChildField = ir.CreateGEP(CGValue(grandChild, CGType.GetOrCreate(module, classRefTy)),
+            let grandChildField = ir.CreateGEP(CGValue(grandChild, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "grandchild.next")
             let _ = ir.CallGCReadRef(grandChild, grandChildField.GetRawValue())
 
             let weakObj = ir.CallGCReadWeakRef(ArrayList<LLVMValueRef>([staticObj, staticObjField.GetRawValue()]))
-            let weakObjField = ir.CreateGEP(CGValue(weakObj, CGType.GetOrCreate(module, classRefTy)),
+            let weakObjField = ir.CreateGEP(CGValue(weakObj, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "weak.next")
             let _ = ir.CallGCReadRef(weakObj, weakObjField.GetRawValue())
             let _ = ir.CallGCWrite(grVal, weakObj, weakObjField.GetRawValue(), GCWriteStrength.STRONG)
@@ -799,20 +759,20 @@ public class PerfWave1CodeGenTest {
             let pjMallocB = ir.CreateIntrinsicCallNoInvoke(MALLOC_OBJECT_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "pj.malloc.b")
             let pureSel = ir.CreateSelect(pjCond, pjMallocA, pjMallocB, name: "pure.sel")
-            let pureSelField = ir.CreateGEP(CGValue(pureSel, CGType.GetOrCreate(module, classRefTy)),
+            let pureSelField = ir.CreateGEP(CGValue(pureSel, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "pure.sel.next")
             let _ = ir.CallGCReadRef(pureSel, pureSelField.GetRawValue())
 
             let pjStaticA = ir.CallGCReadStaticRef(staticRootGlobal)
-            let pjStaticAWeakField = ir.CreateGEP(CGValue(pjStaticA, CGType.GetOrCreate(module, classRefTy)),
+            let pjStaticAWeakField = ir.CreateGEP(CGValue(pjStaticA, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "pj.static.weak.slot")
             let pjWeakB = ir.CallGCReadWeakRef(ArrayList<LLVMValueRef>([pjStaticA, pjStaticAWeakField.GetRawValue()]))
             let pureGlobalSel = ir.CreateSelect(pjCond, pjStaticA, pjWeakB, name: "pure.global.sel")
-            let pureGlobalSelField = ir.CreateGEP(CGValue(pureGlobalSel, CGType.GetOrCreate(module, classRefTy)),
+            let pureGlobalSelField = ir.CreateGEP(CGValue(pureGlobalSel, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "pure.global.sel.next")
             let chainedFromGlobalSel = ir.CallGCReadRef(pureGlobalSel, pureGlobalSelField.GetRawValue())
             let chainedFromGlobalSelField = ir.CreateGEP(
-                CGValue(chainedFromGlobalSel, CGType.GetOrCreate(module, classRefTy)),
+                CGValue(chainedFromGlobalSel, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "pure.global.chained.next")
             let _ = ir.CallGCReadRef(chainedFromGlobalSel, chainedFromGlobalSelField.GetRawValue())
 
@@ -825,7 +785,7 @@ public class PerfWave1CodeGenTest {
             let purePhi = ir.CreatePHI(refLLVM, name: "pure.phi")
             ir.AddIncoming(purePhi, ArrayList<LLVMValueRef>([pjMallocA, pjStaticA]),
                 ArrayList<LLVMBasicBlockRef>([pjLeft, pjRight]))
-            let purePhiField = ir.CreateGEP(CGValue(purePhi, CGType.GetOrCreate(module, classRefTy)),
+            let purePhiField = ir.CreateGEP(CGValue(purePhi, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "pure.phi.next")
             let _ = ir.CallGCReadRef(purePhi, purePhiField.GetRawValue())
             let _ = ir.CreateRetVoid()
@@ -843,7 +803,7 @@ public class PerfWave1CodeGenTest {
             let mixedSel = ir.CreateSelect(msCond, msHeap, msStackAs1, name: "mixed.sel")
             let mixedSelCast = ir.CreateBitCast(ir.CreateBitCast(mixedSel, i64Ptr1, name: "ms.c1"), refLLVM,
                 name: "ms.c2")
-            let msField = ir.CreateGEP(CGValue(mixedSelCast, CGType.GetOrCreate(module, classRefTy)),
+            let msField = ir.CreateGEP(CGValue(mixedSelCast, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "mixed.sel.next")
             let _ = ir.CallGCReadRef(mixedSelCast, msField.GetRawValue())
             let _ = ir.CallGCWrite(msVal, mixedSelCast, msField.GetRawValue(), GCWriteStrength.STRONG)
@@ -872,7 +832,7 @@ public class PerfWave1CodeGenTest {
             let mixedPhi = ir.CreatePHI(refLLVM, name: "mixed.phi")
             ir.AddIncoming(mixedPhi, ArrayList<LLVMValueRef>([mpHeap, mpStackAs1]),
                 ArrayList<LLVMBasicBlockRef>([mpLeft, mpRight]))
-            let mpField = ir.CreateGEP(CGValue(mixedPhi, CGType.GetOrCreate(module, classRefTy)),
+            let mpField = ir.CreateGEP(CGValue(mixedPhi, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "mixed.phi.next")
             let _ = ir.CallGCReadRef(mixedPhi, mpField.GetRawValue())
             let _ = ir.CallGCWrite(mpVal, mixedPhi, mpField.GetRawValue(), GCWriteStrength.STRONG)
@@ -896,7 +856,7 @@ public class PerfWave1CodeGenTest {
             }
             let globalAs1 = ir.CreateAddrSpaceCast(globalRaw, refLLVM, name: "global.as1")
             for (badBase in ArrayList<LLVMValueRef>([directAlloca, nullRef, intPtrRef, opaqueRef, globalAs1])) {
-                let badField = ir.CreateGEP(CGValue(badBase, CGType.GetOrCreate(module, classRefTy)),
+                let badField = ir.CreateGEP(CGValue(badBase, module.GetArenaCGType(classRefTy)),
                     ArrayList<UInt64>([0u64]), name: "bad.next")
                 let _ = ir.CallGCReadRef(badBase, badField.GetRawValue())
                 let _ = ir.CallGCWrite(nhVal, badBase, badField.GetRawValue(), GCWriteStrength.STRONG)
@@ -912,7 +872,7 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(laEntry)
             let localObj = ir.CreateIntrinsicCallNoInvoke("llvm.cj.malloc.local.object", ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "local.obj")
-            let localObjField = ir.CreateGEP(CGValue(localObj, CGType.GetOrCreate(module, classRefTy)),
+            let localObjField = ir.CreateGEP(CGValue(localObj, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "local.obj.next")
             let _ = ir.CallGCReadRef(localObj, localObjField.GetRawValue())
             var localInvArr = LLVMNullValue()
@@ -920,7 +880,7 @@ public class PerfWave1CodeGenTest {
                 localInvArr = ir.CreateIntrinsicCall("llvm.cj.malloc.local.array", ArrayList<LLVMTypeRef>(),
                     ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt64(4), ir.GetInt64(8)]), name: "local.arr.inv")
             }
-            let laElemVal = CGValue(unsafe { LLVMGetParam(localAllocFn, 1u32) }, CGType.GetOrCreate(module, classRefTy))
+            let laElemVal = CGValue(unsafe { LLVMGetParam(localAllocFn, 1u32) }, module.GetArenaCGType(classRefTy))
             let _ = ir.CallArrayIntrinsicGet(heapArrTy, localInvArr, ir.GetInt64(0), false)
             let _ = ir.CallArrayIntrinsicSet(heapArrTy, localInvArr, ir.GetInt64(0), laElemVal, false)
             let _ = ir.CreateRetVoid()
@@ -929,15 +889,15 @@ public class PerfWave1CodeGenTest {
             ir.SetLandingPadCleanup(laLp, true)
             let _ = ir.CreateResume(laLp)
 
-            // 8) Negative (fail-closed): StructType, Interface, Modal ClassType, Modal RawArrayType
-            // (using proven MALLOC bases so type-level fail-closed guards are tested independently of Argument).
+            // 8) Use proven MALLOC bases to isolate the type checks for structs, interfaces,
+            // modal classes and modal raw arrays.
             let structFn = module.GetOrInsertFunction("struct_field_fail_closed", classFnTy)
             SetCangjieGC(structFn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(structFn, "entry"))
             let structPtr = ir.CreateIntrinsicCallNoInvoke(MALLOC_OBJECT_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "struct.base")
             let structVal = unsafe { LLVMGetParam(structFn, 1u32) }
-            let structCG = CGValue(structPtr, CGType.GetOrCreate(module, context.GetRefTy(structTy)))
+            let structCG = CGValue(structPtr, module.GetArenaCGType(context.GetRefTy(structTy)))
             let structFieldCG = ir.CreateGEP(structCG, ArrayList<UInt64>([0u64]), name: "box.item")
             let _ = ir.CallGCReadRef(structPtr, structFieldCG.GetRawValue())
             let _ = ir.CallGCWrite(structVal, structPtr, structFieldCG.GetRawValue(), GCWriteStrength.STRONG)
@@ -949,7 +909,7 @@ public class PerfWave1CodeGenTest {
             let ifacePtr = ir.CreateIntrinsicCallNoInvoke(MALLOC_OBJECT_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "iface.base")
             let ifaceVal = unsafe { LLVMGetParam(ifaceFn, 1u32) }
-            let ifaceField = ir.CreateGEP(CGValue(ifacePtr, CGType.GetOrCreate(module, ifaceRefTy)),
+            let ifaceField = ir.CreateGEP(CGValue(ifacePtr, module.GetArenaCGType(ifaceRefTy)),
                 ArrayList<UInt64>([0u64]), name: "iface.next")
             let _ = ir.CallGCReadRef(ifacePtr, ifaceField.GetRawValue())
             let _ = ir.CallGCWrite(ifaceVal, ifacePtr, ifaceField.GetRawValue(), GCWriteStrength.STRONG)
@@ -961,7 +921,7 @@ public class PerfWave1CodeGenTest {
             let modalPtr = ir.CreateIntrinsicCallNoInvoke(MALLOC_OBJECT_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "modal.base")
             let modalVal = unsafe { LLVMGetParam(modalClassFn, 1u32) }
-            let modalField = ir.CreateGEP(CGValue(modalPtr, CGType.GetOrCreate(module, modalClassRefTy)),
+            let modalField = ir.CreateGEP(CGValue(modalPtr, module.GetArenaCGType(modalClassRefTy)),
                 ArrayList<UInt64>([0u64]), name: "modal.next")
             let _ = ir.CallGCReadRef(modalPtr, modalField.GetRawValue())
             let _ = ir.CallGCWrite(modalVal, modalPtr, modalField.GetRawValue(), GCWriteStrength.STRONG)
@@ -972,7 +932,7 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(localArrFn, "entry"))
             let localArrBase = ir.CreateIntrinsicCallNoInvoke(MALLOC_ARRAY_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt64(4), ir.GetInt64(8)]), name: "modal.arr.base")
-            let localElemVal = CGValue(unsafe { LLVMGetParam(localArrFn, 1u32) }, CGType.GetOrCreate(module, classRefTy))
+            let localElemVal = CGValue(unsafe { LLVMGetParam(localArrFn, 1u32) }, module.GetArenaCGType(classRefTy))
             let _ = ir.CallArrayIntrinsicGet(localArrTy, localArrBase, ir.GetInt64(0), false)
             let _ = ir.CallArrayIntrinsicSet(localArrTy, localArrBase, ir.GetInt64(0), localElemVal, false)
             let _ = ir.CallArrayIntrinsicGet(maybeLocalArrTy, localArrBase, ir.GetInt64(0), false)
@@ -1004,19 +964,18 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func argumentParamsFailClosedForPeaAndLocalEscape(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let module = NewModule(builder, pkgName: "heap_slot_arg_fail_closed_test")
+        let context = CGFixture("heap_slot_arg_fail_closed_test")
+        let module = NewModule(context)
         try (ir = IRBuilder2(module)) {
-            let classDef = builder.CreateClassDef("heap_slot_arg_fail_closed_test", "HeapNode")
-            let classTy = context.GetClassTy(classDef, ArrayList<Type>())
+            let classDef = context.CreateClassDef("heap_slot_arg_fail_closed_test", "HeapNode")
+            let classTy = context.GetClassTy(classDef, ArrayList<ArenaTypeRef>())
             classDef.SetType(classTy)
             let classRefTy = context.GetRefTy(classTy)
-            classDef.AddInstanceVar(MemberVarInfo("next", classRefTy))
+            classDef.AddField("next", classRefTy)
             let heapArrTy = context.GetRawArrayTy(classRefTy)
 
             let llvmCtx = module.GetLLVMContext().raw
-            let refLLVM = CGType.GetRefType(module.GetLLVMContext())
+            let refLLVM = ArenaCGType.GetRefType(module.GetLLVMContext())
             let i8Ty = unsafe { LLVMInt8TypeInContext(llvmCtx) }
             let i64Ty = unsafe { LLVMInt64TypeInContext(llvmCtx) }
             let i8Ptr0 = unsafe { LLVMPointerType(i8Ty, 0u32) }
@@ -1024,8 +983,8 @@ public class PerfWave1CodeGenTest {
             let voidLLVM = unsafe { LLVMVoidTypeInContext(llvmCtx) }
             let classFnTy = TwoParamFunction(voidLLVM, refLLVM, refLLVM)
 
-            // 1) Negative (fail-closed): ClassType parameter (simulating PEA stack-promoted closure `$Auto_Env`
-            // or `@local!` passed across function boundary) + bitcast round-trip MUST NOT emit !cj.heap.slot.
+            // 1) A class parameter may carry a stack-promoted `$Auto_Env` closure or an `@local!` object.
+            // A bitcast round trip must leave !cj.heap.slot absent.
             let classParamFn = module.GetOrInsertFunction("class_param_fail_closed", classFnTy)
             SetCangjieGC(classParamFn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(classParamFn, "entry"))
@@ -1034,18 +993,18 @@ public class PerfWave1CodeGenTest {
             let objCast = ir.CreateBitCast(ir.CreateBitCast(objParam, i64Ptr1, name: "obj.c1"), refLLVM, name: "obj.c2")
             @Expect(ir.IsProvenManagedHeapBase(objParam), false)
             @Expect(ir.IsProvenManagedHeapBase(objCast), false)
-            let fieldCG = ir.CreateGEP(CGValue(objCast, CGType.GetOrCreate(module, classRefTy)),
+            let fieldCG = ir.CreateGEP(CGValue(objCast, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "node.next")
             let _ = ir.CallGCReadRef(objCast, fieldCG.GetRawValue())
             let _ = ir.CallGCWrite(valParam, objCast, fieldCG.GetRawValue(), GCWriteStrength.STRONG)
             let _ = ir.CreateRetVoid()
 
-            // 2) Negative (fail-closed): RawArrayType parameter MUST NOT emit !cj.heap.slot.
+            // 2) A raw array parameter also lacks proof of heap allocation.
             let arrParamFn = module.GetOrInsertFunction("raw_array_param_fail_closed", classFnTy)
             SetCangjieGC(arrParamFn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(arrParamFn, "entry"))
             let arrParam = unsafe { LLVMGetParam(arrParamFn, 0u32) }
-            let elemVal = CGValue(unsafe { LLVMGetParam(arrParamFn, 1u32) }, CGType.GetOrCreate(module, classRefTy))
+            let elemVal = CGValue(unsafe { LLVMGetParam(arrParamFn, 1u32) }, module.GetArenaCGType(classRefTy))
             let _ = ir.CallArrayIntrinsicGet(heapArrTy, arrParam, ir.GetInt64(0), false)
             let _ = ir.CallArrayIntrinsicSet(heapArrTy, arrParam, ir.GetInt64(0), elemVal, false)
             let _ = ir.CreateRetVoid()
@@ -1057,14 +1016,14 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(headerlessFn, "entry"))
             let hdrThis = unsafe { LLVMGetParam(headerlessFn, 0u32) }
             let hdrVal = unsafe { LLVMGetParam(headerlessFn, 1u32) }
-            let hdrField = ir.CreateGEP(CGValue(hdrThis, CGType.GetOrCreate(module, classRefTy)),
+            let hdrField = ir.CreateGEP(CGValue(hdrThis, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "hdr.next")
             let _ = ir.CallGCReadRef(hdrThis, hdrField.GetRawValue())
             let _ = ir.CallGCWrite(hdrVal, hdrThis, hdrField.GetRawValue(), GCWriteStrength.STRONG)
             let _ = ir.CreateRetVoid()
 
-            // 4) Negative (fail-closed): `sret` + headerless `this` receiver param 1 AND regular ClassType param 2
-            // MUST BOTH fail closed (0 `!cj.heap.slot` total).
+            // 4) With `sret`, both the headerless `this` at index 1 and the ordinary class
+            // parameter at index 2 must leave !cj.heap.slot absent.
             let sretFn = module.GetOrInsertFunction("sret_and_non_receiver_params_fail_closed",
                 ThreeParamFunction(voidLLVM, i8Ptr0, refLLVM, refLLVM))
             SetCangjieGC(sretFn)
@@ -1073,11 +1032,11 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(sretFn, "entry"))
             let sretThis = unsafe { LLVMGetParam(sretFn, 1u32) }
             let sretOtherObj = unsafe { LLVMGetParam(sretFn, 2u32) }
-            let sretThisField = ir.CreateGEP(CGValue(sretThis, CGType.GetOrCreate(module, classRefTy)),
+            let sretThisField = ir.CreateGEP(CGValue(sretThis, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "sret.this.next")
             let _ = ir.CallGCReadRef(sretThis, sretThisField.GetRawValue())
             let _ = ir.CallGCWrite(sretOtherObj, sretThis, sretThisField.GetRawValue(), GCWriteStrength.STRONG)
-            let sretOtherField = ir.CreateGEP(CGValue(sretOtherObj, CGType.GetOrCreate(module, classRefTy)),
+            let sretOtherField = ir.CreateGEP(CGValue(sretOtherObj, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "sret.other.next")
             let _ = ir.CallGCReadRef(sretOtherObj, sretOtherField.GetRawValue())
             let _ = ir.CreateRetVoid()
@@ -1096,18 +1055,17 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func gcreadRefFromUnprovenOrLocalMallocBaseFailClosed(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let module = NewModule(builder, pkgName: "heap_slot_gcread_chain_fail_closed_test")
+        let context = CGFixture("heap_slot_gcread_chain_fail_closed_test")
+        let module = NewModule(context)
         try (ir = IRBuilder2(module)) {
-            let classDef = builder.CreateClassDef("heap_slot_gcread_chain_fail_closed_test", "HeapNode")
-            let classTy = context.GetClassTy(classDef, ArrayList<Type>())
+            let classDef = context.CreateClassDef("heap_slot_gcread_chain_fail_closed_test", "HeapNode")
+            let classTy = context.GetClassTy(classDef, ArrayList<ArenaTypeRef>())
             classDef.SetType(classTy)
             let classRefTy = context.GetRefTy(classTy)
-            classDef.AddInstanceVar(MemberVarInfo("next", classRefTy))
+            classDef.AddField("next", classRefTy)
 
             let llvmCtx = module.GetLLVMContext().raw
-            let refLLVM = CGType.GetRefType(module.GetLLVMContext())
+            let refLLVM = ArenaCGType.GetRefType(module.GetLLVMContext())
             let i8Ty = unsafe { LLVMInt8TypeInContext(llvmCtx) }
             let i1Ty = unsafe { LLVMInt1TypeInContext(llvmCtx) }
             let i8Ptr0 = unsafe { LLVMPointerType(i8Ty, 0u32) }
@@ -1127,11 +1085,11 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(localChainFn, "entry"))
             let localObj = ir.CreateIntrinsicCallNoInvoke("llvm.cj.malloc.local.object", ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "local.outer")
-            let localField = ir.CreateGEP(CGValue(localObj, CGType.GetOrCreate(module, classRefTy)),
+            let localField = ir.CreateGEP(CGValue(localObj, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "local.outer.next")
             let localNested = ir.CallGCReadRef(localObj, localField.GetRawValue())
             @Expect(ir.IsProvenManagedHeapBase(localNested), false)
-            let localNestedField = ir.CreateGEP(CGValue(localNested, CGType.GetOrCreate(module, classRefTy)),
+            let localNestedField = ir.CreateGEP(CGValue(localNested, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "local.nested.next")
             let _ = ir.CallGCReadRef(localNested, localNestedField.GetRawValue())
             let _ = ir.CallGCWrite(unsafe { LLVMGetParam(localChainFn, 1u32) }, localNested,
@@ -1146,11 +1104,11 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(paramChainFn, "entry"))
             let paramObj = unsafe { LLVMGetParam(paramChainFn, 0u32) }
             let paramVal = unsafe { LLVMGetParam(paramChainFn, 1u32) }
-            let paramField = ir.CreateGEP(CGValue(paramObj, CGType.GetOrCreate(module, classRefTy)),
+            let paramField = ir.CreateGEP(CGValue(paramObj, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "param.outer.next")
             let nestedFromParam = ir.CallGCReadRef(paramObj, paramField.GetRawValue())
             @Expect(ir.IsProvenManagedHeapBase(nestedFromParam), false)
-            let nestedFromParamField = ir.CreateGEP(CGValue(nestedFromParam, CGType.GetOrCreate(module, classRefTy)),
+            let nestedFromParamField = ir.CreateGEP(CGValue(nestedFromParam, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "param.nested.slot")
             let _ = ir.CallGCReadRef(nestedFromParam, nestedFromParamField.GetRawValue())
             let _ = ir.CallGCWrite(paramVal, nestedFromParam, nestedFromParamField.GetRawValue(),
@@ -1167,11 +1125,11 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(nestedMallocFn, "entry"))
             let outerMalloc = ir.CreateIntrinsicCallNoInvoke(MALLOC_OBJECT_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "outer.malloc")
-            let outerField = ir.CreateGEP(CGValue(outerMalloc, CGType.GetOrCreate(module, classRefTy)),
+            let outerField = ir.CreateGEP(CGValue(outerMalloc, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "outer.next")
             let innerFromMalloc = ir.CallGCReadRef(outerMalloc, outerField.GetRawValue())
             @Expect(ir.IsProvenManagedHeapBase(innerFromMalloc), false)
-            let innerField = ir.CreateGEP(CGValue(innerFromMalloc, CGType.GetOrCreate(module, classRefTy)),
+            let innerField = ir.CreateGEP(CGValue(innerFromMalloc, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "inner.next")
             let _ = ir.CallGCReadRef(innerFromMalloc, innerField.GetRawValue())
             let _ = ir.CallGCWrite(unsafe { LLVMGetParam(nestedMallocFn, 1u32) }, innerFromMalloc,
@@ -1189,11 +1147,11 @@ public class PerfWave1CodeGenTest {
             let mtMalloc = ir.CreateIntrinsicCallNoInvoke(MALLOC_OBJECT_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "mt.malloc")
             let mtSel = ir.CreateSelect(mtCond, mtStatic, mtMalloc, name: "mt.sel")
-            let mtSelField = ir.CreateGEP(CGValue(mtSel, CGType.GetOrCreate(module, classRefTy)),
+            let mtSelField = ir.CreateGEP(CGValue(mtSel, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "mt.sel.next")
             let mtLoaded = ir.CallGCReadRef(mtSel, mtSelField.GetRawValue())
             @Expect(ir.IsProvenManagedHeapBase(mtLoaded), false)
-            let mtLoadedField = ir.CreateGEP(CGValue(mtLoaded, CGType.GetOrCreate(module, classRefTy)),
+            let mtLoadedField = ir.CreateGEP(CGValue(mtLoaded, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "mt.loaded.next")
             let _ = ir.CallGCReadRef(mtLoaded, mtLoadedField.GetRawValue())
             let _ = ir.CreateRetVoid()
@@ -1206,11 +1164,11 @@ public class PerfWave1CodeGenTest {
             let staticOwner = ir.CallGCReadStaticRef(staticRootGlobal)
             let mismatchLocal = ir.CreateIntrinsicCallNoInvoke("llvm.cj.malloc.local.object", ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "mismatch.local")
-            let mismatchLocalSlot = ir.CreateGEP(CGValue(mismatchLocal, CGType.GetOrCreate(module, classRefTy)),
+            let mismatchLocalSlot = ir.CreateGEP(CGValue(mismatchLocal, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "mismatch.local.slot")
             let badReadFromLocalSlot = ir.CallGCReadRef(staticOwner, mismatchLocalSlot.GetRawValue())
             @Expect(ir.IsProvenManagedHeapBase(badReadFromLocalSlot), false)
-            let badReadField = ir.CreateGEP(CGValue(badReadFromLocalSlot, CGType.GetOrCreate(module, classRefTy)),
+            let badReadField = ir.CreateGEP(CGValue(badReadFromLocalSlot, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "bad.read.next")
             let _ = ir.CallGCReadRef(badReadFromLocalSlot, badReadField.GetRawValue())
             let _ = ir.CallGCWrite(unsafe { LLVMGetParam(mismatchReadFn, 1u32) }, badReadFromLocalSlot,
@@ -1248,18 +1206,17 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func tierASlotOriginAndWeakRefFailClosed(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let module = NewModule(builder, pkgName: "heap_slot_tier_a_slot_origin_test")
+        let context = CGFixture("heap_slot_tier_a_slot_origin_test")
+        let module = NewModule(context)
         try (ir = IRBuilder2(module)) {
-            let classDef = builder.CreateClassDef("heap_slot_tier_a_slot_origin_test", "HeapNode")
-            let classTy = context.GetClassTy(classDef, ArrayList<Type>())
+            let classDef = context.CreateClassDef("heap_slot_tier_a_slot_origin_test", "HeapNode")
+            let classTy = context.GetClassTy(classDef, ArrayList<ArenaTypeRef>())
             classDef.SetType(classTy)
             let classRefTy = context.GetRefTy(classTy)
-            classDef.AddInstanceVar(MemberVarInfo("next", classRefTy))
+            classDef.AddField("next", classRefTy)
 
             let llvmCtx = module.GetLLVMContext().raw
-            let refLLVM = CGType.GetRefType(module.GetLLVMContext())
+            let refLLVM = ArenaCGType.GetRefType(module.GetLLVMContext())
             let i8Ty = unsafe { LLVMInt8TypeInContext(llvmCtx) }
             let i8Ptr0 = unsafe { LLVMPointerType(i8Ty, 0u32) }
             let voidLLVM = unsafe { LLVMVoidTypeInContext(llvmCtx) }
@@ -1284,7 +1241,7 @@ public class PerfWave1CodeGenTest {
             @Expect(ir.IsProvenManagedHeapBase(fromAllocaStatic), false)
             @Expect(ir.IsProvenManagedHeapBase(fromParamStatic), false)
             for (badObj in ArrayList<LLVMValueRef>([fromAllocaStatic, fromParamStatic])) {
-                let badField = ir.CreateGEP(CGValue(badObj, CGType.GetOrCreate(module, classRefTy)),
+                let badField = ir.CreateGEP(CGValue(badObj, module.GetArenaCGType(classRefTy)),
                     ArrayList<UInt64>([0u64]), name: "bad.static.next")
                 let _ = ir.CallGCReadRef(badObj, badField.GetRawValue())
                 let _ = ir.CallGCWrite(valParam, badObj, badField.GetRawValue(), GCWriteStrength.STRONG)
@@ -1300,11 +1257,11 @@ public class PerfWave1CodeGenTest {
             let wkStaticOwner = ir.CallGCReadStaticRef(staticRootGlobal)
             let wkMallocObj = ir.CreateIntrinsicCallNoInvoke(MALLOC_OBJECT_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "wk.malloc")
-            let wkMallocSlot = ir.CreateGEP(CGValue(wkMallocObj, CGType.GetOrCreate(module, classRefTy)),
+            let wkMallocSlot = ir.CreateGEP(CGValue(wkMallocObj, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "wk.malloc.slot")
             let badWeakObj = ir.CallGCReadWeakRef(ArrayList<LLVMValueRef>([wkStaticOwner, wkMallocSlot.GetRawValue()]))
             @Expect(ir.IsProvenManagedHeapBase(badWeakObj), false)
-            let badWeakField = ir.CreateGEP(CGValue(badWeakObj, CGType.GetOrCreate(module, classRefTy)),
+            let badWeakField = ir.CreateGEP(CGValue(badWeakObj, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "bad.weak.next")
             let _ = ir.CallGCReadRef(badWeakObj, badWeakField.GetRawValue())
             let _ = ir.CallGCWrite(unsafe { LLVMGetParam(badWeakFn, 1u32) }, badWeakObj,
@@ -1323,41 +1280,40 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func weakReferentLoadViaHandleLoadExprCarriesHeapSlot(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let module = NewModule(builder, pkgName: "heap_slot_weak_referent_test")
-        try (ir = IRBuilder2(module)) {
-            let nodeDef = builder.CreateClassDef("heap_slot_weak_referent_test", "HeapNode")
-            let nodeTy = context.GetClassTy(nodeDef, ArrayList<Type>())
-            nodeDef.SetType(nodeTy)
-            let nodeRefTy = context.GetRefTy(nodeTy)
-            nodeDef.AddInstanceVar(MemberVarInfo("next", nodeRefTy))
-            // Real std.core Reference._value referent field (GCWriteStrength.cj:71-76).
-            let referenceDef = builder.CreateClassDef("std.core", "Reference", "Reference")
-            let referenceTy = context.GetClassTy(referenceDef, ArrayList<Type>())
-            referenceDef.SetType(referenceTy)
-            let referenceRefTy = context.GetRefTy(referenceTy)
-            referenceDef.AddInstanceVar(MemberVarInfo("_value", nodeRefTy))
+        let context = CGFixture("heap_slot_weak_referent_test")
+        let nodeDef = context.CreateClassDef("heap_slot_weak_referent_test", "HeapNode")
+        let nodeTy = context.GetClassTy(nodeDef, ArrayList<ArenaTypeRef>())
+        nodeDef.SetType(nodeTy)
+        let nodeRefTy = context.GetRefTy(nodeTy)
+        nodeDef.AddField("next", nodeRefTy)
+        // Real std.core Reference._value referent field (GCWriteStrength.cj:71-76).
+        let referenceDef = context.CreateClassDef("std.core", "Reference", "Reference")
+        let referenceTy = context.GetClassTy(referenceDef, ArrayList<ArenaTypeRef>())
+        referenceDef.SetType(referenceTy)
+        let referenceRefTy = context.GetRefTy(referenceTy)
+        referenceDef.AddField("_value", nodeRefTy)
 
-            // CHIR: %ger = GetElementRef(%ref, [0]) ; %v = Load(%ger)
-            let chirFn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([referenceRefTy]), context.GetUnitTy()),
-                "_CNweakReferentLoad", srcCodeIdentifier: "weakReferentLoad", packageName: "heap_slot_weak_referent_test")
-            let body = builder.CreateBlockGroup(chirFn)
-            chirFn.InitBody(body)
-            let block = builder.CreateBlock(body)
-            body.SetEntryBlock(block)
-            let param = builder.CreateParameter(referenceRefTy, DebugLocation(), chirFn)
-            let ger = builder.CreateGetElementRef(context.GetRefTy(nodeRefTy), param, ArrayList<UInt64>([0u64]), block)
-            block.AppendExpression(ger)
-            let load = builder.CreateLoad(nodeRefTy, ger.GetResult().getOrThrow(), block)
-            block.AppendExpression(load)
-            block.AppendTerminator(builder.CreateExit(None, block))
-            let state = FixtureState(builder, chirFn)
+        // CHIR: %ger = GetElementRef(%ref, [0]) ; %v = Load(%ger)
+        let chirFn = context.CreateFunction(context.GetFuncTy(ArrayList<ArenaTypeRef>([referenceRefTy]), context.GetUnitTy()),
+            "_CNweakReferentLoad", srcCodeIdentifier: "weakReferentLoad", packageName: "heap_slot_weak_referent_test")
+        let body = CGGroup(chirFn)
+        let block = body.Block()
+        let param = chirFn.Param(referenceRefTy, DebugLocation())
+        let ger = block.GetElementRef(context.GetRefTy(nodeRefTy), param, ArrayList<UInt64>([0u64]))
+        block.Load(nodeRefTy, ger)
+        block.Exit()
+        let state = FixtureState(context, chirFn)
+        let options = GlobalOptions()
+        options.target = TripleInfo()
+        options.target.arch = ArchType.X86_64
+        let module = CGModule(SubCHIRPackage(1), TestCodeGenContext(state.symbols.pkg, options,
+            false, DiagnosticEngine()))
+        try (ir = IRBuilder2(module)) {
             let loadExpr = state.ExpressionAt(state.reader.ReadLink(state.reader.ReadBlock(state.Root().entry).firstExpr).next)
             @Expect(IsWeakReferentLoad(ir, loadExpr.Operand(0), loadExpr), true)
 
             let llvmCtx = module.GetLLVMContext().raw
-            let refLLVM = CGType.GetRefType(module.GetLLVMContext())
+            let refLLVM = ArenaCGType.GetRefType(module.GetLLVMContext())
             let voidLLVM = unsafe { LLVMVoidTypeInContext(llvmCtx) }
             var staticRootGlobal = LLVMNullValue()
             try (sName = unsafe { LibC.mallocCString("weak_referent_static_root") }.asResource()) {
@@ -1372,13 +1328,13 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(weakFn, "entry"))
             let owner = ir.CallGCReadStaticRef(staticRootGlobal)
             @Expect(ir.IsProvenManagedHeapBase(owner), true)
-            let referentSlot = ir.CreateGEP(CGValue(owner, CGType.GetOrCreate(module, referenceRefTy)),
+            let referentSlot = ir.CreateGEP(CGValue(owner, module.GetArenaCGType(referenceRefTy)),
                 ArrayList<UInt64>([0u64]), name: "ref.referent.slot")
             module.SetOrUpdateMappedCGValue(loadExpr.Operand(0),
-                CGValue(referentSlot.GetRawValue(), CGType.GetOrCreate(module, context.GetRefTy(nodeRefTy))))
+                CGValue(referentSlot.GetRawValue(), module.GetArenaCGType(context.GetRefTy(nodeRefTy))))
             let weakObj = HandleLoadExpr(ir, loadExpr)
             @Expect(ir.IsProvenManagedHeapBase(weakObj), true)
-            let weakField = ir.CreateGEP(CGValue(weakObj, CGType.GetOrCreate(module, nodeRefTy)),
+            let weakField = ir.CreateGEP(CGValue(weakObj, module.GetArenaCGType(nodeRefTy)),
                 ArrayList<UInt64>([0u64]), name: "weak.next")
             let _ = ir.CallGCReadRef(weakObj, weakField.GetRawValue())
             let _ = ir.CallGCWrite(unsafe { LLVMGetParam(weakFn, 1u32) }, weakObj, weakField.GetRawValue(),
@@ -1401,19 +1357,18 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func indirectNamedCalleeFailClosed(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let module = NewModule(builder, pkgName: "heap_slot_indirect_test")
+        let context = CGFixture("heap_slot_indirect_test")
+        let module = NewModule(context)
         try (ir = IRBuilder2(module)) {
-            let classDef = builder.CreateClassDef("heap_slot_indirect_test", "HeapNode")
-            let classTy = context.GetClassTy(classDef, ArrayList<Type>())
+            let classDef = context.CreateClassDef("heap_slot_indirect_test", "HeapNode")
+            let classTy = context.GetClassTy(classDef, ArrayList<ArenaTypeRef>())
             classDef.SetType(classTy)
             let classRefTy = context.GetRefTy(classTy)
-            classDef.AddInstanceVar(MemberVarInfo("next", classRefTy))
+            classDef.AddField("next", classRefTy)
             let heapArrTy = context.GetRawArrayTy(classRefTy)
 
             let llvmCtx = module.GetLLVMContext().raw
-            let refLLVM = CGType.GetRefType(module.GetLLVMContext())
+            let refLLVM = ArenaCGType.GetRefType(module.GetLLVMContext())
             let i8Ty = unsafe { LLVMInt8TypeInContext(llvmCtx) }
             let i32Ty = unsafe { LLVMInt32TypeInContext(llvmCtx) }
             let i64Ty = unsafe { LLVMInt64TypeInContext(llvmCtx) }
@@ -1448,7 +1403,7 @@ public class PerfWave1CodeGenTest {
             }
             let indObj = ir.CreateCall(objCalleeParam, mallocObjCalleeTy,
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "ind.obj")
-            let indObjField = ir.CreateGEP(CGValue(indObj, CGType.GetOrCreate(module, classRefTy)),
+            let indObjField = ir.CreateGEP(CGValue(indObj, module.GetArenaCGType(classRefTy)),
                 ArrayList<UInt64>([0u64]), name: "ind.obj.next")
             let _ = ir.CallGCReadRef(indObj, indObjField.GetRawValue())
             let _ = ir.CallGCWrite(indValParam, indObj, indObjField.GetRawValue(), GCWriteStrength.STRONG)
@@ -1456,7 +1411,7 @@ public class PerfWave1CodeGenTest {
             let indArr = ir.CreateInvoke(arrCalleeParam, mallocArrCalleeTy, indNormal, indUnwind,
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt64(4), ir.GetInt64(8)]), name: "ind.arr")
             ir.SetInsertPoint(indNormal)
-            let indElemVal = CGValue(indValParam, CGType.GetOrCreate(module, classRefTy))
+            let indElemVal = CGValue(indValParam, module.GetArenaCGType(classRefTy))
             let _ = ir.CallArrayIntrinsicGet(heapArrTy, indArr, ir.GetInt64(0), false)
             let _ = ir.CallArrayIntrinsicSet(heapArrTy, indArr, ir.GetInt64(0), indElemVal, false)
             let _ = ir.CreateRetVoid()
@@ -1476,33 +1431,30 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func boxedDebugFieldStoreKeepsManagedAddressSpace(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let module = NewModule(builder, pkgName: "boxed_debug_store_test")
+        let context = CGFixture("boxed_debug_store_test")
+        let module = NewModule(context)
         try (ir = IRBuilder2(module)) {
             let int = context.GetInt64Ty()
-            let aggregate = context.GetTupleTy(ArrayList<Type>([int]))
-            let signature = context.GetFuncTy(ArrayList<Type>([aggregate, int]), context.GetUnitTy())
-            let chirFn = builder.CreateFunction(signature, "store")
-            let destination = builder.CreateParameter(aggregate, INVALID_LOCATION, chirFn)
-            let value = builder.CreateParameter(int, INVALID_LOCATION, chirFn)
-            let group = builder.CreateBlockGroup(chirFn)
-            chirFn.InitBody(group)
-            let block = builder.CreateBlock(group)
-            group.SetEntryBlock(block)
-            block.AppendExpression(builder.CreateStoreElementRef(value, destination, ArrayList<UInt64>([0u64]), block))
-            block.AppendTerminator(builder.CreateExit(None, block))
-            let state = FixtureState(builder, chirFn)
+            let aggregate = context.GetTupleTy(ArrayList<ArenaTypeRef>([int]))
+            let signature = context.GetFuncTy(ArrayList<ArenaTypeRef>([aggregate, int]), context.GetUnitTy())
+            let chirFn = context.CreateFunction(signature, "store")
+            let destination = chirFn.Param(aggregate, INVALID_LOCATION)
+            let value = chirFn.Param(int, INVALID_LOCATION)
+            let group = CGGroup(chirFn)
+            let block = group.Block()
+            block.StoreElementRef(value, destination, ArrayList<UInt64>([0u64]))
+            block.Exit()
+            let state = FixtureState(context, chirFn)
             let store = state.ExpressionAt(state.reader.ReadBlock(state.Root().entry).firstExpr)
 
             let ctx = module.GetLLVMContext().raw
-            let boxedType = CGType.GetRefType(module.GetLLVMContext())
+            let boxedType = ArenaCGType.GetRefType(module.GetLLVMContext())
             let voidTy = unsafe { LLVMVoidTypeInContext(ctx) }
             let i64Ty = unsafe { LLVMInt64TypeInContext(ctx) }
             let fn = module.GetOrInsertFunction("store", TwoParamFunction(voidTy, boxedType, i64Ty))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let box = unsafe { LLVMGetParam(fn, 0u32) }
-            let layout = CGType.GetOrCreate(module, aggregate).GetLLVMType()
+            let layout = module.GetArenaCGType(aggregate).GetLLVMType()
             module.SetBoxedValuesToLoad(store.Operand(1), unsafe { LLVMPointerType(layout, 0u32) }, box)
             ir.CreateLoadInstForParameter(store)
             let address = module.GetMappedCGValue(store.Operand(1)).GetRawValue()
@@ -1520,7 +1472,7 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func coldBranchWeightsRequireConditionalBranch(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()), pkgName: "cold_weights_guard_test")
+        let module = NewModule(CGFixture("cold_weights_guard_test"))
         try (ir = IRBuilder2(module)) {
             let voidTy = unsafe { LLVMVoidTypeInContext(module.GetLLVMContext().raw) }
             let fn = module.GetOrInsertFunction("unconditional", ZeroParamFunction(voidTy))
@@ -1544,9 +1496,8 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func coldBranchWeightsAndColdAttrEmittedOnChecks(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let module = NewModule(builder, pkgName: "cold_weights_test")
+        let context = CGFixture("cold_weights_test")
+        let module = NewModule(context)
         try (ir = IRBuilder2(module)) {
             let i64Ty = unsafe { LLVMInt64TypeInContext(module.GetLLVMContext().raw) }
             let voidTy = unsafe { LLVMVoidTypeInContext(module.GetLLVMContext().raw) }
@@ -1640,19 +1591,18 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func checkedArrayIndexUsesOneComparisonAndSkipsProvenConstant(): Unit {
-        let c = CHIRContext()
-        let b = CHIRBuilder(c)
-        let module = NewModule(b)
+        let c = CGFixture("perf_wave1_cg")
+        let module = NewModule(c)
         try (ir = IRBuilder2(module)) {
             let name = "_CNat25IndexOutOfBoundsException6<init>Hv"
-            let def = b.CreateClassDef("perf_wave1_cg", "IndexOutOfBoundsException")
-            let ty = c.GetClassTy(def, ArrayList<Type>())
+            let def = c.CreateClassDef("perf_wave1_cg", "IndexOutOfBoundsException")
+            let ty = c.GetClassTy(def, ArrayList<ArenaTypeRef>())
             def.SetType(ty)
             let ref = c.GetRefTy(ty)
-            let _ = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([ref]), ref), name)
-            let refTy = CGType.GetRefType(ir.GetLLVMContext())
+            c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([ref]), ref), name)
+            let refTy = ArenaCGType.GetRefType(ir.GetLLVMContext())
             let _ = module.GetOrInsertFunction(name, TwoParamFunction(refTy, refTy,
-                CGType.GetOrCreateTypeInfoPtrType(ir.GetLLVMContext())))
+                ArenaCGType.GetOrCreateTypeInfoPtrType(ir.GetLLVMContext())))
             let voidTy = unsafe { LLVMVoidTypeInContext(ir.GetLLVMContext().raw) }
             let i32 = unsafe { LLVMInt32TypeInContext(ir.GetLLVMContext().raw) }
             let fn = module.GetOrInsertFunction("checked_array", TwoParamFunction(voidTy, refTy, i32))
@@ -1700,15 +1650,15 @@ public class PerfWave1CodeGenTest {
 
     @TestCase
     public func arrayFillUsesAnSSAIndexAndPreservesReferenceBarrier(): Unit {
-        let c = CHIRContext()
-        let module = NewModule(CHIRBuilder(c))
+        let c = CGFixture("perf_wave1_cg")
+        let module = NewModule(c)
         try (ir = IRBuilder2(module)) {
-            let def = module.GetCGContext().GetCHIRBuilder().CreateClassDef("perf_wave1_cg", "FillNode")
-            let ty = c.GetClassTy(def, ArrayList<Type>())
+            let def = c.CreateClassDef("perf_wave1_cg", "FillNode")
+            let ty = c.GetClassTy(def, ArrayList<ArenaTypeRef>())
             def.SetType(ty)
             let obj = c.GetRefTy(ty)
             let i64 = unsafe { LLVMInt64TypeInContext(ir.GetLLVMContext().raw) }
-            let ref = CGType.GetRefType(ir.GetLLVMContext())
+            let ref = ArenaCGType.GetRefType(ir.GetLLVMContext())
             let voidTy = unsafe { LLVMVoidTypeInContext(ir.GetLLVMContext().raw) }
             for ((name, elemTy, raw) in [("fill_int", c.GetInt64Ty(), i64), ("fill_ref", obj, ref)]) {
                 let fn = module.GetOrInsertFunction(name, ThreeParamFunction(voidTy, ref, i64, raw))
@@ -1749,6 +1699,7 @@ public class PerfWave1CodeGenTest {
     }
 }
 
-private func TestAdaptiveSplitNum(options: GlobalOptions, pkg: Package): Int64 {
-    return CHIRSplitter.ComputeAdaptiveSplitNum(options, pkg, ChirArenaPackage.BuildFromLegacyPackage(pkg))
+private func TestAdaptiveSplitNum(options: GlobalOptions, pkg: ChirArenaPackage): Int64 {
+    let arena = FrozenPackage(pkg)
+        return CHIRSplitter.ComputeAdaptiveSplitNum(options, ArenaCGDeclarations(arena), arena)
 }

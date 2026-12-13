@@ -35,9 +35,9 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 | 根目录 | 主题 | 套件名 |
 |---|---|---|
 | `tests/` | 前端、诊断与语义 | `canonical_upstream_cli`、`chir_warning_regressions`、`common_builtin_reuse`、`frontend_import_backports`、`generic_substitution_cli`、`invisible_extend_member`、`property_annotation`、`sealed_hierarchy`、`sema_type_alias_and_mock`、`warning_group` |
-| `tests/` | CHIR 与常量 | `bchir_constant`、`check_expression_dispatch`、`check_other_expression_dispatch`、`check_terminator_dispatch`、`chir_builder`、`chir_iflet_enum_table`、`compiler_chir_and_cjmp`、`const_desugared_call`、`const_switch`、`dynamic_dispatch_uses`、`enum_const_cast`、`expression_families`、`memory_expression_dispatch` |
+| `tests/` | CHIR 与常量 | `bchir_constant`、`check_expression_dispatch`、`check_other_expression_dispatch`、`check_terminator_dispatch`、`chir_builder`、`chir_guarded_calls`、`chir_iflet_enum_table`、`compiler_chir_and_cjmp`、`const_desugared_call`、`const_switch`、`dynamic_dispatch_uses`、`enum_const_cast`、`expression_families`、`memory_expression_dispatch` |
 | `tests/` | 泛型、模式与符号 | `instantiate_value`、`mangle_direct_ast`、`mangle_task_ownership`、`modal_cjo`、`modal_default_compat`、`modal_iface_diamond`、`modal_inst_parent`、`modal_native`、`modal_prop_inherit`、`modal_std_collection` |
-| `tests/` | 代码生成与运行 | `debug_aggregate_copy`、`devirtualization`、`devirtualize_iterator`、`fresh_array_fill`、`llvm_leaf_queries`、`lto_reflection`、`native_programs`、`nested_array_heap`、`rawarray_debug`、`reflection_metadata`、`signed_min_remainder`、`sret_reuse`、`stage1_memory`、`trivial_statics`、`typed_native_copy`、`typeinfo_fused_lookup`、`varray_location`、`vtable_attributes` |
+| `tests/` | 代码生成与运行 | `debug_aggregate_copy`、`devirtualization`、`devirtualize_iterator`、`fresh_array_fill`、`llvm_leaf_queries`、`lto_reflection`、`native_programs`、`nested_array_heap`、`rawarray_debug`、`reflection_metadata`、`signed_min_remainder`、`sret_reuse`、`stage1_memory`、`string_codegen`、`trivial_statics`、`typed_native_copy`、`typeinfo_fused_lookup`、`varray_location`、`vtable_attributes` |
 | `tests/` | 驱动与平台 | `android_api`、`driver_hash_style`、`jobserver_protocol`、`partial_link_output`、`removed_path_option`、`temp_file_signal_safe`、`windows_linker_response` |
 | `tests/` | 宏与互操作 | `cpointer_stride`、`ffi_common_specific`、`java_aftertypecheck`、`java_javagen`、`macro_host_runtime`、`macro_runtime_path`、`objc_ast`、`objc_builtin_construction`、`objcmirror_inline` |
 | `test/` | 代码生成组合（codegen 另含 fresh_array_fill） | `cross_package_inline`、`primitive_loop_codegen`、`short_string_equality`、`startup_section_codegen`、`wave2_codegen`、`wave4_inline_audit` |
@@ -52,7 +52,7 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 - `tests/` 的独立编译输入包括 `atomic_option_reference`、`interop_generic_lift`、`modal_eager_instantiation`、`ref_struct_owner`、`withoutti_receiver`、`withti_body`。按库和消费者分开编译。
 - `tests/` 的工作区或原生探针包括 `macro_binding_paths`、`macro_namespace_adapter`、`temp_file_ownership`。需分别提供编译器库、动态加载环境或文件竞争条件。
 - `tests/` 的 IR、布局和调度观测输入为 `frontend_apc`、`package_reset_phase`、`parallel_lowering`、`runtime_layout`。断言和运行条件见各自 README。
-- `test/` 的独立 cjpm 项目为 `cgtypecache_key`、`cjo_frontend_query`、`cjo_version_query`。进入对应目录，按清单配置链接对象后用 cjpm 构建。另有 `generic_payload_provenance` 手工 IR 夹具、`macro_same_runtime` 安装夹具与 `std_concurrent` 注册检查输入。`runtime_param_layout/stack` 可用 `macro_stack` 单独验证。
+- `test/` 的独立 cjpm 项目为 `cjo_frontend_query`、`cjo_version_query`。进入对应目录，按清单配置链接对象后用 cjpm 构建。另有 `generic_payload_provenance` 手工 IR 夹具、`macro_same_runtime` 安装夹具与 `std_concurrent` 注册检查输入。`runtime_param_layout/stack` 可用 `macro_stack` 单独验证。
 
 ## 脚本与语料
 

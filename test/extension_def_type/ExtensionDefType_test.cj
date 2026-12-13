@@ -20,7 +20,7 @@ public class ExtensionDefTypeTest {
     @TestCase
     public func FirstCreationHasRuntimeLayout(): Unit {
         try (context = LLVMContextHandle.Create()) {
-            let ty = CGType.GetOrCreateExtensionDefType(context)
+            let ty = ArenaCGType.GetOrCreateExtensionDefType(context)
             @Assert(unsafe { LLVMIsOpaqueStruct(ty) } == 0)
             @Assert(unsafe { LLVMCountStructElementTypes(ty) } == 8u32)
             let i8 = unsafe { LLVMInt8TypeInContext(context.raw) }
@@ -38,8 +38,8 @@ public class ExtensionDefTypeTest {
     @TestCase
     public func RepeatedLookupReusesCompletedType(): Unit {
         try (context = LLVMContextHandle.Create()) {
-            let first = CGType.GetOrCreateExtensionDefType(context)
-            let second = CGType.GetOrCreateExtensionDefType(context)
+            let first = ArenaCGType.GetOrCreateExtensionDefType(context)
+            let second = ArenaCGType.GetOrCreateExtensionDefType(context)
             @Assert(first.toUIntNative() == second.toUIntNative())
             @Assert(unsafe { LLVMCountStructElementTypes(second) } == 8u32)
             println("EXTENSION_DEF_REUSE_CHECKED fields=8")
@@ -49,8 +49,8 @@ public class ExtensionDefTypeTest {
     @TestCase
     public func PointerConsumerReusesCompletedType(): Unit {
         try (context = LLVMContextHandle.Create()) {
-            let first = CGType.GetOrCreateExtensionDefType(context)
-            let pointer = CGType.GetOrCreateExtensionDefPtrType(context)
+            let first = ArenaCGType.GetOrCreateExtensionDefType(context)
+            let pointer = ArenaCGType.GetOrCreateExtensionDefPtrType(context)
             let expected = unsafe { LLVMPointerType(first, 0u32) }
             @Assert(pointer.toUIntNative() == expected.toUIntNative())
             @Assert(unsafe { LLVMCountStructElementTypes(first) } == 8u32)

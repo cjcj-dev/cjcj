@@ -5,10 +5,6 @@ import std.sync.SyncCounter
 import std.unittest.*
 import std.unittest.testmacro.*
 
-foreign {
-    func CJ_MCC_getTypeByQualifiedName(name: CString): CPointer<UInt8>
-}
-
 // Prefix of the native runtime's TypeInfo. The top bit marks an immediate
 // bitmap; the remaining bits identify reference slots within the value.
 @C

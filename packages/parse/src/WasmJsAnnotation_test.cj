@@ -290,7 +290,7 @@ func identity<T>(x: T): T { x }
     @TestCase
     func explicitBuiltinParseReportsWrongTarget(): Unit {
         let diag = DiagnosticEngine()
-        let parser = ParserImpl("@JS", diag, SourceManager(), Position(0, 1, 1), false, false)
+        let parser = Parser("@JS", diag, SourceManager())
         let annotation = parser.ParseAnnotation()
         let kind = DiagKindRefactor.parse_wasm_js_requires_target
         let diagnostics = diag.GetCategoryDiagnostic(GetDiagnoseCategory(kind))

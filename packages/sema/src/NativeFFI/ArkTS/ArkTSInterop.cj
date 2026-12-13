@@ -3,6 +3,9 @@
 
 package cjcj::sema.NativeFFI.ArkTS
 
+public import cjcj::sema.Interop.{arktsSupportRefs, CheckAnnoRawValue, ArkTSWriteOnlyProp, ArkTSWriteOnlyTargetProp,
+    CheckArkTSWriteOnlyCompoundTarget, CheckArkTSWriteOnlyRead, CheckArkTSWriteOnlyUsage, ApplyArkTSHasThisType,
+    IsArkTSWrapperDesugarReturn, RejectArkTSDeclExtend}
 public import cjcj::sema.NativeFFI.ArkTS.Utils.{IsArkTSInteropEnabled, SetExperimentalEnabled, ExperimentalEnabled,
     ArkTSTargetSupported, SetTargetSupported, TargetSupported, CapabilityEnabled, PassEnabled, IsArkTSDecl,
     IsGatedArkTSDecl, IsArkTSClassWrapper, IsArkTSForeignClass, IsArkTSForeignInterface, IsArkTSReferenceDecl,

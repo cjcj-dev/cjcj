@@ -1,27 +1,8 @@
 package cjcj::codegen
-import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.ReplaceRawGenericArgType
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::basic.Linkage
-import cjcj::chir.Attribute
-import cjcj::chir.BlockId
-import cjcj::chir.CustomTypeDef
-import cjcj::chir.EnumType
-import cjcj::chir.ExtendDef
-import cjcj::chir.ExprKind
-import cjcj::chir.FuncType
-import cjcj::chir.Function
-import cjcj::chir.{ARENA_INVALID_ID, ArenaLocalInternPool, ChirTypeArena}
-import cjcj::chir.FuncId
-import cjcj::chir.GenericType
-import cjcj::chir.ChirTypeId
-import cjcj::chir.ChirFuncArena
-import cjcj::chir.GlobalVar
-import cjcj::chir.Type
-import cjcj::chir.Value
-import cjcj::chir.GetTypeArgsQualifiedName
-import cjcj::chir.GetCustomTypeDefIdentifier
+import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.GlobalOptions
 import cjcj::option.ArchType
 import cjcj::option.EnvironmentType
@@ -43,7 +24,7 @@ public func SetCangjieGC(rawFunction: LLVMValueRef): Unit {
  * C contract. Such functions receive the cold/noreturn recipe used by callers
  * to model their exceptional exits.
  */
-public func IsColdNoReturnSignature(noInline: Bool, isForeign: Bool, returnType: Option<Type>): Bool {
+public func IsColdNoReturnSignature(noInline: Bool, isForeign: Bool, returnType: Option<ArenaTypeRef>): Bool {
     if (!noInline || isForeign) {
         return false
     }
@@ -98,18 +79,13 @@ func IsFreshHeapAllocation(value: LLVMValueRef): Bool {
     return calleeName.startsWith("llvm.cj.malloc.object") || calleeName.startsWith("llvm.cj.malloc.array")
 }
 
-public func CGValueFromProducer(rawVal: LLVMValueRef, cgType: CGType, isSRetArg!: Bool = false): CGValue {
+public func CGValueFromProducer(rawVal: LLVMValueRef, cgType: ArenaCGType, isSRetArg!: Bool = false): CGValue {
     return cgType.GetCGModule().ValueFromProducer(rawVal, cgType, isSRetArg)
-}
-
-// EmitPackageIR still calls this package-finalization hook.
-public class CGValueRepresentationCensus {
-    public static func Dump(): Unit {}
 }
 
 public open class CGValue {
     private var rawVal: LLVMValueRef
-    private var cgType: Option<CGType>
+    private var cgType: Option<ArenaCGType>
     private var sRetArg: Bool
 
     public init() {
@@ -118,14 +94,14 @@ public open class CGValue {
         sRetArg = false
     }
 
-    public init(rawVal: LLVMValueRef, cgType: CGType, isSRetArg!: Bool = false) {
+    public init(rawVal: LLVMValueRef, cgType: Option<ArenaCGType>, isSRetArg!: Bool = false) {
         this.rawVal = rawVal
         this.cgType = cgType
         sRetArg = isSRetArg
     }
 
     public open func GetRawValue(): LLVMValueRef { return rawVal }
-    public func GetCGType(): Option<CGType> { return cgType }
+    public func GetCGType(): Option<ArenaCGType> { return cgType }
     public func GetLLVMType(): LLVMTypeRef {
         if (let Some(valueType) <- cgType) {
             return valueType.GetLLVMType()
@@ -136,10 +112,10 @@ public open class CGValue {
 }
 
 public class MTableInterfaceInfo {
-    public let interfaceTy: Type
-    public let candidateTy: Option<Type>
+    public let interfaceTy: ArenaTypeRef
+    public let candidateTy: Option<ArenaTypeRef>
 
-    public init(interfaceTy: Type, candidateTy: Option<Type>) {
+    public init(interfaceTy: ArenaTypeRef, candidateTy: Option<ArenaTypeRef>) {
         this.interfaceTy = interfaceTy
         this.candidateTy = candidateTy
     }
@@ -148,19 +124,28 @@ public class MTableInterfaceInfo {
 public class CGModule {
     private let cgCtx: CGContext
     private var module: Option<LLVMModuleHandle> = None
-    var useArenaDeclarations = true
-    var arenaFunctionCount = 0i64
-    var arenaGlobalCount = 0i64
-    var arenaTypeInfoCount = 0i64
-    var arenaLayoutCount = 0i64
-    var legacyLayoutCount = 0i64
-    var legacyDeclCount = 0i64
     prop declarationTypes: ChirTypeArena { get() { cgCtx.GetCGPkgContext().arenaDeclarations.pkg.typeArena } }
 
-    func ArenaTypeId(ty: Type): ChirTypeId {
-        if (let Some(id) <- declarationTypes.BoundType(ty)) { return id }
-        if (let Some(pool) <- GetArenaTypeLayouts().declarations.localTypes) { return pool.ImportType(ty) }
-        return declarationTypes.ImportType(ty)
+    func ArenaTypeId(ty: ArenaTypeRef): ChirTypeId { ty.id }
+
+    func BodyType(id: ChirTypeId): ArenaTypeRef { cgCtx.declarations.TypeAt(id) }
+
+    public func GetArenaCGType(chirTy: ArenaTypeRef, addrSpace!: UInt32 = 0): ArenaCGType {
+        ResolveType(ArenaTypeId(chirTy), addrSpace: addrSpace)
+    }
+
+    public func ResolveType(id: ChirTypeId, addrSpace!: UInt32 = 0): ArenaCGType {
+        let layouts = GetArenaTypeLayouts()
+        let row = layouts.declarations.TypeRow(id)
+        if (row.typeKind == TypeKind.TYPE_CLASS && row.argLen == 0 && layouts.declarations.pkg.IsAutoEnvClass(row.defId)) {
+            let ty = ArenaCGTypeUse(layouts.declarations, id)
+            if (ty.IsAutoEnvBase() && let Some(parent) <- ty.Super()) { return ResolveType(parent.id) }
+        }
+        let space = if (row.typeKind == TypeKind.TYPE_REFTYPE) { addrSpace } else { 0u32 }
+        let layout = if (space == 0) { layouts.TryGetLayout(id) }
+            else { layouts.ReferenceLayout(ArenaCGTypeUse(layouts.declarations, id), space) }
+        let resolved = layout ?? throw IllegalStateException("missing arena layout for type ${id}")
+        return ArenaCGType(this, id, resolved, space)
     }
 
     private var arenaLLVMDecls: Option<ArenaCGModuleDeclarations> = None
@@ -171,7 +156,7 @@ public class CGModule {
     private let globalVariables: HashMap<String, CGValue> = HashMap<String, CGValue>()
     private var arenaBody: Option<ArenaEmitState> = None
     private let importedArenaBodies = HashMap<FuncId, ChirFuncArena>()
-    private let localValueMapping: HashMap<Value, CGValue> = HashMap<Value, CGValue>()
+    private let localValueMapping: HashMap<ArenaSymbol, CGValue> = HashMap<ArenaSymbol, CGValue>()
     // Mirrors CodeGen/CGModule.h:309-310.
     private let linkNameUsedInMeta: HashSet<String> = HashSet<String>()
     // Some entry of linkNameUsedInMeta has an embedded NUL byte. Reset with every clear of the set.
@@ -182,23 +167,10 @@ public class CGModule {
     private let extensionMatches = HashMap<String, Array<Bool>>()
     private let extensionDefInterfaces: HashMap<String, ArrayList<MTableInterfaceInfo>> =
         HashMap<String, ArrayList<MTableInterfaceInfo>>()
-    private var cffi: Option<CGCFFI> = None
+    private let cSignatures = HashMap<ChirTypeId, ArenaCGFunctionSignature>()
     private let ghostCFuncArgValues: ArrayList<CGValue> = ArrayList<CGValue>()
-    // Keyed on the SPECIFIC instantiated enum type (ToString), not the shared generic EnumDef
-    // nodeId: all Option<X> instantiations share one EnumDef, so a nodeId key falsely blocks
-    // classifying Option<Int> while Option<String> is mid-classification, leaving cgEnumTypeKind
-    // UNKNOWN -> GenLLVMType bakes the i32 (else-branch) selector. Per-instantiated-type keying
-    // only blocks genuine self-recursion, matching C++'s per-type cache (CGType.cpp:165-173).
-    private let enumClassificationStack: HashSet<String> = HashSet<String>()
     private var diBuilder: Option<DIBuilder> = None
     private var incrementalGen: Option<IncrementalGen> = None
-    // Faithful to C++ CGModule::delayGenTypeInfo (CGModule.h:316): concrete TypeInfo definitions are
-    // queued here and drained iteratively by GenTypeInfo() rather than defined recursively inline, so a
-    // recursive type (a field/type-arg referencing the type being defined) does not infinitely recurse.
-    private let delayGenTypeInfo: ArrayList<CGType> = ArrayList<CGType>()
-    // Faithful to C++ CGModule::delayGenTypeTemplate (CGModule.h:317): TypeTemplate definitions are
-    // queued when their globals are first declared and drained before TypeInfo generation.
-    private let delayGenTypeTemplate: ArrayList<CGType> = ArrayList<CGType>()
 
     public init(subCHIRPackage: SubCHIRPackage, cgPkgCtx: CGPkgContext,
         llvmContext!: LLVMContextHandle = LLVMContextHandle.Create()) {
@@ -212,10 +184,9 @@ public class CGModule {
             cgCtx.GetCompileOptions().target, isLTO: cgCtx.GetCompileOptions().IsLTOEnabled()))
         moduleHandle.SetTargetTriple(CGModule.GetTargetTripleString(cgCtx.GetCompileOptions().target))
         InitDebugInfo()
-        cffi = CTargetABI(cgCtx.GetCompileOptions().target).CreateCFFI(this)
-        let arena = cgPkgCtx.arenaSymbols.pkg
+        let arena = cgPkgCtx.arenaDeclarations.pkg
         for (fn in subCHIRPackage.chirImportedInlineFuncs) {
-            let owner = arena.FindFunctionId(fn).getOrThrow()
+            let owner = fn.id
             importedArenaBodies[owner] = GetExecutableArenaBody(arena, fn).getOrThrow()
         }
         } catch (e: Exception) {
@@ -224,7 +195,7 @@ public class CGModule {
         }
     }
 
-    func ValueFromProducer(rawVal: LLVMValueRef, cgType: CGType, isSRetArg: Bool): CGValue {
+    func ValueFromProducer(rawVal: LLVMValueRef, cgType: ArenaCGType, isSRetArg: Bool): CGValue {
         return CGValue(rawVal, cgType, isSRetArg: isSRetArg)
     }
 
@@ -243,12 +214,16 @@ public class CGModule {
         return arenaLLVMDecls.getOrThrow()
     }
 
-    private func GetArenaTypeLayouts(): ArenaCGTypeLayouts {
+    func ReleaseArenaCaches(): Unit {
+        // C ABI signatures also retain the per-module layout resolver.
+        cSignatures.clear()
+        arenaLLVMDecls = None
+        arenaTypeLayouts = None
+    }
+
+    func GetArenaTypeLayouts(): ArenaCGTypeLayouts {
         if (arenaTypeLayouts.isNone()) {
-            let pkg = cgCtx.GetCGPkgContext()
-            let declarations = if (pkg.handles.isSome()) {
-                ArenaCGDeclarations(pkg.arenaDeclarations.pkg, localTypes: ArenaLocalInternPool(declarationTypes))
-            } else { pkg.arenaDeclarations }
+            let declarations = cgCtx.declarations
             arenaTypeLayouts = ArenaCGTypeLayouts(declarations, GetLLVMContext(),
                 GetModuleTargetData(), cgCtx.GetCompileOptions().target, owner: cgCtx)
         }
@@ -257,44 +232,38 @@ public class CGModule {
 
     public func GetCGContext(): CGContext { return cgCtx }
     public func GetLLVMContext(): LLVMContextHandle { return cgCtx.GetLLVMContext() }
-    public func GetCGCFFI(): CGCFFI { return cffi.getOrThrow() }
-    public func CreateGhostCFuncArgValue(llvmValue: LLVMValueRef, ty: CGType): CGValue {
+
+    func RememberCSignature(sig: ArenaCGFunctionSignature): Unit {
+        cSignatures[sig.signature.id] = sig
+    }
+
+    func GetCSignature(id: ChirTypeId): Option<ArenaCGFunctionSignature> {
+        if (let Some(sig) <- cSignatures.get(id)) { return sig }
+        let layouts = GetArenaTypeLayouts()
+        let sig = ArenaCGFunctionSignature(layouts, ArenaCGTypeUse(layouts.declarations, id))
+        CJC_ASSERT(sig.cFunc)
+        // An enclosing record may still be under construction. Retry after completion.
+        if (!sig.Build()) { return None }
+        RememberCSignature(sig)
+        return sig
+    }
+
+    func GetCABI(id: ChirTypeId): ArenaCGCFunctionType {
+        return GetCSignature(id).getOrThrow().cABI.getOrThrow()
+    }
+
+    public func CreateGhostCFuncArgValue(llvmValue: LLVMValueRef, ty: ArenaCGType): CGValue {
         let value = CGValue(llvmValue, ty)
         ghostCFuncArgValues.add(value)
         return value
     }
 
-    // Mirror C++ CGModule::DelayGenTypeInfo (CGModule.h:287): queue a CGType whose TypeInfo global has
-    // been declared but not yet defined.
-    public func DelayGenTypeInfo(cgType: CGType): Unit {
-        delayGenTypeInfo.add(cgType)
-    }
-
-    // Mirror C++ CGModule::DelayGenTypeTemplate (CGModule.h:291-293): queue a CGType whose
-    // TypeTemplate global has been declared but not yet defined.
-    public func DelayGenTypeTemplate(cgType: CGType): Unit {
-        delayGenTypeTemplate.add(cgType)
-    }
-
-    // Mirror C++ CGModule::GenTypeInfo (CGModule.cpp:124-130): drain the delayed-TypeInfo stack,
-    // defining each queued type. Draining a type may enqueue further types (its fields/type args); the
-    // loop runs until the stack is empty. LIFO to match C++ std::stack ordering.
     public func GenTypeInfo(): Unit {
-        arenaLLVMDecls?.DrainTypeInfos()
-        while (!delayGenTypeInfo.isEmpty()) {
-            let cgType = delayGenTypeInfo.remove(at: delayGenTypeInfo.size - 1)
-            cgType.GenTypeInfo()
-        }
+        arenaLLVMDecls?.DrainTypeInfos(diBuilder: diBuilder)
     }
 
-    // Mirror C++ CGModule::GenTypeTemplate (CGModule.cpp:132-138): drain the delayed-TypeTemplate
-    // stack. Defining a TypeTemplate can enqueue TypeInfos via field/super callback generation; those
-    // are intentionally drained by the following GenTypeInfo stage.
     public func GenTypeTemplate(): Unit {
-        while (!delayGenTypeTemplate.isEmpty()) {
-            let cgType = delayGenTypeTemplate.remove(at: delayGenTypeTemplate.size - 1)
-            cgType.GenTypeTemplate()
-        }
+        arenaLLVMDecls?.DrainTypeTemplates(diBuilder: diBuilder)
     }
 
     // Mirrors CGModule.cpp:141-152.
@@ -381,7 +350,7 @@ public class CGModule {
         }
     }
 
-    public func OwnsCustomTypeDef(def: CustomTypeDef): Bool {
+    public func OwnsCustomTypeDef(def: ArenaDefinition): Bool {
         return cgCtx.GetSubCHIRPackage().OwnsCustomDef(def)
     }
 
@@ -460,56 +429,27 @@ public class CGModule {
         return LLVMNullValue()
     }
 
-    func EnumConstructorParams(ty: EnumType, index: Int64): ArrayList<Type> {
-        let pkg = cgCtx.GetCGPkgContext()
-        if (useArenaDeclarations && pkg.handles.isSome()) {
-            let decls = GetArenaTypeLayouts().declarations
-            let def = decls.DefinitionOf(ArenaTypeId(ty))
-            let ctor = decls.ConstructorAt(def.constructors, UInt32(index))
-            let source = (pkg.arenaSymbols.TypeAt(ctor.signature) as FuncType).getOrThrow()
-            if (def.genericParams.len == 0) { return source.GetParamTypes() }
-            let args = ty.GetTypeArgsRef()
-            let substitutions = HashMap<GenericType, Type>()
-            for (i in 0..def.genericParams.len) {
-                let id = decls.types.DeclarationIdAt(def.genericParams, i)
-                substitutions[(pkg.arenaSymbols.TypeAt(id) as GenericType).getOrThrow()] = args[Int64(i)]
-            }
-            let signature = ReplaceRawGenericArgType(source, substitutions, cgCtx.GetCHIRBuilder())
-            return (signature as FuncType).getOrThrow().GetParamTypes()
-        }
-        return ty.GetConstructorInfos(cgCtx.GetCHIRBuilder())[index].funcType.getOrThrow().GetParamTypes()
+    func EnumConstructorParams(ty: ArenaTypeRef, index: Int64): ArrayList<ArenaTypeRef> {
+        return ty.GetConstructorInfos(cgCtx.declarations)[index].funcType.getOrThrow().GetParamTypes()
     }
 
-    func EnumConstructorFactory(ty: EnumType, index: Int64): String {
-        let pkg = cgCtx.GetCGPkgContext()
-        if (useArenaDeclarations && pkg.handles.isSome()) {
-            let decls = GetArenaTypeLayouts().declarations
-            let def = decls.DefinitionOf(ArenaTypeId(ty))
-            let id = decls.types.DeclarationIdAt(def.constructors, UInt32(index))
-            return decls.pkg.ConstructorAnnotationFactory(id)
-        }
-        return ty.GetEnumDef().GetCtors()[index].annoInfo.GetAnnoFactoryFuncMangledName()
+    func EnumConstructorFactory(ty: ArenaTypeRef, index: Int64): String {
+        let def = cgCtx.declarations.DefinitionOf(ty.id)
+        let id = declarationTypes.DeclarationIdAt(def.constructors, UInt32(index))
+        return cgCtx.declarations.pkg.ConstructorAnnotationFactory(id)
     }
 
-    public func GetEnumCaseClassName(chirEnumType: EnumType, ctorIndex: Int64): String {
-        if (useArenaDeclarations) {
-            return ArenaCGTypeUse(GetArenaTypeLayouts().declarations, ArenaTypeId(chirEnumType)).EnumCaseName(ctorIndex)
-        }
-        let enumDef = chirEnumType.GetEnumDef()
-        var name = enumDef.GetPackageName() + ":" + GetCustomTypeDefIdentifier(enumDef) + ":" + ctorIndex.toString()
-        if (!CGType.GetOrCreate(this, chirEnumType).IsDynamicGI() && !chirEnumType.GetTypeArgs().isEmpty()) {
-            name += "<" + GetTypeArgsQualifiedName(chirEnumType.GetTypeArgs()) + ">"
-        }
-        return name
+    public func GetEnumCaseClassName(chirEnumType: ArenaTypeRef, ctorIndex: Int64): String {
+        return ArenaCGTypeUse(GetArenaTypeLayouts().declarations, ArenaTypeId(chirEnumType)).EnumCaseName(ctorIndex)
     }
 
-    public func GetOrCreateEnumCtorTIOrTT(chirEnumType: EnumType, ctorIndex: Int64): LLVMValueRef {
-        let isTT = CGType.GetOrCreate(this, chirEnumType).IsDynamicGI()
+    public func GetOrCreateEnumCtorTIOrTT(chirEnumType: ArenaTypeRef, ctorIndex: Int64): LLVMValueRef {
+        let isTT = GetArenaCGType(chirEnumType).IsDynamicGI()
         let className = GetEnumCaseClassName(chirEnumType, ctorIndex) + if (isTT) { ".tt" } else { ".ti" }
         let globalType = if (isTT) {
-            CGType.GetOrCreateTypeTemplateType(cgCtx.GetLLVMContext())
+            ArenaCGType.GetOrCreateTypeTemplateType(cgCtx.GetLLVMContext())
         } else {
-            CGType.GetOrCreateTypeInfoType(cgCtx.GetLLVMContext())
+            ArenaCGType.GetOrCreateTypeInfoType(cgCtx.GetLLVMContext())
         }
         if (let Some(moduleHandle) <- module) {
             var global = LLVMNullValue()
@@ -574,9 +514,8 @@ public class CGModule {
         extensionDefStartIndices.clear()
         extensionMatches.clear()
         extensionDefInterfaces.clear()
-        cffi = None
+        cSignatures.clear()
         ghostCFuncArgValues.clear()
-        enumClassificationStack.clear()
         cgCtx.Clear()
         } catch (e: Exception) {
             if (failure.isNone()) { failure = Some(e) }
@@ -590,128 +529,39 @@ public class CGModule {
         if (let Some(e) <- failure) { throw e }
     }
 
-    public func GetOrInsertCGFunction(chirValue: Value, forWrapper!: Bool = false,
+    public func GetOrInsertCGFunction(chirValue: ArenaSymbol, forWrapper!: Bool = false,
         forWithTIWrapper!: Bool = false): CGFunction {
         if (let Some(mapped) <- localValueMapping.get(chirValue)) {
             return (mapped as CGFunction).getOrThrow()
         }
-        let fn = (chirValue as Function).getOrThrow()
-        if (useArenaDeclarations && let Some(id) <- declarationTypes.BoundFunction(fn)) {
-            var row = declarationTypes.ReadFunction(id)
-            let name = declarationTypes.strings.Lookup(fn.GetIdentifier()) ?? ARENA_INVALID_ID
-            if (name != row.name) {
-                // Coalesced imports retain the operand's specialized ABI.
-                row.signature = ArenaTypeId(fn.GetType().getOrThrow())
-                row.sourceSignature = fn.GetOverrideSrcFuncType().map({ ty => ArenaTypeId(ty) }) ?? ARENA_INVALID_ID
-                let (low, high) = fn.GetAttributeWords()
-                row.attrBits = low
-                row.attrHigh = high
-                row.defined = false
-            }
-            // Legacy package importers can supply a declaration directory without a wire sidecar.
-            let fromShell = cgCtx.GetCGPkgContext().handles.isNone() || name != row.name
-            let linkage: Option<BasicLinkage> = if (fromShell) { Some(fn.GetLinkTypeInfo()) } else { None }
-            let wrapped: Option<Bool> = if (fromShell) { Some(fn.GetWrappedRawMethod().isSome()) } else { None }
-            let (raw, sig) = GetArenaLLVMDeclarations().DeclareFunction(id, row, name, forWrapper, forWithTIWrapper,
-                referenceLinkage: linkage, referenceWrapped: wrapped) ??
-                throw IllegalStateException("missing arena function signature for " + fn.GetIdentifier())
-            let extra = TypeExtraInfo()
-            extra.forWrapper = forWrapper
-            extra.forWithTIWrapper = forWithTIWrapper
-            let ty = CGFunctionType(this, cgCtx, fn, extra)
-            let llvmSignature = unsafe { LLVMGlobalGetValueType(raw) }
-            ty.BindDeclaredSignature(sig, llvmSignature)
-            let function = CGFunction(raw, ty, fn, this, declared: true)
-            AddGenericParamMappings(raw, function, fn, ty)
-            functions[raw.toUIntNative()] = function
-            localValueMapping[fn] = function
-            arenaFunctionCount++
-            return function
-        }
-        legacyDeclCount++
-        let name = GetCodeGenGlobalName(fn)
-        let cgFuncType = (CGType.GetOrCreateWithNode(this, fn, allowBasePtr: true,
-            forWrapper: forWrapper, forWithTIWrapper: forWithTIWrapper) as CGFunctionType).getOrThrow()
-        let funcType = fn.GetFuncType().getOrThrow()
-        let functionType = if (funcType.IsCFunc()) { GetCGCFFI().GetCFuncType(funcType) }
-            else { cgFuncType.GetLLVMFunctionType() }
-        let rawFunction = if (let Some(moduleHandle) <- module) {
-            GetOrInsertFunctionDeclaration(moduleHandle, name, functionType)
-        } else {
-            LLVMNullValue()
-        }
-        if (forWrapper) {
-            AddFnAttr(rawFunction, "wrapper")
-        }
-        if (forWithTIWrapper) {
-            AddFnAttr(rawFunction, THIS_PARAM_HAS_TI_ATTR)
-        }
-        if (fn.TestAttr(Attribute.NO_INLINE)) {
-            AddFnAttr(rawFunction, "noinline")
-        }
-        // Declarations too: a split module may only call another module's copy.
-        if (IsColdNoReturnSignature(fn.TestAttr(Attribute.NO_INLINE), fn.TestAttr(Attribute.FOREIGN), fn.GetReturnType())) {
-            AddFnAttr(rawFunction, "noreturn")
-            AddFnAttr(rawFunction, "cold")
-        }
-        if (cgFuncType.ReceiverHasBasePtr()) {
-            AddFnStringAttr(rawFunction, STRUCT_MUT_FUNC_ATTR)
-            AddFnStringAttr(rawFunction, THIS_PARAM_HAS_BP)
-        }
-        let chirLinkage = fn.GetLinkTypeInfo()
-        let hasBody = HasFunctionBody(fn)
-        if (hasBody) {
-            let markByMD = cgCtx.IsCGParallelEnabled() && !IsCHIRWrapper(fn.GetIdentifierWithoutPrefix())
-            AddLinkageTypeMetadata(rawFunction, CHIRLinkage2LLVMLinkage(chirLinkage), markByMD)
-        } else if (chirLinkage == Linkage.EXTERNAL_WEAK) {
-            unsafe { LLVMSetLinkage(rawFunction, LLVMLinkageValue(LLVMLinkage.ExternalWeak)) }
-        }
-        let cgFunc = CGFunction(rawFunction, cgFuncType, fn, this)
-        AddGenericParamMappings(rawFunction, cgFunc, fn, cgFuncType)
-        if (let Some(thisTypeInfoIndex) <- cgFuncType.GetThisTypeInfoIndex()) {
-            let thisTypeInfoArg = unsafe { LLVMGetParam(rawFunction, UInt32(thisTypeInfoIndex)) }
-            try (nameCString = unsafe { LibC.mallocCString("thisTI") }.asResource()) {
-                unsafe { LLVMSetValueName2(thisTypeInfoArg, nameCString.value, UIntNative("thisTI".size)) }
-            }
-        }
-        if (hasBody && fn.IsCFunc()) {
-            SetCFFIStub(fn.IsCFFIWrapper(), fn.GetIdentifier(), rawFunction)
-        }
-        if (funcType.IsCFunc()) { GetCGCFFI().AddFunctionAttr(funcType, rawFunction) }
-        MaybeSetCangjieGC(rawFunction, fn, hasBody)
-        if (!funcType.IsCFunc()) {
-            cgFuncType.SetAggregateParamAttributes(rawFunction)
-            let realArgIndices = cgFuncType.GetRealArgIndices()
-            let params = funcType.GetParamTypes()
-            for (idx in 0..params.size where params[idx].IsStruct()) {
-                AddParamAttr(rawFunction, UInt32(realArgIndices[idx]), "readonly")
-                AddParamAttr(rawFunction, UInt32(realArgIndices[idx]), "nocapture")
-            }
-        }
-        if (fn.TestAttr(Attribute.NO_SIDE_EFFECT)) {
-            AddFnAttr(rawFunction, "nounwind")
-            AddFnAttr(rawFunction, "readonly")
-            AddFnAttr(rawFunction, "willreturn")
-        }
-        functions[rawFunction.toUIntNative()] = cgFunc
-        localValueMapping[fn] = cgFunc
-        return cgFunc
+        let fn = (chirValue as ArenaFunction).getOrThrow()
+        let id = fn.id
+        let row = fn.row
+        let name = fn.name
+        let declared = fn.GetFuncType().getOrThrow()
+        let source = if (declared.IsCFunc()) { declared } else { fn.GetOverrideSrcFuncType() ?? declared }
+        let (raw, sig) = GetArenaLLVMDeclarations().DeclareFunction(id, row, name, forWrapper, forWithTIWrapper,
+            source: source) ??
+            throw IllegalStateException("missing arena function signature for " + fn.GetIdentifier())
+        let function = CGFunction(raw, sig, fn, this)
+        AddGenericParamMappings(raw, function, fn, sig)
+        functions[raw.toUIntNative()] = function
+        localValueMapping[fn] = function
+        return function
     }
 
-    private func AddGenericParamMappings(rawFunction: LLVMValueRef, cgFunc: CGFunction, fn: Function,
-        functionType: CGFunctionType): Unit {
-        let _ = functionType.GetLLVMFunctionType()
-        for ((genericTy, paramIdx) in functionType.GetGenericParamIndicesMap()) {
-            let typeInfoParam = unsafe { LLVMGetParam(rawFunction, UInt32(paramIdx)) }
-            let typeInfoName = "ti." + genericTy.GetSrcCodeIdentifier()
-            try (nameCString = unsafe { LibC.mallocCString(typeInfoName) }.asResource()) {
-                unsafe { LLVMSetValueName2(typeInfoParam, nameCString.value, UIntNative(typeInfoName.size)) }
-            }
-            AddGenericParamMapping(cgFunc, genericTy, { _: IRBuilder2 => typeInfoParam })
+    private func AddGenericParamMappings(rawFunction: LLVMValueRef, cgFunc: CGFunction, fn: ArenaFunction,
+        signature: ArenaCGFunctionSignature): Unit {
+        let generics = fn.GetGenericTypeParams()
+        let indices = signature.GetGenericParamIndices()
+        // A coalesced import can bind fewer generics than its directory entry.
+        for (i in 0..min(indices.size, generics.size)) {
+            let typeInfoParam = unsafe { LLVMGetParam(rawFunction, UInt32(indices[i])) }
+            AddGenericParamMapping(cgFunc, generics[i], { _: IRBuilder2 => typeInfoParam })
         }
-        if (let Some(outerInfoIndex) <- functionType.GetOuterTypeInfoIndex()) {
+        if (let Some(outerInfoIndex) <- signature.GetOuterTypeInfoIndex()) {
             if (fn.IsInExtend()) {
-                let extendDef = (fn.GetParentCustomTypeDef().getOrThrow() as ExtendDef).getOrThrow()
+                let extendDef = fn.GetParentCustomTypeDef().getOrThrow()
                 let outerTypeInfo = unsafe { LLVMGetParam(rawFunction, UInt32(outerInfoIndex)) }
                 AddExtendGenericParamMappings(cgFunc, extendDef, outerTypeInfo)
             }
@@ -719,25 +569,25 @@ public class CGModule {
         }
     }
 
-    private func AddGenericParamMapping(cgFunc: CGFunction, genericTy: GenericType,
+    private func AddGenericParamMapping(cgFunc: CGFunction, genericTy: ArenaTypeRef,
         provider: (IRBuilder2) -> LLVMValueRef): Unit {
-        if (cgFunc.genericParamsMap.contains(genericTy.objectId)) {
+        if (cgFunc.genericParamsMap.contains(genericTy.id)) {
             return
         }
-        cgFunc.genericParamsMap[genericTy.objectId] = provider
+        cgFunc.genericParamsMap[genericTy.id] = provider
         cgFunc.genericParamsNameMap[genericTy.ToString()] = provider
         cgFunc.genericParamsNameMap[genericTy.GetIdentifier()] = provider
         cgFunc.genericParamsNameMap[genericTy.GetSrcCodeIdentifier()] = provider
     }
 
-    private func AddOuterGenericParamMappings(rawFunction: LLVMValueRef, cgFunc: CGFunction, fn: Function,
+    private func AddOuterGenericParamMappings(rawFunction: LLVMValueRef, cgFunc: CGFunction, fn: ArenaFunction,
         outerInfoIndex: Int64): Unit {
         let parentDef = fn.GetParentCustomTypeDef() ?? return
         let outerTypeInfo = unsafe { LLVMGetParam(rawFunction, UInt32(outerInfoIndex)) }
         try (nameCString = unsafe { LibC.mallocCString("outerTI") }.asResource()) {
             unsafe { LLVMSetValueName2(outerTypeInfo, nameCString.value, UIntNative("outerTI".size)) }
         }
-        let extendDefOpt = parentDef as ExtendDef
+        let extendDefOpt = parentDef.AsExtendDef()
         if (!parentDef.GetGenericTypeParams().isEmpty()) {
             let parentTy = if (let Some(extendDef) <- extendDefOpt) {
                 extendDef.GetExtendedType()
@@ -745,8 +595,8 @@ public class CGModule {
                 parentDef.GetType()
             }
             if (let Some(parentTyValue) <- parentTy) {
-                if (!cgFunc.genericParamsMap.contains(parentTyValue.objectId)) {
-                    cgFunc.genericParamsMap[parentTyValue.objectId] = { _: IRBuilder2 => outerTypeInfo }
+                if (!cgFunc.genericParamsMap.contains(parentTyValue.id)) {
+                    cgFunc.genericParamsMap[parentTyValue.id] = { _: IRBuilder2 => outerTypeInfo }
                     cgFunc.genericParamsNameMap[parentTyValue.ToString()] = { _: IRBuilder2 => outerTypeInfo }
                 }
             }
@@ -754,7 +604,7 @@ public class CGModule {
         var idx: Int64 = 0
         for (genericTy in parentDef.GetGenericTypeParams()) {
             let capturedIdx = idx
-            if (!cgFunc.genericParamsMap.contains(genericTy.objectId)) {
+            if (!cgFunc.genericParamsMap.contains(genericTy.id)) {
                 AddGenericParamMapping(cgFunc, genericTy, {
                     irBuilder: IRBuilder2 => irBuilder.GetTypeInfoFromTypeInfoArgs(outerTypeInfo, capturedIdx)
                 })
@@ -763,7 +613,7 @@ public class CGModule {
         }
     }
 
-    private func AddExtendGenericParamMappings(cgFunc: CGFunction, extendDef: ExtendDef,
+    private func AddExtendGenericParamMappings(cgFunc: CGFunction, extendDef: ArenaDefinition,
         outerTypeInfo: LLVMValueRef): Unit {
         let extendedTy = extendDef.GetExtendedType() ??
             throw IllegalStateException("extend function has no extended type: " + extendDef.GetIdentifier())
@@ -785,7 +635,7 @@ public class CGModule {
         }
     }
 
-    private func CollectGenericTypeInfoPath(srcTy: Type, genericTy: GenericType, path: ArrayList<Int64>): Bool {
+    private func CollectGenericTypeInfoPath(srcTy: ArenaTypeRef, genericTy: ArenaTypeRef, path: ArrayList<Int64>): Bool {
         let baseTy = srcTy.StripAllRefs()
         if (baseTy == genericTy) {
             return true
@@ -885,14 +735,14 @@ public class CGModule {
         return unsafe { LLVMGetPersonalityFn(rawFunction) }
     }
 
-    private func HasFunctionBody(fn: Function): Bool {
+    private func HasFunctionBody(fn: ArenaFunction): Bool {
         let context = cgCtx.GetCGPkgContext()
         // A split module can declare a definition after its owner releases the body.
-        let id = context.arenaSymbols.pkg.FindFunctionId(fn) ?? return false
+        let id = fn.id
         return context.IsArenaDefinition(id) || GetFrozenBody(fn).isSome()
     }
 
-    private func MaybeAttachExceptionPersonality(rawFunction: LLVMValueRef, fn: Function): Unit {
+    private func MaybeAttachExceptionPersonality(rawFunction: LLVMValueRef, fn: ArenaFunction): Unit {
         if (rawFunction.isNull() || fn.TestAttr(Attribute.FOREIGN) || fn.TestAttr(Attribute.IMPORTED) ||
             fn.IsCFFIWrapper()) { return }
         if (let Some(body) <- ActiveArenaBody(fn)) {
@@ -904,16 +754,7 @@ public class CGModule {
         SetExceptionIntrinsicPersonality(rawFunction)
     }
 
-    private func MaybeSetCangjieGC(rawFunction: LLVMValueRef, fn: Function, hasBody: Bool): Unit {
-        if (rawFunction.isNull()) { return }
-        if (hasBody && !fn.IsCFFIWrapper()) {
-            SetCangjieGC(rawFunction)
-        } else if (let Some(ty) <- fn.GetFuncType() && !ty.IsCFunc()) {
-            SetCangjieGC(rawFunction)
-        }
-    }
-
-    public func GetOrInsertGlobalVariable(chirGV: GlobalVar): CGValue {
+    public func GetOrInsertGlobalVariable(chirGV: ArenaGlobal): CGValue {
         if (let Some(mappedValue) <- localValueMapping.get(chirGV)) {
             return mappedValue
         }
@@ -923,55 +764,28 @@ public class CGModule {
         } else {
             throw IllegalArgumentException("global variable has no CHIR type: " + name)
         }
-        let cgType = CGType.GetOrCreate(this, chirType)
-        let rawGlobal = if (useArenaDeclarations && let Some(id) <- declarationTypes.BoundGlobal(chirGV)) {
-            var row = declarationTypes.ReadGlobal(id)
-            let reference = declarationTypes.strings.Lookup(chirGV.GetIdentifier()) ?? ARENA_INVALID_ID
-            if (reference != row.name) {
-                row.typeId = ArenaTypeId(chirType)
-                let (low, high) = chirGV.GetAttributeWords()
-                row.attrBits = low
-                row.attrHigh = high
-            }
-            let linkage: Option<BasicLinkage> = if (cgCtx.GetCGPkgContext().handles.isNone() || reference != row.name) {
-                Some(chirGV.GetLinkTypeInfo())
-            } else { None }
-            let raw = GetArenaLLVMDeclarations().DeclareGlobal(id, row, reference, referenceLinkage: linkage) ??
-                throw IllegalStateException("missing arena global layout for " + name)
-            arenaGlobalCount++
-            raw
-        } else {
-            legacyDeclCount++
-            let globalType = if (let Some(element) <- cgType.GetPointeeCGType()) {
-                element.GetLLVMType()
-            } else { cgType.GetLLVMType() }
-            let raw = if (let Some(handle) <- module) {
-                GetOrInsertLLVMGlobal(handle, name, globalType)
-            } else { LLVMNullValue() }
-            SetGlobalDeclAttributes(raw, chirGV.GetLinkTypeInfo(), !chirGV.TestAttr(Attribute.IMPORTED) ||
-                chirGV.IsLocalConst(), cgCtx.IsCGParallelEnabled(), cgCtx.GetCompileOptions(),
-                chirGV.TestAttr(Attribute.NON_RECOMPILE))
-            raw
-        }
+        let cgType = GetArenaCGType(chirType)
+        let rawGlobal = GetArenaLLVMDeclarations().DeclareGlobal(chirGV.id, chirGV.row, chirGV.name) ??
+            throw IllegalStateException("missing arena global layout for " + name)
         let cgValue = CGValue(rawGlobal, cgType)
         globalVariables[name] = cgValue
         localValueMapping[chirGV] = cgValue
         return cgValue
     }
 
-    func GetFrozenBody(fn: Function): Option<ChirFuncArena> {
-        let symbols = cgCtx.GetCGPkgContext().arenaSymbols
-        let id = symbols.pkg.FindFunctionId(fn) ?? return None
+    func GetFrozenBody(fn: ArenaFunction): Option<ChirFuncArena> {
+        let symbols = cgCtx.GetCGPkgContext().arenaDeclarations
+        let id = fn.id
         if (let Some(body) <- importedArenaBodies.get(id)) { return body }
         return GetExecutableArenaBody(symbols.pkg, fn)
     }
 
     func ReleaseBorrowedArenaBody(owner: FuncId): Unit { importedArenaBodies.remove(owner) }
 
-    func WithArenaBody<T>(fn: Function, reader: ChirFuncArena, emit: (ArenaEmitState) -> T): T {
+    func WithArenaBody<T>(fn: ArenaFunction, reader: ChirFuncArena, emit: (ArenaEmitState) -> T): T {
         let previous = arenaBody
-        if (let Some(active) <- previous && active.function.nodeId == fn.nodeId) { return emit(active) }
-        let body = ArenaEmitState(reader, fn, cgCtx.GetCGPkgContext().arenaSymbols)
+        if (let Some(active) <- previous && active.function.id == fn.id) { return emit(active) }
+        let body = ArenaEmitState(reader, fn, cgCtx.declarations)
         arenaBody = Some(body)
         try {
             return emit(body)
@@ -980,21 +794,17 @@ public class CGModule {
         }
     }
 
-    private func ActiveArenaBody(fn: Function): Option<ArenaEmitState> {
-        if (let Some(body) <- arenaBody && body.function.nodeId == fn.nodeId) { return body }
+    private func ActiveArenaBody(fn: ArenaFunction): Option<ArenaEmitState> {
+        if (let Some(body) <- arenaBody && body.function.id == fn.id) { return body }
         return None
     }
 
-    func GetCodeGenBody(fn: Function): ArenaEmitState { ActiveArenaBody(fn).getOrThrow() }
-    func GetCodeGenReturnValue(fn: Function): Option<ArenaVal> { GetCodeGenBody(fn).ReturnValue() }
-    func GetCodeGenParameter(fn: Function, index: Int64): ArenaVal { GetCodeGenBody(fn).ParameterAt(index) }
-    func GetCodeGenParamCount(fn: Function): Int64 {
+    func GetCodeGenBody(fn: ArenaFunction): ArenaEmitState { ActiveArenaBody(fn).getOrThrow() }
+    func GetCodeGenReturnValue(fn: ArenaFunction): Option<ArenaVal> { GetCodeGenBody(fn).ReturnValue() }
+    func GetCodeGenParameter(fn: ArenaFunction, index: Int64): ArenaVal { GetCodeGenBody(fn).ParameterAt(index) }
+    func GetCodeGenParamCount(fn: ArenaFunction): Int64 {
         if (let Some(body) <- ActiveArenaBody(fn)) { return Int64(body.Root().paramLen) }
-        if (let Some(id) <- declarationTypes.BoundFunction(fn)) {
-            let signature = declarationTypes.ReadFunction(id).signature
-            if (signature != ARENA_INVALID_ID) { return Int64(declarationTypes.ReadType(signature).argLen) - 1 }
-        }
-        return fn.GetNumOfParams()
+        return fn.GetFuncType().getOrThrow().GetParamTypes().size
     }
 
     func GetMappedValue(value: ArenaVal): Option<CGValue> { value.state.mappedValues[value.Index()] }
@@ -1022,14 +832,12 @@ public class CGModule {
         return mapped
     }
 
-    public func GetCGTypeForExpressionResult(valueType: Type, ownerExpr: ArenaExpr): CGType {
-        if (ownerExpr.Kind() != ExprKind.TUPLE) {
-            return CGType.GetOrCreate(this, valueType)
+    func GetCGTypeForExpressionResult(id: ChirTypeId, ownerExpr: ArenaExpr): ArenaCGType {
+        let result = ResolveType(id)
+        if (ownerExpr.Kind() == ExprKind.TUPLE && ShouldUseRefCGTypeForTupleExpressionResult(result)) {
+            return GetArenaCGType(cgCtx.declarations.GetRefTy(result.GetOriginal()))
         }
-        if (ShouldUseRefCGTypeForTupleExpressionResult(valueType)) {
-            return CGType.GetOrCreate(this, cgCtx.GetCGPkgContext().GetCHIRBuilder().context.GetRefTy(valueType))
-        }
-        return CGType.GetOrCreate(this, valueType)
+        return result
     }
 
     func SetOrUpdateMappedBB(block: BlockId, raw: LLVMBasicBlockRef): Unit {
@@ -1047,11 +855,11 @@ public class CGModule {
         return raw
     }
 
-    public func MapFunctionParameters(chirFunc: Function, cgFunc: CGFunction): Unit {
+    public func MapFunctionParameters(chirFunc: ArenaFunction, cgFunc: CGFunction): Unit {
         let rawFunction = cgFunc.GetRawFunction()
         MaybeAttachExceptionPersonality(rawFunction, chirFunc)
         if (let Some(chirTy) <- chirFunc.GetType()) {
-            if (let Some(funcTy) <- (chirTy as FuncType)) {
+            if (let Some(funcTy) <- (chirTy.AsFuncType())) {
                 if (funcTy.IsCFunc()) {
                     MapCFuncParameters(chirFunc, cgFunc, funcTy)
                     return
@@ -1063,39 +871,31 @@ public class CGModule {
             let param = GetCodeGenParameter(chirFunc, idx)
             let rawArg = cgFunc.GetArgByIndexFromCHIR(idx)
             var mappedArg = rawArg
+            let signature = cgFunc.signature
             if (idx == 0) {
-                if (let Some(fnType) <- cgFunc.GetCGFunctionType()) {
-                    let withTIBody = HasAttributeAtIndex(cgFunc.GetRawFunction(), UInt32.Max,
-                        THIS_PARAM_HAS_TI_ATTR)
-                    if (fnType.ReceiverNeedsValueCopy() || (withTIBody && fnType.HasHeaderedValueReceiver())) {
-                        let entry = GetCodeGenBody(chirFunc).Root().entry
-                        try (builder = IRBuilder2(this)) {
-                            builder.SetInsertCGFunction(cgFunc)
-                            let block = CreateOrGetMappedBB(builder, cgFunc.GetRawFunction(), entry)
-                            builder.SetInsertPoint(block)
-                            if (withTIBody) {
-                                // Preserve the copying entry's value semantics, including
-                                // escaped methods. Keep the TI so this copy is a GC root.
-                                mappedArg = builder.CreateReceiverCopyFromHeader(rawArg,
-                                    DeRef(fnType.GetParamType(0).GetOriginal()))
-                            } else {
-                                let payload = builder.GetPayloadFromObject(rawArg)
-                                let payloadType = fnType.GetParamType(0).GetLLVMType()
-                                mappedArg = builder.CreateBitCast(payload, payloadType, name: "this.copy.payload")
-                            }
+                let withTIBody = HasAttributeAtIndex(cgFunc.GetRawFunction(), UInt32.Max,
+                    THIS_PARAM_HAS_TI_ATTR)
+                if (signature.ReceiverNeedsValueCopy() || (withTIBody && signature.HasHeaderedValueReceiver())) {
+                    let entry = GetCodeGenBody(chirFunc).Root().entry
+                    try (builder = IRBuilder2(this)) {
+                        builder.SetInsertCGFunction(cgFunc)
+                        let block = CreateOrGetMappedBB(builder, cgFunc.GetRawFunction(), entry)
+                        builder.SetInsertPoint(block)
+                        if (withTIBody) {
+                            // Preserve the copying entry's value semantics, including
+                            // escaped methods. Keep the TI so this copy is a GC root.
+                            mappedArg = builder.CreateReceiverCopyFromHeader(rawArg,
+                                DeRef(signature.GetParamType(this, 0).GetOriginal()))
+                        } else {
+                            let payload = builder.GetPayloadFromObject(rawArg)
+                            let payloadType = signature.GetParamType(this, 0).GetLLVMType()
+                            mappedArg = builder.CreateBitCast(payload, payloadType, name: "this.copy.payload")
                         }
                     }
                 }
             }
             let paramCGType = FixedCGTypeOfFuncArg(this, param, mappedArg)
-            let rawArgIdx = if (let Some(functionType) <- cgFunc.GetCGFunctionType()) {
-                let realArgIndices = functionType.GetRealArgIndices()
-                if (idx >= 0 && idx < realArgIndices.size) { realArgIndices[idx] } else if (cgFunc.IsSRet()) { idx + 1 } else { idx }
-            } else if (cgFunc.IsSRet()) {
-                idx + 1
-            } else {
-                idx
-            }
+            let rawArgIdx = signature.GetRealArgIndices()[idx]
             if (chirFunc.IsConstructor() && idx == 0) {
                 AddParamAttr(cgFunc.GetRawFunction(), UInt32(rawArgIdx), "noalias")
             }
@@ -1106,44 +906,34 @@ public class CGModule {
         }
     }
 
-    private func MapCFuncParameters(chirFunc: Function, cgFunc: CGFunction, chirFuncTy: FuncType): Unit {
+    private func MapCFuncParameters(chirFunc: ArenaFunction, cgFunc: CGFunction, chirFuncTy: ArenaTypeRef): Unit {
         if (GetCodeGenParamCount(chirFunc) == 0) {
             return
         }
+        let abi = GetCABI(ArenaTypeId(chirFuncTy))
+        let raw = cgFunc.GetRawFunction()
+        let arg = LLVMFuncArgIt(raw, if (HasAttributeAtIndex(raw, 1u32, "sret")) { 1u32 } else { 0u32 })
         var builder: Option<IRBuilder2> = None
-        var llvmArgIdx: UInt32 = 0u32
-        if (HasAttributeAtIndex(cgFunc.GetRawFunction(), 1u32, "sret")) {
-            llvmArgIdx++
-        }
-        var chirArgIdx: Int64 = 0
-        while (chirArgIdx < GetCodeGenParamCount(chirFunc)) {
-            let chirFuncArg = GetCodeGenParameter(chirFunc, chirArgIdx)
-            let chirFuncArgTy = chirFuncArg.GetType().getOrThrow()
-            var llvmValue = LLVMNullValue()
-            if (IsZeroSizedTypeInC(this, chirFuncArgTy)) {
+        for (index in 0..GetCodeGenParamCount(chirFunc)) {
+            let param = GetCodeGenParameter(chirFunc, index)
+            let skip = abi.GetLoweredParamCount(index) == 0
+            var value = LLVMNullValue()
+            if (skip || abi.NeedProcessParam(index)) {
                 let localBuilder = InitCFuncParamBuilder(builder, chirFunc, cgFunc)
                 builder = localBuilder
-                llvmValue = localBuilder.CreateEntryAlloca(CGType.GetOrCreate(this, chirFuncArgTy))
-            } else {
-                llvmValue = unsafe { LLVMGetParam(cgFunc.GetRawFunction(), llvmArgIdx) }
-                let argIt = LLVMFuncArgIt(cgFunc.GetRawFunction(), llvmArgIdx)
-                if (GetCGCFFI().NeedProcessParam(chirFuncTy, chirArgIdx)) {
-                    let localBuilder = InitCFuncParamBuilder(builder, chirFunc, cgFunc)
-                    builder = localBuilder
-                    llvmValue = ProcessParamOnDemand(chirFuncArgTy, argIt, localBuilder)
-                    llvmArgIdx = argIt.idx
-                }
-                llvmArgIdx++
-            }
-            FixedCGTypeOfFuncArg(this, chirFuncArg, llvmValue)
-            chirArgIdx++
+                let ty = ResolveType(param.TypeId())
+                value = if (skip) { localBuilder.CreateEntryAlloca(ty) }
+                    else { abi.ProcessParam(index, ty, arg, localBuilder) }
+            } else { value = arg.GetValue() }
+            if (!skip) { arg.Increment() }
+            FixedCGTypeOfFuncArg(this, param, value)
         }
         if (let Some(localBuilder) <- builder) {
             localBuilder.close()
         }
     }
 
-    private func InitCFuncParamBuilder(builder: Option<IRBuilder2>, chirFunc: Function,
+    private func InitCFuncParamBuilder(builder: Option<IRBuilder2>, chirFunc: ArenaFunction,
         cgFunc: CGFunction): IRBuilder2 {
         if (let Some(existing) <- builder) {
             return existing
@@ -1157,17 +947,6 @@ public class CGModule {
         created.SetInsertPoint(entryBB)
         SetOrUpdateMappedBB(chirEntryBB, entryBB)
         return created
-    }
-
-    private func ProcessParamOnDemand(chirParamTy: Type, arg: LLVMFuncArgIt,
-        builder: IRBuilder2): LLVMValueRef {
-        let cgType = CGType.GetOrCreate(this, chirParamTy)
-        if (chirParamTy.IsVArray()) {
-            return builder.CreateBitCast(arg.GetValue(), unsafe { LLVMPointerType(cgType.GetLLVMType(), 0u32) })
-        }
-        let place = builder.CreateEntryAlloca(cgType)
-        GetCGCFFI().ProcessParam(chirParamTy, arg, place, builder)
-        return place
     }
 
     public func EraseUselessInstsAndDeclarations(): Unit {
@@ -1259,7 +1038,7 @@ public class CGModule {
         if (!cachedUnitTypeValue.isNull()) {
             return cachedUnitTypeValue
         }
-        let unitType = CGType.GetUnitType(GetLLVMContext())
+        let unitType = ArenaCGType.GetUnitType(GetLLVMContext())
         if (let Some(moduleHandle) <- module) {
             var unitValue = LLVMNullValue()
             try (unitName = unsafe { LibC.mallocCString(UNIT_VAL_STR) }.asResource()) {
@@ -1426,50 +1205,41 @@ public class CGModule {
     public func GetExternalExtensionDefs(): ArrayList<LLVMValueRef> { return externalExtensionDefs }
     public func GetNonExternalExtensionDefsNum(): Int64 { return nonExternalExtensionDefs.size }
 
-    public func RegisterExtensionDefStart(chirTy: Type, startIdx: Int64): Unit {
-        extensionDefStartIndices[CGType.GetRuntimeTypeName(chirTy.StripAllRefs())] = startIdx
+    private func ExtensionType(ty: ArenaTypeRef): ArenaCGTypeUse {
+        ArenaCGTypeUse(GetArenaTypeLayouts().declarations, ArenaTypeId(ty))
     }
 
-    public func GetExtensionDefStart(chirTy: Type): Option<Int64> {
-        return extensionDefStartIndices.get(CGType.GetRuntimeTypeName(chirTy.StripAllRefs()))
+    public func RegisterExtensionDefStart(chirTy: ArenaTypeRef, startIdx: Int64): Unit {
+        extensionDefStartIndices[ExtensionType(chirTy).StripRefs().RuntimeName()] = startIdx
     }
 
-    public func RegisterExtensionDefInterfaces(chirTy: Type, interfaces: ArrayList<MTableInterfaceInfo>): Unit {
+    public func GetExtensionDefStart(chirTy: ArenaTypeRef): Option<Int64> {
+        return extensionDefStartIndices.get(ExtensionType(chirTy).StripRefs().RuntimeName())
+    }
+
+    public func RegisterExtensionDefInterfaces(chirTy: ArenaTypeRef, interfaces: ArrayList<MTableInterfaceInfo>): Unit {
         let copied = ArrayList<MTableInterfaceInfo>()
         for (interfaceInfo in interfaces) {
             copied.add(interfaceInfo)
         }
-        let key = CGType.GetRuntimeTypeName(chirTy.StripAllRefs())
+        let actual = ExtensionType(chirTy)
+        let key = actual.StripRefs().RuntimeName()
         extensionDefInterfaces[key] = copied
         extensionMatches[key] = Array<Bool>(interfaces.size, { i =>
-            chirTy.GetTypeArgs().isEmpty() || (interfaces[i].candidateTy.map({ ty => IsEqualOrInstantiatedTypeOf(chirTy, ty) }) ?? true)
+            actual.row.argLen == 0 || (interfaces[i].candidateTy.map({ ty =>
+                actual.Matches(ExtensionType(ty))
+            }) ?? true)
         })
     }
 
-    public func GetExtensionDefInterfaces(chirTy: Type): ArrayList<MTableInterfaceInfo> {
+    public func GetExtensionDefInterfaces(chirTy: ArenaTypeRef): ArrayList<MTableInterfaceInfo> {
         let out = ArrayList<MTableInterfaceInfo>()
-        if (let Some(interfaces) <- extensionDefInterfaces.get(CGType.GetRuntimeTypeName(chirTy.StripAllRefs()))) {
+        if (let Some(interfaces) <- extensionDefInterfaces.get(ExtensionType(chirTy).StripRefs().RuntimeName())) {
             for (interfaceInfo in interfaces) {
                 out.add(interfaceInfo)
             }
         }
         return out
-    }
-
-    public func EnterEnumClassification(typeKey: String): Bool {
-        if (enumClassificationStack.contains(typeKey)) {
-            return false
-        }
-        enumClassificationStack.add(typeKey)
-        return true
-    }
-
-    public func ExitEnumClassification(typeKey: String): Unit {
-        enumClassificationStack.remove(typeKey)
-    }
-
-    public func IsEnumClassificationActive(typeKey: String): Bool {
-        return enumClassificationStack.contains(typeKey)
     }
 
     public static func GetDataLayoutString(target: TripleInfo, isLTO!: Bool = false): String {
@@ -1531,18 +1301,10 @@ public class CGModule {
         return String.fromUtf8(out.toArray())
     }
 
-    private func ShouldUseRefCGTypeForTupleExpressionResult(valueType: Type): Bool {
-        let stripped = valueType.StripAllRefs()
-        if (stripped.IsStruct() || stripped.IsTuple()) {
-            return true
-        }
-        if (let Some(enumTy) <- (stripped as EnumType)) {
-            if (let Some(enumCGType) <- (CGType.GetOrCreate(this, enumTy) as CGEnumType)) {
-                return enumCGType.IsOptionLikeNonRef() || enumCGType.IsAllAssociatedValuesAreNonRef() ||
-                    enumCGType.IsZeroSizeEnum()
-            }
-        }
-        return false
+    private func ShouldUseRefCGTypeForTupleExpressionResult(value: ArenaCGType): Bool {
+        let base = value.StripRefs()
+        return base.kind == TypeKind.TYPE_STRUCT || base.kind == TypeKind.TYPE_TUPLE ||
+            base.IsOptionLikeNonRef() || base.IsAllAssociatedValuesAreNonRef() || base.IsZeroSizeEnum()
     }
 }
 
@@ -1565,7 +1327,7 @@ func GetOrInsertLLVMGlobal(moduleHandle: LLVMModuleHandle, name: String, ty: LLV
     return result
 }
 
-func SetGlobalDeclAttributes(raw: LLVMValueRef, linkage: Linkage, local: Bool, parallel: Bool,
+func SetGlobalDeclAttributes(raw: LLVMValueRef, linkage: BasicLinkage, local: Bool, parallel: Bool,
     options: GlobalOptions, nonRecompile: Bool): Unit {
     if (local) { AddLinkageTypeMetadata(raw, CHIRLinkage2LLVMLinkage(linkage), parallel) }
     addAttribute(raw, CJGLOBAL_VALUE_ATTR)

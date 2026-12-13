@@ -1,9 +1,8 @@
 package cjcj::meta_transformation
 
-import cjcj::chir.CHIRBuilder
 import std.collection.*
 
-public type CHIRPluginCallback = (CHIRPluginManager, CHIRBuilder) -> Unit
+public type CHIRPluginCallback = (CHIRPluginManager) -> Unit
 
 public class MetaTransformPluginBuilder {
     private let chirPluginCallbacks: ArrayList<CHIRPluginCallback> = ArrayList<CHIRPluginCallback>()
@@ -23,10 +22,10 @@ public class MetaTransformPluginBuilder {
         return isCppPlugin
     }
 
-    public func BuildCHIRPluginManager(builder: CHIRBuilder): CHIRPluginManager {
+    public func BuildCHIRPluginManager(): CHIRPluginManager {
         let chirPluginManager = CHIRPluginManager()
         for (callback in chirPluginCallbacks) {
-            callback(chirPluginManager, builder)
+            callback(chirPluginManager)
         }
         return chirPluginManager
     }

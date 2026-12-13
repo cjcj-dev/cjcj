@@ -1,18 +1,9 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
 import std.env.getVariable
 import std.sync.{AtomicInt64, Mutex}
-import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
-import cjcj::chir.CHIRContext
-import cjcj::chir.CHIRBuilder
-import cjcj::chir.{ArenaCodeGenHandles, ChirArenaPackage}
-import cjcj::chir.FuncId
-import cjcj::chir.ClassType
-import cjcj::chir.GlobalValue
-import cjcj::chir.LocalLoweringTargetChecker
-import cjcj::chir.Package
-import cjcj::chir.Type
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.GlobalOptions
 import cjcj::utils.{TaskQueue, TaskResult}
@@ -35,67 +26,33 @@ public class ObjectLocker<T> {
     }
 }
 
-public class CHIRData {
-    private let chirContext: CHIRContext
-    private var currentPackage: Package
-
-    let handles: Option<ArenaCodeGenHandles>
-    public init(chirContext: CHIRContext, currentPackage: Package, handles!: Option<ArenaCodeGenHandles> = None) {
-        this.handles = handles
-        this.chirContext = chirContext
-        this.currentPackage = currentPackage
-    }
-
-    public func GetCHIRContext(): CHIRContext {
-        return chirContext
-    }
-
-    public func GetCurrentCHIRPackage(): Package {
-        return currentPackage
-    }
-
-    public func SetCurrentCHIRPackage(pkg: Package): Unit {
-        currentPackage = pkg
-    }
-
-}
-
 public class CGPkgContext {
-    private let chirData: CHIRData
     private let options: GlobalOptions
     public let arenaDeclarations: ArenaCGDeclarations
-    prop handles: Option<ArenaCodeGenHandles> { get() { chirData.handles } }
-    let arenaSymbols: ArenaCodeGenSymbols
     let arenaNoHeapAllocChecker: ArenaNoHeapAllocChecker
     let arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker
     private let arenaEmissions = AtomicInt64(0)
     private let arenaDefinitions = HashSet<FuncId>()
     private var arenaExpected: Int64 = 0
-    private let chirBuilder: CHIRBuilder
     private let localLoweringChecker: LocalLoweringTargetChecker
     private let enableIncrement: Bool
     private let correctedCachedMangleMap: CachedMangleMap = CachedMangleMap()
     private let cgMods: ArrayList<CGModule> = ArrayList<CGModule>()
-    private let subTypeMap: HashMap<Int64, HashMap<Int64, Type>> = HashMap<Int64, HashMap<Int64, Type>>()
-    private let quickCHIRValues: ObjectLocker<HashMap<String, GlobalValue>> =
-        ObjectLocker<HashMap<String, GlobalValue>>(HashMap<String, GlobalValue>())
+    private let subTypeMap: HashMap<ChirTypeId, HashMap<ChirTypeId, ArenaTypeRef>> = HashMap<ChirTypeId, HashMap<ChirTypeId, ArenaTypeRef>>()
+    private let quickCHIRValues: ObjectLocker<HashMap<String, ArenaSymbol>> =
+        ObjectLocker<HashMap<String, ArenaSymbol>>(HashMap<String, ArenaSymbol>())
     private let localizedSymbols: ObjectLocker<HashSet<String>> =
         ObjectLocker<HashSet<String>>(HashSet<String>())
     private var crossModuleRefs: HashSet<String> = HashSet<String>()
 
-    public init(chirData: CHIRData, options: GlobalOptions, enableIncrement: Bool,
+    public init(options: GlobalOptions, enableIncrement: Bool,
         arenaPackage: ChirArenaPackage, arenaNoHeapAllocChecker: ArenaNoHeapAllocChecker,
         arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker, cachedMangleMap: CachedMangleMap,
         localLoweringChecker!: Option<LocalLoweringTargetChecker> = None) {
-        this.chirData = chirData
         this.options = options
         arenaDeclarations = ArenaCGDeclarations(arenaPackage)
-        arenaSymbols = if (let Some(handles) <- chirData.handles) {
-            ArenaCodeGenSymbols(arenaPackage, chirData.GetCurrentCHIRPackage(), handles.types)
-        } else { ArenaCodeGenSymbols(arenaPackage, chirData.GetCurrentCHIRPackage(), chirData.GetCHIRContext()) }
         this.localLoweringChecker = localLoweringChecker ??
             LocalLoweringTargetChecker(options.SupportsLocalModeLowering())
-        chirBuilder = CHIRBuilder(chirData.GetCHIRContext())
         this.arenaNoHeapAllocChecker = arenaNoHeapAllocChecker
         this.arenaNoWriteBarrierRecChecker = arenaNoWriteBarrierRecChecker
         this.enableIncrement = enableIncrement
@@ -110,7 +67,7 @@ public class CGPkgContext {
     }
 
     func SetArenaOwners(parts: ArrayList<SubCHIRPackage>): Unit {
-        let symbols = arenaSymbols
+        let symbols = arenaDeclarations
         let owners = HashSet<FuncId>()
         let names = HashSet<String>()
         for (part in parts) {
@@ -125,8 +82,8 @@ public class CGPkgContext {
                 }
             }
         }
-        for (fn in CodeGenDefinedFunctions(GetCHIRPackage(), symbols.pkg)) {
-            let id = symbols.pkg.FindFunctionId(fn).getOrThrow()
+        for (fn in CodeGenDefinedFunctions(GetDeclarations(), symbols.pkg)) {
+            let id = fn.id
             arenaDefinitions.add(id)
             if (owners.contains(id)) { continue }
             // The legacy splitter emits one definition per linker name.
@@ -150,16 +107,6 @@ public class CGPkgContext {
         if (actual != arenaExpected) { throw IllegalStateException("arena CodeGen missed a function definition") }
     }
 
-    func TraceDeclarationCounts(): Unit {
-        if (getVariable("CJCJ_CHIR_ARENA_CODEGEN_TRACE") == Some("1")) {
-            for (mod in cgMods) {
-                eprintln("CJCJ_ARENA_DECL package=${GetCurrentPkgName()} functions=${mod.arenaFunctionCount}" +
-                    " globals=${mod.arenaGlobalCount} layouts=${mod.arenaLayoutCount} typeInfos=${mod.arenaTypeInfoCount}" +
-                    " legacyDeclarations=${mod.legacyDeclCount} legacyLayouts=${mod.legacyLayoutCount}")
-            }
-        }
-    }
-
     public func Clear(): Unit {
         var failure: Option<Exception> = None
         for (cgMod in cgMods) {
@@ -178,20 +125,16 @@ public class CGPkgContext {
         if (let Some(e) <- failure) { throw e }
     }
 
-    public func GetCHIRBuilder(): CHIRBuilder {
-        return chirBuilder
-    }
-
     public func GetLocalLoweringChecker(): LocalLoweringTargetChecker {
         return localLoweringChecker
     }
 
-    public func GetCHIRPackage(): Package {
-        return chirData.GetCurrentCHIRPackage()
+    public func GetDeclarations(): ArenaCGDeclarations {
+        return arenaDeclarations
     }
 
     public func GetCurrentPkgName(): String {
-        return GetCHIRPackage().GetName()
+        return GetDeclarations().GetName()
     }
 
     public func GetGlobalOptions(): GlobalOptions {
@@ -327,32 +270,32 @@ public class CGPkgContext {
             return
         }
 
-        for (customTypeDef in GetCHIRPackage().GetAllCustomTypeDef()) {
+        for (customTypeDef in GetDeclarations().GetAllCustomTypeDef()) {
             for (parentTy in customTypeDef.GetSuperTypesInCurDef()) {
                 let customType = customTypeDef.GetType().getOrThrow()
-                let subTypes = subTypeMap.get(parentTy.objectId) ?? HashMap<Int64, Type>()
-                subTypes[customType.objectId] = customType
-                subTypeMap[parentTy.objectId] = subTypes
+                let subTypes = subTypeMap.get(parentTy.id) ?? HashMap<ChirTypeId, ArenaTypeRef>()
+                subTypes[customType.id] = customType
+                subTypeMap[parentTy.id] = subTypes
             }
         }
     }
 
-    public func NeedOuterTypeInfo(classType: ClassType): Bool {
+    public func NeedOuterTypeInfo(classType: ArenaTypeRef): Bool {
         if (!GetGlobalOptions().CompileExecutable()) {
             return true
         }
 
-        let `type` = (classType.GetClassDef().GetType().getOrThrow() as ClassType).getOrThrow()
+        let `type` = (classType.GetClassDef().GetType().getOrThrow())
         if (!`type`.GetGenericArgs().isEmpty()) {
             return true
         }
 
-        let subTypes = subTypeMap.get(`type`.objectId) ?? return false
+        let subTypes = subTypeMap.get(`type`.id) ?? return false
         for ((_, subTy) in subTypes) {
             if (!subTy.GetTypeArgs().isEmpty()) {
                 return true
             }
-            let subClassType = (subTy as ClassType) ?? continue
+            let subClassType = (subTy.AsClassType()) ?? continue
             if (NeedOuterTypeInfo(subClassType)) {
                 return true
             }
@@ -360,8 +303,8 @@ public class CGPkgContext {
         return false
     }
 
-    public func FindCHIRGlobalValue(mangledName: String): Option<GlobalValue> {
-        let chirPackage = GetCHIRPackage()
+    public func FindCHIRGlobalValue(mangledName: String): Option<ArenaSymbol> {
+        let chirPackage = GetDeclarations()
         return quickCHIRValues.Do({ object =>
             if (object.isEmpty()) {
                 for (chirFunc in chirPackage.GetGlobalFunctions()) {

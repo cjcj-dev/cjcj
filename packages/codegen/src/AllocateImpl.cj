@@ -1,6 +1,5 @@
 package cjcj::codegen
 
-import cjcj::chir.*
 import std.collection.*
 
 public func GenerateAllocate(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
@@ -12,11 +11,11 @@ public func GenerateAllocate(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMVa
         }
         return obj
     }
-    let cgType = CGType.GetOrCreate(irBuilder.GetCGModule(), actualAllocatedTy)
+    let cgType = irBuilder.GetCGModule().GetArenaCGType(actualAllocatedTy)
     let allocaInst = irBuilder.CreateEntryAlloca(cgType, name: "alloca")
     // Keep deferred-init GC locals out of the undef-phi stackmap hole.
-    // CGFunctionType uses an addrspace(0) raw function-pointer cell.
-    if ((cgType as CGFunctionType).isNone()) {
+    // Function storage uses an addrspace(0) raw function-pointer cell.
+    if (!actualAllocatedTy.IsFunc()) {
         let valueType = cgType.GetLLVMType()
         if (!valueType.isNull() && irBuilder.IsTypeContainsRef(valueType)) {
             irBuilder.CreateStore(unsafe { LLVMConstNull(valueType) }, allocaInst)
@@ -25,8 +24,8 @@ public func GenerateAllocate(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMVa
     return allocaInst
 }
 
-private func InitializeAutoEnvCallableAbi(irBuilder: IRBuilder2, obj: LLVMValueRef, allocatedTy: Type): Unit {
-    let classTy = (allocatedTy as ClassType) ?? return
+private func InitializeAutoEnvCallableAbi(irBuilder: IRBuilder2, obj: LLVMValueRef, allocatedTy: ArenaTypeRef): Unit {
+    let classTy = (allocatedTy.AsClassType()) ?? return
     let payload = irBuilder.GetPayloadFromObject(obj)
     let i8Type = unsafe { LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw) }
     let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }

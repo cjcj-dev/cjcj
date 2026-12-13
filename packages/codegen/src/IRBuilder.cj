@@ -173,16 +173,15 @@ public class IRBuilder2 <: Resource {
         let context = GetCGContext()
         let checker = context.GetCGPkgContext().GetLocalLoweringChecker()
         if (checker.IsSupported()) { return }
-        var chirFunction: Option<Function> = None
-        if (let Some(currentFunction) <- cgFunction) {
-            chirFunction = (currentFunction.GetOriginal() as Function)
-        }
-        if (let Some(expr) <- chirExpr) {
-            let position = context.localDiagnosticPosition
-            position.SetDebugLocation(expr.GetDebugLocation())
-            position.SetDebugLocationInfoForWarning(expr.WarningLocation())
-            checker.Check(symbol, chirFunction, Some(position))
-        } else { checker.Check(symbol, chirFunction, None) }
+        let chirFunction = cgFunction.flatMap({ fn => fn.GetOriginal() as ArenaFunction })
+        let name = if (let Some(fn) <- chirFunction) {
+            if (fn.GetSrcCodeIdentifier().isEmpty()) { fn.GetIdentifier() } else { fn.GetSrcCodeIdentifier() }
+        } else { "<module>" }
+        checker.CheckAt(symbol, name, chirExpr.map({ e => e.GetDebugLocation() }),
+            chirExpr.map({ e => e.WarningLocation() }), { =>
+                let loc = chirFunction.map({ fn => ArenaFunctionWarningLocation(fn.decls.pkg, fn.id) })
+                ToRangeIfNotZero(loc ?? INVALID_LOCATION)
+            })
     }
 
     public func CheckNoHeapAlloc(operation: String): Unit {
@@ -190,8 +189,8 @@ public class IRBuilder2 <: Resource {
         let checker = context.arenaNoHeapAllocChecker
         if (!checker.HasConstraints()) { return }
         let currentFunction = cgFunction ?? return
-        let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
-        let id = context.arenaSymbols.pkg.FindFunctionId(chirFunction) ?? return ()
+        let chirFunction = (currentFunction.GetOriginal() as ArenaFunction) ?? return
+        let id = chirFunction.id
         checker.CheckFunction(id, chirExpr.map({ e => e.id }), operation, body: cgMod.GetFrozenBody(chirFunction))
     }
 
@@ -200,8 +199,8 @@ public class IRBuilder2 <: Resource {
         let checker = context.arenaNoWriteBarrierRecChecker
         if (!checker.HasConstraints()) { return }
         let currentFunction = cgFunction ?? return
-        let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
-        let id = context.arenaSymbols.pkg.FindFunctionId(chirFunction) ?? return ()
+        let chirFunction = (currentFunction.GetOriginal() as ArenaFunction) ?? return
+        let id = chirFunction.id
         checker.CheckFunction(id, chirExpr.map({ e => e.id }), body: cgMod.GetFrozenBody(chirFunction))
     }
 
@@ -217,7 +216,7 @@ public class IRBuilder2 <: Resource {
         }
     }
 
-    public func GetTypeKindFromType(ty: Type): TypeKind {
+    public func GetTypeKindFromType(ty: ArenaTypeRef): TypeKind {
         var typeKind = ty.GetTypeKind()
         let isArm32 = GetCGContext().GetCompileOptions().target.Is32BitPointer()
         if (typeKind == TypeKind.TYPE_UINT_NATIVE) {
@@ -327,7 +326,7 @@ extend IRBuilder2 {
             }
         }
         if (elementKind == BUILDER_LLVM_POINTER_TYPE_KIND &&
-            elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
+            elementType.toUIntNative() == ArenaCGType.GetRefType(GetLLVMContext()).toUIntNative()) {
             return CreateReferenceLoad(elementType, addr, name)
         }
         return BuildPlainLoad(elementType, addr, name)
@@ -343,7 +342,7 @@ extend IRBuilder2 {
             return tempVal
         }
         let loaded = BuildPlainLoad(elementType, addr, name)
-        if (elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
+        if (elementType.toUIntNative() == ArenaCGType.GetRefType(GetLLVMContext()).toUIntNative()) {
             TrackBasePtr(loaded, loaded)
         }
         return loaded
@@ -420,7 +419,7 @@ extend IRBuilder2 {
             GetPointerAddressSpace(source) != Some(1u32)) {
             return false
         }
-        let refTy = CGType.GetRefType(GetLLVMContext())
+        let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let indexTy = match (LLVMCStringToString(unsafe { LLVMGetStructName(layout) }) ?? "") {
             case "record.std.core:Array<T>" => unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
             case "record.std.core:String" => unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }
@@ -468,7 +467,7 @@ extend IRBuilder2 {
                 let refVal = if (IsPlainLocalReferenceAddress(addr)) {
                     // The runtime generic-kind branch changes the value
                     // type, not the ownership of the argument/local slot.
-                    let refType = CGType.GetRefType(GetLLVMContext())
+                    let refType = ArenaCGType.GetRefType(GetLLVMContext())
                     let slotType = unsafe { LLVMPointerType(refType, GetPointerAddressSpace(addr) ?? 0u32) }
                     let loaded = BuildPlainLoad(refType, CreateBitCast(addr, slotType), "generic.plain.root")
                     TrackBasePtr(loaded, loaded)
@@ -502,7 +501,7 @@ extend IRBuilder2 {
                     ArrayList<LLVMBasicBlockRef>([blocks[0], blocks[1]]))
                 return Some(phi)
             }
-        } else if (CGType.GetOrCreate(cgMod, elemCHIRType).GetSize().isNone()) {
+        } else if (cgMod.GetArenaCGType(elemCHIRType).GetSize().isNone()) {
             let typeInfoOfElement = CreateTypeInfo(elemCHIRType)
             let typeInfoSize = GetSizeFromTypeInfo(typeInfoOfElement)
             let valueVal = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>(

@@ -80,12 +80,12 @@ private func optionValues(kind: OptionValueKind): Array<OptionValue> {
             value("dylib", "emit dynamic library", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value("cjo", "emit a package interface without native code", [Backend.CJNATIVE], [Group.VISIBLE]),
             value("chir", "emit partially compiled package", [Backend.CJNATIVE], [Group.VISIBLE]),
-            value("obj", "emit obj", [Backend.CJNATIVE], [Group.VISIBLE])
+            value("obj", "emit obj", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE])
         ]
         case OptionValueKind.CompileTargetList => [
-            value("exe", "compile executable (default)", [Backend.CJNATIVE], [Group.VISIBLE]),
-            value("staticlib", "compile static library", [Backend.CJNATIVE], [Group.VISIBLE]),
-            value("dylib", "compile dynamic library", [Backend.CJNATIVE], [Group.VISIBLE])
+            value("exe", "compile executable (default)", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
+            value("staticlib", "compile static library", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
+            value("dylib", "compile dynamic library", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE])
         ]
         case OptionValueKind.LtoMode => [
             value("full", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
@@ -292,11 +292,6 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             values: OptionValueKind.SimpleOnOffMode, occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--enable-chir-redundant-getorthrow-elimination", ID.ENABLE_CHIR_REDUNDANT_GETORTHROW_ELIMINATION, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStable, "Enable CHIR redundant GetOrThrow elimination."),
-        OptionDefinition("--disable-chir-useless-import-elimination", ID.DISABLE_CHIR_USELESS_IMPORT_ELIMINATION, Kind.FLAG, Backend.CJNATIVE,
-            OptionGroups.GlobalStable, "Disable CHIR useless import elimination", alias: "--disable-chir-UIE"),
-        OptionDefinition("--chir-ea", ID.CHIR_EA, Kind.SEPARATED, Backend.ALL,
-            OptionGroups.GlobalStable, "escape analysis for CHIR. Candidate modes: ",
-            values: OptionValueKind.SimpleOnOffMode, occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--fchir-constant-propagation", ID.CONST_PROPAGATION, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStableVisible, "Enable constant propagation optimizaion in CHIR"),
         OptionDefinition("--fno-chir-constant-propagation", ID.NO_CONST_PROPAGATION, Kind.FLAG, Backend.CJNATIVE,
@@ -323,10 +318,6 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.GlobalStable, "Enable redundant assign removal in CHIR"),
         OptionDefinition("--fno-chir-redundant-assign-removal", ID.NO_REDUANDANT_ASSIGN_REMOVAL, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStable, "Disable redundant assign removal in CHIR"),
-        OptionDefinition("--fchir-loop-invariant-code-motion", ID.LOOP_INVARIANT_CODE_MOTION, Kind.FLAG, Backend.CJNATIVE,
-            OptionGroups.GlobalStable, "Enable loop invariant code motion in CHIR"),
-        OptionDefinition("--fno-chir-loop-invariant-code-motion", ID.NO_LOOP_INVARIANT_CODE_MOTION, Kind.FLAG, Backend.CJNATIVE,
-            OptionGroups.GlobalStable, "Disable loop invariant code motion in CHIR"),
         OptionDefinition("--fchir-sroa", ID.SROA_OPT, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStable, "Enable scalar replacement of aggregates in CHIR"),
         OptionDefinition("--fno-chir-sroa", ID.NO_SROA_OPT, Kind.FLAG, Backend.CJNATIVE,
@@ -416,7 +407,7 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.GlobalStableVisible, "Specify output file type",
             values: OptionValueKind.OutputTypeList, occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--compile-target", ID.COMPILE_TARGET, Kind.SEPARATED, Backend.ALL,
-            OptionGroups.DriverVisible, "Specify compile target for obj",
+            OptionGroups.DriverStableVisible, "Specify compile target for obj",
             values: OptionValueKind.CompileTargetList, occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("-O0", ID.OPTIMIZATION_0, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStableVisible, "Optimization level 0 (default)"),
@@ -572,8 +563,6 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.DriverStableVisible, "Read PGO instrumentation profile", occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--discard-eh-frame", ID.DISCARD_EH_FRAME, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.DriverStableVisible, "Discard the eh_frame section"),
-        OptionDefinition("--cjcj-optimization", ID.CJCJ_OPTIMIZATION, Kind.FLAG, Backend.CJNATIVE,
-            OptionGroups.GlobalStableVisible, "Enable cjcj-specific optimizations (output is no longer byte-for-byte identical to official cjc)"),
         OptionDefinition("--cjcj-disable-mangling-concurrency", ID.DISABLE_MANGLING_CONCURRENCY, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStableVisible, "Disable concurrent mangling batches"),
         OptionDefinition("--cjcj-disable-parse-concurrency", ID.CJCJ_DISABLE_PARSE_CONCURRENCY, Kind.FLAG, Backend.CJNATIVE,

@@ -4,30 +4,30 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
+import cjcj::chir.{DebugLocation, ExprKind, Position}
 import cjcj::option.{ArchType, GlobalOptions, TripleInfo}
 import cjcj::utils.IsDebugAssertEnabled
 
 @Test
 public class CodeGenHotPathPerfTest {
-    private func NewModule(chir: CHIRBuilder): CGModule {
+    private func NewModule(chir: ArenaCGDeclarations, llvmContext!: LLVMContextHandle = LLVMContextHandle.Create()): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
-        let data = CHIRData(chir.context, chir.CreatePackage("codegen_hot_path"))
-        return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag))
+        let data = chir.pkg
+        return CGModule(SubCHIRPackage(1), TestCodeGenContext(FrozenPackage(data), options, false, diag), llvmContext: llvmContext)
     }
 
     @TestCase
     public func testModeEmitsVerifiableDebugInfoForDeclarations(): Unit {
-        let chir = CHIRBuilder(CHIRContext())
-        let pkg = chir.CreatePackage("declaration_debug_info")
-        let fn = chir.CreateFunction(chir.context.GetFuncTy(ArrayList<Type>(), chir.context.GetUnitTy()), "external")
+        let chir = CGFixture("declaration_debug_info")
+        let pkg = chir.pkg
+        let fn = chir.CreateFunction(chir.GetFuncTy(ArrayList<ArenaTypeRef>(), chir.GetUnitTy()), "external")
         let options = GlobalOptions()
         options.enableCompileTest = true
         options.displayLineInfo = true
-        let ctx = TestCodeGenContext(CHIRData(chir.context, pkg), options, false, DiagnosticEngine())
+        let ctx = TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine())
         let module = CGModule(SubCHIRPackage(1), ctx)
         try {
             let raw = EmitFunctionIR(module, fn).getOrThrow().GetRawFunction()
@@ -43,10 +43,10 @@ public class CodeGenHotPathPerfTest {
 
     @TestCase
     public func nestedDebugScopesShareTheirLexicalParent(): Unit {
-        let chir = CHIRBuilder(CHIRContext())
+        let chir = CGFixture("codegen_hot_path")
         let module = NewModule(chir)
         try (ir = IRBuilder2(module)) {
-            let fn = chir.CreateFunction(chir.context.GetFuncTy(ArrayList<Type>(), chir.context.GetUnitTy()), "scopes")
+            let fn = chir.CreateFunction(chir.GetFuncTy(ArrayList<ArenaTypeRef>(), chir.GetUnitTy()), "scopes")
             let raw = module.GetOrInsertFunction("scopes", unsafe {
                 LLVMFunctionType(LLVMVoidTypeInContext(ir.GetLLVMContext().raw), CPointer<LLVMTypeRef>(), 0u32, 0)
             })
@@ -73,9 +73,9 @@ public class CodeGenHotPathPerfTest {
 
     @TestCase
     public func staticGenericTopologicalSortPreservesContentOrderForTies(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("codegen_hot_path"))
         try {
-            let ty = CGType.GetOrCreateTypeInfoType(module.GetLLVMContext())
+            let ty = ArenaCGType.GetOrCreateTypeInfoType(module.GetLLVMContext())
             let a = GetOrInsertCodeGenGlobal(module, "topo_a", ty)
             let b = GetOrInsertCodeGenGlobal(module, "topo_b", ty)
             let c = GetOrInsertCodeGenGlobal(module, "topo_c", ty)
@@ -105,9 +105,9 @@ public class CodeGenHotPathPerfTest {
     @TestCase
     public func staticGenericTopologicalSortLeavesCycleOutOfReleasePrefix(): Unit {
         if (IsDebugAssertEnabled()) { return }
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("codegen_hot_path"))
         try {
-            let ty = CGType.GetOrCreateTypeInfoType(module.GetLLVMContext())
+            let ty = ArenaCGType.GetOrCreateTypeInfoType(module.GetLLVMContext())
             let a = GetOrInsertCodeGenGlobal(module, "cycle_a", ty)
             let b = GetOrInsertCodeGenGlobal(module, "cycle_b", ty)
             let c = GetOrInsertCodeGenGlobal(module, "cycle_control", ty)
@@ -125,15 +125,15 @@ public class CodeGenHotPathPerfTest {
 
     @TestCase
     public func referenceProducerStoresDirectlyToStackSlot(): Unit {
-        let chir = CHIRBuilder(CHIRContext())
+        let chir = CGFixture("codegen_hot_path")
         let module = NewModule(chir)
         try (ir = IRBuilder2(module)) {
             let node = chir.CreateClassDef("codegen_hot_path", "Node")
-            let nodeType = chir.context.GetClassTy(node, ArrayList<Type>())
+            let nodeType = chir.GetClassTy(node, ArrayList<ArenaTypeRef>())
             node.SetType(nodeType)
-            let refType = chir.context.GetRefTy(nodeType)
-            let cgRef = CGType.GetOrCreate(module, refType)
-            let cgSlot = CGType.GetOrCreate(module, chir.context.GetRefTy(refType))
+            let refType = chir.GetRefTy(nodeType)
+            let cgRef = module.GetArenaCGType(refType)
+            let cgSlot = module.GetArenaCGType(chir.GetRefTy(refType))
             let voidTy = unsafe { LLVMVoidTypeInContext(module.GetLLVMContext().raw) }
             let refTy = cgRef.GetLLVMType()
             let bodyType = unsafe { LLVMFunctionType(voidTy, CPointer<LLVMTypeRef>(), 0u32, 0) }
@@ -158,7 +158,7 @@ public class CodeGenHotPathPerfTest {
 
     @TestCase
     public func intrinsicAndAttributeLookupsMatchLLVM(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("codegen_hot_path"))
         try (ir = IRBuilder2(module)) {
             let i32 = unsafe { LLVMInt32TypeInContext(module.GetLLVMContext().raw) }
             let overloads = ArrayList<LLVMTypeRef>([i32])
@@ -227,12 +227,12 @@ public class CodeGenHotPathPerfTest {
                 @Expect(globalID, unsafe { LLVMGetMDKindID(rawName.value, len) })
                 @Expect(LLVMGetGlobalMDKindID(name), globalID)
             }
-            let leftTypes = [CGType.GetOrCreateTypeInfoType(left), CGType.GetOrCreateTypeTemplateType(left),
-                CGType.GetOrCreateExtensionDefType(left)]
-            let rightTypes = [CGType.GetOrCreateTypeInfoType(right), CGType.GetOrCreateTypeTemplateType(right),
-                CGType.GetOrCreateExtensionDefType(right)]
-            let cached = [CGType.GetOrCreateTypeInfoType(left), CGType.GetOrCreateTypeTemplateType(left),
-                CGType.GetOrCreateExtensionDefType(left)]
+            let leftTypes = [ArenaCGType.GetOrCreateTypeInfoType(left), ArenaCGType.GetOrCreateTypeTemplateType(left),
+                ArenaCGType.GetOrCreateExtensionDefType(left)]
+            let rightTypes = [ArenaCGType.GetOrCreateTypeInfoType(right), ArenaCGType.GetOrCreateTypeTemplateType(right),
+                ArenaCGType.GetOrCreateExtensionDefType(right)]
+            let cached = [ArenaCGType.GetOrCreateTypeInfoType(left), ArenaCGType.GetOrCreateTypeTemplateType(left),
+                ArenaCGType.GetOrCreateExtensionDefType(left)]
             let names = ["TypeInfo", "TypeTemplate", "ExtensionDef"]
             for (i in 0..leftTypes.size) {
                 @Expect(leftTypes[i].toUIntNative(), cached[i].toUIntNative())
@@ -247,12 +247,13 @@ public class CodeGenHotPathPerfTest {
 
     @TestCase
     public func containedTypeAccessPreservesTheDefensiveCopy(): Unit {
-        let chir = CHIRBuilder(CHIRContext())
-        let module = NewModule(chir)
+        let chir = CGFixture("codegen_hot_path")
+        let raw = unsafe { LLVMContextCreate() }
+        unsafe { LLVMContextSetOpaquePointers(raw, 0) }
+        let module = NewModule(chir, llvmContext: LLVMContextHandle(raw))
         try {
-            let context = chir.context
-            let tuple = context.GetTupleTy(ArrayList<Type>([context.GetInt64Ty(), context.GetBoolTy()]))
-            let tupleType = CGType.GetOrCreate(module, tuple)
+            let tuple = chir.GetTupleTy(ArrayList<ArenaTypeRef>([chir.GetInt64Ty(), chir.GetBoolTy()]))
+            let tupleType = module.GetArenaCGType(tuple)
             let copy = tupleType.GetContainedTypes()
             @Assert(copy.size, 2)
             @Expect(tupleType.GetContainedTypeAt(0).GetLLVMType().toUIntNative(), copy[0].GetLLVMType().toUIntNative())
@@ -260,14 +261,43 @@ public class CodeGenHotPathPerfTest {
             copy.clear()
             @Expect(tupleType.GetContainedTypes().size, 2)
             @Expect(tupleType.GetContainedTypeAt(1).GetLLVMType().toUIntNative(), booleanType)
-            let tuplePtr = CGType.GetOrCreate(module, context.GetRefTy(tuple))
+            let tuplePtr = module.GetArenaCGType(chir.GetRefTy(tuple))
             @Expect(tuplePtr.GetPointeeCGType().getOrThrow().GetLLVMType().toUIntNative(),
                 tupleType.GetLLVMType().toUIntNative())
+            let managed = module.ResolveType(tuplePtr.id, addrSpace: 1)
+            @Expect(managed.GetAddrSpace(), 1u32)
+            @Expect(managed.IsRefType())
+            let expected = unsafe { LLVMPointerType(tupleType.GetLayoutType(), 1) }
+            @Expect(managed.GetLLVMType().toUIntNative(), expected.toUIntNative())
+            @Expect(managed.GetPointeeCGType().getOrThrow().id, tupleType.id)
+            @Expect(!module.ResolveType(tuplePtr.id).IsRefType())
             @Expect(tuplePtr.IsStructPtrType())
             @Expect(!tuplePtr.IsLoadablePtrType())
-            let intPtr = CGType.GetOrCreate(module, context.GetRefTy(context.GetInt64Ty()))
+            let intPtr = module.GetArenaCGType(chir.GetRefTy(chir.GetInt64Ty()))
             @Expect(intPtr.IsLoadablePtrType())
-            @Expect(CGType.GetInt64CGType(module).GetPointeeCGType().isNone())
+            @Expect(ArenaCGType.GetInt64CGType(module).GetPointeeCGType().isNone())
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func unsizedRawArrayOnlyBuildsStorageOnDemand(): Unit {
+        let chir = CGFixture("codegen_hot_path")
+        let module = NewModule(chir)
+        try {
+            let dynamic = chir.GetRawArrayTy(chir.GetGenericTy("T"))
+            let array = module.GetArenaCGType(dynamic)
+            @Expect(array.IsDynamicGI())
+            @Expect(array.GetSize().isNone())
+            @Expect(array.GetLayoutType().isNull())
+            let storage = ArenaCGType.GenerateArrayLayoutType(module, dynamic)
+            @Assert(!storage.isNull())
+            let name = LLVMCStringToString(unsafe { LLVMGetStructName(storage) }).getOrThrow()
+            @Expect(name, ARRAY_LAYOUT_PREFIX + "T")
+            @Expect(unsafe { LLVMCountStructElementTypes(storage) }, 2u32)
+            @Expect(module.ResolveType(array.id).GetLayoutType().isNull())
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
@@ -276,11 +306,11 @@ public class CodeGenHotPathPerfTest {
 
     @TestCase
     public func gcStructBirthInitPrecedesTheOriginalRootStore(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("codegen_hot_path"))
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ty = GetOrCreateNamedStructType(ctx, "RootSlot")
-            SetStructTypeBody(ty, ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx)]))
+            SetStructTypeBody(ty, ArrayList<LLVMTypeRef>([ArenaCGType.GetRefType(ctx)]))
             let signature = unsafe { LLVMFunctionType(LLVMVoidTypeInContext(ctx.raw), CPointer<LLVMTypeRef>(), 0u32, 0) }
             let body = module.GetOrInsertFunction("birth_init", signature)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(body, "entry"))
@@ -316,7 +346,7 @@ public class CodeGenHotPathPerfTest {
 
     @TestCase
     public func scratchGrowthPreservesNestedCallInvokeGEPAndPhiOperands(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("codegen_hot_path"))
         let ir = IRBuilder2(module)
         try {
             let ctx = module.GetLLVMContext().raw

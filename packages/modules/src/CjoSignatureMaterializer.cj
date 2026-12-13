@@ -711,7 +711,7 @@ extend CjoSignatureMaterializer {
         if (flatAllDecls >= 0 && flatAllTypes >= 0 && reader.StringField(reader.RootTable(), 8) == packageName) {
             try {
                 packageIndex = Some(TakePrebuiltIndex(reader) ?? CjoPackageIndex(reader, flatAllDecls, importSrcCode,
-                    pkg.isMacroPackage, recordDecodeJobs, packageName))
+                    pkg.isMacroPackage, recordDecodeJobs))
             } catch (error: Exception) {
                 ReportDecodeFailure(error)
                 return false

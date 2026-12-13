@@ -96,93 +96,88 @@ extend IRBuilder2 {
         return callBase
     }
 
-    public func CreateCallOrInvoke(calleeType: CGFunctionType, callee: LLVMValueRef, args: ArrayList<CGValue>,
+    public func CreateCallOrInvoke(calleeType: ArenaCGFunctionSignature, callee: LLVMValueRef, args: ArrayList<CGValue>,
         name!: String = ""): LLVMValueRef {
         return CreateCallOrInvokeWithMethodTypeInfo(calleeType, callee, args, None, name: name)
     }
 
-    public func CreateCallOrInvokeWithMethodTypeInfo(calleeType: CGFunctionType, callee: LLVMValueRef,
+    public func CreateCallOrInvokeWithMethodTypeInfo(calleeType: ArenaCGFunctionSignature, callee: LLVMValueRef,
         args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, name!: String = ""): LLVMValueRef {
         return CreateCallOrInvokeWithMethodTypeInfo(calleeType, callee, args, methodTypeInfoArg,
-            ArrayList<Type>(), name: name)
+            ArrayList<ArenaTypeRef>(), name: name)
     }
 
-    public func CreateCallOrInvokeWithMethodTypeInfo(calleeType: CGFunctionType, callee: LLVMValueRef,
-        args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<Type>,
+    public func CreateCallOrInvokeWithMethodTypeInfo(calleeType: ArenaCGFunctionSignature, callee: LLVMValueRef,
+        args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<ArenaTypeRef>,
         thisTypeInfoArg!: Option<LLVMValueRef> = None, name!: String = ""): LLVMValueRef {
         return CreateCallOrInvokeWithMethodTypeInfo(calleeType, callee, args, methodTypeInfoArg, instTypeArgs,
             None, thisTypeInfoArg, name: name)
     }
 
-    public func CreateCallOrInvokeWithMethodTypeInfoAndSRetTypeInfo(calleeType: CGFunctionType, callee: LLVMValueRef,
+    public func CreateCallOrInvokeWithMethodTypeInfoAndSRetTypeInfo(calleeType: ArenaCGFunctionSignature, callee: LLVMValueRef,
         args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, sretTypeInfoArg: Option<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
         return CreateCallOrInvokeWithMethodTypeInfo(calleeType, callee, args, methodTypeInfoArg,
-            ArrayList<Type>(), sretTypeInfoArg, None, name: name)
+            ArrayList<ArenaTypeRef>(), sretTypeInfoArg, None, name: name)
     }
 
-    private func CreateCallOrInvokeWithMethodTypeInfo(calleeType: CGFunctionType, callee: LLVMValueRef,
-        args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<Type>,
+    private func CreateCallOrInvokeWithMethodTypeInfo(calleeType: ArenaCGFunctionSignature, callee: LLVMValueRef,
+        args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<ArenaTypeRef>,
         sretTypeInfoArg: Option<LLVMValueRef>, thisTypeInfoArg: Option<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
         let callArgs = TransformFuncArgs(calleeType, args, methodTypeInfoArg, instTypeArgs, sretTypeInfoArg,
             thisTypeInfoArg, name: name)
         let llvmCallArgs = TransformLLVMCallArgs(calleeType, callArgs, name: name)
         CallSetLocation()
-        if (let Some(funcType) <- (calleeType.GetOriginal() as FuncType)) {
-            let retTy = funcType.GetReturnType()
-            let callName = if (retTy.IsUnit() || retTy.IsNothing() || retTy.IsVoid() || calleeType.HasSRet()) {
-                ""
-            } else {
-                name
-            }
-            let callType = calleeType.GetLLVMFunctionType()
-            let callBase = CreateCallOrInvoke(callee, callType, llvmCallArgs, name: callName)
-            // An opaque-pointer bitcast can return the declaration even for a specialized call ABI.
-            let callsDeclaredSignature = !unsafe { LLVMIsAFunction(callee) }.isNull() &&
-                unsafe { LLVMGlobalGetValueType(callee) }.toUIntNative() == callType.toUIntNative()
-            if (callsDeclaredSignature && HasAttributeAtIndex(callee, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR)) {
-                let currentExpression = chirExpr.getOrThrow()
-                var applyExprWrapper: Option<ArenaExpr> = None
-                if (let Some(applyExpr) <- currentExpression.OfKind(ExprKind.APPLY)) {
-                    applyExprWrapper = Some(applyExpr)
-                } else if (let Some(tryApplyExpr) <- currentExpression.OfKind(ExprKind.TRY_APPLY)) {
-                    applyExprWrapper = Some(tryApplyExpr)
-                }
-                let applyWrapper = applyExprWrapper.getOrThrow()
-                let caller = cgMod.GetOrInsertCGFunction(applyWrapper.TopLevelFunc())
-                let calleeFunc = cgMod.GetOrInsertCGFunction(applyWrapper.Operand(0).AsFunction().getOrThrow())
-                let thisParamType = applyWrapper.GetThisParam().getOrThrow().GetType().getOrThrow()
-                cgMod.GetCGContext().AddCallBaseToReplace(CallBaseToReplaceInfo(callBase, caller, calleeFunc,
-                    thisParamType, applyWrapper.IsCalleeStructMutOrCtorMethod()))
-            }
-            if (funcType.IsCFunc()) {
-                SetZExtAttrForCFunc(callBase, callType)
-            }
-            let isIndirectManagedRefResult = !funcType.IsCFunc() && calleeType.HasSRet() == false &&
-                !callsDeclaredSignature && IsTypeContainsRef(unsafe { LLVMTypeOf(callBase) })
-            if (isIndirectManagedRefResult) {
-                AddStringAttributeAtIndex(callBase, 0u32, PLAIN_SAFE_RETURN_CONTRACT,
-                    attrValue: PLAIN_SAFE_REPRESENTATION_CONTRACT)
-            }
-            let retValue = GetReturnValue(calleeType, callBase, callArgs)
-            if (isIndirectManagedRefResult) {
-                return CreatePlainSafeRepresentationMarker(retValue)
-            }
-            return retValue
+        let funcType = calleeType.BodyType(cgMod)
+        let retTy = funcType.GetReturnType()
+        let callName = if (retTy.IsUnit() || retTy.IsNothing() || retTy.IsVoid() || calleeType.HasSRet()) {
+            ""
+        } else {
+            name
         }
-        return CreateCallOrInvoke(callee, calleeType.GetLLVMFunctionType(), llvmCallArgs, name: name)
+        let callType = calleeType.LLVMType()
+        let callBase = CreateCallOrInvoke(callee, callType, llvmCallArgs, name: callName)
+        // An opaque-pointer bitcast can return the declaration even for a specialized call ABI.
+        let callsDeclaredSignature = !unsafe { LLVMIsAFunction(callee) }.isNull() &&
+            unsafe { LLVMGlobalGetValueType(callee) }.toUIntNative() == callType.toUIntNative()
+        if (callsDeclaredSignature && HasAttributeAtIndex(callee, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR)) {
+            let currentExpression = chirExpr.getOrThrow()
+            var applyExprWrapper: Option<ArenaExpr> = None
+            if (let Some(applyExpr) <- currentExpression.OfKind(ExprKind.APPLY)) {
+                applyExprWrapper = Some(applyExpr)
+            } else if (let Some(tryApplyExpr) <- currentExpression.OfKind(ExprKind.TRY_APPLY)) {
+                applyExprWrapper = Some(tryApplyExpr)
+            }
+            let applyWrapper = applyExprWrapper.getOrThrow()
+            let caller = cgMod.GetOrInsertCGFunction(applyWrapper.TopLevelFunc())
+            let calleeFunc = cgMod.GetOrInsertCGFunction(applyWrapper.Operand(0).AsFunction().getOrThrow())
+            let thisParamType = applyWrapper.GetThisParam().getOrThrow().GetType().getOrThrow()
+            cgMod.GetCGContext().AddCallBaseToReplace(CallBaseToReplaceInfo(callBase, caller, calleeFunc,
+                thisParamType, applyWrapper.IsCalleeStructMutOrCtorMethod()))
+        }
+        if (funcType.IsCFunc()) {
+            SetZExtAttrForCFunc(callBase, callType)
+        }
+        let isIndirectManagedRefResult = !funcType.IsCFunc() && calleeType.HasSRet() == false &&
+            !callsDeclaredSignature && IsTypeContainsRef(unsafe { LLVMTypeOf(callBase) })
+        if (isIndirectManagedRefResult) {
+            AddStringAttributeAtIndex(callBase, 0u32, PLAIN_SAFE_RETURN_CONTRACT,
+                attrValue: PLAIN_SAFE_REPRESENTATION_CONTRACT)
+        }
+        let retValue = GetReturnValue(calleeType, callBase, callArgs)
+        if (isIndirectManagedRefResult) {
+            return CreatePlainSafeRepresentationMarker(retValue)
+        }
+        return retValue
     }
 
     public func CreateCallOrInvoke(callee: CGFunction, args!: ArrayList<CGValue> = ArrayList<CGValue>(),
         name!: String = ""): LLVMValueRef {
-        if (let Some(functionType) <- callee.GetCGFunctionType()) {
-            return CreateCallOrInvoke(functionType, callee.GetRawFunction(), args, name: name)
-        }
-        return LLVMNullValue()
+        return CreateCallOrInvoke(callee.signature, callee.GetRawFunction(), args, name: name)
     }
 
-    private func TransformLLVMCallArgs(calleeType: CGFunctionType, callArgs: ArrayList<LLVMValueRef>,
+    private func TransformLLVMCallArgs(calleeType: ArenaCGFunctionSignature, callArgs: ArrayList<LLVMValueRef>,
         name!: String = ""): ArrayList<LLVMValueRef> {
         if (!calleeType.HasSRet() || callArgs.isEmpty()) {
             return callArgs
@@ -191,10 +186,8 @@ extend IRBuilder2 {
         for (arg in callArgs) {
             fixedArgs.add(arg)
         }
-        if (let Some(sretParamType) <- GetLLVMFunctionParamType(calleeType.GetLLVMFunctionType(), 0u32)) {
-            let castName = if (name.isEmpty()) { "sret.arg" } else { name + ".sret.arg" }
-            fixedArgs[0] = CreatePointerCast(fixedArgs[0], sretParamType, name: castName)
-        }
+        let castName = if (name.isEmpty()) { "sret.arg" } else { name + ".sret.arg" }
+        fixedArgs[0] = CreatePointerCast(fixedArgs[0], calleeType.args[0], name: castName)
         return fixedArgs
     }
 
@@ -214,7 +207,7 @@ extend IRBuilder2 {
         return result
     }
 
-    private func ReuseCallerSRetForApply(applyWrapper: ArenaExpr, calleeType: CGFunctionType): Bool {
+    private func ReuseCallerSRetForApply(applyWrapper: ArenaExpr, calleeType: ArenaCGFunctionSignature): Bool {
         if (GetCGContext().GetCompileOptions().optimizationLevel == OptimizationLevel.O0) {
             return false
         }
@@ -223,18 +216,16 @@ extend IRBuilder2 {
             return false
         }
         let callerSRetArg = unsafe { LLVMGetParam(GetInsertFunction(), 0u32) }
-        let calleeSRetArgTy = GetLLVMFunctionParamType(calleeType.GetLLVMFunctionType(), 0u32).getOrThrow()
+        let calleeSRetArgTy = calleeType.args[0]
         if (unsafe { LLVMTypeOf(callerSRetArg) }.toUIntNative() != calleeSRetArgTy.toUIntNative()) {
             return false
         }
         let callerStorage = GetTypeAttributeValueAtIndex(GetInsertFunction(), 1u32, "sret") ?? return false
-        let calleeRet = (calleeType.GetOriginal() as FuncType).getOrThrow().GetReturnType()
-        let calleeStorage = GetSRetAttributeType(calleeRet, CGType.GetOrCreate(cgMod, calleeRet))
-        return callerStorage.toUIntNative() == calleeStorage.toUIntNative() && IsTailPositionApply(cgMod, applyWrapper)
+        return callerStorage.toUIntNative() == calleeType.sret.toUIntNative() && IsTailPositionApply(cgMod, applyWrapper)
     }
 
-    private func TransformFuncArgs(calleeType: CGFunctionType, args: ArrayList<CGValue>,
-        methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<Type>,
+    private func TransformFuncArgs(calleeType: ArenaCGFunctionSignature, args: ArrayList<CGValue>,
+        methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<ArenaTypeRef>,
         sretTypeInfoArg: Option<LLVMValueRef>, thisTypeInfoArg: Option<LLVMValueRef>,
         name!: String = ""): ArrayList<LLVMValueRef> {
         let callArgs = ArrayList<LLVMValueRef>()
@@ -251,136 +242,128 @@ extend IRBuilder2 {
                 callExprWrapper = Some(callExpr)
             }
         }
+        let funcType = calleeType.BodyType(cgMod)
         if (calleeType.HasSRet()) {
-            if (let Some(funcType) <- (calleeType.GetOriginal() as FuncType)) {
-                let retCGType = CGType.GetOrCreate(cgMod, funcType.GetReturnType())
-                let canReuseCallerSRet = callExprWrapper.isSome() &&
-                    ReuseCallerSRetForApply(callExprWrapper.getOrThrow(), calleeType)
-                if (canReuseCallerSRet) {
-                    callArgs.add(unsafe { LLVMGetParam(GetInsertFunction(), 0u32) })
-                } else {
-                    callArgs.add(CreateSRetAlloca(funcType.GetReturnType(), retCGType, sretTypeInfoArg, name: name))
-                }
+            let retCGType = cgMod.GetArenaCGType(funcType.GetReturnType())
+            let canReuseCallerSRet = callExprWrapper.isSome() &&
+                ReuseCallerSRetForApply(callExprWrapper.getOrThrow(), calleeType)
+            if (canReuseCallerSRet) {
+                callArgs.add(unsafe { LLVMGetParam(GetInsertFunction(), 0u32) })
+            } else {
+                callArgs.add(CreateSRetAlloca(funcType.GetReturnType(), retCGType, sretTypeInfoArg, name: name))
             }
         }
-        if (let Some(funcType) <- (calleeType.GetOriginal() as FuncType)) {
-            let paramTys = funcType.GetParamTypes()
-            var idx: Int64 = 0
-            for (arg in args) {
-                var allocatedOwner: Option<LLVMValueRef> = None
-                let fixedArg = if (idx < paramTys.size) {
-                    let paramType = calleeType.GetParamType(idx)
-                    let isThis = idx == 0 && applyExprWrapper.isSome() &&
-                        applyExprWrapper.getOrThrow().IsCalleeStructInstanceMethod()
-                    var llvmVal = if (idx == 0 && calleeType.ReceiverNeedsValueCopy()) {
+        let realIndices = calleeType.GetRealArgIndices()
+        var idx: Int64 = 0
+        for (arg in args) {
+            var allocatedOwner: Option<LLVMValueRef> = None
+            let fixedArg = if (idx < realIndices.size) {
+                let paramType = calleeType.GetParamType(cgMod, idx)
+                let isThis = idx == 0 && applyExprWrapper.isSome() &&
+                    applyExprWrapper.getOrThrow().IsCalleeStructInstanceMethod()
+                var llvmVal = if (idx == 0 && calleeType.ReceiverNeedsValueCopy()) {
+                    CreateReceiverValueCopy(arg, paramType)
+                } else if (idx == 0 && calleeType.HasHeaderedValueReceiver() &&
+                    calleeType.IsReceiverWrapper()) {
+                    // A wrapper accepts the source header and makes the copy.
+                    let raw = arg.GetRawValue()
+                    if (GetTrackedBasePtr(raw).isNone() &&
+                        unsafe { LLVMSelfhostIsAddrSpaceCastOperator(raw) } == 0 &&
+                        (GetPointerAddressSpace(raw) ?? 0u32) == 1u32) {
+                        raw
+                    } else {
                         CreateReceiverValueCopy(arg, paramType)
-                    } else if (idx == 0 && calleeType.HasHeaderedValueReceiver() &&
-                        calleeType.IsReceiverWrapper()) {
-                        // A wrapper accepts the source header and makes the copy.
-                        let raw = arg.GetRawValue()
-                        if (GetTrackedBasePtr(raw).isNone() &&
-                            unsafe { LLVMSelfhostIsAddrSpaceCastOperator(raw) } == 0 &&
-                            (GetPointerAddressSpace(raw) ?? 0u32) == 1u32) {
-                            raw
-                        } else {
-                            CreateReceiverValueCopy(arg, paramType)
-                        }
-                    } else if (isThis) {
-                        DoSimpleCast(arg, paramType, name)
-                    } else {
-                        let (value, owner) = FixFuncArgAndOwner(arg, paramType, name: name)
-                        allocatedOwner = owner
-                        value
                     }
-                    llvmVal
+                } else if (isThis) {
+                    DoSimpleCast(arg, paramType, name)
                 } else {
-                    arg.GetRawValue()
+                    let (value, owner) = FixFuncArgAndOwner(arg, paramType, name: name)
+                    allocatedOwner = owner
+                    value
                 }
-                let realIndices = calleeType.GetRealArgIndices()
-                let needsBasePtr = idx < realIndices.size &&
-                    calleeType.GetStructParamNeedsBasePtrIndices().contains(realIndices[idx])
-                let owner: Option<LLVMValueRef> = if (needsBasePtr) {
-                    // Resolve the owner of the final argument, not of storage
-                    // that FixFuncArg may have copied into a new object.
-                    Some(allocatedOwner ?? GetTrackedBasePtr(fixedArg) ??
-                        GetUntrackedFuncArgBasePtr(fixedArg))
-                } else {
-                    None
-                }
-                let untrackedGlobalArg = needsBasePtr && allocatedOwner.isNone() &&
-                    GetTrackedBasePtr(fixedArg).isNone() && IsGlobalVariableBasePtr(fixedArg)
-                let finalArg = if (untrackedGlobalArg && NeedsAArch64GlobalStructTag()) {
-                    TagAArch64GlobalStructPtr(fixedArg, owner.getOrThrow())
-                } else {
-                    fixedArg
-                }
-                callArgs.add(finalArg)
-                if (let Some(ownerVal) <- owner) {
-                    callArgs.add(ownerVal)
-                }
-                idx++
+                llvmVal
+            } else {
+                arg.GetRawValue()
             }
-            if (callExprWrapper.isNone() && chirExpr.isSome() &&
-                chirExpr.getOrThrow().Kind() == ExprKind.VARRAY_BUILDER) {
-                let varrayBuilder = chirExpr.getOrThrow()
-                let autoEnvOfInitFunc = varrayBuilder.Operand(2)
-                let autoEnvVal = cgMod.GetMappedCGValue(autoEnvOfInitFunc).GetRawValue()
-                let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
-                let typeInfo = CreateBitCast(GetTypeInfoFromObject(autoEnvVal), typeInfoPtrType)
-                callArgs.add(typeInfo)
-                return callArgs
+            let needsBasePtr = idx < realIndices.size &&
+                calleeType.GetStructParamNeedsBasePtrIndices().contains(realIndices[idx])
+            let owner: Option<LLVMValueRef> = if (needsBasePtr) {
+                // Resolve the owner of the final argument, not of storage
+                // that FixFuncArg may have copied into a new object.
+                Some(allocatedOwner ?? GetTrackedBasePtr(fixedArg) ??
+                    GetUntrackedFuncArgBasePtr(fixedArg))
+            } else {
+                None
             }
-            let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
-            for (instTy in instTypeArgs) {
-                let typeInfo = CreateTypeInfo(instTy)
-                callArgs.add(CreateBitCast(typeInfo, typeInfoPtrType,
-                    name: if (name.isEmpty()) { "generic.ti" } else { name + ".generic.ti" }))
+            let untrackedGlobalArg = needsBasePtr && allocatedOwner.isNone() &&
+                GetTrackedBasePtr(fixedArg).isNone() && IsGlobalVariableBasePtr(fixedArg)
+            let finalArg = if (untrackedGlobalArg && NeedsAArch64GlobalStructTag()) {
+                TagAArch64GlobalStructPtr(fixedArg, owner.getOrThrow())
+            } else {
+                fixedArg
             }
-            if (calleeType.IsMethodType()) {
-                if (let Some(callExpr) <- callExprWrapper) {
-                    callArgs.add(CreateOuterTypeInfo(callExpr, thisTypeInfoArg))
-                } else if (let Some(overrideTypeInfo) <- methodTypeInfoArg) {
-                    if (calleeType.IsConstructorType() && !args.isEmpty()) {
-                        callArgs.add(CreateOuterTypeInfoArg(args[0]) ?? overrideTypeInfo)
-                    } else {
-                        callArgs.add(overrideTypeInfo)
-                    }
-                } else if (!args.isEmpty()) {
-                    if (let Some(thisTypeInfo) <- CreateOuterTypeInfoArg(args[0])) {
-                        callArgs.add(thisTypeInfo)
-                    }
-                }
+            callArgs.add(finalArg)
+            if (let Some(ownerVal) <- owner) {
+                callArgs.add(ownerVal)
             }
-            if (calleeType.IsStaticMethodType()) {
-                var staticThisTypeInfoArg = thisTypeInfoArg
-                if (staticThisTypeInfoArg.isNone()) {
-                    staticThisTypeInfoArg = methodTypeInfoArg
-                }
-                if (let Some(staticThisTypeInfo) <- staticThisTypeInfoArg) {
-                    callArgs.add(staticThisTypeInfo)
-                } else {
-                    callArgs.add(unsafe { LLVMConstNull(CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())) })
-                }
-            }
+            idx++
+        }
+        if (callExprWrapper.isNone() && chirExpr.isSome() &&
+            chirExpr.getOrThrow().Kind() == ExprKind.VARRAY_BUILDER) {
+            let varrayBuilder = chirExpr.getOrThrow()
+            let autoEnvOfInitFunc = varrayBuilder.Operand(2)
+            let autoEnvVal = cgMod.GetMappedCGValue(autoEnvOfInitFunc).GetRawValue()
+            let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
+            let typeInfo = CreateBitCast(GetTypeInfoFromObject(autoEnvVal), typeInfoPtrType)
+            callArgs.add(typeInfo)
             return callArgs
         }
-        for (arg in args) {
-            callArgs.add(arg.GetRawValue())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
+        for (instTy in instTypeArgs) {
+            let typeInfo = CreateTypeInfo(instTy)
+            callArgs.add(CreateBitCast(typeInfo, typeInfoPtrType,
+                name: if (name.isEmpty()) { "generic.ti" } else { name + ".generic.ti" }))
+        }
+        if (calleeType.IsMethodType()) {
+            if (let Some(callExpr) <- callExprWrapper) {
+                callArgs.add(CreateOuterTypeInfo(callExpr, thisTypeInfoArg))
+            } else if (let Some(overrideTypeInfo) <- methodTypeInfoArg) {
+                if (calleeType.IsConstructorType() && !args.isEmpty()) {
+                    callArgs.add(CreateOuterTypeInfoArg(args[0]) ?? overrideTypeInfo)
+                } else {
+                    callArgs.add(overrideTypeInfo)
+                }
+            } else if (!args.isEmpty()) {
+                if (let Some(thisTypeInfo) <- CreateOuterTypeInfoArg(args[0])) {
+                    callArgs.add(thisTypeInfo)
+                }
+            }
+        }
+        if (calleeType.IsStaticMethodType()) {
+            var staticThisTypeInfoArg = thisTypeInfoArg
+            if (staticThisTypeInfoArg.isNone()) {
+                staticThisTypeInfoArg = methodTypeInfoArg
+            }
+            if (let Some(staticThisTypeInfo) <- staticThisTypeInfoArg) {
+                callArgs.add(staticThisTypeInfo)
+            } else {
+                callArgs.add(unsafe { LLVMConstNull(ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())) })
+            }
         }
         return callArgs
     }
 
     private func CreateOuterTypeInfo(callExprWrapper: ArenaExpr,
         thisTypeInfo: Option<LLVMValueRef>): LLVMValueRef {
-        let outerCHIRType = callExprWrapper.GetOuterType(GetCGContext().GetCHIRBuilder())
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
+        let outerCHIRType = callExprWrapper.GetOuterType(GetCGContext().declarations)
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
 
         let callExpression = callExprWrapper
         if (callExpression.OfKind(ExprKind.APPLY).isSome() || callExpression.OfKind(ExprKind.TRY_APPLY).isSome()) {
             return CreateBitCast(CreateTypeInfo(outerCHIRType), typeInfoPtrType)
         }
 
-        let outerCHIRClassType = (outerCHIRType as ClassType).getOrThrow()
+        let outerCHIRClassType = outerCHIRType
         if (callExprWrapper.IsCalleeStatic()) {
             if (GetCGContext().GetCGPkgContext().NeedOuterTypeInfo(outerCHIRClassType)) {
                 let invokeStaticWrapper = callExprWrapper
@@ -444,14 +427,7 @@ extend IRBuilder2 {
         }
     }
 
-    internal func IsOptionLikeRefValue(argCGType: CGType): Bool {
-        if (let Some(enumCGType) <- (CGType.GetOrCreate(cgMod, argCGType.GetOriginal()) as CGEnumType)) {
-            return enumCGType.IsOptionLikeRef()
-        }
-        return false
-    }
-
-    private func DoSimpleCast(arg: CGValue, destType: CGType, name: String): LLVMValueRef {
+    private func DoSimpleCast(arg: CGValue, destType: ArenaCGType, name: String): LLVMValueRef {
         var raw = arg.GetRawValue()
         var rawTy = unsafe { LLVMTypeOf(raw) }
         let destPtrTy = destType.GetLLVMType()
@@ -474,7 +450,7 @@ extend IRBuilder2 {
             return raw
         }
         let rawAddrspace = unsafe { LLVMGetPointerAddressSpace(rawTy) }
-        let destAddrspace = destType.GetAddrspace()
+        let destAddrspace = destType.GetAddrSpace()
         if (rawAddrspace != destAddrspace) {
             return CreateAddrSpaceCast(raw, destPtrTy,
                 name: if (name.isEmpty()) { "arg.cast" } else { name + ".arg.cast" })
@@ -482,7 +458,7 @@ extend IRBuilder2 {
         return CreateBitCast(raw, destPtrTy, name: if (name.isEmpty()) { "arg.cast" } else { name + ".arg.cast" })
     }
 
-    internal func FixFuncArg(arg: CGValue, destType: CGType, name!: String = ""): LLVMValueRef {
+    internal func FixFuncArg(arg: CGValue, destType: ArenaCGType, name!: String = ""): LLVMValueRef {
         return FixFuncArgAndOwner(arg, destType, name: name)[0]
     }
 
@@ -501,7 +477,7 @@ extend IRBuilder2 {
     }
 
     private func GetUntrackedFuncArgBasePtr(value: LLVMValueRef): LLVMValueRef {
-        let refType = CGType.GetRefType(GetLLVMContext())
+        let refType = ArenaCGType.GetRefType(GetLLVMContext())
         // Distinguish global aggregate roots from plain stack storage across all
         // targets. Non-Android AArch64 additionally tags bit 63 on the pointer
         // itself (CompilerCalls.cpp:114); keeping $BP non-null (inttoptr(1))
@@ -516,19 +492,19 @@ extend IRBuilder2 {
         return unsafe { LLVMConstNull(refType) }
     }
 
-    private func FixFuncArgAndOwner(arg: CGValue, destType: CGType,
+    private func FixFuncArgAndOwner(arg: CGValue, destType: ArenaCGType,
         name!: String = ""): (LLVMValueRef, Option<LLVMValueRef>) {
         let raw = arg.GetRawValue()
         let rawTy = unsafe { LLVMTypeOf(raw) }
         let argCGType = arg.GetCGType() ?? return (raw, None)
-        let destDerefType = CGType.GetOrCreate(cgMod, destType.GetOriginal().StripAllRefs())
+        let destDerefType = destType.StripRefs()
         let isValueOrAddr0 = rawTy.isNull() || unsafe { LLVMGetTypeKind(rawTy) } != BUILDER_LLVM_POINTER_TYPE_KIND ||
             unsafe { LLVMGetPointerAddressSpace(rawTy) } == 0u32
-        if ((isValueOrAddr0 || IsOptionLikeRefValue(argCGType)) && destDerefType.GetSize().isNone()) {
-            let argTy = argCGType.GetOriginal().StripAllRefs()
+        if ((isValueOrAddr0 || argCGType.IsOptionLikeRef()) && destDerefType.GetSize().isNone()) {
+            let argDerefCGType = argCGType.StripRefs()
+            let argTy = argDerefCGType.GetOriginal()
             let objectValue = CallAllocaGeneric(argTy)
             let payloadPtr = GetPayloadFromObject(objectValue)
-            let argDerefCGType = CGType.GetOrCreate(cgMod, argTy)
             if (argTy.IsStruct()) {
                 let size = GetLayoutSize_64(argTy)
                 if (IsTypeContainsRef(argDerefCGType.GetLLVMType())) {
@@ -539,8 +515,8 @@ extend IRBuilder2 {
                 }
             } else {
                 let addr = CreateBitCast(payloadPtr, unsafe { LLVMPointerType(argDerefCGType.GetLLVMType(), 1u32) })
-                let addrType = CGType.GetOrCreate(cgMod, GetCGContext().GetCHIRBuilder().context.GetRefTy(argTy),
-                    extraInfo: TypeExtraInfo(1u32))
+                let addrType = cgMod.GetArenaCGType(GetCGContext().declarations.GetRefTy(argTy),
+                    addrSpace: 1u32)
                 CreateStore(arg, CGValue(addr, addrType))
             }
             // Do not mark the header address as a headerless payload in the
@@ -550,7 +526,7 @@ extend IRBuilder2 {
         return (DoSimpleCast(arg, destType, name), None)
     }
 
-    public func CreateReceiverCopyFromHeader(source: LLVMValueRef, recordType: Type): LLVMValueRef {
+    public func CreateReceiverCopyFromHeader(source: LLVMValueRef, recordType: ArenaTypeRef): LLVMValueRef {
         let typeInfo = GetTypeInfoFromObject(source)
         let size = GetSizeFromTypeInfo(typeInfo)
         let copy = CallAllocaGenericWithTypeInfoAndSize(recordType, typeInfo, size)
@@ -561,11 +537,11 @@ extend IRBuilder2 {
         return copy
     }
 
-    private func CreateReceiverValueCopy(arg: CGValue, destType: CGType): LLVMValueRef {
+    private func CreateReceiverValueCopy(arg: CGValue, destType: ArenaCGType): LLVMValueRef {
         let source = arg.GetRawValue()
         if ((GetPointerAddressSpace(source) ?? 0u32) == 0u32) {
-            let recordType = arg.GetCGType().getOrThrow().GetOriginal().StripAllRefs()
-            let recordCGType = CGType.GetOrCreate(cgMod, recordType)
+            let recordCGType = arg.GetCGType().getOrThrow().StripRefs()
+            let recordType = recordCGType.GetOriginal()
             CJC_ASSERT(recordCGType.GetSize().isSome())
             var native = source
             let rawType = unsafe { LLVMTypeOf(source) }
@@ -589,8 +565,7 @@ extend IRBuilder2 {
         if (unsafe { LLVMSelfhostIsAddrSpaceCastOperator(source) } != 0) {
             let native = unsafe { LLVMSelfhostAddrSpaceCastOperatorGetOperand(source) }
             if ((GetPointerAddressSpace(native) ?? 1u32) == 0u32) {
-                let argType = arg.GetCGType().getOrThrow().GetOriginal()
-                let nativeType = CGType.GetOrCreate(cgMod, argType, extraInfo: TypeExtraInfo(0u32))
+                let nativeType = cgMod.ResolveType(arg.GetCGType().getOrThrow().id)
                 return CreateReceiverValueCopy(CGValue(GetNativePayloadSource(source), nativeType), destType)
             }
         }
@@ -605,7 +580,7 @@ extend IRBuilder2 {
             return copy
         }
         // Unsized generic values use the established whole-header AS1 ABI.
-        CJC_ASSERT(CGType.GetOrCreate(cgMod, recordType).GetSize().isNone() ||
+        CJC_ASSERT(cgMod.GetArenaCGType(recordType).GetSize().isNone() ||
             IsFreshHeapAllocation(source))
         return CreateReceiverCopyFromHeader(source, recordType)
     }
@@ -616,19 +591,20 @@ extend IRBuilder2 {
 
     private func CreateOuterTypeInfoArg(thisArg: CGValue): Option<LLVMValueRef> {
         if (let Some(thisCGType) <- thisArg.GetCGType()) {
-            let thisTy = thisCGType.GetOriginal().StripAllRefs()
+            let receiver = thisCGType.StripRefs()
+            let thisTy = receiver.GetOriginal()
             if (thisTy.IsStruct() || thisTy.IsTuple() || thisTy.IsClass() || thisTy.IsEnum()) {
-                if (CGType.GetOrCreate(cgMod, thisTy).IsDynamicGI()) {
+                if (receiver.IsDynamicGI()) {
                     return Some(CreatePointerCast(CreateTypeInfo(thisTy),
-                        CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext()), name: "this.ti"))
+                        ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext()), name: "this.ti"))
                 }
-                return Some(CGType.GetOrCreate(cgMod, thisTy).GetOrCreateTypeInfo())
+                return Some(receiver.GetTypeInfo())
             }
         }
         return None
     }
 
-    private func CreateSRetAlloca(retTy: Type, retCGType: CGType, sretTypeInfoArg: Option<LLVMValueRef>,
+    private func CreateSRetAlloca(retTy: ArenaTypeRef, retCGType: ArenaCGType, sretTypeInfoArg: Option<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
         let allocaName = if (name.isEmpty()) { "sret" } else { name + ".sret" }
         let resultTy = CurrentExpressionResultType() ?? retTy
@@ -638,7 +614,7 @@ extend IRBuilder2 {
         return CreateSRetForUnknownSize(retTy, resultTy, sretTypeInfoArg, name: allocaName)
     }
 
-    private func CurrentExpressionResultType(): Option<Type> {
+    private func CurrentExpressionResultType(): Option<ArenaTypeRef> {
         if (let Some(exprWrapper) <- chirExpr) {
             if (let Some(resultTy) <- exprWrapper.ResultType()) {
                 return Some(resultTy)
@@ -647,16 +623,16 @@ extend IRBuilder2 {
         return None
     }
 
-    private func CreateSRetForUnknownSize(returnTy: Type, resultTy: Type, sretTypeInfoArg: Option<LLVMValueRef>,
+    private func CreateSRetForUnknownSize(returnTy: ArenaTypeRef, resultTy: ArenaTypeRef, sretTypeInfoArg: Option<LLVMValueRef>,
         name!: String = "sret"): LLVMValueRef {
-        let returnCGType = CGType.GetOrCreate(cgMod, returnTy)
+        let returnCGType = cgMod.GetArenaCGType(returnTy)
         if (let Some(genericResultTy) <- GetGenericSRetRuntimeType(returnTy, resultTy)) {
             return CreateSRetGeneric(returnCGType, genericResultTy, sretTypeInfoArg, name: name)
         }
         if (returnTy.IsGeneric()) {
             let slot = CreateEntryAlloca(returnCGType, name: name)
-            CreateStore(unsafe { LLVMConstNull(CGType.GetRefType(GetLLVMContext())) }, slot)
-            let resultCGType = CGType.GetOrCreate(cgMod, resultTy)
+            CreateStore(unsafe { LLVMConstNull(ArenaCGType.GetRefType(GetLLVMContext())) }, slot)
+            let resultCGType = cgMod.GetArenaCGType(resultTy)
             if (!resultCGType.IsReference()) {
                 let storage = if (let Some(typeInfo) <- sretTypeInfoArg) {
                     CallAllocaGenericWithTypeInfo(resultTy, typeInfo)
@@ -673,9 +649,9 @@ extend IRBuilder2 {
         return CreateEntryAlloca(returnCGType.GetLLVMType(), name: name)
     }
 
-    private func GetGenericSRetRuntimeType(returnTy: Type, resultTy: Type): Option<Type> {
+    private func GetGenericSRetRuntimeType(returnTy: ArenaTypeRef, resultTy: ArenaTypeRef): Option<ArenaTypeRef> {
         if (returnTy.IsGeneric() && resultTy.IsRef()) {
-            if (let Some(boxTy) <- (resultTy.StripAllRefs() as BoxType)) {
+            if (let Some(boxTy) <- (resultTy.StripAllRefs().AsBoxType())) {
                 return Some(boxTy.GetBaseType())
             }
         }
@@ -685,10 +661,10 @@ extend IRBuilder2 {
         return None
     }
 
-    private func CreateSRetGeneric(returnCGType: CGType, resultTy: Type, sretTypeInfoArg: Option<LLVMValueRef>,
+    private func CreateSRetGeneric(returnCGType: ArenaCGType, resultTy: ArenaTypeRef, sretTypeInfoArg: Option<LLVMValueRef>,
         name!: String = "sret"): LLVMValueRef {
         let slot = CreateEntryAlloca(returnCGType, name: name)
-        CreateStore(unsafe { LLVMConstNull(CGType.GetRefType(GetLLVMContext())) }, slot)
+        CreateStore(unsafe { LLVMConstNull(ArenaCGType.GetRefType(GetLLVMContext())) }, slot)
         let typeInfo = if (let Some(overrideTypeInfo) <- sretTypeInfoArg) {
             overrideTypeInfo
         } else {
@@ -709,20 +685,20 @@ extend IRBuilder2 {
         return slot
     }
 
-    public func CallAllocaGeneric(chirTy: Type): LLVMValueRef {
+    public func CallAllocaGeneric(chirTy: ArenaTypeRef): LLVMValueRef {
         let tyForInfo = chirTy.StripAllRefs()
         let typeInfoValue = CreateTypeInfo(tyForInfo)
         return CallAllocaGenericWithTypeInfo(tyForInfo, typeInfoValue)
     }
 
-    internal func CallAllocaGenericWithTypeInfo(chirTy: Type, typeInfoValue: LLVMValueRef): LLVMValueRef {
+    internal func CallAllocaGenericWithTypeInfo(chirTy: ArenaTypeRef, typeInfoValue: LLVMValueRef): LLVMValueRef {
         let tyForInfo = chirTy.StripAllRefs()
-        let cgTy = CGType.GetOrCreate(cgMod, tyForInfo)
+        let cgTy = cgMod.GetArenaCGType(tyForInfo)
         return CallAllocaGenericWithTypeInfoAndSize(tyForInfo, typeInfoValue,
             GetLayoutSize32ForAllocaGeneric(cgTy, typeInfoValue))
     }
 
-    public func CallAllocaGenericWithTypeInfoAndSize(chirTy: Type, typeInfoValue: LLVMValueRef,
+    public func CallAllocaGenericWithTypeInfoAndSize(chirTy: ArenaTypeRef, typeInfoValue: LLVMValueRef,
         size: LLVMValueRef): LLVMValueRef {
         let tyForInfo = chirTy.StripAllRefs()
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
@@ -748,24 +724,21 @@ extend IRBuilder2 {
             name: "sret.generic")
     }
 
-    internal func GetLayoutSize32ForAllocaGeneric(cgTy: CGType, typeInfoValue: LLVMValueRef): LLVMValueRef {
+    internal func GetLayoutSize32ForAllocaGeneric(cgTy: ArenaCGType, typeInfoValue: LLVMValueRef): LLVMValueRef {
         if (let Some(staticSize) <- cgTy.GetSize()) {
             return unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), UInt64(staticSize), 0) }
         }
         return GetSizeFromTypeInfo(typeInfoValue)
     }
 
-    private func GetReturnValue(calleeType: CGFunctionType, callBase: LLVMValueRef,
+    private func GetReturnValue(calleeType: ArenaCGFunctionSignature, callBase: LLVMValueRef,
         callArgs: ArrayList<LLVMValueRef>): LLVMValueRef {
-        let funcType = (calleeType.GetOriginal() as FuncType).getOrThrow()
+        let funcType = calleeType.BodyType(cgMod)
         let returnTy = funcType.GetReturnType()
-        let returnCGType = CGType.GetOrCreate(cgMod, returnTy)
+        let returnCGType = cgMod.GetArenaCGType(returnTy)
         var retValue = callBase
         if (calleeType.HasSRet()) {
-            AddNoAliasAttribute(callBase)
-            if (!GetCGContext().GetCompileOptions().target.IsWasm() || returnCGType.GetSize().isSome() || returnTy.IsGeneric()) {
-                AddSRetAttribute(callBase, GetSRetAttributeType(returnTy, returnCGType))
-            }
+            calleeType.SetSRetAttributes(callBase)
             retValue = callArgs[0]
             let applyWrapper: Option<ArenaExpr> = if (let Some(expr) <- chirExpr) {
                 expr.AsCall()
@@ -778,12 +751,12 @@ extend IRBuilder2 {
                 let resultTy = if (expression.Kind() == ExprKind.VARRAY_BUILDER) {
                     let varrayBuilder = expression
                     let varrayType = (varrayBuilder.Result().getOrThrow().GetType().getOrThrow() as
-                        VArrayType).getOrThrow()
+                        ArenaTypeRef).getOrThrow()
                     varrayType.GetElementType()
                 } else {
                     expression.Result().getOrThrow().GetType().getOrThrow()
                 }
-                let resultCGType = CGType.GetOrCreate(cgMod, resultTy)
+                let resultCGType = cgMod.GetArenaCGType(resultTy)
                 if (returnTy.IsGeneric()) {
                     retValue = CreateLoad(returnCGType.GetLLVMType(), retValue, name: "sret.load")
                 }
@@ -804,18 +777,11 @@ extend IRBuilder2 {
         return retValue
     }
 
-    private func CopyUnknownSizeSRetReturn(retValue: LLVMValueRef, resultTy: Type): LLVMValueRef {
+    private func CopyUnknownSizeSRetReturn(retValue: LLVMValueRef, resultTy: ArenaTypeRef): LLVMValueRef {
         let typeInfo = CreateTypeInfo(resultTy)
         let tmp = CallAllocaGenericWithTypeInfo(resultTy, typeInfo)
         CallAssignGeneric(tmp, retValue, typeInfo, isLocal: resultTy.IsLocalRegion())
         return tmp
-    }
-
-    private func GetSRetAttributeType(retType: Type, retCGType: CGType): LLVMTypeRef {
-        if (retCGType.GetSize().isNone() && !retType.IsGeneric()) {
-            return unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
-        }
-        return retCGType.GetLLVMType()
     }
 
     internal func GetOrInsertRuntimeFunction(name: String, functionType: LLVMTypeRef): LLVMValueRef {

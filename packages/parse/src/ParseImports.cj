@@ -4,14 +4,14 @@ import std.collection.*
 
 private const PACKAGE_NAME_LEN_LIMIT: Int64 = 200
 
-extend ParserImpl {
-    public func SeeingImport(): Bool {
+extend Parser {
+    func SeeingImport(): Bool {
         return Seeing(TokenKind.IMPORT) || Seeing([TokenKind.PUBLIC, TokenKind.IMPORT]) ||
             Seeing([TokenKind.PROTECTED, TokenKind.IMPORT]) || Seeing([TokenKind.INTERNAL, TokenKind.IMPORT]) ||
             Seeing([TokenKind.PRIVATE, TokenKind.IMPORT])
     }
 
-    public func ParsePackageHeader(modifiers: ArrayList<Modifier>): PackageSpec {
+    func ParsePackageHeader(modifiers: ArrayList<Modifier>): PackageSpec {
         let pkg = PackageSpec()
         if (!modifiers.isEmpty()) {
             pkg.modifier = CloneModifier(modifiers[0])
@@ -92,12 +92,12 @@ extend ParserImpl {
         return pkg
     }
 
-    public func ParseImportSpecInTop(imports: ArrayList<ImportSpec>, annos: ArrayList<Annotation>): Unit {
+    func ParseImportSpecInTop(imports: ArrayList<ImportSpec>, annos: ArrayList<Annotation>): Unit {
         ParseCommonImportSpec(imports, annos)
         CheckImportSpec(imports)
     }
 
-    public func ParseCommonImportSpec(imports: ArrayList<ImportSpec>, annos: ArrayList<Annotation>): Unit {
+    func ParseCommonImportSpec(imports: ArrayList<ImportSpec>, annos: ArrayList<Annotation>): Unit {
         while (SeeingImport() || SeeingBuiltinAnnotation()) {
             if (SeeingBuiltinAnnotation()) {
                 ParseAnnotations(annos)
@@ -120,7 +120,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseImportSpec(annos: ArrayList<Annotation>): ImportSpec {
+    func ParseImportSpec(annos: ArrayList<Annotation>): ImportSpec {
         let spec = ImportSpec()
         for (anno in annos) { spec.annotations.add(anno) }
         if (SeeingAny([TokenKind.PUBLIC, TokenKind.PROTECTED, TokenKind.INTERNAL, TokenKind.PRIVATE])) {
@@ -148,7 +148,7 @@ extend ParserImpl {
         return spec
     }
 
-    public func ParseImportSpec(imports: ArrayList<ImportSpec>, annos: ArrayList<Annotation>): Unit {
+    func ParseImportSpec(imports: ArrayList<ImportSpec>, annos: ArrayList<Annotation>): Unit {
         let spec = ParseImportSpec(annos)
         imports.add(spec)
         if (spec.IsImportMulti()) {
@@ -156,7 +156,7 @@ extend ParserImpl {
         }
     }
 
-    public func CheckImportSpec(imports: ArrayList<ImportSpec>): Unit {
+    func CheckImportSpec(imports: ArrayList<ImportSpec>): Unit {
         for (importSpec in imports) {
             if (importSpec.TestAttr(Attribute.COMPILER_ADD)) {
                 continue
@@ -196,7 +196,7 @@ extend ParserImpl {
         }
     }
 
-    public func DesugarImportMulti(imports: ArrayList<ImportSpec>, importSpec: ImportSpec): Unit {
+    func DesugarImportMulti(imports: ArrayList<ImportSpec>, importSpec: ImportSpec): Unit {
         for (item in importSpec.content.items) {
             let desugared = ImportSpec()
             desugared.begin = item.begin
@@ -229,7 +229,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseImportContent(content: ImportContent): Unit {
+    func ParseImportContent(content: ImportContent): Unit {
         if (!ParseImportSingle(content, inMultiImport: false)) {
             ParseImportMulti(content)
         }
@@ -238,7 +238,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseImportSingle(content: ImportContent, inMultiImport!: Bool = false): Bool {
+    func ParseImportSingle(content: ImportContent, inMultiImport!: Bool = false): Bool {
         var curIdent = SrcIdentifier()
         var firstIter = true
         var skipDoubleColon = false
@@ -300,7 +300,7 @@ extend ParserImpl {
         return true
     }
 
-    public func ParseImportMulti(content: ImportContent): Unit {
+    func ParseImportMulti(content: ImportContent): Unit {
         content.kind = ImportKind.IMPORT_MULTI
         var firstIter = true
         while (true) {
@@ -347,7 +347,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseImportAliasPart(content: ImportContent): Unit {
+    func ParseImportAliasPart(content: ImportContent): Unit {
         content.kind = ImportKind.IMPORT_ALIAS
         content.asPos = lastView.Begin()
         let curIdent = ExpectIdentifierWithPos(content)
@@ -360,16 +360,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseQualifiedIdentifierList(ids: ArrayList<SrcIdentifier>): Unit {
-        while (!Seeing(TokenKind.END)) {
-            ids.add(ExpectIdentifierWithPos(Node()))
-            if (!Skip(TokenKind.DOT)) {
-                break
-            }
-        }
-    }
-
-    public func ExpectPackageIdentifierWithPos(node: Node): SrcIdentifier {
+    func ExpectPackageIdentifierWithPos(node: Node): SrcIdentifier {
         let token = PeekView()
         if (IsPackageIdentifierOrContextualKeyword(token.kind) || token.kind == TokenKind.COMMON) {
             Next()
@@ -384,9 +375,6 @@ extend ParserImpl {
         return SrcIdentifier("", "", pos, pos, false)
     }
 
-    public func ExpectPackageIdentWithPos(node: Node): SrcIdentifier {
-        return ExpectPackageIdentifierWithPos(node)
-    }
 }
 
 private func CloneIdentifier(identifier: Identifier): Identifier {

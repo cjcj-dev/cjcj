@@ -7,19 +7,16 @@ import std.fs.removeIfExists
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
-import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.*
+import cjcj::chir.{ARENA_INVALID_ID, FuncKind}
 import cjcj::option.{GlobalOptions, MaybeUInt64, OptimizationLevel}
 import cjcj::utils.FileUtil
 
-private class FinalizationWriterOptions <: GlobalOptions & ModuleEmission & FinalizedModuleStream {
-    var writer: Option<FinalizedModuleWriter> = None
+private class FinalizationStreamOptions <: GlobalOptions & FinalizedModuleStream {
     // The default plan declines, so the modules stay with the package context.
     var plan: (String, Int64) -> Option<ArrayList<String>> = { _: String, _: Int64 =>
         Option<ArrayList<String>>.None
     }
     var publish: (Int64, Bool) -> Unit = { _: Int64, _: Bool => () }
-    public func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter> { return writer }
     public func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>> {
         return plan(packageName, total)
     }
@@ -28,15 +25,15 @@ private class FinalizationWriterOptions <: GlobalOptions & ModuleEmission & Fina
     }
 }
 
-private class SplitWriterFailure <: Exception {}
+private class SplitStreamFailure <: Exception {}
 
 @Test
 public class CodeGenFinalizationPerfTest {
     private func PackageContext(options: GlobalOptions, increment!: Bool = false): CGPkgContext {
-        let context = CHIRContext()
-        let pkg = CHIRBuilder(context).CreatePackage("finalization_test")
+        let context = CGFixture("finalization_test")
+        let pkg = context.pkg
         let diag = DiagnosticEngine()
-        return TestCodeGenContext(CHIRData(context, pkg), options, increment, diag)
+        return TestCodeGenContext(FrozenPackage(pkg), options, increment, diag)
     }
 
     private func AddModule(pkg: CGPkgContext, count!: Int64 = 1, index!: Int64 = 0): CGModule {
@@ -51,14 +48,14 @@ public class CodeGenFinalizationPerfTest {
         try {
             let mod = AddModule(pkg)
             let ctx = mod.GetCGContext()
-            let b = pkg.GetCHIRBuilder()
-            let ty = b.context.GetClassTy(b.CreateClassDef("finalization_test", "Receiver"), ArrayList<Type>())
-            let fnTy = b.context.GetFuncTy(ArrayList<Type>(), b.context.GetUnitTy())
+            let b = mod.GetCGContext().declarations
+            let ty = b.GetClassTy(b.CreateClassDef("finalization_test", "Receiver"), ArrayList<ArenaTypeRef>())
+            let fnTy = b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetUnitTy())
             let fn = b.CreateFunction(fnTy, "first")
             let first = mod.GetOrInsertCGFunction(fn)
             let second = mod.GetOrInsertCGFunction(b.CreateFunction(fnTy, "second"))
             // A fresh wrapper over the original LLVM function must hit the same bucket.
-            let alias = CGFunction(first.GetRawFunction(), first.GetCGType().getOrThrow(), fn, mod)
+            let alias = CGFunction(first.GetRawFunction(), first.signature, fn, mod)
             try (ir = IRBuilder2(mod)) {
                 let a = ir.CreateBasicBlockAtEnd(first.GetRawFunction(), "a")
                 let b0 = ir.CreateBasicBlockAtEnd(second.GetRawFunction(), "b")
@@ -96,11 +93,13 @@ public class CodeGenFinalizationPerfTest {
         try {
             let module = AddModule(pkg)
             let sub = module.GetCGContext().GetSubCHIRPackage()
-            let b = pkg.GetCHIRBuilder()
-            let intTy = b.context.GetInt64Ty()
-            let gv = b.CreateGlobalVar(b.context.GetRefTy(intTy), "debug_global", srcCodeIdentifier: "debug_global")
-            gv.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-            gv.SetInitializer(IntLiteral(intTy, 7u64))
+            let b = module.GetCGContext().declarations
+            let intTy = b.GetInt64Ty()
+            let gv = b.CreateGlobalVar(b.GetRefTy(intTy), "debug_global", srcCodeIdentifier: "debug_global")
+            var slot = gv.row
+            slot.initializerKind = 1
+            slot.initializer = b.pkg.typeArena.InternUIntConstant(intTy.id, 7)
+            b.pkg.typeArena.SetGlobal(gv.id, slot)
             sub.AddGlobalVar(gv)
             EmitGlobalVariableIR(module, sub.chirGVs, sub.splitNum)
             module.FinalizeDebugInfo()
@@ -125,8 +124,8 @@ public class CodeGenFinalizationPerfTest {
         CheckDebugIR(incrementalOption: true)
     }
 
-    private func WithSplitModules(serial: Bool, run: (CGPkgContext, FinalizationWriterOptions) -> Unit): Unit {
-        let opts = FinalizationWriterOptions()
+    private func WithSplitModules(serial: Bool, run: (CGPkgContext, FinalizationStreamOptions) -> Unit): Unit {
+        let opts = FinalizationStreamOptions()
         opts.jobs = MaybeUInt64(2u64)
         opts.disableCodegenConcurrency = serial
         opts.displayLineInfo = false
@@ -144,14 +143,14 @@ public class CodeGenFinalizationPerfTest {
             AddLinkageTypeMetadata(decl, LLVMLinkage.Private, true)
             let slot = GetOrInsertCodeGenGlobal(consumer, "use_shared", unsafe { LLVMTypeOf(decl) })
             unsafe { LLVMSetInitializer(slot, decl) }
-            let b = pkg.GetCHIRBuilder()
-            let fTy = b.context.GetFuncTy(ArrayList<Type>(), b.context.GetUnitTy())
+            let b = pkg.arenaDeclarations
+            let fTy = b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetUnitTy())
             // String materialization takes the address of the ordinary package initializer.
             let initializer = b.CreateFunction(fTy, "package_init", packageName: "finalization_test")
             initializer.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-            initializer.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-            initializer.ReplaceReturnValue(None, b)
-            pkg.GetCHIRPackage().SetPackageInitFunc(initializer)
+            initializer.SetType(b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetVoidTy()))
+            let types = pkg.arenaDeclarations.pkg.typeArena
+            types.SetPackageInitFuncIds(initializer.id, ARENA_INVALID_ID)
             for ((i, mod) in [owner, consumer].enumerate()) {
                 let dead = GetOrInsertCodeGenGlobal(mod, "dead_${i}",
                     unsafe { LLVMInt8TypeInContext(mod.GetLLVMContext().raw) })
@@ -170,14 +169,13 @@ public class CodeGenFinalizationPerfTest {
 
     private func SplitIR(serial: Bool): ArrayList<String> {
         let output = ArrayList<String>()
-        WithSplitModules(serial, { pkg, opts =>
-            opts.writer = { handle: LLVMModuleHandle, index: Int64, total: Int64 =>
-                @Assert(index, output.size)
-                @Assert(total, 2)
+        WithSplitModules(serial, { pkg, _ =>
+            GenSubCHIRPackages(pkg)
+            for (module in pkg.GetCGModules()) {
+                let handle = module.GetLLVMModule().getOrThrow()
                 @Assert(VerifyModule(handle).ok)
                 output.add(handle.PrintToString())
             }
-            GenSubCHIRPackages(pkg)
             let names = pkg.GetLocalizedSymbols()
             @Assert(output.size, 2)
             @Expect(output[0].contains("@shared_byte = weak_odr global"), true)
@@ -194,28 +192,15 @@ public class CodeGenFinalizationPerfTest {
         return output
     }
 
-    private func ExpectSplitWriterFailure(pkg: CGPkgContext): Unit {
+    private func ExpectSplitStreamFailure(pkg: CGPkgContext): Unit {
         try {
             GenSubCHIRPackages(pkg)
-            @Fail("expected split writer failure")
-        } catch (_: SplitWriterFailure) {}
+            @Fail("expected split stream failure")
+        } catch (_: SplitStreamFailure) {}
     }
 
     @TestCase
-    public func splitWriterSeesLocalizedSymbolsBeforeThrow(): Unit {
-        WithSplitModules(false, { pkg, opts =>
-            opts.writer = { _: LLVMModuleHandle, index: Int64, _: Int64 =>
-                @Expect(index, 0)
-                @Expect(pkg.GetLocalizedSymbols().contains("dead_0"), true)
-                throw SplitWriterFailure()
-            }
-            ExpectSplitWriterFailure(pkg)
-            @Expect(pkg.GetLocalizedSymbols().contains("dead_0"), true)
-        })
-    }
-
-    @TestCase
-    public func splitLinkageDCEAndWriterMatchSerial(): Unit {
+    public func splitLinkageAndDCEMatchSerial(): Unit {
         let serial = SplitIR(true)
         let parallel = SplitIR(false)
         @Expect(parallel[0], serial[0])
@@ -243,7 +228,7 @@ public class CodeGenFinalizationPerfTest {
     public func splitStreamWritesAndReleasesEachModuleInSplitOrder(): Unit {
         for (serial in [true, false]) {
             WithStreamRoot({ root: String =>
-                WithSplitModules(serial, { pkg: CGPkgContext, opts: FinalizationWriterOptions =>
+                WithSplitModules(serial, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
                     let plannedNames = ArrayList<String>()
                     let published = ArrayList<Int64>()
                     opts.plan = { name: String, total: Int64 =>
@@ -275,7 +260,7 @@ public class CodeGenFinalizationPerfTest {
     @TestCase
     public func splitStreamBitcodeMatchesRetainedModules(): Unit {
         WithStreamRoot({ root: String =>
-            WithSplitModules(false, { pkg: CGPkgContext, _: FinalizationWriterOptions =>
+            WithSplitModules(false, { pkg: CGPkgContext, _: FinalizationStreamOptions =>
                 GenSubCHIRPackages(pkg)
                 let retained = pkg.ReleaseLLVMModules()
                 try {
@@ -287,7 +272,7 @@ public class CodeGenFinalizationPerfTest {
                     ClearPackageModules(retained)
                 }
             })
-            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationWriterOptions =>
+            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
                 opts.plan = { _: String, total: Int64 => Some(StreamPaths(root, total)) }
                 GenSubCHIRPackages(pkg)
             })
@@ -304,13 +289,13 @@ public class CodeGenFinalizationPerfTest {
     @TestCase
     public func splitStreamPublishFailureJoinsFinalizersAndReleasesModules(): Unit {
         WithStreamRoot({ root: String =>
-            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationWriterOptions =>
+            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
                 opts.plan = { _: String, total: Int64 => Some(StreamPaths(root, total)) }
                 opts.publish = { index: Int64, _: Bool =>
                     @Expect(index, 0)
-                    throw SplitWriterFailure()
+                    throw SplitStreamFailure()
                 }
-                ExpectSplitWriterFailure(pkg)
+                ExpectSplitStreamFailure(pkg)
                 for (module in pkg.GetCGModules()) {
                     @Expect(module.GetLLVMModule().isNone(), true)
                     @Expect(module.GetLLVMContext().isClosed(), true)
@@ -325,7 +310,7 @@ public class CodeGenFinalizationPerfTest {
     @TestCase
     public func splitStreamReportsWriteFailureAndDeclinedPlanKeepsModules(): Unit {
         WithStreamRoot({ root: String =>
-            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationWriterOptions =>
+            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
                 let outcomes = ArrayList<Bool>()
                 opts.plan = { _: String, total: Int64 => Some(StreamPaths("${root}/missing", total)) }
                 opts.publish = { _: Int64, saved: Bool => outcomes.add(saved) }
@@ -334,7 +319,7 @@ public class CodeGenFinalizationPerfTest {
                 @Expect(pkg.ReleaseLLVMModules().size, 0)
             })
         })
-        WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationWriterOptions =>
+        WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
             let published = ArrayList<Int64>()
             opts.publish = { index: Int64, _: Bool => published.add(index) }
             GenSubCHIRPackages(pkg)
@@ -357,8 +342,8 @@ public class CodeGenFinalizationPerfTest {
         try {
             let mod = AddModule(pkg)
             let controlMod = AddModule(controlPkg)
-            let b = pkg.GetCHIRBuilder()
-            let intTy = b.context.GetInt64Ty()
+            let b = mod.GetCGContext().declarations
+            let intTy = b.GetInt64Ty()
             mod.GetCGContext().AddCodeGenAddedFuncsOrVars(intTy, "added_ti_symbol")
             mod.GetCGContext().RegisterStaticGIName("static_gi_symbol")
             controlMod.GetCGContext().AddCodeGenAddedFuncsOrVars(intTy, "added_ti_symbol")
@@ -391,36 +376,26 @@ public class CodeGenFinalizationPerfTest {
     }
 
     private func BuildParallelSplitFixture(serial: Bool): (ArrayList<ArrayList<String>>, ArrayList<ArrayList<String>>) {
-        let context = CHIRContext()
-        let b = CHIRBuilder(context)
-        let pkg = b.CreatePackage("parallel_split_fixture")
-        let intTy = b.context.GetInt64Ty()
-        let fnTy = b.context.GetFuncTy(ArrayList<Type>(), intTy)
-        let funcs = ArrayList<Function>(80)
+        let context = CGFixture("parallel_split_fixture")
+        let pkg = context.pkg
+        let intTy = context.GetInt64Ty()
+        let fnTy = context.GetFuncTy(ArrayList<ArenaTypeRef>(), intTy)
+        let funcs = ArrayList<ArenaFunction>(80)
         for (i in 0..80) {
-            let fn = b.CreateFunction(fnTy, "fn_${i}", packageName: "parallel_split_fixture")
-            fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-            let bg = b.CreateBlockGroup(fn)
-            fn.InitBody(bg)
-            let entry = b.CreateBlock(bg)
-            bg.SetEntryBlock(entry)
-            pkg.AddGlobalFunc(fn)
+            let fn = context.CreateFunction(fnTy, "fn_${i}", packageName: "parallel_split_fixture")
+            CGGroup(fn).Block()
             funcs.add(fn)
         }
         // Build a deterministic call graph with direct calls and a loop call.
         for (i in 0..80) {
             let fn = funcs[i]
-            let entry = fn.GetEntryBlock().getOrThrow()
-            let retSlot = b.CreateAllocate(b.context.GetRefTy(intTy), intTy, entry)
-            entry.AppendNonTerminatorExpression(retSlot)
-            let retVal = retSlot.GetResult().getOrThrow()
-            fn.SetReturnValue(retVal)
+            let entry = CGGroup(fn).Entry()
+            let retSlot = entry.Allocate(context.GetRefTy(intTy), intTy)
+            retSlot.ReturnSlot()
             let next = funcs[(i + 1) % 80]
-            let call = b.CreateApply(intTy, next, FuncCallContext(), entry)
-            entry.AppendNonTerminatorExpression(call)
-            let store = b.CreateStore(call.GetResult().getOrThrow(), retVal, entry)
-            entry.AppendNonTerminatorExpression(store)
-            entry.AppendTerminator(b.CreateExit(None, entry))
+            let call = entry.Apply(intTy, next)
+            entry.Store(call, retSlot)
+            entry.Exit()
         }
         let opts = GlobalOptions()
         opts.jobs = MaybeUInt64(4u64)
@@ -428,7 +403,7 @@ public class CodeGenFinalizationPerfTest {
         opts.disableCodegenConcurrency = serial
         opts.optimizationLevel = OptimizationLevel.O2
         let diag = DiagnosticEngine()
-        let cgPkgCtx = TestCodeGenContext(CHIRData(context, pkg), opts, false, diag)
+        let cgPkgCtx = TestCodeGenContext(FrozenPackage(pkg), opts, false, diag)
         try {
             let splitter = CHIRSplitter(cgPkgCtx)
             let parts = splitter.SplitCHIRPackage()

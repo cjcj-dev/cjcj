@@ -4,9 +4,11 @@ import std.collection.*
 import std.env.getVariable
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 
+private let verifyByDefault: Bool = getVariable("CJCJ_CHIR_ARENA_VERIFY") == Some("1")
+
 public class ChirArenaVerifier {
     public static func ShouldVerifyByDefault(): Bool {
-        getVariable("CJCJ_CHIR_ARENA_VERIFY") == Some("1")
+        verifyByDefault
     }
 
     public static func Verify(arena: ChirBodyReader): Unit {

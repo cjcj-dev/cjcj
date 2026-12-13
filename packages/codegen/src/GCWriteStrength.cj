@@ -63,7 +63,7 @@ private func GetMemberAccessStrength(irBuilder: IRBuilder2, base: ArenaVal, path
         if (current.IsGeneric()) {
             return GCWriteStrength.UNKNOWN
         }
-        if (let Some(custom) <- (current as CustomType)) {
+        if (let Some(custom) <- (current.AsCustomType())) {
             let fields = custom.GetCustomTypeDef().GetAllInstanceVars()
             if (index >= UInt64(fields.size)) {
                 return GCWriteStrength.UNKNOWN
@@ -72,9 +72,9 @@ private func GetMemberAccessStrength(irBuilder: IRBuilder2, base: ArenaVal, path
             let owner = field.outerDef ?? return GCWriteStrength.UNKNOWN
             // Resolve the declaring field, including inherited access through
             // WeakRef<T>. An unrelated field called _value is not a referent.
-            let isReferent = CheckCustomTypeDefIsExpected(owner, CORE_PACKAGE_NAME, "Reference") &&
+            let isReferent = ArenaDefinitionMatches(owner, CORE_PACKAGE_NAME, "Reference") &&
                 field.name == "_value"
-            let isFinal = if (let Some(classTy) <- (custom as ClassType)) {
+            let isFinal = if (let Some(classTy) <- (custom.AsClassType())) {
                 IsFinalReferenceClass(classTy)
             } else { false }
             strength = if (isReferent && !isFinal) {
@@ -89,14 +89,14 @@ private func GetMemberAccessStrength(irBuilder: IRBuilder2, base: ArenaVal, path
                     strength = GCWriteStrength.STRONG
                 }
             }
-            let types = custom.GetInstantiatedMemberTys(irBuilder.GetCGContext().GetCHIRBuilder())
+            let types = custom.GetInstantiatedMemberTys(irBuilder.GetCGContext().declarations)
             if (index >= UInt64(types.size)) {
                 return GCWriteStrength.UNKNOWN
             }
             current = types[Int64(index)].StripAllRefs()
         } else {
             // Arrays, tuples and boxed payloads have no referent field.
-            let cgType = CGType.GetOrCreate(irBuilder.GetCGModule(), current)
+            let cgType = irBuilder.GetCGModule().GetArenaCGType(current)
             let types = cgType.GetContainedTypes()
             let typeIndex = if (current.IsRawArray() || current.IsVArray()) { 0u64 } else { index }
             if (typeIndex >= UInt64(types.size)) {
@@ -109,18 +109,18 @@ private func GetMemberAccessStrength(irBuilder: IRBuilder2, base: ArenaVal, path
     return strength
 }
 
-private func IsCurrentReceiver(value: ArenaVal, parameter: ArenaVal, owner: Function,
+private func IsCurrentReceiver(value: ArenaVal, parameter: ArenaVal, owner: ArenaFunction,
     returnSlot: Option<ArenaVal>): Bool {
     if (value == parameter) { return true }
     let expr = value.DefExpr() ?? return false
     if (expr.Kind() == ExprKind.CLASS_STATIC_CAST) {
         return IsCurrentReceiver(expr.Operand(0), parameter, owner, returnSlot)
     }
-    if (!ConstructorReturnsReceiver(owner)) { return false }
+    if (!ArenaConstructorReturnsReceiver(owner)) { return false }
     if (expr.Kind() == ExprKind.LOAD) { return Some(expr.Operand(0)) == returnSlot }
     if (expr.IsApply()) {
         let callee = expr.Operand(0).AsFunction() ?? return false
-        return ConstructorReturnsReceiver(callee) && expr.FirstSuccessor() > 1 &&
+        return ArenaConstructorReturnsReceiver(callee) && expr.FirstSuccessor() > 1 &&
             IsCurrentReceiver(expr.Operand(1), parameter, owner, returnSlot)
     }
     return expr.Kind() == ExprKind.INTRINSIC && expr.GetIntrinsicKind() == IntrinsicKind.REGISTER_FINALIZER &&
@@ -149,21 +149,21 @@ public func IsVolatileReferenceMember(irBuilder: IRBuilder2, base: ArenaVal, pat
     var current = baseType.StripAllRefs()
     for (position in 0..path.size) {
         let index = path[position]
-        if (let Some(custom) <- (current as CustomType)) {
+        if (let Some(custom) <- (current.AsCustomType())) {
             let fields = custom.GetCustomTypeDef().GetAllInstanceVars()
             if (index >= UInt64(fields.size)) { return false }
             let field = fields[Int64(index)]
             if (position == path.size - 1) {
                 let owner = field.outerDef ?? return false
-                return (CheckCustomTypeDefIsExpected(owner, CORE_PACKAGE_NAME, "Reference") &&
+                return (ArenaDefinitionMatches(owner, CORE_PACKAGE_NAME, "Reference") &&
                     (field.name == "_queue" || field.name == "_next")) ||
-                    (CheckCustomTypeDefIsExpected(owner, CORE_PACKAGE_NAME, "ReferenceQueue") && field.name == "head")
+                    (ArenaDefinitionMatches(owner, CORE_PACKAGE_NAME, "ReferenceQueue") && field.name == "head")
             }
-            let types = custom.GetInstantiatedMemberTys(irBuilder.GetCGContext().GetCHIRBuilder())
+            let types = custom.GetInstantiatedMemberTys(irBuilder.GetCGContext().declarations)
             if (index >= UInt64(types.size)) { return false }
             current = types[Int64(index)].StripAllRefs()
         } else {
-            let types = CGType.GetOrCreate(irBuilder.GetCGModule(), current).GetContainedTypes()
+            let types = irBuilder.GetCGModule().GetArenaCGType(current).GetContainedTypes()
             let typeIndex = if (current.IsRawArray() || current.IsVArray()) { 0u64 } else { index }
             if (typeIndex >= UInt64(types.size)) { return false }
             current = types[Int64(typeIndex)].GetOriginal().StripAllRefs()

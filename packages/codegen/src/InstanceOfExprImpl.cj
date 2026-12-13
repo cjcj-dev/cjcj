@@ -51,7 +51,7 @@ public func GenerateInstanceOf(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVM
             let i8PtrType = unsafe {
                 LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32)
             }
-            let instanceTypeInfo = if (CGType.GetOrCreate(irBuilder.GetCGModule(), objectTy).GetSize().isSome()) {
+            let instanceTypeInfo = if (irBuilder.GetCGModule().GetArenaCGType(objectTy).GetSize().isSome()) {
                 irBuilder.CreateTypeInfo(objectTy)
             } else {
                 unsafe { LLVMConstNull(i8PtrType) }

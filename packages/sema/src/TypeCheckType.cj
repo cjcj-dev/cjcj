@@ -2,7 +2,7 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.ArkTS.arktsSupportRefs
+import cjcj::sema.Interop.arktsSupportRefs
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor

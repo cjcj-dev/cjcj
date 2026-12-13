@@ -71,7 +71,7 @@ private func HandleExitDebugInfo(irBuilder: IRBuilder2, exitExpr: ArenaExpr): Un
         let cgFunc = irBuilder.GetInsertCGFunction().getOrThrow()
         let thisValue = cgFunc.GetArgByIndexFromCHIR(0)
         let thisTy = exitExpr.state.ParameterAt(0).GetType().getOrThrow()
-        let cgType = CGType.GetOrCreate(cgMod, thisTy)
+        let cgType = cgMod.GetArenaCGType(thisTy)
         let thisCGValue = CGValue(thisValue, cgType)
         let payload = irBuilder.GetPayloadFromObject(cgCtx.debugValue)
         irBuilder.CreateStore(CGValue(payload, cgType), thisCGValue)
@@ -83,11 +83,11 @@ private func HandleExitDebugInfo(irBuilder: IRBuilder2, exitExpr: ArenaExpr): Un
     }
 }
 
-private func CreateRetFromSlot(irBuilder: IRBuilder2, parentFunc: Function, retAddr: LLVMValueRef,
+private func CreateRetFromSlot(irBuilder: IRBuilder2, parentFunc: ArenaFunction, retAddr: LLVMValueRef,
     retType: LLVMTypeRef): LLVMValueRef {
     let cgMod = irBuilder.GetCGModule()
     let cgFunc = irBuilder.GetInsertCGFunction().getOrThrow()
-    let functionType = cgFunc.GetCGFunctionType().getOrThrow().GetLLVMFunctionType()
+    let functionType = cgFunc.signature.LLVMType()
     var actualRetType = retType
     let llvmRetType = unsafe { LLVMGetReturnType(functionType) }
     if (!llvmRetType.isNull() && unsafe { LLVMGetTypeKind(llvmRetType) } == 0) {
@@ -95,7 +95,8 @@ private func CreateRetFromSlot(irBuilder: IRBuilder2, parentFunc: Function, retA
     }
     let curLLVMFunc = cgFunc.GetRawFunction()
     if (HasAttributeAtIndex(curLLVMFunc, UInt32.Max, CFUNC_ATTR)) {
-        let retVal = cgMod.GetCGCFFI().ProcessRetValue(llvmRetType, retType, retAddr, irBuilder)
+        let abi = cgMod.GetCABI(cgMod.ArenaTypeId(parentFunc.GetFuncType().getOrThrow()))
+        let retVal = abi.ProcessRetValue(llvmRetType, retType, retAddr, irBuilder)
         return irBuilder.CreateRet(retVal)
     }
     if (parentFunc.GetOverrideSrcFuncType().isSome() && !HasAttributeAtIndex(curLLVMFunc, 1u32, "sret")) {
@@ -104,7 +105,7 @@ private func CreateRetFromSlot(irBuilder: IRBuilder2, parentFunc: Function, retA
     return irBuilder.CreateRet(irBuilder.CreateLoad(actualRetType, retAddr))
 }
 
-private func IsVoidLikeReturn(retTy: Type): Bool {
+private func IsVoidLikeReturn(retTy: ArenaTypeRef): Bool {
     return retTy.IsUnit() || retTy.IsNothing() || retTy.IsVoid()
 }
 
@@ -129,7 +130,7 @@ private func HandleExitExpression(irBuilder: IRBuilder2, exitExpr: ArenaExpr): L
     let retExpr = ret.DefExpr().getOrThrow()
     CJC_ASSERT(retExpr.Kind() == ExprKind.ALLOCATE)
     let retAddr = cgMod.GetMappedCGValue(ret).GetRawValue()
-    let retType = CGType.GetOrCreate(cgMod, ret.GetType().getOrThrow().GetTypeArgs()[0]).GetLLVMType()
+    let retType = cgMod.GetArenaCGType(ret.GetType().getOrThrow().GetTypeArgs()[0]).GetLLVMType()
     return CreateRetFromSlot(irBuilder, parentFunc, retAddr, retType)
 }
 

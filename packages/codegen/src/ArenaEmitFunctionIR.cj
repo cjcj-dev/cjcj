@@ -50,8 +50,8 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaEmitState, cgFunc: CGFunct
                 while (exprId != ARENA_INVALID_ID) {
                     var expr = body.ExpressionAt(exprId)
                     let raw = if (expr.Kind() == ExprKind.RAW_ARRAY_ALLOCATE &&
-                        let Some((parse, value)) <- TryEmitRuneParse(builder, expr)) {
-                        expr = parse
+                        let Some((consumer, value)) <- TryEmitRuneStringUse(builder, expr)) {
+                        expr = consumer
                         value
                     } else {
                         EmitOneExpression(cgMod, builder, expr, block, body.function)

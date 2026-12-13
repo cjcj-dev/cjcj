@@ -217,20 +217,20 @@ private func PrepareExpectNoModifierArg(node: Node, arg: ArrayList<String>, rang
     }
 }
 
-extend ParserImpl {
-    public func DiagExpectedIdentifier(pos: Position): Unit {
+extend Parser {
+    func DiagExpectedIdentifier(pos: Position): Unit {
         DiagExpectedIdentifier(MakeRange(pos, pos + 1))
     }
 
-    public func DiagExpectedIdentifier(range: BasicRange): Unit {
+    func DiagExpectedIdentifier(range: BasicRange): Unit {
         DiagExpectedIdentifier(range, "a name", "after this", true)
     }
 
-    public func DiagExpectedIdentifier(range: BasicRange, expectedName: String, afterName: String): Unit {
+    func DiagExpectedIdentifier(range: BasicRange, expectedName: String, afterName: String): Unit {
         DiagExpectedIdentifier(range, expectedName, afterName, true)
     }
 
-    public func DiagExpectedIdentifier(range: BasicRange, expectedName: String, afterName: String, callHelp: Bool): Unit {
+    func DiagExpectedIdentifier(range: BasicRange, expectedName: String, afterName: String, callHelp: Bool): Unit {
         let foundName = ConvertToken(lookView)
         var expectedMsg = expectedName
         var otherHintMsg = afterName
@@ -258,68 +258,68 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectedIdentifierClassDecl(node: Node): Unit {
+    func DiagExpectedIdentifierClassDecl(node: Node): Unit {
         DiagExpectedIdentifier(MakeRange(node.begin, node.begin + "class".size), "a class name", "after keyword 'class'")
     }
 
-    public func DiagExpectedIdentifierInterfaceDecl(node: Node): Unit {
+    func DiagExpectedIdentifierInterfaceDecl(node: Node): Unit {
         DiagExpectedIdentifier(
             MakeRange(node.begin, node.begin + "interface".size), "a interface name", "after keyword 'interface'")
     }
 
-    public func DiagExpectedIdentifierStructDecl(node: Node): Unit {
+    func DiagExpectedIdentifierStructDecl(node: Node): Unit {
         DiagExpectedIdentifier(
             MakeRange(node.begin, node.begin + "struct".size), "a struct name", "after keyword 'struct'")
     }
 
-    public func DiagExpectedIdentifierTypeAliasDecl(node: Node): Unit {
+    func DiagExpectedIdentifierTypeAliasDecl(node: Node): Unit {
         DiagExpectedIdentifier(
             MakeRange(node.begin, node.begin + "type".size), "a type name", "after keyword 'type'")
     }
 
-    public func DiagExpectedIdentifierMacroExpandDecl(node: Node): Unit {
+    func DiagExpectedIdentifierMacroExpandDecl(node: Node): Unit {
         let med = (node as MacroExpandDecl).getOrThrow()
         let dotPos = med.invocation.fullNameDotPos[med.invocation.fullNameDotPos.size - 1]
         DiagExpectedIdentifier(MakeRange(dotPos, dotPos + ".".size), "a type name", "after '.' in qualified name")
     }
 
-    public func DiagExpectedIdentifierMacroExpandExpr(node: Node): Unit {
+    func DiagExpectedIdentifierMacroExpandExpr(node: Node): Unit {
         let mee = (node as MacroExpandExpr).getOrThrow()
         let dotPos = mee.invocation.fullNameDotPos[mee.invocation.fullNameDotPos.size - 1]
         DiagExpectedIdentifier(MakeRange(dotPos, dotPos + ".".size), "a type name", "after '.' in qualified name")
     }
 
-    public func DiagExpectedIdentifierFuncDecl(node: Node): Unit {
+    func DiagExpectedIdentifierFuncDecl(node: Node): Unit {
         DiagExpectedIdentifier(MakeRange(node.begin, node.begin + "func".size), "a func name", "after keyword 'func'")
     }
 
-    public func DiagExpectedIdentifierFuncBody(node: Node): Unit {
+    func DiagExpectedIdentifierFuncBody(node: Node): Unit {
         if (let Some(fb) <- (node as FuncBody)) {
             DiagExpectedIdentifier(MakeRange(fb.colonPos, fb.colonPos + ":".size), "a type name",
                 "after ':' in function declaration")
         }
     }
 
-    public func DiagExpectedIdentifierMacroDecl(node: Node): Unit {
+    func DiagExpectedIdentifierMacroDecl(node: Node): Unit {
         DiagExpectedIdentifier(MakeRange(node.begin, node.begin + "macro".size), "a macro name",
             "after keyword 'macro'")
     }
 
-    public func DiagExpectedIdentifierMemberAccess(node: Node): Unit {
+    func DiagExpectedIdentifierMemberAccess(node: Node): Unit {
         if (let Some(ma) <- (node as MemberAccess)) {
             DiagExpectedIdentifier(MakeRange(ma.dotPos, ma.dotPos + ".".size), "a member name",
                 "after '.' in qualified name")
         }
     }
 
-    public func DiagExpectedIdentifierQualifiedType(node: Node): Unit {
+    func DiagExpectedIdentifierQualifiedType(node: Node): Unit {
         if (let Some(qt) <- (node as QualifiedType)) {
             DiagExpectedIdentifier(MakeRange(qt.dotPos, qt.dotPos + ".".size), "a type name",
                 "after '.' in qualified name")
         }
     }
 
-    public func DiagExpectedIdentifierFuncParam(_: Node): Unit {
+    func DiagExpectedIdentifierFuncParam(_: Node): Unit {
         if (let Some(node) <- TraceBackNode(chainedAST, [ASTKind.FUNC_PARAM_LIST])) {
             let list = (node as FuncParamList).getOrThrow()
             if (list.params.isEmpty()) {
@@ -339,7 +339,7 @@ extend ParserImpl {
         }
     }
 
-    public func DiagExpectedIdentifierRefType(_: Node): Unit {
+    func DiagExpectedIdentifierRefType(_: Node): Unit {
         let toGenericLen: Int64 = 2
         if (chainedAST.size <= toGenericLen) {
             DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.End()))
@@ -363,14 +363,14 @@ extend ParserImpl {
         }
     }
 
-    public func DiagExpectedIdentifierPropDecl(node: Node): Unit {
+    func DiagExpectedIdentifierPropDecl(node: Node): Unit {
         if (let Some(pd) <- (node as PropDecl)) {
             DiagExpectedIdentifier(MakeRange(pd.keywordPos, pd.keywordPos + "prop".size), "a property name",
                 "after keyword 'prop' in property definition")
         }
     }
 
-    public func DiagExpectedIdentifierPackageSpec(node: Node): Unit {
+    func DiagExpectedIdentifierPackageSpec(node: Node): Unit {
         if (let Some(ps) <- (node as PackageSpec)) {
             if (ps.prefixDotPoses.isEmpty()) {
                 DiagExpectedIdentifier(MakeRange(ps.packagePos, ps.packagePos + "package".size), "a package name",
@@ -383,7 +383,7 @@ extend ParserImpl {
         }
     }
 
-    public func DiagExpectedIdentifierImportContent(node: Node): Unit {
+    func DiagExpectedIdentifierImportContent(node: Node): Unit {
         if (let Some(ic) <- (node as ImportContent)) {
             if (lastView.kind == TokenKind.IMPORT) {
                 DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.End()), "a package name",
@@ -399,18 +399,18 @@ extend ParserImpl {
         }
     }
 
-    public func DiagExpectedIdentifierImportSpec(node: Node): Unit {
+    func DiagExpectedIdentifierImportSpec(node: Node): Unit {
         if (let Some(importSpec) <- (node as ImportSpec)) {
             DiagExpectedIdentifier(MakeRange(importSpec.importPos, importSpec.importPos + "import".size),
                 "a package name", "after keyword 'import'")
         }
     }
 
-    public func DiagRawIdentifierNotAllowed(str: String): Unit {
+    func DiagRawIdentifierNotAllowed(str: String): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_not_allowed_raw_identifier, lastView, str).Emit()
     }
 
-    public func DiagExpectedIdentifierGenericConstraint(node: Node): Unit {
+    func DiagExpectedIdentifierGenericConstraint(node: Node): Unit {
         if (let Some(gc) <- (node as GenericConstraint)) {
             if (gc.bitAndPos.isEmpty()) {
                 DiagExpectedIdentifier(MakeRange(gc.operatorPos, gc.operatorPos + "<:".size), "a type name",
@@ -423,7 +423,7 @@ extend ParserImpl {
         }
     }
 
-    public func DiagExpectedIdentifierGeneric(node: Node): Unit {
+    func DiagExpectedIdentifierGeneric(node: Node): Unit {
         if (let Some(generic) <- (node as Generic)) {
             if (generic.typeParameters.isEmpty()) {
                 DiagExpectedIdentifier(MakeRange(generic.leftAnglePos, generic.leftAnglePos + "<".size),
@@ -436,7 +436,7 @@ extend ParserImpl {
         }
     }
 
-    public func DiagExpectedIdentifierEnumDecl(node: Node): Unit {
+    func DiagExpectedIdentifierEnumDecl(node: Node): Unit {
         if (let Some(enumDecl) <- (node as EnumDecl)) {
             if (enumDecl.identifier.ZeroPos()) {
                 DiagExpectedIdentifier(MakeRange(enumDecl.begin, enumDecl.begin + "enum".size), "a enum name",
@@ -460,7 +460,7 @@ extend ParserImpl {
         }
     }
 
-    public func DiagExpectedIdentifierWithNode(node: Node): Unit {
+    func DiagExpectedIdentifierWithNode(node: Node): Unit {
         let handlerName = LookupDiagExpectedIdentifierHandler(node.astKind)
         if (handlerName == "DiagExpectedIdentifierEnumDecl") { DiagExpectedIdentifierEnumDecl(node) }
         else if (handlerName == "DiagExpectedIdentifierGeneric") { DiagExpectedIdentifierGeneric(node) }
@@ -486,7 +486,7 @@ extend ParserImpl {
         node.EnableAttr(Attribute.HAS_BROKEN)
     }
 
-    public func DiagNameLengthOverflow(range: BasicRange, target: String, maxLength: Int64, realLength: Int64): Unit {
+    func DiagNameLengthOverflow(range: BasicRange, target: String, maxLength: Int64, realLength: Int64): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_package_name_length_overflow, range, target)
         let note = SubDiagnostic(
             "the maximum length is " + maxLength.toString() + ", the real length is " + realLength.toString())
@@ -494,12 +494,12 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectedExpression(): Unit {
+    func DiagExpectedExpression(): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_expression, lookView, ConvertToken(lastView),
             ConvertToken(lookView)).Emit()
     }
 
-    public func DiagExpectedDeclaration(scopeKind: ScopeKind): Unit {
+    func DiagExpectedDeclaration(scopeKind: ScopeKind): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_decl, lookView, ConvertToken(lookView))
         if (scopeKind == ScopeKind.TOPLEVEL) {
             builder.AddNote("only declarations or macro expressions can be used in the top-level")
@@ -507,18 +507,18 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectedDeclaration(pos: Position, str: String): Unit {
+    func DiagExpectedDeclaration(pos: Position, str: String): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_decl, pos, str).Emit()
     }
 
-    public func DiagUnsafeWillBeIgnored(mod: Modifier): Unit {
+    func DiagUnsafeWillBeIgnored(mod: Modifier): Unit {
         let backend = OptionBackendToString(compileOptions.backend)
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unsafe_will_be_ignored, mod, backend)
         builder.AddMainHintArguments(backend)
         builder.Emit()
     }
 
-    public func DiagMissingBody(str: String, name: String, pos: Position): Unit {
+    func DiagMissingBody(str: String, name: String, pos: Position): Unit {
         if (parseDeclFile) {
             return
         }
@@ -528,19 +528,19 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagNamedParameterAfterUnnamed(param: FuncParam, pre: FuncParam): Unit {
+    func DiagNamedParameterAfterUnnamed(param: FuncParam, pre: FuncParam): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_named_parameter_after_unnamed, param)
         AstAddHint(builder, pre)
         builder.Emit()
     }
 
-    public func DiagMemberParameterAfterRegular(param: FuncParam, pre: FuncParam): Unit {
+    func DiagMemberParameterAfterRegular(param: FuncParam, pre: FuncParam): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_member_parameter_after_regular, param)
         AstAddHint(builder, pre)
         builder.Emit()
     }
 
-    public func DiagExpectNoModifier(mod: Modifier): Unit {
+    func DiagExpectNoModifier(mod: Modifier): Unit {
         CJC_ASSERT(!chainedAST.isEmpty())
         let node = chainedAST[chainedAST.size - 1]
         let args = ArrayList<String>()
@@ -563,18 +563,18 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagUnexpectedAnnoOn(anno: Annotation, onPos: Position, annoStr: String, onStr: String): Unit {
+    func DiagUnexpectedAnnoOn(anno: Annotation, onPos: Position, annoStr: String, onStr: String): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_anno_on, anno, "@" + annoStr, onStr)
         builder.AddHint(MakeRange(onPos, onStr), arguments: [onStr])
         builder.Emit()
     }
 
-    public func DiagUnexpectedAnnoOnKind(anno: Annotation, onPos: Position, annoStr: String, kind: ASTKind): Unit {
+    func DiagUnexpectedAnnoOnKind(anno: Annotation, onPos: Position, annoStr: String, kind: ASTKind): Unit {
         let keyword = KIND_TO_STR(kind)[0]
         DiagUnexpectedAnnoOn(anno, onPos, annoStr, keyword)
     }
 
-    public func DiagUnExpectedModifierOnDeclaration(decl: Decl): Unit {
+    func DiagUnExpectedModifierOnDeclaration(decl: Decl): Unit {
         for (modifier in decl.modifiers) {
             if (modifier.modifier == TokenKind.CONST) {
                 let builder = ParseDiagnoseRefactor(
@@ -588,15 +588,15 @@ extend ParserImpl {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_const_modifier_on_variable, decl).Emit()
     }
 
-    public func DiagDeprecatedInvalidTarget(node: Node, invalidTarget: String): Unit {
+    func DiagDeprecatedInvalidTarget(node: Node, invalidTarget: String): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_deprecated_invalid_target, node, invalidTarget).Emit()
     }
 
-    public func DiagAnnotationExpectsOneArgument(node: Annotation, annotationName: String): Unit {
+    func DiagAnnotationExpectsOneArgument(node: Annotation, annotationName: String): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_annotation_one_argument, node, annotationName, "").Emit()
     }
 
-    public func DiagAnnotationExpectsOneArgument(node: Annotation, annotationName: String, argInfo: String): Unit {
+    func DiagAnnotationExpectsOneArgument(node: Annotation, annotationName: String, argInfo: String): Unit {
         var diagNode: Node = node
         if (node.args.size == 1) {
             diagNode = node.args[0]
@@ -611,13 +611,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagAnnotationMoreThanOneArgs(node: Annotation, annotationName: String): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_annotation_max_one_argument, node, annotationName, "")
-        builder.AddMainHintArguments("single argument for " + annotationName)
-        builder.Emit()
-    }
-
-    public func DiagAnnotationMoreThanOneArgs(node: Annotation, annotationName: String, argInfo: String): Unit {
+    func DiagAnnotationMoreThanOneArgs(node: Annotation, annotationName: String, argInfo: String): Unit {
         var diagNode: Node = node
         if (node.args.size == 1) {
             diagNode = node.args[0]
@@ -632,7 +626,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagAnnotationShouldNotHaveArgs(node: Annotation, annotationName: String): Unit {
+    func DiagAnnotationShouldNotHaveArgs(node: Annotation, annotationName: String): Unit {
         var diagNode: Node = node
         if (!node.args.isEmpty()) {
             diagNode = node.args[0]
@@ -640,7 +634,7 @@ extend ParserImpl {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_annotation_no_arguments, diagNode, annotationName).Emit()
     }
 
-    public func DiagIllegalModifierInScope(mod: Modifier): Unit {
+    func DiagIllegalModifierInScope(mod: Modifier): Unit {
         CJC_ASSERT(!chainedAST.isEmpty())
         let node = chainedAST[chainedAST.size - 1]
         let scopeInfo = TraceScopeInChain(chainedAST)
@@ -692,7 +686,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagConflictedModifier(resMod: Modifier, tarMod: Modifier): Unit {
+    func DiagConflictedModifier(resMod: Modifier, tarMod: Modifier): Unit {
         if (chainedAST.isEmpty()) {
             InternalError("The chainAST is empty in DiagConflictedModifier")
             return
@@ -736,14 +730,14 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func GetSingleLineContent(begin: Position, end: Position): String {
+    func GetSingleLineContent(begin: Position, end: Position): String {
         if (begin.line == end.line) {
             return sourceManager.GetContentBetween(begin.fileID, begin, end)
         }
         return sourceManager.GetContentBetween(begin.fileID, begin, Position(begin.fileID, begin.line, Int64.Max))
     }
 
-    public func DiagExpectNoModifierBefore(mod: Modifier, str: String): Unit {
+    func DiagExpectNoModifierBefore(mod: Modifier, str: String): Unit {
         let modStr = TokenKindLiteral(mod.modifier)
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_no_modifier,
             MakeRange(mod.begin, mod.end), str, modStr)
@@ -753,17 +747,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagUnexpectedWhenON(annos: ArrayList<Annotation>): Unit {
-        for (anno in annos) {
-            if (anno.kind == AnnotationKind.WHEN) {
-                DiagUnexpectedAnnoOn(anno, lookView.Begin(), anno.identifier.Val(), lookView.Value())
-                return
-            }
-        }
-        CJC_ASSERT(false)
-    }
-
-    public func DiagUnexpectedDeclInScope(sk: ScopeKind): Unit {
+    func DiagUnexpectedDeclInScope(sk: ScopeKind): Unit {
         CJC_ASSERT_WITH_MSG(!chainedAST.isEmpty(), "The chainAST is empty in DiagUnexpectedDeclInScope")
         let node = chainedAST[chainedAST.size - 1]
         let target = GetSignature(node)
@@ -785,7 +769,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectedMoreFieldInTuplePattern(): Unit {
+    func DiagExpectedMoreFieldInTuplePattern(): Unit {
         if (chainedAST.isEmpty() || chainedAST[chainedAST.size - 1].astKind != ASTKind.TUPLE_PATTERN) {
             InternalError("The chainAST is empty in DiagExpectedMoreFieldInTuplePattern")
             return
@@ -795,7 +779,7 @@ extend ParserImpl {
             MakeRange(tp.leftBracePos, tp.rightBracePos + 1)).Emit()
     }
 
-    public func DiagExpectedTypeNameAfterAs(tok: Token): Unit {
+    func DiagExpectedTypeNameAfterAs(tok: Token): Unit {
         if (tok.kind != TokenKind.AS && tok.kind != TokenKind.IS) {
             return
         }
@@ -805,14 +789,14 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectedTypeName(): Unit {
+    func DiagExpectedTypeName(): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_type, lookView, ConvertToken(lastView),
             ConvertToken(lookView))
         builder.AddHint(MakeRange(lastView.Begin(), lastView.End()), arguments: [ConvertToken(lastView)])
         builder.Emit()
     }
 
-    public func DiagInvalidLeftHandExpr(expr: Expr, tok: Token): Unit {
+    func DiagInvalidLeftHandExpr(expr: Expr, tok: Token): Unit {
         if (expr.TestAttr(Attribute.IS_BROKEN)) {
             return
         }
@@ -821,15 +805,13 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func IsNoneAssociative(tok: Token): Bool { IsNoneAssociative(tok.kind) }
-
     func IsNoneAssociative(kind: TokenKind): Bool {
         let prec = Precedence(kind)
         return prec == Precedence(TokenKind.ASSIGN) || prec == Precedence(TokenKind.RANGEOP) ||
             prec == Precedence(TokenKind.EQUAL) || prec == Precedence(TokenKind.LT)
     }
 
-    public func DiagNoneAssociativeOp(preT: Token, tok: Token): Unit {
+    func DiagNoneAssociativeOp(preT: Token, tok: Token): Unit {
         let prec = Precedence(tok.kind)
         var name = ""
         if (prec == Precedence(TokenKind.ASSIGN)) {
@@ -848,14 +830,14 @@ extend ParserImpl {
         }
     }
 
-    public func DiagInvalidInheritType(ty: Type): Unit {
+    func DiagInvalidInheritType(ty: Type): Unit {
         let typeName = sourceManager.GetContentBetween(ty.begin.fileID, ty.begin, ty.end)
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_super_declaration, ty, typeName)
         builder.AddNote("only class types and interface types can be subtyped")
         builder.Emit()
     }
 
-    public func DiagExpectedRightDelimiter(del: String, pos: Position): Unit {
+    func DiagExpectedRightDelimiter(del: String, pos: Position): Unit {
         let builder = if (lookView.kind == TokenKind.NL) {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastView, del)
         } else {
@@ -873,14 +855,14 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagInvalidIncreExpr(expr: Expr): Unit {
+    func DiagInvalidIncreExpr(expr: Expr): Unit {
         let name = if (lookView.kind == TokenKind.INCR) { "increment" } else { "decrement" }
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_incre_expr, lookView, name)
         builder.AddHint(MakeRange(expr.begin, expr.end))
         builder.Emit()
     }
 
-    public func DiagInvalidMacroExpandExpr(tok: Token, expr: MacroExpandExpr): Unit {
+    func DiagInvalidMacroExpandExpr(tok: Token, expr: MacroExpandExpr): Unit {
         let decl = expr.invocation.decl.getOrThrow()
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_expression, decl, ConvertToken(tok),
             "a declaration")
@@ -888,7 +870,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagUnrecognizedNodeAfterMacro(tok: Token, expr: MacroExpandExpr): Unit {
+    func DiagUnrecognizedNodeAfterMacro(tok: Token, expr: MacroExpandExpr): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unrecognized_token_after_macro_node, tok,
             ConvertToken(tok))
         let decl = expr.invocation.decl.getOrThrow()
@@ -896,7 +878,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagChainedAsExpr(expr: Expr, tok: Token): Unit {
+    func DiagChainedAsExpr(expr: Expr, tok: Token): Unit {
         var pos = DEFAULT_POSITION
         if (let Some(asExpr) <- (expr as AsExpr)) {
             pos = asExpr.asPos
@@ -909,11 +891,11 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpecetedOpeOrEnd(): Unit {
+    func DiagExpecetedOpeOrEnd(): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_operator_or_end, lookView, ConvertToken(lookView)).Emit()
     }
 
-    public func DiagExpectedNoNewLine(): Unit {
+    func DiagExpectedNoNewLine(): Unit {
         let old = skipNL
         skipNL = false
         let operatorToken = Peek()
@@ -926,15 +908,15 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagCannotHaveAssignmentInInit(expr: Expr): Unit {
+    func DiagCannotHaveAssignmentInInit(expr: Expr): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_cannot_have_assi_in_init, expr).Emit()
     }
 
-    public func DiagOrPattern(): Unit {
+    func DiagOrPattern(): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_illegal_or_pattern, lookView.Begin()).Emit()
     }
 
-    public func DiagDeclarationInMacroPackage(decl: Decl): Unit {
+    func DiagDeclarationInMacroPackage(decl: Decl): Unit {
         let typeKeyword = KIND_TO_STR(decl.astKind)[0]
         var publicRange = MakeRange(DEFAULT_POSITION, DEFAULT_POSITION)
         for (modifier in decl.modifiers) {
@@ -955,32 +937,32 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectPublicBeforeMacroCall(md: MacroDecl): Unit {
+    func DiagExpectPublicBeforeMacroCall(md: MacroDecl): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_public_before_macro_decl,
             MakeRange(md.keywordPos, md.keywordPos + "macro".size)).Emit()
     }
 
-    public func DiagExpectMacroParamType(ty: Type): Unit {
+    func DiagExpectMacroParamType(ty: Type): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_macro_illegal_ret_type, ty)
         builder.AddMainHintArguments(ConvertToken(lastView))
         builder.Emit()
     }
 
-    public func DiagMacroUnexpectNamedParam(param: FuncParam): Unit {
+    func DiagMacroUnexpectNamedParam(param: FuncParam): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_macro_illegal_named_param,
             MakeRange(param.notMarkPos, param.notMarkPos + 1))
         builder.AddHint(MakeRange(param.begin, param.identifier.Begin()), arguments: [param.identifier.Val()])
         builder.Emit()
     }
 
-    public func DiagIllegalFunc(funcDecl: FuncDecl): Unit {
+    func DiagIllegalFunc(funcDecl: FuncDecl): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_illegal_function_name,
             MakeRange(funcDecl.identifier.Begin(), funcDecl.identifier.End()))
         builder.AddHint(MakeRange(funcDecl.keywordPos, funcDecl.keywordPos + "func".size))
         builder.Emit()
     }
 
-    public func DiagParseExpectedParenthis(postType: Type): Unit {
+    func DiagParseExpectedParenthis(postType: Type): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_parentheses, lastView)
         let help = DiagHelp("should be surrounded by '(' and ')'")
         help.AddSubstitution(MakeRange(postType.begin, postType.end), "(" + lastView.Value() + ")")
@@ -988,7 +970,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagParseIllegalDeclarationPattern(decl: VarWithPatternDecl, scopeKind: ScopeKind): Unit {
+    func DiagParseIllegalDeclarationPattern(decl: VarWithPatternDecl, scopeKind: ScopeKind): Unit {
         var patternTypeStr = ""
         if (let Some(pattern) <- decl.irrefutablePattern) {
             if (pattern.astKind == ASTKind.ENUM_PATTERN) {
@@ -1012,62 +994,40 @@ extend ParserImpl {
         }
     }
 
-    public func DiagThisTypeNotAllow(): Unit {
+    func DiagThisTypeNotAllow(): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_this_type_not_allow, lastView)
         let note = SubDiagnostic("'This' type can only be used as the return type of an instance member function in class")
         builder.AddNote(note)
         builder.Emit()
     }
 
-    public func DiagInvalidUnicodeScalar(startPos: Position, str: String): Unit {
-        let prefixSize = "\\u{".size
-        let pos = startPos + prefixSize + 1
-        let endPos = startPos + str.size
-        let args = "0x" + str[prefixSize..(str.size - 1)]
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_unicode_scalar, MakeRange(pos, endPos), args)
-        builder.AddHint(MakeRange(startPos + 1, startPos + prefixSize + 1))
-        builder.AddHint(MakeRange(startPos + str.size, startPos + str.size + 1))
-        let note = SubDiagnostic("the valid range of code point is '0x0 ~ 0x7fffffff'")
-        builder.AddNote(note)
-        builder.Emit()
-    }
-
-    public func DiagExpectedLiteral(subPos: Position): Unit {
+    func DiagExpectedLiteral(subPos: Position): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_literal, lookView, ConvertToken(lookView))
         builder.AddHint(subPos)
         builder.Emit()
     }
 
-    public func DiagTypePatternInLetCondExpr(pat: Pattern, ek: ExprKind): Unit {
-        let exprName = if (ek == ExprKind.WHILE_COND_EXPR) { "while-let" } else { "if-let" }
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_type_pattern_in_let_cond, pat, exprName)
-        let note = SubDiagnostic(
-            exprName + " expression can only accept constant, wildcard, binding, tuple and enum pattern")
-        builder.AddNote(note)
-        builder.Emit()
-    }
-
-    public func DiagExpectedLeftParenAfter(pos: Position, str: String): Unit {
+    func DiagExpectedLeftParenAfter(pos: Position, str: String): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren_after, lookView, str,
             ConvertToken(lookView))
         builder.AddHint(MakeRange(pos, str))
         builder.Emit()
     }
 
-    public func DiagMatchCaseExpectedExprOrDecl(): Unit {
+    func DiagMatchCaseExpectedExprOrDecl(): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_expr_or_decl_in, lookView,
             ConvertToken(lookView))
         DiagMatchCase(builder)
         builder.Emit()
     }
 
-    public func DiagMatchCaseBodyCannotBeEmpty(pos: Position): Unit {
+    func DiagMatchCaseBodyCannotBeEmpty(pos: Position): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_case_body_cannot_be_empty, pos)
         DiagMatchCase(builder)
         builder.Emit()
     }
 
-    public func DiagMatchCase(builder: DiagnosticBuilder): Unit {
+    func DiagMatchCase(builder: DiagnosticBuilder): Unit {
         if (let Some(node) <- TraceBackNode(chainedAST, [ASTKind.MATCH_CASE_OTHER, ASTKind.MATCH_CASE])) {
             if (node.astKind == ASTKind.MATCH_CASE) {
                 let mc = (node as MatchCase).getOrThrow()
@@ -1081,7 +1041,7 @@ extend ParserImpl {
         }
     }
 
-    public func DiagExpectedCatchOrHandleOrFinallyAfterTry(te: TryExpr): Unit {
+    func DiagExpectedCatchOrHandleOrFinallyAfterTry(te: TryExpr): Unit {
         let diagKind = if (enableEH) {
             DiagKindRefactor.parse_expected_catch_or_handle_or_finally_in_try
         } else {
@@ -1093,21 +1053,21 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectedSelectorOrMatchExprBody(pos: Position): Unit {
+    func DiagExpectedSelectorOrMatchExprBody(pos: Position): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_selector_or_match_expression_body, lookView,
             ConvertToken(lookView))
         builder.AddHint(MakeRange(pos, "match"))
         builder.Emit()
     }
 
-    public func DiagRedefinedResourceName(cur: (String, Position), pre: (String, Position)): Unit {
+    func DiagRedefinedResourceName(cur: (String, Position), pre: (String, Position)): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_redefined_resource_name,
             MakeRange(cur[1], cur[0]), cur[0])
         builder.AddHint(MakeRange(pre[1], pre[0]))
         builder.Emit()
     }
 
-    public func DiagExpectedNoArgumentsInSpawn(params: ArrayList<FuncParam>, pos: Position): Unit {
+    func DiagExpectedNoArgumentsInSpawn(params: ArrayList<FuncParam>, pos: Position): Unit {
         let arg = if (params.size == 1) { "argument" } else { "arguments" }
         let diagRange = MakeRange(params[0].begin, params[params.size - 1].end)
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_no_arguments_in_spawn, diagRange, arg)
@@ -1116,7 +1076,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectCharacter(expectStr: String, noteStr!: String = ""): Unit {
+    func DiagExpectCharacter(expectStr: String, noteStr!: String = ""): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character, lookView, expectStr,
             ConvertToken(lookView))
         builder.AddMainHintArguments(expectStr)
@@ -1126,7 +1086,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectCharacter(pos: Position, expectStr: String, noteStr!: String = ""): Unit {
+    func DiagExpectCharacter(pos: Position, expectStr: String, noteStr!: String = ""): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character, pos, expectStr,
             ConvertToken(lookView))
         builder.AddMainHintArguments(expectStr)
@@ -1136,17 +1096,17 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectSemiOrNewline(): Unit {
+    func DiagExpectSemiOrNewline(): Unit {
         DiagExpectCharacter("';' or '<NL>'")
     }
 
-    public func DiagRedundantArrowAfterFunc(ty: Type): Unit {
+    func DiagRedundantArrowAfterFunc(ty: Type): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_redundant_arrow_after_func_type, lookView)
         builder.AddHint(MakeRange(ty.begin, ty.end), arguments: ["function type"])
         builder.Emit()
     }
 
-    public func DiagInvalidOverloadedOperator(): Unit {
+    func DiagInvalidOverloadedOperator(): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_overloaded_operator, lookView,
             ConvertToken(lookView))
         let note = SubDiagnostic("only operator '+', '-', ... can be overloaded")
@@ -1154,7 +1114,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagAndSuggestKeywordForExpectedDeclaration(
+    func DiagAndSuggestKeywordForExpectedDeclaration(
         keywords: ArrayList<String>,
         minLevDis: UInt64,
         scopeKind: ScopeKind
@@ -1176,7 +1136,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagConstVariableExpectedInitializer(vd: Decl): Unit {
+    func DiagConstVariableExpectedInitializer(vd: Decl): Unit {
         if (parseDeclFile) {
             return
         }
@@ -1185,23 +1145,23 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagConstVariableExpectedStatic(key: Token): Unit {
+    func DiagConstVariableExpectedStatic(key: Token): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_static_for_const_member_var, key).Emit()
     }
 
-    public func DiagExpectedOneOfTypeOrInitializer(vd: Decl, str: String): Unit {
+    func DiagExpectedOneOfTypeOrInitializer(vd: Decl, str: String): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_one_of_type_or_initializer, vd.end, str)
         builder.AddHint(MakeRange(vd.begin, vd.end))
         builder.Emit()
     }
 
-    public func DiagExpectedTypeOrInitializerInPattern(vd: Decl): Unit {
+    func DiagExpectedTypeOrInitializerInPattern(vd: Decl): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_type_or_init_in_pattern, vd.end)
         builder.AddHint(MakeRange(vd.begin, vd.end))
         builder.Emit()
     }
 
-    public func DiagExpectedInitializerForToplevelVar(vd: Decl): Unit {
+    func DiagExpectedInitializerForToplevelVar(vd: Decl): Unit {
         if (parseDeclFile) {
             return
         }
@@ -1210,7 +1170,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectedIdentifierOrPattern(isVar: Bool, pos: Position, isConst: Bool): Unit {
+    func DiagExpectedIdentifierOrPattern(isVar: Bool, pos: Position, isConst: Bool): Unit {
         if (isConst) {
             let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_one_of_identifier_or_pattern,
                 lookView, "const", ConvertToken(lookView))
@@ -1231,14 +1191,14 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagExpectedGetOrSetInProp(pos: Position): Unit {
+    func DiagExpectedGetOrSetInProp(pos: Position): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_get_or_set_in_prop, lookView,
             ConvertToken(lookView))
         builder.AddHint(MakeRange(pos, "prop"))
         builder.Emit()
     }
 
-    public func DiagDuplicatedGetOrSet(node: Node, pd: PropDecl): Unit {
+    func DiagDuplicatedGetOrSet(node: Node, pd: PropDecl): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_duplicated_get_or_set, lookView,
             lookView.Value())
         builder.AddMainHintArguments(lookView.Value())
@@ -1247,20 +1207,20 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagUnknownPrimaryConstructor(str: String): Unit {
+    func DiagUnknownPrimaryConstructor(str: String): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_decl, lookView, ConvertToken(lookView))
         builder.AddHelp(DiagHelp("probably you want a primary constructor name: '" + str + "'"))
         builder.Emit()
     }
 
-    public func DiagExpectedName(str: String, afterName: String): Unit {
+    func DiagExpectedName(str: String, afterName: String): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_name, lookView, str + " name",
             afterName, ConvertToken(lookView))
         builder.AddMainHintArguments(str + " name")
         builder.Emit()
     }
 
-    public func DiagGetOrSetCannotBeGeneric(str: String, ge: Generic): Unit {
+    func DiagGetOrSetCannotBeGeneric(str: String, ge: Generic): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_getter_setter_cannot_be_generic, ge, str)
         var idx = chainedAST.size - 1
         while (idx >= 0) {
@@ -1277,10 +1237,6 @@ extend ParserImpl {
         }
         CJC_ASSERT_WITH_MSG(false, "cannot find getter or setter")
         builder.Emit()
-    }
-
-    public func DiagUnexpectedWhere(token: Token): Unit {
-        DiagUnexpectedWhere(MakeRange(token.Begin(), token.End()))
     }
 
     func DiagUnexpectedWhere(range: BasicRange): Unit {
@@ -1308,34 +1264,28 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagDeclCannotInheritTheirSelf(decl: InheritableDecl, rt: RefType): Unit {
+    func DiagDeclCannotInheritTheirSelf(decl: InheritableDecl, rt: RefType): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_decl_cannot_inherit_their_self, rt,
             rt.ref.identifier.Val())
         builder.AddHint(MakeRange(decl.identifier.Begin(), decl.identifier.End()), arguments: [rt.ref.identifier.Val()])
         builder.Emit()
     }
 
-    public func DiagDuplicatedModifier(mod: Modifier, pre: Modifier): Unit {
+    func DiagDuplicatedModifier(mod: Modifier, pre: Modifier): Unit {
         let modStr = TokenKindLiteral(mod.modifier)
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_duplicate_modifier, mod, modStr)
         builder.AddHint(MakeRange(pre.begin, pre.end))
         builder.Emit()
     }
 
-    public func DiagUnexpectedColonInRange(re: RangeExpr): Unit {
+    func DiagUnexpectedColonInRange(re: RangeExpr): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_colon_in_range, lookView)
         builder.AddHint(MakeRange(re.begin, re.end))
         builder.AddNote("range expression in index access cannot have step if it is without start or end")
         builder.Emit()
     }
 
-    public func DiagDuplicatedAttiValue(attr: String, pos: Position, pre: Position): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_duplicated_attr_value, MakeRange(pos, attr), attr)
-        builder.AddHint(MakeRange(pre, attr))
-        builder.Emit()
-    }
-
-    public func DiagDuplicatedItem(
+    func DiagDuplicatedItem(
         name: String,
         sourceName: String,
         errPos: Position,
@@ -1349,38 +1299,14 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagUnrecognizedAttrInAnno(
-        anno: Annotation,
-        attrName: String,
-        pos: Position,
-        acs: ArrayList<String>
-    ): Unit {
-        var str = ""
-        if (!acs.isEmpty()) {
-            str = "'" + acs[0] + "'"
-            var idx: Int64 = 1
-            while (idx < acs.size) {
-                let temp = if (idx == acs.size - 1) { " or " } else { ", " }
-                str += temp + "'" + acs[idx] + "'"
-                idx++
-            }
-        }
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unrecognized_attr_in_anno,
-            MakeRange(pos, attrName), attrName, anno.identifier.Val())
-        builder.AddHint(MakeRange(anno.begin, anno.end))
-        CJC_ASSERT_WITH_MSG(!acs.isEmpty(), "accepted attributes cannot be empty")
-        builder.AddNote("annotation '@" + anno.identifier.Val() + "' only accept " + str + " as attribute")
-        builder.Emit()
-    }
-
-    public func DiagDuplicatedAnno(anno: Annotation, pre: Annotation): Unit {
+    func DiagDuplicatedAnno(anno: Annotation, pre: Annotation): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_duplicated_annotation, anno,
             "@" + anno.identifier.Val())
         builder.AddHint(MakeRange(pre.begin, pre.end))
         builder.Emit()
     }
 
-    public func DiagExpectedLsquareAfter(node: Node, aName: String, note: String): Unit {
+    func DiagExpectedLsquareAfter(node: Node, aName: String, note: String): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_lsquare_after, lookView, aName,
             ConvertToken(lookView))
         builder.AddNote(note)
@@ -1388,7 +1314,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagUnrecognizedExprInWhen(expr: Expr, when: Annotation): Unit {
+    func DiagUnrecognizedExprInWhen(expr: Expr, when: Annotation): Unit {
         let str = sourceManager.GetContentBetween(expr.begin.fileID, expr.begin, expr.end)
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unrecognized_expression_in_when, expr, str)
         builder.AddHint(MakeRange(when.begin, when.end))
@@ -1396,46 +1322,39 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagDeprecatedArgumentNotLitConst(node: Node): Unit {
+    func DiagDeprecatedArgumentNotLitConst(node: Node): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_deprecated_arguments_must_be_lit_const_expr, node).Emit()
     }
 
-    public func DiagDeprecatedArgumentDuplicated(node: Node, parameterName: String): Unit {
+    func DiagDeprecatedArgumentDuplicated(node: Node, parameterName: String): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_deprecated_argument_duplication, node, parameterName).Emit()
     }
 
-    public func DiagDeprecatedWrongArgumentType(node: Node, paramName: String, expectedType: String): Unit {
+    func DiagDeprecatedWrongArgumentType(node: Node, paramName: String, expectedType: String): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_deprecated_wrong_argument, node, paramName, expectedType).Emit()
     }
 
-    public func DiagDeprecatedUnknownArgument(arg: Node, name: String): Unit {
+    func DiagDeprecatedUnknownArgument(arg: Node, name: String): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_deprecated_unknown_argument, arg, name).Emit()
     }
 
-    public func DiagDeprecatedEmptyStringArgument(node: Node, paramName: String): Unit {
+    func DiagDeprecatedEmptyStringArgument(node: Node, paramName: String): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_deprecated_empty_string_argument, node, paramName).Emit()
     }
 
-    public func DiagUnexpectedTypeIn(ty: Type, inPos: Position, inStr: String, noteStr: String): Unit {
+    func DiagUnexpectedTypeIn(ty: Type, inPos: Position, inStr: String, noteStr: String): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_type_in, ty, inStr)
         builder.AddHint(MakeRange(inPos, inStr), arguments: [inStr])
         builder.AddNote(noteStr)
         builder.Emit()
     }
 
-    public func DiagImportingByPackageNameIsNotSupported(expectPos: Position): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_importing_by_package_name_is_not_supported,
-            expectPos)
-        builder.AddNote("importing by package name is not supported.")
-        builder.Emit()
-    }
-
-    public func DiagVArrayTypeArgMismatch(range: BasicRange, note: String): Unit {
+    func DiagVArrayTypeArgMismatch(range: BasicRange, note: String): Unit {
         ParseDiagnoseRefactor(DiagKindRefactor.parse_varray_type_args_mismatch, range, note).Emit()
         ConsumeUntil(TokenKind.NL)
     }
 
-    public func DiagRedundantModifiers(modifier: Modifier): Unit {
+    func DiagRedundantModifiers(modifier: Modifier): Unit {
         CJC_ASSERT(!chainedAST.isEmpty())
         if (let None <- TraceBackNode(chainedAST, [ASTKind.INTERFACE_DECL])) {
             return
@@ -1452,7 +1371,7 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func DiagRedundantModifiers(lowerModifier: Modifier, higherModifier: Modifier): Unit {
+    func DiagRedundantModifiers(lowerModifier: Modifier, higherModifier: Modifier): Unit {
         let resStr = TokenKindLiteral(lowerModifier.modifier)
         let tarStr = TokenKindLiteral(higherModifier.modifier)
         let resRange = MakeRange(lowerModifier.begin, lowerModifier.begin + resStr.size)

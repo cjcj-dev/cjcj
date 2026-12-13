@@ -1,11 +1,8 @@
 package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
-import std.convert.*
-import std.env.getVariable
 import std.sort.*
 import std.sync.{Condition, Mutex}
-import std.time.MonoTime
 import cjcj::ast.*
 import cjcj::basic.Diagnostic
 import cjcj::basic.DiagnosticEngine
@@ -66,11 +63,6 @@ protected class BodyNodeBudget {
 }
 
 private func GetBodyNodeBudget(largest: Int64, median: Int64, width: Int64): Int64 {
-    let setting = getVariable("CJCJ_PAR_SEMA_NODE_BUDGET") ?? ""
-    if (!setting.isEmpty()) {
-        let nodes = try { Int64.parse(setting) } catch (_: IllegalArgumentException) { 0 }
-        if (nodes > 0) { return nodes }
-    }
     let scaled = 4 * median * width
     return if (largest > scaled) { largest } else { scaled }
 }
@@ -107,7 +99,6 @@ internal class BodyWork {
     var serial = false
     var delta: Option<BodyTypeckDelta> = None
     var checked: Option<BodyReplay> = None
-    var deferSite: Option<(String, String)> = None
 
     init(decl: FuncDecl, slot: Int64) {
         this.decl = decl
@@ -120,7 +111,6 @@ internal class BodyReplay {
     let trashBin: ArrayList<(File, Node)>
     let contextEdits: (ASTContext) -> Unit
     let typeUsage: (TypeManager) -> Unit
-    let threadId: Int64
 
     init(diags: Array<Diagnostic>, trashBin: ArrayList<(File, Node)>,
         contextEdits: (ASTContext) -> Unit, typeUsage: (TypeManager) -> Unit) {
@@ -128,7 +118,6 @@ internal class BodyReplay {
         this.trashBin = trashBin
         this.contextEdits = contextEdits
         this.typeUsage = typeUsage
-        threadId = Thread.currentThread.id
     }
 }
 
@@ -244,14 +233,12 @@ private func FreezePackageFuncParams(pkg: Package): Unit {
 extend TypeChecker {
     internal func CheckPackageBodies(ctx: ASTContext, pkg: Package, decls: ArrayList<Decl>): Unit {
         let jobs = impl.ci.map({ ci => Int64(ci.globalOptions.GetJobs()) }) ?? 1
-        let trace = (getVariable("CJCJ_TRACE_PAR_SEMA") ?? "") == "1"
         if (jobs <= 1 || decls.isEmpty() || impl.importManager.isNone() || impl.ci.isNone() ||
             impl.ci.getOrThrow().sourcePackages.size > 1 || localModeEnabled || pkg.TestAttr(Attribute.IMPORTED) ||
             !impl.typeManager.CanForkForBody() || !impl.diag.getOrThrow().GetEnableDiagnose() ||
             impl.diag.getOrThrow().IsCheckRangeErrorCodeRatherICE()) {
             if (!pkg.TestAttr(Attribute.IMPORTED)) { ctx.AssignPackageNodeIds(pkg) }
             for (decl in decls) { TypeCheckTopLevelDecl(ctx, decl) }
-            if (trace) { TracePackageBodies(pkg, 0, 0, 0) }
             return
         }
 
@@ -278,92 +265,32 @@ extend TypeChecker {
         if (let Some(probe) <- observer) { probe.beforeWorkers(pkg, ctx, ownerSlotByNodeId) }
         if (!nodes.isEmpty()) {
             let table = ctx.AttachPackageSemaTable(nodes, ownerSlotByNodeId, Int32(plan.work.size))
-            RunPackageBodyWorkers(ctx, plan, table, nodes, ownerSlotByNodeId, jobs, trace,
+            RunPackageBodyWorkers(ctx, plan, table, nodes, ownerSlotByNodeId, jobs,
                 observer.map { probe => probe.deferAfterCheck })
         }
-        let (checked, deferred, threadCount) = if (trace || observer.isSome()) {
-            let threads = HashSet<Int64>()
+        if (let Some(probe) <- observer) {
             var checked = 0
             var deferred = 0
             for (item in plan.work) {
-                if (let Some(replay) <- item.checked) {
+                if (item.checked.isSome()) {
                     checked++
-                    threads.add(replay.threadId)
                 } else if (!item.serial) {
                     deferred++
                 }
             }
-            (checked, deferred, threads.size)
-        } else { (0, 0, 0) }
-        if (let Some(probe) <- observer) { probe.beforeApply(checked, deferred) }
+            probe.beforeApply(checked, deferred)
+        }
         // Persistent facts are visible after join. Publish the remaining syntax
         // edits before replaying diagnostics, context edits and serial bodies.
-        let coldStart: Option<MonoTime> = if (trace) { Some(MonoTime.now()) } else { None }
-        var coldBodies = 0
         for (item in plan.work) {
             if (let Some(delta) <- item.delta) {
                 delta.ApplyToAST()
                 item.delta = None
-                coldBodies++
             }
-        }
-        if (let Some(start) <- coldStart) {
-            let nanos = (MonoTime.now() - start).toNanoseconds()
-            eprintln("parallel_sema package=${pkg.fullPackageName} cold_delta_bodies=${coldBodies} cold_apply_ns=${nanos}")
         }
         for (action in plan.replay) { action() }
         if (!nodes.isEmpty()) {
             ctx.DetachPackageSemaTable(nodes)
-        }
-        if (trace) {
-            TracePackageBodies(pkg, checked, deferred, threadCount)
-            TraceBodyDefers(pkg, plan.work)
-        }
-    }
-
-    private func TracePackageBodies(pkg: Package, checked: Int64, deferred: Int64, threads: Int64): Unit {
-        let total = [0]
-        let _ = Walker(pkg, localVisits: true, visitPre: { node: Node =>
-            if ((let Some(fd) <- (node as FuncDecl)) && !fd.TestAttr(Attribute.IMPORTED) &&
-                fd.ownerFunc.isNone() && (let Some(fb) <- fd.funcBody) && fb.body.isSome()) {
-                total[0]++
-            }
-            VisitAction.WALK_CHILDREN
-        }).Walk()
-        eprintln("parallel_sema package=${pkg.fullPackageName} total_bodies=${total[0]} " +
-            "worker_bodies=${checked} deferred_bodies=${deferred} distinct_threads=${threads}")
-    }
-
-    private func TraceBodyDefers(pkg: Package, work: ArrayList<BodyWork>): Unit {
-        var serial = 0
-        var foreignWrite = 0
-        var clone = 0
-        var diagnostic = 0
-        let sites = HashMap<String, Int64>()
-        for (item in work) {
-            if (let Some((kind, site)) <- item.deferSite) {
-                match (kind) {
-                    case "DeferBodyToSerialException" => serial++
-                    case "ForeignBodyWriteException" => foreignWrite++
-                    case "BodySemaCloneException" => clone++
-                    case _ => diagnostic++
-                }
-                let key = "${kind}: ${site}"
-                sites[key] = (sites.get(key) ?? 0) + 1
-            }
-        }
-        eprintln("parallel_sema package=${pkg.fullPackageName} defer_serial=${serial} " +
-            "defer_foreign_write=${foreignWrite} defer_clone=${clone} defer_diagnostic=${diagnostic}")
-        let ranked = ArrayList<(String, Int64)>()
-        for (entry in sites) { ranked.add(entry) }
-        sort(ranked, by: { left: (String, Int64), right: (String, Int64) =>
-            if (left[1] == right[1]) { left[0].compare(right[0]) }
-            else if (left[1] > right[1]) { Ordering.LT }
-            else { Ordering.GT }
-        })
-        for (i in 0..min(10, ranked.size)) {
-            let (site, count) = ranked[i]
-            eprintln("parallel_sema package=${pkg.fullPackageName} defer_count=${count} site=${site}")
         }
     }
 
@@ -409,7 +336,7 @@ extend TypeChecker {
     }
 
     private func RunPackageBodyWorkers(ctx: ASTContext, plan: PackageBodyPlan, table: PackageSemaTable,
-        nodes: Array<Node>, ownerSlotByNodeId: Array<Int32>, jobs: Int64, trace: Bool,
+        nodes: Array<Node>, ownerSlotByNodeId: Array<Int32>, jobs: Int64,
         deferAfterCheck: Option<(FuncDecl) -> Bool>): Unit {
         let order = ArrayList<BodyWork>()
         for (item in plan.work) {
@@ -429,9 +356,6 @@ extend TypeChecker {
         let median = sizes[sizes.size / 2]
         let budget = GetBodyNodeBudget(sizes[0], median, width)
         let scheduler = BodyNodeBudget(sizes, budget, width)
-        if (trace) {
-            eprintln("parallel_sema largest_body_nodes=${sizes[0]} median_body_nodes=${median} node_budget=${budget} width=${width}")
-        }
         let queue = TaskQueue(width)
         let results = ArrayList<TaskResult<Unit>>()
         for (ordinal in 0..width) {
@@ -448,7 +372,7 @@ extend TypeChecker {
                         try (guard = table.BeginSlotWrite(slot)) {
                             try {
                                 checked = worker.CheckBodyTask(workerCtx, item, ownerSlotByNodeId, buffer,
-                                    walkerScratch, trace, deferAfterCheck)
+                                    walkerScratch, deferAfterCheck)
                             } finally {
                                 if (!checked) {
                                     table.ClearRange(slot, item.baseId, item.count, nodes, nodeOffset: item.baseId)
@@ -489,7 +413,7 @@ extend TypeChecker {
     }
 
     private func CheckBodyTask(ctx: ASTContext, item: BodyWork, ownerSlotByNodeId: Array<Int32>,
-        buffer: DiagnosticEngine, walkerScratch: BodyWalkerScratch, trace: Bool,
+        buffer: DiagnosticEngine, walkerScratch: BodyWalkerScratch,
         deferAfterCheck: Option<(FuncDecl) -> Bool>): Bool {
         let ast = BodyTypeckResults(item.decl, item.baseId, item.count, Int32(item.slot), ownerSlotByNodeId,
             walkerScratch: walkerScratch)
@@ -500,18 +424,7 @@ extend TypeChecker {
         impl.typeManager.BeginBodySlot(item.slot)
         try {
             ast.Run<Unit>({ => TypeCheckTopLevelDecl(ctx, item.decl) })
-        } catch (err: DeferBodyToSerialException | ForeignBodyWriteException | BodySemaCloneException) {
-            if (trace) {
-                let kind = match (err) {
-                    case _: DeferBodyToSerialException => "DeferBodyToSerialException"
-                    case _: ForeignBodyWriteException => "ForeignBodyWriteException"
-                    case _ => "BodySemaCloneException"
-                }
-                var site = err.message
-                let frames = err.getStackTrace()
-                for (i in 0..min(4, frames.size)) { site += " @ ${frames[i]}" }
-                item.deferSite = Some((kind, site))
-            }
+        } catch (_: DeferBodyToSerialException | ForeignBodyWriteException | BodySemaCloneException) {
             return false
         } finally {
             SetBodyTrashBuffer(None)
@@ -524,7 +437,6 @@ extend TypeChecker {
         for (diag in diags) {
             if (diag.isRefactor && diag.rKind == DiagKindRefactor.sema_wrong_number_of_arguments) {
                 // Rebuild the exact diagnostic only if it survived overload speculation.
-                if (trace) { item.deferSite = Some(("diagnostic", "sema_wrong_number_of_arguments")) }
                 return false
             }
         }

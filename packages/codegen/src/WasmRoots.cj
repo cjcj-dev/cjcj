@@ -103,8 +103,8 @@ private func EmitWasmStaticRoots(cgMod: CGModule, module: LLVMModuleHandle, buil
     // between root tables from different packages.
     unsafe { LLVMSetGlobalConstant(table, 1); LLVMSetAlignment(table, 4u32) }
     let voidType = unsafe { LLVMVoidTypeInContext(context) }
-    let ctorType = CGType.GetCodeGenFunctionType(cgMod.GetLLVMContext(), voidType)
-    let registerType = CGType.GetCodeGenFunctionType(cgMod.GetLLVMContext(), voidType,
+    let ctorType = ArenaCGType.GetCodeGenFunctionType(cgMod.GetLLVMContext(), voidType)
+    let registerType = ArenaCGType.GetCodeGenFunctionType(cgMod.GetLLVMContext(), voidType,
         ArrayList<LLVMTypeRef>([tablePtr, unsafe { LLVMInt32TypeInContext(context) }]))
     let register = cgMod.GetOrInsertFunction("cjw_static_root_table_register", registerType)
     let ctor = cgMod.GetOrInsertFunction(".cj.wasm.register_static_roots", ctorType)

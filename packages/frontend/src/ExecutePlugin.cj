@@ -1,10 +1,8 @@
 package cjcj::frontend
 
-import cjcj::chir.{BuiltinType, CHIRBuilder, ChirArenaPackage, ChirArenaDeserializer,
-    ChirArenaSerializer, ChirArenaWirePackage, CustomDefKind, CustomType, GetBuiltinTypeWithVTable}
-import cjcj::chir.Attribute as ChirAttribute
+import cjcj::chir.{ChirArenaPackage, ChirArenaWirePackage}
+import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::macro_pkg.{CloseSymbolTable, GetMethodPointer, OpenSymbolTableSafely, RuntimeHandle}
-import cjcj::utils.CJC_ASSERT
 import cjcj::flatbuffers.DetachedBuffer
 
 @C
@@ -95,20 +93,4 @@ class ExecutePlugin <: Resource {
         pluginResult = PluginResult()
         return true
     }
-}
-
-func PrepareRestoredPluginPackage(builder: CHIRBuilder): Unit {
-    let chirPkg = builder.GetChirContext().GetCurPackage().getOrThrow()
-    for (definition in chirPkg.GetAllExtendDef()) {
-        if (definition.TestAttr(ChirAttribute.GENERIC_INSTANTIATED)) { continue }
-        if (let Some(builtinType) <- (definition.GetExtendedType().getOrThrow() as BuiltinType)) {
-            GetBuiltinTypeWithVTable(builtinType, builder).AddExtend(definition)
-        } else {
-            let customType = (definition.GetExtendedType().getOrThrow() as CustomType).getOrThrow()
-            let customTypeDef = customType.GetCustomTypeDef()
-            CJC_ASSERT(customTypeDef.GetCustomKind() != CustomDefKind.TYPE_EXTEND)
-            customTypeDef.AddExtend(definition)
-        }
-    }
-    builder.UpdateTypeInCorePackage()
 }

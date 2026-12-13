@@ -240,7 +240,9 @@ private class ChirGroupClone {
     }
 
     private func Location(loc: UInt64): UInt64 {
-        if (loc == 0) { 0 } else { dst.EncodeLocation(src.DecodeLocation(loc)) }
+        if (loc == 0) { return 0 }
+        if (let Some(source) <- (src as ChirFuncArena)) { return dst.CopyLocation(source, loc) }
+        return dst.EncodeLocation(src.DecodeLocation(loc))
     }
 
     private func Annotations(span: ArenaSpan): Array<ArenaAnnotationSlot> {

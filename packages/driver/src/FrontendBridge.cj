@@ -4,7 +4,8 @@ import std.collection.*
 import std.env.getVariable
 import cjcj::utils.ConcurrencyBudget
 import cjcj::basic.DiagFormat as BasicDiagFormat
-import cjcj::frontend.{CompilerInvocation, DumpAction, GlobalOptions, InProcessBackendConfig, InitInProcessLLVMBackend}
+import cjcj::frontend.{CompilerInvocation, DumpAction, GetCodeGenBackend, GlobalOptions}
+import cjcj::option.InProcessBackendConfig
 import cjcj::frontend_tool.{DefaultCompilerInstance, Driver as FrontendToolDriver,
     DriverOptions as FrontendToolDriverOptions, ExecuteFrontendByDriver, IncrementalCompilerInstance,
     NeedCreateIncrementalCompilerInstance}
@@ -26,9 +27,9 @@ func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64): Bool {
         if (value == "0") { return false }
         if (value == "1") { return true }
     }
-    return (opts.compilePackage || !opts.srcFiles.isEmpty()) && !opts.compileCjd && !opts.compileMacroPackage &&
+    return (opts.compilePackage || !opts.srcFiles.isEmpty()) && !opts.compileCjd &&
         !opts.IsCompilingCJMPSpecific() && opts.bcInputFiles.isEmpty() && !opts.IsCrossCompiling() &&
-        !opts.enableCoverage && !opts.enableCompileDebug
+        !opts.enableCoverage
 }
 
 func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
@@ -54,11 +55,12 @@ func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
     return cfg
 }
 
-class DriverFrontendOptions <: GlobalOptions {
+public open class DriverFrontendOptions <: GlobalOptions {
     private let opts: DriverOptions
     private let initBackend: (Array<String>) -> (Bool, String)
 
-    init(driver: Driver, initBackend!: (Array<String>) -> (Bool, String) = InitInProcessLLVMBackend) {
+    public init(driver: Driver, initBackend!: (Array<String>) -> (Bool, String) =
+        { args => GetCodeGenBackend().InitInProcessLLVMBackend(args) }) {
         super(driver.driverOptions)
         opts = driver.driverOptions
         this.initBackend = initBackend
@@ -68,7 +70,7 @@ class DriverFrontendOptions <: GlobalOptions {
         })
     }
 
-    public func PrepareFinalizedBitcode(total: Int64): Unit {
+    public open func PrepareFinalizedBitcode(total: Int64): Unit {
         if (inProcessBackendConfig.isSome() || FinalizedStreamFailed() || !ShouldUseInProcessBackend(opts, total)) {
             return
         }
@@ -93,7 +95,7 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     if (!inProcess && !opts.target.IsWasm() && !opts.target.Is32BitPointer() &&
         (level == OptimizationLevel.O2 || level == OptimizationLevel.O3)) {
         // Frontend SROA and InstCombine need CJ semantics even with external opt.
-        let (ok, message) = InitInProcessLLVMBackend(["cjc", "--cangjie-pipeline"])
+        let (ok, message) = GetCodeGenBackend().InitInProcessLLVMBackend(["cjc", "--cangjie-pipeline"])
         if (!ok) {
             eprintln("error: failed to initialize LLVM frontend passes: " + message)
             return false
@@ -134,7 +136,7 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     // Decline the finalized-module stream once a splitting package sees more than one CHIR
     // package. Finished packages leave that list, so the last package can still stream.
     compilerInvocation.globalOptions.finalizedStreamSinglePackage = Some({ =>
-        frontendInstance.core.GetAllCHIRPackages().size <= 1
+        frontendInstance.core.GetAllArenaPackages().size <= 1
     })
     var failed = false
     try {

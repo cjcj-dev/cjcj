@@ -285,8 +285,9 @@ cp.spawnSync = (cmd, args) => {
   assert.ok(info.args.includes('--incremental'), 'cjpm must receive --incremental');
 });
 
-test('withWindowsCompilerLinks deterministic mode uses fixed .native-link response path and cleans up', async t => {
+test('withWindowsCompilerLinks uses fixed .native-link response path and cleans up', async t => {
   const dir = fixture(t), src = path.join(dir, 'src'), sdk = path.join(dir, 'sdk'), mingw = path.join(dir, 'mingw');
+  put(path.join(src, 'cjpm.toml'), '[workspace]\nmembers = ["packages/cjc"]\n');
   put(path.join(src, 'packages/cjc/cjpm.toml'), '[package]\nlink-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"\n');
   put(path.join(sdk, 'third_party/llvm/bin/libLLVM-15.dll'), 'llvm');
   put(path.join(sdk, 'third_party/llvm/bin/libLLVM-Foundation-15.dll'), 'llvm-foundation');
@@ -295,8 +296,8 @@ test('withWindowsCompilerLinks deterministic mode uses fixed .native-link respon
 
   let seenToml = '';
   const changes = await withWindowsCompilerLinks(src, sdk, mingw, () => {
-    seenToml = fs.readFileSync(path.join(src, 'packages/cjc/cjpm.toml'), 'utf8');
-  }, {deterministic: true});
+    seenToml = fs.readFileSync(path.join(src, '.native-link/packages/cjc/cjpm.toml'), 'utf8');
+  });
   assert.equal(changes['packages/cjc/cjpm.toml'].rsp, '.native-link/cjc.rsp');
   assert.match(seenToml, /link-option = "@\.native-link\/cjc\.rsp"/);
   assert.equal(fs.existsSync(path.join(src, '.native-link')), false);
@@ -335,7 +336,7 @@ test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and m
   const mingw = path.join(dir, 'win-mingw'), out = path.join(dir, 'out'), target = path.join(dir, 'stage3.target');
   const log = path.join(dir, 'win-cross-log.json'), preload = path.join(dir, 'preload.mjs');
   const tuple = 'windows_x86_64_cjnative';
-  put(path.join(src, 'cjpm.toml'), '[package]\ncompile-option = "-O2"\n');
+  put(path.join(src, 'cjpm.toml'), '[workspace]\nmembers = ["packages/cjc"]\ncompile-option = "-O2"\n');
   put(path.join(src, 'packages/cjc/cjpm.toml'), '[package]\nlink-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"\n');
   put(path.join(src, 'packages/basic/src/Version.cj'), 'public let CANGJIE_VERSION: String = "0.0.1"\n');
   put(path.join(src, 'packages/chir/src/Enums.cj'), fs.readFileSync(path.join(repo, 'packages/chir/src/Enums.cj'), 'utf8'));
@@ -371,6 +372,11 @@ cp.spawnSync = (cmd, args, opts) => {
   if (cmd === 'git') return {status: 0, stdout: '0123456789abcdef0123456789abcdef01234567\\n'};
   if (cmd === process.execPath && args[0].endsWith('build_shim.mjs')) return {status: 0};
   if (cmd.endsWith('/tools/bin/cjpm')) {
+    const workspace = fs.readFileSync(opts.cwd + '/cjpm.toml', 'utf8');
+    const member = /members = \\["([^"]+)"\\]/.exec(workspace)[1];
+    calls.at(-1).workspace = workspace;
+    calls.at(-1).manifest = fs.readFileSync(opts.cwd + '/' + member + '/cjpm.toml', 'utf8');
+    calls.at(-1).original = fs.readFileSync(opts.cwd + '/packages/cjc/cjpm.toml', 'utf8');
     fs.mkdirSync(${JSON.stringify(path.join(target, 'x86_64-w64-mingw32/release/bin'))}, {recursive: true});
     fs.writeFileSync(${JSON.stringify(path.join(target, 'x86_64-w64-mingw32/release/bin/cjc.exe'))}, 'win-cjc');
     return {status: 0};
@@ -402,6 +408,10 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.equal(shim.cc, path.join(mingw, 'bin/x86_64-w64-mingw32-clang'));
   assert.equal(shim.cxx, path.join(mingw, 'bin/x86_64-w64-mingw32-clang++'));
   const cjpm = calls.find(c => c.cmd.endsWith('/tools/bin/cjpm'));
+  const options = JSON.parse(/compile-option = (.*)/.exec(cjpm.workspace)[1]);
+  assert.equal(options, '-O2 --trimpath ' + JSON.stringify(path.join(src, '.native-link')));
+  assert.match(cjpm.manifest, /@\.native-link\/cjc\.rsp/);
+  assert.equal(cjpm.original, fs.readFileSync(path.join(src, 'packages/cjc/cjpm.toml'), 'utf8'));
   assert.ok(cjpm.args.includes('--target') && cjpm.args.includes('x86_64-w64-mingw32'));
   assert.ok(cjpm.args.includes('--incremental'));
   assert.ok(calls.some(c => c.cmd === path.join(mingw, 'bin/llvm-readobj')));

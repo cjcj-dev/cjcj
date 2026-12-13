@@ -1467,7 +1467,7 @@ private func CollectFileCG(nodes: ArrayList<CNode>, cgInfo: CommentGroupsLocInfo
     return begin
 }
 
-extend ParserImpl {
+extend Parser {
     public func AttachCommentToNodes(nodes: ArrayList<Node>): Unit {
         let nps = ArrayList<CNode>()
         for (node in nodes) {
@@ -1478,7 +1478,7 @@ extend ParserImpl {
         AttachCommentToSortedNodes(nps, cgInfo, 0)
     }
 
-    public func AttachCommentToFile(file: File): Unit {
+    func AttachCommentToFile(file: File): Unit {
         let nodes = CollectPtrsOfASTNodes(file)
         let cgInfo = CollectCommentGroups(lexer.OrderedTokens())
         let cgIdx = CollectFileCG(nodes, cgInfo, file)

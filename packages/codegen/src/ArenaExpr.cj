@@ -45,13 +45,13 @@ public struct ArenaExpr <: Equatable<ArenaExpr> {
         if (value == ARENA_INVALID_ID) { return None }
         return state.ValueAt(value)
     }
-    func ResultType(): Option<Type> { (Result() ?? return None).GetType() }
+    func ResultType(): Option<ArenaTypeRef> { (Result() ?? return None).GetType() }
     public func Attrs(): (UInt64, UInt64) { state.reader.ExprAttributes(id) }
     func ParentBlock(): BlockId { state.reader.ReadLink(id).parent }
     public func Prev(): ExprId { state.reader.ReadLink(id).prev }
     func Next(): ExprId { state.reader.ReadLink(id).next }
     func PayloadWord(index: UInt32): UInt64 { state.reader.WordAt(state.reader.Payload(id), index) }
-    func TypeArg(index: UInt32): Type { state.symbols.TypeAt(UInt32(PayloadWord(index))) }
+    func TypeArg(index: UInt32): ArenaTypeRef { state.symbols.TypeAt(UInt32(PayloadWord(index))) }
     func TypesSpan(index: UInt32): ArenaSpan { ArenaSpan.Unpack(PayloadWord(index)) }
     func IndexPath(start!: UInt32 = 0): ArrayList<UInt64> {
         let span = state.reader.Payload(id)
@@ -66,7 +66,7 @@ public struct ArenaExpr <: Equatable<ArenaExpr> {
         return path
     }
     func GetDebugLocation(): DebugLocation { state.Location(state.reader.ReadExpr(id).packedLoc) }
-    func TopLevelFunc(): Function { state.function }
+    func TopLevelFunc(): ArenaFunction { state.function }
     func Annotation(kind: UInt8): Option<UInt64> {
         let span = state.reader.ExprAnnotations(id)
         for (i in 0..span.len) {
@@ -92,7 +92,7 @@ public struct ArenaExpr <: Equatable<ArenaExpr> {
     func IsIntLit(): Bool { Operand(0).ConstSlot().kind == 2 }
     func IsFloatLit(): Bool { Operand(0).ConstSlot().kind == 3 }
     func IsRuneLit(): Bool { Operand(0).ConstSlot().kind == 4 }
-    func IsSignedIntLit(): Bool { IsIntLit() && (Operand(0).GetType().getOrThrow() as IntType).getOrThrow().IsSigned() }
+    func IsSignedIntLit(): Bool { IsIntLit() && (Operand(0).GetType().getOrThrow()).IsSigned() }
     func IsUnSignedIntLit(): Bool { IsIntLit() && !IsSignedIntLit() }
     func GetSignedIntLitVal(): Int64 { ArenaSignedBits(Operand(0).ConstSlot().bits) }
     func GetUnsignedIntLitVal(): UInt64 { Operand(0).ConstSlot().bits }
@@ -123,17 +123,17 @@ public struct ArenaExpr <: Equatable<ArenaExpr> {
         return Operands(if (IsApply() || IsInvoke()) { 1 } else if (IsInvokeStatic()) { 2 } else { 0 })
     }
     func Operands(start: Int64): ArenaOperands { ArenaOperands(this, start) }
-    func GetInstantiatedTypeArgs(): ArrayList<Type> {
+    func GetInstantiatedTypeArgs(): ArrayList<ArenaTypeRef> {
         let span = TypesSpan(0)
-        let types = ArrayList<Type>(Int64(span.len))
+        let types = ArrayList<ArenaTypeRef>(Int64(span.len))
         for (i in 0..span.len) { types.add(state.symbols.TypeAt(state.reader.IdAt(span, i))) }
         return types
     }
-    func GetThisType(fromObj!: Bool = true): Option<Type> {
+    func GetThisType(fromObj!: Bool = true): Option<ArenaTypeRef> {
         if (fromObj && IsInvoke()) { return Operand(1).GetType() }
         return state.symbols.OptionalType(UInt32(PayloadWord(1)))
     }
-    func GetMethodType(): FuncType { Operand(0).AsFunction().getOrThrow().GetFuncType().getOrThrow() }
+    func GetMethodType(): ArenaTypeRef { Operand(0).AsFunction().getOrThrow().GetFuncType().getOrThrow() }
     func GetMethodName(): String {
         let name = Operand(0).AsFunction().getOrThrow().GetSrcCodeIdentifier()
         let strategy = arenaOverflowStrategies[Int64(PayloadWord(2))]
@@ -161,7 +161,7 @@ public struct ArenaExpr <: Equatable<ArenaExpr> {
         return IsCalleeStructInstanceMethod() && (Operand(0).TestAttr(Attribute.MUT) ||
             Operand(0).AsFunction().getOrThrow().IsConstructor())
     }
-    func GetOuterType(builder: CHIRBuilder): Type {
+    func GetOuterType(builder: ArenaCGDeclarations): ArenaTypeRef {
         var receiver = GetThisType(fromObj: false)
         if (!IsApply()) {
             let ty = receiver.getOrThrow().StripAllRefs()
@@ -174,7 +174,7 @@ public struct ArenaExpr <: Equatable<ArenaExpr> {
     public func IsSuperCall(): Bool { Kind() == ExprKind.APPLY && PayloadWord(2) != 0 }
     func GetIntrinsicKind(): IntrinsicKind { ArenaIntrinsicKind(UInt16(PayloadWord(1))) }
     func GetOverflowStrategy(): OverflowStrategy { arenaOverflowStrategies[Int64(PayloadWord(0))] }
-    func GetExecuteClosure(): Option<Function> {
+    func GetExecuteClosure(): Option<ArenaFunction> {
         let fn = UInt32(PayloadWord(0))
         if (fn == ARENA_INVALID_ID) { return None }
         return state.symbols.FunctionReference(fn, UInt32(PayloadWord(1)))

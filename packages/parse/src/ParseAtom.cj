@@ -4,18 +4,18 @@ import std.collection.*
 import cjcj::ast.{VisitAction, Walker}
 import cjcj::basic.{SplitLines, StringConvertor}
 
-extend ParserImpl {
-    public func SeeingLiteral(): Bool {
+extend Parser {
+    func SeeingLiteral(): Bool {
         return SeeingAny([TokenKind.INTEGER_LITERAL, TokenKind.RUNE_BYTE_LITERAL, TokenKind.BOOL_LITERAL,
             TokenKind.STRING_LITERAL, TokenKind.JSTRING_LITERAL, TokenKind.MULTILINE_STRING,
             TokenKind.MULTILINE_RAW_STRING, TokenKind.RUNE_LITERAL, TokenKind.FLOAT_LITERAL, TokenKind.UNIT_LITERAL])
     }
 
-    public func ParseAtom(): Expr {
+    func ParseAtom(): Expr {
         return ParseAtom(ExprKind.ALL)
     }
 
-    public func LookupExprHandler(kind: TokenKind): Option<() -> Expr> {
+    func LookupExprHandler(kind: TokenKind): Option<() -> Expr> {
         return match (kind) {
             case TokenKind.LPAREN => Some({ => ParseLeftParenExpr() })
             case TokenKind.LSQUARE => Some({ => ParseArrayLitExpr() })
@@ -45,7 +45,7 @@ extend ParserImpl {
         }
     }
 
-    public func ParseAtom(ek: ExprKind): Expr {
+    func ParseAtom(ek: ExprKind): Expr {
         if (IsConditionExpr(ek) && Seeing(TokenKind.LPAREN)) {
             return ParseLeftParenExprInKind(ek)
         }
@@ -96,7 +96,7 @@ extend ParserImpl {
         return GetInvalidExprInAtom(PeekView().Begin())
     }
 
-    public func ParseBreakJumpExpr(): Expr {
+    func ParseBreakJumpExpr(): Expr {
         let token = PeekView()
         Next()
         let ret = JumpExpr()
@@ -106,7 +106,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseContinueJumpExpr(): Expr {
+    func ParseContinueJumpExpr(): Expr {
         let token = PeekView()
         Next()
         let ret = JumpExpr()
@@ -116,7 +116,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func GetInvalidExprInAtom(pos: Position): Expr {
+    func GetInvalidExprInAtom(pos: Position): Expr {
         let ret = InvalidExpr(pos)
         ret.isBroken = true
         if (chainedAST.isEmpty()) {
@@ -143,7 +143,7 @@ extend ParserImpl {
         return lit
     }
 
-    public func ParseLitConst(): Expr {
+    func ParseLitConst(): Expr {
         let token = Peek()
         let kind = if (token.kind == TokenKind.INTEGER_LITERAL) {
             LitConstKind.INTEGER
@@ -184,7 +184,7 @@ extend ParserImpl {
         return lit
     }
 
-    public func ParseNegativeLiteral(): Expr {
+    func ParseNegativeLiteral(): Expr {
         let subToken = ExpectView(TokenKind.SUB, "expected '-'")
         let literalToken = Peek()
         if (literalToken.kind != TokenKind.INTEGER_LITERAL && literalToken.kind != TokenKind.FLOAT_LITERAL &&
@@ -205,7 +205,7 @@ extend ParserImpl {
         return LitConstExpr(kind, token)
     }
 
-    public func ProcessStringInterpolation(token: Token, kind: LitConstKind): Expr {
+    func ProcessStringInterpolation(token: Token, kind: LitConstKind): Expr {
         let parts = lexer.GetStrParts(token)
         let lit = NormalizeLitConst(LitConstExpr(kind, token), token)
         if (token.kind == TokenKind.MULTILINE_STRING) {
@@ -242,7 +242,7 @@ extend ParserImpl {
         return lit
     }
 
-    public func ParseInterpolationExpr(part: StringPart): Expr {
+    func ParseInterpolationExpr(part: StringPart): Expr {
         let ret = InterpolationExpr()
         try (cs = ChainScope(this, ret)) {
             ret.begin = part.begin
@@ -295,7 +295,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseTypeConvExpr(): Expr {
+    func ParseTypeConvExpr(): Expr {
         let token = PeekView()
         let ret = TypeConvExpr()
         let primitive = PrimitiveType(token.Value(), token.Begin(), token.End())
@@ -326,7 +326,7 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseVArrayExpr(): Expr {
+    func ParseVArrayExpr(): Expr {
         let ret = ArrayExpr()
         try (cs = ChainScope(this, ret)) {
             ret.begin = PeekView().Begin()
@@ -363,18 +363,18 @@ extend ParserImpl {
         return ret
     }
 
-    public func ParseRefExpr(): RefExpr {
+    func ParseRefExpr(): RefExpr {
         return ParseRefExpr(ExprKind.ALL)
     }
 
-    public func ParseThisOrSuper(): RefExpr {
+    func ParseThisOrSuper(): RefExpr {
         let token = PeekView()
         let identifier = ParseIdentifierFromToken(token)
         Next()
         return RefExpr(identifier)
     }
 
-    public func ParseRefExpr(ek: ExprKind): RefExpr {
+    func ParseRefExpr(ek: ExprKind): RefExpr {
         let begin = PeekView().Begin()
         let id = ParseIdentifierFromToken(PeekView())
         Next()
@@ -404,11 +404,11 @@ extend ParserImpl {
         return expr
     }
 
-    public func ParseTypeArguments(): (Bool, ArrayList<Type>) {
+    func ParseTypeArguments(): (Bool, ArrayList<Type>) {
         return ParseTypeArguments(ExprKind.UNKNOWN_EXPR)
     }
 
-    public func ParseTypeArguments(ek: ExprKind): (Bool, ArrayList<Type>) {
+    func ParseTypeArguments(ek: ExprKind): (Bool, ArrayList<Type>) {
         let out = ArrayList<Type>()
         let leftAnglePos = lastView.Begin()
         if (Skip(TokenKind.GT)) {
@@ -457,11 +457,11 @@ extend ParserImpl {
         return (true, out)
     }
 
-    public func ParseLeftParenExpr(): Expr {
+    func ParseLeftParenExpr(): Expr {
         return ParseLeftParenExprInKind(ExprKind.ALL)
     }
 
-    public func ParseTupleLitForParenExpr(leftParenPos: Position): TupleLit {
+    func ParseTupleLitForParenExpr(leftParenPos: Position): TupleLit {
         let refExprs = ArrayList<RefExpr>()
         let commaPosVector = ArrayList<Position>()
         do {
@@ -497,7 +497,7 @@ extend ParserImpl {
         return tupleLit
     }
 
-    public func ParseTupleLitForParenExprComma(leftParenPos: Position, expr: Expr): TupleLit {
+    func ParseTupleLitForParenExprComma(leftParenPos: Position, expr: Expr): TupleLit {
         let tupleLit = TupleLit()
         tupleLit.children.add(expr)
         while (Skip(TokenKind.COMMA)) {
@@ -518,7 +518,7 @@ extend ParserImpl {
         return tupleLit
     }
 
-    public func ParseLeftParenExprInKind(ek: ExprKind): Expr {
+    func ParseLeftParenExprInKind(ek: ExprKind): Expr {
         let left = ExpectView(TokenKind.LPAREN, "expected '('")
         if (Skip(TokenKind.RPAREN)) {
             return LitConstExpr(LitConstKind.UNIT, Token(TokenKind.UNIT_LITERAL, "()", left.Begin(), lastView.End()))
@@ -554,7 +554,7 @@ extend ParserImpl {
         return paren
     }
 
-    public func ParseArrayLitExpr(): Expr {
+    func ParseArrayLitExpr(): Expr {
         let array = ArrayLit()
         array.leftSquarePos = ExpectView(TokenKind.LSQUARE, "expected '['").Begin()
         array.begin = array.leftSquarePos

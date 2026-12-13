@@ -40,6 +40,13 @@ public class ArenaCGDeclarations {
         return types.TypeAuxiliary(id, index)
     }
 
+    func IsDynamic(id: ChirTypeId): Bool {
+        let row = TypeRow(id)
+        if (row.typeKind == TypeKind.TYPE_GENERIC || row.typeKind == TypeKind.TYPE_THIS) { return true }
+        for (i in 0..row.argLen) { if (IsDynamic(Argument(id, i))) { return true } }
+        return false
+    }
+
     public func DefinitionOf(id: ChirTypeId): DefSlot {
         types.ReadDefinition(TypeRow(id).defId)
     }
@@ -325,6 +332,7 @@ class ArenaCGTypeUse {
     }
 
     func IsDynamic(): Bool {
+        if (cacheable) { return decls.IsDynamic(id) }
         if (kind == TypeKind.TYPE_GENERIC || kind == TypeKind.TYPE_THIS) { return true }
         for (i in 0..row.argLen) { if (Arg(i).IsDynamic()) { return true } }
         return false
@@ -347,7 +355,7 @@ class ArenaCGTypeUse {
         return (if (kind == TypeKind.TYPE_FUNC) { "CFunc" } else { TypeKindName(kind) }) + ".tt"
     }
 
-    private func QualifiedIdentifier(def: DefSlot): String {
+    func QualifiedIdentifier(def: DefSlot): String {
         let source = decls.Name(def.sourceName)
         if (source.isEmpty() || (ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.PRIVATE) &&
             decls.pkg.DefinitionLinkTypeInfo(row.defId) == BasicLinkage.INTERNAL)) { return NominalIdentifier(def) }

@@ -83,7 +83,7 @@ Goal-2 使用同箱同窗、fresh target、相同 workload 与固定核域比较
 | 构型 | 中位 wall | selfhost/official |
 |---|---:|---:|
 | 官方 C++ | 10.71 s | 1.00x |
-| selfhost + `--cjcj-optimization` | 45.87 s | **4.28x** |
+| selfhost + 当时的可选优化 | 45.87 s | **4.28x** |
 | selfhost 默认模式 | 45.95 s | **4.29x** |
 
 旗开与旗关只差 0.17%，该轮不把差异解释为稳定收益。当前性能优化继续沿两条合法路径：

@@ -1,7 +1,6 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.{CHIRBuilder, CHIRContext, ChirArenaPackage, LocalLoweringTargetChecker, ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.GlobalOptions
 import std.collection.{ArrayList, HashMap}
@@ -10,16 +9,19 @@ import std.process.executeWithOutput
 import std.unittest.*
 import std.unittest.testmacro.*
 
+import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, ChirArenaPackage,
+    LocalLoweringTargetChecker}
+
 @Test
 class CGPkgContextTest {
     @TestCase
     func arenaEmissionsTrace(): Unit {
         let childKey = "CJCJ_TEST_CHECK_ARENA_EMISSIONS"
         if (getVariable(childKey) == Some("1")) {
-            let chir = CHIRContext()
-            let pkg = CHIRBuilder(chir).CreatePackage("trace_test")
+            let chir = CGFixture("trace_test")
+            let pkg = chir.pkg
             let diag = DiagnosticEngine()
-            let context = TestCodeGenContext(CHIRData(chir, pkg), GlobalOptions(), false, diag, arenaPackage: Some(ChirArenaPackage.BuildFromLegacyPackage(pkg)))
+            let context = TestCodeGenContext(FrozenPackage(pkg), GlobalOptions(), false, diag)
             context.CheckArenaEmissions()
             return
         }
@@ -40,24 +42,21 @@ class CGPkgContextTest {
     }
 }
 
-func TestCodeGenContext(data: CHIRData, options: GlobalOptions, incremental: Bool, diag: DiagnosticEngine,
-    arenaPackage!: Option<ChirArenaPackage> = None,
+func TestCodeGenContext(arena: ChirArenaPackage, options: GlobalOptions, incremental: Bool, diag: DiagnosticEngine,
     localLoweringChecker!: Option<LocalLoweringTargetChecker> = None): CGPkgContext {
-    let arena = arenaPackage ?? ChirArenaPackage.BuildFromLegacyPackage(data.GetCurrentCHIRPackage())
     let heap = ArenaNoHeapAllocChecker(diag)
     let barrier = ArenaNoWriteBarrierRecChecker(diag)
     heap.RunOnPackage(arena)
     barrier.RunOnPackage(arena)
-    return CGPkgContext(data, options, incremental, arena, heap, barrier, CachedMangleMap(),
+    return CGPkgContext(options, incremental, arena, heap, barrier, CachedMangleMap(),
         localLoweringChecker: localLoweringChecker)
 }
 
-func TestGenPackageModules(data: CHIRData, options: GlobalOptions, incremental: Bool, diag: DiagnosticEngine,
-    arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<LLVMModuleHandle> {
-    let arena = arenaPackage ?? ChirArenaPackage.BuildFromLegacyPackage(data.GetCurrentCHIRPackage())
+func TestGenPackageModules(arena: ChirArenaPackage, options: GlobalOptions, incremental: Bool,
+    diag: DiagnosticEngine): ArrayList<LLVMModuleHandle> {
     let heap = ArenaNoHeapAllocChecker(diag)
     let barrier = ArenaNoWriteBarrierRecChecker(diag)
     heap.RunOnPackage(arena)
     barrier.RunOnPackage(arena)
-    return GenPackageModules(data, options, incremental, arena, heap, barrier)
+    return GenPackageModules(options, incremental, arena, heap, barrier)
 }

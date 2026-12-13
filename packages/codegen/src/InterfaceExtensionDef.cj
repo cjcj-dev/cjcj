@@ -1,21 +1,8 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
 import std.sort.*
-import cjcj::chir.Attribute
-import cjcj::chir.BuiltinType
-import cjcj::chir.CHIRBuilder
-import cjcj::chir.ClassDef
-import cjcj::chir.ClassType
-import cjcj::chir.CustomType
-import cjcj::chir.CustomTypeDef
-import cjcj::chir.ExtendDef
-import cjcj::chir.GenericType
-import cjcj::chir.IsAutoEnvClass
-import cjcj::chir.ReplaceRawGenericArgType
-import cjcj::chir.Type
-import cjcj::chir.{ArenaSpan, ARENA_INVALID_ID, Function}
-import cjcj::chir.GetTypeQualifiedName
 import cjcj::utils.CJC_ASSERT
 
 private let EXTENSION_DEFS_NAME: String = "NonExternalExtensionDefs"
@@ -32,52 +19,23 @@ public func GenerateInterfaceExtensionDefs(cgMod: CGModule): Unit {
     EmitExternalExtensionDefsTable(cgMod)
 }
 
-public func RedefineTypeInfosForCustomDefs(cgMod: CGModule): Unit {
-    for (def in cgMod.GetCGContext().GetSubCHIRPackage().chirCustomDefs) {
-        if (!IsCurrentPackageDef(cgMod, def)) {
-            continue
-        }
-        if (def.IsExtend()) {
-            continue
-        }
-        if (def.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
-            continue
-        }
-        if (let Some(classDef) <- (def as ClassDef)) {
-            if (IsCoreObjectDef(classDef) || IsClosureConversionEnvClass(classDef)) {
-                continue
-            }
-        }
-        if (let Some(ty) <- def.GetType()) {
-            if (ty.IsGenericRelated()) {
-                continue
-            }
-            RedefineTypeInfoGlobal(cgMod, ty)
-        }
-    }
-}
-
-private func IsCurrentPackageDef(cgMod: CGModule, def: CustomTypeDef): Bool {
-    return def.GetPackageName() == cgMod.GetCGContext().GetCurrentPkgName()
-}
-
-private func ShouldCollectExtensionDef(cgMod: CGModule, def: CustomTypeDef): Bool {
+private func ShouldCollectExtensionDef(cgMod: CGModule, def: ArenaDefinition): Bool {
     let _ = cgMod
-    if (let Some(classDef) <- (def as ClassDef)) {
-        return !IsCoreObjectDef(classDef) && !IsClosureConversionEnvClass(classDef)
+    if (let Some(classDef) <- (def.AsClassDef())) {
+        return !IsCoreObjectDef(classDef) && !classDef.decls.pkg.IsAutoEnvClass(classDef.id)
     }
-    if (let Some(extendDef) <- (def as ExtendDef)) {
+    if (let Some(extendDef) <- (def.AsExtendDef())) {
         return ShouldCollectExtendDef(extendDef)
     }
     return true
 }
 
-private func ShouldCollectExtendDef(extendDef: ExtendDef): Bool {
+private func ShouldCollectExtendDef(extendDef: ArenaDefinition): Bool {
     if (let Some(extendedType) <- extendDef.GetExtendedType()) {
         if (!extendedType.IsNominal()) {
             return true
         }
-        if (let Some(customTy) <- (extendedType as CustomType)) {
+        if (let Some(customTy) <- (extendedType.AsCustomType())) {
             return customTy.GetCustomTypeDef().TestAttr(Attribute.IMPORTED)
         }
     }
@@ -96,40 +54,40 @@ private class InnerTiInfo {
 
 private class CGExtensionDef {
     private let cgMod: CGModule
-    private let symbols: ArenaCodeGenSymbols
-    private let chirDef: CustomTypeDef
-    private let targetType: Type
+    private let symbols: ArenaCGDeclarations
+    private let chirDef: ArenaDefinition
+    private let targetType: ArenaTypeRef
     private let isForExternalType: Bool
     private let typeMangle: String
     private var extendDefName: String = ""
     private var whereCondFn: LLVMValueRef = LLVMNullValue()
-    private let genericParamsMap: HashMap<Int64, (IRBuilder2) -> LLVMValueRef> =
-        HashMap<Int64, (IRBuilder2) -> LLVMValueRef>()
-    private let innerTypeMap: HashMap<Int64, InnerTiInfo> = HashMap<Int64, InnerTiInfo>()
-    private let gtAccessPathMap: HashMap<Int64, ArrayList<Int64>> = HashMap<Int64, ArrayList<Int64>>()
+    private let genericParamsMap: HashMap<ChirTypeId, (IRBuilder2) -> LLVMValueRef> =
+        HashMap<ChirTypeId, (IRBuilder2) -> LLVMValueRef>()
+    private let innerTypeMap: HashMap<ChirTypeId, InnerTiInfo> = HashMap<ChirTypeId, InnerTiInfo>()
+    private let gtAccessPathMap: HashMap<ChirTypeId, ArrayList<Int64>> = HashMap<ChirTypeId, ArrayList<Int64>>()
     private let generatedGenerics: HashMap<String, ArrayList<LLVMValueRef>> =
         HashMap<String, ArrayList<LLVMValueRef>>()
-    private let pendingUpperBoundChecks = ArrayList<(LLVMValueRef, Type)>()
+    private let pendingUpperBoundChecks = ArrayList<(LLVMValueRef, ArenaTypeRef)>()
     private let extendInterfaces: ArrayList<MTableInterfaceInfo> = ArrayList<MTableInterfaceInfo>()
 
-    public init(cgMod: CGModule, chirDef: CustomTypeDef) {
+    public init(cgMod: CGModule, chirDef: ArenaDefinition) {
         this.cgMod = cgMod
-        symbols = cgMod.GetCGContext().GetCGPkgContext().arenaSymbols
+        symbols = cgMod.GetCGContext().GetCGPkgContext().arenaDeclarations
         this.chirDef = chirDef
         targetType = RequireExtensionTargetType(chirDef)
         isForExternalType = IsExternalDefinedType(targetType)
-        typeMangle = GetTypeQualifiedName(targetType)
+        typeMangle = ArenaQualifiedName(targetType)
     }
 
     public func Emit(): (Int64, ArrayList<MTableInterfaceInfo>) {
         var extensionDefsNum: Int64 = 0
         if (!chirDef.TestAttr(Attribute.IMPORTED) && !chirDef.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
             CollectGenericParamIndicesMap()
-            let orderedInheritedTypes = ArrayList<ClassType>()
-            if (let Some(classDef) <- (chirDef as ClassDef)) {
+            let orderedInheritedTypes = ArrayList<ArenaTypeRef>()
+            if (let Some(classDef) <- (chirDef.AsClassDef())) {
                 orderedInheritedTypes.add(RequireClassType(classDef))
             }
-            GetOrderedParentTypesRecusively(chirDef, orderedInheritedTypes, cgMod.GetCGContext().GetCHIRBuilder())
+            GetOrderedParentTypesRecusively(chirDef, orderedInheritedTypes, cgMod.GetCGContext().declarations)
             for (inheritedType in orderedInheritedTypes) {
                 if (inheritedType.IsAny()) {
                     continue
@@ -155,27 +113,27 @@ private class CGExtensionDef {
             CJC_ASSERT(totalExtensionDefsNum >= extensionDefsNum)
             let startIdxOfNonExternalExtensionDef = totalExtensionDefsNum - extensionDefsNum
             let targetDefType = if (targetType.IsNominal()) {
-                (targetType as CustomType).getOrThrow().GetCustomTypeDef().GetType().getOrThrow()
+                targetType.GetCustomTypeDef().GetType().getOrThrow()
             } else {
                 targetType
             }
             cgMod.RegisterExtensionDefStart(targetDefType, startIdxOfNonExternalExtensionDef)
             cgMod.RegisterExtensionDefInterfaces(targetDefType, extendInterfaces)
-            if (let Some(customTy) <- (targetDefType as CustomType)) {
-                RefreshSourceGenericTypeTemplateInitializer(cgMod, customTy)
+            if (let Some(customTy) <- (targetDefType.AsCustomType()) && customTy.GetCustomTypeDef().IsGenericDef()) {
+                cgMod.GetArenaLLVMDeclarations().RequestTypeTemplate(cgMod.ArenaTypeId(targetDefType))
             }
         }
         return (extensionDefsNum, extendInterfaces)
     }
 
-    private func CreateExtensionDefForType(inheritedType: ClassType): Bool {
-        let methods = symbols.VirtualMethods(chirDef, inheritedType)
+    private func CreateExtensionDefForType(inheritedType: ArenaTypeRef): Bool {
+        let methods = symbols.VirtualMethods(chirDef.id, inheritedType.id)
         let funcTableSize = methods.len
         if (funcTableSize == 0 && inheritedType.GetClassDef().IsInterface() &&
             inheritedType == targetType) {
             return false
         }
-        extendDefName = typeMangle + "_ed_" + GetTypeQualifiedName(inheritedType)
+        extendDefName = typeMangle + "_ed_" + ArenaQualifiedName(inheritedType)
         let content = GetEmptyExtensionDefContent(cgMod, targetType)
         let iFn = GenerateInterfaceFn(inheritedType)
         content[5] = iFn[0]
@@ -185,7 +143,7 @@ private class CGExtensionDef {
         content[2] = unsafe {
             LLVMConstInt(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw),
                 ExtensionDefFlag(targetType, inheritedType,
-                    IsDirectSuperTypeOf(inheritedType, targetType, cgMod.GetCGContext().GetCHIRBuilder())), 0)
+                    IsDirectSuperTypeOf(inheritedType, targetType, cgMod.GetCGContext().declarations)), 0)
         }
         content[6] = GenerateWhereConditionFn()
         content[7] = GenerateFuncTableForType(methods)
@@ -195,14 +153,14 @@ private class CGExtensionDef {
         return CreateExtensionDefForType(cgMod, extendDefName, content, inheritedType, isForExternalType)
     }
 
-    private func GenerateInterfaceFn(inheritedType: ClassType): (LLVMValueRef, Bool) {
+    private func GenerateInterfaceFn(inheritedType: ArenaTypeRef): (LLVMValueRef, Bool) {
         CJC_ASSERT(!inheritedType.IsGeneric())
         let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
-        if (!CGType.GetOrCreate(cgMod, inheritedType).IsDynamicGI()) {
+        if (!cgMod.GetArenaCGType(inheritedType).IsDynamicGI()) {
             return (TypeInfoAsI8Ptr(cgMod, inheritedType, i8PtrTy), true)
         }
         let context = cgMod.GetLLVMContext().raw
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let params = ArrayList<LLVMTypeRef>()
         params.add(unsafe { LLVMInt32TypeInContext(context) })
         params.add(unsafe { LLVMPointerType(typeInfoPtrType, 0u32) })
@@ -216,7 +174,7 @@ private class CGExtensionDef {
             let entry = IRBuilder2(cgMod)
             let block = entry.CreateEntryBasicBlock(fn, "entry")
             entry.SetInsertPoint(block)
-            innerTypeMap[targetType.objectId] = InnerTiInfo(unsafe { LLVMGetParam(fn, 1u32) }, false)
+            innerTypeMap[targetType.id] = InnerTiInfo(unsafe { LLVMGetParam(fn, 1u32) }, false)
             let ti = entry.CreateTypeInfo(inheritedType.StripAllRefs(), genericParamsMap, canChangeBB: false)
             innerTypeMap.clear()
             entry.CreateRet(entry.CreateBitCast(ti, i8PtrTy))
@@ -230,11 +188,11 @@ private class CGExtensionDef {
             return whereCondFn
         }
         let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
-        if (!CGType.GetOrCreate(cgMod, targetType).IsDynamicGI() || !NeedGenerateFnForGenericType()) {
+        if (!cgMod.GetArenaCGType(targetType).IsDynamicGI() || !NeedGenerateFnForGenericType()) {
             return unsafe { LLVMConstNull(i8PtrTy) }
         }
         let context = cgMod.GetLLVMContext().raw
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let params = ArrayList<LLVMTypeRef>()
         params.add(unsafe { LLVMInt32TypeInContext(context) })
         params.add(unsafe { LLVMPointerType(typeInfoPtrType, 0u32) })
@@ -249,7 +207,7 @@ private class CGExtensionDef {
             let block = entry.CreateEntryBasicBlock(fn, "entry")
             entry.SetInsertPoint(block)
             let typeInfos = unsafe { LLVMGetParam(fn, 1u32) }
-            innerTypeMap[targetType.objectId] = InnerTiInfo(typeInfos, false)
+            innerTypeMap[targetType.id] = InnerTiInfo(typeInfos, false)
             var retVal = CreateCompareArgs(entry, typeInfos, targetType.GetTypeArgs(), prefix: "")
             // A bound can use parameters nested in later arguments. Their
             // type argument arrays are valid only after all template checks.
@@ -269,7 +227,7 @@ private class CGExtensionDef {
     }
 
     private func NeedGenerateFnForGenericType(): Bool {
-        let genericTypes = ArrayList<Type>()
+        let genericTypes = ArrayList<ArenaTypeRef>()
         for (gt in chirDef.GetGenericTypeParams()) {
             if (!gt.GetUpperBounds().isEmpty()) {
                 return true
@@ -287,18 +245,18 @@ private class CGExtensionDef {
             !IsSameTypeArgs(genericTypes, targetType.GetTypeArgs())
     }
 
-    private func CreateTypeComparison(irBuilder: IRBuilder2, typeInfo: LLVMValueRef, staticType: Type,
+    private func CreateTypeComparison(irBuilder: IRBuilder2, typeInfo: LLVMValueRef, staticType: ArenaTypeRef,
         prefix: String): LLVMValueRef {
         let derefType = DeRef(staticType)
-        let cgType = CGType.GetOrCreate(cgMod, derefType)
+        let cgType = cgMod.GetArenaCGType(derefType)
         if (cgType.IsConcrete()) {
-            return irBuilder.CreateICmp(LLVMIntPredicate.EQ, typeInfo, cgType.GetOrCreateTypeInfo())
+            return irBuilder.CreateICmp(LLVMIntPredicate.EQ, typeInfo, cgType.GetTypeInfo())
         }
         if (cgType.IsStaticGI()) {
-            return irBuilder.CallIntrinsicIsTypeEqualTo(ArrayList<LLVMValueRef>([typeInfo, cgType.GetOrCreateTypeInfo()]))
+            return irBuilder.CallIntrinsicIsTypeEqualTo(ArrayList<LLVMValueRef>([typeInfo, cgType.GetTypeInfo()]))
         }
         if (staticType.IsGeneric()) {
-            let gt = (staticType as GenericType).getOrThrow()
+            let gt = staticType
             let gtName = gt.ToString()
             if (!generatedGenerics.contains(gtName)) {
                 generatedGenerics[gtName] = ArrayList<LLVMValueRef>()
@@ -312,7 +270,7 @@ private class CGExtensionDef {
             }
             return irBuilder.GetTrue()
         }
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
         let realTypeTemplatePtr = irBuilder.CreateStructGEP(typeInfoType, typeInfo, UInt32(TypeInfoLayout.sourceGenericIndex))
         let realTypeTemplate = irBuilder.CreateLoad(i8PtrType, realTypeTemplatePtr, name: prefix + "_tt")
@@ -321,15 +279,15 @@ private class CGExtensionDef {
         // The argument array is only valid on the matching template edge.
         let typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, typeInfo, UInt32(TypeInfoLayout.typeArgsIndex))
         let typeInfosRaw = irBuilder.CreateLoad(i8PtrType, typeInfosPtr)
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let typeInfos = irBuilder.CreateBitCast(typeInfosRaw, unsafe { LLVMPointerType(typeInfoPtrType, 0u32) })
         return CreateCompareArgs(irBuilder, typeInfos, derefType.GetTypeArgs(), prefix: prefix)
     }
 
-    private func CreateCompareArgs(irBuilder: IRBuilder2, typeInfos: LLVMValueRef, typeArgs: ArrayList<Type>,
+    private func CreateCompareArgs(irBuilder: IRBuilder2, typeInfos: LLVMValueRef, typeArgs: ArrayList<ArenaTypeRef>,
         prefix!: String = ""): LLVMValueRef {
         CJC_ASSERT(!typeArgs.isEmpty())
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         var retVal = LLVMNullValue()
         var idx: Int64 = 0
         while (idx < typeArgs.size) {
@@ -340,7 +298,7 @@ private class CGExtensionDef {
             let tiPtr = irBuilder.CreateConstGEP1_32(typeInfoPtrType, typeInfos, UInt32(idx))
             let ti = irBuilder.CreateLoad(typeInfoPtrType, tiPtr, name: idx.toString() + "ti")
             let chirType = typeArgs[idx]
-            innerTypeMap[chirType.objectId] = InnerTiInfo(ti, true)
+            innerTypeMap[chirType.id] = InnerTiInfo(ti, true)
             retVal = CreateTypeComparison(irBuilder, ti, chirType, idxStr)
             idx++
         }
@@ -388,7 +346,7 @@ private class CGExtensionDef {
         return newRet
     }
 
-    private func FoundGenericTypeAndCollectPath(srcType: Type, gt: GenericType, path: ArrayList<Int64>): Bool {
+    private func FoundGenericTypeAndCollectPath(srcType: ArenaTypeRef, gt: ArenaTypeRef, path: ArrayList<Int64>): Bool {
         if (srcType == gt) {
             return true
         }
@@ -405,10 +363,10 @@ private class CGExtensionDef {
         return false
     }
 
-    private func GetTypeInfoWithPath(irBuilder: IRBuilder2, chirTy: Type, entryTypeArgs: LLVMValueRef,
-        remainPath: ArrayList<Int64>, innerTypeMap: HashMap<Int64, InnerTiInfo>): LLVMValueRef {
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(irBuilder.GetLLVMContext())
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(irBuilder.GetLLVMContext())
+    private func GetTypeInfoWithPath(irBuilder: IRBuilder2, chirTy: ArenaTypeRef, entryTypeArgs: LLVMValueRef,
+        remainPath: ArrayList<Int64>, innerTypeMap: HashMap<ChirTypeId, InnerTiInfo>): LLVMValueRef {
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(irBuilder.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(irBuilder.GetLLVMContext())
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
         var curType = chirTy
         var typeArgs = entryTypeArgs
@@ -420,7 +378,7 @@ private class CGExtensionDef {
             let curTiPtr = irBuilder.CreateGEP(typeInfoPtrType, typeArgs, indices)
             let curTi = irBuilder.CreateLoad(typeInfoPtrType, curTiPtr)
             curType = DeRef(curType).GetTypeArgs()[idx]
-            innerTypeMap[curType.objectId] = InnerTiInfo(curTi, true)
+            innerTypeMap[curType.id] = InnerTiInfo(curTi, true)
             if (pathIdx + 1 < remainPath.size) {
                 let typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, curTi, UInt32(TypeInfoLayout.typeArgsIndex))
                 let typeInfosRaw = irBuilder.CreateLoad(i8PtrType, typeInfosPtr)
@@ -428,12 +386,12 @@ private class CGExtensionDef {
             }
             pathIdx++
         }
-        return innerTypeMap[curType.objectId].value
+        return innerTypeMap[curType.id].value
     }
 
-    private func GetTypeInfoOfGeneric(irBuilder: IRBuilder2, gt: GenericType): LLVMValueRef {
-        let accessPath = gtAccessPathMap[gt.objectId]
-        let candidateTypes = ArrayList<Type>()
+    private func GetTypeInfoOfGeneric(irBuilder: IRBuilder2, gt: ArenaTypeRef): LLVMValueRef {
+        let accessPath = gtAccessPathMap[gt.id]
+        let candidateTypes = ArrayList<ArenaTypeRef>()
         let candidateStarts = ArrayList<Int64>()
         var currentType = targetType
         candidateTypes.add(currentType)
@@ -449,8 +407,8 @@ private class CGExtensionDef {
         var candidateIdx = candidateTypes.size - 1
         while (candidateIdx >= 0) {
             let typeArg = candidateTypes[candidateIdx]
-            if (innerTypeMap.contains(typeArg.objectId)) {
-                let found = innerTypeMap[typeArg.objectId]
+            if (innerTypeMap.contains(typeArg.id)) {
+                let found = innerTypeMap[typeArg.id]
                 let typeArgs = if (found.isTypeInfo) {
                     irBuilder.GetTypeArgsFromTypeInfo(found.value)
                 } else {
@@ -475,14 +433,14 @@ private class CGExtensionDef {
             if (!FoundGenericTypeAndCollectPath(targetType, gt, path)) {
                 throw IllegalStateException("generic type of extend def is not found in target type")
             }
-            gtAccessPathMap[gt.objectId] = path
+            gtAccessPathMap[gt.id] = path
         }
         for (gt2 in chirDef.GetGenericTypeParams()) {
-            genericParamsMap[gt2.objectId] = { irBuilder: IRBuilder2 => GetTypeInfoOfGeneric(irBuilder, gt2) }
+            genericParamsMap[gt2.id] = { irBuilder: IRBuilder2 => GetTypeInfoOfGeneric(irBuilder, gt2) }
         }
     }
 
-    private func GenerateOuterTi(method: Function, parentType: Type): LLVMValueRef {
+    private func GenerateOuterTi(method: ArenaFunction, parentType: ArenaTypeRef): LLVMValueRef {
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
         if (method.IsPureAbstract()) {
             return SentinelI8Ptr(cgMod, i8PtrType)
@@ -493,12 +451,12 @@ private class CGExtensionDef {
         return TypeInfoAsI8Ptr(cgMod, parentType, i8PtrType)
     }
 
-    private func GenerateOuterTiFn(method: Function, parentType: Type): LLVMValueRef {
+    private func GenerateOuterTiFn(method: ArenaFunction, parentType: ArenaTypeRef): LLVMValueRef {
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
         if (method.IsPureAbstract()) {
             return SentinelI8Ptr(cgMod, i8PtrType)
         }
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let params = ArrayList<LLVMTypeRef>()
         params.add(typeInfoPtrType)
         let fnType = BuildLLVMFunctionType(typeInfoPtrType, params)
@@ -511,7 +469,7 @@ private class CGExtensionDef {
             let entry = IRBuilder2(cgMod)
             let block = entry.CreateEntryBasicBlock(fn, "entry")
             entry.SetInsertPoint(block)
-            innerTypeMap[targetType.objectId] = InnerTiInfo(unsafe { LLVMGetParam(fn, 0u32) }, true)
+            innerTypeMap[targetType.id] = InnerTiInfo(unsafe { LLVMGetParam(fn, 0u32) }, true)
             let outerTi = entry.CreateTypeInfo(parentType, genericParamsMap,
                 canChangeBB: false)
             innerTypeMap.clear()
@@ -533,7 +491,7 @@ private class CGExtensionDef {
             let values = ArrayList<LLVMValueRef>()
             let outerTypes = ArrayList<LLVMValueRef>(Int64(funcTableSize))
             for (i in 0..funcTableSize) {
-                let slot = symbols.VirtualMethod(methods, i)
+                let slot = symbols.VirtualMethodAt(methods, i)
                 let method = symbols.FunctionReference(slot.implementation, ARENA_INVALID_ID)
                 if (!method.IsPureAbstract()) {
                     values.add(unsafe {
@@ -570,22 +528,14 @@ private func HandleShortcutBranch(irBuilder: IRBuilder2, condition: LLVMValueRef
     irBuilder.SetInsertPoint(blocks[0])
 }
 
-private func GetTargetType(cgMod: CGModule, chirTy: Type): LLVMValueRef {
+private func GetTargetType(cgMod: CGModule, chirTy: ArenaTypeRef): LLVMValueRef {
     let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
-    let cgType = CGType.GetOrCreate(cgMod, chirTy)
-    let res = if (cgType.IsDynamicGI()) {
-        if (let Some(customTy) <- (chirTy as CustomType)) {
-            CGType.GetOrCreate(cgMod, customTy.GetCustomTypeDef().GetType().getOrThrow()).GetOrCreateTypeTemplate()
-        } else {
-            cgType.GetOrCreateTypeTemplate()
-        }
-    } else {
-        cgType.GetOrCreateTypeInfo()
-    }
+    let cgType = cgMod.GetArenaCGType(chirTy)
+    let res = if (cgType.IsDynamicGI()) { cgType.GetTypeTemplate() } else { cgType.GetTypeInfo() }
     return unsafe { LLVMConstBitCast(res, i8PtrType) }
 }
 
-private func GetEmptyExtensionDefContent(cgMod: CGModule, targetType: Type): ArrayList<LLVMValueRef> {
+private func GetEmptyExtensionDefContent(cgMod: CGModule, targetType: ArenaTypeRef): ArrayList<LLVMValueRef> {
     let context = cgMod.GetLLVMContext().raw
     let i8Type = unsafe { LLVMInt8TypeInContext(context) }
     let i16Type = unsafe { LLVMInt16TypeInContext(context) }
@@ -594,7 +544,7 @@ private func GetEmptyExtensionDefContent(cgMod: CGModule, targetType: Type): Arr
     let defConstants = ArrayList<LLVMValueRef>()
     defConstants.add(unsafe {
         LLVMConstInt(i32Type,
-            if (CGType.GetOrCreate(cgMod, targetType).IsDynamicGI()) { UInt64(targetType.GetTypeArgs().size) } else { 0u64 },
+            if (cgMod.GetArenaCGType(targetType).IsDynamicGI()) { UInt64(targetType.GetTypeArgs().size) } else { 0u64 },
             0)
     })
     defConstants.add(unsafe { LLVMConstNull(i8Type) })
@@ -608,8 +558,8 @@ private func GetEmptyExtensionDefContent(cgMod: CGModule, targetType: Type): Arr
 }
 
 private func CreateExtensionDefForType(cgMod: CGModule, extensionDefName: String,
-    content: ArrayList<LLVMValueRef>, inheritedType: ClassType, isForExternalType: Bool): Bool {
-    let extensionDefType = CGType.GetOrCreateExtensionDefType(cgMod.GetLLVMContext())
+    content: ArrayList<LLVMValueRef>, inheritedType: ArenaTypeRef, isForExternalType: Bool): Bool {
+    let extensionDefType = ArenaCGType.GetOrCreateExtensionDefType(cgMod.GetLLVMContext())
     let extensionDef = GetOrInsertCodeGenGlobal(cgMod, extensionDefName, extensionDefType)
     CJC_ASSERT(!extensionDef.isNull())
     if (unsafe { LLVMIsDeclaration(extensionDef) } == 0) {
@@ -630,8 +580,8 @@ private func CreateExtensionDefForType(cgMod: CGModule, extensionDefName: String
     return true
 }
 
-private func GetOrderedParentTypesRecusively(classType: ClassType, parents: ArrayList<ClassType>,
-    builder: CHIRBuilder): Unit {
+private func GetOrderedParentTypesRecusively(classType: ArenaTypeRef, parents: ArrayList<ArenaTypeRef>,
+    builder: ArenaCGDeclarations): Unit {
     if (let Some(superClass) <- classType.GetSuperClassTy(builder: builder)) {
         let copied = parents.clone()
         parents.clear()
@@ -645,7 +595,7 @@ private func GetOrderedParentTypesRecusively(classType: ClassType, parents: Arra
     let res = classDef.GetType().getOrThrow().CalculateGenericTyMapping(classType)
     CJC_ASSERT(res[0])
     for (interfaceTy in classDef.GetImplementedInterfaceTys()) {
-        let instType = (ReplaceRawGenericArgType(interfaceTy, res[1], builder) as ClassType).getOrThrow()
+        let instType = (SubstituteArenaType(interfaceTy, res[1], builder))
         var found = false
         for (parentType in parents) {
             if (parentType == instType) {
@@ -661,9 +611,9 @@ private func GetOrderedParentTypesRecusively(classType: ClassType, parents: Arra
     }
 }
 
-private func GetOrderedParentTypesRecusively(def: CustomTypeDef, parents: ArrayList<ClassType>,
-    builder: CHIRBuilder): Unit {
-    if (let Some(classDef) <- (def as ClassDef)) {
+private func GetOrderedParentTypesRecusively(def: ArenaDefinition, parents: ArrayList<ArenaTypeRef>,
+    builder: ArenaCGDeclarations): Unit {
+    if (let Some(classDef) <- (def.AsClassDef())) {
         if (let Some(superClass) <- classDef.GetSuperClassTy()) {
             let copied = parents.clone()
             parents.clear()
@@ -693,7 +643,7 @@ private func GetOrderedParentTypesRecusively(def: CustomTypeDef, parents: ArrayL
     }
 }
 
-private func IsSameTypeArgs(left: ArrayList<Type>, right: ArrayList<Type>): Bool {
+private func IsSameTypeArgs(left: ArrayList<ArenaTypeRef>, right: ArrayList<ArenaTypeRef>): Bool {
     if (left.size != right.size) {
         return false
     }
@@ -707,21 +657,21 @@ private func IsSameTypeArgs(left: ArrayList<Type>, right: ArrayList<Type>): Bool
     return true
 }
 
-private func IsDirectSuperTypeOf(inheritedType: ClassType, targetType: Type, builder: CHIRBuilder): Bool {
+private func IsDirectSuperTypeOf(inheritedType: ArenaTypeRef, targetType: ArenaTypeRef, builder: ArenaCGDeclarations): Bool {
     let subType = targetType.StripAllRefs()
-    if (let Some(builtinTy) <- (subType as BuiltinType)) {
+    if (let Some(builtinTy) <- (subType.AsBuiltinType())) {
         for (superTy in builtinTy.GetSuperTypes(builder)) {
             if (superTy == inheritedType) {
                 return true
             }
         }
-    } else if (let Some(customTy) <- (subType as CustomType)) {
+    } else if (let Some(customTy) <- (subType.AsCustomType())) {
         for (superTy in customTy.GetImplementedInterfaceTys(builder)) {
             if (superTy == inheritedType) {
                 return true
             }
         }
-        if (let Some(classTy) <- (customTy as ClassType)) {
+        if (let Some(classTy) <- (customTy.AsClassType())) {
             if (let Some(superClassTy) <- classTy.GetSuperClassTy(builder: builder)) {
                 if (superClassTy == inheritedType) {
                     return true
@@ -732,7 +682,7 @@ private func IsDirectSuperTypeOf(inheritedType: ClassType, targetType: Type, bui
     return false
 }
 
-private func ExtensionDefFlag(targetType: Type, inheritedType: ClassType, direct: Bool): UInt64 {
+private func ExtensionDefFlag(targetType: ArenaTypeRef, inheritedType: ArenaTypeRef, direct: Bool): UInt64 {
     var flag: UInt64 = 0b00000001u64
     if (direct) {
         flag |= 0b10000000u64
@@ -743,7 +693,7 @@ private func ExtensionDefFlag(targetType: Type, inheritedType: ClassType, direct
     return flag
 }
 
-private func IsCoreObjectDef(def: CustomTypeDef): Bool {
+private func IsCoreObjectDef(def: ArenaDefinition): Bool {
     return def.GetPackageName() == "std.core" && def.GetSrcCodeIdentifier() == "Object"
 }
 
@@ -752,33 +702,28 @@ private func SentinelI8Ptr(cgMod: CGModule, i8PtrType: LLVMTypeRef): LLVMValueRe
     return unsafe { LLVMConstIntToPtr(LLVMConstInt(i64Type, 1u64, 0), i8PtrType) }
 }
 
-private func TypeInfoAsI8Ptr(cgMod: CGModule, ty: Type, i8PtrType: LLVMTypeRef): LLVMValueRef {
-    return unsafe { LLVMConstBitCast(CGType.GetOrCreate(cgMod, ty.StripAllRefs()).GetOrCreateTypeInfo(), i8PtrType) }
+private func TypeInfoAsI8Ptr(cgMod: CGModule, ty: ArenaTypeRef, i8PtrType: LLVMTypeRef): LLVMValueRef {
+    return unsafe { LLVMConstBitCast(cgMod.GetArenaCGType(ty.StripAllRefs()).GetTypeInfo(), i8PtrType) }
 }
 
-private func RequireClassType(def: ClassDef): ClassType {
+private func RequireClassType(def: ArenaDefinition): ArenaTypeRef {
     if (let Some(ty) <- def.GetType()) {
-        if (let Some(classTy) <- (ty as ClassType)) {
+        if (let Some(classTy) <- (ty.AsClassType())) {
             return classTy
         }
     }
     throw IllegalStateException("class-like def has no class type: " + def.GetIdentifier())
 }
 
-// Utils.cpp:1025 IsClosureConversionEnvClass(def) = def.Get<IsAutoEnvClass>().
-private func IsClosureConversionEnvClass(def: ClassDef): Bool {
-    return def.Get<IsAutoEnvClass, Bool>()
-}
-
-private func RequireCustomType(def: CustomTypeDef): Type {
+private func RequireCustomType(def: ArenaDefinition): ArenaTypeRef {
     if (let Some(ty) <- def.GetType()) {
         return ty
     }
     throw IllegalStateException("custom def has no type: " + def.GetIdentifier())
 }
 
-private func RequireExtensionTargetType(def: CustomTypeDef): Type {
-    if (let Some(extendDef) <- (def as ExtendDef)) {
+private func RequireExtensionTargetType(def: ArenaDefinition): ArenaTypeRef {
+    if (let Some(extendDef) <- (def.AsExtendDef())) {
         if (let Some(extendedType) <- extendDef.GetExtendedType()) {
             return extendedType
         }
@@ -786,8 +731,8 @@ private func RequireExtensionTargetType(def: CustomTypeDef): Type {
     return RequireCustomType(def)
 }
 
-private func TargetPackageName(targetType: Type): String {
-    if (let Some(customTy) <- (targetType.StripAllRefs() as CustomType)) {
+private func TargetPackageName(targetType: ArenaTypeRef): String {
+    if (let Some(customTy) <- (targetType.StripAllRefs().AsCustomType())) {
         return customTy.GetCustomTypeDef().GetPackageName()
     }
     return ""
@@ -826,7 +771,7 @@ private func EmitNonExternalExtensionDefsTable(cgMod: CGModule): Unit {
     if (defs.isEmpty()) {
         return
     }
-    let extensionDefPtrType = CGType.GetOrCreateExtensionDefPtrType(cgMod.GetLLVMContext())
+    let extensionDefPtrType = ArenaCGType.GetOrCreateExtensionDefPtrType(cgMod.GetLLVMContext())
     let values = ArrayList<LLVMValueRef>()
     for (def in defs) {
         values.add(def)
@@ -848,7 +793,7 @@ private func EmitExternalExtensionDefsTable(cgMod: CGModule): Unit {
     if (defs.isEmpty()) {
         return
     }
-    let extensionDefPtrType = CGType.GetOrCreateExtensionDefPtrType(cgMod.GetLLVMContext())
+    let extensionDefPtrType = ArenaCGType.GetOrCreateExtensionDefPtrType(cgMod.GetLLVMContext())
     let values = ArrayList<LLVMValueRef>()
     for (def in defs) {
         values.add(def)

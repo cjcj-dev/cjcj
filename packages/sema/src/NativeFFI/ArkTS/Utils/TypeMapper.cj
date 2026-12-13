@@ -39,10 +39,6 @@ public func ArkTSDeferredExternalTypeName(ty: Option<Ty>): String {
     return ""
 }
 
-public func IsArkTSPreparedInterface(decl: Decl): Bool {
-    return decl is InterfaceDecl && decl.TestAttr(Attribute.ARKTS_INTERFACE_WRAPPER)
-}
-
 public func IsArkTSInterfaceImpl(decl: Decl): Bool {
     return decl is ClassDecl && decl.TestAttr(Attribute.ARKTS_INTERFACE_WRAPPER)
 }

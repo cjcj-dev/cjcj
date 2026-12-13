@@ -222,7 +222,7 @@ private func IsReflectIntrinsicFunctionName(name: String): Bool {
         name == "CJ_MCC_NewAndInitEnumTupleObject"
 }
 
-private let intrinsicIDs = LLVMNameIDCache({ name, size => unsafe { LLVMLookupIntrinsicID(name, size) } })
+let intrinsicIDs = LLVMNameIDCache({ name, size => unsafe { LLVMLookupIntrinsicID(name, size) } })
 
 extend IRBuilder2 {
     private func ReportUnknownLLVMIntrinsic(intrinsicName: String): Nothing {
@@ -313,17 +313,17 @@ extend IRBuilder2 {
     }
 
     public func CallRuntimeIntrinsics(kind: IntrinsicKind, args: ArenaOperands,
-        resultType: Option<Type>): LLVMValueRef {
+        resultType: Option<ArenaTypeRef>): LLVMValueRef {
         return CallMappedIntrinsic(kind, args, resultType)
     }
 
     public func CallInteropIntrinsics(kind: IntrinsicKind, args: ArenaOperands,
-        resultType: Option<Type>): LLVMValueRef {
+        resultType: Option<ArenaTypeRef>): LLVMValueRef {
         return CallMappedIntrinsic(kind, args, resultType)
     }
 
-    public func CallSyncIntrinsics(kind: IntrinsicKind, args: ArenaOperands, typeArgs: ArrayList<Type>,
-        resultType: Option<Type>): LLVMValueRef {
+    public func CallSyncIntrinsics(kind: IntrinsicKind, args: ArenaOperands, typeArgs: ArrayList<ArenaTypeRef>,
+        resultType: Option<ArenaTypeRef>): LLVMValueRef {
         if (IsAtomicIntrinsicKind(kind)) {
             return CallAtomicIntrinsics(kind, MapIntrinsicArguments(args), typeArgs, resultType)
         }
@@ -331,12 +331,12 @@ extend IRBuilder2 {
     }
 
     public func CallStackTraceIntrinsic(kind: IntrinsicKind, args: ArenaOperands,
-        resultType: Option<Type>): LLVMValueRef {
+        resultType: Option<ArenaTypeRef>): LLVMValueRef {
         let parameters = MapIntrinsicArguments(args)
         if (kind == IntrinsicKind.FILL_IN_STACK_TRACE) {
             CJC_ASSERT(!parameters.isEmpty())
             let retTy = resultType.getOrThrow()
-            let uint64ArrayTy = (DeRef(retTy) as RawArrayType).getOrThrow()
+            let uint64ArrayTy = (DeRef(retTy))
             let funcArgs = RawValuesOfCGValues(parameters)
             let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
             funcArgs[0] = CreateBitCast(CreateTypeInfo(uint64ArrayTy), i8PtrTy)
@@ -346,7 +346,7 @@ extend IRBuilder2 {
         if (kind == IntrinsicKind.CANONICALIZE_STRING_BACKING) {
             CJC_ASSERT(!parameters.isEmpty())
             let retTy = resultType.getOrThrow()
-            let uint8ArrayTy = (DeRef(retTy) as RawArrayType).getOrThrow()
+            let uint8ArrayTy = (DeRef(retTy))
             let funcArgs = RawValuesOfCGValues(parameters)
             let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
             funcArgs.add(CreateBitCast(CreateTypeInfo(uint8ArrayTy), i8PtrTy), at: 0)
@@ -355,9 +355,9 @@ extend IRBuilder2 {
         }
         if (kind == IntrinsicKind.DECODE_STACK_TRACE) {
             let retTy = resultType.getOrThrow()
-            let retCGType = CGType.GetOrCreate(cgMod, retTy)
-            let resultStructTy = (retTy as StructType).getOrThrow()
-            let uint8ArrayTy = (DeRef(resultStructTy.GetStructDef().GetInstanceVar(0).ty) as RawArrayType)
+            let retCGType = cgMod.GetArenaCGType(retTy)
+            let resultStructTy = retTy
+            let uint8ArrayTy = (DeRef(resultStructTy.GetStructDef().GetInstanceVar(0).ty).AsRawArrayType())
                 .getOrThrow()
             parameters.add(CreateTypeInfoAsInt8RefCGValue(uint8ArrayTy))
             return CallIntrinsicFunction(retCGType.GetLLVMType(), "CJ_MCC_DecodeStackTrace", parameters,
@@ -367,26 +367,26 @@ extend IRBuilder2 {
     }
 
     public func CallThreadInfoIntrinsic(kind: IntrinsicKind, args: ArenaOperands,
-        resultType: Option<Type>): LLVMValueRef {
+        resultType: Option<ArenaTypeRef>): LLVMValueRef {
         let parameters = MapIntrinsicArguments(args)
         let retTy = resultType.getOrThrow()
-        let retCGType = CGType.GetOrCreate(cgMod, retTy)
+        let retCGType = cgMod.GetArenaCGType(retTy)
         if (kind == IntrinsicKind.DUMP_CURRENT_THREAD_INFO) {
-            let snapshotInfoDef = (retTy as StructType).getOrThrow().GetStructDef()
-            let stackTraceArrayTy = (DeRef(snapshotInfoDef.GetInstanceVar(2).ty) as RawArrayType).getOrThrow()
+            let snapshotInfoDef = retTy.GetStructDef()
+            let stackTraceArrayTy = (DeRef(snapshotInfoDef.GetInstanceVar(2).ty))
             parameters.add(CreateTypeInfoAsInt8RefCGValue(stackTraceArrayTy))
-            let charArrayTy = (DeRef(snapshotInfoDef.GetInstanceVar(0).ty) as RawArrayType).getOrThrow()
+            let charArrayTy = (DeRef(snapshotInfoDef.GetInstanceVar(0).ty))
             parameters.add(CreateTypeInfoAsInt8RefCGValue(charArrayTy))
             return CallIntrinsicFunction(retCGType.GetLLVMType(), "CJ_MCC_GetCurrentThreadSnapshot", parameters,
                 ArrayList<String>())
         }
         if (kind == IntrinsicKind.DUMP_ALL_THREADS_INFO) {
-            let snapshotArrayTy = (DeRef(retTy) as RawArrayType).getOrThrow()
-            let snapshotInfoDef = (snapshotArrayTy.GetElementType() as StructType).getOrThrow().GetStructDef()
+            let snapshotArrayTy = (DeRef(retTy))
+            let snapshotInfoDef = snapshotArrayTy.GetElementType().GetStructDef()
             parameters.add(CreateTypeInfoAsInt8RefCGValue(snapshotArrayTy))
-            let stackTraceArrayTy = (DeRef(snapshotInfoDef.GetInstanceVar(2).ty) as RawArrayType).getOrThrow()
+            let stackTraceArrayTy = (DeRef(snapshotInfoDef.GetInstanceVar(2).ty))
             parameters.add(CreateTypeInfoAsInt8RefCGValue(stackTraceArrayTy))
-            let charArrayTy = (DeRef(snapshotInfoDef.GetInstanceVar(0).ty) as RawArrayType).getOrThrow()
+            let charArrayTy = (DeRef(snapshotInfoDef.GetInstanceVar(0).ty))
             parameters.add(CreateTypeInfoAsInt8RefCGValue(charArrayTy))
             return CallIntrinsicFunction(retCGType.GetLLVMType(), "CJ_MCC_GetAllThreadSnapshot", parameters,
                 ArrayList<String>())
@@ -412,14 +412,14 @@ extend IRBuilder2 {
         return CallMappedLLVMIntrinsic(kind, parameters, overloadedTypes)
     }
 
-    public func CallIntrinsicForUninitialized(ty: Type): LLVMValueRef {
+    public func CallIntrinsicForUninitialized(ty: ArenaTypeRef): LLVMValueRef {
         if (ty.IsGeneric()) {
             let blocks = CreateAndInsertBasicBlocks(ArrayList<String>([
                 GenNameForBB("handle_ref"), GenNameForBB("handle_non_ref"), GenNameForBB("handle_nothing"),
                 GenNameForBB("get_uninitialized_value")]))
             let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
             let ti = CreateBitCast(CreateTypeInfo(ty), i8PtrTy)
-            let nothingTi = CreateBitCast(CGType.GetNothingCGType(cgMod).GetOrCreateTypeInfo(), i8PtrTy)
+            let nothingTi = CreateBitCast(ArenaCGType.GetNothingCGType(cgMod).GetTypeInfo(), i8PtrTy)
             let isNothing = GenerateCallExpectFunction(
                 CreateICmp(LLVMIntPredicate.EQ, ti, nothingTi), GetFalse())
             CreateCondBr(isNothing, blocks[2], blocks[0])
@@ -472,12 +472,12 @@ extend IRBuilder2 {
     }
 
     private func CallMappedIntrinsic(kind: IntrinsicKind, args: ArenaOperands,
-        resultType: Option<Type>): LLVMValueRef {
+        resultType: Option<ArenaTypeRef>): LLVMValueRef {
         return CallMappedIntrinsicWithCGValues(kind, MapIntrinsicArguments(args), resultType)
     }
 
     private func CallMappedIntrinsicWithCGValues(kind: IntrinsicKind, parameters: ArrayList<CGValue>,
-        resultType: Option<Type>): LLVMValueRef {
+        resultType: Option<ArenaTypeRef>): LLVMValueRef {
         if (let Some(funcName) <- IntrinsicRuntimeFunctionName(kind)) {
             let result = CallIntrinsicFunction(ResultLLVMType(resultType), funcName, parameters,
                 IntrinsicFunctionAttributes(kind))
@@ -596,21 +596,21 @@ extend IRBuilder2 {
         return rawValues
     }
 
-    private func ResultLLVMType(resultType: Option<Type>): LLVMTypeRef {
+    private func ResultLLVMType(resultType: Option<ArenaTypeRef>): LLVMTypeRef {
         if (let Some(retTy) <- resultType) {
-            return CGType.GetOrCreate(cgMod, retTy).GetLLVMType()
+            return cgMod.GetArenaCGType(retTy).GetLLVMType()
         }
-        return CGType.GetUnitType(GetLLVMContext())
+        return ArenaCGType.GetUnitType(GetLLVMContext())
     }
 
-    private func CreateTypeInfoAsInt8RefCGValue(chirTy: Type): CGValue {
+    private func CreateTypeInfoAsInt8RefCGValue(chirTy: ArenaTypeRef): CGValue {
         let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
         return CGValue(CreateBitCast(CreateTypeInfo(chirTy), i8PtrTy),
-            CGType.GetOrCreate(cgMod, CGType.GetRefTypeOfCHIRInt8(GetCGContext().GetCHIRBuilder())))
+            cgMod.GetArenaCGType(ArenaCGType.GetRefTypeOfCHIRInt8(GetCGContext().declarations)))
     }
 
     private func IntrinsicFunctionNeedsSRet(retType: LLVMTypeRef): Bool {
-        return retType.toUIntNative() != CGType.GetUnitType(GetLLVMContext()).toUIntNative() &&
+        return retType.toUIntNative() != ArenaCGType.GetUnitType(GetLLVMContext()).toUIntNative() &&
             unsafe { LLVMGetTypeKind(retType) } == BUILDER_LLVM_STRUCT_TYPE_KIND
     }
 
@@ -620,9 +620,9 @@ extend IRBuilder2 {
         for (parameter in parameters) {
             let valueCGType = parameter.GetCGType().getOrThrow()
             var paramType = unsafe { LLVMTypeOf(parameter.GetRawValue()) }
-            if (!valueCGType.IsCGTI() && valueCGType.IsStructPtrType()) {
+            if (valueCGType.IsStructPtrType()) {
                 if (!IsReflectIntrinsicFunctionName(name)) {
-                    parameterTypes.add(CGType.GetRefType(GetLLVMContext()))
+                    parameterTypes.add(ArenaCGType.GetRefType(GetLLVMContext()))
                 }
                 if (unsafe { LLVMGetPointerAddressSpace(paramType) } != 1u32) {
                     let elementCGType = valueCGType.GetPointeeCGType().getOrThrow()
@@ -681,10 +681,10 @@ extend IRBuilder2 {
             let valueCGType = parameter.GetCGType().getOrThrow()
             var llvmVal = parameter.GetRawValue()
             let llvmValType = unsafe { LLVMTypeOf(llvmVal) }
-            if (!valueCGType.IsCGTI() && valueCGType.IsStructPtrType()) {
+            if (valueCGType.IsStructPtrType()) {
                 if (!IsReflectIntrinsicFunctionName(name)) {
                     callArgs.add(GetTrackedBasePtr(llvmVal) ??
-                        unsafe { LLVMConstNull(CGType.GetRefType(GetLLVMContext())) })
+                        unsafe { LLVMConstNull(ArenaCGType.GetRefType(GetLLVMContext())) })
                 }
                 if (unsafe { LLVMGetPointerAddressSpace(llvmValType) } != 1u32) {
                     let elementCGType = valueCGType.GetPointeeCGType().getOrThrow()
@@ -721,8 +721,8 @@ extend IRBuilder2 {
         }
     }
 
-    private func CallAtomicIntrinsics(kind: IntrinsicKind, args: ArrayList<CGValue>, typeArgs: ArrayList<Type>,
-        resultType: Option<Type>): LLVMValueRef {
+    private func CallAtomicIntrinsics(kind: IntrinsicKind, args: ArrayList<CGValue>, typeArgs: ArrayList<ArenaTypeRef>,
+        resultType: Option<ArenaTypeRef>): LLVMValueRef {
         CJC_ASSERT(!args.isEmpty())
         let field = CreateGEP(args[0], ArrayList<UInt64>([0u64]), name: "atomic.field")
         let fieldPtr = field.GetRawValue()
@@ -750,7 +750,7 @@ extend IRBuilder2 {
         } else {
             0u32
         }
-        let fixedFieldPtrType = unsafe { LLVMPointerType(CGType.GetRefType(GetLLVMContext()), fieldPtrAddrSpace) }
+        let fixedFieldPtrType = unsafe { LLVMPointerType(ArenaCGType.GetRefType(GetLLVMContext()), fieldPtrAddrSpace) }
         parameters.add(CreateBitCast(fieldPtr, fixedFieldPtrType))
         if (isCompareAndSwap) {
             parameters.add(GetInt32(SEQ_CST_AS_INT32))
@@ -763,7 +763,7 @@ extend IRBuilder2 {
             // representation. Classify the intrinsic's logical value type:
             // testing the mapped pointer size would publish the box itself.
             let valueType = typeArgs[1]
-            let valueCGType = CGType.GetOrCreate(cgMod, valueType)
+            let valueCGType = cgMod.GetArenaCGType(valueType)
             if (valueCGType.GetSize().isNone() && !valueType.IsGeneric()) {
                 let payloadPtr = GetPayloadFromObject(args[1].GetRawValue())
                 parameters[0] = CallGCRead(ArrayList<LLVMValueRef>([args[1].GetRawValue(), payloadPtr]))
@@ -772,7 +772,7 @@ extend IRBuilder2 {
         let result = CallMappedLLVMIntrinsic(kind, parameters, ArrayList<LLVMTypeRef>())
         if (let Some(retTy) <- resultType) {
             if (!retTy.IsGeneric()) {
-                let retCGType = CGType.GetOrCreate(cgMod, retTy)
+                let retCGType = cgMod.GetArenaCGType(retTy)
                 if (retCGType.GetSize().isNone()) {
                     CJC_ASSERT(kind == IntrinsicKind.ATOMIC_LOAD || kind == IntrinsicKind.ATOMIC_SWAP)
                     let boxVal = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([CreateTypeInfo(retTy), GetInt32(8)]))
@@ -830,7 +830,7 @@ extend IRBuilder2 {
     }
 
     public func CallIntrinsicNull(): LLVMValueRef {
-        return unsafe { LLVMConstNull(CGType.GetRefType(GetLLVMContext())) }
+        return unsafe { LLVMConstNull(ArenaCGType.GetRefType(GetLLVMContext())) }
     }
 
     public func CallIntrinsicIsNull(value: LLVMValueRef): LLVMValueRef {
@@ -883,7 +883,7 @@ extend IRBuilder2 {
     public func CreateExecAtExitCallbacksCall(): LLVMValueRef {
         let helperName = "_CNat27CJ_CORE_ExecAtexitCallbacksHv"
         let args = ArrayList<LLVMValueRef>()
-        args.add(CreateEntryAlloca(CGType.GetUnitType(GetLLVMContext())))
+        args.add(CreateEntryAlloca(ArenaCGType.GetUnitType(GetLLVMContext())))
         if (let Some(helperNode) <- GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(helperName)) {
             let helperFunc = cgMod.GetOrInsertCGFunction(helperNode)
             return CreateCallOrInvoke(helperFunc.GetRawFunction(), args)

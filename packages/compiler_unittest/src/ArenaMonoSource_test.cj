@@ -3,7 +3,7 @@ package cjcj::compiler_unittest
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import cjcj::chir.{ChirArenaVerifier, ChirFuncArena, ExprKind, ArenaExprKind, TypeKind, TypeKindIndex}
+import cjcj::chir.{ARENA_INVALID_ID, ChirArenaVerifier, ChirFuncArena, ExprKind, ArenaExprKind, TypeKind, TypeKindIndex}
 import cjcj::ast.ASTCloner
 import cjcj::option.{MockMode, OptimizationLevel}
 import std.env.getVariable
@@ -100,14 +100,12 @@ class ArenaMonoSourceTest {
             let catalog = pkg.monoCatalog.getOrThrow()
             ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
             @Assert(ci.PerformCHIRCompilation())
-            let arena = ci.chirData.getOrThrow().GetArenaPackage().getOrThrow()
+            let arena = ci.chirData.getOrThrow().GetCurrentArenaPackage().getOrThrow()
             let observed = HashSet<String>()
             for (item in catalog.funcItems) {
                 let name = item.genericDecl.identifier.Val()
                 if (!["wrap", "sat", "checked", "same", "check", "first", "identity", "outer"].contains(name)) { continue }
-                let fn = ci.chirData.getOrThrow().GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
-                    .filter({ f => f.GetIdentifierWithoutPrefix() == item.mangledName })[0]
-                let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+                let body = RequireArenaBody(arena, item.mangledName, mangled: true)
                 ChirArenaVerifier.Verify(body)
                 observed.add(name)
                 if (name == "first") { @Expect(item.isConst) }
@@ -253,12 +251,14 @@ class ArenaMonoSourceTest {
             ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
             @Assert(ci.PerformCHIRCompilation())
             let data = ci.chirData.getOrThrow()
-            let arena = data.GetArenaPackage().getOrThrow()
+            let arena = data.GetCurrentArenaPackage().getOrThrow()
             let observed = HashSet<String>()
-            for (fn in data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions()) {
-                let name = fn.GetSrcCodeIdentifier()
+            for (id in 0..arena.FunctionCount()) {
+                let source = arena.typeArena.ReadFunction(id).sourceName
+                if (source == ARENA_INVALID_ID) { continue }
+                let name = arena.typeArena.ReadString(source)
                 if (!["literal", "stored", "nonInteger"].contains(name)) { continue }
-                let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+                let body = arena.GetBody(id).getOrThrow()
                 ChirArenaVerifier.Verify(body)
                 observed.add(name)
                 if (name == "nonInteger") {
@@ -289,12 +289,10 @@ class ArenaMonoSourceTest {
             }
             """, check: { ci =>
             let data = ci.chirData.getOrThrow()
-            let arena = data.GetArenaPackage().getOrThrow()
-            let functions = data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
+            let arena = data.GetCurrentArenaPackage().getOrThrow()
             let nothing = UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))
             for (name in ["throwingStart", "returningStop"]) {
-                let fn = functions.filter({ fn => fn.GetSrcCodeIdentifier() == name })[0]
-                let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+                let body = RequireArenaBody(arena, name)
                 ChirArenaVerifier.Verify(body)
                 let types = body.Types()
                 for (expr in 0..body.ExprCount()) {
@@ -325,10 +323,8 @@ class ArenaMonoSourceTest {
             }
             """, check: { ci =>
             let data = ci.chirData.getOrThrow()
-            let arena = data.GetArenaPackage().getOrThrow()
-            let fn = data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
-                .filter({ fn => fn.GetSrcCodeIdentifier() == "returningStep" })[0]
-            let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+            let arena = data.GetCurrentArenaPackage().getOrThrow()
+            let body = RequireArenaBody(arena, "returningStep")
             @Expect(!HasOperation(body, ExprKind.NUMERIC_CAST))
         })
     }
@@ -351,10 +347,8 @@ class ArenaMonoSourceTest {
             ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
             @Assert(ci.PerformCHIRCompilation())
             let data = ci.chirData.getOrThrow()
-            let arena = data.GetArenaPackage().getOrThrow()
-            let fn = data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
-                .filter({ f => f.GetIdentifierWithoutPrefix() == item.mangledName })[0]
-            let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+            let arena = data.GetCurrentArenaPackage().getOrThrow()
+            let body = RequireArenaBody(arena, item.mangledName, mangled: true)
             @Expect(HasOperation(body, ExprKind.ADD, strategy: OverflowStrategy.WRAPPING))
             @Expect(!HasOperation(body, ExprKind.APPLY))
             @Expect(!HasOperation(body, ExprKind.INVOKE))

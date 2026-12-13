@@ -5,7 +5,7 @@ import std.collection.ArrayList
 
 public enum ModalWriteKind { | ORDINARY | MAYBE_LOCAL | DEMODE }
 
-func RegionWriteKind(ty: Type): ModalWriteKind {
+func RegionWriteKind(ty: ArenaTypeRef): ModalWriteKind {
     return if (ty.IsLocalRegion()) { ModalWriteKind.MAYBE_LOCAL } else { ModalWriteKind.ORDINARY }
 }
 
@@ -27,10 +27,10 @@ func ClassifyAddressWrite(ir: IRBuilder2, address: ArenaVal): ModalWriteKind {
 func ClassifyMemberWrite(ir: IRBuilder2, base: ArenaVal, path: ArrayList<UInt64>): ModalWriteKind {
     let locationTy = base.GetType() ?? return ModalWriteKind.ORDINARY
     if (!locationTy.IsRef()) { return ModalWriteKind.ORDINARY }
-    var owner = (locationTy.StripAllRefs() as CustomType) ?? return ModalWriteKind.ORDINARY
+    var owner = (locationTy.StripAllRefs().AsCustomType()) ?? return ModalWriteKind.ORDINARY
     for (i in 0..path.size) {
         let vars = owner.GetCustomTypeDef().GetAllInstanceVars()
-        let types = owner.GetInstantiatedMemberTys(ir.GetCGContext().GetCHIRBuilder())
+        let types = owner.GetInstantiatedMemberTys(ir.GetCGContext().declarations)
         let index = Int64(path[i])
         if (index < 0 || index >= vars.size || index >= types.size) { return ModalWriteKind.ORDINARY }
         let member = types[index]
@@ -42,11 +42,11 @@ func ClassifyMemberWrite(ir: IRBuilder2, base: ArenaVal, path: ArrayList<UInt64>
             if (vars[index].TestAttr(Attribute.DEMODE)) {
                 return if (owner.IsModal()) { ModalWriteKind.DEMODE } else { ModalWriteKind.ORDINARY }
             }
-            if (!data.IsModal() || (owner.modal.local == CHIRMode.MUST && data.modal.local == CHIRMode.MUST &&
+            if (!data.IsModal() || (owner.row.modal == 2 && data.row.modal == 2 &&
                 (member.IsRef() || !data.IsGenericRelated()))) { return ModalWriteKind.ORDINARY }
             return ModalWriteKind.MAYBE_LOCAL
         }
-        owner = (data as CustomType) ?? return ModalWriteKind.ORDINARY
+        owner = (data.AsCustomType()) ?? return ModalWriteKind.ORDINARY
     }
     return ModalWriteKind.ORDINARY
 }

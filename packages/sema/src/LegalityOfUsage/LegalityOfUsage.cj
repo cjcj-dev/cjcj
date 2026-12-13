@@ -12,7 +12,6 @@ import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::sema.*
 import cjcj::sema.FFI.*
 import cjcj::utils.{ProfileRecorder, TaskQueue, TaskResult}
-import std.env.getVariable
 import std.sync.AtomicInt64
 
 private class BoolBox {
@@ -351,14 +350,7 @@ func RunLegalityChecks<T, Root>(roots: ArrayList<Root>, threadNum: Int64,
     let queue = TaskQueue(threadNum)
     let results = ArrayList<TaskResult<(ArrayList<T>, Option<Exception>)>>()
     for (root in roots) {
-        results.add(queue.AddTask<(ArrayList<T>, Option<Exception>)>({ =>
-            let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
-            let worker = Thread.currentThread.id
-            if (trace) { eprintln("sema-legality-worker begin thread=${worker}") }
-            try { return run(root) } finally {
-                if (trace) { eprintln("sema-legality-worker end thread=${worker}") }
-            }
-        }))
+        results.add(queue.AddTask<(ArrayList<T>, Option<Exception>)>({ => run(root) }))
     }
     queue.RunAndWaitForAllTasksCompleted()
     for (result in results) {

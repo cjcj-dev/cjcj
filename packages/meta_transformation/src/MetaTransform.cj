@@ -1,7 +1,16 @@
 package cjcj::meta_transformation
 
-import cjcj::chir.Function as CHIRFunction
-import cjcj::chir.Package as CHIRPackage
+import cjcj::chir.{ChirArenaPackage, FuncId}
+
+public struct ChirArenaFuncRef {
+    public let pkg: ChirArenaPackage
+    public let funcId: FuncId
+
+    public init(pkg: ChirArenaPackage, funcId: FuncId) {
+        this.pkg = pkg
+        this.funcId = funcId
+    }
+}
 
 public type NativeMetaTransformPluginBuilderRef = CPointer<NativeMetaTransformPluginBuilder>
 
@@ -71,11 +80,11 @@ public open class MetaTransformConcept {
     }
 
     public func IsForFunc(): Bool {
-        return this is MetaTransform<CHIRFunction>
+        return this is MetaTransform<ChirArenaFuncRef>
     }
 
     public func IsForPackage(): Bool {
-        return this is MetaTransform<CHIRPackage>
+        return this is MetaTransform<ChirArenaPackage>
     }
 }
 
