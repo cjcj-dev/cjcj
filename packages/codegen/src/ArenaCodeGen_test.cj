@@ -1350,7 +1350,7 @@ public class ArenaCodeGenTest {
             genericTypeParams: ArrayList<GenericType>([operand]))
         canonical.EnableAttr(Attribute.IMPORTED)
         alias.EnableAttr(Attribute.IMPORTED)
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let arena = FixturePackage(pkg)
         let mod = FixtureModule(b, pkg, arena)
         try {
             let id = arena.typeArena.BoundFunction(canonical).getOrThrow()
@@ -1451,7 +1451,7 @@ public class ArenaCodeGenTest {
         let objectTy = b.context.GetClassTy(object, ArrayList<Type>())
         object.SetType(objectTy)
         let fn = GenericReceiverStore(b, objectTy)
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let arena = FixturePackage(pkg)
         let mod = FixtureModule(b, pkg, arena)
         try {
             let id = arena.FindFunctionId(fn).getOrThrow()
