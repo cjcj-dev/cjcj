@@ -21,11 +21,11 @@ private class WasmCABIFixture {
     }
 
     func Module(mode!: OutputMode = OutputMode.SHARED_LIB, arch!: ArchType = ArchType.WASM32,
-        arena!: Option<ChirArenaPackage> = None): CGModule {
+        os!: OSType = OSType.LINUX, arena!: Option<ChirArenaPackage> = None): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = arch
-        options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
+        options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { os }
         options.outputMode = mode
         let context = TestCodeGenContext(CHIRData(c, pkg), options, false, DiagnosticEngine(), arenaPackage: arena)
         let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
@@ -62,6 +62,27 @@ private class WasmCABIFixture {
         let entry = group.Block()
         group.SetEntryBlock(entry)
         return entry
+    }
+
+    func RoundTrip(name: String, ty: StructType): Array<Function> {
+        let sig = Signature([ty], ty)
+        let id = b.CreateFunction(sig, name)
+        let param = b.CreateParameter(ty, INVALID_LOCATION, id)
+        let entry = Entry(id)
+        let ret = entry.Allocate(c.GetRefTy(ty), ty)
+        ret.ReturnSlot()
+        entry.Store(param, ret)
+        entry.Exit()
+
+        let caller = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([sig, ty]), c.GetUnitTy()), "call_" + name)
+        let callback = b.CreateParameter(sig, INVALID_LOCATION, caller)
+        let arg = b.CreateParameter(ty, INVALID_LOCATION, caller)
+        let body = Entry(caller)
+        let args = FixtureCall(args: ArrayList<FixtureOperand>([arg]))
+        body.Apply(ty, id, args)
+        body.Apply(ty, callback, args)
+        body.Exit()
+        return [id, caller]
     }
 
     func UnitFunction(name: String, sourceName: String, sig: FuncType): Function {
@@ -220,26 +241,7 @@ class WasmCABITest {
         let pair = f.Record("Pair", [c.GetFloat32Ty(), c.GetFloat32Ty()])
         let functions = ArrayList<Function>()
         for ((name, ty) in [("single_ptr", singleton), ("pair", pair)]) {
-            let sig = f.Signature([ty], ty)
-            let id = f.b.CreateFunction(sig, name)
-            let param = f.b.CreateParameter(ty, INVALID_LOCATION, id)
-            let entry = f.Entry(id)
-            let slot = entry.Allocate(c.GetRefTy(ty), ty)
-            let ret = slot
-            ret.ReturnSlot()
-            entry.Store(param, ret)
-            entry.Exit()
-            functions.add(id)
-
-            let caller = f.b.CreateFunction(c.GetFuncTy(ArrayList<Type>([sig, ty]), c.GetUnitTy()), "call_" + name)
-            let callback = f.b.CreateParameter(sig, INVALID_LOCATION, caller)
-            let arg = f.b.CreateParameter(ty, INVALID_LOCATION, caller)
-            let body = f.Entry(caller)
-            let args = FixtureCall(args: ArrayList<FixtureOperand>([arg]))
-            body.Apply(ty, id, args)
-            body.Apply(ty, callback, args)
-            body.Exit()
-            functions.add(caller)
+            for (fn in f.RoundTrip(name, ty)) { functions.add(fn) }
         }
         let module = f.Module()
         try {
@@ -250,6 +252,29 @@ class WasmCABITest {
             @Expect(pairCalls.size, 3)
             for (line in pairCalls) { @Expect(line.contains("byval(")) }
         } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+    }
+
+    @TestCase
+    func recordDefinitionsAndCallsUseTargetCoercions(): Unit {
+        for ((arch, os, result) in [
+            (ArchType.X86_64, OSType.LINUX, "{ i64, i64 }"),
+            (ArchType.X86_64, OSType.WINDOWS, "void"),
+            (ArchType.AARCH64, OSType.LINUX, "[2 x i64]"),
+            (ArchType.AARCH64, OSType.DARWIN, "[2 x i64]"),
+            (ArchType.ARM32, OSType.LINUX, "void"),
+            (ArchType.WASM32, OSType.WASI, "void")]) {
+            let f = WasmCABIFixture()
+            let pair = f.Record("Words", [f.c.GetInt64Ty(), f.c.GetInt64Ty()])
+            let functions = f.RoundTrip("words", pair)
+            let module = f.Module(arch: arch, os: os)
+            try {
+                for (fn in functions) { EmitFunctionIR(module, fn) }
+                let ir = VerifyWasmABIIR(module)
+                @Expect(ir.contains("call " + result + " @words("))
+                @Expect(ir.contains("call " + result + " @wrapper."))
+                if (os == OSType.WINDOWS) { @Expect(ir.contains("arg.copy")) }
+            } finally { module.GetCGContext().GetCGPkgContext().Clear() }
+        }
     }
 
     @TestCase

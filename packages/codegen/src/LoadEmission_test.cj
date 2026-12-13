@@ -155,16 +155,12 @@ class LoadEmissionTest {
                 ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
                 let source = ir.CreateEntryAlloca(record, name: "source")
                 unsafe { LLVMSetAlignment(source, 8u32) }
+                let abi = ArenaCGCFunctionType(module.GetArenaLLVMDeclarations().layouts)
+                let _ = abi.ProcessRetValue(record, record, source, ir)
+                let _ = abi.ProcessRetValue(word, record, source, ir)
                 if (arch == ArchType.AARCH64) {
-                    let cffi = (module.GetCGCFFI() as LinuxAarch64CJNativeCGCFFI).getOrThrow()
-                    let _ = cffi.ProcessRetValue(record, record, source, ir)
-                    let _ = cffi.ProcessRetValue(word, record, source, ir)
                     let narrowSource = ir.CreateEntryAlloca(narrow, name: "narrow")
-                    let _ = cffi.ProcessRetValue(word, narrow, narrowSource, ir)
-                } else {
-                    let cffi = (module.GetCGCFFI() as LinuxAmd64CJNativeCGCFFI).getOrThrow()
-                    let _ = cffi.ProcessRetValue(record, record, source, ir)
-                    let _ = cffi.ProcessRetValue(word, record, source, ir)
+                    let _ = abi.ProcessRetValue(word, narrow, narrowSource, ir)
                 }
                 ir.CreateRetVoid()
 

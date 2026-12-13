@@ -178,7 +178,7 @@ public class CGModule {
     private let extensionMatches = HashMap<String, Array<Bool>>()
     private let extensionDefInterfaces: HashMap<String, ArrayList<MTableInterfaceInfo>> =
         HashMap<String, ArrayList<MTableInterfaceInfo>>()
-    private var cffi: Option<CGCFFI> = None
+    private let cSignatures = HashMap<ChirTypeId, ArenaCGFunctionSignature>()
     private let ghostCFuncArgValues: ArrayList<CGValue> = ArrayList<CGValue>()
     // Keyed on the SPECIFIC instantiated enum type (ToString), not the shared generic EnumDef
     // nodeId: all Option<X> instantiations share one EnumDef, so a nodeId key falsely blocks
@@ -208,7 +208,6 @@ public class CGModule {
             cgCtx.GetCompileOptions().target, isLTO: cgCtx.GetCompileOptions().IsLTOEnabled()))
         moduleHandle.SetTargetTriple(CGModule.GetTargetTripleString(cgCtx.GetCompileOptions().target))
         InitDebugInfo()
-        cffi = CTargetABI(cgCtx.GetCompileOptions().target).CreateCFFI(this)
         let arena = cgPkgCtx.arenaSymbols.pkg
         for (fn in subCHIRPackage.chirImportedInlineFuncs) {
             let owner = arena.FindFunctionId(fn).getOrThrow()
@@ -241,7 +240,7 @@ public class CGModule {
 
     func ReleaseArenaCaches(): Unit {
         // C ABI signatures also retain the per-module layout resolver.
-        cffi?.ReleaseArenaSignatures()
+        cSignatures.clear()
         arenaLLVMDecls = None
         arenaTypeLayouts = None
     }
@@ -260,7 +259,31 @@ public class CGModule {
 
     public func GetCGContext(): CGContext { return cgCtx }
     public func GetLLVMContext(): LLVMContextHandle { return cgCtx.GetLLVMContext() }
-    public func GetCGCFFI(): CGCFFI { return cffi.getOrThrow() }
+
+    func RememberCSignature(sig: ArenaCGFunctionSignature): Unit {
+        cSignatures[sig.signature.id] = sig
+    }
+
+    func GetCSignature(id: ChirTypeId): Option<ArenaCGFunctionSignature> {
+        if (let Some(sig) <- cSignatures.get(id)) { return sig }
+        let layouts = GetArenaTypeLayouts()
+        let sig = ArenaCGFunctionSignature(layouts, ArenaCGTypeUse(layouts.declarations, id))
+        CJC_ASSERT(sig.cFunc)
+        // An enclosing record may still be under construction. Retry after completion.
+        if (!sig.Build()) { return None }
+        RememberCSignature(sig)
+        return sig
+    }
+
+    func GetCABI(id: ChirTypeId): ArenaCGCFunctionType {
+        return GetCSignature(id).getOrThrow().cABI.getOrThrow()
+    }
+
+    func GetCFuncType(id: ChirTypeId): LLVMTypeRef {
+        let sig = GetCSignature(id) ?? return LLVMNullType()
+        return sig.LLVMType()
+    }
+
     public func CreateGhostCFuncArgValue(llvmValue: LLVMValueRef, ty: CGType): CGValue {
         let value = CGValue(llvmValue, ty)
         ghostCFuncArgValues.add(value)
@@ -569,7 +592,7 @@ public class CGModule {
         extensionDefStartIndices.clear()
         extensionMatches.clear()
         extensionDefInterfaces.clear()
-        cffi = None
+        cSignatures.clear()
         ghostCFuncArgValues.clear()
         enumClassificationStack.clear()
         cgCtx.Clear()
@@ -999,33 +1022,23 @@ public class CGModule {
         if (GetCodeGenParamCount(chirFunc) == 0) {
             return
         }
+        let abi = GetCABI(ArenaTypeId(chirFuncTy))
+        let raw = cgFunc.GetRawFunction()
+        let arg = LLVMFuncArgIt(raw, if (HasAttributeAtIndex(raw, 1u32, "sret")) { 1u32 } else { 0u32 })
         var builder: Option<IRBuilder2> = None
-        var llvmArgIdx: UInt32 = 0u32
-        if (HasAttributeAtIndex(cgFunc.GetRawFunction(), 1u32, "sret")) {
-            llvmArgIdx++
-        }
-        var chirArgIdx: Int64 = 0
-        while (chirArgIdx < GetCodeGenParamCount(chirFunc)) {
-            let chirFuncArg = GetCodeGenParameter(chirFunc, chirArgIdx)
-            let chirFuncArgTy = chirFuncArg.GetType().getOrThrow()
-            var llvmValue = LLVMNullValue()
-            if (IsZeroSizedTypeInC(this, chirFuncArgTy)) {
+        for (index in 0..GetCodeGenParamCount(chirFunc)) {
+            let param = GetCodeGenParameter(chirFunc, index)
+            let skip = abi.GetLoweredParamCount(index) == 0
+            var value = LLVMNullValue()
+            if (skip || abi.NeedProcessParam(index)) {
                 let localBuilder = InitCFuncParamBuilder(builder, chirFunc, cgFunc)
                 builder = localBuilder
-                llvmValue = localBuilder.CreateEntryAlloca(CGType.GetOrCreate(this, chirFuncArgTy))
-            } else {
-                llvmValue = unsafe { LLVMGetParam(cgFunc.GetRawFunction(), llvmArgIdx) }
-                let argIt = LLVMFuncArgIt(cgFunc.GetRawFunction(), llvmArgIdx)
-                if (GetCGCFFI().NeedProcessParam(chirFuncTy, chirArgIdx)) {
-                    let localBuilder = InitCFuncParamBuilder(builder, chirFunc, cgFunc)
-                    builder = localBuilder
-                    llvmValue = ProcessParamOnDemand(chirFuncArgTy, argIt, localBuilder)
-                    llvmArgIdx = argIt.idx
-                }
-                llvmArgIdx++
-            }
-            FixedCGTypeOfFuncArg(this, chirFuncArg, llvmValue)
-            chirArgIdx++
+                let ty = CGType.GetOrCreate(this, param.GetType().getOrThrow())
+                value = if (skip) { localBuilder.CreateEntryAlloca(ty) }
+                    else { abi.ProcessParam(index, ty, arg, localBuilder) }
+            } else { value = arg.GetValue() }
+            if (!skip) { arg.Increment() }
+            FixedCGTypeOfFuncArg(this, param, value)
         }
         if (let Some(localBuilder) <- builder) {
             localBuilder.close()
@@ -1046,17 +1059,6 @@ public class CGModule {
         created.SetInsertPoint(entryBB)
         SetOrUpdateMappedBB(chirEntryBB, entryBB)
         return created
-    }
-
-    private func ProcessParamOnDemand(chirParamTy: Type, arg: LLVMFuncArgIt,
-        builder: IRBuilder2): LLVMValueRef {
-        let cgType = CGType.GetOrCreate(this, chirParamTy)
-        if (chirParamTy.IsVArray()) {
-            return builder.CreateBitCast(arg.GetValue(), unsafe { LLVMPointerType(cgType.GetLLVMType(), 0u32) })
-        }
-        let place = builder.CreateEntryAlloca(cgType)
-        GetCGCFFI().ProcessParam(chirParamTy, arg, place, builder)
-        return place
     }
 
     public func EraseUselessInstsAndDeclarations(): Unit {

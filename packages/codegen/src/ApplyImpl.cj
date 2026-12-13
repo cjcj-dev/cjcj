@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::chir.*
 import std.collection.*
-import cjcj::option.{ArchType, OptimizationLevel, OSType}
+import cjcj::option.{ArchType, OptimizationLevel}
 import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 
 private let LLVM_POINTER_TYPE_KIND: Int32 = 12
@@ -173,13 +173,13 @@ private func GenerateApply(irBuilder: IRBuilder2, callee: ArenaVal, args: ArenaO
         None, instTypeArgs, thisTypeInfoArg: thisTypeInfoArg, name: "call")
 }
 
-private func AddSubWordIntParamAttrsForWrapper(cgMod: CGModule, funcTy: FuncType,
+private func AddSubWordIntParamAttrsForWrapper(abi: ArenaCGCFunctionType, funcTy: FuncType,
     call: LLVMValueRef, llvmArgs: ArrayList<LLVMValueRef>, sret: Bool): Unit {
     var index: Int64 = if (sret) { 1 } else { 0 }
     let params = funcTy.GetParamTypes()
     for (paramIndex in 0..params.size) {
         let ty = params[paramIndex]
-        let count = cgMod.GetCGCFFI().GetLoweredParamCount(funcTy, paramIndex)
+        let count = abi.GetLoweredParamCount(paramIndex)
         if (count == 0) { continue }
         if (index >= llvmArgs.size) { break }
         let loweredTy = unsafe { LLVMTypeOf(llvmArgs[index]) }
@@ -194,7 +194,7 @@ private func AddSubWordIntParamAttrsForWrapper(cgMod: CGModule, funcTy: FuncType
 }
 
 private func AddAttributeForWrapper(cgMod: CGModule, function: LLVMValueRef, callInst: LLVMValueRef, varFuncTy: LLVMTypeRef,
-    chirFuncTy: FuncType, sret: Bool): Unit {
+    chirFuncTy: FuncType, abi: ArenaCGCFunctionType, sret: Bool): Unit {
     AddLinkageTypeMetadata(function, LLVMLinkage.Internal, false)
     AddFnAttr(function, "noinline")
     AddFnAttr(function, CJ2C_ATTR)
@@ -203,51 +203,30 @@ private func AddAttributeForWrapper(cgMod: CGModule, function: LLVMValueRef, cal
         let sretType = CGType.GetOrCreate(cgMod, chirFuncTy.GetReturnType()).GetLLVMType()
         AddSRetAttribute(function, sretType)
         AddSRetAttribute(callInst, sretType)
-        AddAlignAttributeAtIndex(function, 1u32, GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()))
-        AddAlignAttributeAtIndex(callInst, 1u32, GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()))
-        if (cgMod.GetCGContext().GetCompileOptions().target.os == OSType.WINDOWS) {
-            let align = GetTypeAlignment(cgMod, sretType)
-            var alignKind: UInt32 = 0u32
-            try (attrCString = unsafe { LibC.mallocCString("align") }.asResource()) {
-                alignKind = unsafe { LLVMGetEnumAttributeKindForName(attrCString.value, UIntNative(5)) }
-            }
-            if (alignKind != 0u32) {
-                let functionAttrContext = unsafe { LLVMGetTypeContext(LLVMTypeOf(function)) }
-                let callAttrContext = unsafe { LLVMGetTypeContext(LLVMTypeOf(callInst)) }
-                if (!functionAttrContext.isNull()) {
-                    let attr = unsafe { LLVMCreateEnumAttribute(functionAttrContext, alignKind, align) }
-                    unsafe { LLVMAddAttributeAtIndex(function, 1u32, attr) }
-                }
-                if (!callAttrContext.isNull()) {
-                    let attr = unsafe { LLVMCreateEnumAttribute(callAttrContext, alignKind, align) }
-                    unsafe { LLVMAddCallSiteAttribute(callInst, 1u32, attr) }
-                }
-            }
-        }
+        let align = if (abi.target.windows) { GetTypeAlignment(cgMod, sretType) }
+            else { GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()) }
+        AddAlignAttributeAtIndex(function, 1u32, align)
+        AddAlignAttributeAtIndex(callInst, 1u32, align)
     }
-    if (cgMod.GetCGContext().GetCompileOptions().target.arch == ArchType.AARCH64) {
-        return
-    }
+    if (abi.target.aarch64 || abi.target.apple) { return }
     let funcRetType = unsafe { LLVMGetReturnType(varFuncTy) }
     if (!funcRetType.isNull() && unsafe { LLVMGetTypeKind(funcRetType) } == 8 &&
         unsafe { LLVMGetIntTypeWidth(funcRetType) } == 1u32) {
         AddRetAttr(function, "zeroext")
         SetZExtAttrForCFunc(callInst, varFuncTy)
     }
-    if (cgMod.GetCGContext().GetCompileOptions().target.os == OSType.WINDOWS) {
-        return
-    }
+    if (!abi.target.sysV && !abi.target.wasm) { return }
     let chirParamTys = chirFuncTy.GetParamTypes()
     var paramIdx: Int64 = if (sret) { 1 } else { 0 }
     var idx: Int64 = 0
     while (idx < chirParamTys.size) {
         let chirParamTy = chirParamTys[idx]
-        let count = cgMod.GetCGCFFI().GetLoweredParamCount(chirFuncTy, idx)
+        let count = abi.GetLoweredParamCount(idx)
         if (count == 0) {
             idx++
             continue
         }
-        if (IsCommonStruct(chirParamTy) && cgMod.GetCGCFFI().IsIndirectParam(chirFuncTy, idx)) {
+        if (IsCommonStruct(chirParamTy) && abi.IsIndirectParam(idx)) {
             let byValType = CGType.GetOrCreate(cgMod, chirParamTy).GetLLVMType()
             let align = GetTypeAlignment(cgMod, chirParamTy)
             AddByValAttribute(function, UInt32(paramIdx + 1), byValType, align: align)
@@ -259,7 +238,8 @@ private func AddAttributeForWrapper(cgMod: CGModule, function: LLVMValueRef, cal
 }
 
 private func GenerateWrapperFuncBody(cgMod: CGModule, irBuilder: IRBuilder2, function: LLVMValueRef, varFuncTy: LLVMTypeRef,
-    sret: Bool, chirFuncTy: FuncType): Unit {
+    abi: ArenaCGCFunctionType, chirFuncTy: FuncType): Unit {
+    let sret = abi.HasIndirectResult()
     let oldBlock = irBuilder.GetInsertBlock()
     try (debugLocGuard = TemporarilySetDebugLocInThisScope(irBuilder, LLVMNullMetadata())) {
         let entry = irBuilder.CreateEntryBasicBlock(function, "entry")
@@ -282,59 +262,24 @@ private func GenerateWrapperFuncBody(cgMod: CGModule, irBuilder: IRBuilder2, fun
         } else {
             let _ = irBuilder.CreateRet(callInst)
         }
-        AddSubWordIntParamAttrsForWrapper(cgMod, chirFuncTy, callInst, llvmArgs, sret)
-        AddAttributeForWrapper(cgMod, function, callInst, varFuncTy, chirFuncTy, sret)
+        AddSubWordIntParamAttrsForWrapper(abi, chirFuncTy, callInst, llvmArgs, sret)
+        AddAttributeForWrapper(cgMod, function, callInst, varFuncTy, chirFuncTy, abi, sret)
     }
     irBuilder.SetInsertPoint(oldBlock)
 }
 
 private func GetIndirectCFuncCallWrapper(cgMod: CGModule, irBuilder: IRBuilder2,
     funcTy: FuncType): LLVMValueRef {
-    let funcType = cgMod.GetCGCFFI().GetCFuncType(funcTy)
-    let chirRetTy = funcTy.GetReturnType()
-    let isSRet = IsCommonStruct(chirRetTy) && !IsZeroSizedTypeInC(cgMod, chirRetTy) &&
-        unsafe { LLVMGetTypeKind(LLVMGetReturnType(funcType)) } == 0
-    let wrapperParams = ArrayList<LLVMTypeRef>()
-    let paramCount = unsafe { LLVMCountParamTypes(funcType) }
-    if (paramCount == 0u32) {
-        wrapperParams.add(unsafe { LLVMPointerType(funcType, 0u32) })
-    } else {
-        try (paramTypes = LibC.malloc<LLVMTypeRef>(count: Int64(paramCount)).asResource()) {
-            unsafe { LLVMGetParamTypes(funcType, paramTypes.value) }
-            var argIdx: UInt32 = 0u32
-            if (isSRet) {
-                wrapperParams.add(unsafe { (paramTypes.value + Int64(argIdx)).read() })
-                argIdx++
-            }
-            wrapperParams.add(unsafe { LLVMPointerType(funcType, 0u32) })
-            while (argIdx < paramCount) {
-                wrapperParams.add(unsafe { (paramTypes.value + Int64(argIdx)).read() })
-                argIdx++
-            }
-        }
-    }
-    var wrapperFuncType = LLVMNullType()
-    if (wrapperParams.isEmpty()) {
-        wrapperFuncType = unsafe {
-            LLVMFunctionType(unsafe { LLVMGetReturnType(funcType) }, CPointer<LLVMTypeRef>(), 0u32,
-                if (funcTy.HasVarArg()) { 1 } else { 0 })
-        }
-    } else {
-        try (paramPtr = LibC.malloc<LLVMTypeRef>(count: wrapperParams.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < wrapperParams.size) {
-                unsafe { (paramPtr.value + idx).write(wrapperParams[idx]) }
-                idx++
-            }
-            wrapperFuncType = unsafe {
-                LLVMFunctionType(unsafe { LLVMGetReturnType(funcType) }, paramPtr.value, UInt32(wrapperParams.size),
-                    if (funcTy.HasVarArg()) { 1 } else { 0 })
-            }
-        }
-    }
+    let sig = cgMod.GetCSignature(cgMod.ArenaTypeId(funcTy)).getOrThrow()
+    let abi = sig.cABI.getOrThrow()
+    let funcType = sig.LLVMType()
+    let wrapperParams = ArrayList<LLVMTypeRef>(sig.args)
+    wrapperParams.add(unsafe { LLVMPointerType(funcType, 0) }, at: if (abi.HasIndirectResult()) { 1 } else { 0 })
+    let wrapperFuncType = CGType.GetCodeGenFunctionType(cgMod.GetLLVMContext(), sig.result, wrapperParams,
+        variadic: funcTy.HasVarArg())
     let wrapper = cgMod.GetOrInsertFunction("wrapper." + MangleType(funcTy), wrapperFuncType)
     if (unsafe { LLVMIsDeclaration(wrapper) } != 0) {
-        GenerateWrapperFuncBody(cgMod, irBuilder, wrapper, funcType, isSRet, funcTy)
+        GenerateWrapperFuncBody(cgMod, irBuilder, wrapper, funcType, abi, funcTy)
     }
     return wrapper
 }
@@ -374,7 +319,6 @@ private func CreateCFuncCallArgs(cgMod: CGModule, irBuilder: IRBuilder2,
     }
     for (arg in args) {
         let ty = arg.GetCGType().getOrThrow().GetOriginal()
-        if (IsZeroSizedTypeInC(cgMod, ty)) { continue }
         if (HasAddrSpace(arg.GetRawValue(), 1u32)) {
             llvmArgs.add(irBuilder.CreateAddrSpaceCast(arg.GetRawValue(),
                 CGType.GetOrCreate(cgMod, ty).GetLLVMType()))
@@ -387,7 +331,8 @@ private func CreateCFuncCallArgs(cgMod: CGModule, irBuilder: IRBuilder2,
 
 private func CopyCalleeDeclAttrsToCallSite(cgMod: CGModule, callee: LLVMValueRef,
     call: LLVMValueRef): Unit {
-    if (cgMod.GetCGContext().GetCompileOptions().target.arch != ArchType.AARCH64) {
+    let target = cgMod.GetArenaLLVMDeclarations().layouts.cABI
+    if (target.sysV || target.wasm) {
         var index = 0u32
         while (index < unsafe { LLVMCountParams(callee) }) {
             if (let Some(byValType) <- GetTypeAttributeValueAtIndex(callee, index + 1u32, "byval")) {
@@ -405,7 +350,7 @@ private func CopyCalleeDeclAttrsToCallSite(cgMod: CGModule, callee: LLVMValueRef
     }
 }
 
-private func AddSubWordIntParamAttrsForDirectCall(cgMod: CGModule, callee: LLVMValueRef,
+private func AddSubWordIntParamAttrsForDirectCall(callee: LLVMValueRef,
     call: LLVMValueRef, args: ArrayList<CGValue>, llvmArgs: ArrayList<LLVMValueRef>, sret: Bool): Unit {
     let fixedCount = Int64(unsafe { LLVMCountParams(callee) })
     CJC_ASSERT(fixedCount <= llvmArgs.size)
@@ -413,7 +358,6 @@ private func AddSubWordIntParamAttrsForDirectCall(cgMod: CGModule, callee: LLVMV
     for (arg in args) {
         if (index >= fixedCount || index >= llvmArgs.size) { break }
         let ty = arg.GetCGType().getOrThrow().GetOriginal()
-        if (IsZeroSizedTypeInC(cgMod, ty)) { continue }
         if (ty.IsBoolean() || ty.IsInteger()) {
             AddParamAttr(call, UInt32(index), "noundef")
             let loweredTy = unsafe { LLVMTypeOf(llvmArgs[index]) }
@@ -432,16 +376,14 @@ private func CreateCFuncCallOrInvoke(cgMod: CGModule, irBuilder: IRBuilder2, cal
     let calleeType = unsafe { LLVMGlobalGetValueType(callee) }
     let callRet = irBuilder.CreateCallOrInvoke(callee, calleeType, llvmArgs)
     CopyCalleeDeclAttrsToCallSite(cgMod, callee, callRet)
-    AddSubWordIntParamAttrsForDirectCall(cgMod, callee, callRet, args, llvmArgs, isSRet)
+    AddSubWordIntParamAttrsForDirectCall(callee, callRet, args, llvmArgs, isSRet)
     // Retain our complete SysV FFI lowering: variadic memory aggregates have no
     // declaration parameter from which to copy byval and alignment.
-    if (cgMod.GetCGContext().GetCompileOptions().target.arch == ArchType.X86_64 &&
-        cgMod.GetCGContext().GetCompileOptions().target.os != OSType.WINDOWS) {
+    if (cgMod.GetArenaLLVMDeclarations().layouts.cABI.sysV) {
         let fixedCount = unsafe { LLVMCountParams(callee) }
         var index = if (isSRet) { 1u32 } else { 0u32 }
         for (arg in args) {
             let ty = CGType.GetOrCreate(cgMod, arg.GetCGType().getOrThrow().GetOriginal().StripAllRefs())
-            if (IsZeroSizedTypeInC(cgMod, ty.GetOriginal())) { continue }
             if (index >= fixedCount && ty.GetOriginal().IsStruct() &&
                 unsafe { LLVMGetTypeKind(LLVMTypeOf(arg.GetRawValue())) } == LLVM_POINTER_TYPE_KIND) {
                 AddByValAttribute(callRet, index, ty.GetLLVMType(), align: UInt64(ty.GetAlign().getOrThrow()))
@@ -475,70 +417,39 @@ private func HandleVarargTypePromotion(cgMod: CGModule, irBuilder: IRBuilder2, c
     }
 }
 
-private func HandleForeignFuncCall(cgMod: CGModule, irBuilder: IRBuilder2, args: ArrayList<CGValue>,
-    funcTy: FuncType): ArrayList<CGValue> {
-    if (!funcTy.HasVarArg()) {
-        return args
-    }
-    let processedArgs = ArrayList<CGValue>()
-    var paramSize: Int64 = 0
-    for (paramTy in funcTy.GetParamTypes()) {
-        if (!IsZeroSizedTypeInC(cgMod, paramTy)) {
-            paramSize++
-        }
-    }
-    var argCount: Int64 = 0
-    for (arg in args) {
-        argCount++
-        if (IsZeroSizedTypeInC(cgMod, arg.GetCGType().getOrThrow().GetOriginal())) {
-            continue
-        }
-        if (argCount > paramSize) {
-            processedArgs.add(HandleVarargTypePromotion(cgMod, irBuilder, arg))
-        } else {
-            processedArgs.add(arg)
-        }
-    }
-    return processedArgs
-}
-
 private func HandleApplyCFunc(cgMod: CGModule, irBuilder: IRBuilder2, callee: ArenaVal, calleeValue: CGValue,
     chirArgs: ArenaOperands, funcTy: FuncType): LLVMValueRef {
-    let args = ArrayList<CGValue>()
+    let processedArgs = ArrayList<CGValue>()
     for (operandIndex in 0..chirArgs.size) {
         let arg = chirArgs[operandIndex]
-        let argTy = arg.GetType().getOrThrow()
-        if (IsZeroSizedTypeInC(cgMod, argTy)) {
-            continue
-        }
-        args.add(cgMod.GetMappedCGValue(arg))
+        if (IsZeroSizedTypeInC(cgMod, arg.state.reader.ReadValue(arg.id).typeId)) { continue }
+        let value = cgMod.GetMappedCGValue(arg)
+        if (funcTy.HasVarArg() && operandIndex >= funcTy.GetNumOfParams()) {
+            processedArgs.add(HandleVarargTypePromotion(cgMod, irBuilder, value))
+        } else { processedArgs.add(value) }
     }
-    let processedArgs = HandleForeignFuncCall(cgMod, irBuilder, args, funcTy)
-    let cffi = cgMod.GetCGCFFI()
     var invocationType = funcTy
     // SysV variadic aggregates consume the same register budget as fixed
     // arguments. Classify the promoted actual types, including sret, together.
-    let target = cgMod.GetCGContext().GetCompileOptions().target
-    if (funcTy.HasVarArg() && (target.os == OSType.LINUX || target.os == OSType.DARWIN) && target.arch == ArchType.X86_64) {
+    if (funcTy.HasVarArg() && cgMod.GetArenaLLVMDeclarations().layouts.cABI.sysV) {
         let actualTypes = ArrayList<Type>()
         for (arg in processedArgs) { actualTypes.add(arg.GetCGType().getOrThrow().GetOriginal().StripAllRefs()) }
         invocationType = cgMod.GetCGContext().GetCHIRBuilder().context.GetFuncTy(actualTypes,
             funcTy.GetReturnType(), hasVarLenParam: true, isCFunc: true)
-        let _ = cffi.GetCFuncType(invocationType)
     }
-    let handleRet = cffi.ProcessInvocation(invocationType, processedArgs, irBuilder)
+    let abi = cgMod.GetCABI(cgMod.ArenaTypeId(invocationType))
+    let handleRet = abi.ProcessInvocation(processedArgs, irBuilder)
     let cfunc = UpdateCFuncCalleeAndArgs(cgMod, irBuilder, calleeValue, processedArgs, funcTy)
     let chirRetTy = funcTy.GetReturnType()
-    let isSRet = !handleRet && chirRetTy.IsStruct() && !IsZeroSizedTypeInC(cgMod, chirRetTy)
-    let ret = CreateCFuncCallOrInvoke(cgMod, irBuilder, cfunc, processedArgs, chirRetTy, isSRet)
-    if (IsZeroSizedTypeInC(cgMod, chirRetTy)) {
+    let ret = CreateCFuncCallOrInvoke(cgMod, irBuilder, cfunc, processedArgs, chirRetTy, abi.HasIndirectResult())
+    if (IsZeroSizedTypeInC(cgMod, cgMod.ArenaTypeId(chirRetTy))) {
         return irBuilder.CreateEntryAlloca(CGType.GetOrCreate(cgMod, chirRetTy), name: callee.GetSrcCodeIdentifier() + ".ret")
     }
     if (!handleRet) {
         return ret
     }
     let sret = irBuilder.CreateEntryAlloca(CGType.GetOrCreate(cgMod, chirRetTy))
-    return cffi.ProcessCallRet(chirRetTy, ret, sret, irBuilder)
+    return abi.ProcessCallRet(ret, sret, irBuilder)
 }
 
 private func SelectImportedGenericStructCtorEntry(irBuilder: IRBuilder2, callee: ArenaVal, cgFunctionValue: CGFunction,

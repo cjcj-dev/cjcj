@@ -4,7 +4,6 @@ import cjcj::chir.*
 import std.collection.*
 import cjcj::mangle.MANGLE_NESTED_PREFIX
 import cjcj::mangle.MANGLE_SUFFIX
-import cjcj::option.OSType
 import cjcj::utils.CJC_ABORT
 import cjcj::utils.{CJC_ASSERT, CORE_PACKAGE_NAME, FileUtil, HashString64, REF_PACKAGE_NAME, STD_LIB_FUTURE, STD_LIB_WAIT_QUEUE, STD_LIB_WEAK_REF, SYNC_PACKAGE_NAME}
 // Mirrors CodeGen/Utils/CGUtils.cpp:492-508.
@@ -213,18 +212,6 @@ public func IsNonPublicCFunc(funcTy: FuncType, `func`: Value): Bool {
         return false
     }
     return funcTy.IsCFunc() && `func`.TestAttr(Attribute.PRIVATE)
-}
-
-public func IsZeroSizedTypeInC(cgMod: CGModule, chirTy: Type): Bool {
-    if (chirTy.IsRef()) {
-        let typeArgs = chirTy.GetTypeArgs()
-        if (!typeArgs.isEmpty()) {
-            return IsZeroSizedTypeInC(cgMod, typeArgs[0])
-        }
-    }
-    return chirTy.IsUnit() || chirTy.IsNothing() ||
-        (cgMod.GetCGContext().GetCompileOptions().target.os != OSType.WINDOWS &&
-            GetTypeSize(cgMod, chirTy) == 0u64)
 }
 
 public func FixedCGTypeOfFuncArg(cgMod: CGModule, chirFuncArg: ArenaVal, llvmValue: LLVMValueRef): CGType {

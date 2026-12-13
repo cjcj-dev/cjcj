@@ -367,13 +367,33 @@ class ArenaCGDeclarationsTest {
             let (cold, module) = SyncedModule(f.pkg, target: target)
             try {
                 let ty = cold.TryGetGlobalFunc("@roundTrip").getOrThrow().GetFuncType().getOrThrow()
-                let adapter = module.GetCGCFFI()
-                @Expect(Print(adapter.GetCFuncType(ty)), expected)
-                @Expect(adapter.GetLoweredParamCount(ty, 0), 1i64)
+                let signature = module.ArenaTypeId(ty)
+                @Expect(Print(module.GetCFuncType(signature)), expected)
+                @Expect(module.GetCABI(signature).GetLoweredParamCount(0), 1i64)
                 let fn = module.GetArenaLLVMDeclarations().TryDeclareFunction(id).getOrThrow()
                 @Expect(Print(unsafe { LLVMGlobalGetValueType(fn) }), expected)
             } finally { module.Clear() }
         }
+    }
+
+    @TestCase
+    func sysVClassifiesRepeatedRecordsByParameterPosition(): Unit {
+        let f = DeclarationFixture()
+        let word = f.Ty(TypeKind.TYPE_UINT64)
+        let (_, pair) = f.Nominal("Pair", CustomDefKind.TYPE_STRUCT, fields: [word, word])
+        let id = f.Foreign("@repeated", [pair, word, word, word, pair, word])
+        let (cold, module) = SyncedModule(f.pkg)
+        try {
+            let ty = cold.TryGetGlobalFunc("@repeated").getOrThrow().GetFuncType().getOrThrow()
+            let abi = module.GetCABI(module.ArenaTypeId(ty))
+            @Expect(abi.GetLoweredParamCount(0), 2i64)
+            @Expect(abi.NeedProcessParam(0))
+            @Expect(abi.GetLoweredParamCount(4), 1i64)
+            @Expect(abi.IsIndirectParam(4))
+            @Expect(!abi.NeedProcessParam(4))
+            let fn = module.GetArenaLLVMDeclarations().TryDeclareFunction(id).getOrThrow()
+            @Expect(HasAttributeAtIndex(fn, 6u32, "byval"))
+        } finally { module.Clear() }
     }
 
     @TestCase
@@ -390,6 +410,7 @@ class ArenaCGDeclarationsTest {
             ids.add(f.Foreign("@foreign" + ids.size.toString(), args))
         }
         for ((arch, os) in [(ArchType.X86_64, OSType.LINUX), (ArchType.AARCH64, OSType.LINUX),
+            (ArchType.AARCH64, OSType.DARWIN), (ArchType.ARM32, OSType.LINUX),
             (ArchType.X86_64, OSType.WINDOWS), (ArchType.WASM32, OSType.WASI)]) {
             let options = GlobalOptions()
             options.target.arch = arch
