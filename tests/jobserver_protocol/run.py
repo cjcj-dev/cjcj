@@ -9,6 +9,13 @@ import re
 import subprocess
 
 
+DIAGNOSTIC = re.compile(
+    r'^CJCJ_JOBSERVER acquired=(\d+) released=(\d+) active=(\d+) '
+    r'peak=(\d+) held_tokens=(\d+)$', re.M)
+FALLBACK_WARNING = ('warning: CJPM_JOBSERVER is enabled but no usable GNU jobserver '
+                    'was inherited; using -j fallback')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', type=Path, required=True)
@@ -26,6 +33,21 @@ def main():
         print(f'TARGET {name}: {"PASS" if passed else "FAIL"} {detail}', flush=True)
 
     runs = {}
+    clean_env = dict(os.environ)
+    for key in ('CARGO_MAKEFLAGS', 'MAKEFLAGS', 'MFLAGS', 'CJPM_JOBSERVER', 'CJCJ_JOBSERVER_TRACE'):
+        clean_env.pop(key, None)
+
+    def run_compiler(label, flags, **env):
+        command = [str(compiler), *flags]
+        run = subprocess.run(command, env={**clean_env, **env}, capture_output=True, timeout=120)
+        (args.out / (label + '.stdout')).write_bytes(run.stdout)
+        (args.out / (label + '.stderr')).write_bytes(run.stderr)
+        (args.out / (label + '.rc')).write_text(str(run.returncode) + '\n')
+        runs[label] = dict(command=command, rc=run.returncode,
+                           stdout=run.stdout.decode(), stderr=run.stderr.decode())
+        check(label + '-exit', run.returncode == 0, f'rc={run.returncode}')
+        return runs[label]
+
     for name, flags in [('version', ['-v']),
                         ('scan', ['-p', str(source), '--scan-dependency'])]:
         if args.only and args.only != name:
@@ -37,23 +59,10 @@ def main():
             fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
             try:
                 os.write(fd, b'+')
-                env = dict(os.environ)
-                env.pop('CARGO_MAKEFLAGS', None)
-                env.pop('MFLAGS', None)
-                env['MAKEFLAGS'] = f'--jobserver-auth=fifo:{fifo.resolve()}'
-                env['CJPM_JOBSERVER'] = '1'
+                env = dict(MAKEFLAGS=f'--jobserver-auth=fifo:{fifo.resolve()}', CJPM_JOBSERVER='1')
                 if trace:
                     env['CJCJ_JOBSERVER_TRACE'] = '1'
-                else:
-                    env.pop('CJCJ_JOBSERVER_TRACE', None)
-                command = [str(compiler), *flags]
-                run = subprocess.run(command, env=env, capture_output=True, timeout=120)
-                (args.out / (label + '.stdout')).write_bytes(run.stdout)
-                (args.out / (label + '.stderr')).write_bytes(run.stderr)
-                (args.out / (label + '.rc')).write_text(str(run.returncode) + '\n')
-                runs[label] = dict(command=command, rc=run.returncode,
-                                   stdout=run.stdout.decode(), stderr=run.stderr.decode())
-                check(label + '-exit', run.returncode == 0, f'rc={run.returncode}')
+                run_compiler(label, flags, **env)
                 try:
                     token = os.read(fd, 2)
                 except BlockingIOError:
@@ -79,9 +88,7 @@ def main():
                 valid = ('Cangjie Compiler:' in output and
                          re.fullmatch(r'[\w]+-[\w]+-[\w]+-[\w]+', target) is not None)
             check(name + '-' + suffix + '-protocol', valid, 'complete stdout consumed')
-        diagnostic = re.findall(
-            r'^CJCJ_JOBSERVER acquired=(\d+) released=(\d+) active=(\d+) '
-            r'peak=(\d+) held_tokens=(\d+)$', on['stdout'] + on['stderr'], re.M)
+        diagnostic = DIAGNOSTIC.findall(on['stdout'] + on['stderr'])
         check(name + '-diagnostic-channel', len(diagnostic) == 1 and
               'CJCJ_JOBSERVER' not in on['stdout'], 'atexit statistics exclusively on stderr')
         check(name + '-trace-off', 'CJCJ_JOBSERVER' not in off['stdout'] + off['stderr'],
@@ -89,6 +96,33 @@ def main():
         check(name + '-lease-balance', len(diagnostic) == 1 and
               diagnostic[0][0] == diagnostic[0][1] and diagnostic[0][2] == '0' and
               diagnostic[0][4] == '0', f'exit statistics={diagnostic}')
+
+        if name == 'scan':
+            # An empty FIFO permits exactly one worker even with -j 2.
+            fifo = (args.out / 'inherited.fifo').resolve()
+            os.mkfifo(fifo)
+            auth = f'--jobserver-auth=fifo:{fifo}'
+            try:
+                for mode, env, peak in [
+                    ('inherited', dict(MAKEFLAGS=auth), 1),
+                    ('disabled', dict(MAKEFLAGS=auth, CJPM_JOBSERVER='0'), 0),
+                    ('standalone', {}, 0),
+                    ('unusable', dict(MAKEFLAGS=auth + '.missing'), 0),
+                    ('fallback', dict(CJPM_JOBSERVER='1'), 1),
+                ]:
+                    label = 'scan-' + mode
+                    jobs = '1' if mode == 'fallback' else '2'
+                    run = run_compiler(label, [*flags, '-j', jobs], CJCJ_JOBSERVER_TRACE='1', **env)
+                    check(label + '-stdout', run['stdout'] == off['stdout'], 'same scan output')
+                    stats = DIAGNOSTIC.findall(run['stderr'])
+                    check(label + '-budget', len(stats) == 1 and stats[0][0] == stats[0][1] and
+                          int(stats[0][0]) >= peak and stats[0][2:] == ('0', str(peak), '0'),
+                          f'exit statistics={stats}')
+                    warnings = [line for line in run['stderr'].splitlines() if 'warning:' in line]
+                    expected = [FALLBACK_WARNING] if mode == 'fallback' else []
+                    check(label + '-warnings', warnings == expected, f'warnings={warnings}')
+            finally:
+                fifo.unlink()
 
     record = dict(compiler=str(compiler),
                   compiler_sha256=hashlib.sha256(compiler.read_bytes()).hexdigest(),

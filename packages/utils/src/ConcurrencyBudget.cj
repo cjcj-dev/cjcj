@@ -47,6 +47,10 @@ struct JobserverTimeval {
 
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
 private let JOBSERVER_OPEN_READ_WRITE: Int32 = 2
+@When[os == "Linux"]
+private let JOBSERVER_OPEN_NONBLOCK: Int32 = 0x800
+@When[os == "macOS" || os == "iOS"]
+private let JOBSERVER_OPEN_NONBLOCK: Int32 = 0x4
 
 @When[os == "Linux" || os == "macOS" || os == "iOS"]
 foreign {
@@ -148,10 +152,8 @@ public class ConcurrencyLease {
     }
 }
 
-// Single process-wide authority for compiler concurrency. When CJPM_JOBSERVER is
-// absent, callers receive the exact legacy width and every requested worker is
-// admitted. With the switch enabled, one worker may use the process's implicit
-// GNU-make slot and every additional worker must hold one pipe/FIFO token.
+// An inherited jobserver provides one implicit slot plus one worker per token.
+// Without a jobserver, only an explicit opt-in enforces a shared local -j limit.
 public class ConcurrencyBudget {
     private static let singleton = ConcurrencyBudget()
     private let mutex = Mutex()
@@ -325,14 +327,16 @@ public class ConcurrencyBudget {
                 return
             }
             initialized = true
-            enabled = (getVariable("CJPM_JOBSERVER") ?? "") == "1"
-            if (!enabled) {
+            let setting = getVariable("CJPM_JOBSERVER") ?? ""
+            if (setting == "0") {
+                enabled = false
                 return
             }
             if (let Some(auth) <- GetJobserverAuthFromEnvironment()) {
                 jobserverReady = InitializeJobserver(auth)
             }
-            if (!jobserverReady) {
+            enabled = jobserverReady || setting == "1"
+            if (setting == "1" && !jobserverReady) {
                 eprintln("warning: CJPM_JOBSERVER is enabled but no usable GNU jobserver was inherited; using -j fallback")
             }
         }
@@ -346,7 +350,8 @@ public class ConcurrencyBudget {
                 return false
             }
             try (cPath = unsafe { LibC.mallocCString(path) }.asResource()) {
-                let fd = unsafe { open(cPath.value, JOBSERVER_OPEN_READ_WRITE) }
+                // Another process can take the last token between select and read.
+                let fd = unsafe { open(cPath.value, JOBSERVER_OPEN_READ_WRITE | JOBSERVER_OPEN_NONBLOCK) }
                 if (fd < 0 || fd >= 1024) {
                     if (fd >= 0) {
                         let _ = unsafe { close(fd) }
