@@ -80,12 +80,12 @@ private func optionValues(kind: OptionValueKind): Array<OptionValue> {
             value("dylib", "emit dynamic library", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
             value("cjo", "emit a package interface without native code", [Backend.CJNATIVE], [Group.VISIBLE]),
             value("chir", "emit partially compiled package", [Backend.CJNATIVE], [Group.VISIBLE]),
-            value("obj", "emit obj", [Backend.CJNATIVE], [Group.VISIBLE])
+            value("obj", "emit obj", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE])
         ]
         case OptionValueKind.CompileTargetList => [
-            value("exe", "compile executable (default)", [Backend.CJNATIVE], [Group.VISIBLE]),
-            value("staticlib", "compile static library", [Backend.CJNATIVE], [Group.VISIBLE]),
-            value("dylib", "compile dynamic library", [Backend.CJNATIVE], [Group.VISIBLE])
+            value("exe", "compile executable (default)", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
+            value("staticlib", "compile static library", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
+            value("dylib", "compile dynamic library", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE])
         ]
         case OptionValueKind.LtoMode => [
             value("full", "", [Backend.CJNATIVE], [Group.STABLE, Group.VISIBLE]),
@@ -407,7 +407,7 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.GlobalStableVisible, "Specify output file type",
             values: OptionValueKind.OutputTypeList, occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--compile-target", ID.COMPILE_TARGET, Kind.SEPARATED, Backend.ALL,
-            OptionGroups.DriverVisible, "Specify compile target for obj",
+            OptionGroups.DriverStableVisible, "Specify compile target for obj",
             values: OptionValueKind.CompileTargetList, occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("-O0", ID.OPTIMIZATION_0, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStableVisible, "Optimization level 0 (default)"),

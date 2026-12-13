@@ -1534,10 +1534,6 @@ public open class GlobalOptions <: Option {
             emitOptionDiag(BasicDiagKindRefactor.driver_source_file_empty)
             return false
         }
-        if (!compilePackage && srcFiles.isEmpty() && !inputObjs.isEmpty() && !experimentalMode) {
-            emitOptionDiag(BasicDiagKindRefactor.driver_require_experimental)
-            return false
-        }
         if (!ReprocessObfuseOption()) { return false }
         var cjmpOk = true
         for (commonCjo in commonPartCjos) {
