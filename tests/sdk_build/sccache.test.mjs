@@ -78,11 +78,13 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
           assert.equal(runtime.with['cache-size'], '1G');
           assert.equal(llvm.with.pin, '${{ steps.refs.outputs.llvm }}');
           assert.equal(llvm.with['cache-size'], '5G');
-          assert.equal(llvmReport.if, "always() && steps.llvm_session.outcome == 'success'");
-          assert.equal(llvm.id, 'llvm_session');
           for (const [name, expectedComponent, start, end] of [['runtime', 'native-runtime', runtime, runtimeReport], ['llvm', 'native', llvm, llvmReport]]) {
             const build = steps.findIndex(step => step.run?.includes('build/build-' + name + '.mjs'));
             assert.ok(steps.indexOf(start) < build && build < steps.indexOf(end));
+            assert.equal(start.id, name + '_session');
+            assert.equal(start.if, `steps.${name}_cache.outputs.cache-hit != 'true'`);
+            assert.equal(steps[build].if, start.if);
+            assert.equal(end.if, `always() && steps.${start.id}.outcome == 'success'`);
             assert.equal(start.with.component, expectedComponent);
             assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}');
             assert.deepEqual(end.with, {

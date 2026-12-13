@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cjbindCacheRef } from '../../build/setup.mjs';
 import { repo } from '../../build/common.mjs';
 import { versionNeeds } from './fixtures/elf.mjs';
@@ -931,7 +931,83 @@ test('Prepare partitions hosts and gates all four cold stages on the resolved mo
   const stages = jobs['ci-sdk'].steps.filter(step => step.run?.includes('--stage '));
   assert.equal(stages.length, 6);
   for (const step of stages.slice(0, 4)) assert.equal(step.if, "needs.plan.outputs.bootstrap_mode == 'full'");
-  for (const step of stages.slice(4)) assert.equal(step.if, undefined);
+  assert.equal(stages[4].if, "steps.std_cache.outputs.cache-hit != 'true'");
+  assert.equal(stages[5].if, undefined);
+});
+
+test('Prepare caches exact native and seed-built std directories', () => {
+  const jobs = workflow('prepare').jobs;
+  const native = jobs['native-base-linux-x64'].steps;
+  const sdk = jobs['ci-sdk'].steps;
+  for (const [steps, id, dir, inputs] of [
+    [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/**']],
+    [native, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime', 'refs.outputs.bounds', 'build/build-runtime.mjs']],
+    [sdk, 'std_cache', 'final-std', ['linux-x64', 'seed.outputs.sha', 'refs.outputs.llvm', 'refs.outputs.runtime',
+      'refs.outputs.bounds', 'refs.outputs.pcre2', 'build/build-stdlib.mjs']],
+  ]) {
+    const cache = steps.find(step => step.id === id);
+    assert.equal(cache.uses, 'actions/cache@v6.1.0');
+    assert.equal(cache.with.path, dir + '-cache');
+    assert.equal(cache.with['restore-keys'], undefined);
+    assert.ok(cache.with.key.startsWith(dir + '-v2-'));
+    for (const input of [...inputs, 'hashFiles(', 'build/pins.json']) assert.ok(cache.with.key.includes(input), input);
+  }
+  assert.equal(sdk.find(s => s.id === 'std_cache').if, "needs.plan.outputs.bootstrap_mode == 'seed'");
+  assert.equal(native.find(s => s.id === 'llvm_cache').if, "needs.plan.outputs.runtime_ref == ''");
+});
+
+test('Prepare reuses runnable seed cjpm only with matching build inputs and rolls back a failed probe', t => {
+  const steps = workflow('prepare').jobs['ci-sdk'].steps;
+  const seed = steps.find(s => s.id === 'seed_cjpm');
+  const fallback = steps.find(s => s.run?.includes('build-extras.mjs --only cjpm'));
+  assert.ok(steps.indexOf(seed) < steps.indexOf(fallback));
+  assert.equal(seed.if, "needs.plan.outputs.bootstrap_mode == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''");
+  assert.equal(seed.env.SEED_SHA, '${{ steps.seed.outputs.sha }}');
+  assert.equal(fallback.if, "steps.seed_cjpm.outputs.reused != 'true'");
+  assert.match(fallback.run, /--repos tools,stdx/);
+
+  const dir = tmp('prepare-cjpm-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cwd = dir + '/checkout';
+  const tools = dir + '/stage2/tools';
+  const dest = dir + '/host-sdk/tools';
+  const inputs = ['pins.json', 'build-extras.mjs', 'extras/components.mjs', 'build-runtime.mjs', 'build-stdlib.mjs'];
+  fs.mkdirSync(cwd + '/build/extras', { recursive: true });
+  for (const file of inputs) fs.writeFileSync(cwd + '/build/' + file, 'seed');
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('add', 'build');
+  git('-c', 'user.name=fixture', '-c', 'user.email=test@example.org', 'commit', '-qm', 'seed');
+  const sha = git('rev-parse', 'HEAD');
+  for (const sub of ['bin', 'config', 'lib', 'share']) fs.mkdirSync(tools + '/' + sub, { recursive: true });
+  fs.mkdirSync(dest + '/lib', { recursive: true });
+  fs.writeFileSync(dest + '/lib/existing', 'stage3');
+  fs.writeFileSync(tools + '/bin/cjpm', `#!/bin/bash
+[[ "$1" == --version && "$CANGJIE_HOME" == "$(realpath ../host-sdk)" && -s "$CANGJIE_HOME/tools/lib/dep" &&
+   -s "$CANGJIE_HOME/tools/share/data" && -s "$CANGJIE_HOME/tools/config/cangjie-repo.toml" ]]
+`, { mode: 0o755 });
+  const output = dir + '/out';
+  function stage() {
+    fs.writeFileSync(output, '');
+    execFileSync('bash', ['-eo', 'pipefail', '-c', seed.run], {
+      cwd, env: { ...process.env, SEED_SHA: sha, GITHUB_OUTPUT: output },
+    });
+    return fs.readFileSync(output, 'utf8').trim();
+  }
+  assert.equal(stage(), '');
+  fs.writeFileSync(tools + '/config/cangjie-repo.toml', 'configuration');
+  fs.writeFileSync(tools + '/lib/dep', 'library');
+  assert.equal(stage(), '');
+  assert.deepEqual(fs.readdirSync(dest), ['lib']);
+  assert.deepEqual(fs.readdirSync(dest + '/lib'), ['existing']);
+  fs.writeFileSync(tools + '/share/data', 'data');
+  for (const file of inputs) {
+    fs.writeFileSync(cwd + '/build/' + file, 'changed');
+    assert.equal(stage(), '', file);
+    fs.writeFileSync(cwd + '/build/' + file, 'seed');
+  }
+  assert.equal(stage(), 'reused=true');
+  assert.equal(fs.readFileSync(dest + '/lib/existing', 'utf8'), 'stage3');
 });
 
 test('Prepare auto and required seeds select a pins-matching prior run, full bypasses discovery', () => {

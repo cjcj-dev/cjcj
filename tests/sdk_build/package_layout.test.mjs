@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { RELEASE_TARGETS, repo, sdkPlatform } from '../../build/common.mjs';
 import { installEnvsetup } from '../../build/lib/sdk-install.mjs';
+import { assertSdkComponents } from '../../build/extras/components.mjs';
 import {
   STDX_HOSTS,
   assertCleanSdkLayout,
@@ -145,6 +146,70 @@ test('package-sdk stages an official-layout main SDK and a standalone stdx zip',
   assert.equal(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/static/stdx/stdx.chir.cjo', 'utf8'), 'static');
   assert.deepEqual(fs.readFileSync(dir + '/stdx/linux_x86_64_cjnative/dynamic/stdx/libstdx.chir.so'), elfHeader());
   assert.ok(exists(source, 'share/cjcj/cjo') && exists(source, 'stdx'), 'host SDK handoffs stay intact');
+});
+
+test('CI SDK requires a working layout for the compiler, std and cjpm and skips standalone stdx', t => {
+  const dir = tmp(t, 'pkg-ci-');
+  const source = dir + '/host-sdk';
+  fakeHostSdk(source);
+  fs.rmSync(source + '/tools', { recursive: true });
+  const files = [
+    'tools/bin/cjpm', 'tools/config/cangjie-repo.toml', 'modules/linux_x86_64_cjnative/std/std.core.cjo',
+  ];
+  for (const file of files) put(source + '/' + file, file);
+  const args = [
+    ...fixtureNativeTools(dir), repo + '/build/package-sdk.mjs', '--profile', 'ci', '--sdk', source,
+    '--platform', 'linux-x64', '--version', '1.0.0', '--out', dir + '/dist',
+  ];
+  const pack = (...extra) => spawnSync(process.execPath, [...args, ...extra], { encoding: 'utf8' });
+  const result = pack();
+  assert.equal(result.status, 0, result.stderr);
+  const archive = dir + '/dist/cjcj-1.0.0-linux-x64.tar.gz';
+  const contents = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+  assert.equal(contents.status, 0, contents.stderr);
+  for (const file of files) assert.ok(contents.stdout.includes('cangjie/' + file + '\n'));
+  assert.doesNotMatch(contents.stdout, /stdx|LSPServer|cjlint|cjprof|library-loader/);
+  assert.deepEqual(fs.readdirSync(dir + '/dist'), [path.basename(archive)]);
+  fs.rmSync(source + '/stdx', { recursive: true });
+  assert.equal(pack().status, 0);
+  fs.unlinkSync(source + '/tools/bin/cjpm');
+  assert.match(pack().stderr, /missing ci SDK component: tools\/bin\/cjpm/);
+  for (const extra of [['--target', 'linux-x64'], ['--publish'], ['--verify-relocated']])
+    assert.match(pack(...extra).stderr, /--profile ci is only available/);
+});
+
+test('every Release host rejects a missing shipped tool or Java component', t => {
+  const dir = tmp(t, 'pkg-components-');
+  for (const host of STDX_HOSTS) {
+    const platform = sdkPlatform(host);
+    const sdk = dir + '/' + host;
+    const tools = ['cjpm', 'cjfmt', 'cjcov', 'hle', 'cjtrace-recover', 'cjcompat'];
+    const files = [
+      'bin/cjc' + platform.exe, 'tools/config/cangjie-repo.toml',
+      'modules/' + platform.tuple + '/std/std.core.cjo',
+    ];
+    if (host === 'linux-x64' || host === 'windows-x64') {
+      tools.push('LSPServer', 'cjlint', 'cjprof', 'cjhead');
+      files.push('tools/share/java/cjprof.jar');
+    }
+    files.push(...tools.map(tool => 'tools/bin/' + tool + platform.exe));
+    if (host === 'linux-x64') {
+      files.push('lib/library-loader.jar', 'lib/' + platform.tuple + '/libjava.internalFFI.a');
+      for (const name of ['internal', 'lang']) {
+        const module = 'modules/' + platform.tuple + '/java.' + name;
+        files.push(module + '.cjo', module + '.bc', 'lib/' + platform.tuple + '/libjava.' + name + '.a',
+          'runtime/lib/' + platform.tuple + '/libjava.' + name + '.so');
+      }
+    }
+    for (const file of files) put(sdk + '/' + file, file);
+    const verify = () => assertSdkComponents(sdk, platform, 'release');
+    assert.doesNotThrow(verify);
+    for (const file of files) {
+      fs.unlinkSync(sdk + '/' + file);
+      assert.throws(verify, error => error.message.endsWith(file), host + ' ' + file);
+      put(sdk + '/' + file, file);
+    }
+  }
 });
 
 test('package-sdk fails closed when a per-host stdx release target has no stdx install', (t) => {

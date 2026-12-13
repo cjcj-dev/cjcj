@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { assertSdkComponents } from './extras/components.mjs';
 import {
   repo,
   parseCliArgs,
@@ -37,6 +38,10 @@ import {
 } from './package/layout.mjs';
 
 const options = parseCliArgs();
+const ci = options.profile === 'ci';
+if (options.profile !== undefined && (!ci || options.publish || options.target ||
+    options['cross-dir'] || options['verify-relocated']))
+  throw Error('--profile ci is only available for the internal linux-x64 SDK');
 const out = path.resolve(options.out);
 const version = options.version;
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version || ''))
@@ -119,6 +124,7 @@ async function pack() {
   );
   if (options.target && !target) throw Error('unknown release target ' + options.target);
   const platform = sdkPlatform(target?.host || options.platform);
+  if (ci && platform.key !== 'linux-x64') throw Error('--profile ci requires linux-x64');
   const source = path.resolve(options.sdk);
   ensureDir(out);
   const work = fs.mkdtempSync(path.join(path.dirname(out), 'pack-'));
@@ -158,21 +164,17 @@ async function pack() {
         ],
       });
     const stdxSource = path.join(source, 'stdx');
-    const packStdx = target ? isStdxHost(target) : fs.existsSync(stdxSource);
-    if (packStdx) {
-      assertStdxInstall(stdxSource, platform.tuple);
-      if (platform.os === 'linux')
-        verifyLinuxElfGlibcCeiling(stdxSource, { hostTuple: platform.tuple });
-    }
+    const packStdx = target ? isStdxHost(target) : !ci && fs.existsSync(stdxSource);
+    if (target || packStdx) assertStdxInstall(stdxSource, platform.tuple);
+    if (target || ci) assertSdkComponents(sdk, platform, ci ? 'ci' : 'release');
+    if (packStdx && platform.os === 'linux')
+      verifyLinuxElfGlibcCeiling(stdxSource, { hostTuple: platform.tuple });
     const [name, ...checks] = filenames(target || { host: platform.key, archiveKey: platform.key });
     const archive = path.join(out, name);
-    run(tar(), [
-      ...(platform.os === 'win32' ? ['--format', 'zip', '-cf'] : ['-czf']),
-      archive,
-      '-C',
-      work,
-      'cangjie',
-    ]);
+    let format = ['-czf'];
+    if (platform.os === 'win32') format = ['--format', 'zip', '-cf'];
+    if (ci) format = ['-I', 'gzip -1', '-cf'];
+    run(tar(), [...format, archive, '-C', work, 'cangjie']);
     // Official cangjie-stdx ships as one zip per host; pack it once, from the
     // release target whose archive key is the host itself.
     let stdxArchive = null;
@@ -212,7 +214,7 @@ async function pack() {
         if (stdxDir) rmrf(stdxDir);
       }
     }
-    await writeChecksums(out, [name, ...checks]);
+    if (!ci) await writeChecksums(out, [name, ...checks]);
   } finally {
     rmrf(work);
   }

@@ -130,6 +130,23 @@ function verifyEnvsetup(sdk, platform, work) {
   }
 }
 
+async function testCjpm(cjpm, work, platform, opts) {
+  ensureDir(work + '/src');
+  await fs.writeFile(
+    work + '/src/main.cj',
+    'package sdk_hello\nmain() { println("Hello, Cangjie") }\n',
+  );
+  await fs.writeFile(
+    work + '/cjpm.toml',
+    '[package]\nname="sdk_hello"\nversion="1.0.0"\ncjc-version="1.3.0"\noutput-type="executable"\nsrc-dir="src"\ntarget-dir="target"\n',
+  );
+  run(cjpm, ['build', '-j', jobs], opts);
+  assert.equal(
+    runCapture(work + '/target/release/bin/main' + platform.exe, [], opts).trim(),
+    'Hello, Cangjie',
+  );
+}
+
 async function test(options, work) {
   const sdk = path.resolve(options.sdk);
   const platform = sdkPlatform(options.platform);
@@ -145,7 +162,10 @@ async function test(options, work) {
   const cjpm = path.join(sdk, 'tools/bin/cjpm' + platform.exe);
   const python = await resolveHostPython(sdk);
   const opts = { cwd: work, env };
+  if (options.profile && (options.profile !== 'ci' || options.mode !== 'smoke' || platform.key !== 'linux-x64'))
+    throw Error('--profile ci requires linux-x64 smoke tests');
   if (options.mode === 'smoke') {
+    if (options.profile === 'ci') await testCjpm(cjpm, work, platform, opts);
     for (const [file, source] of Object.entries(smokeSources)) {
       const filePath = path.join(work, file);
       ensureDir(path.dirname(filePath));
@@ -180,20 +200,7 @@ async function test(options, work) {
     const bin = work + '/hello' + platform.exe;
     run(cjc, ['hello.cj', '-o', bin], opts);
     assert.equal(runCapture(bin, [], opts).trim(), 'Hello, Cangjie');
-    ensureDir(work + '/src');
-    await fs.writeFile(
-      work + '/src/main.cj',
-      'package sdk_hello\nmain() { println("Hello, Cangjie") }\n',
-    );
-    await fs.writeFile(
-      work + '/cjpm.toml',
-      '[package]\nname="sdk_hello"\nversion="1.0.0"\ncjc-version="1.3.0"\noutput-type="executable"\nsrc-dir="src"\ntarget-dir="target"\n',
-    );
-    run(cjpm, ['build', '-j', jobs], opts);
-    assert.equal(
-      runCapture(work + '/target/release/bin/main' + platform.exe, [], opts).trim(),
-      'Hello, Cangjie',
-    );
+    await testCjpm(cjpm, work, platform, opts);
     await macroInstall({ sdk, work, platform: platformName });
     // Packaged SDKs ship stdx as a standalone archive: --stdx-dir points at its
     // separately extracted root; legacy/host SDKs may still carry sdk/stdx.

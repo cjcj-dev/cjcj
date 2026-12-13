@@ -110,6 +110,45 @@ test('patched cjpm build.mjs expression selects -g for debug and -O2 for release
   assert.deepEqual(evalCommon(patchedLine,'release'),['-O2']);
 });
 
+test('the cjpm-only fallback builds reduced stdx and invokes only the pinned cjpm producer', t => {
+  const dir = fixture(t);
+  const sdk = dir + '/sdk';
+  const src = dir + '/src';
+  put(sdk + '/include/cangjie/CHIR/IR/AttributeInfo.h', 'class AttributeInfo {};');
+  put(src + '/tools/packages/cjpm/build/build.mjs', CJPM_BUILD_ORIG);
+  put(dir + '/preload.mjs', `
+    import fs from 'node:fs';
+    import cp from 'node:child_process';
+    cp.spawnSync = (cmd, args, opts) => {
+      fs.appendFileSync('calls', JSON.stringify({ args, stdx: opts.env.CANGJIE_STDX_PATH }) + '\\n');
+      if (args[1] === 'install') {
+        const prefix = args[args.indexOf('--prefix') + 1];
+        fs.mkdirSync(prefix + '/bin', { recursive: true });
+        fs.mkdirSync(prefix + '/config', { recursive: true });
+        fs.writeFileSync(prefix + '/bin/cjpm', 'cjpm');
+        fs.writeFileSync(prefix + '/config/cangjie-repo.toml', 'config');
+      }
+      return { status: 0 };
+    };
+  `);
+  const result = spawnSync(process.execPath, [
+    '--import', dir + '/preload.mjs', repo + '/build/build-extras.mjs', '--only', 'cjpm',
+    '--platform', 'linux-x64', '--sdk', sdk, '--sources', src, '--include', sdk + '/include',
+  ], { cwd: dir, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const calls = fs.readFileSync(dir + '/calls', 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(calls.length, 5);
+  assert.deepEqual(calls.slice(0, 3).map(c => c.args[2]), ['clean', 'build', 'install']);
+  assert.ok(calls[1].args.includes('--skip-chir') && calls[1].args.includes('--skip-syntax'));
+  for (const [i, phase] of ['build', 'install'].entries()) {
+    const { args, stdx } = calls[i + 3];
+    assert.deepEqual(args.slice(0, 4), [src + '/tools/build.mjs', phase, '--tool', 'cjpm']);
+    assert.equal(stdx, sdk + '/stdx/linux_x86_64_cjnative/static/stdx');
+  }
+  assert.equal(fs.readFileSync(sdk + '/tools/config/cangjie-repo.toml', 'utf8'), 'config');
+  assert.equal(fs.readFileSync(sdk + '/tools/bin/cjpm', 'utf8'), 'cjpm');
+});
+
 test('build-extras CLI patches packages/cjpm/build/build.mjs before invoking tools/build.mjs for cjpm',t=>{
   if(process.platform!=='linux')return;
   const dir=fixture(t),src=path.join(dir,'src'),sdk=path.join(dir,'sdk'),host=path.join(dir,'host');

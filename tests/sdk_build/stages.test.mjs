@@ -54,14 +54,22 @@ test('Lombok pin identifies the annotation processor jar',()=>{
   assert.equal(pin.sha256,'73b6b05b6a2d365b700bab08d30f94de9d336490bc0acce5b6181fef48cbf18e');
 });
 
-for(const workflow of ['prepare','release']){
-  test(workflow+' downloads the pinned Lombok jar for interop',()=>{
-    const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
-    assert.match(yaml,/^\s*run: node build\/setup\.mjs lombok --out \.\.\/jars\s*$/m);
-    assert.doesNotMatch(yaml,/\bmvn\b/);
-    assert.ok(yaml.includes('--lombok ../jars/'+loadPins().toolchains.lombok.file));
-  });
-}
+test('Release downloads the pinned Lombok jar for interop',()=>{
+  const yaml=fs.readFileSync(path.join(repo,'.github/workflows/release.yml'),'utf8');
+  assert.match(yaml,/^\s*run: node build\/setup\.mjs lombok --out \.\.\/jars\s*$/m);
+  assert.doesNotMatch(yaml,/\bmvn\b|--profile ci|--only cjpm/);
+  assert.ok(yaml.includes('--lombok ../jars/'+loadPins().toolchains.lombok.file));
+  assert.match(yaml,/repos=tools,stdx,compiler/);
+  assert.match(yaml,/repos\+=,javaInterop/);
+});
+
+test('Prepare packages and smoke tests only the CI SDK profile',()=>{
+  const yaml=fs.readFileSync(path.join(repo,'.github/workflows/prepare.yml'),'utf8');
+  assert.doesNotMatch(yaml,/lombok|setup-java|javaInterop/);
+  assert.match(yaml,/build-extras\.mjs --only cjpm /);
+  assert.match(yaml,/package-sdk\.mjs --profile ci /);
+  assert.match(yaml,/test-sdk\.mjs .*--mode smoke --profile ci/);
+});
 
 test('setup lombok writes verified bytes and rejects incorrect pins',t=>{
   const dir=fixture(t),out=path.join(dir,'jars'),body=Buffer.from('offline jar fixture');
@@ -1928,7 +1936,13 @@ test('Rosetta tools validate the copied Node and all six installed executables',
 
 test('Intel packaging installs direct cjdb symlink without entry wrappers and verifies the requested platform',linux,t=>{
   const dir=fixture(t),sdk=dir+'/sdk',out=dir+'/dist';
-  for(const rel of ['bin/cjc','third_party/llvm/bin/lldb','LICENSE','envsetup.sh','stdx/darwin_x86_64_cjnative/static/stdx/stdx.chir.cjo','stdx/darwin_x86_64_cjnative/dynamic/stdx/libstdx.chir.dylib'])put(sdk+'/'+rel);
+  for (const rel of [
+    'bin/cjc', 'third_party/llvm/bin/lldb', 'LICENSE', 'envsetup.sh',
+    'stdx/darwin_x86_64_cjnative/static/stdx/stdx.chir.cjo',
+    'stdx/darwin_x86_64_cjnative/dynamic/stdx/libstdx.chir.dylib',
+    'modules/darwin_x86_64_cjnative/std/std.core.cjo', 'tools/config/cangjie-repo.toml',
+    ...['cjpm', 'cjfmt', 'hle', 'cjcov', 'cjtrace-recover', 'cjcompat'].map(tool => 'tools/bin/' + tool),
+  ]) put(sdk + '/' + rel, 'fixture');
   const {child,calls}=darwinStage(dir,'package-sdk',['--sdk',sdk,'--target','darwin-x64','--out',out,'--version','1.0.0','--verify-relocated'],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};
     if(args[0]==='-czf')fs.writeFileSync(args[1],'archive');

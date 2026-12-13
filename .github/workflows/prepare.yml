@@ -9,7 +9,7 @@ run-name: "Prepare${{ inputs.source_refs != '' && format(' [override: {0}]', inp
         required: true
         default: 0.0.2
       bootstrap_mode:
-        description: 'CI compiler bootstrap (auto prefers a green master seed, seed requires one, full for ABI or .cjo changes)'
+        description: 'CI compiler bootstrap (auto prefers a green master seed with matching pins, seed requires one, full for ABI or .cjo changes)'
         type: choice
         required: true
         default: auto
@@ -79,6 +79,7 @@ jobs:
         {
           echo "llvm=$(cat ../base/llvm.ref)"
           echo "runtime=$(cat ../base/runtime.ref)"
+          echo "bounds=$(git -C ../sources/bounds rev-parse HEAD)"
           echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
         } >> "$GITHUB_OUTPUT"
       env:
@@ -103,7 +104,19 @@ jobs:
       run: node build/setup.mjs cjbind --platform "$PLATFORM" --host-sdk ../base/host --out cjbind-cache
     - name: Stage cjbind
       run: cp -R cjbind-cache ../base/tools
+    - uses: actions/cache@v6.1.0
+      id: runtime_cache
+      with:
+        path: runtime-native-cache
+        key: runtime-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ hashFiles('build/build-runtime.mjs', 'build/pins.json') }}
+    - name: Stage cached runtime and Linux test inputs
+      if: steps.runtime_cache.outputs.cache-hit == 'true'
+      run: |-
+        mv runtime-native-cache/runtime ../base/runtime
+        if [[ "$RUNNER_OS" == Linux ]]; then mv runtime-native-cache/language ../language; fi
     - uses: ./.github/actions/sccache
+      id: runtime_session
+      if: steps.runtime_cache.outputs.cache-hit != 'true'
       with:
         component: native-runtime
         platform: ${{ env.PLATFORM }}
@@ -111,9 +124,12 @@ jobs:
         sccache-version: ${{ steps.pins.outputs.sccache }}
         cache-size: 1G
     - name: Build the runtime
-      run: node build/build-runtime.mjs --platform "$PLATFORM" --sources ../sources --out ../base/runtime --language-inputs ../language
+      if: steps.runtime_cache.outputs.cache-hit != 'true'
+      run: |-
+        node build/build-runtime.mjs --platform "$PLATFORM" --sources ../sources --out ../base/runtime --language-inputs ../language
+        rm -rf ../base/runtime.work
     - uses: ./.github/actions/sccache
-      if: always()
+      if: always() && steps.runtime_session.outcome == 'success'
       with:
         mode: report
         component: native-runtime
@@ -130,8 +146,19 @@ jobs:
         path: runtime-tests.tar
         compression-level: 0
         if-no-files-found: error
+    - uses: actions/cache@v6.1.0
+      id: llvm_cache
+      # LLVM also reads the runtime sources. An override is outside the pinned key.
+      if: needs.plan.outputs.runtime_ref == ''
+      with:
+        path: llvm-native-cache
+        key: llvm-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/pins.json', 'runtime_shim/**') }}
+    - name: Stage cached LLVM
+      if: steps.llvm_cache.outputs.cache-hit == 'true'
+      run: mv llvm-native-cache ../base/native
     - uses: ./.github/actions/sccache
       id: llvm_session
+      if: steps.llvm_cache.outputs.cache-hit != 'true'
       with:
         component: native
         platform: ${{ env.PLATFORM }}
@@ -139,6 +166,7 @@ jobs:
         sccache-version: ${{ steps.pins.outputs.sccache }}
         cache-size: 5G
     - name: Build LLVM, CJDB and the compiler shim
+      if: steps.llvm_cache.outputs.cache-hit != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
     - uses: ./.github/actions/sccache
       if: always() && steps.llvm_session.outcome == 'success'
@@ -150,6 +178,15 @@ jobs:
         save: ${{ job.status == 'success' }}
     - name: Archive native base
       run: node build/setup.mjs pack --archive native-base.tar --dir ../base
+    - name: Stage built runtime for caching
+      if: steps.runtime_cache.outputs.cache-hit != 'true'
+      run: |-
+        mkdir -p runtime-native-cache
+        mv ../base/runtime runtime-native-cache/
+        if [[ "$RUNNER_OS" == Linux ]]; then mv ../language runtime-native-cache/; fi
+    - name: Stage built LLVM for caching
+      if: steps.llvm_cache.outputs.cache-hit != 'true' && needs.plan.outputs.runtime_ref == ''
+      run: mv ../base/native llvm-native-cache
     - uses: actions/upload-artifact@v7.0.2
       with:
         name: native-base-${{ env.PLATFORM }}
@@ -190,13 +227,17 @@ jobs:
       id: base
       run: node build/ci.mjs unpack-base --dir ../base --github-output "$GITHUB_OUTPUT"
     - name: Fetch bootstrap and SDK sources
-      run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2,tools,stdx,javaInterop,compiler --override "runtime=$(cat ../base/runtime.ref)"
+      id: refs
+      run: |-
+        node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2,compiler --override "runtime=$(cat ../base/runtime.ref)"
+        {
+          echo "llvm=$(cat ../base/llvm.ref)"
+          echo "runtime=$(cat ../base/runtime.ref)"
+          echo "bounds=$(git -C ../src/bounds rev-parse HEAD)"
+          echo "pcre2=$(git -C ../src/pcre2 rev-parse HEAD)"
+        } >> "$GITHUB_OUTPUT"
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
-    - uses: actions/setup-java@v5
-      with:
-        distribution: temurin
-        java-version: '17'
     - uses: ./.github/actions/sccache
       with:
         component: prepare-ci-sdk
@@ -210,8 +251,12 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ fromJSON(needs.plan.outputs.seed).runId }}
     - name: Unpack the compiler seed
+      id: seed
       if: needs.plan.outputs.bootstrap_mode == 'seed'
+      env:
+        SEED_SHA: ${{ fromJSON(needs.plan.outputs.seed).sha }}
       run: |-
+        echo "sha=$SEED_SHA" >> "$GITHUB_OUTPUT"
         mkdir -p ../stage2
         tar -xf ci-sdk.tar.gz -C ../stage2 --strip-components=1
         rm ci-sdk.tar.gz
@@ -236,24 +281,67 @@ jobs:
     - name: Stage current native inputs for the seed compiler
       if: needs.plan.outputs.bootstrap_mode == 'seed'
       run: node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
+    - uses: actions/cache@v6.1.0
+      id: std_cache
+      if: needs.plan.outputs.bootstrap_mode == 'seed'
+      with:
+        path: final-std-cache
+        key: final-std-v2-linux-x64-${{ steps.seed.outputs.sha }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.refs.outputs.pcre2 }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json') }}
+    - name: Stage cached final std
+      if: steps.std_cache.outputs.cache-hit == 'true'
+      run: mv final-std-cache ../final-std
     - name: Build final std
+      if: steps.std_cache.outputs.cache-hit != 'true'
       run: |-
         node build/build-stdlib.mjs --stage stage3-std --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include --local-mode-api --out ../final-std
     - name: Build stage 3
       run: |-
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
-        rm -rf ../stage2 ../stage2.loader ../final-std
-    - name: Prepare the Java annotation processor
-      run: node build/setup.mjs lombok --out ../jars
-    - name: Build stdx, SDK tools and applicable interop libraries
+    - name: Stage built final std for caching
+      if: needs.plan.outputs.bootstrap_mode == 'seed' && steps.std_cache.outputs.cache-hit != 'true'
+      run: mv ../final-std final-std-cache
+    - name: Reuse cjpm when the seed matches the current build
+      id: seed_cjpm
+      if: needs.plan.outputs.bootstrap_mode == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''
+      env:
+        SEED_SHA: ${{ steps.seed.outputs.sha }}
       run: |-
-        node build/build-extras.mjs --sdk ../host-sdk --include ../base/native/include --host-sdk ../base/host --sources ../src --cjbind ../base/tools/cjbind --lombok ../jars/lombok-1.18.36.jar
+        tools=../stage2/tools
+        [[ -x "$tools/bin/cjpm" && -s "$tools/config/cangjie-repo.toml" ]] || exit 0
+        git cat-file -e "$SEED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$SEED_SHA" || exit 0
+        git diff --quiet "$SEED_SHA" -- build/pins.json build/build-extras.mjs build/extras build/build-runtime.mjs build/build-stdlib.mjs || exit 0
+
+        CANGJIE_HOME=$(realpath ../host-sdk)
+        export CANGJIE_HOME
+        export PATH="$CANGJIE_HOME/bin:$CANGJIE_HOME/tools/bin:$CANGJIE_HOME/third_party/llvm/bin:$PATH"
+        export LD_LIBRARY_PATH="$CANGJIE_HOME/runtime/lib/linux_x86_64_cjnative:$CANGJIE_HOME/lib/linux_x86_64_cjnative:$CANGJIE_HOME/tools/lib"
+        dest=../host-sdk/tools
+        mkdir -p "$dest"
+        cp -a "$dest" ../stage3-tools
+        install -Dm755 "$tools/bin/cjpm" "$dest/bin/cjpm"
+        install -Dm644 "$tools/config/cangjie-repo.toml" "$dest/config/cangjie-repo.toml"
+        for dir in lib share; do
+          if [[ -d "$tools/$dir" ]]; then cp -a "$tools/$dir" "$dest/"; fi
+        done
+        if ../host-sdk/tools/bin/cjpm --version; then
+          echo "reused=true" >> "$GITHUB_OUTPUT"
+          rm -rf ../stage3-tools
+        else
+          rm -rf "$dest"
+          mv ../stage3-tools "$dest"
+        fi
+    - name: Build cjpm and its stdx dependencies from pinned sources
+      if: steps.seed_cjpm.outputs.reused != 'true'
+      run: |-
+        node build/setup.mjs sources --out ../src --repos tools,stdx
+        node build/build-extras.mjs --only cjpm --sdk ../host-sdk --include ../base/native/include --sources ../src
     - name: Package and smoke test the CI SDK
       run: |-
-        node build/package-sdk.mjs --sdk ../host-sdk --compiler-source ../src/compiler --version "$VERSION" --out ../dist
+        rm -rf ../stage2 ../stage2.loader ../final-std
+        node build/package-sdk.mjs --profile ci --sdk ../host-sdk --compiler-source ../src/compiler --version "$VERSION" --out ../dist
         mkdir -p ../ci-sdk
         node build/setup.mjs unpack --archive "../dist/cjcj-$VERSION-linux-x64.tar.gz" --dir ../ci-sdk --sdk-root cangjie
-        node build/test-sdk.mjs --sdk ../ci-sdk/cangjie --mode smoke
+        node build/test-sdk.mjs --sdk ../ci-sdk/cangjie --mode smoke --profile ci
         mv "../dist/cjcj-$VERSION-linux-x64.tar.gz" ci-sdk.tar.gz
     - uses: actions/upload-artifact@v7.0.2
       with:

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { hasExtendedTools, javaInteropFiles } from './extras/components.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -191,6 +192,8 @@ async function buildExtras(options) {
   const steps = (
     options.only || 'stdx,tools' + (platform.key === 'linux-x64' ? ',java-interop' : '')
   ).split(',');
+  const cjpmOnly = options.only === 'cjpm';
+  if (cjpmOnly && platform.key !== 'linux-x64') throw Error('--only cjpm requires linux-x64');
   const budget = parallelCompilerBudget(platform, jobs, process.env, undefined, options.jobs);
   const parallelJava = steps.includes('java-interop') && steps.includes('stdx') && Number(budget.jobs) > 1 &&
     !options.jobs && !process.env.cjHeapSize?.trim() && !process.env.CJCJ_HEAP_SIZE?.trim();
@@ -212,7 +215,9 @@ async function buildExtras(options) {
     };
   }
 
-  if (steps.includes('stdx')) {
+  // The pinned cjpm links static stdx (JSON, HTTP, TLS, compression, etc.).
+  // Skip the compiler-facing packages and test libraries in the CI-only build.
+  if (cjpmOnly || steps.includes('stdx')) {
     let opensslRaw;
     if (platform.os === 'linux')
       opensslRaw = '/usr/lib/' + (platform.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu';
@@ -249,6 +254,8 @@ async function buildExtras(options) {
         '-t',
         'release',
         ...stdxTargetArgs,
+        ...(cjpmOnly ? ['--skip-chir', '--skip-syntax', '--without-effect-handlers',
+          '--without-unittest-concurrent'] : []),
         '--include=' + compilerInclude,
         '--target-lib=' + openssl,
         '--jobs',
@@ -273,8 +280,54 @@ async function buildExtras(options) {
     if (cross) await withDarwinWorkSdk(host, work + '/stage2-arm64-', buildStdX);
     else await buildStdX(sdk);
   }
+  const tools = src + '/tools';
+  const origin = platform.os === 'darwin' ? '@loader_path' : '$ORIGIN';
+  env.CANGJIE_STDX_PATH = sdk + '/stdx/' + platform.tuple + '/static/stdx';
+  const cjpmArgs = [
+    '-t', 'release', '--jobs', jobCount,
+    ...(platform.os !== 'win32' ? ['--set-rpath', origin + '/../../runtime/lib/' + platform.tuple] : []),
+  ];
+
+  function buildTool(name, args) {
+    if (name === 'cjpm') patchCjpmReleaseOpt(tools);
+    if (name === 'cjprof' && env.CMAKE_C_COMPILER_LAUNCHER) patchCjprofBootstrap(tools);
+    const prefix = work + '/install/' + name;
+    const tool = (phase, extra) =>
+      run(
+        process.execPath,
+        [
+          tools + '/build.mjs',
+          phase,
+          '--tool',
+          name,
+          '--build-root',
+          work + '/build',
+          ...(phase === 'install' ? ['--prefix', prefix] : []),
+          '--',
+          ...extra,
+        ],
+        { cwd: tools, env },
+      );
+    tool('build', args);
+    tool('install', name === 'cjlint' ? ['--analysis-sdk', sdk] : []);
+    const binary = name === 'lsp' ? 'cangjie-lsp' : name;
+    const publicName = name === 'lsp' ? 'LSPServer' : name;
+    const installed = [binary, ...(name === 'hle' ? ['main'] : [])]
+      .map((name) => prefix + '/bin/' + name + platform.exe)
+      .find((file) => fs.existsSync(file));
+    if (!installed) throw Error('missing installed ' + name + ' binary under ' + prefix);
+    copyTree(installed, sdk + '/tools/bin/' + publicName + platform.exe);
+    ensureLinuxToolRunpath(sdk + '/tools/bin/' + publicName + platform.exe, platform);
+    if (platform.key === 'darwin-x64')
+      checkDarwinX64(sdk + '/tools/bin/' + publicName, { thin: true });
+    for (const part of ['config', 'share'])
+      if (fs.existsSync(prefix + '/' + part))
+        copyTree(prefix + '/' + part, sdk + '/tools/' + part);
+    installToolLibraries(prefix + '/lib', sdk, platform);
+  }
+
+  if (cjpmOnly) buildTool('cjpm', cjpmArgs);
   if (steps.includes('tools')) {
-    const tools = src + '/tools';
     const sha = runCapture('git', ['-C', repo, 'rev-parse', 'HEAD']).trim();
     const tsha = runCapture('git', ['-C', tools, 'rev-parse', 'HEAD']).trim();
     const cjo = sdk + '/share/cjcj/cjo';
@@ -284,7 +337,6 @@ async function buildExtras(options) {
     const llvm = sdk + '/third_party/llvm/' + platform.llvmDirectory + '/' + platform.llvmLibrary;
     const runtime = sdk + '/runtime/lib/' + platform.tuple;
     Object.assign(env, {
-      CANGJIE_STDX_PATH: sdk + '/stdx/' + platform.tuple + '/static/stdx',
       CJFMT_FRONTEND_CJO: cjo,
       CJFMT_FRONTEND_LIB: cjo,
       CJFMT_FRONTEND_NATIVE: rc,
@@ -297,17 +349,8 @@ async function buildExtras(options) {
         CC: env.CJCJ_WINDOWS_TOOLCHAIN + '/bin/clang.exe',
         CXX: env.CJCJ_WINDOWS_TOOLCHAIN + '/bin/clang++.exe',
       });
-    const origin = platform.os === 'darwin' ? '@loader_path' : '$ORIGIN';
     const flags = {
-      cjpm: [
-        '-t',
-        'release',
-        '--jobs',
-        jobCount,
-        ...(platform.os !== 'win32'
-          ? ['--set-rpath', origin + '/../../runtime/lib/' + platform.tuple]
-          : []),
-      ],
+      cjpm: cjpmArgs,
       cjfmt: ['-t', 'release', '--jobs', jobCount, '--cjpm-sdk', sdk],
       hle: ['-t', 'release'],
       cjcov: ['-t', 'release'],
@@ -345,7 +388,7 @@ async function buildExtras(options) {
         tsha,
       ],
     };
-    if (['linux-x64', 'windows-x64'].includes(platform.key)) {
+    if (hasExtendedTools(platform)) {
       const lombok = options.lombok || env.CJPROF_LOMBOK_JAR;
       if (!lombok || !fs.existsSync(lombok)) throw Error('cjprof requires --lombok <jar>');
       Object.assign(flags, {
@@ -463,43 +506,7 @@ async function buildExtras(options) {
     if (platform.os === 'win32') patchWindowsFrontendCxxLibraries(tools);
     patchCjlintSdkAnalysisRoot(tools);
     patchHleDtsparserPaths(tools);
-    for (const [name, args] of Object.entries(flags)) {
-      if (name === 'cjpm') patchCjpmReleaseOpt(tools);
-      if (name === 'cjprof' && env.CMAKE_C_COMPILER_LAUNCHER) patchCjprofBootstrap(tools);
-      const prefix = work + '/install/' + name;
-      const tool = (phase, extra) =>
-        run(
-          process.execPath,
-          [
-            tools + '/build.mjs',
-            phase,
-            '--tool',
-            name,
-            '--build-root',
-            work + '/build',
-            ...(phase === 'install' ? ['--prefix', prefix] : []),
-            '--',
-            ...extra,
-          ],
-          { cwd: tools, env },
-        );
-      tool('build', args);
-      tool('install', name === 'cjlint' ? ['--analysis-sdk', sdk] : []);
-      const binary = name === 'lsp' ? 'cangjie-lsp' : name;
-      const publicName = name === 'lsp' ? 'LSPServer' : name;
-      const installed = [binary, ...(name === 'hle' ? ['main'] : [])]
-        .map((name) => prefix + '/bin/' + name + platform.exe)
-        .find((file) => fs.existsSync(file));
-      if (!installed) throw Error('missing installed ' + name + ' binary under ' + prefix);
-      copyTree(installed, sdk + '/tools/bin/' + publicName + platform.exe);
-      ensureLinuxToolRunpath(sdk + '/tools/bin/' + publicName + platform.exe, platform);
-      if (platform.key === 'darwin-x64')
-        checkDarwinX64(sdk + '/tools/bin/' + publicName, { thin: true });
-      for (const part of ['config', 'share'])
-        if (fs.existsSync(prefix + '/' + part))
-          copyTree(prefix + '/' + part, sdk + '/tools/' + part);
-      installToolLibraries(prefix + '/lib', sdk, platform);
-    }
+    for (const [name, args] of Object.entries(flags)) buildTool(name, args);
     if (platform.os === 'linux' && fs.existsSync(sdk + '/third_party/llvm/bin/lldb'))
       installCjdb(sdk, platform);
   }
@@ -511,18 +518,7 @@ async function buildExtras(options) {
       ['-I', '-B', 'build/build.py', 'install', '--target', platform.platform, '--prefix', prefix],
       java.opts,
     );
-    for (const file of [
-      ...['internal', 'lang'].flatMap((name) =>
-        ['cjo', 'bc'].map((ext) => 'modules/' + platform.tuple + '/java.' + name + '.' + ext),
-      ),
-      ...['internal', 'lang'].map(
-        (name) => 'runtime/lib/' + platform.tuple + '/libjava.' + name + '.so',
-      ),
-      ...['internal', 'internalFFI', 'lang'].map(
-        (name) => 'lib/' + platform.tuple + '/libjava.' + name + '.a',
-      ),
-      'lib/library-loader.jar',
-    ])
+    for (const file of javaInteropFiles(platform.tuple))
       copyTree(prefix + '/' + file, sdk + '/' + file);
   }
 }
