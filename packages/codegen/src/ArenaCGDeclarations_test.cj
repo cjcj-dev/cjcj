@@ -304,6 +304,106 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
+    func enumCtorFieldInfosWaitForExtensionRegistration(): Unit {
+        let f = DeclarationFixture()
+        let (_, payload) = f.Nominal("Payload", CustomDefKind.TYPE_STRUCT)
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("ctor-fields", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
+            let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+            let fields = emitter.TypeInfos.EnumCtorFieldInfos("decls:E:1.ti", [payload])
+            let info = unsafe { LLVMGetOperand(LLVMGetInitializer(fields), 0) }
+            @Assert(unsafe { LLVMIsDeclaration(info) }, 1)
+            let _ = ExtensionTable(mod, ctx)
+            emitter.RegisterExtensions(payload, 1, [None])
+            emitter.DrainTypeInfos()
+            let record = unsafe { LLVMGetInitializer(info) }
+            @Assert(!record.isNull())
+            let extensions = unsafe { LLVMGetOperand(record, UInt32(TypeInfoLayout.vExtensionDataStartIndex)) }
+            @Expect(ValueText(extensions).contains("NonExternalExtensionDefs"))
+            let verified = VerifyModule(mod)
+            if (!verified.ok) { throw IllegalStateException(verified.message) }
+        }
+    }
+
+    @TestCase
+    func unsizedEnumPayloadsEmitTemplateAndConstructorCallbacks(): Unit {
+        let f = DeclarationFixture()
+        let param = f.Binder("T")
+        let tag = f.Ty(TypeKind.TYPE_BOOLEAN)
+        var array = TypeSlot()
+        array.kind = UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))
+        array.auxBits = 4
+        let varray = f.types.InternType(array, [param])
+        let callback = f.types.ReadFunction(f.Foreign("callback", [param, f.Ty(TypeKind.TYPE_UNIT)])).signature
+        let tuple = f.Ty(TypeKind.TYPE_TUPLE, args: [callback, varray])
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("unsized-enum", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
+            let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+            for ((name, payload, expected) in [("E", varray, "VArray.tt"), ("F", callback, "CFunc.tt"),
+                ("Pair", tuple, "Tuple.tt")]) {
+                let ty = f.GenericSource(f.EnumCase(name, true, [[], [payload]]), [param])
+                let layout = layouts.TryGetLayout(ty).getOrThrow()
+                @Assert(layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF)
+                @Expect(layout.unionSize.isNone())
+                @Expect(layout.knownSize.isNone())
+                let ctor = "decls:" + name + ":1.tt"
+                let callbacks = emitter.TypeInfos.GenEnumCtorFields(ty, ctor, [tag, payload])
+                let tt = emitter.RequestTypeTemplate(ty)
+                emitter.DrainTypeInfos()
+                let fields = unsafe { LLVMGetOperand(LLVMGetInitializer(tt), 5) }
+                for (table in [fields, callbacks]) {
+                    let value = unsafe { LLVMGetOperand(LLVMGetInitializer(table), 1) }
+                    @Expect(ValueText(value).contains(expected))
+                }
+            }
+            let verified = VerifyModule(mod)
+            if (!verified.ok) { throw IllegalStateException(verified.message) }
+        }
+    }
+
+    @TestCase
+    func referenceEnumTemplateQueuesArenaObjectInfo(): Unit {
+        let f = DeclarationFixture()
+        let (id, _) = f.Nominal("Object", CustomDefKind.TYPE_CLASS)
+        var def = f.types.ReadDefinition(id)
+        def.packageName = f.types.strings.Intern("std.core")
+        f.types.SetDefinition(id, def)
+        let param = f.Binder("T")
+        let array = f.Ty(TypeKind.TYPE_RAWARRAY, args: [param])
+        let payload = f.Ty(TypeKind.TYPE_REFTYPE, args: [array])
+        let ty = f.GenericSource(f.EnumCase("RefOption", true, [[], [payload]]), [param])
+        let ref = f.Ty(TypeKind.TYPE_REFTYPE, args: [ty])
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("ref-enum", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
+            let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+            let tt = emitter.RequestTypeTemplate(ref)
+            @Assert(tt.toUIntNative(), emitter.RequestTypeTemplate(ty).toUIntNative())
+            emitter.DrainTypeTemplates()
+            let fields = unsafe { LLVMGetInitializer(LLVMGetOperand(LLVMGetInitializer(tt), 5)) }
+            @Expect(ValueText(unsafe { LLVMGetOperand(fields, 1) }).contains("std.core:Object.ti"))
+            try (symbol = unsafe { LibC.mallocCString("std.core:Object.ti") }.asResource()) {
+                let info = unsafe { LLVMGetNamedGlobal(mod.raw, symbol.value) }
+                @Assert(!info.isNull())
+                @Expect(unsafe { LLVMIsDeclaration(info) }, 1)
+                emitter.DrainTypeInfos()
+                @Expect(unsafe { LLVMIsDeclaration(info) }, 0)
+                @Expect(LayoutMetadata(ctx, info).isSome())
+            }
+            let verified = VerifyModule(mod)
+            if (!verified.ok) { throw IllegalStateException(verified.message) }
+        }
+    }
+
+    @TestCase
     func optionLikeTemplateSelectsTagFromPayloadBinder(): Unit {
         let f = DeclarationFixture()
         let first = f.Binder("A")

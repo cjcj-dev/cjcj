@@ -139,6 +139,7 @@ public class ArenaCGTypeLayouts {
                 let raw = if ((row.flags & 2) != 0) {
                     let signature = ArenaCGFunctionSignature(this, ty)
                     if (!signature.Build()) {
+                        if (ty.ContainsGeneric()) { return ArenaCGTypeLayout(byte, LLVMNullType(), None, None) }
                         if (!pendingRecords.isEmpty()) { return IncompleteCFunction() }
                         return None
                     }
@@ -148,6 +149,7 @@ public class ArenaCGTypeLayouts {
             case TypeKind.TYPE_STRUCT | TypeKind.TYPE_CLASS | TypeKind.TYPE_TUPLE => return RecordLayout(ty)
             case TypeKind.TYPE_VARRAY =>
                 let element = Resolve(ty.Arg(0)) ?? return None
+                if (element.knownSize.isNone()) { return ArenaCGTypeLayout(byte, LLVMNullType(), None, None) }
                 let alignment = element.knownAlignment ?? return None
                 let raw = unsafe { LLVMSelfhostArrayType64(element.valueType, row.auxBits) }
                 let layout = NamedBody("VArray." + row.auxBits.toString() + ty.Arg(0).Mangle(), [raw])
@@ -231,10 +233,16 @@ public class ArenaCGTypeLayouts {
                     unionSize = None
                     continue
                 }
-                let layout = Resolve(arg) ?? return None
+                // A generic payload can be classified before it has a storage layout.
+                let resolved = Resolve(arg)
+                if (resolved.isNone() && arg.ContainsGeneric()) {
+                    unionSize = None
+                    continue
+                }
+                let layout = resolved ?? return None
                 if (let Some(n) <- layout.knownSize) { size += n } else { unionSize = None }
                 hasRef = hasRef || EnumPayloadContainsRef(layout.valueType)
-                if (android) { model.add((Resolve(arg.StripRefs()) ?? return None).valueType) }
+                if (android && unionSize.isSome()) { model.add((Resolve(arg.StripRefs()) ?? return None).valueType) }
             }
             if (let Some(n) <- unionSize) {
                 if (android) { size = Int64(data.GetTypeAllocSize(LiteralStruct(ctx, model.toArray()))) - 4 }
@@ -254,12 +262,12 @@ public class ArenaCGTypeLayouts {
                 base.kind == TypeKind.TYPE_THIS || (base.kind == TypeKind.TYPE_ENUM && IsCommonArenaEnum(base))) {
                 return FixedEnum(CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF, associated: arg, unionSize: unionSize, payloadIndex: payloadIndex)
             }
-            let elem = Resolve(arg) ?? return None
             let kind = if (arg.kind == TypeKind.TYPE_GENERIC) { CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T }
                 else { CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF }
-            if (elem.knownSize.isNone()) {
+            if (unionSize.isNone()) {
                 return ArenaCGTypeLayout(unsafe { LLVMInt8TypeInContext(ctx.raw) }, LLVMNullType(), None, None, enumKind: kind, associated: arg, unionSize: unionSize, payloadIndex: payloadIndex)
             }
+            let elem = Resolve(arg) ?? return None
             let layout = NamedBody(ENUM_TYPE_PREFIX + ty.Name(), [unsafe { LLVMInt1TypeInContext(ctx.raw) }, elem.valueType])
             return ArenaCGTypeLayout(layout, layout, Int64(data.GetTypeAllocSize(layout)), Int64(data.GetABITypeAlignment(layout)),
                 enumKind: kind, associated: arg, unionSize: unionSize, payloadIndex: payloadIndex)

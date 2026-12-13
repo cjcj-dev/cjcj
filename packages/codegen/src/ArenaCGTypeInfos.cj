@@ -56,6 +56,7 @@ class ArenaCGTypeInfos {
 
     private let templates = ArrayList<(ChirTypeId, String, LLVMValueRef)>()
     private let templateNames = HashSet<String>()
+    private var objectTypeId: Option<ChirTypeId> = None
 
     func Drain(diBuilder!: Option<DIBuilder> = None): Unit {
         // Concrete instantiations can discover templates, whose callbacks in
@@ -402,7 +403,7 @@ class ArenaCGTypeInfos {
 
     func RequestTypeTemplate(typeId: ChirTypeId): LLVMValueRef {
         deferDefinitions = true
-        return Template(ArenaCGTypeUse(decls, typeId))
+        return Template(Normalized(ArenaCGTypeUse(decls, typeId)))
     }
 
     private func Template(ty: ArenaCGTypeUse): LLVMValueRef {
@@ -424,6 +425,7 @@ class ArenaCGTypeInfos {
     func DrainTypeTemplates(diBuilder!: Option<DIBuilder> = None): Unit {
         while (!templates.isEmpty()) {
             let (id, name, template) = templates.remove(at: templates.size - 1)
+            if (unsafe { LLVMIsDeclaration(template) } == 0) { continue }
             let ty = ArenaCGTypeUse(decls, id)
             let def = decls.types.ReadDefinition(ty.row.defId)
             let finalizer = Finalizer(ty, def, template)
@@ -483,6 +485,7 @@ class ArenaCGTypeInfos {
     }
 
     func EnumCtorFieldInfos(name: String, fields: Array<ChirTypeId>): LLVMValueRef {
+        deferDefinitions = true
         let ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0) }
         let infoPtr = CGType.GetOrCreateTypeInfoPtrType(ctx)
         let types = ArrayList<ArenaCGTypeUse>(fields.size, { i => ArenaCGTypeUse(decls, fields[i]) })
@@ -500,6 +503,7 @@ class ArenaCGTypeInfos {
     }
 
     func GenEnumCtorFields(enumId: ChirTypeId, name: String, fields: Array<ChirTypeId>): LLVMValueRef {
+        deferDefinitions = true
         let ty = ArenaCGTypeUse(decls, enumId)
         let members = ArrayList<ArenaCGTypeUse>(fields.size, { i => ArenaCGTypeUse(decls, fields[i]) })
         return GenFieldsFnsOfTypeTemplate(ty, name, members, layouts.Resolve(ty).getOrThrow())
@@ -507,10 +511,31 @@ class ArenaCGTypeInfos {
 
     func GenEnumCtorSuper(enumId: ChirTypeId, name: String): LLVMValueRef {
         let template = RequestTypeTemplate(enumId)
-        return Callback(name + ".superTiFn", { builder, fn =>
+        let callback = Callback(name + ".superTiFn", { builder, fn =>
             CallIntrinsic(builder, GET_TYPE_INFO_INTRINSIC_NAME, [template, unsafe { LLVMGetParam(fn, 0) },
                 unsafe { LLVMGetParam(fn, 1) }])
         })
+        return unsafe { LLVMConstBitCast(callback, LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0)) }
+    }
+
+    private func ObjectTypeInfo(): LLVMValueRef {
+        if (objectTypeId.isNone()) {
+            objectTypeId = ARENA_INVALID_ID
+            for (id in 0..decls.types.TypeCount()) {
+                let row = decls.types.ReadType(id)
+                if (row.typeKind != TypeKind.TYPE_CLASS || row.defId == ARENA_INVALID_ID) { continue }
+                let def = decls.types.ReadDefinition(row.defId)
+                if (decls.Name(def.sourceName) == OBJECT_NAME && OwnerPackage(def) == CORE_PACKAGE_NAME) {
+                    objectTypeId = id
+                    break
+                }
+            }
+        }
+        let id = objectTypeId.getOrThrow()
+        if (id != ARENA_INVALID_ID) { return Get(ArenaCGTypeUse(decls, id)) }
+        let info = Global(CORE_PACKAGE_NAME + ":" + OBJECT_NAME + ".ti", CGType.GetOrCreateTypeInfoType(ctx))
+        addAttribute(info, GC_KLASS_ATTR)
+        return info
     }
 
     private func GenFieldsFnsOfTypeTemplate(ty: ArenaCGTypeUse, name: String, fields: ArrayList<ArenaCGTypeUse>,
@@ -532,9 +557,7 @@ class ArenaCGTypeInfos {
                 // Constructor templates retain the declared payload type.
                 if (eraseRefPayload && i == 1 && let Some(shape) <- layout &&
                     shape.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF) {
-                    let objectInfo = Global(CORE_PACKAGE_NAME + ":" + OBJECT_NAME + ".ti", CGType.GetOrCreateTypeInfoType(ctx))
-                    addAttribute(objectInfo, GC_KLASS_ATTR)
-                    return objectInfo
+                    return ObjectTypeInfo()
                 }
                 let ti = CreateTypeInfoForCallbackBody(builder, field, ty, unsafe { LLVMGetParam(fn, 1) })
                 if (optionPayload.isSome() && i == 0) {
