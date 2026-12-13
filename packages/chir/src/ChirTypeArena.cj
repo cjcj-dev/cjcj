@@ -1038,7 +1038,23 @@ public class ChirTypeArena <: ChirTypeInterner {
     }
 
     public func SetFunction(id: FuncId, row: FuncSlot): Unit {
-        synchronized(mutex) { RequireWritable(); funcs[id] = row }
+        synchronized(mutex) {
+            RequireWritable()
+            let prev = funcs[id]
+            if (prev.name != ARENA_INVALID_ID && prev.name != row.name) {
+                aliasGenerics[(UInt64(id) << 32) | UInt64(prev.name)] = prev.genericParams
+            }
+            funcs[id] = row
+        }
+    }
+
+    public func SetFunctionAliasGenerics(id: FuncId, aliasName: StrId, generics: Array<ChirTypeId>): Unit {
+        synchronized(mutex) {
+            RequireWritable()
+            if (aliasName != funcs[id].name) {
+                aliasGenerics[(UInt64(id) << 32) | UInt64(aliasName)] = declIds.Append(generics)
+            }
+        }
     }
 
     public func AddGlobal(row: GlobalSlot): GlobalId {

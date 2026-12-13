@@ -34,8 +34,8 @@ private class AnnotatedWire {
     private func Follow(at: Int64): Int64 { at + Word(at) }
 
     func Annotate(env: Bool, linkage: Linkage): Unit {
-        // CHIRPackage.defs -> class -> nominal -> Base, or
-        // CHIRPackage.values -> symbol -> global value -> value -> Base.
+        // In CR01, class definitions reach the annotation table through the nominal
+        // record. Symbols reach it through the global value and value records.
         let directory = Follow(Field(Word(0), if (env) { 10 } else { 6 }))
         for (i in 0..Word(directory)) {
             var table = Follow(directory + 4 + 4 * i)

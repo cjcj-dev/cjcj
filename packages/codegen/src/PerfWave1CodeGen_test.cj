@@ -889,8 +889,8 @@ public class PerfWave1CodeGenTest {
             ir.SetLandingPadCleanup(laLp, true)
             let _ = ir.CreateResume(laLp)
 
-            // 8) Negative (fail-closed): ArenaTypeRef, Interface, Modal ArenaTypeRef, Modal RawArrayType
-            // (using proven MALLOC bases so type-level fail-closed guards are tested independently of Argument).
+            // 8) Use proven MALLOC bases to isolate the type checks for structs, interfaces,
+            // modal classes and modal raw arrays.
             let structFn = module.GetOrInsertFunction("struct_field_fail_closed", classFnTy)
             SetCangjieGC(structFn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(structFn, "entry"))
@@ -983,8 +983,8 @@ public class PerfWave1CodeGenTest {
             let voidLLVM = unsafe { LLVMVoidTypeInContext(llvmCtx) }
             let classFnTy = TwoParamFunction(voidLLVM, refLLVM, refLLVM)
 
-            // 1) Negative (fail-closed): ArenaTypeRef parameter (simulating PEA stack-promoted closure `$Auto_Env`
-            // or `@local!` passed across function boundary) + bitcast round-trip MUST NOT emit !cj.heap.slot.
+            // 1) A class parameter may carry a stack-promoted `$Auto_Env` closure or an `@local!` object.
+            // A bitcast round trip must leave !cj.heap.slot absent.
             let classParamFn = module.GetOrInsertFunction("class_param_fail_closed", classFnTy)
             SetCangjieGC(classParamFn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(classParamFn, "entry"))
@@ -999,7 +999,7 @@ public class PerfWave1CodeGenTest {
             let _ = ir.CallGCWrite(valParam, objCast, fieldCG.GetRawValue(), GCWriteStrength.STRONG)
             let _ = ir.CreateRetVoid()
 
-            // 2) Negative (fail-closed): RawArrayType parameter MUST NOT emit !cj.heap.slot.
+            // 2) A raw array parameter also lacks proof of heap allocation.
             let arrParamFn = module.GetOrInsertFunction("raw_array_param_fail_closed", classFnTy)
             SetCangjieGC(arrParamFn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(arrParamFn, "entry"))
@@ -1022,8 +1022,8 @@ public class PerfWave1CodeGenTest {
             let _ = ir.CallGCWrite(hdrVal, hdrThis, hdrField.GetRawValue(), GCWriteStrength.STRONG)
             let _ = ir.CreateRetVoid()
 
-            // 4) Negative (fail-closed): `sret` + headerless `this` receiver param 1 AND regular ArenaTypeRef param 2
-            // MUST BOTH fail closed (0 `!cj.heap.slot` total).
+            // 4) With `sret`, both the headerless `this` at index 1 and the ordinary class
+            // parameter at index 2 must leave !cj.heap.slot absent.
             let sretFn = module.GetOrInsertFunction("sret_and_non_receiver_params_fail_closed",
                 ThreeParamFunction(voidLLVM, i8Ptr0, refLLVM, refLLVM))
             SetCangjieGC(sretFn)

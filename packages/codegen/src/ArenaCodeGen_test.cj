@@ -1278,17 +1278,20 @@ public class ArenaCodeGenTest {
             genericTypeParams: ArrayList<ArenaTypeRef>([firstBinder, secondBinder]))
         canonical.EnableAttr(Attribute.IMPORTED)
         let alias = canonical.Alias("alias")
+        let id = canonical.id
+        pkg.typeArena.SetFunctionAliasGenerics(id, alias.name, [operand.id])
+        @Assert(alias.id, id)
+        let canonicalParams = pkg.typeArena.ReadFunction(id).genericParams
+        @Assert(canonicalParams.len, 2u32)
+        @Expect(pkg.typeArena.DeclarationIdAt(canonicalParams, 0), firstBinder.id)
+        @Expect(pkg.typeArena.DeclarationIdAt(canonicalParams, 1), secondBinder.id)
+        let aliasParams = alias.GetGenericTypeParams()
+        @Assert(aliasParams.size, 1i64)
+        @Expect(aliasParams[0].id, operand.id)
         let mod = FixtureModule(pkg)
         try {
-            let id = canonical.id
             let original = mod.GetOrInsertCGFunction(canonical)
             @Assert(original.genericParamsMap.size, 2i64)
-            @Assert(alias.id, id)
-            // Specialize both ABI positions with the same operand binder.
-            var row = pkg.typeArena.ReadFunction(id)
-            row.genericParams = pkg.typeArena.StoreDeclarationIds([operand.id, operand.id])
-            pkg.typeArena.SetFunction(id, row)
-            @Assert(pkg.typeArena.ReadFunction(id).genericParams.len, 2u32)
             let emitted = mod.GetOrInsertCGFunction(alias)
             @Expect(emitted.signature.GetGenericParamIndices().size, 2i64)
             @Assert(emitted.genericParamsMap.size, 1i64)
@@ -1313,32 +1316,32 @@ public class ArenaCodeGenTest {
         let id = alias.id
         let original = types.ReadFunction(id)
         @Assert(!original.defined)
+        var row = original
+        row.name = types.InternString("@definition")
+        row.genericParams = types.StoreDeclarationIds([b.GetGenericTy("T").id, b.GetGenericTy("U").id])
+        types.SetFunction(id, row)
+        let definition = b.FunctionReference(id)
+        definition.Param(param, FixtureLocation(2))
+        FixtureBody(definition).Entry().Exit()
+        @Assert(definition.id, id)
+        let current = types.ReadFunction(id)
+        @Assert(current.defined && current.name != original.name)
+        @Expect(types.FunctionGenericParams(id, current.name).len, 2u32)
+        let preserved = types.FunctionGenericParams(id, original.name)
+        @Assert(preserved.len, 1u32)
+        @Expect(types.DeclarationIdAt(preserved, 0), aliasT.id)
+
         let mod = FixtureModule(b.pkg)
         try {
-            let imported = mod.GetOrInsertCGFunction(alias)
-            let preserved = types.FunctionGenericParams(id, original.name)
-            var row = original
-            row.name = types.InternString("@definition")
-            row.genericParams = types.StoreDeclarationIds([b.GetGenericTy("T").id, b.GetGenericTy("U").id])
-            types.SetFunction(id, row)
-            let definition = b.FunctionReference(id)
-            definition.Param(param, FixtureLocation(2))
-            FixtureBody(definition).Entry().Exit()
-            @Assert(definition.id, id)
-            let current = types.ReadFunction(id)
-            @Assert(current.defined && current.name != original.name)
-            @Expect(types.FunctionGenericParams(id, current.name).len, 2u32)
             let emitted = mod.GetOrInsertCGFunction(definition)
             @Expect(emitted.signature.GetGenericParamIndices().size, 2i64)
             @Expect(emitted.genericParamsMap.size, 2i64)
             @Expect(!emitted.genericParamsMap.contains(aliasT.id))
-            @Assert(preserved.len, 1u32)
-            @Expect(types.DeclarationIdAt(preserved, 0), aliasT.id)
             let earlier = mod.GetOrInsertCGFunction(alias)
-            @Assert(refEq(earlier, imported))
-            @Expect(earlier.signature.GetGenericParamIndices().size, 1i64)
+            @Expect(earlier.signature.GetGenericParamIndices().size, 2i64)
             @Expect(earlier.genericParamsMap.size, 1i64)
             @Expect(earlier.genericParamsMap.contains(aliasT.id))
+            @Expect(refEq(earlier, mod.GetOrInsertCGFunction(alias)))
         } finally { mod.Clear() }
     }
 
