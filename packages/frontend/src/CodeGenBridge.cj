@@ -356,11 +356,18 @@ class ToCHIR {
                 // Keep callback edits private until the transform succeeds.
                 try (bytes = ChirArenaSerializer.Serialize(wire)) {
                     let updated = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
-                    RebindArenaPipelineMetadata(arena, updated, declarations)
                     let cold = ChirArenaDeserializer.ProjectPluginDeclarations(updated, builder, onReady: { =>
+                        for (id in 0..updated.FunctionCount()) {
+                            if (let Some(body) <- updated.GetBody(id)) { body.Unfreeze() }
+                        }
                         if (!TryRunCHIRMetaTransforms(instance.metaTransformPluginBuilder, builder, updated)) {
                             throw IllegalStateException("CHIR plugin failed")
                         }
+                        // Package transforms may add, replace or detach bodies.
+                        for (id in 0..updated.FunctionCount()) {
+                            if (let Some(body) <- updated.GetBody(id)) { body.Freeze(verify: true) }
+                        }
+                        RebindArenaPipelineMetadata(arena, updated, declarations)
                     })
                     return Some((updated, cold))
                 }

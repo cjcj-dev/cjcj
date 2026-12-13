@@ -95,33 +95,43 @@ public class ChirArenaDeserializer {
     }
 
     public static func ProjectPluginDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder,
-        onReady!: () -> Unit = { => () }): Package {
+        onReady!: Option<() -> Unit> = None): Package {
         ProjectDeclarations(pkg, builder, onReady: onReady)
         return builder.context.GetCurPackage().getOrThrow()
     }
 
     protected static func ProjectDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder,
-        linkExtensions!: Bool = true, onReady!: () -> Unit = { => () }): Unit {
+        linkExtensions!: Bool = true, onReady!: Option<() -> Unit> = None): Unit {
         ArenaRequire(pkg.literalInit != ARENA_INVALID_ID, "missing CHIR literal initializer")
         builder.WithReplacementAllocations({ =>
             builder.context.WithPackageReplacement({ =>
                 let cold = builder.CreatePackage(pkg.name)
-                ColdDeclarationProjection(pkg, cold, builder).Run(linkExtensions: linkExtensions)
-                // Signature-only declarations may carry fewer explicit parameter rows.
-                for (fn in cold.GetGlobalFunctionsRef()) {
-                    let id = pkg.typeArena.BoundFunction(fn) ?? continue
-                    let stored = pkg.wireMetadata.declarationParams.get(id) ?? continue
-                    if (stored.size < fn.GetNumOfParams()) {
-                        let params = fn.GetParams()
-                        fn.RemoveParams()
-                        for (i in 0..stored.size) { fn.AddParam(params[i]) }
-                    }
+                RefreshDeclarations(pkg, cold, builder, linkExtensions)
+                if (let Some(transform) <- onReady) {
+                    // Registration needs the input shells. Publish the transformed declarations
+                    // in the same transaction so a failed refresh also restores the old package.
+                    transform()
+                    RefreshDeclarations(pkg, cold, builder, linkExtensions)
                 }
-                builder.UpdateTypeInCorePackage()
-                onReady()
                 true
             })
         })
+    }
+
+    private static func RefreshDeclarations(pkg: ChirArenaPackage, cold: Package, builder: CHIRBuilder,
+        linkExtensions: Bool): Unit {
+        ColdDeclarationProjection(pkg, cold, builder).Run(linkExtensions: linkExtensions)
+        // Signature-only declarations may carry fewer explicit parameter rows.
+        for (fn in cold.GetGlobalFunctionsRef()) {
+            let id = pkg.typeArena.BoundFunction(fn) ?? continue
+            let stored = pkg.wireMetadata.declarationParams.get(id) ?? continue
+            if (stored.size < fn.GetNumOfParams()) {
+                let params = fn.GetParams()
+                fn.RemoveParams()
+                for (i in 0..stored.size) { fn.AddParam(params[i]) }
+            }
+        }
+        builder.UpdateTypeInCorePackage()
     }
 
     // Bindings and selected method IDs belong to the loaded package.

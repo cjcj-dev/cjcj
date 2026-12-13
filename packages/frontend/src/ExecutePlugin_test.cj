@@ -3,7 +3,8 @@ package cjcj::frontend
 import cjcj::ast.Package as ASTPackage
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.{ArenaPhase5BWirePackage, FixtureGroup, FixturePackage, CHIRBuilder, ChirArenaPackage,
-    ChirArenaWirePackage, ChirFuncArena, ChirTypeArena, DebugLocation, ExtendDef, ToCHIRPhase, ToCHIRPhaseIndex}
+    ChirArenaVerifier, ChirArenaWirePackage, ChirFuncArena, ChirTypeArena, DebugLocation, ExprKind, ExtendDef,
+    ToCHIRPhase, ToCHIRPhaseIndex}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.Linkage as ChirLinkage
@@ -31,6 +32,48 @@ private class PluginBodyProbe <: MetaTransform<ChirFuncArena> {
     }
 }
 
+private class SplitPluginEntry <: MetaTransform<ChirFuncArena> {
+    public init() { super() }
+
+    public func Run(body: ChirFuncArena): Unit {
+        let group = body.RootGroup()
+        let entry = body.ReadGroup(group).entry
+        let target = body.CreateBlock(group)
+        body.RemoveExpr(body.ReadBlock(entry).lastExpr)
+        body.AppendExpr(entry, ExprKind.GOTO, [body.ReadBlock(target).value])
+        body.AppendExpr(target, ExprKind.EXIT, [])
+    }
+}
+
+private class EditPluginPackage <: MetaTransform<ChirArenaPackage> {
+    let invalid: Bool
+    var edited = false
+
+    public init(invalid: Bool) {
+        super()
+        this.invalid = invalid
+    }
+
+    public func Run(pkg: ChirArenaPackage): Unit {
+        let types = pkg.typeArena
+        var fn = types.ReadFunction(pkg.initFunc)
+        fn.sourceName = types.strings.Intern("editedInit")
+        types.SetFunction(pkg.initFunc, fn)
+        let id = pkg.globals[0]
+        var global = types.ReadGlobal(id)
+        global.initializer = pkg.initFunc
+        types.SetGlobal(id, global)
+
+        let body = pkg.GetBody(pkg.initFunc).getOrThrow()
+        let entry = body.ReadGroup(body.RootGroup()).entry
+        body.RemoveExpr(body.ReadBlock(entry).lastExpr)
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        // An unattached group is legal during editing but fails verification.
+        if (invalid) { body.CreateGroup() }
+        edited = true
+    }
+}
+
 @Test
 class ExecutePluginTest {
     private let declarationLocation = DebugLocation("declarations.cj", 1u32, ChirPosition(7, 2), ChirPosition(7, 12))
@@ -47,6 +90,106 @@ class ExecutePluginTest {
         pkg.SetPackageInitFunc(initFn)
         pkg.SetPackageLiteralInitFunc(initFn)
         return pkg
+    }
+
+    private func RawPluginInstance(root: String): CompilerInstance {
+        let invocation = CompilerInvocation()
+        let opts = invocation.globalOptions
+        opts.output = root + "/edited.chir"
+        opts.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
+        opts.pluginPaths.add("edit")
+        let instance = CompilerInstance(invocation, DiagnosticEngine())
+        instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
+        return instance
+    }
+
+    @TestCase
+    func functionPluginEditsPrivateBodyAndPublishesFrozenResult(): Unit {
+        let root = Directory.createTemp(".").toString()
+        let instance = RawPluginInstance(root)
+        try {
+            let data = instance.chirData.getOrThrow()
+            let pkg = MakePackageWithInit(CHIRBuilder(data.GetRealCHIRContext()))
+            let input = FixturePackage(pkg, freeze: true)
+            instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ manager, _ =>
+                manager.AddMetaTransform(SplitPluginEntry())
+            })
+            let compiler = ToCHIR(instance, ASTPackage(pkg.GetName()))
+            let result = compiler.RunLoweredArenaPipeline(input, pkg, 1).getOrThrow()
+            data.AppendNewRealPackage(result)
+            let updated = data.GetArenaPackage().getOrThrow()
+            let body = updated.GetBody(updated.initFunc).getOrThrow()
+            @Expect(input.GetBody(input.initFunc).getOrThrow().BlockCount(), 1u32)
+            @Assert(body.BlockCount(), 2u32)
+            ChirArenaVerifier.Verify(body)
+            let term = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry).lastExpr
+            let frozen = try {
+                body.SetExprLocation(term, 0)
+                false
+            } catch (_: IllegalStateException) { true }
+            @Expect(frozen)
+            let wire = ChirArenaDeserializer.Deserialize(instance.invocation.globalOptions.output)
+            @Expect(wire.functions[0].BlockCount(), 2u32)
+        } finally {
+            instance.FreeCHIRData()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func packagePluginRefreshesDeclarationsAndMetadataOrRollsBack(): Unit {
+        for (invalid in [false, true]) {
+            let root = Directory.createTemp(".").toString()
+            let instance = RawPluginInstance(root)
+            try {
+                let data = instance.chirData.getOrThrow()
+                let context = data.GetRealCHIRContext()
+                let builder = CHIRBuilder(context)
+                let pkg = MakePackageWithInit(builder)
+                let fn = pkg.GetPackageInitFunc().getOrThrow()
+                let oldInit = builder.CreateFunction(fn.GetFuncType().getOrThrow(), "oldInit", packageName: pkg.GetName())
+                FixtureGroup(builder, oldInit).Block().Exit()
+                let global = builder.CreateGlobalVar(context.GetRefTy(context.GetInt64Ty()), "answer")
+                global.EnableAttr(ChirAttribute.CONST)
+                global.SetInitFunc(oldInit)
+                let input = FixturePackage(pkg, freeze: true)
+                @Assert(input.initFuncsForConstVar.toArray(), [input.FindFunctionId(oldInit).getOrThrow()])
+                let original = input.GetBody(input.initFunc).getOrThrow()
+                let entry = original.ReadGroup(original.RootGroup()).entry
+                input.maybeUnreachable[(UInt64(input.initFunc) << 32) | UInt64(entry)] = original.ReadBlock(entry).lastExpr
+                let transform = EditPluginPackage(invalid)
+                instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ manager, _ =>
+                    manager.AddMetaTransform(transform)
+                })
+                let compiler = ToCHIR(instance, ASTPackage(pkg.GetName()))
+                let result = compiler.RunLoweredArenaPipeline(input, pkg, 1)
+                @Assert(transform.edited)
+                @Expect(refEq(global.GetInitFunc().getOrThrow(), oldInit))
+                @Expect(original.ExprCount(), 1u32)
+                if (invalid) {
+                    @Expect(result.isNone())
+                    @Expect(instance.diag.GetErrorCount() > 0)
+                    @Expect(refEq(context.GetCurPackage().getOrThrow(), pkg))
+                    continue
+                }
+                let cold = result.getOrThrow()
+                data.AppendNewRealPackage(cold)
+                let updated = data.GetArenaPackage().getOrThrow()
+                let initFn = cold.GetPackageInitFunc().getOrThrow()
+                @Expect(initFn.GetSrcCodeIdentifier(), "editedInit")
+                @Expect(refEq(cold.GetGlobalVarsRef()[0].GetInitFunc().getOrThrow(), initFn))
+                @Expect(updated.initFuncsForConstVar.toArray(), [updated.initFunc])
+                let body = updated.GetBody(updated.initFunc).getOrThrow()
+                let block = body.ReadGroup(body.RootGroup()).entry
+                let key = (UInt64(updated.initFunc) << 32) | UInt64(block)
+                @Expect(updated.maybeUnreachable[key], body.ReadBlock(block).lastExpr)
+                let wire = ChirArenaDeserializer.Deserialize(instance.invocation.globalOptions.output)
+                @Expect(wire.types.ReadString(wire.types.ReadFunction(wire.initFunc).sourceName), "editedInit")
+            } finally {
+                instance.FreeCHIRData()
+                let _ = removeIfExists(root, recursive: true)
+            }
+        }
     }
 
     @TestCase

@@ -363,8 +363,7 @@ extend CustomDefKind <: Equatable<CustomDefKind> {
 }
 
 public enum ValueKind {
-    | KIND_LITERAL | KIND_GLOBALVAR | KIND_PARAMETER | KIND_LOCALVAR
-    | KIND_FUNC | KIND_BLOCK | KIND_BLOCK_GROUP
+    | KIND_LITERAL | KIND_GLOBALVAR | KIND_PARAMETER | KIND_FUNC
 }
 
 public func ValueKindIndex(kind: ValueKind): Int64 {
@@ -372,10 +371,7 @@ public func ValueKindIndex(kind: ValueKind): Int64 {
         case ValueKind.KIND_LITERAL => 0
         case ValueKind.KIND_GLOBALVAR => 1
         case ValueKind.KIND_PARAMETER => 2
-        case ValueKind.KIND_LOCALVAR => 3
         case ValueKind.KIND_FUNC => 4
-        case ValueKind.KIND_BLOCK => 5
-        case ValueKind.KIND_BLOCK_GROUP => 6
     }
 }
 

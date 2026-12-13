@@ -1064,6 +1064,17 @@ private class ArenaCoverageRun {
     }
 }
 
+private func ConstGlobalInitializers(pkg: ChirArenaPackage): ArrayList<FuncId> {
+    let result = ArrayList<FuncId>()
+    for (id in pkg.globals) {
+        let row = pkg.typeArena.ReadGlobal(id)
+        if (row.initializerKind == 2 && (row.attrBits & ArenaAttr(Attribute.CONST)) != 0) {
+            result.add(row.initializer)
+        }
+    }
+    return result
+}
+
 // Plugin response directories can reorder functions and blocks. Rebind translation
 // metadata by symbol and block identifier before the rules passes consume it.
 public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirArenaPackage,
@@ -1075,10 +1086,19 @@ public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirAre
         functions[id] = fn
     }
     let old = before.typeArena
+    // Preserve translation order (including annotation factories), while accounting
+    // for globals whose initializer was removed or replaced by the plugin.
+    let oldInits = HashSet<FuncId>(ConstGlobalInitializers(before))
+    let newInits = ConstGlobalInitializers(after)
+    let pending = HashSet<FuncId>(newInits)
     after.initFuncsForConstVar.clear()
     for (id in before.initFuncsForConstVar) {
         let fn = functions.get(id) ?? continue
-        if (let Some(newId) <- index.Find(fn)) { after.initFuncsForConstVar.add(newId) }
+        let newId = index.Find(fn) ?? continue
+        if (pending.remove(newId) || !oldInits.contains(id)) { after.initFuncsForConstVar.add(newId) }
+    }
+    for (id in newInits) {
+        if (pending.remove(id) && after.HasBody(id)) { after.initFuncsForConstVar.add(id) }
     }
     for ((key, expr) in before.maybeUnreachable) {
         let id = UInt32(key >> 32)
