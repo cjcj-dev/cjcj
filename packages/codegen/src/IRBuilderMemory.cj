@@ -552,6 +552,13 @@ extend IRBuilder2 {
         var eleType = pointerCGType.GetPointeeCGType() ?? throw IllegalArgumentException("expected pointer CGType")
         var basePtr = GetTrackedBasePtr(ret)
         var hasSkippedTypeInfo = basePtr.isSome() && !eleType.IsReference()
+        // A generic tuple loaded from an sret slot tracks itself as owner.
+        // Unlike a derived field address, it still points at the object header.
+        if (let Some(owner) <- basePtr && owner.toUIntNative() == ret.toUIntNative() &&
+            eleType.GetOriginal().IsTuple() && eleType.GetSize().isNone() &&
+            (GetPointerAddressSpace(ret) ?? 0u32) == 1u32) {
+            hasSkippedTypeInfo = false
+        }
         var provenHeapSlot = GetCGContext().IsProvenHeapSlot(ret) &&
             (GetPointerAddressSpace(ret) ?? 0u32) == 1u32
         let retType = unsafe { LLVMTypeOf(ret) }
