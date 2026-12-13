@@ -2,54 +2,44 @@ package cjcj::chir.opt
 
 import cjcj::chir.*
 import cjcj::utils.OverflowStrategy
-import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
-// Locate the imported instructions by source group layout.
 private class FlowFixture {
-    let c = CHIRContext()
-    let b: CHIRBuilder
-    let pkg: Package
-    let fn: Function
-    let group: FixtureGroup
-    let entry: FixtureBlock
+    let b: OptIR
+    let c: ChirTypeArena
+    let fn: OptFn
+    let group: OptGroup
+    let entry: OptBlock
     init(returnsInt!: Bool = false) {
-        b = CHIRBuilder(c)
-        pkg = b.CreatePackage("flow")
-        let result: Type = if (returnsInt) { c.GetInt64Ty() } else { c.GetUnitTy() }
-        fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([c.GetBoolTy()]), result), "dataflow")
-        b.CreateParameter(c.GetBoolTy(), DebugLocation(), fn)
-        group = FixtureGroup(b, fn)
+        b = OptIR("flow")
+        c = b.types
+        let result: ChirTypeId = if (returnsInt) { c.GetInt64Ty() } else { c.GetUnitTy() }
+        fn = b.Declare(c.GetFuncTy([c.GetBoolTy()], result), "dataflow")
+        group = fn.Group()
         entry = group.Block()
-        group.SetEntryBlock(entry)
     }
-    func Condition(): Parameter { fn.GetParam(0) }
-    func Allocate(ty: Type): FixtureInst {
+    func Condition(): IrVal { fn.Param(0) }
+    func Allocate(ty: ChirTypeId): IrVal {
         let alloc = entry.Allocate(c.GetRefTy(ty), ty)
         let result = alloc
         entry.Debug(c.GetUnitTy(), result, "slot")
         return result
     }
-    func Constant(block: FixtureBlock, ty: Type, literal: LiteralValue): FixtureInst {
-        let expr = block.Constant(ty, literal)
-        return expr
-    }
-    func Store(block: FixtureBlock, slot: FixtureInst, number: Int64): Unit {
-        let value = Constant(block, c.GetInt64Ty(), IntLiteral(number))
+    func Store(block: OptBlock, slot: IrVal, number: Int64): Unit {
+        let value = block.Int(c.GetInt64Ty(), number)
         block.Store(value, slot)
     }
-    func LoadAt(block: FixtureBlock, slot: FixtureInst): FixtureInst {
-        let load = block.Load(c.GetInt64Ty(), slot)
-        return load
+    func LoadAt(block: OptBlock, slot: IrVal): IrVal {
+        return block.Load(c.GetInt64Ty(), slot)
     }
-    func Exit(block: FixtureBlock): Unit { block.Exit() }
-    func Import(): ChirFuncArena {
-        let arena = FixturePackage(pkg).GetBody(0).getOrThrow()
+    func Exit(block: OptBlock): Unit { block.Exit() }
+    func Finish(): ChirFuncArena {
+        let arena = b.Finish().GetBody(fn.id).getOrThrow()
         ChirArenaVerifier.Verify(arena)
         return arena
     }
-    func Diamond(leftInit: Bool, rightInit: Bool, rightValue!: Int64 = 7): (FixtureInst, FixtureInst) {
+    func Diamond(leftInit: Bool, rightInit: Bool, rightValue!: Int64 = 7): (IrVal, IrVal) {
         let slot = Allocate(c.GetInt64Ty())
         let left = group.Block()
         let right = group.Block()
@@ -95,10 +85,10 @@ class ArenaDataflowTest {
         @Expect(Bitmap("cjcj/chir:ArenaReferenceControl") != empty)
     }
 
-    private func CheckIntFact(f: FlowFixture, expr: FixtureInst, expected: Option<Int64>): Unit {
-        let arena = f.Import()
+    private func CheckIntFact(f: FlowFixture, expr: IrVal, expected: Option<Int64>): Unit {
+        let arena = f.Finish()
         let analysis = ArenaConstAnalysis(arena)
-        let id = expr.id
+        let id = f.fn.emit.DefExpr(expr)
         let fact = analysis.Value(arena.ReadExpr(id).result)
         @Expect(fact.IsConstant(), expected.isSome())
         if (let Some(n) <- expected) {
@@ -121,10 +111,10 @@ class ArenaDataflowTest {
         let (_, load) = f.Diamond(true, true, rightValue: 9)
         CheckIntFact(f, load, None)
     }
-    private func Binary(f: FlowFixture, ty: Type, x: LiteralValue, y: LiteralValue, op: ExprKind,
-        strategy: OverflowStrategy): FixtureInst {
-        let left = f.Constant(f.entry, ty, x)
-        let right = f.Constant(f.entry, ty, y)
+    private func Binary(f: FlowFixture, ty: ChirTypeId, x: Int64, y: Int64, op: ExprKind,
+        strategy: OverflowStrategy): IrVal {
+        let left = f.entry.Int(ty, x)
+        let right = f.entry.Int(ty, y)
         let expr = f.entry.Binary(op, ty, left, right, overflowStrategy: strategy)
         f.entry.Debug(f.c.GetUnitTy(), expr, "result")
         f.Exit(f.entry)
@@ -133,10 +123,12 @@ class ArenaDataflowTest {
     @TestCase
     func ScalarArithmeticFold(): Unit {
         let f = FlowFixture()
-        let add = Binary(f, f.c.GetInt64Ty(), IntLiteral(27), IntLiteral(15), ExprKind.ADD, OverflowStrategy.THROWING)
-        CheckIntFact(f, add, Some(42))
-        let arena = f.Import()
-        let id = add.id
+        let add = Binary(f, f.c.GetInt64Ty(), 27, 15, ExprKind.ADD, OverflowStrategy.THROWING)
+        let facts = FlowFixture()
+        let sum = Binary(facts, facts.c.GetInt64Ty(), 27, 15, ExprKind.ADD, OverflowStrategy.THROWING)
+        CheckIntFact(facts, sum, Some(42))
+        let arena = f.Finish()
+        let id = f.fn.emit.DefExpr(add)
         let result = arena.ReadExpr(id).result
         ArenaConstAnalysis(arena).Rewrite()
         let replacement = arena.ReadValue(result).defExpr
@@ -148,15 +140,15 @@ class ArenaDataflowTest {
     @TestCase
     func WrappingNarrowInteger(): Unit {
         let f = FlowFixture()
-        let expr = Binary(f, f.c.GetInt8Ty(), IntLiteral(127), IntLiteral(1), ExprKind.ADD, OverflowStrategy.WRAPPING)
+        let expr = Binary(f, f.c.GetInt8Ty(), 127, 1, ExprKind.ADD, OverflowStrategy.WRAPPING)
         CheckIntFact(f, expr, Some(-128))
     }
     @TestCase
     func CheckedOverflowRemainsExecutable(): Unit {
         let f = FlowFixture()
-        let expr = Binary(f, f.c.GetInt8Ty(), IntLiteral(127), IntLiteral(1), ExprKind.ADD, OverflowStrategy.CHECKED)
-        let body = f.Import()
-        let id = expr.id
+        let expr = Binary(f, f.c.GetInt8Ty(), 127, 1, ExprKind.ADD, OverflowStrategy.CHECKED)
+        let body = f.Finish()
+        let id = f.fn.emit.DefExpr(expr)
         let analysis = ArenaConstAnalysis(body)
         @Expect(analysis.Value(body.ReadExpr(id).result).tag, ArenaConstCell.Top)
         @Expect(analysis.Rewrite(), 0)
@@ -165,21 +157,26 @@ class ArenaDataflowTest {
     @TestCase
     func FloatPrecision(): Unit {
         let f = FlowFixture()
-        let expr = Binary(f, f.c.GetFloat32Ty(), FloatLiteral(16777216.0), FloatLiteral(1.0), ExprKind.ADD, OverflowStrategy.NA)
-        let body = f.Import()
-        let value = ArenaConstAnalysis(body).Value(body.ReadExpr(expr.id).result)
+        let ty = f.c.GetFloat32Ty()
+        let left = f.fn.emit.CreateFloatConstant(ty, 16777216.0, f.entry.id)
+        let right = f.fn.emit.CreateFloatConstant(ty, 1.0, f.entry.id)
+        let expr = f.entry.Binary(ExprKind.ADD, ty, left, right)
+        f.entry.Debug(f.c.GetUnitTy(), expr, "result")
+        f.Exit(f.entry)
+        let body = f.Finish()
+        let value = ArenaConstAnalysis(body).Value(body.ReadExpr(f.fn.emit.DefExpr(expr)).result)
         @Expect(value.tag, ArenaConstCell.Float)
         @Expect(Float64.fromBits(value.value), 16777216.0)
     }
     @TestCase
     func RuneComparison(): Unit {
         let f = FlowFixture()
-        let a = f.Constant(f.entry, f.c.GetRuneTy(), RuneLiteral(r'a'))
-        let z = f.Constant(f.entry, f.c.GetRuneTy(), RuneLiteral(r'z'))
+        let a = f.entry.emit.CreateRuneConstant(f.c.GetRuneTy(), r'a', f.entry.id)
+        let z = f.entry.emit.CreateRuneConstant(f.c.GetRuneTy(), r'z', f.entry.id)
         let expr = f.entry.Binary(ExprKind.LT, f.c.GetBoolTy(), a, z)
         f.Exit(f.entry)
-        let body = f.Import()
-        let cell = ArenaConstAnalysis(body).Value(body.ReadExpr(expr.id).result)
+        let body = f.Finish()
+        let cell = ArenaConstAnalysis(body).Value(body.ReadExpr(f.fn.emit.DefExpr(expr)).result)
         @Expect(cell.tag, ArenaConstCell.BoolValue)
         @Expect(cell.value, 1u64)
     }
@@ -188,15 +185,15 @@ class ArenaDataflowTest {
         let first = f.group.Block()
         let second = f.group.Block()
         if (switch) {
-            let cond = f.Constant(f.entry, f.c.GetUInt64Ty(), IntLiteral(if (takeFirst) { 6u64 } else { 9u64 }))
-            f.entry.MultiBranch(cond, first, ArrayList<UInt64>([9]), ArrayList<FixtureBlock>([second]))
+            let cond = f.entry.emit.CreateUIntConstant(f.c.GetUInt64Ty(), if (takeFirst) { 6u64 } else { 9u64 }, f.entry.id)
+            f.entry.emit.CreateMultiBranch(cond, first.id, [9], [second.id], f.entry.id)
         } else {
-            let cond = f.Constant(f.entry, f.c.GetBoolTy(), BoolLiteral(takeFirst))
+            let cond = f.entry.emit.CreateBoolConstant(f.c.GetBoolTy(), takeFirst, f.entry.id)
             f.entry.Branch(cond, first, second)
         }
         f.Exit(first)
         f.Exit(second)
-        let arena = f.Import()
+        let arena = f.Finish()
         let analysis = ArenaConstAnalysis(arena)
         let expected = if (takeFirst) { first.id } else { second.id }
         @Expect(analysis.ResolvedTarget(0), expected)
@@ -222,18 +219,17 @@ class ArenaDataflowTest {
         let f = FlowFixture()
         let slot = f.Allocate(f.c.GetInt64Ty())
         let pointerTy = f.c.GetCPointerTy(f.c.GetInt64Ty())
-        let address = f.entry.Intrinsic(pointerTy, FixtureIntrinsic(kind: IntrinsicKind.INOUT_PARAM,
-            args: ArrayList<FixtureOperand>([slot])))
+        let address = f.entry.emit.CreateIntrinsic(pointerTy, IntrinsicKind.INOUT_PARAM, [slot], [], f.entry.id)
         f.Store(f.entry, slot, 7)
         let success = f.group.Block()
         let error = f.group.Block()
-        let callee = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([pointerTy]), f.c.GetInt64Ty()), "write")
-        let term = f.entry.TryApply(f.c.GetInt64Ty(), callee, FixtureCall(args: ArrayList<FixtureOperand>([address])), success, error)
+        let callee = f.b.Declare(f.c.GetFuncTy([pointerTy], f.c.GetInt64Ty()), "write")
+        let term = f.entry.TryApply(f.c.GetInt64Ty(), callee, ArenaCallContext(args: [address]), success, error)
         let loads = [success, error].map({ block => f.LoadAt(block, slot) })
         for (block in [success, error]) { f.Exit(block) }
-        let arena = f.Import()
+        let arena = f.Finish()
         let analysis = ArenaConstAnalysis(arena)
-        @Expect(analysis.Value(arena.ReadExpr(term.id).result).tag, ArenaConstCell.Top)
+        @Expect(analysis.Value(arena.ReadExpr(f.fn.emit.DefExpr(term)).result).tag, ArenaConstCell.Top)
         for (load in loads) { CheckIntFact(f, load, None) }
         @Expect(analysis.Rewrite(), 0)
     }
@@ -244,17 +240,17 @@ class ArenaDataflowTest {
             let f = FlowFixture()
             let normal = f.group.Block()
             let error = f.group.Block()
-            let x = f.Constant(f.entry, f.c.GetInt64Ty(), IntLiteral(12))
-            let y = f.Constant(f.entry, f.c.GetInt64Ty(), IntLiteral(divisor))
-            let term = f.entry.TryBinary(f.c.GetInt64Ty(), ExprKind.DIV, x, y, normal, error)
-            term.SetOverflowStrategy(OverflowStrategy.THROWING)
+            let x = f.entry.emit.CreateIntConstant(f.c.GetInt64Ty(), 12, f.entry.id)
+            let y = f.entry.emit.CreateIntConstant(f.c.GetInt64Ty(), divisor, f.entry.id)
+            let term = f.entry.emit.CreateTryBinaryExpression(f.c.GetInt64Ty(), ExprKind.DIV, x, y,
+                normal.id, error.id, f.entry.id, overflowStrategy: OverflowStrategy.THROWING)
             f.Exit(normal)
             f.Exit(error)
-            let arena = f.Import()
+            let arena = f.Finish()
             let analysis = ArenaConstAnalysis(arena)
             @Expect(analysis.Reached(normal.id), divisor != 0)
             @Expect(analysis.Reached(error.id), divisor == 0)
-            let id = term.id
+            let id = f.fn.emit.DefExpr(term)
             let result = arena.ReadExpr(id).result
             if (divisor != 0) { @Expect(analysis.Value(result).value, 4u64) }
             analysis.Rewrite()
@@ -280,11 +276,11 @@ class ArenaDataflowTest {
             let f = FlowFixture()
             let fallback = f.group.Block()
             let hit = f.group.Block()
-            let selector = f.Constant(f.entry, f.c.GetInt8Ty(), IntLiteral(-1))
-            f.entry.MultiBranch(selector, fallback, ArrayList<UInt64>([word]), ArrayList<FixtureBlock>([hit]))
+            let selector = f.entry.emit.CreateIntConstant(f.c.GetInt8Ty(), -1, f.entry.id)
+            f.entry.emit.CreateMultiBranch(selector, fallback.id, [word], [hit.id], f.entry.id)
             f.Exit(fallback)
             f.Exit(hit)
-            let body = f.Import()
+            let body = f.Finish()
             let analysis = ArenaConstAnalysis(body)
             @Expect(analysis.ResolvedTarget(f.entry.id), hit.id)
             analysis.Rewrite()
@@ -298,12 +294,12 @@ class ArenaDataflowTest {
     func Float32ComparisonRoundsBeforeFolding(): Unit {
         let f = FlowFixture()
         let ty = f.c.GetFloat32Ty()
-        let a = f.Constant(f.entry, ty, FloatLiteral(16777217.0))
-        let b = f.Constant(f.entry, ty, FloatLiteral(16777216.0))
+        let a = f.entry.emit.CreateFloatConstant(ty, 16777217.0, f.entry.id)
+        let b = f.entry.emit.CreateFloatConstant(ty, 16777216.0, f.entry.id)
         let eq = f.entry.Binary(ExprKind.EQUAL, f.c.GetBoolTy(), a, b)
         f.Exit(f.entry)
-        let body = f.Import()
-        let result = body.ReadExpr(eq.id).result
+        let body = f.Finish()
+        let result = body.ReadExpr(f.fn.emit.DefExpr(eq)).result
         ArenaConstAnalysis(body).Rewrite()
         let folded = body.ReadValue(result).defExpr
         @Assert(ArenaExprKind(body.ReadExpr(folded).kind), ExprKind.CONSTANT)
@@ -314,12 +310,12 @@ class ArenaDataflowTest {
     func Float16ComparisonPreservedWithoutFolding(): Unit {
         let f = FlowFixture()
         let ty = f.c.GetFloat16Ty()
-        let a = f.Constant(f.entry, ty, FloatLiteral(2049.0))
-        let b = f.Constant(f.entry, ty, FloatLiteral(2048.0))
+        let a = f.entry.emit.CreateFloatConstant(ty, 2049.0, f.entry.id)
+        let b = f.entry.emit.CreateFloatConstant(ty, 2048.0, f.entry.id)
         let eq = f.entry.Binary(ExprKind.EQUAL, f.c.GetBoolTy(), a, b)
         f.Exit(f.entry)
-        let body = f.Import()
-        let id = eq.id
+        let body = f.Finish()
+        let id = f.fn.emit.DefExpr(eq)
         let analysis = ArenaConstAnalysis(body)
         for (value in [body.Operand(id, 0), body.Operand(id, 1), body.ReadExpr(id).result]) {
             @Expect(analysis.Value(value).tag, ArenaConstCell.Top)
@@ -341,18 +337,18 @@ class ArenaDataflowTest {
             let error = f.group.Block()
             f.entry.Branch(f.Condition(), left, right)
             f.Store(left, slot, 1)
-            let x = f.Constant(left, ty, IntLiteral(Int64.Min))
-            let y = f.Constant(left, ty, IntLiteral(-1))
-            let term = left.TryBinary(ty, op, x, y, merge, error)
+            let x = left.emit.CreateIntConstant(ty, Int64.Min, left.id)
+            let y = left.emit.CreateIntConstant(ty, -1, left.id)
+            let term = left.emit.CreateTryBinaryExpression(ty, op, x, y, merge.id, error.id, left.id)
             f.Store(right, slot, 2)
             right.Jump(merge)
             let load = f.LoadAt(merge, slot)
             f.Exit(merge)
             f.Exit(error)
-            let body = f.Import()
+            let body = f.Finish()
             let analysis = ArenaConstAnalysis(body)
-            let id = load.id
-            let fact = analysis.Value(body.ReadExpr(term.id).result)
+            let id = f.fn.emit.DefExpr(load)
+            let fact = analysis.Value(body.ReadExpr(f.fn.emit.DefExpr(term)).result)
             @Expect(fact.tag, ArenaConstCell.Top)
             @Expect(analysis.ResolvedTarget(left.id), ARENA_INVALID_ID)
             @Expect(analysis.Reached(error.id), true)
@@ -369,18 +365,18 @@ class ArenaDataflowTest {
             for (divisor in [-1, 0]) {
                 let f = FlowFixture()
                 let ty = f.c.GetInt64Ty()
-                let x = f.Constant(f.entry, ty, IntLiteral(Int64.Min))
-                let y = f.Constant(f.entry, ty, IntLiteral(divisor))
+                let x = f.entry.emit.CreateIntConstant(ty, Int64.Min, f.entry.id)
+                let y = f.entry.emit.CreateIntConstant(ty, divisor, f.entry.id)
                 let plain = f.entry.Binary(op, ty, x, y)
                 let normal = f.group.Block()
                 let error = f.group.Block()
-                let term = f.entry.TryBinary(ty, op, x, y, normal, error)
+                let term = f.entry.emit.CreateTryBinaryExpression(ty, op, x, y, normal.id, error.id, f.entry.id)
                 f.Exit(normal)
                 f.Exit(error)
-                let body = f.Import()
+                let body = f.Finish()
                 let analysis = ArenaConstAnalysis(body)
-                let id = plain.id
-                let tid = term.id
+                let id = f.fn.emit.DefExpr(plain)
+                let tid = f.fn.emit.DefExpr(term)
                 for (expr in [id, tid]) { @Expect(analysis.Value(body.ReadExpr(expr).result).tag, ArenaConstCell.Top) }
                 @Expect(analysis.Reached(normal.id), divisor == -1)
                 @Expect(analysis.Reached(error.id), true)
@@ -397,25 +393,23 @@ class ArenaDataflowTest {
     @TestCase
     func VolatileReferenceFieldLoadSurvivesDCE(): Unit {
         let f = FlowFixture()
-        let queue = f.b.CreateClassDef("std.core", "ReferenceQueue", "ReferenceQueue")
-        let queueTy = f.c.GetClassTy(queue, ArrayList<Type>())
-        queue.SetType(queueTy)
-        let reference = f.b.CreateClassDef("std.core", "Reference", "Reference")
-        let refTy = f.c.GetClassTy(reference, ArrayList<Type>())
-        reference.SetType(refTy)
-        f.pkg.AddClass(queue)
-        f.pkg.AddClass(reference)
+        let queue = f.b.Nominal(CustomDefKind.TYPE_CLASS, "std.core", "ReferenceQueue", source: "ReferenceQueue")
+        let queueTy = f.c.GetClassTy(queue, [])
+        f.b.SetNominalType(queue, queueTy)
+        let reference = f.b.Nominal(CustomDefKind.TYPE_CLASS, "std.core", "Reference", source: "Reference")
+        let refTy = f.c.GetClassTy(reference, [])
+        f.b.SetNominalType(reference, refTy)
         let queueRef = f.c.GetRefTy(queueTy)
-        reference.AddInstanceVar(MemberVarInfo("_queue", queueRef))
+        f.b.Field(reference, "_queue", queueRef)
         let base = f.Allocate(refTy)
-        let field = f.entry.GetElementRef(f.c.GetRefTy(queueRef), base, ArrayList<UInt64>([0]))
+        let field = f.entry.emit.CreateGetElementRef(f.c.GetRefTy(queueRef), base, [0], f.entry.id)
         let load = f.entry.Load(queueRef, field)
         let local = f.LoadAt(f.entry, f.Allocate(f.c.GetInt64Ty()))
         f.Exit(f.entry)
-        let body = f.Import()
-        let fieldID = field.id
-        let loadID = load.id
-        let localID = local.id
+        let body = f.Finish()
+        let fieldID = f.fn.emit.DefExpr(field)
+        let loadID = f.fn.emit.DefExpr(load)
+        let localID = f.fn.emit.DefExpr(local)
         ArenaCFGSimplify.RunDCE(body)
         @Expect(body.IsDeleted(loadID), false)
         @Expect(body.IsDeleted(fieldID), false)
@@ -430,7 +424,7 @@ class ArenaDataflowTest {
         let b = f.group.Block()
         a.Jump(b)
         b.Jump(a)
-        let arena = f.Import()
+        let arena = f.Finish()
         ArenaCFGSimplify.RunDCE(arena)
         @Expect(arena.ReadGroup(arena.RootGroup()).blockLen, 1u32)
         ChirArenaVerifier.Verify(arena)
@@ -438,12 +432,12 @@ class ArenaDataflowTest {
     @TestCase
     func DeadPureChainKeepsCall(): Unit {
         let f = FlowFixture()
-        let x = f.Constant(f.entry, f.c.GetInt64Ty(), IntLiteral(5))
+        let x = f.entry.emit.CreateIntConstant(f.c.GetInt64Ty(), 5, f.entry.id)
         f.entry.Binary(ExprKind.MUL, f.c.GetInt64Ty(), x, x, overflowStrategy: OverflowStrategy.WRAPPING)
-        let fn = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>(), f.c.GetUnitTy()), "effect")
+        let fn = f.b.Declare(f.c.GetFuncTy([], f.c.GetUnitTy()), "effect")
         f.entry.Apply(f.c.GetUnitTy(), fn)
         f.Exit(f.entry)
-        let arena = f.Import()
+        let arena = f.Finish()
         @Expect(ArenaCFGSimplify.RunDCE(arena), 2)
         @Expect(ArenaKind(arena, arena.ReadBlock(0).firstExpr), ExprKind.APPLY)
         @Expect(arena.ReadBlock(0).exprCount, 2u32)
@@ -455,10 +449,10 @@ class ArenaDataflowTest {
         let mid = f.group.Block()
         let end = f.group.Block()
         f.entry.Jump(mid)
-        let x = f.Constant(mid, f.c.GetInt64Ty(), IntLiteral(9))
+        let x = mid.emit.CreateIntConstant(f.c.GetInt64Ty(), 9, mid.id)
         mid.Jump(end)
-        end.Exit(Some<FixtureOperand>(x))
-        let arena = f.Import()
+        end.Exit(value: Some(x))
+        let arena = f.Finish()
         @Expect(ArenaCFGSimplify.RunMergeBlocks(arena), 2)
         @Expect(arena.ReadGroup(arena.RootGroup()).blockLen, 1u32)
         @Expect(arena.ReadBlock(0).exprCount, 2u32)
@@ -468,7 +462,7 @@ class ArenaDataflowTest {
     func PreserveEntrySelfLoop(): Unit {
         let f = FlowFixture()
         f.entry.Jump(f.entry)
-        let arena = f.Import()
+        let arena = f.Finish()
         @Expect(ArenaCFGSimplify.RunMergeBlocks(arena), 0)
         @Expect(ArenaCFGSimplify.RunDCE(arena), 0)
         ChirArenaVerifier.Verify(arena)

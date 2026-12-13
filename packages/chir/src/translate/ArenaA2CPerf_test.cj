@@ -18,77 +18,77 @@ import cjcj::ast.{
 class ArenaA2CPerfTest {
     @TestCase
     func mergePublishesOnlyDeclarationsAndTracksLiveBodies(): Unit {
-        let ctx = CHIRContext()
-        let builder = CHIRBuilder(ctx)
-        let pkg = builder.CreatePackage("s2_merge_reset")
-        let sig = ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy())
-        for (i in 0..128) {
-            let fn = builder.CreateFunction(sig, "f_${i}")
-            let entry = FixtureGroup(builder, fn).Block()
-            entry.Constant(ctx.GetInt64Ty(), IntLiteral(i))
-            entry.Exit()
+        let f = TranslationFixture("s2_merge_reset")
+        let types = f.types
+        let sig = types.GetFuncTy([], types.GetUnitTy())
+        let ids = Array<FuncId>(128, { i => f.Declare("f_${i}", sig) })
+        @Expect(types.FunctionCount(), 128u32)
+        for (i in 0..ids.size) {
+            f.Emit(ids[i], { emit, _, entry =>
+                emit.CreateIntConstant(types.GetInt64Ty(), i, entry)
+                emit.CreateExit(None, entry)
+            })
         }
-
-        builder.MergeAllocatedInstance()
-        @Expect(ctx.GetAllocatedValues().size, 128)
-        let arena = FixturePackage(pkg)
-        builder.MergeAllocatedInstance()
-        @Expect(ctx.GetAllocatedValues().size, 128)
-        for (fn in pkg.GetGlobalFunctionsRef()) {
-            let id = arena.FindFunctionId(fn).getOrThrow()
-            @Expect(arena.GetBody(id).getOrThrow().ExprCount(), 2u32)
-            arena.DetachBody(id)
-            @Expect(!arena.HasBody(id))
+        @Expect(types.FunctionCount(), 128u32)
+        @Expect(f.pkg.ToWirePackage().functions.size, 128)
+        for (id in ids) {
+            @Expect(f.pkg.GetBody(id).getOrThrow().ExprCount(), 2u32)
+            f.pkg.DetachBody(id)
+            @Expect(!f.pkg.HasBody(id))
         }
-        @Expect(ctx.GetAllocatedValues().size, 128)
+        @Expect(types.FunctionCount(), 128u32)
+        for (i in 0..ids.size) { @Expect(types.ReadString(types.ReadFunction(ids[i]).name), "@f_${i}") }
     }
 
     @TestCase
     func detachSmallBodyRemovesExternalUses(): Unit {
-        let ctx = CHIRContext()
-        let builder = CHIRBuilder(ctx)
-        let pkg = builder.CreatePackage("s2_free_small")
-        let sig = ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy())
-        let shared = builder.CreateGlobalVar(ctx.GetRefTy(ctx.GetInt64Ty()), "shared")
-        let survivor = builder.CreateFunction(sig, "survivor")
-        let victim = builder.CreateFunction(sig, "victim")
+        let f = TranslationFixture("s2_free_small")
+        let types = f.types
+        let sig = types.GetFuncTy([], types.GetUnitTy())
+        let id = f.Global("shared")
+        let ty = types.ReadGlobal(id).typeId
+        let survivor = f.Declare("survivor", sig)
+        let victim = f.Declare("victim", sig)
         for ((fn, count) in [(survivor, 32), (victim, 10)]) {
-            let entry = FixtureGroup(builder, fn).Block()
-            for (i in 0..count) { entry.Debug(ctx.GetUnitTy(), shared, "v${i}") }
-            entry.Exit()
+            f.Emit(fn, { emit, _, entry =>
+                let shared = IrVal(emit.body.CreateValue(ARENA_GLOBAL, ty, meta: id), ty)
+                for (i in 0..count) { emit.CreateDebug(types.GetUnitTy(), shared, "v${i}", entry) }
+                emit.CreateExit(None, entry)
+            })
         }
-        let arena = FixturePackage(pkg)
-        let id = arena.typeArena.ImportGlobal(shared)
-        @Assert(arena.globalUses[id].size, 42)
-        arena.DetachBody(arena.FindFunctionId(victim).getOrThrow())
-        @Expect(arena.globalUses[id].size, 32)
+        @Assert(f.pkg.globalUses[id].size, 42)
+        f.pkg.DetachBody(victim)
+        @Expect(f.pkg.globalUses[id].size, 32)
+        for ((user, _) in f.pkg.globalUses[id]) { @Expect(user, survivor) }
     }
 
     @TestCase
     func bodyValuesStayOutOfDeclarationSnapshots(): Unit {
-        let ctx = CHIRContext()
-        let builder = CHIRBuilder(ctx)
-        let pkg = builder.CreatePackage("s2_compact")
-        let intTy = ctx.GetInt64Ty()
-        let sig = ctx.GetFuncTy(ArrayList<Type>([intTy]), ctx.GetUnitTy())
-        let fn = builder.CreateFunction(sig, "owner")
-        let entry = FixtureGroup(builder, fn).Block()
-        let nested = FixtureGroup(builder, fn)
-        entry.Lambda(nested, sig, sig)
-        let first = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "g0")
-        nested.ParameterOf(intTy, DebugLocation())
-        nested.Block().Exit()
-        builder.CreateParameter(intTy, DebugLocation(), fn)
-        entry.Exit()
-        let second = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "g1")
-        builder.MergeAllocatedInstance()
-        let arena = FixturePackage(pkg)
-        @Expect(arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow().GroupCount(), 2u32)
-        let values = ctx.GetAllocatedValues()
-        @Assert(values.size, 3)
-        @Expect(refEq(values[0], fn))
-        @Expect(refEq(values[1], first))
-        @Expect(refEq(values[2], second))
+        let f = TranslationFixture("s2_compact")
+        let types = f.types
+        let intTy = types.GetInt64Ty()
+        let sig = types.GetFuncTy([intTy], types.GetUnitTy())
+        let fn = f.Declare("owner", sig)
+        let first = f.Global("g0")
+        f.Emit(fn, { emit, root, entry =>
+            emit.CreateParameter(intTy, INVALID_LOCATION, root)
+            let nested = emit.CreateBlockGroup()
+            emit.CreateLambda(sig, sig, nested, entry)
+            emit.CreateParameter(intTy, INVALID_LOCATION, nested)
+            let block = emit.CreateBlock(nested)
+            emit.body.SetGroupEntry(nested, block)
+            emit.CreateExit(None, block)
+            emit.CreateExit(None, entry)
+        })
+        let second = f.Global("g1")
+        let wire = f.pkg.ToWirePackage()
+        @Assert(wire.functions.size, 1)
+        @Expect(wire.functions[0].FunctionId(), fn)
+        @Expect(wire.functions[0].GroupCount(), 2u32)
+        @Expect(types.FunctionCount() + types.GlobalCount(), 3u32)
+        @Expect(wire.globals, [first, second])
+        @Expect(types.ReadString(types.ReadGlobal(first).name), "@g0")
+        @Expect(types.ReadString(types.ReadGlobal(second).name), "@g1")
     }
 
     @TestCase

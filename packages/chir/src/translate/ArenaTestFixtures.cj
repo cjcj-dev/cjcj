@@ -14,7 +14,7 @@ import cjcj::ast.{
     TokenKind, Ty, TypeKind as AstTypeKind, VarDecl, VisitAction, Walker
 }
 @When[test]
-import cjcj::basic.{DiagnosticEngine, SourceManager}
+import cjcj::basic.{DiagnosticEngine, SourceManager, Linkage as BasicLinkage}
 @When[test]
 import cjcj::incremental_compilation.IncreKind
 @When[test]
@@ -101,17 +101,16 @@ protected class ArenaASTFixture {
             clonedDecls: ast.genericInstantiatedDecls)
     }
 
-    protected func Build(workers!: Int64 = 1): (ArenaAST2CHIRBuildResult, Package, CHIRContext) {
-        let context = CHIRContext()
-        let lower = Lowerer()
-        let result = lower.BuildArenaPackageWithStats(ast, workers: workers)
+    protected func Build(workers!: Int64 = 1): (ArenaAST2CHIRBuildResult, ASTDeclarations, ASTDeclarations) {
+        let result = Lowerer().BuildArenaPackageWithStats(ast, workers: workers)
         for (body in result.arena.ToWirePackage().functions) { body.Freeze(verify: true) }
-        return (result, FixtureDeclarations(result.arena, CHIRBuilder(context)), context)
+        let decls = ASTDeclarations(result.arena)
+        return (result, decls, decls)
     }
 
-    protected func Arena(workers!: Int64 = 1): (ChirArenaPackage, Package, CHIRContext) {
-        let (result, cold, context) = Build(workers: workers)
-        return (result.arena, cold, context)
+    protected func Arena(workers!: Int64 = 1): (ChirArenaPackage, ASTDeclarations, ASTDeclarations) {
+        let (result, decls, allocations) = Build(workers: workers)
+        return (result.arena, decls, allocations)
     }
 
     protected func IncrementalArena(): ChirArenaPackage {
@@ -324,4 +323,161 @@ protected func MonoCalls(body: ChirFuncArena, name: String): Bool {
             GLOBAL_VALUE_PREFIX + name) { return true }
     }
     return false
+}
+
+@When[test]
+protected class TranslationFixture {
+    let pkg: ChirArenaPackage
+    let types: ChirTypeArena
+
+    init(name: String) {
+        types = ChirTypeArena()
+        pkg = ChirArenaPackage(types, name: name)
+    }
+
+    init(arena: ChirArenaPackage) {
+        pkg = arena
+        types = arena.typeArena
+    }
+
+    func Nominal(kind: CustomDefKind, name: String, params!: Array<ChirTypeId> = [], attrs!: UInt64 = 0): DefId {
+        var row = DefSlot()
+        row.kind = UInt8(CustomDefKindIndex(kind))
+        let prefix = if (kind == CustomDefKind.TYPE_EXTEND) { "@" } else { "_" }
+        row.name = types.InternString(prefix + name)
+        row.sourceName = types.InternString(name)
+        row.packageName = types.InternString(pkg.name)
+        row.genericParams = types.StoreDeclarationIds(params)
+        row.attrBits = attrs
+        let id = types.ReserveDefinition(row)
+        if (kind == CustomDefKind.TYPE_EXTEND) {
+            row.extendedType = types.GetInt64Ty()
+            row.typeId = row.extendedType
+        } else if (kind == CustomDefKind.TYPE_STRUCT) {
+            row.typeId = types.GetStructTy(id, params)
+        } else {
+            row.typeId = types.GetClassTy(id, params)
+        }
+        types.SetDefinition(id, row)
+        pkg.AddDefinition(id)
+        return id
+    }
+
+    func Declare(name: String, signature: ChirTypeId, source!: String = "", owner!: DefId = ARENA_INVALID_ID,
+        attrs!: UInt64 = 0, generics!: Array<ChirTypeId> = []): FuncId {
+        var row = FuncSlot()
+        row.name = types.InternString(GLOBAL_VALUE_PREFIX + name)
+        row.sourceName = types.InternString(source)
+        row.packageName = types.InternString(pkg.name)
+        row.signature = signature
+        row.kind = UInt8(FuncKindIndex(FuncKind.DEFAULT))
+        row.owner = owner
+        row.attrBits = attrs
+        row.genericParams = types.StoreDeclarationIds(generics)
+        let id = types.AddFunction(row)
+        if (owner != ARENA_INVALID_ID) { types.AddDefMethod(owner, id) }
+        return id
+    }
+
+    func Reader(owner: DefId, name: String, source: String, isStatic!: Bool = false): FuncId {
+        let int = types.GetInt64Ty()
+        let args = if (isStatic) { [int] } else { [types.ReadDefinition(owner).typeId, int] }
+        return Declare(name, types.GetFuncTy(args, int), source: source, owner: owner,
+            attrs: if (isStatic) { ArenaAttr(Attribute.STATIC) } else { 0 })
+    }
+
+    func Global(name: String, owner!: DefId = ARENA_INVALID_ID): GlobalId {
+        var row = GlobalSlot()
+        row.name = types.InternString(GLOBAL_VALUE_PREFIX + name)
+        row.typeId = types.GetRefTy(types.GetInt64Ty())
+        row.packageName = types.InternString(pkg.name)
+        row.owner = owner
+        let id = types.AddGlobal(row)
+        pkg.globals.add(id)
+        if (owner != ARENA_INVALID_ID) {
+            var def = types.ReadDefinition(owner)
+            def.staticMembers = types.StoreDeclarationIds([id])
+            types.SetDefinition(owner, def)
+        }
+        return id
+    }
+
+    func Emit(id: FuncId, build: (ArenaBodyBuilder, GroupId, BlockId) -> Unit): Unit {
+        var row = types.ReadFunction(id)
+        row.defined = true
+        types.SetFunction(id, row)
+        let body = ChirFuncArena(types, functionId: id)
+        let emit = ArenaBodyBuilder(body, types, ArenaLocalInternPool(types))
+        let root = emit.CreateBlockGroup()
+        let entry = emit.CreateBlock(root)
+        body.SetRootGroup(root)
+        body.SetGroupEntry(root, entry)
+        build(emit, root, entry)
+        body.PatchProvisionalIds(emit.pool.CommitTo(types))
+        ChirArenaVerifier.Verify(body)
+        pkg.AddFunctionBody(id, body)
+    }
+}
+
+// Read the published directory for callers that inspect declarations after lowering.
+@When[test]
+protected struct ASTFunctionDecl {
+    let pkg: ChirArenaPackage
+    let id: FuncId
+
+    init(pkg: ChirArenaPackage, id: FuncId) { this.pkg = pkg; this.id = id }
+
+    protected prop hasPendingBody: Bool { get() { pkg.typeArena.ReadFunction(id).defined && !pkg.HasBody(id) } }
+    protected func GetIdentifierWithoutPrefix(): String { ArenaSymbolName(pkg.typeArena, pkg.typeArena.ReadFunction(id).name) }
+    protected func GetLinkTypeInfo(): BasicLinkage { pkg.FunctionLinkTypeInfo(id) }
+}
+
+@When[test]
+protected struct ASTGlobalDecl {
+    let pkg: ChirArenaPackage
+    let row: GlobalSlot
+
+    init(pkg: ChirArenaPackage, id: GlobalId) { this.pkg = pkg; row = pkg.typeArena.ReadGlobal(id) }
+
+    protected func GetSrcCodeIdentifier(): String { pkg.typeArena.ReadString(row.sourceName) }
+    protected func TestAttr(attr: Attribute): Bool { ArenaHasAttr((row.attrBits, row.attrHigh), attr) }
+    protected func GetInitFunc(): Option<ASTFunctionDecl> {
+        if (row.initializerKind == 2) { Some(ASTFunctionDecl(pkg, row.initializer)) } else { None }
+    }
+}
+
+@When[test]
+protected class ASTDeclarations {
+    let pkg: ChirArenaPackage
+
+    init(pkg: ChirArenaPackage) { this.pkg = pkg }
+
+    protected func GetGlobalFunctionsRef(): Array<ASTFunctionDecl> {
+        Array<ASTFunctionDecl>(Int64(pkg.FunctionCount()), { i => ASTFunctionDecl(pkg, UInt32(i)) })
+    }
+
+    protected func GetGlobalFunctions(): ArrayList<ASTFunctionDecl> {
+        ArrayList<ASTFunctionDecl>(GetGlobalFunctionsRef())
+    }
+
+    protected func GetGlobalVarsRef(): Array<ASTGlobalDecl> {
+        pkg.globals.toArray().map({ id => ASTGlobalDecl(pkg, id) })
+    }
+
+    // Only references without a declaration slot would require allocation
+    // outside the arena. Check every published body, including nested groups.
+    protected func GetAllocatedValues(): ArrayList<Any> {
+        let unbound = ArrayList<Any>()
+        for (body in pkg.ToWirePackage().functions) {
+            for (i in 0..body.ValueCount()) {
+                let id = body.ValueIdAt(i)
+                let tag = ArenaValueTag(id)
+                if ((tag == ARENA_FUNCTION && body.ReadValue(id).meta >= pkg.FunctionCount()) ||
+                    (tag == ARENA_GLOBAL && body.ReadValue(id).meta >= pkg.typeArena.GlobalCount())) {
+                    unbound.add(body.ReadValue(id))
+                }
+            }
+        }
+        return unbound
+    }
 }

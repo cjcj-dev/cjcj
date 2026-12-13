@@ -12,67 +12,75 @@ import std.unittest.testmacro.*
 
 @Test
 class CommonChirArenaTest {
-    private func WriteCommonPart(path: String, extra: Bool): Unit {
-        let context = CHIRContext()
-        let b = CHIRBuilder(context)
-        let pkg = b.CreatePackage("common")
-        let generic = context.GetGenericTy("common.T", "T")
-        let ref = context.GetRefTy(generic)
-        let sig = context.GetFuncTy(ArrayList<Type>([ref]), context.GetUnitTy())
-        let record = b.CreateStructDef("common", "Record")
-        record.SetType(context.GetStructTy(record, ArrayList<Type>()))
-        record.AddInstanceVar(MemberVarInfo("member", context.GetInt64Ty()))
-        pkg.AddStruct(record)
-        b.CreateGlobalVar(context.GetRefTy(context.GetInt64Ty()), "state")
-        let make = { name: String, callee: Option<Function> =>
-            let genericParams = ArrayList<GenericType>([generic])
-            let local = context.GetGenericTy("common." + name + ".Local", "Local")
-            local.SetUpperBounds(ArrayList<Type>([generic]))
-            genericParams.add(local)
-            let fn = b.CreateFunction(sig, name, genericTypeParams: genericParams)
-            fn.SetFuncKind(FuncKind.LAMBDA)
-            fn.SetOriginalLambdaInfo(FuncSigInfo(sig, funcName: name, genericTypeParams: genericParams))
-            let group = FixtureGroup(b, fn)
-            let block = group.Block()
-            group.SetEntryBlock(block)
-            let param = b.CreateParameter(ref, INVALID_LOCATION, fn)
-            block.Allocate(ref, generic)
-            if (let Some(shared) <- callee) {
-                let args = ArrayList<Type>([generic])
-                let call = FixtureCall(args: ArrayList<FixtureOperand>([param]), instTypeArgs: args, thisType: Some(ref))
-                block.Apply(context.GetUnitTy(), shared, call)
-                block.Constant(ref, NullLiteral())
-                block.GetInstantiateValue(sig, shared, args)
-                block.Intrinsic(context.GetInt64Ty(), FixtureIntrinsic(kind: IntrinsicKind.SIZE_OF, instTypeArgs: args))
-                let lambdaBody = FixtureGroup(b, fn)
-                block.Lambda(lambdaBody, sig, sig, genericTypeParams: ArrayList<GenericType>([generic]))
-                lambdaBody.ParameterOf(ref, INVALID_LOCATION)
-                let lambdaEntry = lambdaBody.Block()
-                lambdaBody.SetEntryBlock(lambdaEntry)
-                lambdaEntry.Exit()
+    private func MarkLambda(f: TranslationFixture, id: FuncId, name: String): Unit {
+        var row = f.types.ReadFunction(id)
+        row.kind = UInt8(FuncKindIndex(FuncKind.LAMBDA))
+        f.types.SetFunction(id, row)
+        var extra = WireDeclExtra()
+        extra.originalSig = row.signature
+        extra.originalName = f.types.InternString(name)
+        extra.originalGenerics = row.genericParams
+        f.pkg.wireMetadata.funcs[id] = extra
+    }
 
-                let failure = b.CreateClassDef(pkg.GetName(), "Failure")
-                failure.AddGenericTypeParam(generic)
-                failure.EnableAttr(Attribute.GENERIC)
-                let failureType = context.GetClassTy(failure, args)
-                failure.SetType(failureType)
-                pkg.AddClass(failure)
-                let normal = group.Block()
-                let handler = group.Block()
-                handler.SetExceptions(ArrayList<ClassType>([failureType]))
-                block.TryInvoke(context.GetUnitTy(), FixtureDispatch(shared, param, FixtureCall(instTypeArgs: args, thisType: Some(ref))), normal, handler)
-                normal.Exit()
-                handler.Exit()
-            } else {
-                block.Exit()
-            }
+    private func WriteCommonPart(path: String, extra: Bool): Unit {
+        let f = TranslationFixture("common")
+        let types = f.types
+        let generic = types.InternGenericType("common.T", "T")
+        let ref = types.GetRefTy(generic)
+        let unit = types.GetUnitTy()
+        let sig = types.GetFuncTy([ref], unit)
+        let record = f.Nominal(CustomDefKind.TYPE_STRUCT, "Record")
+        var member = ArenaMemberSlot()
+        member.name = types.InternString("member")
+        member.typeId = types.GetInt64Ty()
+        member.owner = record
+        var def = types.ReadDefinition(record)
+        def.members = types.StoreDeclarationIds([types.AddMember(member)])
+        types.SetDefinition(record, def)
+        f.Global("state")
+        let make = { name: String, callee: Option<FuncId> =>
+            let local = types.InternGenericType("common." + name + ".Local", "Local")
+            types.SetGenericBounds(local, [generic])
+            let fn = f.Declare(name, sig, generics: [generic, local])
+            MarkLambda(f, fn, name)
+            f.Emit(fn, { emit, group, block =>
+                let param = emit.CreateParameter(ref, INVALID_LOCATION, group)
+                emit.CreateAllocate(ref, generic, block)
+                if (let Some(shared) <- callee) {
+                    let target = IrVal(emit.body.CreateValue(ARENA_FUNCTION, sig, meta: shared), sig)
+                    let call = ArenaCallContext(args: [param], instTypeArgs: [generic], thisType: Some(ref))
+                    emit.CreateApply(unit, target, call, block)
+                    emit.CreateNullConstant(ref, block)
+                    emit.CreateGetInstantiateValue(sig, target, [generic], block)
+                    emit.CreateIntrinsic(types.GetInt64Ty(), IntrinsicKind.SIZE_OF, [], [generic], block)
+                    let nested = emit.CreateBlockGroup()
+                    emit.CreateLambda(sig, sig, nested, block, generics: [generic])
+                    emit.CreateParameter(ref, INVALID_LOCATION, nested)
+                    let lambdaEntry = emit.CreateBlock(nested)
+                    emit.body.SetGroupEntry(nested, lambdaEntry)
+                    emit.CreateExit(None, lambdaEntry)
+
+                    let failure = f.Nominal(CustomDefKind.TYPE_CLASS, "Failure", params: [generic],
+                        attrs: ArenaAttr(Attribute.GENERIC))
+                    let normal = emit.CreateBlock(group)
+                    let handler = emit.CreateBlock(group)
+                    emit.body.SetCatchTypes(handler, [types.ReadDefinition(failure).typeId])
+                    let dispatch = ArenaInvokeContext(target, param,
+                        ArenaCallContext(instTypeArgs: [generic], thisType: Some(ref)))
+                    emit.CreateTryInvoke(unit, dispatch, normal, handler, block)
+                    emit.CreateExit(None, normal)
+                    emit.CreateExit(None, handler)
+                } else {
+                    emit.CreateExit(None, block)
+                }
+            })
             fn
         }
         let first = make("shared", None)
         let initFn = if (extra) { make("second", Some(first)) } else { first }
-        pkg.SetPackageInitFunc(initFn)
-        pkg.SetPackageLiteralInitFunc(first)
-        ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(pkg)), path)
+        types.SetPackageInitFuncIds(initFn, first)
+        ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(f.pkg), path)
     }
 
     private func GenericExtend(f: ArenaASTFixture, name: String, binder: String): AstExtendDecl {
@@ -96,36 +104,25 @@ class CommonChirArenaTest {
     @TestCase
     func specificLoweringRetainsCommonBodiesWithSpecificGenericTypes(): Unit {
         let common = ArenaASTFixture()
-        let (source, cold, context) = common.Arena()
-        let builder = CHIRBuilder(context)
-        let old = context.GetGenericTy("common.T", "T")
-        let sourceExtend = builder.CreateExtend(INVALID_LOCATION, "common_extend", cold.GetName(), false,
-            ArrayList<GenericType>([old]))
-        sourceExtend.EnableAttr(Attribute.COMMON)
-        sourceExtend.SetExtendedType(context.GetInt64Ty())
-        let oldMethod = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()), "oldMethod")
-        sourceExtend.AddMethod(oldMethod)
-        sourceExtend.AddStaticMemberVar(builder.CreateGlobalVar(context.GetRefTy(context.GetInt64Ty()), "oldGlobal"))
-        let mergedExtend = builder.CreateExtend(INVALID_LOCATION, "specific_extend", cold.GetName(), false,
-            ArrayList<GenericType>())
-        mergedExtend.SetExtendedType(context.GetInt64Ty())
-
-        let sig = context.GetFuncTy(ArrayList<Type>([old]), context.GetUnitTy())
-        let retained = builder.CreateFunction(sig, "retained", genericTypeParams: ArrayList<GenericType>([old]))
-        mergedExtend.AddMethod(retained)
-        retained.EnableAttr(Attribute.IMPORTED)
-        retained.SetFuncKind(FuncKind.LAMBDA)
-        retained.SetOriginalLambdaInfo(FuncSigInfo(sig, funcName: "retained",
-            genericTypeParams: ArrayList<GenericType>([old])))
-        builder.CreateParameter(old, INVALID_LOCATION, retained)
-        let group = FixtureGroup(builder, retained)
-        let block = group.Block()
-        block.Allocate(context.GetRefTy(old), old)
-        block.Exit()
-        source.typeArena.ImportPackageDecls(cold, distinctDefinitions: true)
-        let body = cold.fixtureBodies[retained.nodeId].Build(retained, source.typeArena)
-        source.AddFunctionBody(body.FunctionId(), body)
-        CaptureArenaDeclarationMetadata(source, cold)
+        let (source, _, _) = common.Arena()
+        let arena = source.typeArena
+        let f = TranslationFixture(source)
+        let old = arena.InternGenericType("common.T", "T")
+        let sourceExtend = f.Nominal(CustomDefKind.TYPE_EXTEND, "common_extend", params: [old],
+            attrs: ArenaAttr(Attribute.COMMON))
+        f.Declare("oldMethod", arena.GetFuncTy([], arena.GetUnitTy()), owner: sourceExtend)
+        f.Global("oldGlobal", owner: sourceExtend)
+        let mergedExtend = f.Nominal(CustomDefKind.TYPE_EXTEND, "specific_extend")
+        let sig = arena.GetFuncTy([old], arena.GetUnitTy())
+        let retained = f.Declare("retained", sig, owner: mergedExtend, generics: [old],
+            attrs: ArenaAttr(Attribute.IMPORTED))
+        source.srcCodeImportedFuncs.add(retained)
+        MarkLambda(f, retained, "retained")
+        f.Emit(retained, { emit, group, block =>
+            emit.CreateParameter(old, INVALID_LOCATION, group)
+            emit.CreateAllocate(arena.GetRefTy(old), old, block)
+            emit.CreateExit(None, block)
+        })
 
         let second = ArenaASTFixture()
         second.Add("second_only", [second.Integer(17)], second.intTy)
@@ -145,7 +142,6 @@ class CommonChirArenaTest {
             opts.commonPartChirs.add(root + "/other.chir")
             ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(source), opts.commonPartChirs[0])
             ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(other), opts.commonPartChirs[1])
-            let target = CHIRBuilder(CHIRContext())
             let lowerer = ArenaAST2CHIR(specific.sources, opts: opts)
             let result = lowerer.BuildArenaPackage(specific.ast)
             // The unused common extend has been removed. Its surviving members must
@@ -158,25 +154,22 @@ class CommonChirArenaTest {
                 @Expect(method.owner, ARENA_INVALID_ID)
                 @Expect(global.owner, ARENA_INVALID_ID)
             }
-            let declarations = FixtureDeclarations(result, target)
             let types = result.typeArena
-            let retainedShell = declarations.TryGetGlobalFunc("@retained").getOrThrow()
-            let id = result.FindFunctionId(retainedShell).getOrThrow()
+            let id = lowerer.deserializedFuncs["@retained"]
             @Expect(result.HasBody(id))
             @Expect(result.srcCodeImportedFuncs.size, 1)
             @Expect(result.srcCodeImportedFuncs[0], id)
-            @Expect(!retainedShell.hasPendingBody)
-            @Expect(declarations.GetExtends().size, 1)
-            let secondBody = declarations.TryGetGlobalFunc("@second_only").flatMap({ fn =>
-                result.FindFunctionId(fn).flatMap({ fnId => result.GetBody(fnId) })
-            })
-            @Expect(secondBody.isSome())
+            @Expect(types.ReadFunction(id).defined)
+            let extends = result.definitions.filter({ def => types.ReadDefinition(def).extendedType != ARENA_INVALID_ID })
+            @Assert(extends.size, 1)
+            @Expect(types.ReadFunction(id).owner, extends[0])
+            @Expect(result.HasBody(lowerer.deserializedFuncs["@second_only"]))
             @Expect(ArenaASTBody(result, "specific_only").ExprCount() > 0)
             let kept = result.GetBody(id).getOrThrow()
             let binder = UInt32(kept.WordAt(kept.Payload(0), 0))
             @Expect(types.ReadString(types.ReadType(binder).nameId), "specific.T")
             @Expect(types.TypeArgument(types.ReadFunction(id).signature, 0), binder)
-            @Expect(retainedShell.GetGenericTypeParams()[0].GetIdentifier(), "specific.T")
+            @Expect(types.DeclarationIdAt(types.ReadFunction(id).genericParams, 0), binder)
             let metadata = result.wireMetadata.funcs[id]
             @Expect(types.TypeArgument(metadata.originalSig, 0), types.TypeArgument(types.ReadFunction(id).signature, 0))
             ChirArenaVerifier.Verify(kept)

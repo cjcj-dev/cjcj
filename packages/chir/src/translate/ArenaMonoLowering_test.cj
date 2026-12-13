@@ -13,27 +13,28 @@ import cjcj::sema.TypeManager
 class ArenaMonoLoweringTest {
     @TestCase
     func bodyLookupKeepsWrapperNamesAndFirstMatchingOverload(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("body_lookup")
-        let record = builder.CreateStructDef(pkg.GetName(), "Record")
-        pkg.AddStruct(record)
-        let intSig = context.GetFuncTy(ArrayList<Type>([context.GetInt64Ty()]), context.GetUnitTy())
-        let boolSig = context.GetFuncTy(ArrayList<Type>([context.GetBoolTy()]), context.GetUnitTy())
-        let raw = Function(intSig, "@raw", "apply", "", pkg.GetName())
-        let wrapper = Function(intSig, "@wrapped", "wrapped", "", pkg.GetName())
-        wrapper.SetWrappedRawMethod(raw)
-        let other = Function(boolSig, "@bool", "apply", "", pkg.GetName())
-        let duplicate = Function(intSig, "@second", "apply", "", pkg.GetName())
-        for (method in [other, wrapper, duplicate]) {
-            method.EnableAttr(Attribute.STATIC)
-            record.AddMethod(method)
+        let f = TranslationFixture("body_lookup")
+        let types = f.types
+        let record = f.Nominal(CustomDefKind.TYPE_STRUCT, "Record")
+        let intSig = types.GetFuncTy([types.GetInt64Ty()], types.GetUnitTy())
+        let boolSig = types.GetFuncTy([types.GetBoolTy()], types.GetUnitTy())
+        let raw = f.Declare("raw", intSig, source: "apply")
+        let method = { name: String, sig: ChirTypeId, source: String =>
+            f.Declare(name, sig, source: source, owner: record, attrs: ArenaAttr(Attribute.STATIC))
         }
-        let lookup = { name: String, sig: FuncType =>
-            record.GetExpectedFunc(name, sig, true, HashMap<GenericType, Type>(), ArrayList<Type>(), builder, false)
-        }
-        for (indexed in [false, true]) {
-            if (indexed) { builder.bodyMethods = BodyMethodIndex(pkg) }
+        let other = method("bool", boolSig, "apply")
+        let wrapper = method("wrapped", intSig, "wrapped")
+        method("second", intSig, "apply")
+        var extra = WireDeclExtra()
+        extra.annotations = f.pkg.wireMetadata.annotations.Append(
+            [ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(raw))])
+        f.pkg.wireMetadata.funcs[wrapper] = extra
+        let interners: Array<ChirTypeInterner> = [types, ArenaLocalInternPool(types)]
+        for (interner in interners) {
+            let lookup = { name: String, sig: ChirTypeId =>
+                ArenaGetExpectedFunc(interner, record, name, sig, true, HashMap<ChirTypeId, ChirTypeId>(),
+                    [], false, pkg: f.pkg)
+            }
             @Expect(lookup("apply", intSig), Some(wrapper))
             @Expect(lookup("apply", boolSig), Some(other))
             @Expect(lookup("wrapped", intSig).isNone())

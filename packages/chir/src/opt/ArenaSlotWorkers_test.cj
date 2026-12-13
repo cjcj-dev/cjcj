@@ -10,8 +10,7 @@ public class ArenaSlotWorkersTest {
     public func specializedTypesCommitInSlotOrderAcrossWorkerCounts(): Unit {
         for (jobs in [1i64, 8i64]) {
             let types = ChirTypeArena()
-            let ctx = CHIRContext()
-            let seeds = [types.ImportType(ctx.GetInt64Ty()), types.ImportType(ctx.GetBoolTy())]
+            let seeds = [types.GetInt64Ty(), types.GetBoolTy()]
             let first = types.TypeCount()
             let ids = Array<ChirTypeId>(32, repeat: ARENA_INVALID_ID)
             types.RunTypeWorkers(ids.size, jobs, { i, _ =>

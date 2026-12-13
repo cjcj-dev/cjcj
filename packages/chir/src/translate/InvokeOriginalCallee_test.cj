@@ -16,23 +16,14 @@ import cjcj::ast.TypeKind as AstTypeKind
 public class InvokeOriginalCalleeTest {
     @TestCase
     public func VirtualCalleeIsOriginalDecl(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let int64 = context.GetInt64Ty()
-        let parentDef = builder.CreateClassDef("dispatch", "ParentReader")
-        let parentTy = context.GetClassTy(parentDef, ArrayList<Type>())
-        parentDef.SetType(parentTy)
-        let childDef = builder.CreateClassDef("dispatch", "DefaultReader")
-        let childTy = context.GetClassTy(childDef, ArrayList<Type>())
-        childDef.SetType(childTy)
-        let parent = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([parentTy, int64]), int64),
-            "_CNparentRead", srcCodeIdentifier: "read", packageName: "dispatch")
-        parent.SetOuterDeclaredOrExtendedDef(parentDef)
-        parentDef.AddMethod(parent)
-        let child = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([childTy, int64]), int64),
-            "_CNchildRead", srcCodeIdentifier: "read", packageName: "dispatch")
-        child.SetOuterDeclaredOrExtendedDef(childDef)
-        childDef.AddMethod(child)
+        let f = TranslationFixture("dispatch")
+        let types = f.types
+        let parentDef = f.Nominal(CustomDefKind.TYPE_CLASS, "ParentReader")
+        let childDef = f.Nominal(CustomDefKind.TYPE_CLASS, "DefaultReader")
+        let parentTy = types.ReadDefinition(parentDef).typeId
+        let childId = types.ReadDefinition(childDef).typeId
+        let parent = f.Reader(parentDef, "_CNparentRead", "read")
+        f.Reader(childDef, "_CNchildRead", "read")
         let iface = AstInterfaceDecl()
         iface.identifier = SrcIdentifier("ParentReader")
         let decl = AstFuncDecl()
@@ -41,17 +32,12 @@ public class InvokeOriginalCalleeTest {
         let astInt = AstPrimitiveTy(AstTypeKind.TYPE_INT64)
         decl.SetTy(AstFuncTy(Array<AstTy>(1, repeat: astInt), astInt))
         let table = FaithfulAST2CHIRNodeMap()
-        let host = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()),
-            "_CNhost", srcCodeIdentifier: "host", packageName: "dispatch")
-        let types = ChirTypeArena()
-        table.Set(decl, ArenaDeclRef.Func(types.ImportFunctionDecl(parent)))
-        types.ImportFunctionDecl(child)
-        let (translator, emit, block) = TestInitializerTranslator(ChirArenaPackage(types), ArenaCHIRType(types),
-            table, types.ImportFunctionDecl(host))
+        let host = f.Declare("_CNhost", types.GetFuncTy([], types.GetUnitTy()), source: "host")
+        table.Set(decl, ArenaDeclRef.Func(parent))
+        let (translator, emit, block) = TestInitializerTranslator(f.pkg, ArenaCHIRType(types), table, host)
         let ty = types.GetInt64Ty()
         let caller = emit.CreateIntConstant(ty, 1, block)
-        let childId = types.ImportType(childTy)
-        let info = FaithfulInstCalleeInfo(types.ImportType(parentTy), childId, ArrayList<ChirTypeId>([childId, ty]),
+        let info = FaithfulInstCalleeInfo(parentTy, childId, ArrayList<ChirTypeId>([childId, ty]),
             ty, ArrayList<ChirTypeId>(), true, decl)
         let call = translator.GenerateInvokeCallContext(info, caller, ArrayList<IrVal>())
         let invoke = emit.CreateInvoke(ty, call, block)

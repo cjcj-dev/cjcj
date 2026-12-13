@@ -30,13 +30,6 @@ func TestInitializerTranslator(arena: ChirArenaPackage, chirTy: ArenaCHIRType, s
 
 @Test
 public class OverflowDefaultTest {
-    private func Host(builder: CHIRBuilder): Function {
-        let context = builder.context
-        let host = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()),
-            "_CNoverflow4hostHv", srcCodeIdentifier: "host", packageName: "overflow")
-        return host
-    }
-
     private func OverflowDecl(name: String, isStatic: Bool): AstFuncDecl {
         let iface = AstInterfaceDecl()
         iface.identifier = SrcIdentifier("Num")
@@ -51,49 +44,29 @@ public class OverflowDefaultTest {
         return decl
     }
 
-    private func ClassWithMethod(builder: CHIRBuilder, name: String, isStatic: Bool): (ClassType, Function) {
-        let context = builder.context
-        let def = builder.CreateClassDef("overflow", "Num")
-        let classTy = context.GetClassTy(def, ArrayList<Type>())
-        def.SetType(classTy)
-        let int64 = context.GetInt64Ty()
-        let params = if (isStatic) {
-            ArrayList<Type>([int64])
-        } else {
-            ArrayList<Type>([classTy, int64])
-        }
-        let method = builder.CreateFunction(context.GetFuncTy(params, int64), "_CN${name}",
-            srcCodeIdentifier: name, packageName: "overflow")
-        if (isStatic) {
-            method.EnableAttr(Attribute.STATIC)
-        }
-        def.AddMethod(method)
-        method.SetOuterDeclaredOrExtendedDef(def)
-        return (classTy, method)
+    private func MethodTranslator(name: String, isStatic: Bool):
+        (Translator, ArenaBodyBuilder, BlockId, AstFuncDecl, FaithfulInstCalleeInfo, FuncId) {
+        let f = TranslationFixture("overflow")
+        let types = f.types
+        let fn = f.Declare("_CNoverflow4hostHv", types.GetFuncTy([], types.GetUnitTy()), source: "host")
+        let def = f.Nominal(CustomDefKind.TYPE_CLASS, "Num")
+        let owner = types.ReadDefinition(def).typeId
+        let method = f.Reader(def, "_CN${name}", name, isStatic: isStatic)
+        let decl = OverflowDecl(name, isStatic)
+        let table = FaithfulAST2CHIRNodeMap()
+        table.Set(decl, ArenaDeclRef.Func(method))
+        let (translator, emit, block) = TestInitializerTranslator(f.pkg, ArenaCHIRType(types), table, fn)
+        let int = types.GetInt64Ty()
+        let params = if (isStatic) { [int] } else { [owner, int] }
+        let info = FaithfulInstCalleeInfo(owner, owner, ArrayList<ChirTypeId>(params),
+            int, ArrayList<ChirTypeId>(), true, decl)
+        return (translator, emit, block, decl, info, method)
     }
 
     private func ObserveWrapper(isStatic: Bool, name: String): Int64 {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let fn = Host(builder)
-        let (classTy, method) = ClassWithMethod(builder, name, isStatic)
-        let int64 = context.GetInt64Ty()
-        let decl = OverflowDecl(name, isStatic)
-        let table = FaithfulAST2CHIRNodeMap()
-        let types = ChirTypeArena()
-        table.Set(decl, ArenaDeclRef.Func(types.ImportFunctionDecl(method)))
-        let (translator, emit, block) = TestInitializerTranslator(ChirArenaPackage(types), ArenaCHIRType(types),
-            table, types.ImportFunctionDecl(fn))
+        let (translator, emit, block, decl, info, method) = MethodTranslator(name, isStatic)
         var thisObj: Option<IrVal> = None
-        if (!isStatic) { thisObj = emit.CreateIntConstant(types.GetInt64Ty(), 1, block) }
-        let params = if (isStatic) {
-            ArrayList<Type>([int64])
-        } else {
-            ArrayList<Type>([classTy, int64])
-        }
-        let owner = types.ImportType(classTy)
-        let info = FaithfulInstCalleeInfo(owner, owner, ArrayList<ChirTypeId>(params.toArray().map(types.ImportType)),
-            types.GetInt64Ty(), ArrayList<ChirTypeId>(), true, decl)
+        if (!isStatic) { thisObj = emit.CreateIntConstant(emit.types.GetInt64Ty(), 1, block) }
         let lambda = translator.WrapMemberMethodByLambda(decl, info, thisObj)
         let entry = emit.body.ReadGroup(emit.body.LambdaGroup(emit.DefExpr(lambda))).entry
         var expr = emit.body.ReadBlock(entry).firstExpr
@@ -101,7 +74,7 @@ public class OverflowDefaultTest {
             let kind = ArenaKind(emit.body, expr)
             if (kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC) {
                 let overflow = ArenaExprWords(emit.body, expr)[2]
-                @Expect(emit.body.ReadValue(emit.body.Operand(expr, 0)).meta, types.ImportFunctionDecl(method))
+                @Expect(emit.body.ReadValue(emit.body.Operand(expr, 0)).meta, method)
                 return Int64(overflow)
             }
             expr = emit.body.ReadLink(expr).next
@@ -110,26 +83,8 @@ public class OverflowDefaultTest {
     }
 
     private func ObserveExplicit(isStatic: Bool, strategy: OverflowStrategy): Int64 {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let fn = Host(builder)
-        let (classTy, method) = ClassWithMethod(builder, "+", isStatic)
-        let int64 = context.GetInt64Ty()
-        let decl = OverflowDecl("+", isStatic)
-        let table = FaithfulAST2CHIRNodeMap()
-        let types = ChirTypeArena()
-        table.Set(decl, ArenaDeclRef.Func(types.ImportFunctionDecl(method)))
-        let (translator, emit, block) = TestInitializerTranslator(ChirArenaPackage(types), ArenaCHIRType(types),
-            table, types.ImportFunctionDecl(fn))
-        let caller = emit.CreateIntConstant(types.GetInt64Ty(), 1, block)
-        let params = if (isStatic) {
-            ArrayList<Type>([int64])
-        } else {
-            ArrayList<Type>([classTy, int64])
-        }
-        let owner = types.ImportType(classTy)
-        let info = FaithfulInstCalleeInfo(owner, owner, ArrayList<ChirTypeId>(params.toArray().map(types.ImportType)),
-            types.GetInt64Ty(), ArrayList<ChirTypeId>(), true, decl)
+        let (translator, emit, block, _, info, _) = MethodTranslator("+", isStatic)
+        let caller = emit.CreateIntConstant(emit.types.GetInt64Ty(), 1, block)
         let call = translator.GenerateInvokeCallContext(info, caller, ArrayList<IrVal>(), strategy: strategy)
         return OverflowStrategyIndex(call.overflow)
     }

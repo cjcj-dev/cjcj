@@ -12,15 +12,16 @@ import cjcj::utils.OverflowStrategy
 // reporting functions must replay the same diagnostics, in the same order,
 // for every job count.
 private class LazySlotFixture {
-    let c = CHIRContext()
-    let b: CHIRBuilder
-    let pkg: Package
+    let b: OptIR
+    let c: ChirTypeArena
+    let pkg: ChirArenaPackage
     let sm = SourceManager()
     let file: UInt32
 
     init() {
-        b = CHIRBuilder(c)
-        pkg = b.CreatePackage("lazy_slots")
+        b = OptIR("lazy_slots")
+        c = b.types
+        pkg = b.pkg
         file = UInt32(sm.AddSource("lazy_slots.cj",
             "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\nu\nv\nw\nx\n"))
     }
@@ -36,52 +37,50 @@ private class LazySlotFixture {
         return diag
     }
 
-    func Entry(name: String, args: Array<Type>): (Function, FixtureGroup, FixtureBlock) {
-        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(args), c.GetUnitTy()), name, packageName: pkg.GetName())
-        for (ty in args) { b.CreateParameter(ty, INVALID_LOCATION, fn) }
-        let group = FixtureGroup(b, fn)
+    func Entry(name: String, args: Array<ChirTypeId>): (OptFn, OptGroup, OptBlock) {
+        let fn = b.Declare(c.GetFuncTy(args, c.GetUnitTy()), name, packageName: pkg.name)
+        let group = fn.Group()
         let entry = group.Block()
-        group.SetEntryBlock(entry)
         return (fn, group, entry)
     }
 
-    // Function `i` divides its parameter on line `i + 1`; only the odd ones divide by zero.
+    // OptFn `i` divides its parameter on line `i + 1`; only the odd ones divide by zero.
     func AddDivisors(count: Int64): Unit {
         let ty = c.GetInt64Ty()
         for (i in 0..count) {
             let (fn, _, block) = Entry("div${i}", [ty])
-            let divisor = block.Constant(ty, IntLiteral(if (i % 2 == 1) { 0 } else { 3 }))
-            let quotient = block.Binary(ExprKind.DIV, ty, fn.GetParam(0), divisor, overflowStrategy: OverflowStrategy.NA)
-            quotient.SetDebugLocation(Location(UInt32(i + 1)))
+            let divisor = block.Int(ty, if (i % 2 == 1) { 0 } else { 3 })
+            let quotient = block.Binary(ExprKind.DIV, ty, fn.Param(0), divisor, overflowStrategy: OverflowStrategy.NA)
+            block.Locate(quotient, Location(UInt32(i + 1)))
             block.Exit()
         }
     }
 
-    // Function `i` reads a four-element VArray on line `i + 1`; only the odd ones read past the end.
+    // OptFn `i` reads a four-element VArray on line `i + 1`; only the odd ones read past the end.
     func AddVArrayReads(count: Int64): Unit {
         let element = c.GetInt64Ty()
         let array = c.GetVArrayTy(element, 4u64)
         for (i in 0..count) {
             let (fn, _, entry) = Entry("read${i}", [array])
-            let index = entry.Constant(element, IntLiteral(if (i % 2 == 1) { 4 } else { 3 }))
-            let call = FixtureIntrinsic(kind: IntrinsicKind.VARRAY_GET,
-                args: ArrayList<FixtureOperand>([fn.GetParam(0), index]))
+            let index = entry.Int(element, if (i % 2 == 1) { 4 } else { 3 })
+            let args = [fn.Param(0), index]
             // The pass checks plain and try intrinsics on one path; the plain form keeps each body to one block.
-            let probe = entry.Intrinsic(element, call)
-            probe.SetDebugLocation(Location(UInt32(i + 1)))
+            let probe = entry.emit.CreateIntrinsic(element, IntrinsicKind.VARRAY_GET, args, [], entry.id)
+            entry.Locate(probe, Location(UInt32(i + 1)))
             entry.Exit()
         }
     }
 
     func Rules(jobs: Int64): Array<Diagnostic> {
-        let arena = FixturePackage(pkg)
+        let arena = b.Finish()
         let diag = Diag()
         ArenaRulesChecking(diag).RunOnPackage(arena, jobs, reportUnused: false)
         return diag.GetCategoryDiagnostic(DiagCategory.CHIR)
     }
 
-    func Ranges(jobs: Int64): Array<Diagnostic> {
-        let arena = FixturePackage(pkg, metadata: false)
+    func Ranges(jobs: Int64, count: Int64): Array<Diagnostic> {
+        AddVArrayReads(count)
+        let arena = b.Finish()
         let diag = Diag()
         ArenaRangePropagation.RunOnPackage(arena, jobs, diag: Some(diag))
         let reports = ArrayList<Diagnostic>()
@@ -133,10 +132,9 @@ class ArenaLazyReportSlotsTest {
     @TestCase
     func sparseRangeReportsMatchAcrossJobs(): Unit {
         let f = LazySlotFixture()
-        f.AddVArrayReads(10)
-        let serial = f.Ranges(1)
-        SameReports(serial, f.Ranges(4), 5)
-        SameReports(serial, f.Ranges(3), 5)
+        let serial = f.Ranges(1, 10)
+        SameReports(serial, LazySlotFixture().Ranges(4, 10), 5)
+        SameReports(serial, LazySlotFixture().Ranges(3, 10), 5)
         let lines = HashSet<Int64>()
         for (report in serial) {
             for (i in 0..10) {
@@ -150,7 +148,6 @@ class ArenaLazyReportSlotsTest {
     @TestCase
     func inBoundsReadsLeaveNoRangeReports(): Unit {
         let f = LazySlotFixture()
-        f.AddVArrayReads(1)
-        SameReports(f.Ranges(1), f.Ranges(4), 0)
+        SameReports(f.Ranges(1, 1), LazySlotFixture().Ranges(4, 1), 0)
     }
 }

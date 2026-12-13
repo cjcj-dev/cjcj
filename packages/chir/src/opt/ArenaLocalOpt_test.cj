@@ -6,68 +6,61 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 private class ArenaOptFixture {
-    let context = CHIRContext()
-    let builder: CHIRBuilder
-    let fn: Function
-    let pkg: Package
-    let body: FixtureGroup
-    let entry: FixtureBlock
-    let intTy: Type
-    let condition: FixtureOperand
+    let builder = OptIR("arenaFixture")
+    let context: ChirTypeArena
+    let fn: OptFn
+    let pkg: ChirArenaPackage
+    let body: OptGroup
+    let entry: OptBlock
+    let intTy: ChirTypeId
+    let condition: IrVal
 
     init() {
-        builder = CHIRBuilder(context)
+        context = builder.types
         intTy = context.GetInt64Ty()
-        fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([context.GetBoolTy()]), context.GetUnitTy()),
+        fn = builder.Declare(context.GetFuncTy([context.GetBoolTy()], context.GetUnitTy()),
             "arenaOpt", packageName: "arenaFixture")
-        condition = builder.CreateParameter(context.GetBoolTy(), INVALID_LOCATION, fn)
-        pkg = builder.CreatePackage("arenaFixture")
-        pkg.AddGlobalFunc(fn)
-        body = FixtureGroup(builder, fn)
+        pkg = builder.pkg
+        body = fn.Group()
+        condition = fn.Param(0)
         entry = body.Block()
-        body.SetEntryBlock(entry)
         let ret = entry.Allocate(context.GetRefTy(context.GetUnitTy()), context.GetUnitTy())
-        ret.ReturnSlot()
+        entry.group.ReturnSlot(ret)
     }
 
-    func Constant(block: FixtureBlock, value: Int64): FixtureOperand {
-        let expr = block.Constant(intTy, IntLiteral(value))
-        return expr
+    func Constant(block: OptBlock, value: Int64): IrVal {
+        return block.Int(intTy, value)
     }
 
-    func Allocate(block: FixtureBlock): FixtureOperand {
-        let expr = block.Allocate(context.GetRefTy(intTy), intTy)
-        return expr
+    func Allocate(block: OptBlock): IrVal {
+        return block.Allocate(context.GetRefTy(intTy), intTy)
     }
 
-    func AppendLoad(block: FixtureBlock, addr: FixtureOperand): FixtureInst {
-        let load = block.Load(intTy, addr)
-        return load
+    func AppendLoad(block: OptBlock, addr: IrVal): IrVal {
+        return block.Load(intTy, addr)
     }
 
-    func Exit(block: FixtureBlock): Unit { block.Exit() }
+    func Exit(block: OptBlock): Unit { block.Exit() }
 
-    func Callee(name: String, packageName!: String = "arenaFixture", param!: Option<Type> = None): Function {
-        let args = ArrayList<Type>()
-        if (let Some(ty) <- param) { args.add(ty) }
-        return builder.CreateFunction(context.GetFuncTy(args, intTy), name, srcCodeIdentifier: name,
+    func Callee(name: String, packageName!: String = "arenaFixture", param!: Option<ChirTypeId> = None): OptFn {
+        let args = param.map({ ty => [ty] }) ?? Array<ChirTypeId>()
+        return builder.Declare(context.GetFuncTy(args, intTy), name, srcCodeIdentifier: name,
             packageName: packageName)
     }
 
-    var arena: Option<ChirFuncArena> = None
-    func Body(): ChirFuncArena { arena.getOrThrow() }
-    func Expr(expr: FixtureInst): ExprId { expr.id }
-    func ValueId(value: FixtureOperand): ValId {
-        Body().ReadExpr((value as FixtureInst).getOrThrow().id).result
-    }
-    func BlockIdFor(block: FixtureBlock): BlockId { block.id }
+    // Removed values can lose their defining expression during a rewrite.
+    private var originalDefs = Array<ExprId>()
+    func Body(): ChirFuncArena { fn.body }
+    func Expr(value: IrVal): ExprId { originalDefs[Int64(ArenaValueIndex(value.id))] }
+    func ValueId(value: IrVal): ValId { value.id }
+    func BlockIdFor(block: OptBlock): BlockId { block.id }
 
-    func Kept(expr: FixtureInst): Bool { !Body().IsDeleted(Expr(expr)) }
+    func Kept(expr: IrVal): Bool { !Body().IsDeleted(Expr(expr)) }
 
     func Run(passName: String, wholePackage!: Bool = false): Int64 {
-        let directory = FixturePackage(pkg)
-        let body = directory.GetBody(directory.FindFunctionId(fn).getOrThrow()).getOrThrow()
-        arena = Some(body)
+        let directory = builder.Finish()
+        let body = directory.GetBody(fn.id).getOrThrow()
+        originalDefs = Array<ExprId>(Int64(body.ValueCount()), { i => body.ReadValue(body.ValueIdAt(UInt32(i))).defExpr })
         let changes = if (wholePackage) {
             ArenaLocalOptRunner.RunOnPackage(directory, 2, loads: passName == "rle",
                 getOrThrow: passName == "getOrThrow", allocates: passName == "allocate")
@@ -103,48 +96,48 @@ public class ArenaLocalOptTest {
         @Expect(f.Body().Operand(f.Expr(use), 0), f.ValueId(value))
     }
 
-    private func DefineUnitFunction(builder: CHIRBuilder, context: CHIRContext, fn: Function): FixtureBlock {
-        let group = FixtureGroup(builder, fn)
+    private func DefineUnitFunction(context: ChirTypeArena, fn: OptFn): OptBlock {
+        let group = fn.Group()
         let block = group.Block()
-        group.SetEntryBlock(block)
         let ret = block.Allocate(context.GetRefTy(context.GetUnitTy()), context.GetUnitTy())
-        ret.ReturnSlot()
+        block.group.ReturnSlot(ret)
         return block
     }
 
     private func AddInitializerCall(f: ArenaOptFixture): Unit {
         let c = f.context
         let b = f.builder
-        let ty = c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy())
-        let initializer = b.CreateFunction(ty, "initializeMember", packageName: f.pkg.GetName())
+        let ty = c.GetFuncTy([], c.GetUnitTy())
+        let initializer = b.Declare(ty, "initializeMember", packageName: f.pkg.name)
         initializer.SetFuncKind(FuncKind.INSTANCEVAR_INIT)
-        f.Exit(DefineUnitFunction(b, c, initializer))
+        f.Exit(DefineUnitFunction(c, initializer))
         f.entry.Apply(c.GetUnitTy(), initializer)
     }
 
     private func LoadCase(mode: String): Unit {
         let f = ArenaOptFixture()
-        let b = f.builder
         let block = f.entry
         let address = f.Allocate(block)
         let escape = mode != "read"
-        let indirect: Option<(FixtureOperand, FixtureInst)> = if (mode == "store") {
-            let arrTy = f.context.GetRefTy(f.context.GetRawArrayTy(f.intTy))
-            let arr = b.CreateParameter(arrTy, INVALID_LOCATION, f.fn)
-            f.fn.SetType(f.context.GetFuncTy(ArrayList<Type>([f.context.GetBoolTy(), arrTy]), f.context.GetUnitTy()))
+        let indirect: Option<(IrVal, IrVal)> = if (mode == "store") {
+            let arrTy = f.context.GetRefTy(f.context.GetRawArrayTy(f.intTy, 1))
+            let arr = f.fn.AddParam(arrTy)
+            var row = f.context.ReadFunction(f.fn.id)
+            row.signature = f.context.GetFuncTy([f.context.GetBoolTy(), arrTy], f.context.GetUnitTy())
+            f.context.SetFunction(f.fn.id, row)
             let zero = f.Constant(block, 0)
-            let pointer = block.Intrinsic(f.context.GetRefTy(f.intTy), FixtureIntrinsic(kind: IntrinsicKind.ARRAY_GET_REF_UNCHECKED,
-                    args: ArrayList<FixtureOperand>([arr, zero])))
+            let pointer = block.emit.CreateIntrinsic(f.context.GetRefTy(f.intTy),
+                IntrinsicKind.ARRAY_GET_REF_UNCHECKED, [arr, zero], [], block.id)
             Some((zero, pointer))
         } else { None }
         if (escape) {
-            block.Intrinsic(f.context.GetCPointerTy(f.intTy), FixtureIntrinsic(kind: IntrinsicKind.INOUT_PARAM, args: ArrayList<FixtureOperand>([address])))
+            block.emit.CreateIntrinsic(f.context.GetCPointerTy(f.intTy), IntrinsicKind.INOUT_PARAM, [address], [], block.id)
             block.Store(f.Constant(block, 11), address)
         }
         let first = f.AppendLoad(block, address)
         let normal = f.body.Block()
         let exceptional = f.body.Block()
-        let args = FixtureCall(args: ArrayList<FixtureOperand>())
+        let args = ArenaCallContext()
         if (mode == "tryCall") {
             block.TryApply(f.intTy, f.Callee("effect"), args, normal, exceptional)
         } else {
@@ -206,20 +199,22 @@ public class ArenaLocalOptTest {
         let f = ArenaOptFixture()
         let b = f.builder
         let c = f.context
-        let def = b.CreateStructDef("arenaFixture", "Storage")
-        let ty = c.GetStructTy(def, ArrayList<Type>())
-        def.SetType(ty)
-        def.AddInstanceVar(MemberVarInfo("item", f.intTy, isReadOnly: readOnly))
-        let value = b.CreateParameter(ty, INVALID_LOCATION, f.fn)
-        f.fn.SetType(c.GetFuncTy(ArrayList<Type>([c.GetBoolTy(), ty]), c.GetUnitTy()))
+        let def = b.Nominal(CustomDefKind.TYPE_STRUCT, "arenaFixture", "Storage")
+        let ty = c.GetStructTy(def, [])
+        b.SetNominalType(def, ty)
+        b.Field(def, "item", f.intTy, isReadOnly: readOnly)
+        let value = f.fn.AddParam(ty)
+        var row = f.context.ReadFunction(f.fn.id)
+        row.signature = c.GetFuncTy([c.GetBoolTy(), ty], c.GetUnitTy())
+        f.context.SetFunction(f.fn.id, row)
         let alloc = f.entry.Allocate(c.GetRefTy(ty), ty)
         let address = alloc
         f.entry.Store(value, address)
-        let path = ArrayList<UInt64>([0u64])
+        let path = [0u64]
         if (write) {
-            f.entry.StoreElementRef(f.Constant(f.entry, 3), address, path)
+            f.entry.emit.CreateStoreElementRef(f.Constant(f.entry, 3), address, path, f.entry.id)
         } else {
-            let field = f.entry.GetElementRef(c.GetRefTy(f.intTy), address, path)
+            let field = f.entry.emit.CreateGetElementRef(c.GetRefTy(f.intTy), address, path, f.entry.id)
             f.AppendLoad(f.entry, field)
         }
         let after = f.entry.Load(ty, address)
@@ -252,16 +247,16 @@ public class ArenaLocalOptTest {
         let f = ArenaOptFixture()
         if (fallback) { AddInitializerCall(f) }
         let block = f.entry
-        let ty = f.context.GetTupleTy(ArrayList<Type>([f.intTy, f.intTy]))
+        let ty = f.context.GetTupleTy([f.intTy, f.intTy])
         let alloc = block.Allocate(f.context.GetRefTy(ty), ty)
         let address = alloc
-        let pair = block.Tuple(ty, ArrayList<FixtureOperand>([f.Constant(block, 1), f.Constant(block, 2)]))
+        let pair = block.emit.CreateTuple(ty, [f.Constant(block, 1), f.Constant(block, 2)], block.id)
         block.Store(pair, address)
-        let path = ArrayList<UInt64>([0u64])
-        block.StoreElementRef(f.Constant(block, 9), address, path)
+        let path = [0u64]
+        block.emit.CreateStoreElementRef(f.Constant(block, 9), address, path, block.id)
         let load = block.Load(ty, address)
         let value = load
-        let field = block.Field(f.intTy, value, path)
+        let field = block.emit.CreateField(f.intTy, value, path, block.id)
         f.Exit(block)
 
         @Expect(f.Run("rle", wholePackage: fallback), 0)
@@ -271,14 +266,12 @@ public class ArenaLocalOptTest {
 
     @TestCase public func nestedLambda(): Unit {
         let f = ArenaOptFixture()
-        let b = f.builder
-        let ty = f.context.GetFuncTy(ArrayList<Type>(), f.context.GetUnitTy())
-        let body = FixtureGroup(b, f.fn)
-        f.entry.Lambda(body, ty, ty, identifier: "inner")
+        let ty = f.context.GetFuncTy([], f.context.GetUnitTy())
+        let body = f.fn.Group()
+        f.entry.emit.CreateLambda(ty, ty, body.id, f.entry.id, identifier: "inner")
         let block = body.Block()
-        body.SetEntryBlock(block)
         let ret = block.Allocate(f.context.GetRefTy(f.context.GetUnitTy()), f.context.GetUnitTy())
-        ret.ReturnSlot()
+        block.group.ReturnSlot(ret)
         let addr = f.Allocate(block)
         let value = f.Constant(block, 32)
         block.Store(value, addr)
@@ -312,29 +305,27 @@ public class ArenaLocalOptTest {
     private func CheckVArrayBuilderCapture(fallback: Bool): Unit {
         let f = ArenaOptFixture()
         if (fallback) { AddInitializerCall(f) }
-        let b = f.builder
         let slot = f.Allocate(f.entry)
-        let ty = f.context.GetFuncTy(ArrayList<Type>([f.intTy]), f.intTy)
-        let body = FixtureGroup(b, f.fn)
-        let lambda = f.entry.Lambda(body, ty, ty, identifier: "initFunc")
-        let index = body.ParameterOf(f.intTy, INVALID_LOCATION)
+        let ty = f.context.GetFuncTy([f.intTy], f.intTy)
+        let body = f.fn.Group()
+        let lambda = f.entry.emit.CreateLambda(ty, ty, body.id, f.entry.id, identifier: "initFunc")
+        let index = f.fn.emit.CreateParameter(f.intTy, INVALID_LOCATION, body.id)
         let block = body.Block()
-        body.SetEntryBlock(block)
-        let ret = (f.Allocate(block) as FixtureInst).getOrThrow()
-        ret.ReturnSlot()
+        let ret = f.Allocate(block)
+        block.group.ReturnSlot(ret)
         block.Store(f.Constant(block, 2), slot)
         block.Store(index, ret)
         f.Exit(block)
 
         let size = f.Constant(f.entry, 1)
-        let item = f.entry.Constant(f.intTy, NullLiteral())
+        let item = f.fn.emit.CreateNullConstant(f.intTy, f.entry.id)
         f.entry.Store(size, slot)
         let arrayTy = f.context.GetVArrayTy(f.intTy, 1u64)
-        f.entry.VArrayBuilder(arrayTy, size, item, lambda)
+        f.fn.emit.CreateVArrayBuilder(arrayTy, size, item, lambda, f.entry.id)
         let load = f.AppendLoad(f.entry, slot)
         let loaded = load
         let consume = f.Callee("consume", param: Some(f.intTy))
-        let use = f.entry.Apply(f.intTy, consume, args: ArrayList<FixtureOperand>([loaded]))
+        let use = f.entry.Apply(f.intTy, consume, args: [loaded])
         f.Exit(f.entry)
 
         @Expect(f.Run("rle", wholePackage: fallback), 0)
@@ -350,13 +341,12 @@ public class ArenaLocalOptTest {
         let addr = f.Allocate(f.entry)
         f.entry.Store(f.Constant(f.entry, 1), addr)
         let unit = c.GetUnitTy()
-        let ty = c.GetFuncTy(ArrayList<Type>(), unit)
-        let body = FixtureGroup(b, f.fn)
-        let lambda = f.entry.Lambda(body, ty, ty, identifier: "callback")
+        let ty = c.GetFuncTy([], unit)
+        let body = f.fn.Group()
+        let lambda = f.entry.emit.CreateLambda(ty, ty, body.id, f.entry.id, identifier: "callback")
         let block = body.Block()
-        body.SetEntryBlock(block)
         let ret = block.Allocate(c.GetRefTy(unit), unit)
-        ret.ReturnSlot()
+        block.group.ReturnSlot(ret)
         if (writes) {
             block.Store(f.Constant(block, 2), addr)
         } else {
@@ -364,13 +354,12 @@ public class ArenaLocalOptTest {
         }
         f.Exit(block)
 
-        let runTy = c.GetFuncTy(ArrayList<Type>([ty]), unit)
-        let run = b.CreateFunction(runTy, "run", packageName: f.pkg.GetName())
-        let callback = b.CreateParameter(ty, INVALID_LOCATION, run)
-        let runEntry = DefineUnitFunction(b, c, run)
-        runEntry.Apply(unit, callback)
+        let runTy = c.GetFuncTy([ty], unit)
+        let run = b.Declare(runTy, "run", packageName: f.pkg.name)
+        let runEntry = DefineUnitFunction(c, run)
+        run.emit.CreateApply(unit, run.Param(0), ArenaCallContext(), runEntry.id)
         f.Exit(runEntry)
-        let args = FixtureCall(args: ArrayList<FixtureOperand>([lambda]))
+        let args = ArenaCallContext(args: [lambda])
         f.entry.Apply(unit, run, args)
         let load = f.AppendLoad(f.entry, addr)
         let loaded = load
@@ -390,51 +379,50 @@ public class ArenaLocalOptTest {
         let selector = f.AppendLoad(f.entry, address)
         let same = f.body.Block()
         let other = f.body.Block()
-        let jump = f.entry.MultiBranch(selector, same, ArrayList<UInt64>([2u64, 3u64]), ArrayList<FixtureBlock>([other, same]))
+        let jump = f.entry.emit.CreateMultiBranch(selector, same.id, [2u64, 3u64], [other.id, same.id], f.entry.id)
         let loc = DebugLocation("/arena/switch.cj", 7u32, Position(3, 5), Position(3, 11),
             scopeInfo: ArrayList<Int64>([4, 6]))
-        jump.SetDebugLocation(loc)
-        jump.Annotate(CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 1)
+        f.fn.body.SetExprLocation(jump, f.fn.emit.Encode(loc))
+        f.fn.body.SetExprAnnotations(jump, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 1)])
         f.Exit(same)
         f.Exit(other)
         @Expect(f.Run("rle"), 1)
-        @Expect(f.Body().ReadBlock(f.BlockIdFor(f.entry)).lastExpr == f.Expr(jump), true)
-        @Expect(f.Body().Operand(f.Expr(jump), 0) == f.ValueId(value), true)
-        let expr = f.Expr(jump)
+        @Expect(f.Body().ReadBlock(f.BlockIdFor(f.entry)).lastExpr == jump, true)
+        @Expect(f.Body().Operand(jump, 0) == f.ValueId(value), true)
+        let expr = jump
         let first = f.Body().FirstSuccessor(expr)
         @Expect(ArenaTarget(f.Body(), expr, first), f.BlockIdFor(same))
         @Expect(ArenaTarget(f.Body(), expr, first + 1), f.BlockIdFor(other))
         @Expect(ArenaTarget(f.Body(), expr, first + 2), f.BlockIdFor(same))
         @Expect(f.Body().ReadBlock(f.BlockIdFor(same)).predLen, 1u32)
-        @Expect(ArenaAnnotationBits(f.Body(), f.Body().ExprAnnotations(f.Expr(jump)), CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 0), 1u64)
-        @Expect(f.Body().DecodeLocation(f.Body().ReadExpr(f.Expr(jump)).packedLoc) == loc, true)
+        @Expect(ArenaAnnotationBits(f.Body(), f.Body().ExprAnnotations(jump), CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 0), 1u64)
+        @Expect(f.Body().DecodeLocation(f.Body().ReadExpr(jump).packedLoc) == loc, true)
     }
 
     @TestCase public func parallelLoadRewriteIndexesDuplicateGlobalOperands(): Unit {
-        let c = CHIRContext()
-        let b = CHIRBuilder(c)
-        let pkg = b.CreatePackage("mixedDuplicateUsers")
+        let b = OptIR("mixedDuplicateUsers")
+        let c = b.types
         let ty = c.GetRefTy(c.GetInt64Ty())
-        let shared = b.CreateGlobalVar(ty, "shared")
+        let shared = b.Global(ty, "shared")
         let unit = c.GetUnitTy()
-        let sig = c.GetFuncTy(ArrayList<Type>(), unit)
-        let consume = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([ty, ty]), unit), "consume")
+        let sig = c.GetFuncTy([], unit)
+        let consume = b.Declare(c.GetFuncTy([ty, ty], unit), "consume")
         for (name in ["A", "B"]) {
-            let fn = b.CreateFunction(sig, name)
-            let block = DefineUnitFunction(b, c, fn)
+            let fn = b.Declare(sig, name)
+            let block = DefineUnitFunction(c, fn)
             let alloc = block.Allocate(c.GetRefTy(ty), ty)
             let slot = alloc
-            block.Store(shared, slot)
+            block.Store(fn.Global(shared), slot)
             let load = block.Load(ty, slot)
-            let args = FixtureCall(args: ArrayList<FixtureOperand>([shared, load]))
+            let args = ArenaCallContext(args: [fn.Global(shared), load])
             block.Apply(unit, consume, args)
             block.Exit()
         }
-        let arena = FixturePackage(pkg, metadata: false)
+        let arena = b.Finish()
         arena.EnsureGlobalUses()
         @Expect(ArenaLocalOptRunner.RunOnPackage(arena, 2, loads: true, getOrThrow: false, allocates: false), 2)
         @Expect(arena.UsesNeedRebuild())
-        let users = arena.globalUses[arena.typeArena.PreparedGlobal(shared)]
+        let users = arena.globalUses[shared]
         @Expect(!arena.UsesNeedRebuild())
         @Assert(users.size, 6)
         for (i in [0, 3]) {
@@ -450,7 +438,7 @@ public class ArenaLocalOptTest {
         let callee = f.Callee("getOrThrow", packageName: "std.core", param: Some(f.intTy))
         let address = f.Allocate(f.entry)
         let arg = f.Constant(f.entry, 4)
-        let args = FixtureCall(args: ArrayList<FixtureOperand>([arg]))
+        let args = ArenaCallContext(args: [arg])
         let normal = f.body.Block()
         let error = f.body.Block()
         if (mode == "successEdge") {
@@ -520,7 +508,7 @@ public class ArenaLocalOptTest {
         if (fallback) { AddInitializerCall(f) }
         let callee = f.Callee("getOrThrow", packageName: "std.core", param: Some(f.intTy))
         let slot = f.Allocate(f.entry)
-        let args = FixtureCall(args: ArrayList<FixtureOperand>([f.Constant(f.entry, 4)]))
+        let args = ArenaCallContext(args: [f.Constant(f.entry, 4)])
         let join = f.body.Block()
         f.entry.TryApply(f.intTy, callee, args, join, join)
         let unwrap = join.Apply(f.intTy, callee, args)
@@ -550,7 +538,7 @@ public class ArenaLocalOptTest {
         let store = f.entry.Store(f.Constant(f.entry, 13), addr)
         let value = store
         let callee = f.Callee("consume", param: Some(f.context.GetUnitTy()))
-        let call = f.entry.Apply(f.intTy, callee, args: ArrayList<FixtureOperand>([value]))
+        let call = f.entry.Apply(f.intTy, callee, args: [value])
         f.Exit(f.entry)
 
         @Expect(f.Run("allocate"), 0)
@@ -566,7 +554,7 @@ public class ArenaLocalOptTest {
         let value = f.Constant(f.entry, 13)
         f.entry.Store(value, addr)
         let read = f.AppendLoad(f.entry, addr)
-        let escape = f.entry.Intrinsic(f.context.GetCPointerTy(f.intTy), FixtureIntrinsic(kind: IntrinsicKind.INOUT_PARAM, args: ArrayList<FixtureOperand>([escaped])))
+        let escape = f.entry.emit.CreateIntrinsic(f.context.GetCPointerTy(f.intTy), IntrinsicKind.INOUT_PARAM, [escaped], [], f.entry.id)
         f.Exit(f.entry)
         f.Run("allocate")
         @Expect(f.Kept(read), true)
@@ -578,10 +566,10 @@ public class ArenaLocalOptTest {
         let f = ArenaOptFixture()
         let normal = f.body.Block()
         let error = f.body.Block()
-        let alloc = f.entry.TryAllocate(f.context.GetRefTy(f.intTy), f.intTy, normal, error)
+        let alloc = f.fn.emit.CreateTryAllocate(f.context.GetRefTy(f.intTy), f.intTy, normal.id, error.id, f.entry.id)
         let loc = DebugLocation("/arena/fixture.cj", 31u32, Position(9, 13), Position(9, 22),
             scopeInfo: ArrayList<Int64>([11, 12]))
-        alloc.SetDebugLocation(loc)
+        f.entry.Locate(alloc, loc)
         f.Exit(normal)
         f.Exit(error)
         f.Run("allocate")

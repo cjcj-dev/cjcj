@@ -15,38 +15,154 @@ import cjcj::option.GlobalOptions
 import cjcj::utils.{CFFI_FUNC_SUFFIX, HAS_INITED_IDENT, OverflowStrategy}
 
 private class Phase5BFixture {
-    let c = CHIRContext()
-    let b: CHIRBuilder
-    let pkg: Package
+    let b: OptIR
+    let c: ChirTypeArena
+    let pkg: ChirArenaPackage
 
     init(packageName!: String = "phase5b") {
-        b = CHIRBuilder(c)
-        pkg = b.CreatePackage(packageName)
+        b = OptIR(packageName)
+        c = b.types
+        pkg = b.pkg
     }
 
-    func Define(name: String, parameters!: Array<Type> = [], result!: Option<Type> = None,
-        cfunc!: Bool = false): (Function, FixtureBlock) {
-        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(parameters), result ?? c.GetUnitTy(), isCFunc: cfunc), name,
-            srcCodeIdentifier: name, packageName: pkg.GetName())
-        let group = FixtureGroup(b, fn)
+    func Parent(id: DefId, parent: ChirTypeId, superClass!: Bool = false): Unit {
+        var row = c.ReadDefinition(id)
+        if (superClass) { row.superClass = parent }
+        row.parents = b.Append(row.parents, parent)
+        c.SetDefinition(id, row)
+    }
+
+    func DefAttr(id: DefId, attr: Attribute): Unit {
+        var row = c.ReadDefinition(id)
+        row.attrBits |= ArenaAttr(attr)
+        c.SetDefinition(id, row)
+    }
+
+    func Generic(id: DefId, param: ChirTypeId): Unit {
+        var row = c.ReadDefinition(id)
+        row.genericParams = b.Append(row.genericParams, param)
+        c.SetDefinition(id, row)
+    }
+
+    // A separately declared modal parameter shares its name with the
+    // original binder, but must exercise substitution across distinct IDs.
+    func ModalBinder(ty: ChirTypeId, modal: ModalInfo): ChirTypeId {
+        if (modal.local == CHIRMode.NONE) { return ty }
+        var row = c.ReadType(ty)
+        row.modal = UInt8(modal.HashIndex())
+        row.binderId = c.ReserveBinder()
+        return c.InternType(row, [])
+    }
+
+    func Method(owner: DefId, fn: OptFn): Unit {
+        fn.SetOwner(owner)
+        c.AddDefMethod(owner, fn.id)
+    }
+
+    func MethodName(fn: OptFn, name: String): Unit {
+        var row = c.ReadFunction(fn.id)
+        row.sourceName = c.InternString(name)
+        c.SetFunction(fn.id, row)
+    }
+
+    func Table(owner: DefId, parent: ChirTypeId, fn: OptFn): Unit {
+        let row = c.ReadFunction(fn.id)
+        var slot = ArenaVirtualMethodSlot()
+        slot.attrBits = row.attrBits
+        slot.attrHigh = row.attrHigh
+        slot.name = row.sourceName
+        slot.signature = row.signature
+        slot.originalType = row.signature
+        slot.parent = c.ReadDefinition(owner).typeId
+        slot.returnType = c.GetUnitTy()
+        slot.implementation = fn.id
+        var table = ArenaVTableSlot()
+        table.parent = parent
+        table.methods = c.StoreDeclarationIds([c.AddVirtualMethod(slot)])
+        c.UpdateDefVTable(owner, [c.AddVTable(table)])
+    }
+
+    func InitGlobal(id: GlobalId, fn: OptFn, constant!: Bool = true, imported!: Bool = false): Unit {
+        var row = c.ReadGlobal(id)
+        row.initializerKind = 2
+        row.initializer = fn.id
+        if (constant) {
+            row.attrBits |= ArenaAttr(Attribute.CONST)
+            pkg.initFuncsForConstVar.add(fn.id)
+        }
+        if (imported) {
+            row.attrBits |= ArenaAttr(Attribute.IMPORTED)
+            pkg.srcCodeImportedVars.add(id)
+        }
+        c.SetGlobal(id, row)
+    }
+
+    func Instance(name: String, loc!: DebugLocation = INVALID_LOCATION, args!: Array<String> = []): WireDeclExtra {
+        var instance = WireAnnoInstance()
+        instance.name = c.InternString(name)
+        instance.loc = c.EncodeFunctionLocation(loc)
+        instance.args = c.StoreDeclarationIds(args.map(c.InternString))
+        var extra = WireDeclExtra()
+        extra.instances = pkg.wireMetadata.instances.Append([instance])
+        return extra
+    }
+
+    func Targets(id: DefId, targets: Array<GlobalId>): Unit {
+        var extra = WireDeclExtra()
+        extra.annotationFlag = true
+        extra.annotationTargets = c.StoreDeclarationIds(targets)
+        pkg.wireMetadata.defs[id] = extra
+    }
+
+    func Constructor(id: DefId, name: String, args: Array<ChirTypeId>,
+        annotation!: Option<WireDeclExtra> = None): Unit {
+        var def = c.ReadDefinition(id)
+        var ctor = ArenaEnumConstructorSlot()
+        ctor.name = c.InternString(name)
+        ctor.mangledName = c.InternString("")
+        ctor.signature = c.GetFuncTy(args, def.typeId)
+        ctor.payloadTypes = c.StoreDeclarationIds(args)
+        let index = c.AddEnumConstructor(ctor)
+        def.constructors = b.Append(def.constructors, index)
+        c.SetDefinition(id, def)
+        if (let Some(extra) <- annotation) { pkg.wireMetadata.ctors[index] = extra }
+    }
+
+    func ClosureClass(id: DefId): Unit {
+        var extra = WireDeclExtra()
+        extra.annotations = pkg.wireMetadata.annotations.Append(
+            [ArenaAnnotationSlot(CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS, 1)])
+        pkg.wireMetadata.defs[id] = extra
+    }
+
+    func OriginalLambda(fn: OptFn, signature: ChirTypeId, generics!: Array<ChirTypeId> = []): Unit {
+        var extra = pkg.wireMetadata.funcs.get(fn.id) ?? WireDeclExtra()
+        extra.originalName = c.InternString("sourceLambda")
+        extra.originalSig = signature
+        extra.originalGenerics = c.StoreDeclarationIds(generics)
+        pkg.wireMetadata.funcs[fn.id] = extra
+    }
+
+    func Define(name: String, parameters!: Array<ChirTypeId> = [], result!: Option<ChirTypeId> = None,
+        cfunc!: Bool = false): (OptFn, OptBlock) {
+        let fn = b.Declare(c.GetFuncTy(parameters, result ?? c.GetUnitTy(), isCFunc: cfunc), name,
+            srcCodeIdentifier: name, packageName: pkg.name)
+        let group = fn.Group()
         let entry = group.Block()
-        group.SetEntryBlock(entry)
-        for (ty in parameters) { b.CreateParameter(ty, DebugLocation(), fn) }
         return (fn, entry)
     }
 
-    func Exit(block: FixtureBlock): Unit { block.Exit() }
+    func Exit(block: OptBlock): Unit { block.Exit() }
 
-    func Number(block: FixtureBlock, number: Int64): FixtureInst {
-        let expr = block.Constant(c.GetInt64Ty(), IntLiteral(number))
-        return expr
+    func Number(block: OptBlock, number: Int64): IrVal {
+        return block.Int(c.GetInt64Ty(), number)
     }
 
-    func Import(): ChirArenaPackage { FixturePackage(pkg, metadata: false) }
+    func Finish(): ChirArenaPackage { b.Finish() }
 }
 
-private func Phase5BBody(pkg: ChirArenaPackage, fn: Function): ChirFuncArena {
-    return pkg.GetBody(pkg.typeArena.PreparedFunction(fn)).getOrThrow()
+private func Phase5BBody(pkg: ChirArenaPackage, fn: OptFn): ChirFuncArena {
+    return pkg.GetBody(fn.id).getOrThrow()
 }
 
 private func Phase5BEntry(body: ChirBodyReader): BlockId {
@@ -91,36 +207,33 @@ private func Phase5BSuccessor(body: ChirBodyReader, block: BlockId, index: UInt3
 
 @Test
 public class ArenaPhase5BTest {
-    private func MemberPathFixture(): (Phase5BFixture, ArrayList<Function>) {
+    private func MemberPathFixture(): (Phase5BFixture, ArrayList<OptFn>) {
         let f = Phase5BFixture()
-        let base = f.b.CreateClassDef(f.pkg.GetName(), "Base")
-        f.pkg.AddClass(base)
-        let baseType = f.c.GetClassTy(base, ArrayList<Type>())
-        base.SetType(baseType)
-        base.AddInstanceVar(MemberVarInfo("field", f.c.GetInt64Ty()))
-        let child = f.b.CreateClassDef(f.pkg.GetName(), "Child")
-        f.pkg.AddClass(child)
-        let childType = f.c.GetClassTy(child, ArrayList<Type>())
-        child.SetType(childType)
-        child.SetSuperClassTy(baseType)
-        child.AddInstanceVar(MemberVarInfo("field", f.c.GetInt64Ty()))
-        let t = f.c.GetGenericTy("T")
-        let holder = f.b.CreateStructDef(f.pkg.GetName(), "Holder")
-        f.pkg.AddStruct(holder)
-        holder.EnableAttr(Attribute.GENERIC)
-        holder.AddGenericTypeParam(t)
-        holder.SetType(f.c.GetStructTy(holder, ArrayList<Type>([t])))
-        holder.AddInstanceVar(MemberVarInfo("member", t))
-        let concrete = f.c.GetStructTy(holder, ArrayList<Type>([childType]))
+        let base = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Parent")
+        let baseType = f.c.GetClassTy(base, [])
+        f.b.SetNominalType(base, baseType)
+        f.b.Field(base, "field", f.c.GetInt64Ty())
+        let child = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Child")
+        let childType = f.c.GetClassTy(child, [])
+        f.b.SetNominalType(child, childType)
+        f.Parent(child, baseType, superClass: true)
+        f.b.Field(child, "field", f.c.GetInt64Ty())
+        let t = f.c.InternGenericType("T", "T")
+        let holder = f.b.Nominal(CustomDefKind.TYPE_STRUCT, f.pkg.name, "Holder")
+        f.DefAttr(holder, Attribute.GENERIC)
+        f.Generic(holder, t)
+        f.b.SetNominalType(holder, f.c.GetStructTy(holder, [t]))
+        f.b.Field(holder, "member", t)
+        let concrete = f.c.GetStructTy(holder, [childType])
         let ref = f.c.GetRefTy(concrete)
-        let names = ArrayList<String>(["member", "field"])
-        let funcs = ArrayList<Function>()
+        let names = ["member", "field"]
+        let funcs = ArrayList<OptFn>()
         for (i in 0..16) {
             let (fn, block) = f.Define("memberPath${i}", parameters: [concrete, ref])
-            let (value, address) = (fn.GetParam(0), fn.GetParam(1))
-            let field = block.FieldByName(f.c.GetInt64Ty(), value, names)
-            block.GetElementByName(f.c.GetRefTy(f.c.GetInt64Ty()), address, names)
-            block.StoreElementByName(field, address, names)
+            let (value, address) = (fn.Param(0), fn.Param(1))
+            let field = block.emit.CreateFieldByName(f.c.GetInt64Ty(), value, names, block.id)
+            block.emit.CreateGetElementByName(f.c.GetRefTy(f.c.GetInt64Ty()), address, names, block.id)
+            block.emit.CreateStoreElementByName(field, address, names, block.id)
             f.Exit(block)
             funcs.add(fn)
         }
@@ -130,8 +243,8 @@ public class ArenaPhase5BTest {
     @TestCase
     public func memberPathsResolveAcrossWorkerCounts(): Unit {
         let (f, funcs) = MemberPathFixture()
-        let one = f.Import()
-        let eight = f.Import()
+        let one = f.Finish()
+        let eight = MemberPathFixture()[0].Finish()
         ArenaUpdateMemberVarPath().RunOnPackage(one)
         ArenaUpdateMemberVarPath().RunOnPackage(eight, jobs: 8)
         for (fn in funcs) {
@@ -155,7 +268,7 @@ public class ArenaPhase5BTest {
     @TestCase
     public func memberPathsAfterCR01RoundTripResolveGenericNestedFieldsAcrossWorkers(): Unit {
         let (f, funcs) = MemberPathFixture()
-        let original = f.Import()
+        let original = f.Finish()
         let wire = original.ToWirePackage()
         let decodedOne = Phase5BRoundTrip(wire)
         let decodedEight = Phase5BRoundTrip(wire)
@@ -166,8 +279,9 @@ public class ArenaPhase5BTest {
         ArenaUpdateMemberVarPath().RunOnPackage(eight, jobs: 8)
         for (fn in funcs) {
             let expected = Phase5BBody(original, fn).Freeze(verify: true)
-            let left = Phase5BFunctionNamed(decodedOne, fn.GetIdentifierWithoutPrefix()).Freeze(verify: true)
-            let right = Phase5BFunctionNamed(decodedEight, fn.GetIdentifierWithoutPrefix()).Freeze(verify: true)
+            let name = ArenaSymbolName(f.c, f.c.ReadFunction(fn.id).name)
+            let left = Phase5BFunctionNamed(decodedOne, name).Freeze(verify: true)
+            let right = Phase5BFunctionNamed(decodedEight, name).Freeze(verify: true)
             @Expect(Phase5BKinds(left, Phase5BEntry(left)), Phase5BKinds(expected, Phase5BEntry(expected)))
             @Expect(Phase5BKinds(right, Phase5BEntry(right)), Phase5BKinds(expected, Phase5BEntry(expected)))
             var a = left.ReadBlock(Phase5BEntry(left)).firstExpr
@@ -186,26 +300,24 @@ public class ArenaPhase5BTest {
     @TestCase
     public func flattenRangesAndIteratorsPreserveLoopControlFlow(): Unit {
         let f = Phase5BFixture()
-        let funcs = ArrayList<Function>()
+        let funcs = ArrayList<OptFn>()
         for (kind in [ExprKind.FORIN_RANGE, ExprKind.FORIN_ITER, ExprKind.FORIN_CLOSED_RANGE]) {
             let (fn, block) = f.Define(ExprKindName(kind), parameters: [
                 f.c.GetRefTy(f.c.GetInt64Ty()), f.c.GetRefTy(f.c.GetBoolTy())
             ])
-            let induction = fn.GetParam(0)
-            let cond = fn.GetParam(1)
-            let groups = Array<FixtureGroup>(3, { _ => FixtureGroup(f.b, fn) })
-            block.Emit({ e, at =>
-                let ids = groups.map({ g => g.id })
-                let ty = e.b.pool.GetUnitTy()
-                match (kind) {
-                    case ExprKind.FORIN_RANGE => e.b.CreateForInRange(ty, e.V(induction), e.V(cond), ids, at)
-                    case ExprKind.FORIN_ITER => e.b.CreateForInIter(ty, e.V(induction), e.V(cond), ids, at)
-                    case _ => e.b.CreateForInClosedRange(ty, e.V(induction), e.V(cond), ids, at)
-                }
-            })
+            let induction = fn.Param(0)
+            let cond = fn.Param(1)
+            let groups = Array<OptGroup>(3, { _ => fn.Group() })
+            let ids = groups.map({ g => g.id })
+            let ty = f.c.GetUnitTy()
+            let emit = block.emit
+            match (kind) {
+                case ExprKind.FORIN_RANGE => emit.CreateForInRange(ty, induction, cond, ids, block.id)
+                case ExprKind.FORIN_ITER => emit.CreateForInIter(ty, induction, cond, ids, block.id)
+                case _ => emit.CreateForInClosedRange(ty, induction, cond, ids, block.id)
+            }
             for (i in 0..groups.size) {
                 let entry = groups[i].Block()
-                groups[i].SetEntryBlock(entry)
                 f.Number(entry, i)
                 f.Exit(entry)
             }
@@ -213,7 +325,7 @@ public class ArenaPhase5BTest {
             f.Exit(block)
             funcs.add(fn)
         }
-        let arena = f.Import()
+        let arena = f.Finish()
         let parts = ArrayList<Array<BlockId>>()
         for (fn in funcs) {
             let body = Phase5BBody(arena, fn)
@@ -244,25 +356,24 @@ public class ArenaPhase5BTest {
     @TestCase
     public func hasInitedGuardsConstructorsAndFinalizers(): Unit {
         let f = Phase5BFixture()
-        let def = f.b.CreateClassDef(f.pkg.GetName(), "Resource")
-        f.pkg.AddClass(def)
-        let ty = f.c.GetClassTy(def, ArrayList<Type>())
-        def.SetType(ty)
+        let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Resource")
+        let ty = f.c.GetClassTy(def, [])
+        f.b.SetNominalType(def, ty)
         let receiver = f.c.GetRefTy(ty)
         let (ctor, entry) = f.Define("construct", parameters: [receiver], result: receiver)
         ctor.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
-        def.AddMethod(ctor)
+        f.Method(def, ctor)
         let slot = entry.Allocate(f.c.GetRefTy(receiver), receiver)
-        slot.ReturnSlot()
-        entry.Store(ctor.GetParam(0), slot)
+        entry.group.ReturnSlot(slot)
+        entry.Store(ctor.Param(0), slot)
         f.Exit(entry)
         let (finalizer, cleanup) = f.Define("finalize", parameters: [receiver])
         finalizer.SetFuncKind(FuncKind.FINALIZER)
-        def.AddMethod(finalizer)
+        f.Method(def, finalizer)
         f.Exit(cleanup)
-        let arena = f.Import()
+        let arena = f.Finish()
         ArenaMarkClassHasInited().RunOnPackage(arena, jobs: 2)
-        let row = arena.typeArena.ReadDefinition(arena.typeArena.ImportDefinition(def))
+        let row = arena.typeArena.ReadDefinition(def)
         @Assert(row.members.len, 1u32)
         let member = arena.typeArena.ReadMember(arena.typeArena.DeclarationIdAt(row.members, 0))
         @Expect(arena.typeArena.ReadString(member.name), HAS_INITED_IDENT)
@@ -275,22 +386,21 @@ public class ArenaPhase5BTest {
     @TestCase
     public func hasInitedSkipsBodylessConstructorsAndFinalizers(): Unit {
         let f = Phase5BFixture()
-        let def = f.b.CreateClassDef(f.pkg.GetName(), "BodylessResource")
-        f.pkg.AddClass(def)
-        let ty = f.c.GetClassTy(def, ArrayList<Type>())
-        def.SetType(ty)
+        let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "BodylessResource")
+        let ty = f.c.GetClassTy(def, [])
+        f.b.SetNominalType(def, ty)
         let receiver = f.c.GetRefTy(ty)
-        let ctorSig = f.c.GetFuncTy(ArrayList<Type>([receiver]), receiver)
-        let emptyCtor = f.b.CreateFunction(ctorSig, "emptyConstruct", srcCodeIdentifier: "emptyConstruct",
-            packageName: f.pkg.GetName())
+        let ctorSig = f.c.GetFuncTy([receiver], receiver)
+        let emptyCtor = f.b.Declare(ctorSig, "emptyConstruct", srcCodeIdentifier: "emptyConstruct",
+            packageName: f.pkg.name)
         emptyCtor.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
-        def.AddMethod(emptyCtor)
+        f.Method(def, emptyCtor)
         let (finalizer, cleanup) = f.Define("bodylessFinalize", parameters: [receiver])
         finalizer.SetFuncKind(FuncKind.FINALIZER)
-        def.AddMethod(finalizer)
+        f.Method(def, finalizer)
         f.Exit(cleanup)
-        let arena = f.Import()
-        let emptyId = arena.typeArena.PreparedFunction(emptyCtor)
+        let arena = f.Finish()
+        let emptyId = emptyCtor.id
         arena.SetBody(emptyId, ChirFuncArena(arena.typeArena, functionId: emptyId))
         @Assert(arena.GetBody(emptyId).getOrThrow().RootGroup(), ARENA_INVALID_ID)
         ArenaMarkClassHasInited().RunOnPackage(arena, jobs: 2)
@@ -303,16 +413,16 @@ public class ArenaPhase5BTest {
     public func noSideEffectWhitelistUsesImportedDeclarations(): Unit {
         let f = Phase5BFixture()
         let float = f.c.GetFloat64Ty()
-        let signature = f.c.GetFuncTy(ArrayList<Type>([float]), float)
-        let pure = f.b.CreateFunction(signature, "round", srcCodeIdentifier: "round", packageName: "std.math")
+        let signature = f.c.GetFuncTy([float], float)
+        let pure = f.b.Declare(signature, "round", srcCodeIdentifier: "round", packageName: "std.math")
         pure.EnableAttr(Attribute.IMPORTED)
-        let impure = f.b.CreateFunction(signature, "roundOther", srcCodeIdentifier: "round", packageName: "phase5b")
+        let impure = f.b.Declare(signature, "roundOther", srcCodeIdentifier: "round", packageName: "phase5b")
         impure.EnableAttr(Attribute.IMPORTED)
-        let arena = f.Import()
+        let arena = f.Finish()
         @Expect(ArenaNoSideEffectMarker().RunOnPackage(arena, jobs: 2), 1)
         let types = arena.typeArena
-        @Expect((types.ReadFunction(types.PreparedFunction(pure)).attrBits & ArenaAttr(Attribute.NO_SIDE_EFFECT)) != 0, true)
-        @Expect((types.ReadFunction(types.PreparedFunction(impure)).attrBits & ArenaAttr(Attribute.NO_SIDE_EFFECT)) != 0, false)
+        @Expect((types.ReadFunction(pure.id).attrBits & ArenaAttr(Attribute.NO_SIDE_EFFECT)) != 0, true)
+        @Expect((types.ReadFunction(impure.id).attrBits & ArenaAttr(Attribute.NO_SIDE_EFFECT)) != 0, false)
         @Expect(ArenaNoSideEffectMarker().RunOnPackage(arena, jobs: 2), 0)
     }
 
@@ -322,9 +432,9 @@ public class ArenaPhase5BTest {
         let box = f.c.GetRefTy(f.c.GetBoxTy(f.c.GetInt64Ty()))
         let (fn, entry) = f.Define("ordinary", parameters: [box])
         f.Exit(entry)
-        let arena = f.Import()
+        let arena = f.Finish()
         @Assert(ArenaTypeIs(arena.typeArena, ArenaStripRefs(arena.typeArena,
-            arena.typeArena.PreparedType(box)), TypeKind.TYPE_BOXTYPE))
+            box), TypeKind.TYPE_BOXTYPE))
         let body = Phase5BBody(arena, fn)
         body.Freeze(verify: true)
         let types = arena.typeArena.TypeCount()
@@ -341,12 +451,11 @@ public class ArenaPhase5BTest {
     public func regionPassFlattensAnExclaveWithoutModalTypes(): Unit {
         let f = Phase5BFixture()
         let (fn, entry) = f.Define("ordinaryExclave")
-        let group = FixtureGroup(f.b, fn)
-        entry.Term({ e, at => e.b.CreateExclave(group.id, at) })
+        let group = fn.Group()
+        entry.emit.CreateExclave(group.id, entry.id)
         let nested = group.Block()
-        group.SetEntryBlock(nested)
         f.Exit(nested)
-        let arena = f.Import()
+        let arena = f.Finish()
         let body = Phase5BBody(arena, fn)
         let first = Phase5BEntry(body)
         @Assert(ArenaKind(body, body.ReadBlock(first).lastExpr), ExprKind.EXCLAVE)
@@ -358,24 +467,23 @@ public class ArenaPhase5BTest {
     @TestCase
     public func recursiveStructFieldBoxesAndUnboxes(): Unit {
         let f = Phase5BFixture()
-        let def = f.b.CreateStructDef(f.pkg.GetName(), "Recursive")
-        f.pkg.AddStruct(def)
-        let ty = f.c.GetStructTy(def, ArrayList<Type>())
-        def.SetType(ty)
-        def.AddInstanceVar(MemberVarInfo("child", ty))
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, f.pkg.name, "Recursive")
+        let ty = f.c.GetStructTy(def, [])
+        f.b.SetNominalType(def, ty)
+        f.b.Field(def, "child", ty)
         let (fn, entry) = f.Define("boxRecursive", parameters: [ty, f.c.GetRefTy(ty)])
-        let path = ArrayList<UInt64>([0])
-        entry.StoreElementRef(fn.GetParam(0), fn.GetParam(1), path)
-        let field = entry.Field(ty, fn.GetParam(0), path)
+        let path = [0u64]
+        entry.emit.CreateStoreElementRef(fn.Param(0), fn.Param(1), path, entry.id)
+        let field = entry.emit.CreateField(ty, fn.Param(0), path, entry.id)
         entry.Debug(f.c.GetUnitTy(), field, "projected")
         f.Exit(entry)
-        let arena = f.Import()
+        let arena = f.Finish()
         ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 2)
         let body = Phase5BBody(arena, fn).Freeze(verify: true)
         let rewritten = Phase5BKinds(body, Phase5BEntry(body))
         @Expect(rewritten.contains(ExprKindIndex(ExprKind.BOX)))
         @Expect(rewritten.contains(ExprKindIndex(ExprKind.UNBOX_TO_VALUE)))
-        let defInfo = arena.typeArena.ReadDefinition(arena.typeArena.ImportDefinition(def))
+        let defInfo = arena.typeArena.ReadDefinition(def)
         let member = arena.typeArena.ReadMember(arena.typeArena.DeclarationIdAt(defInfo.members, 0))
         @Expect(ArenaTypeIs(arena.typeArena, ArenaStripRefs(arena.typeArena, member.typeId), TypeKind.TYPE_BOXTYPE), true)
     }
@@ -383,17 +491,16 @@ public class ArenaPhase5BTest {
     @TestCase
     public func wave5dRecursiveEnumTupleBoxesPayload(): Unit {
         let f = Phase5BFixture()
-        let def = f.b.CreateEnumDef(f.pkg.GetName(), "RecursiveTuple")
-        f.pkg.AddEnum(def)
-        let ty = f.c.GetEnumTy(def, ArrayList<Type>())
-        def.SetType(ty)
-        let payload = ArrayList<Type>([ty])
-        def.AddCtor(EnumCtorInfo("Next", payload, funcType: Some(f.c.GetFuncTy(payload, ty))))
+        let def = f.b.Nominal(CustomDefKind.TYPE_ENUM, f.pkg.name, "RecursiveTuple")
+        let ty = f.c.GetEnumTy(def, [])
+        f.b.SetNominalType(def, ty)
+        let payload = [ty]
+        f.Constructor(def, "Next", payload)
         let (fn, block) = f.Define("constructRecursiveTuple", parameters: [ty])
-        let tag = block.Constant(f.c.GetUInt32Ty(), IntLiteral(0))
-        block.Tuple(ty, ArrayList<FixtureOperand>([tag, fn.GetParam(0)]))
+        let tag = block.Int(f.c.GetUInt32Ty(), 0)
+        block.emit.CreateTuple(ty, [tag, fn.Param(0)], block.id)
         f.Exit(block)
-        let arena = f.Import()
+        let arena = f.Finish()
         ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 8)
         let body = Phase5BBody(arena, fn).Freeze(verify: true)
         @Expect(Phase5BKinds(body, Phase5BEntry(body)), [
@@ -406,24 +513,23 @@ public class ArenaPhase5BTest {
     public func boxRecursionValueTypeHandlesRawArrayElementAccessWithoutCrashing(): Unit {
         let f = Phase5BFixture()
         let int = f.c.GetInt64Ty()
-        let raw = f.c.GetRawArrayTy(int)
+        let raw = f.c.GetRawArrayTy(int, 1)
         let va = f.c.GetVArrayTy(int, 2)
-        let tuple = f.c.GetTupleTy(ArrayList<Type>([int, va]))
-        let recursive = f.b.CreateStructDef(f.pkg.GetName(), "RecursiveArrayItem")
-        f.pkg.AddStruct(recursive)
-        let item = f.c.GetStructTy(recursive, ArrayList<Type>())
-        recursive.SetType(item)
-        recursive.AddInstanceVar(MemberVarInfo("child", item))
+        let tuple = f.c.GetTupleTy([int, va])
+        let recursive = f.b.Nominal(CustomDefKind.TYPE_STRUCT, f.pkg.name, "RecursiveArrayItem")
+        let item = f.c.GetStructTy(recursive, [])
+        f.b.SetNominalType(recursive, item)
+        f.b.Field(recursive, "child", item)
         let (fn, entry) = f.Define("arrayElements", parameters: [f.c.GetRefTy(raw), tuple,
-            f.c.GetRefTy(f.c.GetRawArrayTy(item)), item])
-        let path = ArrayList<UInt64>([0])
+            f.c.GetRefTy(f.c.GetRawArrayTy(item, 1)), item])
+        let path = [0u64]
         let number = f.Number(entry, 17)
-        entry.GetElementRef(f.c.GetRefTy(int), fn.GetParam(0), path)
-        entry.StoreElementRef(number, fn.GetParam(0), path)
-        entry.Field(int, fn.GetParam(1), ArrayList<UInt64>([1, 0]))
-        entry.StoreElementRef(fn.GetParam(3), fn.GetParam(2), ArrayList<UInt64>([0, 0]))
+        entry.emit.CreateGetElementRef(f.c.GetRefTy(int), fn.Param(0), path, entry.id)
+        entry.emit.CreateStoreElementRef(number, fn.Param(0), path, entry.id)
+        entry.emit.CreateField(int, fn.Param(1), [1, 0], entry.id)
+        entry.emit.CreateStoreElementRef(fn.Param(3), fn.Param(2), [0, 0], entry.id)
         f.Exit(entry)
-        let arena = f.Import()
+        let arena = f.Finish()
         ArenaBoxRecursionValueType().RunOnPackage(arena)
         let body = Phase5BBody(arena, fn).Freeze(verify: true)
         @Expect(Phase5BKinds(body, Phase5BEntry(body)), [
@@ -435,50 +541,50 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func boxRecursionValueTypeMayHaveBoxHandlesNonBoxedAndGenericBoxedStructs(): Unit {
-        let f = Phase5BFixture()
-        let int = f.c.GetInt64Ty()
+        let make = { =>
+            let f = Phase5BFixture()
+            let int = f.c.GetInt64Ty()
 
-        // Recursive enum populates boxedDefs so RunOnPackage visits function bodies.
-        let tree = f.b.CreateEnumDef(f.pkg.GetName(), "Tree")
-        f.pkg.AddEnum(tree)
-        let treeTy = f.c.GetEnumTy(tree, ArrayList<Type>())
-        tree.SetType(treeTy)
-        let leafArgs = ArrayList<Type>()
-        tree.AddCtor(EnumCtorInfo("Leaf", leafArgs, funcType: Some(f.c.GetFuncTy(leafArgs, treeTy))))
-        let nodeArgs = ArrayList<Type>([int, treeTy, treeTy])
-        tree.AddCtor(EnumCtorInfo("Node", nodeArgs, funcType: Some(f.c.GetFuncTy(nodeArgs, treeTy))))
+            // Recursive enum populates boxedDefs so RunOnPackage visits function bodies.
+            let tree = f.b.Nominal(CustomDefKind.TYPE_ENUM, f.pkg.name, "Tree")
+            let treeTy = f.c.GetEnumTy(tree, [])
+            f.b.SetNominalType(tree, treeTy)
+            let leafArgs = Array<ChirTypeId>()
+            f.Constructor(tree, "Leaf", leafArgs)
+            let nodeArgs = [int, treeTy, treeTy]
+            f.Constructor(tree, "Node", nodeArgs)
 
-        // Plain non-recursive struct: not in boxedDefs, HasBox must return false without OOB.
-        let plain = f.b.CreateStructDef(f.pkg.GetName(), "Plain")
-        f.pkg.AddStruct(plain)
-        let plainTy = f.c.GetStructTy(plain, ArrayList<Type>())
-        plain.SetType(plainTy)
-        plain.AddInstanceVar(MemberVarInfo("value", int))
+            // Plain non-recursive struct: not in boxedDefs, HasBox must return false without OOB.
+            let plain = f.b.Nominal(CustomDefKind.TYPE_STRUCT, f.pkg.name, "Plain")
+            let plainTy = f.c.GetStructTy(plain, [])
+            f.b.SetNominalType(plain, plainTy)
+            f.b.Field(plain, "value", int)
 
-        // Generic struct instantiated with Ref<Box<Int64>>: defId not in boxedDefs,
-        // so MayHaveBox relies on HasBox(types, ty) returning true to unbox FIELD.
-        let t = f.c.GetGenericTy("T")
-        let holder = f.b.CreateStructDef(f.pkg.GetName(), "BoxHolder")
-        f.pkg.AddStruct(holder)
-        holder.EnableAttr(Attribute.GENERIC)
-        holder.AddGenericTypeParam(t)
-        holder.SetType(f.c.GetStructTy(holder, ArrayList<Type>([t])))
-        holder.AddInstanceVar(MemberVarInfo("item", t))
-        let boxedHolderTy = f.c.GetStructTy(holder, ArrayList<Type>([f.c.GetRefTy(f.c.GetBoxTy(int))]))
+            // Generic struct instantiated with Ref<Box<Int64>>: defId not in boxedDefs,
+            // so MayHaveBox relies on HasBox(types, ty) returning true to unbox FIELD.
+            let t = f.c.InternGenericType("T", "T")
+            let holder = f.b.Nominal(CustomDefKind.TYPE_STRUCT, f.pkg.name, "BoxHolder")
+            f.DefAttr(holder, Attribute.GENERIC)
+            f.Generic(holder, t)
+            f.b.SetNominalType(holder, f.c.GetStructTy(holder, [t]))
+            f.b.Field(holder, "item", t)
+            let boxedHolderTy = f.c.GetStructTy(holder, [f.c.GetRefTy(f.c.GetBoxTy(int))])
 
-        let funcs = ArrayList<Function>()
-        for (i in 0..8) {
-            let (fn, entry) = f.Define("readFields_${i}", parameters: [plainTy, boxedHolderTy])
-            let plainField = entry.Field(int, fn.GetParam(0), ArrayList<UInt64>([0]))
-            let boxedField = entry.Field(int, fn.GetParam(1), ArrayList<UInt64>([0]))
-            entry.Debug(f.c.GetUnitTy(), plainField, "plain")
-            entry.Debug(f.c.GetUnitTy(), boxedField, "boxed")
-            f.Exit(entry)
-            funcs.add(fn)
+            let funcs = ArrayList<OptFn>()
+            for (i in 0..8) {
+                let (fn, entry) = f.Define("readFields_${i}", parameters: [plainTy, boxedHolderTy])
+                let plainField = entry.emit.CreateField(int, fn.Param(0), [0], entry.id)
+                let boxedField = entry.emit.CreateField(int, fn.Param(1), [0], entry.id)
+                entry.Debug(f.c.GetUnitTy(), plainField, "plain")
+                entry.Debug(f.c.GetUnitTy(), boxedField, "boxed")
+                f.Exit(entry)
+                funcs.add(fn)
+            }
+
+            (f.Finish(), funcs)
         }
-
-        let one = f.Import()
-        let eight = f.Import()
+        let (one, funcs) = make()
+        let (eight, _) = make()
         ArenaBoxRecursionValueType().RunOnPackage(one, jobs: 1)
         ArenaBoxRecursionValueType().RunOnPackage(eight, jobs: 8)
         let expected = [
@@ -500,18 +606,16 @@ public class ArenaPhase5BTest {
     @TestCase
     public func modalCallsOpenAndCloseRegions(): Unit {
         let f = Phase5BFixture()
-        let cls = f.b.CreateClassDef(f.pkg.GetName(), "RegionClass")
-        f.pkg.AddClass(cls)
-        let ty = f.c.GetClassTy(cls, ArrayList<Type>())
-        cls.SetType(ty)
-        let local = f.c.GetRefTy(f.c.GetClassTy(cls, ArrayList<Type>(), modal: ModalInfo(CHIRMode.MUST)))
-        let target = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([local]), f.c.GetUnitTy()), "localTarget")
+        let cls = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "RegionClass")
+        let ty = f.c.GetClassTy(cls, [])
+        f.b.SetNominalType(cls, ty)
+        let local = f.c.GetRefTy(f.c.WithModal(ty, 2))
+        let target = f.b.Declare(f.c.GetFuncTy([local], f.c.GetUnitTy()), "localTarget")
         target.EnableAttr(Attribute.IMPORTED)
-        f.b.CreateParameter(local, DebugLocation(), target)
         let (fn, block) = f.Define("regionCaller", parameters: [local])
-        block.Apply(f.c.GetUnitTy(), target, args: ArrayList<FixtureOperand>([fn.GetParam(0)]))
+        block.Apply(f.c.GetUnitTy(), target, args: [fn.Param(0)])
         f.Exit(block)
-        let arena = f.Import()
+        let arena = f.Finish()
         ArenaSetMemRegion().RunOnPackage(arena)
         let a = Phase5BBody(arena, fn).Freeze(verify: true)
         @Expect(Phase5BKinds(a, Phase5BEntry(a)), [ExprKindIndex(ExprKind.START_REGION), ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.END_REGION), ExprKindIndex(ExprKind.EXIT)])
@@ -521,21 +625,21 @@ public class ArenaPhase5BTest {
     @TestCase
     public func vtableUpdateResolvesVirtualOffset(): Unit {
         let f = Phase5BFixture()
-        let cls = f.b.CreateClassDef(f.pkg.GetName(), "Dispatch")
-        f.pkg.AddClass(cls)
-        let ty = f.c.GetClassTy(cls, ArrayList<Type>())
-        cls.SetType(ty)
-        cls.EnableAttr(Attribute.VIRTUAL)
+        let cls = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Dispatch")
+        let ty = f.c.GetClassTy(cls, [])
+        f.b.SetNominalType(cls, ty)
+        f.DefAttr(cls, Attribute.VIRTUAL)
         let ref = f.c.GetRefTy(ty)
         let (method, entry) = f.Define("target", parameters: [ref])
         f.Exit(entry)
         method.EnableAttr(Attribute.VIRTUAL)
         method.EnableAttr(Attribute.PUBLIC)
-        cls.AddMethod(method)
+        f.Method(cls, method)
         let (host, block) = f.Define("callVirtual", parameters: [ref])
-        block.Invoke(f.c.GetUnitTy(), FixtureDispatch(method, host.GetParam(0), FixtureCall(thisType: Some(ref))))
+        block.emit.CreateInvoke(f.c.GetUnitTy(), ArenaInvokeContext(host.Ref(method), host.Param(0),
+            ArenaCallContext(thisType: Some(ref))), block.id)
         f.Exit(block)
-        let arena = f.Import()
+        let arena = f.Finish()
         let pass = ArenaVTable(arena)
         pass.CreateDeclarationTables(arena.definitions, 8)
         pass.UpdateFuncCall()
@@ -546,34 +650,32 @@ public class ArenaPhase5BTest {
         @Expect(payload[4], 0u64)
     }
 
-    private func GenericVTableInterface(f: Phase5BFixture, name: String): (ClassType, GenericType) {
-        let def = f.b.CreateClassDef(f.pkg.GetName(), name, name, isClass: false)
-        f.pkg.AddClass(def)
-        let param = f.c.GetGenericTy(name + "_T", "T")
-        def.AddGenericTypeParam(param)
-        def.EnableAttr(Attribute.GENERIC)
-        let ty = f.c.GetClassTy(def, ArrayList<Type>([param]))
-        def.SetType(ty)
+    private func GenericVTableInterface(f: Phase5BFixture, name: String): (ChirTypeId, ChirTypeId) {
+        let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, name, source: name, isClass: false)
+        let param = f.c.InternGenericType(name + "_T", "T")
+        f.Generic(def, param)
+        f.DefAttr(def, Attribute.GENERIC)
+        let ty = f.c.GetClassTy(def, [param])
+        f.b.SetNominalType(def, ty)
         (ty, param)
     }
 
-    private func VTableTestMethod(f: Phase5BFixture, owner: ClassType, name: String, symbol: String, param: Type,
-        modal!: ModalInfo = ModalInfo(), abstractMethod!: Bool = false): Function {
-        let receiver = f.c.GetRefTy(f.b.WithModal(owner, modal))
-        let sig = f.c.GetFuncTy(ArrayList<Type>([receiver, param]), f.c.GetBoolTy())
-        let method = f.b.CreateFunction(sig, symbol, srcCodeIdentifier: name)
+    private func VTableTestMethod(f: Phase5BFixture, owner: ChirTypeId, name: String, symbol: String, param: ChirTypeId,
+        modal!: ModalInfo = ModalInfo(), abstractMethod!: Bool = false): OptFn {
+        let receiver = f.c.GetRefTy(f.c.WithModal(owner, UInt8(modal.HashIndex())))
+        let sig = f.c.GetFuncTy([receiver, param], f.c.GetBoolTy())
+        let method = f.b.Declare(sig, symbol, srcCodeIdentifier: name)
         method.EnableAttr(Attribute.PUBLIC)
         if (abstractMethod) { method.EnableAttr(Attribute.ABSTRACT) }
-        owner.GetClassDef().AddMethod(method)
+        f.Method(f.c.ReadType(owner).defId, method)
         method
     }
 
-    private func VTableImplementations(types: ChirTypeArena, owner: ClassType, parent: ClassType): Array<FuncId> {
-        let def = types.ReadDefinition(types.ImportDefinition(owner.GetClassDef()))
-        let parentId = types.ImportType(parent)
+    private func VTableImplementations(types: ChirTypeArena, owner: ChirTypeId, parent: ChirTypeId): Array<FuncId> {
+        let def = types.ReadDefinition(types.ReadType(owner).defId)
         for (i in 0..def.vtables.len) {
             let table = types.ReadVTable(types.DeclarationIdAt(def.vtables, i))
-            if (table.parent == parentId) {
+            if (table.parent == parent) {
                 return Array<FuncId>(Int64(table.methods.len), { j =>
                     types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, UInt32(j))).implementation
                 })
@@ -589,46 +691,47 @@ public class ArenaPhase5BTest {
         let (notEqual, notEqualT) = GenericVTableInterface(f, "NotEqual")
         let (equatable, equatableT) = GenericVTableInterface(f, "Equatable")
         let (comparable, comparableT) = GenericVTableInterface(f, "Comparable")
-        let inheritedEqual = f.c.GetClassTy(equal.GetClassDef(), ArrayList<Type>([comparableT]))
-        let inheritedNotEqual = f.c.GetClassTy(notEqual.GetClassDef(), ArrayList<Type>([equatableT]))
-        comparable.GetClassDef().AddImplementedInterfaceTy(inheritedEqual)
-        equatable.GetClassDef().AddImplementedInterfaceTy(inheritedNotEqual)
+        let inheritedEqual = f.c.GetClassTy(f.c.ReadType(equal).defId, [comparableT])
+        let inheritedNotEqual = f.c.GetClassTy(f.c.ReadType(notEqual).defId, [equatableT])
+        f.Parent(f.c.ReadType(comparable).defId, inheritedEqual)
+        f.Parent(f.c.ReadType(equatable).defId, inheritedNotEqual)
 
         let modes = [ModalInfo(), ModalInfo(CHIRMode.MUST), ModalInfo(CHIRMode.MAYBE)]
-        let equalMethods = ArrayList<Function>()
-        let equatableMethods = ArrayList<Function>()
+        let comparableArgs = modes.map({ mode => f.ModalBinder(comparableT, mode) })
+        let equalMethods = ArrayList<OptFn>()
+        let equatableMethods = ArrayList<OptFn>()
         for (i in 0..modes.size) {
             let mode = modes[i]
             let suffix = i.toString()
-            equalMethods.add(VTableTestMethod(f, equal, "==", "equal" + suffix, f.b.WithModal(equalT, mode),
+            equalMethods.add(VTableTestMethod(f, equal, "==", "equal" + suffix, f.ModalBinder(equalT, mode),
                 modal: mode, abstractMethod: true))
-            VTableTestMethod(f, notEqual, "!=", "notEqual" + suffix, f.b.WithModal(notEqualT, mode),
+            VTableTestMethod(f, notEqual, "!=", "notEqual" + suffix, f.ModalBinder(notEqualT, mode),
                 modal: mode, abstractMethod: true)
             equatableMethods.add(VTableTestMethod(f, equatable, "!=", "equatable" + suffix,
-                f.b.WithModal(equatableT, mode), modal: mode))
-            VTableTestMethod(f, comparable, "<", "less" + suffix, f.b.WithModal(comparableT, mode),
+                f.ModalBinder(equatableT, mode), modal: mode))
+            VTableTestMethod(f, comparable, "<", "less" + suffix, comparableArgs[i],
                 modal: mode, abstractMethod: true)
-            VTableTestMethod(f, comparable, ">", "greater" + suffix, f.b.WithModal(comparableT, mode),
+            VTableTestMethod(f, comparable, ">", "greater" + suffix, comparableArgs[i],
                 modal: mode, abstractMethod: true)
         }
-        let localT = f.b.WithModal(comparableT, modes[2])
+        let localT = comparableArgs[2]
         let equalMaybe = VTableTestMethod(f, comparable, "==", "comparableEqual", localT, modal: modes[2])
 
-        let pkg = f.Import()
+        let pkg = f.Finish()
         let types = pkg.typeArena
-        let imported = types.ReadType(types.ImportType(localT))
-        let plain = types.ReadType(types.ImportType(comparableT))
-        @Assert(imported.binderId != plain.binderId)
-        @Assert(imported.nameId, plain.nameId)
+        let local = types.ReadType(localT)
+        let plain = types.ReadType(comparableT)
+        @Assert(local.binderId != plain.binderId)
+        @Assert(local.nameId, plain.nameId)
         ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
 
         @Expect(VTableImplementations(types, comparable, comparable).size, 6)
         @Expect(VTableImplementations(types, comparable, inheritedEqual),
-            [types.PreparedFunction(equalMethods[0]), types.PreparedFunction(equalMethods[1]),
-                types.PreparedFunction(equalMaybe)])
+            [equalMethods[0].id, equalMethods[1].id,
+                equalMaybe.id])
         @Expect(VTableImplementations(types, equatable, equatable).size, 0)
         @Expect(VTableImplementations(types, equatable, inheritedNotEqual),
-            equatableMethods.toArray().map({ method => types.PreparedFunction(method) }))
+            equatableMethods.toArray().map({ method => method.id }))
     }
 
     @TestCase
@@ -636,43 +739,42 @@ public class ArenaPhase5BTest {
         let f = Phase5BFixture()
         let (base, baseT) = GenericVTableInterface(f, "NestedBase")
         let (child, childT) = GenericVTableInterface(f, "NestedChild")
-        let inherited = f.c.GetClassTy(base.GetClassDef(), ArrayList<Type>([childT]))
-        child.GetClassDef().AddImplementedInterfaceTy(inherited)
-        let option = f.b.CreateEnumDef(f.pkg.GetName(), "Option")
-        f.pkg.AddEnum(option)
-        let optionT = f.c.GetGenericTy("Option_T", "T")
-        option.AddGenericTypeParam(optionT)
-        option.SetType(f.c.GetEnumTy(option, ArrayList<Type>([optionT])))
-        let nested = { ty: Type =>
-            f.c.GetTupleTy(ArrayList<Type>([f.c.GetEnumTy(option, ArrayList<Type>([ty])), f.c.GetRawArrayTy(ty),
-                f.c.GetFuncTy(ArrayList<Type>([ty]), f.c.GetBoolTy()), f.c.GetRefTy(ty), f.c.GetBoxTy(ty)]))
+        let inherited = f.c.GetClassTy(f.c.ReadType(base).defId, [childT])
+        f.Parent(f.c.ReadType(child).defId, inherited)
+        let option = f.b.Nominal(CustomDefKind.TYPE_ENUM, f.pkg.name, "Option")
+        let optionT = f.c.InternGenericType("Option_T", "T")
+        f.Generic(option, optionT)
+        f.b.SetNominalType(option, f.c.GetEnumTy(option, [optionT]))
+        let nested = { ty: ChirTypeId =>
+            f.c.GetTupleTy([f.c.GetEnumTy(option, [ty]), f.c.GetRawArrayTy(ty, 1),
+                f.c.GetFuncTy([ty], f.c.GetBoolTy()), f.c.GetRefTy(ty), f.c.GetBoxTy(ty)])
         }
         let maybe = ModalInfo(CHIRMode.MAYBE)
-        let declared = nested(f.b.WithModal(baseT, maybe))
-        let local = f.b.WithModal(childT, maybe)
-        let other = f.c.GetGenericTy("NestedChild_U", "U", modal: maybe)
+        let declared = nested(f.ModalBinder(baseT, maybe))
+        let local = f.ModalBinder(childT, maybe)
+        let other = f.ModalBinder(f.c.InternGenericType("NestedChild_U", "U"), maybe)
         let names = ["same", "must", "plain", "otherName"]
-        let params: Array<Type> = [nested(local), nested(f.b.WithModal(childT, ModalInfo(CHIRMode.MUST))),
+        let params: Array<ChirTypeId> = [nested(local), nested(f.ModalBinder(childT, ModalInfo(CHIRMode.MUST))),
             nested(childT), nested(other)]
-        let originals = ArrayList<Function>()
-        let overrides = ArrayList<Function>()
+        let originals = ArrayList<OptFn>()
+        let overrides = ArrayList<OptFn>()
         for (i in 0..names.size) {
             let name = names[i]
             originals.add(VTableTestMethod(f, base, name, "base_" + name, declared, abstractMethod: true))
             overrides.add(VTableTestMethod(f, child, name, "child_" + name, params[i]))
         }
 
-        let pkg = f.Import()
+        let pkg = f.Finish()
         let types = pkg.typeArena
         ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
         let own = VTableImplementations(types, child, child)
         let inheritedMethods = VTableImplementations(types, child, inherited)
         @Assert(inheritedMethods.size, names.size)
-        @Expect(inheritedMethods[0], types.PreparedFunction(overrides[0]))
-        @Expect(!own.contains(types.PreparedFunction(overrides[0])))
+        @Expect(inheritedMethods[0], overrides[0].id)
+        @Expect(!own.contains(overrides[0].id))
         for (i in 1..names.size) {
-            @Expect(inheritedMethods[i], types.PreparedFunction(originals[i]))
-            @Expect(own.contains(types.PreparedFunction(overrides[i])))
+            @Expect(inheritedMethods[i], originals[i].id)
+            @Expect(own.contains(overrides[i].id))
         }
     }
 
@@ -680,141 +782,141 @@ public class ArenaPhase5BTest {
     public func genericOverrideThroughInterfaceExtendKeepsOffsetAndSourceAbi(): Unit {
         let compile = { jobs: Int64 =>
             let f = Phase5BFixture()
-            let api = f.b.CreateClassDef(f.pkg.GetName(), "_CN3ApiE", "Api", isClass: false)
-            f.pkg.AddClass(api)
-            let t = f.c.GetGenericTy("Api_T", "T")
-            api.AddGenericTypeParam(t)
-            api.EnableAttr(Attribute.GENERIC)
-            let apiType = f.c.GetClassTy(api, ArrayList<Type>([t]))
-            api.SetType(apiType)
-            let addAbstract = { owner: ClassDef, ty: ClassType, name: String =>
-                let signature = f.c.GetFuncTy(ArrayList<Type>([f.c.GetRefTy(ty)]), f.c.GetUnitTy())
-                let fn = f.b.CreateFunction(signature, "_CN" + name, srcCodeIdentifier: name)
+            let api = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_CN3ApiE", source: "Api", isClass: false)
+            let t = f.c.InternGenericType("Api_T", "T")
+            f.Generic(api, t)
+            f.DefAttr(api, Attribute.GENERIC)
+            let apiType = f.c.GetClassTy(api, [t])
+            f.b.SetNominalType(api, apiType)
+            let addAbstract = { owner: DefId, ty: ChirTypeId, name: String =>
+                let signature = f.c.GetFuncTy([f.c.GetRefTy(ty)], f.c.GetUnitTy())
+                let fn = f.b.Declare(signature, "_CN" + name, srcCodeIdentifier: name)
                 fn.EnableAttr(Attribute.ABSTRACT)
                 fn.EnableAttr(Attribute.PUBLIC)
-                owner.AddMethod(fn)
+                f.Method(owner, fn)
                 fn
             }
             let size = addAbstract(api, apiType, "size")
-            let u = f.c.GetGenericTy("Api_map_U", "U")
-            let sig = f.c.GetFuncTy(ArrayList<Type>([f.c.GetRefTy(apiType), t, u]), t)
-            let raw = f.b.CreateFunction(sig, "_CN3Api3mapH", srcCodeIdentifier: "map",
-                genericTypeParams: ArrayList<GenericType>([u]))
+            let u = f.c.InternGenericType("Api_map_U", "U")
+            let sig = f.c.GetFuncTy([f.c.GetRefTy(apiType), t, u], t)
+            let raw = f.b.Declare(sig, "_CN3Api3mapH", srcCodeIdentifier: "map",
+                generics: [u])
             raw.EnableAttr(Attribute.ABSTRACT)
             raw.EnableAttr(Attribute.PUBLIC)
-            api.AddMethod(raw)
+            f.Method(api, raw)
 
-            let marker = f.b.CreateClassDef(f.pkg.GetName(), "_CN4MarkE", "Mark", isClass: false)
-            f.pkg.AddClass(marker)
-            let markerType = f.c.GetClassTy(marker, ArrayList<Type>())
-            marker.SetType(markerType)
+            let marker = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_CN4MarkE", source: "Mark", isClass: false)
+            let markerType = f.c.GetClassTy(marker, [])
+            f.b.SetNominalType(marker, markerType)
             let enabled = addAbstract(marker, markerType, "enabled")
-            let ext = f.b.CreateExtendDef(f.pkg.GetName(), "MarkApi")
-            f.pkg.AddExtend(ext)
-            ext.SetExtendedType(markerType)
+            let ext = f.b.Nominal(CustomDefKind.TYPE_EXTEND, f.pkg.name, "MarkApi")
+            f.b.SetNominalType(ext, markerType)
             let int = f.c.GetInt64Ty()
-            let concreteApi = f.c.GetClassTy(api, ArrayList<Type>([int]))
-            ext.AddImplementedInterfaceTy(concreteApi)
-            let child = f.b.CreateClassDef(f.pkg.GetName(), "_CN5ChildE")
-            f.pkg.AddClass(child)
-            let childType = f.c.GetClassTy(child, ArrayList<Type>())
-            child.SetType(childType)
-            child.AddImplementedInterfaceTy(markerType)
-            let v = f.c.GetGenericTy("Child_map_V", "V")
+            let concreteApi = f.c.GetClassTy(api, [int])
+            f.Parent(ext, concreteApi)
+            let child = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_CN5ChildE")
+            let childType = f.c.GetClassTy(child, [])
+            f.b.SetNominalType(child, childType)
+            f.Parent(child, markerType)
+            let v = f.c.InternGenericType("Child_map_V", "V")
             let (impl, block) = f.Define("_CN3mapH", parameters: [f.c.GetRefTy(childType), int, v], result: int)
-            impl.SetSrcCodeIdentifier("map")
-            impl.AddGenericTypeParam(v)
+            f.MethodName(impl, "map")
+            var implRow = f.c.ReadFunction(impl.id)
+            implRow.genericParams = f.c.StoreDeclarationIds([v])
+            f.c.SetFunction(impl.id, implRow)
             impl.EnableAttr(Attribute.PUBLIC)
-            child.AddMethod(impl)
+            f.Method(child, impl)
             f.Exit(block)
-            let pkg = f.Import()
+            let pkg = f.Finish()
             let types = pkg.typeArena
             let pass = ArenaVTable(pkg)
             pass.CreateDeclarationTables(pkg.definitions, jobs)
-            let childId = types.ImportDefinition(child)
+            let childId = child
             let readSlot = { =>
                 let def = types.ReadDefinition(childId)
                 @Assert(def.vtables.len, 2u32)
                 let apiTable = types.ReadVTable(types.DeclarationIdAt(def.vtables, 0))
-                @Assert(apiTable.parent, types.ImportType(concreteApi))
+                @Assert(apiTable.parent, concreteApi)
                 @Assert(apiTable.methods.len, 2u32)
                 let first = types.ReadVirtualMethod(types.DeclarationIdAt(apiTable.methods, 0))
-                @Expect(first.implementation, types.PreparedFunction(size))
+                @Expect(first.implementation, size.id)
                 let markerTable = types.ReadVTable(types.DeclarationIdAt(def.vtables, 1))
-                @Assert(markerTable.parent, types.ImportType(markerType))
+                @Assert(markerTable.parent, markerType)
                 @Assert(markerTable.methods.len, 1u32)
                 let last = types.ReadVirtualMethod(types.DeclarationIdAt(markerTable.methods, 0))
-                @Expect(last.implementation, types.PreparedFunction(enabled))
+                @Expect(last.implementation, enabled.id)
                 types.ReadVirtualMethod(types.DeclarationIdAt(apiTable.methods, 1))
             }
             let slot = readSlot()
             @Expect(types.ReadString(slot.name), "map")
-            @Assert(slot.implementation, types.PreparedFunction(impl))
-            @Expect(slot.parent, types.ImportType(childType))
-            @Expect(slot.returnType, types.ImportType(int))
-            @Expect(types.TypeArgument(slot.signature, 1), types.ImportType(int))
-            @Expect(types.DeclarationIdAt(slot.genericParams, 0), types.ImportType(u))
+            @Assert(slot.implementation, impl.id)
+            @Expect(slot.parent, childType)
+            @Expect(slot.returnType, int)
+            @Expect(types.TypeArgument(slot.signature, 1), int)
+            @Expect(types.DeclarationIdAt(slot.genericParams, 0), u)
             @Expect((types.ReadFunction(slot.implementation).attrBits & ArenaAttr(Attribute.FINAL)) != 0)
             pass.CreateWrapperBodiesForDefs(pkg.definitions, jobs: jobs)
-            @Expect(child.GetVTableIfPresent().isNone())
             let wire = ArenaTestWireBytes(pkg)
-            SyncArenaDeclarationsToColdPackage(pkg, f.pkg, f.b)
-            @Expect(child.GetVTableIfPresent().isNone())
+            let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+            let decodedChild = decoded.definitions.filter({ id =>
+                decoded.types.ReadString(decoded.types.ReadDefinition(id).name) == types.ReadString(types.ReadDefinition(childId).name)
+            })
+            @Assert(decodedChild.size, 1)
+            @Expect(decoded.types.ReadDefinition(decodedChild[0]).vtables.len, 2u32)
             let wrappedSlot = readSlot()
             @Expect(types.ReadString(wrappedSlot.name), "map")
             let wrapper = types.ReadFunction(wrappedSlot.implementation)
             @Expect(types.ReadString(wrapper.name), "@_CVN3mapH$N5ChildE$CN3ApiEl")
-            @Expect(wrapper.sourceSignature, types.ImportType(sig))
+            @Expect(wrapper.sourceSignature, sig)
             @Expect(wrapper.genericParams.len, 1u32)
-            let shell = f.pkg.TryGetGlobalFunc(types.ReadString(wrapper.name)).getOrThrow()
-            @Expect(shell.GetOverrideSrcFuncType().getOrThrow().IsEqual(sig))
-            @Expect(refEq(shell.GetWrappedRawMethod().getOrThrow(), impl))
+            @Expect(pkg.WrappedRawMethod(wrappedSlot.implementation), Some(impl.id))
+            let restored = ChirArenaPackage.BuildFromWirePackage(decoded)
+            let restoredId = Phase5BFunctionNamed(decoded, "_CVN3mapH$N5ChildE$CN3ApiEl").FunctionId()
+            let rawId = restored.WrappedRawMethod(restoredId).getOrThrow()
+            @Expect(restored.typeArena.ReadString(restored.typeArena.ReadFunction(rawId).name), "@_CN3mapH")
+            let sourceId = Phase5BFunctionNamed(decoded, "_CN3Api3mapH").FunctionId()
+            @Expect(restored.typeArena.ReadFunction(restoredId).sourceSignature, restored.typeArena.ReadFunction(sourceId).signature)
             wire
         }
         @Expect(compile(1) == compile(8))
     }
 
-    private func InterfaceType(f: Phase5BFixture, name: String, packageName: String): ClassType {
-        let def = f.b.CreateClassDef(packageName, name, name, isClass: false)
-        f.pkg.AddClass(def)
-        let ty = f.c.GetClassTy(def, ArrayList<Type>())
-        def.SetType(ty)
+    private func InterfaceType(f: Phase5BFixture, name: String, packageName: String): ChirTypeId {
+        let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, packageName, name, source: name, isClass: false)
+        let ty = f.c.GetClassTy(def, [])
+        f.b.SetNominalType(def, ty)
         ty
     }
 
     // extend<T> Carrier<T> <: Enabled where T <: bound. Observe the Enabled slot on
     // a separate class implementing each Carrier<argument>, through the production pass.
-    private func ConditionalExtensionTables(f: Phase5BFixture, bound: Type, arguments: Array<Type>): Array<Bool> {
-        let enabled = InterfaceType(f, "Enabled", f.pkg.GetName())
-        let sig = f.c.GetFuncTy(ArrayList<Type>([f.c.GetRefTy(enabled)]), f.c.GetUnitTy())
-        let method = f.b.CreateFunction(sig, "enabled", srcCodeIdentifier: "enabled")
-        f.b.CreateParameter(f.c.GetRefTy(enabled), DebugLocation(), method)
+    private func ConditionalExtensionTables(f: Phase5BFixture, bound: ChirTypeId, arguments: Array<ChirTypeId>): Array<Bool> {
+        let enabled = InterfaceType(f, "Enabled", f.pkg.name)
+        let sig = f.c.GetFuncTy([f.c.GetRefTy(enabled)], f.c.GetUnitTy())
+        let method = f.b.Declare(sig, "enabled", srcCodeIdentifier: "enabled")
         method.EnableAttr(Attribute.PUBLIC)
         method.EnableAttr(Attribute.ABSTRACT)
-        enabled.GetClassDef().AddMethod(method)
+        f.Method(f.c.ReadType(enabled).defId, method)
 
-        let carrier = f.b.CreateClassDef(f.pkg.GetName(), "Carrier", isClass: false)
-        f.pkg.AddClass(carrier)
-        let u = f.c.GetGenericTy("Carrier_U", "U")
-        carrier.EnableAttr(Attribute.GENERIC)
-        carrier.AddGenericTypeParam(u)
-        carrier.SetType(f.c.GetClassTy(carrier, ArrayList<Type>([u])))
-        let t = f.c.GetGenericTy("Extend_T", "T")
-        t.SetUpperBounds(ArrayList<Type>([bound]))
-        let ext = f.b.CreateExtendDef(f.pkg.GetName(), "EnabledCarrier")
-        ext.EnableAttr(Attribute.GENERIC)
-        ext.AddGenericTypeParam(t)
-        ext.SetExtendedType(f.c.GetClassTy(carrier, ArrayList<Type>([t])))
-        ext.AddImplementedInterfaceTy(enabled)
-        f.pkg.AddExtend(ext)
-        let children = Array<ClassDef>(arguments.size, { i =>
-            let child = f.b.CreateClassDef(f.pkg.GetName(), "Child" + i.toString())
-            child.SetType(f.c.GetClassTy(child, ArrayList<Type>()))
-            child.AddImplementedInterfaceTy(f.c.GetClassTy(carrier, ArrayList<Type>([arguments[i]])))
-            f.pkg.AddClass(child)
+        let carrier = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Carrier", isClass: false)
+        let u = f.c.InternGenericType("Carrier_U", "U")
+        f.DefAttr(carrier, Attribute.GENERIC)
+        f.Generic(carrier, u)
+        f.b.SetNominalType(carrier, f.c.GetClassTy(carrier, [u]))
+        let t = f.c.InternGenericType("Extend_T", "T")
+        f.c.SetGenericBounds(t, [bound])
+        let ext = f.b.Nominal(CustomDefKind.TYPE_EXTEND, f.pkg.name, "EnabledCarrier")
+        f.DefAttr(ext, Attribute.GENERIC)
+        f.Generic(ext, t)
+        f.b.SetNominalType(ext, f.c.GetClassTy(carrier, [t]))
+        f.Parent(ext, enabled)
+        let children = Array<DefId>(arguments.size, { i =>
+            let child = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Child" + i.toString())
+            f.b.SetNominalType(child, f.c.GetClassTy(child, []))
+            f.Parent(child, f.c.GetClassTy(carrier, [arguments[i]]))
             child
         })
-        let pkg = ChirArenaPackage.BuildFromWirePackage(Phase5BDecode(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg)))))
+        let pkg = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(f.Finish())))
         let types = pkg.typeArena
         ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
         let defs = HashMap<String, DefSlot>()
@@ -822,9 +924,9 @@ public class ArenaPhase5BTest {
             let def = types.ReadDefinition(id)
             defs[types.ReadString(def.name)] = def
         }
-        let enabledId = defs[enabled.GetClassDef().GetIdentifier()].typeId
+        let enabledId = defs[f.c.ReadString(f.c.ReadDefinition(f.c.ReadType(enabled).defId).name)].typeId
         return children.map({ child =>
-            let tables = defs[child.GetIdentifier()].vtables
+            let tables = defs[f.c.ReadString(f.c.ReadDefinition(child).name)].vtables
             for (i in 0..tables.len) {
                 if (types.ReadVTable(types.DeclarationIdAt(tables, i)).parent == enabledId) { return true }
             }
@@ -835,21 +937,19 @@ public class ArenaPhase5BTest {
     @TestCase
     public func conditionalExtensionChecksReferenceInterfaceBoundOnClassesAndValues(): Unit {
         let f = Phase5BFixture()
-        let iface = InterfaceType(f, "I", f.pkg.GetName())
-        let cls = f.b.CreateClassDef(f.pkg.GetName(), "MyClass")
-        f.pkg.AddClass(cls)
-        let clsTy = f.c.GetClassTy(cls, ArrayList<Type>())
-        cls.SetType(clsTy)
-        cls.AddImplementedInterfaceTy(iface)
+        let iface = InterfaceType(f, "I", f.pkg.name)
+        let cls = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "MyClass")
+        let clsTy = f.c.GetClassTy(cls, [])
+        f.b.SetNominalType(cls, clsTy)
+        f.Parent(cls, iface)
         let int = f.c.GetInt64Ty()
-        let ext = f.b.CreateExtendDef(f.pkg.GetName(), "IntI")
-        ext.SetExtendedType(int)
-        ext.AddImplementedInterfaceTy(iface)
-        f.pkg.AddExtend(ext)
-        let generic = f.c.GetGenericTy("Bounded")
-        generic.SetUpperBounds(ArrayList<Type>([f.c.GetRefTy(clsTy)]))
+        let ext = f.b.Nominal(CustomDefKind.TYPE_EXTEND, f.pkg.name, "IntI")
+        f.b.SetNominalType(ext, int)
+        f.Parent(ext, iface)
+        let generic = f.c.InternGenericType("Bounded", "Bounded")
+        f.c.SetGenericBounds(generic, [f.c.GetRefTy(clsTy)])
         let results = ConditionalExtensionTables(f, f.c.GetRefTy(iface), [
-            f.c.GetRefTy(clsTy), int, f.b.WithModal(int, ModalInfo(CHIRMode.MUST)), generic, f.c.GetBoolTy(), iface
+            f.c.GetRefTy(clsTy), int, f.c.WithModal(int, 2), generic, f.c.GetBoolTy(), iface
         ])
         @Expect(results, [true, true, true, true, false, false])
     }
@@ -858,7 +958,7 @@ public class ArenaPhase5BTest {
     public func conditionalExtensionChecksReferenceAnyBound(): Unit {
         let f = Phase5BFixture()
         let any = InterfaceType(f, "Any", "std.core")
-        f.c.SetAnyTy(any)
+        f.c.SetAnyDef(f.c.ReadType(any).defId)
         @Expect(ConditionalExtensionTables(f, f.c.GetRefTy(any), [f.c.GetInt64Ty(), f.c.GetRefTy(any), any]),
             [true, true, false])
     }
@@ -875,43 +975,41 @@ public class ArenaPhase5BTest {
     @TestCase
     public func conditionalExtensionRejectsUnrelatedGenericBound(): Unit {
         let f = Phase5BFixture()
-        let parent = InterfaceType(f, "Parent", f.pkg.GetName())
-        let child = InterfaceType(f, "ChildInterface", f.pkg.GetName())
-        child.GetClassDef().AddImplementedInterfaceTy(parent)
-        let u = f.c.GetGenericTy("U")
+        let parent = InterfaceType(f, "Parent", f.pkg.name)
+        let child = InterfaceType(f, "ChildInterface", f.pkg.name)
+        f.Parent(f.c.ReadType(child).defId, parent)
+        let u = f.c.InternGenericType("U", "U")
         @Expect(ConditionalExtensionTables(f, u, [u, child]), [true, false])
     }
 
     @TestCase
     public func conditionalExtensionUsesFunctionVarianceInTuplesAndClosureEnvironments(): Unit {
         let f = Phase5BFixture()
-        let parent = InterfaceType(f, "Parent", f.pkg.GetName())
-        let child = InterfaceType(f, "ChildInterface", f.pkg.GetName())
-        child.GetClassDef().AddImplementedInterfaceTy(parent)
-        let env = f.b.CreateClassDef(f.pkg.GetName(), "ClosureBase")
-        env.Set<IsAutoEnvClass, Bool>(true)
-        env.EnableAttr(Attribute.GENERIC)
-        env.EnableAttr(Attribute.ABSTRACT)
-        f.pkg.AddClass(env)
-        let param = f.c.GetGenericTy("Param")
-        let ret = f.c.GetGenericTy("Ret")
-        env.AddGenericTypeParam(param)
-        env.AddGenericTypeParam(ret)
-        env.SetType(f.c.GetClassTy(env, ArrayList<Type>([param, ret])))
-        let narrow = f.c.GetFuncTy(ArrayList<Type>([child]), parent)
-        let wide = f.c.GetFuncTy(ArrayList<Type>([parent]), child)
-        let envType = { arg: Type, result: Type =>
-            f.c.GetClassTy(env, ArrayList<Type>([arg, f.c.GetTupleTy(ArrayList<Type>([result]))]))
+        let parent = InterfaceType(f, "Parent", f.pkg.name)
+        let child = InterfaceType(f, "ChildInterface", f.pkg.name)
+        f.Parent(f.c.ReadType(child).defId, parent)
+        let env = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "ClosureBase")
+        f.ClosureClass(env)
+        f.DefAttr(env, Attribute.GENERIC)
+        f.DefAttr(env, Attribute.ABSTRACT)
+        let param = f.c.InternGenericType("Param", "Param")
+        let ret = f.c.InternGenericType("Ret", "Ret")
+        f.Generic(env, param)
+        f.Generic(env, ret)
+        f.b.SetNominalType(env, f.c.GetClassTy(env, [param, ret]))
+        let narrow = f.c.GetFuncTy([child], parent)
+        let wide = f.c.GetFuncTy([parent], child)
+        let envType = { arg: ChirTypeId, result: ChirTypeId =>
+            f.c.GetClassTy(env, [arg, f.c.GetTupleTy([result])])
         }
         let narrowEnv = envType(child, narrow)
-        let closure = f.b.CreateClassDef(f.pkg.GetName(), "Closure")
-        closure.Set<IsAutoEnvClass, Bool>(true)
-        let closureTy = f.c.GetClassTy(closure, ArrayList<Type>())
-        closure.SetType(closureTy)
-        closure.SetSuperClassTy(envType(parent, wide))
-        f.pkg.AddClass(closure)
-        let wrongParam = f.c.GetFuncTy(ArrayList<Type>([f.c.GetInt64Ty()]), child)
-        let cFunc = f.c.GetFuncTy(ArrayList<Type>([parent]), child, isCFunc: true)
+        let closure = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Closure")
+        f.ClosureClass(closure)
+        let closureTy = f.c.GetClassTy(closure, [])
+        f.b.SetNominalType(closure, closureTy)
+        f.Parent(closure, envType(parent, wide), superClass: true)
+        let wrongParam = f.c.GetFuncTy([f.c.GetInt64Ty()], child)
+        let cFunc = f.c.GetFuncTy([parent], child, isCFunc: true)
         @Expect(ConditionalExtensionTables(f, f.c.GetRefTy(narrowEnv), [
             f.c.GetRefTy(closureTy), f.c.GetRefTy(envType(parent, wrongParam)), f.c.GetRefTy(envType(parent, cFunc)), child
         ]), [true, false, false, false])
@@ -920,100 +1018,80 @@ public class ArenaPhase5BTest {
     @TestCase
     public func pointerExtensionFindsSiblingRegisteredOnGenericPointer(): Unit {
         let f = Phase5BFixture()
-        let iface = f.b.CreateClassDef(f.pkg.GetName(), "_CN4ReadE", isClass: false)
-        f.pkg.AddClass(iface)
-        let interfaceType = f.c.GetClassTy(iface, ArrayList<Type>())
-        iface.SetType(interfaceType)
-        let declSig = f.c.GetFuncTy(ArrayList<Type>([f.c.GetRefTy(interfaceType)]), f.c.GetInt64Ty())
-        let decl = f.b.CreateFunction(declSig, "_CN4Read4loadH", srcCodeIdentifier: "load")
+        let iface = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_CN4ReadE", isClass: false)
+        let interfaceType = f.c.GetClassTy(iface, [])
+        f.b.SetNominalType(iface, interfaceType)
+        let declSig = f.c.GetFuncTy([f.c.GetRefTy(interfaceType)], f.c.GetInt64Ty())
+        let decl = f.b.Declare(declSig, "_CN4Read4loadH", srcCodeIdentifier: "load")
         decl.EnableAttr(Attribute.PUBLIC)
         decl.EnableAttr(Attribute.ABSTRACT)
-        iface.AddMethod(decl)
-        let t = f.c.GetGenericTy("Ptr_T", "T")
+        f.Method(iface, decl)
+        let t = f.c.InternGenericType("Ptr_T", "T")
         let ptrT = f.c.GetCPointerTy(t)
-        let sibling = f.b.CreateExtendDef(f.pkg.GetName(), "GenericPtr")
-        sibling.EnableAttr(Attribute.GENERIC)
-        sibling.AddGenericTypeParam(t)
-        sibling.SetExtendedType(ptrT)
-        f.pkg.AddExtend(sibling)
+        let sibling = f.b.Nominal(CustomDefKind.TYPE_EXTEND, f.pkg.name, "GenericPtr")
+        f.DefAttr(sibling, Attribute.GENERIC)
+        f.Generic(sibling, t)
+        f.b.SetNominalType(sibling, ptrT)
         let (load, block) = f.Define("_CN4loadH", parameters: [ptrT], result: f.c.GetInt64Ty())
         load.EnableAttr(Attribute.PUBLIC)
-        load.SetSrcCodeIdentifier("load")
-        sibling.AddMethod(load)
+        f.MethodName(load, "load")
+        f.Method(sibling, load)
         f.Exit(block)
-        let ext = f.b.CreateExtendDef(f.pkg.GetName(), "IntPtrRead")
+        let ext = f.b.Nominal(CustomDefKind.TYPE_EXTEND, f.pkg.name, "IntPtrRead")
         let intPtr = f.c.GetCPointerTy(f.c.GetInt64Ty())
-        ext.SetExtendedType(intPtr)
-        ext.AddImplementedInterfaceTy(interfaceType)
-        f.pkg.AddExtend(ext)
+        f.b.SetNominalType(ext, intPtr)
+        f.Parent(ext, interfaceType)
 
-        let pkg = f.Import()
+        let pkg = f.Finish()
         let types = pkg.typeArena
         ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
-        let def = types.ReadDefinition(types.ImportDefinition(ext))
+        let def = types.ReadDefinition(ext)
         @Assert(def.vtables.len, 1u32)
         let table = types.ReadVTable(types.DeclarationIdAt(def.vtables, 0))
-        @Assert(table.parent, types.ImportType(interfaceType))
+        @Assert(table.parent, interfaceType)
         @Assert(table.methods.len, 1u32)
         let slot = types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, 0))
-        @Expect(slot.implementation, types.PreparedFunction(load))
-        @Expect(slot.parent, types.ImportType(intPtr))
+        @Expect(slot.implementation, load.id)
+        @Expect(slot.parent, intPtr)
     }
 
-    private func VirtualWrapperFixture(extraImplementations!: Int64 = 0): (Phase5BFixture, StructDef, ClassDef) {
+    private func VirtualWrapperFixture(extraImplementations!: Int64 = 0): (Phase5BFixture, DefId, DefId) {
         let f = Phase5BFixture()
-        let any = f.b.CreateClassDef("std.core", "Any", "Any", isClass: false)
-        let anyType = f.c.GetClassTy(any, ArrayList<Type>())
-        any.SetType(anyType)
-        f.c.SetAnyTy(anyType)
-        f.pkg.AddClass(any)
-        let base = f.b.CreateClassDef(f.pkg.GetName(), "Readable", "Readable", isClass: false)
-        f.pkg.AddClass(base)
-        let baseTy = f.c.GetClassTy(base, ArrayList<Type>())
-        base.SetType(baseTy)
-        let shape = f.b.CreateStructDef(f.pkg.GetName(), "_CN6ReaderE")
-        f.pkg.AddStruct(shape)
-        let shapeTy = f.c.GetStructTy(shape, ArrayList<Type>())
-        shape.SetType(shapeTy)
-        shape.AddImplementedInterfaceTy(baseTy)
-        let abstractSig = f.c.GetFuncTy(ArrayList<Type>([f.c.GetRefTy(baseTy)]), f.c.GetUnitTy())
-        let method = f.b.CreateFunction(abstractSig, "baseRead", srcCodeIdentifier: "read", packageName: f.pkg.GetName())
+        let any = f.b.Nominal(CustomDefKind.TYPE_CLASS, "std.core", "Any", source: "Any", isClass: false)
+        let anyType = f.c.GetClassTy(any, [])
+        f.b.SetNominalType(any, anyType)
+        f.c.SetAnyDef(f.c.ReadType(anyType).defId)
+        let base = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Readable", source: "Readable", isClass: false)
+        let baseTy = f.c.GetClassTy(base, [])
+        f.b.SetNominalType(base, baseTy)
+        let shape = f.b.Nominal(CustomDefKind.TYPE_STRUCT, f.pkg.name, "_CN6ReaderE")
+        let shapeTy = f.c.GetStructTy(shape, [])
+        f.b.SetNominalType(shape, shapeTy)
+        f.Parent(shape, baseTy)
+        let abstractSig = f.c.GetFuncTy([f.c.GetRefTy(baseTy)], f.c.GetUnitTy())
+        let method = f.b.Declare(abstractSig, "baseRead", srcCodeIdentifier: "read", packageName: f.pkg.name)
         method.EnableAttr(Attribute.ABSTRACT)
         method.EnableAttr(Attribute.PUBLIC)
-        base.AddMethod(method)
+        f.Method(base, method)
         let (raw, block) = f.Define("_CN4readHv", parameters: [shapeTy])
-        raw.SetSrcCodeIdentifier("read")
-        shape.AddMethod(raw)
+        f.MethodName(raw, "read")
+        f.Method(shape, raw)
         raw.EnableAttr(Attribute.PUBLIC)
         f.Exit(block)
-        let baseInfo = VirtualMethodInfo(FuncSigInfo(abstractSig, funcName: "read"), Some(method), method.GetAttributeInfo(),
-            abstractSig, baseTy, f.c.GetUnitTy())
-        let rawSig = raw.GetFuncType().getOrThrow()
-        let shapeInfo = VirtualMethodInfo(FuncSigInfo(rawSig, funcName: "read"), Some(raw), raw.GetAttributeInfo(),
-            rawSig, shapeTy, f.c.GetUnitTy())
-        let baseTable = VTableInDef()
-        baseTable.AddNewItemToTypeVTable(baseTy, baseInfo)
-        base.SetVTable(baseTable)
-        let shapeTable = VTableInDef()
-        shapeTable.AddNewItemToTypeVTable(baseTy, shapeInfo)
-        shape.SetVTable(shapeTable)
+        f.Table(base, baseTy, method)
+        f.Table(shape, baseTy, raw)
         for (i in 0..extraImplementations) {
             let suffix = i.toString()
-            let another = f.b.CreateStructDef(f.pkg.GetName(), "_CN7Reader" + suffix + "E")
-            f.pkg.AddStruct(another)
-            let ty = f.c.GetStructTy(another, ArrayList<Type>())
-            another.SetType(ty)
-            another.AddImplementedInterfaceTy(baseTy)
+            let another = f.b.Nominal(CustomDefKind.TYPE_STRUCT, f.pkg.name, "_CN7Reader" + suffix + "E")
+            let ty = f.c.GetStructTy(another, [])
+            f.b.SetNominalType(another, ty)
+            f.Parent(another, baseTy)
             let (implementation, entry) = f.Define("_CN4readH" + suffix, parameters: [ty])
-            another.AddMethod(implementation)
-            implementation.SetSrcCodeIdentifier("read")
+            f.Method(another, implementation)
+            f.MethodName(implementation, "read")
             implementation.EnableAttr(Attribute.PUBLIC)
             f.Exit(entry)
-            let sig = implementation.GetFuncType().getOrThrow()
-            let table = VTableInDef()
-            table.AddNewItemToTypeVTable(baseTy, VirtualMethodInfo(FuncSigInfo(sig, funcName: "read"), implementation,
-                implementation.GetAttributeInfo(), sig, ty, f.c.GetUnitTy()))
-            another.SetVTable(table)
+            f.Table(another, baseTy, implementation)
         }
         return (f, shape, base)
     }
@@ -1022,21 +1100,20 @@ public class ArenaPhase5BTest {
     public func wave5dWrapperBodiesAndMetadataMatchAcrossJobs(): Unit {
         let compile = { jobs: Int64 =>
             let (f, _, _) = VirtualWrapperFixture(extraImplementations: 7)
-            let pkg = FixturePackage(f.pkg)
+            let pkg = f.Finish()
             let first = pkg.typeArena.FunctionCount()
             let pass = ArenaVTable(pkg)
             pass.CreateDeclarationTables(pkg.definitions, jobs)
             pass.CreateWrapperBodiesForDefs(pkg.definitions, jobs: jobs)
             @Assert(pkg.typeArena.FunctionCount(), first + 8)
             let wire = ArenaTestWireBytes(pkg)
-            SyncArenaDeclarationsToColdPackage(pkg, f.pkg, f.b)
             for (id in first..pkg.typeArena.FunctionCount()) {
                 let wrapper = pkg.GetBody(id).getOrThrow().Freeze(verify: true)
                 @Expect(Phase5BKinds(wrapper, Phase5BEntry(wrapper)).contains(ExprKindIndex(ExprKind.APPLY)))
                 let extra = pkg.wireMetadata.funcs[id]
                 @Expect(pkg.typeArena.ReadString(extra.factory), "none")
-                let shell = f.pkg.TryGetGlobalFunc(pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(id).name)).getOrThrow()
-                @Expect(!shell.GetAnnoInfo().IsAvailable())
+                @Expect(extra.instances.len, 0u32)
+                @Expect(pkg.WrappedRawMethod(id).isSome())
                 let annotations = Array<UInt8>(Int64(extra.annotations.len), { i =>
                     pkg.wireMetadata.annotations[extra.annotations.start + UInt32(i)].kind
                 })
@@ -1051,10 +1128,10 @@ public class ArenaPhase5BTest {
     @TestCase
     public func vtableCreatesArenaWrapperForAbstractInterfaceSlot(): Unit {
         let (f, structDef, _) = VirtualWrapperFixture()
-        let arena = f.Import()
+        let arena = f.Finish()
         ArenaVTable(arena).CreateWrapperBodiesForDefs(arena.definitions)
         let types = arena.typeArena
-        let row = types.ReadDefinition(types.ImportDefinition(structDef))
+        let row = types.ReadDefinition(structDef)
         let table = types.ReadVTable(types.DeclarationIdAt(row.vtables, 0))
         let method = types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, 0))
         @Expect(method.implementation != ARENA_INVALID_ID)
@@ -1067,32 +1144,34 @@ public class ArenaPhase5BTest {
     @TestCase
     public func vtableWrapperFollowedByCffiDeclarationsRunsWithoutLegacyBodyProbe(): Unit {
         let (f, _, _) = VirtualWrapperFixture()
-        let pkg = f.Import()
+        let pkg = f.Finish()
         let before = pkg.typeArena.FunctionCount()
         ArenaVTable(pkg).CreateWrapperBodiesForDefs(pkg.definitions)
         let count = pkg.typeArena.FunctionCount()
         @Assert(count, before + 1)
         let wrapper = pkg.GetBody(before).getOrThrow()
         let name = pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(before).name)
-        @Assert(f.pkg.TryGetGlobalFunc(name).isNone())
+        @Assert(Phase5BFunctionNamed(pkg.ToWirePackage(), ArenaSymbolName(pkg.typeArena,
+            pkg.typeArena.ReadFunction(before).name)).FunctionId(), before)
         @Expect(pkg.wireMetadata.funcs[before].factory != ARENA_INVALID_ID)
         ArenaCFFIFuncWrapper().RunOnPackage(pkg)
         @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(), true)
         @Expect(pkg.typeArena.FunctionCount(), count)
         @Expect(refEq(pkg.GetBody(before).getOrThrow(), wrapper))
-        @Expect(f.pkg.TryGetGlobalFunc(name).isNone())
+        @Expect(pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(before).name), name)
         @Expect(pkg.wireMetadata.funcs.contains(before))
     }
 
     @TestCase
     public func vtableWrapperFollowedBySetMemRegionSucceedsWithoutBodyProbe(): Unit {
         let (f, _, _) = VirtualWrapperFixture()
-        let pkg = f.Import()
+        let pkg = f.Finish()
         let id = pkg.typeArena.FunctionCount()
         ArenaVTable(pkg).CreateWrapperBodiesForDefs(pkg.definitions)
         let wrapper = pkg.GetBody(id).getOrThrow()
         let name = pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(id).name)
-        @Assert(f.pkg.TryGetGlobalFunc(name).isNone())
+        @Assert(Phase5BFunctionNamed(pkg.ToWirePackage(), ArenaSymbolName(pkg.typeArena,
+            pkg.typeArena.ReadFunction(id).name)).FunctionId(), id)
         let extra = pkg.wireMetadata.funcs[id]
         let annotation = pkg.wireMetadata.annotations[extra.annotations.start]
         @Assert(annotation.kind, CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD)
@@ -1104,42 +1183,39 @@ public class ArenaPhase5BTest {
         @Expect(pkg.typeArena.FunctionCount(), id + 1)
         @Expect(refEq(pkg.GetBody(id).getOrThrow(), wrapper))
         wrapper.Freeze(verify: true)
-        @Expect(f.pkg.TryGetGlobalFunc(name).isNone())
+        @Expect(pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(id).name), name)
     }
 
     @TestCase
     public func mutWrapperDispatchesInstantiatedApplyAndTryApplyAndWritesBackFields(): Unit {
         let f = Phase5BFixture()
-        let any = f.b.CreateClassDef("std.core", "Any", "Any", isClass: false)
-        let anyType = f.c.GetClassTy(any, ArrayList<Type>())
-        any.SetType(anyType)
-        f.c.SetAnyTy(anyType)
-        f.pkg.AddClass(any)
-        let iface = f.b.CreateClassDef(f.pkg.GetName(), "_CN7MutableE", "Mutable", isClass: false)
-        f.pkg.AddClass(iface)
-        let ifaceType = f.c.GetClassTy(iface, ArrayList<Type>())
-        iface.SetType(ifaceType)
-        let shape = f.b.CreateStructDef(f.pkg.GetName(), "_CN5ShapeE")
-        f.pkg.AddStruct(shape)
-        let t = f.c.GetGenericTy("T")
-        shape.AddGenericTypeParam(t)
-        let self = f.c.GetStructTy(shape, ArrayList<Type>([t]))
-        shape.SetType(self)
-        shape.AddInstanceVar(MemberVarInfo("value", t))
-        shape.AddImplementedInterfaceTy(ifaceType)
+        let any = f.b.Nominal(CustomDefKind.TYPE_CLASS, "std.core", "Any", source: "Any", isClass: false)
+        let anyType = f.c.GetClassTy(any, [])
+        f.b.SetNominalType(any, anyType)
+        f.c.SetAnyDef(f.c.ReadType(anyType).defId)
+        let iface = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_CN7MutableE", source: "Mutable", isClass: false)
+        let ifaceType = f.c.GetClassTy(iface, [])
+        f.b.SetNominalType(iface, ifaceType)
+        let shape = f.b.Nominal(CustomDefKind.TYPE_STRUCT, f.pkg.name, "_CN5ShapeE")
+        let t = f.c.InternGenericType("T", "T")
+        f.Generic(shape, t)
+        let self = f.c.GetStructTy(shape, [t])
+        f.b.SetNominalType(shape, self)
+        f.b.Field(shape, "value", t)
+        f.Parent(shape, ifaceType)
         let (raw, rawEntry) = f.Define("_CN6updateHv", parameters: [f.c.GetRefTy(ifaceType)])
-        iface.AddMethod(raw)
-        raw.SetSrcCodeIdentifier("update")
+        f.Method(iface, raw)
+        f.MethodName(raw, "update")
         raw.EnableAttr(Attribute.MUT)
         raw.EnableAttr(Attribute.VIRTUAL)
         raw.EnableAttr(Attribute.PUBLIC)
         raw.EnableAttr(Attribute.CONST)
         let replacement = f.Number(rawEntry, 99)
-        rawEntry.StoreElementRef(replacement, raw.GetParam(0), ArrayList<UInt64>([0, 0]))
+        rawEntry.emit.CreateStoreElementRef(replacement, raw.Param(0), [0, 0], rawEntry.id)
         f.Exit(rawEntry)
-        let concrete = f.c.GetRefTy(f.c.GetStructTy(shape, ArrayList<Type>([f.c.GetInt64Ty()])))
+        let concrete = f.c.GetRefTy(f.c.GetStructTy(shape, [f.c.GetInt64Ty()]))
         let (host, entry) = f.Define("callInstantiatedMut", parameters: [concrete])
-        let call = FixtureCall(args: ArrayList<FixtureOperand>([host.GetParam(0)]), thisType: Some(concrete))
+        let call = ArenaCallContext(args: [host.Param(0)], thisType: Some(concrete))
         entry.Apply(f.c.GetUnitTy(), raw, call)
         let group = entry.group
         let success = group.Block()
@@ -1150,24 +1226,23 @@ public class ArenaPhase5BTest {
         let (runner, runBlock) = f.Define("observeMutWriteback")
         runner.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         runner.EnableAttr(Attribute.CONST)
-        let observed = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "observed")
-        observed.EnableAttr(Attribute.CONST)
-        observed.SetInitFunc(runner)
-        let object = runBlock.Allocate(concrete, concrete.GetBaseType())
+        let observed = f.b.Global(f.c.GetRefTy(f.c.GetInt64Ty()), "observed")
+        f.InitGlobal(observed, runner)
+        let object = runBlock.Allocate(concrete, f.c.TypeArgument(concrete, 0))
         let place = object
-        let path = ArrayList<UInt64>([0])
-        runBlock.StoreElementRef(f.Number(runBlock, 7), place, path)
-        runBlock.Apply(f.c.GetUnitTy(), raw, args: ArrayList<FixtureOperand>([place]), thisType: Some(concrete))
-        let address = runBlock.GetElementRef(f.c.GetRefTy(f.c.GetInt64Ty()), place, path)
+        let path = [0u64]
+        runBlock.emit.CreateStoreElementRef(f.Number(runBlock, 7), place, path, runBlock.id)
+        runBlock.Apply(f.c.GetUnitTy(), raw, args: [place], thisType: Some(concrete))
+        let address = runBlock.emit.CreateGetElementRef(f.c.GetRefTy(f.c.GetInt64Ty()), place, path, runBlock.id)
         let loaded = runBlock.Load(f.c.GetInt64Ty(), address)
         runBlock.Store(loaded, observed)
         f.Exit(runBlock)
-        let pkg = f.Import()
+        let pkg = f.Finish()
         let pass = ArenaVTable(pkg)
         pass.CreateDeclarationTables(pkg.definitions, 8)
         pass.CreateWrapperBodiesForDefs(pkg.definitions, jobs: 8)
         let types = pkg.typeArena
-        let shapeRow = types.ReadDefinition(types.ImportDefinition(shape))
+        let shapeRow = types.ReadDefinition(shape)
         @Assert(shapeRow.vtables.len, 1u32)
         let table = types.ReadVTable(types.DeclarationIdAt(shapeRow.vtables, 0))
         @Assert(table.methods.len, 1u32)
@@ -1193,7 +1268,7 @@ public class ArenaPhase5BTest {
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
         ArenaConstEval(diag).RunOnPackage(pkg, ArrayList<BCHIR>())
-        let row = pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(observed))
+        let row = pkg.typeArena.ReadGlobal(observed)
         @Assert(row.initializerKind, 1u8)
         @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 99u64)
     }
@@ -1201,24 +1276,22 @@ public class ArenaPhase5BTest {
     @TestCase
     public func overflowOperatorWrappersKeepInternalLinkageAcrossCR01(): Unit {
         let f = Phase5BFixture()
-        let iface = f.b.CreateClassDef(f.pkg.GetName(), "_CN7NumericE", "Numeric", isClass: false)
-        f.pkg.AddClass(iface)
-        let ifaceType = f.c.GetClassTy(iface, ArrayList<Type>())
-        iface.SetType(ifaceType)
+        let iface = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_CN7NumericE", source: "Numeric", isClass: false)
+        let ifaceType = f.c.GetClassTy(iface, [])
+        f.b.SetNominalType(iface, ifaceType)
         let int = f.c.GetInt64Ty()
-        let raw = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([f.c.GetRefTy(ifaceType), int]), int),
-            "_CN3addHll", srcCodeIdentifier: "+", packageName: f.pkg.GetName())
-        iface.AddMethod(raw)
+        let raw = f.b.Declare(f.c.GetFuncTy([f.c.GetRefTy(ifaceType), int], int),
+            "_CN3addHll", srcCodeIdentifier: "+", packageName: f.pkg.name)
+        f.Method(iface, raw)
         raw.EnableAttr(Attribute.ABSTRACT)
         raw.EnableAttr(Attribute.OPERATOR)
-        let ext = f.b.CreateExtendDef(f.pkg.GetName(), "NumericInt64")
-        f.pkg.AddExtend(ext)
-        ext.SetExtendedType(int)
-        ext.AddImplementedInterfaceTy(ifaceType)
+        let ext = f.b.Nominal(CustomDefKind.TYPE_EXTEND, f.pkg.name, "NumericInt64")
+        f.b.SetNominalType(ext, int)
+        f.Parent(ext, ifaceType)
         raw.EnableAttr(Attribute.PUBLIC)
-        let pkg = f.Import()
-        // CR01 permits an ExtendDef with only extendedType populated.
-        let extId = pkg.typeArena.ImportDefinition(ext)
+        let pkg = f.Finish()
+        // CR01 permits an extension with only extendedType populated.
+        let extId = ext
         var extRow = pkg.typeArena.ReadDefinition(extId)
         extRow.typeId = ARENA_INVALID_ID
         pkg.typeArena.SetDefinition(extId, extRow)
@@ -1229,14 +1302,14 @@ public class ArenaPhase5BTest {
         let def = types.ReadDefinition(extId)
         @Assert(def.vtables.len, 1u32)
         let table = types.ReadVTable(types.DeclarationIdAt(def.vtables, 0))
-        @Expect(table.parent, types.ImportType(ifaceType))
+        @Expect(table.parent, ifaceType)
         @Assert(table.methods.len, 3u32)
         let prefixes = ["%", "&", "~"]
         for (i in 0..prefixes.size) {
             let method = types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, UInt32(i)))
             @Expect(types.ReadString(method.name), prefixes[i] + "+")
             @Expect(types.ReadString(types.ReadFunction(method.implementation).name), "@_CO" + prefixes[i] + "plHll")
-            @Assert(method.parent, types.ImportType(int))
+            @Assert(method.parent, int)
         }
         let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
         let strategies = HashSet<UInt64>()
@@ -1258,19 +1331,17 @@ public class ArenaPhase5BTest {
         let (fn, block) = f.Define("answerInit")
         fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         fn.EnableAttr(Attribute.CONST)
-        let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "answer")
-        global.EnableAttr(Attribute.CONST)
-        global.SetInitFunc(fn)
+        let global = f.b.Global(f.c.GetRefTy(f.c.GetInt64Ty()), "answer")
+        f.InitGlobal(global, fn)
         block.Store(f.Number(block, -67), global)
         f.Exit(block)
         let (packageInit, entry) = f.Define("packageInit")
-        f.pkg.SetPackageInitFunc(packageInit)
-        f.pkg.SetPackageLiteralInitFunc(packageInit)
+        f.c.SetPackageInitFuncIds(packageInit.id, packageInit.id)
         entry.Apply(f.c.GetUnitTy(), fn)
         f.Exit(entry)
-        let arena = f.Import()
-        let id = arena.typeArena.PreparedFunction(fn)
-        let globalId = arena.typeArena.PreparedGlobal(global)
+        let arena = f.Finish()
+        let id = fn.id
+        let globalId = global
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
         ArenaConstEval(diag).RunOnPackage(arena, ArrayList<BCHIR>())
@@ -1290,15 +1361,15 @@ public class ArenaPhase5BTest {
         f.Exit(block)
 
         let (packageInit, entry) = f.Define("packageInit")
-        f.pkg.SetPackageInitFunc(packageInit)
+        f.c.SetPackageInitFuncIds(packageInit.id, f.pkg.literalInit)
         let group = entry.group
         let normal = group.Block()
         let exception = group.Block()
-        entry.TryApply(f.c.GetUnitTy(), fn, FixtureCall(), normal, exception)
+        entry.TryApply(f.c.GetUnitTy(), fn, ArenaCallContext(), normal, exception)
         f.Exit(normal)
         f.Exit(exception)
 
-        let pkg = FixturePackage(f.pkg)
+        let pkg = f.Finish()
         let body = Phase5BBody(pkg, packageInit)
         let entryId = Phase5BEntry(body)
         let before = body.ReadBlock(entryId).lastExpr
@@ -1310,10 +1381,10 @@ public class ArenaPhase5BTest {
         diag.SetSourceManager(BasicSourceManager())
         ArenaConstEval(diag).RunOnPackage(pkg, ArrayList<BCHIR>())
 
-        let row = pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(global))
+        let row = pkg.typeArena.ReadGlobal(global)
         @Assert(row.initializerKind, 1u8)
         @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 67u64)
-        @Expect(!pkg.HasBody(pkg.typeArena.PreparedFunction(fn)))
+        @Expect(!pkg.HasBody(fn.id))
         ChirArenaVerifier.Verify(body)
         let after = body.ReadBlock(entryId).lastExpr
         @Assert(after != ARENA_INVALID_ID)
@@ -1354,34 +1425,32 @@ public class ArenaPhase5BTest {
             // A direct callee occurrence alone is removable. A second reference in
             // its annotation requires the declaration to remain addressable.
             let call = block.Apply(f.c.GetUnitTy(), referenced)
-            call.Edit({ body, id =>
-                    let target = body.ReadValue(body.Operand(id, 0)).meta
-                    body.SetExprAnnotations(id, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(target))])
-                })
+            block.body.SetExprAnnotations(block.emit.DefExpr(call),
+                [ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(referenced.id))])
             f.Exit(block)
         } else {
             let value = f.Number(block, 0)
             if (kind == ExprKind.SPAWN) {
-                block.Spawn(f.c.GetUnitTy(), value, closure: referenced)
+                block.emit.CreateSpawn(f.c.GetUnitTy(), value, block.id, closure: referenced.id)
                 f.Exit(block)
             } else {
                 let group = block.group
                 let normal = group.Block()
                 let failure = group.Block()
-                block.TrySpawn(f.c.GetUnitTy(), value, normal, failure, closure: referenced)
+                block.emit.CreateTrySpawn(f.c.GetUnitTy(), value, normal.id, failure.id, block.id, closure: referenced.id)
                 f.Exit(normal)
                 f.Exit(failure)
             }
         }
-        let pkg = FixturePackage(f.pkg)
+        let pkg = f.Finish()
         let types = pkg.typeArena
-        let target = types.PreparedFunction(referenced)
-        let unreferenced = types.PreparedFunction(dead)
+        let target = referenced.id
+        let unreferenced = dead.id
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
         ArenaConstEval(diag).RunOnPackage(pkg, ArrayList<BCHIR>(), initFuncs: Some([target, unreferenced]), jobs: 8)
-        @Assert(types.ReadGlobal(types.PreparedGlobal(global)).initializerKind, 1u8)
-        @Expect(types.ReadGlobal(types.PreparedGlobal(deadGlobal)).initializerKind, 1u8)
+        @Assert(types.ReadGlobal(global).initializerKind, 1u8)
+        @Expect(types.ReadGlobal(deadGlobal).initializerKind, 1u8)
         @Expect(!pkg.HasBody(unreferenced))
         @Assert(pkg.HasBody(target))
         let body = Phase5BBody(pkg, host).Freeze(verify: true)
@@ -1390,39 +1459,36 @@ public class ArenaPhase5BTest {
         @Expect(pkg.funcUses[target].size, if (kind == ExprKind.APPLY) { 3 } else { 2 })
     }
 
-    private func ScalarConstInitializer(f: Phase5BFixture, name: String): (Function, FixtureBlock, GlobalVar) {
+    private func ScalarConstInitializer(f: Phase5BFixture, name: String): (OptFn, OptBlock, GlobalId) {
         let (fn, entry) = f.Define(name + "Init")
         fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         fn.EnableAttr(Attribute.CONST)
-        let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), name)
-        global.EnableAttr(Attribute.CONST)
-        global.SetInitFunc(fn)
+        let global = f.b.Global(f.c.GetRefTy(f.c.GetInt64Ty()), name)
+        f.InitGlobal(global, fn)
         return (fn, entry, global)
     }
 
     @TestCase
     public func constEvalWireRoundTripPreservesNonNullConstValueAndSkipsUnrunInitializer(): Unit {
         let f = Phase5BFixture()
-        let def = f.b.CreateClassDef(f.pkg.GetName(), "_ConstCell")
-        f.pkg.AddClass(def)
-        let cell = f.c.GetClassTy(def, ArrayList<Type>())
+        let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_ConstCell")
+        let cell = f.c.GetClassTy(def, [])
         let ref = f.c.GetRefTy(cell)
-        def.SetType(cell)
-        def.AddInstanceVar(MemberVarInfo("value", f.c.GetInt64Ty()))
+        f.b.SetNominalType(def, cell)
+        f.b.Field(def, "value", f.c.GetInt64Ty())
         for ((name, number) in [("runInit", 67i64), ("unrunInit", 85i64)]) {
             let (fn, entry) = f.Define(name)
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)
-            let global = f.b.CreateGlobalVar(f.c.GetRefTy(ref), name + "FixtureOperand")
-            global.EnableAttr(Attribute.CONST)
-            global.SetInitFunc(fn)
+            let global = f.b.Global(f.c.GetRefTy(ref), name + "Storage")
+            f.InitGlobal(global, fn)
             let value = entry.Allocate(ref, cell)
             let object = value
-            entry.StoreElementRef(f.Number(entry, number), object, ArrayList<UInt64>([0]))
+            entry.emit.CreateStoreElementRef(f.Number(entry, number), object, [0], entry.id)
             entry.Store(object, global)
             f.Exit(entry)
         }
-        let wire = f.Import().ToWirePackage()
+        let wire = f.Finish().ToWirePackage()
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
         let pass = ArenaConstEval(diag)
@@ -1449,21 +1515,19 @@ public class ArenaPhase5BTest {
     }
 
     private func ConstEvalDependencyFixture(call!: String = "", producerDispatch!: Bool = false):
-        (Phase5BFixture, Function, Function) {
+        (Phase5BFixture, OptFn, OptFn) {
         let f = Phase5BFixture()
-        let def = f.b.CreateClassDef(f.pkg.GetName(), "_ConstDependency")
-        f.pkg.AddClass(def)
-        let cell = f.c.GetClassTy(def, ArrayList<Type>())
+        let def = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "_ConstDependency")
+        let cell = f.c.GetClassTy(def, [])
         let ref = f.c.GetRefTy(cell)
-        def.SetType(cell)
-        def.AddInstanceVar(MemberVarInfo("value", f.c.GetInt64Ty()))
-        let a = f.b.CreateGlobalVar(f.c.GetRefTy(ref), "A")
-        let b = f.b.CreateGlobalVar(f.c.GetRefTy(ref), "B")
+        f.b.SetNominalType(def, cell)
+        f.b.Field(def, "value", f.c.GetInt64Ty())
+        let a = f.b.Global(f.c.GetRefTy(ref), "A")
+        let b = f.b.Global(f.c.GetRefTy(ref), "B")
         let (initA, entryA) = f.Define("initA")
         let (initB, entryB) = f.Define("initB")
         for ((global, fn) in [(a, initA), (b, initB)]) {
-            global.EnableAttr(Attribute.CONST)
-            global.SetInitFunc(fn)
+            f.InitGlobal(global, fn)
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)
         }
@@ -1471,54 +1535,54 @@ public class ArenaPhase5BTest {
             let (method, methodEntry) = f.Define("readVirtual", parameters: [ref])
             method.EnableAttr(Attribute.VIRTUAL)
             method.EnableAttr(Attribute.CONST)
-            def.AddMethod(method)
+            f.Method(def, method)
             f.Exit(methodEntry)
             let (helper, entry) = f.Define("dispatchB")
             helper.EnableAttr(Attribute.CONST)
             let receiver = entry.Allocate(ref, cell)
-            let context = FixtureDispatch(method, receiver, FixtureCall(thisType: Some(ref)))
+            let context = ArenaInvokeContext(helper.Ref(method), receiver, ArenaCallContext(thisType: Some(ref)))
             if (call == "tryInvoke") {
                 let group = entry.group
                 let success = group.Block()
                 let failure = group.Block()
-                entry.TryInvoke(f.c.GetUnitTy(), context, success, failure)
+                entry.emit.CreateTryInvoke(f.c.GetUnitTy(), context, success.id, failure.id, entry.id)
                 f.Exit(success)
                 f.Exit(failure)
             } else {
-                entry.Invoke(f.c.GetUnitTy(), context)
+                entry.emit.CreateInvoke(f.c.GetUnitTy(), context, entry.id)
                 f.Exit(entry)
             }
             let caller = if (producerDispatch) { entryB } else { entryA }
             caller.Apply(f.c.GetUnitTy(), helper)
         }
         if (call == "functionArg") {
-            let signature = f.c.GetFuncTy(ArrayList<Type>(), ref)
-            let external = f.b.CreateFunction(signature, "externalReadB")
+            let signature = f.c.GetFuncTy([], ref)
+            let external = f.b.Declare(signature, "externalReadB")
             let (helper, entry) = f.Define("acceptFunction", parameters: [signature])
             helper.EnableAttr(Attribute.CONST)
             f.Exit(entry)
-            let ctx = FixtureCall(args: ArrayList<FixtureOperand>([external]))
+            let ctx = ArenaCallContext(args: [initA.Ref(external)])
             entryA.Apply(f.c.GetUnitTy(), helper, ctx)
         }
-        let read: FixtureInst = if (call == "helper" || call == "callback") {
+        let read: IrVal = if (call == "helper" || call == "callback") {
             let (helper, entry) = f.Define("readB", result: Some(ref))
             helper.EnableAttr(Attribute.CONST)
             let slot = entry.Allocate(f.c.GetRefTy(ref), ref)
             let result = slot
-            result.ReturnSlot()
+            entry.group.ReturnSlot(result)
             let load = entry.Load(ref, b)
             entry.Store(load, result)
             f.Exit(entry)
             if (call == "callback") {
-                let callback = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([helper.GetType().getOrThrow()]), ref),
+                let callback = f.b.Declare(f.c.GetFuncTy([f.c.ReadFunction(helper.id).signature], ref),
                     "callNow")
                 callback.EnableAttr(Attribute.IMPORTED)
-                entryA.Apply(ref, callback, args: ArrayList<FixtureOperand>([helper]))
+                entryA.Apply(ref, callback, args: [initA.Ref(helper)])
             } else {
                 entryA.Apply(ref, helper)
             }
         } else if (call == "unknown") {
-            let external = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>(), ref), "externalReadB")
+            let external = f.b.Declare(f.c.GetFuncTy([], ref), "externalReadB")
             entryA.Apply(ref, external)
         } else {
             entryA.Load(ref, b)
@@ -1527,7 +1591,7 @@ public class ArenaPhase5BTest {
         f.Exit(entryA)
         let allocate = entryB.Allocate(ref, cell)
         let object = allocate
-        entryB.StoreElementRef(f.Number(entryB, 67), object, ArrayList<UInt64>([0]))
+        entryB.emit.CreateStoreElementRef(f.Number(entryB, 67), object, [0], entryB.id)
         entryB.Store(object, b)
         f.Exit(entryB)
         return (f, initA, initB)
@@ -1557,8 +1621,8 @@ public class ArenaPhase5BTest {
             entry.Apply(f.c.GetUnitTy(), callee)
         }
         f.Exit(entry)
-        f.pkg.SetPackageInitFunc(packageInit)
-        let wire = f.Import().ToWirePackage()
+        f.c.SetPackageInitFuncIds(packageInit.id, f.pkg.literalInit)
+        let wire = f.Finish().ToWirePackage()
         let initless = ChirArenaWirePackage(wire.name, wire.types, wire.functions, globals: wire.globals,
             definitions: wire.definitions, initFunc: ARENA_INVALID_ID)
         for (input in [wire, initless]) {
@@ -1582,7 +1646,7 @@ public class ArenaPhase5BTest {
         for (nonLinear in [false, true]) {
             let (f, initA, initB) = ConstEvalDependencyFixture()
             let (packageInit, entry) = f.Define("packageInit")
-            f.pkg.SetPackageInitFunc(packageInit)
+            f.c.SetPackageInitFuncIds(packageInit.id, f.pkg.literalInit)
             if (nonLinear) {
                 let group = entry.group
                 let callA = group.Block()
@@ -1592,7 +1656,7 @@ public class ArenaPhase5BTest {
                 callB.Jump(callA)
                 callA.Apply(f.c.GetUnitTy(), initA)
                 f.Exit(callA)
-                let wire = Phase5BRoundTrip(ArenaPhase5BWirePackage(FixturePackage(f.pkg)))
+                let wire = Phase5BRoundTrip(ArenaPhase5BWirePackage(f.Finish()))
                 let pkg = ChirArenaPackage.BuildFromWirePackage(wire)
                 @Assert(pkg.initFuncsForConstVar.isEmpty())
                 pass.RunOnPackage(pkg, ArrayList<BCHIR>())
@@ -1602,9 +1666,9 @@ public class ArenaPhase5BTest {
                     entry.Apply(f.c.GetUnitTy(), fn)
                 }
                 f.Exit(entry)
-                let pkg = FixturePackage(f.pkg)
-                let idA = pkg.typeArena.PreparedFunction(initA)
-                let idB = pkg.typeArena.PreparedFunction(initB)
+                let pkg = f.Finish()
+                let idA = initA.id
+                let idB = initB.id
                 @Assert(pkg.initFuncsForConstVar.toArray(), [idA, idB])
                 pass.RunOnPackage(pkg, ArrayList<BCHIR>())
                 ExpectConstDependency(pkg, idA)
@@ -1612,9 +1676,9 @@ public class ArenaPhase5BTest {
         }
         for (call in ["helper", "unknown"]) {
             let (f, initA, initB) = ConstEvalDependencyFixture(call: call)
-            let pkg = FixturePackage(f.pkg)
-            let idA = pkg.typeArena.PreparedFunction(initA)
-            let idB = pkg.typeArena.PreparedFunction(initB)
+            let pkg = f.Finish()
+            let idA = initA.id
+            let idB = initB.id
             let original = Phase5BBody(pkg, initA)
             let originalB = Phase5BBody(pkg, initB)
             @Assert(pkg.initFunc, ARENA_INVALID_ID)
@@ -1637,20 +1701,20 @@ public class ArenaPhase5BTest {
         for (shape in ["tryApply", "diamond", "empty"]) {
             let (f, initA, initB) = ConstEvalDependencyFixture()
             let (packageInit, entry) = f.Define("packageInit")
-            f.pkg.SetPackageInitFunc(packageInit)
+            f.c.SetPackageInitFuncIds(packageInit.id, f.pkg.literalInit)
             let group = entry.group
             if (shape == "tryApply") {
                 let callA = group.Block()
                 let success = group.Block()
                 let failure = group.Block()
-                entry.TryApply(f.c.GetUnitTy(), initB, FixtureCall(), callA, failure)
-                callA.TryApply(f.c.GetUnitTy(), initA, FixtureCall(), success, failure)
+                entry.TryApply(f.c.GetUnitTy(), initB, ArenaCallContext(), callA, failure)
+                callA.TryApply(f.c.GetUnitTy(), initA, ArenaCallContext(), success, failure)
                 f.Exit(success)
                 f.Exit(failure)
             } else if (shape == "diamond") {
                 let join = group.Block()
                 let callB = group.Block()
-                let condition = entry.Constant(f.c.GetBoolTy(), BoolLiteral(false))
+                let condition = entry.BoolConst(false)
                 entry.Branch(condition, join, callB)
                 callB.Apply(f.c.GetUnitTy(), initB)
                 callB.Jump(join)
@@ -1659,9 +1723,9 @@ public class ArenaPhase5BTest {
             } else {
                 f.Exit(entry)
             }
-            let pkg = FixturePackage(f.pkg)
-            let idA = pkg.typeArena.PreparedFunction(initA)
-            @Assert(pkg.initFuncsForConstVar.toArray(), [idA, pkg.typeArena.PreparedFunction(initB)])
+            let pkg = f.Finish()
+            let idA = initA.id
+            @Assert(pkg.initFuncsForConstVar.toArray(), [idA, initB.id])
             // A fallback seeded only with B cannot mask a missed TRY_APPLY to A.
             if (shape == "tryApply") { pkg.initFuncsForConstVar.remove(at: 0) }
             let dependencies = ArrayList<BCHIR>()
@@ -1685,9 +1749,9 @@ public class ArenaPhase5BTest {
                         entry.Apply(f.c.GetUnitTy(), fn)
                     }
                     f.Exit(entry)
-                    f.pkg.SetPackageInitFunc(packageInit)
+                    f.c.SetPackageInitFuncIds(packageInit.id, f.pkg.literalInit)
                 }
-                let pkg = FixturePackage(f.pkg)
+                let pkg = f.Finish()
                 let originalA = Phase5BBody(pkg, initA)
                 let originalB = Phase5BBody(pkg, initB)
                 let idB = originalB.FunctionId()
@@ -1718,18 +1782,18 @@ public class ArenaPhase5BTest {
             f.Exit(entryB)
             let conditionType = if (shape == "runtimeSwitch") { f.c.GetInt64Ty() } else { f.c.GetBoolTy() }
             let (packageInit, entry) = f.Define("packageInit", parameters: [conditionType])
-            f.pkg.SetPackageInitFunc(packageInit)
+            f.c.SetPackageInitFuncIds(packageInit.id, f.pkg.literalInit)
             let group = entry.group
             let join = group.Block()
             let callB = group.Block()
-            let condition: FixtureOperand = if (shape == "true") {
-                let literal = entry.Constant(f.c.GetBoolTy(), BoolLiteral(true))
+            let condition: IrVal = if (shape == "true") {
+                let literal = entry.BoolConst(true)
                 literal
             } else {
-                packageInit.GetParam(0)
+                packageInit.Param(0)
             }
             if (shape == "runtimeSwitch") {
-                entry.MultiBranch(condition, join, ArrayList<UInt64>([1]), ArrayList<FixtureBlock>([callB]))
+                entry.emit.CreateMultiBranch(condition, join.id, [1], [callB.id], entry.id)
             } else {
                 entry.Branch(condition, join, callB)
             }
@@ -1740,15 +1804,15 @@ public class ArenaPhase5BTest {
             }
             f.Exit(join)
 
-            let pkg = FixturePackage(f.pkg)
+            let pkg = f.Finish()
             let originalB = Phase5BBody(pkg, initB)
             let dependencies = ArrayList<BCHIR>()
             pass.RunOnPackage(pkg, dependencies)
             let expectA = shape != "conditionalOnly"
             @Expect(dependencies[0].initFuncsForConsts.toArray(), if (expectA) { ["aInit"] } else { [] })
-            @Expect(pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(a)).initializerKind,
+            @Expect(pkg.typeArena.ReadGlobal(a).initializerKind,
                 if (expectA) { 1u8 } else { 2u8 })
-            @Expect(pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(b)).initializerKind, 2u8)
+            @Expect(pkg.typeArena.ReadGlobal(b).initializerKind, 2u8)
             @Expect(refEq(Phase5BBody(pkg, initB), originalB))
         }
     }
@@ -1766,9 +1830,9 @@ public class ArenaPhase5BTest {
             entryC.Store(f.Number(entryC, 23), c)
             f.Exit(entryC)
             if (mode == "packageInit" || mode == "unscheduledProducer") {
-                let parameters: Array<Type> = if (mode == "packageInit") { [] } else { [f.c.GetBoolTy()] }
+                let parameters: Array<ChirTypeId> = if (mode == "packageInit") { [] } else { [f.c.GetBoolTy()] }
                 let (packageInit, entry) = f.Define("packageInit", parameters: parameters)
-                f.pkg.SetPackageInitFunc(packageInit)
+                f.c.SetPackageInitFuncIds(packageInit.id, f.pkg.literalInit)
                 var join = entry
                 if (mode == "packageInit") {
                     entry.Apply(f.c.GetUnitTy(), initB)
@@ -1776,7 +1840,7 @@ public class ArenaPhase5BTest {
                     let group = entry.group
                     join = group.Block()
                     let callB = group.Block()
-                    entry.Branch(packageInit.GetParam(0), join, callB)
+                    entry.Branch(packageInit.Param(0), join, callB)
                     callB.Apply(f.c.GetUnitTy(), initB)
                     callB.Jump(join)
                 }
@@ -1786,12 +1850,12 @@ public class ArenaPhase5BTest {
                 f.Exit(join)
             }
 
-            let pkg = FixturePackage(f.pkg)
+            let pkg = f.Finish()
             let originalA = Phase5BBody(pkg, initA)
             let originalB = Phase5BBody(pkg, initB)
             let idA = originalA.FunctionId()
             let idB = originalB.FunctionId()
-            let idC = pkg.typeArena.PreparedFunction(initC)
+            let idC = initC.id
             let explicit: Option<Array<FuncId>> = match (mode) {
                 case "explicit" => Some([idB, idA, idC])
                 case "lateProducer" => Some([idA, idB, idC])
@@ -1814,7 +1878,7 @@ public class ArenaPhase5BTest {
                 @Expect(!bchir.GetFunctions().any({ fn => fn.name == "initB" || fn.name == "dispatchB" ||
                     fn.name == "readB" }))
             }
-            let row = pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(c))
+            let row = pkg.typeArena.ReadGlobal(c)
             @Assert(row.initializerKind, 1u8)
             @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 23u64)
         }
@@ -1822,12 +1886,12 @@ public class ArenaPhase5BTest {
         let f = Phase5BFixture()
         let int = f.c.GetInt64Ty()
         let (initializer, entry, global) = ScalarConstInitializer(f, "imported")
-        let imported = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>(), int), "readDependency")
+        let imported = f.b.Declare(f.c.GetFuncTy([], int), "readDependency")
         imported.EnableAttr(Attribute.IMPORTED)
         let call = entry.Apply(int, imported)
         entry.Store(call, global)
         f.Exit(entry)
-        let pkg = FixturePackage(f.pkg)
+        let pkg = f.Finish()
         let dependency = BCHIR()
         dependency.packageName = "dependency"
         let bytecode = BCHIRDefinition()
@@ -1839,8 +1903,8 @@ public class ArenaPhase5BTest {
         let dependencies = ArrayList<BCHIR>([dependency])
         pass.RunOnPackage(pkg, dependencies)
         @Expect(dependencies[1].initFuncsForConsts.toArray(), ["importedInit"])
-        @Expect(!pkg.HasBody(pkg.typeArena.PreparedFunction(initializer)))
-        let row = pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(global))
+        @Expect(!pkg.HasBody(initializer.id))
+        let row = pkg.typeArena.ReadGlobal(global)
         @Assert(row.initializerKind, 1u8)
         @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 67u64)
     }
@@ -1852,16 +1916,16 @@ public class ArenaPhase5BTest {
         entryC.Store(f.Number(entryC, 23), c)
         f.Exit(entryC)
         let (packageInit, entry) = f.Define("packageInit")
-        f.pkg.SetPackageInitFunc(packageInit)
+        f.c.SetPackageInitFuncIds(packageInit.id, f.pkg.literalInit)
         let group = entry.group
         let normal = group.Block()
         let exception = group.Block()
-        entry.TryApply(f.c.GetUnitTy(), initB, FixtureCall(), normal, exception)
+        entry.TryApply(f.c.GetUnitTy(), initB, ArenaCallContext(), normal, exception)
         normal.Apply(f.c.GetUnitTy(), initC)
         f.Exit(normal)
         f.Exit(exception)
 
-        let pkg = FixturePackage(f.pkg)
+        let pkg = f.Finish()
         let body = Phase5BBody(pkg, packageInit)
         let originalC = Phase5BBody(pkg, initC)
         let dependencies = ArrayList<BCHIR>()
@@ -1871,7 +1935,7 @@ public class ArenaPhase5BTest {
         @Expect(dependencies[0].initFuncsForConsts.isEmpty())
         @Assert(pkg.HasBody(originalC.FunctionId()))
         @Expect(refEq(Phase5BBody(pkg, initC), originalC))
-        @Expect(pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(c)).initializerKind, 2u8)
+        @Expect(pkg.typeArena.ReadGlobal(c).initializerKind, 2u8)
         let term = body.ReadBlock(Phase5BEntry(body)).lastExpr
         @Assert(ArenaExprKind(body.ReadExpr(term).kind), ExprKind.TRY_APPLY)
         let exc = body.ReadValue(body.Operand(term, body.FirstSuccessor(term) + 1)).meta
@@ -1888,20 +1952,22 @@ public class ArenaPhase5BTest {
         let p = Phase5BFixture(packageName: "producer")
         let int = p.c.GetInt64Ty()
         let ref = p.c.GetRefTy(int)
-        let b = p.b.CreateGlobalVar(p.c.GetRefTy(ref), "B", packageName: p.pkg.GetName())
+        let b = p.b.Global(p.c.GetRefTy(ref), "B", packageName: p.pkg.name)
         let (initB, entryB) = p.Define("initB")
         initB.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         initB.EnableAttr(Attribute.CONST)
-        b.EnableAttr(Attribute.CONST)
-        b.SetInitFunc(initB)
-        let external = p.b.CreateFunction(p.c.GetFuncTy(ArrayList<Type>(), ref), "unresolvedProducer")
+        p.InitGlobal(b, initB)
+        let external = p.b.Declare(p.c.GetFuncTy([], ref), "unresolvedProducer")
         let create = entryB.Apply(ref, external)
         entryB.Store(create, b)
         p.Exit(entryB)
-        let literal = p.b.CreateGlobalVar(ref, "literal", packageName: p.pkg.GetName())
-        literal.EnableAttr(Attribute.CONST)
-        literal.SetInitializer(p.b.CreateLiteralValue(IntLiteral(67), int))
-        pass.RunOnPackage(FixturePackage(p.pkg), dependencies)
+        let literal = p.b.Global(ref, "literal", packageName: p.pkg.name)
+        var literalRow = p.c.ReadGlobal(literal)
+        literalRow.attrBits = ArenaAttr(Attribute.CONST)
+        literalRow.initializerKind = 1
+        literalRow.initializer = p.c.InternIntConstant(int, 67)
+        p.c.SetGlobal(literal, literalRow)
+        pass.RunOnPackage(p.Finish(), dependencies)
         @Expect(dependencies[0].GetGlobalVars().any({ entry => entry.name == "B" &&
             entry.definition.Get(0) == OpCodeIndex(OpCode.NULLPTR) &&
             entry.definition.GetMangledNameAnnotation(0) == "initB" }))
@@ -1912,26 +1978,26 @@ public class ArenaPhase5BTest {
         let (initA, entryA) = q.Define("initA")
         initA.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         initA.EnableAttr(Attribute.CONST)
-        let a = q.b.CreateGlobalVar(q.c.GetRefTy(qRef), "A")
-        a.EnableAttr(Attribute.CONST)
-        a.SetInitFunc(initA)
+        let a = q.b.Global(q.c.GetRefTy(qRef), "A")
+        q.InitGlobal(a, initA)
         let (initC, entryC, c) = ScalarConstInitializer(q, "c")
         for ((name, ty, entry, target) in [("B", qRef, entryA, a), ("literal", qInt, entryC, c)]) {
-            let imported = q.b.CreateGlobalVar(q.c.GetRefTy(ty), name, packageName: p.pkg.GetName())
-            imported.EnableAttr(Attribute.IMPORTED)
-            imported.EnableAttr(Attribute.CONST)
+            let imported = q.b.Global(q.c.GetRefTy(ty), name, packageName: p.pkg.name)
+            var importedRow = q.c.ReadGlobal(imported)
+            importedRow.attrBits = ArenaAttr(Attribute.IMPORTED) | ArenaAttr(Attribute.CONST)
+            q.c.SetGlobal(imported, importedRow)
             let load = entry.Load(ty, imported)
             entry.Store(load, target)
             q.Exit(entry)
         }
-        let pkg = FixturePackage(q.pkg)
+        let pkg = q.Finish()
         let originalA = Phase5BBody(pkg, initA)
         pass.RunOnPackage(pkg, dependencies)
         @Expect(dependencies[1].initFuncsForConsts.toArray(), ["cInit"])
         @Expect(refEq(Phase5BBody(pkg, initA), originalA))
-        @Expect(pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(a)).initializerKind, 2u8)
-        @Expect(!pkg.HasBody(pkg.typeArena.PreparedFunction(initC)))
-        let row = pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(c))
+        @Expect(pkg.typeArena.ReadGlobal(a).initializerKind, 2u8)
+        @Expect(!pkg.HasBody(initC.id))
+        let row = pkg.typeArena.ReadGlobal(c)
         @Assert(row.initializerKind, 1u8)
         @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 67u64)
     }
@@ -1944,21 +2010,19 @@ public class ArenaPhase5BTest {
         let dependencies = ArrayList<BCHIR>()
         let p = Phase5BFixture(packageName: "producer")
         let int = p.c.GetInt64Ty()
-        let def = p.b.CreateClassDef(p.pkg.GetName(), "_CrossPackageCell")
-        p.pkg.AddClass(def)
-        let cell = p.c.GetClassTy(def, ArrayList<Type>())
-        def.SetType(cell)
-        def.AddInstanceVar(MemberVarInfo("value", int))
+        let def = p.b.Nominal(CustomDefKind.TYPE_CLASS, p.pkg.name, "_CrossPackageCell")
+        let cell = p.c.GetClassTy(def, [])
+        p.b.SetNominalType(def, cell)
+        p.b.Field(def, "value", int)
         let ref = p.c.GetRefTy(cell)
-        let b = p.b.CreateGlobalVar(p.c.GetRefTy(ref), "B", packageName: p.pkg.GetName())
+        let b = p.b.Global(p.c.GetRefTy(ref), "B", packageName: p.pkg.name)
         let (initB, entryB) = p.Define("initB")
         initB.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         initB.EnableAttr(Attribute.CONST)
-        b.EnableAttr(Attribute.CONST)
-        b.SetInitFunc(initB)
+        p.InitGlobal(b, initB)
         let allocate = entryB.Allocate(ref, cell)
         let object = allocate
-        entryB.StoreElementRef(p.Number(entryB, 67), object, ArrayList<UInt64>([0]))
+        entryB.emit.CreateStoreElementRef(p.Number(entryB, 67), object, [0], entryB.id)
         entryB.Store(object, b)
         p.Exit(entryB)
 
@@ -1972,41 +2036,40 @@ public class ArenaPhase5BTest {
         let loadB = bodyB.Load(ref, b)
         let loadS = bodyS.Load(int, s)
         let callB = bodyBAgain.Apply(ref, readB)
-        for ((fn, entry, ty, read) in [(readB, bodyB, ref, loadB as FixtureInst),
-            (readS, bodyS, int, loadS as FixtureInst), (readBAgain, bodyBAgain, ref, callB as FixtureInst)]) {
+        for ((fn, entry, ty, read) in [(readB, bodyB, ref, loadB),
+            (readS, bodyS, int, loadS), (readBAgain, bodyBAgain, ref, callB)]) {
             fn.EnableAttr(Attribute.CONST)
             fn.EnableAttr(Attribute.PUBLIC)
             let slot = entry.Allocate(p.c.GetRefTy(ty), ty)
             let ret = slot
-            ret.ReturnSlot()
-            let value = read.getOrThrow()
+            entry.group.ReturnSlot(ret)
+            let value = read
             entry.Store(value, ret)
             p.Exit(entry)
         }
-        let producer = FixturePackage(p.pkg)
+        let producer = p.Finish()
         let originalB = Phase5BBody(producer, initB)
         pass.RunOnPackage(producer, dependencies)
         @Expect(!refEq(Phase5BBody(producer, initB), originalB))
-        ExpectConstDependency(producer, producer.typeArena.PreparedFunction(initB))
+        ExpectConstDependency(producer, initB.id)
 
         let q = Phase5BFixture(packageName: "consumer")
         let qInt = q.c.GetInt64Ty()
-        let qDef = q.b.CreateClassDef(p.pkg.GetName(), "_CrossPackageCell")
-        qDef.EnableAttr(Attribute.IMPORTED)
-        let qCell = q.c.GetClassTy(qDef, ArrayList<Type>())
-        qDef.SetType(qCell)
+        let qDef = q.b.Nominal(CustomDefKind.TYPE_CLASS, p.pkg.name, "_CrossPackageCell")
+        q.DefAttr(qDef, Attribute.IMPORTED)
+        let qCell = q.c.GetClassTy(qDef, [])
+        q.b.SetNominalType(qDef, qCell)
         let qRef = q.c.GetRefTy(qCell)
         let (initA, entryA) = q.Define("initA")
         let (initIndirect, entryIndirect) = q.Define("initIndirect")
-        let a = q.b.CreateGlobalVar(q.c.GetRefTy(qRef), "A")
-        let indirect = q.b.CreateGlobalVar(q.c.GetRefTy(qRef), "Indirect")
+        let a = q.b.Global(q.c.GetRefTy(qRef), "A")
+        let indirect = q.b.Global(q.c.GetRefTy(qRef), "Indirect")
         for ((fn, entry, target, name) in [(initA, entryA, a, "readB"),
             (initIndirect, entryIndirect, indirect, "readBAgain")]) {
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)
-            target.EnableAttr(Attribute.CONST)
-            target.SetInitFunc(fn)
-            let reader = q.b.CreateFunction(q.c.GetFuncTy(ArrayList<Type>(), qRef), name, packageName: p.pkg.GetName())
+            q.InitGlobal(target, fn)
+            let reader = q.b.Declare(q.c.GetFuncTy([], qRef), name, packageName: p.pkg.name)
             reader.EnableAttr(Attribute.IMPORTED)
             reader.EnableAttr(Attribute.CONST)
             let call = entry.Apply(qRef, reader)
@@ -2015,10 +2078,11 @@ public class ArenaPhase5BTest {
         }
         let (initDirectS, entryDirectS, directS) = ScalarConstInitializer(q, "DirectS")
         let (initCallS, entryCallS, callS) = ScalarConstInitializer(q, "CallS")
-        let importedS = q.b.CreateGlobalVar(q.c.GetRefTy(qInt), "S", packageName: p.pkg.GetName())
-        importedS.EnableAttr(Attribute.IMPORTED)
-        importedS.EnableAttr(Attribute.CONST)
-        let importedReadS = q.b.CreateFunction(q.c.GetFuncTy(ArrayList<Type>(), qInt), "readS", packageName: p.pkg.GetName())
+        let importedS = q.b.Global(q.c.GetRefTy(qInt), "S", packageName: p.pkg.name)
+        var importedRow = q.c.ReadGlobal(importedS)
+        importedRow.attrBits = ArenaAttr(Attribute.IMPORTED) | ArenaAttr(Attribute.CONST)
+        q.c.SetGlobal(importedS, importedRow)
+        let importedReadS = q.b.Declare(q.c.GetFuncTy([], qInt), "readS", packageName: p.pkg.name)
         importedReadS.EnableAttr(Attribute.IMPORTED)
         importedReadS.EnableAttr(Attribute.CONST)
         let load = entryDirectS.Load(qInt, importedS)
@@ -2027,18 +2091,18 @@ public class ArenaPhase5BTest {
         let call = entryCallS.Apply(qInt, importedReadS)
         entryCallS.Store(call, callS)
         q.Exit(entryCallS)
-        let consumer = FixturePackage(q.pkg)
+        let consumer = q.Finish()
         let originalA = Phase5BBody(consumer, initA)
         let originalIndirect = Phase5BBody(consumer, initIndirect)
         pass.RunOnPackage(consumer, dependencies)
         @Expect(refEq(Phase5BBody(consumer, initA), originalA))
         @Expect(refEq(Phase5BBody(consumer, initIndirect), originalIndirect))
         for (target in [a, indirect]) {
-            @Expect(consumer.typeArena.ReadGlobal(consumer.typeArena.PreparedGlobal(target)).initializerKind, 2u8)
+            @Expect(consumer.typeArena.ReadGlobal(target).initializerKind, 2u8)
         }
         for ((fn, target) in [(initDirectS, directS), (initCallS, callS)]) {
-            @Expect(!consumer.HasBody(consumer.typeArena.PreparedFunction(fn)))
-            let row = consumer.typeArena.ReadGlobal(consumer.typeArena.PreparedGlobal(target))
+            @Expect(!consumer.HasBody(fn.id))
+            let row = consumer.typeArena.ReadGlobal(target)
             @Assert(row.initializerKind, 1u8)
             @Expect(consumer.typeArena.ReadConstant(row.initializer).bits, 67u64)
         }
@@ -2088,21 +2152,20 @@ public class ArenaPhase5BTest {
             dependency.AddFunction("dispatch", dispatch)
 
             let q = Phase5BFixture(packageName: "consumer")
-            let def = q.b.CreateClassDef(dependency.packageName, className)
-            def.EnableAttr(Attribute.IMPORTED)
-            let cell = q.c.GetClassTy(def, ArrayList<Type>())
-            def.SetType(cell)
+            let def = q.b.Nominal(CustomDefKind.TYPE_CLASS, dependency.packageName, className)
+            q.DefAttr(def, Attribute.IMPORTED)
+            let cell = q.c.GetClassTy(def, [])
+            q.b.SetNominalType(def, cell)
             let ref = q.c.GetRefTy(cell)
             let (initA, entryA) = q.Define("initA")
             initA.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             initA.EnableAttr(Attribute.CONST)
-            let a = q.b.CreateGlobalVar(q.c.GetRefTy(ref), "A")
-            a.EnableAttr(Attribute.CONST)
-            a.SetInitFunc(initA)
+            let a = q.b.Global(q.c.GetRefTy(ref), "A")
+            q.InitGlobal(a, initA)
             let (initS, entryS, s) = ScalarConstInitializer(q, "resultS")
             for ((name, ty, entry, target) in [("dispatch", ref, entryA, a),
                 ("readS", q.c.GetInt64Ty(), entryS, s)]) {
-                let reader = q.b.CreateFunction(q.c.GetFuncTy(ArrayList<Type>(), ty), name,
+                let reader = q.b.Declare(q.c.GetFuncTy([], ty), name,
                     packageName: dependency.packageName)
                 reader.EnableAttr(Attribute.IMPORTED)
                 reader.EnableAttr(Attribute.CONST)
@@ -2110,15 +2173,15 @@ public class ArenaPhase5BTest {
                 entry.Store(call, target)
                 q.Exit(entry)
             }
-            let consumer = FixturePackage(q.pkg)
+            let consumer = q.Finish()
             let originalA = Phase5BBody(consumer, initA)
             let dependencies = ArrayList<BCHIR>([dependency])
             pass.RunOnPackage(consumer, dependencies)
             @Expect(dependencies[1].initFuncsForConsts.toArray(), ["resultSInit"])
             @Expect(refEq(Phase5BBody(consumer, initA), originalA))
-            @Expect(consumer.typeArena.ReadGlobal(consumer.typeArena.PreparedGlobal(a)).initializerKind, 2u8)
-            @Expect(!consumer.HasBody(consumer.typeArena.PreparedFunction(initS)))
-            let row = consumer.typeArena.ReadGlobal(consumer.typeArena.PreparedGlobal(s))
+            @Expect(consumer.typeArena.ReadGlobal(a).initializerKind, 2u8)
+            @Expect(!consumer.HasBody(initS.id))
+            let row = consumer.typeArena.ReadGlobal(s)
             @Assert(row.initializerKind, 1u8)
             @Expect(consumer.typeArena.ReadConstant(row.initializer).bits, 67u64)
         }
@@ -2145,10 +2208,10 @@ public class ArenaPhase5BTest {
         let pass = ArenaConstEval(diag)
         for (producerFirst in [false, true]) {
             let (f, initA, initB) = ConstEvalDependencyFixture(call: "callback")
-            let pkg = FixturePackage(f.pkg)
+            let pkg = f.Finish()
             let originalA = Phase5BBody(pkg, initA)
             let idA = originalA.FunctionId()
-            let idB = pkg.typeArena.PreparedFunction(initB)
+            let idB = initB.id
             let dependencies = ArrayList<BCHIR>([dependency])
             pass.RunOnPackage(pkg, dependencies, initFuncs: Some(if (producerFirst) { [idB, idA] } else { [idA, idB] }))
             ExpectConstDependency(pkg, idB)
@@ -2176,7 +2239,7 @@ public class ArenaPhase5BTest {
             entry.Store(f.Number(entry, 23), output)
             f.Exit(entry)
         }
-        let pkg = FixturePackage(f.pkg)
+        let pkg = f.Finish()
         let originalA = Phase5BBody(pkg, initA)
         let dependencies = ArrayList<BCHIR>()
         let diag = BasicDiagnosticEngine()
@@ -2184,7 +2247,7 @@ public class ArenaPhase5BTest {
         ArenaConstEval(diag).RunOnPackage(pkg, dependencies)
         @Expect(dependencies[0].initFuncsForConsts.toArray(), ["cInit"])
         @Expect(refEq(Phase5BBody(pkg, initA), originalA))
-        let row = pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(c))
+        let row = pkg.typeArena.ReadGlobal(c)
         @Assert(row.initializerKind, 1u8)
         @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 23u64)
     }
@@ -2199,14 +2262,13 @@ public class ArenaPhase5BTest {
             let (fn, entry) = f.Define(name)
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)
-            let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), name + "FixtureOperand")
-            global.EnableAttr(Attribute.CONST)
-            global.SetInitFunc(fn)
+            let global = f.b.Global(f.c.GetRefTy(f.c.GetInt64Ty()), name + "Storage")
+            f.InitGlobal(global, fn)
             entry.Store(f.Number(entry, 67), global)
             if (aborts) { entry.Apply(f.c.GetUnitTy(), external) }
             f.Exit(entry)
         }
-        let wire = Phase5BRoundTrip(f.Import().ToWirePackage())
+        let wire = Phase5BRoundTrip(f.Finish().ToWirePackage())
         let pkg = ChirArenaPackage.BuildFromWirePackage(wire)
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
@@ -2233,25 +2295,23 @@ public class ArenaPhase5BTest {
             let (fn, entry) = f.Define(name + "Init")
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)
-            let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), name + "FixtureOperand")
-            global.EnableAttr(Attribute.CONST)
-            global.SetInitFunc(fn)
+            let global = f.b.Global(f.c.GetRefTy(f.c.GetInt64Ty()), name + "Storage")
+            f.InitGlobal(global, fn)
             let group = entry.group
             let success = group.Block()
             let errorBlock = group.Block()
-            let div = entry.TryBinary(f.c.GetInt64Ty(), ExprKind.DIV, f.Number(entry, lhsVal), f.Number(entry, rhsVal), success, errorBlock)
-            div.SetOverflowStrategy(strategy)
+            let div = entry.emit.CreateTryBinaryExpression(f.c.GetInt64Ty(), ExprKind.DIV, f.Number(entry, lhsVal),
+                f.Number(entry, rhsVal), success.id, errorBlock.id, entry.id, overflowStrategy: strategy)
             success.Store(div, global)
             f.Exit(success)
             f.Exit(errorBlock)
             let (packageInit, pkgEntry) = f.Define("packageInit")
-            f.pkg.SetPackageInitFunc(packageInit)
-            f.pkg.SetPackageLiteralInitFunc(packageInit)
+            f.c.SetPackageInitFuncIds(packageInit.id, packageInit.id)
             pkgEntry.Apply(f.c.GetUnitTy(), fn)
             f.Exit(pkgEntry)
 
-            let arena = f.Import()
-            let globalId = arena.typeArena.PreparedGlobal(global)
+            let arena = f.Finish()
+            let globalId = global
             let diag = BasicDiagnosticEngine()
             diag.SetSourceManager(BasicSourceManager())
             ArenaConstEval(diag).RunOnPackage(arena, ArrayList<BCHIR>())
@@ -2273,22 +2333,22 @@ public class ArenaPhase5BTest {
         let f = Phase5BFixture()
         let (fn, body) = f.Define("importedBody")
         fn.EnableAttr(Attribute.IMPORTED)
-        let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "importedStorage")
+        let global = f.b.Global(f.c.GetRefTy(f.c.GetInt64Ty()), "importedStorage")
         body.Store(f.Number(body, 17), global)
         f.Exit(body)
         let (user, entry) = f.Define("useImported")
         entry.Apply(f.c.GetUnitTy(), fn)
         f.Exit(entry)
-        let arena = f.Import()
+        let arena = f.Finish()
         let old = Phase5BBody(arena, fn)
         let count = old.ExprCount()
         ArenaReplaceSrcCodeImportedVal().Run(arena)
-        let id = arena.typeArena.PreparedFunction(fn)
+        let id = fn.id
         @Expect(arena.HasBody(id), false)
         @Expect(arena.typeArena.ReadFunction(id).defined, false)
         @Expect(old.Freeze(verify: true).ExprCount(), count)
         @Expect(arena.funcUses[id].size, 1)
-        @Expect(arena.globalUses.contains(arena.typeArena.PreparedGlobal(global)), false)
+        @Expect(arena.globalUses.contains(global), false)
         let verified = Phase5BBody(arena, user).Freeze(verify: true)
         @Expect(Phase5BKinds(verified, Phase5BEntry(verified)), [ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.EXIT)])
     }
@@ -2305,21 +2365,19 @@ public class ArenaPhase5BTest {
         let (initializer, initEntry) = f.Define("deadInitializer")
         initializer.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         f.Exit(initEntry)
-        let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "retainImportedGlobal")
-        global.SetInitFunc(initializer)
-        global.EnableAttr(Attribute.IMPORTED)
-        let cls = f.b.CreateClassDef(f.pkg.GetName(), "DeadClass")
-        f.pkg.AddClass(cls)
-        cls.SetType(f.c.GetClassTy(cls, ArrayList<Type>()))
+        let global = f.b.Global(f.c.GetRefTy(f.c.GetInt64Ty()), "retainImportedGlobal")
+        f.InitGlobal(global, initializer, constant: false, imported: true)
+        let cls = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "DeadClass")
+        f.b.SetNominalType(cls, f.c.GetClassTy(cls, []))
         let (method, methodEntry) = f.Define("deadMethod")
-        cls.AddMethod(method)
+        f.Method(cls, method)
         f.Exit(methodEntry)
         let (_, userEntry) = f.Define("keepUser")
         for (callee in [keep, dead, initializer, method]) {
             userEntry.Apply(f.c.GetUnitTy(), callee)
         }
         f.Exit(userEntry)
-        let original = f.Import()
+        let original = f.Finish()
         for (pkg in [original, ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(original.ToWirePackage()))]) {
             let wire = pkg.ToWirePackage()
             let deadId = Phase5BFunctionNamed(wire, "deadLambda").FunctionId()
@@ -2337,24 +2395,40 @@ public class ArenaPhase5BTest {
         }
     }
 
-    private func ImportedDefaultHostFixture(): (Phase5BFixture, Function) {
+    private func ImportedDefaultHostFixture(bodyless!: Bool = false): (ChirArenaPackage, FuncId) {
         let f = Phase5BFixture()
         let int = f.c.GetInt64Ty()
-        let (host, entry) = f.Define("importedDefaultHost", parameters: [int, int])
+        let signature = f.c.GetFuncTy([int, int], f.c.GetUnitTy())
+        let host = f.b.Declare(signature, "importedDefaultHost", packageName: f.pkg.name)
         host.EnableAttr(Attribute.IMPORTED)
-        f.Exit(entry)
-        for (i in 0..2) {
-            let (helper, helperEntry) = f.Define("defaultHelper${i}", result: Some(int))
-            helper.SetParamDftValHostParam(host.GetParam(i))
-            let anno = CustomAnnoInstance("ParamAnno${i}", ArrayList<String>(), DebugLocation())
-            host.GetParam(i).SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([anno])))
-            let allocate = helperEntry.Allocate(f.c.GetRefTy(int), int)
-            let result = allocate
-            result.ReturnSlot()
-            helperEntry.Store(f.Number(helperEntry, i), result)
-            f.Exit(helperEntry)
+        if (!bodyless) { host.Group().Block().Exit() }
+        let helpers = Array<FuncId>(2, { i =>
+            let (helper, entry) = f.Define("defaultHelper${i}", result: Some(int))
+            let result = entry.Allocate(f.c.GetRefTy(int), int)
+            entry.group.ReturnSlot(result)
+            entry.Store(f.Number(entry, i), result)
+            entry.Exit()
+            if (!bodyless) { host.body.SetParameterDefaultValue(host.Param(i).id, host.Ref(helper).id) }
+            helper.id
+        })
+        var row = f.c.ReadFunction(host.id)
+        row.defaultHelpers = f.c.StoreDeclarationIds(helpers)
+        f.c.SetFunction(host.id, row)
+        let pkg = f.Finish()
+        let decl = Phase5BFunctionNamed(ArenaPhase5BWirePackage(pkg), "importedDefaultHost")
+        let params = ArrayList<ValId>()
+        for (i in 0..decl.ValueCount()) {
+            let value = decl.ValueIdAt(i)
+            if (ArenaValueTag(value) == ARENA_PARAMETER) { params.add(value) }
         }
-        return (f, host)
+        @Assert(params.size, helpers.size)
+        for (i in 0..helpers.size) {
+            let param = params[i]
+            ArenaWireFixture.SetDefaultHost(pkg, helpers[i], host.id, param)
+            let key = (UInt64(host.id) << 32) | UInt64(param)
+            pkg.wireMetadata.params[key] = f.Instance("ParamAnno${i}")
+        }
+        return (pkg, host.id)
     }
 
     private func ExpectDetachedDefaultHostLinks(pkg: ChirArenaPackage): Unit {
@@ -2384,24 +2458,20 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func cleanupImportedFunctionWithDefaultHelperRemapsHostParamAcrossCR01(): Unit {
-        let (f, _) = ImportedDefaultHostFixture()
-        let decoded = Phase5BDecode(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg))))
+        let (pkg, _) = ImportedDefaultHostFixture()
+        let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
         ExpectDetachedDefaultHostLinks(ChirArenaPackage.BuildFromWirePackage(decoded))
     }
 
     @TestCase
     public func cleanupDirectImportedFunctionWithDefaultHelperPreservesReverseHostLink(): Unit {
-        let (f, _) = ImportedDefaultHostFixture()
-        ExpectDetachedDefaultHostLinks(FixturePackage(f.pkg))
+        let (pkg, _) = ImportedDefaultHostFixture()
+        ExpectDetachedDefaultHostLinks(pkg)
     }
 
     @TestCase
     public func bodylessDeclaredImportedHostPreservesPhysicalParamAnnotationsAcrossCR01(): Unit {
-        let (f, host) = ImportedDefaultHostFixture()
-        f.pkg.fixtureBodies.remove(host.nodeId)
-        host.hasPendingBody = false
-        let pkg = FixturePackage(f.pkg)
-        let id = pkg.typeArena.PreparedFunction(host)
+        let (pkg, id) = ImportedDefaultHostFixture(bodyless: true)
         @Assert(!pkg.HasBody(id))
         let wire = ArenaPhase5BWirePackage(pkg)
         let decl = Phase5BFunctionNamed(wire, "importedDefaultHost")
@@ -2419,12 +2489,12 @@ public class ArenaPhase5BTest {
         let f = Phase5BFixture()
         let (fn, entry) = f.Define("debugValues", parameters: [f.c.GetInt64Ty()])
         let constant = f.Number(entry, 23)
-        let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "globalDebug")
+        let global = f.b.Global(f.c.GetRefTy(f.c.GetInt64Ty()), "globalDebug")
         entry.Debug(f.c.GetUnitTy(), constant, "constant")
-        entry.Debug(f.c.GetUnitTy(), global, "global")
-        entry.Debug(f.c.GetUnitTy(), fn.GetParam(0), "parameter")
+        entry.Debug(f.c.GetUnitTy(), fn.Global(global), "global")
+        entry.Debug(f.c.GetUnitTy(), fn.Param(0), "parameter")
         f.Exit(entry)
-        let arena = f.Import()
+        let arena = f.Finish()
         ArenaEraseDebugExpr().RunOnPackage(arena)
         let body = Phase5BBody(arena, fn).Freeze(verify: true)
         @Expect(Phase5BKinds(body, Phase5BEntry(body)), [ExprKindIndex(ExprKind.CONSTANT),
@@ -2441,12 +2511,12 @@ public class ArenaPhase5BTest {
         f.Exit(ret)
         let (user, entry) = f.Define("cffiUser")
         entry.Apply(f.c.GetUnitTy(), raw)
-        entry.Debug(f.c.GetUnitTy(), raw, "address")
+        entry.Debug(f.c.GetUnitTy(), entry.group.fn.Ref(raw), "address")
         f.Exit(entry)
-        let arena = FixturePackage(f.pkg)
+        let arena = f.Finish()
         ArenaCFFIFuncWrapper().RunOnPackage(arena)
         let body = Phase5BBody(arena, user).Freeze(verify: true)
-        let rawId = arena.typeArena.PreparedFunction(raw)
+        let rawId = raw.id
         let apply = body.ReadBlock(Phase5BEntry(body)).firstExpr
         @Expect(body.ReadValue(body.Operand(apply, 0)).meta, rawId)
         let debug = body.ReadLink(apply).next
@@ -2470,10 +2540,10 @@ public class ArenaPhase5BTest {
         let (_, entry) = f.Define("callInternalC")
         entry.Apply(f.c.GetUnitTy(), raw)
         f.Exit(entry)
-        let pkg = f.Import()
+        let pkg = f.Finish()
         let count = pkg.typeArena.FunctionCount()
         pkg.EnsureGlobalUses(jobs: 2)
-        let rawId = pkg.typeArena.PreparedFunction(raw)
+        let rawId = raw.id
         let uses = pkg.funcUses[rawId]
         ArenaCFFIFuncWrapper().RunOnPackage(pkg, jobs: 2)
         @Expect(pkg.typeArena.FunctionCount(), count)
@@ -2488,13 +2558,12 @@ public class ArenaPhase5BTest {
         let (raw, rawEntry) = f.Define("liftedC" + CFFI_FUNC_SUFFIX, parameters: [captured], cfunc: true)
         raw.SetFuncKind(FuncKind.LAMBDA)
         raw.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-        raw.SetOriginalLambdaInfo(FuncSigInfo(f.c.GetFuncTy(ArrayList<Type>(), f.c.GetUnitTy(), isCFunc: true),
-            funcName: "sourceLambda"))
+        f.OriginalLambda(raw, f.c.GetFuncTy([], f.c.GetUnitTy(), isCFunc: true))
         f.Exit(rawEntry)
         let (_, entry) = f.Define("takeCAddress")
-        entry.Debug(f.c.GetUnitTy(), raw, "address")
+        entry.Debug(f.c.GetUnitTy(), entry.group.fn.Ref(raw), "address")
         f.Exit(entry)
-        let imported = FixturePackage(f.pkg)
+        let imported = f.Finish()
         let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(imported))
         let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
         ArenaCFFIFuncWrapper().RunOnPackage(pkg)
@@ -2519,13 +2588,14 @@ public class ArenaPhase5BTest {
         let name = "liftedRaw" + CFFI_FUNC_SUFFIX
         let (raw, block) = f.Define(name, parameters: [f.c.GetInt64Ty()], cfunc: true)
         raw.SetFuncKind(FuncKind.LAMBDA)
-        raw.AddGenericTypeParam(f.c.GetGenericTy("Lifted"))
-        let original = f.c.GetGenericTy("Original")
-        let signature = f.c.GetFuncTy(ArrayList<Type>([original]), f.c.GetUnitTy(), isCFunc: true)
-        raw.SetOriginalLambdaInfo(FuncSigInfo(signature, funcName: "sourceLambda",
-            genericTypeParams: ArrayList<GenericType>([original])))
+        var rawRow = f.c.ReadFunction(raw.id)
+        rawRow.genericParams = f.c.StoreDeclarationIds([f.c.InternGenericType("Lifted", "Lifted")])
+        f.c.SetFunction(raw.id, rawRow)
+        let original = f.c.InternGenericType("Original", "Original")
+        let signature = f.c.GetFuncTy([original], f.c.GetUnitTy(), isCFunc: true)
+        f.OriginalLambda(raw, signature, generics: [original])
         f.Exit(block)
-        let before = ArenaPhase5BWirePackage(FixturePackage(f.pkg))
+        let before = ArenaPhase5BWirePackage(f.Finish())
         for (wire in [before, Phase5BRoundTrip(before)]) {
             let id = Phase5BFunctionNamed(wire, name).FunctionId()
             let extra = wire.metadata.funcs[id]
@@ -2542,35 +2612,32 @@ public class ArenaPhase5BTest {
     @TestCase
     public func annotationsAcceptUnrestrictedCustomTargets(): Unit {
         let f = Phase5BFixture()
-        let annotation = f.b.CreateClassDef(f.pkg.GetName(), "Allowed", "Allowed")
-        f.pkg.AddClass(annotation)
-        annotation.SetType(f.c.GetClassTy(annotation, ArrayList<Type>()))
-        annotation.SetAnnotationTargets(ArrayList<GlobalVar>())
+        let annotation = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "Allowed", source: "Allowed")
+        f.b.SetNominalType(annotation, f.c.GetClassTy(annotation, []))
+        f.Targets(annotation, [])
         let (fn, entry) = f.Define("annotated")
-        fn.GetAnnoInfo().Add("Allowed")
+        f.pkg.wireMetadata.funcs[fn.id] = f.Instance("Allowed")
         f.Exit(entry)
-        let pkg = FixturePackage(f.pkg)
+        let pkg = f.Finish()
         @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(), true)
         Phase5BBody(pkg, fn).Freeze(verify: true)
     }
 
     private func ParameterOnlyAnnotationFixture(): Phase5BFixture {
         let f = Phase5BFixture()
-        let kinds = f.b.CreateEnumDef("std.core", "AnnotationKind")
-        kinds.SetSrcCodeIdentifier("AnnotationKind")
-        f.pkg.AddImportedEnum(kinds)
-        let kind = f.c.GetEnumTy(kinds, ArrayList<Type>())
-        kinds.SetType(kind)
-        kinds.AddCtor(EnumCtorInfo("Parameter", ArrayList<Type>(), funcType: Some(f.c.GetFuncTy(ArrayList<Type>(), kind))))
-        let annotation = f.b.CreateClassDef(f.pkg.GetName(), "ParameterOnly", "ParameterOnly")
-        f.pkg.AddClass(annotation)
-        annotation.SetType(f.c.GetClassTy(annotation, ArrayList<Type>()))
+        let kinds = f.b.Nominal(CustomDefKind.TYPE_ENUM, "std.core", "AnnotationKind", source: "AnnotationKind")
+        f.DefAttr(kinds, Attribute.IMPORTED)
+        let kind = f.c.GetEnumTy(kinds, [])
+        f.b.SetNominalType(kinds, kind)
+        f.Constructor(kinds, "Parameter", [])
+        let annotation = f.b.Nominal(CustomDefKind.TYPE_CLASS, f.pkg.name, "ParameterOnly", source: "ParameterOnly")
+        f.b.SetNominalType(annotation, f.c.GetClassTy(annotation, []))
         let (initializer, entry) = f.Define("initAnnotationTarget")
-        let target = f.b.CreateGlobalVar(f.c.GetRefTy(kind), "annotationTarget")
-        target.SetInitFunc(initializer)
-        annotation.SetAnnotationTargets(ArrayList<GlobalVar>([target]))
-        let selector = entry.Constant(f.c.GetUInt32Ty(), IntLiteral(0))
-        let cast = entry.ClassStaticCast(kind, selector)
+        let target = f.b.Global(f.c.GetRefTy(kind), "annotationTarget")
+        f.InitGlobal(target, initializer, constant: false)
+        f.Targets(annotation, [target])
+        let selector = entry.Int(f.c.GetUInt32Ty(), 0)
+        let cast = entry.emit.CreateClassStaticCast(kind, selector, entry.id)
         entry.Store(cast, target)
         f.Exit(entry)
         return f
@@ -2584,11 +2651,11 @@ public class ArenaPhase5BTest {
         let path = "phase5b_annotation.cj"
         let file = UInt32(sources.AddSource(path, "@ParameterOnly func annotated() {}"))
         let loc = DebugLocation(path, file, Position(1, 1), Position(1, 15))
-        let instance = CustomAnnoInstance("ParameterOnly", ArrayList<String>(), loc)
-        fn.SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([instance])))
-        fn.GetParam(0).SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([instance])))
+        let instance = f.Instance("ParameterOnly", loc: loc)
+        f.pkg.wireMetadata.funcs[fn.id] = instance
+        f.pkg.wireMetadata.params[(UInt64(fn.id) << 32) | UInt64(fn.Param(0).id)] = instance
         f.Exit(block)
-        let imported = FixturePackage(f.pkg)
+        let imported = f.Finish()
         let decoded = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(imported)))
         for (pkg in [imported, decoded]) {
             let diag = BasicDiagnosticEngine()
@@ -2604,20 +2671,16 @@ public class ArenaPhase5BTest {
     @TestCase
     public func boxRecursiveEnumCtorPreservesIllegalAnnotationDiagnosticAndExport(): Unit {
         let f = ParameterOnlyAnnotationFixture()
-        let recursive = f.b.CreateEnumDef(f.pkg.GetName(), "Recursive")
-        recursive.SetSrcCodeIdentifier("Recursive")
-        f.pkg.AddEnum(recursive)
-        let enumType = f.c.GetEnumTy(recursive, ArrayList<Type>())
-        recursive.SetType(enumType)
+        let recursive = f.b.Nominal(CustomDefKind.TYPE_ENUM, f.pkg.name, "Recursive", source: "Recursive")
+        let enumType = f.c.GetEnumTy(recursive, [])
+        f.b.SetNominalType(recursive, enumType)
         let sources = BasicSourceManager()
         let path = "phase5b_recursive_enum.cj"
         let file = UInt32(sources.AddSource(path, "@ParameterOnly Next(Recursive)"))
         let loc = DebugLocation(path, file, Position(1, 1), Position(1, 15))
-        let annotation = CustomAnnoInstance("ParameterOnly", ArrayList<String>(["argument"]), loc)
-        let payload = ArrayList<Type>([enumType])
-        recursive.AddCtor(EnumCtorInfo("Next", payload, funcType: Some(f.c.GetFuncTy(payload, enumType)),
-            annoInfo: AnnoInfo("none", ArrayList<CustomAnnoInstance>([annotation]))))
-        let imported = FixturePackage(f.pkg)
+        let annotation = f.Instance("ParameterOnly", loc: loc, args: ["argument"])
+        f.Constructor(recursive, "Next", [enumType], annotation: annotation)
+        let imported = f.Finish()
         let pkg = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(imported)))
         let constructor = { current: ChirArenaPackage =>
             let types = current.typeArena
@@ -2656,8 +2719,8 @@ public class ArenaPhase5BTest {
         let f = Phase5BFixture()
         let (fn, entry) = f.Define("stackProbe")
         f.Exit(entry)
-        f.pkg.SetPackageInitFunc(fn)
-        let pkg = f.Import()
+        f.c.SetPackageInitFuncIds(fn.id, f.pkg.literalInit)
+        let pkg = f.Finish()
         let options = GlobalOptions()
         options.sancovOption.stackDepth = true
         @Expect(ArenaSanitizerCoverage(options).RunOnPackage(pkg, BasicDiagnosticEngine()), true)
@@ -2675,13 +2738,13 @@ public class ArenaPhase5BTest {
         f.Exit(entry)
         let (packageInit, block) = f.Define("packageInit")
         packageInit.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-        let flag = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetBoolTy()), GV_PKG_INIT_ONCE_FLAG,
+        let flag = f.b.Global(f.c.GetRefTy(f.c.GetBoolTy()), GV_PKG_INIT_ONCE_FLAG,
             srcCodeIdentifier: GV_PKG_INIT_ONCE_FLAG)
-        let yes = block.Constant(f.c.GetBoolTy(), BoolLiteral(true))
+        let yes = block.BoolConst(true)
         block.Store(yes, flag)
         f.Exit(block)
-        f.pkg.SetPackageInitFunc(packageInit)
-        let arena = f.Import()
+        f.c.SetPackageInitFuncIds(packageInit.id, f.pkg.literalInit)
+        let arena = f.Finish()
         let options = GlobalOptions()
         options.sancovOption.inline8bitCounters = true
         options.sancovOption.inlineBoolFlag = true
@@ -2694,7 +2757,7 @@ public class ArenaPhase5BTest {
         @Expect(arena.globals.size, 4)
         for (id in arena.globals) {
             let row = arena.typeArena.ReadGlobal(id)
-            if (id == arena.typeArena.PreparedGlobal(flag)) { continue }
+            if (id == flag) { continue }
             let body = arena.GetBody(row.initializer).getOrThrow().Freeze(verify: true)
             @Expect(Phase5BKinds(body, Phase5BEntry(body)).contains(ExprKindIndex(ExprKind.APPLY)))
         }
@@ -2706,13 +2769,13 @@ public class ArenaPhase5BTest {
         let (_, entry) = f.Define("wireInstrumented")
         f.Exit(entry)
         let (initializer, block) = f.Define("packageInit")
-        let flag = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetBoolTy()), GV_PKG_INIT_ONCE_FLAG,
+        let flag = f.b.Global(f.c.GetRefTy(f.c.GetBoolTy()), GV_PKG_INIT_ONCE_FLAG,
             srcCodeIdentifier: GV_PKG_INIT_ONCE_FLAG)
-        let yes = block.Constant(f.c.GetBoolTy(), BoolLiteral(true))
+        let yes = block.BoolConst(true)
         block.Store(yes, flag)
         f.Exit(block)
-        f.pkg.SetPackageInitFunc(initializer)
-        let decoded = Phase5BRoundTrip(f.Import().ToWirePackage())
+        f.c.SetPackageInitFuncIds(initializer.id, f.pkg.literalInit)
+        let decoded = Phase5BRoundTrip(f.Finish().ToWirePackage())
         let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
         let options = GlobalOptions()
         options.sancovOption.tracePCGuard = true
@@ -2742,19 +2805,23 @@ public class ArenaPhase5BTest {
         let path = "arena_runtime_checks.cj"
         let file = UInt32(sources.AddSource(path, "constrained()"))
         let loc = DebugLocation(path, file, Position(1, 1), Position(1, 14))
-        cycle.SetDebugLocation(loc)
-        root.SetDebugLocation(loc)
-        root.SetPropLocation(loc)
-        callee.SetDebugLocation(loc)
-        callee.SetPropLocation(loc)
+        entry.Locate(cycle, loc)
+        root.SetLocation(loc)
+        var rootRow = f.c.ReadFunction(root.id)
+        rootRow.propLoc = f.c.EncodeFunctionLocation(loc)
+        f.c.SetFunction(root.id, rootRow)
+        callee.SetLocation(loc)
+        var calleeRow = f.c.ReadFunction(callee.id)
+        calleeRow.propLoc = f.c.EncodeFunctionLocation(loc)
+        f.c.SetFunction(callee.id, calleeRow)
         let (unrelated, other) = f.Define("unrelated")
         f.Exit(other)
         f.Exit(block)
         f.Exit(entry)
-        let arena = f.Import()
+        let arena = f.Finish()
         let body = Phase5BBody(arena, callee).Freeze(verify: true)
-        let id = arena.typeArena.PreparedFunction(callee)
-        let outside = arena.typeArena.PreparedFunction(unrelated)
+        let id = callee.id
+        let outside = unrelated.id
         let expr = body.ReadBlock(Phase5BEntry(body)).firstExpr
         let arenaDiag = BasicDiagnosticEngine()
         arenaDiag.SetSourceManager(sources)
@@ -2780,29 +2847,33 @@ public class ArenaPhase5BTest {
         let (root, entry) = f.Define("runtimeRoot")
         root.EnableAttr(Attribute.NO_HEAP_ALLOC)
         root.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
-        let signature = f.c.GetFuncTy(ArrayList<Type>(), f.c.GetUnitTy())
-        let declaration = f.b.CreateFunction(signature, "declarationOnly", packageName: f.pkg.GetName())
+        let signature = f.c.GetFuncTy([], f.c.GetUnitTy())
+        let declaration = f.b.Declare(signature, "declarationOnly", packageName: f.pkg.name)
         let (leaf, block) = f.Define("runtimeLeaf")
         let sources = BasicSourceManager()
         let path = "phase5b_runtime.cj"
         let file = UInt32(sources.AddSource(path, "one\ntwo\nthree\nfour\nfive\n"))
         let loc = DebugLocation(path, file, Position(1, 1), Position(1, 2))
         for (fn in [root, leaf, declaration]) {
-            fn.SetDebugLocation(loc)
-            fn.SetPropLocation(loc)
+            fn.SetLocation(loc)
+            var fnRow = f.c.ReadFunction(fn.id)
+            fnRow.propLoc = f.c.EncodeFunctionLocation(loc)
+            f.c.SetFunction(fn.id, fnRow)
         }
-        leaf.SetDebugLocationInfoForWarning(DebugLocation(path, file, Position(4, 1), Position(4, 2)))
+        leaf.Annotate(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
+            f.c.EncodeFunctionLocation(DebugLocation(path, file, Position(4, 1), Position(4, 2))))
         for (callee in [declaration, leaf]) {
             entry.Apply(f.c.GetUnitTy(), callee)
         }
-        let later = block.Constant(f.c.GetInt64Ty(), IntLiteral(1))
-        later.SetDebugLocation(DebugLocation(path, file, Position(2, 1), Position(2, 2)))
-        later.SetDebugLocationInfoForWarning(DebugLocation(path, file, Position(5, 1), Position(5, 2)))
-        let earlier = block.Constant(f.c.GetInt64Ty(), IntLiteral(2))
-        earlier.SetDebugLocation(DebugLocation(path, file, Position(3, 1), Position(3, 2)))
+        let later = block.Int(f.c.GetInt64Ty(), 1)
+        block.Locate(later, DebugLocation(path, file, Position(2, 1), Position(2, 2)))
+        block.body.SetExprAnnotations(block.emit.DefExpr(later), [ArenaAnnotationSlot(
+            CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, block.emit.Encode(DebugLocation(path, file, Position(5, 1), Position(5, 2))))])
+        let earlier = block.Int(f.c.GetInt64Ty(), 2)
+        block.Locate(earlier, DebugLocation(path, file, Position(3, 1), Position(3, 2)))
         f.Exit(entry)
         f.Exit(block)
-        let imported = FixturePackage(f.pkg)
+        let imported = f.Finish()
         let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(imported))
         let rootId = Phase5BFunctionNamed(decoded, "runtimeRoot").FunctionId()
         var decodedRoot = decoded.types.ReadFunction(rootId)
