@@ -1,7 +1,7 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
+import cjcj::chir.{ChirArenaPackage, INVALID_LOCATION}
 import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo}
 import std.collection.ArrayList
 import std.unittest.*
@@ -9,13 +9,13 @@ import std.unittest.testmacro.*
 
 @Test
 class LoadEmissionTest {
-    private func Module(pkg: Package, arch: ArchType,
+    private func Module(pkg: ChirArenaPackage, arch: ArchType,
         part!: SubCHIRPackage = SubCHIRPackage(1)): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = arch
         options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
-        let context = TestCodeGenContext(pkg, options, false, DiagnosticEngine())
+        let context = TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine())
         return CGModule(part, context, llvmContext: LLVMContextHandle.Create())
     }
 
@@ -30,8 +30,8 @@ class LoadEmissionTest {
     @TestCase
     func plainLoadsKeepNamesAndAlignment(): Unit {
         for (arch in [ArchType.X86_64, ArchType.WASM32]) {
-            let b = CHIRBuilder(CHIRContext())
-            let module = Module(b.CreatePackage("plain_loads"), arch)
+            let b = CGFixture("plain_loads")
+            let module = Module(b.pkg, arch)
             try (ir = IRBuilder2(module)) {
                 let ctx = module.GetLLVMContext()
                 let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
@@ -59,8 +59,8 @@ class LoadEmissionTest {
 
     @TestCase
     func referenceLoadsRespectStorageOwner(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let module = Module(b.CreatePackage("reference_loads"), ArchType.X86_64)
+        let b = CGFixture("reference_loads")
+        let module = Module(b.pkg, ArchType.X86_64)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ref = ArenaCGType.GetRefType(ctx)
@@ -110,22 +110,20 @@ class LoadEmissionTest {
 
     @TestCase
     func genericLoadKeepsTheKindBranchAndMerge(): Unit {
-        let c = CHIRContext()
-        let b = CHIRBuilder(c)
-        let pkg = b.CreatePackage("generic_loads")
+        let c = CGFixture("generic_loads")
+        let pkg = c.pkg
         let t = c.GetGenericTy("T")
         let slotType = c.GetRefTy(t)
-        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([slotType]), c.GetVoidTy()), "generic_load",
-            packageName: pkg.GetName(), genericTypeParams: ArrayList<GenericType>([t]))
-        let slot = b.CreateParameter(slotType, INVALID_LOCATION, fn)
-        let group = FixtureGroup(b, fn)
+        let fn = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([slotType]), c.GetVoidTy()), "generic_load",
+            packageName: pkg.name, genericTypeParams: ArrayList<ArenaTypeRef>([t]))
+        let slot = fn.Param(slotType, INVALID_LOCATION)
+        let group = CGGroup(fn)
         let entry = group.Block()
-        group.SetEntryBlock(entry)
         entry.Load(t, slot)
         entry.Exit()
         let part = SubCHIRPackage(1)
         let module = Module(pkg, ArchType.X86_64, part: part)
-        part.AddFunction(module.FixtureFunction(fn))
+        part.AddFunction(fn)
         try {
             EmitFunctionIR(module, fn)
             let body = VerifiedIR(module).split("@generic_load(")[1].split("\n}")[0]
@@ -142,8 +140,8 @@ class LoadEmissionTest {
     @TestCase
     func cffiReturnCoercionsEmitUnnamedLoads(): Unit {
         for (arch in [ArchType.X86_64, ArchType.AARCH64]) {
-            let b = CHIRBuilder(CHIRContext())
-            let module = Module(b.CreatePackage("cffi_loads"), arch)
+            let b = CGFixture("cffi_loads")
+            let module = Module(b.pkg, arch)
             try (ir = IRBuilder2(module)) {
                 let ctx = module.GetLLVMContext()
                 let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
@@ -189,27 +187,28 @@ class LoadEmissionTest {
             (ArchType.WASM32, OSType.WASI, EnvironmentType.NOT_AVAILABLE, false, "ptr addrspace(1) null")
         ]
         for ((arch, os, env, expectBit63, expectBase) in cases) {
-            let b = CHIRBuilder(CHIRContext())
-            let pkg = b.CreatePackage("global_struct_arg")
-            let clsDef = b.CreateClass(INVALID_LOCATION, "Box", "Box", pkg.GetName(), true, false)
-            let clsTy = b.context.GetClassTy(clsDef, ArrayList<Type>())
+            let b = CGFixture("global_struct_arg")
+            let pkg = b.pkg
+            let clsDef = b.CreateClassDef(pkg.name, "Box", "Box")
+            pkg.definitions.add(clsDef.id)
+            let clsTy = b.GetClassTy(clsDef, ArrayList<ArenaTypeRef>())
             clsDef.SetType(clsTy)
-            let refObjTy = b.context.GetRefTy(clsTy)
+            let refObjTy = b.GetRefTy(clsTy)
 
-            let structDef = b.CreateStructDef(pkg.GetName(), "Holder")
-            pkg.AddStruct(structDef)
-            structDef.AddInstanceVar(MemberVarInfo("item", refObjTy))
-            let structTy = b.context.GetStructTy(structDef, ArrayList<Type>())
+            let structDef = b.CreateStructDef(pkg.name, "Holder")
+            pkg.definitions.add(structDef.id)
+            structDef.AddField("item", refObjTy)
+            let structTy = b.GetStructTy(structDef, ArrayList<ArenaTypeRef>())
             structDef.SetType(structTy)
-            let refStructTy = b.context.GetRefTy(structTy)
-            let calleeChirTy = b.context.GetFuncTy(ArrayList<Type>([refStructTy]), b.context.GetUnitTy())
+            let refStructTy = b.GetRefTy(structTy)
+            let calleeChirTy = b.GetFuncTy(ArrayList<ArenaTypeRef>([refStructTy]), b.GetUnitTy())
 
             let options = GlobalOptions()
             options.target = TripleInfo()
             options.target.arch = arch
             options.target.os = os
             options.target.env = env
-            let context = TestCodeGenContext(pkg, options, false, DiagnosticEngine())
+            let context = TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine())
             let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
             try (ir = IRBuilder2(module)) {
                 let ctx = module.GetLLVMContext()

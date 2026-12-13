@@ -1,7 +1,7 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
+import cjcj::chir.{Attribute, DebugLocation, Position}
 import cjcj::option.{ArchType, GlobalOptions, OSType, TripleInfo}
 import std.collection.ArrayList
 import std.unittest.*
@@ -10,16 +10,15 @@ import std.unittest.testmacro.*
 @Test
 class DIBuilderTest {
     private func MemberIR(os: OSType): Array<String> {
-        let builder = CHIRBuilder(CHIRContext())
-        let ctx = builder.context
-        let pkg = builder.CreatePackage("debug_scope")
-        let record = builder.CreateStructDef(pkg.GetName(), "Record")
-        record.SetType(ctx.GetStructTy(record, ArrayList<Type>()))
-        pkg.AddStruct(record)
-        let method = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy()), "Record_run",
-            srcCodeIdentifier: "run", packageName: pkg.GetName())
+        let builder = CGFixture("debug_scope")
+        let pkg = builder.pkg
+        let record = builder.CreateStructDef(pkg.name, "Record")
+        record.SetType(builder.GetStructTy(record, ArrayList<ArenaTypeRef>()))
+        pkg.definitions.add(record.id)
+        let method = builder.CreateFunction(builder.GetFuncTy(ArrayList<ArenaTypeRef>(), builder.GetUnitTy()), "Record_run",
+            srcCodeIdentifier: "run", packageName: pkg.name)
         method.EnableAttr(Attribute.STATIC)
-        method.SetOuterDeclaredOrExtendedDef(record)
+        method.SetOwner(record)
         method.SetDebugLocation(DebugLocation("scope.cj", 1u32, Position(2u32, 1u32), Position(2u32, 12u32)))
         record.AddMethod(method)
 
@@ -28,7 +27,7 @@ class DIBuilderTest {
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         options.target.os = os
-        let context = TestCodeGenContext(pkg, options, false, DiagnosticEngine())
+        let context = TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine())
         let module = CGModule(SubCHIRPackage(1), context)
         var result = ""
         try (ir = IRBuilder2(module)) {
@@ -38,7 +37,7 @@ class DIBuilderTest {
             let fn = module.GetOrInsertFunction("Record_run", signature)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             ir.CreateRetVoid()
-            module.GetDIBuilder().getOrThrow().SetSubprogram(module.FixtureFunction(method), fn)
+            module.GetDIBuilder().getOrThrow().SetSubprogram(method, fn)
             module.FinalizeDebugInfo()
             let handle = module.GetLLVMModule().getOrThrow()
             let verified = VerifyModule(handle)

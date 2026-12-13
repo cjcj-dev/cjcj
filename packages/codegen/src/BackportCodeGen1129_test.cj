@@ -1,7 +1,7 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
+import cjcj::chir.{Attribute, CHIRMode, ChirTypeId, CustomDefKind, ModalInfo}
 import cjcj::option.{ArchType, GlobalOptions, TripleInfo}
 import cjcj::utils.OverflowStrategy
 import std.collection.*
@@ -11,13 +11,12 @@ import std.unittest.testmacro.*
 
 @Test
 class BackportCodeGen1129Test {
-    private func NewModule(builder: CHIRBuilder, pkg!: Option<Package> = None): CGModule {
+    private func NewModule(builder: ArenaCGDeclarations): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
-        let data = pkg ?? builder.CreatePackage("ti_guard")
-        return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag))
+        return CGModule(SubCHIRPackage(1), TestCodeGenContext(FrozenPackage(builder.pkg), options, false, diag))
     }
 
     private func OneParamFunction(result: LLVMTypeRef, param: LLVMTypeRef): LLVMTypeRef {
@@ -33,18 +32,19 @@ class BackportCodeGen1129Test {
 
     @TestCase
     func throwingFloatCastAcceptsModalTypes(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("ti_guard"))
         try (ir = IRBuilder2(module)) {
+            let types = module.GetCGContext().declarations
             let modal = ModalInfo(CHIRMode.MAYBE)
-            let source = FloatType(TypeKind.TYPE_FLOAT64, modal: modal)
-            let target = IntType(TypeKind.TYPE_INT64, modal: modal)
+            let source = types.WithModal(types.GetFloat64Ty(), modal)
+            let target = types.WithModal(types.GetInt64Ty(), modal)
             let sourceType = module.GetArenaCGType(source).GetLLVMType()
             let targetType = module.GetArenaCGType(target).GetLLVMType()
             let fn = module.GetOrInsertFunction("checked_cast", OneParamFunction(targetType, sourceType))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             var emissionError = ""
             try {
-                let result = CastValueToType(ir, unsafe { LLVMGetParam(fn, 0u32) }, module.FixtureType(source), module.FixtureType(target), targetType,
+                let result = CastValueToType(ir, unsafe { LLVMGetParam(fn, 0u32) }, source, target, targetType,
                     overflowStrategy: OverflowStrategy.THROWING)
                 ir.CreateRet(result)
             } catch (e: Exception) {
@@ -66,41 +66,40 @@ class BackportCodeGen1129Test {
 
     @TestCase
     func extensionUpperBoundsFollowBothNestedTemplateChecks(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("ti_guard")
+        let context = CGFixture("ti_guard")
+        let pkg = context.pkg
         let t = context.GetGenericTy("T")
         let u = context.GetGenericTy("U")
-        let boxDef = builder.CreateClassDef("ti_guard", "$Box")
+        let boxDef = context.CreateClassDef("ti_guard", "$Box")
         let boxed = context.GetGenericTy("BoxParam")
         boxDef.AddGenericTypeParam(boxed)
-        boxDef.SetType(context.GetClassTy(boxDef, ArrayList<Type>([boxed])))
-        pkg.AddClass(boxDef)
-        let boxT = context.GetClassTy(boxDef, ArrayList<Type>([t]))
-        let boxU = context.GetClassTy(boxDef, ArrayList<Type>([u]))
-        let bound = builder.CreateClassDef("ti_guard", "$J", isClass: false)
+        boxDef.SetType(context.GetClassTy(boxDef, ArrayList<ArenaTypeRef>([boxed])))
+        pkg.definitions.add(boxDef.id)
+        let boxT = context.GetClassTy(boxDef, ArrayList<ArenaTypeRef>([t]))
+        let boxU = context.GetClassTy(boxDef, ArrayList<ArenaTypeRef>([u]))
+        let bound = context.CreateClassDef("ti_guard", "$J", isClass: false)
         let boundParam = context.GetGenericTy("BoundParam")
         bound.AddGenericTypeParam(boundParam)
-        bound.SetType(context.GetClassTy(bound, ArrayList<Type>([boundParam])))
-        pkg.AddClass(bound)
-        t.SetUpperBounds(ArrayList<Type>([context.GetClassTy(bound, ArrayList<Type>([boxU]))]))
-        let marker = builder.CreateClassDef("ti_guard", "$Marker", isClass: false)
-        let markerType = context.GetClassTy(marker, ArrayList<Type>())
+        bound.SetType(context.GetClassTy(bound, ArrayList<ArenaTypeRef>([boundParam])))
+        pkg.definitions.add(bound.id)
+        t.decls.interner.SetGenericBounds(t.id, [context.GetClassTy(bound, ArrayList<ArenaTypeRef>([boxU])).id])
+        let marker = context.CreateClassDef("ti_guard", "$Marker", isClass: false)
+        let markerType = context.GetClassTy(marker, ArrayList<ArenaTypeRef>())
         marker.SetType(markerType)
-        pkg.AddClass(marker)
-        let target = context.GetTupleTy(ArrayList<Type>([boxT, boxU]))
-        let extension = builder.CreateExtendDef("ti_guard", "TupleExtension")
-        extension.SetExtendedType(target)
+        pkg.definitions.add(marker.id)
+        let target = context.GetTupleTy(ArrayList<ArenaTypeRef>([boxT, boxU]))
+        let extension = context.Nominal(CustomDefKind.TYPE_EXTEND, "ti_guard", "TupleExtension")
+        extension.SetType(target)
         extension.AddGenericTypeParam(t)
         extension.AddGenericTypeParam(u)
         extension.AddImplementedInterfaceTy(markerType)
-        pkg.AddExtend(extension)
+        pkg.definitions.add(extension.id)
 
-        let module = NewModule(builder, pkg: pkg)
+        let module = NewModule(context)
         try {
-            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(module.FixtureDef(extension))
+            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(extension)
             GenerateInterfaceExtensionDefs(module)
-            let name = GetTypeQualifiedName(target) + "_ed_" + GetTypeQualifiedName(markerType) + "_cs"
+            let name = ArenaQualifiedName(target) + "_ed_" + ArenaQualifiedName(markerType) + "_cs"
             var predicate = LLVMNullValue()
             try (cName = unsafe { LibC.mallocCString(name) }.asResource()) {
                 predicate = unsafe { LLVMGetNamedFunction(module.GetLLVMModule().getOrThrow().raw, cName.value) }
@@ -146,9 +145,8 @@ class BackportCodeGen1129Test {
 
     @TestCase
     func nestedTypeInfoReadsStayInGuardedBlock(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let module = NewModule(builder)
+        let context = CGFixture("ti_guard")
+        let module = NewModule(context)
         try (ir = IRBuilder2(module)) {
             let ti = ArenaCGType.GetOrCreateTypeInfoPtrType(module.GetLLVMContext())
             let slotTy = unsafe { LLVMPointerType(ti, 0u32) }
@@ -164,15 +162,15 @@ class BackportCodeGen1129Test {
             ir.CreateRet(unsafe { LLVMConstNull(ti) })
             ir.SetInsertPoint(guarded)
             let t = context.GetGenericTy("T")
-            let inner = context.GetTupleTy(ArrayList<Type>([t, context.GetInt64Ty()]))
-            let outer = context.GetTupleTy(ArrayList<Type>([inner, context.GetInt64Ty()]))
+            let inner = context.GetTupleTy(ArrayList<ArenaTypeRef>([t, context.GetInt64Ty()]))
+            let outer = context.GetTupleTy(ArrayList<ArenaTypeRef>([inner, context.GetInt64Ty()]))
             let providers = HashMap<ChirTypeId, (IRBuilder2) -> LLVMValueRef>()
             let observed = CoreBox<LLVMBasicBlockRef>(LLVMNullBasicBlock())
-            providers[module.FixtureType(t).id] = { current: IRBuilder2 =>
+            providers[t.id] = { current: IRBuilder2 =>
                 observed.value = current.GetInsertBlock()
                 current.CreateLoad(ti, slot, name: "child.ti")
             }
-            let generated = ir.CreateTypeInfo(module.FixtureType(outer), providers, canChangeBB: false)
+            let generated = ir.CreateTypeInfo(outer, providers, canChangeBB: false)
             ir.CreateRet(ir.CreateBitCast(generated, ti))
             @Expect(observed.value.toUIntNative(), guarded.toUIntNative())
             @Expect(module.Verify(), true)
@@ -184,7 +182,7 @@ class BackportCodeGen1129Test {
 
     @TestCase
     func runtimeHeaderLoadPreservesTheExistingAS1Slot(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("ti_guard"))
         try (ir = IRBuilder2(module)) {
             let ti = ArenaCGType.GetOrCreateTypeInfoPtrType(module.GetLLVMContext())
             let receiver = unsafe { LLVMPointerType(ti, 1u32) }
@@ -203,30 +201,25 @@ class BackportCodeGen1129Test {
 
     @TestCase
     func repeatedOuterTypeInfoSlotsReferToTheSameHelper(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("ti_guard")
-        let def = builder.CreateClassDef("ti_guard", "$outer_fixture")
+        let context = CGFixture("ti_guard")
+        let pkg = context.pkg
+        let def = context.CreateClassDef("ti_guard", "$outer_fixture")
         let intTy = context.GetInt64Ty()
-        let inst = context.GetClassTy(def, ArrayList<Type>([intTy]))
+        let inst = context.GetClassTy(def, ArrayList<ArenaTypeRef>([intTy]))
         def.SetType(inst)
         let unitTy = context.GetUnitTy()
-        let sig = context.GetFuncTy(ArrayList<Type>(), unitTy)
-        let dispatch = builder.CreateFunction(sig, "outer_dispatch", packageName: "ti_guard")
+        let sig = context.GetFuncTy(ArrayList<ArenaTypeRef>(), unitTy)
+        let dispatch = context.CreateFunction(sig, "outer_dispatch", packageName: "ti_guard")
         dispatch.EnableAttr(Attribute.STATIC)
-        let first = VirtualMethodInfo(FuncSigInfo(sig, funcName: "first"), dispatch,
-            AttributeInfo(), sig, inst, unitTy)
-        let second = VirtualMethodInfo(FuncSigInfo(sig, funcName: "second"), dispatch,
-            AttributeInfo(), sig, inst, unitTy)
-        def.GetModifiableDefVTable().AddNewItemToTypeVTable(inst, ArrayList<VirtualMethodInfo>([first, second]))
-        pkg.AddClass(def)
-        let module = NewModule(builder, pkg: pkg)
+        def.SetDispatch(inst, [("first", dispatch), ("second", dispatch)])
+        pkg.definitions.add(def.id)
+        let module = NewModule(context)
         try {
-            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(module.FixtureDef(def))
+            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(def)
 
             GenerateInterfaceExtensionDefs(module)
 
-            let name = GetTypeQualifiedName(inst)
+            let name = ArenaQualifiedName(inst)
             var fnTable = LLVMNullValue()
             try (cName = unsafe { LibC.mallocCString(name + "_ed_" + name + ".ft") }.asResource()) {
                 fnTable = unsafe { LLVMGetNamedGlobal(module.GetLLVMModule().getOrThrow().raw, cName.value) }

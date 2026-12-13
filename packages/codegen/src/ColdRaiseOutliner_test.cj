@@ -1,7 +1,7 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
+import cjcj::chir.{Attribute, DebugLocation, ExprKind, Position}
 import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, TripleInfo}
 import std.collection.*
 import std.unittest.*
@@ -11,28 +11,28 @@ import std.unittest.testmacro.*
 public class ColdNoReturnSignatureTest {
     @TestCase
     public func coversAllColdNoReturnSignatureCases(): Unit {
-        let context = CHIRContext()
-        let nothing: Type = context.GetNothingType()
-        let unit: Type = context.GetUnitTy()
-        @Expect(IsColdNoReturnSignature(true, false, Some(FixtureTypeRef(nothing))), true)
-        @Expect(IsColdNoReturnSignature(false, false, Some(FixtureTypeRef(nothing))), false)
-        @Expect(IsColdNoReturnSignature(true, true, Some(FixtureTypeRef(nothing))), false)
-        @Expect(IsColdNoReturnSignature(true, false, Some(FixtureTypeRef(unit))), false)
+        let context = CGFixture("cold_raise_outliner")
+        let nothing: ArenaTypeRef = context.GetNothingType()
+        let unit: ArenaTypeRef = context.GetUnitTy()
+        @Expect(IsColdNoReturnSignature(true, false, Some(nothing)), true)
+        @Expect(IsColdNoReturnSignature(false, false, Some(nothing)), false)
+        @Expect(IsColdNoReturnSignature(true, true, Some(nothing)), false)
+        @Expect(IsColdNoReturnSignature(true, false, Some(unit)), false)
         @Expect(IsColdNoReturnSignature(true, false, None), false)
     }
 
     @TestCase
     public func marksNothingReturningNoInlineNonForeignFunctionColdAndNoreturn(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
-        let pkg = builder.CreatePackage("cold_noreturn_signature")
+        let builder = CGFixture("cold_noreturn_signature")
+        let pkg = builder.pkg
         let function = builder.CreateFunction(
-            builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetNothingType()),
-            "throws", packageName: pkg.GetName())
+            builder.GetFuncTy(ArrayList<ArenaTypeRef>(), builder.GetNothingType()),
+            "throws", packageName: pkg.name)
         function.EnableAttr(Attribute.NO_INLINE)
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
-        let module = CGModule(SubCHIRPackage(1), TestCodeGenContext(pkg, options, false, DiagnosticEngine()))
+        let module = CGModule(SubCHIRPackage(1), TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine()))
         try {
             let rawFunction = module.GetOrInsertCGFunction(function).GetRawFunction()
             @Expect(HasAttributeAtIndex(rawFunction, UInt32.Max, "noreturn"), true)
@@ -45,7 +45,7 @@ public class ColdNoReturnSignatureTest {
 
 @Test
 public class ColdRaiseOutlinerTest {
-    private func NewModule(builder: CHIRBuilder, level!: OptimizationLevel = OptimizationLevel.O2,
+    private func NewModule(builder: ArenaCGDeclarations, level!: OptimizationLevel = OptimizationLevel.O2,
         debug!: Bool = false, opaque!: Bool = true): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
@@ -53,10 +53,10 @@ public class ColdRaiseOutlinerTest {
         options.optimizationLevel = level
         options.enableCompileDebug = debug
         let diag = DiagnosticEngine()
-        let data = builder.CreatePackage("cold_raise_outliner")
+        let data = builder.pkg
         let context = unsafe { LLVMContextCreate() }
         unsafe { LLVMContextSetOpaquePointers(context, if (opaque) { 1 } else { 0 }) }
-        return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag),
+        return CGModule(SubCHIRPackage(1), TestCodeGenContext(FrozenPackage(data), options, false, diag),
             llvmContext: LLVMContextHandle(context))
     }
 
@@ -169,7 +169,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func keepsOneBirthClearForReferenceStructs(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
             let ctx = ir.GetLLVMContext()
             let record = GetOrCreateNamedStructType(ctx, "View")
@@ -197,7 +197,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func skipsSecondOutlineInsideColdFunction(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
             let fn = EmitCheckedAccessor(ir, module, "already.cold", landingPad: false)
             AddFnAttr(fn, "cold")
@@ -213,7 +213,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func weightsRaiseEdgesAndPreservesExistingProfile(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
             let ctx = ir.GetLLVMContext()
             for (profiled in [false, true]) {
@@ -240,7 +240,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func weightsOutlinedThrowBeforeExitCleanup(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
             let ctx = ir.GetLLVMContext()
             let i64 = unsafe { LLVMInt64TypeInContext(ctx.raw) }
@@ -274,7 +274,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func outlinesBoundsCheckRaiseIntoColdNoinlineHelper(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let function = EmitCheckedAccessor(ir, module, "cold.raise.test.accessor", landingPad: false)
@@ -303,7 +303,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func keepsRaiseInsideTryWithItsUnwindEdge(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let function = EmitCheckedAccessor(ir, module, "cold.raise.test.guarded", landingPad: true)
@@ -323,7 +323,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func hintsSingleUseStructReturnWithLiteralArgument(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
             let context = ir.GetLLVMContext().raw
             let i64 = unsafe { LLVMInt64TypeInContext(context) }
@@ -372,7 +372,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func hintsAccessorWhoseOnlyCallsAreColdExits(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let function = EmitCheckedAccessor(ir, module, "cold.raise.test.hinted", landingPad: false)
@@ -397,7 +397,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func doesNotHintFunctionsWithInvokesOnTheHotPath(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let function = EmitCheckedAccessor(ir, module, "cold.raise.test.unhinted", landingPad: true)
@@ -439,7 +439,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func opaquePointerHintStopsAtTheHotInstructionCap(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let atCap = EmitGuardedLeaf(ir, module, "cold.raise.test.at.cap", ColdExitHintMaxHotInsts())
@@ -459,7 +459,7 @@ public class ColdRaiseOutlinerTest {
     @TestCase
     public func opaquePointerOutliningAndHintAreDisabledAtO0AndWithDebug(): Unit {
         for ((level, debug) in [(OptimizationLevel.O0, false), (OptimizationLevel.O2, true)]) {
-            let builder = CHIRBuilder(CHIRContext())
+            let builder = CGFixture("cold_raise_outliner")
             let module = NewModule(builder, level: level, debug: debug)
             try (ir = IRBuilder2(module)) {
                 let atCap = EmitGuardedLeaf(ir, module, "cold.raise.test.disabled.hint", ColdExitHintMaxHotInsts())
@@ -539,7 +539,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func replaysEntryZeroStoreOnNonRefAlloca(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
             let zero = ir.GetInt64(0)
             let (function, load) = EmitColdRaiseReadingEntryAlloca(ir, module, "cold.raise.test.zero.store", { slot =>
@@ -565,7 +565,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func replaysEntryZeroMemsetWithItsOriginalLength(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
             let zeroByte = unsafe { LLVMConstNull(LLVMInt8TypeInContext(ir.GetLLVMContext().raw)) }
             let length = ir.GetInt64(1)
@@ -593,7 +593,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func leavesNonZeroMemsetAndPartialStoreInParent(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
             let i8 = unsafe { LLVMInt8TypeInContext(ir.GetLLVMContext().raw) }
             let (memsetParent, _) = EmitColdRaiseReadingEntryAlloca(ir, module, "cold.raise.test.nonzero.memset", { slot =>
@@ -613,7 +613,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func outlinesThirteenCallStringBuilderRaiseWithOpaquePointers(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let context = ir.GetLLVMContext().raw
@@ -649,15 +649,15 @@ public class ColdRaiseOutlinerTest {
                     throwCallRef[0] = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exception]))
                 })
             let throwCall = throwCallRef[0]
-            let chirFn = builder.CreateFunction(builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetUnitTy()),
+            let chirFn = builder.CreateFunction(builder.GetFuncTy(ArrayList<ArenaTypeRef>(), builder.GetUnitTy()),
                 "stringBuilderRaise")
             let position = Position(42u32, 7u32)
             let location = DebugLocation("cold_raise.cj", 1u32, position, position)
             chirFn.SetDebugLocation(location)
             let di = module.GetDIBuilder().getOrThrow()
-            di.SetSubprogram(module.FixtureFunction(chirFn), function)
+            di.SetSubprogram(chirFn, function)
             let cold = unsafe { LLVMGetInstructionParent(throwCall) }
-            let throwLoc = di.CreateDILoc(cold, location, ExprKind.APPLY, Some(module.FixtureFunction(chirFn)))
+            let throwLoc = di.CreateDILoc(cold, location, ExprKind.APPLY, Some(chirFn))
             @Assert(!throwLoc.isNull())
             unsafe { LLVMInstructionSetDebugLoc(throwCall, throwLoc) }
             let originalCalls = Callees(function)
@@ -696,7 +696,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func skipsOutliningWhenColdBlockUsesRecordMutNonInt8GCParam(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder, opaque: false)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
@@ -728,7 +728,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func skipsOutliningWhenColdBlockUsesRecordMutInt8ThisParam(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
@@ -755,7 +755,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func skipsOutliningWhenColdBlockUsesNonInt8GCLoadOrCall(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder, opaque: false)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
@@ -802,7 +802,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func skipsOutliningWhenColdBlockUsesSRetOrByValArg(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
@@ -858,7 +858,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func preservesOutliningForInt8GCBasePtrAndAddrSpace0Args(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
@@ -919,7 +919,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func skipsRecordMutSRetThisAtParamOneAndAllowsBasePtrAtParamTwo(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
@@ -975,7 +975,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func doesNotPropagateNoAliasFromDisallowedOrNonCangjieGCParent(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
@@ -1049,7 +1049,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func doesNotAddNoAliasToPlainAddrSpace0Arg(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw
@@ -1078,7 +1078,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func forwardsAggregateTypeOnOpaqueAddrSpace0Param(): Unit {
-        let module = NewModule(CHIRBuilder(CHIRContext()))
+        let module = NewModule(CGFixture("cold_raise_outliner"))
         try (ir = IRBuilder2(module)) {
             let context = ir.GetLLVMContext().raw
             let i64 = unsafe { LLVMInt64TypeInContext(context) }
@@ -1109,7 +1109,7 @@ public class ColdRaiseOutlinerTest {
 
     @TestCase
     public func handlesNonZeroIndexByValAndMixedScalarWithAddrSpace0LiveIns(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
+        let builder = CGFixture("cold_raise_outliner")
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let llvmContext = ir.GetLLVMContext().raw

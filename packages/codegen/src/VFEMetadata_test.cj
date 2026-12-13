@@ -1,6 +1,5 @@
 package cjcj::codegen
 
-import cjcj::chir.*
 import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -9,17 +8,16 @@ import std.unittest.testmacro.*
 class VFEMetadataTest {
     @TestCase
     func nestedInterfacesKeepWildcardAndLaterSiblings(): Unit {
-        let types = CHIRContext()
-        let builder = CHIRBuilder(types)
-        let pair = builder.CreateClassDef("wire", "Pair", "Pair", isClass: false)
-        let triple = builder.CreateClassDef("wire", "Triple", "Triple", isClass: false)
+        let types = CGFixture("wire")
+        let pair = types.CreateClassDef("wire", "Pair", "Pair", isClass: false)
+        let triple = types.CreateClassDef("wire", "Triple", "Triple", isClass: false)
         let t = types.GetGenericTy("T")
-        let inner = types.GetClassTy(pair, ArrayList<Type>([types.GetRefTy(t), types.GetInt64Ty()]))
-        let outer = types.GetClassTy(triple, ArrayList<Type>([types.GetBoolTy(), types.GetRefTy(inner), t]))
+        let inner = types.GetClassTy(pair, ArrayList<ArenaTypeRef>([types.GetRefTy(t), types.GetInt64Ty()]))
+        let outer = types.GetClassTy(triple, ArrayList<ArenaTypeRef>([types.GetBoolTy(), types.GetRefTy(inner), t]))
         pair.SetType(inner)
         triple.SetType(outer)
         try (ctx = LLVMContextHandle.Create()) {
-            let root = UnwindGenericRelateType(ctx, FixtureTypeRef(outer))
+            let root = UnwindGenericRelateType(ctx, outer)
             @Assert(root.size, 4)
             @Expect(LLVMGetMDStringValue(LLVMMetadataToValue(ctx, root[0])), Some("wire:Triple.tt"))
             @Expect(LLVMGetMDStringValue(LLVMMetadataToValue(ctx, root[1])), Some("Bool.ti"))

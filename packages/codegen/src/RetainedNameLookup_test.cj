@@ -4,7 +4,6 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
 import cjcj::option.{GlobalOptions, TripleInfo, OptimizationLevel}
 
 // Name lookups that keep unused globals and functions in EraseUselessGVAndFunctionsImpl:
@@ -13,15 +12,14 @@ import cjcj::option.{GlobalOptions, TripleInfo, OptimizationLevel}
 @Test
 public class RetainedNameLookupTest {
     private func WithModule(body: (CGModule, LLVMModuleHandle) -> Unit): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("retained_name_lookup_test")
+        let context = CGFixture("retained_name_lookup_test")
+        let pkg = context.pkg
         let options = GlobalOptions()
         options.host = TripleInfo()
         options.target = TripleInfo()
         options.optimizationLevel = OptimizationLevel.O2
         let diag = DiagnosticEngine()
-        let pkgContext = TestCodeGenContext(pkg, options, false,
+        let pkgContext = TestCodeGenContext(FrozenPackage(pkg), options, false,
             diag)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
         try {

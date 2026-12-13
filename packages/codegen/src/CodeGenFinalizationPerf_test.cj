@@ -7,8 +7,7 @@ import std.fs.removeIfExists
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
-import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.*
+import cjcj::chir.{ARENA_INVALID_ID, FuncKind}
 import cjcj::option.{GlobalOptions, MaybeUInt64, OptimizationLevel}
 import cjcj::utils.FileUtil
 
@@ -31,10 +30,10 @@ private class SplitStreamFailure <: Exception {}
 @Test
 public class CodeGenFinalizationPerfTest {
     private func PackageContext(options: GlobalOptions, increment!: Bool = false): CGPkgContext {
-        let context = CHIRContext()
-        let pkg = CHIRBuilder(context).CreatePackage("finalization_test")
+        let context = CGFixture("finalization_test")
+        let pkg = context.pkg
         let diag = DiagnosticEngine()
-        return TestCodeGenContext(pkg, options, increment, diag)
+        return TestCodeGenContext(FrozenPackage(pkg), options, increment, diag)
     }
 
     private func AddModule(pkg: CGPkgContext, count!: Int64 = 1, index!: Int64 = 0): CGModule {
@@ -49,21 +48,20 @@ public class CodeGenFinalizationPerfTest {
         try {
             let mod = AddModule(pkg)
             let ctx = mod.GetCGContext()
-            let b = CHIRBuilder(CHIRContext())
-            let _ = b.CreatePackage("finalization_test")
-            let ty = b.context.GetClassTy(b.CreateClassDef("finalization_test", "Receiver"), ArrayList<Type>())
-            let fnTy = b.context.GetFuncTy(ArrayList<Type>(), b.context.GetUnitTy())
+            let b = mod.GetCGContext().declarations
+            let ty = b.GetClassTy(b.CreateClassDef("finalization_test", "Receiver"), ArrayList<ArenaTypeRef>())
+            let fnTy = b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetUnitTy())
             let fn = b.CreateFunction(fnTy, "first")
             let first = mod.GetOrInsertCGFunction(fn)
             let second = mod.GetOrInsertCGFunction(b.CreateFunction(fnTy, "second"))
             // A fresh wrapper over the original LLVM function must hit the same bucket.
-            let alias = CGFunction(first.GetRawFunction(), first.signature, mod.FixtureFunction(fn), mod)
+            let alias = CGFunction(first.GetRawFunction(), first.signature, fn, mod)
             try (ir = IRBuilder2(mod)) {
                 let a = ir.CreateBasicBlockAtEnd(first.GetRawFunction(), "a")
                 let b0 = ir.CreateBasicBlockAtEnd(second.GetRawFunction(), "b")
                 let c = ir.CreateBasicBlockAtEnd(first.GetRawFunction(), "c")
                 let record = { block: LLVMBasicBlockRef, offset: UInt64 =>
-                    VirtualCallInfo4LICM(block, LLVMNullValue(), mod.FixtureType(ty), mod.FixtureType(ty), offset)
+                    VirtualCallInfo4LICM(block, LLVMNullValue(), ty, ty, offset)
                 }
                 @Expect(ctx.GetVirtualCallInfo4LICM(second).size, 0)
                 ctx.AddVirtualCallInfo4LICM(first, record(a, 1u64))
@@ -95,13 +93,14 @@ public class CodeGenFinalizationPerfTest {
         try {
             let module = AddModule(pkg)
             let sub = module.GetCGContext().GetSubCHIRPackage()
-            let b = CHIRBuilder(CHIRContext())
-            let _ = b.CreatePackage("finalization_test")
-            let intTy = b.context.GetInt64Ty()
-            let gv = b.CreateGlobalVar(b.context.GetRefTy(intTy), "debug_global", srcCodeIdentifier: "debug_global")
-            gv.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-            gv.SetInitializer(IntLiteral(intTy, 7u64))
-            sub.AddGlobalVar(module.FixtureGlobal(gv))
+            let b = module.GetCGContext().declarations
+            let intTy = b.GetInt64Ty()
+            let gv = b.CreateGlobalVar(b.GetRefTy(intTy), "debug_global", srcCodeIdentifier: "debug_global")
+            var slot = gv.row
+            slot.initializerKind = 1
+            slot.initializer = b.pkg.typeArena.InternUIntConstant(intTy.id, 7)
+            b.pkg.typeArena.SetGlobal(gv.id, slot)
+            sub.AddGlobalVar(gv)
             EmitGlobalVariableIR(module, sub.chirGVs, sub.splitNum)
             module.FinalizeDebugInfo()
             let ir = module.GetLLVMModule().getOrThrow().PrintToString()
@@ -144,16 +143,14 @@ public class CodeGenFinalizationPerfTest {
             AddLinkageTypeMetadata(decl, LLVMLinkage.Private, true)
             let slot = GetOrInsertCodeGenGlobal(consumer, "use_shared", unsafe { LLVMTypeOf(decl) })
             unsafe { LLVMSetInitializer(slot, decl) }
-            let b = CHIRBuilder(CHIRContext())
-            let _ = b.CreatePackage("finalization_test")
-            let fTy = b.context.GetFuncTy(ArrayList<Type>(), b.context.GetUnitTy())
+            let b = pkg.arenaDeclarations
+            let fTy = b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetUnitTy())
             // String materialization takes the address of the ordinary package initializer.
             let initializer = b.CreateFunction(fTy, "package_init", packageName: "finalization_test")
             initializer.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-            initializer.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-            initializer.SetType(b.context.GetFuncTy(ArrayList<Type>(), b.context.GetVoidTy()))
+            initializer.SetType(b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetVoidTy()))
             let types = pkg.arenaDeclarations.pkg.typeArena
-            types.SetPackageInitFuncIds(types.ImportFunctionDecl(initializer), ARENA_INVALID_ID)
+            types.SetPackageInitFuncIds(initializer.id, ARENA_INVALID_ID)
             for ((i, mod) in [owner, consumer].enumerate()) {
                 let dead = GetOrInsertCodeGenGlobal(mod, "dead_${i}",
                     unsafe { LLVMInt8TypeInContext(mod.GetLLVMContext().raw) })
@@ -345,12 +342,11 @@ public class CodeGenFinalizationPerfTest {
         try {
             let mod = AddModule(pkg)
             let controlMod = AddModule(controlPkg)
-            let b = CHIRBuilder(CHIRContext())
-            let _ = b.CreatePackage("finalization_test")
-            let intTy = b.context.GetInt64Ty()
-            mod.GetCGContext().AddCodeGenAddedFuncsOrVars(mod.FixtureType(intTy), "added_ti_symbol")
+            let b = mod.GetCGContext().declarations
+            let intTy = b.GetInt64Ty()
+            mod.GetCGContext().AddCodeGenAddedFuncsOrVars(intTy, "added_ti_symbol")
             mod.GetCGContext().RegisterStaticGIName("static_gi_symbol")
-            controlMod.GetCGContext().AddCodeGenAddedFuncsOrVars(mod.FixtureType(intTy), "added_ti_symbol")
+            controlMod.GetCGContext().AddCodeGenAddedFuncsOrVars(intTy, "added_ti_symbol")
             controlMod.GetCGContext().RegisterStaticGIName("static_gi_symbol")
 
             // Non-incremental GenIncremental skips building and erasing incremental metadata.
@@ -380,31 +376,25 @@ public class CodeGenFinalizationPerfTest {
     }
 
     private func BuildParallelSplitFixture(serial: Bool): (ArrayList<ArrayList<String>>, ArrayList<ArrayList<String>>) {
-        let context = CHIRContext()
-        let b = CHIRBuilder(context)
-        let pkg = b.CreatePackage("parallel_split_fixture")
-        let intTy = b.context.GetInt64Ty()
-        let fnTy = b.context.GetFuncTy(ArrayList<Type>(), intTy)
-        let funcs = ArrayList<Function>(80)
+        let context = CGFixture("parallel_split_fixture")
+        let pkg = context.pkg
+        let intTy = context.GetInt64Ty()
+        let fnTy = context.GetFuncTy(ArrayList<ArenaTypeRef>(), intTy)
+        let funcs = ArrayList<ArenaFunction>(80)
         for (i in 0..80) {
-            let fn = b.CreateFunction(fnTy, "fn_${i}", packageName: "parallel_split_fixture")
-            fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-            let bg = FixtureGroup(b, fn)
-            let entry = bg.Block()
-            bg.SetEntryBlock(entry)
-            pkg.AddGlobalFunc(fn)
+            let fn = context.CreateFunction(fnTy, "fn_${i}", packageName: "parallel_split_fixture")
+            CGGroup(fn).Block()
             funcs.add(fn)
         }
         // Build a deterministic call graph with direct calls and a loop call.
         for (i in 0..80) {
             let fn = funcs[i]
-            let entry = FixtureEntry(pkg, fn)
-            let retSlot = entry.Allocate(b.context.GetRefTy(intTy), intTy)
-            let retVal = retSlot
-            retVal.ReturnSlot()
+            let entry = CGGroup(fn).Entry()
+            let retSlot = entry.Allocate(context.GetRefTy(intTy), intTy)
+            retSlot.ReturnSlot()
             let next = funcs[(i + 1) % 80]
             let call = entry.Apply(intTy, next)
-            entry.Store(call, retVal)
+            entry.Store(call, retSlot)
             entry.Exit()
         }
         let opts = GlobalOptions()
@@ -413,7 +403,7 @@ public class CodeGenFinalizationPerfTest {
         opts.disableCodegenConcurrency = serial
         opts.optimizationLevel = OptimizationLevel.O2
         let diag = DiagnosticEngine()
-        let cgPkgCtx = TestCodeGenContext(pkg, opts, false, diag)
+        let cgPkgCtx = TestCodeGenContext(FrozenPackage(pkg), opts, false, diag)
         try {
             let splitter = CHIRSplitter(cgPkgCtx)
             let parts = splitter.SplitCHIRPackage()

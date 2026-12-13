@@ -4,7 +4,6 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
 import cjcj::option.{GlobalOptions, TripleInfo}
 
 // Exercise the real call emitter for Ref<Tuple>, complementing the public
@@ -12,28 +11,27 @@ import cjcj::option.{GlobalOptions, TripleInfo}
 @Test
 public class AggregateArgumentOwnerTest {
     private func CheckTupleCall(trackOwner: Bool, copyValue!: Bool = false): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("tuple_owner_test")
+        let context = CGFixture("tuple_owner_test")
+        let pkg = context.pkg
         let options = GlobalOptions()
         options.host = TripleInfo()
         options.target = TripleInfo()
         let diag = DiagnosticEngine()
-        let pkgContext = TestCodeGenContext(pkg, options, false,
+        let pkgContext = TestCodeGenContext(FrozenPackage(pkg), options, false,
             diag)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
         try {
-            let tuple = context.GetTupleTy(ArrayList<Type>([context.GetInt64Ty(), context.GetInt64Ty()]))
+            let tuple = context.GetTupleTy(ArrayList<ArenaTypeRef>([context.GetInt64Ty(), context.GetInt64Ty()]))
             let reference = context.GetRefTy(tuple)
-            let chirFunctionType = context.GetFuncTy(ArrayList<Type>([reference]), context.GetInt64Ty())
+            let chirFunctionType = context.GetFuncTy(ArrayList<ArenaTypeRef>([reference]), context.GetInt64Ty())
             let functionType = module.BuildCallSignature(chirFunctionType)
             @Assert(functionType.HasBasePtr())
             @Expect(functionType.GetStructParamNeedsBasePtrIndices()[0], 1i64)
-            @Expect(functionType.GetParamTypeId(0), module.ArenaTypeId(reference))
+            @Expect(functionType.GetParamTypeId(0), reference.id)
             let caller = module.GetOrInsertFunction("caller", functionType.LLVMType())
             let destination = if (copyValue) {
-                let dynamicTuple = context.GetTupleTy(ArrayList<Type>([context.GetGenericTy("T"), context.GetInt64Ty()]))
-                let dynamicFunction = context.GetFuncTy(ArrayList<Type>([context.GetRefTy(dynamicTuple)]), context.GetInt64Ty())
+                let dynamicTuple = context.GetTupleTy(ArrayList<ArenaTypeRef>([context.GetGenericTy("T"), context.GetInt64Ty()]))
+                let dynamicFunction = context.GetFuncTy(ArrayList<ArenaTypeRef>([context.GetRefTy(dynamicTuple)]), context.GetInt64Ty())
                 module.BuildCallSignature(dynamicFunction)
             } else { functionType }
             let callee = module.GetOrInsertFunction("callee", destination.LLVMType())

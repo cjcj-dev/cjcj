@@ -1,7 +1,7 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
+import cjcj::chir.{ARENA_INVALID_ID, ChirArenaPackage, ChirArenaWirePackage}
 import cjcj::chir.opt.ArenaClosureConversion
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, TripleInfo}
@@ -15,57 +15,53 @@ import std.unittest.testmacro.*
 @Test
 class ArenaEmitFunctionIRTest {
     private func BuildSharedExitFixture(): ChirArenaWirePackage {
-        let c = CHIRContext()
-        let b = CHIRBuilder(c)
-        let pkg = b.CreatePackage("test.cc")
+        let c = CGFixture("test.cc")
+        let pkg = c.pkg
         let intType = c.GetInt64Ty()
         let unit = c.GetUnitTy()
-        let callback = c.GetFuncTy(ArrayList<Type>(), unit)
-        let host = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), intType), "_C4host", packageName: "test.cc")
-        let root = FixtureGroup(b, host)
+        let callback = c.GetFuncTy(ArrayList<ArenaTypeRef>(), unit)
+        let host = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>(), intType), "_C4host", packageName: "test.cc")
+        let root = CGGroup(host)
         let entry = root.Block()
         let normal = root.Block()
         let exceptional = root.Block()
         let shared = root.Block()
-        exceptional.SetExceptions(ArrayList<ClassType>())
+        exceptional.LandingPad()
 
         let callbacks = entry.Allocate(c.GetRefTy(callback), callback)
         let allocation = entry.TryAllocate(c.GetRefTy(intType), intType, normal, exceptional)
-        let ret = allocation
-        let callbackSlot = callbacks
-        ret.ReturnSlot()
+        allocation.ReturnSlot()
 
-        let seven = normal.Constant(intType, IntLiteral(intType, 7u64))
-        normal.Store(seven, ret)
+        let seven = normal.Constant(intType, 7u64)
+        normal.Store(seven, allocation)
         for ((parent, name) in [(normal, "_CLwriteReturnSlot"), (exceptional, "_CLnoop")]) {
-            let body = FixtureGroup(b, host)
-            let lambda = parent.Lambda(body, callback, callback, identifier: name, srcCodeIdentifier: name)
+            let body = CGGroup(host, nested: true)
+            let lambda = parent.Lambda(body, callback, name: name, source: name)
             let child = body.Block()
             if (parent.id == normal.id) {
-                let nine = child.Constant(intType, IntLiteral(intType, 9u64))
-                child.Store(nine, ret)
+                let nine = child.Constant(intType, 9u64)
+                child.Store(nine, allocation)
             }
             child.Exit()
-            parent.Store(lambda, callbackSlot)
+            parent.Store(lambda, callbacks)
             parent.Jump(shared)
         }
-        let selected = shared.Load(callback, callbackSlot)
+        let selected = shared.Load(callback, callbacks)
         shared.Apply(unit, selected)
         shared.Exit()
 
-        let literalInit = b.CreateFunction(callback, "_C11literalInit", packageName: "test.cc")
-        let initBody = FixtureGroup(b, literalInit)
+        let literalInit = c.CreateFunction(callback, "_C11literalInit", packageName: "test.cc")
+        let initBody = CGGroup(literalInit)
         let initEntry = initBody.Block()
         initEntry.Exit()
-        pkg.SetPackageLiteralInitFunc(literalInit)
-        let arena = FixturePackage(pkg, freeze: true, metadata: false)
+        pkg.typeArena.SetPackageInitFuncIds(ARENA_INVALID_ID, literalInit.id)
+        let arena = FrozenPackage(pkg)
         ArenaClosureConversion.RunOnPackage(arena)
         return arena.ToWirePackage()
     }
 
     @TestCase
     func sharedExitReturnBoxPassesLLVMVerifier(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
         // The delivery runner can supply the same converted package exercised by BCHIR.
         let arena = if (let Some(fixture) <- getVariable("CJCJ_CHIR_NATIVE_TEST_FIXTURE")) {
             ChirArenaPackage.BuildFromWirePackage(ChirArenaDeserializer.Deserialize(fixture))
@@ -75,20 +71,19 @@ class ArenaEmitFunctionIRTest {
                 ChirArenaDeserializer.DeserializePackage(buffer.GetBufferPointer(), buffer.size)
             } finally { buffer.close() }
         }
-        let pkg = ChirArenaDeserializer.ProjectPluginDeclarations(arena, builder)
-        let functions = pkg.GetGlobalFunctionsRef().filter({ fn => arena.FindFunctionId(fn).isSome() })
+        let functions = ArenaCGDeclarations(arena).GetGlobalFunctions().filter({ fn => fn.row.defined })
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         options.optimizationLevel = OptimizationLevel.O0
         let diag = DiagnosticEngine()
-        let context = TestCodeGenContext(pkg, options, false, diag, arenaPackage: Some(arena))
+        let context = TestCodeGenContext(FrozenPackage(arena), options, false, diag)
         let part = SubCHIRPackage(1)
-        for (fn in functions) { part.AddFunction(context.arenaDeclarations.FixtureFunction(fn)) }
+        for (fn in functions) { part.AddFunction(fn) }
         let module = CGModule(part, context)
         try {
             for (fn in functions) {
-                let id = arena.FindFunctionId(fn).getOrThrow()
+                let id = fn.id
                 @Expect(arena.HasBody(id))
                 EmitFunctionIR(module, fn)
                 @Assert(!arena.HasBody(id))

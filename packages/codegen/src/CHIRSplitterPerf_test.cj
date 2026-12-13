@@ -2,39 +2,30 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.*
+import cjcj::chir.{Attribute, ChirArenaPackage}
 import cjcj::option.{ArchType, GlobalOptions, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
 import std.collection.{ArrayList, HashSet}
 import std.unittest.*
 import std.unittest.testmacro.*
 
 private class SplitterPerfFixture {
-    let c = CHIRContext()
-    let b: CHIRBuilder
-    let pkg: Package
+    let c = CGFixture("splitter_perf")
+    prop pkg: ChirArenaPackage { get() { c.pkg } }
 
-    init() {
-        b = CHIRBuilder(c)
-        pkg = b.CreatePackage("splitter_perf")
-    }
-
-    func FunctionBody(name: String, padding: Int64): (Function, FixtureBlock) {
-        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy()), name, packageName: pkg.GetName())
-        fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-        let group = FixtureGroup(b, fn)
+    func FunctionBody(name: String, padding: Int64): (ArenaFunction, CGBlock) {
+        let fn = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>(), c.GetUnitTy()), name, packageName: pkg.name)
+        let group = CGGroup(fn)
         let block = group.Block()
-        group.SetEntryBlock(block)
         let ty = c.GetInt64Ty()
         for (i in 0..padding) {
-            block.Constant(ty, IntLiteral(i))
+            block.Constant(ty, UInt64(i))
         }
         return (fn, block)
     }
 
-    func Exit(block: FixtureBlock): Unit { block.Exit() }
+    func Exit(block: CGBlock): Unit { block.Exit() }
 
-    func Split(jobs: UInt64, adaptive!: Bool = true,
-        arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<SubCHIRPackage> {
+    func Split(jobs: UInt64, adaptive!: Bool = true): ArrayList<SubCHIRPackage> {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
@@ -43,12 +34,11 @@ private class SplitterPerfFixture {
         options.jobs = MaybeUInt64(jobs)
         options.adaptiveOptimizedAPC = adaptive
         if (!adaptive) { options.aggressiveParallelCompile = MaybeUInt64(jobs) }
-        return SplitWithOptions(options, arenaPackage: arenaPackage)
+        return SplitWithOptions(options)
     }
 
-    func SplitWithOptions(options: GlobalOptions,
-        arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<SubCHIRPackage> {
-        let ctx = TestCodeGenContext(pkg, options, false, DiagnosticEngine(), arenaPackage: arenaPackage)
+    func SplitWithOptions(options: GlobalOptions): ArrayList<SubCHIRPackage> {
+        let ctx = TestCodeGenContext(FrozenPackage(pkg), options, false, DiagnosticEngine())
         try {
             return CHIRSplitter(ctx).SplitCHIRPackage()
         } finally { ctx.Clear() }
@@ -122,29 +112,30 @@ class CHIRSplitterPerfTest {
         f.Exit(block)
         @Expect(f.Split(1)[0].exprNumInChirFuncs, 3)
 
-        let arena = FixturePackage(f.pkg, metadata: false)
-        let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+        let arena = f.pkg
+        let body = arena.GetBody(fn.id).getOrThrow()
         let entry = body.ReadGroup(body.RootGroup()).entry
         let deleted = body.ReadBlock(entry).firstExpr
+        body.Unfreeze()
         body.RemoveExpr(deleted)
         body.Freeze(verify: true)
         @Assert(body.ExprCount(), 3u32)
         @Assert(body.IsDeleted(deleted), true)
 
-        let parts = f.Split(1, arenaPackage: Some(arena))
+        let parts = f.Split(1)
         @Assert(parts.size, 1)
         @Expect(parts[0].exprNumInChirFuncs, 2)
     }
 
     private func CheckGenericParentImport(closed: Bool): Unit {
         let f = SplitterPerfFixture()
-        let def = f.b.CreateClassDef(f.pkg.GetName(), "Container")
+        let def = f.c.CreateClassDef(f.pkg.name, "Container")
         let element = f.c.GetGenericTy("Element")
         def.AddGenericTypeParam(element)
-        let arg: Type = if (closed) { f.c.GetInt64Ty() } else { element }
-        def.SetType(f.c.GetClassTy(def, ArrayList<Type>([arg])))
+        let arg: ArenaTypeRef = if (closed) { f.c.GetInt64Ty() } else { element }
+        def.SetType(f.c.GetClassTy(def, ArrayList<ArenaTypeRef>([arg])))
         let (method, methodEntry) = f.FunctionBody("method", 2)
-        method.SetOuterDeclaredOrExtendedDef(def)
+        method.SetOwner(def)
         method.EnableAttr(Attribute.STATIC)
         method.EnableAttr(Attribute.GENERIC_INSTANTIATED)
         method.SetLinkTypeInfo(BasicLinkage.INTERNAL)
@@ -179,13 +170,9 @@ class CHIRSplitterPerfTest {
         let (specialized, specializedEntry) = f.FunctionBody("specialized", 2)
         specialized.SetRawMangledName("shared")
         f.Exit(specializedEntry)
-        let signature = canonical.GetFuncType().getOrThrow()
-        let matching = f.b.CreateFunction(signature, "specialized", rawMangledName: "shared", packageName: f.pkg.GetName())
-        let missing = f.b.CreateFunction(signature, "missing", rawMangledName: "shared", packageName: f.pkg.GetName())
-        matching.EnableAttr(Attribute.IMPORTED)
-        missing.EnableAttr(Attribute.IMPORTED)
-
-        let callers = ArrayList<Function>()
+        let matching = canonical.Alias("specialized")
+        let missing = canonical.Alias("missing")
+        let callers = ArrayList<ArenaFunction>()
         for (i in 0..2) {
             let (caller, block) = f.FunctionBody("alias_caller_${i}", 300)
             callers.add(caller)
@@ -194,11 +181,11 @@ class CHIRSplitterPerfTest {
             f.Exit(block)
         }
 
-        let arena = FixturePackage(f.pkg, freeze: true, metadata: false)
+        let arena = FrozenPackage(f.pkg)
         let types = arena.typeArena
-        let canonicalId = arena.FindFunctionId(canonical).getOrThrow()
-        @Assert(arena.FindFunctionId(specialized).getOrThrow() != canonicalId)
-        let body = arena.GetBody(arena.FindFunctionId(callers[0]).getOrThrow()).getOrThrow()
+        let canonicalId = canonical.id
+        @Assert(specialized.id != canonicalId)
+        let body = arena.GetBody(callers[0].id).getOrThrow()
         let entry = body.ReadGroup(body.RootGroup()).entry
         var expr = body.ReadBlock(entry).firstExpr
         for (_ in 0..300) { expr = body.ReadLink(expr).next }
@@ -210,7 +197,7 @@ class CHIRSplitterPerfTest {
             expr = body.ReadLink(expr).next
         }
 
-        let parts = f.Split(2, adaptive: false, arenaPackage: Some(arena))
+        let parts = f.Split(2, adaptive: false)
         @Assert(parts.size, 2)
         for (part in parts) {
             @Assert(part.OwnsFunction(callers[0]) != part.OwnsFunction(callers[1]))

@@ -4,7 +4,6 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.*
 import cjcj::option.{GlobalOptions, TripleInfo, OptimizationLevel}
 
 // Metadata link-name lookup used to keep globals in EraseUselessGVAndFunctionsImpl.
@@ -12,15 +11,14 @@ import cjcj::option.{GlobalOptions, TripleInfo, OptimizationLevel}
 @Test
 public class MetadataLinkNameLookupTest {
     private func WithModule(nulEntry: Bool, body: (CGModule, LLVMModuleHandle) -> Unit): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("metadata_lookup_test")
+        let context = CGFixture("metadata_lookup_test")
+        let pkg = context.pkg
         let options = GlobalOptions()
         options.host = TripleInfo()
         options.target = TripleInfo()
         options.optimizationLevel = OptimizationLevel.O2
         let diag = DiagnosticEngine()
-        let pkgContext = TestCodeGenContext(pkg, options, false,
+        let pkgContext = TestCodeGenContext(FrozenPackage(pkg), options, false,
             diag)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
         try {
