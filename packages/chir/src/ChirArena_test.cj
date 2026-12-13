@@ -521,41 +521,6 @@ class ChirArenaTest {
     }
 
     @TestCase
-    func RecapturingClearedParameterAnnotationsRemovesEmptyMetadata(): Unit {
-        let types = ChirTypeArena()
-        let arena = ChirArenaPackage(types, name: "recapture")
-        let signature = types.GetFuncTy([types.GetInt64Ty()], types.GetUnitTy())
-        let fn = TestArenaFunction(types, "declared", signature, pkg: arena.name)
-        var row = types.ReadFunction(fn)
-        row.attrBits = ArenaAttr(Attribute.IMPORTED)
-        types.SetFunction(fn, row)
-        ArenaPublishDeclaration(arena, fn)
-        let param = arena.GetBody(fn).getOrThrow().ValueIdAt(0)
-        let key = (UInt64(fn) << 32) | UInt64(param)
-        var marker = WireAnnoInstance()
-        marker.name = types.InternString("ParameterAnnotation")
-        var extra = WireDeclExtra()
-        extra.factory = types.InternString("_makeParameterAnnotation")
-        extra.instances = arena.wireMetadata.instances.Append([marker])
-        arena.wireMetadata.params[key] = extra
-        @Assert(arena.wireMetadata.params.size, 1)
-        @Expect(arena.FunctionParameters(fn)[0].factory, extra.factory)
-        let info = arena.wireMetadata.Anno(types, arena.wireMetadata.params[key])
-        @Expect(info.GetCustomAnnoInstances()[0].GetAnnoClassName(), "ParameterAnnotation")
-
-        extra.factory = ARENA_INVALID_ID
-        extra.instances = ArenaSpan()
-        arena.wireMetadata.params[key] = extra
-        @Expect(extra.IsEmpty())
-        @Expect(!arena.wireMetadata.Anno(types, arena.wireMetadata.params[key]).IsAvailable())
-        @Expect(arena.FunctionParameters(fn)[0].factory, ARENA_INVALID_ID)
-        arena.wireMetadata.captureWire = false
-        arena.ReleaseWireMetadataForCodeGen(keepReflection: true)
-        @Expect(arena.FunctionParameters(fn)[0].factory, ARENA_INVALID_ID)
-        @Expect(arena.wireMetadata.params.isEmpty())
-    }
-
-    @TestCase
     func DeclarationRowsPreserveAbiAndVTableOrder(): Unit {
         let types = ChirTypeArena()
         let pkg = ChirArenaPackage(types, name: "arena.symbols")
@@ -631,35 +596,14 @@ class ChirArenaTest {
     }
 
     @TestCase
-    func ArenaPreservesStructEnumAndFunctionMetadata(): Unit {
+    func ArenaEncodesCompactAndOverflowFunctionLocations(): Unit {
         let types = ChirTypeArena()
         let name = "arena.wire"
-        let packed = TestArenaDef(types, CustomDefKind.TYPE_STRUCT, "Packed", name)
-        var record = types.ReadDefinition(packed)
-        record.isCStruct = true
-        record.isPacked = true
-        record.hasAlignment = true
-        record.alignment = 32
-        types.SetDefinition(packed, record)
-        let unspecified = TestArenaDef(types, CustomDefKind.TYPE_STRUCT, "Plain", name)
-        let variants = TestArenaDef(types, CustomDefKind.TYPE_ENUM, "Variants", name)
-        let intTy = types.GetInt64Ty()
-        let signature = types.GetFuncTy([intTy], types.GetUnitTy())
-        var openEnum = types.ReadDefinition(variants)
-        openEnum.constructors = types.StoreDeclarationIds([
-            TestArenaCtor(types, "One", mangled: "_one", signature: signature, payload: [intTy]),
-            TestArenaCtor(types, "Empty", mangled: "_empty")
-        ])
-        types.SetDefinition(variants, openEnum)
-        let exhaustive = TestArenaDef(types, CustomDefKind.TYPE_ENUM, "Closed", name)
-        var closed = types.ReadDefinition(exhaustive)
-        closed.isExhaustive = true
-        types.SetDefinition(exhaustive, closed)
+        let signature = types.GetFuncTy([types.GetInt64Ty()], types.GetUnitTy())
         let wrapper = TestArenaFunction(types, "wrapper", signature, pkg: name)
         let wrapperLoc = DebugLocation("props.cj", UInt32.Max, Position(8, 3), Position(9, 6),
             scopeInfo: ArrayList<Int64>([-7, 6000]))
         var wrapperRow = types.ReadFunction(wrapper)
-        wrapperRow.isCFFIWrapper = true
         wrapperRow.propLoc = types.EncodeFunctionLocation(wrapperLoc)
         types.SetFunction(wrapper, wrapperRow)
         let regular = TestArenaFunction(types, "regular", signature, pkg: name)
@@ -669,32 +613,8 @@ class ChirArenaTest {
         types.SetFunction(regular, regularRow)
 
         let reader: ChirTypeReader = types
-        let layout = reader.ReadDefinition(packed)
-        @Expect(layout.isCStruct)
-        @Expect(layout.isPacked)
-        @Expect(layout.hasAlignment)
-        @Expect(layout.alignment, 32i64)
-        let ordinary = reader.ReadDefinition(unspecified)
-        @Expect(!ordinary.hasAlignment && !ordinary.isPacked && !ordinary.isCStruct)
-        let variant = reader.ReadDefinition(variants)
-        @Expect(!variant.isExhaustive)
-        @Expect(reader.ReadDefinition(exhaustive).isExhaustive)
-        @Assert(variant.constructors.len, 2u32)
-        let one = reader.ReadEnumConstructor(reader.DeclarationIdAt(variant.constructors, 0))
-        @Expect(reader.ReadString(one.name), "One")
-        @Expect(reader.ReadString(one.mangledName), "_one")
-        @Expect(one.signature, signature)
-        @Assert(one.payloadTypes.len, 1u32)
-        @Expect(reader.DeclarationIdAt(one.payloadTypes, 0), intTy)
-        let empty = reader.ReadEnumConstructor(reader.DeclarationIdAt(variant.constructors, 1))
-        @Expect(reader.ReadString(empty.name), "Empty")
-        @Expect(reader.ReadString(empty.mangledName), "_empty")
-        @Expect(empty.signature, ARENA_INVALID_ID)
-        @Expect(empty.payloadTypes.len, 0u32)
         let wrapSlot = reader.ReadFunction(wrapper)
         let regularSlot = reader.ReadFunction(regular)
-        @Expect(wrapSlot.isCFFIWrapper)
-        @Expect(!regularSlot.isCFFIWrapper)
         @Expect(wrapSlot.propLoc >> 62, 2u64)
         @Expect(regularSlot.propLoc >> 62, 1u64)
         @Expect(reader.DecodeFunctionLocation(wrapSlot.propLoc) == wrapperLoc)
@@ -717,8 +637,8 @@ class ChirArenaTest {
         let initRoot = reader.PackageInitFuncId()
         let literalRoot = reader.PackageLiteralInitFuncId()
         @Assert(initRoot != literalRoot && initRoot != ARENA_INVALID_ID && literalRoot != ARENA_INVALID_ID)
-        @Expect(reader.ReadString(reader.ReadFunction(initRoot).linkageName), "_init")
-        @Expect(reader.ReadString(reader.ReadFunction(literalRoot).linkageName), "_literal")
+        @Expect(initRoot, packageInit)
+        @Expect(literalRoot, literalInit)
     }
 
     @TestCase

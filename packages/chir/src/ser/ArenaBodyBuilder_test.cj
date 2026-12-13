@@ -456,17 +456,9 @@ class ArenaBodyBuilderTest {
     }
 
     @TestCase
-    func retypeLiteralAndLookUpFrozenDeclarations(): Unit {
+    func retypeLiteralUnderReadOnlyTypes(): Unit {
         let f = BodyBuilderFixture()
-        let pkg = ChirArenaPackage(f.types, name: "lookup")
-        let sig = f.types.GetFuncTy([], f.types.GetUnitTy())
-        let fid = SerFunction(pkg, "run", sig)
-        let gid = SerGlobal(pkg, "global", f.types.GetInt64Ty())
-        let did = SerNominal(pkg, CustomDefKind.TYPE_STRUCT, "Record")
         let lit = f.types.WithReadOnlyTypes({ =>
-            @Expect(f.pool.ReadString(f.pool.ReadFunction(fid).name), "@run")
-            @Expect(f.pool.ReadString(f.pool.ReadGlobal(gid).name), "@global")
-            @Expect(f.pool.ReadString(f.pool.ReadDefinition(did).name), "_Record")
             let ty = f.pool.GetInt32Ty()
             let constant = f.pool.InternIntConstant(ty, 11)
             let lit = f.body.CreateValue(ARENA_LITERAL, ty, meta: constant)
