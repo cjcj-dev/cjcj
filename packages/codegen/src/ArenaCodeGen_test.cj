@@ -1370,6 +1370,36 @@ public class ArenaCodeGenTest {
     }
 
     @TestCase
+    public func coalescedDefinitionPreservesEarlierImportGenerics(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        b.CreatePackage(fixtureName)
+        let param = b.context.GetInt64Ty()
+        let ty = b.context.GetFuncTy(ArrayList<Type>([param]), b.context.GetUnitTy())
+        let aliasT = GenericType("AliasT")
+        let alias = b.CreateFunction(ty, "alias", rawMangledName: "shared", packageName: "dep",
+            genericTypeParams: ArrayList<GenericType>([aliasT]))
+        alias.EnableAttr(Attribute.IMPORTED)
+        b.CreateParameter(param, FixtureLocation(1), alias)
+        let types = ChirTypeArena()
+        let id = types.ImportFunctionDecl(alias)
+        let original = types.ReadFunction(id)
+        @Assert(!original.defined)
+
+        let definition = b.CreateFunction(ty, "definition", rawMangledName: "shared", packageName: "dep",
+            genericTypeParams: ArrayList<GenericType>([GenericType("T"), GenericType("U")]))
+        definition.EnableAttr(Attribute.IMPORTED)
+        b.CreateParameter(param, FixtureLocation(2), definition)
+        FixtureBody(b, definition).Entry().Exit()
+        @Assert(types.ImportFunctionDecl(definition), id)
+        let current = types.ReadFunction(id)
+        @Assert(current.defined && current.name != original.name)
+        @Expect(types.FunctionGenericParams(id, current.name).len, 2u32)
+        let preserved = types.FunctionGenericParams(id, original.name)
+        @Assert(preserved.len, 1u32)
+        @Expect(types.DeclarationIdAt(preserved, 0), types.BoundType(aliasT).getOrThrow())
+    }
+
+    @TestCase
     public func releasedArenaDefinitionRetainsDefinitionAttributes(): Unit {
         let b = CHIRBuilder(CHIRContext())
         let c = b.context

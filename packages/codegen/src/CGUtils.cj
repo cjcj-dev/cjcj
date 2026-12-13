@@ -380,22 +380,6 @@ public func GetUIntMax(irBuilder: IRBuilder2, ty: ArenaTypeRef): UInt64 {
     }
 }
 
-public func IsGetElementRefOfClass(expr: ArenaExpr, builder: ArenaCGDeclarations): Bool {
-    if (expr.Kind() != ExprKind.GET_ELEMENT_REF) {
-        return false
-    }
-    let getElementRef = expr
-    var baseType = getElementRef.Operand(0).GetType().getOrThrow().GetTypeArgs()[0]
-    let path = getElementRef.IndexPath()
-    CJC_ASSERT(!path.isEmpty())
-    var index: Int64 = 0
-    while (index < path.size - 1) {
-        baseType = builder.TypeAt(ArenaGetInstMemberTypeByPath(builder.interner, baseType.id, [path[index]]))
-        index++
-    }
-    return baseType.IsClass()
-}
-
 private func GetGenericArgsFromCHIRTypeHelper(chirTy: ArenaTypeRef, path: ArrayList<Int64>,
     result: ArrayList<GenericTypeAndPath>): Unit {
     let baseType = DeRef(chirTy)

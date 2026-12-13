@@ -949,6 +949,8 @@ public class ChirTypeArena <: ChirTypeInterner {
     }
 
     private func FillFunctionDecl(fn: Function, id: FuncId, signature: ChirTypeId, defined: Bool): Unit {
+        let prevName = funcs[id].name
+        let prevGenerics = funcs[id].genericParams
         var row = FuncSlot()
         row.owner = funcs[id].owner
         row.defined = defined
@@ -960,6 +962,9 @@ public class ChirTypeArena <: ChirTypeInterner {
         row.attrHigh = attrs.GetHiAttrs()
         if (let Some(sig) <- fn.GetOverrideSrcFuncType()) { row.sourceSignature = ImportTypeLocked(sig) }
         row.name = strings.Intern(fn.GetIdentifier())
+        if (prevName != ARENA_INVALID_ID && prevName != row.name) {
+            aliasGenerics[(UInt64(id) << 32) | UInt64(prevName)] = prevGenerics
+        }
         row.sourceName = strings.Intern(fn.GetSrcCodeIdentifier())
         row.linkageName = strings.Intern(fn.GetRawMangledName())
         row.packageName = strings.Intern(fn.GetPackageName())
