@@ -4,7 +4,7 @@ import cjcj::ast.Package as ASTPackage
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.{ArenaPhase5BWirePackage, FixtureGroup, FixturePackage, CHIRBuilder, ChirArenaPackage,
     ChirArenaVerifier, ChirArenaWirePackage, ChirFuncArena, ChirTypeArena, DebugLocation, ExprKind, ExtendDef,
-    ToCHIRPhase, ToCHIRPhaseIndex}
+    FuncSlot, ToCHIRPhase, ToCHIRPhaseIndex}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.Linkage as ChirLinkage
@@ -61,7 +61,21 @@ private class EditPluginPackage <: MetaTransform<ChirArenaPackage> {
         types.SetFunction(pkg.initFunc, fn)
         let id = pkg.globals[0]
         var global = types.ReadGlobal(id)
-        global.initializer = pkg.initFunc
+        // Replace the initializer through the body directory alone.
+        pkg.DetachBody(global.initializer)
+        var added = FuncSlot()
+        added.name = types.strings.Intern("@pluginInit")
+        added.signature = fn.signature
+        added.packageName = fn.packageName
+        let newId = types.AddFunction(added)
+        let initializer = ChirFuncArena(types, functionId: newId)
+        let group = initializer.CreateGroup()
+        initializer.SetRootGroup(group)
+        let block = initializer.CreateBlock(group)
+        initializer.SetGroupEntry(group, block)
+        initializer.AppendExpr(block, ExprKind.EXIT, [])
+        pkg.AddFunctionBody(newId, initializer)
+        global.initializer = newId
         types.SetGlobal(id, global)
 
         let body = pkg.GetBody(pkg.initFunc).getOrThrow()
@@ -177,8 +191,16 @@ class ExecutePluginTest {
                 let updated = data.GetArenaPackage().getOrThrow()
                 let initFn = cold.GetPackageInitFunc().getOrThrow()
                 @Expect(initFn.GetSrcCodeIdentifier(), "editedInit")
-                @Expect(refEq(cold.GetGlobalVarsRef()[0].GetInitFunc().getOrThrow(), initFn))
-                @Expect(updated.initFuncsForConstVar.toArray(), [updated.initFunc])
+                let pluginInit = cold.TryGetGlobalFunc("@pluginInit").getOrThrow()
+                let newId = updated.typeArena.BoundFunction(pluginInit).getOrThrow()
+                @Expect(updated.GetBody(newId).isSome())
+                @Expect(updated.typeArena.ReadFunction(newId).defined)
+                @Expect(refEq(cold.GetGlobalVarsRef()[0].GetInitFunc().getOrThrow(), pluginInit))
+                @Expect(updated.initFuncsForConstVar.toArray(), [newId])
+                let detached = cold.TryGetGlobalFunc(oldInit.GetIdentifier()).getOrThrow()
+                let oldId = updated.typeArena.BoundFunction(detached).getOrThrow()
+                @Expect(updated.GetBody(oldId).isNone())
+                @Expect(!updated.typeArena.ReadFunction(oldId).defined)
                 let body = updated.GetBody(updated.initFunc).getOrThrow()
                 let block = body.ReadGroup(body.RootGroup()).entry
                 let key = (UInt64(updated.initFunc) << 32) | UInt64(block)

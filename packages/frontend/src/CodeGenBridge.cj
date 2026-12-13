@@ -365,7 +365,13 @@ class ToCHIR {
                         }
                         // Package transforms may add, replace or detach bodies.
                         for (id in 0..updated.FunctionCount()) {
-                            if (let Some(body) <- updated.GetBody(id)) { body.Freeze(verify: true) }
+                            let body = updated.GetBody(id)
+                            if (let Some(live) <- body) { live.Freeze(verify: true) }
+                            var row = updated.typeArena.ReadFunction(id)
+                            if (row.defined != body.isSome()) {
+                                row.defined = body.isSome()
+                                updated.typeArena.SetFunction(id, row)
+                            }
                         }
                         RebindArenaPipelineMetadata(arena, updated, declarations)
                     })
