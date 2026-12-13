@@ -130,24 +130,71 @@ class CjoDeclWriterTest {
         CheckInlineConstructor(Position(7, 1, 1), 0u32, 1u32)
     }
 
-    private func CheckInlineConstructor(ctorBegin: Position, ctorPkg: UInt32, ctorFile: UInt32): Unit {
-        let pkg = MakePackage()
-        let file = pkg.files[0]
+    @TestCase
+    func SyntheticParamsAB(): Unit { CheckOwners(false, false) }
+
+    @TestCase
+    func SyntheticParamsBA(): Unit { CheckOwners(true, false) }
+
+    @TestCase
+    func RegisteredParams(): Unit {
+        CheckOwners(false, true)
+        CheckOwners(true, true)
+    }
+
+    private func CheckOwners(reverse: Bool, registered: Bool): Unit {
+        let pkg = Package("java.lang")
+        let names = if (reverse) { ["B", "A"] } else { ["A", "B"] }
+        for (name in names) {
+            let file = File()
+            file.filePath = name + ".cj"
+            file.begin = if (name == "A") { Position(7, 1, 1) } else { Position(8, 1, 1) }
+            file.curPackage = pkg
+            pkg.files.add(file)
+            AddConstructor(pkg, file, file.begin, name, registered)
+        }
+        let services = WriterTestServices()
+        let imports = ImportManager(services, services, GlobalOptions())
+        let data = SerializePackageToCjoFlatBuffer(pkg, "", imports, false, OptimizationLevel.O2,
+            diag: services, typeManager: services)
+        let reader = CjoFlatBuffer(data)
+        let decls = reader.VectorField(reader.RootTable(), Int64(MF_PACKAGE_VT_ALLDECLS))
+        let seen = ArrayList<String>()
+        for (i in 0..reader.VectorLength(decls)) {
+            let decl = reader.VectorOffsetElement(decls, i)
+            if (PackageFormat_Decl(data, decl).GetKind() != MF_DECL_KIND_FUNC_PARAM) { continue }
+            let name = reader.StringField(decl, Int64(MF_DECL_VT_IDENTIFIER))
+            seen.add(name)
+            let begin = PackageFormat_Position(data, reader.TableField(decl, Int64(MF_DECL_VT_BEGIN)))
+            let owner = if (name == "$ref" + names[0]) { 0u32 } else { 1u32 }
+            if (registered) {
+                @Expect(begin.GetPkgId(), 0u32)
+                @Expect(begin.GetFile(), owner + 1u32)
+            } else {
+                @Expect(begin.GetPkgId(), 1u32)
+                @Expect(begin.GetFile(), owner)
+            }
+        }
+        @Expect(seen.toArray(), ["$ref" + names[0], "$ref" + names[1]])
+    }
+
+    private func AddConstructor(pkg: Package, file: File, ctorBegin: Position, name: String, registered: Bool): Unit {
 
         let mirror = ClassDecl()
-        mirror.identifier = SrcIdentifier("JArray")
+        mirror.identifier = SrcIdentifier("JArray" + name)
         mirror.body = ClassBody()
         mirror.begin = file.begin
         mirror.curFile = file
         mirror.fullPackageName = pkg.fullPackageName
         mirror.linkage = Linkage.EXTERNAL
-        let mirrorTy = ClassTy("JArray", mirror, [])
+        let mirrorTy = ClassTy("JArray" + name, mirror, [])
         mirror.SetTy(mirrorTy)
         file.decls.add(mirror)
 
-        // Only the constructor has a file. Its synthesized parameter always has file ID zero.
+        // Only the constructor starts with a curFile.
         let ty = PrimitiveTy(TypeKind.TYPE_INT64)
-        let param = CreateFuncParam("$ref", None, None, ty)
+        let param = CreateFuncParam("$ref" + name, None, None, ty)
+        if (registered) { param.begin = file.begin }
         let params = CreateFuncParamList(ArrayList<FuncParam>([param]), None)
         let body = CreateFuncBody(ArrayList<FuncParamList>([params]), None, None, mirrorTy)
         let signature = FuncTy([ty], mirrorTy)
@@ -160,6 +207,11 @@ class CjoDeclWriterTest {
         ctor.curFile = file
         ctor.fullPackageName = pkg.fullPackageName
         mirror.GetMemberDecls().add(ctor)
+    }
+
+    private func CheckInlineConstructor(ctorBegin: Position, ctorPkg: UInt32, ctorFile: UInt32): Unit {
+        let pkg = MakePackage()
+        AddConstructor(pkg, pkg.files[0], ctorBegin, "", false)
 
         let services = WriterTestServices()
         let imports = ImportManager(services, services, GlobalOptions())
