@@ -5,7 +5,7 @@ import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::basic.DiagKindRefactor
 import cjcj::basic.PrintVersion
 import cjcj::basic.WriteError
-import cjcj::codegen.ShouldOptimizeFrontendLoops
+import cjcj::option.ShouldOptimizeFrontendLoops
 import cjcj::frontend.*
 import cjcj::option.DiagFormat as OptionDiagFormat
 import cjcj::option.Group
@@ -124,7 +124,7 @@ public func ExecuteFrontendWithResult(
     var failed = false
     try {
     if (ShouldOptimizeFrontendLoops(globalOptions)) {
-        let (ok, message) = InitInProcessLLVMBackend(["cjc-frontend", "--cangjie-pipeline"])
+        let (ok, message) = GetCodeGenBackend().InitInProcessLLVMBackend(["cjc-frontend", "--cangjie-pipeline"])
         if (!ok) {
             eprintln("error: failed to initialize LLVM frontend passes: " + message)
             return FrontendExecutionResult(1)

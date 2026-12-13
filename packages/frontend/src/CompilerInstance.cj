@@ -1068,7 +1068,7 @@ public class CompilerInstance <: CompilerStages {
         return chirData.getOrThrow().GetAllCHIRPackages()
     }
 
-    func ReleaseGeneratedCHIR(packageName: String): Unit {
+    public func ReleaseGeneratedCHIR(packageName: String): Unit {
         let data = chirData.getOrThrow()
         let summaries = data.GetAllCHIRPackages()
         if (summaries.size <= 1) {

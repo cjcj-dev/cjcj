@@ -10,16 +10,13 @@ public import cjcj::utils.{
 }
 
 import std.collection.ArrayList
-public import cjcj::codegen.{InProcessBackendConfig, InitInProcessLLVMBackend}
-import cjcj::codegen.{FinalizedModuleStream, FinalizedModuleWriter, ModuleEmission}
-import cjcj::option.{TempFileInfo, TempFileKind, TempFileManager}
-import cjcj::utils.FileUtil
+import cjcj::option.{FinalizedModuleStream, InProcessBackendConfig, TempFileInfo, TempFileKind, TempFileManager}
+import cjcj::utils.{CJC_ASSERT, FileUtil}
 
-public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & FinalizedModuleStream {
+public open class GlobalOptions <: OptionBaseGlobalOptions & FinalizedModuleStream {
     public var inProcessBackendConfig: Option<InProcessBackendConfig> = None
     public var objectReady: Option<(TempFileInfo) -> Bool> = None
     public var bitcodeReady: Option<(TempFileInfo) -> Bool> = None
-    var finalizedModuleWriter: Option<FinalizedModuleWriter> = None
     // Opt-in set by the driver together with bitcodeReady. CodeGen then writes and releases
     // each split module as soon as its linkage is final, and bitcodeReady is notified in split
     // order while later modules are still finalizing. Without it the emitter keeps the modules
@@ -31,10 +28,6 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & Fi
     private var finalizedStreamFailed: Bool = false
 
     public func GetInProcessBackendConfig(): Option<InProcessBackendConfig> { return inProcessBackendConfig }
-
-    public func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter> {
-        return finalizedModuleWriter
-    }
 
     // True once stream preparation, a streamed write or a ready notification failed.
     public func FinalizedStreamFailed(): Bool {
@@ -63,7 +56,7 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & Fi
         let paths = ArrayList<String>(total)
         finalizedStreamFiles.clear()
         for (index in 0..total) {
-            let path = NewFinalizedFile(packageName, if (total == 1) { "" } else { "${index}-" }, kind)
+            let path = CreateFrontendOutput(packageName, if (total == 1) { "" } else { index.toString() }, kind)
             if (path.isEmpty()) {
                 finalizedStreamFailed = true
                 return None
@@ -91,14 +84,18 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & Fi
         }
     }
 
-    // Mirrors GenerateFileName and GenerateBCFilePathAndUpdateToInvocation in CodeGenBridge.cj,
-    // so a streamed package registers the same frontend outputs in the same split order.
-    private func NewFinalizedFile(packageName: String, prefix: String, kind: TempFileKind): String {
-        let stem = if (compilePackage || packageName != DEFAULT_PACKAGE_NAME) {
-            FileUtil.ToCjoFileName(packageName)
-        } else {
-            FileUtil.GetFileNameWithoutExtension(srcFiles[0])
+    public func FrontendOutputStem(packageName: String): String {
+        if (compilePackage || packageName != DEFAULT_PACKAGE_NAME) {
+            return FileUtil.ToCjoFileName(packageName)
         }
+        CJC_ASSERT(!srcFiles.isEmpty())
+        return FileUtil.GetFileNameWithoutExtension(srcFiles[0])
+    }
+
+    // Streamed and retained modules register the same outputs in split order.
+    public func CreateFrontendOutput(packageName: String, index: String, kind: TempFileKind): String {
+        let prefix = if (index.isEmpty()) { "" } else { index + "-" }
+        let stem = FrontendOutputStem(packageName)
         let info = TempFileManager.Instance().CreateNewFileInfo(
             TempFileInfo(fileName: prefix + stem, isFrontendOutput: true), kind)
         frontendOutputFiles.add(info)

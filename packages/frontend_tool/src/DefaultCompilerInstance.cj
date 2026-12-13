@@ -231,7 +231,7 @@ public open class DefaultCompilerInstance <: Resource & CompilerStages {
                     pkg.fullPackageName, ".frontend_tool.codegen"))
             }
         }
-        return EmitLLVMSimilarBytecode(core, enableIncrement, cachedMangleMap, multiPackage: multiPackage)
+        return GetCodeGenBackend().EmitPackageBitcode(core, enableIncrement, cachedMangleMap, multiPackage)
     }
 
     protected func SaveCjos(pkgs: ArrayList<Package>): Bool {

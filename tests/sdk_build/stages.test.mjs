@@ -2155,7 +2155,8 @@ test('stdlib helpers normalize Windows drive paths for CMake and select Apple /u
   ]);
 });
 
-const windowsLinkMembers=['cjc','codegen','driver','frontend','frontend_tool','compiler_unittest'];
+const windowsLinkMembers=['cjc','codegen','compiler_unittest'];
+const supportOnlyMembers=['sema','driver','frontend','frontend_tool'];
 
 test('standalone Linux harness resolves both libraries from the member directory',()=>{
   const manifest=fs.readFileSync(path.join(repo,'packages/compiler_unittest/cjpm.toml'),'utf8');
@@ -2169,7 +2170,7 @@ test('standalone Linux harness resolves both libraries from the member directory
   }
 });
 
-test('Darwin and MinGW link native test inputs for compiler_unittest and keep sema independent',()=>{
+test('Darwin and MinGW link native test inputs for compiler_unittest and keep frontend packages independent',()=>{
   for(const platform of ['darwin_aarch64','darwin_x86_64','windows_x86_64']){
     const windows=platform==='windows_x86_64';
     const flags=windows
@@ -2182,8 +2183,10 @@ test('Darwin and MinGW link native test inputs for compiler_unittest and keep se
     const options=effectiveLinkOptions(harness,platform);
     for(const input of ['runtime_shim/cjselfhost_llvmshim.o','runtime_shim/cjc_llvm_backend.o',...flags])
       assert.ok(options.includes(input),platform+' '+input);
-    const sema=fs.readFileSync(path.join(repo,'packages/sema/cjpm.toml'),'utf8');
-    assert.deepEqual(effectiveLinkOptions(sema,platform),['runtime_shim/libcjselfhost_support.a'],platform);
+    for(const member of supportOnlyMembers){
+      const manifest=fs.readFileSync(path.join(repo,'packages',member,'cjpm.toml'),'utf8');
+      assert.deepEqual(effectiveLinkOptions(manifest,platform),['runtime_shim/libcjselfhost_support.a'],platform+' '+member);
+    }
   }
 });
 
@@ -2198,7 +2201,7 @@ function windowsCompilerLinkFixture(t,toolchain='mingw toolchain'){
     put(path.join(lib,name+'.a'),'static');
     put(path.join(lib,name+'.dll.a'),'import');
   }
-  for(const member of windowsLinkMembers){
+  for(const member of [...windowsLinkMembers,...supportOnlyMembers]){
     const rel='packages/'+member+'/cjpm.toml';
     put(source+'/'+rel,fs.readFileSync(path.join(repo,rel),'utf8'));
   }
@@ -2225,6 +2228,10 @@ test('Windows stage links are direct and leave package manifests intact during t
     const root=fs.readFileSync(source+'/cjpm.toml','utf8');
     assert.equal(root,workspace.replaceAll('"packages/','".native-link/packages/'));
     assert.equal(fs.readFileSync(source+'/.native-link/packages/basic/src/Version.cj','utf8'),'package basic');
+    for(const name of supportOnlyMembers){
+      const rel=path.join('packages',name,'cjpm.toml');
+      assert.equal(fs.readFileSync(path.join(source,'.native-link',rel),'utf8'),fs.readFileSync(path.join(repo,rel),'utf8'));
+    }
     for(const name of windowsLinkMembers){
       const text=fs.readFileSync(path.join(source,'.native-link','packages',name,'cjpm.toml'),'utf8');
       const flags=effectiveLinkOptions(text,'windows_x86_64');

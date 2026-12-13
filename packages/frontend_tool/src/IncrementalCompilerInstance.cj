@@ -5,11 +5,10 @@ import cjcj::ast.{ASTKind, Attribute, Decl, FuncDecl, IsGlobalOrStaticVar, IsInD
     IterateAllExportableDecls, LitConstExpr, LitConstKind, Package, StructTy, Ty, VarDecl}
 import std.collection.*
 import cjcj::basic.Errorln
-import cjcj::codegen.ReadCodeGenSplitCounts
 import cjcj::frontend.*
 import cjcj::incremental_compilation.{CachedMangleMap, CompilationCache, DeleteRecompiledNodesInCHIROptEffectMap,
     DeleteRemovedNodesInCHIROptEffectMap, IncreKind, IncreResult, IncrementalScopeAnalysis,
-    IncrementalScopeAnalysisArgs, MergeCHIROptEffectMap, VarInitDepMap, VirtualWrapperDepMap}
+    IncrementalScopeAnalysisArgs, MergeCHIROptEffectMap, ReadCodeGenSplitCounts, VarInitDepMap, VirtualWrapperDepMap}
 import cjcj::sema.{CollectChangedStructTypes, CollectCompilerAddedDeclUsage, CollectRemovedMangles,
     CollectRemovedManglesForReCompile, MarkIncrementalCheckForCtor}
 import cjcj::sema.Desugar.HandleCtorForIncr

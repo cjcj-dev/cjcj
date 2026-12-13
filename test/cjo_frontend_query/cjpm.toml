@@ -6,9 +6,10 @@
   version = "0.1.0"
   src-dir = "src"
   output-type = "executable"
-  link-option = "--export-dynamic ${CJO_QUERY_SHIM_O} ${CJO_QUERY_RUNTIME_O} ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"
+  link-option = "--export-dynamic ${CJO_QUERY_RUNTIME_O} ../../runtime_shim/libcjselfhost_support.a"
 
 [dependencies]
+  "cjcj::modules" = { path = "../../packages/modules" }
   "cjcj::frontend" = { path = "../../packages/frontend" }
   "cjcj::ast" = { path = "../../packages/ast" }
   "cjcj::flatbuffers" = { path = "../../packages/flatbuffers" }

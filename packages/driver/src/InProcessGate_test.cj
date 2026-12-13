@@ -1,14 +1,44 @@
 package cjcj::driver
 
-import cjcj::frontend.{CompileStage, CompilerInvocation, DiagnosticEngine, GlobalOptions as FrontendGlobalOptions,
-    InProcessBackendConfig}
+import cjcj::basic.DiagKindRefactor
+import cjcj::frontend.{CodeGenBackend, CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine,
+    GlobalOptions as FrontendGlobalOptions, RegisterCodeGenBackend}
+import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::frontend_tool.DefaultCompilerInstance
-import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, Vendor}
+import cjcj::option.{CandidateEmitCHIRPhase, InProcessBackendConfig, MaybeUInt64, Vendor}
 import std.collection.ArrayList
 import std.env.{getVariable, removeVariable, setVariable}
 import std.fs.{Directory, File, removeIfExists}
 import std.unittest.*
 import std.unittest.testmacro.*
+
+private class DriverTestBackend <: CodeGenBackend {
+    let attempts = ArrayList<Array<String>>()
+    private let moduleCount: Int64
+
+    init(moduleCount: Int64) {
+        this.moduleCount = moduleCount
+    }
+
+    public func EmitPackageBitcode(instance: CompilerInstance, _: Bool, _: CachedMangleMap, _: Bool): Bool {
+        let options = instance.invocation.globalOptions
+        options.PrepareFinalizedBitcode(moduleCount)
+        return !options.FinalizedStreamFailed()
+    }
+
+    public func InitInProcessLLVMBackend(argv: Array<String>): (Bool, String) {
+        attempts.add(argv)
+        return (false, "forced initialization failure")
+    }
+
+    public func ReadBitcodeModuleInfo(bcPath: String): (Bool, String, Option<String>) {
+        match (bcPath) {
+            case "missing.bc" => (false, "missing file", None)
+            case "corrupt.bc" => (true, "", None)
+            case _ => (true, "", Some(bcPath))
+        }
+    }
+}
 
 @When[os == "Linux"]
 @Test
@@ -32,18 +62,16 @@ class InProcessSingleSourceTest {
                         let driver = Driver(command, diag, executableName: sdk + "/bin/cjc")
                         driver.EnvironmentSetup(StringifyEnvironment())
                         @Assert(driver.ParseArgs())
-                        let attempts = ArrayList<Array<String>>()
-                        let opts = DriverFrontendOptions(driver, initBackend: { args =>
-                            attempts.add(args)
-                            (false, "in-process backend reached")
-                        })
+                        let backend = DriverTestBackend(1)
+                        RegisterCodeGenBackend(backend)
+                        let opts = DriverFrontendOptions(driver)
                         let invocation = CompilerInvocation()
                         invocation.globalOptions = opts
                         @Assert(manager.Init(opts, false))
                         try (instance = DefaultCompilerInstance(invocation, driver.diag)) {
                             @Assert(instance.Compile(stage: CompileStage.CHIR))
                             @Expect(!instance.CodegenOnePackage(false))
-                            @Expect(attempts.size, 1)
+                            @Expect(backend.attempts.size, 1)
                             @Expect(opts.frontendOutputFiles.size, 0)
                         } finally {
                             manager.DeleteTempFiles()
@@ -60,6 +88,21 @@ class InProcessSingleSourceTest {
 
 @Test
 class InProcessGateTest {
+    @TestCase
+    func bitcodeInputPreservesOpenParseAndPackageErrors(): Unit {
+        RegisterCodeGenBackend(DriverTestBackend(0))
+        let (_, _, openError, message) = ReadBitcodeInputInfo("missing.bc")
+        @Expect(openError == DiagKindRefactor.bc_file_open_failed)
+        @Expect(message, "missing file")
+        @Expect(ReadBitcodeInputInfo("corrupt.bc")[2] == DiagKindRefactor.bc_parse_failed)
+        for (name in ["plain", "-empty", "1-", "4294967296-overflow"]) {
+            @Expect(ReadBitcodeInputInfo(name)[2] == DiagKindRefactor.bc_invalid_package_name)
+        }
+        let (ok, pkg, _, _) = ReadBitcodeInputInfo("10-example.lib")
+        @Expect(ok)
+        @Expect(pkg, "example.lib")
+    }
+
     private func singleSourceOptions(): DriverOptions {
         let opts = DriverOptions()
         opts.host = HostTripleInfo()
@@ -92,11 +135,9 @@ class InProcessGateTest {
             driverOpts.optimizationLevel = OptimizationLevel.O2
             driverOpts.jobs = MaybeUInt64(2u64)
             driverOpts.aggressiveParallelCompile = MaybeUInt64(2u64)
-            let attempts = ArrayList<Array<String>>()
-            let opts = DriverFrontendOptions(driver, initBackend: { args =>
-                attempts.add(args)
-                (false, "forced initialization failure")
-            })
+            let backend = DriverTestBackend(2)
+            RegisterCodeGenBackend(backend)
+            let opts = DriverFrontendOptions(driver)
             opts.streamFinalizedModules = true
             let published = ArrayList<TempFileInfo>()
             opts.bitcodeReady = Some({ file: TempFileInfo =>
@@ -114,10 +155,10 @@ class InProcessGateTest {
                 @Expect(opts.GetInProcessBackendConfig().isNone())
                 @Expect(opts.frontendOutputFiles.size, 0)
                 @Expect(published.isEmpty())
-                @Assert(attempts.size, 1)
-                @Expect(attempts[0].contains("--cangjie-pipeline"))
+                @Assert(backend.attempts.size, 1)
+                @Expect(backend.attempts[0].contains("--cangjie-pipeline"))
                 opts.PrepareFinalizedBitcode(2)
-                @Expect(attempts.size, 1)
+                @Expect(backend.attempts.size, 1)
             }
         } finally {
             if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }

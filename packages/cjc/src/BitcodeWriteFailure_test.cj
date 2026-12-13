@@ -1,4 +1,4 @@
-package cjcj::frontend
+package cjc
 
 import std.collection.*
 import std.fs.Directory as FSDirectory
@@ -90,6 +90,13 @@ public class BitcodeWriteFailureTest {
             let modules = ArrayList<LLVMModuleHandle>([left, right])
             let paths = ArrayList<String>([leftPath, rightPath])
             @Expect(SaveGeneratedBitcode(modules, paths), true)
+            let backend = LLVMCodeGenBackend()
+            let (opened, _, source) = backend.ReadBitcodeModuleInfo(leftPath)
+            @Assert(opened)
+            @Expect(source.getOrThrow(), "control-left")
+            let (missing, message, _) = backend.ReadBitcodeModuleInfo(directory.root + "/missing.bc")
+            @Expect(!missing)
+            @Expect(!message.isEmpty())
             let parsedLeft = LLVMParseBitcodeFile(leftContext, leftPath)
             let parsedRight = LLVMParseBitcodeFile(rightContext, rightPath)
             @Assert(parsedLeft.ok)

@@ -1,11 +1,16 @@
 package cjcj::driver
 
-import std.collection.*
-import std.fs.File
-import std.fs.Directory as FSDirectory
+@When[os == "Windows"]
+import std.collection.HashMap
+@When[os == "Windows"]
+import std.fs.{Directory as FSDirectory, File}
+@When[os == "Windows"]
 import std.env.getWorkingDirectory
+@When[os == "Windows"]
 import cjcj::frontend.CompilerInvocation
+@When[os == "Windows"]
 import std.unittest.*
+@When[os == "Windows"]
 import std.unittest.testmacro.*
 
 @When[os == "Windows"]

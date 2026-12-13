@@ -1,10 +1,8 @@
 package cjcj::frontend
 
 import std.collection.*
-import std.sync.{Condition, Mutex}
 import cjcj::chir.translate.ArenaAST2CHIR
-import cjcj::chir.{ArenaPhase5BWirePackage, ArenaNoHeapAllocChecker,
-    ArenaNoWriteBarrierRecChecker, PrepareArenaCodeGenHandles, FuncId, ToCHIRPhaseIndex, ChirArenaPrinter,
+import cjcj::chir.{ArenaPhase5BWirePackage, PrepareArenaCodeGenHandles, FuncId, ToCHIRPhaseIndex, ChirArenaPrinter,
     ChirArenaWirePackage, ARENA_INVALID_ID, AttributeIndex, DefId, FuncKindIndex}
 import cjcj::chir.opt.{ArenaClosureConversion, ArenaDevirtualization, ArenaFunctionInline, ArenaInlinePolicy,
     ArenaLocalOptRunner, ArenaOptEffectMap, ArenaRangePropagation, ArenaSmallOpts, ChirPassManager,
@@ -23,12 +21,7 @@ import cjcj::chir.Package as RealCHIRPackage
 import cjcj::chir.ToCHIRPhase
 import cjcj::ast.Package as RealASTPackage
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
-import cjcj::codegen.CHIRData as CodegenCHIRData
-import cjcj::incremental_compilation.{CachedMangleMap, OptEffectStrMap, VirtualWrapperDepMap}
-import cjcj::codegen.ClearPackageModules
-import cjcj::codegen.GenPackageModules as CodegenGenPackageModules
-import cjcj::codegen.LLVMModuleHandle as LLVMModuleHandle
-import cjcj::codegen.SavePackageModule
+import cjcj::incremental_compilation.{OptEffectStrMap, VirtualWrapperDepMap}
 import cjcj::meta_transformation.TryRunCHIRMetaTransforms
 import cjcj::option.OptimizationFlag
 import cjcj::option.CandidateEmitCHIRPhase
@@ -37,12 +30,9 @@ import cjcj::option.TempFileInfo
 import cjcj::option.{TempFileKind, TempFileManager}
 import cjcj::utils.CHIR_READABLE_FILE_EXTENSION
 import cjcj::utils.CHIR_SERIALIZATION_FILE_EXTENSION
-import cjcj::utils.CJC_ASSERT
-import cjcj::utils.DEFAULT_PACKAGE_NAME
 import cjcj::utils.FileUtil
 import cjcj::utils.ProfileRecorder
 import cjcj::utils.ReleasePhaseFreeHeap
-import cjcj::utils.{TaskQueue, TaskResult}
 
 private func ArenaDeclAttr(low: UInt64, high: UInt64, attr: ChirAttribute): Bool {
     let index = AttributeIndex(attr)
@@ -486,66 +476,10 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     return true
 }
 
-public func GenPackageModules(instance: CompilerInstance, enableIncrement: Bool,
-    cachedMangleMap: CachedMangleMap): ArrayList<LLVMModuleHandle> {
-    let llvmModules = ArrayList<LLVMModuleHandle>()
-    if (instance.diag.GetErrorCount() != 0) {
-        return llvmModules
-    }
-    let data = instance.chirData.getOrThrow()
-    let currentRealPackage = data.GetCurrentRealCHIRPackage()
-    if (let None <- currentRealPackage) {
-        return llvmModules
-    }
-    let realPackage = currentRealPackage.getOrThrow()
-    let codegenOptions = ConvertFrontendOptionsToCodegenOptions(instance.invocation.globalOptions)
-    instance.invocation.globalOptions.UpdateCachedDirName(realPackage.GetName())
-    let codegenData = CodegenCHIRData(data.GetRealCHIRContext(), realPackage, handles: data.GetCodeGenHandles(realPackage.GetName()))
-    let diag = instance.diag.AsBasicDiagnosticEngine()
-    let arena = data.GetArenaPackage().getOrThrow()
-    let heap = ArenaNoHeapAllocChecker(diag)
-    let barrier = ArenaNoWriteBarrierRecChecker(diag)
-    heap.RunOnPackage(arena)
-    barrier.RunOnPackage(arena)
-    // CodeGen checks the target at the operation that needs local mode support.
-    let localLoweringChecker = LocalLoweringTargetChecker(instance.invocation.globalOptions.SupportsLocalModeLowering())
-    let generated = GenWithLocalLoweringDiagnostics(instance.diag, localLoweringChecker, { =>
-        CodegenGenPackageModules(codegenData, codegenOptions, enableIncrement, arena, heap, barrier,
-            cachedMangleMap: cachedMangleMap, localLoweringChecker: localLoweringChecker)
-    })
-    let packageModules = match (generated) {
-        case Some(modules) => modules
-        case None => return llvmModules
-    }
-    var transferred = false
-    var failed = false
-    try {
-        if (instance.diag.GetErrorCount() != 0) {
-            instance.diag.EmitCategoryDiagnostics(DiagCategory.CHIR)
-            return llvmModules
-        }
-        transferred = true
-        return packageModules
-    } catch (e: Exception) {
-        failed = true
-        throw e
-    } finally {
-        // Until return transfers the array to Emit, this scope owns it even
-        // when diagnostic emission throws. Never mask that first exception.
-        if (!transferred) {
-            try {
-                ClearPackageModules(packageModules)
-            } catch (e: Exception) {
-                if (!failed) { throw e }
-            }
-        }
-    }
-}
-
 // The Local Mode target rejection boundary of GenPackageModules: runs CodeGen and, when its emission point
 // rejects a Local Mode symbol, reports every recorded rejection and returns None so the caller emits nothing.
 // Other exceptions propagate unchanged.
-func GenWithLocalLoweringDiagnostics<T>(diag: DiagnosticEngine, localLoweringChecker: LocalLoweringTargetChecker,
+public func GenWithLocalLoweringDiagnostics<T>(diag: DiagnosticEngine, localLoweringChecker: LocalLoweringTargetChecker,
     gen: () -> T): Option<T> {
     try {
         return Some(gen())
@@ -565,7 +499,7 @@ func HasLocalLoweringSourcePosition(report: LocalLoweringReport): Bool {
 // category). A report without a source position (module-level or generated code with no debug location)
 // goes through DiagnoseWithoutLocation, because a CHIR diagnostic at DEFAULT_POSITION is counted but never
 // printed. If the exception arrives without any recorded report, its own message is reported.
-func DiagnoseLocalLoweringReports(diag: DiagnosticEngine, reports: ArrayList<LocalLoweringReport>,
+public func DiagnoseLocalLoweringReports(diag: DiagnosticEngine, reports: ArrayList<LocalLoweringReport>,
     fallback: String): Unit {
     for (report in reports) {
         if (HasLocalLoweringSourcePosition(report)) {
@@ -578,268 +512,6 @@ func DiagnoseLocalLoweringReports(diag: DiagnosticEngine, reports: ArrayList<Loc
         diag.DiagnoseWithoutLocation(DiagCategory.CHIR, fallback)
     }
     diag.EmitCategoryDiagnostics(DiagCategory.CHIR)
-}
-
-// C++: FrontendTool/DefaultCompilerInstance.cpp:252-299.
-public func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement: Bool,
-    cachedMangleMap: CachedMangleMap, multiPackage!: Bool = false): Bool {
-    let fullPackageName = instance.chirData.getOrThrow().GetCurrentRealCHIRPackage()
-        .map({ pkg => pkg.GetName() }) ?? return true
-    let options = instance.invocation.globalOptions
-    let compilingMultiplePackages = multiPackage || instance.GetAllCHIRPackages().size > 1
-    let llvmModules = GenPackageModules(instance, enableIncrement, cachedMangleMap)
-    var failed = false
-    // This scope owns every generated module, including diagnostic, path and
-    // native-writer exception exits. The recorder is closed during unwinding
-    // before module disposal, so either cleanup is independent of the other.
-    try {
-        instance.ReleaseGeneratedCHIR(fullPackageName)
-        if (instance.diag.GetErrorCount() != 0 || options.FinalizedStreamFailed()) {
-            return false
-        }
-        let recorder = ProfileRecorder("CodeGen", "Save bc file")
-        try {
-            if (!compilingMultiplePackages && llvmModules.size > 1 && let Some(ready) <- options.bitcodeReady) {
-                // Pre-allocate bitcode paths in deterministic split order on the frontend thread
-                // so frontendOutputFiles and linker input order never depend on worker completion order.
-                let paths = ArrayList<String>(llvmModules.size)
-                let fileInfos = ArrayList<TempFileInfo>(llvmModules.size)
-                for (index in 0..llvmModules.size) {
-                    let path = GenerateBCFilePathAndUpdateToInvocation(
-                        options, TempFileKind.T_BC, fullPackageName, index.toString())
-                    if (path.isEmpty()) { return false }
-                    paths.add(path)
-                    fileInfos.add(options.frontendOutputFiles[options.frontendOutputFiles.size - 1])
-                }
-                return StreamGeneratedBitcode(llvmModules, paths, fileInfos, ready,
-                    maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
-            }
-            instance.invocation.globalOptions.UpdateCachedDirName(fullPackageName)
-            let allBCFilePath = ArrayList<String>()
-            for (index in 0..llvmModules.size) {
-                let suffix = if (llvmModules.size == 1) { "" } else { index.toString() }
-                let filePath = GenerateBCFilePathAndUpdateToInvocation(
-                    instance.invocation.globalOptions, TempFileKind.T_BC, fullPackageName, suffix)
-                if (filePath.isEmpty()) {
-                    return false
-                }
-                allBCFilePath.add(filePath)
-            }
-            let saved = SaveGeneratedBitcode(llvmModules, allBCFilePath,
-                maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
-            if (!saved) {
-                return false
-            }
-
-            if (instance.invocation.globalOptions.enIncrementalCompilation) {
-                let fileName = GenerateFileName(instance.invocation.globalOptions, fullPackageName, "")
-                if (compilingMultiplePackages) {
-                    instance.cachedInfo.bitcodeFilesName.add(fileName)
-                } else {
-                    instance.cachedInfo.bitcodeFilesName.clear()
-                    instance.cachedInfo.bitcodeFilesName.add(fileName)
-                }
-            }
-            return true
-        } finally {
-            recorder.close()
-        }
-    } catch (e: Exception) {
-        failed = true
-        throw e
-    } finally {
-        try {
-            ClearPackageModules(llvmModules)
-            ReleasePhaseFreeHeap(phase: "post-emit-bc")
-        } catch (e: Exception) {
-            if (!failed) { throw e }
-        }
-    }
-}
-
-// Write and optionally dispose each module in parallel, notifying `ready` on the
-// calling thread as soon as each bitcode file is flushed and its native module/context
-// memory has been released.
-func StreamGeneratedBitcode(modules: ArrayList<LLVMModuleHandle>, paths: ArrayList<String>,
-    fileInfos: ArrayList<TempFileInfo>, ready: (TempFileInfo) -> Bool,
-    maxWorkers!: Int64 = 0, disposeAfterWrite!: Bool = false): Bool {
-    CJC_ASSERT(modules.size == paths.size)
-    CJC_ASSERT(modules.size == fileInfos.size)
-    if (modules.isEmpty()) {
-        return true
-    }
-    if (modules.size == 1) {
-        var writeFailed = false
-        let saved = try {
-            let ok = SavePackageModule(modules[0], paths[0])
-            if (!ok) {
-                eprintln("error: failed to write LLVM bitcode file: " + paths[0])
-            }
-            ok
-        } catch (e: Exception) {
-            writeFailed = true
-            throw e
-        } finally {
-            if (disposeAfterWrite) {
-                try { modules[0].close() } catch (e: Exception) {
-                    if (!writeFailed) { throw e }
-                }
-            }
-        }
-        if (!saved) { return false }
-        return ready(fileInfos[0])
-    }
-    let width = if (maxWorkers > 0 && maxWorkers < modules.size) { maxWorkers } else { modules.size }
-    let lock = Mutex()
-    let readyCond = synchronized(lock) { lock.condition() }
-    let completed = ArrayList<(Int64, Bool, Option<Exception>)>()
-    let queue = TaskQueue(width)
-    for (index in 0..modules.size) {
-        let module = modules[index]
-        let path = paths[index]
-        let idx = index
-        let _ = queue.AddTask<Unit>({ =>
-            var saved = false
-            var workerErr: Option<Exception> = None
-            try {
-                saved = SavePackageModule(module, path)
-                if (!saved) {
-                    eprintln("error: failed to write LLVM bitcode file: " + path)
-                }
-            } catch (e: Exception) {
-                workerErr = Some(e)
-            } finally {
-                try {
-                    if (disposeAfterWrite) {
-                        try {
-                            module.close()
-                        } catch (closeErr: Exception) {
-                            if (workerErr.isNone()) { workerErr = Some(closeErr) }
-                        }
-                    }
-                } finally {
-                    // Always publish completion (even if an Error unwinds) so the
-                    // calling thread never waits forever on readyCond.
-                    synchronized(lock) {
-                        completed.add((idx, saved, workerErr))
-                        readyCond.notifyAll()
-                    }
-                }
-            }
-        }, priority: UInt64(modules.size - index))
-    }
-    queue.RunInBackground()
-    var allSaved = true
-    var firstFailure: Option<Exception> = None
-    var readyFailure: Option<Exception> = None
-    try {
-        var received: Int64 = 0
-        let batch = ArrayList<(Int64, Bool, Option<Exception>)>()
-        while (received < modules.size) {
-            batch.clear()
-            synchronized(lock) {
-                while (completed.isEmpty()) {
-                    readyCond.wait()
-                }
-                for (item in completed) { batch.add(item) }
-                completed.clear()
-            }
-            for ((idx, saved, err) in batch) {
-                received++
-                if (let Some(e) <- err) {
-                    if (firstFailure.isNone()) { firstFailure = Some(e) }
-                    allSaved = false
-                } else if (!saved) {
-                    allSaved = false
-                } else if (allSaved && firstFailure.isNone() && readyFailure.isNone()) {
-                    try {
-                        if (!ready(fileInfos[idx])) {
-                            allSaved = false
-                        }
-                    } catch (e: Exception) {
-                        readyFailure = Some(e)
-                        allSaved = false
-                    }
-                }
-            }
-        }
-    } finally {
-        queue.WaitForAllTasksCompleted()
-    }
-    if (let Some(failure) <- firstFailure) {
-        throw failure
-    }
-    if (let Some(failure) <- readyFailure) {
-        throw failure
-    }
-    return allSaved
-}
-
-// Consume every native writer result before publishing successful codegen/cache state.
-// The worker queue joins execution; its join alone does not consume TaskResult failures.
-func SaveGeneratedBitcode(modules: ArrayList<LLVMModuleHandle>, paths: ArrayList<String>,
-    maxWorkers!: Int64 = 0, disposeAfterWrite!: Bool = false): Bool {
-    CJC_ASSERT(modules.size == paths.size)
-    if (modules.isEmpty()) {
-        return true
-    }
-    let writeModule = { module: LLVMModuleHandle, path: String =>
-        var writeFailed = false
-        try {
-            let saved = SavePackageModule(module, path)
-            if (!saved) {
-                eprintln("error: failed to write LLVM bitcode file: " + path)
-            }
-            saved
-        } catch (e: Exception) {
-            writeFailed = true
-            throw e
-        } finally {
-            if (disposeAfterWrite) {
-                try { module.close() } catch (e: Exception) {
-                    if (!writeFailed) { throw e }
-                }
-            }
-        }
-    }
-    if (modules.size == 1) {
-        return writeModule(modules[0], paths[0])
-    }
-    let width = if (maxWorkers > 0 && maxWorkers < modules.size) { maxWorkers } else { modules.size }
-    let queue = TaskQueue(width)
-    let results = ArrayList<TaskResult<Bool>>()
-    for (index in 0..modules.size) {
-        let module = modules[index]
-        let path = paths[index]
-        results.add(queue.AddTask<Bool>({ => writeModule(module, path) }, priority: UInt64(modules.size - index)))
-    }
-    queue.RunAndWaitForAllTasksCompleted()
-    return CollectBitcodeWriteResults(results)
-}
-
-// All workers have joined before result consumption. Retain the first exception
-// while draining every result, then propagate it with its original type/message.
-func CollectBitcodeWriteResults(results: ArrayList<TaskResult<Bool>>): Bool {
-    var saved = true
-    var firstFailure: Option<Exception> = None
-    for (result in results) {
-        try {
-            let moduleSaved = result.get()
-            saved = moduleSaved && saved
-        } catch (e: Exception) {
-            if (let None <- firstFailure) {
-                firstFailure = Some(e)
-            }
-        }
-    }
-    if (let Some(failure) <- firstFailure) {
-        throw failure
-    }
-    return saved
-}
-
-public func ConvertFrontendOptionsToCodegenOptions(options: GlobalOptions): GlobalOptions {
-    return options
 }
 
 public func GetVarInitDepMap(arena: ChirArenaPackage): HashMap<String, String> {
@@ -857,42 +529,4 @@ public func GetVarInitDepMap(arena: ChirArenaPackage): HashMap<String, String> {
         dep[name] = if (identifier.isEmpty()) { "" } else { identifier[1..] }
     }
     return dep
-}
-
-// C++: FrontendTool/DefaultCompilerInstance.cpp:128-143.
-private func GenerateFileName(options: GlobalOptions, fullPackageName: String, idx: String): String {
-    let pkgNameSuffix = FileUtil.ToCjoFileName(fullPackageName)
-    let prefix = if (idx.isEmpty()) { "" } else { idx + "-" }
-    if (options.compilePackage) {
-        return prefix + pkgNameSuffix
-    }
-    if (fullPackageName != DEFAULT_PACKAGE_NAME) {
-        return prefix + pkgNameSuffix
-    }
-    CJC_ASSERT(!options.srcFiles.isEmpty())
-    return prefix + FileUtil.GetFileNameWithoutExtension(options.srcFiles[0])
-}
-
-// C++: FrontendTool/DefaultCompilerInstance.cpp:145-164.
-private func GenerateBCFilePathAndUpdateToInvocation(options: GlobalOptions, kind: TempFileKind,
-    pkgName: String, idx: String): String {
-    let fileName = GenerateFileName(options, pkgName, idx)
-    let bcFileInfo = TempFileManager.Instance().CreateNewFileInfo(
-        TempFileInfo(fileName: fileName, isFrontendOutput: true), kind)
-    options.frontendOutputFiles.add(bcFileInfo)
-    let bcFilePath = bcFileInfo.filePath
-    if (FileUtil.FileExist(bcFilePath) && !FileUtil.Remove(bcFilePath)) {
-        eprintln("error: The file " + bcFilePath +
-            " already exists, but it fails to be removed before being updated.")
-        return ""
-    }
-    let dir = FileUtil.GetDirPath(bcFilePath)
-    if (!FileUtil.FileExist(dir) && FileUtil.CreateDirs(dir + "/") != 0) {
-        eprintln("error: The directory " + dir + " fails to be created before creating " + bcFilePath)
-        return ""
-    }
-    if (TempFileManager.Instance().IsDeleted()) {
-        return ""
-    }
-    return bcFilePath
 }

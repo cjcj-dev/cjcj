@@ -5,6 +5,7 @@ import std.env.getVariable
 import cjcj::ast.{Decl, File, Package, PackageDecl}
 import cjcj::flatbuffers.ReadScalar
 import cjcj::frontend.{CjoSignatureMaterializer, DiagnosticEngine, TypeManager}
+import cjcj::modules.{CJO_MAJOR_VERSION, CJO_MINOR_VERSION}
 import cjcj::utils.FileUtil
 
 var failures: Int64 = 0
@@ -116,10 +117,15 @@ main(): Int64 {
     unread.SetCjoPath("vercheck.cjo")
     CheckUnread(unread, "header")
 
-    RunCase(data, offset, "older", 0u8, 0u8, 255u8, false)
-    RunCase(data, offset, "current", 0u8, 1u8, 255u8, false)
-    RunCase(data, offset, "patch", 0u8, 1u8, 7u8, false)
-    RunCase(data, offset, "newer", 0u8, 2u8, 0u8, true)
+    if (CJO_MINOR_VERSION > 0) {
+        RunCase(data, offset, "older", CJO_MAJOR_VERSION, CJO_MINOR_VERSION - 1, 255u8, false)
+    }
+    RunCase(data, offset, "current", CJO_MAJOR_VERSION, CJO_MINOR_VERSION, 255u8, false)
+    RunCase(data, offset, "patch", CJO_MAJOR_VERSION, CJO_MINOR_VERSION, 7u8, false)
+    RunCase(data, offset, "newer", CJO_MAJOR_VERSION, CJO_MINOR_VERSION + 1, 0u8, true)
+    // Rejected headers still expose their version to the 0.x and 1.x queries above.
+    RunCase(data, offset, "legacy00", 0u8, 0u8, 255u8, true)
+    RunCase(data, offset, "legacy01", 0u8, 1u8, 255u8, true)
     RunCase(data, offset, "major", 1u8, 1u8, 0u8, true)
 
     let missing = data.clone()

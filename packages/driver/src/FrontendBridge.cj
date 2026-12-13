@@ -4,7 +4,8 @@ import std.collection.*
 import std.env.getVariable
 import cjcj::utils.ConcurrencyBudget
 import cjcj::basic.DiagFormat as BasicDiagFormat
-import cjcj::frontend.{CompilerInvocation, DumpAction, GlobalOptions, InProcessBackendConfig, InitInProcessLLVMBackend}
+import cjcj::frontend.{CompilerInvocation, DumpAction, GetCodeGenBackend, GlobalOptions}
+import cjcj::option.InProcessBackendConfig
 import cjcj::frontend_tool.{DefaultCompilerInstance, Driver as FrontendToolDriver,
     DriverOptions as FrontendToolDriverOptions, ExecuteFrontendByDriver, IncrementalCompilerInstance,
     NeedCreateIncrementalCompilerInstance}
@@ -58,7 +59,8 @@ class DriverFrontendOptions <: GlobalOptions {
     private let opts: DriverOptions
     private let initBackend: (Array<String>) -> (Bool, String)
 
-    init(driver: Driver, initBackend!: (Array<String>) -> (Bool, String) = InitInProcessLLVMBackend) {
+    init(driver: Driver, initBackend!: (Array<String>) -> (Bool, String) =
+        { args => GetCodeGenBackend().InitInProcessLLVMBackend(args) }) {
         super(driver.driverOptions)
         opts = driver.driverOptions
         this.initBackend = initBackend
@@ -93,7 +95,7 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     if (!inProcess && !opts.target.IsWasm() && !opts.target.Is32BitPointer() &&
         (level == OptimizationLevel.O2 || level == OptimizationLevel.O3)) {
         // Frontend SROA and InstCombine need CJ semantics even with external opt.
-        let (ok, message) = InitInProcessLLVMBackend(["cjc", "--cangjie-pipeline"])
+        let (ok, message) = GetCodeGenBackend().InitInProcessLLVMBackend(["cjc", "--cangjie-pipeline"])
         if (!ok) {
             eprintln("error: failed to initialize LLVM frontend passes: " + message)
             return false

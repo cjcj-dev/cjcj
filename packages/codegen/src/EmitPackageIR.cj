@@ -14,7 +14,8 @@ import cjcj::chir.Function
 import cjcj::chir.LocalLoweringTargetChecker
 import cjcj::chir.Type
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{ArchType, EnvironmentType, OSType, OptimizationLevel}
+import cjcj::option.{ArchType, EnvironmentType, OSType, ShouldOptimizeFrontendLoops}
+internal import cjcj::option.FinalizedModuleStream
 import cjcj::mangle.MANGLE_FUNC_PARAM_TYPE_PREFIX
 import cjcj::mangle.MANGLE_VOID_TY_SUFFIX
 import cjcj::mangle.SPECIAL_NAME_FOR_IMPORTS_INIT_FUNCTION
@@ -219,20 +220,6 @@ public interface ModuleEmission {
     func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter>
 }
 
-// The frontend thread allocates output paths and publishes results in split order.
-// Each finalizer owns its module through bitcode or object emission.
-public interface FinalizedModuleStream {
-    // The actual module count is available before the frontend plans output paths.
-    func PrepareFinalizedBitcode(_: Int64): Unit {}
-    func GetInProcessBackendConfig(): Option<InProcessBackendConfig> { return None }
-    // Calling thread, before any finalizer is queued. Returns one output path per split
-    // module in split order, or None to keep every module for the caller.
-    func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>>
-    // Calling thread, in split order, once module `index` is written and released.
-    // `saved` is false when emission failed.
-    func PublishFinalizedBitcode(index: Int64, saved: Bool): Unit
-}
-
 // GenPackageModules collects names directly. Other callers retain them in cgPkgContext.
 internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: Option<HashSet<String>> = None): Unit {
     try (recorder = ProfileRecorder("EmitIR", "GenSubCHIRPackages")) {
@@ -397,11 +384,6 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
         // Also join on a writer or worker failure before the caller frees modules.
         queue.WaitForAllTasksCompleted()
     }
-}
-
-public func ShouldOptimizeFrontendLoops(options: GlobalOptions): Bool {
-    return !options.disableBackendOpt && !options.target.IsWasm() && !options.target.Is32BitPointer() &&
-        (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3)
 }
 
 private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {

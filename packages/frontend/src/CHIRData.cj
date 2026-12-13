@@ -32,7 +32,7 @@ public class CHIRData {
     private var curRealCodegenPkg: Option<RealCHIRPackage> = None
     private let codeGenHandles = HashMap<String, ArenaCodeGenHandles>()
     func SetCodeGenHandles(name: String, handles: ArenaCodeGenHandles): Unit { codeGenHandles[name] = handles }
-    func GetCodeGenHandles(name: String): Option<ArenaCodeGenHandles> { codeGenHandles.get(name) }
+    public func GetCodeGenHandles(name: String): Option<ArenaCodeGenHandles> { codeGenHandles.get(name) }
     private let arenaPackages = HashMap<String, ChirArenaPackage>()
     private let constVarInitFuncs: ArrayList<String> = ArrayList<String>()
     private let constVarInitFuncsPerPkg: HashMap<String, ArrayList<String>> =

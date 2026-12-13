@@ -322,6 +322,26 @@ public func LLVMParseIRFile(context: LLVMContextHandle, path: String, name!: Str
     return LLVMModuleParseResult("failed to open LLVM memory buffer: " + path)
 }
 
+// A missing source name after a successful open signals a parse failure to the driver.
+public func ReadBitcodeSourceFileName(bcPath: String): (Bool, String, Option<String>) {
+    try {
+        let opened = LLVMCreateMemoryBufferFromFileChecked(bcPath)
+        if (!opened.ok) { return (false, opened.message, None) }
+        var sourceName: Option<String> = None
+        try (buffer = opened.buffer.getOrThrow(), context = LLVMContextHandle.Create()) {
+            let parsed = LLVMParseBitcodeModule(context, buffer)
+            if (!parsed.ok) { return (true, "", None) }
+            try (module = parsed.module, len = LibC.malloc<UIntNative>().asResource()) {
+                let name = unsafe { LLVMGetSourceFileName(module.raw, len.value) }
+                sourceName = LLVMCStringToString(name, unsafe { len.value.read() })
+            }
+        }
+        return (true, "", sourceName)
+    } catch (_: Exception) {
+        return (true, "", None)
+    }
+}
+
 public func LLVMParseBitcodeFile(context: LLVMContextHandle, path: String,
     name!: String = ""): LLVMModuleParseResult {
     let bufferResult = LLVMCreateMemoryBufferFromFileChecked(path)
