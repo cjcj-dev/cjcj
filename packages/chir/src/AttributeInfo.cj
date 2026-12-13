@@ -1,7 +1,6 @@
 package cjcj::chir
 
-// Base embeds the words; AttributeInfo is the mutable snapshot passed through
-// the public interfaces and serializers.
+// AttributeInfo snapshots the two attribute words stored in arena rows.
 struct AttributeInfoBits {
     private var lo: UInt64
     private var hi: UInt64 = 0u64

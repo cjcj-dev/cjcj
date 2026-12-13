@@ -63,7 +63,7 @@ private class JavaArrayFixture {
         objectTy = tm.GetClassTy(objc, [])
         objc.SetTy(objectTy)
 
-        let core = FixturePackage("std.core", [CreateFuncDecl("readPointer", None,
+        let core = MakeAstPackage("std.core", [CreateFuncDecl("readPointer", None,
             Some(tm.GetFunctionTy([], unitTy)))])
         let internals = ArrayList<Decl>([entity,
             CreateFuncDecl("Java_CFFI_get_env", None, Some(tm.GetFunctionTy([], envTy))),
@@ -71,7 +71,7 @@ private class JavaArrayFixture {
         if (checked) {
             internals.add(CreateFuncDecl("checkException", None, Some(tm.GetFunctionTy([envTy], boolTy))))
         }
-        let lib = FixturePackage("java.internal", internals.toArray())
+        let lib = MakeAstPackage("java.internal", internals.toArray())
         let opts = GlobalOptions()
         opts.implicitPrelude = false
         let imports = ImportManager(diag, tm, opts)
@@ -101,7 +101,7 @@ private func NativeMember(name: String, ty: Ty): VarDecl {
     return member
 }
 
-private func FixturePackage(name: String, members: Array<Decl>): Package {
+private func MakeAstPackage(name: String, members: Array<Decl>): Package {
     let pkg = CreatePackage(name)
     let file = CreateFile(name + ".cj")
     file.curPackage = Some(pkg)

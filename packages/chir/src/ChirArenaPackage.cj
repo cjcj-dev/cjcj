@@ -34,9 +34,6 @@ public class ChirArenaPackage {
     private let bodies = ArrayList<Option<ChirFuncArena>>()
     private var secondaryUseBodies = 0i64
     private let cachedSharedEpoch = AtomicInt64(-1)
-    private let functionIds = HashMap<Int64, FuncId>()
-    // Retain the defining shell when several declarations share an arena ID.
-    private let definedDeclarations = HashMap<FuncId, Function>()
     let access: UInt8
     private let phase: UInt8
     private let path: String
@@ -343,41 +340,6 @@ public class ChirArenaPackage {
             }
         }
         return body
-    }
-
-    public func RegisterFunctionId(fn: Function, id: FuncId): Unit {
-        typeArena.ReadFunction(id)
-        synchronized(bodyMutex) {
-            if ((let Some(active) <- functionIds.get(fn.nodeId)) && active != id) {
-                throw IllegalStateException("clear the registered function ID before rebinding it")
-            }
-            functionIds[fn.nodeId] = id
-            if (fn.hasPendingBody) { definedDeclarations[id] = fn }
-        }
-    }
-
-    func RecordDefinedDeclaration(id: FuncId, fn: Function): Unit {
-        synchronized(bodyMutex) { definedDeclarations[id] = fn }
-    }
-
-    func IsDefinedDeclaration(id: FuncId, fn: Function): Bool {
-        synchronized(bodyMutex) {
-            let defined = definedDeclarations.get(id) ?? return false
-            return refEq(defined, fn)
-        }
-    }
-
-    public func ClearFunctionId(fn: Function): Unit {
-        synchronized(bodyMutex) {
-            if ((let Some(id) <- functionIds.remove(fn.nodeId)) &&
-                (let Some(defined) <- definedDeclarations.get(id)) && refEq(defined, fn)) {
-                definedDeclarations.remove(id)
-            }
-        }
-    }
-
-    public func FindFunctionId(fn: Function): Option<FuncId> {
-        synchronized(bodyMutex) { functionIds.get(fn.nodeId) }
     }
 
     public func FunctionCount(): UInt32 { typeArena.FunctionCount() }

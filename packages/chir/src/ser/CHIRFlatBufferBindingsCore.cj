@@ -620,7 +620,7 @@ class PackageFormat_VTableInType <: Table {
     }
 }
 
-// PackageFormat_generated.h:5727-5822. CustomTypeDef read accessors and Verify.
+// PackageFormat_generated.h:5727-5822. Custom type definition read accessors and Verify.
 class PackageFormat_CustomTypeDef <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)

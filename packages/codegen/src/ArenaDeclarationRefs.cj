@@ -83,11 +83,8 @@ extend ArenaCGDeclarations {
 
     func GetAllCustomTypeDef(): ArrayList<ArenaDefinition> {
         let result = ArrayList<ArenaDefinition>()
-        let published = HashSet<DefId>(pkg.definitions)
         for (id in 0..pkg.typeArena.DefinitionCount() where types.ReadDefinition(id).name != ARENA_INVALID_ID) {
-            if (published.contains(id) || !pkg.typeArena.IsReferenceOnlyDefinition(id)) {
-                result.add(ArenaDefinition(this, id))
-            }
+            result.add(ArenaDefinition(this, id))
         }
         return result
     }

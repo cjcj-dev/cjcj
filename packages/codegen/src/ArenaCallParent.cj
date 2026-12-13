@@ -27,8 +27,7 @@ private func ArenaSelectParentType(candidate: ArrayList<ArenaTypeRef>, callee: A
     CJC_ASSERT(argTypes.size == paramTypes.size)
     // Pass 1 is the official exact match (Utils.cpp GetInstParentType @63bf237b). Pass 2 runs only when pass 1
     // finds nothing and compares each parameter by data type: a Local Mode argument carries an outermost modal
-    // (`T @local!`) that the instantiated parameter of a candidate parent need not carry, which is the same
-    // call-site/declaration split CustomTypeDef.GetExpectedFunc already resolves by data type.
+    // (`T @local!`) that the instantiated parameter of a candidate parent need not carry.
     for (relaxed in [false, true]) {
         for (parentTy in candidate) {
             let res = parentTy.GetClassDef().GetType().getOrThrow().CalculateGenericTyMapping(parentTy)

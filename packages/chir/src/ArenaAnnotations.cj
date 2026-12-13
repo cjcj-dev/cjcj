@@ -3,6 +3,9 @@ package cjcj::chir
 import std.collection.*
 import std.sync.AtomicOptionReference
 
+// AnnoFactoryInfo is arena-only and has no CHIRFB union arm.
+let ARENA_ANNOTATION_FACTORY_INFO: UInt8 = 15
+
 public enum SkipKind {
     | NO_SKIP | SKIP_DCE_WARNING | SKIP_FORIN_EXIT | SKIP_VIC
 }

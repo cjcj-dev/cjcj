@@ -534,21 +534,6 @@ public func IsOverflowOperator(name: String, types: ChirTypeReader, ty: ChirType
     return count == 1 && name == "-" && CanBeIntegerType(types, ReturnTypeOf(types, ty))
 }
 
-public func CanBeIntegerType(ty: Type): Bool {
-    return ty.IsInteger() || ty.IsGeneric()
-}
-
-public func IsOverflowOperator(name: String, funcTy: FuncType): Bool {
-    let params = funcTy.GetParamTypes()
-    if (params.size == 1 && IsOverflowOperator(name)) {
-        return CanBeIntegerType(params[0]) && CanBeIntegerType(funcTy.GetReturnType())
-    }
-    if (params.size == 0 && name == "-") {
-        return CanBeIntegerType(funcTy.GetReturnType())
-    }
-    return false
-}
-
 public func OverflowStrategyPrefix(ovf: OverflowStrategy): String {
     return match (ovf) {
         case OverflowStrategy.WRAPPING => "&"

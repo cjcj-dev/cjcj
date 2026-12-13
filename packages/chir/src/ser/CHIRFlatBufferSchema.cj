@@ -414,8 +414,8 @@ const CHIRFB_VIRTUAL_METHOD_INFO_VT_RETURNTYPE: UInt16 = 18u16
 const CHIRFB_V_TABLE_IN_TYPE_VT_SRCPARENTTYPE: UInt16 = 4u16
 const CHIRFB_V_TABLE_IN_TYPE_VT_VIRTUALMETHODS: UInt16 = 6u16
 
-// CustomTypeDef table field slot offsets. PackageFormat.fbs:446-462;
-// PackageFormat_generated.h:5729-5745 (CustomTypeDef::FlatBuffersVTableOffset).
+// Custom type definition table field slot offsets. PackageFormat.fbs:446-462;
+// PackageFormat_generated.h:5729-5745 (FlatBuffersVTableOffset).
 const CHIRFB_CUSTOM_TYPE_DEF_VT_BASE: UInt16 = 4u16
 const CHIRFB_CUSTOM_TYPE_DEF_VT_KIND: UInt16 = 6u16
 const CHIRFB_CUSTOM_TYPE_DEF_VT_CUSTOMTYPEDEFID: UInt16 = 8u16

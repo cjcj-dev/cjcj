@@ -3,7 +3,7 @@ package cjc
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import cjcj::basic.{CompilerDiagnosticHandler, DiagnosticEngine as BasicDiagnosticEngine, SourceManager}
+import cjcj::basic.{CompilerDiagnosticHandler, DiagnosticEngine as BasicDiagnosticEngine, Range as BasicRange, SourceManager}
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, ChirArenaPackage, ChirTypeArena,
     LocalLoweringReport, LocalLoweringTargetChecker, LocalLoweringUnsupportedException}
 import cjcj::codegen.{CGModule, CGPkgContext, IRBuilder2, SubCHIRPackage}
@@ -149,13 +149,13 @@ public class LocalLoweringDiagnosticsTest {
         @Expect(out.contains("==>"), false)
     }
 
-    // A rejection recorded by another worker (the gate's own Check with no function or expression) plus the
+    // A rejection recorded by another worker (a module-level symbol) plus the
     // real emitter's: both distinct positionless rejections reach the user through the production catch.
     @TestCase
     public func BridgePrintsEveryDistinctPositionlessRejection(): Unit {
         let (generated, reports, errors, printed, out) = RunBridge({ checker =>
             try {
-                checker.Check("llvm.cj.maybe.local.write.ref", None, None)
+                checker.CheckAt("llvm.cj.maybe.local.write.ref", "<module>", None, None, { => (false, BasicRange()) })
             } catch (_: LocalLoweringUnsupportedException) {}
             EmitArray(WasmWasiOptions(), checker, true)
             true

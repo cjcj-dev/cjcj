@@ -125,17 +125,6 @@ struct WireParameter {
         this.annotations = annotations
     }
 
-    init(types: ChirTypeArena, param: Parameter, metadata: WireMetadata) {
-        let attrs = param.SnapshotAttrs()
-        typeId = types.ImportType(param.GetType().getOrThrow())
-        attrBits = attrs.GetRawAttrs()
-        attrHigh = attrs.GetHiAttrs()
-        name = types.strings.Intern(param.GetIdentifier())
-        sourceName = types.strings.Intern(param.GetSrcCodeIdentifier())
-        loc = types.EncodeFunctionLocation(param.GetDebugLocation())
-        annotations = metadata.CaptureBaseAnnotations(types, param)
-    }
-
     init(types: ChirTypeArena, body: ChirBodyReader, param: ValId, metadata: WireMetadata) {
         typeId = body.ReadValue(param).typeId
         let (low, high) = body.ValueAttributes(param)
@@ -175,12 +164,6 @@ class WireMetadata {
     let localLocations = HashMap<UInt64, UInt64>()
     let instances = ArenaBuffer<WireAnnoInstance>(WireAnnoInstance())
     let annotations = ArenaBuffer<ArenaAnnotationSlot>(ArenaAnnotationSlot(0, 0))
-
-    func CaptureBaseAnnotations(types: ChirTypeArena, base: Base): ArenaSpan {
-        let entries = base.GetAnnotations() ?? return ArenaSpan()
-        return annotations.Append(ImportArenaAnnotations(entries, types.EncodeFunctionLocation,
-            types.ImportFunctionDecl, types.ImportType))
-    }
 
     func Anno(types: ChirTypeArena, extra: WireDeclExtra): AnnoInfo {
         let list = ArrayList<CustomAnnoInstance>()

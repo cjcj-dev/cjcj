@@ -1,8 +1,6 @@
 package cjcj::chir
 
 @When[test]
-import cjcj::basic.Linkage as BasicLinkage
-@When[test]
 import std.collection.*
 @When[test]
 import std.convert.*
@@ -178,56 +176,6 @@ func CHIRApplyAttributeInfo(info: AttributeInfo, value: String): Unit {
             continue
         }
         info.Enable(CHIRAttributeFromIndex(CHIRSafeI64(attrIndex)))
-    }
-}
-
-@When[test]
-func CHIRSerializeBaseAnnotations(base: Base): String {
-    return base.AnnotationsToString()
-}
-
-@When[test]
-func CHIRApplyBaseAnnotations(base: Base, value: String): Unit {
-    if (value.isEmpty()) {
-        return
-    }
-    // GAP_TODO(CHIRDeserializer.cpp:1315): selfhost text CHIR has no flatbuffer annotation switch.
-    base.ClearAnnotations()
-    for (rawLine in value.split("\n")) {
-        let line = rawLine
-        if (line == "skip: dce warning") {
-            base.SetSkipCheck(SkipKind.SKIP_DCE_WARNING)
-            continue
-        }
-        if (line == "skip: for-in exit") {
-            base.SetSkipCheck(SkipKind.SKIP_FORIN_EXIT)
-            continue
-        }
-        if (line == "skip: vic") {
-            base.SetSkipCheck(SkipKind.SKIP_VIC)
-            continue
-        }
-        if (line == "NeverOverflowInfo: true") {
-            base.SetNeverOverflowInfo(true)
-            continue
-        }
-        if (line == "NeverOverflowInfo: false") {
-            base.SetNeverOverflowInfo(false)
-            continue
-        }
-        if (line == "// generated-from-forin ") {
-            base.SetGeneratedFromForIn(true)
-            continue
-        }
-        if (line.startsWith("linkType: ")) {
-            base.Set<LinkTypeInfo, BasicLinkage>(LinkTypeInfo.Extract(line))
-            continue
-        }
-        // Annotation.h:250 IsAutoEnvClass::ToString.
-        if (line == "IsAutoEnvClass: true") {
-            base.Set<IsAutoEnvClass, Bool>(true)
-            continue
-        }
     }
 }
 

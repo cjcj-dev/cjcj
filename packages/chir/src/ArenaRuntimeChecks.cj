@@ -366,15 +366,6 @@ public class LocalLoweringTargetChecker {
 
     public func IsSupported(): Bool { return supported }
 
-    public func Check(symbol: String, fn: Option<Function>, location: Option<DebugLocation>,
-        warning!: Option<DebugLocation> = None): Unit {
-        if (supported || !IsLocalLoweringSymbol(symbol)) { return }
-        let name = if (let Some(f) <- fn) {
-            if (f.GetSrcCodeIdentifier().isEmpty()) { f.GetIdentifier() } else { f.GetSrcCodeIdentifier() }
-        } else { "<module>" }
-        CheckAt(symbol, name, location, warning, { => fn.map({ f => GetDebugPos(f) }) ?? (false, BasicRange()) })
-    }
-
     public func CheckAt(symbol: String, name: String, location: Option<DebugLocation>,
         warning: Option<DebugLocation>, fallback: () -> (Bool, BasicRange)): Unit {
         if (supported || !IsLocalLoweringSymbol(symbol)) { return }
