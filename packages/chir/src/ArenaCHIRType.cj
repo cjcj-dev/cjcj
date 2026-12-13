@@ -3,6 +3,7 @@ package cjcj::chir
 import std.collection.*
 import std.sort.sort
 import cjcj::ast.{ASTMode, Ty as AstTy, TypeKind as AstTypeKind, Node as AstNode, Decl as AstDecl,
+    ClassTy as AstClassTy, InterfaceTy as AstInterfaceTy, StructTy as AstStructTy, EnumTy as AstEnumTy,
     FuncTy as AstFuncTy, GenericsTy as AstGenericsTy, ArrayTy as AstArrayTy, VArrayTy as AstVArrayTy}
 
 // Phase one reserves nominal definitions before translating signatures. A
@@ -147,7 +148,15 @@ public class ArenaCHIRType {
     }
 
     private func TranslateNominal(ty: AstTy): ChirTypeId {
-        let decl = AstTy.GetDeclPtrOfTy(ty) ?? throw IllegalStateException("nominal type has no declaration")
+        // The nominal cache is keyed by the declaration on the resolved type.
+        // GetDeclPtrOfTy would redirect it to a CJMP specific implementation.
+        let decl: AstDecl = match (ty) {
+            case value: AstClassTy => value.declPtr ?? throw IllegalStateException("ClassTy has no declPtr")
+            case value: AstInterfaceTy => value.declPtr ?? throw IllegalStateException("InterfaceTy has no declPtr")
+            case value: AstStructTy => value.declPtr ?? throw IllegalStateException("StructTy has no declPtr")
+            case value: AstEnumTy => value.declPtr ?? throw IllegalStateException("EnumTy has no declPtr")
+            case _ => throw IllegalArgumentException("expected nominal AST type")
+        }
         let def = GetGlobalNominalCache(decl)
         let kind = types.ReadDefinition(def).kind
         let args = TranslateArgs(ty)

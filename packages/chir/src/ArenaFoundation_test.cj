@@ -1,6 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
+import std.sync.SyncCounter
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.{ASTMode, Ty as AstTy, TypeKind as AstTypeKind, PrimitiveTy, GenericsTy, GenericParamDecl,
@@ -28,6 +29,54 @@ private func FoundationConstants(types: ChirTypeInterner): Array<ConstId> {
         types.InternFloatConstant(types.GetFloat32Ty(), -2.5), types.InternBoolConstant(types.GetBoolTy(), true),
         types.InternRuneConstant(types.GetRuneTy(), r'界'), types.InternStringConstant(types.GetCStringTy(), "hello"),
         types.InternUnitConstant(types.GetUnitTy()), types.InternNullConstant(types.GetCPointerTy(types.GetInt8Ty()))]
+}
+
+private class FoundationLookup {
+    let types = ChirTypeArena()
+
+    func Nominal(kind!: CustomDefKind = CustomDefKind.TYPE_CLASS, params!: Array<ChirTypeId> = [],
+        parents!: Array<ChirTypeId> = [], superClass!: ChirTypeId = ARENA_INVALID_ID,
+        isInterface!: Bool = false): ChirTypeId {
+        var def = DefSlot()
+        def.kind = UInt8(CustomDefKindIndex(kind))
+        def.genericParams = types.StoreDeclarationIds(params)
+        def.parents = types.StoreDeclarationIds(parents)
+        def.superClass = superClass
+        def.isInterface = isInterface
+        let owner = types.ReserveDefinition(def)
+        def.typeId = match (kind) {
+            case CustomDefKind.TYPE_CLASS => types.GetClassTy(owner, params)
+            case CustomDefKind.TYPE_STRUCT => types.GetStructTy(owner, params)
+            case CustomDefKind.TYPE_ENUM => types.GetEnumTy(owner, params)
+            case _ => throw IllegalArgumentException("expected nominal definition")
+        }
+        types.SetDefinition(owner, def)
+        return def.typeId
+    }
+
+    func Extension(target: ChirTypeId, parents: Array<ChirTypeId>): DefId {
+        var def = DefSlot()
+        def.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_EXTEND))
+        def.extendedType = target
+        def.parents = types.StoreDeclarationIds(parents)
+        return types.ReserveDefinition(def)
+    }
+
+    func Method(owner: DefId, name: String, params!: Array<ChirTypeId> = []): FuncId {
+        var fn = FuncSlot()
+        fn.owner = owner
+        fn.sourceName = types.InternString(name)
+        fn.attrBits = ArenaAttr(Attribute.STATIC)
+        fn.signature = types.GetFuncTy(params, types.GetUnitTy())
+        let id = types.AddFunction(fn)
+        types.AddDefMethod(owner, id)
+        return id
+    }
+
+    func Lookup(receiver: ChirTypeId, name: String, pkg!: Option<ChirArenaPackage> = None): Option<FuncId> {
+        let signature = types.GetFuncTy([], types.GetUnitTy())
+        ArenaGetExpectedFunc(types, receiver, name, signature, true, [], false, pkg: pkg)
+    }
 }
 
 @Test
@@ -223,6 +272,201 @@ class ArenaFoundationTest {
         @Expect(SkipKindIndex(SkipKind.SKIP_DCE_WARNING), 1)
         @Expect(SkipKindIndex(SkipKind.SKIP_FORIN_EXIT), 2)
         @Expect(SkipKindIndex(SkipKind.SKIP_VIC), 3)
+    }
+
+    @TestCase
+    func ConcurrentAnnotationSnapshotsPreserveEveryWriter(): Unit {
+        let info = AnnoInfo()
+        let writers = 4
+        let readers = 3
+        let count = 128
+        let ready = SyncCounter(writers + readers)
+        let workers = Array<Future<Unit>>(writers + readers, { worker =>
+            spawn {
+                ready.dec()
+                ready.waitUntilZero()
+                if (worker < writers) {
+                    for (i in 0..count) { info.Add("${worker}.${i}") }
+                } else {
+                    var previous = ArrayList<String>()
+                    for (_ in 0..count) {
+                        let names = info.GetAnnotations()
+                        let instances = info.GetCustomAnnoInstances()
+                        ArenaRequire(previous.size <= names.size && names.size <= instances.size, "lost annotations")
+                        for (i in 0..previous.size) {
+                            ArenaRequire(previous[i] == names[i], "annotation order changed")
+                        }
+                        for (i in 0..names.size) {
+                            ArenaRequire(names[i] == instances[i].GetAnnoClassName(), "inconsistent annotation snapshot")
+                        }
+                        previous = names
+                    }
+                }
+            }
+        })
+        for (worker in workers) { worker.get() }
+        let names = info.GetAnnotations()
+        @Expect(names.size, writers * count)
+        let unique = HashSet<String>(names)
+        for (worker in 0..writers) {
+            for (i in 0..count) { @Expect(unique.contains("${worker}.${i}")) }
+        }
+    }
+
+    @TestCase
+    func ModalReceiversBindExtensionsAndOnlyDeclaredParameters(): Unit {
+        for (kind in [CustomDefKind.TYPE_CLASS, CustomDefKind.TYPE_STRUCT, CustomDefKind.TYPE_ENUM]) {
+            let lookup = FoundationLookup()
+            let types = lookup.types
+            let param = types.InternGenericType("Owner.T", "T")
+            let declaredParam = types.InternGenericType("Declared.D", "D")
+            let extensionParam = types.InternGenericType("Extension.E", "E")
+            let extraParam = types.InternGenericType("Extra.X", "X")
+            let declared = lookup.Nominal(params: [declaredParam], isInterface: true)
+            let extra = lookup.Nominal(params: [extraParam], isInterface: true)
+            let direct = types.GetClassTy(DefOf(types, declared), [param])
+            let template = lookup.Nominal(kind: kind, params: [param], parents: [direct])
+            // Exercise the inferred owner bindings used by shells without a parameter span.
+            let owner = DefOf(types, template)
+            var shell = types.ReadDefinition(owner)
+            shell.genericParams = ArenaSpan()
+            types.SetDefinition(owner, shell)
+            let pattern = ArenaOptSubstitute(types, template, HashMap<ChirTypeId, ChirTypeId>([(param, extensionParam)]))
+            let extension = lookup.Extension(pattern, [types.GetClassTy(DefOf(types, extra), [extensionParam])])
+            let method = lookup.Method(extension, "consume", params: [extensionParam])
+            let pool = ArenaLocalInternPool(types)
+            types.WithReadOnlyTypes({ =>
+                let intTy = pool.GetInt64Ty()
+                let actual = ArenaOptSubstitute(pool, template, HashMap<ChirTypeId, ChirTypeId>([(param, intTy)]))
+                let implemented = pool.GetClassTy(DefOf(pool, declared), [intTy])
+                let extended = pool.GetClassTy(DefOf(pool, extra), [intTy])
+                let sig = pool.GetFuncTy([intTy], pool.GetUnitTy())
+                for (mode in [1u8, 2u8]) {
+                    let local = pool.WithModal(actual, mode)
+                    @Expect(ArenaExtensions(pool, pool.GetRefTy(local)), [extension])
+                    @Expect(ArenaGetExpectedFunc(pool, local, "consume", sig, true, [], false), Some(method))
+                    @Expect(ArenaOptParents(pool, local).toArray(), [implemented])
+                    @Expect(ArenaParents(pool, local), [extended, implemented])
+                    @Expect(ArenaIsSubtype(pool, local, extended))
+                    @Expect(ArenaIsSubtype(pool, local, implemented))
+                    let map = ArenaGetInstMap(pool, local)
+                    @Expect(map[param], intTy)
+                    @Expect(map[declaredParam], intTy)
+                    @Expect(!map.contains(extensionParam))
+                    @Expect(!map.contains(extraParam))
+                }
+            })
+        }
+    }
+
+    @TestCase
+    func NothingCastsPreserveBoxingAndGenericConversions(): Unit {
+        let lookup = FoundationLookup()
+        let types = lookup.types
+        let nothing = types.GetNothingTy()
+        let address = types.GetRefTy(nothing)
+        let object = types.GetRefTy(lookup.Nominal())
+        let box = types.GetRefTy(types.GetBoxTy(nothing))
+        let generic = types.InternGenericType("T", "T")
+        let check = { src: ChirTypeId, dst: ChirTypeId, expected: Array<ExprKind> =>
+            let emitted = ArrayList<ExprKind>()
+            let result = ArenaLowerCastOrBox(types, 0, src, dst, INVALID_LOCATION, { kind, ty, operand, _ =>
+                @Expect(ty, if (kind == ExprKind.LOAD) { nothing } else { dst })
+                @Expect(operand, UInt32(emitted.size))
+                emitted.add(kind)
+                operand + 1
+            })
+            @Expect(result, UInt32(expected.size))
+            @Expect(emitted.size, expected.size)
+            for (i in 0..expected.size) { @Expect(emitted[i] == expected[i]) }
+        }
+        check(nothing, object, [ExprKind.BOX])
+        check(nothing, box, [ExprKind.BOX])
+        check(address, object, [ExprKind.LOAD, ExprKind.BOX])
+        check(object, nothing, [ExprKind.UNBOX_TO_VALUE])
+        check(object, address, [ExprKind.UNBOX_TO_REF])
+        check(box, nothing, [ExprKind.UNBOX_TO_VALUE])
+        check(nothing, generic, [ExprKind.CAST_TO_GENERIC])
+        check(generic, nothing, [ExprKind.CAST_TO_CONCRETE])
+        check(nothing, types.GetInt64Ty(), [])
+        check(nothing, nothing, [])
+    }
+
+    @TestCase
+    func LookupVisitsBoundsAndInterfacesInDeclarationOrder(): Unit {
+        let lookup = FoundationLookup()
+        let types = lookup.types
+        let first = lookup.Nominal(isInterface: true)
+        let second = lookup.Nominal(isInterface: true)
+        let firstMethod = lookup.Method(DefOf(types, first), "pick")
+        lookup.Method(DefOf(types, second), "pick")
+        let generic = types.InternGenericType("T", "T")
+        types.SetGenericBounds(generic, [types.GetRefTy(first), types.GetRefTy(second)])
+        @Expect(lookup.Lookup(generic, "pick"), Some(firstMethod))
+        let receiver = lookup.Nominal(parents: [first, second])
+        @Expect(lookup.Lookup(receiver, "pick"), Some(firstMethod))
+
+        let extra = lookup.Nominal(isInterface: true)
+        let extraMethod = lookup.Method(DefOf(types, extra), "pick")
+        let extension = lookup.Extension(receiver, [extra, second])
+        @Expect(lookup.Lookup(receiver, "pick"), Some(extraMethod))
+        let parent = lookup.Nominal()
+        let inherited = lookup.Method(DefOf(types, parent), "pick")
+        let owner = DefOf(types, receiver)
+        var def = types.ReadDefinition(owner)
+        def.superClass = parent
+        def.parents = types.StoreDeclarationIds([parent, first, second])
+        types.SetDefinition(owner, def)
+        @Expect(lookup.Lookup(receiver, "pick"), Some(inherited))
+        let extended = lookup.Method(extension, "pick")
+        @Expect(lookup.Lookup(receiver, "pick"), Some(extended))
+        let own = lookup.Method(owner, "pick")
+        @Expect(lookup.Lookup(receiver, "pick"), Some(own))
+    }
+
+    @TestCase
+    func BuiltinsSkipWrappersAndStopAfterExtensions(): Unit {
+        let lookup = FoundationLookup()
+        let types = lookup.types
+        let pkg = ChirArenaPackage(types)
+        let builtin = types.GetInt32Ty()
+        let iface = lookup.Nominal(isInterface: true)
+        let raw = lookup.Method(DefOf(types, iface), "wrapped")
+        lookup.Method(DefOf(types, iface), "inherited")
+        let extension = lookup.Extension(types.GetRefTy(builtin), [iface])
+        let wrapper = lookup.Method(extension, "wrapped")
+        var extra = WireDeclExtra()
+        extra.annotations = pkg.wireMetadata.annotations.Append([
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(raw))])
+        pkg.wireMetadata.funcs[wrapper] = extra
+        let ref = types.GetRefTy(types.WithModal(builtin, 1))
+        @Expect(ArenaExtensions(types, ref), [extension])
+        @Expect(ArenaParents(types, ref), [iface])
+        @Expect(lookup.Lookup(ref, "inherited").isNone())
+        @Expect(lookup.Lookup(ref, "wrapped", pkg: pkg).isNone())
+        let other = lookup.Extension(builtin, [])
+        let fallback = lookup.Method(other, "wrapped")
+        @Expect(lookup.Lookup(ref, "wrapped", pkg: pkg), Some(fallback))
+    }
+
+    @TestCase
+    func MissingDefinitionsAndSpecificImplementations(): Unit {
+        let lookup = FoundationLookup()
+        let types = lookup.types
+        @Expect(!IsCopyable(types, ARENA_INVALID_ID))
+        let error = @ExpectThrows[IllegalArgumentException](ArenaGetInstMemberTypeByPath(types, types.GetBoolTy(), [0u64]))
+        @Expect(error.getOrThrow().message, "member index out of range")
+        let translator = ArenaCHIRType(types)
+        let common = ClassDecl()
+        let specific = ClassDecl()
+        common.specificImplementation = Some(specific)
+        let original = lookup.Nominal()
+        translator.SetGlobalNominalCache(common, DefOf(types, original))
+        translator.SetGlobalNominalCache(specific, DefOf(types, lookup.Nominal()))
+        let worker = translator.Fork(ArenaLocalInternPool(types))
+        let ast = ClassTy("Common", common, [])
+        @Expect(StripRef(worker.types, worker.TranslateType(ast)), original)
+        @Expect(StripRef(types, translator.TranslateType(ast)), original)
     }
 
     @TestCase

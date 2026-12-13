@@ -247,6 +247,18 @@ public func ArenaOptSubstitute(types: ChirTypeInterner, id: ChirTypeId, bindings
 // binder). Substitution rebuilds compound types through the shared interner.
 public func ArenaOptBind(types: ChirTypeReader, pattern: ChirTypeId, actual: ChirTypeId,
     bindings: HashMap<ChirTypeId, ChirTypeId>): Bool {
+    ArenaBindPattern(types, pattern, actual, bindings, matchModal: true)
+}
+
+// A declaration belongs to the underlying receiver. Only the outer modal
+// is irrelevant here. Nested arguments still go through strict ArenaOptBind.
+private func ArenaBindReceiver(types: ChirTypeReader, pattern: ChirTypeId, actual: ChirTypeId,
+    bindings: HashMap<ChirTypeId, ChirTypeId>): Bool {
+    ArenaBindPattern(types, StripAllRefs(types, pattern), StripAllRefs(types, actual), bindings, matchModal: false)
+}
+
+private func ArenaBindPattern(types: ChirTypeReader, pattern: ChirTypeId, actual: ChirTypeId,
+    bindings: HashMap<ChirTypeId, ChirTypeId>, matchModal!: Bool): Bool {
     if (pattern == ARENA_INVALID_ID || actual == ARENA_INVALID_ID) { return pattern == actual }
     if (ArenaOptKind(types, pattern, TypeKind.TYPE_GENERIC) || ArenaOptKind(types, pattern, TypeKind.TYPE_THIS)) {
         if (let Some(bound) <- bindings.get(pattern)) { return bound == actual }
@@ -257,7 +269,7 @@ public func ArenaOptBind(types: ChirTypeReader, pattern: ChirTypeId, actual: Chi
     let left = types.ReadType(pattern)
     let right = types.ReadType(actual)
     if (left.kind != right.kind || left.defId != right.defId || left.argLen != right.argLen ||
-        left.modal != right.modal || left.flags != right.flags || left.auxBits != right.auxBits) { return false }
+        (matchModal && left.modal != right.modal) || left.flags != right.flags || left.auxBits != right.auxBits) { return false }
     for (i in 0..left.argLen) {
         if (!ArenaOptBind(types, types.TypeArgument(pattern, i), types.TypeArgument(actual, i), bindings)) {
             return false
@@ -326,8 +338,8 @@ func ArenaCastKind(types: ChirTypeReader, from: ChirTypeId, to: ChirTypeId): (Ex
     let dstDepth = ArenaOptRefDepth(types, to)
     let srcKind = ArenaWireTypeKind(types.ReadType(srcBase).kind)
     let dstKind = ArenaWireTypeKind(types.ReadType(dstBase).kind)
-    let srcValue = srcDepth <= 1 && ArenaOptIsValueKind(srcKind)
-    let dstValue = dstDepth <= 1 && ArenaOptIsValueKind(dstKind)
+    let srcValue = srcDepth <= 1 && IsValueType(types, srcBase)
+    let dstValue = dstDepth <= 1 && IsValueType(types, dstBase)
     let srcRef = srcDepth == 1 && ArenaOptIsReferenceKind(srcKind)
     let dstRef = dstDepth == 1 && ArenaOptIsReferenceKind(dstKind)
     let srcBox = srcDepth == 1 && srcKind == TypeKind.TYPE_BOXTYPE && types.TypeArgument(srcBase, 0) == to
@@ -364,9 +376,9 @@ func ArenaCastKind(types: ChirTypeReader, from: ChirTypeId, to: ChirTypeId): (Ex
 
 public func ArenaLowerCastOrBox(types: ChirTypeReader, value: ValId, src: ChirTypeId, dst: ChirTypeId,
     loc: DebugLocation, emit: (ExprKind, ChirTypeId, ValId, DebugLocation) -> ValId): ValId {
-    if (src == dst) { return value }
     let (kind, load) = ArenaCastKind(types, src, dst)
-    if (IsNothing(types, src) && kind != ExprKind.CAST_TO_GENERIC) { return value }
+    if ((kind == ExprKind.CLASS_STATIC_CAST || kind == ExprKind.NUMERIC_CAST) &&
+        (src == dst || IsNothing(types, src))) { return value }
     var operand = value
     if (load) {
         operand = emit(ExprKind.LOAD, StripRef(types, src), value, loc)
@@ -377,26 +389,27 @@ public func ArenaLowerCastOrBox(types: ChirTypeReader, value: ValId, src: ChirTy
 }
 
 public func ArenaExtensions(types: ChirTypeReader, ty: ChirTypeId): Array<DefId> {
-    let row = types.ReadType(ty)
+    let base = StripAllRefs(types, ty)
+    if (base == ARENA_INVALID_ID) { return [] }
+    let row = types.ReadType(base)
     if (row.defId != ARENA_INVALID_ID) { return types.ExtendsOf(row.defId) }
     let extensions = types.ExtendsOfBuiltin(row.typeKind)
-    if (IsCPointer(types, ty)) { return extensions }
+    if (IsCPointer(types, base)) { return extensions }
     return extensions.filter({ id =>
-        ArenaOptSameTypeIgnoringModal(types, types.ReadDefinition(id).extendedType, ty)
+        let target = StripAllRefs(types, types.ReadDefinition(id).extendedType)
+        ArenaOptSameTypeIgnoringModal(types, target, base)
     })
 }
 
 public func ArenaOptParents(types: ChirTypeInterner, id: ChirTypeId): ArrayList<ChirTypeId> {
     let parents = ArrayList<ChirTypeId>()
-    let owner = types.ReadType(id).defId
+    let owner = DefOf(types, id)
     if (owner == ARENA_INVALID_ID) { return parents }
     let def = types.ReadDefinition(owner)
     let bindings = HashMap<ChirTypeId, ChirTypeId>()
-    if (!ArenaOptBind(types, def.typeId, id, bindings)) { return parents }
+    if (!ArenaBindReceiver(types, def.typeId, id, bindings)) { return parents }
     if (def.superClass != ARENA_INVALID_ID) { parents.add(ArenaOptSubstitute(types, def.superClass, bindings)) }
-    for (i in 0..def.parents.len) {
-        parents.add(ArenaOptSubstitute(types, types.DeclarationIdAt(def.parents, i), bindings))
-    }
+    ArenaAppendInterfaces(types, def, bindings, parents)
     return parents
 }
 
@@ -428,6 +441,7 @@ private func ArenaDefIsCopyable(types: ChirTypeReader, def: DefSlot, visited: Ha
 }
 
 public func IsCopyable(types: ChirTypeReader, ty: ChirTypeId): Bool {
+    if (ty == ARENA_INVALID_ID) { return false }
     let row = types.ReadType(ty)
     match (ArenaWireTypeKind(row.kind)) {
         case TypeKind.TYPE_STRUCT =>
@@ -497,6 +511,14 @@ public func ArenaMangleType(types: ChirTypeReader, ty: ChirTypeId): String {
     ArenaMangleType(types, ty, ArenaSpan())
 }
 
+private func ArenaAppendInterfaces(types: ChirTypeInterner, def: DefSlot, bindings: HashMap<ChirTypeId, ChirTypeId>,
+    result: ArrayList<ChirTypeId>): Unit {
+    for (i in 0..def.parents.len) {
+        let parent = types.DeclarationIdAt(def.parents, i)
+        if (parent != def.superClass) { result.add(ArenaOptSubstitute(types, parent, bindings)) }
+    }
+}
+
 // Closure annotations live on the package. Vtable construction supplies
 // their lookup while declaration and body translation only need the reader.
 class ArenaTypeHierarchy {
@@ -514,10 +536,7 @@ class ArenaTypeHierarchy {
 
     func DirectParents(def: DefSlot, bindings: HashMap<ChirTypeId, ChirTypeId>): ArrayList<ChirTypeId> {
         let result = ArrayList<ChirTypeId>()
-        for (i in 0..def.parents.len) {
-            let parent = types.DeclarationIdAt(def.parents, i)
-            if (parent != def.superClass) { result.add(ArenaOptSubstitute(types, parent, bindings)) }
-        }
+        ArenaAppendInterfaces(types, def, bindings, result)
         if (def.superClass != ARENA_INVALID_ID) { result.add(ArenaOptSubstitute(types, def.superClass, bindings)) }
         result
     }
@@ -525,11 +544,7 @@ class ArenaTypeHierarchy {
     func ExtensionBindings(ty: ChirTypeId, id: DefId, checking: HashSet<UInt64>): Option<HashMap<ChirTypeId, ChirTypeId>> {
         let ext = types.ReadDefinition(id)
         let bindings = HashMap<ChirTypeId, ChirTypeId>()
-        // Builtin extensions are registered on the underlying data type.
-        let target = if (types.ReadType(ty).defId == ARENA_INVALID_ID) {
-            ArenaOptWithModal(types, ty, types.ReadType(ext.extendedType).modal)
-        } else { ty }
-        if (!ArenaOptBind(types, ext.extendedType, target, bindings)) { return None }
+        if (!ArenaBindReceiver(types, ext.extendedType, ty, bindings)) { return None }
         var applicable = true
         for ((param, actual) in bindings) {
             for (i in 0..types.ReadType(param).auxLen) {
@@ -693,7 +708,7 @@ private func ArenaOwnerBindings(types: ChirTypeInterner, ty: ChirTypeId): HashMa
     if (owner == ARENA_INVALID_ID) { return bindings }
     let def = types.ReadDefinition(owner)
     if (def.genericParams.len == 0) {
-        ArenaOptBind(types, def.typeId, ty, bindings)
+        ArenaBindReceiver(types, def.typeId, ty, bindings)
         return bindings
     }
     ArenaRequire(def.genericParams.len == types.ReadType(ty).argLen, "wrong number of nominal type arguments")
@@ -703,19 +718,37 @@ private func ArenaOwnerBindings(types: ChirTypeInterner, ty: ChirTypeId): HashMa
     return bindings
 }
 
+// Push in reverse so depth-first traversal visits each bound in source order.
+private func ArenaPushBounds(types: ChirTypeReader, ty: ChirTypeId, work: ArrayList<ChirTypeId>): Unit {
+    var i = types.ReadType(ty).auxLen
+    while (i > 0) {
+        i--
+        work.add(StripAllRefs(types, types.TypeAuxiliary(ty, i)))
+    }
+}
+
 public func ArenaGetInstMap(types: ChirTypeInterner, root: ChirTypeId): HashMap<ChirTypeId, ChirTypeId> {
     let result = HashMap<ChirTypeId, ChirTypeId>()
     let seen = HashSet<ChirTypeId>()
     let work = ArrayList<ChirTypeId>([StripAllRefs(types, root)])
-    var i = 0i64
-    while (i < work.size) {
-        let ty = work[i]
-        i++
+    let hierarchy = ArenaTypeHierarchy(types)
+    while (!work.isEmpty()) {
+        let ty = work.remove(at: work.size - 1)
         if (!seen.add(ty)) { continue }
-        for ((param, actual) in ArenaOwnerBindings(types, ty)) {
+        if (IsGeneric(types, ty)) {
+            ArenaPushBounds(types, ty, work)
+            continue
+        }
+        let owner = DefOf(types, ty)
+        if (owner == ARENA_INVALID_ID) { continue }
+        let bindings = ArenaOwnerBindings(types, ty)
+        for ((param, actual) in bindings) {
             if (!result.contains(param)) { result[param] = actual }
         }
-        work.add(all: ArenaParents(types, ty))
+        // DirectParents lists declared interfaces first, then the superclass.
+        let parents = hierarchy.DirectParents(types.ReadDefinition(owner), bindings)
+        parents.reverse()
+        work.add(all: parents)
     }
     return result
 }
@@ -745,12 +778,14 @@ private func ArenaMemberView(types: ChirTypeInterner, member: ArenaMemberSlot,
 // Field offsets count inherited fields before the current definition's fields.
 private func ArenaMemberAt(types: ChirTypeInterner, root: ChirTypeId, index: UInt64): ChirTypeId {
     var owner = ArenaMemberOwner(types, root)
-    let modal = types.ReadType(owner).modal
+    let modal = if (owner == ARENA_INVALID_ID) { 0u8 } else { types.ReadType(owner).modal }
     let chain = ArrayList<ChirTypeId>()
     let seen = HashSet<DefId>()
-    while (owner != ARENA_INVALID_ID && seen.add(DefOf(types, owner))) {
+    while (owner != ARENA_INVALID_ID) {
+        let defId = DefOf(types, owner)
+        if (defId == ARENA_INVALID_ID || !seen.add(defId)) { break }
         chain.add(owner)
-        let def = types.ReadDefinition(DefOf(types, owner))
+        let def = types.ReadDefinition(defId)
         owner = ArenaOptSubstitute(types, def.superClass, ArenaOwnerBindings(types, owner))
     }
     var offset = index
@@ -869,17 +904,34 @@ public func ArenaGetExpectedFunc(types: ChirTypeInterner, receiver: ChirTypeId, 
     while (!work.isEmpty()) {
         let ty = work.remove(at: work.size - 1)
         if (!seen.add(ty)) { continue }
+        if (IsGeneric(types, ty)) {
+            ArenaPushBounds(types, ty, work)
+            continue
+        }
         let owner = DefOf(types, ty)
-        if (owner != ARENA_INVALID_ID) {
+        let builtin = owner == ARENA_INVALID_ID
+        let bindings = ArenaOwnerBindings(types, ty)
+        if (!builtin) {
             if (let Some(id) <- ArenaGetExpectedFunc(types, owner, name, signature, isStatic,
-                ArenaOwnerBindings(types, ty), args, checkAbstractMethod, pkg: pkg)) { return id }
+                bindings, args, checkAbstractMethod, pkg: pkg)) { return id }
         }
+        let interfaces = ArrayList<ChirTypeId>()
         for (ext in ArenaExtensions(types, ty)) {
-            let bindings = hierarchy.ExtensionBindings(ty, ext, HashSet<UInt64>()) ?? continue
-            if (let Some(id) <- ArenaGetExpectedFunc(types, ext, name, signature, isStatic, bindings, args,
-                checkAbstractMethod, pkg: pkg)) { return id }
+            let extBindings = hierarchy.ExtensionBindings(ty, ext, HashSet<UInt64>()) ?? continue
+            if (let Some(id) <- ArenaGetExpectedFunc(types, ext, name, signature, isStatic, extBindings, args,
+                checkAbstractMethod, pkg: pkg)) {
+                if (!builtin || pkg.flatMap({ p => p.WrappedRawMethod(id) }).isNone()) { return id }
+            }
+            if (!builtin) { ArenaAppendInterfaces(types, types.ReadDefinition(ext), extBindings, interfaces) }
         }
-        work.add(all: ArenaParents(types, ty))
+        if (builtin) { continue }
+        // Search the superclass first, then extension interfaces and finally
+        // declared interfaces, preserving declaration order within each group.
+        let def = types.ReadDefinition(owner)
+        ArenaAppendInterfaces(types, def, bindings, interfaces)
+        interfaces.reverse()
+        work.add(all: interfaces)
+        if (def.superClass != ARENA_INVALID_ID) { work.add(ArenaOptSubstitute(types, def.superClass, bindings)) }
     }
     return None
 }
