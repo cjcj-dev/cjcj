@@ -3,7 +3,6 @@ package cjcj::chir.tests
 import cjcj::chir.*
 import cjcj::chir.opt.{ArenaDevirtualization, ArenaInterval, ArenaRangeAnalysis, ArenaRangePropagation,
     ArenaSetMemRegion, OptPackageFixture}
-import std.collection.*
 import cjcj::basic.{DiagCategory, DiagnosticEngine, DiagKindRefactor}
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -106,31 +105,27 @@ class BackportCHIR1129Test {
     }
 
     private func VArrayBoundsErrors(index: Int64): Int64 {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("varray_bounds")
-        let element = context.GetInt64Ty()
-        let array = context.GetVArrayTy(element, 4u64)
-        let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([array]), context.GetUnitTy()), "probe")
-        let arg = builder.CreateParameter(array, DebugLocation(), fn)
-        let body = FixtureGroup(builder, fn)
-        let entry = body.Block()
-        body.SetEntryBlock(entry)
-        let normal = body.Block()
-        let exceptional = body.Block()
-        let indexValue = entry.Constant(element, IntLiteral(index))
-        let call = FixtureIntrinsic(kind: IntrinsicKind.VARRAY_GET,
-            args: ArrayList<FixtureOperand>([arg, indexValue]))
-        let probe = entry.TryIntrinsic(element, call, normal, exceptional)
-        probe.SetDebugLocation(DebugLocation("varray_bounds.cj", 1u32, Position(1u32, 1u32), Position(1u32, 2u32)))
-        normal.Exit()
-        exceptional.Exit()
+        let f = OptPackageFixture()
+        let array = f.types.GetVArrayTy(f.int, 4u64)
+        let fn = f.Fn("probe", params: [array])
+        let normal = fn.Block()
+        let exceptional = fn.Block()
+        let pool = ArenaLocalInternPool(f.types)
+        let builder = ArenaBodyBuilder(fn.body, f.types, pool)
+        let indexValue = builder.CreateIntConstant(f.int, index, fn.entry)
+        let probe = builder.CreateTryIntrinsic(f.int, IntrinsicKind.VARRAY_GET,
+            [IrVal(fn.params[0], array), indexValue], [], normal, exceptional, fn.entry)
+        let loc = DebugLocation("varray_bounds.cj", 1u32, Position(1u32, 1u32), Position(1u32, 2u32))
+        fn.body.SetExprLocation(builder.DefExpr(probe), builder.Encode(loc))
+        fn.Exit(normal)
+        fn.Exit(exceptional)
+        fn.body.PatchProvisionalIds(pool.CommitTo(f.types))
+        ChirArenaVerifier.Verify(fn.body)
 
         let diag = DiagnosticEngine()
         diag.SetIsEmitter(false)
-        let arena = FixturePackage(pkg, metadata: false)
-        @Assert(arena.FindFunctionId(fn).isSome())
-        ArenaRangePropagation.RunOnPackage(arena, 1, diag: Some(diag))
+        @Assert(f.pkg.HasBody(fn.id))
+        ArenaRangePropagation.RunOnPackage(f.pkg, 1, diag: Some(diag))
         var errors = 0
         for (diagnostic in diag.GetCategoryDiagnostic(DiagCategory.CHIR)) {
             if (diagnostic.rKind == DiagKindRefactor.chir_idx_out_of_bounds) { errors++ }
@@ -178,29 +173,24 @@ class BackportCHIR1129Test {
     }
 
     private func lambdaOpensRegion(exclave: Bool): Bool {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("exclave_fixture")
-        let hostType = context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy())
-        let host = builder.CreateFunction(hostType, "host")
-        let group = FixtureGroup(builder, host)
-        let block = group.Block()
-        group.SetEntryBlock(block)
-        let cls = builder.CreateClassDef("exclave_fixture", "Value")
-        let ty = context.GetClassTy(cls, ArrayList<Type>(), modal: ModalInfo(CHIRMode.MUST))
-        cls.SetType(ty)
-        let allocTy = context.GetFuncTy(ArrayList<Type>(), ty)
-        let alloc = builder.CreateFunction(allocTy, "new_local")
-        let nested = FixtureGroup(builder, host)
-        let lambda = block.Lambda(nested, hostType, hostType, isLocalFunc: true)
-        if (exclave) { lambda.Edit({ body, id => body.SetExprAttributes(id, ArenaAttr(Attribute.EXCLAVE), 0) }) }
-        block.Exit()
-        let nestedBlock = nested.Block()
-        nested.SetEntryBlock(nestedBlock)
-        nestedBlock.Apply(ty, alloc)
-        nestedBlock.Exit()
-
-        let (arena, nestedEntry) = LowerRegions(pkg, host, nestedBlock)
+        let f = OptPackageFixture()
+        let host = f.Fn("host")
+        let hostType = f.types.ReadFunction(host.id).signature
+        let ty = f.types.WithModal(f.Nominal("LocalClass"), 2)
+        let alloc = f.Decl("new_local", [], ty)
+        let arena = host.body
+        let pool = ArenaLocalInternPool(f.types)
+        let builder = ArenaBodyBuilder(arena, f.types, pool)
+        let nested = builder.CreateBlockGroup()
+        let lambda = builder.CreateLambda(hostType, hostType, nested, host.entry, isLocalFunc: true)
+        if (exclave) { arena.SetExprAttributes(builder.DefExpr(lambda), ArenaAttr(Attribute.EXCLAVE), 0) }
+        host.Exit(host.entry)
+        let nestedEntry = builder.CreateBlock(nested)
+        arena.SetGroupEntry(nested, nestedEntry)
+        host.Apply(nestedEntry, alloc, result: host.Value(ty))
+        host.Exit(nestedEntry)
+        arena.PatchProvisionalIds(pool.CommitTo(f.types))
+        ArenaSetMemRegion().RunOnPackage(f.pkg)
         var expr = arena.ReadBlock(nestedEntry).firstExpr
         while (expr != ARENA_INVALID_ID) {
             if (ArenaKind(arena, expr) == ExprKind.START_REGION) { return true }
@@ -221,49 +211,48 @@ class BackportCHIR1129Test {
 
     @TestCase
     func ordinaryLambdaReturningLocalEnumInsideExclaveOwnsRegion(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("nested_enum_fixture")
-        let hostType = context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy())
-        let host = builder.CreateFunction(hostType, "host")
-        let hostBody = FixtureGroup(builder, host)
-        let hostEntry = hostBody.Block()
-        hostBody.SetEntryBlock(hostEntry)
-        let exclaveBody = FixtureGroup(builder, host)
-        hostEntry.Term({ e, at => e.b.CreateExclave(exclaveBody.id, at) })
-        let exclaveEntry = exclaveBody.Block()
-        exclaveBody.SetEntryBlock(exclaveEntry)
+        let f = OptPackageFixture()
+        var def = DefSlot()
+        def.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_ENUM))
+        def.name = f.types.InternString("Payload")
+        def.sourceName = def.name
+        def.packageName = f.types.InternString(f.pkg.name)
+        def.isExhaustive = true
+        let id = f.types.ReserveDefinition(def)
+        let enumTy = f.types.WithModal(f.types.GetEnumTy(id, []), 2)
+        def.typeId = enumTy
+        var ctor = ArenaEnumConstructorSlot()
+        ctor.name = f.types.InternString("Item")
+        ctor.payloadTypes = f.types.StoreDeclarationIds([f.int])
+        ctor.signature = f.types.GetFuncTy([f.int], enumTy)
+        def.constructors = f.types.StoreDeclarationIds([f.types.AddEnumConstructor(ctor)])
+        f.types.SetDefinition(id, def)
+        f.pkg.definitions.add(id)
 
-        let enumDef = builder.CreateEnumDef("nested_enum_fixture", "Payload")
-        let enumTy = context.GetEnumTy(enumDef, ArrayList<Type>(), modal: ModalInfo(CHIRMode.MUST))
-        enumDef.SetType(enumTy)
-        pkg.AddEnum(enumDef)
-        let payload = ArrayList<Type>([context.GetInt64Ty()])
-        enumDef.AddCtor(EnumCtorInfo("Value", payload, funcType: Some(context.GetFuncTy(payload, enumTy))))
-        let lambdaTy = context.GetFuncTy(ArrayList<Type>([enumTy]), enumTy)
-        let lambdaBody = FixtureGroup(builder, host)
-        exclaveEntry.Lambda(lambdaBody, lambdaTy, lambdaTy, isLocalFunc: true)
-        exclaveEntry.Exit()
+        let host = f.Fn("host")
+        let arena = host.body
+        let lambdaTy = f.types.GetFuncTy([enumTy], enumTy)
+        let pool = ArenaLocalInternPool(f.types)
+        let builder = ArenaBodyBuilder(arena, f.types, pool)
+        let exclave = builder.CreateBlockGroup()
+        builder.CreateExclave(exclave, host.entry)
+        let exclaveEntry = builder.CreateBlock(exclave)
+        arena.SetGroupEntry(exclave, exclaveEntry)
+        let lambda = builder.CreateBlockGroup()
+        builder.CreateLambda(lambdaTy, lambdaTy, lambda, exclaveEntry, isLocalFunc: true)
+        host.Exit(exclaveEntry)
 
-        let lambdaEntry = lambdaBody.Block()
-        lambdaBody.SetEntryBlock(lambdaEntry)
-        let arg = lambdaBody.ParameterOf(enumTy, DebugLocation())
-        let result = lambdaEntry.Allocate(context.GetRefTy(enumTy), enumTy)
-        let slot = result
-        slot.ReturnSlot()
-        lambdaEntry.Store(arg, slot)
-        lambdaEntry.Exit()
-
-        let (arena, entry) = LowerRegions(pkg, host, lambdaEntry)
+        let entry = builder.CreateBlock(lambda)
+        arena.SetGroupEntry(lambda, entry)
+        let arg = builder.CreateParameter(enumTy, DebugLocation(), lambda)
+        let slot = builder.CreateAllocate(pool.GetRefTy(enumTy), enumTy, entry)
+        arena.SetGroupParameters(lambda, [arg.id], returnValue: slot.id)
+        builder.CreateStore(arg, slot, entry)
+        host.Exit(entry)
+        arena.PatchProvisionalIds(pool.CommitTo(f.types))
+        ArenaSetMemRegion().RunOnPackage(f.pkg)
         let block = arena.ReadBlock(entry)
         @Expect(ArenaKind(arena, block.firstExpr), ExprKind.START_REGION)
         @Expect(ArenaKind(arena, arena.ReadLink(block.lastExpr).prev), ExprKind.END_REGION)
-    }
-
-    private func LowerRegions(pkg: Package, host: Function, nested: FixtureBlock): (ChirFuncArena, BlockId) {
-        let arena = FixturePackage(pkg, metadata: false)
-        let id = arena.FindFunctionId(host).getOrThrow()
-        ArenaSetMemRegion().RunOnPackage(arena)
-        return (arena.GetBody(id).getOrThrow(), nested.id)
     }
 }

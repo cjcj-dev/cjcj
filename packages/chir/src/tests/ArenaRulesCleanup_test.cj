@@ -4,7 +4,7 @@ import cjcj::chir.*
 import cjcj::chir.opt.{CleanupFixture, CleanupType}
 import cjcj::chir.opt.{ArenaClearMatchMetadata, ArenaClearUnreachableMarkBlock, ArenaNothingTypeExprElimination,
     ArenaOptLiteral, ArenaOptRef, ArenaRuleHeaders, ArenaRunConstantPropagation, ArenaTarget}
-import cjcj::chir.translate.ArenaAST2CHIR
+import cjcj::chir.translate.{ArenaAST2CHIR, ArenaDeclRef}
 import cjcj::ast.{Attribute as AstAttr, Block as AstBlock, CreateBlock, CreateFuncBody, CreateFuncDecl, CreateFuncParamList,
     CreateLitConstExpr, File as AstFile, FuncParam, FuncParamList, FuncTy, LitConstKind, Node, Package as AstPackage,
     Position as AstPosition, PrimitiveTy, TypeKind as AstTypeKind}
@@ -402,7 +402,7 @@ class ArenaRulesCleanupTest {
     }
 
     @TestCase
-    func findFunctionIdRegistersDefinedAndColdAstShells(): Unit {
+    func arenaDirectoryDistinguishesDefinedAndExternalAstFunctions(): Unit {
         let ast = AstPackage("cleanup")
         let sources = SourceManager()
         let file = AstFile()
@@ -429,29 +429,30 @@ class ArenaRulesCleanupTest {
             if (name == "external") { decl.EnableAttr(AstAttr.FOREIGN) }
             file.decls.add(decl)
         }
-        let builder = CHIRBuilder(CHIRContext())
         let lowerer = ArenaAST2CHIR(sources, chirWFC: true)
         let arena = lowerer.BuildArenaPackageWithStats(ast, workers: 2).arena
-        let projected = FixtureDeclarations(arena, builder)
-        let alternate = arena.typeArena.AddFunction(FuncSlot())
-        var defined = false
-        var imported = false
-        for (fn in projected.GetGlobalFunctionsRef()) {
-            let id = arena.typeArena.PreparedFunction(fn)
-            arena.RegisterFunctionId(fn, id)
-            @Assert(arena.FindFunctionId(fn) == Some(id))
-            if (let Some(body) <- arena.GetBody(id)) { ChirArenaVerifier.Verify(body) }
-            if (fn.GetSrcCodeIdentifier() == "defined") { defined = arena.HasBody(id) }
-            if (fn.GetSrcCodeIdentifier() == "external") { imported = fn.TestAttr(Attribute.IMPORTED) && !arena.HasBody(id) }
-            arena.RegisterFunctionId(fn, id)
-            let conflict = try { arena.RegisterFunctionId(fn, alternate); false } catch (_: IllegalStateException) { true }
+        let types = arena.typeArena
+        let cache = lowerer.GetGlobalCache()
+        let defined = cache.Get(file.decls[0]).FunctionId().getOrThrow()
+        let imported = cache.Get(file.decls[1]).FunctionId().getOrThrow()
+        @Assert(defined != imported)
+        @Expect(types.ReadString(types.ReadFunction(defined).sourceName), "defined")
+        @Expect(types.ReadFunction(defined).defined)
+        let body = arena.GetBody(defined).getOrThrow()
+        @Expect(body.FunctionId(), defined)
+        ChirArenaVerifier.Verify(body)
+        let external = types.ReadFunction(imported)
+        @Expect(types.ReadString(external.sourceName), "external")
+        @Expect(!external.defined)
+        @Expect(ArenaOptAttr(external.attrBits, external.attrHigh, Attribute.IMPORTED))
+        @Expect(!arena.HasBody(imported))
+        for ((decl, id, alternate) in [(file.decls[0], defined, imported), (file.decls[1], imported, defined)]) {
+            let conflict = try {
+                cache.Set(decl, ArenaDeclRef.Func(alternate))
+                false
+            } catch (_: IllegalStateException) { true }
             @Expect(conflict)
-            @Expect(arena.FindFunctionId(fn) == Some(id))
-            arena.ClearFunctionId(fn)
-            @Expect(arena.FindFunctionId(fn).isNone())
-            arena.RegisterFunctionId(fn, alternate)
-            @Expect(arena.FindFunctionId(fn) == Some(alternate))
+            @Expect(cache.Get(decl).FunctionId(), Some(id))
         }
-        @Expect(defined && imported)
     }
 }

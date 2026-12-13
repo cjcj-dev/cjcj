@@ -4,7 +4,8 @@ import cjcj::chir.*
 import cjcj::chir.bchir.{BCHIR, BCHIRInterpreter, BCHIRLinker, CHIR2BCHIR, IResult, InterpreterValue}
 import cjcj::chir.opt.ArenaUpdateMemberVarPath
 import cjcj::chir.ser.{ArenaTestWireBytes, ChirArenaDeserializer, ChirArenaSerializer}
-import cjcj::chir.translate.{ArenaAST2CHIR, ArenaASTBody, ArenaASTFixture, ArenaASTShape, VerifyArenaASTTerminators}
+import cjcj::chir.translate.{ArenaAST2CHIR, ArenaAST2CHIRBuildResult, ArenaASTBody, ArenaASTFixture,
+    ArenaASTShape, VerifyArenaASTTerminators}
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -35,6 +36,12 @@ private class DependencyCycleHandler <: DiagnosticHandler {
             stackDepth = Exception().getStackTrace().size
         }
     }
+}
+
+private func BuildNative(f: ArenaASTFixture, workers!: Int64 = 1): ArenaAST2CHIRBuildResult {
+    let result = f.Lowerer().BuildArenaPackageWithStats(f.ast, workers: workers)
+    for (body in result.arena.ToWirePackage().functions) { body.Freeze(verify: true) }
+    return result
 }
 
 private func ArenaASTRun(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): IResult {
@@ -162,7 +169,7 @@ class ArenaAST2CHIRTest {
         wrapper.EnableAttr(AstAttr.FOREIGN)
         wrapper.EnableAttr(AstAttr.ARKTS_FUNCTION_WRAPPER)
         f.Add("caller", [f.Call(wrapper, f.intTy, [])], f.intTy)
-        let (arena, _, _) = f.Arena()
+        let arena = BuildNative(f).arena
         @Expect(wrapper.TestAttr(AstAttr.FOREIGN), true)
         @Expect(ArenaASTExecute(f, arena, "caller"), 42)
     }
@@ -184,7 +191,7 @@ class ArenaAST2CHIRTest {
     }
 
     private func Shape(f: ArenaASTFixture, name: String): Unit {
-        let (native, _, _) = f.Arena()
+        let native = BuildNative(f).arena
         let legacy = f.IncrementalArena()
         @Expect(ArenaASTShape(ArenaASTBody(native, name)), ArenaASTShape(ArenaASTBody(legacy, name)))
     }
@@ -229,7 +236,7 @@ class ArenaAST2CHIRTest {
                 f.Add("body${i}", [f.Binary(TokenKind.ADD, call, f.Integer(i % 11))], f.intTy)
             }
             f.Add("tail", [f.Integer(42)], f.intTy)
-            let (arena, _, _) = f.Arena(workers: jobs)
+            let arena = BuildNative(f, workers: jobs).arena
             (ArenaTestWireBytes(arena), ChirArenaPrinter.PrintPackage(arena.ToWirePackage()))
         }
         let (wire, text) = build(1)
@@ -242,7 +249,7 @@ class ArenaAST2CHIRTest {
     func compactArithmeticPreservesExecutionAndNames(): Unit {
         let f = ArenaASTFixture()
         f.Add("product", [f.Binary(TokenKind.MUL, f.Integer(6), f.Integer(7))], f.intTy)
-        let (arena, _, _) = f.Arena()
+        let arena = BuildNative(f).arena
         let body = ArenaASTBody(arena, "product")
         let text = ChirArenaPrinter.PrintPackage(arena.ToWirePackage())
         let bytes = ArenaTestWireBytes(arena)
@@ -272,7 +279,7 @@ class ArenaAST2CHIRTest {
         let product = f.Binary(TokenKind.MUL, f.Integer(6), f.Integer(7))
         f.Add("arithmetic", [product], f.intTy)
         Shape(f, "arithmetic")
-        let (arena, _, _) = f.Arena()
+        let arena = BuildNative(f).arena
         @Expect(ArenaASTExecute(f, arena, "arithmetic"), 42)
         @Expect(ArenaASTExecute(f, f.IncrementalArena(), "arithmetic"), 42)
     }
@@ -364,7 +371,7 @@ class ArenaAST2CHIRTest {
         f.Add("choose_bool", [CreateRefExpr(b)], f.boolTy, params: [b])
         f.Add("selected", [f.Call(integer, f.intTy, [f.Integer(41)])], f.intTy)
         Shape(f, "selected")
-        let (arena, _, _) = f.Arena()
+        let arena = BuildNative(f).arena
         @Expect(ArenaASTExecute(f, arena, "selected"), 41)
     }
 
@@ -404,7 +411,7 @@ class ArenaAST2CHIRTest {
         let assign = CreateAssignExpr(CreateRefExpr(global), f.Integer(43), Some(f.unitTy))
         f.Add("write_global", [assign, CreateRefExpr(global)], f.intTy)
         Shape(f, "write_global")
-        let (arena, _, _) = f.Arena()
+        let arena = BuildNative(f).arena
         let legacy = f.IncrementalArena()
         @Expect(arena.globals.size, legacy.globals.size)
         @Expect(ArenaASTShape(arena.GetBody(arena.initFunc).getOrThrow()),
@@ -480,7 +487,7 @@ class ArenaAST2CHIRTest {
         AddGenericCall(f)
         let global = AddGlobalInitializer(f, f.Binary(TokenKind.ADD, f.Integer(40), f.Integer(2)))
         f.Add("read_global", [CreateRefExpr(global)], f.intTy)
-        let (result, _, _) = f.Build()
+        let result = BuildNative(f)
         @Expect(result.directTranslatedCount, 12)
         @Expect(ArenaASTExecute(f, result.arena, "caller"), 42)
         @Expect(ArenaASTExecute(f, result.arena, "instantiate"), 17)
@@ -537,7 +544,7 @@ class ArenaAST2CHIRTest {
             owner.body = contents
         }
 
-        let (arena, _, _) = f.Arena()
+        let arena = BuildNative(f).arena
         for (pkg in [f.IncrementalArena(), arena]) {
             let body = ArenaASTBody(pkg, "get_method")
             var instantiations = 0
@@ -661,7 +668,7 @@ class ArenaAST2CHIRTest {
 
     private func CheckRangeSum(f: ArenaASTFixture, range: RangeExpr): Unit {
         AddRangeSum(f, range)
-        let (result, _, _) = f.Build()
+        let result = BuildNative(f)
         @Expect(result.directTranslatedCount, 5)
         @Expect(ArenaASTExecute(f, result.arena, "range_sum"), 10)
         @Expect(ArenaASTExecute(f, f.IncrementalArena(), "range_sum"), 10)
@@ -708,7 +715,7 @@ class ArenaAST2CHIRTest {
             closure.SetTy(sig)
             f.Add("constClosure${i}", [closure], sig).isConst = true
         }
-        let (stats, _, _) = f.Build(workers: jobs)
+        let stats = BuildNative(f, workers: jobs)
         @Expect(ArenaASTExecute(f, stats.arena, "range_sum"), 10)
         @Expect(ArenaASTExecute(f, stats.arena, "instantiate"), 17)
         let closure = ArenaASTBody(stats.arena, "constClosure0")
@@ -739,7 +746,7 @@ class ArenaAST2CHIRTest {
             f.file.decls.clear()
             f.ast.genericInstantiatedDecls.add(if (jobs == 1) { a } else { b })
             f.ast.genericInstantiatedDecls.add(if (jobs == 1) { b } else { a })
-            let (result, _, _) = f.Build(workers: jobs)
+            let result = BuildNative(f, workers: jobs)
             @Assert(result.directTranslatedCount, 6)
             ArenaTestWireBytes(result.arena)
         }
@@ -754,7 +761,7 @@ class ArenaAST2CHIRTest {
         ex.SetTy(NothingTy())
         ex.body = f.Block([f.Integer(23)], f.intTy)
         f.Add("exclaveReturn", [ex], f.intTy)
-        let (stats, _, _) = f.Build()
+        let stats = BuildNative(f)
         @Expect(stats.directTranslatedCount, 5)
         let body = ArenaASTBody(stats.arena, "exclaveReturn")
         @Expect(body.GroupCount(), 2)
@@ -766,7 +773,7 @@ class ArenaAST2CHIRTest {
         let f = ArenaASTFixture()
         AddExceptionBodies(f)
         Shape(f, "raise_error")
-        let (arena, _, _) = f.Arena()
+        let arena = BuildNative(f).arena
         let body = ArenaASTBody(arena, "guarded_divide")
         let legacy = ArenaASTBody(f.IncrementalArena(), "guarded_divide")
         @Expect(ArenaASTShape(body), ArenaASTShape(legacy))
@@ -846,7 +853,7 @@ class ArenaAST2CHIRTest {
         contents.decls.add(method)
         Shape(f, "update_value")
         Shape(f, "read_box_value")
-        let (direct, _, _) = f.Arena()
+        let direct = BuildNative(f).arena
         let legacy = f.IncrementalArena()
         @Expect(direct.definitions.size, legacy.definitions.size)
         @Expect(direct.definitions.size, 4)
@@ -891,7 +898,7 @@ class ArenaAST2CHIRTest {
         read.EnableAttr(AstAttr.GENERIC)
         read.funcBody.getOrThrow().generic = generic
 
-        let (result, _, _) = f.Build()
+        let result = BuildNative(f)
         @Expect(result.directTranslatedCount, 5)
         let body = ArenaASTBody(result.arena, "read_bound")
         @Expect(ArenaASTShape(body), ArenaASTShape(ArenaASTBody(f.IncrementalArena(), "read_bound")))
@@ -970,8 +977,8 @@ class ArenaAST2CHIRTest {
                 f.Add(name, [f.Binary(TokenKind.ADD, f.Integer(i), f.Integer(97 - i))], f.intTy)
             }
         }
-        let (serialBuild, _, _) = f.Build()
-        let (parallelBuild, _, _) = f.Build(workers: 8)
+        let serialBuild = BuildNative(f)
+        let parallelBuild = BuildNative(f, workers: 8)
         for (result in [serialBuild, parallelBuild]) {
             @Expect(result.directTranslatedCount, 84)
         }
@@ -1000,7 +1007,7 @@ class ArenaAST2CHIRTest {
             sub.overflowStrategy = strategy
             f.Add(name + "_below_min", [sub], f.intTy)
         }
-        let (result, _, _) = f.Build()
+        let result = BuildNative(f)
         @Expect(result.directTranslatedCount, 10)
         for (arena in [result.arena, f.IncrementalArena()]) {
             @Expect(match (ArenaASTRun(f, arena, "throwing_above_max")) { case IException(_) => true case _ => false }, true)
@@ -1015,7 +1022,7 @@ class ArenaAST2CHIRTest {
     @TestCase
     func verifierRejectsAnUnterminatedNonEmptyBlock(): Unit {
         let types = ChirTypeArena()
-        let ty = types.ImportType(CHIRContext().GetInt64Ty())
+        let ty = types.GetInt64Ty()
         var constant = ConstSlot()
         constant.kind = UInt8(LiteralKindIndex(LiteralKind.INT))
         constant.typeId = ty
@@ -1104,13 +1111,13 @@ class ArenaAST2CHIRTest {
         @Assert(assign.GetTy().getOrThrow().kind == AstTypeKind.TYPE_INITIAL, true)
         f.Add("assign", [local, assign, CreateRefExpr(local)], f.intTy)
 
-        let (stats, _, _) = f.Build()
+        let stats = BuildNative(f)
         @Expect(stats.directTranslatedCount, 5)
         @Expect(ArenaASTExecute(f, stats.arena, "assign"), 42)
     }
 
     @TestCase
-    func coldPackageRetainsNoBodyGraphsAfterPublication(): Unit {
+    func publishedBodiesBelongToTheirArenaFunctions(): Unit {
         let f = ArenaASTFixture()
         let local = VarDecl()
         local.identifier = SrcIdentifier("temporary")
@@ -1127,12 +1134,20 @@ class ArenaAST2CHIRTest {
         capture.EnableAttr(AstAttr.MOCK_SUPPORTED)
         f.Add("compatibility", [local, assign, capture, CreateRefExpr(local)], f.intTy)
         f.Add("native", [f.Integer(8)], f.intTy)
-        let (stats, cold, context) = f.Build(workers: 8)
+        let stats = BuildNative(f, workers: 8)
         @Expect(stats.directTranslatedCount, 6)
-        for (fn in cold.GetGlobalFunctionsRef()) {
-            @Expect(fn.hasPendingBody == false, true)
+        let arena = stats.arena
+        for (id in 0..arena.FunctionCount()) {
+            let fn = arena.typeArena.ReadFunction(id)
+            @Expect(arena.HasBody(id), fn.defined)
+            if (fn.defined) {
+                let body = arena.GetBody(id).getOrThrow()
+                @Expect(body.FunctionId(), id)
+                @Expect(refEq((body.Types() as ChirTypeArena).getOrThrow(), arena.typeArena))
+            }
         }
-        for (value in context.GetAllocatedValues()) { @Expect(value is GlobalValue) }
+        @Expect(ArenaASTBody(arena, "compatibility").GroupCount() > 1)
+        @Expect(ArenaASTBody(arena, "native").GroupCount(), 1u32)
     }
 
     @TestCase
@@ -1241,7 +1256,7 @@ class ArenaAST2CHIRTest {
         f.Add("run_cwc_foo2", [f.Call(fn2, f.intTy, [makeCallCtor(fooCtor, 2)])], f.intTy)
         f.Add("run_dup_foo1", [f.Call(fn3, f.intTy, [makeCallCtor(fooCtor, 1)])], f.intTy)
 
-        let (stats, _, _) = f.Build()
+        let stats = BuildNative(f)
         @Expect(ArenaASTExecute(f, stats.arena, "run_wild_foo1"), 1)
         @Expect(ArenaASTExecute(f, stats.arena, "run_wild_bar1"), 2)
         @Expect(ArenaASTExecute(f, stats.arena, "run_cwc_foo1"), 1)
@@ -1304,7 +1319,7 @@ class ArenaAST2CHIRTest {
         let nPlain = f.Parameter("n", f.intTy)
         f.Add("raw_array_plain", [makeRawByItem(CreateRefExpr(nPlain)), f.Integer(1)], f.intTy, params: [nPlain])
 
-        let (stats, _, _) = f.Build()
+        let stats = BuildNative(f)
         let isConstExpr = { body: ChirFuncArena, valId: ValId =>
             var found = false
             for (ei in 0..body.ExprCount()) {

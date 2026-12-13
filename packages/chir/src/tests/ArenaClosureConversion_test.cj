@@ -36,7 +36,7 @@ private class ArenaCCFixture {
         name = types.strings.Intern(pkg.name)
     }
 
-    func Type(kind: TypeKind, args: Array<ChirTypeId>, flags!: UInt16 = 0): ChirTypeId {
+    func InternType(kind: TypeKind, args: Array<ChirTypeId>, flags!: UInt16 = 0): ChirTypeId {
         var row = TypeSlot()
         row.kind = UInt8(TypeKindIndex(kind))
         row.flags = flags
@@ -44,10 +44,10 @@ private class ArenaCCFixture {
     }
 
     func Signature(params: Array<ChirTypeId>, ret: ChirTypeId): ChirTypeId {
-        Type(TypeKind.TYPE_FUNC, Array<ChirTypeId>(params.size + 1, { i => if (i == params.size) { ret } else { params[i] } }))
+        InternType(TypeKind.TYPE_FUNC, Array<ChirTypeId>(params.size + 1, { i => if (i == params.size) { ret } else { params[i] } }))
     }
 
-    func Ref(ty: ChirTypeId): ChirTypeId { Type(TypeKind.TYPE_REFTYPE, [ty]) }
+    func Ref(ty: ChirTypeId): ChirTypeId { InternType(TypeKind.TYPE_REFTYPE, [ty]) }
 
     func Class(name: String, parent!: ChirTypeId = ARENA_INVALID_ID, virtual!: Bool = false,
         closure!: Bool = false, packageName!: String = "test.cc"): ChirTypeId {
@@ -77,7 +77,7 @@ private class ArenaCCFixture {
         return def.typeId
     }
 
-    func Function(name: String, signature: ChirTypeId, generics!: Array<ChirTypeId> = []): (ChirFuncArena, BlockId, Array<ValId>) {
+    func Define(name: String, signature: ChirTypeId, generics!: Array<ChirTypeId> = []): (ChirFuncArena, BlockId, Array<ValId>) {
         var row = FuncSlot()
         row.name = types.strings.Intern("@" + name)
         row.linkageName = types.strings.Intern(name)
@@ -142,6 +142,16 @@ private class ArenaCCFixture {
         body.SetGroupParameters(group, params, returnValue: slot)
         Result(body, block, ExprKind.STORE, [value, slot], unit)
         body.AppendExpr(block, ExprKind.EXIT, [])
+    }
+
+    func StoreEscapingClosure(body: ChirFuncArena, block: BlockId, captured: ValId, ty: ChirTypeId,
+        symbol: String): Unit {
+        let sig = Signature([], ty)
+        let (closure, group, entry, _) = Lambda(body, block, symbol, sig)
+        let read = Result(body, entry, ExprKind.LOAD, [captured], ty)
+        Return(body, group, entry, read)
+        let sink = Global(body, "savedClosure", sig)
+        Result(body, block, ExprKind.STORE, [closure, sink], unit)
     }
 
     func Reference(body: ChirFuncArena, fn: FuncId): ValId {
@@ -214,7 +224,7 @@ class ArenaClosureConversionTest {
     func eliminatesUnusedRecursiveAndNestedLambdasAtO2(): Unit {
         let f = ArenaCCFixture()
         let signature = f.Signature([], f.unit)
-        let (body, entry, _) = f.Function("caller", signature)
+        let (body, entry, _) = f.Define("caller", signature)
         let (lambda, group, child, _) = f.Lambda(body, entry, "dead", signature)
         let (_, nested, nestedEntry, _) = f.Lambda(body, child, "nestedDead", signature)
         body.AppendExpr(nestedEntry, ExprKind.EXIT, [])
@@ -236,7 +246,7 @@ class ArenaClosureConversionTest {
     func nonCapturingLambdaDirectCallAndEscape(): Unit {
         let f = ArenaCCFixture()
         let sig = f.Signature([f.intType], f.intType)
-        let (body, entry, params) = f.Function("_C4host", sig)
+        let (body, entry, params) = f.Define("_C4host", sig)
         let (lambda, group, child, args) = f.Lambda(body, entry, "_CLdirect", sig)
         f.Return(body, group, child, args[0])
         let call = f.Result(body, entry, ExprKind.APPLY, [lambda, params[0]], f.intType, payload: ccCall)
@@ -262,7 +272,7 @@ class ArenaClosureConversionTest {
     func directOnlyLambdaNeedsNoClosureDeclarations(): Unit {
         let f = ArenaCCFixture()
         let callback = f.Signature([], f.intType)
-        let (body, entry, _) = f.Function("_C4host", callback)
+        let (body, entry, _) = f.Define("_C4host", callback)
         let (lambda, childGroup, child, _) = f.Lambda(body, entry, "_CLdirectOnly", callback)
         f.Return(body, childGroup, child, f.Int(body, child, 3))
         let root = body.RootGroup()
@@ -285,7 +295,7 @@ class ArenaClosureConversionTest {
     func capturingLambdaSharesMutableCellAndLoadsBothFields(): Unit {
         let f = ArenaCCFixture()
         let sig = f.Signature([], f.intType)
-        let (body, entry, params) = f.Function("_C4host", f.Signature([f.intType], f.intType))
+        let (body, entry, params) = f.Define("_C4host", f.Signature([f.intType], f.intType))
         let cell = f.Allocate(body, entry, f.intType)
         body.AppendExpr(entry, ExprKind.STORE, [params[0], cell])
         let (lambda, group, child, _) = f.Lambda(body, entry, "_CLcapture", sig)
@@ -327,7 +337,7 @@ class ArenaClosureConversionTest {
     func nestedLambdaCapturesAnOuterCapture(): Unit {
         let f = ArenaCCFixture()
         let sig = f.Signature([], f.intType)
-        let (body, entry, p) = f.Function("_C4host", f.Signature([f.intType], f.intType))
+        let (body, entry, p) = f.Define("_C4host", f.Signature([f.intType], f.intType))
         let (outer, outerGroup, outerEntry, _) = f.Lambda(body, entry, "_CLouter", sig)
         let (inner, innerGroup, innerEntry, _) = f.Lambda(body, outerEntry, "_CLinner", sig)
         f.Return(body, innerGroup, innerEntry, p[0])
@@ -350,7 +360,7 @@ class ArenaClosureConversionTest {
     func recursiveLambdaReusesItsEnvironment(): Unit {
         let f = ArenaCCFixture()
         let sig = f.Signature([], f.intType)
-        let (body, entry, p) = f.Function("_C4host", f.Signature([f.intType], f.intType))
+        let (body, entry, p) = f.Define("_C4host", f.Signature([f.intType], f.intType))
         let (lambda, group, child, _) = f.Lambda(body, entry, "_CLrecurse", sig)
         let call = f.Result(body, child, ExprKind.APPLY, [lambda], f.intType, payload: ccCall)
         let sum = f.Result(body, child, ExprKind.ADD, [p[0], call], f.intType,
@@ -378,7 +388,7 @@ class ArenaClosureConversionTest {
         let generic = f.types.InternType(row, [])
         let sig = f.Signature([generic], generic)
         let concrete = f.Signature([f.intType], f.intType)
-        let (body, entry, p) = f.Function("_C4host", concrete)
+        let (body, entry, p) = f.Define("_C4host", concrete)
         let (lambda, group, child, params) = f.Lambda(body, entry, "_CLgeneric", sig, generics: [generic])
         f.Return(body, group, child, params[0])
         let inst = f.Result(body, entry, ExprKind.GET_INSTANTIATE_VALUE, [lambda], concrete,
@@ -425,26 +435,26 @@ class ArenaClosureConversionTest {
         f.types.SetDefinition(holderDef, def)
         let genericSig = f.Signature([f.Ref(holderNS)], f.intType)
         let concreteSig = f.Signature([f.Ref(holderConcrete)], f.intType)
-        let (generic, genericEntry, _) = f.Function("_C7generic", genericSig)
+        let (generic, genericEntry, _) = f.Define("_C7generic", genericSig)
         f.Return(generic, generic.RootGroup(), genericEntry, f.Int(generic, genericEntry, 0))
         var genericFn = f.types.ReadFunction(generic.FunctionId())
         genericFn.owner = holderDef
         f.types.SetFunction(generic.FunctionId(), genericFn)
         // Fully monomorphized member: concrete receiver Ref(Holder<Concrete>).
-        let (concrete, concreteEntry, _) = f.Function("_C8concrete", concreteSig)
+        let (concrete, concreteEntry, _) = f.Define("_C8concrete", concreteSig)
         f.Return(concrete, concrete.RootGroup(), concreteEntry, f.Int(concrete, concreteEntry, 1))
         var instance = f.types.ReadFunction(concrete.FunctionId())
         instance.owner = holderDef
         instance.genericDecl = generic.FunctionId()
         f.types.SetFunction(concrete.FunctionId(), instance)
         // Deserialized partial instantiation (Box<T>.foo<Int64>): genericDecl set, receiver still Holder<NS>.
-        let (partial, partialEntry, _) = f.Function("_C7partial", genericSig)
+        let (partial, partialEntry, _) = f.Define("_C7partial", genericSig)
         f.Return(partial, partial.RootGroup(), partialEntry, f.Int(partial, partialEntry, 2))
         var partialFn = f.types.ReadFunction(partial.FunctionId())
         partialFn.owner = holderDef
         partialFn.genericDecl = generic.FunctionId()
         f.types.SetFunction(partial.FunctionId(), partialFn)
-        let (body, entry, _) = f.Function("_C4host", f.Signature([], f.intType))
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], f.intType))
         let concreteRef = f.Reference(body, concrete.FunctionId())
         let genericRef = f.Reference(body, generic.FunctionId())
         let partialRef = f.Reference(body, partial.FunctionId())
@@ -475,11 +485,11 @@ class ArenaClosureConversionTest {
     func escapedFunctionValueUsesWrapperButDirectCalleeStaysDirect(): Unit {
         let f = ArenaCCFixture()
         let sig = f.Signature([], f.intType)
-        let (escaped, escapedEntry, _) = f.Function("_C7escaped", sig)
+        let (escaped, escapedEntry, _) = f.Define("_C7escaped", sig)
         f.Return(escaped, escaped.RootGroup(), escapedEntry, f.Int(escaped, escapedEntry, 1))
-        let (direct, directEntry, _) = f.Function("_C6direct", sig)
+        let (direct, directEntry, _) = f.Define("_C6direct", sig)
         f.Return(direct, direct.RootGroup(), directEntry, f.Int(direct, directEntry, 2))
-        let (body, entry, _) = f.Function("_C4host", sig)
+        let (body, entry, _) = f.Define("_C4host", sig)
         let directRef = f.Reference(body, direct.FunctionId())
         let escapedRef = f.Reference(body, escaped.FunctionId())
         let value = f.Result(body, entry, ExprKind.APPLY, [directRef], f.intType, payload: ccCall)
@@ -502,7 +512,7 @@ class ArenaClosureConversionTest {
     func closureApplicationsBecomeInvokesAndKeepExceptionEdges(): Unit {
         let f = ArenaCCFixture()
         let sig = f.Signature([f.intType], f.intType)
-        let (body, entry, p) = f.Function("_C4host", f.Signature([sig, f.intType], f.intType))
+        let (body, entry, p) = f.Define("_C4host", f.Signature([sig, f.intType], f.intType))
         let root = body.RootGroup()
         let success = body.CreateBlock(root)
         let failure = body.CreateBlock(root)
@@ -536,9 +546,9 @@ class ArenaClosureConversionTest {
         let base = f.Class("$CiSpawnBase", closure: true)
         let closure = f.Ref(f.Class("$CiSpawnChild", parent: base, closure: true))
         let future = f.Ref(f.Class("Future", packageName: "std.core"))
-        let (execute, e, _) = f.Function("_C7execute", f.Signature([f.Ref(base)], f.intType))
+        let (execute, e, _) = f.Define("_C7execute", f.Signature([f.Ref(base)], f.intType))
         f.Return(execute, execute.RootGroup(), e, f.Int(execute, e, 7))
-        let (body, entry, args) = f.Function("_C4host", f.Signature([generic, closure], f.unit), generics: [generic])
+        let (body, entry, args) = f.Define("_C4host", f.Signature([generic, closure], f.unit), generics: [generic])
         let root = body.RootGroup()
         let success = body.CreateBlock(root)
         let failure = body.CreateBlock(root)
@@ -573,8 +583,8 @@ class ArenaClosureConversionTest {
     @TestCase
     func cFunctionLambdaKeepsNativeSignatureAndNoEnvironment(): Unit {
         let f = ArenaCCFixture()
-        let cSig = f.Type(TypeKind.TYPE_FUNC, [f.intType], flags: 2)
-        let (body, entry, _) = f.Function("_C4host", f.Signature([], cSig))
+        let cSig = f.InternType(TypeKind.TYPE_FUNC, [f.intType], flags: 2)
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], cSig))
         let (lambda, group, child, _) = f.Lambda(body, entry, "_CLnative", cSig)
         f.Return(body, group, child, f.Int(body, child, 1))
         f.Return(body, body.RootGroup(), entry, lambda)
@@ -590,8 +600,8 @@ class ArenaClosureConversionTest {
     func closureBoxAndUnboxBecomeReferenceCasts(): Unit {
         let f = ArenaCCFixture()
         let callback = f.Signature([], f.intType)
-        let object = f.Ref(f.Type(TypeKind.TYPE_BOXTYPE, [callback]))
-        let (body, entry, params) = f.Function("_C4host", f.Signature([callback], callback))
+        let object = f.Ref(f.InternType(TypeKind.TYPE_BOXTYPE, [callback]))
+        let (body, entry, params) = f.Define("_C4host", f.Signature([callback], callback))
         let boxed = f.Result(body, entry, ExprKind.BOX, [params[0]], object)
         let unboxed = f.Result(body, entry, ExprKind.UNBOX_TO_VALUE, [boxed], callback)
         f.Return(body, body.RootGroup(), entry, unboxed)
@@ -608,7 +618,7 @@ class ArenaClosureConversionTest {
     func wireContainsSynthesizedClosureDeclarations(): Unit {
         let f = ArenaCCFixture()
         let callback = f.Signature([], f.intType)
-        let (body, entry, _) = f.Function("_C4host", f.Signature([], callback))
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], callback))
         let (lambda, group, child, _) = f.Lambda(body, entry, "_CLwire", callback)
         f.Return(body, group, child, f.Int(body, child, 3))
         f.Return(body, body.RootGroup(), entry, lambda)
@@ -642,7 +652,7 @@ class ArenaClosureConversionTest {
     func escapingLambdaBoxesTryAllocateMutableCapturePreservingExceptionEdge(): Unit {
         let f = ArenaCCFixture()
         let callback = f.Signature([], f.intType)
-        let (body, entry, _) = f.Function("_C4host", f.Signature([], callback))
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], callback))
         let root = body.RootGroup()
         let success = body.CreateBlock(root)
         let failure = body.CreateBlock(root)
@@ -699,7 +709,7 @@ class ArenaClosureConversionTest {
     func tryAllocateReturnSlotCaptureKeepsRetValMetaAndExceptionExitClean(): Unit {
         let f = ArenaCCFixture()
         let sig = f.Signature([], f.intType)
-        let (body, entry, _) = f.Function("_C4host", sig)
+        let (body, entry, _) = f.Define("_C4host", sig)
         let root = body.RootGroup()
         let normal = body.CreateBlock(root)
         let exceptional = body.CreateBlock(root)
@@ -745,7 +755,7 @@ class ArenaClosureConversionTest {
     func tryAllocateReturnSlotCaptureWithSharedExitRunsCallbackAndSkipsBoxOnFailure(): Unit {
         let f = ArenaCCFixture()
         let callback = f.Signature([], f.unit)
-        let (body, entry, _) = f.Function("_C4host", f.Signature([], f.intType))
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], f.intType))
         let root = body.RootGroup()
         let normal = body.CreateBlock(root)
         let exceptional = body.CreateBlock(root)
@@ -777,7 +787,7 @@ class ArenaClosureConversionTest {
         f.Result(body, shared, ExprKind.APPLY, [selected], f.unit, payload: ccCall)
         body.AppendExpr(shared, ExprKind.EXIT, [])
         // The native CHIR reader expects each serialized package to have a literal initializer.
-        let (literalInit, literalEntry, _) = f.Function("_C11literalInit", callback)
+        let (literalInit, literalEntry, _) = f.Define("_C11literalInit", callback)
         literalInit.AppendExpr(literalEntry, ExprKind.EXIT, [])
         f.types.SetPackageInitFuncIds(ARENA_INVALID_ID, literalInit.FunctionId())
         f.Run()
@@ -828,7 +838,7 @@ class ArenaClosureConversionTest {
         let f = ArenaCCFixture()
         let helperSig = f.Signature([], f.intType)
         let hostSig = f.Signature([f.intType], f.intType)
-        let (body, entry, _) = f.Function("_C5outer", hostSig)
+        let (body, entry, _) = f.Define("_C5outer", hostSig)
         let (host, group, child, params) = f.Lambda(body, entry, "_CLlocal", hostSig, localFunc: true)
         let (helper, helperGroup, helperEntry, _) = f.Lambda(body, entry, "_CLdefault", helperSig,
             localFunc: true, hostParam: params[0])
@@ -872,8 +882,8 @@ class ArenaClosureConversionTest {
     func existingFunctionDefaultHelperRemapsHostParamAcrossCR01RoundTrip(): Unit {
         let f = ArenaCCFixture()
         let sig = f.Signature([f.intType], f.intType)
-        let (body, entry, input) = f.Function("_C5outer", sig)
-        let (helper, helperEntry, _) = f.Function("_C7default", f.Signature([], f.intType))
+        let (body, entry, input) = f.Define("_C5outer", sig)
+        let (helper, helperEntry, _) = f.Define("_C7default", f.Signature([], f.intType))
         f.Return(helper, helper.RootGroup(), helperEntry, f.Int(helper, helperEntry, 7))
         let (lambda, group, child, params) = f.Lambda(body, entry, "_CLexistingDefault", sig, localFunc: true)
         let helperRef = f.Reference(body, helper.FunctionId())
@@ -938,7 +948,7 @@ class ArenaClosureConversionTest {
         let f = ArenaCCFixture()
         let existing = f.types.ReadType(f.Class("Existing")).defId
         let callback = f.Signature([f.intType], f.intType)
-        let (body, entry, _) = f.Function("_C4host", f.Signature([], callback))
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], callback))
         let cell = f.Allocate(body, entry, f.intType)
         body.AppendExpr(entry, ExprKind.STORE, [f.Int(body, entry, 8), cell])
         let (lambda, group, child, params) = f.Lambda(body, entry, "_CLwireParam", callback)
@@ -981,15 +991,15 @@ class ArenaClosureConversionTest {
     func directOnlyLambdaInInheritableClassReplacesThisWithGenericTypeParam(): Unit {
         let f = ArenaCCFixture()
         let owner = f.Class("VirtualHost", virtual: true)
-        let selfType = f.Type(TypeKind.TYPE_THIS, [])
+        let selfType = f.InternType(TypeKind.TYPE_THIS, [])
         let callback = f.Signature([selfType], selfType)
-        let (body, entry, input) = f.Function("_C6method", f.Signature([f.Ref(owner), selfType], selfType))
+        let (body, entry, input) = f.Define("_C6method", f.Signature([f.Ref(owner), selfType], selfType))
         let id = body.FunctionId()
         var method = f.types.ReadFunction(id)
         method.owner = f.types.ReadType(owner).defId
         f.types.SetFunction(id, method)
         f.types.AddDefMethod(method.owner, id)
-        let (callee, calleeEntry, calleeParams) = f.Function("_C6callee", callback)
+        let (callee, calleeEntry, calleeParams) = f.Define("_C6callee", callback)
         f.Return(callee, callee.RootGroup(), calleeEntry, calleeParams[0])
         var modalThis = f.types.ReadType(selfType)
         modalThis.modal = 1
@@ -1033,8 +1043,8 @@ class ArenaClosureConversionTest {
         let f = ArenaCCFixture()
         let owner = f.Class("VirtualHost", virtual: true)
         let sig = f.Signature([], f.intType)
-        let cSig = f.Type(TypeKind.TYPE_FUNC, [f.intType], flags: 2)
-        let (body, entry, _) = f.Function("_C6method", f.Signature([f.Ref(owner)], f.intType))
+        let cSig = f.InternType(TypeKind.TYPE_FUNC, [f.intType], flags: 2)
+        let (body, entry, _) = f.Define("_C6method", f.Signature([f.Ref(owner)], f.intType))
         let id = body.FunctionId()
         var method = f.types.ReadFunction(id)
         method.owner = f.types.ReadType(owner).defId
@@ -1069,7 +1079,7 @@ class ArenaClosureConversionTest {
         let modalArray = f.types.InternType(array, [f.intType])
         let callback = f.Signature([f.intType], f.intType)
         let higher = f.Signature([callback], f.intType)
-        let (body, entry, input) = f.Function("_C4host", f.Signature([modalArray], higher))
+        let (body, entry, input) = f.Define("_C4host", f.Signature([modalArray], higher))
         let cell = f.Allocate(body, entry, modalArray)
         body.AppendExpr(entry, ExprKind.STORE, [input[0], cell])
         let (lambda, group, child, params) = f.Lambda(body, entry, "_CLhigher", higher)
@@ -1102,63 +1112,31 @@ class ArenaClosureConversionTest {
 // A function owning `var v: T` that an escaping lambda reads and the function later reassigns, so
 // ClosureConversion must box `v`. `capturedModal` is the modal of T (official !2370 inputs).
 private class ModalCaptureFixture {
-    let builder = CHIRBuilder(CHIRContext())
-    let pkg: Package
-    let fn: Function
-    let valueTy: Type
     let arena: ChirArenaPackage
+    let fn: FuncId
 
     init(copyable: Bool, capturedModal: ModalInfo) {
-        let ctx = builder.context
-        pkg = builder.CreatePackage("modal_capture")
-        if (copyable) {
-            valueTy = builder.WithModal(ctx.GetInt64Ty(), capturedModal)
-        } else {
-            let owner = builder.CreateClass(DebugLocation(), "Holder", "Holder", "modal_capture", true, false)
-            let clsTy = ctx.GetClassTy(owner, ArrayList<Type>())
-            owner.SetType(clsTy)
-            valueTy = builder.WithModal(ctx.GetRefTy(clsTy), capturedModal)
-        }
-        fn = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>([valueTy, valueTy]), ctx.GetUnitTy()), "capture",
-            srcCodeIdentifier: "capture", packageName: "modal_capture")
-        pkg.SetPackageInitFunc(fn)
-        pkg.SetPackageLiteralInitFunc(fn)
-        let initial = builder.CreateParameter(valueTy, DebugLocation(), fn)
-        let updated = builder.CreateParameter(valueTy, DebugLocation(), fn)
-        let body = FixtureGroup(builder, fn)
-        let entry = body.Block()
-        body.SetEntryBlock(entry)
-        let local = entry.Allocate(ctx.GetRefTy(valueTy), valueTy)
-        let captured = local
-        entry.Store(initial, captured)
-        let closureTy = ctx.GetFuncTy(ArrayList<Type>(), valueTy)
-        let closureBody = FixtureGroup(builder, fn)
-        let closure = entry.Lambda(closureBody, closureTy, closureTy, identifier: "_CN13modal_capture7captureEL_E")
-        let closureEntry = closureBody.Block()
-        closureBody.SetEntryBlock(closureEntry)
-        let closureSlot = closureEntry.Allocate(ctx.GetRefTy(valueTy), valueTy)
-        closureSlot.ReturnSlot()
-        let read = closureEntry.Load(valueTy, captured)
-        closureEntry.Store(read, closureSlot)
-        closureEntry.Exit()
-        // A stored closure escapes, so the capture survives LambdaInline and must be boxed.
-        let sink = builder.CreateGlobalVar(ctx.GetRefTy(closureTy), "savedClosure")
-        entry.Store(closure, sink)
-        entry.Store(updated, captured)
-        entry.Exit()
-        arena = FixturePackage(pkg, metadata: false)
+        let f = ArenaCCFixture()
+        arena = f.pkg
+        let base = if (copyable) { f.intType } else { f.Ref(f.Class("Holder")) }
+        let valueTy = f.types.WithModal(base, UInt8(capturedModal.HashIndex()))
+        let (body, entry, params) = f.Define("capture", f.Signature([valueTy, valueTy], f.unit))
+        fn = body.FunctionId()
+        f.types.SetPackageInitFuncIds(fn, fn)
+        let captured = f.Allocate(body, entry, valueTy)
+        f.Result(body, entry, ExprKind.STORE, [params[0], captured], f.unit)
+        f.StoreEscapingClosure(body, entry, captured, valueTy, "_CN13modal_capture7captureEL_E")
+        f.Result(body, entry, ExprKind.STORE, [params[1], captured], f.unit)
+        body.AppendExpr(entry, ExprKind.EXIT, [])
         ArenaClosureConversion.RunOnPackage(arena)
     }
-
-
 }
 
 @Test
 class ArenaModalClosureBoxTest {
     private func BoxMode(f: ModalCaptureFixture): UInt8 {
         let arena = f.arena
-        let fn = f.fn
-        let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+        let body = arena.GetBody(f.fn).getOrThrow()
         let boxes = ArrayList<ChirTypeId>()
         for (id in 0..body.ExprCount() where !body.IsDeleted(id) && ArenaKind(body, id) == ExprKind.ALLOCATE) {
             let ty = UInt32(body.WordAt(body.Payload(id), 0))
@@ -1189,112 +1167,83 @@ class ArenaModalClosureBoxTest {
 
     @TestCase
     func withModalInternsAndRestoresIdentity(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
-        let ctx = builder.context
-        let owner = builder.CreateClass(DebugLocation(), "Holder", "Holder", "modal_capture", true, false)
-        let clsTy = ctx.GetClassTy(owner, ArrayList<Type>())
-        owner.SetType(clsTy)
-        let must = builder.WithModal(clsTy, ModalInfo(CHIRMode.MUST))
-        @Expect(refEq(must, builder.WithModal(clsTy, ModalInfo(CHIRMode.MUST))), true)
-        @Expect(refEq(must, clsTy), false)
-        @Expect(refEq(builder.WithModal(must, ModalInfo()), clsTy), true)
-        @Expect(clsTy.Hash() == must.Hash(), false)
-        // Ref wrappers are looked through and kept.
-        let refMust = (builder.WithModal(ctx.GetRefTy(clsTy), ModalInfo(CHIRMode.MUST)) as RefType).getOrThrow()
-        @Expect(refEq(refMust.GetBaseType(), must), true)
-        let maybeInt = builder.WithModal(ctx.GetInt64Ty(), ModalInfo(CHIRMode.MAYBE))
-        @Expect(maybeInt.ToString(), "Int64 @local?")
-        @Expect(maybeInt.IsLocalRegion(), false)
-        @Expect(refEq(builder.WithModal(maybeInt, ModalInfo()), ctx.GetInt64Ty()), true)
+        let f = ArenaCCFixture()
+        let types = f.types
+        let clsTy = f.Class("Holder")
+        let must = types.WithModal(clsTy, 2)
+        @Expect(must, types.WithModal(clsTy, 2))
+        @Expect(must != clsTy)
+        @Expect(types.WithModal(must, 0), clsTy)
+        @Expect(types.ReadType(clsTy).modal, 0u8)
+        @Expect(types.ReadType(must).modal, 2u8)
+        let refMust = types.WithModal(types.GetRefTy(clsTy), 2)
+        @Expect(refMust, types.GetRefTy(must))
+        @Expect(types.TypeArgument(refMust, 0), must)
+        let maybeInt = types.WithModal(f.intType, 1)
+        @Expect(ArenaTypeName(types, maybeInt), "Int64 @local?")
+        @Expect(types.ReadType(maybeInt).modal, 1u8)
+        @Expect(types.WithModal(maybeInt, 0), f.intType)
     }
 
     @TestCase
     func translateResolvedModeFromAstType(): Unit {
-        let builder = CHIRBuilder(CHIRContext())
-        let chirType = CHIRType(builder, CHIRTypeCache())
+        let types = ChirTypeArena()
+        let chirType = ArenaCHIRType(types)
         let astInt = AstPrimitiveTy(AstTypeKind.TYPE_INT64)
-        @Expect(refEq(chirType.TranslateType(astInt, ASTMode.NOT), builder.context.GetInt64Ty()), true)
-        @Expect(chirType.TranslateType(astInt, ASTMode.FULL).GetModalInfo() == ModalInfo(CHIRMode.MUST), true)
-        @Expect(chirType.TranslateType(astInt, ASTMode.HALF).GetModalInfo() == ModalInfo(CHIRMode.MAYBE), true)
-        // The unmoded translation is unchanged by a moded request.
-        @Expect(refEq(chirType.TranslateType(astInt), builder.context.GetInt64Ty()), true)
+        @Expect(chirType.TranslateType(astInt, ASTMode.NOT), types.GetInt64Ty())
+        @Expect(types.ReadType(chirType.TranslateType(astInt, ASTMode.FULL)).modal, 2u8)
+        @Expect(types.ReadType(chirType.TranslateType(astInt, ASTMode.HALF)).modal, 1u8)
+        @Expect(chirType.TranslateType(astInt), types.GetInt64Ty())
     }
 }
 
 private class CapturedReturnFixture {
-    let builder = CHIRBuilder(CHIRContext())
-    let pkg: Package
-    let fn: Function
-    let captured: FixtureInst
-    let updated: Parameter
-    let normal = ArrayList<FixtureBlock>()
     let arena: ChirArenaPackage
     let body: ChirFuncArena
     let exceptionalId: BlockId
     let capturedId: ValId
-    let exceptional: FixtureBlock
 
     init(captureReturn: Bool, debug: Bool) {
-        let ctx = builder.context
-        pkg = builder.CreatePackage("captured_receiver")
-        let owner = builder.CreateClass(DebugLocation(), "Receiver", "Receiver", "captured_receiver", true, false)
-        let clsTy = ctx.GetClassTy(owner, ArrayList<Type>())
-        owner.SetType(clsTy)
-        let refTy = ctx.GetRefTy(clsTy)
-        fn = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>([refTy, refTy, ctx.GetBoolTy(),
-            ctx.GetBoolTy()]), refTy), "Receiver.init", srcCodeIdentifier: "init", packageName: "captured_receiver")
-        fn.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
-        owner.AddMethod(fn)
-        pkg.SetPackageInitFunc(fn)
-        pkg.SetPackageLiteralInitFunc(fn)
-        let initial = builder.CreateParameter(refTy, DebugLocation(), fn)
-        updated = builder.CreateParameter(refTy, DebugLocation(), fn)
-        let first = builder.CreateParameter(ctx.GetBoolTy(), DebugLocation(), fn)
-        let second = builder.CreateParameter(ctx.GetBoolTy(), DebugLocation(), fn)
-        let body = FixtureGroup(builder, fn)
-        let entry = body.Block()
-        body.SetEntryBlock(entry)
-        let slot = entry.Allocate(ctx.GetRefTy(refTy), refTy)
-        slot.ReturnSlot()
-        entry.Store(initial, slot)
-        if (captureReturn) {
-            captured = slot
-        } else {
-            let local = entry.Allocate(ctx.GetRefTy(refTy), refTy)
-            captured = local
-            entry.Store(initial, captured)
+        let f = ArenaCCFixture()
+        arena = f.pkg
+        let types = f.types
+        let clsTy = f.Class("Receiver")
+        let refTy = f.Ref(clsTy)
+        let boolTy = types.GetBoolTy()
+        let sig = f.Signature([refTy, refTy, boolTy, boolTy], refTy)
+        let (ctor, entry, params) = f.Define("Receiver.init", sig)
+        body = ctor
+        let id = ctor.FunctionId()
+        var fn = types.ReadFunction(id)
+        fn.kind = UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR))
+        fn.sourceName = types.InternString("init")
+        fn.owner = types.ReadType(clsTy).defId
+        types.SetFunction(id, fn)
+        types.AddDefMethod(fn.owner, id)
+        types.SetPackageInitFuncIds(id, id)
+
+        let slot = f.Allocate(body, entry, refTy)
+        body.SetGroupParameters(body.RootGroup(), params, returnValue: slot)
+        f.Result(body, entry, ExprKind.STORE, [params[0], slot], f.unit)
+        capturedId = if (captureReturn) { slot } else { f.Allocate(body, entry, refTy) }
+        if (!captureReturn) { f.Result(body, entry, ExprKind.STORE, [params[0], capturedId], f.unit) }
+        f.StoreEscapingClosure(body, entry, capturedId, refTy, "_CN17captured_receiver15captureReceiverEL_E")
+
+        let choose = body.CreateBlock(body.RootGroup())
+        let first = body.CreateBlock(body.RootGroup())
+        let second = body.CreateBlock(body.RootGroup())
+        exceptionalId = body.CreateBlock(body.RootGroup())
+        body.AppendExpr(entry, ExprKind.BRANCH, [params[2], body.ReadBlock(first).value,
+            body.ReadBlock(choose).value], payload: [0u64])
+        body.AppendExpr(choose, ExprKind.BRANCH, [params[3], body.ReadBlock(second).value,
+            body.ReadBlock(exceptionalId).value], payload: [0u64])
+        for (block in [first, second]) {
+            f.Result(body, block, ExprKind.STORE, [params[1], capturedId], f.unit)
+            body.AppendExpr(block, ExprKind.EXIT, [])
         }
-        // A stored closure escapes: LambdaInline cannot erase the capture.
-        let closureTy = ctx.GetFuncTy(ArrayList<Type>(), refTy)
-        let closureBody = FixtureGroup(builder, fn)
-        let closure = entry.Lambda(closureBody, closureTy, closureTy, identifier: "_CN17captured_receiver15captureReceiverEL_E")
-        let closureEntry = closureBody.Block()
-        closureBody.SetEntryBlock(closureEntry)
-        let closureSlot = closureEntry.Allocate(ctx.GetRefTy(refTy), refTy)
-        closureSlot.ReturnSlot()
-        let read = closureEntry.Load(refTy, captured)
-        closureEntry.Store(read, closureSlot)
-        closureEntry.Exit()
-        let sink = builder.CreateGlobalVar(ctx.GetRefTy(closureTy), "savedClosure")
-        entry.Store(closure, sink)
-        let choose = body.Block()
-        normal.add(body.Block())
-        normal.add(body.Block())
-        exceptional = body.Block()
-        entry.Branch(first, normal[0], choose)
-        choose.Branch(second, normal[1], exceptional)
-        for (block in normal) {
-            block.Store(updated, captured)
-            block.Exit()
-        }
-        exceptional.RaiseException(initial)
+        body.AppendExpr(exceptionalId, ExprKind.RAISE_EXCEPTION, [params[0]])
         let opts = GlobalOptions()
         opts.enableCompileDebug = debug
-        arena = FixturePackage(pkg, metadata: false)
-        let imported = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
-        this.body = imported
-        exceptionalId = exceptional.id
-        capturedId = imported.ReadExpr(captured.id).result
         ArenaClosureConversion.RunOnPackage(arena, opts: opts)
     }
 }

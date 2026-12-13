@@ -205,7 +205,7 @@ class ArenaPhase5DOptTest {
             callers[i].Exit(callers[i].entry)
         }
         let inliner = ArenaFunctionInline(f.pkg, jobs: 2)
-        // Annotation types can also be interned after the inliner's type snapshot.
+        // The inliner must substitute types interned after its snapshot in expression annotations.
         let late = f.Ty(TypeKind.TYPE_FUNC, args: [generic, f.unit])
         callee.body.SetExprAnnotations(original, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE, UInt64(late))])
         @Assert(inliner.RunOnPackage(), 2)
@@ -260,35 +260,30 @@ class ArenaPhase5DOptTest {
     }
 
     private func CheckPlainApplyExecution(): Unit {
-        let ctx = CHIRContext()
-        let builder = CHIRBuilder(ctx)
-        let pkg = builder.CreatePackage("inline-parity")
-        let intType = ctx.GetInt64Ty()
-        let signature = ctx.GetFuncTy(ArrayList<Type>(), intType)
-        let callee = builder.CreateFunction(signature, "number", packageName: pkg.GetName())
-        let caller = builder.CreateFunction(signature, "run", packageName: pkg.GetName())
-        pkg.SetPackageInitFunc(caller)
-        pkg.SetPackageLiteralInitFunc(caller)
+        let f = OptPackageFixture()
+        let callee = f.Fn("number", ret: f.int)
+        let caller = f.Fn("run", ret: f.int)
+        f.types.SetPackageInitFuncIds(caller.id, caller.id)
         for (fn in [callee, caller]) {
-            let group = FixtureGroup(builder, fn)
-            let entry = group.Block()
-            group.SetEntryBlock(entry)
-            let slot = entry.Allocate(ctx.GetRefTy(intType), intType)
-            slot.ReturnSlot()
-            let value: FixtureInst = if (refEq(fn, callee)) {
-                entry.Constant(intType, IntLiteral(23))
-            } else { entry.Apply(intType, callee) }
-            entry.Store(value, slot)
-            entry.Exit()
+            let slot = fn.Value(f.types.GetRefTy(f.int))
+            fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(f.int)])
+            fn.body.SetGroupParameters(fn.group, [], returnValue: slot)
+            let value = fn.Value(f.int)
+            if (fn.id == callee.id) {
+                let literal = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 23)
+                fn.body.AppendExpr(fn.entry, ExprKind.CONSTANT, [literal], result: value)
+            } else {
+                fn.Apply(fn.entry, callee.id, result: value)
+            }
+            fn.body.AppendExpr(fn.entry, ExprKind.STORE, [value, slot], result: fn.Value(f.unit))
+            fn.Exit(fn.entry)
+            fn.Verify()
         }
-        builder.MergeAllocatedInstance()
-        let arena = FixturePackage(pkg, freeze: true, metadata: false)
-        @Assert(ArenaFunctionInline(arena).RunOnPackage(), 1)
-        let callerId = arena.FindFunctionId(caller).getOrThrow()
-        arena.GetBody(callerId).getOrThrow().Freeze(verify: true)
+        @Assert(ArenaFunctionInline(f.pkg).RunOnPackage(), 1)
+        caller.Verify()
         let direct = BCHIR()
         let sources = BasicSourceManager()
-        CHIR2BCHIR.CompilePackage(arena.ToWirePackage(), direct, sources)
+        CHIR2BCHIR.CompilePackage(f.pkg.ToWirePackage(), direct, sources)
         @Expect(RunBchir(direct).GetInt(), 23i64)
     }
 
