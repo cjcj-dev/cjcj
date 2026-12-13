@@ -112,10 +112,16 @@ private func MakeArenaThrowFixture(pkgName: String,
 @Test
 class ArenaInlineOutlinePerfTest {
     @TestCase
-    func recursiveGuardRequiresAnEffectFreeBaseCase(): Unit {
-        for (withEffect in [false, true]) {
+    func recursiveGuardRequiresCallerAndEffectFreeBaseCase(): Unit {
+        for ((called, withEffect) in [(true, false), (true, true), (false, false)]) {
             let f = OptPackageFixture()
             let fn = f.Fn("visit", params: [f.int, f.int])
+            if (called) {
+                let caller = f.Fn("start", params: [f.int, f.int])
+                caller.Apply(caller.entry, fn.id, args: caller.params, result: caller.Value(f.unit))
+                caller.Exit(caller.entry)
+                caller.Verify()
+            }
             let body = fn.body
             let ret = fn.Value(ArenaOptRef(f.types, f.unit))
             body.SetGroupParameters(fn.group, fn.params, returnValue: ret)
@@ -138,8 +144,8 @@ class ArenaInlineOutlinePerfTest {
             }
             fn.Verify()
             let changed = ArenaFunctionInline(f.pkg).RunOnPackage()
-            @Expect(changed, if (withEffect) { 0 } else { 1 })
-            if (!withEffect) {
+            @Expect(changed, if (called && !withEffect) { 1 } else { 0 })
+            if (called && !withEffect) {
                 let branch = body.ReadBlock(recurse).lastExpr
                 @Assert(ArenaKind(body, branch) == ExprKind.BRANCH)
                 let guard = body.ReadValue(body.Operand(branch, 0)).defExpr

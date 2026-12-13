@@ -145,8 +145,9 @@ public class ArenaFunctionInline {
 
         let finished = Array<Bool>(preserve.size, repeat: false)
         let allowTransitive = enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.O2)
+        let hasCaller = Array<Bool>(preserve.size, repeat: false)
         var changed = 0i64
-        for (wave in InlineWaves(preserve.size)) {
+        for (wave in InlineWaves(hasCaller)) {
             let ids = ArrayList<FuncId>()
             for (component in wave) {
                 for (id in component) {
@@ -186,7 +187,7 @@ public class ArenaFunctionInline {
                         }
                     }
                 }
-                if (graph.IsDirectRecursive(id) && allowTransitive &&
+                if (hasCaller[Int64(id)] && graph.IsDirectRecursive(id) && allowTransitive &&
                     enumIndex(policy.optimizationLevel) < enumIndex(OptimizationLevel.Os) &&
                     !frozen.contains(id) && caller.signature != ARENA_INVALID_ID && !Blacklisted(types, caller)) {
                     results[index] += ArenaInlineRecursiveBaseCase(body, caller)
@@ -260,13 +261,19 @@ public class ArenaFunctionInline {
         return false
     }
 
-    private func InlineWaves(count: Int64): ArrayList<ArrayList<Array<FuncId>>> {
-        let levels = Array<Int64>(count, repeat: -1)
+    private func InlineWaves(hasCaller: Array<Bool>): ArrayList<ArrayList<Array<FuncId>>> {
+        let levels = Array<Int64>(hasCaller.size, repeat: -1)
         let waves = ArrayList<ArrayList<Array<FuncId>>>()
         for (component in graph.DirectBottomUpSCCs()) {
             var level = 0i64
             for (id in component) {
-                for (callee in graph.Callees(id)) { level = max(level, levels[Int64(callee)] + 1) }
+                for (callee in graph.Callees(id)) {
+                    let i = Int64(callee)
+                    // A self edge can keep an otherwise unused body alive.
+                    // Only expand recursion with a direct caller outside its SCC.
+                    if (levels[i] >= 0) { hasCaller[i] = true }
+                    level = max(level, levels[i] + 1)
+                }
             }
             // All external callees already have a level. Edges within this SCC still have -1.
             for (id in component) { levels[Int64(id)] = level }
