@@ -61,6 +61,7 @@ public func arrayArgument(values: Array<Int64>, index: Int64): Int64 {
 }
 
 private var arrayArgumentControl: (Array<Int64>, Int64) -> Int64 = arrayArgument
+private var allocatingLoopControl: (Int64) -> Array<Array<Int64>> = allocatingLoop
 
 public func rowProduct(result: Array<Array<Int64>>, a: Array<Array<Int64>>, b: Array<Array<Int64>>,
     row: Int64, column: Int64, count: Int64): Int64 {
@@ -238,7 +239,7 @@ main(args: Array<String>): Int64 {
         unknownMask(7, 4, 7) != 4) {
         return 2
     }
-    let nested = allocatingLoop(7)
+    let nested = allocatingLoopControl(7)
     if (nested.size != 7 || nested[6][0] != 6) {
         return 3
     }
