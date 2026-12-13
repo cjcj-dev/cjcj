@@ -4,10 +4,12 @@ import cjcj::ast.{Attribute, Decl, File, FuncDecl, Package}
 import cjcj::basic.CompilerDiagnosticHandler
 import cjcj::modules.CjoFlatBuffer
 import cjcj::option.{MaybeUInt64, OutputMode}
-import std.collection.ArrayList
-import std.env.getVariable
+import cjcj::utils.ConcurrencyBudget
+import std.collection.{ArrayList, HashMap}
+import std.env.{getCommand, getVariable, getVariables}
 import std.fs.{Directory, removeIfExists}
 import std.fs.File as SourceFile
+import std.process.executeWithOutput
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -133,6 +135,17 @@ class IndexedFrontendPathsTest {
 
     @TestCase
     func postTypeCheckDiagnosticsMatchByteForByteAcrossJobs(): Unit {
+        // This comparison needs both requested widths, even under make -j.
+        if (ConcurrencyBudget.Get().IsEnabled()) {
+            let env = HashMap<String, String>(getVariables())
+            env["CJPM_JOBSERVER"] = "0"
+            let (rc, out, err) = executeWithOutput(getCommand(),
+                ["--filter=IndexedFrontendPathsTest.postTypeCheckDiagnosticsMatchByteForByteAcrossJobs",
+                    "--no-color", "--no-progress"], environment: env)
+            if (rc != 0) { println(String.fromUtf8(out) + String.fromUtf8(err)) }
+            @Assert(rc, 0)
+            return
+        }
         let root = Directory.createTemp(TestTempDir()).toString()
         try {
             SourceFile.writeTo(root + "/a.cj", """

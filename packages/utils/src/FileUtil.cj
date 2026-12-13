@@ -207,7 +207,7 @@ struct Stat {
     }
 }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "iOS"]
 @C
 struct Timespec {
     var tv_sec: Int64
@@ -219,7 +219,7 @@ struct Timespec {
     }
 }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "iOS"]
 @C
 struct Stat {
     var st_dev: Int32
@@ -277,7 +277,7 @@ foreign {
     func __errno_location(): CPointer<Int32>
 }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "iOS"]
 foreign {
     func __error(): CPointer<Int32>
 }
@@ -312,6 +312,11 @@ private let S_IFDIR: UInt32 = 0x4000u32
 @When[os != "Windows"]
 private func S_ISDIR(mode: UInt32): Bool {
     return (mode & S_IFMT) == S_IFDIR
+}
+
+@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+func S_ISFIFO(mode: UInt32): Bool {
+    return (mode & S_IFMT) == 0x1000u32
 }
 
 @When[os == "Windows"]
@@ -426,7 +431,7 @@ private func fileModeAccessFlag(mode: FileMode): Int32 {
 }
 
 @When[os == "Linux"]
-private func currentErrno(): Int32 {
+func currentErrno(): Int32 {
     unsafe {
         let errnoPtr = __errno_location()
         if (errnoPtr.isNull()) {
@@ -436,8 +441,8 @@ private func currentErrno(): Int32 {
     }
 }
 
-@When[os == "macOS"]
-private func currentErrno(): Int32 {
+@When[os == "macOS" || os == "iOS"]
+func currentErrno(): Int32 {
     unsafe {
         let errnoPtr = __error()
         if (errnoPtr.isNull()) {
@@ -447,8 +452,8 @@ private func currentErrno(): Int32 {
     }
 }
 
-@When[os != "Linux" && os != "macOS"]
-private func currentErrno(): Int32 {
+@When[os != "Linux" && os != "macOS" && os != "iOS"]
+func currentErrno(): Int32 {
     return 0
 }
 

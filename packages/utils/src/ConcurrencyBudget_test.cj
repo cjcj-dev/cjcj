@@ -8,7 +8,7 @@ import std.process.executeWithOutput
 import std.unittest.*
 import std.unittest.testmacro.*
 
-@When[os == "Linux" || os == "macOS"]
+@When[(os == "Linux" || os == "macOS") && env != "ohos" && env != "android"]
 @Test
 class ConcurrencyBudgetTest {
     @TestCase
@@ -24,7 +24,7 @@ class ConcurrencyBudgetTest {
             let fifo = dir.join("jobserver.fifo").toString()
             let (status, _, _) = executeWithOutput("mkfifo", [fifo])
             @Assert(status, 0)
-            for (mode in ["standalone", "inherited", "disabled", "fallback"]) {
+            for (mode in ["standalone", "inherited", "disabled", "fallback", "negative", "broken"]) {
                 let env = HashMap<String, String>(getVariables())
                 for (name in ["CJPM_JOBSERVER", "CARGO_MAKEFLAGS", "MAKEFLAGS", "MFLAGS"]) {
                     env.remove(name)
@@ -35,12 +35,17 @@ class ConcurrencyBudgetTest {
                 }
                 if (mode == "disabled") { env["CJPM_JOBSERVER"] = "0" }
                 if (mode == "fallback") { env["CJPM_JOBSERVER"] = "1" }
+                if (mode == "negative") {
+                    env["MAKEFLAGS"] = "--jobserver-auth=fifo:${fifo}\t--jobserver-auth=-2,-2"
+                }
+                if (mode == "broken") { env["MAKEFLAGS"] = "--jobserver-auth=fifo:${fifo}.missing" }
                 let (rc, out, err) = executeWithOutput(getCommand(),
                     ["--filter=ConcurrencyBudgetTest.jobserverEnvironment", "--no-color", "--no-progress"],
                     environment: env)
                 if (rc != 0) { println(mode + ": " + String.fromUtf8(out) + String.fromUtf8(err)) }
                 @Assert(rc, 0)
                 @Expect(String.fromUtf8(err).contains("warning: CJPM_JOBSERVER"), mode == "fallback")
+                @Expect(String.fromUtf8(err).contains("warning: unusable inherited GNU jobserver FIFO"), mode == "broken")
             }
         } finally {
             remove(dir, recursive: true)
@@ -58,7 +63,7 @@ class ConcurrencyBudgetTest {
         let second = budget.TryAcquire()
         let third = budget.TryAcquire()
         @Expect(second.isSome(), mode != "inherited")
-        @Expect(third.isSome(), mode == "standalone" || mode == "disabled")
+        @Expect(third.isSome(), mode != "inherited" && mode != "fallback")
         third?.Release()
         second?.Release()
         first.Release()

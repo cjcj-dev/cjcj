@@ -6,7 +6,10 @@ import cjcj::basic.{DiagCategory, DiagEngineErrorCode, DiagHandlerKind, Diagnost
 import cjcj::option.{GlobalOptions, MaybeUInt64}
 import cjcj::sema.{TypeCheckerImpl, TypeManager}
 import cjcj::sema.LegalityOfUsage.CheckLegalityOfUsage
-import std.collection.ArrayList
+import cjcj::utils.ConcurrencyBudget
+import std.collection.{ArrayList, HashMap}
+import std.env.{getCommand, getVariables}
+import std.process.executeWithOutput
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -22,6 +25,18 @@ private class LegalityDiagnosticRecorder <: DiagnosticHandler {
 
 @Test
 class LegalityOfUsageTest {
+    // Run the serial and parallel cases with their exact requested widths.
+    private func runStandalone(name: String): Bool {
+        if (!ConcurrencyBudget.Get().IsEnabled()) { return false }
+        let env = HashMap<String, String>(getVariables())
+        env["CJPM_JOBSERVER"] = "0"
+        let (rc, out, err) = executeWithOutput(getCommand(),
+            ["--filter=LegalityOfUsageTest." + name, "--no-color", "--no-progress"], environment: env)
+        if (rc != 0) { println(String.fromUtf8(out) + String.fromUtf8(err)) }
+        @Assert(rc, 0)
+        return true
+    }
+
     private func ExposeHiddenType(line: Int64, invalidEnd!: Bool = false): VarDecl {
         let hidden = ClassDecl()
         hidden.begin = Position(line, 5)
@@ -48,6 +63,7 @@ class LegalityOfUsageTest {
 
     @TestCase
     func workerFailureReplaysOnlyTheSerialDiagnosticPrefix(): Unit {
+        if (runStandalone("workerFailureReplaysOnlyTheSerialDiagnosticPrefix")) { return }
         for (jobs in [1u64, 4u64]) {
             let pkg = Package()
             for (_ in 0..3) { pkg.files.add(File()) }
@@ -72,6 +88,7 @@ class LegalityOfUsageTest {
 
     @TestCase
     func callbackDiagnosticModeChangesReachTheNextPass(): Unit {
+        if (runStandalone("callbackDiagnosticModeChangesReachTheNextPass")) { return }
         for (jobs in [1u64, 4u64]) {
             let pkg = Package()
             pkg.files.add(File())

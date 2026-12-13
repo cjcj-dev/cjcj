@@ -14,6 +14,7 @@ DIAGNOSTIC = re.compile(
     r'peak=(\d+) held_tokens=(\d+)$', re.M)
 FALLBACK_WARNING = ('warning: CJPM_JOBSERVER is enabled but no usable GNU jobserver '
                     'was inherited; using -j fallback')
+FIFO_WARNING = 'warning: unusable inherited GNU jobserver FIFO; using -j fallback'
 
 
 def main():
@@ -37,9 +38,10 @@ def main():
     for key in ('CARGO_MAKEFLAGS', 'MAKEFLAGS', 'MFLAGS', 'CJPM_JOBSERVER', 'CJCJ_JOBSERVER_TRACE'):
         clean_env.pop(key, None)
 
-    def run_compiler(label, flags, **env):
+    def run_compiler(label, flags, *, pass_fds=(), **env):
         command = [str(compiler), *flags]
-        run = subprocess.run(command, env={**clean_env, **env}, capture_output=True, timeout=120)
+        run = subprocess.run(command, env={**clean_env, **env}, pass_fds=pass_fds,
+                             capture_output=True, timeout=120)
         (args.out / (label + '.stdout')).write_bytes(run.stdout)
         (args.out / (label + '.stderr')).write_bytes(run.stderr)
         (args.out / (label + '.rc')).write_text(str(run.returncode) + '\n')
@@ -47,6 +49,24 @@ def main():
                            stdout=run.stdout.decode(), stderr=run.stderr.decode())
         check(label + '-exit', run.returncode == 0, f'rc={run.returncode}')
         return runs[label]
+
+    def check_scan(mode, *, slots=0, warning=None, jobs=2, **env):
+        label = 'scan-' + mode
+        flags = ['-p', str(source), '--scan-dependency', '-j', str(jobs)]
+        run = run_compiler(label, flags, CJCJ_JOBSERVER_TRACE='1', **env)
+        check(label + '-stdout', run['stdout'] == runs['scan-off']['stdout'], 'same scan output')
+        stats = DIAGNOSTIC.findall(run['stderr'])
+        balanced = False
+        if len(stats) == 1:
+            acquired, released, active, peak, held = map(int, stats[0])
+            if slots:
+                within_limit = 0 < peak <= slots and acquired >= peak
+            else:
+                within_limit = peak == acquired == 0
+            balanced = within_limit and acquired == released and active == held == 0
+        check(label + '-budget', balanced, f'exit statistics={stats}')
+        warnings = [line for line in run['stderr'].splitlines() if 'warning:' in line]
+        check(label + '-warnings', warnings == ([warning] if warning else []), f'warnings={warnings}')
 
     for name, flags in [('version', ['-v']),
                         ('scan', ['-p', str(source), '--scan-dependency'])]:
@@ -103,26 +123,56 @@ def main():
             os.mkfifo(fifo)
             auth = f'--jobserver-auth=fifo:{fifo}'
             try:
-                for mode, env, peak in [
-                    ('inherited', dict(MAKEFLAGS=auth), 1),
-                    ('disabled', dict(MAKEFLAGS=auth, CJPM_JOBSERVER='0'), 0),
-                    ('standalone', {}, 0),
-                    ('unusable', dict(MAKEFLAGS=auth + '.missing'), 0),
-                    ('fallback', dict(CJPM_JOBSERVER='1'), 1),
-                ]:
-                    label = 'scan-' + mode
-                    jobs = '1' if mode == 'fallback' else '2'
-                    run = run_compiler(label, [*flags, '-j', jobs], CJCJ_JOBSERVER_TRACE='1', **env)
-                    check(label + '-stdout', run['stdout'] == off['stdout'], 'same scan output')
-                    stats = DIAGNOSTIC.findall(run['stderr'])
-                    check(label + '-budget', len(stats) == 1 and stats[0][0] == stats[0][1] and
-                          int(stats[0][0]) >= peak and stats[0][2:] == ('0', str(peak), '0'),
-                          f'exit statistics={stats}')
-                    warnings = [line for line in run['stderr'].splitlines() if 'warning:' in line]
-                    expected = [FALLBACK_WARNING] if mode == 'fallback' else []
-                    check(label + '-warnings', warnings == expected, f'warnings={warnings}')
+                check_scan('inherited', MAKEFLAGS=auth, slots=1)
+                check_scan('disabled', MAKEFLAGS=auth, CJPM_JOBSERVER='0')
+                check_scan('standalone')
+                check_scan('unusable', MAKEFLAGS=auth + '.missing', warning=FIFO_WARNING)
+                check_scan('fallback', CJPM_JOBSERVER='1', jobs=1, slots=1, warning=FALLBACK_WARNING)
+                check_scan('negative', MAKEFLAGS='--jobserver-auth=3,4 --jobserver-auth=-2,-2')
+                check_scan('last-fds', MAKEFLAGS=auth + '\t--jobserver-fds=-2,-2', CJPM_JOBSERVER='1')
+                check_scan('last-auth', MAKEFLAGS='--jobserver-fds=-2,-2 ' + auth, slots=1)
             finally:
                 fifo.unlink()
+
+            reader, writer = os.pipe()
+            pipe_auth = f'--jobserver-fds={reader},{writer}'
+            inherited = (reader, writer)
+            try:
+                check_scan('closed-pipe', MAKEFLAGS=pipe_auth)
+                check_scan('blocking-pipe', MAKEFLAGS=pipe_auth, pass_fds=inherited)
+                check('blocking-flags', os.get_blocking(reader), 'shared reader kept blocking')
+                os.set_blocking(reader, False)
+                check_scan('empty-pipe', MAKEFLAGS=pipe_auth, pass_fds=inherited, slots=1)
+                os.write(writer, b'X')
+                check_scan('seeded-pipe', MAKEFLAGS=pipe_auth, pass_fds=inherited, slots=2)
+                check_scan('pipe-override', MAKEFLAGS=pipe_auth + ' --jobserver-auth=-2,-2',
+                           pass_fds=inherited)
+                check_scan('wrong-writer', MAKEFLAGS=f'--jobserver-auth={reader},{reader}',
+                           pass_fds=inherited)
+                os.set_blocking(writer, False)
+                check_scan('wrong-reader', MAKEFLAGS=f'--jobserver-auth={writer},{writer}',
+                           pass_fds=inherited)
+                sentinel = (args.out / 'regular-file').resolve()
+                sentinel.write_bytes(b'untouched')
+                with sentinel.open('r+b') as file:
+                    fd = file.fileno()
+                    os.set_blocking(fd, False)
+                    check_scan('regular-path', MAKEFLAGS=f'--jobserver-auth=fifo:{sentinel}',
+                               warning=FIFO_WARNING)
+                    check_scan('regular-reader', MAKEFLAGS=f'--jobserver-auth={fd},{writer}',
+                               pass_fds=(fd, writer))
+                    check_scan('regular-writer', MAKEFLAGS=f'--jobserver-auth={reader},{fd}',
+                               pass_fds=(reader, fd))
+                    check('regular-file-intact', file.tell() == 0 and sentinel.read_bytes() == b'untouched',
+                          'file contents and offset preserved')
+                try:
+                    token = os.read(reader, 2)
+                except BlockingIOError:
+                    token = b''
+                check('pipe-token-intact', token == b'X', f'returned={token!r}')
+            finally:
+                os.close(reader)
+                os.close(writer)
 
     record = dict(compiler=str(compiler),
                   compiler_sha256=hashlib.sha256(compiler.read_bytes()).hexdigest(),

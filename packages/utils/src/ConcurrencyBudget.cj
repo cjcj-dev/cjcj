@@ -1,7 +1,7 @@
 package cjcj::utils
 
 import std.collection.*
-@When[os == "Linux" || os == "macOS" || os == "iOS"]
+@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
 import std.convert.*
 import std.env.{atExit, getVariable}
 import std.sync.*
@@ -13,111 +13,95 @@ private let JOBSERVER_IMPLICIT_LEASE: Int64 = 1
 private let JOBSERVER_PIPE_LEASE: Int64 = 2
 private let JOBSERVER_LOCAL_LEASE: Int64 = 3
 
-@When[os == "Linux"]
-@C
-struct JobserverFdSet {
-    var bits: VArray<UIntNative, $16>
-
-    init() {
-        bits = VArray<UIntNative, $16>({ _: Int64 => UIntNative(0) })
-    }
-}
-
-@When[os == "macOS" || os == "iOS"]
-@C
-struct JobserverFdSet {
-    var bits: VArray<UInt32, $32>
-
-    init() {
-        bits = VArray<UInt32, $32>({ _: Int64 => 0u32 })
-    }
-}
-
-@When[os == "Linux" || os == "macOS" || os == "iOS"]
-@C
-struct JobserverTimeval {
-    var seconds: IntNative
-    var microseconds: IntNative
-
-    init(seconds: IntNative, microseconds: IntNative) {
-        this.seconds = seconds
-        this.microseconds = microseconds
-    }
-}
-
-@When[os == "Linux" || os == "macOS" || os == "iOS"]
-private let JOBSERVER_OPEN_READ_WRITE: Int32 = 2
-@When[os == "Linux"]
+@When[os == "Linux" && env != "ohos" && env != "android"]
 private let JOBSERVER_OPEN_NONBLOCK: Int32 = 0x800
-@When[os == "macOS" || os == "iOS"]
+@When[os == "Linux" && env != "ohos" && env != "android"]
+private let JOBSERVER_OPEN_CLOEXEC: Int32 = 0x80000
+@When[os == "Linux" && env != "ohos" && env != "android"]
+private let JOBSERVER_EAGAIN: Int32 = 11
+@When[(os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
 private let JOBSERVER_OPEN_NONBLOCK: Int32 = 0x4
+@When[(os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+private let JOBSERVER_OPEN_CLOEXEC: Int32 = 0x1000000
+@When[(os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+private let JOBSERVER_EAGAIN: Int32 = 35
 
-@When[os == "Linux" || os == "macOS" || os == "iOS"]
+@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
 foreign {
     func write(fd: Int32, buffer: CPointer<UInt8>, count: UIntNative): IntNative
-    func select(nfds: Int32, readFds: CPointer<JobserverFdSet>, writeFds: CPointer<JobserverFdSet>,
-        exceptFds: CPointer<JobserverFdSet>, timeout: CPointer<JobserverTimeval>): Int32
+    func fstat(fd: Int32, info: CPointer<Stat>): Int32
+    func fcntl(fd: Int32, command: Int32, ...): Int32
 }
 
-@When[os == "Linux" || os == "macOS" || os == "iOS"]
-private func JobserverFdZero(set: CPointer<JobserverFdSet>): Unit {
-    unsafe { set.write(JobserverFdSet()) }
+// On Intel macOS the plain fstat symbol uses the old 32-bit inode layout.
+@When[os == "macOS" && arch == "x86_64" && env != "ohos" && env != "android"]
+foreign func fstat64(fd: Int32, info: CPointer<Stat>): Int32
+
+@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+private func IsJobserverFifo(fd: Int32): Bool {
+    var valid = false
+    try (info = LibC.malloc<Stat>().asResource()) {
+        if (info.value.isNull()) { return false }
+        @When[os == "macOS" && arch == "x86_64"]
+        let status = unsafe { fstat64(fd, info.value) }
+        @When[os != "macOS" || arch != "x86_64"]
+        let status = unsafe { fstat(fd, info.value) }
+        valid = status == 0 && S_ISFIFO(UInt32(unsafe { info.value.read().st_mode }))
+    }
+    return valid
 }
 
-@When[os == "Linux"]
-private func JobserverFdAdd(fd: Int32, set: CPointer<JobserverFdSet>): Bool {
-    if (fd < 0 || fd >= 1024) {
+@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+private func IsJobserverPipe(reader: Int32, writer: Int32): Bool {
+    if (reader < 0 || writer < 0 || !IsJobserverFifo(reader) || !IsJobserverFifo(writer)) {
         return false
     }
-    unsafe {
-        var value = set.read()
-        let word = Int64(fd) / 64
-        let bit = UIntNative(Int64(fd) % 64)
-        value.bits[word] = value.bits[word] | (UIntNative(1) << bit)
-        set.write(value)
-    }
-    return true
+    let F_GETFL: Int32 = 3
+    let O_ACCMODE: Int32 = 3
+    let readFlags = unsafe { fcntl(reader, F_GETFL) }
+    let writeFlags = unsafe { fcntl(writer, F_GETFL) }
+    let readAccess = readFlags & O_ACCMODE
+    let writeAccess = writeFlags & O_ACCMODE
+    // Never change the open file description shared with make. A blocking
+    // reader could wait forever under the budget lock if another client wins.
+    return readFlags >= 0 && writeFlags >= 0 && (readFlags & JOBSERVER_OPEN_NONBLOCK) != 0 &&
+        (readAccess == 0 || readAccess == 2) && (writeAccess == 1 || writeAccess == 2)
 }
 
-@When[os == "macOS" || os == "iOS"]
-private func JobserverFdAdd(fd: Int32, set: CPointer<JobserverFdSet>): Bool {
-    if (fd < 0 || fd >= 1024) {
-        return false
+@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+private func RetryJobserverIO(error: Int32): Bool {
+    if (error == JOBSERVER_EAGAIN) {
+        sleep(200 * Duration.microsecond)
+        return true
     }
-    unsafe {
-        var value = set.read()
-        let word = Int64(fd) / 32
-        let bit = UInt32(Int64(fd) % 32)
-        value.bits[word] = value.bits[word] | (1u32 << bit)
-        set.write(value)
+    return error == 4 // EINTR
+}
+
+@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+private func OpenJobserverFifo(path: CString): Int32 {
+    let readWrite: Int32 = 2
+    for (_ in 0..32) {
+        let fd = unsafe { open(path, readWrite | JOBSERVER_OPEN_NONBLOCK | JOBSERVER_OPEN_CLOEXEC) }
+        if (fd >= 0 || !RetryJobserverIO(currentErrno())) {
+            return fd
+        }
     }
-    return true
+    return -1
 }
 
 private func FindJobserverAuth(flags: String): Option<String> {
     let authPrefix = "--jobserver-auth="
     let fdsPrefix = "--jobserver-fds="
-    var start: Int64 = 0
-    while (start < flags.size) {
-        while (start < flags.size && (flags[start] == b' ' || flags[start] == b'\t')) {
-            start++
+    var auth: ?String = None
+    // GNU make can append a disabling -2,-2 after an earlier valid pair.
+    for (field in flags.replace("\t", " ").split(" ", removeEmpty: true)) {
+        if (field.startsWith(authPrefix)) {
+            auth = Some(field[authPrefix.size..])
+        } else if (field.startsWith(fdsPrefix)) {
+            auth = Some(field[fdsPrefix.size..])
         }
-        var end = start
-        while (end < flags.size && flags[end] != b' ' && flags[end] != b'\t') {
-            end++
-        }
-        if (end > start) {
-            let field = flags[start..end]
-            if (field.startsWith(authPrefix)) {
-                return Some(field[authPrefix.size..])
-            }
-            if (field.startsWith(fdsPrefix)) {
-                return Some(field[fdsPrefix.size..])
-            }
-        }
-        start = end + 1
     }
-    return None
+    return auth
 }
 
 private func GetJobserverAuthFromEnvironment(): Option<String> {
@@ -291,7 +275,8 @@ public class ConcurrencyBudget {
         synchronized(mutex) {
             if (kind == JOBSERVER_IMPLICIT_LEASE) {
                 implicitHeld = false
-            } else if (kind == JOBSERVER_PIPE_LEASE) {
+            } else if (kind == JOBSERVER_PIPE_LEASE && WriteToken(token)) {
+                // Keep failed returns in heldTokens for a final retry at exit.
                 var index: Int64 = 0
                 while (index < heldTokens.size) {
                     if (heldTokens[index] == token) {
@@ -300,7 +285,6 @@ public class ConcurrencyBudget {
                     }
                     index++
                 }
-                WriteToken(token)
             } else if (kind == JOBSERVER_LOCAL_LEASE && localHeld > 0) {
                 localHeld--
             }
@@ -333,7 +317,13 @@ public class ConcurrencyBudget {
                 return
             }
             if (let Some(auth) <- GetJobserverAuthFromEnvironment()) {
+                if (auth.startsWith("-") || (!auth.startsWith("fifo:") && auth.contains(",-"))) {
+                    return
+                }
                 jobserverReady = InitializeJobserver(auth)
+                if (!jobserverReady && auth.startsWith("fifo:") && setting != "1") {
+                    eprintln("warning: unusable inherited GNU jobserver FIFO; using -j fallback")
+                }
             }
             enabled = jobserverReady || setting == "1"
             if (setting == "1" && !jobserverReady) {
@@ -342,7 +332,7 @@ public class ConcurrencyBudget {
         }
     }
 
-    @When[os == "Linux" || os == "macOS" || os == "iOS"]
+    @When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
     private func InitializeJobserver(auth: String): Bool {
         if (auth.startsWith("fifo:")) {
             let path = auth[5..]
@@ -350,12 +340,15 @@ public class ConcurrencyBudget {
                 return false
             }
             try (cPath = unsafe { LibC.mallocCString(path) }.asResource()) {
-                // Another process can take the last token between select and read.
-                let fd = unsafe { open(cPath.value, JOBSERVER_OPEN_READ_WRITE | JOBSERVER_OPEN_NONBLOCK) }
-                if (fd < 0 || fd >= 1024) {
-                    if (fd >= 0) {
-                        let _ = unsafe { close(fd) }
-                    }
+                if (cPath.value.isNull()) {
+                    return false
+                }
+                let fd = OpenJobserverFifo(cPath.value)
+                if (fd < 0) {
+                    return false
+                }
+                if (!IsJobserverFifo(fd)) {
+                    let _ = unsafe { close(fd) }
                     return false
                 }
                 readFd = fd
@@ -365,19 +358,14 @@ public class ConcurrencyBudget {
             }
         }
         if (let Some(comma) <- auth.indexOf(",")) {
-            try {
-                let parsedReadFd = Int32.parse(auth[..comma])
-                let parsedWriteFd = Int32.parse(auth[comma + 1..])
-                if (parsedReadFd < 0 || parsedReadFd >= 1024 || parsedWriteFd < 0) {
-                    return false
-                }
-                readFd = parsedReadFd
-                writeFd = parsedWriteFd
-                ownsDescriptors = false
-                return true
-            } catch (_: Exception) {
+            let reader = Int32.tryParse(auth[..comma], radix: 10) ?? -1
+            let writer = Int32.tryParse(auth[comma + 1..], radix: 10) ?? -1
+            if (!IsJobserverPipe(reader, writer)) {
                 return false
             }
+            readFd = reader
+            writeFd = writer
+            return true
         }
         return false
     }
@@ -387,29 +375,15 @@ public class ConcurrencyBudget {
         return false
     }
 
-    @When[os == "Linux" || os == "macOS" || os == "iOS"]
+    @When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
     private func TryReadToken(): Option<UInt8> {
-        var result: Option<UInt8> = None
-        try (readSet = LibC.malloc<JobserverFdSet>().asResource(),
-            timeout = LibC.malloc<JobserverTimeval>().asResource(),
-            token = LibC.malloc<UInt8>().asResource()) {
-            if (readSet.value.isNull() || timeout.value.isNull() || token.value.isNull()) {
-                result = None
-            } else {
-                JobserverFdZero(readSet.value)
-                if (JobserverFdAdd(readFd, readSet.value)) {
-                    unsafe { timeout.value.write(JobserverTimeval(0, 0)) }
-                    let ready = unsafe {
-                        select(readFd + 1, readSet.value, CPointer<JobserverFdSet>(),
-                            CPointer<JobserverFdSet>(), timeout.value)
-                    }
-                    if (ready > 0 && unsafe { read(readFd, token.value, UIntNative(1)) } == 1) {
-                        result = Some(unsafe { token.value.read() })
-                    }
-                }
+        // Both named FIFOs and inherited readers are nonblocking.
+        try (token = LibC.malloc<UInt8>().asResource()) {
+            if (!token.value.isNull() && unsafe { read(readFd, token.value, UIntNative(1)) } == 1) {
+                return Some(unsafe { token.value.read() })
             }
         }
-        return result
+        return None
     }
 
     @When[os == "Windows" || env == "ohos" || env == "android"]
@@ -417,20 +391,30 @@ public class ConcurrencyBudget {
         return None
     }
 
-    @When[os == "Linux" || os == "macOS" || os == "iOS"]
-    private func WriteToken(tokenValue: UInt8): Unit {
+    @When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+    private func WriteToken(tokenValue: UInt8): Bool {
         try (token = LibC.malloc<UInt8>().asResource()) {
-            if (!token.value.isNull()) {
-                unsafe {
-                    token.value.write(tokenValue)
-                    let _ = write(writeFd, token.value, UIntNative(1))
+            if (token.value.isNull()) {
+                eprintln("warning: cannot allocate GNU jobserver token buffer")
+                return false
+            }
+            unsafe { token.value.write(tokenValue) }
+            for (_ in 0..32) {
+                let count = unsafe { write(writeFd, token.value, UIntNative(1)) }
+                if (count == 1) {
+                    return true
+                }
+                if (count == 0 || !RetryJobserverIO(currentErrno())) {
+                    break
                 }
             }
         }
+        eprintln("warning: failed to return GNU jobserver token")
+        return false
     }
 
     @When[os == "Windows" || env == "ohos" || env == "android"]
-    private func WriteToken(_: UInt8): Unit {}
+    private func WriteToken(_: UInt8): Bool { false }
 
     private func ReleaseAllAtExit(): Unit {
         synchronized(mutex) {
@@ -440,7 +424,7 @@ public class ConcurrencyBudget {
                     "active=${activeCount} peak=${peakActiveCount} held_tokens=${heldTokens.size}")
             }
             for (token in heldTokens) {
-                WriteToken(token)
+                let _ = WriteToken(token)
             }
             heldTokens.clear()
             implicitHeld = false
@@ -449,7 +433,7 @@ public class ConcurrencyBudget {
         }
     }
 
-    @When[os == "Linux" || os == "macOS" || os == "iOS"]
+    @When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
     private func CloseJobserver(): Unit {
         if (ownsDescriptors && readFd >= 0) {
             let _ = unsafe { close(readFd) }
