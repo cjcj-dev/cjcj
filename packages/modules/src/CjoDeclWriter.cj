@@ -22,6 +22,15 @@ extend ASTWriter {
             decl.rawMangleName
         }
         let rawMangle = builder.CreateString(rawMangleName)
+        // Generic parameters and annotation arguments can share the owner's file ID
+        // without having a curFile of their own (ASTWriter.cpp:1683-1713).
+        if (!fileIdToIndex.contains(decl.begin.fileID)) {
+            let declFile = decl.curFile.getOrThrow()
+            let declPackage = declFile.curPackage.getOrThrow()
+            let fileIndex = GetFileIndexInPkg(declFile, declPackage)
+            let packageIndex = SavePackageName(declPackage.fullPackageName) + 1u32
+            fileIdToIndex[decl.begin.fileID] = (packageIndex, fileIndex)
+        }
         let generic = SaveGeneric(decl)
         let genericDecl = if (ShouldEmitGenericDecl(decl)) { SaveGenericDeclIndex(decl) } else { 0u32 }
         let attrs = decl.GetAttrs().Clone()
@@ -56,15 +65,6 @@ extend ASTWriter {
             INVALID_FORMAT_INDEX
         } else {
             SaveDeclType(decl)
-        }
-        // Register the owner before SaveDeclInfo visits synthesized parameters
-        // that share its file ID but have no curFile of their own (ASTWriter.cpp:1683).
-        if (!fileIdToIndex.contains(decl.begin.fileID)) {
-            let declFile = decl.curFile.getOrThrow()
-            let declPackage = declFile.curPackage.getOrThrow()
-            let fileIndex = GetFileIndexInPkg(declFile, declPackage)
-            let packageIndex = SavePackageName(declPackage.fullPackageName) + 1u32
-            fileIdToIndex[decl.begin.fileID] = (packageIndex, fileIndex)
         }
         let info = SaveDeclInfo(decl)
         let begin = PositionBytes(decl.begin)

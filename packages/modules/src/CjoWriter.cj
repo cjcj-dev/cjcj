@@ -310,6 +310,10 @@ extend ASTWriter {
         }
         mangler.MangleExportIds(pkg, threadNum: mangleJobs, prepared: Some(preparedExportDecls))
         exportIdsPreparedFor = Some(pkg)
+        // GetDeclIndex can recursively save another export before the file DFS runs.
+        for (decl in fullExportDecls) {
+            AddCurFile(decl, file: decl.curFile)
+        }
         for (decl in fullExportDecls) {
             let _ = GetDeclIndex(decl)
         }

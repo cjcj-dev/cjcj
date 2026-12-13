@@ -1,6 +1,7 @@
 package cjcj::modules
 
 import cjcj::ast.*
+import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::ast.Attribute as AstAttribute
 import cjcj::basic.{DiagCategory, DiagKindRefactor, DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OptimizationLevel}
@@ -57,14 +58,81 @@ private class WriterTestServices <: CjoDiagnostics & CjoTypeManager {
 
 @Test
 class CjoDeclWriterTest {
-    @TestCase
-    func PreSaveInlineConstructorWithSynthesizedParam(): Unit {
+    private func MakePackage(): Package {
         let pkg = Package("java.lang")
         let file = File()
         file.filePath = "Array.cj"
         file.begin = Position(7, 1, 1)
         file.curPackage = pkg
         pkg.files.add(file)
+        return pkg
+    }
+
+    @TestCase
+    func SaveInlineGenericWithSynthesizedParamAndAnnotation(): Unit {
+        let pkg = MakePackage()
+        let ty = PrimitiveTy(TypeKind.TYPE_INT64)
+        let body = CreateFuncBody(ArrayList<FuncParamList>([FuncParamList()]), None, None, ty)
+        let fn = CreateFuncDecl("size", body, FuncTy([], ty))
+        fn.EnableAttr(AstAttribute.GLOBAL)
+        fn.EnableAttr(AstAttribute.GENERIC)
+        fn.isInline = true
+        fn.curFile = pkg.files[0]
+        fn.fullPackageName = pkg.fullPackageName
+        let param = GenericParamDecl()
+        param.identifier = SrcIdentifier("T")
+        param.outerDecl = fn
+        param.SetTy(GenericsTy("T", param))
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        body.generic = generic
+        let annotation = Annotation()
+        annotation.kind = AstAnnotationKind.JAVA
+        annotation.args.add(CreateFuncArg(CreateLitConstExpr(LitConstKind.INTEGER, "1", ty)))
+        fn.annotations.add(annotation)
+
+        // Exercise registration independently of the pre-save walk that fills in curFile.
+        let services = WriterTestServices()
+        let imports = ImportManager(services, services, GlobalOptions())
+        let writer = ASTWriter("", imports, false, OptimizationLevel.O2, saveFileWithAbsPath: false,
+            diag: services, typeManager: services, serializingCommon: false, exportContent: true,
+            exportForIncr: false, exportFuncBody: true)
+        try {
+            writer.PreSaveFullExportDecls(pkg)
+            let _ = writer.GetDeclIndex(fn)
+            let data = writer.AST2FB(pkg)
+            let reader = CjoFlatBuffer(data)
+            let decls = reader.VectorField(reader.RootTable(), Int64(MF_PACKAGE_VT_ALLDECLS))
+            @Assert(reader.VectorLength(decls), 2)
+            let child = reader.VectorOffsetElement(decls, 1)
+            @Expect(PackageFormat_Decl(data, child).GetKind(), MF_DECL_KIND_GENERIC_PARAM_DECL)
+            let begin = PackageFormat_Position(data, reader.TableField(child, Int64(MF_DECL_VT_BEGIN)))
+            @Expect(begin.GetPkgId(), 1u32)
+            @Expect(begin.GetFile(), 0u32)
+            let exprs = reader.VectorField(reader.RootTable(), Int64(MF_PACKAGE_VT_ALLEXPRS))
+            @Assert(reader.VectorLength(exprs), 1)
+            let expr = reader.VectorOffsetElement(exprs, 0)
+            let arg = PackageFormat_Position(data, reader.TableField(expr, Int64(MF_EXPR_VT_BEGIN)))
+            @Expect(arg.GetPkgId(), 1u32)
+            @Expect(arg.GetFile(), 0u32)
+        } finally {
+            writer.close()
+        }
+    }
+
+    @TestCase
+    func PreSaveInlineConstructorWithSynthesizedParam(): Unit {
+        CheckInlineConstructor(Position(), 1u32, 0u32)
+    }
+
+    @TestCase
+    func PreSaveInlineConstructorWithRegisteredFileAndSynthesizedParam(): Unit {
+        CheckInlineConstructor(Position(7, 1, 1), 0u32, 1u32)
+    }
+
+    private func CheckInlineConstructor(ctorBegin: Position, ctorPkg: UInt32, ctorFile: UInt32): Unit {
+        let pkg = MakePackage()
+        let file = pkg.files[0]
 
         let mirror = ClassDecl()
         mirror.identifier = SrcIdentifier("JArray")
@@ -77,13 +145,14 @@ class CjoDeclWriterTest {
         mirror.SetTy(mirrorTy)
         file.decls.add(mirror)
 
-        // Java mirror stubs share a synthetic position. Only the constructor has a file.
+        // Only the constructor has a file. Its synthesized parameter always has file ID zero.
         let ty = PrimitiveTy(TypeKind.TYPE_INT64)
         let param = CreateFuncParam("$ref", None, None, ty)
         let params = CreateFuncParamList(ArrayList<FuncParam>([param]), None)
         let body = CreateFuncBody(ArrayList<FuncParamList>([params]), None, None, mirrorTy)
         let signature = FuncTy([ty], mirrorTy)
         let ctor = CreateFuncDecl("init", body, signature)
+        ctor.begin = ctorBegin
         ctor.EnableAttr(AstAttribute.CONSTRUCTOR)
         ctor.outerDecl = mirror
         ctor.linkage = Linkage.EXTERNAL
@@ -105,8 +174,13 @@ class CjoDeclWriterTest {
             if (kind != MF_DECL_KIND_FUNC_DECL && kind != MF_DECL_KIND_FUNC_PARAM) { continue }
             kinds.add(kind)
             let begin = PackageFormat_Position(data, reader.TableField(decl, Int64(MF_DECL_VT_BEGIN)))
-            @Expect(begin.GetPkgId(), 1u32)
-            @Expect(begin.GetFile(), 0u32)
+            if (kind == MF_DECL_KIND_FUNC_DECL) {
+                @Expect(begin.GetPkgId(), ctorPkg)
+                @Expect(begin.GetFile(), ctorFile)
+            } else {
+                @Expect(begin.GetPkgId(), 1u32)
+                @Expect(begin.GetFile(), 0u32)
+            }
         }
         @Expect(kinds.toArray(), [MF_DECL_KIND_FUNC_DECL, MF_DECL_KIND_FUNC_PARAM])
     }
