@@ -408,7 +408,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         dump("RunArrayListConstStartOpt")
         small.RunUnitUnify()
     }
-    if (devirtualize && (optimize || options.cjcjOptimization)) {
+    if (devirtualize && optimize) {
         let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena, instantiatedOnly: !optimize,
             closedWorld: closedWorld, jobs: jobs)
         if (hadCandidates) { dump("PreInlineDevirtualization") }

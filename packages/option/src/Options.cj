@@ -563,8 +563,6 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.DriverStableVisible, "Read PGO instrumentation profile", occurrence: Occurrence.SINGLE_OCCURRENCE),
         OptionDefinition("--discard-eh-frame", ID.DISCARD_EH_FRAME, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.DriverStableVisible, "Discard the eh_frame section"),
-        OptionDefinition("--cjcj-optimization", ID.CJCJ_OPTIMIZATION, Kind.FLAG, Backend.CJNATIVE,
-            OptionGroups.GlobalStableVisible, "Enable cjcj-specific optimizations (output is no longer byte-for-byte identical to official cjc)"),
         OptionDefinition("--cjcj-disable-mangling-concurrency", ID.DISABLE_MANGLING_CONCURRENCY, Kind.FLAG, Backend.CJNATIVE,
             OptionGroups.GlobalStableVisible, "Disable concurrent mangling batches"),
         OptionDefinition("--cjcj-disable-parse-concurrency", ID.CJCJ_DISABLE_PARSE_CONCURRENCY, Kind.FLAG, Backend.CJNATIVE,

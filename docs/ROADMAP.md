@@ -12,8 +12,7 @@ cjcj 的编译器主线复刻与自举闭环已经完成。后续工作不再以
 
 1. 默认模式忠实复刻 C++ 编译器，不静默省略规则，不以样本特判或 fallback 掩盖缺口。
 2. 默认模式持续保持 bcgate 共享函数 **2490/2490** 字节一致；任何下降都视为回归。
-3. 超越官方的 codegen 优化只能由 `--cjcj-optimization` 承载；旗标关闭时仍须保持
-   默认产物一致。runtime/GC 优化不得放宽语言、finalizer、weak reference、extension
+3. runtime/GC 优化不得放宽语言、finalizer、weak reference、extension
    更新或卸载语义。
 4. 每个修复必须有官方 C++ 源码锚和定向复现；测试未覆盖不是偏离官方行为的理由。
 5. 发布产物中的编译器名为 `cjc`，模块名与仓库名为 `cjcj`，主分支为 `master`。
@@ -74,7 +73,7 @@ Goal-2 的权威口径是同箱、同窗、同 workload、同核域，分别构�
 近期目标是把比值降到 2.0x 以内，长期目标是编译产物性能超过官方，包括 runtime/GC。
 合法优化面只有两类：
 
-- `--cjcj-optimization`：旗开时允许生成优于官方的代码，旗关仍保持 bcgate 2490/2490。
+- CodeGen：Linux x86_64 在 -O2 和 -O3 下默认生成预特化 TypeInfo。
 - runtime/GC：不改变 compiler 输出字节，但必须保持 GC、并发、finalizer、weak reference、
   TypeInfo 与动态扩展语义。
 

@@ -403,7 +403,6 @@ public open class GlobalOptions <: Option {
     public var discardEhFrame: Bool = false
     public var disableChirOpt: Bool = false
     public var disableBackendOpt: Bool = false
-    public var cjcjOptimization: Bool = false
     public var disableManglingConcurrency: Bool = false
     public var disableParseConcurrency: Bool = false
     public var disableCodegenConcurrency: Bool = false
@@ -609,7 +608,6 @@ public open class GlobalOptions <: Option {
         discardEhFrame = other.discardEhFrame
         disableChirOpt = other.disableChirOpt
         disableBackendOpt = other.disableBackendOpt
-        cjcjOptimization = other.cjcjOptimization
         disableManglingConcurrency = other.disableManglingConcurrency
         disableParseConcurrency = other.disableParseConcurrency
         disableCodegenConcurrency = other.disableCodegenConcurrency

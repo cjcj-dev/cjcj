@@ -6,7 +6,7 @@ import std.env.getVariable
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{ArchType, EnvironmentType, OSType, ShouldOptimizeFrontendLoops}
+import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops}
 internal import cjcj::option.FinalizedModuleStream
 import cjcj::mangle.MANGLE_FUNC_PARAM_TYPE_PREFIX
 import cjcj::mangle.MANGLE_VOID_TY_SUFFIX
@@ -176,7 +176,7 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     cgMod.GenIncremental()
     subDirNum = DumpIRIfNeeded(cgMod, "GenIncremental", subDirNum)
     EmitStaticGenericTIsAndLLVMUsed(cgMod)
-    if (options.cjcjOptimization) {
+    if (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3) {
         EmitPrespecializedTypeInfos(cgMod)
     }
 }
@@ -1889,10 +1889,7 @@ internal func EmitStaticGenericTITable(cgMod: CGModule): LLVMValueRef {
     return table
 }
 
-// TYPEINFO_METADATA_V2.md C1 requires the cjcj-only path to reuse the existing static-GI
-// instantiation surface. Keep the ordinary static-GI emitter byte-for-byte unchanged and perform
-// this second pass only after the explicit optimization flag has been selected. CFileKlass sends
-// each clone through the existing FE TypeInfo section and CJFileLoader::RegisterTypeInfoCreatedByFE.
+// Reuse the static-GI instantiations for FE TypeInfo registration.
 private func EmitPrespecializedTypeInfos(cgMod: CGModule): Unit {
     let options = cgMod.GetCGContext().GetCompileOptions()
     if (options.target.os != OSType.LINUX || options.target.arch != ArchType.X86_64) {
@@ -1937,11 +1934,6 @@ private func EmitPrespecializedTypeInfos(cgMod: CGModule): Unit {
 // clone in the ordinary FE TypeInfo registration section.
 private func EmitPrespecializedTypeInfoRecord(cgMod: CGModule, typeInfoName: String,
     typeInfo: LLVMValueRef): Unit {
-    let options = cgMod.GetCGContext().GetCompileOptions()
-    if (!options.cjcjOptimization || options.target.os != OSType.LINUX ||
-        options.target.arch != ArchType.X86_64) {
-        return
-    }
     let moduleHandle = if (let Some(handle) <- cgMod.GetLLVMModule()) { handle } else { return }
     let prespecializedName = typeInfoName + ".cjcj.prespec"
     var record = LLVMNullValue()

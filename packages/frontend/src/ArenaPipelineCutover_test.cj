@@ -205,7 +205,6 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 opts.dumpCHIR = true
                 opts.chirDebugOptimizer = true
                 opts.jobs = MaybeUInt64(4u64)
-                opts.cjcjOptimization = true
                 opts.sancovOption.inline8bitCounters = true
                 if (phase == CandidateEmitCHIRPhase.RAW) {
                     opts.pluginPaths.add("dump-probe")
@@ -277,7 +276,6 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 let opts = instance.invocation.globalOptions
                 opts.dumpCHIR = true
                 opts.emitCHIRPhase = CandidateEmitCHIRPhase.OPT
-                opts.cjcjOptimization = true
                 opts.pluginPaths.add("dump-probe")
                 instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
                 instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ manager, _ =>
@@ -369,40 +367,37 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 receiver.value()
             }
             """
-        for (extraEarlyPass in [false, true]) {
-            for (incremental in [false, true]) {
-                let root = Directory.createTemp(".").toString()
-                let instance = NewInstance(root, source, level: OptimizationLevel.O2)
-                try {
-                    @Assert(instance.Compile(stage: CompileStage.MANGLING))
-                    let opts = instance.invocation.globalOptions
-                    opts.enIncrementalCompilation = incremental
-                    opts.cjcjOptimization = extraEarlyPass
-                    opts.DeselectCHIROpt(OptimizationFlag.FUNC_INLINING)
-                    @Assert(instance.PerformCHIRCompilation())
-                    let data = instance.chirData.getOrThrow()
-                    let arena = data.GetArenaPackage().getOrThrow()
-                    let body = arena.GetBody(FindFunction(arena, "dispatch")).getOrThrow()
-                    var virtualCalls = 0
-                    var directCalls = 0
-                    for (e in 0..body.ExprCount() where !body.IsDeleted(e)) {
-                        match (ArenaExprKind(body.ReadExpr(e).kind)) {
-                            case ExprKind.INVOKE | ExprKind.TRY_INVOKE => virtualCalls++
-                            case ExprKind.APPLY | ExprKind.TRY_APPLY =>
-                                let callee = body.Operand(e, 0)
-                                if (ArenaValueTag(callee) == ARENA_FUNCTION) {
-                                    let fn = arena.typeArena.ReadFunction(body.ReadValue(callee).meta)
-                                    if (arena.typeArena.ReadString(fn.sourceName) == "value") { directCalls++ }
-                                }
-                            case _ => ()
-                        }
+        for (incremental in [false, true]) {
+            let root = Directory.createTemp(".").toString()
+            let instance = NewInstance(root, source, level: OptimizationLevel.O2)
+            try {
+                @Assert(instance.Compile(stage: CompileStage.MANGLING))
+                let opts = instance.invocation.globalOptions
+                opts.enIncrementalCompilation = incremental
+                opts.DeselectCHIROpt(OptimizationFlag.FUNC_INLINING)
+                @Assert(instance.PerformCHIRCompilation())
+                let data = instance.chirData.getOrThrow()
+                let arena = data.GetArenaPackage().getOrThrow()
+                let body = arena.GetBody(FindFunction(arena, "dispatch")).getOrThrow()
+                var virtualCalls = 0
+                var directCalls = 0
+                for (e in 0..body.ExprCount() where !body.IsDeleted(e)) {
+                    match (ArenaExprKind(body.ReadExpr(e).kind)) {
+                        case ExprKind.INVOKE | ExprKind.TRY_INVOKE => virtualCalls++
+                        case ExprKind.APPLY | ExprKind.TRY_APPLY =>
+                            let callee = body.Operand(e, 0)
+                            if (ArenaValueTag(callee) == ARENA_FUNCTION) {
+                                let fn = arena.typeArena.ReadFunction(body.ReadValue(callee).meta)
+                                if (arena.typeArena.ReadString(fn.sourceName) == "value") { directCalls++ }
+                            }
+                        case _ => ()
                     }
-                    @Expect(virtualCalls, if (incremental) { 1 } else { 0 })
-                    @Expect(directCalls, if (incremental) { 0 } else { 1 })
-                } finally {
-                    instance.FreeCHIRData()
-                    let _ = removeIfExists(root, recursive: true)
                 }
+                @Expect(virtualCalls, if (incremental) { 1 } else { 0 })
+                @Expect(directCalls, if (incremental) { 0 } else { 1 })
+            } finally {
+                instance.FreeCHIRData()
+                let _ = removeIfExists(root, recursive: true)
             }
         }
     }
