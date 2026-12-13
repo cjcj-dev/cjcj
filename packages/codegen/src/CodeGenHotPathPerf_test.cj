@@ -10,13 +10,13 @@ import cjcj::utils.IsDebugAssertEnabled
 
 @Test
 public class CodeGenHotPathPerfTest {
-    private func NewModule(chir: CHIRBuilder): CGModule {
+    private func NewModule(chir: CHIRBuilder, llvmContext!: LLVMContextHandle = LLVMContextHandle.Create()): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
         let data = CHIRData(chir.context, chir.CreatePackage("codegen_hot_path"))
-        return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag))
+        return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag), llvmContext: llvmContext)
     }
 
     @TestCase
@@ -248,7 +248,9 @@ public class CodeGenHotPathPerfTest {
     @TestCase
     public func containedTypeAccessPreservesTheDefensiveCopy(): Unit {
         let chir = CHIRBuilder(CHIRContext())
-        let module = NewModule(chir)
+        let raw = unsafe { LLVMContextCreate() }
+        unsafe { LLVMContextSetOpaquePointers(raw, 0) }
+        let module = NewModule(chir, llvmContext: LLVMContextHandle(raw))
         try {
             let context = chir.context
             let tuple = context.GetTupleTy(ArrayList<Type>([context.GetInt64Ty(), context.GetBoolTy()]))
@@ -266,18 +268,37 @@ public class CodeGenHotPathPerfTest {
             let managed = module.ResolveType(tuplePtr.id, addrSpace: 1)
             @Expect(managed.GetAddrSpace(), 1u32)
             @Expect(managed.IsRefType())
+            let expected = unsafe { LLVMPointerType(tupleType.GetLayoutType(), 1) }
+            @Expect(managed.GetLLVMType().toUIntNative(), expected.toUIntNative())
             @Expect(managed.GetPointeeCGType().getOrThrow().id, tupleType.id)
             @Expect(!module.ResolveType(tuplePtr.id).IsRefType())
             @Expect(tuplePtr.IsStructPtrType())
             @Expect(!tuplePtr.IsLoadablePtrType())
             let intPtr = module.GetArenaCGType(context.GetRefTy(context.GetInt64Ty()))
             @Expect(intPtr.IsLoadablePtrType())
-            let dynamic = context.GetRawArrayTy(context.GetGenericTy("T"))
+            @Expect(ArenaCGType.GetInt64CGType(module).GetPointeeCGType().isNone())
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func unsizedRawArrayOnlyBuildsStorageOnDemand(): Unit {
+        let chir = CHIRBuilder(CHIRContext())
+        let module = NewModule(chir)
+        try {
+            let dynamic = chir.context.GetRawArrayTy(chir.context.GetGenericTy("T"))
             let array = module.GetArenaCGType(dynamic)
             @Expect(array.IsDynamicGI())
             @Expect(array.GetSize().isNone())
-            @Expect(!ArenaCGType.GenerateArrayLayoutType(module, dynamic).isNull())
-            @Expect(ArenaCGType.GetInt64CGType(module).GetPointeeCGType().isNone())
+            @Expect(array.GetLayoutType().isNull())
+            let storage = ArenaCGType.GenerateArrayLayoutType(module, dynamic)
+            @Assert(!storage.isNull())
+            let name = LLVMCStringToString(unsafe { LLVMGetStructName(storage) }).getOrThrow()
+            @Expect(name, ARRAY_LAYOUT_PREFIX + "T")
+            @Expect(unsafe { LLVMCountStructElementTypes(storage) }, 2u32)
+            @Expect(module.ResolveType(array.id).GetLayoutType().isNull())
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()

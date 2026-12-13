@@ -51,6 +51,7 @@ public class ArenaCGFunctionSignature {
         let ret = signature.Arg(signature.row.argLen - 1)
         let layout = layouts.Resolve(ret) ?? return false
         result = layout.valueType
+        if (result.isNull()) { return false }
         let kind = unsafe { LLVMGetTypeKind(result) }
         if (let Some(abi) <- cABI) {
             if (layout.knownSize.isNone()) { return false }

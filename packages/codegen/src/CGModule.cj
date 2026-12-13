@@ -172,10 +172,17 @@ public class CGModule {
         let args = ty.GetTypeArgsRef()
         for (i in 0..args.size) { BindBodyType(decls, decls.Argument(id, UInt32(i)), args[i]) }
 
+        if (let Some(generic) <- (ty as GenericType)) {
+            let bounds = generic.GetUpperBounds()
+            for (i in 0..bounds.size) { BindBodyType(decls, decls.Bound(id, UInt32(i)), bounds[i]) }
+        }
+
         // ImportType on a writable arena also imports the definition graph.
         // Bind those rows after the owner so a self-referential field terminates.
         if (decls.localTypes.isNone() && let Some(custom) <- (ty as CustomType)) {
             let def = custom.GetCustomTypeDef()
+            if (let Some(source) <- def.GetType()) { BindImportedType(decls, source) }
+            for (param in def.GetGenericTypeParamsOrStored()) { BindImportedType(decls, param) }
             for (parent in def.GetSuperTypesInCurDef()) { BindImportedType(decls, parent) }
             for (field in def.GetDirectInstanceVars()) { BindImportedType(decls, field.ty) }
             if (let Some(enumDef) <- (def as EnumDef)) {
@@ -207,12 +214,12 @@ public class CGModule {
             let ty = ArenaCGTypeUse(layouts.declarations, id)
             if (ty.IsAutoEnvBase() && let Some(parent) <- ty.Super()) { return ResolveType(parent.id) }
         }
-        let layout = layouts.TryGetLayout(id) ?? throw IllegalStateException("missing arena layout for type ${id}")
+        let space = if (row.typeKind == TypeKind.TYPE_REFTYPE) { addrSpace } else { 0u32 }
+        let layout = if (space == 0) { layouts.TryGetLayout(id) }
+            else { layouts.ReferenceLayout(ArenaCGTypeUse(layouts.declarations, id), space) }
+        let resolved = layout ?? throw IllegalStateException("missing arena layout for type ${id}")
         arenaLayoutCount++
-        if (addrSpace != 0 && row.typeKind == TypeKind.TYPE_REFTYPE) {
-            return ArenaCGType(this, id, layouts.ReferenceLayout(addrSpace), addrSpace)
-        }
-        return ArenaCGType(this, id, layout, 0)
+        return ArenaCGType(this, id, resolved, space)
     }
 
     private var arenaLLVMDecls: Option<ArenaCGModuleDeclarations> = None

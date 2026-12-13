@@ -481,6 +481,82 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
+    func mutuallyRecursiveEnumAndRecordResolveInEitherOrder(): Unit {
+        for (treeFirst in [true, false]) {
+            let f = DeclarationFixture()
+            let (pairDef, pair) = f.Nominal("Pair", CustomDefKind.TYPE_STRUCT)
+            let tree = f.EnumCase("Tree", true, [[], [pair]])
+            f.SetFields(pairDef, [tree, tree])
+            let (_, module) = SyncedModule(f.pkg)
+            try {
+                let _ = module.ResolveType(if (treeFirst) { tree } else { pair })
+                let node = module.ResolveType(tree)
+                @Expect(node.GetEnumKind() == CGEnumTypeKind.EXHAUSTIVE_OTHER)
+                @Expect(node.GetUnionSize().isNone())
+                @Expect(Print(node.GetLLVMType()), "ptr addrspace(1)")
+                let record = module.ResolveType(pair)
+                @Expect(record.GetSize(), Some(16i64))
+                @Expect(Print(record.GetLLVMType()).endsWith("{ ptr addrspace(1), ptr addrspace(1) }"))
+            } finally { module.Clear() }
+        }
+    }
+
+    @TestCase
+    func pointerToActiveEnumKeepsInlinePayload(): Unit {
+        let f = DeclarationFixture()
+        let (linkDef, link) = f.Nominal("Link", CustomDefKind.TYPE_STRUCT)
+        let chain = f.EnumCase("Chain", true, [[], [link]])
+        f.SetFields(linkDef, [f.Ty(TypeKind.TYPE_CPOINTER, args: [chain])])
+        let (_, module) = SyncedModule(f.pkg)
+        try {
+            let node = module.ResolveType(chain)
+            @Expect(node.IsOptionLikeNonRef())
+            @Expect(node.GetUnionSize(), Some(8i64))
+            @Expect(node.GetSize(), Some(16i64))
+        } finally { module.Clear() }
+    }
+
+    @TestCase
+    func provisionalGenericBindsUpperBoundBodyType(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let pkg = builder.CreatePackage("bounds")
+        let def = builder.CreateClassDef(pkg.GetName(), "Bound")
+        let base = builder.context.GetClassTy(def, ArrayList<Type>())
+        def.SetType(base)
+        pkg.AddClass(def)
+        let arena = FixturePackage(pkg)
+        let baseId = arena.typeArena.BoundType(base).getOrThrow()
+        let handles = PrepareArenaCodeGenHandles(arena, pkg, builder)
+        let data = CHIRData(builder.context, pkg, handles: handles)
+        let context = TestCodeGenContext(data, GlobalOptions(), false, DiagnosticEngine(), arenaPackage: Some(arena))
+        let module = CGModule(SubCHIRPackage(1), context)
+        try {
+            let bound = builder.context.GetRefTy(module.BodyType(baseId))
+            let generic = builder.context.GetGenericTy("T")
+            generic.SetUpperBounds(ArrayList<Type>([bound]))
+            let id = module.ArenaTypeId(generic)
+            @Assert(ArenaIsProvisionalId(id))
+            let boundId = module.GetArenaTypeLayouts().declarations.Bound(id, 0)
+            @Assert(ArenaIsProvisionalId(boundId))
+            @Expect(refEq(module.BodyType(boundId), bound))
+        } finally { module.Clear() }
+    }
+
+    @TestCase
+    func thisReferenceAndDynamicCFunctionHavePointerStorage(): Unit {
+        let f = DeclarationFixture()
+        let selfTy = f.Ty(TypeKind.TYPE_THIS)
+        let ref = f.Ty(TypeKind.TYPE_REFTYPE, args: [selfTy])
+        let callback = f.types.ReadFunction(f.Foreign("callback", [selfTy])).signature
+        try (ctx = LLVMContextHandle.Create(),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(Target())).getOrThrow()) {
+            let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, Target())
+            @Expect(Print(layouts.TryGetLayout(ref).getOrThrow().valueType), "ptr")
+            @Expect(Print(layouts.TryGetLayout(callback).getOrThrow().valueType), "ptr")
+        }
+    }
+
+    @TestCase
     func recursiveRecordCallbackMatchesSyncedLLVM(): Unit {
         let f = DeclarationFixture()
         let (id, record) = f.Nominal("Callback", CustomDefKind.TYPE_STRUCT)

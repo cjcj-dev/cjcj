@@ -123,17 +123,7 @@ public class ArenaCGTypeLayouts {
         let byte = unsafe { LLVMInt8TypeInContext(ctx.raw) }
         let ptr = unsafe { LLVMPointerType(byte, 0) }
         match (kind) {
-            case TypeKind.TYPE_REFTYPE =>
-                let base = ty.Arg(0)
-                let raw = match (base.kind) {
-                    case TypeKind.TYPE_CLASS | TypeKind.TYPE_RAWARRAY | TypeKind.TYPE_BOXTYPE => ArenaCGType.GetRefType(ctx)
-                    case TypeKind.TYPE_STRUCT =>
-                        let pending = pendingRecords.get(base.TypeString())
-                        let pointee = if (let Some(name) <- pending) { GetOrCreateNamedStructType(ctx, name) } else { (Resolve(base) ?? return None).valueType }
-                        unsafe { LLVMPointerType(pointee, 0) }
-                    case _ => unsafe { LLVMPointerType((Resolve(base) ?? return None).valueType, 0) }
-                }
-                return ScalarLayout(raw)
+            case TypeKind.TYPE_REFTYPE => return ReferenceLayout(ty, 0)
             case TypeKind.TYPE_THIS => return ArenaCGTypeLayout(LLVMNullType(), LLVMNullType(), None, None)
             case TypeKind.TYPE_GENERIC => return ArenaCGTypeLayout(ArenaCGType.GetRefType(ctx), LLVMNullType(), None, None)
             case TypeKind.TYPE_BOXTYPE => return ScalarLayout(byte)
@@ -143,7 +133,7 @@ public class ArenaCGTypeLayouts {
                 let raw = if ((row.flags & 2) != 0) {
                     let signature = ArenaCGFunctionSignature(this, ty)
                     if (!signature.Build()) {
-                        if (ty.ContainsGeneric()) { return ScalarLayout(ptr, layout: NamedBody("Func.Type", [ptr])) }
+                        if (ty.IsDynamic()) { return ScalarLayout(ptr, layout: NamedBody("Func.Type", [ptr])) }
                         if (!pendingRecords.isEmpty()) { return IncompleteCFunction() }
                         return None
                     }
@@ -165,26 +155,13 @@ public class ArenaCGTypeLayouts {
             case TypeKind.TYPE_RAWARRAY =>
                 let element = ty.Arg(0)
                 let field = Resolve(element) ?? return None
-                if (field.valueType.isNull()) { return ArenaCGTypeLayout(byte, LLVMNullType(), None, None) }
-                // Even an unsized element needs the length/data prefix for generic copy and initialization.
-                let refArray = field.knownSize.isSome() && unsafe { LLVMGetTypeKind(field.valueType) } == LLVM_POINTER_TYPE_KIND &&
+                if (field.knownSize.isNone()) { return ArenaCGTypeLayout(byte, LLVMNullType(), None, None) }
+                let refArray = unsafe { LLVMGetTypeKind(field.valueType) } == LLVM_POINTER_TYPE_KIND &&
                     unsafe { LLVMGetPointerAddressSpace(field.valueType) } == 1
                 let storage = if (refArray) { ArenaCGType.GetRefType(ctx) } else { field.valueType }
-                var name = "refArray"
-                if (!refArray) {
-                    let prefix = if (row.auxBits > 1) { "A" + DecimalToManglingNumber(row.auxBits.toString()) } else { "" }
-                    var base = element
-                    if (base.kind == TypeKind.TYPE_REFTYPE) { base = base.Arg(0) }
-                    let rawName = if (base.kind == TypeKind.TYPE_ENUM &&
-                        (let Some(e) <- Resolve(base)) && (e.enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED ||
-                            e.enumKind == CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED)) {
-                        "UInt32"
-                    } else { LayoutTypeName(element) }
-                    name = prefix + rawName
-                }
-                let base = ArenaCGType.GetArrayBaseType(ctx)
-                let layout = NamedBody(ARRAY_LAYOUT_PREFIX + name, [base, unsafe { LLVMArrayType(storage, 0) }])
-                return ArenaCGTypeLayout(byte, layout, field.knownSize, if (field.knownSize.isSome()) { Some(1i64) } else { None })
+                let name = if (refArray) { ARRAY_LAYOUT_PREFIX + "refArray" } else { ArrayLayoutName(ty, element) }
+                let layout = NamedBody(name, [ArenaCGType.GetArrayBaseType(ctx), unsafe { LLVMArrayType(storage, 0) }])
+                return ArenaCGTypeLayout(byte, layout, field.knownSize, 1)
             case TypeKind.TYPE_ENUM =>
                 let key = ty.TypeString()
                 if (activeEnums.contains(key)) { return None }
@@ -200,8 +177,33 @@ public class ArenaCGTypeLayouts {
         return ScalarLayout(raw, incompleteCFunc: true)
     }
 
-    func ReferenceLayout(addrSpace: UInt32): ArenaCGTypeLayout {
-        ScalarLayout(unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), addrSpace) })
+    func ReferenceLayout(ty: ArenaCGTypeUse, addrSpace: UInt32): Option<ArenaCGTypeLayout> {
+        let base = ty.Arg(0)
+        let byte = unsafe { LLVMInt8TypeInContext(ctx.raw) }
+        if (base.kind == TypeKind.TYPE_CLASS || base.kind == TypeKind.TYPE_RAWARRAY || base.kind == TypeKind.TYPE_BOXTYPE) {
+            let space = if (addrSpace == 0) { 1u32 } else { addrSpace }
+            return ScalarLayout(unsafe { LLVMPointerType(byte, space) })
+        }
+        if (base.kind == TypeKind.TYPE_STRUCT && let Some(name) <- pendingRecords.get(base.TypeString())) {
+            return ScalarLayout(unsafe { LLVMPointerType(GetOrCreateNamedStructType(ctx, name), addrSpace) })
+        }
+        let layout = Resolve(base) ?? return None
+        let pointee = if (layout.valueType.isNull() || (addrSpace != 0 && layout.knownSize.isNone())) {
+            byte
+        } else { layout.valueType }
+        return ScalarLayout(unsafe { LLVMPointerType(pointee, addrSpace) })
+    }
+
+    func ArrayLayoutName(ty: ArenaCGTypeUse, element: ArenaCGTypeUse): String {
+        let dims = ty.row.auxBits
+        let prefix = if (dims > 1) { "A" + DecimalToManglingNumber(dims.toString()) } else { "" }
+        let base = if (element.kind == TypeKind.TYPE_REFTYPE) { element.Arg(0) } else { element }
+        let name = if (base.kind == TypeKind.TYPE_ENUM && (let Some(e) <- Resolve(base)) &&
+            (e.enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED ||
+                e.enumKind == CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED)) {
+            "UInt32"
+        } else { LayoutTypeName(element) }
+        return ARRAY_LAYOUT_PREFIX + prefix + name
     }
 
     private func ScalarLayout(raw: LLVMTypeRef, layout!: LLVMTypeRef = LLVMNullType(), incompleteCFunc!: Bool = false): ArenaCGTypeLayout {
@@ -238,6 +240,12 @@ public class ArenaCGTypeLayouts {
                 let arg = ty.Instantiate(types.TypeArgument(sig, j))
                 if (args == 2) { payload = arg; payloadIndex = i }
                 if (ContainsActiveEnum(arg)) {
+                    // An inline aggregate that leads back to the enum cannot
+                    // also serve as the inline payload of an option-like layout.
+                    if (arg.kind == TypeKind.TYPE_STRUCT || arg.kind == TypeKind.TYPE_TUPLE ||
+                        arg.kind == TypeKind.TYPE_VARRAY) {
+                        return FixedEnum(CGEnumTypeKind.EXHAUSTIVE_OTHER)
+                    }
                     hasRef = true
                     unionSize = None
                     continue
@@ -290,8 +298,33 @@ public class ArenaCGTypeLayouts {
     }
 
     private func ContainsActiveEnum(ty: ArenaCGTypeUse): Bool {
+        ContainsActiveEnum(ty, HashSet<ChirTypeId>())
+    }
+
+    private func ContainsActiveEnum(ty: ArenaCGTypeUse, visiting: HashSet<ChirTypeId>): Bool {
         if (ty.kind == TypeKind.TYPE_ENUM && activeEnums.contains(ty.TypeString())) { return true }
-        for (i in 0..ty.row.argLen) { if (ContainsActiveEnum(ty.Arg(i))) { return true } }
+        // These pointers do not require a layout for their target. Following
+        // the target would turn a finite inline payload into a boxed enum.
+        if (ty.kind == TypeKind.TYPE_CPOINTER || ty.kind == TypeKind.TYPE_BOXTYPE) { return false }
+        if (ty.kind == TypeKind.TYPE_REFTYPE) {
+            let base = ty.Arg(0)
+            if (base.kind == TypeKind.TYPE_CLASS || base.kind == TypeKind.TYPE_RAWARRAY ||
+                base.kind == TypeKind.TYPE_BOXTYPE) { return false }
+            return ContainsActiveEnum(base, visiting)
+        }
+        if (ty.kind == TypeKind.TYPE_STRUCT) {
+            if (pendingRecords.contains(ty.TypeString())) { return true }
+            if (!visiting.add(ty.id)) { return false }
+            try {
+                for (field in ty.Fields()) {
+                    if (ContainsActiveEnum(field, visiting)) { return true }
+                }
+            } finally { visiting.remove(ty.id) }
+            return false
+        }
+        for (i in 0..ty.row.argLen) {
+            if (ContainsActiveEnum(ty.Arg(i), visiting)) { return true }
+        }
         return false
     }
 
@@ -868,7 +901,17 @@ public struct ArenaCGType {
     }
 
     public static func GenerateArrayLayoutType(cgMod: CGModule, ty: RawArrayType): LLVMTypeRef {
-        cgMod.GetArenaCGType(ty).GetLayoutType()
+        let array = cgMod.GetArenaCGType(ty)
+        if (!array.GetLayoutType().isNull()) { return array.GetLayoutType() }
+
+        // Generic copy and initialization need a payload prefix even though
+        // the unsized array has no fixed layout for debug information.
+        let layouts = cgMod.GetArenaTypeLayouts()
+        let use = ArenaCGTypeUse(layouts.declarations, array.id)
+        let element = use.Arg(0)
+        let storage = layouts.Resolve(element).getOrThrow().valueType
+        let raw = if (storage.isNull()) { unsafe { LLVMInt8TypeInContext(layouts.ctx.raw) } } else { storage }
+        return GenerateArrayLayoutTypeInfo(cgMod.GetCGContext(), layouts.ArrayLayoutName(use, element), raw)
     }
 }
 
