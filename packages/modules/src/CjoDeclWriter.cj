@@ -57,7 +57,8 @@ extend ASTWriter {
         } else {
             SaveDeclType(decl)
         }
-        let info = SaveDeclInfo(decl)
+        // Register the owner before SaveDeclInfo visits synthesized parameters
+        // that share its file ID but have no curFile of their own (ASTWriter.cpp:1683).
         if (!fileIdToIndex.contains(decl.begin.fileID)) {
             let declFile = decl.curFile.getOrThrow()
             let declPackage = declFile.curPackage.getOrThrow()
@@ -65,6 +66,7 @@ extend ASTWriter {
             let packageIndex = SavePackageName(declPackage.fullPackageName) + 1u32
             fileIdToIndex[decl.begin.fileID] = (packageIndex, fileIndex)
         }
+        let info = SaveDeclInfo(decl)
         let begin = PositionBytes(decl.begin)
         let end = PositionBytes(decl.end)
         let identifierPos = PositionBytes(decl.GetIdentifierPos())
