@@ -32,7 +32,7 @@ Windows 解压后在 SDK 根目录用 cmd 运行 `call envsetup.bat`，或在 Po
 ```sh
 node build/setup.mjs deps --platform linux-x64 --mode full
 mkdir -p ../prepared
-node build/setup.mjs unpack --archive ../ci-sdk.tar.gz --dir ../prepared --sdk-root cangjie
+node build/setup.mjs unpack --archive ../ci-sdk.tar.gz --dir ../prepared
 node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current
 node build/test-sdk.mjs --sdk ../current --mode packages
 ```

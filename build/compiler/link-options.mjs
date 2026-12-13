@@ -118,7 +118,7 @@ export function stage0LinkOptions(text, platform, link, nativeDirectory, support
       'runtime_shim/libcjselfhost_support.a', 'runtime_shim/cjc_mimalloc.o',
       '-headerpad_max_install_names', '-export_dynamic', link, '-lc++', '-rpath', nativeDirectory,
     ];
-    if (effective.sort().join('\n') !== expected.sort().join('\n'))
+    if ([...effective].sort().join('\n') !== [...expected].sort().join('\n'))
       throw Error('unexpected Darwin stage0 link options: ' + effective.join(' '));
   }
   return rewritten;

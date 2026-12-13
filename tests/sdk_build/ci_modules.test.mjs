@@ -969,8 +969,9 @@ test('Prepare reuses runnable seed cjpm only with matching build inputs and roll
   const cwd = dir + '/checkout';
   const tools = dir + '/stage2/tools';
   const dest = dir + '/host-sdk/tools';
-  const inputs = ['pins.json', 'build-extras.mjs', 'extras/components.mjs', 'build-runtime.mjs', 'build-stdlib.mjs'];
+  const inputs = ['pins.json', 'common.mjs', 'lib/sdk-install.mjs', 'build-extras.mjs', 'extras/components.mjs', 'build-runtime.mjs', 'build-stdlib.mjs'];
   fs.mkdirSync(cwd + '/build/extras', { recursive: true });
+  fs.mkdirSync(cwd + '/build/lib', { recursive: true });
   for (const file of inputs) fs.writeFileSync(cwd + '/build/' + file, 'seed');
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
   git('init', '-q');

@@ -177,6 +177,7 @@ export function smokeSdk({
 }) {
   if (!sdk) throw Error('smoke requires --sdk');
   if (!platform) throw Error('smoke requires --platform');
+  if (typeof environment !== 'function') throw Error('smoke requires environment');
   const root = path.resolve(sdk);
   const exe = hostPlatform === 'win32' ? '.exe' : '';
   const cjc = path.join(root, 'bin', 'cjc' + exe);

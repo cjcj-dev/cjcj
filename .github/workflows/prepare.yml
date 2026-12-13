@@ -308,7 +308,7 @@ jobs:
         tools=../stage2/tools
         [[ -x "$tools/bin/cjpm" && -s "$tools/config/cangjie-repo.toml" ]] || exit 0
         git cat-file -e "$SEED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$SEED_SHA" || exit 0
-        git diff --quiet "$SEED_SHA" -- build/pins.json build/build-extras.mjs build/extras build/build-runtime.mjs build/build-stdlib.mjs || exit 0
+        git diff --quiet "$SEED_SHA" -- build/pins.json build/common.mjs build/lib build/build-extras.mjs build/extras build/build-runtime.mjs build/build-stdlib.mjs || exit 0
 
         CANGJIE_HOME=$(realpath ../host-sdk)
         export CANGJIE_HOME
