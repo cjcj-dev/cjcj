@@ -74,8 +74,8 @@ class ArenaPipelineCutoverTest {
     private func CheckPipeline(instance: CompilerInstance): Unit {
         @Assert(instance.PerformCHIRCompilation())
         let data = instance.chirData.getOrThrow()
-        @Assert(data.GetArenaPackage().isSome())
-        if (let Some(arena) <- data.GetArenaPackage()) {
+        @Assert(data.GetCurrentArenaPackage().isSome())
+        if (let Some(arena) <- data.GetCurrentArenaPackage()) {
             var mapped = 0
             for (id in 0..arena.FunctionCount()) {
                 if (let Some(body) <- arena.GetBody(id)) {
@@ -172,7 +172,7 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
             CheckPipeline(instance)
             let data = instance.chirData.getOrThrow()
             instance.FreeCHIRData()
-            @Expect(data.GetArenaPackage().isNone())
+            @Expect(data.GetCurrentArenaPackage().isNone())
         } finally {
             instance.FreeCHIRData()
             let _ = removeIfExists(root, recursive: true)
@@ -209,7 +209,7 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 if (phase == CandidateEmitCHIRPhase.RAW) {
                     opts.pluginPaths.add("dump-probe")
                     instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
-                    instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ _, _ => () })
+                    instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ _ => () })
                 }
                 if (phase == CandidateEmitCHIRPhase.NA) {
                     opts.enIncrementalCompilation = true
@@ -217,11 +217,11 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 } else {
                     @Assert(instance.PerformCHIRCompilation())
                     let wire = ChirArenaDeserializer.Deserialize(opts.output)
-                    @Expect(instance.chirData.getOrThrow().GetArenaPackage().isSome())
+                    @Expect(instance.chirData.getOrThrow().GetCurrentArenaPackage().isSome())
                     @Expect(wire.name, "arena_cutover")
                     let expected = if (phase == CandidateEmitCHIRPhase.RAW) { ToCHIRPhase.RAW } else { ToCHIRPhase.OPT }
                     @Expect(wire.phase, ToCHIRPhaseIndex(expected))
-                    @Expect(instance.chirData.getOrThrow().GetCurrentRealCHIRPackage().getOrThrow().GetName(), wire.name)
+                    @Expect(instance.chirData.getOrThrow().GetCurrentArenaPackage().getOrThrow().name, wire.name)
                 }
                 let stages = ArrayList<String>(["AST_CHIR"])
                 if (phase == CandidateEmitCHIRPhase.RAW) { stages.add("PLUGIN") }
@@ -278,7 +278,7 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 opts.emitCHIRPhase = CandidateEmitCHIRPhase.OPT
                 opts.pluginPaths.add("dump-probe")
                 instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
-                instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ manager, _ =>
+                instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ manager =>
                     manager.AddMetaTransform(DropImportedBodies())
                 })
                 @Assert(instance.PerformCHIRCompilation())
@@ -318,7 +318,7 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
             instance.invocation.globalOptions.enIncrementalCompilation = true
             @Assert(instance.PerformCHIRCompilation())
             let data = instance.chirData.getOrThrow()
-            let arena = data.GetArenaPackage().getOrThrow()
+            let arena = data.GetCurrentArenaPackage().getOrThrow()
             let types = arena.typeArena
             let records = arena.definitions.filter({ id =>
                 let def = types.ReadDefinition(id)
@@ -377,7 +377,7 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 opts.DeselectCHIROpt(OptimizationFlag.FUNC_INLINING)
                 @Assert(instance.PerformCHIRCompilation())
                 let data = instance.chirData.getOrThrow()
-                let arena = data.GetArenaPackage().getOrThrow()
+                let arena = data.GetCurrentArenaPackage().getOrThrow()
                 let body = arena.GetBody(FindFunction(arena, "dispatch")).getOrThrow()
                 var virtualCalls = 0
                 var directCalls = 0

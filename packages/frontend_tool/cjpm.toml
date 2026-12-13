@@ -16,6 +16,7 @@
 [dependencies]
   "cjcj::ast" = { path = "../ast" }
   "cjcj::basic" = { path = "../basic" }
+  "cjcj::chir" = { path = "../chir" }
   "cjcj::frontend" = { path = "../frontend" }
   "cjcj::incremental_compilation" = { path = "../incremental_compilation" }
   "cjcj::option" = { path = "../option" }

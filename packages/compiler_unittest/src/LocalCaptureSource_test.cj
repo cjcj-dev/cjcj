@@ -65,7 +65,7 @@ public class LocalCaptureSourceTest {
         @Assert(result.diag.GetErrorCount(), 0u64)
         var boxes = 0
         var functions = 0
-        let arena = result.instance.chirData.getOrThrow().GetArenaPackage().getOrThrow()
+        let arena = result.instance.chirData.getOrThrow().GetCurrentArenaPackage().getOrThrow()
         let types = arena.typeArena
         for (fnId in 0..arena.FunctionCount()) {
             let fn = types.ReadFunction(fnId)
@@ -113,7 +113,7 @@ public class LocalCaptureSourceTest {
             }
         }
         @Expect(matched > 0, true)
-        @Expect(result.instance.chirData.getOrThrow().GetAllRealCHIRPackages().size, 0)
+        @Expect(result.instance.chirData.getOrThrow().GetAllArenaPackages().size, 0)
     }
 
     @TestCase func fullCannotBeCaptured(): Unit {

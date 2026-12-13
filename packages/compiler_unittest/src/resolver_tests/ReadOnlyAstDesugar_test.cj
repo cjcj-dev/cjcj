@@ -5,7 +5,7 @@ import std.unittest.testmacro.*
 import std.time.MonoTime
 import cjcj::ast.*
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
-import cjcj::compiler_unittest.{RequireFirstPackage, TestCompileResult}
+import cjcj::compiler_unittest.{RequireArenaBody, RequireFirstPackage, TestCompileResult}
 import cjcj::frontend.CompileStage
 import cjcj::chir.{ArenaExprKind, ExprKind as ChirExprKind, ValId}
 import cjcj::option.CandidateEmitCHIRPhase
@@ -277,10 +277,8 @@ public class ReadOnlyAstDesugarTest {
         ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
         @Assert(ci.PerformCHIRCompilation())
         let data = ci.chirData.getOrThrow()
-        let arena = data.GetArenaPackage().getOrThrow()
-        let fn = data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
-            .filter({ shell => shell.GetIdentifierWithoutPrefix() == items[0].mangledName })[0]
-        let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+        let arena = data.GetCurrentArenaPackage().getOrThrow()
+        let body = RequireArenaBody(arena, items[0].mangledName, mangled: true)
         var equal: Option<ValId> = None
         var wrapsEqual = false
         for (i in 0..body.ExprCount()) {

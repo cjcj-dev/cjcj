@@ -40,10 +40,11 @@ public class CatchUnitAnyTest {
         @Expect(result.diag.GetErrorCount(), 0u64)
         var matched: Int64 = 0
         let data = result.instance.chirData.getOrThrow()
-        let arena = data.GetArenaPackage().getOrThrow()
-        for (fn in data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions()) {
-            if (fn.GetSrcCodeIdentifier() == "probe") {
-                let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+        let arena = data.GetCurrentArenaPackage().getOrThrow()
+        let probe = arena.typeArena.strings.Lookup("probe").getOrThrow()
+        for (id in 0..arena.FunctionCount()) {
+            if (arena.typeArena.ReadFunction(id).sourceName == probe) {
+                let body = arena.GetBody(id).getOrThrow()
                 @Expect(CountStoredUnitBoxes(body), expected)
                 matched++
             }

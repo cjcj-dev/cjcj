@@ -173,7 +173,7 @@ package arena_cutover
         let instance = NewInstance(root, "package arena_cutover\n" + source)
         try {
             @Assert(instance.Compile(stage: CompileStage.CHIR))
-            @Assert(instance.chirData.getOrThrow().GetArenaPackage().isSome())
+            @Assert(instance.chirData.getOrThrow().GetCurrentArenaPackage().isSome())
             let diag = instance.diag.AsBasicDiagnosticEngine()
             let handler = CompilerDiagnosticHandler(diag, noColor: true)
             handler.SetOutToStringStream()
@@ -222,8 +222,8 @@ public func store(dst: Box, src: Box): Unit { update(dst, src) }
                 try {
                     @Assert(instance.Compile(stage: CompileStage.CHIR))
                     let data = instance.chirData.getOrThrow()
-                    @Assert(data.GetArenaPackage().isSome())
-                    let arena = data.GetArenaPackage().getOrThrow()
+                    @Assert(data.GetCurrentArenaPackage().isSome())
+                    let arena = data.GetCurrentArenaPackage().getOrThrow()
                     let types = arena.typeArena
                     @Expect(arena.globals.any({ id =>
                         let global = types.ReadGlobal(id)
@@ -265,7 +265,7 @@ public func store(dst: Box, src: Box): Unit { update(dst, src) }
             instance.invocation.globalOptions.enableCompileDebug = true
             @Assert(instance.Compile(stage: CompileStage.CHIR))
             let data = instance.chirData.getOrThrow()
-            let arena = data.GetArenaPackage().getOrThrow()
+            let arena = data.GetCurrentArenaPackage().getOrThrow()
             let types = arena.typeArena
             let lifted = ArrayList<UInt32>()
             for (id in 0..arena.FunctionCount()) {

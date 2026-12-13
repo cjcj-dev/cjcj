@@ -33,7 +33,7 @@ func GenPackageModules(instance: CompilerInstance, enableIncrement: Bool,
         return llvmModules
     }
     let data = instance.chirData.getOrThrow()
-    let arena = data.GetArenaPackage() ?? return llvmModules
+    let arena = data.GetCurrentArenaPackage() ?? return llvmModules
     let codegenOptions = instance.invocation.globalOptions
     codegenOptions.UpdateCachedDirName(arena.name)
     let diag = instance.diag.AsBasicDiagnosticEngine()
@@ -79,10 +79,10 @@ func GenPackageModules(instance: CompilerInstance, enableIncrement: Bool,
 // C++: FrontendTool/DefaultCompilerInstance.cpp:252-299.
 private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement: Bool,
     cachedMangleMap: CachedMangleMap, multiPackage: Bool): Bool {
-    let fullPackageName = instance.chirData.getOrThrow().GetArenaPackage()
+    let fullPackageName = instance.chirData.getOrThrow().GetCurrentArenaPackage()
         .map({ pkg => pkg.name }) ?? return true
     let options = instance.invocation.globalOptions
-    let compilingMultiplePackages = multiPackage || instance.GetAllCHIRPackages().size > 1
+    let compilingMultiplePackages = multiPackage || instance.GetAllArenaPackages().size > 1
     let llvmModules = GenPackageModules(instance, enableIncrement, cachedMangleMap)
     var failed = false
     // This scope owns every generated module, including diagnostic, path and

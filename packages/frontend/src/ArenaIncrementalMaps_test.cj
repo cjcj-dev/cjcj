@@ -68,7 +68,7 @@ class ArenaIncrementalMapsTest {
             let source = "package line_info\npublic func lineProbe(): Int64 { 1 }\n"
             SourceFile.writeTo(options.srcFiles[0], source.toArray())
             @Assert(instance.Compile(stage: CompileStage.CHIR))
-            let arena = instance.chirData.getOrThrow().GetArenaPackage().getOrThrow()
+            let arena = instance.chirData.getOrThrow().GetCurrentArenaPackage().getOrThrow()
             let types = arena.typeArena
             let name = types.strings.Lookup("lineProbe").getOrThrow()
             var line = 0u32
@@ -166,14 +166,14 @@ class ArenaIncrementalMapsTest {
             pkg.globals.add(types.AddGlobal(row))
         }
         let instance = CompilerInstance(CompilerInvocation(), DiagnosticEngine())
-        instance.PublishArenaPackage("first", pkg)
+        instance.PublishArenaPackage(pkg)
         let dep = instance.chirInfo.varInitDepMap
         @Assert(dep.size, 4)
         @Expect(dep["global"], "init")
         @Expect(dep["single"], "")
         @Expect(dep["empty"], "")
         @Expect(dep["other"], "init")
-        instance.PublishArenaPackage("second", ChirArenaPackage(ChirTypeArena()))
+        instance.PublishArenaPackage(ChirArenaPackage(ChirTypeArena()))
         @Expect(dep.isEmpty())
     }
 }

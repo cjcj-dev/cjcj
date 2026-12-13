@@ -3,6 +3,7 @@ package cjcj::compiler_unittest
 import std.collection.*
 import std.env.*
 import cjcj::ast.*
+import cjcj::chir.{ChirArenaPackage, ChirFuncArena, GLOBAL_VALUE_PREFIX}
 import cjcj::driver.{GetApplicationPath, HostTripleInfo, StringifyEnvironment, ToolID, ToolName}
 import cjcj::frontend.*
 import cjcj::option.{EnvironmentType, MockMode, OutputMode}
@@ -87,6 +88,17 @@ public func CompileSource(code: String, stage!: CompileStage = CompileStage.GENE
     instance.buildTrie = false
     let ok = instance.Compile(stage: stage)
     return TestCompileResult(ok, diag, instance, instance.GetSourcePackages(), sourcePath)
+}
+
+public func RequireArenaBody(pkg: ChirArenaPackage, name: String, mangled!: Bool = false): ChirFuncArena {
+    let types = pkg.typeArena
+    let symbol = types.strings.Lookup(if (mangled) { GLOBAL_VALUE_PREFIX + name } else { name }).getOrThrow()
+    for (id in 0..pkg.FunctionCount()) {
+        let fn = types.ReadFunction(id)
+        let key = if (mangled) { fn.name } else { fn.sourceName }
+        if (key == symbol && let Some(body) <- pkg.GetBody(id)) { return body }
+    }
+    throw IllegalStateException("missing CHIR body for " + name)
 }
 
 public func RequireFirstPackage(result: TestCompileResult): Package {

@@ -2,7 +2,7 @@ package cjcj::compiler_unittest
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import cjcj::chir.{ArenaExprKind, CHIRBuilder, ExprKind}
+import cjcj::chir.{ArenaExprKind, ExprKind}
 import cjcj::chir.ChirArenaPackage as ChirPackage
 import cjcj::frontend.CompileStage
 import cjcj::meta_transformation.CHIRPluginManager
@@ -58,12 +58,12 @@ public class CanonicalizationOrderTest {
         instance.invocation.globalOptions.pluginPaths.add("order-probe")
         instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
         instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({
-            manager: CHIRPluginManager, _: CHIRBuilder => manager.AddMetaTransform(probe)
+            manager: CHIRPluginManager => manager.AddMetaTransform(probe)
         })
         let chirOk = instance.PerformCHIRCompilation()
         @Assert(chirOk)
         @Assert(probe.ran)
-        let arena = instance.chirData.getOrThrow().GetArenaPackage().getOrThrow()
+        let arena = instance.chirData.getOrThrow().GetCurrentArenaPackage().getOrThrow()
         let finalCount = CountNameAccess(arena)
         var hasBody = false
         for (id in 0..arena.FunctionCount() where arena.HasBody(id)) {

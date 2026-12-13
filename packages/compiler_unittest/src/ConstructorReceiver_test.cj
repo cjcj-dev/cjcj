@@ -1,7 +1,6 @@
 package cjcj::compiler_unittest
 
-import cjcj::chir.{ARENA_INVALID_ID, ConstructorReturnsReceiver}
-import cjcj::chir.ReturnTypeShouldBeVoid
+import cjcj::chir.{ARENA_INVALID_ID, Attribute, AttributeIndex, FuncKind, FuncKindIndex, IsVoid, ReturnTypeOf}
 import cjcj::frontend.CompileStage
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -32,25 +31,35 @@ public class ConstructorReceiverPipelineTest {
         @Assert(result.ok)
         @Expect(result.diag.GetErrorCount(), 0u64)
         let data = result.instance.chirData.getOrThrow()
-        let packages = data.GetAllRealCHIRPackages()
+        let packages = data.GetAllArenaPackages()
         @Assert(packages.size == 1)
-        let arena = data.GetArenaPackage().getOrThrow()
+        let arena = data.GetCurrentArenaPackage().getOrThrow()
         var baseConstructors = 0
         var derivedConstructors = 0
         var structConstructors = 0
-        for (fn in packages[0].GetGlobalFunctions()) {
-            if (!fn.IsConstructor() || fn.GetParentCustomTypeDef().isNone()) { continue }
-            let owner = fn.GetParentCustomTypeDef().getOrThrow().GetSrcCodeIdentifier()
+        let types = arena.typeArena
+        for (id in 0..arena.FunctionCount()) {
+            let fn = types.ReadFunction(id)
+            if (fn.owner == ARENA_INVALID_ID || (fn.attrBits & (1u64 << UInt64(AttributeIndex(Attribute.STATIC)))) != 0) {
+                continue
+            }
+            let classCtor = fn.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
+                fn.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR))
+            let structCtor = fn.kind == UInt8(FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR)) ||
+                fn.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_STRUCT_CONSTRUCTOR))
+            if (!classCtor && !structCtor) { continue }
+            let owner = types.ReadString(types.ReadDefinition(fn.owner).sourceName)
+            let resultType = ReturnTypeOf(types, fn.signature)
             if (owner == "Base" || owner == "Derived") {
-                @Expect(ConstructorReturnsReceiver(fn), true)
-                @Expect(ReturnTypeShouldBeVoid(fn), false)
-                @Expect(fn.GetReturnType().getOrThrow() == fn.GetParam(0).GetType().getOrThrow(), true)
-                let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+                @Expect(classCtor)
+                @Expect(!IsVoid(types, resultType))
+                @Expect(resultType, types.TypeArgument(fn.signature, 0))
+                let body = arena.GetBody(id).getOrThrow()
                 @Expect(body.ReadGroup(body.RootGroup()).returnValue != ARENA_INVALID_ID)
                 if (owner == "Base") { baseConstructors++ } else { derivedConstructors++ }
             } else if (owner == "Control") {
-                @Expect(ConstructorReturnsReceiver(fn), false)
-                @Expect(ReturnTypeShouldBeVoid(fn), true)
+                @Expect(structCtor)
+                @Expect(IsVoid(types, resultType))
                 structConstructors++
             }
         }

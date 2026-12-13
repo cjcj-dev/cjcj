@@ -2,6 +2,7 @@ package cjcj::frontend_tool
 
 import std.collection.*
 import cjcj::frontend.*
+import cjcj::chir.ChirArenaPackage
 import cjcj::ast.{ASTKindName, Annotation, Attribute, Decl, File, FuncArg, FuncDecl, GenericConstraint,
     GenericParamDecl, GetImportedItemFullName, Package}
 import cjcj::incremental_compilation.CachedMangleMap
@@ -160,8 +161,8 @@ public open class DefaultCompilerInstance <: Resource & CompilerStages {
         return core.GetDepPkgInfo()
     }
 
-    public func GetAllCHIRPackages(): ArrayList<CHIRPackage> {
-        return core.GetAllCHIRPackages()
+    public func GetAllArenaPackages(): ArrayList<ChirArenaPackage> {
+        return core.GetAllArenaPackages()
     }
 
     public func UpdateAndWriteCachedInfoToDisk(): Bool {
@@ -251,7 +252,7 @@ public open class DefaultCompilerInstance <: Resource & CompilerStages {
         var failed = false
         try {
             invocation.globalOptions.frontendOutputFiles.clear()
-            var remaining = core.GetAllCHIRPackages().size
+            var remaining = GetAllArenaPackages().size
             if (remaining <= 1) {
                 return CodegenOnePackage(enableIncrement, cachedMangleMap: cachedMangleMap)
             }
@@ -261,7 +262,10 @@ public open class DefaultCompilerInstance <: Resource & CompilerStages {
             if (invocation.globalOptions.disableCodeGen) { return true }
             while (remaining > 0 && core.chirData.isSome()) {
                 remaining--
-                if (!ActivateNextCodegenPackage()) { return false }
+                let data = core.chirData.getOrThrow()
+                let packages = data.GetAllArenaPackages()
+                if (packages.isEmpty()) { return false }
+                data.SetCurrentArenaPackage(Some(packages[0]))
                 if (!CodegenOnePackage(enableIncrement, cachedMangleMap: cachedMangleMap, multiPackage: true)) {
                     return false
                 }
@@ -277,20 +281,6 @@ public open class DefaultCompilerInstance <: Resource & CompilerStages {
                 if (!failed) { throw e }
             }
         }
-    }
-
-    private func ActivateNextCodegenPackage(): Bool {
-        let data = core.chirData.getOrThrow()
-        let pkg = data.GetAllCHIRPackages()[0]
-        for (realPackage in data.GetAllRealCHIRPackages()) {
-            if (realPackage.GetName() == pkg.name) {
-                data.SetCurrentCHIRPackage(Some(pkg))
-                data.SetCurrentRealCHIRPackage(Some(realPackage))
-                data.ActivateCodegenFuncsForPackage(pkg)
-                return true
-            }
-        }
-        return false
     }
 
     private func PreMangleExportDecls(pkgs: ArrayList<Package>): Unit {

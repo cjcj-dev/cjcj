@@ -191,7 +191,6 @@ public class CompilerInstance <: CompilerStages {
     private var astResourcesDestroyed: Bool = false
     private var compileStrategy: Option<CompileStrategy> = None
     private var hasTypeCheckerFlag: Bool = false
-    private let fileNameMap: HashMap<UInt64, String> = HashMap<UInt64, String>()
     private let loadedPluginPaths: ArrayList<String> = ArrayList<String>()
     private let loadedNativeMetaTransformPlugins: ArrayList<NativeMetaTransformPlugin> =
         ArrayList<NativeMetaTransformPlugin>()
@@ -209,7 +208,6 @@ public class CompilerInstance <: CompilerStages {
         testManager = Some(TestManager(im, faithfulTypeManager, diag.AsBasicDiagnosticEngine(),
             invocation.globalOptions))
         compileStrategy = Some(FullCompileStrategy(this))
-        chirData.getOrThrow().InitData(fileNameMap, Int64(invocation.globalOptions.GetJobs()))
         if (invocation.globalOptions.compilePackage) {
             for (pkgPath in invocation.globalOptions.packagePaths) {
                 srcDirs.add(pkgPath)
@@ -759,8 +757,8 @@ public class CompilerInstance <: CompilerStages {
     }
 
     // The current CodeGen package may still refer to an earlier package.
-    func PublishArenaPackage(name: String, arena: ChirArenaPackage): Unit {
-        chirData.getOrThrow().SetArenaPackage(name, arena)
+    func PublishArenaPackage(arena: ChirArenaPackage): Unit {
+        chirData.getOrThrow().GetAllArenaPackages().add(arena)
         chirInfo.varInitDepMap.clear()
         chirInfo.varInitDepMap.add(all: GetVarInitDepMap(arena))
     }
@@ -770,23 +768,11 @@ public class CompilerInstance <: CompilerStages {
             return true
         }
         RegisterMacroCallDiagInfos(diag, pkg)
-        // CHIR.cpp:1376-1390 releases AST during conversion. Capture frontend
-        // result metadata first so neither success nor error handling keeps pkg live.
-        let chirPkg = CHIRPackage(pkg.fullPackageName)
-        chirPkg.fileCount = pkg.files.size
-        for (file in pkg.files) {
-            for (decl in file.decls) {
-                collectCHIRDeclSummary(chirPkg, decl)
-            }
-        }
-        for (decl in pkg.srcImportedNonGenericDecls) {
-            collectCHIRDeclSummary(chirPkg, decl)
-        }
-        chirPkg.declCount = chirPkg.mangleNames.size
+        // Lowering may release the AST before a diagnostic is needed.
         let packageName = pkg.fullPackageName
         let packagePosition = PackageDiagnosticPosition(pkg)
-        if (let Some(realPkg) <- BuildRealCHIRForASTPackage(this, pkg)) {
-            chirData.getOrThrow().AppendNewRealPackage(realPkg)
+        if (let Some(arena) <- BuildArenaCHIRForASTPackage(this, pkg)) {
+            PublishArenaPackage(arena)
         } else {
             if (diag.GetErrorCount() != 0) {
                 return false
@@ -796,8 +782,6 @@ public class CompilerInstance <: CompilerStages {
                 "' (not yet implemented in real pipeline)")
             return false
         }
-        chirData.getOrThrow().AppendNewPackage(chirPkg)
-        chirData.getOrThrow().SetConstVarInitFuncs(chirPkg, chirPkg.constVarInitFuncs)
         return true
     }
 
@@ -815,7 +799,7 @@ public class CompilerInstance <: CompilerStages {
                 }
             }
         }
-        chirData.getOrThrow().ClearRealPackages()
+        chirData.getOrThrow().ClearArenaPackages()
         FreeIdleMemoryToOS(phase: "post-sema")
         var ret = true
         let sourcePackagesCHIR = GetSourcePackages()
@@ -1060,42 +1044,20 @@ public class CompilerInstance <: CompilerStages {
         UpdateMangleNameForCachedInfo()
     }
 
-    public func GetCHIRContext(): CHIRContext {
-        return chirData.getOrThrow().GetCHIRContext()
-    }
-
-    public func GetAllCHIRPackages(): ArrayList<CHIRPackage> {
-        return chirData.getOrThrow().GetAllCHIRPackages()
+    public func GetAllArenaPackages(): ArrayList<ChirArenaPackage> {
+        return chirData.getOrThrow().GetAllArenaPackages()
     }
 
     public func ReleaseGeneratedCHIR(packageName: String): Unit {
         let data = chirData.getOrThrow()
-        let summaries = data.GetAllCHIRPackages()
-        if (summaries.size <= 1) {
+        let packages = data.GetAllArenaPackages()
+        if (packages.size <= 1) {
             FreeCHIRData()
             return
         }
-        // Later packages share the context's type and allocation tables.
-        // Drop the completed package roots and keep that context until the last package.
-        data.SetCurrentCHIRPackage(None)
-        data.SetCurrentRealCHIRPackage(None)
-        for (i in 0..summaries.size) {
-            if (summaries[i].name == packageName) {
-                summaries.remove(at: i)
-                break
-            }
-        }
-        let contextPackages = data.GetCHIRContext().packages
-        for (i in 0..contextPackages.size) {
-            if (contextPackages[i].name == packageName) {
-                contextPackages.remove(at: i)
-                break
-            }
-        }
-        data.RemoveArenaPackage(packageName)
-        let packages = data.GetAllRealCHIRPackages()
+        data.SetCurrentArenaPackage(None)
         for (i in 0..packages.size) {
-            if (packages[i].GetName() == packageName) {
+            if (packages[i].name == packageName) {
                 packages.remove(at: i)
                 break
             }
@@ -1105,8 +1067,7 @@ public class CompilerInstance <: CompilerStages {
 
     public func FreeCHIRData(): Unit {
         if (let Some(data) <- chirData) {
-            data.SetCurrentCHIRPackage(None)
-            data.ClearRealPackages()
+            data.ClearArenaPackages()
             chirData = None
             ReleasePhaseFreeHeap(phase: "post-codegen")
         }
@@ -1527,24 +1488,6 @@ public class CompilerInstance <: CompilerStages {
             filteredPrefix.add(node)
         }
         filteredPrefix
-    }
-
-    private func collectCHIRDeclSummary(chirPkg: CHIRPackage, decl: Decl): Unit {
-        if (decl.TestAttr(Attribute.IMPORTED) && !decl.isUsedImports) {
-            return
-        }
-        let name = if (decl.mangledName.isEmpty()) {
-            "_C" + (chirPkg.name + "." + decl.identifier.Val()).replace(".", "_")
-        } else {
-            decl.mangledName
-        }
-        chirPkg.mangleNames.add(name)
-        if (decl.astKind == ASTKind.VAR_DECL || decl.astKind == ASTKind.PROP_DECL) {
-            chirPkg.constVarInitFuncs.add(name + ".init")
-        }
-        for (member in decl.GetMemberDecls()) {
-            collectCHIRDeclSummary(chirPkg, member)
-        }
     }
 }
 
