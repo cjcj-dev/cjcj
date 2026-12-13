@@ -1,5 +1,10 @@
 package cjcj::chir
 
+@OverflowWrapping
+func HashCombine(seed: Int64, value: Int64): Int64 {
+    return seed ^ (value + 0x9e3779b9 + (seed << 6) + (seed >> 2))
+}
+
 // The wire format and CodeGen expose these 32-bit IDs. Keep packed storage
 // at that boundary and decode payload fields through domain-specific views.
 public type ExprId = UInt32
@@ -81,6 +86,11 @@ public struct ArenaAnnotationSlot {
 
 // Readers return scalar rows by value. Offsets in rows are local to the reader.
 public interface ChirTypeReader {
+    func GetObjectTy(): ChirTypeId
+    func GetAnyTy(): ChirTypeId
+    func GetSourceFileName(fileId: UInt32): String
+    func ExtendsOf(defId: DefId): Array<DefId>
+    func ExtendsOfBuiltin(kind: TypeKind): Array<DefId>
     func TypeCount(): UInt32
     func ReadType(id: ChirTypeId): TypeSlot
     func TypeArgument(id: ChirTypeId, index: UInt32): ChirTypeId

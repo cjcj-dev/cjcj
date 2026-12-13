@@ -521,6 +521,19 @@ public func IsOverflowOperator(name: String): Bool {
     return false
 }
 
+public func CanBeIntegerType(types: ChirTypeReader, ty: ChirTypeId): Bool {
+    IsInteger(types, ty) || IsGeneric(types, ty)
+}
+
+public func IsOverflowOperator(name: String, types: ChirTypeReader, ty: ChirTypeId): Bool {
+    if (!IsFunc(types, ty)) { return false }
+    let count = types.ReadType(ty).argLen
+    if (count == 2 && IsOverflowOperator(name)) {
+        return CanBeIntegerType(types, types.TypeArgument(ty, 0)) && CanBeIntegerType(types, ReturnTypeOf(types, ty))
+    }
+    return count == 1 && name == "-" && CanBeIntegerType(types, ReturnTypeOf(types, ty))
+}
+
 public func CanBeIntegerType(ty: Type): Bool {
     return ty.IsInteger() || ty.IsGeneric()
 }

@@ -759,47 +759,11 @@ public class ArenaBoxRecursionValueType {
     }
 }
 
-private func ArenaDefIsCopyable(types: ChirTypeReader, def: DefSlot, visited: HashSet<DefId>): Bool {
-    if (def.isCStruct || (types.ReadString(def.packageName) == "std.core" &&
-        types.ReadString(def.sourceName) == "Copyable")) { return true }
-    for (span in [def.parents, def.extendInterfaces]) {
-        for (i in 0..span.len) {
-            let parent = types.ReadType(types.DeclarationIdAt(span, i)).defId
-            if (parent != ARENA_INVALID_ID && visited.add(parent) &&
-                ArenaDefIsCopyable(types, types.ReadDefinition(parent), visited)) { return true }
-        }
-    }
-    return false
-}
-
-private func ArenaTypeIsCopyable(types: ChirTypeReader, ty: ChirTypeId): Bool {
-    let row = types.ReadType(ty)
-    match (ArenaWireTypeKind(row.kind)) {
-        case TypeKind.TYPE_STRUCT => return ArenaDefIsCopyable(types, types.ReadDefinition(row.defId), HashSet<DefId>())
-        case TypeKind.TYPE_GENERIC =>
-            for (i in 0..row.auxLen) {
-                let typeId = ArenaStripRefs(types, types.TypeAuxiliary(ty, i))
-                let bound = types.ReadType(typeId).defId
-                if (bound != ARENA_INVALID_ID && ArenaDefIsCopyable(types, types.ReadDefinition(bound), HashSet<DefId>())) {
-                    return true
-                }
-            }
-            return false
-        case TypeKind.TYPE_TUPLE =>
-            for (i in 0..row.argLen) {
-                if (!ArenaTypeIsCopyable(types, types.TypeArgument(ty, i))) { return false }
-            }
-            return true
-        case TypeKind.TYPE_CPOINTER | TypeKind.TYPE_CSTRING | TypeKind.TYPE_VOID | TypeKind.TYPE_VARRAY => return true
-        case _ => return row.kind < UInt8(TypeKindIndex(TypeKind.TYPE_VOID))
-    }
-}
-
 private func ArenaLocalMode(types: ChirTypeReader, ty: ChirTypeId): UInt8 {
     let base = ArenaStripRefs(types, ty)
     if (base == ARENA_INVALID_ID) { return 0 }
     let mode = types.ReadType(base).modal
-    return if (mode == 0 || ArenaTypeIsCopyable(types, base)) { 0 } else { mode }
+    return if (mode == 0 || IsCopyable(types, base)) { 0 } else { mode }
 }
 
 public class ArenaSetMemRegion {

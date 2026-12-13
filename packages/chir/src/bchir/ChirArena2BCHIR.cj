@@ -85,7 +85,7 @@ public class ChirArena2BCHIR {
             let target = row.extendedType
             ArenaRequire(target != ARENA_INVALID_ID, "BCHIR extension requires its extended type")
             let nominal = types.ReadType(target).defId
-            let name = if (nominal == ARENA_INVALID_ID) { ArenaBchirTypeName(types, target) }
+            let name = if (nominal == ARENA_INVALID_ID) { ArenaTypeName(types, target) }
                 else { ArenaBchirNominalName(types, types.ReadDefinition(nominal).name) }
             if (let Some(info) <- dest.GetSClass(name)) { CollectMethods(types, row, info) }
             else if (nominal == ARENA_INVALID_ID) {
@@ -476,7 +476,7 @@ private class ArenaBytecodeBody {
                     types.TypeArgument(ty, 0)
                 } else { ty }
                 let row = types.ReadType(src)
-                let name = if (row.defId == ARENA_INVALID_ID) { ArenaBchirTypeName(types, src) }
+                let name = if (row.defId == ARENA_INVALID_ID) { ArenaTypeName(types, src) }
                     else { ArenaBchirNominalName(types, types.ReadDefinition(row.defId).name) }
                 BCHIRPushOpWithName(code, if (kind == ExprKind.INSTANCEOF) { OpCode.INSTANCEOF } else { OpCode.BOX }, name)
                 code.PushCell(0)
@@ -539,46 +539,9 @@ private func ArenaBchirMethodName(types: ChirTypeReader, name: String, signature
     ArenaRequire(sig.typeKind == TypeKind.TYPE_FUNC && sig.argLen > 0, "invalid BCHIR method signature")
     var result = name + "("
     for (i in 1u32..sig.argLen - 1) {
-        result += ArenaBchirTypeName(types, types.TypeArgument(signature, i)) + " "
+        result += ArenaTypeName(types, types.TypeArgument(signature, i)) + " "
     }
     return result + ")"
-}
-
-// These spellings are part of the bytecode ABI for dispatch, boxing and extensions.
-private func ArenaBchirTypeName(types: ChirTypeReader, id: ChirTypeId): String {
-    let row = types.ReadType(id)
-    let args = ArrayList<String>()
-    for (i in 0..row.argLen) { args.add(ArenaBchirTypeName(types, types.TypeArgument(id, i))) }
-    let kind = row.typeKind
-    let name = match (kind) {
-        case TypeKind.TYPE_REFTYPE => return args[0] + "&"
-        case TypeKind.TYPE_BOXTYPE => return "Box<" + args[0] + ">"
-        case TypeKind.TYPE_GENERIC => "Generic-" + types.ReadString(row.nameId)
-        case TypeKind.TYPE_TUPLE => "Tuple(" + JoinStrings(args, ",") + ")"
-        case TypeKind.TYPE_FUNC =>
-            let ret = args.remove(at: args.size - 1)
-            if ((row.flags & 3) == 3) { args.add("...") }
-            let signature = "(" + JoinStrings(args, ", ") + ") -> " + ret
-            if ((row.flags & 2) != 0) { "CFunc<" + signature + ">" } else { signature }
-        case TypeKind.TYPE_STRUCT | TypeKind.TYPE_CLASS | TypeKind.TYPE_ENUM =>
-            let nominal = ArenaBchirNominalName(types, types.ReadDefinition(row.defId).name)
-            let suffix = if (args.isEmpty()) { "" } else { "<" + JoinStrings(args, ", ") + ">" }
-            TypeKindName(kind) + "-" + nominal + suffix
-        case TypeKind.TYPE_RAWARRAY =>
-            var array = args[0]
-            for (_ in 0..row.auxBits) { array = "RawArray<" + array + ">" }
-            array
-        case TypeKind.TYPE_VARRAY => "VArray<" + args[0] + ", $" + row.auxBits.toString() + ">"
-        case TypeKind.TYPE_CPOINTER => "CPointer<" + args[0] + ">"
-        case TypeKind.TYPE_INVALID => return TypeKindName(kind)
-        case _ => TypeKindName(kind)
-    }
-    return match (row.modal) {
-        case 0 => name
-        case 1 => name + " @local?"
-        case 2 => name + " @local!"
-        case _ => throw IllegalArgumentException("invalid type modal")
-    }
 }
 
 // Pool keys cross arena boundaries. Encode names by length and content, and follow

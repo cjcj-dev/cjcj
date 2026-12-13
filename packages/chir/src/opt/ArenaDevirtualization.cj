@@ -7,97 +7,6 @@ import std.sync.Mutex
 import cjcj::utils.OverflowStrategy
 import cjcj::option.GetHardwareConcurrency
 
-// Match generic type patterns by binder ID (the arena type ID identifies the
-// binder). Substitution rebuilds compound types through the shared interner.
-func ArenaOptBind(types: ChirTypeReader, pattern: ChirTypeId, actual: ChirTypeId,
-    bindings: HashMap<ChirTypeId, ChirTypeId>): Bool {
-    if (pattern == ARENA_INVALID_ID || actual == ARENA_INVALID_ID) { return pattern == actual }
-    if (ArenaOptKind(types, pattern, TypeKind.TYPE_GENERIC) || ArenaOptKind(types, pattern, TypeKind.TYPE_THIS)) {
-        if (let Some(bound) <- bindings.get(pattern)) { return bound == actual }
-        if (pattern != actual) { bindings[pattern] = actual }
-        return true
-    }
-    if (pattern == actual) { return true }
-    let left = types.ReadType(pattern)
-    let right = types.ReadType(actual)
-    if (left.kind != right.kind || left.defId != right.defId || left.argLen != right.argLen ||
-        left.modal != right.modal || left.flags != right.flags || left.auxBits != right.auxBits) { return false }
-    for (i in 0..left.argLen) {
-        if (!ArenaOptBind(types, types.TypeArgument(pattern, i), types.TypeArgument(actual, i), bindings)) {
-            return false
-        }
-    }
-    return true
-}
-
-func ArenaOptRefDepth(types: ChirTypeReader, id: ChirTypeId): Int64 {
-    var depth = 0i64
-    var current = id
-    while (ArenaOptKind(types, current, TypeKind.TYPE_REFTYPE)) {
-        depth++
-        current = types.TypeArgument(current, 0)
-    }
-    return depth
-}
-
-func ArenaOptIsGenericRelated(types: ChirTypeReader, id: ChirTypeId): Bool {
-    if (id == ARENA_INVALID_ID) { return false }
-    let row = types.ReadType(id)
-    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) { return true }
-    for (i in 0..row.argLen) {
-        if (ArenaOptIsGenericRelated(types, types.TypeArgument(id, i))) { return true }
-    }
-    return false
-}
-
-func ArenaOptHasGenericInNonFuncScope(types: ChirTypeReader, id: ChirTypeId): Bool {
-    if (id == ARENA_INVALID_ID) { return false }
-    let row = types.ReadType(id)
-    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))) { return false }
-    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) { return true }
-    for (i in 0..row.argLen) {
-        if (ArenaOptHasGenericInNonFuncScope(types, types.TypeArgument(id, i))) { return true }
-    }
-    return false
-}
-
-func ArenaOptIsNumericKind(kind: TypeKind): Bool {
-    let index = TypeKindIndex(kind)
-    index >= TypeKindIndex(TypeKind.TYPE_INT8) && index <= TypeKindIndex(TypeKind.TYPE_FLOAT64)
-}
-
-private func ArenaOptIsUnsignedIntegerKind(kind: TypeKind): Bool {
-    match (kind) {
-        case TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_UINT32 |
-            TypeKind.TYPE_UINT64 | TypeKind.TYPE_UINT_NATIVE => true
-        case _ => false
-    }
-}
-
-func ArenaOptIsValueKind(kind: TypeKind): Bool {
-    if (ArenaOptIsNumericKind(kind)) { return true }
-    return match (kind) {
-        case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_RUNE | TypeKind.TYPE_UNIT | TypeKind.TYPE_ENUM |
-            TypeKind.TYPE_TUPLE | TypeKind.TYPE_STRUCT | TypeKind.TYPE_VARRAY | TypeKind.TYPE_CPOINTER |
-            TypeKind.TYPE_CSTRING | TypeKind.TYPE_FUNC => true
-        case _ => false
-    }
-}
-
-func ArenaOptIsReferenceKind(kind: TypeKind): Bool {
-    kind == TypeKind.TYPE_CLASS || kind == TypeKind.TYPE_RAWARRAY || kind == TypeKind.TYPE_BOXTYPE ||
-        kind == TypeKind.TYPE_THIS
-}
-
-private func ArenaOptIsStructArray(types: ChirTypeReader, id: ChirTypeId): Bool {
-    if (!ArenaOptKind(types, id, TypeKind.TYPE_STRUCT)) { return false }
-    let defId = types.ReadType(id).defId
-    if (defId == ARENA_INVALID_ID) { return false }
-    let def = types.ReadDefinition(defId)
-    return def.packageName != ARENA_INVALID_ID && def.sourceName != ARENA_INVALID_ID &&
-        types.ReadString(def.packageName) == "std.core" && types.ReadString(def.sourceName) == "Array"
-}
-
 func ArenaOptFixInstantiatedCast(types: ChirTypeArena, body: ChirFuncArena, expr: ExprId, kind: ExprKind,
     clonedSlot!: ValId = ARENA_INVALID_ID): ValId {
     if (body.IsDeleted(expr)) { return clonedSlot }
@@ -105,7 +14,7 @@ func ArenaOptFixInstantiatedCast(types: ChirTypeArena, body: ChirFuncArena, expr
     let result = body.ReadExpr(expr).result
     let from = body.ReadValue(operand).typeId
     let to = body.ReadValue(result).typeId
-    if (ArenaOptIsGenericRelated(types, if (kind == ExprKind.CAST_TO_GENERIC) { to } else { from })) {
+    if (IsGenericRelated(types, if (kind == ExprKind.CAST_TO_GENERIC) { to } else { from })) {
         return clonedSlot
     }
     if (from == to) {
@@ -125,49 +34,11 @@ func ArenaOptFixInstantiatedCast(types: ChirTypeArena, body: ChirFuncArena, expr
         body.RemoveExpr(expr)
         return nextSlot
     }
-    let srcBase = ArenaOptStripRefs(types, from)
-    let dstBase = ArenaOptStripRefs(types, to)
-    let srcDepth = ArenaOptRefDepth(types, from)
-    let dstDepth = ArenaOptRefDepth(types, to)
-    let srcKind = ArenaWireTypeKind(types.ReadType(srcBase).kind)
-    let dstKind = ArenaWireTypeKind(types.ReadType(dstBase).kind)
-    let srcValue = srcDepth <= 1 && ArenaOptIsValueKind(srcKind)
-    let dstValue = dstDepth <= 1 && ArenaOptIsValueKind(dstKind)
-    let srcRef = srcDepth == 1 && ArenaOptIsReferenceKind(srcKind)
-    let dstRef = dstDepth == 1 && ArenaOptIsReferenceKind(dstKind)
-    let srcBox = srcDepth == 1 && srcKind == TypeKind.TYPE_BOXTYPE && types.TypeArgument(srcBase, 0) == to
-    let dstBox = dstDepth == 1 && dstKind == TypeKind.TYPE_BOXTYPE && types.TypeArgument(dstBase, 0) == from
-
-    var replacement = ExprKind.CLASS_STATIC_CAST
-    if (srcValue && dstRef) {
-        if (srcDepth == 1) {
-            let loaded = body.CreateValue(ARENA_LOCAL, srcBase)
-            body.InsertBefore(expr, ExprKind.LOAD, [operand], result: loaded, loc: body.ReadExpr(expr).packedLoc)
-            operand = loaded
-        }
-        replacement = ExprKind.BOX
-    } else if (srcRef && dstValue) {
-        replacement = if (dstDepth == 0) { ExprKind.UNBOX_TO_VALUE } else { ExprKind.UNBOX_TO_REF }
-    } else if (srcBox) {
-        replacement = ExprKind.UNBOX_TO_VALUE
-    } else if (dstBox) {
-        replacement = ExprKind.BOX
-    } else {
-        let enumTupleOrUInt = srcDepth == 0 && dstDepth == 0 && (
-            (srcKind == TypeKind.TYPE_ENUM &&
-                (dstKind == TypeKind.TYPE_TUPLE || ArenaOptIsUnsignedIntegerKind(dstKind))) ||
-            (dstKind == TypeKind.TYPE_ENUM &&
-                (srcKind == TypeKind.TYPE_TUPLE || ArenaOptIsUnsignedIntegerKind(srcKind))))
-        let skipGeneric = enumTupleOrUInt || (ArenaOptIsStructArray(types, from) && ArenaOptIsStructArray(types, to))
-        if (!skipGeneric && ArenaOptHasGenericInNonFuncScope(types, to) &&
-            !ArenaOptHasGenericInNonFuncScope(types, from)) {
-            replacement = ExprKind.CAST_TO_GENERIC
-        } else if (!skipGeneric && ArenaOptHasGenericInNonFuncScope(types, from) &&
-            !ArenaOptHasGenericInNonFuncScope(types, to)) {
-            replacement = ExprKind.CAST_TO_CONCRETE
-        } else if (srcDepth == 0 && dstDepth == 0 && ArenaOptIsNumericKind(srcKind) && ArenaOptIsNumericKind(dstKind)) {
-            replacement = ExprKind.NUMERIC_CAST
-        }
+    let (replacement, load) = ArenaCastKind(types, from, to)
+    if (load) {
+        let loaded = body.CreateValue(ARENA_LOCAL, StripRef(types, from))
+        body.InsertBefore(expr, ExprKind.LOAD, [operand], result: loaded, loc: body.ReadExpr(expr).packedLoc)
+        operand = loaded
     }
     if (kind == ExprKind.CLASS_STATIC_CAST && replacement == ExprKind.CLASS_STATIC_CAST) { return clonedSlot }
     let payload: Array<UInt64> = if (replacement == ExprKind.NUMERIC_CAST) { [0u64] } else { [] }
@@ -175,40 +46,11 @@ func ArenaOptFixInstantiatedCast(types: ChirTypeArena, body: ChirFuncArena, expr
     return clonedSlot
 }
 
-func ArenaOptParents(types: ChirTypeArena, id: ChirTypeId): ArrayList<ChirTypeId> {
-    let parents = ArrayList<ChirTypeId>()
-    let owner = types.ReadType(id).defId
-    if (owner == ARENA_INVALID_ID) { return parents }
-    let def = types.ReadDefinition(owner)
-    let bindings = HashMap<ChirTypeId, ChirTypeId>()
-    if (!ArenaOptBind(types, def.typeId, id, bindings)) { return parents }
-    if (def.superClass != ARENA_INVALID_ID) { parents.add(ArenaOptSubstitute(types, def.superClass, bindings)) }
-    for (i in 0..def.parents.len) {
-        parents.add(ArenaOptSubstitute(types, types.DeclarationIdAt(def.parents, i), bindings))
-    }
-    return parents
-}
-
 private func ArenaOptGeneric(types: ChirTypeReader, id: ChirTypeId): Bool {
     if (id == ARENA_INVALID_ID) { return false }
     if (ArenaOptKind(types, id, TypeKind.TYPE_GENERIC) || ArenaOptKind(types, id, TypeKind.TYPE_THIS)) { return true }
     for (i in 0..types.ReadType(id).argLen) {
         if (ArenaOptGeneric(types, types.TypeArgument(id, i))) { return true }
-    }
-    return false
-}
-
-func ArenaOptSubtype(types: ChirTypeArena, child: ChirTypeId, parent: ChirTypeId): Bool {
-    if (child == parent) { return child != ARENA_INVALID_ID }
-    if (!ArenaOptKind(types, child, TypeKind.TYPE_CLASS) ||
-        !ArenaOptKind(types, parent, TypeKind.TYPE_CLASS)) { return false }
-    let seen = HashSet<ChirTypeId>([child])
-    let work = ArrayList<ChirTypeId>([child])
-    while (!work.isEmpty()) {
-        for (base in ArenaOptParents(types, work.remove(at: work.size - 1))) {
-            if (base == parent) { return true }
-            if (seen.add(base)) { work.add(base) }
-        }
     }
     return false
 }

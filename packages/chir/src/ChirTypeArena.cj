@@ -205,8 +205,124 @@ private struct ArenaFunctionSymbol <: Hashable & Equatable<ArenaFunctionSymbol> 
     public func hashCode(): Int64 { HashCombine(symbol.hashCode(), signature.hashCode()) }
 }
 
+func ArenaDescriptor(kind: TypeKind, defId!: DefId = ARENA_INVALID_ID, bits!: UInt64 = 0): TypeSlot {
+    var row = TypeSlot()
+    row.kind = UInt8(TypeKindIndex(kind))
+    row.defId = defId
+    row.auxBits = bits
+    return row
+}
+
+private func ArenaLiteral(kind: LiteralKind, ty: ChirTypeId, bits: UInt64): ConstSlot {
+    var row = ConstSlot()
+    row.kind = UInt8(LiteralKindIndex(kind))
+    row.typeId = ty
+    row.bits = bits
+    return row
+}
+
+// Declarations intern directly. Body workers resolve against the frozen prefix
+// first, then assign provisional IDs in their own pool.
+public abstract class ChirTypeInterner <: ChirTypeReader {
+    protected init() {}
+
+    public func ResolveOptType(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId
+    public func InternString(value: String): StrId
+    public func InternConstant(row: ConstSlot): ConstId
+    public func InternGenericType(name: String, sourceName: String): ChirTypeId
+    public func SetGenericBounds(id: ChirTypeId, bounds: Array<ChirTypeId>): Unit
+
+    public func WithModal(id: ChirTypeId, modal: UInt8): ChirTypeId { ArenaOptWithModal(this, id, modal) }
+    public func GetBuiltinTy(kind: TypeKind): ChirTypeId { ResolveOptType(ArenaDescriptor(kind), []) }
+    public func GetUnitTy(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_UNIT) }
+    public func GetBoolTy(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_BOOLEAN) }
+    public func GetNothingTy(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_NOTHING) }
+    public func GetInt8Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_INT8) }
+    public func GetInt16Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_INT16) }
+    public func GetInt32Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_INT32) }
+    public func GetInt64Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_INT64) }
+    public func GetIntNativeTy(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_INT_NATIVE) }
+    public func GetUInt8Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_UINT8) }
+    public func GetUInt16Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_UINT16) }
+    public func GetUInt32Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_UINT32) }
+    public func GetUInt64Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_UINT64) }
+    public func GetUIntNativeTy(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_UINT_NATIVE) }
+    public func GetFloat16Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_FLOAT16) }
+    public func GetFloat32Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_FLOAT32) }
+    public func GetFloat64Ty(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_FLOAT64) }
+    public func GetRuneTy(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_RUNE) }
+    public func GetCStringTy(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_CSTRING) }
+    public func GetVoidTy(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_VOID) }
+    public func GetThisTy(): ChirTypeId { GetBuiltinTy(TypeKind.TYPE_THIS) }
+
+    public func GetRefTy(base: ChirTypeId): ChirTypeId { ResolveOptType(ArenaDescriptor(TypeKind.TYPE_REFTYPE), [base]) }
+    public func GetBoxTy(base: ChirTypeId): ChirTypeId { ResolveOptType(ArenaDescriptor(TypeKind.TYPE_BOXTYPE), [base]) }
+    public func GetCPointerTy(elem: ChirTypeId): ChirTypeId {
+        ResolveOptType(ArenaDescriptor(TypeKind.TYPE_CPOINTER), [elem])
+    }
+
+    public func GetTupleTy(elems: Array<ChirTypeId>): ChirTypeId {
+        ResolveOptType(ArenaDescriptor(TypeKind.TYPE_TUPLE), elems)
+    }
+
+    public func GetRawArrayTy(elem: ChirTypeId, dims: UInt64): ChirTypeId {
+        ResolveOptType(ArenaDescriptor(TypeKind.TYPE_RAWARRAY, bits: dims), [elem])
+    }
+
+    public func GetVArrayTy(elem: ChirTypeId, size: UInt64): ChirTypeId {
+        ResolveOptType(ArenaDescriptor(TypeKind.TYPE_VARRAY, bits: size), [elem])
+    }
+
+    public func GetClassTy(defId: DefId, typeArgs: Array<ChirTypeId>): ChirTypeId {
+        ResolveOptType(ArenaDescriptor(TypeKind.TYPE_CLASS, defId: defId), typeArgs)
+    }
+
+    public func GetStructTy(defId: DefId, typeArgs: Array<ChirTypeId>): ChirTypeId {
+        ResolveOptType(ArenaDescriptor(TypeKind.TYPE_STRUCT, defId: defId), typeArgs)
+    }
+
+    public func GetEnumTy(defId: DefId, typeArgs: Array<ChirTypeId>): ChirTypeId {
+        ResolveOptType(ArenaDescriptor(TypeKind.TYPE_ENUM, defId: defId), typeArgs)
+    }
+
+    public func GetFuncTy(paramTypes: Array<ChirTypeId>, retType: ChirTypeId, isCFunc!: Bool = false,
+        hasVarArg!: Bool = false): ChirTypeId {
+        var row = ArenaDescriptor(TypeKind.TYPE_FUNC)
+        row.flags = (if (hasVarArg) { 1u16 } else { 0u16 }) | (if (isCFunc) { 2u16 } else { 0u16 })
+        return ResolveOptType(row, paramTypes.concat([retType]))
+    }
+
+    public func InternIntConstant(ty: ChirTypeId, value: Int64): ConstId {
+        let bits = if (value < 0) { UInt64(value - Int64.Min) + 0x8000000000000000u64 } else { UInt64(value) }
+        InternUIntConstant(ty, bits)
+    }
+
+    public func InternUIntConstant(ty: ChirTypeId, value: UInt64): ConstId {
+        InternConstant(ArenaLiteral(LiteralKind.INT, ty, value))
+    }
+
+    public func InternFloatConstant(ty: ChirTypeId, value: Float64): ConstId {
+        InternConstant(ArenaLiteral(LiteralKind.FLOAT, ty, value.toBits()))
+    }
+
+    public func InternBoolConstant(ty: ChirTypeId, value: Bool): ConstId {
+        InternConstant(ArenaLiteral(LiteralKind.BOOL, ty, if (value) { 1u64 } else { 0u64 }))
+    }
+
+    public func InternRuneConstant(ty: ChirTypeId, value: Rune): ConstId {
+        InternConstant(ArenaLiteral(LiteralKind.RUNE, ty, UInt64(UInt32(value))))
+    }
+
+    public func InternStringConstant(ty: ChirTypeId, value: String): ConstId {
+        InternConstant(ArenaLiteral(LiteralKind.STRING, ty, UInt64(InternString(value))))
+    }
+
+    public func InternUnitConstant(ty: ChirTypeId): ConstId { InternConstant(ArenaLiteral(LiteralKind.UNIT, ty, 0)) }
+    public func InternNullConstant(ty: ChirTypeId): ConstId { InternConstant(ArenaLiteral(LiteralKind.NULL, ty, 0)) }
+}
+
 // Public Intern* operations deduplicate under the lock. New IDs follow insertion order.
-public class ChirTypeArena <: ChirTypeReader {
+public class ChirTypeArena <: ChirTypeInterner {
     // Even epochs have clean secondary readers. The first shared edit makes the epoch odd.
     let sharedUseEpoch = AtomicInt64(0)
 
@@ -233,10 +349,17 @@ public class ChirTypeArena <: ChirTypeReader {
     private let typeHeads = HashMap<Int64, ChirTypeId>()
     private let typeNext = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
     private let typeIds = HashMap<Int64, ChirTypeId>()
+    private let genericTypes = HashMap<StrId, ChirTypeId>()
     private var binderCount: UInt32 = 0
 
     private let funcs = ArenaBuffer<FuncSlot>(FuncSlot())
     private let globals = ArenaBuffer<GlobalSlot>(GlobalSlot())
+    private var objectDef: DefId = ARENA_INVALID_ID
+    private var anyDef: DefId = ARENA_INVALID_ID
+    private let sourceFileNames = HashMap<UInt32, String>()
+    private let extendsByDef = HashMap<DefId, ArrayList<DefId>>()
+    private let extendsByBuiltinKind = HashMap<UInt8, ArrayList<DefId>>()
+    private var extensionsDirty = false
     private let defs = ArenaBuffer<DefSlot>(DefSlot())
     private let constructors = ArenaBuffer<ArenaEnumConstructorSlot>(ArenaEnumConstructorSlot())
     private let enumConstructorAnnos = ArenaBuffer<EnumConstructorAnnoSlot>(EnumConstructorAnnoSlot())
@@ -263,6 +386,7 @@ public class ChirTypeArena <: ChirTypeReader {
     public let invalidType: ChirTypeId = 0
 
     public init() {
+        super()
         strings = ChirStringTable(phase)
         functionLocations = ArenaLocationTable(strings)
         var invalid = TypeSlot()
@@ -275,6 +399,7 @@ public class ChirTypeArena <: ChirTypeReader {
     public func WithReadOnlyTypes<T>(body: () -> T): T {
         synchronized(mutex) {
             RequireWritable()
+            IndexExtensions()
             phase.readOnly = true
         }
         try {
@@ -425,6 +550,25 @@ public class ChirTypeArena <: ChirTypeReader {
         declIds[ArenaSpanIndex(span, index, declIds.size)]
     }
 
+    public override func InternString(value: String): StrId { strings.Intern(value) }
+
+    func LookupGeneric(name: StrId): Option<ChirTypeId> {
+        if (readOnly) { return genericTypes.get(name) }
+        synchronized(mutex) { genericTypes.get(name) }
+    }
+
+    public override func InternGenericType(name: String, sourceName: String): ChirTypeId {
+        synchronized(mutex) {
+            RequireWritable()
+            let key = strings.Intern(name)
+            if (let Some(id) <- genericTypes.get(key)) { return id }
+            var row = ArenaDescriptor(TypeKind.TYPE_GENERIC, bits: UInt64(strings.Intern(sourceName)))
+            row.nameId = key
+            row.binderId = ReserveBinderLocked()
+            return InternTypeLocked(row, [])
+        }
+    }
+
     public func ReserveBinder(): UInt32 {
         synchronized(mutex) { RequireWritable(); ReserveBinderLocked() }
     }
@@ -477,7 +621,7 @@ public class ChirTypeArena <: ChirTypeReader {
         }
     }
 
-    func ResolveOptType(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
+    public override func ResolveOptType(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
         if (!readOnly) { return InternType(descriptor, args) }
         if (!args.any({ arg => ArenaIsProvisionalId(arg) })) {
             let id = LookupTypeImpl(descriptor, args)
@@ -492,8 +636,8 @@ public class ChirTypeArena <: ChirTypeReader {
         return pool.ModalBounds(id)
     }
 
-    func SetOptBounds(id: ChirTypeId, bounds: Array<ChirTypeId>): Unit {
-        if (readOnly) { optWorker.get().getOrThrow().Pool(this).SetModalBounds(id, bounds) }
+    public override func SetGenericBounds(id: ChirTypeId, bounds: Array<ChirTypeId>): Unit {
+        if (readOnly) { optWorker.get().getOrThrow().Pool(this).SetGenericBounds(id, bounds) }
         else { SetTypeAuxiliary(id, bounds) }
     }
 
@@ -523,6 +667,10 @@ public class ChirTypeArena <: ChirTypeReader {
         row.auxLen = 0
         ArenaRequire(types.size < ARENA_PROVISIONAL_BIT, "arena type table exhausted")
         let id = types.Add(row)
+        if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) && row.modal == 0 &&
+            row.nameId != ARENA_INVALID_ID && !genericTypes.contains(row.nameId)) {
+            genericTypes[row.nameId] = id
+        }
         typeNext.Add(head)
         typeHeads[hash] = id
         return id
@@ -682,7 +830,7 @@ public class ChirTypeArena <: ChirTypeReader {
             ImportPackageDecls(pkg, distinctDefinitions: true)
             // An extend removed by CJMP merging still needs a directory slot
             // when a retained declaration refers to it.
-            for (id in removed where !filledDefs.contains(id)) { defs[id] = DefSlot() }
+            for (id in removed where !filledDefs.contains(id)) { SetDefinitionLocked(id, DefSlot()) }
         }
     }
 
@@ -717,7 +865,7 @@ public class ChirTypeArena <: ChirTypeReader {
         return id
     }
 
-    public func InternConstant(row: ConstSlot): ConstId {
+    public override func InternConstant(row: ConstSlot): ConstId {
         synchronized(mutex) { RequireWritable(); InternConstantLocked(row) }
     }
 
@@ -896,12 +1044,93 @@ public class ChirTypeArena <: ChirTypeReader {
         synchronized(mutex) { RequireWritable(); virtualMethods.Add(row) }
     }
 
+    public func SetObjectDef(id: DefId): Unit {
+        synchronized(mutex) { RequireWritable(); objectDef = id }
+    }
+
+    public func SetAnyDef(id: DefId): Unit {
+        synchronized(mutex) { RequireWritable(); anyDef = id }
+    }
+
+    private func CoreType(id: DefId): ChirTypeId {
+        if (id == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { defs[id].typeId }
+    }
+
+    public func GetObjectTy(): ChirTypeId {
+        if (readOnly) { return CoreType(objectDef) }
+        synchronized(mutex) { CoreType(objectDef) }
+    }
+
+    public func GetAnyTy(): ChirTypeId {
+        if (readOnly) { return CoreType(anyDef) }
+        synchronized(mutex) { CoreType(anyDef) }
+    }
+
+    public func RegisterSourceFileName(fileId: UInt32, fileName: String): Unit {
+        synchronized(mutex) { RequireWritable(); sourceFileNames[fileId] = fileName }
+    }
+
+    public func GetSourceFileName(fileId: UInt32): String {
+        if (readOnly) { return sourceFileNames.get(fileId) ?? INVALID_NAME }
+        synchronized(mutex) { sourceFileNames.get(fileId) ?? INVALID_NAME }
+    }
+
+    // Rebuild in declaration order after shell completion or replacement.
+    // The phase boundary publishes the index before workers can query it.
+    private func IndexExtensions(): Unit {
+        if (!extensionsDirty) { return }
+        extendsByDef.clear()
+        extendsByBuiltinKind.clear()
+        for (id in 0..defs.size) {
+            let def = defs[id]
+            if (def.extendedType == ARENA_INVALID_ID ||
+                ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.GENERIC_INSTANTIATED)) { continue }
+            let target = types[StripRefs(def.extendedType)]
+            if (target.defId != ARENA_INVALID_ID) {
+                if (!extendsByDef.contains(target.defId)) { extendsByDef[target.defId] = ArrayList<DefId>() }
+                extendsByDef[target.defId].add(id)
+            } else {
+                if (!extendsByBuiltinKind.contains(target.kind)) { extendsByBuiltinKind[target.kind] = ArrayList<DefId>() }
+                extendsByBuiltinKind[target.kind].add(id)
+            }
+        }
+        extensionsDirty = false
+    }
+
+    public func ExtendsOf(defId: DefId): Array<DefId> {
+        if (readOnly) { return extendsByDef.get(defId)?.toArray() ?? [] }
+        synchronized(mutex) {
+            IndexExtensions()
+            return extendsByDef.get(defId)?.toArray() ?? []
+        }
+    }
+
+    public func ExtendsOfBuiltin(kind: TypeKind): Array<DefId> {
+        let key = UInt8(TypeKindIndex(kind))
+        if (readOnly) { return extendsByBuiltinKind.get(key)?.toArray() ?? [] }
+        synchronized(mutex) {
+            IndexExtensions()
+            return extendsByBuiltinKind.get(key)?.toArray() ?? []
+        }
+    }
+
     public func ReserveDefinition(row: DefSlot): DefId {
-        synchronized(mutex) { RequireWritable(); defs.Add(row) }
+        synchronized(mutex) {
+            RequireWritable()
+            if (row.extendedType != ARENA_INVALID_ID) { extensionsDirty = true }
+            return defs.Add(row)
+        }
     }
 
     public func SetDefinition(id: DefId, row: DefSlot): Unit {
-        synchronized(mutex) { RequireWritable(); defs[id] = row }
+        synchronized(mutex) { RequireWritable(); SetDefinitionLocked(id, row) }
+    }
+
+    private func SetDefinitionLocked(id: DefId, row: DefSlot): Unit {
+        if (row.extendedType != ARENA_INVALID_ID || defs[id].extendedType != ARENA_INVALID_ID) {
+            extensionsDirty = true
+        }
+        defs[id] = row
     }
 
     public func StoreDeclarationIds(ids: Array<UInt32>): ArenaSpan {
@@ -1093,7 +1322,7 @@ public class ChirTypeArena <: ChirTypeReader {
             let ordered = tables.GetTypeVTables()
             row.vtables = declIds.Append(Array<UInt32>(ordered.size, { i => ImportVTable(ordered[i]) }))
         }
-        defs[id] = row
+        SetDefinitionLocked(id, row)
         return id
     }
 
@@ -1104,8 +1333,17 @@ public class ChirTypeArena <: ChirTypeReader {
         if (let Some(signature) <- ctor.funcType) { row.signature = ImportTypeLocked(signature) }
         let payload = ctor.payloadTypes
         row.payloadTypes = declIds.Append(Array<ChirTypeId>(payload.size, { i => ImportTypeLocked(payload[i]) }))
-        row.annoFactoryName = strings.Intern(ctor.annoInfo.GetAnnoFactoryFuncMangledName())
-        let instances = ctor.annoInfo.GetCustomAnnoInstances()
+        return AddAnnotatedConstructor(row, ctor.annoInfo)
+    }
+
+    public func AddEnumConstructor(row: ArenaEnumConstructorSlot, info: AnnoInfo): UInt32 {
+        synchronized(mutex) { RequireWritable(); AddAnnotatedConstructor(row, info) }
+    }
+
+    private func AddAnnotatedConstructor(slot: ArenaEnumConstructorSlot, info: AnnoInfo): UInt32 {
+        var row = slot
+        row.annoFactoryName = strings.Intern(info.GetAnnoFactoryFuncMangledName())
+        let instances = info.GetCustomAnnoInstances()
         row.annoInstances = enumConstructorAnnos.Append(Array<EnumConstructorAnnoSlot>(instances.size, { i =>
             let instance = instances[i]
             let args = instance.GetArgValues()
@@ -1218,95 +1456,4 @@ private let arenaWireTypeKinds = [
 
 func ArenaWireTypeKind(index: UInt8): TypeKind {
     return arenaWireTypeKinds[ArenaIndex(UInt32(index), UInt32(arenaWireTypeKinds.size))]
-}
-
-func ArenaOptWithModal(types: ChirTypeArena, id: ChirTypeId, modal: UInt8): ChirTypeId {
-    if (id == ARENA_INVALID_ID) { return id }
-    var row = types.ReadType(id)
-    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE)) ||
-        row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_BOXTYPE))) {
-        let inner = types.TypeArgument(id, 0)
-        let updated = ArenaOptWithModal(types, inner, modal)
-        return if (updated == inner) { id } else { types.ResolveOptType(row, [updated]) }
-    }
-    if (row.modal == modal) { return id }
-    let args = Array<ChirTypeId>(Int64(row.argLen), { i => types.TypeArgument(id, UInt32(i)) })
-    row.modal = modal
-    let interned = types.ResolveOptType(row, args)
-    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) && row.auxLen != 0 &&
-        types.ReadType(interned).auxLen == 0) {
-        types.SetOptBounds(interned, Array<ChirTypeId>(Int64(row.auxLen), { i =>
-            types.TypeAuxiliary(id, UInt32(i))
-        }))
-    }
-    return interned
-}
-
-func ArenaOptSameTypeIgnoringModal(types: ChirTypeReader, a: ChirTypeId, b: ChirTypeId): Bool {
-    if (a == b) { return true }
-    if (a == ARENA_INVALID_ID || b == ARENA_INVALID_ID) { return false }
-    let left = types.ReadType(a)
-    let right = types.ReadType(b)
-    if (left.kind != right.kind || left.defId != right.defId || left.flags != right.flags ||
-        left.auxBits != right.auxBits || left.argLen != right.argLen) { return false }
-    if (left.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) {
-        let same = if (left.nameId != ARENA_INVALID_ID || right.nameId != ARENA_INVALID_ID) {
-            left.nameId == right.nameId
-        } else {
-            left.binderId == right.binderId
-        }
-        if (!same) { return false }
-    }
-    for (i in 0..left.argLen) {
-        if (!ArenaOptSameTypeIgnoringModal(types, types.TypeArgument(a, i), types.TypeArgument(b, i))) {
-            return false
-        }
-    }
-    return true
-}
-
-func ArenaOptSameType(types: ChirTypeReader, a: ChirTypeId, b: ChirTypeId): Bool {
-    if (a == b) { return true }
-    if (a == ARENA_INVALID_ID || b == ARENA_INVALID_ID) { return false }
-    let left = types.ReadType(a)
-    var right = types.ReadType(b)
-    // Importing a modal variant and applying its modal during substitution can
-    // produce separate binders for the same named generic.
-    if (left.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) && left.nameId != ARENA_INVALID_ID) {
-        right.binderId = left.binderId
-    }
-    if (!ArenaSameTypeDescriptor(left, right) || left.argLen != right.argLen) { return false }
-    for (i in 0..left.argLen) {
-        if (!ArenaOptSameType(types, types.TypeArgument(a, i), types.TypeArgument(b, i))) { return false }
-    }
-    return true
-}
-
-func ArenaOptSubstitute(types: ChirTypeArena, id: ChirTypeId, bindings: HashMap<ChirTypeId, ChirTypeId>): ChirTypeId {
-    if (id == ARENA_INVALID_ID || bindings.isEmpty()) { return id }
-    if (let Some(mapped) <- bindings.get(id)) { return mapped }
-    let row = types.ReadType(id)
-    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) && row.nameId != ARENA_INVALID_ID) {
-        var fallback = ARENA_INVALID_ID
-        for ((from, to) in bindings) {
-            let candidate = types.ReadType(from)
-            if (candidate.kind == row.kind && candidate.nameId == row.nameId && candidate.auxBits == row.auxBits) {
-                if (candidate.modal == 0) {
-                    return if (row.modal != 0) { ArenaOptWithModal(types, to, row.modal) } else { to }
-                }
-                if (fallback == ARENA_INVALID_ID) { fallback = to }
-            }
-        }
-        if (fallback != ARENA_INVALID_ID) {
-            return if (row.modal != 0) { ArenaOptWithModal(types, fallback, row.modal) } else { fallback }
-        }
-    }
-    if (row.argLen == 0) { return id }
-    let args = Array<ChirTypeId>(Int64(row.argLen), { i =>
-        ArenaOptSubstitute(types, types.TypeArgument(id, UInt32(i)), bindings)
-    })
-    for (i in 0..row.argLen) {
-        if (args[Int64(i)] != types.TypeArgument(id, i)) { return types.ResolveOptType(row, args) }
-    }
-    return id
 }

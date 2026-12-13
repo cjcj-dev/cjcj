@@ -5,11 +5,6 @@ import std.collection.*
 import std.sort.*
 import std.sync.*
 
-@OverflowWrapping
-func HashCombine(seed: Int64, value: Int64): Int64 {
-    return seed ^ (value + 0x9e3779b9 + (seed << 6) + (seed >> 2))
-}
-
 func HashValue(seed: Int64, value: Int64): Int64 {
     return HashCombine(seed, value)
 }

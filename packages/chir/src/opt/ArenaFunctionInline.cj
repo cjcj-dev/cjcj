@@ -1259,7 +1259,7 @@ class ArenaInlineExpansion {
                 let raw = ArenaPayloadType(body, expr)
                 let allocated = if (substitute) { ArenaOptSubstitute(types, raw, bindings) } else { raw }
                 if (ArenaOptKind(types, allocated, TypeKind.TYPE_CLASS)) { ExprKind.TRY_ALLOCATE }
-                else if (ArenaOptKind(types, allocated, TypeKind.TYPE_THIS) || ArenaOptIsGenericRelated(types, allocated)) {
+                else if (ArenaOptKind(types, allocated, TypeKind.TYPE_THIS) || IsGenericRelated(types, allocated)) {
                     ExprKind.INVALID
                 }
                 else { kind }
@@ -1285,7 +1285,7 @@ class ArenaInlineExpansion {
                 if (ArenaOptKind(types, target, TypeKind.TYPE_RUNE)) { return ExprKind.INVALID }
                 if (body.WordAt(body.Payload(expr), 0) == 3u64) { ExprKind.INVALID } else { kind }
             case ExprKind.CLASS_STATIC_CAST =>
-                if (substitute && ArenaOptIsGenericRelated(types, body.ReadValue(body.Operand(expr, 0)).typeId)) {
+                if (substitute && IsGenericRelated(types, body.ReadValue(body.Operand(expr, 0)).typeId)) {
                     ExprKind.INVALID
                 } else { kind }
             case ExprKind.GOTO | ExprKind.BRANCH | ExprKind.MULTIBRANCH | ExprKind.EXIT |
