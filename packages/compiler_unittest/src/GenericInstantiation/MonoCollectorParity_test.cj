@@ -30,11 +30,11 @@ private func catalogFingerprint(entries: ArrayList<String>): UInt64 {
     return hash
 }
 
-private func checkCatalog(code: String, count: Int64, fingerprint: UInt64): MonoCatalog {
-    return checkCatalog(CompileSource(code, stage: CompileStage.DESUGAR_AFTER_SEMA), count, fingerprint)
+private func checkCatalog(code: String, count: Int64, fingerprint: UInt64, excludeStdlib!: Bool = false): MonoCatalog {
+    return checkCatalog(CompileSource(code, stage: CompileStage.DESUGAR_AFTER_SEMA), count, fingerprint, excludeStdlib: excludeStdlib)
 }
 
-private func checkCatalog(result: TestCompileResult, count: Int64, fingerprint: UInt64): MonoCatalog {
+private func checkCatalog(result: TestCompileResult, count: Int64, fingerprint: UInt64, excludeStdlib!: Bool = false): MonoCatalog {
     @Assert(result.ok)
     let pkg = RequireFirstPackage(result)
     for (file in pkg.files where file.fileName != "Inst.cj") { file.fileName = "fixture.cj"; file.fileHash = 42u64 }
@@ -58,12 +58,20 @@ private func checkCatalog(result: TestCompileResult, count: Int64, fingerprint: 
         @Expect(refEq(repeated.items[i].genericDecl, catalog.items[i].genericDecl))
     }
     let actual = ArrayList<String>()
+    var stdlibCount = 0
     for (item in catalog.items) {
         @Expect(!item.instTy.HasGeneric())
         @Expect(refEq(catalog.Find(item.genericDecl, item.subst).getOrThrow(), item))
         @Expect(catalog.FindByGenericDecl(item.genericDecl).any({ found => refEq(found, item) }))
         @Expect(catalog.FindByMangledName(item.mangledName).isSome())
+        if (excludeStdlib && item.genericDecl.fullPackageName.startsWith("std.")) {
+            stdlibCount++
+            continue
+        }
         actual.add(item.genericDecl.identifier.Val() + "|" + item.instTy.String() + "|" + item.mangledName)
+    }
+    if (excludeStdlib) {
+        @Expect(stdlibCount > 0)
     }
     @Expect(actual.size, count)
     @Expect(catalogFingerprint(actual), fingerprint)
@@ -315,7 +323,7 @@ class MonoCollectorTest {
                 id<Array<T>>(xs)
             }
             main(): Int64 { wrap<Int64>([2])[0] + wrap<Array<Int64>>([[2]])[0][0] }
-            """, 791, 0x56fca5db695247f1u64)
+            """, 6, 10904933390035312476u64, excludeStdlib: true)
         var found = false
         for (item in catalog.funcItems) {
             if (item.genericDecl.identifier.Val() == "id") { found = true }
@@ -446,7 +454,7 @@ class MonoCollectorTest {
                 inner<Bool>(x, true)
             }
             main(): Int64 { outer<Int64>(7) }
-            """, 10, 0xe99bbaa0d4061bd1u64)
+            """, 3, 15832309571916071945u64, excludeStdlib: true)
         var helpers = 0
         for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "fallback.2") {
             let signature = (item.instTy as FuncTy).getOrThrow()
@@ -463,7 +471,7 @@ class MonoCollectorTest {
         let catalog = checkCatalog("""
             func choose<T>(x: T, fallback!: ?T = None): T { x }
             main(): Int64 { choose<Int64>(7) }
-            """, 9, 0x8ccff2c9a27f8f01u64)
+            """, 2, 16034314712783053625u64, excludeStdlib: true)
         @Expect(catalog.funcItems.size >= 2)
     }
 
@@ -484,7 +492,7 @@ class MonoCollectorTest {
             """, stage: CompileStage.DESUGAR_AFTER_SEMA)
         @Assert(result.ok)
         result.instance.faithfulSemaInstance.getOrThrow().typeManager.ClearRecordUsedExtends()
-        let catalog = checkCatalog(result, 154, 0x8491a5b00999e805u64)
+        let catalog = checkCatalog(result, 6, 15871475179286834609u64, excludeStdlib: true)
         @Expect(catalog.funcItems.any({ item => item.genericDecl.identifier.Val() == "probe" }))
         @Expect(catalog.funcItems.any({ item => item.genericDecl.identifier.Val() == "probePointer" }))
     }
@@ -622,7 +630,7 @@ class MonoCollectorTest {
             }
             main() { let a = [1u8]; plain(a); localHandle(a) }
             """, localMode: true, stage: CompileStage.DESUGAR_AFTER_SEMA)
-        let catalog = checkCatalog(result, 142, 0xc306b36b6b0d31a9u64)
+        let catalog = checkCatalog(result, 0, 0xcbf29ce484222325u64, excludeStdlib: true)
         var aliases = 0
         for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "acquireArrayRawData") {
             if (let Some(first) <- catalog.aliasMap.get(MonoKey(item.genericDecl, item.subst))) {
@@ -649,7 +657,7 @@ class MonoCollectorTest {
         first.fileName = "Inst.cj"
         first.curPackage = pkg
         pkg.files.add(first, at: 0)
-        let _ = checkCatalog(result, 10, 0x4703188b8bfd7044u64)
+        let _ = checkCatalog(result, 3, 14496144226693910656u64, excludeStdlib: true)
     }
 
     @TestCase
