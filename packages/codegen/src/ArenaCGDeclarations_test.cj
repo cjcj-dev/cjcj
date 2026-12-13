@@ -553,7 +553,7 @@ class ArenaCGDeclarationsTest {
             try {
                 let ty = cold.TryGetGlobalFunc("@roundTrip").getOrThrow().GetFuncType().getOrThrow()
                 let signature = module.ArenaTypeId(ty)
-                @Expect(Print(module.GetCFuncType(signature)), expected)
+                @Expect(Print(module.GetCSignature(signature).getOrThrow().LLVMType()), expected)
                 @Expect(module.GetCABI(signature).GetLoweredParamCount(0), 1i64)
                 let fn = module.GetArenaLLVMDeclarations().TryDeclareFunction(id).getOrThrow()
                 @Expect(Print(unsafe { LLVMGlobalGetValueType(fn) }), expected)

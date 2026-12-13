@@ -272,11 +272,6 @@ public class CGModule {
         return GetCSignature(id).getOrThrow().cABI.getOrThrow()
     }
 
-    func GetCFuncType(id: ChirTypeId): LLVMTypeRef {
-        let sig = GetCSignature(id) ?? return LLVMNullType()
-        return sig.LLVMType()
-    }
-
     public func CreateGhostCFuncArgValue(llvmValue: LLVMValueRef, ty: CGType): CGValue {
         let value = CGValue(llvmValue, ty)
         ghostCFuncArgValues.add(value)
