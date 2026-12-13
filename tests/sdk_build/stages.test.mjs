@@ -2144,7 +2144,7 @@ test('stdlib helpers normalize Windows drive paths for CMake and select Apple /u
   ]);
 });
 
-const windowsLinkMembers=['cjc','codegen','driver','frontend','frontend_tool','compiler_unittest','sema'];
+const windowsLinkMembers=['cjc','codegen','driver','frontend','frontend_tool','compiler_unittest'];
 
 test('standalone Linux harness resolves both libraries from the member directory',()=>{
   const manifest=fs.readFileSync(path.join(repo,'packages/compiler_unittest/cjpm.toml'),'utf8');
@@ -2158,7 +2158,7 @@ test('standalone Linux harness resolves both libraries from the member directory
   }
 });
 
-test('sema and compiler_unittest test links include the native inputs on both Darwin targets and MinGW',()=>{
+test('Darwin and MinGW link native test inputs for compiler_unittest and keep sema independent',()=>{
   for(const platform of ['darwin_aarch64','darwin_x86_64','windows_x86_64']){
     const windows=platform==='windows_x86_64';
     const flags=windows
@@ -2167,12 +2167,12 @@ test('sema and compiler_unittest test links include the native inputs on both Da
         '${CANGJIE_HOME}/bin/libc++.dll','${CANGJIE_HOME}/bin/libunwind.dll']
       : ['-export_dynamic','-lc++','${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib',
         '-rpath','${CANGJIE_HOME}/third_party/llvm/lib'];
-    for(const name of ['compiler_unittest','sema']){
-      const manifest=fs.readFileSync(path.join(repo,'packages',name,'cjpm.toml'),'utf8');
-      const options=effectiveLinkOptions(manifest,platform);
-      for(const input of ['runtime_shim/cjselfhost_llvmshim.o','runtime_shim/cjc_llvm_backend.o',...flags])
-        assert.ok(options.includes(input),name+' '+platform+' '+input);
-    }
+    const harness=fs.readFileSync(path.join(repo,'packages/compiler_unittest/cjpm.toml'),'utf8');
+    const options=effectiveLinkOptions(harness,platform);
+    for(const input of ['runtime_shim/cjselfhost_llvmshim.o','runtime_shim/cjc_llvm_backend.o',...flags])
+      assert.ok(options.includes(input),platform+' '+input);
+    const sema=fs.readFileSync(path.join(repo,'packages/sema/cjpm.toml'),'utf8');
+    assert.deepEqual(effectiveLinkOptions(sema,platform),['runtime_shim/libcjselfhost_support.a'],platform);
   }
 });
 
