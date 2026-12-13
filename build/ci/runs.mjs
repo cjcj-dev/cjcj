@@ -258,7 +258,11 @@ export function resolveSeedRun({
         run.event !== 'workflow_dispatch' || !/^[a-f0-9]{40}$/.test(run.head_sha)) continue;
     if (isOverrideRun(run) || /\[fast\]|\[(?:resume|subset):/.test(run.display_title)) continue;
     if (missingArtifacts({ repo, runId: id, requiredArtifacts, gh }).length) continue;
-    if (canonicalJson(pinsAt({ repo, sha: run.head_sha, gh })) !== wanted) continue;
+    try {
+      if (canonicalJson(pinsAt({ repo, sha: run.head_sha, gh })) !== wanted) continue;
+    } catch {
+      continue;
+    }
     return { runId: id, sha: run.head_sha };
   }
   if (requested)

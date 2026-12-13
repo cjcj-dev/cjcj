@@ -108,7 +108,7 @@ jobs:
       id: runtime_cache
       with:
         path: runtime-native-cache
-        key: runtime-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ hashFiles('build/build-runtime.mjs', 'build/pins.json') }}
+        key: runtime-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ hashFiles('build/build-runtime.mjs', 'build/pins.json', 'build/lib/**') }}
     - name: Stage cached runtime and Linux test inputs
       if: steps.runtime_cache.outputs.cache-hit == 'true'
       run: |-
@@ -152,7 +152,7 @@ jobs:
       if: needs.plan.outputs.runtime_ref == ''
       with:
         path: llvm-native-cache
-        key: llvm-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/pins.json', 'runtime_shim/**') }}
+        key: llvm-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/pins.json', 'build/lib/**', 'runtime_shim/**') }}
     - name: Stage cached LLVM
       if: steps.llvm_cache.outputs.cache-hit == 'true'
       run: mv llvm-native-cache ../base/native
@@ -286,7 +286,7 @@ jobs:
       if: needs.plan.outputs.bootstrap_mode == 'seed'
       with:
         path: final-std-cache
-        key: final-std-v2-linux-x64-${{ steps.seed.outputs.sha }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.refs.outputs.pcre2 }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json') }}
+        key: final-std-v2-linux-x64-${{ steps.seed.outputs.sha }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.refs.outputs.pcre2 }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json', 'build/lib/**') }}
     - name: Stage cached final std
       if: steps.std_cache.outputs.cache-hit == 'true'
       run: mv final-std-cache ../final-std
@@ -320,9 +320,6 @@ jobs:
         cp -a "$dest" ../stage3-tools
         install -Dm755 "$tools/bin/cjpm" "$dest/bin/cjpm"
         install -Dm644 "$tools/config/cangjie-repo.toml" "$dest/config/cangjie-repo.toml"
-        for dir in lib share; do
-          if [[ -d "$tools/$dir" ]]; then cp -a "$tools/$dir" "$dest/"; fi
-        done
         if ../host-sdk/tools/bin/cjpm --version; then
           echo "reused=true" >> "$GITHUB_OUTPUT"
           rm -rf ../stage3-tools

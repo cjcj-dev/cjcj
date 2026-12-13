@@ -982,10 +982,6 @@ test('Prepare reuses runnable seed cjpm only with matching build inputs and roll
   for (const sub of ['bin', 'config', 'lib', 'share']) fs.mkdirSync(tools + '/' + sub, { recursive: true });
   fs.mkdirSync(dest + '/lib', { recursive: true });
   fs.writeFileSync(dest + '/lib/existing', 'stage3');
-  fs.writeFileSync(tools + '/bin/cjpm', `#!/bin/bash
-[[ "$1" == --version && "$CANGJIE_HOME" == "$(realpath ../host-sdk)" && -s "$CANGJIE_HOME/tools/lib/dep" &&
-   -s "$CANGJIE_HOME/tools/share/data" && -s "$CANGJIE_HOME/tools/config/cangjie-repo.toml" ]]
-`, { mode: 0o755 });
   const output = dir + '/out';
   function stage() {
     fs.writeFileSync(output, '');
@@ -994,13 +990,19 @@ test('Prepare reuses runnable seed cjpm only with matching build inputs and roll
     });
     return fs.readFileSync(output, 'utf8').trim();
   }
+  fs.writeFileSync(tools + '/bin/cjpm', '#!/bin/bash\nexit 1\n', { mode: 0o755 });
   assert.equal(stage(), '');
   fs.writeFileSync(tools + '/config/cangjie-repo.toml', 'configuration');
-  fs.writeFileSync(tools + '/lib/dep', 'library');
-  assert.equal(stage(), '');
-  assert.deepEqual(fs.readdirSync(dest), ['lib']);
-  assert.deepEqual(fs.readdirSync(dest + '/lib'), ['existing']);
+  fs.writeFileSync(tools + '/lib/existing', 'stale-seed');
+  fs.writeFileSync(tools + '/lib/stale', 'stale-library');
   fs.writeFileSync(tools + '/share/data', 'data');
+  assert.equal(stage(), '');
+  assert.equal(fs.readFileSync(dest + '/lib/existing', 'utf8'), 'stage3');
+  assert.equal(fs.existsSync(dest + '/bin/cjpm'), false);
+  fs.writeFileSync(tools + '/bin/cjpm', `#!/bin/bash
+[[ "$1" == --version && "$CANGJIE_HOME" == "$(realpath ../host-sdk)" && -s "$CANGJIE_HOME/tools/config/cangjie-repo.toml" &&
+   "$(cat "$CANGJIE_HOME/tools/lib/existing")" == stage3 && ! -e "$CANGJIE_HOME/tools/lib/stale" ]]
+`, { mode: 0o755 });
   for (const file of inputs) {
     fs.writeFileSync(cwd + '/build/' + file, 'changed');
     assert.equal(stage(), '', file);
@@ -1008,6 +1010,7 @@ test('Prepare reuses runnable seed cjpm only with matching build inputs and roll
   }
   assert.equal(stage(), 'reused=true');
   assert.equal(fs.readFileSync(dest + '/lib/existing', 'utf8'), 'stage3');
+  assert.equal(fs.existsSync(dest + '/lib/stale'), false);
 });
 
 test('Prepare auto and required seeds select a pins-matching prior run, full bypasses discovery', () => {
