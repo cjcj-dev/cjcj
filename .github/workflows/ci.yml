@@ -94,6 +94,9 @@ jobs:
         node build/build-stdlib.mjs --stage stage1-std --sources ../src --sdk ../initial --runtime ../base/runtime --out ../stage1
         node build/build-compiler.mjs --stage stage2 --sdk ../initial --std ../stage1 --native ../base/native --host-sdk ../base/host --out ../current
         node build/test-sdk.mjs --sdk ../current --mode smoke
+    - name: Check generic tuple payload against the rebuilt stage1 stdlib
+      if: matrix.platform == 'linux-x64'
+      run: python3 tests/run.py generic_tuple_payload ../current ../tuple-check
     - uses: ./.github/actions/sccache
       if: always()
       with:
