@@ -85,6 +85,10 @@ export {
   withWindowsCompilerLinks,
 };
 
+export function withSeedOptimization(config) {
+  return config.replace(/^(\s*compile-option\s*=\s*")-O2(?=[\s"])/m, '$1-O1');
+}
+
 // Upstream stdlib/cmake/modules/AddCangjieSource.cmake:125-136:
 // Release trims the source root; debug builds retain source locations.
 export async function prepareTrimpath(sourceRoot, { debug = false } = {}) {
@@ -543,6 +547,7 @@ async function assembleStage(options, crossSdk) {
       }),
     ]),
   );
+  const manifest = path.join(source, 'cjpm.toml');
   const pkg = path.join(source, 'packages/cjc/cjpm.toml');
   // H1 links these fixed paths in the checkout. Move existing objects aside so
   // even a failed compiler cannot overwrite objects belonging to the caller.
@@ -602,6 +607,10 @@ async function assembleStage(options, crossSdk) {
           }),
         );
       }
+      // Upstream official cjc miscompiles cjcj at -O2 (CHIR generic
+      // concrete-to-interface upcast loss), causing stage0 to hit signal 11
+      // during stdlib bootstrap. Keep stage0 at -O1; stage2/stage3 stay at -O2.
+      await fs.writeFile(manifest, withSeedOptimization(rootText));
       copyTree(path.join(native, shim), source + '/runtime_shim/cjselfhost_llvmshim.o');
       const compileEnv = shimCompileEnvironment(process.env, platform.os);
       if (win) compileEnv.MINGW_PATH = mingw;

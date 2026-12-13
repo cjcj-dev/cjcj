@@ -305,7 +305,7 @@ test('stage0 leaves a clean checkout for the stage2 shim build',linux,t=>{
 set -eu
 test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage0 shim'
 test -f runtime_shim/h1-libLLVM-15.so
-grep -Fq 'compile-option = "-O2' cjpm.toml
+grep -Fq 'compile-option = "-O1' cjpm.toml
 test -s runtime_shim/cjc_llvm_backend.o
 test -s runtime_shim/cjc_heap_defaults.o
 test -s runtime_shim/cjc_mimalloc.o
