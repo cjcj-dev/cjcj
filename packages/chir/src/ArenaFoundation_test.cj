@@ -95,6 +95,36 @@ class ArenaFoundationTest {
     }
 
     @TestCase
+    func ExtensionBindingsAcceptSelfGenericWithCTypeAndMultipleBounds(): Unit {
+        let env = FoundationLookup()
+        let types = env.types
+        let ctype = env.Nominal(isInterface: true)
+        let ctypeDef = types.ReadType(ctype).defId
+        var ctypeRow = types.ReadDefinition(ctypeDef)
+        ctypeRow.packageName = types.InternString("std.core")
+        ctypeRow.sourceName = types.InternString("CType")
+        types.SetDefinition(ctypeDef, ctypeRow)
+        let i1 = env.Nominal(isInterface: true)
+        let i2 = env.Nominal(isInterface: true)
+        let i3 = env.Nominal(isInterface: true)
+
+        let cParam = types.InternGenericType("ext.c.T", "T")
+        types.SetGenericBounds(cParam, [ctype])
+        let ptrType = types.GetCPointerTy(cParam)
+        let ptrExt = env.Extension(ptrType, [i3])
+
+        let bParam = types.InternGenericType("ext.b.T", "T")
+        types.SetGenericBounds(bParam, [i1, i2])
+        let boxType = env.Nominal(kind: CustomDefKind.TYPE_STRUCT, params: [bParam])
+        let boxExt = env.Extension(boxType, [i3])
+
+        let hierarchy = ArenaTypeHierarchy(types)
+        @Expect(hierarchy.ExtensionBindings(ptrType, ptrExt, HashSet<UInt64>()).isSome())
+        @Expect(hierarchy.ExtensionBindings(boxType, boxExt, HashSet<UInt64>()).isSome())
+        @Expect(ArenaIsSubtype(types, boxType, i3))
+    }
+
+    @TestCase
     func WorkerTypesAndConstantsCommitInOrder(): Unit {
         let arena = ChirTypeArena()
         for (kind in [CustomDefKind.TYPE_CLASS, CustomDefKind.TYPE_STRUCT, CustomDefKind.TYPE_ENUM]) {

@@ -548,7 +548,9 @@ class ArenaTypeHierarchy {
         var applicable = true
         for ((param, actual) in bindings) {
             for (i in 0..types.ReadType(param).auxLen) {
-                let bound = ArenaOptSubstitute(types, types.TypeAuxiliary(param, i), bindings)
+                let rawBound = types.TypeAuxiliary(param, i)
+                let bound = ArenaOptSubstitute(types, rawBound, bindings)
+                if (param == actual && bound == rawBound) { continue }
                 if (!Subtype(actual, bound, checking)) { applicable = false; break }
             }
             if (!applicable) { break }
