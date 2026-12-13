@@ -175,8 +175,8 @@ public class CGFunction <: CGValue {
         this.cgMod = cgMod
         this.chirFunc = chirFunc
         this.signature = signature
-        if (let Some(abi) <- signature.cABI) {
-            cgMod.GetCGCFFI().RememberArenaSignature(signature.BodyType(cgMod), abi, signature.LLVMType())
+        if (signature.cABI.isSome()) {
+            cgMod.RememberCSignature(signature)
             return
         }
         for ((structArgIdx, _) in signature.GetStructParamNeedsBasePtrIndices()) {
