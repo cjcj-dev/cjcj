@@ -18,8 +18,8 @@ public class ChirArenaPackage {
     public let initFuncsForConstVar = ArrayList<FuncId>()
     public let maybeUnreachable = HashMap<UInt64, ExprId>()
     private let globalUsesDirtyFlag = AtomicBool(true)
-    private let functionUseIndex = HashMap<FuncId, ArrayList<(FuncId, ExprId)>>()
-    private let globalUseIndex = HashMap<GlobalId, ArrayList<(FuncId, ExprId)>>()
+    private var functionUseIndex = HashMap<FuncId, ArrayList<(FuncId, ExprId)>>()
+    private var globalUseIndex = HashMap<GlobalId, ArrayList<(FuncId, ExprId)>>()
     public prop funcUses: HashMap<FuncId, ArrayList<(FuncId, ExprId)>> {
         get() { EnsureGlobalUses(); functionUseIndex }
     }
@@ -124,6 +124,34 @@ public class ChirArenaPackage {
         for (body in wire.functions) { pkg.AddFunctionBody(body.FunctionId(), body) }
         pkg.wireFuncIds = Some(Array<FuncId>(wire.functions.size, { i => wire.functions[i].FunctionId() }))
         return pkg
+    }
+
+    // All requested wire outputs and reflection parameters have been emitted.
+    // Keep only declaration queries made through the public CodeGen accessors.
+    public func ReleaseWireMetadataForCodeGen(): Unit {
+        MarkGlobalUsesDirty()
+        if (wireMetadata.captureWire) { return }
+        let kept = WireMetadata()
+        kept.captureWire = false
+        for ((source, target) in [(wireMetadata.funcs, kept.funcs), (wireMetadata.globals, kept.globals),
+            (wireMetadata.defs, kept.defs), (wireMetadata.ctors, kept.ctors)]) {
+            for ((id, extra) in source) {
+                var row = WireDeclExtra()
+                row.factory = extra.factory
+                let start = kept.annotations.size
+                for (i in 0..extra.annotations.len) {
+                    let entry = wireMetadata.annotations[extra.annotations.start + i]
+                    if (entry.kind == CHIRFB_ANNOTATION_LINK_TYPE_INFO ||
+                        entry.kind == CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS ||
+                        entry.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD) {
+                        kept.annotations.Add(entry)
+                    }
+                }
+                row.annotations = ArenaSpan(start: start, len: kept.annotations.size - start)
+                if (!row.IsEmpty()) { target[id] = row }
+            }
+        }
+        wireMetadata = kept
     }
 
     public func ToWirePackage(): ChirArenaWirePackage {
@@ -382,7 +410,14 @@ public class ChirArenaPackage {
     }
 
     // Passes can request a rebuild directly after a batch of edits.
-    public func MarkGlobalUsesDirty(): Unit { globalUsesDirtyFlag.store(true) }
+    public func MarkGlobalUsesDirty(): Unit {
+        synchronized(bodyMutex) {
+            globalUsesDirtyFlag.store(true)
+            // Readers may still own a snapshot of the previous pass.
+            if (!functionUseIndex.isEmpty()) { functionUseIndex = HashMap<FuncId, ArrayList<(FuncId, ExprId)>>() }
+            if (!globalUseIndex.isEmpty()) { globalUseIndex = HashMap<GlobalId, ArrayList<(FuncId, ExprId)>>() }
+        }
+    }
 
     public func EnsureGlobalUses(jobs!: Int64 = 1): Unit {
         if (!UsesNeedRebuild()) { return }

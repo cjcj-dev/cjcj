@@ -92,7 +92,7 @@ class ArenaMonoFunctions {
 
     // Registration finishes before the body workers start. Substitution may intern
     // composite semantic types, so only the completed catalog indexes are shared.
-    init(registry: ArenaMonoFunctions, chunk: UInt64) {
+    init(registry: ArenaMonoFunctions, slot: UInt64) {
         options = registry.options
         policy = InstantiationPolicy(options)
         catalog = registry.catalog
@@ -100,7 +100,7 @@ class ArenaMonoFunctions {
         aliases = registry.aliases
         shells = registry.shells
         byId = registry.byId
-        manager = registry.manager.ForkForBodyLight(chunk)
+        manager = registry.manager.ForkForBodyLight(slot)
     }
 
     func IsAlias(item: MonoItem): Bool { aliases.contains(MonoKey(item.genericDecl, item.subst, snapshot: false)) }

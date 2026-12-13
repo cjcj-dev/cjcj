@@ -1153,8 +1153,27 @@ public open class CustomType <: Type {
     public let def: CustomTypeDef
     private var implementedInterfaceTys: Option<ArrayList<ClassType>> = None
     private var instantiatedMemberTys: Option<ArrayList<Type>> = None
-    private let setSuperInterfaceMtx: Mutex = Mutex()
-    private let setInstMemberTyMtx: Mutex = Mutex()
+    // Calculations may recurse into other types. Only publication uses the
+    // shared lock, the actual computation keeps its independent lock.
+    private static let lockInit = Mutex()
+    private var interfaceLock: Option<Mutex> = None
+    private var memberLock: Option<Mutex> = None
+    private prop setSuperInterfaceMtx: Mutex {
+        get() {
+            synchronized(lockInit) {
+                if (interfaceLock.isNone()) { interfaceLock = Some(Mutex()) }
+                return interfaceLock.getOrThrow()
+            }
+        }
+    }
+    private prop setInstMemberTyMtx: Mutex {
+        get() {
+            synchronized(lockInit) {
+                if (memberLock.isNone()) { memberLock = Some(Mutex()) }
+                return memberLock.getOrThrow()
+            }
+        }
+    }
 
     public init(kind: TypeKind, def: CustomTypeDef, typeArgs: ArrayList<Type>, modal!: ModalInfo = ModalInfo()) {
         super(kind, modal: modal)
@@ -1173,8 +1192,9 @@ public open class CustomType <: Type {
     }
 
     public open func ResetAllInstantiatedType(): Unit {
-        synchronized(setSuperInterfaceMtx) { implementedInterfaceTys = None }
-        synchronized(setInstMemberTyMtx) { instantiatedMemberTys = None }
+        let (interfaces, members) = synchronized(lockInit) { (interfaceLock, memberLock) }
+        if (let Some(lock) <- interfaces) { synchronized(lock) { implementedInterfaceTys = None } }
+        if (let Some(lock) <- members) { synchronized(lock) { instantiatedMemberTys = None } }
     }
 
     public override func GetExtends(): ArrayList<ExtendDef> {

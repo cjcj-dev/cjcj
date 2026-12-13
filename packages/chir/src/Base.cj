@@ -2,6 +2,8 @@ package cjcj::chir
 
 import std.sync.{AtomicInt64, AtomicUInt64, Mutex}
 
+private let attributeLocks = Array<Mutex>(256, { _ => Mutex() })
+
 private class BaseIdAllocator {
     private static let nextId = AtomicInt64(1)
 
@@ -24,7 +26,7 @@ public open class Base <: Hashable & Equatable<Base> {
         if (sharedAttributes) {
             sharedAttrLo = Some(AtomicUInt64(0u64))
             sharedAttrHi = Some(AtomicUInt64(0u64))
-            attributeMutex = Some(Mutex())
+            attributeMutex = Some(attributeLocks[nodeId % attributeLocks.size])
         } else {
             sharedAttrLo = None
             sharedAttrHi = None
@@ -277,9 +279,15 @@ public open class Base <: Hashable & Equatable<Base> {
     }
 
     private func CopyAnnotationsFrom(other: Base): Unit {
-        // When both maps belong to shared values, acquire their locks in node ID order.
-        let first = if (nodeId < other.nodeId) { attributeMutex } else { other.attributeMutex }
-        let second = if (nodeId < other.nodeId) { other.attributeMutex } else { attributeMutex }
+        // Lock stripes in a total order. Two distinct nodes may use the same stripe.
+        let left = nodeId % attributeLocks.size
+        let right = other.nodeId % attributeLocks.size
+        if (left == right && attributeMutex.isSome()) {
+            synchronized(attributeLocks[left]) { CopyAnnotationMap(other) }
+            return
+        }
+        let first = if (left < right) { attributeMutex } else { other.attributeMutex }
+        let second = if (left < right) { other.attributeMutex } else { attributeMutex }
         if (let Some(mutex) <- first) {
             synchronized(mutex) { CopyAnnotationsUnderLock(other, second) }
         } else { CopyAnnotationsUnderLock(other, second) }

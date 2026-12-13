@@ -139,7 +139,7 @@ class ColdDeclarationProjection {
         RemoveOldExtensionLinks()
         ReserveDefinitions()
         for (fn in cold.GetGlobalFunctionsRef()) {
-            for (param in fn.GetGenericTypeParamsRef()) { BindGeneric(param) }
+            for (param in fn.GetGenericTypeParams()) { BindGeneric(param) }
         }
         let retainedFunctions = ReserveFunctions()
         let retainedGlobals = ReserveGlobals()
@@ -630,8 +630,7 @@ class ColdDeclarationProjection {
         fn.SetFuncKind(CHIRFuncKindFromIndex(Int64(row.kind)))
         fn.SetPropLocation(types.DecodeFunctionLocation(row.propLoc))
         fn.SetCFFIWrapper(row.isCFFIWrapper)
-        fn.GetGenericTypeParamsRef().clear()
-        fn.GetGenericTypeParamsRef().add(all: Generics(row.genericParams))
+        fn.ResetGenericTypeParams(Generics(row.genericParams))
         fn.genericDecl = funcs.get(row.genericDecl)
         if (row.sourceSignature != ARENA_INVALID_ID) { fn.SetOverrideSrcFuncType(Sig(row.sourceSignature)) }
         else { fn.ClearOverrideSrcFuncType() }
@@ -663,7 +662,7 @@ class ColdDeclarationProjection {
             }
         }
         // Keep the live declaration values when Run detaches their arena.
-        if (!row.defined && (let Some(body) <- reader) && !values.isEmpty()) {
+        if (arena.wireMetadata.captureWire && !row.defined && (let Some(body) <- reader) && !values.isEmpty()) {
             let stored = declared ?? Array<WireParameter>()
             let metadata = arena.wireMetadata
             metadata.declarationParams[id] = Array<WireParameter>(max(values.size, stored.size), { i =>

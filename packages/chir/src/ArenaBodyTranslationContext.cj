@@ -5,18 +5,14 @@ class ArenaBodyTranslationContext {
     let mono: Option<ArenaMonoFunctions>
     let pool: ArenaLocalInternPool
     let chirType: CHIRType
-    let globals: FaithfulAST2CHIRNodeMap
-    let context: CHIRContext
-    let baseExceptionType: Option<Type>
+    let state: ArenaFunctionValues
 
-    init(types: ChirTypeArena, baseTypes: CHIRType, globals: FaithfulAST2CHIRNodeMap, context: CHIRContext,
-        baseExceptionType: Option<Type>, mono!: Option<ArenaMonoFunctions> = None) {
+    init(types: ChirTypeArena, baseTypes: CHIRType, context: CHIRContext, isComputingAnnos: Bool,
+        mono!: Option<ArenaMonoFunctions> = None) {
+        state = ArenaFunctionValues(isComputingAnnos)
         this.mono = mono
         pool = ArenaLocalInternPool(types)
         builder = CHIRBuilder(context, functionWorker: true)
         chirType = baseTypes.Fork(builder)
-        this.globals = globals
-        this.context = context
-        this.baseExceptionType = baseExceptionType
     }
 }

@@ -966,8 +966,8 @@ public class TypeManager {
     private var validateTypeManagerInterning: Bool = false
     private let unsolvedTyVars: ArrayList<GenericsTy> = ArrayList<GenericsTy>()
     private let tyVarScopes: ArrayList<TyVarScope> = ArrayList<TyVarScope>()
-    private var memberNames = HashMap<Decl, MemberNameIndex>()
-    private var constructorNames = HashMap<Decl, MemberNameIndex>()
+    private let memberNames: HashMap<Decl, MemberNameIndex>
+    private let constructorNames: HashMap<Decl, MemberNameIndex>
     private let declToExtendIndex: HashMap<Int64, DeclExtendsEntry>
     private let tyVarScopeDepth: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
     private let instCtxScopes: ArrayList<InstCtxScope> = ArrayList<InstCtxScope>()
@@ -988,6 +988,8 @@ public class TypeManager {
         declToExtendIndex = HashMap<Int64, DeclExtendsEntry>()
         resolvedImportedDeclsMap = HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
         declToTypeAlias = HashMap<Int64, HashSet<String>>()
+        memberNames = HashMap<Decl, MemberNameIndex>()
+        constructorNames = HashMap<Decl, MemberNameIndex>()
         tyVarScopes.add(TyVarScope())
         validateTypeManagerInterning = validateInterning
         canonicalTypes = CanonicalTypeStore(validateTypeManagerInterning)
@@ -1020,11 +1022,11 @@ public class TypeManager {
         ctypeTy = parent.ctypeTy
         compileTestsOnly = parent.compileTestsOnly
         tyVarScopes.add(TyVarScope())
+        memberNames = if (light) { parent.memberNames } else { HashMap<Decl, MemberNameIndex>() }
+        constructorNames = if (light) { parent.constructorNames } else { HashMap<Decl, MemberNameIndex>() }
         CopyBodyConstraints(parent)
         enumConstructorsFrozen = parent.enumConstructorsFrozen
         if (light) {
-            memberNames = parent.memberNames
-            constructorNames = parent.constructorNames
             return
         }
         for (entry in parent.builtinTyToExtendMap) {

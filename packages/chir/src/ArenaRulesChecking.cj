@@ -50,8 +50,9 @@ public class ArenaRuleHeaders {
             let row = pkg.typeArena.ReadGlobal(id)
             let attrs = (row.attrBits, row.attrHigh)
             globalLocations[index] = extra.loc
-            suppressGlobal[index] = !ArenaHasAttr(attrs, Attribute.PRIVATE) && ArenaHasAttr(attrs, Attribute.CONST) &&
-                !ArenaHasAttr(attrs, Attribute.COMPILER_ADD)
+            suppressGlobal[index] = pkg.GlobalLinkTypeInfo(id) == BasicLinkage.EXTERNAL ||
+                (!ArenaHasAttr(attrs, Attribute.PRIVATE) && ArenaHasAttr(attrs, Attribute.CONST) &&
+                    !ArenaHasAttr(attrs, Attribute.COMPILER_ADD))
             for (j in 0..extra.annotations.len) {
                 let annotation = pkg.wireMetadata.annotations[extra.annotations.start + j]
                 if (!annotation.present) { continue }
@@ -59,10 +60,8 @@ public class ArenaRuleHeaders {
                     let warning = pkg.typeArena.DecodeFunctionLocation(annotation.bits)
                     if (ToRangeIfNotZero(warning)[0]) { globalLocations[index] = annotation.bits }
                 }
-                if ((annotation.kind == CHIRFB_ANNOTATION_SKIP_CHECK &&
-                    annotation.bits == UInt64(SkipKindIndex(SkipKind.SKIP_DCE_WARNING))) ||
-                    (annotation.kind == CHIRFB_ANNOTATION_LINK_TYPE_INFO &&
-                    annotation.bits == UInt64(BasicLinkageToInt(BasicLinkage.EXTERNAL)))) {
+                if (annotation.kind == CHIRFB_ANNOTATION_SKIP_CHECK &&
+                    annotation.bits == UInt64(SkipKindIndex(SkipKind.SKIP_DCE_WARNING))) {
                     suppressGlobal[index] = true
                 }
             }

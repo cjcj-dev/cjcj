@@ -6,9 +6,9 @@ import std.collection.*
 import std.sort.*
 import std.sync.{AtomicInt64, Mutex}
 
-// Most literals have a single Constant user. Stripe their locks by immutable ID
-// instead of allocating a Mutex object for every constant in the package.
-private let literalUserLocks = Array<Mutex>(256, { _ => Mutex() })
+// Independent lock stripes for metadata publication and shared use lists.
+private let declarationLocks = Array<Mutex>(256, { _ => Mutex() })
+private let userLocks = Array<Mutex>(256, { _ => Mutex() })
 
 // Scoped opt-out for fallback body translation where arena.RebuildGlobalUses rebuilds
 // all global/function uses directly from arena bodies.
@@ -34,15 +34,22 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     private var ty: Option<Type>
     private var identifier: String
     private let kind: ValueKind
-    private let users: ArrayList<Expression> = ArrayList<Expression>(0)
-    private let userMutex: Option<Mutex>
+    private var storedUsers: Option<ArrayList<Expression>> = None
+    // Shared writers hold UserListLock. Borrowers have exclusive access.
+    private prop users: ArrayList<Expression> {
+        get() {
+            if (let Some(list) <- storedUsers) { return list }
+            let list = ArrayList<Expression>(0)
+            storedUsers = Some(list)
+            return list
+        }
+    }
     private let isSharedUserList: Bool
     private var userRewrite: Option<UserRewrite> = None
 
     public init(ty: Option<Type>, identifier: String, kind: ValueKind) {
         super(sharedAttributes: kind == ValueKind.KIND_GLOBALVAR || kind == ValueKind.KIND_FUNC)
         let sharedGlobal = kind == ValueKind.KIND_GLOBALVAR || kind == ValueKind.KIND_FUNC
-        userMutex = if (sharedGlobal) { Some(Mutex()) } else { None }
         isSharedUserList = sharedGlobal || kind == ValueKind.KIND_LITERAL
         this.ty = ty
         this.identifier = identifier
@@ -106,10 +113,9 @@ public open class Value <: Base & Hashable & Equatable<Value> {
         return identifier
     }
 
-    // Dedicated per-value mutex (globals only). Literal user lists share stripes.
     @When[test]
     func GetUserMutex(): Option<Mutex> {
-        return userMutex
+        return if (IsGlobal()) { UserListLock() } else { None }
     }
 
     internal func IsSharedUserList(): Bool {
@@ -118,33 +124,33 @@ public open class Value <: Base & Hashable & Equatable<Value> {
 
     private func UserListLock(): Option<Mutex> {
         if (!isSharedUserList) { return None }
-        if (let Some(mutex) <- userMutex) { return Some(mutex) }
-        return Some(literalUserLocks[nodeId % literalUserLocks.size])
+        return Some(userLocks[nodeId % userLocks.size])
     }
 
     public func GetUsers(): ArrayList<Expression> {
         if (let Some(mutex) <- UserListLock()) {
-            synchronized(mutex) { return users.clone() }
+            synchronized(mutex) { return storedUsers?.clone() ?? ArrayList<Expression>(0) }
         }
-        return users.clone()
+        return storedUsers?.clone() ?? ArrayList<Expression>(0)
     }
 
     public func GetUsersCount(): Int64 {
         if (let Some(mutex) <- UserListLock()) {
-            synchronized(mutex) { return users.size }
+            synchronized(mutex) { return storedUsers?.size ?? 0 }
         }
-        return users.size
+        return storedUsers?.size ?? 0
     }
 
     // Borrowed list for callers that own the value or have joined all workers.
     public func GetUsersRef(): ArrayList<Expression> {
+        if (let Some(mutex) <- UserListLock()) { synchronized(mutex) { return users } }
         return users
     }
 
     public func AddUserOnly(expr: Expression): Unit {
         if (isSharedUserList) {
             if (IsSkippingSharedUserTracking()) { return }
-            let mutex = if (let Some(m) <- userMutex) { m } else { literalUserLocks[nodeId % literalUserLocks.size] }
+            let mutex = userLocks[nodeId % userLocks.size]
             synchronized(mutex) { users.add(expr) }
         } else { users.add(expr) }
     }
@@ -164,7 +170,7 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     private func RemoveMatchingUsers(expr: Expression, removeAll: Bool): Unit {
         if (isSharedUserList) {
             if (IsSkippingSharedUserTracking()) { return }
-            let mutex = if (let Some(m) <- userMutex) { m } else { literalUserLocks[nodeId % literalUserLocks.size] }
+            let mutex = userLocks[nodeId % userLocks.size]
             synchronized(mutex) { RemoveMatchingUsersUnderOwner(expr, removeAll) }
         } else { RemoveMatchingUsersUnderOwner(expr, removeAll) }
     }
@@ -211,7 +217,7 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     }
 
     private func OrderNewUsersUnderOwner(prefixSize: Int64, ownerOrder: HashMap<Int64, Int64>): Unit {
-        if (users.size - prefixSize <= 1) { return }
+        if ((storedUsers?.size ?? 0) - prefixSize <= 1) { return }
         let appended = ArrayList<Expression>(users.size - prefixSize)
         for (idx in prefixSize..users.size) { appended.add(users[idx]) }
         let rank = { expr: Expression =>
@@ -230,7 +236,7 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     public func MoveUserToTail(expr: Expression): Unit {
         if (isSharedUserList) {
             if (IsSkippingSharedUserTracking()) { return }
-            let mutex = if (let Some(m) <- userMutex) { m } else { literalUserLocks[nodeId % literalUserLocks.size] }
+            let mutex = userLocks[nodeId % userLocks.size]
             synchronized(mutex) { MoveUserToTailUnderOwner(expr) }
         } else { MoveUserToTailUnderOwner(expr) }
     }
@@ -247,8 +253,8 @@ public open class Value <: Base & Hashable & Equatable<Value> {
 
     public func ClearUsersOnly(): Unit {
         if (let Some(mutex) <- UserListLock()) {
-            synchronized(mutex) { users.clear() }
-        } else { users.clear() }
+            synchronized(mutex) { storedUsers?.clear() }
+        } else { storedUsers?.clear() }
     }
 
     internal func RemoveUsersByIds(deadIds: HashSet<Int64>): Unit {
@@ -395,7 +401,7 @@ public class Parameter <: Value {
     private var ownerFunc: Option<Function> = None
     private var ownerLambda: Option<Lambda> = None
     private var srcCodeIdentifier: String = ""
-    private var annoInfo: AnnoInfo = AnnoInfo()
+    private var annoInfo: Option<AnnoInfo> = None
 
     public init(ty: Type, id: String, ownerFunc: Option<Function>) {
         super(ty, id, ValueKind.KIND_PARAMETER)
@@ -451,17 +457,24 @@ public class Parameter <: Value {
         return None
     }
 
+    func GetAnnoInfoIfPresent(): Option<AnnoInfo> {
+        synchronized(declarationLocks[nodeId % declarationLocks.size]) { return annoInfo }
+    }
+
     public func GetAnnoInfo(): AnnoInfo {
-        return annoInfo
+        synchronized(declarationLocks[nodeId % declarationLocks.size]) {
+            if (annoInfo.isNone()) { annoInfo = Some(AnnoInfo()) }
+            return annoInfo.getOrThrow()
+        }
     }
 
     public func SetAnnoInfo(info: AnnoInfo): Unit {
-        annoInfo = info
+        synchronized(declarationLocks[nodeId % declarationLocks.size]) { annoInfo = Some(info) }
     }
 
     public override func ToString(indent: Int64): String {
         let typeText = if (let Some(valueTy) <- GetType()) { valueTy.ToString() } else { "<none>" }
-        var out = annoInfo.ToString(indent: indent)
+        var out = GetAnnoInfoIfPresent()?.ToString(indent: indent) ?? ""
         if (!out.isEmpty()) {
             out += "\n"
         }
@@ -1161,8 +1174,8 @@ public abstract class GlobalValue <: Value {
     private var rawMangledName: String
     private var packageName: String
     internal var declaredParent: Option<CustomTypeDef> = None
-    private let features: ArrayList<String> = ArrayList<String>()
-    private var annoInfo: AnnoInfo = AnnoInfo()
+    private var storedFeatures: Option<ArrayList<String>> = None
+    private var annoInfo: Option<AnnoInfo> = None
     private var linkage: Linkage = Linkage.EXTERNAL
 
     public init(kind: ValueKind, ty: Option<Type>, identifier: String, srcCodeIdentifier: String,
@@ -1194,27 +1207,28 @@ public abstract class GlobalValue <: Value {
     }
 
     public func GetFeatures(): ArrayList<String> {
-        let out = ArrayList<String>()
-        for (feature in features) {
-            out.add(feature)
-        }
-        return out
+        return storedFeatures?.clone() ?? ArrayList<String>(0)
     }
 
     public func SetFeatures(newFeatures: ArrayList<String>): Unit {
-        features.clear()
+        if (newFeatures.isEmpty()) {
+            storedFeatures = None
+            return
+        }
+        let features = ArrayList<String>(newFeatures.size)
         for (feature in newFeatures) {
-            if (!features.contains(feature)) {
-                features.add(feature)
-            }
+            if (!features.contains(feature)) { features.add(feature) }
         }
         sort(features)
+        storedFeatures = Some(features)
     }
 
     public func AddFeature(feature: String): Unit {
+        let features = storedFeatures ?? ArrayList<String>(1)
         if (!features.contains(feature)) {
             features.add(feature)
             sort(features)
+            storedFeatures = Some(features)
         }
     }
 
@@ -1228,12 +1242,19 @@ public abstract class GlobalValue <: Value {
 
     public func IsSrcCodeImported(): Bool
 
+    func GetAnnoInfoIfPresent(): Option<AnnoInfo> {
+        synchronized(declarationLocks[nodeId % declarationLocks.size]) { return annoInfo }
+    }
+
     public func GetAnnoInfo(): AnnoInfo {
-        return annoInfo
+        synchronized(declarationLocks[nodeId % declarationLocks.size]) {
+            if (annoInfo.isNone()) { annoInfo = Some(AnnoInfo()) }
+            return annoInfo.getOrThrow()
+        }
     }
 
     public func SetAnnoInfo(info: AnnoInfo): Unit {
-        annoInfo = info
+        synchronized(declarationLocks[nodeId % declarationLocks.size]) { annoInfo = Some(info) }
     }
 
     public func SetLinkage(value: Linkage): Unit {
@@ -1267,7 +1288,7 @@ public abstract class GlobalValue <: Value {
         if (let Some(parent) <- declaredParent) {
             result.add("declaredParent: " + parent.GetIdentifier())
         }
-        if (!features.isEmpty()) {
+        if (let Some(features) <- storedFeatures) {
             result.add("features: {" + JoinStrings(features, ", ") + "}")
         }
         return JoinStrings(result, ", ")
@@ -1348,8 +1369,8 @@ public class GlobalVar <: GlobalValue & Hashable & Equatable<GlobalVar> {
 public class Function <: GlobalValue & Hashable & Equatable<Function> {
     private var funcKind: FuncKind = FuncKind.DEFAULT
     private var body: Option<BlockGroup> = None
-    private let params: ArrayList<Parameter> = ArrayList<Parameter>()
-    private let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>()
+    private var params: Option<ArrayList<Parameter>> = None
+    private var storedGenerics: Option<ArrayList<GenericType>> = None
     private var returnValue: Option<LocalVar> = None
     var genericDecl: Option<Function> = None
     private var paramDftValHostParam: Option<Parameter> = None
@@ -1361,11 +1382,9 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
     private var isCFFIWrapper: Bool = false
 
     public init(funcType: FuncType, identifier: String, srcCodeIdentifier: String, rawMangledName: String,
-        packageName: String, genericTypeParams!: ArrayList<GenericType> = ArrayList<GenericType>()) {
+        packageName: String, genericTypeParams!: ArrayList<GenericType> = ArrayList<GenericType>(0)) {
         super(ValueKind.KIND_FUNC, funcType, identifier, srcCodeIdentifier, rawMangledName, packageName)
-        for (param in genericTypeParams) {
-            this.genericTypeParams.add(param)
-        }
+        if (!genericTypeParams.isEmpty()) { storedGenerics = Some(genericTypeParams.clone()) }
     }
 
     public operator func ==(right: Function): Bool {
@@ -1402,19 +1421,27 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
     public func SetGenericDecl(decl: Function): Unit { genericDecl = decl }
 
     public func AddGenericTypeParam(param: GenericType): Unit {
-        genericTypeParams.add(param)
+        GetGenericTypeParamsRef().add(param)
     }
 
     public func GetGenericTypeParams(): ArrayList<GenericType> {
-        let out = ArrayList<GenericType>()
-        for (param in genericTypeParams) {
-            out.add(param)
+        synchronized(declarationLocks[nodeId % declarationLocks.size]) {
+            return storedGenerics?.clone() ?? ArrayList<GenericType>(0)
         }
-        return out
+    }
+
+    func ResetGenericTypeParams(params: ArrayList<GenericType>): Unit {
+        if (params.isEmpty() && storedGenerics.isNone()) { return }
+        let list = GetGenericTypeParamsRef()
+        list.clear()
+        list.add(all: params)
     }
 
     public func GetGenericTypeParamsRef(): ArrayList<GenericType> {
-        return genericTypeParams
+        synchronized(declarationLocks[nodeId % declarationLocks.size]) {
+            if (storedGenerics.isNone()) { storedGenerics = Some(ArrayList<GenericType>(0)) }
+            return storedGenerics.getOrThrow()
+        }
     }
 
     public func SetOriginalLambdaInfo(info: FuncSigInfo): Unit {
@@ -1491,7 +1518,7 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
     public func GetPropLocation(): DebugLocation { return propLocation }
     public func SetPropLocation(loc: DebugLocation): Unit { propLocation = loc }
 
-    public func GetNumOfParams(): Int64 { return params.size }
+    public func GetNumOfParams(): Int64 { return params?.size ?? 0 }
 
     public func GetFuncType(): Option<FuncType> {
         if (let Some(ty) <- GetType()) {
@@ -1555,24 +1582,21 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
     }
 
     public func AddParam(param: Parameter): Unit {
-        params.add(param)
+        if (params.isNone()) { params = Some(ArrayList<Parameter>(1)) }
+        params.getOrThrow().add(param)
         param.SetOwnerFunc(this)
     }
 
     public func RemoveParams(): Unit {
-        params.clear()
+        params = None
     }
 
     public func GetParam(index: Int64): Parameter {
-        return params[index]
+        return params.getOrThrow()[index]
     }
 
     public func GetParams(): ArrayList<Parameter> {
-        let out = ArrayList<Parameter>()
-        for (param in params) {
-            out.add(param)
-        }
-        return out
+        return params?.clone() ?? ArrayList<Parameter>(0)
     }
 
     public func GetReturnValue(): Option<LocalVar> { return returnValue }
@@ -1678,6 +1702,8 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
         if (IsCFFIWrapper()) {
             out += "[CFFIWrapper] "
         }
+        let genericTypeParams = GetGenericTypeParams()
+        let params = GetParams()
         out += "Func " + GetIdentifier() + TypeVecToString("<", genericTypeParams, ">") + "("
         for (param in params) {
             out += "\n" + param.ToString(indent + 1)

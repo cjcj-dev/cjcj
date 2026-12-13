@@ -309,6 +309,7 @@ class ToCHIR {
             UpdateEffectMapToString(arena, effectMap, strEffectMap)
         }
         instance.chirData.getOrThrow().SetArenaPackage(cold.GetName(), arena)
+        arena.ReleaseWireMetadataForCodeGen()
         ReleasePhaseFreeHeap(phase: "post-chir-sync")
         return Some(cold)
     }
@@ -328,6 +329,8 @@ class ToCHIR {
                         case None => None
                     }
                 }),
+                captureWire: options.outputMode == OutputMode.CHIR || options.emitCHIRPhase != CandidateEmitCHIRPhase.NA ||
+                    options.saveTemps || options.NeedDumpCHIR() || !options.pluginPaths.isEmpty(),
                 opts: options, kind: instance.kind, cachedInfo: instance.cachedInfo,
                 chirWFC: options.chirWFC, chirOptOverO2: options.IsCHIROptimizationLevelOverO2(),
                 diag: Some(instance.diag.AsBasicDiagnosticEngine()))
@@ -472,6 +475,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
             dump("UselessFuncElimination")
         }
     }
+    if (inline && optimize) { arena.CompactBodies(jobs) }
     let loads = options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_LOAD)
     let getOrThrow = options.enableChirRGetOrThrowE || optimize
     let splitLoads = loads && getOrThrow && options.NeedDumpCHIRToFile()

@@ -39,25 +39,35 @@ func ArenaSetFunctionLinkage(pkg: ChirArenaPackage, id: FuncId, value: UInt8): U
     var row = types.ReadFunction(id)
     row.linkage = value
     types.SetFunction(id, row)
-    ArenaSetFunctionAnnotation(pkg, id, ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(value)))
-}
-
-private func ArenaSetFunctionAnnotation(pkg: ChirArenaPackage, id: FuncId, replacement: ArenaAnnotationSlot): Unit {
     let metadata = pkg.wireMetadata
-    metadata.funcs[id] = ArenaSetDeclarationAnnotation(metadata, metadata.funcs.get(id) ?? WireDeclExtra(), replacement)
+    var extra = metadata.funcs.get(id) ?? WireDeclExtra()
+    extra.annotations = ArenaUpdateAnnotations(metadata, extra.annotations,
+        [ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(value))])
+    metadata.funcs[id] = extra
 }
 
-private func ArenaSetDeclarationAnnotation(metadata: WireMetadata, previous: WireDeclExtra,
-    replacement: ArenaAnnotationSlot): WireDeclExtra {
-    var extra = previous
-    let annotations = ArrayList<ArenaAnnotationSlot>()
-    for (i in 0..extra.annotations.len) {
-        let annotation = metadata.annotations[extra.annotations.start + i]
-        if (annotation.kind != replacement.kind) { annotations.add(annotation) }
+// Publish a single span for the entire declaration. Existing spans can be
+// shared by aliases, so only append when the completed sequence changes.
+private func ArenaUpdateAnnotations(metadata: WireMetadata, previous: ArenaSpan,
+    replacements: Array<ArenaAnnotationSlot>): ArenaSpan {
+    if (replacements.isEmpty()) { return previous }
+    if (previous.len == 0) { return metadata.annotations.Append(replacements) }
+    let merged = ArrayList<ArenaAnnotationSlot>(Int64(previous.len) + replacements.size)
+    for (i in 0..previous.len) {
+        let entry = metadata.annotations[previous.start + i]
+        if (!replacements.any({ a => a.kind == entry.kind })) { merged.add(entry) }
     }
-    annotations.add(replacement)
-    extra.annotations = metadata.annotations.Append(annotations.toArray())
-    return extra
+    merged.add(all: replacements)
+    if (merged.size == Int64(previous.len)) {
+        var same = true
+        for (i in 0..previous.len) {
+            let a = metadata.annotations[previous.start + i]
+            let b = merged[Int64(i)]
+            if (a.kind != b.kind || a.bits != b.bits || a.present != b.present) { same = false; break }
+        }
+        if (same) { return previous }
+    }
+    return metadata.annotations.Append(merged.toArray())
 }
 
 // The generic arena importer leaves declaration-only CHIR metadata on the
@@ -235,7 +245,7 @@ private func ArenaCaptureFunctionMetadata(pkg: ChirArenaPackage, functions: Arra
         }
     }
     for ((id, features) in featuresById) {
-        var extra = metadata.funcs[id]
+        var extra = metadata.funcs.get(id) ?? WireDeclExtra()
         extra.features = types.StoreDeclarationIds(features.toArray())
         metadata.funcs[id] = extra
     }
@@ -244,25 +254,34 @@ private func ArenaCaptureFunctionMetadata(pkg: ChirArenaPackage, functions: Arra
 private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: FuncId): Unit {
     let types = pkg.typeArena
     let metadata = pkg.wireMetadata
-    if (!types.ReadFunction(id).defined && !pkg.HasBody(id)) {
+    var row = types.ReadFunction(id)
+    // An explicit empty list suppresses signature-based parameter synthesis.
+    if (metadata.captureWire && !row.defined && !pkg.HasBody(id)) {
         metadata.declarationParams[id] = Array<WireParameter>(fn.GetNumOfParams(), { i =>
             WireParameter(types, fn.GetParam(i), metadata)
         })
     }
-    ArenaSetFunctionLinkage(pkg, id, UInt8(BasicLinkageIndex(fn.GetLinkTypeInfo())))
-    ArenaSetFunctionAnnotation(pkg, id,
-        ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(fn.GetSkipCheck()))))
+    row.linkage = UInt8(BasicLinkageIndex(fn.GetLinkTypeInfo()))
+    types.SetFunction(id, row)
+    var extra = metadata.funcs.get(id) ?? WireDeclExtra()
+    let entries = ArrayList<ArenaAnnotationSlot>(0)
+    // CFFI wrappers consult declaration linkage before operand linkage.
+    let preserve = metadata.captureWire || extra.annotations.len != 0
+    if (preserve || (row.signature != ARENA_INVALID_ID && (types.ReadType(row.signature).flags & 2) != 0)) {
+        entries.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(row.linkage)))
+    }
+    let skip = SkipKindIndex(fn.GetSkipCheck())
+    if (preserve || skip != 0) { entries.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(skip))) }
     if (let Some(raw) <- fn.GetWrappedRawMethod()) {
         let rawId = pkg.FindFunctionId(raw) ?? types.BoundFunction(raw) ?? types.ImportFunctionDecl(raw)
-        ArenaSetFunctionAnnotation(pkg, id,
-            ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(rawId)))
+        entries.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(rawId)))
     }
     let warning = fn.GetDebugLocationInfoForWarning()
     if (ToRangeIfNotZero(warning)[0]) {
-        ArenaSetFunctionAnnotation(pkg, id, ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
+        entries.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
             types.EncodeFunctionLocation(warning)))
     }
-    var extra = metadata.funcs[id]
+    extra.annotations = ArenaUpdateAnnotations(metadata, extra.annotations, entries.toArray())
     extra.loc = types.EncodeFunctionLocation(fn.GetDebugLocation())
     extra.localCounter = fn.localId
     extra.blockCounter = fn.blockId
@@ -272,13 +291,13 @@ private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: Fu
         extra.originalName = types.strings.Intern(info.funcName)
         extra.originalGenerics = types.StoreDeclarationIds(info.genericTypeParams.toArray().map({ t => types.ImportType(t) }))
     }
-    metadata.funcs[id] = extra
+    if (!extra.IsEmpty()) { metadata.funcs[id] = extra }
 }
 
 private func ArenaCaptureFunctionHost(pkg: ChirArenaPackage, fn: Function, id: FuncId,
     ids: HashMap<Int64, FuncId>): Unit {
     let types = pkg.typeArena
-    var extra = pkg.wireMetadata.funcs[id]
+    var extra = pkg.wireMetadata.funcs.get(id) ?? WireDeclExtra()
     if (extra.hostFunc == ARENA_INVALID_ID && (let Some(host) <- fn.GetParamDftValHostFunc()) &&
         (let Some(param) <- fn.GetParamDftValHostParam())) {
         let hostId = ids.get(host.nodeId) ?? pkg.FindFunctionId(host) ?? types.PreparedFunction(host)
@@ -303,7 +322,8 @@ private func ArenaCaptureFunctionHost(pkg: ChirArenaPackage, fn: Function, id: F
 private func ArenaCaptureAnno(pkg: ChirArenaPackage, extra: WireDeclExtra, info: AnnoInfo): WireDeclExtra {
     let types = pkg.typeArena
     var row = extra
-    row.factory = types.strings.Intern(info.GetAnnoFactoryFuncMangledName())
+    let name = info.GetAnnoFactoryFuncMangledName()
+    row.factory = if (name == "none") { ARENA_INVALID_ID } else { types.strings.Intern(name) }
     row.instances = pkg.wireMetadata.instances.Append(info.GetCustomAnnoInstances().toArray().map({ anno =>
         var instance = WireAnnoInstance()
         instance.name = types.strings.Intern(anno.GetAnnoClassName())
@@ -330,30 +350,36 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
                 types.ImportGlobal(global)
             }))
         }
-        metadata.defs[id] = extra
+        if (!extra.IsEmpty()) { metadata.defs[id] = extra }
         let members = def.GetDirectInstanceVars()
         for (i in 0..members.size) {
             let member = types.DeclarationIdAt(row.members, UInt32(i))
             var extra = metadata.members.get(member) ?? WireDeclExtra()
             extra.loc = types.EncodeFunctionLocation(members[i].loc)
             if (let Some(info) <- members[i].GetAnnoInfoIfPresent()) { extra = ArenaCaptureAnno(pkg, extra, info) }
-            metadata.members[member] = extra
+            if (!extra.IsEmpty()) { metadata.members[member] = extra }
         }
     }
     for (global in declarations.GetGlobalVarsRef()) {
         let id = types.PreparedGlobal(global)
-        var extra = ArenaCaptureAnno(pkg, metadata.globals.get(id) ?? WireDeclExtra(), global.GetAnnoInfo())
+        var extra = metadata.globals.get(id) ?? WireDeclExtra()
+        if (let Some(info) <- global.GetAnnoInfoIfPresent()) { extra = ArenaCaptureAnno(pkg, extra, info) }
         extra.loc = types.EncodeFunctionLocation(global.GetDebugLocation())
         extra.features = types.StoreDeclarationIds(global.GetFeatures().toArray().map(types.strings.Intern))
-        for (annotation in [
-            ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
-                types.EncodeFunctionLocation(global.GetDebugLocationInfoForWarning())),
-            ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(global.GetSkipCheck()))),
-            ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(BasicLinkageIndex(global.GetLinkTypeInfo())))
-        ]) {
-            extra = ArenaSetDeclarationAnnotation(metadata, extra, annotation)
+        let entries = ArrayList<ArenaAnnotationSlot>(0)
+        let warning = types.EncodeFunctionLocation(global.GetDebugLocationInfoForWarning())
+        let skip = SkipKindIndex(global.GetSkipCheck())
+        let link = UInt8(BasicLinkageIndex(global.GetLinkTypeInfo()))
+        let preserve = metadata.captureWire || extra.annotations.len != 0
+        if (preserve || warning != 0) {
+            entries.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, warning))
         }
-        metadata.globals[id] = extra
+        if (preserve || skip != 0) { entries.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(skip))) }
+        if (preserve || link != types.ReadGlobal(id).linkage) {
+            entries.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(link)))
+        }
+        extra.annotations = ArenaUpdateAnnotations(metadata, extra.annotations, entries.toArray())
+        if (!extra.IsEmpty()) { metadata.globals[id] = extra }
     }
     ArenaCaptureFunctionAnnotations(pkg, functions)
 }
@@ -362,18 +388,23 @@ private func ArenaCaptureFunctionAnnotations(pkg: ChirArenaPackage, functions: A
     let types = pkg.typeArena
     let metadata = pkg.wireMetadata
     for ((fn, id) in functions) {
-        metadata.funcs[id] = ArenaCaptureAnno(pkg, metadata.funcs.get(id) ?? WireDeclExtra(), fn.GetAnnoInfo())
-        let params = fn.GetParams()
+        if (let Some(info) <- fn.GetAnnoInfoIfPresent()) {
+            let extra = ArenaCaptureAnno(pkg, metadata.funcs.get(id) ?? WireDeclExtra(), info)
+            if (!extra.IsEmpty()) { metadata.funcs[id] = extra }
+        }
         let body = pkg.GetBody(id)
         let defaults = types.ReadFunction(id).defaultHelpers
         var slot = 0u32
-        for (i in 0..params.size) {
+        for (i in 0..fn.GetNumOfParams()) {
             let param = if ((let Some(fnBody) <- body) && fnBody.RootGroup() != ARENA_INVALID_ID) {
                 let root = fnBody.ReadGroup(fnBody.RootGroup())
                 fnBody.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), UInt32(i))
             } else { (UInt32(ARENA_PARAMETER) << 29) | slot }
             let key = (UInt64(id) << 32) | UInt64(param)
-            metadata.params[key] = ArenaCaptureAnno(pkg, metadata.params.get(key) ?? WireDeclExtra(), params[i].GetAnnoInfo())
+            if (let Some(info) <- fn.GetParam(i).GetAnnoInfoIfPresent()) {
+                let extra = ArenaCaptureAnno(pkg, metadata.params.get(key) ?? WireDeclExtra(), info)
+                if (!extra.IsEmpty()) { metadata.params[key] = extra }
+            }
             slot += ArenaDeclarationParamWidth(types, defaults, UInt32(i))
         }
     }
@@ -519,7 +550,7 @@ public class ArenaReplaceSrcCodeImportedVal {
             var slot = 0u32
             for (i in 0..span.len) {
                 let param = body.IdAt(span, i)
-                params.add(WireParameter(types, body, param, pkg.wireMetadata))
+                if (pkg.wireMetadata.captureWire) { params.add(WireParameter(types, body, param, pkg.wireMetadata)) }
                 let old = prefix | UInt64(param)
                 let replacement = (UInt32(ARENA_PARAMETER) << 29) | slot
                 detachedParams[old] = replacement
@@ -528,7 +559,7 @@ public class ArenaReplaceSrcCodeImportedVal {
                 // WireDeclaration allocates a helper value immediately after its parameter.
                 slot += if (helper == ARENA_INVALID_ID) { 1u32 } else { 2u32 }
             }
-            pkg.wireMetadata.declarationParams[id] = params.toArray()
+            if (pkg.wireMetadata.captureWire) { pkg.wireMetadata.declarationParams[id] = params.toArray() }
             fn.defaultHelpers = types.StoreDeclarationIds(helpers)
             pkg.DetachBody(id)
             fn.defined = false

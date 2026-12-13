@@ -814,7 +814,7 @@ public class ChirTypeArena <: ChirTypeReader {
         row.propLoc = functionLocations.Encode(fn.GetPropLocation())
         if (let Some(owner) <- fn.GetParentCustomTypeDef()) { row.owner = ImportDefinitionLocked(owner) }
         if (let Some(decl) <- fn.GetGenericDecl()) { row.genericDecl = ImportFunctionDeclLocked(decl) }
-        row.genericParams = ImportGenericParams(fn.GetGenericTypeParamsRef())
+        row.genericParams = ImportGenericParams(fn.GetGenericTypeParams())
         let params = fn.GetParams()
         row.defaultHelpers = declIds.Append(Array<FuncId>(params.size, { i => ImportDefaultHelper(params[i]) }))
         funcs[id] = row

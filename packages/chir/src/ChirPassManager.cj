@@ -68,6 +68,7 @@ public class ChirPassManager {
             if (!ArenaRulesChecking(diag).RunOnPackage(arena, jobs, options: options)) {
                 return None
             }
+            arena.maybeUnreachable.clear()
             ArenaClearUnreachableMarkBlock(arena, jobs)
             if (mergeBlocks) { small.RunMergeBlocks() }
             ArenaNothingTypeExprElimination(arena, jobs)
@@ -76,7 +77,10 @@ public class ChirPassManager {
             small.RunRemoveUnreachableBlocks(pointerBits: pointerBits)
             if (mergeBlocks) { small.RunMergeBlocks() }
             if (eliminateFunctions) { small.RunUselessFuncElimination(compileExecutable: options.CompileExecutable()) }
-            if (optimize) { small.RunDeadCodeElimination() }
+            if (optimize) {
+                small.RunDeadCodeElimination()
+                arena.CompactBodies(jobs)
+            }
             ArenaRunConstantPropagation(arena, jobs, opts: options)
         }
         dump("RulesChecking")
@@ -124,6 +128,7 @@ public class ChirPassManager {
         ArenaEraseDebugExpr().RunOnPackage(arena, jobs: jobs)
         dump("EraseUselessDebugExpr")
         ArenaCFFIFuncWrapper().RunOnPackage(arena, jobs: jobs)
+        if (optimize) { arena.CompactBodies(jobs) }
         dump("CFFIFuncWrapper")
         return true
     }

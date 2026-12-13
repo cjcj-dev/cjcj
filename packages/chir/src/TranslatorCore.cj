@@ -259,6 +259,15 @@ class ArenaFunctionValues {
     let isComputingAnnos: Bool
 
     init(isComputingAnnos: Bool) { this.isComputingAnnos = isComputingAnnos }
+
+    func Reset(): Unit {
+        globals.clear()
+        localInstances.clear()
+        nextLambda = 0
+        rootParams.clear()
+        localGenerics.clear()
+        typesByValue.clear()
+    }
 }
 
 class Translator {

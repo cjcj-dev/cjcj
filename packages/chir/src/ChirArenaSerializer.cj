@@ -60,6 +60,13 @@ struct WireDeclExtra {
     var hostParam: ValId = ARENA_INVALID_ID
     var annotationTargets = ArenaSpan()
     var annotationFlag = false
+
+    func IsEmpty(): Bool {
+        loc == 0 && factory == ARENA_INVALID_ID && instances.len == 0 && features.len == 0 &&
+            annotations.len == 0 && localCounter == 0 && blockCounter == 0 && groupCounter == 0 &&
+            originalName == ARENA_INVALID_ID && originalSig == ARENA_INVALID_ID && originalGenerics.len == 0 &&
+            hostFunc == ARENA_INVALID_ID && hostParam == ARENA_INVALID_ID && annotationTargets.len == 0 && !annotationFlag
+    }
 }
 
 struct WireAnnoInstance {
@@ -112,6 +119,9 @@ struct WireParameter {
 }
 
 class WireMetadata {
+    // Public import/export APIs preserve the entire CR01 directory. The frontend
+    // can omit declaration snapshots when it only projects CodeGen handles.
+    var captureWire = true
     let funcs = HashMap<FuncId, WireDeclExtra>()
     let globals = HashMap<GlobalId, WireDeclExtra>()
     let defs = HashMap<DefId, WireDeclExtra>()

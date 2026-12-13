@@ -573,6 +573,97 @@ class ChirArenaCoreTest {
     }
 
     @TestCase
+    func sparseValueMetadataDropsZerosAndKeepsNumberedNames(): Unit {
+        let types = ChirTypeArena()
+        let f = CoreBody(types)
+        let body = f.arena
+        let pool = ArenaLocalInternPool(types)
+        let ctx = CHIRContext()
+        let b = ArenaBodyBuilder(body, types, pool, ctx, names: ArenaBodyNames(types))
+        let loc = b.Encode(DebugLocation("test.cj", 3u32, Position(1, 2), Position(1, 3)))
+        let local = b.CreateLocalVar(ctx.GetInt64Ty()).id
+        let ty = body.ReadValue(local).typeId
+        let named = body.ValueNames(local)[0]
+        body.SetValueMetadata(local, ty, 0, 0, name: named, loc: loc)
+        let block = b.CreateBlock(f.group)
+        for (_ in 0..32) { b.CreateLocalVar(ctx.GetInt64Ty()) }
+        body.PatchProvisionalIds(pool.CommitTo(types))
+        @Expect(body.SparseMetadataCounts()[0], 0)
+        @Expect(body.SparseMetadataCounts()[1], 1)
+        @Expect(types.ReadString(body.ValueNames(local)[0]), "%0")
+        @Expect(types.ReadString(body.ValueNames(body.ReadBlock(block).value)[0]), "#1")
+        let committed = body.ReadValue(local).typeId
+        body.SetValueMetadata(local, committed, 0, 0, name: named)
+        @Expect(body.SparseMetadataCounts()[0], 0)
+        @Expect(body.SparseMetadataCounts()[1], 0)
+        body.SetValueMetadata(local, committed, 0, 0, name: named, sourceName: types.strings.Intern("alias"), loc: loc)
+        @Expect(body.SparseMetadataCounts()[0], 1)
+        @Expect(body.SparseMetadataCounts()[1], 1)
+        body.RemoveExpr(body.AppendExpr(f.entry, ExprKind.GET_EXCEPTION, [], result: local))
+        @Expect(body.SparseMetadataCounts()[0], 0)
+        @Expect(body.SparseMetadataCounts()[1], 0)
+    }
+
+    @TestCase
+    func compactPreservesOrderedUsesAndEditableSpans(): Unit {
+        let types = ChirTypeArena()
+        let f = CoreBody(types)
+        let body = f.arena
+        let ty = types.ImportType(CHIRContext().GetInt64Ty())
+        let dead = body.CreateBlock(f.group)
+        let target = body.CreateBlock(f.group)
+        body.RemoveBlock(dead)
+        body.RemoveGroup(body.CreateGroup())
+        let old = body.CreateValue(ARENA_LOCAL, ty)
+        body.RemoveExpr(body.AppendExpr(f.entry, ExprKind.GET_EXCEPTION, [], result: old))
+        let param = body.CreateValue(ARENA_PARAMETER, ty, meta: 0)
+        body.SetGroupParameters(f.group, [param])
+        let result = body.CreateValue(ARENA_LOCAL, ty)
+        body.AppendExpr(f.entry, ExprKind.TUPLE, [param, param, param, param], result: result)
+        body.AppendExpr(f.entry, ExprKind.GOTO, [body.ReadBlock(target).value])
+        body.SetCatchTypes(target, [ty])
+        body.AppendExpr(target, ExprKind.EXIT, [result])
+        ChirArenaVerifier.Verify(body)
+        @Assert(body.Compact())
+        @Expect(body.BlockCount(), 2u32)
+        @Expect(body.GroupCount(), 1u32)
+        @Expect(body.ExprCount(), 3u32)
+        @Expect(body.Predecessor(1, 0), 0u32)
+        @Expect(body.IdAt(body.CatchTypes(1), 0), ty)
+        let value = body.Operand(0, 3)
+        @Expect(body.ReadValue(value).userLen, 4u32)
+        @Expect(body.User(value, 3), 0u32)
+        let added = body.CreateBlock(0)
+        body.AppendExpr(added, ExprKind.GOTO, [body.ReadBlock(1).value])
+        body.AppendGroupParameter(0, body.CreateValue(ARENA_PARAMETER, ty, meta: 1))
+        body.InsertBefore(1, ExprKind.TUPLE, [value, value])
+        ChirArenaVerifier.Verify(body)
+        @Expect(body.ReadValue(value).userLen, 6u32)
+        @Expect(body.Predecessor(1, 1), added)
+        body.CreateGroup()
+        @Expect(VerificationFails({ => ChirArenaVerifier.Verify(body) }))
+    }
+
+    @TestCase
+    func compactReclaimsAbandonedPayloadsAndRejectsInvalidMutation(): Unit {
+        let f = CoreBody(ChirTypeArena())
+        let body = f.arena
+        let value = body.CreateValue(ARENA_LOCAL, ARENA_INVALID_ID)
+        let expr = body.AppendExpr(f.entry, ExprKind.FIELD, [value], payload: [1u64])
+        for (i in 0..32) { body.SetExprPayload(expr, [UInt64(i)]) }
+        body.AppendExpr(f.entry, ExprKind.EXIT, [])
+        @Assert(body.Compact())
+        @Expect(body.WordAt(body.Payload(0), 0), 31u64)
+        @Expect(!body.Compact())
+        body.SetExprPayload(0, [])
+        let epoch = body.MutationEpoch()
+        @Expect(!ArgumentError({ => body.Compact(); () }).isEmpty())
+        @Expect(body.MutationEpoch(), epoch)
+        body.SetExprPayload(0, [42u64])
+        ChirArenaVerifier.Verify(body)
+    }
+
+    @TestCase
     func freezeVerifyTrueStillVerifiesPreviouslyFrozenInvalidArena(): Unit {
         let variable = "CJCJ_CHIR_ARENA_VERIFY"
         let previous = getVariable(variable)

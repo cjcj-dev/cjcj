@@ -101,8 +101,7 @@ foreign {
     func CJSelfhostStrtoldToFloat32(value: CString): Float64
 }
 
-// Each source-order chunk owns one intern pool. Its size also fixes the
-// sequence of provisional IDs independently of the number of scheduled jobs.
+// Stable semantic type namespaces are independent of the number of workers.
 let ARENA_A2C_DIRECT_BATCH: Int64 = 4
 
 // End of the window that starts at `lo`; a non-positive batch still advances.

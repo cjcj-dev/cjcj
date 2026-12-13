@@ -362,6 +362,53 @@ class ArenaAST2CHIRTest {
     }
 
     @TestCase
+    func reusedBodyContextsPreserveWireAndTextAcrossUnevenRanges(): Unit {
+        let build = { jobs: Int64 =>
+            let f = ArenaASTFixture()
+            let leaf = f.Add("leaf", [f.Integer(7)], f.intTy)
+            for (i in 0..79) {
+                let call = f.Call(leaf, f.intTy, [])
+                f.Add("body${i}", [f.Binary(TokenKind.ADD, call, f.Integer(i % 11))], f.intTy)
+            }
+            f.Add("tail", [f.Integer(42)], f.intTy)
+            let (arena, _, _) = f.Arena(workers: jobs)
+            (ArenaASTBytes(arena), ChirArenaPrinter.PrintPackage(arena.ToWirePackage()))
+        }
+        let (wire, text) = build(1)
+        let (parallelWire, parallelText) = build(8)
+        @Expect(wire == parallelWire)
+        @Expect(text, parallelText)
+    }
+
+    @TestCase
+    func compactArithmeticPreservesExecutionAndNames(): Unit {
+        let f = ArenaASTFixture()
+        f.Add("product", [f.Binary(TokenKind.MUL, f.Integer(6), f.Integer(7))], f.intTy)
+        let (arena, _, _) = f.Arena()
+        let body = ArenaASTBody(arena, "product")
+        let text = ChirArenaPrinter.PrintPackage(arena.ToWirePackage())
+        let bytes = ArenaASTBytes(arena)
+        @Expect(text.contains("%0"))
+        @Expect(text.contains("#0"))
+        let count = body.ValueCount()
+        body.Unfreeze()
+        let root = body.RootGroup()
+        let entry = body.ReadGroup(root).entry
+        let term = body.ReadBlock(entry).lastExpr
+        for (_ in 0..body.ExprCount()) {
+            let tmp = body.CreateValue(ARENA_LOCAL, ARENA_INVALID_ID)
+            let unused = body.InsertBefore(term, ExprKind.GET_EXCEPTION, [], result: tmp)
+            body.RemoveExpr(unused)
+        }
+        @Assert(body.Compact())
+        @Expect(body.ValueCount(), count)
+        ChirArenaVerifier.Verify(body)
+        @Expect(ChirArenaPrinter.PrintPackage(arena.ToWirePackage()), text)
+        @Expect(ArenaASTBytes(arena) == bytes)
+        @Expect(ArenaASTExecute(f, arena, "product"), 42)
+    }
+
+    @TestCase
     func arithmeticProducesEquivalentBCHIR(): Unit {
         let f = ArenaASTFixture()
         let product = f.Binary(TokenKind.MUL, f.Integer(6), f.Integer(7))

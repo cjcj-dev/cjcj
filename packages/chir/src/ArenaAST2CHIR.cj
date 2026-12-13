@@ -901,6 +901,7 @@ public class ArenaAST2CHIR {
     private let annotationTargets = ArrayList<(GlobalVar, AstExpr)>()
     let classDeclWithAnnotation: ArrayList<(AstClassDecl, ClassDef)> = ArrayList<(AstClassDecl, ClassDef)>()
     private let isComputingAnnos: Bool
+    private let captureWire: Bool
 
     public init(builder: CHIRBuilder, chirType: CHIRType, sourceManager: BasicSourceManager,
         importedPkgs!: ArrayList<AstPackage> = ArrayList<AstPackage>(),
@@ -912,7 +913,8 @@ public class ArenaAST2CHIR {
         cachedInfo!: CompilationCache = CompilationCache(),
         chirWFC!: Bool = false, chirOptOverO2!: Bool = false,
         diag!: Option<BasicDiagnosticEngine> = None, isComputingAnnos!: Bool = false,
-        monoTypeManager!: Option<TypeManager> = None) {
+        captureWire!: Bool = true, monoTypeManager!: Option<TypeManager> = None) {
+        this.captureWire = captureWire
         this.monoTypeManager = monoTypeManager
         this.builder = builder
         this.chirType = chirType
@@ -1068,6 +1070,7 @@ public class ArenaAST2CHIR {
                 }
             }
             FillArenaMetadata(arena)
+            arena.wireMetadata.captureWire = captureWire
             CaptureArenaDeclarationMetadata(arena, cold)
         }
         if (opts.enableTimer) {
@@ -2160,41 +2163,47 @@ public class ArenaAST2CHIR {
             }
         }
         if (itemCount == 0) { return }
-        // Chunk boundaries are independent of the scheduling width. Each pool
-        // therefore sees exactly the same sequence of interning requests.
+        // Each slot owns a contiguous range. Committing slots in order preserves
+        // the first occurrence of each string, type and constant across widths.
         let chunkSize = ARENA_A2C_DIRECT_BATCH
         let chunkCount = (itemCount + chunkSize - 1) / chunkSize
+        let slots = min(max(1, workerCount), chunkCount)
+        let ranges = Array<Int64>(slots + 1, { i => i * chunkCount / slots })
         let baseExceptionType = ResolveBaseExceptionObjectType()
         let packageInit = CurrentPackage().GetPackageInitFunc()
         let names = ArenaBodyNames(arena.typeArena)
         let bodyMethods = BodyMethodIndex(CurrentPackage())
-        let chunks = Array<ArenaBodyTranslationContext>(chunkCount, { chunk =>
-            let ctx = ArenaBodyTranslationContext(arena.typeArena, chirType, globalCache, builder.context, baseExceptionType,
-                mono: mono.map({ registry => ArenaMonoFunctions(registry, UInt64(chunk)) }))
+        let contexts = Array<ArenaBodyTranslationContext>(slots, { slot =>
+            let ctx = ArenaBodyTranslationContext(arena.typeArena, chirType, builder.context, isComputingAnnos,
+                mono: mono.map({ registry => ArenaMonoFunctions(registry, UInt64(slot)) }))
             ctx.builder.bodyMethods = bodyMethods
             ctx
         })
         let output = Array<Option<ArenaBodyBuilder>>(itemCount, repeat: None)
-        let errors = Array<Option<Exception>>(chunkCount, repeat: None)
+        let errors = Array<Option<Exception>>(slots, repeat: None)
         builder.context.MergeTypes()
         arena.typeArena.WithReadOnlyTypes({ =>
             builder.context.WithFunctionWorkers({ =>
-                ArenaRunSlotWorkers(chunkCount, workerCount, { _ =>
-                    { chunk: Int64 =>
-                        let start = chunk * chunkSize
-                        let ctx = chunks[chunk]
+                ArenaRunSlotWorkers(slots, slots, { _ =>
+                    { slot: Int64 =>
+                        let ctx = contexts[slot]
                         try {
-                            for (i in start..ArenaDirectBatchEnd(start, itemCount, chunkSize)) {
-                                let (decl, fn, subst) = items[i]
-                                let body = ChirFuncArena(arena.typeArena, functionId: ctx.pool.LookupFunction(fn))
-                                let emit = ArenaBodyBuilder(body, arena.typeArena, ctx.pool, builder.context, names: names)
-                                let translator = Translator(ctx.builder, ctx.chirType, globalCache, emit, fn, opts,
-                                    localConstVars, localConstFuncs, clonesOf, overrideSrcFuncResolver, packageInit,
-                                    baseExceptionType, ArenaFunctionValues(isComputingAnnos), ctx.mono, subst)
-                                if (translator.Lower(decl)) { output[i] = emit }
+                            for (chunk in ranges[slot]..ranges[slot + 1]) {
+                                ctx.mono?.manager.BeginBodySlot(chunk)
+                                let start = chunk * chunkSize
+                                for (i in start..ArenaDirectBatchEnd(start, itemCount, chunkSize)) {
+                                    ctx.state.Reset()
+                                    let (decl, fn, subst) = items[i]
+                                    let body = ChirFuncArena(arena.typeArena, functionId: ctx.pool.LookupFunction(fn))
+                                    let emit = ArenaBodyBuilder(body, arena.typeArena, ctx.pool, builder.context, names: names)
+                                    let translator = Translator(ctx.builder, ctx.chirType, globalCache, emit, fn, opts,
+                                        localConstVars, localConstFuncs, clonesOf, overrideSrcFuncResolver, packageInit,
+                                        baseExceptionType, ctx.state, ctx.mono, subst)
+                                    if (translator.Lower(decl)) { output[i] = emit }
+                                }
                             }
                         } catch (e: Exception) {
-                            errors[chunk] = Some(e)
+                            errors[slot] = Some(e)
                         }
                     }
                 })
@@ -2207,15 +2216,18 @@ public class ArenaAST2CHIR {
                 throw failure
             }
         }
-        for (chunk in chunks) { chirType.MergeFrom(chunk.chirType) }
+        for (ctx in contexts) { chirType.MergeFrom(ctx.chirType) }
         builder.context.MergeTypes()
-        let remaps = Array<ProvisionalIdMaps>(chunkCount, { i => chunks[i].pool.CommitTo(arena.typeArena) })
+        let remaps = contexts.map({ ctx => ctx.pool.CommitTo(arena.typeArena) })
+        var slot = 0i64
         for (i in 0..itemCount) {
             if (let Some(emit) <- output[i]) {
+                output[i] = None
                 let body = emit.body
                 let id = body.FunctionId()
                 let (_, shell, _) = items[i]
-                body.PatchProvisionalIds(remaps[i / chunkSize])
+                while (i / chunkSize >= ranges[slot + 1]) { slot++ }
+                body.PatchProvisionalIds(remaps[slot])
                 for ((block, term) in emit.maybeUnreachable) {
                     arena.maybeUnreachable[(UInt64(id) << 32) | UInt64(block)] = term
                 }

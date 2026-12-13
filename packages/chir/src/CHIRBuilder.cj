@@ -3,20 +3,25 @@ package cjcj::chir
 import std.collection.*
 import cjcj::utils.{CJC_ASSERT, OverflowStrategy}
 
+private class DeclarationAllocations {
+    let structs = ArrayList<StructDef>()
+    let classes = ArrayList<ClassDef>()
+    let enums = ArrayList<EnumDef>()
+    let extendsList = ArrayList<ExtendDef>()
+}
+
 public class CHIRBuilder {
     // Pass workers use the shared type interner. The context denies mutable
     // package access for the duration of their callbacks.
     public let context: CHIRContext
     var bodyMethods: Option<BodyMethodIndex> = None
     private let functionWorker: Bool
-    private var allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
-    private var allocatedClasses: ArrayList<ClassDef> = ArrayList<ClassDef>()
-    private var allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
-    private var allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
+    private var allocations: Option<DeclarationAllocations>
 
     public init(context: CHIRContext, functionWorker!: Bool = false) {
         this.context = context
         this.functionWorker = functionWorker
+        allocations = if (functionWorker) { None } else { Some(DeclarationAllocations()) }
     }
 
     private func RequirePackageOwner(): Unit {
@@ -46,7 +51,7 @@ public class CHIRBuilder {
     public func CreateStructDef(packageName: String, identifier: String): StructDef {
         RequirePackageOwner()
         let def = StructDef(packageName, "_" + identifier)
-        allocatedStructs.add(def)
+        allocations.getOrThrow().structs.add(def)
         return def
     }
 
@@ -54,7 +59,7 @@ public class CHIRBuilder {
         RequirePackageOwner()
         let chirIdentifier = if (identifier.startsWith("$")) { identifier } else { "_" + identifier }
         let def = ClassDef(packageName, chirIdentifier, isClass: isClass)
-        allocatedClasses.add(def)
+        allocations.getOrThrow().classes.add(def)
         return def
     }
 
@@ -63,21 +68,21 @@ public class CHIRBuilder {
         RequirePackageOwner()
         let chirIdentifier = if (identifier.startsWith("$")) { identifier } else { "_" + identifier }
         let def = ClassDef(packageName, chirIdentifier, srcCodeIdentifier, isClass: isClass)
-        allocatedClasses.add(def)
+        allocations.getOrThrow().classes.add(def)
         return def
     }
 
     public func CreateEnumDef(packageName: String, identifier: String): EnumDef {
         RequirePackageOwner()
         let def = EnumDef(packageName, "_" + identifier)
-        allocatedEnums.add(def)
+        allocations.getOrThrow().enums.add(def)
         return def
     }
 
     public func CreateExtendDef(packageName: String, identifier: String): ExtendDef {
         RequirePackageOwner()
         let def = ExtendDef(packageName, "_" + identifier)
-        allocatedExtends.add(def)
+        allocations.getOrThrow().extendsList.add(def)
         return def
     }
 
@@ -85,7 +90,7 @@ public class CHIRBuilder {
         packageName: String, isImported: Bool): StructDef {
         RequirePackageOwner()
         let def = StructDef(packageName, "@" + mangledName, srcCodeIdentifier)
-        allocatedStructs.add(def)
+        allocations.getOrThrow().structs.add(def)
         if (let Some(pkg) <- context.GetCurPackage()) {
             if (isImported) {
                 pkg.AddImportedStruct(def)
@@ -102,7 +107,7 @@ public class CHIRBuilder {
         packageName: String, isClass: Bool, isImported: Bool): ClassDef {
         RequirePackageOwner()
         let def = ClassDef(packageName, "@" + mangledName, srcCodeIdentifier, isClass: isClass)
-        allocatedClasses.add(def)
+        allocations.getOrThrow().classes.add(def)
         if (let Some(pkg) <- context.GetCurPackage()) {
             if (isImported) {
                 pkg.AddImportedClass(def)
@@ -120,7 +125,7 @@ public class CHIRBuilder {
         RequirePackageOwner()
         let def = EnumDef(packageName, "@" + mangledName, srcCodeIdentifier)
         def.SetNonExhaustive(isNonExhaustive)
-        allocatedEnums.add(def)
+        allocations.getOrThrow().enums.add(def)
         if (let Some(pkg) <- context.GetCurPackage()) {
             if (isImported) {
                 pkg.AddImportedEnum(def)
@@ -140,7 +145,7 @@ public class CHIRBuilder {
         for (genericParam in genericParams) {
             def.AddGenericTypeParam(genericParam)
         }
-        allocatedExtends.add(def)
+        allocations.getOrThrow().extendsList.add(def)
         if (let Some(pkg) <- context.GetCurPackage()) {
             if (isImported) {
                 pkg.AddImportedExtend(def)
@@ -255,45 +260,37 @@ public class CHIRBuilder {
 
     func WithReplacementAllocations(replace: () -> Bool): Bool {
         RequirePackageOwner()
-        let previousStructs = allocatedStructs
-        let previousClasses = allocatedClasses
-        let previousEnums = allocatedEnums
-        let previousExtends = allocatedExtends
+        let previous = allocations
         var committed = false
         try {
-            allocatedStructs = ArrayList<StructDef>()
-            allocatedClasses = ArrayList<ClassDef>()
-            allocatedEnums = ArrayList<EnumDef>()
-            allocatedExtends = ArrayList<ExtendDef>()
+            allocations = Some(DeclarationAllocations())
             committed = replace()
             return committed
         } finally {
             if (!committed) {
-                allocatedStructs = previousStructs
-                allocatedClasses = previousClasses
-                allocatedEnums = previousEnums
-                allocatedExtends = previousExtends
+                allocations = previous
             }
         }
     }
 
     public func MergeAllocatedInstance(): Unit {
         RequirePackageOwner()
-        if (!allocatedStructs.isEmpty()) {
-            context.GetAllocatedStructs().add(all: allocatedStructs)
-            allocatedStructs.clear()
+        let lists = allocations.getOrThrow()
+        if (!lists.structs.isEmpty()) {
+            context.GetAllocatedStructs().add(all: lists.structs)
+            lists.structs.clear()
         }
-        if (!allocatedClasses.isEmpty()) {
-            context.GetAllocatedClasses().add(all: allocatedClasses)
-            allocatedClasses.clear()
+        if (!lists.classes.isEmpty()) {
+            context.GetAllocatedClasses().add(all: lists.classes)
+            lists.classes.clear()
         }
-        if (!allocatedEnums.isEmpty()) {
-            context.GetAllocatedEnums().add(all: allocatedEnums)
-            allocatedEnums.clear()
+        if (!lists.enums.isEmpty()) {
+            context.GetAllocatedEnums().add(all: lists.enums)
+            lists.enums.clear()
         }
-        if (!allocatedExtends.isEmpty()) {
-            context.GetAllocatedExtends().add(all: allocatedExtends)
-            allocatedExtends.clear()
+        if (!lists.extendsList.isEmpty()) {
+            context.GetAllocatedExtends().add(all: lists.extendsList)
+            lists.extendsList.clear()
         }
     }
 

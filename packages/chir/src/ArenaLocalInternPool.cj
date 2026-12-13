@@ -14,8 +14,8 @@ public struct ProvisionalIdMaps {
     }
 }
 
-// Give each ordered chunk its own pool. All chunks read the same snapshot,
-// then the coordinator commits them in source order after joining the workers.
+// Each pool reads the same snapshot. Commit disjoint source ranges in order
+// after joining all workers to preserve package numbering.
 public class ArenaLocalInternPool {
     public let types: ChirTypeArena
     public prop declarations: ChirTypeReader { get() { types } }

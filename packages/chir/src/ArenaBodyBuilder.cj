@@ -68,8 +68,8 @@ public class ArenaBodyBuilder {
     public let context: CHIRContext
     public var hasForIn = false
     public var inConstFunc = false
-    public let maybeUnreachable = ArrayList<(BlockId, ExprId)>()
-    private let forInSuccessors = ArrayList<(ExprId, BlockId)>()
+    public let maybeUnreachable = ArrayList<(BlockId, ExprId)>(0)
+    private let forInSuccessors = ArrayList<(ExprId, BlockId)>(0)
     private let names: Option<ArenaBodyNames>
     private var nextLocal: Int64 = 0
 
@@ -84,13 +84,18 @@ public class ArenaBodyBuilder {
         this.names = names
     }
 
-    private func Name(index: Int64, local: Bool): StrId {
+    private func NumberedValue(id: ValId, ty: ChirTypeId, attrs: UInt64, loc: UInt64, index: Int64): Unit {
+        let local = ArenaValueTag(id) != ARENA_BLOCK
         let table = if (local) { arenaLocalNames } else { arenaBlockNames }
-        if (index < table.size) {
-            if (let Some(ids) <- names) { return if (local) { ids.locals[index] } else { ids.blocks[index] } }
-            return pool.InternString(table[index])
+        if (index < table.size && let Some(ids) <- names) {
+            body.SetValueMetadata(id, ty, attrs, 0, loc: loc)
+            body.SetNumberedName(id, ids, UInt32(index))
+            return
         }
-        return pool.InternString((if (local) { "%" } else { "#" }) + index.toString())
+        let text = if (index < table.size) { table[index] } else {
+            (if (local) { "%" } else { "#" }) + index.toString()
+        }
+        body.SetValueMetadata(id, ty, attrs, 0, name: pool.InternString(text), loc: loc)
     }
 
     public func Encode(loc: DebugLocation): UInt64 {
@@ -109,15 +114,15 @@ public class ArenaBodyBuilder {
 
     public func CreateBlock(group: GroupId): BlockId {
         let block = body.CreateBlock(group)
-        body.SetValueMetadata(Target(block), ARENA_INVALID_ID, if (inConstFunc) { ArenaAttr(Attribute.CONST) } else { 0 },
-            0, name: Name(Int64(block), false))
+        NumberedValue(Target(block), ARENA_INVALID_ID, if (inConstFunc) { ArenaAttr(Attribute.CONST) } else { 0 },
+            0, Int64(block))
         return block
     }
 
     private func NamedValue(tag: UInt8, ty: Type, meta: UInt32, attrs: UInt64, loc: UInt64): IrVal {
         let typeId = pool.ImportType(ty)
         let id = body.CreateValue(tag, typeId, meta: meta)
-        body.SetValueMetadata(id, typeId, attrs, 0, name: Name(nextLocal, true), loc: loc)
+        NumberedValue(id, typeId, attrs, loc, nextLocal)
         nextLocal++
         return IrVal(id, ty)
     }
