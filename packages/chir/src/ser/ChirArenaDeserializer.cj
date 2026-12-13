@@ -64,7 +64,7 @@ public class ChirArenaDeserializer {
         return BuildPackage(Deserialize(data, size))
     }
 
-    private static func BuildPackage(wire: ChirArenaWirePackage): ChirArenaPackage {
+    public static func BuildPackage(wire: ChirArenaWirePackage): ChirArenaPackage {
         let pkg = ChirArenaPackage.BuildFromWirePackage(wire)
         for (body in wire.functions) {
             let id = body.FunctionId()
@@ -94,18 +94,19 @@ public class ChirArenaDeserializer {
         pkg.wireMetadata.declarationParams[body.FunctionId()] = params.toArray()
     }
 
-    public static func ProjectPluginDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder): Package {
-        ProjectDeclarations(pkg, builder)
+    public static func ProjectPluginDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder,
+        onReady!: () -> Unit = { => () }): Package {
+        ProjectDeclarations(pkg, builder, onReady: onReady)
         return builder.context.GetCurPackage().getOrThrow()
     }
 
-    protected static func ProjectDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder, restoreBodies!: Bool = false,
-        linkExtensions!: Bool = true, rebind!: (CHIRBuilder) -> Unit = { _ => () }): Unit {
+    protected static func ProjectDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder,
+        linkExtensions!: Bool = true, onReady!: () -> Unit = { => () }): Unit {
         ArenaRequire(pkg.literalInit != ARENA_INVALID_ID, "missing CHIR literal initializer")
         builder.WithReplacementAllocations({ =>
             builder.context.WithPackageReplacement({ =>
                 let cold = builder.CreatePackage(pkg.name)
-                ColdDeclarationProjection(pkg, cold, builder).Run(restoreBodies: restoreBodies, linkExtensions: linkExtensions)
+                ColdDeclarationProjection(pkg, cold, builder).Run(linkExtensions: linkExtensions)
                 // Signature-only declarations may carry fewer explicit parameter rows.
                 for (fn in cold.GetGlobalFunctionsRef()) {
                     let id = pkg.typeArena.BoundFunction(fn) ?? continue
@@ -117,7 +118,7 @@ public class ChirArenaDeserializer {
                     }
                 }
                 builder.UpdateTypeInCorePackage()
-                rebind(builder)
+                onReady()
                 true
             })
         })
@@ -230,19 +231,6 @@ public class ChirArenaDeserializer {
         }
         body.SetExprPayload(expr, words)
     }
-
-    // Registered native callbacks consume mutable CHIR. Decode a private copy
-    // before projecting objects so callback edits cannot affect the input arena.
-    public static func RestoreLegacyPackage(pkg: ChirArenaWirePackage, builder: CHIRBuilder,
-        rebind!: (CHIRBuilder) -> Unit = { _ => () }): Bool {
-        if (pkg.literalInit == ARENA_INVALID_ID) { return false }
-        try (data = ChirArenaSerializer.Serialize(pkg)) {
-            let decoded = DeserializePackage(data.GetBufferPointer(), data.size)
-            ProjectDeclarations(decoded, builder, restoreBodies: true, linkExtensions: false, rebind: rebind)
-        }
-        return true
-    }
-
 }
 
 private class WireTable <: Table {

@@ -119,7 +119,7 @@ class ColdDeclarationProjection {
         Array<UInt32>(Int64(span.len), { i => types.DeclarationIdAt(span, UInt32(i)) })
     }
 
-    func Run(restoreBodies!: Bool = false, linkExtensions!: Bool = true): Unit {
+    func Run(linkExtensions!: Bool = true): Unit {
         let existingNominals = ArrayList<CustomType>()
         for (bucketMap in [context.constAllocatedTys, context.dynamicAllocatedTys]) {
             for ((_, bucket) in bucketMap) {
@@ -160,11 +160,6 @@ class ColdDeclarationProjection {
         for (fn in retainedFunctions) { CopyAliasMetadata(fn, funcs[types.BoundFunction(fn).getOrThrow()]) }
         for (global in retainedGlobals) { CopyAliasMetadata(global, globals[types.BoundGlobal(global).getOrThrow()]) }
         RestoreOperandAliases(hasImportedFunctions)
-        if (restoreBodies) {
-            for ((id, fn) in funcs where types.ReadFunction(id).defined) {
-                ColdBodyProjection(this, arena.GetBody(id).getOrThrow(), fn).Run()
-            }
-        }
         FillGenericBounds()
         // Interned nominal types can outlive the declarations they were calculated
         // from, including layouts cached before the arena added finalizer fields.
@@ -324,9 +319,9 @@ class ColdDeclarationProjection {
         for (fn in cold.GetGlobalFunctionsRef()) {
             let registered = arena.FindFunctionId(fn)
             let known = if (registered.isSome()) { registered } else { types.BoundFunction(fn) }
-            let hadBody = fn.IsFuncWithBody()
+            let hadBody = fn.hasPendingBody
             arena.ClearFunctionId(fn)
-            ChirArenaImporter.ReleaseLegacyBody(fn)
+            fn.hasPendingBody = false
             if (let Some(id) <- known) {
                 let row = types.ReadFunction(id)
                 if (row.name == ARENA_INVALID_ID) { continue }

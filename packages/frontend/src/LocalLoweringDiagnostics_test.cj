@@ -5,7 +5,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.{CompilerDiagnosticHandler, Position, SourceManager}
 import cjcj::basic.Range as BasicRange
-import cjcj::chir.{ChirArenaPackage, LocalLoweringReport}
+import cjcj::chir.{FixturePackage, LocalLoweringReport}
 import cjcj::basic.DiagnosticEngine as R5BasicDiagnosticEngine
 import cjcj::chir.CHIRBuilder as R5CHIRBuilder
 import cjcj::chir.CHIRContext as R5CHIRContext
@@ -110,7 +110,7 @@ public class LocalLoweringDiagnosticsTest {
         let pkg = builder.CreatePackage("local_lowering_diagnostics_test")
         let basicDiag = R5BasicDiagnosticEngine()
         let pkgContext = R5CGPkgContext(R5CHIRData(context, pkg), options, false,
-            ChirArenaPackage.BuildFromLegacyPackage(pkg),
+            FixturePackage(pkg, freeze: true, metadata: false),
             R5NoHeapAllocChecker(basicDiag), R5NoWriteBarrierRecChecker(basicDiag), R5CachedMangleMap(),
             localLoweringChecker: checker)
         let module = R5CGModule(R5SubCHIRPackage(1), pkgContext)

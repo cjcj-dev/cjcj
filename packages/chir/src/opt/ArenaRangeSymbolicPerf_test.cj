@@ -11,8 +11,8 @@ private class SymbolicPerfFixture {
     let b: CHIRBuilder
     let pkg: Package
     let fn: Function
-    let group: BlockGroup
-    let entry: Block
+    let group: FixtureGroup
+    let entry: FixtureBlock
 
     init(args: (CHIRContext) -> Array<Type>) {
         b = CHIRBuilder(c)
@@ -20,81 +20,64 @@ private class SymbolicPerfFixture {
         let types = args(c)
         fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(types), c.GetUnitTy()), "subject", packageName: "symbolic_perf")
         for (ty in types) { b.CreateParameter(ty, INVALID_LOCATION, fn) }
-        group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        entry = b.CreateBlock(group)
+        group = FixtureGroup(b, fn)
+        entry = group.Block()
         group.SetEntryBlock(entry)
     }
 
-    func Literal(block: Block, value: Int64): Value {
-        let expr = b.CreateConstant(c.GetInt64Ty(), IntLiteral(value), block)
-        block.AppendExpression(expr)
-        return expr.GetResult().getOrThrow()
-    }
-
-    func Compare(block: Block, kind: ExprKind, left: Value, right: Value): Value {
-        let expr = b.CreateBinaryExpression(kind, c.GetBoolTy(), left, right, block)
-        block.AppendExpression(expr)
-        return expr.GetResult().getOrThrow()
-    }
-
-    func AllocateSlot(block: Block, ty: Type): Allocate {
-        let expr = b.CreateAllocate(c.GetRefTy(ty), ty, block)
-        block.AppendExpression(expr)
+    func Literal(block: FixtureBlock, value: Int64): FixtureOperand {
+        let expr = block.Constant(c.GetInt64Ty(), IntLiteral(value))
         return expr
     }
 
-    func LambdaEntry(parent: Block, name: String): Block {
+    func Compare(block: FixtureBlock, kind: ExprKind, left: FixtureOperand, right: FixtureOperand): FixtureOperand {
+        let expr = block.Binary(kind, c.GetBoolTy(), left, right)
+        return expr
+    }
+
+    func AllocateSlot(block: FixtureBlock, ty: Type): FixtureInst {
+        let expr = block.Allocate(c.GetRefTy(ty), ty)
+        return expr
+    }
+
+    func LambdaEntry(parent: FixtureBlock, name: String): FixtureBlock {
         let ty = c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy())
-        let lambda = b.CreateLambda(ty, ty, parent, identifier: name)
-        parent.AppendExpression(lambda)
-        let body = b.CreateBlockGroup(fn)
-        lambda.InitBody(body)
-        let entry = b.CreateBlock(body)
+        let body = FixtureGroup(b, fn)
+        parent.Lambda(body, ty, ty, identifier: name)
+        let entry = body.Block()
         body.SetEntryBlock(entry)
-        lambda.SetReturnValue(AllocateSlot(entry, c.GetUnitTy()).GetResult().getOrThrow())
+        AllocateSlot(entry, c.GetUnitTy()).ReturnSlot()
         return entry
     }
 
-    func Exit(block: Block): Unit { block.AppendExpression(b.CreateExit(None, block)) }
+    func Exit(block: FixtureBlock): Unit { block.Exit() }
 
-    func Import(): (ChirArenaPackage, ChirFuncArena, Array<Expression>) {
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
-        let (body, _, expressions) = ChirArenaImporter.ImportForMaterialization(fn, arena.typeArena, pkg: Some(arena))
-        arena.SetBody(body.FunctionId(), body)
-        return (arena, body, expressions)
+    func Import(): (ChirArenaPackage, ChirFuncArena) {
+        let arena = FixturePackage(pkg)
+        return (arena, arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow())
     }
-}
-
-private func SymbolicPerfExprId(expressions: Array<Expression>, expr: Expression): ExprId {
-    for (i in 0..expressions.size) {
-        if (refEq(expressions[i], expr)) { return UInt32(i) }
-    }
-    throw IllegalArgumentException("missing test expression")
 }
 
 @Test
 class ArenaRangeSymbolicPerfTest {
     private func CheckComparison(joinBothEdges: Bool): Unit {
         let f = SymbolicPerfFixture({ c => [c.GetInt64Ty(), c.GetInt64Ty()] })
-        let b = f.b
         let index = f.fn.GetParam(0)
         let length = f.fn.GetParam(1)
-        let reached = b.CreateBlock(f.group)
-        let other = b.CreateBlock(f.group)
-        let yes = b.CreateBlock(f.group)
-        let no = b.CreateBlock(f.group)
+        let reached = f.group.Block()
+        let other = f.group.Block()
+        let yes = f.group.Block()
+        let no = f.group.Block()
         let guard = f.Compare(f.entry, ExprKind.LT, index, length)
-        f.entry.AppendExpression(b.CreateBranch(guard, reached, other, f.entry))
-        if (joinBothEdges) { other.AppendExpression(b.CreateGoTo(reached, other)) }
+        f.entry.Branch(guard, reached, other)
+        if (joinBothEdges) { other.Jump(reached) }
         else { f.Exit(other) }
         let recheck = f.Compare(reached, ExprKind.GT, length, index)
-        let branch = b.CreateBranch(recheck, yes, no, reached)
-        reached.AppendExpression(branch)
+        let branch = reached.Branch(recheck, yes, no)
         f.Exit(yes)
         f.Exit(no)
-        let (arena, body, expressions) = f.Import()
-        let id = SymbolicPerfExprId(expressions, branch)
+        let (arena, body) = f.Import()
+        let id = branch.id
         ArenaRangePropagation.RunOnPackage(arena, 2)
         @Expect(body.IsDeleted(id), !joinBothEdges)
         ChirArenaVerifier.Verify(body)
@@ -107,28 +90,26 @@ class ArenaRangeSymbolicPerfTest {
         let f = SymbolicPerfFixture({ c =>
             [c.GetInt64Ty(), c.GetInt64Ty(), c.GetRefTy(c.GetVArrayTy(c.GetInt64Ty(), 4))]
         })
-        let b = f.b
         let index = f.fn.GetParam(0)
         let length = f.fn.GetParam(1)
-        let upper = b.CreateBlock(f.group)
-        let limit = b.CreateBlock(f.group)
-        let access = b.CreateBlock(f.group)
-        let done = b.CreateBlock(f.group)
+        let upper = f.group.Block()
+        let limit = f.group.Block()
+        let access = f.group.Block()
+        let done = f.group.Block()
         if (nonnegative) {
             let lower = f.Compare(f.entry, ExprKind.GE, index, f.Literal(f.entry, 0))
-            f.entry.AppendExpression(b.CreateBranch(lower, upper, done, f.entry))
-        } else { f.entry.AppendExpression(b.CreateGoTo(upper, f.entry)) }
+            f.entry.Branch(lower, upper, done)
+        } else { f.entry.Jump(upper) }
         let less = f.Compare(upper, ExprKind.LT, index, length)
-        upper.AppendExpression(b.CreateBranch(less, limit, done, upper))
+        upper.Branch(less, limit, done)
         let lengthBound = f.Compare(limit, ExprKind.LE, length, f.Literal(limit, 4))
-        limit.AppendExpression(b.CreateBranch(lengthBound, access, done, limit))
-        let set = b.CreateIntrinsic(f.c.GetUnitTy(), IntrisicCallContext(kind: IntrinsicKind.VARRAY_SET,
-            args: ArrayList<Value>([f.fn.GetParam(2), f.Literal(access, 7), index])), access)
-        access.AppendExpression(set)
+        limit.Branch(lengthBound, access, done)
+        let set = access.Intrinsic(f.c.GetUnitTy(), FixtureIntrinsic(kind: IntrinsicKind.VARRAY_SET,
+            args: ArrayList<FixtureOperand>([f.fn.GetParam(2), f.Literal(access, 7), index])))
         f.Exit(access)
         f.Exit(done)
-        let (arena, body, expressions) = f.Import()
-        let id = SymbolicPerfExprId(expressions, set)
+        let (arena, body) = f.Import()
+        let id = set.id
         ArenaRangePropagation.RunOnPackage(arena, 2)
         @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(id), CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1),
             if (nonnegative) { 0u64 } else { 1u64 })
@@ -152,32 +133,25 @@ class ArenaRangeSymbolicPerfTest {
         let firstArray = b.CreateParameter(array, INVALID_LOCATION, f.fn)
         let otherArray = b.CreateParameter(array, INVALID_LOCATION, f.fn)
         let index = f.fn.GetParam(0)
-        let upper = b.CreateBlock(f.group)
-        let check = b.CreateBlock(f.group)
-        let failed = b.CreateBlock(f.group)
-        let done = b.CreateBlock(f.group)
+        let upper = f.group.Block()
+        let check = f.group.Block()
+        let failed = f.group.Block()
+        let done = f.group.Block()
         let lower = f.Compare(f.entry, ExprKind.GE, index, f.Literal(f.entry, 0))
-        f.entry.AppendExpression(b.CreateBranch(lower, upper, done, f.entry))
-        let length = b.CreateField(ty, firstArray, ArrayList<UInt64>([0u64]), upper)
-        upper.AppendExpression(length)
-        let less = f.Compare(upper, ExprKind.LT, index, length.GetResult().getOrThrow())
-        upper.AppendExpression(b.CreateBranch(less, check, done, upper))
-        let queried = b.CreateField(ty, if (sameArray) { firstArray } else { otherArray },
-            ArrayList<UInt64>([0u64]), check)
-        check.AppendExpression(queried)
+        f.entry.Branch(lower, upper, done)
+        let length = upper.Field(ty, firstArray, ArrayList<UInt64>([0u64]))
+        let less = f.Compare(upper, ExprKind.LT, index, length)
+        upper.Branch(less, check, done)
+        let queried = check.Field(ty, if (sameArray) { firstArray } else { otherArray }, ArrayList<UInt64>([0u64]))
         let unsigned = f.c.GetUInt64Ty()
-        let left = b.CreateNumericCast(unsigned, index, check, overflowStrategy: OverflowStrategy.WRAPPING)
-        let right = b.CreateNumericCast(unsigned, queried.GetResult().getOrThrow(), check,
-            overflowStrategy: OverflowStrategy.WRAPPING)
-        check.AppendExpression(left)
-        check.AppendExpression(right)
-        let outOfBounds = f.Compare(check, ExprKind.GE, left.GetResult().getOrThrow(), right.GetResult().getOrThrow())
-        let branch = b.CreateBranch(outOfBounds, failed, done, check)
-        check.AppendExpression(branch)
+        let left = check.NumericCast(unsigned, index, overflowStrategy: OverflowStrategy.WRAPPING)
+        let right = check.NumericCast(unsigned, queried, overflowStrategy: OverflowStrategy.WRAPPING)
+        let outOfBounds = f.Compare(check, ExprKind.GE, left, right)
+        let branch = check.Branch(outOfBounds, failed, done)
         f.Exit(failed)
         f.Exit(done)
-        let (arena, body, expressions) = f.Import()
-        let id = SymbolicPerfExprId(expressions, branch)
+        let (arena, body) = f.Import()
+        let id = branch.id
         let expected = ArenaRangeAnalysis(body).Selected(id)
         let names = ArenaArrayNames(arena.typeArena.strings)
         arena.typeArena.WithReadOnlyTypes({ =>
@@ -199,16 +173,16 @@ class ArenaRangeSymbolicPerfTest {
         let dead = f.AllocateSlot(inner, ty)
         let live = f.AllocateSlot(inner, ty)
         let value = f.Literal(inner, 5)
-        inner.AppendExpression(f.b.CreateStore(value, dead.GetResult().getOrThrow(), inner))
-        inner.AppendExpression(f.b.CreateLoad(ty, live.GetResult().getOrThrow(), inner))
+        inner.Store(value, dead)
+        inner.Load(ty, live)
         f.Exit(inner)
         f.Exit(outer)
         f.Exit(f.entry)
-        let (arena, body, expressions) = f.Import()
+        let (arena, body) = f.Import()
         let changed = ArenaLocalOptRunner.RunOnPackage(arena, 2, loads: false, getOrThrow: false)
         @Expect(changed, 1)
-        @Expect(body.IsDeleted(SymbolicPerfExprId(expressions, dead)), true)
-        @Expect(body.IsDeleted(SymbolicPerfExprId(expressions, live)), false)
+        @Expect(body.IsDeleted(dead.id), true)
+        @Expect(body.IsDeleted(live.id), false)
         ChirArenaVerifier.Verify(body)
     }
 
@@ -221,19 +195,19 @@ class ArenaRangeSymbolicPerfTest {
             srcCodeIdentifier: "getOrThrow", packageName: "std.core")
         let arg = f.Literal(inner, 1)
         let different = f.Literal(inner, 2)
-        let first = f.b.CreateApply(ty, callee, FuncCallContext(args: ArrayList<Value>([arg])), inner)
-        let control = f.b.CreateApply(ty, callee, FuncCallContext(args: ArrayList<Value>([different])), inner)
-        let redundant = f.b.CreateApply(ty, callee, FuncCallContext(args: ArrayList<Value>([arg])), inner)
-        for (expr in [first, control, redundant]) { inner.AppendExpression(expr) }
+        let first = inner.Apply(ty, callee, args: ArrayList<FixtureOperand>([arg]))
+        let control = inner.Apply(ty, callee, args: ArrayList<FixtureOperand>([different]))
+        let redundant = inner.Apply(ty, callee, args: ArrayList<FixtureOperand>([arg]))
+        for (expr in [first, control, redundant]) {  }
         f.Exit(inner)
         f.Exit(outer)
         f.Exit(f.entry)
-        let (arena, body, expressions) = f.Import()
+        let (arena, body) = f.Import()
         let changed = ArenaLocalOptRunner.RunOnPackage(arena, 2, loads: false, allocates: false)
         @Expect(changed, 1)
-        @Expect(body.IsDeleted(SymbolicPerfExprId(expressions, first)), false)
-        @Expect(body.IsDeleted(SymbolicPerfExprId(expressions, control)), false)
-        @Expect(body.IsDeleted(SymbolicPerfExprId(expressions, redundant)), true)
+        @Expect(body.IsDeleted(first.id), false)
+        @Expect(body.IsDeleted(control.id), false)
+        @Expect(body.IsDeleted(redundant.id), true)
         ChirArenaVerifier.Verify(body)
     }
 }

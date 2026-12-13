@@ -1125,31 +1125,28 @@ private class ModalCaptureFixture {
         pkg.SetPackageLiteralInitFunc(fn)
         let initial = builder.CreateParameter(valueTy, DebugLocation(), fn)
         let updated = builder.CreateParameter(valueTy, DebugLocation(), fn)
-        let body = builder.CreateBlockGroup(fn)
-        fn.InitBody(body)
-        let entry = builder.CreateBlock(body)
+        let body = FixtureGroup(builder, fn)
+        let entry = body.Block()
         body.SetEntryBlock(entry)
-        let local = builder.CreateAllocate(ctx.GetRefTy(valueTy), valueTy, entry)
-        let captured = local.GetResult().getOrThrow()
-        entry.AppendExpressions(ArrayList<Expression>([local, builder.CreateStore(initial, captured, entry)]))
+        let local = entry.Allocate(ctx.GetRefTy(valueTy), valueTy)
+        let captured = local
+        entry.Store(initial, captured)
         let closureTy = ctx.GetFuncTy(ArrayList<Type>(), valueTy)
-        let closure = builder.CreateLambda(closureTy, closureTy, entry, identifier: "_CN13modal_capture7captureEL_E")
-        let closureBody = builder.CreateBlockGroup(fn)
-        closure.InitBody(closureBody)
-        let closureEntry = builder.CreateBlock(closureBody)
+        let closureBody = FixtureGroup(builder, fn)
+        let closure = entry.Lambda(closureBody, closureTy, closureTy, identifier: "_CN13modal_capture7captureEL_E")
+        let closureEntry = closureBody.Block()
         closureBody.SetEntryBlock(closureEntry)
-        let closureSlot = builder.CreateAllocate(ctx.GetRefTy(valueTy), valueTy, closureEntry)
-        closure.SetReturnValue(closureSlot.GetResult().getOrThrow())
-        let read = builder.CreateLoad(valueTy, captured, closureEntry)
-        closureEntry.AppendExpressions(ArrayList<Expression>([closureSlot, read,
-            builder.CreateStore(read.GetResult().getOrThrow(), closure.GetReturnValue().getOrThrow(), closureEntry),
-            builder.CreateExit(None, closureEntry)]))
+        let closureSlot = closureEntry.Allocate(ctx.GetRefTy(valueTy), valueTy)
+        closureSlot.ReturnSlot()
+        let read = closureEntry.Load(valueTy, captured)
+        closureEntry.Store(read, closureSlot)
+        closureEntry.Exit()
         // A stored closure escapes, so the capture survives LambdaInline and must be boxed.
         let sink = builder.CreateGlobalVar(ctx.GetRefTy(closureTy), "savedClosure")
-        entry.AppendExpressions(ArrayList<Expression>([closure,
-            builder.CreateStore(closure.GetResult().getOrThrow(), sink, entry),
-            builder.CreateStore(updated, captured, entry), builder.CreateExit(None, entry)]))
-        arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+        entry.Store(closure, sink)
+        entry.Store(updated, captured)
+        entry.Exit()
+        arena = FixturePackage(pkg, metadata: false)
         ArenaClosureConversion.RunOnPackage(arena)
     }
 
@@ -1228,14 +1225,14 @@ private class CapturedReturnFixture {
     let builder = CHIRBuilder(CHIRContext())
     let pkg: Package
     let fn: Function
-    let captured: LocalVar
+    let captured: FixtureInst
     let updated: Parameter
-    let normal = ArrayList<Block>()
+    let normal = ArrayList<FixtureBlock>()
     let arena: ChirArenaPackage
     let body: ChirFuncArena
     let exceptionalId: BlockId
     let capturedId: ValId
-    let exceptional: Block
+    let exceptional: FixtureBlock
 
     init(captureReturn: Bool, debug: Bool) {
         let ctx = builder.context
@@ -1254,64 +1251,51 @@ private class CapturedReturnFixture {
         updated = builder.CreateParameter(refTy, DebugLocation(), fn)
         let first = builder.CreateParameter(ctx.GetBoolTy(), DebugLocation(), fn)
         let second = builder.CreateParameter(ctx.GetBoolTy(), DebugLocation(), fn)
-        let body = builder.CreateBlockGroup(fn)
-        fn.InitBody(body)
-        let entry = builder.CreateBlock(body)
+        let body = FixtureGroup(builder, fn)
+        let entry = body.Block()
         body.SetEntryBlock(entry)
-        let slot = builder.CreateAllocate(ctx.GetRefTy(refTy), refTy, entry)
-        fn.SetReturnValue(slot.GetResult().getOrThrow())
-        entry.AppendExpressions(ArrayList<Expression>([slot,
-            builder.CreateStore(initial, fn.GetReturnValue().getOrThrow(), entry)]))
+        let slot = entry.Allocate(ctx.GetRefTy(refTy), refTy)
+        slot.ReturnSlot()
+        entry.Store(initial, slot)
         if (captureReturn) {
-            captured = fn.GetReturnValue().getOrThrow()
+            captured = slot
         } else {
-            let local = builder.CreateAllocate(ctx.GetRefTy(refTy), refTy, entry)
-            captured = local.GetResult().getOrThrow()
-            entry.AppendExpressions(ArrayList<Expression>([local, builder.CreateStore(initial, captured, entry)]))
+            let local = entry.Allocate(ctx.GetRefTy(refTy), refTy)
+            captured = local
+            entry.Store(initial, captured)
         }
         // A stored closure escapes: LambdaInline cannot erase the capture.
         let closureTy = ctx.GetFuncTy(ArrayList<Type>(), refTy)
-        let closure = builder.CreateLambda(closureTy, closureTy, entry,
-            identifier: "_CN17captured_receiver15captureReceiverEL_E")
-        let closureBody = builder.CreateBlockGroup(fn)
-        closure.InitBody(closureBody)
-        let closureEntry = builder.CreateBlock(closureBody)
+        let closureBody = FixtureGroup(builder, fn)
+        let closure = entry.Lambda(closureBody, closureTy, closureTy, identifier: "_CN17captured_receiver15captureReceiverEL_E")
+        let closureEntry = closureBody.Block()
         closureBody.SetEntryBlock(closureEntry)
-        let closureSlot = builder.CreateAllocate(ctx.GetRefTy(refTy), refTy, closureEntry)
-        closure.SetReturnValue(closureSlot.GetResult().getOrThrow())
-        let read = builder.CreateLoad(refTy, captured, closureEntry)
-        closureEntry.AppendExpressions(ArrayList<Expression>([closureSlot, read,
-            builder.CreateStore(read.GetResult().getOrThrow(), closure.GetReturnValue().getOrThrow(), closureEntry),
-            builder.CreateExit(None, closureEntry)]))
+        let closureSlot = closureEntry.Allocate(ctx.GetRefTy(refTy), refTy)
+        closureSlot.ReturnSlot()
+        let read = closureEntry.Load(refTy, captured)
+        closureEntry.Store(read, closureSlot)
+        closureEntry.Exit()
         let sink = builder.CreateGlobalVar(ctx.GetRefTy(closureTy), "savedClosure")
-        entry.AppendExpressions(ArrayList<Expression>([closure,
-            builder.CreateStore(closure.GetResult().getOrThrow(), sink, entry)]))
-        let choose = builder.CreateBlock(body)
-        normal.add(builder.CreateBlock(body))
-        normal.add(builder.CreateBlock(body))
-        exceptional = builder.CreateBlock(body)
-        entry.AppendExpression(builder.CreateBranch(first, normal[0], choose, entry))
-        choose.AppendExpression(builder.CreateBranch(second, normal[1], exceptional, choose))
+        entry.Store(closure, sink)
+        let choose = body.Block()
+        normal.add(body.Block())
+        normal.add(body.Block())
+        exceptional = body.Block()
+        entry.Branch(first, normal[0], choose)
+        choose.Branch(second, normal[1], exceptional)
         for (block in normal) {
-            block.AppendExpressions(ArrayList<Expression>([builder.CreateStore(updated, captured, block),
-                builder.CreateExit(None, block)]))
+            block.Store(updated, captured)
+            block.Exit()
         }
-        exceptional.AppendExpression(builder.CreateRaiseException(initial, exceptional))
+        exceptional.RaiseException(initial)
         let opts = GlobalOptions()
         opts.enableCompileDebug = debug
-        arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
-        let (imported, values, _) = ChirArenaImporter.ImportForMaterialization(fn, arena.typeArena, pkg: Some(arena))
+        arena = FixturePackage(pkg, metadata: false)
+        let imported = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
         this.body = imported
-        exceptionalId = imported.ReadValue(imported.ValueIdAt(UInt32(FindInput(values, exceptional)))).meta
-        capturedId = imported.ValueIdAt(UInt32(FindInput(values, captured)))
-        arena.SetBody(imported.FunctionId(), imported)
+        exceptionalId = exceptional.id
+        capturedId = imported.ReadExpr(captured.id).result
         ArenaClosureConversion.RunOnPackage(arena, opts: opts)
-    }
-    private static func FindInput(values: Array<Value>, value: Value): Int64 {
-        for (i in 0..values.size) {
-            if (refEq(values[i], value)) { return i }
-        }
-        throw IllegalStateException("missing input value")
     }
 }
 

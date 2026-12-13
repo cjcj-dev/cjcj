@@ -1,8 +1,8 @@
 package cjcj::meta_transformation
 
 import cjcj::chir.CHIRBuilder
-import cjcj::chir.Function as CHIRFunction
-import cjcj::chir.Package as CHIRPackage
+import cjcj::chir.ChirFuncArena
+import cjcj::chir.ChirArenaPackage
 import cjcj::utils.ProfileRecorder
 import std.collection.*
 
@@ -44,13 +44,14 @@ public class MetaTransformPluginManager<MetaKindT> {
 
 public type CHIRPluginManager = MetaTransformPluginManager<MetaKindCHIR>
 
-public func RunCHIRMetaTransforms(manager: CHIRPluginManager, chirPackage: CHIRPackage): Unit {
+public func RunCHIRMetaTransforms(manager: CHIRPluginManager, chirPackage: ChirArenaPackage): Unit {
     manager.ForEachMetaTransformConcept({ mtc: MetaTransformConcept =>
-        if (let Some(functionTransform) <- (mtc as MetaTransform<CHIRFunction>)) {
-            for (chirFunc in chirPackage.GetGlobalFuncsWithBody()) {
+        if (let Some(functionTransform) <- (mtc as MetaTransform<ChirFuncArena>)) {
+            for (id in 0..chirPackage.FunctionCount()) {
+                let chirFunc = chirPackage.GetBody(id) ?? continue
                 functionTransform.Run(chirFunc)
             }
-        } else if (let Some(packageTransform) <- (mtc as MetaTransform<CHIRPackage>)) {
+        } else if (let Some(packageTransform) <- (mtc as MetaTransform<ChirArenaPackage>)) {
             packageTransform.Run(chirPackage)
         }
     })
@@ -59,7 +60,7 @@ public func RunCHIRMetaTransforms(manager: CHIRPluginManager, chirPackage: CHIRP
 public func RunCHIRMetaTransforms(
     pluginBuilder: MetaTransformPluginBuilder,
     chirBuilder: CHIRBuilder,
-    chirPackage: CHIRPackage
+    chirPackage: ChirArenaPackage
 ): Unit {
     try (recorder = ProfileRecorder("CHIR", "Plugin Execution")) {
         let chirPluginManager = pluginBuilder.BuildCHIRPluginManager(chirBuilder)
@@ -69,7 +70,7 @@ public func RunCHIRMetaTransforms(
 
 public func TryRunCHIRMetaTransforms(
     manager: CHIRPluginManager,
-    chirPackage: CHIRPackage
+    chirPackage: ChirArenaPackage
 ): Bool {
     try {
         RunCHIRMetaTransforms(manager, chirPackage)
@@ -82,7 +83,7 @@ public func TryRunCHIRMetaTransforms(
 public func TryRunCHIRMetaTransforms(
     pluginBuilder: MetaTransformPluginBuilder,
     chirBuilder: CHIRBuilder,
-    chirPackage: CHIRPackage
+    chirPackage: ChirArenaPackage
 ): Bool {
     try {
         RunCHIRMetaTransforms(pluginBuilder, chirBuilder, chirPackage)

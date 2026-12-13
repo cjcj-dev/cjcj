@@ -1,7 +1,7 @@
 package cjcj::chir.tests
 
 import cjcj::chir.*
-import cjcj::chir.opt.ArenaFunctionInline
+import cjcj::chir.opt.{ArenaFunctionInline, ArenaReceiver}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import std.collection.*
 import std.unittest.*
@@ -20,20 +20,16 @@ class ConstructorReceiverTest {
         owner.AddMethod(fn)
         fn.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
         let receiver = builder.CreateParameter(refTy, DebugLocation(), fn)
-        let body = builder.CreateBlockGroup(fn)
-        fn.InitBody(body)
-        let block = builder.CreateBlock(body)
+        let body = FixtureGroup(builder, fn)
+        let block = body.Block()
         body.SetEntryBlock(block)
-        let slot = builder.CreateAllocate(context.GetRefTy(refTy), refTy, block)
-        fn.SetReturnValue(slot.GetResult().getOrThrow())
-        let initial = builder.CreateStore(receiver, fn.GetReturnValue().getOrThrow(), block)
-        let registration = builder.CreateIntrinsic(refTy,
-            IntrisicCallContext(kind: IntrinsicKind.REGISTER_FINALIZER,
-                args: ArrayList<Value>([receiver])), block)
-        let updated = builder.CreateStore(registration.GetResult().getOrThrow(),
-            fn.GetReturnValue().getOrThrow(), block)
-        block.AppendExpressions(ArrayList<Expression>([slot, initial, registration, updated,
-            builder.CreateExit(None, block)]))
+        let slot = block.Allocate(context.GetRefTy(refTy), refTy)
+        slot.ReturnSlot()
+        block.Store(receiver, slot)
+        let registration = block.Intrinsic(refTy, FixtureIntrinsic(kind: IntrinsicKind.REGISTER_FINALIZER,
+                args: ArrayList<FixtureOperand>([receiver])))
+        block.Store(registration, slot)
+        block.Exit()
         return fn
     }
 
@@ -43,27 +39,29 @@ class ConstructorReceiverTest {
         let pkg = builder.CreatePackage("receiver_abi")
         let ctor = MakeConstructor(builder)
         pkg.SetPackageLiteralInitFunc(ctor)
-        let bytes = ChirArenaSerializer.SerializeLegacyPackage(pkg)
+        let bytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(pkg)))
         try {
             let restored = CHIRBuilder(CHIRContext())
             let wire = ChirArenaDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size)
-            @Assert(ChirArenaDeserializer.RestoreLegacyPackage(wire, restored))
+            let decoded = ChirArenaDeserializer.BuildPackage(wire)
+            ChirArenaDeserializer.ProjectPluginDeclarations(decoded, restored)
             let fn = restored.context.GetCurPackage().getOrThrow().GetGlobalFunctions()[0]
             @Expect(ConstructorReturnsReceiver(fn), true)
             @Expect(ReturnTypeShouldBeVoid(fn), false)
             @Expect(fn.GetReturnType().getOrThrow() == fn.GetParam(0).GetType().getOrThrow(), true)
-            let expressions = fn.GetEntryBlock().getOrThrow().GetExpressions()
-            let registration = (expressions[2] as Intrinsic).getOrThrow()
-            @Expect(registration.GetIntrinsicKind(), IntrinsicKind.REGISTER_FINALIZER)
-            let store = (expressions[3] as Store).getOrThrow()
-            @Expect(store.GetValue().nodeId, registration.GetResult().getOrThrow().nodeId)
-            @Expect(store.GetLocation().nodeId, fn.GetReturnValue().getOrThrow().nodeId)
+            let body = decoded.GetBody(decoded.literalInit).getOrThrow()
+            @Expect(ArenaKind(body, 2), ExprKind.INTRINSIC)
+            @Expect(ArenaPayloadIntrinsic(body, 2), IntrinsicKind.REGISTER_FINALIZER)
+            @Expect(ArenaKind(body, 3), ExprKind.STORE)
+            @Expect(body.Operand(3, 0), body.ReadExpr(2).result)
+            @Expect(body.Operand(3, 1), body.ReadGroup(body.RootGroup()).returnValue)
             // Mutate only this test-owned serialized identifier; tables remain valid.
             unsafe { (bytes.GetBufferPointer() + 4).write(0u8) }
             let rejected = CHIRBuilder(CHIRContext())
             let accepted = try {
                 let invalid = ChirArenaDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size)
-                ChirArenaDeserializer.RestoreLegacyPackage(invalid, rejected)
+                ChirArenaDeserializer.ProjectPluginDeclarations(ChirArenaDeserializer.BuildPackage(invalid), rejected)
+                true
             } catch (_: IllegalArgumentException) { false }
             @Expect(accepted, false)
             @Expect(rejected.context.GetCurPackage().isNone(), true)
@@ -80,17 +78,16 @@ class ConstructorReceiverTest {
         let refTy = ctor.GetReturnType().getOrThrow()
         let host = builder.CreateFunction(builder.context.GetFuncTy(ArrayList<Type>([refTy]), refTy), "caller")
         let receiver = builder.CreateParameter(refTy, DebugLocation(), host)
-        let body = builder.CreateBlockGroup(host)
-        host.InitBody(body)
-        let block = builder.CreateBlock(body)
+        let body = FixtureGroup(builder, host)
+        let block = body.Block()
         body.SetEntryBlock(block)
-        let slot = builder.CreateAllocate(builder.context.GetRefTy(refTy), refTy, block)
-        host.SetReturnValue(slot.GetResult().getOrThrow())
-        let call = builder.CreateApply(refTy, ctor, FuncCallContext(args: ArrayList<Value>([receiver])), block)
-        let store = builder.CreateStore(call.GetResult().getOrThrow(), host.GetReturnValue().getOrThrow(), block)
-        block.AppendExpressions(ArrayList<Expression>([slot, call, store, builder.CreateExit(None, block)]))
+        let slot = block.Allocate(builder.context.GetRefTy(refTy), refTy)
+        slot.ReturnSlot()
+        let call = block.Apply(refTy, ctor, args: ArrayList<FixtureOperand>([receiver]))
+        block.Store(call, slot)
+        block.Exit()
         let pkg = builder.context.GetCurPackage().getOrThrow()
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+        let arena = FixturePackage(pkg, metadata: false)
         @Expect(ArenaFunctionInline(arena).RunOnPackage(), 1)
         let imported = arena.GetBody(arena.FindFunctionId(host).getOrThrow()).getOrThrow()
         let root = imported.ReadGroup(imported.RootGroup())
@@ -121,15 +118,21 @@ class ConstructorReceiverTest {
         let builder = CHIRBuilder(CHIRContext())
         let _ = builder.CreatePackage("receiver_identity")
         let ctor = MakeConstructor(builder)
-        let block = ctor.GetEntryBlock().getOrThrow()
-        let receiverTy = ctor.GetReturnType().getOrThrow()
-        let own = builder.CreateLoad(receiverTy, ctor.GetReturnValue().getOrThrow(), block)
-        let otherSlot = builder.CreateAllocate(builder.context.GetRefTy(receiverTy), receiverTy, block)
-        let other = builder.CreateLoad(receiverTy, otherSlot.GetResult().getOrThrow(), block)
-        @Expect(IsCurrentReceiver(own.GetResult().getOrThrow(), ctor.GetParam(0)), true)
-        @Expect(IsCurrentReceiver(other.GetResult().getOrThrow(), ctor.GetParam(0)), false)
-        let registration = (block.GetExpressions()[2] as Intrinsic).getOrThrow()
-        @Expect(IsCurrentReceiver(registration.GetResult().getOrThrow(), ctor.GetParam(0)), true)
+        let pkg = builder.context.GetCurPackage().getOrThrow()
+        let arena = FixturePackage(pkg)
+        let body = arena.GetBody(arena.FindFunctionId(ctor).getOrThrow()).getOrThrow()
+        let root = body.ReadGroup(body.RootGroup())
+        let end = body.ReadBlock(root.entry).lastExpr
+        let ty = arena.typeArena.ImportType(ctor.GetReturnType().getOrThrow())
+        let own = body.CreateValue(ARENA_LOCAL, ty)
+        let slot = body.CreateValue(ARENA_LOCAL, body.ReadValue(root.returnValue).typeId)
+        let other = body.CreateValue(ARENA_LOCAL, ty)
+        body.InsertBefore(end, ExprKind.LOAD, [root.returnValue], result: own)
+        body.InsertBefore(end, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(ty)])
+        body.InsertBefore(end, ExprKind.LOAD, [slot], result: other)
+        @Expect(ArenaReceiver(body, own))
+        @Expect(!ArenaReceiver(body, other))
+        @Expect(ArenaReceiver(body, body.ReadExpr(2).result))
     }
 
     @TestCase

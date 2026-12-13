@@ -57,10 +57,9 @@ private class WasmCABIFixture {
         return fn
     }
 
-    func Entry(fn: Function): Block {
-        let group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let entry = b.CreateBlock(group)
+    func Entry(fn: Function): FixtureBlock {
+        let group = FixtureGroup(b, fn)
+        let entry = group.Block()
         group.SetEntryBlock(entry)
         return entry
     }
@@ -69,7 +68,7 @@ private class WasmCABIFixture {
         let fn = b.CreateFunction(sig, name, srcCodeIdentifier: sourceName, packageName: pkg.GetName())
         fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
         let entry = Entry(fn)
-        entry.AppendTerminator(b.CreateExit(None, entry))
+        entry.Exit()
         return fn
     }
 }
@@ -225,22 +224,21 @@ class WasmCABITest {
             let id = f.b.CreateFunction(sig, name)
             let param = f.b.CreateParameter(ty, INVALID_LOCATION, id)
             let entry = f.Entry(id)
-            let slot = f.b.CreateAllocate(c.GetRefTy(ty), ty, entry)
-            let ret = slot.GetResult().getOrThrow()
-            id.SetReturnValue(ret)
-            entry.AppendNonTerminatorExpression(slot)
-            entry.AppendNonTerminatorExpression(f.b.CreateStore(param, ret, entry))
-            entry.AppendTerminator(f.b.CreateExit(None, entry))
+            let slot = entry.Allocate(c.GetRefTy(ty), ty)
+            let ret = slot
+            ret.ReturnSlot()
+            entry.Store(param, ret)
+            entry.Exit()
             functions.add(id)
 
             let caller = f.b.CreateFunction(c.GetFuncTy(ArrayList<Type>([sig, ty]), c.GetUnitTy()), "call_" + name)
             let callback = f.b.CreateParameter(sig, INVALID_LOCATION, caller)
             let arg = f.b.CreateParameter(ty, INVALID_LOCATION, caller)
             let body = f.Entry(caller)
-            let args = FuncCallContext(args: ArrayList<Value>([arg]))
-            body.AppendNonTerminatorExpression(f.b.CreateApply(ty, id, args, body))
-            body.AppendNonTerminatorExpression(f.b.CreateApply(ty, callback, args, body))
-            body.AppendTerminator(f.b.CreateExit(None, body))
+            let args = FixtureCall(args: ArrayList<FixtureOperand>([arg]))
+            body.Apply(ty, id, args)
+            body.Apply(ty, callback, args)
+            body.Exit()
             functions.add(caller)
         }
         let module = f.Module()
@@ -269,7 +267,7 @@ class WasmCABITest {
             let foreignDecl = f.Declare("reactor_foreign", sig)
             let managed = f.UnitFunction("reactor_managed", "reactor_managed",
                 f.c.GetFuncTy(ArrayList<Type>(), f.c.GetUnitTy()))
-            let arena = ChirArenaPackage.BuildFromLegacyPackage(f.pkg)
+            let arena = FixturePackage(f.pkg, freeze: true, metadata: false)
             ArenaCFFIFuncWrapper().RunOnPackage(arena, declarations: Some(f.pkg))
             SyncArenaDeclarationsToColdPackage(arena, f.pkg, f.b)
             let publicEntry = f.pkg.TryGetGlobalFunc("@" + publicName).getOrThrow()

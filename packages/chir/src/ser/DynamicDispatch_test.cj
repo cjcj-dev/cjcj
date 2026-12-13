@@ -9,7 +9,7 @@ import cjcj::utils.OverflowStrategy
 
 @Test
 public class DynamicDispatchTest {
-    private func MakePackage(kind: ExprKind): (CHIRBuilder, Package, Expression, Function) {
+    private func MakePackage(kind: ExprKind): (CHIRBuilder, Package, FixtureInst, Function) {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
         let pkg = builder.CreatePackage("dispatch")
@@ -17,83 +17,82 @@ public class DynamicDispatchTest {
             context.GetInt64Ty()), "method", srcCodeIdentifier: "method", packageName: "dispatch")
         let host = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()),
             "host", srcCodeIdentifier: "host", packageName: "dispatch")
-        let body = builder.CreateBlockGroup(host)
-        host.InitBody(body)
+        let body = FixtureGroup(builder, host)
         pkg.SetPackageLiteralInitFunc(host)
-        let block = builder.CreateBlock(body)
+        let block = body.Block()
         body.SetEntryBlock(block)
-        let normal = builder.CreateBlock(body)
-        let error = builder.CreateBlock(body)
-        body.AddBlock(normal)
-        body.AddBlock(error)
-        normal.AppendExpression(builder.CreateExit(None, normal))
-        error.AppendExpression(builder.CreateExit(None, error))
-        let object = builder.CreateConstant(context.GetInt64Ty(), IntLiteral(17), block)
-        block.AppendExpression(object)
+        let normal = body.Block()
+        let error = body.Block()
+        normal.Exit()
+        error.Exit()
+        let object = block.Constant(context.GetInt64Ty(), IntLiteral(17))
         let isStatic = kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC
-        var caller = object.GetResult().getOrThrow()
+        var caller = object
         if (isStatic) {
-            let rtti = builder.CreateGetRTTIStatic(context.GetUnitTy(), context.GetInt64Ty(), block)
-            block.AppendExpression(rtti)
-            caller = rtti.GetResult().getOrThrow()
+            let rtti = block.GetRTTIStatic(context.GetUnitTy(), context.GetInt64Ty())
+            caller = rtti
         }
-        let call = InvokeCallContext(method, caller,
-            FuncCallContext(thisType: Some(context.GetInt64Ty())), overflowStrategy: OverflowStrategy.WRAPPING)
-        let invoke: Expression = match (kind) {
-            case ExprKind.INVOKE => builder.CreateInvoke(context.GetInt64Ty(), call, block)
-            case ExprKind.INVOKESTATIC => builder.CreateInvokeStatic(context.GetInt64Ty(), call, block)
+        let call = FixtureDispatch(method, caller,
+            FixtureCall(thisType: Some(context.GetInt64Ty())), overflowStrategy: OverflowStrategy.WRAPPING)
+        let invoke: FixtureInst = match (kind) {
+            case ExprKind.INVOKE => block.Invoke(context.GetInt64Ty(), call)
+            case ExprKind.INVOKESTATIC => block.InvokeStatic(context.GetInt64Ty(), call)
             case ExprKind.TRY_INVOKE =>
-                builder.CreateTryInvoke(context.GetInt64Ty(), call, normal, error, block)
-            case _ => builder.CreateTryInvokeStatic(context.GetInt64Ty(), call, normal, error, block)
+                block.TryInvoke(context.GetInt64Ty(), call, normal, error)
+            case _ => block.TryInvokeStatic(context.GetInt64Ty(), call, normal, error)
         }
-        block.AppendExpression(invoke)
         if (kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC) {
-            block.AppendExpression(builder.CreateExit(None, block))
+            block.Exit()
         }
         return (builder, pkg, invoke, method)
     }
 
-    private func CheckSignature(expr: Expression, expected: Function): Unit {
-        // Nonfatal assertions expose the actual product result even if an earlier check fails.
-        if (let Some(dispatch) <- (expr as DynamicDispatch)) {
-            @Expect(dispatch.GetCallee() == expected, true)
-            @Expect(dispatch.GetMethodType() == expected.GetFuncType().getOrThrow(), true)
-            @Expect(dispatch.GetMethodName(), "&" + expected.GetSrcCodeIdentifier())
-            @Expect(dispatch.GetGenericTypeParams().size, expected.GetGenericTypeParams().size)
-            println("DISPATCH_RESULT kind=${expr.GetExprKindName()} type=${dispatch.GetMethodType().ToString()} name=${dispatch.GetMethodName()}")
-        } else {
-            let dispatch = (expr as DynamicDispatchWithException).getOrThrow()
-            @Expect(dispatch.GetCallee() == expected, true)
-            @Expect(dispatch.GetMethodType() == expected.GetFuncType().getOrThrow(), true)
-            @Expect(dispatch.GetMethodName(), "&" + expected.GetSrcCodeIdentifier())
-            @Expect(dispatch.GetGenericTypeParams().size, expected.GetGenericTypeParams().size)
-            println("DISPATCH_RESULT kind=${expr.GetExprKindName()} type=${dispatch.GetMethodType().ToString()} name=${dispatch.GetMethodName()}")
-        }
+    private func CheckSignature(body: ChirFuncArena, expr: ExprId, expected: Function): Unit {
+        let types = body.Types()
+        let operand = body.Operand(expr, 0)
+        @Assert(ArenaValueTag(operand), ARENA_FUNCTION)
+        let callee = types.ReadFunction(body.ReadValue(operand).meta)
+        @Expect(types.ReadString(callee.name), expected.GetIdentifier())
+        @Expect(types.ReadString(callee.sourceName), expected.GetSrcCodeIdentifier())
+        @Expect(callee.signature, body.ReadValue(operand).typeId)
+        @Expect(Int64(callee.genericParams.len), expected.GetGenericTypeParams().size)
     }
 
     private func CalleeReplacement(kind: ExprKind): Unit {
-        let (builder, _, invoke, _) = MakePackage(kind)
+        let (builder, pkg, invoke, _) = MakePackage(kind)
         let context = builder.context
         let replacement = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([context.GetBoolTy()]),
             context.GetBoolTy()), "replacement", srcCodeIdentifier: "replacement",
             genericTypeParams: ArrayList<GenericType>([context.GetGenericTy("T")]))
-        invoke.ReplaceOperand(0, replacement)
-        CheckSignature(invoke, replacement)
-        let clone = invoke.Clone(builder, invoke.GetParentBlock().getOrThrow())
-        CheckSignature(clone, replacement)
+        let arena = FixturePackage(pkg)
+        let body = arena.GetBody(arena.literalInit).getOrThrow()
+        let id = arena.typeArena.ImportFunctionDecl(replacement)
+        let signature = arena.typeArena.ReadFunction(id).signature
+        body.ReplaceOperand(invoke.id, 0, body.CreateValue(ARENA_FUNCTION, signature, meta: id))
+        CheckSignature(body, invoke.id, replacement)
+        let clone = ChirFuncArena(arena.typeArena, functionId: arena.literalInit)
+        let group = clone.CreateGroup()
+        clone.SetRootGroup(group)
+        let entry = clone.CreateBlock(group)
+        clone.SetGroupEntry(group, entry)
+        ChirArenaClone.CloneGroupInto(body, body.RootGroup(), clone, entry, HashMap<ValId, ValId>())
+        for (expr in 0..clone.ExprCount() where ArenaKind(clone, expr) == kind) {
+            CheckSignature(clone, expr, replacement)
+            return
+        }
+        @Fail("missing dispatch in clone")
     }
 
     private func RoundTrip(kind: ExprKind, file: Bool): Unit {
         let (_, pkg, invoke, method) = MakePackage(kind)
-        CheckSignature(invoke, method)
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let wire = ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))
+        let arena = FixturePackage(pkg)
+        CheckSignature(arena.GetBody(arena.literalInit).getOrThrow(), invoke.id, method)
+        let wire = ArenaPhase5BWirePackage(arena)
         let decoded = if (file) {
             let filename = "dispatch-${ExprKindName(kind)}.chir"
             try {
                 ChirArenaSerializer.Serialize(wire, filename)
-                CHIRDeserializer.DeserializeArena(filename)
+                ChirArenaDeserializer.Deserialize(filename)
             } finally { FileUtil.Remove(filename) }
         } else {
             let bytes = ChirArenaSerializer.Serialize(wire)
@@ -101,22 +100,12 @@ public class DynamicDispatchTest {
                 ChirArenaDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size)
             } finally { bytes.close() }
         }
-        @Assert(ChirArenaDeserializer.RestoreLegacyPackage(decoded, builder))
-        let restored = context.GetCurPackage().getOrThrow()
-        let host = restored.TryGetGlobalFunc(GLOBAL_VALUE_PREFIX + "host").getOrThrow()
-        let restoredMethod = restored.TryGetGlobalFunc(GLOBAL_VALUE_PREFIX + "method").getOrThrow()
+        let restored = ChirArenaDeserializer.BuildPackage(decoded)
+        let body = restored.GetBody(restored.literalInit).getOrThrow()
         var observed: Int64 = 0
-        let entry = host.GetEntryBlock()
-        @Expect(host.GetBody().isSome(), true)
-        @Expect(entry.isSome(), true)
-        println("DISPATCH_ENTRY kind=${ExprKindName(kind)} body=${host.GetBody().isSome()} entry=${entry.isSome()}")
-        if (let Some(block) <- entry) {
-            for (expr in block.GetExpressions()) {
-                if (expr.GetExprKind() == kind) {
-                    observed++
-                    CheckSignature(expr, restoredMethod)
-                }
-            }
+        for (expr in 0..body.ExprCount() where ArenaKind(body, expr) == kind) {
+            observed++
+            CheckSignature(body, expr, method)
         }
         @Expect(observed, 1)
         println("DISPATCH_ROUNDTRIP kind=${ExprKindName(kind)} file=${file} observed=${observed}")

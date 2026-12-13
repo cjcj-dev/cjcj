@@ -97,28 +97,26 @@ private class CoreImportFixture {
         pkg.SetPackageLiteralInitFunc(heap)
         for (fn in [modal, heap]) {
             let block = MakeBody(fn)
-            block.AppendTerminator(builder.CreateExit(None, block))
+            block.Exit()
         }
         for (i in 0..16) {
             let fn = builder.CreateFunction(heapSig, "caller${i}", packageName: pkg.GetName())
             let block = MakeBody(fn)
             let loc = DebugLocation("caller${i}.cj", UInt32(i), Position(7, 3), Position(7, 12))
-            let constant = builder.CreateConstant(intTy, IntLiteral(i + 100), block)
+            let constant = block.Constant(intTy, IntLiteral(i + 100))
             constant.SetDebugLocation(loc)
-            block.AppendExpression(constant)
-            block.AppendExpression(builder.CreateStore(constant.GetResult().getOrThrow(), global, block))
-            block.AppendExpression(builder.CreateApply(unit, modal, FuncCallContext(), block))
-            block.AppendExpression(builder.CreateApply(unit, heap, FuncCallContext(), block))
-            block.AppendExpression(builder.CreateApply(unit, modal, FuncCallContext(), block))
-            block.AppendTerminator(builder.CreateExit(None, block))
+            block.Store(constant, global)
+            block.Apply(unit, modal)
+            block.Apply(unit, heap)
+            block.Apply(unit, modal)
+            block.Exit()
         }
         builder.MergeAllocatedInstance()
     }
 
-    func MakeBody(fn: Function): Block {
-        let group = builder.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let block = builder.CreateBlock(group)
+    func MakeBody(fn: Function): FixtureBlock {
+        let group = FixtureGroup(builder, fn)
+        let block = group.Block()
         group.SetEntryBlock(block)
         return block
     }
@@ -135,26 +133,13 @@ private func CoreWireBytes(pkg: ChirArenaPackage): Array<UInt8> {
 
 @Test
 class ChirArenaCoreTest {
-    private func ExpectUses(pkg: ChirArenaPackage, users: ArrayList<Expression>, uses: ArrayList<(FuncId, ExprId)>): Unit {
-        @Assert(uses.size, users.size)
-        for (i in 0..users.size) {
-            let user = users[i]
-            let owner = user.GetTopLevelFunc().getOrThrow()
-            let expressions = owner.GetEntryBlock().getOrThrow().GetExpressionsRef()
-            let (fn, expr) = uses[i]
-            @Expect(fn, pkg.FindFunctionId(owner).getOrThrow())
-            @Expect(expressions[Int64(expr)].nodeId, user.nodeId)
-        }
-    }
-
     @TestCase
-    func parallelImportMatchesSerialDeterministicallyAndDetachesLegacy(): Unit {
+    func parallelUseRebuildMatchesSerialDeterministically(): Unit {
         let fixture = CoreImportFixture()
         let pkg = fixture.pkg
-        let serial = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
-        let full = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 16)
-        let legacy = pkg.GetGlobalFuncsWithBody()
-        let groups = Array<BlockGroup>(legacy.size, { i => legacy[i].GetBody().getOrThrow() })
+        let serial = FixturePackage(pkg, metadata: false)
+        let full = FixturePackage(pkg, metadata: false)
+        let functions = pkg.GetGlobalFunctionsRef()
         let modal = serial.FindFunctionId(fixture.modal).getOrThrow()
         let heap = serial.FindFunctionId(fixture.heap).getOrThrow()
         let global = serial.globals[0]
@@ -164,15 +149,8 @@ class ChirArenaCoreTest {
         @Expect(serial.typeArena.ReadFunction(modal).linkageName, serial.typeArena.ReadFunction(heap).linkageName)
         @Expect(serial.typeArena.ReadFunction(modal).signature != serial.typeArena.ReadFunction(heap).signature)
         serial.RebuildGlobalUses()
-        ExpectUses(serial, fixture.modal.GetUsers(), serial.funcUses.get(modal) ?? ArrayList<(FuncId, ExprId)>())
-        ExpectUses(serial, fixture.heap.GetUsers(), serial.funcUses.get(heap) ?? ArrayList<(FuncId, ExprId)>())
-        ExpectUses(serial, fixture.global.GetUsers(), serial.globalUses.get(global) ?? ArrayList<(FuncId, ExprId)>())
-        let before = fixture.ctx.GetAllocatedExpressions().size
-        let parallel = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 8, detachLegacy: true,
-            context: Some(fixture.ctx))
+        let parallel = FixturePackage(pkg, metadata: false)
         parallel.RebuildGlobalUses(jobs: 8)
-        @Assert(before > 0)
-        @Expect(fixture.ctx.GetAllocatedExpressions().isEmpty())
         @Expect(parallel.typeArena.TypeCount(), serial.typeArena.TypeCount())
         @Expect(parallel.typeArena.FunctionCount(), serial.typeArena.FunctionCount())
         @Expect(parallel.initFunc, modal)
@@ -189,7 +167,7 @@ class ChirArenaCoreTest {
             }
         }
         @Expect(parallel.globalUses.get(global).getOrThrow().size, 16)
-        for (fn in legacy) {
+        for (fn in functions where serial.FindFunctionId(fn).isSome()) {
             let id = serial.FindFunctionId(fn).getOrThrow()
             @Expect(parallel.FindFunctionId(fn), Some(id))
             @Expect(full.FindFunctionId(fn), Some(id))
@@ -212,16 +190,11 @@ class ChirArenaCoreTest {
                 for (j in 0..row.userLen) { @Expect(body.User(value, j), expected.User(value, j)) }
             }
             ChirArenaVerifier.Verify(body)
-            @Expect(fn.GetBody().isNone())
         }
-        for (group in groups) { @Expect(group.GetBlocksRef().isEmpty()) }
-        @Expect(fixture.modal.GetUsersCount(), 0)
-        @Expect(fixture.heap.GetUsersCount(), 0)
-        @Expect(fixture.global.GetUsersCount(), 0)
         let wire = CoreWireBytes(serial)
         @Expect(CoreWireBytes(full) == wire)
         @Expect(CoreWireBytes(parallel) == wire)
-        let last = parallel.FindFunctionId(legacy[legacy.size - 1]).getOrThrow()
+        let last = parallel.FindFunctionId(functions[functions.size - 1]).getOrThrow()
         parallel.DetachBody(last)
         parallel.RebuildGlobalUses()
         @Expect(!parallel.HasBody(last))
@@ -237,84 +210,45 @@ class ChirArenaCoreTest {
         let sig = ctx.GetFuncTy(ArrayList<Type>(), unit)
         let owner = b.CreateFunction(sig, "spawn_owner")
         let entry = fixture.MakeBody(owner)
-        let group = owner.GetBody().getOrThrow()
-        let success = b.CreateBlock(group)
-        let error = b.CreateBlock(group)
+        let group = entry.group
+        let success = group.Block()
+        let error = group.Block()
         let spawned = b.CreateFunction(sig, "execute_spawn")
         let tried = b.CreateFunction(sig, "execute_try_spawn")
         let wrapped = b.CreateFunction(sig, "annotation_method")
         for (fn in [spawned, tried, wrapped]) {
             let block = fixture.MakeBody(fn)
-            block.AppendTerminator(b.CreateExit(None, block))
+            block.Exit()
         }
         let factory = b.CreateGlobalVar(ctx.GetRefTy(ctx.GetInt64Ty()), "annotation_global")
-        let object = b.CreateConstant(ctx.GetInt64Ty(), IntLiteral(7), entry)
-        entry.AppendExpression(object)
-        let spawnExpr = b.CreateSpawn(unit, object.GetResult().getOrThrow(), entry)
-        spawnExpr.SetExecuteClosure(spawned)
-        spawnExpr.Set<WrappedRawMethod, Option<Function>>(Some(wrapped))
-        spawnExpr.Set<AnnoFactoryInfo, ArrayList<GlobalVar>>(ArrayList<GlobalVar>([factory]))
-        entry.AppendExpression(spawnExpr)
-        let tryExpr = b.CreateTrySpawn(unit, object.GetResult().getOrThrow(), success, error, entry)
-        tryExpr.SetExecuteClosure(tried)
-        entry.AppendTerminator(tryExpr)
-        for (block in [success, error]) { block.AppendTerminator(b.CreateExit(None, block)) }
+        let object = entry.Constant(ctx.GetInt64Ty(), IntLiteral(7))
+        let spawnExpr = entry.Spawn(unit, object, closure: spawned)
+        entry.TrySpawn(unit, object, success, error, closure: tried)
+        for (block in [success, error]) { block.Exit() }
         b.MergeAllocatedInstance()
 
-        let pkg = ChirArenaPackage.BuildFromLegacyPackageParallel(fixture.pkg, 8)
+        let pkg = FixturePackage(fixture.pkg, metadata: false)
         let ownerId = pkg.FindFunctionId(owner).getOrThrow()
         let body = pkg.GetBody(ownerId).getOrThrow()
+        let methodId = pkg.typeArena.ImportFunctionDecl(wrapped)
+        let factoryId = pkg.typeArena.ImportGlobal(factory)
+        body.SetExprAnnotations(spawnExpr.id, [
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(methodId)),
+            ArenaAnnotationSlot(ARENA_ANNOTATION_FACTORY_INFO, body.StoreIds([factoryId]).Pack())
+        ])
         ChirArenaVerifier.Verify(body)
         pkg.RebuildGlobalUses()
         for ((fn, expr) in [(spawned, 1u32), (tried, 2u32), (wrapped, 1u32)]) {
-            @Expect(fn.GetUsersCount(), 0)
             let id = pkg.FindFunctionId(fn).getOrThrow()
             let uses = pkg.funcUses.get(id) ?? ArrayList<(FuncId, ExprId)>()
             @Assert(uses.size, 1)
             @Expect(uses[0][0], ownerId)
             @Expect(uses[0][1], expr)
         }
-        @Expect(factory.GetUsersCount(), 0)
-        let factoryId = pkg.typeArena.ImportGlobal(factory)
         let uses = pkg.globalUses.get(factoryId) ?? ArrayList<(FuncId, ExprId)>()
         @Assert(uses.size, 1)
         @Expect(uses[0][0], ownerId)
         @Expect(uses[0][1], 1u32)
-    }
-
-    @TestCase
-    func parallelImportFailureLeavesLegacyBodiesIntact(): Unit {
-        let fixture = CoreImportFixture()
-        let pkg = fixture.pkg
-        let funcs = pkg.GetGlobalFuncsWithBody()
-        let groups = Array<BlockGroup>(funcs.size, { i => funcs[i].GetBody().getOrThrow() })
-        let blocks = Array<Block>(funcs.size, { i => funcs[i].GetEntryBlock().getOrThrow() })
-        let exprCounts = Array<Int64>(funcs.size, { i => blocks[i].GetExpressionsRef().size })
-        let broken = blocks[blocks.size - 1].GetExpressionsRef()[4]
-        // Prepare succeeds, but the worker sees two operands and only one legacy user.
-        fixture.modal.RemoveUserOnly(broken)
-        let nodes = fixture.ctx.GetAllocatedExpressions().size
-        let users = fixture.modal.GetUsersCount()
-        for (workers in [1i64, 8i64]) {
-            @Expect(ArgumentError({ =>
-                ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, workers, detachLegacy: true,
-                    context: Some(fixture.ctx))
-                ()
-            }), "legacy arena user count differs")
-            @Expect(pkg.GetGlobalFuncsWithBody().size, funcs.size)
-            @Expect(fixture.ctx.GetAllocatedExpressions().size, nodes)
-            @Expect(fixture.modal.GetUsersCount(), users)
-            for (i in 0..funcs.size) {
-                @Expect(refEq(funcs[i].GetBody().getOrThrow(), groups[i]))
-                @Expect(refEq(groups[i].GetEntryBlock().getOrThrow(), blocks[i]))
-                @Expect(blocks[i].GetExpressionsRef().size, exprCounts[i])
-            }
-        }
-        fixture.modal.AddUserOnly(broken)
-        let retry = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 8, detachLegacy: true,
-            context: Some(fixture.ctx))
-        @Expect(retry.HasBody(retry.FindFunctionId(fixture.modal).getOrThrow()))
-        @Expect(pkg.GetGlobalFuncsWithBody().isEmpty())
     }
 
     @TestCase
@@ -529,7 +463,7 @@ class ChirArenaCoreTest {
     @TestCase
     func wireCatalogPreservesExplicitOrderAndSignatureDisambiguatesSameRawName(): Unit {
         let fixture = CoreImportFixture()
-        let pkg = ChirArenaPackage.BuildFromLegacyPackageParallel(fixture.pkg, 1)
+        let pkg = FixturePackage(fixture.pkg, metadata: false)
         let types = pkg.typeArena
         let modal = pkg.FindFunctionId(fixture.modal).getOrThrow()
         let heap = pkg.FindFunctionId(fixture.heap).getOrThrow()

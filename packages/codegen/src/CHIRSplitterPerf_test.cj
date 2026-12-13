@@ -18,21 +18,20 @@ private class SplitterPerfFixture {
         pkg = b.CreatePackage("splitter_perf")
     }
 
-    func FunctionBody(name: String, padding: Int64): (Function, Block) {
+    func FunctionBody(name: String, padding: Int64): (Function, FixtureBlock) {
         let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy()), name, packageName: pkg.GetName())
         fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-        let group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let block = b.CreateBlock(group)
+        let group = FixtureGroup(b, fn)
+        let block = group.Block()
         group.SetEntryBlock(block)
         let ty = c.GetInt64Ty()
         for (i in 0..padding) {
-            block.AppendNonTerminatorExpression(b.CreateConstant(ty, IntLiteral(i), block))
+            block.Constant(ty, IntLiteral(i))
         }
         return (fn, block)
     }
 
-    func Exit(block: Block): Unit { block.AppendTerminator(b.CreateExit(None, block)) }
+    func Exit(block: FixtureBlock): Unit { block.Exit() }
 
     func Split(jobs: UInt64, adaptive!: Bool = true,
         arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<SubCHIRPackage> {
@@ -123,7 +122,7 @@ class CHIRSplitterPerfTest {
         f.Exit(block)
         @Expect(f.Split(1)[0].exprNumInChirFuncs, 3)
 
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(f.pkg, 1)
+        let arena = FixturePackage(f.pkg, metadata: false)
         let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
         let entry = body.ReadGroup(body.RootGroup()).entry
         let deleted = body.ReadBlock(entry).firstExpr
@@ -152,7 +151,7 @@ class CHIRSplitterPerfTest {
         f.Exit(methodEntry)
         for (i in 0..2) {
             let (_, block) = f.FunctionBody("caller_${i}", 300)
-            block.AppendNonTerminatorExpression(f.b.CreateApply(f.c.GetUnitTy(), method, FuncCallContext(), block))
+            block.Apply(f.c.GetUnitTy(), method)
             f.Exit(block)
         }
         let parts = f.Split(2, adaptive: false)
@@ -190,12 +189,12 @@ class CHIRSplitterPerfTest {
         for (i in 0..2) {
             let (caller, block) = f.FunctionBody("alias_caller_${i}", 300)
             callers.add(caller)
-            block.AppendNonTerminatorExpression(f.b.CreateApply(f.c.GetUnitTy(), matching, FuncCallContext(), block))
-            block.AppendNonTerminatorExpression(f.b.CreateApply(f.c.GetUnitTy(), missing, FuncCallContext(), block))
+            block.Apply(f.c.GetUnitTy(), matching)
+            block.Apply(f.c.GetUnitTy(), missing)
             f.Exit(block)
         }
 
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(f.pkg)
+        let arena = FixturePackage(f.pkg, freeze: true, metadata: false)
         let types = arena.typeArena
         let canonicalId = arena.FindFunctionId(canonical).getOrThrow()
         @Assert(arena.FindFunctionId(specialized).getOrThrow() != canonicalId)

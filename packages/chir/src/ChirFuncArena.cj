@@ -1025,17 +1025,6 @@ public class ChirFuncArena <: ChirArenaEditor {
         vals[index] = row
     }
 
-    func RestoreImportedUserOrder(id: ValId, users: ArrayList<ExprId>): Unit {
-        Mutable()
-        let index = CheckedValueIndex(id)
-        var row = vals[index]
-        ArenaRequire(Int64(row.userLen) == users.size, "legacy arena user count differs")
-        if (users.isEmpty()) { return }
-        row.singleUser = users[0]
-        for (i in 1..users.size) { userPool[row.extraUserStart + UInt32(i - 1)] = users[i] }
-        vals[index] = row
-    }
-
     private func AddPredecessor(block: BlockId, source: BlockId): Unit {
         var row = blocks[block]
         row.predStart = AppendArenaEntry(idPool, row.predStart, row.predLen, source)

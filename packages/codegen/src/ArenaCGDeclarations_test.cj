@@ -483,7 +483,7 @@ class ArenaCGDeclarationsTest {
             ctx.GetTupleTy(ArrayList<Type>([word, ctx.GetGenericTy("T")]))
         }
         let producer = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>(), result), "produce", packageName: pkg.GetName())
-        let arena = BuildArenaPhase5BPackage(pkg)
+        let arena = FixturePackage(pkg)
         let options = GlobalOptions()
         options.target.arch = arch
         options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
@@ -530,7 +530,7 @@ class ArenaCGDeclarationsTest {
         foreignFn.EnableAttr(Attribute.DOES_NOT_THROW)
         let leaf = builder.CreateFunction(signature, "leaf", packageName: pkg.GetName())
         leaf.EnableAttr(Attribute.NO_STACK_GROW)
-        let arena = BuildArenaPhase5BPackage(pkg)
+        let arena = FixturePackage(pkg)
         let options = GlobalOptions()
         options.target = Target()
         try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("attributes", ctx),
@@ -967,7 +967,7 @@ class ArenaCGDeclarationsTest {
     }
 
     private func RoundTrip(pkg: Package): ChirArenaPackage {
-        let buf = ChirArenaSerializer.SerializeLegacyPackage(pkg)
+        let buf = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(pkg)))
         try { return ChirArenaPackage.BuildFromWirePackage(ChirArenaDeserializer.Deserialize(buf.GetBufferPointer(), buf.size)) }
         finally { buf.close() }
     }
@@ -1095,7 +1095,7 @@ class ArenaCGDeclarationsTest {
         def.Set<IsAutoEnvClass, Bool>(true)
         def.EnableAttr(Attribute.PRIVATE)
         def.Set<LinkTypeInfo, BasicLinkage>(BasicLinkage.INTERNAL)
-        let annotated = BuildArenaPhase5BPackage(pkg)
+        let annotated = FixturePackage(pkg)
         let plain = ChirArenaPackage(annotated.typeArena, name: pkg.GetName())
         plain.definitions.add(all: annotated.definitions)
         let counts = ArrayList<UInt32>()
@@ -1154,7 +1154,7 @@ class ArenaCGDeclarationsTest {
         let fnDecl = builder.CreateFunction(sig, "apple_cfunc", packageName: pkg.GetName())
         fnDecl.EnableAttr(Attribute.FOREIGN)
 
-        let arena = BuildArenaPhase5BPackage(pkg)
+        let arena = FixturePackage(pkg)
         for (os in [OSType.DARWIN, OSType.IOS]) {
             let target = TripleInfo()
             target.vendor = Vendor.APPLE

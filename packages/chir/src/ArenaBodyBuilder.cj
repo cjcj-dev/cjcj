@@ -1,7 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
-import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
+import cjcj::utils.{CJC_ASSERT, OverflowStrategy, OverflowStrategyIndex}
 
 public struct IrVal {
     public let id: ValId
@@ -220,7 +220,7 @@ public class ArenaBodyBuilder {
 
     func CastOrBox(value: IrVal, target: Type, parent: BlockId, loc: DebugLocation,
         needCheck!: Bool = true, before!: ExprId = ARENA_INVALID_ID): IrVal {
-        return LowerCastOrBox<IrVal>(value, value.ty, target, loc, { kind, ty, operand, at =>
+        return LowerCastOrBox(value, target, loc, { kind, ty, operand, at =>
             let words: Array<UInt64> = if (kind == ExprKind.NUMERIC_CAST) {
                 [UInt64(OverflowStrategyIndex(OverflowStrategy.NA))]
             } else { [] }
@@ -611,8 +611,6 @@ public class ArenaBodyBuilder {
     }
 }
 
-// The legacy cast decision tree first handles representation changes, then
-// generic conversions, then numeric or reference casts.
 public func ArenaTypeCastOrBoxIfNeeded(value: IrVal, expected: Type, builder: ArenaBodyBuilder, parent: BlockId,
     needCheck!: Bool = true): IrVal {
     ArenaTypeCastOrBoxIfNeeded(value, expected, builder, parent, INVALID_LOCATION, needCheck: needCheck)
@@ -620,40 +618,60 @@ public func ArenaTypeCastOrBoxIfNeeded(value: IrVal, expected: Type, builder: Ar
 
 public func ArenaTypeCastOrBoxIfNeeded(value: IrVal, expected: Type, builder: ArenaBodyBuilder, parent: BlockId,
     loc: DebugLocation, needCheck!: Bool = true): IrVal {
+    builder.CastOrBox(value, expected, parent, loc, needCheck: needCheck)
+}
+
+func HasGenericInNonFuncScope(ty: Type): Bool {
+    let hasGenericInNonFuncScope = ArrayList<Bool>()
+    hasGenericInNonFuncScope.add(false)
+    ty.VisitTypeRecursively({ current: Type =>
+        if (current.IsFunc()) {
+            return false
+        }
+        if (current.IsGeneric()) {
+            hasGenericInNonFuncScope[0] = true
+        }
+        return true
+    })
+    return hasGenericInNonFuncScope[0]
+}
+
+func LeftTypeIsBoxOfRightType(left: Type, right: Type): Bool {
+    if (!left.IsRef()) {
+        return false
+    }
+    let refTy = (left as RefType).getOrThrow()
+    let boxType = (refTy.GetBaseType() as BoxType) ?? return false
+    return right == boxType.GetBaseType()
+}
+
+private func LowerCastOrBox(value: IrVal, dst: Type, loc: DebugLocation,
+    emit: (ExprKind, Type, IrVal, DebugLocation) -> IrVal): IrVal {
     let src = value.ty
-    let srcRef = src as RefType
-    let dstRef = expected as RefType
-    let srcBase = if (let Some(refTy) <- srcRef) { refTy.GetBaseType() } else { src }
-    let dstBase = if (let Some(refTy) <- dstRef) { refTy.GetBaseType() } else { expected }
-    let locate = { result: IrVal =>
-        builder.body.SetExprLocation(builder.DefExpr(result), builder.Encode(loc))
-        result
+    let srcBase = if (let Some(refTy) <- (src as RefType)) { refTy.GetBaseType() } else { src }
+    let dstBase = if (let Some(refTy) <- (dst as RefType)) { refTy.GetBaseType() } else { dst }
+    CJC_ASSERT(!srcBase.IsRef() && !dstBase.IsRef())
+    if (srcBase.IsValueType() && dst.IsRef() && dstBase.IsReferenceType()) {
+        let operand = if (src.IsRef()) { emit(ExprKind.LOAD, srcBase, value, loc) } else { value }
+        return emit(ExprKind.BOX, dst, operand, loc)
     }
-    if (srcBase.IsValueType() && dstRef.isSome() && dstBase.IsReferenceType()) {
-        let input = if (srcRef.isSome()) { locate(builder.CreateLoad(srcBase, value, parent)) } else { value }
-        return locate(builder.CreateBox(expected, input, parent))
+    if (src.IsRef() && srcBase.IsReferenceType() && dstBase.IsValueType()) {
+        return emit(if (dst.IsRef()) { ExprKind.UNBOX_TO_REF } else { ExprKind.UNBOX_TO_VALUE }, dst, value, loc)
     }
-    if (srcRef.isSome() && srcBase.IsReferenceType() && dstBase.IsValueType()) {
-        if (dstRef.isSome()) { return locate(builder.CreateUnBoxToRef(expected, value, parent)) }
-        return locate(builder.CreateUnBoxToValue(expected, value, parent))
-    }
-    if (LeftTypeIsBoxOfRightType(src, expected)) { return locate(builder.CreateUnBoxToValue(expected, value, parent)) }
-    if (LeftTypeIsBoxOfRightType(expected, src)) { return locate(builder.CreateBox(expected, value, parent)) }
-    let enumRepr = (src.IsEnum() && (expected.IsTuple() || expected.IsUnsignedInteger())) ||
-        ((src.IsTuple() || src.IsUnsignedInteger()) && expected.IsEnum())
-    if (!enumRepr && !(src.IsStructArray() && expected.IsStructArray())) {
+    if (LeftTypeIsBoxOfRightType(src, dst)) { return emit(ExprKind.UNBOX_TO_VALUE, dst, value, loc) }
+    if (LeftTypeIsBoxOfRightType(dst, src)) { return emit(ExprKind.BOX, dst, value, loc) }
+    let enumRepresentation = (src.IsEnum() && (dst.IsTuple() || dst.IsUnsignedInteger())) ||
+        ((src.IsTuple() || src.IsUnsignedInteger()) && dst.IsEnum())
+    if (!enumRepresentation && !(src.IsStructArray() && dst.IsStructArray())) {
         let fromGeneric = HasGenericInNonFuncScope(src)
-        let toGeneric = HasGenericInNonFuncScope(expected)
-        if (!fromGeneric && toGeneric) { return locate(builder.CreateCastToGeneric(expected, value, parent)) }
-        if (fromGeneric && !toGeneric) { return locate(builder.CreateCastToConcrete(expected, value, parent)) }
+        let toGeneric = HasGenericInNonFuncScope(dst)
+        if (toGeneric && !fromGeneric) { return emit(ExprKind.CAST_TO_GENERIC, dst, value, loc) }
+        if (fromGeneric && !toGeneric) { return emit(ExprKind.CAST_TO_CONCRETE, dst, value, loc) }
     }
-    if (src.IsNothing() || src == expected) { return value }
-    let input = if (src.IsRef() && src.StripAllRefs().IsGeneric()) {
-        builder.CreateLoad(src.StripAllRefs(), value, parent)
+    if (src.IsNothing() || src == dst) { return value }
+    let operand = if (src.IsRef() && src.StripAllRefs().IsGeneric()) {
+        emit(ExprKind.LOAD, src.StripAllRefs(), value, INVALID_LOCATION)
     } else { value }
-    let result = if (src.IsNumeric() && expected.IsNumeric()) { builder.CreateNumericCast(expected, input, parent) }
-        else { builder.CreateClassStaticCast(expected, input, parent) }
-    builder.body.SetExprAnnotations(builder.DefExpr(result), [
-        ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEED_CHECK_CAST, if (needCheck) { 1 } else { 0 })])
-    return locate(result)
+    let kind = if (src.IsNumeric() && dst.IsNumeric()) { ExprKind.NUMERIC_CAST } else { ExprKind.CLASS_STATIC_CAST }
+    return emit(kind, dst, operand, loc)
 }

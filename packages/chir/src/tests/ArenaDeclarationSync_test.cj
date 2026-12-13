@@ -2,7 +2,7 @@ package cjcj::chir.tests
 
 import cjcj::chir.*
 import cjcj::chir.opt.{ArenaClosureConversion, ArenaSmallOpts}
-import cjcj::chir.ser.{CHIRDeserializer, ChirArenaSerializer}
+import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import std.collection.*
 import cjcj::basic.Linkage as BasicLinkage
 import std.unittest.*
@@ -22,11 +22,10 @@ private class ColdSyncFixture {
 
     func LegacyFunction(name: String): Function {
         let fn = builder.CreateFunction(signature, name, packageName: cold.GetName())
-        let group = builder.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let entry = builder.CreateBlock(group)
+        let group = FixtureGroup(builder, fn)
+        let entry = group.Block()
         group.SetEntryBlock(entry)
-        entry.AppendExpression(builder.CreateExit(None, entry))
+        entry.Exit()
         return fn
     }
 }
@@ -42,7 +41,7 @@ class ArenaDeclarationSyncTest {
         let dead = f.LegacyFunction("dead")
         dead.SetLinkage(Linkage.INTERNAL)
         dead.EnableAttr(Attribute.PRIVATE)
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(f.cold, 1)
+        let arena = FixturePackage(f.cold, metadata: false)
         let id = arena.FindFunctionId(live).getOrThrow()
         let deadId = arena.FindFunctionId(dead).getOrThrow()
         let opts = ArenaSmallOpts(arena)
@@ -53,11 +52,11 @@ class ArenaDeclarationSyncTest {
         row.attrHigh = 1u64 << UInt64(AttributeIndex(Attribute.FAST_NATIVE) % 64)
         arena.typeArena.SetFunction(id, row)
         SyncArenaDeclarationsToColdPackage(arena, f.cold, f.builder)
-        @Assert(f.cold.GetGlobalFuncsWithBody().isEmpty())
+        @Assert(f.cold.GetGlobalFunctionsRef().all({ fn => !fn.hasPendingBody }))
         @Assert(refEq(live, f.cold.TryGetGlobalFunc("@init").getOrThrow()))
         @Assert(live.GetReturnType().getOrThrow().IsVoid())
         @Assert(live.TestAttr(Attribute.NO_INLINE) && live.IsFastNative() && !live.TestAttr(Attribute.EXCLAVE))
-        @Assert(!arena.HasBody(deadId) && dead.GetBody().isNone() && arena.FindFunctionId(dead).isNone())
+        @Assert(!arena.HasBody(deadId) && !dead.hasPendingBody && arena.FindFunctionId(dead).isNone())
         @Expect(ArenaThrows<IllegalStateException>({ => let _ = arena.GetBody(id).getOrThrow().CreateGroup() }))
     }
 
@@ -127,7 +126,7 @@ class ArenaDeclarationSyncTest {
         @Assert(lifted.GetNumOfParams() > 0)
         @Assert(lifted.GetParam(0).GetType().getOrThrow().IsRef())
         @Assert((sink.GetType().getOrThrow() as RefType).getOrThrow().GetRootBaseType() is ClassType)
-        @Assert(f.cold.GetGlobalFuncsWithBody().isEmpty())
+        @Assert(f.cold.GetGlobalFunctionsRef().all({ fn => !fn.hasPendingBody }))
     }
 
     @TestCase
@@ -209,7 +208,7 @@ class ArenaDeclarationSyncTest {
         let initFn = f.LegacyFunction("pkgInit")
         f.cold.SetPackageInitFunc(initFn)
         f.cold.SetPackageLiteralInitFunc(initFn)
-        let arena = BuildArenaPhase5BPackage(f.cold)
+        let arena = FixturePackage(f.cold)
         let types = arena.typeArena
         let methodId = types.PreparedFunction(method)
         let decl = ChirFuncArena(types, functionId: methodId)
@@ -247,8 +246,7 @@ class ArenaDeclarationSyncTest {
         @Expect(pkg.TryGetGlobalFunc("@user.main").getOrThrow().GetFuncKind() == FuncKind.MAIN_ENTRY)
         @Expect(refEq(pkg.GetPackageInitFunc().getOrThrow(), pkg.TryGetGlobalFunc("@pkgInit").getOrThrow()))
         @Expect(refEq(pkg.GetPackageLiteralInitFunc().getOrThrow(), pkg.GetPackageInitFunc().getOrThrow()))
-        @Expect(pkg.GetGlobalFuncsWithBody().isEmpty())
-        @Expect(fresh.builder.context.GetAllocatedExpressions().isEmpty())
+        @Expect(pkg.GetGlobalFunctionsRef().all({ fn => !fn.hasPendingBody }))
         for (v in fresh.builder.context.GetAllocatedValues()) {
             @Expect(v is GlobalValue || v is Parameter)
         }
@@ -269,7 +267,7 @@ class ArenaDeclarationSyncTest {
             let gv = f.builder.CreateGlobalVar(f.unit, name, rawMangledName: "rawGV", packageName: "dep")
             gv.EnableAttr(Attribute.IMPORTED)
         }
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(f.cold, 1)
+        let arena = FixturePackage(f.cold, metadata: false)
         SyncArenaDeclarationsToColdPackage(arena, f.cold, f.builder)
         let types = arena.typeArena
         for (name in ["@first", "@second"]) {
@@ -337,20 +335,19 @@ class ArenaDeclarationSyncTest {
     func importedOperandAliasesProjectIntoEmptyContext(): Unit {
         let f = ColdSyncFixture()
         let host = f.builder.CreateFunction(f.signature, "host")
-        let group = f.builder.CreateBlockGroup(host)
-        host.InitBody(group)
-        let entry = f.builder.CreateBlock(group)
+        let group = FixtureGroup(f.builder, host)
+        let entry = group.Block()
         for (name in ["first", "second"]) {
             let fn = f.builder.CreateFunction(f.signature, name, rawMangledName: "rawFn", packageName: "dep")
             fn.EnableAttr(Attribute.IMPORTED)
             let gv = f.builder.CreateGlobalVar(f.builder.context.GetRefTy(f.unit), name,
                 rawMangledName: "rawGV", packageName: "dep")
             gv.EnableAttr(Attribute.IMPORTED)
-            entry.AppendNonTerminatorExpression(f.builder.CreateApply(f.unit, fn, FuncCallContext(), entry))
-            entry.AppendNonTerminatorExpression(f.builder.CreateLoad(f.unit, gv, entry))
+            entry.Apply(f.unit, fn)
+            entry.Load(f.unit, gv)
         }
-        entry.AppendTerminator(f.builder.CreateExit(None, entry))
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(f.cold, 1)
+        entry.Exit()
+        let arena = FixturePackage(f.cold, metadata: false)
         let fresh = ColdSyncFixture()
         let fnId = arena.typeArena.PreparedFunction(f.cold.TryGetGlobalFunc("@first").getOrThrow())
         let gvId = arena.typeArena.PreparedGlobal(f.cold.TryGetGlobalVar("@first").getOrThrow())
@@ -399,9 +396,9 @@ class ArenaDeclarationSyncTest {
         helper.SetParamDftValHostParam(first)
         let anno = CustomAnnoInstance("LaterParam", ArrayList<String>(), INVALID_LOCATION)
         second.SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([anno])))
-        try (buffer = ChirArenaSerializer.SerializeLegacyPackage(f.cold)) {
+        try (buffer = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.cold)))) {
             let bytes = Array<UInt8>(buffer.size, { i => unsafe { buffer.GetBufferPointer().read(i) } })
-            let arena = ChirArenaPackage.BuildFromWirePackage(CHIRDeserializer.DeserializeArena(bytes))
+            let arena = ChirArenaPackage.BuildFromWirePackage(ChirArenaDeserializer.Deserialize(bytes))
             let fresh = ColdSyncFixture()
             for (_ in 0..2) {
                 SyncArenaDeclarationsToColdPackage(arena, fresh.cold, fresh.builder)
@@ -429,7 +426,7 @@ class ArenaDeclarationSyncTest {
         ext.SetExtendedType(ty)
         let fn = f.builder.CreateFunction(f.signature, "method")
         fn.SetOuterDeclaredOrExtendedDef(ext)
-        let arena = BuildArenaPhase5BPackage(f.cold)
+        let arena = FixturePackage(f.cold)
         let id = arena.typeArena.PreparedFunction(fn)
         var meta = arena.wireMetadata.funcs[id]
         meta.originalSig = arena.typeArena.ImportType(f.signature)
@@ -478,7 +475,7 @@ class ArenaDeclarationSyncTest {
         let enumTy = ctx.GetEnumTy(enumDef, ArrayList<Type>())
         enumDef.SetType(enumTy)
         enumDef.AddCtor(EnumCtorInfo("item", ArrayList<Type>([enumTy])))
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(f.cold, 1)
+        let arena = FixturePackage(f.cold, metadata: false)
         let types = arena.typeArena
         let deleted = types.ImportFunctionDecl(oldInit)
         var wrapper = types.ReadFunction(deleted)
@@ -531,7 +528,7 @@ class ArenaDeclarationSyncTest {
         survivor.name = types.strings.Intern("@surviving")
         types.AddFunction(survivor)
         SyncArenaDeclarationsToColdPackage(arena, f.cold, f.builder)
-        @Assert(f.cold.GetGlobalFuncsWithBody().isEmpty() && !arena.HasBody(deleted))
+        @Assert(f.cold.GetGlobalFunctionsRef().all({ fn => !fn.hasPendingBody }) && !arena.HasBody(deleted))
         @Assert(f.cold.TryGetGlobalFunc("@obsolete").isNone() && f.cold.TryGetClassDef("@Gone").isNone())
         @Assert(f.cold.TryGetGlobalVar("@erased").isNone())
         @Expect(f.cold.GetAllClassDef().isEmpty())

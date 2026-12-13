@@ -119,11 +119,9 @@ class ArenaParallelPreLowerTest {
         @Expect(res8.directTranslatedCount, res1.directTranslatedCount)
         @Expect(res8.fallbackTranslatedCount, res1.fallbackTranslatedCount)
 
-        // Cold legacy functions and globals must have 0 residual users after arena lowering.
-        for (fn in cold1.GetGlobalFunctionsRef()) { @Expect(fn.GetUsersCount(), 0) }
-        for (g in cold1.GetGlobalVarsRef()) { @Expect(g.GetUsersCount(), 0) }
-        for (fn in cold8.GetGlobalFunctionsRef()) { @Expect(fn.GetUsersCount(), 0) }
-        for (g in cold8.GetGlobalVarsRef()) { @Expect(g.GetUsersCount(), 0) }
+        for (pkg in [cold1, cold8]) {
+            @Expect(pkg.GetGlobalFunctionsRef().all({ fn => !fn.hasPendingBody }))
+        }
 
         // Global uses rebuilt on arena must be non-empty and match workers=1 identically.
         @Assert(res1.arena.funcUses.size > 0)

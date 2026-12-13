@@ -1,7 +1,7 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
-import cjcj::chir.{CHIRBuilder, CHIRContext, ChirArenaPackage, LocalLoweringTargetChecker, ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
+import cjcj::chir.{FixturePackage, CHIRBuilder, CHIRContext, ChirArenaPackage, LocalLoweringTargetChecker, ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.GlobalOptions
 import std.collection.{ArrayList, HashMap}
@@ -19,7 +19,7 @@ class CGPkgContextTest {
             let chir = CHIRContext()
             let pkg = CHIRBuilder(chir).CreatePackage("trace_test")
             let diag = DiagnosticEngine()
-            let context = TestCodeGenContext(CHIRData(chir, pkg), GlobalOptions(), false, diag, arenaPackage: Some(ChirArenaPackage.BuildFromLegacyPackage(pkg)))
+            let context = TestCodeGenContext(CHIRData(chir, pkg), GlobalOptions(), false, diag, arenaPackage: Some(FixturePackage(pkg, freeze: true, metadata: false)))
             context.CheckArenaEmissions()
             return
         }
@@ -43,7 +43,7 @@ class CGPkgContextTest {
 func TestCodeGenContext(data: CHIRData, options: GlobalOptions, incremental: Bool, diag: DiagnosticEngine,
     arenaPackage!: Option<ChirArenaPackage> = None,
     localLoweringChecker!: Option<LocalLoweringTargetChecker> = None): CGPkgContext {
-    let arena = arenaPackage ?? ChirArenaPackage.BuildFromLegacyPackage(data.GetCurrentCHIRPackage())
+    let arena = arenaPackage ?? FixturePackage(data.GetCurrentCHIRPackage(), freeze: true, metadata: false)
     let heap = ArenaNoHeapAllocChecker(diag)
     let barrier = ArenaNoWriteBarrierRecChecker(diag)
     heap.RunOnPackage(arena)
@@ -54,7 +54,7 @@ func TestCodeGenContext(data: CHIRData, options: GlobalOptions, incremental: Boo
 
 func TestGenPackageModules(data: CHIRData, options: GlobalOptions, incremental: Bool, diag: DiagnosticEngine,
     arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<LLVMModuleHandle> {
-    let arena = arenaPackage ?? ChirArenaPackage.BuildFromLegacyPackage(data.GetCurrentCHIRPackage())
+    let arena = arenaPackage ?? FixturePackage(data.GetCurrentCHIRPackage(), freeze: true, metadata: false)
     let heap = ArenaNoHeapAllocChecker(diag)
     let barrier = ArenaNoWriteBarrierRecChecker(diag)
     heap.RunOnPackage(arena)

@@ -67,11 +67,6 @@ public class ChirStringTable {
         }
     }
 
-    // The package importer calls this only while the string table is read-only.
-    func PreparedId(value: String): StrId {
-        ids.get(value) ?? throw IllegalArgumentException("unprepared arena string: " + value)
-    }
-
     public func Lookup(value: String): Option<StrId> {
         if (phase.readOnly) { return ids.get(value) }
         synchronized(mutex) { ids.get(value) }
@@ -669,7 +664,7 @@ public class ChirTypeArena <: ChirTypeReader {
                 let id = funcIds.get(fn.nodeId) ?? continue
                 let previous = funcs[id]
                 if (ReadString(previous.name) != fn.GetIdentifier()) { continue }
-                let defined = fn.IsFuncWithBody() || common.HasBody(id)
+                let defined = fn.hasPendingBody || common.HasBody(id)
                 var row = previous
                 row.owner = ARENA_INVALID_ID
                 funcs[id] = row
@@ -777,7 +772,7 @@ public class ChirTypeArena <: ChirTypeReader {
         if (let Some(id) <- funcIds.get(fn.nodeId)) { return id }
         let key = ArenaFunctionSymbol(SymbolKey(fn.GetPackageName(), fn.GetIdentifier(), fn.GetRawMangledName()),
             signature)
-        let defined = fn.IsFuncWithBody()
+        let defined = fn.hasPendingBody
         var id = funcSymbols.get(key) ?? ARENA_INVALID_ID
         if (id == ARENA_INVALID_ID) {
             id = funcs.Add(FuncSlot())
@@ -957,12 +952,10 @@ public class ChirTypeArena <: ChirTypeReader {
         }
     }
 
-    // Package import prepares these entries in source order, then gives body
-    // workers read-only access until every worker joins.
+    // Read IDs after the corresponding declarations have been interned.
     func PreparedType(ty: Type): ChirTypeId { typeIds.get(ty.objectId).getOrThrow() }
     func PreparedFunction(fn: Function): FuncId { funcIds.get(fn.nodeId).getOrThrow() }
     func PreparedGlobal(global: GlobalVar): GlobalId { globalIds.get(global.nodeId).getOrThrow() }
-    func PreparedConstant(literal: LiteralValue): ConstId { constIds.get(literal.nodeId).getOrThrow() }
 
     func BindProjectedTypes(handles: Array<Type>): Unit {
         synchronized(mutex) {

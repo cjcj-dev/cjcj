@@ -14,10 +14,9 @@ import std.unittest.testmacro.*
 
 @Test
 class ArenaDeclarationSyncCodeGenTest {
-    private func Entry(b: CHIRBuilder, fn: Function): Block {
-        let group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        return b.CreateBlock(group)
+    private func Entry(b: CHIRBuilder, fn: Function): FixtureBlock {
+        let group = FixtureGroup(b, fn)
+        return group.Block()
     }
 
     private func AddResetDeclaration(b: CHIRBuilder): Unit {
@@ -59,43 +58,39 @@ class ArenaDeclarationSyncCodeGenTest {
         let raw = b.CreateFunction(c.GetFuncTy(args, intTy, isCFunc: true), "rawExport",
             srcCodeIdentifier: "publicExport", packageName: "sync")
         let rawEntry = Entry(b, raw)
-        let slot = b.CreateAllocate(c.GetRefTy(intTy), intTy, rawEntry)
-        let seven = b.CreateConstant(intTy, IntLiteral(intTy, 7u64), rawEntry)
-        let dest = slot.GetResult().getOrThrow()
-        raw.SetReturnValue(dest)
-        rawEntry.AppendExpressions(ArrayList<Expression>([slot, seven,
-            b.CreateStore(seven.GetResult().getOrThrow(), dest, rawEntry)]))
-        rawEntry.AppendTerminator(b.CreateExit(None, rawEntry))
+        let slot = rawEntry.Allocate(c.GetRefTy(intTy), intTy)
+        let seven = rawEntry.Constant(intTy, IntLiteral(intTy, 7u64))
+        let dest = slot
+        dest.ReturnSlot()
+        rawEntry.Store(seven, dest)
+        rawEntry.Exit()
 
         let initFn = b.CreateFunction(c.GetFuncTy(args, c.GetVoidTy()), "_CGP4synciiHv", packageName: "sync")
         initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         pkg.SetPackageInitFunc(initFn)
         let entry = Entry(b, initFn)
-        let lambda = b.CreateLambda(signature, signature, entry, identifier: "_CLdirect", srcCodeIdentifier: "direct")
-        entry.AppendNonTerminatorExpression(lambda)
-        let child = b.CreateBlockGroup(initFn)
-        lambda.InitBody(child)
-        let block = b.CreateBlock(child)
-        block.AppendTerminator(b.CreateExit(None, block))
-        entry.AppendNonTerminatorExpression(b.CreateApply(unit, lambda.GetResult().getOrThrow(), FuncCallContext(), entry))
+        let child = FixtureGroup(b, initFn)
+        let lambda = entry.Lambda(child, signature, signature, identifier: "_CLdirect", srcCodeIdentifier: "direct")
+        let block = child.Block()
+        block.Exit()
+        entry.Apply(unit, lambda)
         for (suffix in ["First", "Second"]) {
             let fn = b.CreateFunction(signature, "call" + suffix, rawMangledName: "rawCall", packageName: "dep")
             fn.EnableAttr(Attribute.IMPORTED)
             let gv = b.CreateGlobalVar(c.GetRefTy(intTy), "data" + suffix, rawMangledName: "rawData", packageName: "dep")
             gv.EnableAttr(Attribute.IMPORTED)
-            entry.AppendNonTerminatorExpression(b.CreateApply(unit, fn, FuncCallContext(), entry))
-            entry.AppendNonTerminatorExpression(b.CreateLoad(intTy, gv, entry))
+            entry.Apply(unit, fn)
+            entry.Load(intTy, gv)
         }
-        entry.AppendTerminator(b.CreateExit(None, entry))
+        entry.Exit()
         AddResetDeclaration(b)
 
-        let arena = BuildArenaPhase5BPackage(pkg)
+        let arena = FixturePackage(pkg)
         ArenaClosureConversion.RunOnPackage(arena)
         ArenaCFFIFuncWrapper().RunOnPackage(arena)
         let cold = CHIRBuilder(CHIRContext())
         let synced = cold.CreatePackage("sync")
         SyncArenaDeclarationsToColdPackage(arena, synced, cold)
-        @Assert(synced.GetGlobalFuncsWithBody().isEmpty())
         let types = arena.typeArena
         let lifted = synced.TryGetGlobalFunc("@_CLdirect").getOrThrow()
         let wrapper = synced.TryGetGlobalFunc("@publicExport").getOrThrow()
@@ -156,7 +151,7 @@ class ArenaDeclarationSyncCodeGenTest {
         } finally { ClearPackageModules(modules) }
     }
 
-    private func PackageInit(b: CHIRBuilder, pkg: Package): Block {
+    private func PackageInit(b: CHIRBuilder, pkg: Package): FixtureBlock {
         let signature = b.context.GetFuncTy(ArrayList<Type>(), b.context.GetVoidTy())
         let fn = b.CreateFunction(signature, "_CGP4synciiHv", packageName: "sync")
         fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
@@ -173,15 +168,14 @@ class ArenaDeclarationSyncCodeGenTest {
         let initBlock = PackageInit(b, pkg)
         let flag = b.CreateGlobalVar(c.GetRefTy(c.GetBoolTy()), packageInitFlag,
             srcCodeIdentifier: packageInitFlag, packageName: "sync")
-        let yes = b.CreateConstant(c.GetBoolTy(), BoolLiteral(true), initBlock)
-        initBlock.AppendExpression(yes)
-        initBlock.AppendExpression(b.CreateStore(yes.GetResult().getOrThrow(), flag, initBlock))
-        initBlock.AppendTerminator(b.CreateExit(None, initBlock))
+        let yes = initBlock.Constant(c.GetBoolTy(), BoolLiteral(true))
+        initBlock.Store(yes, flag)
+        initBlock.Exit()
         let probe = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), c.GetVoidTy()), "probe", packageName: "sync")
         let block = Entry(b, probe)
-        block.AppendTerminator(b.CreateExit(None, block))
+        block.Exit()
 
-        let arena = BuildArenaPhase5BPackage(pkg)
+        let arena = FixturePackage(pkg)
         let options = GlobalOptions()
         options.sancovOption.inline8bitCounters = true
         @Assert(ArenaSanitizerCoverage(options).RunOnPackage(arena, DiagnosticEngine()))
@@ -218,7 +212,7 @@ class ArenaDeclarationSyncCodeGenTest {
         let c = b.context
         let pkg = b.CreatePackage("sync")
         let initBlock = PackageInit(b, pkg)
-        initBlock.AppendTerminator(b.CreateExit(None, initBlock))
+        initBlock.Exit()
         let closure = b.CreateClassDef("sync", "Closure")
         let closureTy = c.GetClassTy(closure, ArrayList<Type>())
         closure.SetType(closureTy)
@@ -244,19 +238,15 @@ class ArenaDeclarationSyncCodeGenTest {
         let launch = b.CreateFunction(sig, "launch", packageName: "sync")
         let obj = b.CreateParameter(refTy, INVALID_LOCATION, launch)
         let entry = Entry(b, launch)
-        let group = launch.GetBody().getOrThrow()
-        let normal = b.CreateBlock(group)
-        let unwind = b.CreateBlock(group)
+        let group = entry.group
+        let normal = group.Block()
+        let unwind = group.Block()
         unwind.SetExceptions(ArrayList<ClassType>())
-        let run = b.CreateSpawn(refTy, obj, entry)
-        run.SetExecuteClosure(aliases[1])
-        entry.AppendNonTerminatorExpression(run)
-        let attempt = b.CreateTrySpawn(refTy, obj, normal, unwind, entry)
-        attempt.SetExecuteClosure(aliases[2])
-        entry.AppendTerminator(attempt)
-        for (block in [normal, unwind]) { block.AppendTerminator(b.CreateExit(None, block)) }
+        entry.Spawn(refTy, obj, closure: aliases[1])
+        entry.TrySpawn(refTy, obj, normal, unwind, closure: aliases[2])
+        for (block in [normal, unwind]) { block.Exit() }
 
-        let arena = BuildArenaPhase5BPackage(pkg)
+        let arena = FixturePackage(pkg)
         let cold = CHIRBuilder(CHIRContext())
         let synced = cold.CreatePackage("sync")
         SyncArenaDeclarationsToColdPackage(arena, synced, cold)

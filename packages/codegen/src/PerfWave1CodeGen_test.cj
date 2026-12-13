@@ -12,7 +12,7 @@ import std.unittest.testmacro.*
 public class PerfWave1CodeGenTest {
     private func FixtureState(builder: CHIRBuilder, fn: Function): ArenaEmitState {
         let pkg = builder.context.GetCurPackage().getOrThrow()
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let arena = FixturePackage(pkg, freeze: true, metadata: false)
         let reader = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
         return ArenaEmitState(reader, fn, ArenaCodeGenSymbols(arena, pkg, builder.context))
     }
@@ -63,15 +63,13 @@ public class PerfWave1CodeGenTest {
         let intTy = context.GetInt64Ty()
         for (f in 0..funcCount) {
             let fn = builder.CreateFunction(fnTy, "fn_${f}")
-            let body = builder.CreateBlockGroup(fn)
-            fn.InitBody(body)
-            let entry = builder.CreateBlock(body)
+            let body = FixtureGroup(builder, fn)
+            let entry = body.Block()
             body.SetEntryBlock(entry)
             for (e in 0..exprsPerFunc) {
-                let c = builder.CreateConstant(intTy, IntLiteral(intTy, UInt64(e)), entry)
-                entry.AppendNonTerminatorExpression(c)
+                entry.Constant(intTy, IntLiteral(intTy, UInt64(e)))
             }
-            entry.AppendTerminator(builder.CreateExit(None, entry))
+            entry.Exit()
         }
         return pkg
     }
@@ -82,23 +80,21 @@ public class PerfWave1CodeGenTest {
         let builder = CHIRBuilder(context)
         let _ = builder.CreatePackage("const_arr_test")
         let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()), "f")
-        let body = builder.CreateBlockGroup(fn)
-        fn.InitBody(body)
-        let entry = builder.CreateBlock(body)
+        let body = FixtureGroup(builder, fn)
+        let entry = body.Block()
         body.SetEntryBlock(entry)
         let intTy = context.GetInt64Ty()
 
-        let elems = ArrayList<Value>(2048)
+        let elems = ArrayList<FixtureOperand>(2048)
         for (i in 0..2048) {
-            let c = builder.CreateConstant(intTy, IntLiteral(intTy, UInt64(i)), entry)
-            entry.AppendNonTerminatorExpression(c)
-            elems.add(c.GetResult().getOrThrow())
+            let c = entry.Constant(intTy, IntLiteral(intTy, UInt64(i)))
+            elems.add(c)
         }
-        entry.AppendExpression(builder.CreateTuple(context.GetUnitTy(), elems, entry))
+        entry.Tuple(context.GetUnitTy(), ArrayList<FixtureOperand>(elems))
         let param = builder.CreateParameter(intTy, DebugLocation(), fn)
         elems.add(param)
-        entry.AppendExpression(builder.CreateTuple(context.GetUnitTy(), elems, entry))
-        entry.AppendTerminator(builder.CreateExit(None, entry))
+        entry.Tuple(context.GetUnitTy(), elems)
+        entry.Exit()
         let state = FixtureState(builder, fn)
         let exit = state.ExpressionAt(state.reader.ReadBlock(state.Root().entry).lastExpr)
         let mixed = state.ExpressionAt(exit.Prev())
@@ -132,6 +128,17 @@ public class PerfWave1CodeGenTest {
         }
     }
 
+    private func AddLargeFunction(pkg: Package, count: Int64): Unit {
+        let context = CHIRContext()
+        context.SetCurPackage(pkg)
+        let builder = CHIRBuilder(context)
+        let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()), "giant_fn")
+        let entry = FixtureGroup(builder, fn).Block()
+        let ty = context.GetInt64Ty()
+        for (i in 0..count) { entry.Constant(ty, IntLiteral(ty, UInt64(i))) }
+        entry.Exit()
+    }
+
     @TestCase
     public func adaptiveSplitNumPolicyHonorsAmdahlAndThresholds(): Unit {
         let opts = GlobalOptions()
@@ -146,42 +153,16 @@ public class PerfWave1CodeGenTest {
         // Amdahl-dominated package: 1 giant function (20000 exprs) + 70 tiny functions (10 exprs each).
         // The remaining work is below the 6000-expression floor.
         let amdahlPkg = MakeSyntheticPackage(70, 10)
-        let amdahlBuilder = CHIRBuilder(CHIRContext())
-        let giantFn = amdahlBuilder.CreateFunction(
-            amdahlBuilder.context.GetFuncTy(ArrayList<Type>(), amdahlBuilder.context.GetUnitTy()), "giant_fn")
-        let giantBody = amdahlBuilder.CreateBlockGroup(giantFn)
-        giantFn.InitBody(giantBody)
-        let giantEntry = amdahlBuilder.CreateBlock(giantBody)
-        giantBody.SetEntryBlock(giantEntry)
-        let giantIntTy = amdahlBuilder.context.GetInt64Ty()
-        for (e in 0..20000) {
-            let c = amdahlBuilder.CreateConstant(giantIntTy, IntLiteral(giantIntTy, UInt64(e)), giantEntry)
-            giantEntry.AppendNonTerminatorExpression(c)
-        }
-        giantEntry.AppendTerminator(amdahlBuilder.CreateExit(None, giantEntry))
-        amdahlPkg.AddGlobalFunc(giantFn)
+        AddLargeFunction(amdahlPkg, 20000)
         @Expect(TestAdaptiveSplitNum(opts, amdahlPkg), 1)
 
         // Monolithic giant-function relative-share guard: 1 giant function (50000 exprs) + 70 helpers (100 exprs each).
         // Even with remaining work above 6000, a <15% remaining share keeps the package in one module.
         let monoPkg = MakeSyntheticPackage(70, 100)
-        let monoBuilder = CHIRBuilder(CHIRContext())
-        let monoFn = monoBuilder.CreateFunction(
-            monoBuilder.context.GetFuncTy(ArrayList<Type>(), monoBuilder.context.GetUnitTy()), "monolithic_fn")
-        let monoBody = monoBuilder.CreateBlockGroup(monoFn)
-        monoFn.InitBody(monoBody)
-        let monoEntry = monoBuilder.CreateBlock(monoBody)
-        monoBody.SetEntryBlock(monoEntry)
-        let monoIntTy = monoBuilder.context.GetInt64Ty()
-        for (e in 0..50000) {
-            let c = monoBuilder.CreateConstant(monoIntTy, IntLiteral(monoIntTy, UInt64(e)), monoEntry)
-            monoEntry.AppendNonTerminatorExpression(c)
-        }
-        monoEntry.AppendTerminator(monoBuilder.CreateExit(None, monoEntry))
-        monoPkg.AddGlobalFunc(monoFn)
+        AddLargeFunction(monoPkg, 50000)
         @Expect(TestAdaptiveSplitNum(opts, monoPkg), 1)
         let manyHelpers = MakeSyntheticPackage(130, 50)
-        manyHelpers.AddGlobalFunc(monoFn)
+        AddLargeFunction(manyHelpers, 50000)
         @Expect(TestAdaptiveSplitNum(opts, manyHelpers), 1)
 
         // Each synthetic body also has one exit expression.
@@ -265,21 +246,22 @@ public class PerfWave1CodeGenTest {
         let fn = b.CreateFunction(b.context.GetFuncTy(ArrayList<Type>(), b.context.GetUnitTy()), name,
             packageName: "split_test")
         fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-        let body = b.CreateBlockGroup(fn)
-        fn.InitBody(body)
-        let entry = b.CreateBlock(body)
+        let body = FixtureGroup(b, fn)
+        let entry = body.Block()
         body.SetEntryBlock(entry)
         let ty = b.context.GetInt64Ty()
         for (i in 0..padding) {
-            entry.AppendNonTerminatorExpression(b.CreateConstant(ty, IntLiteral(ty, UInt64(i)), entry))
+            entry.Constant(ty, IntLiteral(ty, UInt64(i)))
         }
         return fn
     }
 
-    private func Entry(fn: Function): Block { return fn.GetBody().getOrThrow().GetEntryBlock().getOrThrow() }
+    private func Entry(b: CHIRBuilder, fn: Function): FixtureBlock {
+        FixtureEntry(b.context.GetCurPackage().getOrThrow(), fn)
+    }
 
-    private func Call(b: CHIRBuilder, block: Block, callee: Function): Unit {
-        block.AppendNonTerminatorExpression(b.CreateApply(b.context.GetUnitTy(), callee, FuncCallContext(), block))
+    private func Call(b: CHIRBuilder, block: FixtureBlock, callee: Function): Unit {
+        block.Apply(b.context.GetUnitTy(), callee)
     }
 
     @TestCase
@@ -292,14 +274,14 @@ public class PerfWave1CodeGenTest {
             let z = SplitFunction(b, if (reverse) { "cold" } else { "hot" }, 76)
             let hot = if (reverse) { a } else { z }
             let cold = if (reverse) { z } else { a }
-            for (fn in [a, z]) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
-            let entry = Entry(caller)
+            for (fn in [a, z]) { Entry(b, fn).Exit() }
+            let entry = Entry(b, caller)
             Call(b, entry, cold)
             Call(b, entry, cold)
-            let loopBlock = b.CreateBlock(caller.GetBody().getOrThrow())
-            entry.AppendTerminator(b.CreateGoTo(loopBlock, entry))
+            let loopBlock = entry.group.Block()
+            entry.Jump(loopBlock)
             Call(b, loopBlock, hot)
-            loopBlock.AppendTerminator(b.CreateGoTo(loopBlock, loopBlock))
+            loopBlock.Jump(loopBlock)
             let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
             @Expect(parts.size, 2)
             @Expect(parts[0].OwnsFunction(caller) != parts[1].OwnsFunction(caller), true)
@@ -319,11 +301,11 @@ public class PerfWave1CodeGenTest {
         b.CreatePackage("split_test")
         let leaf = SplitFunction(b, "leaf", 2)
         leaf.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-        Entry(leaf).AppendTerminator(b.CreateExit(None, Entry(leaf)))
+        Entry(b, leaf).Exit()
         let callers = ArrayList<Function>()
         for (i in 0..width) {
             let caller = SplitFunction(b, "caller_" + i.toString(), 300)
-            Call(b, Entry(caller), leaf)
+            Call(b, Entry(b, caller), leaf)
             callers.add(caller)
         }
         return (b, leaf, callers)
@@ -332,8 +314,8 @@ public class PerfWave1CodeGenTest {
     private func FixturePackageInit(b: CHIRBuilder): Function {
         let initFn = SplitFunction(b, "_CGP10split_testiiHv", 0)
         initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-        initFn.ReplaceReturnValue(None, b) // Lowered package initializers return void without an sret slot.
-        Entry(initFn).AppendTerminator(b.CreateExit(None, Entry(initFn)))
+        initFn.SetType(b.context.GetFuncTy(ArrayList<Type>(), b.context.GetVoidTy())) // Lowered package initializers return void without an sret slot.
+        Entry(b, initFn).Exit()
         b.context.GetCurPackage().getOrThrow().SetPackageInitFunc(initFn)
         return initFn
     }
@@ -352,7 +334,7 @@ public class PerfWave1CodeGenTest {
         report.EnableAttr(Attribute.IMPORTED)
         FixturePackageInit(b)
         let pkg = b.context.GetCurPackage().getOrThrow()
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let arena = FixturePackage(pkg, freeze: true, metadata: false)
         let bodyId = expectReleased.map({ fn => arena.FindFunctionId(fn).getOrThrow() })
         if (let Some(id) <- bodyId) { @Assert(arena.HasBody(id)) }
         let modules = TestGenPackageModules(CHIRData(b.context, pkg), opts, false,
@@ -374,13 +356,13 @@ public class PerfWave1CodeGenTest {
         let leaf = SplitFunction(b, "frozen_leaf", 25)
         leaf.EnableAttr(Attribute.IMPORTED)
         leaf.SetLinkTypeInfo(BasicLinkage.WEAK_ODR)
-        Call(b, Entry(outer), middle)
-        Call(b, Entry(middle), leaf)
-        for (fn in [outer, middle, leaf]) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
+        Call(b, Entry(b, outer), middle)
+        Call(b, Entry(b, middle), leaf)
+        for (fn in [outer, middle, leaf]) { Entry(b, fn).Exit() }
         for (i in 0..4) {
             let caller = SplitFunction(b, "caller_" + i.toString(), 320)
-            Call(b, Entry(caller), outer)
-            Entry(caller).AppendTerminator(b.CreateExit(None, Entry(caller)))
+            Call(b, Entry(b, caller), outer)
+            Entry(b, caller).Exit()
         }
         let mods = EmitFixture(b, SplitOptions(4u64))
         try {
@@ -414,8 +396,8 @@ public class PerfWave1CodeGenTest {
         let second = SplitFunction(b, "second", 300)
         let shared = SplitFunction(b, "shared", 74)
         shared.EnableAttr(Attribute.GENERIC_INSTANTIATED)
-        for (caller in [first, second]) { Call(b, Entry(caller), shared) }
-        for (fn in [first, second, filler, shared]) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
+        for (caller in [first, second]) { Call(b, Entry(b, caller), shared) }
+        for (fn in [first, second, filler, shared]) { Entry(b, fn).Exit() }
         let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
         @Expect(parts[0].OwnsFunction(first) && parts[0].OwnsFunction(second), true)
         @Expect(parts[1].OwnsFunction(filler), true)
@@ -428,17 +410,17 @@ public class PerfWave1CodeGenTest {
             b.CreatePackage("split_test")
             let initFn = SplitFunction(b, "init", 0)
             b.context.GetCurPackage().getOrThrow().SetPackageInitFunc(initFn)
-            Entry(initFn).AppendTerminator(b.CreateExit(None, Entry(initFn)))
+            Entry(b, initFn).Exit()
             let parent = b.CreateStructDef("split_test", "Record")
             parent.SetType(b.context.GetStructTy(parent, ArrayList<Type>()))
             let ctor = SplitFunction(b, "new_record", 60)
             ctor.SetFuncKind(FuncKind.STRUCT_CONSTRUCTOR)
             ctor.SetOuterDeclaredOrExtendedDef(parent)
-            Entry(ctor).AppendTerminator(b.CreateExit(None, Entry(ctor)))
+            Entry(b, ctor).Exit()
             for (size in if (reverse) { [320, 350] } else { [350, 320] }) {
                 let fn = SplitFunction(b, "f" + size.toString(), size)
-                Call(b, Entry(fn), ctor)
-                Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn)))
+                Call(b, Entry(b, fn), ctor)
+                Entry(b, fn).Exit()
             }
             let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
             for (i in 0..parts.size) {
@@ -451,7 +433,7 @@ public class PerfWave1CodeGenTest {
             // Ranking by owned expressions alone would put it first.
             @Expect(parts[1].OwnsFunction(initFn) && parts[1].OwnsFunction(ctor), true)
             @Expect(parts[0].exprNumInChirFuncs < parts[1].exprNumInChirFuncs, true)
-            @Expect(parts[0].importedExprNum, ctor.GetExpressionsNum())
+            @Expect(parts[0].importedExprNum, 61i64)
         }
     }
 
@@ -461,7 +443,7 @@ public class PerfWave1CodeGenTest {
         b.CreatePackage("split_test")
         for (size in [350, 300]) {
             let fn = SplitFunction(b, "same_name", size)
-            Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn)))
+            Entry(b, fn).Exit()
         }
         let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
         @Assert(parts.size == 2)
@@ -478,10 +460,10 @@ public class PerfWave1CodeGenTest {
         b.CreatePackage("split_test")
         let leaf = SplitFunction(b, "odr_leaf", 0)
         leaf.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
-        Entry(leaf).AppendTerminator(b.CreateExit(None, Entry(leaf)))
+        Entry(b, leaf).Exit()
         let caller = SplitFunction(b, "odr_caller", 0)
-        Call(b, Entry(caller), leaf)
-        Entry(caller).AppendTerminator(b.CreateExit(None, Entry(caller)))
+        Call(b, Entry(b, caller), leaf)
+        Entry(b, caller).Exit()
 
         // Fix the partition boundary: no local uses in the owner, both a direct call
         // and an escaping function pointer in the module that borrows its body.
@@ -546,10 +528,10 @@ public class PerfWave1CodeGenTest {
         outlined.EnableAttr(Attribute.NO_INLINE)
         outlined.EnableAttr(Attribute.COMPILER_ADD)
         outlined.EnableAttr(Attribute.NO_REFLECT_INFO)
-        Entry(outlined).AppendTerminator(b.CreateExit(None, Entry(outlined)))
+        Entry(b, outlined).Exit()
         for (fn in callers) {
-            Call(b, Entry(fn), outlined)
-            Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn)))
+            Call(b, Entry(b, fn), outlined)
+            Entry(b, fn).Exit()
         }
         let opts = SplitOptions(2u64)
         let mods = EmitFixture(b, opts)
@@ -581,14 +563,13 @@ public class PerfWave1CodeGenTest {
         let noInline = SplitFunction(b, "no_inline", 0)
         noInline.EnableAttr(Attribute.NO_INLINE)
         let recursive = SplitFunction(b, "recursive", 0)
-        Call(b, Entry(recursive), recursive)
+        Call(b, Entry(b, recursive), recursive)
         let dispatched = SplitFunction(b, "dispatched", 0)
-        let block = Entry(dispatched)
+        let block = Entry(b, dispatched)
         let intTy = b.context.GetInt64Ty()
-        let receiver = b.CreateConstant(intTy, IntLiteral(17), block)
-        block.AppendNonTerminatorExpression(receiver)
-        block.AppendNonTerminatorExpression(b.CreateInvoke(b.context.GetUnitTy(), InvokeCallContext(dispatched,
-            receiver.GetResult().getOrThrow(), FuncCallContext(thisType: Some(intTy))), block))
+        let receiver = block.Constant(intTy, IntLiteral(17))
+        block.Invoke(b.context.GetUnitTy(), FixtureDispatch(dispatched,
+            receiver, FixtureCall(thisType: Some(intTy))))
         let generic = SplitFunction(b, "generic", 0)
         generic.AddGenericTypeParam(b.context.GetGenericTy("T"))
         let param = b.context.GetGenericTy("Element")
@@ -601,9 +582,9 @@ public class PerfWave1CodeGenTest {
         genericEnum.SetType(b.context.GetEnumTy(genericEnum, args))
         let withLambda = SplitFunction(b, "with_lambda", 0)
         let ty = leaf.GetFuncType().getOrThrow()
-        let lambda = b.CreateLambda(ty, ty, Entry(withLambda))
-        lambda.InitBody(b.CreateBlockGroup("lambda_body"))
-        Entry(withLambda).AppendNonTerminatorExpression(lambda)
+        let nested = FixtureGroup(b, withLambda)
+        Entry(b, withLambda).Lambda(nested, ty, ty)
+        nested.Block().Exit()
         let excluded = ArrayList<Function>([noInline, recursive, dispatched, generic, withLambda])
         let genericParents: Array<CustomTypeDef> = [genericStruct, genericClass, genericEnum]
         for (parent in genericParents) {
@@ -612,10 +593,10 @@ public class PerfWave1CodeGenTest {
             method.SetOuterDeclaredOrExtendedDef(parent)
             excluded.add(method)
         }
-        for (fn in excluded) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
+        for (fn in excluded) { Entry(b, fn).Exit() }
         for (caller in callers) {
-            for (fn in excluded) { Call(b, Entry(caller), fn) }
-            Entry(caller).AppendTerminator(b.CreateExit(None, Entry(caller)))
+            for (fn in excluded) { Call(b, Entry(b, caller), fn) }
+            Entry(b, caller).Exit()
         }
         let ctx = SplitContext(b, opts)
         let parts = CHIRSplitter(ctx).SplitCHIRPackage()
@@ -643,7 +624,7 @@ public class PerfWave1CodeGenTest {
         }
         // Emit production-ready CHIR (lambda lowering normally precedes CodeGen).
         let (ready, shared, workers) = ImportFixture(4)
-        for (fn in workers) { Entry(fn).AppendTerminator(ready.CreateExit(None, Entry(fn))) }
+        for (fn in workers) { Entry(ready, fn).Exit() }
         let mods = EmitFixture(ready, SplitOptions(4u64), expectReleased: Some(shared))
         try {
             @Expect(mods.size, 4)
@@ -1342,16 +1323,13 @@ public class PerfWave1CodeGenTest {
             // CHIR: %ger = GetElementRef(%ref, [0]) ; %v = Load(%ger)
             let chirFn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([referenceRefTy]), context.GetUnitTy()),
                 "_CNweakReferentLoad", srcCodeIdentifier: "weakReferentLoad", packageName: "heap_slot_weak_referent_test")
-            let body = builder.CreateBlockGroup(chirFn)
-            chirFn.InitBody(body)
-            let block = builder.CreateBlock(body)
+            let body = FixtureGroup(builder, chirFn)
+            let block = body.Block()
             body.SetEntryBlock(block)
             let param = builder.CreateParameter(referenceRefTy, DebugLocation(), chirFn)
-            let ger = builder.CreateGetElementRef(context.GetRefTy(nodeRefTy), param, ArrayList<UInt64>([0u64]), block)
-            block.AppendExpression(ger)
-            let load = builder.CreateLoad(nodeRefTy, ger.GetResult().getOrThrow(), block)
-            block.AppendExpression(load)
-            block.AppendTerminator(builder.CreateExit(None, block))
+            let ger = block.GetElementRef(context.GetRefTy(nodeRefTy), param, ArrayList<UInt64>([0u64]))
+            block.Load(nodeRefTy, ger)
+            block.Exit()
             let state = FixtureState(builder, chirFn)
             let loadExpr = state.ExpressionAt(state.reader.ReadLink(state.reader.ReadBlock(state.Root().entry).firstExpr).next)
             @Expect(IsWeakReferentLoad(ir, loadExpr.Operand(0), loadExpr), true)
@@ -1486,12 +1464,11 @@ public class PerfWave1CodeGenTest {
             let chirFn = builder.CreateFunction(signature, "store")
             let destination = builder.CreateParameter(aggregate, INVALID_LOCATION, chirFn)
             let value = builder.CreateParameter(int, INVALID_LOCATION, chirFn)
-            let group = builder.CreateBlockGroup(chirFn)
-            chirFn.InitBody(group)
-            let block = builder.CreateBlock(group)
+            let group = FixtureGroup(builder, chirFn)
+            let block = group.Block()
             group.SetEntryBlock(block)
-            block.AppendExpression(builder.CreateStoreElementRef(value, destination, ArrayList<UInt64>([0u64]), block))
-            block.AppendTerminator(builder.CreateExit(None, block))
+            block.StoreElementRef(value, destination, ArrayList<UInt64>([0u64]))
+            block.Exit()
             let state = FixtureState(builder, chirFn)
             let store = state.ExpressionAt(state.reader.ReadBlock(state.Root().entry).firstExpr)
 
@@ -1750,5 +1727,5 @@ public class PerfWave1CodeGenTest {
 }
 
 private func TestAdaptiveSplitNum(options: GlobalOptions, pkg: Package): Int64 {
-    return CHIRSplitter.ComputeAdaptiveSplitNum(options, pkg, ChirArenaPackage.BuildFromLegacyPackage(pkg))
+    return CHIRSplitter.ComputeAdaptiveSplitNum(options, pkg, FixturePackage(pkg, freeze: true, metadata: false))
 }

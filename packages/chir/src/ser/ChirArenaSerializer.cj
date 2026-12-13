@@ -5,11 +5,6 @@ import std.collection.*
 import cjcj::flatbuffers.{FlatBufferBuilder, DetachedBuffer, WriteFlatBufferToFile}
 
 public class ChirArenaSerializer {
-    // The frontend's plugin caller still owns declaration shells.
-    public static func SerializeLegacyPackage(pkg: Package): DetachedBuffer {
-        return Serialize(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg)))
-    }
-
     public static func Serialize(pkg: ChirArenaWirePackage): DetachedBuffer {
         let builder = FlatBufferBuilder()
         try {

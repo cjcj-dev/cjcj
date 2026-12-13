@@ -4,6 +4,9 @@ import cjcj::basic.{CompilerDiagnosticHandler, DiagCategory, DiagKindRefactor}
 import cjcj::chir.{ARENA_FUNCTION, ArenaExprKind, ArenaValueTag, ClassType, ExprKind, FuncKind, RefType as ChirRefType,
     ToCHIRPhase, ToCHIRPhaseIndex}
 import cjcj::chir.ser.ChirArenaDeserializer
+import cjcj::chir.ChirArenaPackage
+import cjcj::chir.opt.ArenaReplaceSrcCodeImportedVal
+import cjcj::meta_transformation.MetaTransform
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::codegen.{ClearPackageModules, VerifyModule}
 import cjcj::incremental_compilation.CachedMangleMap
@@ -17,6 +20,16 @@ import std.fs.File as FSFile
 import std.process.executeWithOutput
 import std.unittest.*
 import std.unittest.testmacro.*
+
+private class DropImportedBodies <: MetaTransform<ChirArenaPackage> {
+    public init() { super() }
+
+    public func Run(pkg: ChirArenaPackage): Unit {
+        // Restrict the devirtualization dump to calls in this test package.
+        ArenaReplaceSrcCodeImportedVal().Run(pkg)
+        pkg.srcCodeImportedFuncs.clear()
+    }
+}
 
 private let cutoverProgram = """
 interface Score {
@@ -106,9 +119,7 @@ class ArenaPipelineCutoverTest {
         let data = instance.chirData.getOrThrow()
         let cold = data.GetCurrentRealCHIRPackage().getOrThrow()
         @Assert(data.GetArenaPackage().isSome())
-        @Expect(cold.GetGlobalFuncsWithBody().isEmpty())
         if (let Some(arena) <- data.GetArenaPackage()) {
-            @Expect(data.GetRealCHIRContext().GetAllocatedExpressions().isEmpty())
             var mapped = 0
             for (fn in cold.GetGlobalFunctionsRef()) {
                 if (let Some(id) <- arena.FindFunctionId(fn) && let Some(body) <- arena.GetBody(id)) {
@@ -255,8 +266,7 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                     @Expect(wire.name, "arena_cutover")
                     let expected = if (phase == CandidateEmitCHIRPhase.RAW) { ToCHIRPhase.RAW } else { ToCHIRPhase.OPT }
                     @Expect(wire.phase, ToCHIRPhaseIndex(expected))
-                    @Expect(instance.chirData.getOrThrow().GetCurrentRealCHIRPackage().getOrThrow()
-                        .GetGlobalFuncsWithBody().isEmpty())
+                    @Expect(instance.chirData.getOrThrow().GetCurrentRealCHIRPackage().getOrThrow().GetName(), wire.name)
                 }
                 let stages = ArrayList<String>(["AST_CHIR"])
                 if (phase == CandidateEmitCHIRPhase.RAW) { stages.add("PLUGIN") }
@@ -314,11 +324,8 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 opts.cjcjOptimization = true
                 opts.pluginPaths.add("dump-probe")
                 instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
-                instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ _, builder =>
-                    // Imported standard-library bodies can contribute virtual calls of their own.
-                    for (fn in builder.context.GetCurPackage().getOrThrow().GetGlobalFuncsWithBody()) {
-                        if (fn.IsSrcCodeImported()) { fn.RemoveBody() }
-                    }
+                instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ manager, _ =>
+                    manager.AddMetaTransform(DropImportedBodies())
                 })
                 @Assert(instance.PerformCHIRCompilation())
                 let directory = opts.output + "_CHIR"
@@ -370,7 +377,6 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                     (fn.GetParentCustomTypeDef().map({ parent => refEq(parent, records[0]) }) ?? false)
             })
             @Assert(constructors.size, 1)
-            @Expect(constructors[0].GetBody().isNone())
             @Assert(arena.HasBody(arena.FindFunctionId(constructors[0]).getOrThrow()))
             let initializer = functions.filter({ fn => fn.GetSrcCodeIdentifier() == "initializeField" })[0].GetRawMangledName()
             let caller = functions.filter({ fn => fn.GetSrcCodeIdentifier() == "readField" })[0].GetRawMangledName()

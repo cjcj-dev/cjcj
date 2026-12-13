@@ -1027,7 +1027,7 @@ public class ArenaAST2CHIR {
                 let fn = registry.Shell(item)
                 registry.Bind(types.ImportFunctionDecl(fn), fn)
                 scheduled.add(fn.nodeId)
-                if (fn.GetBody().isSome()) { bodies.add((item.genericDecl, fn, Some(item.subst))) }
+                if (fn.hasPendingBody) { bodies.add((item.genericDecl, fn, Some(item.subst))) }
             }
         }
         builder.MergeAllocatedInstance()
@@ -1065,7 +1065,7 @@ public class ArenaAST2CHIR {
             for (fn in cold.GetGlobalFunctionsRef()) {
                 let id = types.ImportFunctionDecl(fn)
                 arena.RegisterFunctionId(fn, id)
-                if (fn.GetBody().isSome() && !arena.HasBody(id)) {
+                if (fn.hasPendingBody && !arena.HasBody(id)) {
                     missingBodies++
                     if (scheduled.contains(fn.nodeId)) { missingUserBodies++ }
                     if (firstMissingBody.isNone()) { firstMissingBody = Some(fn) }
@@ -1607,7 +1607,7 @@ public class ArenaAST2CHIR {
         fn.EnableAttr(Attribute.INITIALIZER)
         fn.EnableAttr(Attribute.NO_DEBUG_INFO)
         fn.EnableAttr(Attribute.CONST)
-        fn.InitBody(builder.CreateBlockGroup(fn))
+        fn.hasPendingBody = true
         fn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
         return fn
     }
@@ -2214,7 +2214,7 @@ public class ArenaAST2CHIR {
         for (error in errors) {
             if (let Some(failure) <- error) {
                 // No worker publishes a body. Release the declaration shells after they have all joined.
-                for ((_, fn, _) in items) { ReleaseDeclarationShell(fn) }
+                for ((_, fn, _) in items) { fn.hasPendingBody = false }
                 throw failure
             }
         }
@@ -2236,16 +2236,9 @@ public class ArenaAST2CHIR {
                 body.Freeze()
                 PublishBody(arena, body)
                 arena.RecordDefinedDeclaration(id, shell)
-                ReleaseDeclarationShell(shell)
+                shell.hasPendingBody = false
                 directTranslatedCount++
             }
-        }
-    }
-
-    private func ReleaseDeclarationShell(shell: Function): Unit {
-        if (let Some(group) <- shell.GetBody()) {
-            DetachLegacyGroup(group)
-            shell.DestroyFuncBody()
         }
     }
 
@@ -2282,7 +2275,7 @@ public class ArenaAST2CHIR {
             arena.RecordDefinedDeclaration(id, fn)
             directTranslatedCount++
         } finally {
-            ReleaseDeclarationShell(fn)
+            fn.hasPendingBody = false
         }
     }
 
@@ -2366,7 +2359,7 @@ public class ArenaAST2CHIR {
     private func PreserveCommonInput(arena: ChirArenaPackage): Unit {
         let common = commonInput ?? return ()
         arena.wireMetadata = common.wireMetadata
-        for (fn in CurrentPackage().GetGlobalFunctionsRef() where !fn.IsFuncWithBody()) {
+        for (fn in CurrentPackage().GetGlobalFunctionsRef() where !fn.hasPendingBody) {
             let id = arena.typeArena.BoundFunction(fn) ?? continue
             let body = common.GetBody(id) ?? continue
             common.DetachBody(id)
@@ -4072,7 +4065,7 @@ public class ArenaAST2CHIR {
     private func CreateInitShell(name: String, sourceName: String, rawName: String, pkgName: String,
         linkage: BasicLinkage, loc: DebugLocation, isConst: Bool): Function {
         let fn = if (let Some(cached) <- TryGetFromCache<Function>(GLOBAL_VALUE_PREFIX + name, deserializedVals)) {
-            ChirArenaImporter.ReleaseLegacyBody(cached)
+            cached.hasPendingBody = false
             cached
         } else {
             let signature = builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetUnitTy())
@@ -4086,7 +4079,7 @@ public class ArenaAST2CHIR {
             if (isConst) { shell.EnableAttr(Attribute.CONST) }
             shell
         }
-        fn.InitBody(builder.CreateBlockGroup(fn))
+        fn.hasPendingBody = true
         fn.SetLinkTypeInfo(linkage)
         fn.SetDebugLocation(loc)
         return fn

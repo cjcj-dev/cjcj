@@ -1029,7 +1029,7 @@ private func ArenaConstructor(fn: FuncSlot): Bool {
         !ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.STATIC)
 }
 
-private func ArenaReceiver(body: ChirFuncArena, value: ValId): Bool {
+protected func ArenaReceiver(body: ChirFuncArena, value: ValId): Bool {
     let root = body.ReadGroup(body.RootGroup())
     if (root.paramLen == 0) { return false }
     let receiver = body.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), 0)

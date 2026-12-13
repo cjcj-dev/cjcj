@@ -39,7 +39,7 @@ public class ChirArenaPackage {
     @When[test]
     prop globalUsesRebuildCount: Int64 { get() { synchronized(bodyMutex) { rebuildCount } } }
     private let functionIds = HashMap<Int64, FuncId>()
-    // Keep the defining shell after its legacy body has been released.
+    // Retain the defining shell when several declarations share an arena ID.
     private let definedDeclarations = HashMap<FuncId, Function>()
     let access: UInt8
     private let phase: UInt8
@@ -243,95 +243,6 @@ public class ChirArenaPackage {
         return body
     }
 
-    public static func BuildFromLegacyPackage(pkg: Package): ChirArenaPackage {
-        let arena = BuildFromLegacyPackageParallel(pkg, 1)
-        for (body in arena.bodies) {
-            if (let Some(fn) <- body) {
-                try {
-                    fn.Freeze()
-                } catch (e: IllegalArgumentException) {
-                    let row = arena.typeArena.ReadFunction(fn.FunctionId())
-                    throw IllegalArgumentException("cannot freeze " + arena.typeArena.ReadString(row.name) +
-                        " for CodeGen: " + e.message)
-                }
-            }
-        }
-        return arena
-    }
-
-    public static func BuildFromLegacyPackageParallel(pkg: Package, threadNum: Int64, detachLegacy!: Bool = false,
-        context!: Option<CHIRContext> = None): ChirArenaPackage {
-        // Legacy callers still pass a context. Import now owns its type arena.
-        let _ = context
-        ArenaRequire(threadNum > 0, "arena import needs at least one worker")
-        let types = ChirTypeArena()
-        types.ImportPackageDecls(pkg, distinctDefinitions: true)
-        let arena = ChirArenaPackage(types, name: pkg.GetName(), access: UInt8(AccessLevelIndex(pkg.GetPackageAccessLevel())))
-        arena.ImportPackageMetadata(pkg)
-        let work = ArrayList<Function>()
-        // Ordered pre-registration followed by read-only Prepared* lookups
-        // gives every worker count the same shared IDs.
-        for (fn in pkg.GetGlobalFuncsWithBody()) {
-            if (arena.functionIds.contains(fn.nodeId)) { continue }
-            arena.functionIds[fn.nodeId] = types.ImportFunctionDecl(fn)
-            ChirArenaImporter.PrepareFunction(fn, arena)
-            work.add(fn)
-        }
-
-        let imported = Array<Option<ChirFuncArena>>(work.size, repeat: None)
-        types.WithReadOnlyTypes({ =>
-            ArenaRunSlotWorkers(work.size, threadNum, { _ =>
-                { i: Int64 => imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena) }
-            })
-        })
-        for (i in 0..imported.size) {
-            let body = imported[i].getOrThrow()
-            let id = body.FunctionId()
-            arena.AddFunctionBody(id, body)
-            arena.RecordDefinedDeclaration(id, work[i])
-        }
-        // Release the input only after every body has been imported and published.
-        if (detachLegacy) {
-            for (fn in work) { ChirArenaImporter.ReleaseLegacyBody(fn) }
-        }
-        return arena
-    }
-
-    private func ImportPackageMetadata(pkg: Package): Unit {
-        let seenGlobals = HashSet<GlobalId>()
-        let seenDefs = HashSet<DefId>()
-        let seenFuncs = HashSet<FuncId>()
-        let seenConstInits = HashSet<FuncId>()
-        for (global in pkg.GetGlobalVarsRef()) {
-            let id = typeArena.ImportGlobal(global)
-            if (seenGlobals.contains(id)) { continue }
-            seenGlobals.add(id)
-            globals.add(id)
-            if (global.IsSrcCodeImported()) { srcCodeImportedVars.add(id) }
-            if (global.TestAttr(Attribute.CONST) && (let Some(initializer) <- global.GetInitFunc())) {
-                let initId = typeArena.ImportFunctionDecl(initializer)
-                if (!seenConstInits.contains(initId)) {
-                    seenConstInits.add(initId)
-                    initFuncsForConstVar.add(initId)
-                }
-            }
-        }
-        for (def in pkg.GetAllCustomTypeDef()) {
-            let id = typeArena.ImportDefinition(def)
-            if (seenDefs.contains(id)) { continue }
-            seenDefs.add(id)
-            definitions.add(id)
-        }
-        for (fn in pkg.GetGlobalFunctionsRef()) {
-            if (!fn.IsSrcCodeImported()) { continue }
-            let id = typeArena.ImportFunctionDecl(fn)
-            if (!seenFuncs.contains(id)) {
-                seenFuncs.add(id)
-                srcCodeImportedFuncs.add(id)
-            }
-        }
-    }
-
     public func RegisterFunctionId(fn: Function, id: FuncId): Unit {
         typeArena.ReadFunction(id)
         synchronized(bodyMutex) {
@@ -339,7 +250,7 @@ public class ChirArenaPackage {
                 throw IllegalStateException("clear the registered function ID before rebinding it")
             }
             functionIds[fn.nodeId] = id
-            if (fn.IsFuncWithBody()) { definedDeclarations[id] = fn }
+            if (fn.hasPendingBody) { definedDeclarations[id] = fn }
         }
     }
 

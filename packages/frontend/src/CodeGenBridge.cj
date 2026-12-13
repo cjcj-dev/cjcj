@@ -3,7 +3,7 @@ package cjcj::frontend
 import std.collection.*
 import std.sync.{Condition, Mutex}
 import cjcj::chir.translate.ArenaAST2CHIR
-import cjcj::chir.{ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, ArenaNoHeapAllocChecker,
+import cjcj::chir.{ArenaPhase5BWirePackage, ArenaNoHeapAllocChecker,
     ArenaNoWriteBarrierRecChecker, PrepareArenaCodeGenHandles, FuncId, ToCHIRPhaseIndex, ChirArenaPrinter,
     ChirArenaWirePackage}
 import cjcj::chir.opt.{ArenaClosureConversion, ArenaDevirtualization, ArenaFunctionInline, ArenaInlinePolicy,
@@ -263,7 +263,7 @@ class ToCHIR {
             return Some(declarations)
         }
         let (arena, cold) = if (!options.pluginPaths.isEmpty()) {
-            let result = PerformPlugin(lowered, declarations, jobs) ?? return None
+            let result = PerformPlugin(lowered, declarations) ?? return None
             DumpCHIRToFile(result[0], "PLUGIN")
             result
         } else { (lowered, declarations) }
@@ -348,23 +348,22 @@ class ToCHIR {
         }
     }
 
-    private func PerformPlugin(arena: ChirArenaPackage, declarations: RealCHIRPackage,
-        jobs: Int64): Option<(ChirArenaPackage, RealCHIRPackage)> {
+    private func PerformPlugin(arena: ChirArenaPackage, declarations: RealCHIRPackage): Option<(ChirArenaPackage, RealCHIRPackage)> {
         let recorder = ProfileRecorder("CHIR", "PerformPlugin")
         try {
             let wire = ArenaPhase5BWirePackage(arena)
             if (instance.metaTransformPluginBuilder.IsCppPlugin()) {
-                // Registered native transforms operate on mutable Package and Function objects.
-                if (!ChirArenaDeserializer.RestoreLegacyPackage(wire, builder, rebind: PrepareRestoredPluginPackage) ||
-                    !TryRunCHIRMetaTransforms(instance.metaTransformPluginBuilder, builder,
-                        builder.context.GetCurPackage().getOrThrow())) {
-                    throw IllegalStateException("CHIR plugin failed")
+                // Keep callback edits private until the transform succeeds.
+                try (bytes = ChirArenaSerializer.Serialize(wire)) {
+                    let updated = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
+                    RebindArenaPipelineMetadata(arena, updated, declarations)
+                    let cold = ChirArenaDeserializer.ProjectPluginDeclarations(updated, builder, onReady: { =>
+                        if (!TryRunCHIRMetaTransforms(instance.metaTransformPluginBuilder, builder, updated)) {
+                            throw IllegalStateException("CHIR plugin failed")
+                        }
+                    })
+                    return Some((updated, cold))
                 }
-                let cold = builder.context.GetCurPackage().getOrThrow()
-                let updated = BuildArenaPhase5BPackage(cold, jobs: jobs, detachLegacy: true,
-                    context: Some(builder.context))
-                RebindArenaPipelineMetadata(arena, updated, declarations)
-                return Some((updated, cold))
             }
             var transformed: Option<ChirArenaPackage> = None
             try (plugin = ExecutePlugin()) {

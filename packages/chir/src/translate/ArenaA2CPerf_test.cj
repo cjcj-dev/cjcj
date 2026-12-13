@@ -20,67 +20,75 @@ class ArenaA2CPerfTest {
     func mergePublishesOnlyDeclarationsAndTracksLiveBodies(): Unit {
         let ctx = CHIRContext()
         let builder = CHIRBuilder(ctx)
-        let _ = builder.CreatePackage("s2_merge_reset")
-        let intTy = ctx.GetInt64Ty()
-        let unitTy = ctx.GetUnitTy()
-        let fnTy = ctx.GetFuncTy(ArrayList<Type>(), unitTy)
-
-        let groups = ArrayList<BlockGroup>()
+        let pkg = builder.CreatePackage("s2_merge_reset")
+        let sig = ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy())
         for (i in 0..128) {
-            let fn = builder.CreateFunction(fnTy, "f_${i}")
-            let bg = builder.CreateBlockGroup("bg_${i}")
-            fn.InitBody(bg)
-            let block = builder.CreateBlock(bg)
-            bg.SetEntryBlock(block)
-            let c = builder.CreateConstant(intTy, IntLiteral(intTy, UInt64(i)), block)
-            block.AppendNonTerminatorExpression(c)
-            block.AppendTerminator(builder.CreateExit(None, block))
-            groups.add(bg)
+            let fn = builder.CreateFunction(sig, "f_${i}")
+            let entry = FixtureGroup(builder, fn).Block()
+            entry.Constant(ctx.GetInt64Ty(), IntLiteral(i))
+            entry.Exit()
         }
 
         builder.MergeAllocatedInstance()
-        @Expect(ctx.GetAllocatedValues().size, groups.size)
-        @Expect(ctx.GetAllocatedExpressions().size, groups.size * 2)
+        @Expect(ctx.GetAllocatedValues().size, 128)
+        let arena = FixturePackage(pkg)
         builder.MergeAllocatedInstance()
-        @Expect(ctx.GetAllocatedValues().size, groups.size)
-        for (bg in groups) { DetachLegacyGroup(bg) }
-        @Expect(ctx.GetAllocatedExpressions().isEmpty())
+        @Expect(ctx.GetAllocatedValues().size, 128)
+        for (fn in pkg.GetGlobalFunctionsRef()) {
+            let id = arena.FindFunctionId(fn).getOrThrow()
+            @Expect(arena.GetBody(id).getOrThrow().ExprCount(), 2u32)
+            arena.DetachBody(id)
+            @Expect(!arena.HasBody(id))
+        }
+        @Expect(ctx.GetAllocatedValues().size, 128)
     }
 
     @TestCase
     func detachSmallBodyRemovesExternalUses(): Unit {
         let ctx = CHIRContext()
         let builder = CHIRBuilder(ctx)
-        let _ = builder.CreatePackage("s2_free_small")
+        let pkg = builder.CreatePackage("s2_free_small")
+        let sig = ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy())
+        let shared = builder.CreateGlobalVar(ctx.GetRefTy(ctx.GetInt64Ty()), "shared")
+        let survivor = builder.CreateFunction(sig, "survivor")
+        let victim = builder.CreateFunction(sig, "victim")
+        for ((fn, count) in [(survivor, 32), (victim, 10)]) {
+            let entry = FixtureGroup(builder, fn).Block()
+            for (i in 0..count) { entry.Debug(ctx.GetUnitTy(), shared, "v${i}") }
+            entry.Exit()
+        }
+        let arena = FixturePackage(pkg)
+        let id = arena.typeArena.ImportGlobal(shared)
+        @Assert(arena.globalUses[id].size, 42)
+        arena.DetachBody(arena.FindFunctionId(victim).getOrThrow())
+        @Expect(arena.globalUses[id].size, 32)
+    }
+
+    @TestCase
+    func bodyValuesStayOutOfDeclarationSnapshots(): Unit {
+        let ctx = CHIRContext()
+        let builder = CHIRBuilder(ctx)
+        let pkg = builder.CreatePackage("s2_compact")
         let intTy = ctx.GetInt64Ty()
-        let unitTy = ctx.GetUnitTy()
-        let fnTy = ctx.GetFuncTy(ArrayList<Type>(), unitTy)
-        let shared = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "shared")
-
-        let survivor = builder.CreateFunction(fnTy, "survivor")
-        let survivorBg = builder.CreateBlockGroup("survivor_bg")
-        survivor.InitBody(survivorBg)
-        let survivorBlk = builder.CreateBlock(survivorBg)
-        survivorBg.SetEntryBlock(survivorBlk)
-        for (i in 0..32) {
-            survivorBlk.AppendNonTerminatorExpression(builder.CreateDebug(unitTy, shared, "s${i}", survivorBlk))
-        }
-
-        let victim = builder.CreateFunction(fnTy, "victim")
-        let victimBg = builder.CreateBlockGroup("victim_bg")
-        victim.InitBody(victimBg)
-        let victimBlk = builder.CreateBlock(victimBg)
-        victimBg.SetEntryBlock(victimBlk)
-        // Strictly < 64 pointers so this exercises the former non-batched path.
-        for (i in 0..10) {
-            victimBlk.AppendNonTerminatorExpression(builder.CreateDebug(unitTy, shared, "v${i}", victimBlk))
-        }
-        @Assert(shared.GetUsersCount(), 42)
-
+        let sig = ctx.GetFuncTy(ArrayList<Type>([intTy]), ctx.GetUnitTy())
+        let fn = builder.CreateFunction(sig, "owner")
+        let entry = FixtureGroup(builder, fn).Block()
+        let nested = FixtureGroup(builder, fn)
+        entry.Lambda(nested, sig, sig)
+        let first = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "g0")
+        nested.ParameterOf(intTy, DebugLocation())
+        nested.Block().Exit()
+        builder.CreateParameter(intTy, DebugLocation(), fn)
+        entry.Exit()
+        let second = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "g1")
         builder.MergeAllocatedInstance()
-        DetachLegacyGroup(victimBg)
-        @Expect(shared.GetUsersCount(), 32)
-        @Expect(ctx.GetAllocatedExpressions().size, 32)
+        let arena = FixturePackage(pkg)
+        @Expect(arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow().GroupCount(), 2u32)
+        let values = ctx.GetAllocatedValues()
+        @Assert(values.size, 3)
+        @Expect(refEq(values[0], fn))
+        @Expect(refEq(values[1], first))
+        @Expect(refEq(values[2], second))
     }
 
     @TestCase
@@ -128,34 +136,6 @@ class ArenaA2CPerfTest {
         childQuery.mangledName = "_CN4test3barEv"
         child.Set(childDecl, valChild)
         @Expect(refEq(child.Get(childQuery), valChild), true)
-    }
-
-    @TestCase
-    func bodyValuesStayOutOfDeclarationSnapshots(): Unit {
-        let ctx = CHIRContext()
-        let builder = CHIRBuilder(ctx)
-        let _ = builder.CreatePackage("s2_compact")
-        let intTy = ctx.GetInt64Ty()
-        let unitTy = ctx.GetUnitTy()
-        let fnTy = ctx.GetFuncTy(ArrayList<Type>(), unitTy)
-
-        let fn = builder.CreateFunction(fnTy, "owner")
-        let bg = builder.CreateBlockGroup("bg")
-        fn.InitBody(bg)
-        let blk = builder.CreateBlock(bg)
-        bg.SetEntryBlock(blk)
-        let lambda = builder.CreateLambda(fnTy, fnTy, blk)
-
-        let first = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "g0")
-        lambda.AddParam(builder.CreateParameter(intTy, DebugLocation(), lambda))
-        fn.AddParam(builder.CreateParameter(intTy, DebugLocation(), fn))
-        let second = builder.CreateGlobalVar(ctx.GetRefTy(intTy), "g1")
-        builder.MergeAllocatedInstance()
-        let values = ctx.GetAllocatedValues()
-        @Assert(values.size, 3)
-        @Expect(refEq(values[0], fn))
-        @Expect(refEq(values[1], first))
-        @Expect(refEq(values[2], second))
     }
 
     @TestCase

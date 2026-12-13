@@ -32,28 +32,24 @@ class CommonChirArenaTest {
             let fn = b.CreateFunction(sig, name, genericTypeParams: genericParams)
             fn.SetFuncKind(FuncKind.LAMBDA)
             fn.SetOriginalLambdaInfo(FuncSigInfo(sig, funcName: name, genericTypeParams: genericParams))
-            let group = b.CreateBlockGroup(fn)
-            fn.InitBody(group)
-            let block = b.CreateBlock(group)
+            let group = FixtureGroup(b, fn)
+            let block = group.Block()
             group.SetEntryBlock(block)
             let param = b.CreateParameter(ref, INVALID_LOCATION, fn)
-            block.AppendExpression(b.CreateAllocate(ref, generic, block))
+            block.Allocate(ref, generic)
             if (let Some(shared) <- callee) {
                 let args = ArrayList<Type>([generic])
-                let call = FuncCallContext(args: ArrayList<Value>([param]), instTypeArgs: args, thisType: Some(ref))
-                block.AppendExpression(b.CreateApply(context.GetUnitTy(), shared, call, block))
-                block.AppendExpression(b.CreateConstant(ref, NullLiteral(), block))
-                block.AppendExpression(b.CreateGetInstantiateValue(sig, shared, args, block))
-                block.AppendExpression(b.CreateIntrinsic(context.GetInt64Ty(),
-                    IntrisicCallContext(kind: IntrinsicKind.SIZE_OF, instTypeArgs: args), block))
-                let lambda = b.CreateLambda(sig, sig, block, genericTypeParams: ArrayList<GenericType>([generic]))
-                let lambdaBody = b.CreateBlockGroup(fn)
-                lambda.InitBody(lambdaBody)
-                b.CreateParameter(ref, INVALID_LOCATION, lambda)
-                let lambdaEntry = b.CreateBlock(lambdaBody)
+                let call = FixtureCall(args: ArrayList<FixtureOperand>([param]), instTypeArgs: args, thisType: Some(ref))
+                block.Apply(context.GetUnitTy(), shared, call)
+                block.Constant(ref, NullLiteral())
+                block.GetInstantiateValue(sig, shared, args)
+                block.Intrinsic(context.GetInt64Ty(), FixtureIntrinsic(kind: IntrinsicKind.SIZE_OF, instTypeArgs: args))
+                let lambdaBody = FixtureGroup(b, fn)
+                block.Lambda(lambdaBody, sig, sig, genericTypeParams: ArrayList<GenericType>([generic]))
+                lambdaBody.ParameterOf(ref, INVALID_LOCATION)
+                let lambdaEntry = lambdaBody.Block()
                 lambdaBody.SetEntryBlock(lambdaEntry)
-                lambdaEntry.AppendExpression(b.CreateExit(None, lambdaEntry))
-                block.AppendExpression(lambda)
+                lambdaEntry.Exit()
 
                 let failure = b.CreateClassDef(pkg.GetName(), "Failure")
                 failure.AddGenericTypeParam(generic)
@@ -61,16 +57,14 @@ class CommonChirArenaTest {
                 let failureType = context.GetClassTy(failure, args)
                 failure.SetType(failureType)
                 pkg.AddClass(failure)
-                let normal = b.CreateBlock(group)
-                let handler = b.CreateBlock(group)
+                let normal = group.Block()
+                let handler = group.Block()
                 handler.SetExceptions(ArrayList<ClassType>([failureType]))
-                block.AppendExpression(b.CreateTryInvoke(context.GetUnitTy(),
-                    InvokeCallContext(shared, param, FuncCallContext(instTypeArgs: args, thisType: Some(ref))),
-                    normal, handler, block))
-                normal.AppendExpression(b.CreateExit(None, normal))
-                handler.AppendExpression(b.CreateExit(None, handler))
+                block.TryInvoke(context.GetUnitTy(), FixtureDispatch(shared, param, FixtureCall(instTypeArgs: args, thisType: Some(ref))), normal, handler)
+                normal.Exit()
+                handler.Exit()
             } else {
-                block.AppendExpression(b.CreateExit(None, block))
+                block.Exit()
             }
             fn
         }
@@ -78,7 +72,7 @@ class CommonChirArenaTest {
         let initFn = if (extra) { make("second", Some(first)) } else { first }
         pkg.SetPackageInitFunc(initFn)
         pkg.SetPackageLiteralInitFunc(first)
-        ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg)), path)
+        ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(pkg)), path)
     }
 
     private func GenericExtend(f: ArenaASTFixture, name: String, binder: String): AstExtendDecl {
@@ -120,13 +114,12 @@ class CommonChirArenaTest {
         retained.SetOriginalLambdaInfo(FuncSigInfo(sig, funcName: "retained",
             genericTypeParams: ArrayList<GenericType>([old])))
         builder.CreateParameter(old, INVALID_LOCATION, retained)
-        let group = builder.CreateBlockGroup(retained)
-        retained.InitBody(group)
-        let block = builder.CreateBlock(group)
-        block.AppendExpression(builder.CreateAllocate(context.GetRefTy(old), old, block))
-        block.AppendExpression(builder.CreateExit(None, block))
+        let group = FixtureGroup(builder, retained)
+        let block = group.Block()
+        block.Allocate(context.GetRefTy(old), old)
+        block.Exit()
         source.typeArena.ImportPackageDecls(cold, distinctDefinitions: true)
-        let body = ChirArenaImporter.ImportFunction(retained, source)
+        let body = cold.fixtureBodies[retained.nodeId].Build(retained, source.typeArena)
         source.AddFunctionBody(body.FunctionId(), body)
         CaptureArenaDeclarationMetadata(source, cold)
 
@@ -161,7 +154,7 @@ class CommonChirArenaTest {
             let retainedShell = declarations.TryGetGlobalFunc("@retained").getOrThrow()
             let id = result.FindFunctionId(retainedShell).getOrThrow()
             @Expect(result.HasBody(id))
-            @Expect(retainedShell.GetBody().isNone())
+            @Expect(!retainedShell.hasPendingBody)
             @Expect(declarations.GetExtends().size, 1)
             let secondBody = declarations.TryGetGlobalFunc("@second_only").flatMap({ fn =>
                 result.FindFunctionId(fn).flatMap({ fnId => result.GetBody(fnId) })

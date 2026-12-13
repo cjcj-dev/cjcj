@@ -9,10 +9,9 @@ import std.unittest.testmacro.*
 
 @Test
 class ArenaCodeGenPerfTest {
-    private func Entry(builder: CHIRBuilder, fn: Function): Block {
-        let group = builder.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        return builder.CreateBlock(group)
+    private func Entry(builder: CHIRBuilder, fn: Function): FixtureBlock {
+        let group = FixtureGroup(builder, fn)
+        return group.Block()
     }
 
     private func Options(): GlobalOptions {
@@ -33,17 +32,14 @@ class ArenaCodeGenPerfTest {
         param.EnableAttr(Attribute.READONLY)
         let entry = Entry(builder, fn)
         entry.EnableAttr(Attribute.INITIALIZER)
-        let slot = builder.CreateAllocate(c.GetRefTy(int), int, entry)
-        entry.AppendNonTerminatorExpression(slot)
-        let ret = slot.GetResult().getOrThrow()
-        fn.SetReturnValue(ret)
-        let literal = builder.CreateConstant(int, IntLiteral(int, 1u64), entry)
-        entry.AppendNonTerminatorExpression(literal)
-        let copy = builder.CreateStore(param, ret, entry)
-        entry.AppendNonTerminatorExpression(copy)
-        entry.AppendTerminator(builder.CreateExit(None, entry))
+        let slot = entry.Allocate(c.GetRefTy(int), int)
+        let ret = slot
+        ret.ReturnSlot()
+        entry.Constant(int, IntLiteral(int, 1u64))
+        entry.Store(param, ret)
+        entry.Exit()
 
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let arena = FixturePackage(pkg, freeze: true, metadata: false)
         let id = arena.FindFunctionId(fn).getOrThrow()
         let reader = arena.GetBody(id).getOrThrow()
         reader.Unfreeze()
@@ -122,11 +118,10 @@ class ArenaCodeGenPerfTest {
             obj.SetType(ty)
             let refTy = c.GetRefTy(ty)
             obj.AddInstanceVar(MemberVarInfo("child", refTy))
-            let alloc = b.CreateAllocate(refTy, ty, block)
-            let value = alloc.GetResult().getOrThrow()
-            block.AppendNonTerminatorExpression(alloc)
-            block.AppendNonTerminatorExpression(b.CreateStoreElementRef(value, value, ArrayList<UInt64>([0]), block))
-            block.AppendTerminator(b.CreateExit(None, block))
+            let alloc = block.Allocate(refTy, ty)
+            let value = alloc
+            block.StoreElementRef(value, value, ArrayList<UInt64>([0]))
+            block.Exit()
             let diag = DiagnosticEngine().ForkForBody()
             let context = TestCodeGenContext(CHIRData(c, pkg), Options(), false, diag)
             @Expect(context.arenaNoHeapAllocChecker.HasConstraints(), constrained)
@@ -160,9 +155,9 @@ class ArenaCodeGenPerfTest {
             } else { canonical }
             let caller = b.CreateFunction(signature, "caller", packageName: pkg.GetName())
             let block = Entry(b, caller)
-            block.AppendNonTerminatorExpression(b.CreateApply(c.GetUnitTy(), callee, FuncCallContext(), block))
-            block.AppendTerminator(b.CreateExit(None, block))
-            let arena = BuildArenaPhase5BPackage(pkg)
+            block.Apply(c.GetUnitTy(), callee)
+            block.Exit()
+            let arena = FixturePackage(pkg)
             let cold = CHIRBuilder(CHIRContext())
             let projected = cold.CreatePackage(pkg.GetName())
             SyncArenaDeclarationsToColdPackage(arena, projected, cold)

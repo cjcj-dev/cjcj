@@ -36,12 +36,11 @@ private class LazySlotFixture {
         return diag
     }
 
-    func Entry(name: String, args: Array<Type>): (Function, BlockGroup, Block) {
+    func Entry(name: String, args: Array<Type>): (Function, FixtureGroup, FixtureBlock) {
         let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(args), c.GetUnitTy()), name, packageName: pkg.GetName())
         for (ty in args) { b.CreateParameter(ty, INVALID_LOCATION, fn) }
-        let group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let entry = b.CreateBlock(group)
+        let group = FixtureGroup(b, fn)
+        let entry = group.Block()
         group.SetEntryBlock(entry)
         return (fn, group, entry)
     }
@@ -51,13 +50,10 @@ private class LazySlotFixture {
         let ty = c.GetInt64Ty()
         for (i in 0..count) {
             let (fn, _, block) = Entry("div${i}", [ty])
-            let divisor = b.CreateConstant(ty, IntLiteral(if (i % 2 == 1) { 0 } else { 3 }), block)
-            block.AppendExpression(divisor)
-            let quotient = b.CreateBinaryExpression(ExprKind.DIV, ty, fn.GetParam(0), divisor.GetResult().getOrThrow(),
-                block, overflowStrategy: OverflowStrategy.NA)
+            let divisor = block.Constant(ty, IntLiteral(if (i % 2 == 1) { 0 } else { 3 }))
+            let quotient = block.Binary(ExprKind.DIV, ty, fn.GetParam(0), divisor, overflowStrategy: OverflowStrategy.NA)
             quotient.SetDebugLocation(Location(UInt32(i + 1)))
-            block.AppendExpression(quotient)
-            block.AppendExpression(b.CreateExit(None, block))
+            block.Exit()
         }
     }
 
@@ -67,27 +63,25 @@ private class LazySlotFixture {
         let array = c.GetVArrayTy(element, 4u64)
         for (i in 0..count) {
             let (fn, _, entry) = Entry("read${i}", [array])
-            let index = b.CreateConstant(element, IntLiteral(if (i % 2 == 1) { 4 } else { 3 }), entry)
-            entry.AppendExpression(index)
-            let call = IntrisicCallContext(kind: IntrinsicKind.VARRAY_GET,
-                args: ArrayList<Value>([fn.GetParam(0), index.GetResult().getOrThrow()]))
+            let index = entry.Constant(element, IntLiteral(if (i % 2 == 1) { 4 } else { 3 }))
+            let call = FixtureIntrinsic(kind: IntrinsicKind.VARRAY_GET,
+                args: ArrayList<FixtureOperand>([fn.GetParam(0), index]))
             // The pass checks plain and try intrinsics on one path; the plain form keeps each body to one block.
-            let probe = b.CreateIntrinsic(element, call, entry)
+            let probe = entry.Intrinsic(element, call)
             probe.SetDebugLocation(Location(UInt32(i + 1)))
-            entry.AppendExpression(probe)
-            entry.AppendExpression(b.CreateExit(None, entry))
+            entry.Exit()
         }
     }
 
     func Rules(jobs: Int64): Array<Diagnostic> {
-        let arena = BuildArenaPhase5BPackage(pkg, jobs: 2)
+        let arena = FixturePackage(pkg)
         let diag = Diag()
         ArenaRulesChecking(diag).RunOnPackage(arena, jobs, reportUnused: false)
         return diag.GetCategoryDiagnostic(DiagCategory.CHIR)
     }
 
     func Ranges(jobs: Int64): Array<Diagnostic> {
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 2)
+        let arena = FixturePackage(pkg, metadata: false)
         let diag = Diag()
         ArenaRangePropagation.RunOnPackage(arena, jobs, diag: Some(diag))
         let reports = ArrayList<Diagnostic>()
@@ -131,7 +125,7 @@ class ArenaLazyReportSlotsTest {
         let ty = f.c.GetInt64Ty()
         for (i in 0..6) {
             let (_, _, block) = f.Entry("quiet${i}", [ty])
-            block.AppendExpression(f.b.CreateExit(None, block))
+            block.Exit()
         }
         SameReports(f.Rules(1), f.Rules(4), 0)
     }

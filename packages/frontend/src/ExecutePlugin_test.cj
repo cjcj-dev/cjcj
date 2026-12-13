@@ -2,9 +2,9 @@ package cjcj::frontend
 
 import cjcj::ast.Package as ASTPackage
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.{ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, CHIRBuilder, ChirArenaPackage,
-    ChirArenaWirePackage, ChirTypeArena, DebugLocation, ExtendDef, ToCHIRPhase, ToCHIRPhaseIndex}
-import cjcj::chir.ser.{CHIRSerializer, ChirArenaDeserializer, ChirArenaSerializer}
+import cjcj::chir.{ArenaPhase5BWirePackage, FixtureGroup, FixturePackage, CHIRBuilder, ChirArenaPackage,
+    ChirArenaWirePackage, ChirFuncArena, ChirTypeArena, DebugLocation, ExtendDef, ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.Linkage as ChirLinkage
 import cjcj::chir.LinkageToInt as ChirLinkageToInt
@@ -13,11 +13,23 @@ import cjcj::chir.Package as PluginCHIRPackage
 import cjcj::chir.Parameter as PluginCHIRParameter
 import cjcj::chir.Position as ChirPosition
 import cjcj::chir.Type as PluginCHIRType
+import cjcj::meta_transformation.MetaTransform
 import cjcj::option.{CandidateEmitCHIRPhase, TempFileManager}
 import std.collection.{ArrayList}
 import std.fs.{Directory, removeIfExists}
 import std.unittest.*
 import std.unittest.testmacro.*
+
+private class PluginBodyProbe <: MetaTransform<ChirFuncArena> {
+    let names = ArrayList<String>()
+
+    public init() { super() }
+
+    public func Run(body: ChirFuncArena): Unit {
+        let types = body.Types()
+        names.add(types.ReadString(types.ReadFunction(body.FunctionId()).name))
+    }
+}
 
 @Test
 class ExecutePluginTest {
@@ -28,11 +40,10 @@ class ExecutePluginTest {
         let pkg = builder.CreatePackage("declarations")
         let initFn = builder.CreateFunction(context.GetFuncTy(ArrayList<PluginCHIRType>(), context.GetUnitTy()),
             "init", packageName: pkg.GetName())
-        let group = builder.CreateBlockGroup(initFn)
-        initFn.InitBody(group)
-        let block = builder.CreateBlock(group)
+        let group = FixtureGroup(builder, initFn)
+        let block = group.Block()
         group.SetEntryBlock(block)
-        block.AppendExpression(builder.CreateExit(None, block))
+        block.Exit()
         pkg.SetPackageInitFunc(initFn)
         pkg.SetPackageLiteralInitFunc(initFn)
         return pkg
@@ -70,11 +81,10 @@ class ExecutePluginTest {
                 }
                 let imported = builder.CreateFunction(signature, "imported", packageName: pkg.GetName())
                 imported.EnableAttr(ChirAttribute.IMPORTED)
-                let body = builder.CreateBlockGroup(imported)
-                imported.InitBody(body)
-                let entry = builder.CreateBlock(body)
+                let body = FixtureGroup(builder, imported)
+                let entry = body.Block()
                 body.SetEntryBlock(entry)
-                entry.AppendExpression(builder.CreateExit(None, entry))
+                entry.Exit()
                 for (i in 0..2) {
                     let line = UInt32(11 + i)
                     let loc = DebugLocation("imported.cj", 2u32, ChirPosition(line, 3), ChirPosition(line, 8),
@@ -95,21 +105,24 @@ class ExecutePluginTest {
                 record.SetType(context.GetStructTy(record, ArrayList<PluginCHIRType>()))
                 record.SetDebugLocation(declarationLocation)
                 pkg.AddStruct(record)
-                let arena = BuildArenaPhase5BPackage(pkg, detachLegacy: true, context: Some(context))
+                let arena = FixturePackage(pkg)
                 @Assert(arena.HasBody(arena.FindFunctionId(imported).getOrThrow()))
 
                 let seen = Box<Option<PluginCHIRPackage>>(None)
+                let probe = PluginBodyProbe()
                 instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
-                instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ _, target =>
+                instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ transforms, target =>
+                    transforms.AddMetaTransform(probe)
                     let restored = target.context.GetCurPackage().getOrThrow()
                     CheckProductionDeclarations(restored, named.GetIdentifier(), signatureOnly.GetIdentifier())
-                    CheckImportedParams(restored, imported.GetIdentifier(), importedParams, defaultHelper.GetIdentifier(),
-                        true)
+                    CheckImportedParams(restored, imported.GetIdentifier(), importedParams, defaultHelper.GetIdentifier())
                     seen.value = Some(restored)
                 })
                 let compiler = ToCHIR(instance, ASTPackage(pkg.GetName()))
                 @Assert(compiler.RunLoweredArenaPipeline(arena, pkg, 1).isSome())
                 @Assert(seen.value.isSome())
+                @Expect(probe.names.size, 2)
+                @Expect(probe.names.contains(imported.GetIdentifier()))
                 @Expect(!refEq(seen.value.getOrThrow(), pkg))
 
                 let path = if (opts.saveTemps) { root + "/" + pkg.GetName() + ".chir" } else { opts.output }
@@ -117,11 +130,13 @@ class ExecutePluginTest {
                 let expected = if (phase == CandidateEmitCHIRPhase.RAW) { ToCHIRPhase.RAW } else { ToCHIRPhase.OPT }
                 @Expect(wire.phase, ToCHIRPhaseIndex(expected))
                 let reader = CHIRBuilder(PluginCHIRContext())
-                @Assert(ChirArenaDeserializer.RestoreLegacyPackage(wire, reader))
-                let restored = reader.context.GetCurPackage().getOrThrow()
-                CheckProductionDeclarations(restored, named.GetIdentifier(), signatureOnly.GetIdentifier())
-                CheckImportedParams(restored, imported.GetIdentifier(), importedParams, defaultHelper.GetIdentifier(),
+                let decoded = ChirArenaDeserializer.BuildPackage(wire)
+                let restored = ChirArenaDeserializer.ProjectPluginDeclarations(decoded, reader)
+                let restoredFn = restored.TryGetGlobalFunc(imported.GetIdentifier()).getOrThrow()
+                @Expect(decoded.typeArena.ReadFunction(decoded.typeArena.BoundFunction(restoredFn).getOrThrow()).defined,
                     phase == CandidateEmitCHIRPhase.RAW)
+                CheckProductionDeclarations(restored, named.GetIdentifier(), signatureOnly.GetIdentifier())
+                CheckImportedParams(restored, imported.GetIdentifier(), importedParams, defaultHelper.GetIdentifier())
             } finally {
                 instance.FreeCHIRData()
                 let _ = removeIfExists(root, recursive: true)
@@ -130,9 +145,8 @@ class ExecutePluginTest {
     }
 
     private func CheckImportedParams(pkg: PluginCHIRPackage, name: String, expected: Array<PluginCHIRParameter>,
-        defaultHelper: String, hasBody: Bool): Unit {
+        defaultHelper: String): Unit {
         let fn = pkg.TryGetGlobalFunc(name).getOrThrow()
-        @Expect(fn.GetBody().isSome(), hasBody)
         @Assert(fn.GetNumOfParams(), expected.size)
         for (i in 0..expected.size) {
             let param = fn.GetParam(i)
@@ -182,15 +196,10 @@ class ExecutePluginTest {
         stale.SetExtendedType(other)
         other.AddExtend(stale)
 
-        let wire = ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))
+        let wire = ArenaPhase5BWirePackage(FixturePackage(pkg))
         for (_ in 0..2) {
-            let rebindCount = [0]
-            @Assert(ChirArenaDeserializer.RestoreLegacyPackage(wire, builder, rebind: { target =>
-                rebindCount[0]++
-                PrepareRestoredPluginPackage(target)
-            }))
-            @Expect(rebindCount[0], 1)
-            let restored = builder.context.GetCurPackage().getOrThrow()
+            let restored = ChirArenaDeserializer.ProjectPluginDeclarations(
+                ChirArenaDeserializer.BuildPackage(wire), builder)
             CheckBuiltinExtension(restored, int.GetExtends().toArray(), old)
             @Expect(other.GetExtends().isEmpty())
         }
@@ -198,10 +207,8 @@ class ExecutePluginTest {
         let previous = builder.context.GetCurPackage().getOrThrow()
         let previousExtension = int.GetExtends()[0]
         let rejected = try {
-            ChirArenaDeserializer.RestoreLegacyPackage(wire, builder, rebind: { target =>
-                PrepareRestoredPluginPackage(target)
-                if (refEq(target, builder)) { throw IllegalStateException("injected active rebind failure") }
-            })
+            ChirArenaDeserializer.ProjectPluginDeclarations(ChirArenaDeserializer.BuildPackage(wire), builder,
+                onReady: { => throw IllegalStateException("injected plugin failure") })
             false
         } catch (_: IllegalStateException) { true }
         @Expect(rejected)
@@ -262,11 +269,11 @@ class ExecutePluginTest {
         let builder = CHIRBuilder(PluginCHIRContext())
         let pkg = MakePackageWithInit(builder)
         try (plugin = ExecutePlugin()) {
-            @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))))
+            @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(FixturePackage(pkg))))
             let pluginBuilder = CHIRBuilder(PluginCHIRContext())
             @Assert(plugin.Execute({ data, size =>
-                let wire = ChirArenaDeserializer.Deserialize(data, size)
-                @Assert(ChirArenaDeserializer.RestoreLegacyPackage(wire, pluginBuilder))
+                let input = ChirArenaDeserializer.DeserializePackage(data, size)
+                ChirArenaDeserializer.ProjectPluginDeclarations(input, pluginBuilder)
                 PluginResult(data: data, size: size, success: true)
             }))
             let updated = pluginBuilder.context.GetCurPackage().getOrThrow()
@@ -284,7 +291,9 @@ class ExecutePluginTest {
             externalFn.AddFeature("function_feature")
             externalVar.AddFeature("global_feature")
 
-            try (response = CHIRSerializer.Serialize(updated)) {
+            let initFn = updated.GetPackageInitFunc().getOrThrow()
+            FixtureGroup(pluginBuilder, initFn).Block().Exit()
+            try (response = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(updated)))) {
                 @Assert(plugin.Execute({ _, _ =>
                     PluginResult(data: response.GetBufferPointer(), size: response.size, success: true)
                 }))
@@ -313,7 +322,7 @@ class ExecutePluginTest {
         let global = builder.CreateGlobalVar(builder.context.GetRefTy(builder.context.GetInt64Ty()), "state")
         global.EnableAttr(ChirAttribute.IMPORTED)
         global.SetInitFunc(fn)
-        let wire = ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))
+        let wire = ArenaPhase5BWirePackage(FixturePackage(pkg))
         let result = Box<Option<ChirArenaPackage>>(None)
         try (plugin = ExecutePlugin()) {
             @Assert(plugin.SerializePackage(wire))
@@ -325,7 +334,7 @@ class ExecutePluginTest {
         @Expect(updated.srcCodeImportedVars.size, 1)
         @Expect(updated.GetBody(updated.initFunc).getOrThrow().ExprCount(), 1u32)
         let cold = ChirArenaDeserializer.ProjectPluginDeclarations(updated, builder)
-        @Expect(cold.GetPackageInitFunc().getOrThrow().GetBody().isNone())
+        @Expect(updated.FindFunctionId(cold.GetPackageInitFunc().getOrThrow()), Some(updated.initFunc))
         @Expect(updated.GetBody(updated.initFunc).getOrThrow().ExprCount(), 1u32)
     }
 
@@ -348,7 +357,7 @@ class ExecutePluginTest {
         right.SetSrcCodeIdentifier("right")
 
         try (plugin = ExecutePlugin()) {
-            @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))))
+            @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(FixturePackage(pkg))))
             @Assert(plugin.Execute({ data, size =>
                 let reader = CHIRBuilder(PluginCHIRContext())
                 let parsed = ChirArenaDeserializer.DeserializePackage(data, size)

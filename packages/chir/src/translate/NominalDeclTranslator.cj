@@ -117,7 +117,7 @@ class NominalDeclTranslator {
         initFunc.EnableAttr(Attribute.NO_INLINE)
         initFunc.EnableAttr(Attribute.NO_REFLECT_INFO)
         initFuncsForAnnoFactory.add(initFunc)
-        initFunc.InitBody(builder.CreateBlockGroup(initFunc))
+        initFunc.hasPendingBody = true
         globalVar.SetInitFunc(initFunc)
         return globalVar
     }
@@ -165,7 +165,7 @@ class NominalDeclTranslator {
         funcDef.SetFuncKind(FuncKind.ANNOFACTORY_FUNC)
         funcDef.EnableAttr(Attribute.CONST)
         funcDef.EnableAttr(Attribute.COMPILER_ADD)
-        funcDef.InitBody(builder.CreateBlockGroup(funcDef))
+        funcDef.hasPendingBody = true
         annoFactoryFuncs.add((decl, funcDef))
         if (let Some(parentDef) <- parent) {
             parentDef.AddMethod(funcDef)
@@ -271,7 +271,7 @@ class NominalDeclTranslator {
             let oldType = TranslatorAST.RequireFuncType(cachedFunc.GetType().getOrThrow())
             cachedFunc.SetType(builder.context.GetFuncTy(oldType.GetParamTypes(), returnType,
                 hasVarLenParam: oldType.HasVarArg(), isCFunc: oldType.IsCFunc(), modal: oldType.GetModalInfo()))
-            ChirArenaImporter.ReleaseLegacyBody(cachedFunc)
+            cachedFunc.hasPendingBody = false
             cachedFunc.SetDebugLocation(DebugLocation())
             cachedFunc
         } else {
@@ -295,7 +295,7 @@ class NominalDeclTranslator {
             thisParam.SetSrcCodeIdentifier("this")
             newFunc
         }
-        funcDef.InitBody(builder.CreateBlockGroup(funcDef))
+        funcDef.hasPendingBody = true
         memberInitializers.add((decl, funcDef))
         return Some(funcDef)
     }

@@ -150,7 +150,7 @@ public class CodeGenFinalizationPerfTest {
             let initializer = b.CreateFunction(fTy, "package_init", packageName: "finalization_test")
             initializer.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             initializer.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-            initializer.ReplaceReturnValue(None, b)
+            initializer.SetType(b.context.GetFuncTy(ArrayList<Type>(), b.context.GetVoidTy()))
             pkg.GetCHIRPackage().SetPackageInitFunc(initializer)
             for ((i, mod) in [owner, consumer].enumerate()) {
                 let dead = GetOrInsertCodeGenGlobal(mod, "dead_${i}",
@@ -400,9 +400,8 @@ public class CodeGenFinalizationPerfTest {
         for (i in 0..80) {
             let fn = b.CreateFunction(fnTy, "fn_${i}", packageName: "parallel_split_fixture")
             fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-            let bg = b.CreateBlockGroup(fn)
-            fn.InitBody(bg)
-            let entry = b.CreateBlock(bg)
+            let bg = FixtureGroup(b, fn)
+            let entry = bg.Block()
             bg.SetEntryBlock(entry)
             pkg.AddGlobalFunc(fn)
             funcs.add(fn)
@@ -410,17 +409,14 @@ public class CodeGenFinalizationPerfTest {
         // Build a deterministic call graph with direct calls and a loop call.
         for (i in 0..80) {
             let fn = funcs[i]
-            let entry = fn.GetEntryBlock().getOrThrow()
-            let retSlot = b.CreateAllocate(b.context.GetRefTy(intTy), intTy, entry)
-            entry.AppendNonTerminatorExpression(retSlot)
-            let retVal = retSlot.GetResult().getOrThrow()
-            fn.SetReturnValue(retVal)
+            let entry = FixtureEntry(pkg, fn)
+            let retSlot = entry.Allocate(b.context.GetRefTy(intTy), intTy)
+            let retVal = retSlot
+            retVal.ReturnSlot()
             let next = funcs[(i + 1) % 80]
-            let call = b.CreateApply(intTy, next, FuncCallContext(), entry)
-            entry.AppendNonTerminatorExpression(call)
-            let store = b.CreateStore(call.GetResult().getOrThrow(), retVal, entry)
-            entry.AppendNonTerminatorExpression(store)
-            entry.AppendTerminator(b.CreateExit(None, entry))
+            let call = entry.Apply(intTy, next)
+            entry.Store(call, retVal)
+            entry.Exit()
         }
         let opts = GlobalOptions()
         opts.jobs = MaybeUInt64(4u64)

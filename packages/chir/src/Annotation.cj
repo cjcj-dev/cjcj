@@ -3,6 +3,10 @@ package cjcj::chir
 import cjcj::basic.Linkage as BasicLinkage
 import std.collection.*
 import std.sync.Mutex
+import cjcj::basic.LinkageToInt as BasicLinkageIndex
+
+// AnnoFactoryInfo is arena-only and has no CHIRFB union arm.
+let ARENA_ANNOTATION_FACTORY_INFO: UInt8 = 15
 
 // The tag is also the canonical wire ordering. Factory info is arena-only.
 public enum AnnotationKey <: Hashable & Equatable<AnnotationKey> {
@@ -286,7 +290,7 @@ public class WrappedRawMethod <: Annotation<Option<Function>> {
 
     public func ToString(): String {
         if (let Some(method) <- rawMethod) {
-            if (method.GetBody().isNone()) {
+            if (!method.hasPendingBody) {
                 return ""
             }
             return "wrapped raw method: " + method.GetIdentifier()
@@ -738,4 +742,101 @@ public class MatchCaseId <: Annotation<Option<Int64>> {
     public func ToString(): String {
         return if (let Some(value) <- id) { "matchCaseId: ${value}" } else { "" }
     }
+}
+
+internal class ArenaAnnotationEncoder {
+    private let EncodeLocation: (DebugLocation) -> UInt64
+    private let TypeId: (Type) -> ChirTypeId
+    private let FunctionDecl: (Function) -> FuncId
+    private let EncodeFactoryInfo: Option<(ArrayList<GlobalVar>) -> ArenaSpan>
+
+    init(encodeLocation: (DebugLocation) -> UInt64, typeId: (Type) -> ChirTypeId,
+        functionDecl: (Function) -> FuncId, globalDecl: (GlobalVar) -> GlobalId,
+        storeIds: (Array<UInt32>) -> ArenaSpan) {
+        this.EncodeLocation = encodeLocation
+        this.TypeId = typeId
+        this.FunctionDecl = functionDecl
+        this.EncodeFactoryInfo = Some({ globals =>
+            storeIds(Array<GlobalId>(globals.size, { i => globalDecl(globals[i]) }))
+        })
+    }
+
+    init(encodeLocation: (DebugLocation) -> UInt64, typeId: (Type) -> ChirTypeId,
+        functionDecl: (Function) -> FuncId,
+        factoryInfo!: Option<(ArrayList<GlobalVar>) -> ArenaSpan> = None) {
+        this.EncodeLocation = encodeLocation
+        this.TypeId = typeId
+        this.FunctionDecl = functionDecl
+        this.EncodeFactoryInfo = factoryInfo
+    }
+
+    func Encode(entries: Array<(AnnotationKey, AnnotationBase)>): Array<ArenaAnnotationSlot> {
+        let annotations = Array<Option<AnnotationBase>>(Int64(ARENA_ANNOTATION_FACTORY_INFO) + 1, repeat: None)
+        for ((key, annotation) in entries) { annotations[Int64(key.Tag())] = annotation }
+        let rows = ArrayList<ArenaAnnotationSlot>(entries.size)
+        for (entry in annotations) {
+            if ((let Some(annotation) <- entry) && (let Some(row) <- ImportAnnotation(annotation))) {
+                rows.add(row)
+            }
+        }
+        return rows.toArray()
+    }
+
+    private func BoolAnnotation(kind: UInt8, value: Bool): ArenaAnnotationSlot {
+        ArenaAnnotationSlot(kind, if (value) { 1u64 } else { 0u64 })
+    }
+
+    private func IntegerAnnotation(kind: UInt8, value: Option<Int64>): ArenaAnnotationSlot {
+        if (let Some(number) <- value) {
+            let sign = if (number < 0) { 1u64 << 63 } else { 0u64 }
+            return ArenaAnnotationSlot(kind, UInt64(number & Int64.Max) | sign)
+        }
+        return ArenaAnnotationSlot(kind, 0, present: false)
+    }
+
+    private func ImportAnnotation(annotation: AnnotationBase): Option<ArenaAnnotationSlot> {
+        return match (annotation) {
+            case val: NeedCheckArrayBound => BoolAnnotation(CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND,
+                NeedCheckArrayBound.Extract(val))
+            case val: NeedCheckCast => BoolAnnotation(CHIRFB_ANNOTATION_NEED_CHECK_CAST, NeedCheckCast.Extract(val))
+            case val: DebugLocationInfoForWarning => ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
+                EncodeLocation(DebugLocationInfoForWarning.Extract(val)))
+            case val: GeneratedFromForIn => BoolAnnotation(CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN,
+                GeneratedFromForIn.Extract(val))
+            case val: IsAutoEnvClass => BoolAnnotation(CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS, IsAutoEnvClass.Extract(val))
+            case val: IsCapturedClassInCC => BoolAnnotation(CHIRFB_ANNOTATION_IS_CAPTURED_CLASS_IN_CC,
+                IsCapturedClassInCC.Extract(val))
+            case val: LinkTypeInfo => ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO,
+                UInt64(BasicLinkageIndex(LinkTypeInfo.Extract(val))))
+            case val: SkipCheck => ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK,
+                UInt64(SkipKindIndex(SkipCheck.Extract(val))))
+            case val: NeverOverflowInfo => BoolAnnotation(CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO,
+                NeverOverflowInfo.Extract(val))
+            case val: EnumCaseIndex => IntegerAnnotation(CHIRFB_ANNOTATION_ENUM_CASE_INDEX, EnumCaseIndex.Extract(val))
+            case val: VirMethodOffset => IntegerAnnotation(CHIRFB_ANNOTATION_VIR_METHOD_OFFSET, VirMethodOffset.Extract(val))
+            case val: MatchCaseId => IntegerAnnotation(CHIRFB_ANNOTATION_MATCH_CASE_ID, MatchCaseId.Extract(val))
+            case val: WrappedRawMethod =>
+                let method = WrappedRawMethod.Extract(val)
+                let id = if (let Some(fn) <- method) { FunctionDecl(fn) } else { ARENA_INVALID_ID }
+                ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(id), present: method.isSome())
+            case val: OverrideSrcFuncType =>
+                let ty = OverrideSrcFuncType.Extract(val)
+                let id = if (let Some(sig) <- ty) { TypeId(sig) } else { ARENA_INVALID_ID }
+                ArenaAnnotationSlot(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE, UInt64(id), present: ty.isSome())
+            case val: AnnoFactoryInfo =>
+                if (let Some(encodeFactory) <- EncodeFactoryInfo) {
+                    let globals = AnnoFactoryInfo.Extract(val)
+                    ArenaAnnotationSlot(ARENA_ANNOTATION_FACTORY_INFO, encodeFactory(globals).Pack())
+                } else {
+                    None
+                }
+            case _ => None
+        }
+    }
+}
+
+func ImportArenaAnnotations(entries: Array<(AnnotationKey, AnnotationBase)>, encodeLocation: (DebugLocation) -> UInt64,
+    functionId: (Function) -> FuncId, typeId: (Type) -> ChirTypeId,
+    factoryInfo!: Option<(ArrayList<GlobalVar>) -> ArenaSpan> = None): Array<ArenaAnnotationSlot> {
+    return ArenaAnnotationEncoder(encodeLocation, typeId, functionId, factoryInfo: factoryInfo).Encode(entries)
 }

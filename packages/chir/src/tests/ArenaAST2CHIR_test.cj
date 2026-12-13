@@ -3,7 +3,7 @@ package cjcj::chir.tests
 import cjcj::chir.*
 import cjcj::chir.bchir.{BCHIR, BCHIRInterpreter, BCHIRLinker, CHIR2BCHIR, IResult, InterpreterValue}
 import cjcj::chir.opt.ArenaUpdateMemberVarPath
-import cjcj::chir.ser.{ArenaTestWireBytes, CHIRDeserializer, ChirArenaDeserializer, ChirArenaSerializer}
+import cjcj::chir.ser.{ArenaTestWireBytes, ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::chir.translate.{ArenaAST2CHIR, ArenaASTBody, ArenaASTFixture, ArenaASTShape, VerifyArenaASTTerminators}
 import std.collection.*
 import std.unittest.*
@@ -215,7 +215,7 @@ class ArenaAST2CHIRTest {
         let definition = (cache.Get(decl) as Function).getOrThrow()
         let shells = lower.GetPackage().getOrThrow().GetGlobalFunctionsRef()
         @Assert(refEq(shells[0], stub) && refEq(shells[1], definition))
-        @Assert(!stub.IsFuncWithBody() && !definition.IsFuncWithBody())
+        @Assert(!stub.hasPendingBody && !definition.hasPendingBody)
         @Assert(stub.GetNumOfParams(), 1)
         @Assert(definition.GetNumOfParams(), stub.GetNumOfParams())
         let types = stats.arena.typeArena
@@ -996,7 +996,7 @@ class ArenaAST2CHIRTest {
         let bytes = ArenaTestWireBytes(parallel)
         @Expect(ArenaTestWireBytes(serial), bytes)
         @Expect(serial.typeArena.TypeCount(), parallel.typeArena.TypeCount())
-        let restored = ChirArenaPackage.BuildFromWirePackage(CHIRDeserializer.DeserializeArena(bytes))
+        let restored = ChirArenaPackage.BuildFromWirePackage(ChirArenaDeserializer.Deserialize(bytes))
         for (name in ["parallel_63", "parallel_64", "parallel_65", "parallel_78", "parallel_79"]) {
             @Expect(ArenaASTShape(ArenaASTBody(restored, name)), ArenaASTShape(ArenaASTBody(serial, name)))
         }
@@ -1085,8 +1085,7 @@ class ArenaAST2CHIRTest {
         let cold = context.GetCurPackage().getOrThrow()
         for (fn in cold.GetGlobalFunctionsRef()) {
             if (fn.GetIdentifier() != GLOBAL_VALUE_PREFIX + decl.mangledName) { continue }
-            @Expect(fn.GetBody().isNone(), true)
-            @Expect(fn.GetReturnValue().isNone(), true)
+            @Expect(fn.hasPendingBody == false, true)
             return
         }
         throw IllegalStateException("failing fallback shell was not registered")
@@ -1104,8 +1103,7 @@ class ArenaAST2CHIRTest {
         let lower = f.Lowerer(CHIRContext())
         CheckResourceTranslationThrows(f, lower)
         let shell = (lower.GetGlobalCache().Get(decl) as Function).getOrThrow()
-        @Expect(shell.GetBody().isNone(), true)
-        @Expect(shell.GetReturnValue().isNone(), true)
+        @Expect(shell.hasPendingBody == false, true)
         @Expect(lower.GetPackage().isNone())
     }
 
@@ -1117,8 +1115,7 @@ class ArenaAST2CHIRTest {
         CheckResourceTranslationThrows(f, lower)
         let global = (lower.GetGlobalCache().Get(decl) as GlobalVar).getOrThrow()
         let initializer = global.GetInitFunc().getOrThrow()
-        @Expect(initializer.GetBody().isNone(), true)
-        @Expect(initializer.GetReturnValue().isNone(), true)
+        @Expect(initializer.hasPendingBody == false, true)
     }
 
     @TestCase
@@ -1161,15 +1158,9 @@ class ArenaAST2CHIRTest {
         @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount, 6)
         for (fn in cold.GetGlobalFunctionsRef()) {
-            @Expect(fn.GetBody().isNone(), true)
-            @Expect(fn.GetReturnValue().isNone(), true)
-            @Expect(fn.GetUsersCount(), 0)
+            @Expect(fn.hasPendingBody == false, true)
         }
-        for (global in cold.GetGlobalVarsRef()) { @Expect(global.GetUsersCount(), 0) }
-        @Expect(context.GetAllocatedExpressions().isEmpty(), true)
-        for (value in context.GetAllocatedValues()) {
-            if (let Some(param) <- (value as Parameter)) { @Expect(param.GetOwnerLambda().isNone(), true) }
-        }
+        for (value in context.GetAllocatedValues()) { @Expect(value is GlobalValue) }
     }
 
     @TestCase

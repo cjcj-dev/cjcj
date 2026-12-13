@@ -1,5 +1,7 @@
 package cjcj::chir
 
+import std.collection.HashMap
+
 public enum IntrinsicKind {
     | NOT_INTRINSIC | NOT_IMPLEMENTED | ARRAY_INIT
     | SIZE_OF | ALIGN_OF | ARRAY_ACQUIRE_RAW_DATA | ARRAY_RELEASE_RAW_DATA | ARRAY_BUILT_IN_COPY_TO
@@ -807,4 +809,147 @@ extend IntrinsicKind <: Hashable {
     public func hashCode(): Int64 {
         return IntrinsicKindName(this).hashCode()
     }
+}
+
+// Preserve CR01 intrinsic ordinals.
+private let arenaIntrinsicKinds: Array<IntrinsicKind> = [
+    IntrinsicKind.NOT_INTRINSIC, IntrinsicKind.NOT_IMPLEMENTED, IntrinsicKind.ARRAY_INIT,
+    IntrinsicKind.SIZE_OF, IntrinsicKind.ALIGN_OF, IntrinsicKind.ARRAY_ACQUIRE_RAW_DATA,
+    IntrinsicKind.ARRAY_RELEASE_RAW_DATA, IntrinsicKind.ARRAY_BUILT_IN_COPY_TO, IntrinsicKind.ARRAY_GET,
+    IntrinsicKind.ARRAY_SET, IntrinsicKind.ARRAY_GET_UNCHECKED, IntrinsicKind.ARRAY_GET_REF_UNCHECKED,
+    IntrinsicKind.ARRAY_SET_UNCHECKED, IntrinsicKind.ARRAY_SIZE, IntrinsicKind.ARRAY_CLONE,
+    IntrinsicKind.ARRAY_SLICE_INIT, IntrinsicKind.ARRAY_SLICE, IntrinsicKind.ARRAY_SLICE_RAWARRAY,
+    IntrinsicKind.ARRAY_SLICE_START, IntrinsicKind.ARRAY_SLICE_SIZE, IntrinsicKind.ARRAY_SLICE_GET_ELEMENT,
+    IntrinsicKind.ARRAY_SLICE_GET_ELEMENT_UNCHECKED, IntrinsicKind.ARRAY_SLICE_SET_ELEMENT, IntrinsicKind.ARRAY_SLICE_SET_ELEMENT_UNCHECKED,
+    IntrinsicKind.FILL_IN_STACK_TRACE, IntrinsicKind.DECODE_STACK_TRACE, IntrinsicKind.DUMP_CURRENT_THREAD_INFO,
+    IntrinsicKind.DUMP_ALL_THREADS_INFO, IntrinsicKind.CHR, IntrinsicKind.ORD,
+    IntrinsicKind.CPOINTER_GET_POINTER_ADDRESS, IntrinsicKind.CPOINTER_INIT0, IntrinsicKind.CPOINTER_INIT1,
+    IntrinsicKind.CPOINTER_READ, IntrinsicKind.CPOINTER_WRITE, IntrinsicKind.CPOINTER_ADD,
+    IntrinsicKind.CSTRING_INIT, IntrinsicKind.CSTRING_CONVERT_CSTR_TO_PTR, IntrinsicKind.INOUT_PARAM,
+    IntrinsicKind.REGISTER_WATCHED_OBJECT, IntrinsicKind.OBJECT_REFEQ, IntrinsicKind.RAW_ARRAY_REFEQ,
+    IntrinsicKind.FUNC_REFEQ, IntrinsicKind.OBJECT_ZERO_VALUE, IntrinsicKind.INVOKE_GC,
+    IntrinsicKind.SET_GC_THRESHOLD, IntrinsicKind.DUMP_CJ_HEAP_DATA, IntrinsicKind.GET_GC_COUNT,
+    IntrinsicKind.GET_GC_TIME_US, IntrinsicKind.GET_GC_FREED_SIZE, IntrinsicKind.START_CJ_CPU_PROFILING,
+    IntrinsicKind.STOP_CJ_CPU_PROFILING, IntrinsicKind.BLACK_BOX, IntrinsicKind.GET_MAX_HEAP_SIZE,
+    IntrinsicKind.GET_ALLOCATE_HEAP_SIZE, IntrinsicKind.GET_REAL_HEAP_SIZE, IntrinsicKind.GET_THREAD_NUMBER,
+    IntrinsicKind.GET_BLOCKING_THREAD_NUMBER, IntrinsicKind.GET_NATIVE_THREAD_NUMBER, IntrinsicKind.VARRAY_SET,
+    IntrinsicKind.VARRAY_GET, IntrinsicKind.FUTURE_INIT, IntrinsicKind.FUTURE_IS_COMPLETE,
+    IntrinsicKind.FUTURE_WAIT, IntrinsicKind.FUTURE_NOTIFYALL, IntrinsicKind.IS_THREAD_OBJECT_INITED,
+    IntrinsicKind.GET_THREAD_OBJECT, IntrinsicKind.SET_THREAD_OBJECT, IntrinsicKind.OVERFLOW_CHECKED_ADD,
+    IntrinsicKind.OVERFLOW_CHECKED_SUB, IntrinsicKind.OVERFLOW_CHECKED_MUL, IntrinsicKind.OVERFLOW_CHECKED_DIV,
+    IntrinsicKind.OVERFLOW_CHECKED_MOD, IntrinsicKind.OVERFLOW_CHECKED_POW, IntrinsicKind.OVERFLOW_CHECKED_INC,
+    IntrinsicKind.OVERFLOW_CHECKED_DEC, IntrinsicKind.OVERFLOW_CHECKED_NEG, IntrinsicKind.OVERFLOW_THROWING_ADD,
+    IntrinsicKind.OVERFLOW_THROWING_SUB, IntrinsicKind.OVERFLOW_THROWING_MUL, IntrinsicKind.OVERFLOW_THROWING_DIV,
+    IntrinsicKind.OVERFLOW_THROWING_MOD, IntrinsicKind.OVERFLOW_THROWING_POW, IntrinsicKind.OVERFLOW_THROWING_INC,
+    IntrinsicKind.OVERFLOW_THROWING_DEC, IntrinsicKind.OVERFLOW_THROWING_NEG, IntrinsicKind.OVERFLOW_SATURATING_ADD,
+    IntrinsicKind.OVERFLOW_SATURATING_SUB, IntrinsicKind.OVERFLOW_SATURATING_MUL, IntrinsicKind.OVERFLOW_SATURATING_DIV,
+    IntrinsicKind.OVERFLOW_SATURATING_MOD, IntrinsicKind.OVERFLOW_SATURATING_POW, IntrinsicKind.OVERFLOW_SATURATING_INC,
+    IntrinsicKind.OVERFLOW_SATURATING_DEC, IntrinsicKind.OVERFLOW_SATURATING_NEG, IntrinsicKind.OVERFLOW_WRAPPING_ADD,
+    IntrinsicKind.OVERFLOW_WRAPPING_SUB, IntrinsicKind.OVERFLOW_WRAPPING_MUL, IntrinsicKind.OVERFLOW_WRAPPING_DIV,
+    IntrinsicKind.OVERFLOW_WRAPPING_MOD, IntrinsicKind.OVERFLOW_WRAPPING_POW, IntrinsicKind.OVERFLOW_WRAPPING_INC,
+    IntrinsicKind.OVERFLOW_WRAPPING_DEC, IntrinsicKind.OVERFLOW_WRAPPING_NEG, IntrinsicKind.VECTOR_COMPARE_32,
+    IntrinsicKind.VECTOR_INDEX_BYTE_32, IntrinsicKind.CJ_CORE_CAN_USE_SIMD, IntrinsicKind.CJ_TLS_DYN_SET_SESSION_CALLBACK,
+    IntrinsicKind.CJ_TLS_DYN_SSL_INIT, IntrinsicKind.REFLECTION_INTRINSIC_START_FLAG, IntrinsicKind.IS_INTERFACE,
+    IntrinsicKind.IS_CLASS, IntrinsicKind.IS_PRIMITIVE, IntrinsicKind.IS_STRUCT,
+    IntrinsicKind.IS_GENERIC, IntrinsicKind.IS_TUPLE, IntrinsicKind.IS_FUNCTION,
+    IntrinsicKind.IS_ENUM, IntrinsicKind.IS_BOX, IntrinsicKind.GET_OR_CREATE_TYPEINFO_FOR_REFLECT,
+    IntrinsicKind.GET_TYPETEMPLATE, IntrinsicKind.CHECK_METHOD_ACTUAL_ARGS, IntrinsicKind.METHOD_ENTRYPOINT_IS_NULL,
+    IntrinsicKind.IS_RELECT_UNSUPPORTED_TYPE, IntrinsicKind.GET_TYPE_FOR_ANY, IntrinsicKind.GET_TYPE_BY_MANGLED_NAME,
+    IntrinsicKind.GET_TYPE_NAME, IntrinsicKind.GET_TYPE_BY_QUALIFIED_NAME, IntrinsicKind.GET_TYPE_QUALIFIED_NAME_LENGTH,
+    IntrinsicKind.GET_TYPE_QUALIFIED_NAME, IntrinsicKind.GET_NUM_OF_INTERFACE, IntrinsicKind.GET_INTERFACE,
+    IntrinsicKind.IS_SUBTYPE, IntrinsicKind.GET_TYPE_INFO_MODIFIER, IntrinsicKind.GET_TYPE_INFO_ANNOTATIONS,
+    IntrinsicKind.GET_OBJ_CLASS, IntrinsicKind.GET_SUPER_TYPE_INFO, IntrinsicKind.GET_TYPE_ARGS,
+    IntrinsicKind.GET_NUM_OF_INSTANCE_METHOD_INFOS, IntrinsicKind.GET_INSTANCE_METHOD_INFO, IntrinsicKind.GET_NUM_OF_STATIC_METHOD_INFOS,
+    IntrinsicKind.GET_STATIC_METHOD_INFO, IntrinsicKind.GET_METHOD_NAME, IntrinsicKind.GET_METHOD_RETURN_TYPE,
+    IntrinsicKind.GET_METHOD_MODIFIER, IntrinsicKind.GET_METHOD_ANNOTATIONS, IntrinsicKind.APPLY_CJ_METHOD,
+    IntrinsicKind.APPLY_CJ_STATIC_METHOD, IntrinsicKind.APPLY_CJ_GENERIC_METHOD, IntrinsicKind.APPLY_CJ_GENERIC_STATIC_METHOD,
+    IntrinsicKind.GET_NUM_OF_ACTUAL_PARAMETERS, IntrinsicKind.GET_NUM_OF_GENERIC_PARAMETERS, IntrinsicKind.GET_ACTUAL_PARAMETER_INFO,
+    IntrinsicKind.GET_GENERIC_PARAMETER_INFO, IntrinsicKind.GET_NUM_OF_INSTANCE_FIELD_INFOS, IntrinsicKind.GET_INSTANCE_FIELD_INFO,
+    IntrinsicKind.GET_NUM_OF_STATIC_FIELD_INFOS, IntrinsicKind.GET_STATIC_FIELD_INFO, IntrinsicKind.GET_STATIC_FIELD_NAME,
+    IntrinsicKind.GET_STATIC_FIELD_TYPE, IntrinsicKind.GET_STATIC_FIELD_ANNOTATIONS, IntrinsicKind.GET_INSTANCE_FIELD_NAME,
+    IntrinsicKind.GET_INSTANCE_FIELD_TYPE, IntrinsicKind.GET_INSTANCE_FIELD_ANNOTATIONS, IntrinsicKind.GET_INSTANCE_FIELD_MODIFIER,
+    IntrinsicKind.GET_STATIC_FIELD_MODIFIER, IntrinsicKind.GET_FIELD_VALUE, IntrinsicKind.SET_FIELD_VALUE,
+    IntrinsicKind.GET_STATIC_FIELD_VALUE, IntrinsicKind.SET_STATIC_FIELD_VALUE, IntrinsicKind.GET_FIELD_DECLARING_TYPE,
+    IntrinsicKind.GET_PARAMETER_INDEX, IntrinsicKind.GET_PARAMETER_NAME, IntrinsicKind.GET_PARAMETER_TYPE,
+    IntrinsicKind.GET_PARAMETER_ANNOTATIONS, IntrinsicKind.GET_RELATED_PACKAGE_INF, IntrinsicKind.GET_PACKAGE_NAME,
+    IntrinsicKind.GET_PACKAGE_NUM_OF_TYPE_INFOS, IntrinsicKind.GET_PACKAGE_TYPE_INFO, IntrinsicKind.GET_PACKAGE_NUM_OF_GLOBAL_METHODS,
+    IntrinsicKind.GET_PACKAGE_GLOBAL_METHOD_INFO, IntrinsicKind.GET_PACKAGE_NUM_OF_GLOBAL_FIELD_INFOS, IntrinsicKind.GET_PACKAGE_GLOBAL_FIELD_INFO,
+    IntrinsicKind.LOAD_PACKAGE, IntrinsicKind.GET_PACKAGE_BY_QUALIFIEDNAME, IntrinsicKind.GET_PACKAGE_VERSION,
+    IntrinsicKind.GET_SUB_PACKAGES, IntrinsicKind.GET_NUM_OF_FIELD_TYPES, IntrinsicKind.GET_FIELD_TYPES,
+    IntrinsicKind.NEW_AND_INIT_OBJECT, IntrinsicKind.GET_ASSOCIATED_VALUES, IntrinsicKind.GET_NUM_OF_FUNCTION_SIGNATURETYPES,
+    IntrinsicKind.GET_FUNCTION_SIGNATURE_TYPES, IntrinsicKind.GET_NUM_OF_ENUM_CONSTRUCTOR_INFOS, IntrinsicKind.GET_ENUM_CONSTRUCTOR_INFO,
+    IntrinsicKind.GET_ENUM_CONSTRUCTOR_NAME, IntrinsicKind.GET_ENUM_CONSTRUCTOR_INFO_FROM_ANY, IntrinsicKind.REFLECTION_INTRINSIC_END_FLAG,
+    IntrinsicKind.SLEEP, IntrinsicKind.SOURCE_FILE, IntrinsicKind.SOURCE_LINE,
+    IntrinsicKind.IDENTITY_HASHCODE, IntrinsicKind.IDENTITY_HASHCODE_FOR_ARRAY, IntrinsicKind.ATOMIC_LOAD,
+    IntrinsicKind.ATOMIC_STORE, IntrinsicKind.ATOMIC_SWAP, IntrinsicKind.ATOMIC_COMPARE_AND_SWAP,
+    IntrinsicKind.ATOMIC_FETCH_ADD, IntrinsicKind.ATOMIC_FETCH_SUB, IntrinsicKind.ATOMIC_FETCH_AND,
+    IntrinsicKind.ATOMIC_FETCH_OR, IntrinsicKind.ATOMIC_FETCH_XOR, IntrinsicKind.MUTEX_INIT,
+    IntrinsicKind.CJ_MUTEX_LOCK, IntrinsicKind.MUTEX_TRY_LOCK, IntrinsicKind.MUTEX_CHECK_STATUS,
+    IntrinsicKind.MUTEX_UNLOCK, IntrinsicKind.WAITQUEUE_INIT, IntrinsicKind.MONITOR_INIT,
+    IntrinsicKind.MOITIOR_WAIT, IntrinsicKind.MOITIOR_NOTIFY, IntrinsicKind.MOITIOR_NOTIFY_ALL,
+    IntrinsicKind.MULTICONDITION_WAIT, IntrinsicKind.MULTICONDITION_NOTIFY, IntrinsicKind.MULTICONDITION_NOTIFY_ALL,
+    IntrinsicKind.CROSS_ACCESS_BARRIER, IntrinsicKind.CREATE_EXPORT_HANDLE, IntrinsicKind.GET_EXPORTED_REF,
+    IntrinsicKind.REMOVE_EXPORTED_REF, IntrinsicKind.GET_JSLAMBDA_ADDR, IntrinsicKind.FFI_CJ_AST_LEX,
+    IntrinsicKind.FFI_CJ_AST_PARSEEXPR, IntrinsicKind.FFI_CJ_AST_PARSEDECL, IntrinsicKind.FFI_CJ_AST_PARSE_PROPMEMBERDECL,
+    IntrinsicKind.FFI_CJ_AST_PARSE_PRICONSTRUCTOR, IntrinsicKind.FFI_CJ_AST_PARSE_PATTERN, IntrinsicKind.FFI_CJ_AST_PARSE_TYPE,
+    IntrinsicKind.FFI_CJ_AST_PARSETOPLEVEL, IntrinsicKind.FFI_CJ_AST_DIAGREPORT, IntrinsicKind.FFI_CJ_PARENT_CONTEXT,
+    IntrinsicKind.FFI_CJ_MACRO_ITEM_INFO, IntrinsicKind.FFI_CJ_GET_CHILD_MESSAGES, IntrinsicKind.FFI_CJ_CHECK_ADD_SPACE,
+    IntrinsicKind.CG_UNSAFE_BEGIN, IntrinsicKind.CG_UNSAFE_END, IntrinsicKind.STRLEN,
+    IntrinsicKind.MEMCPY_S, IntrinsicKind.MEMSET_S, IntrinsicKind.FREE,
+    IntrinsicKind.MALLOC, IntrinsicKind.STRCMP, IntrinsicKind.MEMCMP,
+    IntrinsicKind.STRNCMP, IntrinsicKind.STRCASECMP, IntrinsicKind.ATOMIC_INT8_LOAD,
+    IntrinsicKind.ATOMIC_INT8_STORE, IntrinsicKind.ATOMIC_INT8_SWAP, IntrinsicKind.ATOMIC_INT8_CAS,
+    IntrinsicKind.ATOMIC_INT8_FETCH_ADD, IntrinsicKind.ATOMIC_INT8_FETCH_SUB, IntrinsicKind.ATOMIC_INT8_FETCH_AND,
+    IntrinsicKind.ATOMIC_INT8_FETCH_OR, IntrinsicKind.ATOMIC_INT8_FETCH_XOR, IntrinsicKind.ATOMIC_INT16_LOAD,
+    IntrinsicKind.ATOMIC_INT16_STORE, IntrinsicKind.ATOMIC_INT16_SWAP, IntrinsicKind.ATOMIC_INT16_CAS,
+    IntrinsicKind.ATOMIC_INT16_FETCH_ADD, IntrinsicKind.ATOMIC_INT16_FETCH_SUB, IntrinsicKind.ATOMIC_INT16_FETCH_AND,
+    IntrinsicKind.ATOMIC_INT16_FETCH_OR, IntrinsicKind.ATOMIC_INT16_FETCH_XOR, IntrinsicKind.ATOMIC_INT32_LOAD,
+    IntrinsicKind.ATOMIC_INT32_STORE, IntrinsicKind.ATOMIC_INT32_SWAP, IntrinsicKind.ATOMIC_INT32_CAS,
+    IntrinsicKind.ATOMIC_INT32_FETCH_ADD, IntrinsicKind.ATOMIC_INT32_FETCH_SUB, IntrinsicKind.ATOMIC_INT32_FETCH_AND,
+    IntrinsicKind.ATOMIC_INT32_FETCH_OR, IntrinsicKind.ATOMIC_INT32_FETCH_XOR, IntrinsicKind.ATOMIC_INT64_LOAD,
+    IntrinsicKind.ATOMIC_INT64_STORE, IntrinsicKind.ATOMIC_INT64_SWAP, IntrinsicKind.ATOMIC_INT64_CAS,
+    IntrinsicKind.ATOMIC_INT64_FETCH_ADD, IntrinsicKind.ATOMIC_INT64_FETCH_SUB, IntrinsicKind.ATOMIC_INT64_FETCH_AND,
+    IntrinsicKind.ATOMIC_INT64_FETCH_OR, IntrinsicKind.ATOMIC_INT64_FETCH_XOR, IntrinsicKind.ATOMIC_UINT8_LOAD,
+    IntrinsicKind.ATOMIC_UINT8_STORE, IntrinsicKind.ATOMIC_UINT8_SWAP, IntrinsicKind.ATOMIC_UINT8_CAS,
+    IntrinsicKind.ATOMIC_UINT8_FETCH_ADD, IntrinsicKind.ATOMIC_UINT8_FETCH_SUB, IntrinsicKind.ATOMIC_UINT8_FETCH_AND,
+    IntrinsicKind.ATOMIC_UINT8_FETCH_OR, IntrinsicKind.ATOMIC_UINT8_FETCH_XOR, IntrinsicKind.ATOMIC_UINT16_LOAD,
+    IntrinsicKind.ATOMIC_UINT16_STORE, IntrinsicKind.ATOMIC_UINT16_SWAP, IntrinsicKind.ATOMIC_UINT16_CAS,
+    IntrinsicKind.ATOMIC_UINT16_FETCH_ADD, IntrinsicKind.ATOMIC_UINT16_FETCH_SUB, IntrinsicKind.ATOMIC_UINT16_FETCH_AND,
+    IntrinsicKind.ATOMIC_UINT16_FETCH_OR, IntrinsicKind.ATOMIC_UINT16_FETCH_XOR, IntrinsicKind.ATOMIC_UINT32_LOAD,
+    IntrinsicKind.ATOMIC_UINT32_STORE, IntrinsicKind.ATOMIC_UINT32_SWAP, IntrinsicKind.ATOMIC_UINT32_CAS,
+    IntrinsicKind.ATOMIC_UINT32_FETCH_ADD, IntrinsicKind.ATOMIC_UINT32_FETCH_SUB, IntrinsicKind.ATOMIC_UINT32_FETCH_AND,
+    IntrinsicKind.ATOMIC_UINT32_FETCH_OR, IntrinsicKind.ATOMIC_UINT32_FETCH_XOR, IntrinsicKind.ATOMIC_UINT64_LOAD,
+    IntrinsicKind.ATOMIC_UINT64_STORE, IntrinsicKind.ATOMIC_UINT64_SWAP, IntrinsicKind.ATOMIC_UINT64_CAS,
+    IntrinsicKind.ATOMIC_UINT64_FETCH_ADD, IntrinsicKind.ATOMIC_UINT64_FETCH_SUB, IntrinsicKind.ATOMIC_UINT64_FETCH_AND,
+    IntrinsicKind.ATOMIC_UINT64_FETCH_OR, IntrinsicKind.ATOMIC_UINT64_FETCH_XOR, IntrinsicKind.ATOMIC_BOOL_LOAD,
+    IntrinsicKind.ATOMIC_BOOL_STORE, IntrinsicKind.ATOMIC_BOOL_SWAP, IntrinsicKind.ATOMIC_BOOL_CAS,
+    IntrinsicKind.ATOMIC_REFERENCEBASE_LOAD, IntrinsicKind.ATOMIC_REFERENCEBASE_STORE, IntrinsicKind.ATOMIC_REFERENCEBASE_SWAP,
+    IntrinsicKind.ATOMIC_REFERENCEBASE_CAS, IntrinsicKind.ATOMIC_OPTIONREFERENCE_LOAD, IntrinsicKind.ATOMIC_OPTIONREFERENCE_STORE,
+    IntrinsicKind.ATOMIC_OPTIONREFERENCE_SWAP, IntrinsicKind.ATOMIC_OPTIONREFERENCE_CAS, IntrinsicKind.BEGIN_CATCH,
+    IntrinsicKind.ABS, IntrinsicKind.FABS, IntrinsicKind.FLOOR,
+    IntrinsicKind.CEIL, IntrinsicKind.TRUNC, IntrinsicKind.SIN,
+    IntrinsicKind.COS, IntrinsicKind.EXP, IntrinsicKind.EXP2,
+    IntrinsicKind.LOG, IntrinsicKind.LOG2, IntrinsicKind.LOG10,
+    IntrinsicKind.SQRT, IntrinsicKind.ROUND, IntrinsicKind.POW,
+    IntrinsicKind.POWI, IntrinsicKind.BIT_CAST, IntrinsicKind.PREINITIALIZE,
+    IntrinsicKind.OBJECT_AS, IntrinsicKind.IS_NULL, IntrinsicKind.GET_TYPE_FOR_TYPE_PARAMETER,
+    IntrinsicKind.IS_SUBTYPE_TYPES, IntrinsicKind.EXCLUSIVE_SCOPE, IntrinsicKind.CANONICALIZE_STRING_BACKING,
+    IntrinsicKind.REFERENCE_INVOKE_FINALIZE, IntrinsicKind.REFERENCE_WAIT_PENDING, IntrinsicKind.REFERENCE_RUNTIME_RUNNING,
+    IntrinsicKind.REFERENCE_NANO_TIME, IntrinsicKind.REGISTER_FINALIZER
+]
+
+private func BuildArenaIntrinsicOrdinals(): HashMap<String, UInt16> {
+    let ordinals = HashMap<String, UInt16>()
+    for (i in 0..arenaIntrinsicKinds.size) { ordinals[IntrinsicKindName(arenaIntrinsicKinds[i])] = UInt16(i) }
+    return ordinals
+}
+
+private let arenaIntrinsicOrdinals = BuildArenaIntrinsicOrdinals()
+
+public func ArenaIntrinsicOrdinal(kind: IntrinsicKind): UInt16 {
+    arenaIntrinsicOrdinals[IntrinsicKindName(kind)]
+}
+
+public func ArenaIntrinsicKind(ordinal: UInt16): IntrinsicKind {
+    arenaIntrinsicKinds[ArenaIndex(UInt32(ordinal), UInt32(arenaIntrinsicKinds.size))]
 }

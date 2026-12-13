@@ -3,6 +3,8 @@ package cjcj::chir
 import std.collection.*
 
 public class Package {
+    @When[test]
+    let fixtureBodies = HashMap<Int64, FixturePlan>()
     private let name: String
     private var pkgAccessLevel: AccessLevel = AccessLevel.INVALID
     private let importedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
@@ -113,16 +115,6 @@ public class Package {
 
     public func TryGetGlobalFunc(identifier: String): Option<Function> {
         return globalFuncIndex.get(identifier)
-    }
-
-    public func GetGlobalFuncsWithBody(includeSrcCodeImported!: Bool = true): ArrayList<Function> {
-        let out = ArrayList<Function>()
-        for (item in globalFuncs) {
-            if (item.GetBody().isSome() && (includeSrcCodeImported || !item.IsSrcCodeImported())) {
-                out.add(item)
-            }
-        }
-        return out
     }
 
     public func GetGlobalFunctions(includePureAbstract!: Bool = false): ArrayList<Function> {

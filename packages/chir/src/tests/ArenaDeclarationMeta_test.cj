@@ -20,8 +20,8 @@ class ArenaDeclarationMetaTest {
         let oldBool = MakeOverload(beforeBuilder, before, beforeBuilder.context.GetBoolTy())
         let newBool = MakeOverload(afterBuilder, after, afterBuilder.context.GetBoolTy())
         let newInt = MakeOverload(afterBuilder, after, afterBuilder.context.GetInt64Ty())
-        let original = BuildArenaPhase5BPackage(before)
-        let restored = BuildArenaPhase5BPackage(after)
+        let original = FixturePackage(before)
+        let restored = FixturePackage(after)
         let oldIntId = original.FindFunctionId(oldInt).getOrThrow()
         let oldBoolId = original.FindFunctionId(oldBool).getOrThrow()
         let newIntId = restored.FindFunctionId(newInt).getOrThrow()
@@ -47,13 +47,12 @@ class ArenaDeclarationMetaTest {
         let signature = builder.context.GetFuncTy(ArrayList<Type>([param]), builder.context.GetUnitTy())
         let fn = builder.CreateFunction(signature, "overloaded", packageName: pkg.GetName())
         let _ = builder.CreateParameter(param, DebugLocation(), fn)
-        let group = builder.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let entry = builder.CreateBlock(group)
-        let target = builder.CreateBlock(group)
+        let group = FixtureGroup(builder, fn)
+        let entry = group.Block()
+        let target = group.Block()
         group.SetEntryBlock(entry)
-        entry.AppendExpression(builder.CreateGoTo(target, entry))
-        target.AppendExpression(builder.CreateExit(None, target))
+        entry.Jump(target)
+        target.Exit()
         return fn
     }
 
@@ -70,7 +69,7 @@ class ArenaDeclarationMetaTest {
         def.SetSkipCheck(SkipKind.SKIP_DCE_WARNING)
         def.SetDebugLocationInfoForWarning(warning)
 
-        for (arena in [BuildArenaPhase5BPackage(pkg), ChirArenaPackage.BuildFromWirePackage(DecodeLegacyArena(pkg))]) {
+        for (arena in [FixturePackage(pkg), ChirArenaPackage.BuildFromWirePackage(DecodeFixture(pkg))]) {
             let freshBuilder = CHIRBuilder(CHIRContext())
             let fresh = freshBuilder.CreatePackage(pkg.GetName())
             SyncArenaDeclarationsToColdPackage(arena, fresh, freshBuilder)
@@ -99,14 +98,14 @@ class ArenaDeclarationMetaTest {
         param.SetNeverOverflowInfo(true)
         param.SetEnumCaseIndex(Some(3))
         param.SetDebugLocationInfoForWarning(warning)
-        @Assert(fn.GetBody().isNone())
+        @Assert(!fn.hasPendingBody)
 
-        for (arena in [BuildArenaPhase5BPackage(pkg), ChirArenaPackage.BuildFromWirePackage(DecodeLegacyArena(pkg))]) {
+        for (arena in [FixturePackage(pkg), ChirArenaPackage.BuildFromWirePackage(DecodeFixture(pkg))]) {
             let freshBuilder = CHIRBuilder(CHIRContext())
             let fresh = freshBuilder.CreatePackage(pkg.GetName())
             SyncArenaDeclarationsToColdPackage(arena, fresh, freshBuilder)
             let restored = fresh.TryGetGlobalFunc(fn.GetIdentifier()).getOrThrow()
-            @Expect(restored.GetBody().isNone())
+            @Expect(!restored.hasPendingBody)
             @Assert(restored.GetNumOfParams(), 1)
             let restoredParam = restored.GetParam(0)
             @Expect(restoredParam.GetNeverOverflowInfo())
@@ -119,7 +118,7 @@ class ArenaDeclarationMetaTest {
     }
 
     @TestCase
-    func legacyArenaWireUsesPhysicalParamsForTypeOnlyMethods(): Unit {
+    func arenaWireUsesPhysicalParamsForTypeOnlyMethods(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
         let pkg = builder.CreatePackage("type_only_methods")
@@ -141,7 +140,7 @@ class ArenaDeclarationMetaTest {
         ])))
         @Assert(pkg.GetGlobalFunctionsRef().isEmpty())
 
-        let wire = DecodeLegacyArena(pkg)
+        let wire = DecodeFixture(pkg)
         let methods = wire.types.ReadDefinition(wire.definitions[0]).methods
         @Assert(methods.len, 2u32)
         let namedId = wire.types.DeclarationIdAt(methods, 0)
@@ -162,7 +161,7 @@ class ArenaDeclarationMetaTest {
     }
 
     @TestCase
-    func legacyArenaWirePrefersPhysicalParamsInEitherDeclarationOrder(): Unit {
+    func arenaWirePrefersPhysicalParamsInEitherDeclarationOrder(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
         let pkg = builder.CreatePackage("duplicate_declarations")
@@ -178,9 +177,9 @@ class ArenaDeclarationMetaTest {
         param.SetIdentifier("%shared_value")
         param.SetSrcCodeIdentifier("value")
 
-        let emptyFirst = DecodeLegacyArena(pkg)
+        let emptyFirst = DecodeFixture(pkg)
         pkg.SetAllGlobalFuncs(ArrayList<Function>([named, empty]))
-        let namedFirst = DecodeLegacyArena(pkg)
+        let namedFirst = DecodeFixture(pkg)
         @Assert(emptyFirst.functions.size, 1)
         @Assert(namedFirst.functions.size, 1)
         let first = emptyFirst.functions[0]
@@ -194,7 +193,7 @@ class ArenaDeclarationMetaTest {
     }
 
     @TestCase
-    func legacyArenaWirePreservesTwoDefaultHelperHostsInEitherDeclarationOrder(): Unit {
+    func arenaWirePreservesTwoDefaultHelperHostsInEitherDeclarationOrder(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
         let pkg = builder.CreatePackage("duplicate_default_declarations")
@@ -215,7 +214,7 @@ class ArenaDeclarationMetaTest {
 
         for (shells in [[named, empty, first, second], [empty, named, first, second]]) {
             pkg.SetAllGlobalFuncs(ArrayList<Function>(shells))
-            let wire = DecodeLegacyArena(pkg)
+            let wire = DecodeFixture(pkg)
             @Assert(wire.functions.size, 3)
             let host = wire.functions[0]
             let id = host.FunctionId()
@@ -245,7 +244,7 @@ class ArenaDeclarationMetaTest {
     }
 
     @TestCase
-    func legacyArenaWirePreservesDuplicateDefaultHelperHostInEitherDeclarationOrder(): Unit {
+    func arenaWirePreservesDuplicateDefaultHelperHostInEitherDeclarationOrder(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
         let pkg = builder.CreatePackage("duplicate_default_helpers")
@@ -260,7 +259,7 @@ class ArenaDeclarationMetaTest {
 
         for (shells in [[stub, helper, host], [helper, stub, host]]) {
             pkg.SetAllGlobalFuncs(ArrayList<Function>(shells))
-            let wire = DecodeLegacyArena(pkg)
+            let wire = DecodeFixture(pkg)
             @Assert(wire.functions.size, 2)
             let hostBody = wire.functions.filter({ body => body.ValueCount() == 2 })[0]
             let hostId = hostBody.FunctionId()
@@ -273,7 +272,7 @@ class ArenaDeclarationMetaTest {
     }
 
     @TestCase
-    func legacyArenaWirePreservesMethodOwnerWhenGlobalDeclarationAddsParams(): Unit {
+    func arenaWirePreservesMethodOwnerWhenGlobalDeclarationAddsParams(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
         let pkg = builder.CreatePackage("duplicate_method_owner")
@@ -289,7 +288,7 @@ class ArenaDeclarationMetaTest {
         let helper = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), int), "helper", packageName: pkg.GetName())
         helper.SetParamDftValHostParam(param)
 
-        let wire = DecodeLegacyArena(pkg)
+        let wire = DecodeFixture(pkg)
         @Assert(wire.functions.size, 2)
         @Assert(wire.definitions.size, 1)
         let recordId = wire.definitions[0]
@@ -303,20 +302,20 @@ class ArenaDeclarationMetaTest {
 
     @TestCase
     func arenaSetMemRegionIgnoresBodylessWrapperDuplicate(): Unit {
-        CheckDuplicateRegionDeclarations(detachLegacy: false, definingWrapper: false)
+        CheckDuplicateRegionDeclarations(releaseFixture: false, definingWrapper: false)
     }
 
     @TestCase
     func detachedDefinitionIgnoresBodylessWrapperDuplicate(): Unit {
-        CheckDuplicateRegionDeclarations(detachLegacy: true, definingWrapper: false)
+        CheckDuplicateRegionDeclarations(releaseFixture: true, definingWrapper: false)
     }
 
     @TestCase
     func detachedWrapperWinsOverBodylessPlainDuplicate(): Unit {
-        CheckDuplicateRegionDeclarations(detachLegacy: true, definingWrapper: true)
+        CheckDuplicateRegionDeclarations(releaseFixture: true, definingWrapper: true)
     }
 
-    private func CheckDuplicateRegionDeclarations(detachLegacy!: Bool, definingWrapper!: Bool): Unit {
+    private func CheckDuplicateRegionDeclarations(releaseFixture!: Bool, definingWrapper!: Bool): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
         let pkg = builder.CreatePackage("duplicate_region_declarations")
@@ -336,19 +335,19 @@ class ArenaDeclarationMetaTest {
         caller.SetLinkTypeInfo(BasicLinkage.INTERNAL)
         if (definingWrapper) { caller.SetWrappedRawMethod(target) } else { stub.SetWrappedRawMethod(target) }
         let param = builder.CreateParameter(local, DebugLocation(), caller)
-        let group = builder.CreateBlockGroup(caller)
-        caller.InitBody(group)
-        let entry = builder.CreateBlock(group)
+        let group = FixtureGroup(builder, caller)
+        let entry = group.Block()
         group.SetEntryBlock(entry)
-        entry.AppendExpression(builder.CreateApply(unit, target, FuncCallContext(args: ArrayList<Value>([param])), entry))
-        entry.AppendExpression(builder.CreateExit(None, entry))
+        entry.Apply(unit, target, args: ArrayList<FixtureOperand>([param]))
+        entry.Exit()
 
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1, detachLegacy: detachLegacy)
+        let arena = FixturePackage(pkg, metadata: false)
         let types = arena.typeArena
         let id = types.PreparedFunction(caller)
         @Assert(types.PreparedFunction(stub), id)
-        @Assert(!stub.IsFuncWithBody())
-        @Assert(caller.IsFuncWithBody(), !detachLegacy)
+        if (releaseFixture) { ReleaseFixtureBodies(pkg) }
+        @Assert(!stub.hasPendingBody)
+        @Assert(caller.hasPendingBody, !releaseFixture)
         CaptureArenaDeclarationMetadata(arena, pkg)
         @Expect(types.ReadFunction(id).linkage, UInt8(BasicLinkageToInt(BasicLinkage.INTERNAL)))
         if (!definingWrapper) {
@@ -372,8 +371,8 @@ class ArenaDeclarationMetaTest {
         }
     }
 
-    private func DecodeLegacyArena(pkg: Package): ChirArenaWirePackage {
-        let buffer = ChirArenaSerializer.SerializeLegacyPackage(pkg)
+    private func DecodeFixture(pkg: Package): ChirArenaWirePackage {
+        let buffer = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(pkg)))
         try {
             return ChirArenaDeserializer.Deserialize(buffer.GetBufferPointer(), buffer.size)
         } finally {
@@ -446,7 +445,7 @@ class ArenaDeclarationMetaTest {
         skipped.SetSkipCheck(SkipKind.SKIP_DCE_WARNING)
         external.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
 
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(cold, 1)
+        let arena = FixturePackage(cold, metadata: false)
         let types = arena.typeArena
         let hostId = types.PreparedFunction(host)
         let overloadId = types.PreparedFunction(overload)
@@ -456,7 +455,7 @@ class ArenaDeclarationMetaTest {
         for ((fn, id) in [(host, hostId), (overload, overloadId), (helper, helperId)]) {
             arena.RegisterFunctionId(fn, id)
             @Expect(arena.FindFunctionId(fn), Some(id))
-            @Assert(fn.GetBody().isNone())
+            @Assert(!fn.hasPendingBody)
         }
         CaptureArenaDeclarationMetadata(arena, cold)
 
@@ -512,7 +511,7 @@ class ArenaDeclarationMetaTest {
         global.SetDebugLocation(DebugLocation("global.cj", file, Position(6, 1), Position(6, 12)))
         let warning = DebugLocation("global.cj", file, Position(), Position())
         global.SetDebugLocationInfoForWarning(warning)
-        let arena = BuildArenaPhase5BPackage(cold)
+        let arena = FixturePackage(cold)
         @Assert(arena.typeArena.EncodeFunctionLocation(warning) != 0)
         @Assert(ArenaRulesChecking(diag).RunOnPackage(arena, 1))
         let reports = diag.TakeBodyEmissions()
@@ -537,7 +536,7 @@ class ArenaDeclarationMetaTest {
         global.SetLinkTypeInfo(BasicLinkage.INTERNAL)
         let location = DebugLocation("global.cj", file, Position(), Position())
         global.SetDebugLocation(location)
-        let arena = BuildArenaPhase5BPackage(cold)
+        let arena = FixturePackage(cold)
         @Assert(arena.typeArena.EncodeFunctionLocation(location) != 0)
         @Assert(ArenaRulesChecking(diag).RunOnPackage(arena, 1))
         @Expect(diag.TakeBodyEmissions().size, 0)
@@ -558,7 +557,7 @@ class ArenaDeclarationMetaTest {
         let loc = DebugLocation("wire_generic.cj", 1u32, Position(7, 1), Position(7, 9))
         builder.CreateParameter(shared, loc, sameBinder)
         builder.CreateParameter(input, loc, distinctBinders)
-        let source = ChirArenaPackage.BuildFromLegacyPackageParallel(cold, 1)
+        let source = FixturePackage(cold, metadata: false)
         try (data = ChirArenaSerializer.Serialize(source.ToWirePackage())) {
             let bytes = Array<UInt8>(data.size, { i => unsafe { data.GetBufferPointer().read(i) } })
             let arena = ChirArenaPackage.BuildFromWirePackage(ChirArenaDeserializer.Deserialize(bytes))
@@ -590,7 +589,7 @@ class ArenaDeclarationMetaTest {
             "same", rawMangledName: "same", packageName: cold.GetName())
         let loc = DebugLocation("wire_overload.cj", 1u32, Position(7, 1), Position(7, 9))
         builder.CreateParameter(context.GetInt64Ty(), loc, withParam)
-        let source = ChirArenaPackage.BuildFromLegacyPackageParallel(cold, 1)
+        let source = FixturePackage(cold, metadata: false)
         try (data = ChirArenaSerializer.Serialize(source.ToWirePackage())) {
             let bytes = Array<UInt8>(data.size, { i => unsafe { data.GetBufferPointer().read(i) } })
             let arena = ChirArenaPackage.BuildFromWirePackage(ChirArenaDeserializer.Deserialize(bytes))

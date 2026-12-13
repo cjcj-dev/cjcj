@@ -56,24 +56,20 @@ class SignedMinRemainderTest {
         let pkg = builder.CreatePackage("deferredErrors")
         let ty = context.GetInt64Ty()
         let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), ty), "divideByZero")
-        let body = builder.CreateBlockGroup(fn)
-        fn.InitBody(body)
-        let block = builder.CreateBlock(body)
+        let body = FixtureGroup(builder, fn)
+        let block = body.Block()
         body.SetEntryBlock(block)
-        let lhs = builder.CreateConstant(ty, IntLiteral(7), block)
-        let rhs = builder.CreateConstant(ty, IntLiteral(0), block)
-        let division = builder.CreateBinaryExpression(ExprKind.DIV, ty,
-            lhs.GetResult().getOrThrow(), rhs.GetResult().getOrThrow(), block,
-            overflowStrategy: OverflowStrategy.THROWING)
+        let lhs = block.Constant(ty, IntLiteral(7))
+        let rhs = block.Constant(ty, IntLiteral(0))
+        let division = block.Binary(ExprKind.DIV, ty, lhs, rhs, overflowStrategy: OverflowStrategy.THROWING)
         let sourceManager = BasicSourceManager()
         let fileId = sourceManager.AddSource("deferred_errors.cj", "7 / 0")
         division.SetDebugLocation(DebugLocation("deferred_errors.cj", UInt32(fileId),
             Position(1u32, 1u32), Position(1u32, 6u32)))
-        block.AppendExpressions(ArrayList<Expression>([lhs, rhs, division,
-            builder.CreateExit(Some<Value>(division.GetResult().getOrThrow()), block)]))
+        block.Exit(Some<FixtureOperand>(division))
         let diagnostics = BasicDiagnosticEngine()
         diagnostics.SetSourceManager(sourceManager)
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+        let arena = FixturePackage(pkg, metadata: false)
         let imported = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
         let analysis = ArenaConstAnalysis(imported)
         let expr = imported.ReadLink(imported.ReadBlock(0).lastExpr).prev
@@ -89,26 +85,24 @@ class SignedMinRemainderTest {
         for ((ty, minimum) in Cases(context)) {
             for (strategy in [OverflowStrategy.WRAPPING, OverflowStrategy.THROWING, OverflowStrategy.SATURATING]) {
                 let builder = CHIRBuilder(context)
+                let pkg = builder.CreatePackage("minimum_remainder")
                 let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), ty), "minimumRemainder")
-                let body = builder.CreateBlockGroup(fn)
-                fn.InitBody(body)
-                let block = builder.CreateBlock(body)
+                let body = FixtureGroup(builder, fn)
+                let block = body.Block()
                 body.SetEntryBlock(block)
-                let lhs = builder.CreateConstant(ty, IntLiteral(minimum), block)
-                let rhs = builder.CreateConstant(ty, IntLiteral(-1), block)
-                let remainder = builder.CreateBinaryExpression(ExprKind.MOD, ty,
-                    lhs.GetResult().getOrThrow(), rhs.GetResult().getOrThrow(), block, overflowStrategy: strategy)
+                let lhs = block.Constant(ty, IntLiteral(minimum))
+                let rhs = block.Constant(ty, IntLiteral(-1))
+                let remainder = block.Binary(ExprKind.MOD, ty, lhs, rhs, overflowStrategy: strategy)
                 let sourceManager = BasicSourceManager()
                 let sourceText = "${minimum} % -1"
                 let sourcePath = "minimum_remainder.cj"
                 let fileId = sourceManager.AddSource(sourcePath, sourceText)
                 remainder.SetDebugLocation(DebugLocation(sourcePath, UInt32(fileId),
                     Position(1u32, 1u32), Position(1u32, UInt32(sourceText.size + 1))))
-                block.AppendExpressions(ArrayList<Expression>([lhs, rhs, remainder,
-                    builder.CreateExit(Some<Value>(remainder.GetResult().getOrThrow()), block)]))
+                block.Exit(Some<FixtureOperand>(remainder))
                 let diagnostics = BasicDiagnosticEngine()
                 diagnostics.SetSourceManager(sourceManager)
-                let imported = ChirArenaImporter.ImportFunction(fn, ChirTypeArena())
+                let imported = FixturePackage(pkg).GetBody(0).getOrThrow()
                 let analysis = ArenaConstAnalysis(imported)
                 let expr = imported.ReadLink(imported.ReadBlock(0).lastExpr).prev
                 let fact = analysis.Value(imported.ReadExpr(expr).result)

@@ -8,7 +8,6 @@ import cjcj::chir.EnumType
 import cjcj::chir.FuncType
 import cjcj::chir.Function
 import cjcj::chir.GenericType
-import cjcj::chir.LocalVar
 import cjcj::chir.LinkTypeInfo
 import cjcj::chir.RefType
 import cjcj::chir.Type
@@ -502,10 +501,7 @@ public open class CGType {
             throw IllegalArgumentException("CHIR value has no type: " + chirNode.GetIdentifierWithoutPrefix())
         }
         var cgType: CGType
-        if ((chirNode as LocalVar).isSome()) {
-            cgType = CGTypeMgr.GetConcreteCGTypeFor(cgModule, chirTy,
-                extraInfo: TypeExtraInfo(0u32, true, false, false, ArrayList<Type>()))
-        } else if (let Some(fn) <- functionNode) {
+        if (let Some(fn) <- functionNode) {
             let typeExtra = TypeExtraInfo(0u32, false, false, allowBasePtr, ArrayList<Type>())
             typeExtra.forWrapper = forWrapper
             typeExtra.forWithTIWrapper = forWithTIWrapper

@@ -270,22 +270,19 @@ class ArenaPhase5DOptTest {
         pkg.SetPackageInitFunc(caller)
         pkg.SetPackageLiteralInitFunc(caller)
         for (fn in [callee, caller]) {
-            let group = builder.CreateBlockGroup(fn)
-            fn.InitBody(group)
-            let entry = builder.CreateBlock(group)
+            let group = FixtureGroup(builder, fn)
+            let entry = group.Block()
             group.SetEntryBlock(entry)
-            let slot = builder.CreateAllocate(ctx.GetRefTy(intType), intType, entry)
-            entry.AppendExpression(slot)
-            fn.SetReturnValue(slot.GetResult().getOrThrow())
-            let value: Expression = if (refEq(fn, callee)) {
-                builder.CreateConstant(intType, IntLiteral(23), entry)
-            } else { builder.CreateApply(intType, callee, FuncCallContext(), entry) }
-            entry.AppendExpression(value)
-            entry.AppendExpression(builder.CreateStore(value.GetResult().getOrThrow(), slot.GetResult().getOrThrow(), entry))
-            entry.AppendTerminator(builder.CreateExit(None, entry))
+            let slot = entry.Allocate(ctx.GetRefTy(intType), intType)
+            slot.ReturnSlot()
+            let value: FixtureInst = if (refEq(fn, callee)) {
+                entry.Constant(intType, IntLiteral(23))
+            } else { entry.Apply(intType, callee) }
+            entry.Store(value, slot)
+            entry.Exit()
         }
         builder.MergeAllocatedInstance()
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let arena = FixturePackage(pkg, freeze: true, metadata: false)
         @Assert(ArenaFunctionInline(arena).RunOnPackage(), 1)
         let callerId = arena.FindFunctionId(caller).getOrThrow()
         arena.GetBody(callerId).getOrThrow().Freeze(verify: true)

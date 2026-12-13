@@ -41,71 +41,56 @@ private class WireFixture {
     let pkg: Package
     let intTy: Type
     let fn: Function
-    let group: BlockGroup
-    let entry: Block
+    let group: FixtureGroup
+    let entry: FixtureBlock
 
     init() {
         pkg = b.CreatePackage("wire")
         intTy = b.context.GetInt64Ty()
         fn = b.CreateFunction(b.context.GetFuncTy(ArrayList<Type>(), intTy), "run", packageName: pkg.GetName())
-        group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        entry = b.CreateBlock(group)
+        group = FixtureGroup(b, fn)
+        entry = group.Block()
         group.SetEntryBlock(entry)
         pkg.SetPackageInitFunc(fn)
         pkg.SetPackageLiteralInitFunc(fn)
     }
 
-    func Number(block: Block, n: Int64): LocalVar {
-        let c = b.CreateConstant(intTy, IntLiteral(n), block)
-        block.AppendExpression(c)
-        return c.GetResult().getOrThrow()
+    func Number(block: FixtureBlock, n: Int64): FixtureInst {
+        let c = block.Constant(intTy, IntLiteral(n))
+        return c
     }
 
-    func RetSlot(): LocalVar {
-        let a = b.CreateAllocate(b.context.GetRefTy(intTy), intTy, entry)
-        entry.AppendExpression(a)
-        let slot = a.GetResult().getOrThrow()
-        fn.SetReturnValue(slot)
+    func RetSlot(): FixtureInst {
+        let a = entry.Allocate(b.context.GetRefTy(intTy), intTy)
+        let slot = a
+        slot.ReturnSlot()
         return slot
     }
 
-    func Return(block: Block, value: Value, ret: Value): Unit {
-        block.AppendExpression(b.CreateStore(value, ret, block))
-        block.AppendExpression(b.CreateExit(None, block))
+    func Return(block: FixtureBlock, value: FixtureOperand, ret: FixtureOperand): Unit {
+        block.Store(value, ret)
+        block.Exit()
     }
 
     func Decode(): ChirArenaWirePackage {
-        return CHIRDeserializer.DeserializeArena(WireBytes(ChirArenaSerializer.SerializeLegacyPackage(pkg)))
+        return ChirArenaDeserializer.Deserialize(WireBytes(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(pkg)))))
     }
 
     func Native(): ChirArenaWirePackage {
-        let types = ChirTypeArena()
-        types.ImportPackageDecls(pkg)
-        let fns = pkg.GetGlobalFunctions()
-        let defs = pkg.GetAllCustomTypeDef()
-        let globals = pkg.GetGlobalVars()
-        return ChirArenaWirePackage(pkg.GetName(), types,
-            Array<ChirFuncArena>(fns.size, { i => ChirArenaImporter.ImportFunction(fns[i], types) }),
-            globals: Array<GlobalId>(globals.size, { i => types.ImportGlobal(globals[i]) }),
-            definitions: Array<DefId>(defs.size, { i => types.ImportDefinition(defs[i]) }))
+        return ArenaPhase5BWirePackage(FixturePackage(pkg))
     }
 
-    func Back(decoded: ChirArenaWirePackage): Package {
-        let b = CHIRBuilder(CHIRContext())
-        @Assert(ChirArenaDeserializer.RestoreLegacyPackage(decoded, b))
-        return b.context.GetCurPackage().getOrThrow()
+    func Declarations(wire: ChirArenaWirePackage): Package {
+        let pkg = ChirArenaDeserializer.BuildPackage(wire)
+        return ChirArenaDeserializer.ProjectPluginDeclarations(pkg, CHIRBuilder(CHIRContext()))
     }
 
-    func Differential(decoded: ChirArenaWirePackage): Package {
-        let restored = Back(decoded)
-        let control = CHIRBuilder(CHIRContext())
-        let original = ChirArenaPackage.BuildFromWirePackage(Decode())
-        ChirArenaDeserializer.ProjectDeclarations(original, control, restoreBodies: true)
-        let expected = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(control.context.GetCurPackage().getOrThrow()))
-        let actual = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(restored))
+    func Differential(decoded: ChirArenaWirePackage): ChirArenaWirePackage {
+        let actual = WireBytes(ChirArenaSerializer.Serialize(decoded))
+        let restored = ChirArenaDeserializer.BuildPackage(Decode())
+        let expected = WireBytes(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(restored)))
         @Expect(actual == expected, true)
-        return restored
+        return ChirArenaDeserializer.Deserialize(actual)
     }
 
     func Execution(): (Int64, Int64) {
@@ -154,7 +139,7 @@ class ChirArenaWireBchirTest {
                 case _ => throw IllegalStateException("expected nominal test definition")
             })
         }
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        f.entry.Exit()
         let native = f.Native()
         let fromShells = f.Decode()
         let fromArena = ChirArenaDeserializer.Deserialize(WireBytes(ChirArenaSerializer.Serialize(native)))
@@ -179,43 +164,43 @@ class ChirArenaWireBchirTest {
         let ret = f.RetSlot()
         f.Return(f.entry, f.Number(f.entry, -27), ret)
         let decoded = f.Decode()
-        let fn = f.Differential(decoded).GetGlobalFunctions()[0]
-        let exprs = fn.GetEntryBlock().getOrThrow().GetExpressions()
-        @Expect(exprs.size, 4)
-        @Expect(exprs[0].GetExprKind(), ExprKind.ALLOCATE)
-        @Expect(exprs[1].GetExprKind(), ExprKind.CONSTANT)
-        @Expect(refEq(exprs[2].GetOperand(0), exprs[1].GetResult().getOrThrow()))
-        @Expect(refEq(fn.GetReturnValue().getOrThrow(), exprs[0].GetResult().getOrThrow()))
+        let body = f.Differential(decoded).functions[0]
+        @Expect(body.ExprCount(), 4u32)
+        @Expect(ArenaKind(body, 0), ExprKind.ALLOCATE)
+        @Expect(ArenaKind(body, 1), ExprKind.CONSTANT)
+        @Expect(body.Operand(2, 0), body.ReadExpr(1).result)
+        @Expect(body.ReadGroup(body.RootGroup()).returnValue, body.ReadExpr(0).result)
     }
 
     @TestCase
     func ExceptionalSwitchWireRoundTrip(): Unit {
         let f = WireFixture()
         let callee = f.b.CreateFunction(f.fn.GetFuncType().getOrThrow(), "callee", packageName: "wire")
-        let next = f.b.CreateBlock(f.group)
-        let errorBlock = f.b.CreateBlock(f.group)
-        let invokeBlock = f.b.CreateBlock(f.group)
-        let exitBlock = f.b.CreateBlock(f.group)
+        let next = f.group.Block()
+        let errorBlock = f.group.Block()
+        let invokeBlock = f.group.Block()
+        let exitBlock = f.group.Block()
         errorBlock.SetExceptions(ArrayList<ClassType>())
         let value = f.Number(f.entry, 42)
-        let call = f.b.CreateTryApply(f.intTy, callee, FuncCallContext(), next, errorBlock, f.entry)
-        f.entry.AppendExpression(call)
-        next.AppendExpression(f.b.CreateMultiBranch(value, exitBlock, ArrayList<UInt64>([42, 43]),
-            ArrayList<Block>([invokeBlock, invokeBlock]), next))
-        let info = InvokeCallContext(callee, value, FuncCallContext(thisType: f.intTy), overflowStrategy: OverflowStrategy.WRAPPING)
-        invokeBlock.AppendExpression(f.b.CreateTryInvoke(f.intTy, info, exitBlock, errorBlock, invokeBlock))
-        errorBlock.AppendExpression(f.b.CreateExit(None, errorBlock))
-        exitBlock.AppendExpression(f.b.CreateExit(None, exitBlock))
-        let restored = f.Differential(f.Decode()).GetGlobalFunctions()[0]
-        let blocks = restored.GetBody().getOrThrow().GetBlocks()
-        let sw = (blocks[1].GetExpressions()[0] as MultiBranch).getOrThrow()
-        @Expect(sw.GetCaseVals().toArray(), [42u64, 43u64])
-        @Expect(refEq(sw.GetSuccessor(1), sw.GetSuccessor(2)))
-        @Expect(refEq(sw.GetSuccessor(0), blocks[4]))
-        @Expect(blocks[2].IsLandingPadBlock())
-        @Expect(blocks[2].GetExceptions().size, 0)
-        @Expect(refEq(blocks[0].GetExpressions()[1].GetSuccessor(1), blocks[2]))
-        @Expect(refEq(blocks[3].GetExpressions()[0].GetSuccessor(1), blocks[2]))
+        f.entry.TryApply(f.intTy, callee, FixtureCall(), next, errorBlock)
+        next.MultiBranch(value, exitBlock, ArrayList<UInt64>([42, 43]), ArrayList<FixtureBlock>([invokeBlock, invokeBlock]))
+        let info = FixtureDispatch(callee, value, FixtureCall(thisType: f.intTy), overflowStrategy: OverflowStrategy.WRAPPING)
+        invokeBlock.TryInvoke(f.intTy, info, exitBlock, errorBlock)
+        errorBlock.Exit()
+        exitBlock.Exit()
+        let body = f.Differential(f.Decode()).functions[0]
+        let sw = body.ReadBlock(next.id).firstExpr
+        @Assert(ArenaKind(body, sw), ExprKind.MULTIBRANCH)
+        let words = ArenaExprWords(body, sw)
+        @Expect(words[1..], [42u64, 43u64])
+        @Expect(body.Operand(sw, 2), body.Operand(sw, 3))
+        @Expect(body.Operand(sw, 1), body.ReadBlock(exitBlock.id).value)
+        @Expect(body.ReadBlock(errorBlock.id).flags & ARENA_LANDING_PAD, ARENA_LANDING_PAD)
+        @Expect(body.CatchTypes(errorBlock.id).len, 0u32)
+        for (block in [f.entry, invokeBlock]) {
+            let term = body.ReadBlock(block.id).lastExpr
+            @Expect(body.Operand(term, body.FirstSuccessor(term) + 1), body.ReadBlock(errorBlock.id).value)
+        }
     }
 
     @TestCase
@@ -223,35 +208,37 @@ class ChirArenaWireBchirTest {
         let f = WireFixture()
         let captured = f.Number(f.entry, 12)
         let sig = f.fn.GetFuncType().getOrThrow()
-        let lambda = f.b.CreateLambda(sig, sig, f.entry, identifier: "nested")
-        let group = f.b.CreateBlockGroup(f.fn)
-        lambda.InitBody(group)
-        let inner = f.b.CreateBlock(group)
+        let group = FixtureGroup(f.b, f.fn)
+        f.entry.Lambda(group, sig, sig, identifier: "nested")
+        let inner = group.Block()
         group.SetEntryBlock(inner)
-        inner.AppendExpression(f.b.CreateDebug(f.b.context.GetUnitTy(), captured, "outer", inner))
-        inner.AppendExpression(f.b.CreateExit(None, inner))
-        f.entry.AppendExpression(lambda)
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        inner.Debug(f.b.context.GetUnitTy(), captured, "outer")
+        inner.Exit()
+        f.entry.Exit()
         let decoded = f.Decode()
         let body = decoded.functions[0]
         @Expect(body.GroupCount(), 2u32)
         @Expect(body.GetCapturedVariables(1), [body.ReadExpr(0).result])
-        let instr = f.Differential(decoded).GetGlobalFunctions()[0].GetEntryBlock().getOrThrow().GetExpressions()
-        let nested = (instr[1] as Lambda).getOrThrow()
-        @Expect(nested.GetIdentifier(), "nested")
-        @Expect(refEq(nested.GetCapturedVariables()[0], instr[0].GetResult().getOrThrow()))
+        let nested = f.Differential(decoded).functions[0]
+        @Expect(nested.Types().ReadString(UInt32(nested.WordAt(nested.Payload(1), 1))), "nested")
+        @Expect(nested.GetCapturedVariables(1), [nested.ReadExpr(0).result])
     }
 
     @TestCase
     func AbsentLambdaSignatureRoundTrip(): Unit {
         let f = WireFixture()
-        let group = f.b.CreateBlockGroup(f.fn)
-        let lambda = f.b.CreateLambda(f.fn.GetFuncType().getOrThrow(), ArrayList<Value>(), group, f.entry)
-        let inner = f.b.CreateBlock(group)
+        let group = FixtureGroup(f.b, f.fn)
+        let sig = f.fn.GetFuncType().getOrThrow()
+        let lambda = f.entry.Lambda(group, sig, sig)
+        lambda.Edit({ body, id =>
+            let words = ArenaExprWords(body, id)
+            words[0] = UInt64(ARENA_INVALID_ID)
+            body.SetExprPayload(id, words)
+        })
+        let inner = group.Block()
         group.SetEntryBlock(inner)
-        inner.AppendExpression(f.b.CreateExit(None, inner))
-        f.entry.AppendExpression(lambda)
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        inner.Exit()
+        f.entry.Exit()
         let bytes = WireBytes(ChirArenaSerializer.Serialize(f.Native()))
         let body = ChirArenaDeserializer.Deserialize(bytes).functions[0]
         @Expect(body.WordAt(body.Payload(0), 0), UInt64(ARENA_INVALID_ID))
@@ -262,22 +249,25 @@ class ChirArenaWireBchirTest {
         let f = WireFixture()
         let value = f.Number(f.entry, 1)
         let loc = DebugLocation("file.cj", 71, Position(7, 3), Position(9, 6), scopeInfo: ArrayList<Int64>([-4, 3]))
-        let expr = value.GetExpr().getOrThrow()
-        expr.EnableAttr(Attribute.PUBLIC)
-        expr.SetNeedCheckArrayBound(false)
+        let expr = value
+        expr.Edit({ body, id => body.SetExprAttributes(id, ArenaAttr(Attribute.PUBLIC), 0) })
+        expr.Annotate(CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 0)
         expr.SetDebugLocation(loc)
         f.fn.SetPropLocation(loc)
         f.fn.SetCFFIWrapper(true)
         f.fn.SetFastNative(true)
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let restored = f.Differential(f.Decode()).GetGlobalFunctions()[0]
+        f.entry.Exit()
+        let wire = f.Differential(f.Decode())
+        let restored = f.Declarations(wire).GetGlobalFunctions()[0]
         @Expect(restored.IsCFFIWrapper())
         @Expect(restored.IsFastNative())
         @Expect(restored.GetPropLocation() == loc)
-        let c = restored.GetEntryBlock().getOrThrow().GetExpressions()[0]
-        @Expect(c.TestAttr(Attribute.PUBLIC))
-        @Expect(c.GetNeedCheckArrayBound(), false)
-        @Expect(c.GetDebugLocation() == loc)
+        let body = wire.functions[0]
+        @Expect(ArenaHasAttr(body.ExprAttributes(0), Attribute.PUBLIC))
+        let annotation = body.ReadAnnotation(body.ExprAnnotations(0), 0)
+        @Expect(annotation.kind, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND)
+        @Expect(annotation.bits, 0u64)
+        @Expect(body.DecodeLocation(body.ReadExpr(0).packedLoc) == loc)
     }
 
     @TestCase
@@ -289,8 +279,8 @@ class ChirArenaWireBchirTest {
         def.SetCStruct(true)
         def.SetAlignment(Some(32))
         def.AddInstanceVar(MemberVarInfo("x", f.intTy))
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let restored = f.Differential(f.Decode()).GetAllStructDef()[0]
+        f.entry.Exit()
+        let restored = f.Declarations(f.Differential(f.Decode())).GetAllStructDef()[0]
         @Expect(restored.IsPacked() && restored.IsCStruct())
         @Expect(restored.GetAlignment().getOrThrow(), 32)
         @Expect(restored.GetAllInstanceVars()[0].name, "x")
@@ -305,7 +295,7 @@ class ChirArenaWireBchirTest {
             annoInfo: AnnoInfo("_factory", ArrayList<CustomAnnoInstance>([
                 CustomAnnoInstance("Marker", ArrayList<String>(["one", "two"]), INVALID_LOCATION)
             ]))))
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        f.entry.Exit()
         let native = f.Native()
         let read = ChirArenaDeserializer.Deserialize(WireBytes(ChirArenaSerializer.Serialize(native)))
         let types = read.types
@@ -323,13 +313,13 @@ class ChirArenaWireBchirTest {
     @TestCase
     func FileAndDistinctPackageRoots(): Unit {
         let f = WireFixture()
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        f.entry.Exit()
         let second = f.b.CreateFunction(f.fn.GetFuncType().getOrThrow(), "literal", packageName: "wire")
         f.pkg.SetPackageLiteralInitFunc(second)
         let path = "chir-arena-file-and-distinct-roots.cr01"
         try {
             ChirArenaSerializer.Serialize(f.Native(), path)
-            let restored = f.Back(CHIRDeserializer.DeserializeArena(path))
+            let restored = f.Declarations(ChirArenaDeserializer.Deserialize(path))
             @Expect(restored.GetPackageInitFunc().getOrThrow().GetIdentifier(), "@run")
             @Expect(restored.GetPackageLiteralInitFunc().getOrThrow().GetIdentifier(), "@literal")
         } finally { FileUtil.Remove(path) }
@@ -338,8 +328,8 @@ class ChirArenaWireBchirTest {
     @TestCase
     func IncorrectIdentifierRejected(): Unit {
         let f = WireFixture()
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
+        f.entry.Exit()
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg))))
         bytes[4] = 0
         @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(bytes) }))
     }
@@ -347,8 +337,8 @@ class ChirArenaWireBchirTest {
     @TestCase
     func InvalidRootOffsetRejected(): Unit {
         let f = WireFixture()
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
+        f.entry.Exit()
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg))))
         for (i in 0..4) { bytes[i] = 0xffu8 }
         @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(bytes) }))
     }
@@ -356,9 +346,10 @@ class ChirArenaWireBchirTest {
     @TestCase
     func MatchCaseIdBounds(): Unit {
         let f = WireFixture()
-        f.entry.Set<MatchCaseId, Option<Int64>>(Some(321))
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
+        f.entry.Exit().Edit({ body, _ =>
+            body.SetValueAnnotations(body.ReadBlock(0).value, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_MATCH_CASE_ID, 321)])
+        })
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg))))
         let pkg = GetCHIRPackage(bytes)
         let block = PackageFormat_Block(bytes, WireValuePos(pkg, CHIRFB_VALUE_ELEM_BLOCK))
         let base = block.GetBase().getOrThrow().GetBase().getOrThrow()
@@ -371,20 +362,23 @@ class ChirArenaWireBchirTest {
             @Expect(VerifyWireMatchCaseId(truncated, pos, VerifierTemplate(truncated)), false)
             @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(truncated) }))
         }
-        let restored = f.Back(ChirArenaDeserializer.Deserialize(bytes)).GetGlobalFunctions()[0]
-        @Expect(restored.GetEntryBlock().getOrThrow().Get<MatchCaseId, Option<Int64>>().getOrThrow(), 321)
+        let restored = ChirArenaDeserializer.Deserialize(bytes).functions[0]
+        let annotation = restored.ReadAnnotation(restored.ValueAnnotations(restored.ReadBlock(0).value), 0)
+        @Expect(annotation.kind, CHIRFB_ANNOTATION_MATCH_CASE_ID)
+        @Expect(annotation.bits, 321u64)
     }
 
     @TestCase
     func InvalidGlobalInitializerMatchCaseIdRejected(): Unit {
         let f = WireFixture()
-        let literal = IntLiteral(42)
-        literal.Set<MatchCaseId, Option<Int64>>(Some(321))
-        f.entry.AppendExpression(f.b.CreateConstant(f.intTy, literal, f.entry))
+        let constantExpr = f.entry.Constant(f.intTy, IntLiteral(42))
+        constantExpr.Edit({ body, id =>
+            body.SetValueAnnotations(body.Operand(id, 0), [ArenaAnnotationSlot(CHIRFB_ANNOTATION_MATCH_CASE_ID, 321)])
+        })
         let global = f.b.CreateGlobalVar(f.b.context.GetRefTy(f.intTy), "answer", packageName: "wire")
         global.SetInitializer(f.b.CreateLiteralValue(IntLiteral(43), f.intTy))
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
+        f.entry.Exit()
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg))))
         let wire = GetCHIRPackage(bytes)
         let exprPos = (wire.GetExprs().getOrThrow().Get(0) as Int64).getOrThrow()
         let constant = PackageFormat_Expression(bytes, exprPos)
@@ -412,8 +406,8 @@ class ChirArenaWireBchirTest {
         let f = WireFixture()
         let def = f.b.CreateStruct(INVALID_LOCATION, "S", "S", "wire", false)
         def.SetType(f.b.context.GetStructTy(def, ArrayList<Type>()))
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
+        f.entry.Exit()
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg))))
         let pkg = GetCHIRPackage(bytes)
         for (tags in [pkg.GetTypes_type().getOrThrow(), pkg.GetDefs_type().getOrThrow()]) {
             let unknown = bytes.clone()
@@ -425,8 +419,8 @@ class ChirArenaWireBchirTest {
     @TestCase
     func InvalidFunctionTypeArgumentsRejected(): Unit {
         let f = WireFixture()
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
+        f.entry.Exit()
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg))))
         let pkg = GetCHIRPackage(bytes)
         let tags = pkg.GetTypes_type().getOrThrow()
         for (i in 0..tags.size()) {
@@ -448,15 +442,14 @@ class ChirArenaWireBchirTest {
     @TestCase
     func PredecessorReferencesAndOrder(): Unit {
         let f = WireFixture()
-        let left = f.b.CreateBlock(f.group)
-        let right = f.b.CreateBlock(f.group)
-        let join = f.b.CreateBlock(f.group)
-        let condition = f.b.CreateConstant(f.b.context.GetBoolTy(), BoolLiteral(true), f.entry)
-        f.entry.AppendExpression(condition)
-        f.entry.AppendExpression(f.b.CreateBranch(condition.GetResult().getOrThrow(), left, right, f.entry))
-        right.AppendExpression(f.b.CreateGoTo(join, right))
-        left.AppendExpression(f.b.CreateGoTo(join, left))
-        join.AppendExpression(f.b.CreateExit(None, join))
+        let left = f.group.Block()
+        let right = f.group.Block()
+        let join = f.group.Block()
+        let condition = f.entry.Constant(f.b.context.GetBoolTy(), BoolLiteral(true))
+        f.entry.Branch(condition, left, right)
+        right.Jump(join)
+        left.Jump(join)
+        join.Exit()
         // Encode predecessors in the opposite order from the block directory.
         let wire = f.Native()
         let key = (UInt64(wire.functions[0].FunctionId()) << 32) | 3u64
@@ -483,16 +476,14 @@ class ChirArenaWireBchirTest {
     func ParameterAndLambdaOwnersRejected(): Unit {
         let f = WireFixture()
         let sig = f.b.context.GetFuncTy(ArrayList<Type>([f.intTy]), f.intTy)
-        let lambda = f.b.CreateLambda(sig, sig, f.entry, identifier: "nested")
-        f.b.CreateParameter(f.intTy, INVALID_LOCATION, lambda)
-        let group = f.b.CreateBlockGroup(f.fn)
-        lambda.InitBody(group)
-        let inner = f.b.CreateBlock(group)
+        let group = FixtureGroup(f.b, f.fn)
+        f.entry.Lambda(group, sig, sig, identifier: "nested")
+        group.ParameterOf(f.intTy, INVALID_LOCATION)
+        let inner = group.Block()
         group.SetEntryBlock(inner)
-        inner.AppendExpression(f.b.CreateExit(None, inner))
-        f.entry.AppendExpression(lambda)
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
+        inner.Exit()
+        f.entry.Exit()
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg))))
         ChirArenaDeserializer.Deserialize(bytes)
         let pkg = GetCHIRPackage(bytes)
         let paramPos = WireValuePos(pkg, CHIRFB_VALUE_ELEM_PARAMETER)
@@ -515,7 +506,7 @@ class ChirArenaWireBchirTest {
         let iface = f.b.CreateClass(INVALID_LOCATION, "Protocol", "Protocol", "wire", false, false)
         let ifaceTy = f.b.context.GetClassTy(iface, ArrayList<Type>())
         iface.SetType(ifaceTy)
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        f.entry.Exit()
         let native = f.Native()
         let id = native.types.ImportDefinition(child)
         var row = native.types.ReadDefinition(id)
@@ -540,19 +531,15 @@ class ChirArenaWireBchirTest {
         child.SetSuperClassTy(baseTy)
         child.AddInstanceVar(MemberVarInfo("own", f.intTy))
         let ret = f.RetSlot()
-        let alloc = f.b.CreateAllocate(f.b.context.GetRefTy(childTy), childTy, f.entry)
-        f.entry.AppendExpression(alloc)
-        let field = f.b.CreateGetElementRef(f.b.context.GetRefTy(f.intTy), alloc.GetResult().getOrThrow(),
-            ArrayList<UInt64>([1]), f.entry)
-        f.entry.AppendExpression(field)
-        let slot = field.GetResult().getOrThrow()
-        f.entry.AppendExpression(f.b.CreateStore(f.Number(f.entry, 58), slot, f.entry))
-        let load = f.b.CreateLoad(f.intTy, slot, f.entry)
-        f.entry.AppendExpression(load)
-        f.Return(f.entry, load.GetResult().getOrThrow(), ret)
+        let alloc = f.entry.Allocate(f.b.context.GetRefTy(childTy), childTy)
+        let field = f.entry.GetElementRef(f.b.context.GetRefTy(f.intTy), alloc, ArrayList<UInt64>([1]))
+        let slot = field
+        f.entry.Store(f.Number(f.entry, 58), slot)
+        let load = f.entry.Load(f.intTy, slot)
+        f.Return(f.entry, load, ret)
         let sm = BasicSourceManager()
         for (arena in [f.Native(), f.Decode()]) {
-            let restored = f.Back(arena).GetAllClassDef()
+            let restored = f.Declarations(arena).GetAllClassDef()
             let derived = restored[1]
             @Expect(derived.GetSuperClassDef().getOrThrow().GetSrcCodeIdentifier(), "Parent")
             @Expect(derived.GetImplementedInterfaceTys().size, 0)
@@ -576,7 +563,7 @@ class ChirArenaWireBchirTest {
         let variant = EnumDef("wire", "_Choice", "Choice")
         f.pkg.AddEnum(variant)
         variant.SetType(f.b.context.GetEnumTy(variant, ArrayList<Type>()))
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        f.entry.Exit()
         let sm = BasicSourceManager()
         for (arena in [f.Native(), f.Decode()]) {
             let direct = BCHIR()
@@ -598,10 +585,10 @@ class ChirArenaWireBchirTest {
         impl.AddImplementedInterfaceTy(ifaceTy)
         let ext = f.b.CreateExtend(INVALID_LOCATION, "Ext", "wire", false, ArrayList<GenericType>())
         ext.SetExtendedType(f.intTy)
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        f.entry.Exit()
         let sm = BasicSourceManager()
         for (arena in [f.Native(), f.Decode()]) {
-            let restored = f.Back(arena)
+            let restored = f.Declarations(arena)
             @Expect(restored.GetAllClassDef()[0].IsInterface())
             @Expect(restored.GetAllClassDef()[1].GetImplementedInterfaceTys().size, 1)
             @Expect(restored.GetAllClassDef()[1].GetSuperClassTy().isNone())
@@ -617,9 +604,9 @@ class ChirArenaWireBchirTest {
         let f = WireFixture()
         let sig = f.b.context.GetFuncTy(ArrayList<Type>([f.intTy]), f.b.context.GetBoolTy())
         f.fn.SetOverrideSrcFuncType(sig)
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        f.entry.Exit()
         for (arena in [f.Native(), f.Decode()]) {
-            let restored = f.Back(arena).GetGlobalFunctions()[0].GetOverrideSrcFuncType().getOrThrow()
+            let restored = f.Declarations(arena).GetGlobalFunctions()[0].GetOverrideSrcFuncType().getOrThrow()
             @Expect(restored.ToString(), sig.ToString())
         }
     }
@@ -632,7 +619,7 @@ class ChirArenaWireBchirTest {
         def.SetType(ty)
         let params = ArrayList<Type>([f.intTy, f.b.context.GetBoolTy()])
         def.AddCtor(EnumCtorInfo("Pair", params, funcType: f.b.context.GetFuncTy(params, ty)))
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        f.entry.Exit()
         let arena = f.Decode()
         let types = arena.types
         let row = types.ReadDefinition(arena.definitions[0])
@@ -650,9 +637,8 @@ class ChirArenaWireBchirTest {
         let ret = f.RetSlot()
         let a = f.Number(f.entry, 12)
         let b = f.Number(f.entry, 7)
-        let expr = f.b.CreateBinaryExpression(ExprKind.MUL, f.intTy, a, b, f.entry, overflowStrategy: OverflowStrategy.WRAPPING)
-        f.entry.AppendExpression(expr)
-        f.Return(f.entry, expr.GetResult().getOrThrow(), ret)
+        let expr = f.entry.Binary(ExprKind.MUL, f.intTy, a, b, overflowStrategy: OverflowStrategy.WRAPPING)
+        f.Return(f.entry, expr, ret)
         let (decoded, direct) = f.Execution()
         @Expect(decoded, 84)
         @Expect(direct, decoded)
@@ -662,11 +648,10 @@ class ChirArenaWireBchirTest {
     func BranchExecutionParity(): Unit {
         let f = WireFixture()
         let ret = f.RetSlot()
-        let yes = f.b.CreateBlock(f.group)
-        let no = f.b.CreateBlock(f.group)
-        let predicate = f.b.CreateConstant(f.b.context.GetBoolTy(), BoolLiteral(false), f.entry)
-        f.entry.AppendExpression(predicate)
-        f.entry.AppendExpression(f.b.CreateBranch(predicate.GetResult().getOrThrow(), yes, no, f.entry))
+        let yes = f.group.Block()
+        let no = f.group.Block()
+        let predicate = f.entry.Constant(f.b.context.GetBoolTy(), BoolLiteral(false))
+        f.entry.Branch(predicate, yes, no)
         f.Return(yes, f.Number(yes, 9), ret)
         f.Return(no, f.Number(no, 37), ret)
         let (decoded, direct) = f.Execution()
@@ -678,11 +663,10 @@ class ChirArenaWireBchirTest {
     func SwitchExecutionParity(): Unit {
         let f = WireFixture()
         let ret = f.RetSlot()
-        let miss = f.b.CreateBlock(f.group)
-        let hit = f.b.CreateBlock(f.group)
+        let miss = f.group.Block()
+        let hit = f.group.Block()
         let c = f.Number(f.entry, 17)
-        f.entry.AppendExpression(f.b.CreateMultiBranch(c, miss, ArrayList<UInt64>([33, 17, 6]),
-            ArrayList<Block>([miss, hit, hit]), f.entry))
+        f.entry.MultiBranch(c, miss, ArrayList<UInt64>([33, 17, 6]), ArrayList<FixtureBlock>([miss, hit, hit]))
         f.Return(miss, f.Number(miss, 7), ret)
         f.Return(hit, f.Number(hit, 31), ret)
         let (decoded, direct) = f.Execution()
@@ -697,10 +681,9 @@ class ChirArenaWireBchirTest {
         let first = f.Number(f.entry, 41)
         let second = f.Number(f.entry, 19)
         let pairTy = f.b.context.GetTupleTy(ArrayList<Type>([f.intTy, f.intTy]))
-        let pair = f.b.CreateTuple(pairTy, ArrayList<Value>([first, second]), f.entry)
-        let field = f.b.CreateField(f.intTy, pair.GetResult().getOrThrow(), ArrayList<UInt64>([1]), f.entry)
-        f.entry.AppendExpressions(ArrayList<Expression>([pair, field]))
-        f.Return(f.entry, field.GetResult().getOrThrow(), ret)
+        let pair = f.entry.Tuple(pairTy, ArrayList<FixtureOperand>([first, second]))
+        let field = f.entry.Field(f.intTy, pair, ArrayList<UInt64>([1]))
+        f.Return(f.entry, field, ret)
         let (decoded, direct) = f.Execution()
         @Expect(decoded, 19)
         @Expect(direct, decoded)
@@ -711,19 +694,16 @@ class ChirArenaWireBchirTest {
         let f = WireFixture()
         let ret = f.RetSlot()
         let callee = f.b.CreateFunction(f.b.context.GetFuncTy(ArrayList<Type>([f.intTy]), f.intTy), "identity")
-        let group = f.b.CreateBlockGroup(callee)
-        callee.InitBody(group)
+        let group = FixtureGroup(f.b, callee)
         let param = f.b.CreateParameter(f.intTy, INVALID_LOCATION, callee)
-        let entry = f.b.CreateBlock(group)
+        let entry = group.Block()
         group.SetEntryBlock(entry)
-        let alloc = f.b.CreateAllocate(f.b.context.GetRefTy(f.intTy), f.intTy, entry)
-        entry.AppendExpression(alloc)
-        callee.SetReturnValue(alloc.GetResult().getOrThrow())
-        f.Return(entry, param, alloc.GetResult().getOrThrow())
+        let alloc = entry.Allocate(f.b.context.GetRefTy(f.intTy), f.intTy)
+        alloc.ReturnSlot()
+        f.Return(entry, param, alloc)
         let arg = f.Number(f.entry, 53)
-        let call = f.b.CreateApply(f.intTy, callee, FuncCallContext(args: ArrayList<Value>([arg])), f.entry)
-        f.entry.AppendExpression(call)
-        f.Return(f.entry, call.GetResult().getOrThrow(), ret)
+        let call = f.entry.Apply(f.intTy, callee, args: ArrayList<FixtureOperand>([arg]))
+        f.Return(f.entry, call, ret)
         let (decoded, direct) = f.Execution()
         @Expect(decoded, 53)
         @Expect(direct, decoded)
@@ -733,13 +713,12 @@ class ChirArenaWireBchirTest {
     func CatchExecutionParity(): Unit {
         let f = WireFixture()
         let ret = f.RetSlot()
-        let handler = f.b.CreateBlock(f.group)
+        let handler = f.group.Block()
         handler.SetExceptions(ArrayList<ClassType>())
         let raised = f.Number(f.entry, 29)
-        f.entry.AppendExpression(f.b.CreateRaiseException(raised, handler, f.entry))
-        let caught = f.b.CreateGetException(f.intTy, handler)
-        handler.AppendExpression(caught)
-        f.Return(handler, caught.GetResult().getOrThrow(), ret)
+        f.entry.RaiseException(raised, handler)
+        let caught = handler.GetException(f.intTy)
+        f.Return(handler, caught, ret)
         let (decoded, direct) = f.Execution()
         @Expect(decoded, 29)
         @Expect(direct, decoded)
@@ -754,16 +733,12 @@ class ChirArenaWireBchirTest {
         def.SetType(ty)
         def.AddInstanceVar(MemberVarInfo("first", f.intTy))
         def.AddInstanceVar(MemberVarInfo("second", f.intTy))
-        let alloc = f.b.CreateAllocate(f.b.context.GetRefTy(ty), ty, f.entry)
-        f.entry.AppendExpression(alloc)
-        let fieldRef = f.b.CreateGetElementRef(f.b.context.GetRefTy(f.intTy), alloc.GetResult().getOrThrow(),
-            ArrayList<UInt64>([1]), f.entry)
-        f.entry.AppendExpression(fieldRef)
-        let slot = fieldRef.GetResult().getOrThrow()
-        f.entry.AppendExpression(f.b.CreateStore(f.Number(f.entry, 58), slot, f.entry))
-        let load = f.b.CreateLoad(f.intTy, slot, f.entry)
-        f.entry.AppendExpression(load)
-        f.Return(f.entry, load.GetResult().getOrThrow(), ret)
+        let alloc = f.entry.Allocate(f.b.context.GetRefTy(ty), ty)
+        let fieldRef = f.entry.GetElementRef(f.b.context.GetRefTy(f.intTy), alloc, ArrayList<UInt64>([1]))
+        let slot = fieldRef
+        f.entry.Store(f.Number(f.entry, 58), slot)
+        let load = f.entry.Load(f.intTy, slot)
+        f.Return(f.entry, load, ret)
         let (decoded, direct) = f.Execution()
         @Expect(decoded, 58)
         @Expect(direct, decoded)
@@ -788,11 +763,10 @@ class ChirArenaWireBchirTest {
         finalizer.EnableAttr(Attribute.CONST)
         finalizer.SetFuncKind(FuncKind.FINALIZER)
         f.b.CreateParameter(receiver, INVALID_LOCATION, finalizer)
-        let group = f.b.CreateBlockGroup(finalizer)
-        finalizer.InitBody(group)
-        let entry = f.b.CreateBlock(group)
+        let group = FixtureGroup(f.b, finalizer)
+        let entry = group.Block()
         group.SetEntryBlock(entry)
-        entry.AppendExpression(f.b.CreateExit(None, entry))
+        entry.Exit()
         child.AddMethod(finalizer)
         let table = VTableInDef()
         table.AddNewItemToTypeVTable(derived, VirtualMethodInfo(FuncSigInfo(signature, funcName: "cleanup"), finalizer,
@@ -801,25 +775,21 @@ class ChirArenaWireBchirTest {
 
         f.fn.EnableAttr(Attribute.CONST)
         f.fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-        let alloc = f.b.CreateAllocate(receiver, derived, f.entry)
-        f.entry.AppendExpression(alloc)
-        let object = alloc.GetResult().getOrThrow()
-        f.entry.AppendExpression(f.b.CreateIntrinsic(receiver,
-            IntrisicCallContext(kind: IntrinsicKind.REGISTER_FINALIZER, args: ArrayList<Value>([object])), f.entry))
-        let box = f.b.CreateBox(ctx.GetRefTy(ctx.GetBoxTy(f.intTy)), f.Number(f.entry, 11), f.entry)
-        f.entry.AppendExpression(box)
+        let alloc = f.entry.Allocate(receiver, derived)
+        let object = alloc
+        f.entry.Intrinsic(receiver, FixtureIntrinsic(kind: IntrinsicKind.REGISTER_FINALIZER, args: ArrayList<FixtureOperand>([object])))
+        let box = f.entry.Box(ctx.GetRefTy(ctx.GetBoxTy(f.intTy)), f.Number(f.entry, 11))
         let bool = ctx.GetBoolTy()
-        let checks: Array<(String, Value, Type)> = [("isBase", object, base),
-            ("isBoxedInt", box.GetResult().getOrThrow(), f.intTy)]
+        let checks: Array<(String, FixtureOperand, Type)> = [("isBase", object, base),
+            ("isBoxedInt", box, f.intTy)]
         for ((name, value, ty) in checks) {
             let global = f.b.CreateGlobalVar(ctx.GetRefTy(bool), name, packageName: "wire")
             global.EnableAttr(Attribute.CONST)
             global.SetInitFunc(f.fn)
-            let check = f.b.CreateInstanceOf(bool, value, ty, f.entry)
-            f.entry.AppendExpression(check)
-            f.entry.AppendExpression(f.b.CreateStore(check.GetResult().getOrThrow(), global, f.entry))
+            let check = f.entry.InstanceOf(bool, value, ty)
+            f.entry.Store(check, global)
         }
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        f.entry.Exit()
 
         let wire = f.Native()
         let sm = BasicSourceManager()
@@ -859,8 +829,8 @@ class ChirArenaWireBchirTest {
         f.fn.EnableAttr(Attribute.CONST)
         f.fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         let c = f.Number(f.entry, 67)
-        f.entry.AppendExpression(f.b.CreateStore(c, global, f.entry))
-        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        f.entry.Store(c, global)
+        f.entry.Exit()
         let sm = BasicSourceManager()
         for (wire in [f.Native(), f.Decode()]) {
             let pkg = BCHIR()

@@ -60,16 +60,6 @@ private func ArenaUpdateAnnotations(metadata: WireMetadata, previous: ArenaSpan,
     return metadata.annotations.Append(merged.toArray())
 }
 
-// The generic arena importer leaves declaration-only CHIR metadata on the
-// legacy shells. Capture the metadata used by the 5B passes at their boundary.
-public func BuildArenaPhase5BPackage(declarations: Package, jobs!: Int64 = 1, detachLegacy!: Bool = false,
-    context!: Option<CHIRContext> = None): ChirArenaPackage {
-    let pkg = ChirArenaPackage.BuildFromLegacyPackageParallel(declarations, jobs, detachLegacy: detachLegacy,
-        context: context)
-    CaptureArenaDeclarationMetadata(pkg, declarations)
-    return pkg
-}
-
 public func CaptureArenaDeclarationMetadata(pkg: ChirArenaPackage, declarations: Package): Unit {
     let functions = ArenaDeclarationFunctions(pkg, declarations)
     let canonical = ArenaCanonicalDeclarations(pkg, functions)
@@ -144,8 +134,8 @@ func ArenaCanonicalDeclarations(pkg: ChirArenaPackage, functions: Array<(Functio
     for ((fn, id) in functions) {
         if (let Some(index) <- indices.get(id)) {
             let previous = canonical[index][0]
-            let previousDefined = pkg.IsDefinedDeclaration(id, previous) || previous.IsFuncWithBody()
-            let defined = pkg.IsDefinedDeclaration(id, fn) || fn.IsFuncWithBody()
+            let previousDefined = pkg.IsDefinedDeclaration(id, previous) || previous.hasPendingBody
+            let defined = pkg.IsDefinedDeclaration(id, fn) || fn.hasPendingBody
             let paramCount = fn.GetNumOfParams()
             let previousParamCount = previous.GetNumOfParams()
             if (!previousDefined && (defined ||

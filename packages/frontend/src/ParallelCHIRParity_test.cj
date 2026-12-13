@@ -39,7 +39,7 @@ class ParallelCHIRParityTest {
         if (!instance.Compile(stage: CompileStage.CHIR)) { throw IllegalStateException("fixture failed to compile") }
         try {
             let data = instance.chirData.getOrThrow()
-            @Assert(data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFuncsWithBody().isEmpty())
+            @Assert(data.GetCurrentRealCHIRPackage().isSome())
             let arena = data.GetArenaPackage().getOrThrow()
             let wire = arena.ToWirePackage()
             let output = ArrayList<String>()

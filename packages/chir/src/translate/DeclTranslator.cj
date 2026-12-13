@@ -316,7 +316,7 @@ struct DeclTranslator {
             fn.SetGenericDecl(source)
             if (let Some(parent) <- source.GetParentCustomTypeDef()) { parent.AddMethod(fn) }
         }
-        if (!decl.TestAttr(AstAttribute.ABSTRACT)) { fn.InitBody(driver.builder.CreateBlockGroup(fn)) }
+        if (!decl.TestAttr(AstAttribute.ABSTRACT)) { fn.hasPendingBody = true }
         TranslateFuncParams(decl, fn, cacheSourceParams: false)
         return fn
     }
@@ -356,8 +356,7 @@ struct DeclTranslator {
             }
         }
         if (!funcDecl.TestAttr(AstAttribute.ABSTRACT)) {
-            let body = driver.builder.CreateBlockGroup(fn)
-            fn.InitBody(body)
+            fn.hasPendingBody = true
         }
         SetFuncAttributeAndLinkageType(funcDecl, fn)
         TranslateFuncParams(funcDecl, fn)
@@ -446,10 +445,9 @@ struct DeclTranslator {
 
     private func ResetSpecificFunc(funcDecl: AstFuncDecl, fn: Function): Unit {
         driver.DiscardCommonBody(fn)
-        fn.DestroyFuncBody()
+        fn.hasPendingBody = false
         if (!funcDecl.TestAttr(AstAttribute.ABSTRACT)) {
-            let body = driver.builder.CreateBlockGroup(fn)
-            fn.InitBody(body)
+            fn.hasPendingBody = true
             fn.DisableAttr(Attribute.ABSTRACT)
         }
         fn.SetDebugLocation(TranslateLocationWithoutScope(driver.builder.context, funcDecl.begin, funcDecl.end))

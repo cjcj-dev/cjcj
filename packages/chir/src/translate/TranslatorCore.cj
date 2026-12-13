@@ -511,7 +511,7 @@ extend Translator {
         topLevelDecl = decl
         CreateRoot()
         let _ = TranslateASTNode(decl, this)
-        if (emit.body.BlockCount() == 0) { return shell.GetBody().isSome() }
+        if (emit.body.BlockCount() == 0) { return shell.hasPendingBody }
         emit.FlattenForIn()
         return true
     }

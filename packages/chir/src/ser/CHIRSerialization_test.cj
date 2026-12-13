@@ -62,20 +62,19 @@ public class ExpressionFamilySerializationTest {
         let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()), "cast_tags")
         pkg.SetPackageInitFunc(fn)
         pkg.SetPackageLiteralInitFunc(fn)
-        let body = builder.CreateBlockGroup(fn)
-        fn.InitBody(body)
-        let block = builder.CreateBlock(body)
+        let body = FixtureGroup(builder, fn)
+        let block = body.Block()
         body.SetEntryBlock(block)
-        let source = builder.CreateConstant(context.GetInt32Ty(), IntLiteral(7), block)
+        let source = block.Constant(context.GetInt32Ty(), IntLiteral(7))
         let classDef = builder.CreateClass(DebugLocation(), "A", "A", "cast_tags", true, false)
         let classTy = context.GetClassTy(classDef, ArrayList<Type>())
         classDef.SetType(classTy)
         let classRef = context.GetRefTy(classTy)
-        let classSource = builder.CreateConstant(classRef, NullLiteral(), block)
-        let classCast = builder.CreateClassStaticCast(classRef, classSource.GetResult().getOrThrow(), block)
-        let numericCast = builder.CreateNumericCast(context.GetInt64Ty(), source.GetResult().getOrThrow(), block, overflowStrategy: OverflowStrategy.NA)
-        block.AppendExpressions(ArrayList<Expression>([source, classSource, classCast, numericCast, builder.CreateExit(None, block)]))
-        let nativeBytes = ChirArenaSerializer.SerializeLegacyPackage(pkg)
+        let classSource = block.Constant(classRef, NullLiteral())
+        let classCast = block.ClassStaticCast(classRef, classSource)
+        let numericCast = block.NumericCast(context.GetInt64Ty(), source, overflowStrategy: OverflowStrategy.NA)
+        block.Exit()
+        let nativeBytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(pkg)))
         let bytes = Array<UInt8>(nativeBytes.size, { i => unsafe { nativeBytes.GetBufferPointer().read(i) } })
         nativeBytes.close()
         let serialized = GetCHIRPackage(bytes)
@@ -97,17 +96,11 @@ public class ExpressionFamilySerializationTest {
         println("ASSERT_CAST_TAGS class=${classTags} numeric=${numericTags}")
         @Expect(classTags, 1)
         @Expect(numericTags, 1)
-        @Expect(classCast.IsTypeCast(), true)
-        @Expect(classCast.IsNumericCast(), false)
-        @Expect(numericCast.IsNumericCast(), true)
-        let restoredBuilder = CHIRBuilder(CHIRContext())
-        @Assert(ChirArenaDeserializer.RestoreLegacyPackage(CHIRDeserializer.DeserializeArena(bytes), restoredBuilder))
-        let restored = restoredBuilder.context.GetCurPackage().getOrThrow().GetGlobalFunctions()[0]
-        let restoredExpressions = restored.GetEntryBlock().getOrThrow().GetExpressions()
-        @Expect(restoredExpressions[2].GetExprKind(), ExprKind.CLASS_STATIC_CAST)
-        @Expect(restoredExpressions[3].GetExprKind(), ExprKind.NUMERIC_CAST)
-        @Expect((restoredExpressions[2] as ClassStaticCast).isSome(), true)
-        @Expect((restoredExpressions[3] as NumericCast).isSome(), true)
+        let restored = ChirArenaDeserializer.Deserialize(bytes).functions[0]
+        @Expect(ArenaKind(restored, classCast.id), ExprKind.CLASS_STATIC_CAST)
+        @Expect(ArenaKind(restored, numericCast.id), ExprKind.NUMERIC_CAST)
+        @Expect(restored.Payload(classCast.id).len, 0u32)
+        @Expect(restored.Payload(numericCast.id).len, 1u32)
     }
 }
 
@@ -155,19 +148,17 @@ public class TryKindRenameTest {
         let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()), "try_neg_wire")
         pkg.SetPackageInitFunc(fn)
         pkg.SetPackageLiteralInitFunc(fn)
-        let body = builder.CreateBlockGroup(fn)
-        fn.InitBody(body)
-        let source = builder.CreateBlock(body)
-        let normal = builder.CreateBlock(body)
-        let error = builder.CreateBlock(body)
+        let body = FixtureGroup(builder, fn)
+        let source = body.Block()
+        let normal = body.Block()
+        let error = body.Block()
         body.SetEntryBlock(source)
-        let valueExpr = builder.CreateConstant(context.GetInt64Ty(), IntLiteral(7), source)
-        let value = valueExpr.GetResult().getOrThrow()
-        let neg = builder.CreateTryUnaryExpression(context.GetInt64Ty(), ExprKind.NEG, value, normal, error, source)
-        source.AppendExpressions(ArrayList<Expression>([valueExpr, neg]))
-        normal.AppendExpression(builder.CreateExit(None, normal))
-        error.AppendExpression(builder.CreateExit(None, error))
-        let nativeBytes = ChirArenaSerializer.SerializeLegacyPackage(pkg)
+        let valueExpr = source.Constant(context.GetInt64Ty(), IntLiteral(7))
+        let value = valueExpr
+        let neg = source.TryUnary(context.GetInt64Ty(), ExprKind.NEG, value, normal, error)
+        normal.Exit()
+        error.Exit()
+        let nativeBytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(pkg)))
         let bytes = Array<UInt8>(nativeBytes.size, { i => unsafe { nativeBytes.GetBufferPointer().read(i) } })
         nativeBytes.close()
         let serialized = GetCHIRPackage(bytes)
@@ -186,20 +177,9 @@ public class TryKindRenameTest {
         }
         println("TRY_NEG_WIRE_ASSERT_RAN tags=${tryNegTags} ordinal=${CHIRFB_CHIR_EXPR_KIND_TRY_NEG}")
         @Expect(tryNegTags, 1)
-        @Expect(neg.GetExprKind(), ExprKind.TRY_NEG)
-        let restoredBuilder = CHIRBuilder(CHIRContext())
-        @Assert(ChirArenaDeserializer.RestoreLegacyPackage(CHIRDeserializer.DeserializeArena(bytes), restoredBuilder))
-        let restored = restoredBuilder.context.GetCurPackage().getOrThrow().GetGlobalFunctions()[0]
-        let restoredExpressions = restored.GetEntryBlock().getOrThrow().GetExpressions()
-        var restoredTryNeg: Int64 = 0
-        var index: Int64 = 0
-        while (index < restoredExpressions.size) {
-            if (restoredExpressions[index].GetExprKind() == ExprKind.TRY_NEG &&
-                (restoredExpressions[index] as TryUnaryExpression).isSome()) {
-                restoredTryNeg++
-            }
-            index++
-        }
-        @Expect(restoredTryNeg, 1)
+        let restored = ChirArenaDeserializer.Deserialize(bytes).functions[0]
+        @Expect(ArenaKind(restored, neg.id), ExprKind.TRY_NEG)
+        @Expect(restored.FirstSuccessor(neg.id), 1u32)
+        @Expect(restored.OperandCount(neg.id), 3u32)
     }
 }

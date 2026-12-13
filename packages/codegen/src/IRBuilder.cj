@@ -178,10 +178,7 @@ public class IRBuilder2 <: Resource {
             chirFunction = (currentFunction.GetOriginal() as Function)
         }
         if (let Some(expr) <- chirExpr) {
-            let position = context.localDiagnosticPosition
-            position.SetDebugLocation(expr.GetDebugLocation())
-            position.SetDebugLocationInfoForWarning(expr.WarningLocation())
-            checker.Check(symbol, chirFunction, Some(position))
+            checker.Check(symbol, chirFunction, Some(expr.GetDebugLocation()), warning: Some(expr.WarningLocation()))
         } else { checker.Check(symbol, chirFunction, None) }
     }
 

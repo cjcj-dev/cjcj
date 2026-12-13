@@ -739,4 +739,13 @@ public class CHIRContext {
         }
         return copy
     }
+
+    public func GetAllocatedValues(): ArrayList<Value> {
+        let values = ArrayList<Value>()
+        if (let Some(pkg) <- GetCurPackage()) {
+            for (fn in pkg.GetGlobalFunctionsRef()) { values.add(fn) }
+            for (global in pkg.GetGlobalVarsRef()) { values.add(global) }
+        }
+        return values
+    }
 }

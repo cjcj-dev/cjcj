@@ -2,7 +2,7 @@ package cjcj::chir.opt
 
 import cjcj::chir.*
 import cjcj::chir.bchir.{BCHIR, BCHIRDefinition, BCHIRPushOpWithName, BCHIRSClassInfo}
-import cjcj::chir.ser.{ArenaTestWireBytes, CHIRSerializer, ChirArenaDeserializer, ChirArenaSerializer}
+import cjcj::chir.ser.{ArenaTestWireBytes, ChirArenaDeserializer, ChirArenaSerializer}
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -25,26 +25,24 @@ private class Phase5BFixture {
     }
 
     func Define(name: String, parameters!: Array<Type> = [], result!: Option<Type> = None,
-        cfunc!: Bool = false): (Function, Block) {
+        cfunc!: Bool = false): (Function, FixtureBlock) {
         let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(parameters), result ?? c.GetUnitTy(), isCFunc: cfunc), name,
             srcCodeIdentifier: name, packageName: pkg.GetName())
-        let group = b.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let entry = b.CreateBlock(group)
+        let group = FixtureGroup(b, fn)
+        let entry = group.Block()
         group.SetEntryBlock(entry)
         for (ty in parameters) { b.CreateParameter(ty, DebugLocation(), fn) }
         return (fn, entry)
     }
 
-    func Exit(block: Block): Unit { block.AppendExpression(b.CreateExit(None, block)) }
+    func Exit(block: FixtureBlock): Unit { block.Exit() }
 
-    func Number(block: Block, number: Int64): LocalVar {
-        let expr = b.CreateConstant(c.GetInt64Ty(), IntLiteral(number), block)
-        block.AppendExpression(expr)
-        return expr.GetResult().getOrThrow()
+    func Number(block: FixtureBlock, number: Int64): FixtureInst {
+        let expr = block.Constant(c.GetInt64Ty(), IntLiteral(number))
+        return expr
     }
 
-    func Import(): ChirArenaPackage { ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1) }
+    func Import(): ChirArenaPackage { FixturePackage(pkg, metadata: false) }
 }
 
 private func Phase5BBody(pkg: ChirArenaPackage, fn: Function): ChirFuncArena {
@@ -63,10 +61,6 @@ private func Phase5BKinds(body: ChirBodyReader, block: BlockId): Array<Int64> {
         expr = body.ReadLink(expr).next
     }
     return result.toArray()
-}
-
-private func Phase5BLegacyKinds(block: Block): Array<Int64> {
-    return block.GetExpressions().toArray().map({ expr => ExprKindIndex(expr.GetExprKind()) })
 }
 
 private func Phase5BRoundTrip(wire: ChirArenaWirePackage): ChirArenaWirePackage {
@@ -124,11 +118,9 @@ public class ArenaPhase5BTest {
         for (i in 0..16) {
             let (fn, block) = f.Define("memberPath${i}", parameters: [concrete, ref])
             let (value, address) = (fn.GetParam(0), fn.GetParam(1))
-            let field = f.b.CreateFieldByName(f.c.GetInt64Ty(), value, names, block)
-            block.AppendExpression(field)
-            let place = f.b.CreateGetElementByName(f.c.GetRefTy(f.c.GetInt64Ty()), address, names, block)
-            block.AppendExpression(place)
-            block.AppendExpression(f.b.CreateStoreElementByName(field.GetResult().getOrThrow(), address, names, block))
+            let field = block.FieldByName(f.c.GetInt64Ty(), value, names)
+            block.GetElementByName(f.c.GetRefTy(f.c.GetInt64Ty()), address, names)
+            block.StoreElementByName(field, address, names)
             f.Exit(block)
             funcs.add(fn)
         }
@@ -163,17 +155,17 @@ public class ArenaPhase5BTest {
     @TestCase
     public func memberPathsAfterCR01RoundTripResolveGenericNestedFieldsAcrossWorkers(): Unit {
         let (f, funcs) = MemberPathFixture()
-        let legacy = f.Import()
-        let wire = legacy.ToWirePackage()
+        let original = f.Import()
+        let wire = original.ToWirePackage()
         let decodedOne = Phase5BRoundTrip(wire)
         let decodedEight = Phase5BRoundTrip(wire)
         let one = ChirArenaPackage.BuildFromWirePackage(decodedOne)
         let eight = ChirArenaPackage.BuildFromWirePackage(decodedEight)
-        ArenaUpdateMemberVarPath().RunOnPackage(legacy)
+        ArenaUpdateMemberVarPath().RunOnPackage(original)
         ArenaUpdateMemberVarPath().RunOnPackage(one)
         ArenaUpdateMemberVarPath().RunOnPackage(eight, jobs: 8)
         for (fn in funcs) {
-            let expected = Phase5BBody(legacy, fn).Freeze(verify: true)
+            let expected = Phase5BBody(original, fn).Freeze(verify: true)
             let left = Phase5BFunctionNamed(decodedOne, fn.GetIdentifierWithoutPrefix()).Freeze(verify: true)
             let right = Phase5BFunctionNamed(decodedEight, fn.GetIdentifierWithoutPrefix()).Freeze(verify: true)
             @Expect(Phase5BKinds(left, Phase5BEntry(left)), Phase5BKinds(expected, Phase5BEntry(expected)))
@@ -201,16 +193,18 @@ public class ArenaPhase5BTest {
             ])
             let induction = fn.GetParam(0)
             let cond = fn.GetParam(1)
-            let loop: ForIn = match (kind) {
-                case ExprKind.FORIN_RANGE => f.b.CreateForInRange(f.c.GetUnitTy(), induction, cond, block)
-                case ExprKind.FORIN_ITER => f.b.CreateForInIter(f.c.GetUnitTy(), induction, cond, block)
-                case _ => f.b.CreateForInClosedRange(f.c.GetUnitTy(), induction, cond, block)
-            }
-            let groups = Array<BlockGroup>(3, { _ => f.b.CreateBlockGroup(fn) })
-            loop.InitBlockGroups(groups[0], groups[1], groups[2])
-            block.AppendExpression(loop)
+            let groups = Array<FixtureGroup>(3, { _ => FixtureGroup(f.b, fn) })
+            block.Emit({ e, at =>
+                let ids = groups.map({ g => g.id })
+                let ty = f.c.GetUnitTy()
+                match (kind) {
+                    case ExprKind.FORIN_RANGE => e.b.CreateForInRange(ty, e.V(induction), e.V(cond), ids, at)
+                    case ExprKind.FORIN_ITER => e.b.CreateForInIter(ty, e.V(induction), e.V(cond), ids, at)
+                    case _ => e.b.CreateForInClosedRange(ty, e.V(induction), e.V(cond), ids, at)
+                }
+            })
             for (i in 0..groups.size) {
-                let entry = f.b.CreateBlock(groups[i])
+                let entry = groups[i].Block()
                 groups[i].SetEntryBlock(entry)
                 f.Number(entry, i)
                 f.Exit(entry)
@@ -258,10 +252,9 @@ public class ArenaPhase5BTest {
         let (ctor, entry) = f.Define("construct", parameters: [receiver], result: receiver)
         ctor.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
         def.AddMethod(ctor)
-        let slot = f.b.CreateAllocate(f.c.GetRefTy(receiver), receiver, entry)
-        entry.AppendExpression(slot)
-        ctor.SetReturnValue(slot.GetResult().getOrThrow())
-        entry.AppendExpression(f.b.CreateStore(ctor.GetParam(0), slot.GetResult().getOrThrow(), entry))
+        let slot = entry.Allocate(f.c.GetRefTy(receiver), receiver)
+        slot.ReturnSlot()
+        entry.Store(ctor.GetParam(0), slot)
         f.Exit(entry)
         let (finalizer, cleanup) = f.Define("finalize", parameters: [receiver])
         finalizer.SetFuncKind(FuncKind.FINALIZER)
@@ -348,11 +341,9 @@ public class ArenaPhase5BTest {
     public func regionPassFlattensAnExclaveWithoutModalTypes(): Unit {
         let f = Phase5BFixture()
         let (fn, entry) = f.Define("ordinaryExclave")
-        let exclave = f.b.CreateExclave(entry)
-        entry.AppendExpression(exclave)
-        let group = f.b.CreateBlockGroup(fn)
-        exclave.AppendBlockGroup(group)
-        let nested = f.b.CreateBlock(group)
+        let group = FixtureGroup(f.b, fn)
+        entry.Term({ e, at => e.b.CreateExclave(group.id, at) })
+        let nested = group.Block()
         group.SetEntryBlock(nested)
         f.Exit(nested)
         let arena = f.Import()
@@ -374,10 +365,9 @@ public class ArenaPhase5BTest {
         def.AddInstanceVar(MemberVarInfo("child", ty))
         let (fn, entry) = f.Define("boxRecursive", parameters: [ty, f.c.GetRefTy(ty)])
         let path = ArrayList<UInt64>([0])
-        entry.AppendExpression(f.b.CreateStoreElementRef(fn.GetParam(0), fn.GetParam(1), path, entry))
-        let field = f.b.CreateField(ty, fn.GetParam(0), path, entry)
-        entry.AppendExpression(field)
-        entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), field.GetResult().getOrThrow(), "projected", entry))
+        entry.StoreElementRef(fn.GetParam(0), fn.GetParam(1), path)
+        let field = entry.Field(ty, fn.GetParam(0), path)
+        entry.Debug(f.c.GetUnitTy(), field, "projected")
         f.Exit(entry)
         let arena = f.Import()
         ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 2)
@@ -400,9 +390,8 @@ public class ArenaPhase5BTest {
         let payload = ArrayList<Type>([ty])
         def.AddCtor(EnumCtorInfo("Next", payload, funcType: Some(f.c.GetFuncTy(payload, ty))))
         let (fn, block) = f.Define("constructRecursiveTuple", parameters: [ty])
-        let tag = f.b.CreateConstant(f.c.GetUInt32Ty(), IntLiteral(0), block)
-        block.AppendExpression(tag)
-        block.AppendExpression(f.b.CreateTuple(ty, ArrayList<Value>([tag.GetResult().getOrThrow(), fn.GetParam(0)]), block))
+        let tag = block.Constant(f.c.GetUInt32Ty(), IntLiteral(0))
+        block.Tuple(ty, ArrayList<FixtureOperand>([tag, fn.GetParam(0)]))
         f.Exit(block)
         let arena = f.Import()
         ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 8)
@@ -429,10 +418,10 @@ public class ArenaPhase5BTest {
             f.c.GetRefTy(f.c.GetRawArrayTy(item)), item])
         let path = ArrayList<UInt64>([0])
         let number = f.Number(entry, 17)
-        entry.AppendExpression(f.b.CreateGetElementRef(f.c.GetRefTy(int), fn.GetParam(0), path, entry))
-        entry.AppendExpression(f.b.CreateStoreElementRef(number, fn.GetParam(0), path, entry))
-        entry.AppendExpression(f.b.CreateField(int, fn.GetParam(1), ArrayList<UInt64>([1, 0]), entry))
-        entry.AppendExpression(f.b.CreateStoreElementRef(fn.GetParam(3), fn.GetParam(2), ArrayList<UInt64>([0, 0]), entry))
+        entry.GetElementRef(f.c.GetRefTy(int), fn.GetParam(0), path)
+        entry.StoreElementRef(number, fn.GetParam(0), path)
+        entry.Field(int, fn.GetParam(1), ArrayList<UInt64>([1, 0]))
+        entry.StoreElementRef(fn.GetParam(3), fn.GetParam(2), ArrayList<UInt64>([0, 0]))
         f.Exit(entry)
         let arena = f.Import()
         ArenaBoxRecursionValueType().RunOnPackage(arena)
@@ -480,12 +469,10 @@ public class ArenaPhase5BTest {
         let funcs = ArrayList<Function>()
         for (i in 0..8) {
             let (fn, entry) = f.Define("readFields_${i}", parameters: [plainTy, boxedHolderTy])
-            let plainField = f.b.CreateField(int, fn.GetParam(0), ArrayList<UInt64>([0]), entry)
-            entry.AppendExpression(plainField)
-            let boxedField = f.b.CreateField(int, fn.GetParam(1), ArrayList<UInt64>([0]), entry)
-            entry.AppendExpression(boxedField)
-            entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), plainField.GetResult().getOrThrow(), "plain", entry))
-            entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), boxedField.GetResult().getOrThrow(), "boxed", entry))
+            let plainField = entry.Field(int, fn.GetParam(0), ArrayList<UInt64>([0]))
+            let boxedField = entry.Field(int, fn.GetParam(1), ArrayList<UInt64>([0]))
+            entry.Debug(f.c.GetUnitTy(), plainField, "plain")
+            entry.Debug(f.c.GetUnitTy(), boxedField, "boxed")
             f.Exit(entry)
             funcs.add(fn)
         }
@@ -522,8 +509,7 @@ public class ArenaPhase5BTest {
         target.EnableAttr(Attribute.IMPORTED)
         f.b.CreateParameter(local, DebugLocation(), target)
         let (fn, block) = f.Define("regionCaller", parameters: [local])
-        block.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), target,
-            FuncCallContext(args: ArrayList<Value>([fn.GetParam(0)])), block))
+        block.Apply(f.c.GetUnitTy(), target, args: ArrayList<FixtureOperand>([fn.GetParam(0)]))
         f.Exit(block)
         let arena = f.Import()
         ArenaSetMemRegion().RunOnPackage(arena)
@@ -547,9 +533,7 @@ public class ArenaPhase5BTest {
         method.EnableAttr(Attribute.PUBLIC)
         cls.AddMethod(method)
         let (host, block) = f.Define("callVirtual", parameters: [ref])
-        let invoke = f.b.CreateInvoke(f.c.GetUnitTy(),
-            InvokeCallContext(method, host.GetParam(0), FuncCallContext(thisType: Some(ref))), block)
-        block.AppendExpression(invoke)
+        block.Invoke(f.c.GetUnitTy(), FixtureDispatch(method, host.GetParam(0), FixtureCall(thisType: Some(ref))))
         f.Exit(block)
         let arena = f.Import()
         let pass = ArenaVTable(arena)
@@ -830,7 +814,7 @@ public class ArenaPhase5BTest {
             f.pkg.AddClass(child)
             child
         })
-        let pkg = ChirArenaPackage.BuildFromWirePackage(Phase5BDecode(CHIRSerializer.Serialize(f.pkg)))
+        let pkg = ChirArenaPackage.BuildFromWirePackage(Phase5BDecode(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg)))))
         let types = pkg.typeArena
         ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
         let defs = HashMap<String, DefSlot>()
@@ -1038,7 +1022,7 @@ public class ArenaPhase5BTest {
     public func wave5dWrapperBodiesAndMetadataMatchAcrossJobs(): Unit {
         let compile = { jobs: Int64 =>
             let (f, _, _) = VirtualWrapperFixture(extraImplementations: 7)
-            let pkg = BuildArenaPhase5BPackage(f.pkg)
+            let pkg = FixturePackage(f.pkg)
             let first = pkg.typeArena.FunctionCount()
             let pass = ArenaVTable(pkg)
             pass.CreateDeclarationTables(pkg.definitions, jobs)
@@ -1151,17 +1135,16 @@ public class ArenaPhase5BTest {
         raw.EnableAttr(Attribute.PUBLIC)
         raw.EnableAttr(Attribute.CONST)
         let replacement = f.Number(rawEntry, 99)
-        rawEntry.AppendExpression(f.b.CreateStoreElementRef(replacement, raw.GetParam(0),
-            ArrayList<UInt64>([0, 0]), rawEntry))
+        rawEntry.StoreElementRef(replacement, raw.GetParam(0), ArrayList<UInt64>([0, 0]))
         f.Exit(rawEntry)
         let concrete = f.c.GetRefTy(f.c.GetStructTy(shape, ArrayList<Type>([f.c.GetInt64Ty()])))
         let (host, entry) = f.Define("callInstantiatedMut", parameters: [concrete])
-        let call = FuncCallContext(args: ArrayList<Value>([host.GetParam(0)]), thisType: Some(concrete))
-        entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), raw, call, entry))
-        let group = host.GetBody().getOrThrow()
-        let success = f.b.CreateBlock(group)
-        let failure = f.b.CreateBlock(group)
-        entry.AppendExpression(f.b.CreateTryApply(f.c.GetUnitTy(), raw, call, success, failure, entry))
+        let call = FixtureCall(args: ArrayList<FixtureOperand>([host.GetParam(0)]), thisType: Some(concrete))
+        entry.Apply(f.c.GetUnitTy(), raw, call)
+        let group = entry.group
+        let success = group.Block()
+        let failure = group.Block()
+        entry.TryApply(f.c.GetUnitTy(), raw, call, success, failure)
         f.Exit(success)
         f.Exit(failure)
         let (runner, runBlock) = f.Define("observeMutWriteback")
@@ -1170,18 +1153,14 @@ public class ArenaPhase5BTest {
         let observed = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "observed")
         observed.EnableAttr(Attribute.CONST)
         observed.SetInitFunc(runner)
-        let object = f.b.CreateAllocate(concrete, concrete.GetBaseType(), runBlock)
-        runBlock.AppendExpression(object)
-        let place = object.GetResult().getOrThrow()
+        let object = runBlock.Allocate(concrete, concrete.GetBaseType())
+        let place = object
         let path = ArrayList<UInt64>([0])
-        runBlock.AppendExpression(f.b.CreateStoreElementRef(f.Number(runBlock, 7), place, path, runBlock))
-        runBlock.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), raw,
-            FuncCallContext(args: ArrayList<Value>([place]), thisType: Some(concrete)), runBlock))
-        let address = f.b.CreateGetElementRef(f.c.GetRefTy(f.c.GetInt64Ty()), place, path, runBlock)
-        runBlock.AppendExpression(address)
-        let loaded = f.b.CreateLoad(f.c.GetInt64Ty(), address.GetResult().getOrThrow(), runBlock)
-        runBlock.AppendExpression(loaded)
-        runBlock.AppendExpression(f.b.CreateStore(loaded.GetResult().getOrThrow(), observed, runBlock))
+        runBlock.StoreElementRef(f.Number(runBlock, 7), place, path)
+        runBlock.Apply(f.c.GetUnitTy(), raw, args: ArrayList<FixtureOperand>([place]), thisType: Some(concrete))
+        let address = runBlock.GetElementRef(f.c.GetRefTy(f.c.GetInt64Ty()), place, path)
+        let loaded = runBlock.Load(f.c.GetInt64Ty(), address)
+        runBlock.Store(loaded, observed)
         f.Exit(runBlock)
         let pkg = f.Import()
         let pass = ArenaVTable(pkg, f.b)
@@ -1282,12 +1261,12 @@ public class ArenaPhase5BTest {
         let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "answer")
         global.EnableAttr(Attribute.CONST)
         global.SetInitFunc(fn)
-        block.AppendExpression(f.b.CreateStore(f.Number(block, -67), global, block))
+        block.Store(f.Number(block, -67), global)
         f.Exit(block)
         let (packageInit, entry) = f.Define("packageInit")
         f.pkg.SetPackageInitFunc(packageInit)
         f.pkg.SetPackageLiteralInitFunc(packageInit)
-        entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), fn, FuncCallContext(), entry))
+        entry.Apply(f.c.GetUnitTy(), fn)
         f.Exit(entry)
         let arena = f.Import()
         let id = arena.typeArena.PreparedFunction(fn)
@@ -1307,19 +1286,19 @@ public class ArenaPhase5BTest {
     public func constEvalScalarTryApplyRewritesToGotoNormalSuccessor(): Unit {
         let f = Phase5BFixture()
         let (fn, block, global) = ScalarConstInitializer(f, "answer")
-        block.AppendExpression(f.b.CreateStore(f.Number(block, 67), global, block))
+        block.Store(f.Number(block, 67), global)
         f.Exit(block)
 
         let (packageInit, entry) = f.Define("packageInit")
         f.pkg.SetPackageInitFunc(packageInit)
-        let group = packageInit.GetBody().getOrThrow()
-        let normal = f.b.CreateBlock(group)
-        let exception = f.b.CreateBlock(group)
-        entry.AppendExpression(f.b.CreateTryApply(f.c.GetUnitTy(), fn, FuncCallContext(), normal, exception, entry))
+        let group = entry.group
+        let normal = group.Block()
+        let exception = group.Block()
+        entry.TryApply(f.c.GetUnitTy(), fn, FixtureCall(), normal, exception)
         f.Exit(normal)
         f.Exit(exception)
 
-        let pkg = BuildArenaPhase5BPackage(f.pkg)
+        let pkg = FixturePackage(f.pkg)
         let body = Phase5BBody(pkg, packageInit)
         let entryId = Phase5BEntry(body)
         let before = body.ReadBlock(entryId).lastExpr
@@ -1363,40 +1342,38 @@ public class ArenaPhase5BTest {
     private func CheckScalarRewrite(kind: ExprKind): Unit {
         let f = Phase5BFixture()
         let (referenced, entry, global) = ScalarConstInitializer(f, "referenced")
-        entry.AppendExpression(f.b.CreateStore(f.Number(entry, 41), global, entry))
+        entry.Store(f.Number(entry, 41), global)
         f.Exit(entry)
         let (dead, deadEntry, deadGlobal) = ScalarConstInitializer(f, "unreferenced")
-        deadEntry.AppendExpression(f.b.CreateStore(f.Number(deadEntry, 42), deadGlobal, deadEntry))
+        deadEntry.Store(f.Number(deadEntry, 42), deadGlobal)
         f.Exit(deadEntry)
         let (host, block) = f.Define("loadScalars")
-        block.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), dead, FuncCallContext(), block))
-        block.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), referenced, FuncCallContext(), block))
+        block.Apply(f.c.GetUnitTy(), dead)
+        block.Apply(f.c.GetUnitTy(), referenced)
         if (kind == ExprKind.APPLY) {
             // A direct callee occurrence alone is removable. A second reference in
             // its annotation requires the declaration to remain addressable.
-            let call = f.b.CreateApply(f.c.GetUnitTy(), referenced, FuncCallContext(), block)
-            call.Set<WrappedRawMethod, Option<Function>>(Some(referenced))
-            block.AppendExpression(call)
+            let call = block.Apply(f.c.GetUnitTy(), referenced)
+            call.Edit({ body, id =>
+                    let target = body.ReadValue(body.Operand(id, 0)).meta
+                    body.SetExprAnnotations(id, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(target))])
+                })
             f.Exit(block)
         } else {
             let value = f.Number(block, 0)
             if (kind == ExprKind.SPAWN) {
-                let spawnExpr = f.b.CreateSpawn(f.c.GetUnitTy(), value, block)
-                spawnExpr.SetExecuteClosure(referenced)
-                block.AppendExpression(spawnExpr)
+                block.Spawn(f.c.GetUnitTy(), value, closure: referenced)
                 f.Exit(block)
             } else {
-                let group = host.GetBody().getOrThrow()
-                let normal = f.b.CreateBlock(group)
-                let failure = f.b.CreateBlock(group)
-                let spawnExpr = f.b.CreateTrySpawn(f.c.GetUnitTy(), value, normal, failure, block)
-                spawnExpr.SetExecuteClosure(referenced)
-                block.AppendExpression(spawnExpr)
+                let group = block.group
+                let normal = group.Block()
+                let failure = group.Block()
+                block.TrySpawn(f.c.GetUnitTy(), value, normal, failure, closure: referenced)
                 f.Exit(normal)
                 f.Exit(failure)
             }
         }
-        let pkg = BuildArenaPhase5BPackage(f.pkg)
+        let pkg = FixturePackage(f.pkg)
         let types = pkg.typeArena
         let target = types.PreparedFunction(referenced)
         let unreferenced = types.PreparedFunction(dead)
@@ -1415,7 +1392,7 @@ public class ArenaPhase5BTest {
         @Expect(pkg.funcUses[target].size, if (kind == ExprKind.APPLY) { 3 } else { 2 })
     }
 
-    private func ScalarConstInitializer(f: Phase5BFixture, name: String): (Function, Block, GlobalVar) {
+    private func ScalarConstInitializer(f: Phase5BFixture, name: String): (Function, FixtureBlock, GlobalVar) {
         let (fn, entry) = f.Define(name + "Init")
         fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         fn.EnableAttr(Attribute.CONST)
@@ -1438,15 +1415,13 @@ public class ArenaPhase5BTest {
             let (fn, entry) = f.Define(name)
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)
-            let global = f.b.CreateGlobalVar(f.c.GetRefTy(ref), name + "Value")
+            let global = f.b.CreateGlobalVar(f.c.GetRefTy(ref), name + "FixtureOperand")
             global.EnableAttr(Attribute.CONST)
             global.SetInitFunc(fn)
-            let value = f.b.CreateAllocate(ref, cell, entry)
-            entry.AppendExpression(value)
-            let object = value.GetResult().getOrThrow()
-            entry.AppendExpression(f.b.CreateStoreElementRef(f.Number(entry, number), object,
-                ArrayList<UInt64>([0]), entry))
-            entry.AppendExpression(f.b.CreateStore(object, global, entry))
+            let value = entry.Allocate(ref, cell)
+            let object = value
+            entry.StoreElementRef(f.Number(entry, number), object, ArrayList<UInt64>([0]))
+            entry.Store(object, global)
             f.Exit(entry)
         }
         let wire = f.Import().ToWirePackage()
@@ -1502,22 +1477,21 @@ public class ArenaPhase5BTest {
             f.Exit(methodEntry)
             let (helper, entry) = f.Define("dispatchB")
             helper.EnableAttr(Attribute.CONST)
-            let receiver = f.b.CreateAllocate(ref, cell, entry)
-            entry.AppendExpression(receiver)
-            let context = InvokeCallContext(method, receiver.GetResult().getOrThrow(), FuncCallContext(thisType: Some(ref)))
+            let receiver = entry.Allocate(ref, cell)
+            let context = FixtureDispatch(method, receiver, FixtureCall(thisType: Some(ref)))
             if (call == "tryInvoke") {
-                let group = helper.GetBody().getOrThrow()
-                let success = f.b.CreateBlock(group)
-                let failure = f.b.CreateBlock(group)
-                entry.AppendExpression(f.b.CreateTryInvoke(f.c.GetUnitTy(), context, success, failure, entry))
+                let group = entry.group
+                let success = group.Block()
+                let failure = group.Block()
+                entry.TryInvoke(f.c.GetUnitTy(), context, success, failure)
                 f.Exit(success)
                 f.Exit(failure)
             } else {
-                entry.AppendExpression(f.b.CreateInvoke(f.c.GetUnitTy(), context, entry))
+                entry.Invoke(f.c.GetUnitTy(), context)
                 f.Exit(entry)
             }
             let caller = if (producerDispatch) { entryB } else { entryA }
-            caller.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), helper, FuncCallContext(), caller))
+            caller.Apply(f.c.GetUnitTy(), helper)
         }
         if (call == "functionArg") {
             let signature = f.c.GetFuncTy(ArrayList<Type>(), ref)
@@ -1525,42 +1499,38 @@ public class ArenaPhase5BTest {
             let (helper, entry) = f.Define("acceptFunction", parameters: [signature])
             helper.EnableAttr(Attribute.CONST)
             f.Exit(entry)
-            let ctx = FuncCallContext(args: ArrayList<Value>([external]))
-            entryA.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), helper, ctx, entryA))
+            let ctx = FixtureCall(args: ArrayList<FixtureOperand>([external]))
+            entryA.Apply(f.c.GetUnitTy(), helper, ctx)
         }
-        let read: Expression = if (call == "helper" || call == "callback") {
+        let read: FixtureInst = if (call == "helper" || call == "callback") {
             let (helper, entry) = f.Define("readB", result: Some(ref))
             helper.EnableAttr(Attribute.CONST)
-            let slot = f.b.CreateAllocate(f.c.GetRefTy(ref), ref, entry)
-            entry.AppendExpression(slot)
-            let result = slot.GetResult().getOrThrow()
-            helper.SetReturnValue(result)
-            let load = f.b.CreateLoad(ref, b, entry)
-            entry.AppendExpression(load)
-            entry.AppendExpression(f.b.CreateStore(load.GetResult().getOrThrow(), result, entry))
+            let slot = entry.Allocate(f.c.GetRefTy(ref), ref)
+            let result = slot
+            result.ReturnSlot()
+            let load = entry.Load(ref, b)
+            entry.Store(load, result)
             f.Exit(entry)
             if (call == "callback") {
                 let callback = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([helper.GetType().getOrThrow()]), ref),
                     "callNow")
                 callback.EnableAttr(Attribute.IMPORTED)
-                f.b.CreateApply(ref, callback, FuncCallContext(args: ArrayList<Value>([helper])), entryA)
+                entryA.Apply(ref, callback, args: ArrayList<FixtureOperand>([helper]))
             } else {
-                f.b.CreateApply(ref, helper, FuncCallContext(), entryA)
+                entryA.Apply(ref, helper)
             }
         } else if (call == "unknown") {
             let external = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>(), ref), "externalReadB")
-            f.b.CreateApply(ref, external, FuncCallContext(), entryA)
+            entryA.Apply(ref, external)
         } else {
-            f.b.CreateLoad(ref, b, entryA)
+            entryA.Load(ref, b)
         }
-        entryA.AppendExpression(read)
-        entryA.AppendExpression(f.b.CreateStore(read.GetResult().getOrThrow(), a, entryA))
+        entryA.Store(read, a)
         f.Exit(entryA)
-        let allocate = f.b.CreateAllocate(ref, cell, entryB)
-        entryB.AppendExpression(allocate)
-        let object = allocate.GetResult().getOrThrow()
-        entryB.AppendExpression(f.b.CreateStoreElementRef(f.Number(entryB, 67), object, ArrayList<UInt64>([0]), entryB))
-        entryB.AppendExpression(f.b.CreateStore(object, b, entryB))
+        let allocate = entryB.Allocate(ref, cell)
+        let object = allocate
+        entryB.StoreElementRef(f.Number(entryB, 67), object, ArrayList<UInt64>([0]))
+        entryB.Store(object, b)
         f.Exit(entryB)
         return (f, initA, initB)
     }
@@ -1582,11 +1552,11 @@ public class ArenaPhase5BTest {
         let (fileInit, fileEntry) = f.Define("fileInit")
         fileInit.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         fileInit.EnableAttr(Attribute.INITIALIZER)
-        fileEntry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initB, FuncCallContext(), fileEntry))
+        fileEntry.Apply(f.c.GetUnitTy(), initB)
         f.Exit(fileEntry)
         let (packageInit, entry) = f.Define("packageInit")
         for (callee in [fileInit, initA]) {
-            entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), callee, FuncCallContext(), entry))
+            entry.Apply(f.c.GetUnitTy(), callee)
         }
         f.Exit(entry)
         f.pkg.SetPackageInitFunc(packageInit)
@@ -1616,25 +1586,25 @@ public class ArenaPhase5BTest {
             let (packageInit, entry) = f.Define("packageInit")
             f.pkg.SetPackageInitFunc(packageInit)
             if (nonLinear) {
-                let group = entry.GetParentBlockGroup().getOrThrow()
-                let callA = f.b.CreateBlock(group)
-                let callB = f.b.CreateBlock(group)
-                entry.AppendExpression(f.b.CreateGoTo(callB, entry))
-                callB.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initB, FuncCallContext(), callB))
-                callB.AppendExpression(f.b.CreateGoTo(callA, callB))
-                callA.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initA, FuncCallContext(), callA))
+                let group = entry.group
+                let callA = group.Block()
+                let callB = group.Block()
+                entry.Jump(callB)
+                callB.Apply(f.c.GetUnitTy(), initB)
+                callB.Jump(callA)
+                callA.Apply(f.c.GetUnitTy(), initA)
                 f.Exit(callA)
-                let wire = Phase5BRoundTrip(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(f.pkg)))
+                let wire = Phase5BRoundTrip(ArenaPhase5BWirePackage(FixturePackage(f.pkg)))
                 let pkg = ChirArenaPackage.BuildFromWirePackage(wire)
                 @Assert(pkg.initFuncsForConstVar.isEmpty())
                 pass.RunOnPackage(pkg, ArrayList<BCHIR>())
                 ExpectConstDependency(pkg, Phase5BFunctionNamed(wire, "initA").FunctionId())
             } else {
                 for (fn in [initB, initA]) {
-                    entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), fn, FuncCallContext(), entry))
+                    entry.Apply(f.c.GetUnitTy(), fn)
                 }
                 f.Exit(entry)
-                let pkg = BuildArenaPhase5BPackage(f.pkg)
+                let pkg = FixturePackage(f.pkg)
                 let idA = pkg.typeArena.PreparedFunction(initA)
                 let idB = pkg.typeArena.PreparedFunction(initB)
                 @Assert(pkg.initFuncsForConstVar.toArray(), [idA, idB])
@@ -1644,7 +1614,7 @@ public class ArenaPhase5BTest {
         }
         for (call in ["helper", "unknown"]) {
             let (f, initA, initB) = ConstEvalDependencyFixture(call: call)
-            let pkg = BuildArenaPhase5BPackage(f.pkg)
+            let pkg = FixturePackage(f.pkg)
             let idA = pkg.typeArena.PreparedFunction(initA)
             let idB = pkg.typeArena.PreparedFunction(initB)
             let original = Phase5BBody(pkg, initA)
@@ -1670,29 +1640,28 @@ public class ArenaPhase5BTest {
             let (f, initA, initB) = ConstEvalDependencyFixture()
             let (packageInit, entry) = f.Define("packageInit")
             f.pkg.SetPackageInitFunc(packageInit)
-            let group = packageInit.GetBody().getOrThrow()
+            let group = entry.group
             if (shape == "tryApply") {
-                let callA = f.b.CreateBlock(group)
-                let success = f.b.CreateBlock(group)
-                let failure = f.b.CreateBlock(group)
-                entry.AppendExpression(f.b.CreateTryApply(f.c.GetUnitTy(), initB, FuncCallContext(), callA, failure, entry))
-                callA.AppendExpression(f.b.CreateTryApply(f.c.GetUnitTy(), initA, FuncCallContext(), success, failure, callA))
+                let callA = group.Block()
+                let success = group.Block()
+                let failure = group.Block()
+                entry.TryApply(f.c.GetUnitTy(), initB, FixtureCall(), callA, failure)
+                callA.TryApply(f.c.GetUnitTy(), initA, FixtureCall(), success, failure)
                 f.Exit(success)
                 f.Exit(failure)
             } else if (shape == "diamond") {
-                let join = f.b.CreateBlock(group)
-                let callB = f.b.CreateBlock(group)
-                let condition = f.b.CreateConstant(f.c.GetBoolTy(), BoolLiteral(false), entry)
-                entry.AppendExpression(condition)
-                entry.AppendExpression(f.b.CreateBranch(condition.GetResult().getOrThrow(), join, callB, entry))
-                callB.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initB, FuncCallContext(), callB))
-                callB.AppendExpression(f.b.CreateGoTo(join, callB))
-                join.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initA, FuncCallContext(), join))
+                let join = group.Block()
+                let callB = group.Block()
+                let condition = entry.Constant(f.c.GetBoolTy(), BoolLiteral(false))
+                entry.Branch(condition, join, callB)
+                callB.Apply(f.c.GetUnitTy(), initB)
+                callB.Jump(join)
+                join.Apply(f.c.GetUnitTy(), initA)
                 f.Exit(join)
             } else {
                 f.Exit(entry)
             }
-            let pkg = BuildArenaPhase5BPackage(f.pkg)
+            let pkg = FixturePackage(f.pkg)
             let idA = pkg.typeArena.PreparedFunction(initA)
             @Assert(pkg.initFuncsForConstVar.toArray(), [idA, pkg.typeArena.PreparedFunction(initB)])
             // A fallback seeded only with B cannot mask a missed TRY_APPLY to A.
@@ -1715,12 +1684,12 @@ public class ArenaPhase5BTest {
                 if (mode == "packageInit") {
                     let (packageInit, entry) = f.Define("packageInit")
                     for (fn in [initB, initA]) {
-                        entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), fn, FuncCallContext(), entry))
+                        entry.Apply(f.c.GetUnitTy(), fn)
                     }
                     f.Exit(entry)
                     f.pkg.SetPackageInitFunc(packageInit)
                 }
-                let pkg = BuildArenaPhase5BPackage(f.pkg)
+                let pkg = FixturePackage(f.pkg)
                 let originalA = Phase5BBody(pkg, initA)
                 let originalB = Phase5BBody(pkg, initB)
                 let idB = originalB.FunctionId()
@@ -1745,37 +1714,35 @@ public class ArenaPhase5BTest {
             let f = Phase5BFixture()
             let (initA, entryA, a) = ScalarConstInitializer(f, "a")
             let (initB, entryB, b) = ScalarConstInitializer(f, "b")
-            entryA.AppendExpression(f.b.CreateStore(f.Number(entryA, 67), a, entryA))
-            entryB.AppendExpression(f.b.CreateStore(f.Number(entryB, 85), b, entryB))
+            entryA.Store(f.Number(entryA, 67), a)
+            entryB.Store(f.Number(entryB, 85), b)
             f.Exit(entryA)
             f.Exit(entryB)
             let conditionType = if (shape == "runtimeSwitch") { f.c.GetInt64Ty() } else { f.c.GetBoolTy() }
             let (packageInit, entry) = f.Define("packageInit", parameters: [conditionType])
             f.pkg.SetPackageInitFunc(packageInit)
-            let group = packageInit.GetBody().getOrThrow()
-            let join = f.b.CreateBlock(group)
-            let callB = f.b.CreateBlock(group)
-            let condition: Value = if (shape == "true") {
-                let literal = f.b.CreateConstant(f.c.GetBoolTy(), BoolLiteral(true), entry)
-                entry.AppendExpression(literal)
-                literal.GetResult().getOrThrow()
+            let group = entry.group
+            let join = group.Block()
+            let callB = group.Block()
+            let condition: FixtureOperand = if (shape == "true") {
+                let literal = entry.Constant(f.c.GetBoolTy(), BoolLiteral(true))
+                literal
             } else {
                 packageInit.GetParam(0)
             }
             if (shape == "runtimeSwitch") {
-                entry.AppendExpression(f.b.CreateMultiBranch(condition, join, ArrayList<UInt64>([1]),
-                    ArrayList<Block>([callB]), entry))
+                entry.MultiBranch(condition, join, ArrayList<UInt64>([1]), ArrayList<FixtureBlock>([callB]))
             } else {
-                entry.AppendExpression(f.b.CreateBranch(condition, join, callB, entry))
+                entry.Branch(condition, join, callB)
             }
-            callB.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initB, FuncCallContext(), callB))
-            callB.AppendExpression(f.b.CreateGoTo(join, callB))
+            callB.Apply(f.c.GetUnitTy(), initB)
+            callB.Jump(join)
             if (shape != "conditionalOnly") {
-                join.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initA, FuncCallContext(), join))
+                join.Apply(f.c.GetUnitTy(), initA)
             }
             f.Exit(join)
 
-            let pkg = BuildArenaPhase5BPackage(f.pkg)
+            let pkg = FixturePackage(f.pkg)
             let originalB = Phase5BBody(pkg, initB)
             let dependencies = ArrayList<BCHIR>()
             pass.RunOnPackage(pkg, dependencies)
@@ -1798,7 +1765,7 @@ public class ArenaPhase5BTest {
             let call = if (mode == "functionArg") { "functionArg" } else { "helper" }
             let (f, initA, initB) = ConstEvalDependencyFixture(call: call, producerDispatch: blockedProducer)
             let (initC, entryC, c) = ScalarConstInitializer(f, "c")
-            entryC.AppendExpression(f.b.CreateStore(f.Number(entryC, 23), c, entryC))
+            entryC.Store(f.Number(entryC, 23), c)
             f.Exit(entryC)
             if (mode == "packageInit" || mode == "unscheduledProducer") {
                 let parameters: Array<Type> = if (mode == "packageInit") { [] } else { [f.c.GetBoolTy()] }
@@ -1806,22 +1773,22 @@ public class ArenaPhase5BTest {
                 f.pkg.SetPackageInitFunc(packageInit)
                 var join = entry
                 if (mode == "packageInit") {
-                    entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initB, FuncCallContext(), entry))
+                    entry.Apply(f.c.GetUnitTy(), initB)
                 } else {
-                    let group = packageInit.GetBody().getOrThrow()
-                    join = f.b.CreateBlock(group)
-                    let callB = f.b.CreateBlock(group)
-                    entry.AppendExpression(f.b.CreateBranch(packageInit.GetParam(0), join, callB, entry))
-                    callB.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initB, FuncCallContext(), callB))
-                    callB.AppendExpression(f.b.CreateGoTo(join, callB))
+                    let group = entry.group
+                    join = group.Block()
+                    let callB = group.Block()
+                    entry.Branch(packageInit.GetParam(0), join, callB)
+                    callB.Apply(f.c.GetUnitTy(), initB)
+                    callB.Jump(join)
                 }
                 for (fn in [initA, initC]) {
-                    join.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), fn, FuncCallContext(), join))
+                    join.Apply(f.c.GetUnitTy(), fn)
                 }
                 f.Exit(join)
             }
 
-            let pkg = BuildArenaPhase5BPackage(f.pkg)
+            let pkg = FixturePackage(f.pkg)
             let originalA = Phase5BBody(pkg, initA)
             let originalB = Phase5BBody(pkg, initB)
             let idA = originalA.FunctionId()
@@ -1859,11 +1826,10 @@ public class ArenaPhase5BTest {
         let (initializer, entry, global) = ScalarConstInitializer(f, "imported")
         let imported = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>(), int), "readDependency")
         imported.EnableAttr(Attribute.IMPORTED)
-        let call = f.b.CreateApply(int, imported, FuncCallContext(), entry)
-        entry.AppendExpression(call)
-        entry.AppendExpression(f.b.CreateStore(call.GetResult().getOrThrow(), global, entry))
+        let call = entry.Apply(int, imported)
+        entry.Store(call, global)
         f.Exit(entry)
-        let pkg = BuildArenaPhase5BPackage(f.pkg)
+        let pkg = FixturePackage(f.pkg)
         let dependency = BCHIR()
         dependency.packageName = "dependency"
         let bytecode = BCHIRDefinition()
@@ -1885,19 +1851,19 @@ public class ArenaPhase5BTest {
     public func constEvalExcludedTryApplyKeepsExceptionEdgeAndSkipsNormalOnlySuccessor(): Unit {
         let (f, _, initB) = ConstEvalDependencyFixture(producerDispatch: true)
         let (initC, entryC, c) = ScalarConstInitializer(f, "c")
-        entryC.AppendExpression(f.b.CreateStore(f.Number(entryC, 23), c, entryC))
+        entryC.Store(f.Number(entryC, 23), c)
         f.Exit(entryC)
         let (packageInit, entry) = f.Define("packageInit")
         f.pkg.SetPackageInitFunc(packageInit)
-        let group = packageInit.GetBody().getOrThrow()
-        let normal = f.b.CreateBlock(group)
-        let exception = f.b.CreateBlock(group)
-        entry.AppendExpression(f.b.CreateTryApply(f.c.GetUnitTy(), initB, FuncCallContext(), normal, exception, entry))
-        normal.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initC, FuncCallContext(), normal))
+        let group = entry.group
+        let normal = group.Block()
+        let exception = group.Block()
+        entry.TryApply(f.c.GetUnitTy(), initB, FixtureCall(), normal, exception)
+        normal.Apply(f.c.GetUnitTy(), initC)
         f.Exit(normal)
         f.Exit(exception)
 
-        let pkg = BuildArenaPhase5BPackage(f.pkg)
+        let pkg = FixturePackage(f.pkg)
         let body = Phase5BBody(pkg, packageInit)
         let originalC = Phase5BBody(pkg, initC)
         let dependencies = ArrayList<BCHIR>()
@@ -1931,14 +1897,13 @@ public class ArenaPhase5BTest {
         b.EnableAttr(Attribute.CONST)
         b.SetInitFunc(initB)
         let external = p.b.CreateFunction(p.c.GetFuncTy(ArrayList<Type>(), ref), "unresolvedProducer")
-        let create = p.b.CreateApply(ref, external, FuncCallContext(), entryB)
-        entryB.AppendExpression(create)
-        entryB.AppendExpression(p.b.CreateStore(create.GetResult().getOrThrow(), b, entryB))
+        let create = entryB.Apply(ref, external)
+        entryB.Store(create, b)
         p.Exit(entryB)
         let literal = p.b.CreateGlobalVar(ref, "literal", packageName: p.pkg.GetName())
         literal.EnableAttr(Attribute.CONST)
         literal.SetInitializer(p.b.CreateLiteralValue(IntLiteral(67), int))
-        pass.RunOnPackage(BuildArenaPhase5BPackage(p.pkg), dependencies)
+        pass.RunOnPackage(FixturePackage(p.pkg), dependencies)
         @Expect(dependencies[0].GetGlobalVars().any({ entry => entry.name == "B" &&
             entry.definition.Get(0) == OpCodeIndex(OpCode.NULLPTR) &&
             entry.definition.GetMangledNameAnnotation(0) == "initB" }))
@@ -1957,12 +1922,11 @@ public class ArenaPhase5BTest {
             let imported = q.b.CreateGlobalVar(q.c.GetRefTy(ty), name, packageName: p.pkg.GetName())
             imported.EnableAttr(Attribute.IMPORTED)
             imported.EnableAttr(Attribute.CONST)
-            let load = q.b.CreateLoad(ty, imported, entry)
-            entry.AppendExpression(load)
-            entry.AppendExpression(q.b.CreateStore(load.GetResult().getOrThrow(), target, entry))
+            let load = entry.Load(ty, imported)
+            entry.Store(load, target)
             q.Exit(entry)
         }
-        let pkg = BuildArenaPhase5BPackage(q.pkg)
+        let pkg = FixturePackage(q.pkg)
         let originalA = Phase5BBody(pkg, initA)
         pass.RunOnPackage(pkg, dependencies)
         @Expect(dependencies[1].initFuncsForConsts.toArray(), ["cInit"])
@@ -1994,38 +1958,34 @@ public class ArenaPhase5BTest {
         initB.EnableAttr(Attribute.CONST)
         b.EnableAttr(Attribute.CONST)
         b.SetInitFunc(initB)
-        let allocate = p.b.CreateAllocate(ref, cell, entryB)
-        entryB.AppendExpression(allocate)
-        let object = allocate.GetResult().getOrThrow()
-        entryB.AppendExpression(p.b.CreateStoreElementRef(p.Number(entryB, 67), object, ArrayList<UInt64>([0]), entryB))
-        entryB.AppendExpression(p.b.CreateStore(object, b, entryB))
+        let allocate = entryB.Allocate(ref, cell)
+        let object = allocate
+        entryB.StoreElementRef(p.Number(entryB, 67), object, ArrayList<UInt64>([0]))
+        entryB.Store(object, b)
         p.Exit(entryB)
 
         let (_, entryS, s) = ScalarConstInitializer(p, "S")
-        let sum = p.b.CreateBinaryExpression(ExprKind.ADD, int, p.Number(entryS, 40), p.Number(entryS, 27), entryS)
-        entryS.AppendExpression(sum)
-        entryS.AppendExpression(p.b.CreateStore(sum.GetResult().getOrThrow(), s, entryS))
+        let sum = entryS.Binary(ExprKind.ADD, int, p.Number(entryS, 40), p.Number(entryS, 27))
+        entryS.Store(sum, s)
         p.Exit(entryS)
         let (readB, bodyB) = p.Define("readB", result: Some(ref))
         let (readS, bodyS) = p.Define("readS", result: Some(int))
         let (readBAgain, bodyBAgain) = p.Define("readBAgain", result: Some(ref))
-        let loadB = p.b.CreateLoad(ref, b, bodyB)
-        let loadS = p.b.CreateLoad(int, s, bodyS)
-        let callB = p.b.CreateApply(ref, readB, FuncCallContext(), bodyBAgain)
-        for ((fn, entry, ty, read) in [(readB, bodyB, ref, loadB as Expression),
-            (readS, bodyS, int, loadS as Expression), (readBAgain, bodyBAgain, ref, callB as Expression)]) {
+        let loadB = bodyB.Load(ref, b)
+        let loadS = bodyS.Load(int, s)
+        let callB = bodyBAgain.Apply(ref, readB)
+        for ((fn, entry, ty, read) in [(readB, bodyB, ref, loadB as FixtureInst),
+            (readS, bodyS, int, loadS as FixtureInst), (readBAgain, bodyBAgain, ref, callB as FixtureInst)]) {
             fn.EnableAttr(Attribute.CONST)
             fn.EnableAttr(Attribute.PUBLIC)
-            let slot = p.b.CreateAllocate(p.c.GetRefTy(ty), ty, entry)
-            entry.AppendExpression(slot)
-            let ret = slot.GetResult().getOrThrow()
-            fn.SetReturnValue(ret)
+            let slot = entry.Allocate(p.c.GetRefTy(ty), ty)
+            let ret = slot
+            ret.ReturnSlot()
             let value = read.getOrThrow()
-            entry.AppendExpression(value)
-            entry.AppendExpression(p.b.CreateStore(value.GetResult().getOrThrow(), ret, entry))
+            entry.Store(value, ret)
             p.Exit(entry)
         }
-        let producer = BuildArenaPhase5BPackage(p.pkg)
+        let producer = FixturePackage(p.pkg)
         let originalB = Phase5BBody(producer, initB)
         pass.RunOnPackage(producer, dependencies)
         @Expect(!refEq(Phase5BBody(producer, initB), originalB))
@@ -2051,9 +2011,8 @@ public class ArenaPhase5BTest {
             let reader = q.b.CreateFunction(q.c.GetFuncTy(ArrayList<Type>(), qRef), name, packageName: p.pkg.GetName())
             reader.EnableAttr(Attribute.IMPORTED)
             reader.EnableAttr(Attribute.CONST)
-            let call = q.b.CreateApply(qRef, reader, FuncCallContext(), entry)
-            entry.AppendExpression(call)
-            entry.AppendExpression(q.b.CreateStore(call.GetResult().getOrThrow(), target, entry))
+            let call = entry.Apply(qRef, reader)
+            entry.Store(call, target)
             q.Exit(entry)
         }
         let (initDirectS, entryDirectS, directS) = ScalarConstInitializer(q, "DirectS")
@@ -2064,15 +2023,13 @@ public class ArenaPhase5BTest {
         let importedReadS = q.b.CreateFunction(q.c.GetFuncTy(ArrayList<Type>(), qInt), "readS", packageName: p.pkg.GetName())
         importedReadS.EnableAttr(Attribute.IMPORTED)
         importedReadS.EnableAttr(Attribute.CONST)
-        let load = q.b.CreateLoad(qInt, importedS, entryDirectS)
-        entryDirectS.AppendExpression(load)
-        entryDirectS.AppendExpression(q.b.CreateStore(load.GetResult().getOrThrow(), directS, entryDirectS))
+        let load = entryDirectS.Load(qInt, importedS)
+        entryDirectS.Store(load, directS)
         q.Exit(entryDirectS)
-        let call = q.b.CreateApply(qInt, importedReadS, FuncCallContext(), entryCallS)
-        entryCallS.AppendExpression(call)
-        entryCallS.AppendExpression(q.b.CreateStore(call.GetResult().getOrThrow(), callS, entryCallS))
+        let call = entryCallS.Apply(qInt, importedReadS)
+        entryCallS.Store(call, callS)
         q.Exit(entryCallS)
-        let consumer = BuildArenaPhase5BPackage(q.pkg)
+        let consumer = FixturePackage(q.pkg)
         let originalA = Phase5BBody(consumer, initA)
         let originalIndirect = Phase5BBody(consumer, initIndirect)
         pass.RunOnPackage(consumer, dependencies)
@@ -2151,12 +2108,11 @@ public class ArenaPhase5BTest {
                     packageName: dependency.packageName)
                 reader.EnableAttr(Attribute.IMPORTED)
                 reader.EnableAttr(Attribute.CONST)
-                let call = q.b.CreateApply(ty, reader, FuncCallContext(), entry)
-                entry.AppendExpression(call)
-                entry.AppendExpression(q.b.CreateStore(call.GetResult().getOrThrow(), target, entry))
+                let call = entry.Apply(ty, reader)
+                entry.Store(call, target)
                 q.Exit(entry)
             }
-            let consumer = BuildArenaPhase5BPackage(q.pkg)
+            let consumer = FixturePackage(q.pkg)
             let originalA = Phase5BBody(consumer, initA)
             let dependencies = ArrayList<BCHIR>([dependency])
             pass.RunOnPackage(consumer, dependencies)
@@ -2191,7 +2147,7 @@ public class ArenaPhase5BTest {
         let pass = ArenaConstEval(diag)
         for (producerFirst in [false, true]) {
             let (f, initA, initB) = ConstEvalDependencyFixture(call: "callback")
-            let pkg = BuildArenaPhase5BPackage(f.pkg)
+            let pkg = FixturePackage(f.pkg)
             let originalA = Phase5BBody(pkg, initA)
             let idA = originalA.FunctionId()
             let idB = pkg.typeArena.PreparedFunction(initB)
@@ -2218,11 +2174,11 @@ public class ArenaPhase5BTest {
         let (initA, entryA, a) = ScalarConstInitializer(f, "a")
         let (_, entryC, c) = ScalarConstInitializer(f, "c")
         for ((callee, entry, output) in [(helper, entryA, a), (special, entryC, c)]) {
-            entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), callee, FuncCallContext(), entry))
-            entry.AppendExpression(f.b.CreateStore(f.Number(entry, 23), output, entry))
+            entry.Apply(f.c.GetUnitTy(), callee)
+            entry.Store(f.Number(entry, 23), output)
             f.Exit(entry)
         }
-        let pkg = BuildArenaPhase5BPackage(f.pkg)
+        let pkg = FixturePackage(f.pkg)
         let originalA = Phase5BBody(pkg, initA)
         let dependencies = ArrayList<BCHIR>()
         let diag = BasicDiagnosticEngine()
@@ -2245,11 +2201,11 @@ public class ArenaPhase5BTest {
             let (fn, entry) = f.Define(name)
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)
-            let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), name + "Value")
+            let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), name + "FixtureOperand")
             global.EnableAttr(Attribute.CONST)
             global.SetInitFunc(fn)
-            entry.AppendExpression(f.b.CreateStore(f.Number(entry, 67), global, entry))
-            if (aborts) { entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), external, FuncCallContext(), entry)) }
+            entry.Store(f.Number(entry, 67), global)
+            if (aborts) { entry.Apply(f.c.GetUnitTy(), external) }
             f.Exit(entry)
         }
         let wire = Phase5BRoundTrip(f.Import().ToWirePackage())
@@ -2279,23 +2235,21 @@ public class ArenaPhase5BTest {
             let (fn, entry) = f.Define(name + "Init")
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)
-            let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), name + "Value")
+            let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), name + "FixtureOperand")
             global.EnableAttr(Attribute.CONST)
             global.SetInitFunc(fn)
-            let group = fn.GetBody().getOrThrow()
-            let success = f.b.CreateBlock(group)
-            let errorBlock = f.b.CreateBlock(group)
-            let div = f.b.CreateTryBinaryExpression(f.c.GetInt64Ty(), ExprKind.DIV,
-                f.Number(entry, lhsVal), f.Number(entry, rhsVal), success, errorBlock, entry)
+            let group = entry.group
+            let success = group.Block()
+            let errorBlock = group.Block()
+            let div = entry.TryBinary(f.c.GetInt64Ty(), ExprKind.DIV, f.Number(entry, lhsVal), f.Number(entry, rhsVal), success, errorBlock)
             div.SetOverflowStrategy(strategy)
-            entry.AppendExpression(div)
-            success.AppendExpression(f.b.CreateStore(div.GetResult().getOrThrow(), global, success))
+            success.Store(div, global)
             f.Exit(success)
             f.Exit(errorBlock)
             let (packageInit, pkgEntry) = f.Define("packageInit")
             f.pkg.SetPackageInitFunc(packageInit)
             f.pkg.SetPackageLiteralInitFunc(packageInit)
-            pkgEntry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), fn, FuncCallContext(), pkgEntry))
+            pkgEntry.Apply(f.c.GetUnitTy(), fn)
             f.Exit(pkgEntry)
 
             let arena = f.Import()
@@ -2322,10 +2276,10 @@ public class ArenaPhase5BTest {
         let (fn, body) = f.Define("importedBody")
         fn.EnableAttr(Attribute.IMPORTED)
         let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "importedStorage")
-        body.AppendExpression(f.b.CreateStore(f.Number(body, 17), global, body))
+        body.Store(f.Number(body, 17), global)
         f.Exit(body)
         let (user, entry) = f.Define("useImported")
-        entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), fn, FuncCallContext(), entry))
+        entry.Apply(f.c.GetUnitTy(), fn)
         f.Exit(entry)
         let arena = f.Import()
         let old = Phase5BBody(arena, fn)
@@ -2364,11 +2318,11 @@ public class ArenaPhase5BTest {
         f.Exit(methodEntry)
         let (_, userEntry) = f.Define("keepUser")
         for (callee in [keep, dead, initializer, method]) {
-            userEntry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), callee, FuncCallContext(), userEntry))
+            userEntry.Apply(f.c.GetUnitTy(), callee)
         }
         f.Exit(userEntry)
-        let legacy = f.Import()
-        for (pkg in [legacy, ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(legacy.ToWirePackage()))]) {
+        let original = f.Import()
+        for (pkg in [original, ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(original.ToWirePackage()))]) {
             let wire = pkg.ToWirePackage()
             let deadId = Phase5BFunctionNamed(wire, "deadLambda").FunctionId()
             ArenaReplaceSrcCodeImportedVal().Run(pkg, uselessClasses: wire.definitions, uselessLambda: [deadId])
@@ -2396,11 +2350,10 @@ public class ArenaPhase5BTest {
             helper.SetParamDftValHostParam(host.GetParam(i))
             let anno = CustomAnnoInstance("ParamAnno${i}", ArrayList<String>(), DebugLocation())
             host.GetParam(i).SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([anno])))
-            let allocate = f.b.CreateAllocate(f.c.GetRefTy(int), int, helperEntry)
-            helperEntry.AppendExpression(allocate)
-            let result = allocate.GetResult().getOrThrow()
-            helper.SetReturnValue(result)
-            helperEntry.AppendExpression(f.b.CreateStore(f.Number(helperEntry, i), result, helperEntry))
+            let allocate = helperEntry.Allocate(f.c.GetRefTy(int), int)
+            let result = allocate
+            result.ReturnSlot()
+            helperEntry.Store(f.Number(helperEntry, i), result)
             f.Exit(helperEntry)
         }
         return (f, host)
@@ -2434,21 +2387,22 @@ public class ArenaPhase5BTest {
     @TestCase
     public func cleanupImportedFunctionWithDefaultHelperRemapsHostParamAcrossCR01(): Unit {
         let (f, _) = ImportedDefaultHostFixture()
-        let decoded = Phase5BDecode(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
+        let decoded = Phase5BDecode(ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(FixturePackage(f.pkg))))
         ExpectDetachedDefaultHostLinks(ChirArenaPackage.BuildFromWirePackage(decoded))
     }
 
     @TestCase
     public func cleanupDirectImportedFunctionWithDefaultHelperPreservesReverseHostLink(): Unit {
         let (f, _) = ImportedDefaultHostFixture()
-        ExpectDetachedDefaultHostLinks(BuildArenaPhase5BPackage(f.pkg))
+        ExpectDetachedDefaultHostLinks(FixturePackage(f.pkg))
     }
 
     @TestCase
     public func bodylessDeclaredImportedHostPreservesPhysicalParamAnnotationsAcrossCR01(): Unit {
         let (f, host) = ImportedDefaultHostFixture()
-        host.DestroyFuncBody()
-        let pkg = BuildArenaPhase5BPackage(f.pkg)
+        f.pkg.fixtureBodies.remove(host.nodeId)
+        host.hasPendingBody = false
+        let pkg = FixturePackage(f.pkg)
         let id = pkg.typeArena.PreparedFunction(host)
         @Assert(!pkg.HasBody(id))
         let wire = ArenaPhase5BWirePackage(pkg)
@@ -2468,18 +2422,15 @@ public class ArenaPhase5BTest {
         let (fn, entry) = f.Define("debugValues", parameters: [f.c.GetInt64Ty()])
         let constant = f.Number(entry, 23)
         let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "globalDebug")
-        entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), constant, "constant", entry))
-        entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), global, "global", entry))
-        entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), fn.GetParam(0), "parameter", entry))
+        entry.Debug(f.c.GetUnitTy(), constant, "constant")
+        entry.Debug(f.c.GetUnitTy(), global, "global")
+        entry.Debug(f.c.GetUnitTy(), fn.GetParam(0), "parameter")
         f.Exit(entry)
         let arena = f.Import()
         ArenaEraseDebugExpr().RunOnPackage(arena)
-        for (expr in entry.GetExpressions()) {
-            if (expr.GetExprKind() == ExprKind.DEBUGEXPR &&
-                (expr.GetOperand(0).IsGlobal() || expr.GetOperand(0).IsCompileTimeValue())) { expr.RemoveSelfFromBlock() }
-        }
         let body = Phase5BBody(arena, fn).Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)), Phase5BLegacyKinds(entry))
+        @Expect(Phase5BKinds(body, Phase5BEntry(body)), [ExprKindIndex(ExprKind.CONSTANT),
+            ExprKindIndex(ExprKind.DEBUGEXPR), ExprKindIndex(ExprKind.EXIT)])
         let param = body.IdAt(ArenaSpan(start: body.ReadGroup(body.RootGroup()).paramStart, len: 1), 0)
         @Expect(body.GetDebugExpr(param) != ARENA_INVALID_ID, true)
     }
@@ -2491,8 +2442,8 @@ public class ArenaPhase5BTest {
         raw.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
         f.Exit(ret)
         let (user, entry) = f.Define("cffiUser")
-        entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), raw, FuncCallContext(), entry))
-        entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), raw, "address", entry))
+        entry.Apply(f.c.GetUnitTy(), raw)
+        entry.Debug(f.c.GetUnitTy(), raw, "address")
         f.Exit(entry)
         let arena = f.Import()
         ArenaCFFIFuncWrapper().RunOnPackage(arena, declarations: Some(f.pkg))
@@ -2519,7 +2470,7 @@ public class ArenaPhase5BTest {
         raw.SetLinkTypeInfo(BasicLinkage.INTERNAL)
         f.Exit(rawEntry)
         let (_, entry) = f.Define("callInternalC")
-        entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), raw, FuncCallContext(), entry))
+        entry.Apply(f.c.GetUnitTy(), raw)
         f.Exit(entry)
         let pkg = f.Import()
         let count = pkg.typeArena.FunctionCount()
@@ -2542,9 +2493,9 @@ public class ArenaPhase5BTest {
             funcName: "sourceLambda"))
         f.Exit(rawEntry)
         let (_, entry) = f.Define("takeCAddress")
-        entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), raw, "address", entry))
+        entry.Debug(f.c.GetUnitTy(), raw, "address")
         f.Exit(entry)
-        let imported = BuildArenaPhase5BPackage(f.pkg)
+        let imported = FixturePackage(f.pkg)
         let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(imported))
         let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
         ArenaCFFIFuncWrapper().RunOnPackage(pkg)
@@ -2575,7 +2526,7 @@ public class ArenaPhase5BTest {
         raw.SetOriginalLambdaInfo(FuncSigInfo(signature, funcName: "sourceLambda",
             genericTypeParams: ArrayList<GenericType>([original])))
         f.Exit(block)
-        let before = ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(f.pkg))
+        let before = ArenaPhase5BWirePackage(FixturePackage(f.pkg))
         for (wire in [before, Phase5BRoundTrip(before)]) {
             let id = Phase5BFunctionNamed(wire, name).FunctionId()
             let extra = wire.metadata.funcs[id]
@@ -2619,11 +2570,9 @@ public class ArenaPhase5BTest {
         let target = f.b.CreateGlobalVar(f.c.GetRefTy(kind), "annotationTarget")
         target.SetInitFunc(initializer)
         annotation.SetAnnotationTargets(ArrayList<GlobalVar>([target]))
-        let selector = f.b.CreateConstant(f.c.GetUInt32Ty(), IntLiteral(0), entry)
-        entry.AppendExpression(selector)
-        let cast = f.b.CreateClassStaticCast(kind, selector.GetResult().getOrThrow(), entry)
-        entry.AppendExpression(cast)
-        entry.AppendExpression(f.b.CreateStore(cast.GetResult().getOrThrow(), target, entry))
+        let selector = entry.Constant(f.c.GetUInt32Ty(), IntLiteral(0))
+        let cast = entry.ClassStaticCast(kind, selector)
+        entry.Store(cast, target)
         f.Exit(entry)
         return f
     }
@@ -2640,7 +2589,7 @@ public class ArenaPhase5BTest {
         fn.SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([instance])))
         fn.GetParam(0).SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([instance])))
         f.Exit(block)
-        let imported = BuildArenaPhase5BPackage(f.pkg)
+        let imported = FixturePackage(f.pkg)
         let decoded = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(imported)))
         for (pkg in [imported, decoded]) {
             let diag = BasicDiagnosticEngine()
@@ -2669,7 +2618,7 @@ public class ArenaPhase5BTest {
         let payload = ArrayList<Type>([enumType])
         recursive.AddCtor(EnumCtorInfo("Next", payload, funcType: Some(f.c.GetFuncTy(payload, enumType)),
             annoInfo: AnnoInfo("none", ArrayList<CustomAnnoInstance>([annotation]))))
-        let imported = BuildArenaPhase5BPackage(f.pkg)
+        let imported = FixturePackage(f.pkg)
         let pkg = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(imported)))
         let constructor = { current: ChirArenaPackage =>
             let types = current.typeArena
@@ -2729,9 +2678,8 @@ public class ArenaPhase5BTest {
         packageInit.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         let flag = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetBoolTy()), GV_PKG_INIT_ONCE_FLAG,
             srcCodeIdentifier: GV_PKG_INIT_ONCE_FLAG)
-        let yes = f.b.CreateConstant(f.c.GetBoolTy(), BoolLiteral(true), block)
-        block.AppendExpression(yes)
-        block.AppendExpression(f.b.CreateStore(yes.GetResult().getOrThrow(), flag, block))
+        let yes = block.Constant(f.c.GetBoolTy(), BoolLiteral(true))
+        block.Store(yes, flag)
         f.Exit(block)
         f.pkg.SetPackageInitFunc(packageInit)
         let arena = f.Import()
@@ -2761,9 +2709,8 @@ public class ArenaPhase5BTest {
         let (initializer, block) = f.Define("packageInit")
         let flag = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetBoolTy()), GV_PKG_INIT_ONCE_FLAG,
             srcCodeIdentifier: GV_PKG_INIT_ONCE_FLAG)
-        let yes = f.b.CreateConstant(f.c.GetBoolTy(), BoolLiteral(true), block)
-        block.AppendExpression(yes)
-        block.AppendExpression(f.b.CreateStore(yes.GetResult().getOrThrow(), flag, block))
+        let yes = block.Constant(f.c.GetBoolTy(), BoolLiteral(true))
+        block.Store(yes, flag)
         f.Exit(block)
         f.pkg.SetPackageInitFunc(initializer)
         let decoded = Phase5BRoundTrip(f.Import().ToWirePackage())
@@ -2790,9 +2737,8 @@ public class ArenaPhase5BTest {
         let (callee, entry) = f.Define("callee")
         root.EnableAttr(Attribute.NO_HEAP_ALLOC)
         root.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
-        block.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), callee, FuncCallContext(), block))
-        let cycle = f.b.CreateApply(f.c.GetUnitTy(), root, FuncCallContext(), entry)
-        entry.AppendExpression(cycle)
+        block.Apply(f.c.GetUnitTy(), callee)
+        let cycle = entry.Apply(f.c.GetUnitTy(), root)
         let sources = BasicSourceManager()
         let path = "arena_runtime_checks.cj"
         let file = UInt32(sources.AddSource(path, "constrained()"))
@@ -2848,18 +2794,16 @@ public class ArenaPhase5BTest {
         }
         leaf.SetDebugLocationInfoForWarning(DebugLocation(path, file, Position(4, 1), Position(4, 2)))
         for (callee in [declaration, leaf]) {
-            entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), callee, FuncCallContext(), entry))
+            entry.Apply(f.c.GetUnitTy(), callee)
         }
-        let later = f.b.CreateConstant(f.c.GetInt64Ty(), IntLiteral(1), block)
+        let later = block.Constant(f.c.GetInt64Ty(), IntLiteral(1))
         later.SetDebugLocation(DebugLocation(path, file, Position(2, 1), Position(2, 2)))
         later.SetDebugLocationInfoForWarning(DebugLocation(path, file, Position(5, 1), Position(5, 2)))
-        let earlier = f.b.CreateConstant(f.c.GetInt64Ty(), IntLiteral(2), block)
+        let earlier = block.Constant(f.c.GetInt64Ty(), IntLiteral(2))
         earlier.SetDebugLocation(DebugLocation(path, file, Position(3, 1), Position(3, 2)))
-        block.AppendExpression(later)
-        block.AppendExpression(earlier)
         f.Exit(entry)
         f.Exit(block)
-        let imported = BuildArenaPhase5BPackage(f.pkg)
+        let imported = FixturePackage(f.pkg)
         let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(imported))
         let rootId = Phase5BFunctionNamed(decoded, "runtimeRoot").FunctionId()
         var decodedRoot = decoded.types.ReadFunction(rootId)

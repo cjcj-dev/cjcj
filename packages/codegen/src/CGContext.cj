@@ -8,8 +8,6 @@ import cjcj::chir.ClassType
 import cjcj::chir.CustomTypeDef
 import cjcj::chir.CustomType
 import cjcj::chir.DebugLocation
-import cjcj::chir.ExprKind
-import cjcj::chir.Expression
 import cjcj::chir.Function
 import cjcj::chir.GlobalVar
 import cjcj::chir.Package
@@ -75,8 +73,6 @@ public class CGContext {
     private let subCHIRPackage: SubCHIRPackage
     private let cgPkgContext: CGPkgContext
     private let llvmContext: LLVMContextHandle
-    // Each CGU owns the detached CHIR node used to report arena expression locations.
-    internal let localDiagnosticPosition = Expression(ExprKind.DEBUGEXPR, None)
     private let defaultChirType2CGTypeMap: HashMap<Type, CGType> = HashMap<Type, CGType>()
     private let chirType2CGTypeMap:
         HashMap<Int64, ArrayList<(CGTypeCacheKey, HashMap<Type, CGType>)>> =
@@ -207,11 +203,7 @@ public class CGContext {
             return true
         }
         if (let Some(chirFunc) <- (chirValue as Function)) {
-            // A cross-module reference to a generic struct method may be represented by a
-            // body-less Function in selfhost.  The C++ model keeps the owning Function (and
-            // therefore its body) here, so its IsFuncWithBody guard still reaches the split
-            // ownership lookup.  Use the split's mangled-name ownership directly to preserve
-            // the same single-emitter rule for the selfhost representation.
+            // Generic struct methods may be referenced through a declaration in another module.
             return !subCHIRPackage.OwnsFunction(chirFunc)
         } else if (let Some(chirGV) <- (chirValue as GlobalVar)) {
             if (chirGV.IsGlobalVarWithInitializer()) {
