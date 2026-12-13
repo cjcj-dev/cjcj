@@ -246,18 +246,9 @@ private func GenerateCheckedOverflowBinary(irBuilder: IRBuilder2, kind: ExprKind
         return irBuilder.CreateBinaryTyped(kind, lhsValue, rhsValue, lhs.GetType(), resultType,
             name: ExprKindNameForIR(kind))
     }
-    let operandType = unsafe { LLVMTypeOf(lhsValue) }
-    let boolType = unsafe { LLVMInt1TypeInContext(irBuilder.GetLLVMContext().raw) }
-    let pairTypes = ArrayList<LLVMTypeRef>()
-    pairTypes.add(operandType)
-    pairTypes.add(boolType)
-    let pairType = irBuilder.CreateAnonymousStructType(pairTypes)
-    let pairSlot = irBuilder.CreateEntryAlloca(pairType, name: "val.ov")
-    irBuilder.CreateStore(overflowPair, pairSlot)
-    let overflowFlagPtr = irBuilder.CreateStructGEP(pairType, pairSlot, 1u32)
-    let overflowFlag = irBuilder.CreateLoad(boolType, overflowFlagPtr)
-    return EmitOverflowCheck(irBuilder, overflowFlag, pairSlot, pairType, operandType, ExprKindNameForIR(kind), strategy,
-        kind, lhs, lhsValue, rhsValue, resultType)
+    let value = irBuilder.CreateExtractValue(overflowPair, 0u32)
+    let overflow = irBuilder.CreateExtractValue(overflowPair, 1u32)
+    return EmitOverflowCheck(irBuilder, overflow, value, strategy, kind, lhs, lhsValue, rhsValue, resultType)
 }
 
 private func GenerateOverflowCheckPow(irBuilder: IRBuilder2, kind: ExprKind, lhs: ArenaVal, lhsValue: LLVMValueRef,
@@ -284,8 +275,8 @@ private func GenerateOverflowCheckPow(irBuilder: IRBuilder2, kind: ExprKind, lhs
 
     irBuilder.SetInsertPoint(blocks[2])
     let overflowFlag = irBuilder.CreateLoad(boolType, irBuilder.CreateStructGEP(pairType, pairSlot, 1u32))
-    return EmitOverflowCheck(irBuilder, overflowFlag, pairSlot, pairType, elemLLVMType, ExprKindNameForIR(kind), strategy,
-        kind, lhs, lhsValue, rhsValue, resultType)
+    let value = irBuilder.CreateLoad(elemLLVMType, irBuilder.CreateStructGEP(pairType, pairSlot, 0u32))
+    return EmitOverflowCheck(irBuilder, overflowFlag, value, strategy, kind, lhs, lhsValue, rhsValue, resultType)
 }
 
 private func GenerateOverflowPowCheckParam(irBuilder: IRBuilder2, lhsValue: LLVMValueRef, rhsValue: LLVMValueRef,
@@ -303,10 +294,9 @@ private func GenerateOverflowPowCheckParam(irBuilder: IRBuilder2, lhsValue: LLVM
     blockNames.add("base.eq.neg.one")
     let blocks = irBuilder.CreateAndInsertBasicBlocks(blockNames)
     CJC_ASSERT(blocks.size == 5)
-    let baseEqOneCond = GenerateOverflowLogicCondition(irBuilder,
-        { => irBuilder.CreateICmp(LLVMIntPredicate.EQ, lhsValue, oneValue) },
-        { => irBuilder.CreateICmp(LLVMIntPredicate.EQ, rhsValue, zeroValue) },
-        isLogicAnd: false)
+    let baseEqOneCond = irBuilder.CreateOr(
+        irBuilder.CreateICmp(LLVMIntPredicate.EQ, lhsValue, oneValue),
+        irBuilder.CreateICmp(LLVMIntPredicate.EQ, rhsValue, zeroValue))
     irBuilder.CreateCondBr(baseEqOneCond, blocks[0], blocks[1])
 
     irBuilder.SetInsertPoint(blocks[0])
@@ -567,9 +557,9 @@ private func GenerateOverflowDivOrMod(irBuilder: IRBuilder2, strategy: OverflowS
     let allBits = if (bitWidth >= 64u32) { UInt64.Max } else { (1u64 << UInt64(bitWidth)) - 1u64 }
     let minValue = unsafe { LLVMConstInt(elemLLVMType, minBits, 1) }
     let negativeOne = unsafe { LLVMConstInt(elemLLVMType, allBits, 1) }
-    let overflowFlag = GenerateOverflowLogicCondition(irBuilder,
-        { => irBuilder.CreateICmp(LLVMIntPredicate.SLE, lhsValue, minValue, name: "div.min") },
-        { => irBuilder.CreateICmp(LLVMIntPredicate.EQ, rhsValue, negativeOne, name: "div.neg.one") })
+    let overflowFlag = irBuilder.CreateAnd(
+        irBuilder.CreateICmp(LLVMIntPredicate.EQ, lhsValue, minValue, name: "div.min"),
+        irBuilder.CreateICmp(LLVMIntPredicate.EQ, rhsValue, negativeOne, name: "div.neg.one"))
     let expectedFlag = irBuilder.GenerateCallExpectFunction(overflowFlag, irBuilder.GetFalse())
     let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("normal", "overflow", "end"))
     CJC_ASSERT(blocks.size == 3)
@@ -636,38 +626,22 @@ private func TryBypassSignedRemainder(irBuilder: IRBuilder2, lhs: LLVMValueRef, 
     let nonnegative = irBuilder.CreateICmp(LLVMIntPredicate.SGE, lhs, irBuilder.GetInt64(0))
     let smaller = irBuilder.CreateICmp(LLVMIntPredicate.SLT, lhs, rhs)
     let inRange = irBuilder.CreateBinary(ExprKind.BITAND, nonnegative, smaller, name: "rem.in.range")
-    let fallback = irBuilder.CreateAndInsertBasicBlock("rem.compute")
+    let compute = irBuilder.CreateAndInsertBasicBlock("rem.compute")
     irBuilder.CreateStore(lhs, resultSlot)
-    irBuilder.CreateCondBr(inRange, endBlock, fallback)
+    irBuilder.CreateCondBr(inRange, endBlock, compute)
+    irBuilder.SetInsertPoint(compute)
+
+    // A capacity passed by value is invariant within this function. Avoid
+    // adding another test to the loop for potentially changing divisors.
+    if (unsafe { LLVMIsAArgument(rhs) }.isNull()) { return }
+    let mask = irBuilder.CreateBinary(ExprKind.SUB, rhs, irBuilder.GetInt64(1), name: "rem.mask")
+    let positive = irBuilder.CreateICmp(LLVMIntPredicate.SGT, rhs, irBuilder.GetInt64(0))
+    let singleBit = irBuilder.CreateICmp(LLVMIntPredicate.EQ, irBuilder.CreateAnd(rhs, mask), irBuilder.GetInt64(0))
+    let useMask = irBuilder.CreateAnd(nonnegative, irBuilder.CreateAnd(positive, singleBit))
+    let fallback = irBuilder.CreateAndInsertBasicBlock("rem.divide")
+    irBuilder.CreateStore(irBuilder.CreateAnd(lhs, mask), resultSlot)
+    irBuilder.CreateCondBr(useMask, endBlock, fallback)
     irBuilder.SetInsertPoint(fallback)
-}
-
-private func GenerateOverflowLogicCondition(irBuilder: IRBuilder2, condLeft: () -> LLVMValueRef,
-    condRight: () -> LLVMValueRef, isLogicAnd!: Bool = true): LLVMValueRef {
-    let boolType = unsafe { LLVMInt1TypeInContext(irBuilder.GetLLVMContext().raw) }
-    let logicValueName = if (isLogicAnd) { "and.val" } else { "or.val" }
-    let logicValue = irBuilder.CreateEntryAlloca(boolType, name: logicValueName)
-    let shortValue = if (isLogicAnd) { irBuilder.GetFalse() } else { irBuilder.GetTrue() }
-    let rhsName = if (isLogicAnd) { "land.rhs" } else { "lor.rhs" }
-    let endName = if (isLogicAnd) { "land.end" } else { "lor.end" }
-    let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("tmpLabel", rhsName, endName))
-    CJC_ASSERT(blocks.size == 3)
-    let condLeftValue = condLeft()
-    if (isLogicAnd) {
-        irBuilder.CreateCondBr(condLeftValue, blocks[1], blocks[0])
-    } else {
-        irBuilder.CreateCondBr(condLeftValue, blocks[0], blocks[1])
-    }
-    irBuilder.SetInsertPoint(blocks[0])
-    irBuilder.CreateStore(shortValue, logicValue)
-    irBuilder.CreateBr(blocks[2])
-
-    irBuilder.SetInsertPoint(blocks[1])
-    irBuilder.CreateStore(condRight(), logicValue)
-    irBuilder.CreateBr(blocks[2])
-
-    irBuilder.SetInsertPoint(blocks[2])
-    return irBuilder.CreateLoad(boolType, logicValue)
 }
 
 private func GenerateOverflowOption(irBuilder: IRBuilder2, isSome: Bool, val: LLVMValueRef, ifValue: LLVMValueRef,
@@ -694,83 +668,29 @@ private func GenerateSaturatingBinaryIntOp(irBuilder: IRBuilder2, kind: ExprKind
     return irBuilder.CreateIntrinsicCall(intrinsicName, overloadedTypes, args, name: ExprKindNameForIR(kind) + ".sat")
 }
 
-private func GenerateOverflowSaturatingOp(irBuilder: IRBuilder2, kind: ExprKind, lhsValue: LLVMValueRef,
-    rhsValue: LLVMValueRef, retValue: LLVMValueRef): Unit {
-    let elemLLVMType = unsafe { LLVMTypeOf(lhsValue) }
-    let bitWidth = unsafe { LLVMGetIntTypeWidth(elemLLVMType) }
-    let maxBits = if (bitWidth >= 64u32) { 0x7fffffffffffffffu64 } else {
-        (1u64 << UInt64(bitWidth - 1u32)) - 1u64
-    }
-    let minBits = if (bitWidth >= 64u32) { 0x8000000000000000u64 } else { 1u64 << UInt64(bitWidth - 1u32) }
-    let zeroValue = unsafe { LLVMConstInt(elemLLVMType, 0u64, 0) }
-    var condValue = LLVMNullValue()
-    if (kind == ExprKind.ADD) {
-        condValue = GenerateOverflowLogicCondition(irBuilder,
-            { => irBuilder.CreateICmp(LLVMIntPredicate.SGT, lhsValue, zeroValue, name: "icmpsgt") },
-            { => irBuilder.CreateICmp(LLVMIntPredicate.SGT, rhsValue, zeroValue, name: "icmpsgt") })
-    }
-    if (kind == ExprKind.SUB) {
-        condValue = GenerateOverflowLogicCondition(irBuilder,
-            { => irBuilder.CreateICmp(LLVMIntPredicate.SGE, lhsValue, zeroValue, name: "icmpsge") },
-            { => irBuilder.CreateICmp(LLVMIntPredicate.SLT, rhsValue, zeroValue, name: "icmpslt") })
-    }
-    if (kind == ExprKind.MUL) {
-        let lhsPositive = irBuilder.CreateICmp(LLVMIntPredicate.SGT, lhsValue, zeroValue, name: "icmpsgt")
-        let rhsPositive = irBuilder.CreateICmp(LLVMIntPredicate.SGT, rhsValue, zeroValue, name: "icmpsgt")
-        condValue = irBuilder.CreateICmp(LLVMIntPredicate.EQ, lhsPositive, rhsPositive, name: "icmpeq")
-    }
-    if (kind == ExprKind.EXP) {
-        let oneValue = unsafe { LLVMConstInt(elemLLVMType, 1u64, 0) }
-        condValue = GenerateOverflowLogicCondition(irBuilder,
-            { => irBuilder.CreateICmp(LLVMIntPredicate.SGT, lhsValue, zeroValue, name: "icmpsgt") },
-            { =>
-                let right = irBuilder.CreateBinaryTyped(ExprKind.BITAND, rhsValue, oneValue, None, None, name: "and")
-                irBuilder.CreateICmp(LLVMIntPredicate.EQ, right, zeroValue, name: "icmpeq")
-            },
-            isLogicAnd: false)
-    }
-    let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("if.then", "if.else", "if.end"))
-    CJC_ASSERT(blocks.size == 3)
-    irBuilder.CreateCondBr(condValue, blocks[0], blocks[1])
-
-    irBuilder.SetInsertPoint(blocks[0])
-    irBuilder.CreateStore(unsafe { LLVMConstInt(elemLLVMType, maxBits, 1) }, retValue)
-    irBuilder.CreateBr(blocks[2])
-
-    irBuilder.SetInsertPoint(blocks[1])
-    irBuilder.CreateStore(unsafe { LLVMConstInt(elemLLVMType, minBits, 1) }, retValue)
-    irBuilder.CreateBr(blocks[2])
-
-    irBuilder.SetInsertPoint(blocks[2])
-}
-
-private func GenerateOverflowSaturating(irBuilder: IRBuilder2, kind: ExprKind, lhs: ArenaVal,
-    lhsValue: LLVMValueRef, rhsValue: LLVMValueRef, retValue: LLVMValueRef): Unit {
-    let elemLLVMType = unsafe { LLVMTypeOf(lhsValue) }
-    let bitWidth = unsafe { LLVMGetIntTypeWidth(elemLLVMType) }
+private func SaturationLimit(ir: IRBuilder2, kind: ExprKind, lhs: ArenaVal,
+    left: LLVMValueRef, right: LLVMValueRef): LLVMValueRef {
+    let ty = unsafe { LLVMTypeOf(left) }
     if (!IsSignedOverflowType(lhs.GetType())) {
-        let maxBits = if (bitWidth >= 64u32) { UInt64.Max } else { (1u64 << UInt64(bitWidth)) - 1u64 }
-        let value = if (kind == ExprKind.ADD || kind == ExprKind.MUL || kind == ExprKind.EXP) {
-            unsafe { LLVMConstInt(elemLLVMType, maxBits, 0) }
-        } else {
-            unsafe { LLVMConstInt(elemLLVMType, 0u64, 0) }
-        }
-        irBuilder.CreateStore(value, retValue)
-        return
+        let limit = if (kind == ExprKind.SUB) { 0u64 } else { UInt64.Max }
+        return unsafe { LLVMConstInt(ty, limit, 0) }
     }
-    if (kind == ExprKind.ADD || kind == ExprKind.SUB || kind == ExprKind.MUL || kind == ExprKind.EXP) {
-        GenerateOverflowSaturatingOp(irBuilder, kind, lhsValue, rhsValue, retValue)
-        return
+    let signBit = 1u64 << UInt64(unsafe { LLVMGetIntTypeWidth(ty) } - 1u32)
+    let zero = unsafe { LLVMConstInt(ty, 0u64, 0) }
+    let positive = match (kind) {
+        case ExprKind.ADD => ir.CreateICmp(LLVMIntPredicate.SGT, left, zero)
+        case ExprKind.SUB => ir.CreateICmp(LLVMIntPredicate.SGE, left, zero)
+        case ExprKind.MUL =>
+            let signs = ir.CreateBinary(ExprKind.BITXOR, left, right)
+            ir.CreateICmp(LLVMIntPredicate.SGE, signs, zero)
+        case _ =>
+            CJC_ASSERT(kind == ExprKind.EXP)
+            let parity = ir.CreateAnd(right, unsafe { LLVMConstInt(ty, 1u64, 0) })
+            ir.CreateOr(ir.CreateICmp(LLVMIntPredicate.SGT, left, zero),
+                ir.CreateICmp(LLVMIntPredicate.EQ, parity, zero))
     }
-    let maxBits = if (bitWidth >= 64u32) { 0x7fffffffffffffffu64 } else {
-        (1u64 << UInt64(bitWidth - 1u32)) - 1u64
-    }
-    let value = if (kind == ExprKind.MOD) {
-        unsafe { LLVMConstInt(elemLLVMType, 0u64, 0) }
-    } else {
-        unsafe { LLVMConstInt(elemLLVMType, maxBits, 1) }
-    }
-    irBuilder.CreateStore(value, retValue)
+    return ir.CreateSelect(positive, unsafe { LLVMConstInt(ty, signBit - 1u64, 0) },
+        unsafe { LLVMConstInt(ty, signBit, 0) })
 }
 
 private func GenerateSaturatingUnaryIntOp(irBuilder: IRBuilder2, kind: ExprKind, operand: ArenaVal,
@@ -786,62 +706,36 @@ private func GenerateSaturatingUnaryIntOp(irBuilder: IRBuilder2, kind: ExprKind,
     return LLVMNullValue()
 }
 
-private func EmitOverflowCheck(irBuilder: IRBuilder2, overflowFlag: LLVMValueRef, pairSlot: LLVMValueRef,
-    pairType: LLVMTypeRef, resultType: LLVMTypeRef, opName: String, strategy: OverflowStrategy, kind: ExprKind,
-    lhs: ArenaVal, lhsValue: LLVMValueRef, rhsValue: LLVMValueRef, returnType: Option<Type>): LLVMValueRef {
-    let ifType = if (strategy == OverflowStrategy.CHECKED) {
-        if (let Some(checkedTy) <- returnType) {
-            CGType.GetOrCreate(irBuilder.GetCGModule(), checkedTy).GetLLVMType()
-        } else {
-            resultType
-        }
-    } else {
-        resultType
+// Option consumers address both fields through a pointer. Keep just the
+// destination slot and initialize the inactive payload like the None ctor.
+func EmitIntegerOption(ir: IRBuilder2, option: CGType, none: LLVMValueRef, value: LLVMValueRef): LLVMValueRef {
+    let slot = ir.CreateEntryAlloca(option)
+    let zero = unsafe { LLVMConstInt(LLVMTypeOf(value), 0u64, 0) }
+    ir.CreateStore(none, ir.CreateStructGEP(option.GetLLVMType(), slot, 0u32))
+    ir.CreateStore(ir.CreateSelect(none, zero, value), ir.CreateStructGEP(option.GetLLVMType(), slot, 1u32))
+    return slot
+}
+
+private func EmitOverflowCheck(irBuilder: IRBuilder2, overflowFlag: LLVMValueRef, value: LLVMValueRef,
+    strategy: OverflowStrategy, kind: ExprKind, lhs: ArenaVal, lhsValue: LLVMValueRef, rhsValue: LLVMValueRef,
+    returnType: Option<Type>): LLVMValueRef {
+    if (strategy == OverflowStrategy.CHECKED) {
+        let option = CGType.GetOrCreate(irBuilder.GetCGModule(), returnType.getOrThrow())
+        return EmitIntegerOption(irBuilder, option, overflowFlag, value)
     }
-    let currentBlock = irBuilder.GetInsertBlock()
-    if (currentBlock.isNull()) {
-        let valuePtr = irBuilder.CreateStructGEP(pairType, pairSlot, 0u32)
-        let rawValue = irBuilder.CreateLoad(resultType, valuePtr)
-        if (strategy == OverflowStrategy.CHECKED) {
-            let optionValue = irBuilder.CreateEntryAlloca(ifType)
-            GenerateOverflowOption(irBuilder, true, rawValue, optionValue, ifType)
-            return irBuilder.CreateLoad(ifType, optionValue)
-        }
-        return rawValue
+    if (strategy == OverflowStrategy.SATURATING) {
+        let limit = SaturationLimit(irBuilder, kind, lhs, lhsValue, rhsValue)
+        return irBuilder.CreateSelect(overflowFlag, limit, value)
     }
+    if (irBuilder.GetInsertBlock().isNull()) { return value }
     let expectedFlag = irBuilder.GenerateCallExpectFunction(overflowFlag, irBuilder.GetFalse())
-    let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("normal", "overflow", "end"))
-    CJC_ASSERT(blocks.size == 3)
+    let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("normal", "overflow"))
     let overflowBr = irBuilder.CreateCondBr(expectedFlag, blocks[1], blocks[0])
-    if (strategy != OverflowStrategy.CHECKED && strategy != OverflowStrategy.SATURATING) {
-        irBuilder.AttachColdBranchWeights(overflowBr, true)
-    }
-
-    let ifValue = irBuilder.CreateEntryAlloca(ifType)
-    irBuilder.SetInsertPoint(blocks[0])
-    let valuePtr = irBuilder.CreateStructGEP(pairType, pairSlot, 0u32)
-    let resultValue = irBuilder.CreateLoad(resultType, valuePtr)
-    if (strategy == OverflowStrategy.CHECKED) {
-        GenerateOverflowOption(irBuilder, true, resultValue, ifValue, ifType)
-    } else {
-        irBuilder.CreateStore(resultValue, ifValue)
-    }
-    irBuilder.CreateBr(blocks[2])
-
     irBuilder.SetInsertPoint(blocks[1])
-    if (strategy == OverflowStrategy.CHECKED) {
-        let zeroValue = unsafe { LLVMConstInt(resultType, 0u64, 0) }
-        GenerateOverflowOption(irBuilder, false, zeroValue, ifValue, ifType)
-        irBuilder.CreateBr(blocks[2])
-    } else if (strategy == OverflowStrategy.SATURATING) {
-        GenerateOverflowSaturating(irBuilder, kind, lhs, lhsValue, rhsValue, ifValue)
-        irBuilder.CreateBr(blocks[2])
-    } else {
-        irBuilder.CreateOverflowOrArithmeticException(opName)
-    }
-
-    irBuilder.SetInsertPoint(blocks[2])
-    return irBuilder.CreateLoad(ifType, ifValue)
+    irBuilder.AttachColdBranchWeights(overflowBr, true)
+    irBuilder.CreateOverflowOrArithmeticException(ExprKindNameForIR(kind))
+    irBuilder.SetInsertPoint(blocks[0])
+    return value
 }
 
 private func MaybeCastShiftRHS(irBuilder: IRBuilder2, kind: ExprKind, lhs: ArenaVal, rhs: ArenaVal,

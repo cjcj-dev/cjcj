@@ -651,6 +651,8 @@ public class ArenaCodeGenTest {
         let ir = EmitControlFlow()
         @Expect(ir.contains("switch i64"), true)
         @Expect(ir.contains("llvm.sadd.with.overflow"), true)
+        @Expect(ir.contains("extractvalue { i64, i1 }"))
+        @Expect(!ir.contains("alloca { i64, i1 }"))
         @Expect(ir.contains("invoke"), true)
         @Expect(ir.contains("landingpad"), true)
         @Expect(ir.contains("!DILocation"), true)
@@ -727,11 +729,14 @@ public class ArenaCodeGenTest {
     }
 
     @TestCase
-    public func variableRemainderBypassesDivisionOnlyForNonnegativeSmallerDividend(): Unit {
+    public func variableRemainderGuardsRangeAndPowerOfTwoFastPaths(): Unit {
         let ir = EmitSignedRemainder(OptimizationLevel.O2)
         @Expect(ir.contains("icmp sge i64"))
         @Expect(ir.contains("icmp slt i64"))
         @Expect(ir.contains("br i1 %rem.in.range"))
+        @Expect(ir.contains("icmp sgt i64"))
+        @Expect(ir.contains("rem.mask = sub i64"))
+        @Expect(ir.contains("and i64"))
         @Expect(ir.contains("srem i64"))
         @Expect(ir.contains("div.neg.one"))
         @Expect(ir.contains("CreateArithmeticException_msg"))
@@ -743,6 +748,7 @@ public class ArenaCodeGenTest {
             EmitSignedRemainder(OptimizationLevel.O2, constant: true)]) {
             @Expect(ir.contains("srem i64"))
             @Expect(!ir.contains("rem.in.range"))
+            @Expect(!ir.contains("rem.mask"))
         }
     }
 

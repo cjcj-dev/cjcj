@@ -48,9 +48,15 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaEmitState, cgFunc: CGFunct
                 var exprId = reader.ReadBlock(id).firstExpr
                 if (exprId != ARENA_INVALID_ID) { builder.CreateGenericParaDeclare(cgFunc) }
                 while (exprId != ARENA_INVALID_ID) {
-                    let expr = body.ExpressionAt(exprId)
-                    let raw = EmitOneExpression(cgMod, builder, expr, block, body.function)
-                    let result = reader.ReadExpr(exprId).result
+                    var expr = body.ExpressionAt(exprId)
+                    let raw = if (expr.Kind() == ExprKind.RAW_ARRAY_ALLOCATE &&
+                        let Some((parse, value)) <- TryEmitRuneParse(builder, expr)) {
+                        expr = parse
+                        value
+                    } else {
+                        EmitOneExpression(cgMod, builder, expr, block, body.function)
+                    }
+                    let result = reader.ReadExpr(expr.id).result
                     if (!raw.isNull() && result != ARENA_INVALID_ID) {
                         let value = body.ValueAt(result)
                         body.mappedValues[Int64(ArenaValueIndex(result))] =
