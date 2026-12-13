@@ -121,11 +121,10 @@ extend Translator {
         ForInMark(inductiveVar)
         let condLoc = TranslateLocation(inExpression.body[2])
         let stringSize = GetDerefedValue(GetSymbolTable(endDecl))
-        let conditionExpr = emit.CreateBinaryExpression(ExprKind.LT, builder.context.GetBoolTy(),
+        let condition = emit.CreateBinaryExpression(ExprKind.LT, pool.GetBoolTy(),
             GetDerefedValue(inductiveVar), stringSize, CurrentBlock())
-        SetSkipCheck(conditionExpr, SkipKind.SKIP_DCE_WARNING)
-        ForInMark(conditionExpr)
-        let condition = conditionExpr
+        SetSkipCheck(condition, SkipKind.SKIP_DCE_WARNING)
+        ForInMark(condition)
         let recordBlock = CurrentBlock()
         let parentGroup = emit.body.ReadBlock(recordBlock).group
         let forInEntryBlock = emit.CreateBlock(parentGroup)
@@ -173,7 +172,7 @@ extend Translator {
             throw IllegalStateException("faithful AST2CHIR iterator ForInExpr expects MatchExpr as second node")
         let matchTy = TranslateType(matchExpr)
         let condLoc = TranslateLocation(inExpression.body[1])
-        let iterNextLocation = emit.CreateAllocate(builder.context.GetRefTy(matchTy), matchTy,
+        let iterNextLocation = emit.CreateAllocate(pool.GetRefTy(matchTy), matchTy,
             CurrentBlock())
         emit.CreateStore(MakeForInIterNoneValue(matchTy), iterNextLocation, CurrentBlock())
         let recordBlock = CurrentBlock()
@@ -204,9 +203,9 @@ extend Translator {
         let endValue = TranslateClosedRangeBound(expr, 1)
         let isIncrement = TranslatorAST.IsClosedRangeIncrement(expr)
         let preCondKind = if (isIncrement) { ExprKind.LE } else { ExprKind.GE }
-        let preCond = emit.CreateBinaryExpression(preCondKind, builder.context.GetBoolTy(),
+        let preCond = emit.CreateBinaryExpression(preCondKind, pool.GetBoolTy(),
             beginValue, endValue, CurrentBlock())
-        let one = emit.CreateConstant(beginValue.ty, IntLiteral(1), CurrentBlock())
+        let one = emit.CreateIntConstant(beginValue.ty, 1, CurrentBlock())
         let op = if (isIncrement) { ExprKind.ADD } else { ExprKind.SUB }
         let parentGroup = emit.body.ReadBlock(CurrentBlock()).group
         let preCondTrueBlock = emit.CreateBlock(parentGroup)
@@ -226,14 +225,14 @@ extend Translator {
         let run = emit.CreateBlock(parentGroup)
         let done = emit.CreateBlock(parentGroup)
         SetBlockSkip(done, SkipKind.SKIP_DCE_WARNING)
-        let lastSlot = emit.CreateAllocate(builder.context.GetRefTy(beginValue.ty), beginValue.ty, CurrentBlock())
+        let lastSlot = emit.CreateAllocate(pool.GetRefTy(beginValue.ty), beginValue.ty, CurrentBlock())
         if (let Some(increasing) <- direction) {
             PreparePrimitiveRange(beginValue, endValue, step, closed, increasing, lastSlot, run, done)
         } else {
             let forward = emit.CreateBlock(parentGroup)
             let backward = emit.CreateBlock(parentGroup)
-            let zero = emit.CreateConstant(step.ty, IntLiteral(0), CurrentBlock())
-            let increasing = emit.CreateBinaryExpression(ExprKind.GT, builder.context.GetBoolTy(),
+            let zero = emit.CreateIntConstant(step.ty, 0, CurrentBlock())
+            let increasing = emit.CreateBinaryExpression(ExprKind.GT, pool.GetBoolTy(),
                 step, zero, CurrentBlock())
             emit.CreateBranch(increasing, forward, backward, CurrentBlock())
             currentBlock = forward
@@ -249,8 +248,8 @@ extend Translator {
     }
 
     private func PrimitiveRangeOperands(input: AstExpr): (IrVal, IrVal, IrVal, IrVal, Option<Bool>) {
-        let boolTy = builder.context.GetBoolTy()
-        let stepTy = builder.context.GetInt64Ty()
+        let boolTy = pool.GetBoolTy()
+        let stepTy = pool.GetInt64Ty()
         if (let Some(range) <- (input as AstRangeExpr) &&
             let Some(start) <- range.startExpr && let Some(stop) <- range.stopExpr &&
             RequireAstTy(start).IsInteger() && RequireAstTy(stop).IsInteger() &&
@@ -259,8 +258,8 @@ extend Translator {
             if (step != 0) {
                 let beginValue = GetDerefedValue(TranslateExprArg(start))
                 let endValue = GetDerefedValue(TranslateExprArg(stop))
-                let stepValue = emit.CreateConstant(stepTy, IntLiteral(step), CurrentBlock())
-                let closed = emit.CreateConstant(boolTy, BoolLiteral(range.isClosed), CurrentBlock())
+                let stepValue = emit.CreateIntConstant(stepTy, step, CurrentBlock())
+                let closed = emit.CreateBoolConstant(boolTy, range.isClosed, CurrentBlock())
                 return (beginValue, endValue, stepValue, closed, Some(step > 0))
             }
         }
@@ -274,15 +273,15 @@ extend Translator {
             emit.CreateFieldByName(boolTy, value, ["isClosed"], CurrentBlock()), None)
     }
 
-    internal func EmitWrappingIntegerCast(ty: Type, value: IrVal): IrVal {
-        if (refEq(ty, value.ty)) { return value }
+    internal func EmitWrappingIntegerCast(ty: ChirTypeId, value: IrVal): IrVal {
+        if (ty == value.ty) { return value }
         return emit.CreateNumericCast(ty, value, CurrentBlock(), overflowStrategy: OverflowStrategy.WRAPPING)
     }
 
     private func PreparePrimitiveRange(beginValue: IrVal, endValue: IrVal, step: IrVal, closed: IrVal,
         increasing: Bool, lastSlot: IrVal, run: BlockId, done: BlockId): Unit {
-        let boolTy = builder.context.GetBoolTy()
-        let uintTy = builder.context.GetUInt64Ty()
+        let boolTy = pool.GetBoolTy()
+        let uintTy = pool.GetUInt64Ty()
         let earlier = if (increasing) { beginValue } else { endValue }
         let later = if (increasing) { endValue } else { beginValue }
         let earlierBits = EmitWrappingIntegerCast(uintTy, earlier)
@@ -293,11 +292,11 @@ extend Translator {
                 overflowStrategy: OverflowStrategy.WRAPPING)
         }
         let stride = if (increasing) { stepBits } else {
-            sub(emit.CreateConstant(uintTy, IntLiteral(0), CurrentBlock()), stepBits)
+            sub(emit.CreateIntConstant(uintTy, 0, CurrentBlock()), stepBits)
         }
         // The ordered distance fits in UInt64, even from Int64.Min to Int64.Max.
         // Subtract one for an exclusive bound before rounding down to a stride.
-        let one = emit.CreateConstant(uintTy, IntLiteral(1), CurrentBlock())
+        let one = emit.CreateIntConstant(uintTy, 1, CurrentBlock())
         let skipEnd = sub(one, EmitWrappingIntegerCast(uintTy, closed))
         let distance = sub(sub(laterBits, earlierBits), skipEnd)
         let remainder = if (let Some(handler) <- CurrentTryCatchBlock()) {
@@ -362,11 +361,9 @@ extend Translator {
         let groups = [bodyBlockGroup, latchBlockGroup, condBlockGroup]
         let resultTy = TranslateType(expr)
         let forIn = if (isIter) {
-            let createdForInIter4534 = emit.CreateForInIter(resultTy, inductiveVar, condVar, groups, CurrentBlock())
-            createdForInIter4534
+            emit.CreateForInIter(resultTy, inductiveVar, condVar, groups, CurrentBlock())
         } else {
-            let createdForInRange4536 = emit.CreateForInRange(resultTy, inductiveVar, condVar, groups, CurrentBlock())
-            createdForInRange4536
+            emit.CreateForInRange(resultTy, inductiveVar, condVar, groups, CurrentBlock())
         }
         SetExpressionLocation(forIn, forInLoc)
         let bodyEntryBlock = emit.CreateBlock(bodyBlockGroup)
@@ -537,14 +534,12 @@ extend Translator {
         currentBlock = falseBlock
         let inductiveValue = GetDerefedValue(inductiveVar)
         let inductiveTy = inductiveValue.ty
-        let oneExpr = emit.CreateConstant(inductiveTy, IntLiteral(1), CurrentBlock())
-        ForInMark(oneExpr)
-        let one = oneExpr
-        let plusOneExpr = emit.CreateBinaryExpression(ExprKind.ADD, inductiveTy, inductiveValue, one,
+        let one = emit.CreateIntConstant(inductiveTy, 1, CurrentBlock())
+        ForInMark(one)
+        let plusOne = emit.CreateBinaryExpression(ExprKind.ADD, inductiveTy, inductiveValue, one,
             CurrentBlock())
 
-        ForInMark(plusOneExpr)
-        let plusOne = plusOneExpr
+        ForInMark(plusOne)
         emit.CreateStore(plusOne, inductiveVar, CurrentBlock())
         emit.CreateExit(None, CurrentBlock())
         blockGroupStack.remove(at: blockGroupStack.size - 1)
@@ -567,7 +562,7 @@ extend Translator {
         currentBlock = falseBlock
         let updateBlock = emit.CreateBlock(Part(forIn, 1))
         let exitBlock = emit.CreateBlock(Part(forIn, 1))
-        let condValue = Load(builder.context.GetBoolTy(), condVar, CurrentBlock())
+        let condValue = Load(pool.GetBoolTy(), condVar, CurrentBlock())
         let condBranch = emit.CreateBranch(condValue, updateBlock, exitBlock, CurrentBlock())
         SetBlockSkip(updateBlock, SkipKind.SKIP_DCE_WARNING)
         SetSkipCheck(condBranch, SkipKind.SKIP_DCE_WARNING)
@@ -626,7 +621,7 @@ extend Translator {
             throw IllegalStateException("faithful AST2CHIR for-in iterator cond has no entry block")
         TranslateForInCondControlFlow(condVar)
         let tag = GetEnumTagValueFromValue(GetDerefedValue(iterNextLocation))
-        let hasValue = emit.CreateUnaryExpression(ExprKind.NOT, builder.context.GetBoolTy(), tag,
+        let hasValue = emit.CreateUnaryExpression(ExprKind.NOT, pool.GetBoolTy(), tag,
             CurrentBlock())
         emit.CreateStore(hasValue, condVar, CurrentBlock())
         emit.CreateExit(None, CurrentBlock())
@@ -639,7 +634,7 @@ extend Translator {
         currentBlock = Entry(Part(forIn, 2)) ??
             throw IllegalStateException("faithful AST2CHIR for-in string cond has no entry block")
         TranslateForInCondControlFlow(condVar)
-        let condition = emit.CreateBinaryExpression(ExprKind.LT, builder.context.GetBoolTy(),
+        let condition = emit.CreateBinaryExpression(ExprKind.LT, pool.GetBoolTy(),
             GetDerefedValue(inductiveVar), stringSize, CurrentBlock())
         emit.CreateStore(condition, condVar, CurrentBlock())
         emit.CreateExit(None, CurrentBlock())
@@ -653,7 +648,7 @@ extend Translator {
         currentBlock = Entry(Part(forIn, 2)) ??
             throw IllegalStateException("faithful AST2CHIR for-in closed range cond has no entry block")
         TranslateForInCondControlFlow(condVar)
-        let condition = emit.CreateBinaryExpression(ExprKind.NOTEQUAL, builder.context.GetBoolTy(),
+        let condition = emit.CreateBinaryExpression(ExprKind.NOTEQUAL, pool.GetBoolTy(),
             iterValue, iterEnd, CurrentBlock())
         emit.CreateStore(condition, condVar, CurrentBlock())
         emit.CreateExit(None, CurrentBlock())
@@ -669,9 +664,8 @@ extend Translator {
         SetBranchSource(delayExitBranch, SourceExpr.FOR_IN_EXPR)
         currentBlock = trueBlock
         DecreaseDelayExitSignal()
-        let constantFalseExpr = emit.CreateConstant(builder.context.GetBoolTy(), BoolLiteral(false), CurrentBlock())
-        ForInMark(constantFalseExpr)
-        let constantFalse = constantFalseExpr
+        let constantFalse = emit.CreateBoolConstant(pool.GetBoolTy(), false, CurrentBlock())
+        ForInMark(constantFalse)
         emit.CreateStore(constantFalse, condVar, CurrentBlock())
         emit.CreateExit(None, CurrentBlock())
         currentBlock = falseBlock
@@ -694,14 +688,12 @@ extend Translator {
     }
 
     private func InitializeCondVar(): IrVal {
-        let condVarExpr = emit.CreateAllocate(builder.context.GetRefTy(builder.context.GetBoolTy()),
-            builder.context.GetBoolTy(), CurrentBlock())
+        let condVar = emit.CreateAllocate(pool.GetRefTy(pool.GetBoolTy()),
+            pool.GetBoolTy(), CurrentBlock())
 
-        ForInMark(condVarExpr)
-        let condVar = condVarExpr
-        let constantTrueExpr = emit.CreateConstant(builder.context.GetBoolTy(), BoolLiteral(true), CurrentBlock())
-        ForInMark(constantTrueExpr)
-        let constantTrue = constantTrueExpr
+        ForInMark(condVar)
+        let constantTrue = emit.CreateBoolConstant(pool.GetBoolTy(), true, CurrentBlock())
+        ForInMark(constantTrue)
         emit.CreateStore(constantTrue, condVar, CurrentBlock())
         return condVar
     }
@@ -718,23 +710,21 @@ extend Translator {
 
     private func InitializeDelayExitSignal(loc: DebugLocation): Unit {
         if (!InsideForIn()) {
-            let signalExpr = emit.CreateAllocate(builder.context.GetRefTy(builder.context.GetInt64Ty()),
-                builder.context.GetInt64Ty(), CurrentBlock())
-            SetExpressionLocation(signalExpr, loc)
-            ForInMark(signalExpr)
-            let signal = signalExpr
+            let signal = emit.CreateAllocate(pool.GetRefTy(pool.GetInt64Ty()),
+                pool.GetInt64Ty(), CurrentBlock())
+            SetExpressionLocation(signal, loc)
+            ForInMark(signal)
             delayExitSignal = signal
-            let zero = emit.CreateConstant(builder.context.GetInt64Ty(), IntLiteral(0), CurrentBlock())
+            let zero = emit.CreateIntConstant(pool.GetInt64Ty(), 0, CurrentBlock())
             emit.CreateStore(zero, signal, CurrentBlock())
         }
     }
 
     private func DelayExitSignalGreaterThanZero(): IrVal {
-        let signalLoad = Load(builder.context.GetInt64Ty(), RequireDelayExitSignal(), CurrentBlock())
-        ForInMark(signalLoad)
-        let signalValue = signalLoad
-        let zero = emit.CreateConstant(builder.context.GetInt64Ty(), IntLiteral(0), CurrentBlock())
-        let isNeedExit = emit.CreateBinaryExpression(ExprKind.GT, builder.context.GetBoolTy(), signalValue, zero,
+        let signalValue = Load(pool.GetInt64Ty(), RequireDelayExitSignal(), CurrentBlock())
+        ForInMark(signalValue)
+        let zero = emit.CreateIntConstant(pool.GetInt64Ty(), 0, CurrentBlock())
+        let isNeedExit = emit.CreateBinaryExpression(ExprKind.GT, pool.GetBoolTy(), signalValue, zero,
             CurrentBlock())
         SetSkipCheck(isNeedExit, SkipKind.SKIP_DCE_WARNING)
         ForInMark(isNeedExit)
@@ -743,22 +733,19 @@ extend Translator {
 
     private func DecreaseDelayExitSignal(): Unit {
         let signal = RequireDelayExitSignal()
-        let signalLoad = Load(builder.context.GetInt64Ty(), signal, CurrentBlock())
-        ForInMark(signalLoad)
-        let signalValue = signalLoad
-        let oneExpr = emit.CreateConstant(builder.context.GetInt64Ty(), IntLiteral(1), CurrentBlock())
-        ForInMark(oneExpr)
-        let one = oneExpr
-        let decreasedExpr = emit.CreateBinaryExpression(ExprKind.SUB, builder.context.GetInt64Ty(), signalValue,
+        let signalValue = Load(pool.GetInt64Ty(), signal, CurrentBlock())
+        ForInMark(signalValue)
+        let one = emit.CreateIntConstant(pool.GetInt64Ty(), 1, CurrentBlock())
+        ForInMark(one)
+        let decreased = emit.CreateBinaryExpression(ExprKind.SUB, pool.GetInt64Ty(), signalValue,
             one, CurrentBlock())
 
-        ForInMark(decreasedExpr)
-        let decreased = decreasedExpr
+        ForInMark(decreased)
         emit.CreateStore(decreased, signal, CurrentBlock())
     }
 
     private func UpdateDelayExitSignal(level: Int64): Unit {
-        let levelValue = emit.CreateConstant(builder.context.GetInt64Ty(), IntLiteral(level),
+        let levelValue = emit.CreateIntConstant(pool.GetInt64Ty(), level,
             CurrentBlock())
         emit.CreateStore(levelValue, RequireDelayExitSignal(), CurrentBlock())
     }
@@ -804,9 +791,8 @@ extend Translator {
     private func CreateClosedRangeIterVar(expr: AstForInExpr, beginValue: IrVal): IrVal {
         let _ = expr
         let iterTy = beginValue.ty
-        let iterVarExpr = emit.CreateAllocate(builder.context.GetRefTy(iterTy), iterTy, CurrentBlock())
-        ForInMark(iterVarExpr)
-        let iterVar = iterVarExpr
+        let iterVar = emit.CreateAllocate(pool.GetRefTy(iterTy), iterTy, CurrentBlock())
+        ForInMark(iterVar)
         emit.CreateStore(beginValue, iterVar, CurrentBlock())
         return iterVar
     }
@@ -815,18 +801,17 @@ extend Translator {
         let funcRetValLocation = GetOuterBlockGroupReturnValLocation() ?? return None
         // A constructor's receiver lives in its single return slot even across
         // delayed exits. Do not introduce a null-initialized for-in return copy.
-        if (ConstructorReturnsReceiver(CurrentFunction()) &&
+        if (ReturnsReceiver(types.ReadFunction(CurrentFunction())) &&
             GroupReturn(emit.body.RootGroup()).getOrThrow().id == funcRetValLocation.id) {
             return None
         }
         let forInType = RequireRefBaseType(funcRetValLocation)
-        if (forInType.IsNothing() || forInType.IsUnit()) {
+        if (IsNothing(pool, forInType) || IsUnit(pool, forInType)) {
             return None
         }
-        let retValExpr = emit.CreateAllocate(builder.context.GetRefTy(forInType), forInType, CurrentBlock())
-        ForInMark(retValExpr)
-        let retValLocation = retValExpr
-        let nullVal = emit.CreateConstant(forInType, NullLiteral(), CurrentBlock())
+        let retValLocation = emit.CreateAllocate(pool.GetRefTy(forInType), forInType, CurrentBlock())
+        ForInMark(retValLocation)
+        let nullVal = emit.CreateNullConstant(forInType, CurrentBlock())
         emit.CreateStore(nullVal, retValLocation, CurrentBlock())
         return Some(retValLocation)
     }
@@ -844,7 +829,7 @@ extend Translator {
 
     internal func StoreReturnExprValueIfNeeded(expr: AstReturnExpr, value: IrVal): Unit {
         if (let Some(returnLocation) <- GetOuterBlockGroupReturnValLocation()) {
-            if (ConstructorReturnsReceiver(CurrentFunction()) &&
+            if (ReturnsReceiver(types.ReadFunction(CurrentFunction())) &&
                 GroupReturn(emit.body.RootGroup()).getOrThrow().id == returnLocation.id) {
                 return
             }
@@ -869,7 +854,7 @@ extend Translator {
             funcRetValLocation, CurrentBlock())
     }
 
-    private func MakeForInIterNoneValue(optionTy: Type): IrVal {
+    private func MakeForInIterNoneValue(optionTy: ChirTypeId): IrVal {
         let noneTag = CreateEnumSelectorConstantForName(optionTy, "None")
         let values = ArrayList<IrVal>()
         values.add(noneTag)

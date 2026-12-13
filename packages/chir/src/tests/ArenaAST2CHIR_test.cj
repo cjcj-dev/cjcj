@@ -90,8 +90,7 @@ class ArenaAST2CHIRTest {
         }
         leaf.fullPackageName = "pkgC"
         let lower = { direct: Array<AstPackage> =>
-            let builder = CHIRBuilder(CHIRContext())
-            ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources,
+            ArenaAST2CHIR(f.sources,
                 directImportedPkgs: ArrayList<AstPackage>(direct), chirOptOverO2: true)
         }
         let indirect = lower([AstPackage("pkgB")])
@@ -145,10 +144,9 @@ class ArenaAST2CHIRTest {
             fn.fullPackageName = "pkgB"
         }
         for (direct in [false, true]) {
-            let builder = CHIRBuilder(CHIRContext())
             let imports = ArrayList<AstPackage>([AstPackage("pkgB")])
             if (direct) { imports.add(AstPackage("pkgC")) }
-            let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources,
+            let lower = ArenaAST2CHIR(f.sources,
                 directImportedPkgs: imports, chirOptOverO2: true)
             @Expect(lower.NeedsImportedFunctionBody(wrapper))
             for (fn in functions) {
@@ -176,11 +174,11 @@ class ArenaAST2CHIRTest {
         wrapper.EnableAttr(AstAttr.ARKTS_HAS_THIS)
         wrapper.SetTy(f.boolTy)
         wrapper.funcBody.getOrThrow().resolvedMode = ASTMode.FULL
-        let builder = CHIRBuilder(CHIRContext())
-        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache(), localSlots: true), f.sources, chirWFC: true)
+        let lower = ArenaAST2CHIR(f.sources, localSlots: true, chirWFC: true)
         let arena = lower.BuildArenaPackage(f.ast)
-        let symbol = (lower.GetGlobalCache().Get(wrapper) as Function).getOrThrow()
-        @Expect(symbol.GetFuncType().getOrThrow().GetModalInfo().local, CHIRMode.MUST)
+        let symbol = lower.GetGlobalCache().Get(wrapper).FunctionId().getOrThrow()
+        let sig = arena.typeArena.ReadFunction(symbol).signature
+        @Expect(arena.typeArena.ReadType(sig).modal, UInt8(ModalInfo(CHIRMode.MUST).HashIndex()))
         @Expect(wrapper.GetTy().getOrThrow(), f.boolTy)
         @Expect(ArenaASTExecute(f, arena, "withThis"), 7)
     }
@@ -192,7 +190,7 @@ class ArenaAST2CHIRTest {
     }
 
     @TestCase
-    func publishDirectBodyPreservesDefiningShellLinkage(): Unit {
+    func publishDirectBodyPreservesDefinitionLinkage(): Unit {
         let f = ArenaASTFixture()
         let stubParam = f.Parameter("input", f.intTy)
         let stubParams = CreateFuncParamList(ArrayList<FuncParam>([stubParam]), None)
@@ -206,25 +204,18 @@ class ArenaAST2CHIRTest {
         let param = f.Parameter("input", f.intTy)
         let decl = f.Add("identity", [CreateRefExpr(param)], f.intTy, params: [param])
         decl.linkage = BasicLinkage.INTERNAL
-        let lower = f.Lowerer(CHIRContext())
+        let lower = f.Lowerer()
         let stats = lower.BuildArenaPackageWithStats(f.ast)
         @Assert(stats.directTranslatedCount > 0)
 
         let cache = lower.GetGlobalCache()
-        let stub = (cache.Get(stubDecl) as Function).getOrThrow()
-        let definition = (cache.Get(decl) as Function).getOrThrow()
-        let shells = lower.GetPackage().getOrThrow().GetGlobalFunctionsRef()
-        @Assert(refEq(shells[0], stub) && refEq(shells[1], definition))
-        @Assert(!stub.hasPendingBody && !definition.hasPendingBody)
-        @Assert(stub.GetNumOfParams(), 1)
-        @Assert(definition.GetNumOfParams(), stub.GetNumOfParams())
+        let stub = cache.Get(stubDecl).FunctionId().getOrThrow()
+        let id = cache.Get(decl).FunctionId().getOrThrow()
         let types = stats.arena.typeArena
-        let id = types.PreparedFunction(definition)
-        @Assert(types.PreparedFunction(stub), id)
+        @Assert(stub, id)
+        @Assert(types.ReadFunction(id).defaultHelpers.len, 1u32)
         @Assert(stats.arena.HasBody(id))
-        @Assert(stub.GetLinkTypeInfo(), BasicLinkage.EXTERNAL_WEAK)
-        @Assert(definition.GetLinkTypeInfo(), BasicLinkage.INTERNAL)
-        // BuildArenaPackageWithStats captures declaration metadata after releasing the legacy bodies.
+        @Assert(!ArenaOptAttr(types.ReadFunction(id).attrBits, types.ReadFunction(id).attrHigh, Attribute.IMPORTED))
         @Expect(types.ReadFunction(id).linkage, UInt8(BasicLinkageToInt(BasicLinkage.INTERNAL)))
     }
 
@@ -462,8 +453,7 @@ class ArenaAST2CHIRTest {
         let diag = DiagnosticEngine()
         let handler = DependencyCycleHandler(diag)
         diag.RegisterHandler(handler)
-        let builder = CHIRBuilder(CHIRContext())
-        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources, chirWFC: true, diag: diag)
+        let lower = ArenaAST2CHIR(f.sources, chirWFC: true, diag: diag)
         let _ = lower.BuildArenaPackage(f.ast)
         return handler.stackDepth
     }
@@ -1068,20 +1058,13 @@ class ArenaAST2CHIRTest {
     }
 
     @TestCase
-    func failedUserBodyReleasesDeclarationShell(): Unit {
+    func failedUserBodyLeavesPackageUnpublished(): Unit {
         let f = ArenaASTFixture()
         let decl = f.Add("bad_resource", [UndesugaredResourceTry(f)], f.intTy)
-        let context = CHIRContext()
-        let lower = f.Lowerer(context)
+        let lower = f.Lowerer()
         CheckResourceTranslationThrows(f, lower)
         @Expect(lower.GetPackage().isNone())
-        let cold = context.GetCurPackage().getOrThrow()
-        for (fn in cold.GetGlobalFunctionsRef()) {
-            if (fn.GetIdentifier() != GLOBAL_VALUE_PREFIX + decl.mangledName) { continue }
-            @Expect(fn.hasPendingBody == false, true)
-            return
-        }
-        throw IllegalStateException("failing fallback shell was not registered")
+        @Expect(lower.GetGlobalCache().Get(decl).FunctionId().isSome())
     }
 
     @TestCase
@@ -1093,22 +1076,20 @@ class ArenaAST2CHIRTest {
         earlyReturn.SetTy(nothing)
         let branch = CreateIfExpr(CreateRefExpr(condition), f.Block([earlyReturn], nothing), None, Some(f.unitTy))
         let decl = f.Add("bad_resource_after_return", [branch, UndesugaredResourceTry(f)], f.intTy, params: [condition])
-        let lower = f.Lowerer(CHIRContext())
+        let lower = f.Lowerer()
         CheckResourceTranslationThrows(f, lower)
-        let shell = (lower.GetGlobalCache().Get(decl) as Function).getOrThrow()
-        @Expect(shell.hasPendingBody == false, true)
+        @Expect(lower.GetGlobalCache().Get(decl).FunctionId().isSome())
         @Expect(lower.GetPackage().isNone())
     }
 
     @TestCase
-    func failedInitializerReleasesDeclarationShell(): Unit {
+    func failedInitializerLeavesPackageUnpublished(): Unit {
         let f = ArenaASTFixture()
         let decl = AddGlobalInitializer(f, UndesugaredResourceTry(f))
-        let lower = f.Lowerer(CHIRContext())
+        let lower = f.Lowerer()
         CheckResourceTranslationThrows(f, lower)
-        let global = (lower.GetGlobalCache().Get(decl) as GlobalVar).getOrThrow()
-        let initializer = global.GetInitFunc().getOrThrow()
-        @Expect(initializer.hasPendingBody == false, true)
+        @Expect(lower.GetGlobalCache().Get(decl).GlobalIdOf().isSome())
+        @Expect(lower.GetPackage().isNone())
     }
 
     @TestCase

@@ -19,7 +19,7 @@ private class BodyBuilderFixture {
         fid = types.AddFunction(FuncSlot())
         pool = ArenaLocalInternPool(types)
         body = ChirFuncArena(types, functionId: fid)
-        b = ArenaBodyBuilder(body, types, pool, ctx)
+        b = ArenaBodyBuilder(body, types, pool)
         // Start with an entirely committed body so each test can isolate a single storage site.
         group = body.CreateGroup()
         entry = body.CreateBlock(group)
@@ -184,7 +184,7 @@ class ArenaBodyBuilderTest {
         let other = CHIRContext()
         let existing = f.types.ImportType(other.GetRefTy(other.GetInt64Ty()))
         let names = ArenaBodyNames(f.types)
-        let b = ArenaBodyBuilder(f.body, f.types, f.pool, f.ctx, names: names)
+        let b = ArenaBodyBuilder(f.body, f.types, f.pool, names: names)
         let intTy = f.ctx.GetInt64Ty()
         let prepared = f.types.strings.Intern("present")
         var row = ConstSlot()
@@ -202,7 +202,7 @@ class ArenaBodyBuilderTest {
             let derived = f.pool.ImportType(f.ctx.GetRefTy(f.ctx.GetBoolTy()))
             @Expect(ArenaIsProvisionalId(derived))
             @Expect(f.pool.ImportType(other.GetRefTy(other.GetBoolTy())), derived)
-            @Expect(b.body.ValueNames(b.CreateLocalVar(intTy).id)[0], names.locals[0])
+            @Expect(b.body.ValueNames(b.CreateLocalVar(f.pool.ImportType(intTy)).id)[0], names.locals[0])
             @Expect(b.body.ValueNames(b.body.ReadBlock(b.CreateBlock(f.group)).value)[0], names.blocks[1])
             let g = f.pool.ImportType(generic)
             @Expect(f.pool.ImportType(generic), g)
@@ -222,8 +222,8 @@ class ArenaBodyBuilderTest {
     func typedEditsCastsControlFlowAndNestedConstLambda(): Unit {
         let f = BodyBuilderFixture()
         let b = f.b
-        let intTy = f.ctx.GetInt64Ty()
-        let sig = f.ctx.GetFuncTy(ArrayList<Type>(), intTy)
+        let intTy = f.pool.GetInt64Ty()
+        let sig = f.pool.GetFuncTy([], intTy)
         f.types.WithReadOnlyTypes({ =>
             b.inConstFunc = true
             let lambda = b.CreateLambda(sig, sig, f.Child(), f.entry, isLocalFunc: true)
@@ -232,20 +232,20 @@ class ArenaBodyBuilderTest {
             let lambdaParams = f.body.LambdaParameters(b.DefExpr(lambda))
             @Assert(lambdaParams.len, 1u32)
             @Expect(f.body.IdAt(lambdaParams, 0), lambdaParam.id)
-            let one = b.CreateConstant(intTy, IntLiteral(1), f.entry)
+            let one = b.CreateIntConstant(intTy, 1, f.entry)
             let sum = b.CreateBinaryExpression(ExprKind.ADD, intTy, one, one, f.entry)
             @Expect(b.UserCount(one), 2u32)
             @Expect(b.UserAt(one, 1), b.DefExpr(sum))
-            let cast = ArenaTypeCastOrBoxIfNeeded(sum, f.ctx.GetInt32Ty(), b, f.entry, needCheck: false)
+            let cast = ArenaTypeCastOrBoxIfNeeded(sum, f.pool.GetInt32Ty(), b, f.entry, needCheck: false)
             @Expect(ArenaExprKind(f.body.ReadExpr(b.DefExpr(cast)).kind), ExprKind.NUMERIC_CAST)
             @Expect(f.body.ReadAnnotation(f.body.ExprAnnotations(b.DefExpr(cast)), 0).bits, 0u64)
             @Expect(ArenaTypeCastOrBoxIfNeeded(sum, intTy, b, f.entry).id, sum.id)
-            let boxedTy = f.ctx.GetRefTy(f.ctx.GetBoxTy(intTy))
+            let boxedTy = f.pool.GetRefTy(f.pool.GetBoxTy(intTy))
             let box = ArenaTypeCastOrBoxIfNeeded(sum, boxedTy, b, f.entry)
             @Expect(ArenaExprKind(f.body.ReadExpr(b.DefExpr(box)).kind), ExprKind.BOX)
             let unbox = ArenaTypeCastOrBoxIfNeeded(box, intTy, b, f.entry)
             @Expect(ArenaExprKind(f.body.ReadExpr(b.DefExpr(unbox)).kind), ExprKind.UNBOX_TO_VALUE)
-            let generic = f.ctx.GetGenericTy("X")
+            let generic = f.pool.InternGenericType("X", "X")
             let transformed = ArenaTypeCastOrBoxIfNeeded(sum, generic, b, f.entry)
             @Expect(ArenaExprKind(f.body.ReadExpr(b.DefExpr(transformed)).kind), ExprKind.CAST_TO_GENERIC)
             let concrete = ArenaTypeCastOrBoxIfNeeded(transformed, intTy, b, f.entry)
@@ -282,10 +282,10 @@ class ArenaBodyBuilderTest {
             let b = f.b
             f.types.WithReadOnlyTypes({ =>
                 b.inConstFunc = true
-                let v = b.CreateLocalVar(f.ctx.GetInt64Ty())
-                let cond = b.CreateLocalVar(f.ctx.GetRefTy(f.ctx.GetBoolTy()))
+                let v = b.CreateLocalVar(f.pool.GetInt64Ty())
+                let cond = b.CreateLocalVar(f.pool.GetRefTy(f.pool.GetBoolTy()))
                 let groups = [f.Child(), f.Child(), f.Child()]
-                let unit = f.ctx.GetUnitTy()
+                let unit = f.pool.GetUnitTy()
                 let loop = match (variant) {
                     case 0 => b.CreateForInRange(unit, v, cond, groups, f.entry)
                     case 1 => b.CreateForInIter(unit, v, cond, groups, f.entry)
@@ -323,11 +323,11 @@ class ArenaBodyBuilderTest {
         let f = BodyBuilderFixture()
         let b = f.b
         let body = f.body
-        let ty = f.ctx.GetInt64Ty()
-        let rt = f.ctx.GetRefTy(ty)
-        let unit = f.ctx.GetUnitTy()
+        let ty = f.pool.GetInt64Ty()
+        let rt = f.pool.GetRefTy(ty)
+        let unit = f.pool.GetUnitTy()
         let block = f.entry
-        let sig = f.ctx.GetFuncTy(ArrayList<Type>([ty]), ty)
+        let sig = f.pool.GetFuncTy([ty], ty)
         f.types.WithReadOnlyTypes({ =>
             let param = b.CreateParameter(ty, INVALID_LOCATION, f.group)
             body.SetGroupParameters(f.group, [param.id])
@@ -335,7 +335,7 @@ class ArenaBodyBuilderTest {
             @Expect(body.ReadValue(next.id).meta, 1u32)
             @Expect(body.ReadGroup(f.group).paramLen, 2u32)
             let refVal = b.CreateAllocate(rt, ty, block)
-            let method = IrVal(body.CreateValue(ARENA_FUNCTION, f.pool.ImportType(sig), meta: f.fid), sig)
+            let method = IrVal(body.CreateValue(ARENA_FUNCTION, sig, meta: f.fid), sig)
             let call = ArenaCallContext(args: [param], instTypeArgs: [rt], thisType: rt)
             let invoke = ArenaInvokeContext(method, refVal, call, offset: 9)
             let neg = b.CreateUnaryExpression(ExprKind.NEG, ty, param, block)
@@ -349,11 +349,11 @@ class ArenaBodyBuilderTest {
             b.CreateStoreElementByName(param, refVal, ["x"], block)
             b.CreateGetRTTI(rt, param, block)
             b.CreateGetRTTIStatic(rt, ty, block)
-            b.CreateInstanceOf(f.ctx.GetBoolTy(), param, ty, block)
+            b.CreateInstanceOf(f.pool.GetBoolTy(), param, ty, block)
             b.CreateClassStaticCast(ty, param, block)
             b.CreateUnBoxToRef(rt, refVal, block)
             b.CreateGetException(rt, block)
-            b.CreateTuple(f.ctx.GetTupleTy(ArrayList<Type>([ty])), [param], block)
+            b.CreateTuple(f.pool.GetTupleTy([ty]), [param], block)
             b.CreateVArray(ty, [param], block)
             b.CreateVArrayBuilder(ty, param, neg, method, block)
             b.CreateRawArrayAllocate(rt, ty, param, block)
@@ -435,8 +435,8 @@ class ArenaBodyBuilderTest {
         let a = f.ctx.GetRefTy(f.ctx.GetClassTy(first, ArrayList<Type>()))
         let b = f.ctx.GetRefTy(f.ctx.GetClassTy(second, ArrayList<Type>()))
         let expr = f.types.WithReadOnlyTypes({ =>
-            let x = f.b.CreateLocalVar(a)
-            let y = f.b.CreateLocalVar(b)
+            let x = f.b.CreateLocalVar(f.pool.ImportType(a))
+            let y = f.b.CreateLocalVar(f.pool.ImportType(b))
             let fn = f.body.CreateValue(ARENA_FUNCTION, f.types.invalidType, meta: f.fid)
             let receiver = f.pool.ImportType(a)
             @Assert(ArenaIsProvisionalId(receiver))
@@ -500,28 +500,27 @@ private func BuilderWire(jobs: Int64): (Array<UInt8>, Array<UInt32>) {
     let pools = types.WithReadOnlyTypes({ =>
         MapPassInputs<Int64, ArenaLocalInternPool>(chunks, jobs, { chunk =>
             let pool = ArenaLocalInternPool(types)
-            let c = CHIRContext()
-            let ty = c.GetInt64Ty()
+            let ty = pool.GetInt64Ty()
             for (i in (chunk * chunkSize)..((chunk + 1) * chunkSize)) {
-                let derived = c.GetVArrayTy(ty, UInt64(1 + i % 5))
+                let derived = pool.GetVArrayTy(ty, UInt64(1 + i % 5))
                 let body = bodies[i]
-                let b = ArenaBodyBuilder(body, types, pool, c)
+                let b = ArenaBodyBuilder(body, types, pool)
                 let group = b.CreateBlockGroup()
                 body.SetRootGroup(group)
                 let block = b.CreateBlock(group)
                 body.SetGroupEntry(group, block)
-                let number = b.CreateConstant(ty, IntLiteral(i % 7), block)
+                let number = b.CreateIntConstant(ty, i % 7, block)
                 for (j in 0..2) {
-                    let lit = body.CreateValue(ARENA_LITERAL, pool.ImportType(ty),
-                        meta: pool.ImportConstant(IntLiteral(i + j), ty))
-                    body.UpdateValueType(lit, pool.ImportType(c.GetInt32Ty()))
-                    body.UpdateValueType(lit, pool.ImportType(c.GetInt16Ty()))
+                    let lit = body.CreateValue(ARENA_LITERAL, ty,
+                        meta: pool.InternIntConstant(ty, i + j))
+                    body.UpdateValueType(lit, pool.GetInt32Ty())
+                    body.UpdateValueType(lit, pool.GetInt16Ty())
                 }
                 let name = "worker${i % 4}"
-                let debug = b.CreateDebug(c.GetUnitTy(), number, name, block)
+                let debug = b.CreateDebug(pool.GetUnitTy(), number, name, block)
                 body.SetExprLocation(b.DefExpr(debug), b.Encode(DebugLocation(name, UInt32(i + 1), Position(1, 1), Position(1, 3))))
-                b.CreateAllocate(c.GetRefTy(derived), derived, block)
-                let slot = b.CreateAllocate(c.GetRefTy(ty), ty, block)
+                b.CreateAllocate(pool.GetRefTy(derived), derived, block)
+                let slot = b.CreateAllocate(pool.GetRefTy(ty), ty, block)
                 body.SetGroupParameters(group, [], returnValue: slot.id)
                 b.CreateStore(number, slot, block)
                 b.CreateExit(None, block)

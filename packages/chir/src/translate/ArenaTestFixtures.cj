@@ -3,6 +3,8 @@ package cjcj::chir.translate
 @When[test]
 import cjcj::chir.*
 @When[test]
+import cjcj::chir.ser.ChirArenaDeserializer
+@When[test]
 import std.collection.*
 @When[test]
 import cjcj::ast.{
@@ -96,18 +98,17 @@ protected class ArenaASTFixture {
         return call
     }
 
-    protected func Lowerer(context: CHIRContext): ArenaAST2CHIR {
-        let builder = CHIRBuilder(context)
-        return ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources, chirWFC: true, opts: options,
+    protected func Lowerer(): ArenaAST2CHIR {
+        return ArenaAST2CHIR(sources, chirWFC: true, opts: options,
             clonedDecls: ast.genericInstantiatedDecls)
     }
 
     protected func Build(workers!: Int64 = 1): (ArenaAST2CHIRBuildResult, Package, CHIRContext) {
         let context = CHIRContext()
-        let lower = Lowerer(context)
+        let lower = Lowerer()
         let result = lower.BuildArenaPackageWithStats(ast, workers: workers)
         for (body in result.arena.ToWirePackage().functions) { body.Freeze(verify: true) }
-        return (result, lower.GetPackage().getOrThrow(), context)
+        return (result, ChirArenaDeserializer.ProjectPluginDeclarations(result.arena, CHIRBuilder(context)), context)
     }
 
     protected func Arena(workers!: Int64 = 1): (ChirArenaPackage, Package, CHIRContext) {
@@ -116,8 +117,7 @@ protected class ArenaASTFixture {
     }
 
     protected func IncrementalArena(): ChirArenaPackage {
-        let builder = CHIRBuilder(CHIRContext())
-        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources,
+        let lower = ArenaAST2CHIR(sources,
             diag: Some(DiagnosticEngine()), kind: IncreKind.INCR, chirWFC: true)
         return lower.BuildArenaPackage(ast)
     }

@@ -7,7 +7,7 @@ import cjcj::utils.{CJC_ASSERT}
 import cjcj::option.{EnvironmentType, GlobalOptions}
 import cjcj::mangle.{DecimalToManglingNumber, MANGLE_COUNT_PREFIX}
 import cjcj::mangle.MANGLE_SUFFIX as MANGLE_ANNOTATION_SUFFIX
-import cjcj::basic.Linkage as BasicLinkage
+import cjcj::basic.{Linkage as BasicLinkage, LinkageToInt as BasicLinkageIndex}
 import cjcj::ast.ASTKind
 import cjcj::ast.GetVarsInitializationOrderWithPositions as AstGetVarsInitializationOrderWithPositions
 import cjcj::ast.ASTKindName
@@ -22,7 +22,6 @@ import cjcj::ast.EnumDecl as AstEnumDecl
 import cjcj::ast.ExtendDecl as AstExtendDecl
 import cjcj::ast.Expr as AstExpr
 import cjcj::ast.FuncDecl as AstFuncDecl
-import cjcj::ast.FuncParam as AstFuncParam
 import cjcj::ast.FuncTy as AstFuncTy
 import cjcj::ast.GenericsTy as AstGenericsTy
 import cjcj::ast.InterfaceDecl as AstInterfaceDecl
@@ -47,30 +46,32 @@ private func GetIdentifierToPrint(decl: AstDecl): String {
 
 
 class NominalDeclTranslator {
-    private let builder: CHIRBuilder
-    private let chirTy: CHIRType
+    private let driver: ArenaAST2CHIR
+    private prop arena: ChirArenaPackage { get() { driver.arena } }
+    private prop types: ChirTypeArena { get() { driver.types } }
+    private let chirTy: ArenaCHIRType
     private let globalSymbolTable: FaithfulAST2CHIRNodeMap
-    private let deserializedVals: HashMap<String, Value>
+    private let deserializedFuncs: HashMap<String, FuncId>
     private let opts: GlobalOptions
     private let isSourceImport: (AstDecl) -> Bool
-    private let annoFactoryFuncs: ArrayList<(AstDecl, Function)>
+    private let annoFactoryFuncs: ArrayList<(AstDecl, FuncId)>
     private let isComputingAnnos: Bool
-    private let initFuncsForAnnoFactory: ArrayList<Function>
-    private let memberInitializers: ArrayList<(AstDecl, Function)>
+    private let initFuncsForAnnoFactory: ArrayList<FuncId>
+    private let memberInitializers: ArrayList<(AstDecl, FuncId)>
     private let annotationFuncMap = HashMap<AstDecl, AnnoInfo>()
     private var genericFuncMap = GenericFuncMap()
     private prop mergingSpecific: Bool { get() { opts.IsCompilingCJMPSpecific() } }
 
-    init(builder: CHIRBuilder, chirTy: CHIRType, globals: FaithfulAST2CHIRNodeMap,
-        deserializedVals!: HashMap<String, Value>, opts!: GlobalOptions = GlobalOptions(),
+    init(driver: ArenaAST2CHIR, chirTy: ArenaCHIRType, globals: FaithfulAST2CHIRNodeMap,
+        deserializedFuncs!: HashMap<String, FuncId>, opts!: GlobalOptions = GlobalOptions(),
         isSourceImport!: (AstDecl) -> Bool = { decl => decl.IsConst() },
-        annoFactoryFuncs!: ArrayList<(AstDecl, Function)> = ArrayList<(AstDecl, Function)>(),
-        isComputingAnnos!: Bool = false, initFuncsForAnnoFactory!: ArrayList<Function> = ArrayList<Function>(),
-        memberInitializers!: ArrayList<(AstDecl, Function)> = ArrayList<(AstDecl, Function)>()) {
-        this.builder = builder
+        annoFactoryFuncs!: ArrayList<(AstDecl, FuncId)> = ArrayList<(AstDecl, FuncId)>(),
+        isComputingAnnos!: Bool = false, initFuncsForAnnoFactory!: ArrayList<FuncId> = ArrayList<FuncId>(),
+        memberInitializers!: ArrayList<(AstDecl, FuncId)> = ArrayList<(AstDecl, FuncId)>()) {
+        this.driver = driver
         this.chirTy = chirTy
         this.globalSymbolTable = globals
-        this.deserializedVals = deserializedVals
+        this.deserializedFuncs = deserializedFuncs
         this.opts = opts
         this.isSourceImport = isSourceImport
         this.annoFactoryFuncs = annoFactoryFuncs
@@ -94,37 +95,37 @@ class NominalDeclTranslator {
         genericFuncMap = GenericFuncMap(funcMap)
     }
 
-    public func TranslateCustomAnnoInstanceSig(expr: AstExpr, funcDef: Function, index: Int64): GlobalVar {
-        var name = funcDef.GetIdentifierWithoutPrefix()
+    public func TranslateCustomAnnoInstanceSig(expr: AstExpr, funcDef: FuncId, index: Int64): GlobalId {
+        var name = ArenaSymbolName(types, types.ReadFunction(funcDef).name)
         CJC_ASSERT(name.size > 3)
         name = name[0..3] + "O" + name[4..]
         name += MANGLE_COUNT_PREFIX
         name += DecimalToManglingNumber(index.toString())
         let varName = name + MANGLE_ANNOTATION_SUFFIX
-        let globalVar = builder.CreateGlobalVar(builder.context.GetRefTy(chirTy.TranslateType(RequireAstTy(expr))),
-            varName, srcCodeIdentifier: varName, packageName: funcDef.GetPackageName())
-        globalVar.EnableAttr(Attribute.COMPILER_ADD)
-        globalVar.EnableAttr(Attribute.CONST)
-        globalVar.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        let globalVar = driver.DeclareGlobal(types.GetRefTy(chirTy.TranslateType(RequireAstTy(expr))),
+            varName, srcCodeIdentifier: varName, packageName: types.ReadString(types.ReadFunction(funcDef).packageName))
+        var global = types.ReadGlobal(globalVar)
+        global.attrBits = ArenaAttr(Attribute.COMPILER_ADD) | ArenaAttr(Attribute.CONST)
+        global.linkage = UInt8(BasicLinkageIndex(BasicLinkage.INTERNAL))
+        types.SetGlobal(globalVar, global)
         let initName = name + "iiHv"
-        let initFunc = builder.CreateFunction(builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetUnitTy()),
-            initName, srcCodeIdentifier: initName, packageName: funcDef.GetPackageName())
-        initFunc.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-        initFunc.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-        initFunc.EnableAttr(Attribute.CONST)
-        initFunc.EnableAttr(Attribute.COMPILER_ADD)
-        initFunc.EnableAttr(Attribute.INITIALIZER)
-        initFunc.EnableAttr(Attribute.NO_INLINE)
-        initFunc.EnableAttr(Attribute.NO_REFLECT_INFO)
+        let initFunc = driver.DeclareFunction(types.GetFuncTy([], types.GetUnitTy()),
+            initName, srcCodeIdentifier: initName, packageName: types.ReadString(types.ReadFunction(funcDef).packageName))
+        var row = types.ReadFunction(initFunc)
+        row.kind = UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))
+        row.linkage = UInt8(BasicLinkageIndex(BasicLinkage.INTERNAL))
+        row.attrBits = ArenaAttr(Attribute.CONST) | ArenaAttr(Attribute.COMPILER_ADD) |
+            ArenaAttr(Attribute.INITIALIZER) | ArenaAttr(Attribute.NO_INLINE) | ArenaAttr(Attribute.NO_REFLECT_INFO)
+        row.defined = true
+        types.SetFunction(initFunc, row)
         initFuncsForAnnoFactory.add(initFunc)
-        initFunc.hasPendingBody = true
-        globalVar.SetInitFunc(initFunc)
+        driver.SetGlobalInit(globalVar, initFunc)
         return globalVar
     }
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateAnnotation.cpp:70-80.
-    public func TranslateAnnotationsArraySig(annotations: AstArrayLit, funcDef: Function): ArrayList<GlobalVar> {
-        let result = ArrayList<GlobalVar>()
+    public func TranslateAnnotationsArraySig(annotations: AstArrayLit, funcDef: FuncId): ArrayList<GlobalId> {
+        let result = ArrayList<GlobalId>()
         var index: Int64 = 0
         for (child in annotations.children) {
             if (!(isComputingAnnos && child.TestAttr(AstAttribute.NO_REFLECT_INFO))) {
@@ -136,7 +137,7 @@ class NominalDeclTranslator {
     }
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateAnnotation.cpp:175-237.
-    public func CreateAnnoFactoryFuncSig(decl: AstDecl, parent: Option<CustomTypeDef>): AnnoInfo {
+    public func CreateAnnoFactoryFuncSig(decl: AstDecl, parent: Option<DefId>): AnnoInfo {
         let annotations = decl.annotationsArray
         if (decl.TestAttr(AstAttribute.IMPORTED) || annotations.isNone() ||
             annotations.getOrThrow().children.isEmpty() || decl.TestAttr(AstAttribute.SPECIFIC) ||
@@ -144,7 +145,7 @@ class NominalDeclTranslator {
             return AnnoInfo()
         }
         if (opts.target.env == EnvironmentType.OHOS && parent.isSome() &&
-            parent.getOrThrow().GetCustomKind() == CustomDefKind.TYPE_ENUM) {
+            types.ReadDefinition(parent.getOrThrow()).kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_ENUM))) {
             return AnnoInfo()
         }
         if (let Some(info) <- annotationFuncMap.get(decl)) {
@@ -152,26 +153,28 @@ class NominalDeclTranslator {
         }
         let annotationsArray = annotations.getOrThrow()
         let returnType = chirTy.TranslateType(RequireAstTy(annotationsArray))
-        let funcType = builder.context.GetFuncTy(ArrayList<Type>(), returnType)
+        let funcType = types.GetFuncTy([], returnType)
         let loc = TranslateLocation(annotationsArray.children[0])
         let mangledName = GenerateAnnotationFuncMangleName(decl.mangledName)
         if (opts.chirDebugOptimizer) {
             println("The annotation factory function of " + GetIdentifierToPrint(decl) + " in the line " +
                 decl.begin.line.toString() + " is " + mangledName)
         }
-        let funcDef = builder.CreateFunction(funcType, mangledName, srcCodeIdentifier: mangledName,
+        let funcDef = driver.DeclareFunction(funcType, mangledName, srcCodeIdentifier: mangledName,
             packageName: decl.fullPackageName)
-        funcDef.SetDebugLocation(loc)
-        funcDef.SetFuncKind(FuncKind.ANNOFACTORY_FUNC)
-        funcDef.EnableAttr(Attribute.CONST)
-        funcDef.EnableAttr(Attribute.COMPILER_ADD)
-        funcDef.hasPendingBody = true
+        driver.SetFunctionLocation(funcDef, loc)
+        var row = types.ReadFunction(funcDef)
+        row.kind = UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC))
+        row.attrBits = ArenaAttr(Attribute.CONST) | ArenaAttr(Attribute.COMPILER_ADD)
+        row.defined = true
+        if (parent.isSome()) { row.attrBits |= ArenaAttr(Attribute.STATIC) }
+        types.SetFunction(funcDef, row)
+        if (let Some(parentDef) <- parent) { driver.AddMethod(parentDef, funcDef) }
         annoFactoryFuncs.add((decl, funcDef))
-        if (let Some(parentDef) <- parent) {
-            parentDef.AddMethod(funcDef)
-            funcDef.EnableAttr(Attribute.STATIC)
-        }
-        funcDef.Set<AnnoFactoryInfo, ArrayList<GlobalVar>>(TranslateAnnotationsArraySig(annotationsArray, funcDef))
+        let instances = TranslateAnnotationsArraySig(annotationsArray, funcDef)
+        let span = types.StoreDeclarationIds(instances.toArray())
+        arena.wireMetadata.funcs[funcDef] = WithAnnotations(arena, arena.wireMetadata.funcs[funcDef],
+            [ArenaAnnotationSlot(ARENA_ANNOTATION_FACTORY_INFO, span.Pack())])
         let annoInstances = ArrayList<CustomAnnoInstance>()
         var allLiteralArgs = true
         for (element in annotationsArray.children) {
@@ -200,44 +203,32 @@ class NominalDeclTranslator {
         return annoInfo
     }
 
-    // C++: CHIR/AST2CHIR/TranslateASTNode/Translator.h:424-427.
-    private func CreateAnnotationInfo(decl: AstDecl, value: GlobalValue,
-        parent: Option<CustomTypeDef>): Unit {
-        value.SetAnnoInfo(CreateAnnoFactoryFuncSig(decl, parent))
-    }
-
-    // C++: CHIR/AST2CHIR/TranslateASTNode/Translator.h:424-427.
-    private func CreateAnnotationInfo(decl: AstDecl, value: CustomTypeDef,
-        parent: Option<CustomTypeDef>): Unit {
-        value.SetAnnoInfo(CreateAnnoFactoryFuncSig(decl, parent))
-    }
-
-    // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateAnnotation.cpp:242-245.
-    public func CreateParamAnnotationInfo(astParam: AstFuncParam, chirParam: Parameter,
-        parent: Option<CustomTypeDef>): Unit {
-        chirParam.SetAnnoInfo(CreateAnnoFactoryFuncSig(astParam, parent))
+    private func SetDefinitionLinkage(id: DefId, link: BasicLinkage): Unit {
+        let extra = arena.wireMetadata.defs.get(id) ?? WireDeclExtra()
+        arena.wireMetadata.defs[id] = WithAnnotations(arena, extra,
+            [ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(BasicLinkageIndex(link)))])
     }
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateAnnotation.cpp:247-262.
     public func CreateAnnoFactoryFuncsForFuncDecl(funcDecl: AstFuncDecl,
-        parent: Option<CustomTypeDef>): Unit {
+        parent: Option<DefId>): Unit {
         if (funcDecl.TestAttr(AstAttribute.IMPORTED)) {
             return
         }
         let funcBody = funcDecl.funcBody.getOrThrow()
         CJC_ASSERT(!funcBody.paramLists.isEmpty())
         let params = funcBody.paramLists[0].params
-        let funcDef = (globalSymbolTable.Get(funcDecl) as Function).getOrThrow()
+        let funcDef = globalSymbolTable.Get(funcDecl).FunctionId().getOrThrow()
         let annotatedDecl: AstDecl = if (let Some(propDecl) <- funcDecl.propDecl) {
             propDecl
         } else {
             funcDecl
         }
-        CreateAnnotationInfo(annotatedDecl, funcDef, parent)
-        let offset: Int64 = if (params.size == funcDef.GetNumOfParams()) { 0 } else { 1 }
+        SaveAnnotations(arena, arena.wireMetadata.funcs, funcDef, CreateAnnoFactoryFuncSig(annotatedDecl, parent))
+        let offset: Int64 = if (params.size == Int64(types.ReadFunction(funcDef).defaultHelpers.len)) { 0 } else { 1 }
         var index: Int64 = 0
         while (index < params.size) {
-            CreateParamAnnotationInfo(params[index], funcDef.GetParam(index + offset), parent)
+            driver.SaveParamAnnotations(funcDef, UInt32(index + offset), CreateAnnoFactoryFuncSig(params[index], parent))
             index++
         }
     }
@@ -245,10 +236,13 @@ class NominalDeclTranslator {
     public func CreateClassStructDeclVarInit(decl: AstDecl): Unit {
         CJC_ASSERT(decl.astKind == ASTKind.CLASS_DECL || decl.astKind == ASTKind.STRUCT_DECL)
         let def = chirTy.GetGlobalNominalCache(decl)
-        def.SetVarInitializationFunc(TranslateVarsInit(decl))
+        let initializer = TranslateVarsInit(decl)
+        var row = types.ReadDefinition(def)
+        row.initializer = initializer ?? ARENA_INVALID_ID
+        types.SetDefinition(def, row)
     }
 
-    private func ClearOrCreateVarInitFunc(decl: AstDecl): Option<Function> {
+    private func ClearOrCreateVarInitFunc(decl: AstDecl): Option<FuncId> {
         let postfix = "$varInit"
         let outerDecl = decl.outerDecl ?? decl
         if (outerDecl.TestAttr(AstAttribute.IMPORTED) ||
@@ -258,7 +252,7 @@ class NominalDeclTranslator {
 
         let mangledName = decl.mangledName + postfix
         let returnType = if (refEq(decl, outerDecl)) {
-            builder.context.GetUnitTy()
+            types.GetUnitTy()
         } else if ((let Some(varDecl) <- (decl as AstVarDecl)) &&
             (let Some(initializer) <- varDecl.initializer)) {
             chirTy.TranslateType(RequireAstTy(initializer))
@@ -266,69 +260,77 @@ class NominalDeclTranslator {
             chirTy.TranslateType(RequireAstTy(decl))
         }
         let funcDef = if (let Some(cachedFunc) <-
-            TryGetFromCache<Function>(GLOBAL_VALUE_PREFIX + mangledName, deserializedVals)) {
+            deserializedFuncs.get(GLOBAL_VALUE_PREFIX + mangledName)) {
             // The specific initializer can have a different concrete type from the common initializer.
-            let oldType = TranslatorAST.RequireFuncType(cachedFunc.GetType().getOrThrow())
-            cachedFunc.SetType(builder.context.GetFuncTy(oldType.GetParamTypes(), returnType,
-                hasVarLenParam: oldType.HasVarArg(), isCFunc: oldType.IsCFunc(), modal: oldType.GetModalInfo()))
-            cachedFunc.hasPendingBody = false
-            cachedFunc.SetDebugLocation(DebugLocation())
+            var row = types.ReadFunction(cachedFunc)
+            let sig = row.signature
+            row.signature = types.WithModal(types.GetFuncTy(ParamTypesOf(types, sig), returnType,
+                hasVarArg: HasVarArg(types, sig), isCFunc: IsCFunc(types, sig)), types.ReadType(sig).modal)
+            row.defined = true
+            types.SetFunction(cachedFunc, row)
+            driver.DiscardCommonBody(cachedFunc)
+            driver.SetFunctionLocation(cachedFunc, DebugLocation())
             cachedFunc
         } else {
             let identifier = decl.identifier.Val() + postfix
             let rawMangledName = decl.rawMangleName + postfix
             let packageName = outerDecl.fullPackageName
-            let params = ArrayList<Type>()
-            var funcType = builder.context.GetFuncTy(params, returnType)
-            funcType = AdjustVarInitType(funcType, outerDecl, builder, chirTy)
-            let loc = TranslateLocationWithoutScope(builder.context, decl.begin, decl.end)
+            let owner = chirTy.TranslateType(RequireAstTy(outerDecl))
+            let receiver = if (outerDecl.astKind == ASTKind.STRUCT_DECL) { types.GetRefTy(owner) } else { owner }
+            let funcType = types.GetFuncTy([receiver], returnType)
+            let loc = TranslateLocationWithoutScope(types, decl.begin, decl.end)
             let customTypeDef = chirTy.GetGlobalNominalCache(outerDecl)
-            let newFunc = builder.CreateFunction(funcType, mangledName, srcCodeIdentifier: identifier,
+            let newFunc = driver.DeclareFunction(funcType, mangledName, srcCodeIdentifier: identifier,
                 rawMangledName: rawMangledName, packageName: packageName)
-            newFunc.SetDebugLocation(loc)
-            customTypeDef.AddMethod(newFunc)
-            newFunc.SetFuncKind(FuncKind.INSTANCEVAR_INIT)
-            newFunc.EnableAttr(Attribute.PRIVATE)
-            newFunc.EnableAttr(Attribute.COMPILER_ADD)
-            newFunc.EnableAttr(Attribute.MUT)
-            let thisParam = builder.CreateParameter(funcType.GetParamTypes()[0], loc, newFunc)
-            thisParam.SetSrcCodeIdentifier("this")
+            driver.SetFunctionLocation(newFunc, loc)
+            var row = types.ReadFunction(newFunc)
+            row.kind = UInt8(FuncKindIndex(FuncKind.INSTANCEVAR_INIT))
+            row.attrBits = ArenaAttr(Attribute.PRIVATE) | ArenaAttr(Attribute.COMPILER_ADD) | ArenaAttr(Attribute.MUT)
+            row.defined = true
+            types.SetFunction(newFunc, row)
+            driver.AddMethod(customTypeDef, newFunc)
+            driver.SetParameters(newFunc, [WireParameter(receiver, types.InternString("%0"),
+                types.InternString("this"), types.EncodeFunctionLocation(loc))])
             newFunc
         }
-        funcDef.hasPendingBody = true
         memberInitializers.add((decl, funcDef))
         return Some(funcDef)
     }
 
-    func TranslateVarInit(field: AstVarDecl): Option<Function> {
+    func TranslateVarInit(field: AstVarDecl): Option<FuncId> {
         if (field.initializer.isNone()) { return None }
         return ClearOrCreateVarInitFunc(field)
     }
 
-    private func TranslateVarsInit(decl: AstDecl): Option<Function> {
+    private func TranslateVarsInit(decl: AstDecl): Option<FuncId> {
         let fn = ClearOrCreateVarInitFunc(decl) ?? return None
         let def = chirTy.GetGlobalNominalCache(decl)
-        let members = def.GetDirectInstanceVars()
-        let byName = HashMap<String, MemberVarInfo>()
-        for (member in members) { byName[member.name] = member }
+        let members = DeclarationIds(types, types.ReadDefinition(def).members)
+        let byName = HashMap<String, Int64>()
+        for (i in 0..members.size) { byName[types.ReadString(types.ReadMember(members[i]).name)] = i }
         for (item in AstGetVarsInitializationOrderWithPositions(decl)) {
             let field = item.decl.getOrThrow()
-            if (ShouldTranslateMember(decl, field)) {
-                byName[field.identifier.Val()].initializerFunc = TranslateVarInit(field)
+            if (!ShouldTranslateMember(decl, field)) { continue }
+            let index = byName[field.identifier.Val()]
+            let old = members[index]
+            var member = types.ReadMember(old)
+            member.initializer = TranslateVarInit(field) ?? ARENA_INVALID_ID
+            members[index] = types.AddMember(member)
+            if (let Some(extra) <- arena.wireMetadata.members.get(old)) {
+                arena.wireMetadata.members[members[index]] = extra
             }
         }
-        def.SetDirectInstanceVars(members)
+        var row = types.ReadDefinition(def)
+        row.members = types.StoreDeclarationIds(members)
+        types.SetDefinition(def, row)
         return Some(fn)
     }
 
     private func Visit(structDecl: AstStructDecl): Unit {
-        let def = RequireStructDef(chirTy.GetGlobalNominalCache(structDecl))
+        let def = chirTy.GetGlobalNominalCache(structDecl)
         // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateStructDecl.cpp:21-22.
-        CreateAnnotationInfo(structDecl, def, Some(def))
-        if (let Some(astTy) <- structDecl.GetTy()) {
-            def.SetType(TranslatorAST.RequireStructType(chirTy.TranslateType(astTy)))
-        }
-        def.SetLinkTypeInfo(if (structDecl.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) {
+        SaveAnnotations(arena, arena.wireMetadata.defs, def, CreateAnnoFactoryFuncSig(structDecl, Some(def)))
+        SetDefinitionLinkage(def, if (structDecl.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) {
             BasicLinkage.INTERNAL
         } else {
             structDecl.linkage
@@ -343,24 +345,26 @@ class NominalDeclTranslator {
     }
 
     private func Visit(classDecl: AstClassDecl): Unit {
-        let def = RequireClassDef(chirTy.GetGlobalNominalCache(classDecl))
+        let def = chirTy.GetGlobalNominalCache(classDecl)
         TranslateClassLikeDecl(def, classDecl)
     }
 
     private func Visit(interfaceDecl: AstInterfaceDecl): Unit {
-        let def = RequireClassDef(chirTy.GetGlobalNominalCache(interfaceDecl))
-        def.EnableAttr(Attribute.ABSTRACT)
+        let def = chirTy.GetGlobalNominalCache(interfaceDecl)
+        var row = types.ReadDefinition(def)
+        row.attrBits |= ArenaAttr(Attribute.ABSTRACT)
+        types.SetDefinition(def, row)
         TranslateClassLikeDecl(def, interfaceDecl)
     }
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateEnumDecl.cpp:16-32.
-    private func SkipConstructorInSpecificMerging(enumDef: EnumDef, newCtor: AstDecl): Bool {
+    private func SkipConstructorInSpecificMerging(enumDef: DefId, newCtor: AstDecl): Bool {
         CJC_ASSERT(newCtor.astKind == ASTKind.VAR_DECL || newCtor.astKind == ASTKind.FUNC_DECL)
-        if (!enumDef.TestAttr(Attribute.DESERIALIZED)) {
+        if (!HasDefAttr(types.ReadDefinition(enumDef), Attribute.DESERIALIZED)) {
             return false
         }
-        for (ctor in enumDef.GetCtors()) {
-            if (ctor.mangledName == newCtor.mangledName) {
+        for (id in DeclarationIds(types, types.ReadDefinition(enumDef).constructors)) {
+            if (types.ReadString(types.ReadEnumConstructor(id).mangledName) == newCtor.mangledName) {
                 return true
             }
         }
@@ -368,13 +372,10 @@ class NominalDeclTranslator {
     }
 
     private func Visit(enumDecl: AstEnumDecl): Unit {
-        let def = RequireEnumDef(chirTy.GetGlobalNominalCache(enumDecl))
-        CreateAnnotationInfo(enumDecl, def, Some(def))
-        def.SetNonExhaustive(enumDecl.hasEllipsis)
-        if (let Some(astTy) <- enumDecl.GetTy()) {
-            def.SetType(RequireEnumType(chirTy.TranslateType(astTy)))
-        }
-        def.SetLinkTypeInfo(if (enumDecl.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) {
+        let def = chirTy.GetGlobalNominalCache(enumDecl)
+        SaveAnnotations(arena, arena.wireMetadata.defs, def, CreateAnnoFactoryFuncSig(enumDecl, Some(def)))
+        let constructors = ArrayList<UInt32>(DeclarationIds(types, types.ReadDefinition(def).constructors))
+        SetDefinitionLinkage(def, if (enumDecl.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) {
             BasicLinkage.INTERNAL
         } else {
             enumDecl.linkage
@@ -385,7 +386,7 @@ class NominalDeclTranslator {
             if (mergingSpecific && SkipConstructorInSpecificMerging(def, ctor)) {
                 continue
             }
-            let payloadTypes = ArrayList<Type>()
+            let payloadTypes = ArrayList<ChirTypeId>()
             if (let Some(funcCtor) <- (ctor as AstFuncDecl)) {
                 if (let Some(ctorTy) <- funcCtor.GetTy()) {
                     if (let Some(funcTy) <- (ctorTy as AstFuncTy)) {
@@ -395,16 +396,16 @@ class NominalDeclTranslator {
                     }
                 }
             }
-            var ctorFuncType: Option<FuncType> = None
-            if (let Some(customTy) <- def.GetType()) {
-                if (let Some(enumTy) <- (customTy as EnumType)) {
-                    ctorFuncType = Some(builder.context.GetFuncTy(payloadTypes, enumTy))
-                }
-            }
-            def.AddCtor(EnumCtorInfo(ctor.identifier.Val(), payloadTypes,
-                mangledName: ctor.mangledName, funcType: ctorFuncType,
-                annoInfo: CreateAnnoFactoryFuncSig(ctor, Some(def))))
+            var row = ArenaEnumConstructorSlot()
+            row.name = types.InternString(ctor.identifier.Val())
+            row.mangledName = types.InternString(ctor.mangledName)
+            row.payloadTypes = types.StoreDeclarationIds(payloadTypes.toArray())
+            row.signature = types.GetFuncTy(payloadTypes.toArray(), types.ReadDefinition(def).typeId)
+            constructors.add(types.AddEnumConstructor(row, CreateAnnoFactoryFuncSig(ctor, Some(def))))
         }
+        var enumRow = types.ReadDefinition(def)
+        enumRow.constructors = types.StoreDeclarationIds(constructors.toArray())
+        types.SetDefinition(def, enumRow)
         for (member in enumDecl.members) {
             if (!ShouldTranslateMember(enumDecl, member)) {
                 continue
@@ -414,16 +415,14 @@ class NominalDeclTranslator {
     }
 
     private func Visit(extendDecl: AstExtendDecl): Unit {
-        let def = RequireExtendDef(chirTy.GetGlobalNominalCache(extendDecl))
+        let def = chirTy.GetGlobalNominalCache(extendDecl)
         let extendedType = extendDecl.extendedType ??
             throw IllegalStateException("faithful AST2CHIR ExtendDecl has no extendedType")
         let translated = chirTy.TranslateType(extendedType)
-        let extendedTy = if (let Some(refTy) <- (translated as RefType)) {
-            refTy.GetBaseType()
-        } else {
-            translated
-        }
-        def.SetExtendedType(extendedTy)
+        var row = types.ReadDefinition(def)
+        row.extendedType = StripRef(types, translated)
+        row.typeId = row.extendedType
+        types.SetDefinition(def, row)
         for (member in extendDecl.members) {
             if (member.IsCommonMatchedWithSpecific()) {
                 continue
@@ -435,22 +434,19 @@ class NominalDeclTranslator {
             let genericDecl = extendDecl.GetGeneric().getOrThrow()
             for (genericTy in genericDecl.typeParameters) {
                 if (let Some(paramTy) <- genericTy.GetTy()) {
+                    chirTy.TranslateType(paramTy)
                     chirTy.FillGenericArgType((paramTy as AstGenericsTy).getOrThrow())
                 }
             }
         }
     }
 
-    private func TranslateClassLikeDecl(def: ClassDef, decl: AstClassLikeDecl): Unit {
+    private func TranslateClassLikeDecl(def: DefId, decl: AstClassLikeDecl): Unit {
         // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateClassDecl.cpp:48-52.
-        CreateAnnotationInfo(decl, def, Some(def))
-        if (let Some(astTy) <- decl.GetTy()) {
-            let classTy = UnwrapClassType(chirTy.TranslateType(astTy))
-            def.SetType(classTy)
-        }
+        SaveAnnotations(arena, arena.wireMetadata.defs, def, CreateAnnoFactoryFuncSig(decl, Some(def)))
         let isImportedInstantiated = decl.TestAttr(AstAttribute.IMPORTED) &&
             decl.TestAttr(AstAttribute.GENERIC_INSTANTIATED)
-        def.SetLinkTypeInfo(if (isImportedInstantiated) {
+        SetDefinitionLinkage(def, if (isImportedInstantiated) {
             BasicLinkage.INTERNAL
         } else {
             decl.linkage
@@ -499,50 +495,58 @@ class NominalDeclTranslator {
         return true
     }
 
-    private func SetClassSuperClass(def: ClassDef, decl: AstClassLikeDecl): Unit {
-        if (def.GetSuperClassTy().isSome()) {
+    private func SetClassSuperClass(def: DefId, decl: AstClassLikeDecl): Unit {
+        var row = types.ReadDefinition(def)
+        if (row.superClass != ARENA_INVALID_ID) {
             return
         }
         if (let Some(astTy) <- decl.GetTy()) {
             if (let Some(classTy) <- (astTy as AstClassTy)) {
                 if (let Some(superAstTy) <- classTy.GetSuperClassTy()) {
-                    def.SetSuperClassTy(UnwrapClassType(chirTy.TranslateType(superAstTy)))
+                    row.superClass = StripAllRefs(types, chirTy.TranslateType(superAstTy))
+                    types.SetDefinition(def, row)
                 }
             }
         }
     }
 
-    private func SetClassImplementedInterface(def: CustomTypeDef, decl: AstInheritableDecl): Unit {
+    private func SetClassImplementedInterface(def: DefId, decl: AstInheritableDecl): Unit {
+        var row = types.ReadDefinition(def)
+        let parents = ArrayList<ChirTypeId>(DeclarationIds(types, row.parents))
+        if (row.superClass != ARENA_INVALID_ID && !parents.contains(row.superClass)) { parents.add(row.superClass) }
         for (superInterfaceTy in decl.GetStableSuperInterfaceTys()) {
-            def.AddImplementedInterfaceTy(UnwrapClassType(chirTy.TranslateType(superInterfaceTy)))
+            let ty = StripAllRefs(types, chirTy.TranslateType(superInterfaceTy))
+            if (!parents.contains(ty)) { parents.add(ty) }
         }
+        row.parents = types.StoreDeclarationIds(parents.toArray())
+        types.SetDefinition(def, row)
     }
 
-    private func TranslateMemberDecl(def: CustomTypeDef, member: AstDecl): Unit {
+    private func TranslateMemberDecl(def: DefId, member: AstDecl): Unit {
         if (let Some(propDecl) <- (member as AstPropDecl)) {
             AddPropertyAccessors(def, propDecl)
         } else if (let Some(varDecl) <- (member as AstVarDecl)) {
             AddMemberVarDecl(def, varDecl)
         } else if (let Some(funcDecl) <- (member as AstFuncDecl)) {
-            if (let Some(extendDef) <- (def as ExtendDef)) {
-                AddExtendMethodAndDefaultParamMethods(extendDef, funcDecl)
-            } else if (let Some(classDef) <- (def as ClassDef)) {
-                TranslateClassLikeMemberFuncDecl(classDef, funcDecl)
+            if (types.ReadDefinition(def).kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_EXTEND))) {
+                AddExtendMethodAndDefaultParamMethods(def, funcDecl)
+            } else if (types.ReadDefinition(def).kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_CLASS))) {
+                TranslateClassLikeMemberFuncDecl(def, funcDecl)
             } else {
                 AddMemberMethodToCustomTypeDef(def, funcDecl)
             }
         }
     }
 
-    private func AddMethodIfPresent(def: CustomTypeDef, funcDecl: AstFuncDecl): Unit {
+    private func AddMethodIfPresent(def: DefId, funcDecl: AstFuncDecl): Unit {
         if (let Some(value) <- globalSymbolTable.TryGet(funcDecl)) {
-            if (let Some(fn) <- (value as Function)) {
-                def.AddMethod(fn)
+            if (let Some(fn) <- value.FunctionId()) {
+                driver.AddMethod(def, fn)
             }
         }
     }
 
-    private func AddDefaultParamMethods(def: CustomTypeDef, funcDecl: AstFuncDecl): Unit {
+    private func AddDefaultParamMethods(def: DefId, funcDecl: AstFuncDecl): Unit {
         let body = match (funcDecl.funcBody) {
             case Some(value2) => value2
             case None => return
@@ -553,15 +557,15 @@ class NominalDeclTranslator {
         for (param in body.paramLists[0].params) {
             if (let Some(desugarDecl) <- param.desugarDecl) {
                 if (let Some(value) <- globalSymbolTable.TryGet(desugarDecl)) {
-                    if (let Some(fn) <- (value as Function)) {
-                        def.AddMethod(fn)
+                    if (let Some(fn) <- value.FunctionId()) {
+                        driver.AddMethod(def, fn)
                     }
                 }
             }
         }
     }
 
-    private func AddMemberMethodToCustomTypeDef(def: CustomTypeDef, funcDecl: AstFuncDecl): Unit {
+    private func AddMemberMethodToCustomTypeDef(def: DefId, funcDecl: AstFuncDecl): Unit {
         if (TranslatorAST.IsStaticInit(funcDecl)) {
             return
         }
@@ -573,19 +577,19 @@ class NominalDeclTranslator {
         CreateAnnoFactoryFuncsForFuncDecl(funcDecl, Some(def))
     }
 
-    private func TranslateClassLikeMemberFuncDecl(classDef: ClassDef, funcDecl: AstFuncDecl): Unit {
+    private func TranslateClassLikeMemberFuncDecl(classDef: DefId, funcDecl: AstFuncDecl): Unit {
         if (SkipMemberFuncInSpecificMerging(classDef, funcDecl)) {
             return
         }
         AddMemberMethodToCustomTypeDef(classDef, funcDecl)
     }
 
-    private func SkipMemberFuncInSpecificMerging(classDef: ClassDef, funcDecl: AstFuncDecl): Bool {
-        if (!opts.IsCompilingCJMPSpecific() || !classDef.TestAttr(Attribute.DESERIALIZED)) {
+    private func SkipMemberFuncInSpecificMerging(classDef: DefId, funcDecl: AstFuncDecl): Bool {
+        if (!opts.IsCompilingCJMPSpecific() || !HasDefAttr(types.ReadDefinition(classDef), Attribute.DESERIALIZED)) {
             return false
         }
-        for (method in classDef.GetMethods()) {
-            if (method.GetIdentifierWithoutPrefix() == funcDecl.mangledName) {
+        for (method in DeclarationIds(types, types.ReadDefinition(classDef).methods)) {
+            if (ArenaSymbolName(types, types.ReadFunction(method).name) == funcDecl.mangledName) {
                 if (let Some(instFuncs) <- genericFuncMap.Get(funcDecl)) {
                     AddMemberFunctionGenericInstantiations(classDef, instFuncs, funcDecl)
                 }
@@ -595,7 +599,7 @@ class NominalDeclTranslator {
         return false
     }
 
-    private func AddMemberFunctionGenericInstantiations(def: CustomTypeDef, instFuncs: ArrayList<AstFuncDecl>,
+    private func AddMemberFunctionGenericInstantiations(def: DefId, instFuncs: ArrayList<AstFuncDecl>,
         originalDecl: AstFuncDecl): Unit {
         let originalOuterDecl = originalDecl.outerDecl.getOrThrow()
         for (instFunc in instFuncs) {
@@ -605,7 +609,7 @@ class NominalDeclTranslator {
         }
     }
 
-    private func AddExtendMethodAndDefaultParamMethods(def: ExtendDef, funcDecl: AstFuncDecl): Unit {
+    private func AddExtendMethodAndDefaultParamMethods(def: DefId, funcDecl: AstFuncDecl): Unit {
         AddMethodIfPresent(def, funcDecl)
         let body = match (funcDecl.funcBody) {
             case Some(value) => value
@@ -626,7 +630,7 @@ class NominalDeclTranslator {
         CreateAnnoFactoryFuncsForFuncDecl(funcDecl, Some(def))
     }
 
-    private func AddExtendGenericFuncInstantiations(def: ExtendDef, genericFunc: AstFuncDecl,
+    private func AddExtendGenericFuncInstantiations(def: DefId, genericFunc: AstFuncDecl,
         originalDecl: AstFuncDecl): Unit {
         let originalOuterDecl = originalDecl.outerDecl.getOrThrow()
         if (let Some(instFuncs) <- genericFuncMap.Get(genericFunc)) {
@@ -637,13 +641,13 @@ class NominalDeclTranslator {
         }
     }
 
-    private func AddPropertyAccessors(def: CustomTypeDef, propDecl: AstPropDecl): Unit {
-        if (let Some(classDef) <- (def as ClassDef)) {
+    private func AddPropertyAccessors(def: DefId, propDecl: AstPropDecl): Unit {
+        if (types.ReadDefinition(def).kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_CLASS))) {
             for (getter in propDecl.getters) {
-                TranslateClassLikeMemberFuncDecl(classDef, getter)
+                TranslateClassLikeMemberFuncDecl(def, getter)
             }
             for (setter in propDecl.setters) {
-                TranslateClassLikeMemberFuncDecl(classDef, setter)
+                TranslateClassLikeMemberFuncDecl(def, setter)
             }
         } else {
             for (getter in propDecl.getters) {
@@ -657,37 +661,46 @@ class NominalDeclTranslator {
         }
     }
 
-    private func AddMemberVarDecl(def: CustomTypeDef, decl: AstVarDecl): Unit {
-        if (decl.TestAttr(AstAttribute.SPECIFIC) && !def.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
-            return
-        }
+    private func AddMemberVarDecl(def: DefId, decl: AstVarDecl): Unit {
+        var row = types.ReadDefinition(def)
+        if (decl.TestAttr(AstAttribute.SPECIFIC) && !HasDefAttr(row, Attribute.GENERIC_INSTANTIATED)) { return }
         if (decl.TestAttr(AstAttribute.STATIC)) {
-            let globalVar = (globalSymbolTable.Get(decl) as GlobalVar).getOrThrow()
-            def.AddStaticMemberVar(globalVar)
+            let id = globalSymbolTable.Get(decl).GlobalIdOf().getOrThrow()
+            var global = types.ReadGlobal(id)
+            global.owner = def
+            types.SetGlobal(id, global)
+            row.staticMembers = types.StoreDeclarationIds(DeclarationIds(types, row.staticMembers).concat([id]))
+            types.SetDefinition(def, row)
             if (!decl.TestAttr(AstAttribute.IMPORTED) || isSourceImport(decl)) {
-                CreateAnnotationInfo(decl, globalVar, Some(def))
+                SaveAnnotations(arena, arena.wireMetadata.globals, id, CreateAnnoFactoryFuncSig(decl, Some(def)))
             }
             return
         }
-        let memberTy = chirTy.TranslateType(decl)
-        let memberInfo = MemberVarInfo(decl.identifier.Val(), memberTy, isStatic: false,
-            isReadOnly: decl.IsConst(), rawMangledName: decl.rawMangleName)
-        memberInfo.attributeInfo = BuildVarDeclAttr(decl)
-        memberInfo.loc = TranslateLocation(decl)
-        memberInfo.annoInfo = CreateAnnoFactoryFuncSig(decl, Some(def))
-        memberInfo.outerDef = Some(def)
-        let memberVars = def.GetDirectInstanceVars()
-        var index: Int64 = 0
-        while (index < memberVars.size) {
-            if (memberVars[index].TestAttr(Attribute.DESERIALIZED) &&
-                memberVars[index].name == decl.identifier.Val()) {
-                memberVars[index] = memberInfo
-                def.SetDirectInstanceVars(memberVars)
-                return
+        var member = ArenaMemberSlot()
+        let attrs = BuildVarDeclAttr(decl).GetBits()
+        member.typeId = chirTy.TranslateType(decl)
+        member.attrBits = attrs.GetRawAttrs()
+        member.attrHigh = attrs.GetHiAttrs()
+        member.name = types.InternString(decl.identifier.Val())
+        member.linkageName = types.InternString(decl.rawMangleName)
+        member.owner = def
+        let id = types.AddMember(member)
+        let members = DeclarationIds(types, row.members)
+        var replaced = false
+        for (i in 0..members.size) {
+            let old = types.ReadMember(members[i])
+            if (ArenaOptAttr(old.attrBits, old.attrHigh, Attribute.DESERIALIZED) && old.name == member.name) {
+                members[i] = id
+                replaced = true
+                break
             }
-            index++
         }
-        def.AddInstanceVar(memberInfo)
+        row.members = types.StoreDeclarationIds(if (replaced) { members } else { members.concat([id]) })
+        types.SetDefinition(def, row)
+        var extra = WireDeclExtra()
+        extra.loc = types.EncodeFunctionLocation(TranslateLocation(decl))
+        arena.wireMetadata.members[id] = extra
+        SaveAnnotations(arena, arena.wireMetadata.members, id, CreateAnnoFactoryFuncSig(decl, Some(def)))
     }
 
     public func TranslateLocation(node: AstNode): DebugLocation {
@@ -698,49 +711,18 @@ class NominalDeclTranslator {
             case AstPositionStatus.IGNORE => return TranslateFileLocation(beginPos.fileID)
             case _ => ()
         }
-        var loc = TranslateLocationWithoutScope(builder.context, beginPos, endPos)
+        var loc = TranslateLocationWithoutScope(types, beginPos, endPos)
         loc.SetScopeInfo(ArrayList<Int64>([0]))
         return loc
     }
 
     public func TranslateFileLocation(fileID: UInt64): DebugLocation {
         let fileId = UInt32(fileID)
-        return DebugLocation(builder.context.GetSourceFileName(fileId), fileId, Position(), Position())
+        return DebugLocation(types.GetSourceFileName(fileId), fileId, Position(), Position())
     }
 
-    private func UnwrapClassType(ty: Type): ClassType {
-        if (let Some(refTy) <- (ty as RefType)) {
-            if (let Some(classTy) <- (refTy.GetBaseType() as ClassType)) {
-                return classTy
-            }
-        }
-        if (let Some(classTy) <- (ty as ClassType)) {
-            return classTy
-        }
-        throw IllegalStateException("faithful AST2CHIR expected class type, got ${ty.ToString()}")
-    }
     private func RequireAstTy(node: AstNode): AstTy {
         return node.GetTy() ??
             throw IllegalStateException("faithful AST2CHIR requires Sema type for ${ASTKindName(node.astKind)}")
     }
-    private func RequireStructDef(def: CustomTypeDef): StructDef {
-        return (def as StructDef) ?? throw IllegalStateException("faithful AST2CHIR expected StructDef")
-    }
-
-    private func RequireClassDef(def: CustomTypeDef): ClassDef {
-        return (def as ClassDef) ?? throw IllegalStateException("faithful AST2CHIR expected ClassDef")
-    }
-
-    private func RequireEnumDef(def: CustomTypeDef): EnumDef {
-        return (def as EnumDef) ?? throw IllegalStateException("faithful AST2CHIR expected EnumDef")
-    }
-
-    private func RequireExtendDef(def: CustomTypeDef): ExtendDef {
-        return (def as ExtendDef) ?? throw IllegalStateException("faithful AST2CHIR expected ExtendDef")
-    }
-
-    private func RequireEnumType(ty: Type): EnumType {
-        return (ty as EnumType) ?? throw IllegalStateException("faithful AST2CHIR expected EnumType")
-    }
-
 }

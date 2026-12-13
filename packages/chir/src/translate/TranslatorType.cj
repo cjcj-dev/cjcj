@@ -26,11 +26,11 @@ extend Translator {
         return value
     }
 
-    internal func TranslateType(ty: AstTy): Type { chirTy.TranslateType(ResolveType(ty)) }
+    internal func TranslateType(ty: AstTy): ChirTypeId { chirTy.TranslateType(ResolveType(ty)) }
 
-    internal func TranslateType(ty: AstTy, mode: ASTMode): Type { chirTy.TranslateType(ResolveType(ty), mode) }
+    internal func TranslateType(ty: AstTy, mode: ASTMode): ChirTypeId { chirTy.TranslateType(ResolveType(ty), mode) }
 
-    internal func TranslateType(node: AstNode): Type {
+    internal func TranslateType(node: AstNode): ChirTypeId {
         chirTy.TranslateResolvedType(node, RequireAstTy(node))
     }
 
@@ -60,8 +60,8 @@ extend Translator {
         return typeCast
     }
 
-    internal func TranslateFuncInstArgs(expr: AstCallExpr, calleeDecl: AstFuncDecl): ArrayList<Type> {
-        let out = ArrayList<Type>()
+    internal func TranslateFuncInstArgs(expr: AstCallExpr, calleeDecl: AstFuncDecl): ArrayList<ChirTypeId> {
+        let out = ArrayList<ChirTypeId>()
         if (calleeDecl.TestAttr(AstAttribute.CONSTRUCTOR)) {
             return out
         }
@@ -75,26 +75,26 @@ extend Translator {
         if (out.isEmpty() && calleeDecl.TestAttr(AstAttribute.GENERIC)) {
             // Sema can leave instTys empty for an inferred variadic call while
             // retaining the instantiated signature on the call base.
-            let declared = TranslatorAST.RequireFuncType(TranslateType(calleeDecl))
-            let instantiated = TranslatorAST.RequireFuncType(TranslateType(TranslatorAST.CallBaseFuncTy(expr, calleeDecl)))
-            let (matched, mapping) = declared.CalculateGenericTyMapping(instantiated)
+            let declared = TranslatorAST.RequireFuncType(pool, TranslateType(calleeDecl))
+            let instantiated = TranslatorAST.RequireFuncType(pool, TranslateType(TranslatorAST.CallBaseFuncTy(expr, calleeDecl)))
+            let mapping = HashMap<ChirTypeId, ChirTypeId>()
+            let matched = ArenaOptBind(pool, declared, instantiated, mapping)
             if (matched) {
                 for (param in TranslateFuncGenericParams(calleeDecl)) {
-                    out.add(mapping.get(param) ?? return ArrayList<Type>())
+                    out.add(mapping.get(param) ?? return ArrayList<ChirTypeId>())
                 }
             }
         }
         return out
     }
 
-    internal func TranslateFuncGenericParams(calleeDecl: AstFuncDecl): ArrayList<GenericType> {
-        let out = ArrayList<GenericType>()
+    internal func TranslateFuncGenericParams(calleeDecl: AstFuncDecl): ArrayList<ChirTypeId> {
+        let out = ArrayList<ChirTypeId>()
         if (let Some(generic) <- calleeDecl.GetGeneric()) {
             for (param in generic.typeParameters) {
                 if (let Some(paramTy) <- param.GetTy()) {
-                    if (let Some(genericTy) <- (TranslateType(paramTy) as GenericType)) {
-                        out.add(genericTy)
-                    }
+                    let genericTy = TranslateType(paramTy)
+                    if (IsGeneric(pool, genericTy)) { out.add(genericTy) }
                 }
             }
         }
@@ -104,9 +104,8 @@ extend Translator {
                     if (let Some(generic) <- enumDecl.generic) {
                         for (param in generic.typeParameters) {
                             if (let Some(paramTy) <- param.GetTy()) {
-                                if (let Some(genericTy) <- (TranslateType(paramTy) as GenericType)) {
-                                    out.add(genericTy)
-                                }
+                                let genericTy = TranslateType(paramTy)
+                                if (IsGeneric(pool, genericTy)) { out.add(genericTy) }
                             }
                         }
                     }
@@ -116,97 +115,49 @@ extend Translator {
         return out
     }
 
-    internal func SubstituteGenericType(ty: Type, genericParams: ArrayList<GenericType>,
-        replacements: ArrayList<Type>): Type {
+    internal func SubstituteGenericType(ty: ChirTypeId, genericParams: ArrayList<ChirTypeId>,
+        replacements: ArrayList<ChirTypeId>): ChirTypeId {
         if (genericParams.isEmpty() || replacements.isEmpty()) {
             return ty
         }
-        if (let Some(genericTy) <- (ty as GenericType)) {
-            if (let Some(replacement) <- TranslatorAST.FindGenericReplacement(genericTy, genericParams, replacements)) {
-                return replacement
-            }
-            return ty
+        let bindings = HashMap<ChirTypeId, ChirTypeId>()
+        for (i in 0..min(genericParams.size, replacements.size)) {
+            bindings[genericParams[i]] = replacements[i]
         }
-        if (let Some(refTy) <- (ty as RefType)) {
-            return builder.context.GetRefTy(SubstituteGenericType(refTy.GetBaseType(), genericParams, replacements))
-        }
-        if (let Some(rawArrayTy) <- (ty as RawArrayType)) {
-            return builder.context.GetRawArrayTy(SubstituteGenericType(rawArrayTy.GetElementType(), genericParams, replacements),
-                dims: rawArrayTy.GetDims())
-        }
-        if (let Some(varrayTy) <- (ty as VArrayType)) {
-            return builder.context.GetVArrayTy(SubstituteGenericType(varrayTy.GetElementType(), genericParams, replacements),
-                varrayTy.size)
-        }
-        if (let Some(pointerTy) <- (ty as CPointerType)) {
-            return builder.context.GetCPointerTy(SubstituteGenericType(pointerTy.GetElementType(), genericParams, replacements))
-        }
-        if (let Some(boxTy) <- (ty as BoxType)) {
-            return builder.context.GetBoxTy(SubstituteGenericType(boxTy.GetBaseType(), genericParams, replacements))
-        }
-        if (let Some(tupleTy) <- (ty as TupleType)) {
-            return builder.context.GetTupleTy(SubstituteGenericTypeArgs(tupleTy.GetTypeArgs(), genericParams, replacements))
-        }
-        if (let Some(funcTy) <- (ty as FuncType)) {
-            let params = SubstituteGenericTypeArgs(funcTy.GetParamTypes(), genericParams, replacements)
-            let retTy = SubstituteGenericType(funcTy.GetReturnType(), genericParams, replacements)
-            return builder.context.GetFuncTy(params, retTy, hasVarLenParam: funcTy.HasVarArg(), isCFunc: funcTy.IsCFunc())
-        }
-        if (let Some(structTy) <- (ty as StructType)) {
-            return builder.context.GetStructTy(structTy.GetStructDef(),
-                SubstituteGenericTypeArgs(structTy.GetGenericArgs(), genericParams, replacements))
-        }
-        if (let Some(classTy) <- (ty as ClassType)) {
-            return builder.context.GetClassTy(classTy.GetClassDef(),
-                SubstituteGenericTypeArgs(classTy.GetGenericArgs(), genericParams, replacements))
-        }
-        if (let Some(enumTy) <- (ty as EnumType)) {
-            return builder.context.GetEnumTy(enumTy.GetEnumDef(),
-                SubstituteGenericTypeArgs(enumTy.GetGenericArgs(), genericParams, replacements))
-        }
-        return ty
+        return ArenaOptSubstitute(pool, ty, bindings)
     }
 
-    private func SubstituteGenericTypeArgs(args: ArrayList<Type>, genericParams: ArrayList<GenericType>,
-        replacements: ArrayList<Type>): ArrayList<Type> {
-        let out = ArrayList<Type>()
-        for (arg in args) {
-            out.add(SubstituteGenericType(arg, genericParams, replacements))
-        }
-        return out
-    }
-
-    internal func RequireRefBaseType(value: IrVal): Type {
+    internal func RequireRefBaseType(value: IrVal): ChirTypeId {
         let ty = value.ty
-        if (let Some(refTy) <- (ty as RefType)) {
-            return refTy.GetBaseType()
+        if (IsRef(pool, ty)) {
+            return StripRef(pool, ty)
         }
-        throw IllegalStateException("faithful AST2CHIR expected ref left value, got ${ty.ToString()}")
+        throw IllegalStateException("faithful AST2CHIR expected ref left value, got ${ArenaTypeName(pool, ty)}")
     }
 
-    internal func CastValueIfNeeded(value: IrVal, expectedTy: Type): IrVal {
+    internal func CastValueIfNeeded(value: IrVal, expectedTy: ChirTypeId): IrVal {
         let valueTy = value.ty
-        if (valueTy.IsEqual(expectedTy)) {
+        if (ArenaOptSameType(pool, valueTy, expectedTy)) {
             return value
         }
         return emit.CreateClassStaticCast(expectedTy, value, CurrentBlock())
     }
 
-    internal func CoerceValueForExpectedType(value: IrVal, expectedTy: Type): IrVal {
+    internal func CoerceValueForExpectedType(value: IrVal, expectedTy: ChirTypeId): IrVal {
         let valueTy = value.ty
-        if (valueTy.IsEqual(expectedTy)) {
+        if (ArenaOptSameType(pool, valueTy, expectedTy)) {
             return value
         }
-        if (expectedTy.IsGenericRelated() && !valueTy.IsGenericRelated()) {
+        if (IsGenericRelated(pool, expectedTy) && !IsGenericRelated(pool, valueTy)) {
             return emit.CreateCastToGeneric(expectedTy, value, CurrentBlock())
         }
-        if (let Some(refTy) <- (valueTy as RefType)) {
-            if (refTy.GetBaseType().IsEqual(expectedTy)) {
+        if (IsRef(pool, valueTy)) {
+            if (ArenaOptSameType(pool, StripRef(pool, valueTy), expectedTy)) {
                 return Load(expectedTy, value, CurrentBlock())
             }
         }
-        if (let Some(expectedRefTy) <- (expectedTy as RefType)) {
-            if (valueTy.IsEqual(expectedRefTy.GetBaseType())) {
+        if (IsRef(pool, expectedTy)) {
+            if (ArenaOptSameType(pool, valueTy, StripRef(pool, expectedTy))) {
                 let slot = emit.CreateAllocate(expectedTy, valueTy, CurrentBlock())
                 emit.CreateStore(value, slot, CurrentBlock())
                 return slot
@@ -215,7 +166,7 @@ extend Translator {
         return emit.CreateClassStaticCast(expectedTy, value, CurrentBlock())
     }
 
-    internal func TypeCastOrBoxIfNeeded(value: IrVal, expectedTy: Type, loc: DebugLocation,
+    internal func TypeCastOrBoxIfNeeded(value: IrVal, expectedTy: ChirTypeId, loc: DebugLocation,
         needCheck!: Bool = true): IrVal {
         return emit.CastOrBox(value, expectedTy, CurrentBlock(), loc, needCheck: needCheck)
     }

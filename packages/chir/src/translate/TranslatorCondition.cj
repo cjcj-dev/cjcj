@@ -261,7 +261,7 @@ extend Translator {
             "if-let initializer")) as AstEnumTy)) {
             GetSelectorType(enumTy)
         } else {
-            builder.context.GetUInt64Ty()
+            pool.GetUInt64Ty()
         }
         let castedValue = TypeCastOrBoxIfNeeded(value, targetType, DebugLocation())
         let term = emit.CreateMultiBranch(castedValue, realDefaultBlock, indexes.toArray(), blocks.toArray(), baseBlock.getOrThrow())
@@ -363,8 +363,8 @@ extend Translator {
     internal func Translate(expr: AstIfExpr, impl: ArenaTranslateIfExpr): Option<IrVal> {
         let ifType = TranslateType(expr)
         let forceGenerateUnit = opts.enableCompileDebug && IsEmptyIf(expr)
-        if ((!HasTypeOfNothing(expr) && !ifType.IsUnit()) || forceGenerateUnit) {
-            let allocate = emit.CreateAllocate(builder.context.GetRefTy(ifType), ifType, CurrentBlock())
+        if ((!HasTypeOfNothing(expr) && !IsUnit(pool, ifType)) || forceGenerateUnit) {
+            let allocate = emit.CreateAllocate(pool.GetRefTy(ifType), ifType, CurrentBlock())
             SetExpressionLocation(allocate, TranslateLocation(expr))
             impl.retVal = Some(allocate)
         }
@@ -514,7 +514,7 @@ extend Translator {
             currentBlock = conditionBlock
             let condition = TranslateExprArg(TranslatorAST.RequireExpr(expr.condExpr, "do-while condition"))
             let conditionType = condition.ty
-            CJC_ASSERT(conditionType.IsBoolean() || conditionType.IsNothing() || conditionType.IsGeneric())
+            CJC_ASSERT(IsBoolean(pool, conditionType) || IsNothing(pool, conditionType) || IsGeneric(pool, conditionType))
             let newConditionBlock = CurrentBlock()
             emit.CreateGoTo(trueBlock, backupBlock)
             let branch = emit.CreateBranch(condition, trueBlock, endBlock, newConditionBlock)
@@ -527,8 +527,8 @@ extend Translator {
 
     internal func TransShortCircuitAnd(leftValue: IrVal, rightExpr: AstExpr, loc: DebugLocation,
         isImplicitAdd: Bool): Option<IrVal> {
-        let boolTy = builder.context.GetBoolTy()
-        let allocate = emit.CreateAllocate(builder.context.GetRefTy(boolTy), boolTy, CurrentBlock())
+        let boolTy = pool.GetBoolTy()
+        let allocate = emit.CreateAllocate(pool.GetRefTy(boolTy), boolTy, CurrentBlock())
         SetExpressionLocation(allocate, loc)
         let resultLoc = allocate
         let parentGroup = emit.body.ReadBlock(CurrentBlock()).group
@@ -536,7 +536,7 @@ extend Translator {
         let elseBlock = emit.CreateBlock(parentGroup)
         let endBlock = emit.CreateBlock(parentGroup)
         let leftType = leftValue.ty
-        CJC_ASSERT(leftType.IsBoolean() || leftType.IsNothing() || leftType.IsGeneric())
+        CJC_ASSERT(IsBoolean(pool, leftType) || IsNothing(pool, leftType) || IsGeneric(pool, leftType))
         let rightLoc = TranslateLocation(rightExpr)
         CreateWrappedBranch(SourceExpr.BINARY, loc, leftValue, thenBlock, elseBlock, CurrentBlock())
 
@@ -545,15 +545,15 @@ extend Translator {
             SetBlockLocation(CurrentBlock(), rightLoc)
         }
         TranslateSubExprToLoc(rightExpr, Some(resultLoc), rightLoc)
-        let createdGoTo4292 = emit.CreateGoTo(endBlock, CurrentBlock())
-        SetExpressionLocation(createdGoTo4292, loc)
+        let thenJump = emit.CreateGoTo(endBlock, CurrentBlock())
+        SetExpressionLocation(thenJump, loc)
 
         currentBlock = elseBlock
-        let constantFalse = emit.CreateConstant(boolTy, BoolLiteral(false), CurrentBlock())
+        let constantFalse = emit.CreateBoolConstant(boolTy, false, CurrentBlock())
         SetExpressionLocation(constantFalse, loc)
         CreateAndAppendWrappedStore(constantFalse, resultLoc, CurrentBlock(), loc)
-        let createdGoTo4298 = emit.CreateGoTo(endBlock, CurrentBlock())
-        SetExpressionLocation(createdGoTo4298, loc)
+        let elseJump = emit.CreateGoTo(endBlock, CurrentBlock())
+        SetExpressionLocation(elseJump, loc)
 
         currentBlock = endBlock
         let load = Load(boolTy, resultLoc, CurrentBlock())
@@ -563,8 +563,8 @@ extend Translator {
 
     internal func TransShortCircuitOr(leftValue: IrVal, rightExpr: AstExpr, loc: DebugLocation,
         isImplicitAdd: Bool): Option<IrVal> {
-        let boolTy = builder.context.GetBoolTy()
-        let allocate = emit.CreateAllocate(builder.context.GetRefTy(boolTy), boolTy, CurrentBlock())
+        let boolTy = pool.GetBoolTy()
+        let allocate = emit.CreateAllocate(pool.GetRefTy(boolTy), boolTy, CurrentBlock())
         SetExpressionLocation(allocate, loc)
         let resultLoc = allocate
         let parentGroup = emit.body.ReadBlock(CurrentBlock()).group
@@ -572,25 +572,24 @@ extend Translator {
         let elseBlock = emit.CreateBlock(parentGroup)
         let endBlock = emit.CreateBlock(parentGroup)
         let leftType = leftValue.ty
-        CJC_ASSERT(leftType.IsBoolean() || leftType.IsNothing() || leftType.IsGeneric())
+        CJC_ASSERT(IsBoolean(pool, leftType) || IsNothing(pool, leftType) || IsGeneric(pool, leftType))
         let rightLoc = TranslateLocation(rightExpr)
         CreateWrappedBranch(SourceExpr.BINARY, loc, leftValue, thenBlock, elseBlock, CurrentBlock())
 
         currentBlock = thenBlock
-        let createdConstant4323 = emit.CreateConstant(boolTy, BoolLiteral(true), CurrentBlock())
-        SetExpressionLocation(createdConstant4323, loc)
-        let constantTrue = createdConstant4323
+        let constantTrue = emit.CreateBoolConstant(boolTy, true, CurrentBlock())
+        SetExpressionLocation(constantTrue, loc)
         CreateAndAppendWrappedStore(constantTrue, resultLoc, CurrentBlock(), loc)
-        let createdGoTo4325 = emit.CreateGoTo(endBlock, CurrentBlock())
-        SetExpressionLocation(createdGoTo4325, loc)
+        let trueJump = emit.CreateGoTo(endBlock, CurrentBlock())
+        SetExpressionLocation(trueJump, loc)
 
         currentBlock = elseBlock
         if (!isImplicitAdd) {
             SetBlockLocation(CurrentBlock(), rightLoc)
         }
         TranslateSubExprToLoc(rightExpr, Some(resultLoc), rightLoc)
-        let createdGoTo4332 = emit.CreateGoTo(endBlock, CurrentBlock())
-        SetExpressionLocation(createdGoTo4332, rightLoc)
+        let rightJump = emit.CreateGoTo(endBlock, CurrentBlock())
+        SetExpressionLocation(rightJump, rightLoc)
 
         currentBlock = endBlock
         let load = Load(boolTy, resultLoc, CurrentBlock())

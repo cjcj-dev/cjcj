@@ -4,7 +4,7 @@ import cjcj::chir.*
 import cjcj::chir.ser.ChirArenaDeserializer
 import cjcj::ast.IsExternalForeign
 
-import cjcj::basic.Linkage as BasicLinkage
+import cjcj::basic.{Linkage as BasicLinkage, LinkageToInt as BasicLinkageIndex}
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
@@ -831,8 +831,17 @@ protected func VerifyArenaASTTerminators(body: ChirFuncArena): Unit {
 // Declaration ordering, global initialization and incremental inputs follow
 // FaithfulAST2CHIR. Body publication is independent of the declaration graph.
 public class ArenaAST2CHIR {
-    let builder: CHIRBuilder
-    let chirType: CHIRType
+    private let localSlots: Bool
+    private var published = false
+    private var output: Option<ChirArenaPackage> = None
+    private var typeCache: Option<ArenaCHIRType> = None
+    prop arena: ChirArenaPackage { get() { output.getOrThrow() } }
+    prop types: ChirTypeArena { get() { arena.typeArena } }
+    prop chirType: ArenaCHIRType { get() { typeCache.getOrThrow() } }
+    private let importedSignatures = HashMap<UInt64, HashMap<ChirTypeId, FuncId>>()
+    let functionNames = HashMap<String, FuncId>()
+    let globalNames = HashMap<String, GlobalId>()
+    let paramAnnotations = ArrayList<(FuncId, UInt32, AnnoInfo)>()
     private let sourceManager: BasicSourceManager
     private let importedPackages: ArrayList<AstPackage>
     private let directImportedPackages: ArrayList<AstPackage>
@@ -849,7 +858,6 @@ public class ArenaAST2CHIR {
     private let diag: Option<BasicDiagnosticEngine>
     private prop declarations: DeclTranslator { get() { DeclTranslator(this) } }
     private var buildStarted = false
-    private var outputPackage: Option<Package> = None
     private var failure: Bool = false
     private var failureReason: String = ""
     private var directTranslatedCount: Int64 = 0
@@ -858,8 +866,9 @@ public class ArenaAST2CHIR {
     private var mono: Option<ArenaMonoFunctions> = None
 
     let globalCache: FaithfulAST2CHIRNodeMap = FaithfulAST2CHIRNodeMap()
-    private let deserializedDefs: HashMap<String, CustomTypeDef> = HashMap<String, CustomTypeDef>()
-    private let deserializedVals: HashMap<String, Value> = HashMap<String, Value>()
+    let deserializedDefs = HashMap<String, DefId>()
+    let deserializedFuncs = HashMap<String, FuncId>()
+    let deserializedGlobals = HashMap<String, GlobalId>()
     private let noNeedToTranslateDecls: HashSet<AstDecl> = HashSet<AstDecl>()
     private let allTopLevelNodes: ArrayList<AstDecl> = ArrayList<AstDecl>()
     private let allTopLevelNodeSet: ArenaInitDeclSet = ArenaInitDeclSet()
@@ -890,20 +899,20 @@ public class ArenaAST2CHIR {
     let localConstFuncs: ElementList = ElementList()
     private var funcsAndVarsDepMap: ArenaDeclDepMap = ArenaDeclDepMap()
     private var localConstVarsDepMap: ArenaDeclDepMap = ArenaDeclDepMap()
-    private let initializerSteps = HashMap<Int64, ArrayList<(Translator) -> Unit>>()
-    private let initializerOrder = ArrayList<Function>()
-    private let memberInitializers = ArrayList<(AstDecl, Function)>()
+    private let initializerSteps = HashMap<FuncId, ArrayList<(Translator) -> Unit>>()
+    private let initializerOrder = ArrayList<FuncId>()
+    private let memberInitializers = ArrayList<(AstDecl, FuncId)>()
     private var commonInput: Option<ChirArenaPackage> = None
-    private let initializerBodies = ArrayList<(AstDecl, Function)>()
-    private let initFuncsForConstVar: ArrayList<Function> = ArrayList<Function>()
-    private let initFuncsForAnnoFactory: ArrayList<Function> = ArrayList<Function>()
-    private let annoFactoryFuncs: ArrayList<(AstDecl, Function)> = ArrayList<(AstDecl, Function)>()
-    private let annotationTargets = ArrayList<(GlobalVar, AstExpr)>()
-    let classDeclWithAnnotation: ArrayList<(AstClassDecl, ClassDef)> = ArrayList<(AstClassDecl, ClassDef)>()
+    private let initializerBodies = ArrayList<(AstDecl, FuncId)>()
+    private let initFuncsForConstVar: ArrayList<FuncId> = ArrayList<FuncId>()
+    private let initFuncsForAnnoFactory: ArrayList<FuncId> = ArrayList<FuncId>()
+    private let annoFactoryFuncs: ArrayList<(AstDecl, FuncId)> = ArrayList<(AstDecl, FuncId)>()
+    private let annotationTargets = ArrayList<(GlobalId, AstExpr)>()
+    let classDeclWithAnnotation: ArrayList<(AstClassDecl, DefId)> = ArrayList<(AstClassDecl, DefId)>()
     private let isComputingAnnos: Bool
     private let captureWire: Bool
 
-    public init(builder: CHIRBuilder, chirType: CHIRType, sourceManager: BasicSourceManager,
+    public init(sourceManager: BasicSourceManager, localSlots!: Bool = false,
         importedPkgs!: ArrayList<AstPackage> = ArrayList<AstPackage>(),
         directImportedPkgs!: ArrayList<AstPackage> = ArrayList<AstPackage>(),
         clonedDecls!: ArrayList<AstDecl> = ArrayList<AstDecl>(),
@@ -916,8 +925,7 @@ public class ArenaAST2CHIR {
         captureWire!: Bool = true, monoTypeManager!: Option<TypeManager> = None) {
         this.captureWire = captureWire
         this.monoTypeManager = monoTypeManager
-        this.builder = builder
-        this.chirType = chirType
+        this.localSlots = localSlots
         this.sourceManager = sourceManager
         this.importedPackages = importedPkgs
         this.directImportedPackages = directImportedPkgs
@@ -934,7 +942,6 @@ public class ArenaAST2CHIR {
         this.isComputingAnnos = isComputingAnnos
     }
 
-    // GetPackage() retains the declaration graph after arena bodies are installed.
     public func BuildArenaPackage(node: AstPackage, workers!: Int64 = 1): ChirArenaPackage {
         return BuildArenaPackageWithStats(node, workers: workers).arena
     }
@@ -943,19 +950,22 @@ public class ArenaAST2CHIR {
         ArenaRequire(workers >= 1, "arena AST lowering needs at least one worker")
         ArenaRequire(!buildStarted, "arena AST lowering already started")
         buildStarted = true
-        if (!opts.IsCompilingCJMPSpecific()) {
-            builder.CreatePackage(node.fullPackageName)
-        } else if (TryToDeserializeCHIR()) {
-            BuildDeserializedTable()
-        } else {
+        if (opts.IsCompilingCJMPSpecific() && !TryToDeserializeCHIR()) {
             failure = true
             failureReason = "arena AST lowering could not load the common CHIR package"
             throw IllegalStateException(failureReason)
         }
-        let cold = CurrentPackage()
-        cold.SetPackageAccessLevel(ArenaBuildPackageAccessLevel(node.accessible))
+        // A specific package shares the decoded type arena and metadata. Its
+        // directory also includes declarations introduced by the specific AST.
+        output = Some(ChirArenaPackage(commonInput?.typeArena ?? ChirTypeArena(),
+            name: commonInput?.name ?? node.fullPackageName,
+            access: UInt8(AccessLevelIndex(ArenaBuildPackageAccessLevel(node.accessible)))))
+        typeCache = Some(ArenaCHIRType(types, localSlots: localSlots))
+        if (let Some(common) <- commonInput) { BuildDeserializedTable(common) }
+        arena.wireMetadata.captureWire = captureWire
+        arena.nativeTypeGuards = !opts.interpFullBchir && !opts.target.IsWasm()
         if (let Some(catalog) <- node.monoCatalog) {
-            mono = Some(ArenaMonoFunctions(catalog, monoTypeManager ?? TypeManager(), options: opts))
+            mono = Some(ArenaMonoFunctions(arena, catalog, monoTypeManager ?? TypeManager(), options: opts))
         }
         let lowerWorkers = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
         // Sema may discover imported instances in worker-dependent order. Their
@@ -980,11 +990,9 @@ public class ArenaAST2CHIR {
             declarations.CacheTopLevelDeclToGlobalSymbolTable()
             AliasDuplicateInstantiatedDecls()
             TranslateNominalDecls(instances)
-            builder.context.MergeTypes()
         }
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C GlobalVarInits")) {
             TranslateInitOfGlobalVars(initOrder)
-            builder.context.MergeTypes()
             for ((decl, def) in classDeclWithAnnotation) { SetAnnotationTargets(def, decl) }
         }
 
@@ -997,25 +1005,16 @@ public class ArenaAST2CHIR {
             }
             registry.LinkDefaultParameters()
         }
-        let types = commonInput?.typeArena ?? ChirTypeArena()
-        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C ImportPackageDecls")) {
-            if (let Some(common) <- commonInput) {
-                types.RefreshCommonDeclarations(common, cold)
-            } else {
-                types.ImportPackageDecls(cold, distinctDefinitions: true)
-            }
-        }
-        let arena = ChirArenaPackage(types, name: cold.GetName(),
-            access: UInt8(AccessLevelIndex(cold.GetPackageAccessLevel())))
-        arena.nativeTypeGuards = !opts.interpFullBchir && !opts.target.IsWasm()
         PreserveCommonInput(arena)
-        let bodies = ArrayList<(AstDecl, Function, Option<TypeSubst>)>()
-        let scheduled = HashSet<Int64>()
+        arena.srcCodeImportedFuncs.add(all: GetSrcCodeImportedFuncs())
+        arena.initFuncsForConstVar.add(all: GetInitFuncsForConstVar())
+        let bodies = ArrayList<(AstDecl, FuncId, Option<TypeSubst>)>()
+        let scheduled = HashSet<FuncId>()
         let schedule = { decl: AstDecl =>
             if (kind == IncreKind.INCR && decl.astKind == ASTKind.FUNC_DECL && !decl.toBeCompiled &&
                 !NeedsImportedFunctionBody(decl)) { return }
             let fn = ChIRFunction(decl).getOrThrow()
-            if (scheduled.add(fn.nodeId)) { bodies.add((decl, fn, None)) }
+            if (scheduled.add(fn)) { bodies.add((decl, fn, None)) }
         }
         for (decl in globalAndMemberFuncs where NeedTranslate(decl)) { schedule(decl) }
         for (decl in localConstFuncs.stableOrderValue) { schedule(decl) }
@@ -1023,11 +1022,9 @@ public class ArenaAST2CHIR {
             for (item in registry.catalog.funcItems) {
                 if (!registry.IsLoweredFunction(item)) { continue }
                 let fn = registry.Shell(item)
-                registry.Bind(types.ImportFunctionDecl(fn), fn)
-                if (fn.hasPendingBody) { bodies.add((item.genericDecl, fn, Some(item.subst))) }
+                if (types.ReadFunction(fn).defined) { bodies.add((item.genericDecl, fn, Some(item.subst))) }
             }
         }
-        builder.MergeAllocatedInstance()
         for ((decl, fn) in memberInitializers) {
             EmitInitializer(arena, fn, { trans => trans.LowerMemberInitializer(decl) })
         }
@@ -1040,8 +1037,8 @@ public class ArenaAST2CHIR {
             if (chirOptOverO2) {
                 for ((decl, fn, _) in bodies) {
                     if (let Some(funcDecl) <- (decl as AstFuncDecl) && funcDecl.isFrozen &&
-                        !fn.TestAttr(Attribute.IMPORTED)) {
-                        arena.localFrozenFuncs.add(types.ImportFunctionDecl(fn))
+                        !HasFunctionAttr(types.ReadFunction(fn), Attribute.IMPORTED)) {
+                        arena.localFrozenFuncs.add(fn)
                     }
                 }
             }
@@ -1049,67 +1046,39 @@ public class ArenaAST2CHIR {
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Finish")) {
             TranslateAnnotationRelatedDecls(arena)
             for (fn in initializerOrder) {
-                let steps = initializerSteps[fn.nodeId]
+                let steps = initializerSteps[fn]
                 EmitInitializer(arena, fn, { trans => for (step in steps) { step(trans) } },
-                    existing: arena.GetBody(types.ImportFunctionDecl(fn)))
+                    existing: arena.GetBody(fn))
             }
             initializerSteps.clear()
             initializerOrder.clear()
-            builder.MergeAllocatedInstance()
-            for (fn in cold.GetGlobalFunctionsRef()) {
-                let id = types.ImportFunctionDecl(fn)
-                arena.RegisterFunctionId(fn, id)
-                if (fn.hasPendingBody && !arena.HasBody(id)) {
-                    throw IllegalStateException("missing directly translated body: " + fn.GetIdentifier())
+            FinishParameters()
+            for (id in 0..arena.FunctionCount()) {
+                let row = types.ReadFunction(id)
+                if (row.defined && !arena.HasBody(id)) {
+                    throw IllegalStateException("missing directly translated body: " + types.ReadString(row.name))
+                }
+                // Body parameters now have their final value IDs. Resolve the
+                // host again after all helpers and root groups are present.
+                for (i in 0..row.defaultHelpers.len) {
+                    let helper = types.DeclarationIdAt(row.defaultHelpers, i)
+                    if (helper == ARENA_INVALID_ID) { continue }
+                    var extra = arena.wireMetadata.funcs.get(helper) ?? WireDeclExtra()
+                    extra.hostFunc = id
+                    extra.hostParam = ParameterValue(arena, id, i)
+                    arena.wireMetadata.funcs[helper] = extra
                 }
             }
-            FillArenaMetadata(arena)
-            arena.wireMetadata.captureWire = captureWire
-            CaptureArenaDeclarationMetadata(arena, cold)
         }
         if (opts.enableTimer) {
             ProfileRecorder.RecordCodeInfo("AST2CHIR direct bodies", directTranslatedCount)
         }
-        outputPackage = Some(cold)
+        published = true
         return ArenaAST2CHIRBuildResult(arena, directTranslatedCount)
     }
 
-    func ChIRFunction(decl: AstDecl): Option<Function> {
-        if (let Some(value) <- globalCache.TryGet(decl)) { return value as Function }
-        return None
-    }
-
-    private func FillArenaMetadata(arena: ChirArenaPackage): Unit {
-        let types = arena.typeArena
-        let globals = HashSet<GlobalId>()
-        for (global in CurrentPackage().GetGlobalVarsRef()) {
-            let id = types.ImportGlobal(global)
-            if (globals.contains(id)) { continue }
-            globals.add(id)
-            arena.globals.add(id)
-            if (global.IsSrcCodeImported()) { arena.srcCodeImportedVars.add(id) }
-        }
-        let defs = HashSet<DefId>()
-        for (def in CurrentPackage().GetAllCustomTypeDef()) {
-            let id = types.ImportDefinition(def)
-            if (defs.contains(id)) { continue }
-            defs.add(id)
-            arena.definitions.add(id)
-        }
-        let imported = HashSet<FuncId>()
-        for (fn in GetSrcCodeImportedFuncs()) {
-            let id = types.ImportFunctionDecl(fn)
-            if (imported.contains(id)) { continue }
-            imported.add(id)
-            arena.srcCodeImportedFuncs.add(id)
-        }
-        let initializers = HashSet<FuncId>()
-        for (fn in GetInitFuncsForConstVar()) {
-            let id = types.ImportFunctionDecl(fn)
-            if (initializers.contains(id)) { continue }
-            initializers.add(id)
-            arena.initFuncsForConstVar.add(id)
-        }
+    func ChIRFunction(decl: AstDecl): Option<FuncId> {
+        globalCache.TryGet(decl).flatMap({ value => value.FunctionId() })
     }
 
     private func RegisterAllSources(): Unit {
@@ -1121,7 +1090,7 @@ public class ArenaAST2CHIR {
             } else {
                 filePath = FileUtil.Normalize(filePath)
             }
-            builder.context.RegisterSourceFileName(UInt32(source.fileID), filePath)
+            types.RegisterSourceFileName(UInt32(source.fileID), filePath)
         }
     }
 
@@ -1133,8 +1102,8 @@ public class ArenaAST2CHIR {
         return failureReason
     }
 
-    public func GetPackage(): Option<Package> {
-        return outputPackage
+    public func GetPackage(): Option<ChirArenaPackage> {
+        if (published) { output } else { None }
     }
 
     public func GetGlobalCache(): FaithfulAST2CHIRNodeMap {
@@ -1142,31 +1111,19 @@ public class ArenaAST2CHIR {
     }
 
 
-    public func GetInitFuncsForConstVar(): ArrayList<Function> {
-        for (fn in initFuncsForAnnoFactory) {
-            initFuncsForConstVar.add(fn)
-        }
-        return initFuncsForConstVar
+    public func GetInitFuncsForConstVar(): ArrayList<FuncId> {
+        let result = ArrayList<FuncId>(initFuncsForConstVar)
+        result.add(all: initFuncsForAnnoFactory)
+        return result
     }
 
-    public func GetSrcCodeImportedFuncs(): ArrayList<Function> {
-        let funcs = ArrayList<Function>()
-        let seen = HashSet<Int64>()
-        for (decl in globalAndMemberFuncs) {
-            if (!IsSrcCodeImportedGlobalDecl(decl)) {
-                continue
-            }
-            if (let Some(fn) <- (globalCache.Get(decl) as Function)) {
-                if (seen.add(fn.nodeId)) {
-                    funcs.add(fn)
-                }
-            }
+    public func GetSrcCodeImportedFuncs(): ArrayList<FuncId> {
+        let funcs = ArrayList<FuncId>()
+        let seen = HashSet<FuncId>()
+        for (decl in globalAndMemberFuncs where IsSrcCodeImportedGlobalDecl(decl)) {
+            if (let Some(fn) <- globalCache.Get(decl).FunctionId() && seen.add(fn)) { funcs.add(fn) }
         }
         return funcs
-    }
-
-    func CurrentPackage(): Package {
-        return builder.context.GetCurPackage() ?? throw IllegalStateException("arena AST2CHIR package has not been created")
     }
 
     private func CollectImportedDecls(node: AstPackage, instances: ArrayList<AstDecl>): Unit {
@@ -1459,7 +1416,7 @@ public class ArenaAST2CHIR {
         CJC_ASSERT(decl.TestAttr(AstAttribute.GENERIC))
         let curFile = decl.curFile.getOrThrow()
         let curPackage = curFile.curPackage.getOrThrow()
-        if (curPackage.fullPackageName != CurrentPackage().GetName()) {
+        if (curPackage.fullPackageName != arena.name) {
             return
         }
         let lookup = match (clonesOf) {
@@ -1538,7 +1495,7 @@ public class ArenaAST2CHIR {
         CollectDeclToList(decl, globalAndStaticVars, globalAndStaticVarSet)
     }
 
-    let pendingDefaultArgs = ArrayList<(Parameter, AstFuncDecl)>()
+    let pendingDefaultArgs = ArrayList<(FuncId, UInt32, AstFuncDecl)>()
 
     // (skipped instantiated decl, kept instantiated decl with the same mangled name), see CollectImportedDecls.
     private let duplicateInstantiatedDecls = ArrayList<(AstDecl, AstDecl)>()
@@ -1555,55 +1512,57 @@ public class ArenaAST2CHIR {
     }
 
     // C++: CHIR/AST2CHIR/ASTPackage2CHIR.cpp:950-967.
-    private func CreateAnnotationTargetVar(decl: AstClassDecl, expr: AstExpr, index: Int64): GlobalVar {
+    private func CreateAnnotationTargetVar(decl: AstClassDecl, expr: AstExpr, index: Int64): GlobalId {
         let varMangledName = decl.mangledName + ANNOTATION_VAR_POSTFIX + index.toString()
-        let loc = TranslateLocationWithoutScope(builder.context, expr.begin, expr.end)
+        let loc = TranslateLocationWithoutScope(types, expr.begin, expr.end)
         let annotationTargetType = chirType.TranslateType(expr)
-        let varType = builder.context.GetRefTy(annotationTargetType)
+        let varType = types.GetRefTy(annotationTargetType)
         let srcCodeIdentifier = decl.identifier.Val() + ANNOTATION_VAR_POSTFIX + index.toString()
-        let globalVar = builder.CreateGlobalVar(varType, varMangledName,
+        let globalVar = this.DeclareGlobal(varType, varMangledName,
             srcCodeIdentifier: srcCodeIdentifier, rawMangledName: varMangledName,
             packageName: decl.fullPackageName)
-        globalVar.SetDebugLocation(loc)
-        globalVar.SetSkipCheck(SkipKind.SKIP_DCE_WARNING)
-        globalVar.EnableAttr(Attribute.COMPILER_ADD)
-        globalVar.EnableAttr(Attribute.NO_DEBUG_INFO)
-        globalVar.EnableAttr(Attribute.CONST)
-        globalVar.EnableAttr(Attribute.NO_REFLECT_INFO)
-        globalVar.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        var extra = WireDeclExtra()
+        extra.loc = types.EncodeFunctionLocation(loc)
+        arena.wireMetadata.globals[globalVar] = WithAnnotations(arena, extra,
+            [ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(SkipKind.SKIP_DCE_WARNING)))])
+        var row = types.ReadGlobal(globalVar)
+        row.attrBits = ArenaAttr(Attribute.COMPILER_ADD) | ArenaAttr(Attribute.NO_DEBUG_INFO) |
+            ArenaAttr(Attribute.CONST) | ArenaAttr(Attribute.NO_REFLECT_INFO)
+        row.linkage = UInt8(BasicLinkageIndex(BasicLinkage.INTERNAL))
+        types.SetGlobal(globalVar, row)
         return globalVar
     }
 
     // C++: CHIR/AST2CHIR/ASTPackage2CHIR.cpp:969-1001.
-    private func CreateInitFuncForAnnotationTargetVar(globalVar: GlobalVar): Function {
+    private func CreateInitFuncForAnnotationTargetVar(globalVar: GlobalId): FuncId {
         let mangledName = ARENA_MANGLE_CANGJIE_PREFIX + ARENA_MANGLE_GLOBAL_VARIABLE_INIT_PREFIX +
-            declarations.FaithfulMangleName(globalVar.GetPackageName()) + declarations.FaithfulMangleName(globalVar.GetSrcCodeIdentifier()) +
+            declarations.FaithfulMangleName(types.ReadString(types.ReadGlobal(globalVar).packageName)) + declarations.FaithfulMangleName(types.ReadString(types.ReadGlobal(globalVar).sourceName)) +
             ARENA_MANGLE_FUNC_PARAM_TYPE_PREFIX + ARENA_MANGLE_VOID_TY_SUFFIX
-        if (let Some(value) <- deserializedVals.get(GLOBAL_VALUE_PREFIX + mangledName)) {
-            return (value as Function).getOrThrow()
+        if (let Some(value) <- deserializedFuncs.get(GLOBAL_VALUE_PREFIX + mangledName)) {
+            return value
         }
-        let funcType = builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetUnitTy())
-        let fn = builder.CreateFunction(funcType, mangledName, srcCodeIdentifier: "",
-            rawMangledName: mangledName, packageName: globalVar.GetPackageName())
-        fn.SetDebugLocation(globalVar.GetDebugLocation())
-        fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-        fn.EnableAttr(Attribute.NO_REFLECT_INFO)
-        fn.EnableAttr(Attribute.NO_INLINE)
-        fn.EnableAttr(Attribute.COMPILER_ADD)
-        fn.EnableAttr(Attribute.INITIALIZER)
-        fn.EnableAttr(Attribute.NO_DEBUG_INFO)
-        fn.EnableAttr(Attribute.CONST)
-        fn.hasPendingBody = true
-        fn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        let funcType = types.GetFuncTy([], types.GetUnitTy())
+        let fn = this.DeclareFunction(funcType, mangledName, srcCodeIdentifier: "",
+            rawMangledName: mangledName, packageName: types.ReadString(types.ReadGlobal(globalVar).packageName))
+        this.SetFunctionLocation(fn, arena.GlobalLocation(globalVar))
+        var row = types.ReadFunction(fn)
+        row.kind = UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))
+        row.attrBits = ArenaAttr(Attribute.NO_REFLECT_INFO) | ArenaAttr(Attribute.NO_INLINE) |
+            ArenaAttr(Attribute.COMPILER_ADD) | ArenaAttr(Attribute.INITIALIZER) |
+            ArenaAttr(Attribute.NO_DEBUG_INFO) | ArenaAttr(Attribute.CONST)
+        row.defined = true
+        row.linkage = UInt8(BasicLinkageIndex(BasicLinkage.INTERNAL))
+        types.SetFunction(fn, row)
         return fn
     }
 
     // C++: CHIR/AST2CHIR/ASTPackage2CHIR.cpp:1004-1041.
-    private func SetAnnotationTargets(customTypeDef: CustomTypeDef, decl: AstDecl): Unit {
+    private func SetAnnotationTargets(customTypeDef: DefId, decl: AstDecl): Unit {
         if (!decl.TestAttr(AstAttribute.IS_ANNOTATION)) {
             return
         }
-        let classDef = (customTypeDef as ClassDef).getOrThrow()
+        var extra = arena.wireMetadata.defs.get(customTypeDef) ?? WireDeclExtra()
+        extra.annotationFlag = true
         var annotation: Option<AstAnnotation> = None
         for (candidate in decl.GetAnnotationsOrNone().getOrThrow()) {
             if (candidate.kind == AstAnnotationKind.ANNOTATION) {
@@ -1613,31 +1572,21 @@ public class ArenaAST2CHIR {
         }
         let anno = annotation.getOrThrow()
         if (anno.args.isEmpty()) {
-            classDef.SetAnnotationTargets(ArrayList<GlobalVar>())
+            extra.annotationTargets = ArenaSpan()
         } else {
             let children = (anno.args[0].expr.getOrThrow() as AstArrayLit).getOrThrow().children
-            let vars = ArrayList<GlobalVar>()
+            let vars = ArrayList<GlobalId>()
             for (index in 0..children.size) {
                 let globalVar = CreateAnnotationTargetVar((decl as AstClassDecl).getOrThrow(), children[index], index)
                 vars.add(globalVar)
                 let initFunc = CreateInitFuncForAnnotationTargetVar(globalVar)
-                globalVar.SetInitFunc(initFunc)
+                this.SetGlobalInit(globalVar, initFunc)
                 initFuncsForConstVar.add(initFunc)
                 annotationTargets.add((globalVar, children[index]))
             }
-            classDef.SetAnnotationTargets(vars)
+            extra.annotationTargets = types.StoreDeclarationIds(vars.toArray())
         }
-    }
-
-    func MaybeSetCoreBuiltinClassTy(def: CustomTypeDef): Unit {
-        if (let Some(classDef) <- (def as ClassDef)) {
-            let ty = builder.context.GetClassTy(classDef, ArrayList<Type>())
-            if (def.GetSrcCodeIdentifier() == "Object") {
-                builder.context.SetObjectTy(ty)
-            } else if (def.GetSrcCodeIdentifier() == "Any") {
-                builder.context.SetAnyTy(ty)
-            }
-        }
+        arena.wireMetadata.defs[customTypeDef] = extra
     }
 
     func TranslateAllCustomTypeTy(): Unit {
@@ -1679,8 +1628,8 @@ public class ArenaAST2CHIR {
         return commonDecls
     }
 
-    private func BuildGenericTypeMapping(commonDecls: ArrayList<AstDecl>): HashMap<GenericType, Type> {
-        let commonGenericTy2specificGenericTy = HashMap<GenericType, Type>()
+    private func BuildGenericTypeMapping(commonDecls: ArrayList<AstDecl>): HashMap<ChirTypeId, ChirTypeId> {
+        let commonGenericTy2specificGenericTy = HashMap<ChirTypeId, ChirTypeId>()
         for (commonDecl in commonDecls) {
             if (commonDecl.TestAttr(AstAttribute.GENERIC)) {
                 let commonGeneric = commonDecl.GetGeneric().getOrThrow()
@@ -1694,7 +1643,7 @@ public class ArenaAST2CHIR {
                     let specificTypeArg = specificTypeParameters[idx].GetTy().getOrThrow()
                     if (commonTypeArg.IsGeneric() && specificTypeArg.IsGeneric()) {
                         let commonGenericTy =
-                            (chirType.TranslateType(commonTypeArg) as GenericType).getOrThrow()
+                            chirType.TranslateType(commonTypeArg)
                         commonGenericTy2specificGenericTy[commonGenericTy] =
                             chirType.TranslateType(specificTypeArg)
                     }
@@ -1704,58 +1653,52 @@ public class ArenaAST2CHIR {
         return commonGenericTy2specificGenericTy
     }
 
-    private func ConvertSpecificMemberMethods(mapping: HashMap<GenericType, Type>): Unit {
+    private func ConvertSpecificMemberMethods(mapping: HashMap<ChirTypeId, ChirTypeId>): Unit {
         let common = commonInput.getOrThrow()
         let methods = HashSet<FuncId>()
-        for (decl in CurrentPackage().GetExtends() where decl.TestAttr(Attribute.SPECIFIC)) {
-            for (fn in decl.GetMethods() where fn.TestAttr(Attribute.DESERIALIZED)) {
-                let id = common.typeArena.BoundFunction(fn) ?? continue
-                if (!common.HasBody(id)) { continue }
-                methods.add(id)
-                SubstituteFunctionDeclarationTypes(fn, mapping, builder)
-            }
+        for (id in arena.definitions) {
+            let row = types.ReadDefinition(id)
+            if (row.extendedType == ARENA_INVALID_ID || !HasDefAttr(row, Attribute.SPECIFIC)) { continue }
+            for (fn in DeclarationIds(types, row.methods) where common.HasBody(fn)) { methods.add(fn) }
         }
-        if (!methods.isEmpty()) {
-            ChirArenaDeserializer.ConvertCommonPrivateTypes(common, methods, CommonTypeBindings(common.typeArena, mapping))
+        ChirArenaDeserializer.ConvertCommonPrivateTypes(common, methods, mapping)
+        for (id in methods) { UpdateParameterTypes(id) }
+    }
+
+    private func UpdateParameterTypes(fn: FuncId): Unit {
+        let params = arena.wireMetadata.declarationParams.get(fn) ?? return
+        let signature = types.ReadFunction(fn).signature
+        for (i in 0..params.size) {
+            let old = params[i]
+            params[i] = WireParameter(types.TypeArgument(signature, UInt32(i)), old.name, old.sourceName, old.loc,
+                attrBits: old.attrBits, attrHigh: old.attrHigh, annotations: old.annotations)
         }
     }
 
-    func ConvertImportedCommonTypes(fn: Function, mapping: HashMap<GenericType, Type>): Unit {
-        if (let Some(common) <- commonInput && let Some(id) <- common.typeArena.BoundFunction(fn)) {
-            ChirArenaDeserializer.ConvertCommonFunctionTypes(common, id, CommonTypeBindings(common.typeArena, mapping))
-        }
+    func ConvertImportedCommonTypes(fn: FuncId, mapping: HashMap<ChirTypeId, ChirTypeId>): Unit {
+        ChirArenaDeserializer.ConvertCommonFunctionTypes(commonInput.getOrThrow(), fn, mapping)
+        UpdateParameterTypes(fn)
     }
 
-    private func CommonTypeBindings(types: ChirTypeArena, mapping: HashMap<GenericType, Type>):
-        HashMap<ChirTypeId, ChirTypeId> {
-        let bindings = HashMap<ChirTypeId, ChirTypeId>()
-        for ((source, target) in mapping) {
-            if (let Some(id) <- types.BoundType(source)) { bindings[id] = types.ImportType(target) }
-        }
-        return bindings
+    func DiscardCommonBody(fn: FuncId): Unit {
+        if (let Some(common) <- commonInput) { common.DetachBody(fn) }
     }
 
-    func DiscardCommonBody(fn: Function): Unit {
-        if (let Some(common) <- commonInput && let Some(id) <- common.typeArena.BoundFunction(fn)) {
-            common.DetachBody(id)
-        }
-    }
-
-    private func CollectMethodNames(extendDef: ExtendDef): HashSet<String> {
+    private func CollectMethodNames(extendDef: DefId): HashSet<String> {
         let names = HashSet<String>()
-        for (method in extendDef.GetMethods()) {
-            names.add(method.GetIdentifier())
+        for (method in DeclarationIds(types, types.ReadDefinition(extendDef).methods)) {
+            names.add(types.ReadString(types.ReadFunction(method).name))
         }
         return names
     }
 
-    private func ProcessExtends(extends: ArrayList<ExtendDef>): ArrayList<ExtendDef> {
-        let commonExtends = ArrayList<ExtendDef>()
-        let specificExtends = ArrayList<ExtendDef>()
+    private func ProcessExtends(extends: ArrayList<DefId>): ArrayList<DefId> {
+        let commonExtends = ArrayList<DefId>()
+        let specificExtends = ArrayList<DefId>()
         for (ed in extends) {
-            if (ed.TestAttr(Attribute.COMMON)) {
+            if (HasDefAttr(types.ReadDefinition(ed), Attribute.COMMON)) {
                 commonExtends.add(ed)
-            } else if (ed.TestAttr(Attribute.SPECIFIC)) {
+            } else if (HasDefAttr(types.ReadDefinition(ed), Attribute.SPECIFIC)) {
                 specificExtends.add(ed)
             }
         }
@@ -1768,11 +1711,11 @@ public class ArenaAST2CHIR {
             }
         }
 
-        let commonToRemove = HashSet<Int64>()
+        let commonToRemove = HashSet<DefId>()
         for (commonEd in commonExtends) {
-            for (method in commonEd.GetMethods()) {
-                if (specificMethodNames.contains(method.GetIdentifier())) {
-                    commonToRemove.add(commonEd.nodeId)
+            for (method in DeclarationIds(types, types.ReadDefinition(commonEd).methods)) {
+                if (specificMethodNames.contains(types.ReadString(types.ReadFunction(method).name))) {
+                    commonToRemove.add(commonEd)
                     break
                 }
             }
@@ -1780,7 +1723,7 @@ public class ArenaAST2CHIR {
 
         var idx: Int64 = 0
         while (idx < extends.size) {
-            if (commonToRemove.contains(extends[idx].nodeId)) {
+            if (commonToRemove.contains(extends[idx])) {
                 extends.remove(at: idx)
             } else {
                 idx++
@@ -1789,8 +1732,8 @@ public class ArenaAST2CHIR {
         return extends
     }
 
-    private func ProcessExtendsByCommonDecl(extends: ArrayList<ExtendDef>,
-        commonDecls: ArrayList<AstDecl>): ArrayList<ExtendDef> {
+    private func ProcessExtendsByCommonDecl(extends: ArrayList<DefId>,
+        commonDecls: ArrayList<AstDecl>): ArrayList<DefId> {
         let commonDeclMangledNames = HashSet<String>()
         for (commonDecl in commonDecls) {
             commonDeclMangledNames.add(commonDecl.mangledName)
@@ -1799,8 +1742,8 @@ public class ArenaAST2CHIR {
         var idx: Int64 = 0
         while (idx < extends.size) {
             let ed = extends[idx]
-            if (ed.TestAttr(Attribute.COMMON) &&
-                commonDeclMangledNames.contains(ed.GetIdentifierWithoutPrefix())) {
+            if (HasDefAttr(types.ReadDefinition(ed), Attribute.COMMON) &&
+                commonDeclMangledNames.contains(ArenaSymbolName(types, types.ReadDefinition(ed).name))) {
                 extends.remove(at: idx)
             } else {
                 idx++
@@ -1809,9 +1752,24 @@ public class ArenaAST2CHIR {
         return extends
     }
 
-    private func RemoveUnusedCJMPExtends(chirPkg: Package, commonDecls: ArrayList<AstDecl>): Unit {
-        chirPkg.SetExtends(ProcessExtendsByCommonDecl(chirPkg.GetExtends(), commonDecls))
-        chirPkg.SetImportedExtends(ProcessExtends(chirPkg.GetImportedExtends()))
+    private func RemoveUnusedCJMPExtends(commonDecls: ArrayList<AstDecl>): Unit {
+        let local = ArrayList<DefId>()
+        let imported = ArrayList<DefId>()
+        for (id in arena.definitions) {
+            let def = types.ReadDefinition(id)
+            if (def.extendedType == ARENA_INVALID_ID) { continue }
+            if (HasDefAttr(def, Attribute.IMPORTED)) { imported.add(id) } else { local.add(id) }
+        }
+        let keep = HashSet<DefId>(ProcessExtendsByCommonDecl(local, commonDecls))
+        keep.add(all: ProcessExtends(imported))
+        arena.definitions.removeIf({ id =>
+            var row = types.ReadDefinition(id)
+            if (row.extendedType == ARENA_INVALID_ID || keep.contains(id)) { return false }
+            row.extendedType = ARENA_INVALID_ID
+            row.name = ARENA_INVALID_ID
+            types.SetDefinition(id, row)
+            true
+        })
     }
 
     private func ProcessCommonAndSpecificExtends(): Unit {
@@ -1824,7 +1782,7 @@ public class ArenaAST2CHIR {
         if (!commonGenericTy2specificGenericTy.isEmpty()) {
             ConvertSpecificMemberMethods(commonGenericTy2specificGenericTy)
         }
-        RemoveUnusedCJMPExtends(CurrentPackage(), commonDecls)
+        RemoveUnusedCJMPExtends(commonDecls)
     }
 
     private func ProcessClassStructVarInits(trans: NominalDeclTranslator): Unit {
@@ -1845,117 +1803,87 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func ParentIsOtherExtendGrandParent(parent: ClassType, curDef: ExtendDef): Bool {
-        let extendDefs = curDef.GetExtendedType().getOrThrow().GetExtends(builder)
-        let allGrandParents = HashMap<Int64, ClassType>()
-        for (extendDef in extendDefs) {
-            if (refEq(extendDef, curDef)) {
-                continue
-            }
-            for (extendParent in extendDef.GetImplementedInterfaceTys()) {
-                for (grandParent in extendParent.GetSuperTypesRecusively(builder)) {
-                    allGrandParents[grandParent.objectId] = grandParent
-                }
+    private func ParentIsOtherExtendGrandParent(parent: ChirTypeId, curDef: DefId): Bool {
+        let work = ArrayList<ChirTypeId>()
+        let seen = HashSet<ChirTypeId>()
+        for (id in ArenaExtensions(types, types.ReadDefinition(curDef).extendedType) where id != curDef) {
+            for (ty in DeclarationIds(types, types.ReadDefinition(id).parents)) {
+                work.add(all: ArenaParents(types, ty))
             }
         }
-        if (allGrandParents.contains(parent.objectId)) {
-            return true
-        }
-        let curParentTypeArgs = parent.GetGenericArgs()
-        let curParentDef = parent.GetClassDef()
-        for (grandParent in allGrandParents.values()) {
-            if (!refEq(grandParent.GetClassDef(), curParentDef)) {
-                continue
-            }
-            let grandParentTypeArgs = grandParent.GetGenericArgs()
-            CJC_ASSERT(curParentTypeArgs.size == grandParentTypeArgs.size)
-            for (idx in 0..curParentTypeArgs.size) {
-                let typeArg1 = curParentTypeArgs[idx]
-                let typeArg2 = grandParentTypeArgs[idx]
-                if (!refEq(typeArg1, typeArg2) && !typeArg1.IsGeneric() && !typeArg2.IsGeneric()) {
-                    return false
+        while (!work.isEmpty()) {
+            let ty = work.remove(at: work.size - 1)
+            if (!seen.add(ty)) { continue }
+            if (parent == ty) { return true }
+            if (DefOf(types, ty) == DefOf(types, parent)) {
+                let args = TypeArgsOf(types, ty)
+                let actual = TypeArgsOf(types, parent)
+                var matches = args.size == actual.size
+                for (i in 0..args.size where matches) {
+                    if (args[i] != actual[i] && !IsGeneric(types, args[i]) && !IsGeneric(types, actual[i])) {
+                        matches = false
+                    }
                 }
+                if (matches) { return true }
             }
-            return true
+            work.add(all: ArenaParents(types, ty))
         }
         return false
     }
 
     private func UpdateExtendParent(): Unit {
         try (recorder = ProfileRecorder("TranslateNominalDecls", "UpdateExtendParent")) {
-            for (customDef in CurrentPackage().GetAllCustomTypeDef()) {
-                if (!customDef.IsExtend()) {
-                    continue
-                }
-                let extendDef = (customDef as ExtendDef).getOrThrow()
-                for (parent in extendDef.GetImplementedInterfaceTys()) {
-                    if (ParentIsOtherExtendGrandParent(parent, extendDef)) {
-                        extendDef.RemoveParent(parent)
-                    }
+            for (id in arena.definitions) {
+                var row = types.ReadDefinition(id)
+                if (row.extendedType == ARENA_INVALID_ID) { continue }
+                let parents = DeclarationIds(types, row.parents)
+                let kept = parents.filter({ parent => !ParentIsOtherExtendGrandParent(parent, id) })
+                if (kept.size != parents.size) {
+                    row.parents = types.StoreDeclarationIds(kept)
+                    types.SetDefinition(id, row)
                 }
             }
         }
+    }
+
+    private func GenericParams(decl: AstDecl, fillBounds: Bool): ArenaSpan {
+        let generic = decl.GetGeneric() ?? return ArenaSpan()
+        let params = ArrayList<ChirTypeId>()
+        let binders = ArrayList<AstGenericsTy>()
+        for (param in generic.typeParameters) {
+            let binder = param.GetTy().flatMap({ ty => ty as AstGenericsTy }) ?? continue
+            let id = chirType.TranslateType(binder)
+            if (!params.contains(id)) { params.add(id) }
+            binders.add(binder)
+        }
+        if (fillBounds) {
+            for (binder in binders) { chirType.FillGenericArgType(binder) }
+        }
+        return types.StoreDeclarationIds(params.toArray())
     }
 
     private func AttachCustomTypeGenericParams(decl: AstDecl): Unit {
         let def = chirType.GetGlobalNominalCache(decl)
-        if (let Some(generic) <- decl.GetGeneric()) {
-            for (param in generic.typeParameters) {
-                if (let Some(paramAstTy) <- param.GetTy()) {
-                    if (let Some(genericTy) <- (paramAstTy as AstGenericsTy)) {
-                        if (let Some(paramTy) <- (chirType.TranslateType(genericTy) as GenericType)) {
-                            AddGenericTypeParamIfMissing(def, paramTy)
-                        }
-                    }
-                }
-            }
-        }
+        var row = types.ReadDefinition(def)
+        row.genericParams = GenericParams(decl, false)
+        types.SetDefinition(def, row)
     }
 
-    private func AddGenericTypeParamIfMissing(def: CustomTypeDef, paramTy: GenericType): Unit {
-        for (existing in def.GetGenericTypeParams()) {
-            if (existing.IsEqual(paramTy)) {
-                return
-            }
-        }
-        def.AddGenericTypeParam(paramTy)
+    func AttachFunctionGenericParams(funcDecl: AstFuncDecl, fn: FuncId): Unit {
+        var row = types.ReadFunction(fn)
+        row.genericParams = GenericParams(funcDecl, true)
+        types.SetFunction(fn, row)
     }
 
-    private func AddGenericTypeParamIfMissing(fn: Function, paramTy: GenericType): Unit {
-        for (existing in fn.GetGenericTypeParams()) {
-            if (existing.IsEqual(paramTy)) {
-                return
-            }
-        }
-        fn.AddGenericTypeParam(paramTy)
-    }
-
-    func AttachFunctionGenericParams(funcDecl: AstFuncDecl, fn: Function): Unit {
-        if (let Some(generic) <- funcDecl.GetGeneric()) {
-            let genericTys = ArrayList<AstGenericsTy>()
-            for (param in generic.typeParameters) {
-                if (let Some(paramAstTy) <- param.GetTy()) {
-                    if (let Some(genericTy) <- (paramAstTy as AstGenericsTy)) {
-                        if (let Some(paramTy) <- (chirType.TranslateType(genericTy) as GenericType)) {
-                            AddGenericTypeParamIfMissing(fn, paramTy)
-                            genericTys.add(genericTy)
-                        }
-                    }
-                }
-            }
-            for (genericTy in genericTys) {
-                chirType.FillGenericArgType(genericTy)
-            }
-        }
-    }
-
-    private func TranslateCustomTypeTyIfReady(decl: AstDecl): Option<Type> {
+    private func TranslateCustomTypeTyIfReady(decl: AstDecl): Option<ChirTypeId> {
         if (decl.astKind == ASTKind.STRUCT_DECL || decl.astKind == ASTKind.CLASS_DECL ||
             decl.astKind == ASTKind.INTERFACE_DECL || decl.astKind == ASTKind.ENUM_DECL) {
             if (let Some(ty) <- decl.GetTy()) {
                 let translated = chirType.TranslateType(ty)
-                let customType = (translated.StripAllRefs() as CustomType).getOrThrow()
-                chirType.GetGlobalNominalCache(decl).SetType(customType)
+                let id = chirType.GetGlobalNominalCache(decl)
+                var row = types.ReadDefinition(id)
+                row.typeId = StripAllRefs(types, translated)
+                types.SetDefinition(id, row)
                 return Some(translated)
             }
         }
@@ -1973,8 +1901,8 @@ public class ArenaAST2CHIR {
         TranslateVecDecl(nominalDecls, trans)
         TranslateVecDecl(genericNominalDecls, trans)
         ProcessCommonAndSpecificExtends()
-        SetExtendInfo()
         UpdateExtendParent()
+        SetExtendInfo()
         ProcessClassStructVarInits(trans)
     }
 
@@ -2015,26 +1943,15 @@ public class ArenaAST2CHIR {
     }
 
     private func SetExtendInfo(): Unit {
-        try (recorder = ProfileRecorder("TranslateNominalDecls", "SetExtendInfo")) {
-            for (customDef in CurrentPackage().GetAllCustomTypeDef()) {
-                if (customDef.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
-                    continue
-                }
-                let extendDef = customDef as ExtendDef
-                if (let None <- extendDef) {
-                    continue
-                }
-                let ext = extendDef.getOrThrow()
-                let extendedType = ext.GetExtendedType().getOrThrow()
-                if (let Some(builtinType) <- (extendedType as BuiltinType)) {
-                    GetBuiltinTypeWithVTable(builtinType, builder).AddExtend(ext)
-                } else {
-                    let customType = (extendedType as CustomType).getOrThrow()
-                    let customTypeDef = customType.GetCustomTypeDef()
-                    CJC_ASSERT(customTypeDef.GetCustomKind() != CustomDefKind.TYPE_EXTEND)
-                    customTypeDef.AddExtend(ext)
-                }
+        for (id in arena.definitions) {
+            var row = types.ReadDefinition(id)
+            if (row.extendedType != ARENA_INVALID_ID) { continue }
+            let interfaces = ArrayList<ChirTypeId>()
+            for (ext in types.ExtendsOf(id)) {
+                interfaces.add(all: DeclarationIds(types, types.ReadDefinition(ext).parents))
             }
+            row.extendInterfaces = types.StoreDeclarationIds(interfaces.toArray())
+            types.SetDefinition(id, row)
         }
     }
 
@@ -2112,13 +2029,13 @@ public class ArenaAST2CHIR {
     }
 
     private func TranslateFunctionBodies(arena: ChirArenaPackage,
-        bodies: ArrayList<(AstDecl, Function, Option<TypeSubst>)>, workers: Int64): Unit {
+        bodies: ArrayList<(AstDecl, FuncId, Option<TypeSubst>)>, workers: Int64): Unit {
         let workerCount = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
-        let items = ArrayList<(AstDecl, Function, Option<TypeSubst>)>()
+        let items = ArrayList<(AstDecl, FuncId, Option<TypeSubst>)>()
         let scheduled = HashSet<FuncId>()
         let rootIds = HashSet<Int64>()
         for ((decl, fn, activeSubst) in bodies) {
-            let id = arena.typeArena.ImportFunctionDecl(fn)
+            let id = fn
             if (arena.HasBody(id) || !scheduled.add(id)) { continue }
             items.add((decl, fn, activeSubst))
             rootIds.add(decl.objectId)
@@ -2158,62 +2075,53 @@ public class ArenaAST2CHIR {
         let slots = min(max(1, workerCount), chunkCount)
         let ranges = Array<Int64>(slots + 1, { i => i * chunkCount / slots })
         let baseExceptionType = ResolveBaseExceptionObjectType()
-        let packageInit = CurrentPackage().GetPackageInitFunc()
+        let packageInit = arena.initFunc
         let names = ArenaBodyNames(arena.typeArena)
-        let bodyMethods = BodyMethodIndex(CurrentPackage())
         let contexts = Array<ArenaBodyTranslationContext>(slots, { slot =>
-            let ctx = ArenaBodyTranslationContext(arena.typeArena, chirType, builder.context, isComputingAnnos,
+            let ctx = ArenaBodyTranslationContext(arena.typeArena, chirType, isComputingAnnos,
                 mono: mono.map({ registry => ArenaMonoFunctions(registry, UInt64(slot)) }))
-            ctx.builder.bodyMethods = bodyMethods
             ctx
         })
         let output = Array<Option<ArenaBodyBuilder>>(itemCount, repeat: None)
         let errors = Array<Option<Exception>>(slots, repeat: None)
-        builder.context.MergeTypes()
         arena.typeArena.WithReadOnlyTypes({ =>
-            builder.context.WithFunctionWorkers({ =>
-                ArenaRunSlotWorkers(slots, slots, { _ =>
-                    { slot: Int64 =>
-                        let ctx = contexts[slot]
-                        try {
-                            for (chunk in ranges[slot]..ranges[slot + 1]) {
-                                ctx.mono?.manager.BeginBodySlot(chunk)
-                                let start = chunk * chunkSize
-                                for (i in start..ArenaDirectBatchEnd(start, itemCount, chunkSize)) {
-                                    ctx.state.Reset()
-                                    let (decl, fn, subst) = items[i]
-                                    let body = ChirFuncArena(arena.typeArena, functionId: ctx.pool.LookupFunction(fn))
-                                    let emit = ArenaBodyBuilder(body, arena.typeArena, ctx.pool, builder.context, names: names)
-                                    let translator = Translator(ctx.builder, ctx.chirType, globalCache, emit, fn, opts,
-                                        localConstVars, localConstFuncs, clonesOf, overrideSrcFuncResolver, packageInit,
-                                        baseExceptionType, ctx.state, ctx.mono, subst)
-                                    if (translator.Lower(decl)) { output[i] = emit }
-                                }
+            ArenaRunSlotWorkers(slots, slots, { _ =>
+                { slot: Int64 =>
+                    let ctx = contexts[slot]
+                    try {
+                        for (chunk in ranges[slot]..ranges[slot + 1]) {
+                            ctx.mono?.manager.BeginBodySlot(chunk)
+                            let start = chunk * chunkSize
+                            for (i in start..ArenaDirectBatchEnd(start, itemCount, chunkSize)) {
+                                ctx.state.Reset()
+                                let (decl, fn, subst) = items[i]
+                                let body = ChirFuncArena(arena.typeArena, functionId: fn)
+                                let emit = ArenaBodyBuilder(body, arena.typeArena, ctx.pool, names: names)
+                                let translator = Translator(arena, ctx.chirType, globalCache, emit, fn, opts,
+                                    localConstVars, localConstFuncs, clonesOf, overrideSrcFuncResolver, packageInit,
+                                    baseExceptionType, ctx.state, ctx.mono, subst)
+                                if (translator.Lower(decl)) { output[i] = emit }
                             }
-                        } catch (e: Exception) {
-                            errors[slot] = Some(e)
                         }
+                    } catch (e: Exception) {
+                        errors[slot] = Some(e)
                     }
-                })
+                }
             })
         })
         for (error in errors) {
             if (let Some(failure) <- error) {
-                // No worker publishes a body. Release the declaration shells after they have all joined.
-                for ((_, fn, _) in items) { fn.hasPendingBody = false }
                 throw failure
             }
         }
-        for (ctx in contexts) { chirType.MergeFrom(ctx.chirType) }
-        builder.context.MergeTypes()
         let remaps = contexts.map({ ctx => ctx.pool.CommitTo(arena.typeArena) })
+        for (i in 0..contexts.size) { chirType.MergeFrom(contexts[i].chirType, remaps[i]) }
         var slot = 0i64
         for (i in 0..itemCount) {
             if (let Some(emit) <- output[i]) {
                 output[i] = None
                 let body = emit.body
                 let id = body.FunctionId()
-                let (_, shell, _) = items[i]
                 while (i / chunkSize >= ranges[slot + 1]) { slot++ }
                 body.PatchProvisionalIds(remaps[slot])
                 for ((block, term) in emit.maybeUnreachable) {
@@ -2221,48 +2129,41 @@ public class ArenaAST2CHIR {
                 }
                 body.Freeze()
                 PublishBody(arena, body)
-                arena.RecordDefinedDeclaration(id, shell)
-                shell.hasPendingBody = false
                 directTranslatedCount++
             }
         }
     }
 
-    private func EmitInitializer(arena: ChirArenaPackage, fn: Function, lower: (Translator) -> Unit,
+    private func EmitInitializer(arena: ChirArenaPackage, fn: FuncId, lower: (Translator) -> Unit,
         unitSlot!: Bool = true, existing!: Option<ChirFuncArena> = None): Unit {
         let types = arena.typeArena
-        let id = types.ImportFunctionDecl(fn)
         let pool = ArenaLocalInternPool(types)
-        let body = existing ?? ChirFuncArena(types, functionId: id)
-        let emit = ArenaBodyBuilder(body, types, pool, builder.context)
-        let trans = Translator(builder, chirType, globalCache, emit, fn, opts, localConstVars, localConstFuncs,
-            clonesOf, overrideSrcFuncResolver, CurrentPackage().GetPackageInitFunc(), ResolveBaseExceptionObjectType(),
+        let body = existing ?? ChirFuncArena(types, functionId: fn)
+        let emit = ArenaBodyBuilder(body, types, pool)
+        let worker = chirType.Fork(pool)
+        let trans = Translator(arena, worker, globalCache, emit, fn, opts, localConstVars, localConstFuncs,
+            clonesOf, overrideSrcFuncResolver, arena.initFunc, ResolveBaseExceptionObjectType(),
             ArenaFunctionValues(isComputingAnnos), mono, None)
-        try {
-            if (existing.isSome()) {
-                arena.DetachBody(id)
-                body.Unfreeze()
-                trans.ResumeInitializer()
-            } else {
-                trans.BeginInitializer(unitSlot: unitSlot)
-            }
-            lower(trans)
-            trans.FinishInitializer()
-            body.PatchProvisionalIds(pool.CommitTo(types))
-            for ((block, term) in emit.maybeUnreachable) {
-                arena.maybeUnreachable[(UInt64(id) << 32) | UInt64(block)] = term
-            }
-            var row = types.ReadFunction(id)
-            row.defined = true
-            row.attrBits = fn.SnapshotAttrs().GetRawAttrs()
-            row.attrHigh = fn.SnapshotAttrs().GetHiAttrs()
-            types.SetFunction(id, row)
-            PublishBody(arena, body)
-            arena.RecordDefinedDeclaration(id, fn)
-            directTranslatedCount++
-        } finally {
-            fn.hasPendingBody = false
+        if (existing.isSome()) {
+            arena.DetachBody(fn)
+            body.Unfreeze()
+            trans.ResumeInitializer()
+        } else {
+            trans.BeginInitializer(unitSlot: unitSlot)
         }
+        lower(trans)
+        trans.FinishInitializer()
+        let maps = pool.CommitTo(types)
+        chirType.MergeFrom(worker, maps)
+        body.PatchProvisionalIds(maps)
+        for ((block, term) in emit.maybeUnreachable) {
+            arena.maybeUnreachable[(UInt64(fn) << 32) | UInt64(block)] = term
+        }
+        var row = types.ReadFunction(fn)
+        row.defined = true
+        types.SetFunction(fn, row)
+        PublishBody(arena, body)
+        directTranslatedCount++
     }
 
     private func PublishBody(arena: ChirArenaPackage, body: ChirFuncArena): Unit {
@@ -2275,18 +2176,25 @@ public class ArenaAST2CHIR {
 
     private func TranslateAnnotationRelatedDecls(arena: ChirArenaPackage): Unit {
         for ((global, expr) in annotationTargets) {
-            EmitInitializer(arena, global.GetInitFunc().getOrThrow(), { trans => trans.LowerAnnotationTarget(global, expr) })
+            EmitInitializer(arena, types.ReadGlobal(global).initializer, { trans => trans.LowerAnnotationTarget(global, expr) })
         }
         for ((decl, factory) in annoFactoryFuncs) {
-            let instances = factory.Get<AnnoFactoryInfo, ArrayList<GlobalVar>>()
+            let span = arena.wireMetadata.funcs[factory].annotations
+            let instances = ArrayList<GlobalId>()
+            for (i in 0..span.len) {
+                let entry = arena.wireMetadata.annotations[span.start + i]
+                if (entry.kind == ARENA_ANNOTATION_FACTORY_INFO) {
+                    instances.add(all: DeclarationIds(types, ArenaSpan.Unpack(entry.bits)))
+                }
+            }
             EmitInitializer(arena, factory, { trans => trans.LowerAnnotationFactory(instances) }, unitSlot: false)
             var index = 0
             for (expr in decl.annotationsArray.getOrThrow().children) {
                 if (isComputingAnnos && expr.TestAttr(AstAttribute.NO_REFLECT_INFO)) { continue }
                 let global = instances[index]
-                let fn = global.GetInitFunc().getOrThrow()
+                let fn = types.ReadGlobal(global).initializer
                 EmitInitializer(arena, fn, { trans => trans.LowerAnnotationInstance(global, expr) })
-                AddInitStep(CurrentPackage().GetPackageInitFunc().getOrThrow(), { trans => trans.CallInitializer(fn) })
+                AddInitStep(arena.initFunc, { trans => trans.CallInitializer(fn) })
                 index++
             }
             CJC_ASSERT(index == instances.size)
@@ -2313,11 +2221,11 @@ public class ArenaAST2CHIR {
                 continue
             }
             CJC_ASSERT(skippedStaticVar.astKind == ASTKind.VAR_DECL)
-            let skippedStaticVarInCHIR = (skippedStaticVarValue.getOrThrow() as GlobalVar).getOrThrow()
+            let skippedStaticVarInCHIR = skippedStaticVarValue.getOrThrow().GlobalIdOf().getOrThrow()
             let outerDecl = skippedStaticVar.outerDecl.getOrThrow()
             let staticInitInfo = staticInitFuncInfoMap.Get(outerDecl).getOrThrow()
-            let staticInitFuncInCHIR = (globalCache.Get(staticInitInfo.staticInitFunc) as Function).getOrThrow()
-            skippedStaticVarInCHIR.SetInitFunc(staticInitFuncInCHIR)
+            let staticInitFuncInCHIR = globalCache.Get(staticInitInfo.staticInitFunc).FunctionId().getOrThrow()
+            this.SetGlobalInit(skippedStaticVarInCHIR, staticInitFuncInCHIR)
         }
     }
 
@@ -2333,7 +2241,6 @@ public class ArenaAST2CHIR {
     private func TryToDeserializeCHIR(): Bool {
         try {
             let common = ChirArenaDeserializer.LoadCommonChirArena(opts.commonPartChirs)
-            ChirArenaDeserializer.ProjectDeclarations(common, builder, linkExtensions: false)
             commonInput = Some(common)
             return true
         } catch (e: IllegalArgumentException) {
@@ -2344,9 +2251,7 @@ public class ArenaAST2CHIR {
 
     private func PreserveCommonInput(arena: ChirArenaPackage): Unit {
         let common = commonInput ?? return ()
-        arena.wireMetadata = common.wireMetadata
-        for (fn in CurrentPackage().GetGlobalFunctionsRef() where !fn.hasPendingBody) {
-            let id = arena.typeArena.BoundFunction(fn) ?? continue
+        for (id in 0..common.FunctionCount()) {
             let body = common.GetBody(id) ?? continue
             common.DetachBody(id)
             body.Unfreeze()
@@ -2369,33 +2274,31 @@ public class ArenaAST2CHIR {
             }
             body.Freeze()
             PublishBody(arena, body)
-            arena.RecordDefinedDeclaration(id, fn)
         }
         commonInput = None
     }
 
-    private func BuildDeserializedTable(): Unit {
-        for (def in CurrentPackage().GetAllCustomTypeDef()) {
-            let identifier = def.GetIdentifier()
-            if (!deserializedDefs.contains(identifier)) {
-                deserializedDefs.add(identifier, def)
-            }
+    private func BuildDeserializedTable(common: ChirArenaPackage): Unit {
+        arena.wireMetadata = common.wireMetadata
+        arena.globals.add(all: common.globals)
+        arena.definitions.add(all: common.definitions)
+        arena.srcCodeImportedVars.add(all: common.srcCodeImportedVars)
+        for (id in common.definitions) {
+            let name = types.ReadString(types.ReadDefinition(id).name)
+            if (!deserializedDefs.contains(name)) { deserializedDefs[name] = id }
         }
-        for (globalVar in CurrentPackage().GetGlobalVars()) {
-            let identifier = globalVar.GetIdentifier()
-            if (!deserializedVals.contains(identifier)) {
-                deserializedVals.add(identifier, globalVar)
-            }
+        for (id in common.globals) {
+            let name = types.ReadString(types.ReadGlobal(id).name)
+            if (!deserializedGlobals.contains(name)) { deserializedGlobals[name] = id }
+            globalNames[name] = id
         }
-        for (fn in CurrentPackage().GetGlobalFunctions(includePureAbstract: true)) {
-            let identifier = if (fn.TestAttr(Attribute.FOREIGN)) {
-                fn.GetRawMangledName()
-            } else {
-                fn.GetIdentifier()
-            }
-            if (!deserializedVals.contains(identifier)) {
-                deserializedVals.add(identifier, fn)
-            }
+        for (id in 0..common.FunctionCount()) {
+            let fn = types.ReadFunction(id)
+            if (fn.name == ARENA_INVALID_ID) { continue }
+            let name = types.ReadString(fn.name)
+            let key = if (HasFunctionAttr(fn, Attribute.FOREIGN)) { types.ReadString(fn.linkageName) } else { name }
+            if (!deserializedFuncs.contains(key)) { deserializedFuncs[key] = id }
+            functionNames[name] = id
         }
     }
 
@@ -2411,7 +2314,7 @@ public class ArenaAST2CHIR {
         return false
     }
 
-    func TryGetDeserialized<T>(decl: AstDecl): Option<T> where T <: Base {
+    func DeserializedId(decl: AstDecl, table: HashMap<String, UInt32>): Option<UInt32> {
         if (!MaybeDeserialized(decl)) {
             return None
         }
@@ -2420,15 +2323,7 @@ public class ArenaAST2CHIR {
         } else {
             GLOBAL_VALUE_PREFIX + decl.mangledName
         }
-        var result: Option<T> = None
-        if (let Some(def) <- deserializedDefs.get(key)) {
-            result = def as T
-        }
-        if (result.isNone()) {
-            if (let Some(value) <- deserializedVals.get(key)) {
-                result = value as T
-            }
-        }
+        let result = table.get(key)
         if (result.isSome() && !decl.TestAttr(AstAttribute.SPECIFIC) &&
             !(decl.TestAttr(AstAttribute.COMMON) && decl.TestAttr(AstAttribute.IMPORTED))) {
             noNeedToTranslateDecls.add(decl)
@@ -2437,29 +2332,17 @@ public class ArenaAST2CHIR {
     }
 
     func CreateNominalTranslator(): NominalDeclTranslator {
-        NominalDeclTranslator(builder, chirType, globalCache, deserializedVals: deserializedVals, opts: opts,
+        NominalDeclTranslator(this, chirType, globalCache, deserializedFuncs: deserializedFuncs, opts: opts,
             isSourceImport: { decl => IsSrcCodeImportedGlobalDecl(decl) },
             annoFactoryFuncs: annoFactoryFuncs, isComputingAnnos: isComputingAnnos,
             initFuncsForAnnoFactory: initFuncsForAnnoFactory, memberInitializers: memberInitializers)
     }
 
-    private func ResolveBaseExceptionObjectType(): Option<Type> {
-        if (let Some(objectTy) <- builder.context.GetObjectTy()) {
-            return Some(builder.context.GetRefTy(objectTy))
-        }
-        if (let Some(anyTy) <- builder.context.GetAnyTy()) {
-            return Some(builder.context.GetRefTy(anyTy))
-        }
-        for (classDef in CurrentPackage().GetAllClassDef()) {
-            if (classDef.GetPackageName() == "std.core" && classDef.GetSrcCodeIdentifier() == "Object") {
-                return Some(builder.context.GetRefTy(builder.context.GetClassTy(classDef, ArrayList<Type>())))
-            }
-        }
-        for (classDef0 in CurrentPackage().GetAllClassDef()) {
-            if (classDef0.GetSrcCodeIdentifier() == "Object") {
-                return Some(builder.context.GetRefTy(builder.context.GetClassTy(classDef0, ArrayList<Type>())))
-            }
-        }
+    private func ResolveBaseExceptionObjectType(): Option<ChirTypeId> {
+        let objectTy = types.GetObjectTy()
+        if (objectTy != ARENA_INVALID_ID) { return types.GetRefTy(objectTy) }
+        let anyTy = types.GetAnyTy()
+        if (anyTy != ARENA_INVALID_ID) { return types.GetRefTy(anyTy) }
         return None
     }
 
@@ -3714,13 +3597,15 @@ public class ArenaAST2CHIR {
     }
 
     private func CreatePackageInit(nodeInitOrder!: ArrayList<ArenaInitFileVars>, suffix!: String): Unit {
-        let pkg = CurrentPackage()
         let literal = suffix == "_literal"
-        let existing = if (literal) { pkg.GetPackageLiteralInitFunc() } else { pkg.GetPackageInitFunc() }
-        let packageInit = existing ?? GeneratePackageInitBase(suffix)
-        packageInit.EnableAttr(Attribute.PUBLIC)
-        if (literal) { pkg.SetPackageLiteralInitFunc(packageInit) } else { pkg.SetPackageInitFunc(packageInit) }
-        let imports = if (existing.isSome()) {
+        let existing = if (literal) { arena.literalInit } else { arena.initFunc }
+        let packageInit = if (existing == ARENA_INVALID_ID) { GeneratePackageInitBase(suffix) } else { existing }
+        var row = types.ReadFunction(packageInit)
+        row.attrBits |= ArenaAttr(Attribute.PUBLIC)
+        types.SetFunction(packageInit, row)
+        if (literal) { types.SetPackageInitFuncIds(arena.initFunc, packageInit) }
+        else { types.SetPackageInitFuncIds(packageInit, arena.literalInit) }
+        let imports = if (existing != ARENA_INVALID_ID) {
             let fn = GetImportsInitFunc(suffix)
             fn
         } else {
@@ -3730,7 +3615,7 @@ public class ArenaAST2CHIR {
         }
         UpdateImportsInit(imports, suffix)
         if (!literal) {
-            if (existing.isNone()) { AddInitStep(packageInit, { trans => trans.Preinitialize() }) }
+            if (existing == ARENA_INVALID_ID) { AddInitStep(packageInit, { trans => trans.Preinitialize() }) }
             AddInitStep(packageInit, { trans => trans.InsertAnnotationInitializers(initFuncsForAnnoFactory) })
         }
         for (fileVars in nodeInitOrder) {
@@ -3761,95 +3646,90 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func AddInitStep(fn: Function, step: (Translator) -> Unit): Unit {
-        if (!initializerSteps.contains(fn.nodeId)) {
-            initializerSteps[fn.nodeId] = ArrayList<(Translator) -> Unit>()
+    private func AddInitStep(fn: FuncId, step: (Translator) -> Unit): Unit {
+        if (!initializerSteps.contains(fn)) {
+            initializerSteps[fn] = ArrayList<(Translator) -> Unit>()
             initializerOrder.add(fn)
         }
-        initializerSteps[fn.nodeId].add(step)
+        initializerSteps[fn].add(step)
     }
 
-    private func GeneratePackageInitBase(suffix: String): Function {
-        let pkg = CurrentPackage()
-        let name = PackageInitFuncName(pkg.GetName(), suffix)
-        let fn = CreateInitShell(name, name, "", pkg.GetName(), BasicLinkage.EXTERNAL, INVALID_LOCATION, false)
+    private func GeneratePackageInitBase(suffix: String): FuncId {
+        let name = PackageInitFuncName(arena.name, suffix)
+        let fn = CreateInitShell(name, name, "", arena.name, BasicLinkage.EXTERNAL, INVALID_LOCATION, false)
         let flag = CreatePackageInitOnceFlag(if (suffix.isEmpty()) { "$has_applied_pkg_init_func" }
             else { "has_invoked_pkg_init_literal" })
         AddInitStep(fn, { trans => trans.GuardPackageInitializer(flag) })
         return fn
     }
 
-    private func CreatePackageInitOnceFlag(name: String): GlobalVar {
-        let pkg = CurrentPackage()
-        if (let Some(existing) <- pkg.TryGetGlobalVar(GLOBAL_VALUE_PREFIX + name)) {
+    private func CreatePackageInitOnceFlag(name: String): GlobalId {
+        if (let Some(existing) <- globalNames.get(GLOBAL_VALUE_PREFIX + name)) {
             return existing
         }
-        let boolTy = builder.context.GetBoolTy()
-        let initFlag = builder.CreateGlobalVar(builder.context.GetRefTy(boolTy), name,
-            srcCodeIdentifier: name, rawMangledName: "", packageName: pkg.GetName())
-        initFlag.EnableAttr(Attribute.NO_REFLECT_INFO)
-        initFlag.EnableAttr(Attribute.COMPILER_ADD)
-        initFlag.EnableAttr(Attribute.INITIALIZER)
-        initFlag.EnableAttr(Attribute.NO_DEBUG_INFO)
-        initFlag.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-        initFlag.SetInitializer(builder.CreateLiteralValue(BoolLiteral(false), boolTy))
+        let boolTy = types.GetBoolTy()
+        let initFlag = this.DeclareGlobal(types.GetRefTy(boolTy), name,
+            srcCodeIdentifier: name, rawMangledName: "", packageName: arena.name)
+        var row = types.ReadGlobal(initFlag)
+        row.attrBits = ArenaAttr(Attribute.NO_REFLECT_INFO) | ArenaAttr(Attribute.COMPILER_ADD) |
+            ArenaAttr(Attribute.INITIALIZER) | ArenaAttr(Attribute.NO_DEBUG_INFO)
+        row.linkage = UInt8(BasicLinkageIndex(BasicLinkage.INTERNAL))
+        row.initializerKind = 1
+        row.initializer = types.InternBoolConstant(boolTy, false)
+        types.SetGlobal(initFlag, row)
         return initFlag
     }
 
-    private func CreateImportsInitFunc(suffix: String): Function {
-        let pkg = CurrentPackage()
-        let name = PackageInitFuncName(pkg.GetName(), suffix + "_importsInit")
-        let importsInit = CreateInitShell(name, name, "", pkg.GetName(), BasicLinkage.INTERNAL, INVALID_LOCATION, false)
+    private func CreateImportsInitFunc(suffix: String): FuncId {
+        let name = PackageInitFuncName(arena.name, suffix + "_importsInit")
+        let importsInit = CreateInitShell(name, name, "", arena.name, BasicLinkage.INTERNAL, INVALID_LOCATION, false)
         AddInitStep(importsInit, { trans => trans.MarkInitializerBlock() })
         return importsInit
     }
 
-    private func GetImportsInitFunc(suffix: String): Function {
-        let pkg = CurrentPackage()
-        let initializerName = PackageInitFuncName(pkg.GetName(), suffix + "_importsInit")
-        return pkg.TryGetGlobalFunc(GLOBAL_VALUE_PREFIX + initializerName) ??
+    private func GetImportsInitFunc(suffix: String): FuncId {
+        let initializerName = PackageInitFuncName(arena.name, suffix + "_importsInit")
+        return functionNames.get(GLOBAL_VALUE_PREFIX + initializerName) ??
             throw IllegalStateException("faithful AST2CHIR missing imports init func: " + initializerName)
     }
 
-    private func UpdateImportsInit(importsInitFunc: Function, suffix: String): Unit {
+    private func UpdateImportsInit(importsInitFunc: FuncId, suffix: String): Unit {
         for (importedPackage in DirectImportedPackages()) {
             if (importedPackage.isMacroPackage) {
                 continue
             }
             let pkgName = importedPackage.fullPackageName
             let initFuncName = PackageInitFuncName(pkgName, suffix)
-            if (let Some(existing) <- CurrentPackage().TryGetGlobalFunc(GLOBAL_VALUE_PREFIX + initFuncName)) {
-                if (existing.TestAttr(Attribute.DESERIALIZED) ||
-                    existing.TestAttr(Attribute.PREVIOUSLY_DESERIALIZED)) {
+            if (let Some(existing) <- functionNames.get(GLOBAL_VALUE_PREFIX + initFuncName)) {
+                if (HasFunctionAttr(types.ReadFunction(existing), Attribute.DESERIALIZED) ||
+                    HasFunctionAttr(types.ReadFunction(existing), Attribute.PREVIOUSLY_DESERIALIZED)) {
                     continue
                 }
             }
-            let initFuncTy = builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetUnitTy())
-            let attrs = AttributeInfo()
-            attrs.Enable(Attribute.INITIALIZER)
-            let fn = builder.CreateFunction(initFuncTy, initFuncName,
+            let initFuncTy = types.GetFuncTy([], types.GetUnitTy())
+            let fn = this.DeclareFunction(initFuncTy, initFuncName,
                 srcCodeIdentifier: initFuncName, rawMangledName: "", packageName: pkgName)
-            fn.EnableAttr(Attribute.IMPORTED)
-            fn.AppendAttributeInfo(attrs)
-            fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-            fn.EnableAttr(Attribute.PUBLIC)
+            var row = types.ReadFunction(fn)
+            row.attrBits = ArenaAttr(Attribute.IMPORTED) | ArenaAttr(Attribute.INITIALIZER) | ArenaAttr(Attribute.PUBLIC)
+            row.kind = UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))
+            types.SetFunction(fn, row)
             AddInitStep(importsInitFunc, { trans => trans.CallInitializer(fn) })
         }
     }
 
-    private func TryGetFileInitializer(file: AstFile, suffix: String): Option<Function> {
+    private func TryGetFileInitializer(file: AstFile, suffix: String): Option<FuncId> {
         let initializerName = GetFileInitFuncName(file, suffix)
-        return CurrentPackage().TryGetGlobalFunc(GLOBAL_VALUE_PREFIX + initializerName)
+        return functionNames.get(GLOBAL_VALUE_PREFIX + initializerName)
     }
 
-    private func RemoveInitializerForVarDecl(varDecl: AstVarDecl, fileInit: Function): Unit {
+    private func RemoveInitializerForVarDecl(varDecl: AstVarDecl, fileInit: FuncId): Unit {
         let declInitName = GLOBAL_VALUE_PREFIX + GlobalVarInitFuncName(varDecl)
-        if (let Some(fn) <- CurrentPackage().TryGetGlobalFunc(declInitName)) {
+        if (let Some(fn) <- functionNames.get(declInitName)) {
             AddInitStep(fileInit, { trans => trans.RemoveInitializerCall(fn) })
         }
     }
 
-    private func RemoveCommonInitializersReplacedWithSpecific(fileInit: Function,
+    private func RemoveCommonInitializersReplacedWithSpecific(fileInit: FuncId,
         decls: ArrayList<AstDecl>): Unit {
         for (decl in decls) {
             if (decl.IsCommonMatchedWithSpecific()) {
@@ -3858,25 +3738,25 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func TranslateFileInitializer(fileVars: ArenaInitFileVars): Option<Function> {
+    private func TranslateFileInitializer(fileVars: ArenaInitFileVars): Option<FuncId> {
         if (let Some(fileInit) <- TryGetFileInitializer(fileVars.file, "")) {
-            CJC_ASSERT(fileInit.TestAttr(Attribute.INITIALIZER))
+            CJC_ASSERT(HasFunctionAttr(types.ReadFunction(fileInit), Attribute.INITIALIZER))
             RemoveCommonInitializersReplacedWithSpecific(fileInit, fileVars.vars)
             return fileInit
         }
         if (!fileVars.vars.isEmpty() && IsSymbolImportedDecl(fileVars.vars[0])) {
             return None
         }
-        let initFuncs = ArrayList<Function>()
+        let initFuncs = ArrayList<FuncId>()
         for (decl in fileVars.vars) {
             if (let Some(varDecl) <- (decl as AstVarDecl)) {
                 if (let Some(initFunc) <- TranslateSingleInitializer(varDecl)) {
-                    initFunc.SetFeatures(fileVars.file.GetFeatures())
+                    this.SetFunctionFeatures(initFunc, fileVars.file.GetFeatures())
                     initFuncs.add(initFunc)
                 }
             } else if (let Some(varWithPattern) <- (decl as AstVarWithPatternDecl)) {
                 if (let Some(initFunc) <- TranslateVarWithPatternInitializer(varWithPattern)) {
-                    initFunc.SetFeatures(fileVars.file.GetFeatures())
+                    this.SetFunctionFeatures(initFunc, fileVars.file.GetFeatures())
                     initFuncs.add(initFunc)
                 }
             }
@@ -3887,7 +3767,9 @@ public class ArenaAST2CHIR {
             trans.TranslateFileLocation(fileVars.file.begin.fileID), false)
         AddInitStep(fileInit, { body => for (fn in initFuncs) { body.CallInitializer(fn) } })
         if (initFuncs.isEmpty()) {
-            fileInit.DisableAttr(Attribute.NO_INLINE)
+            var row = types.ReadFunction(fileInit)
+            row.attrBits &= UInt64.Max ^ ArenaAttr(Attribute.NO_INLINE)
+            types.SetFunction(fileInit, row)
         }
         return fileInit
     }
@@ -3899,7 +3781,7 @@ public class ArenaAST2CHIR {
         return fileVars.vars[0].TestAttr(AstAttribute.IMPORTED)
     }
 
-    private func TranslateImportedFileLiteralInitializer(fileVars: ArenaInitFileVars, fn: Function): Unit {
+    private func TranslateImportedFileLiteralInitializer(fileVars: ArenaInitFileVars, fn: FuncId): Unit {
         for (decl in fileVars.vars) {
             if (let Some(varDecl) <- (decl as AstVarDecl)) {
                 if (varDecl.IsCommonOrSpecific()) {
@@ -3912,16 +3794,16 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func StoreLiteralInitializer(varDecl: AstVarDecl, fn: Function): Unit {
+    private func StoreLiteralInitializer(varDecl: AstVarDecl, fn: FuncId): Unit {
         let litExpr = (RequireExpr(varDecl.initializer, "literal global initializer") as AstLitConstExpr) ??
             throw IllegalStateException("faithful AST2CHIR literal global initializer expected LitConstExpr")
         let globalVar = RequireGlobalVar(globalCache.Get(varDecl))
-        let literal = TranslateLiteralValue(litExpr)
         let ty = chirType.TranslateType(varDecl)
+        let literal = TranslateLiteralValue(litExpr, ty)
         AddInitStep(fn, { trans => trans.StoreLiteral(globalVar, ty, literal) })
     }
 
-    private func TranslateFileLiteralInitializer(fileVars: ArenaInitFileVars): Option<Function> {
+    private func TranslateFileLiteralInitializer(fileVars: ArenaInitFileVars): Option<FuncId> {
         let varsToGenInit = ArrayList<AstVarDecl>()
         for (decl in fileVars.vars) {
             if (let Some(varDecl) <- (decl as AstVarDecl)) {
@@ -3937,20 +3819,22 @@ public class ArenaAST2CHIR {
         let fileInit = CreateInitShell(GetFileInitFuncName(fileVars.file, "_literal"),
             GetFileInitFuncName(fileVars.file, "_literal"), "", FileOwnerPackageName(fileVars.file),
             BasicLinkage.INTERNAL, trans.TranslateFileLocation(fileVars.file.begin.fileID), false)
-        fileInit.DisableAttr(Attribute.NO_INLINE)
-        fileInit.SetDebugLocation(INVALID_LOCATION)
+        var row = types.ReadFunction(fileInit)
+        row.attrBits &= UInt64.Max ^ ArenaAttr(Attribute.NO_INLINE)
+        types.SetFunction(fileInit, row)
+        this.SetFunctionLocation(fileInit, INVALID_LOCATION)
         for (varDecl in varsToGenInit) { StoreLiteralInitializer(varDecl, fileInit) }
         return fileInit
     }
 
-    private func TranslateSingleInitializer(varDecl: AstVarDecl): Option<Function> {
+    private func TranslateSingleInitializer(varDecl: AstVarDecl): Option<FuncId> {
         if (!CanInitBeGenerated(varDecl)) {
             return None
         }
         if (varDecl.specificImplementation.isSome()) {
             return None
         }
-        if (let Some(initFunc) <- CurrentPackage().TryGetGlobalFunc(GLOBAL_VALUE_PREFIX + GlobalVarInitFuncName(varDecl))) {
+        if (let Some(initFunc) <- functionNames.get(GLOBAL_VALUE_PREFIX + GlobalVarInitFuncName(varDecl))) {
             if (!varDecl.TestAttr(AstAttribute.SPECIFIC)) {
                 return initFunc
             }
@@ -3976,17 +3860,17 @@ public class ArenaAST2CHIR {
         return kind == IncreKind.INCR && !WillCompile(varDecl)
     }
 
-    private func TranslateIncrementalNoChangeVar(varDecl: AstVarDecl): Function {
-        let funcTy = builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetUnitTy())
-        let initFn = builder.CreateFunction(funcTy, GlobalVarInitFuncName(varDecl),
+    private func TranslateIncrementalNoChangeVar(varDecl: AstVarDecl): FuncId {
+        let funcTy = types.GetFuncTy([], types.GetUnitTy())
+        let initFn = this.DeclareFunction(funcTy, GlobalVarInitFuncName(varDecl),
             srcCodeIdentifier: "gv$_" + varDecl.identifier.Val(), rawMangledName: declarations.EffectiveRawMangledName(varDecl),
             packageName: declarations.EffectivePackageName(varDecl))
-        initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-        initFn.EnableAttr(Attribute.IMPORTED)
-        initFn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-        if (varDecl.IsConst()) {
-            initFn.EnableAttr(Attribute.CONST)
-        }
+        var row = types.ReadFunction(initFn)
+        row.kind = UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))
+        row.attrBits = ArenaAttr(Attribute.IMPORTED)
+        row.linkage = UInt8(BasicLinkageIndex(BasicLinkage.INTERNAL))
+        if (varDecl.IsConst()) { row.attrBits |= ArenaAttr(Attribute.CONST) }
+        types.SetFunction(initFn, row)
         return initFn
     }
 
@@ -4007,14 +3891,14 @@ public class ArenaAST2CHIR {
         let litExpr = (RequireExpr(varDecl.initializer, "literal global initializer") as AstLitConstExpr) ??
             throw IllegalStateException("faithful AST2CHIR literal global initializer expected LitConstExpr")
         let globalVar = RequireGlobalVar(globalCache.Get(varDecl))
-        globalVar.SetInitializer(TranslateLitConstant(litExpr, RequireAstTy(litExpr)))
+        this.SetGlobalInit(globalVar, TranslateLiteralValue(litExpr, chirType.TranslateType(RequireAstTy(litExpr))), constant: true)
         if (!varDecl.isVar) {
             return false
         }
         return true
     }
 
-    private func TranslateVarWithPatternInitializer(decl: AstVarWithPatternDecl): Option<Function> {
+    private func TranslateVarWithPatternInitializer(decl: AstVarWithPatternDecl): Option<FuncId> {
         if (decl.initializer.isNone()) {
             return None
         }
@@ -4027,7 +3911,7 @@ public class ArenaAST2CHIR {
             "faithful AST2CHIR unsupported global var-with-pattern: ${ASTKindName(pattern.astKind)}")
     }
 
-    private func TranslateInitializerToFunction(varDecl: AstVarDecl, suffix!: String): Function {
+    private func TranslateInitializerToFunction(varDecl: AstVarDecl, suffix!: String): FuncId {
         let trans = CreateNominalTranslator()
         let loc = trans.TranslateLocation(varDecl)
         let name = GlobalVarInitFuncName(varDecl)
@@ -4042,36 +3926,34 @@ public class ArenaAST2CHIR {
         }
         let globalVar = RequireGlobalVar(globalCache.Get(varDecl))
         if (suffix != "$literal") {
-            globalVar.SetInitFunc(initFn)
+            this.SetGlobalInit(globalVar, initFn)
         }
         initializerBodies.add((varDecl, initFn))
         return initFn
     }
 
     private func CreateInitShell(name: String, sourceName: String, rawName: String, pkgName: String,
-        linkage: BasicLinkage, loc: DebugLocation, isConst: Bool): Function {
-        let fn = if (let Some(cached) <- TryGetFromCache<Function>(GLOBAL_VALUE_PREFIX + name, deserializedVals)) {
-            cached.hasPendingBody = false
-            cached
+        linkage: BasicLinkage, loc: DebugLocation, isConst: Bool): FuncId {
+        let cached = deserializedFuncs.get(GLOBAL_VALUE_PREFIX + name)
+        let fn = cached ?? this.DeclareFunction(types.GetFuncTy([], types.GetUnitTy()), name,
+            srcCodeIdentifier: sourceName, rawMangledName: rawName, packageName: pkgName)
+        var row = types.ReadFunction(fn)
+        if (cached.isSome()) {
+            DiscardCommonBody(fn)
         } else {
-            let signature = builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetUnitTy())
-            let shell = builder.CreateFunction(signature, name, srcCodeIdentifier: sourceName,
-                rawMangledName: rawName, packageName: pkgName)
-            shell.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-            shell.EnableAttr(Attribute.NO_REFLECT_INFO)
-            shell.EnableAttr(Attribute.NO_INLINE)
-            shell.EnableAttr(Attribute.COMPILER_ADD)
-            shell.EnableAttr(Attribute.INITIALIZER)
-            if (isConst) { shell.EnableAttr(Attribute.CONST) }
-            shell
+            row.kind = UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))
+            row.attrBits = ArenaAttr(Attribute.NO_REFLECT_INFO) | ArenaAttr(Attribute.NO_INLINE) |
+                ArenaAttr(Attribute.COMPILER_ADD) | ArenaAttr(Attribute.INITIALIZER)
+            if (isConst) { row.attrBits |= ArenaAttr(Attribute.CONST) }
         }
-        fn.hasPendingBody = true
-        fn.SetLinkTypeInfo(linkage)
-        fn.SetDebugLocation(loc)
+        row.defined = true
+        row.linkage = UInt8(BasicLinkageIndex(linkage))
+        types.SetFunction(fn, row)
+        this.SetFunctionLocation(fn, loc)
         return fn
     }
 
-    private func CreateGlobalVarWithPatternInitFunc(decl: AstVarWithPatternDecl): Function {
+    private func CreateGlobalVarWithPatternInitFunc(decl: AstVarWithPatternDecl): FuncId {
         let trans = CreateNominalTranslator()
         let initFn = CreateInitShell(GlobalVarWithPatternInitFuncName(decl),
             GlobalVarWithPatternInitSrcName(decl), declarations.EffectiveRawMangledName(decl), declarations.EffectivePackageName(decl),
@@ -4083,7 +3965,7 @@ public class ArenaAST2CHIR {
         declarations.FlattenGlobalVarWithPatternDecl(RequirePattern(decl.irrefutablePattern, "global var-with-pattern pattern"),
             varDecls)
         for (varDecl in varDecls) {
-            RequireGlobalVar(globalCache.Get(varDecl)).SetInitFunc(initFn)
+            this.SetGlobalInit(RequireGlobalVar(globalCache.Get(varDecl)), initFn)
         }
         initializerBodies.add((decl, initFn))
         return initFn
@@ -4101,7 +3983,7 @@ public class ArenaAST2CHIR {
             if (let Some(litExpr) <- (Translator.GetDesugaredExpr(initExpr) as AstLitConstExpr)) {
                 let declTy = chirType.TranslateType(varDecl)
                 let initTy = chirType.TranslateType(initExpr)
-                return !declTy.IsEqual(initTy)
+                return !ArenaOptSameType(types, declTy, initTy)
             }
         }
         return true
@@ -4127,78 +4009,36 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func TranslateLiteralValue(expr: AstLitConstExpr): LiteralValue {
+    private func TranslateLiteralValue(expr: AstLitConstExpr, ty: ChirTypeId): ConstId {
         let kind = RequireAstTy(expr).kind
         return match (kind) {
             case AstTypeKind.TYPE_FLOAT16 | AstTypeKind.TYPE_FLOAT64 | AstTypeKind.TYPE_IDEAL_FLOAT =>
-                FloatLiteral(expr.constNumValue.asFloat.value)
+                types.InternFloatConstant(ty, expr.constNumValue.asFloat.value)
             case AstTypeKind.TYPE_FLOAT32 =>
                 let stringVal = expr.stringValue.replace("_", "")
                 var value = 0.0
                 try (cStringVal = unsafe { LibC.mallocCString(stringVal) }.asResource()) {
                     value = unsafe { CJSelfhostStrtoldToFloat32(cStringVal.value) }
                 }
-                FloatLiteral(value)
+                types.InternFloatConstant(ty, value)
             case AstTypeKind.TYPE_UINT8 | AstTypeKind.TYPE_UINT16 | AstTypeKind.TYPE_UINT32 |
                 AstTypeKind.TYPE_UINT64 | AstTypeKind.TYPE_UINT_NATIVE =>
-                IntLiteral(expr.constNumValue.asInt.Uint64())
+                types.InternUIntConstant(ty, expr.constNumValue.asInt.Uint64())
             case AstTypeKind.TYPE_INT8 | AstTypeKind.TYPE_INT16 | AstTypeKind.TYPE_INT32 |
                 AstTypeKind.TYPE_INT64 | AstTypeKind.TYPE_INT_NATIVE | AstTypeKind.TYPE_IDEAL_INT =>
-                IntLiteral(expr.constNumValue.asInt.`Int64`())
-            case AstTypeKind.TYPE_RUNE => RuneLiteral(Rune(expr.codepoint[0]))
-            case AstTypeKind.TYPE_BOOLEAN => BoolLiteral(expr.stringValue == "true")
+                types.InternIntConstant(ty, expr.constNumValue.asInt.`Int64`())
+            case AstTypeKind.TYPE_RUNE => types.InternRuneConstant(ty, Rune(expr.codepoint[0]))
+            case AstTypeKind.TYPE_BOOLEAN => types.InternBoolConstant(ty, expr.stringValue == "true")
             case AstTypeKind.TYPE_STRUCT =>
                 CJC_ASSERT(expr.kind == AstLitConstKind.STRING)
-                StringLiteral(expr.stringValue)
+                types.InternStringConstant(ty, expr.stringValue)
             case AstTypeKind.TYPE_UNIT =>
                 CJC_ABORT()
-                UnitLiteral()
+                types.InternUnitConstant(ty)
             case _ =>
                 CJC_ABORT()
-                UnitLiteral()
+                types.InternUnitConstant(ty)
         }
-    }
-
-    private func TranslateLitConstant(expr: AstLitConstExpr, realTy: AstTy): LiteralValue {
-        let chirTyToTrans = chirType.TranslateType(realTy)
-        return match (realTy.kind) {
-            case AstTypeKind.TYPE_FLOAT16 | AstTypeKind.TYPE_FLOAT64 | AstTypeKind.TYPE_IDEAL_FLOAT =>
-                builder.CreateLiteralValue(FloatLiteral(expr.constNumValue.asFloat.value), chirTyToTrans)
-            case AstTypeKind.TYPE_FLOAT32 =>
-                let stringVal = expr.stringValue.replace("_", "")
-                var value = 0.0
-                try (cStringVal = unsafe { LibC.mallocCString(stringVal) }.asResource()) {
-                    value = unsafe { CJSelfhostStrtoldToFloat32(cStringVal.value) }
-                }
-                builder.CreateLiteralValue(FloatLiteral(value), chirTyToTrans)
-            case AstTypeKind.TYPE_UINT8 | AstTypeKind.TYPE_UINT16 | AstTypeKind.TYPE_UINT32 |
-                AstTypeKind.TYPE_UINT64 | AstTypeKind.TYPE_UINT_NATIVE =>
-                builder.CreateLiteralValue(
-                    IntLiteral(UInt64LiteralBitsToInt64(expr.constNumValue.asInt.Uint64())), chirTyToTrans)
-            case AstTypeKind.TYPE_INT8 | AstTypeKind.TYPE_INT16 | AstTypeKind.TYPE_INT32 |
-                AstTypeKind.TYPE_INT64 | AstTypeKind.TYPE_INT_NATIVE | AstTypeKind.TYPE_IDEAL_INT =>
-                builder.CreateLiteralValue(IntLiteral(expr.constNumValue.asInt.`Int64`()), chirTyToTrans)
-            case AstTypeKind.TYPE_RUNE =>
-                builder.CreateLiteralValue(RuneLiteral(Rune(expr.codepoint[0])), chirTyToTrans)
-            case AstTypeKind.TYPE_BOOLEAN =>
-                builder.CreateLiteralValue(BoolLiteral(expr.stringValue == "true"), chirTyToTrans)
-            case AstTypeKind.TYPE_STRUCT =>
-                CJC_ASSERT(expr.kind == AstLitConstKind.STRING)
-                builder.CreateLiteralValue(StringLiteral(expr.stringValue), chirTyToTrans)
-            case AstTypeKind.TYPE_UNIT =>
-                CJC_ABORT()
-                builder.CreateLiteralValue(UnitLiteral(), chirTyToTrans)
-            case _ =>
-                CJC_ABORT()
-                builder.CreateLiteralValue(UnitLiteral(), chirTyToTrans)
-        }
-    }
-
-    private func UInt64LiteralBitsToInt64(value: UInt64): Int64 {
-        if (value <= UInt64(Int64.Max)) {
-            return Int64(value)
-        }
-        return -Int64(UInt64.Max - value) - 1
     }
 
     private func DirectImportedPackages(): ArrayList<AstPackage> {
@@ -4320,7 +4160,7 @@ public class ArenaAST2CHIR {
         if (let Some(pkg) <- file.curPackage) {
             return pkg.fullPackageName
         }
-        return CurrentPackage().GetName()
+        return arena.name
     }
 
     private func GlobalVarInitFuncName(varDecl: AstVarDecl): String {
@@ -4409,14 +4249,9 @@ public class ArenaAST2CHIR {
         return pattern ?? throw IllegalStateException("faithful AST2CHIR requires ${context}")
     }
 
-    func RequireFuncType(ty: Type): FuncType {
-        return (ty as FuncType) ?? throw IllegalStateException("faithful AST2CHIR expected FuncType: ${ty.ToString()}")
-    }
+    func RequireFuncType(ty: ChirTypeId): ChirTypeId { TranslatorAST.RequireFuncType(types, ty) }
 
-    private func RequireGlobalVar(value: Value): GlobalVar {
-        return (value as GlobalVar) ??
-            throw IllegalStateException("faithful AST2CHIR expected GlobalVar: ${value.GetIdentifier()}")
-    }
+    private func RequireGlobalVar(value: ArenaDeclRef): GlobalId { value.GlobalIdOf().getOrThrow() }
 
     func RequireFuncDecl(decl: AstDecl): AstFuncDecl {
         return (decl as AstFuncDecl) ??
@@ -4448,4 +4283,103 @@ public class ArenaAST2CHIR {
             throw IllegalArgumentException("faithful AST2CHIR expected extend_decl, got ${ASTKindName(decl.astKind)}")
     }
 
+
+    func DeclareFunction(signature: ChirTypeId, identifier: String, srcCodeIdentifier!: String = "",
+        rawMangledName!: String = "", packageName!: String = "", imported!: Bool = false): FuncId {
+        var row = FuncSlot()
+        row.signature = signature
+        row.name = types.InternString(GLOBAL_VALUE_PREFIX + identifier)
+        row.sourceName = types.InternString(srcCodeIdentifier)
+        row.linkageName = types.InternString(rawMangledName)
+        row.packageName = types.InternString(packageName)
+        row.linkage = UInt8(BasicLinkageIndex(BasicLinkage.EXTERNAL))
+        row.kind = UInt8(FuncKindIndex(FuncKind.DEFAULT))
+        // An import can precede its definition. Both cache entries must refer
+        // to the defining row, while two definitions keep distinct IDs.
+        let symbol = if (rawMangledName.isEmpty()) { row.name } else { row.linkageName }
+        let key = (UInt64(row.packageName) << 32) | UInt64(symbol)
+        let aliases = importedSignatures.get(key)
+        if (let Some(id) <- aliases.flatMap({ bySig => bySig.get(signature) })) {
+            if (!imported && !types.ReadFunction(id).defined) {
+                types.SetFunction(id, row)
+                functionNames[GLOBAL_VALUE_PREFIX + identifier] = id
+                return id
+            }
+        }
+        let id = types.AddFunction(row)
+        if (imported) {
+            let bySig = aliases ?? HashMap<ChirTypeId, FuncId>()
+            bySig[signature] = id
+            importedSignatures[key] = bySig
+        }
+        functionNames[GLOBAL_VALUE_PREFIX + identifier] = id
+        arena.wireMetadata.declarationParams[id] = []
+        return id
+    }
+
+    func DeclareGlobal(ty: ChirTypeId, identifier: String, srcCodeIdentifier!: String = "",
+        rawMangledName!: String = "", packageName!: String = ""): GlobalId {
+        var row = GlobalSlot()
+        row.typeId = ty
+        row.name = types.InternString(GLOBAL_VALUE_PREFIX + identifier)
+        row.sourceName = types.InternString(srcCodeIdentifier)
+        row.linkageName = types.InternString(rawMangledName)
+        row.packageName = types.InternString(packageName)
+        row.linkage = UInt8(BasicLinkageIndex(BasicLinkage.EXTERNAL))
+        let id = types.AddGlobal(row)
+        arena.globals.add(id)
+        globalNames[GLOBAL_VALUE_PREFIX + identifier] = id
+        return id
+    }
+
+    func SetGlobalInit(id: GlobalId, value: UInt32, constant!: Bool = false): Unit {
+        var row = types.ReadGlobal(id)
+        row.initializer = value
+        row.initializerKind = if (constant) { 1u8 } else { 2u8 }
+        types.SetGlobal(id, row)
+        if (ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.IMPORTED) &&
+            !arena.srcCodeImportedVars.contains(id)) { arena.srcCodeImportedVars.add(id) }
+    }
+
+    func SetParameters(id: FuncId, params: Array<WireParameter>): Unit {
+        var row = types.ReadFunction(id)
+        row.defaultHelpers = types.StoreDeclarationIds(Array<FuncId>(params.size, repeat: ARENA_INVALID_ID))
+        types.SetFunction(id, row)
+        arena.wireMetadata.declarationParams[id] = params
+        var extra = arena.wireMetadata.funcs.get(id) ?? WireDeclExtra()
+        extra.localCounter = UInt64(params.size)
+        arena.wireMetadata.funcs[id] = extra
+    }
+
+    func SetFunctionFeatures(id: FuncId, features: ArrayList<String>): Unit {
+        var extra = arena.wireMetadata.funcs.get(id) ?? WireDeclExtra()
+        extra.features = types.StoreDeclarationIds(features.toArray().map(types.InternString))
+        arena.wireMetadata.funcs[id] = extra
+    }
+
+    func SetFunctionLocation(id: FuncId, loc: DebugLocation): Unit {
+        var extra = arena.wireMetadata.funcs.get(id) ?? WireDeclExtra()
+        extra.loc = types.EncodeFunctionLocation(loc)
+        arena.wireMetadata.funcs[id] = extra
+    }
+
+    func AddMethod(owner: DefId, id: FuncId): Unit {
+        var method = types.ReadFunction(id)
+        if (method.owner == owner) { return }
+        method.owner = owner
+        types.SetFunction(id, method)
+        types.AddDefMethod(owner, id)
+    }
+
+    func SaveParamAnnotations(id: FuncId, ordinal: UInt32, info: AnnoInfo): Unit {
+        if (info.IsAvailable()) { paramAnnotations.add((id, ordinal, info)) }
+    }
+
+    func FinishParameters(): Unit {
+        for ((id, ordinal, info) in paramAnnotations) {
+            let key = (UInt64(id) << 32) | UInt64(ParameterValue(arena, id, ordinal))
+            SaveAnnotations(arena, arena.wireMetadata.params, key, info)
+        }
+        paramAnnotations.clear()
+    }
 }

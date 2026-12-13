@@ -25,7 +25,7 @@ extend Translator {
         let _ = Translator.TranslateASTNode(node, this)
         if (let Some(literal) <- (node as AstLitConstExpr)) {
             if (literal.kind == AstLitConstKind.UNIT) {
-                let unit = emit.CreateConstant(builder.context.GetUnitTy(), UnitLiteral(), CurrentBlock())
+                let unit = emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
                 SetExpressionLocation(unit, TranslateLocation(node))
                 if (literal.TestAttr(AstAttribute.COMPILER_ADD)) {
                     AppendAttrs(unit.id, ArenaAttr(Attribute.COMPILER_ADD), 0)
@@ -54,45 +54,35 @@ extend Translator {
             return
         }
         let loc = location.getOrThrow()
-        let targetTy = (loc.ty as RefType) ??
-            throw IllegalStateException("faithful AST2CHIR location is not ref")
-        if (targetTy.GetBaseType().IsNothing()) {
+        let targetTy = RequireRefBaseType(loc)
+        if (IsNothing(pool, targetTy)) {
             return
         }
         var storedValue = value
-        if (RequireAstTy(node).IsUnit() && !targetTy.GetBaseType().IsUnit()) {
-            let createdConstant6734 = emit.CreateConstant(builder.context.GetUnitTy(), UnitLiteral(),
-                CurrentBlock())
-
-            storedValue = createdConstant6734
+        if (RequireAstTy(node).IsUnit() && !IsUnit(pool, targetTy)) {
+            storedValue = emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
             SetExpressionLocation(storedValue.getOrThrow(), debugLoc)
         }
-        if (targetTy.GetBaseType().IsUnit() || storedValue.isNone()) {
+        if (IsUnit(pool, targetTy) || storedValue.isNone()) {
             if (!opts.enableCompileDebug) {
                 return
             }
             if (storedValue.isNone()) {
                 if (RequireAstTy(node).IsUnit()) {
-                    let createdConstant6744 = emit.CreateConstant(builder.context.GetUnitTy(), UnitLiteral(),
-                        CurrentBlock())
-
-                    storedValue = createdConstant6744
+                    storedValue = emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
                     SetExpressionLocation(storedValue.getOrThrow(), debugLoc)
                 } else {
-                    let createdConstant6748 = emit.CreateConstant(builder.context.GetNothingType(), NullLiteral(),
-                        CurrentBlock())
-
-                    storedValue = createdConstant6748
+                    storedValue = emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock())
                     SetExpressionLocation(storedValue.getOrThrow(), debugLoc)
                     SetSkipPrintWarning(storedValue.getOrThrow())
                 }
             }
         }
         var realValue = GetDerefedValue(storedValue.getOrThrow())
-        if (realValue.ty.IsNothing()) {
+        if (IsNothing(pool, realValue.ty)) {
             return
         }
-        realValue = TypeCastOrBoxIfNeeded(realValue, targetTy.GetBaseType(), debugLoc)
+        realValue = TypeCastOrBoxIfNeeded(realValue, targetTy, debugLoc)
         CreateAndAppendWrappedStore(realValue, loc, debugLoc)
     }
 
@@ -109,11 +99,11 @@ extend Translator {
         SetBranchSource(branch, sourceExpr)
     }
 
-    internal func CreateWrappedTypeCast(ty: Type, operand: IrVal, parent: BlockId): IrVal {
+    internal func CreateWrappedTypeCast(ty: ChirTypeId, operand: IrVal, parent: BlockId): IrVal {
         return emit.CreateClassStaticCast(ty, operand, parent)
     }
 
-    internal func CreateWrappedTypeCast(loc: DebugLocation, ty: Type, operand: IrVal, parent: BlockId): IrVal {
+    internal func CreateWrappedTypeCast(loc: DebugLocation, ty: ChirTypeId, operand: IrVal, parent: BlockId): IrVal {
         let typeCast = emit.CreateClassStaticCast(ty, operand, parent)
         SetExpressionLocation(typeCast, loc)
         return typeCast
@@ -188,7 +178,7 @@ extend Translator {
         }
     }
 
-    private func VarPatternBindingType(pattern: AstVarPattern, value: IrVal): Type {
+    private func VarPatternBindingType(pattern: AstVarPattern, value: IrVal): ChirTypeId {
         let astTy = RequireAstTy(pattern)
         if (!astTy.IsAny()) {
             return TranslateType(astTy)
@@ -204,8 +194,8 @@ extend Translator {
         return exprValueTable.get(expr.objectId)
     }
 
-    private func EnumPatternPayloadTypes(pattern: AstEnumPattern): ArrayList<Type> {
-        let out = ArrayList<Type>()
+    private func EnumPatternPayloadTypes(pattern: AstEnumPattern): ArrayList<ChirTypeId> {
+        let out = ArrayList<ChirTypeId>()
         if (let Some(funcDecl) <- (TranslatorAST.RequireEnumPatternConstructor(pattern) as AstFuncDecl)) {
             if (let Some(ctorTy) <- funcDecl.GetTy()) {
                 if (let Some(funcTy) <- (ctorTy as AstFuncTy)) {
@@ -228,16 +218,17 @@ extend Translator {
         return out
     }
 
-    private func TranslateEnumPatternPayloadType(pattern: AstEnumPattern, paramTy: AstTy): Type {
+    private func TranslateEnumPatternPayloadType(pattern: AstEnumPattern, paramTy: AstTy): ChirTypeId {
         let translated = TranslateType(paramTy)
-        if (let Some(enumTy) <- (TranslateType(pattern) as EnumType)) {
-            return SubstituteGenericType(translated, enumTy.GetEnumDef().GetGenericTypeParams(),
-                enumTy.GetGenericArgs())
+        if (IsEnum(pool, TranslateType(pattern))) {
+            let enumTy = TranslateType(pattern)
+            return SubstituteGenericType(translated, ArrayList<ChirTypeId>(DeclarationIds(types,
+                pool.ReadDefinition(DefOf(pool, enumTy)).genericParams)), ArrayList<ChirTypeId>(TypeArgsOf(pool, enumTy)))
         }
         return translated
     }
 
-    private func ExtractPatternField(value: IrVal, index: Int64, fieldTy: Type): IrVal {
+    private func ExtractPatternField(value: IrVal, index: Int64, fieldTy: ChirTypeId): IrVal {
         let path = ArrayList<UInt64>()
         path.add(UInt64(index))
         return emit.CreateField(fieldTy, GetDerefedValue(value), path.toArray(), CurrentBlock())
@@ -252,7 +243,7 @@ extend Translator {
         let enumDecl = ((constructor.outerDecl ?? throw IllegalStateException(
             "faithful AST2CHIR enum constructor has no outer enum")) as AstEnumDecl) ??
             throw IllegalStateException("faithful AST2CHIR enum constructor outer is not enum")
-        let fieldTys = ArrayList<Type>()
+        let fieldTys = ArrayList<ChirTypeId>()
         fieldTys.add(GetSelectorType((RequireAstTy(enumDecl) as AstEnumTy) ??
             throw IllegalStateException("faithful AST2CHIR enum decl type is not EnumTy")))
         let payloadTypes = EnumPatternPayloadTypes(pattern)
@@ -272,42 +263,43 @@ extend Translator {
                 }
             }
         }
-        let resultValue = TypeCastOrBoxIfNeeded(value, builder.context.GetTupleTy(fieldTys), ValueLocation(value))
+        let resultValue = TypeCastOrBoxIfNeeded(value, pool.GetTupleTy(fieldTys.toArray()), ValueLocation(value))
         SetValueAnnotation(resultValue.id, CHIRFB_ANNOTATION_ENUM_CASE_INDEX, UInt64(TranslatorAST.GetEnumCtorId(constructor)))
         return resultValue
     }
 
-    internal func CreateEnumSelectorConstantForName(enumTy: Type, ctorName: String): IrVal {
-        return CreateEnumSelectorConstant(GetEnumSelectorType(enumTy), TranslatorAST.GetEnumCtorIdByName(enumTy, ctorName))
+    internal func CreateEnumSelectorConstantForName(enumTy: ChirTypeId, ctorName: String): IrVal {
+        return CreateEnumSelectorConstant(GetEnumSelectorType(enumTy), TranslatorAST.GetEnumCtorIdByName(pool, enumTy, ctorName))
     }
 
-    private func CreateEnumSelectorConstant(selectorTy: Type, enumId: Int64): IrVal {
-        if (selectorTy.IsBoolean()) {
-            return emit.CreateConstant(selectorTy, BoolLiteral(enumId != 0), CurrentBlock())
+    private func CreateEnumSelectorConstant(selectorTy: ChirTypeId, enumId: Int64): IrVal {
+        if (IsBoolean(pool, selectorTy)) {
+            return emit.CreateBoolConstant(selectorTy, enumId != 0, CurrentBlock())
         }
-        return emit.CreateConstant(selectorTy, IntLiteral(enumId), CurrentBlock())
+        return emit.CreateIntConstant(selectorTy, enumId, CurrentBlock())
     }
 
-    internal func GetEnumSelectorType(constructor: AstDecl): Type {
+    internal func GetEnumSelectorType(constructor: AstDecl): ChirTypeId {
         let outer = constructor.outerDecl ??
             throw IllegalStateException("faithful AST2CHIR enum constructor has no outer enum")
         let enumDecl = (outer as AstEnumDecl) ??
             throw IllegalStateException("faithful AST2CHIR enum constructor outer is not enum")
         return if (TranslatorAST.IsOptionLikeEnumDecl(enumDecl)) {
-            builder.context.GetBoolTy()
+            pool.GetBoolTy()
         } else {
-            builder.context.GetUInt32Ty()
+            pool.GetUInt32Ty()
         }
     }
 
-    internal func GetEnumSelectorType(ty: Type): Type {
-        if (let Some(enumTy) <- (ty.StripAllRefs() as EnumType)) {
-            return if (enumTy.GetEnumDef().IsOptionLike()) {
-                builder.context.GetBoolTy()
+    internal func GetEnumSelectorType(ty: ChirTypeId): ChirTypeId {
+        if (IsEnum(pool, StripAllRefs(pool, ty))) {
+            let enumTy = StripAllRefs(pool, ty)
+            return if (IsOptionLayout(pool, pool.ReadDefinition(DefOf(pool, enumTy)))) {
+                pool.GetBoolTy()
             } else {
-                builder.context.GetUInt32Ty()
+                pool.GetUInt32Ty()
             }
         }
-        return builder.context.GetUInt32Ty()
+        return pool.GetUInt32Ty()
     }
 }

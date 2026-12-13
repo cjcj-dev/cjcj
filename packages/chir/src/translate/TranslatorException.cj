@@ -34,11 +34,10 @@ extend Translator {
         }
         let group = emit.body.ReadBlock(CurrentBlock()).group
         let tryTy = TranslateType(expr)
-        let resultLoc: Option<IrVal> = if (tryTy.IsUnit() || tryTy.IsNothing()) {
+        let resultLoc: Option<IrVal> = if (IsUnit(pool, tryTy) || IsNothing(pool, tryTy)) {
             None
         } else {
-            let createdAllocate3607 = emit.CreateAllocate(builder.context.GetRefTy(tryTy), tryTy, CurrentBlock())
-            createdAllocate3607
+            emit.CreateAllocate(pool.GetRefTy(tryTy), tryTy, CurrentBlock())
         }
         let hasFinally = expr.finallyBlock.isSome()
         var endBlock = emit.CreateBlock(group)
@@ -54,9 +53,8 @@ extend Translator {
             tryCatchContext.add(exceptionBlock)
             if (expr.TestAttr(AstAttribute.MACRO_INVOKE_BODY)) {
                 let pkgInit = packageInitFunc.getOrThrow()
-                let initFnTy = pkgInit.GetFuncType() ??
-                    throw IllegalStateException("faithful AST2CHIR package init function has no FuncType")
-                let _ = CreateApplyMaybeWithException(initFnTy.GetReturnType(), External(pkgInit), ArenaCallContext())
+                let initFnTy = types.ReadFunction(pkgInit).signature
+                let _ = CreateApplyMaybeWithException(ReturnTypeOf(pool, initFnTy), External(pkgInit), ArenaCallContext())
             }
             let baseBlock = CurrentBlock()
             let tryAstBlock = TranslatorAST.RequireBlock(expr.tryBlock, "try block")
@@ -65,24 +63,24 @@ extend Translator {
             // skipped by DCE so a dead fall-through after `return`/`throw` in the try body is not reported.
             let tryLoc = TranslateLocation(expr)
             if (TerminatorOf(baseBlock).isNone()) {
-                let createdGoTo3631 = emit.CreateGoTo(GetBlockByAST(tryAstBlock), baseBlock)
-                SetExpressionLocation(createdGoTo3631, tryLoc)
+                let enterTry = emit.CreateGoTo(GetBlockByAST(tryAstBlock), baseBlock)
+                SetExpressionLocation(enterTry, tryLoc)
             }
             let tryValueLoc = if (AsLocal(tryValue).isSome()) { ValueLocation(tryValue) } else { TranslateLocation(tryAstBlock) }
             if (!HasTypeOfNothing(expr)) {
                 StoreTryResult(resultLoc, Some(tryValue), tryValueLoc)
             }
             if (TerminatorOf(CurrentBlock()).isNone()) {
-                let createdGoTo3646 = emit.CreateGoTo(endBlock, CurrentBlock())
-                SetExpressionLocation(createdGoTo3646, tryLoc)
-                SetSkipCheck(createdGoTo3646, SkipKind.SKIP_DCE_WARNING)
+                let leaveTry = emit.CreateGoTo(endBlock, CurrentBlock())
+                SetExpressionLocation(leaveTry, tryLoc)
+                SetSkipCheck(leaveTry, SkipKind.SKIP_DCE_WARNING)
             }
             tryCatchContext.remove(at: tryCatchContext.size - 1)
 
             var pendingExceptionBlock: Option<BlockId> = exceptionBlock
             if (!expr.catchBlocks.isEmpty()) {
                 currentBlock = exceptionBlock
-                emit.body.SetCatchTypes(exceptionBlock, GetExceptionsForTry(expr).toArray().map({ ty => emit.pool.ImportType(ty) }))
+                emit.body.SetCatchTypes(exceptionBlock, GetExceptionsForTry(expr).toArray())
                 context.ScopePlus()
                 pendingExceptionBlock = TranslateCatchBlocks(expr, resultLoc, endBlock)
             } else {
@@ -173,25 +171,27 @@ extend Translator {
         return tryCatchContext[tryCatchContext.size - 1]
     }
 
-    private func ExceptionValueTypeForTry(expr: AstTryExpr): Type {
+    private func ExceptionValueTypeForTry(expr: AstTryExpr): ChirTypeId {
         let _ = expr
         return BaseExceptionObjectType()
     }
 
-    private func BaseExceptionObjectType(): Type {
+    private func BaseExceptionObjectType(): ChirTypeId {
         if (let Some(ty) <- baseExceptionObjectTy) {
             return ty
         }
-        if (let Some(objectTy) <- builder.context.GetObjectTy()) {
-            return builder.context.GetRefTy(objectTy)
+        let objectTy = types.GetObjectTy()
+        if (objectTy != ARENA_INVALID_ID) {
+            return pool.GetRefTy(objectTy)
         }
-        if (let Some(anyTy) <- builder.context.GetAnyTy()) {
-            return builder.context.GetRefTy(anyTy)
+        let anyTy = types.GetAnyTy()
+        if (anyTy != ARENA_INVALID_ID) {
+            return pool.GetRefTy(anyTy)
         }
         throw IllegalStateException("faithful AST2CHIR cannot determine base exception object type")
     }
 
-    private func GetExceptionsForTry(expr: AstTryExpr): ArrayList<ClassType> {
+    private func GetExceptionsForTry(expr: AstTryExpr): ArrayList<ChirTypeId> {
         let allTryExprs = ArrayList<AstTryExpr>()
         for (tryExpr in tryBodyContext) {
             allTryExprs.add(tryExpr)
@@ -199,10 +199,10 @@ extend Translator {
         allTryExprs.add(expr)
         for (tryExpr in allTryExprs) {
             if (tryExpr.finallyBlock.isSome()) {
-                return ArrayList<ClassType>()
+                return ArrayList<ChirTypeId>()
             }
         }
-        let exceptions = ArrayList<ClassType>()
+        let exceptions = ArrayList<ChirTypeId>()
         var tryIdx = allTryExprs.size - 1
         while (tryIdx >= 0) {
             let tryExpr2 = allTryExprs[tryIdx]
@@ -219,11 +219,11 @@ extend Translator {
             }
             tryIdx--
         }
-        TranslatorAST.SortExceptionClassTypes(exceptions)
+        TranslatorAST.SortExceptionClassTypes(pool, exceptions)
         return exceptions
     }
 
-    private func AddExceptionClassType(exceptions: ArrayList<ClassType>, astTy: AstTy): Unit {
+    private func AddExceptionClassType(exceptions: ArrayList<ChirTypeId>, astTy: AstTy): Unit {
         if (let Some(genericTy) <- (astTy as AstGenericsTy)) {
             for (upperTy in genericTy.upperBounds) {
                 if (upperTy.IsClass()) {
@@ -232,14 +232,14 @@ extend Translator {
             }
             return
         }
-        let translated = TranslateType(astTy).StripAllRefs()
-        if (let Some(classTy) <- (translated as ClassType)) {
+        let translated = StripAllRefs(pool, TranslateType(astTy))
+        if (IsClass(pool, translated)) {
             for (existing in exceptions) {
-                if (existing.IsEqual(classTy)) {
+                if (ArenaOptSameType(pool, existing, translated)) {
                     return
                 }
             }
-            exceptions.add(classTy)
+            exceptions.add(translated)
         }
     }
 
@@ -254,7 +254,7 @@ extend Translator {
         let exception = emit.CreateGetException(exceptionValueTy, CurrentBlock())
         let beginCatchArgs = ArrayList<IrVal>()
         beginCatchArgs.add(exception)
-        let beginCatch = emit.CreateIntrinsic(exceptionValueTy,IntrinsicKind.BEGIN_CATCH, beginCatchArgs.toArray(), [], CurrentBlock())
+        let beginCatch = emit.CreateIntrinsic(exceptionValueTy, IntrinsicKind.BEGIN_CATCH, beginCatchArgs.toArray(), [], CurrentBlock())
         if (expr.catchBlocks.size != expr.catchPatterns.size) {
             throw IllegalStateException("faithful AST2CHIR catch block/pattern count mismatch")
         }
@@ -298,7 +298,7 @@ extend Translator {
             } else {
                 exceptionValue.ty
             }
-            let cond = emit.CreateInstanceOf(builder.context.GetBoolTy(), exceptionValue, targetTy,
+            let cond = emit.CreateInstanceOf(pool.GetBoolTy(), exceptionValue, targetTy,
                 CurrentBlock())
             emit.CreateBranch(cond, trueBlock, falseBlock, CurrentBlock())
             return (falseBlock, trueBlock)
@@ -309,7 +309,7 @@ extend Translator {
             let falseBlock = emit.CreateBlock(group)
             let targetTy = TranslateType(typeNode.GetTy() ??
                 throw IllegalStateException("faithful AST2CHIR catch type has no Sema type"))
-            let cond = emit.CreateInstanceOf(builder.context.GetBoolTy(), exceptionValue, targetTy,
+            let cond = emit.CreateInstanceOf(pool.GetBoolTy(), exceptionValue, targetTy,
                 CurrentBlock())
             emit.CreateBranch(cond, trueBlock, falseBlock, CurrentBlock())
             currentBlock = falseBlock

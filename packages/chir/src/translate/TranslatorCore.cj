@@ -114,16 +114,16 @@ internal class ScopeContext <: Resource {
 }
 
 public class FaithfulInstCalleeInfo {
-    public let instParentCustomTy: Type
-    public let thisType: Type
-    public let instParamTys: ArrayList<Type> = ArrayList<Type>()
-    public let instRetTy: Type
-    public let instantiatedTypeArgs: ArrayList<Type> = ArrayList<Type>()
+    public let instParentCustomTy: ChirTypeId
+    public let thisType: ChirTypeId
+    public let instParamTys: ArrayList<ChirTypeId> = ArrayList<ChirTypeId>()
+    public let instRetTy: ChirTypeId
+    public let instantiatedTypeArgs: ArrayList<ChirTypeId> = ArrayList<ChirTypeId>()
     public let isVirtualFuncCall: Bool
     public let originalFuncDecl: AstFuncDecl
 
-    public init(instParentCustomTy: Type, thisType: Type, instParamTys: ArrayList<Type>, instRetTy: Type,
-        instantiatedTypeArgs: ArrayList<Type>, isVirtualFuncCall: Bool, originalFuncDecl: AstFuncDecl) {
+    public init(instParentCustomTy: ChirTypeId, thisType: ChirTypeId, instParamTys: ArrayList<ChirTypeId>, instRetTy: ChirTypeId,
+        instantiatedTypeArgs: ArrayList<ChirTypeId>, isVirtualFuncCall: Bool, originalFuncDecl: AstFuncDecl) {
         this.instParentCustomTy = instParentCustomTy
         this.thisType = thisType
         for (ty in instParamTys) {
@@ -154,8 +154,8 @@ private func FaithfulTranslatorReplaceManglePrefixWith(mangledName: String, newP
     throw IllegalArgumentException("Mangle name has no _C prefix to be replaced: " + mangledName)
 }
 
-internal func FaithfulTranslatorGenerateLambdaFuncMangleName(baseFunc: Function, counter: UInt64): String {
-    return FaithfulTranslatorReplaceManglePrefixWith(baseFunc.GetIdentifierWithoutPrefix(),
+internal func FaithfulTranslatorGenerateLambdaFuncMangleName(baseName: String, counter: UInt64): String {
+    return FaithfulTranslatorReplaceManglePrefixWith(baseName,
         FAITHFUL_TRANSLATOR_MANGLE_CHIR_LAMBDA_PREFIX) +
         FAITHFUL_TRANSLATOR_MANGLE_DOLLAR_PREFIX + counter.toString() +
         FAITHFUL_TRANSLATOR_MANGLE_WILDCARD_PREFIX
@@ -241,9 +241,9 @@ internal class ArenaFinallyContext {
 internal struct BodyIntrinsicArgs {
     let kind: IntrinsicKind
     let args: Array<IrVal>
-    let types: Array<Type>
+    let types: Array<ChirTypeId>
 
-    init(kind!: IntrinsicKind, args!: ArrayList<IrVal>, instTypeArgs!: ArrayList<Type> = ArrayList<Type>()) {
+    init(kind!: IntrinsicKind, args!: ArrayList<IrVal>, instTypeArgs!: ArrayList<ChirTypeId> = ArrayList<ChirTypeId>()) {
         this.kind = kind
         this.args = args.toArray()
         types = instTypeArgs.toArray()
@@ -255,8 +255,7 @@ class ArenaFunctionValues {
     let localInstances = HashMap<String, IrVal>()
     var nextLambda: UInt64 = 0
     let rootParams = ArrayList<IrVal>()
-    let localGenerics = HashMap<ExprId, ArrayList<GenericType>>()
-    let typesByValue = HashMap<ValId, Type>()
+    let localGenerics = HashMap<ExprId, ArrayList<ChirTypeId>>()
     let isComputingAnnos: Bool
 
     init(isComputingAnnos: Bool) { this.isComputingAnnos = isComputingAnnos }
@@ -267,13 +266,14 @@ class ArenaFunctionValues {
         nextLambda = 0
         rootParams.clear()
         localGenerics.clear()
-        typesByValue.clear()
     }
 }
 
 class Translator {
-    internal let builder: CHIRBuilder
-    internal let chirTy: CHIRType
+    internal let arena: ChirArenaPackage
+    internal prop pool: ChirTypeInterner { get() { emit.pool } }
+    internal prop types: ChirTypeArena { get() { emit.types } }
+    internal let chirTy: ArenaCHIRType
     internal let clonesOf: Option<(AstDecl) -> ArrayList<AstDecl>>
     internal let globalSymbolTable: FaithfulAST2CHIRNodeMap
     internal let localConstVars: ElementList
@@ -282,7 +282,7 @@ class Translator {
     internal var localValSymbolTable: AST2CHIRNodeMap<IrVal> = AST2CHIRNodeMap<IrVal>()
     internal let exprValueTable: HashMap<Int64, IrVal> = HashMap<Int64, IrVal>()
     internal var currentBlock: Option<BlockId> = None
-    internal var currentFunc: Option<Function> = None
+    internal var currentFunc: Option<FuncId> = None
     internal var currentLambda: Option<IrVal> = None
     internal var currentAstFuncDecl: Option<AstFuncDecl> = None
     internal var topLevelDecl: Option<AstDecl> = None
@@ -303,23 +303,23 @@ class Translator {
     internal let mono: Option<ArenaMonoFunctions>
     internal var scopeOverflow = OverflowStrategy.NA
     internal let subst: Option<TypeSubst>
-    internal let shell: Function
+    internal let shell: FuncId
     internal let state: ArenaFunctionValues
 
-    internal let packageInitFunc: Option<Function>
-    internal let baseExceptionObjectTy: Option<Type>
+    internal let packageInitFunc: Option<FuncId>
+    internal let baseExceptionObjectTy: Option<ChirTypeId>
 
     internal var resolvedTypes: Option<HashMap<Int64, AstTy>> = None
 
-    init(builder: CHIRBuilder, chirTy: CHIRType, globalSymbolTable: FaithfulAST2CHIRNodeMap,
-        emit: ArenaBodyBuilder, shell: Function, opts: GlobalOptions, localConstVars: ElementList,
+    init(arena: ChirArenaPackage, chirTy: ArenaCHIRType, globalSymbolTable: FaithfulAST2CHIRNodeMap,
+        emit: ArenaBodyBuilder, shell: FuncId, opts: GlobalOptions, localConstVars: ElementList,
         localConstFuncs: ElementList, clonesOf: Option<(AstDecl) -> ArrayList<AstDecl>>,
         overrideSrcFuncResolver: Option<(AstFuncDecl) -> Option<AstFuncDecl>>,
-        packageInitFunc: Option<Function>, baseExceptionObjectTy: Option<Type>,
+        packageInitFunc: Option<FuncId>, baseExceptionObjectTy: Option<ChirTypeId>,
         state: ArenaFunctionValues, mono: Option<ArenaMonoFunctions>, subst: Option<TypeSubst>) {
         this.mono = mono
         this.subst = subst
-        this.builder = builder
+        this.arena = arena
         this.chirTy = chirTy
         this.globalSymbolTable = globalSymbolTable
         this.emit = emit
@@ -341,8 +341,7 @@ extend Translator {
         let value = ArenaAnnotationBits(emit.body, span, CHIRFB_ANNOTATION_MATCH_CASE_ID, UInt64.Max)
         return if (value == UInt64.Max) { None } else { Some(Int64(value)) }
     }
-    internal func Load(ty: Type, location: IrVal, block: BlockId): IrVal {
-        Remember(location)
+    internal func Load(ty: ChirTypeId, location: IrVal, block: BlockId): IrVal {
         return emit.CreateLoad(ty, location, block)
     }
     internal func SetBranchSource(expr: ExprId, source: SourceExpr): Unit {
@@ -355,56 +354,65 @@ extend Translator {
     internal func AsLocal(value: IrVal): Option<IrVal> {
         if (ArenaValueTag(value.id) == ARENA_LOCAL) { Some(value) } else { None }
     }
-    internal func CopySymbolMetadata(id: ValId, symbol: Value): Unit {
-        let attrs = symbol.SnapshotAttrs()
-        let src = symbol.GetSrcCodeIdentifier()
-        let name = symbol.GetIdentifier()
-        emit.body.SetValueMetadata(id, emit.body.ReadValue(id).typeId, attrs.GetRawAttrs(), attrs.GetHiAttrs(),
-            name: if (name.isEmpty()) { ARENA_INVALID_ID } else { emit.pool.InternString(name) },
-            sourceName: if (src.isEmpty()) { ARENA_INVALID_ID } else { emit.pool.InternString(src) },
-            loc: emit.Encode(GetDebugLocation(symbol)))
-        if (let Some(entries) <- symbol.GetAnnotations()) {
-            let encoder = ArenaAnnotationEncoder({ loc => emit.Encode(BodyLocation(loc)) }, { ty => emit.pool.ImportType(ty) },
-                { fn => emit.pool.LookupFunction(fn) }, { gv => emit.pool.LookupGlobal(gv) },
-                { ids => emit.body.StoreIds(ids) })
-            emit.body.SetValueAnnotations(id, encoder.Encode(entries))
-        }
+    internal func CopySymbolMetadata(id: ValId, name: StrId, source: StrId, low: UInt64, high: UInt64,
+        loc: UInt64, annotations: ArenaSpan): Unit {
+        emit.body.SetValueMetadata(id, emit.body.ReadValue(id).typeId, low, high, name: name, sourceName: source,
+            loc: emit.Encode(BodyLocation(types.DecodeFunctionLocation(loc))))
+        if (annotations.len == 0) { return }
+        let entries = Array<ArenaAnnotationSlot>(Int64(annotations.len), { i =>
+            let entry = arena.wireMetadata.annotations[annotations.start + UInt32(i)]
+            let bits = if (entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) {
+                emit.Encode(BodyLocation(types.DecodeFunctionLocation(entry.bits)))
+            } else if (entry.kind == ARENA_ANNOTATION_FACTORY_INFO) {
+                emit.body.StoreIds(DeclarationIds(types, ArenaSpan.Unpack(entry.bits))).Pack()
+            } else { entry.bits }
+            ArenaAnnotationSlot(entry.kind, bits, present: entry.present)
+        })
+        emit.body.SetValueAnnotations(id, entries)
     }
 
-    internal func External(symbol: Value): IrVal {
-        if (let Some(found) <- state.globals.get(symbol.nodeId)) { return found }
+    internal func External(fn: FuncId): IrVal { External(ArenaDeclRef.Func(fn)) }
+
+    internal func External(symbol: ArenaDeclRef): IrVal {
         let (tag, meta) = match (symbol) {
-            case fn: Function => (ARENA_FUNCTION, emit.pool.LookupFunction(fn))
-            case gv: GlobalVar => (ARENA_GLOBAL, emit.pool.LookupGlobal(gv))
-            case _ => throw IllegalStateException("expected a declared function or global")
+            case Func(id) => (ARENA_FUNCTION, id)
+            case Global(id) => (ARENA_GLOBAL, id)
+            case Param(fn, ordinal) =>
+                ArenaRequire(fn == shell, "parameter belongs to another function")
+                return RootParam(Int64(ordinal))
         }
-        let ty = symbol.GetType().getOrThrow()
-        let typeId = emit.pool.ImportType(ty)
-        let id = emit.body.CreateValue(tag, typeId, meta: meta)
-        CopySymbolMetadata(id, symbol)
+        let key = (Int64(tag) << 32) | Int64(meta)
+        if (let Some(found) <- state.globals.get(key)) { return found }
+        let (ty, name, source, low, high, extra) = if (tag == ARENA_FUNCTION) {
+            let row = types.ReadFunction(meta)
+            (row.signature, row.name, row.sourceName, row.attrBits, row.attrHigh,
+                arena.wireMetadata.funcs.get(meta) ?? WireDeclExtra())
+        } else {
+            let row = types.ReadGlobal(meta)
+            (row.typeId, row.name, row.sourceName, row.attrBits, row.attrHigh,
+                arena.wireMetadata.globals.get(meta) ?? WireDeclExtra())
+        }
+        let id = emit.body.CreateValue(tag, ty, meta: meta)
+        CopySymbolMetadata(id, name, source, low, high, extra.loc, extra.annotations)
         let value = IrVal(id, ty)
-        state.globals[symbol.nodeId] = value
+        state.globals[key] = value
         return value
     }
-    internal func Remember(value: IrVal): IrVal {
-        state.typesByValue[value.id] = value.ty
-        return value
-    }
+
     internal func Param(lambda: IrVal, index: Int64): IrVal {
         let id = emit.body.IdAt(emit.body.LambdaParameters(emit.DefExpr(lambda)), UInt32(index))
-        return IrVal(id, state.typesByValue[id])
+        return IrVal(id, emit.body.ReadValue(id).typeId)
     }
     internal func SetGroupReturn(group: GroupId, value: IrVal): Unit {
         let row = emit.body.ReadGroup(group)
         let span = ArenaSpan(start: row.paramStart, len: row.paramLen)
         emit.body.SetGroupParameters(group, Array<ValId>(Int64(span.len), { i => emit.body.IdAt(span, UInt32(i)) }),
             returnValue: value.id)
-        Remember(value)
     }
     internal func GroupReturn(group: GroupId): Option<IrVal> {
         let value = emit.body.ReadGroup(group).returnValue
         if (value == ARENA_INVALID_ID) { return None }
-        return IrVal(value, state.typesByValue[value])
+        return IrVal(value, emit.body.ReadValue(value).typeId)
     }
     internal func FunctionOrLambdaReturn(): Option<IrVal> {
         for (n in 0..blockGroupStack.size) {
@@ -502,8 +510,8 @@ extend Translator {
     internal func ForInMark(expr: ExprId): Unit {
         ArenaSetExprAnnotation(emit.body, expr, CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 1)
     }
-    internal func Call(args!: ArrayList<IrVal> = ArrayList<IrVal>(), instTypeArgs!: ArrayList<Type> = ArrayList<Type>(),
-        thisType!: Option<Type> = None): ArenaCallContext {
+    internal func Call(args!: ArrayList<IrVal> = ArrayList<IrVal>(), instTypeArgs!: ArrayList<ChirTypeId> = ArrayList<ChirTypeId>(),
+        thisType!: Option<ChirTypeId> = None): ArenaCallContext {
         ArenaCallContext(args: args.toArray(), instTypeArgs: instTypeArgs.toArray(), thisType: thisType)
     }
 
@@ -511,13 +519,13 @@ extend Translator {
         topLevelDecl = decl
         CreateRoot()
         let _ = TranslateASTNode(decl, this)
-        if (emit.body.BlockCount() == 0) { return shell.hasPendingBody }
+        if (emit.body.BlockCount() == 0) { return types.ReadFunction(shell).defined }
         emit.FlattenForIn()
         return true
     }
 
     internal func Copy(mapping: Option<TypeSubst>): Translator {
-        let result = Translator(builder, chirTy, globalSymbolTable, emit, shell, opts, localConstVars, localConstFuncs,
+        let result = Translator(arena, chirTy, globalSymbolTable, emit, shell, opts, localConstVars, localConstFuncs,
             clonesOf, overrideSrcFuncResolver, packageInitFunc, baseExceptionObjectTy, state, mono, mapping)
         result.scopeOverflow = scopeOverflow
         return result
@@ -670,11 +678,11 @@ extend Translator {
         return value
     }
 
-    internal func CurrentFunction(): Function {
+    internal func CurrentFunction(): FuncId {
         return currentFunc ?? throw IllegalStateException("faithful AST2CHIR has no current function")
     }
 
-    internal func EmitImplicitFunctionExit(fn: Function, value: Option<IrVal>): Unit {
+    internal func EmitImplicitFunctionExit(fn: FuncId, value: Option<IrVal>): Unit {
         if (let Some(retValue) <- value) {
             StoreReturnValueIfNeeded(fn, retValue)
         }
@@ -682,8 +690,8 @@ extend Translator {
     }
 
     internal func EmitImplicitLambdaExit(lambda: IrVal, value: Option<IrVal>): Unit {
-        let retTy = (lambda.ty as FuncType).getOrThrow().GetReturnType()
-        if (retTy.IsUnit() || retTy.IsNothing() || retTy.IsVoid()) {
+        let retTy = ReturnTypeOf(pool, lambda.ty)
+        if (IsUnit(pool, retTy) || IsNothing(pool, retTy) || IsVoid(pool, retTy)) {
                 emit.CreateExit(None, CurrentBlock())
             return
         }
@@ -700,8 +708,8 @@ extend Translator {
         }
     }
 
-    private func StoreReturnValueIfNeeded(fn: Function, value: IrVal): Unit {
-        if (ConstructorReturnsReceiver(fn)) {
+    private func StoreReturnValueIfNeeded(fn: FuncId, value: IrVal): Unit {
+        if (ReturnsReceiver(types.ReadFunction(fn))) {
             return
         }
         if (let Some(returnLocation) <- GroupReturn(emit.body.RootGroup())) {
@@ -717,8 +725,8 @@ extend Translator {
     internal func CreateAndAppendWrappedStoreElementByName(
         loc: DebugLocation, rhs: IrVal, lhs: IrVal, path: ArrayList<String>
     ): Unit {
-        let lhsCustomType = (lhs.ty.StripAllRefs() as CustomType).getOrThrow()
-        let memberType = GetInstMemberTypeByName(lhsCustomType, path, builder)
+        let lhsCustomType = StripAllRefs(pool, lhs.ty)
+        let memberType = ArenaGetInstMemberTypeByName(pool, lhsCustomType, path)
         let castedRhs = TypeCastOrBoxIfNeeded(rhs, memberType, loc)
         let store = emit.CreateStoreElementByName(castedRhs, lhs, path.toArray(), CurrentBlock())
         SetExpressionLocation(store, loc)
@@ -729,9 +737,8 @@ extend Translator {
     }
 
     internal func CreateAndAppendWrappedStore(rhs: IrVal, lhs: IrVal, parent: BlockId, loc: DebugLocation): Unit {
-        let lhsType = (lhs.ty as RefType) ??
-            throw IllegalStateException("faithful AST2CHIR wrapped store lhs is not ref: ${lhs.id}")
-        let castedRhs = TypeCastOrBoxIfNeeded(rhs, lhsType.GetBaseType(), loc)
+        let lhsType = RequireRefBaseType(lhs)
+        let castedRhs = TypeCastOrBoxIfNeeded(rhs, lhsType, loc)
         let store = emit.CreateStore(castedRhs, lhs, parent)
         SetExpressionLocation(store, loc)
         if (let Some(local) <- AsLocal(rhs)) {
@@ -769,14 +776,14 @@ extend Translator {
             case AstPositionStatus.IGNORE => return TranslateFileLocation(beginPos.fileID)
             case _ => ()
         }
-        var loc = TranslateLocationWithoutScope(builder.context, beginPos, endPos)
+        var loc = TranslateLocationWithoutScope(types, beginPos, endPos)
         loc.SetScopeInfo(scopeInfo)
         return loc
     }
 
     public func TranslateFileLocation(fileID: UInt64): DebugLocation {
         let fileId = UInt32(fileID)
-        return DebugLocation(builder.context.GetSourceFileName(fileId), fileId, Position(), Position())
+        return DebugLocation(types.GetSourceFileName(fileId), fileId, Position(), Position())
     }
 
     internal func SetSymbolTable(node: AstNode, value: IrVal): Unit {
@@ -810,9 +817,10 @@ extend Translator {
     }
 
     internal func GetDerefedValue(value: IrVal): IrVal {
-        if (let Some(refTy) <- (value.ty as RefType)) {
-            let valType = refTy.GetBaseType()
-            if (valType.IsClassOrArray()) {
+        if (IsRef(pool, value.ty)) {
+            let refTy = value.ty
+            let valType = StripRef(pool, refTy)
+            if (IsClassOrArray(pool, valType)) {
                 return value
             }
             return Load(valType, value, CurrentBlock())
@@ -821,9 +829,10 @@ extend Translator {
     }
 
     internal func GetDerefedValue(value: IrVal, loc: DebugLocation): IrVal {
-        if (let Some(refTy) <- (value.ty as RefType)) {
-            let valType = refTy.GetBaseType()
-            if (valType.IsClassOrArray()) {
+        if (IsRef(pool, value.ty)) {
+            let refTy = value.ty
+            let valType = StripRef(pool, refTy)
+            if (IsClassOrArray(pool, valType)) {
                 return value
             }
             let load = Load(valType, value, CurrentBlock())
@@ -835,28 +844,28 @@ extend Translator {
 
     internal func GenerateLoadIfNeccessary(value: IrVal, isInOut: Bool): IrVal {
         let argTy = value.ty
-        let pureArgTy = argTy.StripAllRefs()
-        if (isInOut && (pureArgTy.IsValueType() || pureArgTy.IsGeneric())) {
-            if (argTy.IsCPointer()) {
+        let pureArgTy = StripAllRefs(pool, argTy)
+        if (isInOut && (IsValueType(pool, pureArgTy) || IsGeneric(pool, pureArgTy))) {
+            if (IsCPointer(pool, argTy)) {
                 return value
             }
-            if (pureArgTy.IsGeneric()) {
-                if (let Some(refTy) <- (argTy as RefType)) {
-                    return Load(refTy.GetBaseType(), value, CurrentBlock())
+            if (IsGeneric(pool, pureArgTy)) {
+                if (IsRef(pool, argTy)) {
+                    return Load(StripRef(pool, argTy), value, CurrentBlock())
                 }
             }
             return value
         }
-        if (pureArgTy.IsValueType() || pureArgTy.IsGeneric() || pureArgTy.IsFunc()) {
-            if (let Some(refTy) <- (argTy as RefType)) {
-                return Load(refTy.GetBaseType(), value, CurrentBlock())
+        if (IsValueType(pool, pureArgTy) || IsGeneric(pool, pureArgTy) || IsFunc(pool, pureArgTy)) {
+            if (IsRef(pool, argTy)) {
+                return Load(StripRef(pool, argTy), value, CurrentBlock())
             }
             return value
         }
-        if (pureArgTy.IsReferenceType()) {
-            if (let Some(refTy) <- (argTy as RefType)) {
-                let baseTy = refTy.GetBaseType()
-                if (baseTy.IsRef()) {
+        if (IsReferenceType(pool, pureArgTy)) {
+            if (IsRef(pool, argTy)) {
+                let baseTy = StripRef(pool, argTy)
+                if (IsRef(pool, baseTy)) {
                     return Load(baseTy, value, CurrentBlock())
                 }
             }

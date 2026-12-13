@@ -114,6 +114,17 @@ struct WireParameter {
     let loc: UInt64
     let annotations: ArenaSpan
 
+    init(typeId: ChirTypeId, name: StrId, sourceName: StrId, loc: UInt64,
+        attrBits!: UInt64 = ArenaAttr(Attribute.READONLY), attrHigh!: UInt64 = 0, annotations!: ArenaSpan = ArenaSpan()) {
+        this.typeId = typeId
+        this.attrBits = attrBits
+        this.attrHigh = attrHigh
+        this.name = name
+        this.sourceName = sourceName
+        this.loc = loc
+        this.annotations = annotations
+    }
+
     init(types: ChirTypeArena, param: Parameter, metadata: WireMetadata) {
         let attrs = param.SnapshotAttrs()
         typeId = types.ImportType(param.GetType().getOrThrow())

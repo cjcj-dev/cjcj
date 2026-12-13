@@ -2,7 +2,7 @@ package cjcj::chir.translate
 
 import cjcj::chir.*
 import cjcj::ast.{IsExternalForeign, Node as AstNode, FuncTy as AstFuncTy}
-import cjcj::basic.Linkage as BasicLinkage
+import cjcj::basic.{Linkage as BasicLinkage, LinkageToInt as BasicLinkageIndex}
 import cjcj::ast.{GetReceiverMode, HasLocalModifier, MonoItem}
 import cjcj::ast.TokenKind as SourceTokenKind
 import cjcj::option.GlobalOptions
@@ -79,20 +79,11 @@ private func ArenaIsStaticInit(funcDecl: AstFuncDecl): Bool {
     return funcDecl.TestAttr(AstAttribute.STATIC) && funcDecl.TestAttr(AstAttribute.CONSTRUCTOR) &&
         funcDecl.identifier.Val() == STATIC_INIT_FUNC
 }
-private func ArenaSetGlobalVarLinkageType(value: GlobalValue, decl: AstVarDecl, isLiftedLocalConst: Bool, isWin: Bool): Unit {
-    if (isLiftedLocalConst) {
-        value.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-        return
-    }
-    if (decl.isConst && !isWin) {
-        value.SetLinkTypeInfo(BasicLinkage.WEAK_ODR)
-        return
-    }
-    value.SetLinkTypeInfo(decl.linkage)
-}
-
 struct DeclTranslator {
     private let driver: ArenaAST2CHIR
+
+    private prop types: ChirTypeArena { get() { driver.types } }
+    private prop arena: ChirArenaPackage { get() { driver.arena } }
 
     init(driver: ArenaAST2CHIR) { this.driver = driver }
 
@@ -121,8 +112,8 @@ struct DeclTranslator {
         for (decl in driver.localConstFuncs.stableOrderValue) {
             CreateFuncSignatureAndSetGlobalCache(driver.RequireFuncDecl(decl))
         }
-        for ((param, decl) in driver.pendingDefaultArgs) {
-            driver.globalCache.Get(decl).AsFunction().getOrThrow().SetParamDftValHostParam(param)
+        for ((fn, ordinal, decl) in driver.pendingDefaultArgs) {
+            LinkDefaultHelper(arena, fn, ordinal, driver.globalCache.Get(decl).FunctionId().getOrThrow())
         }
         driver.pendingDefaultArgs.clear()
     }
@@ -143,87 +134,73 @@ struct DeclTranslator {
     }
 
     private func CreateCustomTypeDef(decl: AstDecl, isImported!: Bool): Unit {
-        let loc = TranslateLocationWithoutScope(driver.builder.context, decl.begin, decl.end)
+        let loc = TranslateLocationWithoutScope(types, decl.begin, decl.end)
         let packageName = if (let Some(genericDecl) <- decl.genericDecl) {
             genericDecl.fullPackageName
         } else {
             decl.fullPackageName
         }
-        let identifier = decl.mangledName
-        let srcIdentifier = decl.identifier.Val()
+        let existing = driver.DeserializedId(decl, driver.deserializedDefs)
+        var row = existing.map(types.ReadDefinition) ?? DefSlot()
         var uniqueDecl: Option<AstDecl> = None
-        var customTypeDef = driver.TryGetDeserialized<CustomTypeDef>(decl)
-        if (let Some(def) <- customTypeDef) {
-            def.SetDebugLocation(loc)
-        }
-        match (decl.astKind) {
+        let kind = match (decl.astKind) {
             case ASTKind.STRUCT_DECL =>
-                if (customTypeDef.isNone()) {
-                    customTypeDef = driver.builder.CreateStruct(loc, srcIdentifier, identifier, packageName, isImported)
-                }
-                if (let Some(unique) <- (driver.RequireAstTy(decl) as AstStructTy).getOrThrow().decl) {
-                    uniqueDecl = unique as AstDecl
-                }
+                if (let Some(d) <- (driver.RequireAstTy(decl) as AstStructTy).getOrThrow().decl) { uniqueDecl = d as AstDecl }
+                CustomDefKind.TYPE_STRUCT
             case ASTKind.CLASS_DECL | ASTKind.INTERFACE_DECL =>
-                if (customTypeDef.isNone()) {
-                    customTypeDef = driver.builder.CreateClass(loc, srcIdentifier, identifier, packageName,
-                        decl.astKind == ASTKind.CLASS_DECL, isImported)
+                if (let Some(d) <- (driver.RequireAstTy(decl) as AstClassLikeTy).getOrThrow().commonDecl) {
+                    uniqueDecl = d as AstDecl
                 }
-                if (let Some(unique) <- (driver.RequireAstTy(decl) as AstClassLikeTy).getOrThrow().commonDecl) {
-                    uniqueDecl = unique as AstDecl
-                }
+                row.isInterface = decl.astKind == ASTKind.INTERFACE_DECL
+                CustomDefKind.TYPE_CLASS
             case ASTKind.ENUM_DECL =>
-                if (customTypeDef.isNone()) {
-                    let enumDecl = (decl as AstEnumDecl).getOrThrow()
-                    customTypeDef = driver.builder.CreateEnum(loc, srcIdentifier, identifier, packageName, isImported,
-                        enumDecl.hasEllipsis)
-                }
-                if (let Some(unique) <- (driver.RequireAstTy(decl) as AstEnumTy).getOrThrow().decl) {
-                    uniqueDecl = unique as AstDecl
-                }
-            case ASTKind.EXTEND_DECL =>
-                if (customTypeDef.isNone()) {
-                    customTypeDef = driver.builder.CreateExtend(loc, identifier, packageName, isImported,
-                        GetGenericParamType(decl))
-                }
-            case _ =>
-                throw IllegalArgumentException(
-                    "faithful AST2CHIR CreateCustomTypeDef expected nominal decl, got ${ASTKindName(decl.astKind)}")
+                if (let Some(d) <- (driver.RequireAstTy(decl) as AstEnumTy).getOrThrow().decl) { uniqueDecl = d as AstDecl }
+                row.isExhaustive = !(decl as AstEnumDecl).getOrThrow().hasEllipsis
+                CustomDefKind.TYPE_ENUM
+            case ASTKind.EXTEND_DECL => CustomDefKind.TYPE_EXTEND
+            case _ => throw IllegalArgumentException("expected nominal declaration")
         }
-        let def = customTypeDef.getOrThrow()
+        var attrs = AttributeInfoBits(row.attrBits, hi: row.attrHigh)
+        if (existing.isNone()) {
+            row.kind = UInt8(CustomDefKindIndex(kind))
+            row.name = types.InternString(GLOBAL_VALUE_PREFIX + decl.mangledName)
+            row.sourceName = types.InternString(if (decl.astKind == ASTKind.EXTEND_DECL) { "" } else { decl.identifier.Val() })
+            row.packageName = types.InternString(packageName)
+            if (isImported) { attrs.Enable(Attribute.IMPORTED) }
+            if (decl.astKind == ASTKind.EXTEND_DECL) {
+                row.genericParams = types.StoreDeclarationIds(GetGenericParamType(decl).toArray())
+            }
+            attrs.Append(BuildAttr(decl).GetBits())
+            if (AstIsImpl(decl)) { attrs.Enable(Attribute.JAVA_EXPORT) }
+            else if (AstIsMirror(decl)) { attrs.Enable(Attribute.JAVA_FOREIGN) }
+            if (decl.TestAttr(AstAttribute.C) && decl.astKind == ASTKind.STRUCT_DECL) {
+                row = ApplyCStructLayoutAttrs(row, decl)
+            }
+        }
         if (driver.kind == IncreKind.INCR && decl.TestAttr(AstAttribute.GENERIC_INSTANTIATED) &&
-            !decl.toBeCompiled) {
-            def.EnableAttr(Attribute.NON_RECOMPILE)
+            !decl.toBeCompiled) { attrs.Enable(Attribute.NON_RECOMPILE) }
+        if (decl.TestAttr(AstAttribute.SPECIFIC) || (isImported && decl.astKind == ASTKind.EXTEND_DECL &&
+            decl.TestAttr(AstAttribute.COMMON) && !decl.TestAttr(AstAttribute.FROM_COMMON_PART) &&
+            decl.TestAttr(AstAttribute.COMMON_WITH_DEFAULT))) {
+            attrs.Enable(Attribute.SPECIFIC)
+            attrs.Disable(Attribute.COMMON)
         }
-        if (!def.TestAttr(Attribute.DESERIALIZED)) {
-            ApplyDeclAttrs(def, decl)
-            if (decl.TestAttr(AstAttribute.IS_ANNOTATION)) {
-                driver.classDeclWithAnnotation.add(((decl as AstClassDecl).getOrThrow(),
-                    (def as ClassDef).getOrThrow()))
-            }
+        row.attrBits = attrs.GetRawAttrs()
+        row.attrHigh = attrs.GetHiAttrs()
+        let def = existing ?? types.ReserveDefinition(row)
+        if (existing.isSome()) { types.SetDefinition(def, row) } else { arena.definitions.add(def) }
+        var extra = arena.wireMetadata.defs.get(def) ?? WireDeclExtra()
+        extra.loc = types.EncodeFunctionLocation(loc)
+        arena.wireMetadata.defs[def] = extra
+        if (decl.TestAttr(AstAttribute.IS_ANNOTATION) && existing.isNone()) {
+            driver.classDeclWithAnnotation.add(((decl as AstClassDecl).getOrThrow(), def))
         }
-        driver.MaybeSetCoreBuiltinClassTy(def)
+        if (decl.astKind == ASTKind.CLASS_DECL || decl.astKind == ASTKind.INTERFACE_DECL) {
+            if (decl.identifier.Val() == "Object") { types.SetObjectDef(def) }
+            if (decl.identifier.Val() == "Any") { types.SetAnyDef(def) }
+        }
         driver.chirType.SetGlobalNominalCache(decl, def)
-        if (let Some(unique) <- uniqueDecl) {
-            if (unique != decl) {
-                driver.chirType.SetGlobalNominalCache(unique, def)
-            }
-        }
-        if (decl.TestAttr(AstAttribute.COMMON) && !decl.TestAttr(AstAttribute.FROM_COMMON_PART)) {
-            // CJO encodes platform specifics as COMMON + COMMON_WITH_DEFAULT.
-            // Only imported extends recover SPECIFIC; class dispatch must retain COMMON.
-            if (isImported && decl.astKind == ASTKind.EXTEND_DECL &&
-                decl.TestAttr(AstAttribute.COMMON_WITH_DEFAULT)) {
-                def.EnableAttr(Attribute.SPECIFIC)
-                def.DisableAttr(Attribute.COMMON)
-            } else {
-                def.EnableAttr(Attribute.COMMON)
-            }
-        }
-        if (decl.TestAttr(AstAttribute.SPECIFIC)) {
-            def.EnableAttr(Attribute.SPECIFIC)
-            def.DisableAttr(Attribute.COMMON)
-        }
+        if (let Some(unique) <- uniqueDecl && unique != decl) { driver.chirType.SetGlobalNominalCache(unique, def) }
     }
 
     private func IsLocalConstFuncInStaticMember(funcDecl: AstFuncDecl): Bool {
@@ -248,75 +225,90 @@ struct DeclTranslator {
         }
     }
 
-    private func SetFuncAttributeAndLinkageType(funcDecl: AstFuncDecl, fn: Function): Unit {
-        fn.AppendAttributeInfo(BuildAttr(funcDecl))
-        if (HasLocalModifier(funcDecl, SourceTokenKind.EXCLAVE)) { fn.EnableAttr(Attribute.EXCLAVE) }
-        if (funcDecl.HasAnno(AstAnnotationKind.NO_HEAP_ALLOC)) { fn.EnableAttr(Attribute.NO_HEAP_ALLOC) }
-        if (funcDecl.HasAnno(AstAnnotationKind.NO_WRITE_BARRIER)) { fn.EnableAttr(Attribute.NO_WRITE_BARRIER) }
+    private func FunctionAttrs(funcDecl: AstFuncDecl): AttributeInfoBits {
+        var attrs = BuildAttr(funcDecl).GetBits()
+        if (HasLocalModifier(funcDecl, SourceTokenKind.EXCLAVE)) { attrs.Enable(Attribute.EXCLAVE) }
+        if (funcDecl.HasAnno(AstAnnotationKind.NO_HEAP_ALLOC)) { attrs.Enable(Attribute.NO_HEAP_ALLOC) }
+        if (funcDecl.HasAnno(AstAnnotationKind.NO_WRITE_BARRIER)) { attrs.Enable(Attribute.NO_WRITE_BARRIER) }
         if (funcDecl.HasAnno(AstAnnotationKind.NO_WRITE_BARRIER_REC)) {
-            fn.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
+            attrs.Enable(Attribute.NO_WRITE_BARRIER_REC)
         }
-        if (funcDecl.HasAnno(AstAnnotationKind.NO_STACK_GROW)) { fn.EnableAttr(Attribute.NO_STACK_GROW) }
-        if (funcDecl.HasAnno(AstAnnotationKind.SYSTEM_STACK)) { fn.EnableAttr(Attribute.SYSTEM_STACK) }
+        if (funcDecl.HasAnno(AstAnnotationKind.NO_STACK_GROW)) { attrs.Enable(Attribute.NO_STACK_GROW) }
+        if (funcDecl.HasAnno(AstAnnotationKind.SYSTEM_STACK)) { attrs.Enable(Attribute.SYSTEM_STACK) }
         if (funcDecl.isConst) {
-            fn.EnableAttr(Attribute.CONST)
+            attrs.Enable(Attribute.CONST)
             if (funcDecl.TestAttr(AstAttribute.IMPORTED) && !driver.IsSrcCodeImportedGlobalDecl(funcDecl)) {
-                fn.EnableAttr(Attribute.NO_INLINE)
+                attrs.Enable(Attribute.NO_INLINE)
             }
         }
         if (IsLocalConstFuncInStaticMember(funcDecl)) {
-            fn.DisableAttr(Attribute.STATIC)
+            attrs.Disable(Attribute.STATIC)
         }
         if (ArenaIsStaticInit(funcDecl)) {
-            fn.DisableAttr(Attribute.STATIC)
-            fn.DisableAttr(Attribute.PRIVATE)
-            fn.EnableAttr(Attribute.INTERNAL)
+            attrs.Disable(Attribute.STATIC)
+            attrs.Disable(Attribute.PRIVATE)
+            attrs.Enable(Attribute.INTERNAL)
         }
         if (driver.kind == IncreKind.INCR && !funcDecl.toBeCompiled) {
-            fn.EnableAttr(Attribute.NON_RECOMPILE)
-            fn.EnableAttr(Attribute.IMPORTED)
+            attrs.Enable(Attribute.NON_RECOMPILE)
+            attrs.Enable(Attribute.IMPORTED)
         }
         if (funcDecl.TestAttr(AstAttribute.IN_EXTEND) || funcDecl.TestAttr(AstAttribute.UNSAFE) ||
             funcDecl.TestAttr(AstAttribute.GENERIC_INSTANTIATED) || !funcDecl.TestAttr(AstAttribute.PUBLIC)) {
-            fn.EnableAttr(Attribute.NO_REFLECT_INFO)
+            attrs.Enable(Attribute.NO_REFLECT_INFO)
         }
         if (funcDecl.TestAttr(AstAttribute.MAIN_ENTRY) || funcDecl.mangledName == ARENA_USER_MAIN_MANGLED_NAME ||
             ArenaStartsWith(funcDecl.mangledName, "rt$")) {
-            fn.EnableAttr(Attribute.NO_INLINE)
+            attrs.Enable(Attribute.NO_INLINE)
         }
         if (IsExternalForeign(funcDecl)) {
-            fn.EnableAttr(Attribute.IMPORTED)
+            attrs.Enable(Attribute.IMPORTED)
         }
-        fn.SetLinkTypeInfo(ArenaGetFuncLinkage(driver.opts, funcDecl))
-        fn.SetFuncKind(GetFuncKindFromAST(funcDecl))
-        fn.SetFastNative(funcDecl.isFastNative)
+        if (funcDecl.isFastNative) { attrs.Enable(Attribute.FAST_NATIVE) }
+        return attrs
     }
 
-    func CreateMonoFunction(item: MonoItem, constEvalOnly: Bool): Function {
+    private func SetFunctionInfo(fn: FuncId, decl: AstFuncDecl, attrs: AttributeInfoBits, defined: Bool,
+        linkage!: Option<BasicLinkage> = None): Unit {
+        var row = types.ReadFunction(fn)
+        row.attrBits = attrs.GetRawAttrs()
+        row.attrHigh = attrs.GetHiAttrs()
+        row.defined = defined
+        row.kind = UInt8(FuncKindIndex(GetFuncKindFromAST(decl)))
+        row.linkage = UInt8(BasicLinkageIndex(linkage ?? ArenaGetFuncLinkage(driver.opts, decl)))
+        types.SetFunction(fn, row)
+        let extra = arena.wireMetadata.funcs.get(fn) ?? WireDeclExtra()
+        arena.wireMetadata.funcs[fn] = WithAnnotations(arena, extra,
+            [ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(row.linkage))])
+    }
+
+    func CreateMonoFunction(item: MonoItem, constEvalOnly: Bool): FuncId {
         let decl = driver.RequireFuncDecl(item.genericDecl)
         let receiver = item.ownerMono.map({ owner => driver.chirType.TranslateType(owner.instTy) })
         let sig = AdjustFuncType(decl, driver.RequireFuncType(driver.chirType.TranslateType(item.instTy)), receiver: receiver)
-        let fn = driver.builder.CreateFunction(sig, item.mangledName, srcCodeIdentifier: EffectiveFunctionSrcIdentifier(decl),
+        let fn = driver.DeclareFunction(sig, item.mangledName, srcCodeIdentifier: EffectiveFunctionSrcIdentifier(decl),
             rawMangledName: item.mangledName, packageName: GetNameOfDefinedPackage(decl))
-        fn.SetDebugLocation(MonoLocation(TranslateLocationWithoutScope(driver.builder.context, decl.begin, decl.end)))
-        SetFuncAttributeAndLinkageType(decl, fn)
-        if (item.isConst) { fn.EnableAttr(Attribute.CONST) }
-        fn.DisableAttr(Attribute.GENERIC)
+        driver.SetFunctionLocation(fn, MonoLocation(TranslateLocationWithoutScope(types, decl.begin, decl.end)))
+        var attrs = FunctionAttrs(decl)
+        if (item.isConst) { attrs.Enable(Attribute.CONST) }
+        attrs.Disable(Attribute.GENERIC)
         if (constEvalOnly) {
             // Detach the evaluation body with other imports after ConstEval, including at O0.
-            fn.EnableAttr(Attribute.IMPORTED)
-            fn.EnableAttr(Attribute.NO_INLINE)
+            attrs.Enable(Attribute.IMPORTED)
+            attrs.Enable(Attribute.NO_INLINE)
         } else {
-            fn.DisableAttr(Attribute.IMPORTED)
+            attrs.Disable(Attribute.IMPORTED)
         }
-        fn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-        fn.EnableAttr(Attribute.GENERIC_INSTANTIATED)
-        fn.EnableAttr(Attribute.NO_REFLECT_INFO)
+        attrs.Enable(Attribute.GENERIC_INSTANTIATED)
+        attrs.Enable(Attribute.NO_REFLECT_INFO)
+        SetFunctionInfo(fn, decl, attrs, !decl.TestAttr(AstAttribute.ABSTRACT), linkage: BasicLinkage.INTERNAL)
         if (let Some(source) <- driver.ChIRFunction(decl)) {
-            fn.SetGenericDecl(source)
-            if (let Some(parent) <- source.GetParentCustomTypeDef()) { parent.AddMethod(fn) }
+            var row = types.ReadFunction(fn)
+            row.genericDecl = source
+            types.SetFunction(fn, row)
+            let parent = types.ReadFunction(source).owner
+            if (parent != ARENA_INVALID_ID) { driver.AddMethod(parent, fn) }
         }
-        if (!decl.TestAttr(AstAttribute.ABSTRACT)) { fn.hasPendingBody = true }
         TranslateFuncParams(decl, fn, cacheSourceParams: false)
         return fn
     }
@@ -329,38 +321,36 @@ struct DeclTranslator {
             CreatePseudoImportedFuncSignatureAndSetGlobalCache(funcDecl)
             return
         }
-        if (let Some(fn) <- driver.TryGetDeserialized<Function>(funcDecl)) {
+        if (let Some(fn) <- driver.DeserializedId(funcDecl, driver.deserializedFuncs)) {
             if (funcDecl.TestAttr(AstAttribute.SPECIFIC)) {
                 ResetSpecificFunc(funcDecl, fn)
             }
-            driver.globalCache.Set(funcDecl, fn)
+            driver.globalCache.Set(funcDecl, ArenaDeclRef.Func(fn))
             if (let Some(file) <- funcDecl.curFile) {
-                fn.SetFeatures(file.GetFeatures())
+                driver.SetFunctionFeatures(fn, file.GetFeatures())
             }
             return
         }
         let funcTy = TranslateFuncSignature(funcDecl)
         var mangledName = EffectiveFunctionIdentifier(funcDecl)
-        if (funcDecl.TestAttr(AstAttribute.NO_MANGLE) && funcTy.IsCFunc()) {
+        if (funcDecl.TestAttr(AstAttribute.NO_MANGLE) && IsCFunc(types, funcTy)) {
             mangledName += CFFI_FUNC_SUFFIX
         }
-        let fn = driver.builder.CreateFunction(funcTy, mangledName,
+        let fn = driver.DeclareFunction(funcTy, mangledName,
             srcCodeIdentifier: EffectiveFunctionSrcIdentifier(funcDecl), rawMangledName: EffectiveFunctionRawName(funcDecl),
             packageName: GetNameOfDefinedPackage(funcDecl))
-        fn.SetDebugLocation(TranslateLocationWithoutScope(driver.builder.context, funcDecl.begin, funcDecl.end))
+        driver.SetFunctionLocation(fn, TranslateLocationWithoutScope(types, funcDecl.begin, funcDecl.end))
         driver.AttachFunctionGenericParams(funcDecl, fn)
+        var attrs = FunctionAttrs(funcDecl)
         if (funcDecl.TestAttr(AstAttribute.COMMON)) {
-            fn.EnableAttr(Attribute.COMMON)
+            attrs.Enable(Attribute.COMMON)
             if (driver.OutputCHIR() && !funcDecl.TestAttr(AstAttribute.COMMON_WITH_DEFAULT)) {
-                fn.EnableAttr(Attribute.SKIP_ANALYSIS)
+                attrs.Enable(Attribute.SKIP_ANALYSIS)
             }
         }
-        if (!funcDecl.TestAttr(AstAttribute.ABSTRACT)) {
-            fn.hasPendingBody = true
-        }
-        SetFuncAttributeAndLinkageType(funcDecl, fn)
+        SetFunctionInfo(fn, funcDecl, attrs, !funcDecl.TestAttr(AstAttribute.ABSTRACT))
         TranslateFuncParams(funcDecl, fn)
-        driver.globalCache.Set(funcDecl, fn)
+        driver.globalCache.Set(funcDecl, ArenaDeclRef.Func(fn))
         if (funcDecl.TestAttr(AstAttribute.GLOBAL) &&
             !funcDecl.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) {
             let translator = driver.CreateNominalTranslator()
@@ -370,154 +360,98 @@ struct DeclTranslator {
 
     private func CreatePseudoImportedFuncSignatureAndSetGlobalCache(funcDecl: AstFuncDecl): Unit {
         let funcTy = TranslateFuncSignature(funcDecl)
-        let fn = driver.builder.CreateFunction(funcTy, funcDecl.mangledName, srcCodeIdentifier: funcDecl.identifier.Val(),
-            rawMangledName: funcDecl.rawMangleName, packageName: funcDecl.fullPackageName)
+        let fn = driver.DeclareFunction(funcTy, funcDecl.mangledName, srcCodeIdentifier: funcDecl.identifier.Val(),
+            rawMangledName: funcDecl.rawMangleName, packageName: funcDecl.fullPackageName, imported: true)
         driver.AttachFunctionGenericParams(funcDecl, fn)
-        fn.EnableAttr(Attribute.IMPORTED)
-        SetFuncAttributeAndLinkageType(funcDecl, fn)
-        if (HasImplicitThisParam(funcDecl)) {
-            let thisParam = driver.builder.CreateParameter(funcTy.GetParamType(0), INVALID_LOCATION, fn)
-            thisParam.SetSrcCodeIdentifier("this")
-        }
-        let body = funcDecl.funcBody ??
-            throw IllegalStateException("faithful pseudo imported function has no body")
-        CJC_ASSERT(body.paramLists.size == 1)
-        let params = body.paramLists[0].params
-        let offset = if (HasImplicitThisParam(funcDecl)) { 1 } else { 0 }
-        for (i in 0..params.size) {
-            let param = params[i]
-            let paramTy = funcTy.GetParamType(i + offset)
-            let paramLoc = TranslateLocationWithoutScope(driver.builder.context, param.begin, param.end)
-            let chirParam = driver.builder.CreateParameter(paramTy, paramLoc, fn)
-            if (let Some(decl) <- param.desugarDecl) { driver.pendingDefaultArgs.add((chirParam, decl)) }
-            chirParam.SetSrcCodeIdentifier(param.identifier.GetRawText())
-        }
-        driver.globalCache.Set(funcDecl, fn)
+        var attrs = FunctionAttrs(funcDecl)
+        attrs.Enable(Attribute.IMPORTED)
+        SetFunctionInfo(fn, funcDecl, attrs, false)
+        TranslateFuncParams(funcDecl, fn, imported: true)
+        driver.globalCache.Set(funcDecl, ArenaDeclRef.Func(fn))
     }
 
     private func CreateImportedFuncSignatureAndSetGlobalCache(funcDecl: AstFuncDecl): Unit {
-        if (let Some(fn) <- driver.TryGetDeserialized<Function>(funcDecl)) {
+        if (let Some(fn) <- driver.DeserializedId(funcDecl, driver.deserializedFuncs)) {
             ConvertImportedFunctionType(fn, funcDecl)
-            driver.globalCache.Set(funcDecl, fn)
-            fn.SetDebugLocation(GetDeclLoc(driver.builder.context, funcDecl))
+            driver.globalCache.Set(funcDecl, ArenaDeclRef.Func(fn))
+            driver.SetFunctionLocation(fn, GetDeclLoc(types, funcDecl))
             return
         }
         if (funcDecl.TestAttr(AstAttribute.GENERIC)) {
             TranslateFunctionGenericUpperBounds(funcDecl)
         }
         let funcTy = TranslateFuncSignature(funcDecl)
-        let fn = driver.builder.CreateFunction(funcTy, EffectiveMangledName(funcDecl),
+        let fn = driver.DeclareFunction(funcTy, EffectiveMangledName(funcDecl),
             srcCodeIdentifier: funcDecl.identifier.Val(), rawMangledName: EffectiveRawMangledName(funcDecl),
-            packageName: EffectivePackageName(funcDecl))
-        fn.SetDebugLocation(TranslateLocationWithoutScope(driver.builder.context, funcDecl.begin, funcDecl.end))
+            packageName: EffectivePackageName(funcDecl), imported: true)
+        driver.SetFunctionLocation(fn, TranslateLocationWithoutScope(types, funcDecl.begin, funcDecl.end))
         driver.AttachFunctionGenericParams(funcDecl, fn)
-        fn.EnableAttr(Attribute.IMPORTED)
-        SetFuncAttributeAndLinkageType(funcDecl, fn)
-        if (HasImplicitThisParam(funcDecl)) {
-            let thisParam = driver.builder.CreateParameter(funcTy.GetParamType(0), INVALID_LOCATION, fn)
-            thisParam.SetSrcCodeIdentifier("this")
-        }
-        let body = funcDecl.funcBody ??
-            throw IllegalStateException("faithful imported function has no body")
-        CJC_ASSERT(!body.paramLists.isEmpty())
-        let params = body.paramLists[0].params
-        let offset = if (HasImplicitThisParam(funcDecl)) { 1 } else { 0 }
-        for (i in 0..params.size) {
-            let param = params[i]
-            let paramTy = funcTy.GetParamType(i + offset)
-            let paramLoc = TranslateLocationWithoutScope(driver.builder.context, param.begin, param.end)
-            let chirParam = driver.builder.CreateParameter(paramTy, paramLoc, fn)
-            if (let Some(decl) <- param.desugarDecl) { driver.pendingDefaultArgs.add((chirParam, decl)) }
-            chirParam.SetSrcCodeIdentifier(param.identifier.GetRawText())
-        }
-        driver.globalCache.Set(funcDecl, fn)
+        var attrs = FunctionAttrs(funcDecl)
+        attrs.Enable(Attribute.IMPORTED)
+        SetFunctionInfo(fn, funcDecl, attrs, false)
+        TranslateFuncParams(funcDecl, fn, imported: true)
+        driver.globalCache.Set(funcDecl, ArenaDeclRef.Func(fn))
     }
 
-    private func ConvertImportedFunctionType(fn: Function, funcDecl: AstFuncDecl): Unit {
+    private func ConvertImportedFunctionType(fn: FuncId, funcDecl: AstFuncDecl): Unit {
         let funcTy = TranslateFuncSignature(funcDecl)
-        if (fn.GetFuncType().getOrThrow() == funcTy) {
-            return
-        }
-        let replaceTable = fn.GetFuncType().getOrThrow().CalculateGenericTyMapping(funcTy)[1]
-        driver.ConvertImportedCommonTypes(fn, replaceTable)
-        SubstituteFunctionDeclarationTypes(fn, replaceTable, driver.builder)
+        let previous = types.ReadFunction(fn).signature
+        if (previous == funcTy) { return }
+        let bindings = HashMap<ChirTypeId, ChirTypeId>()
+        ArenaOptBind(types, previous, funcTy, bindings)
+        driver.ConvertImportedCommonTypes(fn, bindings)
     }
 
-    private func ResetSpecificFunc(funcDecl: AstFuncDecl, fn: Function): Unit {
+    private func ResetSpecificFunc(funcDecl: AstFuncDecl, fn: FuncId): Unit {
         driver.DiscardCommonBody(fn)
-        fn.hasPendingBody = false
-        if (!funcDecl.TestAttr(AstAttribute.ABSTRACT)) {
-            fn.hasPendingBody = true
-            fn.DisableAttr(Attribute.ABSTRACT)
+        var attrs = FunctionAttrs(funcDecl)
+        attrs.Enable(Attribute.SPECIFIC)
+        attrs.Disable(Attribute.COMMON)
+        attrs.Disable(Attribute.SKIP_ANALYSIS)
+        SetFunctionInfo(fn, funcDecl, attrs, !funcDecl.TestAttr(AstAttribute.ABSTRACT))
+        driver.SetFunctionLocation(fn, TranslateLocationWithoutScope(types, funcDecl.begin, funcDecl.end))
+        let before = DeclarationIds(types, types.ReadFunction(fn).genericParams)
+        let after = GetGenericParamType(funcDecl)
+        let bindings = HashMap<ChirTypeId, ChirTypeId>()
+        if (!before.isEmpty()) {
+            CJC_ASSERT(before.size == after.size)
+            for (i in 0..before.size where before[i] != after[i]) { bindings[before[i]] = after[i] }
+            driver.ConvertImportedCommonTypes(fn, bindings)
         }
-        fn.SetDebugLocation(TranslateLocationWithoutScope(driver.builder.context, funcDecl.begin, funcDecl.end))
-        SetFuncAttributeAndLinkageType(funcDecl, fn)
-        fn.EnableAttr(Attribute.SPECIFIC)
-        fn.DisableAttr(Attribute.COMMON)
-        fn.DisableAttr(Attribute.SKIP_ANALYSIS)
-
-        let newGenericParamTys = GetGenericParamType(funcDecl)
-        let oldGenericParamTys = fn.GetGenericTypeParams()
-        if (oldGenericParamTys.isEmpty()) {
-            return
-        }
-        CJC_ASSERT(newGenericParamTys.size == oldGenericParamTys.size)
-        let replaceTable = HashMap<GenericType, Type>()
-        var idx: Int64 = 0
-        while (idx < oldGenericParamTys.size) {
-            if (oldGenericParamTys[idx] != newGenericParamTys[idx]) {
-                replaceTable[oldGenericParamTys[idx]] = newGenericParamTys[idx]
-            }
-            idx++
-        }
-        if (replaceTable.isEmpty()) {
-            return
-        }
-        SubstituteFunctionDeclarationTypes(fn, replaceTable, driver.builder)
+        TranslateFuncParams(funcDecl, fn)
     }
 
-    private func GetGenericParamType(funcDecl: AstFuncDecl): ArrayList<GenericType> {
-        let genericParamTys = ArrayList<GenericType>()
-        if (!funcDecl.TestAttr(AstAttribute.GENERIC)) {
-            return genericParamTys
-        }
-        let funcBody = funcDecl.funcBody ??
-            throw IllegalStateException("faithful generic function has no body")
-        let generic = funcBody.generic ??
-            throw IllegalStateException("faithful generic function has no generic parameters")
-        for (genericTy in generic.typeParameters) {
-            genericParamTys.add((driver.chirType.TranslateType(genericTy) as GenericType).getOrThrow())
-        }
-        return genericParamTys
-    }
-
-    private func GetGenericParamType(decl: AstDecl): ArrayList<GenericType> {
-        let genericParamTys = ArrayList<GenericType>()
+    private func GetGenericParamType(decl: AstDecl): ArrayList<ChirTypeId> {
+        let genericParamTys = ArrayList<ChirTypeId>()
         if (!decl.TestAttr(AstAttribute.GENERIC)) {
             return genericParamTys
         }
         let generic = decl.GetGeneric().getOrThrow()
         for (genericTy in generic.typeParameters) {
-            genericParamTys.add((driver.chirType.TranslateType(genericTy) as GenericType).getOrThrow())
+            genericParamTys.add(driver.chirType.TranslateType(genericTy))
         }
         return genericParamTys
     }
 
     private func CreateImportedValueSignatureAndSetGlobalCache(varDecl: AstVarDecl): Unit {
-        if (let Some(globalVar) <- driver.TryGetDeserialized<GlobalVar>(varDecl)) {
-            driver.globalCache.Set(varDecl, globalVar)
+        if (let Some(globalVar) <- driver.DeserializedId(varDecl, driver.deserializedGlobals)) {
+            driver.globalCache.Set(varDecl, ArenaDeclRef.Global(globalVar))
             return
         }
         let varTy = driver.chirType.TranslateType(varDecl)
-        let globalVar = driver.builder.CreateGlobalVar(driver.builder.context.GetRefTy(varTy), EffectiveMangledName(varDecl),
+        let globalVar = driver.DeclareGlobal(types.GetRefTy(varTy), EffectiveMangledName(varDecl),
             srcCodeIdentifier: varDecl.identifier.Val(), rawMangledName: EffectiveRawMangledName(varDecl),
             packageName: EffectivePackageName(varDecl))
-        globalVar.EnableAttr(Attribute.IMPORTED)
-        ApplyDeclAttrs(globalVar, varDecl)
+        var attrs = BuildAttr(varDecl).GetBits()
+        attrs.Enable(Attribute.IMPORTED)
         if (varDecl.IsConst()) {
-            globalVar.EnableAttr(Attribute.CONST)
+            attrs.Enable(Attribute.CONST)
         }
-        driver.globalCache.Set(varDecl, globalVar)
+        var row = types.ReadGlobal(globalVar)
+        row.attrBits = attrs.GetRawAttrs()
+        row.attrHigh = attrs.GetHiAttrs()
+        types.SetGlobal(globalVar, row)
+        driver.globalCache.Set(varDecl, ArenaDeclRef.Global(globalVar))
     }
 
     private func CreateGlobalVarSignature(decls: ArrayList<AstDecl>, isLocalConst!: Bool = false): Unit {
@@ -525,12 +459,12 @@ struct DeclTranslator {
         for (decl in decls) {
             if (let Some(varDecl) <- (decl as AstVarDecl)) {
                 let globalVar = CreateAndCacheGlobalVar(varDecl, isLocalConst: isLocalConst)
-                if (globalVar.TestAttr(Attribute.STATIC)) {
+                if (varDecl.TestAttr(AstAttribute.STATIC)) {
                     continue
                 }
                 let annoInfo = translator.CreateAnnoFactoryFuncSig(decl, None)
                 if (annoInfo.IsAvailable()) {
-                    globalVar.SetAnnoInfo(annoInfo)
+                    SaveAnnotations(arena, arena.wireMetadata.globals, globalVar, annoInfo)
                 }
             } else if (let Some(varWithPattern) <- (decl as AstVarWithPatternDecl)) {
                 let varDecls = ArrayList<AstVarDecl>()
@@ -540,8 +474,8 @@ struct DeclTranslator {
                     let globalVar = CreateAndCacheGlobalVar(varDecl, isLocalConst: isLocalConst)
                     let annoInfo = translator.CreateAnnoFactoryFuncSig(decl, None)
                     if (annoInfo.IsAvailable()) {
-                        CJC_ASSERT(!globalVar.TestAttr(Attribute.STATIC))
-                        globalVar.SetAnnoInfo(annoInfo)
+                        CJC_ASSERT(!varDecl.TestAttr(AstAttribute.STATIC))
+                        SaveAnnotations(arena, arena.wireMetadata.globals, globalVar, annoInfo)
                     }
                 }
             }
@@ -574,38 +508,45 @@ struct DeclTranslator {
             "faithful AST2CHIR unsupported global var-with-pattern: ${ASTKindName(pattern.astKind)}")
     }
 
-    private func CreateAndCacheGlobalVar(decl: AstVarDecl, isLocalConst!: Bool = false): GlobalVar {
-        if (let Some(globalVar) <- driver.TryGetDeserialized<GlobalVar>(decl)) {
-            driver.globalCache.Set(decl, globalVar)
-            globalVar.SetDebugLocation(GetDeclLoc(driver.builder.context, decl))
+    private func CreateAndCacheGlobalVar(decl: AstVarDecl, isLocalConst!: Bool = false): GlobalId {
+        if (let Some(globalVar) <- driver.DeserializedId(decl, driver.deserializedGlobals)) {
+            driver.globalCache.Set(decl, ArenaDeclRef.Global(globalVar))
+            var extra = arena.wireMetadata.globals.get(globalVar) ?? WireDeclExtra()
+            extra.loc = types.EncodeFunctionLocation(GetDeclLoc(types, decl))
+            arena.wireMetadata.globals[globalVar] = extra
             return globalVar
         }
-        let loc = TranslateLocationWithoutScope(driver.builder.context, decl.begin, decl.end)
+        let loc = TranslateLocationWithoutScope(types, decl.begin, decl.end)
         let varTy = driver.chirType.TranslateType(decl)
-        let globalVar = driver.builder.CreateGlobalVar(driver.builder.context.GetRefTy(varTy), EffectiveMangledName(decl),
+        let globalVar = driver.DeclareGlobal(types.GetRefTy(varTy), EffectiveMangledName(decl),
             srcCodeIdentifier: decl.identifier.Val(), rawMangledName: EffectiveRawMangledName(decl),
             packageName: EffectivePackageName(decl))
+        var attrs = BuildVarDeclAttr(decl).GetBits()
+        var extra = WireDeclExtra()
         if (driver.kind == IncreKind.INCR && !driver.WillCompile(decl) && !driver.IsSrcCodeImportedGlobalDecl(decl)) {
-            globalVar.EnableAttr(Attribute.IMPORTED)
+            attrs.Enable(Attribute.IMPORTED)
         } else {
-            globalVar.SetDebugLocation(loc)
+            extra.loc = types.EncodeFunctionLocation(loc)
             if (isLocalConst) {
-                globalVar.EnableAttr(Attribute.COMPILER_ADD)
+                attrs.Enable(Attribute.COMPILER_ADD)
             }
         }
         if (driver.kind == IncreKind.INCR && !driver.WillCompile(decl)) {
-            globalVar.EnableAttr(Attribute.NON_RECOMPILE)
+            attrs.Enable(Attribute.NON_RECOMPILE)
         }
-        globalVar.SetDebugLocationInfoForWarning(GetDeclLoc(driver.builder.context, decl))
-        globalVar.AppendAttributeInfo(BuildVarDeclAttr(decl))
-        ArenaSetGlobalVarLinkageType(globalVar, decl, isLocalConst, driver.opts.target.os == OSType.WINDOWS)
-        if (decl.IsConst()) {
-            globalVar.EnableAttr(Attribute.CONST)
-        }
-        if (decl.TestAttr(AstAttribute.COMMON)) {
-            globalVar.EnableAttr(Attribute.COMMON)
-        }
-        driver.globalCache.Set(decl, globalVar)
+        let link = if (isLocalConst) { BasicLinkage.INTERNAL }
+            else if (decl.isConst && driver.opts.target.os != OSType.WINDOWS) { BasicLinkage.WEAK_ODR }
+            else { decl.linkage }
+        var row = types.ReadGlobal(globalVar)
+        row.attrBits = attrs.GetRawAttrs()
+        row.attrHigh = attrs.GetHiAttrs()
+        row.linkage = UInt8(BasicLinkageIndex(link))
+        types.SetGlobal(globalVar, row)
+        arena.wireMetadata.globals[globalVar] = WithAnnotations(arena, extra, [
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
+                types.EncodeFunctionLocation(GetDeclLoc(types, decl))),
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(row.linkage))])
+        driver.globalCache.Set(decl, ArenaDeclRef.Global(globalVar))
         return globalVar
     }
 
@@ -615,67 +556,47 @@ struct DeclTranslator {
         } else { loc }
     }
 
-    private func TranslateFuncParams(funcDecl: AstFuncDecl, fn: Function, cacheSourceParams!: Bool = true): Unit {
-        let funcTy = fn.GetFuncType() ??
-            throw IllegalStateException("faithful AST2CHIR function has no FuncType: ${fn.GetIdentifier()}")
-        let paramTys = funcTy.GetParamTypes()
-        let paramLoc = ArrayList<DebugLocation>()
-        let paramSrcCodeIdentifiers = ArrayList<String>()
-        if (HasImplicitThisParam(funcDecl)) {
-            paramLoc.add(INVALID_LOCATION)
-            paramSrcCodeIdentifiers.add("this")
-        }
-        let body = funcDecl.funcBody ??
-            throw IllegalStateException("faithful AST2CHIR function has no body: ${fn.GetIdentifier()}")
-        if (body.paramLists.isEmpty()) {
-            throw IllegalStateException("faithful AST2CHIR function has no parameter list: ${fn.GetIdentifier()}")
-        }
-        for (param in body.paramLists[0].params) {
-            let loc = TranslateLocationWithoutScope(driver.builder.context, param.begin, param.end)
-            paramLoc.add(if (cacheSourceParams) { loc } else { MonoLocation(loc) })
-            paramSrcCodeIdentifiers.add(param.identifier.GetRawText())
-        }
-        if (paramTys.size != paramLoc.size || paramTys.size != paramSrcCodeIdentifiers.size) {
-            throw IllegalStateException("faithful AST2CHIR function parameter count mismatch: ${fn.GetIdentifier()}")
-        }
-        var paramIndex: Int64 = 0
-        while (paramIndex < paramTys.size) {
-            let parameter = driver.builder.CreateParameter(paramTys[paramIndex], paramLoc[paramIndex], fn)
-            parameter.SetSrcCodeIdentifier(paramSrcCodeIdentifiers[paramIndex])
-            let astIndex = paramIndex - (paramTys.size - body.paramLists[0].params.size)
-            if (cacheSourceParams && astIndex >= 0 && (let Some(decl) <- body.paramLists[0].params[astIndex].desugarDecl)) {
-                driver.pendingDefaultArgs.add((parameter, decl))
+    private func TranslateFuncParams(funcDecl: AstFuncDecl, fn: FuncId, cacheSourceParams!: Bool = true,
+        imported!: Bool = false): Unit {
+        let signature = types.ReadFunction(fn).signature
+        let paramTys = ParamTypesOf(types, signature)
+        let body = funcDecl.funcBody.getOrThrow()
+        let params = body.paramLists[0].params
+        let offset = if (HasImplicitThisParam(funcDecl)) { 1 } else { 0 }
+        ArenaRequire(paramTys.size == params.size + offset, "parameter count mismatch: " + funcDecl.mangledName)
+        driver.SetParameters(fn, Array<WireParameter>(paramTys.size, { i =>
+            let name = types.InternString("%" + i.toString())
+            if (i < offset) { return WireParameter(paramTys[i], name, types.InternString("this"), 0) }
+            let param = params[i - offset]
+            let loc = TranslateLocationWithoutScope(types, param.begin, param.end)
+            if (cacheSourceParams) {
+                if (let Some(decl) <- param.desugarDecl) { driver.pendingDefaultArgs.add((fn, UInt32(i), decl)) }
+                if (!imported) { driver.globalCache.Set(param, ArenaDeclRef.Param(fn, UInt32(i))) }
             }
-            paramIndex++
-        }
-        if (!cacheSourceParams) { return }
-        let offset: Int64 = if (HasImplicitThisParam(funcDecl)) { 1 } else { 0 }
-        var explicitIndex: Int64 = 0
-        for (param in body.paramLists[0].params) {
-            driver.globalCache.Set(param, fn.GetParam(explicitIndex + offset))
-            explicitIndex++
-        }
+            WireParameter(paramTys[i], name, types.InternString(param.identifier.GetRawText()),
+                types.EncodeFunctionLocation(if (cacheSourceParams) { loc } else { MonoLocation(loc) }))
+        }))
     }
 
-    private func TranslateFuncSignature(decl: AstFuncDecl): FuncType {
+    private func TranslateFuncSignature(decl: AstFuncDecl): ChirTypeId {
         let ty = driver.chirType.TranslateType(FunctionSignatureNode(decl))
         return AdjustFuncType(decl, driver.RequireFuncType(ty))
     }
 
-    private func AdjustFuncType(funcDecl: AstFuncDecl, funcTy: FuncType, receiver!: Option<Type> = None): FuncType {
+    private func AdjustFuncType(funcDecl: AstFuncDecl, funcTy: ChirTypeId, receiver!: Option<ChirTypeId> = None): ChirTypeId {
         if (!HasImplicitThisParam(funcDecl)) {
             return funcTy
         }
         let outerDecl = funcDecl.outerDecl ??
             throw IllegalStateException("faithful AST2CHIR instance member function has no owner decl")
-        let baseParams = funcTy.GetParamTypes()
+        let baseParams = ParamTypesOf(types, funcTy)
         let explicitParamCount = GetExplicitParamCount(funcDecl)
         let astTypeAlreadyHasThis = baseParams.size > explicitParamCount
-        let params = ArrayList<Type>()
+        let params = ArrayList<ChirTypeId>()
         let ownerTy = receiver ?? driver.chirType.TranslateType(outerDecl)
         // Keep the declared receiver mode without --enable-local-mode too (see Translator.GetThisTypeWithModal):
         // otherwise imported mode overloads collapse into one vtable slot key.
-        let receiverTy = driver.builder.WithModal(ownerTy, ASTModal2CHIRModal(GetReceiverMode(funcDecl)))
+        let receiverTy = types.WithModal(ownerTy, UInt8(ASTModal2CHIRModal(GetReceiverMode(funcDecl)).HashIndex()))
         params.add(AddRefIfFuncIsMutOrClass(receiverTy, funcDecl))
         var paramIndex: Int64 = if (astTypeAlreadyHasThis) { 1 } else { 0 }
         while (paramIndex < baseParams.size) {
@@ -685,11 +606,11 @@ struct DeclTranslator {
         let retTy = if (ConstructorReturnsReceiver(funcDecl)) {
             params[0]
         } else if (funcDecl.TestAttr(AstAttribute.CONSTRUCTOR)) {
-            driver.builder.context.GetUnitTy()
+            types.GetUnitTy()
         } else {
-            funcTy.GetReturnType()
+            ReturnTypeOf(types, funcTy)
         }
-        return driver.builder.context.GetFuncTy(params, retTy, modal: funcTy.GetModalInfo())
+        return types.WithModal(types.GetFuncTy(params.toArray(), retTy), types.ReadType(funcTy).modal)
     }
 
     private func HasImplicitThisParam(funcDecl: AstFuncDecl): Bool {
@@ -705,12 +626,12 @@ struct DeclTranslator {
         return 0
     }
 
-    private func AddRefIfFuncIsMutOrClass(thisTy: Type, funcDecl: AstFuncDecl): Type {
-        if (thisTy.IsRef()) {
+    private func AddRefIfFuncIsMutOrClass(thisTy: ChirTypeId, funcDecl: AstFuncDecl): ChirTypeId {
+        if (IsRef(types, thisTy)) {
             return thisTy
         }
-        if (thisTy.IsClassOrArray() || funcDecl.TestAnyAttr(AstAttribute.MUT, AstAttribute.CONSTRUCTOR)) {
-            return driver.builder.context.GetRefTy(thisTy)
+        if (IsClassOrArray(types, thisTy) || funcDecl.TestAnyAttr(AstAttribute.MUT, AstAttribute.CONSTRUCTOR)) {
+            return types.GetRefTy(thisTy)
         }
         return thisTy
     }
@@ -754,25 +675,10 @@ struct DeclTranslator {
         return FuncKind.DEFAULT
     }
 
-    private func ApplyDeclAttrs(target: Base, decl: AstDecl): Unit {
-        target.AppendAttributeInfo(BuildAttr(decl))
-        if (decl.TestAttr(AstAttribute.C)) {
-            if (let Some(structDef) <- (target as StructDef)) {
-                structDef.SetCStruct(true)
-                ApplyCStructLayoutAttrs(structDef, decl)
-            }
-        }
-        if (let Some(customTypeDef) <- (target as CustomTypeDef)) {
-            if (AstIsImpl(decl)) {
-                customTypeDef.EnableAttr(Attribute.JAVA_EXPORT)
-            } else if (AstIsMirror(decl)) {
-                customTypeDef.EnableAttr(Attribute.JAVA_FOREIGN)
-            }
-        }
-    }
-
-    private func ApplyCStructLayoutAttrs(structDef: StructDef, decl: AstDecl): Unit {
-        for (annotation in decl.GetAnnotationsOrNone() ?? return) {
+    private func ApplyCStructLayoutAttrs(original: DefSlot, decl: AstDecl): DefSlot {
+        var row = original
+        row.isCStruct = true
+        for (annotation in decl.GetAnnotationsOrNone() ?? return row) {
             if (annotation.kind != AstAnnotationKind.C) { continue }
             for (arg in annotation.args) {
                 let expr = arg.expr ?? continue
@@ -780,20 +686,18 @@ struct DeclTranslator {
                 if (name == "align" || name == "packed") {
                     let literal = (expr as AstLitConstExpr) ?? continue
                     let value = AstIntLiteral(literal.stringValue, AstTypeKind.TYPE_INT64).`Int64`()
-                    if (let Some(current) <- structDef.GetAlignment()) {
-                        structDef.SetAlignment(Some(if (value > current) { value } else { current }))
-                    } else {
-                        structDef.SetAlignment(Some(value))
-                    }
-                    if (name == "packed") { structDef.SetPacked(true) }
+                    if (!row.hasAlignment || row.alignment < value) { row.alignment = value }
+                    row.hasAlignment = true
+                    if (name == "packed") { row.isPacked = true }
                 } else if (name.isEmpty()) {
                     if (let Some(refExpr) <- (expr as AstRefExpr)) {
-                        if (refExpr.ref.identifier.Val() == "packed") { structDef.SetPacked(true) }
+                        if (refExpr.ref.identifier.Val() == "packed") { row.isPacked = true }
                     }
                 }
             }
-            return
+            break
         }
+        return row
     }
 
     private func EffectiveMangledName(decl: AstDecl): String {
@@ -938,8 +842,8 @@ struct DeclTranslator {
         return value
     }
 
-    private func FaithfulCustomTypeIdentifier(def: CustomTypeDef): String {
-        let identifier = def.GetIdentifier()
+    private func FaithfulCustomTypeIdentifier(def: DefId): String {
+        let identifier = types.ReadString(types.ReadDefinition(def).name)
         if (ArenaStartsWith(identifier, ARENA_MANGLE_AT_PREFIX)) {
             return identifier[ARENA_MANGLE_AT_PREFIX.size..]
         }
@@ -996,57 +900,62 @@ struct DeclTranslator {
         }
     }
 
-    private func FaithfulMangleGenericType(genericTy: GenericType, genericsTypeStack: ArrayList<String>): String {
+    private func FaithfulMangleGenericType(genericTy: ChirTypeId, genericsTypeStack: ArrayList<String>): String {
         var idx = genericsTypeStack.size - 1
         while (idx >= 0) {
-            if (genericsTypeStack[idx] == genericTy.GetSrcCodeIdentifier()) {
+            if (genericsTypeStack[idx] == types.ReadString(UInt32(types.ReadType(genericTy).auxBits))) {
                 return ARENA_MANGLE_GENERIC_TYPE_PREFIX + FaithfulDecimalToManglingNumber(idx.toString())
             }
             idx--
         }
-        throw IllegalArgumentException("Using undeclared generic type: " + genericTy.GetSrcCodeIdentifier())
+        throw IllegalArgumentException("Using undeclared generic type: " + types.ReadString(UInt32(types.ReadType(genericTy).auxBits)))
     }
 
-    private func FaithfulMangleType(ty: Type, genericsTypeStack: ArrayList<String>): String {
-        let primitive = FaithfulPrimitiveTypeMangle(ty.GetTypeKind())
+    private func FaithfulMangleType(ty: ChirTypeId, genericsTypeStack: ArrayList<String>): String {
+        let primitive = FaithfulPrimitiveTypeMangle(types.ReadType(ty).typeKind)
         if (!primitive.isEmpty()) {
             return primitive
         }
-        if (let Some(tupleTy) <- (ty as TupleType)) {
-            let items = tupleTy.GetTypeArgs()
+        if (IsTuple(types, ty)) {
+            let tupleTy = ty
+            let items = TypeArgsOf(types, tupleTy)
             var out = ARENA_MANGLE_TUPLE_PREFIX + FaithfulDecimalToManglingNumber(items.size.toString())
             for (item in items) {
                 out += FaithfulMangleType(item, genericsTypeStack)
             }
             return out + ARENA_MANGLE_SUFFIX
         }
-        if (let Some(structTy) <- (ty as StructType)) {
-            var out = ARENA_MANGLE_TYPE_STRUCT_PREFIX + FaithfulCustomTypeIdentifier(structTy.GetCustomTypeDef())
-            for (arg in structTy.GetGenericArgs()) {
+        if (IsStruct(types, ty)) {
+            let structTy = ty
+            var out = ARENA_MANGLE_TYPE_STRUCT_PREFIX + FaithfulCustomTypeIdentifier(DefOf(types, structTy))
+            for (arg in TypeArgsOf(types, structTy)) {
                 out += FaithfulMangleType(arg, genericsTypeStack)
             }
             return out
         }
-        if (let Some(enumTy) <- (ty as EnumType)) {
-            var out = ARENA_MANGLE_TYPE_ENUM_PREFIX + FaithfulCustomTypeIdentifier(enumTy.GetCustomTypeDef())
-            for (arg in enumTy.GetGenericArgs()) {
+        if (IsEnum(types, ty)) {
+            let enumTy = ty
+            var out = ARENA_MANGLE_TYPE_ENUM_PREFIX + FaithfulCustomTypeIdentifier(DefOf(types, enumTy))
+            for (arg in TypeArgsOf(types, enumTy)) {
                 out += FaithfulMangleType(arg, genericsTypeStack)
             }
             return out
         }
-        if (let Some(classTy) <- (ty as ClassType)) {
-            var out = ARENA_MANGLE_TYPE_CLASS_PREFIX + FaithfulCustomTypeIdentifier(classTy.GetCustomTypeDef())
-            for (arg in classTy.GetGenericArgs()) {
+        if (IsClass(types, ty)) {
+            let classTy = ty
+            var out = ARENA_MANGLE_TYPE_CLASS_PREFIX + FaithfulCustomTypeIdentifier(DefOf(types, classTy))
+            for (arg in TypeArgsOf(types, classTy)) {
                 out += FaithfulMangleType(arg, genericsTypeStack)
             }
             return out
         }
-        if (let Some(funcTy) <- (ty as FuncType)) {
-            var out = if (funcTy.IsCFunc()) { ARENA_MANGLE_CFUNC_PREFIX } else {
+        if (IsFunc(types, ty)) {
+            let funcTy = ty
+            var out = if (IsCFunc(types, funcTy)) { ARENA_MANGLE_CFUNC_PREFIX } else {
                 ARENA_MANGLE_GENERAL_FUNC_PREFIX
             }
-            out += FaithfulMangleType(funcTy.GetReturnType(), genericsTypeStack)
-            let params = funcTy.GetParamTypes()
+            out += FaithfulMangleType(ReturnTypeOf(types, funcTy), genericsTypeStack)
+            let params = ParamTypesOf(types, funcTy)
             if (params.isEmpty()) {
                 return out + ARENA_MANGLE_VOID_TY_SUFFIX + ARENA_MANGLE_SUFFIX
             }
@@ -1055,31 +964,38 @@ struct DeclTranslator {
             }
             return out + ARENA_MANGLE_SUFFIX
         }
-        if (let Some(rawArrayTy) <- (ty as RawArrayType)) {
-            return ARENA_MANGLE_TYPE_ARRAY_PREFIX + FaithfulDecimalToManglingNumber(rawArrayTy.GetDims().toString()) +
-                FaithfulMangleType(rawArrayTy.GetElementType(), genericsTypeStack)
+        if (IsRawArray(types, ty)) {
+            let rawArrayTy = ty
+            return ARENA_MANGLE_TYPE_ARRAY_PREFIX + FaithfulDecimalToManglingNumber(types.ReadType(rawArrayTy).auxBits.toString()) +
+                FaithfulMangleType(ElementTypeOf(types, rawArrayTy), genericsTypeStack)
         }
-        if (let Some(refTy) <- (ty as RefType)) {
-            return FaithfulMangleType(refTy.GetBaseType(), genericsTypeStack)
+        if (IsRef(types, ty)) {
+            let refTy = ty
+            return FaithfulMangleType(ElementTypeOf(types, refTy), genericsTypeStack)
         }
-        if (let Some(varrayTy) <- (ty as VArrayType)) {
-            return ARENA_MANGLE_VARRAY_PREFIX + FaithfulDecimalToManglingNumber(varrayTy.size.toString()) +
-                FaithfulMangleType(varrayTy.GetElementType(), genericsTypeStack)
+        if (IsVArray(types, ty)) {
+            let varrayTy = ty
+            return ARENA_MANGLE_VARRAY_PREFIX + FaithfulDecimalToManglingNumber(types.ReadType(varrayTy).auxBits.toString()) +
+                FaithfulMangleType(ElementTypeOf(types, varrayTy), genericsTypeStack)
         }
-        if (let Some(pointerTy) <- (ty as CPointerType)) {
-            return ARENA_MANGLE_POINTER_PREFIX + FaithfulMangleType(pointerTy.GetElementType(), genericsTypeStack)
+        if (IsCPointer(types, ty)) {
+            let pointerTy = ty
+            return ARENA_MANGLE_POINTER_PREFIX + FaithfulMangleType(ElementTypeOf(types, pointerTy), genericsTypeStack)
         }
-        if (let Some(genericTy) <- (ty as GenericType)) {
+        if (IsGeneric(types, ty)) {
+            let genericTy = ty
             return FaithfulMangleGenericType(genericTy, genericsTypeStack)
         }
-        if (let Some(boxTy) <- (ty as BoxType)) {
+        if (IsBox(types, ty)) {
+            let boxTy = ty
             return ARENA_MANGLE_TYPE_CLASS_PREFIX + FaithfulMangleName("Box") +
-                FaithfulMangleType(boxTy.GetBaseType(), genericsTypeStack)
+                FaithfulMangleType(ElementTypeOf(types, boxTy), genericsTypeStack)
         }
-        if (let Some(thisTy) <- (ty as ThisType)) {
-            return ARENA_MANGLE_TYPE_CLASS_PREFIX + FaithfulMangleName(thisTy.ToString())
+        if (IsThis(types, ty)) {
+            let thisTy = ty
+            return ARENA_MANGLE_TYPE_CLASS_PREFIX + FaithfulMangleName(ArenaTypeName(types, thisTy))
         }
-        return FaithfulMangleName(ty.ToString())
+        return FaithfulMangleName(ArenaTypeName(types, ty))
     }
 
     private func EffectiveFunctionIdentifier(funcDecl: AstFuncDecl): String {
@@ -1099,26 +1015,8 @@ struct DeclTranslator {
         if (!decl.fullPackageName.isEmpty()) {
             return decl.fullPackageName
         }
-        return driver.CurrentPackage().GetName()
+        return arena.name
     }
 }
 
 // Specific and imported declarations are still exposed through cold function shells.
-func SubstituteFunctionDeclarationTypes(fn: Function, mapping: HashMap<GenericType, Type>, builder: CHIRBuilder): Unit {
-    let convert = { ty: Type => ReplaceRawGenericArgType(ty, mapping, builder) }
-    fn.SetType(convert(fn.GetFuncType().getOrThrow()))
-    if (let Some(source) <- fn.GetOverrideSrcFuncType()) {
-        fn.SetOverrideSrcFuncType((convert(source) as FuncType).getOrThrow())
-    }
-    if (let Some(original) <- fn.originalLambdaInfo) {
-        let signature = (convert(original.funcType) as FuncType).getOrThrow()
-        let params = ArrayList<GenericType>(original.genericTypeParams.size,
-            { i => (convert(original.genericTypeParams[i]) as GenericType).getOrThrow() })
-        fn.originalLambdaInfo = FuncSigInfo(signature, funcName: original.funcName, genericTypeParams: params)
-    }
-    let generics = fn.GetGenericTypeParamsRef()
-    for (i in 0..generics.size) {
-        generics[i] = (convert(generics[i]) as GenericType).getOrThrow()
-    }
-    for (param in fn.GetParams()) { param.SetType(convert(param.GetType().getOrThrow())) }
-}

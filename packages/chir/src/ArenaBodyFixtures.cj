@@ -21,7 +21,7 @@ public class FixturePlan {
     func Build(fn: Function, types: ChirTypeArena): ChirFuncArena {
         let body = ChirFuncArena(types, functionId: types.ImportFunctionDecl(fn))
         let pool = ArenaLocalInternPool(types)
-        let builder = ArenaBodyBuilder(body, types, pool, context)
+        let builder = ArenaBodyBuilder(body, types, pool)
         let emit = FixtureEmitter(builder)
         for (_ in entries) { builder.CreateBlockGroup() }
         body.SetRootGroup(0)
@@ -113,7 +113,7 @@ public class FixtureEmitter {
     }
 
     func ParameterValue(param: Parameter, group: GroupId): Unit {
-        let value = b.CreateParameter(param.GetType().getOrThrow(), param.GetDebugLocation(), group)
+        let value = b.CreateParameter(b.pool.ImportType(param.GetType().getOrThrow()), param.GetDebugLocation(), group)
         Remember(param, value)
         if (let Some(helper) <- param.paramDftValFunc) { b.body.SetParameterDefaultValue(value.id, V(helper).id) }
     }
@@ -127,7 +127,7 @@ public class FixtureEmitter {
             case _ => throw IllegalArgumentException("missing fixture symbol " + symbol.GetIdentifier())
         }
         let ty = symbol.GetType().getOrThrow()
-        let value = IrVal(b.body.CreateValue(tag, b.types.ImportType(ty), meta: meta), ty)
+        let value = IrVal(b.body.CreateValue(tag, b.types.ImportType(ty), meta: meta), b.types.ImportType(ty))
         Remember(symbol, value)
         return value
     }
@@ -288,11 +288,11 @@ public struct FixtureBlock {
     }
 
     public func UnBoxToValue(ty: Type, value: FixtureOperand): FixtureInst {
-        Emit({ e, at => e.b.CreateUnBoxToValue(ty, e.V(value), at) })
+        Emit({ e, at => e.b.CreateUnBoxToValue(e.b.pool.ImportType(ty), e.V(value), at) })
     }
 
     public func Box(ty: Type, value: FixtureOperand): FixtureInst {
-        Emit({ e, at => e.b.CreateBox(ty, e.V(value), at) })
+        Emit({ e, at => e.b.CreateBox(e.b.pool.ImportType(ty), e.V(value), at) })
     }
 
     public func EnableAttr(attr: Attribute): Unit {
@@ -307,9 +307,9 @@ public struct FixtureBlock {
     public func Lambda(child: FixtureGroup, ty: Type, signature: FuncType, identifier!: String = "",
         srcCodeIdentifier!: String = "", isLocalFunc!: Bool = false,
         genericTypeParams!: ArrayList<GenericType> = ArrayList<GenericType>()): FixtureInst {
-        Emit({ e, at => e.b.CreateLambda(ty, signature, child.id, at, identifier: identifier,
+        Emit({ e, at => e.b.CreateLambda(e.b.pool.ImportType(ty), e.b.pool.ImportType(signature), child.id, at, identifier: identifier,
             srcCodeIdentifier: srcCodeIdentifier, isLocalFunc: isLocalFunc,
-            generics: Array<Type>(genericTypeParams.size, { i => genericTypeParams[i] })) })
+            generics: Array<ChirTypeId>(genericTypeParams.size, { i => e.b.pool.ImportType(genericTypeParams[i]) })) })
     }
 
     public func Exit(): FixtureInst { Term({ e, at => e.b.CreateExit(None, at) }) }
@@ -324,15 +324,15 @@ public struct FixtureBlock {
     }
 
     public func Constant(ty: Type, literal: LiteralValue): FixtureInst {
-        Emit({ e, at => e.b.CreateConstant(ty, literal, at) })
+        Emit({ e, at => e.b.CreateConstant(e.b.pool.ImportType(ty), e.b.pool.ImportConstant(literal, ty), at) })
     }
 
     public func Allocate(ty: Type, allocated: Type): FixtureInst {
-        Emit({ e, at => e.b.CreateAllocate(ty, allocated, at) })
+        Emit({ e, at => e.b.CreateAllocate(e.b.pool.ImportType(ty), e.b.pool.ImportType(allocated), at) })
     }
 
     public func Load(ty: Type, ptr: FixtureOperand): FixtureInst {
-        Emit({ e, at => e.b.CreateLoad(ty, e.V(ptr), at) })
+        Emit({ e, at => e.b.CreateLoad(e.b.pool.ImportType(ty), e.V(ptr), at) })
     }
 
     public func Store(value: FixtureOperand, dest: FixtureOperand): FixtureInst {
@@ -340,18 +340,18 @@ public struct FixtureBlock {
     }
 
     public func Debug(ty: Type, value: FixtureOperand, name: String): FixtureInst {
-        Emit({ e, at => e.b.CreateDebug(ty, e.V(value), name, at) })
+        Emit({ e, at => e.b.CreateDebug(e.b.pool.ImportType(ty), e.V(value), name, at) })
     }
 
     public func Binary(kind: ExprKind, ty: Type, lhs: FixtureOperand, rhs: FixtureOperand,
         overflowStrategy!: OverflowStrategy = OverflowStrategy.NA): FixtureInst {
-        Emit({ e, at => e.b.CreateBinaryExpression(kind, ty, e.V(lhs), e.V(rhs), at, overflowStrategy: overflowStrategy) })
+        Emit({ e, at => e.b.CreateBinaryExpression(kind, e.b.pool.ImportType(ty), e.V(lhs), e.V(rhs), at, overflowStrategy: overflowStrategy) })
     }
 
     public func Apply(ty: Type, callee: FixtureOperand, args!: ArrayList<FixtureOperand> = ArrayList<FixtureOperand>(),
         instTypeArgs!: ArrayList<Type> = ArrayList<Type>(), thisType!: Option<Type> = None): FixtureInst {
-        Emit({ e, at => e.b.CreateApply(ty, e.V(callee), ArenaCallContext(args: e.Values(args),
-            instTypeArgs: instTypeArgs.toArray(), thisType: thisType), at) })
+        Emit({ e, at => e.b.CreateApply(e.b.pool.ImportType(ty), e.V(callee), ArenaCallContext(args: e.Values(args),
+            instTypeArgs: instTypeArgs.toArray().map({ t => e.b.pool.ImportType(t) }), thisType: thisType.map({ t => e.b.pool.ImportType(t) })), at) })
     }
 
     public func SetExceptions(types: ArrayList<ClassType>): Unit {
@@ -385,49 +385,49 @@ public struct FixtureBlock {
     }
 
     public func ClassStaticCast(ty: Type, value: FixtureOperand): FixtureInst {
-        Emit({ e, at => e.b.CreateClassStaticCast(ty, e.V(value), at) })
+        Emit({ e, at => e.b.CreateClassStaticCast(e.b.pool.ImportType(ty), e.V(value), at) })
     }
 
     public func GetException(ty: Type): FixtureInst {
-        Emit({ e, at => e.b.CreateGetException(ty, at) })
+        Emit({ e, at => e.b.CreateGetException(e.b.pool.ImportType(ty), at) })
     }
 
     public func GetRTTIStatic(ty: Type, target: Type): FixtureInst {
-        Emit({ e, at => e.b.CreateGetRTTIStatic(ty, target, at) })
+        Emit({ e, at => e.b.CreateGetRTTIStatic(e.b.pool.ImportType(ty), e.b.pool.ImportType(target), at) })
     }
 
     public func InstanceOf(ty: Type, value: FixtureOperand, target: Type): FixtureInst {
-        Emit({ e, at => e.b.CreateInstanceOf(ty, e.V(value), target, at) })
+        Emit({ e, at => e.b.CreateInstanceOf(e.b.pool.ImportType(ty), e.V(value), e.b.pool.ImportType(target), at) })
     }
 
     public func Tuple(ty: Type, values: ArrayList<FixtureOperand>): FixtureInst {
-        Emit({ e, at => e.b.CreateTuple(ty, e.Values(values), at) })
+        Emit({ e, at => e.b.CreateTuple(e.b.pool.ImportType(ty), e.Values(values), at) })
     }
 
     public func ArrayValue(ty: Type, values: ArrayList<FixtureOperand>): FixtureInst {
-        Emit({ e, at => e.b.CreateVArray(ty, e.Values(values), at) })
+        Emit({ e, at => e.b.CreateVArray(e.b.pool.ImportType(ty), e.Values(values), at) })
     }
 
     public func RawArrayLiteralInit(ty: Type, rawArray: FixtureOperand,
         elements: ArrayList<FixtureOperand>): FixtureInst {
-        Emit({ e, at => e.b.CreateRawArrayLiteralInit(ty, e.V(rawArray), e.Values(elements), at) })
+        Emit({ e, at => e.b.CreateRawArrayLiteralInit(e.b.pool.ImportType(ty), e.V(rawArray), e.Values(elements), at) })
     }
 
     public func VArrayBuilder(ty: Type, size: FixtureOperand, item: FixtureOperand,
         initFunc: FixtureOperand): FixtureInst {
-        Emit({ e, at => e.b.CreateVArrayBuilder(ty, e.V(size), e.V(item), e.V(initFunc), at) })
+        Emit({ e, at => e.b.CreateVArrayBuilder(e.b.pool.ImportType(ty), e.V(size), e.V(item), e.V(initFunc), at) })
     }
 
     public func GetInstantiateValue(ty: Type, value: FixtureOperand, inst: ArrayList<Type>): FixtureInst {
-        Emit({ e, at => e.b.CreateGetInstantiateValue(ty, e.V(value), inst.toArray(), at) })
+        Emit({ e, at => e.b.CreateGetInstantiateValue(e.b.pool.ImportType(ty), e.V(value), inst.toArray().map({ t => e.b.pool.ImportType(t) }), at) })
     }
 
     public func Field(ty: Type, value: FixtureOperand, path: ArrayList<UInt64>): FixtureInst {
-        Emit({ e, at => e.b.CreateField(ty, e.V(value), path.toArray(), at) })
+        Emit({ e, at => e.b.CreateField(e.b.pool.ImportType(ty), e.V(value), path.toArray(), at) })
     }
 
     public func GetElementRef(ty: Type, value: FixtureOperand, path: ArrayList<UInt64>): FixtureInst {
-        Emit({ e, at => e.b.CreateGetElementRef(ty, e.V(value), path.toArray(), at) })
+        Emit({ e, at => e.b.CreateGetElementRef(e.b.pool.ImportType(ty), e.V(value), path.toArray(), at) })
     }
 
     public func StoreElementRef(value: FixtureOperand, dest: FixtureOperand,
@@ -436,11 +436,11 @@ public struct FixtureBlock {
     }
 
     public func FieldByName(ty: Type, value: FixtureOperand, path: ArrayList<String>): FixtureInst {
-        Emit({ e, at => e.b.CreateFieldByName(ty, e.V(value), path.toArray(), at) })
+        Emit({ e, at => e.b.CreateFieldByName(e.b.pool.ImportType(ty), e.V(value), path.toArray(), at) })
     }
 
     public func GetElementByName(ty: Type, value: FixtureOperand, path: ArrayList<String>): FixtureInst {
-        Emit({ e, at => e.b.CreateGetElementByName(ty, e.V(value), path.toArray(), at) })
+        Emit({ e, at => e.b.CreateGetElementByName(e.b.pool.ImportType(ty), e.V(value), path.toArray(), at) })
     }
 
     public func StoreElementByName(value: FixtureOperand, dest: FixtureOperand,
@@ -449,74 +449,74 @@ public struct FixtureBlock {
     }
 
     public func Invoke(ty: Type, ctx: FixtureDispatch): FixtureInst {
-        Emit({ e, at => e.b.CreateInvoke(ty, ctx.Resolve(e), at) })
+        Emit({ e, at => e.b.CreateInvoke(e.b.pool.ImportType(ty), ctx.Resolve(e), at) })
     }
 
     public func InvokeStatic(ty: Type, ctx: FixtureDispatch): FixtureInst {
-        Emit({ e, at => e.b.CreateInvokeStatic(ty, ctx.Resolve(e), at) })
+        Emit({ e, at => e.b.CreateInvokeStatic(e.b.pool.ImportType(ty), ctx.Resolve(e), at) })
     }
 
     public func Spawn(ty: Type, value: FixtureOperand, closure!: Option<Function> = None): FixtureInst {
-        Emit({ e, at => e.b.CreateSpawn(ty, e.V(value), at, closure: closure) })
+        Emit({ e, at => e.b.CreateSpawn(e.b.pool.ImportType(ty), e.V(value), at, closure: closure.map({ fn => e.b.types.ImportFunctionDecl(fn) })) })
     }
 
     public func NumericCast(ty: Type, value: FixtureOperand,
         overflowStrategy!: OverflowStrategy = OverflowStrategy.NA): FixtureInst {
-        Emit({ e, at => e.b.CreateNumericCast(ty, e.V(value), at, overflowStrategy: overflowStrategy) })
+        Emit({ e, at => e.b.CreateNumericCast(e.b.pool.ImportType(ty), e.V(value), at, overflowStrategy: overflowStrategy) })
     }
 
     public func TryAllocate(ty: Type, allocated: Type, success: FixtureBlock, error: FixtureBlock): FixtureInst {
-        Emit({ e, at => e.b.CreateTryAllocate(ty, allocated, success.id, error.id, at) })
+        Emit({ e, at => e.b.CreateTryAllocate(e.b.pool.ImportType(ty), e.b.pool.ImportType(allocated), success.id, error.id, at) })
     }
 
     public func TryApply(ty: Type, callee: FixtureOperand, call: FixtureCall,
         success: FixtureBlock, error: FixtureBlock): FixtureInst {
-        Emit({ e, at => e.b.CreateTryApply(ty, e.V(callee), call.Resolve(e), success.id, error.id, at) })
+        Emit({ e, at => e.b.CreateTryApply(e.b.pool.ImportType(ty), e.V(callee), call.Resolve(e), success.id, error.id, at) })
     }
 
     public func TryInvoke(ty: Type, ctx: FixtureDispatch, success: FixtureBlock,
         error: FixtureBlock): FixtureInst {
-        Emit({ e, at => e.b.CreateTryInvoke(ty, ctx.Resolve(e), success.id, error.id, at) })
+        Emit({ e, at => e.b.CreateTryInvoke(e.b.pool.ImportType(ty), ctx.Resolve(e), success.id, error.id, at) })
     }
 
     public func TryInvokeStatic(ty: Type, ctx: FixtureDispatch, success: FixtureBlock,
         error: FixtureBlock): FixtureInst {
-        Emit({ e, at => e.b.CreateTryInvokeStatic(ty, ctx.Resolve(e), success.id, error.id, at) })
+        Emit({ e, at => e.b.CreateTryInvokeStatic(e.b.pool.ImportType(ty), ctx.Resolve(e), success.id, error.id, at) })
     }
 
     public func TrySpawn(ty: Type, value: FixtureOperand, success: FixtureBlock,
         error: FixtureBlock, closure!: Option<Function> = None): FixtureInst {
-        Emit({ e, at => e.b.CreateTrySpawn(ty, e.V(value), success.id, error.id, at, closure: closure) })
+        Emit({ e, at => e.b.CreateTrySpawn(e.b.pool.ImportType(ty), e.V(value), success.id, error.id, at, closure: closure.map({ fn => e.b.types.ImportFunctionDecl(fn) })) })
     }
 
     public func TryUnary(ty: Type, kind: ExprKind, operand: FixtureOperand, success: FixtureBlock,
         error: FixtureBlock, overflowStrategy!: OverflowStrategy = OverflowStrategy.NA): FixtureInst {
-        Emit({ e, at => e.b.CreateTryUnaryExpression(ty, kind, e.V(operand), success.id, error.id, at,
+        Emit({ e, at => e.b.CreateTryUnaryExpression(e.b.pool.ImportType(ty), kind, e.V(operand), success.id, error.id, at,
         overflowStrategy: overflowStrategy) })
     }
 
     public func TryBinary(ty: Type, kind: ExprKind, left: FixtureOperand, right: FixtureOperand,
         success: FixtureBlock, error: FixtureBlock,
         overflowStrategy!: OverflowStrategy = OverflowStrategy.NA): FixtureInst {
-        Emit({ e, at => e.b.CreateTryBinaryExpression(ty, kind, e.V(left), e.V(right), success.id,
+        Emit({ e, at => e.b.CreateTryBinaryExpression(e.b.pool.ImportType(ty), kind, e.V(left), e.V(right), success.id,
         error.id, at, overflowStrategy: overflowStrategy) })
     }
 
     public func TryNumericCast(ty: Type, value: FixtureOperand, success: FixtureBlock,
         error: FixtureBlock): FixtureInst {
-        Emit({ e, at => e.b.CreateTryNumericCast(ty, e.V(value), success.id, error.id, at) })
+        Emit({ e, at => e.b.CreateTryNumericCast(e.b.pool.ImportType(ty), e.V(value), success.id, error.id, at) })
     }
 
     public func Apply(ty: Type, callee: FixtureOperand, call: FixtureCall): FixtureInst {
-        Emit({ e, at => e.b.CreateApply(ty, e.V(callee), call.Resolve(e), at) })
+        Emit({ e, at => e.b.CreateApply(e.b.pool.ImportType(ty), e.V(callee), call.Resolve(e), at) })
     }
 
     public func Intrinsic(ty: Type, call: FixtureIntrinsic): FixtureInst {
-        Emit({ e, at => e.b.CreateIntrinsic(ty, call.kind, e.Values(call.args), call.inst.toArray(), at) })
+        Emit({ e, at => e.b.CreateIntrinsic(e.b.pool.ImportType(ty), call.kind, e.Values(call.args), call.inst.toArray().map({ t => e.b.pool.ImportType(t) }), at) })
     }
 
     public func TryIntrinsic(ty: Type, call: FixtureIntrinsic, success: FixtureBlock, error: FixtureBlock): FixtureInst {
-        Emit({ e, at => e.b.CreateTryIntrinsic(ty, call.kind, e.Values(call.args), call.inst.toArray(),
+        Emit({ e, at => e.b.CreateTryIntrinsic(e.b.pool.ImportType(ty), call.kind, e.Values(call.args), call.inst.toArray().map({ t => e.b.pool.ImportType(t) }),
             success.id, error.id, at) })
     }
 }
@@ -549,7 +549,7 @@ public struct FixtureCall {
     }
 
     func Resolve(e: FixtureEmitter): ArenaCallContext {
-        ArenaCallContext(args: e.Values(args), instTypeArgs: inst.toArray(), thisType: receiver)
+        ArenaCallContext(args: e.Values(args), instTypeArgs: inst.toArray().map({ t => e.b.pool.ImportType(t) }), thisType: receiver.map({ t => e.b.pool.ImportType(t) }))
     }
 }
 

@@ -105,16 +105,20 @@ class TranslatorAST {
         return false
     }
 
-    static func GetSuperInstanceVarSize(thisType: Type): UInt64 {
-        CJC_ASSERT(thisType.IsRef())
-        let realType = (thisType as RefType).getOrThrow().GetBaseType()
-        if (!realType.IsClass()) {
+    static func GetSuperInstanceVarSize(pool: ChirTypeInterner, thisType: ChirTypeId): UInt64 {
+        CJC_ASSERT(IsRef(pool, thisType))
+        let realType = StripRef(pool, thisType)
+        if (!IsClass(pool, realType)) {
             return 0u64
         }
-        if (let Some(superClassDef) <- (realType as ClassType).getOrThrow().GetClassDef().GetSuperClassDef()) {
-            return UInt64(superClassDef.GetAllInstanceVarNum())
+        var parent = pool.ReadDefinition(DefOf(pool, realType)).superClass
+        var count = 0u64
+        while (parent != ARENA_INVALID_ID) {
+            let def = pool.ReadDefinition(DefOf(pool, parent))
+            count += UInt64(def.members.len)
+            parent = def.superClass
         }
-        return 0u64
+        return count
     }
 
     // C++: TranslateBlock.cpp:12-23 CollectInstantiatedFuncNodes.
@@ -132,59 +136,11 @@ class TranslatorAST {
         }
     }
 
-    static func CollectReplaceTableForExtendedType(extendedType: Type, instCustomType: Type,
-        replaceTable: HashMap<GenericType, Type>): Bool {
-        let instTypeArgs = instCustomType.GetTypeArgs()
-        let genericTypeArgs = extendedType.GetTypeArgs()
-        if (instTypeArgs.size != genericTypeArgs.size) {
-            return false
-        }
-        var idx: Int64 = 0
-        while (idx < genericTypeArgs.size) {
-            if (let Some(genericTy) <- (genericTypeArgs[idx] as GenericType)) {
-                if (let Some(storedTy) <- replaceTable.get(genericTy)) {
-                    if (storedTy != instTypeArgs[idx]) {
-                        return false
-                    }
-                } else {
-                    replaceTable[genericTy] = instTypeArgs[idx]
-                }
-            } else {
-                let genericArgTy = genericTypeArgs[idx] as CustomType
-                let instArgTy = instTypeArgs[idx] as CustomType
-                if (genericArgTy.isSome() && instArgTy.isNone()) {
-                    return false
-                }
-                if (genericArgTy.isNone() && instArgTy.isSome()) {
-                    return false
-                }
-                if (let Some(genericCustomTy) <- genericArgTy) {
-                    if (let Some(instCustomTy) <- instArgTy) {
-                        if (genericCustomTy.GetCustomTypeDef() != instCustomTy.GetCustomTypeDef()) {
-                            return false
-                        }
-                    }
-                }
-                let matchResult = CollectReplaceTableForExtendedType(genericTypeArgs[idx], instTypeArgs[idx],
-                    replaceTable)
-                if (!matchResult) {
-                    return false
-                }
-            }
-            idx++
-        }
-        return true
-    }
-
-    static func NeedCreateDebugForFirstParam(fn: Function): Bool {
-        if (fn.TestAttr(Attribute.STATIC)) {
-            return false
-        }
-        let parentDef = fn.GetParentCustomTypeDef() ?? return false
-        if (let Some(extendDef) <- (parentDef as ExtendDef)) {
-            return extendDef.GetExtendedType().getOrThrow().IsNominal()
-        }
-        return true
+    static func NeedCreateDebugForFirstParam(pool: ChirTypeReader, fn: FuncId): Bool {
+        let row = pool.ReadFunction(fn)
+        if (row.owner == ARENA_INVALID_ID || HasFunctionAttr(row, Attribute.STATIC)) { return false }
+        let extended = pool.ReadDefinition(row.owner).extendedType
+        return extended == ARENA_INVALID_ID || IsCustom(pool, extended)
     }
 
     static func ForInPatternVarDecl(pattern: AstPattern): Option<AstVarDecl> {
@@ -347,10 +303,10 @@ class TranslatorAST {
         return 1
     }
 
-    static func OperatorMayThrow(op: AstTokenKind, strategy: OverflowStrategy, leftValTy: Type): Bool {
-        let mayOverflow = leftValTy.IsInteger() && strategy == OverflowStrategy.THROWING
+    static func OperatorMayThrow(pool: ChirTypeInterner, op: AstTokenKind, strategy: OverflowStrategy, leftValTy: ChirTypeId): Bool {
+        let mayOverflow = IsInteger(pool, leftValTy) && strategy == OverflowStrategy.THROWING
         let mayDivZero = (op == AstTokenKind.DIV || op == AstTokenKind.DIV_ASSIGN ||
-            op == AstTokenKind.MOD || op == AstTokenKind.MOD_ASSIGN) && leftValTy.IsInteger()
+            op == AstTokenKind.MOD || op == AstTokenKind.MOD_ASSIGN) && IsInteger(pool, leftValTy)
         let mayOverShift = op == AstTokenKind.LSHIFT || op == AstTokenKind.LSHIFT_ASSIGN ||
             op == AstTokenKind.RSHIFT || op == AstTokenKind.RSHIFT_ASSIGN
         let noException = op == AstTokenKind.BITAND || op == AstTokenKind.BITAND_ASSIGN ||
@@ -359,12 +315,12 @@ class TranslatorAST {
         return (mayOverflow || mayDivZero || mayOverShift) && !noException
     }
 
-    static func SortExceptionClassTypes(exceptions: ArrayList<ClassType>): Unit {
+    static func SortExceptionClassTypes(pool: ChirTypeInterner, exceptions: ArrayList<ChirTypeId>): Unit {
         var idx: Int64 = 1
         while (idx < exceptions.size) {
             let value = exceptions[idx]
             var insertIdx = idx - 1
-            while (insertIdx >= 0 && exceptions[insertIdx].ToString() > value.ToString()) {
+            while (insertIdx >= 0 && ArenaTypeName(pool, exceptions[insertIdx]) > ArenaTypeName(pool, value)) {
                 exceptions[insertIdx + 1] = exceptions[insertIdx]
                 insertIdx--
             }
@@ -471,21 +427,21 @@ class TranslatorAST {
         throw IllegalArgumentException("faithful AST2CHIR enum pattern constructor expression has no target")
     }
 
-    static func IsArrayElementPrimitiveForLiteral(ty: Type): Bool {
-        if (ty.IsPrimitive() || ty.IsVArray()) {
+    static func IsArrayElementPrimitiveForLiteral(pool: ChirTypeInterner, ty: ChirTypeId): Bool {
+        if (IsPrimitive(pool, ty) || IsVArray(pool, ty)) {
             return true
         }
-        if (ty.IsStructArray()) {
-            let args = RequireStructType(ty).GetGenericArgs()
-            return !args.isEmpty() && IsArrayElementPrimitiveForLiteral(args[0])
+        if (IsStructArray(pool, ty)) {
+            let args = TypeArgsOf(pool, ty)
+            return !args.isEmpty() && IsArrayElementPrimitiveForLiteral(pool, args[0])
         }
-        if (let Some(tupleTy) <- (ty as TupleType)) {
-            let elementTys = tupleTy.GetTypeArgs()
+        if (IsTuple(pool, ty)) {
+            let elementTys = TypeArgsOf(pool, ty)
             if (elementTys.isEmpty()) {
                 return false
             }
             for (elementTy in elementTys) {
-                if (!IsArrayElementPrimitiveForLiteral(elementTy)) {
+                if (!IsArrayElementPrimitiveForLiteral(pool, elementTy)) {
                     return false
                 }
             }
@@ -548,26 +504,12 @@ class TranslatorAST {
             !resolvedFunction.TestAttr(AstAttribute.STATIC)
     }
 
-    static func FindGenericReplacement(genericTy: GenericType, genericParams: ArrayList<GenericType>,
-        replacements: ArrayList<Type>): Option<Type> {
-        var idx: Int64 = 0
-        while (idx < genericParams.size && idx < replacements.size) {
-            if (genericTy.IsEqual(genericParams[idx])) {
-                return Some(replacements[idx])
-            }
-            idx++
-        }
-        return None
-    }
-
-    static func InheritedChainHasCommon(def: CustomTypeDef): Bool {
-        if (def.TestAttr(Attribute.COMMON)) {
-            return true
-        }
-        for (parent in def.GetSuperTypesInCurDef()) {
-            if (InheritedChainHasCommon(parent.GetClassDef())) {
-                return true
-            }
+    static func InheritedChainHasCommon(pool: ChirTypeInterner, def: DefId): Bool {
+        let row = pool.ReadDefinition(def)
+        if (ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.COMMON)) { return true }
+        if (row.typeId == ARENA_INVALID_ID) { return false }
+        for (parent in ArenaParents(pool, row.typeId)) {
+            if (IsClass(pool, parent) && InheritedChainHasCommon(pool, DefOf(pool, parent))) { return true }
         }
         return false
     }
@@ -594,11 +536,14 @@ class TranslatorAST {
         return instanceMethodIsOpen || staticMethodIsOpen
     }
 
-    static func IsVirtualFuncCall(owner: CustomTypeDef, funcDecl: AstFuncDecl, baseExprIsSuper: Bool): Bool {
+    static func IsVirtualFuncCall(pool: ChirTypeInterner, owner: DefId, funcDecl: AstFuncDecl, baseExprIsSuper: Bool): Bool {
         if (baseExprIsSuper) {
             return false
         }
-        if (owner.CanBeInherited() && FuncDeclIsOpen(funcDecl)) {
+        let row = pool.ReadDefinition(owner)
+        let attrs = (row.attrBits, row.attrHigh)
+        if ((row.isInterface || ArenaHasAttr(attrs, Attribute.VIRTUAL) ||
+            ArenaHasAttr(attrs, Attribute.ABSTRACT)) && FuncDeclIsOpen(funcDecl)) {
             return true
         }
         let outerOpen = if (let Some(outerDecl) <- funcDecl.outerDecl) {
@@ -606,7 +551,7 @@ class TranslatorAST {
         } else {
             false
         }
-        return FuncDeclIsOpen(funcDecl) && outerOpen && InheritedChainHasCommon(owner)
+        return FuncDeclIsOpen(funcDecl) && outerOpen && InheritedChainHasCommon(pool, owner)
     }
 
     static func IsThisOrSuperRef(expr: AstExpr): Bool {
@@ -660,15 +605,13 @@ class TranslatorAST {
         return 0
     }
 
-    static func GetEnumCtorIdByName(enumTy: Type, ctorName: String): Int64 {
-        if (let Some(chirEnumTy) <- (enumTy.StripAllRefs() as EnumType)) {
-            let ctors = chirEnumTy.GetEnumDef().GetCtors()
-            var idx: Int64 = 0
-            for (ctor in ctors) {
-                if (ctor.name == ctorName) {
-                    return idx
-                }
-                idx++
+    static func GetEnumCtorIdByName(pool: ChirTypeInterner, enumTy: ChirTypeId, ctorName: String): Int64 {
+        if (IsEnum(pool, StripAllRefs(pool, enumTy))) {
+            let chirEnumTy = StripAllRefs(pool, enumTy)
+            let ctors = pool.ReadDefinition(DefOf(pool, chirEnumTy)).constructors
+            for (i in 0..ctors.len) {
+                let ctor = pool.ReadEnumConstructor(pool.DeclarationIdAt(ctors, i))
+                if (pool.ReadString(ctor.name) == ctorName) { return Int64(i) }
             }
         }
         return 0
@@ -990,20 +933,24 @@ class TranslatorAST {
         return value ?? throw IllegalStateException("faithful AST2CHIR missing ${name}")
     }
 
-    static func RequireStructType(ty: Type): StructType {
-        return (ty as StructType) ?? throw IllegalStateException("faithful AST2CHIR expected StructType")
+    static func RequireStructType(pool: ChirTypeReader, ty: ChirTypeId): ChirTypeId {
+        ArenaRequire(IsStruct(pool, ty), "expected Struct type")
+        return ty
     }
 
-    static func RequireVArrayType(ty: Type): VArrayType {
-        return (ty as VArrayType) ?? throw IllegalStateException("faithful AST2CHIR expected VArrayType")
+    static func RequireVArrayType(pool: ChirTypeReader, ty: ChirTypeId): ChirTypeId {
+        ArenaRequire(IsVArray(pool, ty), "expected VArray type")
+        return ty
     }
 
-    static func RequireRawArrayType(ty: Type): RawArrayType {
-        return (ty as RawArrayType) ?? throw IllegalStateException("faithful AST2CHIR expected RawArrayType")
+    static func RequireRawArrayType(pool: ChirTypeReader, ty: ChirTypeId): ChirTypeId {
+        ArenaRequire(IsRawArray(pool, ty), "expected RawArray type")
+        return ty
     }
 
-    static func RequireFuncType(ty: Type): FuncType {
-        return (ty as FuncType) ?? throw IllegalStateException("faithful AST2CHIR expected FuncType")
+    static func RequireFuncType(pool: ChirTypeReader, ty: ChirTypeId): ChirTypeId {
+        ArenaRequire(IsFunc(pool, ty), "expected Func type")
+        return ty
     }
 
     static func RequireNodeAsFuncDecl(node: AstNode): AstFuncDecl {

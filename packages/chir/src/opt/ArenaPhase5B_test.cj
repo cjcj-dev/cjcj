@@ -196,7 +196,7 @@ public class ArenaPhase5BTest {
             let groups = Array<FixtureGroup>(3, { _ => FixtureGroup(f.b, fn) })
             block.Emit({ e, at =>
                 let ids = groups.map({ g => g.id })
-                let ty = f.c.GetUnitTy()
+                let ty = e.b.pool.GetUnitTy()
                 match (kind) {
                     case ExprKind.FORIN_RANGE => e.b.CreateForInRange(ty, e.V(induction), e.V(cond), ids, at)
                     case ExprKind.FORIN_ITER => e.b.CreateForInIter(ty, e.V(induction), e.V(cond), ids, at)

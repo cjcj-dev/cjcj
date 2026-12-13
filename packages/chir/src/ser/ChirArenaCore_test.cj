@@ -513,15 +513,14 @@ class ChirArenaCoreTest {
         let f = CoreBody(types)
         let body = f.arena
         let pool = ArenaLocalInternPool(types)
-        let ctx = CHIRContext()
-        let b = ArenaBodyBuilder(body, types, pool, ctx, names: ArenaBodyNames(types))
+        let b = ArenaBodyBuilder(body, types, pool, names: ArenaBodyNames(types))
         let loc = b.Encode(DebugLocation("test.cj", 3u32, Position(1, 2), Position(1, 3)))
-        let local = b.CreateLocalVar(ctx.GetInt64Ty()).id
+        let local = b.CreateLocalVar(pool.GetInt64Ty()).id
         let ty = body.ReadValue(local).typeId
         let named = body.ValueNames(local)[0]
         body.SetValueMetadata(local, ty, 0, 0, name: named, loc: loc)
         let block = b.CreateBlock(f.group)
-        for (_ in 0..32) { b.CreateLocalVar(ctx.GetInt64Ty()) }
+        for (_ in 0..32) { b.CreateLocalVar(pool.GetInt64Ty()) }
         body.PatchProvisionalIds(pool.CommitTo(types))
         @Expect(body.SparseMetadataCounts()[0], 0)
         @Expect(body.SparseMetadataCounts()[1], 1)

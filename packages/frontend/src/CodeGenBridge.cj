@@ -10,8 +10,6 @@ import cjcj::chir.opt.{ArenaClosureConversion, ArenaDevirtualization, ArenaFunct
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.CHIRBuilder as ChirBuilder
-import cjcj::chir.CHIRType
-import cjcj::chir.CHIRTypeCache
 import cjcj::chir.ChirArenaPackage
 import cjcj::chir.FuncKind as ChirFuncKind
 import cjcj::chir.LocalLoweringTargetChecker
@@ -261,8 +259,7 @@ class ToCHIR {
         let recorder = ProfileRecorder("CHIR", "AST to CHIR Translation")
         try {
             let source = pkg.getOrThrow()
-            let translator = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache(), localSlots: true),
-                instance.GetSourceManager(),
+            let translator = ArenaAST2CHIR(instance.GetSourceManager(), localSlots: true,
                 monoTypeManager: instance.faithfulSemaInstance.map({ sema => sema.typeManager }),
                 importedPkgs: instance.importManager.getOrThrow().GetAllImportedPackages(),
                 directImportedPkgs: instance.importManager.getOrThrow().GetCurImportedPackages(source.fullPackageName),
@@ -284,7 +281,7 @@ class ToCHIR {
                 throw e
             }
             if (instance.diag.GetErrorCount() != 0) { return None }
-            return Some((result.arena, translator.GetPackage().getOrThrow()))
+            return Some((result.arena, ChirArenaDeserializer.ProjectPluginDeclarations(result.arena, builder)))
         } finally {
             recorder.close()
         }

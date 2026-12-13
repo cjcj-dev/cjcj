@@ -78,7 +78,7 @@ func BuildVarDeclAttr(decl: AstVarDecl): AttributeInfo {
     return attrInfo
 }
 
-func GetDeclLoc(context: CHIRContext, decl: AstDecl): DebugLocation {
+func GetDeclLoc(context: ChirTypeArena, decl: AstDecl): DebugLocation {
     let begin = decl.identifier.Begin()
     return TranslateLocationWithoutScope(context, begin, decl.identifier.End())
 }
@@ -89,7 +89,7 @@ func AsUnsignedPosition(value: Int64): UInt32 {
     return UInt32(value & 0xFFFF_FFFF)
 }
 
-func TranslateLocationWithoutScope(context: CHIRContext, beginPos: AstPosition,
+func TranslateLocationWithoutScope(context: ChirTypeArena, beginPos: AstPosition,
     endPos: AstPosition): DebugLocation {
     let fileId = UInt32(beginPos.fileID)
     return DebugLocation(context.GetSourceFileName(fileId), fileId,

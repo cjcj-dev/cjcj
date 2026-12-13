@@ -42,11 +42,10 @@ extend Translator {
 
     public func Visit(expr: AstLitConstExpr): Option<IrVal> {
         let resultTy = TranslateType(expr)
-        if (resultTy.IsUnit()) {
+        if (IsUnit(pool, resultTy)) {
             return None
         }
-        let literal = TranslateLitConstant(expr)
-        let constant = emit.CreateConstant(resultTy, literal, CurrentBlock())
+        let constant = TranslateLitConstant(expr, resultTy)
         SetExpressionLocation(constant, TranslateLocation(expr))
         return constant
     }
@@ -98,36 +97,40 @@ extend Translator {
         }
     }
 
-    // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateRefExpr.cpp:350-421.
-    private func TranslateGlobalOrLocalFuncRef(refExpr: AstRefExpr, originalFunc: IrVal): IrVal {
-        let decl = refExpr.GetTarget().flatMap({ target => globalSymbolTable.TryGet(target) }).flatMap({ v => v as Function })
-        let outerDeclaredTypes = if (let Some(fn) <- decl) { GetOutDefDeclaredTypes(fn) } else { LocalDeclaredTypes(originalFunc) }
-        if (let Some(originalFunction) <- decl) {
-            if (originalFunction.IsMemberFunc()) {
-                if (let Some(currentFunction) <- currentFunc) {
-                    if (currentFunction.GetParentCustomTypeDef().isSome()) {
-                        let originCustomDef = originalFunction.GetParentCustomTypeDef().getOrThrow()
-                        let parentFuncCustomDef = currentFunction.GetParentCustomTypeDef().getOrThrow()
-                        if (originCustomDef != parentFuncCustomDef) {
-                            let instMap = HashMap<Int64, (GenericType, Type)>()
-                            GetInstMapFromCustomDefAndParent(parentFuncCustomDef, instMap, builder)
-                            var idx: Int64 = 0
-                            while (idx < originCustomDef.GetGenericTypeParams().size) {
-                                if (outerDeclaredTypes[idx].IsGeneric()) {
-                                    let genericType = (outerDeclaredTypes[idx] as GenericType).getOrThrow()
-                                    if (let Some(found) <- instMap.get(genericType.objectId)) {
-                                        outerDeclaredTypes[idx] = found[1]
-                                    }
-                                }
-                                idx++
-                            }
-                        }
+    internal func IsStructMethod(id: FuncId): Bool {
+        let owner = types.ReadFunction(id).owner
+        return owner != ARENA_INVALID_ID && IsStruct(pool, DeclReceiverType(types.ReadDefinition(owner)))
+    }
+
+    internal func DeclaredTypes(id: FuncId): ArrayList<ChirTypeId> {
+        let outerDeclaredTypes = ArrayList<ChirTypeId>()
+        let fn = types.ReadFunction(id)
+        if (fn.owner != ARENA_INVALID_ID) {
+            let owner = types.ReadDefinition(fn.owner)
+            let params = if (owner.extendedType != ARENA_INVALID_ID) {
+                TypeArgsOf(pool, owner.extendedType)
+            } else { DeclarationIds(types, owner.genericParams) }
+            outerDeclaredTypes.add(all: params)
+            if (let Some(current) <- currentFunc) {
+                let parent = types.ReadFunction(current).owner
+                if (parent != ARENA_INVALID_ID && parent != fn.owner) {
+                    let bindings = ArenaGetInstMap(pool, DeclReceiverType(types.ReadDefinition(parent)))
+                    for (i in 0..params.size) {
+                        outerDeclaredTypes[i] = bindings.get(params[i]) ?? params[i]
                     }
                 }
             }
         }
+        outerDeclaredTypes.add(all: DeclarationIds(types, fn.genericParams))
+        return outerDeclaredTypes
+    }
 
-        let instArgs = ArrayList<Type>()
+    // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateRefExpr.cpp:350-421.
+    private func TranslateGlobalOrLocalFuncRef(refExpr: AstRefExpr, originalFunc: IrVal): IrVal {
+        let decl = refExpr.GetTarget().flatMap({ target => globalSymbolTable.TryGet(target) })
+            .flatMap({ value => value.FunctionId() })
+        let outerDeclaredTypes = if (let Some(fn) <- decl) { DeclaredTypes(fn) } else { LocalDeclaredTypes(originalFunc) }
+        let instArgs = ArrayList<ChirTypeId>()
         CJC_ASSERT(outerDeclaredTypes.size >= refExpr.instTys.size)
         var idx: Int64 = 0
         while (idx < outerDeclaredTypes.size - refExpr.instTys.size) {
@@ -238,7 +241,7 @@ extend Translator {
             return TransShortCircuitOr(lhs, rightExpr, loc, expr.TestAttr(AstAttribute.COMPILER_ADD))
         }
         let rhs = TranslateExprArg(rightExpr)
-        let mayHaveException = TranslatorAST.OperatorMayThrow(op, EffectiveOverflow(expr), resultTy)
+        let mayHaveException = TranslatorAST.OperatorMayThrow(pool, op, EffectiveOverflow(expr), resultTy)
         let locForWarning = if (RequireAstTy(leftExpr).IsNothing()) {
             TranslateLocation(rightExpr)
         } else {
@@ -281,7 +284,7 @@ extend Translator {
         let operand = TranslateExprArg(operandExpr)
         let loc = TranslateLocation(expr)
         let overflowStrategy = EffectiveOverflow(expr)
-        let mayHaveException = TranslatorAST.OperatorMayThrow(op, EffectiveOverflow(expr), resultTy)
+        let mayHaveException = TranslatorAST.OperatorMayThrow(pool, op, EffectiveOverflow(expr), resultTy)
         let locForWarning = operatorLoc
         if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
             let successBlock = CreateBlock()
@@ -318,12 +321,12 @@ extend Translator {
                 argValue = argLeftValInfo.base.getOrThrow()
                 if (!argLeftValInfo.path.isEmpty()) {
                     let argValueTy = argValue.ty
-                    let lhsCustomType = (argValueTy.StripAllRefs() as CustomType).getOrThrow()
-                    if (argValueTy.IsRef()) {
+                    let lhsCustomType = StripAllRefs(pool, argValueTy)
+                    if (IsRef(pool, argValueTy)) {
                         argValue = CreateGetElementRefWithPath(TranslateLocation(expr), argValue,
                             argLeftValInfo.path, CurrentBlock(), lhsCustomType)
                     } else {
-                        let memberType = GetInstMemberTypeByName(lhsCustomType, argLeftValInfo.path, builder)
+                        let memberType = ArenaGetInstMemberTypeByName(pool, lhsCustomType, argLeftValInfo.path)
                         let getMember = emit.CreateFieldByName(memberType, argValue, argLeftValInfo.path.toArray(),
                             CurrentBlock())
                         SetExpressionLocation(getMember, TranslateLocation(expr))
@@ -332,8 +335,7 @@ extend Translator {
                 }
                 let inoutArgs = ArrayList<IrVal>()
                 inoutArgs.add(argValue)
-                let createdIntrinsic1914 = emit.CreateIntrinsic(TranslateType(arg),IntrinsicKind.INOUT_PARAM, inoutArgs.toArray(), [], CurrentBlock())
-                argValue = createdIntrinsic1914
+                argValue = emit.CreateIntrinsic(TranslateType(arg), IntrinsicKind.INOUT_PARAM, inoutArgs.toArray(), [], CurrentBlock())
             } else {
                 argValue = TranslateExprArg(TranslatorAST.RequireFuncArgExpr(arg, "pointer argument"))
             }
@@ -359,36 +361,36 @@ extend Translator {
         return futureObj
     }
 
-    private func TranslateLitConstant(expr: AstLitConstExpr): LiteralValue {
+    private func TranslateLitConstant(expr: AstLitConstExpr, ty: ChirTypeId): IrVal {
         let kind = RequireAstTy(expr).kind
         return match (kind) {
             case AstTypeKind.TYPE_FLOAT16 | AstTypeKind.TYPE_FLOAT64 | AstTypeKind.TYPE_IDEAL_FLOAT =>
-                FloatLiteral(expr.constNumValue.asFloat.value)
+                emit.CreateFloatConstant(ty, expr.constNumValue.asFloat.value, CurrentBlock())
             case AstTypeKind.TYPE_FLOAT32 =>
                 let stringVal = expr.stringValue.replace("_", "")
                 var value = 0.0
                 try (cStringVal = unsafe { LibC.mallocCString(stringVal) }.asResource()) {
                     value = unsafe { CJSelfhostStrtoldToFloat32(cStringVal.value) }
                 }
-                FloatLiteral(value)
+                emit.CreateFloatConstant(ty, value, CurrentBlock())
             case AstTypeKind.TYPE_UINT8 | AstTypeKind.TYPE_UINT16 | AstTypeKind.TYPE_UINT32 |
                 AstTypeKind.TYPE_UINT64 | AstTypeKind.TYPE_UINT_NATIVE | AstTypeKind.TYPE_INT8 |
                 AstTypeKind.TYPE_INT16 | AstTypeKind.TYPE_INT32 | AstTypeKind.TYPE_INT64 |
-                AstTypeKind.TYPE_INT_NATIVE | AstTypeKind.TYPE_IDEAL_INT => TranslateIntegerLiteral(expr)
-            case AstTypeKind.TYPE_RUNE => RuneLiteral(Rune(expr.codepoint[0]))
-            case AstTypeKind.TYPE_BOOLEAN => BoolLiteral(expr.stringValue == "true")
-            case AstTypeKind.TYPE_STRUCT => StringLiteral(expr.stringValue)
-            case _ => CJC_ASSERT(false); FloatLiteral(0.0)
+                AstTypeKind.TYPE_INT_NATIVE | AstTypeKind.TYPE_IDEAL_INT => emit.CreateIntConstant(ty, TranslateIntegerLiteral(expr), CurrentBlock())
+            case AstTypeKind.TYPE_RUNE => emit.CreateRuneConstant(ty, Rune(expr.codepoint[0]), CurrentBlock())
+            case AstTypeKind.TYPE_BOOLEAN => emit.CreateBoolConstant(ty, expr.stringValue == "true", CurrentBlock())
+            case AstTypeKind.TYPE_STRUCT => emit.CreateStringConstant(ty, expr.stringValue, CurrentBlock())
+            case _ => CJC_ASSERT(false); emit.CreateFloatConstant(ty, 0.0, CurrentBlock())
         }
     }
 
-    private func TranslateIntegerLiteral(expr: AstLitConstExpr): IntLiteral {
+    private func TranslateIntegerLiteral(expr: AstLitConstExpr): Int64 {
         let astTy = RequireAstTy(expr)
         let kind = astTy.kind
         if (AstTypeKindInRange(kind, AstTypeKind.TYPE_UINT8, AstTypeKind.TYPE_UINT64) ||
             kind == AstTypeKind.TYPE_UINT_NATIVE) {
-            return IntLiteral(TranslatorAST.UInt64LiteralBitsToInt64(expr.constNumValue.asInt.Uint64()))
+            return TranslatorAST.UInt64LiteralBitsToInt64(expr.constNumValue.asInt.Uint64())
         }
-        return IntLiteral(expr.constNumValue.asInt.`Int64`())
+        return expr.constNumValue.asInt.`Int64`()
     }
 }

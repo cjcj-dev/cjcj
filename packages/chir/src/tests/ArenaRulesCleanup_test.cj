@@ -5,6 +5,7 @@ import cjcj::chir.opt.{CleanupFixture, CleanupType}
 import cjcj::chir.opt.{ArenaClearMatchMetadata, ArenaClearUnreachableMarkBlock, ArenaNothingTypeExprElimination,
     ArenaOptLiteral, ArenaOptRef, ArenaRuleHeaders, ArenaRunConstantPropagation, ArenaTarget}
 import cjcj::chir.translate.ArenaAST2CHIR
+import cjcj::chir.ser.ChirArenaDeserializer
 import cjcj::ast.{Attribute as AstAttr, Block as AstBlock, CreateBlock, CreateFuncBody, CreateFuncDecl, CreateFuncParamList,
     CreateLitConstExpr, File as AstFile, FuncParam, FuncParamList, FuncTy, LitConstKind, Node, Package as AstPackage,
     Position as AstPosition, PrimitiveTy, TypeKind as AstTypeKind}
@@ -430,13 +431,15 @@ class ArenaRulesCleanupTest {
             file.decls.add(decl)
         }
         let builder = CHIRBuilder(CHIRContext())
-        let lowerer = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources, chirWFC: true)
+        let lowerer = ArenaAST2CHIR(sources, chirWFC: true)
         let arena = lowerer.BuildArenaPackageWithStats(ast, workers: 2).arena
+        let projected = ChirArenaDeserializer.ProjectPluginDeclarations(arena, builder)
         let alternate = arena.typeArena.AddFunction(FuncSlot())
         var defined = false
         var imported = false
-        for (fn in lowerer.GetPackage().getOrThrow().GetGlobalFunctionsRef()) {
+        for (fn in projected.GetGlobalFunctionsRef()) {
             let id = arena.typeArena.PreparedFunction(fn)
+            arena.RegisterFunctionId(fn, id)
             @Assert(arena.FindFunctionId(fn) == Some(id))
             if (let Some(body) <- arena.GetBody(id)) { ChirArenaVerifier.Verify(body) }
             if (fn.GetSrcCodeIdentifier() == "defined") { defined = arena.HasBody(id) }

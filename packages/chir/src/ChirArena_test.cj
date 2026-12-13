@@ -886,7 +886,8 @@ class ChirArenaTest {
         let param = localGroup.ParameterOf(intTy, INVALID_LOCATION)
         entry.Emit({ e, at =>
             let host = e.V(param).id
-            let helper = e.b.CreateLambda(helperSig, helperSig, helperGroupPlan.id, at,
+            let signature = e.b.pool.ImportType(helperSig)
+            let helper = e.b.CreateLambda(signature, signature, helperGroupPlan.id, at,
                 isLocalFunc: true, identifier: "defaultHelper", hostParameter: host)
             e.b.body.SetParameterDefaultValue(host, helper.id)
             helper

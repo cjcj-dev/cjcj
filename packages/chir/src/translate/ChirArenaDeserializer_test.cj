@@ -142,14 +142,9 @@ class CommonChirArenaTest {
             ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(source), opts.commonPartChirs[0])
             ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(other), opts.commonPartChirs[1])
             let target = CHIRBuilder(CHIRContext())
-            let chirType = CHIRType(target, CHIRTypeCache())
-            // The synthetic extend uses Int64 as its target, so translating the
-            // target cannot cache its generic parameter as a nominal target would.
-            let param = specificDecl.GetGeneric().getOrThrow().typeParameters[0]
-            chirType.TranslateType(param.GetTy().getOrThrow())
-            let lowerer = ArenaAST2CHIR(target, chirType, specific.sources, opts: opts)
+            let lowerer = ArenaAST2CHIR(specific.sources, opts: opts)
             let result = lowerer.BuildArenaPackage(specific.ast)
-            let declarations = lowerer.GetPackage().getOrThrow()
+            let declarations = ChirArenaDeserializer.ProjectPluginDeclarations(result, target)
             let types = result.typeArena
             let retainedShell = declarations.TryGetGlobalFunc("@retained").getOrThrow()
             let id = result.FindFunctionId(retainedShell).getOrThrow()

@@ -34,11 +34,10 @@ import cjcj::ast.VarPattern as AstVarPattern
 extend Translator {
     public func Visit(expr: AstMatchExpr): Option<IrVal> {
         let matchTy = TranslateType(expr)
-        let resultLoc: Option<IrVal> = if (HasTypeOfNothing(expr) || matchTy.IsUnit() || matchTy.IsNothing()) {
+        let resultLoc: Option<IrVal> = if (HasTypeOfNothing(expr) || IsUnit(pool, matchTy) || IsNothing(pool, matchTy)) {
             None
         } else {
-            let createdAllocate3569 = emit.CreateAllocate(builder.context.GetRefTy(matchTy), matchTy, CurrentBlock())
-            createdAllocate3569
+            emit.CreateAllocate(pool.GetRefTy(matchTy), matchTy, CurrentBlock())
         }
         if (expr.matchMode) {
             if (CanOptimizeMatchToSwitch(expr)) {
@@ -334,7 +333,8 @@ extend Translator {
             throw IllegalStateException("faithful AST2CHIR const pattern literal is not LitConstExpr")
         let ty = RequireAstTy(litExpr)
         if (ty.IsSignedInteger()) {
-            return IntLiteral(litExpr.constNumValue.asInt.`Int64`()).GetUnsignedVal()
+            let signed = litExpr.constNumValue.asInt.`Int64`()
+            return if (signed < 0) { UInt64(signed - Int64.Min) + 0x8000000000000000u64 } else { UInt64(signed) }
         }
         if (ty.IsUnsignedInteger()) {
             return litExpr.constNumValue.asInt.Uint64()
@@ -424,10 +424,10 @@ extend Translator {
         if (TranslatorAST.IsMatchSource(sourceExpr)) {
             AppendAttrs(emit.body.ReadBlock(CurrentBlock()).value, ArenaAttr(Attribute.MATCH_PATTERN), 0)
         }
-        let createdMultiBranch6037 = emit.CreateMultiBranch(TypeCastOrBoxIfNeeded(value, builder.context.GetUInt64Ty(), ValueLocation(value),
+        let branch = emit.CreateMultiBranch(TypeCastOrBoxIfNeeded(value, pool.GetUInt64Ty(), ValueLocation(value),
             needCheck: false), falseBlock, values.toArray(), succs.toArray(), CurrentBlock())
 
-        SetBranchSource(createdMultiBranch6037, sourceExpr)
+        SetBranchSource(branch, sourceExpr)
         return (falseBlock, trueBlock)
     }
 
@@ -440,9 +440,9 @@ extend Translator {
             let patternSourceExpr = if (index + 1 == patterns.size) { sourceExpr } else { SourceExpr.MATCH_EXPR }
             let (innerFalse, innerTrue) = TranslateNestingCasePattern(pattern, selectorVal, originLoc,
                 sourceExpr: patternSourceExpr)
-            let createdGoTo6048 = emit.CreateGoTo(trueBlock, innerTrue)
+            let jump = emit.CreateGoTo(trueBlock, innerTrue)
             if (TranslatorAST.IsMatchSource(patternSourceExpr)) {
-                EnableExprAttr(createdGoTo6048, Attribute.MATCH_PATTERN)
+                EnableExprAttr(jump, Attribute.MATCH_PATTERN)
             }
             currentBlock = innerFalse
             index++
@@ -524,9 +524,9 @@ extend Translator {
                 if (sourceExpr != SourceExpr.QUEST) {
                     SetBlockLocation(CurrentBlock(), patternLoc)
                 }
-                let createdGoTo6121 = emit.CreateGoTo(trueBlock, CurrentBlock())
+                let jump = emit.CreateGoTo(trueBlock, CurrentBlock())
                 if (TranslatorAST.IsMatchSource(sourceExpr)) {
-                    EnableExprAttr(createdGoTo6121, Attribute.MATCH_PATTERN)
+                    EnableExprAttr(jump, Attribute.MATCH_PATTERN)
                     AppendAttrs(emit.body.ReadBlock(trueBlock).value, ArenaAttr(Attribute.MATCH_PATTERN), 0)
                 }
             }
@@ -591,16 +591,15 @@ extend Translator {
         let varDecl = varPattern.varDecl ??
             throw IllegalStateException("faithful AST2CHIR VarPattern has no VarDecl")
         if (opts.enableCompileDebug || opts.enableCoverage) {
-            let alloca = emit.CreateAllocate(builder.context.GetRefTy(varType), varType, trueBlock)
+            let alloca = emit.CreateAllocate(pool.GetRefTy(varType), varType, trueBlock)
             if (!varDecl.TestAttr(AstAttribute.COMPILER_ADD)) {
                 SetSourceName(alloca, varDecl.identifier.Val())
-                let debugInfo = emit.CreateDebug(builder.context.GetUnitTy(), alloca, varDecl.identifier.Val(),
+                let debugInfo = emit.CreateDebug(pool.GetUnitTy(), alloca, varDecl.identifier.Val(),
                     trueBlock)
                 SetExpressionLocation(debugInfo, loc)
             }
             CreateAndAppendWrappedStore(val, alloca, trueBlock, loc)
-            let createdLoad6192 = Load(varType, alloca, trueBlock)
-            val = createdLoad6192
+            val = Load(varType, alloca, trueBlock)
         } else {
             val = TypeCastOrBoxIfNeeded(val, varType, loc)
         }
@@ -619,14 +618,12 @@ extend Translator {
         let selectorTy = GetSelectorType((RequireAstTy(enumPattern) as AstEnumTy) ??
             throw IllegalStateException("faithful AST2CHIR enum pattern type is not EnumTy"))
         let enumId = TranslatorAST.GetEnumPatternID(enumPattern)
-        let idValue = if (selectorTy.IsBoolean()) {
-            let createdConstant6212 = emit.CreateConstant(selectorTy, BoolLiteral(enumId != 0u64), CurrentBlock())
-            createdConstant6212
+        let idValue = if (IsBoolean(pool, selectorTy)) {
+            emit.CreateBoolConstant(selectorTy, enumId != 0u64, CurrentBlock())
         } else {
-            let createdConstant6214 = emit.CreateConstant(selectorTy, IntLiteral(enumId), CurrentBlock())
-            createdConstant6214
+            emit.CreateUIntConstant(selectorTy, enumId, CurrentBlock())
         }
-        let cond = emit.CreateBinaryExpression(ExprKind.EQUAL, builder.context.GetBoolTy(), enumIdx,
+        let cond = emit.CreateBinaryExpression(ExprKind.EQUAL, pool.GetBoolTy(), enumIdx,
             idValue, CurrentBlock())
         SetExpressionLocation(cond, originLoc)
         let backBlock = CurrentBlock()
@@ -641,13 +638,13 @@ extend Translator {
         return cond
     }
 
-    internal func GetSelectorType(ty: AstEnumTy): Type {
+    internal func GetSelectorType(ty: AstEnumTy): ChirTypeId {
         let enumDecl = ty.decl ??
             throw IllegalStateException("faithful AST2CHIR enum ty has no decl")
         return if (TranslatorAST.IsOptionLikeEnumDecl(enumDecl)) {
-            builder.context.GetBoolTy()
+            pool.GetBoolTy()
         } else {
-            builder.context.GetUInt32Ty()
+            pool.GetUInt32Ty()
         }
     }
 
@@ -655,7 +652,7 @@ extend Translator {
         if (constPattern.operatorCallExpr.isNone()) {
             let litVal = TranslateExprArg(TranslatorAST.RequireExpr(constPattern.literal, "const pattern literal"))
             SetSkipPrintWarning(litVal)
-            let cond = emit.CreateBinaryExpression(ExprKind.EQUAL, builder.context.GetBoolTy(), value,
+            let cond = emit.CreateBinaryExpression(ExprKind.EQUAL, pool.GetBoolTy(), value,
                 litVal, CurrentBlock())
             SetExpressionLocation(cond, originLoc)
             return cond
@@ -702,9 +699,9 @@ extend Translator {
         let targetTy = TranslateType(typeNode)
         queue.add((innerPattern, value))
         if (check) {
-            return emit.CreateInstanceOf(builder.context.GetBoolTy(), value, targetTy, CurrentBlock())
+            return emit.CreateInstanceOf(pool.GetBoolTy(), value, targetTy, CurrentBlock())
         }
-        return emit.CreateConstant(builder.context.GetBoolTy(), BoolLiteral(false), CurrentBlock())
+        return emit.CreateBoolConstant(pool.GetBoolTy(), false, CurrentBlock())
     }
 
     private func TranslateConditionMatches(matchExpr: AstMatchExpr, retVal: Option<IrVal>): Unit {
@@ -757,7 +754,7 @@ extend Translator {
         CJC_ASSERT(ty.IsEnum())
         let enumTy = (ty as AstEnumTy) ??
             throw IllegalStateException("faithful AST2CHIR enum ty is not EnumTy")
-        if (GetSelectorType(enumTy).IsBoolean()) {
+        if (IsBoolean(pool, GetSelectorType(enumTy))) {
             return false
         }
         let enumDecl = ((AstTy.GetDeclOfTy(Some(ty)) ??
@@ -850,7 +847,7 @@ extend Translator {
             AstEnumTy)) {
             GetSelectorType(enumTy)
         } else {
-            builder.context.GetUInt64Ty()
+            pool.GetUInt64Ty()
         }
         let castedVal = TypeCastOrBoxIfNeeded(selectorVal, targetType, ValueLocation(selectorVal),
             needCheck: false)
@@ -914,8 +911,8 @@ extend Translator {
             firstDefaultBlock = CreateUnreachableMatchDefaultBlock()
         }
         currentBlock = baseBlock
-        let createdMultiBranch6510 = emit.CreateMultiBranch(firstSelectorVal, firstDefaultBlock, indexes.toArray(), blocks.toArray(), baseBlock)
-        SetBranchSource(createdMultiBranch6510, SourceExpr.MATCH_EXPR)
+        let firstBranch = emit.CreateMultiBranch(firstSelectorVal, firstDefaultBlock, indexes.toArray(), blocks.toArray(), baseBlock)
+        SetBranchSource(firstBranch, SourceExpr.MATCH_EXPR)
         let branchInfos = TranslateSecondLevelAsTable(matchInfo, enumVal, firstDefaultBlock,
             sourceExpr: SourceExpr.MATCH_CASE)
         var caseIdx: Int64 = 0
@@ -1049,12 +1046,12 @@ extend Translator {
             } else {
                 sourceExpr
             }
-            let createdMultiBranch6624 = emit.CreateMultiBranch(TypeCastOrBoxIfNeeded(secondSelectVar, builder.context.GetUInt64Ty(),
+            let secondBranch = emit.CreateMultiBranch(TypeCastOrBoxIfNeeded(secondSelectVar, pool.GetUInt64Ty(),
                 ValueLocation(secondSelectVar), needCheck: false), secondDefaultBlock, indexes.toArray(), blocks.toArray(),
                 firstLevelBlock)
 
-            SetBranchSource(createdMultiBranch6624, tableSourceExpr)
-            EnableExprAttr(createdMultiBranch6624, Attribute.MATCH_PATTERN)
+            SetBranchSource(secondBranch, tableSourceExpr)
+            EnableExprAttr(secondBranch, Attribute.MATCH_PATTERN)
         }
         return blockBranchInfos
     }

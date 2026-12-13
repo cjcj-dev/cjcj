@@ -41,19 +41,20 @@ public class InvokeOriginalCalleeTest {
         let astInt = AstPrimitiveTy(AstTypeKind.TYPE_INT64)
         decl.SetTy(AstFuncTy(Array<AstTy>(1, repeat: astInt), astInt))
         let table = FaithfulAST2CHIRNodeMap()
-        table.Set(decl, parent)
         let host = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()),
             "_CNhost", srcCodeIdentifier: "host", packageName: "dispatch")
         let types = ChirTypeArena()
-        types.ImportFunctionDecl(parent)
+        table.Set(decl, ArenaDeclRef.Func(types.ImportFunctionDecl(parent)))
         types.ImportFunctionDecl(child)
-        let (translator, emit, block) = TestInitializerTranslator(builder, CHIRType(builder, CHIRTypeCache()),
-            table, host, types)
-        let caller = emit.CreateConstant(int64, IntLiteral(1), block)
-        let info = FaithfulInstCalleeInfo(parentTy, childTy, ArrayList<Type>([childTy, int64]), int64,
-            ArrayList<Type>(), true, decl)
+        let (translator, emit, block) = TestInitializerTranslator(ChirArenaPackage(types), ArenaCHIRType(types),
+            table, types.ImportFunctionDecl(host))
+        let ty = types.GetInt64Ty()
+        let caller = emit.CreateIntConstant(ty, 1, block)
+        let childId = types.ImportType(childTy)
+        let info = FaithfulInstCalleeInfo(types.ImportType(parentTy), childId, ArrayList<ChirTypeId>([childId, ty]),
+            ty, ArrayList<ChirTypeId>(), true, decl)
         let call = translator.GenerateInvokeCallContext(info, caller, ArrayList<IrVal>())
-        let invoke = emit.CreateInvoke(int64, call, block)
+        let invoke = emit.CreateInvoke(ty, call, block)
         let id = emit.body.ReadValue(emit.body.Operand(emit.DefExpr(invoke), 0)).meta
         let observed = types.ReadString(types.ReadFunction(id).name)
         @Expect(observed, "@_CNparentRead")

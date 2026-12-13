@@ -14,17 +14,17 @@ import cjcj::ast.TupleTy as AstTupleTy
 extend Translator {
     public func Visit(expr: AstArrayLit): Option<IrVal> {
         let arrayTy = TranslateType(expr)
-        if (arrayTy.IsVArray()) {
-            let varrayTy = TranslatorAST.RequireVArrayType(arrayTy)
+        if (IsVArray(pool, arrayTy)) {
+            let varrayTy = TranslatorAST.RequireVArrayType(pool, arrayTy)
             let elements = ArrayList<IrVal>()
             for (child in expr.children) {
-                let element = TranslateExprArg(child, varrayTy.GetElementType())
+                let element = TranslateExprArg(child, ElementTypeOf(pool, varrayTy))
                 elements.add(element)
             }
             return emit.CreateVArray(arrayTy, elements.toArray(), CurrentBlock())
         }
-        if (arrayTy.IsStructArray()) {
-            return TranslateStructArray(expr, TranslatorAST.RequireStructType(arrayTy))
+        if (IsStructArray(pool, arrayTy)) {
+            return TranslateStructArray(expr, TranslatorAST.RequireStructType(pool, arrayTy))
         }
         CJC_ASSERT(false)
         return None
@@ -34,16 +34,16 @@ extend Translator {
         let arrayTy = TranslateType(expr)
         if (expr.isValueArray) {
             CJC_ASSERT(expr.args.size == 1)
-            CJC_ASSERT(!arrayTy.GetTypeArgs().isEmpty())
-            return TranslateVArray(expr, TranslatorAST.RequireVArrayType(arrayTy))
+            CJC_ASSERT(!TypeArgsOf(pool, arrayTy).isEmpty())
+            return TranslateVArray(expr, TranslatorAST.RequireVArrayType(pool, arrayTy))
         }
-        let rawArrayTy = TranslatorAST.RequireRawArrayType(arrayTy.StripAllRefs())
+        let rawArrayTy = TranslatorAST.RequireRawArrayType(pool, StripAllRefs(pool, arrayTy))
         if (expr.args.isEmpty()) {
-            let sizeValue = emit.CreateConstant(builder.context.GetInt64Ty(), IntLiteral(0),
+            let sizeValue = emit.CreateIntConstant(pool.GetInt64Ty(), 0,
                 CurrentBlock())
             let rawArrayRef = TryCreate(CurrentBlock(), TranslateLocation(expr), arrayTy,
-                rawArrayTy.GetElementType(), sizeValue)
-            emit.CreateRawArrayLiteralInit(builder.context.GetUnitTy(), rawArrayRef, ArrayList<IrVal>().toArray(),
+                ElementTypeOf(pool, rawArrayTy), sizeValue)
+            emit.CreateRawArrayLiteralInit(pool.GetUnitTy(), rawArrayRef, ArrayList<IrVal>().toArray(),
                 CurrentBlock())
             return rawArrayRef
         }
@@ -57,8 +57,8 @@ extend Translator {
             let initValue = Translator.TranslateASTNode(TranslatorAST.RequireFuncArgExpr(expr.args[1], "RawArray init value"), this) ??
                 throw IllegalStateException("faithful AST2CHIR RawArray init value produced no value")
             let rawArrayRef = TryCreate(CurrentBlock(), TranslateLocation(expr), arrayTy,
-                rawArrayTy.GetElementType(), sizeValue)
-            emit.CreateRawArrayInitByValue(builder.context.GetUnitTy(), rawArrayRef, sizeValue, initValue,
+                ElementTypeOf(pool, rawArrayTy), sizeValue)
+            emit.CreateRawArrayInitByValue(pool.GetUnitTy(), rawArrayRef, sizeValue, initValue,
                 CurrentBlock())
             return rawArrayRef
         }
@@ -93,38 +93,37 @@ extend Translator {
         return None
     }
 
-    private func TranslateVArray(expr: AstArrayExpr, arrayTy: VArrayType): IrVal {
+    private func TranslateVArray(expr: AstArrayExpr, arrayTy: ChirTypeId): IrVal {
         if (expr.args.size != 1) {
             throw IllegalArgumentException("faithful AST2CHIR VArray expression expects one argument")
         }
-        let sizeValue = emit.CreateConstant(builder.context.GetInt64Ty(), IntLiteral(Int64(arrayTy.size)),
+        let sizeValue = emit.CreateIntConstant(pool.GetInt64Ty(), Int64(pool.ReadType(arrayTy).auxBits),
             CurrentBlock())
         let argValue = TranslateExprArg(TranslatorAST.RequireFuncArgExpr(expr.args[0], "VArray init argument"))
         let argTy = argValue.ty
-        if (expr.args[0].name.Empty() && argTy.IsFunc()) {
-            let nullItem = emit.CreateConstant(arrayTy.GetElementType(), NullLiteral(), CurrentBlock())
+        if (expr.args[0].name.Empty() && IsFunc(pool, argTy)) {
+            let nullItem = emit.CreateNullConstant(ElementTypeOf(pool, arrayTy), CurrentBlock())
             return emit.CreateVArrayBuilder(arrayTy, sizeValue, nullItem, argValue, CurrentBlock())
         }
-        let fnParamTys = ArrayList<Type>()
-        fnParamTys.add(builder.context.GetInt64Ty())
-        let nullFnTy = builder.context.GetFuncTy(fnParamTys, arrayTy.GetElementType())
-        let nullFn = emit.CreateConstant(nullFnTy, NullLiteral(), CurrentBlock())
+        let fnParamTys = ArrayList<ChirTypeId>()
+        fnParamTys.add(pool.GetInt64Ty())
+        let nullFnTy = pool.GetFuncTy(fnParamTys.toArray(), ElementTypeOf(pool, arrayTy))
+        let nullFn = emit.CreateNullConstant(nullFnTy, CurrentBlock())
         return emit.CreateVArrayBuilder(arrayTy, sizeValue, argValue, nullFn, CurrentBlock())
     }
 
-    private func TranslateStructArray(expr: AstArrayLit, arrayTy: StructType): IrVal {
-        let genericArgs = arrayTy.GetGenericArgs()
+    private func TranslateStructArray(expr: AstArrayLit, arrayTy: ChirTypeId): IrVal {
+        let genericArgs = TypeArgsOf(pool, arrayTy)
         if (genericArgs.isEmpty()) {
             throw IllegalStateException("faithful AST2CHIR std.core.Array type has no element type")
         }
         let elementTy = genericArgs[0]
-        let elementSize = emit.CreateConstant(builder.context.GetInt64Ty(),
-            IntLiteral(Int64(expr.children.size)), CurrentBlock())
-        let rawArrayTy = builder.context.GetRawArrayTy(elementTy)
-        let rawArrayRefTy = builder.context.GetRefTy(rawArrayTy)
+        let elementSize = emit.CreateIntConstant(pool.GetInt64Ty(), Int64(expr.children.size), CurrentBlock())
+        let rawArrayTy = pool.GetRawArrayTy(elementTy, 1)
+        let rawArrayRefTy = pool.GetRefTy(rawArrayTy)
         let rawArrayRef = RequireResult(TryCreate(CurrentBlock(), TranslateLocation(expr), rawArrayRefTy,
             elementTy, elementSize))
-        if (TranslatorAST.IsArrayElementPrimitiveForLiteral(elementTy)) {
+        if (TranslatorAST.IsArrayElementPrimitiveForLiteral(pool, elementTy)) {
             let elements = ArrayList<IrVal>()
             for (child in expr.children) {
                 let element = TranslateExprArg(child, elementTy)
@@ -133,7 +132,7 @@ extend Translator {
                 }
                 elements.add(element)
             }
-            emit.CreateRawArrayLiteralInit(builder.context.GetUnitTy(), rawArrayRef, elements.toArray(), CurrentBlock())
+            emit.CreateRawArrayLiteralInit(pool.GetUnitTy(), rawArrayRef, elements.toArray(), CurrentBlock())
         } else {
             var idx: Int64 = 0
             for (child in expr.children) {
@@ -149,16 +148,16 @@ extend Translator {
         }
         let initFunc = expr.initFunc ??
             throw IllegalStateException("faithful AST2CHIR std.core.Array literal missing initFunc")
-        let resultRefTy = builder.context.GetRefTy(arrayTy)
+        let resultRefTy = pool.GetRefTy(arrayTy)
         let result = emit.CreateAllocate(resultRefTy, arrayTy, CurrentBlock())
-        let startIndex = emit.CreateConstant(builder.context.GetInt64Ty(), IntLiteral(0),
+        let startIndex = emit.CreateIntConstant(pool.GetInt64Ty(), 0,
             CurrentBlock())
         let args = ArrayList<IrVal>()
         args.add(result)
         args.add(rawArrayRef)
         args.add(startIndex)
         args.add(elementSize)
-        let initFnTy = builder.context.GetFuncTy(TypesFromValues(args), builder.context.GetUnitTy())
+        let initFnTy = pool.GetFuncTy(TypesFromValues(args).toArray(), pool.GetUnitTy())
         let thisTy = result.ty
         let _ = CreateAndAppendApplyCallFromArray(ArrayCallee(expr, initFunc)[0],
             Call(args: args, thisType: thisTy), initFnTy, expr)
@@ -166,13 +165,13 @@ extend Translator {
     }
 
     private func CreateAndAppendApplyCallFromArray(callee: IrVal, callContext: ArenaCallContext,
-        instFuncTy: FuncType, array: AstExpr): IrVal {
-        let funcCall = TryCreate(CurrentBlock(), instFuncTy.GetReturnType(), callee, callContext)
+        instFuncTy: ChirTypeId, array: AstExpr): IrVal {
+        let funcCall = TryCreate(CurrentBlock(), ReturnTypeOf(pool, instFuncTy), callee, callContext)
         SetExpressionLocation(funcCall, TranslateLocation(array))
         return funcCall
     }
 
-    internal func TryCreate(parent: BlockId, loc: DebugLocation, resultTy: Type, elementTy: Type,
+    internal func TryCreate(parent: BlockId, loc: DebugLocation, resultTy: ChirTypeId, elementTy: ChirTypeId,
         size: IrVal): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
@@ -187,7 +186,7 @@ extend Translator {
         return rawArrayAllocate
     }
 
-    internal func TryCreate(parent: BlockId, resultTy: Type, callee: IrVal,
+    internal func TryCreate(parent: BlockId, resultTy: ChirTypeId, callee: IrVal,
         callContext: ArenaCallContext): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
@@ -198,46 +197,45 @@ extend Translator {
         return emit.CreateApply(resultTy, callee, callContext, parent)
     }
 
-    private func TranslateRawArrayByCollection(expr: AstArrayExpr, arrayTy: Type, rawArrayTy: RawArrayType): IrVal {
+    private func TranslateRawArrayByCollection(expr: AstArrayExpr, arrayTy: ChirTypeId, rawArrayTy: ChirTypeId): IrVal {
         let collection = Translator.TranslateASTNode(TranslatorAST.RequireFuncArgExpr(expr.args[0], "RawArray collection"), this) ??
             throw IllegalStateException("faithful AST2CHIR RawArray collection produced no value")
         let collectionTy = collection.ty
-        let sizeTy = builder.context.GetInt64Ty()
+        let sizeTy = pool.GetInt64Ty()
         let originalObjType = ExactCollectionSizeReceiverType(collectionTy)
-        let sizeFuncParamTys = ArrayList<Type>()
+        let sizeFuncParamTys = ArrayList<ChirTypeId>()
         sizeFuncParamTys.add(originalObjType)
-        let sizeFuncTy = builder.context.GetFuncTy(sizeFuncParamTys, sizeTy)
-        let funcInstTypeArgs = ArrayList<Type>()
-        let sizeFunc = collectionTy.StripAllRefs().GetExpectedFunc("$sizeget", sizeFuncTy, false,
-            funcInstTypeArgs, builder, true) ??
+        let sizeFuncTy = pool.GetFuncTy(sizeFuncParamTys.toArray(), sizeTy)
+        let sizeFunc = ArenaGetExpectedFunc(pool, collectionTy, "$sizeget", sizeFuncTy, false, [], true,
+            pkg: arena) ??
             throw IllegalStateException("RawArray collection $sizeget method is not available")
         let invokeCtx = ArenaInvokeContext(External(sizeFunc), collection,
-            ArenaCallContext(thisType: collectionTy.StripAllRefs()))
+            ArenaCallContext(thisType: StripAllRefs(pool, collectionTy)))
         let sizeValue = CreateInvokeMaybeWithException(sizeTy, invokeCtx)
 
         let rawArrayRef = TryCreate(CurrentBlock(), TranslateLocation(expr), arrayTy,
-            rawArrayTy.GetElementType(), sizeValue)
+            ElementTypeOf(pool, rawArrayTy), sizeValue)
         let initFunc = expr.initFunc ??
             throw IllegalStateException("faithful AST2CHIR RawArray(collection) missing initFunc")
         let args = ArrayList<IrVal>()
         args.add(rawArrayRef)
         args.add(collection)
-        let instTypeArgs = ArrayList<Type>()
+        let instTypeArgs = ArrayList<ChirTypeId>()
         let (helper, specialized) = ArrayCallee(expr, initFunc)
         if (!specialized && initFunc.TestAttr(AstAttribute.GENERIC)) {
-            instTypeArgs.add(rawArrayTy.GetElementType())
+            instTypeArgs.add(ElementTypeOf(pool, rawArrayTy))
         }
-        let initFnTy = builder.context.GetFuncTy(TypesFromValues(args), arrayTy)
-        let _ = CreateApplyMaybeWithException(initFnTy.GetReturnType(), helper,
+        let initFnTy = pool.GetFuncTy(TypesFromValues(args).toArray(), arrayTy)
+        let _ = CreateApplyMaybeWithException(ReturnTypeOf(pool, initFnTy), helper,
             Call(args: args, instTypeArgs: instTypeArgs, thisType: None))
         return rawArrayRef
     }
 
-    private func TranslateRawArrayByLambda(expr: AstArrayExpr, arrayTy: Type, rawArrayTy: RawArrayType): IrVal {
+    private func TranslateRawArrayByLambda(expr: AstArrayExpr, arrayTy: ChirTypeId, rawArrayTy: ChirTypeId): IrVal {
         let sizeValue = Translator.TranslateASTNode(TranslatorAST.RequireFuncArgExpr(expr.args[0], "RawArray lambda size"), this) ??
             throw IllegalStateException("faithful AST2CHIR RawArray lambda size produced no value")
         let rawArrayRef = TryCreate(CurrentBlock(), TranslateLocation(expr), arrayTy,
-            rawArrayTy.GetElementType(), sizeValue)
+            ElementTypeOf(pool, rawArrayTy), sizeValue)
         let userInitFn = Translator.TranslateASTNode(TranslatorAST.RequireFuncArgExpr(expr.args[1], "RawArray lambda init"), this) ??
             throw IllegalStateException("faithful AST2CHIR RawArray lambda init produced no value")
         let initFunc = expr.initFunc ??
@@ -245,31 +243,32 @@ extend Translator {
         let args = ArrayList<IrVal>()
         args.add(rawArrayRef)
         args.add(userInitFn)
-        let instTypeArgs = ArrayList<Type>()
+        let instTypeArgs = ArrayList<ChirTypeId>()
         let (helper, specialized) = ArrayCallee(expr, initFunc)
         if (!specialized && initFunc.TestAttr(AstAttribute.GENERIC)) {
-            for (ty in rawArrayTy.GetTypeArgs()) {
+            for (ty in TypeArgsOf(pool, rawArrayTy)) {
                 instTypeArgs.add(ty)
             }
         }
-        let initFnTy = builder.context.GetFuncTy(TypesFromValues(args), arrayTy)
-        let _ = CreateApplyMaybeWithException(initFnTy.GetReturnType(), helper,
+        let initFnTy = pool.GetFuncTy(TypesFromValues(args).toArray(), arrayTy)
+        let _ = CreateApplyMaybeWithException(ReturnTypeOf(pool, initFnTy), helper,
             Call(args: args, instTypeArgs: instTypeArgs, thisType: None))
         return rawArrayRef
     }
 
-    private func ExactCollectionSizeReceiverType(collectionTy: Type): Type {
-        let strippedTy = collectionTy.StripAllRefs()
-        if (let Some(customTy) <- (strippedTy as CustomType)) {
-            if (let Some(defTy) <- customTy.GetCustomTypeDef().GetType()) {
-                return builder.context.GetRefTy(defTy)
+    private func ExactCollectionSizeReceiverType(collectionTy: ChirTypeId): ChirTypeId {
+        let strippedTy = StripAllRefs(pool, collectionTy)
+        if (IsCustom(pool, strippedTy)) {
+            let defTy = pool.ReadDefinition(DefOf(pool, strippedTy)).typeId
+            if (defTy != ARENA_INVALID_ID) {
+                return pool.GetRefTy(defTy)
             }
         }
         return collectionTy
     }
 
-    private func TypesFromValues(values: ArrayList<IrVal>): ArrayList<Type> {
-        let out = ArrayList<Type>()
+    private func TypesFromValues(values: ArrayList<IrVal>): ArrayList<ChirTypeId> {
+        let out = ArrayList<ChirTypeId>()
         for (value in values) {
             out.add(value.ty)
         }

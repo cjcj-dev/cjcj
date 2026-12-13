@@ -57,7 +57,7 @@ extend Translator {
             !registry.policy.RequireInstantiation(owner)) { return None }
         if (OutsideCollection(registry)) { return None }
         throw IllegalStateException("missing catalog specialization of " + target.identifier.Val() +
-            " from " + shell.GetIdentifierWithoutPrefix())
+            " from " + ArenaSymbolName(types, types.ReadFunction(shell).name))
     }
 
     private func MonoValue(item: MonoItem): IrVal {
@@ -146,10 +146,10 @@ extend Translator {
             return TranslateMemberFuncCall(expr, calleeDecl)
         }
         if (let Some(fn) <- Specialization(expr, calleeDecl)) {
-            let sig = TranslatorAST.RequireFuncType(fn.ty)
+            let sig = TranslatorAST.RequireFuncType(pool, fn.ty)
             let args = ArrayList<IrVal>()
-            AppendTranslatedCallArgs(expr, calleeDecl, args, sig.GetParamTypes(), ArrayList<IrVal>())
-            return CreateAndAppendApplyCallFromCallExpr(sig.GetReturnType(), fn, Call(args: args), expr)
+            AppendTranslatedCallArgs(expr, calleeDecl, args, ArrayList<ChirTypeId>(ParamTypesOf(pool, sig)), ArrayList<IrVal>())
+            return CreateAndAppendApplyCallFromCallExpr(ReturnTypeOf(pool, sig), fn, Call(args: args), expr)
         }
         let callee = GetSymbolTable(calleeDecl)
         let argValues = ArrayList<IrVal>()
@@ -184,7 +184,7 @@ extend Translator {
         let value = GetDerefedValue(TranslateExprArg(receiver))
         // std.core's integer Countable methods use modular casts and addition,
         // including the unsigned implementations that spell negative steps as subtraction.
-        let arg = step ?? return EmitWrappingIntegerCast(builder.context.GetInt64Ty(), value)
+        let arg = step ?? return EmitWrappingIntegerCast(pool.GetInt64Ty(), value)
         let delta = EmitWrappingIntegerCast(value.ty, GetDerefedValue(TranslateExprArg(arg)))
         let result = emit.CreateBinaryExpression(ExprKind.ADD, value.ty, value, delta, CurrentBlock(),
             overflowStrategy: OverflowStrategy.WRAPPING)
@@ -216,15 +216,15 @@ extend Translator {
         if (baseLeftValuePath.isEmpty()) {
             SetExprValue(baseExpr, baseLeftValue)
         } else {
-            let baseCustomType = (baseLeftValue.ty.StripAllRefs() as CustomType).getOrThrow()
+            let baseCustomType = StripAllRefs(pool, baseLeftValue.ty)
             let baseType = baseLeftValue.ty
-            if (baseType.IsReferenceTypeWithRefDims(1) || baseType.IsValueOrGenericTypeWithRefDims(1)) {
+            if (IsReferenceTypeWithRefDims(pool, baseType, 1) || IsValueOrGenericTypeWithRefDims(pool, baseType, 1)) {
                 let memberRef = CreateGetElementRefWithPath(
                     loc, baseLeftValue, baseLeftValuePath, CurrentBlock(), baseCustomType)
                 SetExprValue(baseExpr, memberRef)
             } else {
-                let memberType = GetInstMemberTypeByName(baseCustomType, baseLeftValuePath, builder)
-                CJC_ASSERT(baseType.IsValueOrGenericTypeWithRefDims(0))
+                let memberType = ArenaGetInstMemberTypeByName(pool, baseCustomType, baseLeftValuePath)
+                CJC_ASSERT(IsValueOrGenericTypeWithRefDims(pool, baseType, 0))
                 let getMember = emit.CreateFieldByName(
                     memberType, baseLeftValue, baseLeftValuePath.toArray(), CurrentBlock())
                 SetExpressionLocation(getMember, loc)
@@ -271,7 +271,7 @@ extend Translator {
     internal func GetFirstNothingTypeArgIndex(args: Array<IrVal>): Option<Int64> {
         var index: Int64 = 0
         for (arg in args) {
-            if (arg.ty.IsNothing()) {
+            if (IsNothing(pool, arg.ty)) {
                 return Some(index)
             }
             index++
@@ -304,12 +304,10 @@ extend Translator {
         let args = ArrayList<IrVal>()
         let selectorTy = GetEnumSelectorType(calleeDecl)
         let enumId = TranslatorAST.GetEnumCtorId(calleeDecl)
-        let selector = if (selectorTy.IsBoolean()) {
-            let createdConstant7397 = emit.CreateConstant(selectorTy, BoolLiteral(enumId != 0), CurrentBlock())
-            createdConstant7397
+        let selector = if (IsBoolean(pool, selectorTy)) {
+            emit.CreateBoolConstant(selectorTy, enumId != 0, CurrentBlock())
         } else {
-            let createdConstant7399 = emit.CreateConstant(selectorTy, IntLiteral(enumId), CurrentBlock())
-            createdConstant7399
+            emit.CreateIntConstant(selectorTy, enumId, CurrentBlock())
         }
         SetExpressionLocation(selector, loc)
         args.add(selector)
@@ -320,7 +318,7 @@ extend Translator {
         return tuple
     }
 
-    internal func CreateApplyMaybeWithException(resultTy: Type, callee: IrVal, callContext: ArenaCallContext,
+    internal func CreateApplyMaybeWithException(resultTy: ChirTypeId, callee: IrVal, callContext: ArenaCallContext,
         loc!: DebugLocation = INVALID_LOCATION): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
@@ -335,7 +333,7 @@ extend Translator {
         return apply
     }
 
-    internal func CreateAndAppendApplyCallFromCallExpr(resultTy: Type, callee: IrVal, callContext: ArenaCallContext,
+    internal func CreateAndAppendApplyCallFromCallExpr(resultTy: ChirTypeId, callee: IrVal, callContext: ArenaCallContext,
         expr: AstCallExpr): IrVal {
         let loc = TranslateLocation(expr)
         let firstNothing = GetFirstNothingTypeArgIndex(callContext.args)
@@ -355,7 +353,7 @@ extend Translator {
             FinalizeNothingCallArguments(call, loc, warningLoc)
             return result
         }
-        if (resultTy.IsNothing()) {
+        if (IsNothing(pool, resultTy)) {
             let exit = emit.CreateExit(None, CurrentBlock())
             SetExpressionLocation(exit, loc)
             currentBlock = CreateBlock()
@@ -364,7 +362,7 @@ extend Translator {
         return result
     }
 
-    internal func CreateAllocateMaybeWithException(resultTy: Type, allocatedTy: Type,
+    internal func CreateAllocateMaybeWithException(resultTy: ChirTypeId, allocatedTy: ChirTypeId,
         loc!: DebugLocation = INVALID_LOCATION): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
@@ -379,7 +377,7 @@ extend Translator {
         return allocate
     }
 
-    internal func CreateSpawnMaybeWithException(resultTy: Type, futureObj: IrVal, spawnArg: Option<IrVal>): Unit {
+    internal func CreateSpawnMaybeWithException(resultTy: ChirTypeId, futureObj: IrVal, spawnArg: Option<IrVal>): Unit {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
             if (let Some(arg) <- spawnArg) {
@@ -444,23 +442,23 @@ extend Translator {
             if (identifier == "rawArrayAllocate" || identifier == "rawArrayAllocate2" ||
                 identifier == "rawArrayAllocate3") {
                 CJC_ASSERT(expr.args.size == 1)
-                let element = (resultTy.StripAllRefs() as RawArrayType).getOrThrow().GetElementType()
+                let element = ElementTypeOf(pool, StripAllRefs(pool, resultTy))
                 let size = TranslateExprArg(TranslatorAST.RequireFuncArgExpr(expr.args[0], "raw array allocation size"))
                 return RequireResult(TryCreate(CurrentBlock(), TranslateLocation(expr), resultTy, element, size))
             }
             if (identifier == "rawArrayInitByValue") {
                 let loc = TranslateLocation(expr)
-                let types = TranslatorAST.RequireFuncType(TranslateType(base)).GetParamTypes()
+                let types = ArrayList<ChirTypeId>(ParamTypesOf(pool, TranslateType(base)))
                 CJC_ASSERT(expr.args.size == 3 && types.size == 3)
                 let values = ArrayList<IrVal>()
                 for (i in 0..3) {
                     let arg = TranslateExprArg(TranslatorAST.RequireFuncArgExpr(expr.args[i], "raw array initialization argument"))
                     values.add(TypeCastOrBoxIfNeeded(arg, types[i], loc))
                 }
-                let unit = builder.context.GetUnitTy()
+                let unit = pool.GetUnitTy()
                 let initArray = emit.CreateRawArrayInitByValue(unit, values[0], values[1], values[2], CurrentBlock())
                 SetExpressionLocation(initArray, loc)
-                let result = emit.CreateConstant(unit, UnitLiteral(), CurrentBlock())
+                let result = emit.CreateUnitConstant(unit, CurrentBlock())
                 return result
             }
         }
@@ -481,7 +479,7 @@ extend Translator {
             }
         }
         if (let Some(callee) <- expr.resolvedFunction) {
-            AppendTranslatedCallArgs(expr, callee, args, ArrayList<Type>(), previousDefaultArgs)
+            AppendTranslatedCallArgs(expr, callee, args, ArrayList<ChirTypeId>(), previousDefaultArgs)
         } else {
             for (arg in ActiveCallArgs(expr)) {
                 args.add(TranslateTrivialArgWithNoSugar(arg.getOrThrow(), None))
@@ -496,7 +494,7 @@ extend Translator {
             retTy = args[0].ty
         }
 
-        let instTypeArgs = ArrayList<Type>()
+        let instTypeArgs = ArrayList<ChirTypeId>()
         if (let Some(nameRef) <- (base as AstNameReferenceExpr)) {
             for (instTy in nameRef.instTys) {
                 instTypeArgs.add(TranslateType(instTy))
@@ -507,15 +505,15 @@ extend Translator {
 
         if (RequireAstTy(expr).IsUnit()) {
             // Codegen will not generate a valid 'unit' value for intrinsic call.
-            return emit.CreateConstant(builder.context.GetUnitTy(), UnitLiteral(), CurrentBlock())
+            return emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
         }
-        if (intrinsicKind == IntrinsicKind.BLACK_BOX && !refEq(retTy, resultTy)) {
+        if (intrinsicKind == IntrinsicKind.BLACK_BOX && retTy != resultTy) {
             return Load(resultTy, intriVar, CurrentBlock())
         }
         return intriVar
     }
 
-    internal func CreateIntrinsicMaybeWithException(resultTy: Type, callContext: BodyIntrinsicArgs,
+    internal func CreateIntrinsicMaybeWithException(resultTy: ChirTypeId, callContext: BodyIntrinsicArgs,
         loc!: DebugLocation = INVALID_LOCATION): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
@@ -535,32 +533,28 @@ extend Translator {
             return value
         }
         if (RequireAstTy(expr).IsUnit()) {
-            return emit.CreateConstant(builder.context.GetUnitTy(), UnitLiteral(), CurrentBlock())
+            return emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
         }
-        return emit.CreateConstant(builder.context.GetNothingType(), NullLiteral(), CurrentBlock())
+        return emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock())
     }
 
-    internal func TranslateExprArg(node: AstNode, targetTy: Type, deref!: Bool = true): IrVal {
+    internal func TranslateExprArg(node: AstNode, targetTy: ChirTypeId, deref!: Bool = true): IrVal {
         var value = Translator.TranslateASTNode(node, this)
-        if (targetTy.IsUnit()) {
-            return emit.CreateConstant(builder.context.GetUnitTy(), UnitLiteral(), CurrentBlock())
+        if (IsUnit(pool, targetTy)) {
+            return emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock())
         }
-        if (RequireAstTy(node).IsNothing() || targetTy.IsNothing()) {
-            return emit.CreateConstant(builder.context.GetNothingType(), NullLiteral(), CurrentBlock())
+        if (RequireAstTy(node).IsNothing() || IsNothing(pool, targetTy)) {
+            return emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock())
         }
         if (value.isNone()) {
-            if (RequireAstTy(node).IsUnit() && !targetTy.IsUnit()) {
-                let createdConstant7693 = emit.CreateConstant(builder.context.GetUnitTy(), UnitLiteral(),
-                    CurrentBlock())
-
-                value = Some(createdConstant7693)
+            if (RequireAstTy(node).IsUnit() && !IsUnit(pool, targetTy)) {
+                value = Some(emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock()))
             } else {
-                return emit.CreateConstant(builder.context.GetNothingType(), NullLiteral(),
-                    CurrentBlock())
+                return emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock())
             }
         }
         var result = value.getOrThrow()
-        if (result.ty.IsNothing()) {
+        if (IsNothing(pool, result.ty)) {
             return result
         }
         if (deref) {
@@ -569,14 +563,13 @@ extend Translator {
         return TypeCastOrBoxIfNeeded(result, targetTy, TranslateLocation(node))
     }
 
-    private func TranslateTrivialArgWithNoSugar(arg: AstFuncArg, expectedTy: Option<Type>): IrVal {
+    private func TranslateTrivialArgWithNoSugar(arg: AstFuncArg, expectedTy: Option<ChirTypeId>): IrVal {
         let argExpr = TranslatorAST.RequireFuncArgExpr(arg, "call argument")
         var value = if (arg.withInout) {
             let argVal = GenerateLeftValue(TranslateExprAsLeftValue(argExpr), TranslateType(arg))
             let inoutArgs = ArrayList<IrVal>()
             inoutArgs.add(argVal)
-            let createdIntrinsic7716 = emit.CreateIntrinsic(TranslateType(arg),IntrinsicKind.INOUT_PARAM, inoutArgs.toArray(), [], CurrentBlock())
-            createdIntrinsic7716
+            emit.CreateIntrinsic(TranslateType(arg), IntrinsicKind.INOUT_PARAM, inoutArgs.toArray(), [], CurrentBlock())
         } else {
             TranslateExprArg(argExpr)
         }
@@ -586,14 +579,14 @@ extend Translator {
         return value
     }
 
-    private func GenerateLeftValue(info: ArenaLeftValueInfo, expectedTy: Type): IrVal {
+    private func GenerateLeftValue(info: ArenaLeftValueInfo, expectedTy: ChirTypeId): IrVal {
         let base = info.base.getOrThrow()
         if (info.path.isEmpty()) {
             return base
         }
         let baseTy = base.ty
-        if (baseTy.IsRef()) {
-            return emit.CreateGetElementByName(builder.context.GetRefTy(expectedTy), base,
+        if (IsRef(pool, baseTy)) {
+            return emit.CreateGetElementByName(pool.GetRefTy(expectedTy), base,
                 info.path.toArray(), CurrentBlock())
         }
         return emit.CreateFieldByName(expectedTy, base, info.path.toArray(), CurrentBlock())
@@ -603,13 +596,13 @@ extend Translator {
         for (i in 0..args.size) {
             let arg = args[i]
             let expr = emit.DefExpr(arg)
-            if (arg.ty.IsRef() || expr == ARENA_INVALID_ID) { continue }
+            if (IsRef(pool, arg.ty) || expr == ARENA_INVALID_ID) { continue }
             if (ArenaKind(emit.body, expr) == ExprKind.LOAD) {
                 let address = emit.body.Operand(expr, 0)
-                args[i] = IrVal(address, state.typesByValue[address])
+                args[i] = IrVal(address, emit.body.ReadValue(address).typeId)
                 RemoveDeadLoadForBlackBox(arg)
             } else {
-                let address = CreateAllocateMaybeWithException(builder.context.GetRefTy(arg.ty), arg.ty)
+                let address = CreateAllocateMaybeWithException(pool.GetRefTy(arg.ty), arg.ty)
                 emit.CreateStore(arg, address, CurrentBlock())
                 args[i] = address
             }
@@ -634,28 +627,28 @@ extend Translator {
         throw IllegalStateException("faithful AST2CHIR default argument has no desugared function")
     }
 
-    private func GetMemberFuncParamAndRetInstTypes(expr: AstCallExpr): (ArrayList<Type>, Type) {
+    private func GetMemberFuncParamAndRetInstTypes(expr: AstCallExpr): (ArrayList<ChirTypeId>, ChirTypeId) {
         let baseTy = RequireAstTy(TranslatorAST.RequireExpr(expr.baseFunc, "call base"))
         let funcType = if (let Some(genericTy) <- (baseTy as AstGenericsTy)) {
             CJC_ASSERT(genericTy.upperBounds.size == 1)
-            TranslatorAST.RequireFuncType(TranslateType(genericTy.upperBounds[0]))
+            TranslatorAST.RequireFuncType(pool, TranslateType(genericTy.upperBounds[0]))
         } else {
-            TranslatorAST.RequireFuncType(TranslateType(baseTy))
+            TranslatorAST.RequireFuncType(pool, TranslateType(baseTy))
         }
         let resolvedFunction = expr.resolvedFunction.getOrThrow()
-        let paramInstTys = funcType.GetParamTypes()
+        let paramInstTys = ArrayList<ChirTypeId>(ParamTypesOf(pool, funcType))
         let retInstTy = if (ConstructorReturnsReceiver(resolvedFunction)) {
-            builder.context.GetRefTy(TranslateType(expr).StripAllRefs())
+            pool.GetRefTy(StripAllRefs(pool, TranslateType(expr)))
         } else if (resolvedFunction.TestAttr(AstAttribute.CONSTRUCTOR) || resolvedFunction.IsFinalizer()) {
-            builder.context.GetUnitTy()
+            pool.GetUnitTy()
         } else {
-            funcType.GetReturnType()
+            ReturnTypeOf(pool, funcType)
         }
         return (paramInstTys, retInstTy)
     }
 
-    private func GetMemberFuncCallerInstType(expr: AstCallExpr, needExactTy!: Bool = true): Option<Type> {
-        var callerType: Option<Type> = None
+    private func GetMemberFuncCallerInstType(expr: AstCallExpr, needExactTy!: Bool = true): Option<ChirTypeId> {
+        var callerType: Option<ChirTypeId> = None
         if (let Some(base) <- expr.baseFunc) {
             if (let Some(memAccess) <- (base as AstMemberAccess)) {
                 if (!TranslatorAST.IsPackageMemberAccess(memAccess)) {
@@ -669,15 +662,12 @@ extend Translator {
             } else if (let Some(resolvedFunction) <- expr.resolvedFunction) {
                 if (let Some(outerDecl) <- resolvedFunction.outerDecl) {
                     if (outerDecl.IsNominalDecl()) {
-                        if (let Some(outerDef) <- CurrentFunction().GetParentCustomTypeDef()) {
-                            if (let Some(extendDef) <- (outerDef as ExtendDef)) {
-                                callerType = extendDef.GetExtendedType()
-                            } else {
-                                callerType = outerDef.GetType()
-                            }
+                        let outerDef = types.ReadFunction(CurrentFunction()).owner
+                        if (outerDef != ARENA_INVALID_ID) {
+                            callerType = DeclReceiverType(types.ReadDefinition(outerDef))
                             if (let Some(curCallerType) <- callerType) {
-                                if (curCallerType.IsClassOrArray()) {
-                                    callerType = Some(builder.context.GetRefTy(curCallerType))
+                                if (IsClassOrArray(pool, curCallerType)) {
+                                    callerType = Some(pool.GetRefTy(curCallerType))
                                 }
                             }
                         } else if (TranslatorAST.IsStaticInit(resolvedFunction)) {
@@ -699,8 +689,8 @@ extend Translator {
                     if (!resolvedFunction.TestAttr(AstAttribute.STATIC)) {
                         paramInstTys.add(curCallerType, at: 0)
                     }
-                    let instFuncType = builder.context.GetFuncTy(paramInstTys, retInstTy)
-                    let funcInstTypeArgs = ArrayList<Type>()
+                    let instFuncType = pool.GetFuncTy(paramInstTys.toArray(), retInstTy)
+                    let funcInstTypeArgs = ArrayList<ChirTypeId>()
                     if (let Some(base) <- expr.baseFunc) {
                         if (let Some(nameRef) <- (base as AstNameReferenceExpr)) {
                             if (!resolvedFunction.TestAttr(AstAttribute.CONSTRUCTOR)) {
@@ -710,16 +700,16 @@ extend Translator {
                             }
                         }
                     }
-                    let root = if (let Some(refTy) <- (curCallerType as RefType)) {
-                        refTy.GetBaseType()
+                    let root = if (IsRef(pool, curCallerType)) {
+                        StripRef(pool, curCallerType)
                     } else {
                         curCallerType
                     }
                     var exactCallerType = GetExactParentType(root, resolvedFunction, instFuncType,
                         funcInstTypeArgs, false) ??
                         throw IllegalStateException("faithful AST2CHIR member caller has no exact parent type")
-                    if (exactCallerType.IsClass()) {
-                        exactCallerType = builder.context.GetRefTy(exactCallerType)
+                    if (IsClass(pool, exactCallerType)) {
+                        exactCallerType = pool.GetRefTy(exactCallerType)
                     }
                     callerType = Some(exactCallerType)
                 }
@@ -729,7 +719,7 @@ extend Translator {
         if (let Some(resolvedFunction) <- expr.resolvedFunction) {
             if (TranslatorAST.IsStructMutFunction(resolvedFunction)) {
                 if (let Some(curCallerType) <- callerType) {
-                    callerType = Some(builder.context.GetRefTy(curCallerType))
+                    callerType = Some(pool.GetRefTy(curCallerType))
                 }
             }
         }
@@ -737,7 +727,7 @@ extend Translator {
     }
 
     private func TranslateOneCallArg(expr: AstCallExpr, calleeDecl: AstFuncDecl, arg: AstFuncArg, idx: Int64,
-        expectedTy: Option<Type>, previousDefaultArgs: ArrayList<IrVal>): IrVal {
+        expectedTy: Option<ChirTypeId>, previousDefaultArgs: ArrayList<IrVal>): IrVal {
         if (arg.TestAttr(AstAttribute.HAS_INITIAL)) {
             let helper = DefaultValueFuncDecl(calleeDecl, idx)
             let host = ConcreteItem(expr.baseFunc.flatMap({ base => base as AstNameReferenceExpr }), calleeDecl, expr.GetTy())
@@ -746,7 +736,7 @@ extend Translator {
             let defaultFunc = specialized ?? GetSymbolTable(helper)
             let retTy = TranslateType(arg)
             let instArgs = if (specialized.isSome() || calleeDecl.TestAttr(AstAttribute.CONSTRUCTOR)) {
-                ArrayList<Type>()
+                ArrayList<ChirTypeId>()
             } else {
                 TranslateFuncInstArgs(expr, calleeDecl)
             }
@@ -762,7 +752,7 @@ extend Translator {
     }
 
     internal func AppendTranslatedCallArgs(expr: AstCallExpr, calleeDecl: AstFuncDecl, out: ArrayList<IrVal>,
-        expectedParamTys: ArrayList<Type>, previousDefaultArgs: ArrayList<IrVal>): Unit {
+        expectedParamTys: ArrayList<ChirTypeId>, previousDefaultArgs: ArrayList<IrVal>): Unit {
         let args = ActiveCallArgs(expr)
         var idx: Int64 = 0
         for (arg in args) {
@@ -807,8 +797,7 @@ extend Translator {
                         let arg = TranslatorAST.RequireFuncArgExpr(expr.args[0], "CString constructor argument")
                         let args = ArrayList<IrVal>()
                         args.add(TranslateExprArg(arg))
-                        let createdIntrinsic8003 = emit.CreateIntrinsic(ty,IntrinsicKind.CSTRING_INIT, args.toArray(), [], CurrentBlock())
-                        return Some(createdIntrinsic8003)
+                        return Some(emit.CreateIntrinsic(ty, IntrinsicKind.CSTRING_INIT, args.toArray(), [], CurrentBlock()))
                     }
                 }
             }
@@ -822,23 +811,23 @@ extend Translator {
         }
         let base = TranslatorAST.RequireExpr(expr.baseFunc, "function-value call base")
         let callee = TranslateExprArg(base)
-        let funcType = TranslatorAST.RequireFuncType(callee.ty)
-        let paramInstTys = funcType.GetParamTypes()
+        let funcType = TranslatorAST.RequireFuncType(pool, callee.ty)
+        let paramInstTys = ArrayList<ChirTypeId>(ParamTypesOf(pool, funcType))
         let argValues = ArrayList<IrVal>()
         var idx: Int64 = 0
         for (arg in ActiveCallArgs(expr)) {
             let funcArg = arg.getOrThrow()
             if (funcArg.expr.isSome()) {
-                let expectedTy: Option<Type> = if (idx < paramInstTys.size) { Some(paramInstTys[idx]) } else { None }
+                let expectedTy: Option<ChirTypeId> = if (idx < paramInstTys.size) { Some(paramInstTys[idx]) } else { None }
                 argValues.add(TranslateTrivialArgWithNoSugar(funcArg, expectedTy))
             }
             idx++
         }
-        return Some(CreateAndAppendApplyCallFromCallExpr(funcType.GetReturnType(), callee,
+        return Some(CreateAndAppendApplyCallFromCallExpr(ReturnTypeOf(pool, funcType), callee,
             Call(args: argValues), expr))
     }
 
-    internal func CreateInvokeMaybeWithException(resultTy: Type, callContext: ArenaInvokeContext,
+    internal func CreateInvokeMaybeWithException(resultTy: ChirTypeId, callContext: ArenaInvokeContext,
         loc!: DebugLocation = INVALID_LOCATION): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
@@ -852,7 +841,7 @@ extend Translator {
         return invoke
     }
 
-    internal func CreateInvokeStaticMaybeWithException(resultTy: Type, callContext: ArenaInvokeContext,
+    internal func CreateInvokeStaticMaybeWithException(resultTy: ChirTypeId, callContext: ArenaInvokeContext,
         loc!: DebugLocation = INVALID_LOCATION): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
@@ -869,8 +858,8 @@ extend Translator {
 
     private func TranslateStructOrClassCtorCall(expr: AstCallExpr, calleeDecl: AstFuncDecl): Option<IrVal> {
         let loc = TranslateLocation(expr)
-        let thisTy = TranslateType(expr).StripAllRefs()
-        let thisRefTy = builder.context.GetRefTy(thisTy)
+        let thisTy = StripAllRefs(pool, TranslateType(expr))
+        let thisRefTy = pool.GetRefTy(thisTy)
         let userArgs = ArrayList<IrVal>()
         let expectedParamTys = FuncParamTypes(expr, calleeDecl, thisType: Some(thisRefTy))
         AppendTranslatedCallArgs(expr, calleeDecl, userArgs, expectedParamTys, ArrayList<IrVal>())
@@ -888,7 +877,7 @@ extend Translator {
         }
         let callee = Specialization(expr, calleeDecl) ?? GetSymbolTable(calleeDecl)
         let returnsReceiver = ConstructorReturnsReceiver(calleeDecl)
-        let resultType = if (returnsReceiver) { thisRefTy } else { builder.context.GetUnitTy() }
+        let resultType = if (returnsReceiver) { thisRefTy } else { pool.GetUnitTy() }
         let result = CreateAndAppendApplyCallFromCallExpr(resultType, callee,
             Call(args: args, thisType: thisRefTy), expr)
         let updatedReceiver = if (returnsReceiver) { result } else { thisObj }
@@ -917,8 +906,8 @@ extend Translator {
 
     internal func StoreConstructorReceiver(value: IrVal): Unit {
         let fn = CurrentFunction()
-        CJC_ASSERT(ConstructorReturnsReceiver(fn))
-        let receiver = CastValueIfNeeded(value, fn.GetReturnType().getOrThrow())
+        CJC_ASSERT(ReturnsReceiver(types.ReadFunction(fn)))
+        let receiver = CastValueIfNeeded(value, ReturnTypeOf(pool, types.ReadFunction(fn).signature))
         emit.CreateStore(receiver, GroupReturn(emit.body.RootGroup()).getOrThrow(), CurrentBlock())
     }
 }

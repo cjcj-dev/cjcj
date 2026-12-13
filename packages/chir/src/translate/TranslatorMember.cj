@@ -51,15 +51,15 @@ extend Translator {
         let base = leftValueInfo.base.getOrThrow()
         CJC_ASSERT(!leftValueInfo.path.isEmpty())
         let baseType = base.ty
-        let customType = (baseType.StripAllRefs() as CustomType).getOrThrow()
-        if (baseType.IsReferenceTypeWithRefDims(1) || baseType.IsValueOrGenericTypeWithRefDims(1)) {
+        let customType = StripAllRefs(pool, baseType)
+        if (IsReferenceTypeWithRefDims(pool, baseType, 1) || IsValueOrGenericTypeWithRefDims(pool, baseType, 1)) {
             let memberRef = CreateGetElementRefWithPath(loc, base, leftValueInfo.path, CurrentBlock(), customType)
             let memberType = RequireRefBaseType(memberRef)
             let loadMemberValue = Load(memberType, memberRef, CurrentBlock())
             SetExpressionLocation(loadMemberValue, loc)
             return Some(loadMemberValue)
-        } else if (baseType.IsValueOrGenericTypeWithRefDims(0)) {
-            let memberType = GetInstMemberTypeByName(customType, leftValueInfo.path, builder)
+        } else if (IsValueOrGenericTypeWithRefDims(pool, baseType, 0)) {
+            let memberType = ArenaGetInstMemberTypeByName(pool, customType, leftValueInfo.path)
             let getMember = emit.CreateFieldByName(memberType, base, leftValueInfo.path.toArray(), CurrentBlock())
             SetExpressionLocation(getMember, loc)
             return Some(getMember)
@@ -81,22 +81,22 @@ extend Translator {
         var thisType = TranslateType(baseExpr)
         thisType = AddRefIfFuncIsMutOrClass(thisType, funcDecl)
 
-        let thisDerefTy = thisType.StripAllRefs()
+        let thisDerefTy = StripAllRefs(pool, thisType)
         var isVirtualFuncCall = false
         var isSuper = false
         if (let Some(base) <- (baseExpr as AstRefExpr)) {
             isSuper = base.isSuper
         }
-        if (let Some(customType) <- (thisDerefTy as CustomType)) {
+        if (IsCustom(pool, thisDerefTy)) {
             if (!funcDecl.TestAttr(AstAttribute.STATIC)) {
-                isVirtualFuncCall = TranslatorAST.IsVirtualFuncCall(customType.GetCustomTypeDef(), funcDecl, isSuper)
+                isVirtualFuncCall = TranslatorAST.IsVirtualFuncCall(pool, DefOf(pool, thisDerefTy), funcDecl, isSuper)
             }
-        } else if (let Some(genericType) <- (thisDerefTy as GenericType)) {
+        } else if (IsGeneric(pool, thisDerefTy)) {
             isVirtualFuncCall = true
-            for (ty in genericType.GetUpperBounds()) {
-                let classType = (ty.StripAllRefs() as ClassType).getOrThrow()
+            for (ty in ArenaParents(pool, thisDerefTy)) {
+                let classType = StripAllRefs(pool, ty)
                 isVirtualFuncCall = isVirtualFuncCall &&
-                    TranslatorAST.IsVirtualFuncCall(classType.GetClassDef(), funcDecl, isSuper)
+                    TranslatorAST.IsVirtualFuncCall(pool, DefOf(pool, classType), funcDecl, isSuper)
             }
         }
 
@@ -105,17 +105,17 @@ extend Translator {
 
     private func GetInstCalleeInfoFromVarInit(expr: AstRefExpr, calleeDecl: AstFuncDecl): FaithfulInstCalleeInfo {
         let thisType = TranslateMemberOwnerType(calleeDecl)
-        let funcType = TranslatorAST.RequireFuncType(TranslateType(expr))
-        let paramTys = ArrayList<Type>()
-        for (paramTy in funcType.GetParamTypes()) {
+        let funcType = TranslatorAST.RequireFuncType(pool, TranslateType(expr))
+        let paramTys = ArrayList<ChirTypeId>()
+        for (paramTy in ArrayList<ChirTypeId>(ParamTypesOf(pool, funcType))) {
             paramTys.add(paramTy)
         }
-        let instantiatedTypeArgs = ArrayList<Type>()
+        let instantiatedTypeArgs = ArrayList<ChirTypeId>()
         for (instTy in expr.instTys) {
             instantiatedTypeArgs.add(TranslateType(instTy))
         }
         CJC_ASSERT(calleeDecl.TestAttr(AstAttribute.STATIC))
-        return FaithfulInstCalleeInfo(thisType, thisType, paramTys, funcType.GetReturnType(),
+        return FaithfulInstCalleeInfo(thisType, thisType, paramTys, ReturnTypeOf(pool, funcType),
             instantiatedTypeArgs, false, calleeDecl)
     }
 
@@ -130,7 +130,7 @@ extend Translator {
         return funcDecl
     }
 
-    private func GetInstCalleeInfoInGeneral(expr: AstNameReferenceExpr, resolvedFuncDecl: AstFuncDecl, thisType: Type,
+    private func GetInstCalleeInfoInGeneral(expr: AstNameReferenceExpr, resolvedFuncDecl: AstFuncDecl, thisType: ChirTypeId,
         isVirtualFuncCall: Bool): FaithfulInstCalleeInfo {
         var virtualCall = isVirtualFuncCall
         var originalFuncDecl = if (virtualCall) {
@@ -138,9 +138,9 @@ extend Translator {
         } else {
             resolvedFuncDecl
         }
-        let translatedFuncType = TranslatorAST.RequireFuncType(TranslateType(expr))
-        let paramTys = ArrayList<Type>()
-        for (paramTy in translatedFuncType.GetParamTypes()) {
+        let translatedFuncType = TranslatorAST.RequireFuncType(pool, TranslateType(expr))
+        let paramTys = ArrayList<ChirTypeId>()
+        for (paramTy in ArrayList<ChirTypeId>(ParamTypesOf(pool, translatedFuncType))) {
             paramTys.add(paramTy)
         }
         var calleeFuncTy = translatedFuncType
@@ -149,15 +149,15 @@ extend Translator {
             let retTy = if (ConstructorReturnsReceiver(resolvedFuncDecl)) {
                 thisType
             } else {
-                translatedFuncType.GetReturnType()
+                ReturnTypeOf(pool, translatedFuncType)
             }
-            calleeFuncTy = builder.context.GetFuncTy(paramTys, retTy)
+            calleeFuncTy = pool.GetFuncTy(paramTys.toArray(), retTy)
         }
-        let funcInstArgs = ArrayList<Type>()
+        let funcInstArgs = ArrayList<ChirTypeId>()
         for (instTy in expr.instTys) {
             funcInstArgs.add(TranslateType(instTy))
         }
-        let thisDerefTy = thisType.StripAllRefs()
+        let thisDerefTy = StripAllRefs(pool, thisType)
         var parentTypeOpt = GetExactParentType(thisDerefTy, originalFuncDecl, calleeFuncTy, funcInstArgs, virtualCall)
         if (parentTypeOpt.isNone()) {
             CJC_ASSERT(!virtualCall)
@@ -167,48 +167,47 @@ extend Translator {
         }
         if (parentTypeOpt.isNone()) {
             throw IllegalStateException("faithful AST2CHIR GetInstCalleeInfoInGeneral failed to find parent type: " +
-                "callee=${originalFuncDecl.identifier.Val()}, this=${thisType.ToString()}, thisDeref=${thisDerefTy.ToString()}, " +
+                "callee=${originalFuncDecl.identifier.Val()}, this=${ArenaTypeName(pool, thisType)}, thisDeref=${ArenaTypeName(pool, thisDerefTy)}, " +
                 "virtual=${virtualCall}, isStatic=${originalFuncDecl.TestAttr(AstAttribute.STATIC)}")
         }
         let parentType = parentTypeOpt.getOrThrow()
         if (!originalFuncDecl.TestAttr(AstAttribute.STATIC) &&
-            !(thisDerefTy.IsStruct() && originalFuncDecl.TestAttr(AstAttribute.MUT))) {
+            !(IsStruct(pool, thisDerefTy) && originalFuncDecl.TestAttr(AstAttribute.MUT))) {
             paramTys[0] = GetThisTypeWithModal(parentType, originalFuncDecl)
             let retTy = if (ConstructorReturnsReceiver(originalFuncDecl)) {
                 paramTys[0]
-            } else { calleeFuncTy.GetReturnType() }
-            calleeFuncTy = builder.context.GetFuncTy(paramTys, retTy)
+            } else { ReturnTypeOf(pool, calleeFuncTy) }
+            calleeFuncTy = pool.GetFuncTy(paramTys.toArray(), retTy)
         }
         var instThisType = thisType
         if (virtualCall && (expr as AstRefExpr).isSome()) {
-            instThisType = GetThisTypeWithModal(builder.context.GetRefTy(builder.context.GetThisTy()), resolvedFuncDecl)
+            instThisType = GetThisTypeWithModal(pool.GetRefTy(pool.GetThisTy()), resolvedFuncDecl)
         }
-        return FaithfulInstCalleeInfo(parentType, instThisType, paramTys, calleeFuncTy.GetReturnType(),
+        return FaithfulInstCalleeInfo(parentType, instThisType, paramTys, ReturnTypeOf(pool, calleeFuncTy),
             funcInstArgs, virtualCall, originalFuncDecl)
     }
 
     internal func GetInstCalleeInfoFromRefExpr(expr: AstRefExpr, calleeDecl: AstFuncDecl): FaithfulInstCalleeInfo {
         let currentFunc = CurrentFunction()
-        if (currentFunc.IsGVInit() || currentFunc.IsStaticInit()) {
+        let current = types.ReadFunction(currentFunc)
+        if (current.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
+            types.ReadString(current.sourceName) == "static.init") {
             return GetInstCalleeInfoFromVarInit(expr, calleeDecl)
         }
 
         let concreteOwner = subst.flatMap({ _ => currentAstFuncDecl.flatMap({ fn => GetOuterStructDecl(fn) })
             .flatMap({ owner => GetDeclTy(owner) }).map({ ty => TranslateType(ty) }) })
-        let thisType = concreteOwner ?? currentFunc.GetParentCustomTypeOrExtendedType() ??
-            throw IllegalStateException("faithful AST2CHIR expected parent custom/extended type when translating member call")
+        var caller = types.ReadFunction(currentFunc).owner
+        let owner = types.ReadDefinition(caller)
+        let thisType = concreteOwner ?? DeclReceiverType(owner)
         let thisTypeRef = GetThisTypeWithModal(thisType, calleeDecl)
-        var caller = currentFunc.GetParentCustomTypeDef() ??
-            throw IllegalStateException("faithful AST2CHIR member call has no parent custom type def")
-        if (let Some(customTy) <- (thisType as CustomType)) {
-            caller = customTy.GetCustomTypeDef()
-        }
-        let isVirtualFuncCall = TranslatorAST.IsVirtualFuncCall(caller, calleeDecl, false)
+        if (IsCustom(pool, thisType)) { caller = DefOf(pool, thisType) }
+        let isVirtualFuncCall = TranslatorAST.IsVirtualFuncCall(pool, caller, calleeDecl, false)
         return GetInstCalleeInfoInGeneral(expr, calleeDecl, thisTypeRef, isVirtualFuncCall)
     }
 
-    private func TranslateMemberAccessInstArgs(member: AstMemberAccess): ArrayList<Type> {
-        let out = ArrayList<Type>()
+    private func TranslateMemberAccessInstArgs(member: AstMemberAccess): ArrayList<ChirTypeId> {
+        let out = ArrayList<ChirTypeId>()
         for (instTy in member.instTys) {
             out.add(TranslateType(instTy))
         }
@@ -219,19 +218,19 @@ extend Translator {
     // slot key FuncSigIsMatched compares it), so it is kept even when this package is compiled without
     // --enable-local-mode: a std built with --local-mode-api declares `!=`, `!=(this @local!)` and
     // `!=(this @local?)` side by side, and erasing the mode here made all three one signature.
-    // Upstream translates the mode unconditionally (src/CHIR/IR/Type/CHIRType.cpp:280,
+    // Upstream translates the mode unconditionally (src/CHIR/IR/ChirTypeId/ArenaCHIRType.cpp:280,
     // src/CHIR/AST2CHIR/TranslateASTNode/TranslateMemberAccess.cpp:54 @63bf237b). NOT is a no-op.
-    private func GetThisTypeWithModal(thisType: Type, decl: AstFuncDecl): Type {
+    private func GetThisTypeWithModal(thisType: ChirTypeId, decl: AstFuncDecl): ChirTypeId {
         let ty = AddRefIfFuncIsMutOrClass(thisType, decl)
-        return builder.WithModal(ty, ASTModal2CHIRModal(GetReceiverMode(decl)))
+        return pool.WithModal(ty, UInt8(ASTModal2CHIRModal(GetReceiverMode(decl)).HashIndex()))
     }
 
-    private func AddRefIfFuncIsMutOrClass(thisType: Type, funcDecl: AstFuncDecl): Type {
-        if (thisType.IsRef()) {
+    private func AddRefIfFuncIsMutOrClass(thisType: ChirTypeId, funcDecl: AstFuncDecl): ChirTypeId {
+        if (IsRef(pool, thisType)) {
             return thisType
         }
-        if (thisType.IsClassOrArray() || funcDecl.TestAnyAttr(AstAttribute.MUT, AstAttribute.CONSTRUCTOR)) {
-            return builder.context.GetRefTy(thisType)
+        if (IsClassOrArray(pool, thisType) || funcDecl.TestAnyAttr(AstAttribute.MUT, AstAttribute.CONSTRUCTOR)) {
+            return pool.GetRefTy(thisType)
         }
         return thisType
     }
@@ -245,17 +244,17 @@ extend Translator {
             throw IllegalStateException("faithful AST2CHIR member function reference receiver produced no value")
         let baseTy = RequireAstTy(baseExpr)
         if (baseTy.IsClassLike()) {
-            if (let Some(refTy) <- (thisObj.ty as RefType)) {
-                if (refTy.GetBaseType().IsRef()) {
-                    let createdLoad3006 = Load(refTy.GetBaseType(), thisObj, CurrentBlock())
-                    thisObj = createdLoad3006
+            if (IsRef(pool, thisObj.ty)) {
+                let refTy = thisObj.ty
+                if (IsRef(pool, StripRef(pool, refTy))) {
+                    thisObj = Load(StripRef(pool, refTy), thisObj, CurrentBlock())
                 }
             }
         } else if (!baseTy.IsStruct() || !funcDecl.TestAttr(AstAttribute.MUT)) {
-            if (let Some(refTy) <- (thisObj.ty as RefType)) {
-                if (!refTy.GetBaseType().IsRef()) {
-                    let createdLoad3014 = Load(refTy.GetBaseType(), thisObj, CurrentBlock())
-                    thisObj = createdLoad3014
+            if (IsRef(pool, thisObj.ty)) {
+                let refTy = thisObj.ty
+                if (!IsRef(pool, StripRef(pool, refTy))) {
+                    thisObj = Load(StripRef(pool, refTy), thisObj, CurrentBlock())
                 }
             }
         }
@@ -265,7 +264,7 @@ extend Translator {
     public func WrapMemberMethodByLambda(funcDecl: AstFuncDecl, instFuncType: FaithfulInstCalleeInfo,
         thisObj: Option<IrVal>, ref!: Option<AstNameReferenceExpr> = None): IrVal {
         let topLevelFunc = CurrentFunction()
-        let lambdaMangledName = FaithfulTranslatorGenerateLambdaFuncMangleName(topLevelFunc, lambdaWrapperCounter)
+        let lambdaMangledName = FaithfulTranslatorGenerateLambdaFuncMangleName(ArenaSymbolName(types, types.ReadFunction(topLevelFunc).name), lambdaWrapperCounter)
         lambdaWrapperCounter++
 
         let lambdaParamTypes = instFuncType.instParamTys.clone()
@@ -275,7 +274,7 @@ extend Translator {
             }
             lambdaParamTypes.remove(at: 0)
         }
-        let lambdaType = builder.context.GetFuncTy(lambdaParamTypes, instFuncType.instRetTy)
+        let lambdaType = pool.GetFuncTy(lambdaParamTypes.toArray(), instFuncType.instRetTy)
         let lambdaBlockGroup = emit.CreateBlockGroup()
         let lambda = emit.CreateLambda(lambdaType, lambdaType, lambdaBlockGroup, CurrentBlock(), isLocalFunc: false,
             identifier: lambdaMangledName, srcCodeIdentifier: funcDecl.identifier.Val())
@@ -283,9 +282,9 @@ extend Translator {
         let entry = emit.CreateBlock(lambdaBlockGroup)
         emit.body.SetGroupEntry(lambdaBlockGroup, entry)
         for (paramTy in lambdaParamTypes) {
-            Remember(emit.CreateParameter(paramTy, INVALID_LOCATION, lambda))
+            emit.CreateParameter(paramTy, INVALID_LOCATION, lambda)
         }
-        let retVal = emit.CreateAllocate(builder.context.GetRefTy(instFuncType.instRetTy),
+        let retVal = emit.CreateAllocate(pool.GetRefTy(instFuncType.instRetTy),
             instFuncType.instRetTy, entry)
         SetGroupReturn(lambdaBlockGroup, retVal)
 
@@ -317,8 +316,8 @@ extend Translator {
             if (thisObj.isSome()) {
                 throw IllegalStateException("faithful AST2CHIR static member wrapper unexpectedly captured receiver")
             }
-            let rtti = emit.CreateGetRTTIStatic(builder.context.GetUnitTy(),
-                instFuncType.thisType.StripAllRefs(), CurrentBlock())
+            let rtti = emit.CreateGetRTTIStatic(pool.GetUnitTy(),
+                StripAllRefs(pool, instFuncType.thisType), CurrentBlock())
             let invokeInfo = GenerateInvokeCallContext(instFuncType, rtti, args)
             return emit.CreateInvokeStatic(instFuncType.instRetTy, invokeInfo, CurrentBlock())
         }
@@ -339,7 +338,7 @@ extend Translator {
             throw IllegalStateException("faithful AST2CHIR member wrapper argument count mismatch")
         }
         let specialized = Specialization(ref, funcDecl, None)
-        let instTypeArgs = if (specialized.isSome()) { ArrayList<Type>() } else { instFuncType.instantiatedTypeArgs }
+        let instTypeArgs = if (specialized.isSome()) { ArrayList<ChirTypeId>() } else { instFuncType.instantiatedTypeArgs }
         let callee = specialized ?? GetSymbolTable(instFuncType.originalFuncDecl)
         return emit.CreateApply(instFuncType.instRetTy, callee, Call(args: args,
             instTypeArgs: instTypeArgs, thisType: Some(instFuncType.thisType)), CurrentBlock())
@@ -367,12 +366,12 @@ extend Translator {
         } else {
             return false
         }
-        return IsOverflowOperator(funcDecl.identifier.Val(),
-            TranslatorAST.RequireFuncType(TranslateType(FunctionSignatureNode(funcDecl))))
+        return IsOverflowOperator(funcDecl.identifier.Val(), pool,
+            TranslatorAST.RequireFuncType(pool, TranslateType(FunctionSignatureNode(funcDecl))))
     }
 
-    internal func LocalDeclaredTypes(value: IrVal): ArrayList<Type> {
-        let types = GetOutDefDeclaredTypes(shell)
+    internal func LocalDeclaredTypes(value: IrVal): ArrayList<ChirTypeId> {
+        let types = DeclaredTypes(shell)
         let outer = types.size
         var expr = emit.DefExpr(value)
         while (expr != ARENA_INVALID_ID) {
@@ -384,15 +383,15 @@ extend Translator {
         }
         return types
     }
-    private func TransformThisType(rawThis: IrVal, expectedTy: Type, curLambda: IrVal): IrVal {
+    private func TransformThisType(rawThis: IrVal, expectedTy: ChirTypeId, curLambda: IrVal): IrVal {
         let rawThisTy = rawThis.ty
         if (rawThisTy == expectedTy) {
             return rawThis
         }
         let parentBlock = emit.body.ReadLink(emit.DefExpr(curLambda)).parent
-        if (let Some(refTy) <- (rawThisTy as RefType)) {
-            if (refTy.GetBaseType().IsStruct()) {
-                CJC_ASSERT(refTy.GetBaseType() == expectedTy)
+        if (IsRef(pool, rawThisTy)) {
+            if (IsStruct(pool, StripRef(pool, rawThisTy))) {
+                CJC_ASSERT(StripRef(pool, rawThisTy) == expectedTy)
                 let load = Load(expectedTy, rawThis, parentBlock)
                 emit.InsertBefore(emit.DefExpr(curLambda), emit.DefExpr(load))
                 return load
@@ -401,19 +400,9 @@ extend Translator {
         return emit.CastOrBox(rawThis, expectedTy, parentBlock, INVALID_LOCATION, before: emit.DefExpr(curLambda))
     }
 
-    private func GetExpectedFuncFromDef(def: CustomTypeDef, funcName: String, instFuncType: FuncType, isStatic: Bool,
-        replaceTable: HashMap<GenericType, Type>, funcInstTypeArgs: ArrayList<Type>,
-        checkAbstractMethod!: Bool = false): Option<Function> {
-        if (let Some(found) <- def.GetExpectedFunc(funcName, instFuncType, isStatic, replaceTable, funcInstTypeArgs,
-            builder, checkAbstractMethod)) {
-            return found
-        }
-        return None
-    }
-
-    internal func GetExactParentType(fuzzyParentType: Type, resolvedFunction: AstFuncDecl, funcType: FuncType,
-        funcInstTypeArgs: ArrayList<Type>, checkAbstractMethod: Bool): Option<Type> {
-        if (fuzzyParentType.IsNothing()) {
+    internal func GetExactParentType(fuzzyParentType: ChirTypeId, resolvedFunction: AstFuncDecl, funcType: ChirTypeId,
+        funcInstTypeArgs: ArrayList<ChirTypeId>, checkAbstractMethod: Bool): Option<ChirTypeId> {
+        if (IsNothing(pool, fuzzyParentType)) {
             return fuzzyParentType
         }
         let outerDecl = resolvedFunction.outerDecl.getOrThrow()
@@ -425,116 +414,45 @@ extend Translator {
             } else {
                 TranslateType(outerDecl)
             }
-            return parentTy.StripAllRefs()
+            return StripAllRefs(pool, parentTy)
         }
         let funcName = resolvedFunction.identifier.Val()
         let isStatic = resolvedFunction.TestAttr(AstAttribute.STATIC)
-        if (let Some(genericTy) <- (fuzzyParentType as GenericType)) {
-            for (upperBound in genericTy.GetUpperBounds()) {
-                let upperClassType = ((upperBound as RefType).getOrThrow().GetBaseType() as ClassType).getOrThrow()
-                if (let Some(exactParentType) <- GetExactParentType(upperClassType, resolvedFunction, funcType,
-                    funcInstTypeArgs, checkAbstractMethod)) {
-                    return exactParentType
-                }
-            }
-            return None
-        }
-        if (let Some(customTy) <- (fuzzyParentType as CustomType)) {
-            return GetExactParentType(customTy, funcName, funcType, isStatic, funcInstTypeArgs, checkAbstractMethod)
-        }
-        let classInstArgs = fuzzyParentType.GetTypeArgs()
-        let extendDefs = fuzzyParentType.GetExtends(builder)
-        CJC_ASSERT(!extendDefs.isEmpty())
-        let replaceTable = HashMap<GenericType, Type>()
-        for (extendDef in extendDefs) {
-            let classGenericArgs = extendDef.GetExtendedType().getOrThrow().GetTypeArgs()
-            CJC_ASSERT(classInstArgs.size == classGenericArgs.size)
-            var typeIdx: Int64 = 0
-            while (typeIdx < classInstArgs.size) {
-                if (let Some(genericTy) <- (classGenericArgs[typeIdx] as GenericType)) {
-                    if (!replaceTable.contains(genericTy)) {
-                        replaceTable[genericTy] = classInstArgs[typeIdx]
-                    }
-                }
-                typeIdx++
-            }
-            if (let Some(found) <- GetExpectedFuncFromDef(extendDef, funcName, funcType, isStatic, replaceTable,
-                funcInstTypeArgs, checkAbstractMethod: checkAbstractMethod)) {
-                if (found.GetWrappedRawMethod().isNone()) {
-                    return ReplaceRawGenericArgType(extendDef.GetExtendedType().getOrThrow(), replaceTable, builder)
-                }
-            }
-        }
-        for (extendDef in extendDefs) {
-            for (ty in extendDef.GetImplementedInterfaceTys()) {
-                if (let Some(customTy) <- (ty as CustomType)) {
-                    if (let Some(exactParentType) <- GetExactParentType(customTy, funcName, funcType, isStatic,
-                        funcInstTypeArgs, checkAbstractMethod)) {
-                        return exactParentType
-                    }
-                }
-            }
-        }
-        return None
+        return FindMethodReceiver(fuzzyParentType, funcName, funcType, isStatic, funcInstTypeArgs.toArray(),
+            checkAbstractMethod, HashSet<ChirTypeId>())
     }
 
-    internal func GetExactParentType(customTy: CustomType, funcName: String, funcType: FuncType, isStatic: Bool,
-        funcInstTypeArgs: ArrayList<Type>, checkAbstractMethod: Bool): Option<Type> {
-        let replaceTable = HashMap<GenericType, Type>()
-        let classInstArgs = customTy.GetTypeArgs()
-        let classGenericArgs = customTy.GetCustomTypeDef().GetGenericTypeParams()
-        if (!classGenericArgs.isEmpty()) {
-            CJC_ASSERT(classInstArgs.size == classGenericArgs.size)
+    private func FindMethodReceiver(ty: ChirTypeId, name: String, signature: ChirTypeId, isStatic: Bool,
+        args: Array<ChirTypeId>, checkAbstract: Bool, seen: HashSet<ChirTypeId>): Option<ChirTypeId> {
+        if (!seen.add(ty)) { return None }
+        if (IsCustom(pool, ty)) {
+            let owner = DefOf(pool, ty)
+            if (ArenaGetExpectedFunc(pool, owner, name, signature, isStatic, ArenaGetInstMap(pool, ty),
+                args, checkAbstract, pkg: arena).isSome()) { return ty }
         }
-        var classArgIdx: Int64 = 0
-        while (classArgIdx < classGenericArgs.size) {
-            replaceTable[classGenericArgs[classArgIdx]] = classInstArgs[classArgIdx]
-            classArgIdx++
-        }
-        if (GetExpectedFuncFromDef(customTy.GetCustomTypeDef(), funcName, funcType, isStatic, replaceTable,
-            funcInstTypeArgs, checkAbstractMethod: checkAbstractMethod).isSome()) {
-            return customTy
-        }
-        for (extendDef in customTy.GetCustomTypeDef().GetExtends()) {
-            let matchResult = TranslatorAST.CollectReplaceTableForExtendedType(extendDef.GetExtendedType().getOrThrow(), customTy,
-                replaceTable)
-            if (!matchResult) {
-                continue
-            }
-            if (GetExpectedFuncFromDef(extendDef, funcName, funcType, isStatic, replaceTable, funcInstTypeArgs,
-                checkAbstractMethod: checkAbstractMethod).isSome()) {
-                return ReplaceRawGenericArgType(extendDef.GetExtendedType().getOrThrow(), replaceTable, builder)
-            }
-        }
-        if (let Some(classTy) <- (customTy as ClassType)) {
-            if (let Some(superTy) <- classTy.GetClassDef().GetSuperClassTy()) {
-                let superClassTy = ReplaceRawGenericArgType(superTy, replaceTable, builder)
-                if (let Some(superCustomTy) <- (superClassTy as CustomType)) {
-                    if (let Some(exactParentType) <- GetExactParentType(superCustomTy, funcName, funcType, isStatic,
-                        funcInstTypeArgs, checkAbstractMethod)) {
-                        return exactParentType
-                    }
+        // Search the superclass and declared interfaces before interfaces
+        // introduced by applicable extensions.
+        let parents = if (IsGeneric(pool, ty)) { ArrayList<ChirTypeId>(ArenaParents(pool, ty)) }
+            else { ArenaOptParents(pool, ty) }
+        let hierarchy = ArenaTypeHierarchy(pool, pkg: arena)
+        for (ext in ArenaExtensions(pool, ty)) {
+            let definition = pool.ReadDefinition(ext)
+            // Sema has already resolved the call. Match the receiver structurally
+            // so an open type argument such as CPointer<T> keeps its binder.
+            let bindings = HashMap<ChirTypeId, ChirTypeId>()
+            let target = StripAllRefs(pool, definition.extendedType)
+            if (!ArenaOptBind(pool, target, pool.WithModal(ty, pool.ReadType(target).modal), bindings)) { continue }
+            parents.add(all: hierarchy.DirectParents(definition, bindings))
+            if (let Some(method) <- ArenaGetExpectedFunc(pool, ext, name, signature, isStatic, bindings,
+                args, checkAbstract, pkg: arena)) {
+                if (IsCustom(pool, ty) || arena.WrappedRawMethod(method).isNone()) {
+                    return ArenaOptSubstitute(pool, definition.extendedType, bindings)
                 }
             }
         }
-        for (ty in customTy.GetCustomTypeDef().GetImplementedInterfaceTys()) {
-            let superInterfaceTy = ReplaceRawGenericArgType(ty, replaceTable, builder)
-            if (let Some(superCustomTy) <- (superInterfaceTy as CustomType)) {
-                if (let Some(exactParentType) <- GetExactParentType(superCustomTy, funcName, funcType, isStatic,
-                    funcInstTypeArgs, checkAbstractMethod)) {
-                    return exactParentType
-                }
-            }
-        }
-        for (extendDef in customTy.GetCustomTypeDef().GetExtends()) {
-            for (ty in extendDef.GetImplementedInterfaceTys()) {
-                let superInterfaceTy = ReplaceRawGenericArgType(ty, replaceTable, builder)
-                if (let Some(superCustomTy) <- (superInterfaceTy as CustomType)) {
-                    if (let Some(exactParentType) <- GetExactParentType(superCustomTy, funcName, funcType, isStatic,
-                        funcInstTypeArgs, checkAbstractMethod)) {
-                        return exactParentType
-                    }
-                }
+        for (parent in parents) {
+            if (let Some(found) <- FindMethodReceiver(parent, name, signature, isStatic, args, checkAbstract, seen)) {
+                return found
             }
         }
         return None
@@ -549,7 +467,7 @@ extend Translator {
         let specialized = Specialization(expr, getter, None)
         let callee = specialized ?? GetSymbolTable(getter)
         if (getter.TestAttr(AstAttribute.STATIC) || propDecl.TestAttr(AstAttribute.STATIC)) {
-            let instTypeArgs = if (specialized.isSome()) { ArrayList<Type>() } else { TranslateMemberAccessInstArgs(expr) }
+            let instTypeArgs = if (specialized.isSome()) { ArrayList<ChirTypeId>() } else { TranslateMemberAccessInstArgs(expr) }
             let parentTy = TranslateMemberOwnerType(getter)
             return CreateApplyMaybeWithException(resultTy, callee,
                 Call(args: ArrayList<IrVal>(), instTypeArgs: instTypeArgs, thisType: parentTy))
@@ -580,15 +498,16 @@ extend Translator {
     }
 
     private func PropertyGetterNeedsAddress(callee: IrVal): Bool {
-        if (let Some(funcTy) <- (callee.ty as FuncType)) {
-            return funcTy.GetNumOfParams() > 0 && funcTy.GetParamType(0).IsRef()
+        if (IsFunc(pool, callee.ty)) {
+            let funcTy = callee.ty
+            return ParamTypesOf(pool, funcTy).size > 0 && IsRef(pool, pool.TypeArgument(funcTy, 0))
         }
         return false
     }
 
     internal func FuncParamTypes(expr: AstCallExpr, calleeDecl: AstFuncDecl,
-        thisType!: Option<Type> = None): ArrayList<Type> {
-        let out = ArrayList<Type>()
+        thisType!: Option<ChirTypeId> = None): ArrayList<ChirTypeId> {
+        let out = ArrayList<ChirTypeId>()
         let funcTy = TranslatorAST.CallBaseFuncTy(expr, calleeDecl)
         let genericParams = TranslateFuncGenericParams(calleeDecl)
         let replacements = TranslateFuncInstArgs(expr, calleeDecl)
@@ -599,8 +518,8 @@ extend Translator {
         return out
     }
 
-    internal func AddMemberOwnerGenericReplacements(calleeDecl: AstFuncDecl, thisType: Option<Type>,
-        genericParams: ArrayList<GenericType>, replacements: ArrayList<Type>): Unit {
+    internal func AddMemberOwnerGenericReplacements(calleeDecl: AstFuncDecl, thisType: Option<ChirTypeId>,
+        genericParams: ArrayList<ChirTypeId>, replacements: ArrayList<ChirTypeId>): Unit {
         let outer = match (calleeDecl.outerDecl) {
             case Some(value) => value
             case None => return
@@ -616,20 +535,17 @@ extend Translator {
             case Some(value2) => value2
             case None => return
         }
-        let receiverCustom = match (receiverTy.StripAllRefs() as CustomType) {
-            case Some(value3) => value3
-            case None => return
-        }
-        let receiverArgs = receiverCustom.GetGenericArgs()
+        let receiverCustom = StripAllRefs(pool, receiverTy)
+        if (!IsCustom(pool, receiverCustom)) { return }
+        let receiverArgs = TypeArgsOf(pool, receiverCustom)
         var idx: Int64 = 0
         while (idx < generic.typeParameters.size && idx < receiverArgs.size) {
             match (generic.typeParameters[idx].GetTy()) {
                 case Some(paramTy) =>
-                    match (TranslateType(paramTy) as GenericType) {
-                        case Some(genericTy) =>
-                            genericParams.add(genericTy)
-                            replacements.add(receiverArgs[idx])
-                        case None => ()
+                    let genericTy = TranslateType(paramTy)
+                    if (IsGeneric(pool, genericTy)) {
+                        genericParams.add(genericTy)
+                        replacements.add(receiverArgs[idx])
                     }
                 case None => ()
             }
@@ -648,20 +564,17 @@ extend Translator {
         let enumType = TranslateType(enumTy)
         let loc = TranslateLocation(constructor)
         let selectorTy = GetSelectorType(enumTy)
-        let selector = if (selectorTy.IsBoolean()) {
-            let createdConstant8139 = emit.CreateConstant(selectorTy, BoolLiteral(enumId != 0), CurrentBlock())
-            createdConstant8139
+        let selector = if (IsBoolean(pool, selectorTy)) {
+            emit.CreateBoolConstant(selectorTy, enumId != 0, CurrentBlock())
         } else {
-            let createdConstant8141 = emit.CreateConstant(selectorTy, IntLiteral(enumId), CurrentBlock())
-            createdConstant8141
+            emit.CreateIntConstant(selectorTy, enumId, CurrentBlock())
         }
         SetExpressionLocation(selector, loc)
-        let selectorValue = selector
         if (!enumDecl.hasArguments) {
-            return TypeCastOrBoxIfNeeded(selectorValue, enumType, loc)
+            return TypeCastOrBoxIfNeeded(selector, enumType, loc)
         }
         let args = ArrayList<IrVal>()
-        args.add(selectorValue)
+        args.add(selector)
         let tuple = emit.CreateTuple(enumType, args.toArray(), CurrentBlock())
         SetExpressionLocation(tuple, TranslateLocation(member))
         return tuple
@@ -682,9 +595,9 @@ extend Translator {
             throw IllegalStateException("faithful AST2CHIR member call has no base")
         }
         let resultTy = if (subst.isSome() && !ConstructorReturnsReceiver(calleeDecl)) { TranslateType(expr) } else { calleeInfo.instRetTy }
-        var thisType: Option<Type> = Some(calleeInfo.thisType)
+        var thisType: Option<ChirTypeId> = Some(calleeInfo.thisType)
         var thisObj: Option<IrVal> = None
-        var expectedThisObjTy: Option<Type> = None
+        var expectedThisObjTy: Option<ChirTypeId> = None
         if (!calleeDecl.TestAttr(AstAttribute.STATIC)) {
             let rawObj = TranslateThisObjectForNonStaticMemberFuncCall(expr,
                 calleeDecl.TestAttr(AstAttribute.MUT))
@@ -716,14 +629,12 @@ extend Translator {
                 let parentTy = thisType ?? TranslateMemberOwnerType(calleeDecl)
                 let topLevelFunc = CurrentFunction()
                 let rtti = if (TranslatorAST.RequireExpr(expr.baseFunc, "member call base").astKind == ASTKind.REF_EXPR &&
-                    !topLevelFunc.TestAttr(Attribute.STATIC)) {
-                    let createdGetRTTI8206 = emit.CreateGetRTTI(builder.context.GetUnitTy(),
+                    !HasFunctionAttr(types.ReadFunction(topLevelFunc), Attribute.STATIC)) {
+                    emit.CreateGetRTTI(pool.GetUnitTy(),
                         GetCurrentThisObject(), CurrentBlock())
-                    createdGetRTTI8206
                 } else {
-                    let createdGetRTTIStatic8209 = emit.CreateGetRTTIStatic(builder.context.GetUnitTy(),
-                        parentTy.StripAllRefs(), CurrentBlock())
-                    createdGetRTTIStatic8209
+                    emit.CreateGetRTTIStatic(pool.GetUnitTy(),
+                        StripAllRefs(pool, parentTy), CurrentBlock())
                 }
                 // C++ TranslateCallExpr.cpp:910-911 delegates overflow-name selection to GenerateInvokeCallContext.
                 let invokeCtx = GenerateInvokeCallContext(calleeInfo, rtti, argValues,
@@ -750,7 +661,7 @@ extend Translator {
             argValues.add(obj, at: 0)
         }
         let specialized = Specialization(expr, calleeDecl)
-        let instTypeArgs = if (specialized.isSome()) { ArrayList<Type>() } else { calleeInfo.instantiatedTypeArgs }
+        let instTypeArgs = if (specialized.isSome()) { ArrayList<ChirTypeId>() } else { calleeInfo.instantiatedTypeArgs }
         let callee = specialized ?? GetSymbolTable(calleeInfo.originalFuncDecl)
         return CreateAndAppendApplyCallFromCallExpr(resultTy, callee, Call(args: argValues,
             instTypeArgs: instTypeArgs, thisType: Some(calleeInfo.thisType)), expr)
@@ -758,16 +669,15 @@ extend Translator {
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/Translator.cpp:204-215.
     internal func CreateGetElementRefWithPath(loc: DebugLocation, lhsBase: IrVal, path: ArrayList<String>,
-        block: BlockId, customType: CustomType): IrVal {
-        let (memberType, isReadOnly) = GetInstMemberTypeByNameCheckingReadOnly(customType, path, builder)
-        let memberRefType = builder.context.GetRefTy(memberType)
+        block: BlockId, customType: ChirTypeId): IrVal {
+        let (memberType, isReadOnly) = ArenaGetInstMemberTypeByNameCheckingReadOnly(pool, customType, path)
+        let memberRefType = pool.GetRefTy(memberType)
         let getMemberRef = emit.CreateGetElementByName(memberRefType, lhsBase, path.toArray(), block)
         SetExpressionLocation(getMemberRef, loc)
-        let result = getMemberRef
         if (((emit.body.ValueAttributes(lhsBase.id)[0] & ArenaAttr(Attribute.READONLY)) != 0) || isReadOnly) {
-            AppendAttrs(result.id, ArenaAttr(Attribute.READONLY), 0)
+            AppendAttrs(getMemberRef.id, ArenaAttr(Attribute.READONLY), 0)
         }
-        return result
+        return getMemberRef
     }
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateCallExpr.cpp:221-294.
@@ -793,12 +703,12 @@ extend Translator {
                     if (!thisObjValueInfo.path.isEmpty()) {
                         let base = thisObj.getOrThrow()
                         let baseType = base.ty
-                        let lhsCustomType = (baseType.StripAllRefs() as CustomType).getOrThrow()
-                        if (baseType.IsRef()) {
+                        let lhsCustomType = StripAllRefs(pool, baseType)
+                        if (IsRef(pool, baseType)) {
                             thisObj = Some(CreateGetElementRefWithPath(loc, base, thisObjValueInfo.path,
                                 CurrentBlock(), lhsCustomType))
                         } else {
-                            let memberType = GetInstMemberTypeByName(lhsCustomType, thisObjValueInfo.path, builder)
+                            let memberType = ArenaGetInstMemberTypeByName(pool, lhsCustomType, thisObjValueInfo.path)
                             let getMember = emit.CreateFieldByName(memberType, base, thisObjValueInfo.path.toArray(),
                                 CurrentBlock())
                             SetExpressionLocation(getMember, loc)
@@ -809,15 +719,9 @@ extend Translator {
                 if (thisObj.isNone()) {
                     let baseAstType = RequireAstTy(baseExpr)
                     if (baseAstType.IsUnit()) {
-                        let createdConstant8410 = emit.CreateConstant(builder.context.GetUnitTy(), UnitLiteral(),
-                            CurrentBlock())
-
-                        thisObj = Some(createdConstant8410)
+                        thisObj = Some(emit.CreateUnitConstant(pool.GetUnitTy(), CurrentBlock()))
                     } else if (baseAstType.IsNothing()) {
-                        let createdConstant8413 = emit.CreateConstant(builder.context.GetNothingType(),
-                            NullLiteral(), CurrentBlock())
-
-                        thisObj = Some(createdConstant8413)
+                        thisObj = Some(emit.CreateNullConstant(pool.GetNothingTy(), CurrentBlock()))
                     } else {
                         CJC_ABORT()
                     }
@@ -830,27 +734,27 @@ extend Translator {
 
         var result = thisObj.getOrThrow()
         let thisObjType = result.ty
-        CJC_ASSERT(thisObjType.IsReferenceTypeWithRefDims(CLASS_REF_DIM) ||
-            thisObjType.IsReferenceTypeWithRefDims(1) ||
-            thisObjType.IsValueOrGenericTypeWithRefDims(1) ||
-            thisObjType.IsValueOrGenericTypeWithRefDims(0))
+        CJC_ASSERT(IsReferenceTypeWithRefDims(pool, thisObjType, CLASS_REF_DIM) ||
+            IsReferenceTypeWithRefDims(pool, thisObjType, 1) ||
+            IsValueOrGenericTypeWithRefDims(pool, thisObjType, 1) ||
+            IsValueOrGenericTypeWithRefDims(pool, thisObjType, 0))
         if (!needsMutableThis) {
-            if (thisObjType.IsReferenceTypeWithRefDims(CLASS_REF_DIM) ||
-                thisObjType.IsValueOrGenericTypeWithRefDims(1)) {
-                let pureThisObjType = thisObjType.StripAllRefs()
+            if (IsReferenceTypeWithRefDims(pool, thisObjType, CLASS_REF_DIM) ||
+                IsValueOrGenericTypeWithRefDims(pool, thisObjType, 1)) {
+                let pureThisObjType = StripAllRefs(pool, thisObjType)
                 var targetType = pureThisObjType
-                if (pureThisObjType.IsReferenceType()) {
-                    targetType = builder.context.GetRefTy(pureThisObjType)
+                if (IsReferenceType(pool, pureThisObjType)) {
+                    targetType = pool.GetRefTy(pureThisObjType)
                 }
                 let load = Load(targetType, result, CurrentBlock())
                 SetExpressionLocation(load, loc)
                 result = load
             }
         } else {
-            CJC_ASSERT(!thisObjType.IsValueOrGenericTypeWithRefDims(0))
-            if (thisObjType.IsReferenceTypeWithRefDims(CLASS_REF_DIM)) {
-                let pureThisObjType = thisObjType.StripAllRefs()
-                let targetType = builder.context.GetRefTy(pureThisObjType)
+            CJC_ASSERT(!IsValueOrGenericTypeWithRefDims(pool, thisObjType, 0))
+            if (IsReferenceTypeWithRefDims(pool, thisObjType, CLASS_REF_DIM)) {
+                let pureThisObjType = StripAllRefs(pool, thisObjType)
+                let targetType = pool.GetRefTy(pureThisObjType)
                 let load = Load(targetType, result, CurrentBlock())
                 SetExpressionLocation(load, loc)
                 result = load
@@ -861,33 +765,31 @@ extend Translator {
 
     private func NormalizeThisObjectForNonStaticMemberFuncCall(rawThisObj: IrVal, needsMutableThis: Bool): IrVal {
         let rawThisObjTy = rawThisObj.ty
-        if (!(rawThisObjTy.IsReferenceTypeWithRefDims(CLASS_REF_DIM) ||
-            rawThisObjTy.IsReferenceTypeWithRefDims(1) ||
-            rawThisObjTy.IsValueOrGenericTypeWithRefDims(1) ||
-            rawThisObjTy.IsValueOrGenericTypeWithRefDims(0))) {
-            throw IllegalStateException("faithful AST2CHIR unsupported this object type: ${rawThisObjTy.ToString()}")
+        if (!(IsReferenceTypeWithRefDims(pool, rawThisObjTy, CLASS_REF_DIM) ||
+            IsReferenceTypeWithRefDims(pool, rawThisObjTy, 1) ||
+            IsValueOrGenericTypeWithRefDims(pool, rawThisObjTy, 1) ||
+            IsValueOrGenericTypeWithRefDims(pool, rawThisObjTy, 0))) {
+            throw IllegalStateException("faithful AST2CHIR unsupported this object type: ${ArenaTypeName(pool, rawThisObjTy)}")
         }
         var thisObj = rawThisObj
         if (!needsMutableThis) {
-            if (rawThisObjTy.IsReferenceTypeWithRefDims(CLASS_REF_DIM) ||
-                rawThisObjTy.IsValueOrGenericTypeWithRefDims(1)) {
-                let pureThisObjTy = rawThisObjTy.StripAllRefs()
+            if (IsReferenceTypeWithRefDims(pool, rawThisObjTy, CLASS_REF_DIM) ||
+                IsValueOrGenericTypeWithRefDims(pool, rawThisObjTy, 1)) {
+                let pureThisObjTy = StripAllRefs(pool, rawThisObjTy)
                 var targetTy = pureThisObjTy
-                if (pureThisObjTy.IsReferenceType()) {
-                    targetTy = builder.context.GetRefTy(pureThisObjTy)
+                if (IsReferenceType(pool, pureThisObjTy)) {
+                    targetTy = pool.GetRefTy(pureThisObjTy)
                 }
-                let createdLoad8474 = Load(targetTy, rawThisObj, CurrentBlock())
-                thisObj = createdLoad8474
+                thisObj = Load(targetTy, rawThisObj, CurrentBlock())
             }
         } else {
-            if (rawThisObjTy.IsValueOrGenericTypeWithRefDims(0)) {
-                throw IllegalStateException("faithful AST2CHIR mutable this object is not a reference: ${rawThisObjTy.ToString()}")
+            if (IsValueOrGenericTypeWithRefDims(pool, rawThisObjTy, 0)) {
+                throw IllegalStateException("faithful AST2CHIR mutable this object is not a reference: ${ArenaTypeName(pool, rawThisObjTy)}")
             }
-            if (rawThisObjTy.IsReferenceTypeWithRefDims(CLASS_REF_DIM)) {
-                let pureThisObjTy = rawThisObjTy.StripAllRefs()
-                let targetTy = builder.context.GetRefTy(pureThisObjTy)
-                let createdLoad8483 = Load(targetTy, rawThisObj, CurrentBlock())
-                thisObj = createdLoad8483
+            if (IsReferenceTypeWithRefDims(pool, rawThisObjTy, CLASS_REF_DIM)) {
+                let pureThisObjTy = StripAllRefs(pool, rawThisObjTy)
+                let targetTy = pool.GetRefTy(pureThisObjTy)
+                thisObj = Load(targetTy, rawThisObj, CurrentBlock())
             }
         }
         return thisObj
@@ -897,16 +799,16 @@ extend Translator {
     internal func GetCurrentThisObject(resolved: AstFuncDecl): IrVal {
         let currentFunction = CurrentFunction()
         let thisVariable = GetCurrentThisObject()
-        let isThisRef = currentFunction.IsConstructor() || currentFunction.TestAttr(Attribute.MUT) ||
-            currentFunction.GetFuncKind() == FuncKind.SETTER
+        let isThisRef = IsConstructorRow(types.ReadFunction(currentFunction)) || HasFunctionAttr(types.ReadFunction(currentFunction), Attribute.MUT) ||
+            types.ReadFunction(currentFunction).kind == UInt8(FuncKindIndex(FuncKind.SETTER))
         let needThisRef = resolved.TestAttr(AstAttribute.MUT) ||
             resolved.TestAttr(AstAttribute.CONSTRUCTOR) || resolved.isSetter
-        if (IsStructOrExtendMethod(currentFunction) && isThisRef && !needThisRef) {
+        if (IsStructMethod(currentFunction) && isThisRef && !needThisRef) {
             let objectType = thisVariable.ty
-            CJC_ASSERT(objectType.IsRef())
-            let objectBaseType = (objectType as RefType).getOrThrow().GetBaseType()
-            CJC_ASSERT(!objectBaseType.IsRef())
-            CJC_ASSERT(objectBaseType.IsStruct())
+            CJC_ASSERT(IsRef(pool, objectType))
+            let objectBaseType = StripRef(pool, objectType)
+            CJC_ASSERT(!IsRef(pool, objectBaseType))
+            CJC_ASSERT(IsStruct(pool, objectBaseType))
             return Load(objectBaseType, thisVariable, CurrentBlock())
         }
         return thisVariable
@@ -914,18 +816,18 @@ extend Translator {
 
     internal func GetCurrentThisObject(): IrVal {
         let fn = CurrentFunction()
-        if (ConstructorReturnsReceiver(fn)) {
-            let receiver = Load(fn.GetReturnType().getOrThrow(),
+        if (ReturnsReceiver(types.ReadFunction(fn))) {
+            let receiver = Load(ReturnTypeOf(pool, types.ReadFunction(fn).signature),
                 GroupReturn(emit.body.RootGroup()).getOrThrow(), CurrentBlock())
             return receiver
         }
-        if (fn.GetNumOfParams() > 0) {
+        if (Int64(types.ReadFunction(fn).defaultHelpers.len) > 0) {
             return RootParam(0)
         }
         throw IllegalStateException("faithful AST2CHIR member access requires current this object")
     }
 
-    private func TranslateMemberOwnerType(funcDecl: AstFuncDecl): Type {
+    private func TranslateMemberOwnerType(funcDecl: AstFuncDecl): ChirTypeId {
         let outer = funcDecl.outerDecl ??
             throw IllegalStateException("faithful AST2CHIR member function has no owner decl")
         return TranslateType(outer)

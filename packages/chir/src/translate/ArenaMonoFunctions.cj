@@ -77,18 +77,18 @@ class ArenaMonoFunctions {
     // Aliases of a specialization share a symbol and must agree on whether to emit it.
     let useGenericSymbol: HashSet<String>
     private let aliases: HashMap<MonoKey, MonoItem>
-    private let shells: HashMap<MonoKey, Function>
-    private let byId: HashMap<FuncId, Function>
+    private let shells: HashMap<MonoKey, FuncId>
+    private let arena: ChirArenaPackage
 
-    init(catalog: MonoCatalog, manager: TypeManager, options!: GlobalOptions = GlobalOptions()) {
+    init(arena: ChirArenaPackage, catalog: MonoCatalog, manager: TypeManager, options!: GlobalOptions = GlobalOptions()) {
         this.options = options
         policy = InstantiationPolicy(options)
         this.catalog = catalog
         useGenericSymbol = HashSet<String>()
         aliases = catalog.BuildFunctionAliases()
         this.manager = manager
-        shells = HashMap<MonoKey, Function>()
-        byId = HashMap<FuncId, Function>()
+        shells = HashMap<MonoKey, FuncId>()
+        this.arena = arena
     }
 
     // Registration finishes before the body workers start. Substitution may intern
@@ -100,7 +100,7 @@ class ArenaMonoFunctions {
         useGenericSymbol = registry.useGenericSymbol
         aliases = registry.aliases
         shells = registry.shells
-        byId = registry.byId
+        arena = registry.arena
         manager = registry.manager.ForkForBodyLight(slot)
     }
 
@@ -120,15 +120,15 @@ class ArenaMonoFunctions {
 
     // Imported const wrappers eligible for inlining can escape into runtime code.
     // Only initializers and evaluation-only imports may call a temporary instance.
-    func CanUseInstance(item: MonoItem, caller: Option<Function>): Bool {
+    func CanUseInstance(item: MonoItem, caller: Option<FuncId>): Bool {
         if (useGenericSymbol.isEmpty() || !useGenericSymbol.contains(item.mangledName)) { return true }
-        let fn = caller ?? return false
-        return item.isConst && fn.TestAttr(Attribute.CONST) &&
-            (fn.TestAttr(Attribute.INITIALIZER) ||
-            (fn.TestAttr(Attribute.IMPORTED) && fn.TestAttr(Attribute.NO_INLINE)))
+        let fn = arena.typeArena.ReadFunction(caller ?? return false)
+        return item.isConst && ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.CONST) &&
+            (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.INITIALIZER) ||
+            (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.IMPORTED) && ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.NO_INLINE)))
     }
 
-    func DefaultHelper(host: MonoItem, helper: Decl, caller: Function): Option<MonoItem> {
+    func DefaultHelper(host: MonoItem, helper: Decl, caller: FuncId): Option<MonoItem> {
         let item = catalog.DefaultHelper(host, helper) ?? return None
         return if (CanUseInstance(item, caller)) { item } else { None }
     }
@@ -156,23 +156,22 @@ class ArenaMonoFunctions {
             if (body.paramLists.isEmpty()) { continue }
             let params = body.paramLists[0].params
             let fn = Shell(item)
-            let offset = fn.GetNumOfParams() - params.size
+            let offset = Int64(arena.typeArena.ReadFunction(fn).defaultHelpers.len) - params.size
             for (i in 0..params.size) {
                 let helper = params[i].desugarDecl ?? continue
                 if (let Some(defaultFn) <- DefaultHelper(item, helper, fn)) {
-                    Shell(defaultFn).SetParamDftValHostParam(fn.GetParam(i + offset))
+                    LinkDefaultHelper(arena, fn, UInt32(i + offset), Shell(defaultFn))
                 }
             }
         }
     }
 
-    func Register(item: MonoItem, fn: Function): Unit {
+    func Register(item: MonoItem, fn: FuncId): Unit {
         let key = MonoKey(item.genericDecl, item.subst)
         if (shells.contains(key)) { throw IllegalStateException("duplicate catalog function key for " + item.mangledName) }
         shells[key] = fn
     }
-    func Bind(id: FuncId, fn: Function): Unit { byId[id] = fn }
-    func Shell(item: MonoItem): Function {
+    func Shell(item: MonoItem): FuncId {
         let canonical = aliases.get(MonoKey(item.genericDecl, item.subst, snapshot: false)) ?? item
         return shells[MonoKey(canonical.genericDecl, canonical.subst, snapshot: false)]
     }
@@ -234,8 +233,8 @@ class ArenaMonoFunctions {
         return if (required) { Some(mapping) } else { None }
     }
 
-    func Find(decl: Decl, mapping: TypeSubst, caller!: Option<Function> = None,
-        requireCatalogEntry!: Bool = false): Option<Function> {
+    func Find(decl: Decl, mapping: TypeSubst, caller!: Option<FuncId> = None,
+        requireCatalogEntry!: Bool = false): Option<FuncId> {
         if (let Some(item) <- FindItem(decl, mapping)) {
             if (!CanUseInstance(item, caller)) { return None }
             return Shell(item)

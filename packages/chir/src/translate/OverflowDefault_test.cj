@@ -17,12 +17,13 @@ import cjcj::ast.Ty as AstTy
 import cjcj::ast.TypeKind as AstTypeKind
 
 // Exercise the native expression translator with real, registered declaration IDs.
-func TestInitializerTranslator(builder: CHIRBuilder, chirTy: CHIRType, symbols: FaithfulAST2CHIRNodeMap,
-    fn: Function, types: ChirTypeArena): (Translator, ArenaBodyBuilder, BlockId) {
-    let body = ChirFuncArena(types, functionId: types.ImportFunctionDecl(fn))
-    let emit = ArenaBodyBuilder(body, types, ArenaLocalInternPool(types), builder.context)
-    let translator = Translator(builder, chirTy, symbols, emit, fn, GlobalOptions(), ElementList(), ElementList(),
-        None, None, None, None, ArenaFunctionValues(false), None, None)
+func TestInitializerTranslator(arena: ChirArenaPackage, chirTy: ArenaCHIRType, symbols: FaithfulAST2CHIRNodeMap,
+    fn: FuncId): (Translator, ArenaBodyBuilder, BlockId) {
+    let types = arena.typeArena
+    let body = ChirFuncArena(types, functionId: fn)
+    let emit = ArenaBodyBuilder(body, types, ArenaLocalInternPool(types))
+    let translator = Translator(arena, chirTy.Fork(emit.pool), symbols, emit, fn, GlobalOptions(),
+        ElementList(), ElementList(), None, None, None, None, ArenaFunctionValues(false), None, None)
     let entry = translator.BeginInitializer()
     return (translator, emit, entry)
 }
@@ -79,19 +80,20 @@ public class OverflowDefaultTest {
         let int64 = context.GetInt64Ty()
         let decl = OverflowDecl(name, isStatic)
         let table = FaithfulAST2CHIRNodeMap()
-        table.Set(decl, method)
         let types = ChirTypeArena()
-        types.ImportFunctionDecl(method)
-        let (translator, emit, block) = TestInitializerTranslator(builder, CHIRType(builder, CHIRTypeCache()),
-            table, fn, types)
+        table.Set(decl, ArenaDeclRef.Func(types.ImportFunctionDecl(method)))
+        let (translator, emit, block) = TestInitializerTranslator(ChirArenaPackage(types), ArenaCHIRType(types),
+            table, types.ImportFunctionDecl(fn))
         var thisObj: Option<IrVal> = None
-        if (!isStatic) { thisObj = emit.CreateConstant(int64, IntLiteral(1), block) }
+        if (!isStatic) { thisObj = emit.CreateIntConstant(types.GetInt64Ty(), 1, block) }
         let params = if (isStatic) {
             ArrayList<Type>([int64])
         } else {
             ArrayList<Type>([classTy, int64])
         }
-        let info = FaithfulInstCalleeInfo(classTy, classTy, params, int64, ArrayList<Type>(), true, decl)
+        let owner = types.ImportType(classTy)
+        let info = FaithfulInstCalleeInfo(owner, owner, ArrayList<ChirTypeId>(params.toArray().map(types.ImportType)),
+            types.GetInt64Ty(), ArrayList<ChirTypeId>(), true, decl)
         let lambda = translator.WrapMemberMethodByLambda(decl, info, thisObj)
         let entry = emit.body.ReadGroup(emit.body.LambdaGroup(emit.DefExpr(lambda))).entry
         var expr = emit.body.ReadBlock(entry).firstExpr
@@ -115,18 +117,19 @@ public class OverflowDefaultTest {
         let int64 = context.GetInt64Ty()
         let decl = OverflowDecl("+", isStatic)
         let table = FaithfulAST2CHIRNodeMap()
-        table.Set(decl, method)
         let types = ChirTypeArena()
-        types.ImportFunctionDecl(method)
-        let (translator, emit, block) = TestInitializerTranslator(builder, CHIRType(builder, CHIRTypeCache()),
-            table, fn, types)
-        let caller = emit.CreateConstant(int64, IntLiteral(1), block)
+        table.Set(decl, ArenaDeclRef.Func(types.ImportFunctionDecl(method)))
+        let (translator, emit, block) = TestInitializerTranslator(ChirArenaPackage(types), ArenaCHIRType(types),
+            table, types.ImportFunctionDecl(fn))
+        let caller = emit.CreateIntConstant(types.GetInt64Ty(), 1, block)
         let params = if (isStatic) {
             ArrayList<Type>([int64])
         } else {
             ArrayList<Type>([classTy, int64])
         }
-        let info = FaithfulInstCalleeInfo(classTy, classTy, params, int64, ArrayList<Type>(), true, decl)
+        let owner = types.ImportType(classTy)
+        let info = FaithfulInstCalleeInfo(owner, owner, ArrayList<ChirTypeId>(params.toArray().map(types.ImportType)),
+            types.GetInt64Ty(), ArrayList<ChirTypeId>(), true, decl)
         let call = translator.GenerateInvokeCallContext(info, caller, ArrayList<IrVal>(), strategy: strategy)
         return OverflowStrategyIndex(call.overflow)
     }
@@ -165,8 +168,10 @@ public class OverflowDefaultTest {
 @Test
 class BackportInitializerTest {
     private func fieldInitializerReturnsItsActualType(cached: Bool): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
+        let fixture = ArenaASTFixture()
+        let driver = fixture.Lowerer()
+        let arena = driver.BuildArenaPackage(fixture.ast)
+        let types = arena.typeArena
         let owner = AstClassDecl()
         owner.identifier = SrcIdentifier("Owner")
         owner.EnableAttr(AstAttribute.SPECIFIC)
@@ -178,28 +183,27 @@ class BackportInitializerTest {
         let sourceType = AstPrimitiveTy(AstTypeKind.TYPE_INT64)
         field.SetTy(sourceType)
         field.initializer = Some(CreateLitConstExpr(LitConstKind.INTEGER, "42", sourceType))
-        let def = builder.CreateClassDef("cjmp", "Owner")
-        let receiverType = context.GetClassTy(def, ArrayList<Type>())
-        def.SetType(receiverType)
-        let chirTypes = CHIRType(builder, CHIRTypeCache())
-        chirTypes.SetGlobalNominalCache(owner, def)
-        let deserialized = HashMap<String, Value>()
+        var row = DefSlot()
+        row.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_CLASS))
+        let def = types.ReserveDefinition(row)
+        let receiverType = types.GetRefTy(types.GetClassTy(def, []))
+        driver.chirType.SetGlobalNominalCache(owner, def)
         if (cached) {
-            let staleType = context.GetFuncTy(ArrayList<Type>([receiverType]), context.GetBoolTy())
-            let stale = builder.CreateFunction(staleType, "_CNvalue$varInit")
-            let _ = builder.CreateParameter(receiverType, DebugLocation(), stale)
-            deserialized[GLOBAL_VALUE_PREFIX + "_CNvalue$varInit"] = stale
+            let signature = types.GetFuncTy([receiverType], types.GetBoolTy())
+            let stale = driver.DeclareFunction(signature, "_CNvalue$varInit")
+            driver.SetParameters(stale, [WireParameter(receiverType, types.InternString("%0"),
+                types.InternString("this"), 0)])
+            driver.deserializedFuncs[GLOBAL_VALUE_PREFIX + "_CNvalue$varInit"] = stale
         }
-        let translator = NominalDeclTranslator(builder, chirTypes, FaithfulAST2CHIRNodeMap(), deserializedVals: deserialized)
+        let translator = driver.CreateNominalTranslator()
         let result = translator.TranslateVarInit(field).getOrThrow()
-        @Expect(result.GetReturnType().getOrThrow() == context.GetInt64Ty(), true)
-        let types = ChirTypeArena()
-        let (bodyTranslator, emit, _) = TestInitializerTranslator(builder, chirTypes, FaithfulAST2CHIRNodeMap(), result, types)
+        @Expect(ReturnTypeOf(types, types.ReadFunction(result).signature), types.GetInt64Ty())
+        let (bodyTranslator, emit, _) = TestInitializerTranslator(arena, driver.chirType, driver.globalCache, result)
         bodyTranslator.LowerMemberInitializer(field)
         bodyTranslator.FinishInitializer()
         emit.body.PatchProvisionalIds(emit.pool.CommitTo(types))
         let slot = emit.body.ReadGroup(emit.body.RootGroup()).returnValue
-        @Expect(emit.body.ReadValue(slot).typeId, types.ImportType(context.GetRefTy(context.GetInt64Ty())))
+        @Expect(emit.body.ReadValue(slot).typeId, types.GetRefTy(types.GetInt64Ty()))
     }
 
     @TestCase

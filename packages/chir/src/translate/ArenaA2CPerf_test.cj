@@ -93,14 +93,9 @@ class ArenaA2CPerfTest {
 
     @TestCase
     func faithfulNodeMapMangledNameLookupPreservesFirstInsertPrecedence(): Unit {
-        let ctx = CHIRContext()
-        let builder = CHIRBuilder(ctx)
-        let _ = builder.CreatePackage("s2_nodemap")
-        let fnTy = ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy())
-        let val1 = builder.CreateFunction(fnTy, "first")
-        let val2 = builder.CreateFunction(fnTy, "second")
-        let valChild = builder.CreateFunction(fnTy, "child_fn")
-        let valVar = builder.CreateGlobalVar(ctx.GetRefTy(ctx.GetInt64Ty()), "same_name_var")
+        let val1 = 0u32
+        let val2 = 1u32
+        let valChild = 2u32
 
         let root = FaithfulAST2CHIRNodeMap()
         let mangled = "_CN4test3fooEv"
@@ -108,7 +103,8 @@ class ArenaA2CPerfTest {
         let varDecl = AstVarDecl()
         varDecl.identifier = SrcIdentifier("foo")
         varDecl.mangledName = mangled
-        root.Set(varDecl, valVar)
+        root.Set(varDecl, ArenaDeclRef.Global(0))
+        @Expect(root.Get(varDecl).GlobalIdOf().getOrThrow(), 0u32)
 
         let fnA1 = CreateFuncDecl("foo", None, None)
         fnA1.mangledName = mangled
@@ -117,25 +113,25 @@ class ArenaA2CPerfTest {
         let fnQuery = CreateFuncDecl("foo", None, None)
         fnQuery.mangledName = mangled
 
-        root.Set(fnA1, val1)
-        root.Set(fnA2, val2)
+        root.Set(fnA1, ArenaDeclRef.Func(val1))
+        root.Set(fnA2, ArenaDeclRef.Func(val2))
 
         // Direct hit still returns each decl's own value.
-        @Expect(refEq(root.Get(fnA1), val1), true)
-        @Expect(refEq(root.Get(fnA2), val2), true)
+        @Expect(root.Get(fnA1).FunctionId().getOrThrow(), val1)
+        @Expect(root.Get(fnA2).FunctionId().getOrThrow(), val2)
         // Uncollected decl with matching mangledName resolves to first-inserted FuncDecl.
-        @Expect(refEq(root.Get(fnQuery), val1), true)
+        @Expect(root.Get(fnQuery).FunctionId().getOrThrow(), val1)
 
         // Child scope inherits parent mangled-name fallback and shadows with its own first insert.
         let child = FaithfulAST2CHIRNodeMap(parent: Some(root))
-        @Expect(refEq(child.Get(fnQuery), val1), true)
+        @Expect(child.Get(fnQuery).FunctionId().getOrThrow(), val1)
 
         let childDecl = CreateFuncDecl("bar", None, None)
         childDecl.mangledName = "_CN4test3barEv"
         let childQuery = CreateFuncDecl("bar", None, None)
         childQuery.mangledName = "_CN4test3barEv"
-        child.Set(childDecl, valChild)
-        @Expect(refEq(child.Get(childQuery), valChild), true)
+        child.Set(childDecl, ArenaDeclRef.Func(valChild))
+        @Expect(child.Get(childQuery).FunctionId().getOrThrow(), valChild)
     }
 
     @TestCase

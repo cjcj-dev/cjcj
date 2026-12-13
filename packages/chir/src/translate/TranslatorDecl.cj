@@ -38,18 +38,21 @@ extend Translator {
     internal func CreateRoot(): GroupId {
         let group = emit.CreateBlockGroup()
         emit.body.SetRootGroup(group)
-        for (i in 0..shell.GetNumOfParams()) {
-            let param = shell.GetParam(i)
-            let value = emit.CreateParameter(param.GetType().getOrThrow(), GetDebugLocation(param), group)
+        let params = arena.wireMetadata.declarationParams.get(shell) ?? Array<WireParameter>()
+        let defaults = types.ReadFunction(shell).defaultHelpers
+        for (param in params) {
+            let value = emit.CreateParameter(param.typeId, types.DecodeFunctionLocation(param.loc), group)
             state.rootParams.add(value)
-            CopySymbolMetadata(value.id, param)
+            CopySymbolMetadata(value.id, param.name, param.sourceName, param.attrBits, param.attrHigh,
+                param.loc, param.annotations)
         }
-        for (i in 0..state.rootParams.size) {
-            if (let Some(helper) <- shell.GetParam(i).paramDftValFunc) {
-                emit.body.SetParameterDefaultValue(state.rootParams[i].id, External(helper).id)
+        for (i in 0..defaults.len) {
+            let helper = types.DeclarationIdAt(defaults, i)
+            if (helper != ARENA_INVALID_ID) {
+                emit.body.SetParameterDefaultValue(state.rootParams[Int64(i)].id, External(helper).id)
             }
         }
-        emit.inConstFunc = shell.TestAttr(Attribute.CONST)
+        emit.inConstFunc = HasFunctionAttr(types.ReadFunction(shell), Attribute.CONST)
         return group
     }
 
@@ -61,8 +64,8 @@ extend Translator {
         currentBlock = entry
         currentFunc = shell
         if (unitSlot) {
-            let unit = builder.context.GetUnitTy()
-            SetGroupReturn(group, emit.CreateAllocate(builder.context.GetRefTy(unit), unit, entry))
+            let unit = pool.GetUnitTy()
+            SetGroupReturn(group, emit.CreateAllocate(pool.GetRefTy(unit), unit, entry))
         }
         return entry
     }
@@ -86,22 +89,22 @@ extend Translator {
         }
     }
 
-    func LowerAnnotationTarget(global: GlobalVar, expr: AstExpr): Unit {
+    func LowerAnnotationTarget(global: GlobalId, expr: AstExpr): Unit {
         let value = TranslateASTNode(expr, this).getOrThrow()
-        SetExpressionLocation(emit.CreateStore(value, External(global), CurrentBlock()), global.GetDebugLocation())
+        SetExpressionLocation(emit.CreateStore(value, External(ArenaDeclRef.Global(global)), CurrentBlock()), arena.GlobalLocation(global))
     }
 
-    func GuardPackageInitializer(flag: GlobalVar): Unit {
-        let boolTy = builder.context.GetBoolTy()
+    func GuardPackageInitializer(flag: GlobalId): Unit {
+        let boolTy = pool.GetBoolTy()
         let entry = CurrentBlock()
         let done = CreateBlock()
         let run = CreateBlock()
-        let global = External(flag)
+        let global = External(ArenaDeclRef.Global(flag))
         emit.CreateBranch(Load(boolTy, global, entry), done, run, entry)
         emit.CreateExit(None, done)
         currentBlock = run
         MarkInitializerBlock()
-        emit.CreateStore(emit.CreateConstant(boolTy, BoolLiteral(true), run), global, run)
+        emit.CreateStore(emit.CreateBoolConstant(boolTy, true, run), global, run)
     }
 
     func MarkInitializerBlock(): Unit {
@@ -124,14 +127,13 @@ extend Translator {
     }
 
     func Preinitialize(): Unit {
-        emit.CreateIntrinsic(builder.context.GetUnitTy(), IntrinsicKind.PREINITIALIZE, [], [], CurrentBlock())
+        emit.CreateIntrinsic(pool.GetUnitTy(), IntrinsicKind.PREINITIALIZE, [], [], CurrentBlock())
     }
 
-    private func FindInitializerCall(fn: Function): Option<ExprId> {
-        let id = emit.pool.LookupFunction(fn)
+    private func FindInitializerCall(fn: FuncId): Option<ExprId> {
         var expr = emit.body.ReadBlock(CurrentBlock()).firstExpr
         while (expr != ARENA_INVALID_ID) {
-            if (ArenaKind(emit.body, expr) == ExprKind.APPLY && emit.body.ReadValue(emit.body.Operand(expr, 0)).meta == id) {
+            if (ArenaKind(emit.body, expr) == ExprKind.APPLY && emit.body.ReadValue(emit.body.Operand(expr, 0)).meta == fn) {
                 return expr
             }
             expr = emit.body.ReadLink(expr).next
@@ -139,21 +141,21 @@ extend Translator {
         return None
     }
 
-    func CallInitializer(fn: Function): Unit {
-        if (fn.TestAttr(Attribute.DESERIALIZED) && shell.TestAttr(Attribute.DESERIALIZED)) {
+    func CallInitializer(fn: FuncId): Unit {
+        if (HasFunctionAttr(types.ReadFunction(fn), Attribute.DESERIALIZED) && HasFunctionAttr(types.ReadFunction(shell), Attribute.DESERIALIZED)) {
             if (let Some(expr) <- FindInitializerCall(fn)) {
                 emit.body.MoveExpr(expr, CurrentBlock())
                 return
             }
         }
-        emit.CreateApply(fn.GetReturnType().getOrThrow(), External(fn), ArenaCallContext(), CurrentBlock())
+        emit.CreateApply(ReturnTypeOf(pool, types.ReadFunction(fn).signature), External(fn), ArenaCallContext(), CurrentBlock())
     }
 
-    func RemoveInitializerCall(fn: Function): Unit {
+    func RemoveInitializerCall(fn: FuncId): Unit {
         if (let Some(expr) <- FindInitializerCall(fn)) { emit.RemoveExpr(expr) }
     }
 
-    func InsertAnnotationInitializers(funcs: ArrayList<Function>): Unit {
+    func InsertAnnotationInitializers(funcs: ArrayList<FuncId>): Unit {
         if (funcs.isEmpty()) { return }
         let block = CurrentBlock()
         var previous = emit.body.ReadBlock(block).firstExpr
@@ -164,7 +166,7 @@ extend Translator {
         }
         ArenaRequire(previous != ARENA_INVALID_ID, "package initializer has no PREINITIALIZE")
         for (fn in funcs) {
-            let expr = FindInitializerCall(fn) ?? emit.DefExpr(emit.CreateApply(builder.context.GetUnitTy(),
+            let expr = FindInitializerCall(fn) ?? emit.DefExpr(emit.CreateApply(pool.GetUnitTy(),
                 External(fn), ArenaCallContext(), block))
             let next = emit.body.ReadLink(previous).next
             if (next != expr) { emit.body.MoveExpr(expr, block, before: next) }
@@ -172,39 +174,40 @@ extend Translator {
         }
     }
 
-    func StoreLiteral(global: GlobalVar, ty: Type, literal: LiteralValue): Unit {
-        emit.CreateStore(emit.CreateConstant(ty, literal, CurrentBlock()), External(global), CurrentBlock())
+    func StoreLiteral(global: GlobalId, ty: ChirTypeId, literal: ConstId): Unit {
+        emit.CreateStore(emit.CreateConstant(ty, literal, CurrentBlock()), External(ArenaDeclRef.Global(global)), CurrentBlock())
     }
 
-    func LowerAnnotationInstance(global: GlobalVar, expr: AstExpr): Unit {
-        TranslateSubExprToLoc(expr, Some(External(global)))
+    func LowerAnnotationInstance(global: GlobalId, expr: AstExpr): Unit {
+        TranslateSubExprToLoc(expr, Some(External(ArenaDeclRef.Global(global))))
     }
 
-    func LowerAnnotationFactory(instances: ArrayList<GlobalVar>): Unit {
+    func LowerAnnotationFactory(instances: ArrayList<GlobalId>): Unit {
         let block = CurrentBlock()
-        let intTy = builder.context.GetInt64Ty()
-        let size = emit.CreateConstant(intTy, IntLiteral(instances.size), block)
-        let objectTy = builder.context.GetRefTy(builder.context.GetObjectTy().getOrThrow())
-        let raw = emit.CreateRawArrayAllocate(builder.context.GetRefTy(builder.context.GetRawArrayTy(objectTy)),
+        let intTy = pool.GetInt64Ty()
+        let size = emit.CreateIntConstant(intTy, instances.size, block)
+        let objectTy = pool.GetRefTy(types.GetObjectTy())
+        let raw = emit.CreateRawArrayAllocate(pool.GetRefTy(pool.GetRawArrayTy(objectTy, 1)),
             objectTy, size, block)
-        let generic = builder.GetStructType("std.core", "Array").getOrThrow()
-        let table = HashMap<Int64, Type>([(generic.GetGenericArgs()[0].objectId, objectTy)])
-        let arrayTy = ReplaceRawGenericArgType(generic, table, builder)
-        let address = builder.context.GetRefTy(arrayTy)
+        let owner = FindDefinition(arena, "std.core", "Array").getOrThrow()
+        let generic = types.ReadDefinition(owner).typeId
+        let table = HashMap<ChirTypeId, ChirTypeId>([(pool.TypeArgument(generic, 0), objectTy)])
+        let arrayTy = ArenaOptSubstitute(pool, generic, table)
+        let address = pool.GetRefTy(arrayTy)
         let result = emit.CreateAllocate(address, arrayTy, block)
-        var constructor: Option<Function> = None
-        for (method in generic.GetStructDef().GetMethods()) {
-            if (method.IsConstructor() && method.GetNumOfParams() == 4) {
+        var constructor: Option<FuncId> = None
+        for (method in DeclarationIds(types, types.ReadDefinition(owner).methods)) {
+            if (IsConstructorRow(types.ReadFunction(method)) && ParamTypesOf(pool, types.ReadFunction(method).signature).size == 4) {
                 constructor = method
                 break
             }
         }
         let initFn = constructor.getOrThrow()
-        let zero = emit.CreateConstant(intTy, IntLiteral(0), block)
-        emit.CreateApply(ReplaceRawGenericArgType(initFn.GetReturnType().getOrThrow(), table, builder),
+        let zero = emit.CreateIntConstant(intTy, 0, block)
+        emit.CreateApply(ArenaOptSubstitute(pool, ReturnTypeOf(pool, types.ReadFunction(initFn).signature), table),
             External(initFn), ArenaCallContext(args: [result, raw, zero, size], thisType: address), block)
         for (i in 0..instances.size) {
-            let global = External(instances[i])
+            let global = External(ArenaDeclRef.Global(instances[i]))
             let value = Load(RequireRefBaseType(global), global, block)
             emit.CreateStoreElementRef(emit.CreateClassStaticCast(objectTy, value, block), raw, [UInt64(i)], block)
         }
@@ -214,34 +217,38 @@ extend Translator {
     func LowerMemberInitializer(decl: AstDecl): Unit {
         let receiver = RootParam(0)
         let entry = CurrentBlock()
-        emit.CreateDebug(builder.context.GetUnitTy(), receiver, "this", entry)
+        emit.CreateDebug(pool.GetUnitTy(), receiver, "this", entry)
         currentBlock = CreateBlock()
         emit.CreateGoTo(CurrentBlock(), entry)
         if (let Some(field) <- (decl as AstVarDecl)) {
             SetSymbolTable(field.outerDecl.getOrThrow(), receiver)
             let value = TranslateExprArg(field.initializer.getOrThrow())
-            let ty = shell.GetReturnType().getOrThrow()
-            let slot = emit.CreateAllocate(builder.context.GetRefTy(ty), ty, CurrentBlock())
-            let loc = TranslateLocationWithoutScope(builder.context, field.begin, field.end)
+            let ty = ReturnTypeOf(pool, types.ReadFunction(shell).signature)
+            let slot = emit.CreateAllocate(pool.GetRefTy(ty), ty, CurrentBlock())
+            let loc = TranslateLocationWithoutScope(types, field.begin, field.end)
             SetExpressionLocation(slot, loc)
             SetGroupReturn(emit.body.RootGroup(), slot)
             SetExpressionLocation(emit.CreateStore(value, slot, CurrentBlock()), loc)
             return
         }
         SetSymbolTable(decl, receiver)
-        let members = HashMap<String, MemberVarInfo>()
-        for (member in chirTy.GetGlobalNominalCache(decl).GetDirectInstanceVars()) { members[member.name] = member }
-        let offset = TranslatorAST.GetSuperInstanceVarSize(receiver.ty)
+        let members = HashMap<String, FuncId>()
+        let def = types.ReadDefinition(chirTy.GetGlobalNominalCache(decl))
+        for (id in DeclarationIds(types, def.members)) {
+            let member = types.ReadMember(id)
+            if (member.initializer != ARENA_INVALID_ID) { members[types.ReadString(member.name)] = member.initializer }
+        }
+        let offset = TranslatorAST.GetSuperInstanceVarSize(pool, receiver.ty)
         for (item in AstGetVarsInitializationOrderWithPositions(decl)) {
             let field = item.decl.getOrThrow()
-            let initFn = members[field.identifier.Val()].initializerFunc ?? continue
+            let initFn = members.get(field.identifier.Val()) ?? continue
             let loc = TranslateLocation(field)
-            let value = emit.CreateApply(initFn.GetReturnType().getOrThrow(), External(initFn),
+            let value = emit.CreateApply(ReturnTypeOf(pool, types.ReadFunction(initFn).signature), External(initFn),
                 ArenaCallContext(args: [receiver], thisType: receiver.ty), CurrentBlock())
             SetExpressionLocation(value, loc)
             let path = ArrayList<UInt64>([offset + item.fieldPosition])
-            let ty = (receiver.ty.StripAllRefs() as CustomType).getOrThrow().GetInstMemberTypeByPath(path, builder)
-            let cast = if (refEq(value.ty, ty)) { value } else { TypeCastOrBoxIfNeeded(value, ty, loc) }
+            let ty = ArenaGetInstMemberTypeByPath(pool, receiver.ty, path)
+            let cast = if (value.ty == ty) { value } else { TypeCastOrBoxIfNeeded(value, ty, loc) }
             SetExpressionLocation(emit.CreateStoreElementRef(cast, receiver, path.toArray(), CurrentBlock()), loc)
         }
     }
@@ -296,19 +303,15 @@ extend Translator {
         let savedBlock = currentBlock
         let entry = emit.CreateBlock(body)
         emit.body.SetGroupEntry(body, entry)
-        if (TranslatorAST.NeedCreateDebugForFirstParam(fn)) {
-            emit.CreateDebug(builder.context.GetUnitTy(), RootParam(0), "this", entry)
+        if (TranslatorAST.NeedCreateDebugForFirstParam(pool, fn)) {
+            emit.CreateDebug(pool.GetUnitTy(), RootParam(0), "this", entry)
         }
         BindingFuncParam(funcDecl, fn, entry)
-        if (let Some(returnType) <- fn.GetReturnType()) {
-            if (!returnType.IsVoid()) {
-                let retValue = emit.CreateAllocate(builder.context.GetRefTy(returnType), returnType, entry)
-                let returnSlot = retValue
-                SetGroupReturn(body, returnSlot)
-                if (ConstructorReturnsReceiver(fn)) {
-                    emit.CreateStore(RootParam(0), returnSlot, entry)
-                }
-            }
+        let returnType = ReturnTypeOf(pool, types.ReadFunction(fn).signature)
+        if (!IsVoid(pool, returnType)) {
+            let slot = emit.CreateAllocate(pool.GetRefTy(returnType), returnType, entry)
+            SetGroupReturn(body, slot)
+            if (ReturnsReceiver(types.ReadFunction(fn))) { emit.CreateStore(RootParam(0), slot, entry) }
         }
         currentBlock = entry
         if (let Some(funcBody) <- funcDecl.funcBody) {
@@ -335,26 +338,21 @@ extend Translator {
         return None
     }
 
-    private func EmitObjectInitReturn(fn: Function, body: GroupId): Unit {
-        if (!ConstructorReturnsReceiver(fn)) {
+    private func EmitObjectInitReturn(fn: FuncId, body: GroupId): Unit {
+        if (!ReturnsReceiver(types.ReadFunction(fn))) {
             return
         }
-        let owner = match (fn.GetParentCustomTypeDef()) {
-            case Some(value) => value
-            case None => return
-        }
-        if (owner.GetPackageName() != "std.core" || owner.GetSrcCodeIdentifier() != "Object") {
-            return
-        }
+        let owner = types.ReadFunction(fn).owner
+        if (owner == ARENA_INVALID_ID || !IsObject(pool, types.ReadDefinition(owner).typeId)) { return }
         for (block in ArenaGroupBlocks(emit.body, body)) {
             if (let Some(exit) <- TerminatorOf(block)) {
                 if (ArenaKind(emit.body, exit) == ExprKind.EXIT) {
-                    let receiverType = fn.GetReturnType().getOrThrow()
+                    let receiverType = ReturnTypeOf(pool, types.ReadFunction(fn).signature)
                     let receiverSlot = GroupReturn(emit.body.RootGroup()).getOrThrow()
                     let receiver = emit.InsertBefore(exit, ExprKind.LOAD, receiverType, [receiverSlot])
                     let registration = emit.InsertBefore(exit, ExprKind.INTRINSIC, receiverType, [receiver],
                         payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.REGISTER_FINALIZER))])
-                    emit.InsertBefore(exit, ExprKind.STORE, builder.context.GetUnitTy(), [registration, receiverSlot])
+                    emit.InsertBefore(exit, ExprKind.STORE, pool.GetUnitTy(), [registration, receiverSlot])
                 }
             }
         }
@@ -375,17 +373,17 @@ extend Translator {
         }
         if (owner.TestAnyAttr(AstAttribute.COMMON, AstAttribute.SPECIFIC)) {
             let typeDef = chirTy.GetGlobalNominalCache(owner)
-            let varInitFunc = typeDef.GetVarInitializationFunc().getOrThrow()
+            let varInitFunc = types.ReadDefinition(typeDef).initializer
             let args = ArrayList<IrVal>()
             args.add(thisVar)
-            emit.CreateApply(varInitFunc.GetReturnType().getOrThrow(), External(varInitFunc),
+            emit.CreateApply(ReturnTypeOf(pool, types.ReadFunction(varInitFunc).signature), External(varInitFunc),
                 Call(args: args, thisType: thisVar.ty), CurrentBlock())
             return
         }
         if (owner.astKind != ASTKind.CLASS_DECL && owner.astKind != ASTKind.STRUCT_DECL) {
             return
         }
-        var fieldOffset = TranslatorAST.GetSuperInstanceVarSize(thisVar.ty)
+        var fieldOffset = TranslatorAST.GetSuperInstanceVarSize(pool, thisVar.ty)
         for (member in owner.GetMemberDeclPtrs()) {
             if (member.astKind != ASTKind.VAR_DECL || member.TestAttr(AstAttribute.STATIC)) {
                 continue
@@ -396,11 +394,10 @@ extend Translator {
                 let loc = TranslateLocation(member)
                 let path = ArrayList<UInt64>()
                 path.add(fieldOffset)
-                let pureCurObjType = (thisVar.ty as RefType).getOrThrow().GetBaseType()
-                CJC_ASSERT(!pureCurObjType.IsRef() && pureCurObjType.IsNominal())
-                let memberTy = (pureCurObjType as CustomType).getOrThrow()
-                    .GetInstMemberTypeByPath(path, builder)
-                let storedValue = if (refEq(initValue.ty, memberTy)) {
+                let pureCurObjType = StripRef(pool, thisVar.ty)
+                CJC_ASSERT(!IsRef(pool, pureCurObjType) && IsCustom(pool, pureCurObjType))
+                let memberTy = ArenaGetInstMemberTypeByPath(pool, pureCurObjType, path)
+                let storedValue = if (initValue.ty == memberTy) {
                     initValue
                 } else {
                     TypeCastOrBoxIfNeeded(initValue, memberTy, loc)
@@ -484,16 +481,16 @@ extend Translator {
         let leftType = TranslateType(decl)
         if (isLocalVar) {
             if (ShouldCreateAlloc(decl, opts, rValueIsEmpty)) {
-                let allocate = emit.CreateAllocate(builder.context.GetRefTy(leftType), leftType, CurrentBlock())
+                let allocate = emit.CreateAllocate(pool.GetRefTy(leftType), leftType, CurrentBlock())
                 SetExpressionLocation(allocate, varPos)
                 let allocatedValue = allocate
                 leftValue = Some(allocatedValue)
                 if (!decl.TestAttr(AstAttribute.IMPLICIT_ADD)) {
                     SetSourceName(allocatedValue, decl.identifier.Val())
-                    let debugInfo = emit.CreateDebug(builder.context.GetUnitTy(), allocatedValue,
+                    let debugInfo = emit.CreateDebug(pool.GetUnitTy(), allocatedValue,
                         decl.identifier.Val(), CurrentBlock())
                     SetExpressionLocation(debugInfo, varPos)
-                    SetWarning(debugInfo, GetDeclLoc(builder.context, decl))
+                    SetWarning(debugInfo, GetDeclLoc(types, decl))
                 }
                 let bits = BuildVarDeclAttr(decl).GetBits()
                 AppendAttrs(allocatedValue.id, bits.GetRawAttrs(), bits.GetHiAttrs())
@@ -514,10 +511,10 @@ extend Translator {
             CreateAndAppendWrappedStore(rVal, leftValue, varPos)
             return leftValue
         }
-        let warnPos = GetDeclLoc(builder.context, decl)
+        let warnPos = GetDeclLoc(types, decl)
         let castedValue = TypeCastOrBoxIfNeeded(rVal, leftType, varPos)
         if (!decl.TestAttr(AstAttribute.IMPLICIT_ADD) && !decl.isConst) {
-            let debugInfo = emit.CreateDebug(builder.context.GetUnitTy(), castedValue,
+            let debugInfo = emit.CreateDebug(pool.GetUnitTy(), castedValue,
                 decl.identifier.Val(), CurrentBlock())
             SetExpressionLocation(debugInfo, varPos)
             SetWarning(debugInfo, warnPos)
@@ -552,10 +549,10 @@ extend Translator {
             throw IllegalStateException("faithful AST2CHIR LambdaExpr FuncBody has no body")
         let lambdaTrans = SetupContextForLambda(astBody, subst)
         if (expr.overflowStrategy != OverflowStrategy.NA) { lambdaTrans.scopeOverflow = expr.overflowStrategy }
-        let funcTy = TranslatorAST.RequireFuncType(TranslateType(expr))
+        let funcTy = TranslatorAST.RequireFuncType(pool, TranslateType(expr))
         let body = emit.CreateBlockGroup()
         var mangledName = LambdaIdentifier(expr)
-        if (funcTy.IsCFunc()) {
+        if (IsCFunc(pool, funcTy)) {
             mangledName += CFFI_FUNC_SUFFIX
         }
         let lambda = emit.CreateLambda(funcTy, funcTy, body, CurrentBlock(), isLocalFunc: true,
@@ -631,8 +628,8 @@ extend Translator {
         emit.body.SetGroupEntry(body, entry)
         currentBlock = entry
         CreateLambdaParamDebugs(funcBody, lambda, entry, hasInitial: hasInitial)
-        let retType = (lambda.ty as FuncType).getOrThrow().GetReturnType()
-        let retSlot = emit.CreateAllocate(builder.context.GetRefTy(retType), retType, entry)
+        let retType = ReturnTypeOf(pool, lambda.ty)
+        let retSlot = emit.CreateAllocate(pool.GetRefTy(retType), retType, entry)
         SetGroupReturn(body, retSlot)
         let astBody = funcBody.body.getOrThrow()
         let result = Translator.TranslateASTNode(astBody, this)
@@ -674,25 +671,25 @@ extend Translator {
             throw IllegalStateException("faithful AST2CHIR nested FuncDecl has no body")
         let lambdaTrans = SetupContextForLambda(astBody, item.map({ found => found.subst }) ?? subst)
         if (funcDecl.overflowStrategy != OverflowStrategy.NA) { lambdaTrans.scopeOverflow = funcDecl.overflowStrategy }
-        let funcTy = TranslatorAST.RequireFuncType(lambdaTrans.TranslateType(FunctionSignatureNode(funcDecl)))
+        let funcTy = TranslatorAST.RequireFuncType(pool, lambdaTrans.TranslateType(FunctionSignatureNode(funcDecl)))
         let body = emit.CreateBlockGroup()
-        let genericTys = ArrayList<GenericType>()
+        let genericTys = ArrayList<ChirTypeId>()
         if (let Some(generic) <- funcBody.generic) {
             if (item.isNone() && funcDecl.TestAttr(AstAttribute.GENERIC)) {
                 for (typeParam in generic.typeParameters) {
-                    genericTys.add((TranslateType(typeParam) as GenericType).getOrThrow())
+                    genericTys.add(TranslateType(typeParam))
                 }
             }
         }
         let identifier = if (let Some(concrete) <- item) { concrete.mangledName }
-            else if (subst.isSome()) { CurrentFunction().GetIdentifierWithoutPrefix() + "$local$" + funcDecl.mangledName }
+            else if (subst.isSome()) { ArenaSymbolName(types, types.ReadFunction(CurrentFunction()).name) + "$local$" + funcDecl.mangledName }
             else if (funcDecl.mangledName.isEmpty()) {
-            CurrentFunction().GetIdentifierWithoutPrefix() + "$local$" + funcDecl.identifier.Val()
+            ArenaSymbolName(types, types.ReadFunction(CurrentFunction()).name) + "$local$" + funcDecl.identifier.Val()
         } else {
             funcDecl.mangledName
         }
         let lambda = emit.CreateLambda(funcTy, funcTy, body, CurrentBlock(), isLocalFunc: true,
-            identifier: identifier, srcCodeIdentifier: funcDecl.identifier.Val(), generics: Array<Type>(genericTys.size, { i => genericTys[i] }))
+            identifier: identifier, srcCodeIdentifier: funcDecl.identifier.Val(), generics: Array<ChirTypeId>(genericTys.size, { i => genericTys[i] }))
         SetExpressionLocation(lambda, TranslateLocation(funcDecl))
         if (!genericTys.isEmpty()) { state.localGenerics[emit.DefExpr(lambda)] = genericTys }
         if (HasLocalModifier(funcDecl, AstTokenKind.EXCLAVE)) {
@@ -740,19 +737,19 @@ extend Translator {
             hasInitial: funcDecl.TestAttr(AstAttribute.HAS_INITIAL))
     }
 
-    private func BindingFuncParam(funcDecl: AstFuncDecl, fn: Function, entry: BlockId): Unit {
+    private func BindingFuncParam(funcDecl: AstFuncDecl, fn: FuncId, entry: BlockId): Unit {
         let body = funcDecl.funcBody.getOrThrow()
         let params = body.paramLists[0].params
-        let offset: Int64 = if (params.size < fn.GetNumOfParams()) { 1 } else { 0 }
-        CJC_ASSERT(params.size + offset == fn.GetNumOfParams())
+        let offset: Int64 = if (params.size < Int64(types.ReadFunction(fn).defaultHelpers.len)) { 1 } else { 0 }
+        CJC_ASSERT(params.size + offset == Int64(types.ReadFunction(fn).defaultHelpers.len))
         var idx: Int64 = 0
         for (param in params) {
             let value = RootParam(idx + offset)
             localValSymbolTable.Set(param, value)
-            let debugInfo = emit.CreateDebug(builder.context.GetUnitTy(), value,
+            let debugInfo = emit.CreateDebug(pool.GetUnitTy(), value,
                 param.identifier.GetRawText(), entry)
-            SetExpressionLocation(debugInfo, TranslateLocationWithoutScope(builder.context, param.begin, param.end))
-            SetWarning(debugInfo, GetDeclLoc(builder.context, param))
+            SetExpressionLocation(debugInfo, TranslateLocationWithoutScope(types, param.begin, param.end))
+            SetWarning(debugInfo, GetDeclLoc(types, param))
             if (funcDecl.TestAttr(AstAttribute.HAS_INITIAL)) {
                 SetSkipCheck(debugInfo, SkipKind.SKIP_DCE_WARNING)
             }
@@ -760,19 +757,19 @@ extend Translator {
         }
     }
 
-    private func BindLambdaParams(funcBody: AstFuncBody, lambda: IrVal, funcTy: FuncType): Unit {
+    private func BindLambdaParams(funcBody: AstFuncBody, lambda: IrVal, funcTy: ChirTypeId): Unit {
         if (funcBody.paramLists.isEmpty()) {
             return
         }
         let params = funcBody.paramLists[0].params
-        let paramTys = funcTy.GetParamTypes()
+        let paramTys = ArrayList<ChirTypeId>(ParamTypesOf(pool, funcTy))
         var idx: Int64 = 0
         for (param in params) {
             if (idx < paramTys.size) {
                 let chirParam = emit.CreateParameter(paramTys[idx],
-                    TranslateLocationWithoutScope(builder.context, param.begin, param.end), lambda)
+                    TranslateLocationWithoutScope(types, param.begin, param.end), lambda)
                 SetSourceName(chirParam, param.identifier.GetRawText())
-                localValSymbolTable.Set(param, Remember(chirParam))
+                localValSymbolTable.Set(param, chirParam)
             }
             idx++
         }
@@ -788,10 +785,10 @@ extend Translator {
         CJC_ASSERT(params.size + offset == Int64(emit.body.LambdaParameters(emit.DefExpr(lambda)).len))
         var idx: Int64 = 0
         for (param in params) {
-            let debugInfo = emit.CreateDebug(builder.context.GetUnitTy(), Param(lambda, idx + offset),
+            let debugInfo = emit.CreateDebug(pool.GetUnitTy(), Param(lambda, idx + offset),
                 param.identifier.GetRawText(), entry)
-            SetExpressionLocation(debugInfo, TranslateLocationWithoutScope(builder.context, param.begin, param.end))
-            SetWarning(debugInfo, GetDeclLoc(builder.context, param))
+            SetExpressionLocation(debugInfo, TranslateLocationWithoutScope(types, param.begin, param.end))
+            SetWarning(debugInfo, GetDeclLoc(types, param))
             if (hasInitial) {
                 SetSkipCheck(debugInfo, SkipKind.SKIP_DCE_WARNING)
             }
@@ -803,12 +800,12 @@ extend Translator {
         if (subst.isSome()) {
             let ordinal = state.nextLambda
             state.nextLambda++
-            return CurrentFunction().GetIdentifierWithoutPrefix() + "$lambda$" + ordinal.toString()
+            return ArenaSymbolName(types, types.ReadFunction(CurrentFunction()).name) + "$lambda$" + ordinal.toString()
         }
         if (!expr.mangledName.isEmpty()) {
             return expr.mangledName
         }
-        let owner = CurrentFunction().GetIdentifierWithoutPrefix()
+        let owner = ArenaSymbolName(types, types.ReadFunction(CurrentFunction()).name)
         let id = lambdaCounter
         lambdaCounter++
         return owner + "$lambda$" + id.toString()
@@ -869,10 +866,8 @@ extend Translator {
                 }
                 let path = ArrayList<UInt64>()
                 path.add(UInt64(if (isEnumPattern) { idx + 1 } else { idx }))
-                let createdField8825 = emit.CreateField(TranslateType(subPattern),
+                fieldValue = emit.CreateField(TranslateType(subPattern),
                     GetDerefedValue(baseValue), path.toArray(), CurrentBlock())
-
-                fieldValue = createdField8825
             }
             FlattenVarWithPatternDecl(subPattern, fieldValue, isLocalPattern: isLocalPattern)
             idx++

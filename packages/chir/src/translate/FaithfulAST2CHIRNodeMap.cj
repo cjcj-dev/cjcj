@@ -65,15 +65,35 @@ public class AST2CHIRNodeMap<T> {
 
 }
 
+public enum ArenaDeclRef {
+    | Func(FuncId)
+    | Global(GlobalId)
+    | Param(FuncId, UInt32)
+
+    public func FunctionId(): Option<FuncId> {
+        match (this) {
+            case Func(id) => id
+            case _ => None
+        }
+    }
+
+    public func GlobalIdOf(): Option<GlobalId> {
+        match (this) {
+            case Global(id) => id
+            case _ => None
+        }
+    }
+}
+
 public class FaithfulAST2CHIRNodeMap {
-    private let cache: HashMap<AstDecl, Value> = HashMap<AstDecl, Value>()
-    private let funcByMangledName: HashMap<String, Value> = HashMap<String, Value>()
+    private let cache: HashMap<AstDecl, ArenaDeclRef> = HashMap<AstDecl, ArenaDeclRef>()
+    private let funcByMangledName: HashMap<String, ArenaDeclRef> = HashMap<String, ArenaDeclRef>()
 
     private let parent: Option<FaithfulAST2CHIRNodeMap>
 
     public init(parent!: Option<FaithfulAST2CHIRNodeMap> = None) { this.parent = parent }
 
-    public func Set(decl: AstDecl, value: Value): Unit {
+    public func Set(decl: AstDecl, value: ArenaDeclRef): Unit {
         if (Has(decl)) {
             throw IllegalStateException("AST2CHIRNodeMap duplicate node: ${ASTKindName(decl.astKind)}")
         }
@@ -84,13 +104,13 @@ public class FaithfulAST2CHIRNodeMap {
         }
     }
 
-    public func TryGet(decl: AstDecl): Option<Value> {
+    public func TryGet(decl: AstDecl): Option<ArenaDeclRef> {
         if (let Some(value) <- cache.get(decl)) { return value }
         if (let Some(base) <- parent) { return base.TryGet(decl) }
         return None
     }
 
-    public func Get(decl: AstDecl): Value {
+    public func Get(decl: AstDecl): ArenaDeclRef {
         if (let Some(value) <- TryGet(decl)) { return value }
         if (let Some(value) <- TryGetSameSymbolFunc(decl)) { return value }
         throw IllegalStateException(
@@ -99,7 +119,7 @@ public class FaithfulAST2CHIRNodeMap {
 
     // A function decl that was not collected may still name a symbol that already has a CHIR value: Sema keeps
     // one instantiated decl per generic overload, while CHIR collects one per mangled name.
-    private func TryGetSameSymbolFunc(decl: AstDecl): Option<Value> {
+    private func TryGetSameSymbolFunc(decl: AstDecl): Option<ArenaDeclRef> {
         if ((decl as AstFuncDecl).isNone() || decl.mangledName.isEmpty()) { return None }
         if (let Some(value) <- funcByMangledName.get(decl.mangledName)) { return Some(value) }
         if (let Some(base) <- parent) { return base.TryGetSameSymbolFunc(decl) }
