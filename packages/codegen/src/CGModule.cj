@@ -243,6 +243,13 @@ public class CGModule {
         return arenaLLVMDecls.getOrThrow()
     }
 
+    func ReleaseArenaCaches(): Unit {
+        // C ABI signatures also retain the per-module layout resolver.
+        cffi?.ReleaseArenaSignatures()
+        arenaLLVMDecls = None
+        arenaTypeLayouts = None
+    }
+
     private func GetArenaTypeLayouts(): ArenaCGTypeLayouts {
         if (arenaTypeLayouts.isNone()) {
             let pkg = cgCtx.GetCGPkgContext()

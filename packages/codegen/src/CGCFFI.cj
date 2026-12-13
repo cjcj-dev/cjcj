@@ -107,6 +107,10 @@ public abstract class CGCFFI {
         this.cgMod = cgMod
     }
 
+    func ReleaseArenaSignatures(): Unit {
+        cfuncMap.clear()
+    }
+
     func RememberArenaSignature(ty: FuncType, abi: ArenaCGCFunctionType, raw: LLVMTypeRef): Unit {
         if (cfuncMap.contains(ty.objectId)) { return }
         for ((index, info) in abi.paramClasses) {

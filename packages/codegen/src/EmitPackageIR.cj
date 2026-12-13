@@ -294,6 +294,7 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         }
         cgPkgContext.TraceDeclarationCounts()
         cgPkgContext.CollectCrossModuleReferences()
+        for (mod in cgModules) { mod.ReleaseArenaCaches() }
         // A singleton has no subsequent module to overlap. Keep its direct
         // writer and avoid starting a separate driver worker for it.
         let writer: Option<FinalizedModuleWriter> = if (cgModules.size > 1 &&

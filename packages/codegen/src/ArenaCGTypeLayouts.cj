@@ -48,8 +48,8 @@ public class ArenaCGTypeLayouts {
     private let pendingRecords = HashMap<String, String>()
     private let provisionalRecords = HashMap<String, ArenaCGTypeLayout>()
     private let activeEnums = HashSet<String>()
-    private var resolving: Array<Bool>
-    private var slots: Array<Option<ArenaCGTypeLayout>>
+    private let resolving = HashSet<ChirTypeId>()
+    private let slots = HashMap<ChirTypeId, ArenaCGTypeLayout>()
 
     public init(declarations: ArenaCGDeclarations, ctx: LLVMContextHandle, data: LLVMTargetDataHandle, target: TripleInfo,
         owner!: Option<CGContext> = None) {
@@ -60,47 +60,29 @@ public class ArenaCGTypeLayouts {
         this.target = target
         cABI = CTargetABI(target)
         this.owner = owner
-        resolving = Array<Bool>(Int64(types.TypeCount()), repeat: false)
-        slots = Array<Option<ArenaCGTypeLayout>>(Int64(types.TypeCount()), repeat: None)
     }
 
     // Returns None when storage needs more than the public type/declaration rows.
     public func TryGetLayout(id: ChirTypeId): Option<ArenaCGTypeLayout> {
         if (id == ARENA_INVALID_ID) { return None }
-        let local = ArenaIsProvisionalId(id)
-        let published = Int64(types.TypeCount())
-        let index = if (local) {
+        if (ArenaIsProvisionalId(id)) {
             let slot = ArenaProvisionalIndex(id)
             if (slot >= (declarations.localTypes.map({ pool => pool.localTypeCount }) ?? 0)) { return None }
-            published + slot
-        } else {
-            if (Int64(id) >= published) { return None }
-            Int64(id)
-        }
-        if (index >= slots.size) {
-            let count = index + 1
-            let expanded = Array<Option<ArenaCGTypeLayout>>(max(count, slots.size + 128), repeat: None)
-            slots.copyTo(expanded)
-            slots = expanded
-            let active = Array<Bool>(expanded.size, repeat: false)
-            resolving.copyTo(active)
-            resolving = active
-        }
-        if (let Some(cached) <- slots[index]) { return cached }
-        if (resolving[index]) {
+        } else if (id >= types.TypeCount()) { return None }
+        if (let Some(cached) <- slots.get(id)) { return cached }
+        if (!resolving.add(id)) {
             let ty = ArenaCGTypeUse(declarations, id)
             if (ty.kind == TypeKind.TYPE_STRUCT) { return provisionalRecords.get(ty.TypeString()) }
             if (ty.kind == TypeKind.TYPE_FUNC && (ty.row.flags & 2) != 0) { return IncompleteCFunction() }
             return None
         }
-        resolving[index] = true
         try {
             let layout = Register(Build(ArenaCGTypeUse(declarations, id)))
             if (let Some(value) <- layout && !value.valueType.isNull() && !value.incompleteCFunc) {
-                slots[index] = layout
+                slots[id] = value
             }
             return layout
-        } finally { resolving[index] = false }
+        } finally { resolving.remove(id) }
     }
 
     func Resolve(ty: ArenaCGTypeUse): Option<ArenaCGTypeLayout> {
