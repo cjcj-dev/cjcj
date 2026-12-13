@@ -222,7 +222,7 @@ private func IsReflectIntrinsicFunctionName(name: String): Bool {
         name == "CJ_MCC_NewAndInitEnumTupleObject"
 }
 
-private let intrinsicIDs = LLVMNameIDCache({ name, size => unsafe { LLVMLookupIntrinsicID(name, size) } })
+let intrinsicIDs = LLVMNameIDCache({ name, size => unsafe { LLVMLookupIntrinsicID(name, size) } })
 
 extend IRBuilder2 {
     private func ReportUnknownLLVMIntrinsic(intrinsicName: String): Nothing {

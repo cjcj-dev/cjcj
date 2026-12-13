@@ -740,9 +740,9 @@ extend IRBuilder2 {
     public func CallRegisterFinalizer(receiver: LLVMValueRef): LLVMValueRef {
         let typeInfo = GetTypeInfoFromObject(receiver)
         let typeInfoType = CGType.GetOrCreateTypeInfoType(GetLLVMContext())
-        let flagAddress = CreateStructGEP(typeInfoType, typeInfo,
-            UInt32(TypeInfoLayout.flagIndex), name: "finalizer.flags.addr")
-        let flagType = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
+        let flagIndex = UInt32(TypeInfoLayout.flagIndex)
+        let flagAddress = CreateStructGEP(typeInfoType, typeInfo, flagIndex, name: "finalizer.flags.addr")
+        let flagType = unsafe { LLVMStructGetTypeAtIndex(typeInfoType, flagIndex) }
         let flags = CreateLoad(flagType, flagAddress, name: "finalizer.flags")
         let mask = unsafe { LLVMConstInt(flagType, 2u64, 0) }
         let needsRegistration = CreateICmp(LLVMIntPredicate.NE, CreateAnd(flags, mask),

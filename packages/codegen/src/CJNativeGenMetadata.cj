@@ -650,13 +650,13 @@ private class PkgMetadataInfo <: MetadataInfo {
         let typeTemplateType = CGType.GetOrCreateTypeTemplateType(llvmCtx)
         let typeInfoType = CGType.GetOrCreateTypeInfoType(llvmCtx)
         for (tiName in PRIMITIVE_TIS) {
-            let ti = GetOrInsertCodeGenGlobal(module, tiName, typeInfoType)
+            let ti = GetOrInsertLLVMGlobal(moduleHandle, tiName, typeInfoType)
             addAttribute(ti, GC_KLASS_ATTR)
             LLVMAddNamedMetadataOperand(moduleHandle, METADATA_PRIMITIVE_TYPES,
                 MetadataVector(llvmCtx).Concat(tiName).CreateMDTuple())
         }
         for (ttName in PRIMITIVE_TTS) {
-            GetOrInsertCodeGenGlobal(module, ttName, typeTemplateType)
+            GetOrInsertLLVMGlobal(moduleHandle, ttName, typeTemplateType)
             LLVMAddNamedMetadataOperand(moduleHandle, METADATA_PRIMITIVE_TYPETEMPLATES,
                 MetadataVector(llvmCtx).Concat(ttName).CreateMDTuple())
         }

@@ -179,11 +179,8 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     var subDirNum: Int64 = 0
     GenerateInterfaceExtensionDefs(cgMod)
     InitializeCjStringLiteral(cgMod)
-    // Mirror C++ EmitPackageIR.cpp:370 cgMod.GenTypeTemplate(): drain delayed generic
-    // TypeTemplate definitions before TypeInfo generation.
+    // Callbacks require the extension tables and may request concrete TypeInfos.
     cgMod.GenTypeTemplate()
-    // Mirror C++ EmitPackageIR.cpp:372 cgMod.GenTypeInfo(): drain the delayed concrete-TypeInfo
-    // definitions (queued by CGType.GetOrCreateTypeInfo) before optimization.
     cgMod.GenTypeInfo()
     ReplaceFunction(cgMod)
     cgMod.Opt()
@@ -1961,7 +1958,7 @@ internal func EmitStaticGenericTITable(cgMod: CGModule): LLVMValueRef {
     let arrayType = unsafe { LLVMArrayType(typeInfoPtrType, UInt32(values.size)) }
     let table = GetOrInsertCodeGenGlobal(cgMod, "StaticGenericTIs", arrayType)
     unsafe {
-        LLVMSetInitializer(table, ConstLLVMArray(typeInfoPtrType, sortedValues))
+        LLVMSetInitializer(table, TypeInfoConstArray(typeInfoPtrType, sortedValues))
         LLVMSetLinkage(table, LLVMLinkageValue(LLVMLinkage.Private))
         LLVMSetGlobalConstant(table, 0)
     }

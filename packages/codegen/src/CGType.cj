@@ -1,12 +1,10 @@
 package cjcj::codegen
 
 import std.collection.*
-import cjcj::basic.Linkage
 import cjcj::chir.CHIRBuilder
 import cjcj::chir.CustomType
 import cjcj::chir.EnumType
 import cjcj::chir.GenericType
-import cjcj::chir.LinkTypeInfo
 import cjcj::chir.RefType
 import cjcj::chir.Type
 import cjcj::chir.TypeKind
@@ -15,10 +13,6 @@ import cjcj::chir.GetCustomTypeDefIdentifier
 import cjcj::chir.GetTypeArgsQualifiedName
 import cjcj::chir.GetTypeQualifiedName
 import cjcj::utils.CJC_ASSERT
-
-private let TYPEINFO_TYPE_NAME = unsafe { LibC.mallocCString("TypeInfo") }
-private let TYPETEMPLATE_TYPE_NAME = unsafe { LibC.mallocCString("TypeTemplate") }
-private let EXTENSIONDEF_TYPE_NAME = unsafe { LibC.mallocCString("ExtensionDef") }
 
 private let LLVM_FUNCTION_TYPE_KIND: Int32 = 9
 private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
@@ -125,8 +119,8 @@ public open class CGType {
     protected var addrspace: UInt32 = 0u32
     protected var size: Option<Int64> = None
     protected var align: Option<Int64> = None
-    protected var typeInfo: Option<LLVMValueRef> = None
-    protected var typeTemplate: Option<LLVMValueRef> = None
+    private var typeInfo: Option<LLVMValueRef> = None
+    private var typeTemplate: Option<LLVMValueRef> = None
     private var containedGenerated: Bool = false
     private let cgGenericKind: CGGenericKind
 
@@ -321,59 +315,16 @@ public open class CGType {
         return result
     }
 
-    // Mirror C++ CGType::GenTypeInfo (CGType.cpp:616): define this type's concrete TypeInfo global.
-    // Invoked from CGModule.GenTypeInfo()'s drain loop.
-    public func GenTypeInfo(): Unit {
-        CJC_ASSERT(!IsDynamicGI())
-        if (let Some(ti) <- typeInfo) {
-            PreActionOfGenTypeInfo()
-            if (let Some(rawLayout) <- layoutType) {
-                let structName = LLVMCStringToString(unsafe { LLVMGetStructName(rawLayout) }) ?? ""
-                if (!structName.isEmpty()) {
-                    if (!LLVMGlobalHasMetadata(cgMod.GetLLVMContext(), ti, GC_TYPE_META_NAME)) {
-                        LLVMSetGlobalStringMetadata(cgMod.GetLLVMContext(), ti, GC_TYPE_META_NAME, structName)
-                    }
-                    cgCtx.AddGeneratedStructType(structName)
-                }
-            }
-            if (unsafe { LLVMIsDeclaration(ti) } == 0) {
-                return
-            }
-            if (chirType.IsPrimitive() || chirType.IsVoid() || chirType.IsCString()) {
-                return
-            }
-            if (IsConcrete() && cgMod.GetCGContext().IsCustomTypeOfOtherLLVMModule(chirType)) {
-                if (let Some(customType) <- (chirType as CustomType)) {
-                    if (customType.GetCustomTypeDef().Get<LinkTypeInfo, Linkage>() == Linkage.EXTERNAL_WEAK) {
-                        unsafe { LLVMSetLinkage(ti, LLVMLinkageValue(LLVMLinkage.ExternalWeak)) }
-                    }
-                }
-                return
-            }
-            DefineTypeInfoGlobalIfNeeded(cgMod, chirType, ti)
-            PostActionOfGenTypeInfo()
-        }
-    }
-
     public func GetOrCreateTypeTemplate(): LLVMValueRef {
-        if (let Some(existingTemplate) <- typeTemplate) {
-            return existingTemplate
-        }
-        let createdTemplate = GetOrCreateTypeTemplateGlobal(cgMod, chirType)
-        CJC_ASSERT(!createdTemplate.isNull())
-        typeTemplate = createdTemplate
-        cgMod.DelayGenTypeTemplate(this)
-        return createdTemplate
+        if (let Some(existing) <- typeTemplate) { return existing }
+        let result = cgMod.GetArenaLLVMDeclarations().RequestTypeTemplate(cgMod.ArenaTypeId(chirType))
+        typeTemplate = result
+        return result
     }
-
-    public open func GenTypeTemplate(): Unit {}
 
     protected open func GenLLVMType(): LLVMTypeRef { return LLVMNullType() }
     protected open func GenContainedCGTypes(): Unit {}
     protected open func CalculateSizeAndAlign(): Unit { size = None; align = None }
-    protected open func PreActionOfGenTypeInfo(): Unit {}
-    protected open func PostActionOfGenTypeInfo(): Unit {}
-
     public static func GetCGGenericKind(chirType: Type): CGGenericKind {
         let hasGenericTypeArg = HasGenericTypeArg(chirType)
         if (hasGenericTypeArg) {
@@ -535,138 +486,6 @@ public open class CGType {
 
     public static func GetCStringCGType(cgMod: CGModule): CGType {
         return CGType.GetOrCreate(cgMod, cgMod.GetCGContext().GetCHIRBuilder().context.GetCStringTy())
-    }
-
-    public static func GetOrCreateTypeInfoType(context: LLVMContextHandle): LLVMTypeRef {
-        if (!context.typeInfoType.isNull()) {
-            return context.typeInfoType
-        }
-        let name = TYPEINFO_TYPE_NAME
-        let existing = unsafe { LLVMGetTypeByName2(context.raw, name) }
-        if (!existing.isNull()) {
-            context.typeInfoType = existing
-            return existing
-        }
-        let result = unsafe { LLVMStructCreateNamed(context.raw, name) }
-        context.typeInfoType = result
-        let i8Ty = unsafe { LLVMInt8TypeInContext(context.raw) }
-        let i16Ty = unsafe { LLVMInt16TypeInContext(context.raw) }
-        let i32Ty = unsafe { LLVMInt32TypeInContext(context.raw) }
-        let i8PtrTy = unsafe { LLVMPointerType(i8Ty, 0u32) }
-        let i32PtrTy = unsafe { LLVMPointerType(i32Ty, 0u32) }
-        let typeInfoPtrTy = unsafe { LLVMPointerType(result, 0u32) }
-        let extensionDefPtrPtrTy = unsafe { LLVMPointerType(CGType.GetOrCreateExtensionDefPtrType(context), 0u32) }
-        let bitMapPtrTy = unsafe { LLVMPointerType(CGType.GetBitMapType(context), 0u32) }
-        let body = ArrayList<LLVMTypeRef>(Array<LLVMTypeRef>(TypeInfoLayout.FieldCount, { _: Int64 => LLVMNullType() }))
-        body[TypeInfoLayout.typeInfoNameIndex] = i8PtrTy
-        body[TypeInfoLayout.typeIndex] = i8Ty
-        body[TypeInfoLayout.flagIndex] = i8Ty
-        body[TypeInfoLayout.fieldNumIndex] = i16Ty
-        body[TypeInfoLayout.instanceSizeIndex] = i32Ty
-        body[TypeInfoLayout.gctibIndex] = bitMapPtrTy
-        body[TypeInfoLayout.uuidIndex] = i32Ty
-        body[TypeInfoLayout.alignIndex] = i8Ty
-        body[TypeInfoLayout.typeArgsNumIndex] = i8Ty
-        body[TypeInfoLayout.validInheritNumIndex] = i16Ty
-        body[TypeInfoLayout.fieldOffsetsIndex] = i32PtrTy
-        body[TypeInfoLayout.sourceGenericIndex] = i8PtrTy
-        body[TypeInfoLayout.typeArgsIndex] = i8PtrTy
-        body[TypeInfoLayout.fieldsIndex] = i8PtrTy
-        body[TypeInfoLayout.superTypeInfoIndex] = typeInfoPtrTy
-        body[TypeInfoLayout.vExtensionDataStartIndex] = extensionDefPtrPtrTy
-        body[TypeInfoLayout.mTableDescIndex] = i8PtrTy
-        body[TypeInfoLayout.reflectInfoIndex] = i8PtrTy
-        SetStructTypeBody(result, body)
-        return result
-    }
-
-    public static func GetOrCreateTypeInfoPtrType(context: LLVMContextHandle): LLVMTypeRef {
-        return unsafe { LLVMPointerType(CGType.GetOrCreateTypeInfoType(context), 0u32) }
-    }
-
-    public static func GetClassTTExtTypeVer1(context: LLVMContextHandle): LLVMTypeRef {
-        let name = "ext_class_type_ver_1"
-        var result = LLVMNullType()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            result = unsafe { LLVMGetTypeByName2(context.raw, nameCString.value) }
-        }
-        if (!result.isNull()) {
-            return result
-        }
-        result = GetOrCreateNamedStructType(context, name)
-        let i8Ty = unsafe { LLVMInt8TypeInContext(context.raw) }
-        let body = ArrayList<LLVMTypeRef>()
-        body.add(unsafe { LLVMPointerType(i8Ty, 0u32) })
-        body.add(unsafe { LLVMInt16TypeInContext(context.raw) })
-        body.add(unsafe { LLVMInt32TypeInContext(context.raw) })
-        body.add(i8Ty)
-        SetStructTypeBody(result, body)
-        return result
-    }
-
-    public static func GetOrCreateTypeTemplateType(context: LLVMContextHandle): LLVMTypeRef {
-        if (!context.typeTemplateType.isNull()) {
-            return context.typeTemplateType
-        }
-        let name = TYPETEMPLATE_TYPE_NAME
-        let existing = unsafe { LLVMGetTypeByName2(context.raw, name) }
-        if (!existing.isNull()) {
-            context.typeTemplateType = existing
-            return existing
-        }
-        let result = unsafe { LLVMStructCreateNamed(context.raw, name) }
-        context.typeTemplateType = result
-        let i8Ty = unsafe { LLVMInt8TypeInContext(context.raw) }
-        let i16Ty = unsafe { LLVMInt16TypeInContext(context.raw) }
-        let i8PtrTy = unsafe { LLVMPointerType(i8Ty, 0u32) }
-        let extensionDefPtrPtrTy = unsafe { LLVMPointerType(CGType.GetOrCreateExtensionDefPtrType(context), 0u32) }
-        let body = ArrayList<LLVMTypeRef>()
-        body.add(i8PtrTy)
-        body.add(i8Ty)
-        body.add(i8Ty)
-        body.add(i16Ty)
-        body.add(i16Ty)
-        body.add(i8PtrTy)
-        body.add(i8PtrTy)
-        body.add(i8PtrTy)
-        body.add(i8PtrTy)
-        body.add(extensionDefPtrPtrTy)
-        body.add(i16Ty)
-        SetStructTypeBody(result, body)
-        return result
-    }
-
-    public static func GetOrCreateExtensionDefType(context: LLVMContextHandle): LLVMTypeRef {
-        if (!context.extensionDefType.isNull()) {
-            return context.extensionDefType
-        }
-        let name = EXTENSIONDEF_TYPE_NAME
-        let existing = unsafe { LLVMGetTypeByName2(context.raw, name) }
-        if (!existing.isNull()) {
-            context.extensionDefType = existing
-            return existing
-        }
-        let result = unsafe { LLVMStructCreateNamed(context.raw, name) }
-        context.extensionDefType = result
-        let i8Ty = unsafe { LLVMInt8TypeInContext(context.raw) }
-        let i16Ty = unsafe { LLVMInt16TypeInContext(context.raw) }
-        let i32Ty = unsafe { LLVMInt32TypeInContext(context.raw) }
-        let i8PtrTy = unsafe { LLVMPointerType(i8Ty, 0u32) }
-        let body = ArrayList<LLVMTypeRef>()
-        body.add(i32Ty)
-        body.add(i8Ty)
-        body.add(i8Ty)
-        body.add(i16Ty)
-        body.add(i8PtrTy)
-        body.add(i8PtrTy)
-        body.add(i8PtrTy)
-        body.add(i8PtrTy)
-        SetStructTypeBody(result, body)
-        return result
-    }
-
-    public static func GetOrCreateExtensionDefPtrType(context: LLVMContextHandle): LLVMTypeRef {
-        return unsafe { LLVMPointerType(CGType.GetOrCreateExtensionDefType(context), 0u32) }
     }
 
     public static func GetNameOfTypeInfoGV(chirType: Type): String {

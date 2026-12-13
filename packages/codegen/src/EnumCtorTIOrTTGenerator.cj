@@ -5,7 +5,7 @@ import cjcj::basic.Linkage
 import cjcj::chir.Attribute
 import cjcj::chir.CustomTypeDef
 import cjcj::chir.EnumType
-import cjcj::chir.GenericType
+import cjcj::chir.ChirTypeId
 import cjcj::chir.LinkTypeInfo
 import cjcj::chir.Type
 import cjcj::option.OSType
@@ -126,11 +126,11 @@ public class EnumCtorTIOrTTGenerator {
         }
 
         let fieldsTypes = layout.fieldTypes
-        let fieldConstants = CGCustomType.GenTypeInfoConstantVectorForTypes(cgMod, fieldsTypes)
+        let fields = Array<ChirTypeId>(fieldsTypes.size, { i => cgMod.ArenaTypeId(fieldsTypes[i]) })
         let layoutType = GetLLVMStructType(cgMod, fieldsTypes, GetClassObjLayoutName(className))
         let typeInfoVec = ArrayList<LLVMValueRef>(Array<LLVMValueRef>(TypeInfoLayout.FieldCount, { _: Int64 => LLVMNullValue() }))
         typeInfoVec[TypeInfoLayout.typeInfoNameIndex] = cgMod.GenerateTypeNameConstantString(className, false)
-        typeInfoVec[TypeInfoLayout.typeIndex] = unsafe { LLVMConstInt(i8Ty, 132u64, 0) }
+        typeInfoVec[TypeInfoLayout.typeIndex] = unsafe { LLVMConstInt(i8Ty, UG_COMMON_ENUM_KIND, 0) }
         typeInfoVec[TypeInfoLayout.flagIndex] = unsafe { LLVMConstInt(i8Ty, 0u64, 0) }
         typeInfoVec[TypeInfoLayout.fieldNumIndex] = unsafe { LLVMConstInt(i16Ty, UInt64(fieldsTypes.size), 0) }
         typeInfoVec[TypeInfoLayout.instanceSizeIndex] = unsafe { LLVMConstInt(i32Ty, UInt64(layout.size), 0) }
@@ -142,14 +142,14 @@ public class EnumCtorTIOrTTGenerator {
         typeInfoVec[TypeInfoLayout.fieldOffsetsIndex] = layout.offsets
         typeInfoVec[TypeInfoLayout.sourceGenericIndex] = GenSourceGenericOfTypeInfo()
         typeInfoVec[TypeInfoLayout.typeArgsIndex] = GenTypeArgsOfTypeInfo()
-        typeInfoVec[TypeInfoLayout.fieldsIndex] = CGCustomType.GenTypeInfoArray(cgMod, tiName + ".fields", fieldConstants, CJTI_FIELDS_ATTR)
+        typeInfoVec[TypeInfoLayout.fieldsIndex] = cgMod.GetArenaLLVMDeclarations().TypeInfos.EnumCtorFieldInfos(tiName, fields)
         typeInfoVec[TypeInfoLayout.superTypeInfoIndex] = CGType.GetOrCreate(cgMod, chirEnumType).GetOrCreateTypeInfo()
         typeInfoVec[TypeInfoLayout.vExtensionDataStartIndex] = unsafe { LLVMConstNull(LLVMPointerType(CGType.GetOrCreateExtensionDefPtrType(llvmCtx), 0u32)) }
         typeInfoVec[TypeInfoLayout.mTableDescIndex] = i8PtrNull
         typeInfoVec[TypeInfoLayout.reflectInfoIndex] = i8PtrNull
 
         unsafe {
-            LLVMSetInitializer(ti, ConstNamedStruct(CGType.GetOrCreateTypeInfoType(llvmCtx), typeInfoVec))
+            LLVMSetInitializer(ti, TypeInfoConstStruct(CGType.GetOrCreateTypeInfoType(llvmCtx), typeInfoVec))
         }
         addAttribute(ti, GC_KLASS_ATTR)
         if (cgCtx.GetCompileOptions().target.os != OSType.WINDOWS) {
@@ -226,24 +226,20 @@ public class EnumCtorTIOrTTGenerator {
             layout = GenLayoutForStructure(cgEnumType, paramTypes, ttName, className)
         }
 
-        let genericParamIndicesMap = ArrayList<GenericType>()
-        for (typeArg in GetGenericArgsFromCHIRType(chirEnumType)) {
-            genericParamIndicesMap.add(typeArg.genericType)
-        }
-        let fieldsFns = if (cgEnumType.IsOptionLikeT()) {
-            cgEnumType.GenFieldsFnsOfTypeTemplateForOptionLikeT(cgMod, ttName)
-        } else {
-            GenFieldsFnsOfTypeTemplate(cgMod, ttName, layout.fieldTypes, genericParamIndicesMap)
-        }
+        let infos = cgMod.GetArenaLLVMDeclarations().TypeInfos
+        let enumId = cgMod.ArenaTypeId(chirEnumType)
+        let fieldTypes = layout.fieldTypes
+        let fields = Array<ChirTypeId>(fieldTypes.size, { i => cgMod.ArenaTypeId(fieldTypes[i]) })
+        let fieldsFns = infos.GenEnumCtorFields(enumId, ttName, fields)
 
         let typeTemplateVec = ArrayList<LLVMValueRef>()
         typeTemplateVec.add(cgMod.GenerateTypeNameConstantString(className, false))
-        typeTemplateVec.add(unsafe { LLVMConstInt(i8Ty, 132u64, 0) })
+        typeTemplateVec.add(unsafe { LLVMConstInt(i8Ty, UG_COMMON_ENUM_KIND, 0) })
         typeTemplateVec.add(unsafe { LLVMConstInt(i8Ty, 0u64, 0) })
         typeTemplateVec.add(unsafe { LLVMConstInt(i16Ty, UInt64(layout.fieldTypes.size), 0) })
         typeTemplateVec.add(GenTypeArgsNumOfTypeTemplate())
         typeTemplateVec.add(fieldsFns)
-        typeTemplateVec.add(GenSuperFnOfTypeTemplate(ttName + ".superTiFn"))
+        typeTemplateVec.add(infos.GenEnumCtorSuper(enumId, ttName))
         typeTemplateVec.add(i8PtrNull)
         typeTemplateVec.add(unsafe { LLVMConstNull(i8PtrTy) })
         typeTemplateVec.add(unsafe { LLVMConstNull(LLVMPointerType(CGType.GetOrCreateExtensionDefPtrType(llvmCtx), 0u32)) })
@@ -253,7 +249,7 @@ public class EnumCtorTIOrTTGenerator {
             LLVMSetGlobalMetadata(llvmCtx, tt, "Reflection", CreateReflectionMetadata(llvmCtx, mangledName))
         }
         unsafe {
-            LLVMSetInitializer(tt, ConstNamedStruct(CGType.GetOrCreateTypeTemplateType(llvmCtx), typeTemplateVec))
+            LLVMSetInitializer(tt, TypeInfoConstStruct(CGType.GetOrCreateTypeTemplateType(llvmCtx), typeTemplateVec))
         }
         addAttribute(tt, TYPE_TEMPLATE_ATTR)
     }
@@ -265,33 +261,6 @@ public class EnumCtorTIOrTTGenerator {
         }
     }
 
-    private func GenSuperFnOfTypeTemplate(funcName: String): LLVMValueRef {
-        let moduleHandle = cgMod.GetLLVMModule().getOrThrow()
-        let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
-        let argTypes = ArrayList<LLVMTypeRef>()
-        argTypes.add(unsafe { LLVMInt32TypeInContext(cgMod.GetLLVMContext().raw) })
-        argTypes.add(unsafe { LLVMPointerType(CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext()), 0u32) })
-        let superTiFnType = BuildFunctionType(i8PtrTy, argTypes)
-        var superTiFn = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(funcName) }.asResource()) {
-            superTiFn = unsafe { LLVMAddFunction(moduleHandle.raw, nameCString.value, superTiFnType) }
-        }
-        unsafe {
-            LLVMSetLinkage(superTiFn, LLVMLinkageValue(LLVMLinkage.Private))
-            LLVMSetUnnamedAddress(superTiFn, LLVMUnnamedAddrValue(LLVMUnnamedAddr.GlobalUnnamedAddr))
-        }
-        AddFnAttr(superTiFn, "native-interface-fn")
-        try (irBuilder = IRBuilder2(cgMod)) {
-            let entryBB = irBuilder.CreateEntryBasicBlock(superTiFn, "entry")
-            irBuilder.SetInsertPoint(entryBB)
-            let tt = CGType.GetOrCreate(cgMod, chirEnumType).GetOrCreateTypeTemplate()
-            let ti = irBuilder.CallIntrinsicGetTypeInfo(ArrayList<LLVMValueRef>(
-                [tt, unsafe { LLVMGetParam(superTiFn, 0u32) }, unsafe { LLVMGetParam(superTiFn, 1u32) }]))
-            irBuilder.CreateRet(irBuilder.CreateBitCast(ti, i8PtrTy))
-        }
-        return unsafe { LLVMConstBitCast(superTiFn, i8PtrTy) }
-    }
-
     private func ComputeLLVMLayout(fields: ArrayList<Type>, tiName: String, className: String): EnumCtorLayout {
         let layout = EnumCtorLayout()
         for (field in fields) {
@@ -300,7 +269,7 @@ public class EnumCtorTIOrTTGenerator {
         let layoutType = GetLLVMStructType(cgMod, layout.fieldTypes, GetClassObjLayoutName(className))
         layout.size = UInt32(cgMod.GetTypeSize(layoutType))
         layout.align = UInt32(cgMod.GetABITypeAlignment(layoutType))
-        layout.offsets = CGCustomType.GenOffsetsArray(cgMod, tiName + ".offsets", layoutType)
+        layout.offsets = cgMod.GetArenaLLVMDeclarations().TypeInfos.EnumCtorOffsets(tiName, layoutType)
         return layout
     }
 
@@ -316,7 +285,7 @@ public class EnumCtorTIOrTTGenerator {
             layout.fieldTypes.add(cgEnumType.GetAssociatedValueTypeOfOptionLike().getOrThrow())
         }
         let layoutType = GetLLVMStructType(cgMod, layout.fieldTypes, GetClassObjLayoutName(className))
-        layout.offsets = CGCustomType.GenOffsetsArray(cgMod, tiName + ".offsets", layoutType)
+        layout.offsets = cgMod.GetArenaLLVMDeclarations().TypeInfos.EnumCtorOffsets(tiName, layoutType)
         return layout
     }
 
@@ -327,7 +296,7 @@ public class EnumCtorTIOrTTGenerator {
         layout.align = 1u32
         layout.fieldTypes = paramTypes
         let layoutType = GetLLVMStructType(cgMod, layout.fieldTypes, GetClassObjLayoutName(className))
-        layout.offsets = CGCustomType.GenOffsetsArray(cgMod, tiName + ".offsets", layoutType)
+        layout.offsets = cgMod.GetArenaLLVMDeclarations().TypeInfos.EnumCtorOffsets(tiName, layoutType)
         return layout
     }
 
@@ -342,7 +311,7 @@ public class EnumCtorTIOrTTGenerator {
         let offsetValues = ArrayList<LLVMValueRef>()
         offsetValues.add(unsafe { LLVMConstInt(i32Ty, 0u64, 0) })
         unsafe {
-            LLVMSetInitializer(typeInfoOfFields, ConstArray(i32Ty, offsetValues))
+            LLVMSetInitializer(typeInfoOfFields, TypeInfoConstArray(i32Ty, offsetValues))
             LLVMSetLinkage(typeInfoOfFields, LLVMLinkageValue(LLVMLinkage.Private))
             LLVMSetUnnamedAddress(typeInfoOfFields, LLVMUnnamedAddrValue(LLVMUnnamedAddr.GlobalUnnamedAddr))
             LLVMSetGlobalConstant(typeInfoOfFields, 1)
@@ -395,7 +364,7 @@ public class EnumCtorTIOrTTGenerator {
             let i32ArrType = unsafe { LLVMArrayType(i32Ty, UInt32(layout.fieldTypes.size)) }
             let typeInfoOfFields = GetOrInsertCodeGenGlobal(cgMod, tiName + ".offsets", i32ArrType)
             unsafe {
-                LLVMSetInitializer(typeInfoOfFields, ConstArray(i32Ty, offsets))
+                LLVMSetInitializer(typeInfoOfFields, TypeInfoConstArray(i32Ty, offsets))
                 LLVMSetLinkage(typeInfoOfFields, LLVMLinkageValue(LLVMLinkage.Private))
                 LLVMSetUnnamedAddress(typeInfoOfFields, LLVMUnnamedAddrValue(LLVMUnnamedAddr.GlobalUnnamedAddr))
                 LLVMSetGlobalConstant(typeInfoOfFields, 1)
@@ -418,52 +387,4 @@ private func CreateReflectionMetadata(context: LLVMContextHandle, mangledName: S
 
 private func LinkageOfCustomTypeDef(def: CustomTypeDef): LLVMLinkage {
     return CHIRLinkage2LLVMLinkage(def.Get<LinkTypeInfo, Linkage>())
-}
-
-private func BuildFunctionType(returnType: LLVMTypeRef, paramTypes: ArrayList<LLVMTypeRef>): LLVMTypeRef {
-    if (paramTypes.isEmpty()) {
-        return unsafe { LLVMFunctionType(returnType, CPointer<LLVMTypeRef>(), 0u32, 0) }
-    }
-    var result = LLVMNullType()
-    try (paramPtr = LibC.malloc<LLVMTypeRef>(count: paramTypes.size).asResource()) {
-        var idx: Int64 = 0
-        while (idx < paramTypes.size) {
-            unsafe { (paramPtr.value + idx).write(paramTypes[idx]) }
-            idx++
-        }
-        result = unsafe { LLVMFunctionType(returnType, paramPtr.value, UInt32(paramTypes.size), 0) }
-    }
-    return result
-}
-
-private func ConstNamedStruct(structType: LLVMTypeRef, values: ArrayList<LLVMValueRef>): LLVMValueRef {
-    if (values.isEmpty()) {
-        return unsafe { LLVMConstNamedStruct(structType, CPointer<LLVMValueRef>(), 0u32) }
-    }
-    var result = LLVMNullValue()
-    try (valuePtr = LibC.malloc<LLVMValueRef>(count: values.size).asResource()) {
-        var idx: Int64 = 0
-        while (idx < values.size) {
-            unsafe { (valuePtr.value + idx).write(values[idx]) }
-            idx++
-        }
-        result = unsafe { LLVMConstNamedStruct(structType, valuePtr.value, UInt32(values.size)) }
-    }
-    return result
-}
-
-private func ConstArray(elementType: LLVMTypeRef, values: ArrayList<LLVMValueRef>): LLVMValueRef {
-    if (values.isEmpty()) {
-        return unsafe { LLVMConstArray(elementType, CPointer<LLVMValueRef>(), 0u32) }
-    }
-    var result = LLVMNullValue()
-    try (valuePtr = LibC.malloc<LLVMValueRef>(count: values.size).asResource()) {
-        var idx: Int64 = 0
-        while (idx < values.size) {
-            unsafe { (valuePtr.value + idx).write(values[idx]) }
-            idx++
-        }
-        result = unsafe { LLVMConstArray(elementType, valuePtr.value, UInt32(values.size)) }
-    }
-    return result
 }

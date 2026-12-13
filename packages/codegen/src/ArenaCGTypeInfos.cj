@@ -4,7 +4,26 @@ import std.collection.*
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
 import cjcj::option.OSType
-import cjcj::utils.{CORE_PACKAGE_NAME, REF_PACKAGE_NAME, STD_LIB_FUTURE, STD_LIB_WAIT_QUEUE, STD_LIB_WEAK_REF, SYNC_PACKAGE_NAME}
+import cjcj::utils.{CORE_PACKAGE_NAME, OBJECT_NAME, REF_PACKAGE_NAME, STD_LIB_FUTURE, STD_LIB_WAIT_QUEUE, STD_LIB_WEAK_REF, SYNC_PACKAGE_NAME}
+
+let UG_CLASS_KIND: UInt64 = 128u64
+let UG_INTERFACE_KIND: UInt64 = 129u64
+let UG_RAW_ARRAY_KIND: UInt64 = 130u64
+let UG_COMMON_ENUM_KIND: UInt64 = 132u64
+let UG_WEAKREF_KIND: UInt64 = 133u64
+let UG_FINALREF_KIND: UInt64 = 136u64
+let UG_FUNC_KIND: UInt64 = 131u64
+let UG_GENERIC_CUSTOM_KIND: UInt64 = 254u64
+let UG_GENERIC_KIND: UInt64 = 255u64
+let UG_CSTRING: UInt64 = 17u64
+let UG_CPOINTER: UInt64 = 18u64
+let UG_CFUNC: UInt64 = 19u64
+let UG_VARRAY: UInt64 = 20u64
+let UG_TUPLE_KIND: UInt64 = 21u64
+let UG_STRUCT_KIND: UInt64 = 22u64
+let UG_ENUM_KIND: UInt64 = 23u64
+private let TYPEINFO_MTABLE_INLINE_FLAG: UInt64 = 9223372036854775808u64
+private let MTABLE_INLINE_BITS_LIMIT: Int64 = 63
 
 private struct ArenaCGTypeInfoDefinition {
     let ty: ArenaCGTypeUse
@@ -35,7 +54,17 @@ class ArenaCGTypeInfos {
     private var defining = false
     var deferDefinitions = false
 
-    func Drain(): Unit { DefinePending(includeDeferred: true) }
+    private let templates = ArrayList<(ChirTypeId, String, LLVMValueRef)>()
+    private let templateNames = HashSet<String>()
+
+    func Drain(diBuilder!: Option<DIBuilder> = None): Unit {
+        // Concrete instantiations can discover templates, whose callbacks in
+        // turn reference concrete types. Finish both queues before reflection.
+        do {
+            DefinePending(includeDeferred: true)
+            DrainTypeTemplates(diBuilder: diBuilder)
+        } while (!pending.isEmpty())
+    }
 
     private func DefinePending(includeDeferred!: Bool = false): Unit {
         if (defining) { return }
@@ -143,7 +172,7 @@ class ArenaCGTypeInfos {
             values.add(unsafe { LLVMConstInt(byte, if (ty.IsAutoEnvBase()) { 1u64 } else { UInt64(args.size) }, 0) })
             let argName = ty.Name(genericName: { t => GenericName(t) }) + ".ti.typeArgs"
             values.add(ArrayPointer(argName, ptr, TypeInfoValues(args, ptr), ptr, "", constant: false))
-            values.add(Template(ty, ptr))
+            values.add(unsafe { LLVMConstBitCast(Template(ty), ptr) })
         }
         unsafe {
             LLVMSetInitializer(info, TypeInfoConstStruct(raw, values))
@@ -206,7 +235,7 @@ class ArenaCGTypeInfos {
         } else { layout.size }
         integer(TypeInfoLayout.instanceSizeIndex, UInt64(instanceSize))
         integer(TypeInfoLayout.alignIndex, UInt64(layout.alignment))
-        let inherited = if (ty.kind == TypeKind.TYPE_CLASS && !ty.IsAutoEnv()) { UInt64(decls.VTableSizeOf(ty.row.defId)) } else { 0u64 }
+        let inherited = InheritedCount(ty)
         let start = symbols.extensionStarts.get(ty.RuntimeName())
         var inheritedCount = inherited
         if (start.isSome() && ty.kind != TypeKind.TYPE_RAWARRAY) {
@@ -241,7 +270,7 @@ class ArenaCGTypeInfos {
         } else if (ty.kind == TypeKind.TYPE_CLASS && !ty.IsAutoEnvBase() && !def.isInterface && let Some(parent) <- ty.Super()) {
             values[TypeInfoLayout.superTypeInfoIndex] = unsafe { LLVMConstBitCast(Get(parent), infoPtr) }
         }
-        if (ty.row.argLen != 0) { values[TypeInfoLayout.sourceGenericIndex] = Template(ty, ptr) }
+        if (ty.row.argLen != 0) { values[TypeInfoLayout.sourceGenericIndex] = unsafe { LLVMConstBitCast(Template(ty), ptr) } }
         else if (let Some(id) <- finalizer) {
             values[TypeInfoLayout.sourceGenericIndex] = unsafe { LLVMConstBitCast(symbols.TryDeclareFunction(id).getOrThrow(), ptr) }
         }
@@ -296,7 +325,7 @@ class ArenaCGTypeInfos {
         return args
     }
 
-    private func Fields(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout): ArrayList<ArenaCGTypeUse> {
+    private func Fields(ty: ArenaCGTypeUse, enumLayout: Option<ArenaCGTypeLayout>): ArrayList<ArenaCGTypeUse> {
         let fields = ArrayList<ArenaCGTypeUse>()
         if (ty.IsAutoEnv()) {
             let word = ArenaCGTypeUse(decls, if (layouts.target.Is32BitPointer()) { TypeKind.TYPE_INT32 } else { TypeKind.TYPE_INT64 })
@@ -307,12 +336,13 @@ class ArenaCGTypeInfos {
         else if (ty.kind == TypeKind.TYPE_TUPLE) {
             for (i in 0..ty.row.argLen) { fields.add(ty.Arg(i)) }
         } else if (ty.kind == TypeKind.TYPE_ENUM) {
+            let layout = enumLayout.getOrThrow()
             match (layout.enumKind) {
                 case CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED |
                     CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_OTHER =>
                     fields.add(ArenaCGTypeUse(decls, TypeKind.TYPE_INT32))
                 case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF =>
-                    fields.add(ArenaCGTypeUse(decls, TypeKind.TYPE_VARRAY, args: [ArenaCGTypeUse(decls, TypeKind.TYPE_INT8)]))
+                    fields.add(ZeroSizedType())
                     fields.add(layout.associated.getOrThrow())
                 case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF | CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T =>
                     fields.add(ArenaCGTypeUse(decls, TypeKind.TYPE_BOOLEAN))
@@ -327,7 +357,7 @@ class ArenaCGTypeInfos {
         decls.Name(if (def.genericDecl == ARENA_INVALID_ID) { def.packageName } else { decls.types.ReadDefinition(def.genericDecl).packageName })
     }
 
-    private func Kind(ty: ArenaCGTypeUse, def: DefSlot, layout: ArenaCGTypeLayout): UInt64 {
+    private func Kind(ty: ArenaCGTypeUse, def: DefSlot, enumLayout: Option<ArenaCGTypeLayout>): UInt64 {
         match (ty.kind) {
             case TypeKind.TYPE_CLASS =>
                 if (ty.IsAutoEnvBase()) { return UG_FUNC_KIND }
@@ -341,8 +371,10 @@ class ArenaCGTypeInfos {
                 return if (def.isInterface) { UG_INTERFACE_KIND } else { UG_CLASS_KIND }
             case TypeKind.TYPE_STRUCT => return UG_STRUCT_KIND
             case TypeKind.TYPE_ENUM =>
+                let layout = enumLayout.getOrThrow()
                 return if (layout.enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED ||
                     layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_OTHER) { UG_COMMON_ENUM_KIND } else { UG_ENUM_KIND }
+            case TypeKind.TYPE_CSTRING => return UG_CSTRING
             case TypeKind.TYPE_CPOINTER => return UG_CPOINTER
             case TypeKind.TYPE_VARRAY => return UG_VARRAY
             case TypeKind.TYPE_RAWARRAY => return UG_RAW_ARRAY_KIND
@@ -368,12 +400,238 @@ class ArenaCGTypeInfos {
         })
     }
 
-    private func Template(ty: ArenaCGTypeUse, ptr: LLVMTypeRef): LLVMValueRef {
+    func RequestTypeTemplate(typeId: ChirTypeId): LLVMValueRef {
+        deferDefinitions = true
+        return Template(ArenaCGTypeUse(decls, typeId))
+    }
+
+    private func Template(ty: ArenaCGTypeUse): LLVMValueRef {
         let name = ty.TypeTemplateName()
-        if (ty.row.defId != ARENA_INVALID_ID) {
-            layouts.owner?.AddCodeGenAddedFuncsOrVars(ty.NominalIdentifier(decls.types.ReadDefinition(ty.row.defId)), name)
+        let template = Global(name, CGType.GetOrCreateTypeTemplateType(ctx))
+        // Builtins (including Closure) have runtime-owned templates.
+        if (ty.row.defId == ARENA_INVALID_ID) { return template }
+        let def = decls.types.ReadDefinition(ty.row.defId)
+        layouts.owner?.AddCodeGenAddedFuncsOrVars(ty.NominalIdentifier(def), name)
+        if (ty.IsAutoEnvBase() || unsafe { LLVMIsDeclaration(template) } == 0) { return template }
+        let source = if (def.genericDecl == ARENA_INVALID_ID) { def } else { decls.types.ReadDefinition(def.genericDecl) }
+        // A concrete specialization can reference a template without carrying
+        // its generic definition. Only the source declaration owns callbacks.
+        if (source.typeId == ARENA_INVALID_ID || source.genericParams.len == 0) { return template }
+        if (templateNames.add(name)) { templates.add((source.typeId, name, template)) }
+        return template
+    }
+
+    func DrainTypeTemplates(diBuilder!: Option<DIBuilder> = None): Unit {
+        while (!templates.isEmpty()) {
+            let (id, name, template) = templates.remove(at: templates.size - 1)
+            let ty = ArenaCGTypeUse(decls, id)
+            let def = decls.types.ReadDefinition(ty.row.defId)
+            let finalizer = Finalizer(ty, def, template)
+            let linkage = decls.pkg.DefinitionLinkTypeInfo(ty.row.defId)
+            let owned = layouts.owner.map({ owner => owner.GetSubCHIRPackage().OwnsCustomDefName(ty.NominalIdentifier(def)) }) ?? true
+            if (!owned || ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.IMPORTED)) {
+                if (linkage == BasicLinkage.EXTERNAL_WEAK) {
+                    unsafe { LLVMSetLinkage(template, LLVMLinkageValue(LLVMLinkage.ExternalWeak)) }
+                }
+                continue
+            }
+            DefineTypeTemplate(ty, def, name, template, finalizer)
+            let llvmLinkage = if (linkage == BasicLinkage.INTERNAL) { LLVMLinkage.Private }
+                else { CHIRLinkage2LLVMLinkage(linkage) }
+            AddLinkageTypeMetadata(template, llvmLinkage, symbols.parallel)
+            if (symbols.options.enableCompileDebug && let Some(di) <- diBuilder && let Some(owner) <- layouts.owner) {
+                di.CreateAnonymousTypeForGenericType(template, owner.GetCGPkgContext().arenaSymbols.TypeAt(id))
+            }
         }
-        return unsafe { LLVMConstBitCast(Global(name, CGType.GetOrCreateTypeTemplateType(ctx)), ptr) }
+    }
+
+    private func DefineTypeTemplate(ty: ArenaCGTypeUse, def: DefSlot, name: String, template: LLVMValueRef,
+        finalizer: Option<FuncId>): Unit {
+        let byte = unsafe { LLVMInt8TypeInContext(ctx.raw) }
+        let i16 = unsafe { LLVMInt16TypeInContext(ctx.raw) }
+        let ptr = unsafe { LLVMPointerType(byte, 0) }
+        let extPtr = unsafe { LLVMPointerType(CGType.GetOrCreateExtensionDefPtrType(ctx), 0) }
+        let runtimeName = name[0..name.size - 3]
+        let qualified = if (let Some(i) <- runtimeName.indexOf("::")) {
+            runtimeName[0..i] + "/" + runtimeName[i + 2..]
+        } else { runtimeName }
+        // Generic records may be unsized until their arguments are supplied.
+        // Only an enum needs layout classification to choose its fields.
+        let layout: Option<ArenaCGTypeLayout> = if (ty.kind == TypeKind.TYPE_ENUM) { layouts.Resolve(ty) } else { None }
+        let fields = Fields(ty, layout)
+        let values = ArrayList<LLVMValueRef>()
+        values.add(LLVMTypeNameString(moduleHandle, ctx, runtimeName, false, qualified))
+        values.add(unsafe { LLVMConstInt(byte, Kind(ty, def, layout), 0) })
+        values.add(unsafe { LLVMConstNull(byte) })
+        values.add(unsafe { LLVMConstInt(i16, UInt64(fields.size), 0) })
+        values.add(unsafe { LLVMConstInt(i16, UInt64(def.genericParams.len), 0) })
+        values.add(GenFieldsFnsOfTypeTemplate(ty, name, fields, layout, eraseRefPayload: true))
+        values.add(GenSuperFnOfTypeTemplate(ty, def, name, ptr))
+        values.add(if (let Some(id) <- finalizer) {
+            unsafe { LLVMConstBitCast(symbols.TryDeclareFunction(id).getOrThrow(), ptr) }
+        } else { unsafe { LLVMConstNull(ptr) } })
+        values.add(unsafe { LLVMConstNull(ptr) })
+        values.add(ExtensionDefPointer(moduleHandle, ctx, extPtr, symbols.extensionStarts.get(ty.RuntimeName()), false))
+        values.add(unsafe { LLVMConstInt(i16, INHERITED_CLASS_NUM_FE_FLAG | InheritedCount(ty), 0) })
+        unsafe { LLVMSetInitializer(template, TypeInfoConstStruct(CGType.GetOrCreateTypeTemplateType(ctx), values)) }
+        addAttribute(template, TYPE_TEMPLATE_ATTR)
+    }
+
+    private func InheritedCount(ty: ArenaCGTypeUse): UInt64 {
+        if (ty.kind == TypeKind.TYPE_CLASS && !ty.IsAutoEnv()) { return UInt64(decls.VTableSizeOf(ty.row.defId)) }
+        return 0
+    }
+
+    func EnumCtorFieldInfos(name: String, fields: Array<ChirTypeId>): LLVMValueRef {
+        let ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0) }
+        let infoPtr = CGType.GetOrCreateTypeInfoPtrType(ctx)
+        let types = ArrayList<ArenaCGTypeUse>(fields.size, { i => ArenaCGTypeUse(decls, fields[i]) })
+        return ArrayPointer(name + ".fields", infoPtr, TypeInfoValues(types, infoPtr), ptr, CJTI_FIELDS_ATTR, unnamed: true)
+    }
+
+    func EnumCtorOffsets(name: String, layout: LLVMTypeRef): LLVMValueRef {
+        let count = unsafe { LLVMCountStructElementTypes(layout) }
+        let i32 = unsafe { LLVMInt32TypeInContext(ctx.raw) }
+        let offsets = ArrayList<LLVMValueRef>(Int64(count), { i =>
+            unsafe { LLVMConstInt(i32, layouts.data.GetOffsetOfElement(layout, UInt32(i)), 0) }
+        })
+        return ArrayPointer(name + ".offsets", i32, offsets, unsafe { LLVMPointerType(i32, 0) },
+            CJTI_OFFSETS_ATTR, unnamed: true)
+    }
+
+    func GenEnumCtorFields(enumId: ChirTypeId, name: String, fields: Array<ChirTypeId>): LLVMValueRef {
+        let ty = ArenaCGTypeUse(decls, enumId)
+        let members = ArrayList<ArenaCGTypeUse>(fields.size, { i => ArenaCGTypeUse(decls, fields[i]) })
+        return GenFieldsFnsOfTypeTemplate(ty, name, members, layouts.Resolve(ty).getOrThrow())
+    }
+
+    func GenEnumCtorSuper(enumId: ChirTypeId, name: String): LLVMValueRef {
+        let template = RequestTypeTemplate(enumId)
+        return Callback(name + ".superTiFn", { builder, fn =>
+            CallIntrinsic(builder, GET_TYPE_INFO_INTRINSIC_NAME, [template, unsafe { LLVMGetParam(fn, 0) },
+                unsafe { LLVMGetParam(fn, 1) }])
+        })
+    }
+
+    private func GenFieldsFnsOfTypeTemplate(ty: ArenaCGTypeUse, name: String, fields: ArrayList<ArenaCGTypeUse>,
+        layout: Option<ArenaCGTypeLayout>, eraseRefPayload!: Bool = false): LLVMValueRef {
+        let ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0) }
+        if (fields.isEmpty()) { return unsafe { LLVMConstNull(ptr) } }
+        let optionPayload: Option<ArenaCGTypeUse> = if (let Some(shape) <- layout &&
+            shape.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T) {
+            shape.associated
+        } else { None }
+        let callbacks = ArrayList<LLVMValueRef>()
+        for (i in 0..fields.size) {
+            let fieldName = name + ".fieldTiFn." + i.toString()
+            // Constructor storage uses a placeholder reference. Both callbacks
+            // need the actual payload binder to select the runtime layout.
+            let field = optionPayload ?? fields[i]
+            callbacks.add(Callback(fieldName, { builder, fn =>
+                // The enum template describes a reference slot as Object.
+                // Constructor templates retain the declared payload type.
+                if (eraseRefPayload && i == 1 && let Some(shape) <- layout &&
+                    shape.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF) {
+                    let objectInfo = Global(CORE_PACKAGE_NAME + ":" + OBJECT_NAME + ".ti", CGType.GetOrCreateTypeInfoType(ctx))
+                    addAttribute(objectInfo, GC_KLASS_ATTR)
+                    return objectInfo
+                }
+                let ti = CreateTypeInfoForCallbackBody(builder, field, ty, unsafe { LLVMGetParam(fn, 1) })
+                if (optionPayload.isSome() && i == 0) {
+                    let isRef = CallIntrinsic(builder, IS_REFERENCE_INTRINSIC_NAME, [ti])
+                    let zero = Get(ZeroSizedType())
+                    let boolean = Get(ArenaCGTypeUse(decls, TypeKind.TYPE_BOOLEAN))
+                    unsafe { LLVMBuildSelect(builder, isRef, zero, boolean, EMPTY_CSTRING) }
+                } else { ti }
+            }))
+        }
+        return ArrayPointer(name + ".fieldTiFns", unsafe { LLVMTypeOf(callbacks[0]) }, callbacks, ptr,
+            CJTT_FIELDS_FNS_ATTR, constant: false)
+    }
+
+    private func ZeroSizedType(): ArenaCGTypeUse {
+        ArenaCGTypeUse(decls, TypeKind.TYPE_VARRAY, args: [ArenaCGTypeUse(decls, TypeKind.TYPE_INT8)])
+    }
+
+    private func GenSuperFnOfTypeTemplate(ty: ArenaCGTypeUse, def: DefSlot, name: String, ptr: LLVMTypeRef): LLVMValueRef {
+        if (ty.kind == TypeKind.TYPE_CLASS && !def.isInterface && let Some(parent) <- ty.Super()) {
+            let fn = Callback(name + ".superTiFn", { builder, fn =>
+                CreateTypeInfoForCallbackBody(builder, parent, ty, unsafe { LLVMGetParam(fn, 1) })
+            })
+            return unsafe { LLVMConstBitCast(fn, ptr) }
+        }
+        return unsafe { LLVMConstNull(ptr) }
+    }
+
+    private func Callback(name: String, body: (LLVMBuilderRef, LLVMValueRef) -> LLVMValueRef): LLVMValueRef {
+        let ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0) }
+        let args = ArrayList<LLVMTypeRef>([unsafe { LLVMInt32TypeInContext(ctx.raw) },
+            unsafe { LLVMPointerType(CGType.GetOrCreateTypeInfoPtrType(ctx), 0) }])
+        let fn = GetOrInsertFunctionDeclaration(moduleHandle, name, CGType.GetCodeGenFunctionType(ctx, ptr, args))
+        if (unsafe { LLVMIsDeclaration(fn) } == 0) { return fn }
+        unsafe {
+            LLVMSetLinkage(fn, LLVMLinkageValue(LLVMLinkage.Private))
+            LLVMSetUnnamedAddress(fn, LLVMUnnamedAddrValue(LLVMUnnamedAddr.GlobalUnnamedAddr))
+        }
+        AddFnAttr(fn, "native-interface-fn")
+        try (builder = LLVMBuilderHandle.Create(ctx), entry = InstructionName("entry")) {
+            unsafe { LLVMPositionBuilderAtEnd(builder.raw, LLVMAppendBasicBlockInContext(ctx.raw, fn, entry.value)) }
+            let result = body(builder.raw, fn)
+            unsafe { LLVMBuildRet(builder.raw, LLVMBuildBitCast(builder.raw, result, ptr, EMPTY_CSTRING)) }
+        }
+        return fn
+    }
+
+    private func CallIntrinsic(builder: LLVMBuilderRef, name: String, args: Array<LLVMValueRef>): LLVMValueRef {
+        let id = intrinsicIDs.Get(name)
+        if (id == 0) { throw IllegalStateException("unknown LLVM intrinsic: " + name) }
+        let fn = unsafe { LLVMGetIntrinsicDeclaration(moduleHandle.raw, id, CPointer<LLVMTypeRef>(), 0) }
+        var result = LLVMNullValue()
+        try (params = LibC.malloc<LLVMValueRef>(count: args.size).asResource()) {
+            for (i in 0..args.size) { unsafe { (params.value + i).write(args[i]) } }
+            result = unsafe { LLVMBuildCall2(builder, LLVMGlobalGetValueType(fn), fn, params.value, UInt32(args.size), EMPTY_CSTRING) }
+        }
+        return result
+    }
+
+    private func TypeInfoSlot(builder: LLVMBuilderRef, array: LLVMValueRef, index: UInt64): LLVMValueRef {
+        let ptr = CGType.GetOrCreateTypeInfoPtrType(ctx)
+        var result = LLVMNullValue()
+        try (offset = LibC.malloc<LLVMValueRef>().asResource()) {
+            unsafe {
+                offset.value.write(LLVMConstInt(LLVMInt32TypeInContext(ctx.raw), index, 0))
+                result = LLVMBuildInBoundsGEP2(builder, ptr, array, offset.value, 1, EMPTY_CSTRING)
+            }
+        }
+        return result
+    }
+
+    private func CreateTypeInfoForCallbackBody(builder: LLVMBuilderRef, member: ArenaCGTypeUse,
+        source: ArenaCGTypeUse, runtimeArgs: LLVMValueRef): LLVMValueRef {
+        let ty = Normalized(member)
+        if (!ty.IsDynamic()) { return Get(ty) }
+        let ptr = CGType.GetOrCreateTypeInfoPtrType(ctx)
+        if (ty.kind == TypeKind.TYPE_GENERIC) {
+            for (i in 0..source.row.argLen) {
+                let param = source.Arg(i)
+                if (param.id == ty.id || (param.row.binderId != ARENA_INVALID_ID && param.row.binderId == ty.row.binderId) ||
+                    (param.row.nameId != ARENA_INVALID_ID && param.row.nameId == ty.row.nameId)) {
+                    let slot = TypeInfoSlot(builder, runtimeArgs, UInt64(i))
+                    return unsafe { LLVMBuildLoad2(builder, ptr, slot, EMPTY_CSTRING) }
+                }
+            }
+            throw IllegalStateException("missing template type parameter " + ty.Name())
+        }
+        let args = TypeArguments(ty, dynamic: !ty.IsAutoEnvBase())
+        if (ty.kind == TypeKind.TYPE_RAWARRAY || ty.kind == TypeKind.TYPE_BOXTYPE) { args.add(ty.Arg(0)) }
+        let count = unsafe { LLVMConstInt(LLVMInt32TypeInContext(ctx.raw), UInt64(args.size), 0) }
+        let array = unsafe { LLVMBuildArrayAlloca(builder, ptr, count, EMPTY_CSTRING) }
+        for (i in 0..args.size) {
+            let value = CreateTypeInfoForCallbackBody(builder, args[i], source, runtimeArgs)
+            let slot = TypeInfoSlot(builder, array, UInt64(i))
+            unsafe { LLVMBuildStore(builder, value, slot) }
+        }
+        return CallIntrinsic(builder, GET_TYPE_INFO_INTRINSIC_NAME, [Template(ty), count, array])
     }
 
     private func ArrayPointer(name: String, element: LLVMTypeRef, values: ArrayList<LLVMValueRef>, ptr: LLVMTypeRef,
@@ -389,4 +647,152 @@ class ArenaCGTypeInfos {
         if (!attr.isEmpty()) { addAttribute(array, attr) }
         return unsafe { LLVMConstBitCast(array, ptr) }
     }
+}
+
+public func GetOrInsertCodeGenGlobal(cgMod: CGModule, globalName: String, globalType: LLVMTypeRef): LLVMValueRef {
+    let moduleHandle = cgMod.GetLLVMModule() ?? return LLVMNullValue()
+    return GetOrInsertLLVMGlobal(moduleHandle, globalName, globalType)
+}
+
+public func GetOrCreateGenericTypeInfoType(context: LLVMContextHandle): LLVMTypeRef {
+    var result = LLVMNullType()
+    try (nameCString = unsafe { LibC.mallocCString("GenericTypeInfo") }.asResource()) {
+        result = unsafe { LLVMGetTypeByName2(context.raw, nameCString.value) }
+        if (!result.isNull()) {
+            return result
+        }
+        result = unsafe { LLVMStructCreateNamed(context.raw, nameCString.value) }
+    }
+    let i8Type = unsafe { LLVMInt8TypeInContext(context.raw) }
+    let i32Type = unsafe { LLVMInt32TypeInContext(context.raw) }
+    let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }
+    let body = ArrayList<LLVMTypeRef>()
+    body.add(i8PtrType)
+    body.add(i8Type)
+    body.add(i32Type)
+    body.add(i8PtrType)
+    SetStructTypeBody(result, body)
+    return result
+}
+
+public func GetOrCreateGenericCustomTypeInfoType(context: LLVMContextHandle): LLVMTypeRef {
+    var result = LLVMNullType()
+    try (nameCString = unsafe { LibC.mallocCString("GenericCustomTypeInfo") }.asResource()) {
+        result = unsafe { LLVMGetTypeByName2(context.raw, nameCString.value) }
+        if (!result.isNull()) {
+            return result
+        }
+        result = unsafe { LLVMStructCreateNamed(context.raw, nameCString.value) }
+    }
+    let i8Type = unsafe { LLVMInt8TypeInContext(context.raw) }
+    let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }
+    let body = ArrayList<LLVMTypeRef>()
+    body.add(i8PtrType)
+    body.add(i8Type)
+    body.add(i8Type)
+    body.add(i8PtrType)
+    body.add(i8PtrType)
+    SetStructTypeBody(result, body)
+    return result
+}
+
+func TypeInfoConstArray(elementType: LLVMTypeRef, values: ArrayList<LLVMValueRef>): LLVMValueRef {
+    if (values.isEmpty()) {
+        return unsafe { LLVMConstArray(elementType, CPointer<LLVMValueRef>(), 0u32) }
+    }
+    var result = LLVMNullValue()
+    try (valuePtr = LibC.malloc<LLVMValueRef>(count: values.size).asResource()) {
+        var idx: Int64 = 0
+        while (idx < values.size) {
+            unsafe { (valuePtr.value + idx).write(values[idx]) }
+            idx++
+        }
+        result = unsafe { LLVMConstArray(elementType, valuePtr.value, UInt32(values.size)) }
+    }
+    return result
+}
+
+func ExtensionDefPointer(moduleHandle: Option<LLVMModuleHandle>, ctx: LLVMContextHandle, ptr: LLVMTypeRef,
+    start: Option<Int64>, external: Bool): LLVMValueRef {
+    if (let Some(moduleHandle) <- moduleHandle && let Some(start) <- start) {
+        let name = if (external) { "ExternalExtensionDefs" } else { "NonExternalExtensionDefs" }
+        try (symbol = unsafe { LibC.mallocCString(name) }.asResource()) {
+            let table = unsafe { LLVMGetNamedGlobal(moduleHandle.raw, symbol.value) }
+            if (!table.isNull()) {
+                let i32 = unsafe { LLVMInt32TypeInContext(ctx.raw) }
+                return unsafe { TypeInfoConstInBoundsGEP2(LLVMGlobalGetValueType(table), table,
+                    LLVMConstInt(i32, 0, 0), LLVMConstInt(i32, UInt64(start), 0)) }
+            }
+        }
+    }
+    return unsafe { LLVMConstNull(ptr) }
+}
+
+func InlineMTable(ctx: LLVMContextHandle, ptr: LLVMTypeRef, inherited: UInt64, is32Bit: Bool,
+    start: Option<Int64>, count: Int64, matches: (Int64) -> Bool): (LLVMValueRef, UInt64) {
+    if (inherited >> 14u64 != 0 || start.isNone() || is32Bit || count >= MTABLE_INLINE_BITS_LIMIT) {
+        return (unsafe { LLVMConstNull(ptr) }, inherited)
+    }
+    var first: Int64 = 0
+    while (first < count && !matches(first)) { first++ }
+    var bits = TYPEINFO_MTABLE_INLINE_FLAG
+    for (i in first..count) {
+        if (matches(i)) { bits |= 1u64 << UInt64(i - first) }
+    }
+    let i64 = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+    return (unsafe { LLVMConstIntToPtr(LLVMConstInt(i64, bits, 0), ptr) }, inherited + UInt64(first))
+}
+
+func TypeInfoConstStruct(structType: LLVMTypeRef, values: ArrayList<LLVMValueRef>): LLVMValueRef {
+    if (values.isEmpty()) {
+        return unsafe { LLVMConstNamedStruct(structType, CPointer<LLVMValueRef>(), 0u32) }
+    }
+    var result = LLVMNullValue()
+    try (valuePtr = LibC.malloc<LLVMValueRef>(count: values.size).asResource()) {
+        var idx: Int64 = 0
+        while (idx < values.size) {
+            unsafe { (valuePtr.value + idx).write(values[idx]) }
+            idx++
+        }
+        result = unsafe { LLVMConstNamedStruct(structType, valuePtr.value, UInt32(values.size)) }
+    }
+    return result
+}
+
+private func TypeInfoConstInBoundsGEP2(elementType: LLVMTypeRef, pointer: LLVMValueRef,
+    firstIndex: LLVMValueRef, secondIndex: LLVMValueRef): LLVMValueRef {
+    var result = LLVMNullValue()
+    try (indexPtr = LibC.malloc<LLVMValueRef>(count: 2).asResource()) {
+        unsafe {
+            (indexPtr.value + 0).write(firstIndex)
+            (indexPtr.value + 1).write(secondIndex)
+            result = LLVMConstInBoundsGEP2(elementType, pointer, indexPtr.value, 2u32)
+        }
+    }
+    return result
+}
+
+func GenClassTypeInfoExtPart(moduleHandle: LLVMModuleHandle, llvmCtx: LLVMContextHandle,
+    data: LLVMTargetDataHandle, rawTypeInfo: LLVMValueRef): String {
+    addAttribute(rawTypeInfo, HAS_EXT_PART)
+    let extPartType = CGType.GetClassTTExtTypeVer1(llvmCtx)
+    let typeInfoName = LLVMCStringToString(unsafe { LLVMGetValueName(rawTypeInfo) }) ?? ""
+    let extPart = GetOrInsertLLVMGlobal(moduleHandle, "ext_" + typeInfoName, extPartType)
+    let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(llvmCtx.raw), 0u32) }
+    let i16Type = unsafe { LLVMInt16TypeInContext(llvmCtx.raw) }
+    let i32Type = unsafe { LLVMInt32TypeInContext(llvmCtx.raw) }
+    let i8Type = unsafe { LLVMInt8TypeInContext(llvmCtx.raw) }
+    let values = ArrayList<LLVMValueRef>()
+    values.add(unsafe { LLVMConstBitCast(rawTypeInfo, i8PtrType) })
+    values.add(unsafe { LLVMConstInt(i16Type, 1u64, 0) })
+    values.add(unsafe { LLVMConstInt(i32Type, data.GetTypeAllocSize(extPartType), 0) })
+    values.add(unsafe { LLVMConstInt(i8Type, 1u64, 0) })
+    unsafe {
+        LLVMSetGlobalConstant(extPart, 1)
+        LLVMSetUnnamedAddress(extPart, LLVMUnnamedAddrValue(LLVMUnnamedAddr.GlobalUnnamedAddr))
+        LLVMSetInitializer(extPart, TypeInfoConstStruct(extPartType, values))
+        LLVMSetLinkage(extPart, LLVMLinkageValue(LLVMLinkage.Private))
+    }
+    addAttribute(extPart, GC_TI_EXT_ATTR)
+    return "ext_" + typeInfoName
 }

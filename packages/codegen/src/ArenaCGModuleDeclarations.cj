@@ -283,19 +283,32 @@ public class ArenaCGModuleDeclarations {
         })
     }
 
+    prop TypeInfos: ArenaCGTypeInfos {
+        get() {
+            if (typeInfos.isNone()) { typeInfos = ArenaCGTypeInfos(this) }
+            return typeInfos.getOrThrow()
+        }
+    }
+
     public func GetTypeInfo(id: ChirTypeId): LLVMValueRef {
-        if (typeInfos.isNone()) { typeInfos = ArenaCGTypeInfos(this) }
-        return typeInfos.getOrThrow().Get(ArenaCGTypeUse(decls, id))
+        TypeInfos.Get(ArenaCGTypeUse(decls, id))
     }
 
     func RequestTypeInfo(id: ChirTypeId): LLVMValueRef {
-        if (typeInfos.isNone()) { typeInfos = ArenaCGTypeInfos(this) }
-        let infos = typeInfos.getOrThrow()
+        let infos = TypeInfos
         infos.deferDefinitions = true
         return infos.Get(ArenaCGTypeUse(decls, id))
     }
 
-    func DrainTypeInfos(): Unit { typeInfos?.Drain() }
+    func RequestTypeTemplate(id: ChirTypeId): LLVMValueRef { TypeInfos.RequestTypeTemplate(id) }
+
+    func DrainTypeTemplates(diBuilder!: Option<DIBuilder> = None): Unit {
+        typeInfos?.DrainTypeTemplates(diBuilder: diBuilder)
+    }
+
+    func DrainTypeInfos(diBuilder!: Option<DIBuilder> = None): Unit {
+        typeInfos?.Drain(diBuilder: diBuilder)
+    }
 
     private func OperandSignature(row: FuncSlot): ChirTypeId {
         if (row.sourceSignature == ARENA_INVALID_ID || (decls.TypeRow(row.signature).flags & 2) != 0) {

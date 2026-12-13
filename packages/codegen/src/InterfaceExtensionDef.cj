@@ -32,35 +32,6 @@ public func GenerateInterfaceExtensionDefs(cgMod: CGModule): Unit {
     EmitExternalExtensionDefsTable(cgMod)
 }
 
-public func RedefineTypeInfosForCustomDefs(cgMod: CGModule): Unit {
-    for (def in cgMod.GetCGContext().GetSubCHIRPackage().chirCustomDefs) {
-        if (!IsCurrentPackageDef(cgMod, def)) {
-            continue
-        }
-        if (def.IsExtend()) {
-            continue
-        }
-        if (def.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
-            continue
-        }
-        if (let Some(classDef) <- (def as ClassDef)) {
-            if (IsCoreObjectDef(classDef) || IsClosureConversionEnvClass(classDef)) {
-                continue
-            }
-        }
-        if (let Some(ty) <- def.GetType()) {
-            if (ty.IsGenericRelated()) {
-                continue
-            }
-            RedefineTypeInfoGlobal(cgMod, ty)
-        }
-    }
-}
-
-private func IsCurrentPackageDef(cgMod: CGModule, def: CustomTypeDef): Bool {
-    return def.GetPackageName() == cgMod.GetCGContext().GetCurrentPkgName()
-}
-
 private func ShouldCollectExtensionDef(cgMod: CGModule, def: CustomTypeDef): Bool {
     let _ = cgMod
     if (let Some(classDef) <- (def as ClassDef)) {
@@ -161,8 +132,8 @@ private class CGExtensionDef {
             }
             cgMod.RegisterExtensionDefStart(targetDefType, startIdxOfNonExternalExtensionDef)
             cgMod.RegisterExtensionDefInterfaces(targetDefType, extendInterfaces)
-            if (let Some(customTy) <- (targetDefType as CustomType)) {
-                RefreshSourceGenericTypeTemplateInitializer(cgMod, customTy)
+            if (let Some(customTy) <- (targetDefType as CustomType) && customTy.GetCustomTypeDef().IsGenericDef()) {
+                cgMod.GetArenaLLVMDeclarations().RequestTypeTemplate(cgMod.ArenaTypeId(targetDefType))
             }
         }
         return (extensionDefsNum, extendInterfaces)
@@ -573,15 +544,7 @@ private func HandleShortcutBranch(irBuilder: IRBuilder2, condition: LLVMValueRef
 private func GetTargetType(cgMod: CGModule, chirTy: Type): LLVMValueRef {
     let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
     let cgType = CGType.GetOrCreate(cgMod, chirTy)
-    let res = if (cgType.IsDynamicGI()) {
-        if (let Some(customTy) <- (chirTy as CustomType)) {
-            CGType.GetOrCreate(cgMod, customTy.GetCustomTypeDef().GetType().getOrThrow()).GetOrCreateTypeTemplate()
-        } else {
-            cgType.GetOrCreateTypeTemplate()
-        }
-    } else {
-        cgType.GetOrCreateTypeInfo()
-    }
+    let res = if (cgType.IsDynamicGI()) { cgType.GetOrCreateTypeTemplate() } else { cgType.GetOrCreateTypeInfo() }
     return unsafe { LLVMConstBitCast(res, i8PtrType) }
 }
 

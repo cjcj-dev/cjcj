@@ -50,6 +50,25 @@ private class DeclarationFixture {
         return (id, def.typeId)
     }
 
+    func Binder(name: String): ChirTypeId {
+        var binder = TypeSlot()
+        binder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        binder.binderId = types.ReserveBinder()
+        binder.nameId = types.strings.Intern(name)
+        binder.auxBits = UInt64(binder.nameId)
+        return types.InternType(binder, [])
+    }
+
+    func GenericSource(id: ChirTypeId, params: Array<ChirTypeId>): ChirTypeId {
+        let row = types.ReadType(id)
+        var def = types.ReadDefinition(row.defId)
+        def.typeId = types.InternType(row, params)
+        def.genericParams = types.StoreDeclarationIds(params)
+        def.attrBits |= 1u64 << UInt64(AttributeIndex(Attribute.GENERIC))
+        types.SetDefinition(row.defId, def)
+        return def.typeId
+    }
+
     func SetFields(id: DefId, fields: Array<ChirTypeId>): Unit {
         var def = types.ReadDefinition(id)
         let name = types.ReadString(def.sourceName)
@@ -256,12 +275,7 @@ class ArenaCGDeclarationsTest {
     func dynamicTypeInfosDefineWhileConcreteBoundsDefer(): Unit {
         let f = DeclarationFixture()
         let (_, bound) = f.Nominal("Bound", CustomDefKind.TYPE_CLASS)
-        var binder = TypeSlot()
-        binder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
-        binder.binderId = f.types.ReserveBinder()
-        binder.nameId = f.types.strings.Intern("T")
-        binder.auxBits = UInt64(binder.nameId)
-        let generic = f.types.InternType(binder, [])
+        let generic = f.Binder("T")
         f.types.SetTypeAuxiliary(generic, [bound])
         let tuple = f.Ty(TypeKind.TYPE_TUPLE, args: [generic])
         let options = GlobalOptions()
@@ -286,6 +300,77 @@ class ArenaCGDeclarationsTest {
             @Assert(unsafe { LLVMIsDeclaration(boundInfo) }, 1)
             emitter.DrainTypeInfos()
             @Assert(!unsafe { LLVMGetInitializer(boundInfo) }.isNull())
+        }
+    }
+
+    @TestCase
+    func optionLikeTemplateSelectsTagFromPayloadBinder(): Unit {
+        let f = DeclarationFixture()
+        let first = f.Binder("A")
+        let payload = f.Binder("B")
+        let ty = f.GenericSource(f.EnumCase("Maybe", true, [[], [payload]]), [first, payload])
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("option-template", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
+            let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+            let tt = emitter.RequestTypeTemplate(ty)
+            @Assert(unsafe { LLVMIsDeclaration(tt) }, 1)
+            @Expect(emitter.RequestTypeTemplate(ty).toUIntNative(), tt.toUIntNative())
+            emitter.DrainTypeTemplates()
+            let initValue = unsafe { LLVMGetInitializer(tt) }
+            @Assert(!initValue.isNull())
+            let fields = unsafe { LLVMGetInitializer(LLVMGetOperand(initValue, 5)) }
+            let tag = ValueText(unsafe { LLVMGetOperand(fields, 0) })
+            let value = ValueText(unsafe { LLVMGetOperand(fields, 1) })
+            @Expect(tag.contains("llvm.cj.is.reference"))
+            @Expect(tag.contains("VArray<Int8,0>.ti"))
+            @Expect(tag.contains("Bool.ti"))
+            @Expect(tag.contains("i32 1"))
+            @Expect(value.contains("i32 1"))
+            @Expect(!value.contains("llvm.cj.is.reference"))
+            emitter.DrainTypeInfos()
+            let verified = VerifyModule(mod)
+            if (!verified.ok) { throw IllegalStateException(verified.message) }
+        }
+    }
+
+    @TestCase
+    func genericSuperTemplateSubstitutesInheritedFieldAndNestedArgument(): Unit {
+        let f = DeclarationFixture()
+        let param = f.Binder("T")
+        let (_, base) = f.Nominal("Base", CustomDefKind.TYPE_CLASS, fields: [param])
+        let source = f.GenericSource(base, [param])
+        let childParam = f.Binder("U")
+        let pair = f.Ty(TypeKind.TYPE_TUPLE, args: [childParam, f.Ty(TypeKind.TYPE_INT64)])
+        let parent = f.types.InternType(f.types.ReadType(base), [pair])
+        let (_, child) = f.Nominal("Child", CustomDefKind.TYPE_CLASS, parent: parent)
+        let childSource = f.GenericSource(child, [childParam])
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("super-template", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
+            let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+            let tt = emitter.RequestTypeTemplate(childSource)
+            emitter.DrainTypeTemplates()
+            let initValue = unsafe { LLVMGetInitializer(tt) }
+            @Assert(!initValue.isNull())
+            let fields = unsafe { LLVMGetInitializer(LLVMGetOperand(initValue, 5)) }
+            let inherited = ValueText(unsafe { LLVMGetOperand(fields, 0) })
+            let parentFn = ValueText(unsafe { LLVMGetOperand(initValue, 6) })
+            @Expect(inherited.contains("Tuple.tt"))
+            @Expect(parentFn.contains("superTiFn"))
+            @Expect(parentFn.contains("llvm.cj.get.type.info"))
+            @Expect(parentFn.contains("Tuple.tt"))
+            @Expect(parentFn.contains("decls:Base.tt"))
+            @Expect(parentFn.contains("Int64.ti"))
+            @Expect(unsafe { LLVMIsDeclaration(emitter.RequestTypeTemplate(source)) }, 0)
+            @Expect(unsafe { LLVMIsDeclaration(emitter.RequestTypeTemplate(pair)) }, 1)
+            emitter.DrainTypeInfos()
+            let verified = VerifyModule(mod)
+            if (!verified.ok) { throw IllegalStateException(verified.message) }
         }
     }
 
@@ -676,12 +761,7 @@ class ArenaCGDeclarationsTest {
         let t = f.types
         let byte = f.Ty(TypeKind.TYPE_UINT8)
         let word = f.Ty(TypeKind.TYPE_INT64)
-        var binder = TypeSlot()
-        binder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
-        binder.binderId = t.ReserveBinder()
-        binder.nameId = t.strings.Intern("T")
-        binder.auxBits = UInt64(binder.nameId)
-        let generic = t.InternType(binder, [])
+        let generic = f.Binder("T")
         let (bound, boundTy) = f.Nominal("Bound", CustomDefKind.TYPE_CLASS)
         var boundDef = t.ReadDefinition(bound)
         boundDef.isInterface = true
@@ -760,6 +840,7 @@ class ArenaCGDeclarationsTest {
             for (i in 0..ids.size) { RetainLayout(mod, ids[i], actual[i].layoutType) }
             let infos = ArrayList<LLVMValueRef>()
             for (id in ids where id != nodeRef) { infos.add(emitter.GetTypeInfo(id)) }
+            emitter.DrainTypeInfos()
             let call = emitter.BuildCallSignature(signature, declId: fid)
             @Expect(call.GetGenericParamIndices()[0], 3i64)
             @Expect(call.GetOuterTypeInfoIndex(), Some(4i64))

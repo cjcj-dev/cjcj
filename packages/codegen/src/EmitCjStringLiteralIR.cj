@@ -21,18 +21,6 @@ private func GetNamedGlobal(moduleHandle: LLVMModuleHandle, globalName: String):
     return result
 }
 
-private func GetOrInsertGlobal(moduleHandle: LLVMModuleHandle, globalName: String,
-    globalType: LLVMTypeRef): LLVMValueRef {
-    var result = LLVMNullValue()
-    try (nameCString = unsafe { LibC.mallocCString(globalName) }.asResource()) {
-        result = unsafe { LLVMGetNamedGlobal(moduleHandle.raw, nameCString.value) }
-        if (result.isNull()) {
-            result = unsafe { LLVMAddGlobal(moduleHandle.raw, globalType, nameCString.value) }
-        }
-    }
-    return result
-}
-
 private func BuildPackedRawStringData(cjStrings: HashMap<String, String>,
     moduleHandle: LLVMModuleHandle): (String, HashMap<String, Int64>) {
     let uniqueContents = HashSet<String>()
@@ -86,7 +74,7 @@ private func CreateStringBytesGlobal(cgMod: CGModule, moduleHandle: LLVMModuleHa
         bytes = unsafe { LLVMConstStringInContext(cgMod.GetLLVMContext().raw,
             rawCString.value, UInt32(rawData.size), 1) }
     }
-    let globalValue = GetOrInsertGlobal(moduleHandle, GetCjStringDataLiteralName(rawData),
+    let globalValue = GetOrInsertLLVMGlobal(moduleHandle, GetCjStringDataLiteralName(rawData),
         unsafe { LLVMTypeOf(bytes) })
     unsafe {
         LLVMSetInitializer(globalValue, bytes)

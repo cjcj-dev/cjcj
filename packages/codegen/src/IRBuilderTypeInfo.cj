@@ -2,10 +2,10 @@ package cjcj::codegen
 
 import cjcj::chir.*
 import std.collection.*
-import cjcj::utils.{CJC_ASSERT, StaticCast}
+import cjcj::utils.CJC_ASSERT
 
-private let GET_TYPE_INFO_INTRINSIC_NAME: String = "llvm.cj.get.type.info"
-private let IS_REFERENCE_INTRINSIC_NAME: String = "llvm.cj.is.reference"
+let GET_TYPE_INFO_INTRINSIC_NAME: String = "llvm.cj.get.type.info"
+let IS_REFERENCE_INTRINSIC_NAME: String = "llvm.cj.is.reference"
 private let GET_FIELD_OFFSET_INTRINSIC_NAME: String = "llvm.cj.get.field.offset"
 
 extend IRBuilder2 {
@@ -397,8 +397,6 @@ extend IRBuilder2 {
 
         let cgTy = CGType.GetOrCreate(cgMod, baseTy)
         let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
-        let genericArgs = ArrayList<Type>()
-        var typeTemplate = LLVMNullValue()
         var result = LLVMNullValue()
         try (debugLocGuard = TemporarilySetDebugLocInThisScope(this, LLVMNullMetadata())) {
             if (let Some(typeInfoProvider) <- typeInfoProviders.get(baseTy.objectId)) {
@@ -412,63 +410,11 @@ extend IRBuilder2 {
             } else if (baseTy.IsGeneric()) {
                 CJC_ASSERT(false)
                 return LLVMNullValue()
-            } else if (cgTy.IsConcrete()) {
+            } else if (cgTy.IsConcrete() || cgTy.IsStaticGI()) {
                 result = cgTy.GetOrCreateTypeInfo()
-            } else if (cgTy.IsStaticGI()) {
-                result = cgTy.GetOrCreateTypeInfo()
-            } else if (let Some(tupleType) <- (baseTy as TupleType)) {
-                typeTemplate = CGType.GetOrCreate(cgMod, baseTy).GetOrCreateTypeTemplate()
-                for (elementType in tupleType.GetElementTypes()) {
-                    genericArgs.add(elementType)
-                }
-            } else if (let Some(funcType) <- (baseTy as FuncType)) {
-                typeTemplate = CGType.GetOrCreate(cgMod, baseTy).GetOrCreateTypeTemplate()
-                genericArgs.add(funcType.GetReturnType())
-                for (paramType in funcType.GetParamTypes()) {
-                    genericArgs.add(paramType)
-                }
-            } else if (let Some(varrayType) <- (baseTy as VArrayType)) {
-                typeTemplate = CGType.GetOrCreate(cgMod, baseTy).GetOrCreateTypeTemplate()
-                var arrayIndex: UInt64 = 0u64
-                while (arrayIndex < varrayType.GetSize()) {
-                    genericArgs.add(varrayType.GetElementType())
-                    arrayIndex++
-                }
-            } else if (let Some(rawArrayType) <- (baseTy as RawArrayType)) {
-                typeTemplate = CGType.GetOrCreate(cgMod, baseTy).GetOrCreateTypeTemplate()
-                genericArgs.add(rawArrayType.GetElementType())
-            } else if (let Some(cPointerType) <- (baseTy as CPointerType)) {
-                typeTemplate = CGType.GetOrCreate(cgMod, baseTy).GetOrCreateTypeTemplate()
-                genericArgs.add(cPointerType.GetElementType())
-            } else if (let Some(boxType) <- (baseTy as BoxType)) {
-                typeTemplate = CGType.GetOrCreate(cgMod, baseTy).GetOrCreateTypeTemplate()
-                genericArgs.add(boxType.GetBaseType())
             } else {
-                var customType = StaticCast<CustomType>(baseTy)
-                typeTemplate = CGType.GetOrCreate(cgMod,
-                    customType.GetCustomTypeDef().GetType().getOrThrow()).GetOrCreateTypeTemplate()
-                if (customType.IsAutoEnvBase()) {
-                    if (customType.IsAutoEnvInstBase()) {
-                        customType = StaticCast<ClassType>(customType).GetSuperClassTy(
-                            builder: Some(GetCGContext().GetCHIRBuilder())).getOrThrow()
-                    }
-                    CJC_ASSERT(customType.IsAutoEnvGenericBase())
-                    let autoEnvArgs = customType.GetGenericArgs()
-                    let paramTypes = ArrayList<Type>()
-                    var index: Int64 = 0
-                    while (index + 1 < autoEnvArgs.size) {
-                        paramTypes.add(autoEnvArgs[index])
-                        index++
-                    }
-                    genericArgs.add(GetCGContext().GetCHIRBuilder().context.GetFuncTy(
-                        paramTypes, autoEnvArgs[autoEnvArgs.size - 1]))
-                } else {
-                    for (genericArg in customType.GetGenericArgs()) {
-                        genericArgs.add(genericArg)
-                    }
-                }
-            }
-            if (!genericArgs.isEmpty()) {
+                let genericArgs = RuntimeTypeArguments(baseTy)
+                let typeTemplate = cgTy.GetOrCreateTypeTemplate()
                 let currentBlock = GetInsertBlock()
                 let currentInsertPoint = unsafe { LLVMSelfhostGetInsertPointInstruction(builder.raw) }
                 if (canChangeBB) {
@@ -495,6 +441,26 @@ extend IRBuilder2 {
         }
         cacheMap[baseTy.objectId] = result
         return result
+    }
+
+    private func RuntimeTypeArguments(ty: Type): ArrayList<Type> {
+        if (let Some(fn) <- (ty as FuncType)) {
+            let args = ArrayList<Type>([fn.GetReturnType()])
+            args.add(all: fn.GetParamTypes())
+            return args
+        }
+        if (let Some(array) <- (ty as VArrayType)) {
+            return ArrayList<Type>(Int64(array.GetSize()), { _ => array.GetElementType() })
+        }
+        if (let Some(cls) <- (ty as ClassType) && cls.IsAutoEnvBase()) {
+            let builder = GetCGContext().GetCHIRBuilder()
+            let base = if (cls.IsAutoEnvInstBase()) { cls.GetSuperClassTy(builder: Some(builder)).getOrThrow() } else { cls }
+            CJC_ASSERT(base.IsAutoEnvGenericBase())
+            let signature = base.GetTypeArgsRef()
+            let params = ArrayList<Type>(signature.size - 1, { i => signature[i] })
+            return ArrayList<Type>([builder.context.GetFuncTy(params, signature[signature.size - 1])])
+        }
+        return ty.GetTypeArgsRef()
     }
 
     public func GetTypeArgsFromTypeInfo(typeInfo: LLVMValueRef): LLVMValueRef {
@@ -544,14 +510,6 @@ extend IRBuilder2 {
         }
         LLVMSetInstructionMetadata(GetLLVMContext(), typeInfo, "invariant.load", GetCGContext().GetEmptyMDTuple())
         return typeInfo
-    }
-
-    public func GetTypeInfoFromTiArrayPlain(tiArray: LLVMValueRef, index: Int64, name!: String = ""): LLVMValueRef {
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
-        let indices = ArrayList<LLVMValueRef>()
-        indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), UInt64(index), 0) })
-        let typeInfoSlot = CreateGEP(typeInfoPtrType, tiArray, indices)
-        return CreateLoad(typeInfoPtrType, typeInfoSlot, name: name)
     }
 
     public func GetTypeInfoFromTypeInfoArgs(typeInfo: LLVMValueRef, index: Int64): LLVMValueRef {
@@ -632,25 +590,10 @@ extend IRBuilder2 {
             }
             idx++
         }
-        var realConstantArray = LLVMNullValue()
-        if (typeInfoElements.isEmpty()) {
-            realConstantArray = unsafe { LLVMConstArray(typeInfoPtrType, CPointer<LLVMValueRef>(), 0u32) }
-        } else {
-            try (valuePtr = LibC.malloc<LLVMValueRef>(count: typeInfoElements.size).asResource()) {
-                var elementIdx: Int64 = 0
-                while (elementIdx < typeInfoElements.size) {
-                    unsafe { (valuePtr.value + elementIdx).write(typeInfoElements[elementIdx]) }
-                    elementIdx++
-                }
-                realConstantArray = unsafe {
-                    LLVMConstArray(typeInfoPtrType, valuePtr.value, UInt32(typeInfoElements.size))
-                }
-            }
-        }
         if (!hasStaticTypeInfo) {
             unsafe { LLVMInstructionEraseFromParent(storeInst) }
         } else {
-            unsafe { LLVMSetOperand(storeInst, 0u32, realConstantArray) }
+            unsafe { LLVMSetOperand(storeInst, 0u32, TypeInfoConstArray(typeInfoPtrType, typeInfoElements)) }
         }
         return slot
     }
