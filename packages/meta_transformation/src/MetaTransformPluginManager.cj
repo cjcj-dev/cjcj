@@ -1,8 +1,6 @@
 package cjcj::meta_transformation
 
-import cjcj::chir.CHIRBuilder
-import cjcj::chir.ChirFuncArena
-import cjcj::chir.ChirArenaPackage
+import cjcj::chir.{ARENA_INVALID_ID, ChirArenaPackage}
 import cjcj::utils.ProfileRecorder
 import std.collection.*
 
@@ -46,10 +44,12 @@ public type CHIRPluginManager = MetaTransformPluginManager<MetaKindCHIR>
 
 public func RunCHIRMetaTransforms(manager: CHIRPluginManager, chirPackage: ChirArenaPackage): Unit {
     manager.ForEachMetaTransformConcept({ mtc: MetaTransformConcept =>
-        if (let Some(functionTransform) <- (mtc as MetaTransform<ChirFuncArena>)) {
+        if (let Some(functionTransform) <- (mtc as MetaTransform<ChirArenaFuncRef>)) {
             for (id in 0..chirPackage.FunctionCount()) {
-                let chirFunc = chirPackage.GetBody(id) ?? continue
-                functionTransform.Run(chirFunc)
+                let body = chirPackage.GetBody(id) ?? continue
+                if (body.RootGroup() != ARENA_INVALID_ID) {
+                    functionTransform.Run(ChirArenaFuncRef(chirPackage, id))
+                }
             }
         } else if (let Some(packageTransform) <- (mtc as MetaTransform<ChirArenaPackage>)) {
             packageTransform.Run(chirPackage)
@@ -59,11 +59,10 @@ public func RunCHIRMetaTransforms(manager: CHIRPluginManager, chirPackage: ChirA
 
 public func RunCHIRMetaTransforms(
     pluginBuilder: MetaTransformPluginBuilder,
-    chirBuilder: CHIRBuilder,
     chirPackage: ChirArenaPackage
 ): Unit {
     try (recorder = ProfileRecorder("CHIR", "Plugin Execution")) {
-        let chirPluginManager = pluginBuilder.BuildCHIRPluginManager(chirBuilder)
+        let chirPluginManager = pluginBuilder.BuildCHIRPluginManager()
         RunCHIRMetaTransforms(chirPluginManager, chirPackage)
     }
 }
@@ -82,11 +81,10 @@ public func TryRunCHIRMetaTransforms(
 
 public func TryRunCHIRMetaTransforms(
     pluginBuilder: MetaTransformPluginBuilder,
-    chirBuilder: CHIRBuilder,
     chirPackage: ChirArenaPackage
 ): Bool {
     try {
-        RunCHIRMetaTransforms(pluginBuilder, chirBuilder, chirPackage)
+        RunCHIRMetaTransforms(pluginBuilder, chirPackage)
         return true
     } catch (e: Exception) {
         return false

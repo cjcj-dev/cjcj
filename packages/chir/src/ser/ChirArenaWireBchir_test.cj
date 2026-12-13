@@ -82,7 +82,7 @@ private class WireFixture {
 
     func Declarations(wire: ChirArenaWirePackage): Package {
         let pkg = ChirArenaDeserializer.BuildPackage(wire)
-        return ChirArenaDeserializer.ProjectPluginDeclarations(pkg, CHIRBuilder(CHIRContext()))
+        return FixtureDeclarations(pkg, CHIRBuilder(CHIRContext()))
     }
 
     func Differential(decoded: ChirArenaWirePackage): ChirArenaWirePackage {

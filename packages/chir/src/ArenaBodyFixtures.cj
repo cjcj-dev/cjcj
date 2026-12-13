@@ -572,3 +572,32 @@ public struct FixtureDispatch {
         ArenaInvokeContext(e.V(method), e.V(caller), call.Resolve(e), overflow: overflow)
     }
 }
+
+@When[test]
+public func FixtureDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder): Package {
+    ArenaRequire(pkg.literalInit != ARENA_INVALID_ID, "missing CHIR literal initializer")
+    builder.WithReplacementAllocations({ =>
+        builder.context.WithPackageReplacement({ =>
+            let cold = builder.CreatePackage(pkg.name)
+            RefreshDeclarations(pkg, cold, builder)
+            true
+        })
+    })
+    return builder.context.GetCurPackage().getOrThrow()
+}
+
+@When[test]
+private func RefreshDeclarations(pkg: ChirArenaPackage, cold: Package, builder: CHIRBuilder): Unit {
+    SyncArenaDeclarationsToColdPackage(pkg, cold, builder)
+    // Signature-only declarations may carry fewer explicit parameter rows.
+    for (fn in cold.GetGlobalFunctionsRef()) {
+        let id = pkg.typeArena.BoundFunction(fn) ?? continue
+        let stored = pkg.wireMetadata.declarationParams.get(id) ?? continue
+        if (stored.size < fn.GetNumOfParams()) {
+            let params = fn.GetParams()
+            fn.RemoveParams()
+            for (i in 0..stored.size) { fn.AddParam(params[i]) }
+        }
+    }
+    builder.UpdateTypeInCorePackage()
+}

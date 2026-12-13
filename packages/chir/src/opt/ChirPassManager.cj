@@ -8,20 +8,16 @@ import cjcj::incremental_compilation.{CompilationCache, IncreKind, VirtualWrappe
 import cjcj::option.{GlobalOptions, OSType}
 import cjcj::utils.{ProfileRecorder, REFLECT_PACKAGE_NAME}
 
-// A plugin may replace both the arena and its declarations. Bind a manager
-// to that pair only after replay, and expose the raw emission boundary.
 public class ChirPassManager {
     private let arena: ChirArenaPackage
-    private let cold: Package
     private let options: GlobalOptions
     private let diag: DiagnosticEngine
     private let jobs: Int64
     private let dump: (String) -> Unit
 
-    public init(arena: ChirArenaPackage, cold: Package, options: GlobalOptions, diag: DiagnosticEngine,
+    public init(arena: ChirArenaPackage, options: GlobalOptions, diag: DiagnosticEngine,
         jobs: Int64, dump: (String) -> Unit) {
         this.arena = arena
-        this.cold = cold
         this.options = options
         this.diag = diag
         this.jobs = jobs
@@ -31,11 +27,11 @@ public class ChirPassManager {
     public func Canonicalize(kind: IncreKind, cache: CompilationCache, currentWrappers: VirtualWrapperDepMap,
         deletedWrappers: VirtualWrapperDepMap): Unit {
         try (recorder = ProfileRecorder("CHIR", "Canonicalization")) {
-            let definitions = cold.GetAllCustomTypeDef()
+            let definitions = arena.definitions
             let vtables = ArenaVTable(arena)
-            vtables.CreateDeclarationTables(definitions, UInt64(jobs))
-            vtables.UpdateOperatorVirFunc(cold)
-            vtables.CreateWrapperBodies(definitions, targetIsWin: options.target.os == OSType.WINDOWS,
+            vtables.CreateDeclarationTables(definitions, jobs)
+            vtables.UpdateOperatorVirFunc()
+            vtables.CreateWrapperBodiesForDefs(definitions, targetIsWin: options.target.os == OSType.WINDOWS,
                 incrementalKind: kind, cache: cache, currentWrappers: currentWrappers,
                 deletedWrappers: deletedWrappers, jobs: jobs)
             vtables.UpdateFuncCall(jobs: jobs)
@@ -56,7 +52,7 @@ public class ChirPassManager {
         let mergeBlocks = !options.disableChirMergeBlocks && !options.enableCompileDebug && !options.enableCoverage
         let optimize = options.IsCHIROptimizationLevelOverO2()
         let eliminateFunctions = optimize && !options.enableCoverage && !options.enIncrementalCompilation &&
-            cold.GetName() != REFLECT_PACKAGE_NAME
+            arena.name != REFLECT_PACKAGE_NAME
         let small = ArenaSmallOpts(arena, jobs: jobs)
         try (recorder = ProfileRecorder("CHIR", "RulesChecking")) {
             // Keep unreachable and match metadata live until diagnostics consume it.

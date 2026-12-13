@@ -5,7 +5,6 @@ import cjcj::chir.opt.{CleanupFixture, CleanupType}
 import cjcj::chir.opt.{ArenaClearMatchMetadata, ArenaClearUnreachableMarkBlock, ArenaNothingTypeExprElimination,
     ArenaOptLiteral, ArenaOptRef, ArenaRuleHeaders, ArenaRunConstantPropagation, ArenaTarget}
 import cjcj::chir.translate.ArenaAST2CHIR
-import cjcj::chir.ser.ChirArenaDeserializer
 import cjcj::ast.{Attribute as AstAttr, Block as AstBlock, CreateBlock, CreateFuncBody, CreateFuncDecl, CreateFuncParamList,
     CreateLitConstExpr, File as AstFile, FuncParam, FuncParamList, FuncTy, LitConstKind, Node, Package as AstPackage,
     Position as AstPosition, PrimitiveTy, TypeKind as AstTypeKind}
@@ -433,7 +432,7 @@ class ArenaRulesCleanupTest {
         let builder = CHIRBuilder(CHIRContext())
         let lowerer = ArenaAST2CHIR(sources, chirWFC: true)
         let arena = lowerer.BuildArenaPackageWithStats(ast, workers: 2).arena
-        let projected = ChirArenaDeserializer.ProjectPluginDeclarations(arena, builder)
+        let projected = FixtureDeclarations(arena, builder)
         let alternate = arena.typeArena.AddFunction(FuncSlot())
         var defined = false
         var imported = false

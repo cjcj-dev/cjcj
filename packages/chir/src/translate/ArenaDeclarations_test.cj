@@ -3,7 +3,7 @@ package cjcj::chir.translate
 import cjcj::ast.{Attribute as AstAttribute, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy, CreateRefExpr,
     FuncTy, Generic, GenericParamDecl, GenericsTy, SrcIdentifier}
 import cjcj::chir.*
-import cjcj::chir.ser.ChirArenaDeserializer
+import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -24,18 +24,15 @@ class ArenaDeclarationsTest {
         driver.SetParameters(fn, [WireParameter(ty, types.InternString("%7"), types.InternString("amount"),
             types.EncodeFunctionLocation(loc), attrHigh: 1)])
         @Assert(!arena.HasBody(fn))
-        let builder = CHIRBuilder(CHIRContext())
-        let cold = ChirArenaDeserializer.ProjectPluginDeclarations(arena, builder)
-        let param = cold.TryGetGlobalFunc("@external").getOrThrow().GetParam(0)
-        @Expect(param.GetIdentifier(), "%7")
-        @Expect(param.GetSrcCodeIdentifier(), "amount")
-        @Expect(param.GetDebugLocation() == loc)
-        @Expect(param.TestAttr(Attribute.READONLY))
-        @Expect(param.SnapshotAttrs().GetHiAttrs(), 1u64)
-        // Force reflection to obtain the name from the declaration itself.
-        param.SetSrcCodeIdentifier("")
-        let handles = PrepareArenaCodeGenHandles(arena, cold, builder)
-        @Expect(handles.parameters[fn][0].sourceName, "amount")
+        let body = arena.ToWirePackage().functions[Int64(fn)]
+        let param = body.ValueIdAt(0)
+        let (name, source) = body.ValueNames(param)
+        @Expect(types.ReadString(name), "%7")
+        @Expect(types.ReadString(source), "amount")
+        @Expect(body.DecodeLocation(body.ValueLocation(param)) == loc)
+        @Expect(ArenaHasAttr(body.ValueAttributes(param), Attribute.READONLY))
+        @Expect(body.ValueAttributes(param)[1], 1u64)
+        @Expect(arena.FunctionParameters(fn)[0].sourceName, "amount")
     }
 
     @TestCase
@@ -63,6 +60,16 @@ class ArenaDeclarationsTest {
             @Expect(arena.wireMetadata.funcs[helper].hostParam, param)
         }
         @Expect(ParameterValue(arena, host, 3), (UInt32(ARENA_PARAMETER) << 29) | 5u32)
+        try (bytes = ChirArenaSerializer.Serialize(arena.ToWirePackage())) {
+            let restored = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
+            @Expect(!restored.HasBody(host))
+            let declaration = restored.ToWirePackage().functions[Int64(host)]
+            for ((helper, index) in [(first, 0u32), (second, 2u32)]) {
+                let param = declaration.ValueIdAt(index)
+                @Expect(declaration.ParameterDefault(param), helper)
+                @Expect(restored.wireMetadata.funcs[helper].hostParam, param)
+            }
+        }
     }
 
     @TestCase

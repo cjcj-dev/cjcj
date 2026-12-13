@@ -61,7 +61,26 @@ public class ChirArenaDeserializer {
     }
 
     public static func DeserializePackage(data: CPointer<UInt8>, size: Int64): ChirArenaPackage {
-        return BuildPackage(Deserialize(data, size))
+        let pkg = BuildPackage(Deserialize(data, size))
+        // CR01 stores parameters in a body arena even for declarations. The
+        // pipeline visits only definitions and recreates those parameters on export.
+        let detached = HashMap<UInt64, ValId>()
+        for ((id, params) in pkg.wireMetadata.declarationParams) {
+            let helpers = pkg.typeArena.ReadFunction(id).defaultHelpers
+            var slot = 0u32
+            for (i in 0..UInt32(params.size)) {
+                // The decoder allocates parameters first. WireDeclaration interleaves helpers.
+                if (i != slot) {
+                    let tag = UInt32(ARENA_PARAMETER) << 29
+                    detached[(UInt64(id) << 32) | UInt64(tag | i)] = tag | slot
+                }
+                slot++
+                if (pkg.typeArena.DeclarationIdAt(helpers, i) != ARENA_INVALID_ID) { slot++ }
+            }
+            pkg.DetachBody(id)
+        }
+        ArenaRemapDetachedParameters(pkg, detached)
+        return pkg
     }
 
     public static func BuildPackage(wire: ChirArenaWirePackage): ChirArenaPackage {
@@ -92,46 +111,6 @@ public class ChirArenaDeserializer {
             }
         }
         pkg.wireMetadata.declarationParams[body.FunctionId()] = params.toArray()
-    }
-
-    public static func ProjectPluginDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder,
-        onReady!: Option<() -> Unit> = None): Package {
-        ProjectDeclarations(pkg, builder, onReady: onReady)
-        return builder.context.GetCurPackage().getOrThrow()
-    }
-
-    protected static func ProjectDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder,
-        linkExtensions!: Bool = true, onReady!: Option<() -> Unit> = None): Unit {
-        ArenaRequire(pkg.literalInit != ARENA_INVALID_ID, "missing CHIR literal initializer")
-        builder.WithReplacementAllocations({ =>
-            builder.context.WithPackageReplacement({ =>
-                let cold = builder.CreatePackage(pkg.name)
-                RefreshDeclarations(pkg, cold, builder, linkExtensions)
-                if (let Some(transform) <- onReady) {
-                    // Registration needs the input shells. Publish the transformed declarations
-                    // in the same transaction so a failed refresh also restores the old package.
-                    transform()
-                    RefreshDeclarations(pkg, cold, builder, linkExtensions)
-                }
-                true
-            })
-        })
-    }
-
-    private static func RefreshDeclarations(pkg: ChirArenaPackage, cold: Package, builder: CHIRBuilder,
-        linkExtensions: Bool): Unit {
-        ColdDeclarationProjection(pkg, cold, builder).Run(linkExtensions: linkExtensions)
-        // Signature-only declarations may carry fewer explicit parameter rows.
-        for (fn in cold.GetGlobalFunctionsRef()) {
-            let id = pkg.typeArena.BoundFunction(fn) ?? continue
-            let stored = pkg.wireMetadata.declarationParams.get(id) ?? continue
-            if (stored.size < fn.GetNumOfParams()) {
-                let params = fn.GetParams()
-                fn.RemoveParams()
-                for (i in 0..stored.size) { fn.AddParam(params[i]) }
-            }
-        }
-        builder.UpdateTypeInCorePackage()
     }
 
     // Bindings and selected method IDs belong to the loaded package.

@@ -24,19 +24,6 @@ public class ArenaVTable {
         generator = VTableGenerator(pkg)
     }
 
-    public init(pkg: ChirArenaPackage, builder: CHIRBuilder) {
-        this(pkg)
-        let _ = builder
-    }
-
-    private func Candidates(definitions: ArrayList<CustomTypeDef>): ArrayList<DefId> {
-        ArrayList<DefId>(definitions.toArray().map({ def => types.BoundDefinition(def).getOrThrow() }))
-    }
-
-    public func CreateDeclarationTables(candidateDefs: ArrayList<CustomTypeDef>, jobs: UInt64): Unit {
-        CreateDeclarationTables(Candidates(candidateDefs), Int64(jobs))
-    }
-
     public func CreateDeclarationTables(definitions: ArrayList<DefId>, jobs: Int64): Unit {
         try (recorder = ProfileRecorder("GenerateVTable", "CreateVTable")) {
             let defs = ArrayList<DefId>(definitions.toArray().filter({ id =>
@@ -110,11 +97,6 @@ public class ArenaVTable {
             if (table.parent == def.typeId) { return table }
         }
         ArenaVTableSlot()
-    }
-
-    public func UpdateOperatorVirFunc(declarations: Package): Unit {
-        let _ = declarations
-        UpdateOperatorVirFunc()
     }
 
     public func UpdateOperatorVirFunc(): Unit {
@@ -247,14 +229,6 @@ public class ArenaVTable {
         pkg.wireMetadata.funcs[id] = extra
         if (!fn.defined) { ArenaPublishDeclaration(pkg, id) }
         id
-    }
-
-    public func CreateWrapperBodies(definitions: ArrayList<CustomTypeDef>, targetIsWin!: Bool = false,
-        incrementalKind!: IncreKind = IncreKind.INVALID, cache!: CompilationCache = CompilationCache(),
-        currentWrappers!: VirtualWrapperDepMap = VirtualWrapperDepMap(),
-        deletedWrappers!: VirtualWrapperDepMap = VirtualWrapperDepMap(), jobs!: Int64 = 1): Unit {
-        CreateWrapperBodiesForDefs(Candidates(definitions), targetIsWin: targetIsWin, incrementalKind: incrementalKind,
-            cache: cache, currentWrappers: currentWrappers, deletedWrappers: deletedWrappers, jobs: jobs)
     }
 
     public func CreateWrapperBodiesForDefs(definitions: ArrayList<DefId>, targetIsWin!: Bool = false,

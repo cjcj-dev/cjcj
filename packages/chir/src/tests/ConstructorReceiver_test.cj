@@ -44,7 +44,7 @@ class ConstructorReceiverTest {
             let restored = CHIRBuilder(CHIRContext())
             let wire = ChirArenaDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size)
             let decoded = ChirArenaDeserializer.BuildPackage(wire)
-            ChirArenaDeserializer.ProjectPluginDeclarations(decoded, restored)
+            FixtureDeclarations(decoded, restored)
             let fn = restored.context.GetCurPackage().getOrThrow().GetGlobalFunctions()[0]
             @Expect(ConstructorReturnsReceiver(fn), true)
             @Expect(ReturnTypeShouldBeVoid(fn), false)
@@ -60,7 +60,7 @@ class ConstructorReceiverTest {
             let rejected = CHIRBuilder(CHIRContext())
             let accepted = try {
                 let invalid = ChirArenaDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size)
-                ChirArenaDeserializer.ProjectPluginDeclarations(ChirArenaDeserializer.BuildPackage(invalid), rejected)
+                FixtureDeclarations(ChirArenaDeserializer.BuildPackage(invalid), rejected)
                 true
             } catch (_: IllegalArgumentException) { false }
             @Expect(accepted, false)

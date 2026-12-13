@@ -158,7 +158,7 @@ class CommonChirArenaTest {
                 @Expect(method.owner, ARENA_INVALID_ID)
                 @Expect(global.owner, ARENA_INVALID_ID)
             }
-            let declarations = ChirArenaDeserializer.ProjectPluginDeclarations(result, target)
+            let declarations = FixtureDeclarations(result, target)
             let types = result.typeArena
             let retainedShell = declarations.TryGetGlobalFunc("@retained").getOrThrow()
             let id = result.FindFunctionId(retainedShell).getOrThrow()

@@ -33,7 +33,7 @@ class ArenaDeclarationMetaTest {
             original.maybeUnreachable[(UInt64(id) << 32) | 1u64] = body.ReadBlock(0).lastExpr
         }
 
-        RebindArenaPipelineMetadata(original, restored, before)
+        RebindArenaPipelineMetadata(original, restored)
 
         @Expect(restored.initFuncsForConstVar.toArray(), [newIntId, newBoolId])
         @Expect(restored.maybeUnreachable.size, 2)

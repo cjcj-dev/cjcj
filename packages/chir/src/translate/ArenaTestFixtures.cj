@@ -3,8 +3,6 @@ package cjcj::chir.translate
 @When[test]
 import cjcj::chir.*
 @When[test]
-import cjcj::chir.ser.ChirArenaDeserializer
-@When[test]
 import std.collection.*
 @When[test]
 import cjcj::ast.{
@@ -108,7 +106,7 @@ protected class ArenaASTFixture {
         let lower = Lowerer()
         let result = lower.BuildArenaPackageWithStats(ast, workers: workers)
         for (body in result.arena.ToWirePackage().functions) { body.Freeze(verify: true) }
-        return (result, ChirArenaDeserializer.ProjectPluginDeclarations(result.arena, CHIRBuilder(context)), context)
+        return (result, FixtureDeclarations(result.arena, CHIRBuilder(context)), context)
     }
 
     protected func Arena(workers!: Int64 = 1): (ChirArenaPackage, Package, CHIRContext) {

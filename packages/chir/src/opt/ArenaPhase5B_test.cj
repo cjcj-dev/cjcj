@@ -1050,9 +1050,9 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func vtableCreatesArenaWrapperForAbstractInterfaceSlot(): Unit {
-        let (f, structDef, interfaceDef) = VirtualWrapperFixture()
+        let (f, structDef, _) = VirtualWrapperFixture()
         let arena = f.Import()
-        ArenaVTable(arena, f.b).CreateWrapperBodies(ArrayList<CustomTypeDef>([interfaceDef, structDef]))
+        ArenaVTable(arena).CreateWrapperBodiesForDefs(arena.definitions)
         let types = arena.typeArena
         let row = types.ReadDefinition(types.ImportDefinition(structDef))
         let table = types.ReadVTable(types.DeclarationIdAt(row.vtables, 0))
@@ -1066,18 +1066,18 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func vtableWrapperFollowedByCffiDeclarationsRunsWithoutLegacyBodyProbe(): Unit {
-        let (f, structDef, interfaceDef) = VirtualWrapperFixture()
+        let (f, _, _) = VirtualWrapperFixture()
         let pkg = f.Import()
         let before = pkg.typeArena.FunctionCount()
-        ArenaVTable(pkg, f.b).CreateWrapperBodies(ArrayList<CustomTypeDef>([interfaceDef, structDef]))
+        ArenaVTable(pkg).CreateWrapperBodiesForDefs(pkg.definitions)
         let count = pkg.typeArena.FunctionCount()
         @Assert(count, before + 1)
         let wrapper = pkg.GetBody(before).getOrThrow()
         let name = pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(before).name)
         @Assert(f.pkg.TryGetGlobalFunc(name).isNone())
         @Expect(pkg.wireMetadata.funcs[before].factory != ARENA_INVALID_ID)
-        ArenaCFFIFuncWrapper().RunOnPackage(pkg, declarations: Some(f.pkg))
-        @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(declarations: Some(f.pkg)), true)
+        ArenaCFFIFuncWrapper().RunOnPackage(pkg)
+        @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(), true)
         @Expect(pkg.typeArena.FunctionCount(), count)
         @Expect(refEq(pkg.GetBody(before).getOrThrow(), wrapper))
         @Expect(f.pkg.TryGetGlobalFunc(name).isNone())
@@ -1086,10 +1086,10 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func vtableWrapperFollowedBySetMemRegionSucceedsWithoutBodyProbe(): Unit {
-        let (f, structDef, interfaceDef) = VirtualWrapperFixture()
+        let (f, _, _) = VirtualWrapperFixture()
         let pkg = f.Import()
         let id = pkg.typeArena.FunctionCount()
-        ArenaVTable(pkg, f.b).CreateWrapperBodies(ArrayList<CustomTypeDef>([interfaceDef, structDef]))
+        ArenaVTable(pkg).CreateWrapperBodiesForDefs(pkg.definitions)
         let wrapper = pkg.GetBody(id).getOrThrow()
         let name = pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(id).name)
         @Assert(f.pkg.TryGetGlobalFunc(name).isNone())
@@ -1163,7 +1163,7 @@ public class ArenaPhase5BTest {
         runBlock.Store(loaded, observed)
         f.Exit(runBlock)
         let pkg = f.Import()
-        let pass = ArenaVTable(pkg, f.b)
+        let pass = ArenaVTable(pkg)
         pass.CreateDeclarationTables(pkg.definitions, 8)
         pass.CreateWrapperBodiesForDefs(pkg.definitions, jobs: 8)
         let types = pkg.typeArena
@@ -2443,8 +2443,8 @@ public class ArenaPhase5BTest {
         entry.Apply(f.c.GetUnitTy(), raw)
         entry.Debug(f.c.GetUnitTy(), raw, "address")
         f.Exit(entry)
-        let arena = f.Import()
-        ArenaCFFIFuncWrapper().RunOnPackage(arena, declarations: Some(f.pkg))
+        let arena = FixturePackage(f.pkg)
+        ArenaCFFIFuncWrapper().RunOnPackage(arena)
         let body = Phase5BBody(arena, user).Freeze(verify: true)
         let rawId = arena.typeArena.PreparedFunction(raw)
         let apply = body.ReadBlock(Phase5BEntry(body)).firstExpr
@@ -2549,8 +2549,8 @@ public class ArenaPhase5BTest {
         let (fn, entry) = f.Define("annotated")
         fn.GetAnnoInfo().Add("Allowed")
         f.Exit(entry)
-        let pkg = f.Import()
-        @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(declarations: Some(f.pkg)), true)
+        let pkg = FixturePackage(f.pkg)
+        @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(), true)
         Phase5BBody(pkg, fn).Freeze(verify: true)
     }
 

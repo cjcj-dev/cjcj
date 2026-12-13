@@ -351,12 +351,8 @@ public class ArenaEraseDebugExpr {
 public class ArenaCFFIFuncWrapper {
     public init() {}
 
-    public func RunOnPackage(pkg: ChirArenaPackage, declarations!: Option<Package> = None, jobs!: Int64 = 1): Unit {
+    public func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1): Unit {
         let types = pkg.typeArena
-        if (let Some(shells) <- declarations) {
-            let functions = ArenaDeclarationFunctions(pkg, shells)
-            ArenaCaptureFunctionMetadata(pkg, functions, ArenaCanonicalDeclarations(pkg, functions))
-        }
         let bodies = HashMap<FuncId, ChirFuncArena>()
         let linkage = HashMap<FuncId, UInt8>()
         for (body in ArenaBodies(pkg)) {
@@ -507,11 +503,8 @@ public class ArenaAnnotationChecker {
         this.diag = diag
     }
 
-    public func Run(declarations!: Option<Package> = None, jobs!: Int64 = 1): Bool {
+    public func Run(jobs!: Int64 = 1): Bool {
         targets.clear()
-        if (let Some(shells) <- declarations) {
-            ArenaCaptureAnnotations(pkg, shells, ArenaCanonicalDeclarations(pkg, ArenaDeclarationFunctions(pkg, shells)))
-        }
         CheckWire(jobs)
         return diag.GetErrorCount() == 0
     }
@@ -1077,15 +1070,34 @@ private func ConstGlobalInitializers(pkg: ChirArenaPackage): ArrayList<FuncId> {
 
 // Plugin response directories can reorder functions and blocks. Rebind translation
 // metadata by symbol and block identifier before the rules passes consume it.
-public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirArenaPackage,
-    declarations: Package): Unit {
+public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirArenaPackage): Unit {
     let types = after.typeArena
-    let index = ArenaDeclarationIndex(types)
-    let functions = HashMap<FuncId, Function>()
-    for ((fn, id) in ArenaCanonicalDeclarations(before, ArenaDeclarationFunctions(before, declarations))) {
-        functions[id] = fn
-    }
     let old = before.typeArena
+    let index = HashMap<String, ArrayList<FuncId>>()
+    for (id in 0..after.FunctionCount()) {
+        let name = types.ReadFunction(id).name
+        if (name == ARENA_INVALID_ID) { continue }
+        let symbol = types.ReadString(name)
+        if (!index.contains(symbol)) { index[symbol] = ArrayList<FuncId>() }
+        index[symbol].add(id)
+    }
+    func Rebind(id: FuncId): Option<FuncId> {
+        let fn = old.ReadFunction(id)
+        if (fn.name == ARENA_INVALID_ID) { return None }
+        let symbol = old.ReadString(fn.name)
+        let candidates = index.get(symbol) ?? return None
+        if (candidates.size == 1) { return Some(candidates[0]) }
+        // Unmangled overloads can share a symbol. Type IDs are local to each directory.
+        var matchId: Option<FuncId> = None
+        for (candidate in candidates) {
+            let row = types.ReadFunction(candidate)
+            if (ArenaSymbolName(types, row.packageName) != ArenaSymbolName(old, fn.packageName) ||
+                ArenaTypeName(types, row.signature) != ArenaTypeName(old, fn.signature)) { continue }
+            ArenaRequire(matchId.isNone(), "ambiguous arena function declaration: " + symbol)
+            matchId = Some(candidate)
+        }
+        return matchId
+    }
     // Preserve translation order (including annotation factories), while accounting
     // for globals whose initializer was removed or replaced by the plugin.
     let oldInits = HashSet<FuncId>(ConstGlobalInitializers(before))
@@ -1093,8 +1105,7 @@ public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirAre
     let pending = HashSet<FuncId>(newInits)
     after.initFuncsForConstVar.clear()
     for (id in before.initFuncsForConstVar) {
-        let fn = functions.get(id) ?? continue
-        let newId = index.Find(fn) ?? continue
+        let newId = Rebind(id) ?? continue
         if (pending.remove(newId) || !oldInits.contains(id)) { after.initFuncsForConstVar.add(newId) }
     }
     for (id in newInits) {
@@ -1103,8 +1114,7 @@ public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirAre
     for ((key, expr) in before.maybeUnreachable) {
         let id = UInt32(key >> 32)
         let prior = before.GetBody(id) ?? continue
-        let fn = functions.get(id) ?? continue
-        let newId = index.Find(fn) ?? continue
+        let newId = Rebind(id) ?? continue
         let current = after.GetBody(newId) ?? continue
         let block = UInt32(key & 0xffff_ffff)
         let origin = prior.ReadLink(expr).parent
