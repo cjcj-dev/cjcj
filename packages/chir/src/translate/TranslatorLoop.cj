@@ -801,7 +801,7 @@ extend Translator {
         let funcRetValLocation = GetOuterBlockGroupReturnValLocation() ?? return None
         // A constructor's receiver lives in its single return slot even across
         // delayed exits. Do not introduce a null-initialized for-in return copy.
-        if (ReturnsReceiver(types.ReadFunction(CurrentFunction())) &&
+        if (ReturnsReceiver(types, types.ReadFunction(CurrentFunction())) &&
             GroupReturn(emit.body.RootGroup()).getOrThrow().id == funcRetValLocation.id) {
             return None
         }
@@ -829,7 +829,7 @@ extend Translator {
 
     internal func StoreReturnExprValueIfNeeded(expr: AstReturnExpr, value: IrVal): Unit {
         if (let Some(returnLocation) <- GetOuterBlockGroupReturnValLocation()) {
-            if (ReturnsReceiver(types.ReadFunction(CurrentFunction())) &&
+            if (ReturnsReceiver(types, types.ReadFunction(CurrentFunction())) &&
                 GroupReturn(emit.body.RootGroup()).getOrThrow().id == returnLocation.id) {
                 return
             }

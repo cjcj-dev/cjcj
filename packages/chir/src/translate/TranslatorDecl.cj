@@ -197,7 +197,7 @@ extend Translator {
         let result = emit.CreateAllocate(address, arrayTy, block)
         var constructor: Option<FuncId> = None
         for (method in DeclarationIds(types, types.ReadDefinition(owner).methods)) {
-            if (IsConstructorRow(types.ReadFunction(method)) && ParamTypesOf(pool, types.ReadFunction(method).signature).size == 4) {
+            if (IsConstructorRow(types, types.ReadFunction(method)) && ParamTypesOf(pool, types.ReadFunction(method).signature).size == 4) {
                 constructor = method
                 break
             }
@@ -311,7 +311,7 @@ extend Translator {
         if (!IsVoid(pool, returnType)) {
             let slot = emit.CreateAllocate(pool.GetRefTy(returnType), returnType, entry)
             SetGroupReturn(body, slot)
-            if (ReturnsReceiver(types.ReadFunction(fn))) { emit.CreateStore(RootParam(0), slot, entry) }
+            if (ReturnsReceiver(types, types.ReadFunction(fn))) { emit.CreateStore(RootParam(0), slot, entry) }
         }
         currentBlock = entry
         if (let Some(funcBody) <- funcDecl.funcBody) {
@@ -339,7 +339,7 @@ extend Translator {
     }
 
     private func EmitObjectInitReturn(fn: FuncId, body: GroupId): Unit {
-        if (!ReturnsReceiver(types.ReadFunction(fn))) {
+        if (!ReturnsReceiver(types, types.ReadFunction(fn))) {
             return
         }
         let owner = types.ReadFunction(fn).owner

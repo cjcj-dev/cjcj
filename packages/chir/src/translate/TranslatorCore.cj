@@ -709,7 +709,7 @@ extend Translator {
     }
 
     private func StoreReturnValueIfNeeded(fn: FuncId, value: IrVal): Unit {
-        if (ReturnsReceiver(types.ReadFunction(fn))) {
+        if (ReturnsReceiver(types, types.ReadFunction(fn))) {
             return
         }
         if (let Some(returnLocation) <- GroupReturn(emit.body.RootGroup())) {

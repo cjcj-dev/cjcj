@@ -377,6 +377,8 @@ func ArenaDefinitionMatches(def: ArenaDefinition, packageName: String, source: S
 
 func ArenaConstructorReturnsReceiver(fn: ArenaFunction): Bool {
     let kind = fn.GetFuncKind()
-    return !fn.TestAttr(Attribute.STATIC) && !fn.TestAttr(Attribute.FOREIGN) &&
+    let isStaticInit = (kind == FuncKind.CLASS_CONSTRUCTOR || kind == FuncKind.STRUCT_CONSTRUCTOR) &&
+        fn.GetSrcCodeIdentifier() == "static.init"
+    return !isStaticInit && !fn.TestAttr(Attribute.STATIC) && !fn.TestAttr(Attribute.FOREIGN) &&
         (kind == FuncKind.CLASS_CONSTRUCTOR || kind == FuncKind.PRIMAL_CLASS_CONSTRUCTOR)
 }

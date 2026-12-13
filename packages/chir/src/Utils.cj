@@ -79,6 +79,22 @@ public func ConstructorReturnsReceiver(decl: AstFuncDecl): Bool {
     return owner.astKind == ASTKind.CLASS_DECL
 }
 
+// Class and struct `static init()` functions have Attribute.STATIC cleared during
+// lowering so they are identified by FuncKind + sourceName == "static.init".
+public func IsStaticInitFunc(types: ChirTypeReader, row: FuncSlot): Bool {
+    return (row.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
+        row.kind == UInt8(FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR))) &&
+        row.sourceName != ARENA_INVALID_ID && types.ReadString(row.sourceName) == "static.init"
+}
+
+public func ConstructorReturnsReceiver(types: ChirTypeReader, row: FuncSlot): Bool {
+    return !IsStaticInitFunc(types, row) &&
+        !ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.STATIC) &&
+        !ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.FOREIGN) &&
+        (row.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
+            row.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR)))
+}
+
 public func GetMethodIdxInAutoEnvObject(methodName: String): UInt64 {
     var methodIdx = 0u64
     if (methodName == "$GenericVirtualFunc") {

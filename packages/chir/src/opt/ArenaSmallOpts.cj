@@ -264,7 +264,7 @@ public class ArenaSmallOpts {
         let callee = body.Operand(ctor, 0)
         if (ArenaValueTag(callee) != ARENA_FUNCTION) { return false }
         let row = types.ReadFunction(body.ReadValue(callee).meta)
-        if (row.owner == ARENA_INVALID_ID || !ArenaOptConstructorReturnsReceiver(row) ||
+        if (row.owner == ARENA_INVALID_ID || !ArenaOptConstructorReturnsReceiver(types, row) ||
             !NamedDefinition(types.ReadDefinition(row.owner), "std.core", "Future")) { return false }
         let closure = body.Operand(ctor, 2)
         if (!ArenaOptKind(types, body.ReadValue(closure).typeId, TypeKind.TYPE_FUNC)) { return false }
@@ -502,7 +502,7 @@ public class ArenaSmallOpts {
             var fn = types.ReadFunction(id)
             let ctor = fn.kind >= UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) &&
                 fn.kind <= UInt8(FuncKindIndex(FuncKind.PRIMAL_STRUCT_CONSTRUCTOR)) &&
-                !ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.STATIC) && !ArenaOptConstructorReturnsReceiver(fn)
+                !ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.STATIC) && !ArenaOptConstructorReturnsReceiver(types, fn)
             if ((!ctor && fn.kind != UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) &&
                 fn.kind != UInt8(FuncKindIndex(FuncKind.FINALIZER))) || fn.signature == ARENA_INVALID_ID) { continue }
             let sig = types.ReadType(fn.signature)

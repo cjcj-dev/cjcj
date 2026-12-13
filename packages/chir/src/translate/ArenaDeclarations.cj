@@ -23,14 +23,12 @@ func FindDefinition(arena: ChirArenaPackage, pkg: String, name: String): Option<
 func HasFunctionAttr(row: FuncSlot, attr: Attribute): Bool { ArenaOptAttr(row.attrBits, row.attrHigh, attr) }
 func HasDefAttr(row: DefSlot, attr: Attribute): Bool { ArenaOptAttr(row.attrBits, row.attrHigh, attr) }
 
-func ReturnsReceiver(row: FuncSlot): Bool {
-    !HasFunctionAttr(row, Attribute.STATIC) && !HasFunctionAttr(row, Attribute.FOREIGN) &&
-        (row.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
-        row.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR)))
+func ReturnsReceiver(types: ChirTypeReader, row: FuncSlot): Bool {
+    ConstructorReturnsReceiver(types, row)
 }
 
-func IsConstructorRow(row: FuncSlot): Bool {
-    !HasFunctionAttr(row, Attribute.STATIC) &&
+func IsConstructorRow(types: ChirTypeReader, row: FuncSlot): Bool {
+    !IsStaticInitFunc(types, row) && !HasFunctionAttr(row, Attribute.STATIC) &&
         (row.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
         row.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR)) ||
         row.kind == UInt8(FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR)) ||

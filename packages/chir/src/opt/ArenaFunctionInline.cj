@@ -43,8 +43,9 @@ private func ArenaSetFuncAttr(types: ChirTypeArena, id: FuncId, attr: Attribute)
     types.SetFunction(id, row)
 }
 
-private func ArenaIsConstructorFunc(fn: FuncSlot): Bool {
-    return (fn.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
+private func ArenaIsConstructorFunc(types: ChirTypeReader, fn: FuncSlot): Bool {
+    return !IsStaticInitFunc(types, fn) &&
+        (fn.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
         fn.kind == UInt8(FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR)) ||
         fn.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR)) ||
         fn.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_STRUCT_CONSTRUCTOR))) &&
@@ -498,7 +499,7 @@ public class ArenaFunctionInline {
         if (ArenaValueTag(ctorCallee) != ARENA_FUNCTION) { return false }
         let ctorRow = types.ReadFunction(body.ReadValue(ctorCallee).meta)
         let ctorEnd = body.FirstSuccessor(exprs[2])
-        if (!ArenaIsConstructorFunc(ctorRow) || ctorEnd < 2 || body.Operand(exprs[2], 1) != allocRes ||
+        if (!ArenaIsConstructorFunc(types, ctorRow) || ctorEnd < 2 || body.Operand(exprs[2], 1) != allocRes ||
             body.FirstSuccessor(exprs[3]) < 1 || body.Operand(exprs[3], 0) != ctorRes) {
             return false
         }
@@ -689,7 +690,7 @@ public class ArenaFunctionInline {
         let name = types.ReadString(fn.sourceName)
         match ((types.ReadString(fn.packageName), types.ReadString(def.sourceName))) {
             case ("std.core", "Array") =>
-                ["get", "set", "[]", "copyTo"].contains(name) || (ArenaIsConstructorFunc(fn) && FitsInlineSize(body, 96))
+                ["get", "set", "[]", "copyTo"].contains(name) || (ArenaIsConstructorFunc(types, fn) && FitsInlineSize(body, 96))
             case ("std.core", "Option") => ["getOrThrow", "isSome", "isNone", "getOrDefault"].contains(name)
             case ("std.core", "Rune") => name == "utf8Size"
             case ("std.core", "String") => name == "[]"

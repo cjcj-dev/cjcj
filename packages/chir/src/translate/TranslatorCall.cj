@@ -906,7 +906,7 @@ extend Translator {
 
     internal func StoreConstructorReceiver(value: IrVal): Unit {
         let fn = CurrentFunction()
-        CJC_ASSERT(ReturnsReceiver(types.ReadFunction(fn)))
+        CJC_ASSERT(ReturnsReceiver(types, types.ReadFunction(fn)))
         let receiver = CastValueIfNeeded(value, ReturnTypeOf(pool, types.ReadFunction(fn).signature))
         emit.CreateStore(receiver, GroupReturn(emit.body.RootGroup()).getOrThrow(), CurrentBlock())
     }

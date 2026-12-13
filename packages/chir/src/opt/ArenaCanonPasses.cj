@@ -274,9 +274,7 @@ public class ArenaMarkClassHasInited {
         body.InsertBefore(entry, ExprKind.STORE_ELEMENT_BY_NAME, [initial, receiver], payload: path,
             result: body.CreateValue(ARENA_LOCAL, unit))
         let fn = body.Types().ReadFunction(body.FunctionId())
-        let returnsReceiver = (fn.kind == 4 || fn.kind == 5) &&
-            (fn.attrBits & (ArenaAttr(Attribute.STATIC) | ArenaAttr(Attribute.FOREIGN))) == 0 &&
-            body.Types().ReadString(fn.sourceName) != "static.init"
+        let returnsReceiver = ConstructorReturnsReceiver(body.Types(), fn)
         for (block in ArenaGroupBlocks(body, body.RootGroup())) {
             let term = body.ReadBlock(block).lastExpr
             if (term == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(term).kind) != ExprKind.EXIT) { continue }

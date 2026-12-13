@@ -23,11 +23,8 @@ func ArenaOptFinal(types: ChirTypeReader, typeId: ChirTypeId): Bool {
             !ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.VIRTUAL))
 }
 
-func ArenaOptConstructorReturnsReceiver(fn: FuncSlot): Bool {
-    return !ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.STATIC) &&
-        !ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.FOREIGN) &&
-        (fn.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
-            fn.kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR)))
+func ArenaOptConstructorReturnsReceiver(types: ChirTypeReader, fn: FuncSlot): Bool {
+    return ConstructorReturnsReceiver(types, fn)
 }
 
 // Exact dynamic types are stored by physical value index. INVALID is the
@@ -232,7 +229,7 @@ public class ArenaTypeAnalysis {
                 let callee = body.Operand(expr, 0)
                 if (ArenaValueTag(callee) != ARENA_FUNCTION) { return ARENA_INVALID_ID }
                 let id = body.ReadValue(callee).meta
-                if (body.FirstSuccessor(expr) >= 2 && ArenaOptConstructorReturnsReceiver(types.ReadFunction(id))) {
+                if (body.FirstSuccessor(expr) >= 2 && ArenaOptConstructorReturnsReceiver(types, types.ReadFunction(id))) {
                     return Fact(body.Operand(expr, 1))
                 }
                 if (let Some(info) <- summaries) {

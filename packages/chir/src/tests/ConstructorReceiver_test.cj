@@ -163,4 +163,36 @@ class ConstructorReceiverTest {
             @Expect(types.ReadType(fn.signature).argLen, receiverCount + 1)
         }
     }
+
+    @TestCase
+    func staticInitBodyLowersWithoutReceiverParam(): Unit {
+        let f = ArenaASTFixture()
+        let owner = ClassDecl()
+        owner.identifier = SrcIdentifier("StaticInitHolder")
+        owner.SetTy(ClassTy("StaticInitHolder", owner, []))
+        let contents = ClassBody()
+        owner.body = contents
+        f.Publish(owner, "StaticInitHolder")
+        let staticInit = f.Add("static.init", [], f.unitTy)
+        f.file.decls.remove(at: 1)
+        staticInit.DisableAttr(AstAttr.GLOBAL)
+        staticInit.EnableAttr(AstAttr.STATIC)
+        staticInit.EnableAttr(AstAttr.IN_CLASSLIKE)
+        staticInit.EnableAttr(AstAttr.CONSTRUCTOR)
+        staticInit.outerDecl = owner
+        contents.decls.add(staticInit)
+        let lower = ArenaAST2CHIR(f.sources, chirWFC: true)
+        let arena = lower.BuildArenaPackage(f.ast)
+        let types = arena.typeArena
+        let id = lower.GetGlobalCache().Get(staticInit).FunctionId().getOrThrow()
+        let fn = types.ReadFunction(id)
+        @Expect(fn.kind, UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)))
+        @Expect(IsStaticInitFunc(types, fn))
+        @Expect(!ConstructorReturnsReceiver(types, fn))
+        @Expect(types.ReadType(fn.signature).argLen, 1u32)
+        @Expect(arena.HasBody(id))
+        let body = arena.GetBody(id).getOrThrow()
+        ChirArenaVerifier.Verify(body)
+        @Expect(body.ReadGroup(body.RootGroup()).paramLen, 0u32)
+    }
 }

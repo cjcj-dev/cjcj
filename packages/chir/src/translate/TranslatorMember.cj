@@ -799,7 +799,7 @@ extend Translator {
     internal func GetCurrentThisObject(resolved: AstFuncDecl): IrVal {
         let currentFunction = CurrentFunction()
         let thisVariable = GetCurrentThisObject()
-        let isThisRef = IsConstructorRow(types.ReadFunction(currentFunction)) || HasFunctionAttr(types.ReadFunction(currentFunction), Attribute.MUT) ||
+        let isThisRef = IsConstructorRow(types, types.ReadFunction(currentFunction)) || HasFunctionAttr(types.ReadFunction(currentFunction), Attribute.MUT) ||
             types.ReadFunction(currentFunction).kind == UInt8(FuncKindIndex(FuncKind.SETTER))
         let needThisRef = resolved.TestAttr(AstAttribute.MUT) ||
             resolved.TestAttr(AstAttribute.CONSTRUCTOR) || resolved.isSetter
@@ -816,7 +816,7 @@ extend Translator {
 
     internal func GetCurrentThisObject(): IrVal {
         let fn = CurrentFunction()
-        if (ReturnsReceiver(types.ReadFunction(fn))) {
+        if (ReturnsReceiver(types, types.ReadFunction(fn))) {
             let receiver = Load(ReturnTypeOf(pool, types.ReadFunction(fn).signature),
                 GroupReturn(emit.body.RootGroup()).getOrThrow(), CurrentBlock())
             return receiver
