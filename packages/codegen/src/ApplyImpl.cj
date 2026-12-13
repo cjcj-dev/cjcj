@@ -12,15 +12,25 @@ public func EmitCallLikeExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
     CJC_ASSERT_WITH_MSG(Int64(chirExpr.TypesSpan(0).len) == expected,
         "Incorrect ApplyExpr from CHIR, type arguments are missing.")
     irBuilder.EmitLocation(chirExpr)
-    if (let Some(result) <- TryEmitStringEquality(irBuilder, chirExpr)) { return result }
+    if (let Some(result) <- TryEmitStringComparison(irBuilder, chirExpr)) { return result }
     return GenerateApply(irBuilder, chirExpr.Operand(0), chirExpr.GetArgs(), thisType: chirExpr.GetThisType(),
         instTypeArgs: chirExpr.GetInstantiatedTypeArgs())
 }
 
-private func TryEmitStringEquality(ir: IRBuilder2, expr: ArenaExpr): Option<LLVMValueRef> {
+enum StringComparison { Equal | Prefix | Suffix }
+
+private func TryEmitStringComparison(ir: IRBuilder2, expr: ArenaExpr): Option<LLVMValueRef> {
     if (expr.Kind() != ExprKind.APPLY) { return None }
     let callee = expr.Operand(0)
-    if (callee.GetIdentifierWithoutPrefix() != "_CNat6StringeqHRNatY0_E") { return None }
+    let name = callee.GetIdentifierWithoutPrefix()
+    let comparison = match (name) {
+        // CHIR can inline String.== through its length check, leaving the
+        // private equalBytes call on the equal-length path.
+        case "_CNat6StringeqHRNatY0_E" | "_CNat6String10equalBytesHRNatY0_E" => StringComparison.Equal
+        case "_CNat6String10startsWithHRNatY0_E" => StringComparison.Prefix
+        case "_CNat6String8endsWithHRNatY0_E" => StringComparison.Suffix
+        case _ => return None
+    }
     let target = callee.AsFunction() ?? return None
     if (target.GetPackageName() != "std.core") { return None }
     let options = ir.GetCGContext().GetCompileOptions()
@@ -32,7 +42,11 @@ private func TryEmitStringEquality(ir: IRBuilder2, expr: ArenaExpr): Option<LLVM
     if (args.size != 2) { return None }
     let mod = ir.GetCGModule()
     let addresses = [mod.GetMappedCGValue(args[0]).GetRawValue(), mod.GetMappedCGValue(args[1]).GetRawValue()]
-    for (i in 0..2) {
+    let first = match (comparison) {
+        case StringComparison.Equal => 0i64
+        case _ => 1i64
+    }
+    for (i in first..2) {
         let def = args[i].DefExpr() ?? continue
         if (def.Kind() != ExprKind.CONSTANT) { continue }
         let constant = def.Operand(0)
@@ -42,8 +56,9 @@ private func TryEmitStringEquality(ir: IRBuilder2, expr: ArenaExpr): Option<LLVM
         if (literal.size > 8) { continue }
         let raw = addresses[1 - i]
         if (ir.GetPointerAddressSpace(raw) != Some(0u32) || !ir.IsPlainLocalReferenceAddress(raw)) { continue }
-        return Some(ir.EmitShortStringEquality(raw, literal.toArray()))
+        return Some(ir.EmitShortStringComparison(raw, literal.toArray(), comparison))
     }
+    if (name != "_CNat6StringeqHRNatY0_E") { return None }
     if (addresses.any({ addr =>
         ir.GetPointerAddressSpace(addr) != Some(0u32) || !ir.IsPlainLocalReferenceAddress(addr)
     })) {

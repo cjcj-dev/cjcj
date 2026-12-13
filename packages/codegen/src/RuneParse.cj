@@ -2,6 +2,7 @@ package cjcj::codegen
 
 import cjcj::chir.*
 import cjcj::option.{ArchType, OptimizationLevel}
+import std.collection.ArrayList
 
 // Match the straight-line expansion of String([rune]). Each skipped value
 // must have exactly the uses accounted for below, including Unit results.
@@ -17,7 +18,7 @@ private func StoresArrayField(store: ArenaExpr, array: ArenaVal, index: UInt64, 
     return path.size == 1 && path[0] == index && store.Operand(0) == value && store.Operand(1) == array
 }
 
-private func MatchRuneParse(raw: ArenaExpr): Option<(ArenaVal, ArenaExpr)> {
+private func MatchRuneStringUse(raw: ArenaExpr): Option<(ArenaVal, ArenaExpr)> {
     let length = raw.Operand(0)
     let count = length.DefExpr() ?? return None
     if (count.Kind() != ExprKind.CONSTANT || !count.IsIntLit() || count.GetUnsignedIntLitVal() != 1) { return None }
@@ -44,29 +45,58 @@ private func MatchRuneParse(raw: ArenaExpr): Option<(ArenaVal, ArenaExpr)> {
     let string = NextRuneExpr(view, 1, ExprKind.ALLOCATE) ?? return None
     let ctor = NextRuneExpr(string, 2, ExprKind.APPLY) ?? return None
     let load = NextRuneExpr(ctor, 0, ExprKind.LOAD) ?? return None
-    let parse = NextRuneExpr(load, 1, ExprKind.APPLY) ?? return None
+    let consumer = NextRuneExpr(load, 1, ExprKind.APPLY) ?? return None
     if (ctor.OperandCount() != 3 || ctor.Operand(1) != string.Result().getOrThrow() ||
         ctor.Operand(2) != view.Result().getOrThrow() || load.Operand(0) != ctor.Operand(1) ||
         (ctor.Operand(0).AsFunction() ?? return None).GetPackageName() != "std.core" ||
         ctor.Operand(0).GetIdentifierWithoutPrefix() != "_CNat6String6<init>HRNat5ArrayIcE" ||
-        parse.OperandCount() != 2 || parse.Operand(1) != load.Result().getOrThrow() ||
-        (parse.Operand(0).AsFunction() ?? return None).GetPackageName() != "std.convert") { return None }
-    match (parse.Operand(0).GetIdentifierWithoutPrefix()) {
-        case "_CNaiXa8tryParseHRNat6StringE" | "_CNaiXh8tryParseHRNat6StringE" |
-             "_CNaiXs8tryParseHRNat6StringE" | "_CNaiXt8tryParseHRNat6StringE" |
-             "_CNaiXi8tryParseHRNat6StringE" | "_CNaiXj8tryParseHRNat6StringE" |
-             "_CNaiXl8tryParseHRNat6StringE" | "_CNaiXm8tryParseHRNat6StringE" => return Some((rune, parse))
-        case _ => return None
+        consumer.OperandCount() < 2 || consumer.Operand(consumer.OperandCount() - 1) != load.Result().getOrThrow()) {
+        return None
     }
+    return Some((rune, consumer))
 }
 
-func TryEmitRuneParse(ir: IRBuilder2, raw: ArenaExpr): Option<(ArenaExpr, LLVMValueRef)> {
+func TryEmitRuneStringUse(ir: IRBuilder2, raw: ArenaExpr): Option<(ArenaExpr, LLVMValueRef)> {
     let options = ir.GetCGContext().GetCompileOptions()
     if (options.disableBackendOpt || options.enableCompileDebug || options.target.arch != ArchType.X86_64 ||
         (options.optimizationLevel != OptimizationLevel.O2 && options.optimizationLevel != OptimizationLevel.O3)) {
         return None
     }
-    let (rune, parse) = MatchRuneParse(raw) ?? return None
+    let (rune, consumer) = MatchRuneStringUse(raw) ?? return None
+    let callee = consumer.Operand(0).AsFunction() ?? return None
+    match (consumer.Operand(0).GetIdentifierWithoutPrefix()) {
+        case "_CNat13StringBuilder6appendHRNat6StringE" =>
+            if (consumer.OperandCount() != 3 || callee.GetPackageName() != "std.core") { return None }
+            return TryEmitRuneAppend(ir, rune, consumer, callee)
+        case "_CNaiXa8tryParseHRNat6StringE" | "_CNaiXh8tryParseHRNat6StringE" |
+             "_CNaiXs8tryParseHRNat6StringE" | "_CNaiXt8tryParseHRNat6StringE" |
+             "_CNaiXi8tryParseHRNat6StringE" | "_CNaiXj8tryParseHRNat6StringE" |
+             "_CNaiXl8tryParseHRNat6StringE" | "_CNaiXm8tryParseHRNat6StringE" =>
+            if (consumer.OperandCount() != 2 || callee.GetPackageName() != "std.convert") { return None }
+            return TryEmitRuneParse(ir, rune, consumer)
+        case _ => return None
+    }
+}
+
+// Both overloads grow by the UTF-8 byte count and append the same encoding.
+// Resolve the actual overload to retain its normal ABI and GC handling.
+private func TryEmitRuneAppend(ir: IRBuilder2, rune: ArenaVal, append: ArenaExpr,
+    callee: Function): Option<(ArenaExpr, LLVMValueRef)> {
+    let owner = callee.GetParentCustomTypeDef() ?? return None
+    for (method in owner.GetMethods()) {
+        if (method.GetIdentifierWithoutPrefix() != "_CNat13StringBuilder6appendHc") { continue }
+        let mod = ir.GetCGModule()
+        let target = mod.GetOrInsertCGFunction(method)
+        if (target.GetCGFunctionType().isNone()) { return None }
+        ir.SetArenaExpression(append)
+        ir.EmitLocation(append)
+        let args = ArrayList<CGValue>([mod.GetMappedCGValue(append.Operand(1)), mod.GetMappedCGValue(rune)])
+        return Some((append, ir.CreateCallOrInvoke(target, args: args, name: "call")))
+    }
+    return None
+}
+
+private func TryEmitRuneParse(ir: IRBuilder2, rune: ArenaVal, parse: ArenaExpr): Option<(ArenaExpr, LLVMValueRef)> {
     let mod = ir.GetCGModule()
     let result = (CGType.GetOrCreate(mod, parse.ResultType() ?? return None) as CGEnumType) ?? return None
     if (result.GetCGEnumTypeKind() != CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF ||

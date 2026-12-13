@@ -329,7 +329,7 @@ extend IRBuilder2 {
                 // Preserve the global read barrier and normal entry alloca
                 // initialization/registration in the function owning the root.
                 // No caller value or inferred storage lifetime crosses this call.
-                let literal = body.ReadStringLiteralCache(cache)
+                let literal = body.ReadStringLiteralCache(cache, ident.size)
                 let (constructor, _) = body.GetOrInsertRuntimeExceptionHelper(helperName)
                 let exceptionValue = body.CreateCallOrInvoke(constructor,
                     ArrayList<LLVMValueRef>([literal]), name: "exception")

@@ -507,12 +507,17 @@ extend IRBuilder2 {
         return CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(ctx) }, backing, ArrayList<LLVMValueRef>([offset]))
     }
 
-    internal func EmitShortStringEquality(address: LLVMValueRef, bytes: Array<UInt8>): LLVMValueRef {
+    internal func EmitShortStringComparison(address: LLVMValueRef, bytes: Array<UInt8>,
+        comparison: StringComparison): LLVMValueRef {
         let layout = GetCGContext().GetCjStringType()
         let ctx = GetLLVMContext().raw
         let i32 = unsafe { LLVMInt32TypeInContext(ctx) }
         let length = BuildPlainLoad(i32, CreateStructGEP(layout, address, 2u32), "string.length")
-        let matchesLength = CreateICmp(LLVMIntPredicate.EQ, length, GetInt32(bytes.size))
+        let predicate = match (comparison) {
+            case StringComparison.Equal => LLVMIntPredicate.EQ
+            case _ => LLVMIntPredicate.UGE
+        }
+        let matchesLength = CreateICmp(predicate, length, GetInt32(bytes.size))
         if (bytes.isEmpty()) { return matchesLength }
 
         let from = GetInsertBlock()
@@ -525,7 +530,16 @@ extend IRBuilder2 {
             "string.backing")
         let start = BuildPlainLoad(i32, CreateStructGEP(layout, address, 1u32), "string.start")
         let byteType = unsafe { LLVMInt8TypeInContext(ctx) }
-        let data = GetStringDataAddress(backing, start)
+        let view = GetStringDataAddress(backing, start)
+        let data = match (comparison) {
+            case StringComparison.Suffix =>
+                // The guard proves the suffix fits. Widen the unsigned
+                // displacement before indexing into the managed byte array.
+                let distance = CreateBinary(ExprKind.SUB, length, GetInt32(bytes.size))
+                let offset = CreateZExt(distance, unsafe { LLVMInt64TypeInContext(ctx) })
+                CreateInBoundsGEP(byteType, view, ArrayList<LLVMValueRef>([offset]))
+            case _ => view
+        }
 
         // A non-power-of-two length uses two overlapping chunks within the
         // slice. This neither reads beyond the view nor assumes alignment.
@@ -558,19 +572,19 @@ extend IRBuilder2 {
 
     // Every module literal slices the same managed array. Referent identity
     // stays fixed, while the static root itself can be updated by ZGC.
-    internal func ReadStringLiteralCache(cache: LLVMValueRef): LLVMValueRef {
+    internal func ReadStringLiteralCache(cache: LLVMValueRef, byteCount: Int64): LLVMValueRef {
         if (GetInsertBlock().isNull()) { return cache }
         let ctx = GetCGContext()
         let layout = ctx.GetCjStringType()
         let backing = CallGCReadStaticRef(ctx.GetOrCreateCjStringBacking(cgMod.GetLLVMModule().getOrThrow()))
         let value = CreateEntryAlloca(layout, name: "string.literal")
         CreateStore(backing, CreateStructGEP(layout, value, 0u32))
-        for (index in 1u32..3u32) {
-            let field = CreateStructGEP(layout, cache, index)
-            let loaded = CreateLoad(unsafe { LLVMStructGetTypeAtIndex(layout, index) }, field)
-            LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "invariant.load", ctx.GetEmptyMDTuple())
-            CreateStore(loaded, CreateStructGEP(layout, value, index))
-        }
+        // Packing determines the offset later, but the UTF-8 byte count
+        // already matches the length installed by the materializer.
+        let start = CreateLoad(unsafe { LLVMStructGetTypeAtIndex(layout, 1u32) }, CreateStructGEP(layout, cache, 1u32))
+        LLVMSetInstructionMetadata(GetLLVMContext(), start, "invariant.load", ctx.GetEmptyMDTuple())
+        CreateStore(start, CreateStructGEP(layout, value, 1u32))
+        CreateStore(GetInt32(byteCount), CreateStructGEP(layout, value, 2u32))
         return value
     }
 
@@ -624,7 +638,7 @@ extend IRBuilder2 {
                 if (!unsafe { LLVMIsAGlobalVariable(namedValue) }.isNull()) {
                     if (let Some(existing) <- cgCtx.GetCJString(cjStringName)) {
                         if (existing == value) {
-                            return ReadStringLiteralCache(namedValue)
+                            return ReadStringLiteralCache(namedValue, value.size)
                         }
                     }
                 }
@@ -646,7 +660,7 @@ extend IRBuilder2 {
                 LLVMSetLinkage(result, LLVMLinkageValue(LLVMLinkage.Private))
             }
             cgCtx.AddCJString(cjStringName, value, privateLiteral: true)
-            return ReadStringLiteralCache(result)
+            return ReadStringLiteralCache(result, value.size)
         }
         throw IllegalStateException("cannot create string literal without an LLVM module")
     }
