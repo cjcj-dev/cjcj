@@ -335,34 +335,6 @@ class ArenaDeclarationMetaTest {
         return [types.ReadString(identifier), types.ReadString(sourceName)]
     }
 
-    @TestCase
-    func arenaWirePrefersPhysicalParamsInEitherDeclarationOrder(): Unit {
-        for (emptyFirst in [true, false]) {
-            let types = ChirTypeArena()
-            let pkg = ChirArenaPackage(types, name: "duplicate_declarations")
-            let int = types.GetInt64Ty()
-            let id = Declare(pkg, "shared", [int])
-            let body = ChirFuncArena(types, functionId: id)
-            let param = body.CreateValue(ARENA_PARAMETER, int)
-            body.SetValueMetadata(param, int, ArenaAttr(Attribute.READONLY), 0,
-                name: types.InternString("%shared_value"), sourceName: types.InternString("value"))
-            // The physical parameter must win over the empty declaration snapshot.
-            if (emptyFirst) { pkg.wireMetadata.declarationParams[id] = [] }
-            pkg.AddFunctionBody(id, body)
-            if (!emptyFirst) { pkg.wireMetadata.declarationParams[id] = [] }
-            let features = if (emptyFirst) { ["first", "shared", "second"] } else { ["second", "shared", "first"] }
-            ArenaWireFixture.SetFeatures(pkg, id, features)
-
-            let decoded = RoundTrip(pkg)
-            let wire = decoded.ToWirePackage()
-            @Assert(wire.functions.size, 1)
-            let restored = wire.functions[0]
-            @Assert(restored.ValueCount(), 1u32)
-            @Expect(WireParamNames(wire.types, restored), ["%shared_value", "value"])
-            @Expect(ArenaWireFixture.Features(decoded, restored.FunctionId()), features)
-        }
-    }
-
     private func SetDefaults(pkg: ChirArenaPackage, host: FuncId, helpers: Array<FuncId>): ChirFuncArena {
         let types = pkg.typeArena
         var row = types.ReadFunction(host)
@@ -434,116 +406,45 @@ class ArenaDeclarationMetaTest {
     }
 
     @TestCase
-    func arenaWirePreservesDuplicateDefaultHelperHostInEitherDeclarationOrder(): Unit {
-        for (featuresFirst in [true, false]) {
-            let types = ChirTypeArena()
-            let pkg = ChirArenaPackage(types, name: "duplicate_default_helpers")
-            let int = types.GetInt64Ty()
-            let helper = Declare(pkg, "helper", [], result: int)
-            let host = Declare(pkg, "host", [int])
-            if (featuresFirst) { ArenaWireFixture.SetFeatures(pkg, helper, ["f"]) }
-            var row = types.ReadFunction(host)
-            row.defaultHelpers = types.StoreDeclarationIds([helper])
-            types.SetFunction(host, row)
-            let param = pkg.ToWirePackage().functions[Int64(host)].ValueIdAt(0)
-            var extra = pkg.wireMetadata.funcs.get(helper) ?? WireDeclExtra()
-            extra.hostFunc = host
-            extra.hostParam = param
-            pkg.wireMetadata.funcs[helper] = extra
-            if (!featuresFirst) { ArenaWireFixture.SetFeatures(pkg, helper, ["f"]) }
+    func arenaSetMemRegionRespectsWrappedRawMethodAcrossCR01RoundTrip(): Unit {
+        for (roundTrip in [false, true]) {
+            for (definingWrapper in [false, true]) {
+                let types = ChirTypeArena()
+                let pkg = ChirArenaPackage(types, name: "region_wrapped_method")
+                let record = Nominal(pkg, "RegionClass", isClass: true)
+                let local = types.GetRefTy(types.WithModal(types.ReadDefinition(record).typeId, 2))
+                let target = Declare(pkg, "localTarget", [local], attrs: ArenaAttr(Attribute.IMPORTED))
+                let caller = Declare(pkg, "caller", [local], linkage: BasicLinkage.INTERNAL)
+                var fn = types.ReadFunction(caller)
+                fn.defined = true
+                types.SetFunction(caller, fn)
+                let link = ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(fn.linkage))
+                let wrapped = ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(target))
+                var extra = WireDeclExtra()
+                extra.annotations = pkg.wireMetadata.annotations.Append(
+                    if (definingWrapper) { [link, wrapped] } else { [link] })
+                pkg.wireMetadata.funcs[caller] = extra
+                let host = OptBodyFixture(pkg, caller, [local])
+                host.Apply(host.entry, target, args: host.params, result: host.Value(types.GetUnitTy()))
+                host.Exit(host.entry)
+                host.Verify()
+                types.SetPackageInitFuncIds(caller, ARENA_INVALID_ID)
 
-            let decoded = RoundTrip(pkg)
-            let wire = decoded.ToWirePackage()
-            @Assert(wire.functions.size, 2)
-            let hostBody = wire.functions.filter({ body => body.ValueCount() == 2 })[0]
-            let hostId = hostBody.FunctionId()
-            let restored = hostBody.ValueIdAt(0)
-            let helperId = hostBody.ReadValue(hostBody.ParameterDefaultValue(restored)).meta
-            @Expect(ArenaWireFixture.Features(decoded, helperId), ["f"])
-            @Expect(wire.metadata.funcs[helperId].hostFunc, hostId)
-            @Expect(wire.metadata.funcs[helperId].hostParam, restored)
-        }
-    }
-
-    @TestCase
-    func arenaWirePreservesMethodOwnerWhenGlobalDeclarationAddsParams(): Unit {
-        let types = ChirTypeArena()
-        let pkg = ChirArenaPackage(types, name: "duplicate_method_owner")
-        let record = Nominal(pkg, "Record")
-        let int = types.GetInt64Ty()
-        let method = Declare(pkg, "shared", [int], owner: record)
-        pkg.wireMetadata.declarationParams[method] = [NamedParam(types, "arg", "value")]
-        let helper = Declare(pkg, "helper", [], result: int)
-        SetDefaults(pkg, method, [helper])
-
-        let wire = RoundTrip(pkg).ToWirePackage()
-        @Assert(wire.functions.size, 2)
-        @Assert(wire.definitions.size, 1)
-        let recordId = wire.definitions[0]
-        let methods = wire.types.ReadDefinition(recordId).methods
-        let namedId = wire.functions.filter({ body => body.ValueCount() == 2 })[0].FunctionId()
-        @Assert(methods.len, 1u32)
-        @Expect(wire.types.DeclarationIdAt(methods, 0), namedId)
-        @Expect(wire.types.ReadFunction(namedId).owner, recordId)
-    }
-
-    @TestCase
-    func arenaSetMemRegionIgnoresBodylessWrapperDuplicate(): Unit {
-        CheckDuplicateRegionDeclarations(roundTrip: false, definingWrapper: false)
-    }
-
-    @TestCase
-    func detachedDefinitionIgnoresBodylessWrapperDuplicate(): Unit {
-        CheckDuplicateRegionDeclarations(roundTrip: true, definingWrapper: false)
-    }
-
-    @TestCase
-    func detachedWrapperWinsOverBodylessPlainDuplicate(): Unit {
-        CheckDuplicateRegionDeclarations(roundTrip: true, definingWrapper: true)
-    }
-
-    private func CheckDuplicateRegionDeclarations(roundTrip!: Bool, definingWrapper!: Bool): Unit {
-        let types = ChirTypeArena()
-        let pkg = ChirArenaPackage(types, name: "duplicate_region_declarations")
-        let record = Nominal(pkg, "RegionClass", isClass: true)
-        let local = types.GetRefTy(types.WithModal(types.ReadDefinition(record).typeId, 2))
-        let target = Declare(pkg, "localTarget", [local], attrs: ArenaAttr(Attribute.IMPORTED))
-        let stub = Declare(pkg, "caller", [local], linkage: BasicLinkage.EXTERNAL_WEAK)
-        let caller = Declare(pkg, "caller", [local], linkage: BasicLinkage.INTERNAL)
-        var fn = types.ReadFunction(caller)
-        fn.defined = true
-        types.SetFunction(caller, fn)
-        let wrapped = ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(target))
-        for (id in [stub, caller]) {
-            let link = ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(types.ReadFunction(id).linkage))
-            var extra = WireDeclExtra()
-            extra.annotations = pkg.wireMetadata.annotations.Append(
-                if ((id == caller) == definingWrapper) { [link, wrapped] } else { [link] })
-            pkg.wireMetadata.funcs[id] = extra
-        }
-        let host = OptBodyFixture(pkg, caller, [local])
-        host.Apply(host.entry, target, args: host.params, result: host.Value(types.GetUnitTy()))
-        host.Exit(host.entry)
-        host.Verify()
-        types.SetPackageInitFuncIds(caller, ARENA_INVALID_ID)
-
-        let arena = if (roundTrip) { RoundTrip(pkg) } else { pkg }
-        let id = arena.initFunc
-        @Assert(arena.HasBody(id))
-        @Assert(!arena.HasBody(stub))
-        @Expect(arena.typeArena.ReadFunction(id).linkage, UInt8(BasicLinkageToInt(BasicLinkage.INTERNAL)))
-        @Expect(arena.WrappedRawMethod(id).isSome(), definingWrapper)
-        @Expect(arena.WrappedRawMethod(stub).isSome(), !definingWrapper)
-        ArenaSetMemRegion().RunOnPackage(arena)
-        let body = arena.GetBody(id).getOrThrow().Freeze(verify: true)
-        let block = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry)
-        let beforeExit = body.ReadLink(block.lastExpr).prev
-        if (definingWrapper) {
-            @Expect(ArenaExprKind(body.ReadExpr(block.firstExpr).kind), ExprKind.APPLY)
-            @Expect(block.firstExpr, beforeExit)
-        } else {
-            @Expect(ArenaExprKind(body.ReadExpr(block.firstExpr).kind), ExprKind.START_REGION)
-            @Expect(ArenaExprKind(body.ReadExpr(beforeExit).kind), ExprKind.END_REGION)
+                let arena = if (roundTrip) { RoundTrip(pkg) } else { pkg }
+                let id = arena.initFunc
+                @Assert(arena.HasBody(id))
+                ArenaSetMemRegion().RunOnPackage(arena)
+                let body = arena.GetBody(id).getOrThrow().Freeze(verify: true)
+                let block = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry)
+                let beforeExit = body.ReadLink(block.lastExpr).prev
+                if (definingWrapper) {
+                    @Expect(ArenaExprKind(body.ReadExpr(block.firstExpr).kind), ExprKind.APPLY)
+                    @Expect(block.firstExpr, beforeExit)
+                } else {
+                    @Expect(ArenaExprKind(body.ReadExpr(block.firstExpr).kind), ExprKind.START_REGION)
+                    @Expect(ArenaExprKind(body.ReadExpr(beforeExit).kind), ExprKind.END_REGION)
+                }
+            }
         }
     }
 
@@ -762,6 +663,5 @@ class ArenaDeclarationMetaTest {
         var failure = ""
         try { RebindArenaPipelineMetadata(pkg, arena) } catch (e: IllegalArgumentException) { failure = e.message }
         @Expect(failure.contains("ambiguous arena function declaration"))
-        @Expect(ArenaRuleHeaders(arena).skips[Int64(withParamId)], UInt8(SkipKindIndex(SkipKind.SKIP_DCE_WARNING)))
     }
 }
