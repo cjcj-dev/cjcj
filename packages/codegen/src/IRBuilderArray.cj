@@ -515,8 +515,7 @@ extend IRBuilder2 {
         CJC_ASSERT(methods.size == 1)
         let abstractMethod = methods[methods.size - 1]
         let abstractMethodIdx = GetMethodIdxInAutoEnvObject(abstractMethod.GetSrcCodeIdentifier())
-        let initFuncCGType = (CGType.GetOrCreate(cgMod, abstractMethod.GetType().getOrThrow(),
-            extraInfo: TypeExtraInfo(0u32, true, false, true, ArrayList<Type>())) as CGFunctionType).getOrThrow()
+        let initFuncCGType = cgMod.BuildCallSignature(abstractMethod.GetType().getOrThrow(), isMethod: true)
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }
         let autoEnvPayload = GetPayloadFromObject(autoEnv.GetRawValue())
@@ -527,7 +526,7 @@ extend IRBuilder2 {
         })
         var initFuncPtr = CreateGEP(i8PtrType, autoEnvPayloadPtr, funcPtrIndices, name: "virtualFPtr")
         initFuncPtr = CreateLoad(i8PtrType, initFuncPtr)
-        initFuncPtr = CreateBitCast(initFuncPtr, unsafe { LLVMPointerType(initFuncCGType.GetLLVMFunctionType(), 0u32) })
+        initFuncPtr = CreateBitCast(initFuncPtr, unsafe { LLVMPointerType(initFuncCGType.LLVMType(), 0u32) })
 
         let arrayCGType = CGType.GetOrCreate(cgMod, vArrayType)
         let varrPtr = CreateEntryAlloca(arrayCGType, name: "varray.initialized.by.lambda")

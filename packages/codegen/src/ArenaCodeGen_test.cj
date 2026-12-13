@@ -1357,7 +1357,10 @@ public class ArenaCodeGenTest {
             arena.DetachBody(id)
             ReleaseFixtureBodies(pkg)
             @Assert(mod.GetFrozenBody(fn).isNone())
-            let raw = mod.GetOrInsertCGFunction(fn).GetRawFunction()
+            let emitted = mod.GetOrInsertCGFunction(fn)
+            let raw = emitted.GetRawFunction()
+            @Expect(emitted.signature.cFunc)
+            @Expect(emitted.signature.LLVMType().toUIntNative(), unsafe { LLVMGlobalGetValueType(raw) }.toUIntNative())
             @Expect(unsafe { LLVMIsDeclaration(raw) }, 1)
             @Expect(HasAttributeAtIndex(raw, UInt32.Max, C2CJ_ATTR))
         } finally { mod.Clear() }
@@ -1409,6 +1412,31 @@ public class ArenaCodeGenTest {
         let ir = EmitSomeReturn()
         @Expect(ir.contains("sret("), true)
         @Expect(ir.split("\n").any({ line => line.contains("call ") && line.contains("@llvm.cj.alloca.generic") }), false)
+    }
+
+    @TestCase
+    public func dynamicReceiverCopiesOnlyAtBodyEntry(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let pkg = b.CreatePackage(fixtureName)
+        let object = b.CreateClassDef("std.core", "Object", "Object")
+        let objectTy = b.context.GetClassTy(object, ArrayList<Type>())
+        object.SetType(objectTy)
+        let fn = GenericReceiverStore(b, objectTy)
+        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let mod = FixtureModule(b, pkg, arena)
+        try {
+            let id = arena.FindFunctionId(fn).getOrThrow()
+            let sigId = arena.typeArena.ReadFunction(id).signature
+            let emitter = mod.GetArenaLLVMDeclarations()
+            let body = emitter.BuildCallSignature(sigId, declId: id)
+            @Expect(body.HasHeaderedValueReceiver())
+            @Expect(body.ReceiverNeedsValueCopy())
+            @Expect(!body.ReceiverHasBasePtr())
+            let wrapper = emitter.BuildCallSignature(sigId, declId: id, forWithTIWrapper: true)
+            @Expect(wrapper.HasHeaderedValueReceiver())
+            @Expect(!wrapper.ReceiverNeedsValueCopy())
+            @Expect(wrapper.IsReceiverWrapper())
+        } finally { mod.Clear() }
     }
 
     @TestCase

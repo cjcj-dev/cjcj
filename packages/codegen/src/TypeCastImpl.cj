@@ -545,7 +545,7 @@ public func GenerateTypeCast(irBuilder: IRBuilder2, typeCast: ArenaExpr): LLVMVa
         return GenerateTupleTypeCast(irBuilder, sourceCGValue, targetType)
     } else if (targetTy.IsFunc() && sourceTy.IsFunc()) {
         CJC_ASSERT(targetTy.GetTypeArgs().size == sourceTy.GetTypeArgs().size)
-        let functionType = StaticCast<CGFunctionType>(targetType).GetLLVMFunctionType()
+        let functionType = irBuilder.GetCGModule().BuildCallSignature(targetTy).LLVMType()
         let addressSpace = unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(sourceValue)) }
         let castedTo = unsafe { LLVMPointerType(functionType, addressSpace) }
         return irBuilder.CreateBitOrPointerCast(sourceValue, castedTo)

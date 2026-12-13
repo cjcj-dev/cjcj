@@ -155,7 +155,7 @@ public class CGPkgContext {
             for (mod in cgMods) {
                 eprintln("CJCJ_ARENA_DECL package=${GetCurrentPkgName()} functions=${mod.arenaFunctionCount}" +
                     " globals=${mod.arenaGlobalCount} layouts=${mod.arenaLayoutCount} typeInfos=${mod.arenaTypeInfoCount}" +
-                    " legacyDeclarations=${mod.legacyDeclCount} legacyLayouts=${mod.legacyLayoutCount}")
+                    " legacyLayouts=${mod.legacyLayoutCount}")
             }
         }
     }

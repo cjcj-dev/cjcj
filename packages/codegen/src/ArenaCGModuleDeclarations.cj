@@ -5,7 +5,7 @@ import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
 import cjcj::option.GlobalOptions
 
-class ArenaCGFunctionSignature {
+public class ArenaCGFunctionSignature {
     let layouts: ArenaCGTypeLayouts
     let signature: ArenaCGTypeUse
     let cABI: Option<ArenaCGCFunctionType>
@@ -15,18 +15,27 @@ class ArenaCGFunctionSignature {
     let allowBasePtr: Bool
     let headeredReceiver: Bool
     let args = ArrayList<LLVMTypeRef>()
-    let realArgs = ArrayList<UInt32>()
+    private let realArgs = ArrayList<Int64>()
+    private let genericIndices = ArrayList<Int64>()
+    private var outerIndex: Option<Int64> = None
+    private var thisIndex: Option<Int64> = None
+    private var headeredValue = false
+    private var rawType = LLVMNullType()
+    // Body emission also needs the original binders of locally instantiated types.
+    private let source: Option<FuncType>
     let names = ArrayList<(UInt32, String)>()
     var result = LLVMNullType()
     var sret = LLVMNullType()
     var unsizedSRet = false
-    let baseParams = ArrayList<(UInt32, UInt32)>()
+    private let baseParams = HashMap<Int64, Int64>()
     var receiverBase = false
     prop cFunc: Bool { get() { (signature.row.flags & 2) != 0 } }
     private prop ctx: LLVMContextHandle { get() { layouts.ctx } }
 
     init(layouts: ArenaCGTypeLayouts, signature: ArenaCGTypeUse, decl!: FuncSlot = FuncSlot(), wrapped!: Bool = false,
-        wrapperEntry!: Bool = false, allowBasePtr!: Bool = true, headeredReceiver!: Bool = false) {
+        wrapperEntry!: Bool = false, allowBasePtr!: Bool = true, headeredReceiver!: Bool = false,
+        source!: Option<FuncType> = None) {
+        this.source = source
         this.layouts = layouts
         this.signature = signature
         this.decl = decl
@@ -37,7 +46,8 @@ class ArenaCGFunctionSignature {
         cABI = if ((signature.row.flags & 2) != 0) { Some(ArenaCGCFunctionType(layouts)) } else { None }
     }
 
-    func Build(): Bool {
+    func Build(instantiatedCount!: Int64 = 0, isMethod!: Bool = false, isStatic!: Bool = false): Bool {
+        if (signature.kind != TypeKind.TYPE_FUNC || signature.row.argLen == 0) { return false }
         let ret = signature.Arg(signature.row.argLen - 1)
         let layout = layouts.Resolve(ret) ?? return false
         result = layout.valueType
@@ -54,22 +64,33 @@ class ArenaCGFunctionSignature {
         }
         for (i in 0..signature.row.argLen - 1) {
             let param = signature.Arg(i)
-            realArgs.add(UInt32(args.size))
+            realArgs.add(args.size)
             if (!AddParam(param, i)) { return false }
         }
         if (!cFunc) {
             let d = layouts.declarations
             for (i in 0..decl.genericParams.len) {
                 let generic = d.types.ReadType(d.types.DeclarationIdAt(decl.genericParams, i))
+                genericIndices.add(args.size)
                 AddTypeInfo("ti." + d.Name(UInt32(generic.auxBits)))
             }
-            if (decl.owner != ARENA_INVALID_ID) { AddTypeInfo("outerTI") }
-            if (ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.STATIC)) { AddTypeInfo("thisTI") }
+            for (_ in 0..instantiatedCount) {
+                genericIndices.add(args.size)
+                AddTypeInfo("")
+            }
+            if (isMethod || decl.owner != ARENA_INVALID_ID) {
+                outerIndex = args.size
+                AddTypeInfo("outerTI")
+            }
+            if (isStatic || ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.STATIC)) {
+                thisIndex = args.size
+                AddTypeInfo("thisTI")
+            }
         }
         return true
     }
 
-    func AddTypeInfo(name: String): Unit {
+    private func AddTypeInfo(name: String): Unit {
         names.add((UInt32(args.size), name))
         args.add(CGType.GetOrCreateTypeInfoPtrType(ctx))
     }
@@ -92,14 +113,17 @@ class ArenaCGFunctionSignature {
         if (let Some(abi) <- cABI) {
             if (layout.knownSize.isNone()) { return false }
             abi.AddParam(param, layout, args)
-        } else if ((index == 0 && headeredReceiver) || (rawReceiver && (param.kind == TypeKind.TYPE_STRUCT || wrapperEntry) &&
-            (layouts.Resolve(base) ?? return false).knownSize.isNone())) {
+        } else if ((index == 0 && headeredReceiver) || (rawReceiver && (wrapperEntry ||
+            (param.kind == TypeKind.TYPE_STRUCT && layout.knownSize.isNone())))) {
+            // Even a specialized, fixed-size payload enters the wrapper as a managed object.
+            // Only dynamic by-value bodies consume a complete headered copy.
+            headeredValue = headeredReceiver || (param.kind == TypeKind.TYPE_STRUCT && layout.knownSize.isNone())
             args.add(CGType.GetRefType(ctx))
         } else if (param.kind == TypeKind.TYPE_REFTYPE && (base.kind == TypeKind.TYPE_STRUCT || base.kind == TypeKind.TYPE_TUPLE)) {
             let pointee = layouts.Resolve(base) ?? return false
             args.add(unsafe { LLVMPointerType(pointee.valueType, 1) })
             if (allowBasePtr && !(rawReceiver && wrapperEntry)) {
-                baseParams.add((realArgs[Int64(index)], index + 1))
+                baseParams[realArgs[Int64(index)]] = Int64(index) + 1
                 args.add(CGType.GetRefType(ctx))
                 if (receiver) { receiverBase = true }
             }
@@ -113,8 +137,76 @@ class ArenaCGFunctionSignature {
         return true
     }
 
-    func LLVMType(): LLVMTypeRef {
-        CGType.GetCodeGenFunctionType(ctx, result, args, variadic: (signature.row.flags & 1) != 0)
+    public func LLVMType(): LLVMTypeRef {
+        if (rawType.isNull()) {
+            rawType = CGType.GetCodeGenFunctionType(ctx, result, args, variadic: (signature.row.flags & 1) != 0)
+        }
+        return rawType
+    }
+
+    public func HasSRet(): Bool { !sret.isNull() }
+    public func HasBasePtr(): Bool { !baseParams.isEmpty() }
+    public func HasHeaderedValueReceiver(): Bool { headeredValue }
+    public func ReceiverHasBasePtr(): Bool { receiverBase }
+    public func IsReceiverWrapper(): Bool { wrapperEntry || headeredReceiver }
+    public func ReceiverNeedsValueCopy(): Bool { headeredValue && !IsReceiverWrapper() }
+    public func GetReceiverIndex(): Int64 { if (HasSRet()) { 1 } else { 0 } }
+    public func GetRealArgIndices(): ArrayList<Int64> { realArgs }
+    public func GetStructParamNeedsBasePtrIndices(): HashMap<Int64, Int64> { baseParams }
+    public func GetGenericParamIndices(): ArrayList<Int64> { genericIndices }
+    public func GetOuterTypeInfoIndex(): Option<Int64> { outerIndex }
+    public func GetThisTypeInfoIndex(): Option<Int64> { thisIndex }
+    public func IsMethodType(): Bool { outerIndex.isSome() }
+    public func IsStaticMethodType(): Bool { thisIndex.isSome() }
+    public func IsConstructorType(): Bool {
+        let kind = Int64(decl.kind)
+        return !IsStaticMethodType() && (kind == FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR) ||
+            kind == FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR) || kind == FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR) ||
+            kind == FuncKindIndex(FuncKind.PRIMAL_STRUCT_CONSTRUCTOR))
+    }
+
+    public func GetParamTypeId(index: Int64): ChirTypeId {
+        return signature.Arg(UInt32(index)).id
+    }
+
+    func BodyType(mod: CGModule): FuncType {
+        source ?? (mod.GetCGContext().GetCGPkgContext().arenaSymbols.TypeAt(signature.id) as FuncType).getOrThrow()
+    }
+
+    func GetParamType(mod: CGModule, index: Int64): CGType {
+        let ty = BodyType(mod).GetParamType(index)
+        let storage = CGType.GetOrCreate(mod, ty)
+        if (ty.IsRef() && (ty.StripAllRefs().IsStruct() || storage.IsStructPtrType() || storage.IsVArrayPtrType())) {
+            return CGType.GetOrCreate(mod, ty, extraInfo: TypeExtraInfo(1u32))
+        }
+        if (storage.IsStructType() || storage.IsVArrayType() || (storage.GetSize().isNone() && !ty.IsGeneric())) {
+            let ref = mod.GetCGContext().GetCHIRBuilder().context.GetRefTy(ty)
+            let space = unsafe { LLVMGetPointerAddressSpace(args[realArgs[index]]) }
+            return CGType.GetOrCreate(mod, ref, extraInfo: TypeExtraInfo(space))
+        }
+        return storage
+    }
+
+    func ReceiverWrapper(): ArenaCGFunctionSignature {
+        let wrapper = ArenaCGFunctionSignature(layouts, signature, decl: decl, wrapped: wrapped,
+            wrapperEntry: true, allowBasePtr: allowBasePtr, source: source)
+        if (!wrapper.Build()) { throw IllegalStateException("missing arena receiver wrapper layout") }
+        return wrapper
+    }
+
+    func SetAggregateParamAttributes(fn: LLVMValueRef): Unit {
+        for (i in 0..signature.row.argLen - 1) {
+            let layout = layouts.Resolve(signature.Arg(i)).getOrThrow()
+            if (let Some(size) <- layout.knownSize) {
+                AddAggregateParamAttribute(fn, UInt32(realArgs[Int64(i)]), layout.valueType, size: size)
+            }
+        }
+    }
+
+    func SetSRetAttributes(value: LLVMValueRef): Unit {
+        if (!HasSRet()) { return }
+        if (!layouts.target.IsWasm() || !unsizedSRet) { AddSRetAttribute(value, sret) }
+        AddNoAliasAttribute(value)
     }
 
     func SetAttributes(fn: LLVMValueRef, declared: ArenaCGTypeUse): Unit {
@@ -122,20 +214,12 @@ class ArenaCGFunctionSignature {
             abi.SetAttributes(fn, signature.Arg(signature.row.argLen - 1))
             return
         }
-        if (!sret.isNull()) {
-            if (!layouts.target.IsWasm() || !unsizedSRet) { AddSRetAttribute(fn, sret) }
-            AddNoAliasAttribute(fn)
-        }
+        SetSRetAttributes(fn)
         for (i in 0..declared.row.argLen - 1 where declared.Arg(i).kind == TypeKind.TYPE_STRUCT) {
-            AddParamAttr(fn, realArgs[Int64(i)], "readonly")
-            AddParamAttr(fn, realArgs[Int64(i)], "nocapture")
+            AddParamAttr(fn, UInt32(realArgs[Int64(i)]), "readonly")
+            AddParamAttr(fn, UInt32(realArgs[Int64(i)]), "nocapture")
         }
-        for (i in 0..signature.row.argLen - 1) {
-            let layout = layouts.Resolve(signature.Arg(i)).getOrThrow()
-            if (let Some(size) <- layout.knownSize) {
-                AddAggregateParamAttribute(fn, realArgs[Int64(i)], layout.valueType, size: size)
-            }
-        }
+        SetAggregateParamAttributes(fn)
         SetReceiverAttributes(fn)
         if (receiverBase) {
             AddFnStringAttr(fn, STRUCT_MUT_FUNC_ATTR)
@@ -152,7 +236,7 @@ class ArenaCGFunctionSignature {
         if (decl.owner == ARENA_INVALID_ID || wrapped || wrapperEntry || realArgs.isEmpty() ||
             ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.STATIC) ||
             layouts.target.IsWasm() || layouts.target.Is32BitPointer()) { return }
-        let index = realArgs[0]
+        let index = UInt32(realArgs[0])
         let raw = args[Int64(index)]
         if (unsafe { LLVMGetTypeKind(raw) } != 12 || unsafe { LLVMGetPointerAddressSpace(raw) } != 1u32) { return }
         let param = signature.Arg(0)
@@ -210,6 +294,32 @@ public class ArenaCGModuleDeclarations {
 
     func DrainTypeInfos(): Unit { typeInfos?.Drain() }
 
+    private func OperandSignature(row: FuncSlot): ChirTypeId {
+        if (row.sourceSignature == ARENA_INVALID_ID || (decls.TypeRow(row.signature).flags & 2) != 0) {
+            return row.signature
+        }
+        return row.sourceSignature
+    }
+
+    public func BuildCallSignature(sigId: ChirTypeId, declId!: Option<FuncId> = None,
+        instantiatedCount!: Int64 = 0, isMethod!: Bool = false, isStatic!: Bool = false, allowBasePtr!: Bool = true,
+        forWrapper!: Bool = false, forWithTIWrapper!: Bool = false, headeredReceiver!: Bool = false,
+        operand!: Option<FuncSlot> = None, referenceWrapped!: Option<Bool> = None,
+        source!: Option<FuncType> = None): ArenaCGFunctionSignature {
+        let row = operand ?? declId.map({ id => decls.types.ReadFunction(id) }) ?? FuncSlot()
+        let wrapped = referenceWrapped ?? declId.flatMap({ id => decls.pkg.WrappedRawMethod(id) }).isSome()
+        // A coalesced import can have its own override signature and attributes.
+        let actual = if (operand.isSome()) { OperandSignature(row) } else { sigId }
+        let sig = ArenaCGFunctionSignature(layouts, ArenaCGTypeUse(decls, actual), decl: row, wrapped: wrapped,
+            wrapperEntry: forWrapper || forWithTIWrapper, allowBasePtr: allowBasePtr,
+            headeredReceiver: headeredReceiver, source: source)
+        let count = if (declId.isSome() || operand.isSome()) { 0i64 } else { instantiatedCount }
+        if (!sig.Build(instantiatedCount: count, isMethod: isMethod, isStatic: isStatic)) {
+            throw IllegalStateException("missing arena call layout for type " + sigId.toString())
+        }
+        return sig
+    }
+
     public func TryDeclareFunction(id: FuncId, referenceName!: StrId = ARENA_INVALID_ID,
         forWrapper!: Bool = false, forWithTIWrapper!: Bool = false): Option<LLVMValueRef> {
         let row = decls.types.ReadFunction(id)
@@ -218,12 +328,13 @@ public class ArenaCGModuleDeclarations {
 
     func DeclareFunction(id: FuncId, row: FuncSlot, referenceName: StrId, forWrapper: Bool,
         forWithTIWrapper: Bool, referenceLinkage!: Option<BasicLinkage> = None,
-        referenceWrapped!: Option<Bool> = None): Option<(LLVMValueRef, ArenaCGFunctionSignature)> {
+        referenceWrapped!: Option<Bool> = None, source!: Option<FuncType> = None): Option<(LLVMValueRef, ArenaCGFunctionSignature)> {
         if (row.signature == ARENA_INVALID_ID || row.name == ARENA_INVALID_ID) { return None }
         let declared = ArenaCGTypeUse(decls, row.signature)
-        let ty = if ((declared.row.flags & 2) != 0 || row.sourceSignature == ARENA_INVALID_ID) { row.signature } else { row.sourceSignature }
+        let ty = OperandSignature(row)
         let sig = ArenaCGFunctionSignature(layouts, ArenaCGTypeUse(decls, ty), decl: row,
-            wrapped: referenceWrapped ?? decls.pkg.WrappedRawMethod(id).isSome(), wrapperEntry: forWrapper || forWithTIWrapper)
+            wrapped: referenceWrapped ?? decls.pkg.WrappedRawMethod(id).isSome(), wrapperEntry: forWrapper || forWithTIWrapper,
+            source: source)
         if (!sig.Build()) { return None }
         let name = SymbolName(decls.FunctionName(id, referenceName: referenceName))
         let fn = GetOrInsertFunctionDeclaration(moduleHandle, name, sig.LLVMType())
@@ -308,5 +419,14 @@ public class ArenaCGModuleDeclarations {
 
     private func SymbolName(name: String): String {
         if (name.isEmpty()) { "" } else { name[1..] }
+    }
+}
+
+extend CGModule {
+    public func BuildCallSignature(ty: Type, instantiatedCount!: Int64 = 0, isMethod!: Bool = false,
+        isStatic!: Bool = false, allowBasePtr!: Bool = true, headeredReceiver!: Bool = false): ArenaCGFunctionSignature {
+        return GetArenaLLVMDeclarations().BuildCallSignature(ArenaTypeId(ty), instantiatedCount: instantiatedCount,
+            isMethod: isMethod, isStatic: isStatic, allowBasePtr: allowBasePtr, headeredReceiver: headeredReceiver,
+            source: (ty as FuncType).getOrThrow())
     }
 }

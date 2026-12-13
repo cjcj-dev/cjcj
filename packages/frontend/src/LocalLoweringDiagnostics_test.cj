@@ -16,10 +16,8 @@ import cjcj::chir.ModalInfo as R5ModalInfo
 import cjcj::chir.ArenaNoHeapAllocChecker as R5NoHeapAllocChecker
 import cjcj::chir.ArenaNoWriteBarrierRecChecker as R5NoWriteBarrierRecChecker
 import cjcj::chir.Type as R5Type
-import cjcj::codegen.CGFunctionType as R5CGFunctionType
 import cjcj::codegen.CGModule as R5CGModule
 import cjcj::codegen.CGPkgContext as R5CGPkgContext
-import cjcj::codegen.CGType as R5CGType
 import cjcj::codegen.CHIRData as R5CHIRData
 import cjcj::codegen.IRBuilder2 as R5IRBuilder2
 import cjcj::codegen.SubCHIRPackage as R5SubCHIRPackage
@@ -116,8 +114,8 @@ public class LocalLoweringDiagnosticsTest {
         let module = R5CGModule(R5SubCHIRPackage(1), pkgContext)
         try {
             let fnTy = context.GetFuncTy(ArrayList<R5Type>(), context.GetUnitTy())
-            let functionType = (R5CGType.GetOrCreate(module, fnTy) as R5CGFunctionType).getOrThrow()
-            let fn = module.GetOrInsertFunction("emit_local_diag_probe", functionType.GetLLVMFunctionType())
+            let signature = module.BuildCallSignature(fnTy)
+            let fn = module.GetOrInsertFunction("emit_local_diag_probe", signature.LLVMType())
             try (ir = R5IRBuilder2(module)) {
                 ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(fn, "entry"))
                 let modal = if (local) { R5ModalInfo(R5CHIRMode.MUST) } else { R5ModalInfo() }

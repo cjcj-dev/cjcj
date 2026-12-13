@@ -72,7 +72,7 @@ public class CGEnumType <: CGCustomType {
 
     private func EnsureClassified(): Unit {
         if (cgEnumTypeKind == CGEnumTypeKind.UNKNOWN) {
-            if (cgMod.useArenaDeclarations && let Some(layout) <- cgMod.TryGetArenaTypeLayout(cgMod.ArenaTypeId(chirType))) {
+            if (let Some(layout) <- cgMod.TryGetArenaTypeLayout(cgMod.ArenaTypeId(chirType))) {
                 cgEnumTypeKind = layout.enumKind
                 sizeOfConstructorUnion = layout.unionSize
                 if (layout.associated.isSome()) {

@@ -87,7 +87,6 @@ private func TryEmitRuneAppend(ir: IRBuilder2, rune: ArenaVal, append: ArenaExpr
         if (method.GetIdentifierWithoutPrefix() != "_CNat13StringBuilder6appendHc") { continue }
         let mod = ir.GetCGModule()
         let target = mod.GetOrInsertCGFunction(method)
-        if (target.GetCGFunctionType().isNone()) { return None }
         ir.SetArenaExpression(append)
         ir.EmitLocation(append)
         let args = ArrayList<CGValue>([mod.GetMappedCGValue(append.Operand(1)), mod.GetMappedCGValue(rune)])

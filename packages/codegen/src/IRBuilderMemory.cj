@@ -76,8 +76,9 @@ extend IRBuilder2 {
 
     public func CreateEntryAlloca(cgType: CGType, name!: String = ""): LLVMValueRef {
         if (cgType.GetSize().isSome()) {
-            let allocatedType = if (let Some(functionCGType) <- (cgType as CGFunctionType)) {
-                unsafe { LLVMPointerType(functionCGType.GetLLVMFunctionType(), 0u32) }
+            let allocatedType = if (cgType.GetOriginal().IsFunc()) {
+                let signature = cgMod.BuildCallSignature(cgType.GetOriginal())
+                unsafe { LLVMPointerType(signature.LLVMType(), 0u32) }
             } else {
                 cgType.GetLLVMType()
             }

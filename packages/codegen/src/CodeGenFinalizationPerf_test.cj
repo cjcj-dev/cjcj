@@ -58,7 +58,7 @@ public class CodeGenFinalizationPerfTest {
             let first = mod.GetOrInsertCGFunction(fn)
             let second = mod.GetOrInsertCGFunction(b.CreateFunction(fnTy, "second"))
             // A fresh wrapper over the original LLVM function must hit the same bucket.
-            let alias = CGFunction(first.GetRawFunction(), first.GetCGType().getOrThrow(), fn, mod)
+            let alias = CGFunction(first.GetRawFunction(), first.signature, fn, mod)
             try (ir = IRBuilder2(mod)) {
                 let a = ir.CreateBasicBlockAtEnd(first.GetRawFunction(), "a")
                 let b0 = ir.CreateBasicBlockAtEnd(second.GetRawFunction(), "b")

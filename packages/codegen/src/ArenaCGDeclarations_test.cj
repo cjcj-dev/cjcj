@@ -114,9 +114,7 @@ class ArenaCGDeclarationsTest {
         for (def in cold.GetAllCustomTypeDef() where ownedDef.isNone() || ownedDef == Some(def.GetIdentifier())) {
             split.AddCustomDef(def)
         }
-        let oracle = CGModule(split, context)
-        oracle.useArenaDeclarations = false
-        return (cold, oracle)
+        return (cold, CGModule(split, context))
     }
 
     private func Print(ty: LLVMTypeRef): String {
@@ -458,8 +456,7 @@ class ArenaCGDeclarationsTest {
                 @Expect(HasAttributeAtIndex(indirect, 4u32, "byval"))
                 let singleFn = cold.TryGetGlobalFunc("@singleton").getOrThrow()
                 @Expect(ValueText(direct), ValueText(module.GetOrInsertCGFunction(singleFn).GetRawFunction()))
-                @Expect(module.legacyDeclCount > 0)
-                @Expect(module.arenaFunctionCount, 0i64)
+                @Expect(module.arenaFunctionCount, ids.size + 2)
                 @Expect(Print(unsafe { LLVMGetReturnType(LLVMGlobalGetValueType(direct)) }), "i8")
                 @Expect(!HasAttributeAtIndex(direct, 0u32, "signext"))
                 @Expect(!HasAttributeAtIndex(direct, 0u32, "zeroext"))
@@ -504,7 +501,7 @@ class ArenaCGDeclarationsTest {
             let bound = module.GetOrInsertCGFunction(producer)
             @Expect(module.arenaFunctionCount, 1i64)
             @Expect(bound.GetRawFunction().toUIntNative(), fn.toUIntNative())
-            @Expect(bound.GetCGFunctionType().getOrThrow().HasSRet())
+            @Expect(bound.signature.HasSRet())
         } finally { module.Clear() }
     }
 
@@ -562,6 +559,51 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
+    func receiverWrappersKeepOtherPayloadBasePairs(): Unit {
+        let f = DeclarationFixture()
+        let word = f.Ty(TypeKind.TYPE_INT64)
+        let (owner, record) = f.Nominal("Record", CustomDefKind.TYPE_STRUCT, fields: [word])
+        let ref = f.Ty(TypeKind.TYPE_REFTYPE, args: [record])
+        var row = FuncSlot()
+        row.owner = owner
+        row.signature = f.Ty(TypeKind.TYPE_FUNC, args: [ref, ref, record])
+        let id = f.types.AddFunction(row)
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("receiver", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let emitter = ArenaCGModuleDeclarations(ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target), mod, options)
+            let body = emitter.BuildCallSignature(row.signature, declId: id)
+            @Expect(body.HasSRet())
+            @Expect(body.GetReceiverIndex(), 1i64)
+            @Expect(body.ReceiverHasBasePtr())
+            @Expect(body.GetRealArgIndices()[1], 3i64)
+            @Expect(body.GetOuterTypeInfoIndex(), Some(5i64))
+            for (wrapper in [emitter.BuildCallSignature(row.signature, declId: id, forWrapper: true),
+                emitter.BuildCallSignature(row.signature, declId: id, forWithTIWrapper: true), body.ReceiverWrapper()]) {
+                @Expect(wrapper.IsReceiverWrapper())
+                @Expect(!wrapper.ReceiverHasBasePtr())
+                @Expect(wrapper.GetRealArgIndices()[1], 2i64)
+                @Expect(wrapper.GetStructParamNeedsBasePtrIndices().size, 1i64)
+                @Expect(wrapper.GetStructParamNeedsBasePtrIndices()[2], 2i64)
+                @Expect(wrapper.GetOuterTypeInfoIndex(), Some(4i64))
+            }
+            let specialized = f.Ty(TypeKind.TYPE_FUNC, args: [record, ref, record])
+            let valueBody = emitter.BuildCallSignature(specialized, declId: id)
+            let valueWrapper = valueBody.ReceiverWrapper()
+            @Expect(unsafe { LLVMGetPointerAddressSpace(valueBody.args[1]) }, 0u32)
+            @Expect(unsafe { LLVMGetPointerAddressSpace(valueWrapper.args[1]) }, 1u32)
+            @Expect(!valueWrapper.HasHeaderedValueReceiver())
+            @Expect(valueWrapper.GetStructParamNeedsBasePtrIndices()[2], 2i64)
+            let indirect = emitter.BuildCallSignature(row.signature, instantiatedCount: 2, isMethod: true,
+                isStatic: true, allowBasePtr: false)
+            @Expect(!indirect.HasBasePtr())
+            @Expect(indirect.GetGenericParamIndices()[1], 4i64)
+            @Expect(indirect.GetThisTypeInfoIndex(), Some(6i64))
+        }
+    }
+
+    @TestCase
     func aggregateValueParametersNameTheirStorage(): Unit {
         let f = DeclarationFixture()
         let word = f.Ty(TypeKind.TYPE_INT64)
@@ -587,9 +629,12 @@ class ArenaCGDeclarationsTest {
             let fn = ArenaCGModuleDeclarations(layouts, mod, options).TryDeclareFunction(id).getOrThrow()
             let (cold, module) = SyncedModule(f.pkg)
             try {
-                let legacy = module.GetOrInsertCGFunction(cold.TryGetGlobalFunc("@take").getOrThrow()).GetRawFunction()
+                let bound = module.GetOrInsertCGFunction(cold.TryGetGlobalFunc("@take").getOrThrow())
+                @Expect(bound.signature.HasSRet())
+                @Expect(bound.signature.GetRealArgIndices()[0], 1i64)
+                @Expect(bound.signature.GetParamTypeId(2), refs)
                 @Expect(Print(layouts.TryGetLayout(refs).getOrThrow().valueType), "[2 x ptr addrspace(1)]")
-                for (decl in [fn, legacy]) {
+                for (decl in [fn, bound.GetRawFunction()]) {
                     @Expect(!HasAttributeAtIndex(decl, 1u32, "cj-agg-type")) // sret
                     for ((idx, ty) in [(2u32, record), (3u32, pair), (6u32, maybe)]) {
                         let raw = layouts.TryGetLayout(ty).getOrThrow().valueType
@@ -599,7 +644,7 @@ class ArenaCGDeclarationsTest {
                     @Expect(!HasAttributeAtIndex(decl, 4u32, "cj-agg-type")) // LLVM array
                     @Expect(!HasAttributeAtIndex(decl, 5u32, "cj-agg-type")) // AS1 reference
                 }
-                @Expect(ValueText(fn), ValueText(legacy))
+                @Expect(ValueText(fn), ValueText(bound.GetRawFunction()))
             } finally { module.Clear() }
         }
     }
@@ -694,8 +739,17 @@ class ArenaCGDeclarationsTest {
             for (i in 0..ids.size) { RetainLayout(mod, ids[i], actual[i].layoutType) }
             let infos = ArrayList<LLVMValueRef>()
             for (id in ids where id != nodeRef) { infos.add(emitter.GetTypeInfo(id)) }
+            let call = emitter.BuildCallSignature(signature, declId: fid)
+            @Expect(call.GetGenericParamIndices()[0], 3i64)
+            @Expect(call.GetOuterTypeInfoIndex(), Some(4i64))
+            @Expect(call.GetThisTypeInfoIndex(), Some(5i64))
             let applied = emitter.TryDeclareFunction(fid).getOrThrow()
+            @Expect(call.LLVMType().toUIntNative(), unsafe { LLVMGlobalGetValueType(applied) }.toUIntNative())
             let overridden = emitter.TryDeclareFunction(overrideId).getOrThrow()
+            let operand = emitter.BuildCallSignature(signature, declId: fid, operand: fn)
+            @Expect(operand.unsizedSRet)
+            @Expect(!call.unsizedSRet)
+            @Expect(operand.LLVMType().toUIntNative(), unsafe { LLVMGlobalGetValueType(overridden) }.toUIntNative())
             @Expect(Print(GetTypeAttributeValueAtIndex(overridden, 1u32, "sret").getOrThrow()), "i8")
             let root = emitter.TryDeclareGlobal(gid).getOrThrow()
             @Assert(!root.isNull())

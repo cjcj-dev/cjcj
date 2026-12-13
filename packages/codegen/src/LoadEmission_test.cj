@@ -218,8 +218,8 @@ class LoadEmissionTest {
             try (ir = IRBuilder2(module)) {
                 let ctx = module.GetLLVMContext()
                 let handle = module.GetLLVMModule().getOrThrow()
-                let calleeCGType = (CGType.GetOrCreate(module, calleeChirTy) as CGFunctionType).getOrThrow()
-                let calleeFn = module.GetOrInsertFunction("take_holder", calleeCGType.GetLLVMFunctionType())
+                let calleeCGType = module.BuildCallSignature(calleeChirTy)
+                let calleeFn = module.GetOrInsertFunction("take_holder", calleeCGType.LLVMType())
                 SetCangjieGC(calleeFn)
 
                 let structCGType = CGType.GetOrCreate(module, structTy)

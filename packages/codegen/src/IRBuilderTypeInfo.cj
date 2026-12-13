@@ -362,8 +362,7 @@ extend IRBuilder2 {
         let baseTy = chirTy.StripAllRefs().GetDataType(GetCGContext().GetCHIRBuilder())
         if (baseTy.IsThis()) {
             let currentFunction = cgFunction ?? throw IllegalStateException("ThisType requires current CGFunction")
-            let cgFuncType = currentFunction.GetCGFunctionType() ??
-                throw IllegalStateException("ThisType requires CGFunctionType")
+            let cgFuncType = currentFunction.signature
             if (cgFuncType.IsStaticMethodType()) {
                 let thisTypeInfoIndex = cgFuncType.GetThisTypeInfoIndex() ??
                     throw IllegalStateException("static method ThisType has no TypeInfo parameter")

@@ -2,7 +2,6 @@ package cjcj::codegen
 
 import std.collection.*
 import cjcj::chir.Attribute
-import cjcj::chir.FuncType
 import cjcj::chir.Function
 import cjcj::chir.Value
 import cjcj::option.OptimizationLevel
@@ -38,7 +37,7 @@ private func CreateFunctionWrapperForWithTIBody(chirFunc: Function, cgMod: CGMod
 }
 
 private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapperF: LLVMValueRef,
-    cgType: CGFunctionType, cgMod: CGModule): Unit {
+    signature: ArenaCGFunctionSignature, cgMod: CGModule): Unit {
     cgMod.SetExceptionIntrinsicPersonality(wrapperF)
     SetCangjieGC(wrapperF)
 
@@ -63,21 +62,21 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
             builder.SetInsertPoint(bb)
         }
         let p1i8 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 1u32) }
-        let thisValOffset: Int64 = if (cgType.HasSRet()) { 1 } else { 0 }
+        let thisValOffset = signature.GetReceiverIndex()
         let thisVal = unsafe { LLVMGetParam(wrapperF, UInt32(thisValOffset)) }
         try (nameCString = unsafe { LibC.mallocCString("this.withTI") }.asResource()) {
             unsafe { LLVMSetValueName2(thisVal, nameCString.value, UIntNative("this.withTI".size)) }
         }
-        let receiverType = CGType.GetOrCreate(cgMod, DeRef(cgType.GetParamType(0).GetOriginal()))
+        let receiverType = CGType.GetOrCreate(cgMod, DeRef(signature.GetParamType(cgMod, 0).GetOriginal()))
         let paramDerefType = receiverType.GetLLVMType()
         let p1This = unsafe { LLVMPointerType(paramDerefType, 1u32) }
-        var dataPtr = if (cgType.HasHeaderedValueReceiver()) {
+        var dataPtr = if (signature.HasHeaderedValueReceiver()) {
             builder.CreateReceiverCopyFromHeader(thisVal,
-                DeRef(cgType.GetParamType(0).GetOriginal()))
+                DeRef(signature.GetParamType(cgMod, 0).GetOriginal()))
         } else {
             builder.CreateBitCast(builder.GetPayloadFromObject(thisVal), p1This)
         }
-        if (!cgType.HasHeaderedValueReceiver() && !cgType.ReceiverHasBasePtr()) {
+        if (!signature.HasHeaderedValueReceiver() && !signature.ReceiverHasBasePtr()) {
             if (let Some(size) <- receiverType.GetSize()) {
                 // A specialized wrapper copies one concrete receiver. A TypeInfo byte
                 // count is not an element count for a typed alloca.
@@ -104,7 +103,7 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
         while (argIdx < args.size) {
             if (argIdx == thisValOffset) {
                 callArgs.add(dataPtr)
-                if (cgType.ReceiverHasBasePtr()) {
+                if (signature.ReceiverHasBasePtr()) {
                     callArgs.add(builder.CreateBitCast(thisVal, p1i8))
                 }
             } else {
@@ -122,19 +121,18 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
     }
 }
 
-private func CreateFunctionWrapper(function: LLVMValueRef, cgType: CGFunctionType, chirFunc: Value,
+private func CreateFunctionWrapper(function: LLVMValueRef, signature: ArenaCGFunctionSignature, chirFunc: Function,
     cgMod: CGModule): LLVMValueRef {
     if (HasAttributeAtIndex(function, UInt32.Max, "wrapper") ||
         HasAttributeAtIndex(function, UInt32.Max, THIS_PARAM_HAS_TI_ATTR)) {
         return function
     }
     let cgCtx = cgMod.GetCGContext()
-    let functionValue = (chirFunc as Function).getOrThrow()
-    if (chirFunc.TestAttr(Attribute.STATIC) || functionValue.GetWrappedRawMethod().isSome()) {
+    if (chirFunc.TestAttr(Attribute.STATIC) || signature.wrapped) {
         return LLVMNullValue()
     }
 
-    let outerType = functionValue.GetParentCustomTypeOrExtendedType() ?? return LLVMNullValue()
+    let outerType = chirFunc.GetParentCustomTypeOrExtendedType() ?? return LLVMNullValue()
     if (!outerType.IsStruct() || CGType.GetOrCreate(cgMod, outerType).GetSize().isSome()) {
         return LLVMNullValue()
     }
@@ -146,61 +144,18 @@ private func CreateFunctionWrapper(function: LLVMValueRef, cgType: CGFunctionTyp
     }
     AddFnAttr(function, HAS_WITH_TI_WRAPPER_ATTR)
 
-    if (!cgCtx.GetCompileOptions().enableCompileDebug && !cgType.ReceiverHasBasePtr() &&
+    if (!cgCtx.GetCompileOptions().enableCompileDebug && !signature.ReceiverHasBasePtr() &&
         IsDynamicStruct(outerType) && !cgCtx.IsValueOfOtherLLVMModule(chirFunc)) {
-        return CreateFunctionWrapperForWithTIBody(functionValue, cgMod)
+        return CreateFunctionWrapperForWithTIBody(chirFunc, cgMod)
     }
 
-    let originalFunctionType = unsafe { LLVMGlobalGetValueType(function) }
-    let paramDerefType = CGType.GetOrCreate(cgMod, DeRef(cgType.GetParamType(0).GetOriginal())).GetLLVMType()
-    let p1This = unsafe { LLVMPointerType(paramDerefType, 1u32) }
-    let wrapperParamTypes = ArrayList<LLVMTypeRef>()
-    let paramTypeCount = unsafe { LLVMCountParamTypes(originalFunctionType) }
-    if (paramTypeCount > 0u32) {
-        try (paramTypes = LibC.malloc<LLVMTypeRef>(count: Int64(paramTypeCount)).asResource()) {
-            unsafe { LLVMGetParamTypes(originalFunctionType, paramTypes.value) }
-            var idx: Int64 = 0
-            while (idx < Int64(paramTypeCount)) {
-                wrapperParamTypes.add(unsafe { (paramTypes.value + idx).read() })
-                idx++
-            }
-        }
-    }
-    if (cgType.ReceiverHasBasePtr()) {
-        wrapperParamTypes.remove(at: if (cgType.HasSRet()) { 2 } else { 1 })
-    } else {
-        wrapperParamTypes[if (cgType.HasSRet()) { 1 } else { 0 }] = p1This
-    }
-    var wrapperFType = LLVMNullType()
-    if (wrapperParamTypes.isEmpty()) {
-        wrapperFType = unsafe {
-            LLVMFunctionType(LLVMGetReturnType(originalFunctionType), CPointer<LLVMTypeRef>(), 0u32,
-                LLVMIsFunctionVarArg(originalFunctionType))
-        }
-    } else {
-        try (paramPtr = LibC.malloc<LLVMTypeRef>(count: wrapperParamTypes.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < wrapperParamTypes.size) {
-                unsafe { (paramPtr.value + idx).write(wrapperParamTypes[idx]) }
-                idx++
-            }
-            wrapperFType = unsafe {
-                LLVMFunctionType(LLVMGetReturnType(originalFunctionType), paramPtr.value,
-                    UInt32(wrapperParamTypes.size), LLVMIsFunctionVarArg(originalFunctionType))
-            }
-        }
-    }
-    let wrapperF = cgMod.GetOrInsertFunction(wrapperFName, wrapperFType)
-    cgType.SetAggregateParamAttributes(wrapperF, omitReceiverBase: cgType.ReceiverHasBasePtr())
-    if (cgType.HasSRet()) {
-        if (let Some(storage) <- GetTypeAttributeValueAtIndex(function, 1u32, "sret")) {
-            AddSRetAttribute(wrapperF, storage)
-        }
-        AddNoAliasAttribute(wrapperF)
-    }
+    let wrapper = signature.ReceiverWrapper()
+    let wrapperF = cgMod.GetOrInsertFunction(wrapperFName, wrapper.LLVMType())
+    wrapper.SetAggregateParamAttributes(wrapperF)
+    wrapper.SetSRetAttributes(wrapperF)
     AddLinkageTypeMetadata(wrapperF, GetLinkageTypeOfGlobalObject(function), cgCtx.IsCGParallelEnabled())
     if (!cgCtx.IsValueOfOtherLLVMModule(chirFunc)) {
-        CreateFunctionWrapperForNormalCases(function, wrapperF, cgType, cgMod)
+        CreateFunctionWrapperForNormalCases(function, wrapperF, signature, cgMod)
     }
     return wrapperF
 }
@@ -208,102 +163,50 @@ private func CreateFunctionWrapper(function: LLVMValueRef, cgType: CGFunctionTyp
 public class CGFunction <: CGValue {
     private let cgMod: CGModule
     private let chirFunc: Value
-    private let cgFunctionType: Option<CGFunctionType>
+    public let signature: ArenaCGFunctionSignature
     private var wrapperF: LLVMValueRef = LLVMNullValue()
     public let genericParamsMap: HashMap<Int64, (IRBuilder2) -> LLVMValueRef> =
         HashMap<Int64, (IRBuilder2) -> LLVMValueRef>()
     public let genericParamsNameMap: HashMap<String, (IRBuilder2) -> LLVMValueRef> =
         HashMap<String, (IRBuilder2) -> LLVMValueRef>()
 
-    public init(function: LLVMValueRef, cgType: CGType, chirFunc: Value, cgMod: CGModule, declared!: Bool = false) {
-        super(function, cgType)
+    public init(function: LLVMValueRef, signature: ArenaCGFunctionSignature, chirFunc: Function, cgMod: CGModule) {
+        super(function, CGType.GetOrCreate(cgMod, signature.BodyType(cgMod)))
         this.cgMod = cgMod
         this.chirFunc = chirFunc
-        cgFunctionType = cgType as CGFunctionType
-        if (let Some(functionType) <- cgFunctionType) {
-            if (!declared) {
-                if (functionType.HasSRet()) {
-                    let retCGType = functionType.GetContainedTypeAt(0u64).GetPointeeCGType().getOrThrow()
-                    let unsized = retCGType.GetSize().isNone() && !retCGType.GetOriginal().IsGeneric()
-                    let sretType = if (unsized) {
-                        unsafe { LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw) }
-                    } else {
-                        retCGType.GetLLVMType()
-                    }
-                    AddNoAliasAttribute(function)
-                    // Wasm passes dynamically sized aggregates in a rooted managed output box.
-                    if (!cgMod.GetCGContext().GetCompileOptions().target.IsWasm() || !unsized) {
-                        AddSRetAttribute(function, sretType)
-                    }
-                }
-                if (!functionType.closureParamIndices.isEmpty()) {
-                    LLVMSetGlobalMetadata(cgMod.GetLLVMContext(), function, "ClosureParamIndices",
-                        LLVMCreateMDTuple(cgMod.GetLLVMContext(), functionType.closureParamIndices))
-                }
-                let functionValue = (chirFunc as Function).getOrThrow()
-                if (functionValue.IsFastNative()) {
-                    AddFnAttr(function, FAST_NATIVE_ATTR)
-                } else if (chirFunc.TestAttr(Attribute.FOREIGN)) {
-                    AddFnAttr(function, CJ2C_ATTR)
-                }
-                if (chirFunc.TestAttr(Attribute.DOES_NOT_THROW)) {
-                    AddFnAttr(function, "nounwind")
-                }
-                if (functionValue.TestAttr(Attribute.NO_STACK_GROW)) {
-                    AddFnAttr(function, NO_STACK_GROW_ATTR)
-                }
-            }
-            if (let Some(funcTy) <- (functionType.GetOriginal() as FuncType)) {
-                if (funcTy.IsCFunc()) {
-                    return
-                }
-            }
-            for ((structArgIdx, _) in functionType.GetStructParamNeedsBasePtrIndices()) {
-                let basePtrArg = unsafe { LLVMGetParam(function, UInt32(structArgIdx + 1)) }
-                let curArg = unsafe { LLVMGetParam(function, UInt32(structArgIdx)) }
-                let curArgName = LLVMCStringToString(unsafe { LLVMGetValueName(curArg) }) ?? ""
-                let basePtrName = curArgName + BASEPTR_SUFFIX
-                try (nameCString = unsafe { LibC.mallocCString(basePtrName) }.asResource()) {
-                    unsafe { LLVMSetValueName2(basePtrArg, nameCString.value, UIntNative(basePtrName.size)) }
-                }
-                cgMod.GetCGContext().SetBasePtr(curArg, basePtrArg)
-            }
-            wrapperF = CreateFunctionWrapper(function, functionType, chirFunc, cgMod)
+        this.signature = signature
+        if (let Some(abi) <- signature.cABI) {
+            cgMod.GetCGCFFI().RememberArenaSignature(signature.BodyType(cgMod), abi, signature.LLVMType())
+            return
         }
+        for ((structArgIdx, _) in signature.GetStructParamNeedsBasePtrIndices()) {
+            let basePtrArg = unsafe { LLVMGetParam(function, UInt32(structArgIdx + 1)) }
+            let curArg = unsafe { LLVMGetParam(function, UInt32(structArgIdx)) }
+            let curArgName = LLVMCStringToString(unsafe { LLVMGetValueName(curArg) }) ?? ""
+            let basePtrName = curArgName + BASEPTR_SUFFIX
+            try (nameCString = unsafe { LibC.mallocCString(basePtrName) }.asResource()) {
+                unsafe { LLVMSetValueName2(basePtrArg, nameCString.value, UIntNative(basePtrName.size)) }
+            }
+            cgMod.GetCGContext().SetBasePtr(curArg, basePtrArg)
+        }
+        wrapperF = CreateFunctionWrapper(function, signature, chirFunc, cgMod)
     }
 
     public func GetOriginal(): Value { return chirFunc }
     // A function used as a value must enter the copying wrapper. Direct body
     // calls explicitly use GetRawFunction and prepare their own fresh copy.
     public override func GetRawValue(): LLVMValueRef {
-        if (!wrapperF.isNull()) {
-            if (let Some(ty) <- cgFunctionType) {
-                if (ty.HasHeaderedValueReceiver()) { return wrapperF }
-            }
-        }
+        if (!wrapperF.isNull() && signature.HasHeaderedValueReceiver()) { return wrapperF }
         return super.GetRawValue()
     }
     public func GetRawFunction(): LLVMValueRef { return super.GetRawValue() }
-    public func GetCGFunctionType(): Option<CGFunctionType> { return cgFunctionType }
-    public func IsSRet(): Bool {
-        if (let Some(functionType) <- cgFunctionType) {
-            return functionType.HasSRet()
-        }
-        return false
-    }
+    public func IsSRet(): Bool { return signature.HasSRet() }
 
     public func GetWrapperFunction(): LLVMValueRef { return wrapperF }
     public func SetWrapperFunction(wrapper: LLVMValueRef): Unit { wrapperF = wrapper }
 
     public func GetArgByIndexFromCHIR(index: Int64): LLVMValueRef {
-        if (let Some(functionType) <- cgFunctionType) {
-            let realArgIndices = functionType.GetRealArgIndices()
-            if (index >= 0 && index < realArgIndices.size) {
-                return unsafe { LLVMGetParam(GetRawFunction(), UInt32(realArgIndices[index])) }
-            }
-        }
-        let offset = if (IsSRet()) { 1 } else { 0 }
-        return unsafe { LLVMGetParam(GetRawFunction(), UInt32(index + offset)) }
+        return unsafe { LLVMGetParam(GetRawFunction(), UInt32(signature.GetRealArgIndices()[index])) }
     }
 
     public func Opt(): Unit {

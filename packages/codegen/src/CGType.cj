@@ -5,14 +5,11 @@ import cjcj::basic.Linkage
 import cjcj::chir.CHIRBuilder
 import cjcj::chir.CustomType
 import cjcj::chir.EnumType
-import cjcj::chir.FuncType
-import cjcj::chir.Function
 import cjcj::chir.GenericType
 import cjcj::chir.LinkTypeInfo
 import cjcj::chir.RefType
 import cjcj::chir.Type
 import cjcj::chir.TypeKind
-import cjcj::chir.Value
 import cjcj::chir.GetCustomTypeIdentifier
 import cjcj::chir.GetCustomTypeDefIdentifier
 import cjcj::chir.GetTypeArgsQualifiedName
@@ -107,44 +104,10 @@ private func HasGenericTypeArg(ty: Type): Bool {
 
 public class TypeExtraInfo {
     public var addrspace: UInt32 = 0u32
-    public var isMethod: Bool = false
-    public var isStaticMethod: Bool = false
-    public var allowBasePtr: Bool = true
-    public var forWrapper: Bool = false
-    public var forWithTIWrapper: Bool = false
-    public let instantiatedParamTypes: ArrayList<Type> = ArrayList<Type>()
-
     public init() {}
 
     public init(addrspace: UInt32) {
         this.addrspace = addrspace
-    }
-
-    public init(addrspace: UInt32, isMethod: Bool, isStaticMethod: Bool, allowBasePtr: Bool,
-        instantiatedParamTypes: ArrayList<Type>) {
-        this.addrspace = addrspace
-        this.isMethod = isMethod
-        this.isStaticMethod = isStaticMethod
-        this.allowBasePtr = allowBasePtr
-        for (ty in instantiatedParamTypes) {
-            this.instantiatedParamTypes.add(ty)
-        }
-    }
-
-    public operator func ==(rhs: TypeExtraInfo): Bool {
-        if (instantiatedParamTypes.size != rhs.instantiatedParamTypes.size || addrspace != rhs.addrspace ||
-            isMethod != rhs.isMethod || isStaticMethod != rhs.isStaticMethod || allowBasePtr != rhs.allowBasePtr ||
-            forWrapper != rhs.forWrapper || forWithTIWrapper != rhs.forWithTIWrapper) {
-            return false
-        }
-        var idx: Int64 = 0
-        while (idx < instantiatedParamTypes.size) {
-            if (!refEq(instantiatedParamTypes[idx], rhs.instantiatedParamTypes[idx])) {
-                return false
-            }
-            idx++
-        }
-        return true
     }
 }
 
@@ -177,11 +140,11 @@ public open class CGType {
 
     public func Complete(): Unit {
         if (llvmType.isNone()) {
-            // Call-specific function types and derived address spaces carry body ABI state.
-            if (cgMod.useArenaDeclarations && !(this is CGFunctionType) && addrspace == 0 &&
+            if (addrspace == 0 &&
                 !(this is CGTIType) && chirType.GetTypeKind() != TypeKind.TYPE_INVALID) {
                 let id = cgMod.ArenaTypeId(chirType)
                 if (let Some(layout) <- cgMod.TryGetArenaTypeLayout(id)) {
+                    incompleteCFunc = layout.incompleteCFunc
                     llvmType = layout.valueType
                     if (!layout.layoutType.isNull()) { layoutType = layout.layoutType }
                     size = layout.knownSize
@@ -352,38 +315,10 @@ public open class CGType {
             throw IllegalArgumentException("typeinfo is not valid for " + chirType.ToString())
         }
         if (let Some(existingInfo) <- typeInfo) { return existingInfo }
-        if (cgMod.useArenaDeclarations) {
-            let result = cgMod.GetArenaLLVMDeclarations().RequestTypeInfo(cgMod.ArenaTypeId(chirType))
-            typeInfo = result
-            cgMod.arenaTypeInfoCount++
-            return result
-        }
-        let dataTy = chirType.GetDataType(cgCtx.GetCHIRBuilder())
-        if (!refEq(dataTy, chirType)) {
-            return CGType.GetOrCreate(cgMod, dataTy).GetOrCreateTypeInfo()
-        }
-        if (chirType.IsGeneric()) {
-            let genericInfo = GetOrCreateGenericTypeInfoGlobal(cgMod, chirType)
-            typeInfo = genericInfo
-            return genericInfo
-        }
-        if (cgGenericKind == CGGenericKind.DYNAMIC_GI) {
-            let genericCustomInfo = GetOrCreateGenericCustomTypeInfoGlobal(cgMod, chirType)
-            typeInfo = genericCustomInfo
-            return genericCustomInfo
-        }
-        let declaredInfo = DeclareTypeInfoGlobal(cgMod, chirType, cgGenericKind)
-        typeInfo = declaredInfo
-        // Faithful to C++ CGType::GetOrCreateTypeInfo (CGType.cpp:254-256): queue the concrete
-        // definition instead of defining it inline. Inline definition recurses through
-        // BuildConcreteTypeInfoInitializer -> fields/type-args -> GetOrCreateTypeInfo, and because the
-        // initializer (hence the LLVMIsDeclaration guard) is only set AFTER that recursion, a recursive
-        // type never terminates. Deferring to CGModule.GenTypeInfo()'s drain defines each type to
-        // completion before the next, so cyclic references hit the already-defined guard.
-        if (unsafe { LLVMIsDeclaration(declaredInfo) } != 0) {
-            cgMod.DelayGenTypeInfo(this)
-        }
-        return declaredInfo
+        let result = cgMod.GetArenaLLVMDeclarations().RequestTypeInfo(cgMod.ArenaTypeId(chirType))
+        typeInfo = result
+        cgMod.arenaTypeInfoCount++
+        return result
     }
 
     // Mirror C++ CGType::GenTypeInfo (CGType.cpp:616): define this type's concrete TypeInfo global.
@@ -484,37 +419,6 @@ public open class CGType {
             fieldTypes.add(paramType)
         }
         return GetLLVMStructType(cgModule, fieldTypes, layoutName)
-    }
-
-    public static func GetOrCreateWithNode(cgModule: CGModule, chirNode: Value, allowBasePtr!: Bool = true,
-        forWrapper!: Bool = false, forWithTIWrapper!: Bool = false): CGType {
-        let functionNode = chirNode as Function
-        let chirTy = if (let Some(fn) <- functionNode) {
-            if (let Some(overrideTy) <- fn.GetOverrideSrcFuncType()) {
-                overrideTy
-            } else {
-                fn.GetType().getOrThrow()
-            }
-        } else if (let Some(valueTy) <- chirNode.GetType()) {
-            valueTy
-        } else {
-            throw IllegalArgumentException("CHIR value has no type: " + chirNode.GetIdentifierWithoutPrefix())
-        }
-        var cgType: CGType
-        if (let Some(fn) <- functionNode) {
-            let typeExtra = TypeExtraInfo(0u32, false, false, allowBasePtr, ArrayList<Type>())
-            typeExtra.forWrapper = forWrapper
-            typeExtra.forWithTIWrapper = forWithTIWrapper
-            for (genericTy in fn.GetGenericTypeParams()) {
-                typeExtra.instantiatedParamTypes.add(genericTy)
-            }
-            cgType = CGTypeMgr.GetConcreteCGTypeFor(cgModule, chirTy, extraInfo: typeExtra, chirFunc: fn)
-        } else {
-            return CGType.GetOrCreate(cgModule, chirTy)
-        }
-        cgType.llvmType = cgType.GenLLVMType()
-        cgType.EnsureContainedCGTypes()
-        return cgType
     }
 
     public static func GetUnitType(context: LLVMContextHandle): LLVMTypeRef {
@@ -841,8 +745,7 @@ public class CGTIType <: CGType {
 }
 
 public class CGTypeMgr {
-    public static func GetConcreteCGTypeFor(cgMod: CGModule, chirType: Type, extraInfo!: TypeExtraInfo = TypeExtraInfo(),
-        chirFunc!: Option<Function> = None): CGType {
+    public static func GetConcreteCGTypeFor(cgMod: CGModule, chirType: Type, extraInfo!: TypeExtraInfo = TypeExtraInfo()): CGType {
         return match (chirType.GetTypeKind()) {
             case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 | TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 |
                 TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 |
@@ -854,14 +757,7 @@ public class CGTypeMgr {
             case TypeKind.TYPE_TUPLE => CGTupleType(cgMod, cgMod.GetCGContext(), chirType, extraInfo)
             case TypeKind.TYPE_STRUCT => CGStructType(cgMod, cgMod.GetCGContext(), chirType)
             case TypeKind.TYPE_ENUM => CGEnumType(cgMod, cgMod.GetCGContext(), chirType)
-            case TypeKind.TYPE_FUNC =>
-                if (let Some(fn) <- chirFunc) {
-                    CGFunctionType(cgMod, cgMod.GetCGContext(), fn, extraInfo)
-                } else if (let Some(funcTy) <- (chirType as FuncType)) {
-                    CGFunctionType(cgMod, cgMod.GetCGContext(), funcTy, extraInfo)
-                } else {
-                    CGFunctionType(cgMod, cgMod.GetCGContext(), FuncType(ArrayList<Type>(), chirType), extraInfo)
-                }
+            case TypeKind.TYPE_FUNC => CGType(cgMod, cgMod.GetCGContext(), chirType, cgTypeKind: CGTypeKind.CG_FUNCTION)
             case TypeKind.TYPE_CLASS => CGClassType(cgMod, cgMod.GetCGContext(), chirType)
             case TypeKind.TYPE_VARRAY => CGVArrayType(cgMod, cgMod.GetCGContext(), chirType)
             case TypeKind.TYPE_RAWARRAY => CGArrayType(cgMod, cgMod.GetCGContext(), chirType)

@@ -87,7 +87,7 @@ private func CreateRetFromSlot(irBuilder: IRBuilder2, parentFunc: Function, retA
     retType: LLVMTypeRef): LLVMValueRef {
     let cgMod = irBuilder.GetCGModule()
     let cgFunc = irBuilder.GetInsertCGFunction().getOrThrow()
-    let functionType = cgFunc.GetCGFunctionType().getOrThrow().GetLLVMFunctionType()
+    let functionType = cgFunc.signature.LLVMType()
     var actualRetType = retType
     let llvmRetType = unsafe { LLVMGetReturnType(functionType) }
     if (!llvmRetType.isNull() && unsafe { LLVMGetTypeKind(llvmRetType) } == 0) {

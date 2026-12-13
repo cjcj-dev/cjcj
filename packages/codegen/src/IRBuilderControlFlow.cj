@@ -398,14 +398,12 @@ extend IRBuilder2 {
         if (let Some(helperValue) <- GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(helperName)) {
             if (let Some(helperNode) <- (helperValue as Function)) {
                 let helperFunc = cgMod.GetOrInsertCGFunction(helperNode)
-                if (let Some(helperFuncType) <- helperFunc.GetCGFunctionType()) {
-                    if (let Some(funcTy) <- helperNode.GetFuncType()) {
-                        let args = ArrayList<LLVMValueRef>()
-                        args.add(CreateEntryAlloca(CGType.GetUnitType(GetLLVMContext())))
-                        args.add(FixFuncArg(CGValue(exceptionValue, CGType.GetOrCreate(cgMod, funcTy.GetParamType(0))),
-                            helperFuncType.GetParamType(0)))
-                        return CreateCallOrInvoke(helperFunc.GetRawFunction(), args)
-                    }
+                if (let Some(funcTy) <- helperNode.GetFuncType()) {
+                    let args = ArrayList<LLVMValueRef>()
+                    args.add(CreateEntryAlloca(CGType.GetUnitType(GetLLVMContext())))
+                    args.add(FixFuncArg(CGValue(exceptionValue, CGType.GetOrCreate(cgMod, funcTy.GetParamType(0))),
+                        helperFunc.signature.GetParamType(cgMod, 0)))
+                    return CreateCallOrInvoke(helperFunc.GetRawFunction(), args)
                 }
             }
         }
@@ -440,7 +438,7 @@ extend IRBuilder2 {
         let fn = helper ?? throw IllegalStateException("std.core lacks reportResetFailureV1; rebuild the paired standard library")
         let funcTy = fn.GetFuncType().getOrThrow()
         let cgFunc = cgMod.GetOrInsertCGFunction(fn)
-        let cgFuncTy = cgFunc.GetCGFunctionType().getOrThrow()
+        let cgFuncTy = cgFunc.signature
         let retTy = CGType.GetOrCreate(cgMod, funcTy.GetReturnType()).GetLLVMType()
         if (funcTy.GetParamTypes().size != 4 || !IsResetFailureValueType(funcTy.GetParamType(0)) || cgFuncTy.HasSRet() ||
             funcTy.GetReturnType().GetTypeKind() != TypeKind.TYPE_INT32 ||
@@ -471,7 +469,7 @@ extend IRBuilder2 {
         let args = ArrayList<LLVMValueRef>()
         for (i in 0..4) {
             args.add(FixFuncArg(CGValue(values[i], CGType.GetOrCreate(cgMod, funcTy.GetParamType(i))),
-                cgFuncTy.GetParamType(i)))
+                cgFuncTy.GetParamType(cgMod, i)))
         }
         return CreateCallOrInvoke(cgFunc.GetRawFunction(), args)
     }
@@ -481,15 +479,13 @@ extend IRBuilder2 {
         if (let Some(helperValue) <- GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(helperName)) {
             if (let Some(helperNode) <- (helperValue as Function)) {
                 let helperFunc = cgMod.GetOrInsertCGFunction(helperNode)
-                if (let Some(helperFuncType) <- helperFunc.GetCGFunctionType()) {
-                    if (let Some(funcTy) <- helperNode.GetFuncType()) {
-                        let paramRefTy = GetCGContext().GetCHIRBuilder().context.GetRefTy(funcTy.GetParamType(0))
-                        let args = ArrayList<LLVMValueRef>()
-                        args.add(CreateEntryAlloca(CGType.GetUnitType(GetLLVMContext())))
-                        args.add(FixFuncArg(CGValue(CreateStringLiteral(message), CGType.GetOrCreate(cgMod, paramRefTy)),
-                            helperFuncType.GetParamType(0)))
-                        return CreateCallOrInvoke(helperFunc.GetRawFunction(), args)
-                    }
+                if (let Some(funcTy) <- helperNode.GetFuncType()) {
+                    let paramRefTy = GetCGContext().GetCHIRBuilder().context.GetRefTy(funcTy.GetParamType(0))
+                    let args = ArrayList<LLVMValueRef>()
+                    args.add(CreateEntryAlloca(CGType.GetUnitType(GetLLVMContext())))
+                    args.add(FixFuncArg(CGValue(CreateStringLiteral(message), CGType.GetOrCreate(cgMod, paramRefTy)),
+                        helperFunc.signature.GetParamType(cgMod, 0)))
+                    return CreateCallOrInvoke(helperFunc.GetRawFunction(), args)
                 }
             }
         }
@@ -517,9 +513,7 @@ extend IRBuilder2 {
     private func GetOrInsertRuntimeExceptionHelper(funcName: String): (LLVMValueRef, LLVMTypeRef) {
         if (let Some(helperNode) <- GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(funcName)) {
             let cgFunctionValue = cgMod.GetOrInsertCGFunction(helperNode)
-            if (let Some(functionType) <- cgFunctionValue.GetCGFunctionType()) {
-                return (cgFunctionValue.GetRawFunction(), functionType.GetLLVMFunctionType())
-            }
+            return (cgFunctionValue.GetRawFunction(), cgFunctionValue.signature.LLVMType())
         }
         let fallbackType = GetRuntimeExceptionHelperType()
         return (GetOrInsertRuntimeFunction(funcName, fallbackType), fallbackType)
@@ -528,9 +522,7 @@ extend IRBuilder2 {
     internal func CreateImplicitUsedFunctionCall(helperName: String, args: ArrayList<LLVMValueRef>): LLVMValueRef {
         if (let Some(helperNode) <- GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(helperName)) {
             let helperFunc = cgMod.GetOrInsertCGFunction(helperNode)
-            if (let Some(helperFuncType) <- helperFunc.GetCGFunctionType()) {
-                return CreateCallOrInvoke(helperFunc.GetRawFunction(), args)
-            }
+            return CreateCallOrInvoke(helperFunc.GetRawFunction(), args)
         }
         let helperType = MakeFunctionTypeFromArgs(unsafe { LLVMVoidTypeInContext(GetLLVMContext().raw) }, args)
         return CreateCallOrInvoke(GetOrInsertRuntimeFunction(helperName, helperType), args)
@@ -550,7 +542,6 @@ extend IRBuilder2 {
 
     private func GetCjStringRefType(): LLVMTypeRef {
         // `String` is a fully-sized struct, so a String* parameter lives in address space 0, not 1
-        // (mirror C++ CGFunctionType.cpp:117-125: getPointerTo(cgType->GetSize() ? 0U : 1U)).
         return unsafe { LLVMPointerType(GetCGContext().GetCjStringType(), 0u32) }
     }
 }

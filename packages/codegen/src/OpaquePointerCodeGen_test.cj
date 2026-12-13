@@ -666,8 +666,8 @@ class OpaquePointerCodeGenTest {
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let signature = c.GetFuncTy(ArrayList<Type>(), c.GetRefTy(objectTy))
-            let callTy = (CGType.GetOrCreate(module, signature) as CGFunctionType).getOrThrow()
-            let raw = callTy.GetLLVMFunctionType()
+            let callTy = module.BuildCallSignature(signature)
+            let raw = callTy.LLVMType()
             let declTy = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMGetReturnType(raw) },
                 ArrayList<LLVMTypeRef>([unsafe { LLVMInt64TypeInContext(ctx.raw) }]))
             let target = module.GetOrInsertFunction("specialized", declTy)

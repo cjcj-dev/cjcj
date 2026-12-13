@@ -26,15 +26,17 @@ public class AggregateArgumentOwnerTest {
             let tuple = context.GetTupleTy(ArrayList<Type>([context.GetInt64Ty(), context.GetInt64Ty()]))
             let reference = context.GetRefTy(tuple)
             let chirFunctionType = context.GetFuncTy(ArrayList<Type>([reference]), context.GetInt64Ty())
-            let functionType = (CGType.GetOrCreate(module, chirFunctionType) as CGFunctionType).getOrThrow()
+            let functionType = module.BuildCallSignature(chirFunctionType)
             @Assert(functionType.HasBasePtr())
-            let caller = module.GetOrInsertFunction("caller", functionType.GetLLVMFunctionType())
+            @Expect(functionType.GetStructParamNeedsBasePtrIndices()[0], 1i64)
+            @Expect(functionType.GetParamTypeId(0), module.ArenaTypeId(reference))
+            let caller = module.GetOrInsertFunction("caller", functionType.LLVMType())
             let destination = if (copyValue) {
                 let dynamicTuple = context.GetTupleTy(ArrayList<Type>([context.GetGenericTy("T"), context.GetInt64Ty()]))
                 let dynamicFunction = context.GetFuncTy(ArrayList<Type>([context.GetRefTy(dynamicTuple)]), context.GetInt64Ty())
-                (CGType.GetOrCreate(module, dynamicFunction) as CGFunctionType).getOrThrow()
+                module.BuildCallSignature(dynamicFunction)
             } else { functionType }
-            let callee = module.GetOrInsertFunction("callee", destination.GetLLVMFunctionType())
+            let callee = module.GetOrInsertFunction("callee", destination.LLVMType())
             @Expect(unsafe { LLVMCountParams(caller) }, 2u32)
             let payload = unsafe { LLVMGetParam(caller, 0u32) }
             let owner = unsafe { LLVMGetParam(caller, 1u32) }

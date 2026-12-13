@@ -37,8 +37,8 @@ public class LocalLoweringTargetTest {
         var other = ""
         try {
             let fnTy = context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy())
-            let functionType = (CGType.GetOrCreate(module, fnTy) as CGFunctionType).getOrThrow()
-            let fn = module.GetOrInsertFunction("emit_local_probe", functionType.GetLLVMFunctionType())
+            let functionType = module.BuildCallSignature(fnTy)
+            let fn = module.GetOrInsertFunction("emit_local_probe", functionType.LLVMType())
             try (ir = IRBuilder2(module)) {
                 ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(fn, "entry"))
                 try {

@@ -718,7 +718,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
             let oldCall = item.callWithoutTI
             irBuilder.SetInsertPointBefore(oldCall)
             let hasSRet = unsafe { LLVMSelfhostCallBaseHasStructRetAttr(oldCall) } != 0
-            let receiverType = item.cgFuncCallee.GetCGFunctionType().getOrThrow()
+            let receiverType = item.cgFuncCallee.signature
             let thisParamOffset = receiverType.GetReceiverIndex()
             let thisParamWithoutTI = unsafe { LLVMSelfhostCallBaseGetArgOperand(oldCall, UInt32(thisParamOffset)) }
             let argsVal = ArrayList<LLVMValueRef>()
@@ -1230,9 +1230,9 @@ private func CreatePrintStackTraceCall(cgMod: CGModule, irBuilder: IRBuilder2, e
                 let ownerTy = parentDef.GetType() ?? return
                 let funcPtrRaw = irBuilder.CallIntrinsicGetVTableFunc(exceptionTypeInfo, irBuilder.GetInt64(1),
                     irBuilder.GetInt64(2), irBuilder.CreateTypeInfo(ownerTy))
-                let cgFuncType = (CGType.GetOrCreate(cgMod, printStackTraceType) as CGFunctionType) ?? return
+                let cgFuncType = cgMod.BuildCallSignature(printStackTraceType)
                 let callee = irBuilder.CreateBitCast(funcPtrRaw,
-                    unsafe { LLVMPointerType(cgFuncType.GetLLVMFunctionType(), 0u32) })
+                    unsafe { LLVMPointerType(cgFuncType.LLVMType(), 0u32) })
                 let paramRefTy =
                     cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(printStackTraceType.GetParamType(0))
                 let args = ArrayList<CGValue>()

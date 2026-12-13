@@ -74,9 +74,7 @@ public class CGContext {
     private let cgPkgContext: CGPkgContext
     private let llvmContext: LLVMContextHandle
     private let defaultChirType2CGTypeMap: HashMap<Type, CGType> = HashMap<Type, CGType>()
-    private let chirType2CGTypeMap:
-        HashMap<Int64, ArrayList<(CGTypeCacheKey, HashMap<Type, CGType>)>> =
-        HashMap<Int64, ArrayList<(CGTypeCacheKey, HashMap<Type, CGType>)>>()
+    private let addressSpaceTypes = HashMap<UInt32, HashMap<Type, CGType>>()
     private let valueAndBasePtrMap: HashMap<UIntNative, LLVMValueRef> = HashMap<UIntNative, LLVMValueRef>()
     private let provenHeapSlotAddrs: HashSet<UIntNative> = HashSet<UIntNative>()
     private let isTypeContainsRefCache: HashMap<UIntNative, Bool> = HashMap<UIntNative, Bool>()
@@ -124,7 +122,7 @@ public class CGContext {
 
     public func Clear(): Unit {
         defaultChirType2CGTypeMap.clear()
-        chirType2CGTypeMap.clear()
+        addressSpaceTypes.clear()
         valueAndBasePtrMap.clear()
         provenHeapSlotAddrs.clear()
         isTypeContainsRefCache.clear()
@@ -612,39 +610,6 @@ public class CGContext {
         return llvmTypeAlignments.get(llvmType.toUIntNative())
     }
 
-    private func FindCGType(extraInfo: TypeExtraInfo, chirTy: Type): Option<CGType> {
-        let hashValue = CGTypeCacheHash(extraInfo)
-        if (let Some(bucket) <- chirType2CGTypeMap.get(hashValue)) {
-            for ((key, cache) in bucket) {
-                if (key == extraInfo) {
-                    return cache.get(chirTy)
-                }
-            }
-        }
-        return None
-    }
-
-    private func SetCGType(extraInfo: TypeExtraInfo, chirTy: Type, cgType: CGType): Unit {
-        let hashValue = CGTypeCacheHash(extraInfo)
-        if (let Some(bucket) <- chirType2CGTypeMap.get(hashValue)) {
-            for ((key, cache) in bucket) {
-                if (key == extraInfo) {
-                    cache[chirTy] = cgType
-                    return
-                }
-            }
-            let cache = HashMap<Type, CGType>()
-            cache[chirTy] = cgType
-            bucket.add((CGTypeCacheKey(extraInfo), cache))
-            return
-        }
-        let cache = HashMap<Type, CGType>()
-        cache[chirTy] = cgType
-        let bucket = ArrayList<(CGTypeCacheKey, HashMap<Type, CGType>)>()
-        bucket.add((CGTypeCacheKey(extraInfo), cache))
-        chirType2CGTypeMap[hashValue] = bucket
-    }
-
     private func NormalizeCGType(ty: Type): Type {
         if (let Some(classTy) <- (ty as ClassType) && IsAutoEnvInstBaseType(ty)) {
             let base = classTy.GetSuperClassTy(builder: Some(GetCHIRBuilder())).getOrThrow()
@@ -661,29 +626,22 @@ public class CGContext {
                 return cached
             }
         }
-        let defaultExtraInfo = TypeExtraInfo()
-        if (let Some(cached) <- FindCGType(defaultExtraInfo, normalizedTy)) {
-            if (!cached.HasIncompleteCFuncType()) {
-                defaultChirType2CGTypeMap[normalizedTy] = cached
-                return cached
-            }
-        }
-        let created = CGTypeMgr.GetConcreteCGTypeFor(cgMod, normalizedTy, extraInfo: defaultExtraInfo)
-        SetCGType(defaultExtraInfo, normalizedTy, created)
+        let created = CGTypeMgr.GetConcreteCGTypeFor(cgMod, normalizedTy)
         defaultChirType2CGTypeMap[normalizedTy] = created
         created.Complete()
         return created
     }
 
     public func GetOrCreateCGType(cgMod: CGModule, chirTy: Type, extraInfo: TypeExtraInfo): CGType {
+        if (extraInfo.addrspace == 0) { return GetOrCreateDefaultCGType(cgMod, chirTy) }
         let normalizedTy = NormalizeCGType(chirTy)
-        if (let Some(cached) <- FindCGType(extraInfo, normalizedTy)) {
-            if (!cached.HasIncompleteCFuncType()) {
-                return cached
-            }
+        if (!addressSpaceTypes.contains(extraInfo.addrspace)) {
+            addressSpaceTypes[extraInfo.addrspace] = HashMap<Type, CGType>()
         }
+        let cache = addressSpaceTypes[extraInfo.addrspace]
+        if (let Some(cached) <- cache.get(normalizedTy) && !cached.HasIncompleteCFuncType()) { return cached }
         let created = CGTypeMgr.GetConcreteCGTypeFor(cgMod, normalizedTy, extraInfo: extraInfo)
-        SetCGType(extraInfo, normalizedTy, created)
+        cache[normalizedTy] = created
         created.Complete()
         return created
     }

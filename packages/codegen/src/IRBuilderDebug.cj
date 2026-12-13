@@ -247,7 +247,7 @@ extend IRBuilder2 {
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
         let nullValue = unsafe { LLVMConstNull(i8PtrType) }
         let curBB = GetInsertBlock()
-        if (cgFunc.GetCGFunctionType().getOrThrow().GetOuterTypeInfoIndex().isSome()) {
+        if (cgFunc.signature.GetOuterTypeInfoIndex().isSome()) {
             let outerDef = chirFunc.GetParentCustomTypeDef().getOrThrow()
             for (genericTy in outerDef.GetGenericTypeParams()) {
                 cgMod.GetDIBuilder().getOrThrow().EmitGenericDeclare(genericTy, nullValue, curBB, genericIndex)

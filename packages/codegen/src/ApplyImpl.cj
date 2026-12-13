@@ -138,70 +138,39 @@ private func GenerateApply(irBuilder: IRBuilder2, callee: ArenaVal, args: ArenaO
         CJC_ASSERT(thisTypeInfoArg.isSome())
     }
     if (let Some(instFuncTy) <- callType) {
-        let typeInfo = TypeExtraInfo(0u32, isMethodType, isStaticMethodType, true, instTypeArgs)
-        var usesHeaderedReceiverWrapper = false
-        if (let Some(fn) <- (calleeValue as CGFunction)) {
-            if (let Some(fnType) <- fn.GetCGFunctionType()) {
-                usesHeaderedReceiverWrapper = fnType.HasHeaderedValueReceiver()
-            }
-        }
-        let instantiatedType = if (usesHeaderedReceiverWrapper) {
-            CGFunctionType(cgMod, cgMod.GetCGContext(), instFuncTy, typeInfo,
-                headeredReceiverWrapper: true)
-        } else {
-            CGType.GetOrCreate(cgMod, instFuncTy, extraInfo: typeInfo)
-        }
-        if (let Some(instCGFuncTy) <- (instantiatedType as CGFunctionType)) {
-            let rawCallee = if (let Some(cgFunctionValue) <- (calleeValue as CGFunction)) {
-                cgFunctionValue.GetRawValue()
-            } else {
-                calleeValue.GetRawValue()
-            }
-            let typedCallee = irBuilder.CreateBitCast(rawCallee,
-                unsafe { LLVMPointerType(instCGFuncTy.GetLLVMFunctionType(), 0u32) },
-                name: "call.callee")
-            return irBuilder.CreateCallOrInvokeWithMethodTypeInfo(instCGFuncTy, typedCallee, argValues,
-                None, instTypeArgs, thisTypeInfoArg: thisTypeInfoArg, name: "call")
-        }
-    }
-    if (let Some(cgFunctionValue) <- (calleeValue as CGFunction)) {
-        if (let Some(cgFuncTy) <- cgFunctionValue.GetCGFunctionType()) {
-            var selectedFuncTy = cgFuncTy
-            var rawFunction = SelectImportedGenericStructCtorEntry(irBuilder, callee, cgFunctionValue, cgFuncTy)
-            var funcPtrType = unsafe { LLVMPointerType(cgFuncTy.GetLLVMFunctionType(), 0u32) }
-            if (!callee.TestAttr(Attribute.STATIC) && !argValues.isEmpty() && IsStructOrExtendMethod(callee.AsFunction().getOrThrow())) {
-                let firstArgType = unsafe { LLVMTypeOf(argValues[0].GetRawValue()) }
-                if (!firstArgType.isNull() && unsafe { LLVMGetTypeKind(firstArgType) } == LLVM_POINTER_TYPE_KIND &&
-                    unsafe { LLVMGetPointerAddressSpace(firstArgType) } == 1u32 &&
-                    cgMod.GetCGContext().GetBasePtrOf(argValues[0].GetRawValue()).isNone()) {
-                    let wrapper = cgFunctionValue.GetWrapperFunction()
-                    CJC_ASSERT(!wrapper.isNull())
-                    selectedFuncTy = (CGType.GetOrCreateWithNode(cgMod, callee.AsFunction().getOrThrow(),
-                        allowBasePtr: true, forWrapper: true) as CGFunctionType).getOrThrow()
-                    funcPtrType = unsafe { LLVMTypeOf(wrapper) }
-                    rawFunction = wrapper
-                }
-            }
-            let castedCallee = irBuilder.CreateBitCast(rawFunction, funcPtrType, name: "call.callee")
-            return irBuilder.CreateCallOrInvokeWithMethodTypeInfo(selectedFuncTy, castedCallee,
-                argValues, None, instTypeArgs, thisTypeInfoArg: thisTypeInfoArg, name: "call")
-        }
-        let functionType = (CGType.GetOrCreateWithNode(cgMod, callee.AsFunction().getOrThrow()) as CGFunctionType).getOrThrow()
-        let typedCallee = irBuilder.CreateBitCast(cgFunctionValue.GetRawFunction(),
-            unsafe { LLVMPointerType(functionType.GetLLVMFunctionType(), 0u32) }, name: "call.callee")
-        return irBuilder.CreateCallOrInvokeWithMethodTypeInfo(functionType, typedCallee, argValues,
+        let headered = (calleeValue as CGFunction).map({ fn => fn.signature.HasHeaderedValueReceiver() }) ?? false
+        let signature = cgMod.BuildCallSignature(instFuncTy, instantiatedCount: instTypeArgs.size,
+            isMethod: isMethodType, isStatic: isStaticMethodType, headeredReceiver: headered)
+        let typedCallee = irBuilder.CreateBitCast(calleeValue.GetRawValue(),
+            unsafe { LLVMPointerType(signature.LLVMType(), 0u32) }, name: "call.callee")
+        return irBuilder.CreateCallOrInvokeWithMethodTypeInfo(signature, typedCallee, argValues,
             None, instTypeArgs, thisTypeInfoArg: thisTypeInfoArg, name: "call")
     }
-    if (let Some(calleeType) <- calleeValue.GetCGType()) {
-        if (let Some(functionType) <- (calleeType as CGFunctionType)) {
-            let selectedType = if (functionType.ReceiverNeedsValueCopy()) {
-                functionType.GetReceiverWrapperType()
-            } else { functionType }
-            return irBuilder.CreateCallOrInvokeWithMethodTypeInfo(selectedType, calleeValue.GetRawValue(), argValues,
-                None, instTypeArgs, thisTypeInfoArg: thisTypeInfoArg, name: "call")
+    if (let Some(cgFunctionValue) <- (calleeValue as CGFunction)) {
+        let cgFuncTy = cgFunctionValue.signature
+        var selectedFuncTy = cgFuncTy
+        var rawFunction = SelectImportedGenericStructCtorEntry(irBuilder, callee, cgFunctionValue, cgFuncTy)
+        var funcPtrType = unsafe { LLVMPointerType(cgFuncTy.LLVMType(), 0u32) }
+        if (!callee.TestAttr(Attribute.STATIC) && !argValues.isEmpty() && IsStructOrExtendMethod(callee.AsFunction().getOrThrow())) {
+            let firstArgType = unsafe { LLVMTypeOf(argValues[0].GetRawValue()) }
+            if (!firstArgType.isNull() && unsafe { LLVMGetTypeKind(firstArgType) } == LLVM_POINTER_TYPE_KIND &&
+                unsafe { LLVMGetPointerAddressSpace(firstArgType) } == 1u32 &&
+                cgMod.GetCGContext().GetBasePtrOf(argValues[0].GetRawValue()).isNone()) {
+                let wrapper = cgFunctionValue.GetWrapperFunction()
+                CJC_ASSERT(!wrapper.isNull())
+                selectedFuncTy = cgFuncTy.ReceiverWrapper()
+                funcPtrType = unsafe { LLVMTypeOf(wrapper) }
+                rawFunction = wrapper
+            }
         }
+        let castedCallee = irBuilder.CreateBitCast(rawFunction, funcPtrType, name: "call.callee")
+        return irBuilder.CreateCallOrInvokeWithMethodTypeInfo(selectedFuncTy, castedCallee,
+            argValues, None, instTypeArgs, thisTypeInfoArg: thisTypeInfoArg, name: "call")
     }
-    return LLVMNullValue()
+    let ty = calleeValue.GetCGType().getOrThrow().GetOriginal()
+    let signature = cgMod.BuildCallSignature(ty, instantiatedCount: instTypeArgs.size)
+    return irBuilder.CreateCallOrInvokeWithMethodTypeInfo(signature, calleeValue.GetRawValue(), argValues,
+        None, instTypeArgs, thisTypeInfoArg: thisTypeInfoArg, name: "call")
 }
 
 private func AddSubWordIntParamAttrsForWrapper(cgMod: CGModule, funcTy: FuncType,
@@ -573,13 +542,13 @@ private func HandleApplyCFunc(cgMod: CGModule, irBuilder: IRBuilder2, callee: Ar
 }
 
 private func SelectImportedGenericStructCtorEntry(irBuilder: IRBuilder2, callee: ArenaVal, cgFunctionValue: CGFunction,
-    cgFuncTy: CGFunctionType): LLVMValueRef {
+    cgFuncTy: ArenaCGFunctionSignature): LLVMValueRef {
     let fn = callee.AsFunction() ?? return cgFunctionValue.GetRawFunction()
     if (!fn.TestAttr(Attribute.IMPORTED) || !fn.IsConstructor() || !ImportedGenericStructCtorNeedsWithoutTI(fn)) {
         return cgFunctionValue.GetRawFunction()
     }
     return irBuilder.GetCGModule().GetOrInsertFunction(fn.GetIdentifierWithoutPrefix() + POSTFIX_WITHOUT_TI,
-        cgFuncTy.GetLLVMFunctionType())
+        cgFuncTy.LLVMType())
 }
 
 private func ImportedGenericStructCtorNeedsWithoutTI(fn: Function): Bool {
