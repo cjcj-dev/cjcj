@@ -78,11 +78,16 @@ export function compilerStageBudget(
   let limit = 1;
   if (totalMemory >= 14 * GiB) limit = Math.max(3, Math.floor(budget / 12288));
   else if (totalMemory >= 12 * GiB) limit = 2;
+  // The 14 GiB macOS runners lack the Linux swap file. Reserve 4 GiB for
+  // native allocations and the OS before dividing the heap between compilers.
+  const smallMac = native.os === 'darwin' && totalMemory >= 12 * GiB && totalMemory < 16 * GiB;
+  if (smallMac) limit = Math.min(limit, 2);
   const count = Number(explicitJobs ?? Math.max(1, Math.min(cpus, limit)));
   if (!Number.isSafeInteger(count) || count < 1) throw Error('invalid compiler --jobs');
   if (count === 1) return { jobs: '1', cjHeapSize };
+  const available = smallMac ? Math.min(budget, Math.floor(totalMemory / MiB) - 4096) : budget;
   return {
     jobs: String(count),
-    cjHeapSize: Math.min(parseInt(cjHeapSize), Math.floor(budget / count)) + 'MB',
+    cjHeapSize: Math.max(4, Math.min(parseInt(cjHeapSize), Math.floor(available / count))) + 'MB',
   };
 }

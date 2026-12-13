@@ -1,7 +1,10 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
-  cleanSdkEnvironment, compareDottedVersion, copyTree, downloadFile, parseVersionNeeds, run, runCapture, sdkPlatform,
+  LINUX_MAX_CXXABI, LINUX_MAX_GLIBC, LINUX_MAX_GLIBCXX,
+  cleanSdkEnvironment, compareDottedVersion, copyTree, downloadFile, parseVersionNeeds, readVersionNeeds,
+  rmrf, run, runCapture, sdkPlatform,
 } from '../common.mjs';
 
 // Release #93 ran on Noble. Its compiler needs GLIBC_2.38, while new Linux
@@ -26,10 +29,20 @@ const noble = {
   },
 };
 
-export function needsPrivateLoader(versions, hostGlibc) {
-  return parseVersionNeeds(versions).some(({ version }) =>
-    /^GLIBC_\d/.test(version) && compareDottedVersion(version.slice(6), hostGlibc) > 0,
-  );
+export function needsPrivateLoader(versions, hostGlibc = LINUX_MAX_GLIBC) {
+  const ceilings = { GLIBC: hostGlibc, GLIBCXX: LINUX_MAX_GLIBCXX, CXXABI: LINUX_MAX_CXXABI };
+  return parseVersionNeeds(versions).some(({ version }) => {
+    if (version === 'GLIBC_PRIVATE' || version.startsWith('GLIBC_ABI_')) return true;
+    const [family, required] = version.split('_');
+    return compareDottedVersion(required, ceilings[family]) > 0;
+  });
+}
+
+export function seedNeedsPrivateLoader(sdk, tuple, readelf = readVersionNeeds) {
+  const runtime = path.join(sdk, 'runtime/lib', tuple);
+  const libraries = ['libcangjie-runtime.so', 'libboundscheck.so']
+    .map(name => path.join(runtime, name)).filter(file => fs.existsSync(file));
+  return [path.join(sdk, 'bin/cjc'), ...libraries].some(file => needsPrivateLoader(readelf(file)));
 }
 
 async function installPrivateLoader(sdk, host) {
@@ -70,11 +83,22 @@ export async function prepareNativeSeed(sdk, native, host = sdkPlatform()) {
     fs.rmSync(dest, { recursive: true, force: true });
     copyTree(path.join(native, rel), dest, { mode: fs.constants.COPYFILE_FICLONE });
   }
-  const compiler = path.join(sdk, 'bin/cjc');
-  if (host.os === 'linux') {
-    const versions = runCapture('readelf', ['-WV', compiler], { env: { ...process.env, LC_ALL: 'C' } });
-    if (needsPrivateLoader(versions, process.report.getReport().header.glibcVersionRuntime))
-      await installPrivateLoader(sdk, host);
+  if (host.os === 'linux' && seedNeedsPrivateLoader(sdk, host.tuple))
+    await installPrivateLoader(sdk, host);
+
+  // Exercise code generation without linking against the seed's older runtime.
+  const compiler = path.resolve(sdk, 'bin/cjc');
+  const env = cleanSdkEnvironment(path.resolve(sdk), host.key);
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'native-seed-'));
+  try {
+    run(compiler, ['--version'], { env, cwd });
+    fs.writeFileSync(path.join(cwd, 'probe.cj'), 'main() {}\n');
+    run(compiler, ['probe.cj', '--experimental', '--output-type=obj', '-O2', '-o', 'probe.o'], {
+      env, cwd, timeout: 120_000,
+    });
+    const object = fs.statSync(path.join(cwd, 'probe.o'), { throwIfNoEntry: false });
+    if (!object?.isFile() || !object.size) throw Error('seed compiler produced no object');
+  } finally {
+    rmrf(cwd);
   }
-  run(compiler, ['--version'], { env: cleanSdkEnvironment(path.resolve(sdk), host.key) });
 }

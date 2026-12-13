@@ -60,7 +60,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Install sccache
+    - name: Verify or install the job's pinned sccache
       if: inputs.mode != 'report'
       id: install
       shell: bash

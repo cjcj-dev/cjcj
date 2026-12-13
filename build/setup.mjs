@@ -31,6 +31,14 @@ import {
 } from './common.mjs';
 
 const { toolchains: toolchains, hostSdk, crossSdks, repos } = loadPins();
+
+export function cjbindCacheRef(platform, pins = { toolchains, hostSdk }) {
+  const { cjbind } = pins.toolchains;
+  if (platform === 'darwin-x64')
+    return `${cjbind['darwin-x64-source'].sha}-${pins.hostSdk.platforms[platform].sha256}`;
+  return cjbind[platform].sha256;
+}
+
 async function unpack(pin, dir, strip = false) {
   const file = path.join(dir + '.downloads', path.basename(new URL(pin.url).pathname));
   await downloadFile(pin.url, file, pin);
@@ -269,7 +277,7 @@ async function setup(options) {
     ensureDir(path.dirname(outFile));
     fs.writeFileSync(outFile, fp + '\n');
     if (process.env.GITHUB_OUTPUT) {
-      const ref = toolchains.cjbind[platform.key]?.sha256 ?? toolchains.cjbind[platform.key + '-source'].sha;
+      const ref = cjbindCacheRef(platform.key);
       fs.appendFileSync(process.env.GITHUB_OUTPUT, `fingerprint=${fp}\ncjbind_ref=${ref}\n`);
     }
     console.log(fp);

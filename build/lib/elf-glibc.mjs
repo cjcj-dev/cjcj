@@ -59,7 +59,7 @@ export function isExecutableOrSharedElf(file) {
   }
 }
 
-function readVersionNeeds(file) {
+export function readVersionNeeds(file) {
   return runCapture('readelf', ['-W', '-V', file], { env: { ...process.env, LC_ALL: 'C' } });
 }
 

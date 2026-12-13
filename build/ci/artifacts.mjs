@@ -11,8 +11,10 @@
  *   and extract them under ../overlays/<target> for package --cross-dir.
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { extractArchive, run, sha256File, verifyNativeBaseRefs } from '../common.mjs';
 
 const REF_KEYS = ['llvm', 'runtime'];
@@ -135,8 +137,26 @@ export function downloadOverlays({
   return plan;
 }
 
+async function downloadSeedZip(url, zip, download, sleep) {
+  for (let attempt = 1; ; attempt++) {
+    // Truncate any partial response before retrying the same immutable artifact.
+    const fd = fs.openSync(zip, 'w');
+    try {
+      await download('gh', ['api', url], { stdio: ['ignore', fd, 'pipe'] });
+      return;
+    } catch (error) {
+      const status = /HTTP (\d{3})/.exec(error.stderr || error.message)?.[1];
+      if (attempt >= 4 || error.code === 'ENOENT' ||
+          (status?.startsWith('4') && status !== '408' && status !== '429')) throw error;
+    } finally {
+      fs.closeSync(fd);
+    }
+    await sleep(1000 * 2 ** (attempt - 1));
+  }
+}
+
 /** GitHub's artifact digest covers the ZIP, before download-artifact unpacks it. */
-export async function unpackSeed({ repo, seed, name, dir, download = run }) {
+export async function unpackSeed({ repo, seed, name, dir, download = execFileSync, sleep = delay }) {
   const artifact = seed?.artifacts?.[name];
   if (!repo || !dir || !/^[1-9]\d*$/.test(artifact?.id) || !/^sha256:[a-f0-9]{64}$/.test(artifact.digest))
     throw Error(`missing or invalid seed metadata for ${name}`);
@@ -146,14 +166,7 @@ export async function unpackSeed({ repo, seed, name, dir, download = run }) {
   const archive = prepare ? 'ci-sdk.tar.gz' : 'host-sdk.tar';
   const root = path.join(work, 'sdk');
   try {
-    const fd = fs.openSync(zip, 'wx');
-    try {
-      download('gh', ['api', `repos/${repo}/actions/artifacts/${artifact.id}/zip`], {
-        stdio: ['ignore', fd, 'inherit'],
-      });
-    } finally {
-      fs.closeSync(fd);
-    }
+    await downloadSeedZip(`repos/${repo}/actions/artifacts/${artifact.id}/zip`, zip, download, sleep);
     if ('sha256:' + await sha256File(zip) !== artifact.digest)
       throw Error(`seed digest mismatch for ${name} artifact ${artifact.id}`);
     run('unzip', ['-q', zip, archive, '-d', work]);

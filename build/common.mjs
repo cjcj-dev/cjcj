@@ -38,6 +38,7 @@ export {
   compareDottedVersion,
   isExecutableOrSharedElf,
   parseVersionNeeds,
+  readVersionNeeds,
   verifyLinuxElfGlibcCeiling,
 } from './lib/elf-glibc.mjs';
 export {

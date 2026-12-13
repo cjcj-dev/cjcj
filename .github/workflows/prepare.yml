@@ -104,8 +104,14 @@ jobs:
       with:
         path: llvm-native.tar
         key: llvm-native-v1-${{ env.PLATFORM }}-${{ steps.keys.outputs.fingerprint }}
-    - name: Resolve prior Prepare on a cache miss
-      if: steps.llvm_cache.outputs.cache-hit != 'true' && needs.plan.outputs.reuse_llvm != 'none'
+    - name: Verify and stage cached LLVM
+      id: cached_llvm
+      if: steps.llvm_cache.outputs.cache-hit == 'true'
+      run: |-
+        node build/setup.mjs reuse-llvm --platform "$PLATFORM" --prior-archive llvm-native.tar --fingerprint ../base/llvm-inputs.sha256 --out ../base/native --work ../prior-base-work
+        rm -f llvm-native.tar
+    - name: Resolve prior Prepare when cached LLVM is unavailable or invalid
+      if: steps.cached_llvm.outputs.reused != 'true' && needs.plan.outputs.reuse_llvm != 'none'
       id: prior_prepare
       env:
         GH_TOKEN: ${{ github.token }}
@@ -121,14 +127,12 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ steps.prior_prepare.outputs.run_id }}
         path: ../prior-native-base
-    - name: Reuse verified LLVM native base
+    - name: Verify and stage prior Prepare LLVM
       id: llvm_reuse
-      if: steps.llvm_cache.outputs.cache-hit == 'true' || steps.prior_prepare.outputs.run_id != ''
-      env:
-        ARCHIVE: ${{ steps.llvm_cache.outputs.cache-hit == 'true' && 'llvm-native.tar' || '../prior-native-base/native-base.tar' }}
+      if: steps.prior_prepare.outputs.run_id != ''
       run: |-
-        node build/setup.mjs reuse-llvm --platform "$PLATFORM" --prior-archive "$ARCHIVE" --fingerprint ../base/llvm-inputs.sha256 --out ../base/native --work ../prior-base-work
-        rm -rf llvm-native.tar ../prior-native-base ../prior-base-work
+        node build/setup.mjs reuse-llvm --platform "$PLATFORM" --prior-archive ../prior-native-base/native-base.tar --fingerprint ../base/llvm-inputs.sha256 --out ../base/native --work ../prior-base-work
+        rm -rf ../prior-native-base
     - name: Install bootstrap SDK
       run: node build/setup.mjs host-sdk --platform "$PLATFORM" --out ../base/host
     - uses: actions/cache@v6.1.0
@@ -170,7 +174,7 @@ jobs:
         if-no-files-found: error
     - uses: ./.github/actions/sccache
       id: llvm_session
-      if: steps.llvm_reuse.outputs.reused != 'true'
+      if: steps.cached_llvm.outputs.reused != 'true' && steps.llvm_reuse.outputs.reused != 'true'
       with:
         component: native-llvm
         platform: ${{ env.PLATFORM }}
@@ -178,7 +182,7 @@ jobs:
         sccache-version: ${{ steps.pins.outputs.sccache }}
         cache-size: 5G
     - name: Build LLVM, CJDB and the compiler shim
-      if: steps.llvm_reuse.outputs.reused != 'true'
+      if: steps.cached_llvm.outputs.reused != 'true' && steps.llvm_reuse.outputs.reused != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
     - uses: ./.github/actions/sccache
       if: always() && steps.llvm_session.outcome == 'success'

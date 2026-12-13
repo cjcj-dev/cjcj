@@ -85,7 +85,8 @@ export const SUBCOMMANDS = Object.freeze({
   },
   async 'native-seed'(options) {
     const { prepareNativeSeed } = await import('./ci/seed.mjs');
-    await prepareNativeSeed(options.dir, options.native);
+    const { sdkPlatform } = await import('./common.mjs');
+    await prepareNativeSeed(options.dir, options.native, sdkPlatform(options.platform));
   },
   async 'unpack-seed'(options) {
     const { unpackSeed } = await import('./ci/artifacts.mjs');

@@ -87,23 +87,24 @@ export function computeReleasePlan(rawInputs = {}) {
   const coreHostNames = new Set(
     reuse.core || reuse.host ? [] : extrasHosts.map((host) => host.platform),
   );
-  const coreHosts = CORE_HOSTS.filter((host) => coreHostNames.has(host.platform));
-
   const runDarwinX64 = wantDarwinX64 && !reuse.host;
+  // Even an Intel-only seeded release needs this commit's ARM64 compiler for stdx.
+  if (runDarwinX64 && seeded) coreHostNames.add('darwin-arm64');
+  const coreHosts = CORE_HOSTS.filter((host) => coreHostNames.has(host.platform));
 
   // Resolve input artifact + run ID for darwin-x64 and cross-std cleanly across all reuse modes.
   let darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
   let darwinX64Stage2RunId = '';
   if (runDarwinX64) {
-    if (fast || seeded) {
+    if (fast) {
       darwinX64Stage2Artifact = 'host-sdk-darwin-arm64';
       darwinX64Stage2RunId = seedRunId;
     } else if (reuse.stage2) {
       darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
       darwinX64Stage2RunId = reuse.stage2;
-    } else if (reuse.core) {
+    } else if (seeded || reuse.core) {
       darwinX64Stage2Artifact = 'host-sdk-core-darwin-arm64';
-      darwinX64Stage2RunId = reuse.core;
+      darwinX64Stage2RunId = reuse.core || '';
     }
   }
 
@@ -223,6 +224,7 @@ export function computeReleasePlan(rawInputs = {}) {
   const preparePlatforms = new Set([
     ...stage2Hosts.map((host) => host.platform),
     ...coreHosts.map((host) => host.platform),
+    ...(seeded ? coreHosts.map((host) => host.seed_platform) : []),
     ...extrasHosts.map((host) => host.platform),
     ...(runDarwinX64 ? ['darwin-x64'] : []),
   ]);
@@ -341,7 +343,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
     log(`prepare_run_id=${runId} (${reason})`);
     plan = computeReleasePlan({ ...inputs, prepareRunId: runId });
   } else {
-    resolvePrepareRun({ repo, requested: plan.prepare_run_id, ...api });
+    resolvePrepareRun({ repo, requested: plan.prepare_run_id, publish: plan.publish_allowed, ...api });
   }
 
   if (plan.publish_allowed || plan.ci_run_id) {

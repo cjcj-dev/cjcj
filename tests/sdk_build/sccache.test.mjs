@@ -78,7 +78,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
           assert.equal(runtime.with['cache-size'], '1G');
           assert.equal(llvm.with.pin, '${{ steps.keys.outputs.fingerprint }}');
           assert.equal(llvm.with['cache-size'], '5G');
-          assert.equal(llvm.if, "steps.llvm_reuse.outputs.reused != 'true'");
+          assert.equal(llvm.if, "steps.cached_llvm.outputs.reused != 'true' && steps.llvm_reuse.outputs.reused != 'true'");
           assert.equal(llvmReport.if, "always() && steps.llvm_session.outcome == 'success'");
           assert.equal(llvm.id, 'llvm_session');
           for (const [name, start, end] of [['runtime', runtime, runtimeReport], ['llvm', llvm, llvmReport]]) {
@@ -245,6 +245,17 @@ run(bootstrap);
   }
 });
 
+test('parallel Java interop gets one compiler slot and the same per-job heap as stdx', () => {
+  const env = { CANGJIE_BUILD_JOBS: '8', cjHeapSize: '12288MB' };
+  const budget = { jobs: '3', cjHeapSize: '4096MB' };
+  const java = javaInteropBuildEnvironment(env, '/sdk', '/work', 'LD_LIBRARY_PATH', budget);
+  assert.equal(java.CANGJIE_BUILD_JOBS, '1');
+  assert.equal(java.cjHeapSize, budget.cjHeapSize);
+  const serial = javaInteropBuildEnvironment(env, '/sdk', '/work', 'LD_LIBRARY_PATH');
+  assert.equal(serial.CANGJIE_BUILD_JOBS, '8');
+  assert.equal(serial.cjHeapSize, env.cjHeapSize);
+});
+
 test('isolated Java interop builds inherit C/C++ and Cangjie launchers and sccache settings', () => {
   const base = { JAVA_HOME: '/jdk', CANGJIE_HOME: '/old-sdk' };
   const cache = {
@@ -334,7 +345,7 @@ test('cjcj-dev/sccache pin and installer verify SHA256, reject pre-existing/tamp
       downloadBase: `file://${dist}`,
     });
     assert.equal(installed.versionOut, 'sccache 0.21.0');
-    assert.match(fs.readFileSync(okEnv, 'utf8'), /^SCCACHE_PATH=.*\/sccache\n$/);
+    assert.match(fs.readFileSync(okEnv, 'utf8'), /^SCCACHE_PATH=.*\/sccache$/m);
 
     // Tamper 1 byte -> must fail closed on SHA256 verification even when destination already exists.
     const bytes = fs.readFileSync(archive);
@@ -356,6 +367,41 @@ test('cjcj-dev/sccache pin and installer verify SHA256, reject pre-existing/tamp
     );
     assert.equal(fs.readFileSync(badEnv, 'utf8'), '');
   });
+
+test('Windows LLVM session reuses only the verified runtime session executable', t => {
+  const runnerTemp = fixture(t);
+  const githubEnv = path.join(runnerTemp, 'job-env');
+  const pins = loadPins();
+  const options = { pins, runnerTemp, githubEnv, runnerOs: 'Windows', runnerArch: 'X64' };
+  const spec = resolveSccacheSpec(options);
+  const archive = Buffer.from('pinned archive');
+  pins.toolchains.sccacheSha256['windows-x64'] = crypto.createHash('sha256').update(archive).digest('hex');
+  let downloads = 0;
+  const exec = (cmd, args, opts) => {
+    if (cmd === 'curl') {
+      downloads++;
+      fs.writeFileSync(args[args.indexOf('-o') + 1], archive);
+    } else if (cmd === 'tar') {
+      const pkg = path.join(opts.cwd, spec.pkg);
+      fs.mkdirSync(pkg);
+      fs.writeFileSync(path.join(pkg, 'sccache.exe'), 'verified binary');
+    } else {
+      assert.equal(fs.readFileSync(cmd, 'utf8'), 'verified binary');
+      return 'sccache ' + spec.version.slice(1);
+    }
+  };
+  const first = installSccache({ ...options, exec });
+  const job = Object.fromEntries(fs.readFileSync(githubEnv, 'utf8').trim().split('\n').map(line => line.split('=')));
+  const next = { ...options, exec, existingPath: job.SCCACHE_PATH, verified: job.CJCJ_SCCACHE_VERIFIED };
+  assert.equal(job.SCCACHE_PATH, first.binary);
+  assert.deepEqual(installSccache(next), first);
+  assert.equal(downloads, 1);
+  fs.writeFileSync(first.binary, 'changed');
+  assert.deepEqual(installSccache(next), first);
+  assert.equal(downloads, 2);
+  pins.toolchains.sccacheSha256['windows-x64'] = '0'.repeat(64);
+  assert.throws(() => installSccache(next), /sha256 mismatch/);
+});
 
 test('Windows CPython MSBuild sccache uses CLToolPath and rewrites ProgramDatabase to OldStyle', t => {
   const dir = fixture(t);
@@ -411,7 +457,10 @@ test('official cjpm resolves a scoped launcher and modern cjpm gets the wrapper 
     assert.equal(env.CJPM_CJC_WRAPPER, wrapper);
     assert.equal(env.CJCJ_COMMIT, undefined);
     assert.ok(original.CJCJ_COMMIT);
+    fs.mkdirSync(target + '.launcher');
+    fs.writeFileSync(path.join(target + '.launcher', 'cjc'), 'stale launcher', { mode: 0o644 });
     const result = withCjpmLauncher(cjpm, env, target, env => spawnSync(cjpm, [], { env, encoding: 'utf8' }));
+    assert.equal(fs.existsSync(target + '.launcher'), false);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, dir + '/bin/cjc\n-p\nsource dir\n');
     const prefixed = { ...env, CJPM_CJC_WRAPPER: wrapper + ';;--label;two words;' };

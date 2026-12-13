@@ -10,7 +10,7 @@
  *  - Prepare '' / 'auto' for CI: among master runs holding every CI artifact
  *    (native-base per CI host + the CI SDK), prefer one whose pins match, else
  *    the newest complete one (pins-bump PRs keep building before Prepare reruns).
- *  - Auto never picks a Prepare dispatched with source_refs (run-name tagged
+ *  - Auto and publish never pick a Prepare dispatched with source_refs (run-name tagged
  *    '[override: ...]'); such bases do not match build/pins.json.
  *  - Explicit ids are validated (workflow path + success + required artifacts)
  *    and never silently replaced.
@@ -73,14 +73,14 @@ function successfulRuns({ repo, workflow, query, gh }) {
     'api',
     `repos/${repo}/actions/workflows/${file}/runs?${query}&status=success&per_page=${AUTO_SCAN_LIMIT}`,
     '--jq',
-    '.workflow_runs[] | [.id, .head_sha, .conclusion, .event, .path, .display_title] | @tsv',
+    '.workflow_runs[] | [.id, .head_sha, .conclusion, .event, .path, .head_branch, .display_title] | @tsv',
   ]);
   return out
     .split(/\r?\n/)
     .filter((line) => line.trim())
     .map((line) => {
-      const [id, headSha, conclusion, event, runPath, ...title] = line.split('\t');
-      return { id: String(id).trim(), headSha, conclusion, event, path: runPath, title: title.join('\t') };
+      const [id, headSha, conclusion, event, runPath, head_branch, ...title] = line.split('\t');
+      return { id: id.trim(), headSha, conclusion, event, path: runPath, head_branch, title: title.join('\t') };
     })
     .filter((run) => run.conclusion === 'success' && RUN_ID_RE.test(run.id));
 }
@@ -94,6 +94,15 @@ function pinsAt({ repo, sha, gh }) {
 export const OVERRIDE_TAG = '[override:';
 export const isOverrideRun = (run) => String(run?.title ?? run?.display_title ?? '').includes(OVERRIDE_TAG);
 
+function isCleanSeedRun(run) {
+  return !isOverrideRun(run) && !/\[fast\]|\[(?:resume|subset):/.test(run.title ?? run.display_title);
+}
+
+function prepareProvenanceError(run) {
+  if (run.head_branch !== 'master') return 'expected master branch';
+  if (isOverrideRun(run)) return 'dispatched with source_refs override';
+}
+
 function missingArtifacts({ repo, runId, requiredArtifacts, gh }) {
   if (!requiredArtifacts.length) return [];
   const available = listRunArtifacts({ repo, runId, gh });
@@ -104,6 +113,7 @@ function missingArtifacts({ repo, runId, requiredArtifacts, gh }) {
  * Resolves a Prepare run id.
  * @param {object} o
  * @param {string} o.requested 'auto' / '' / numeric id
+ * @param {boolean} o.publish require clean master provenance even for explicit Prepare ids
  * @param {boolean} o.matchPins auto: require build/pins.json at the run's head to equal `pinsText` (Release)
  * @param {boolean} o.preferPins auto: prefer a pins-matching run, else the newest complete one (CI)
  * @param {string[]} o.requiredArtifacts unexpired artifacts the run must hold (auto and explicit ids)
@@ -113,6 +123,7 @@ function missingArtifacts({ repo, runId, requiredArtifacts, gh }) {
 export function resolvePrepareRun({
   repo,
   requested,
+  publish = false,
   matchPins = false,
   preferPins = false,
   pinsText = '',
@@ -125,7 +136,9 @@ export function resolvePrepareRun({
   const value = String(requested ?? '').trim();
   if (value && value !== 'auto') {
     if (!RUN_ID_RE.test(value)) throw Error(`invalid prepare_run_id '${value}' (expected 'auto' or a numeric run id)`);
-    assertWorkflowRun({ repo, runId: value, workflow: 'prepare', label: 'prepare_run_id', gh });
+    const run = assertWorkflowRun({ repo, runId: value, workflow: 'prepare', label: 'prepare_run_id', gh });
+    const error = prepareProvenanceError(run);
+    if (publish && error) throw Error(`prepare_run_id ${value}: ${error}`);
     const missing = missingArtifacts({ repo, runId: value, requiredArtifacts, gh });
     if (missing.length) throw Error(`prepare_run_id ${value} is missing unexpired artifacts: ${missing.join(', ')}`);
     return { runId: value, reason: 'explicit' };
@@ -147,8 +160,9 @@ export function resolvePrepareRun({
   const rejected = [];
   let fallback = null;
   for (const run of successfulRuns({ repo, workflow: 'prepare', query: 'branch=master', gh })) {
-    if (isOverrideRun(run)) {
-      rejected.push(`${run.id}: dispatched with source_refs override`);
+    const provenanceError = prepareProvenanceError(run);
+    if (provenanceError) {
+      rejected.push(`${run.id}: ${provenanceError}`);
       continue;
     }
     if (run.path && run.path !== WORKFLOW_PATHS.prepare) {
@@ -239,16 +253,18 @@ export function resolveSeedRun({
   const candidates = requested
     ? [{ id: requested }]
     : successfulRuns({ repo, workflow, query: 'branch=master&event=workflow_dispatch', gh });
-  for (const { id, headSha } of candidates) {
+  for (const candidate of candidates) {
+    const { id, headSha } = candidate;
     if (!RUN_ID_RE.test(id)) throw Error(`invalid seed_run_id '${id}'`);
     if (currentRunId && BigInt(id) >= BigInt(currentRunId)) continue;
+    if (!isCleanSeedRun(candidate)) continue;
     const info = runInfo({ repo, runId: id, gh });
     if (
       String(info.id) !== id || info.path !== WORKFLOW_PATHS[workflow] ||
       info.event !== 'workflow_dispatch' || info.conclusion !== 'success' ||
       info.head_branch !== 'master' || info.head_repository?.full_name !== repo ||
       !/^[a-f0-9]{40}$/.test(info.head_sha) || (headSha && info.head_sha !== headSha) ||
-      isOverrideRun(info)
+      !isCleanSeedRun(info)
     ) continue;
 
     const pages = JSON.parse(gh([

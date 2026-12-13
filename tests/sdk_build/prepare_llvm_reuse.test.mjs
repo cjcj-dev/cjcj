@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { cjbindCacheRef } from '../../build/setup.mjs';
 import {
   RUNTIME_LAYOUT_FILES,
   computeLlvmFingerprint,
@@ -14,6 +15,17 @@ import {
   tryReuseLlvmNative,
   verifyNativeBaseRefs,
 } from '../../build/common.mjs';
+
+test('source-built Intel cjbind cache depends on both the source and host SDK pins', () => {
+  const pins = JSON.parse(fs.readFileSync(path.join(repo, 'build/pins.json')));
+  const intel = cjbindCacheRef('darwin-x64', pins);
+  const arm = cjbindCacheRef('darwin-arm64', pins);
+  assert.ok(intel.includes(pins.toolchains.cjbind['darwin-x64-source'].sha));
+  assert.ok(intel.includes(pins.hostSdk.platforms['darwin-x64'].sha256));
+  pins.hostSdk.platforms['darwin-x64'].sha256 = '0'.repeat(64);
+  assert.notEqual(cjbindCacheRef('darwin-x64', pins), intel);
+  assert.equal(cjbindCacheRef('darwin-arm64', pins), arm);
+});
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-llvm-reuse-'));
@@ -491,11 +503,16 @@ test('prepare.yml wires LLVM reuse after deps and release.yml guards every base-
     const cacheIdx = steps.findIndex(s => s.id === 'llvm_cache');
     assert.ok(depsIdx < keyIdx && keyIdx < cacheIdx && cacheIdx < priorIdx);
     assert.match(steps[keyIdx].run, /setup\.mjs llvm-fingerprint/);
-    assert.match(steps[priorIdx].if, /llvm_cache.outputs.cache-hit != 'true'/);
+    const verifyIdx = steps.findIndex(s => s.id === 'cached_llvm');
+    assert.ok(cacheIdx < verifyIdx && verifyIdx < priorIdx);
+    assert.equal(steps[verifyIdx].if, "steps.llvm_cache.outputs.cache-hit == 'true'");
+    assert.match(steps[verifyIdx].run, /reuse-llvm .*--prior-archive llvm-native\.tar/);
+    assert.equal(steps[priorIdx].if, "steps.cached_llvm.outputs.reused != 'true' && needs.plan.outputs.reuse_llvm != 'none'");
     assert.match(steps[priorIdx].run, /setup\.mjs resolve-prior-prepare/);
     assert.equal(steps[priorIdx].env.REUSE_LLVM_RUN_ID, '${{ needs.plan.outputs.reuse_llvm }}');
-    assert.match(steps[reuseIdx].run, /setup\.mjs reuse-llvm/);
-    assert.equal(buildLlvm.if, "steps.llvm_reuse.outputs.reused != 'true'");
+    assert.equal(steps[reuseIdx].if, "steps.prior_prepare.outputs.run_id != ''");
+    assert.match(steps[reuseIdx].run, /reuse-llvm .*--prior-archive ..\/prior-native-base\/native-base\.tar/);
+    assert.equal(buildLlvm.if, "steps.cached_llvm.outputs.reused != 'true' && steps.llvm_reuse.outputs.reused != 'true'");
 
     // Every base/SDK-consuming Release job verifies the refs it unpacks against build/pins.json.
     // unpack-sdk resolves refs at the SDK root (stage2) or under .host/ (host SDKs); see ci_modules.test.mjs.

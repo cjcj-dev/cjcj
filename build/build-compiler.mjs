@@ -421,6 +421,7 @@ export function withCjpmLauncher(cjpm, env, target, build) {
     return build(env);
   const bin = target + '.launcher';
   ensureDir(path.dirname(bin));
+  rmrf(bin);
   sync.mkdirSync(bin);
   try {
     // Pass cjpm's semicolon-separated prefix as individual literal arguments.

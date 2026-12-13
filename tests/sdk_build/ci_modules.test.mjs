@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { repo } from '../../build/common.mjs';
+import { versionNeeds } from './fixtures/elf.mjs';
 import {
   ALL_PLATFORMS,
   CI_HOSTS,
@@ -90,7 +91,9 @@ function fakeGh({ runs = {}, lists = {}, artifacts = {}, pins = {} } = {}) {
     }
     if ((m = url.match(/^repos\/o\/r\/actions\/workflows\/([a-z]+\.yml)\/runs\?(.*)$/))) {
       assert.match(m[2], /&status=success&per_page=\d+$/);
-      return (lists[m[1]] ?? []).map((row) => row.join('\t')).join('\n') + '\n';
+      assert.match(args.at(-1), /\.head_branch, \.display_title/);
+      return (lists[m[1]] ?? []).map(([id, sha, status, event, file, title, branch = 'master']) =>
+        [id, sha, status, event, file, branch, title].join('\t')).join('\n') + '\n';
     }
     if ((m = url.match(/^repos\/o\/r\/contents\/build\/pins\.json\?ref=([0-9a-f]+)$/))) {
       if (!(m[1] in pins)) throw Error(`gh: HTTP 404 pins at ${m[1]}`);
@@ -101,7 +104,7 @@ function fakeGh({ runs = {}, lists = {}, artifacts = {}, pins = {} } = {}) {
   gh.calls = calls;
   return gh;
 }
-const prepareRun = (headSha = SHA_A, conclusion = 'success') => ({ path: '.github/workflows/prepare.yml', conclusion, head_sha: headSha });
+const prepareRun = (headSha = SHA_A, conclusion = 'success') => ({ path: '.github/workflows/prepare.yml', conclusion, head_sha: headSha, head_branch: 'master' });
 const releaseRun = (conclusion = 'success') => ({ path: '.github/workflows/release.yml', conclusion, head_sha: SHA_A });
 const ciRun = (headSha, conclusion = 'success', event = 'push') => ({ path: '.github/workflows/ci.yml', conclusion, head_sha: headSha, event });
 const CI_PATH = '.github/workflows/ci.yml';
@@ -240,6 +243,27 @@ test('resolvePrepareRun validates explicit ids and scans master for pins-matchin
     /no successful master Prepare run matching build\/pins.json \(rejected: 300: build\/pins.json differs\)/,
   );
   assert.equal(canonicalJson('{"b":1,"a":[{"d":1,"c":2}]}'), '{"a":[{"c":2,"d":1}],"b":1}');
+});
+
+test('auto and publish require clean master Prepare provenance even if the API ignores branch filters', () => {
+  const gh = fakeGh({
+    runs: {
+      9: { ...prepareRun(), head_branch: 'feature' },
+      8: { ...prepareRun(), display_title: 'Prepare [override: llvm=abc]' },
+    },
+    lists: { 'prepare.yml': [
+      [9, SHA_A, 'success', 'workflow_dispatch', PREPARE_PATH, 'Prepare', 'feature'],
+      [8, SHA_A, 'success', 'workflow_dispatch', PREPARE_PATH, 'Prepare [override: llvm=abc]'],
+      [7, SHA_A, 'success', 'workflow_dispatch', PREPARE_PATH, 'Prepare'],
+    ] },
+  });
+  assert.equal(resolvePrepareRun({ repo: OWNER, requested: 'auto', gh }).runId, '7');
+  for (const [prepareRunId, reason] of [['9', /expected master/], ['8', /source_refs override/]]) {
+    assert.equal(resolvePrepareRun({ repo: OWNER, requested: prepareRunId, gh }).runId, prepareRunId);
+    for (const mode of Object.keys(RELEASE_MODES).filter(mode => mode.startsWith('publish-'))) {
+      assert.throws(() => resolveReleasePlan({ mode, prepareRunId, bootstrap: 'full' }, { repo: OWNER, gh }), reason);
+    }
+  }
 });
 
 test('resolvePrepareRun auto skips source_refs override runs and Prepare run-name tags them', () => {
@@ -968,6 +992,23 @@ test('seed discovery skips ineligible runs and fails closed on invalid explicit 
   assert.throws(() => resolveSeedRun({ ...options, gh: () => { throw Error('API failure'); } }), /API failure/);
 });
 
+test('Release run-name tags disqualify fast, resumed, filtered and overridden seeds', () => {
+  const title = workflow('release')['run-name'];
+  const options = { repo: OWNER, workflow: 'release', requiredArtifacts: RELEASE_SEEDS };
+  for (const [condition, tag] of [
+    ["inputs.mode == 'fast'", '[fast]'],
+    ["inputs.resume != ''", '[resume: enabled]'],
+    ["inputs.platforms != ''", '[subset: platforms]'],
+    ["inputs.prepare_run_id != 'auto'", '[override: prepare]'],
+    ["inputs.seed_run_id != ''", '[override: seed]'],
+  ]) {
+    assert.ok(title.includes(`${condition} && '${tag}'`));
+    const gh = seedFixture('release', RELEASE_SEEDS, { info: { display_title: 'Release ' + tag } });
+    assert.equal(resolveSeedRun({ ...options, gh }), null);
+    assert.throws(() => resolveSeedRun({ ...options, gh, requested: '90' }), /prior green master/);
+  }
+});
+
 test('all seed publish modes consume only three old compilers and rebuild every target', () => {
   const gh = seedFixture('release', RELEASE_SEEDS);
   for (const mode of Object.keys(RELEASE_MODES).filter(mode => mode.startsWith('publish-'))) {
@@ -979,8 +1020,8 @@ test('all seed publish modes consume only three old compilers and rebuild every 
       assert.equal(plan.incremental, false);
       assert.equal(plan.run_stage2, false);
       assert.equal(plan.core_input_run_id, '90');
-      assert.equal(plan.darwin_x64_stage2_run_id, '90');
-      assert.equal(plan.darwin_x64_stage2_artifact, 'host-sdk-darwin-arm64');
+      assert.equal(plan.darwin_x64_stage2_run_id, '');
+      assert.equal(plan.darwin_x64_stage2_artifact, 'host-sdk-core-darwin-arm64');
       assert.deepEqual(plan.core_matrix.include, CORE_HOSTS);
       assert.deepEqual(plan.extras_matrix.include, NATIVE_HOSTS);
       assert.deepEqual(plan.cross_matrix.include, CROSS_STD_TARGETS);
@@ -996,13 +1037,61 @@ test('all seed publish modes consume only three old compilers and rebuild every 
   const release = workflow('release').jobs;
   assert.match(release.package.steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/);
   assert.match(release.publish.if, /needs.package.result == 'success'/);
-  for (const job of ['host-sdk-core', 'host-sdk-darwin-x64']) {
-    const steps = release[job].steps;
-    const seed = steps.find(step => step.run?.includes('unpack-seed'));
-    assert.equal(seed.if, "needs.plan.outputs.bootstrap_mode == 'seed'");
-    assert.equal(seed.env.SEED, '${{ needs.plan.outputs.seed }}');
-    assert.equal(steps.find(step => step.run?.includes('--fast-seed')).if, "needs.plan.outputs.bootstrap_mode != 'seed'");
+  const steps = release['host-sdk-core'].steps;
+  const seed = steps.find(step => step.run?.includes('unpack-seed'));
+  assert.equal(seed.if, "needs.plan.outputs.bootstrap_mode == 'seed'");
+  assert.equal(seed.env.SEED, '${{ needs.plan.outputs.seed }}');
+  assert.equal(steps.find(step => step.run?.includes('--fast-seed')).if, "needs.plan.outputs.bootstrap_mode != 'seed'");
+});
+
+test('Windows-only seed builds stage verified Linux tools before final std and stage 3', () => {
+  const inputs = { platforms: 'windows-x64', seedRunId: '90' };
+  const plan = computeReleasePlan({ ...inputs, prepareRunId: '100' });
+  assert.deepEqual(plan.required_artifacts['100'], ['native-base-linux-x64', 'native-base-windows-x64']);
+  assert.deepEqual(computeReleasePlan(inputs).prepare_artifacts, plan.required_artifacts['100']);
+  assert.deepEqual(plan.core_matrix.include.map(row => row.seed_platform), ['linux-x64']);
+  const core = workflow('release').jobs['host-sdk-core'];
+  assert.deepEqual(core.needs, ['plan', 'stage2']);
+  const download = core.steps.find(step => step.with?.name === 'native-base-linux-x64');
+  assert.equal(download.if, "needs.plan.outputs.bootstrap_mode == 'seed' && matrix.platform == 'windows-x64'");
+  assert.equal(download.with['run-id'], '${{ needs.plan.outputs.prepare_run_id }}');
+  assert.equal(download.with.path, '../linux-base');
+  const stage = core.steps.find(step => step.run?.includes('--native ../linux-base/native'));
+  assert.equal(stage.if, download.if);
+  assert.deepEqual(stage.run.split('\n'), [
+    'node build/ci.mjs unpack-base --archive ../linux-base/native-base.tar --dir ../linux-base --verify',
+    'node build/ci.mjs native-seed --dir ../stage2 --native ../linux-base/native --platform linux-x64',
+    'rm -rf ../linux-base',
+  ]);
+  assert.ok(core.steps.indexOf(download) < core.steps.indexOf(stage));
+  for (const name of ['Build final std', 'Build stage 3'])
+    assert.ok(core.steps.indexOf(stage) < core.steps.findIndex(step => step.name === name));
+});
+
+test('Intel-only seed builds get current ARM64 core for final std, stage 3 and stdx', () => {
+  const inputs = { platforms: 'darwin-x64', prepareRunId: '100' };
+  const plan = computeReleasePlan({ ...inputs, seedRunId: '90' });
+  assert.deepEqual(plan.required_artifacts['100'], ['native-base-darwin-arm64', 'native-base-darwin-x64']);
+  assert.deepEqual(plan.core_matrix.include.map(row => row.platform), ['darwin-arm64']);
+  assert.equal(plan.run_extras, false);
+  assert.equal(plan.run_stage2, false);
+  assert.equal(plan.darwin_x64_stage2_artifact, 'host-sdk-core-darwin-arm64');
+  assert.equal(plan.darwin_x64_stage2_run_id, '');
+  for (const [resume, artifact] of [['stage2=22', 'stage2-sdk-darwin-arm64'], ['core=22', 'host-sdk-core-darwin-arm64']]) {
+    const resumed = computeReleasePlan({ ...inputs, resume });
+    assert.equal(resumed.run_core, false);
+    assert.equal(resumed.darwin_x64_stage2_artifact, artifact);
+    assert.equal(resumed.darwin_x64_stage2_run_id, '22');
   }
+  const jobs = workflow('release').jobs;
+  const intel = jobs['host-sdk-darwin-x64'];
+  assert.equal(intel.if, jobs['cross-std'].if.replace('run_cross', 'run_darwin_x64'));
+  assert.ok(!intel.steps.some(step => step.run?.includes('unpack-seed')));
+  const unpack = intel.steps.find(step => step.run?.includes('unpack-sdk'));
+  assert.equal(unpack.if, undefined);
+  assert.ok(unpack.run.includes('--verify required --match-base ../base'));
+  const build = intel.steps.find(step => step.run?.includes('--only stdx'));
+  assert.match(build.run, /--only stdx .*--host-sdk \.\.\/stage2/);
 });
 
 test('Release validates seed selectors and refuses to emit unresolved seed plans', () => {
@@ -1020,6 +1109,26 @@ test('Release validates seed selectors and refuses to emit unresolved seed plans
     assert.equal(plan.seed, null);
   }
   assert.equal(gh.calls.filter(args => args.some(arg => arg.includes('release.yml'))).length, 1);
+});
+
+test('seed download stops after four transient errors or one permanent HTTP error', async t => {
+  const root = tmp('retry-seed-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const seed = { artifacts: { sdk: { id: '800', digest: 'sha256:' + 'a'.repeat(64) } } };
+  for (const [status, expected] of [[503, [1000, 2000, 4000]], [404, []]]) {
+    const delays = [];
+    let attempts = 0;
+    const download = () => {
+      attempts++;
+      throw Error('gh: HTTP ' + status);
+    };
+    await assert.rejects(unpackSeed({
+      repo: OWNER, dir: path.join(root, 'sdk'), name: 'sdk', seed, download, sleep: ms => delays.push(ms),
+    }), /gh: HTTP/);
+    assert.deepEqual(delays, expected);
+    assert.equal(attempts, expected.length + 1);
+    assert.deepEqual(fs.readdirSync(root), []);
+  }
 });
 
 test('seed installer hashes the downloaded ZIP before extracting either SDK layout', async t => {
@@ -1041,12 +1150,40 @@ test('seed installer hashes the downloaded ZIP before extracting either SDK layo
       assert.deepEqual(args, ['api', 'repos/o/r/actions/artifacts/800/zip']);
       fs.writeFileSync(stdio[1], zip.stdout);
     };
-    await unpackSeed({ repo: OWNER, name, dir, seed, download });
+    const delays = [];
+    const flaky = (cmd, args, opts) => {
+      if (delays.length) return download(cmd, args, opts);
+      fs.writeFileSync(opts.stdio[1], Buffer.alloc(zip.stdout.length + 100));
+      throw Error('connection reset');
+    };
+    await unpackSeed({ repo: OWNER, name, dir, seed, download: flaky, sleep: ms => delays.push(ms) });
+    assert.deepEqual(delays, [1000]);
     assert.equal(fs.readFileSync(path.join(dir, 'bin/cjc'), 'utf8'), 'seed compiler');
     seed.artifacts[name].digest = 'sha256:' + '0'.repeat(64);
-    await assert.rejects(unpackSeed({ repo: OWNER, name, dir, seed, download }), /digest mismatch/);
+    await assert.rejects(unpackSeed({ repo: OWNER, name, dir, seed, download, sleep: assert.fail }), /digest mismatch/);
     assert.equal(fs.readFileSync(path.join(dir, 'bin/cjc'), 'utf8'), 'seed compiler');
   }
+});
+
+test('seed loader checks all three ABI ceilings on cjc and optional host runtime libraries', async t => {
+  const { seedNeedsPrivateLoader } = await import('../../build/ci/seed.mjs');
+  const sdk = tmp('loader-');
+  t.after(() => fs.rmSync(sdk, { recursive: true, force: true }));
+  const runtime = path.join(sdk, 'runtime/lib/linux_x86_64_cjnative');
+  fs.mkdirSync(runtime, { recursive: true });
+  const check = readelf => seedNeedsPrivateLoader(sdk, 'linux_x86_64_cjnative', readelf);
+  const baseline = versionNeeds('GLIBC_2.35', 'GLIBCXX_3.4.30', 'CXXABI_1.3.13');
+  assert.equal(check(file => {
+    assert.equal(file, path.join(sdk, 'bin/cjc'));
+    return baseline;
+  }), false);
+  for (const name of ['libcangjie-runtime.so', 'libboundscheck.so'])
+    fs.writeFileSync(path.join(runtime, name), '');
+  for (const name of ['cjc', 'libcangjie-runtime.so', 'libboundscheck.so']) {
+    for (const need of ['GLIBC_2.36', 'GLIBCXX_3.4.31', 'CXXABI_1.3.14'])
+      assert.equal(check(file => path.basename(file) === name ? versionNeeds(need) : baseline), true, name + need);
+  }
+  assert.equal(check(() => baseline), false);
 });
 
 test('native seed uses the selected AST, schema and tools and isolates newer Linux loaders', async t => {
@@ -1065,16 +1202,70 @@ test('native seed uses the selected AST, schema and tools and isolates newer Lin
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text, { mode: 0o755 });
   };
-  put(path.join(sdk, 'bin/cjc'), '#!/bin/sh\ntest "$1" = --version\n');
+  const compiler = path.join(sdk, 'bin/cjc');
+  put(compiler, `#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then exit 0; fi
+test "$(cat "$1")" = 'main() {}'
+test "$(cat "$CANGJIE_HOME/third_party/llvm/bin/opt")" = current
+test "$3" = --output-type=obj
+test "$4" = -O2
+test "$5" = -o
+pwd > "$CANGJIE_HOME/probe-dir"
+echo object > "$6"
+`);
   const files = ['schema/StdAstFormat.fbs', 'include/flatbuffers/ast.h',
     'third_party/flatbuffers/bin/flatc', 'third_party/llvm/bin/opt'];
   for (const file of files) put(path.join(native, file), 'current');
   put(path.join(native, 'libcangjie-ast-support.a'), 'current');
   put(path.join(sdk, 'third_party/llvm/bin/obsolete'), 'seed');
-  await prepareNativeSeed(sdk, native, { os: 'darwin', tuple: 'tuple', key: 'linux-x64' });
+  const host = { os: 'darwin', tuple: 'tuple', key: 'linux-x64' };
+  await prepareNativeSeed(sdk, native, host);
+  const probeDir = () => fs.readFileSync(path.join(sdk, 'probe-dir'), 'utf8').trim();
+  assert.equal(fs.existsSync(probeDir()), false);
   for (const file of [...files, 'lib/tuple/libcangjie-ast-support.a'])
     assert.equal(fs.readFileSync(path.join(sdk, file), 'utf8'), 'current');
   assert.equal(fs.existsSync(path.join(sdk, 'third_party/llvm/bin/obsolete')), false);
+  for (const [code, error] of [[17, /exited 17/], [0, /produced no object/]]) {
+    put(compiler, `#!/bin/sh
+[ "$1" = --version ] && exit 0
+pwd > "$CANGJIE_HOME/probe-dir"
+exit ${code}
+`);
+    await assert.rejects(prepareNativeSeed(sdk, native, host), error);
+    assert.equal(fs.existsSync(probeDir()), false);
+  }
+});
+
+test('a rejected LLVM cache hit falls back to the prior Prepare archive in the same workspace', t => {
+  const root = tmp('llvm-fallback-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, 'workspace');
+  const base = path.join(root, 'base');
+  const prior = path.join(root, 'prior-native-base');
+  for (const dir of [cwd, base, prior]) fs.mkdirSync(dir);
+  fs.mkdirSync(path.join(cwd, 'build'));
+  fs.copyFileSync(path.join(repo, 'build/setup.mjs'), path.join(cwd, 'build/setup.mjs'));
+  fs.symlinkSync(path.join(repo, 'build/common.mjs'), path.join(cwd, 'build/common.mjs'));
+  const opt = 'native/third_party/llvm/bin/opt';
+  const fingerprint = 'a'.repeat(64);
+  fs.writeFileSync(path.join(base, 'llvm-inputs.sha256'), fingerprint);
+  makeTar(cwd, 'llvm-native.tar', { 'llvm-inputs.sha256': 'b'.repeat(64), [opt]: 'stale' });
+  makeTar(prior, 'native-base.tar', { 'llvm-inputs.sha256': fingerprint, [opt]: 'current' });
+  const steps = workflow('prepare').jobs['native-base-linux-x64'].steps;
+  const run = id => {
+    const output = path.join(root, id);
+    const step = steps.find(step => step.id === id);
+    const result = spawnSync('bash', ['-ec', step.run], {
+      cwd, encoding: 'utf8', env: { ...process.env, PLATFORM: 'linux-x64', GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return fs.readFileSync(output, 'utf8').trim();
+  };
+  assert.equal(run('cached_llvm'), 'reused=false');
+  assert.equal(fs.existsSync(path.join(base, opt)), false);
+  assert.equal(run('llvm_reuse'), 'reused=true');
+  assert.equal(fs.readFileSync(path.join(base, opt), 'utf8'), 'current');
 });
 
 test('exact LLVM and cjbind caches are platform scoped and use only their own inputs', () => {

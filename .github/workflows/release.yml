@@ -1,4 +1,11 @@
 name: Release
+run-name: >-
+  Release
+  ${{ inputs.mode == 'fast' && '[fast]' || '' }}
+  ${{ inputs.resume != '' && '[resume: enabled]' || '' }}
+  ${{ inputs.platforms != '' && '[subset: platforms]' || '' }}
+  ${{ inputs.prepare_run_id != 'auto' && '[override: prepare]' || '' }}
+  ${{ inputs.seed_run_id != '' && '[override: seed]' || '' }}
 'on':
   workflow_dispatch:
     inputs:
@@ -258,6 +265,19 @@ jobs:
     - name: Stage current native inputs for the seed compiler
       if: needs.plan.outputs.bootstrap_mode == 'seed' && matrix.platform == matrix.seed_platform
       run: node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
+    - uses: actions/download-artifact@v8.0.2
+      if: needs.plan.outputs.bootstrap_mode == 'seed' && matrix.platform == 'windows-x64'
+      with:
+        name: native-base-linux-x64
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
+        path: ../linux-base
+    - name: Stage current Linux tools for the Windows cross compiler
+      if: needs.plan.outputs.bootstrap_mode == 'seed' && matrix.platform == 'windows-x64'
+      run: |-
+        node build/ci.mjs unpack-base --archive ../linux-base/native-base.tar --dir ../linux-base --verify
+        node build/ci.mjs native-seed --dir ../stage2 --native ../linux-base/native --platform linux-x64
+        rm -rf ../linux-base
     - name: Build final std
       if: steps.std_cache.outputs.cache-hit != 'true'
       run: |-
@@ -439,7 +459,8 @@ jobs:
     needs:
     - plan
     - stage2
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2.result == 'skipped')) && needs.plan.outputs.run_darwin_x64 == 'true' }}
+    - host-sdk-core
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2.result == 'skipped')) && (needs.host-sdk-core.result == 'success' || (needs.plan.outputs.run_core != 'true' && needs.host-sdk-core.result == 'skipped')) && needs.plan.outputs.run_darwin_x64 == 'true' }}
     runs-on: macos-15
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
@@ -457,27 +478,19 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - uses: actions/download-artifact@v8.0.2
-      if: needs.plan.outputs.bootstrap_mode != 'seed'
       with:
         name: ${{ needs.plan.outputs.darwin_x64_stage2_artifact }}
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}
-    - name: Verify and unpack the pinned compiler seed
-      if: needs.plan.outputs.bootstrap_mode == 'seed'
-      env:
-        GH_TOKEN: ${{ github.token }}
-        SEED: ${{ needs.plan.outputs.seed }}
-      run: node build/ci.mjs unpack-seed --name host-sdk-darwin-arm64 --dir ../stage2
     - name: Unpack and verify the target native base
       id: base
       run: |
         node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
-    - name: Unpack stage 2 or incremental rehearsal SDK
-      if: needs.plan.outputs.bootstrap_mode != 'seed'
+    - name: Unpack the ARM64 compiler SDK
       run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar --dir ../stage2 --verify required --match-base ../base --fast-seed "$INCREMENTAL"
     - name: Fetch Intel SDK sources
       run: node build/setup.mjs sources --repos runtime,bounds,pcre2,tools,stdx,compiler --out ../src --override "runtime=$(cat ../base/runtime.ref)"
-    - name: Install dependencies and the ARM64 cjpm used to drive stage 2
+    - name: Install dependencies and ARM64 cjpm
       run: |
         node build/setup.mjs deps --platform darwin-x64 --mode full
         node build/setup.mjs host-sdk --platform darwin-arm64 --out ../arm-host
@@ -502,7 +515,7 @@ jobs:
         platform: darwin-x64
         pin: ${{ steps.pins.outputs.sccache }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
-    - name: Cross-build final std, stage 3 and stdx with ARM64 stage 2
+    - name: Cross-build final std, stage 3 and stdx with the ARM64 compiler
       run: |
         inc=()
         [[ "${INCREMENTAL:-false}" != true ]] || inc=(--incremental --target-dir ../stage3.target)

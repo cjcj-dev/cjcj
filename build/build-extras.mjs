@@ -60,7 +60,7 @@ export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
   copyTree(srcHeader, dstHeader);
 }
 
-export function javaInteropBuildEnvironment(env, sdk, work, loader) {
+export function javaInteropBuildEnvironment(env, sdk, work, loader, sharedBudget) {
   const home = env.JAVA_HOME;
   const cache = Object.fromEntries(
     Object.entries(env).filter(([key]) =>
@@ -71,7 +71,8 @@ export function javaInteropBuildEnvironment(env, sdk, work, loader) {
   );
   return {
     ...cache,
-    cjHeapSize: env.cjHeapSize,
+    CANGJIE_BUILD_JOBS: sharedBudget ? '1' : env.CANGJIE_BUILD_JOBS,
+    cjHeapSize: sharedBudget?.cjHeapSize ?? env.cjHeapSize,
     cjHeapSwap: env.cjHeapSwap,
     LC_ALL: 'C',
     TZ: 'UTC',
@@ -160,7 +161,9 @@ export async function buildStagedExtras(py, builds) {
       });
     }),
   ));
-  for (const result of results) if (result.status === 'rejected') throw result.reason;
+  const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, errors.map(error => error.message).join('\n'));
 }
 
 async function buildExtras(options) {
@@ -188,11 +191,16 @@ async function buildExtras(options) {
   const steps = (
     options.only || 'stdx,tools' + (platform.key === 'linux-x64' ? ',java-interop' : '')
   ).split(',');
+  const budget = parallelCompilerBudget(platform, jobs, process.env, undefined, options.jobs);
+  const parallelJava = steps.includes('java-interop') && steps.includes('stdx') && Number(budget.jobs) > 1 &&
+    !options.jobs && !process.env.cjHeapSize?.trim() && !process.env.CJCJ_HEAP_SIZE?.trim();
   let java;
   if (steps.includes('java-interop')) {
     if (platform.key !== 'linux-x64') throw Error('Java interop needs linux-x64');
     const home = env.JAVA_HOME;
-    const jenv = javaInteropBuildEnvironment(env, sdk, work, platform.loader);
+    // Reserve one compiler slot for Java while stdx consumes the remaining slots.
+    const jenv = javaInteropBuildEnvironment(env, sdk, work, platform.loader, parallelJava ? budget : undefined);
+    if (parallelJava) budget.jobs = String(Number(budget.jobs) - 1);
     ensureDir(jenv.HOME);
     if (!/^javac 17(?:\.|$)/.test(runCapture(home + '/bin/javac', ['-version']).trim()))
       throw Error('JDK 17 required');
@@ -204,14 +212,6 @@ async function buildExtras(options) {
     };
   }
 
-  const budget = parallelCompilerBudget(platform, jobs, process.env, undefined, options.jobs);
-  const parallelJava = java && steps.includes('stdx') && Number(budget.jobs) > 1 &&
-    !options.jobs && !process.env.cjHeapSize?.trim() && !process.env.CJCJ_HEAP_SIZE?.trim();
-  if (parallelJava) {
-    // Reserve one compiler slot for the serial Java interop build.
-    budget.jobs = String(Number(budget.jobs) - 1);
-    java.opts.env.cjHeapSize = budget.cjHeapSize;
-  }
   if (steps.includes('stdx')) {
     let opensslRaw;
     if (platform.os === 'linux')

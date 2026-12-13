@@ -1982,7 +1982,7 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.ok(!fullPlan.stage2_matrix.include.some(row=>row.platform==='darwin-x64'));
   assert.equal(intel['runs-on'],'macos-15');
-  assert.deepEqual(intel.needs,['plan','stage2']);
+  assert.deepEqual(intel.needs,['plan','stage2','host-sdk-core']);
   assert.deepEqual(jobs['cross-std'].needs,['plan','stage2','host-sdk-core']);
   const downloads=intel.steps.filter(s=>s.uses?.includes('download-artifact')).map(s=>[s.with.name,s.with['run-id']]);
   assert.deepEqual(downloads,[
@@ -2984,12 +2984,17 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
     for (const stage of ['stage2', 'stage3']) {
       const budget = (ram, cpu, jobs, env = {}) =>
         compilerStageBudget(stage, sdkPlatform(platform), jobs, env, ram * GiB, cpu);
-      for (const [ram, cpu, jobs] of [[11,4,1], [12,4,2], [13,2,2], [14,4,3], [16,2,2], [16,1,1], [24,8,3]]) {
+      for (const [ram, cpu, jobs] of [[11,4,1], [12,4,2], [13,2,2], [16,2,2], [16,1,1], [24,8,3]]) {
         const result = budget(ram, cpu);
         assert.equal(result.jobs, String(jobs));
         if (jobs > 1) assert.ok(parseInt(result.cjHeapSize) * jobs <= ram * 768);
       }
+      assert.deepEqual(budget(14, 4), platform === 'darwin-arm64'
+        ? { jobs: '2', cjHeapSize: '5120MB' }
+        : { jobs: '3', cjHeapSize: '3584MB' });
+      assert.deepEqual(budget(16, 4), { jobs: '3', cjHeapSize: '4096MB' });
       assert.deepEqual(budget(16, 4, '4'), { jobs: '4', cjHeapSize: '3072MB' });
+      assert.deepEqual(budget(16, 4, '20000'), { jobs: '20000', cjHeapSize: '4MB' });
       assert.deepEqual(budget(14, 4, undefined, { cjHeapSize: '8GB' }), { jobs: '1', cjHeapSize: '8GB' });
       assert.throws(() => budget(16, 4, '0'), /invalid compiler --jobs/);
     }
@@ -3003,5 +3008,12 @@ test('staged extras wait for both builds and propagate child failures before ins
   const later = command(root, "setTimeout(() => require('fs').writeFileSync('finished', 'yes'), 50)");
   await assert.rejects(buildStagedExtras(process.execPath, [command(root, 'process.exit(42)'), later]), /exited 42/);
   assert.equal(fs.readFileSync(path.join(root, 'finished'), 'utf8'), 'yes');
+  await assert.rejects(buildStagedExtras(process.execPath, [
+    command(root, 'process.exit(42)'), command(root, 'process.exit(43)'),
+  ]), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors.map(e => e.message), [42, 43].map(code => `build in ${root} exited ${code}`));
+    return true;
+  });
   await buildStagedExtras(process.execPath, [command(root, ''), command(root, '')]);
 });
