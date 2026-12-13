@@ -29,13 +29,13 @@ class ArrayViewLoadTest {
         var result = (false, "")
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
+            let ref = ArenaCGType.GetRefType(ctx)
             let word = unsafe { LLVMIntTypeInContext(ctx.raw, indexWidth) }
             let layout = GetOrCreateNamedStructType(ctx, name)
             SetStructTypeBody(layout, ArrayList<LLVMTypeRef>([ref, word, word]))
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let fn = module.GetOrInsertFunction("copy",
-                CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref])))
+                ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref])))
             SetCangjieGC(fn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let owner = unsafe { LLVMGetParam(fn, 0u32) }
@@ -83,7 +83,7 @@ class ArrayViewLoadTest {
             let i1 = unsafe { LLVMInt1TypeInContext(ctx.raw) }
             let record = module.GetCGContext().GetCjStringType()
             let ptr = unsafe { LLVMPointerType(record, 0u32) }
-            let fnType = CGType.GetCodeGenFunctionType(ctx, i1, ArrayList<LLVMTypeRef>([ptr, ptr]))
+            let fnType = ArenaCGType.GetCodeGenFunctionType(ctx, i1, ArrayList<LLVMTypeRef>([ptr, ptr]))
             let fallback = module.GetOrInsertFunction("compare_contents", fnType)
             let fn = module.GetOrInsertFunction("string_equal", fnType)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))

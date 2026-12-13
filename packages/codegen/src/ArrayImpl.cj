@@ -55,7 +55,7 @@ public func GenerateRawArrayLiteralInit(irBuilder: IRBuilder2, chirExpr: ArenaEx
     }
     let rawArrayValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(0))
     if (let Some(rawArrayTy) <- GetRawArrayType(rawArrayValue)) {
-        let elementCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), rawArrayTy.GetElementType())
+        let elementCGType = irBuilder.GetCGModule().GetArenaCGType(rawArrayTy.GetElementType())
         var elementIdx: Int64 = 1
         while (elementIdx < chirExpr.OperandCount()) {
             let elementValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(elementIdx))
@@ -86,7 +86,7 @@ private func CallArrayIntrinsicInitWithContent(irBuilder: IRBuilder2,
             return CallArrayIntrinsicAllocWithConstantContent(irBuilder, rawArrayValue.GetRawValue(), params,
                 rawArrayTy, constantArray[1])
         }
-        let elementCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), rawArrayTy.GetElementType())
+        let elementCGType = irBuilder.GetCGModule().GetArenaCGType(rawArrayTy.GetElementType())
         var elementIdx: Int64 = 0
         while (elementIdx < elements.size) {
             let elementValue = irBuilder.GetCGModule().GetMappedCGValue(elements[elementIdx])
@@ -120,8 +120,8 @@ private func CallArrayIntrinsicAllocWithConstantContent(irBuilder: IRBuilder2, a
 private func InitArrayFilledWithConstant(irBuilder: IRBuilder2, array: LLVMValueRef, arrTy: RawArrayType,
     arrayConstantElems: ArrayList<LLVMValueRef>, serialized: String): LLVMValueRef {
     let cgMod = irBuilder.GetCGModule()
-    let arrayType = CGArrayType.GenerateArrayLayoutType(cgMod, arrTy)
-    let elementCGType = CGType.GetOrCreate(cgMod, arrTy.GetElementType())
+    let arrayType = ArenaCGType.GenerateArrayLayoutType(cgMod, arrTy)
+    let elementCGType = cgMod.GetArenaCGType(arrTy.GetElementType())
     let elemType = if (elementCGType.IsStructPtrType()) {
         elementCGType.GetPointeeCGType().getOrThrow()
     } else {
@@ -161,7 +161,7 @@ private func InitArrayFilledWithConstant(irBuilder: IRBuilder2, array: LLVMValue
     // The constant global is not a managed object; use a typed null source
     // base token.  LLVMNullValue() is a null C handle and crashes in
     // CreatePointerCast; LLVMConstNull(RefType) is the IR null object.
-    let nullSrcBase = unsafe { LLVMConstNull(CGType.GetRefType(irBuilder.GetLLVMContext())) }
+    let nullSrcBase = unsafe { LLVMConstNull(ArenaCGType.GetRefType(irBuilder.GetLLVMContext())) }
     irBuilder.CreateCopyTo(ArrayCopyToInfo(nullSrcBase, array, arrayConstant, arrDataPtr, dataSize, elemType))
     return array
 }
@@ -254,8 +254,8 @@ private func TryGenerateBoxRetValueStore(irBuilder: IRBuilder2, chirExpr: ArenaE
 
     let overrideSrcRetType = overrideSrcFuncType.GetReturnType()
     let retAddrType = irBuilder.GetCGContext().GetCHIRBuilder().context.GetRefTy(overrideSrcRetType)
-    let retAddrCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), retAddrType)
-    let retValueCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), overrideSrcRetType)
+    let retAddrCGType = irBuilder.GetCGModule().GetArenaCGType(retAddrType)
+    let retValueCGType = irBuilder.GetCGModule().GetArenaCGType(overrideSrcRetType)
     let needBoxExpr = overrideSrcRetType.IsGeneric() || retValueCGType.GetSize().isNone()
     let storeValCGType = if (overrideSrcRetType.IsGeneric()) { retValueCGType } else { retAddrCGType }
     var valueToStore = value.GetRawValue()
@@ -289,7 +289,7 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
     if (let Some(valueCGType) <- value.GetCGType()) {
         let addrCGType = addr.GetCGType().getOrThrow()
         let destCGType = addrCGType.GetPointeeCGType().getOrThrow()
-        if (!destCGType.GetOriginal().IsRef() && valueCGType.GetOriginal().IsRef()) {
+        if (destCGType.kind != TypeKind.TYPE_REFTYPE && valueCGType.kind == TypeKind.TYPE_REFTYPE) {
             let valueElementCGType = valueCGType.GetPointeeCGType().getOrThrow()
             if (valueElementCGType.GetSize().isSome()) {
                 if (destCGType.GetSize().isNone()) {
@@ -375,7 +375,7 @@ private func StoreValueForAddress(irBuilder: IRBuilder2, value: CGValue, addr: C
     }
     if (let Some(valueCGType) <- value.GetCGType()) {
         let valueTy = valueCGType.GetOriginal().StripAllRefs()
-        if (!valueCGType.GetOriginal().IsRef() && (valueTy.IsStruct() || valueTy.IsTuple() || valueTy.IsVArray())) {
+        if (valueCGType.kind != TypeKind.TYPE_REFTYPE && (valueTy.IsStruct() || valueTy.IsTuple() || valueTy.IsVArray())) {
             return irBuilder.CreateLoad(valueCGType.GetLLVMType(), raw, name: "store.value")
         }
     }
@@ -406,8 +406,8 @@ private func StoreValueForAddress(irBuilder: IRBuilder2, value: CGValue, addr: C
     return raw
 }
 
-private func ShouldLoadInlineValueForAddressStore(valueCGType: CGType, destCGType: CGType): Bool {
-    if (!valueCGType.GetOriginal().IsRef() || destCGType.GetOriginal().IsRef() || destCGType.GetSize().isNone()) {
+private func ShouldLoadInlineValueForAddressStore(valueCGType: ArenaCGType, destCGType: ArenaCGType): Bool {
+    if (valueCGType.kind != TypeKind.TYPE_REFTYPE || destCGType.kind == TypeKind.TYPE_REFTYPE || destCGType.GetSize().isNone()) {
         return false
     }
     if (IsBareGCRefLLVMType(destCGType.GetLLVMType())) {
@@ -425,7 +425,7 @@ private func ShouldLoadInlineValueForAddressStore(valueCGType: CGType, destCGTyp
     return valueElementTy.IsEqual(destTy)
 }
 
-private func ShouldLoadInlineObjectPayloadForAddressStore(valueCGType: CGType): Bool {
+private func ShouldLoadInlineObjectPayloadForAddressStore(valueCGType: ArenaCGType): Bool {
     let valueTy = valueCGType.GetOriginal().StripAllRefs()
     if (valueTy.IsRawArray() || valueTy.IsClass() || valueTy.IsBox() || valueTy.IsString()) {
         return true
@@ -447,11 +447,7 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
         return None
     }
     let valueTy = valueCGType.GetOriginal().StripAllRefs()
-    let pointerBackedEnumValue = if (let Some(enumCGType) <- (valueCGType as CGEnumType)) {
-        enumCGType.IsOptionLikeNonRef()
-    } else {
-        false
-    }
+    let pointerBackedEnumValue = valueCGType.IsOptionLikeNonRef()
     if (!(valueCGType.IsStructPtrType() || valueTy.IsString() ||
         (!valueCGType.IsReference() && (valueTy.IsStruct() || valueTy.IsTuple() || valueTy.IsVArray())) ||
         pointerBackedEnumValue)) {
@@ -533,7 +529,7 @@ public func GenerateGetElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr): L
         CJC_ASSERT(base.GetType().getOrThrow().IsRef() || base.GetType().getOrThrow().IsGeneric())
         if (let Some(enumType) <- (DeRef(base.GetType().getOrThrow()) as EnumType)) {
             CJC_ASSERT(path[0] == 0u64)
-            let cgEnumType = (CGType.GetOrCreate(irBuilder.GetCGModule(), enumType) as CGEnumType).getOrThrow()
+            let cgEnumType = irBuilder.GetCGModule().GetArenaCGType(enumType)
             let layoutType = cgEnumType.GetLayoutType()
             let value = irBuilder.CreateLoad(baseValue)
             if (cgEnumType.IsCommonEnum()) {
@@ -640,7 +636,7 @@ public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr):
         CJC_ASSERT(locationTy.IsRef() && !path.isEmpty())
         let storeValue = irBuilder.GetCGModule().GetMappedCGValue(rhs)
         let storePlace = irBuilder.GetCGModule().GetMappedCGValue(lhs)
-        let srcCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), rhs.GetType().getOrThrow())
+        let srcCGType = irBuilder.GetCGModule().ResolveType(rhs.TypeId())
         if (srcCGType.GetSize().isNone() && IsThisArgOfStructMethod(rhs)) {
             let copySource = if (HasAttributeAtIndex(irBuilder.GetInsertFunction(), UInt32.Max,
                 THIS_PARAM_HAS_TI_ATTR)) {
@@ -654,8 +650,8 @@ public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr):
             parameters.add(typeInfoOfSrc)
             parameters.add(size)
             let tmp = irBuilder.CallClassIntrinsicAlloc(parameters)
-            // An unsized generic struct lowers to the i8 placeholder
-            // (CGStructType.cj:15-17), so its LLVM type never reports managed
+            // An unsized generic struct lowers to the i8 placeholder,
+            // so its LLVM type never reports managed
             // slots although the instantiated payload may hold references.
             // Copy through the TypeInfo-driven generic barrier, exactly as the
             // Box twin does (TypeCastImpl.cj:160-183): a tracked heap `this`
@@ -710,7 +706,7 @@ private func IsAddressSpacePointer(value: LLVMValueRef, addressSpace: UInt32): B
         unsafe { LLVMGetPointerAddressSpace(rawTy) } == addressSpace
 }
 
-private func StoreRawArrayElement(irBuilder: IRBuilder2, rawArrayValue: LLVMValueRef, elementCGType: CGType,
+private func StoreRawArrayElement(irBuilder: IRBuilder2, rawArrayValue: LLVMValueRef, elementCGType: ArenaCGType,
     elementValue: CGValue, elementPtr: LLVMValueRef): LLVMValueRef {
     let rawElementValue = elementValue.GetRawValue()
     if (elementCGType.IsStructType() || elementCGType.IsVArrayType()) {
@@ -723,7 +719,7 @@ private func StoreRawArrayElement(irBuilder: IRBuilder2, rawArrayValue: LLVMValu
 }
 
 private func StoreRawArrayAggregateElement(irBuilder: IRBuilder2, rawArrayValue: LLVMValueRef,
-    elementCGType: CGType, elementValue: CGValue, elementPtr: LLVMValueRef): LLVMValueRef {
+    elementCGType: ArenaCGType, elementValue: CGValue, elementPtr: LLVMValueRef): LLVMValueRef {
     let rawElementValue = elementValue.GetRawValue()
     let valueCGType = elementValue.GetCGType() ?? return irBuilder.CreateStore(rawElementValue, elementPtr)
     if (!IsPointerBackedRawArrayAggregateValue(valueCGType, elementCGType)) {
@@ -742,7 +738,7 @@ private func StoreRawArrayAggregateElement(irBuilder: IRBuilder2, rawArrayValue:
     return irBuilder.CreateMemCpy(elementPtr, align, rawElementValue, align, sizeValue)
 }
 
-private func IsPointerBackedRawArrayAggregateValue(valueCGType: CGType, elementCGType: CGType): Bool {
+private func IsPointerBackedRawArrayAggregateValue(valueCGType: ArenaCGType, elementCGType: ArenaCGType): Bool {
     if (valueCGType.IsStructPtrType() && elementCGType.IsStructType()) {
         return true
     }
@@ -759,7 +755,7 @@ private func IsPointerBackedRawArrayAggregateValue(valueCGType: CGType, elementC
     return valueElementCGType.GetOriginal().StripAllRefs().IsEqual(elementCGType.GetOriginal().StripAllRefs())
 }
 
-private func IsVArrayPtrValue(cgType: CGType): Bool {
+private func IsVArrayPtrValue(cgType: ArenaCGType): Bool {
     if (!cgType.IsPointerType()) {
         return false
     }
@@ -869,7 +865,7 @@ private func CreateElementAddress(irBuilder: IRBuilder2, baseValue: CGValue, ind
     if (let Some(baseType) <- baseValue.GetCGType()) {
         if (let Some(elementType) <- baseType.GetPointeeCGType()) {
             if (let Some(rawArrayTy) <- (baseType.GetOriginal().StripAllRefs() as RawArrayType)) {
-                let layoutType = CGArrayType.GenerateArrayLayoutType(irBuilder.GetCGModule(), rawArrayTy)
+                let layoutType = ArenaCGType.GenerateArrayLayoutType(irBuilder.GetCGModule(), rawArrayTy)
                 let payload = irBuilder.GetPayloadFromObject(baseValue.GetRawValue())
                 let typedPayload = irBuilder.CreateBitCast(payload,
                     unsafe { LLVMPointerType(layoutType, 1u32) }, name: name + ".payload")

@@ -35,7 +35,7 @@ private class GlobalVariableGeneratorImpl <: IRGeneratorImpl {
             }
             var preferredAlignment = cgMod.GetModuleTargetData().GetPrefTypeAlignment(unsafe { LLVMTypeOf(rawGlobal) })
             if (let Some(chirTy) <- chirGV.GetType()) {
-                if (let Some(typeAlignment) <- CGType.GetOrCreate(cgMod, chirTy).GetAlign()) {
+                if (let Some(typeAlignment) <- cgMod.GetArenaCGType(chirTy).GetAlign()) {
                     if (UInt32(typeAlignment) > preferredAlignment) { preferredAlignment = UInt32(typeAlignment) }
                 }
             }

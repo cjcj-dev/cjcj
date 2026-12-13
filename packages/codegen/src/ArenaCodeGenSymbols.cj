@@ -123,6 +123,7 @@ class ArenaCodeGenSymbols {
         for (ty in generics) { BindType(ty, types, seenTypes, seenDefs, seenFuncs, seenGlobals) }
     }
 
+    prop typeCount: UInt32 { get() { UInt32(typeTable.size) } }
     func TypeAt(id: ChirTypeId): Type { typeTable[Int64(id)] }
     func OptionalType(id: ChirTypeId): Option<Type> {
         if (id == ARENA_INVALID_ID) { return None }

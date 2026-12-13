@@ -75,14 +75,14 @@ public func UnwindGenericRelateType(llvmCtx: LLVMContextHandle, ty: Type): Array
     let operands = ArrayList<LLVMMetadataRef>()
     if (base.IsGeneric() || base.IsThis()) {
         operands.add(LLVMCreateMDString(llvmCtx, "$g"))
-    } else if (CGType.GetCGGenericKind(base) == CGGenericKind.CONCRETE) {
-        operands.add(LLVMCreateMDString(llvmCtx, CGType.GetNameOfTypeInfoGV(base)))
+    } else if (base.GetTypeArgsRef().isEmpty()) {
+        operands.add(LLVMCreateMDString(llvmCtx, ArenaCGType.GetNameOfTypeInfoGV(base)))
     } else {
-        operands.add(LLVMCreateMDString(llvmCtx, CGType.GetNameOfTypeTemplateGV(base)))
+        operands.add(LLVMCreateMDString(llvmCtx, ArenaCGType.GetNameOfTypeTemplateGV(base)))
         for (arg in base.GetTypeArgs()) {
             let child = arg.StripAllRefs()
-            if (CGType.GetCGGenericKind(child) == CGGenericKind.CONCRETE) {
-                operands.add(LLVMCreateMDString(llvmCtx, CGType.GetNameOfTypeInfoGV(child)))
+            if (child.GetTypeArgsRef().isEmpty() && !child.IsGeneric() && !child.IsThis()) {
+                operands.add(LLVMCreateMDString(llvmCtx, ArenaCGType.GetNameOfTypeInfoGV(child)))
             } else {
                 operands.add(LLVMCreateMDTuple(llvmCtx, UnwindGenericRelateType(llvmCtx, child)))
             }
@@ -111,28 +111,6 @@ public func GetOrCreateNamedStructType(context: LLVMContextHandle, name: String)
         }
     }
     return result
-}
-
-public func GetLLVMStructType(cgMod: CGModule, elementTypes: ArrayList<Type>, name: String): LLVMTypeRef {
-    let cgCtx = cgMod.GetCGContext()
-    let llvmCtx = cgMod.GetLLVMContext()
-    var layoutType = LLVMNullType()
-    try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-        layoutType = unsafe { LLVMGetTypeByName2(llvmCtx.raw, nameCString.value) }
-    }
-    if (!layoutType.isNull() && cgCtx.IsGeneratedStructType(name)) {
-        return layoutType
-    }
-    if (layoutType.isNull()) {
-        layoutType = GetOrCreateNamedStructType(llvmCtx, name)
-    }
-    cgCtx.AddGeneratedStructType(name)
-    let elemTypes = ArrayList<LLVMTypeRef>()
-    for (elemType in elementTypes) {
-        elemTypes.add(CGType.GetOrCreate(cgMod, elemType).GetLLVMType())
-    }
-    SetStructTypeBody(layoutType, elemTypes)
-    return layoutType
 }
 
 public func SetStructTypeBody(structType: LLVMTypeRef, body: ArrayList<LLVMTypeRef>, packed!: Bool = false): Unit {
@@ -187,7 +165,7 @@ public func GetTypeSize(cgMod: CGModule, chirTy: Type): UInt64 {
     if (chirTy.IsUnit() || chirTy.IsNothing()) {
         return 0u64
     }
-    let cgType = CGType.GetOrCreate(cgMod, chirTy)
+    let cgType = cgMod.GetArenaCGType(chirTy)
     return if (let Some(size) <- cgType.GetSize()) { UInt64(size) } else { GetTypeSize(cgMod, cgType.GetLLVMType()) }
 }
 
@@ -199,7 +177,7 @@ public func GetTypeAlignment(cgMod: CGModule, chirTy: Type): UInt64 {
     if (chirTy.IsUnit() || chirTy.IsNothing()) {
         return 1u64
     }
-    let cgType = CGType.GetOrCreate(cgMod, chirTy)
+    let cgType = cgMod.GetArenaCGType(chirTy)
     return if (let Some(align) <- cgType.GetAlign()) { UInt64(align) } else {
         GetTypeAlignment(cgMod, cgType.GetLLVMType())
     }
@@ -214,12 +192,12 @@ public func IsNonPublicCFunc(funcTy: FuncType, `func`: Value): Bool {
     return funcTy.IsCFunc() && `func`.TestAttr(Attribute.PRIVATE)
 }
 
-public func FixedCGTypeOfFuncArg(cgMod: CGModule, chirFuncArg: ArenaVal, llvmValue: LLVMValueRef): CGType {
+public func FixedCGTypeOfFuncArg(cgMod: CGModule, chirFuncArg: ArenaVal, llvmValue: LLVMValueRef): ArenaCGType {
     let chirFuncArgType = chirFuncArg.GetType().getOrThrow()
-    var cgType = CGType.GetOrCreate(cgMod, chirFuncArgType)
+    var cgType = cgMod.ResolveType(chirFuncArg.TypeId())
     let byRef = chirFuncArgType.IsStruct() || chirFuncArgType.IsTuple() || chirFuncArgType.IsVArray() ||
         chirFuncArgType.IsUnit() || chirFuncArgType.IsNothing() ||
-        (chirFuncArgType.IsEnum() && (CGType.GetOrCreate(cgMod, chirFuncArgType) as CGEnumType).getOrThrow().PassByReference())
+        cgType.PassByReference()
     if (byRef) {
         let rawType = unsafe { LLVMTypeOf(llvmValue) }
         let addrspace = if (!rawType.isNull() && unsafe { LLVMGetTypeKind(rawType) } == 12) {
@@ -228,7 +206,7 @@ public func FixedCGTypeOfFuncArg(cgMod: CGModule, chirFuncArg: ArenaVal, llvmVal
             0u32
         }
         let refType = cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(chirFuncArgType)
-        cgType = CGType.GetOrCreate(cgMod, refType, extraInfo: TypeExtraInfo(addrspace))
+        cgType = cgMod.GetArenaCGType(refType, addrSpace: addrspace)
     }
     cgMod.SetOrUpdateMappedCGValue(chirFuncArg, CGValue(llvmValue, cgType))
     return cgType
@@ -264,10 +242,10 @@ public class ArrayCopyToInfo {
     public let srcArrPtr: LLVMValueRef
     public let dstArrPtr: LLVMValueRef
     public let dataSize: LLVMValueRef
-    public let elemType: CGType
+    public let elemType: ArenaCGType
 
     public init(srcBP: LLVMValueRef, dstBP: LLVMValueRef, srcArrPtr: LLVMValueRef, dstArrPtr: LLVMValueRef,
-        dataSize: LLVMValueRef, elemType: CGType) {
+        dataSize: LLVMValueRef, elemType: ArenaCGType) {
         this.srcBP = srcBP
         this.dstBP = dstBP
         this.srcArrPtr = srcArrPtr
@@ -489,43 +467,9 @@ public func IsStructRef(chirTy: Type): Bool {
     return chirTy.IsRef() && !typeArgs.isEmpty() && typeArgs[0].IsStruct()
 }
 
-public func IsStaticStruct(chirTy: Type): Bool {
-    return chirTy.IsStruct() && CGType.GetCGGenericKind(chirTy) == CGGenericKind.STATIC_GI
-}
-
-public func IsDynamicStruct(chirTy: Type): Bool {
-    return chirTy.IsStruct() && CGType.GetCGGenericKind(chirTy) == CGGenericKind.DYNAMIC_GI
-}
-
-public func IsDynamicStructRef(chirTy: Type): Bool {
-    let typeArgs = chirTy.GetTypeArgs()
-    if (!chirTy.IsRef() || typeArgs.isEmpty()) {
-        return false
-    }
-    let baseTy = typeArgs[0]
-    return baseTy.IsStruct() && CGType.GetCGGenericKind(baseTy) == CGGenericKind.DYNAMIC_GI
-}
-
 public func IsClassRef(chirTy: Type): Bool {
     let typeArgs = chirTy.GetTypeArgs()
     return chirTy.IsRef() && !typeArgs.isEmpty() && typeArgs[0].IsClass()
-}
-
-public func IsStaticClass(chirTy: Type): Bool {
-    return chirTy.IsClass() && CGType.GetCGGenericKind(chirTy) == CGGenericKind.STATIC_GI
-}
-
-public func IsDynamicClass(chirTy: Type): Bool {
-    return chirTy.IsClass() && CGType.GetCGGenericKind(chirTy) == CGGenericKind.DYNAMIC_GI
-}
-
-public func IsDynamicClassRef(chirTy: Type): Bool {
-    let typeArgs = chirTy.GetTypeArgs()
-    if (!chirTy.IsRef() || typeArgs.isEmpty()) {
-        return false
-    }
-    let baseTy = typeArgs[0]
-    return baseTy.IsClass() && CGType.GetCGGenericKind(baseTy) == CGGenericKind.DYNAMIC_GI
 }
 
 public func IsModifiableClass(chirTy: Type): Bool {
@@ -566,7 +510,7 @@ public func IsSizeTrustedInCompileUnit(cgMod: CGModule, chirTy: Type): Bool {
     if (!IsModifiableClass(chirTy)) {
         return false
     }
-    if (CGType.GetOrCreate(cgMod, chirTy).GetSize().isNone()) {
+    if (cgMod.GetArenaCGType(chirTy).GetSize().isNone()) {
         return false
     }
     let classDef = (chirTy as ClassType).getOrThrow().GetClassDef()
@@ -602,7 +546,7 @@ public func IsReferenceType(ty: Type, cgMod: CGModule): Bool {
         return IsReferenceType(refTy.GetBaseType(), cgMod)
     }
     if (let Some(enumTy) <- (ty as EnumType)) {
-        let enumCGType = (CGType.GetOrCreate(cgMod, enumTy) as CGEnumType).getOrThrow()
+        let enumCGType = cgMod.GetArenaCGType(enumTy)
         return enumCGType.IsCommonEnum() || enumCGType.IsOptionLikeRef() || enumCGType.IsOptionLikeT()
     }
     return ty.IsClass() || ty.IsBox() || ty.IsRawArray()

@@ -106,7 +106,7 @@ public func EmitTypeCastExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): 
     let sourceCGValue = irBuilder.GetCGModule().GetMappedCGValue(sourceOperand)
     let sourceValue = sourceCGValue.GetRawValue()
     if (let Some(targetTy) <- chirExpr.ResultType()) {
-        let targetLLVMType = CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy).GetLLVMType()
+        let targetLLVMType = irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType()
         if (let Some(sourceTy) <- sourceOperand.GetType()) {
             let overflowStrategy = if (let Some(typeCast) <- chirExpr.AsNumericCast()) {
                 typeCast.GetOverflowStrategy()
@@ -126,7 +126,7 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ArenaExpr): LLVMV
     let sourceCGValue = irBuilder.GetCGModule().GetMappedCGValue(sourceValue)
     let sourceRawValue = sourceCGValue.GetRawValue()
     let sourceTy = boxExpr.Operand(0).GetType() ?? return sourceRawValue
-    let sourceCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), sourceTy)
+    let sourceCGType = irBuilder.GetCGModule().GetArenaCGType(sourceTy)
     if (let Some(targetTy) <- boxExpr.ResultType()) {
         if (let Some(result) <- GenerateGenericTypeCast(irBuilder, sourceCGValue, sourceTy, targetTy)) {
             return result
@@ -149,7 +149,7 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ArenaExpr): LLVMV
         } else {
             irBuilder.GetCGContext().GetCHIRBuilder().context.GetRefTy(sourceTy)
         }
-        let addrCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), addrTy, extraInfo: TypeExtraInfo(1u32))
+        let addrCGType = irBuilder.GetCGModule().GetArenaCGType(addrTy, addrSpace: 1u32)
         CreateTypedStoreForAddress(irBuilder, sourceCGValue, CGValue(addr, addrCGType),
             strength: GCWriteStrength.STRONG)
         return objectValue
@@ -187,7 +187,7 @@ private func EmitUnBoxExpression(irBuilder: IRBuilder2, unboxExpr: ArenaExpr): L
     let sourceCGValue = cgMod.GetMappedCGValue(sourceValue)
     let sourceRawValue = sourceCGValue.GetRawValue()
     let targetTy = unboxExpr.ResultType() ?? return sourceRawValue
-    let targetCGType = CGType.GetOrCreate(cgMod, targetTy)
+    let targetCGType = cgMod.GetArenaCGType(targetTy)
     let topLevelFunc = unboxExpr.TopLevelFunc()
     if (let Some(srcFuncType) <- topLevelFunc.GetOverrideSrcFuncType()) {
         if (sourceValue.IsParameter()) {
@@ -196,7 +196,7 @@ private func EmitUnBoxExpression(irBuilder: IRBuilder2, unboxExpr: ArenaExpr): L
                     var idx: Int64 = 0
                     while (idx < cgMod.GetCodeGenParamCount(topLevelFunc)) {
                         if (sourceValue == cgMod.GetCodeGenParameter(topLevelFunc, idx)) {
-                            let cgParamType = CGType.GetOrCreate(cgMod, srcFuncType.GetParamType(idx))
+                            let cgParamType = cgMod.GetArenaCGType(srcFuncType.GetParamType(idx))
                             if (cgParamType.GetSize().isSome()) {
                                 return sourceRawValue
                             }
@@ -228,7 +228,7 @@ private func EmitUnBoxToRefExpression(irBuilder: IRBuilder2, unboxExpr: ArenaExp
     let sourceRawValue = sourceCGValue.GetRawValue()
     let targetTy = unboxExpr.ResultType() ?? return sourceRawValue
     let derefTargetTy = targetTy.StripAllRefs()
-    let targetCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), derefTargetTy)
+    let targetCGType = irBuilder.GetCGModule().GetArenaCGType(derefTargetTy)
     if (targetCGType.GetSize().isSome()) {
         return irBuilder.GetPayloadFromObject(sourceRawValue)
     }
@@ -241,8 +241,8 @@ private func EmitCastToGenericExpression(irBuilder: IRBuilder2, transformExpr: A
     let sourceCGValue = cgMod.GetMappedCGValue(sourceValue)
     let targetTy = transformExpr.ResultType() ?? return sourceCGValue.GetRawValue()
     let sourceTy = transformExpr.Operand(0).GetType() ?? return sourceCGValue.GetRawValue()
-    let srcCGType = CGType.GetOrCreate(cgMod, sourceTy)
-    let targetCGType = CGType.GetOrCreate(cgMod, targetTy)
+    let srcCGType = cgMod.GetArenaCGType(sourceTy)
+    let targetCGType = cgMod.GetArenaCGType(targetTy)
     if (srcCGType.IsReference() && targetTy.IsGeneric()) {
         return sourceCGValue.GetRawValue()
     }
@@ -266,14 +266,14 @@ private func EmitCastToGenericExpression(irBuilder: IRBuilder2, transformExpr: A
     } else {
         irBuilder.GetCGContext().GetCHIRBuilder().context.GetRefTy(sourceTy)
     }
-    let addrCGType = CGType.GetOrCreate(cgMod, refChirTy, extraInfo: TypeExtraInfo(1u32))
+    let addrCGType = cgMod.GetArenaCGType(refChirTy, addrSpace: 1u32)
     let rawSource = sourceCGValue.GetRawValue()
     let baseSourceTy = sourceTy.StripAllRefs()
     let rawSourceTy = unsafe { LLVMTypeOf(rawSource) }
     let rawSourceIsPointer = !rawSourceTy.isNull() && unsafe { LLVMGetTypeKind(rawSourceTy) } == LLVM_POINTER_TYPE_KIND
     let valueForStore = if (!sourceTy.IsRef() && rawSourceIsPointer &&
         (baseSourceTy.IsStruct() || baseSourceTy.IsTuple() || baseSourceTy.IsVArray())) {
-        CGValue(rawSource, CGType.GetOrCreate(cgMod,
+        CGValue(rawSource, cgMod.GetArenaCGType(
             irBuilder.GetCGContext().GetCHIRBuilder().context.GetRefTy(baseSourceTy)))
     } else {
         sourceCGValue
@@ -289,10 +289,10 @@ private func EmitCastToConcreteExpression(irBuilder: IRBuilder2,
     let sourceValue = transformExpr.Operand(0)
     var cgValue = cgMod.GetMappedCGValue(sourceValue)
     let targetTy = transformExpr.ResultType().getOrThrow()
-    let targetCGType = CGType.GetOrCreate(cgMod, targetTy)
+    let targetCGType = cgMod.GetArenaCGType(targetTy)
     CJC_ASSERT_WITH_MSG(targetCGType.GetSize().isSome(), "target type must have size")
     var sourceTy = transformExpr.Operand(0).GetType().getOrThrow()
-    var sourceCGType = CGType.GetOrCreate(cgMod, sourceTy)
+    var sourceCGType = cgMod.GetArenaCGType(sourceTy)
 
     if (IsGenericRef(sourceTy)) {
         let sourceLocal = sourceValue.AsLocalVar().getOrThrow()
@@ -350,18 +350,10 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
     targetTy: Type): Option<LLVMValueRef> {
     let cgMod = irBuilder.GetCGModule()
     let sourceValue = sourceCGValue.GetRawValue()
-    let targetCGType = CGType.GetOrCreate(cgMod, targetTy)
-    let sourceCGType = CGType.GetOrCreate(cgMod, sourceTy)
-    let targetIsOptionLike = if (targetTy.IsEnum()) {
-        StaticCast<CGEnumType>(targetCGType).IsOptionLike()
-    } else {
-        false
-    }
-    let sourceIsOptionLike = if (sourceTy.IsEnum()) {
-        StaticCast<CGEnumType>(sourceCGType).IsOptionLike()
-    } else {
-        false
-    }
+    let targetCGType = cgMod.GetArenaCGType(targetTy)
+    let sourceCGType = cgMod.GetArenaCGType(sourceTy)
+    let targetIsOptionLike = targetCGType.IsOptionLike()
+    let sourceIsOptionLike = sourceCGType.IsOptionLike()
     if (sourceTy.IsGeneric() && targetTy.IsGeneric()) {
         return Some(sourceValue)
     } else if (sourceTy.IsGeneric() && IsGenericRef(targetTy)) {
@@ -389,8 +381,8 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
             let payloadPtr = irBuilder.GetPayloadFromObject(temp)
             let addr = irBuilder.CreateBitCast(payloadPtr,
                 unsafe { LLVMPointerType(sourceCGType.GetLLVMType(), 1u32) })
-            let addrType = CGType.GetOrCreate(cgMod,
-                irBuilder.GetCGContext().GetCHIRBuilder().context.GetRefTy(sourceTy), extraInfo: TypeExtraInfo(1u32))
+            let addrType = cgMod.GetArenaCGType(
+                irBuilder.GetCGContext().GetCHIRBuilder().context.GetRefTy(sourceTy), addrSpace: 1u32)
             CreateTypedStoreForAddress(irBuilder, sourceCGValue, CGValue(addr, addrType),
                 strength: GCWriteStrength.STRONG)
             return Some(temp)
@@ -406,28 +398,28 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
         return Some(sourceValue)
     } else if ((IsClassRef(sourceTy) || sourceTy.IsEnum()) && targetTy.IsGeneric()) {
         return Some(sourceValue)
-    } else if (sourceTy.IsGeneric() && IsDynamicStruct(targetTy)) {
+    } else if (sourceTy.IsGeneric() && targetCGType.IsDynamicStruct()) {
         return None
-    } else if (IsDynamicStruct(sourceTy) && targetTy.IsGeneric()) {
+    } else if (sourceCGType.IsDynamicStruct() && targetTy.IsGeneric()) {
         return None
-    } else if (sourceTy.IsGeneric() && IsDynamicStructRef(targetTy)) {
+    } else if (sourceTy.IsGeneric() && targetCGType.IsDynamicStructRef()) {
         return None
-    } else if (IsDynamicStructRef(sourceTy) && targetTy.IsGeneric()) {
+    } else if (sourceCGType.IsDynamicStructRef() && targetTy.IsGeneric()) {
         return None
-    } else if (sourceTy.IsGeneric() && IsDynamicClassRef(targetTy)) {
+    } else if (sourceTy.IsGeneric() && targetCGType.IsDynamicClassRef()) {
         return Some(sourceValue)
-    } else if (IsDynamicClassRef(sourceTy) && targetTy.IsGeneric()) {
+    } else if (sourceCGType.IsDynamicClassRef() && targetTy.IsGeneric()) {
         return Some(sourceValue)
-    } else if (IsStructRef(sourceTy) && IsDynamicClassRef(targetTy)) {
+    } else if (IsStructRef(sourceTy) && targetCGType.IsDynamicClassRef()) {
         let typeInfo = irBuilder.CreateTypeInfo(sourceTy)
         let size = irBuilder.GetLayoutSize_32(sourceTy)
         let temp = irBuilder.CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfo, size]), isLocal: targetTy.IsLocalRegion())
         irBuilder.CallGCWriteGenericPayloadFromSrc(temp, sourceValue, size, typeInfo)
         return Some(temp)
-    } else if (IsDynamicClassRef(sourceTy) && IsStructRef(targetTy)) {
+    } else if (sourceCGType.IsDynamicClassRef() && IsStructRef(targetTy)) {
         return None
     } else if (sourceTy.IsStructArray() && targetTy.IsStructArray()) {
-        let targetArray = CGType.GetOrCreate(cgMod, targetTy.StripAllRefs())
+        let targetArray = cgMod.GetArenaCGType(targetTy.StripAllRefs())
         let layout = targetArray.GetLLVMType()
         let tmp = irBuilder.CreateEntryAlloca(targetArray)
         if (irBuilder.IsTypeContainsRef(layout)) {
@@ -436,13 +428,13 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
             irBuilder.CreateMemCpy(tmp, 0u32, sourceValue, 0u32, irBuilder.GetLayoutSize_32(targetTy))
         }
         return Some(tmp)
-    } else if (IsStaticStruct(sourceTy) && IsDynamicStruct(targetTy)) {
+    } else if (sourceCGType.IsStaticStruct() && targetCGType.IsDynamicStruct()) {
         let typeInfo = irBuilder.CreateTypeInfo(sourceTy)
         let size = irBuilder.GetLayoutSize_32(sourceTy)
         let temp = irBuilder.CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfo, size]), isLocal: targetTy.IsLocalRegion())
         irBuilder.CallGCWriteGenericPayloadFromSrc(temp, sourceValue, size, typeInfo)
         return Some(temp)
-    } else if (IsDynamicStruct(sourceTy) && IsStaticStruct(targetTy)) {
+    } else if (sourceCGType.IsDynamicStruct() && targetCGType.IsStaticStruct()) {
         let tmp = irBuilder.CreateEntryAlloca(targetCGType)
         let dataPtr = irBuilder.GetPayloadFromObject(sourceValue)
         if (irBuilder.IsTypeContainsRef(targetCGType.GetLLVMType())) {
@@ -454,9 +446,9 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
             irBuilder.CreateMemCpy(tmp, 0u32, dataPtr, 0u32, irBuilder.GetLayoutSize_32(targetTy))
         }
         return Some(tmp)
-    } else if (IsDynamicClass(sourceTy) && IsStaticClass(targetTy)) {
+    } else if (sourceCGType.IsDynamicClass() && targetCGType.IsStaticClass()) {
         return Some(sourceValue)
-    } else if (IsStaticClass(sourceTy) && IsDynamicClass(targetTy)) {
+    } else if (sourceCGType.IsStaticClass() && targetCGType.IsDynamicClass()) {
         return Some(sourceValue)
     } else if ((sourceTy.IsTuple() && targetTy.IsTuple()) &&
         (sourceCGType.GetSize().isNone() && targetCGType.GetSize().isSome())) {
@@ -469,7 +461,7 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
 }
 
 public func GenerateTupleTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGValue,
-    targetCGType: CGType): LLVMValueRef {
+    targetCGType: ArenaCGType): LLVMValueRef {
     let sourceLLVMType = sourceCGValue.GetLLVMType()
     let addressSpace = unsafe { LLVMGetPointerAddressSpace(sourceLLVMType) }
     let targetLLVMType = targetCGType.GetLLVMType()
@@ -512,11 +504,11 @@ public func GenerateTypeCast(irBuilder: IRBuilder2, typeCast: ArenaExpr): LLVMVa
         return sourceValue
     }
 
-    let sourceType = CGType.GetOrCreate(cgMod, sourceTy)
-    let targetType = CGType.GetOrCreate(cgMod, targetTy)
+    let sourceType = cgMod.GetArenaCGType(sourceTy)
+    let targetType = cgMod.GetArenaCGType(targetTy)
     if ((targetTy.IsEnum() && sourceTy.IsInteger()) || (targetTy.IsInteger() && sourceTy.IsEnum())) {
         let enumTy = if (targetTy.IsEnum()) { targetTy } else { sourceTy }
-        if (StaticCast<CGEnumType>(CGType.GetOrCreate(cgMod, enumTy)).IsTrivial()) {
+        if (cgMod.GetArenaCGType(enumTy).IsTrivial()) {
             return sourceValue
         }
         return irBuilder.CreateNullValue(targetTy)
@@ -572,7 +564,7 @@ public func CastValueToType(irBuilder: IRBuilder2, sourceValue: LLVMValueRef, so
     if (sourceTy.IsEqual(targetTy)) {
         return sourceValue
     }
-    let sourceCGValue = CGValue(sourceValue, CGType.GetOrCreate(irBuilder.GetCGModule(), sourceTy))
+    let sourceCGValue = CGValue(sourceValue, irBuilder.GetCGModule().GetArenaCGType(sourceTy))
     if (let Some(genericCast) <- GenerateGenericTypeCast(irBuilder, sourceCGValue, sourceTy, targetTy)) {
         return genericCast
     }
@@ -581,7 +573,7 @@ public func CastValueToType(irBuilder: IRBuilder2, sourceValue: LLVMValueRef, so
     }
     if ((targetTy.IsEnum() && sourceTy.IsInteger()) || (targetTy.IsInteger() && sourceTy.IsEnum())) {
         let enumTy = if (targetTy.IsEnum()) { targetTy } else { sourceTy }
-        if (StaticCast<CGEnumType>(CGType.GetOrCreate(irBuilder.GetCGModule(), enumTy)).IsTrivial()) {
+        if (irBuilder.GetCGModule().GetArenaCGType(enumTy).IsTrivial()) {
             return sourceValue
         }
         return irBuilder.CreateNullValue(targetTy)
@@ -593,7 +585,7 @@ public func CastValueToType(irBuilder: IRBuilder2, sourceValue: LLVMValueRef, so
     }
     if (sourceTy.IsInteger() && targetTy.IsInteger()) {
         return GenerateIntegerConversionExpr(irBuilder, overflowStrategy, sourceValue,
-            CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy), StaticCast<IntType>(sourceTy))
+            irBuilder.GetCGModule().GetArenaCGType(targetTy), StaticCast<IntType>(sourceTy))
     }
     if (sourceTy.IsFloat() && targetTy.IsFloat()) {
         return EmitFloatCast(irBuilder, sourceValue, sourceTy, targetTy, targetLLVMType)
@@ -607,7 +599,7 @@ public func CastValueToType(irBuilder: IRBuilder2, sourceValue: LLVMValueRef, so
     }
     if (sourceTy.IsFloat() && targetTy.IsInteger()) {
         return GenerateFloatToIntegerConvExpr(irBuilder, overflowStrategy, sourceValue,
-            CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy), StaticCast<FloatType>(sourceTy))
+            irBuilder.GetCGModule().GetArenaCGType(targetTy), StaticCast<FloatType>(sourceTy))
     }
     if (IsPointerLikeType(sourceTy) && IsIntegerLikeType(targetTy)) {
         return irBuilder.CreatePtrToInt(sourceValue, targetLLVMType)
@@ -699,7 +691,7 @@ private func GenerateCondCheckInfiniteOrNaN(irBuilder: IRBuilder2, sourceValue: 
     return irBuilder.CreateICmp(LLVMIntPredicate.NE, andValue, exponentValue, name: "notInfOrNan")
 }
 
-private func GenerateCondCheckLowerBound(irBuilder: IRBuilder2, targetType: CGType,
+private func GenerateCondCheckLowerBound(irBuilder: IRBuilder2, targetType: ArenaCGType,
     sourceValue: LLVMValueRef, sourceTy: IntType): LLVMValueRef {
     let targetTy = StaticCast<IntType>(targetType.GetOriginal())
     if (IsUInt2Int(sourceTy, targetTy)) {
@@ -720,7 +712,7 @@ private func GenerateCondCheckLowerBound(irBuilder: IRBuilder2, targetType: CGTy
     return irBuilder.GetTrue()
 }
 
-private func GenerateCondCheckLowerBound(irBuilder: IRBuilder2, targetType: CGType,
+private func GenerateCondCheckLowerBound(irBuilder: IRBuilder2, targetType: ArenaCGType,
     sourceValue: LLVMValueRef, sourceTy: FloatType): LLVMValueRef {
     let targetTy = StaticCast<IntType>(targetType.GetOriginal())
     let lowerBound = GetFloat2IntBound(irBuilder, sourceTy, targetTy)[0]
@@ -752,7 +744,7 @@ private func NeedsUIntToIntConversion(irBuilder: IRBuilder2, sourceTy: IntType, 
     }
 }
 
-private func GenerateCondCheckUpperBound(irBuilder: IRBuilder2, targetType: CGType,
+private func GenerateCondCheckUpperBound(irBuilder: IRBuilder2, targetType: ArenaCGType,
     sourceValue: LLVMValueRef, sourceTy: IntType): LLVMValueRef {
     let targetTy = StaticCast<IntType>(targetType.GetOriginal())
     let targetTyKind = irBuilder.GetTypeKindFromType(targetTy)
@@ -795,7 +787,7 @@ private func GenerateCondCheckUpperBound(irBuilder: IRBuilder2, targetType: CGTy
     return irBuilder.CreateICmp(LLVMIntPredicate.ULE, sourceValue, maxVal, name: "ui2ui.upper")
 }
 
-private func GenerateCondCheckUpperBound(irBuilder: IRBuilder2, targetType: CGType,
+private func GenerateCondCheckUpperBound(irBuilder: IRBuilder2, targetType: ArenaCGType,
     sourceValue: LLVMValueRef, sourceTy: FloatType): LLVMValueRef {
     let targetTy = StaticCast<IntType>(targetType.GetOriginal())
     let upperBound = GetFloat2IntBound(irBuilder, sourceTy, targetTy)[1]
@@ -807,7 +799,7 @@ private func GenerateCondCheckUpperBound(irBuilder: IRBuilder2, targetType: CGTy
 }
 
 private func GenerateFloatToIntegerConvExpr(irBuilder: IRBuilder2, strategy: OverflowStrategy,
-    sourceValue: LLVMValueRef, targetType: CGType, sourceTy: FloatType): LLVMValueRef {
+    sourceValue: LLVMValueRef, targetType: ArenaCGType, sourceTy: FloatType): LLVMValueRef {
     if (strategy == OverflowStrategy.THROWING) {
         let checkInfOrNaN = { => GenerateCondCheckInfiniteOrNaN(irBuilder, sourceValue, sourceTy) }
         let checkLowerBound = { => GenerateCondCheckLowerBound(irBuilder, targetType, sourceValue, sourceTy) }
@@ -821,13 +813,13 @@ private func GenerateFloatToIntegerConvExpr(irBuilder: IRBuilder2, strategy: Ove
             }
         }
         return GenerateOverflowThrowingBasicBlock(irBuilder, Some(checkInfOrNaN), checkLowerBound, checkUpperBound,
-            typecast, TypeKindName(targetType.GetOriginal().kind))
+            typecast, TypeKindName(targetType.kind))
     }
     let targetTy = StaticCast<IntType>(targetType.GetOriginal())
     return irBuilder.CallIntrinsicFloatToIntegerSat(targetType.GetLLVMType(), sourceValue, targetTy.IsSigned())
 }
 
-private func GenerateOverflowSaturatingBasicBlock(irBuilder: IRBuilder2, targetType: CGType,
+private func GenerateOverflowSaturatingBasicBlock(irBuilder: IRBuilder2, targetType: ArenaCGType,
     checkLowerBound: () -> LLVMValueRef, checkUpperBound: () -> LLVMValueRef,
     typecast: (IRBuilder2) -> LLVMValueRef): LLVMValueRef {
     let targetTy = StaticCast<IntType>(targetType.GetOriginal())
@@ -868,7 +860,7 @@ private func GenerateOverflowSaturatingBasicBlock(irBuilder: IRBuilder2, targetT
 }
 
 private func GenerateIntegerConversionExpr(irBuilder: IRBuilder2, strategy: OverflowStrategy,
-    sourceValue: LLVMValueRef, targetType: CGType, sourceTy: IntType): LLVMValueRef {
+    sourceValue: LLVMValueRef, targetType: ArenaCGType, sourceTy: IntType): LLVMValueRef {
     let typecast = { builder: IRBuilder2 =>
         if (sourceTy.IsSigned()) {
             builder.CreateSExtOrTrunc(sourceValue, targetType.GetLLVMType())
@@ -886,7 +878,7 @@ private func GenerateIntegerConversionExpr(irBuilder: IRBuilder2, strategy: Over
         return GenerateOverflowSaturatingBasicBlock(irBuilder, targetType, checkLowerBound, checkUpperBound, typecast)
     } else if (strategy == OverflowStrategy.THROWING) {
         return GenerateOverflowThrowingBasicBlock(irBuilder, None, checkLowerBound, checkUpperBound, typecast,
-            TypeKindName(targetType.GetOriginal().kind))
+            TypeKindName(targetType.kind))
     }
     return typecast(irBuilder)
 }
@@ -897,7 +889,7 @@ private func GenerateUnicodeScalarValueCheck(irBuilder: IRBuilder2, sourceValue:
     if (sourceTyKind == TypeKind.TYPE_UINT8) {
         return
     }
-    let llvmType = CGType.GetOrCreate(irBuilder.GetCGModule(), sourceTy).GetLLVMType()
+    let llvmType = irBuilder.GetCGModule().GetArenaCGType(sourceTy).GetLLVMType()
     let bound1 = unsafe { LLVMConstInt(llvmType, 0u64, 0) }
     let bound2 = unsafe { LLVMConstInt(llvmType, 0xD7FFu64, 0) }
     let bound3 = unsafe { LLVMConstInt(llvmType, 0xE000u64, 0) }
@@ -944,7 +936,7 @@ private func GenerateUnicodeScalarValueCheck(irBuilder: IRBuilder2, sourceValue:
 private func GenerateIntegerToRuneTypeCast(irBuilder: IRBuilder2, sourceValue: LLVMValueRef,
     sourceTy: Type): LLVMValueRef {
     GenerateUnicodeScalarValueCheck(irBuilder, sourceValue, sourceTy)
-    let targetType = CGType.GetUInt32CGType(irBuilder.GetCGModule())
+    let targetType = ArenaCGType.GetUInt32CGType(irBuilder.GetCGModule())
     if (irBuilder.GetTypeKindFromType(sourceTy) == TypeKind.TYPE_UINT32) {
         return sourceValue
     }

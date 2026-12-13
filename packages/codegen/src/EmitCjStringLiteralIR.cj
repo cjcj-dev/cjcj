@@ -120,8 +120,8 @@ private func InitializeOneCjStringLiteral(irBuilder: IRBuilder2, moduleHandle: L
     let cgMod = irBuilder.GetCGModule()
     let chirContext = irBuilder.GetCGContext().GetCHIRBuilder().context
     let arrayRefTy = chirContext.GetRefTy(rawArrayTy)
-    let refCGType = CGType.GetOrCreate(cgMod, arrayRefTy)
-    let addrCGType = CGType.GetOrCreate(cgMod, chirContext.GetRefTy(arrayRefTy))
+    let refCGType = cgMod.GetArenaCGType(arrayRefTy)
+    let addrCGType = cgMod.GetArenaCGType(chirContext.GetRefTy(arrayRefTy))
     irBuilder.CreateStore(CGValue(array, refCGType), CGValue(refSlot, addrCGType))
 }
 

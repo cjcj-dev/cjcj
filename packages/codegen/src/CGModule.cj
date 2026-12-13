@@ -6,7 +6,7 @@ import std.collection.*
 import cjcj::basic.Linkage
 import cjcj::chir.Attribute
 import cjcj::chir.BlockId
-import cjcj::chir.CustomTypeDef
+import cjcj::chir.{CustomType, CustomTypeDef, EnumDef}
 import cjcj::chir.EnumType
 import cjcj::chir.ExtendDef
 import cjcj::chir.ExprKind
@@ -15,7 +15,7 @@ import cjcj::chir.Function
 import cjcj::chir.{ARENA_INVALID_ID, ArenaLocalInternPool, ChirTypeArena}
 import cjcj::chir.FuncId
 import cjcj::chir.GenericType
-import cjcj::chir.ChirTypeId
+import cjcj::chir.{ChirTypeId, TypeKind}
 import cjcj::chir.ChirFuncArena
 import cjcj::chir.GlobalVar
 import cjcj::chir.Type
@@ -96,7 +96,7 @@ func IsFreshHeapAllocation(value: LLVMValueRef): Bool {
     return calleeName.startsWith("llvm.cj.malloc.object") || calleeName.startsWith("llvm.cj.malloc.array")
 }
 
-public func CGValueFromProducer(rawVal: LLVMValueRef, cgType: CGType, isSRetArg!: Bool = false): CGValue {
+public func CGValueFromProducer(rawVal: LLVMValueRef, cgType: ArenaCGType, isSRetArg!: Bool = false): CGValue {
     return cgType.GetCGModule().ValueFromProducer(rawVal, cgType, isSRetArg)
 }
 
@@ -107,7 +107,7 @@ public class CGValueRepresentationCensus {
 
 public open class CGValue {
     private var rawVal: LLVMValueRef
-    private var cgType: Option<CGType>
+    private var cgType: Option<ArenaCGType>
     private var sRetArg: Bool
 
     public init() {
@@ -116,14 +116,14 @@ public open class CGValue {
         sRetArg = false
     }
 
-    public init(rawVal: LLVMValueRef, cgType: CGType, isSRetArg!: Bool = false) {
+    public init(rawVal: LLVMValueRef, cgType: Option<ArenaCGType>, isSRetArg!: Bool = false) {
         this.rawVal = rawVal
         this.cgType = cgType
         sRetArg = isSRetArg
     }
 
     public open func GetRawValue(): LLVMValueRef { return rawVal }
-    public func GetCGType(): Option<CGType> { return cgType }
+    public func GetCGType(): Option<ArenaCGType> { return cgType }
     public func GetLLVMType(): LLVMTypeRef {
         if (let Some(valueType) <- cgType) {
             return valueType.GetLLVMType()
@@ -150,13 +150,69 @@ public class CGModule {
     var arenaGlobalCount = 0i64
     var arenaTypeInfoCount = 0i64
     var arenaLayoutCount = 0i64
-    var legacyLayoutCount = 0i64
     prop declarationTypes: ChirTypeArena { get() { cgCtx.GetCGPkgContext().arenaDeclarations.pkg.typeArena } }
 
+    // Body APIs still consume CHIR handles. Types interned after the package
+    // snapshot (including provisional IDs) belong to this module alone.
+    private let localBodyTypes = HashMap<ChirTypeId, Type>()
+
     func ArenaTypeId(ty: Type): ChirTypeId {
-        if (let Some(id) <- declarationTypes.BoundType(ty)) { return id }
-        if (let Some(pool) <- GetArenaTypeLayouts().declarations.localTypes) { return pool.ImportType(ty) }
-        return declarationTypes.ImportType(ty)
+        if (let Some(id) <- declarationTypes.BoundType(ty) && id < cgCtx.GetCGPkgContext().arenaSymbols.typeCount) {
+            return id
+        }
+        let decls = GetArenaTypeLayouts().declarations
+        let id = if (let Some(pool) <- decls.localTypes) { pool.ImportType(ty) } else { declarationTypes.ImportType(ty) }
+        BindBodyType(decls, id, ty)
+        return id
+    }
+
+    private func BindBodyType(decls: ArenaCGDeclarations, id: ChirTypeId, ty: Type): Unit {
+        if (id < cgCtx.GetCGPkgContext().arenaSymbols.typeCount || localBodyTypes.contains(id)) { return }
+        localBodyTypes[id] = ty
+        let args = ty.GetTypeArgsRef()
+        for (i in 0..args.size) { BindBodyType(decls, decls.Argument(id, UInt32(i)), args[i]) }
+
+        // ImportType on a writable arena also imports the definition graph.
+        // Bind those rows after the owner so a self-referential field terminates.
+        if (decls.localTypes.isNone() && let Some(custom) <- (ty as CustomType)) {
+            let def = custom.GetCustomTypeDef()
+            for (parent in def.GetSuperTypesInCurDef()) { BindImportedType(decls, parent) }
+            for (field in def.GetDirectInstanceVars()) { BindImportedType(decls, field.ty) }
+            if (let Some(enumDef) <- (def as EnumDef)) {
+                for (ctor in enumDef.GetCtors()) {
+                    if (let Some(sig) <- ctor.funcType) { BindImportedType(decls, sig) }
+                }
+            }
+        }
+    }
+
+    private func BindImportedType(decls: ArenaCGDeclarations, ty: Type): Unit {
+        if (let Some(id) <- declarationTypes.BoundType(ty)) { BindBodyType(decls, id, ty) }
+    }
+
+    func BodyType(id: ChirTypeId): Type {
+        let symbols = cgCtx.GetCGPkgContext().arenaSymbols
+        if (id < symbols.typeCount) { return symbols.TypeAt(id) }
+        return localBodyTypes[id]
+    }
+
+    public func GetArenaCGType(chirTy: Type, addrSpace!: UInt32 = 0): ArenaCGType {
+        ResolveType(ArenaTypeId(chirTy), addrSpace: addrSpace)
+    }
+
+    public func ResolveType(id: ChirTypeId, addrSpace!: UInt32 = 0): ArenaCGType {
+        let layouts = GetArenaTypeLayouts()
+        let row = layouts.declarations.TypeRow(id)
+        if (row.typeKind == TypeKind.TYPE_CLASS && row.argLen == 0 && layouts.declarations.pkg.IsAutoEnvClass(row.defId)) {
+            let ty = ArenaCGTypeUse(layouts.declarations, id)
+            if (ty.IsAutoEnvBase() && let Some(parent) <- ty.Super()) { return ResolveType(parent.id) }
+        }
+        let layout = layouts.TryGetLayout(id) ?? throw IllegalStateException("missing arena layout for type ${id}")
+        arenaLayoutCount++
+        if (addrSpace != 0 && row.typeKind == TypeKind.TYPE_REFTYPE) {
+            return ArenaCGType(this, id, layouts.ReferenceLayout(addrSpace), addrSpace)
+        }
+        return ArenaCGType(this, id, layout, 0)
     }
 
     private var arenaLLVMDecls: Option<ArenaCGModuleDeclarations> = None
@@ -180,12 +236,6 @@ public class CGModule {
         HashMap<String, ArrayList<MTableInterfaceInfo>>()
     private let cSignatures = HashMap<ChirTypeId, ArenaCGFunctionSignature>()
     private let ghostCFuncArgValues: ArrayList<CGValue> = ArrayList<CGValue>()
-    // Keyed on the SPECIFIC instantiated enum type (ToString), not the shared generic EnumDef
-    // nodeId: all Option<X> instantiations share one EnumDef, so a nodeId key falsely blocks
-    // classifying Option<Int> while Option<String> is mid-classification, leaving cgEnumTypeKind
-    // UNKNOWN -> GenLLVMType bakes the i32 (else-branch) selector. Per-instantiated-type keying
-    // only blocks genuine self-recursion, matching C++'s per-type cache (CGType.cpp:165-173).
-    private let enumClassificationStack: HashSet<String> = HashSet<String>()
     private var diBuilder: Option<DIBuilder> = None
     private var incrementalGen: Option<IncrementalGen> = None
 
@@ -212,7 +262,7 @@ public class CGModule {
         }
     }
 
-    func ValueFromProducer(rawVal: LLVMValueRef, cgType: CGType, isSRetArg: Bool): CGValue {
+    func ValueFromProducer(rawVal: LLVMValueRef, cgType: ArenaCGType, isSRetArg: Bool): CGValue {
         return CGValue(rawVal, cgType, isSRetArg: isSRetArg)
     }
 
@@ -234,11 +284,12 @@ public class CGModule {
     func ReleaseArenaCaches(): Unit {
         // C ABI signatures also retain the per-module layout resolver.
         cSignatures.clear()
+        localBodyTypes.clear()
         arenaLLVMDecls = None
         arenaTypeLayouts = None
     }
 
-    private func GetArenaTypeLayouts(): ArenaCGTypeLayouts {
+    func GetArenaTypeLayouts(): ArenaCGTypeLayouts {
         if (arenaTypeLayouts.isNone()) {
             let pkg = cgCtx.GetCGPkgContext()
             let declarations = if (pkg.handles.isSome()) {
@@ -272,7 +323,7 @@ public class CGModule {
         return GetCSignature(id).getOrThrow().cABI.getOrThrow()
     }
 
-    public func CreateGhostCFuncArgValue(llvmValue: LLVMValueRef, ty: CGType): CGValue {
+    public func CreateGhostCFuncArgValue(llvmValue: LLVMValueRef, ty: ArenaCGType): CGValue {
         let value = CGValue(llvmValue, ty)
         ghostCFuncArgValues.add(value)
         return value
@@ -485,12 +536,12 @@ public class CGModule {
     }
 
     public func GetOrCreateEnumCtorTIOrTT(chirEnumType: EnumType, ctorIndex: Int64): LLVMValueRef {
-        let isTT = CGType.GetOrCreate(this, chirEnumType).IsDynamicGI()
+        let isTT = GetArenaCGType(chirEnumType).IsDynamicGI()
         let className = GetEnumCaseClassName(chirEnumType, ctorIndex) + if (isTT) { ".tt" } else { ".ti" }
         let globalType = if (isTT) {
-            CGType.GetOrCreateTypeTemplateType(cgCtx.GetLLVMContext())
+            ArenaCGType.GetOrCreateTypeTemplateType(cgCtx.GetLLVMContext())
         } else {
-            CGType.GetOrCreateTypeInfoType(cgCtx.GetLLVMContext())
+            ArenaCGType.GetOrCreateTypeInfoType(cgCtx.GetLLVMContext())
         }
         if (let Some(moduleHandle) <- module) {
             var global = LLVMNullValue()
@@ -556,8 +607,8 @@ public class CGModule {
         extensionMatches.clear()
         extensionDefInterfaces.clear()
         cSignatures.clear()
+        localBodyTypes.clear()
         ghostCFuncArgValues.clear()
-        enumClassificationStack.clear()
         cgCtx.Clear()
         } catch (e: Exception) {
             if (failure.isNone()) { failure = Some(e) }
@@ -598,6 +649,7 @@ public class CGModule {
         let (raw, sig) = GetArenaLLVMDeclarations().DeclareFunction(id, row, name, forWrapper, forWithTIWrapper,
             referenceLinkage: linkage, referenceWrapped: wrapped, source: source) ??
             throw IllegalStateException("missing arena function signature for " + fn.GetIdentifier())
+        BindBodyType(sig.layouts.declarations, sig.signature.id, source)
         let function = CGFunction(raw, sig, fn, this)
         AddGenericParamMappings(raw, function, fn, sig)
         functions[raw.toUIntNative()] = function
@@ -820,7 +872,7 @@ public class CGModule {
         } else {
             throw IllegalArgumentException("global variable has no CHIR type: " + name)
         }
-        let cgType = CGType.GetOrCreate(this, chirType)
+        let cgType = GetArenaCGType(chirType)
         let id = declarationTypes.BoundGlobal(chirGV) ?? declarationTypes.ImportGlobal(chirGV)
         var row = declarationTypes.ReadGlobal(id)
         let reference = declarationTypes.strings.Lookup(chirGV.GetIdentifier()) ?? ARENA_INVALID_ID
@@ -905,14 +957,12 @@ public class CGModule {
         return mapped
     }
 
-    public func GetCGTypeForExpressionResult(valueType: Type, ownerExpr: ArenaExpr): CGType {
-        if (ownerExpr.Kind() != ExprKind.TUPLE) {
-            return CGType.GetOrCreate(this, valueType)
+    func GetCGTypeForExpressionResult(id: ChirTypeId, ownerExpr: ArenaExpr): ArenaCGType {
+        let result = ResolveType(id)
+        if (ownerExpr.Kind() == ExprKind.TUPLE && ShouldUseRefCGTypeForTupleExpressionResult(result)) {
+            return GetArenaCGType(cgCtx.GetCHIRBuilder().context.GetRefTy(result.GetOriginal()))
         }
-        if (ShouldUseRefCGTypeForTupleExpressionResult(valueType)) {
-            return CGType.GetOrCreate(this, cgCtx.GetCGPkgContext().GetCHIRBuilder().context.GetRefTy(valueType))
-        }
-        return CGType.GetOrCreate(this, valueType)
+        return result
     }
 
     func SetOrUpdateMappedBB(block: BlockId, raw: LLVMBasicBlockRef): Unit {
@@ -996,7 +1046,7 @@ public class CGModule {
             if (skip || abi.NeedProcessParam(index)) {
                 let localBuilder = InitCFuncParamBuilder(builder, chirFunc, cgFunc)
                 builder = localBuilder
-                let ty = CGType.GetOrCreate(this, param.GetType().getOrThrow())
+                let ty = ResolveType(param.TypeId())
                 value = if (skip) { localBuilder.CreateEntryAlloca(ty) }
                     else { abi.ProcessParam(index, ty, arg, localBuilder) }
             } else { value = arg.GetValue() }
@@ -1113,7 +1163,7 @@ public class CGModule {
         if (!cachedUnitTypeValue.isNull()) {
             return cachedUnitTypeValue
         }
-        let unitType = CGType.GetUnitType(GetLLVMContext())
+        let unitType = ArenaCGType.GetUnitType(GetLLVMContext())
         if (let Some(moduleHandle) <- module) {
             var unitValue = LLVMNullValue()
             try (unitName = unsafe { LibC.mallocCString(UNIT_VAL_STR) }.asResource()) {
@@ -1280,12 +1330,16 @@ public class CGModule {
     public func GetExternalExtensionDefs(): ArrayList<LLVMValueRef> { return externalExtensionDefs }
     public func GetNonExternalExtensionDefsNum(): Int64 { return nonExternalExtensionDefs.size }
 
+    private func ExtensionType(ty: Type): ArenaCGTypeUse {
+        ArenaCGTypeUse(GetArenaTypeLayouts().declarations, ArenaTypeId(ty))
+    }
+
     public func RegisterExtensionDefStart(chirTy: Type, startIdx: Int64): Unit {
-        extensionDefStartIndices[CGType.GetRuntimeTypeName(chirTy.StripAllRefs())] = startIdx
+        extensionDefStartIndices[ExtensionType(chirTy).StripRefs().RuntimeName()] = startIdx
     }
 
     public func GetExtensionDefStart(chirTy: Type): Option<Int64> {
-        return extensionDefStartIndices.get(CGType.GetRuntimeTypeName(chirTy.StripAllRefs()))
+        return extensionDefStartIndices.get(ExtensionType(chirTy).StripRefs().RuntimeName())
     }
 
     public func RegisterExtensionDefInterfaces(chirTy: Type, interfaces: ArrayList<MTableInterfaceInfo>): Unit {
@@ -1293,41 +1347,24 @@ public class CGModule {
         for (interfaceInfo in interfaces) {
             copied.add(interfaceInfo)
         }
-        let key = CGType.GetRuntimeTypeName(chirTy.StripAllRefs())
+        let actual = ExtensionType(chirTy)
+        let key = actual.StripRefs().RuntimeName()
         extensionDefInterfaces[key] = copied
-        let decls = GetArenaLLVMDeclarations().decls
-        let actual = ArenaCGTypeUse(decls, ArenaTypeId(chirTy))
         extensionMatches[key] = Array<Bool>(interfaces.size, { i =>
             actual.row.argLen == 0 || (interfaces[i].candidateTy.map({ ty =>
-                actual.Matches(ArenaCGTypeUse(decls, ArenaTypeId(ty)))
+                actual.Matches(ExtensionType(ty))
             }) ?? true)
         })
     }
 
     public func GetExtensionDefInterfaces(chirTy: Type): ArrayList<MTableInterfaceInfo> {
         let out = ArrayList<MTableInterfaceInfo>()
-        if (let Some(interfaces) <- extensionDefInterfaces.get(CGType.GetRuntimeTypeName(chirTy.StripAllRefs()))) {
+        if (let Some(interfaces) <- extensionDefInterfaces.get(ExtensionType(chirTy).StripRefs().RuntimeName())) {
             for (interfaceInfo in interfaces) {
                 out.add(interfaceInfo)
             }
         }
         return out
-    }
-
-    public func EnterEnumClassification(typeKey: String): Bool {
-        if (enumClassificationStack.contains(typeKey)) {
-            return false
-        }
-        enumClassificationStack.add(typeKey)
-        return true
-    }
-
-    public func ExitEnumClassification(typeKey: String): Unit {
-        enumClassificationStack.remove(typeKey)
-    }
-
-    public func IsEnumClassificationActive(typeKey: String): Bool {
-        return enumClassificationStack.contains(typeKey)
     }
 
     public static func GetDataLayoutString(target: TripleInfo, isLTO!: Bool = false): String {
@@ -1389,18 +1426,10 @@ public class CGModule {
         return String.fromUtf8(out.toArray())
     }
 
-    private func ShouldUseRefCGTypeForTupleExpressionResult(valueType: Type): Bool {
-        let stripped = valueType.StripAllRefs()
-        if (stripped.IsStruct() || stripped.IsTuple()) {
-            return true
-        }
-        if (let Some(enumTy) <- (stripped as EnumType)) {
-            if (let Some(enumCGType) <- (CGType.GetOrCreate(this, enumTy) as CGEnumType)) {
-                return enumCGType.IsOptionLikeNonRef() || enumCGType.IsAllAssociatedValuesAreNonRef() ||
-                    enumCGType.IsZeroSizeEnum()
-            }
-        }
-        return false
+    private func ShouldUseRefCGTypeForTupleExpressionResult(value: ArenaCGType): Bool {
+        let base = value.StripRefs()
+        return base.kind == TypeKind.TYPE_STRUCT || base.kind == TypeKind.TYPE_TUPLE ||
+            base.IsOptionLikeNonRef() || base.IsAllAssociatedValuesAreNonRef() || base.IsZeroSizeEnum()
     }
 }
 

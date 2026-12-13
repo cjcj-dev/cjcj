@@ -36,7 +36,7 @@ class LoadEmissionTest {
                 let ctx = module.GetLLVMContext()
                 let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
                 let pointer = unsafe { LLVMPointerType(word, 0u32) }
-                let fn = module.GetOrInsertFunction("plain", CGType.GetCodeGenFunctionType(ctx, word))
+                let fn = module.GetOrInsertFunction("plain", ArenaCGType.GetCodeGenFunctionType(ctx, word))
                 ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
                 let slot = ir.CreateEntryAlloca(word, name: "word")
                 unsafe { LLVMSetAlignment(slot, 4u32) }
@@ -63,7 +63,7 @@ class LoadEmissionTest {
         let module = Module(b, b.CreatePackage("reference_loads"), ArchType.X86_64)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
-            let ref = CGType.GetRefType(ctx)
+            let ref = ArenaCGType.GetRefType(ctx)
             let record = GetOrCreateNamedStructType(ctx, "RefRecord")
             SetStructTypeBody(record, ArrayList<LLVMTypeRef>([ref]))
             let handle = module.GetLLVMModule().getOrThrow()
@@ -76,7 +76,7 @@ class LoadEmissionTest {
             }
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let fn = module.GetOrInsertFunction("references",
-                CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref])))
+                ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([ref])))
             SetCangjieGC(fn)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let slot = ir.CreateEntryAlloca(ref, name: "local")
@@ -151,7 +151,7 @@ class LoadEmissionTest {
                 let record = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([word, word]))
                 let narrow = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([byte]))
                 let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
-                let fn = module.GetOrInsertFunction("coerce", CGType.GetCodeGenFunctionType(ctx, unit))
+                let fn = module.GetOrInsertFunction("coerce", ArenaCGType.GetCodeGenFunctionType(ctx, unit))
                 ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
                 let source = ir.CreateEntryAlloca(record, name: "source")
                 unsafe { LLVMSetAlignment(source, 8u32) }
@@ -218,13 +218,13 @@ class LoadEmissionTest {
                 let calleeFn = module.GetOrInsertFunction("take_holder", calleeCGType.LLVMType())
                 SetCangjieGC(calleeFn)
 
-                let structCGType = CGType.GetOrCreate(module, structTy)
+                let structCGType = module.GetArenaCGType(structTy)
                 let globalVal = GetOrInsertLLVMGlobal(handle, "g_holder", structCGType.GetLLVMType())
                 unsafe { LLVMSetInitializer(globalVal, LLVMConstNull(structCGType.GetLLVMType())) }
-                let globalAddrType = CGType.GetOrCreate(module, refStructTy, extraInfo: TypeExtraInfo(0u32))
+                let globalAddrType = module.GetArenaCGType(refStructTy, addrSpace: 0u32)
 
                 let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
-                let callerFn = module.GetOrInsertFunction("caller", CGType.GetCodeGenFunctionType(ctx, unit))
+                let callerFn = module.GetOrInsertFunction("caller", ArenaCGType.GetCodeGenFunctionType(ctx, unit))
                 SetCangjieGC(callerFn)
                 ir.SetInsertPoint(ir.CreateEntryBasicBlock(callerFn, "entry"))
                 let _ = ir.CreateCallOrInvoke(calleeCGType, calleeFn,

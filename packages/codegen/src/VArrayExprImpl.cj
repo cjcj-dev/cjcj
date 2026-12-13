@@ -17,7 +17,7 @@ private func GenerateConstantVArray(irBuilder: IRBuilder2, varray: ArenaExpr, se
         }
         idx++
     }
-    let elementType = CGType.GetOrCreate(irBuilder.GetCGModule(), varrayType.GetElementType()).GetLLVMType()
+    let elementType = irBuilder.GetCGModule().GetArenaCGType(varrayType.GetElementType()).GetLLVMType()
     var constantValue = LLVMNullValue()
     if (constants.isEmpty()) {
         constantValue = unsafe { LLVMConstArray(elementType, CPointer<LLVMValueRef>(), 0u32) }
@@ -40,7 +40,7 @@ public func GenerateVArray(irBuilder: IRBuilder2, varray: ArenaExpr): LLVMValueR
         return GenerateConstantVArray(irBuilder, varray, constantVArray[1])
     }
     let varrayType = (varray.ResultType().getOrThrow() as VArrayType).getOrThrow()
-    let varrayCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), varrayType)
+    let varrayCGType = irBuilder.GetCGModule().GetArenaCGType(varrayType)
     let llvmVArrayType = varrayCGType.GetLLVMType()
     let varrayPtr = irBuilder.CreateEntryAlloca(llvmVArrayType, name: "varray")
     var idx: UInt64 = 0u64
@@ -48,8 +48,8 @@ public func GenerateVArray(irBuilder: IRBuilder2, varray: ArenaExpr): LLVMValueR
         let indices = ArrayList<LLVMValueRef>([irBuilder.GetInt64(0), irBuilder.GetInt64(Int64(idx))])
         let elementPtr = irBuilder.CreateGEP(llvmVArrayType, varrayPtr, indices, name: "varray.idx${idx}E")
         let value = irBuilder.GetCGModule().GetMappedCGValue(varray.Operand(Int64(idx)))
-        let elementPtrCGType = CGType.GetOrCreate(irBuilder.GetCGModule(),
-            CGType.GetRefTypeOf(irBuilder.GetCGContext().GetCHIRBuilder(), varrayType.GetElementType()))
+        let elementPtrCGType = irBuilder.GetCGModule().GetArenaCGType(
+            ArenaCGType.GetRefTypeOf(irBuilder.GetCGContext().GetCHIRBuilder(), varrayType.GetElementType()))
         irBuilder.CreateStore(value, CGValue(elementPtr, elementPtrCGType))
         idx++
     }

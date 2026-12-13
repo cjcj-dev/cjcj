@@ -89,10 +89,10 @@ private func SetFutureRuntimeThreadHandle(irBuilder: IRBuilder2, futureObj: CGVa
     fieldPath.add(0u64)
     let threadObj = irBuilder.CreateLoad(i8PtrTy, irBuilder.CreateGEP(futureObj, fieldPath).GetRawValue())
     let setterArgs = ArrayList<LLVMValueRef>()
-    setterArgs.add(irBuilder.CreateEntryAlloca(CGType.GetUnitType(irBuilder.GetLLVMContext())))
+    setterArgs.add(irBuilder.CreateEntryAlloca(ArenaCGType.GetUnitType(irBuilder.GetLLVMContext())))
     setterArgs.add(threadObj)
     setterArgs.add(cjThreadHandle)
-    setterArgs.add(unsafe { LLVMConstNull(CGType.GetOrCreateTypeInfoPtrType(irBuilder.GetLLVMContext())) })
+    setterArgs.add(unsafe { LLVMConstNull(ArenaCGType.GetOrCreateTypeInfoPtrType(irBuilder.GetLLVMContext())) })
     let _ = irBuilder.CreateSetRuntimeCJThreadHandleCall(setterArgs)
 }
 

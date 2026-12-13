@@ -174,14 +174,14 @@ public class ColdRaiseOutlinerTest {
         try (ir = IRBuilder2(module)) {
             let ctx = ir.GetLLVMContext()
             let record = GetOrCreateNamedStructType(ctx, "View")
-            SetStructTypeBody(record, ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx),
+            SetStructTypeBody(record, ArrayList<LLVMTypeRef>([ArenaCGType.GetRefType(ctx),
                 unsafe { LLVMInt64TypeInContext(ctx.raw) }]))
             let fn = module.GetOrInsertFunction("birth", MakeType(unsafe { LLVMVoidTypeInContext(ctx.raw) }, []))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let _ = ir.CreateEntryAlloca(record, name: "view")
             let observable = ir.CreateEntryAlloca(record, name: "observable")
             unsafe { LLVMSetVolatile(LLVMGetNextInstruction(observable), 1) }
-            let _ = ir.CreateEntryAlloca(CGType.GetRefType(ctx), name: "root")
+            let _ = ir.CreateEntryAlloca(ArenaCGType.GetRefType(ctx), name: "root")
             ir.CreateRetVoid()
             CGFunction.AddZeroInitForStructWithRefField(module, fn)
             @Assert(module.Verify())

@@ -10,7 +10,7 @@ private let GET_FIELD_OFFSET_INTRINSIC_NAME: String = "llvm.cj.get.field.offset"
 
 extend IRBuilder2 {
     public func GetUUIDFromTypeInfo(typeInfo: LLVMValueRef): LLVMValueRef {
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(GetLLVMContext())
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(GetLLVMContext())
         let typeInfoPtrType = unsafe { LLVMPointerType(typeInfoType, 0u32) }
         let ptr = CreateStructGEP(typeInfoType, CreateBitCast(typeInfo, typeInfoPtrType),
             UInt32(TypeInfoLayout.uuidIndex), name: "ti.uuid")
@@ -20,7 +20,7 @@ extend IRBuilder2 {
     }
 
     public func GetTypeKindFromTypeInfo(typeInfo: LLVMValueRef): LLVMValueRef {
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(GetLLVMContext())
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(GetLLVMContext())
         let typeInfoPtrType = unsafe { LLVMPointerType(typeInfoType, 0u32) }
         let ptr = CreateStructGEP(typeInfoType, CreateBitCast(typeInfo, typeInfoPtrType),
             UInt32(TypeInfoLayout.typeIndex), name: "ti.kind")
@@ -31,7 +31,7 @@ extend IRBuilder2 {
 
     internal func GetRealUUIDForAutoEnvClass(obj: LLVMValueRef): LLVMValueRef {
         let i8PtrTy0 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
-        let i8PtrTy1 = CGType.GetRefType(GetLLVMContext())
+        let i8PtrTy1 = ArenaCGType.GetRefType(GetLLVMContext())
         let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(["judge", "wrapperClass", "end"]))
         CJC_ASSERT(blocks.size == 3)
         let judgeBB = blocks[0]
@@ -45,7 +45,7 @@ extend IRBuilder2 {
         let newObj0 = CreateLoad(i8PtrTy1, newObjPtr)
         let typeInfoValue = CreateBitCast(GetTypeInfoFromObject(newObj0), i8PtrTy0)
         let cgTi = CGValue(typeInfoValue,
-            CGType.GetOrCreate(cgMod, CGType.GetRefTypeOfCHIRInt8(GetCGContext().GetCHIRBuilder())))
+            cgMod.GetArenaCGType(ArenaCGType.GetRefTypeOfCHIRInt8(GetCGContext().GetCHIRBuilder())))
         let wrapperArgs = ArrayList<CGValue>()
         wrapperArgs.add(cgTi)
         let isWrapperClass = CallIntrinsicFunction(unsafe { LLVMInt1TypeInContext(GetLLVMContext().raw) },
@@ -192,7 +192,7 @@ extend IRBuilder2 {
         return CreateIntrinsicCallNoInvoke("llvm.cj.get.method.outertype", ArrayList<LLVMTypeRef>(), args)
     }
 
-    public func GetLayoutSize32(chirTy: Type, cgType: CGType): LLVMValueRef {
+    public func GetLayoutSize32(chirTy: Type, cgType: ArenaCGType): LLVMValueRef {
         let sizeValue = if (chirTy.StripAllRefs().IsClass()) {
             cgMod.GetTypeSize(cgType.GetLayoutType())
         } else if (let Some(staticSize) <- cgType.GetSize()) {
@@ -205,7 +205,7 @@ extend IRBuilder2 {
 
     public func GetLayoutSize_32(chirTy: Type): LLVMValueRef {
         let baseType = DeRef(chirTy)
-        let cgType = CGType.GetOrCreate(cgMod, baseType)
+        let cgType = cgMod.GetArenaCGType(baseType)
         if (let Some(staticSize) <- cgType.GetSize()) {
             return unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), UInt64(staticSize), 0) }
         }
@@ -214,7 +214,7 @@ extend IRBuilder2 {
 
     public func GetLayoutSize_64(chirTy: Type): LLVMValueRef {
         let baseType = DeRef(chirTy)
-        let cgType = CGType.GetOrCreate(cgMod, baseType)
+        let cgType = cgMod.GetArenaCGType(baseType)
         if (let Some(staticSize) <- cgType.GetSize()) {
             return unsafe { LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), UInt64(staticSize), 0) }
         }
@@ -239,7 +239,7 @@ extend IRBuilder2 {
                 unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), GetPtrSize(), 0) }, nonRefSize]),
                 ArrayList<LLVMBasicBlockRef>([blocks[0], blocks[1]]))
             return sizePhi
-        } else if (CGType.GetOrCreate(cgMod, chirTy).IsReference()) {
+        } else if (cgMod.GetArenaCGType(chirTy).IsReference()) {
             return unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), GetPtrSize(), 0) }
         } else {
             return GetLayoutSize_32(chirTy)
@@ -268,7 +268,7 @@ extend IRBuilder2 {
         SetInsertPoint(blocks[0])
         CreateBr(blocks[2])
         SetInsertPoint(blocks[1])
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(GetLLVMContext())
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(GetLLVMContext())
         let typeInfoPtrType = unsafe { LLVMPointerType(typeInfoType, 0u32) }
         let ptr = CreateStructGEP(typeInfoType, CreateBitCast(typeInfo, typeInfoPtrType),
             UInt32(TypeInfoLayout.alignIndex), name: "ti.align")
@@ -296,7 +296,7 @@ extend IRBuilder2 {
                 return blockCacheMap[typeInfoKey]
             }
         }
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(GetLLVMContext())
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(GetLLVMContext())
         let typeInfoPtrType = unsafe { LLVMPointerType(typeInfoType, 0u32) }
         let ptr = CreateStructGEP(typeInfoType, CreateBitCast(typeInfo, typeInfoPtrType), UInt32(TypeInfoLayout.instanceSizeIndex),
             name: "ti.size")
@@ -314,7 +314,7 @@ extend IRBuilder2 {
         return sizeValue
     }
 
-    public func GetSize32(chirTy: Type, cgType: CGType): LLVMValueRef {
+    public func GetSize32(chirTy: Type, cgType: ArenaCGType): LLVMValueRef {
         let baseTy = chirTy.StripAllRefs()
         if (baseTy.IsGeneric()) {
             let blockNames = ArrayList<String>()
@@ -395,8 +395,8 @@ extend IRBuilder2 {
             return cached
         }
 
-        let cgTy = CGType.GetOrCreate(cgMod, baseTy)
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
+        let cgTy = cgMod.GetArenaCGType(baseTy)
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
         var result = LLVMNullValue()
         try (debugLocGuard = TemporarilySetDebugLocInThisScope(this, LLVMNullMetadata())) {
             if (let Some(typeInfoProvider) <- typeInfoProviders.get(baseTy.objectId)) {
@@ -411,10 +411,10 @@ extend IRBuilder2 {
                 CJC_ASSERT(false)
                 return LLVMNullValue()
             } else if (cgTy.IsConcrete() || cgTy.IsStaticGI()) {
-                result = cgTy.GetOrCreateTypeInfo()
+                result = cgTy.GetTypeInfo()
             } else {
                 let genericArgs = RuntimeTypeArguments(baseTy)
-                let typeTemplate = cgTy.GetOrCreateTypeTemplate()
+                let typeTemplate = cgTy.GetTypeTemplate()
                 let currentBlock = GetInsertBlock()
                 let currentInsertPoint = unsafe { LLVMSelfhostGetInsertPointInstruction(builder.raw) }
                 if (canChangeBB) {
@@ -464,8 +464,8 @@ extend IRBuilder2 {
     }
 
     public func GetTypeArgsFromTypeInfo(typeInfo: LLVMValueRef): LLVMValueRef {
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(GetLLVMContext())
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
         var typedTypeInfo = LLVMNullValue()
         try (typedTypeInfoName = InstructionName("")) {
@@ -489,7 +489,7 @@ extend IRBuilder2 {
 
     // Mirrors CodeGen/CJNative/CJNativeIRBuilder.cpp:1929-1939 IRBuilder2::GetTypeForTypeParameter.
     public func GetTypeForTypeParameter(typeInfo: LLVMValueRef): LLVMValueRef {
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(GetLLVMContext())
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(GetLLVMContext())
         let typeInfoPtrType = unsafe { LLVMPointerType(typeInfoType, 0u32) }
         let typedTypeInfo = CreateBitCast(typeInfo, typeInfoPtrType)
         let namePtr = CreateStructGEP(typeInfoType, typedTypeInfo, UInt32(TypeInfoLayout.typeInfoNameIndex))
@@ -500,7 +500,7 @@ extend IRBuilder2 {
     }
 
     public func GetTypeInfoFromTiArray(tiArray: LLVMValueRef, index: Int64, name!: String = ""): LLVMValueRef {
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
         let indices = ArrayList<LLVMValueRef>()
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), UInt64(index), 0) })
         let typeInfoSlot = CreateInBoundsGEP(typeInfoPtrType, tiArray, indices)
@@ -513,7 +513,7 @@ extend IRBuilder2 {
     }
 
     public func GetTypeInfoFromTypeInfoArgs(typeInfo: LLVMValueRef, index: Int64): LLVMValueRef {
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
         let typeArgs = GetTypeArgsFromTypeInfo(typeInfo)
         let indices = ArrayList<LLVMValueRef>()
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), UInt64(index), 0) })
@@ -527,7 +527,7 @@ extend IRBuilder2 {
     }
 
     public func GetTypeInfoFromObject(obj: LLVMValueRef): LLVMValueRef {
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
         let typeInfoSlotType = unsafe { LLVMPointerType(typeInfoPtrType, 1u32) }
         // C++: CJNativeIRBuilder.cpp:2190-2196 GetTypeInfoFromObject; peel the AS1 load base with
         // CJBarrierLowering.cpp:1217-1227 uncolorIfGCPtr before reading the object header.
@@ -562,7 +562,7 @@ extend IRBuilder2 {
 
     public func CreateTypeInfoArray(typeArgs: ArrayList<Type>,
         typeInfoProviders: HashMap<Int64, (IRBuilder2) -> LLVMValueRef>, canChangeBB!: Bool = true): LLVMValueRef {
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
         let arrayType = unsafe { LLVMArrayType(typeInfoPtrType, UInt32(typeArgs.size)) }
         let slot = CreateEntryAlloca(arrayType, name: "ti.args")
         let storeInst = CreateStore(unsafe { LLVMConstNull(arrayType) }, slot)
@@ -572,7 +572,7 @@ extend IRBuilder2 {
         var idx: Int64 = 0
         while (idx < typeArgs.size) {
             let argTy = typeArgs[idx].StripAllRefs()
-            let argCGType = CGType.GetOrCreate(cgMod, argTy)
+            let argCGType = cgMod.GetArenaCGType(argTy)
             if (argCGType.IsDynamicGI()) {
                 typeInfoElements.add(unsafe { LLVMConstNull(typeInfoPtrType) })
                 let rawTypeInfo = CreateTypeInfo(argTy, typeInfoProviders, canChangeBB: canChangeBB)
@@ -584,7 +584,7 @@ extend IRBuilder2 {
                 CreateStore(argTypeInfo, argSlot)
             } else {
                 typeInfoElements.add(unsafe {
-                    LLVMConstBitCast(argCGType.GetOrCreateTypeInfo(), typeInfoPtrType)
+                    LLVMConstBitCast(argCGType.GetTypeInfo(), typeInfoPtrType)
                 })
                 hasStaticTypeInfo = true
             }
@@ -601,7 +601,7 @@ extend IRBuilder2 {
     public func CreateTypeInfoIsReferenceCall(chirTy: Type): LLVMValueRef {
         let baseTy = chirTy.StripAllRefs()
         if (!baseTy.IsGeneric()) {
-            return if (CGType.GetOrCreate(cgMod, baseTy).IsReference()) { GetTrue() } else { GetFalse() }
+            return if (cgMod.GetArenaCGType(baseTy).IsReference()) { GetTrue() } else { GetFalse() }
         }
         let typeInfoValue = CreateTypeInfo(baseTy)
         return CreateTypeInfoIsReferenceCall(typeInfoValue)

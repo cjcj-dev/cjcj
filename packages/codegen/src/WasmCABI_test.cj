@@ -169,7 +169,7 @@ class WasmCABITest {
             for (index in 0..examples.size) {
                 let (_, _, scalar) = examples[index]
                 let raw = module.GetOrInsertCGFunction(declarations[index]).GetRawFunction()
-                let ty = CGType.GetOrCreate(module, scalar).GetLLVMType()
+                let ty = module.GetArenaCGType(scalar).GetLLVMType()
                 @Assert(unsafe { LLVMCountParams(raw) }, 1u32)
                 @Expect(SameLLVMType(unsafe { LLVMGetReturnType(LLVMGlobalGetValueType(raw)) }, ty))
                 @Expect(SameLLVMType(unsafe { LLVMTypeOf(LLVMGetParam(raw, 0u32)) }, ty))
@@ -200,7 +200,7 @@ class WasmCABITest {
             for (index in 0..records.size) {
                 let (_, record, alignment) = records[index]
                 let raw = module.GetOrInsertCGFunction(declarations[index]).GetRawFunction()
-                let layout = CGType.GetOrCreate(module, record).GetLLVMType()
+                let layout = module.GetArenaCGType(record).GetLLVMType()
                 @Expect(unsafe { LLVMGetTypeKind(LLVMGetReturnType(LLVMGlobalGetValueType(raw))) }, 0)
                 @Expect(unsafe { LLVMCountParams(raw) }, 3u32)
                 @Expect(GetTypeAttributeValueAtIndex(raw, 1u32, "sret").map({ t => t.toUIntNative() }),

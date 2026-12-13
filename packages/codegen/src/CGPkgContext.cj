@@ -154,8 +154,7 @@ public class CGPkgContext {
         if (getVariable("CJCJ_CHIR_ARENA_CODEGEN_TRACE") == Some("1")) {
             for (mod in cgMods) {
                 eprintln("CJCJ_ARENA_DECL package=${GetCurrentPkgName()} functions=${mod.arenaFunctionCount}" +
-                    " globals=${mod.arenaGlobalCount} layouts=${mod.arenaLayoutCount} typeInfos=${mod.arenaTypeInfoCount}" +
-                    " legacyLayouts=${mod.legacyLayoutCount}")
+                    " globals=${mod.arenaGlobalCount} layouts=${mod.arenaLayoutCount} typeInfos=${mod.arenaTypeInfoCount}")
             }
         }
     }

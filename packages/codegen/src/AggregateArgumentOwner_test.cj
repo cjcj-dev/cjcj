@@ -44,11 +44,11 @@ public class AggregateArgumentOwnerTest {
             try (ir = IRBuilder2(module)) {
                 ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(caller, "entry"))
                 let argument = if (copyValue) {
-                    let tupleType = CGType.GetOrCreate(module, tuple)
+                    let tupleType = module.GetArenaCGType(tuple)
                     let slot = ir.CreateEntryAlloca(tupleType.GetLLVMType(), name: "source.value")
                     ir.CreateStore(unsafe { LLVMConstNull(tupleType.GetLLVMType()) }, slot)
                     CGValue(slot, tupleType)
-                } else { CGValue(payload, CGType.GetOrCreate(module, reference)) }
+                } else { CGValue(payload, module.GetArenaCGType(reference)) }
                 let call = ir.CreateCallOrInvoke(destination, callee, ArrayList<CGValue>([argument]))
                 @Assert(unsafe { LLVMSelfhostIsCallInst(call) } != 0)
                 let actual = unsafe { LLVMGetOperand(call, 1u32) }
@@ -61,7 +61,7 @@ public class AggregateArgumentOwnerTest {
                     @Expect(actual.toUIntNative(), owner.toUIntNative())
                 } else {
                     @Expect(actual.toUIntNative(), unsafe {
-                        LLVMConstNull(CGType.GetRefType(module.GetLLVMContext())).toUIntNative()
+                        LLVMConstNull(ArenaCGType.GetRefType(module.GetLLVMContext())).toUIntNative()
                     })
                 }
                 ir.CreateRet(call)

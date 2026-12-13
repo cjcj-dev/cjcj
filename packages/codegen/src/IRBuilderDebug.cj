@@ -66,12 +66,12 @@ extend IRBuilder2 {
         let operandTy = DeRef(debugNode.Operand(0).GetType().getOrThrow())
         CJC_ASSERT(operandTy.IsClass())
         let capturedTy = (operandTy as ClassType).getOrThrow().GetClassDef().GetDirectInstanceVar(0).ty
-        let capturedCGType = CGType.GetOrCreate(cgMod, capturedTy)
+        let capturedCGType = cgMod.GetArenaCGType(capturedTy)
         let load = CreateLoad(cgValue)
         let eleType = cgValue.GetCGType().getOrThrow().GetPointeeCGType().getOrThrow()
             .GetPointeeCGType().getOrThrow()
         var ret = GetPayloadFromObject(load)
-        let layoutType = (eleType as CGClassType).getOrThrow().GetLayoutType()
+        let layoutType = eleType.GetLayoutType()
         ret = CreateBitCast(ret, unsafe { LLVMPointerType(layoutType, 1u32) })
         ret = CreateStructGEP(layoutType, ret, 0u32)
         CJC_ASSERT(unsafe { LLVMGetTypeKind(LLVMTypeOf(ret)) } == BUILDER_LLVM_POINTER_TYPE_KIND)
@@ -92,7 +92,7 @@ extend IRBuilder2 {
         EmitLocation(debugNode)
     }
 
-    public func HandleArgPointerType(argType: CGType): LLVMTypeRef {
+    public func HandleArgPointerType(argType: ArenaCGType): LLVMTypeRef {
         let elementType = argType.GetPointeeCGType().getOrThrow().GetLLVMType()
         return unsafe { LLVMPointerType(elementType, if (argType.IsRefType()) { 1u32 } else { 0u32 }) }
     }
@@ -137,9 +137,9 @@ extend IRBuilder2 {
         if (debugNode.Operand(0).IsParameter()) {
             let payload = GetPayloadFromObject(thisDebug)
             let castedPtr = CreateBitCast(payload, unsafe { LLVMPointerType(argType, 1u32) })
-            let addrType = CGType.GetOrCreate(cgMod,
-                CGType.GetRefTypeOf(cgMod.GetCGContext().GetCHIRBuilder(), debugNode.Operand(0).GetType().getOrThrow()),
-                extraInfo: TypeExtraInfo(1u32))
+            let addrType = cgMod.GetArenaCGType(
+                ArenaCGType.GetRefTypeOf(cgMod.GetCGContext().GetCHIRBuilder(), debugNode.Operand(0).GetType().getOrThrow()),
+                addrSpace: 1u32)
             CreateStore(cgValue, CGValue(castedPtr, addrType))
             if (ty.IsStruct()) {
                 let curCHIRFunc = (GetInsertCGFunction().getOrThrow().GetOriginal() as Function).getOrThrow()
@@ -152,7 +152,7 @@ extend IRBuilder2 {
         }
         var tempAlloca = thisDebug
         var pointerWrapper = false
-        let isZeroSize = CGType.GetOrCreate(cgMod, ty).GetSize() == Some(0)
+        let isZeroSize = cgMod.GetArenaCGType(ty).GetSize() == Some(0)
         if (argName != "this" || unsafe { LLVMGetTypeKind(argType) } != BUILDER_LLVM_POINTER_TYPE_KIND || isZeroSize) {
             let i8PtrTy1 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32) }
             tempAlloca = CreateEntryAlloca(i8PtrTy1, name: argName + ".debug")
@@ -190,7 +190,7 @@ extend IRBuilder2 {
                 let operandType = operand.GetType().getOrThrow()
                 let storageType = if (let Some(refType) <- (operandType as RefType)) { refType.GetBaseType() }
                     else { operandType }
-                let elementType = CGType.GetOrCreate(cgMod, storageType).GetLLVMType()
+                let elementType = cgMod.GetArenaCGType(storageType).GetLLVMType()
                 let managedPointerType = unsafe { LLVMPointerType(elementType, 1u32) }
                 if (chirExpression.Kind() == ExprKind.STORE_ELEMENT_REF &&
                     chirExpression.Operand(1) == operand) {

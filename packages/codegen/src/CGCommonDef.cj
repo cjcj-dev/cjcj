@@ -196,7 +196,7 @@ private let TYPEINFO_TYPE_NAME = unsafe { LibC.mallocCString("TypeInfo") }
 private let TYPETEMPLATE_TYPE_NAME = unsafe { LibC.mallocCString("TypeTemplate") }
 private let EXTENSIONDEF_TYPE_NAME = unsafe { LibC.mallocCString("ExtensionDef") }
 
-extend CGType {
+extend ArenaCGType {
     public static func GetOrCreateTypeInfoType(context: LLVMContextHandle): LLVMTypeRef {
         if (!context.typeInfoType.isNull()) {
             return context.typeInfoType
@@ -215,8 +215,8 @@ extend CGType {
         let i8PtrTy = unsafe { LLVMPointerType(i8Ty, 0u32) }
         let i32PtrTy = unsafe { LLVMPointerType(i32Ty, 0u32) }
         let typeInfoPtrTy = unsafe { LLVMPointerType(result, 0u32) }
-        let extensionDefPtrPtrTy = unsafe { LLVMPointerType(CGType.GetOrCreateExtensionDefPtrType(context), 0u32) }
-        let bitMapPtrTy = unsafe { LLVMPointerType(CGType.GetBitMapType(context), 0u32) }
+        let extensionDefPtrPtrTy = unsafe { LLVMPointerType(ArenaCGType.GetOrCreateExtensionDefPtrType(context), 0u32) }
+        let bitMapPtrTy = unsafe { LLVMPointerType(ArenaCGType.GetBitMapType(context), 0u32) }
         let body = ArrayList<LLVMTypeRef>(Array<LLVMTypeRef>(TypeInfoLayout.FieldCount, { _: Int64 => LLVMNullType() }))
         body[TypeInfoLayout.typeInfoNameIndex] = i8PtrTy
         body[TypeInfoLayout.typeIndex] = i8Ty
@@ -241,7 +241,7 @@ extend CGType {
     }
 
     public static func GetOrCreateTypeInfoPtrType(context: LLVMContextHandle): LLVMTypeRef {
-        return unsafe { LLVMPointerType(CGType.GetOrCreateTypeInfoType(context), 0u32) }
+        return unsafe { LLVMPointerType(ArenaCGType.GetOrCreateTypeInfoType(context), 0u32) }
     }
 
     public static func GetClassTTExtTypeVer1(context: LLVMContextHandle): LLVMTypeRef {
@@ -279,7 +279,7 @@ extend CGType {
         let i8Ty = unsafe { LLVMInt8TypeInContext(context.raw) }
         let i16Ty = unsafe { LLVMInt16TypeInContext(context.raw) }
         let i8PtrTy = unsafe { LLVMPointerType(i8Ty, 0u32) }
-        let extensionDefPtrPtrTy = unsafe { LLVMPointerType(CGType.GetOrCreateExtensionDefPtrType(context), 0u32) }
+        let extensionDefPtrPtrTy = unsafe { LLVMPointerType(ArenaCGType.GetOrCreateExtensionDefPtrType(context), 0u32) }
         let body = ArrayList<LLVMTypeRef>()
         body.add(i8PtrTy)
         body.add(i8Ty)
@@ -326,6 +326,6 @@ extend CGType {
     }
 
     public static func GetOrCreateExtensionDefPtrType(context: LLVMContextHandle): LLVMTypeRef {
-        return unsafe { LLVMPointerType(CGType.GetOrCreateExtensionDefType(context), 0u32) }
+        return unsafe { LLVMPointerType(ArenaCGType.GetOrCreateExtensionDefType(context), 0u32) }
     }
 }

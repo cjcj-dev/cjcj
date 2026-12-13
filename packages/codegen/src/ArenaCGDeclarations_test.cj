@@ -258,7 +258,7 @@ class ArenaCGDeclarationsTest {
             let (_, synced) = SyncedModule(f.pkg)
             try {
                 let old = synced.GetCGContext().GetCGPkgContext().arenaSymbols
-                let _ = CGType.GetOrCreate(synced, old.TypeAt(root)).GetOrCreateTypeInfo()
+                let _ = synced.GetArenaCGType(old.TypeAt(root)).GetTypeInfo()
                 synced.GenTypeInfo()
                 CompareGlobals(mod, synced.GetLLVMModule().getOrThrow())
             } finally { synced.Clear() }
@@ -511,9 +511,9 @@ class ArenaCGDeclarationsTest {
             let (_, module) = SyncedModule(f.pkg)
             try {
                 let old = module.GetCGContext().GetCGPkgContext().arenaSymbols
-                let expected = CGType.GetOrCreate(module, old.TypeAt(record))
+                let expected = module.GetArenaCGType(old.TypeAt(record))
                 @Expect(Print(body.layoutType), Print(expected.GetLayoutType()))
-                @Expect(Print(callback.valueType), Print(CGType.GetOrCreate(module, old.TypeAt(fnTy)).GetLLVMType()))
+                @Expect(Print(callback.valueType), Print(module.GetArenaCGType(old.TypeAt(fnTy)).GetLLVMType()))
             } finally { module.Clear() }
         }
     }
@@ -704,7 +704,7 @@ class ArenaCGDeclarationsTest {
             @Expect(HasAttributeAtIndex(fn, 1u32, "noalias"))
             let storage = GetTypeAttributeValueAtIndex(fn, 1u32, "sret")
             if (fixedSize) {
-                @Expect(storage.getOrThrow().toUIntNative(), CGType.GetOrCreate(module, result).GetLLVMType().toUIntNative())
+                @Expect(storage.getOrThrow().toUIntNative(), module.GetArenaCGType(result).GetLLVMType().toUIntNative())
             } else if (arch == ArchType.X86_64) {
                 @Expect(Print(storage.getOrThrow()), "i8")
             } else {
@@ -766,7 +766,7 @@ class ArenaCGDeclarationsTest {
     }
 
     private func ExtensionTable(mod: LLVMModuleHandle, ctx: LLVMContextHandle): LLVMValueRef {
-        let element = CGType.GetOrCreateExtensionDefPtrType(ctx)
+        let element = ArenaCGType.GetOrCreateExtensionDefPtrType(ctx)
         return GetOrInsertLLVMGlobal(mod, "NonExternalExtensionDefs", unsafe { LLVMArrayType(element, 3) })
     }
 
@@ -985,7 +985,7 @@ class ArenaCGDeclarationsTest {
                 module.RegisterExtensionDefInterfaces(old.TypeAt(concrete), candidates)
                 var infoIndex = 0
                 for (i in 0..ids.size) {
-                    let expected = CGType.GetOrCreate(module, old.TypeAt(ids[i]))
+                    let expected = module.GetArenaCGType(old.TypeAt(ids[i]))
                     RetainLayout(module.GetLLVMModule().getOrThrow(), ids[i], expected.GetLayoutType())
                     @Expect(Print(actual[i].valueType), Print(expected.GetLLVMType()))
                     @Expect(actual[i].layoutType.isNull(), expected.GetLayoutType().isNull())
@@ -998,13 +998,13 @@ class ArenaCGDeclarationsTest {
                     @Expect(actual[i].knownSize, expected.GetSize())
                     @Expect(actual[i].knownAlignment, expected.GetAlign())
                     if (ids[i] != nodeRef) {
-                        let ti = expected.GetOrCreateTypeInfo()
+                        let ti = expected.GetTypeInfo()
                         @Expect(LLVMCStringToString(unsafe { LLVMGetValueName(infos[infoIndex]) }), LLVMCStringToString(unsafe { LLVMGetValueName(ti) }))
                         infoIndex++
                     }
                 }
                 module.GenTypeInfo()
-                let syncedNode = CGType.GetOrCreate(module, old.TypeAt(leafTy)).GetOrCreateTypeInfo()
+                let syncedNode = module.GetArenaCGType(old.TypeAt(leafTy)).GetTypeInfo()
                 @Expect(ValueText(unsafe { LLVMGetOperand(LLVMGetInitializer(syncedNode), UInt32(TypeInfoLayout.gctibIndex)) }), gctib)
                 let fn = module.GetOrInsertCGFunction(cold.TryGetGlobalFunc("@apply").getOrThrow()).GetRawFunction()
                 @Expect(ValueText(applied), ValueText(fn))
@@ -1051,7 +1051,7 @@ class ArenaCGDeclarationsTest {
                 @Expect(module.GetCGContext().IsGeneratedStructType(STRUCT_TYPE_PREFIX + "decls:Inner"), true)
                 for ((name, layout) in [("_Outer", actual), ("_Inner", innerLayout)]) {
                     let decl = cold.TryGetStructDef(name).getOrThrow()
-                    let expected = CGType.GetOrCreate(module, decl.GetType().getOrThrow())
+                    let expected = module.GetArenaCGType(decl.GetType().getOrThrow())
                     @Expect(Print(layout.valueType), Print(expected.GetLLVMType()))
                     @Expect(Print(layout.layoutType), Print(expected.GetLayoutType()))
                     @Expect(layout.size, expected.GetSize().getOrThrow())
@@ -1090,11 +1090,18 @@ class ArenaCGDeclarationsTest {
             for (id in samples) { let _ = emitter.GetTypeInfo(id) }
             let (cold, module) = SyncedModule(f.pkg)
             try {
+                let maybeInt = module.ResolveType(samples[2])
+                @Expect(maybeInt.IsOptionLikeNonRef())
+                @Expect(maybeInt.GetAssociatedPayloadIndex(), 0u32)
+                @Expect(maybeInt.GetContainedTypeAt(1).id, word)
+                let maybeRef = module.ResolveType(samples[3])
+                @Expect(maybeRef.IsOptionLikeRef() && maybeRef.IsAntiOptionLike())
+                @Expect(maybeRef.GetPointeeCGType().getOrThrow().id, refTy)
                 for (i in 0..samples.size) {
                     let def = view.DefinitionOf(samples[i])
                     let restored = cold.TryGetEnumDef(view.Name(def.name)).getOrThrow()
-                    let expected = CGType.GetOrCreate(module, restored.GetType().getOrThrow())
-                    let _ = expected.GetOrCreateTypeInfo()
+                    let expected = module.GetArenaCGType(restored.GetType().getOrThrow())
+                    let _ = expected.GetTypeInfo()
                     @Expect(Print(layouts[i].valueType), Print(expected.GetLLVMType()))
                     @Expect(Print(layouts[i].layoutType), Print(expected.GetLayoutType()))
                     @Expect(layouts[i].size, expected.GetSize().getOrThrow())
@@ -1267,9 +1274,9 @@ class ArenaCGDeclarationsTest {
             try {
                 let old = module.GetCGContext().GetCGPkgContext().arenaSymbols
                 for (i in 0..ids.size) {
-                    let expected = CGType.GetOrCreate(module, old.TypeAt(ids[i]))
+                    let expected = module.GetArenaCGType(old.TypeAt(ids[i]))
                     @Expect(Print(pure[i].layoutType), Print(expected.GetLayoutType()))
-                    @Expect(names[i], LLVMCStringToString(unsafe { LLVMGetValueName(expected.GetOrCreateTypeInfo()) }).getOrThrow())
+                    @Expect(names[i], LLVMCStringToString(unsafe { LLVMGetValueName(expected.GetTypeInfo()) }).getOrThrow())
                 }
                 module.GenTypeInfo()
                 CompareGlobals(mod, module.GetLLVMModule().getOrThrow())
@@ -1333,7 +1340,7 @@ class ArenaCGDeclarationsTest {
             try {
                 let info = native.GetArenaLLVMDeclarations().GetTypeInfo(ty)
                 let instanceTy = cold.TryGetClassDef("_Instance").getOrThrow().GetType().getOrThrow()
-                let expected = CGType.GetOrCreate(module, instanceTy).GetOrCreateTypeInfo()
+                let expected = module.GetArenaCGType(instanceTy).GetTypeInfo()
                 module.GenTypeInfo()
                 let ext = "ext_" + LLVMCStringToString(unsafe { LLVMGetValueName(info) }).getOrThrow()
                 try (symbol = unsafe { LibC.mallocCString(ext) }.asResource()) {
@@ -1379,8 +1386,8 @@ class ArenaCGDeclarationsTest {
                     let restored = cold.TryGetClassDef(def.GetIdentifier()).getOrThrow()
                     @Expect(arena.IsAutoEnvClass(id), restored.Get<IsAutoEnvClass, Bool>())
                     @Expect(arena.DefinitionLinkTypeInfo(id), restored.Get<LinkTypeInfo, BasicLinkage>())
-                    let expected = CGType.GetOrCreate(module, restored.GetType().getOrThrow())
-                    let expectedInfo = expected.GetOrCreateTypeInfo()
+                    let expected = module.GetArenaCGType(restored.GetType().getOrThrow())
+                    let expectedInfo = expected.GetTypeInfo()
                     module.GenTypeInfo()
                     @Expect(LLVMCStringToString(unsafe { LLVMGetValueName(info) }), LLVMCStringToString(unsafe { LLVMGetValueName(expectedInfo) }))
                     CompareGlobals(mod, module.GetLLVMModule().getOrThrow())
@@ -1462,8 +1469,8 @@ class ArenaCGDeclarationsTest {
             let tCtx = TestCodeGenContext(CHIRData(builder.context, tPkg), targetOpts, false, DiagnosticEngine())
             let tMod = CGModule(SubCHIRPackage(1), tCtx)
             try {
-                let intNativeCG = CGType.GetOrCreate(tMod, builder.context.GetIntNativeTy())
-                let uintNativeCG = CGType.GetOrCreate(tMod, builder.context.GetUIntNativeTy())
+                let intNativeCG = tMod.GetArenaCGType(builder.context.GetIntNativeTy())
+                let uintNativeCG = tMod.GetArenaCGType(builder.context.GetUIntNativeTy())
                 @Expect(intNativeCG.GetSize(), Some(expectedPtrSize))
                 @Expect(intNativeCG.GetAlign(), Some(expectedPtrSize))
                 @Expect(uintNativeCG.GetSize(), Some(expectedPtrSize))
@@ -1471,7 +1478,7 @@ class ArenaCGDeclarationsTest {
 
                 let irBuilder = IRBuilder2(tMod)
                 try {
-                    let refCG = CGType.GetOrCreate(tMod, refTy)
+                    let refCG = tMod.GetArenaCGType(refTy)
                     let sizeVal = irBuilder.GetSize32(refTy, refCG)
                     @Expect(unsafe { LLVMConstIntGetZExtValue(sizeVal) }, UInt64(expectedPtrSize))
 

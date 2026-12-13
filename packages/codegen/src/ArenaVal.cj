@@ -17,7 +17,8 @@ public struct ArenaVal <: Equatable<ArenaVal> {
     func IsParameter(): Bool { Tag() == ARENA_PARAMETER }
     func IsLocalVar(): Bool { Tag() == ARENA_LOCAL }
     func IsRetValue(): Bool { IsLocalVar() && state.reader.ReadValue(id).meta == 1 }
-    func GetType(): Option<Type> { state.symbols.OptionalType(state.reader.ReadValue(id).typeId) }
+    func TypeId(): ChirTypeId { state.reader.ReadValue(id).typeId }
+    func GetType(): Option<Type> { state.symbols.OptionalType(TypeId()) }
     func DefExpr(): Option<ArenaExpr> {
         let expr = state.reader.ReadValue(id).defExpr
         if (expr == ARENA_INVALID_ID) { return None }

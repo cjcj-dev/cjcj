@@ -73,8 +73,6 @@ public class CGContext {
     private let subCHIRPackage: SubCHIRPackage
     private let cgPkgContext: CGPkgContext
     private let llvmContext: LLVMContextHandle
-    private let defaultChirType2CGTypeMap: HashMap<Type, CGType> = HashMap<Type, CGType>()
-    private let addressSpaceTypes = HashMap<UInt32, HashMap<Type, CGType>>()
     private let valueAndBasePtrMap: HashMap<UIntNative, LLVMValueRef> = HashMap<UIntNative, LLVMValueRef>()
     private let provenHeapSlotAddrs: HashSet<UIntNative> = HashSet<UIntNative>()
     private let isTypeContainsRefCache: HashMap<UIntNative, Bool> = HashMap<UIntNative, Bool>()
@@ -121,8 +119,6 @@ public class CGContext {
     }
 
     public func Clear(): Unit {
-        defaultChirType2CGTypeMap.clear()
-        addressSpaceTypes.clear()
         valueAndBasePtrMap.clear()
         provenHeapSlotAddrs.clear()
         isTypeContainsRefCache.clear()
@@ -343,7 +339,7 @@ public class CGContext {
 
     func GetOrCreateCjStringBacking(moduleHandle: LLVMModuleHandle): LLVMValueRef {
         if (!cjStringBacking.isNull()) { return cjStringBacking }
-        let refType = CGType.GetRefType(llvmContext)
+        let refType = ArenaCGType.GetRefType(llvmContext)
         try (name = unsafe { LibC.mallocCString(".cjstring.backing") }.asResource()) {
             unsafe {
                 cjStringBacking = LLVMAddGlobal(moduleHandle.raw, refType, name.value)
@@ -515,7 +511,7 @@ public class CGContext {
     public static func GetTINameArrayForUpperBounds(upperBounds: ArrayList<Type>): ArrayList<String> {
         let result = ArrayList<String>()
         for (upperBound in upperBounds) {
-            result.add(CGType.GetNameOfTypeInfoGV(DeRef(upperBound)))
+            result.add(ArenaCGType.GetNameOfTypeInfoGV(DeRef(upperBound)))
         }
         return result
     }
@@ -610,41 +606,6 @@ public class CGContext {
         return llvmTypeAlignments.get(llvmType.toUIntNative())
     }
 
-    private func NormalizeCGType(ty: Type): Type {
-        if (let Some(classTy) <- (ty as ClassType) && IsAutoEnvInstBaseType(ty)) {
-            let base = classTy.GetSuperClassTy(builder: Some(GetCHIRBuilder())).getOrThrow()
-            CJC_ASSERT(IsAutoEnvBaseType(base) && !base.GetTypeArgs().isEmpty())
-            return base
-        }
-        return ty
-    }
-
-    public func GetOrCreateDefaultCGType(cgMod: CGModule, chirTy: Type): CGType {
-        let normalizedTy = NormalizeCGType(chirTy)
-        if (let Some(cached) <- defaultChirType2CGTypeMap.get(normalizedTy)) {
-            if (!cached.HasIncompleteCFuncType()) {
-                return cached
-            }
-        }
-        let created = CGTypeMgr.GetConcreteCGTypeFor(cgMod, normalizedTy)
-        defaultChirType2CGTypeMap[normalizedTy] = created
-        created.Complete()
-        return created
-    }
-
-    public func GetOrCreateCGType(cgMod: CGModule, chirTy: Type, extraInfo: TypeExtraInfo): CGType {
-        if (extraInfo.addrspace == 0) { return GetOrCreateDefaultCGType(cgMod, chirTy) }
-        let normalizedTy = NormalizeCGType(chirTy)
-        if (!addressSpaceTypes.contains(extraInfo.addrspace)) {
-            addressSpaceTypes[extraInfo.addrspace] = HashMap<Type, CGType>()
-        }
-        let cache = addressSpaceTypes[extraInfo.addrspace]
-        if (let Some(cached) <- cache.get(normalizedTy) && !cached.HasIncompleteCFuncType()) { return cached }
-        let created = CGTypeMgr.GetConcreteCGTypeFor(cgMod, normalizedTy, extraInfo: extraInfo)
-        cache[normalizedTy] = created
-        created.Complete()
-        return created
-    }
 }
 
 func GenericTypeUniqueName(registry: HashMap<String, ArrayList<ArrayList<String>>>, genericTypeName: String,

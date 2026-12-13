@@ -38,8 +38,8 @@ class BackportCodeGen1129Test {
             let modal = ModalInfo(CHIRMode.MAYBE)
             let source = FloatType(TypeKind.TYPE_FLOAT64, modal: modal)
             let target = IntType(TypeKind.TYPE_INT64, modal: modal)
-            let sourceType = CGType.GetOrCreate(module, source).GetLLVMType()
-            let targetType = CGType.GetOrCreate(module, target).GetLLVMType()
+            let sourceType = module.GetArenaCGType(source).GetLLVMType()
+            let targetType = module.GetArenaCGType(target).GetLLVMType()
             let fn = module.GetOrInsertFunction("checked_cast", OneParamFunction(targetType, sourceType))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             var emissionError = ""
@@ -150,7 +150,7 @@ class BackportCodeGen1129Test {
         let builder = CHIRBuilder(context)
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
-            let ti = CGType.GetOrCreateTypeInfoPtrType(module.GetLLVMContext())
+            let ti = ArenaCGType.GetOrCreateTypeInfoPtrType(module.GetLLVMContext())
             let slotTy = unsafe { LLVMPointerType(ti, 0u32) }
             let predicate = module.GetOrInsertFunction("predicate", OneParamFunction(ti, slotTy))
             let slot = unsafe { LLVMGetParam(predicate, 0u32) }
@@ -186,7 +186,7 @@ class BackportCodeGen1129Test {
     func runtimeHeaderLoadPreservesTheExistingAS1Slot(): Unit {
         let module = NewModule(CHIRBuilder(CHIRContext()))
         try (ir = IRBuilder2(module)) {
-            let ti = CGType.GetOrCreateTypeInfoPtrType(module.GetLLVMContext())
+            let ti = ArenaCGType.GetOrCreateTypeInfoPtrType(module.GetLLVMContext())
             let receiver = unsafe { LLVMPointerType(ti, 1u32) }
             let method = module.GetOrInsertFunction("read_header", OneParamFunction(ti, receiver))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(method, "entry"))

@@ -97,8 +97,8 @@ private func TryEmitRuneAppend(ir: IRBuilder2, rune: ArenaVal, append: ArenaExpr
 
 private func TryEmitRuneParse(ir: IRBuilder2, rune: ArenaVal, parse: ArenaExpr): Option<(ArenaExpr, LLVMValueRef)> {
     let mod = ir.GetCGModule()
-    let result = (CGType.GetOrCreate(mod, parse.ResultType() ?? return None) as CGEnumType) ?? return None
-    if (result.GetCGEnumTypeKind() != CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF ||
+    let result = mod.GetArenaCGType(parse.ResultType() ?? return None)
+    if (result.GetEnumKind() != CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF ||
         result.GetSize().isNone() || result.IsAntiOptionLike()) { return None }
     let payload = result.GetAssociatedValueTypeOfOptionLike() ?? return None
     if (!payload.IsInteger()) { return None }
@@ -109,6 +109,6 @@ private func TryEmitRuneParse(ir: IRBuilder2, rune: ArenaVal, parse: ArenaExpr):
     let scalar = mod.GetMappedCGValue(rune).GetRawValue()
     let digit = ir.CreateBinary(ExprKind.SUB, scalar, ir.GetInt32(48))
     let none = ir.CreateICmp(LLVMIntPredicate.UGT, digit, ir.GetInt32(9), name: "digit.invalid")
-    let number = ir.CreateZExtOrTrunc(digit, CGType.GetOrCreate(mod, payload).GetLLVMType())
+    let number = ir.CreateZExtOrTrunc(digit, mod.GetArenaCGType(payload).GetLLVMType())
     return Some((parse, EmitIntegerOption(ir, result, none, number)))
 }

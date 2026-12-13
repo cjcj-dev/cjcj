@@ -324,7 +324,7 @@ extend IRBuilder2 {
             }
         }
         if (elementKind == BUILDER_LLVM_POINTER_TYPE_KIND &&
-            elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
+            elementType.toUIntNative() == ArenaCGType.GetRefType(GetLLVMContext()).toUIntNative()) {
             return CreateReferenceLoad(elementType, addr, name)
         }
         return BuildPlainLoad(elementType, addr, name)
@@ -340,7 +340,7 @@ extend IRBuilder2 {
             return tempVal
         }
         let loaded = BuildPlainLoad(elementType, addr, name)
-        if (elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
+        if (elementType.toUIntNative() == ArenaCGType.GetRefType(GetLLVMContext()).toUIntNative()) {
             TrackBasePtr(loaded, loaded)
         }
         return loaded
@@ -417,7 +417,7 @@ extend IRBuilder2 {
             GetPointerAddressSpace(source) != Some(1u32)) {
             return false
         }
-        let refTy = CGType.GetRefType(GetLLVMContext())
+        let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let indexTy = match (LLVMCStringToString(unsafe { LLVMGetStructName(layout) }) ?? "") {
             case "record.std.core:Array<T>" => unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
             case "record.std.core:String" => unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }
@@ -465,7 +465,7 @@ extend IRBuilder2 {
                 let refVal = if (IsPlainLocalReferenceAddress(addr)) {
                     // The runtime generic-kind branch changes the value
                     // type, not the ownership of the argument/local slot.
-                    let refType = CGType.GetRefType(GetLLVMContext())
+                    let refType = ArenaCGType.GetRefType(GetLLVMContext())
                     let slotType = unsafe { LLVMPointerType(refType, GetPointerAddressSpace(addr) ?? 0u32) }
                     let loaded = BuildPlainLoad(refType, CreateBitCast(addr, slotType), "generic.plain.root")
                     TrackBasePtr(loaded, loaded)
@@ -499,7 +499,7 @@ extend IRBuilder2 {
                     ArrayList<LLVMBasicBlockRef>([blocks[0], blocks[1]]))
                 return Some(phi)
             }
-        } else if (CGType.GetOrCreate(cgMod, elemCHIRType).GetSize().isNone()) {
+        } else if (cgMod.GetArenaCGType(elemCHIRType).GetSize().isNone()) {
             let typeInfoOfElement = CreateTypeInfo(elemCHIRType)
             let typeInfoSize = GetSizeFromTypeInfo(typeInfoOfElement)
             let valueVal = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>(

@@ -191,7 +191,7 @@ class ArenaCGCFunctionType {
         }
     }
 
-    func ProcessParam(index: Int64, ty: CGType, arg: LLVMFuncArgIt, builder: IRBuilder2): LLVMValueRef {
+    func ProcessParam(index: Int64, ty: ArenaCGType, arg: LLVMFuncArgIt, builder: IRBuilder2): LLVMValueRef {
         match (processKinds[index]) {
             case ProcessKind.VARRAY => return ScalarAddress(arg.GetValue(), ty.GetLLVMType(), builder)
             case ProcessKind.DIRECT(_, size) =>
@@ -226,7 +226,7 @@ class ArenaCGCFunctionType {
                     let value = LoadCoercion(raw, arg.GetRawValue(), size, builder)
                     // Wasm scalar extension applies only to declared scalars.
                     let ty = if (target.wasm) {
-                        CGType.GetOrCreate(module, arg.GetCGType().getOrThrow().GetOriginal().StripAllRefs())
+                        arg.GetCGType().getOrThrow().StripRefs()
                     } else { GetCGType(module, raw) }
                     args[idx] = module.CreateGhostCFuncArgValue(value, ty)
                 case ProcessKind.INDIRECT(size) =>
@@ -470,30 +470,30 @@ func IsZeroSizedTypeInC(module: CGModule, id: ChirTypeId): Bool {
     return layout.knownSize == Some(0i64)
 }
 
-private func GetCGType(cgMod: CGModule, llvmTy: LLVMTypeRef): CGType {
+private func GetCGType(cgMod: CGModule, llvmTy: LLVMTypeRef): ArenaCGType {
     let chirContext = cgMod.GetCGContext().GetCHIRBuilder().context
     if (isIntegerTy(llvmTy, 1u32)) {
-        return CGType.GetOrCreate(cgMod, chirContext.GetBoolTy())
+        return cgMod.GetArenaCGType(chirContext.GetBoolTy())
     }
     if (isIntegerTy(llvmTy, 8u32)) {
-        return CGType.GetOrCreate(cgMod, chirContext.GetInt8Ty())
+        return cgMod.GetArenaCGType(chirContext.GetInt8Ty())
     }
     if (isIntegerTy(llvmTy, 16u32)) {
-        return CGType.GetOrCreate(cgMod, chirContext.GetInt16Ty())
+        return cgMod.GetArenaCGType(chirContext.GetInt16Ty())
     }
     if (isIntegerTy(llvmTy, 32u32)) {
-        return CGType.GetOrCreate(cgMod, chirContext.GetInt32Ty())
+        return cgMod.GetArenaCGType(chirContext.GetInt32Ty())
     }
     if (isIntegerTy(llvmTy, 64u32)) {
-        return CGType.GetOrCreate(cgMod, chirContext.GetInt64Ty())
+        return cgMod.GetArenaCGType(chirContext.GetInt64Ty())
     }
     if (isFloatTy(llvmTy)) {
-        return CGType.GetOrCreate(cgMod, chirContext.GetFloat32Ty())
+        return cgMod.GetArenaCGType(chirContext.GetFloat32Ty())
     }
     if (isDoubleTy(llvmTy)) {
-        return CGType.GetOrCreate(cgMod, chirContext.GetFloat64Ty())
+        return cgMod.GetArenaCGType(chirContext.GetFloat64Ty())
     }
-    return CGType.GetOrCreate(cgMod, chirContext.GetInt8Ty())
+    return cgMod.GetArenaCGType(chirContext.GetInt8Ty())
 }
 
 private func isIntegerTy(llvmType: LLVMTypeRef): Bool {

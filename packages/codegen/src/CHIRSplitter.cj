@@ -902,7 +902,7 @@ public class CHIRSplitter {
                     continue
                 }
                 if (let Some(customTy) <- customDef.GetType()) {
-                    let typeTemplateName = CGType.GetNameOfTypeTemplateGV(customTy)
+                    let typeTemplateName = ArenaCGType.GetNameOfTypeTemplateGV(customTy)
                     if (!seen.contains(typeTemplateName)) {
                         seen.add(typeTemplateName)
                         subPackage.AddOwnedTypeTemplateName(typeTemplateName)

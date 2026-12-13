@@ -14,7 +14,7 @@ private func GetCodeGenTypeName(llvmType: LLVMTypeRef): String {
     return ""
 }
 
-internal func GetTypeName(cgType: CGType): String {
+internal func GetTypeName(cgType: ArenaCGType): String {
     let llvmType = cgType.GetLLVMType()
     var name = ""
     let llvmKind = if (llvmType.isNull()) { -1i32 } else { unsafe { LLVMGetTypeKind(llvmType) } }
@@ -22,7 +22,7 @@ internal func GetTypeName(cgType: CGType): String {
         name = GetCodeGenTypeName(llvmType)
     } else {
         name = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(llvmType) })
-        if (llvmKind == 12 && !cgType.IsCGFunction()) {
+        if (llvmKind == 12 && cgType.kind != TypeKind.TYPE_FUNC) {
             let baseType = cgType.GetPointeeCGType().getOrThrow().GetLLVMType()
             if (unsafe { LLVMGetTypeKind(baseType) } == 10) {
                 name = GetCodeGenTypeName(baseType)
@@ -120,7 +120,7 @@ private func CreateFastPowerCallForFloat64PowerFloat64(irBuilder: IRBuilder2, le
     let paramTypes = ArrayList<LLVMTypeRef>()
     paramTypes.add(float64Type)
     paramTypes.add(float64Type)
-    let functionType = CGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), float64Type, paramTypes)
+    let functionType = ArenaCGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), float64Type, paramTypes)
     let function = irBuilder.GetCGModule().GetOrInsertFunction("CJ_CORE_CPow", functionType)
     let args = ArrayList<LLVMValueRef>()
     args.add(leftVal.GetRawValue())
@@ -134,7 +134,7 @@ private func CreateFastPowerCallForFloat64PowerInt64(irBuilder: IRBuilder2, left
     let paramTypes = ArrayList<LLVMTypeRef>()
     paramTypes.add(leftLLVMType)
     paramTypes.add(rightVal.GetLLVMType())
-    let functionType = CGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), leftLLVMType, paramTypes)
+    let functionType = ArenaCGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), leftLLVMType, paramTypes)
     let function = irBuilder.GetCGModule().GetOrInsertFunction("CJ_CORE_FastPowerDoubleInt64", functionType)
     let args = ArrayList<LLVMValueRef>()
     args.add(leftVal.GetRawValue())
@@ -154,7 +154,7 @@ private func CreateFastPowerCallForInt64PowerUInt64(irBuilder: IRBuilder2, leftV
     let params = ArrayList<LLVMTypeRef>()
     params.add(lType)
     params.add(rType)
-    let functionType = CGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), lType, params)
+    let functionType = ArenaCGType.GetCodeGenFunctionType(irBuilder.GetLLVMContext(), lType, params)
     let cgMod = irBuilder.GetCGModule()
     let moduleHandle = cgMod.GetLLVMModule().getOrThrow()
     var function = LLVMNullValue()
@@ -204,11 +204,11 @@ private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
         // target type is bigger than source type.
         if (TypeKindIndex(targetTyKind) > TypeKindIndex(srcTyKind)) {
             return irBuilder.CreateSExt(srcValue,
-                CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy).GetLLVMType())
+                irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType())
         }
         // target type is smaller than source type.
         return irBuilder.CreateTrunc(srcValue,
-            CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy).GetLLVMType())
+            irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType())
     }
 
     // convert unsigned integer to signed integer.
@@ -219,11 +219,11 @@ private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
         // Target type is bigger than source type.
         if (TypeKindIndex(targetTyKind) > TypeKindIndex(INTEGER_CONVERT_MAP.get(srcTyKind).getOrThrow())) {
             return irBuilder.CreateZExt(srcValue,
-                CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy).GetLLVMType())
+                irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType())
         }
         // target type is smaller than source type.
         return irBuilder.CreateTrunc(srcValue,
-            CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy).GetLLVMType())
+            irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType())
     }
 
     // convert signed integer to unsigned integer.
@@ -234,22 +234,22 @@ private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
         // target type is bigger than source type.
         if (TypeKindIndex(INTEGER_CONVERT_MAP.get(targetTyKind).getOrThrow()) > TypeKindIndex(srcTyKind)) {
             return irBuilder.CreateZExt(srcValue,
-                CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy).GetLLVMType())
+                irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType())
         }
         // target type is smaller than source type.
         return irBuilder.CreateTrunc(srcValue,
-            CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy).GetLLVMType())
+            irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType())
     }
 
     // convert unsigned integer to unsigned integer.
     // target type is bigger than source type.
     if (TypeKindIndex(targetTyKind) > TypeKindIndex(srcTyKind)) {
         return irBuilder.CreateZExt(srcValue,
-            CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy).GetLLVMType())
+            irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType())
     }
     // target type is smaller than source type.
     return irBuilder.CreateTrunc(srcValue,
-        CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy).GetLLVMType())
+        irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType())
 }
 
 private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lValue: CGValue,
@@ -257,7 +257,7 @@ private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lVa
     let cgMod = irBuilder.GetCGModule()
     let rightTy = binOp.Operand(1).GetType().getOrThrow()
     // cond: if right value of the right operand is negative
-    let zero = unsafe { LLVMConstInt(CGType.GetOrCreate(cgMod, rightTy).GetLLVMType(), 0u64, 0) }
+    let zero = unsafe { LLVMConstInt(cgMod.GetArenaCGType(rightTy).GetLLVMType(), 0u64, 0) }
     let cmpResult = irBuilder.CreateICmp(LLVMIntPredicate.SLT, rValue.GetRawValue(), zero,
         name: "if.cond.rightValue.negative")
 

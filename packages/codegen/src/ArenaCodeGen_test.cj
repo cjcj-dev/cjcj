@@ -846,10 +846,10 @@ public class ArenaCodeGenTest {
         try {
             try (args = LibC.malloc<LLVMTypeRef>(count: 2).asResource()) {
                 let llvm = mod.GetLLVMContext()
-                let ref = CGType.GetRefType(llvm)
+                let ref = ArenaCGType.GetRefType(llvm)
                 let ctor = unsafe {
                     args.value.write(ref)
-                    (args.value + 1).write(CGType.GetOrCreateTypeInfoPtrType(llvm))
+                    (args.value + 1).write(ArenaCGType.GetOrCreateTypeInfoPtrType(llvm))
                     LLVMFunctionType(ref, args.value, 2u32, 0)
                 }
                 let _ = mod.GetOrInsertFunction(name, ctor)

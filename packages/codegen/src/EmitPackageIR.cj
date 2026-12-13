@@ -738,7 +738,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
             argsVal[thisParamOffset] = thisParamWithTI
 
             let payloadPtr = irBuilder.GetPayloadFromObject(thisParamWithTI)
-            let thisCGType = CGType.GetOrCreate(cgMod, thisCHIRType)
+            let thisCGType = cgMod.GetArenaCGType(thisCHIRType)
             let thisLLVMType = thisCGType.GetLLVMType()
             if (receiverType.HasHeaderedValueReceiver()) {
                 // Already a fresh headered value; the wrapper makes its own
@@ -848,12 +848,12 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
 private func EmitTIOrTTForCustomDefs(cgMod: CGModule): Unit {
     for (def in cgMod.GetCGContext().GetSubCHIRPackage().chirCustomDefs) {
         if (!def.IsExtend()) {
-            let cgType = CGType.GetOrCreate(cgMod, def.GetType().getOrThrow())
+            let cgType = cgMod.GetArenaCGType(def.GetType().getOrThrow())
             if (cgType.IsConcrete()) {
-                cgType.GetOrCreateTypeInfo()
+                cgType.GetTypeInfo()
             }
             if (def.IsGenericDef()) {
-                cgType.GetOrCreateTypeTemplate()
+                cgType.GetTypeTemplate()
             }
         }
         if (def.TestAttr(Attribute.IMPORTED) || def.TestAttr(Attribute.NON_RECOMPILE)) {
@@ -861,7 +861,7 @@ private func EmitTIOrTTForCustomDefs(cgMod: CGModule): Unit {
         }
         if (def.GetCustomKind() == CustomDefKind.TYPE_ENUM) {
             let enumTy = StaticCast<EnumType>(def.GetType().getOrThrow())
-            let cgEnumType = StaticCast<CGEnumType>(CGType.GetOrCreate(cgMod, enumTy))
+            let cgEnumType = cgMod.GetArenaCGType(enumTy)
             if ((!cgEnumType.IsTrivial() && !cgEnumType.IsZeroSizeEnum()) ||
                 (!cgMod.GetCGContext().GetCompileOptions().disableReflection &&
                     cgMod.GetCGContext().GetCompileOptions().target.env != EnvironmentType.OHOS)) {
@@ -1124,7 +1124,7 @@ private func CreateCJEntryTryScope(cgMod: CGModule, irBuilder: IRBuilder2, userM
         let getCommandLineArgsFuncCHIRNode = (cgMod.GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(
             "_CNat18getCommandLineArgsHv").getOrThrow() as Function).getOrThrow()
         let getCommandLineArgsFuncReturnType = getCommandLineArgsFuncCHIRNode.GetFuncType().getOrThrow().GetReturnType()
-        let retCGType = CGType.GetOrCreate(cgMod, getCommandLineArgsFuncReturnType)
+        let retCGType = cgMod.GetArenaCGType(getCommandLineArgsFuncReturnType)
         let commandLineArgs = irBuilder.CreateEntryAlloca(retCGType.GetLLVMType())
         let _ = irBuilder.CreateCJMemSetStructWith0(commandLineArgs)
         let commandLineArgsCallArgs = ArrayList<LLVMValueRef>()
@@ -1139,7 +1139,7 @@ private func CreateCJEntryTryScope(cgMod: CGModule, irBuilder: IRBuilder2, userM
 }
 
 private func CreateUnwindBlockForTryCatchWrapper(cgMod: CGModule, irBuilder: IRBuilder2, i32Type: LLVMTypeRef): Unit {
-    let landingPad = irBuilder.CreateLandingPad(CGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
+    let landingPad = irBuilder.CreateLandingPad(ArenaCGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
     irBuilder.AddLandingPadCatchAllClause(landingPad)
     let exceptionWrapper = irBuilder.CallExceptionIntrinsicGetExceptionValue()
     let exceptionValue = irBuilder.CallPostThrowExceptionIntrinsic(exceptionWrapper)
@@ -1192,7 +1192,7 @@ private func CreateUnwindBlockForTryCatchWrapper(cgMod: CGModule, irBuilder: IRB
     let _ = irBuilder.CreateRet(unsafe { LLVMConstInt(i32Type, 1u64, 0) })
 
     irBuilder.SetInsertPoint(rethrowBb)
-    let landingPad1 = irBuilder.CreateLandingPad(CGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
+    let landingPad1 = irBuilder.CreateLandingPad(ArenaCGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
     irBuilder.AddLandingPadCatchAllClause(landingPad1)
     irBuilder.CreateExecAtExitCallbacksCall()
     let _ = irBuilder.CreateRet(unsafe { LLVMConstInt(i32Type, 1u64, 0) })
@@ -1215,7 +1215,7 @@ private func CreatePrintStackTraceCall(cgMod: CGModule, irBuilder: IRBuilder2, e
                 let paramRefTy =
                     cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(printStackTraceType.GetParamType(0))
                 let args = ArrayList<CGValue>()
-                args.add(CGValue(exceptionValue, CGType.GetOrCreate(cgMod, paramRefTy)))
+                args.add(CGValue(exceptionValue, cgMod.GetArenaCGType(paramRefTy)))
                 let _ = irBuilder.CreateCallOrInvoke(cgFuncType, callee, args)
             }
         }
@@ -1344,14 +1344,14 @@ private func SpecifyPackageInitFunc(cgMod: CGModule): Unit {
 // CjWasmReactor calls each table entry through a C void(void) function pointer.
 private func EmitWasmPackageInitSlot(cgMod: CGModule, initializer: LLVMValueRef): Unit {
     let context = cgMod.GetLLVMContext()
-    let abi = CGType.GetCodeGenFunctionType(context, unsafe { LLVMVoidTypeInContext(context.raw) })
+    let abi = ArenaCGType.GetCodeGenFunctionType(context, unsafe { LLVMVoidTypeInContext(context.raw) })
     let callback = cgMod.GetOrInsertFunction(".cj.wasm.package_init", abi)
     unsafe { LLVMSetLinkage(callback, LLVMLinkageValue(LLVMLinkage.Private)) }
     try (ir = IRBuilder2(cgMod)) {
         ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(callback, "entry"))
         let args = ArrayList<LLVMValueRef>()
         if (unsafe { LLVMCountParams(initializer) } != 0u32) {
-            args.add(ir.CreateEntryAlloca(CGType.GetUnitType(context)))
+            args.add(ir.CreateEntryAlloca(ArenaCGType.GetUnitType(context)))
         }
         let _ = ir.CreateCallOrInvoke(initializer, args)
         ir.CreateRetVoid()
@@ -1415,7 +1415,7 @@ private func EmitResetExportFailure(cgMod: CGModule, irBuilder: IRBuilder2, rese
     // Even when H cannot record it, rethrow the original in R for its executor's
     // existing diagnostic path. H also rejects a missing completion notification.
     let _ = EmitResetNotification(cgMod, irBuilder, resetFunc, kind, detail: detail)
-    irBuilder.CallExceptionIntrinsicThrow(irBuilder.CreateLoad(CGType.GetRefType(cgMod.GetLLVMContext()), originalRoot))
+    irBuilder.CallExceptionIntrinsicThrow(irBuilder.CreateLoad(ArenaCGType.GetRefType(cgMod.GetLLVMContext()), originalRoot))
 }
 
 private func CreatePackageInitResetFunction(cgMod: CGModule): Unit {
@@ -1438,7 +1438,7 @@ private func CreatePackageInitResetFunction(cgMod: CGModule): Unit {
     try (irBuilder = IRBuilder2(cgMod)) {
         let entry = irBuilder.CreateEntryBasicBlock(resetFunc, "entry")
         irBuilder.SetInsertPoint(entry)
-        let originalRoot = irBuilder.CreateEntryAlloca(CGType.GetRefType(cgMod.GetLLVMContext()),
+        let originalRoot = irBuilder.CreateEntryAlloca(ArenaCGType.GetRefType(cgMod.GetLLVMContext()),
             name: "macro.reset.original.exception")
         let unwind = irBuilder.CreateAndInsertBasicBlock("reset.catch")
         try (scope = CodeGenUnwindBlockScope(cgMod, unwind)) {
@@ -1459,7 +1459,7 @@ private func CreatePackageInitResetFunction(cgMod: CGModule): Unit {
             unsafe { LLVMConstNull(pointer) }, context))
 
         irBuilder.SetInsertPoint(unwind)
-        let landingPad = irBuilder.CreateLandingPad(CGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
+        let landingPad = irBuilder.CreateLandingPad(ArenaCGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
         irBuilder.AddLandingPadCatchAllClause(landingPad)
         let original = irBuilder.CallPostThrowExceptionIntrinsic(irBuilder.CallExceptionIntrinsicGetExceptionValue())
         let _ = irBuilder.CreateStore(original, originalRoot)
@@ -1488,7 +1488,7 @@ private func CreatePackageInitResetFunction(cgMod: CGModule): Unit {
         EmitResetExportFailure(cgMod, irBuilder, resetFunc, originalRoot, 4,
             "reportResetFailureV1 returned a status outside its declared contract; original details unavailable")
         irBuilder.SetInsertPoint(exportUnwind)
-        let secondaryPad = irBuilder.CreateLandingPad(CGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
+        let secondaryPad = irBuilder.CreateLandingPad(ArenaCGType.GetLandingPadType(cgMod.GetLLVMContext()), 0u32)
         irBuilder.AddLandingPadCatchAllClause(secondaryPad)
         let _ = irBuilder.CallPostThrowExceptionIntrinsic(irBuilder.CallExceptionIntrinsicGetExceptionValue())
         EmitResetExportFailure(cgMod, irBuilder, resetFunc, originalRoot, 4,
@@ -1900,8 +1900,8 @@ private func EmitStaticGenericTIsAndLLVMUsed(cgMod: CGModule): Unit {
 
 internal func EmitStaticGenericTITable(cgMod: CGModule): LLVMValueRef {
     let staticGINames = cgMod.GetCGContext().GetStaticGINames()
-    let typeInfoType = CGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
-    let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+    let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
+    let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
     let values = ArrayList<LLVMValueRef>()
     let emittedNames = HashSet<String>()
     let orderedStaticGINames = ArrayList<String>()
@@ -1957,7 +1957,7 @@ private func EmitPrespecializedTypeInfos(cgMod: CGModule): Unit {
     if (options.target.os != OSType.LINUX || options.target.arch != ArchType.X86_64) {
         return
     }
-    let typeInfoType = CGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
+    let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
     let emittedNames = HashSet<String>()
     let orderedStaticGINames = ArrayList<String>()
     for (typeInfoName in cgMod.GetCGContext().GetStaticGINames()) {

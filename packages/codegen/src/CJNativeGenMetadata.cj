@@ -243,9 +243,9 @@ private open class MetadataInfo {
 
     protected func GetTiName(sourceType: Type): String {
         let ty = sourceType.StripAllRefs().GetDataType(module.GetCGContext().GetCHIRBuilder())
-        let cgType = CGType.GetOrCreate(module, ty)
+        let cgType = module.GetArenaCGType(ty)
         if (ty.IsGenericRelated()) {
-            let ti = cgType.GetOrCreateTypeInfo()
+            let ti = cgType.GetTypeInfo()
             return LLVMCStringToString(unsafe { LLVMGetValueName(ti) }) ?? ""
         }
         if (ty.IsAutoEnvBase() && ty.IsAutoEnvInstBase()) {
@@ -255,11 +255,11 @@ private open class MetadataInfo {
                 }
             }
         }
-        let tiName = CGType.GetNameOfTypeInfoGV(ty)
+        let tiName = ArenaCGType.GetNameOfTypeInfoGV(ty)
         if (let Some(moduleHandle) <- module.GetLLVMModule()) {
             try (nameCString = unsafe { LibC.mallocCString(tiName) }.asResource()) {
                 if (unsafe { LLVMGetNamedGlobal(moduleHandle.raw, nameCString.value) }.isNull()) {
-                    let ti = cgType.GetOrCreateTypeInfo()
+                    let ti = cgType.GetTypeInfo()
                     let realName = LLVMCStringToString(unsafe { LLVMGetValueName(ti) }) ?? ""
                     if (cgType.IsStaticGI()) {
                         module.GetCGContext().RegisterReflectGeneratedStaticGIName(realName)
@@ -359,9 +359,9 @@ private class StructMetadataInfo <: MetadataInfo {
         LLVMGetOrInsertNamedMetadata(moduleHandle, typesMD)
         let structTy = sd.GetType().getOrThrow()
         let tiOrTTName = if (sd.TestAttr(Attribute.GENERIC)) {
-            CGType.GetNameOfTypeTemplateGV(structTy)
+            ArenaCGType.GetNameOfTypeTemplateGV(structTy)
         } else {
-            CGType.GetNameOfTypeInfoGV(structTy)
+            ArenaCGType.GetNameOfTypeInfoGV(structTy)
         }
         var reflectTIOrTT = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(tiOrTTName) }.asResource()) {
@@ -386,7 +386,7 @@ private class StructMetadataInfo <: MetadataInfo {
         let methodsVec = ArrayList<LLVMMetadataRef>()
         let staticMethodsVec = ArrayList<LLVMMetadataRef>()
         GenerateStructMethodMetadata(sd, methodsVec, staticMethodsVec)
-        let cgType = CGType.GetOrCreate(module, structTy)
+        let cgType = module.GetArenaCGType(structTy)
         let isUnknownSize = cgType.GetSize().isNone()
         let mdTuple = MetadataVector(llvmCtx)
             .Concat(tiOrTTName)
@@ -472,9 +472,9 @@ private class ClassMetadataInfo <: MetadataInfo {
         LLVMGetOrInsertNamedMetadata(moduleHandle, typesMD)
         let classTy = cd.GetType().getOrThrow()
         let tiOrTTName = if (cd.TestAttr(Attribute.GENERIC)) {
-            CGType.GetNameOfTypeTemplateGV(classTy)
+            ArenaCGType.GetNameOfTypeTemplateGV(classTy)
         } else {
-            CGType.GetNameOfTypeInfoGV(classTy)
+            ArenaCGType.GetNameOfTypeInfoGV(classTy)
         }
         var reflectTIOrTT = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(tiOrTTName) }.asResource()) {
@@ -647,8 +647,8 @@ private class PkgMetadataInfo <: MetadataInfo {
         let llvmCtx = module.GetLLVMContext()
         LLVMGetOrInsertNamedMetadata(moduleHandle, METADATA_PRIMITIVE_TYPES)
         LLVMGetOrInsertNamedMetadata(moduleHandle, METADATA_PRIMITIVE_TYPETEMPLATES)
-        let typeTemplateType = CGType.GetOrCreateTypeTemplateType(llvmCtx)
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(llvmCtx)
+        let typeTemplateType = ArenaCGType.GetOrCreateTypeTemplateType(llvmCtx)
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(llvmCtx)
         for (tiName in PRIMITIVE_TIS) {
             let ti = GetOrInsertLLVMGlobal(moduleHandle, tiName, typeInfoType)
             addAttribute(ti, GC_KLASS_ATTR)
@@ -690,9 +690,9 @@ private class EnumMetadataInfo <: MetadataInfo {
         LLVMGetOrInsertNamedMetadata(moduleHandle, typesMD)
         let enumTy = StaticCast<EnumType>(ed.GetType().getOrThrow())
         let tiOrTTName = if (ed.TestAttr(Attribute.GENERIC)) {
-            CGType.GetNameOfTypeTemplateGV(enumTy)
+            ArenaCGType.GetNameOfTypeTemplateGV(enumTy)
         } else {
-            CGType.GetNameOfTypeInfoGV(enumTy)
+            ArenaCGType.GetNameOfTypeInfoGV(enumTy)
         }
         var reflectTIOrTT = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(tiOrTTName) }.asResource()) {
@@ -736,7 +736,7 @@ private class EnumMetadataInfo <: MetadataInfo {
         var index: Int64 = 0
         for (ctor in ed.GetCtors()) {
             var ctorName = ctor.name
-            let currentCgType = StaticCast<CGEnumType>(CGType.GetOrCreate(module, ed.GetType().getOrThrow()))
+            let currentCgType = module.GetArenaCGType(ed.GetType().getOrThrow())
             if (currentCgType.IsOptionLike()) {
                 let nonArgIndex = if (currentCgType.IsAntiOptionLike()) { 0 } else { 1 }
                 if (nonArgIndex == index && !(StaticCast<EnumType>(ed.GetType().getOrThrow()).IsOption())) {
@@ -770,7 +770,7 @@ private class EnumMetadataInfo <: MetadataInfo {
                 let llvmCtx = module.GetLLVMContext()
                 let i8Type = unsafe { LLVMInt8TypeInContext(llvmCtx.raw) }
                 let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }
-                let typeInfoType = CGType.GetOrCreateTypeInfoType(llvmCtx)
+                let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(llvmCtx)
                 let argTypes = ArrayList<LLVMTypeRef>()
                 argTypes.add(unsafe { LLVMInt32TypeInContext(llvmCtx.raw) })
                 let typeInfoPtrType = unsafe { LLVMPointerType(typeInfoType, 0u32) }
@@ -794,7 +794,7 @@ private class EnumMetadataInfo <: MetadataInfo {
                     let entryBB = irBuilder.CreateEntryBasicBlock(getTiFn, "entry")
                     irBuilder.SetInsertPoint(entryBB)
                     let chirEnumType = StaticCast<EnumType>(enumDef.GetType().getOrThrow())
-                    let ti = if (CGType.GetOrCreate(module, chirEnumType).IsDynamicGI()) {
+                    let ti = if (module.GetArenaCGType(chirEnumType).IsDynamicGI()) {
                         let args = ArrayList<LLVMValueRef>()
                         args.add(module.GetOrCreateEnumCtorTIOrTT(chirEnumType, index))
                         args.add(unsafe { LLVMGetParam(getTiFn, 0u32) })
@@ -1002,8 +1002,8 @@ private func GetSRetMode(retTy: Type, cgFunc: CGFunction): SRetMode {
 }
 
 private func GetEnumKindName(cgMod: CGModule, ed: EnumDef): String {
-    let cgType = StaticCast<CGEnumType>(CGType.GetOrCreate(cgMod, ed.GetType().getOrThrow()))
-    return match (cgType.GetCGEnumTypeKind()) {
+    let cgType = cgMod.GetArenaCGType(ed.GetType().getOrThrow())
+    return match (cgType.GetEnumKind()) {
         case CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED => "enumKind0"
         case CGEnumTypeKind.EXHAUSTIVE_ZERO_SIZE => "enumKind0"
         case CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED => "enumKind0"

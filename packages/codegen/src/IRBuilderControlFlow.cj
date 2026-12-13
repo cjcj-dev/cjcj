@@ -382,7 +382,7 @@ extend IRBuilder2 {
         }
         let paramTypes = ArrayList<LLVMTypeRef>()
         paramTypes.add(unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) })
-        let fallbackType = MakeFunctionType(CGType.GetRefType(GetLLVMContext()), paramTypes)
+        let fallbackType = MakeFunctionType(ArenaCGType.GetRefType(GetLLVMContext()), paramTypes)
         return CreateCallOrInvoke(GetOrInsertRuntimeFunction("CJ_MCC_PostThrowException", fallbackType), args,
             name: "post.throw")
     }
@@ -400,15 +400,15 @@ extend IRBuilder2 {
                 let helperFunc = cgMod.GetOrInsertCGFunction(helperNode)
                 if (let Some(funcTy) <- helperNode.GetFuncType()) {
                     let args = ArrayList<LLVMValueRef>()
-                    args.add(CreateEntryAlloca(CGType.GetUnitType(GetLLVMContext())))
-                    args.add(FixFuncArg(CGValue(exceptionValue, CGType.GetOrCreate(cgMod, funcTy.GetParamType(0))),
+                    args.add(CreateEntryAlloca(ArenaCGType.GetUnitType(GetLLVMContext())))
+                    args.add(FixFuncArg(CGValue(exceptionValue, cgMod.GetArenaCGType(funcTy.GetParamType(0))),
                         helperFunc.signature.GetParamType(cgMod, 0)))
                     return CreateCallOrInvoke(helperFunc.GetRawFunction(), args)
                 }
             }
         }
         let args = ArrayList<LLVMValueRef>()
-        args.add(CreateEntryAlloca(CGType.GetUnitType(GetLLVMContext())))
+        args.add(CreateEntryAlloca(ArenaCGType.GetUnitType(GetLLVMContext())))
         args.add(exceptionValue)
         return CreateImplicitUsedFunctionCall(helperName, args)
     }
@@ -439,7 +439,7 @@ extend IRBuilder2 {
         let funcTy = fn.GetFuncType().getOrThrow()
         let cgFunc = cgMod.GetOrInsertCGFunction(fn)
         let cgFuncTy = cgFunc.signature
-        let retTy = CGType.GetOrCreate(cgMod, funcTy.GetReturnType()).GetLLVMType()
+        let retTy = cgMod.GetArenaCGType(funcTy.GetReturnType()).GetLLVMType()
         if (funcTy.GetParamTypes().size != 4 || !IsResetFailureValueType(funcTy.GetParamType(0)) || cgFuncTy.HasSRet() ||
             funcTy.GetReturnType().GetTypeKind() != TypeKind.TYPE_INT32 ||
             unsafe { LLVMGetTypeKind(retTy) } != BUILDER_LLVM_INTEGER_TYPE_KIND ||
@@ -456,7 +456,7 @@ extend IRBuilder2 {
             }
         }
         let ptrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
-        let refTy = CGType.GetRefType(GetLLVMContext())
+        let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         // These are the existing target-runtime services. Only metadata and
         // native UTF-8 storage cross the later notification, never this ref.
         let typeForAnyTy = MakeFunctionType(ptrTy, ArrayList<LLVMTypeRef>([refTy]))
@@ -468,7 +468,7 @@ extend IRBuilder2 {
         let values = ArrayList<LLVMValueRef>([CreateLoad(refTy, exceptionRoot), typeName, context, notify])
         let args = ArrayList<LLVMValueRef>()
         for (i in 0..4) {
-            args.add(FixFuncArg(CGValue(values[i], CGType.GetOrCreate(cgMod, funcTy.GetParamType(i))),
+            args.add(FixFuncArg(CGValue(values[i], cgMod.GetArenaCGType(funcTy.GetParamType(i))),
                 cgFuncTy.GetParamType(cgMod, i)))
         }
         return CreateCallOrInvoke(cgFunc.GetRawFunction(), args)
@@ -482,8 +482,8 @@ extend IRBuilder2 {
                 if (let Some(funcTy) <- helperNode.GetFuncType()) {
                     let paramRefTy = GetCGContext().GetCHIRBuilder().context.GetRefTy(funcTy.GetParamType(0))
                     let args = ArrayList<LLVMValueRef>()
-                    args.add(CreateEntryAlloca(CGType.GetUnitType(GetLLVMContext())))
-                    args.add(FixFuncArg(CGValue(CreateStringLiteral(message), CGType.GetOrCreate(cgMod, paramRefTy)),
+                    args.add(CreateEntryAlloca(ArenaCGType.GetUnitType(GetLLVMContext())))
+                    args.add(FixFuncArg(CGValue(CreateStringLiteral(message), cgMod.GetArenaCGType(paramRefTy)),
                         helperFunc.signature.GetParamType(cgMod, 0)))
                     return CreateCallOrInvoke(helperFunc.GetRawFunction(), args)
                 }
@@ -531,12 +531,12 @@ extend IRBuilder2 {
     private func GetRuntimeExceptionHelperType(): LLVMTypeRef {
         let paramTypes = ArrayList<LLVMTypeRef>()
         paramTypes.add(GetCjStringRefType())
-        return MakeFunctionType(CGType.GetRefType(GetLLVMContext()), paramTypes)
+        return MakeFunctionType(ArenaCGType.GetRefType(GetLLVMContext()), paramTypes)
     }
 
     private func GetThrowExceptionFunctionType(): LLVMTypeRef {
         let paramTypes = ArrayList<LLVMTypeRef>()
-        paramTypes.add(CGType.GetRefType(GetLLVMContext()))
+        paramTypes.add(ArenaCGType.GetRefType(GetLLVMContext()))
         return MakeFunctionType(unsafe { LLVMVoidTypeInContext(GetLLVMContext().raw) }, paramTypes)
     }
 

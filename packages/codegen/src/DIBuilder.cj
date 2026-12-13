@@ -349,7 +349,7 @@ public class DIBuilder {
         var diType = GetOrCreateType(ty, isReadOnly: isReadOnly)
         let expr = ArrayList<UInt64>()
         var flags = FlagZero
-        let hasSize = CGType.GetOrCreate(cgMod, ty).GetSize().isSome()
+        let hasSize = cgMod.GetArenaCGType(ty).GetSize().isSome()
         if (IsReferenceType(ty, cgMod) || ty.IsGeneric() || !hasSize) {
             if (IsOptionOrOptionLike(ty) && hasSize) {
                 if (!IsOption(ty)) {
@@ -431,7 +431,7 @@ public class DIBuilder {
             let isTrivialEnum = paraTy.IsEnum() &&
                 (paraTy as EnumType).getOrThrow().GetEnumDef().IsAllCtorsTrivial()
             let isSizeableGenericStruct = paraTy.IsStruct() &&
-                CGType.GetOrCreate(cgMod, paraTy).GetSize().isSome() && paraTy.IsGenericRelated()
+                cgMod.GetArenaCGType(paraTy).GetSize().isSome() && paraTy.IsGenericRelated()
             if ((!isTrivialEnum && !isSizeableGenericStruct) || pointerWrapper) {
                 expr.add(DW_OP_deref)
             }
@@ -449,13 +449,13 @@ public class DIBuilder {
             let isTrivialEnum = paraTy.IsEnum() &&
                 (paraTy as EnumType).getOrThrow().GetEnumDef().IsAllCtorsTrivial()
             let isSizeableGenericStruct = paraTy.IsStruct() &&
-                CGType.GetOrCreate(cgMod, paraTy).GetSize().isSome() && paraTy.IsGenericRelated()
+                cgMod.GetArenaCGType(paraTy).GetSize().isSome() && paraTy.IsGenericRelated()
             let isPointerType = IsReferenceType(paraTy, cgMod) || paraTy.IsStruct() || isRefEnum ||
                 paraTy.IsVArray() || paraTy.IsTuple() || paraTy.IsGeneric()
             if (!isTrivialEnum && !isSizeableGenericStruct && isPointerType) {
-                let cgType = CGType.GetOrCreate(cgMod, paraTy)
+                let cgType = cgMod.GetArenaCGType(paraTy)
                 let isRefOption = paraTy.IsEnum() && (cgType.IsOptionLikeRef() ||
-                    (cgType as CGEnumType).getOrThrow().IsOptionLikeT())
+                    cgType.IsOptionLikeT())
                 if (isEnv) {
                     diType = CreatePointerType(diType)
                 } else if (!isRefOption) {
@@ -812,7 +812,7 @@ public class DIBuilder {
     }
 
     private func CreateUnitType(): LLVMMetadataRef {
-        let llvmType = CGType.GetUnitCGType(cgMod).GetLLVMType()
+        let llvmType = ArenaCGType.GetUnitCGType(cgMod).GetLLVMType()
         let align = cgMod.GetABITypeAlignment(llvmType)
         return createStructType(compileUnit, "Unit", defaultFile, 0u32, 8u64, align, FlagZero,
             LLVMNullMetadata(), ArrayList<LLVMMetadataRef>(), 0u32, LLVMNullMetadata(), UNIT_TYPE_STR)
@@ -822,7 +822,7 @@ public class DIBuilder {
         let size = vArrTy.GetSize()
         let elementType = GetOrCreateType(vArrTy.GetElementType())
         let name = GenerateTypeName(vArrTy)
-        let llvmType = CGType.GetOrCreate(cgMod, vArrTy).GetLLVMType()
+        let llvmType = cgMod.GetArenaCGType(vArrTy).GetLLVMType()
         let typeSize = GetTypeSize(llvmType)
         // Align in 64-bit.
         let range = getOrCreateSubrange(0, Int64(size))
@@ -893,7 +893,7 @@ public class DIBuilder {
         let elements = ArrayList<LLVMMetadataRef>() // Array.Type has 3 elements.
         let elemTy = arrTy.GetElementType()
         let elemType = GetOrCreateType(elemTy)
-        let arrayLayout = (CGType.GetOrCreate(cgMod, arrTy) as CGArrayType).getOrThrow().GetLayoutType()
+        let arrayLayout = cgMod.GetArenaCGType(arrTy).GetLayoutType()
         // when arrayLayout is nullptr, means this rawArray is not sized.
         let arrayLayoutSize = if (arrayLayout.isNull()) { 64u64 } else { GetTypeSize(arrayLayout) }
         // %ArrayBase describes the payload after the object header.
@@ -961,10 +961,10 @@ public class DIBuilder {
         let tupleTypeName = GenerateTypeName(tupleTy)
         let scope = compileUnit
         let diFile = defaultFile
-        let llvmType = CGType.GetOrCreate(cgMod, tupleTy).GetLLVMType()
+        let llvmType = cgMod.GetArenaCGType(tupleTy).GetLLVMType()
         let identifier = tupleTy.ToString()
         let elements = ArrayList<LLVMMetadataRef>() // SmallVector Size: 16.
-        if (CGType.GetOrCreate(cgMod, tupleTy).GetSize().isNone()) {
+        if (cgMod.GetArenaCGType(tupleTy).GetSize().isNone()) {
             var fwdDecl = createForwardStruct(scope, tupleTypeName, diFile, 0u32,
             64u64, 0u32, FlagZero, identifier)
             let memberType = CreateTypeInfoMember(fwdDecl, diFile)
@@ -1078,7 +1078,7 @@ public class DIBuilder {
     }
 
     private func CreateCapturedVars(classTy: ClassType): LLVMMetadataRef {
-        let classLayout = (CGType.GetOrCreate(cgMod, classTy) as CGClassType).getOrThrow().GetLayoutType()
+        let classLayout = cgMod.GetArenaCGType(classTy).GetLayoutType()
         let classSize = GetClassSize(classLayout) + 64u64
         let tag = DW_TAG_class_type
         var fwdDecl = createReplaceableCompositeType(tag, "$CapturedVars", namespaceScope, defaultFile, 0u32,
@@ -1157,7 +1157,7 @@ public class DIBuilder {
     private func CreateClassType(classTy: ClassType): LLVMMetadataRef {
         let classDef = classTy.GetClassDef()
         let identifier = classTy.ToString()
-        if (CGType.GetOrCreate(cgMod, classTy).GetSize().isNone()) {
+        if (cgMod.GetArenaCGType(classTy).GetSize().isNone()) {
             return CreateGenericClassType(classTy)
         }
 
@@ -1172,7 +1172,7 @@ public class DIBuilder {
         } else if (IsClosureConversionEnvClass(classDef)) {
             return CreateCapturedVars(classTy)
         }
-        let classLayout = (CGType.GetOrCreate(cgMod, classTy) as CGClassType).getOrThrow().GetLayoutType()
+        let classLayout = cgMod.GetArenaCGType(classTy).GetLayoutType()
         CJC_ASSERT(unsafe { LLVMIsOpaqueStruct(classLayout) } == 0)
         let position = classDef.GetDebugLocation()
         var name = ""
@@ -1311,7 +1311,7 @@ public class DIBuilder {
     private func CreateStructType(structTy: StructType, boxTy!: Option<BoxType> = None): LLVMMetadataRef {
         let structDef = structTy.GetStructDef()
         let identifier = structTy.ToString()
-        let cgStructType = CGType.GetOrCreate(cgMod, structTy)
+        let cgStructType = cgMod.GetArenaCGType(structTy)
         let position = structDef.GetDebugLocation()
         let diFile = GetOrCreateFile(position)
         let defPackage = createNameSpace(compileUnit, structDef.GetPackageName(), false)
@@ -1362,7 +1362,7 @@ public class DIBuilder {
         let memberTys = structTy.GetInstantiatedMemberTys(cgMod.GetCGContext().GetCHIRBuilder())
         CJC_ASSERT(memberTys.size == structDef.GetAllInstanceVars().size)
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
-        let align = UInt32(CGType.GetOrCreate(cgMod, structTy).GetAlign().getOrThrow())
+        let align = UInt32(cgMod.GetArenaCGType(structTy).GetAlign().getOrThrow())
         var idx: Int64 = 0
         for (member in structDef.GetAllInstanceVars()) {
             let elementTy = memberTys[idx]
@@ -1458,8 +1458,8 @@ public class DIBuilder {
         let enumDef = enumTy.GetEnumDef()
         let enumMembers = ArrayList<LLVMMetadataRef>()
         let identifier = enumTy.ToString()
-        let cgType = (CGType.GetOrCreate(cgMod, enumTy) as CGEnumType).getOrThrow()
-        if (CGType.GetOrCreate(cgMod, enumTy).GetSize().isNone()) {
+        let cgType = cgMod.GetArenaCGType(enumTy)
+        if (cgMod.GetArenaCGType(enumTy).GetSize().isNone()) {
             let position = enumDef.GetDebugLocation()
             let diFile = GetOrCreateFile(position)
             let defPackage = createNameSpace(compileUnit, enumDef.GetPackageName(), false)
@@ -1517,7 +1517,7 @@ public class DIBuilder {
         let diFile = GetOrCreateFile(position)
         let ctors = ArrayList<LLVMMetadataRef>()
         var fieldIdx: Int64 = 0
-        let cgType = (CGType.GetOrCreate(cgMod, enumTy) as CGEnumType).getOrThrow()
+        let cgType = cgMod.GetArenaCGType(enumTy)
         let isOption = enumTy.IsOption() && !enumTy.IsBoxed(cgMod.GetCGContext().GetCHIRBuilder())
         let isOptionLike = isOption || cgType.IsOptionLike()
         if (isOptionLike) {
@@ -1568,9 +1568,9 @@ public class DIBuilder {
         let position = enumDef.GetDebugLocation()
         let diFile = GetOrCreateFile(position)
         let typeName = GenerateCustomTypeName(enumTy, needPkgPrefix: false)
-        let cgType = (CGType.GetOrCreate(cgMod, enumTy) as CGEnumType).getOrThrow()
+        let cgType = cgMod.GetArenaCGType(enumTy)
         let fwdDecl = createForwardStruct(defPackage, "E3$" + typeName, diFile, position.GetBeginPos().line,
-            UInt64(cgType.GetsizeOfConstructorUnion()) + 32u64, 0u32, FlagZero, "$" + enumTy.ToString())
+            UInt64(cgType.GetUnionSize().getOrThrow() * 8) + 32u64, 0u32, FlagZero, "$" + enumTy.ToString())
         typeCache[enumTy.objectId] = fwdDecl
         let constructorType = GetOrCreateEnumCtorType(enumTy)
         var fieldIdx: Int64 = 0
@@ -1589,7 +1589,7 @@ public class DIBuilder {
                 fieldIdx++
                 continue
             }
-            let useAndroidArm32Layout = CGEnumType.NeedAndroidArm32AlignedEnumLayout(
+            let useAndroidArm32Layout = ArenaCGType.NeedAndroidArm32AlignedEnumLayout(
                 cgMod.GetCGContext().GetCompileOptions().target)
             var totalSize = 32u64
             let sizeOfCtors = ArrayList<UInt64>()
@@ -1600,7 +1600,7 @@ public class DIBuilder {
             if (useAndroidArm32Layout) {
                 fields.add(cgMod.GetCGContext().GetCHIRBuilder().context.GetInt32Ty())
                 for (paramType in paramTypes) { fields.add(paramType) }
-                layout = CGEnumType.ComputeAssociatedNonRefLayout(cgMod, fields)
+                layout = ArenaCGType.ComputeAssociatedNonRefLayout(cgMod, fields)
                 totalSize = UInt64(layout.size) * 8u64
             } else {
                 var argIndex: Int64 = 0
@@ -1753,7 +1753,7 @@ public class DIBuilder {
         let argTy = GetOptionLikeArgTy(enumTy, cgMod)
         let argType = GetOrCreateType(argTy)
         let constructorType = GetOrCreateEnumCtorType(enumTy)
-        let cgType = CGType.GetOrCreate(cgMod, enumTy).GetLLVMType()
+        let cgType = cgMod.GetArenaCGType(enumTy).GetLLVMType()
         let totalSize = GetTypeSize(cgType)
         let defPackage = createNameSpace(compileUnit, enumDef.GetPackageName(), false)
         let name = if (enumTy.IsOption()) { GenerateCustomTypeName(enumTy, needPkgPrefix: false) } else {
@@ -1777,7 +1777,7 @@ public class DIBuilder {
         if (!ty.IsEnum()) {
             return false
         }
-        return (CGType.GetOrCreate(cgMod, ty) as CGEnumType).getOrThrow().IsOptionLike()
+        return cgMod.GetArenaCGType(ty).IsOptionLike()
     }
 
     private func CreateEnumWithArgsType(enumTy: EnumType, enumMembers: ArrayList<LLVMMetadataRef>,
@@ -1791,7 +1791,7 @@ public class DIBuilder {
         var maxSize = 0u64
         var ctorIndex: Int64 = 0
         for (ctor in ctorInfos) {
-            let layoutType = CGType.GetOrCreateEnumCtorLayoutType(cgMod, enumTy, ctorIndex,
+            let layoutType = ArenaCGType.GetOrCreateEnumCtorLayoutType(cgMod, enumTy, ctorIndex,
                 ctor.funcType.getOrThrow().GetParamTypes())
             let size = GetTypeSize(layoutType)
             if (size > maxSize) {
@@ -1820,7 +1820,7 @@ public class DIBuilder {
         subEnumType: LLVMMetadataRef, ctorIndex: Int64): LLVMMetadataRef {
         let enumClassElements = ArrayList<LLVMMetadataRef>()
         let paramTypes = constructor.funcType.getOrThrow().GetParamTypes()
-        let enumCtorLayoutType = CGType.GetOrCreateEnumCtorLayoutType(cgMod, enumTy, ctorIndex, paramTypes)
+        let enumCtorLayoutType = ArenaCGType.GetOrCreateEnumCtorLayoutType(cgMod, enumTy, ctorIndex, paramTypes)
         let sizeofPointer = 64u64
         let totalSize = GetTypeSize(enumCtorLayoutType) + sizeofPointer
         let enumDef = enumTy.GetEnumDef()
@@ -2118,7 +2118,7 @@ public class DIBuilder {
 }
 
 private func GetOptionLikeArgTy(enumTy: EnumType, cgMod: CGModule): Type {
-    let cgType = (CGType.GetOrCreate(cgMod, enumTy) as CGEnumType).getOrThrow()
+    let cgType = cgMod.GetArenaCGType(enumTy)
     let index: Int64 = if (cgType.IsAntiOptionLike()) { 1 } else { 0 }
     let someCtor = enumTy.GetConstructorInfos(cgMod.GetCGContext().GetCHIRBuilder())[index]
     return DeRef(someCtor.funcType.getOrThrow().GetParamTypes()[0])
@@ -2139,8 +2139,8 @@ private func IsBoxSelf(ty: Type, cgMod: CGModule): Bool {
     }
     let box = boxedTy.getOrThrow()
     let baseTy = box.GetBaseType()
-    let cgType = CGType.GetOrCreate(cgMod, baseTy)
-    if (baseTy.IsEnum() && (cgType as CGEnumType).getOrThrow().IsOptionLike()) {
+    let cgType = cgMod.GetArenaCGType(baseTy)
+    if (baseTy.IsEnum() && cgType.IsOptionLike()) {
         let enumTy = (baseTy as EnumType).getOrThrow()
         let argTy = DeRef(GetOptionLikeArgTy(enumTy, cgMod))
         return argTy == baseTy || argTy == box

@@ -12,7 +12,7 @@ public func GenerateAllocate(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMVa
         }
         return obj
     }
-    let cgType = CGType.GetOrCreate(irBuilder.GetCGModule(), actualAllocatedTy)
+    let cgType = irBuilder.GetCGModule().GetArenaCGType(actualAllocatedTy)
     let allocaInst = irBuilder.CreateEntryAlloca(cgType, name: "alloca")
     // Keep deferred-init GC locals out of the undef-phi stackmap hole.
     // Function storage uses an addrspace(0) raw function-pointer cell.

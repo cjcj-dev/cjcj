@@ -24,7 +24,7 @@ public func GenerateBooleanOperation(irBuilder: IRBuilder2, chirExpr: ArenaExpr)
         if (let Some(rightTy) <- rightOperand.GetType()) {
             if ((leftTy.IsInteger() || leftTy.IsBoolean() || leftTy.IsRune()) &&
                 (rightTy.IsInteger() || rightTy.IsBoolean() || rightTy.IsRune()) && !leftTy.IsEqual(rightTy)) {
-                let targetType = CGType.GetOrCreate(irBuilder.GetCGModule(), leftTy).GetLLVMType()
+                let targetType = irBuilder.GetCGModule().GetArenaCGType(leftTy).GetLLVMType()
                 rightRawValue = CastValueToType(irBuilder, rightRawValue, rightTy, leftTy, targetType)
             }
         }

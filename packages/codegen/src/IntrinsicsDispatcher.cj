@@ -82,7 +82,7 @@ private func GenerateIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args:
     }
     if (kind == IntrinsicKind.ALIGN_OF) {
         if (!typeArgs.isEmpty()) {
-            let cgRetTy = CGType.GetOrCreate(irBuilder.GetCGModule(), resultType.getOrThrow())
+            let cgRetTy = irBuilder.GetCGModule().GetArenaCGType(resultType.getOrThrow())
             return irBuilder.GetAlign(typeArgs[0], cgRetTy.GetLLVMType())
         }
         return LLVMNullValue()
@@ -101,7 +101,7 @@ private func GenerateIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args:
     }
     if (kind == IntrinsicKind.CPOINTER_INIT0) {
         if (let Some(resultTy) <- resultType) {
-            return unsafe { LLVMConstNull(CGType.GetOrCreate(irBuilder.GetCGModule(), resultTy).GetLLVMType()) }
+            return unsafe { LLVMConstNull(irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType()) }
         }
         return LLVMNullValue()
     }
@@ -110,7 +110,7 @@ private func GenerateIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args:
         if (!args.isEmpty()) {
             let rawArg = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
             if (let Some(resultTy) <- resultType) {
-                let resultLLVMType = CGType.GetOrCreate(irBuilder.GetCGModule(), resultTy).GetLLVMType()
+                let resultLLVMType = irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType()
                 return CastPointerLikeIfNeeded(irBuilder, rawArg, resultLLVMType)
             }
             return rawArg
@@ -122,7 +122,7 @@ private func GenerateIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args:
             let pointerValue = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
             if (let Some(resultTy) <- resultType) {
                 return irBuilder.CreatePtrToInt(pointerValue,
-                    CGType.GetOrCreate(irBuilder.GetCGModule(), resultTy).GetLLVMType(), name: "ptr.addr")
+                    irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType(), name: "ptr.addr")
             }
         }
         return LLVMNullValue()
@@ -140,7 +140,7 @@ private func GenerateIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args:
         if (!args.isEmpty() && resultType.isSome()) {
             let rawArg = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
             if (let Some(resultTy) <- resultType) {
-                return irBuilder.CreateBitCast(rawArg, CGType.GetOrCreate(irBuilder.GetCGModule(), resultTy).GetLLVMType())
+                return irBuilder.CreateBitCast(rawArg, irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType())
             }
         }
         return LLVMNullValue()
@@ -351,7 +351,7 @@ private func GenerateReflectIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind
                 throw IllegalStateException("GET_TYPE_BY_MANGLED_NAME generic type has no top-level function")
             }
         } else {
-            arg = CGType.GetOrCreate(irBuilder.GetCGModule(), DeRef(instTy)).GetOrCreateTypeInfo()
+            arg = irBuilder.GetCGModule().GetArenaCGType(DeRef(instTy)).GetTypeInfo()
         }
         let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
         return irBuilder.CreateBitCast(arg, i8PtrTy)
@@ -508,7 +508,7 @@ private func GenerateExclusiveScope(irBuilder: IRBuilder2, args: ArenaOperands,
     parameters.add(irBuilder.GetCGModule().GetMappedCGValue(args[0]))
     parameters.add(irBuilder.GetCGModule().GetMappedCGValue(args[1]))
     let retTy = resultType.getOrThrow()
-    return irBuilder.CallIntrinsicFunction(CGType.GetOrCreate(irBuilder.GetCGModule(), retTy).GetLLVMType(),
+    return irBuilder.CallIntrinsicFunction(irBuilder.GetCGModule().GetArenaCGType(retTy).GetLLVMType(),
         PREFIX_OF_BACKEND_SYMS + "ExclusiveScope", parameters, ArrayList<String>())
 }
 
@@ -549,7 +549,7 @@ private func GenerateVarrayIntrinsics(irBuilder: IRBuilder2, kind: IntrinsicKind
         }
         let elementPtr = irBuilder.CreateVArrayGEP(varrPtr, indices, name: "varr.idx.get.gep")
         if (let Some(retTy) <- resultType) {
-            let retCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), retTy)
+            let retCGType = irBuilder.GetCGModule().GetArenaCGType(retTy)
             return irBuilder.CreateLoad(retCGType.GetLLVMType(), elementPtr)
         }
         return LLVMNullValue()
@@ -636,10 +636,10 @@ private func GenerateArrayGetElemRef(irBuilder: IRBuilder2, args: ArenaOperands)
         let cgMod = irBuilder.GetCGModule()
         let arrayValue = cgMod.GetMappedCGValue(args[0]).GetRawValue()
         let indexValue = cgMod.GetMappedCGValue(args[1]).GetRawValue()
-        let rawArrayCGType = CGType.GetOrCreate(cgMod, rawArrayTy)
+        let rawArrayCGType = cgMod.GetArenaCGType(rawArrayTy)
         if (rawArrayCGType.GetSize().isNone()) {
             let elementCHIRType = rawArrayTy.GetElementType()
-            let elementCGType = CGType.GetOrCreate(cgMod, elementCHIRType)
+            let elementCGType = cgMod.GetArenaCGType(elementCHIRType)
             let elementType = elementCGType.GetLLVMType()
             var offset = irBuilder.CreateBinary(ExprKind.MUL, irBuilder.GetSize_64(elementCHIRType), indexValue)
             offset = irBuilder.CreateBinary(ExprKind.ADD, offset,
@@ -710,7 +710,7 @@ private func CPointerAdd(irBuilder: IRBuilder2, args: ArenaOperands,
         let byteOffset = irBuilder.CreateBinary(ExprKind.MUL, offsetI64,
             elemSize, name: "ptr.byte.offset")
         let newAddress = irBuilder.CreateBinary(ExprKind.ADD, ptrAsInt, byteOffset, name: "ptr.add")
-        return irBuilder.CreateIntToPtr(newAddress, CGType.GetOrCreate(irBuilder.GetCGModule(), resultTy).GetLLVMType(),
+        return irBuilder.CreateIntToPtr(newAddress, irBuilder.GetCGModule().GetArenaCGType(resultTy).GetLLVMType(),
             name: "ptr.add.cast")
     }
     return LLVMNullValue()
@@ -736,8 +736,8 @@ private func InstrumentPointerOps(irBuilder: IRBuilder2, instFunc: String, ptr: 
     let cgMod = irBuilder.GetCGModule()
     irBuilder.CallIntrinsicFunction(unsafe { LLVMVoidTypeInContext(irBuilder.GetLLVMContext().raw) }, instFunc,
         ArrayList<CGValue>([
-            cgMod.CreateGhostCFuncArgValue(castVal, CGType.GetCStringCGType(cgMod)),
-            cgMod.CreateGhostCFuncArgValue(typeSize, CGType.GetInt64CGType(cgMod))
+            cgMod.CreateGhostCFuncArgValue(castVal, ArenaCGType.GetCStringCGType(cgMod)),
+            cgMod.CreateGhostCFuncArgValue(typeSize, ArenaCGType.GetInt64CGType(cgMod))
         ]), ArrayList<String>([FAST_NATIVE_ATTR]))
 }
 
@@ -771,7 +771,7 @@ private func CPointerRead(irBuilder: IRBuilder2, args: ArenaOperands, typeArgs: 
         irBuilder.CallGCWriteGenericPayloadFromSrc(ret, gep, resultTySize, typeInfoOfResult)
         return ret
     }
-    let resultCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), resultTy)
+    let resultCGType = irBuilder.GetCGModule().GetArenaCGType(resultTy)
     let typedPtr = irBuilder.CreateBitCast(pointerValue,
         unsafe { LLVMPointerType(resultCGType.GetLLVMType(), 0u32) }, name: "ptr.read.cast")
     let indices = ArrayList<LLVMValueRef>([indexValue])
@@ -829,7 +829,7 @@ private func GenerateIsSubtypeTypes(irBuilder: IRBuilder2, leftTy: Type, rightTy
 }
 
 private func CreateStaticTypeInfo(irBuilder: IRBuilder2, ty: Type): LLVMValueRef {
-    return CGType.GetOrCreate(irBuilder.GetCGModule(), ty.StripAllRefs()).GetOrCreateTypeInfo()
+    return irBuilder.GetCGModule().GetArenaCGType(ty.StripAllRefs()).GetTypeInfo()
 }
 
 private func CreateTypeInfoAsI8Ptr(irBuilder: IRBuilder2, ty: Type): LLVMValueRef {

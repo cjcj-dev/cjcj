@@ -96,7 +96,7 @@ private func GetMemberAccessStrength(irBuilder: IRBuilder2, base: ArenaVal, path
             current = types[Int64(index)].StripAllRefs()
         } else {
             // Arrays, tuples and boxed payloads have no referent field.
-            let cgType = CGType.GetOrCreate(irBuilder.GetCGModule(), current)
+            let cgType = irBuilder.GetCGModule().GetArenaCGType(current)
             let types = cgType.GetContainedTypes()
             let typeIndex = if (current.IsRawArray() || current.IsVArray()) { 0u64 } else { index }
             if (typeIndex >= UInt64(types.size)) {
@@ -163,7 +163,7 @@ public func IsVolatileReferenceMember(irBuilder: IRBuilder2, base: ArenaVal, pat
             if (index >= UInt64(types.size)) { return false }
             current = types[Int64(index)].StripAllRefs()
         } else {
-            let types = CGType.GetOrCreate(irBuilder.GetCGModule(), current).GetContainedTypes()
+            let types = irBuilder.GetCGModule().GetArenaCGType(current).GetContainedTypes()
             let typeIndex = if (current.IsRawArray() || current.IsVArray()) { 0u64 } else { index }
             if (typeIndex >= UInt64(types.size)) { return false }
             current = types[Int64(typeIndex)].GetOriginal().StripAllRefs()

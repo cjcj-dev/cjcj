@@ -146,7 +146,7 @@ extend IRBuilder2 {
     }
 
     public func CreateNullValue(ty: Type): LLVMValueRef {
-        let cgType = CGType.GetOrCreate(cgMod, ty)
+        let cgType = cgMod.GetArenaCGType(ty)
         let llvmTy = cgType.GetLLVMType()
         if (GetInsertBlock().isNull()) {
             return unsafe { LLVMConstNull(llvmTy) }
@@ -198,9 +198,9 @@ extend IRBuilder2 {
             case 0 => CreateNullValue(ty)
             case 1 => if (literal.bits == 0) { GetFalse() } else { GetTrue() }
             case 2 | 4 =>
-                unsafe { LLVMConstInt(CGType.GetOrCreate(cgMod, ty).GetLLVMType(), literal.bits,
+                unsafe { LLVMConstInt(cgMod.GetArenaCGType(ty).GetLLVMType(), literal.bits,
                     if (literal.kind == 2) { 1 } else { 0 }) }
-            case 3 => unsafe { LLVMConstReal(CGType.GetOrCreate(cgMod, ty).GetLLVMType(), Float64.fromBits(literal.bits)) }
+            case 3 => unsafe { LLVMConstReal(cgMod.GetArenaCGType(ty).GetLLVMType(), Float64.fromBits(literal.bits)) }
             case 5 =>
                 let string = value.state.reader.Types().ReadString(UInt32(literal.bits))
                 if (ty.IsMustLocalRegion()) { CreateLocalStringLiteral(string) } else { CreateStringLiteral(string) }
@@ -220,15 +220,15 @@ extend IRBuilder2 {
             return if (boolLiteral.value) { GetTrue() } else { GetFalse() }
         }
         if (let Some(intLiteral) <- (literal as IntLiteral)) {
-            let intTy = CGType.GetOrCreate(cgMod, resultType).GetLLVMType()
+            let intTy = cgMod.GetArenaCGType(resultType).GetLLVMType()
             return unsafe { LLVMConstInt(intTy, SignedInt64Bits(intLiteral.value), 1) }
         }
         if (let Some(floatLiteral) <- (literal as FloatLiteral)) {
-            let floatTy = CGType.GetOrCreate(cgMod, resultType).GetLLVMType()
+            let floatTy = cgMod.GetArenaCGType(resultType).GetLLVMType()
             return unsafe { LLVMConstReal(floatTy, floatLiteral.value) }
         }
         if (let Some(runeLiteral) <- (literal as RuneLiteral)) {
-            let runeTy = CGType.GetOrCreate(cgMod, resultType).GetLLVMType()
+            let runeTy = cgMod.GetArenaCGType(resultType).GetLLVMType()
             return unsafe { LLVMConstInt(runeTy, UInt64(UInt32(runeLiteral.value)), 0) }
         }
         if (let Some(stringLiteral) <- (literal as StringLiteral)) {
@@ -468,7 +468,7 @@ extend IRBuilder2 {
         let context = GetLLVMContext().raw
         let i8Type = unsafe { LLVMInt8TypeInContext(context) }
         let i32Type = unsafe { LLVMInt32TypeInContext(context) }
-        let arrayType = CGArrayType.GenerateArrayLayoutTypeInfo(GetCGContext(), ARRAY_LAYOUT_PREFIX + "UInt8", i8Type)
+        let arrayType = ArenaCGType.GenerateArrayLayoutTypeInfo(GetCGContext(), ARRAY_LAYOUT_PREFIX + "UInt8", i8Type)
         let vectorType = unsafe { LLVMVectorType(i8Type, 32u32) }
         let vectorPtrType = unsafe { LLVMPointerType(vectorType, 1u32) }
         let arrayPtrType = unsafe { LLVMPointerType(arrayType, 1u32) }
@@ -493,7 +493,7 @@ extend IRBuilder2 {
         let context = GetLLVMContext().raw
         let i8Type = unsafe { LLVMInt8TypeInContext(context) }
         let i32Type = unsafe { LLVMInt32TypeInContext(context) }
-        let arrayType = CGArrayType.GenerateArrayLayoutTypeInfo(GetCGContext(), ARRAY_LAYOUT_PREFIX + "UInt8", i8Type)
+        let arrayType = ArenaCGType.GenerateArrayLayoutTypeInfo(GetCGContext(), ARRAY_LAYOUT_PREFIX + "UInt8", i8Type)
         let vectorType = unsafe { LLVMVectorType(i8Type, 32u32) }
         let vectorPtrType = unsafe { LLVMPointerType(vectorType, 1u32) }
         let arrayPtrType = unsafe { LLVMPointerType(arrayType, 1u32) }

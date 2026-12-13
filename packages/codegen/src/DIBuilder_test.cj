@@ -33,7 +33,7 @@ class DIBuilderTest {
         var result = ""
         try (ir = IRBuilder2(module)) {
             let llvm = module.GetLLVMContext()
-            let signature = CGType.GetCodeGenFunctionType(llvm, unsafe { LLVMVoidTypeInContext(llvm.raw) },
+            let signature = ArenaCGType.GetCodeGenFunctionType(llvm, unsafe { LLVMVoidTypeInContext(llvm.raw) },
                 ArrayList<LLVMTypeRef>())
             let fn = module.GetOrInsertFunction("Record_run", signature)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))

@@ -17,39 +17,19 @@ func EmitOneExpression(cgMod: CGModule, irBuilder: IRBuilder2, expr: ArenaExpr,
 
 func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: ArenaExpr,
     resultValue: ArenaVal, rawRet: LLVMValueRef): CGValue {
-    var resultType = if (let Some(valueType) <- resultValue.GetType()) {
-        cgMod.GetCGTypeForExpressionResult(valueType, chirExpr)
-    } else {
-        CGType(cgMod, cgMod.GetCGContext(), Type(TypeKind.TYPE_INVALID))
-    }
-    if (let Some(valueType) <- resultValue.GetType()) {
-        if (ShouldUsePointerResultCGType(valueType, resultType, rawRet)) {
-            let rawRetTy = unsafe { LLVMTypeOf(rawRet) }
-            let addrspace = unsafe { LLVMGetPointerAddressSpace(rawRetTy) }
-            let refTy = cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(valueType)
-            resultType = CGType.GetOrCreate(cgMod, refTy, extraInfo: TypeExtraInfo(addrspace))
-        }
-    }
     let sretResult = IsSRetResult(irBuilder, chirExpr, resultValue.id)
+    let id = resultValue.TypeId()
+    if (id == ARENA_INVALID_ID) { return CGValue(rawRet, None, isSRetArg: sretResult) }
+    var resultType = cgMod.GetCGTypeForExpressionResult(id, chirExpr)
+    let rawTy = unsafe { LLVMTypeOf(rawRet) }
+    let kind = cgMod.GetArenaTypeLayouts().declarations.TypeRow(id).typeKind
+    if (kind != TypeKind.TYPE_REFTYPE && kind != TypeKind.TYPE_GENERIC &&
+        !rawTy.isNull() && unsafe { LLVMGetTypeKind(rawTy) } == 12 &&
+        !resultType.IsReference() && !resultType.IsOptionLikeRef()) {
+        let refTy = cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(cgMod.BodyType(id))
+        resultType = cgMod.GetArenaCGType(refTy, addrSpace: unsafe { LLVMGetPointerAddressSpace(rawTy) })
+    }
     return cgMod.ValueFromProducer(rawRet, resultType, sretResult)
-}
-
-private func ShouldUsePointerResultCGType(valueType: Type, resultType: CGType, rawRet: LLVMValueRef): Bool {
-    if (valueType.IsRef() || valueType.IsGeneric()) {
-        return false
-    }
-    let rawRetTy = unsafe { LLVMTypeOf(rawRet) }
-    if (rawRetTy.isNull() || unsafe { LLVMGetTypeKind(rawRetTy) } != 12) {
-        return false
-    }
-    return !resultType.IsReference() && !IsOptionLikeRefCGType(resultType)
-}
-
-private func IsOptionLikeRefCGType(cgType: CGType): Bool {
-    if (let Some(enumCGType) <- (cgType as CGEnumType)) {
-        return enumCGType.IsOptionLikeRef()
-    }
-    return false
 }
 
 private func IsSRetResult(irBuilder: IRBuilder2, chirExpr: ArenaExpr, resultId: ValId): Bool {

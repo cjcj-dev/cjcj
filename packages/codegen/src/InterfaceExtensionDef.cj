@@ -169,11 +169,11 @@ private class CGExtensionDef {
     private func GenerateInterfaceFn(inheritedType: ClassType): (LLVMValueRef, Bool) {
         CJC_ASSERT(!inheritedType.IsGeneric())
         let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
-        if (!CGType.GetOrCreate(cgMod, inheritedType).IsDynamicGI()) {
+        if (!cgMod.GetArenaCGType(inheritedType).IsDynamicGI()) {
             return (TypeInfoAsI8Ptr(cgMod, inheritedType, i8PtrTy), true)
         }
         let context = cgMod.GetLLVMContext().raw
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let params = ArrayList<LLVMTypeRef>()
         params.add(unsafe { LLVMInt32TypeInContext(context) })
         params.add(unsafe { LLVMPointerType(typeInfoPtrType, 0u32) })
@@ -201,11 +201,11 @@ private class CGExtensionDef {
             return whereCondFn
         }
         let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
-        if (!CGType.GetOrCreate(cgMod, targetType).IsDynamicGI() || !NeedGenerateFnForGenericType()) {
+        if (!cgMod.GetArenaCGType(targetType).IsDynamicGI() || !NeedGenerateFnForGenericType()) {
             return unsafe { LLVMConstNull(i8PtrTy) }
         }
         let context = cgMod.GetLLVMContext().raw
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let params = ArrayList<LLVMTypeRef>()
         params.add(unsafe { LLVMInt32TypeInContext(context) })
         params.add(unsafe { LLVMPointerType(typeInfoPtrType, 0u32) })
@@ -261,12 +261,12 @@ private class CGExtensionDef {
     private func CreateTypeComparison(irBuilder: IRBuilder2, typeInfo: LLVMValueRef, staticType: Type,
         prefix: String): LLVMValueRef {
         let derefType = DeRef(staticType)
-        let cgType = CGType.GetOrCreate(cgMod, derefType)
+        let cgType = cgMod.GetArenaCGType(derefType)
         if (cgType.IsConcrete()) {
-            return irBuilder.CreateICmp(LLVMIntPredicate.EQ, typeInfo, cgType.GetOrCreateTypeInfo())
+            return irBuilder.CreateICmp(LLVMIntPredicate.EQ, typeInfo, cgType.GetTypeInfo())
         }
         if (cgType.IsStaticGI()) {
-            return irBuilder.CallIntrinsicIsTypeEqualTo(ArrayList<LLVMValueRef>([typeInfo, cgType.GetOrCreateTypeInfo()]))
+            return irBuilder.CallIntrinsicIsTypeEqualTo(ArrayList<LLVMValueRef>([typeInfo, cgType.GetTypeInfo()]))
         }
         if (staticType.IsGeneric()) {
             let gt = (staticType as GenericType).getOrThrow()
@@ -283,7 +283,7 @@ private class CGExtensionDef {
             }
             return irBuilder.GetTrue()
         }
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
         let realTypeTemplatePtr = irBuilder.CreateStructGEP(typeInfoType, typeInfo, UInt32(TypeInfoLayout.sourceGenericIndex))
         let realTypeTemplate = irBuilder.CreateLoad(i8PtrType, realTypeTemplatePtr, name: prefix + "_tt")
@@ -292,7 +292,7 @@ private class CGExtensionDef {
         // The argument array is only valid on the matching template edge.
         let typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, typeInfo, UInt32(TypeInfoLayout.typeArgsIndex))
         let typeInfosRaw = irBuilder.CreateLoad(i8PtrType, typeInfosPtr)
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let typeInfos = irBuilder.CreateBitCast(typeInfosRaw, unsafe { LLVMPointerType(typeInfoPtrType, 0u32) })
         return CreateCompareArgs(irBuilder, typeInfos, derefType.GetTypeArgs(), prefix: prefix)
     }
@@ -300,7 +300,7 @@ private class CGExtensionDef {
     private func CreateCompareArgs(irBuilder: IRBuilder2, typeInfos: LLVMValueRef, typeArgs: ArrayList<Type>,
         prefix!: String = ""): LLVMValueRef {
         CJC_ASSERT(!typeArgs.isEmpty())
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         var retVal = LLVMNullValue()
         var idx: Int64 = 0
         while (idx < typeArgs.size) {
@@ -378,8 +378,8 @@ private class CGExtensionDef {
 
     private func GetTypeInfoWithPath(irBuilder: IRBuilder2, chirTy: Type, entryTypeArgs: LLVMValueRef,
         remainPath: ArrayList<Int64>, innerTypeMap: HashMap<Int64, InnerTiInfo>): LLVMValueRef {
-        let typeInfoType = CGType.GetOrCreateTypeInfoType(irBuilder.GetLLVMContext())
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(irBuilder.GetLLVMContext())
+        let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(irBuilder.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(irBuilder.GetLLVMContext())
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
         var curType = chirTy
         var typeArgs = entryTypeArgs
@@ -469,7 +469,7 @@ private class CGExtensionDef {
         if (method.IsPureAbstract()) {
             return SentinelI8Ptr(cgMod, i8PtrType)
         }
-        let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
+        let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let params = ArrayList<LLVMTypeRef>()
         params.add(typeInfoPtrType)
         let fnType = BuildLLVMFunctionType(typeInfoPtrType, params)
@@ -543,8 +543,8 @@ private func HandleShortcutBranch(irBuilder: IRBuilder2, condition: LLVMValueRef
 
 private func GetTargetType(cgMod: CGModule, chirTy: Type): LLVMValueRef {
     let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
-    let cgType = CGType.GetOrCreate(cgMod, chirTy)
-    let res = if (cgType.IsDynamicGI()) { cgType.GetOrCreateTypeTemplate() } else { cgType.GetOrCreateTypeInfo() }
+    let cgType = cgMod.GetArenaCGType(chirTy)
+    let res = if (cgType.IsDynamicGI()) { cgType.GetTypeTemplate() } else { cgType.GetTypeInfo() }
     return unsafe { LLVMConstBitCast(res, i8PtrType) }
 }
 
@@ -557,7 +557,7 @@ private func GetEmptyExtensionDefContent(cgMod: CGModule, targetType: Type): Arr
     let defConstants = ArrayList<LLVMValueRef>()
     defConstants.add(unsafe {
         LLVMConstInt(i32Type,
-            if (CGType.GetOrCreate(cgMod, targetType).IsDynamicGI()) { UInt64(targetType.GetTypeArgs().size) } else { 0u64 },
+            if (cgMod.GetArenaCGType(targetType).IsDynamicGI()) { UInt64(targetType.GetTypeArgs().size) } else { 0u64 },
             0)
     })
     defConstants.add(unsafe { LLVMConstNull(i8Type) })
@@ -572,7 +572,7 @@ private func GetEmptyExtensionDefContent(cgMod: CGModule, targetType: Type): Arr
 
 private func CreateExtensionDefForType(cgMod: CGModule, extensionDefName: String,
     content: ArrayList<LLVMValueRef>, inheritedType: ClassType, isForExternalType: Bool): Bool {
-    let extensionDefType = CGType.GetOrCreateExtensionDefType(cgMod.GetLLVMContext())
+    let extensionDefType = ArenaCGType.GetOrCreateExtensionDefType(cgMod.GetLLVMContext())
     let extensionDef = GetOrInsertCodeGenGlobal(cgMod, extensionDefName, extensionDefType)
     CJC_ASSERT(!extensionDef.isNull())
     if (unsafe { LLVMIsDeclaration(extensionDef) } == 0) {
@@ -716,7 +716,7 @@ private func SentinelI8Ptr(cgMod: CGModule, i8PtrType: LLVMTypeRef): LLVMValueRe
 }
 
 private func TypeInfoAsI8Ptr(cgMod: CGModule, ty: Type, i8PtrType: LLVMTypeRef): LLVMValueRef {
-    return unsafe { LLVMConstBitCast(CGType.GetOrCreate(cgMod, ty.StripAllRefs()).GetOrCreateTypeInfo(), i8PtrType) }
+    return unsafe { LLVMConstBitCast(cgMod.GetArenaCGType(ty.StripAllRefs()).GetTypeInfo(), i8PtrType) }
 }
 
 private func RequireClassType(def: ClassDef): ClassType {
@@ -789,7 +789,7 @@ private func EmitNonExternalExtensionDefsTable(cgMod: CGModule): Unit {
     if (defs.isEmpty()) {
         return
     }
-    let extensionDefPtrType = CGType.GetOrCreateExtensionDefPtrType(cgMod.GetLLVMContext())
+    let extensionDefPtrType = ArenaCGType.GetOrCreateExtensionDefPtrType(cgMod.GetLLVMContext())
     let values = ArrayList<LLVMValueRef>()
     for (def in defs) {
         values.add(def)
@@ -811,7 +811,7 @@ private func EmitExternalExtensionDefsTable(cgMod: CGModule): Unit {
     if (defs.isEmpty()) {
         return
     }
-    let extensionDefPtrType = CGType.GetOrCreateExtensionDefPtrType(cgMod.GetLLVMContext())
+    let extensionDefPtrType = ArenaCGType.GetOrCreateExtensionDefPtrType(cgMod.GetLLVMContext())
     let values = ArrayList<LLVMValueRef>()
     for (def in defs) {
         values.add(def)

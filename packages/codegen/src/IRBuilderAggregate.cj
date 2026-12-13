@@ -179,12 +179,9 @@ extend IRBuilder2 {
             return GetEnumTag(field)
         }
         let resultValue = GetEnumAssociatedValue(field)
-        if (let Some(enumCGType) <- (CGType.GetOrCreate(cgMod,
-            field.Result().getOrThrow().GetType().getOrThrow()) as CGEnumType)) {
-            if (enumCGType.IsOptionLikeRef()) {
-                LLVMSetInstructionMetadata(GetLLVMContext(), resultValue, "untrusted_ref",
-                    GetCGContext().GetEmptyMDTuple())
-            }
+        if (cgMod.ResolveType(field.Result().getOrThrow().TypeId()).IsOptionLikeRef()) {
+            LLVMSetInstructionMetadata(GetLLVMContext(), resultValue, "untrusted_ref",
+                GetCGContext().GetEmptyMDTuple())
         }
         return resultValue
     }
@@ -194,8 +191,8 @@ extend IRBuilder2 {
         CJC_ASSERT(field.Operand(0).GetType().getOrThrow().IsEnum())
         let enumValue = cgEnum.GetRawValue()
         let chirType = (field.Operand(0).GetType().getOrThrow() as EnumType).getOrThrow()
-        let cgEnumType = (CGType.GetOrCreate(cgMod, chirType) as CGEnumType).getOrThrow()
-        let enumKind = cgEnumType.GetCGEnumTypeKind()
+        let cgEnumType = cgMod.GetArenaCGType(chirType)
+        let enumKind = cgEnumType.GetEnumKind()
         if (enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED ||
             enumKind == CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED) {
             return enumValue
@@ -203,11 +200,11 @@ extend IRBuilder2 {
         if (enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED ||
             enumKind == CGEnumTypeKind.EXHAUSTIVE_OTHER) {
             let payload = GetPayloadFromObject(enumValue)
-            let tagType = CGType.GetOrCreate(cgMod, field.Result().getOrThrow().GetType().getOrThrow()).GetLLVMType()
+            let tagType = cgMod.ResolveType(field.Result().getOrThrow().TypeId()).GetLLVMType()
             return CreateLoad(tagType, CreateBitCast(payload, unsafe { LLVMPointerType(tagType, 1u32) }))
         }
         if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF) {
-            let tagType = CGType.GetOrCreate(cgMod, field.Result().getOrThrow().GetType().getOrThrow()).GetLLVMType()
+            let tagType = cgMod.ResolveType(field.Result().getOrThrow().TypeId()).GetLLVMType()
             return CreateLoad(tagType, CreateBitCast(enumValue, unsafe { LLVMPointerType(tagType, 0u32) }))
         }
         if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T) {
@@ -281,7 +278,7 @@ extend IRBuilder2 {
         let args = field.Operand(0).GetType().getOrThrow().GetTypeArgs()
         var argIdx: Int64 = 0
         while (argIdx < args.size) {
-            let cgType = CGType.GetOrCreate(cgMod, args[argIdx])
+            let cgType = cgMod.GetArenaCGType(args[argIdx])
             if (cgType.GetSize().isSome()) {
                 elemTypes.add(cgType.GetLLVMType())
             } else {
@@ -308,7 +305,7 @@ extend IRBuilder2 {
             typeArgs.add(GetTypeInnerType(typeCastExpr.Operand(0).GetType().getOrThrow(), typeArg))
         }
         let fieldType = field.Result().getOrThrow().GetType().getOrThrow()
-        let fieldAddrType = CGType.GetOrCreate(cgMod, GetCGContext().GetCHIRBuilder().context.GetRefTy(fieldType))
+        let fieldAddrType = cgMod.GetArenaCGType(GetCGContext().GetCHIRBuilder().context.GetRefTy(fieldType))
         let enumCaseTT = cgMod.GetOrCreateEnumCtorTIOrTT(chirEnumType,
             typeCastExpr.Result().getOrThrow().GetEnumCaseIndex().getOrThrow())
         let enumCaseTI = CallIntrinsicGetTypeInfo(ArrayList<LLVMValueRef>(
@@ -320,7 +317,7 @@ extend IRBuilder2 {
         var fieldAddr = CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) },
             enumVal, ArrayList<LLVMValueRef>([fieldOffset]))
         if (!fieldType.IsGeneric()) {
-            let fieldCGType = CGType.GetOrCreate(cgMod, fieldType)
+            let fieldCGType = cgMod.GetArenaCGType(fieldType)
             let addrSpace = GetPointerAddressSpace(fieldAddr) ?? 0u32
             fieldAddr = CreateBitCast(fieldAddr, unsafe { LLVMPointerType(fieldCGType.GetLLVMType(), addrSpace) })
         }
@@ -330,7 +327,7 @@ extend IRBuilder2 {
 
     private func GetZeroSizeEnumAssociatedValue(field: ArenaExpr, cgEnum: CGValue): LLVMValueRef {
         let fieldType = field.Result().getOrThrow().GetType().getOrThrow()
-        let fieldAddrType = CGType.GetOrCreate(cgMod, GetCGContext().GetCHIRBuilder().context.GetRefTy(fieldType))
+        let fieldAddrType = cgMod.GetArenaCGType(GetCGContext().GetCHIRBuilder().context.GetRefTy(fieldType))
         return CreateLoad(CGValue(cgEnum.GetRawValue(), fieldAddrType))
     }
 
@@ -343,28 +340,27 @@ extend IRBuilder2 {
         for (arg in args) {
             fieldTypes.add(arg)
         }
-        let fieldPtr = if (CGEnumType.NeedAndroidArm32AlignedEnumLayout(GetCGContext().GetCompileOptions().target)) {
-            let layoutType = CGEnumType.GetAndroidArm32AssociatedNonRefLayoutType(cgMod, fieldTypes)
+        let fieldPtr = if (ArenaCGType.NeedAndroidArm32AlignedEnumLayout(GetCGContext().GetCompileOptions().target)) {
+            let layoutType = ArenaCGType.GetAndroidArm32AssociatedNonRefLayoutType(cgMod, fieldTypes)
             let casted = CreateBitCast(cgEnum.GetRawValue(), unsafe { LLVMPointerType(layoutType, 0u32) })
             CreateStructGEP(layoutType, casted, associatedValIdx, name: "enum.field.ptr")
         } else {
-            let layout = CGEnumType.ComputeAssociatedNonRefLayout(cgMod, fieldTypes)
+            let layout = ArenaCGType.ComputeAssociatedNonRefLayout(cgMod, fieldTypes)
             let casted = CreateBitCast(cgEnum.GetRawValue(), unsafe { LLVMPointerType(i8Type, 0u32) })
             CreateConstGEP1_32(i8Type, casted, layout.offsets[Int64(associatedValIdx)], name: "enum.field.ptr")
         }
-        let retLLVMType = CGType.GetOrCreate(cgMod, field.Result().getOrThrow().GetType().getOrThrow()).GetLLVMType()
+        let retLLVMType = cgMod.ResolveType(field.Result().getOrThrow().TypeId()).GetLLVMType()
         return CreateLoad(retLLVMType, CreateBitCast(fieldPtr, unsafe { LLVMPointerType(retLLVMType, 0u32) }))
     }
 
     public func GetEnumAssociatedValue(field: ArenaExpr): LLVMValueRef {
         CJC_ASSERT(field.Operand(0).IsLocalVar())
         let typeCast = field.Operand(0).DefExpr().getOrThrow()
-        let cgEnumType = (CGType.GetOrCreate(cgMod,
-            typeCast.Operand(0).GetType().getOrThrow()) as CGEnumType).getOrThrow()
+        let cgEnumType = cgMod.ResolveType(typeCast.Operand(0).TypeId())
         let cgEnum = cgMod.GetMappedValue(field.Operand(0)).getOrThrow()
         CJC_ASSERT(field.IndexPath().size == 1)
         let index = field.IndexPath()[0]
-        let enumKind = cgEnumType.GetCGEnumTypeKind()
+        let enumKind = cgEnumType.GetEnumKind()
         if (enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED ||
             enumKind == CGEnumTypeKind.EXHAUSTIVE_OTHER) {
             return GetCommonEnumAssociatedValue(field, cgEnum)
@@ -411,7 +407,7 @@ extend IRBuilder2 {
                 let enumType = cgEnumType.GetLLVMType()
                 let addrSpace = GetPointerAddressSpace(enumVal) ?? 0u32
                 let casted = CreateBitCast(enumVal, unsafe { LLVMPointerType(enumType, addrSpace) })
-                let associatedLLVMType = CGType.GetOrCreate(cgMod,
+                let associatedLLVMType = cgMod.GetArenaCGType(
                     field.Result().getOrThrow().GetType().getOrThrow()).GetLLVMType()
                 return CreateLoad(associatedLLVMType, CreateStructGEP(enumType, casted, 1u32))
             }
@@ -467,7 +463,7 @@ extend IRBuilder2 {
         CreateCondBr(sameLength, blocks[0], end)
 
         SetInsertPoint(blocks[0])
-        let refType = CGType.GetRefType(GetLLVMContext())
+        let refType = ArenaCGType.GetRefType(GetLLVMContext())
         let leftBacking = CreateReferenceLoad(refType, CreateStructGEP(layout, left, 0u32), "string.left.backing")
         let rightBacking = CreateReferenceLoad(refType, CreateStructGEP(layout, right, 0u32), "string.right.backing")
         let leftStart = field(left, 1u32)
@@ -526,7 +522,7 @@ extend IRBuilder2 {
         let end = blocks[1]
         CreateCondBr(matchesLength, compare, end)
         SetInsertPoint(compare)
-        let backing = CreateReferenceLoad(CGType.GetRefType(GetLLVMContext()), CreateStructGEP(layout, address, 0u32),
+        let backing = CreateReferenceLoad(ArenaCGType.GetRefType(GetLLVMContext()), CreateStructGEP(layout, address, 0u32),
             "string.backing")
         let start = BuildPlainLoad(i32, CreateStructGEP(layout, address, 1u32), "string.start")
         let byteType = unsafe { LLVMInt8TypeInContext(ctx) }
@@ -646,7 +642,7 @@ extend IRBuilder2 {
                 collisionId++
             }
 
-            let _ = CGArrayType.GenerateArrayLayoutTypeInfo(cgCtx, ARRAY_LAYOUT_PREFIX + "UInt8",
+            let _ = ArenaCGType.GenerateArrayLayoutTypeInfo(cgCtx, ARRAY_LAYOUT_PREFIX + "UInt8",
                 unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) })
             var result = LLVMNullValue()
             try (nameCString = unsafe { LibC.mallocCString(cjStringName) }.asResource()) {

@@ -189,8 +189,8 @@ private func GenerateOverflowWrappingArithmeticOp(irBuilder: IRBuilder2, kind: E
     }
     if (kind == ExprKind.EXP) {
         return GenerateBinaryExpOperation(irBuilder,
-            CGValue(lhsValue, CGType.GetOrCreate(irBuilder.GetCGModule(), lhs.GetType().getOrThrow())),
-            CGValue(rhsValue, CGType.GetOrCreate(irBuilder.GetCGModule(), rhs.GetType().getOrThrow())))
+            CGValue(lhsValue, irBuilder.GetCGModule().ResolveType(lhs.TypeId())),
+            CGValue(rhsValue, irBuilder.GetCGModule().ResolveType(rhs.TypeId())))
     }
     return GenerateWrappingBinaryIntOp(irBuilder, kind, lhs, rhs, lhsValue, rhsValue, resultType)
 }
@@ -204,7 +204,7 @@ private func GenerateWrappingBinaryIntOp(irBuilder: IRBuilder2, kind: ExprKind, 
 
 private func GenerateOverflowCheckedFunc(irBuilder: IRBuilder2, kind: ExprKind, lhs: ArenaVal,
     lhsValue: LLVMValueRef, rhsValue: LLVMValueRef): LLVMValueRef {
-    let cgType = CGType.GetOrCreate(irBuilder.GetCGModule(), lhs.GetType().getOrThrow())
+    let cgType = irBuilder.GetCGModule().ResolveType(lhs.TypeId())
     let operandType = cgType.GetLLVMType()
     var intrinsicName = OverflowIntrinsicName(kind, lhs.GetType())
     let args = ArrayList<LLVMValueRef>()
@@ -472,7 +472,7 @@ private func EmitCheckedDivOrMod(ir: IRBuilder2, kind: ExprKind, lhs: ArenaVal, 
     // Avoid LLVM sdiv/srem on MIN and -1, but let zero reach the throwing path.
     let divisor = ir.CreateSelect(overflow, unsafe { LLVMConstInt(LLVMTypeOf(right), 1u64, 0) }, right)
     let value = GenerateDivOrModThrowingOnZero(ir, kind, lhs, left, divisor, lhs.GetType())
-    let option = CGType.GetOrCreate(ir.GetCGModule(), resultType.getOrThrow())
+    let option = ir.GetCGModule().GetArenaCGType(resultType.getOrThrow())
     return EmitIntegerOption(ir, option, overflow, value)
 }
 
@@ -676,7 +676,7 @@ private func GenerateSaturatingUnaryIntOp(irBuilder: IRBuilder2, kind: ExprKind,
 
 // Option consumers address both fields through a pointer. Keep just the
 // destination slot and initialize the inactive payload like the None ctor.
-func EmitIntegerOption(ir: IRBuilder2, option: CGType, none: LLVMValueRef, value: LLVMValueRef): LLVMValueRef {
+func EmitIntegerOption(ir: IRBuilder2, option: ArenaCGType, none: LLVMValueRef, value: LLVMValueRef): LLVMValueRef {
     let slot = ir.CreateEntryAlloca(option)
     let zero = unsafe { LLVMConstInt(LLVMTypeOf(value), 0u64, 0) }
     ir.CreateStore(none, ir.CreateStructGEP(option.GetLLVMType(), slot, 0u32))
@@ -688,7 +688,7 @@ private func EmitOverflowCheck(irBuilder: IRBuilder2, overflowFlag: LLVMValueRef
     strategy: OverflowStrategy, kind: ExprKind, lhs: ArenaVal, lhsValue: LLVMValueRef, rhsValue: LLVMValueRef,
     returnType: Option<Type>): LLVMValueRef {
     if (strategy == OverflowStrategy.CHECKED) {
-        let option = CGType.GetOrCreate(irBuilder.GetCGModule(), returnType.getOrThrow())
+        let option = irBuilder.GetCGModule().GetArenaCGType(returnType.getOrThrow())
         return EmitIntegerOption(irBuilder, option, overflowFlag, loadValue())
     }
     if (strategy == OverflowStrategy.SATURATING) {
@@ -716,7 +716,7 @@ private func MaybeCastShiftRHS(irBuilder: IRBuilder2, kind: ExprKind, lhs: Arena
     if (let Some(lhsTy) <- lhs.GetType()) {
         if (let Some(rhsTy) <- rhs.GetType()) {
             if (!lhsTy.IsEqual(rhsTy)) {
-                let targetType = CGType.GetOrCreate(irBuilder.GetCGModule(), lhsTy).GetLLVMType()
+                let targetType = irBuilder.GetCGModule().GetArenaCGType(lhsTy).GetLLVMType()
                 return CastValueToType(irBuilder, rhsValue, rhsTy, lhsTy, targetType)
             }
         }

@@ -92,7 +92,7 @@ public class ArenaCGFunctionSignature {
 
     private func AddTypeInfo(name: String): Unit {
         names.add((UInt32(args.size), name))
-        args.add(CGType.GetOrCreateTypeInfoPtrType(ctx))
+        args.add(ArenaCGType.GetOrCreateTypeInfoPtrType(ctx))
     }
 
     private func HasStructReceiver(): Bool {
@@ -118,13 +118,13 @@ public class ArenaCGFunctionSignature {
             // Even a specialized, fixed-size payload enters the wrapper as a managed object.
             // Only dynamic by-value bodies consume a complete headered copy.
             headeredValue = headeredReceiver || (param.kind == TypeKind.TYPE_STRUCT && layout.knownSize.isNone())
-            args.add(CGType.GetRefType(ctx))
+            args.add(ArenaCGType.GetRefType(ctx))
         } else if (param.kind == TypeKind.TYPE_REFTYPE && (base.kind == TypeKind.TYPE_STRUCT || base.kind == TypeKind.TYPE_TUPLE)) {
             let pointee = layouts.Resolve(base) ?? return false
             args.add(unsafe { LLVMPointerType(pointee.valueType, 1) })
             if (allowBasePtr) {
                 baseParams[realArgs[Int64(index)]] = Int64(index) + 1
-                args.add(CGType.GetRefType(ctx))
+                args.add(ArenaCGType.GetRefType(ctx))
                 if (receiver) { receiverBase = true }
             }
         } else {
@@ -139,7 +139,7 @@ public class ArenaCGFunctionSignature {
 
     public func LLVMType(): LLVMTypeRef {
         if (rawType.isNull()) {
-            rawType = CGType.GetCodeGenFunctionType(ctx, result, args, variadic: (signature.row.flags & 1) != 0)
+            rawType = ArenaCGType.GetCodeGenFunctionType(ctx, result, args, variadic: (signature.row.flags & 1) != 0)
         }
         return rawType
     }
@@ -173,18 +173,18 @@ public class ArenaCGFunctionSignature {
         source ?? (mod.GetCGContext().GetCGPkgContext().arenaSymbols.TypeAt(signature.id) as FuncType).getOrThrow()
     }
 
-    func GetParamType(mod: CGModule, index: Int64): CGType {
-        let ty = BodyType(mod).GetParamType(index)
-        let storage = CGType.GetOrCreate(mod, ty)
+    func GetParamType(mod: CGModule, index: Int64): ArenaCGType {
+        let storage = mod.ResolveType(GetParamTypeId(index))
         // C ABI lowering can coerce an aggregate to scalars or omit it entirely.
         if (cFunc) { return storage }
-        if (ty.IsRef() && (ty.StripAllRefs().IsStruct() || storage.IsStructPtrType() || storage.IsVArrayPtrType())) {
-            return CGType.GetOrCreate(mod, ty, extraInfo: TypeExtraInfo(1u32))
+        if (storage.kind == TypeKind.TYPE_REFTYPE && (storage.StripRefs().kind == TypeKind.TYPE_STRUCT ||
+            storage.IsStructPtrType() || storage.IsVArrayPtrType())) {
+            return mod.ResolveType(storage.id, addrSpace: 1)
         }
-        if (storage.IsStructType() || storage.IsVArrayType() || (storage.GetSize().isNone() && !ty.IsGeneric())) {
-            let ref = mod.GetCGContext().GetCHIRBuilder().context.GetRefTy(ty)
+        if (storage.IsStructType() || storage.IsVArrayType() || (storage.GetSize().isNone() && storage.kind != TypeKind.TYPE_GENERIC)) {
+            let ref = mod.GetCGContext().GetCHIRBuilder().context.GetRefTy(storage.GetOriginal())
             let space = unsafe { LLVMGetPointerAddressSpace(args[realArgs[index]]) }
-            return CGType.GetOrCreate(mod, ref, extraInfo: TypeExtraInfo(space))
+            return mod.GetArenaCGType(ref, addrSpace: space)
         }
         return storage
     }
@@ -406,7 +406,7 @@ public class ArenaCGModuleDeclarations {
         return gv
     }
 
-    // CGType.GetPointeeCGType uses the first contained CG type where one exists.
+    // ArenaCGType.GetPointeeCGType uses the first contained CG type where one exists.
     private func GlobalStorage(ty: ArenaCGTypeUse): ArenaCGTypeUse {
         match (ty.kind) {
             case TypeKind.TYPE_CPOINTER | TypeKind.TYPE_CSTRING => return ArenaCGTypeUse(decls, TypeKind.TYPE_INT8)

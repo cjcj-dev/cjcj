@@ -67,7 +67,7 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
         try (nameCString = unsafe { LibC.mallocCString("this.withTI") }.asResource()) {
             unsafe { LLVMSetValueName2(thisVal, nameCString.value, UIntNative("this.withTI".size)) }
         }
-        let receiverType = CGType.GetOrCreate(cgMod, DeRef(signature.GetParamType(cgMod, 0).GetOriginal()))
+        let receiverType = cgMod.GetArenaCGType(DeRef(signature.GetParamType(cgMod, 0).GetOriginal()))
         let paramDerefType = receiverType.GetLLVMType()
         let p1This = unsafe { LLVMPointerType(paramDerefType, 1u32) }
         var dataPtr = if (signature.HasHeaderedValueReceiver()) {
@@ -133,9 +133,9 @@ private func CreateFunctionWrapper(function: LLVMValueRef, signature: ArenaCGFun
     }
 
     let outerType = chirFunc.GetParentCustomTypeOrExtendedType() ?? return LLVMNullValue()
-    if (!outerType.IsStruct() || CGType.GetOrCreate(cgMod, outerType).GetSize().isSome()) {
-        return LLVMNullValue()
-    }
+    if (!outerType.IsStruct()) { return LLVMNullValue() }
+    let receiver = cgMod.GetArenaCGType(outerType)
+    if (receiver.GetSize().isSome()) { return LLVMNullValue() }
 
     let wrapperFName = LLVMCStringToString(unsafe { LLVMGetValueName(function) }) ?? ""
     let withoutTIName = wrapperFName + POSTFIX_WITHOUT_TI
@@ -145,7 +145,7 @@ private func CreateFunctionWrapper(function: LLVMValueRef, signature: ArenaCGFun
     AddFnAttr(function, HAS_WITH_TI_WRAPPER_ATTR)
 
     if (!cgCtx.GetCompileOptions().enableCompileDebug && !signature.ReceiverHasBasePtr() &&
-        IsDynamicStruct(outerType) && !cgCtx.IsValueOfOtherLLVMModule(chirFunc)) {
+        receiver.IsDynamicStruct() && !cgCtx.IsValueOfOtherLLVMModule(chirFunc)) {
         return CreateFunctionWrapperForWithTIBody(chirFunc, cgMod)
     }
 
@@ -171,7 +171,7 @@ public class CGFunction <: CGValue {
         HashMap<String, (IRBuilder2) -> LLVMValueRef>()
 
     public init(function: LLVMValueRef, signature: ArenaCGFunctionSignature, chirFunc: Function, cgMod: CGModule) {
-        super(function, CGType.GetOrCreate(cgMod, signature.BodyType(cgMod)))
+        super(function, cgMod.ResolveType(signature.signature.id))
         this.cgMod = cgMod
         this.chirFunc = chirFunc
         this.signature = signature
