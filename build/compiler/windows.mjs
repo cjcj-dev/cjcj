@@ -57,9 +57,7 @@ async function windowsCxxImportLibrary(cxx, dll) {
   }
 }
 
-// CJPM runs in source and resolves dependencies relative to each member.
-// Keep the copy at the same depth as packages/ and use one stable path for
-// incremental builds. Exclusive creation also serializes workspace switches.
+// Exclusive creation serializes workspace switches at a stable incremental path.
 async function windowsLinkDirectory(source) {
   const temp = path.join(source, '.native-link');
   try {
@@ -77,14 +75,30 @@ function windowsWorkspace(manifest) {
     /^\s*(?:build-|test-)?members\s*=\s*\[[^\]]*\]/gm,
     (list) => list.replace(/(["'])(?:\.\/)?packages\/([^"']+)\1/g, (_, quote, member) => {
       if (member === 'cjc') foundCompiler = true;
-      return quote + '.native-link/' + member + quote;
+      return quote + '.native-link/packages/' + member + quote;
     }),
   );
   if (!foundCompiler) throw Error('WINDOWS_COMPILER_WORKSPACE: missing packages/cjc');
   return staged;
 }
 
-export async function withWindowsCompilerLinks(source, sdk, mingw, build) {
+// Exit handlers must restore synchronously. Match rmrf's retry count and
+// backoff for transient Windows file locks on either workspace switch.
+function renameWorkspace(from, to) {
+  makeWritable(from);
+  makeWritable(to);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      sync.renameSync(from, to);
+      return;
+    } catch (error) {
+      if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200 * (attempt + 1));
+    }
+  }
+}
+
+export async function withWindowsCompilerLinks(source, sdk, mingw, build, { prepareWorkspace } = {}) {
   const llvm = await compilerLlvmLibraries(sdk, sdkPlatform('windows_x86_64'));
   const sdkLibraries = new Set([
     ...llvm.map((row) => '${CANGJIE_HOME}/' + row.relative),
@@ -99,26 +113,50 @@ export async function withWindowsCompilerLinks(source, sdk, mingw, build) {
   const mimallocLib = disableMimalloc ? null : await windowsMimallocImportLib(sdk);
   const winMimallocShim = path.join(source, 'runtime_shim/cjc_mimalloc_win_shim.o');
   const useWindowsMimalloc = Boolean(mimallocLib && sync.existsSync(winMimallocShim));
-  const temp = await windowsLinkDirectory(source);
   const workspace = path.join(source, 'cjpm.toml');
+  const mode = (await fs.stat(workspace)).mode;
+  const temp = await windowsLinkDirectory(source);
+  const packages = path.join(temp, 'packages');
   const original = path.join(temp, 'workspace.original');
-  const overlay = path.join(temp, 'workspace.toml');
+  const overlay = path.join(temp, 'cjpm.toml');
   const changes = {};
   let published = false;
-  // The exit event only permits synchronous cleanup (e.g. process.exit in
-  // a build callback). Keep the backup if restoration itself fails.
+  let cleaned = false;
   const restore = () => {
-    if (published) sync.renameSync(original, workspace);
-    rmrf(temp);
+    if (cleaned) return;
+    if (published) {
+      renameWorkspace(original, workspace);
+      published = false;
+    }
+    try {
+      makeWritable(temp);
+      rmrf(temp);
+      cleaned = true;
+    } finally {
+      // The backup is a hard link, so making it writable affects the original.
+      if (!(mode & 0o200)) sync.chmodSync(workspace, mode);
+    }
   };
+  const onSignal = (signal) => {
+    restore();
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  process.once('exit', restore);
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
   try {
-    // CJPM rejects a src-dir symlink outside the module. Copy sources too,
-    // retaining their timestamps so an incremental build can reuse them.
-    await fs.cp(path.join(source, 'packages'), temp, { recursive: true, preserveTimestamps: true });
-    for (const member of await fs.readdir(temp, { withFileTypes: true })) {
+    // CJPM rejects source paths outside the module, including symlink targets.
+    await fs.cp(path.join(source, 'packages'), packages, {
+      recursive: true, preserveTimestamps: true, dereference: true,
+    });
+    // Package-relative ffi.c paths use ../../runtime_shim. Linker inputs
+    // continue to resolve from CJPM's working directory in source.
+    const shim = path.resolve(source, 'runtime_shim');
+    if (isDirectory(shim)) await fs.symlink(shim, path.join(temp, 'runtime_shim'), 'junction');
+    for (const member of await fs.readdir(packages, { withFileTypes: true })) {
       if (!member.isDirectory()) continue;
       const rel = 'packages/' + member.name + '/cjpm.toml';
-      const file = path.join(temp, member.name, 'cjpm.toml');
+      const file = path.join(packages, member.name, 'cjpm.toml');
       if (!isFile(file)) continue;
       const manifest = await fs.readFile(file, 'utf8');
       const options = effectiveLinkOptions(manifest, 'windows_x86_64');
@@ -166,22 +204,22 @@ export async function withWindowsCompilerLinks(source, sdk, mingw, build) {
         const prefix = before.split(/\s+/).filter((arg) => !stageLibrary(arg));
         return [...prefix, value].join(' ');
       });
-      // A copied manifest can be read-only or a symlink to the checkout.
-      await fs.unlink(file);
-      await fs.writeFile(file, after, { flag: 'wx' });
+      makeWritable(file);
+      await fs.writeFile(file, after);
       changes[rel] = { args: legacy ? args : [...inputs, ...args], rsp };
     }
     if (!changes['packages/cjc/cjpm.toml']) throw Error('WINDOWS_COMPILER_LINK_INPUT');
-    // Publish all members together through the workspace file already staged
-    // for --trimpath. Keep its original inode until restoration succeeds.
+    // Trim the staging root so release paths start at packages/<member>/src.
     await fs.writeFile(overlay, windowsWorkspace(await fs.readFile(workspace, 'utf8')));
+    await prepareWorkspace?.(temp);
     await fs.link(workspace, original);
-    sync.renameSync(overlay, workspace);
+    renameWorkspace(overlay, workspace);
     published = true;
-    process.once('exit', restore);
     await build();
     return changes;
   } finally {
+    process.off('SIGTERM', onSignal);
+    process.off('SIGINT', onSignal);
     process.off('exit', restore);
     restore();
   }

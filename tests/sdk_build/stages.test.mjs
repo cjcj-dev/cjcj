@@ -7,7 +7,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,sdkEnvironment,compilerHeap,downloadFile,loadPins,sdkPlatform} from '../../build/common.mjs';
-import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,installCompilerBinaries,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withUnixCompilerRpath,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
+import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,installCompilerBinaries,prepareTrimpath,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withUnixCompilerRpath,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
 import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 import {stageWindowsOpenSslPrefix,syncJavaInteropRuntimeHeader} from '../../build/build-extras.mjs';
 import {computeReleasePlan} from '../../build/release-plan.mjs';
@@ -2207,6 +2207,8 @@ function windowsCompilerLinkFixture(t,toolchain='mingw toolchain'){
 
 test('Windows stage links are direct and leave package manifests intact during the build',async t=>{
   const {source,sdk,mingw}=windowsCompilerLinkFixture(t,'mingw');
+  const listenerCounts = () => ['exit', 'SIGINT', 'SIGTERM'].map(event => process.listenerCount(event));
+  const before = listenerCounts();
   const workspace=fs.readFileSync(source+'/cjpm.toml','utf8');
   const originals=windowsLinkMembers.map(name=>fs.statSync(path.join(source,'packages',name,'cjpm.toml')));
   const verifyOriginals=()=>{
@@ -2221,10 +2223,10 @@ test('Windows stage links are direct and leave package manifests intact during t
   const verifyDirect=()=>{
     verifyOriginals();
     const root=fs.readFileSync(source+'/cjpm.toml','utf8');
-    assert.equal(root,workspace.replaceAll('"packages/','".native-link/'));
-    assert.equal(fs.readFileSync(source+'/.native-link/basic/src/Version.cj','utf8'),'package basic');
+    assert.equal(root,workspace.replaceAll('"packages/','".native-link/packages/'));
+    assert.equal(fs.readFileSync(source+'/.native-link/packages/basic/src/Version.cj','utf8'),'package basic');
     for(const name of windowsLinkMembers){
-      const text=fs.readFileSync(path.join(source,'.native-link',name,'cjpm.toml'),'utf8');
+      const text=fs.readFileSync(path.join(source,'.native-link','packages',name,'cjpm.toml'),'utf8');
       const flags=effectiveLinkOptions(text,'windows_x86_64');
       assert.ok(!flags.some(arg=>arg.startsWith('@')),name);
       assert.ok(flags.includes(fs.realpathSync(sdk+'/third_party/llvm/bin/libLLVM-15.dll').replaceAll('\\','/')),name);
@@ -2238,28 +2240,128 @@ test('Windows stage links are direct and leave package manifests intact during t
   verifyOriginals();
   assert.equal(fs.readFileSync(source+'/cjpm.toml','utf8'),workspace);
   await assert.rejects(withWindowsCompilerLinks(source,sdk,mingw,()=>{throw Error('build failed');}),/build failed/);
+  assert.deepEqual(listenerCounts(), before);
   verifyOriginals();
   assert.equal(fs.readFileSync(source+'/cjpm.toml','utf8'),workspace);
   assert.equal(fs.existsSync(source+'/.native-link'),false);
   put(source+'/.native-link/owned.rsp','existing');
-  await assert.rejects(withWindowsCompilerLinks(source,sdk,mingw,verifyDirect,{deterministic:true}),/already in use/);
+  await assert.rejects(withWindowsCompilerLinks(source,sdk,mingw,verifyDirect),/already in use/);
   assert.equal(fs.readFileSync(source+'/.native-link/owned.rsp','utf8'),'existing');
 });
 
-test('Windows staging restores workspace membership on explicit process exit',t=>{
+test('Windows staging trims to packages/ and resolves sibling and runtime_shim paths',async t=>{
   const {source,sdk,mingw}=windowsCompilerLinkFixture(t);
-  const workspace=fs.readFileSync(source+'/cjpm.toml','utf8');
-  const manifest=fs.readFileSync(source+'/packages/cjc/cjpm.toml','utf8');
-  const result=spawnSync(process.execPath,['--input-type=module','-e',[
-    "import {withWindowsCompilerLinks} from './build/compiler/windows.mjs';",
-    'const [source,sdk,mingw]=process.argv.slice(1);',
-    'await withWindowsCompilerLinks(source,sdk,mingw,()=>process.exit(23));',
-  ].join('\n'),source,sdk,mingw],{cwd:repo,encoding:'utf8'});
-  assert.equal(result.status,23,result.stderr);
-  assert.equal(fs.readFileSync(source+'/cjpm.toml','utf8'),workspace);
-  assert.equal(fs.readFileSync(source+'/packages/cjc/cjpm.toml','utf8'),manifest);
+  const root=source+'/cjpm.toml';
+  const before=fs.readFileSync(root,'utf8');
+  put(source+'/runtime_shim/cjc_runtime_config.o','shim');
+  put(source+'/packages/basic/cjpm.toml','[package]\nname = "basic"\n');
+  await withWindowsCompilerLinks(source,sdk,mingw,()=>{
+    const workspace=fs.readFileSync(root,'utf8');
+    const options=JSON.parse(/^\s*compile-option\s*=\s*(.*)$/m.exec(workspace)[1]);
+    const prefix=JSON.parse(options.split('--trimpath ')[1]);
+    const member=/["']([^"']+\/basic)["']/.exec(workspace)[1];
+    const file=path.resolve(source,member,'src/Version.cj');
+    assert.equal(path.relative(prefix,file).replaceAll('\\','/'),'packages/basic/src/Version.cj');
+    const harness=path.join(source,'.native-link/packages/compiler_unittest');
+    const manifest=fs.readFileSync(path.join(harness,'cjpm.toml'),'utf8');
+    for(const dependency of ['../basic','../../runtime_shim']){
+      assert.ok(manifest.includes('path = "'+dependency+'"'));
+      assert.ok(fs.existsSync(path.resolve(harness,dependency)));
+    }
+    assert.ok(workspace.includes('link-option = "runtime_shim/cjc_runtime_config.o"'));
+  },{prepareWorkspace:prepareTrimpath});
+  assert.equal(fs.readFileSync(root,'utf8'),before);
+  assert.equal(fs.readFileSync(source+'/runtime_shim/cjc_runtime_config.o','utf8'),'shim');
+});
+
+test('Windows staging retries locked renames and restores a read-only workspace',async t=>{
+  const {source,sdk,mingw}=windowsCompilerLinkFixture(t);
+  const workspace=path.join(source,'cjpm.toml');
+  const before=fs.readFileSync(workspace,'utf8');
+  const staging = path.join(source, '.native-link');
+  const manifest = 'packages/cjc/cjpm.toml';
+  const version = 'packages/basic/src/Version.cj';
+  const readonly = [workspace, path.join(source, manifest), path.join(source, version)];
+  for (const file of readonly) fs.chmodSync(file, 0o444);
+  const remove = fs.rmSync;
+  t.mock.method(fs, 'rmSync', (dir, options) => {
+    if (dir === staging) assert.ok(fs.statSync(path.join(staging, version)).mode & 0o200);
+    return remove(dir, options);
+  });
+  const rename=fs.renameSync;
+  const locks=['EPERM','EACCES','EBUSY'];
+  let publishes=0,restores=0;
+  t.mock.method(fs,'renameSync',(from,to)=>{
+    if(to===workspace){
+      assert.ok(fs.statSync(from).mode&0o200);
+      assert.ok(fs.statSync(to).mode&0o200);
+      const attempt=from.endsWith('workspace.original')?restores++:publishes++;
+      if(attempt<locks.length)throw Object.assign(Error('locked'),{code:locks[attempt]});
+    }
+    return rename(from,to);
+  });
+  t.mock.method(Atomics,'wait',()=> 'timed-out');
+  await withWindowsCompilerLinks(source,sdk,mingw,()=>{
+    assert.ok(fs.statSync(path.join(staging, manifest)).mode & 0o200);
+    fs.chmodSync(workspace,0o444);
+  });
+  assert.equal(publishes,4);
+  assert.equal(restores,4);
+  assert.equal(fs.readFileSync(workspace,'utf8'),before);
+  for(const file of readonly)assert.equal(fs.statSync(file).mode&0o200,0);
   assert.equal(fs.existsSync(source+'/.native-link'),false);
 });
+
+test('Windows staging stops after five retries if the workspace stays locked', async t => {
+  const {source, sdk, mingw} = windowsCompilerLinkFixture(t);
+  const workspace = path.join(source, 'cjpm.toml');
+  const before = fs.readFileSync(workspace, 'utf8');
+  const delays = [];
+  t.mock.method(Atomics, 'wait', (array, index, value, delay) => delays.push(delay));
+  t.mock.method(fs, 'renameSync', () => {
+    assert.ok(delays.length <= 5);
+    throw Object.assign(Error('locked'), {code: 'EPERM'});
+  });
+  await assert.rejects(withWindowsCompilerLinks(source, sdk, mingw, assert.fail), {code: 'EPERM'});
+  assert.deepEqual(delays, [200, 400, 600, 800, 1000]);
+  assert.equal(fs.readFileSync(workspace, 'utf8'), before);
+  assert.equal(fs.existsSync(source + '/.native-link'), false);
+});
+
+test('Windows staging copies symlinked package sources as regular files',linux,async t=>{
+  const {source,sdk,mingw}=windowsCompilerLinkFixture(t);
+  const link=source+'/packages/basic/src/Version.cj';
+  fs.renameSync(link,source+'/Version.cj');
+  fs.symlinkSync('../../../Version.cj',link);
+  await withWindowsCompilerLinks(source,sdk,mingw,()=>{
+    const copy=source+'/.native-link/packages/basic/src/Version.cj';
+    assert.ok(fs.lstatSync(copy).isFile());
+    assert.equal(fs.readFileSync(copy,'utf8'),'package basic');
+  });
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+});
+
+for (const [termination, code] of [['exit', 23], ['SIGINT', 130], ['SIGTERM', 143]]) {
+  const skip = process.platform === 'win32' && termination !== 'exit';
+  test('Windows staging restores workspace membership on ' + termination, {skip}, t => {
+    const {source,sdk,mingw}=windowsCompilerLinkFixture(t);
+    const workspace=fs.readFileSync(source+'/cjpm.toml','utf8');
+    const manifest=fs.readFileSync(source+'/packages/cjc/cjpm.toml','utf8');
+    const result=spawnSync(process.execPath,['--input-type=module','-e',[
+      "import {withWindowsCompilerLinks} from './build/compiler/windows.mjs';",
+      'const [source,sdk,mingw,termination]=process.argv.slice(1);',
+      'await withWindowsCompilerLinks(source,sdk,mingw,async()=>{',
+      '  if(termination==="exit")process.exit(23);',
+      '  process.kill(process.pid,termination);',
+      '  await new Promise(resolve=>setTimeout(resolve,3000));',
+      '});',
+    ].join('\n'),source,sdk,mingw,termination],{cwd:repo,encoding:'utf8',timeout:10000});
+    assert.equal(result.status,code,result.stderr);
+    assert.equal(fs.readFileSync(source+'/cjpm.toml','utf8'),workspace);
+    assert.equal(fs.readFileSync(source+'/packages/cjc/cjpm.toml','utf8'),manifest);
+    assert.equal(fs.existsSync(source+'/.native-link'),false);
+  });
+}
 
 test('Windows seeds accept a Linux-only target and restore the original manifest',async t=>{
   const {source,sdk,mingw}=windowsCompilerLinkFixture(t);
@@ -2277,7 +2379,7 @@ test('Windows response files link both shim objects and the exact C++ runtime im
   const {source,sdk,mingw,lib}=windowsCompilerLinkFixture(t);
   const changes=await withWindowsCompilerLinks(source,sdk,mingw,async()=>{
     for(const name of windowsLinkMembers){
-      const manifest=fs.readFileSync(path.join(source,'.native-link',name,'cjpm.toml'),'utf8');
+      const manifest=fs.readFileSync(path.join(source,'.native-link','packages',name,'cjpm.toml'),'utf8');
       const response=effectiveLinkOptions(manifest,'windows_x86_64').find(arg=>arg.startsWith('@'));
       assert.ok(response,name);
       const lines=fs.readFileSync(path.join(source,response.slice(1)),'utf8').split('\n');

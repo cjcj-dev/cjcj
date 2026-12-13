@@ -283,7 +283,7 @@ cp.spawnSync = (cmd, args) => {
   assert.ok(info.args.includes('--incremental'), 'cjpm must receive --incremental');
 });
 
-test('withWindowsCompilerLinks deterministic mode uses fixed .native-link response path and cleans up', async t => {
+test('withWindowsCompilerLinks uses fixed .native-link response path and cleans up', async t => {
   const dir = fixture(t), src = path.join(dir, 'src'), sdk = path.join(dir, 'sdk'), mingw = path.join(dir, 'mingw');
   put(path.join(src, 'cjpm.toml'), '[workspace]\nmembers = ["packages/cjc"]\n');
   put(path.join(src, 'packages/cjc/cjpm.toml'), '[package]\nlink-option = "${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"\n');
@@ -294,8 +294,8 @@ test('withWindowsCompilerLinks deterministic mode uses fixed .native-link respon
 
   let seenToml = '';
   const changes = await withWindowsCompilerLinks(src, sdk, mingw, () => {
-    seenToml = fs.readFileSync(path.join(src, '.native-link/cjc/cjpm.toml'), 'utf8');
-  }, {deterministic: true});
+    seenToml = fs.readFileSync(path.join(src, '.native-link/packages/cjc/cjpm.toml'), 'utf8');
+  });
   assert.equal(changes['packages/cjc/cjpm.toml'].rsp, '.native-link/cjc.rsp');
   assert.match(seenToml, /link-option = "@\.native-link\/cjc\.rsp"/);
   assert.equal(fs.existsSync(path.join(src, '.native-link')), false);
@@ -372,6 +372,7 @@ cp.spawnSync = (cmd, args, opts) => {
   if (cmd.endsWith('/tools/bin/cjpm')) {
     const workspace = fs.readFileSync(opts.cwd + '/cjpm.toml', 'utf8');
     const member = /members = \\["([^"]+)"\\]/.exec(workspace)[1];
+    calls.at(-1).workspace = workspace;
     calls.at(-1).manifest = fs.readFileSync(opts.cwd + '/' + member + '/cjpm.toml', 'utf8');
     calls.at(-1).original = fs.readFileSync(opts.cwd + '/packages/cjc/cjpm.toml', 'utf8');
     fs.mkdirSync(${JSON.stringify(path.join(target, 'x86_64-w64-mingw32/release/bin'))}, {recursive: true});
@@ -405,6 +406,8 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.equal(shim.cc, path.join(mingw, 'bin/x86_64-w64-mingw32-clang'));
   assert.equal(shim.cxx, path.join(mingw, 'bin/x86_64-w64-mingw32-clang++'));
   const cjpm = calls.find(c => c.cmd.endsWith('/tools/bin/cjpm'));
+  const options = JSON.parse(/compile-option = (.*)/.exec(cjpm.workspace)[1]);
+  assert.equal(options, '-O2 --trimpath ' + JSON.stringify(path.join(src, '.native-link')));
   assert.match(cjpm.manifest, /@\.native-link\/cjc\.rsp/);
   assert.equal(cjpm.original, fs.readFileSync(path.join(src, 'packages/cjc/cjpm.toml'), 'utf8'));
   assert.ok(cjpm.args.includes('--target') && cjpm.args.includes('x86_64-w64-mingw32'));
