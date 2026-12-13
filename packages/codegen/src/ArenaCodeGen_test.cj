@@ -1339,6 +1339,35 @@ public class ArenaCodeGenTest {
     }
 
     @TestCase
+    public func coalescedImportMapsOnlyOperandGenerics(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let pkg = b.CreatePackage(fixtureName)
+        let ty = b.context.GetFuncTy(ArrayList<Type>(), b.context.GetInt64Ty())
+        let canonical = b.CreateFunction(ty, "canonical", rawMangledName: "shared", packageName: "dep",
+            genericTypeParams: ArrayList<GenericType>([GenericType("T"), GenericType("U")]))
+        let operand = GenericType("AliasT")
+        let alias = b.CreateFunction(ty, "alias", rawMangledName: "shared", packageName: "dep",
+            genericTypeParams: ArrayList<GenericType>([operand]))
+        canonical.EnableAttr(Attribute.IMPORTED)
+        alias.EnableAttr(Attribute.IMPORTED)
+        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let mod = FixtureModule(b, pkg, arena)
+        try {
+            let id = arena.typeArena.BoundFunction(canonical).getOrThrow()
+            @Assert(arena.typeArena.BoundFunction(alias), Some(id))
+            @Assert(arena.typeArena.ReadFunction(id).genericParams.len, 2u32)
+            let emitted = mod.GetOrInsertCGFunction(alias)
+            @Expect(emitted.signature.GetGenericParamIndices().size, 2i64)
+            @Assert(emitted.genericParamsMap.size, 1i64)
+            let mapped = emitted.genericParamsMap[operand.objectId]
+            try (ir = IRBuilder2(mod)) {
+                let first = unsafe { LLVMGetParam(emitted.GetRawFunction(), 0u32) }
+                @Expect(mapped(ir).toUIntNative(), first.toUIntNative())
+            }
+        } finally { mod.Clear() }
+    }
+
+    @TestCase
     public func releasedArenaDefinitionRetainsDefinitionAttributes(): Unit {
         let b = CHIRBuilder(CHIRContext())
         let c = b.context

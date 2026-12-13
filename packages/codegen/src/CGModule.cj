@@ -624,7 +624,8 @@ public class CGModule {
         signature: ArenaCGFunctionSignature): Unit {
         let generics = fn.GetGenericTypeParamsRef()
         let indices = signature.GetGenericParamIndices()
-        for (i in 0..indices.size) {
+        // A coalesced import can bind fewer generics than its directory entry.
+        for (i in 0..min(indices.size, generics.size)) {
             let typeInfoParam = unsafe { LLVMGetParam(rawFunction, UInt32(indices[i])) }
             AddGenericParamMapping(cgFunc, generics[i], { _: IRBuilder2 => typeInfoParam })
         }

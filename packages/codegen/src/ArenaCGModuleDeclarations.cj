@@ -122,7 +122,7 @@ public class ArenaCGFunctionSignature {
         } else if (param.kind == TypeKind.TYPE_REFTYPE && (base.kind == TypeKind.TYPE_STRUCT || base.kind == TypeKind.TYPE_TUPLE)) {
             let pointee = layouts.Resolve(base) ?? return false
             args.add(unsafe { LLVMPointerType(pointee.valueType, 1) })
-            if (allowBasePtr && !(rawReceiver && wrapperEntry)) {
+            if (allowBasePtr) {
                 baseParams[realArgs[Int64(index)]] = Int64(index) + 1
                 args.add(CGType.GetRefType(ctx))
                 if (receiver) { receiverBase = true }
@@ -176,6 +176,8 @@ public class ArenaCGFunctionSignature {
     func GetParamType(mod: CGModule, index: Int64): CGType {
         let ty = BodyType(mod).GetParamType(index)
         let storage = CGType.GetOrCreate(mod, ty)
+        // C ABI lowering can coerce an aggregate to scalars or omit it entirely.
+        if (cFunc) { return storage }
         if (ty.IsRef() && (ty.StripAllRefs().IsStruct() || storage.IsStructPtrType() || storage.IsVArrayPtrType())) {
             return CGType.GetOrCreate(mod, ty, extraInfo: TypeExtraInfo(1u32))
         }
@@ -215,7 +217,8 @@ public class ArenaCGFunctionSignature {
             return
         }
         SetSRetAttributes(fn)
-        for (i in 0..declared.row.argLen - 1 where declared.Arg(i).kind == TypeKind.TYPE_STRUCT) {
+        let count = min(declared.row.argLen - 1, UInt32(realArgs.size))
+        for (i in 0..count where declared.Arg(i).kind == TypeKind.TYPE_STRUCT) {
             AddParamAttr(fn, UInt32(realArgs[Int64(i)]), "readonly")
             AddParamAttr(fn, UInt32(realArgs[Int64(i)]), "nocapture")
         }

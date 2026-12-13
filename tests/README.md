@@ -51,7 +51,7 @@ zx 脚本优先使用本机 zx 8，也可通过 npx 获取。超时自测使用�
 - `tests/` 的独立编译输入包括 `atomic_option_reference`、`interop_generic_lift`、`modal_eager_instantiation`、`ref_struct_owner`、`withoutti_receiver`、`withti_body`。按库和消费者分开编译。
 - `tests/` 的工作区或原生探针包括 `macro_binding_paths`、`macro_namespace_adapter`、`temp_file_ownership`。需分别提供编译器库、动态加载环境或文件竞争条件。
 - `tests/` 的 IR、布局和调度观测输入为 `frontend_apc`、`package_reset_phase`、`parallel_lowering`、`runtime_layout`。断言和运行条件见各自 README。
-- `test/` 的独立 cjpm 项目为 `cgtypecache_key`、`cjo_frontend_query`、`cjo_version_query`。进入对应目录，按清单配置链接对象后用 cjpm 构建。另有 `generic_payload_provenance` 手工 IR 夹具、`macro_same_runtime` 安装夹具与 `std_concurrent` 注册检查输入。`runtime_param_layout/stack` 可用 `macro_stack` 单独验证。
+- `test/` 的独立 cjpm 项目为 `cjo_frontend_query`、`cjo_version_query`。进入对应目录，按清单配置链接对象后用 cjpm 构建。另有 `generic_payload_provenance` 手工 IR 夹具、`macro_same_runtime` 安装夹具与 `std_concurrent` 注册检查输入。`runtime_param_layout/stack` 可用 `macro_stack` 单独验证。
 
 ## 脚本与语料
 
