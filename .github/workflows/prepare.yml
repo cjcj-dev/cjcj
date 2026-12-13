@@ -176,7 +176,7 @@ jobs:
       id: llvm_session
       if: steps.cached_llvm.outputs.reused != 'true' && steps.llvm_reuse.outputs.reused != 'true'
       with:
-        component: native-llvm
+        component: native
         platform: ${{ env.PLATFORM }}
         pin: ${{ steps.keys.outputs.fingerprint }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
@@ -188,7 +188,7 @@ jobs:
       if: always() && steps.llvm_session.outcome == 'success'
       with:
         mode: report
-        component: native-llvm
+        component: native
         platform: ${{ env.PLATFORM }}
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}

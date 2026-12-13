@@ -81,10 +81,10 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
           assert.equal(llvm.if, "steps.cached_llvm.outputs.reused != 'true' && steps.llvm_reuse.outputs.reused != 'true'");
           assert.equal(llvmReport.if, "always() && steps.llvm_session.outcome == 'success'");
           assert.equal(llvm.id, 'llvm_session');
-          for (const [name, start, end] of [['runtime', runtime, runtimeReport], ['llvm', llvm, llvmReport]]) {
+          for (const [name, expectedComponent, start, end] of [['runtime', 'native-runtime', runtime, runtimeReport], ['llvm', 'native', llvm, llvmReport]]) {
             const build = steps.findIndex(step => step.run?.includes('build/build-' + name + '.mjs'));
             assert.ok(steps.indexOf(start) < build && build < steps.indexOf(end));
-            assert.equal(start.with.component, 'native-' + name);
+            assert.equal(start.with.component, expectedComponent);
             assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}');
             assert.deepEqual(end.with, {
               mode: 'report', component: start.with.component, platform: '${{ env.PLATFORM }}',
