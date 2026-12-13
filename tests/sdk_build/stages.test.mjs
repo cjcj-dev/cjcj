@@ -468,7 +468,7 @@ test('stage 2, stage 3 and the relocated package exclude bootstrap tools',linux,
 set -eu
 test "$cjHeapSize" = "$EXPECTED_HEAP" && test "$cjHeapSwap" = on || exit 44
 test "$4" = -j && test "$5" = "$EXPECTED_JOBS" && test "$CANGJIE_BUILD_JOBS" = "$EXPECTED_JOBS" || exit 45
-if [ "$EXPECTED_HEAP" = 4096MB ]; then
+if [ "$EXPECTED_HEAP" = 6144MB ]; then
   test "$cjRegionSize/$cjExemptionThreshold/$cjGarbageThreshold" = 2048KB/1.0/0.1 || exit 46
 fi
 mkdir -p "$3/release/bin"
@@ -489,7 +489,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     cli('build-compiler',['--stage',stage,'--sdk',parent,'--std',std,'--native',native,'--host-sdk',host,'--source',src,'--out',out],
       {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',cjHeapSwap:undefined,
         cjRegionSize:'',cjExemptionThreshold:'',cjGarbageThreshold:'',
-        EXPECTED_JOBS:stage==='stage2'?'3':'1',EXPECTED_HEAP:stage==='stage2'?'4096MB':'4GB'},hardware(dir,16,4));
+        EXPECTED_JOBS:stage==='stage2'?'2':'1',EXPECTED_HEAP:stage==='stage2'?'6144MB':'4GB'},hardware(dir,16,4));
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
     assert.equal(fs.readFileSync(out+'/tools/bin/native-only','utf8'),'native');
     assert.equal(fs.readFileSync(out+'/LICENSE','utf8'),'host license');
@@ -1727,7 +1727,7 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
     assert.ok(duringFlags.includes('@executable_path/../third_party/llvm/lib'));
     assert.deepEqual(effectiveLinkOptions(during,'darwin_aarch64'),effectiveLinkOptions(manifest,'darwin_aarch64'));
     const build=calls.find(c=>c.cmd===host+'/tools/bin/cjpm');
-    assert.deepEqual(build.args,['build','--target',triple,'--target-dir',out+'.target','-j','3']);assert.equal(build.heap,'4096MB');
+    assert.deepEqual(build.args,['build','--target',triple,'--target-dir',out+'.target','-j','2']);assert.equal(build.heap,'6144MB');
     assert.equal(calls.find(c=>c.args[0]?.endsWith('build_shim.mjs')).targetArch,'x86_64');
     if(fail){assert.match(child.stderr,/exited 42/);continue;}
     assert.equal(fs.readFileSync(out+'/bin/cjc','utf8'),'intel');
