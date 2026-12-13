@@ -38,7 +38,7 @@ inputs:
   sccache-version:
     description: cjcj-dev/sccache release tag to install.
     required: false
-    default: v0.21.0-cjcj.9
+    default: v0.21.0-cjcj.10
   require-requests:
     description: >-
       Report mode. Fail when sccache saw no cacheable compile requests. Pass 'true' whenever the C/C++
@@ -105,6 +105,18 @@ runs:
           echo "CMAKE_CANGJIE_COMPILER_LAUNCHER=$SCCACHE_PATH"
         } >> "$GITHUB_ENV"
 
+    - name: Exclude the hosted Windows temp directory during cache extraction
+      if: inputs.mode != 'report' && runner.os == 'Windows' && runner.environment == 'github-hosted'
+      id: defender
+      shell: pwsh
+      run: |
+        try {
+          if ((Get-MpPreference -ErrorAction Stop).ExclusionPath -notcontains $env:RUNNER_TEMP) {
+            Add-MpPreference -ExclusionPath $env:RUNNER_TEMP -ErrorAction Stop
+            'added=true' >> $env:GITHUB_OUTPUT
+          }
+        } catch { Write-Host "Using default Windows scanning settings: $_" }
+
     - name: Restore sccache disk cache
       if: inputs.mode != 'report'
       id: restore
@@ -116,6 +128,11 @@ runs:
           sccache-${{ inputs.component }}-${{ inputs.platform }}-${{ inputs.pin }}-
           sccache-${{ inputs.component }}-${{ inputs.platform }}-
 
+    - name: Restore Windows scanning settings
+      if: always() && steps.defender.outputs.added == 'true'
+      shell: pwsh
+      run: Remove-MpPreference -ExclusionPath $env:RUNNER_TEMP -ErrorAction Stop
+
     - name: Start sccache server on the restored cache
       if: inputs.mode != 'report'
       shell: bash
@@ -126,7 +143,7 @@ runs:
         set -euo pipefail
         {
           echo "SCCACHE_RESTORED_KEY=$RESTORED_KEY"
-          echo "CJCJ_SCCACHE_KEY=$PRIMARY_KEY"
+          echo "SCCACHE_PRIMARY_KEY=$PRIMARY_KEY"
         } >> "$GITHUB_ENV"
         "$SCCACHE_PATH" --stop-server >/dev/null 2>&1 || true
         "$SCCACHE_PATH" --start-server
@@ -191,4 +208,4 @@ runs:
       uses: actions/cache/save@v6.1.0
       with:
         path: ${{ runner.temp }}/sccache-${{ inputs.component }}
-        key: ${{ env.CJCJ_SCCACHE_KEY }}
+        key: ${{ env.SCCACHE_PRIMARY_KEY }}

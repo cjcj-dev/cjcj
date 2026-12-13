@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -146,6 +147,22 @@ export function stageWindowsOpenSslPrefix(opensslLib, stageDir) {
   return libDir;
 }
 
+// Both build.py build commands read the core SDK and write distinct source
+// trees. Wait for both children even on failure before installing into the SDK.
+export async function buildStagedExtras(py, builds) {
+  const results = await Promise.allSettled(builds.map(({ args, opts }) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(py, args, { ...opts, stdio: 'inherit' });
+      child.on('error', reject);
+      child.on('close', (code, signal) => {
+        if (code === 0) resolve();
+        else reject(Error(`build in ${opts.cwd} exited ${signal || code}`));
+      });
+    }),
+  ));
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
+}
+
 async function buildExtras(options) {
   const platform = sdkPlatform(options.platform);
   const src = path.resolve(options.sources);
@@ -171,6 +188,30 @@ async function buildExtras(options) {
   const steps = (
     options.only || 'stdx,tools' + (platform.key === 'linux-x64' ? ',java-interop' : '')
   ).split(',');
+  let java;
+  if (steps.includes('java-interop')) {
+    if (platform.key !== 'linux-x64') throw Error('Java interop needs linux-x64');
+    const home = env.JAVA_HOME;
+    const jenv = javaInteropBuildEnvironment(env, sdk, work, platform.loader);
+    ensureDir(jenv.HOME);
+    if (!/^javac 17(?:\.|$)/.test(runCapture(home + '/bin/javac', ['-version']).trim()))
+      throw Error('JDK 17 required');
+    syncJavaInteropRuntimeHeader(sdk, src + '/javaInterop');
+    java = {
+      opts: { cwd: src + '/javaInterop/java', env: jenv },
+      args: ['-I', '-B', 'build/build.py', 'build', '-t', 'release',
+        '--target-lib', platform.tuple, '--target', 'x86_64-linux-gnu'],
+    };
+  }
+
+  const budget = parallelCompilerBudget(platform, jobs, process.env, undefined, options.jobs);
+  const parallelJava = java && steps.includes('stdx') && Number(budget.jobs) > 1 &&
+    !options.jobs && !process.env.cjHeapSize?.trim() && !process.env.CJCJ_HEAP_SIZE?.trim();
+  if (parallelJava) {
+    // Reserve one compiler slot for the serial Java interop build.
+    budget.jobs = String(Number(budget.jobs) - 1);
+    java.opts.env.cjHeapSize = budget.cjHeapSize;
+  }
   if (steps.includes('stdx')) {
     let opensslRaw;
     if (platform.os === 'linux')
@@ -183,8 +224,7 @@ async function buildExtras(options) {
         : opensslRaw;
     const compilerInclude = requireCompilerInclude(options.include);
     const cross = darwinX64OnArm(platform);
-    const budget = parallelCompilerBudget(platform, jobs, process.env, undefined, options.jobs);
-    const buildStdX = (stage2) => {
+    const buildStdX = async (stage2) => {
       // The private stage2 copy must contain both tuples for host macros and target imports.
       const stdEnv = cross ? cleanSdkEnvironment(stage2, 'darwin-arm64', env) : { ...env };
       if (cross) {
@@ -202,22 +242,20 @@ async function buildExtras(options) {
       let stdxTargetArgs = [];
       if (cross) stdxTargetArgs = darwinStdTargetArgs(stdEnv);
       else if (platform.os === 'darwin') stdxTargetArgs = ['--target-toolchain', '/usr/bin'];
-      run(
-        py,
-        [
-          '-I',
-          'build.py',
-          'build',
-          '-t',
-          'release',
-          ...stdxTargetArgs,
-          '--include=' + compilerInclude,
-          '--target-lib=' + openssl,
-          '--jobs',
-          budget.jobs,
-        ],
-        opts,
-      );
+      const args = [
+        '-I',
+        'build.py',
+        'build',
+        '-t',
+        'release',
+        ...stdxTargetArgs,
+        '--include=' + compilerInclude,
+        '--target-lib=' + openssl,
+        '--jobs',
+        budget.jobs,
+      ];
+      if (parallelJava) await buildStagedExtras(py, [{ args, opts }, java]);
+      else run(py, args, opts);
       // Pinned build.py discovers the build-libs-* directory after clean.
       run(py, ['-I', 'build.py', 'install', '--prefix', sdk + '/stdx'], opts);
       if (cross) {
@@ -233,7 +271,7 @@ async function buildExtras(options) {
       }
     };
     if (cross) await withDarwinWorkSdk(host, work + '/stage2-arm64-', buildStdX);
-    else buildStdX(sdk);
+    else await buildStdX(sdk);
   }
   if (steps.includes('tools')) {
     const tools = src + '/tools';
@@ -465,36 +503,13 @@ async function buildExtras(options) {
     if (platform.os === 'linux' && fs.existsSync(sdk + '/third_party/llvm/bin/lldb'))
       installCjdb(sdk, platform);
   }
-  if (steps.includes('java-interop')) {
-    if (platform.key !== 'linux-x64') throw Error('Java interop needs linux-x64');
-    const home = env.JAVA_HOME;
-    const jenv = javaInteropBuildEnvironment(env, sdk, work, platform.loader);
-    ensureDir(jenv.HOME);
-    if (!/^javac 17(?:\.|$)/.test(runCapture(home + '/bin/javac', ['-version']).trim()))
-      throw Error('JDK 17 required');
-    syncJavaInteropRuntimeHeader(sdk, src + '/javaInterop');
-    const javaOpts = { cwd: src + '/javaInterop/java', env: jenv };
+  if (java) {
     const prefix = work + '/java';
-    run(
-      py,
-      [
-        '-I',
-        '-B',
-        'build/build.py',
-        'build',
-        '-t',
-        'release',
-        '--target-lib',
-        platform.tuple,
-        '--target',
-        'x86_64-linux-gnu',
-      ],
-      javaOpts,
-    );
+    if (!parallelJava) run(py, java.args, java.opts);
     run(
       py,
       ['-I', '-B', 'build/build.py', 'install', '--target', platform.platform, '--prefix', prefix],
-      javaOpts,
+      java.opts,
     );
     for (const file of [
       ...['internal', 'lang'].flatMap((name) =>

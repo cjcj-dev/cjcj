@@ -8,6 +8,15 @@ run-name: "Prepare${{ inputs.source_refs != '' && format(' [override: {0}]', inp
         type: string
         required: true
         default: 0.0.2
+      bootstrap_mode:
+        description: 'CI compiler bootstrap (auto prefers a green master seed, seed requires one, full for ABI or .cjo changes)'
+        type: choice
+        required: true
+        default: auto
+        options:
+        - auto
+        - seed
+        - full
       platforms:
         description: 'Native base platforms (empty/all = all 5, or CSV: linux-x64,linux-aarch64,darwin-arm64,darwin-x64,windows-x64); the CI SDK is built when linux-x64 is selected'
         type: string
@@ -33,6 +42,10 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     outputs:
+      bootstrap_mode: ${{ steps.plan.outputs.bootstrap_mode }}
+      seed: ${{ steps.plan.outputs.seed }}
+      linux_runner: ${{ steps.plan.outputs.linux_runner }}
+      build_other: ${{ steps.plan.outputs.build_other }}
       native_matrix: ${{ steps.plan.outputs.native_matrix }}
       build_ci_sdk: ${{ steps.plan.outputs.build_ci_sdk }}
       llvm_ref: ${{ steps.plan.outputs.llvm_ref }}
@@ -46,18 +59,18 @@ jobs:
       id: plan
       run: node build/ci.mjs plan-prepare --github-output "$GITHUB_OUTPUT"
       env:
+        GH_TOKEN: ${{ github.token }}
+        INPUT_BOOTSTRAP_MODE: ${{ inputs.bootstrap_mode }}
         INPUT_PLATFORMS: ${{ inputs.platforms }}
         INPUT_SOURCE_REFS: ${{ inputs.source_refs }}
         INPUT_REUSE_LLVM: ${{ inputs.reuse_llvm }}
-  native-base:
+  native-base-linux-x64:
     needs: plan
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.native_matrix) }}
+    if: needs.plan.outputs.build_ci_sdk == 'true'
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
     env:
-      PLATFORM: ${{ matrix.platform }}
-    steps:
+      PLATFORM: linux-x64
+    steps: &native_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
@@ -70,7 +83,7 @@ jobs:
         mkdir -p ../base
         git -C ../sources/llvm rev-parse HEAD > ../base/llvm.ref
         git -C ../sources/runtime rev-parse HEAD > ../base/runtime.ref
-        echo "refs=$(cat ../base/llvm.ref).$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
+        echo "runtime_ref=$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
       env:
         LLVM_REF: ${{ needs.plan.outputs.llvm_ref }}
         RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
@@ -81,77 +94,139 @@ jobs:
       if: runner.os == 'Windows'
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode prepare
-    - name: Compute LLVM fingerprint and resolve prior Prepare run
+    - name: Compute native cache keys
+      id: keys
+      run: node build/setup.mjs llvm-fingerprint --platform "$PLATFORM" --sources ../sources --out ../base/llvm-inputs.sha256
+    - name: Restore exact native LLVM
+      if: needs.plan.outputs.reuse_llvm == 'auto'
+      id: llvm_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: llvm-native.tar
+        key: llvm-native-v1-${{ env.PLATFORM }}-${{ steps.keys.outputs.fingerprint }}
+    - name: Resolve prior Prepare on a cache miss
+      if: steps.llvm_cache.outputs.cache-hit != 'true' && needs.plan.outputs.reuse_llvm != 'none'
       id: prior_prepare
       env:
         GH_TOKEN: ${{ github.token }}
         REUSE_LLVM_RUN_ID: ${{ needs.plan.outputs.reuse_llvm }}
-      run: |-
-        node build/setup.mjs llvm-fingerprint --platform "$PLATFORM" --sources ../sources --out ../base/llvm-inputs.sha256
-        node build/setup.mjs resolve-prior-prepare --platform "$PLATFORM" --run-id="$REUSE_LLVM_RUN_ID" --current-run-id="$GITHUB_RUN_ID" --repo="$GITHUB_REPOSITORY"
+        FINGERPRINT: ${{ steps.keys.outputs.fingerprint }}
+      run: node build/setup.mjs resolve-prior-prepare --platform "$PLATFORM" --run-id="$REUSE_LLVM_RUN_ID" --fingerprint "$FINGERPRINT"
     - name: Download prior native base for LLVM reuse
       if: steps.prior_prepare.outputs.run_id != ''
       uses: actions/download-artifact@v8.0.2
       continue-on-error: true
       with:
-        name: native-base-${{ matrix.platform }}
+        name: native-base-${{ env.PLATFORM }}
         github-token: ${{ github.token }}
         run-id: ${{ steps.prior_prepare.outputs.run_id }}
         path: ../prior-native-base
     - name: Reuse verified LLVM native base
       id: llvm_reuse
-      if: steps.prior_prepare.outputs.run_id != ''
+      if: steps.llvm_cache.outputs.cache-hit == 'true' || steps.prior_prepare.outputs.run_id != ''
+      env:
+        ARCHIVE: ${{ steps.llvm_cache.outputs.cache-hit == 'true' && 'llvm-native.tar' || '../prior-native-base/native-base.tar' }}
       run: |-
-        node build/setup.mjs reuse-llvm --platform "$PLATFORM" --prior-archive ../prior-native-base/native-base.tar --fingerprint ../base/llvm-inputs.sha256 --out ../base/native --work ../prior-base-work
-        rm -rf ../prior-native-base ../prior-base-work
-    - uses: ./.github/actions/sccache
-      with:
-        component: native
-        platform: ${{ matrix.platform }}
-        pin: ${{ format('{0}.{1}', steps.sources.outputs.refs, hashFiles('build/pins.json')) }}
-        sccache-version: ${{ steps.pins.outputs.sccache }}
-        cache-size: 5G
+        node build/setup.mjs reuse-llvm --platform "$PLATFORM" --prior-archive "$ARCHIVE" --fingerprint ../base/llvm-inputs.sha256 --out ../base/native --work ../prior-base-work
+        rm -rf llvm-native.tar ../prior-native-base ../prior-base-work
     - name: Install bootstrap SDK
       run: node build/setup.mjs host-sdk --platform "$PLATFORM" --out ../base/host
+    - uses: actions/cache@v6.1.0
+      id: cjbind
+      with:
+        path: cjbind-cache
+        key: cjbind-v1-${{ env.PLATFORM }}-${{ steps.keys.outputs.cjbind_ref }}
+    - name: Install cjbind
+      if: steps.cjbind.outputs.cache-hit != 'true'
+      run: node build/setup.mjs cjbind --platform "$PLATFORM" --host-sdk ../base/host --out cjbind-cache
+    - name: Stage cjbind
+      run: cp -R cjbind-cache ../base/tools
+    - uses: ./.github/actions/sccache
+      with:
+        component: native-runtime
+        platform: ${{ env.PLATFORM }}
+        pin: ${{ steps.sources.outputs.runtime_ref }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
+        cache-size: 1G
     - name: Build the runtime
       run: node build/build-runtime.mjs --platform "$PLATFORM" --sources ../sources --out ../base/runtime --language-inputs ../language
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: native-runtime
+        platform: ${{ env.PLATFORM }}
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
     - name: Archive deferred runtime test inputs
       if: runner.os == 'Linux'
       run: node build/setup.mjs pack --archive runtime-tests.tar --dir ../language
     - uses: actions/upload-artifact@v7.0.2
       if: runner.os == 'Linux'
       with:
-        name: runtime-tests-${{ matrix.platform }}
+        name: runtime-tests-${{ env.PLATFORM }}
         path: runtime-tests.tar
         compression-level: 0
         if-no-files-found: error
+    - uses: ./.github/actions/sccache
+      id: llvm_session
+      if: steps.llvm_reuse.outputs.reused != 'true'
+      with:
+        component: native-llvm
+        platform: ${{ env.PLATFORM }}
+        pin: ${{ steps.keys.outputs.fingerprint }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
+        cache-size: 5G
     - name: Build LLVM, CJDB and the compiler shim
       if: steps.llvm_reuse.outputs.reused != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
-    - name: Install cjbind
-      run: node build/setup.mjs cjbind --platform "$PLATFORM" --host-sdk ../base/host --out ../base/tools
-    - name: Archive native base
-      run: node build/setup.mjs pack --archive native-base.tar --dir ../base
+    - uses: ./.github/actions/sccache
+      if: always() && steps.llvm_session.outcome == 'success'
+      with:
+        mode: report
+        component: native-llvm
+        platform: ${{ env.PLATFORM }}
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}
+    - name: Pack native LLVM for exact reuse
+      if: steps.llvm_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs pack --llvm-native --archive llvm-native.tar --dir ../base
+    - uses: actions/cache/save@v6.1.0
+      if: steps.llvm_cache.outputs.cache-hit != 'true'
+      with:
+        path: llvm-native.tar
+        key: llvm-native-v1-${{ env.PLATFORM }}-${{ steps.keys.outputs.fingerprint }}
     - uses: actions/upload-artifact@v7.0.2
       with:
-        name: native-base-${{ matrix.platform }}
+        name: llvm-fingerprint-${{ env.PLATFORM }}-${{ steps.keys.outputs.fingerprint }}
+        path: ../base/llvm-inputs.sha256
+        if-no-files-found: error
+    - name: Archive native base
+      run: |-
+        rm -f llvm-native.tar
+        node build/setup.mjs pack --archive native-base.tar --dir ../base
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: native-base-${{ env.PLATFORM }}
         path: native-base.tar
         if-no-files-found: error
         compression-level: 0
-    - uses: ./.github/actions/sccache
-      with:
-        mode: report
-        component: native
-        platform: ${{ matrix.platform }}
-        require-requests: ${{ job.status == 'success' }}
-        save: ${{ job.status == 'success' }}
-      if: always()
+  native-base-other:
+    needs: plan
+    if: needs.plan.outputs.build_other == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.native_matrix) }}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps: *native_steps
   ci-sdk:
     if: needs.plan.outputs.build_ci_sdk == 'true'
     needs:
     - plan
-    - native-base
-    runs-on: ubuntu-22.04
+    - native-base-linux-x64
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       cjHeapSwap: 'on'
@@ -171,52 +246,57 @@ jobs:
       run: node build/ci.mjs unpack-base --dir ../base --github-output "$GITHUB_OUTPUT"
     - name: Fetch bootstrap and SDK sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2,tools,stdx,javaInterop,compiler --override "runtime=$(cat ../base/runtime.ref)"
-    - uses: ./.github/actions/native-windows-tools
-      with:
-        native-compiler: 'true'
-      if: runner.os == 'Windows'
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
     - uses: actions/setup-java@v5
       with:
         distribution: temurin
         java-version: '17'
-      if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
     - uses: ./.github/actions/sccache
       with:
         component: prepare-ci-sdk
         platform: linux-x64
-        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        pin: ${{ steps.pins.outputs.sccache }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
+    - name: Verify and unpack the pinned compiler seed
+      if: needs.plan.outputs.bootstrap_mode == 'seed'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SEED: ${{ needs.plan.outputs.seed }}
+      run: node build/ci.mjs unpack-seed --name ci-sdk-linux-x64 --dir ../stage2
     - name: Build H1 with the official SDK
+      if: needs.plan.outputs.bootstrap_mode == 'full'
       run: node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out
         ../stage0
     - name: Bootstrap the standard library
+      if: needs.plan.outputs.bootstrap_mode == 'full'
       run: |-
         node build/build-stdlib.mjs --stage std-bootstrap --sources ../src --runtime ../base/runtime --sdk ../stage0 --out ../initial
         rm -rf ../stage0 ../stage0.target
     - name: Rebuild the standard library using the bootstrap modules
+      if: needs.plan.outputs.bootstrap_mode == 'full'
       run: |-
         node build/build-stdlib.mjs --stage stage1-std --sources ../src --runtime ../base/runtime --sdk ../initial --out ../stage1
     - name: Build stage 2
+      if: needs.plan.outputs.bootstrap_mode == 'full'
       run: |-
         node build/build-compiler.mjs --stage stage2 --sdk ../initial --std ../stage1 --native ../base/native --host-sdk ../base/host --out ../stage2 --version "$VERSION"
         rm -rf ../initial ../stage1
+    - name: Stage current native inputs for the seed compiler
+      if: needs.plan.outputs.bootstrap_mode == 'seed'
+      run: node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
     - name: Build final std
       run: |-
         node build/build-stdlib.mjs --stage stage3-std --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include --local-mode-api --out ../final-std
     - name: Build stage 3
       run: |-
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
-        rm -rf ../stage2 ../final-std
+        rm -rf ../stage2 ../stage2.loader ../final-std
     - name: Prepare the Java annotation processor
       run: node build/setup.mjs lombok --out ../jars
-      if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
     - name: Build stdx, SDK tools and applicable interop libraries
       run: |-
-        suffix=""
-        [[ "$PLATFORM" != windows-x64 ]] || suffix=.exe
-        node build/build-extras.mjs --sdk ../host-sdk --include ../base/native/include --host-sdk ../base/host --sources ../src --cjbind "../base/tools/cjbind$suffix" --lombok ../jars/lombok-1.18.36.jar
+        node build/build-extras.mjs --sdk ../host-sdk --include ../base/native/include --host-sdk ../base/host --sources ../src --cjbind ../base/tools/cjbind --lombok ../jars/lombok-1.18.36.jar
     - name: Package and smoke test the CI SDK
       run: |-
         node build/package-sdk.mjs --sdk ../host-sdk --compiler-source ../src/compiler --version "$VERSION" --out ../dist

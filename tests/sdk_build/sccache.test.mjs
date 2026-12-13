@@ -20,14 +20,15 @@ const workflowJobs = {
     'package-tests': ['ci-package-tests', 'linux-x64', 'needs.plan', 'prepare_run'],
   },
   prepare: {
-    'native-base': ['native', '${{ matrix.platform }}', 'sources', 'refs'],
-    'ci-sdk': ['prepare-ci-sdk', 'linux-x64', 'base', 'refs'],
+    'native-base-linux-x64': ['native'],
+    'native-base-other': ['native'],
+    'ci-sdk': ['prepare-ci-sdk', 'linux-x64', 'pins', 'sccache'],
   },
   release: {
-    stage2: ['release-stage2', '${{ matrix.platform }}', 'base', 'refs'],
-    'host-sdk-core': ['release-host-core', '${{ matrix.platform }}', 'base', 'refs'],
+    stage2: ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
+    'host-sdk-core': ['release-host-core', '${{ matrix.platform }}', 'pins', 'sccache'],
     'host-sdk-extras': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs'],
-    'host-sdk-darwin-x64': ['release-darwin-x64', 'darwin-x64', 'base', 'refs'],
+    'host-sdk-darwin-x64': ['release-darwin-x64', 'darwin-x64', 'pins', 'sccache'],
     'cross-std': ['release-cross-std', '${{ matrix.host }}-${{ matrix.target }}', 'base', 'refs'],
   },
 };
@@ -70,6 +71,28 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
       for (const [job, [component, platform, pinStep, pinOutput]] of Object.entries(expected)) {
         const { steps } = jobs[job];
         const sessions = steps.filter(step => step.uses === actionPath);
+        if (component === 'native') {
+          const [runtime, runtimeReport, llvm, llvmReport] = sessions;
+          assert.equal(sessions.length, 4);
+          assert.equal(runtime.with.pin, '${{ steps.sources.outputs.runtime_ref }}');
+          assert.equal(runtime.with['cache-size'], '1G');
+          assert.equal(llvm.with.pin, '${{ steps.keys.outputs.fingerprint }}');
+          assert.equal(llvm.with['cache-size'], '5G');
+          assert.equal(llvm.if, "steps.llvm_reuse.outputs.reused != 'true'");
+          assert.equal(llvmReport.if, "always() && steps.llvm_session.outcome == 'success'");
+          assert.equal(llvm.id, 'llvm_session');
+          for (const [name, start, end] of [['runtime', runtime, runtimeReport], ['llvm', llvm, llvmReport]]) {
+            const build = steps.findIndex(step => step.run?.includes('build/build-' + name + '.mjs'));
+            assert.ok(steps.indexOf(start) < build && build < steps.indexOf(end));
+            assert.equal(start.with.component, 'native-' + name);
+            assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}');
+            assert.deepEqual(end.with, {
+              mode: 'report', component: start.with.component, platform: '${{ env.PLATFORM }}',
+              'require-requests': succeeded, save: succeeded,
+            });
+          }
+          continue;
+        }
         assert.equal(sessions.length, 2, job);
         const [start, report] = sessions;
         const first = steps.indexOf(start);
@@ -79,7 +102,9 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         assert.equal(start.with.component, component, job);
         assert.equal(start.with.platform, platform, job);
         const pinSource = pinStep.startsWith('needs.') ? `${pinStep}.outputs.${pinOutput}` : `steps.${pinStep}.outputs.${pinOutput}`;
-        assert.equal(start.with.pin,
+        if (pinStep === 'pins') {
+          assert.equal(start.with.pin, '${{ steps.pins.outputs.sccache }}');
+        } else assert.equal(start.with.pin,
           `${'${{'} format('{0}.{1}', ${pinSource}, hashFiles('build/pins.json')) }}`,
           job);
         if (pinStep.startsWith('needs.')) {
@@ -88,7 +113,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
           assert.ok([jobs[job].needs].flat().includes(upstream), job);
           const [, stepId, output] = jobs[upstream].outputs[pinOutput].match(/^\$\{\{ steps\.([\w-]+)\.outputs\.(\w+) \}\}$/);
           assert.ok(jobs[upstream].steps.some(step => step.id === stepId && producesOutput(step, output)), job);
-        } else {
+        } else if (pinStep !== 'pins') {
           assert.ok(steps.slice(0, first).some(step => step.id === pinStep && producesOutput(step, pinOutput)), job);
         }
         assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}', job);
@@ -366,4 +391,51 @@ test('Windows CPython MSBuild sccache uses CLToolPath and rewrites ProgramDataba
   const patchedProps = fs.readFileSync(props, 'utf8');
   assert.ok(!patchedProps.includes('ProgramDatabase'));
   assert.ok(patchedProps.includes('<DebugInformationFormat>OldStyle</DebugInformationFormat>'));
+});
+
+test('official cjpm resolves a scoped launcher and modern cjpm gets the wrapper directly',
+  { skip: process.platform === 'win32' }, async t => {
+    const { cjpmBuildEnvironment, withCjpmLauncher } = await import('../../build/build-compiler.mjs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjpm wrapper '));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const wrapper = path.join(dir, 'sccache');
+    const cjpm = path.join(dir, 'cjpm');
+    const target = path.join(dir, 'target');
+    fs.writeFileSync(wrapper, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+    fs.writeFileSync(cjpm, '#!/bin/sh\ncjc -p "source dir"\n', { mode: 0o755 });
+    const original = {
+      CJCJ_COMMIT: 'must-stay-on-the-native-shim', CANGJIE_HOME: dir,
+      CANGJIE_COMPILER_LAUNCHER: wrapper, PATH: process.env.PATH,
+    };
+    const env = cjpmBuildEnvironment('stage3', original);
+    assert.equal(env.CJPM_CJC_WRAPPER, wrapper);
+    assert.equal(env.CJCJ_COMMIT, undefined);
+    assert.ok(original.CJCJ_COMMIT);
+    const result = withCjpmLauncher(cjpm, env, target, env => spawnSync(cjpm, [], { env, encoding: 'utf8' }));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, dir + '/bin/cjc\n-p\nsource dir\n');
+    const prefixed = { ...env, CJPM_CJC_WRAPPER: wrapper + ';;--label;two words;' };
+    const launched = withCjpmLauncher(cjpm, prefixed, target, env => spawnSync(cjpm, [], { env, encoding: 'utf8' }));
+    assert.equal(launched.stdout, '--label\ntwo words\n' + result.stdout);
+    assert.throws(() => withCjpmLauncher(cjpm, env, target, () => { throw Error('failed'); }), /failed/);
+    assert.equal(fs.existsSync(target + '.launcher'), false);
+    fs.writeFileSync(cjpm, 'CJPM_CJC_WRAPPER');
+    const explicit = cjpmBuildEnvironment('stage2', { ...original, CJPM_CJC_WRAPPER: '/custom' });
+    withCjpmLauncher(cjpm, explicit, target, current => {
+      assert.equal(current.CJPM_CJC_WRAPPER, '/custom');
+      assert.equal(current.PATH, original.PATH);
+    });
+  });
+
+test('only the hosted Windows cache restore gets a temporary scanning exclusion', () => {
+  const { runs: { steps } } = yaml(action);
+  const defender = steps.find(step => step.id === 'defender');
+  const restore = steps.findIndex(step => step.id === 'restore');
+  const cleanup = steps.findIndex(step => step.run?.includes('Remove-MpPreference'));
+  assert.ok(steps.indexOf(defender) < restore && restore < cleanup);
+  assert.match(defender.if, /Windows.*github-hosted/);
+  assert.match(defender.run, /Add-MpPreference -ExclusionPath \$env:RUNNER_TEMP/);
+  assert.match(defender.run, /catch/);
+  assert.match(steps[cleanup].if, /always\(\).*outputs.added/);
+  assert.doesNotMatch(JSON.stringify(steps), /CJCJ_SCCACHE_KEY/);
 });

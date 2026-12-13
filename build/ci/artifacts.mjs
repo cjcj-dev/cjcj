@@ -13,7 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { extractArchive, run, verifyNativeBaseRefs } from '../common.mjs';
+import { extractArchive, run, sha256File, verifyNativeBaseRefs } from '../common.mjs';
 
 const REF_KEYS = ['llvm', 'runtime'];
 export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar']);
@@ -133,4 +133,37 @@ export function downloadOverlays({
     extract(path.join(dir, 'cross.tar'), path.join(overlays, target));
   }
   return plan;
+}
+
+/** GitHub's artifact digest covers the ZIP, before download-artifact unpacks it. */
+export async function unpackSeed({ repo, seed, name, dir, download = run }) {
+  const artifact = seed?.artifacts?.[name];
+  if (!repo || !dir || !/^[1-9]\d*$/.test(artifact?.id) || !/^sha256:[a-f0-9]{64}$/.test(artifact.digest))
+    throw Error(`missing or invalid seed metadata for ${name}`);
+  const prepare = name.startsWith('ci-sdk-');
+  const work = fs.mkdtempSync(path.resolve(dir) + '.seed-');
+  const zip = path.join(work, 'seed.zip');
+  const archive = prepare ? 'ci-sdk.tar.gz' : 'host-sdk.tar';
+  const root = path.join(work, 'sdk');
+  try {
+    const fd = fs.openSync(zip, 'wx');
+    try {
+      download('gh', ['api', `repos/${repo}/actions/artifacts/${artifact.id}/zip`], {
+        stdio: ['ignore', fd, 'inherit'],
+      });
+    } finally {
+      fs.closeSync(fd);
+    }
+    if ('sha256:' + await sha256File(zip) !== artifact.digest)
+      throw Error(`seed digest mismatch for ${name} artifact ${artifact.id}`);
+    run('unzip', ['-q', zip, archive, '-d', work]);
+    fs.unlinkSync(zip);
+    extractArchive(path.join(work, archive), root);
+    const sdk = prepare ? path.join(root, 'cangjie') : root;
+    if (!isFile(path.join(sdk, 'bin/cjc'))) throw Error(`missing seed compiler for ${name}`);
+    fs.renameSync(sdk, dir);
+    console.log(`Verified ${name} run=${seed.runId} sha=${seed.sha} artifact=${artifact.id}`);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 }

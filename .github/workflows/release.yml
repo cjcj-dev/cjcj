@@ -8,7 +8,7 @@ name: Release
         required: true
         default: 0.0.2
       mode:
-        description: 'verify: build + test only | fast: incremental rehearsal (needs resume seed=) | publish-*: clean full build, then publish (prerelease, release, draft prerelease, draft release)'
+        description: 'verify: build + test only | fast: incremental rehearsal (needs resume seed=) | publish-*: clean all-platform build, then publish (prerelease, release, draft prerelease, draft release)'
         type: choice
         required: true
         default: verify
@@ -19,6 +19,19 @@ name: Release
         - publish-release
         - publish-draft
         - publish-draft-release
+      bootstrap:
+        description: 'Compiler bootstrap (seed uses a green master Release when available, full starts from the official SDK)'
+        type: choice
+        required: true
+        default: seed
+        options:
+        - seed
+        - full
+      seed_run_id:
+        description: 'Optional green master Release seed run ID (empty selects the newest eligible run)'
+        type: string
+        required: false
+        default: ''
       prepare_run_id:
         description: "'auto' = newest green master Prepare matching build/pins.json with every required artifact, or an explicit Prepare run id"
         type: string
@@ -53,6 +66,7 @@ jobs:
       incremental: ${{ steps.plan.outputs.incremental }}
       prepare_run_id: ${{ steps.plan.outputs.prepare_run_id }}
       seed_run_id: ${{ steps.plan.outputs.seed_run_id }}
+      seed: ${{ steps.plan.outputs.seed }}
       stage2_run_id: ${{ steps.plan.outputs.stage2_run_id }}
       core_run_id: ${{ steps.plan.outputs.core_run_id }}
       host_run_id: ${{ steps.plan.outputs.host_run_id }}
@@ -84,6 +98,8 @@ jobs:
       run: node build/release-plan.mjs --github-output "$GITHUB_OUTPUT"
       env:
         GH_TOKEN: ${{ github.token }}
+        INPUT_BOOTSTRAP: ${{ inputs.bootstrap }}
+        INPUT_SEED_RUN_ID: ${{ inputs.seed_run_id }}
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
         INPUT_PLATFORMS: ${{ inputs.platforms }}
@@ -126,7 +142,7 @@ jobs:
       with:
         component: release-stage2
         platform: ${{ matrix.platform }}
-        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        pin: ${{ steps.pins.outputs.sccache }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build H1 with the official SDK
       run: node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage0
@@ -189,15 +205,24 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - uses: actions/download-artifact@v8.0.2
+      if: needs.plan.outputs.bootstrap_mode != 'seed'
       with:
         name: ${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.core_input_run_id || github.run_id }}
-    - name: Unpack native base and seed SDK
+    - name: Verify and unpack the pinned compiler seed
+      if: needs.plan.outputs.bootstrap_mode == 'seed'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SEED: ${{ needs.plan.outputs.seed }}
+      run: node build/ci.mjs unpack-seed --name host-sdk-${{ matrix.seed_platform }} --dir ../stage2
+    - name: Unpack and verify the native base
       id: base
       run: |-
         node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
-        node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar --dir ../stage2 --verify required --fast-seed "$INCREMENTAL"
+    - name: Unpack stage 2 or incremental rehearsal SDK
+      if: needs.plan.outputs.bootstrap_mode != 'seed'
+      run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar --dir ../stage2 --verify required --fast-seed "$INCREMENTAL"
     - name: Fetch stdlib sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
     - name: Install Linux->Windows cross toolchain and Linux cjpm host SDK
@@ -228,8 +253,11 @@ jobs:
       with:
         component: release-host-core
         platform: ${{ matrix.platform }}
-        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        pin: ${{ steps.pins.outputs.sccache }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
+    - name: Stage current native inputs for the seed compiler
+      if: needs.plan.outputs.bootstrap_mode == 'seed' && matrix.platform == matrix.seed_platform
+      run: node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
     - name: Build final std
       if: steps.std_cache.outputs.cache-hit != 'true'
       run: |-
@@ -270,7 +298,7 @@ jobs:
           host_args=(--platform windows-x64 --host-sdk ../linux-host --windows-host ../base/host)
         fi
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native "${host_args[@]}" --out ../host-sdk --version "$VERSION" "${inc[@]}"
-        rm -rf ../stage2 ../final-std ../linux-host
+        rm -rf ../stage2 ../stage2.loader ../final-std ../linux-host
     - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
       if: needs.plan.outputs.incremental == 'true'
       run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
@@ -429,16 +457,26 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - uses: actions/download-artifact@v8.0.2
+      if: needs.plan.outputs.bootstrap_mode != 'seed'
       with:
         name: ${{ needs.plan.outputs.darwin_x64_stage2_artifact }}
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}
-    - name: Unpack stage 2 and matching target native base
+    - name: Verify and unpack the pinned compiler seed
+      if: needs.plan.outputs.bootstrap_mode == 'seed'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SEED: ${{ needs.plan.outputs.seed }}
+      run: node build/ci.mjs unpack-seed --name host-sdk-darwin-arm64 --dir ../stage2
+    - name: Unpack and verify the target native base
       id: base
       run: |
         node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
-        node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar --dir ../stage2 --verify required --match-base ../base --fast-seed "$INCREMENTAL"
-        node build/setup.mjs sources --repos runtime,bounds,pcre2,tools,stdx,compiler --out ../src --override "runtime=$(cat ../base/runtime.ref)"
+    - name: Unpack stage 2 or incremental rehearsal SDK
+      if: needs.plan.outputs.bootstrap_mode != 'seed'
+      run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk-core.tar,host-sdk.tar --dir ../stage2 --verify required --match-base ../base --fast-seed "$INCREMENTAL"
+    - name: Fetch Intel SDK sources
+      run: node build/setup.mjs sources --repos runtime,bounds,pcre2,tools,stdx,compiler --out ../src --override "runtime=$(cat ../base/runtime.ref)"
     - name: Install dependencies and the ARM64 cjpm used to drive stage 2
       run: |
         node build/setup.mjs deps --platform darwin-x64 --mode full
@@ -462,7 +500,7 @@ jobs:
       with:
         component: release-darwin-x64
         platform: darwin-x64
-        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        pin: ${{ steps.pins.outputs.sccache }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Cross-build final std, stage 3 and stdx with ARM64 stage 2
       run: |
@@ -639,7 +677,7 @@ jobs:
     needs:
     - plan
     - package
-    if: ${{ needs.plan.outputs.publish_allowed == 'true' && startsWith(inputs.mode, 'publish-') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.package.result == 'success' && needs.plan.outputs.publish_allowed == 'true' && startsWith(inputs.mode, 'publish-') }}
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v7.0.1

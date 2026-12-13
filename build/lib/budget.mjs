@@ -69,13 +69,18 @@ export function compilerStageBudget(
     totalMemory,
     stage === 'stage0' || stage === 'stage2',
   );
-  if ((stage !== 'stage2' && stage !== 'stage3') || explicitJobs !== undefined)
+  if (stage !== 'stage2' && stage !== 'stage3')
     return { jobs: String(explicitJobs ?? cpus), cjHeapSize };
-  if (totalMemory <= 20 * GiB) return { jobs: '1', cjHeapSize };
+  // A caller-specified heap can use arbitrary runtime units. Only an explicit
+  // --jobs may multiply it. Automatic heaps share 75% of physical memory.
+  if (explicitHeap(env)) return { jobs: String(explicitJobs ?? 1), cjHeapSize };
   const budget = Math.floor((totalMemory * 0.75) / MiB);
-  // An arbitrary caller heap (including runtime-specific units) is safe to honor serially.
-  if (explicitHeap(env)) return { jobs: '1', cjHeapSize };
-  const count = Math.max(1, Math.min(cpus, Math.floor(budget / 12288)));
+  let limit = 1;
+  if (totalMemory >= 14 * GiB) limit = Math.max(3, Math.floor(budget / 12288));
+  else if (totalMemory >= 12 * GiB) limit = 2;
+  const count = Number(explicitJobs ?? Math.max(1, Math.min(cpus, limit)));
+  if (!Number.isSafeInteger(count) || count < 1) throw Error('invalid compiler --jobs');
+  if (count === 1) return { jobs: '1', cjHeapSize };
   return {
     jobs: String(count),
     cjHeapSize: Math.min(parseInt(cjHeapSize), Math.floor(budget / count)) + 'MB',

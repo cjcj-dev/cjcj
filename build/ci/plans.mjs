@@ -8,6 +8,8 @@ import {
   ALL_PLATFORMS,
   CI_HOSTS,
   CI_SDK_PLATFORM,
+  PREPARE_BOOTSTRAPS,
+  RELEASE_BOOTSTRAPS,
   RELEASE_MODES,
   RESUME_KEYS,
   REUSE_LLVM_MODES,
@@ -74,9 +76,17 @@ export function parseResume(raw) {
 
 export function parseReleaseMode(raw) {
   const mode = String(raw ?? '').trim() || 'verify';
-  const spec = RELEASE_MODES[mode];
+  const spec = Object.hasOwn(RELEASE_MODES, mode) && RELEASE_MODES[mode];
   if (!spec) throw Error(`invalid mode '${mode}' (expected one of: ${Object.keys(RELEASE_MODES).join(', ')})`);
   return { mode, ...spec };
+}
+
+export function parseBootstrap(raw, workflow) {
+  const prepare = workflow === 'prepare';
+  const modes = prepare ? PREPARE_BOOTSTRAPS : RELEASE_BOOTSTRAPS;
+  const mode = String(raw ?? modes[0]).trim();
+  if (!modes.includes(mode)) throw Error(`invalid ${workflow} bootstrap '${mode}' (expected ${modes.join(', ')})`);
+  return mode;
 }
 
 /** Prepare `source_refs` CSV: llvm|runtime=<40-hex sha>. */
@@ -102,8 +112,12 @@ export function parseReuseLlvm(raw) {
 export function planPrepare(inputs = {}) {
   const platforms = parsePlatforms(inputs.platforms);
   const refs = parseSourceRefs(inputs.sourceRefs);
+  const other = platforms.filter((platform) => platform !== CI_SDK_PLATFORM);
   return {
-    native_matrix: { include: platforms.map((platform) => ({ platform, runner: prepareRunner(platform) })) },
+    bootstrap_mode: parseBootstrap(inputs.bootstrapMode, 'prepare'),
+    linux_runner: prepareRunner(CI_SDK_PLATFORM),
+    build_other: other.length > 0,
+    native_matrix: { include: other.map((platform) => ({ platform, runner: prepareRunner(platform) })) },
     build_ci_sdk: platforms.includes(CI_SDK_PLATFORM),
     llvm_ref: refs.llvm ?? '',
     runtime_ref: refs.runtime ?? '',

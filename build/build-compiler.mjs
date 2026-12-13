@@ -85,10 +85,6 @@ export {
   withWindowsCompilerLinks,
 };
 
-export function withSeedOptimization(config) {
-  return config.replace(/^(\s*compile-option\s*=\s*")-O2(?=[\s"])/m, '$1-O1');
-}
-
 // Upstream stdlib/cmake/modules/AddCangjieSource.cmake:125-136:
 // Release trims the source root; debug builds retain source locations.
 export async function prepareTrimpath(sourceRoot, { debug = false } = {}) {
@@ -401,6 +397,12 @@ export function startStage(
 }
 
 export function cjpmBuildEnvironment(stage, env) {
+  env = { ...env };
+  // The commit has already been compiled into the native shim. sccache
+  // fingerprints CJC* variables for every package in the workspace.
+  delete env.CJCJ_COMMIT;
+  if (!env.CJPM_CJC_WRAPPER?.replaceAll(';', '').trim() && env.CANGJIE_COMPILER_LAUNCHER?.trim())
+    env.CJPM_CJC_WRAPPER = env.CANGJIE_COMPILER_LAUNCHER;
   // Stage2 runs the stage0 compiler on the official CMC runtime.
   if (stage !== 'stage2') return env;
   return {
@@ -409,6 +411,31 @@ export function cjpmBuildEnvironment(stage, env) {
     cjExemptionThreshold: env.cjExemptionThreshold?.trim() || '1.0',
     cjGarbageThreshold: env.cjGarbageThreshold?.trim() || '0.1',
   };
+}
+
+// The official host cjpm predates launcher support and resolves cjc via PATH.
+// Keep the real SDK layout intact so sccache fingerprints the actual compiler.
+export function withCjpmLauncher(cjpm, env, target, build) {
+  const prefix = env.CJPM_CJC_WRAPPER?.trim().split(';').filter(arg => arg.trim());
+  if (!prefix?.length || process.platform === 'win32' || sync.readFileSync(cjpm).includes('CJPM_CJC_WRAPPER'))
+    return build(env);
+  const bin = target + '.launcher';
+  ensureDir(path.dirname(bin));
+  sync.mkdirSync(bin);
+  try {
+    // Pass cjpm's semicolon-separated prefix as individual literal arguments.
+    const launched = { ...env, PATH: bin + path.delimiter + env.PATH };
+    const args = prefix.map((value, index) => {
+      const key = 'CJPM_LAUNCH_ARG_' + index;
+      launched[key] = value;
+      return '"$' + key + '"';
+    });
+    const script = `#!/bin/sh\nexec ${args.join(' ')} "$CANGJIE_HOME/bin/cjc" "$@"\n`;
+    sync.writeFileSync(path.join(bin, 'cjc'), script, { mode: 0o755 });
+    return build(launched);
+  } finally {
+    rmrf(bin);
+  }
 }
 
 async function assemble(options) {
@@ -515,7 +542,6 @@ async function assembleStage(options, crossSdk) {
       }),
     ]),
   );
-  const manifest = path.join(source, 'cjpm.toml');
   const pkg = path.join(source, 'packages/cjc/cjpm.toml');
   // H1 links these fixed paths in the checkout. Move existing objects aside so
   // even a failed compiler cannot overwrite objects belonging to the caller.
@@ -575,7 +601,6 @@ async function assembleStage(options, crossSdk) {
           }),
         );
       }
-      await fs.writeFile(manifest, withSeedOptimization(rootText));
       copyTree(path.join(native, shim), source + '/runtime_shim/cjselfhost_llvmshim.o');
       const compileEnv = shimCompileEnvironment(process.env, platform.os);
       if (win) compileEnv.MINGW_PATH = mingw;
@@ -718,7 +743,7 @@ async function assembleStage(options, crossSdk) {
     // cjpm --incremental checks exe existence without hashing external runtime_shim/*.o
     // or CJCJ_COMMIT; clear release/bin so the final binary always relinks fresh.
     if (incremental) rmrf(path.join(release, 'bin'));
-    const build = () =>
+    const build = () => withCjpmLauncher(cjpm, cjpmEnv, target, (env) =>
       run(
         cjpm,
         [
@@ -730,8 +755,9 @@ async function assembleStage(options, crossSdk) {
           '-j',
           budget.jobs,
         ],
-        { cwd: source, env: cjpmEnv },
-      );
+        { cwd: source, env },
+      ),
+    );
     try {
       if (win)
         await withWindowsCompilerLinks(source, native, mingw, build, {

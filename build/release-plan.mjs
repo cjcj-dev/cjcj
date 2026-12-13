@@ -4,14 +4,14 @@
  * platforms, resume) into job matrices, artifact sources and the publish gate.
  *
  * Fail-closed publish invariant: every `publish-*` mode rejects any shortcut
- * (platform subset, fast bootstrap, any resume pointer) and requires a green
+ * (platform subset, incremental build, any resume pointer) and requires a green
  * ci.yml run for the exact commit being released.
  */
 import fs from 'node:fs';
 import { RELEASE_TARGETS, main, parseCliArgs } from './common.mjs';
-import { ALL_PLATFORMS, CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS } from './ci/config.mjs';
-import { RUN_ID_RE, isPlatformSubset, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
-import { assertWorkflowRun, listRunArtifacts, resolveCiAttestation, resolvePrepareRun } from './ci/runs.mjs';
+import { ALL_PLATFORMS, CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
+import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
+import { assertWorkflowRun, listRunArtifacts, resolveCiAttestation, resolvePrepareRun, resolveSeedRun } from './ci/runs.mjs';
 
 export { ALL_PLATFORMS, CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS, parsePlatforms, parseResume };
 
@@ -20,12 +20,18 @@ const PINS_FILE = new URL('./pins.json', import.meta.url);
 /**
  * @param {object} rawInputs
  * @param {string} [rawInputs.mode] verify | fast | publish-prerelease | publish-release | publish-draft | publish-draft-release
+ * @param {string} [rawInputs.bootstrap] seed (default) or full
+ * @param {string} [rawInputs.seedRunId] optional prior green master Release
  * @param {string} [rawInputs.prepareRunId] 'auto' or a numeric Prepare run id
  * @param {string} [rawInputs.platforms] '' / 'all' or a CSV subset (non-publish modes only)
  * @param {string} [rawInputs.resume] CSV of seed|stage2|core|host|cross|ci=<run_id> (non-publish modes only)
  */
 export function computeReleasePlan(rawInputs = {}) {
-  const { mode, publish, bootstrap: bootstrapMode, prerelease, draft } = parseReleaseMode(rawInputs.mode);
+  const { mode, publish, prerelease, draft } = parseReleaseMode(rawInputs.mode);
+  const bootstrap = parseBootstrap(rawInputs.bootstrap, 'release');
+  const requestedSeed = String(rawInputs.seedRunId ?? '').trim();
+  if (requestedSeed && !RUN_ID_RE.test(requestedSeed))
+    throw Error(`invalid seed_run_id '${requestedSeed}'`);
   const prepareRunId = String(rawInputs.prepareRunId ?? '').trim() || 'auto';
   if (prepareRunId !== 'auto' && !RUN_ID_RE.test(prepareRunId)) {
     throw Error(`invalid prepare_run_id '${prepareRunId}' (expected 'auto' or a numeric run id)`);
@@ -37,21 +43,28 @@ export function computeReleasePlan(rawInputs = {}) {
 
   if (publish) {
     if (isPlatformSubset(rawPlatforms)) throw Error(`platforms filter is forbidden in mode=${mode}`);
-    if (bootstrapMode !== 'full') throw Error(`mode=${mode} must bootstrap in full`);
     const keys = Object.keys(resume);
     if (keys.length > 0) {
-      throw Error(`resume is forbidden in mode=${mode} (got ${keys.join(', ')}); publishing always rebuilds every stage`);
+      throw Error(`resume is forbidden in mode=${mode} (got ${keys.join(', ')}); publishing always rebuilds every target`);
     }
   }
 
-  if (bootstrapMode === 'fast') {
+  // Dev resumes that already supply the compiler don't need a seed lookup.
+  const resumed = Boolean(resume.stage2 || resume.core || resume.host);
+  const fast = mode === 'fast';
+  if (requestedSeed && (bootstrap !== 'seed' || fast || resumed))
+    throw Error('seed_run_id requires bootstrap=seed without fast mode or a compiler resume');
+  if (fast) {
+    if (bootstrap === 'full') throw Error('mode=fast conflicts with bootstrap=full');
     if (!resume.seed) throw Error('mode=fast requires resume seed=<release run id>');
     if (resume.stage2) throw Error('resume.stage2 is forbidden in mode=fast (fast mode skips stage2)');
   } else if (resume.seed) {
     throw Error('resume.seed is only allowed in mode=fast');
   }
 
-  const seedRunId = resume.seed || '';
+  const seeded = !fast && !resumed && bootstrap === 'seed';
+  const bootstrapMode = fast ? 'fast' : seeded ? 'seed' : 'full';
+  const seedRunId = seeded ? requestedSeed || 'auto' : resume.seed || '';
   const reuse = { stage2: resume.stage2, core: resume.core, host: resume.host, cross: resume.cross };
   for (const key of Object.keys(reuse)) if (!reuse[key]) delete reuse[key];
 
@@ -74,9 +87,6 @@ export function computeReleasePlan(rawInputs = {}) {
   const coreHostNames = new Set(
     reuse.core || reuse.host ? [] : extrasHosts.map((host) => host.platform),
   );
-  if (bootstrapMode === 'fast' && !reuse.core && !reuse.host) {
-    for (const target of crossTargets) coreHostNames.add(target.host);
-  }
   const coreHosts = CORE_HOSTS.filter((host) => coreHostNames.has(host.platform));
 
   const runDarwinX64 = wantDarwinX64 && !reuse.host;
@@ -85,7 +95,7 @@ export function computeReleasePlan(rawInputs = {}) {
   let darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
   let darwinX64Stage2RunId = '';
   if (runDarwinX64) {
-    if (bootstrapMode === 'fast') {
+    if (fast || seeded) {
       darwinX64Stage2Artifact = 'host-sdk-darwin-arm64';
       darwinX64Stage2RunId = seedRunId;
     } else if (reuse.stage2) {
@@ -97,7 +107,7 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
 
-  let crossStage2ArtifactPrefix = bootstrapMode === 'fast' ? 'host-sdk-core-' : 'stage2-sdk-';
+  let crossStage2ArtifactPrefix = fast || seeded ? 'host-sdk-core-' : 'stage2-sdk-';
   let crossStage2RunId = '';
   if (crossTargets.length > 0) {
     if (reuse.stage2) {
@@ -143,12 +153,12 @@ export function computeReleasePlan(rawInputs = {}) {
       if (extrasBuiltSet.has(target)) return '';
       if (reuse.host) return reuse.host;
       if (reuse.cross) return reuse.cross;
-      if (bootstrapMode === 'fast') return seedRunId;
+      if (fast) return seedRunId;
       return null;
     }
     if (crossBuiltSet.has(target)) return '';
     if (reuse.cross) return reuse.cross;
-    if (bootstrapMode === 'fast') return seedRunId;
+    if (fast) return seedRunId;
     return null;
   };
 
@@ -224,8 +234,8 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
 
-  const coreInputArtifactPrefix = bootstrapMode === 'fast' ? 'host-sdk-' : 'stage2-sdk-';
-  const coreInputRunId = bootstrapMode === 'fast' ? seedRunId : reuse.stage2 || '';
+  const coreInputArtifactPrefix = fast || seeded ? 'host-sdk-' : 'stage2-sdk-';
+  const coreInputRunId = fast || seeded ? seedRunId : reuse.stage2 || '';
   for (const host of coreHosts) {
     requireInput(
       coreInputRunId,
@@ -263,7 +273,8 @@ export function computeReleasePlan(rawInputs = {}) {
     prerelease: publish && prerelease,
     draft: publish && draft,
     bootstrap_mode: bootstrapMode,
-    incremental: bootstrapMode === 'fast',
+    incremental: fast,
+    seed: null,
     prepare_run_id: prepareRunId,
     prepare_artifacts: [...prepareArtifacts].sort(),
     ci_run_id: resume.ci || '',
@@ -302,10 +313,21 @@ export function computeReleasePlan(rawInputs = {}) {
  * attestation (mandatory in publish modes, validated when resumed), workflow
  * identity of every resume pointer and presence of every required artifact.
  */
-export function resolveReleasePlan(inputs, { repo, sha, pinsText, gh, log = () => {} } = {}) {
+export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, gh, log = () => {} } = {}) {
   if (!repo) throw Error('GITHUB_REPOSITORY or --repo is required for API validation');
   const api = gh ? { gh } : {};
   let plan = computeReleasePlan(inputs);
+  let seed = null;
+  if (plan.bootstrap_mode === 'seed') {
+    seed = resolveSeedRun({
+      repo, workflow: 'release', currentRunId, requiredArtifacts: RELEASE_SEEDS,
+      requested: plan.seed_run_id === 'auto' ? '' : plan.seed_run_id,
+      ...api,
+    });
+    log(seed ? `seed_run_id=${seed.runId} sha=${seed.sha}` : 'No eligible Release seed, using full bootstrap');
+    inputs = seed ? { ...inputs, seedRunId: seed.runId } : { ...inputs, bootstrap: 'full' };
+    plan = computeReleasePlan(inputs);
+  }
   if (plan.prepare_run_id === 'auto') {
     const { runId, reason } = resolvePrepareRun({
       repo,
@@ -336,7 +358,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, gh, log = () =
     log(`ci_run_id=${plan.ci_run_id}`);
   }
 
-  const seen = new Set();
+  const seen = new Set(seed ? [seed.runId] : []);
   for (const [label, id, requireSuccess] of [
     ['resume.seed', plan.seed_run_id, true],
     ['resume.stage2', plan.stage2_run_id, false],
@@ -357,7 +379,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, gh, log = () =
       throw Error(`run ${runId} is missing required non-expired artifacts: ${missing.join(', ')}`);
     }
   }
-  return plan;
+  return { ...plan, seed };
 }
 
 export const OUTPUT_KEYS = Object.freeze([
@@ -370,6 +392,7 @@ export const OUTPUT_KEYS = Object.freeze([
   'prepare_run_id',
   'ci_run_id',
   'seed_run_id',
+  'seed',
   'stage2_run_id',
   'core_run_id',
   'host_run_id',
@@ -401,6 +424,8 @@ export function formatGithubOutputs(plan) {
   if (plan.publish_allowed && !RUN_ID_RE.test(String(plan.ci_run_id))) {
     throw Error('refusing to emit a publish plan without a CI attestation run id');
   }
+  if (plan.bootstrap_mode === 'seed' && (!plan.seed || plan.seed.runId !== plan.seed_run_id))
+    throw Error('refusing to emit an unresolved seed plan');
   const scalar = (value) => (typeof value === 'object' ? JSON.stringify(value) : String(value));
   return OUTPUT_KEYS.map((key) => `${key}=${scalar(plan[key])}`).join('\n') + '\n';
 }
@@ -408,6 +433,8 @@ export function formatGithubOutputs(plan) {
 if (main(import.meta.url)) {
   const options = parseCliArgs();
   const inputs = {
+    bootstrap: options.bootstrap ?? process.env.INPUT_BOOTSTRAP,
+    seedRunId: options['seed-run-id'] ?? process.env.INPUT_SEED_RUN_ID,
     mode: options.mode ?? process.env.INPUT_MODE ?? 'verify',
     prepareRunId: options['prepare-run-id'] ?? process.env.INPUT_PREPARE_RUN_ID ?? 'auto',
     platforms: options.platforms ?? process.env.INPUT_PLATFORMS ?? '',
@@ -419,6 +446,7 @@ if (main(import.meta.url)) {
   } else {
     plan = resolveReleasePlan(inputs, {
       repo: options.repo || process.env.GITHUB_REPOSITORY,
+      currentRunId: process.env.GITHUB_RUN_ID,
       sha: options.sha || process.env.GITHUB_SHA,
       pinsText: fs.readFileSync(PINS_FILE, 'utf8'),
       log: (line) => console.error(line),

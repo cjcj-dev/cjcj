@@ -305,6 +305,7 @@ test('stage0 leaves a clean checkout for the stage2 shim build',linux,t=>{
 set -eu
 test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage0 shim'
 test -f runtime_shim/h1-libLLVM-15.so
+grep -Fq 'compile-option = "-O2' cjpm.toml
 test -s runtime_shim/cjc_llvm_backend.o
 test -s runtime_shim/cjc_heap_defaults.o
 test -s runtime_shim/cjc_mimalloc.o
@@ -466,8 +467,8 @@ test('stage 2, stage 3 and the relocated package exclude bootstrap tools',linux,
   put(host+'/tools/bin/cjpm',`#!/bin/sh
 set -eu
 test "$cjHeapSize" = "$EXPECTED_HEAP" && test "$cjHeapSwap" = on || exit 44
-test "$4" = -j && test "$5" = 1 && test "$CANGJIE_BUILD_JOBS" = 1 || exit 45
-if [ "$EXPECTED_HEAP" = 15360MB ]; then
+test "$4" = -j && test "$5" = "$EXPECTED_JOBS" && test "$CANGJIE_BUILD_JOBS" = "$EXPECTED_JOBS" || exit 45
+if [ "$EXPECTED_HEAP" = 4096MB ]; then
   test "$cjRegionSize/$cjExemptionThreshold/$cjGarbageThreshold" = 2048KB/1.0/0.1 || exit 46
 fi
 mkdir -p "$3/release/bin"
@@ -488,7 +489,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     cli('build-compiler',['--stage',stage,'--sdk',parent,'--std',std,'--native',native,'--host-sdk',host,'--source',src,'--out',out],
       {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',cjHeapSwap:undefined,
         cjRegionSize:'',cjExemptionThreshold:'',cjGarbageThreshold:'',
-        EXPECTED_HEAP:stage==='stage2'?'15360MB':'4GB'},hardware(dir,16,4));
+        EXPECTED_JOBS:stage==='stage2'?'3':'1',EXPECTED_HEAP:stage==='stage2'?'4096MB':'4GB'},hardware(dir,16,4));
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
     assert.equal(fs.readFileSync(out+'/tools/bin/native-only','utf8'),'native');
     assert.equal(fs.readFileSync(out+'/LICENSE','utf8'),'host license');
@@ -1581,7 +1582,7 @@ test('Homebrew follows the installed brew under x64 Node',t=>{
 test('compiler budgets divide the host memory across active processes',()=>{
   const p=sdkPlatform('linux-x64'),GiB=1024**3;
   for(const [gib,cpus,jobs,mb,stageJobs,stage3Mb,stage2Mb] of [
-    [7,3,2,2688,1,5376,6737],[16,4,3,4096,1,12288,15360],[128,32,24,4096,8,12288,12288]
+    [7,3,2,2688,1,5376,6737],[16,4,3,4096,3,4096,4096],[128,32,24,4096,8,12288,12288]
   ]){
     const mem=gib*GiB;
     assert.deepEqual(parallelCompilerBudget(p,cpus,{},mem),{jobs:String(jobs),cjHeapSize:mb+'MB'});
@@ -1591,7 +1592,7 @@ test('compiler budgets divide the host memory across active processes',()=>{
       {jobs:String(cpus),cjHeapSize:(gib===7?6737:15360)+'MB'});
   }
   for(const stage of ['stage2','stage3'])
-    assert.deepEqual(compilerStageBudget(stage,p,undefined,{},20*GiB,4),{jobs:'1',cjHeapSize:'15360MB'});
+    assert.deepEqual(compilerStageBudget(stage,p,undefined,{},20*GiB,4),{jobs:'3',cjHeapSize:'5120MB'});
   const mem=16*GiB;
   for(const key of ['cjHeapSize','CJCJ_HEAP_SIZE']){
     assert.deepEqual(parallelCompilerBudget(p,4,{[key]:' 6GB '},mem),{jobs:'4',cjHeapSize:'6GB'});
@@ -1689,7 +1690,7 @@ test('ARM64 stdx uses the stage2 compiler on PATH with the Intel std and budget'
   }
 });
 
-test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and serializes cjpm',linux,t=>{
+test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and parallelizes cjpm',linux,t=>{
   for(const fail of [true,false]){
     const dir=fixture(t),{parent,native,out}=macInputs(dir),std=dir+'/std',source=dir+'/source',host=dir+'/arm-host';
     const triple='x86_64-apple-darwin',release=out+'.target/'+triple+'/release';
@@ -1726,7 +1727,7 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
     assert.ok(duringFlags.includes('@executable_path/../third_party/llvm/lib'));
     assert.deepEqual(effectiveLinkOptions(during,'darwin_aarch64'),effectiveLinkOptions(manifest,'darwin_aarch64'));
     const build=calls.find(c=>c.cmd===host+'/tools/bin/cjpm');
-    assert.deepEqual(build.args,['build','--target',triple,'--target-dir',out+'.target','-j','1']);assert.equal(build.heap,'12288MB');
+    assert.deepEqual(build.args,['build','--target',triple,'--target-dir',out+'.target','-j','3']);assert.equal(build.heap,'4096MB');
     assert.equal(calls.find(c=>c.args[0]?.endsWith('build_shim.mjs')).targetArch,'x86_64');
     if(fail){assert.match(child.stderr,/exited 42/);continue;}
     assert.equal(fs.readFileSync(out+'/bin/cjc','utf8'),'intel');
@@ -2975,4 +2976,32 @@ test('installCompilerBinaries isolates stage0 under cjc-stage0 and cleans it in 
   assert.equal(fs.readFileSync(path.join(next,'bin/cjc'),'utf8'),'stage2-elf');
   assert.equal(fs.readlinkSync(path.join(next,'bin/cjc-frontend')),'cjc');
   assert.equal(fs.readlinkSync(path.join(next,'tools/bin/chir-dis')),'../../bin/cjc');
+});
+
+test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', () => {
+  const GiB = 1024 ** 3;
+  for (const platform of ['linux-x64', 'darwin-arm64', 'windows-x64']) {
+    for (const stage of ['stage2', 'stage3']) {
+      const budget = (ram, cpu, jobs, env = {}) =>
+        compilerStageBudget(stage, sdkPlatform(platform), jobs, env, ram * GiB, cpu);
+      for (const [ram, cpu, jobs] of [[11,4,1], [12,4,2], [13,2,2], [14,4,3], [16,2,2], [16,1,1], [24,8,3]]) {
+        const result = budget(ram, cpu);
+        assert.equal(result.jobs, String(jobs));
+        if (jobs > 1) assert.ok(parseInt(result.cjHeapSize) * jobs <= ram * 768);
+      }
+      assert.deepEqual(budget(16, 4, '4'), { jobs: '4', cjHeapSize: '3072MB' });
+      assert.deepEqual(budget(14, 4, undefined, { cjHeapSize: '8GB' }), { jobs: '1', cjHeapSize: '8GB' });
+      assert.throws(() => budget(16, 4, '0'), /invalid compiler --jobs/);
+    }
+  }
+});
+
+test('staged extras wait for both builds and propagate child failures before install', async t => {
+  const { buildStagedExtras } = await import('../../build/build-extras.mjs');
+  const root = fixture(t);
+  const command = (cwd, script) => ({ opts: { cwd }, args: ['-e', script] });
+  const later = command(root, "setTimeout(() => require('fs').writeFileSync('finished', 'yes'), 50)");
+  await assert.rejects(buildStagedExtras(process.execPath, [command(root, 'process.exit(42)'), later]), /exited 42/);
+  assert.equal(fs.readFileSync(path.join(root, 'finished'), 'utf8'), 'yes');
+  await buildStagedExtras(process.execPath, [command(root, ''), command(root, '')]);
 });

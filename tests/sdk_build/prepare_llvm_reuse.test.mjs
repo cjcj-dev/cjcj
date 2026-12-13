@@ -481,13 +481,17 @@ test('prepare.yml wires LLVM reuse after deps and release.yml guards every base-
     assert.equal(prepare.on.workflow_dispatch.inputs.reuse_llvm.default, 'auto');
     // The plan job normalises reuse_llvm and the fingerprint step consumes the planned value.
     assert.equal(prepare.jobs.plan.outputs.reuse_llvm, '${{ steps.plan.outputs.reuse_llvm }}');
-    const steps = prepare.jobs['native-base'].steps;
+    const steps = prepare.jobs['native-base-linux-x64'].steps;
     const depsIdx = steps.findIndex(s => s.name === 'Install build dependencies');
     const priorIdx = steps.findIndex(s => s.id === 'prior_prepare');
     const reuseIdx = steps.findIndex(s => s.id === 'llvm_reuse');
     const buildLlvm = steps.find(s => s.name === 'Build LLVM, CJDB and the compiler shim');
     assert.ok(depsIdx >= 0 && depsIdx < priorIdx && priorIdx < reuseIdx);
-    assert.match(steps[priorIdx].run, /setup\.mjs llvm-fingerprint/);
+    const keyIdx = steps.findIndex(s => s.id === 'keys');
+    const cacheIdx = steps.findIndex(s => s.id === 'llvm_cache');
+    assert.ok(depsIdx < keyIdx && keyIdx < cacheIdx && cacheIdx < priorIdx);
+    assert.match(steps[keyIdx].run, /setup\.mjs llvm-fingerprint/);
+    assert.match(steps[priorIdx].if, /llvm_cache.outputs.cache-hit != 'true'/);
     assert.match(steps[priorIdx].run, /setup\.mjs resolve-prior-prepare/);
     assert.equal(steps[priorIdx].env.REUSE_LLVM_RUN_ID, '${{ needs.plan.outputs.reuse_llvm }}');
     assert.match(steps[reuseIdx].run, /setup\.mjs reuse-llvm/);
@@ -509,7 +513,8 @@ test('prepare.yml wires LLVM reuse after deps and release.yml guards every base-
     for (const [jobName, patterns] of Object.entries(expectations)) {
       const baseStep = release.jobs[jobName].steps.find(s => s.id === 'base');
       assert.ok(baseStep, `missing base step in ${jobName}`);
-      for (const pattern of patterns) assert.match(baseStep.run, pattern, jobName);
+      const commands = release.jobs[jobName].steps.map(step => step.run).join('\n');
+      for (const pattern of patterns) assert.match(commands, pattern, jobName);
     }
     const pkgUnpack = release.jobs.package.steps.find(s => s.name === 'Unpack host and required target libraries');
     assert.match(pkgUnpack.run, /unpack-sdk --archives host-sdk\.tar --dir \.\.\/host --verify if-present/);
@@ -585,4 +590,45 @@ test('verifyNativeBaseRefs rejects symlinked ref files', { skip: process.platfor
     () => verifyNativeBaseRefs({ baseDir, pins }),
     /missing or invalid llvm\.ref/,
   );
+});
+
+test('auto LLVM fallback checks the fingerprint marker before selecting a native archive', () => {
+  const fingerprint = 'a'.repeat(64);
+  const calls = [];
+  const result = resolvePriorPrepareRun({
+    platform: 'linux-x64', repository: 'o/r', requestedRunId: 'auto', fingerprint,
+    gh(args) {
+      if (args[0] === 'run') return JSON.stringify([{ databaseId: 10 }, { databaseId: 9 }]);
+      calls.push(args[1]);
+      const name = new URL('https://example.test/' + args[1]).searchParams.get('name');
+      return JSON.stringify({ artifacts: args[1].includes('/10/') ? [] : [{ name, expired: false }] });
+    },
+  });
+  assert.equal(result.runId, '9');
+  assert.deepEqual(calls, [
+    `repos/o/r/actions/runs/10/artifacts?name=llvm-fingerprint-linux-x64-${fingerprint}&per_page=100`,
+    `repos/o/r/actions/runs/9/artifacts?name=llvm-fingerprint-linux-x64-${fingerprint}&per_page=100`,
+    'repos/o/r/actions/runs/9/artifacts?name=native-base-linux-x64&per_page=100',
+  ]);
+});
+
+test('LLVM cache archive round trips verified native files without runtime or official host', t => {
+  const root = fixture(t);
+  const base = path.join(root, 'base');
+  const archive = path.join(root, 'llvm-native.tar');
+  const fingerprint = path.join(base, 'llvm-inputs.sha256');
+  writeFile(fingerprint, 'b'.repeat(64));
+  writeFile(path.join(base, 'native/third_party/llvm/bin/opt'), 'llvm');
+  writeFile(path.join(base, 'host/bin/cjc'), 'host');
+  writeFile(path.join(base, 'runtime/runtime'), 'runtime');
+  const result = spawnSync(process.execPath, ['build/setup.mjs', 'pack', '--llvm-native',
+    '--archive', archive, '--dir', base], { cwd: repo, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(spawnSync('tar', ['-tf', archive], { encoding: 'utf8' }).stdout, /host|runtime/);
+  const options = { priorArchive: archive, expectedFingerprintFile: fingerprint,
+    outNativeDir: path.join(root, 'native'), workDir: path.join(root, 'scratch') };
+  assert.equal(tryReuseLlvmNative(options).reused, true);
+  assert.equal(fs.readFileSync(path.join(root, 'native/third_party/llvm/bin/opt'), 'utf8'), 'llvm');
+  writeFile(fingerprint, 'a'.repeat(64));
+  assert.equal(tryReuseLlvmNative(options).reason, 'fingerprint_mismatch');
 });

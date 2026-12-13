@@ -232,7 +232,7 @@ async function setup(options) {
     const tuple = sdkPlatform(windows ? 'windows-x64' : 'linux-x64').tuple;
     const members = overlay
       ? ['modules/', 'lib/', 'runtime/lib/'].map((dir) => dir + tuple)
-      : ['.'];
+      : options['llvm-native'] ? ['llvm-inputs.sha256', 'native'] : ['.'];
     if (windows) members.push('lib/libstdFFI.dll', 'lib/libstdFFI.dll.a');
     // -h follows links on both GNU tar and the Windows system bsdtar.
     // --format=pax preserves sub-second mtimes for incremental cache archives.
@@ -268,6 +268,10 @@ async function setup(options) {
     const outFile = path.resolve(options.out);
     ensureDir(path.dirname(outFile));
     fs.writeFileSync(outFile, fp + '\n');
+    if (process.env.GITHUB_OUTPUT) {
+      const ref = toolchains.cjbind[platform.key]?.sha256 ?? toolchains.cjbind[platform.key + '-source'].sha;
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, `fingerprint=${fp}\ncjbind_ref=${ref}\n`);
+    }
     console.log(fp);
     return;
   }
@@ -293,6 +297,7 @@ async function setup(options) {
     const result = resolvePriorPrepareRun({
       platform: platform.key,
       requestedRunId: options['run-id'],
+      fingerprint: options.fingerprint,
       currentRunId: options['current-run-id'] || process.env.GITHUB_RUN_ID || '',
       repository: options.repo || process.env.GITHUB_REPOSITORY || '',
     });

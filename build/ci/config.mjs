@@ -86,16 +86,16 @@ export const CROSS_STD_TARGETS = Object.freeze(
 
 /**
  * Release workflow_dispatch `mode` choices. Every non-verify mode is either a
- * dev shortcut (fast) or a publish mode; publish modes require a clean, full,
+ * dev shortcut (fast) or a publish mode; publish modes require a clean,
  * all-platform build (enforced by computeReleasePlan, fail closed).
  */
 export const RELEASE_MODES = Object.freeze({
-  verify: Object.freeze({ publish: false, bootstrap: 'full', prerelease: false, draft: false }),
-  fast: Object.freeze({ publish: false, bootstrap: 'fast', prerelease: false, draft: false }),
-  'publish-prerelease': Object.freeze({ publish: true, bootstrap: 'full', prerelease: true, draft: false }),
-  'publish-release': Object.freeze({ publish: true, bootstrap: 'full', prerelease: false, draft: false }),
-  'publish-draft': Object.freeze({ publish: true, bootstrap: 'full', prerelease: true, draft: true }),
-  'publish-draft-release': Object.freeze({ publish: true, bootstrap: 'full', prerelease: false, draft: true }),
+  verify: Object.freeze({ publish: false, prerelease: false, draft: false }),
+  fast: Object.freeze({ publish: false, prerelease: false, draft: false }),
+  'publish-prerelease': Object.freeze({ publish: true, prerelease: true, draft: false }),
+  'publish-release': Object.freeze({ publish: true, prerelease: false, draft: false }),
+  'publish-draft': Object.freeze({ publish: true, prerelease: true, draft: true }),
+  'publish-draft-release': Object.freeze({ publish: true, prerelease: false, draft: true }),
 });
 
 /**
@@ -117,10 +117,21 @@ export const REUSE_LLVM_MODES = Object.freeze(['auto', 'none']);
 /** Prepare `source_refs` CSV keys (`key=<40-hex sha>`). */
 export const SOURCE_REF_KEYS = Object.freeze(['llvm', 'runtime']);
 
+export const PREPARE_BOOTSTRAPS = Object.freeze(['auto', 'seed', 'full']);
+export const RELEASE_BOOTSTRAPS = Object.freeze(['seed', 'full']);
+export const RELEASE_SEEDS = Object.freeze(
+  [...new Set(CORE_HOSTS.map((host) => host.seed_platform))].map((platform) => `host-sdk-${platform}`),
+);
+
 /** workflow_dispatch defaults mirrored by the workflow YAML (sync-tested). */
 export const DISPATCH_DEFAULTS = Object.freeze({
-  release: Object.freeze({ version: '0.0.2', mode: 'verify', prepare_run_id: 'auto', platforms: '', resume: '' }),
-  prepare: Object.freeze({ version: '0.0.2', platforms: '', source_refs: '', reuse_llvm: 'auto' }),
+  release: Object.freeze({
+    version: '0.0.2', mode: 'verify', bootstrap: RELEASE_BOOTSTRAPS[0],
+    seed_run_id: '', prepare_run_id: 'auto', platforms: '', resume: '',
+  }),
+  prepare: Object.freeze({
+    version: '0.0.2', bootstrap_mode: PREPARE_BOOTSTRAPS[0], platforms: '', source_refs: '', reuse_llvm: 'auto',
+  }),
   ci: Object.freeze({ prepare_run_id: '' }),
 });
 

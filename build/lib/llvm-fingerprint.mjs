@@ -340,6 +340,7 @@ export function tryReuseLlvmNative({
 export function resolvePriorPrepareRun({
   platform,
   requestedRunId = '',
+  fingerprint = '',
   currentRunId = '',
   repository,
   gh = (args) => runCapture('gh', args),
@@ -352,13 +353,14 @@ export function resolvePriorPrepareRun({
   if (!repository) throw Error('missing repository for resolvePriorPrepareRun');
   const artifactName = `native-base-${native.key}`;
 
-  const hasUnexpiredArtifact = (runId) => {
+  if (fingerprint && !SHA256_RE.test(fingerprint)) throw Error('invalid LLVM fingerprint');
+  const hasUnexpiredArtifact = (runId, name = artifactName) => {
     const out = gh([
       'api',
-      `repos/${repository}/actions/runs/${runId}/artifacts?name=${artifactName}&per_page=100`,
+      `repos/${repository}/actions/runs/${runId}/artifacts?name=${name}&per_page=100`,
     ]);
     const payload = JSON.parse(out);
-    return (payload.artifacts || []).some((a) => a.name === artifactName && a.expired === false);
+    return (payload.artifacts || []).some((a) => a.name === name && a.expired === false);
   };
 
   if (raw === 'auto') {
@@ -383,6 +385,10 @@ export function resolvePriorPrepareRun({
       for (const run of runs) {
         const rid = String(run.databaseId || '');
         if (!rid || rid === String(currentRunId || '')) continue;
+        // A tiny marker lets an evicted exact cache fall back to an artifact
+        // without downloading mismatched native bases or legacy archives.
+        if (fingerprint && !hasUnexpiredArtifact(rid, `llvm-fingerprint-${native.key}-${fingerprint}`))
+          continue;
         if (hasUnexpiredArtifact(rid)) {
           return { runId: rid, reason: 'auto_selected' };
         }

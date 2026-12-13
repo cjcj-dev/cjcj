@@ -19,7 +19,7 @@
  */
 
 import { runCapture } from '../common.mjs';
-import { WORKFLOW_PATHS } from './config.mjs';
+import { CI_SDK_PLATFORM, WORKFLOW_PATHS } from './config.mjs';
 import { RUN_ID_RE } from './plans.mjs';
 
 const defaultGh = (args) => runCapture('gh', args);
@@ -225,4 +225,60 @@ export function resolveCiAttestation({ repo, sha, requested = '', requirePush = 
     throw Error(`no successful CI run for ${sha}; publishing requires a green push-triggered ci.yml run on this commit`);
   }
   return run.id;
+}
+
+/** Pin each seed to an immutable artifact ID and the digest of its GitHub ZIP.
+ * A seed may predate the current native pins. Its own run and commit must agree.
+ */
+export function resolveSeedRun({
+  repo, workflow, requiredArtifacts, requested = '', currentRunId = '', gh = defaultGh,
+}) {
+  if (!repo) throw Error('GITHUB_REPOSITORY is required to resolve a seed');
+  if (workflow !== 'release' && workflow !== 'prepare') throw Error('invalid seed workflow');
+  if (!requiredArtifacts.length) throw Error('seed resolution requires artifact names');
+  const candidates = requested
+    ? [{ id: requested }]
+    : successfulRuns({ repo, workflow, query: 'branch=master&event=workflow_dispatch', gh });
+  for (const { id, headSha } of candidates) {
+    if (!RUN_ID_RE.test(id)) throw Error(`invalid seed_run_id '${id}'`);
+    if (currentRunId && BigInt(id) >= BigInt(currentRunId)) continue;
+    const info = runInfo({ repo, runId: id, gh });
+    if (
+      String(info.id) !== id || info.path !== WORKFLOW_PATHS[workflow] ||
+      info.event !== 'workflow_dispatch' || info.conclusion !== 'success' ||
+      info.head_branch !== 'master' || info.head_repository?.full_name !== repo ||
+      !/^[a-f0-9]{40}$/.test(info.head_sha) || (headSha && info.head_sha !== headSha) ||
+      isOverrideRun(info)
+    ) continue;
+
+    const pages = JSON.parse(gh([
+      'api', '--paginate', '--slurp', `repos/${repo}/actions/runs/${id}/artifacts?per_page=100`,
+    ]));
+    const available = pages.flatMap((page) => page.artifacts);
+    const artifacts = {};
+    for (const name of requiredArtifacts) {
+      const matches = available.filter((a) => a.name === name && a.expired === false);
+      if (matches.length !== 1) break;
+      const { id: artifactId, digest, workflow_run: run } = matches[0];
+      if (
+        String(run?.id) !== id || run.head_branch !== 'master' || run.head_sha !== info.head_sha ||
+        !RUN_ID_RE.test(String(artifactId)) || !/^sha256:[a-f0-9]{64}$/.test(digest)
+      ) break;
+      artifacts[name] = { id: String(artifactId), digest };
+    }
+    if (Object.keys(artifacts).length === requiredArtifacts.length)
+      return { runId: id, sha: info.head_sha, artifacts };
+  }
+  if (requested) throw Error(`seed_run_id ${requested} must be a prior green master ${workflow} with verified seed artifacts`);
+  return null;
+}
+
+export function resolvePreparePlan(plan, options) {
+  if (!plan.build_ci_sdk || plan.bootstrap_mode === 'full')
+    return { ...plan, bootstrap_mode: 'full', seed: null };
+  const seed = resolveSeedRun({
+    ...options, workflow: 'prepare', requiredArtifacts: [`ci-sdk-${CI_SDK_PLATFORM}`],
+  });
+  if (!seed && plan.bootstrap_mode === 'seed') throw Error('no eligible green master Prepare seed');
+  return { ...plan, bootstrap_mode: seed ? 'seed' : 'full', seed };
 }

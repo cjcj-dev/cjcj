@@ -22,14 +22,14 @@ function put(file, content = 'fixture') {
 
 const linux = {skip: process.platform !== 'linux'};
 
-test('release.yml keeps at most 6 workflow_dispatch inputs, guards publish/cancel, and avoids ../ in actions/cache paths', linux, () => {
+test('release.yml keeps at most 7 workflow_dispatch inputs, guards publish/cancel, and avoids ../ in actions/cache paths', linux, () => {
   const res = spawnSync('/usr/bin/python3', [
     '-c',
     'import json,sys,yaml; w=yaml.safe_load(sys.stdin); print(json.dumps({"inputs": list(w["on"]["workflow_dispatch"]["inputs"].keys()), "jobs": w["jobs"]}))',
   ], {input: fs.readFileSync(path.join(repo, '.github/workflows/release.yml')), encoding: 'utf8'});
   assert.equal(res.status, 0, res.stderr);
   const parsed = JSON.parse(res.stdout);
-  assert.ok(parsed.inputs.length <= 6, `expected <=6 workflow_dispatch inputs, got ${parsed.inputs.length}: ${parsed.inputs.join(', ')}`);
+  assert.ok(parsed.inputs.length <= 7, `expected <=7 workflow_dispatch inputs, got ${parsed.inputs.length}: ${parsed.inputs.join(', ')}`);
   assert.match(parsed.jobs.publish.if, /startsWith\(inputs\.mode, 'publish-'\)/);
   assert.match(parsed.jobs.publish.if, /needs\.plan\.outputs\.publish_allowed == 'true'/);
   for (const [name, job] of Object.entries(parsed.jobs)) {
@@ -43,7 +43,7 @@ test('release.yml keeps at most 6 workflow_dispatch inputs, guards publish/cance
 });
 
 test('publish modes fail closed on any shortcut and produces full clean release plan', () => {
-  const full = computeReleasePlan({mode: 'publish-release', prepareRunId: '48219181432'});
+  const full = computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '48219181432'});
   assert.equal(full.publish_allowed, true);
   assert.equal(full.incremental, false);
   assert.equal(full.bootstrap_mode, 'full');
@@ -77,7 +77,7 @@ test('publish modes fail closed on any shortcut and produces full clean release 
 });
 
 test('single-platform rerun routes windows-x64 core to ubuntu-24.04 cross-build and skips Windows stage2', () => {
-  const plan = computeReleasePlan({mode: 'verify', prepareRunId: '100', platforms: 'windows-x64'});
+  const plan = computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'windows-x64'});
   assert.equal(plan.publish_allowed, false);
   assert.deepEqual(plan.stage2_matrix.include.map(r => r.platform), ['linux-x64']);
   assert.deepEqual(plan.core_matrix.include, [{platform: 'windows-x64', runner: 'ubuntu-24.04', seed_platform: 'linux-x64'}]);
@@ -168,11 +168,11 @@ test('fast 1-stage mode skips stage2, enables incremental cache, and requires re
 
 test('release modes map to publish/prerelease/draft flags and outputs refuse unresolved run ids', () => {
   const expected = {
-    verify: [false, false, false, 'full'],
-    'publish-prerelease': [true, true, false, 'full'],
-    'publish-release': [true, false, false, 'full'],
-    'publish-draft': [true, true, true, 'full'],
-    'publish-draft-release': [true, false, true, 'full'],
+    verify: [false, false, false, 'seed'],
+    'publish-prerelease': [true, true, false, 'seed'],
+    'publish-release': [true, false, false, 'seed'],
+    'publish-draft': [true, true, true, 'seed'],
+    'publish-draft-release': [true, false, true, 'seed'],
   };
   for (const [mode, [publish, prerelease, draft, bootstrap]] of Object.entries(expected)) {
     const plan = computeReleasePlan({mode, prepareRunId: '100'});
@@ -181,13 +181,13 @@ test('release modes map to publish/prerelease/draft flags and outputs refuse unr
   assert.equal(computeReleasePlan({prepareRunId: '100'}).mode, 'verify');
 
   // 'auto' defers Prepare resolution: required_artifacts omit it, prepare_artifacts lists it.
-  const auto = computeReleasePlan({mode: 'publish-release'});
+  const auto = computeReleasePlan({mode: 'publish-release', bootstrap: 'full'});
   assert.equal(auto.prepare_run_id, 'auto');
   assert.equal(Object.keys(auto.required_artifacts).length, 0);
   assert.ok(auto.prepare_artifacts.includes('native-base-darwin-x64'));
   assert.ok(auto.prepare_artifacts.includes('runtime-tests-linux-aarch64'));
   assert.throws(() => formatGithubOutputs(auto), /unresolved prepare_run_id/);
-  const resolved = computeReleasePlan({mode: 'publish-release', prepareRunId: '100'});
+  const resolved = computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '100'});
   assert.deepEqual(resolved.required_artifacts['100'], auto.prepare_artifacts);
 
   // A publish plan never leaves the planner without a CI attestation.
