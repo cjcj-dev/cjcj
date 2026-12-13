@@ -300,7 +300,7 @@ jobs:
           host_args=(--platform windows-x64 --host-sdk ../linux-host --windows-host ../base/host)
         fi
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native "${host_args[@]}" --out ../host-sdk --version "$VERSION" "${inc[@]}"
-        rm -rf ../stage2 ../stage2.loader ../final-std ../linux-host
+        rm -rf ../stage2 ../final-std ../linux-host
     - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
       if: needs.plan.outputs.incremental == 'true'
       run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target

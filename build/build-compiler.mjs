@@ -3,12 +3,8 @@ import fs from 'node:fs/promises';
 import sync from 'node:fs';
 import path from 'node:path';
 import {
-  checkDarwinX64,
-  cleanSdkEnvironment,
   compilerInvocation,
-  compilerStageBudget,
   copyTree,
-  darwinX64OnArm,
   ensureDir,
   main,
   overlayDarwinStdTuple,
@@ -17,19 +13,14 @@ import {
   rmrf,
   run,
   runCapture,
-  sdkPlatform,
-  shimCompileEnvironment,
-  shimCxx,
-  winX64OnLinux,
   withDarwinWorkSdk,
 } from './common.mjs';
+import { compilerStageBudget } from './lib/budget.mjs';
+import { cleanSdkEnvironment, shimCompileEnvironment, shimCxx } from './lib/environment.mjs';
+import { checkDarwinX64, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './lib/platforms.mjs';
 import {
   WINDOWS_CXX_RUNTIME_DLLS,
-  WINDOWS_MIMALLOC_DLL,
-  WINDOWS_MINGW_CORE_LIBS,
   WINDOWS_MINGW_CRT,
-  WINDOWS_MINGW_STRIP_DYNAMIC,
-  WINDOWS_MINGW_WINPTHREADS_DYNAMIC,
   buildWindowsStage0Forwarder,
   copyWindowsHostRuntimeDlls,
   isDirectory,
@@ -43,47 +34,32 @@ import {
 import {
   HOST_TRIPLES,
   effectiveLinkOptions,
-  effectiveSections,
-  linkOptionLines,
   rewriteEffectiveLinkOptions,
   rewriteSinglePlatformLinkOption,
+  stage0LinkOptions,
   stripLinuxRpathTokens,
   stripRpathPairs,
 } from './compiler/link-options.mjs';
-import { buildSupport, supportArchive } from './compiler/support.mjs';
-import { VERSION_SOURCE, applyCangjieVersion, injectVersion } from './compiler/version.mjs';
-import {
-  H1_HEAP_DEFAULTS_OBJECT,
-  H1_MIMALLOC_OBJECT,
-  backendObject,
-  h1HeapDefaultsBuild,
-  h1MimallocBuild,
-  h1PackageLinkOptions,
-} from './compiler/h1-shim.mjs';
+import { buildSupport } from './compiler/support.mjs';
 
-export {
-  H1_HEAP_DEFAULTS_OBJECT,
-  H1_MIMALLOC_OBJECT,
-  HOST_TRIPLES,
-  VERSION_SOURCE,
-  WINDOWS_MIMALLOC_DLL,
-  WINDOWS_MINGW_CORE_LIBS,
-  WINDOWS_MINGW_CRT,
-  WINDOWS_MINGW_STRIP_DYNAMIC,
-  WINDOWS_MINGW_WINPTHREADS_DYNAMIC,
-  applyCangjieVersion,
-  effectiveLinkOptions,
-  effectiveSections,
-  h1HeapDefaultsBuild,
-  h1MimallocBuild,
-  h1PackageLinkOptions,
-  injectVersion,
-  linkOptionLines,
-  rewriteEffectiveLinkOptions,
-  stageWindowsMingwLib,
-  verifyWindowsCxxRuntimeImports,
-  withWindowsCompilerLinks,
-};
+const VERSION_LINE = /^public let CANGJIE_VERSION: String = "([^"\n]*)"$/gm;
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const VERSION_SOURCE = 'packages/basic/src/Version.cj';
+
+async function injectVersion(repoRoot, version) {
+  const versionFile = path.join(repoRoot, VERSION_SOURCE);
+  const source = await fs.readFile(versionFile, 'utf8');
+  if (!SEMVER.test(version)) throw new Error(`SOURCE_SDK_VERSION is not SemVer: ${version}`);
+  const matches = [...source.matchAll(VERSION_LINE)];
+  if (matches.length !== 1) {
+    throw new Error(
+      `expected exactly one CANGJIE_VERSION definition in ${versionFile}, found ${matches.length}`,
+    );
+  }
+  const updated = source.replace(VERSION_LINE, `public let CANGJIE_VERSION: String = "${version}"`);
+  await fs.writeFile(versionFile, updated);
+  console.log(`Injected selfhost CANGJIE_VERSION=${version} into ${versionFile}`);
+}
 
 export function withSeedOptimization(config) {
   return config.replace(/^(\s*compile-option\s*=\s*")-O2(?=[\s"])/m, '$1-O1');
@@ -443,6 +419,47 @@ export function withCjpmLauncher(cjpm, env, target, build) {
   }
 }
 
+async function buildStage0Objects(source, native, platform, env, legacyHost) {
+  const win = platform.os === 'win32';
+  const compileEnv = shimCompileEnvironment(process.env, platform.os);
+  if (win) compileEnv.MINGW_PATH = env.MINGW_PATH;
+  const archArgs = platform.platform === 'darwin_x86_64' ? ['-arch', 'x86_64'] : [];
+  const flags = [...archArgs, '-O2', ...(win ? [] : ['-fPIC'])];
+  const options = { cwd: source, env: compileEnv };
+  const cxx = env.CXX || shimCxx(compileEnv, platform.os);
+  const backend = [
+    ...flags, '-std=c++17', '-fno-rtti', '-fno-exceptions', '-I' + env.CJCJ_LLVM_INCLUDE_DIR,
+    '-c', 'runtime_shim/cjc_llvm_backend.cpp', '-o', 'runtime_shim/cjc_llvm_backend.o',
+  ];
+  run(...compilerInvocation(cxx, backend, env.CMAKE_CXX_COMPILER_LAUNCHER), options);
+
+  const cc = env.CC || 'cc';
+  function compile(name, args) {
+    const file = 'runtime_shim/' + name;
+    const command = [...flags, ...args, '-c', file + '.c', '-o', file + '.o'];
+    run(...compilerInvocation(cc, command, env.CMAKE_C_COMPILER_LAUNCHER), options);
+  }
+  compile('cjc_runtime_config', [
+    '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-DCJCJ_COMMIT="' + env.CJCJ_COMMIT + '"',
+  ]);
+  if (platform.os === 'linux')
+    compile('cjc_heap_defaults', ['-std=c11', ...(legacyHost ? ['-DCJCJ_LEGACY_HOST_RUNTIME'] : [])]);
+  buildSupport(source, compileEnv, { cc, archArgs, targetWin: win });
+
+  const disabled = env.CJCJ_DISABLE_MIMALLOC === '1';
+  if (!win) {
+    compile('cjc_mimalloc', ['-std=gnu11', ...mimallocShimFlags(disabled, platform.os)]);
+  } else if (
+    !disabled &&
+    sync.existsSync(path.join(source, 'runtime_shim/cjc_mimalloc_win_shim.c')) &&
+    (await windowsMimallocImportLib(native))
+  ) {
+    compile('cjc_mimalloc_win_shim', [
+      '-std=gnu11', '-DMI_SHARED_LIB=1', '-Iruntime_shim/third_party/mimalloc/include',
+    ]);
+  }
+}
+
 async function assemble(options) {
   const platform = sdkPlatform(options.platform);
   if (options.stage === 'stage3' && (darwinX64OnArm(platform) || winX64OnLinux(platform)))
@@ -549,7 +566,7 @@ async function assembleStage(options, crossSdk) {
   );
   const manifest = path.join(source, 'cjpm.toml');
   const pkg = path.join(source, 'packages/cjc/cjpm.toml');
-  // H1 links these fixed paths in the checkout. Move existing objects aside so
+  // Stage0 links these fixed paths in the checkout. Move existing objects aside so
   // even a failed compiler cannot overwrite objects belonging to the caller.
   const shimDir = path.join(source, 'runtime_shim');
   const backup = seed ? await fs.mkdtemp(path.join(shimDir, '.stage0-')) : null;
@@ -580,150 +597,24 @@ async function assembleStage(options, crossSdk) {
       }
       const rootText = saved[0][1].toString();
       const pkgText = saved[2][1].toString();
-      const so = host + '/runtime/lib/' + platform.tuple + '/libcangjie-runtime' + platform.shared;
-      const supports =
-        win ||
-        runCapture('nm', [...(platform.os === 'linux' ? ['-D'] : ['-gU']), so]).includes(
-          'CJ_MRT_CjRuntimeInitWithConfigV1',
-        );
+      // The pinned Linux host exports only CJ_MRT_CjRuntimeInit.
+      const legacyHost = platform.os === 'linux' && !runCapture('nm', [
+        '-D', path.join(host, 'runtime/lib', platform.tuple, 'libcangjie-runtime.so'),
+      ]).includes('CJ_MRT_CjRuntimeInitWithConfigV1');
       if (!win) {
-        const lib = path.join(
-          native,
-          'third_party/llvm',
-          platform.llvmDirectory,
-          platform.llvmLibrary,
-        );
-        const linkFile = path.join(source, 'runtime_shim', 'h1-' + platform.llvmLibrary);
-        await fs.symlink(lib, linkFile);
+        const directory = path.join(native, 'third_party/llvm', platform.llvmDirectory);
+        const relative = 'runtime_shim/stage0-' + platform.llvmLibrary;
+        const linkFile = path.join(source, relative);
+        await fs.symlink(path.join(directory, platform.llvmLibrary), linkFile);
         link = linkFile;
-        await fs.writeFile(
-          pkg,
-          h1PackageLinkOptions(pkgText, {
-            platform: platformName,
-            source,
-            linkFile: link,
-            llvmLibraryFile: lib,
-            hostRuntimeSupportsConfigV1: supports,
-          }),
-        );
+        await fs.writeFile(pkg, stage0LinkOptions(pkgText, platform, relative, directory, !legacyHost));
       }
       // Upstream official cjc miscompiles cjcj at -O2 (CHIR generic
       // concrete-to-interface upcast loss), causing stage0 to hit signal 11
       // during stdlib bootstrap. Keep stage0 at -O1; stage2/stage3 stay at -O2.
       await fs.writeFile(manifest, withSeedOptimization(rootText));
       copyTree(path.join(native, shim), source + '/runtime_shim/cjselfhost_llvmshim.o');
-      const compileEnv = shimCompileEnvironment(process.env, platform.os);
-      if (win) compileEnv.MINGW_PATH = mingw;
-      const archArgs = platformName === 'darwin_x86_64' ? ['-arch', 'x86_64'] : [];
-      const compile = (compiler, args, launcher) =>
-        run(...compilerInvocation(compiler, [...archArgs, ...args], launcher), {
-          cwd: source,
-          env: compileEnv,
-        });
-      const pic = win ? [] : ['-fPIC'];
-      // Historical H1 checkouts predate the standalone backend.
-      if (effectiveLinkOptions(pkgText, platformName).includes(backendObject)) {
-        const cxx = env.CXX || shimCxx(compileEnv, platform.os);
-        compile(
-          cxx,
-          [
-            '-std=c++17',
-            '-O2',
-            ...pic,
-            '-fno-rtti',
-            '-fno-exceptions',
-            '-I' + env.CJCJ_LLVM_INCLUDE_DIR,
-            '-c',
-            'runtime_shim/cjc_llvm_backend.cpp',
-            '-o',
-            backendObject,
-          ],
-          env.CMAKE_CXX_COMPILER_LAUNCHER,
-        );
-      }
-      const heap = source + '/runtime_shim/cjc_heap_defaults.c';
-      for (const name of [
-        'cjc_runtime_config',
-        ...(h1HeapDefaultsBuild({
-          workspaceText: rootText,
-          packageText: pkgText,
-          platform: platformName,
-          sourcePresent: sync.existsSync(heap),
-        })
-          ? ['cjc_heap_defaults']
-          : []),
-      ]) {
-        const cc = env.CC || 'cc';
-        compile(
-          cc,
-          [
-            '-std=c11',
-            '-O2',
-            ...pic,
-            '-D_POSIX_C_SOURCE=200809L',
-            '-DCJCJ_COMMIT="' + commit + '"',
-            ...(!supports ? ['-DCJCJ_LEGACY_HOST_RUNTIME'] : []),
-            '-c',
-            'runtime_shim/' + name + '.c',
-            '-o',
-            'runtime_shim/' + name + '.o',
-          ],
-          env.CMAKE_C_COMPILER_LAUNCHER,
-        );
-      }
-      // The seed build bypasses build_shim.mjs. Older H1 manifests predate support.
-      if (effectiveLinkOptions(pkgText, platformName).includes(supportArchive)) {
-        buildSupport(source, compileEnv, { cc: env.CC || 'cc', archArgs, targetWin: win });
-      }
-      const mimallocSrc = source + '/runtime_shim/cjc_mimalloc.c';
-      const disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1';
-      if (
-        h1MimallocBuild({
-          workspaceText: rootText,
-          packageText: pkgText,
-          platform: platformName,
-          sourcePresent: sync.existsSync(mimallocSrc),
-        })
-      ) {
-        const cc = env.CC || 'cc';
-        const mimallocFlags = mimallocShimFlags(disableMimalloc, platform.os);
-        compile(
-          cc,
-          [
-            '-std=gnu11',
-            '-O2',
-            ...pic,
-            ...mimallocFlags,
-            '-c',
-            'runtime_shim/cjc_mimalloc.c',
-            '-o',
-            'runtime_shim/cjc_mimalloc.o',
-          ],
-          env.CMAKE_C_COMPILER_LAUNCHER,
-        );
-      }
-      if (
-        win &&
-        !disableMimalloc &&
-        sync.existsSync(source + '/runtime_shim/cjc_mimalloc_win_shim.c') &&
-        (await windowsMimallocImportLib(native))
-      ) {
-        const cc = env.CC || 'cc';
-        compile(
-          cc,
-          [
-            '-std=gnu11',
-            '-O2',
-            '-DMI_SHARED_LIB=1',
-            '-Iruntime_shim/third_party/mimalloc/include',
-            '-c',
-            'runtime_shim/cjc_mimalloc_win_shim.c',
-            '-o',
-            'runtime_shim/cjc_mimalloc_win_shim.o',
-          ],
-          env.CMAKE_C_COMPILER_LAUNCHER,
-        );
-      }
+      await buildStage0Objects(source, native, platform, env, legacyHost);
     } else {
       // Stamp the checkout before the build edits tracked version metadata.
       run(process.execPath, [source + '/runtime_shim/build_shim.mjs'], { cwd: source, env });

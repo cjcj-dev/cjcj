@@ -2,27 +2,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  repo,
-  loadPins,
-  parseCliArgs,
-  sdkPlatform,
-  darwinX64OnArm,
-  checkDarwinX64,
-  nativeBuildEnvironment,
-  pathEnvironment,
-  resolveHostPython,
-  run,
-  runCapture,
-  downloadFile,
-  extractArchive,
-  ensureDir,
   copySource,
   copyTree,
-  configureWindowsCpythonSccache,
-  installCjdb,
-  verifyLinuxElfGlibcCeiling,
-  jobs,
+  ensureDir,
+  extractArchive,
+  loadPins,
+  parseCliArgs,
+  repo,
+  run,
+  runCapture,
 } from './common.mjs';
+import { jobs } from './lib/budget.mjs';
+import { downloadFile } from './lib/download.mjs';
+import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
+import { nativeBuildEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
+import { checkDarwinX64, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import { configureWindowsCpythonSccache, installCjdb } from './lib/sdk-install.mjs';
 
 const options = parseCliArgs();
 const platform = sdkPlatform(options.platform);

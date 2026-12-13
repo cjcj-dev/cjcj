@@ -7,7 +7,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { javaInteropBuildEnvironment } from '../../build/build-extras.mjs';
 import { pcre2Objects } from '../../build/build-stdlib.mjs';
-import { configureWindowsCpythonSccache, loadPins, repo } from '../../build/common.mjs';
+import { loadPins, repo } from '../../build/common.mjs';
+import { configureWindowsCpythonSccache } from '../../build/lib/sdk-install.mjs';
 import { patchCjprofBootstrap } from '../../build/extras/source-patches.mjs';
 import { installSccache, resolveSccacheSpec } from '../../build/install-sccache.mjs';
 
@@ -61,7 +62,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         jobs[job].steps.some(step => compilerBuild.test(step.run ?? ''))), Object.keys(expected));
       assert.equal(inputs.mode.default, 'start');
       assert.equal(inputs['require-requests'].default, 'true');
-      // The zero-compile guard and save=<bool> output live in build/ci/sccache.mjs
+      // The zero-compile guard and save=<bool> output live in build/ci.mjs
       // (behaviour exercised below and in ci_modules.test.mjs).
       assert.match(runs.steps.find(step => step.id === 'stats').run,
         /node build\/ci\.mjs sccache-report --stats "\$stats"[^\n]*\\\n[^\n]*--github-output "\$GITHUB_OUTPUT" --require-requests "\$REQUIRE_REQUESTS"/);

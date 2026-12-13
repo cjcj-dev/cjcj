@@ -62,7 +62,6 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.build_matrix) }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
-      cjHeapSwap: 'on'
       PLATFORM: ${{ matrix.platform }}
     steps:
     - uses: actions/checkout@v7.0.1
@@ -108,7 +107,6 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
-      cjHeapSwap: 'on'
       PLATFORM: linux-x64
     steps:
     - uses: actions/checkout@v7.0.1
@@ -132,7 +130,7 @@ jobs:
     - name: Build this checkout and run workspace package tests
       run: |-
         mkdir -p ../prepared
-        node build/setup.mjs unpack --archive ci-sdk.tar.gz --dir ../prepared --sdk-root cangjie
+        node build/setup.mjs unpack --archive ci-sdk.tar.gz --dir ../prepared
         node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current
         node build/test-sdk.mjs --sdk ../current --mode packages
     - uses: ./.github/actions/sccache

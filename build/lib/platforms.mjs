@@ -5,7 +5,7 @@
  */
 
 import sync from 'node:fs';
-import { runCapture } from './process.mjs';
+import { runCapture } from '../common.mjs';
 
 const hosts = [
   ['linux-x64', 'linux_x86_64', 'linux', 'x64', 'ubuntu-22.04'],

@@ -6,8 +6,16 @@ import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import test from 'node:test';
-import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,sdkEnvironment,compilerHeap,downloadFile,loadPins,sdkPlatform} from '../../build/common.mjs';
-import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,installCompilerBinaries,startStage,verifyWindowsCxxRuntimeImports,wireAttributeHeader,withUnixCompilerRpath,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
+import { loadPins, repo } from '../../build/common.mjs';
+import { compilerHeap, compilerStageBudget, parallelCompilerBudget } from '../../build/lib/budget.mjs';
+import { downloadFile } from '../../build/lib/download.mjs';
+import { cleanSdkEnvironment, sdkEnvironment } from '../../build/lib/environment.mjs';
+import { RELEASE_TARGETS, homebrewPrefix, sdkPlatform } from '../../build/lib/platforms.mjs';
+import { effectiveLinkOptions, stage0LinkOptions } from '../../build/compiler/link-options.mjs';
+import { verifyWindowsCxxRuntimeImports, withWindowsCompilerLinks } from '../../build/compiler/windows.mjs';
+import {
+  cjpmBuildEnvironment, installCompilerBinaries, startStage, wireAttributeHeader, withUnixCompilerRpath,
+} from '../../build/build-compiler.mjs';
 import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 import {stageWindowsOpenSslPrefix,syncJavaInteropRuntimeHeader} from '../../build/build-extras.mjs';
 import {computeReleasePlan} from '../../build/release-plan.mjs';
@@ -74,11 +82,11 @@ test('Prepare packages and smoke tests only the CI SDK profile',()=>{
 test('setup lombok writes verified bytes and rejects incorrect pins',t=>{
   const dir=fixture(t),out=path.join(dir,'jars'),body=Buffer.from('offline jar fixture');
   fs.copyFileSync(path.join(repo,'build/setup.mjs'),path.join(dir,'setup.mjs'));
-  fs.copyFileSync(path.join(repo,'build/common.mjs'),path.join(dir,'fixture-common.mjs'));
-  // common.mjs re-exports its implementation from build/lib/.
+  fs.copyFileSync(path.join(repo,'build/common.mjs'),path.join(dir,'common.mjs'));
   fs.cpSync(path.join(repo,'build/lib'),path.join(dir,'lib'),{recursive:true});
-  put(path.join(dir,'common.mjs'),`import {downloadFile as download} from './fixture-common.mjs';
-export * from './fixture-common.mjs';
+  fs.renameSync(path.join(dir,'lib/download.mjs'),path.join(dir,'lib/real-download.mjs'));
+  put(path.join(dir,'lib/download.mjs'),`import {downloadFile as download} from './real-download.mjs';
+export {gitFetchCommit} from './real-download.mjs';
 export const downloadFile=(url,dest,pin)=>download(url,dest,{...pin,sleepImpl:async()=>{}});`);
   const pin={...loadPins().toolchains.lombok,url:'data:application/octet-stream;base64,'+body.toString('base64'),
     size:body.length,sha256:createHash('sha256').update(body).digest('hex')};
@@ -237,21 +245,21 @@ for(const key of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
     const codegen=effectiveLinkOptions(fs.readFileSync(path.join(repo,'packages/codegen/cjpm.toml'),'utf8'),platform);
     assert.ok(codegen.includes('runtime_shim/cjc_llvm_backend.o'));
     assert.ok(codegen.includes('${CANGJIE_HOME}/third_party/llvm/'+llvmDirectory+'/'+llvmLibrary));
-    const link='runtime_shim/h1-'+llvmLibrary;
+    const link='runtime_shim/stage0-'+llvmLibrary;
     const llvmLibraryFile=path.resolve(repo,'../native/third_party/llvm',llvmDirectory,llvmLibrary);
     for(const supports of [true,false]){
-      const rewritten=h1PackageLinkOptions(packageText,{platform,source:repo,linkFile:path.join(repo,link),
-        llvmLibraryFile,hostRuntimeSupportsConfigV1:supports});
+      const rewritten=stage0LinkOptions(packageText,sdkPlatform(key),link,path.dirname(llvmLibraryFile),supports);
       const flags=effectiveLinkOptions(rewritten,platform);
       assert.ok(flags.includes(path.normalize(link)));
       assert.ok(flags.includes('runtime_shim/cjc_mimalloc.o'));
+      assert.ok(flags.includes('runtime_shim/libcjselfhost_support.a'));
+      assert.equal(flags.includes('runtime_shim/cjc_heap_defaults.o'),os==='linux');
+      assert.equal(flags.includes('--wrap=CJ_MRT_CjRuntimeInit'),os==='linux');
       assert.ok(flags.includes('runtime_shim/cjc_llvm_backend.o'));
       assert.equal(flags.includes('--wrap=CJ_MRT_CjRuntimeInitWithConfigV1'),os==='linux'&&supports);
     }
-    const sourcePresent=fs.existsSync(path.join(repo,'runtime_shim/cjc_heap_defaults.c'));
-    assert.equal(h1HeapDefaultsBuild({platform,workspaceText,packageText,sourcePresent}),os==='linux');
-    const mimallocPresent=fs.existsSync(path.join(repo,'runtime_shim/cjc_mimalloc.c'));
-    assert.equal(h1MimallocBuild({platform,workspaceText,packageText,sourcePresent:mimallocPresent}),true);
+    if(os==='linux')assert.ok(fs.existsSync(path.join(repo,'runtime_shim/cjc_heap_defaults.c')));
+    assert.ok(fs.existsSync(path.join(repo,'runtime_shim/cjc_mimalloc.c')));
     assert.ok(!workspaceText.includes('cjc_mimalloc.o'),'workspace cjpm.toml must not link cjc_mimalloc.o');
   });
 }
@@ -312,7 +320,7 @@ test('stage0 leaves a clean checkout for the stage2 shim build',linux,t=>{
   put(host+'/tools/bin/cjpm',`#!/bin/sh
 set -eu
 test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage0 shim'
-test -f runtime_shim/h1-libLLVM-15.so
+test -f runtime_shim/stage0-libLLVM-15.so
 grep -Fq 'compile-option = "-O1' cjpm.toml
 test -s runtime_shim/cjc_llvm_backend.o
 test -s runtime_shim/cjc_heap_defaults.o
@@ -320,7 +328,8 @@ test -s runtime_shim/cjc_mimalloc.o
 grep -Fqx 'INPUT(cjselfhost_llvmshim.o cjc_llvm_backend.o -lstdc++)' runtime_shim/libcjselfhost_test.a
 ar t runtime_shim/libcjselfhost_support.a | grep -Fx cjselfhost_support.o
 ar t runtime_shim/libcjselfhost_support.a | grep -Fx cjc_runtime_config.o
-grep -q -- '-DCJCJ_LEGACY_HOST_RUNTIME' runtime_shim/cjc_runtime_config.o
+grep -q -- '-DCJCJ_LEGACY_HOST_RUNTIME' runtime_shim/cjc_heap_defaults.o
+grep -q -- '-DCJCJ_COMMIT=' runtime_shim/cjc_runtime_config.o
 echo changed > cjpm.lock
 [ "$FAIL_CJPM" = no ] || exit 42
 mkdir -p "$3/release/bin"
@@ -338,7 +347,7 @@ echo stage0 > "$3/release/bin/cjc"
     for(const name of support)assert.equal(fs.readFileSync(src+'/runtime_shim/'+name,'utf8'),'previous '+name);
     assert.ok(!fs.existsSync(src+'/runtime_shim/cjc_heap_defaults.o'));
     assert.ok(!fs.existsSync(src+'/runtime_shim/cjc_mimalloc.o'));
-    assert.deepEqual(fs.readdirSync(src+'/runtime_shim').filter(f=>f.startsWith('h1-')),[]);
+    assert.deepEqual(fs.readdirSync(src+'/runtime_shim').filter(f=>f.startsWith('stage0-')),[]);
     assert.equal(exec('git',['status','--porcelain']),'');
   }
   assert.ok(!fs.existsSync(src+'/target'),'stage0 wrote into checkout/target');
@@ -359,7 +368,9 @@ echo stage2 > "$3/release/bin/cjc"
   const config=fs.readFileSync(src+'/runtime_shim/cjc_runtime_config.o','utf8');
   assert.match(config,new RegExp('-DCJCJ_COMMIT="'+commit+'"'));
   assert.ok(!config.includes('-DCJCJ_LEGACY_HOST_RUNTIME'));
-  assert.ok(fs.readFileSync(src+'/runtime_shim/cjc_heap_defaults.o','utf8').includes(src+'/runtime_shim/cjc_heap_defaults.c'));
+  const heap=fs.readFileSync(src+'/runtime_shim/cjc_heap_defaults.o','utf8');
+  assert.ok(heap.includes(src+'/runtime_shim/cjc_heap_defaults.c'));
+  assert.ok(!heap.includes('-DCJCJ_LEGACY_HOST_RUNTIME'));
   assert.ok(fs.readFileSync(src+'/runtime_shim/cjc_mimalloc.o','utf8').includes(src+'/runtime_shim/cjc_mimalloc.c'));
 });
 
@@ -474,7 +485,7 @@ test('stage 2, stage 3 and the relocated package exclude bootstrap tools',linux,
   put(host+'/LICENSE','host license');put(host+'/Open_Source_Software_Notice.docx','notice');
   put(host+'/tools/bin/cjpm',`#!/bin/sh
 set -eu
-test "$cjHeapSize" = "$EXPECTED_HEAP" && test "$cjHeapSwap" = on || exit 44
+test "$cjHeapSize" = "$EXPECTED_HEAP" || exit 44
 test "$4" = -j && test "$5" = "$EXPECTED_JOBS" && test "$CANGJIE_BUILD_JOBS" = "$EXPECTED_JOBS" || exit 45
 if [ "$EXPECTED_HEAP" = 6144MB ]; then
   test "$cjRegionSize/$cjExemptionThreshold/$cjGarbageThreshold" = 2048KB/1.0/0.1 || exit 46
@@ -495,7 +506,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     put(std+'/modules/'+tuple+'/current',stage);put(std+'/lib/'+tuple+'/current',stage);
     put(std+'/runtime/lib/'+tuple+'/current','R');
     cli('build-compiler',['--stage',stage,'--sdk',parent,'--std',std,'--native',native,'--host-sdk',host,'--source',src,'--out',out],
-      {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',cjHeapSwap:undefined,
+      {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',
         cjRegionSize:'',cjExemptionThreshold:'',cjGarbageThreshold:'',
         EXPECTED_JOBS:stage==='stage2'?'2':'1',EXPECTED_HEAP:stage==='stage2'?'6144MB':'4GB'},hardware(dir,16,4));
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
@@ -675,32 +686,29 @@ test('default compiler heap stays below runner RAM and within runtime limits',()
     ['darwin-arm64',7,5376], ['darwin-x64',14,10752], ['linux-x64',15.6,11980],
     ['windows-x64',16,12288], ['linux-aarch64',64,49152], ['linux-x64',24,19660],
   ]){
-    const p=sdkPlatform(platform),bytes=Math.floor(gib*1024**3);
-    const heap=compilerHeap(p,{},bytes);
-    assert.deepEqual(heap,{cjHeapSize:`${mb}MB`,...(p.os==='linux'?{cjHeapSwap:'on'}:{})},platform);
+    const bytes=Math.floor(gib*1024**3);
+    const heap=compilerHeap({},bytes);
+    assert.deepEqual(heap,{cjHeapSize:`${mb}MB`},platform);
     assert.ok(parseInt(heap.cjHeapSize,10)*1024**2<bytes,platform);
   }
-  const linux=sdkPlatform('linux-x64'),GiB=1024**3;
-  assert.equal(compilerHeap(linux,{},4*1024**2).cjHeapSize,'4MB');
-  assert.equal(compilerHeap(linux,{},20*GiB).cjHeapSize,'15360MB');
-  assert.equal(compilerHeap(linux,{},20*GiB+1).cjHeapSize,'16384MB');
+  const GiB=1024**3;
+  assert.equal(compilerHeap({},4*1024**2).cjHeapSize,'4MB');
+  assert.equal(compilerHeap({},20*GiB).cjHeapSize,'15360MB');
+  assert.equal(compilerHeap({},20*GiB+1).cjHeapSize,'16384MB');
   for(const [gib,mb] of [[7,6737],[15.6,15015],[16,15360],[128,15360]])
-    assert.equal(compilerHeap(linux,{},Math.floor(gib*GiB),true).cjHeapSize,mb+'MB');
+    assert.equal(compilerHeap({},Math.floor(gib*GiB),true).cjHeapSize,mb+'MB');
 });
 
 test('SDK environments resolve overrides and replace blank runtime heap settings',()=>{
   const p=sdkPlatform('linux-x64');
   for(const blank of ['', '  ']){
-    const env=cleanSdkEnvironment('/sdk',p.key,{cjHeapSize:blank,CJCJ_HEAP_SIZE:'',cjHeapSwap:blank});
-    assert.equal(env.cjHeapSize,compilerHeap(p,{}).cjHeapSize);
-    assert.equal(env.cjHeapSwap,'on');
+    const env=cleanSdkEnvironment('/sdk',p.key,{cjHeapSize:blank,CJCJ_HEAP_SIZE:''});
+    assert.equal(env.cjHeapSize,compilerHeap({}).cjHeapSize);
   }
   for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64','windows-x64']){
-    const host=sdkPlatform(platform);
-    assert.equal(compilerHeap(host,{cjHeapSize:'',CJCJ_HEAP_SIZE:' 5GB '}).cjHeapSize,'5GB');
-    assert.equal(compilerHeap(host,{cjHeapSize:' 4GB ',CJCJ_HEAP_SIZE:'5GB'}).cjHeapSize,'4GB');
+    assert.equal(cleanSdkEnvironment('/sdk',platform,{cjHeapSize:'',CJCJ_HEAP_SIZE:' 5GB '}).cjHeapSize,'5GB');
+    assert.equal(cleanSdkEnvironment('/sdk',platform,{cjHeapSize:' 4GB ',CJCJ_HEAP_SIZE:'5GB'}).cjHeapSize,'4GB');
   }
-  assert.equal(compilerHeap(p,{cjHeapSwap:' off '}).cjHeapSwap,'off');
 });
 
 function stdxStage(t,kind='compiler',env={},platform='linux-x64'){
@@ -954,13 +962,14 @@ function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0
   // Seed the call log so a run that fails before its first subprocess still parses.
   put(dir+'/calls',JSON.stringify({cmd:'<seed>',args:[]})+'\n');
   const loader=dir+'/archives.mjs',common=pathToFileURL(path.join(repo,'build/common.mjs')).href;
-  put(dir+'/fixture-common.mjs',`export * from ${JSON.stringify(common)}; export const repo=${JSON.stringify(root)}; export const downloadFile=async()=>{};`);
+  put(dir+'/fixture-common.mjs',`export * from ${JSON.stringify(common)}; export const repo=${JSON.stringify(root)};`);
   put(loader,`import {registerHooks} from 'node:module';
 import fs from 'node:fs';
 const readdir=fs.readdirSync,exists=fs.existsSync;
 fs.readdirSync=(dir,...rest)=>/^\\/usr\\/lib\\/[^/]+-linux-gnu$/.test(String(dir))?[]:readdir(dir,...rest);
 ${hideStatic?"fs.existsSync=file=>String(file).endsWith('/mimalloc/src/static.c')?false:exists(file);":''}
 registerHooks({resolve(specifier,ctx,next){
+  if(specifier==='./lib/download.mjs')return next('data:text/javascript,export const downloadFile=async()=>{}',ctx);
   return next(specifier==='./common.mjs' && ctx.parentURL?.endsWith('/build/build-llvm.mjs')
     ? new URL('./fixture-common.mjs',import.meta.url).href : specifier,ctx);
 }});`);
@@ -1191,12 +1200,9 @@ for(const platform of ['darwin-arm64','darwin-x64']){
 
     // Skip downloading the pinned archives; the stage still constructs the real CMake command.
     const loader=dir+'/archives.mjs';
-    const common=pathToFileURL(path.join(repo,'build/common.mjs')).href;
-    put(dir+'/fixture-common.mjs',`export * from ${JSON.stringify(common)}; export const downloadFile=async()=>{};`);
     put(loader,`import {registerHooks} from 'node:module';
 registerHooks({resolve(specifier,ctx,next){
-  return next(specifier==='./common.mjs' && ctx.parentURL?.endsWith('/build/build-llvm.mjs')
-    ? new URL('./fixture-common.mjs',import.meta.url).href : specifier,ctx);
+  return next(specifier==='./lib/download.mjs' ? 'data:text/javascript,export const downloadFile=async()=>{}' : specifier,ctx);
 }});`);
     const {child,calls}=darwinStage(dir,'build-llvm',['--platform',platform,'--sources',src,'--work',work,'--out',out],
       "if(cmd==='lipo')return {status:0,stdout:'arm64 x86_64'}; if(cmd==='dyld_info')return {status:42};",
@@ -1592,7 +1598,7 @@ test('compiler budgets divide the host memory across active processes',()=>{
     [7,3,2,2688,1,5376,6737],[16,4,3,4096,2,6144,6144],[128,32,24,4096,8,12288,12288]
   ]){
     const mem=gib*GiB;
-    assert.deepEqual(parallelCompilerBudget(p,cpus,{},mem),{jobs:String(jobs),cjHeapSize:mb+'MB'});
+    assert.deepEqual(parallelCompilerBudget(cpus,{},mem),{jobs:String(jobs),cjHeapSize:mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage3',p,undefined,{},mem,cpus),{jobs:String(stageJobs),cjHeapSize:stage3Mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage2',p,undefined,{},mem,cpus),{jobs:String(stageJobs),cjHeapSize:stage2Mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage0',p,undefined,{},mem,cpus),
@@ -1602,11 +1608,11 @@ test('compiler budgets divide the host memory across active processes',()=>{
     assert.deepEqual(compilerStageBudget(stage,p,undefined,{},20*GiB,4),{jobs:'3',cjHeapSize:'5120MB'});
   const mem=16*GiB;
   for(const key of ['cjHeapSize','CJCJ_HEAP_SIZE']){
-    assert.deepEqual(parallelCompilerBudget(p,4,{[key]:' 6GB '},mem),{jobs:'4',cjHeapSize:'6GB'});
+    assert.deepEqual(parallelCompilerBudget(4,{[key]:' 6GB '},mem),{jobs:'4',cjHeapSize:'6GB'});
     for(const stage of ['stage2','stage3'])
       assert.deepEqual(compilerStageBudget(stage,p,'2',{[key]:'6GB'},mem,4),{jobs:'2',cjHeapSize:'6GB'});
   }
-  assert.deepEqual(parallelCompilerBudget(p,4,{},mem,'2'),{jobs:'2',cjHeapSize:'12288MB'});
+  assert.deepEqual(parallelCompilerBudget(4,{},mem,'2'),{jobs:'2',cjHeapSize:'12288MB'});
 });
 
 // Pin the simulated hardware, not the budget implementation. Assert what the child received.
@@ -1978,7 +1984,8 @@ gc_unit_language_compile --version
 bash -u -c 'test "$GC_UNIT_LANGUAGE_IDENTITY" = "$(cat "$GC_UNIT_OUT/toolchain.identity.json")"'
 `);
     const harness=`import {installedLanguage} from './build/test-sdk.mjs';
-import {cleanSdkEnvironment,sdkPlatform} from './build/common.mjs';
+import { cleanSdkEnvironment } from './build/lib/environment.mjs';
+import { sdkPlatform } from './build/lib/platforms.mjs';
 const [inputs,sdk,platform,work]=process.argv.slice(1);
 await installedLanguage(inputs,sdk,sdkPlatform(platform),work,cleanSdkEnvironment(sdk,platform));`;
     const child=spawnSync(process.execPath,['--input-type=module','-e',harness,inputs,sdk,platform,work],
@@ -2135,7 +2142,7 @@ test('stdlib helpers normalize Windows drive paths for CMake and select Apple /u
   assert.equal(winEnv.CANGJIE_HOME.includes('\\'),false);
   assert.equal(winEnv.cjHeapSize,'4096MB');
   assert.equal(winEnv.CANGJIE_BUILD_JOBS,'4');
-  // common.mjs cleanSdkEnvironment stays untouched for non-stdlib callers.
+  // cleanSdkEnvironment stays untouched for non-stdlib callers.
   assert.equal(cleanSdkEnvironment('D:\\a\\cjcj\\stage0','windows-x64',{PATH:'C:\\Windows'}).CANGJIE_HOME,'D:\\a\\cjcj\\stage0');
 
   const winArgs=stdlibNativeTargetArgs({os:'win32',stdlib:'D:\\a\\cjcj\\src\\runtime\\stdlib',snap:'D:\\a\\cjcj\\out.work\\runtime-input'});
@@ -2802,8 +2809,7 @@ cp.spawnSync=(cmd,args)=>{
 
 test('installCjdb links Linux libpython3.11 into third_party/llvm/lib and ensureLinuxToolRunpath sets RUNPATH for LLVM-linked tools',async t=>{
   if(process.platform!=='linux')return;
-  const {installCjdb}=await import('../../build/common.mjs');
-  const {ensureLinuxToolRunpath}=await import('../../build/build-extras.mjs');
+  const {installCjdb,ensureLinuxToolRunpath}=await import('../../build/lib/sdk-install.mjs');
   const dir=fixture(t),sdk=path.join(dir,'sdk');
   put(path.join(sdk,'third_party/llvm/bin/lldb'),'lldb',0o755);
   put(path.join(sdk,'third_party/llvm/lib/libLLVM-15.so'),'llvm');

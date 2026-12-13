@@ -1,5 +1,5 @@
 /* Linux compiler-only startup adapter. Linked by packages/cjc, never by utils
- * consumers. Target init uses V1; the legacy H1 build uses the host init ABI.
+ * consumers. Target init uses V1; stage0 uses the host init ABI.
  * GNU --wrap changes calls in this executable, not runtime/library definitions. */
 #if defined(__linux__)
 #ifndef _POSIX_C_SOURCE
@@ -117,5 +117,5 @@ void __wrap_CJ_MRT_CjRuntimeInit(void)
 {
     __wrap_CJ_MRT_CjRuntimeInitWithConfigV1(NULL, 0);
 }
-#endif
 #endif /* legacy / ConfigV1 */
+#endif /* __linux__ */

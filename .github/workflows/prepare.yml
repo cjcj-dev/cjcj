@@ -108,7 +108,7 @@ jobs:
       id: runtime_cache
       with:
         path: runtime-native-cache
-        key: runtime-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ hashFiles('build/build-runtime.mjs', 'build/pins.json', 'build/lib/**') }}
+        key: runtime-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ hashFiles('build/build-runtime.mjs', 'build/pins.json', 'build/common.mjs', 'build/lib/**') }}
     - name: Stage cached runtime and Linux test inputs
       if: steps.runtime_cache.outputs.cache-hit == 'true'
       run: |-
@@ -152,7 +152,7 @@ jobs:
       if: needs.plan.outputs.runtime_ref == ''
       with:
         path: llvm-native-cache
-        key: llvm-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/pins.json', 'build/lib/**', 'runtime_shim/**') }}
+        key: llvm-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/pins.json', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**') }}
     - name: Stage cached LLVM
       if: steps.llvm_cache.outputs.cache-hit == 'true'
       run: mv llvm-native-cache ../base/native
@@ -211,7 +211,6 @@ jobs:
     runs-on: ${{ needs.plan.outputs.linux_runner }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
-      cjHeapSwap: 'on'
       PLATFORM: linux-x64
       VERSION: ${{ inputs.version }}
     steps:
@@ -286,7 +285,7 @@ jobs:
       if: needs.plan.outputs.bootstrap_mode == 'seed'
       with:
         path: final-std-cache
-        key: final-std-v2-linux-x64-${{ steps.seed.outputs.sha }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.refs.outputs.pcre2 }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json', 'build/lib/**') }}
+        key: final-std-v2-linux-x64-${{ steps.seed.outputs.sha }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.refs.outputs.pcre2 }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json', 'build/common.mjs', 'build/lib/**') }}
     - name: Stage cached final std
       if: steps.std_cache.outputs.cache-hit == 'true'
       run: mv final-std-cache ../final-std
@@ -334,10 +333,10 @@ jobs:
         node build/build-extras.mjs --only cjpm --sdk ../host-sdk --include ../base/native/include --sources ../src
     - name: Package and smoke test the CI SDK
       run: |-
-        rm -rf ../stage2 ../stage2.loader ../final-std
+        rm -rf ../stage2 ../final-std
         node build/package-sdk.mjs --profile ci --sdk ../host-sdk --compiler-source ../src/compiler --version "$VERSION" --out ../dist
         mkdir -p ../ci-sdk
-        node build/setup.mjs unpack --archive "../dist/cjcj-$VERSION-linux-x64.tar.gz" --dir ../ci-sdk --sdk-root cangjie
+        node build/setup.mjs unpack --archive "../dist/cjcj-$VERSION-linux-x64.tar.gz" --dir ../ci-sdk
         node build/test-sdk.mjs --sdk ../ci-sdk/cangjie --mode smoke --profile ci
         mv "../dist/cjcj-$VERSION-linux-x64.tar.gz" ci-sdk.tar.gz
     - uses: actions/upload-artifact@v7.0.2

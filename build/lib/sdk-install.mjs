@@ -1,12 +1,11 @@
 /**
  * Installation steps shared by stage and extras builds: compiler include
- * validation, cjdb (LLDB + embedded Python) installation and envsetup scripts.
+ * validation, tool libraries, cjdb and envsetup scripts.
  */
 
 import sync from 'node:fs';
 import path from 'node:path';
-import { copyTree, ensureDir, isElfBinary, rmrf } from './files.mjs';
-import { run, runCapture } from './process.mjs';
+import { copyTree, ensureDir, rmrf, run, runCapture } from '../common.mjs';
 
 export function requireCompilerInclude(includeDir) {
   if (typeof includeDir !== 'string' || !includeDir)
@@ -19,6 +18,110 @@ export function requireCompilerInclude(includeDir) {
       `--include requires the C++ compiler header defining class AttributeInfo: ${header}; use the native compiler include directory`,
     );
   return include;
+}
+
+function setLlvmRpath(file, rpath, readelfCapture, patchelfRun) {
+  const fd = sync.openSync(file, 'r');
+  try {
+    const magic = Buffer.alloc(4);
+    if (sync.readSync(fd, magic) !== 4 || magic.readUInt32BE() !== 0x7f454c46) return false;
+  } finally {
+    sync.closeSync(fd);
+  }
+  const dynamic = readelfCapture('readelf', ['-d', file]);
+  if (!/\(NEEDED\).*libLLVM/.test(dynamic)) return false;
+  // Packaging may run without patchelf after the tool build set DT_RPATH.
+  const currentRpath = dynamic.match(/\(RPATH\).*\[([^\]]+)\]/)?.[1];
+  if (currentRpath === rpath && !dynamic.includes('(RUNPATH)')) return false;
+  patchelfRun('patchelf', ['--force-rpath', '--set-rpath', rpath, file]);
+  return true;
+}
+
+const SHARED_LIB_FILE = /\.(?:dll|dylib|so(?:\.\d+)*)$/i;
+
+export function sdkProvidedSharedLibs(sdk, platform) {
+  const normalize = (name) => (platform.os === 'win32' ? name.toLowerCase() : name);
+  const provided = new Set();
+  const dirs = [
+    'runtime/lib/' + platform.tuple,
+    'lib/' + platform.tuple,
+    'third_party/llvm/' + platform.llvmDirectory,
+    // stdx ships as a standalone archive, never inside the packaged SDK: a tool
+    // that loads a stdx DLL at runtime must carry it in tools/lib.
+    ...(platform.os === 'win32' ? ['bin'] : []),
+  ];
+  const walk = (root, relDir = '') => {
+    const dir = relDir ? path.join(root, relDir) : root;
+    for (const entry of sync.readdirSync(dir, { withFileTypes: true })) {
+      const rel = relDir ? relDir + '/' + entry.name : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(root, rel);
+        continue;
+      }
+      if (!SHARED_LIB_FILE.test(entry.name)) continue;
+      try {
+        if (!sync.statSync(full).isFile()) continue;
+      } catch {
+        continue;
+      }
+      provided.add(normalize(rel));
+    }
+  };
+  for (const rel of dirs) {
+    const dir = path.join(sdk, rel);
+    if (sync.existsSync(dir)) walk(dir);
+  }
+  return provided;
+}
+
+// Upstream cjcj-tools installs standalone runtime/LLVM shared libraries into
+// each tool prefix so tools can run outside an SDK. Inside the packaged SDK,
+// envsetup exposes the canonical SDK library directories, so only copy
+// genuinely tool-private libraries (e.g. cjprof JNI/Cangjie libs) into tools/lib.
+export function installToolLibraries(prefixLibDir, sdk, platform) {
+  if (!sync.existsSync(prefixLibDir)) return;
+  const provided = sdkProvidedSharedLibs(sdk, platform);
+  const normalize = (file) => (platform.os === 'win32' ? file.toLowerCase() : file);
+  const dstRoot = path.join(sdk, 'tools/lib');
+  const walk = (relDir = '') => {
+    const dir = relDir ? path.join(prefixLibDir, relDir) : prefixLibDir;
+    for (const entry of sync.readdirSync(dir, { withFileTypes: true })) {
+      const rel = relDir ? relDir + '/' + entry.name : entry.name;
+      const src = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(rel);
+        continue;
+      }
+      if (
+        SHARED_LIB_FILE.test(entry.name) &&
+        (provided.has(normalize(rel)) || provided.has(normalize(entry.name)))
+      )
+        continue;
+      const dst = path.join(dstRoot, rel);
+      copyTree(src, dst);
+    }
+  };
+  walk();
+}
+
+// Keep Linux third_party/llvm/lib out of global LD_LIBRARY_PATH so SDK
+// libclang-cpp.so.15/libLLVM-15.so cannot hijack system LLVM tools (e.g.
+// /usr/lib/llvm-15/bin/clang during java-interop or user builds). Instead,
+// give LLVM-linked ELF tools under tools/bin/ a relocatable $ORIGIN DT_RPATH.
+export function ensureLinuxToolRunpath(
+  binary,
+  platform,
+  { readelfCapture = runCapture, patchelfRun = run } = {},
+) {
+  if (platform.os !== 'linux') return false;
+  const rpath = [
+    '$ORIGIN/../lib',
+    '$ORIGIN/../../runtime/lib/' + platform.tuple,
+    '$ORIGIN/../../lib/' + platform.tuple,
+    '$ORIGIN/../../third_party/llvm/lib',
+  ].join(':');
+  return setLlvmRpath(binary, rpath, readelfCapture, patchelfRun);
 }
 
 export const WINDOWS_DUPLICATE_LLVM_TOOL_DLLS = Object.freeze([
@@ -76,13 +179,7 @@ export function installCjdb(
         ].join(':');
         for (const entry of sync.readdirSync(toolsLib, { withFileTypes: true })) {
           if (!entry.isFile() || !/\.so(?:\.\d+)*$/.test(entry.name)) continue;
-          const full = path.join(toolsLib, entry.name);
-          if (!isElfBinary(full)) continue;
-          const dynamic = readelfCapture('readelf', ['-d', full]);
-          if (!/\(NEEDED\).*libLLVM/.test(dynamic)) continue;
-          const currentRpath = dynamic.match(/\(RPATH\).*\[([^\]]+)\]/)?.[1];
-          if (currentRpath === rpath && !dynamic.includes('(RUNPATH)')) continue;
-          patchelfRun('patchelf', ['--force-rpath', '--set-rpath', rpath, full]);
+          setLlvmRpath(path.join(toolsLib, entry.name), rpath, readelfCapture, patchelfRun);
         }
       }
     }
@@ -117,7 +214,6 @@ function readTemplate(name) {
   return sync.readFileSync(new URL('../templates/' + name, import.meta.url), 'utf8');
 }
 
-// Keep the common.mjs export. Only expand explicit slots in cjcj's own templates.
 export function patchEnvsetupContent(ext, content, platform) {
   if (ext === 'sh') {
     if (!content.includes('@environment@')) throw Error('unexpected envsetup.sh template');

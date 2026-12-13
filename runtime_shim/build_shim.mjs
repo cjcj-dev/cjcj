@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import {spawnSync} from 'node:child_process';
 
-import {shimCompileEnvironment, shimCxx} from '../build/common.mjs';
+import { shimCompileEnvironment, shimCxx } from '../build/lib/environment.mjs';
 import {buildSupport, shimTool} from '../build/compiler/support.mjs';
 
 const compileEnv = shimCompileEnvironment(process.env);

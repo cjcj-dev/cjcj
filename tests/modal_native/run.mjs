@@ -4,7 +4,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
-import {cleanSdkEnvironment} from '../../build/common.mjs';
+import { cleanSdkEnvironment } from '../../build/lib/environment.mjs';
 
 const [install, output, coreChir] = process.argv.slice(2);
 if (![install, output, coreChir].every(p => p && path.isAbsolute(p))) {

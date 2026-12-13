@@ -120,18 +120,3 @@ export function planPrepare(inputs = {}) {
 export function planCi() {
   return { build_matrix: { include: CI_HOSTS.map((host) => ({ ...host })) } };
 }
-
-/** Serializes a plan to GITHUB_OUTPUT lines (objects as compact JSON). */
-export function formatOutputs(plan, keys = Object.keys(plan)) {
-  return (
-    keys
-      .map((key) => {
-        if (!(key in plan)) throw Error(`plan is missing output '${key}'`);
-        const value = plan[key];
-        const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
-        if (/[\r\n]/.test(text)) throw Error(`output '${key}' must be single-line`);
-        return `${key}=${text}`;
-      })
-      .join('\n') + '\n'
-  );
-}

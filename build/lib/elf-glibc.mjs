@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { runCapture } from './process.mjs';
+import { runCapture } from '../common.mjs';
 
 export const LINUX_MAX_GLIBC = '2.35';
 export const LINUX_MAX_GLIBCXX = '3.4.30';

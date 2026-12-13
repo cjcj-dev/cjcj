@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {requiredStdOutputs,stdlibBuildFlags} from '../../build/build-stdlib.mjs';
-import {crossTuples,loadPins,repo} from '../../build/common.mjs';
+import { loadPins, repo } from '../../build/common.mjs';
+import { crossTuples } from '../../build/lib/platforms.mjs';
 
 const tuple='linux_x86_64_cjnative';
 const modules=`modules/${tuple}/std`;

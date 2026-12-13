@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {RELEASE_TARGETS, repo} from '../../build/common.mjs';
-import {computeReleasePlan, formatGithubOutputs, parsePlatforms, parseResume} from '../../build/release-plan.mjs';
-import {withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
+import { repo } from '../../build/common.mjs';
+import { RELEASE_TARGETS } from '../../build/lib/platforms.mjs';
+import {computeReleasePlan, formatGithubOutputs} from '../../build/release-plan.mjs';
+import {parsePlatforms, parseResume} from '../../build/ci/plans.mjs';
+import {withWindowsCompilerLinks} from '../../build/compiler/windows.mjs';
 import {patchWindowsStdlibCmake} from '../../build/build-stdlib.mjs';
 
 function fixture(t) {

@@ -4,30 +4,29 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  checkDarwinX64,
-  cleanSdkEnvironment,
   copyTree,
   darwinStdTargetArgs,
-  darwinX64OnArm,
   ensureDir,
-  homebrewPrefix,
-  installCjdb,
-  installEnvsetup,
-  jobs,
   loadPins,
   main,
   overlayDarwinStdTuple,
-  parallelCompilerBudget,
   parseCliArgs,
   repo,
-  requireCompilerInclude,
-  resolveHostPython,
   rmrf,
   run,
   runCapture,
-  sdkPlatform,
   withDarwinWorkSdk,
 } from './common.mjs';
+import { jobs, parallelCompilerBudget } from './lib/budget.mjs';
+import { cleanSdkEnvironment, resolveHostPython } from './lib/environment.mjs';
+import { checkDarwinX64, darwinX64OnArm, homebrewPrefix, sdkPlatform } from './lib/platforms.mjs';
+import {
+  ensureLinuxToolRunpath,
+  installCjdb,
+  installEnvsetup,
+  installToolLibraries,
+  requireCompilerInclude,
+} from './lib/sdk-install.mjs';
 import {
   patchCjlintSdkAnalysisRoot,
   patchHleDtsparserPaths,
@@ -35,21 +34,6 @@ import {
   patchCjpmReleaseOpt,
   patchWindowsFrontendCxxLibraries,
 } from './extras/source-patches.mjs';
-import {
-  ensureLinuxToolRunpath,
-  installToolLibraries,
-  sdkProvidedSharedLibs,
-} from './extras/tool-libraries.mjs';
-
-export {
-  ensureLinuxToolRunpath,
-  installToolLibraries,
-  patchCjlintSdkAnalysisRoot,
-  patchHleDtsparserPaths,
-  patchCjpmReleaseOpt,
-  patchWindowsFrontendCxxLibraries,
-  sdkProvidedSharedLibs,
-};
 
 export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
   const srcHeader = path.join(sdk, 'runtime/include/Cangjie.h');
@@ -74,7 +58,6 @@ export function javaInteropBuildEnvironment(env, sdk, work, loader, sharedBudget
     ...cache,
     CANGJIE_BUILD_JOBS: sharedBudget ? '1' : env.CANGJIE_BUILD_JOBS,
     cjHeapSize: sharedBudget?.cjHeapSize ?? env.cjHeapSize,
-    cjHeapSwap: env.cjHeapSwap,
     LC_ALL: 'C',
     TZ: 'UTC',
     JAVA_HOME: home,
@@ -194,7 +177,7 @@ async function buildExtras(options) {
   ).split(',');
   const cjpmOnly = options.only === 'cjpm';
   if (cjpmOnly && platform.key !== 'linux-x64') throw Error('--only cjpm requires linux-x64');
-  const budget = parallelCompilerBudget(platform, jobs, process.env, undefined, options.jobs);
+  const budget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
   const parallelJava = steps.includes('java-interop') && steps.includes('stdx') && Number(budget.jobs) > 1 &&
     !options.jobs && !process.env.cjHeapSize?.trim() && !process.env.CJCJ_HEAP_SIZE?.trim();
   let java;

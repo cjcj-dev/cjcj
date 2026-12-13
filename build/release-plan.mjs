@@ -8,12 +8,11 @@
  * ci.yml run for the exact commit being released.
  */
 import fs from 'node:fs';
-import { RELEASE_TARGETS, main, parseCliArgs } from './common.mjs';
-import { ALL_PLATFORMS, CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
+import { formatOutputs, main, parseCliArgs } from './common.mjs';
+import { RELEASE_TARGETS } from './lib/platforms.mjs';
+import { CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
 import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
 import { assertWorkflowRun, listRunArtifacts, resolveCiAttestation, resolvePrepareRun, resolveSeedRun } from './ci/runs.mjs';
-
-export { ALL_PLATFORMS, CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS, parsePlatforms, parseResume };
 
 const PINS_FILE = new URL('./pins.json', import.meta.url);
 
@@ -427,8 +426,7 @@ export function formatGithubOutputs(plan) {
   }
   if (plan.bootstrap_mode === 'seed' && (!plan.seed || plan.seed.runId !== plan.seed_run_id))
     throw Error('refusing to emit an unresolved seed plan');
-  const scalar = (value) => (typeof value === 'object' ? JSON.stringify(value) : String(value));
-  return OUTPUT_KEYS.map((key) => `${key}=${scalar(plan[key])}`).join('\n') + '\n';
+  return formatOutputs(plan, OUTPUT_KEYS);
 }
 
 if (main(import.meta.url)) {

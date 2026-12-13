@@ -1,40 +1,116 @@
 #!/usr/bin/env node
-/**
- * CI/CD command surface used by .github/workflows/*.yml and
- * .github/actions/setup-runner. Each subcommand replaces an inline `node -e` /
- * `node --input-type=module` block or a hardcoded YAML table:
- *
- *   pins            export node/sccache pins as step outputs (builtins only)
- *   check-pins      validate build/pins.json structure (lint job)
- *   plan-ci         ci.yml build matrix
- *   plan-prepare    prepare.yml matrix, CI SDK gate and source refs
- *   native-seed     stage current AST support and native tools for the seed compiler
- *   resolve-prepare pick/validate the Prepare run for ci.yml (all CI artifacts, prefer pins match)
- *   unpack-base     extract native-base.tar [+ verify refs vs build/pins.json] -> refs
- *   unpack-sdk      extract stage2/host-sdk-core/host-sdk archive, verify its refs
- *                   (--fast-seed true skips them only for a mode=fast seed host-sdk.tar)
- *   smoke           cjc --version + hello + @Derive[ToString] macro compile/run
- *   overlays        download + extract cross-std-* overlays for packaging
- *   sccache-path    resolve $SCCACHE_PATH (or its .exe) to the installed launcher
- *   sccache-report  job-summary hit rate, zero-request guard, save=<bool> output
- *
- * Outputs are appended to --github-output FILE as `key=value` lines.
- */
-
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { formatOutputs, loadPins, main, parseCliArgs, rmrf } from './common.mjs';
+
+// The runner reads pins before setup-node. Keep the initial imports builtins-only.
+export function pinOutputs(pins = loadPins()) {
+  const { node, sccache } = pins.toolchains ?? {};
+  if (typeof node !== 'string' || !/^\d+(\.\d+){0,2}$/.test(node)) throw Error(`invalid toolchains.node pin '${node}'`);
+  if (typeof sccache !== 'string' || !/^v\d+\.\d+\.\d+\S*$/.test(sccache)) {
+    throw Error(`invalid toolchains.sccache pin '${sccache}'`);
+  }
+  return { node, sccache };
+}
+
+const REQUIRED_REPOS = Object.freeze([
+  'llvm', 'runtime', 'compiler', 'stdx', 'tools', 'javaInterop', 'bounds', 'pcre2', 'flatbuffers',
+]);
+const REQUIRED_CROSS_SDKS = Object.freeze(['androidNdk', 'ohos', 'wasiSysroot']);
+const REQUIRED_TOOLCHAINS = Object.freeze([
+  'node', 'sccache', 'cmakeMacos', 'libxml2', 'windowsLlvmMingw', 'linuxWindowsLlvmMingw',
+  'linuxCrossMingw', 'staticLibs', 'python', 'cjbind',
+]);
+
+/** Structural validation of build/pins.json (ci.yml lint job). Returns the list of problems. */
+export function checkPins(pins, platformKeys) {
+  const problems = [];
+  const { repos = {}, hostSdk = {}, crossSdks = {}, toolchains = {} } = pins;
+  for (const name of REQUIRED_REPOS) {
+    if (!/^[0-9a-f]{40}$/.test(repos[name]?.sha ?? '')) problems.push(`repos.${name}.sha must be a 40-hex commit`);
+  }
+  for (const key of platformKeys) {
+    const host = hostSdk.platforms?.[key];
+    if (!host) {
+      problems.push(`hostSdk.platforms.${key} is missing`);
+      continue;
+    }
+    if (!(host.size > 0)) problems.push(`hostSdk.platforms.${key}.size must be positive`);
+    if (!host.archive || !String(host.url ?? '').endsWith(host.archive)) {
+      problems.push(`hostSdk.platforms.${key}.url must end with its archive name`);
+    }
+    if (!/^[0-9a-f]{64}$/.test(host.sha256 ?? '')) problems.push(`hostSdk.platforms.${key}.sha256 must be 64-hex`);
+  }
+  for (const name of REQUIRED_CROSS_SDKS) if (!crossSdks[name]) problems.push(`crossSdks.${name} is missing`);
+  for (const name of REQUIRED_TOOLCHAINS) if (!toolchains[name]) problems.push(`toolchains.${name} is missing`);
+  try {
+    pinOutputs(pins);
+  } catch (error) {
+    problems.push(error.message);
+  }
+  return problems;
+}
+
+const isFile = (file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
+
+/** SCCACHE_PATH may name the binary with or without Windows' `.exe`. */
+export function resolveSccachePath(sccachePath, { exists = isFile } = {}) {
+  if (!sccachePath) throw Error('SCCACHE_PATH is not set');
+  const file = [sccachePath, sccachePath + '.exe'].find((candidate) => exists(candidate));
+  if (!file) throw Error(`neither ${sccachePath} nor ${sccachePath}.exe is a file`);
+  return file;
+}
+
+/** Summarizes sccache JSON statistics: hit/miss totals and a per-language breakdown. */
+export function summarizeSccacheStats(json) {
+  const stats = json?.stats;
+  if (!stats || !Number.isInteger(stats.compile_requests)) throw Error('invalid sccache statistics');
+  const counts = (bucket) => bucket?.counts ?? {};
+  const total = (bucket) => Object.values(counts(bucket)).reduce((a, b) => a + b, 0);
+  const hits = total(stats.cache_hits);
+  const misses = total(stats.cache_misses);
+  const langs = [...new Set([...Object.keys(counts(stats.cache_hits)), ...Object.keys(counts(stats.cache_misses))])].sort();
+  const detail = langs.length
+    ? ' (' +
+      langs
+        .map((lang) => {
+          const hit = counts(stats.cache_hits)[lang] ?? 0;
+          const miss = counts(stats.cache_misses)[lang] ?? 0;
+          return `${lang.replace(/[^A-Za-z0-9_+.-]/g, '')}: ${hit}/${hit + miss}`;
+        })
+        .join(', ') +
+      ')'
+    : '';
+  return {
+    requests: stats.compile_requests,
+    hits,
+    misses,
+    summary: `sccache: ${hits} hits, ${misses} misses${detail}`,
+    save: stats.compile_requests > 0,
+  };
+}
+
+/**
+ * Appends the summary line, enforces `requireRequests` (a C/C++ build that ran
+ * must have reached the launcher) and only then emits `save=<bool>`.
+ */
+export function sccacheReport({ statsFile, summaryFile, outputFile, requireRequests = false }) {
+  if (!statsFile) throw Error('sccache-report requires --stats');
+  const result = summarizeSccacheStats(JSON.parse(fs.readFileSync(statsFile, 'utf8')));
+  if (summaryFile) fs.appendFileSync(summaryFile, result.summary + '\n');
+  if (requireRequests && (!result.requests || !(result.hits + result.misses))) {
+    throw Error('no cacheable compile requests');
+  }
+  if (outputFile) fs.appendFileSync(outputFile, `save=${result.save}\n`);
+  return result;
+}
 
 function writeOutputs(file, values) {
-  const text = Object.entries(values)
-    .map(([key, value]) => {
-      const line = `${key}=${typeof value === 'object' ? JSON.stringify(value) : String(value)}`;
-      if (/[\r\n]/.test(line)) throw Error(`output '${key}' must be single-line`);
-      return line;
-    })
-    .join('\n');
-  process.stdout.write(text + '\n');
-  if (file) fs.appendFileSync(file, text + '\n');
+  const text = formatOutputs(values);
+  process.stdout.write(text);
+  if (file) fs.appendFileSync(file, text);
 }
 
 /** Strict boolean option: true/'true' -> true; absent/false/'false' -> false; anything else throws. */
@@ -50,17 +126,95 @@ const csv = (value) =>
     .map((item) => item.trim())
     .filter(Boolean);
 
+const SMOKE_CHECKS = Object.freeze(['hello', 'macro']);
+const VERSION_TIMEOUT = 30_000;
+const COMPILE_TIMEOUT = 120_000;
+const RUN_TIMEOUT = 30_000;
+
+/** Programs and the stdout marker each must print. */
+export function smokePrograms(label) {
+  if (!/^[a-z0-9-]+$/.test(String(label))) throw Error(`invalid smoke label '${label}'`);
+  return {
+    hello: {
+      source: `main(): Int64 { println("${label}-smoke-ok"); return 0 }\n`,
+      expect: `${label}-smoke-ok`,
+    },
+    macro: {
+      source:
+        'import std.deriving.*\n@Derive[ToString]\nclass SmokeDerive { SmokeDerive() {} }\n' +
+        `main(): Int64 { println("${label}-macro-ok:" + SmokeDerive().toString()); return 0 }\n`,
+      expect: `${label}-macro-ok:SmokeDerive()`,
+    },
+  };
+}
+
+export function parseChecks(raw = SMOKE_CHECKS.join(',')) {
+  const checks = csv(raw);
+  if (!checks.length) throw Error('smoke test needs at least one check');
+  for (const check of checks) {
+    if (!SMOKE_CHECKS.includes(check)) throw Error(`unknown smoke check '${check}' (expected ${SMOKE_CHECKS.join(', ')})`);
+  }
+  return [...new Set(checks)];
+}
+
+function checked(result, label, what) {
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw Error(`${label} smoke ${what} exited ${result.signal || result.status}`);
+  return result;
+}
+
+export function smokeSdk({
+  sdk,
+  platform,
+  label,
+  checks = SMOKE_CHECKS,
+  spawn = spawnSync,
+  hostPlatform = process.platform,
+  baseEnv = process.env,
+  environment,
+  stdout = (text) => process.stdout.write(text),
+  stderr = (text) => process.stderr.write(text),
+}) {
+  if (!sdk) throw Error('smoke requires --sdk');
+  if (!platform) throw Error('smoke requires --platform');
+  const root = path.resolve(sdk);
+  const exe = hostPlatform === 'win32' ? '.exe' : '';
+  const cjc = path.join(root, 'bin', 'cjc' + exe);
+  const env = environment(root, platform, baseEnv);
+  if (hostPlatform === 'win32') env.cjStackSize = '64MB';
+  const programs = smokePrograms(label);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${label}-smoke-`));
+  const passed = [];
+  try {
+    checked(spawn(cjc, ['--version'], { env, stdio: 'inherit', timeout: VERSION_TIMEOUT }), label, 'version');
+    for (const check of checks) {
+      const { source, expect } = programs[check];
+      const src = path.join(dir, `${check}_smoke.cj`);
+      const out = path.join(dir, `${check}_smoke${exe}`);
+      fs.writeFileSync(src, source);
+      checked(spawn(cjc, [src, '-o', out], { env, stdio: 'inherit', timeout: COMPILE_TIMEOUT }), label, `${check}-compile`);
+      const result = spawn(out, [], { env, encoding: 'utf8', timeout: RUN_TIMEOUT });
+      if (result.stdout) stdout(result.stdout);
+      if (result.stderr) stderr(result.stderr);
+      checked(result, label, `${check}-run`);
+      if (!String(result.stdout ?? '').includes(expect)) {
+        throw Error(`${label} smoke ${check} run missing expected output ${JSON.stringify(expect)}: ${JSON.stringify(result.stdout)}`);
+      }
+      passed.push(check);
+    }
+  } finally {
+    rmrf(dir);
+  }
+  return passed;
+}
+
 export const SUBCOMMANDS = Object.freeze({
-  async pins(options) {
-    const { pinOutputs } = await import('./ci/pins.mjs');
+  pins(options) {
     writeOutputs(options['github-output'], pinOutputs());
   },
   async 'check-pins'() {
-    const [{ checkPins, readPins }, { PLATFORMS }] = await Promise.all([
-      import('./ci/pins.mjs'),
-      import('./common.mjs'),
-    ]);
-    const problems = checkPins(readPins(), Object.keys(PLATFORMS));
+    const { PLATFORMS } = await import('./lib/platforms.mjs');
+    const problems = checkPins(loadPins(), Object.keys(PLATFORMS));
     if (problems.length) throw Error('build/pins.json is invalid:\n  ' + problems.join('\n  '));
     console.log('build/pins.json OK');
   },
@@ -82,9 +236,9 @@ export const SUBCOMMANDS = Object.freeze({
     }));
   },
   async 'native-seed'(options) {
-    const { prepareNativeSeed } = await import('./ci/seed.mjs');
-    const { sdkPlatform } = await import('./common.mjs');
-    await prepareNativeSeed(options.dir, options.native, sdkPlatform(options.platform));
+    const { prepareNativeSeed } = await import('./ci/artifacts.mjs');
+    const { sdkPlatform } = await import('./lib/platforms.mjs');
+    prepareNativeSeed(options.dir, options.native, sdkPlatform(options.platform));
   },
   async 'resolve-prepare'(options) {
     const [{ resolvePrepareRun }, { CI_PREPARE_ARTIFACTS }] = await Promise.all([
@@ -130,8 +284,9 @@ export const SUBCOMMANDS = Object.freeze({
     if (options['github-output']) writeOutputs(options['github-output'], { refs: result.refs });
   },
   async smoke(options) {
-    const { smokeSdk, parseChecks } = await import('./ci/smoke.mjs');
+    const { cleanSdkEnvironment } = await import('./lib/environment.mjs');
     const passed = smokeSdk({
+      environment: cleanSdkEnvironment,
       sdk: options.sdk,
       platform: options.platform || process.env.PLATFORM,
       label: options.label,
@@ -139,12 +294,10 @@ export const SUBCOMMANDS = Object.freeze({
     });
     console.log(`SMOKE label=${options.label} passed=${passed.join(',')}`);
   },
-  async 'sccache-path'() {
-    const { resolveSccachePath } = await import('./ci/sccache.mjs');
+  'sccache-path'() {
     console.log(resolveSccachePath(process.env.SCCACHE_PATH));
   },
-  async 'sccache-report'(options) {
-    const { sccacheReport } = await import('./ci/sccache.mjs');
+  'sccache-report'(options) {
     sccacheReport({
       statsFile: options.stats,
       summaryFile: options.summary || process.env.GITHUB_STEP_SUMMARY,
@@ -166,30 +319,12 @@ export async function ciMain(argv = process.argv.slice(2)) {
   const [sub, ...rest] = argv;
   const handler = SUBCOMMANDS[sub];
   if (!handler) throw Error(`usage: node build/ci.mjs <${Object.keys(SUBCOMMANDS).join('|')}> [options]`);
-  const { parseCliArgs } = sub === 'pins' ? { parseCliArgs: parseMinimalArgs } : await import('./common.mjs');
   const options = parseCliArgs(rest);
   if (options._.length) throw Error(`unexpected positional arguments: ${options._.join(' ')}`);
   await handler(options);
 }
 
-/** Minimal `--key value` / `--flag` parser for the builtins-only `pins` path. */
-function parseMinimalArgs(argv) {
-  const options = { _: [] };
-  for (let index = 0; index < argv.length; index++) {
-    const arg = argv[index];
-    if (!arg.startsWith('--')) {
-      options._.push(arg);
-      continue;
-    }
-    const eq = arg.indexOf('=');
-    if (eq > 0) options[arg.slice(2, eq)] = arg.slice(eq + 1);
-    else if (argv[index + 1] !== undefined && !argv[index + 1].startsWith('--')) options[arg.slice(2)] = argv[++index];
-    else options[arg.slice(2)] = true;
-  }
-  return options;
-}
-
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (main(import.meta.url)) {
   try {
     await ciMain();
   } catch (error) {

@@ -1,72 +1,162 @@
-#!/usr/bin/env node
-/**
- * Shared helpers for the build/*.mjs entrypoints.
- *
- * This module is a stable facade: the implementation lives in focused modules
- * under build/lib/, and everything is re-exported here so that entrypoints,
- * tests, runtime_shim/build_shim.mjs and CI snippets keep importing from
- * './common.mjs'. Entrypoints should import shared helpers from this file
- * (not from build/lib directly) so test fixtures can substitute them.
- */
+import childProcess from 'node:child_process';
+import { createHash } from 'node:crypto';
+import sync from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-export {
-  repo,
-  loadPins,
-  main,
-  jobs,
-  parseCliArgs,
-  appendGithubEnv,
-  appendGithubPath,
-} from './lib/cli.mjs';
-export { compilerInvocation, run, runCapture } from './lib/process.mjs';
-export {
-  ensureDir,
-  rmrf,
-  copyTree,
-  copySource,
-  sha256File,
-  tar,
-  extractArchive,
-  extractSdkArchive,
-  isElfBinary,
-} from './lib/files.mjs';
-export { downloadFile, gitFetchCommit } from './lib/download.mjs';
-export {
-  LINUX_MAX_GLIBC,
-  LINUX_MAX_GLIBCXX,
-  LINUX_MAX_CXXABI,
-  compareDottedVersion,
-  isExecutableOrSharedElf,
-  parseVersionNeeds,
-  readVersionNeeds,
-  verifyLinuxElfGlibcCeiling,
-} from './lib/elf-glibc.mjs';
-export {
-  PLATFORMS,
-  sdkPlatform,
-  crossTuples,
-  RELEASE_TARGETS,
-  darwinX64OnArm,
-  winX64OnLinux,
-  homebrewPrefix,
-  checkDarwinX64,
-} from './lib/platforms.mjs';
-export { compilerHeap, parallelCompilerBudget, compilerStageBudget } from './lib/budget.mjs';
-export {
-  pathEnvironment,
-  shimCompileEnvironment,
-  shimCxx,
-  sdkEnvironment,
-  nativeBuildEnvironment,
-  cleanSdkEnvironment,
-  resolveHostPython,
-} from './lib/environment.mjs';
-export { withDarwinWorkSdk, overlayDarwinStdTuple, darwinStdTargetArgs } from './lib/work-sdk.mjs';
-export {
-  requireCompilerInclude,
-  WINDOWS_DUPLICATE_LLVM_TOOL_DLLS,
-  configureWindowsCpythonSccache,
-  installCjdb,
-  patchEnvsetupContent,
-  installEnvsetup,
-} from './lib/sdk-install.mjs';
+export const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+export const loadPins = () =>
+  JSON.parse(sync.readFileSync(new URL('./pins.json', import.meta.url), 'utf8'));
+
+/** True when the module at `url` is the script node was started with. */
+export const main = (url) =>
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(url);
+
+const REPEATABLE_OPTIONS = ['override', 'cross-dir'];
+
+/**
+ * Parses `--key value`, `--key=value` and bare `--flag` (=> true) options.
+ * Positional arguments are collected in `_`. Repeating a non-repeatable option
+ * is an error so that conflicting CI invocations fail loudly.
+ */
+export function parseCliArgs(argv = process.argv.slice(2)) {
+  const options = { _: [] };
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (!arg.startsWith('--')) {
+      options._.push(arg);
+      continue;
+    }
+    const [key, inline] = arg.slice(2).split(/=(.*)/s);
+    const next = argv[index + 1];
+    const value = inline ?? (next !== undefined && !next.startsWith('--') ? argv[++index] : true);
+    if (REPEATABLE_OPTIONS.includes(key)) {
+      (options[key] ??= []).push(value);
+    } else if (Object.hasOwn(options, key)) {
+      throw Error('duplicate --' + key);
+    } else {
+      options[key] = value;
+    }
+  }
+  return options;
+}
+
+/**
+ * Appends one line to the GitHub Actions command file named by `fileVariable`
+ * (GITHUB_ENV or GITHUB_PATH). Outside Actions the variable is unset and this
+ * is a no-op. Multi-line values would need heredoc syntax, so they are rejected.
+ */
+function appendGithubCommandFile(fileVariable, value) {
+  if (/[\r\n]/.test(value)) throw Error('multiline GitHub environment entry');
+  if (process.env[fileVariable]) sync.appendFileSync(process.env[fileVariable], value + '\n');
+}
+
+export const appendGithubEnv = (key, value) =>
+  appendGithubCommandFile('GITHUB_ENV', key + '=' + value);
+
+export const appendGithubPath = (dir) => appendGithubCommandFile('GITHUB_PATH', dir);
+
+/** Serializes a plan to GITHUB_OUTPUT lines (objects as compact JSON). */
+export function formatOutputs(plan, keys = Object.keys(plan)) {
+  return (
+    keys
+      .map((key) => {
+        if (!(key in plan)) throw Error(`plan is missing output '${key}'`);
+        const value = plan[key];
+        const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+        if (/[\r\n]/.test(text)) throw Error(`output '${key}' must be single-line`);
+        return `${key}=${text}`;
+      })
+      .join('\n') + '\n'
+  );
+}
+
+/** Build a spawn command for a compiler with an optional CMake launcher. */
+export function compilerInvocation(compiler, args, launcher) {
+  return launcher ? [launcher, [compiler, ...args]] : [compiler, args];
+}
+
+// Captured tool output (e.g. readelf/nm listings) can be large.
+const MAX_CAPTURE_BYTES = 256 * 1024 * 1024;
+
+function spawnChecked(cmd, args, opts, capture) {
+  const result = childProcess.spawnSync(cmd, args, {
+    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
+    encoding: 'utf8',
+    maxBuffer: MAX_CAPTURE_BYTES,
+    ...opts,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw Error([cmd, ...args].join(' ') + ' exited ' + (result.signal || result.status));
+  }
+  return result.stdout;
+}
+
+/** Runs a command with inherited stdio; throws on failure. */
+export const run = (cmd, args = [], opts = {}) => spawnChecked(cmd, args, opts, false);
+
+/** Runs a command and returns its stdout (stderr stays inherited); throws on failure. */
+export const runCapture = (cmd, args = [], opts = {}) => spawnChecked(cmd, args, opts, true);
+
+export const ensureDir = (dir) => sync.mkdirSync(dir, { recursive: true });
+
+export const rmrf = (dir) => {
+  const st = sync.lstatSync(dir, { throwIfNoEntry: false });
+  if (!st) return;
+  if (st.isSymbolicLink()) sync.unlinkSync(dir);
+  else sync.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+};
+
+export function copyTree(src, dst, options = {}) {
+  ensureDir(path.dirname(dst));
+  sync.cpSync(src, dst, { recursive: true, force: true, verbatimSymlinks: true, ...options });
+}
+
+export function copySource(src, dst) {
+  copyTree(src, dst, { filter: (file) => path.basename(file) !== '.git' });
+}
+
+export async function sha256File(file) {
+  const hash = createHash('sha256');
+  for await (const bytes of sync.createReadStream(file)) hash.update(bytes);
+  return hash.digest('hex');
+}
+
+export function tar() {
+  if (process.platform === 'win32') return path.join(process.env.SystemRoot, 'System32', 'tar.exe');
+  return process.platform === 'darwin' && childProcess.spawnSync('gtar', ['--version']).status === 0
+    ? 'gtar'
+    : 'tar';
+}
+
+export function extractArchive(archive, dest, args = []) {
+  ensureDir(dest);
+  run(tar(), ['-xf', archive, '-C', dest, ...args]);
+}
+
+// Copy the host SDK and overlay only target resources, keeping host binaries intact.
+export async function withDarwinWorkSdk(parent, prefix, build) {
+  ensureDir(path.dirname(prefix));
+  const sdk = sync.mkdtempSync(prefix);
+  try {
+    copyTree(parent, sdk, { mode: sync.constants.COPYFILE_FICLONE });
+    return await build(sdk);
+  } finally {
+    rmrf(sdk);
+  }
+}
+
+export function overlayDarwinStdTuple(source, sdk, tuple) {
+  for (const dir of ['lib/' + tuple, 'runtime/lib/' + tuple, 'modules/' + tuple])
+    copyTree(path.join(source, dir), path.join(sdk, dir));
+}
+
+export const darwinStdTargetArgs = (env) => [
+  '--target',
+  'darwin-x86_64',
+  '--target-toolchain',
+  '/usr/bin',
+  '--target-sysroot',
+  env.SDKROOT,
+];

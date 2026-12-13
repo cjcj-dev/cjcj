@@ -4,33 +4,31 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
-  jobs,
-  parallelCompilerBudget,
-  darwinX64OnArm,
-  winX64OnLinux,
-  darwinStdTargetArgs,
-  withDarwinWorkSdk,
-  checkDarwinX64,
-  homebrewPrefix,
-  parseCliArgs,
-  sdkPlatform,
-  compilerHeap,
   compilerInvocation,
-  pathEnvironment,
-  cleanSdkEnvironment,
-  resolveHostPython,
-  requireCompilerInclude,
-  run,
-  runCapture,
-  copyTree,
   copySource,
-  rmrf,
+  copyTree,
+  darwinStdTargetArgs,
   ensureDir,
   main,
-  crossTuples,
+  parseCliArgs,
+  rmrf,
+  run,
+  runCapture,
   sha256File,
+  withDarwinWorkSdk,
 } from './common.mjs';
-import { stageWindowsMingwLib } from './build-compiler.mjs';
+import { compilerHeap, jobs, parallelCompilerBudget } from './lib/budget.mjs';
+import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
+import {
+  checkDarwinX64,
+  crossTuples,
+  darwinX64OnArm,
+  homebrewPrefix,
+  sdkPlatform,
+  winX64OnLinux,
+} from './lib/platforms.mjs';
+import { requireCompilerInclude } from './lib/sdk-install.mjs';
+import { stageWindowsMingwLib } from './compiler/windows.mjs';
 
 const SYSROOT_DIR = 'third_party/wasi-sysroot';
 
@@ -102,7 +100,7 @@ export function wasmStdInputs({ stdlibSource, boundscheckSource, clang, llvmAr }
 
 const wasmCompilerEnv = (sdk) => ({
   ...process.env,
-  ...compilerHeap(sdkPlatform()),
+  ...compilerHeap(),
   CANGJIE_HOME: sdk,
 });
 
@@ -1093,7 +1091,6 @@ async function buildStdPass(options, crossSdk) {
   )
     throw Error('unknown std stage or target');
   const { jobs: jobCount, cjHeapSize } = parallelCompilerBudget(
-    platform,
     jobs,
     process.env,
     undefined,

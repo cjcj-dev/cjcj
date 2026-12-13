@@ -7,13 +7,17 @@
  *   host-sdk), locate its refs (root for stage2, `.host/` for host SDKs),
  *   verify them (required or if-present) and optionally require that they
  *   match an already-unpacked native base.
+ * - prepareNativeSeed: overlay the selected native inputs and probe code generation.
  * - downloadOverlays: fetch cross-std-<target> artifacts from the planned runs
  *   and extract them under ../overlays/<target> for package --cross-dir.
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { extractArchive, loadPins, run } from '../common.mjs';
+import { copyTree, extractArchive, loadPins, rmrf, run } from '../common.mjs';
+import { cleanSdkEnvironment } from '../lib/environment.mjs';
+import { sdkPlatform } from '../lib/platforms.mjs';
 
 const REF_KEYS = ['llvm', 'runtime'];
 export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar']);
@@ -155,4 +159,33 @@ export function downloadOverlays({
     extract(path.join(dir, 'cross.tar'), path.join(overlays, target));
   }
   return plan;
+}
+
+// For native stage3-std the static AST library, schema, flatc and LLVM tools
+// must come from the current native base. Cross stages overlay their own tuple.
+export function prepareNativeSeed(sdk, native, host = sdkPlatform()) {
+  const ast = 'libcangjie-ast-support.a';
+  const relative = path.join('lib', host.tuple, ast);
+  copyTree(path.join(native, fs.existsSync(path.join(native, ast)) ? ast : relative), path.join(sdk, relative));
+  for (const rel of ['schema', 'include/flatbuffers', 'third_party/flatbuffers/bin', 'third_party/llvm']) {
+    const dest = path.join(sdk, rel);
+    fs.rmSync(dest, { recursive: true, force: true });
+    copyTree(path.join(native, rel), dest, { mode: fs.constants.COPYFILE_FICLONE });
+  }
+
+  // Exercise code generation without linking against the seed's older runtime.
+  const compiler = path.resolve(sdk, 'bin/cjc');
+  const env = cleanSdkEnvironment(path.resolve(sdk), host.key);
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'native-seed-'));
+  try {
+    run(compiler, ['--version'], { env, cwd });
+    fs.writeFileSync(path.join(cwd, 'probe.cj'), 'main() {}\n');
+    run(compiler, ['probe.cj', '--experimental', '--output-type=obj', '-O2', '-o', 'probe.o'], {
+      env, cwd, timeout: 120_000,
+    });
+    const object = fs.statSync(path.join(cwd, 'probe.o'), { throwIfNoEntry: false });
+    if (!object?.isFile() || !object.size) throw Error('seed compiler produced no object');
+  } finally {
+    rmrf(cwd);
+  }
 }

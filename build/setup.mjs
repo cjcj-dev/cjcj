@@ -3,30 +3,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {
+  appendGithubEnv,
+  appendGithubPath,
+  copyTree,
+  ensureDir,
+  extractArchive,
+  loadPins,
+  main,
+  parseCliArgs,
   run,
   runCapture,
-  loadPins,
-  parseCliArgs,
-  sdkPlatform,
-  darwinX64OnArm,
-  checkDarwinX64,
-  cleanSdkEnvironment,
-  downloadFile,
-  extractArchive,
-  extractSdkArchive,
   tar,
-  pathEnvironment,
-  gitFetchCommit,
-  ensureDir,
-  copyTree,
-  appendGithubPath,
-  appendGithubEnv,
-  jobs,
-  main,
-  resolveHostPython,
 } from './common.mjs';
+import { jobs } from './lib/budget.mjs';
+import { downloadFile, gitFetchCommit } from './lib/download.mjs';
+import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
+import { checkDarwinX64, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 
-const { toolchains: toolchains, hostSdk, crossSdks, repos } = loadPins();
+const { toolchains, hostSdk, crossSdks, repos } = loadPins();
 
 export function cjbindCacheRef(platform, pins = { toolchains, hostSdk }) {
   const { cjbind } = pins.toolchains;
@@ -250,12 +244,8 @@ async function setup(options) {
       ...members,
     ]);
   }
-  if (sub === 'unpack')
-    return options['sdk-root']
-      ? extractSdkArchive(options.archive, options.dir, options['sdk-root'])
-      : extractArchive(options.archive, options.dir);
+  if (sub === 'unpack') return extractArchive(options.archive, options.dir);
   if (sub === 'swap') {
-    appendGithubEnv('cjHeapSwap', process.env.cjHeapSwap || 'on');
     const file = '/mnt/cjcj-bootstrap.swap';
     if (runCapture('swapon', ['--noheadings', '--show=NAME']).trim().split(/\s+/).includes(file))
       return;

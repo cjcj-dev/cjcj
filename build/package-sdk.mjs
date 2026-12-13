@@ -4,22 +4,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { assertSdkComponents } from './extras/components.mjs';
 import {
-  repo,
+  copyTree,
+  ensureDir,
+  extractArchive,
   parseCliArgs,
-  sdkPlatform,
-  RELEASE_TARGETS,
-  crossTuples,
+  repo,
+  rmrf,
   run,
   runCapture,
-  extractSdkArchive,
   tar,
-  ensureDir,
-  copyTree,
-  rmrf,
-  installCjdb,
-  installEnvsetup,
-  verifyLinuxElfGlibcCeiling,
 } from './common.mjs';
+import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
+import { RELEASE_TARGETS, crossTuples, sdkPlatform } from './lib/platforms.mjs';
+import { installCjdb, installEnvsetup } from './lib/sdk-install.mjs';
 import {
   alignHleLayout,
   assertCleanSdkLayout,
@@ -192,7 +189,7 @@ async function pack() {
       const hidden = source + '.relocation-' + process.pid;
       fs.renameSync(source, hidden);
       try {
-        extractSdkArchive(archive, fresh, 'cangjie');
+        extractArchive(archive, fresh);
         if (stdxDir) extractZip(stdxArchive, stdxDir);
         // share/cjcj/cjo is a build handoff, not SDK content: compile the
         // compiler packages against the (hidden) host SDK's copy instead.

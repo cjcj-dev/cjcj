@@ -1,11 +1,5 @@
-/**
- * Reading and rewriting the `link-option` entries of cjpm.toml manifests.
- *
- * cjpm.toml declares linker flags per platform section ([target.<platform>.
- * bin-dependencies] / [package] ...). Stage builds need the effective list for
- * one platform and occasionally rewrite single values in place (rpath and
- * LLVM library selection) without reformatting the rest of the manifest.
- */
+// CJPM combines [package] link options with the selected [target.<triple>].
+import path from 'node:path';
 
 export const HOST_TRIPLES = Object.freeze({
   linux_x86_64: 'x86_64-unknown-linux-gnu',
@@ -38,7 +32,7 @@ export function linkOptionLines(text) {
   return rows;
 }
 
-export function effectiveSections(platform) {
+function effectiveSections(platform) {
   const triple = HOST_TRIPLES[platform];
   if (!triple) throw new Error('CJC_LINK_PLATFORM ' + platform);
   return ['package', 'target.' + triple];
@@ -54,12 +48,14 @@ export function effectiveLinkOptions(text, platform) {
 // Rewrite the effective link-option lines for platform; others stay verbatim.
 export function rewriteEffectiveLinkOptions(text, platform, rewrite) {
   const wanted = effectiveSections(platform);
+  return rewriteRows(text, linkOptionLines(text).filter((row) => wanted.includes(row.section)), rewrite);
+}
+
+function rewriteRows(text, rows, update) {
   let result = '';
   let last = 0;
-  for (const row of linkOptionLines(text)) {
-    if (!wanted.includes(row.section)) continue;
-    result +=
-      text.slice(last, row.start) + row.prefix + JSON.stringify(rewrite(row.value, row.section));
+  for (const row of rows) {
+    result += text.slice(last, row.start) + row.prefix + JSON.stringify(update(row.value));
     last = row.end;
   }
   return result + text.slice(last);
@@ -82,9 +78,7 @@ export function stripLinuxRpathTokens(tokens) {
 }
 
 export function rewriteSinglePlatformLinkOption(text, platform, update) {
-  const triple = HOST_TRIPLES[platform];
-  if (!triple) throw Error('CJC_LINK_PLATFORM ' + platform);
-  const targetSection = 'target.' + triple;
+  const [, targetSection] = effectiveSections(platform);
   const rows = linkOptionLines(text);
   const hasSection = (name) => rows.some((row) => row.section === name);
   const section = [targetSection, 'package'].find(hasSection) ?? null;
@@ -94,12 +88,38 @@ export function rewriteSinglePlatformLinkOption(text, platform, update) {
       `[${targetSection}]\n  link-option = ${JSON.stringify(update(''))}\n`
     );
   }
-  let result = '';
-  let last = 0;
-  for (const row of rows) {
-    if (row.section !== section) continue;
-    result += text.slice(last, row.start) + row.prefix + JSON.stringify(update(row.value));
-    last = row.end;
+  return rewriteRows(text, rows.filter((row) => row.section === section), update);
+}
+
+// Stage0 runs the official SDK but links the checkout's native LLVM.
+export function stage0LinkOptions(text, platform, link, nativeDirectory, supportsConfigV1) {
+  if (!path.isAbsolute(nativeDirectory) || /\s/.test(nativeDirectory))
+    throw Error('invalid stage0 LLVM directory: ' + nativeDirectory);
+  const hostDirectory = '${CANGJIE_HOME}/third_party/llvm/' + platform.llvmDirectory;
+  const hostLibrary = hostDirectory + '/' + platform.llvmLibrary;
+  const flags = effectiveLinkOptions(text, platform.platform);
+  if (flags.filter((token) => token === hostLibrary).length !== 1)
+    throw Error('expected one stage0 LLVM link input');
+  const rewritten = rewriteEffectiveLinkOptions(text, platform.platform, (value) =>
+    value.split(/\s+/)
+      .filter((token) => supportsConfigV1 || token !== '--wrap=CJ_MRT_CjRuntimeInitWithConfigV1')
+      .map((token) => {
+        if (token === hostLibrary) return link;
+        return token === hostDirectory ? nativeDirectory : token;
+      })
+      .join(' '),
+  );
+  const effective = effectiveLinkOptions(rewritten, platform.platform);
+  if (effective.some((token) => token.includes('${CANGJIE_HOME}/third_party/llvm')))
+    throw Error('unexpected stage0 host LLVM reference');
+  if (platform.os === 'darwin') {
+    const expected = [
+      'runtime_shim/cjselfhost_llvmshim.o', 'runtime_shim/cjc_llvm_backend.o',
+      'runtime_shim/libcjselfhost_support.a', 'runtime_shim/cjc_mimalloc.o',
+      '-headerpad_max_install_names', '-export_dynamic', link, '-lc++', '-rpath', nativeDirectory,
+    ];
+    if (effective.sort().join('\n') !== expected.sort().join('\n'))
+      throw Error('unexpected Darwin stage0 link options: ' + effective.join(' '));
   }
-  return result + text.slice(last);
+  return rewritten;
 }

@@ -10,7 +10,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { RELEASE_TARGETS, ensureDir, rmrf, run, sha256File, tar } from '../common.mjs';
+import { ensureDir, rmrf, run, sha256File, tar } from '../common.mjs';
+import { RELEASE_TARGETS } from '../lib/platforms.mjs';
 
 const toPosix = (rel) => rel.split(path.sep).join('/');
 

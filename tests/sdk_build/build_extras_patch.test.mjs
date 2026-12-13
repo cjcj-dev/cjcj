@@ -4,8 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {installToolLibraries,patchCjlintSdkAnalysisRoot,patchHleDtsparserPaths,patchCjpmReleaseOpt,patchWindowsFrontendCxxLibraries,sdkProvidedSharedLibs} from '../../build/build-extras.mjs';
-import {loadPins,repo,sdkPlatform} from '../../build/common.mjs';
+import {
+  patchCjlintSdkAnalysisRoot, patchHleDtsparserPaths, patchCjpmReleaseOpt, patchWindowsFrontendCxxLibraries,
+} from '../../build/extras/source-patches.mjs';
+import { installToolLibraries, sdkProvidedSharedLibs } from '../../build/lib/sdk-install.mjs';
+import { loadPins, repo } from '../../build/common.mjs';
+import { sdkPlatform } from '../../build/lib/platforms.mjs';
 
 function fixture(t){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cjcj-extras-patch-'));

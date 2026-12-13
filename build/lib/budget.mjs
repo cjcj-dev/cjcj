@@ -5,20 +5,14 @@
  */
 
 import os from 'node:os';
-import { jobs } from './cli.mjs';
 
+export const jobs = String(os.availableParallelism());
 const MiB = 1024 ** 2;
-
 const GiB = 1024 * MiB;
 
 const explicitHeap = (env) => env.cjHeapSize?.trim() || env.CJCJ_HEAP_SIZE?.trim();
 
-export function compilerHeap(
-  native,
-  env = process.env,
-  totalMemory = os.totalmem(),
-  bootstrap = false,
-) {
+export function compilerHeap(env = process.env, totalMemory = os.totalmem(), bootstrap = false) {
   const explicit = explicitHeap(env);
   // The bootstrap runtime falls back to 256 MB if the requested heap exceeds RAM.
   const large = !bootstrap && totalMemory > 20 * GiB;
@@ -27,21 +21,17 @@ export function compilerHeap(
   if (bootstrap) ratio = 0.94;
   else if (large) ratio = 0.8;
   const mb = Math.max(4, Math.min(large ? 49152 : 15360, Math.floor((totalMemory * ratio) / MiB)));
-  return {
-    cjHeapSize: explicit || `${mb}MB`,
-    ...(native.os === 'linux' ? { cjHeapSwap: (env.cjHeapSwap || '').trim() || 'on' } : {}),
-  };
+  return { cjHeapSize: explicit || `${mb}MB` };
 }
 
 // requestedJobs is the CPU limit; explicitJobs is a caller's --jobs override.
 export function parallelCompilerBudget(
-  native,
   requestedJobs,
   env = process.env,
   totalMemory = os.totalmem(),
   explicitJobs,
 ) {
-  const { cjHeapSize } = compilerHeap(native, env, totalMemory);
+  const { cjHeapSize } = compilerHeap(env, totalMemory);
   if (explicitJobs !== undefined || explicitHeap(env))
     return { jobs: String(explicitJobs ?? requestedJobs), cjHeapSize };
   const budget = Math.floor((totalMemory * 0.75) / MiB);
@@ -63,12 +53,8 @@ export function compilerStageBudget(
   totalMemory = os.totalmem(),
   cpus = jobs,
 ) {
-  const { cjHeapSize } = compilerHeap(
-    native,
-    env,
-    totalMemory,
-    stage === 'stage0' || stage === 'stage2',
-  );
+  const bootstrap = stage === 'stage0' || stage === 'stage2';
+  const { cjHeapSize } = compilerHeap(env, totalMemory, bootstrap);
   if (stage !== 'stage2' && stage !== 'stage3')
     return { jobs: String(explicitJobs ?? cpus), cjHeapSize };
   // A caller-specified heap can use arbitrary runtime units. Only an explicit

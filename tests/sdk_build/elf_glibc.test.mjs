@@ -3,13 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { runCapture } from '../../build/common.mjs';
 import {
   compareDottedVersion,
   isExecutableOrSharedElf,
   parseVersionNeeds,
-  runCapture,
   verifyLinuxElfGlibcCeiling,
-} from '../../build/common.mjs';
+} from '../../build/lib/elf-glibc.mjs';
 import { elfHeader, versionNeeds as needs } from './fixtures/elf.mjs';
 
 const hostTuple = 'linux_x86_64_cjnative';

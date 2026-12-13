@@ -11,13 +11,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import {
-  cleanSdkEnvironment,
-  compilerHeap,
-  pathEnvironment,
-  run,
-  sdkPlatform,
-} from '../common.mjs';
+import { run } from '../common.mjs';
+import { compilerHeap } from '../lib/budget.mjs';
+import { cleanSdkEnvironment, pathEnvironment } from '../lib/environment.mjs';
+import { sdkPlatform } from '../lib/platforms.mjs';
 
 const execute = promisify(execFile);
 
@@ -721,7 +718,7 @@ public class Base {
   const runtime = path.join(sdk, 'runtime/lib/linux_x86_64_cjnative');
   const cp = '.' + path.delimiter + path.join(sdk, 'lib/library-loader.jar');
   const env = {
-    ...compilerHeap(sdkPlatform('linux-x64')),
+    ...compilerHeap(),
     CANGJIE_HOME: sdk,
     JAVA_HOME: home,
     LD_LIBRARY_PATH: [cwd, runtime, path.join(sdk, 'lib/linux_x86_64_cjnative')].join(

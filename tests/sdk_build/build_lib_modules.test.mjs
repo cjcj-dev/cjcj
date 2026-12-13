@@ -1,4 +1,3 @@
-// Structural tests for the build/lib/ modules behind the build/common.mjs facade.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,63 +7,8 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import * as common from '../../build/common.mjs';
 
 const buildDir = path.join(common.repo, 'build');
-const libDir = path.join(buildDir, 'lib');
-const libFiles = fs.readdirSync(libDir).filter((name) => name.endsWith('.mjs')).sort();
-const importSpecifiers = (source) =>
-  [...source.matchAll(/^\s*(?:import|export)\b[^'"]*?\bfrom\s+'([^']+)'/gm)].map((match) => match[1]);
 
-test('common.mjs re-exports every build/lib export unchanged', async () => {
-  const facadeNames = new Set(Object.keys(common));
-  const seen = new Map();
-  for (const file of libFiles) {
-    const module = await import(pathToFileURL(path.join(libDir, file)).href);
-    for (const [name, value] of Object.entries(module)) {
-      assert.ok(!seen.has(name), `${name} is exported by both ${seen.get(name)} and ${file}`);
-      seen.set(name, file);
-      assert.ok(facadeNames.has(name), `common.mjs does not re-export ${name} from lib/${file}`);
-      assert.equal(common[name], value, `common.${name} is not the lib/${file} binding`);
-    }
-  }
-  assert.deepEqual([...facadeNames].sort(), [...seen.keys()].sort());
-});
-
-test('build/lib modules only import node builtins and sibling lib modules', () => {
-  for (const file of libFiles) {
-    const source = fs.readFileSync(path.join(libDir, file), 'utf8');
-    for (const specifier of importSpecifiers(source)) {
-      const sibling = /^\.\/[a-z-]+\.mjs$/.test(specifier) && libFiles.includes(specifier.slice(2));
-      assert.ok(specifier.startsWith('node:') || sibling, `lib/${file} imports ${specifier}`);
-    }
-  }
-});
-
-test('entrypoint helper modules import only node builtins, common.mjs and siblings', () => {
-  for (const dir of ['ci', 'compiler', 'extras', 'sdk-checks']) {
-    const files = fs.readdirSync(path.join(buildDir, dir)).filter((name) => name.endsWith('.mjs'));
-    assert.ok(files.length > 0, `build/${dir} is empty`);
-    for (const file of files) {
-      const source = fs.readFileSync(path.join(buildDir, dir, file), 'utf8');
-      for (const specifier of importSpecifiers(source)) {
-        const sibling = /^\.\/[a-z0-9-]+\.mjs$/.test(specifier) && files.includes(specifier.slice(2));
-        assert.ok(
-          specifier.startsWith('node:') || specifier === '../common.mjs' || sibling,
-          `build/${dir}/${file} imports ${specifier}`,
-        );
-      }
-    }
-  }
-});
-
-test('build entrypoints import shared helpers through common.mjs, not build/lib', () => {
-  for (const file of fs.readdirSync(buildDir).filter((name) => name.endsWith('.mjs'))) {
-    if (file === 'common.mjs') continue;
-    const source = fs.readFileSync(path.join(buildDir, file), 'utf8');
-    for (const specifier of importSpecifiers(source))
-      assert.ok(!specifier.startsWith('./lib/'), `${file} bypasses common.mjs: ${specifier}`);
-  }
-});
-
-test('repo and loadPins resolve from the build/lib depth', () => {
+test('repo and loadPins resolve the checkout and build/pins.json', () => {
   assert.ok(fs.existsSync(path.join(common.repo, 'build', 'pins.json')));
   assert.ok(fs.existsSync(path.join(common.repo, '.github', 'workflows', 'ci.yml')));
   const pins = JSON.parse(fs.readFileSync(path.join(buildDir, 'pins.json'), 'utf8'));

@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { installEnvsetup, patchEnvsetupContent, sdkPlatform } from '../../build/common.mjs';
+import { sdkPlatform } from '../../build/lib/platforms.mjs';
+import { installEnvsetup, patchEnvsetupContent } from '../../build/lib/sdk-install.mjs';
 import { scrubEnvsetupStdx } from '../../build/package/layout.mjs';
 
 function install(t, platform) {

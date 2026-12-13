@@ -2,23 +2,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  parseCliArgs,
-  sdkPlatform,
-  darwinX64OnArm,
-  checkDarwinX64,
   compilerInvocation,
-  crossTuples,
-  nativeBuildEnvironment,
-  loadPins,
-  jobs,
   copySource,
   copyTree,
   ensureDir,
+  loadPins,
+  parseCliArgs,
   run,
   runCapture,
-  resolveHostPython,
-  verifyLinuxElfGlibcCeiling,
 } from './common.mjs';
+import { jobs } from './lib/budget.mjs';
+import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
+import { nativeBuildEnvironment, resolveHostPython } from './lib/environment.mjs';
+import { checkDarwinX64, crossTuples, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 
 const options = parseCliArgs();
 const platform = sdkPlatform(options.platform);

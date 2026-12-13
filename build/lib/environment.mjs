@@ -163,7 +163,7 @@ export function cleanSdkEnvironment(sdk, platform, base = process.env, runtimeRo
       .join(delimiter);
   }
   appendMacBinutils(clean, native);
-  return sdkEnvironment(sdk, platform, { ...clean, ...compilerHeap(native, base) }, runtimeRoot);
+  return sdkEnvironment(sdk, platform, { ...clean, ...compilerHeap(base) }, runtimeRoot);
 }
 
 export async function resolveHostPython(sdk, env = process.env) {

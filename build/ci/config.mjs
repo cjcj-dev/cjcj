@@ -8,7 +8,7 @@
  * defaults/options in .github/workflows/*.yml in sync with this module.
  */
 
-import { PLATFORMS } from '../common.mjs';
+import { PLATFORMS } from '../lib/platforms.mjs';
 
 /** Every host SDK the project ships, in release order. */
 export const ALL_PLATFORMS = Object.freeze([

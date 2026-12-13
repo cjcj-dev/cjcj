@@ -7,15 +7,9 @@
 import sync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {
-  compilerInvocation,
-  copyTree,
-  ensureDir,
-  rmrf,
-  run,
-  sdkPlatform,
-  shimCompileEnvironment,
-} from '../common.mjs';
+import { compilerInvocation, copyTree, ensureDir, rmrf, run } from '../common.mjs';
+import { shimCompileEnvironment } from '../lib/environment.mjs';
+import { sdkPlatform } from '../lib/platforms.mjs';
 import {
   HOST_TRIPLES,
   effectiveLinkOptions,

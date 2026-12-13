@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { RELEASE_TARGETS, repo, sdkPlatform } from '../../build/common.mjs';
+import { repo } from '../../build/common.mjs';
+import { RELEASE_TARGETS, sdkPlatform } from '../../build/lib/platforms.mjs';
 import { installEnvsetup } from '../../build/lib/sdk-install.mjs';
 import { assertSdkComponents } from '../../build/extras/components.mjs';
 import {

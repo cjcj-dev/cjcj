@@ -9,8 +9,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ensureDir, rmrf, sha256File } from './files.mjs';
-import { run } from './process.mjs';
+import { ensureDir, rmrf, run, sha256File } from '../common.mjs';
 
 const retryableDownloadStatuses = new Set([408, 429, 500, 502, 503, 504]);
 

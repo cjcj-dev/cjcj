@@ -8,8 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cjbindCacheRef } from '../../build/setup.mjs';
-import { repo } from '../../build/common.mjs';
-import { versionNeeds } from './fixtures/elf.mjs';
+import { formatOutputs, loadPins, repo } from '../../build/common.mjs';
 import {
   ALL_PLATFORMS,
   CI_HOSTS,
@@ -26,7 +25,6 @@ import {
   RESUME_KEYS,
 } from '../../build/ci/config.mjs';
 import {
-  formatOutputs,
   isPlatformSubset,
   parsePlatforms,
   parseReleaseMode,
@@ -36,11 +34,11 @@ import {
   planPrepare,
 } from '../../build/ci/plans.mjs';
 import { canonicalJson, isOverrideRun, resolveCiAttestation, resolvePrepareRun, resolvePreparePlan, resolveSeedRun } from '../../build/ci/runs.mjs';
-import { overlayPlan, readRefs, sdkRefDir, unpackBase, unpackSdk, verifyNativeBaseRefs } from '../../build/ci/artifacts.mjs';
-import { parseChecks, smokePrograms, smokeSdk } from '../../build/ci/smoke.mjs';
-import { checkPins, pinOutputs, readPins } from '../../build/ci/pins.mjs';
-import { resolveSccachePath, sccacheReport, summarizeSccacheStats } from '../../build/ci/sccache.mjs';
-import { SUBCOMMANDS, parseBool } from '../../build/ci.mjs';
+import { overlayPlan, prepareNativeSeed, readRefs, sdkRefDir, unpackBase, unpackSdk, verifyNativeBaseRefs } from '../../build/ci/artifacts.mjs';
+import {
+  SUBCOMMANDS, checkPins, parseBool, parseChecks, pinOutputs, resolveSccachePath,
+  sccacheReport, smokePrograms, smokeSdk, summarizeSccacheStats,
+} from '../../build/ci.mjs';
 import { computeReleasePlan, formatGithubOutputs, resolveReleasePlan } from '../../build/release-plan.mjs';
 
 const SHA_A = 'a'.repeat(40);
@@ -190,7 +188,7 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
 });
 
 test('pins helpers export tool versions and validate the pins schema', () => {
-  const pins = readPins();
+  const pins = loadPins();
   assert.deepEqual(pinOutputs(pins), { node: pins.toolchains.node, sccache: pins.toolchains.sccache });
   assert.deepEqual(checkPins(pins, ALL_PLATFORMS), []);
   const broken = structuredClone(pins);
@@ -757,7 +755,7 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
 
     result = cli(['pins', '--github-output', output]);
     assert.equal(result.status, 0, result.stderr);
-    const tools = readPins().toolchains;
+    const tools = loadPins().toolchains;
     assert.match(result.stdout, new RegExp(`^node=${tools.node}\nsccache=${tools.sccache}\n$`));
 
     result = cli(['check-pins']);
@@ -896,7 +894,7 @@ test('local actions run only after checkout and cache paths stay inside the work
   }
 });
 
-function seedFixture(workflow, names, { info = {}, newer = [], pins = JSON.stringify(readPins()) } = {}) {
+function seedFixture(workflow, names, { info = {}, newer = [], pins = JSON.stringify(loadPins()) } = {}) {
   const run = {
     id: 90, head_sha: SHA_A, head_branch: 'master', head_repository: { full_name: OWNER },
     display_title: workflow, path: `.github/workflows/${workflow}.yml`,
@@ -950,7 +948,7 @@ test('Prepare caches exact native and seed-built std directories', () => {
     assert.equal(cache.with.path, dir + '-cache');
     assert.equal(cache.with['restore-keys'], undefined);
     assert.ok(cache.with.key.startsWith(dir + '-v2-'));
-    for (const input of [...inputs, 'hashFiles(', 'build/pins.json']) assert.ok(cache.with.key.includes(input), input);
+    for (const input of [...inputs, 'hashFiles(', 'build/pins.json', 'build/common.mjs', 'build/lib/**']) assert.ok(cache.with.key.includes(input), input);
   }
   assert.equal(sdk.find(s => s.id === 'std_cache').if, "needs.plan.outputs.bootstrap_mode == 'seed'");
   assert.equal(native.find(s => s.id === 'llvm_cache').if, "needs.plan.outputs.runtime_ref == ''");
@@ -1174,35 +1172,7 @@ test('Release validates seed selectors and refuses to emit unresolved seed plans
   assert.equal(gh.calls.filter(args => args.some(arg => arg.includes('release.yml'))).length, 1);
 });
 
-test('seed loader checks all three ABI ceilings on cjc and optional host runtime libraries', async t => {
-  const { seedNeedsPrivateLoader } = await import('../../build/ci/seed.mjs');
-  const sdk = tmp('loader-');
-  t.after(() => fs.rmSync(sdk, { recursive: true, force: true }));
-  const runtime = path.join(sdk, 'runtime/lib/linux_x86_64_cjnative');
-  fs.mkdirSync(runtime, { recursive: true });
-  const check = readelf => seedNeedsPrivateLoader(sdk, 'linux_x86_64_cjnative', readelf);
-  const baseline = versionNeeds('GLIBC_2.35', 'GLIBCXX_3.4.30', 'CXXABI_1.3.13');
-  assert.equal(check(file => {
-    assert.equal(file, path.join(sdk, 'bin/cjc'));
-    return baseline;
-  }), false);
-  for (const name of ['libcangjie-runtime.so', 'libboundscheck.so'])
-    fs.writeFileSync(path.join(runtime, name), '');
-  for (const name of ['cjc', 'libcangjie-runtime.so', 'libboundscheck.so']) {
-    for (const need of ['GLIBC_2.36', 'GLIBCXX_3.4.31', 'CXXABI_1.3.14'])
-      assert.equal(check(file => path.basename(file) === name ? versionNeeds(need) : baseline), true, name + need);
-  }
-  assert.equal(check(() => baseline), false);
-});
-
-test('native seed uses the selected AST, schema and tools and isolates newer Linux loaders', async t => {
-  const { needsPrivateLoader, prepareNativeSeed } = await import('../../build/ci/seed.mjs');
-  const versions = "Version needs section '.gnu.version_r' contains 1 entry:\n" +
-    '  0x0000: Version: 1  File: libc.so.6  Cnt: 1\n' +
-    '  0x0010: Name: GLIBC_2.38  Flags: none  Version: 3\n';
-  assert.equal(needsPrivateLoader(versions, '2.35'), true);
-  assert.equal(needsPrivateLoader(versions, '2.39'), false);
-  assert.equal(needsPrivateLoader(versions.replace('2.38', '2.35'), '2.35'), false);
+test('native seed uses the selected AST, schema and tools and verifies object generation', t => {
   const root = tmp('native-seed-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const sdk = path.join(root, 'seed');
@@ -1228,8 +1198,8 @@ echo object > "$6"
   for (const file of files) put(path.join(native, file), 'current');
   put(path.join(native, 'libcangjie-ast-support.a'), 'current');
   put(path.join(sdk, 'third_party/llvm/bin/obsolete'), 'seed');
-  const host = { os: 'darwin', tuple: 'tuple', key: 'linux-x64' };
-  await prepareNativeSeed(sdk, native, host);
+  const host = { tuple: 'tuple', key: 'linux-x64' };
+  prepareNativeSeed(sdk, native, host);
   const probeDir = () => fs.readFileSync(path.join(sdk, 'probe-dir'), 'utf8').trim();
   assert.equal(fs.existsSync(probeDir()), false);
   for (const file of [...files, 'lib/tuple/libcangjie-ast-support.a'])
@@ -1241,13 +1211,13 @@ echo object > "$6"
 pwd > "$CANGJIE_HOME/probe-dir"
 exit ${code}
 `);
-    await assert.rejects(prepareNativeSeed(sdk, native, host), error);
+    assert.throws(() => prepareNativeSeed(sdk, native, host), error);
     assert.equal(fs.existsSync(probeDir()), false);
   }
 });
 
 test('source-built Intel cjbind cache depends on both the source and host SDK pins', () => {
-  const pins = readPins();
+  const pins = loadPins();
   const intel = cjbindCacheRef('darwin-x64', pins);
   const arm = cjbindCacheRef('darwin-arm64', pins);
   assert.ok(intel.includes(pins.toolchains.cjbind['darwin-x64-source'].sha));
