@@ -1,57 +1,71 @@
 package cjcj::utils
 
 import std.collection.*
-@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
 import std.convert.*
 import std.env.{atExit, getVariable}
 import std.sync.*
 
-// GNU make jobserver protocol constants. The protocol carries one opaque byte per
-// available execution slot; cjc never interprets the byte and returns it unchanged.
+// GNU make grants one implicit slot. Each extra slot costs one opaque POSIX
+// byte (returned unchanged) or one count on a Windows named semaphore.
 private let JOBSERVER_DISABLED_LEASE: Int64 = 0
 private let JOBSERVER_IMPLICIT_LEASE: Int64 = 1
-private let JOBSERVER_PIPE_LEASE: Int64 = 2
+private let JOBSERVER_TOKEN_LEASE: Int64 = 2
 private let JOBSERVER_LOCAL_LEASE: Int64 = 3
 
-@When[os == "Linux" && env != "ohos" && env != "android"]
+@When[os == "Windows"]
+private let SEMAPHORE_ACCESS: UInt32 = 0x00100002u32 // SYNCHRONIZE | SEMAPHORE_MODIFY_STATE
+@When[os == "Windows"]
+private let WAIT_OBJECT_0: UInt32 = 0u32
+
+@When[os == "Windows"]
+foreign {
+    func OpenSemaphoreA(access: UInt32, inheritHandle: Int32, name: CString): CPointer<Unit>
+    func WaitForSingleObject(handle: CPointer<Unit>, milliseconds: UInt32): UInt32
+    func ReleaseSemaphore(handle: CPointer<Unit>, count: Int32, previousCount: CPointer<Int32>): Int32
+    func CloseHandle(handle: CPointer<Unit>): Int32
+}
+
+@When[os == "Linux"]
 private let JOBSERVER_OPEN_NONBLOCK: Int32 = 0x800
-@When[os == "Linux" && env != "ohos" && env != "android"]
+@When[os == "Linux"]
 private let JOBSERVER_OPEN_CLOEXEC: Int32 = 0x80000
-@When[os == "Linux" && env != "ohos" && env != "android"]
+@When[os == "Linux"]
 private let JOBSERVER_EAGAIN: Int32 = 11
-@When[(os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+@When[os == "macOS" || os == "iOS"]
 private let JOBSERVER_OPEN_NONBLOCK: Int32 = 0x4
-@When[(os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+@When[os == "macOS" || os == "iOS"]
 private let JOBSERVER_OPEN_CLOEXEC: Int32 = 0x1000000
-@When[(os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+@When[os == "macOS" || os == "iOS"]
 private let JOBSERVER_EAGAIN: Int32 = 35
 
-@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+@When[os != "Windows"]
 foreign {
     func write(fd: Int32, buffer: CPointer<UInt8>, count: UIntNative): IntNative
-    func fstat(fd: Int32, info: CPointer<Stat>): Int32
     func fcntl(fd: Int32, command: Int32, ...): Int32
 }
 
-// On Intel macOS the plain fstat symbol uses the old 32-bit inode layout.
-@When[os == "macOS" && arch == "x86_64" && env != "ohos" && env != "android"]
+@When[os == "Linux" || ((os == "macOS" || os == "iOS") && arch != "x86_64")]
+foreign func fstat(fd: Int32, info: CPointer<Stat>): Int32
+
+// On Intel Darwin the plain fstat symbol uses the old 32-bit inode layout.
+@When[(os == "macOS" || os == "iOS") && arch == "x86_64"]
 foreign func fstat64(fd: Int32, info: CPointer<Stat>): Int32
 
-@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+@When[os != "Windows"]
 private func IsJobserverFifo(fd: Int32): Bool {
     var valid = false
     try (info = LibC.malloc<Stat>().asResource()) {
         if (info.value.isNull()) { return false }
-        @When[os == "macOS" && arch == "x86_64"]
+        @When[(os == "macOS" || os == "iOS") && arch == "x86_64"]
         let status = unsafe { fstat64(fd, info.value) }
-        @When[os != "macOS" || arch != "x86_64"]
+        @When[os == "Linux" || ((os == "macOS" || os == "iOS") && arch != "x86_64")]
         let status = unsafe { fstat(fd, info.value) }
         valid = status == 0 && S_ISFIFO(UInt32(unsafe { info.value.read().st_mode }))
     }
     return valid
 }
 
-@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+@When[os != "Windows"]
 private func IsJobserverPipe(reader: Int32, writer: Int32): Bool {
     if (reader < 0 || writer < 0 || !IsJobserverFifo(reader) || !IsJobserverFifo(writer)) {
         return false
@@ -68,7 +82,7 @@ private func IsJobserverPipe(reader: Int32, writer: Int32): Bool {
         (readAccess == 0 || readAccess == 2) && (writeAccess == 1 || writeAccess == 2)
 }
 
-@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+@When[os != "Windows"]
 private func RetryJobserverIO(error: Int32): Bool {
     if (error == JOBSERVER_EAGAIN) {
         sleep(200 * Duration.microsecond)
@@ -77,7 +91,7 @@ private func RetryJobserverIO(error: Int32): Bool {
     return error == 4 // EINTR
 }
 
-@When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+@When[os != "Windows"]
 private func OpenJobserverFifo(path: CString): Int32 {
     let readWrite: Int32 = 2
     for (_ in 0..32) {
@@ -89,7 +103,27 @@ private func OpenJobserverFifo(path: CString): Int32 {
     return -1
 }
 
-private func FindJobserverAuth(flags: String): Option<String> {
+func IsJobserverAuthDisabled(auth: String): Bool {
+    return auth.startsWith("-") || (!auth.startsWith("fifo:") && auth.contains(",-"))
+}
+
+@When[os == "Windows" || test]
+func ParseWindowsSemaphoreAuth(auth: String): Option<String> {
+    if (auth.isEmpty() || IsJobserverAuthDisabled(auth) || auth.startsWith("fifo:") ||
+        auth.contains("\0") || auth.contains(" ") || auth.contains("\t")) {
+        return None
+    }
+    // Commas are legal in a name, but a descriptor pair belongs to a POSIX jobserver.
+    if (let Some(comma) <- auth.indexOf(",")) {
+        if (Int32.tryParse(auth[..comma], radix: 10).isSome() &&
+            Int32.tryParse(auth[comma + 1..], radix: 10).isSome()) {
+            return None
+        }
+    }
+    return Some(auth)
+}
+
+func FindJobserverAuth(flags: String): Option<String> {
     let authPrefix = "--jobserver-auth="
     let fdsPrefix = "--jobserver-fds="
     var auth: ?String = None
@@ -144,8 +178,13 @@ public class ConcurrencyBudget {
     private var initialized: Bool = false
     private var enabled: Bool = false
     private var jobserverReady: Bool = false
+    @When[os == "Windows"]
+    private var semaphore = CPointer<Unit>()
+    @When[os != "Windows"]
     private var ownsDescriptors: Bool = false
+    @When[os != "Windows"]
     private var readFd: Int32 = -1
+    @When[os != "Windows"]
     private var writeFd: Int32 = -1
     private var implicitHeld: Bool = false
     private var localLimit: Int64 = 1
@@ -209,10 +248,10 @@ public class ConcurrencyBudget {
                     RecordAcquire()
                     return Some(ConcurrencyLease(this, JOBSERVER_IMPLICIT_LEASE))
                 }
-                if (let Some(token) <- TryReadToken()) {
+                if (let Some(token) <- TryAcquireToken()) {
                     heldTokens.add(token)
                     RecordAcquire()
-                    return Some(ConcurrencyLease(this, JOBSERVER_PIPE_LEASE, token: token))
+                    return Some(ConcurrencyLease(this, JOBSERVER_TOKEN_LEASE, token: token))
                 }
                 return None
             }
@@ -275,7 +314,7 @@ public class ConcurrencyBudget {
         synchronized(mutex) {
             if (kind == JOBSERVER_IMPLICIT_LEASE) {
                 implicitHeld = false
-            } else if (kind == JOBSERVER_PIPE_LEASE && WriteToken(token)) {
+            } else if (kind == JOBSERVER_TOKEN_LEASE && ReturnToken(token)) {
                 // Keep failed returns in heldTokens for a final retry at exit.
                 var index: Int64 = 0
                 while (index < heldTokens.size) {
@@ -317,12 +356,24 @@ public class ConcurrencyBudget {
                 return
             }
             if (let Some(auth) <- GetJobserverAuthFromEnvironment()) {
-                if (auth.startsWith("-") || (!auth.startsWith("fifo:") && auth.contains(",-"))) {
+                if (IsJobserverAuthDisabled(auth)) {
                     return
                 }
-                jobserverReady = InitializeJobserver(auth)
-                if (!jobserverReady && auth.startsWith("fifo:") && setting != "1") {
-                    eprintln("warning: unusable inherited GNU jobserver FIFO; using -j fallback")
+                @When[os == "Windows"]
+                let nativeAuth = ParseWindowsSemaphoreAuth(auth)
+                @When[os != "Windows"]
+                let nativeAuth = Some(auth)
+                if (let Some(value) <- nativeAuth) {
+                    jobserverReady = InitializeJobserver(value)
+                    @When[os == "Windows"]
+                    let resource = "semaphore"
+                    @When[os != "Windows"]
+                    let resource = if (value.startsWith("fifo:") && setting != "1") { "FIFO" } else { "" }
+                    if (!jobserverReady && !resource.isEmpty()) {
+                        enabled = setting == "1"
+                        eprintln("warning: unusable inherited GNU jobserver ${resource}; using -j fallback")
+                        return
+                    }
                 }
             }
             enabled = jobserverReady || setting == "1"
@@ -332,7 +383,7 @@ public class ConcurrencyBudget {
         }
     }
 
-    @When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+    @When[os != "Windows"]
     private func InitializeJobserver(auth: String): Bool {
         if (auth.startsWith("fifo:")) {
             let path = auth[5..]
@@ -370,13 +421,17 @@ public class ConcurrencyBudget {
         return false
     }
 
-    @When[os == "Windows" || env == "ohos" || env == "android"]
-    private func InitializeJobserver(_: String): Bool {
-        return false
+    @When[os == "Windows"]
+    private func InitializeJobserver(name: String): Bool {
+        try (cName = unsafe { LibC.mallocCString(name) }.asResource()) {
+            if (cName.value.isNull()) { return false }
+            semaphore = unsafe { OpenSemaphoreA(SEMAPHORE_ACCESS, 0, cName.value) }
+        }
+        return !semaphore.isNull()
     }
 
-    @When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
-    private func TryReadToken(): Option<UInt8> {
+    @When[os != "Windows"]
+    private func TryAcquireToken(): Option<UInt8> {
         // Both named FIFOs and inherited readers are nonblocking.
         try (token = LibC.malloc<UInt8>().asResource()) {
             if (!token.value.isNull() && unsafe { read(readFd, token.value, UIntNative(1)) } == 1) {
@@ -386,13 +441,17 @@ public class ConcurrencyBudget {
         return None
     }
 
-    @When[os == "Windows" || env == "ohos" || env == "android"]
-    private func TryReadToken(): Option<UInt8> {
+    @When[os == "Windows"]
+    private func TryAcquireToken(): Option<UInt8> {
+        // The mutex protects the lease list, so never wait for another worker here.
+        if (unsafe { WaitForSingleObject(semaphore, 0u32) } == WAIT_OBJECT_0) {
+            return Some(0u8)
+        }
         return None
     }
 
-    @When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
-    private func WriteToken(tokenValue: UInt8): Bool {
+    @When[os != "Windows"]
+    private func ReturnToken(tokenValue: UInt8): Bool {
         try (token = LibC.malloc<UInt8>().asResource()) {
             if (token.value.isNull()) {
                 eprintln("warning: cannot allocate GNU jobserver token buffer")
@@ -413,8 +472,10 @@ public class ConcurrencyBudget {
         return false
     }
 
-    @When[os == "Windows" || env == "ohos" || env == "android"]
-    private func WriteToken(_: UInt8): Bool { false }
+    @When[os == "Windows"]
+    private func ReturnToken(_: UInt8): Bool {
+        return unsafe { ReleaseSemaphore(semaphore, 1, CPointer<Int32>()) } != 0
+    }
 
     private func ReleaseAllAtExit(): Unit {
         synchronized(mutex) {
@@ -424,7 +485,7 @@ public class ConcurrencyBudget {
                     "active=${activeCount} peak=${peakActiveCount} held_tokens=${heldTokens.size}")
             }
             for (token in heldTokens) {
-                let _ = WriteToken(token)
+                let _ = ReturnToken(token)
             }
             heldTokens.clear()
             implicitHeld = false
@@ -433,7 +494,7 @@ public class ConcurrencyBudget {
         }
     }
 
-    @When[(os == "Linux" || os == "macOS" || os == "iOS") && env != "ohos" && env != "android"]
+    @When[os != "Windows"]
     private func CloseJobserver(): Unit {
         if (ownsDescriptors && readFd >= 0) {
             let _ = unsafe { close(readFd) }
@@ -444,11 +505,12 @@ public class ConcurrencyBudget {
         jobserverReady = false
     }
 
-    @When[os == "Windows" || env == "ohos" || env == "android"]
+    @When[os == "Windows"]
     private func CloseJobserver(): Unit {
-        readFd = -1
-        writeFd = -1
-        ownsDescriptors = false
+        if (!semaphore.isNull()) {
+            let _ = unsafe { CloseHandle(semaphore) }
+            semaphore = CPointer<Unit>()
+        }
         jobserverReady = false
     }
 }
