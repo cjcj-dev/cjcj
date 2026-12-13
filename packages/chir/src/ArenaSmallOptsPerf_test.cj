@@ -7,6 +7,94 @@ import std.unittest.testmacro.*
 @Test
 class ArenaSmallOptsPerfTest {
     @TestCase
+    func forwardsRepeatedReferenceThroughPrivateStruct(): Unit {
+        let f = OptPackageFixture()
+        let element = ArenaOptRef(f.types, f.Nominal("Element"))
+        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [element]))
+        let record = f.Nominal("Buffer", kind: TypeKind.TYPE_STRUCT)
+        f.Member(record, "data", raw)
+        let fn = f.Fn("read", params: [element, f.int, f.int], ret: element)
+        let body = fn.body
+        let slot = fn.Value(ArenaOptRef(f.types, record))
+        body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(record)])
+        let array = fn.Value(raw)
+        let alloc = body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [fn.params[1]], result: array,
+            payload: [UInt64(element)])
+        let fill = body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_INIT_BY_VALUE, [array, fn.params[1], fn.params[0]],
+            result: fn.Value(f.unit))
+        body.AppendExpr(fn.entry, ExprKind.STORE_ELEMENT_REF, [array, slot], result: fn.Value(f.unit), payload: [0u64])
+        let snapshot = fn.Value(record)
+        body.AppendExpr(fn.entry, ExprKind.LOAD, [slot], result: snapshot)
+        let read = fn.Block()
+        fn.Jump(fn.entry, read)
+        let data = fn.Value(raw)
+        body.AppendExpr(read, ExprKind.FIELD, [snapshot], result: data, payload: [0u64])
+        let value = fn.Value(element)
+        body.AppendExpr(read, ExprKind.INTRINSIC, [data, fn.params[2]], result: value,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+        let exit = fn.Exit(read, args: [value])
+        fn.Verify()
+        body.Unfreeze()
+        @Expect(ArenaUselessAllocateElimination.Run(body), 2)
+        @Expect(body.Operand(exit, 0), fn.params[0])
+        @Expect(fn.Count(ExprKind.ALLOCATE), 0)
+        @Expect(!body.IsDeleted(alloc) && !body.IsDeleted(fill))
+        @Expect(ArenaUselessAllocateElimination.Run(body), 0)
+        fn.Verify()
+    }
+
+    @TestCase
+    func preservesReadsAfterPartialFillWriteOrEscape(): Unit {
+        let f = OptPackageFixture()
+        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [f.int]))
+        let escape = f.Decl("escape", [raw], f.unit)
+        for (scenario in ["short", "write", "escape"]) {
+            let fn = f.Fn(scenario, params: [f.int, f.int, f.int], ret: f.int)
+            let array = fn.Value(raw)
+            let length = fn.params[0]
+            let size = if (scenario == "short") { fn.params[1] } else { length }
+            fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [length], result: array, payload: [UInt64(f.int)])
+            fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_INIT_BY_VALUE, [array, size, fn.params[2]],
+                result: fn.Value(f.unit))
+            if (scenario == "write") {
+                fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [array, fn.params[1], length], result: fn.Value(f.unit),
+                    payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_SET_UNCHECKED))])
+            } else if (scenario == "escape") {
+                fn.Apply(fn.entry, escape, args: [array], result: fn.Value(f.unit))
+            }
+            let result = fn.Value(f.int)
+            fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [array, fn.params[1]], result: result,
+                payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+            let exit = fn.Exit(fn.entry, args: [result])
+            @Expect(ArenaUselessAllocateElimination.Run(fn.body), 0)
+            @Expect(fn.body.Operand(exit, 0), result)
+            fn.Verify()
+        }
+    }
+
+    @TestCase
+    func preservesAliasedStructSnapshot(): Unit {
+        let f = OptPackageFixture()
+        let record = f.Nominal("Record", kind: TypeKind.TYPE_STRUCT)
+        f.Member(record, "value", f.int)
+        let address = ArenaOptRef(f.types, record)
+        let fn = f.Fn("read", params: [f.int], ret: f.int)
+        let slot = fn.Value(address)
+        fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(record)])
+        fn.body.AppendExpr(fn.entry, ExprKind.STORE_ELEMENT_REF, [fn.params[0], slot], result: fn.Value(f.unit),
+            payload: [0u64])
+        fn.Apply(fn.entry, f.Decl("mutate", [address], f.unit), args: [slot], result: fn.Value(f.unit))
+        let value = fn.Value(record)
+        fn.body.AppendExpr(fn.entry, ExprKind.LOAD, [slot], result: value)
+        let field = fn.Value(f.int)
+        fn.body.AppendExpr(fn.entry, ExprKind.FIELD, [value], result: field, payload: [0u64])
+        let exit = fn.Exit(fn.entry, args: [field])
+        @Expect(ArenaUselessAllocateElimination.Run(fn.body), 0)
+        @Expect(fn.body.Operand(exit, 0), field)
+        fn.Verify()
+    }
+
+    @TestCase
     func unitToVoidSkipsUseIndexWithoutEligibleSignature(): Unit {
         let f = OptPackageFixture()
         let leaf = f.Fn("leaf")

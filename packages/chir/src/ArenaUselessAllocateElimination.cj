@@ -36,7 +36,9 @@ public class ArenaUselessAllocateElimination {
                 }
             }
         }
-        return changed
+        // Dead copies into temporaries (including inlined return slots) no
+        // longer obscure the uses of a freshly constructed aggregate.
+        return changed + ArenaForwardPrivateFields(arena)
     }
 
     private static func HasFinalizer(arena: ChirFuncArena, expr: ExprId): Bool {

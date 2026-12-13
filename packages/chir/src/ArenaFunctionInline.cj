@@ -61,7 +61,7 @@ func ArenaIsGenericOrThisType(types: ChirTypeReader, id: ChirTypeId): Bool {
     return false
 }
 
-private func ArenaIsScalarCaptureType(types: ChirTypeReader, id: ChirTypeId): Bool {
+func ArenaIsScalarType(types: ChirTypeReader, id: ChirTypeId): Bool {
     if (id == ARENA_INVALID_ID) { return false }
     let kind = ArenaWireTypeKind(types.ReadType(id).kind)
     let idx = TypeKindIndex(kind)
@@ -185,6 +185,11 @@ public class ArenaFunctionInline {
                             if (depth != 0) { transitive++ }
                         }
                     }
+                }
+                if (graph.IsDirectRecursive(id) && allowTransitive &&
+                    enumIndex(policy.optimizationLevel) < enumIndex(OptimizationLevel.Os) &&
+                    !frozen.contains(id) && caller.signature != ARENA_INVALID_ID && !Blacklisted(types, caller)) {
+                    results[index] += ArenaInlineRecursiveBaseCase(body, caller)
                 }
                 outlines[index] = FindThrowConstructions(id, body)
                 if (results[index] != 0 && outlines[index].isNone()) {
@@ -530,7 +535,7 @@ public class ArenaFunctionInline {
                 if (produced.contains(operand)) { return false }
                 if (ArenaValueTag(operand) == ARENA_FUNCTION) { continue }
                 let ty = body.ReadValue(operand).typeId
-                if (!ArenaIsScalarCaptureType(types, ty)) { return false }
+                if (!ArenaIsScalarType(types, ty)) { return false }
                 if (!captures.contains(operand)) { captures.add(operand) }
             }
             let res = body.ReadExpr(expr).result
@@ -693,6 +698,20 @@ public class ArenaFunctionInline {
         let types = body.Types()
         if (enumIndex(policy.optimizationLevel) < enumIndex(OptimizationLevel.Os)) {
             if (ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.OPERATOR)) { threshold = 24 }
+            // Expose the backing storage and length to local scalar replacement.
+            // Count the expanded initializer, including its inlined constructors.
+            let result = caller.ReadExpr(call).result
+            if (singleCaller && result != ARENA_INVALID_ID && !frozen.contains(body.FunctionId()) &&
+                enumIndex(policy.optimizationLevel) >= enumIndex(OptimizationLevel.O2) &&
+                fn.packageName == types.ReadFunction(caller.FunctionId()).packageName &&
+                ArenaOptKind(types, caller.ReadValue(result).typeId, TypeKind.TYPE_STRUCT) &&
+                FitsInlineSize(body, 96, countDebug: false)) {
+                for (expr in 0..body.ExprCount()) {
+                    if (!body.IsDeleted(expr) && ArenaKind(body, expr) == ExprKind.RAW_ARRAY_INIT_BY_VALUE) {
+                        return true
+                    }
+                }
+            }
             let signature = types.ReadType(fn.signature)
             for (i in 0..(max(1u32, signature.argLen) - 1)) {
                 if (ArenaOptKind(types, types.TypeArgument(fn.signature, i), TypeKind.TYPE_FUNC)) {

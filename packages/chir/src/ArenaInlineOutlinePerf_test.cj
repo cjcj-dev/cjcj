@@ -112,6 +112,47 @@ private func MakeArenaThrowFixture(pkgName: String,
 @Test
 class ArenaInlineOutlinePerfTest {
     @TestCase
+    func recursiveGuardRequiresAnEffectFreeBaseCase(): Unit {
+        for (withEffect in [false, true]) {
+            let f = OptPackageFixture()
+            let fn = f.Fn("visit", params: [f.int, f.int])
+            let body = fn.body
+            let ret = fn.Value(ArenaOptRef(f.types, f.unit))
+            body.SetGroupParameters(fn.group, fn.params, returnValue: ret)
+            body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: ret, payload: [UInt64(f.unit)])
+            let limit = fn.Value(f.int)
+            body.AppendExpr(fn.entry, ExprKind.CONSTANT, [ArenaOptLiteral(body, f.int, LiteralKind.INT, bits: 1)],
+                result: limit)
+            let test = fn.Value(f.bool)
+            body.AppendExpr(fn.entry, ExprKind.LE, [fn.params[0], limit], result: test, payload: [0u64])
+            let base = fn.Block()
+            let recurse = fn.Block()
+            body.AppendExpr(fn.entry, ExprKind.BRANCH, [test, fn.Target(base), fn.Target(recurse)], payload: [0u64])
+            if (withEffect) { fn.Apply(base, f.Decl("observe", [], f.unit), result: fn.Value(f.unit)) }
+            let call = fn.Apply(recurse, fn.id, args: [fn.params[1], limit], result: fn.Value(f.unit))
+            for (block in [base, recurse]) {
+                let unit = fn.Value(f.unit)
+                body.AppendExpr(block, ExprKind.CONSTANT, [ArenaOptLiteral(body, f.unit, LiteralKind.UNIT)], result: unit)
+                body.AppendExpr(block, ExprKind.STORE, [unit, ret])
+                fn.Exit(block)
+            }
+            fn.Verify()
+            let changed = ArenaFunctionInline(f.pkg).RunOnPackage()
+            @Expect(changed, if (withEffect) { 0 } else { 1 })
+            if (!withEffect) {
+                let branch = body.ReadBlock(recurse).lastExpr
+                @Assert(ArenaKind(body, branch) == ExprKind.BRANCH)
+                let guard = body.ReadValue(body.Operand(branch, 0)).defExpr
+                @Expect(body.Operand(guard, 0), fn.params[1])
+                let slow = body.ReadLink(call).parent
+                @Expect(body.Operand(branch, 2), fn.Target(slow))
+                @Expect(body.Operand(branch, 1), body.Operand(body.ReadBlock(slow).lastExpr, 0))
+            }
+            fn.Verify()
+        }
+    }
+
+    @TestCase
     func largeSharedFieldCallbackBodyKeepsCallBoundary(): Unit {
         @Expect(CallbackBoundary(100, 2), true)
         @Expect(CallbackBoundary(100, 1), false)
