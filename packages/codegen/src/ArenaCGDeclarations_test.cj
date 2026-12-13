@@ -345,13 +345,13 @@ class ArenaCGDeclarationsTest {
             data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
             let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
             let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
-            for ((name, payload, expected) in [("E", varray, "VArray.tt"), ("F", callback, "CFunc.tt"),
-                ("Pair", tuple, "Tuple.tt")]) {
+            for ((name, payload, expected, sized) in [("E", varray, "VArray.tt", false),
+                ("F", callback, "CFunc.tt", true), ("Pair", tuple, "Tuple.tt", false)]) {
                 let ty = f.GenericSource(f.EnumCase(name, true, [[], [payload]]), [param])
                 let layout = layouts.TryGetLayout(ty).getOrThrow()
                 @Assert(layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF)
-                @Expect(layout.unionSize.isNone())
-                @Expect(layout.knownSize.isNone())
+                @Expect(layout.unionSize.isSome(), sized)
+                @Expect(layout.knownSize.isSome(), sized)
                 let ctor = "decls:" + name + ":1.tt"
                 let callbacks = emitter.TypeInfos.GenEnumCtorFields(ty, ctor, [tag, payload])
                 let tt = emitter.RequestTypeTemplate(ty)
@@ -362,6 +362,12 @@ class ArenaCGDeclarationsTest {
                     @Expect(ValueText(value).contains(expected))
                 }
             }
+            let (_, recordBase) = f.Nominal("CallbackStruct", CustomDefKind.TYPE_STRUCT,
+                fields: [f.Ty(TypeKind.TYPE_INT64), callback])
+            let recordTy = f.GenericSource(recordBase, [param])
+            let recordLayout = layouts.TryGetLayout(recordTy).getOrThrow()
+            @Expect(recordLayout.knownSize, Some(16i64))
+            @Expect(recordLayout.knownAlignment, Some(8i64))
             let verified = VerifyModule(mod)
             if (!verified.ok) { throw IllegalStateException(verified.message) }
         }

@@ -139,7 +139,7 @@ public class ArenaCGTypeLayouts {
                 let raw = if ((row.flags & 2) != 0) {
                     let signature = ArenaCGFunctionSignature(this, ty)
                     if (!signature.Build()) {
-                        if (ty.ContainsGeneric()) { return ArenaCGTypeLayout(byte, LLVMNullType(), None, None) }
+                        if (ty.ContainsGeneric()) { return ScalarLayout(ptr, layout: NamedBody("Func.Type", [ptr])) }
                         if (!pendingRecords.isEmpty()) { return IncompleteCFunction() }
                         return None
                     }
@@ -236,6 +236,7 @@ public class ArenaCGTypeLayouts {
                 // A generic payload can be classified before it has a storage layout.
                 let resolved = Resolve(arg)
                 if (resolved.isNone() && arg.ContainsGeneric()) {
+                    hasRef = true
                     unionSize = None
                     continue
                 }
