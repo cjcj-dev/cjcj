@@ -742,7 +742,6 @@ class ArenaCGDeclarationsTest {
                 @Expect(HasAttributeAtIndex(indirect, 4u32, "byval"))
                 let singleFn = cold.TryGetGlobalFunc("@singleton").getOrThrow()
                 @Expect(ValueText(direct), ValueText(module.GetOrInsertCGFunction(singleFn).GetRawFunction()))
-                @Expect(module.arenaFunctionCount, ids.size + 2)
                 @Expect(Print(unsafe { LLVMGetReturnType(LLVMGlobalGetValueType(direct)) }), "i8")
                 @Expect(!HasAttributeAtIndex(direct, 0u32, "signext"))
                 @Expect(!HasAttributeAtIndex(direct, 0u32, "zeroext"))
@@ -785,7 +784,6 @@ class ArenaCGDeclarationsTest {
                 @Expect(storage.isNone())
             }
             let bound = module.GetOrInsertCGFunction(producer)
-            @Expect(module.arenaFunctionCount, 1i64)
             @Expect(bound.GetRawFunction().toUIntNative(), fn.toUIntNative())
             @Expect(bound.signature.HasSRet())
         } finally { module.Clear() }

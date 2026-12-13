@@ -12,14 +12,12 @@ import cjcj::chir.*
 import cjcj::option.{GlobalOptions, MaybeUInt64, OptimizationLevel}
 import cjcj::utils.FileUtil
 
-private class FinalizationWriterOptions <: GlobalOptions & ModuleEmission & FinalizedModuleStream {
-    var writer: Option<FinalizedModuleWriter> = None
+private class FinalizationStreamOptions <: GlobalOptions & FinalizedModuleStream {
     // The default plan declines, so the modules stay with the package context.
     var plan: (String, Int64) -> Option<ArrayList<String>> = { _: String, _: Int64 =>
         Option<ArrayList<String>>.None
     }
     var publish: (Int64, Bool) -> Unit = { _: Int64, _: Bool => () }
-    public func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter> { return writer }
     public func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>> {
         return plan(packageName, total)
     }
@@ -28,7 +26,7 @@ private class FinalizationWriterOptions <: GlobalOptions & ModuleEmission & Fina
     }
 }
 
-private class SplitWriterFailure <: Exception {}
+private class SplitStreamFailure <: Exception {}
 
 @Test
 public class CodeGenFinalizationPerfTest {
@@ -127,8 +125,8 @@ public class CodeGenFinalizationPerfTest {
         CheckDebugIR(incrementalOption: true)
     }
 
-    private func WithSplitModules(serial: Bool, run: (CGPkgContext, FinalizationWriterOptions) -> Unit): Unit {
-        let opts = FinalizationWriterOptions()
+    private func WithSplitModules(serial: Bool, run: (CGPkgContext, FinalizationStreamOptions) -> Unit): Unit {
+        let opts = FinalizationStreamOptions()
         opts.jobs = MaybeUInt64(2u64)
         opts.disableCodegenConcurrency = serial
         opts.displayLineInfo = false
@@ -174,14 +172,13 @@ public class CodeGenFinalizationPerfTest {
 
     private func SplitIR(serial: Bool): ArrayList<String> {
         let output = ArrayList<String>()
-        WithSplitModules(serial, { pkg, opts =>
-            opts.writer = { handle: LLVMModuleHandle, index: Int64, total: Int64 =>
-                @Assert(index, output.size)
-                @Assert(total, 2)
+        WithSplitModules(serial, { pkg, _ =>
+            GenSubCHIRPackages(pkg)
+            for (module in pkg.GetCGModules()) {
+                let handle = module.GetLLVMModule().getOrThrow()
                 @Assert(VerifyModule(handle).ok)
                 output.add(handle.PrintToString())
             }
-            GenSubCHIRPackages(pkg)
             let names = pkg.GetLocalizedSymbols()
             @Assert(output.size, 2)
             @Expect(output[0].contains("@shared_byte = weak_odr global"), true)
@@ -198,28 +195,15 @@ public class CodeGenFinalizationPerfTest {
         return output
     }
 
-    private func ExpectSplitWriterFailure(pkg: CGPkgContext): Unit {
+    private func ExpectSplitStreamFailure(pkg: CGPkgContext): Unit {
         try {
             GenSubCHIRPackages(pkg)
-            @Fail("expected split writer failure")
-        } catch (_: SplitWriterFailure) {}
+            @Fail("expected split stream failure")
+        } catch (_: SplitStreamFailure) {}
     }
 
     @TestCase
-    public func splitWriterSeesLocalizedSymbolsBeforeThrow(): Unit {
-        WithSplitModules(false, { pkg, opts =>
-            opts.writer = { _: LLVMModuleHandle, index: Int64, _: Int64 =>
-                @Expect(index, 0)
-                @Expect(pkg.GetLocalizedSymbols().contains("dead_0"), true)
-                throw SplitWriterFailure()
-            }
-            ExpectSplitWriterFailure(pkg)
-            @Expect(pkg.GetLocalizedSymbols().contains("dead_0"), true)
-        })
-    }
-
-    @TestCase
-    public func splitLinkageDCEAndWriterMatchSerial(): Unit {
+    public func splitLinkageAndDCEMatchSerial(): Unit {
         let serial = SplitIR(true)
         let parallel = SplitIR(false)
         @Expect(parallel[0], serial[0])
@@ -247,7 +231,7 @@ public class CodeGenFinalizationPerfTest {
     public func splitStreamWritesAndReleasesEachModuleInSplitOrder(): Unit {
         for (serial in [true, false]) {
             WithStreamRoot({ root: String =>
-                WithSplitModules(serial, { pkg: CGPkgContext, opts: FinalizationWriterOptions =>
+                WithSplitModules(serial, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
                     let plannedNames = ArrayList<String>()
                     let published = ArrayList<Int64>()
                     opts.plan = { name: String, total: Int64 =>
@@ -279,7 +263,7 @@ public class CodeGenFinalizationPerfTest {
     @TestCase
     public func splitStreamBitcodeMatchesRetainedModules(): Unit {
         WithStreamRoot({ root: String =>
-            WithSplitModules(false, { pkg: CGPkgContext, _: FinalizationWriterOptions =>
+            WithSplitModules(false, { pkg: CGPkgContext, _: FinalizationStreamOptions =>
                 GenSubCHIRPackages(pkg)
                 let retained = pkg.ReleaseLLVMModules()
                 try {
@@ -291,7 +275,7 @@ public class CodeGenFinalizationPerfTest {
                     ClearPackageModules(retained)
                 }
             })
-            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationWriterOptions =>
+            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
                 opts.plan = { _: String, total: Int64 => Some(StreamPaths(root, total)) }
                 GenSubCHIRPackages(pkg)
             })
@@ -308,13 +292,13 @@ public class CodeGenFinalizationPerfTest {
     @TestCase
     public func splitStreamPublishFailureJoinsFinalizersAndReleasesModules(): Unit {
         WithStreamRoot({ root: String =>
-            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationWriterOptions =>
+            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
                 opts.plan = { _: String, total: Int64 => Some(StreamPaths(root, total)) }
                 opts.publish = { index: Int64, _: Bool =>
                     @Expect(index, 0)
-                    throw SplitWriterFailure()
+                    throw SplitStreamFailure()
                 }
-                ExpectSplitWriterFailure(pkg)
+                ExpectSplitStreamFailure(pkg)
                 for (module in pkg.GetCGModules()) {
                     @Expect(module.GetLLVMModule().isNone(), true)
                     @Expect(module.GetLLVMContext().isClosed(), true)
@@ -329,7 +313,7 @@ public class CodeGenFinalizationPerfTest {
     @TestCase
     public func splitStreamReportsWriteFailureAndDeclinedPlanKeepsModules(): Unit {
         WithStreamRoot({ root: String =>
-            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationWriterOptions =>
+            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
                 let outcomes = ArrayList<Bool>()
                 opts.plan = { _: String, total: Int64 => Some(StreamPaths("${root}/missing", total)) }
                 opts.publish = { _: Int64, saved: Bool => outcomes.add(saved) }
@@ -338,7 +322,7 @@ public class CodeGenFinalizationPerfTest {
                 @Expect(pkg.ReleaseLLVMModules().size, 0)
             })
         })
-        WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationWriterOptions =>
+        WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
             let published = ArrayList<Int64>()
             opts.publish = { index: Int64, _: Bool => published.add(index) }
             GenSubCHIRPackages(pkg)

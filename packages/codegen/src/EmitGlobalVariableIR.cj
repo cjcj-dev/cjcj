@@ -6,7 +6,7 @@ import std.collection.*
 // Name of the internal 1-byte .bss guard emitted next to zero-sized globals (upstream !2302).
 private let ZERO_SIZE_GV_GUARD = ".cjzsguard"
 
-private class GlobalVariableGeneratorImpl <: IRGeneratorImpl {
+private class GlobalVariableGeneratorImpl {
     private let cgMod: CGModule
     private let chirGVs: ArrayList<ArenaGlobal>
     private let splitNum: Int64
@@ -111,5 +111,5 @@ private func AppendZeroSizeGVGuard(cgMod: CGModule): Unit {
 
 public func EmitGlobalVariableIR(cgMod: CGModule, chirGVs: ArrayList<ArenaGlobal>, splitNum: Int64): Unit {
     let generator = GlobalVariableGeneratorImpl(cgMod, chirGVs, splitNum)
-    IRGenerator(generator).EmitIR()
+    generator.EmitIR()
 }

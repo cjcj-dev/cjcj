@@ -83,11 +83,6 @@ public func CGValueFromProducer(rawVal: LLVMValueRef, cgType: ArenaCGType, isSRe
     return cgType.GetCGModule().ValueFromProducer(rawVal, cgType, isSRetArg)
 }
 
-// EmitPackageIR still calls this package-finalization hook.
-public class CGValueRepresentationCensus {
-    public static func Dump(): Unit {}
-}
-
 public open class CGValue {
     private var rawVal: LLVMValueRef
     private var cgType: Option<ArenaCGType>
@@ -129,10 +124,6 @@ public class MTableInterfaceInfo {
 public class CGModule {
     private let cgCtx: CGContext
     private var module: Option<LLVMModuleHandle> = None
-    var arenaFunctionCount = 0i64
-    var arenaGlobalCount = 0i64
-    var arenaTypeInfoCount = 0i64
-    var arenaLayoutCount = 0i64
     prop declarationTypes: ChirTypeArena { get() { cgCtx.GetCGPkgContext().arenaDeclarations.pkg.typeArena } }
 
     func ArenaTypeId(ty: ArenaTypeRef): ChirTypeId { ty.id }
@@ -154,7 +145,6 @@ public class CGModule {
         let layout = if (space == 0) { layouts.TryGetLayout(id) }
             else { layouts.ReferenceLayout(ArenaCGTypeUse(layouts.declarations, id), space) }
         let resolved = layout ?? throw IllegalStateException("missing arena layout for type ${id}")
-        arenaLayoutCount++
         return ArenaCGType(this, id, resolved, space)
     }
 
@@ -557,7 +547,6 @@ public class CGModule {
         AddGenericParamMappings(raw, function, fn, sig)
         functions[raw.toUIntNative()] = function
         localValueMapping[fn] = function
-        arenaFunctionCount++
         return function
     }
 
@@ -778,7 +767,6 @@ public class CGModule {
         let cgType = GetArenaCGType(chirType)
         let rawGlobal = GetArenaLLVMDeclarations().DeclareGlobal(chirGV.id, chirGV.row, chirGV.name) ??
             throw IllegalStateException("missing arena global layout for " + name)
-        arenaGlobalCount++
         let cgValue = CGValue(rawGlobal, cgType)
         globalVariables[name] = cgValue
         localValueMapping[chirGV] = cgValue

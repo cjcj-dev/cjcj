@@ -107,15 +107,6 @@ public class CGPkgContext {
         if (actual != arenaExpected) { throw IllegalStateException("arena CodeGen missed a function definition") }
     }
 
-    func TraceDeclarationCounts(): Unit {
-        if (getVariable("CJCJ_CHIR_ARENA_CODEGEN_TRACE") == Some("1")) {
-            for (mod in cgMods) {
-                eprintln("CJCJ_ARENA_DECL package=${GetCurrentPkgName()} functions=${mod.arenaFunctionCount}" +
-                    " globals=${mod.arenaGlobalCount} layouts=${mod.arenaLayoutCount} typeInfos=${mod.arenaTypeInfoCount}")
-            }
-        }
-    }
-
     public func Clear(): Unit {
         var failure: Option<Exception> = None
         for (cgMod in cgMods) {

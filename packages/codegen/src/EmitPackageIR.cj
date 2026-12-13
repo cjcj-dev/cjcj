@@ -144,25 +144,17 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
 private func GenPackageEntryIR(cgMod: CGModule): Unit {
     let subCHIRPackage = cgMod.GetCGContext().GetSubCHIRPackage()
     if (!subCHIRPackage.mainModule) { return }
-    let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
-    let index = subCHIRPackage.subCHIRPackageIdx
-    let worker = Thread.currentThread.id
-    if (trace) { eprintln("CJCJ_MODULE_TASK begin phase=package module=${index} worker=${worker}") }
-    try {
-        // Mirror C++ EmitPackageIR.cpp:359: the main-module block runs for every output type,
-        // including libraries. Emitting the SDK version and the package-init-reset function is
-        // required for a shared/static library to be loadable by the runtime (the runtime reads
-        // the SDK version at dlopen time via CheckPackageCompatibility). Only the executable
-        // entry (main/cj_entry$) is output-type-specific, so its guard lives inside
-        // EmitMain (mirroring C++ EmitMain's internal CompileExecutable() early-return).
-        EmitCJSDKVersion(cgMod)
-        EmitMain(cgMod)
-        RegisterExceptionRaiser(cgMod)
-        CreatePackageInitResetFunction(cgMod)
-        SpecifyPackageInitFunc(cgMod)
-    } finally {
-        if (trace) { eprintln("CJCJ_MODULE_TASK end phase=package module=${index} worker=${worker}") }
-    }
+    // Mirror C++ EmitPackageIR.cpp:359: the main-module block runs for every output type,
+    // including libraries. Emitting the SDK version and the package-init-reset function is
+    // required for a shared/static library to be loadable by the runtime (the runtime reads
+    // the SDK version at dlopen time via CheckPackageCompatibility). Only the executable
+    // entry (main/cj_entry$) is output-type-specific, so its guard lives inside
+    // EmitMain (mirroring C++ EmitMain's internal CompileExecutable() early-return).
+    EmitCJSDKVersion(cgMod)
+    EmitMain(cgMod)
+    RegisterExceptionRaiser(cgMod)
+    CreatePackageInitResetFunction(cgMod)
+    SpecifyPackageInitFunc(cgMod)
 }
 
 // Module-local finalization remains parallel after the cross-module reader ends.
@@ -189,29 +181,6 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     }
 }
 
-// Optional execution trace records the worker that actually runs each task, including width one.
-private func RunModuleGenerationTask(cgModule: CGModule, finalize: Bool): Unit {
-    let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
-    let phase = if (finalize) { "finalize" } else { "definitions" }
-    let index = cgModule.GetCGContext().GetSubCHIRPackage().subCHIRPackageIdx
-    let worker = Thread.currentThread.id
-    if (trace) { eprintln("CJCJ_MODULE_TASK begin phase=${phase} module=${index} worker=${worker}") }
-    try {
-        if (finalize) { GenSubCHIRPackagePart2(cgModule) }
-        else { GenSubCHIRPackage(cgModule) }
-    } finally {
-        if (trace) { eprintln("CJCJ_MODULE_TASK end phase=${phase} module=${index} worker=${worker}") }
-    }
-}
-
-// The consumer borrows a module only for the duration of the call. Its bitcode
-// can outlive CodeGen and be consumed while subsequent modules finish linkage.
-public type FinalizedModuleWriter = (LLVMModuleHandle, Int64, Int64) -> Unit
-
-public interface ModuleEmission {
-    func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter>
-}
-
 // GenPackageModules collects names directly. Other callers retain them in cgPkgContext.
 internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: Option<HashSet<String>> = None): Unit {
     try (recorder = ProfileRecorder("EmitIR", "GenSubCHIRPackages")) {
@@ -222,10 +191,6 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             ClearOldIRDumpFiles(options.output, cgPkgContext.GetCurrentPkgName())
         }
         let threadNum = GetModuleGenerationWidth(cgPkgContext)
-        if ((getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1") {
-            let width = if (IsModuleGenerationSerial(options)) { 1 } else { threadNum }
-            eprintln("CJCJ_BACKEND_CONCURRENCY threadNum=${width} cgModules.size=${cgModules.size}")
-        }
         let priorities = if (IsModuleGenerationSerial(options)) {
             Array<UInt64>()
         } else {
@@ -240,7 +205,7 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             let results = ArrayList<TaskResult<Unit>>()
             for (i in 0..cgModules.size) {
                 let cgModule = cgModules[i]
-                results.add(taskQueueDefinitions.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, false) },
+                results.add(taskQueueDefinitions.AddTask<Unit>({ => GenSubCHIRPackage(cgModule) },
                     priority: priorities[i]))
             }
             taskQueueDefinitions.RunAndWaitForAllTasksCompleted()
@@ -262,30 +227,21 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             let results = ArrayList<TaskResult<Unit>>()
             for (i in 0..cgModules.size) {
                 let cgModule = cgModules[i]
-                results.add(taskQueueFinalize.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, true) },
+                results.add(taskQueueFinalize.AddTask<Unit>({ => GenSubCHIRPackagePart2(cgModule) },
                     priority: priorities[i]))
             }
             taskQueueFinalize.RunAndWaitForAllTasksCompleted()
             ConsumeModuleGenerationResults(results)
         }
-        cgPkgContext.TraceDeclarationCounts()
         cgPkgContext.CollectCrossModuleReferences()
         for (mod in cgModules) { mod.ReleaseArenaCaches() }
-        // A singleton has no subsequent module to overlap. Keep its direct
-        // writer and avoid starting a separate driver worker for it.
-        let writer: Option<FinalizedModuleWriter> = if (cgModules.size > 1 &&
-            let Some(emission) <- (options as ModuleEmission)) {
-            emission.GetFinalizedModuleWriter()
-        } else {
-            None
-        }
         if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }
         let streamPaths = ArrayList<String>()
-        let stream = PlanFinalizedModuleStream(cgPkgContext, writer.isSome(), streamPaths)
+        let stream = PlanFinalizedModuleStream(cgPkgContext, streamPaths)
         let optimizeLoops = ShouldOptimizeFrontendLoops(options)
         if (optimizeLoops) { unsafe { LLVMSelfhostBeginFrontendLoops() } }
         try {
-            FinalizeSplitModules(cgPkgContext, localizedSymbols, writer, stream, streamPaths)
+            FinalizeSplitModules(cgPkgContext, localizedSymbols, stream, streamPaths)
         } finally {
             if (optimizeLoops) { unsafe { LLVMSelfhostEndFrontendLoops() } }
         }
@@ -294,18 +250,17 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
                 DumpIR(cgModule.GetLLVMModule().getOrThrow(), "")
             }
         }
-        CGValueRepresentationCensus.Dump()
     }
 }
 
 // Streaming is declined whenever something still reads the modules after finalization:
-// a borrowed-module writer, the wasm root pass, the screen dump and the incremental cache.
+// the wasm root pass, the screen dump and the incremental cache.
 // CJCJ_FINALIZED_STREAM controls the legacy split bitcode stream.
-private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext, hasWriter: Bool,
+private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext,
     paths: ArrayList<String>): Option<FinalizedModuleStream> {
     let options = cgPkgContext.GetGlobalOptions()
     let total = cgPkgContext.GetCGModules().size
-    if (hasWriter || total == 0 || cgPkgContext.IsIncrementEnabled() || options.enIncrementalCompilation ||
+    if (total == 0 || cgPkgContext.IsIncrementEnabled() || options.enIncrementalCompilation ||
         options.target.IsWasm() || options.NeedDumpIRToScreen()) {
         return None
     }
@@ -326,7 +281,7 @@ private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext, hasWriter: Bo
 // CollectCrossModuleReferences has published the complete owner-reference set. Both
 // linkage and DCE now touch only the worker's module and read that immutable set.
 private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option<HashSet<String>>,
-    writer: Option<FinalizedModuleWriter>, stream: Option<FinalizedModuleStream>,
+    stream: Option<FinalizedModuleStream>,
     streamPaths: ArrayList<String>): Unit {
     let modules = pkgCtx.GetCGModules()
     let cfg: Option<InProcessBackendConfig> = if (let Some(sink) <- stream) {
@@ -338,11 +293,6 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
             output.add(all: names)
         } else {
             for (name in names) { pkgCtx.AddLocalizedSymbol(name) }
-        }
-        if (let Some(write) <- writer) {
-            let module = modules[index]
-            module.FinalizeDebugInfo()
-            write(module.GetLLVMModule().getOrThrow(), index, modules.size)
         }
         if (let Some(sink) <- stream) {
             sink.PublishFinalizedBitcode(index, saved)
@@ -373,7 +323,7 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
             finish(i, names, saved)
         }
     } finally {
-        // Also join on a writer or worker failure before the caller frees modules.
+        // Also join on a stream or worker failure before the caller frees modules.
         queue.WaitForAllTasksCompleted()
     }
 }
@@ -396,7 +346,7 @@ private func FinalizeSplitModule(module: CGModule, streamed: Bool, path: String,
     cfg: Option<InProcessBackendConfig>): (ArrayList<String>, Bool) {
     let names = FinalizeModuleLinkage(module)
     if (module.GetCGContext().GetCompileOptions().target.IsWasm()) {
-        // Root slots depend on final linkage. Finish them before a split writer consumes the module.
+        // Root slots depend on final linkage. Finish them before the backend consumes the module.
         EmitWasmRoots(ArrayList<CGModule>([module]), module.GetCGContext().GetCGPkgContext().GetLocalizedSymbols())
         let roots = GetNamedGlobal(module.GetLLVMModule().getOrThrow(), ".cj.wasm.static_roots")
         if (!roots.isNull()) { SetWasmMetadataSection(roots, "gcroots") }

@@ -506,7 +506,6 @@ public struct ArenaCGType {
         if (kind == TypeKind.TYPE_THIS || kind == TypeKind.TYPE_REFTYPE) {
             throw IllegalArgumentException("typeinfo is not valid for " + ArenaCGTypeUse(decls, id).TypeString())
         }
-        cgMod.arenaTypeInfoCount++
         return cgMod.GetArenaLLVMDeclarations().RequestTypeInfo(id)
     }
 
