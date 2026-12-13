@@ -1,8 +1,9 @@
 package cjcj::frontend
 
 import cjcj::basic.{CompilerDiagnosticHandler, DiagCategory, DiagKindRefactor}
-import cjcj::chir.{ARENA_FUNCTION, ArenaExprKind, ArenaValueTag, ChirArenaDeserializer, ClassType, ExprKind, FuncKind,
-    RefType as ChirRefType, ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.{ARENA_FUNCTION, ArenaExprKind, ArenaValueTag, ClassType, ExprKind, FuncKind, RefType as ChirRefType,
+    ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.ser.ChirArenaDeserializer
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::codegen.{ClearPackageModules, VerifyModule}
 import cjcj::incremental_compilation.CachedMangleMap

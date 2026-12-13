@@ -35,7 +35,8 @@ import cjcj::utils.IncrementalCompilationLogger
 import cjcj::utils.InternalError
 import cjcj::utils.CJC_ABORT
 import cjcj::utils.{TaskQueue, TaskResult}
-import cjcj::chir.{ChirArenaDeserializer, ChirArenaPrinter}
+import cjcj::chir.ser.ChirArenaDeserializer
+import cjcj::chir.ChirArenaPrinter
 import std.collection.*
 import std.fs.File as FSFile
 import std.sync.AtomicInt64

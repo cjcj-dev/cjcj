@@ -1211,3 +1211,109 @@ func ArenaSameTypeDescriptor(a: TypeSlot, b: TypeSlot): Bool {
     a.kind == b.kind && a.modal == b.modal && a.flags == b.flags && a.auxBits == b.auxBits &&
         a.defId == b.defId && a.binderId == b.binderId && a.nameId == b.nameId
 }
+
+private let arenaWireTypeKinds = [
+    TypeKind.TYPE_INVALID, TypeKind.TYPE_INT8, TypeKind.TYPE_INT16, TypeKind.TYPE_INT32,
+    TypeKind.TYPE_INT64, TypeKind.TYPE_INT_NATIVE, TypeKind.TYPE_UINT8, TypeKind.TYPE_UINT16,
+    TypeKind.TYPE_UINT32, TypeKind.TYPE_UINT64, TypeKind.TYPE_UINT_NATIVE, TypeKind.TYPE_FLOAT16,
+    TypeKind.TYPE_FLOAT32, TypeKind.TYPE_FLOAT64, TypeKind.TYPE_RUNE, TypeKind.TYPE_BOOLEAN,
+    TypeKind.TYPE_UNIT, TypeKind.TYPE_NOTHING, TypeKind.TYPE_VOID, TypeKind.TYPE_TUPLE,
+    TypeKind.TYPE_STRUCT, TypeKind.TYPE_ENUM, TypeKind.TYPE_FUNC, TypeKind.TYPE_CLASS,
+    TypeKind.TYPE_RAWARRAY, TypeKind.TYPE_VARRAY, TypeKind.TYPE_CPOINTER, TypeKind.TYPE_CSTRING,
+    TypeKind.TYPE_GENERIC, TypeKind.TYPE_REFTYPE, TypeKind.TYPE_BOXTYPE, TypeKind.TYPE_THIS
+]
+
+func ArenaWireTypeKind(index: UInt8): TypeKind {
+    return arenaWireTypeKinds[ArenaIndex(UInt32(index), UInt32(arenaWireTypeKinds.size))]
+}
+
+func ArenaOptWithModal(types: ChirTypeArena, id: ChirTypeId, modal: UInt8): ChirTypeId {
+    if (id == ARENA_INVALID_ID) { return id }
+    var row = types.ReadType(id)
+    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE)) ||
+        row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_BOXTYPE))) {
+        let inner = types.TypeArgument(id, 0)
+        let updated = ArenaOptWithModal(types, inner, modal)
+        return if (updated == inner) { id } else { types.ResolveOptType(row, [updated]) }
+    }
+    if (row.modal == modal) { return id }
+    let args = Array<ChirTypeId>(Int64(row.argLen), { i => types.TypeArgument(id, UInt32(i)) })
+    row.modal = modal
+    let interned = types.ResolveOptType(row, args)
+    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) && row.auxLen != 0 &&
+        types.ReadType(interned).auxLen == 0) {
+        types.SetOptBounds(interned, Array<ChirTypeId>(Int64(row.auxLen), { i =>
+            types.TypeAuxiliary(id, UInt32(i))
+        }))
+    }
+    return interned
+}
+
+func ArenaOptSameTypeIgnoringModal(types: ChirTypeReader, a: ChirTypeId, b: ChirTypeId): Bool {
+    if (a == b) { return true }
+    if (a == ARENA_INVALID_ID || b == ARENA_INVALID_ID) { return false }
+    let left = types.ReadType(a)
+    let right = types.ReadType(b)
+    if (left.kind != right.kind || left.defId != right.defId || left.flags != right.flags ||
+        left.auxBits != right.auxBits || left.argLen != right.argLen) { return false }
+    if (left.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) {
+        let same = if (left.nameId != ARENA_INVALID_ID || right.nameId != ARENA_INVALID_ID) {
+            left.nameId == right.nameId
+        } else {
+            left.binderId == right.binderId
+        }
+        if (!same) { return false }
+    }
+    for (i in 0..left.argLen) {
+        if (!ArenaOptSameTypeIgnoringModal(types, types.TypeArgument(a, i), types.TypeArgument(b, i))) {
+            return false
+        }
+    }
+    return true
+}
+
+func ArenaOptSameType(types: ChirTypeReader, a: ChirTypeId, b: ChirTypeId): Bool {
+    if (a == b) { return true }
+    if (a == ARENA_INVALID_ID || b == ARENA_INVALID_ID) { return false }
+    let left = types.ReadType(a)
+    var right = types.ReadType(b)
+    // Importing a modal variant and applying its modal during substitution can
+    // produce separate binders for the same named generic.
+    if (left.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) && left.nameId != ARENA_INVALID_ID) {
+        right.binderId = left.binderId
+    }
+    if (!ArenaSameTypeDescriptor(left, right) || left.argLen != right.argLen) { return false }
+    for (i in 0..left.argLen) {
+        if (!ArenaOptSameType(types, types.TypeArgument(a, i), types.TypeArgument(b, i))) { return false }
+    }
+    return true
+}
+
+func ArenaOptSubstitute(types: ChirTypeArena, id: ChirTypeId, bindings: HashMap<ChirTypeId, ChirTypeId>): ChirTypeId {
+    if (id == ARENA_INVALID_ID || bindings.isEmpty()) { return id }
+    if (let Some(mapped) <- bindings.get(id)) { return mapped }
+    let row = types.ReadType(id)
+    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) && row.nameId != ARENA_INVALID_ID) {
+        var fallback = ARENA_INVALID_ID
+        for ((from, to) in bindings) {
+            let candidate = types.ReadType(from)
+            if (candidate.kind == row.kind && candidate.nameId == row.nameId && candidate.auxBits == row.auxBits) {
+                if (candidate.modal == 0) {
+                    return if (row.modal != 0) { ArenaOptWithModal(types, to, row.modal) } else { to }
+                }
+                if (fallback == ARENA_INVALID_ID) { fallback = to }
+            }
+        }
+        if (fallback != ARENA_INVALID_ID) {
+            return if (row.modal != 0) { ArenaOptWithModal(types, fallback, row.modal) } else { fallback }
+        }
+    }
+    if (row.argLen == 0) { return id }
+    let args = Array<ChirTypeId>(Int64(row.argLen), { i =>
+        ArenaOptSubstitute(types, types.TypeArgument(id, UInt32(i)), bindings)
+    })
+    for (i in 0..row.argLen) {
+        if (args[Int64(i)] != types.TypeArgument(id, i)) { return types.ResolveOptType(row, args) }
+    }
+    return id
+}

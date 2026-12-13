@@ -3,6 +3,7 @@ package cjcj::codegen
 import cjcj::basic.{Diagnostic, DiagnosticEngine}
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
+import cjcj::chir.opt.{ArenaMarkClassHasInited, ArenaVTable}
 import cjcj::option.{ParseTargetTriple, ArchType, GlobalOptions, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
 import cjcj::utils.{HAS_INITED_IDENT, OverflowStrategy}
 import std.collection.ArrayList

@@ -2,6 +2,7 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
+import cjcj::chir.opt.{ArenaCFFIFuncWrapper, ArenaClosureConversion, ArenaSanitizerCoverage}
 import cjcj::chir.GV_PKG_INIT_ONCE_FLAG as packageInitFlag
 import cjcj::option.{ArchType, GlobalOptions, OutputMode, TripleInfo}
 import cjcj::utils.FileUtil

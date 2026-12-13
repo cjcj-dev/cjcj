@@ -3,6 +3,7 @@ package cjcj::codegen
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
+import cjcj::chir.opt.ArenaCFFIFuncWrapper
 import cjcj::option.{ArchType, GlobalOptions, OSType, OutputMode, TripleInfo}
 import cjcj::utils.CFFI_FUNC_SUFFIX
 import std.collection.ArrayList

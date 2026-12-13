@@ -35,11 +35,6 @@ private struct ArenaTypeInfoPrefix {
     var bitmap: UIntNative = 0
 }
 
-public struct ArenaReferenceControl {
-    let expr: ExprSlot = ExprSlot()
-    let managed: Array<UInt8> = [0u8]
-}
-
 @Test
 class ChirArenaTest {
     @TestCase
@@ -1120,7 +1115,7 @@ class ChirArenaTest {
         CheckLayout("GroupSlot", 48)
         let control = Array<ArenaReferenceControl>(1, repeat: ArenaReferenceControl())
         @Expect(control[0].managed[0], 0u8)
-        let metadata = ReadTypeInfo("cjcj/chir$test:ArenaReferenceControl")
+        let metadata = ReadTypeInfo("cjcj/chir:ArenaReferenceControl")
         @Expect(metadata.bitmap != EmptyBitmap())
     }
 
@@ -1141,16 +1136,4 @@ class ChirArenaTest {
         @Expect(metadata.instanceSize, stride)
         @Expect(metadata.bitmap, EmptyBitmap())
     }
-}
-
-// Keep the operation in a closure so exception assertions check runtime behavior
-// even when the compiler can infer the concrete exception type at the call site.
-func ArenaThrows<E>(operation: () -> Unit): Bool where E <: Exception {
-    try {
-        operation()
-    } catch (e: Exception) {
-        if (e is E) { return true }
-        throw e
-    }
-    return false
 }

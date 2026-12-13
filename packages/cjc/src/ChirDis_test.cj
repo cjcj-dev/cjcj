@@ -1,6 +1,7 @@
 package cjc
 
-import cjcj::chir.{ChirArenaSerializer, ChirArenaWirePackage, ChirTypeArena, ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.ser.ChirArenaSerializer
+import cjcj::chir.{ChirArenaWirePackage, ChirTypeArena, ToCHIRPhase, ToCHIRPhaseIndex}
 import cjcj::utils.FileUtil
 import std.fs.{Directory, File, removeIfExists}
 import std.unittest.*

@@ -2,9 +2,9 @@ package cjcj::frontend
 
 import cjcj::ast.Package as ASTPackage
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.{ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, CHIRBuilder,
-    CHIRSerializer, ChirArenaDeserializer, ChirArenaPackage, ChirArenaSerializer, ChirArenaWirePackage, ChirTypeArena,
-    DebugLocation, ExtendDef, ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.{ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, CHIRBuilder, ChirArenaPackage,
+    ChirArenaWirePackage, ChirTypeArena, DebugLocation, ExtendDef, ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.ser.{CHIRSerializer, ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.Linkage as ChirLinkage
 import cjcj::chir.LinkageToInt as ChirLinkageToInt

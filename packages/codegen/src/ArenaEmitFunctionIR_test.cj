@@ -2,6 +2,8 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
+import cjcj::chir.opt.ArenaClosureConversion
+import cjcj::chir.ser.{CHIRDeserializer, CHIRSerializer, ChirArenaDeserializer}
 import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, TripleInfo}
 import cjcj::utils.FileUtil
 import std.collection.ArrayList

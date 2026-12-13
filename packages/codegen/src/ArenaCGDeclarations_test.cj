@@ -6,6 +6,7 @@ import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
+import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo, Vendor}
 
 foreign {

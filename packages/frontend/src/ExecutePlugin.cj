@@ -1,7 +1,8 @@
 package cjcj::frontend
 
-import cjcj::chir.{BuiltinType, CHIRBuilder, ChirArenaPackage, ChirArenaDeserializer,
-    ChirArenaSerializer, ChirArenaWirePackage, CustomDefKind, CustomType, GetBuiltinTypeWithVTable}
+import cjcj::chir.{BuiltinType, CHIRBuilder, ChirArenaPackage, ChirArenaWirePackage, CustomDefKind, CustomType,
+    GetBuiltinTypeWithVTable}
+import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::macro_pkg.{CloseSymbolTable, GetMethodPointer, OpenSymbolTableSafely, RuntimeHandle}
 import cjcj::utils.CJC_ASSERT

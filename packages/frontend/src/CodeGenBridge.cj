@@ -2,12 +2,13 @@ package cjcj::frontend
 
 import std.collection.*
 import std.sync.{Condition, Mutex}
-import cjcj::chir.{
-    ArenaAST2CHIR, ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, ArenaClosureConversion, ArenaDevirtualization,
-    ArenaFunctionInline, ArenaInlinePolicy, ArenaLocalOptRunner, ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker,
-    ArenaRangePropagation, ArenaSmallOpts, PrepareArenaCodeGenHandles, FuncId, ToCHIRPhaseIndex,
-    ChirArenaDeserializer, ChirArenaPrinter, ChirArenaSerializer, ChirArenaWirePackage, RebindArenaPipelineMetadata
-}
+import cjcj::chir.translate.ArenaAST2CHIR
+import cjcj::chir.{ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, ArenaNoHeapAllocChecker,
+    ArenaNoWriteBarrierRecChecker, PrepareArenaCodeGenHandles, FuncId, ToCHIRPhaseIndex, ChirArenaPrinter,
+    ChirArenaWirePackage}
+import cjcj::chir.opt.{ArenaClosureConversion, ArenaDevirtualization, ArenaFunctionInline, ArenaInlinePolicy,
+    ArenaLocalOptRunner, ArenaRangePropagation, ArenaSmallOpts, ChirPassManager, RebindArenaPipelineMetadata}
+import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.CHIRBuilder as ChirBuilder
 import cjcj::chir.CHIRType
@@ -268,7 +269,7 @@ class ToCHIR {
         } else { (lowered, declarations) }
 
         let dump = { stage: String => DumpCHIRToFile(arena, stage) }
-        let passes = arena.PassManager(cold, options, diag, jobs, dump)
+        let passes = ChirPassManager(arena, cold, options, diag, jobs, dump)
         passes.Canonicalize(instance.kind, instance.cachedInfo, curVirtFuncWrapDep, delVirtFuncWrapForIncr)
         if (options.emitCHIRPhase == CandidateEmitCHIRPhase.RAW) {
             EmitCHIR(outputPath, ArenaPhase5BWirePackage(arena), options.NeedDumpCHIR())

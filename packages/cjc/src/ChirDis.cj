@@ -1,7 +1,8 @@
 package cjc
 
 import cjcj::basic.PrintVersion
-import cjcj::chir.{ChirArenaDeserializer, ChirArenaPrinter}
+import cjcj::chir.ser.ChirArenaDeserializer
+import cjcj::chir.ChirArenaPrinter
 import cjcj::utils.{CHIR_READABLE_FILE_EXTENSION, FileUtil}
 import std.fs.File
 

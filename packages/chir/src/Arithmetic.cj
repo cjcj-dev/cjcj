@@ -37,3 +37,15 @@ private func BitMaskForWidth(width: Int64): UInt64 {
     }
     return (1u64 << UInt64(width)) - 1u64
 }
+
+public func BCHIRCellFromUInt64(value: UInt64): Int64 {
+    if (value <= UInt64(Int64.Max)) {
+        return Int64(value)
+    }
+    return -Int64(UInt64.Max - value) - 1
+}
+
+public func BCHIRUInt64FromCell(value: Int64): UInt64 {
+    // Avoid checked signed-to-unsigned conversion and negating Int64.Min.
+    return if (value >= 0) { UInt64(value) } else { UInt64.Max - UInt64(-(value + 1)) }
+}
