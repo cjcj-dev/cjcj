@@ -904,28 +904,36 @@ test('local actions run only after checkout and cache paths stay inside the work
   }
 });
 
-function seedFixture(workflow, names, { info = {}, mutate = () => {} } = {}) {
+const cleanReleaseTitle = (mode = 'verify', id = 90, sha = SHA_A) =>
+  `Release [clean-v1:${mode}:${id}:${sha}]`;
+
+function seedFixture(workflow, names, { info = {}, newer = [], mutate = () => {} } = {}) {
   const run = {
     id: 90, head_sha: SHA_A, head_branch: 'master', head_repository: { full_name: OWNER },
+    display_title: workflow === 'release' ? cleanReleaseTitle() : 'Prepare',
     path: `.github/workflows/${workflow}.yml`, event: 'workflow_dispatch', conclusion: 'success', ...info,
   };
-  const records = names.map((name, index) => ({
-    name, id: 800 + index, digest: 'sha256:' + 'a'.repeat(64), expired: false,
-    workflow_run: { id: 90, head_sha: SHA_A, head_branch: 'master' },
-  }));
-  mutate(records);
+  const candidates = [...newer.map(fields => ({ ...run, ...fields })), run];
   const api = fakeGh({
-    runs: { 90: run, 100: prepareRun() },
+    runs: { ...Object.fromEntries(candidates.map(row => [row.id, row])), 100: prepareRun() },
     lists: {
-      [workflow + '.yml']: [[90, SHA_A, 'success', 'workflow_dispatch', run.path, 'seed']],
+      [workflow + '.yml']: candidates.map(row =>
+        [row.id, row.head_sha, row.conclusion, row.event, row.path, row.display_title, row.head_branch]),
       'ci.yml': [[42, SHA_B, 'success', 'push', CI_PATH, 'CI']],
     },
-    artifacts: { 90: names, 100: computeReleasePlan().prepare_artifacts },
+    artifacts: { ...Object.fromEntries(candidates.map(row => [row.id, names])), 100: computeReleasePlan().prepare_artifacts },
   });
   return (args) => {
     if (args.includes('--slurp')) {
       assert.ok(args.includes('--paginate'));
-      assert.ok(args.includes('repos/o/r/actions/runs/90/artifacts?per_page=100'));
+      const candidate = candidates.find(row => args.includes(`repos/o/r/actions/runs/${row.id}/artifacts?per_page=100`));
+      assert.ok(candidate);
+      const firstId = candidate === run ? 800 : 900;
+      const records = names.map((name, index) => ({
+        name, id: firstId + index, digest: 'sha256:' + 'a'.repeat(64), expired: false,
+        workflow_run: { id: candidate.id, head_sha: candidate.head_sha, head_branch: 'master' },
+      }));
+      mutate(records);
       return JSON.stringify([{ artifacts: records.slice(0, 1) }, { artifacts: records.slice(1) }]);
     }
     return api(args);
@@ -992,8 +1000,85 @@ test('seed discovery skips ineligible runs and fails closed on invalid explicit 
   assert.throws(() => resolveSeedRun({ ...options, gh: () => { throw Error('API failure'); } }), /API failure/);
 });
 
+function publishWithSeed(gh, seedRunId = '') {
+  return resolveReleasePlan({ mode: 'publish-release', prepareRunId: '100', seedRunId },
+    { repo: OWNER, sha: SHA_B, currentRunId: '101', gh });
+}
+
+test('Release provenance: auto skips a newer legacy run and selects the next clean producer', () => {
+  const gh = seedFixture('release', RELEASE_SEEDS, {
+    newer: [{ id: 91, head_sha: SHA_C, display_title: 'Release' }],
+  });
+  const plan = publishWithSeed(gh);
+  assert.equal(plan.seed_run_id, '90');
+  assert.equal(plan.seed.sha, SHA_A);
+  assert.equal(plan.core_input_run_id, '90');
+  assert.equal(plan.seed.artifacts[RELEASE_SEEDS[0]].id, '800');
+});
+
+test('Release provenance: auto falls back to full bootstrap when only legacy runs exist', () => {
+  const gh = seedFixture('release', RELEASE_SEEDS, { info: { display_title: 'Release' } });
+  const plan = publishWithSeed(gh);
+  assert.equal(plan.bootstrap_mode, 'full');
+  assert.equal(plan.seed, null);
+  assert.equal(plan.seed_run_id, '');
+  assert.equal(plan.run_stage2, true);
+  assert.equal(plan.core_input_artifact_prefix, 'stage2-sdk-');
+  assert.equal(plan.required_artifacts['90'], undefined);
+});
+
+test('Release provenance: explicit legacy ID is rejected even with valid artifacts', () => {
+  const gh = seedFixture('release', RELEASE_SEEDS, { info: { display_title: 'Release' } });
+  assert.throws(() => publishWithSeed(gh, '90'), /seed_run_id 90 must be a prior green master release/);
+});
+
+for (const [selector, id] of [['auto', ''], ['explicit', '90']]) {
+  test(`Release provenance: ${selector} pins all three artifacts from a clean producer to its run and SHA`, () => {
+    for (const [mode, spec] of Object.entries(RELEASE_MODES)) {
+      if (mode !== 'verify' && !spec.publish) continue;
+      const gh = seedFixture('release', RELEASE_SEEDS, { info: { display_title: cleanReleaseTitle(mode) } });
+      const plan = publishWithSeed(gh, id);
+      assert.equal(plan.bootstrap_mode, 'seed', mode);
+      assert.equal(plan.run_stage2, false);
+      assert.equal(plan.seed.runId, '90');
+      assert.equal(plan.seed.sha, SHA_A);
+      assert.deepEqual(plan.seed.artifacts, Object.fromEntries(RELEASE_SEEDS.map((name, index) =>
+        [name, { id: String(800 + index), digest: 'sha256:' + 'a'.repeat(64) }])));
+    }
+  });
+}
+
+test('Release provenance: auto rechecks the run details even when the list advertises a clean producer', () => {
+  const api = seedFixture('release', RELEASE_SEEDS);
+  const gh = args => {
+    const response = api(args);
+    if (!args.includes('repos/o/r/actions/runs/90')) return response;
+    return JSON.stringify({ ...JSON.parse(response), display_title: 'Release' });
+  };
+  assert.equal(publishWithSeed(gh).bootstrap_mode, 'full');
+});
+
+test('Release provenance: auto and explicit reject missing, mismatched or ambiguous clean markers', () => {
+  for (const display_title of [
+    undefined, '', cleanReleaseTitle('fast'), cleanReleaseTitle('unknown'),
+    cleanReleaseTitle('verify', 91), cleanReleaseTitle('verify', 90, SHA_C),
+    cleanReleaseTitle() + ' [fast]', cleanReleaseTitle() + ' [resume: enabled]',
+    cleanReleaseTitle() + ' [subset: platforms]', cleanReleaseTitle() + ' [override: prepare]',
+  ]) {
+    const gh = seedFixture('release', RELEASE_SEEDS, { info: { display_title } });
+    assert.equal(publishWithSeed(gh).bootstrap_mode, 'full', String(display_title));
+    assert.throws(() => publishWithSeed(gh, '90'), /seed_run_id 90 must be a prior green master release/);
+  }
+});
+
 test('Release run-name tags disqualify fast, resumed, filtered and overridden seeds', () => {
   const title = workflow('release')['run-name'];
+  const clean = [
+    "Release ${{ (inputs.mode == 'verify' || startsWith(inputs.mode, 'publish-'))",
+    "inputs.resume == ''", "inputs.platforms == ''", "inputs.prepare_run_id == 'auto'", "inputs.seed_run_id == ''",
+    "format('[clean-v1:{0}:{1}:{2}]', inputs.mode, github.run_id, github.sha) || '' }}",
+  ].join(' && ');
+  assert.ok(title.replace(/\s+/g, ' ').startsWith(clean), title);
   const options = { repo: OWNER, workflow: 'release', requiredArtifacts: RELEASE_SEEDS };
   for (const [condition, tag] of [
     ["inputs.mode == 'fast'", '[fast]'],

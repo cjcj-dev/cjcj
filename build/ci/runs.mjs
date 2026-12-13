@@ -19,7 +19,7 @@
  */
 
 import { runCapture } from '../common.mjs';
-import { CI_SDK_PLATFORM, WORKFLOW_PATHS } from './config.mjs';
+import { CI_SDK_PLATFORM, RELEASE_MODES, WORKFLOW_PATHS } from './config.mjs';
 import { RUN_ID_RE } from './plans.mjs';
 
 const defaultGh = (args) => runCapture('gh', args);
@@ -94,8 +94,14 @@ function pinsAt({ repo, sha, gh }) {
 export const OVERRIDE_TAG = '[override:';
 export const isOverrideRun = (run) => String(run?.title ?? run?.display_title ?? '').includes(OVERRIDE_TAG);
 
-function isCleanSeedRun(run) {
-  return !isOverrideRun(run) && !/\[fast\]|\[(?:resume|subset):/.test(run.title ?? run.display_title);
+function isCleanSeedRun(workflow, { id, headSha, title }) {
+  if (workflow === 'prepare')
+    return !isOverrideRun({ title }) && !/\[fast\]|\[(?:resume|subset):/.test(title);
+  // Legacy Release titles were identical for clean builds and incremental rehearsals.
+  if (typeof title !== 'string') return false;
+  return Object.entries(RELEASE_MODES).some(([mode, spec]) =>
+    (mode === 'verify' || spec.publish) && title.trim() === `Release [clean-v1:${mode}:${id}:${headSha}]`,
+  );
 }
 
 function prepareProvenanceError(run) {
@@ -257,14 +263,14 @@ export function resolveSeedRun({
     const { id, headSha } = candidate;
     if (!RUN_ID_RE.test(id)) throw Error(`invalid seed_run_id '${id}'`);
     if (currentRunId && BigInt(id) >= BigInt(currentRunId)) continue;
-    if (!isCleanSeedRun(candidate)) continue;
+    if (!requested && !isCleanSeedRun(workflow, candidate)) continue;
     const info = runInfo({ repo, runId: id, gh });
     if (
       String(info.id) !== id || info.path !== WORKFLOW_PATHS[workflow] ||
       info.event !== 'workflow_dispatch' || info.conclusion !== 'success' ||
       info.head_branch !== 'master' || info.head_repository?.full_name !== repo ||
       !/^[a-f0-9]{40}$/.test(info.head_sha) || (headSha && info.head_sha !== headSha) ||
-      !isCleanSeedRun(info)
+      !isCleanSeedRun(workflow, { id, headSha: info.head_sha, title: info.display_title })
     ) continue;
 
     const pages = JSON.parse(gh([
@@ -285,7 +291,10 @@ export function resolveSeedRun({
     if (Object.keys(artifacts).length === requiredArtifacts.length)
       return { runId: id, sha: info.head_sha, artifacts };
   }
-  if (requested) throw Error(`seed_run_id ${requested} must be a prior green master ${workflow} with verified seed artifacts`);
+  if (requested) {
+    const marker = workflow === 'release' ? 'a matching clean-v1 marker and ' : '';
+    throw Error(`seed_run_id ${requested} must be a prior green master ${workflow} with ${marker}verified seed artifacts`);
+  }
   return null;
 }
 

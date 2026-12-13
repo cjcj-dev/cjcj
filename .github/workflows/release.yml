@@ -1,6 +1,10 @@
 name: Release
 run-name: >-
   Release
+  ${{ (inputs.mode == 'verify' || startsWith(inputs.mode, 'publish-')) &&
+      inputs.resume == '' && inputs.platforms == '' &&
+      inputs.prepare_run_id == 'auto' && inputs.seed_run_id == '' &&
+      format('[clean-v1:{0}:{1}:{2}]', inputs.mode, github.run_id, github.sha) || '' }}
   ${{ inputs.mode == 'fast' && '[fast]' || '' }}
   ${{ inputs.resume != '' && '[resume: enabled]' || '' }}
   ${{ inputs.platforms != '' && '[subset: platforms]' || '' }}
@@ -27,7 +31,7 @@ run-name: >-
         - publish-draft
         - publish-draft-release
       bootstrap:
-        description: 'Compiler bootstrap (seed uses a green master Release when available, full starts from the official SDK)'
+        description: 'Compiler bootstrap (seed uses a verified clean master Release when available, full starts from the official SDK)'
         type: choice
         required: true
         default: seed
@@ -35,7 +39,7 @@ run-name: >-
         - seed
         - full
       seed_run_id:
-        description: 'Optional green master Release seed run ID (empty selects the newest eligible run)'
+        description: 'Optional successful master Release run ID with a clean-v1 marker (empty selects the newest eligible run)'
         type: string
         required: false
         default: ''
