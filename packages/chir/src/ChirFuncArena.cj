@@ -296,6 +296,13 @@ public class ChirFuncArena <: ChirArenaEditor {
         if (functionId != ARENA_INVALID_ID) { types.ReadFunction(functionId) }
     }
 
+    private init(types: ChirTypeArena, functionId: FuncId, locations: ArenaLocationTable) {
+        typeArena = types
+        this.locations = locations
+        this.functionId = functionId
+        if (functionId != ARENA_INVALID_ID) { types.ReadFunction(functionId) }
+    }
+
     public func Types(): ChirTypeReader { typeArena }
     public func FunctionId(): FuncId { functionId }
     public func MutationEpoch(): UInt64 { mutationEpoch }
@@ -1593,8 +1600,6 @@ public class ChirFuncArena <: ChirArenaEditor {
         Detach(expr)
         if (row.result != ARENA_INVALID_ID) {
             let index = ArenaValueIndex(row.result)
-            StoreNames(row.result, ARENA_INVALID_ID, ARENA_INVALID_ID)
-            valueLocs?.remove(row.result)
             var value = vals[index]
             value.defExpr = ARENA_INVALID_ID
             vals[index] = value
@@ -1843,7 +1848,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         ArenaRequire(!provisional, "uncommitted provisional IDs in arena body")
         if (root == ARENA_INVALID_ID || secondaryUseIndexes.load() != 0 || !NeedsCompaction()) { return None }
         let plan = ArenaCompaction(this)
-        let dst = ChirFuncArena(typeArena, functionId: functionId)
+        let dst = ChirFuncArena(typeArena, functionId, locations)
         dst.root = plan.Group(root)
         PackGroups(dst, plan)
         PackValues(dst, plan)

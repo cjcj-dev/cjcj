@@ -127,23 +127,40 @@ public class ChirArenaPackage {
     }
 
     // All requested wire outputs and reflection parameters have been emitted.
-    // Keep only declaration queries made through the public CodeGen accessors.
+    // Keep only declaration queries made through the public CodeGen accessors
+    // (plus function diagnostic locations when runtime call constraints exist).
     public func ReleaseWireMetadataForCodeGen(): Unit {
         MarkGlobalUsesDirty()
         if (wireMetadata.captureWire) { return }
+        let constraintMask = ArenaAttr(Attribute.NO_HEAP_ALLOC) | ArenaAttr(Attribute.NO_WRITE_BARRIER) |
+            ArenaAttr(Attribute.NO_WRITE_BARRIER_REC)
+        var keepFuncLocations = false
+        for (body in SnapshotBodies()) {
+            if (let Some(fnBody) <- body) {
+                if ((typeArena.ReadFunction(fnBody.FunctionId()).attrHigh & constraintMask) != 0) {
+                    keepFuncLocations = true
+                    break
+                }
+            }
+        }
         let kept = WireMetadata()
         kept.captureWire = false
-        for ((source, target) in [(wireMetadata.funcs, kept.funcs), (wireMetadata.globals, kept.globals),
-            (wireMetadata.defs, kept.defs), (wireMetadata.ctors, kept.ctors)]) {
+        for ((source, target, keepLoc) in [
+            (wireMetadata.funcs, kept.funcs, keepFuncLocations),
+            (wireMetadata.globals, kept.globals, false),
+            (wireMetadata.defs, kept.defs, false),
+            (wireMetadata.ctors, kept.ctors, false)]) {
             for ((id, extra) in source) {
                 var row = WireDeclExtra()
                 row.factory = extra.factory
+                if (keepLoc) { row.loc = extra.loc }
                 let start = kept.annotations.size
                 for (i in 0..extra.annotations.len) {
                     let entry = wireMetadata.annotations[extra.annotations.start + i]
                     if (entry.kind == CHIRFB_ANNOTATION_LINK_TYPE_INFO ||
                         entry.kind == CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS ||
-                        entry.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD) {
+                        entry.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD ||
+                        (keepLoc && entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING)) {
                         kept.annotations.Add(entry)
                     }
                 }

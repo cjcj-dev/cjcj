@@ -291,7 +291,7 @@ private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: Fu
         extra.originalName = types.strings.Intern(info.funcName)
         extra.originalGenerics = types.StoreDeclarationIds(info.genericTypeParams.toArray().map({ t => types.ImportType(t) }))
     }
-    if (!extra.IsEmpty()) { metadata.funcs[id] = extra }
+    if (!extra.IsEmpty()) { metadata.funcs[id] = extra } else { metadata.funcs.remove(id) }
 }
 
 private func ArenaCaptureFunctionHost(pkg: ChirArenaPackage, fn: Function, id: FuncId,
@@ -350,14 +350,14 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
                 types.ImportGlobal(global)
             }))
         }
-        if (!extra.IsEmpty()) { metadata.defs[id] = extra }
+        if (!extra.IsEmpty()) { metadata.defs[id] = extra } else { metadata.defs.remove(id) }
         let members = def.GetDirectInstanceVars()
         for (i in 0..members.size) {
             let member = types.DeclarationIdAt(row.members, UInt32(i))
             var extra = metadata.members.get(member) ?? WireDeclExtra()
             extra.loc = types.EncodeFunctionLocation(members[i].loc)
             if (let Some(info) <- members[i].GetAnnoInfoIfPresent()) { extra = ArenaCaptureAnno(pkg, extra, info) }
-            if (!extra.IsEmpty()) { metadata.members[member] = extra }
+            if (!extra.IsEmpty()) { metadata.members[member] = extra } else { metadata.members.remove(member) }
         }
     }
     for (global in declarations.GetGlobalVarsRef()) {
@@ -379,7 +379,7 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
             entries.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(link)))
         }
         extra.annotations = ArenaUpdateAnnotations(metadata, extra.annotations, entries.toArray())
-        if (!extra.IsEmpty()) { metadata.globals[id] = extra }
+        if (!extra.IsEmpty()) { metadata.globals[id] = extra } else { metadata.globals.remove(id) }
     }
     ArenaCaptureFunctionAnnotations(pkg, functions)
 }
@@ -390,7 +390,7 @@ private func ArenaCaptureFunctionAnnotations(pkg: ChirArenaPackage, functions: A
     for ((fn, id) in functions) {
         if (let Some(info) <- fn.GetAnnoInfoIfPresent()) {
             let extra = ArenaCaptureAnno(pkg, metadata.funcs.get(id) ?? WireDeclExtra(), info)
-            if (!extra.IsEmpty()) { metadata.funcs[id] = extra }
+            if (!extra.IsEmpty()) { metadata.funcs[id] = extra } else { metadata.funcs.remove(id) }
         }
         let body = pkg.GetBody(id)
         let defaults = types.ReadFunction(id).defaultHelpers

@@ -600,6 +600,11 @@ class ChirArenaCoreTest {
         @Expect(body.SparseMetadataCounts()[0], 1)
         @Expect(body.SparseMetadataCounts()[1], 1)
         body.RemoveExpr(body.AppendExpr(f.entry, ExprKind.GET_EXCEPTION, [], result: local))
+        // RemoveExpr preserves result metadata for ArenaOptRewrite rebinding; Compact reclaims unreferenced values.
+        @Expect(body.SparseMetadataCounts()[0], 1)
+        @Expect(body.SparseMetadataCounts()[1], 1)
+        body.AppendExpr(f.entry, ExprKind.EXIT, [])
+        @Assert(body.Compact())
         @Expect(body.SparseMetadataCounts()[0], 0)
         @Expect(body.SparseMetadataCounts()[1], 0)
     }
@@ -661,6 +666,72 @@ class ChirArenaCoreTest {
         @Expect(body.MutationEpoch(), epoch)
         body.SetExprPayload(0, [42u64])
         ChirArenaVerifier.Verify(body)
+    }
+
+    @TestCase
+    func removeExprPreservesReboundResultMetadata(): Unit {
+        let types = ChirTypeArena()
+        let f = CoreBody(types)
+        let body = f.arena
+        let i64Ty = types.ImportType(CHIRContext().GetInt64Ty())
+        let result = body.CreateValue(ARENA_LOCAL, i64Ty)
+        let customName = types.strings.Intern("keep_name")
+        let sourceName = types.strings.Intern("src_var")
+        let loc = body.EncodeLocation(DebugLocation("a.cj", 1u32, Position(10, 2), Position(10, 9)))
+        body.SetValueMetadata(result, i64Ty, 0, 0, name: customName, sourceName: sourceName, loc: loc)
+        let first = body.AppendExpr(f.entry, ExprKind.GET_EXCEPTION, [], result: result, loc: loc)
+        body.RemoveExpr(first)
+        @Expect(body.ValueLocation(result), loc)
+        body.AppendExpr(f.entry, ExprKind.GET_EXCEPTION, [], result: result, loc: loc)
+        let (gotName, gotSource) = body.ValueNames(result)
+        @Expect(gotName, customName)
+        @Expect(gotSource, sourceName)
+        @Expect(body.ValueLocation(result), loc)
+    }
+
+    @TestCase
+    func releaseWireMetadataPreservesConstrainedFunctionLocations(): Unit {
+        for (constrained in [false, true]) {
+            let pkg = ChirArenaPackage(ChirTypeArena())
+            let types = pkg.typeArena
+            let ctx = CHIRContext()
+            let sig = types.ImportType(ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy()))
+            var fnRow = FuncSlot()
+            fnRow.name = types.strings.Intern("f")
+            fnRow.signature = sig
+            if (constrained) { fnRow.attrHigh = ArenaAttr(Attribute.NO_HEAP_ALLOC) }
+            let id = types.AddFunction(fnRow)
+            let body = ChirFuncArena(types, functionId: id)
+            let group = body.CreateGroup()
+            let entry = body.CreateBlock(group)
+            body.SetRootGroup(group)
+            body.SetGroupEntry(group, entry)
+            body.AppendExpr(entry, ExprKind.EXIT, [])
+            pkg.AddFunctionBody(id, body)
+            pkg.wireMetadata.captureWire = false
+            let fnLoc = DebugLocation("f.cj", 1u32, Position(7, 1), Position(9, 2))
+            let warnLoc = DebugLocation("f.cj", 1u32, Position(8, 3), Position(8, 12))
+            var extra = WireDeclExtra()
+            extra.loc = types.EncodeFunctionLocation(fnLoc)
+            extra.annotations = pkg.wireMetadata.annotations.Append([
+                ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
+                    types.EncodeFunctionLocation(warnLoc)),
+                ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, 1u64)
+            ])
+            pkg.wireMetadata.funcs[id] = extra
+            pkg.ReleaseWireMetadataForCodeGen()
+            let kept = pkg.wireMetadata.funcs.get(id).getOrThrow()
+            @Expect(kept.loc != 0, constrained)
+            var hasWarningLoc = false
+            var hasLink = false
+            for (i in 0..kept.annotations.len) {
+                let entry = pkg.wireMetadata.annotations[kept.annotations.start + i]
+                if (entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) { hasWarningLoc = true }
+                if (entry.kind == CHIRFB_ANNOTATION_LINK_TYPE_INFO) { hasLink = true }
+            }
+            @Expect(hasWarningLoc, constrained)
+            @Expect(hasLink, true)
+        }
     }
 
     @TestCase

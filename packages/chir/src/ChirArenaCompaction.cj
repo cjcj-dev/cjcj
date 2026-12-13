@@ -149,8 +149,10 @@ extend ChirArenaPackage {
     public func CompactBodies(jobs: Int64): Unit {
         let plans = Array<Option<ArenaCompaction>>(Int64(typeArena.FunctionCount()), repeat: None)
         let verify = ChirArenaVerifier.ShouldVerifyByDefault()
-        ArenaForEachFunction(this, jobs, { id, body =>
-            plans[Int64(id)] = body.CompactRows(verify)
+        typeArena.WithReadOnlyTypes({ =>
+            ArenaForEachFunction(this, jobs, { id, body =>
+                plans[Int64(id)] = body.CompactRows(verify)
+            })
         })
         if (!plans.any({ plan => plan.isSome() })) { return }
         MarkGlobalUsesDirty()
