@@ -96,7 +96,9 @@ jobs:
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode prepare
     - name: Compute native cache keys
       id: keys
-      run: node build/setup.mjs llvm-fingerprint --platform "$PLATFORM" --sources ../sources --out ../base/llvm-inputs.sha256
+      run: |-
+        node build/setup.mjs llvm-fingerprint --platform "$PLATFORM" --sources ../sources --out ../base/llvm-inputs.sha256
+        cp ../base/llvm-inputs.sha256 llvm-inputs.sha256
     - name: Restore exact native LLVM
       if: needs.plan.outputs.reuse_llvm == 'auto'
       id: llvm_cache
@@ -203,11 +205,11 @@ jobs:
     - uses: actions/upload-artifact@v7.0.2
       with:
         name: llvm-fingerprint-${{ env.PLATFORM }}-${{ steps.keys.outputs.fingerprint }}
-        path: ../base/llvm-inputs.sha256
+        path: llvm-inputs.sha256
         if-no-files-found: error
     - name: Archive native base
       run: |-
-        rm -f llvm-native.tar
+        rm -f llvm-native.tar llvm-inputs.sha256
         node build/setup.mjs pack --archive native-base.tar --dir ../base
     - uses: actions/upload-artifact@v7.0.2
       with:
