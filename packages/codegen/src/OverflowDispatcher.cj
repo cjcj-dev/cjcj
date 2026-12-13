@@ -467,16 +467,12 @@ private func GenerateDivOrModThrowingOnZero(irBuilder: IRBuilder2, kind: ExprKin
 }
 
 private func EmitCheckedDivOrMod(ir: IRBuilder2, kind: ExprKind, lhs: ArenaVal, left: LLVMValueRef,
-    right: LLVMValueRef, resultType: Option<Type>, signedOverflow!: Option<LLVMValueRef> = None): LLVMValueRef {
-    let ty = unsafe { LLVMTypeOf(right) }
-    let zero = unsafe { LLVMConstInt(ty, 0u64, 0) }
-    let divZero = ir.CreateICmp(LLVMIntPredicate.EQ, right, zero, name: "div.zero")
-    let none = if (let Some(overflow) <- signedOverflow) { ir.CreateOr(divZero, overflow) } else { divZero }
-    // Guard the divisor before emitting LLVM div/rem, even when the payload is inactive.
-    let divisor = ir.CreateSelect(none, unsafe { LLVMConstInt(ty, 1u64, 0) }, right)
-    let value = ir.CreateBinaryTyped(kind, left, divisor, lhs.GetType(), lhs.GetType(), name: ExprKindNameForIR(kind))
+    right: LLVMValueRef, resultType: Option<Type>, overflow: LLVMValueRef): LLVMValueRef {
+    // Avoid LLVM sdiv/srem on MIN and -1, but let zero reach the throwing path.
+    let divisor = ir.CreateSelect(overflow, unsafe { LLVMConstInt(LLVMTypeOf(right), 1u64, 0) }, right)
+    let value = GenerateDivOrModThrowingOnZero(ir, kind, lhs, left, divisor, lhs.GetType())
     let option = CGType.GetOrCreate(ir.GetCGModule(), resultType.getOrThrow())
-    return EmitIntegerOption(ir, option, none, value)
+    return EmitIntegerOption(ir, option, overflow, value)
 }
 
 private func GenerateCheckedShift(irBuilder: IRBuilder2, kind: ExprKind, lhs: ArenaVal, rhs: ArenaVal,
@@ -535,7 +531,7 @@ private func GenerateOverflowDivOrMod(irBuilder: IRBuilder2, strategy: OverflowS
     }
     if (!IsSignedOverflowType(lhs.GetType())) {
         if (strategy == OverflowStrategy.CHECKED) {
-            return EmitCheckedDivOrMod(irBuilder, kind, lhs, lhsValue, rhsValue, resultType)
+            return EmitCheckedDivOrMod(irBuilder, kind, lhs, lhsValue, rhsValue, resultType, irBuilder.GetFalse())
         }
         return GenerateDivOrModThrowingOnZero(irBuilder, kind, lhs, lhsValue, rhsValue, resultType)
     }
@@ -552,7 +548,7 @@ private func GenerateOverflowDivOrMod(irBuilder: IRBuilder2, strategy: OverflowS
         irBuilder.CreateICmp(LLVMIntPredicate.EQ, lhsValue, minValue, name: "div.min"),
         irBuilder.CreateICmp(LLVMIntPredicate.EQ, rhsValue, negativeOne, name: "div.neg.one"))
     if (strategy == OverflowStrategy.CHECKED) {
-        return EmitCheckedDivOrMod(irBuilder, kind, lhs, lhsValue, rhsValue, resultType, signedOverflow: overflowFlag)
+        return EmitCheckedDivOrMod(irBuilder, kind, lhs, lhsValue, rhsValue, resultType, overflowFlag)
     }
     let expectedFlag = irBuilder.GenerateCallExpectFunction(overflowFlag, irBuilder.GetFalse())
     let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("normal", "overflow", "end"))

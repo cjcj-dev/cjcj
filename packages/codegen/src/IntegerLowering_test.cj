@@ -51,6 +51,14 @@ class IntegerLoweringTest {
                 public func umod8(x: UInt8, y: UInt8): UInt8 {
                     match (x.checkedMod(y)) { case Some(v) => v case None => UInt8.Max }
                 }
+                func throwsOnZero<T>(op: () -> T): Bool {
+                    try {
+                        let _ = op()
+                        return false
+                    } catch (e: ArithmeticException) {
+                        return e.message == "Divided by zero!"
+                    }
+                }
                 main(): Int64 {
                     for (i in 0..128) {
                         let c = Rune(UInt32(i))
@@ -81,37 +89,43 @@ class IntegerLoweringTest {
                     if (rem(11, Int64.Min) != 11 || rem(-11, Int64.Min) != -11 || rem(Int64.Min, -1) != 0) { return 10 }
                     if (neg(Int64.Min) != Int64.Max) { return 11 }
                     if (div64(-23, 5) != -4 || mod64(-23, 5) != -3) { return 12 }
-                    if (div64(23, 0) != -1 || mod64(23, 0) != -1) { return 13 }
+                    if (!throwsOnZero({ => div64(23, 0) }) || !throwsOnZero({ => mod64(23, 0) })) { return 13 }
                     if (div64(Int64.Min, -1) != -1 || mod64(Int64.Min, -1) != -1) { return 14 }
                     if (udiv64(UInt64.Max, 2) != UInt64.Max / 2 || umod64(UInt64.Max, 2) != 1) { return 15 }
-                    if (udiv64(23, 0) != UInt64.Max || umod64(23, 0) != UInt64.Max) { return 16 }
+                    if (!throwsOnZero({ => udiv64(23, 0) }) || !throwsOnZero({ => umod64(23, 0) })) { return 16 }
                     if (div8(-23, 5) != -4 || mod8(-23, 5) != -3) { return 17 }
-                    if (div8(23, 0) != -1 || mod8(23, 0) != -1) { return 18 }
+                    if (!throwsOnZero({ => div8(23, 0) }) || !throwsOnZero({ => mod8(23, 0) })) { return 18 }
                     if (div8(Int8.Min, -1) != -1 || mod8(Int8.Min, -1) != -1) { return 19 }
                     if (udiv8(255, 2) != 127 || umod8(255, 2) != 1) { return 20 }
-                    if (udiv8(23, 0) != UInt8.Max || umod8(23, 0) != UInt8.Max) { return 21 }
+                    if (!throwsOnZero({ => udiv8(23, 0) }) || !throwsOnZero({ => umod8(23, 0) })) { return 21 }
                     println("ok")
                     return 0
                 }
                 """.toArray())
-            let (status, dump, diag) = executeWithOutput(compiler,
-                [source, "-O2", "--dump-ir", "--dump-to-screen", "-o", binary])
-            if (status != 0) { throw Exception(String.fromUtf8(diag)) }
-            let ir = String.fromUtf8(dump)
-            @Expect(!ir.contains("call void @_CNaiXi8tryParseHRNat6StringE("))
-            @Expect(!ir.contains("call void @_CNaiXh8tryParseHRNat6StringE("))
-            @Expect(ir.contains("call void @_CNaiXl8tryParseHRNat6StringE("))
-            for (name in ["div64", "mod64", "udiv64", "umod64", "div8", "mod8", "udiv8", "umod8"]) {
-                let width = if (name.endsWith("8")) { "8" } else { "64" }
-                let body = ir.split("define i${width} @_CN7default${name.size}${name}H")[1].split("\n}")[0]
-                @Expect(body.contains("alloca %\"enum.std.core:Option<"))
-                @Expect(!body.contains("call void @llvm.memcpy"))
+            for (level in ["-O0", "-O2"]) {
+                let (status, dump, diag) = executeWithOutput(compiler,
+                    [source, level, "--dump-ir", "--dump-to-screen", "-o", binary])
+                if (status != 0) { throw Exception(String.fromUtf8(diag)) }
+                let (rc, out, err) = executeWithOutput(binary, Array<String>())
+                if (rc != 0) { throw Exception("integer fixture ${level} exit ${rc}: " + String.fromUtf8(err)) }
+                @Expect(String.fromUtf8(out), "ok\n")
+                if (level == "-O2") { checkOptimizedIR(String.fromUtf8(dump)) }
             }
-            let (rc, out, err) = executeWithOutput(binary, Array<String>())
-            if (rc != 0) { throw Exception("integer fixture exit ${rc}: " + String.fromUtf8(err)) }
-            @Expect(String.fromUtf8(out), "ok\n")
         } finally {
             let _ = removeIfExists(dir, recursive: true)
+        }
+    }
+
+    private func checkOptimizedIR(ir: String): Unit {
+        @Expect(!ir.contains("call void @_CNaiXi8tryParseHRNat6StringE("))
+        @Expect(!ir.contains("call void @_CNaiXh8tryParseHRNat6StringE("))
+        @Expect(ir.contains("call void @_CNaiXl8tryParseHRNat6StringE("))
+        for (name in ["div64", "mod64", "udiv64", "umod64", "div8", "mod8", "udiv8", "umod8"]) {
+            let width = if (name.endsWith("8")) { "8" } else { "64" }
+            let body = ir.split("define i${width} @_CN7default${name.size}${name}H")[1].split("\n}")[0]
+            @Expect(body.contains("alloca %\"enum.std.core:Option<"))
+            @Expect(!body.contains("load %\"enum.std.core:Option<"))
+            @Expect(!body.contains("call void @llvm.memcpy"))
         }
     }
 }
