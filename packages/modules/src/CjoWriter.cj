@@ -152,6 +152,7 @@ public open class ASTWriter <: Resource {
     let packageNameToIndex: HashMap<String, UInt32> = HashMap<String, UInt32>()
     let packageNameOffsets: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     let fileIdToIndex: HashMap<UInt64, (UInt32, UInt32)> = HashMap<UInt64, (UInt32, UInt32)>()
+    var syntheticFileIndex: Option<(UInt32, UInt32)> = None
     // One-entry memo over fileIdToIndex hits: consecutive positions almost always share a file.
     // Only hits are memoized and fileIdToIndex never rebinds an existing key, so the memo cannot go stale.
     var hasLastFileIdHit: Bool = false
@@ -539,6 +540,9 @@ extend ASTWriter {
 
     // ASTWriter.cpp:961-965 GetFileIndex.
     func GetFileIndex(fileId: UInt64): (UInt32, UInt32) {
+        if (fileId == 0u64) {
+            if (let Some(index) <- syntheticFileIndex) { return index }
+        }
         if (hasLastFileIdHit && lastFileId == fileId) {
             return lastFileIndex
         }

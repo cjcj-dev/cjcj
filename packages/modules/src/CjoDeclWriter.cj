@@ -9,6 +9,28 @@ import std.collection.*
 
 extend ASTWriter {
     func SaveDecl(decl: Decl, key: Node, index: UInt32, isTopLevel: Bool): Unit {
+        // File ID zero is shared by synthetic declarations, even across files.
+        let enclosing = syntheticFileIndex
+        try {
+            if (decl.begin.fileID == 0u64 && decl.curFile.isSome()) {
+                syntheticFileIndex = Some(DeclFileIndex(decl))
+            } else if (decl.begin.fileID != 0u64) {
+                syntheticFileIndex = None
+            }
+            SaveDeclBody(decl, key, index, isTopLevel)
+        } finally {
+            syntheticFileIndex = enclosing
+        }
+    }
+
+    private func DeclFileIndex(decl: Decl): (UInt32, UInt32) {
+        let file = decl.curFile.getOrThrow()
+        let pkg = file.curPackage.getOrThrow()
+        let fileIndex = GetFileIndexInPkg(file, pkg)
+        return (SavePackageName(pkg.fullPackageName) + 1u32, fileIndex)
+    }
+
+    private func SaveDeclBody(decl: Decl, key: Node, index: UInt32, isTopLevel: Bool): Unit {
         preSavedDecls.remove(key)
         let fullPkgName = builder.CreateSharedString(if (decl.fullPackageName.isEmpty()) { currentPackageName } else {
             decl.fullPackageName
@@ -24,12 +46,8 @@ extend ASTWriter {
         let rawMangle = builder.CreateString(rawMangleName)
         // Generic parameters and annotation arguments can share the owner's file ID
         // without having a curFile of their own (ASTWriter.cpp:1683-1713).
-        if (!fileIdToIndex.contains(decl.begin.fileID)) {
-            let declFile = decl.curFile.getOrThrow()
-            let declPackage = declFile.curPackage.getOrThrow()
-            let fileIndex = GetFileIndexInPkg(declFile, declPackage)
-            let packageIndex = SavePackageName(declPackage.fullPackageName) + 1u32
-            fileIdToIndex[decl.begin.fileID] = (packageIndex, fileIndex)
+        if (decl.begin.fileID != 0u64 && !fileIdToIndex.contains(decl.begin.fileID)) {
+            fileIdToIndex[decl.begin.fileID] = DeclFileIndex(decl)
         }
         let generic = SaveGeneric(decl)
         let genericDecl = if (ShouldEmitGenericDecl(decl)) { SaveGenericDeclIndex(decl) } else { 0u32 }
