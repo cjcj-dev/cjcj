@@ -190,7 +190,7 @@ extend IRBuilder2 {
         let cgEnum = cgMod.GetMappedValue(field.Operand(0)).getOrThrow()
         CJC_ASSERT(field.Operand(0).GetType().getOrThrow().IsEnum())
         let enumValue = cgEnum.GetRawValue()
-        let chirType = (field.Operand(0).GetType().getOrThrow() as EnumType).getOrThrow()
+        let chirType = field.Operand(0).GetType().getOrThrow()
         let cgEnumType = cgMod.GetArenaCGType(chirType)
         let enumKind = cgEnumType.GetEnumKind()
         if (enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED ||
@@ -257,7 +257,7 @@ extend IRBuilder2 {
         return LLVMNullValue()
     }
 
-    private func GetOptionLikeNonRefAssociatedValue(enumType: Type, associatedValueType: Type,
+    private func GetOptionLikeNonRefAssociatedValue(enumType: ArenaTypeRef, associatedValueType: ArenaTypeRef,
         enumValueWithTI: LLVMValueRef): LLVMValueRef {
         let associatedValueTypeTI = CreateTypeInfo(associatedValueType)
         let sizeOfAssociatedValueType = GetLayoutSize_32(associatedValueType)
@@ -298,14 +298,14 @@ extend IRBuilder2 {
             return CreateLoad(elemTypes[Int64(associatedValIdx)], fieldPtr)
         }
         let typeCastExpr = field.Operand(0).DefExpr().getOrThrow()
-        let chirEnumType = (typeCastExpr.Operand(0).GetType().getOrThrow() as EnumType).getOrThrow()
+        let chirEnumType = typeCastExpr.Operand(0).GetType().getOrThrow()
         CJC_ASSERT(typeCastExpr.Result().getOrThrow().GetEnumCaseIndex().isSome())
-        let typeArgs = ArrayList<Type>()
+        let typeArgs = ArrayList<ArenaTypeRef>()
         for (typeArg in GetGenericArgsFromCHIRType(chirEnumType.GetEnumDef().GetType().getOrThrow())) {
             typeArgs.add(GetTypeInnerType(typeCastExpr.Operand(0).GetType().getOrThrow(), typeArg))
         }
         let fieldType = field.Result().getOrThrow().GetType().getOrThrow()
-        let fieldAddrType = cgMod.GetArenaCGType(GetCGContext().GetCHIRBuilder().context.GetRefTy(fieldType))
+        let fieldAddrType = cgMod.GetArenaCGType(GetCGContext().declarations.GetRefTy(fieldType))
         let enumCaseTT = cgMod.GetOrCreateEnumCtorTIOrTT(chirEnumType,
             typeCastExpr.Result().getOrThrow().GetEnumCaseIndex().getOrThrow())
         let enumCaseTI = CallIntrinsicGetTypeInfo(ArrayList<LLVMValueRef>(
@@ -327,7 +327,7 @@ extend IRBuilder2 {
 
     private func GetZeroSizeEnumAssociatedValue(field: ArenaExpr, cgEnum: CGValue): LLVMValueRef {
         let fieldType = field.Result().getOrThrow().GetType().getOrThrow()
-        let fieldAddrType = cgMod.GetArenaCGType(GetCGContext().GetCHIRBuilder().context.GetRefTy(fieldType))
+        let fieldAddrType = cgMod.GetArenaCGType(GetCGContext().declarations.GetRefTy(fieldType))
         return CreateLoad(CGValue(cgEnum.GetRawValue(), fieldAddrType))
     }
 
@@ -336,7 +336,7 @@ extend IRBuilder2 {
         let associatedValIdx = UInt32(field.IndexPath()[0])
         let args = field.Operand(0).GetType().getOrThrow().GetTypeArgs()
         CJC_ASSERT(Int64(associatedValIdx) < args.size)
-        let fieldTypes = ArrayList<Type>()
+        let fieldTypes = ArrayList<ArenaTypeRef>()
         for (arg in args) {
             fieldTypes.add(arg)
         }
@@ -585,7 +585,7 @@ extend IRBuilder2 {
     }
 
     internal func CreateLocalStringLiteral(value: String): LLVMValueRef {
-        let context = GetCGContext().GetCHIRBuilder().context
+        let context = GetCGContext().declarations
         let ty = context.GetRawArrayTy(context.GetUInt8Ty(), modal: ModalInfo(CHIRMode.MUST))
         let array = AllocateArray(ty, GetInt64(value.size))
         if (!value.isEmpty()) {

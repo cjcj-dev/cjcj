@@ -377,6 +377,8 @@ public class ChirTypeArena <: ChirTypeInterner {
     private let constIds = HashMap<Int64, ConstId>()
     private let constantHeads = HashMap<Int64, ConstId>()
     private let constantNext = ArenaBuffer<ConstId>(ARENA_INVALID_ID)
+    // Coalesced imports share an ABI declaration but bind their own generic parameters.
+    private let aliasGenerics = HashMap<UInt64, ArenaSpan>()
     private let funcSymbols = HashMap<ArenaFunctionSymbol, FuncId>()
     private let globalSymbols = HashMap<UInt64, GlobalId>()
     private var distinctFunctionDefinitions = false
@@ -433,15 +435,15 @@ public class ChirTypeArena <: ChirTypeInterner {
         synchronized(mutex) { types[id] }
     }
     public func ReadString(id: StrId): String { strings.Read(id) }
-    func FunctionCount(): UInt32 {
+    public func FunctionCount(): UInt32 {
         if (readOnly) { return funcs.size }
         synchronized(mutex) { funcs.size }
     }
-    func GlobalCount(): UInt32 {
+    public func GlobalCount(): UInt32 {
         if (readOnly) { return globals.size }
         synchronized(mutex) { globals.size }
     }
-    func DefinitionCount(): UInt32 {
+    public func DefinitionCount(): UInt32 {
         if (readOnly) { return defs.size }
         synchronized(mutex) { defs.size }
     }
@@ -929,11 +931,21 @@ public class ChirTypeArena <: ChirTypeInterner {
             id = funcs.Add(FuncSlot())
         } else if (funcs[id].defined || (!defined && (fn.GetNumOfParams() == 0 || funcs[id].defaultHelpers.len != 0))) {
             funcIds[fn.nodeId] = id
+            let name = strings.Intern(fn.GetIdentifier())
+            if (name != funcs[id].name) {
+                aliasGenerics[(UInt64(id) << 32) | UInt64(name)] = ImportGenericParams(fn.GetGenericTypeParams())
+            }
             return id
         }
         funcIds[fn.nodeId] = id
         FillFunctionDecl(fn, id, signature, defined)
         return id
+    }
+
+    public func FunctionGenericParams(id: FuncId, name: StrId): ArenaSpan {
+        let row = funcs[id]
+        if (name == row.name) { return row.genericParams }
+        return aliasGenerics.get((UInt64(id) << 32) | UInt64(name)) ?? row.genericParams
     }
 
     private func FillFunctionDecl(fn: Function, id: FuncId, signature: ChirTypeId, defined: Bool): Unit {
@@ -1186,21 +1198,11 @@ public class ChirTypeArena <: ChirTypeInterner {
     func PreparedFunction(fn: Function): FuncId { funcIds.get(fn.nodeId).getOrThrow() }
     func PreparedGlobal(global: GlobalVar): GlobalId { globalIds.get(global.nodeId).getOrThrow() }
 
-    func BindProjectedTypes(handles: Array<Type>): Unit {
-        synchronized(mutex) {
-            RequireWritable()
-            for (i in 0..handles.size) {
-                let key = handles[i].objectId
-                if (!typeIds.contains(key)) { typeIds[key] = UInt32(i) }
-            }
-        }
-    }
-
     public func BoundType(ty: Type): Option<ChirTypeId> {
         if (readOnly) { return typeIds.get(ty.objectId) }
         synchronized(mutex) { typeIds.get(ty.objectId) }
     }
-    func IsReferenceOnlyDefinition(id: DefId): Bool {
+    public func IsReferenceOnlyDefinition(id: DefId): Bool {
         if (readOnly) { return referenceOnlyDefs.contains(id) }
         synchronized(mutex) { referenceOnlyDefs.contains(id) }
     }

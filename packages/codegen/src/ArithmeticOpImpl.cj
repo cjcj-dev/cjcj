@@ -199,8 +199,8 @@ private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
     let targetTyKind = irBuilder.GetTypeKindFromType(targetTy)
     let srcTyKind = irBuilder.GetTypeKindFromType(srcTy)
     // convert signed integer to signed integer.
-    if (targetTy.IsInteger() && (targetTy as IntType).getOrThrow().IsSigned() &&
-        srcTy.IsInteger() && (srcTy as IntType).getOrThrow().IsSigned()) {
+    if (targetTy.IsInteger() && targetTy.IsSigned() &&
+        srcTy.IsInteger() && srcTy.IsSigned()) {
         // target type is bigger than source type.
         if (TypeKindIndex(targetTyKind) > TypeKindIndex(srcTyKind)) {
             return irBuilder.CreateSExt(srcValue,
@@ -212,7 +212,7 @@ private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
     }
 
     // convert unsigned integer to signed integer.
-    if (targetTy.IsInteger() && (targetTy as IntType).getOrThrow().IsSigned()) {
+    if (targetTy.IsInteger() && targetTy.IsSigned()) {
         if (TypeKindIndex(targetTyKind) == TypeKindIndex(INTEGER_CONVERT_MAP.get(srcTyKind).getOrThrow())) {
             return srcValue
         }
@@ -227,7 +227,7 @@ private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
     }
 
     // convert signed integer to unsigned integer.
-    if (srcTy.IsInteger() && (srcTy as IntType).getOrThrow().IsSigned()) {
+    if (srcTy.IsInteger() && srcTy.IsSigned()) {
         if (TypeKindIndex(INTEGER_CONVERT_MAP.get(targetTyKind).getOrThrow()) == TypeKindIndex(srcTyKind)) {
             return srcValue
         }
@@ -306,7 +306,7 @@ private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lVa
         ret = irBuilder.CreateBinaryTyped(ExprKind.LSHIFT, lValue.GetRawValue(), rConvValue, None, None, name: "shl")
     } else if (binOp.GetOpKind() == ExprKind.RSHIFT) {
         let opTy = binOp.Result().getOrThrow().GetType().getOrThrow()
-        if (opTy.IsInteger() && (opTy as IntType).getOrThrow().IsSigned()) {
+        if (opTy.IsInteger() && opTy.IsSigned()) {
             ret = irBuilder.CreateBinaryTyped(ExprKind.RSHIFT, lValue.GetRawValue(), rConvValue, Some(opTy), Some(opTy),
                 name: "ashr")
         } else {

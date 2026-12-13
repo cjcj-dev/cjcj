@@ -1,8 +1,7 @@
 package cjcj::codegen
 
-import cjcj::chir.ConstructorReturnsReceiver
-import cjcj::chir.FuncKind
-import cjcj::chir.Function
+import cjcj::chir.*
+
 
 private let LLVM_INTEGER_TYPE_KIND: Int32 = 8
 private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
@@ -372,8 +371,8 @@ public func SetZExtAttrForCFunc(callBase: LLVMValueRef, functionType: LLVMTypeRe
     }
 }
 
-public func ShouldReturnVoid(fn: Function): Bool {
-    if (ConstructorReturnsReceiver(fn)) {
+public func ShouldReturnVoid(fn: ArenaFunction): Bool {
+    if (ArenaConstructorReturnsReceiver(fn)) {
         return false
     }
     let kind = fn.GetFuncKind()

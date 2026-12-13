@@ -1,32 +1,29 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.Attribute
-import cjcj::chir.GlobalVar
-import cjcj::chir.StringLiteral
-import cjcj::chir.MangleType
 
 // Name of the internal 1-byte .bss guard emitted next to zero-sized globals (upstream !2302).
 private let ZERO_SIZE_GV_GUARD = ".cjzsguard"
 
 private class GlobalVariableGeneratorImpl <: IRGeneratorImpl {
     private let cgMod: CGModule
-    private let chirGVs: ArrayList<GlobalVar>
+    private let chirGVs: ArrayList<ArenaGlobal>
     private let splitNum: Int64
 
-    public init(cgMod: CGModule, chirGVs: ArrayList<GlobalVar>, splitNum: Int64) {
+    public init(cgMod: CGModule, chirGVs: ArrayList<ArenaGlobal>, splitNum: Int64) {
         this.cgMod = cgMod
         this.chirGVs = chirGVs
         this.splitNum = splitNum
     }
 
     public func EmitIR(): Unit {
-        let quickGVs = HashSet<GlobalVar>()
+        let quickGVs = HashSet<ArenaGlobal>()
         for (chirGV in chirGVs) {
             quickGVs.add(chirGV)
         }
         var needZeroSizeGuard = false
-        for (chirGV in cgMod.GetCGContext().GetCHIRPackage().GetGlobalVarsWithInit()) {
+        for (chirGV in cgMod.GetCGContext().GetDeclarations().GetGlobalVarsWithInit()) {
             let globalValue = cgMod.GetOrInsertGlobalVariable(chirGV)
             let rawGlobal = globalValue.GetRawValue()
             cgMod.GetDIBuilder().getOrThrow().CreateGlobalVar(chirGV)
@@ -48,18 +45,17 @@ private class GlobalVariableGeneratorImpl <: IRGeneratorImpl {
             }
             if (let Some(initializer) <- chirGV.GetInitializer()) {
                 try (builder = IRBuilder2(cgMod)) {
-                    let literalValue = HandleLiteralValue(builder, initializer)
-                    if (initializer.GetType().getOrThrow().IsString()) {
-                        let stringLiteral = (initializer as StringLiteral) ??
-                            throw IllegalStateException("string literal global initializer expected StringLiteral")
+                    let ty = chirGV.decls.TypeAt(initializer.typeId)
+                    let literalValue = builder.CreateLiteralValue(initializer, ty)
+                    if (ty.IsString()) {
                         unsafe { LLVMSetInitializer(rawGlobal, LLVMConstNull(cgMod.GetCGContext().GetCjStringType())) }
                         cgMod.GetCGContext().AddCJString(
-                            LLVMCStringToString(unsafe { LLVMGetValueName(rawGlobal) }) ?? "", stringLiteral.value)
+                            LLVMCStringToString(unsafe { LLVMGetValueName(rawGlobal) }) ?? "", chirGV.decls.Name(UInt32(initializer.bits)))
                     } else {
                         unsafe { LLVMSetInitializer(rawGlobal, literalValue) }
                     }
                 }
-                if (chirGV.TestAttr(Attribute.READONLY) && !initializer.GetType().getOrThrow().IsString()) {
+                if (chirGV.TestAttr(Attribute.READONLY) && !chirGV.decls.TypeAt(initializer.typeId).IsString()) {
                     unsafe {
                         LLVMSelfhostGlobalVariableAddEnumAttribute(rawGlobal, 49u32)
                         LLVMSetGlobalConstant(rawGlobal, 1)
@@ -70,7 +66,7 @@ private class GlobalVariableGeneratorImpl <: IRGeneratorImpl {
             }
             if (chirGV.GetParentCustomTypeDef().isNone()) {
                 if (let Some(chirTy) <- chirGV.GetType()) {
-                    let metadata = LLVMCreateMDTupleFromString(cgMod.GetLLVMContext(), MangleType(chirTy))
+                    let metadata = LLVMCreateMDTupleFromString(cgMod.GetLLVMContext(), MangleArenaType(chirTy))
                     LLVMSetGlobalMetadata(cgMod.GetLLVMContext(), rawGlobal, GC_GLOBAL_VAR_TYPE, metadata)
                 }
             }
@@ -113,7 +109,7 @@ private func AppendZeroSizeGVGuard(cgMod: CGModule): Unit {
 }
 
 
-public func EmitGlobalVariableIR(cgMod: CGModule, chirGVs: ArrayList<GlobalVar>, splitNum: Int64): Unit {
+public func EmitGlobalVariableIR(cgMod: CGModule, chirGVs: ArrayList<ArenaGlobal>, splitNum: Int64): Unit {
     let generator = GlobalVariableGeneratorImpl(cgMod, chirGVs, splitNum)
     IRGenerator(generator).EmitIR()
 }

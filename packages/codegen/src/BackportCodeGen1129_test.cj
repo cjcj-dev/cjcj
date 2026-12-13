@@ -16,7 +16,7 @@ class BackportCodeGen1129Test {
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
-        let data = CHIRData(builder.context, pkg ?? builder.CreatePackage("ti_guard"))
+        let data = pkg ?? builder.CreatePackage("ti_guard")
         return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag))
     }
 
@@ -44,7 +44,7 @@ class BackportCodeGen1129Test {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             var emissionError = ""
             try {
-                let result = CastValueToType(ir, unsafe { LLVMGetParam(fn, 0u32) }, source, target, targetType,
+                let result = CastValueToType(ir, unsafe { LLVMGetParam(fn, 0u32) }, module.FixtureType(source), module.FixtureType(target), targetType,
                     overflowStrategy: OverflowStrategy.THROWING)
                 ir.CreateRet(result)
             } catch (e: Exception) {
@@ -98,7 +98,7 @@ class BackportCodeGen1129Test {
 
         let module = NewModule(builder, pkg: pkg)
         try {
-            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(extension)
+            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(module.FixtureDef(extension))
             GenerateInterfaceExtensionDefs(module)
             let name = GetTypeQualifiedName(target) + "_ed_" + GetTypeQualifiedName(markerType) + "_cs"
             var predicate = LLVMNullValue()
@@ -166,13 +166,13 @@ class BackportCodeGen1129Test {
             let t = context.GetGenericTy("T")
             let inner = context.GetTupleTy(ArrayList<Type>([t, context.GetInt64Ty()]))
             let outer = context.GetTupleTy(ArrayList<Type>([inner, context.GetInt64Ty()]))
-            let providers = HashMap<Int64, (IRBuilder2) -> LLVMValueRef>()
+            let providers = HashMap<ChirTypeId, (IRBuilder2) -> LLVMValueRef>()
             let observed = CoreBox<LLVMBasicBlockRef>(LLVMNullBasicBlock())
-            providers[t.objectId] = { current: IRBuilder2 =>
+            providers[module.FixtureType(t).id] = { current: IRBuilder2 =>
                 observed.value = current.GetInsertBlock()
                 current.CreateLoad(ti, slot, name: "child.ti")
             }
-            let generated = ir.CreateTypeInfo(outer, providers, canChangeBB: false)
+            let generated = ir.CreateTypeInfo(module.FixtureType(outer), providers, canChangeBB: false)
             ir.CreateRet(ir.CreateBitCast(generated, ti))
             @Expect(observed.value.toUIntNative(), guarded.toUIntNative())
             @Expect(module.Verify(), true)
@@ -222,7 +222,7 @@ class BackportCodeGen1129Test {
         pkg.AddClass(def)
         let module = NewModule(builder, pkg: pkg)
         try {
-            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(def)
+            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(module.FixtureDef(def))
 
             GenerateInterfaceExtensionDefs(module)
 

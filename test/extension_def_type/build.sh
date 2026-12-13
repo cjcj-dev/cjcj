@@ -13,6 +13,7 @@ while IFS= read -r -d '' dir; do
   args+=(--import-path "$dir" -L "$dir")
 done < <(find "$product/target/release" -mindepth 1 -maxdepth 1 -type d -print0)
 while IFS= read -r -d '' archive; do libs+=("$archive"); done < <(find "$product/target/release" -name '*.a' -type f -print0 | sort -z)
-link="--export-dynamic --start-group ${libs[*]} --end-group $shim $product/runtime_shim/cjc_runtime_config.o $llvm -lstdc++"
+backend="$product/runtime_shim/cjc_llvm_backend.o"
+link="--export-dynamic --start-group ${libs[*]} --end-group $shim $backend $product/runtime_shim/cjc_runtime_config.o $llvm -lstdc++"
 "$CANGJIE_HOME/bin/cjc" --test -O1 "${args[@]}" "$source_dir/ExtensionDefType_test.cj" --link-options "$link" -o "$output"
-sha256sum "$output" "$llvm" "$shim" "${libs[@]}" > "$output.sha256"
+sha256sum "$output" "$llvm" "$shim" "$backend" "${libs[@]}" > "$output.sha256"

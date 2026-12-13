@@ -1,8 +1,8 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.*
 import cjcj::option.OSType
 import cjcj::utils.{CORE_PACKAGE_NAME, OBJECT_NAME, REF_PACKAGE_NAME, STD_LIB_FUTURE, STD_LIB_WAIT_QUEUE, STD_LIB_WEAK_REF, SYNC_PACKAGE_NAME}
 
@@ -442,7 +442,7 @@ class ArenaCGTypeInfos {
                 else { CHIRLinkage2LLVMLinkage(linkage) }
             AddLinkageTypeMetadata(template, llvmLinkage, symbols.parallel)
             if (symbols.options.enableCompileDebug && let Some(di) <- diBuilder && let Some(owner) <- layouts.owner) {
-                di.CreateAnonymousTypeForGenericType(template, owner.GetCGPkgContext().arenaSymbols.TypeAt(id))
+                di.CreateAnonymousTypeForGenericType(template, owner.GetCGPkgContext().arenaDeclarations.TypeAt(id))
             }
         }
     }

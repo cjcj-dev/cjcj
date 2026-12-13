@@ -1,6 +1,5 @@
 package cjcj::codegen
 
-import cjcj::chir.*
 import std.collection.*
 
 public func GenerateSpawn(irBuilder: IRBuilder2, spawnInfo: ArenaExpr): LLVMValueRef {
@@ -46,11 +45,11 @@ private func MaterializeSpawnArg(irBuilder: IRBuilder2, spawnArg: Option<ArenaVa
     return None
 }
 
-private func FindFutureExecuteMethod(futureValue: ArenaVal): Option<Function> {
+private func FindFutureExecuteMethod(futureValue: ArenaVal): Option<ArenaFunction> {
     if (let Some(futureTy) <- futureValue.GetType()) {
         let typeArgs = futureTy.GetTypeArgs()
         if (!typeArgs.isEmpty()) {
-            if (let Some(classTy) <- (typeArgs[0].StripAllRefs() as ClassType)) {
+            if (let Some(classTy) <- (typeArgs[0].StripAllRefs().AsClassType())) {
                 for (method in classTy.GetClassDef().GetMethods()) {
                     if (method.GetSrcCodeIdentifier() == "execute") {
                         return Some(method)

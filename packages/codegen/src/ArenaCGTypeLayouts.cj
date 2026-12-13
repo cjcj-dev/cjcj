@@ -1,7 +1,7 @@
 package cjcj::codegen
 
-import std.collection.*
 import cjcj::chir.*
+import std.collection.*
 import cjcj::option.{ArchType, EnvironmentType, TripleInfo}
 import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 import cjcj::mangle.DecimalToManglingNumber
@@ -478,7 +478,7 @@ public struct ArenaCGType {
     private prop decls: ArenaCGDeclarations { get() { cgMod.GetArenaTypeLayouts().declarations } }
     public prop kind: TypeKind { get() { decls.TypeRow(id).typeKind } }
     func GetCGModule(): CGModule { cgMod }
-    public func GetOriginal(): Type { cgMod.BodyType(id) }
+    public func GetOriginal(): ArenaTypeRef { cgMod.BodyType(id) }
     public func GetLLVMType(): LLVMTypeRef { layout.valueType }
     public func GetLayoutType(): LLVMTypeRef { layout.layoutType }
     public func GetSize(): Option<Int64> { layout.knownSize }
@@ -589,7 +589,7 @@ public struct ArenaCGType {
         IsOptionLikeNonRef() || IsOptionLikeT() || IsZeroSizeEnum() || IsAllAssociatedValuesAreNonRef()
     }
 
-    public func GetAssociatedValueTypeOfOptionLike(): Option<Type> {
+    public func GetAssociatedValueTypeOfOptionLike(): Option<ArenaTypeRef> {
         layout.associated.map({ payload => payload.BodyType(cgMod) })
     }
 
@@ -599,7 +599,7 @@ public struct ArenaCGType {
             case TypeKind.TYPE_REFTYPE | TypeKind.TYPE_RAWARRAY | TypeKind.TYPE_VARRAY | TypeKind.TYPE_BOXTYPE =>
                 return cgMod.ResolveType(decls.Argument(id, 0))
             case TypeKind.TYPE_CPOINTER | TypeKind.TYPE_CSTRING =>
-                return cgMod.GetArenaCGType(cgMod.GetCGContext().GetCHIRBuilder().context.GetInt8Ty())
+                return cgMod.GetArenaCGType(cgMod.GetCGContext().declarations.GetInt8Ty())
             case TypeKind.TYPE_STRUCT | TypeKind.TYPE_CLASS | TypeKind.TYPE_TUPLE | TypeKind.TYPE_ENUM =>
                 let fields = GetContainedTypes()
                 if (!fields.isEmpty()) { return fields[0] }
@@ -610,7 +610,7 @@ public struct ArenaCGType {
 
     public func GetContainedTypes(): ArrayList<ArenaCGType> {
         let fields = ArrayList<ArenaCGType>()
-        let ctx = cgMod.GetCGContext().GetCHIRBuilder().context
+        let ctx = cgMod.GetCGContext().declarations
         match (kind) {
             case TypeKind.TYPE_TUPLE =>
                 for (i in 0..decls.TypeRow(id).argLen) { fields.add(cgMod.ResolveType(decls.Argument(id, i))) }
@@ -640,12 +640,12 @@ public struct ArenaCGType {
         return GetContainedTypes()[Int64(index)]
     }
 
-    public static func GetOrCreateEnumCtorLayoutType(cgModule: CGModule, enumTy: EnumType,
-        ctorIndex: Int64, paramTypes: ArrayList<Type>): LLVMTypeRef {
+    public static func GetOrCreateEnumCtorLayoutType(cgModule: CGModule, enumTy: ArenaTypeRef,
+        ctorIndex: Int64, paramTypes: ArrayList<ArenaTypeRef>): LLVMTypeRef {
         var className = enumTy.GetEnumDef().GetPackageName() + ":" +
-            GetCustomTypeDefIdentifier(enumTy.GetEnumDef()) + ":" + ctorIndex.toString()
+            enumTy.use.QualifiedIdentifier(enumTy.GetEnumDef().row) + ":" + ctorIndex.toString()
         if (!enumTy.GetTypeArgs().isEmpty()) {
-            className += "<" + GetTypeArgsQualifiedName(enumTy.GetTypeArgs()) + ">"
+            className += "<" + String.join(enumTy.GetTypeArgs().toArray().map({ ty => ty.use.Name() }), delimiter: ",") + ">"
         }
         let layoutName = GetClassObjLayoutName(className)
         var enumCtorLayoutType = LLVMNullType()
@@ -655,12 +655,12 @@ public struct ArenaCGType {
         if (!enumCtorLayoutType.isNull()) {
             return enumCtorLayoutType
         }
-        let fieldTypes = ArrayList<Type>()
+        let fieldTypes = ArrayList<ArenaTypeRef>()
         let cgEnumType = cgModule.GetArenaCGType(enumTy)
         fieldTypes.add(if (cgEnumType.IsOptionLike()) {
-            cgModule.GetCGContext().GetCHIRBuilder().context.GetBoolTy()
+            cgModule.GetCGContext().declarations.GetBoolTy()
         } else {
-            cgModule.GetCGContext().GetCHIRBuilder().context.GetInt32Ty()
+            cgModule.GetCGContext().declarations.GetInt32Ty()
         })
         for (paramType in paramTypes) {
             fieldTypes.add(paramType)
@@ -752,81 +752,52 @@ public struct ArenaCGType {
         return result
     }
 
-    public static func GetRefTypeOf(chirBuilder: CHIRBuilder, typeOfCHIR: Type): RefType {
-        return chirBuilder.context.GetRefTy(typeOfCHIR)
+    public static func GetRefTypeOf(chirBuilder: ArenaCGDeclarations, typeOfCHIR: ArenaTypeRef): ArenaTypeRef {
+        return chirBuilder.GetRefTy(typeOfCHIR)
     }
 
-    public static func GetRefTypeOfCHIRInt8(chirBuilder: CHIRBuilder): RefType {
-        return GetRefTypeOf(chirBuilder, chirBuilder.context.GetInt8Ty())
+    public static func GetRefTypeOfCHIRInt8(chirBuilder: ArenaCGDeclarations): ArenaTypeRef {
+        return GetRefTypeOf(chirBuilder, chirBuilder.GetInt8Ty())
     }
 
     public static func GetInt64CGType(cgMod: CGModule): ArenaCGType {
-        return cgMod.GetArenaCGType(cgMod.GetCGContext().GetCHIRBuilder().context.GetInt64Ty())
+        return cgMod.GetArenaCGType(cgMod.GetCGContext().declarations.GetInt64Ty())
     }
 
     public static func GetUInt32CGType(cgMod: CGModule): ArenaCGType {
-        return cgMod.GetArenaCGType(cgMod.GetCGContext().GetCHIRBuilder().context.GetUInt32Ty())
+        return cgMod.GetArenaCGType(cgMod.GetCGContext().declarations.GetUInt32Ty())
     }
 
     public static func GetUnitCGType(cgMod: CGModule): ArenaCGType {
-        return cgMod.GetArenaCGType(cgMod.GetCGContext().GetCHIRBuilder().context.GetUnitTy())
+        return cgMod.GetArenaCGType(cgMod.GetCGContext().declarations.GetUnitTy())
     }
 
     public static func GetNothingCGType(cgMod: CGModule): ArenaCGType {
-        return cgMod.GetArenaCGType(cgMod.GetCGContext().GetCHIRBuilder().context.GetNothingType())
+        return cgMod.GetArenaCGType(cgMod.GetCGContext().declarations.GetNothingType())
     }
 
     public static func GetZeroSizedCGType(cgMod: CGModule): ArenaCGType {
-        return cgMod.GetArenaCGType(cgMod.GetCGContext().GetCHIRBuilder().GetZeroSizedTy())
+        return cgMod.GetArenaCGType(cgMod.GetCGContext().declarations.GetZeroSizedTy())
     }
 
     public static func GetCStringCGType(cgMod: CGModule): ArenaCGType {
-        return cgMod.GetArenaCGType(cgMod.GetCGContext().GetCHIRBuilder().context.GetCStringTy())
+        return cgMod.GetArenaCGType(cgMod.GetCGContext().declarations.GetCStringTy())
     }
 
-    public static func GetNameOfTypeInfoGV(chirType: Type): String {
-        return GetTypeQualifiedName(chirType) + ".ti"
+    public static func GetNameOfTypeInfoGV(chirType: ArenaTypeRef): String {
+        return ArenaQualifiedName(chirType) + ".ti"
     }
 
-    public static func GetNameOfTypeTemplateGV(chirType: Type): String {
-        if (chirType.IsTuple()) {
-            return "Tuple.tt"
-        }
-        if (chirType.IsRawArray()) {
-            return "RawArray.tt"
-        }
-        if (chirType.IsVArray()) {
-            return "VArray.tt"
-        }
-        if (chirType.IsCPointer()) {
-            return "CPointer.tt"
-        }
-        if (chirType.IsFunc() || chirType.IsCFunc()) {
-            return "CFunc.tt"
-        }
-        if (chirType.IsBox()) {
-            return "Box.tt"
-        }
-        if (let Some(customTy) <- (chirType as CustomType)) {
-            if (IsAutoEnvBaseType(customTy)) {
-                return "Closure.tt"
-            }
-            let def = customTy.GetCustomTypeDef()
-            let packageName = if (let Some(genericDecl) <- def.GetGenericDecl()) {
-                genericDecl.GetPackageName()
-            } else {
-                def.GetPackageName()
-            }
-            return packageName + ":" + GetCustomTypeIdentifier(customTy) + ".tt"
-        }
-        return chirType.ToString() + ".tt"
+    public static func GetNameOfTypeTemplateGV(chirType: ArenaTypeRef): String {
+        return chirType.use.TypeTemplateName()
     }
+
     public static func NeedAndroidArm32AlignedEnumLayout(target: TripleInfo): Bool {
         return target.arch == ArchType.ARM32 && target.env == EnvironmentType.ANDROID
     }
 
     public static func GetAndroidArm32AssociatedNonRefLayoutType(cgMod: CGModule,
-        fieldTypes: ArrayList<Type>): LLVMTypeRef {
+        fieldTypes: ArrayList<ArenaTypeRef>): LLVMTypeRef {
         if (fieldTypes.isEmpty()) {
             return unsafe { LLVMStructTypeInContext(cgMod.GetLLVMContext().raw, CPointer<LLVMTypeRef>(), 0u32, 0) }
         }
@@ -849,7 +820,7 @@ public struct ArenaCGType {
     }
 
     public static func ComputeAssociatedNonRefLayout(cgMod: CGModule,
-        fieldTypes: ArrayList<Type>): AssociatedNonRefLayout {
+        fieldTypes: ArrayList<ArenaTypeRef>): AssociatedNonRefLayout {
         return if (ArenaCGType.NeedAndroidArm32AlignedEnumLayout(cgMod.GetCGContext().GetCompileOptions().target)) {
             ComputeAndroidArm32StructAssociatedNonRefLayout(cgMod, fieldTypes)
         } else {
@@ -858,7 +829,7 @@ public struct ArenaCGType {
     }
 
     private static func ComputeDefaultAssociatedNonRefLayout(cgMod: CGModule,
-        fieldTypes: ArrayList<Type>): AssociatedNonRefLayout {
+        fieldTypes: ArrayList<ArenaTypeRef>): AssociatedNonRefLayout {
         let resultLayout = AssociatedNonRefLayout()
         var currentOffset: UInt32 = 0u32
         for (fieldType in fieldTypes) {
@@ -874,7 +845,7 @@ public struct ArenaCGType {
     }
 
     private static func ComputeAndroidArm32StructAssociatedNonRefLayout(cgMod: CGModule,
-        fieldTypes: ArrayList<Type>): AssociatedNonRefLayout {
+        fieldTypes: ArrayList<ArenaTypeRef>): AssociatedNonRefLayout {
         let resultLayout = AssociatedNonRefLayout()
         let modelLayoutType = ArenaCGType.GetAndroidArm32AssociatedNonRefLayoutType(cgMod, fieldTypes)
         resultLayout.size = UInt32(cgMod.GetTypeSize(modelLayoutType))
@@ -900,7 +871,7 @@ public struct ArenaCGType {
         return result
     }
 
-    public static func GenerateArrayLayoutType(cgMod: CGModule, ty: RawArrayType): LLVMTypeRef {
+    public static func GenerateArrayLayoutType(cgMod: CGModule, ty: ArenaTypeRef): LLVMTypeRef {
         let array = cgMod.GetArenaCGType(ty)
         if (!array.GetLayoutType().isNull()) { return array.GetLayoutType() }
 
@@ -923,19 +894,10 @@ extend ArenaCGTypeUse {
         return mod.GetArenaCGType(BodyType(mod))
     }
 
-    func BodyType(mod: CGModule): Type {
-        let original = mod.BodyType(id)
-        if (cacheable) { return original }
-        let builder = mod.GetCGContext().GetCHIRBuilder()
-        let args = ArrayList<Type>(Int64(row.argLen), { i => Arg(UInt32(i)).BodyType(mod) })
-        let ty = CreateNewTypeWithArgs(original, args, builder)
-        if (row.modal == decls.TypeRow(id).modal) { return ty }
-        let modal = match (row.modal) {
-            case 1 => ModalInfo(CHIRMode.MAYBE)
-            case 2 => ModalInfo(CHIRMode.MUST)
-            case _ => ModalInfo()
-        }
-        return builder.WithModal(ty, modal)
+    func BodyType(mod: CGModule): ArenaTypeRef {
+        if (cacheable) { return mod.BodyType(id) }
+        let args = Array<ChirTypeId>(Int64(row.argLen), { i => Arg(UInt32(i)).BodyType(mod).id })
+        return mod.BodyType(mod.GetCGContext().declarations.interner.ResolveOptType(row, args))
     }
 }
 
@@ -1101,7 +1063,7 @@ func AlignedStructFieldType(ctx: LLVMContextHandle, data: LLVMTargetDataHandle, 
     return result
 }
 
-public func GetLLVMStructType(cgMod: CGModule, elementTypes: ArrayList<Type>, name: String): LLVMTypeRef {
+public func GetLLVMStructType(cgMod: CGModule, elementTypes: ArrayList<ArenaTypeRef>, name: String): LLVMTypeRef {
     let cgCtx = cgMod.GetCGContext()
     let llvmCtx = cgMod.GetLLVMContext()
     var layoutType = LLVMNullType()

@@ -2,8 +2,10 @@ package cjcj::codegen
 
 import cjcj::chir.*
 
-func GetExecutableArenaBody(pkg: ChirArenaPackage, fn: Function): Option<ChirFuncArena> {
-    let id = pkg.FindFunctionId(fn) ?? return None
+
+func GetExecutableArenaBody(pkg: ChirArenaPackage, fn: ArenaFunction): Option<ChirFuncArena> {
+    let id = fn.id
+    if (!fn.row.defined) { return None }
     let body = pkg.GetBody(id) ?? return None
     if (body.RootGroup() == ARENA_INVALID_ID) { return None }
     return Some(body)
@@ -12,8 +14,8 @@ func GetExecutableArenaBody(pkg: ChirArenaPackage, fn: Function): Option<ChirFun
 // A function's LLVM mappings live exactly as long as its frozen body is being emitted.
 class ArenaEmitState {
     let reader: ChirBodyReader
-    let function: Function
-    let symbols: ArenaCodeGenSymbols
+    let function: ArenaFunction
+    let symbols: ArenaCGDeclarations
     let mappedValues: Array<Option<CGValue>>
     let mappedBlocks: Array<Option<LLVMBasicBlockRef>>
     var prepForVirtualCallBB = LLVMNullBasicBlock()
@@ -22,7 +24,7 @@ class ArenaEmitState {
     private var valuesToLoad: Option<Array<Option<(LLVMTypeRef, LLVMValueRef)>>> = None
     private var boxedValuesToLoad: Option<Array<Option<(LLVMTypeRef, LLVMValueRef)>>> = None
 
-    init(reader: ChirBodyReader, function: Function, symbols: ArenaCodeGenSymbols) {
+    init(reader: ChirBodyReader, function: ArenaFunction, symbols: ArenaCGDeclarations) {
         this.reader = reader
         this.function = function
         this.symbols = symbols

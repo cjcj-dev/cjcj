@@ -82,9 +82,9 @@ class ArenaEmitFunctionIRTest {
         options.target.arch = ArchType.X86_64
         options.optimizationLevel = OptimizationLevel.O0
         let diag = DiagnosticEngine()
-        let context = TestCodeGenContext(CHIRData(builder.context, pkg), options, false, diag, arenaPackage: Some(arena))
+        let context = TestCodeGenContext(pkg, options, false, diag, arenaPackage: Some(arena))
         let part = SubCHIRPackage(1)
-        for (fn in functions) { part.AddFunction(fn) }
+        for (fn in functions) { part.AddFunction(context.arenaDeclarations.FixtureFunction(fn)) }
         let module = CGModule(part, context)
         try {
             for (fn in functions) {

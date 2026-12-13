@@ -65,7 +65,7 @@ extend IRBuilder2 {
     public func CreateUnBoxDeclare(debugNode: ArenaExpr, cgValue: CGValue): Unit {
         let operandTy = DeRef(debugNode.Operand(0).GetType().getOrThrow())
         CJC_ASSERT(operandTy.IsClass())
-        let capturedTy = (operandTy as ClassType).getOrThrow().GetClassDef().GetDirectInstanceVar(0).ty
+        let capturedTy = operandTy.GetClassDef().GetDirectInstanceVar(0).ty
         let capturedCGType = cgMod.GetArenaCGType(capturedTy)
         let load = CreateLoad(cgValue)
         let eleType = cgValue.GetCGType().getOrThrow().GetPointeeCGType().getOrThrow()
@@ -138,11 +138,11 @@ extend IRBuilder2 {
             let payload = GetPayloadFromObject(thisDebug)
             let castedPtr = CreateBitCast(payload, unsafe { LLVMPointerType(argType, 1u32) })
             let addrType = cgMod.GetArenaCGType(
-                ArenaCGType.GetRefTypeOf(cgMod.GetCGContext().GetCHIRBuilder(), debugNode.Operand(0).GetType().getOrThrow()),
+                ArenaCGType.GetRefTypeOf(cgMod.GetCGContext().declarations, debugNode.Operand(0).GetType().getOrThrow()),
                 addrSpace: 1u32)
             CreateStore(cgValue, CGValue(castedPtr, addrType))
             if (ty.IsStruct()) {
-                let curCHIRFunc = (GetInsertCGFunction().getOrThrow().GetOriginal() as Function).getOrThrow()
+                let curCHIRFunc = (GetInsertCGFunction().getOrThrow().GetOriginal() as ArenaFunction).getOrThrow()
                 let shouldUpdateThis = curCHIRFunc.GetSrcCodeIdentifier() == "init" ||
                     curCHIRFunc.TestAttr(Attribute.MUT)
                 if (shouldUpdateThis && argName == "this") {
@@ -188,7 +188,7 @@ extend IRBuilder2 {
             }
             if (let Some((pointerType, boxedValue)) <- cgMod.GetBoxedValuesToLoad(operand)) {
                 let operandType = operand.GetType().getOrThrow()
-                let storageType = if (let Some(refType) <- (operandType as RefType)) { refType.GetBaseType() }
+                let storageType = if (let Some(refType) <- (operandType.AsRefType())) { refType.GetBaseType() }
                     else { operandType }
                 let elementType = cgMod.GetArenaCGType(storageType).GetLLVMType()
                 let managedPointerType = unsafe { LLVMPointerType(elementType, 1u32) }
@@ -239,7 +239,7 @@ extend IRBuilder2 {
         if (!cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
             return
         }
-        let chirFunc = (cgFunc.GetOriginal() as Function).getOrThrow()
+        let chirFunc = (cgFunc.GetOriginal() as ArenaFunction).getOrThrow()
         if (chirFunc.TestAttr(Attribute.NO_DEBUG_INFO)) {
             return
         }

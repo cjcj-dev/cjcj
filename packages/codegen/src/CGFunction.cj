@@ -1,9 +1,7 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.Attribute
-import cjcj::chir.Function
-import cjcj::chir.Value
 import cjcj::option.OptimizationLevel
 import cjcj::utils.CJC_ASSERT
 
@@ -23,7 +21,7 @@ func IsPlainStructZeroStore(store: LLVMValueRef, allocatedType: LLVMTypeRef): Bo
 // !2316: declare the headered entry while the payload entry is still being
 // constructed. The temporary CHIR mapping selects this body during emission;
 // GetOrInsertCGFunction installs the outer entry after its constructor returns.
-private func CreateFunctionWrapperForWithTIBody(chirFunc: Function, cgMod: CGModule): LLVMValueRef {
+private func CreateFunctionWrapperForWithTIBody(chirFunc: ArenaFunction, cgMod: CGModule): LLVMValueRef {
     let cgFunc = cgMod.GetOrInsertCGFunction(chirFunc, forWithTIWrapper: true)
     let reader = cgMod.GetFrozenBody(chirFunc).getOrThrow()
     cgMod.WithArenaBody(chirFunc, reader, { body =>
@@ -121,7 +119,7 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
     }
 }
 
-private func CreateFunctionWrapper(function: LLVMValueRef, signature: ArenaCGFunctionSignature, chirFunc: Function,
+private func CreateFunctionWrapper(function: LLVMValueRef, signature: ArenaCGFunctionSignature, chirFunc: ArenaFunction,
     cgMod: CGModule): LLVMValueRef {
     if (HasAttributeAtIndex(function, UInt32.Max, "wrapper") ||
         HasAttributeAtIndex(function, UInt32.Max, THIS_PARAM_HAS_TI_ATTR)) {
@@ -162,15 +160,15 @@ private func CreateFunctionWrapper(function: LLVMValueRef, signature: ArenaCGFun
 
 public class CGFunction <: CGValue {
     private let cgMod: CGModule
-    private let chirFunc: Value
+    private let chirFunc: ArenaSymbol
     public let signature: ArenaCGFunctionSignature
     private var wrapperF: LLVMValueRef = LLVMNullValue()
-    public let genericParamsMap: HashMap<Int64, (IRBuilder2) -> LLVMValueRef> =
-        HashMap<Int64, (IRBuilder2) -> LLVMValueRef>()
+    public let genericParamsMap: HashMap<ChirTypeId, (IRBuilder2) -> LLVMValueRef> =
+        HashMap<ChirTypeId, (IRBuilder2) -> LLVMValueRef>()
     public let genericParamsNameMap: HashMap<String, (IRBuilder2) -> LLVMValueRef> =
         HashMap<String, (IRBuilder2) -> LLVMValueRef>()
 
-    public init(function: LLVMValueRef, signature: ArenaCGFunctionSignature, chirFunc: Function, cgMod: CGModule) {
+    public init(function: LLVMValueRef, signature: ArenaCGFunctionSignature, chirFunc: ArenaFunction, cgMod: CGModule) {
         super(function, cgMod.ResolveType(signature.signature.id))
         this.cgMod = cgMod
         this.chirFunc = chirFunc
@@ -192,7 +190,7 @@ public class CGFunction <: CGValue {
         wrapperF = CreateFunctionWrapper(function, signature, chirFunc, cgMod)
     }
 
-    public func GetOriginal(): Value { return chirFunc }
+    public func GetOriginal(): ArenaSymbol { return chirFunc }
     // A function used as a value must enter the copying wrapper. Direct body
     // calls explicitly use GetRawFunction and prepare their own fresh copy.
     public override func GetRawValue(): LLVMValueRef {

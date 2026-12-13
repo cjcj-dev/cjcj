@@ -173,13 +173,15 @@ public class IRBuilder2 <: Resource {
         let context = GetCGContext()
         let checker = context.GetCGPkgContext().GetLocalLoweringChecker()
         if (checker.IsSupported()) { return }
-        var chirFunction: Option<Function> = None
-        if (let Some(currentFunction) <- cgFunction) {
-            chirFunction = (currentFunction.GetOriginal() as Function)
-        }
-        if (let Some(expr) <- chirExpr) {
-            checker.Check(symbol, chirFunction, Some(expr.GetDebugLocation()), warning: Some(expr.WarningLocation()))
-        } else { checker.Check(symbol, chirFunction, None) }
+        let chirFunction = cgFunction.flatMap({ fn => fn.GetOriginal() as ArenaFunction })
+        let name = if (let Some(fn) <- chirFunction) {
+            if (fn.GetSrcCodeIdentifier().isEmpty()) { fn.GetIdentifier() } else { fn.GetSrcCodeIdentifier() }
+        } else { "<module>" }
+        checker.CheckAt(symbol, name, chirExpr.map({ e => e.GetDebugLocation() }),
+            chirExpr.map({ e => e.WarningLocation() }), { =>
+                let loc = chirFunction.map({ fn => ArenaFunctionWarningLocation(fn.decls.pkg, fn.id) })
+                ToRangeIfNotZero(loc ?? INVALID_LOCATION)
+            })
     }
 
     public func CheckNoHeapAlloc(operation: String): Unit {
@@ -187,8 +189,8 @@ public class IRBuilder2 <: Resource {
         let checker = context.arenaNoHeapAllocChecker
         if (!checker.HasConstraints()) { return }
         let currentFunction = cgFunction ?? return
-        let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
-        let id = context.arenaSymbols.pkg.FindFunctionId(chirFunction) ?? return ()
+        let chirFunction = (currentFunction.GetOriginal() as ArenaFunction) ?? return
+        let id = chirFunction.id
         checker.CheckFunction(id, chirExpr.map({ e => e.id }), operation, body: cgMod.GetFrozenBody(chirFunction))
     }
 
@@ -197,8 +199,8 @@ public class IRBuilder2 <: Resource {
         let checker = context.arenaNoWriteBarrierRecChecker
         if (!checker.HasConstraints()) { return }
         let currentFunction = cgFunction ?? return
-        let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
-        let id = context.arenaSymbols.pkg.FindFunctionId(chirFunction) ?? return ()
+        let chirFunction = (currentFunction.GetOriginal() as ArenaFunction) ?? return
+        let id = chirFunction.id
         checker.CheckFunction(id, chirExpr.map({ e => e.id }), body: cgMod.GetFrozenBody(chirFunction))
     }
 
@@ -214,7 +216,7 @@ public class IRBuilder2 <: Resource {
         }
     }
 
-    public func GetTypeKindFromType(ty: Type): TypeKind {
+    public func GetTypeKindFromType(ty: ArenaTypeRef): TypeKind {
         var typeKind = ty.GetTypeKind()
         let isArm32 = GetCGContext().GetCompileOptions().target.Is32BitPointer()
         if (typeKind == TypeKind.TYPE_UINT_NATIVE) {

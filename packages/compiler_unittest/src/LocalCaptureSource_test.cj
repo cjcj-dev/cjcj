@@ -2,7 +2,7 @@ package cjcj::compiler_unittest
 
 import cjcj::ast.{ASTMode, CallExpr, FuncParam, FuncTy, RefExpr, VarDecl, VisitAction, Walker}
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
-import cjcj::chir.{ARENA_INVALID_ID, ArenaExprKind, CHIRMode, ChirTypeArena, ChirTypeId, ExprKind, IsCapturedClassInCC,
+import cjcj::chir.{ARENA_INVALID_ID, ArenaExprKind, CHIRMode, ChirTypeArena, ChirTypeId, ExprKind,
     TypeKind, TypeKindIndex}
 import cjcj::frontend.CompileStage
 import std.unittest.*
@@ -59,20 +59,22 @@ public class LocalCaptureSourceTest {
         @Expect(seen[1], 1)
         @Expect(seen[2] >= 2, true)
         @Expect(seen[3], 2)
+        // Captured-class annotations are retained for debug metadata emission.
+        result.instance.invocation.globalOptions.enableCompileDebug = true
         @Assert(result.instance.PerformCHIRCompilation())
         @Assert(result.diag.GetErrorCount(), 0u64)
         var boxes = 0
         var functions = 0
-        let chir = result.instance.chirData.getOrThrow()
-        let pkg = chir.GetCurrentRealCHIRPackage().getOrThrow()
-        let arena = chir.GetArenaPackage().getOrThrow()
+        let arena = result.instance.chirData.getOrThrow().GetArenaPackage().getOrThrow()
         let types = arena.typeArena
-        for (fn in pkg.GetGlobalFunctions()) {
-            if (fn.GetSrcCodeIdentifier() != "probe") { continue }
+        for (fnId in 0..arena.FunctionCount()) {
+            let fn = types.ReadFunction(fnId)
+            if (fn.sourceName == ARENA_INVALID_ID || types.ReadString(fn.sourceName) != "probe") { continue }
             functions++
-            @Expect(fn.GetParam(0).GetType().getOrThrow().StripAllRefs().GetModalInfo().local, data)
-            @Expect(fn.GetReturnType().getOrThrow().StripAllRefs().GetModalInfo().local, data)
-            let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+            let signature = types.ReadType(fn.signature)
+            @Expect(Mode(types, types.TypeArgument(fn.signature, 0)), data)
+            @Expect(Mode(types, types.TypeArgument(fn.signature, signature.argLen - 1)), data)
+            let body = arena.GetBody(fnId).getOrThrow()
             for (id in 0..body.ExprCount() where !body.IsDeleted(id) && ArenaExprKind(body.ReadExpr(id).kind) == ExprKind.ALLOCATE) {
                 let cls = UInt32(body.WordAt(body.Payload(id), 0))
                 let row = types.ReadType(cls)
@@ -80,7 +82,7 @@ public class LocalCaptureSourceTest {
                 let def = types.ReadDefinition(row.defId)
                 let name = types.ReadString(def.name)
                 if (!name.startsWith("$Captured_")) { continue }
-                @Expect(pkg.TryGetClassDef(name).getOrThrow().Get<IsCapturedClassInCC, Bool>())
+                @Expect(arena.IsCapturedClass(row.defId))
                 @Assert(def.members.len, 1u32)
                 let field = types.ReadMember(types.DeclarationIdAt(def.members, 0))
                 @Expect(Mode(types, field.typeId), data)

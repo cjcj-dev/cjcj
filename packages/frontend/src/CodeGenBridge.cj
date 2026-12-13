@@ -2,7 +2,7 @@ package cjcj::frontend
 
 import std.collection.*
 import cjcj::chir.translate.ArenaAST2CHIR
-import cjcj::chir.{ArenaPhase5BWirePackage, PrepareArenaCodeGenHandles, FuncId, ToCHIRPhaseIndex, ChirArenaPrinter,
+import cjcj::chir.{ArenaPhase5BWirePackage, FuncId, ToCHIRPhaseIndex, ChirArenaPrinter,
     ChirArenaWirePackage, ARENA_INVALID_ID, AttributeIndex, DefId, FuncKindIndex}
 import cjcj::chir.opt.{ArenaClosureConversion, ArenaDevirtualization, ArenaFunctionInline, ArenaInlinePolicy,
     ArenaLocalOptRunner, ArenaOptEffectMap, ArenaRangePropagation, ArenaSmallOpts, ChirPassManager,
@@ -244,18 +244,15 @@ class ToCHIR {
                 ChirArenaSerializer.Serialize(wire, temp.filePath)
             }
         }
-        try (recorder = ProfileRecorder("CHIR", "DeclarationSync")) {
-            let handles = PrepareArenaCodeGenHandles(arena, cold, builder)
-            instance.chirData.getOrThrow().SetCodeGenHandles(cold.GetName(), handles)
-            if (!options.disableReflection) { arena.BindReflectionParameters(handles.parameters) }
-        }
         if (options.enIncrementalCompilation) {
             UpdateEffectMapToString(arena, effects, strEffectMap)
         }
         instance.PublishArenaPackage(cold.GetName(), arena)
         let debug = options.enableCompileDebug || options.enableCoverage
         arena.ReleaseWireMetadataForCodeGen(keepFuncLocations: options.displayLineInfo, keepLocations: debug,
-            keepDebugOriginals: debug, keepReflection: !options.disableReflection)
+            keepDebugOriginals: debug, keepReflection: !options.disableReflection,
+            keepWarnings: !options.SupportsLocalModeLowering())
+        arena.FreezeCodeGenBodies()
         ReleasePhaseFreeHeap(phase: "post-chir-sync")
         return Some(cold)
     }

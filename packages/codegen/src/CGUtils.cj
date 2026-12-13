@@ -20,7 +20,7 @@ public func ClearOldIRDumpFiles(output: String, pkgName: String): Unit {
     let _ = FileUtil.RemoveDirectoryRecursively(dumpDir)
 }
 
-public func GetCodeGenGlobalName(value: Value): String {
+public func GetCodeGenGlobalName(value: ArenaSymbol): String {
     return value.GetIdentifierWithoutPrefix()
 }
 
@@ -36,20 +36,20 @@ public func GenDumpPath(output: String, pkgName: String, subName: String,
     return FileUtil.JoinPath(subDir, srcFileName + "." + suffix)
 }
 
-public func GetInstAbstractMethodTypes(interfaceTy: ClassType,
-    builder: CHIRBuilder): ArrayList<(Function, FuncType)> {
-    let result = ArrayList<(Function, FuncType)>()
+public func GetInstAbstractMethodTypes(interfaceTy: ArenaTypeRef,
+    builder: ArenaCGDeclarations): ArrayList<(ArenaFunction, ArenaTypeRef)> {
+    let result = ArrayList<(ArenaFunction, ArenaTypeRef)>()
     let typeArgs = interfaceTy.GetGenericArgs()
     let paramArgs = interfaceTy.GetClassDef().GetGenericTypeParams()
-    let instMap = HashMap<GenericType, Type>()
+    let instMap = HashMap<ChirTypeId, ChirTypeId>()
     CJC_ASSERT(typeArgs.size == paramArgs.size)
     var idx: Int64 = 0
     while (idx < typeArgs.size) {
-        instMap[paramArgs[idx]] = typeArgs[idx]
+        instMap[paramArgs[idx].id] = typeArgs[idx].id
         idx++
     }
     for (method in interfaceTy.GetClassDef().GetMethods()) {
-        let instFuncType = (ReplaceRawGenericArgType(method.GetType().getOrThrow(), instMap, builder) as FuncType).
+        let instFuncType = (SubstituteArenaType(method.GetType().getOrThrow(), instMap, builder).AsFuncType()).
             getOrThrow()
         result.add((method, instFuncType))
     }
@@ -70,18 +70,18 @@ public func IsFPType(ty: LLVMTypeRef): Bool {
 
 // GlobalDCE decodes one node per instantiation. Keep unknown arguments in
 // position: a wildcard in one dimension must not shift its later siblings.
-public func UnwindGenericRelateType(llvmCtx: LLVMContextHandle, ty: Type): ArrayList<LLVMMetadataRef> {
+public func UnwindGenericRelateType(llvmCtx: LLVMContextHandle, ty: ArenaTypeRef): ArrayList<LLVMMetadataRef> {
     let base = ty.StripAllRefs()
     let operands = ArrayList<LLVMMetadataRef>()
     if (base.IsGeneric() || base.IsThis()) {
         operands.add(LLVMCreateMDString(llvmCtx, "$g"))
-    } else if (base.GetTypeArgsRef().isEmpty()) {
+    } else if (base.GetTypeArgs().isEmpty()) {
         operands.add(LLVMCreateMDString(llvmCtx, ArenaCGType.GetNameOfTypeInfoGV(base)))
     } else {
         operands.add(LLVMCreateMDString(llvmCtx, ArenaCGType.GetNameOfTypeTemplateGV(base)))
         for (arg in base.GetTypeArgs()) {
             let child = arg.StripAllRefs()
-            if (child.GetTypeArgsRef().isEmpty() && !child.IsGeneric() && !child.IsThis()) {
+            if (child.GetTypeArgs().isEmpty() && !child.IsGeneric() && !child.IsThis()) {
                 operands.add(LLVMCreateMDString(llvmCtx, ArenaCGType.GetNameOfTypeInfoGV(child)))
             } else {
                 operands.add(LLVMCreateMDTuple(llvmCtx, UnwindGenericRelateType(llvmCtx, child)))
@@ -95,11 +95,11 @@ public func GetClassObjLayoutName(className: String): String {
     return "ObjLayout." + className
 }
 
-public func IsExternalDefinedType(chirTy: Type): Bool {
+public func IsExternalDefinedType(chirTy: ArenaTypeRef): Bool {
     if (!chirTy.IsNominal()) {
         return true
     }
-    return (chirTy as CustomType).getOrThrow().GetCustomTypeDef().TestAttr(Attribute.IMPORTED)
+    return chirTy.GetCustomTypeDef().TestAttr(Attribute.IMPORTED)
 }
 
 public func GetOrCreateNamedStructType(context: LLVMContextHandle, name: String): LLVMTypeRef {
@@ -131,16 +131,16 @@ public func SetStructTypeBody(structType: LLVMTypeRef, body: ArrayList<LLVMTypeR
     }
 }
 
-public func IsCommonStruct(chirTy: Type): Bool {
+public func IsCommonStruct(chirTy: ArenaTypeRef): Bool {
     return chirTy.IsStruct() && !chirTy.IsCPointer() && !chirTy.IsCString()
 }
 
-public func IsStructOrExtendMethod(value: Value): Bool {
-    let functionValue = (value as Function) ?? return false
+public func IsStructOrExtendMethod(value: ArenaSymbol): Bool {
+    let functionValue = (value as ArenaFunction) ?? return false
     let declaredParent = functionValue.GetParentCustomTypeDef() ?? return false
     if (declaredParent.IsStruct()) {
         return true
-    } else if (let Some(extendDef) <- (declaredParent as ExtendDef)) {
+    } else if (let Some(extendDef) <- (declaredParent.AsExtendDef())) {
         if (let Some(extendedTy) <- extendDef.GetExtendedType()) {
             return extendedTy.IsStruct()
         }
@@ -161,7 +161,7 @@ public func GetTypeSize(cgMod: CGModule, llvmType: LLVMTypeRef): UInt64 {
     return cgMod.GetTypeSize(llvmType)
 }
 
-public func GetTypeSize(cgMod: CGModule, chirTy: Type): UInt64 {
+public func GetTypeSize(cgMod: CGModule, chirTy: ArenaTypeRef): UInt64 {
     if (chirTy.IsUnit() || chirTy.IsNothing()) {
         return 0u64
     }
@@ -173,7 +173,7 @@ public func GetTypeAlignment(cgMod: CGModule, llvmType: LLVMTypeRef): UInt64 {
     return UInt64(cgMod.GetABITypeAlignment(llvmType))
 }
 
-public func GetTypeAlignment(cgMod: CGModule, chirTy: Type): UInt64 {
+public func GetTypeAlignment(cgMod: CGModule, chirTy: ArenaTypeRef): UInt64 {
     if (chirTy.IsUnit() || chirTy.IsNothing()) {
         return 1u64
     }
@@ -183,7 +183,7 @@ public func GetTypeAlignment(cgMod: CGModule, chirTy: Type): UInt64 {
     }
 }
 
-public func IsNonPublicCFunc(funcTy: FuncType, `func`: Value): Bool {
+public func IsNonPublicCFunc(funcTy: ArenaTypeRef, `func`: ArenaSymbol): Bool {
     // When incremental compile is enabled, foreign function is regarded as
     // imported variable, it should not be wrapped.
     if (`func`.TestAttr(Attribute.FOREIGN)) {
@@ -205,7 +205,7 @@ public func FixedCGTypeOfFuncArg(cgMod: CGModule, chirFuncArg: ArenaVal, llvmVal
         } else {
             0u32
         }
-        let refType = cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(chirFuncArgType)
+        let refType = cgMod.GetCGContext().declarations.GetRefTy(chirFuncArgType)
         cgType = cgMod.GetArenaCGType(refType, addrSpace: addrspace)
     }
     cgMod.SetOrUpdateMappedCGValue(chirFuncArg, CGValue(llvmValue, cgType))
@@ -355,11 +355,11 @@ public func IsAllConstantValue(args: ArrayList<CGValue>): Bool {
     return true
 }
 
-public func DeRef(chirTy: Type): Type {
+public func DeRef(chirTy: ArenaTypeRef): ArenaTypeRef {
     return chirTy.StripAllRefs()
 }
 
-public func GetIntMaxOrMin(irBuilder: IRBuilder2, ty: IntType, isMax: Bool): Int64 {
+public func GetIntMaxOrMin(irBuilder: IRBuilder2, ty: ArenaTypeRef, isMax: Bool): Int64 {
     let minMax = match (irBuilder.GetTypeKindFromType(ty)) {
         case TypeKind.TYPE_INT8 => (Int64(Int8.Min), Int64(Int8.Max))
         case TypeKind.TYPE_INT16 => (Int64(Int16.Min), Int64(Int16.Max))
@@ -370,7 +370,7 @@ public func GetIntMaxOrMin(irBuilder: IRBuilder2, ty: IntType, isMax: Bool): Int
     return if (isMax) { minMax[1] } else { minMax[0] }
 }
 
-public func GetUIntMax(irBuilder: IRBuilder2, ty: IntType): UInt64 {
+public func GetUIntMax(irBuilder: IRBuilder2, ty: ArenaTypeRef): UInt64 {
     return match (irBuilder.GetTypeKindFromType(ty)) {
         case TypeKind.TYPE_UINT8 => UInt64(UInt8.Max)
         case TypeKind.TYPE_UINT16 => UInt64(UInt16.Max)
@@ -380,7 +380,7 @@ public func GetUIntMax(irBuilder: IRBuilder2, ty: IntType): UInt64 {
     }
 }
 
-public func IsGetElementRefOfClass(expr: ArenaExpr, builder: CHIRBuilder): Bool {
+public func IsGetElementRefOfClass(expr: ArenaExpr, builder: ArenaCGDeclarations): Bool {
     if (expr.Kind() != ExprKind.GET_ELEMENT_REF) {
         return false
     }
@@ -390,16 +390,16 @@ public func IsGetElementRefOfClass(expr: ArenaExpr, builder: CHIRBuilder): Bool 
     CJC_ASSERT(!path.isEmpty())
     var index: Int64 = 0
     while (index < path.size - 1) {
-        baseType = GetFieldOfType(baseType, path[index], builder).getOrThrow()
+        baseType = builder.TypeAt(ArenaGetInstMemberTypeByPath(builder.interner, baseType.id, [path[index]]))
         index++
     }
     return baseType.IsClass()
 }
 
-private func GetGenericArgsFromCHIRTypeHelper(chirTy: Type, path: ArrayList<Int64>,
+private func GetGenericArgsFromCHIRTypeHelper(chirTy: ArenaTypeRef, path: ArrayList<Int64>,
     result: ArrayList<GenericTypeAndPath>): Unit {
     let baseType = DeRef(chirTy)
-    if (let Some(genericType) <- (baseType as GenericType)) {
+    if (let Some(genericType) <- (baseType.AsGenericType())) {
         result.add(GenericTypeAndPath(genericType, path))
     }
     let args = baseType.GetTypeArgs()
@@ -412,13 +412,13 @@ private func GetGenericArgsFromCHIRTypeHelper(chirTy: Type, path: ArrayList<Int6
     }
 }
 
-public func GetGenericArgsFromCHIRType(chirTy: Type): ArrayList<GenericTypeAndPath> {
+public func GetGenericArgsFromCHIRType(chirTy: ArenaTypeRef): ArrayList<GenericTypeAndPath> {
     let result = ArrayList<GenericTypeAndPath>()
     GetGenericArgsFromCHIRTypeHelper(chirTy, ArrayList<Int64>(), result)
     return result
 }
 
-public func GetTypeInnerType(chirTy: Type, gtAndPath: GenericTypeAndPath): Type {
+public func GetTypeInnerType(chirTy: ArenaTypeRef, gtAndPath: GenericTypeAndPath): ArenaTypeRef {
     var result = DeRef(chirTy)
     for (path in gtAndPath.GetPath()) {
         result = DeRef(result.GetTypeArgs()[path])
@@ -435,87 +435,87 @@ public func IsThisArgOfStructMethod(chirValue: ArenaVal): Bool {
         !state.function.TestAttr(Attribute.STATIC) && state.function.IsStructMethod()
 }
 
-// Type.cpp:66 IsAutoEnv = kind == CLASS && IsClosureConversionEnvClass(classDef).
-public func IsAutoEnvType(chirTy: Type): Bool {
+// Type.cpp:66 IsAutoEnv = kind == CLASS && classDef.decls.pkg.IsAutoEnvClass(classDef.id).
+public func IsAutoEnvType(chirTy: ArenaTypeRef): Bool {
     return chirTy.StripAllRefs().IsAutoEnv()
 }
 
-// Type.cpp:71 IsAutoEnvBase = IsClosureConversionEnvClass(classDef) && classDef->TestAttr(ABSTRACT).
-public func IsAutoEnvBaseType(chirTy: Type): Bool {
+// Type.cpp:71 IsAutoEnvBase = classDef.decls.pkg.IsAutoEnvClass(classDef.id) && classDef->TestAttr(ABSTRACT).
+public func IsAutoEnvBaseType(chirTy: ArenaTypeRef): Bool {
     return chirTy.StripAllRefs().IsAutoEnvBase()
 }
 
 // Type.cpp:80 IsAutoEnvInstBase = IsAutoEnvBase && argTys.empty().
-public func IsAutoEnvInstBaseType(chirTy: Type): Bool {
+public func IsAutoEnvInstBaseType(chirTy: ArenaTypeRef): Bool {
     return chirTy.StripAllRefs().IsAutoEnvInstBase()
 }
 
-public func IsGenericRef(chirTy: Type): Bool {
+public func IsGenericRef(chirTy: ArenaTypeRef): Bool {
     let typeArgs = chirTy.GetTypeArgs()
     return chirTy.IsRef() && !typeArgs.isEmpty() && typeArgs[0].IsGeneric()
 }
 
-public func IsTrivialEnum(chirTy: Type): Bool {
-    if (let Some(enumTy) <- (chirTy as EnumType)) {
+public func IsTrivialEnum(chirTy: ArenaTypeRef): Bool {
+    if (let Some(enumTy) <- (chirTy.AsEnumType())) {
         return enumTy.GetEnumDef().IsAllCtorsTrivial()
     }
     return false
 }
 
-public func IsStructRef(chirTy: Type): Bool {
+public func IsStructRef(chirTy: ArenaTypeRef): Bool {
     let typeArgs = chirTy.GetTypeArgs()
     return chirTy.IsRef() && !typeArgs.isEmpty() && typeArgs[0].IsStruct()
 }
 
-public func IsClassRef(chirTy: Type): Bool {
+public func IsClassRef(chirTy: ArenaTypeRef): Bool {
     let typeArgs = chirTy.GetTypeArgs()
     return chirTy.IsRef() && !typeArgs.isEmpty() && typeArgs[0].IsClass()
 }
 
-public func IsModifiableClass(chirTy: Type): Bool {
+public func IsModifiableClass(chirTy: ArenaTypeRef): Bool {
     if (!chirTy.IsClass()) {
         return false
     }
-    let classDef = (chirTy as ClassType).getOrThrow().GetClassDef()
+    let classDef = chirTy.GetClassDef()
     return classDef.IsClass() && !classDef.TestAttr(Attribute.COMPILER_ADD) && !classDef.TestAttr(Attribute.VIRTUAL)
 }
 
-public func IsCoreFutureClass(classDef: ClassDef): Bool {
-    return CheckCustomTypeDefIsExpected(classDef, CORE_PACKAGE_NAME, STD_LIB_FUTURE)
+public func IsCoreFutureClass(classDef: ArenaDefinition): Bool {
+    return ArenaDefinitionMatches(classDef, CORE_PACKAGE_NAME, STD_LIB_FUTURE)
 }
 
-public func IsSyncRelatedClass(classDef: ClassDef): Bool {
-    return CheckCustomTypeDefIsExpected(classDef, CORE_PACKAGE_NAME, "ReferenceMonitor") ||
-        CheckCustomTypeDefIsExpected(classDef, CORE_PACKAGE_NAME, "ReferenceMutex") ||
-        CheckCustomTypeDefIsExpected(classDef, SYNC_PACKAGE_NAME, STD_LIB_WAIT_QUEUE)
+public func IsSyncRelatedClass(classDef: ArenaDefinition): Bool {
+    return ArenaDefinitionMatches(classDef, CORE_PACKAGE_NAME, "ReferenceMonitor") ||
+        ArenaDefinitionMatches(classDef, CORE_PACKAGE_NAME, "ReferenceMutex") ||
+        ArenaDefinitionMatches(classDef, SYNC_PACKAGE_NAME, STD_LIB_WAIT_QUEUE)
 }
 
-public func IsFinalReferenceClass(classTy: ClassType): Bool {
-    var current: Option<ClassType> = Some(classTy)
+public func IsFinalReferenceClass(classTy: ArenaTypeRef): Bool {
+    var current: Option<ArenaTypeRef> = Some(classTy)
     while (current.isSome()) {
         let ty = current.getOrThrow()
-        if (CheckCustomTypeDefIsExpected(ty.GetClassDef(), CORE_PACKAGE_NAME, "FinalReference")) {
+        if (ArenaDefinitionMatches(ty.GetClassDef(), CORE_PACKAGE_NAME, "FinalReference")) {
             return true
         }
-        current = ty.GetSuperClassTy()
+        current = ty.GetClassDef().GetSuperClassTy()
     }
     return false
 }
 
-public func IsWeakRefClass(classDef: ClassDef): Bool {
-    return CheckCustomTypeDefIsExpected(classDef, REF_PACKAGE_NAME, STD_LIB_WEAK_REF)
+public func IsWeakRefClass(classDef: ArenaDefinition): Bool {
+    return ArenaDefinitionMatches(classDef, REF_PACKAGE_NAME, STD_LIB_WEAK_REF)
 }
 
-public func IsSizeTrustedInCompileUnit(cgMod: CGModule, chirTy: Type): Bool {
+public func IsSizeTrustedInCompileUnit(cgMod: CGModule, chirTy: ArenaTypeRef): Bool {
     if (!IsModifiableClass(chirTy)) {
         return false
     }
     if (cgMod.GetArenaCGType(chirTy).GetSize().isNone()) {
         return false
     }
-    let classDef = (chirTy as ClassType).getOrThrow().GetClassDef()
+    let classDef = chirTy.GetClassDef()
     let typePackageName = classDef.GetPackageName()
-    let compileUnitPkgName = cgMod.GetCGContext().GetCHIRPackage().GetName()
+    let compileUnitPkgName = cgMod.GetCGContext().GetDeclarations().GetName()
     if (typePackageName.isEmpty() || compileUnitPkgName.isEmpty()) { return false }
     var pos: Int64 = 0
     var ch = typePackageName[pos]
@@ -532,20 +532,20 @@ public func IsSizeTrustedInCompileUnit(cgMod: CGModule, chirTy: Type): Bool {
     return false
 }
 
-public func IsVArrayRef(chirTy: Type): Bool {
+public func IsVArrayRef(chirTy: ArenaTypeRef): Bool {
     let typeArgs = chirTy.GetTypeArgs()
     return chirTy.IsRef() && !typeArgs.isEmpty() && typeArgs[0].IsVArray()
 }
 
-public func IsUnitOrNothing(chirTy: Type): Bool {
+public func IsUnitOrNothing(chirTy: ArenaTypeRef): Bool {
     return chirTy.IsUnit() || chirTy.IsNothing()
 }
 
-public func IsReferenceType(ty: Type, cgMod: CGModule): Bool {
-    if (let Some(refTy) <- (ty as RefType)) {
+public func IsReferenceType(ty: ArenaTypeRef, cgMod: CGModule): Bool {
+    if (let Some(refTy) <- (ty.AsRefType())) {
         return IsReferenceType(refTy.GetBaseType(), cgMod)
     }
-    if (let Some(enumTy) <- (ty as EnumType)) {
+    if (let Some(enumTy) <- (ty.AsEnumType())) {
         let enumCGType = cgMod.GetArenaCGType(enumTy)
         return enumCGType.IsCommonEnum() || enumCGType.IsOptionLikeRef() || enumCGType.IsOptionLikeT()
     }

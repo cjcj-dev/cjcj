@@ -4,9 +4,9 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.{CompilerDiagnosticHandler, DiagnosticEngine as BasicDiagnosticEngine, SourceManager}
-import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, CHIRBuilder, CHIRContext, CHIRMode,
-    FixturePackage, LocalLoweringReport, LocalLoweringTargetChecker, LocalLoweringUnsupportedException, ModalInfo, Type}
-import cjcj::codegen.{CGModule, CGPkgContext, CHIRData, IRBuilder2, SubCHIRPackage}
+import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, ChirArenaPackage, ChirTypeArena,
+    LocalLoweringReport, LocalLoweringTargetChecker, LocalLoweringUnsupportedException}
+import cjcj::codegen.{CGModule, CGPkgContext, IRBuilder2, SubCHIRPackage}
 import cjcj::frontend.{DiagnoseLocalLoweringReports, DiagnosticEngine, GenWithLocalLoweringDiagnostics}
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo}
@@ -72,24 +72,22 @@ public class LocalLoweringDiagnosticsTest {
     // gate's report is genuinely positionless ('<module>'), the case the bridge used to drop. The gate's
     // exception leaves through the caller.
     private func EmitArray(options: GlobalOptions, checker: LocalLoweringTargetChecker, local: Bool): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let pkg = builder.CreatePackage("local_lowering_diagnostics_test")
+        let types = ChirTypeArena()
+        let arena = ChirArenaPackage(types, name: "local_lowering_diagnostics_test")
         let basicDiag = BasicDiagnosticEngine()
-        let pkgContext = CGPkgContext(CHIRData(context, pkg), options, false,
-            FixturePackage(pkg, freeze: true, metadata: false),
+        let pkgContext = CGPkgContext(options, false, arena,
             ArenaNoHeapAllocChecker(basicDiag), ArenaNoWriteBarrierRecChecker(basicDiag), CachedMangleMap(),
             localLoweringChecker: checker)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
         try {
-            let fnTy = context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy())
-            let signature = module.BuildCallSignature(fnTy)
+            let fnTy = types.GetFuncTy([], types.GetUnitTy())
+            let signature = module.BuildCallSignature(pkgContext.arenaDeclarations.TypeAt(fnTy))
             let fn = module.GetOrInsertFunction("emit_local_diag_probe", signature.LLVMType())
             try (ir = IRBuilder2(module)) {
                 ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(fn, "entry"))
-                let modal = if (local) { ModalInfo(CHIRMode.MUST) } else { ModalInfo() }
-                let arrayTy = context.GetRawArrayTy(context.GetUInt8Ty(), modal: modal)
-                ir.AllocateArray(arrayTy, ir.GetInt64(4))
+                let array = types.GetRawArrayTy(types.GetUInt8Ty(), 1)
+                let ty = if (local) { types.WithModal(array, 2) } else { array }
+                ir.AllocateArray(pkgContext.arenaDeclarations.TypeAt(ty), ir.GetInt64(4))
             }
         } finally {
             module.Clear()

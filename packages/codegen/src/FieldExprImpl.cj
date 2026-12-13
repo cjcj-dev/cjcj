@@ -61,14 +61,14 @@ private func GenerateFieldByPath(irBuilder: IRBuilder2, base: ArenaVal,
     return LLVMNullValue()
 }
 
-private func BuildFieldPathByNames(baseTy: Type, names: ArrayList<String>): Option<ArrayList<UInt64>> {
+private func BuildFieldPathByNames(baseTy: ArenaTypeRef, names: ArrayList<String>): Option<ArrayList<UInt64>> {
     if (names.isEmpty()) {
         return None
     }
     let path = ArrayList<UInt64>()
     var currentTy = baseTy.StripAllRefs()
     for (name in names) {
-        if (let Some(customTy) <- (currentTy as CustomType)) {
+        if (let Some(customTy) <- (currentTy.AsCustomType())) {
             let fields = customTy.GetCustomTypeDef().GetAllInstanceVars()
             var idx: Int64 = 0
             var found = false

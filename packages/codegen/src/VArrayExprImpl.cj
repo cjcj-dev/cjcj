@@ -5,7 +5,7 @@ import std.collection.*
 import cjcj::utils.CJC_ASSERT
 
 private func GenerateConstantVArray(irBuilder: IRBuilder2, varray: ArenaExpr, serialized: String): LLVMValueRef {
-    let varrayType = (varray.ResultType().getOrThrow() as VArrayType).getOrThrow()
+    let varrayType = varray.ResultType().getOrThrow()
     let constants = ArrayList<LLVMValueRef>()
     var idx: Int64 = 0
     while (idx < varray.OperandCount()) {
@@ -39,7 +39,7 @@ public func GenerateVArray(irBuilder: IRBuilder2, varray: ArenaExpr): LLVMValueR
     if (constantVArray[0]) {
         return GenerateConstantVArray(irBuilder, varray, constantVArray[1])
     }
-    let varrayType = (varray.ResultType().getOrThrow() as VArrayType).getOrThrow()
+    let varrayType = varray.ResultType().getOrThrow()
     let varrayCGType = irBuilder.GetCGModule().GetArenaCGType(varrayType)
     let llvmVArrayType = varrayCGType.GetLLVMType()
     let varrayPtr = irBuilder.CreateEntryAlloca(llvmVArrayType, name: "varray")
@@ -49,7 +49,7 @@ public func GenerateVArray(irBuilder: IRBuilder2, varray: ArenaExpr): LLVMValueR
         let elementPtr = irBuilder.CreateGEP(llvmVArrayType, varrayPtr, indices, name: "varray.idx${idx}E")
         let value = irBuilder.GetCGModule().GetMappedCGValue(varray.Operand(Int64(idx)))
         let elementPtrCGType = irBuilder.GetCGModule().GetArenaCGType(
-            ArenaCGType.GetRefTypeOf(irBuilder.GetCGContext().GetCHIRBuilder(), varrayType.GetElementType()))
+            ArenaCGType.GetRefTypeOf(irBuilder.GetCGContext().declarations, varrayType.GetElementType()))
         irBuilder.CreateStore(value, CGValue(elementPtr, elementPtrCGType))
         idx++
     }
@@ -58,7 +58,7 @@ public func GenerateVArray(irBuilder: IRBuilder2, varray: ArenaExpr): LLVMValueR
 
 public func GenerateVArrayBuilder(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
     if (let Some(varrayBuilder) <- chirExpr.OfKind(ExprKind.VARRAY_BUILDER)) {
-        let varrayTy = (RequiredVArrayBuilderResultType(varrayBuilder) as VArrayType).getOrThrow()
+        let varrayTy = (RequiredVArrayBuilderResultType(varrayBuilder))
         let cgMod = irBuilder.GetCGModule()
         let varrayLen = cgMod.GetMappedCGValue(varrayBuilder.Operand(0)).GetRawValue()
         if (!IsVArrayBuilderInitedByItem(varrayBuilder)) {
@@ -74,7 +74,7 @@ public func GenerateVArrayBuilder(irBuilder: IRBuilder2, chirExpr: ArenaExpr): L
     return LLVMNullValue()
 }
 
-private func RequiredVArrayBuilderResultType(varrayBuilder: ArenaExpr): Type {
+private func RequiredVArrayBuilderResultType(varrayBuilder: ArenaExpr): ArenaTypeRef {
     if (let Some(resultTy) <- varrayBuilder.ResultType()) {
         return resultTy
     }
@@ -97,7 +97,7 @@ private func IsConstantNullValue(value: ArenaVal): Bool {
 
 private func IsAutoEnvValue(value: ArenaVal): Bool {
     if (let Some(valueTy) <- value.GetType()) {
-        // Type.cpp:71 IsAutoEnvBase = IsClosureConversionEnvClass(classDef) && classDef->TestAttr(ABSTRACT).
+        // Type.cpp:71 IsAutoEnvBase = classDef.decls.pkg.IsAutoEnvClass(classDef.id) && classDef->TestAttr(ABSTRACT).
         return valueTy.StripAllRefs().IsAutoEnvBase()
     }
     return false

@@ -2,8 +2,9 @@ package cjcj::codegen
 
 import cjcj::chir.*
 
+
 func EmitOneExpression(cgMod: CGModule, irBuilder: IRBuilder2, expr: ArenaExpr,
-    block: LLVMBasicBlockRef, fn: Function): LLVMValueRef {
+    block: LLVMBasicBlockRef, fn: ArenaFunction): LLVMValueRef {
     if (cgMod.GetCGContext().IsLineInfoEnabled() && let Some(di) <- cgMod.GetDIBuilder()) {
         let loc = di.CreateDILoc(block, expr.GetDebugLocation(), expr.Kind(), Some(fn))
         unsafe { LLVMSetCurrentDebugLocation2(irBuilder.GetBuilder().raw, loc) }
@@ -26,7 +27,7 @@ func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Arena
     if (kind != TypeKind.TYPE_REFTYPE && kind != TypeKind.TYPE_GENERIC &&
         !rawTy.isNull() && unsafe { LLVMGetTypeKind(rawTy) } == 12 &&
         !resultType.IsReference() && !resultType.IsOptionLikeRef()) {
-        let refTy = cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(cgMod.BodyType(id))
+        let refTy = cgMod.GetCGContext().declarations.GetRefTy(cgMod.BodyType(id))
         resultType = cgMod.GetArenaCGType(refTy, addrSpace: unsafe { LLVMGetPointerAddressSpace(rawTy) })
     }
     return cgMod.ValueFromProducer(rawRet, resultType, sretResult)

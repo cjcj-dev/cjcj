@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::chir.*
 import std.collection.*
-import cjcj::utils.{CJC_ABORT, CJC_ASSERT, IsDebugAssertEnabled, InternalError}
+import cjcj::utils.{CJC_ASSERT, IsDebugAssertEnabled, InternalError}
 
 internal func SignedInt64Bits(value: Int64): UInt64 {
     if (value >= 0) {
@@ -69,7 +69,7 @@ extend IRBuilder2 {
     }
 
     public func CreateBinaryTyped(kind: ExprKind, left: LLVMValueRef, right: LLVMValueRef,
-        operandType: Option<Type>, resultType: Option<Type>, name!: String = ""): LLVMValueRef {
+        operandType: Option<ArenaTypeRef>, resultType: Option<ArenaTypeRef>, name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()
         try (nameCString = InstructionName(name)) {
             let compareType = if (operandType.isSome()) { operandType } else { resultType }
@@ -129,7 +129,7 @@ extend IRBuilder2 {
         return CreateUnaryTyped(kind, value, None, name: name)
     }
 
-    public func CreateUnaryTyped(kind: ExprKind, value: LLVMValueRef, operandType: Option<Type>, name!: String = ""): LLVMValueRef {
+    public func CreateUnaryTyped(kind: ExprKind, value: LLVMValueRef, operandType: Option<ArenaTypeRef>, name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()
         try (nameCString = InstructionName(name)) {
             result = match (kind) {
@@ -145,7 +145,7 @@ extend IRBuilder2 {
         return result
     }
 
-    public func CreateNullValue(ty: Type): LLVMValueRef {
+    public func CreateNullValue(ty: ArenaTypeRef): LLVMValueRef {
         let cgType = cgMod.GetArenaCGType(ty)
         let llvmTy = cgType.GetLLVMType()
         if (GetInsertBlock().isNull()) {
@@ -192,8 +192,11 @@ extend IRBuilder2 {
         return unsafe { LLVMConstNull(llvmTy) }
     }
 
-    func CreateLiteralValue(value: ArenaVal, ty: Type): LLVMValueRef {
-        let literal = value.ConstSlot()
+    func CreateLiteralValue(value: ArenaVal, ty: ArenaTypeRef): LLVMValueRef {
+        return CreateLiteralValue(value.ConstSlot(), ty)
+    }
+
+    func CreateLiteralValue(literal: ConstSlot, ty: ArenaTypeRef): LLVMValueRef {
         return match (literal.kind) {
             case 0 => CreateNullValue(ty)
             case 1 => if (literal.bits == 0) { GetFalse() } else { GetTrue() }
@@ -202,62 +205,11 @@ extend IRBuilder2 {
                     if (literal.kind == 2) { 1 } else { 0 }) }
             case 3 => unsafe { LLVMConstReal(cgMod.GetArenaCGType(ty).GetLLVMType(), Float64.fromBits(literal.bits)) }
             case 5 =>
-                let string = value.state.reader.Types().ReadString(UInt32(literal.bits))
+                let string = ty.decls.Name(UInt32(literal.bits))
                 if (ty.IsMustLocalRegion()) { CreateLocalStringLiteral(string) } else { CreateStringLiteral(string) }
             case 6 => cgMod.GenerateUnitTypeValue()
             case _ => throw IllegalStateException("invalid CHIR constant kind")
         }
-    }
-
-    public func CreateLiteralValue(literal: LiteralValue, resultType: Type): LLVMValueRef {
-        if (literal.IsUnitLit()) {
-            return cgMod.GenerateUnitTypeValue()
-        }
-        if (literal.IsNullLit()) {
-            return CreateNullValue(resultType)
-        }
-        if (let Some(boolLiteral) <- (literal as BoolLiteral)) {
-            return if (boolLiteral.value) { GetTrue() } else { GetFalse() }
-        }
-        if (let Some(intLiteral) <- (literal as IntLiteral)) {
-            let intTy = cgMod.GetArenaCGType(resultType).GetLLVMType()
-            return unsafe { LLVMConstInt(intTy, SignedInt64Bits(intLiteral.value), 1) }
-        }
-        if (let Some(floatLiteral) <- (literal as FloatLiteral)) {
-            let floatTy = cgMod.GetArenaCGType(resultType).GetLLVMType()
-            return unsafe { LLVMConstReal(floatTy, floatLiteral.value) }
-        }
-        if (let Some(runeLiteral) <- (literal as RuneLiteral)) {
-            let runeTy = cgMod.GetArenaCGType(resultType).GetLLVMType()
-            return unsafe { LLVMConstInt(runeTy, UInt64(UInt32(runeLiteral.value)), 0) }
-        }
-        if (let Some(stringLiteral) <- (literal as StringLiteral)) {
-            if (resultType.IsMustLocalRegion()) { return CreateLocalStringLiteral(stringLiteral.value) }
-            return CreateStringLiteral(stringLiteral.value)
-        }
-        CJC_ABORT()
-        return LLVMNullValue()
-    }
-
-    public func CreateDefaultLiteralValue(literal: LiteralValue): LLVMValueRef {
-        if (let Some(boolLiteral) <- (literal as BoolLiteral)) {
-            return if (boolLiteral.value) { GetTrue() } else { GetFalse() }
-        }
-        if (let Some(intLiteral) <- (literal as IntLiteral)) {
-            return unsafe { LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), SignedInt64Bits(intLiteral.value), 1) }
-        }
-        if (let Some(floatLiteral) <- (literal as FloatLiteral)) {
-            return unsafe { LLVMConstReal(LLVMDoubleTypeInContext(GetLLVMContext().raw), floatLiteral.value) }
-        }
-        if (let Some(runeLiteral) <- (literal as RuneLiteral)) {
-            return unsafe {
-                LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), UInt64(UInt32(runeLiteral.value)), 0)
-            }
-        }
-        if (let Some(stringLiteral) <- (literal as StringLiteral)) {
-            return CreateStringLiteral(stringLiteral.value)
-        }
-        return unsafe { LLVMConstNull(LLVMInt8TypeInContext(GetLLVMContext().raw)) }
     }
 
     public func CreateBitCast(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "bitcast"): LLVMValueRef {
@@ -544,33 +496,33 @@ extend IRBuilder2 {
         return CreateTrunc(value, int64Type, name: "array.length.i64")
     }
 
-    private func IsFloatOperand(ty: Option<Type>): Bool {
+    private func IsFloatOperand(ty: Option<ArenaTypeRef>): Bool {
         if (let Some(valueType) <- ty) {
             return valueType.IsFloat()
         }
         return false
     }
 
-    private func IsUnsignedOperand(ty: Option<Type>): Bool {
+    private func IsUnsignedOperand(ty: Option<ArenaTypeRef>): Bool {
         if (let Some(valueType) <- ty) {
             return valueType.IsUnsignedInteger()
         }
         return false
     }
 
-    private func SelectLessThanPredicate(ty: Option<Type>): LLVMIntPredicate {
+    private func SelectLessThanPredicate(ty: Option<ArenaTypeRef>): LLVMIntPredicate {
         return if (IsUnsignedOperand(ty)) { LLVMIntPredicate.ULT } else { LLVMIntPredicate.SLT }
     }
 
-    private func SelectLessEqualPredicate(ty: Option<Type>): LLVMIntPredicate {
+    private func SelectLessEqualPredicate(ty: Option<ArenaTypeRef>): LLVMIntPredicate {
         return if (IsUnsignedOperand(ty)) { LLVMIntPredicate.ULE } else { LLVMIntPredicate.SLE }
     }
 
-    private func SelectGreaterThanPredicate(ty: Option<Type>): LLVMIntPredicate {
+    private func SelectGreaterThanPredicate(ty: Option<ArenaTypeRef>): LLVMIntPredicate {
         return if (IsUnsignedOperand(ty)) { LLVMIntPredicate.UGT } else { LLVMIntPredicate.SGT }
     }
 
-    private func SelectGreaterEqualPredicate(ty: Option<Type>): LLVMIntPredicate {
+    private func SelectGreaterEqualPredicate(ty: Option<ArenaTypeRef>): LLVMIntPredicate {
         return if (IsUnsignedOperand(ty)) { LLVMIntPredicate.UGE } else { LLVMIntPredicate.SGE }
     }
 }

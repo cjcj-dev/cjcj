@@ -2,13 +2,14 @@ package cjcj::codegen
 
 import cjcj::chir.*
 
+
 import std.collection.*
 import cjcj::basic.SourceManager
 import cjcj::mangle.MANGLE_CANGJIE_PREFIX
 import cjcj::mangle.MANGLE_FUNC_PARA_INIT_PREFIX
 import cjcj::mangle.MANGLE_GLOBAL_VARIABLE_INIT_PREFIX
 import cjcj::option.{MockMode, OSType}
-import cjcj::utils.{CC_DEF_PREFIX, CJC_ASSERT, OBJECT_NAME, StaticCast}
+import cjcj::utils.{CC_DEF_PREFIX, CJC_ASSERT, OBJECT_NAME}
 
 // GAP_TODO(C07-debug-location-parity):
 // - EmitExpressionIR.cpp:64-66 enableCompileDebug parameter loads
@@ -69,8 +70,8 @@ public class DIBuilder {
     private var paramNo: UIntNative = 0
     private var genericID: UInt64 = 0
     private let lexicalBlocks = HashMap<LexicalBlockKey, LLVMMetadataRef>()
-    private let typeCache: HashMap<Int64, LLVMMetadataRef> = HashMap<Int64, LLVMMetadataRef>()
-    private let enumCtorCache: HashMap<Int64, LLVMMetadataRef> = HashMap<Int64, LLVMMetadataRef>()
+    private let typeCache: HashMap<ChirTypeId, LLVMMetadataRef> = HashMap<ChirTypeId, LLVMMetadataRef>()
+    private let enumCtorCache: HashMap<ChirTypeId, LLVMMetadataRef> = HashMap<ChirTypeId, LLVMMetadataRef>()
 
     private init() {
         owner = None
@@ -129,7 +130,7 @@ public class DIBuilder {
         }
     }
 
-    public func SetSubprogram(chirFunc: Function, function: LLVMValueRef, isDefinition!: Bool = true): Unit {
+    public func SetSubprogram(chirFunc: ArenaFunction, function: LLVMValueRef, isDefinition!: Bool = true): Unit {
         if (raw.isNull() || (!enabled && !enableLineInfo)) {
             return
         }
@@ -157,7 +158,7 @@ public class DIBuilder {
         let funcType = if (lineInfoOnly || chirFunc.TestAttr(Attribute.NO_DEBUG_INFO)) {
             CreateDefaultFunctionType()
         } else {
-            CreateFuncType((funcTy as FuncType).getOrThrow())
+            CreateFuncType((funcTy))
         }
         var flags = FlagPrototyped
         flags |= if (isGV) { FlagArtificial } else { FlagZero }
@@ -178,7 +179,7 @@ public class DIBuilder {
         }
     }
 
-    private func SubprogramScopeAndDeclaration(chirFunc: Function, funcName: String): (LLVMMetadataRef, LLVMMetadataRef) {
+    private func SubprogramScopeAndDeclaration(chirFunc: ArenaFunction, funcName: String): (LLVMMetadataRef, LLVMMetadataRef) {
         let options = cgMod.GetCGContext().GetCompileOptions()
         // Apple targets describe member definitions directly in the package namespace.
         if (options.target.os == OSType.DARWIN || options.target.os == OSType.IOS ||
@@ -189,7 +190,7 @@ public class DIBuilder {
         if (parentTy.IsPrimitive()) {
             return (namespaceScope, LLVMNullMetadata())
         }
-        if (let Some(classTy) <- (parentTy as ClassType) && classTy.IsAutoEnv()) {
+        if (let Some(classTy) <- (parentTy.AsClassType()) && classTy.IsAutoEnv()) {
             return (namespaceScope, LLVMNullMetadata())
         }
 
@@ -215,7 +216,7 @@ public class DIBuilder {
     }
 
     // Mirrors CodeGen/DIBuilder.cpp:154-185 DIBuilder::CreateGlobalVar.
-    public func CreateGlobalVar(variable: GlobalVar): Unit {
+    public func CreateGlobalVar(variable: ArenaGlobal): Unit {
         if (raw.isNull() || !cgMod.GetCGContext().GetCompileOptions().enableCompileDebug ||
             variable.TestAttr(Attribute.NO_DEBUG_INFO)) {
             return
@@ -259,11 +260,11 @@ public class DIBuilder {
         cgMod.GetCGContext().AddGlobalsOfCompileUnit(variable.GetIdentifierWithoutPrefix())
     }
 
-    public func CreateAnonymousTypeForGenericType(typeTemplate: LLVMValueRef, ty: Type): Unit {
+    public func CreateAnonymousTypeForGenericType(typeTemplate: LLVMValueRef, ty: ArenaTypeRef): Unit {
         if (raw.isNull() || !cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
             return
         }
-        let isInterface = ty.IsClass() && StaticCast<ClassType>(ty).GetClassDef().IsInterface()
+        let isInterface = ty.IsClass() && ty.GetClassDef().IsInterface()
         if (!ty.IsEnum() && !isInterface) {
             return
         }
@@ -372,7 +373,7 @@ public class DIBuilder {
         insertDeclare(llvmValue, localVariable, createExpression(expr), location, curBB)
     }
 
-    public func EmitUnBoxDeclare(exprNode: ArenaExpr, ty: Type, name: String, value: LLVMValueRef,
+    public func EmitUnBoxDeclare(exprNode: ArenaExpr, ty: ArenaTypeRef, name: String, value: LLVMValueRef,
         curBB: LLVMBasicBlockRef): Unit {
         if (raw.isNull()) { return }
         let position = exprNode.GetDebugLocation()
@@ -398,7 +399,7 @@ public class DIBuilder {
     }
 
     // Mirrors CodeGen/DIBuilder.cpp:368-378 DIBuilder::EmitGenericDeclare.
-    public func EmitGenericDeclare(genericTy: GenericType, arg: LLVMValueRef,
+    public func EmitGenericDeclare(genericTy: ArenaTypeRef, arg: LLVMValueRef,
         curBB: LLVMBasicBlockRef, index: Int64): Unit {
         if (raw.isNull()) { return }
         let parent = unsafe { LLVMGetBasicBlockParent(curBB) }
@@ -415,7 +416,7 @@ public class DIBuilder {
     private func CreateParameter(debugNode: ArenaExpr, curBB: LLVMBasicBlockRef, pointerWrapper: Bool): Unit {
         let isEnv = debugNode.DebugName() == "$env"
         let paraTy = DeRef(debugNode.Operand(0).GetType().getOrThrow())
-        if (isEnv && IsCoreObject((paraTy as ClassType).getOrThrow().GetClassDef())) {
+        if (isEnv && IsObject(paraTy.decls.interner, paraTy.id)) {
             return
         }
         let parent = unsafe { LLVMGetBasicBlockParent(curBB) }
@@ -429,7 +430,7 @@ public class DIBuilder {
         let llvmValue = cgMod.GetMappedCGValue(debugNode.Operand(0)).GetRawValue()
         if (name == "this") {
             let isTrivialEnum = paraTy.IsEnum() &&
-                (paraTy as EnumType).getOrThrow().GetEnumDef().IsAllCtorsTrivial()
+                paraTy.GetEnumDef().IsAllCtorsTrivial()
             let isSizeableGenericStruct = paraTy.IsStruct() &&
                 cgMod.GetArenaCGType(paraTy).GetSize().isSome() && paraTy.IsGenericRelated()
             if ((!isTrivialEnum && !isSizeableGenericStruct) || pointerWrapper) {
@@ -444,10 +445,10 @@ public class DIBuilder {
             insertDeclare(llvmValue, localVariable, createExpression(expr), location, curBB)
         } else {
             let isRefEnum = paraTy.IsEnum() &&
-                !(paraTy as EnumType).getOrThrow().GetEnumDef().IsAllCtorsTrivial() &&
+                !paraTy.GetEnumDef().IsAllCtorsTrivial() &&
                 !IsReferenceType(paraTy, cgMod)
             let isTrivialEnum = paraTy.IsEnum() &&
-                (paraTy as EnumType).getOrThrow().GetEnumDef().IsAllCtorsTrivial()
+                paraTy.GetEnumDef().IsAllCtorsTrivial()
             let isSizeableGenericStruct = paraTy.IsStruct() &&
                 cgMod.GetArenaCGType(paraTy).GetSize().isSome() && paraTy.IsGenericRelated()
             let isPointerType = IsReferenceType(paraTy, cgMod) || paraTy.IsStruct() || isRefEnum ||
@@ -533,7 +534,7 @@ public class DIBuilder {
     }
 
     func CreateDILoc(rawBB: LLVMBasicBlockRef, position: DebugLocation, kind: ExprKind,
-        parent: Option<Function>, removable!: Bool = false): LLVMMetadataRef {
+        parent: Option<ArenaFunction>, removable!: Bool = false): LLVMMetadataRef {
         if (raw.isNull()) { return LLVMNullMetadata() }
         let function = unsafe { LLVMGetBasicBlockParent(rawBB) }
         let subprogram = unsafe { LLVMGetSubprogram(function) }
@@ -652,7 +653,7 @@ public class DIBuilder {
         return defaultFunctionType
     }
 
-    private func CreateFuncType(funcType: FuncType, isImported!: Bool = false, hasThis!: Bool = false): LLVMMetadataRef {
+    private func CreateFuncType(funcType: ArenaTypeRef, isImported!: Bool = false, hasThis!: Bool = false): LLVMMetadataRef {
         let eltTys = ArrayList<LLVMMetadataRef>()
         let returnType = GetOrCreateType(funcType.GetReturnType())
         let paramsTypes = funcType.GetParamTypes()
@@ -719,9 +720,9 @@ public class DIBuilder {
         return CreateFile(fileName, dirPath)
     }
 
-    private func GetOrCreateType(ty: Type, isReadOnly!: Bool = false): LLVMMetadataRef {
+    private func GetOrCreateType(ty: ArenaTypeRef, isReadOnly!: Bool = false): LLVMMetadataRef {
         let baseTy = DeRef(ty)
-        if (let Some(cached) <- typeCache.get(baseTy.objectId)) {
+        if (let Some(cached) <- typeCache.get(baseTy.id)) {
             return if (isReadOnly) {
                 unsafe { LLVMDIBuilderCreateQualifiedType(raw, DW_TAG_const_type, cached) }
             } else {
@@ -730,7 +731,7 @@ public class DIBuilder {
         }
         let diType = CreateDIType(baseTy)
         CJC_ASSERT(!diType.isNull())
-        typeCache[baseTy.objectId] = diType
+        typeCache[baseTy.id] = diType
         return if (isReadOnly) {
             unsafe { LLVMDIBuilderCreateQualifiedType(raw, DW_TAG_const_type, diType) }
         } else {
@@ -738,12 +739,12 @@ public class DIBuilder {
         }
     }
 
-    private func CreateDIType(ty: Type): LLVMMetadataRef {
+    private func CreateDIType(ty: ArenaTypeRef): LLVMMetadataRef {
         if (!enabled) {
             return LLVMNullMetadata()
         }
         var encoding = DW_ATE_unsigned
-        let boxTy = ty as BoxType
+        let boxTy = ty.AsBoxType()
         let baseTy = if (let Some(box) <- boxTy) { box.GetBaseType() } else { ty }
         match (baseTy.GetTypeKind()) {
             case TypeKind.TYPE_UNIT | TypeKind.TYPE_NOTHING | TypeKind.TYPE_VOID => return CreateUnitType()
@@ -754,19 +755,19 @@ public class DIBuilder {
                 TypeKind.TYPE_INT64 | TypeKind.TYPE_INT_NATIVE => encoding = DW_ATE_signed
             case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 => encoding = DW_ATE_float
             case TypeKind.TYPE_BOOLEAN => encoding = DW_ATE_boolean
-            case TypeKind.TYPE_FUNC => return CreateVarFuncType((ty as FuncType).getOrThrow())
+            case TypeKind.TYPE_FUNC => return CreateVarFuncType((ty))
             case TypeKind.TYPE_TUPLE =>
-                return CreateTupleType((baseTy as TupleType).getOrThrow(), boxTy)
-            case TypeKind.TYPE_RAWARRAY => return CreateArrayType((ty as RawArrayType).getOrThrow())
-            case TypeKind.TYPE_VARRAY => return CreateVArrayType((ty as VArrayType).getOrThrow())
-            case TypeKind.TYPE_CPOINTER => return CreateCPointerType((ty as CPointerType).getOrThrow())
-            case TypeKind.TYPE_CSTRING => return CreateCStringType((ty as CStringType).getOrThrow())
-            case TypeKind.TYPE_CLASS => return CreateClassType((ty as ClassType).getOrThrow())
+                return CreateTupleType((baseTy), boxTy)
+            case TypeKind.TYPE_RAWARRAY => return CreateArrayType((ty))
+            case TypeKind.TYPE_VARRAY => return CreateVArrayType((ty))
+            case TypeKind.TYPE_CPOINTER => return CreateCPointerType((ty))
+            case TypeKind.TYPE_CSTRING => return CreateCStringType((ty))
+            case TypeKind.TYPE_CLASS => return CreateClassType((ty))
             case TypeKind.TYPE_STRUCT =>
-                return CreateStructType((baseTy as StructType).getOrThrow(), boxTy: boxTy)
+                return CreateStructType((baseTy), boxTy: boxTy)
             case TypeKind.TYPE_ENUM =>
-                return CreateEnumType((baseTy as EnumType).getOrThrow(), boxTy: boxTy)
-            case TypeKind.TYPE_GENERIC => return CreateGenericType((ty as GenericType).getOrThrow())
+                return CreateEnumType((baseTy), boxTy: boxTy)
+            case TypeKind.TYPE_GENERIC => return CreateGenericType((ty))
             case TypeKind.TYPE_INVALID => return createNullPtrType()
             case _ => return createNullPtrType()
         }
@@ -785,14 +786,14 @@ public class DIBuilder {
         return typeDefType
     }
 
-    private func GetBasicTypeSize(ty: Type): UInt64 {
+    private func GetBasicTypeSize(ty: ArenaTypeRef): UInt64 {
         match (ty.GetTypeKind()) {
             case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 => return 8u64
             case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_FLOAT16 => return 16u64
             case TypeKind.TYPE_RUNE | TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_FLOAT32 => return 32u64
             case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 | TypeKind.TYPE_FLOAT64 => return 64u64
             case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE =>
-                return (ty as NumericType).getOrThrow().GetBitness()
+                return ty.GetBitness()
             case TypeKind.TYPE_BOOLEAN => return 8u64
             case _ => return 0u64
         }
@@ -818,7 +819,7 @@ public class DIBuilder {
             LLVMNullMetadata(), ArrayList<LLVMMetadataRef>(), 0u32, LLVMNullMetadata(), UNIT_TYPE_STR)
     }
 
-    private func CreateVArrayType(vArrTy: VArrayType): LLVMMetadataRef {
+    private func CreateVArrayType(vArrTy: ArenaTypeRef): LLVMMetadataRef {
         let size = vArrTy.GetSize()
         let elementType = GetOrCreateType(vArrTy.GetElementType())
         let name = GenerateTypeName(vArrTy)
@@ -831,12 +832,12 @@ public class DIBuilder {
         return createTypedef(diType, name, defaultFile, 0u32, compileUnit)
     }
 
-    private func CreateGenericType(genericTy: GenericType): LLVMMetadataRef {
+    private func CreateGenericType(genericTy: ArenaTypeRef): LLVMMetadataRef {
         let name = GenerateTypeName(genericTy)
         let genericSize = 64u64
         var genericType = createForwardStruct(compileUnit, name, defaultFile, 0u32,
             genericSize, 0u32, FlagZero, genericTy.GetIdentifier())
-        typeCache[genericTy.objectId] = genericType
+        typeCache[genericTy.id] = genericType
         let ti = CreateTypeInfoMember(genericType, defaultFile)
         let elements = ArrayList<LLVMMetadataRef>([ti])
         for (upperBound in genericTy.GetUpperBounds()) {
@@ -847,7 +848,7 @@ public class DIBuilder {
         return genericType
     }
 
-    private func CreateCStringType(cStringType: CStringType): LLVMMetadataRef {
+    private func CreateCStringType(cStringType: ArenaTypeRef): LLVMMetadataRef {
         let name = GenerateTypeName(cStringType)
         let uniqueName = cStringType.ToString()
         let diFile = defaultFile
@@ -865,7 +866,7 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func CreateCPointerType(ptrTy: CPointerType): LLVMMetadataRef {
+    private func CreateCPointerType(ptrTy: ArenaTypeRef): LLVMMetadataRef {
         let name = GenerateTypeName(ptrTy)
         let diFile = defaultFile
         let uniqueName = ptrTy.ToString()
@@ -883,14 +884,14 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func CreateArrayType(arrTy: RawArrayType): LLVMMetadataRef {
+    private func CreateArrayType(arrTy: ArenaTypeRef): LLVMMetadataRef {
         let identifier = arrTy.ToString()
         let dims = arrTy.GetDims()
         CJC_ASSERT(dims != 0u64)
         let arrayTypeName = GenerateTypeName(arrTy)
         let diFile = defaultFile
         let scope = compileUnit
-        let elements = ArrayList<LLVMMetadataRef>() // Array.Type has 3 elements.
+        let elements = ArrayList<LLVMMetadataRef>() // Array.ArenaTypeRef has 3 elements.
         let elemTy = arrTy.GetElementType()
         let elemType = GetOrCreateType(elemTy)
         let arrayLayout = cgMod.GetArenaCGType(arrTy).GetLayoutType()
@@ -912,7 +913,7 @@ public class DIBuilder {
     }
 
     // Array.Type has 3 elements.
-    private func CreateArrayMemberType(arrTy: RawArrayType, fwdDecl: LLVMMetadataRef,
+    private func CreateArrayMemberType(arrTy: ArenaTypeRef, fwdDecl: LLVMMetadataRef,
         elements: ArrayList<LLVMMetadataRef>, arrayLayout: LLVMTypeRef): Unit {
         let typeInfoType = CreateRefType()
         let typeInfoPointer = if (cgMod.GetCGContext().GetCompileOptions().target.IsWasm()) {
@@ -943,7 +944,7 @@ public class DIBuilder {
         let _ = replaceArrays(fwdDecl, getOrCreateArray(elements))
     }
 
-    private func CreateVarFuncType(funcTy: FuncType): LLVMMetadataRef {
+    private func CreateVarFuncType(funcTy: ArenaTypeRef): LLVMMetadataRef {
         let size = GetSizeInBits(CreateRefType())
         let name = GenerateFuncName(funcTy)
         let tag = DW_TAG_class_type
@@ -957,7 +958,7 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func CreateTupleType(tupleTy: TupleType, boxTy: Option<BoxType>): LLVMMetadataRef {
+    private func CreateTupleType(tupleTy: ArenaTypeRef, boxTy: Option<ArenaTypeRef>): LLVMMetadataRef {
         let tupleTypeName = GenerateTypeName(tupleTy)
         let scope = compileUnit
         let diFile = defaultFile
@@ -978,7 +979,7 @@ public class DIBuilder {
         var fwdDecl = createForwardStruct(scope, tupleTypeName, diFile, 0u32,
             totalSize, 0u32, FlagZero, "$" + boxOffset.toString() + "_" + identifier)
         if (let Some(box) <- boxTy) {
-            typeCache[box.objectId] = fwdDecl
+            typeCache[box.id] = fwdDecl
         }
         let align = cgMod.GetABITypeAlignment(llvmType)
         var idx: Int64 = 0
@@ -1008,8 +1009,8 @@ public class DIBuilder {
         return objDIType
     }
 
-    private func CreateClosureType(ty: Type): LLVMMetadataRef {
-        let classTy = (ty as ClassType).getOrThrow()
+    private func CreateClosureType(ty: ArenaTypeRef): LLVMMetadataRef {
+        let classTy = ty
         let identifier = ty.ToString()
         let name = GenerateTypeName(classTy)
         let position = classTy.GetClassDef().GetDebugLocation()
@@ -1021,7 +1022,7 @@ public class DIBuilder {
 
         // SmallVector Size: 8.
         let eltTys = ArrayList<LLVMMetadataRef>()
-        let (paramTypes, retType) = GetFuncTypeWithoutThisPtrFromAutoEnvBaseType(classTy)
+        let (paramTypes, retType) = ClosureSignature(classTy)
         eltTys.add(GetOrCreateType(retType))
         for (paramType in paramTypes) {
             eltTys.add(GetOrCreateType(paramType))
@@ -1038,7 +1039,7 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func CreateInterfaceType(interfaceTy: ClassType): LLVMMetadataRef {
+    private func CreateInterfaceType(interfaceTy: ArenaTypeRef): LLVMMetadataRef {
         let interfaceDef = interfaceTy.GetClassDef()
         let mangledName = interfaceTy.ToString()
 
@@ -1051,10 +1052,10 @@ public class DIBuilder {
         var fwdDecl = createReplaceableCompositeType(tag, name, defPackage, diFile,
             position.GetBeginPos().line, 0u32, classSize, 0u32, FlagTypePassByReference, mangledName)
         fwdDecl = replaceWithDistinct(fwdDecl)
-        typeCache[interfaceTy.objectId] = fwdDecl
+        typeCache[interfaceTy.id] = fwdDecl
         let elements = ArrayList<LLVMMetadataRef>()
         CreateInheritedInterface(elements, fwdDecl, interfaceTy)
-        let builder = cgMod.GetCGContext().GetCHIRBuilder()
+        let builder = cgMod.GetCGContext().declarations
         for ((method, instFuncType) in GetInstAbstractMethodTypes(interfaceTy, builder)) {
             let funcIdentifier = GenerateGenericFuncName(method.GetSrcCodeIdentifier(), method.GetGenericTypeParams())
             let funcName = method.GetIdentifierWithoutPrefix()
@@ -1077,7 +1078,7 @@ public class DIBuilder {
         return GetTypeSize(classLayout)
     }
 
-    private func CreateCapturedVars(classTy: ClassType): LLVMMetadataRef {
+    private func CreateCapturedVars(classTy: ArenaTypeRef): LLVMMetadataRef {
         let classLayout = cgMod.GetArenaCGType(classTy).GetLayoutType()
         let classSize = GetClassSize(classLayout) + 64u64
         let tag = DW_TAG_class_type
@@ -1088,19 +1089,19 @@ public class DIBuilder {
         let superDiType = GetOrCreateObjectClassType()
         let inheritType = createInheritance(fwdDecl, superDiType, 0u64, 0u32, FlagZero)
         elements.add(inheritType)
-        typeCache[classTy.objectId] = fwdDecl
+        typeCache[classTy.id] = fwdDecl
         CreateClassMemberType(classTy, classLayout, elements, fwdDecl)
         fwdDecl = replaceArrays(fwdDecl, getOrCreateArray(elements))
         return fwdDecl
     }
 
-    private func CreateClassMemberType(classTy: ClassType, classLayout: LLVMTypeRef,
+    private func CreateClassMemberType(classTy: ArenaTypeRef, classLayout: LLVMTypeRef,
         elements: ArrayList<LLVMMetadataRef>, fwdDecl: LLVMMetadataRef): Unit {
         let classDef = classTy.GetClassDef()
         let position = classDef.GetDebugLocation()
         let diFile = GetOrCreateFile(position)
         // the new objLayout of Class does not have object.
-        let chirBuilder = cgMod.GetCGContext().GetCHIRBuilder()
+        let chirBuilder = cgMod.GetCGContext().declarations
         let superClassTy = classTy.GetSuperClassTy(builder: chirBuilder).getOrThrow()
         var idx = superClassTy.GetInstantiatedMemberTys(chirBuilder).size
         CJC_ASSERT(superClassTy.GetInstantiatedMemberTys(chirBuilder).size + classDef.GetDirectInstanceVarNum() ==
@@ -1111,7 +1112,7 @@ public class DIBuilder {
                 idx++
                 continue
             }
-            let elementIndex = if (IsClosureConversionEnvClass(classDef)) { idx + 2 } else { idx }
+            let elementIndex = if (classDef.decls.pkg.IsAutoEnvClass(classDef.id)) { idx + 2 } else { idx }
             let elementTy = classTy.GetInstantiatedMemberTys(chirBuilder)[idx]
             var elemType = GetOrCreateType(elementTy)
             let cgElemType = unsafe { LLVMStructGetTypeAtIndex(classLayout, UInt32(elementIndex)) }
@@ -1128,7 +1129,7 @@ public class DIBuilder {
         }
     }
 
-    private func CreateGenericClassType(classTy: ClassType): LLVMMetadataRef {
+    private func CreateGenericClassType(classTy: ArenaTypeRef): LLVMMetadataRef {
         let classDef = classTy.GetClassDef()
         let identifier = classTy.ToString()
         let position = classDef.GetDebugLocation()
@@ -1140,9 +1141,9 @@ public class DIBuilder {
         var fwdDecl = createReplaceableCompositeType(tag, name, defPackage, diFile,
             position.GetBeginPos().line, 0u32, size, 0u32, FlagTypePassByReference, identifier)
         fwdDecl = replaceWithDistinct(fwdDecl)
-        typeCache[classTy.objectId] = fwdDecl
+        typeCache[classTy.id] = fwdDecl
         let elements = ArrayList<LLVMMetadataRef>()
-        let builder = cgMod.GetCGContext().GetCHIRBuilder()
+        let builder = cgMod.GetCGContext().declarations
         let superDiType = GetOrCreateType(classTy.GetSuperClassTy(builder: builder).getOrThrow())
         let inheritType = createInheritance(fwdDecl, superDiType, 0u64, 0u32, FlagZero)
         elements.add(inheritType)
@@ -1154,14 +1155,14 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func CreateClassType(classTy: ClassType): LLVMMetadataRef {
+    private func CreateClassType(classTy: ArenaTypeRef): LLVMMetadataRef {
         let classDef = classTy.GetClassDef()
         let identifier = classTy.ToString()
         if (cgMod.GetArenaCGType(classTy).GetSize().isNone()) {
             return CreateGenericClassType(classTy)
         }
 
-        if (IsCoreObject(classDef)) {
+        if (ArenaDefinitionMatches(classDef, "std.core", "Object")) {
             return GetOrCreateObjectClassType()
         }
         if (classDef.IsInterface()) {
@@ -1169,18 +1170,18 @@ public class DIBuilder {
         }
         if (classTy.IsAutoEnvBase()) {
             return CreateClosureType(classTy)
-        } else if (IsClosureConversionEnvClass(classDef)) {
+        } else if (classDef.decls.pkg.IsAutoEnvClass(classDef.id)) {
             return CreateCapturedVars(classTy)
         }
         let classLayout = cgMod.GetArenaCGType(classTy).GetLayoutType()
         CJC_ASSERT(unsafe { LLVMIsOpaqueStruct(classLayout) } == 0)
         let position = classDef.GetDebugLocation()
         var name = ""
-        if (IsCapturedClass(classDef)) {
+        if (classDef.decls.pkg.IsCapturedClass(classDef.id)) {
             name = "$Captured_"
             let capturedTy = DeRef(classDef.GetDirectInstanceVar(0).ty)
             if (capturedTy.IsCustomType()) {
-                name += GenerateCustomTypeName((capturedTy as CustomType).getOrThrow(), needPkgPrefix: false)
+                name += GenerateCustomTypeName((capturedTy), needPkgPrefix: false)
             } else {
                 name += GenerateTypeName(capturedTy)
             }
@@ -1189,14 +1190,14 @@ public class DIBuilder {
         }
         let diFile = GetOrCreateFile(position)
         let classSize = GetClassSize(classLayout) + 64u64
-        let builder = cgMod.GetCGContext().GetCHIRBuilder()
+        let builder = cgMod.GetCGContext().declarations
         let superDiType = GetOrCreateType(classTy.GetSuperClassTy(builder: builder).getOrThrow())
         let defPackage = createNameSpace(compileUnit, classDef.GetPackageName(), false)
         let tag = DW_TAG_class_type
         var fwdDecl = createReplaceableCompositeType(tag, name, defPackage, diFile,
             position.GetBeginPos().line, 0u32, classSize, 0u32, FlagTypePassByReference, identifier)
         fwdDecl = replaceWithDistinct(fwdDecl)
-        typeCache[classTy.objectId] = fwdDecl
+        typeCache[classTy.id] = fwdDecl
         let elements = ArrayList<LLVMMetadataRef>()
         let inheritType = createInheritance(fwdDecl, superDiType, 0u64, 0u32, FlagZero)
         elements.add(inheritType)
@@ -1207,27 +1208,27 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func GenerateTypeName(ty: Type): String {
+    private func GenerateTypeName(ty: ArenaTypeRef): String {
         if (ty.IsPrimitive()) {
             return ty.ToString()
         }
         match (ty.GetTypeKind()) {
-            case TypeKind.TYPE_RAWARRAY => return GenerateRawArrayName((ty as RawArrayType).getOrThrow())
-            case TypeKind.TYPE_TUPLE => return GenerateTupleName((ty as TupleType).getOrThrow())
-            case TypeKind.TYPE_FUNC => return GenerateFuncName((ty as FuncType).getOrThrow())
-            case TypeKind.TYPE_VARRAY => return GenerateVArrayName((ty as VArrayType).getOrThrow())
-            case TypeKind.TYPE_CPOINTER => return GenerateCPointerName((ty as CPointerType).getOrThrow())
+            case TypeKind.TYPE_RAWARRAY => return GenerateRawArrayName((ty))
+            case TypeKind.TYPE_TUPLE => return GenerateTupleName((ty))
+            case TypeKind.TYPE_FUNC => return GenerateFuncName((ty))
+            case TypeKind.TYPE_VARRAY => return GenerateVArrayName((ty))
+            case TypeKind.TYPE_CPOINTER => return GenerateCPointerName((ty))
             case TypeKind.TYPE_CSTRING => return ty.ToString()
             case TypeKind.TYPE_CLASS | TypeKind.TYPE_STRUCT | TypeKind.TYPE_ENUM =>
-                return GenerateCustomTypeName((ty as CustomType).getOrThrow())
-            case TypeKind.TYPE_GENERIC => return GenerateGenericTypeName((ty as GenericType).getOrThrow())
-            case TypeKind.TYPE_REFTYPE => return GenerateTypeName((ty as RefType).getOrThrow().GetBaseType())
+                return GenerateCustomTypeName((ty))
+            case TypeKind.TYPE_GENERIC => return GenerateGenericTypeName((ty))
+            case TypeKind.TYPE_REFTYPE => return GenerateTypeName(ty.GetBaseType())
             case TypeKind.TYPE_VOID | TypeKind.TYPE_NOTHING | TypeKind.TYPE_UNIT => return "()"
             case _ => throw IllegalStateException("DIBuilder.GenerateTypeName unsupported type " + ty.ToString())
         }
     }
 
-    private func GenerateRawArrayName(ty: RawArrayType): String {
+    private func GenerateRawArrayName(ty: ArenaTypeRef): String {
         var typeName = ""
         var suffix = ""
         var idx: UInt64 = 0u64
@@ -1239,7 +1240,7 @@ public class DIBuilder {
         return typeName + GenerateTypeName(ty.GetElementType()) + suffix
     }
 
-    private func GenerateTupleName(ty: TupleType): String {
+    private func GenerateTupleName(ty: ArenaTypeRef): String {
         var typeName = "Tuple<"
         for (arg in ty.GetTypeArgs()) {
             typeName += GenerateTypeName(arg) + ","
@@ -1248,7 +1249,7 @@ public class DIBuilder {
         return typeName + ">"
     }
 
-    private func GenerateFuncName(ty: FuncType): String {
+    private func GenerateFuncName(ty: ArenaTypeRef): String {
         var typeName = "("
         if (!ty.GetParamTypes().isEmpty()) {
             for (param in ty.GetParamTypes()) {
@@ -1259,11 +1260,11 @@ public class DIBuilder {
         return typeName + ")->" + GenerateTypeName(ty.GetReturnType())
     }
 
-    private func GenerateVArrayName(ty: VArrayType): String {
+    private func GenerateVArrayName(ty: ArenaTypeRef): String {
         return "VArray<" + GenerateTypeName(ty.GetElementType()) + ",$" + ty.GetSize().toString() + ">"
     }
 
-    private func GenerateCPointerName(ty: CPointerType): String {
+    private func GenerateCPointerName(ty: ArenaTypeRef): String {
         var typeName = "CPointer<"
         for (arg in ty.GetTypeArgs()) {
             typeName += GenerateTypeName(arg) + ","
@@ -1272,13 +1273,13 @@ public class DIBuilder {
         return typeName + ">"
     }
 
-    private func GenerateCustomTypeName(ty: CustomType, needPkgPrefix!: Bool = true): String {
+    private func GenerateCustomTypeName(ty: ArenaTypeRef, needPkgPrefix!: Bool = true): String {
         if (ty.IsAutoEnvBase()) {
-            return GenerateClosureTypeName((ty as ClassType).getOrThrow())
+            return GenerateClosureTypeName((ty))
         }
         let pkgName = ty.GetCustomTypeDef().GetPackageName()
         var typeName = if (needPkgPrefix) { pkgName + "::" } else { "" }
-        typeName += GetCustomTypeIdentifier(ty)
+        typeName += ty.use.QualifiedIdentifier(ty.GetCustomTypeDef().row)
         if (!ty.GetTypeArgs().isEmpty()) {
             typeName += "<"
             for (arg in ty.GetTypeArgs()) {
@@ -1290,9 +1291,9 @@ public class DIBuilder {
         return typeName
     }
 
-    private func GenerateClosureTypeName(ty: ClassType): String {
+    private func GenerateClosureTypeName(ty: ArenaTypeRef): String {
         var typeName = "("
-        let (paramTypes, retType) = GetFuncTypeWithoutThisPtrFromAutoEnvBaseType(ty)
+        let (paramTypes, retType) = ClosureSignature(ty)
         if (!paramTypes.isEmpty()) {
             for (paramTy in paramTypes) {
                 typeName += GenerateTypeName(paramTy) + ","
@@ -1304,11 +1305,11 @@ public class DIBuilder {
         return typeName
     }
 
-    private func GenerateGenericTypeName(ty: GenericType): String {
+    private func GenerateGenericTypeName(ty: ArenaTypeRef): String {
         return GENERIC_PREFIX + ty.GetSrcCodeIdentifier()
     }
 
-    private func CreateStructType(structTy: StructType, boxTy!: Option<BoxType> = None): LLVMMetadataRef {
+    private func CreateStructType(structTy: ArenaTypeRef, boxTy!: Option<ArenaTypeRef> = None): LLVMMetadataRef {
         let structDef = structTy.GetStructDef()
         let identifier = structTy.ToString()
         let cgStructType = cgMod.GetArenaCGType(structTy)
@@ -1320,14 +1321,14 @@ public class DIBuilder {
             let size = 64u64 + UInt64(structDef.GetAllInstanceVars().size) * 64u64
             var fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             size, 0u32, FlagZero, identifier)
-            typeCache[structTy.objectId] = fwdDecl
+            typeCache[structTy.id] = fwdDecl
             let elements = ArrayList<LLVMMetadataRef>()
             CreateInheritedInterface(elements, fwdDecl, structTy)
             CreateCustomTypeMember(structDef.GetAllInstanceVars(), elements, fwdDecl, diFile)
             CreateMethodType(structDef, elements, fwdDecl)
             CreateGetGenericFunc(structTy, fwdDecl, elements)
             fwdDecl = replaceArrays(fwdDecl, getOrCreateArray(elements))
-            typeCache[structTy.objectId] = fwdDecl
+            typeCache[structTy.id] = fwdDecl
             return fwdDecl
         }
         let cgType = cgStructType.GetLLVMType()
@@ -1337,9 +1338,9 @@ public class DIBuilder {
         var fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             structSize + boxOffset, structAlign, FlagZero, "$" + boxOffset.toString() + "_" + identifier)
         if (let Some(box) <- boxTy) {
-            typeCache[box.objectId] = fwdDecl
+            typeCache[box.id] = fwdDecl
         } else {
-            typeCache[structTy.objectId] = fwdDecl
+            typeCache[structTy.id] = fwdDecl
         }
         let elements = ArrayList<LLVMMetadataRef>()
         CreateInheritedInterface(elements, fwdDecl, structTy)
@@ -1347,19 +1348,19 @@ public class DIBuilder {
         CreateMethodType(structDef, elements, fwdDecl)
         fwdDecl = replaceArrays(fwdDecl, getOrCreateArray(elements))
         if (let Some(box) <- boxTy) {
-            typeCache[box.objectId] = fwdDecl
+            typeCache[box.id] = fwdDecl
         } else {
-            typeCache[structTy.objectId] = fwdDecl
+            typeCache[structTy.id] = fwdDecl
         }
         return fwdDecl
     }
 
-    private func CreateStructMemberType(structTy: StructType, cgType: LLVMTypeRef,
+    private func CreateStructMemberType(structTy: ArenaTypeRef, cgType: LLVMTypeRef,
         elements: ArrayList<LLVMMetadataRef>, fwdDecl: LLVMMetadataRef,
-        boxTy!: Option<BoxType> = None): Unit {
+        boxTy!: Option<ArenaTypeRef> = None): Unit {
         let structDef = structTy.GetStructDef()
         let diFile = GetOrCreateFile(structDef.GetDebugLocation())
-        let memberTys = structTy.GetInstantiatedMemberTys(cgMod.GetCGContext().GetCHIRBuilder())
+        let memberTys = structTy.GetInstantiatedMemberTys(cgMod.GetCGContext().declarations)
         CJC_ASSERT(memberTys.size == structDef.GetAllInstanceVars().size)
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
         let align = UInt32(cgMod.GetArenaCGType(structTy).GetAlign().getOrThrow())
@@ -1381,8 +1382,8 @@ public class DIBuilder {
     }
 
     private func CreateInheritedInterface(elements: ArrayList<LLVMMetadataRef>, fwdDecl: LLVMMetadataRef,
-        customTy: CustomType): Unit {
-        let builder = cgMod.GetCGContext().GetCHIRBuilder()
+        customTy: ArenaTypeRef): Unit {
+        let builder = cgMod.GetCGContext().declarations
         for (interfaceTy in customTy.GetImplementedInterfaceTysWithoutExtend(builder)) {
             elements.add(createInheritance(fwdDecl, GetOrCreateType(interfaceTy), 0u64, 0u32, FlagZero))
         }
@@ -1393,7 +1394,7 @@ public class DIBuilder {
         }
     }
 
-    private func CreateMethodType(customDef: CustomTypeDef, elements: ArrayList<LLVMMetadataRef>,
+    private func CreateMethodType(customDef: ArenaDefinition, elements: ArrayList<LLVMMetadataRef>,
         fwdDecl: LLVMMetadataRef): Unit {
         let options = cgMod.GetCGContext().GetCompileOptions()
         let isMockMode = options.mock == MockMode.ON || options.enableCompileTest
@@ -1401,7 +1402,7 @@ public class DIBuilder {
             return
         }
         let allMethods = customDef.GetType().getOrThrow().GetDeclareAndExtendMethods(
-            cgMod.GetCGContext().GetCHIRBuilder())
+            cgMod.GetCGContext().declarations)
         if (allMethods.isEmpty()) {
             return
         }
@@ -1414,7 +1415,7 @@ public class DIBuilder {
             let name = if (IsParaInitFunc(method)) { "" } else {
                 GenerateGenericFuncName(method.GetSrcCodeIdentifier(), method.GetOriginalGenericTypeParams())
             }
-            let subprogramTy = CreateFuncType((method.GetType().getOrThrow() as FuncType).getOrThrow(), hasThis: hasThis)
+            let subprogramTy = CreateFuncType((method.GetType().getOrThrow()), hasThis: hasThis)
             var flags = FlagPrototyped
             flags |= if (method.TestAttr(Attribute.PUBLIC)) { FlagPublic } else { FlagZero }
             flags |= if (method.TestAttr(Attribute.STATIC)) { FlagStaticMember } else { FlagZero }
@@ -1426,7 +1427,7 @@ public class DIBuilder {
         }
     }
 
-    private func CreateCustomTypeMember(members: ArrayList<MemberVarInfo>,
+    private func CreateCustomTypeMember(members: ArrayList<ArenaField>,
         elements: ArrayList<LLVMMetadataRef>, fwdDecl: LLVMMetadataRef, diFile: LLVMMetadataRef): Unit {
         var memberType = CreateTypeInfoMember(fwdDecl, diFile)
         elements.add(memberType)
@@ -1441,7 +1442,7 @@ public class DIBuilder {
         }
     }
 
-    private func CreateGetGenericFunc(customTy: CustomType, fwdDecl: LLVMMetadataRef,
+    private func CreateGetGenericFunc(customTy: ArenaTypeRef, fwdDecl: LLVMMetadataRef,
         elements: ArrayList<LLVMMetadataRef>): Unit {
         if (!customTy.IsGenericRelated()) {
             return
@@ -1454,7 +1455,7 @@ public class DIBuilder {
         unsafe { LLVMDIBuilderFinalizeSubprogram(raw, funcElement) }
     }
 
-    private func CreateEnumType(enumTy: EnumType, boxTy!: Option<BoxType> = None): LLVMMetadataRef {
+    private func CreateEnumType(enumTy: ArenaTypeRef, boxTy!: Option<ArenaTypeRef> = None): LLVMMetadataRef {
         let enumDef = enumTy.GetEnumDef()
         let enumMembers = ArrayList<LLVMMetadataRef>()
         let identifier = enumTy.ToString()
@@ -1475,7 +1476,7 @@ public class DIBuilder {
             }
             var fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             size, 0u32, FlagZero, identifier)
-            typeCache[enumTy.objectId] = fwdDecl
+            typeCache[enumTy.id] = fwdDecl
             CreateInheritedInterface(enumMembers, fwdDecl, enumTy)
             if (cgType.IsOptionLike()) {
                 let constructorType = GetOrCreateEnumCtorType(enumTy)
@@ -1486,10 +1487,10 @@ public class DIBuilder {
             CreateMethodType(enumDef, enumMembers, fwdDecl)
             CreateGetGenericFunc(enumTy, fwdDecl, enumMembers)
             fwdDecl = replaceArrays(fwdDecl, getOrCreateArray(enumMembers))
-            typeCache[enumTy.objectId] = fwdDecl
+            typeCache[enumTy.id] = fwdDecl
             return fwdDecl
         }
-        let isOption = enumTy.IsOption() && !enumTy.IsBoxed(cgMod.GetCGContext().GetCHIRBuilder())
+        let isOption = enumTy.IsOption() && cgMod.GetArenaCGType(enumTy).IsOptionLike()
         var fwdDecl = if (enumDef.IsAllCtorsTrivial()) {
             CreateTrivial(enumTy, enumMembers)
         } else if (isOption || cgType.IsOptionLike()) {
@@ -1499,16 +1500,16 @@ public class DIBuilder {
         } else {
             CreateEnumWithArgsType(enumTy, enumMembers, boxTy: boxTy)
         }
-        typeCache[enumTy.objectId] = fwdDecl
+        typeCache[enumTy.id] = fwdDecl
         CreateInheritedInterface(enumMembers, fwdDecl, enumTy)
         CreateMethodType(enumDef, enumMembers, fwdDecl)
         fwdDecl = replaceArrays(fwdDecl, getOrCreateArray(enumMembers))
-        typeCache[enumTy.objectId] = fwdDecl
+        typeCache[enumTy.id] = fwdDecl
         return fwdDecl
     }
 
-    private func GetOrCreateEnumCtorType(enumTy: EnumType): LLVMMetadataRef {
-        if (let Some(cached) <- enumCtorCache.get(enumTy.objectId)) {
+    private func GetOrCreateEnumCtorType(enumTy: ArenaTypeRef): LLVMMetadataRef {
+        if (let Some(cached) <- enumCtorCache.get(enumTy.id)) {
             return cached
         }
         let enumDef = enumTy.GetEnumDef()
@@ -1518,7 +1519,7 @@ public class DIBuilder {
         let ctors = ArrayList<LLVMMetadataRef>()
         var fieldIdx: Int64 = 0
         let cgType = cgMod.GetArenaCGType(enumTy)
-        let isOption = enumTy.IsOption() && !enumTy.IsBoxed(cgMod.GetCGContext().GetCHIRBuilder())
+        let isOption = enumTy.IsOption() && cgMod.GetArenaCGType(enumTy).IsOptionLike()
         let isOptionLike = isOption || cgType.IsOptionLike()
         if (isOptionLike) {
             var index: Int64 = 0
@@ -1542,11 +1543,11 @@ public class DIBuilder {
         let basicType = createBasicType("Int32", size, DW_ATE_signed)
         let enumCtorType = createEnumerationType(namespaceScope, name, diFile, position.GetBeginPos().line,
             size, 0u32, ctors, basicType, enumTy.ToString(), true)
-        enumCtorCache[enumTy.objectId] = enumCtorType
+        enumCtorCache[enumTy.id] = enumCtorType
         return enumCtorType
     }
 
-    private func CreateTrivial(enumTy: EnumType, enumMembers: ArrayList<LLVMMetadataRef>): LLVMMetadataRef {
+    private func CreateTrivial(enumTy: ArenaTypeRef, enumMembers: ArrayList<LLVMMetadataRef>): LLVMMetadataRef {
         let enumDef = enumTy.GetEnumDef()
         let defPackage = createNameSpace(compileUnit, enumDef.GetPackageName(), false)
         let position = enumDef.GetDebugLocation()
@@ -1557,11 +1558,11 @@ public class DIBuilder {
         let constructorType = GetOrCreateEnumCtorType(enumTy)
         enumMembers.add(createMemberType(fwdDecl, "constructor", diFile, 0u32, 32u64, 0u32, 0u64,
             FlagZero, constructorType))
-        typeCache[enumTy.objectId] = fwdDecl
+        typeCache[enumTy.id] = fwdDecl
         return fwdDecl
     }
 
-    private func CreateEnumWithNonRefArgsType(enumTy: EnumType,
+    private func CreateEnumWithNonRefArgsType(enumTy: ArenaTypeRef,
         enumMembers: ArrayList<LLVMMetadataRef>): LLVMMetadataRef {
         let enumDef = enumTy.GetEnumDef()
         let defPackage = createNameSpace(compileUnit, enumDef.GetPackageName(), false)
@@ -1571,10 +1572,10 @@ public class DIBuilder {
         let cgType = cgMod.GetArenaCGType(enumTy)
         let fwdDecl = createForwardStruct(defPackage, "E3$" + typeName, diFile, position.GetBeginPos().line,
             UInt64(cgType.GetUnionSize().getOrThrow() * 8) + 32u64, 0u32, FlagZero, "$" + enumTy.ToString())
-        typeCache[enumTy.objectId] = fwdDecl
+        typeCache[enumTy.id] = fwdDecl
         let constructorType = GetOrCreateEnumCtorType(enumTy)
         var fieldIdx: Int64 = 0
-        for (ctor in enumTy.GetConstructorInfos(cgMod.GetCGContext().GetCHIRBuilder())) {
+        for (ctor in enumTy.GetConstructorInfos(cgMod.GetCGContext().declarations)) {
             let enumLayer = ArrayList<LLVMMetadataRef>()
             let size = 32u64
             let ctorName = GenerateCustomTypeName(enumTy, needPkgPrefix: false) + "_ctor_" + fieldIdx.toString()
@@ -1595,10 +1596,10 @@ public class DIBuilder {
             let sizeOfCtors = ArrayList<UInt64>()
             sizeOfCtors.add(totalSize)
             for (_ in paramTypes) { sizeOfCtors.add(0u64) }
-            let fields = ArrayList<Type>()
+            let fields = ArrayList<ArenaTypeRef>()
             var layout = AssociatedNonRefLayout()
             if (useAndroidArm32Layout) {
-                fields.add(cgMod.GetCGContext().GetCHIRBuilder().context.GetInt32Ty())
+                fields.add(cgMod.GetCGContext().declarations.GetInt32Ty())
                 for (paramType in paramTypes) { fields.add(paramType) }
                 layout = ArenaCGType.ComputeAssociatedNonRefLayout(cgMod, fields)
                 totalSize = UInt64(layout.size) * 8u64
@@ -1645,8 +1646,8 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func CreateEnumOptionType(enumTy: EnumType, enumMembers: ArrayList<LLVMMetadataRef>,
-        boxTy!: Option<BoxType> = None): LLVMMetadataRef {
+    private func CreateEnumOptionType(enumTy: ArenaTypeRef, enumMembers: ArrayList<LLVMMetadataRef>,
+        boxTy!: Option<ArenaTypeRef> = None): LLVMMetadataRef {
         let argTy = GetOptionLikeArgTy(enumTy, cgMod)
         let enumDef = enumTy.GetEnumDef()
         let position = enumDef.GetDebugLocation()
@@ -1662,7 +1663,7 @@ public class DIBuilder {
             if (enumTy.IsOption()) {
                 argType = CreatePointerType(argType, sizeInBits: size)
             }
-            if (let Some(cached) <- typeCache.get(enumTy.objectId)) {
+            if (let Some(cached) <- typeCache.get(enumTy.id)) {
                 for (element in getElements(cached)) {
                     enumMembers.add(element)
                 }
@@ -1676,7 +1677,7 @@ public class DIBuilder {
             let fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             size + boxOffset, unsafe { LLVMDITypeGetAlignInBits(argType) }, FlagZero, "$" + boxOffset.toString() + "_" + enumTy.ToString())
             if (let Some(box) <- boxTy) {
-                typeCache[box.objectId] = fwdDecl
+                typeCache[box.id] = fwdDecl
             }
             let offsetBits = if (argTy.IsRawArray()) { size } else { 0u64 }
             let valueType = createMemberType(fwdDecl, "val", diFile, 0u32, size, 0u32,
@@ -1694,7 +1695,7 @@ public class DIBuilder {
         }
     }
 
-    private func CreateBoxSelfOptionType(enumTy: EnumType,
+    private func CreateBoxSelfOptionType(enumTy: ArenaTypeRef,
         enumMembers: ArrayList<LLVMMetadataRef>): LLVMMetadataRef {
         let enumDef = enumTy.GetEnumDef()
         let position = enumDef.GetDebugLocation()
@@ -1710,12 +1711,12 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func CreateNestedOptionType(enumTy: EnumType, enumMembers: ArrayList<LLVMMetadataRef>,
-        boxTy!: Option<BoxType> = None): LLVMMetadataRef {
+    private func CreateNestedOptionType(enumTy: ArenaTypeRef, enumMembers: ArrayList<LLVMMetadataRef>,
+        boxTy!: Option<ArenaTypeRef> = None): LLVMMetadataRef {
         let enumDef = enumTy.GetEnumDef()
         let position = enumDef.GetDebugLocation()
         let diFile = GetOrCreateFile(position)
-        let optionTy = (GetOptionLikeArgTy(enumTy, cgMod) as EnumType).getOrThrow()
+        let optionTy = (GetOptionLikeArgTy(enumTy, cgMod))
         let argTy = GetOptionLikeArgTy(optionTy, cgMod)
         let constructorType = GetOrCreateEnumCtorType(enumTy)
         let hasCoreOption = argTy.IsEnum() && IsOptionOrOptionLike(argTy)
@@ -1728,9 +1729,9 @@ public class DIBuilder {
             let fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             64u64 + 64u64 + boxOffset, 0u32, FlagZero, "$" + boxOffset.toString() + "_" + enumTy.ToString())
             if (let Some(box) <- boxTy) {
-                typeCache[box.objectId] = fwdDecl
+                typeCache[box.id] = fwdDecl
             } else {
-                typeCache[enumTy.objectId] = fwdDecl
+                typeCache[enumTy.id] = fwdDecl
             }
             var argType = GetOrCreateType(optionTy)
             if (!optionTy.IsOption()) {
@@ -1745,8 +1746,8 @@ public class DIBuilder {
         return CreateNonRefOptionType(enumTy, enumMembers, boxTy: boxTy)
     }
 
-    private func CreateNonRefOptionType(enumTy: EnumType, enumMembers: ArrayList<LLVMMetadataRef>,
-        boxTy!: Option<BoxType> = None): LLVMMetadataRef {
+    private func CreateNonRefOptionType(enumTy: ArenaTypeRef, enumMembers: ArrayList<LLVMMetadataRef>,
+        boxTy!: Option<ArenaTypeRef> = None): LLVMMetadataRef {
         let enumDef = enumTy.GetEnumDef()
         let position = enumDef.GetDebugLocation()
         let diFile = GetOrCreateFile(position)
@@ -1773,21 +1774,21 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func IsOptionOrOptionLike(ty: Type): Bool {
+    private func IsOptionOrOptionLike(ty: ArenaTypeRef): Bool {
         if (!ty.IsEnum()) {
             return false
         }
         return cgMod.GetArenaCGType(ty).IsOptionLike()
     }
 
-    private func CreateEnumWithArgsType(enumTy: EnumType, enumMembers: ArrayList<LLVMMetadataRef>,
-        boxTy!: Option<BoxType> = None): LLVMMetadataRef {
+    private func CreateEnumWithArgsType(enumTy: ArenaTypeRef, enumMembers: ArrayList<LLVMMetadataRef>,
+        boxTy!: Option<ArenaTypeRef> = None): LLVMMetadataRef {
         let enumDef = enumTy.GetEnumDef()
         let defPackage = createNameSpace(compileUnit, enumDef.GetPackageName(), false)
         let position = enumDef.GetDebugLocation()
         let diFile = GetOrCreateFile(position)
         let name = GenerateCustomTypeName(enumTy, needPkgPrefix: false)
-        let ctorInfos = enumTy.GetConstructorInfos(cgMod.GetCGContext().GetCHIRBuilder())
+        let ctorInfos = enumTy.GetConstructorInfos(cgMod.GetCGContext().declarations)
         var maxSize = 0u64
         var ctorIndex: Int64 = 0
         for (ctor in ctorInfos) {
@@ -1803,9 +1804,9 @@ public class DIBuilder {
         let fwdDecl = createForwardStruct(defPackage, "E1$" + name, diFile, position.GetBeginPos().line,
             maxSize, 0u32, FlagVirtual, "$" + enumTy.ToString())
         if (let Some(box) <- boxTy) {
-            typeCache[box.objectId] = fwdDecl
+            typeCache[box.id] = fwdDecl
         } else {
-            typeCache[enumTy.objectId] = fwdDecl
+            typeCache[enumTy.id] = fwdDecl
         }
         ctorIndex = 0
         for (ctor in ctorInfos) {
@@ -1816,7 +1817,7 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func CreateEnumClassType(enumTy: EnumType, constructor: EnumCtorInfo,
+    private func CreateEnumClassType(enumTy: ArenaTypeRef, constructor: ArenaCtor,
         subEnumType: LLVMMetadataRef, ctorIndex: Int64): LLVMMetadataRef {
         let enumClassElements = ArrayList<LLVMMetadataRef>()
         let paramTypes = constructor.funcType.getOrThrow().GetParamTypes()
@@ -2065,11 +2066,11 @@ public class DIBuilder {
         return result
     }
 
-    private func IsOption(ty: Type): Bool {
+    private func IsOption(ty: ArenaTypeRef): Bool {
         if (!ty.IsEnum()) {
             return false
         }
-        return (ty as EnumType).getOrThrow().IsOption()
+        return ty.IsOption()
     }
 
     private func CreateRefType(): LLVMMetadataRef {
@@ -2117,23 +2118,23 @@ public class DIBuilder {
     }
 }
 
-private func GetOptionLikeArgTy(enumTy: EnumType, cgMod: CGModule): Type {
+private func GetOptionLikeArgTy(enumTy: ArenaTypeRef, cgMod: CGModule): ArenaTypeRef {
     let cgType = cgMod.GetArenaCGType(enumTy)
     let index: Int64 = if (cgType.IsAntiOptionLike()) { 1 } else { 0 }
-    let someCtor = enumTy.GetConstructorInfos(cgMod.GetCGContext().GetCHIRBuilder())[index]
+    let someCtor = enumTy.GetConstructorInfos(cgMod.GetCGContext().declarations)[index]
     return DeRef(someCtor.funcType.getOrThrow().GetParamTypes()[0])
 }
 
-private func GetOuterTypeOfMemberFunc(chirFunc: Function): Type {
+private func GetOuterTypeOfMemberFunc(chirFunc: ArenaFunction): ArenaTypeRef {
     let parent = chirFunc.GetParentCustomTypeDef().getOrThrow()
     if (parent.GetCustomKind() != CustomDefKind.TYPE_EXTEND) {
         return parent.GetType().getOrThrow()
     }
-    return (parent as ExtendDef).getOrThrow().GetExtendedType().getOrThrow()
+    return parent.GetExtendedType().getOrThrow()
 }
 
-private func IsBoxSelf(ty: Type, cgMod: CGModule): Bool {
-    let boxedTy = ty as BoxType
+private func IsBoxSelf(ty: ArenaTypeRef, cgMod: CGModule): Bool {
+    let boxedTy = ty.AsBoxType()
     if (boxedTy.isNone()) {
         return false
     }
@@ -2141,19 +2142,19 @@ private func IsBoxSelf(ty: Type, cgMod: CGModule): Bool {
     let baseTy = box.GetBaseType()
     let cgType = cgMod.GetArenaCGType(baseTy)
     if (baseTy.IsEnum() && cgType.IsOptionLike()) {
-        let enumTy = (baseTy as EnumType).getOrThrow()
+        let enumTy = baseTy
         let argTy = DeRef(GetOptionLikeArgTy(enumTy, cgMod))
         return argTy == baseTy || argTy == box
     }
     return false
 }
 
-private func IsParaInitFunc(chirFunc: Function): Bool {
+private func IsParaInitFunc(chirFunc: ArenaFunction): Bool {
     return chirFunc.GetIdentifierWithoutPrefix().startsWith(MANGLE_CANGJIE_PREFIX + MANGLE_FUNC_PARA_INIT_PREFIX)
 }
 
 // Mirrors CodeGen/DIBuilder.cpp:58-75 GenerateLinkageName.
-private func GenerateLinkageName(variable: GlobalVar): String {
+private func GenerateLinkageName(variable: ArenaGlobal): String {
     var linkageName = variable.GetPackageName() + "::"
     if (variable.TestAttr(Attribute.STATIC)) {
         let parent = variable.GetParentCustomTypeDef().getOrThrow()
@@ -2172,7 +2173,7 @@ private func GenerateLinkageName(variable: GlobalVar): String {
     return linkageName + variable.GetSrcCodeIdentifier()
 }
 
-private func GenerateGenericFuncName(funcName: String, genericTypeParams: ArrayList<GenericType>): String {
+private func GenerateGenericFuncName(funcName: String, genericTypeParams: ArrayList<ArenaTypeRef>): String {
     var typeName = funcName
     if (!genericTypeParams.isEmpty()) {
         typeName += "<"
@@ -2256,4 +2257,16 @@ private func LowerAscii(value: String): String {
 public func CreateUInt32Metadata(context: LLVMContextHandle, value: UInt64): LLVMMetadataRef {
     let constantValue = unsafe { LLVMConstInt(LLVMInt32TypeInContext(context.raw), value, 0) }
     return unsafe { LLVMValueAsMetadata(constantValue) }
+}
+
+private func ClosureSignature(ty: ArenaTypeRef): (ArrayList<ArenaTypeRef>, ArenaTypeRef) {
+    let args = ty.GetGenericArgs()
+    if (!args.isEmpty()) {
+        let result = args.remove(at: args.size - 1)
+        return (args, result)
+    }
+    let signature = ty.GetClassDef().GetMethods()[0].GetFuncType().getOrThrow()
+    let params = signature.GetParamTypes()
+    params.remove(at: 0)
+    return (params, signature.GetReturnType())
 }

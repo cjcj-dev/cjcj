@@ -12,9 +12,9 @@ private let GET_EXCEPTION_WRAPPER_INTRINSIC_NAME: String = "llvm.cj.get.exceptio
 private let POST_THROW_EXCEPTION_INTRINSIC_NAME: String = "llvm.cj.post.throw.exception"
 
 private func GetTypeDefFromImplicitUsedFuncParam(cgModule: CGModule, funcName: String,
-    paramIndex: Int64): Type {
+    paramIndex: Int64): ArenaTypeRef {
     let functionValue = cgModule.GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(funcName).getOrThrow()
-    let functionType = (functionValue as Function).getOrThrow().GetFuncType().getOrThrow()
+    let functionType = (functionValue as ArenaFunction).getOrThrow().GetFuncType().getOrThrow()
     let classBaseType = functionType.GetParamType(paramIndex).StripAllRefs()
     CJC_ASSERT(classBaseType.IsClass())
     return classBaseType
@@ -396,7 +396,7 @@ extend IRBuilder2 {
     public func CreateHandleExceptionCall(exceptionValue: LLVMValueRef): LLVMValueRef {
         let helperName = "_CNat15handleExceptionHCNat9ExceptionE"
         if (let Some(helperValue) <- GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(helperName)) {
-            if (let Some(helperNode) <- (helperValue as Function)) {
+            if (let Some(helperNode) <- (helperValue as ArenaFunction)) {
                 let helperFunc = cgMod.GetOrInsertCGFunction(helperNode)
                 if (let Some(funcTy) <- helperNode.GetFuncType()) {
                     let args = ArrayList<LLVMValueRef>()
@@ -417,8 +417,8 @@ extend IRBuilder2 {
     // particular do not synthesize an external declaration for an old CJO.
     // CHIRType translates an Any interface parameter as exactly Ref<Any>.
     // A raw class value or a reference-to-reference is a different ABI.
-    public static func IsResetFailureValueType(ty: Type): Bool {
-        if (let Some(reference) <- (ty as RefType)) {
+    public static func IsResetFailureValueType(ty: ArenaTypeRef): Bool {
+        if (let Some(reference) <- (ty.AsRefType())) {
             return reference.GetBaseType().IsAny()
         }
         return false
@@ -426,8 +426,8 @@ extend IRBuilder2 {
 
     public func CreateResetFailureReportCall(exceptionRoot: LLVMValueRef, context: LLVMValueRef,
         notify: LLVMValueRef): LLVMValueRef {
-        var helper: Option<Function> = None
-        for (fn in GetCGContext().GetCGPkgContext().GetCHIRPackage().GetGlobalFunctions()) {
+        var helper: Option<ArenaFunction> = None
+        for (fn in GetCGContext().GetCGPkgContext().GetDeclarations().GetGlobalFunctions()) {
             if (fn.GetPackageName() == "std.core" && fn.GetSrcCodeIdentifier() == "reportResetFailureV1") {
                 if (helper.isSome()) {
                     throw IllegalStateException("ambiguous std.core reportResetFailureV1 declaration")
@@ -448,7 +448,7 @@ extend IRBuilder2 {
             throw IllegalStateException("incompatible std.core reportResetFailureV1 declaration")
         }
         for (i in 1..4) {
-            let nativePointer = (funcTy.GetParamType(i) as CPointerType) ??
+            let nativePointer = (funcTy.GetParamType(i).AsCPointerType()) ??
                 throw IllegalStateException("reportResetFailureV1 requires native pointer parameters")
             let element = nativePointer.GetElementType()
             if ((i == 1 && element.GetTypeKind() != TypeKind.TYPE_UINT8) || (i > 1 && !element.IsUnit())) {
@@ -477,10 +477,10 @@ extend IRBuilder2 {
     public func CreateEPrintlnCall(message: String): LLVMValueRef {
         let helperName = "_CNat8eprintlnHRNat6StringE"
         if (let Some(helperValue) <- GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(helperName)) {
-            if (let Some(helperNode) <- (helperValue as Function)) {
+            if (let Some(helperNode) <- (helperValue as ArenaFunction)) {
                 let helperFunc = cgMod.GetOrInsertCGFunction(helperNode)
                 if (let Some(funcTy) <- helperNode.GetFuncType()) {
-                    let paramRefTy = GetCGContext().GetCHIRBuilder().context.GetRefTy(funcTy.GetParamType(0))
+                    let paramRefTy = GetCGContext().declarations.GetRefTy(funcTy.GetParamType(0))
                     let args = ArrayList<LLVMValueRef>()
                     args.add(CreateEntryAlloca(ArenaCGType.GetUnitType(GetLLVMContext())))
                     args.add(FixFuncArg(CGValue(CreateStringLiteral(message), cgMod.GetArenaCGType(paramRefTy)),

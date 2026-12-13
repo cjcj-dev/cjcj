@@ -88,54 +88,26 @@ class ArenaDeclarationSyncCodeGenTest {
         let arena = FixturePackage(pkg)
         ArenaClosureConversion.RunOnPackage(arena)
         ArenaCFFIFuncWrapper().RunOnPackage(arena)
-        let cold = CHIRBuilder(CHIRContext())
-        let synced = cold.CreatePackage("sync")
-        SyncArenaDeclarationsToColdPackage(arena, synced, cold)
         let types = arena.typeArena
-        let lifted = synced.TryGetGlobalFunc("@_CLdirect").getOrThrow()
-        let wrapper = synced.TryGetGlobalFunc("@publicExport").getOrThrow()
+        let funcs = ArenaCGDeclarations(arena).GetGlobalFunctions()
+        let lifted = funcs.filter({ fn => fn.GetIdentifier() == "@_CLdirect" })[0]
+        let wrapper = funcs.filter({ fn => fn.GetIdentifier() == "@publicExport" })[0]
         @Assert(wrapper.IsCFFIWrapper())
-        @Assert(HasIdOnlyCall(arena.GetBody(types.ImportFunctionDecl(initFn)).getOrThrow(), types.ImportFunctionDecl(lifted)))
-        @Assert(HasIdOnlyCall(arena.GetBody(types.ImportFunctionDecl(wrapper)).getOrThrow(), types.ImportFunctionDecl(raw)))
-        let before = arena.ToWirePackage()
-        let typeCount = types.TypeCount()
-        let symbols = ArenaCodeGenSymbols(arena, synced, cold.context)
-        let after = arena.ToWirePackage()
-        @Expect(types.TypeCount(), typeCount)
-        @Expect(after.functions.size, before.functions.size)
-        @Expect(after.definitions, before.definitions)
-        @Expect(after.globals, before.globals)
-        let fnId = types.ImportFunctionDecl(synced.TryGetGlobalFunc("@callFirst").getOrThrow())
-        let gvId = types.ImportGlobal(synced.TryGetGlobalVar("@dataFirst").getOrThrow())
-        let canonical = types.ReadFunction(fnId).name
-        @Assert(refEq(symbols.FunctionReference(fnId, ARENA_INVALID_ID), symbols.FunctionReference(fnId, canonical)))
-        for (suffix in ["First", "Second"]) {
-            let fn = symbols.FunctionReference(fnId, types.strings.Intern("@call" + suffix))
-            let gv = symbols.GlobalReference(gvId, types.strings.Intern("@data" + suffix))
-            @Assert(refEq(fn, synced.TryGetGlobalFunc("@call" + suffix).getOrThrow()))
-            @Assert(refEq(gv, synced.TryGetGlobalVar("@data" + suffix).getOrThrow()))
-        }
-        try {
-            let _ = symbols.FunctionReference(fnId, types.strings.Intern("@unknown"))
-            @Fail("unexpected function alias resolved")
-        } catch (_: IllegalStateException) {}
-        try {
-            let _ = symbols.GlobalReference(gvId, types.strings.Intern("@unknown"))
-            @Fail("unexpected global alias resolved")
-        } catch (_: IllegalStateException) {}
-        let ir = VerifiedIR(cold, synced, arena, ".declarations.ll")
+        @Assert(HasIdOnlyCall(arena.GetBody(types.ImportFunctionDecl(initFn)).getOrThrow(), lifted.id))
+        @Assert(HasIdOnlyCall(arena.GetBody(wrapper.id).getOrThrow(), types.ImportFunctionDecl(raw)))
+        let ir = VerifiedIR(pkg, arena, ".declarations.ll")
         for (callee in ["@rawExport(", "@_CLdirect(", "@callFirst(", "@callSecond("]) {
             @Assert(ir.split("\n").any({ line => line.contains("call ") && line.contains(callee) }))
         }
     }
 
-    private func VerifiedIR(cold: CHIRBuilder, synced: Package, arena: ChirArenaPackage, suffix: String): String {
+    private func VerifiedIR(pkg: Package, arena: ChirArenaPackage, suffix: String): String {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         options.outputMode = OutputMode.STATIC_LIB
         let diag = DiagnosticEngine()
-        let modules = TestGenPackageModules(CHIRData(cold.context, synced), options, false, diag, arenaPackage: Some(arena))
+        let modules = TestGenPackageModules(pkg, options, false, diag, arenaPackage: Some(arena))
         try {
             @Assert(modules.size, 1)
             let module = modules[0]
@@ -179,11 +151,8 @@ class ArenaDeclarationSyncCodeGenTest {
         let options = GlobalOptions()
         options.sancovOption.inline8bitCounters = true
         @Assert(ArenaSanitizerCoverage(options).RunOnPackage(arena, DiagnosticEngine()))
-        let cold = CHIRBuilder(CHIRContext())
-        let synced = cold.CreatePackage("sync")
-        SyncArenaDeclarationsToColdPackage(arena, synced, cold)
-        let counter = synced.TryGetGlobalVar("@sancov$_8bit_counters").getOrThrow()
-        let id = arena.typeArena.ImportGlobal(counter)
+        let globals = ArenaCGDeclarations(arena).GetGlobalVars()
+        let id = globals.filter({ gv => gv.GetIdentifier() == "@sancov$_8bit_counters" })[0].id
         let initId = arena.typeArena.ReadGlobal(id).initializer
         for ((fn, kind, operand) in [(arena.typeArena.ImportFunctionDecl(probe), ExprKind.LOAD, 0u32),
             (initId, ExprKind.STORE, 1u32)]) {
@@ -199,7 +168,7 @@ class ArenaDeclarationSyncCodeGenTest {
             @Assert(found)
         }
         try {
-            let ir = VerifiedIR(cold, synced, arena, ".sanitizer.ll")
+            let ir = VerifiedIR(pkg, arena, ".sanitizer.ll")
             for (op in ["load ", "store "]) {
                 @Assert(ir.split("\n").any({ line => line.contains(op) && line.contains("sancov$_8bit_counters") }))
             }
@@ -247,9 +216,6 @@ class ArenaDeclarationSyncCodeGenTest {
         for (block in [normal, unwind]) { block.Exit() }
 
         let arena = FixturePackage(pkg)
-        let cold = CHIRBuilder(CHIRContext())
-        let synced = cold.CreatePackage("sync")
-        SyncArenaDeclarationsToColdPackage(arena, synced, cold)
         let types = arena.typeArena
         let canonical = types.ImportFunctionDecl(aliases[0])
         @Assert(types.ReadString(types.ReadFunction(canonical).name), "@canonical")
@@ -258,12 +224,12 @@ class ArenaDeclarationSyncCodeGenTest {
             let value = body.ValueIdAt(i)
             @Assert(ArenaValueTag(value) != ARENA_FUNCTION || body.ReadValue(value).meta != canonical)
         }
-        for (name in ["@onSpawn", "@onTrySpawn"]) {
-            let fn = synced.TryGetGlobalFunc(name).getOrThrow()
+        for (alias in aliases) {
+            let fn = ArenaCGDeclarations(arena).FixtureFunction(alias)
             @Assert(fn.TestAttr(Attribute.IMPORTED))
-            @Assert(types.ImportFunctionDecl(fn), canonical)
+            @Assert(fn.id, canonical)
         }
-        let ir = VerifiedIR(cold, synced, arena, ".spawn.ll")
+        let ir = VerifiedIR(pkg, arena, ".spawn.ll")
         for (name in ["@onSpawn", "@onTrySpawn"]) {
             @Assert(ir.split("\n").any({ line => line.contains("@CJ_MCC_NewCJThreadNoReturn(") && line.contains(name) }))
         }

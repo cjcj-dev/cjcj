@@ -19,7 +19,7 @@ public class AggregateArgumentOwnerTest {
         options.host = TripleInfo()
         options.target = TripleInfo()
         let diag = DiagnosticEngine()
-        let pkgContext = TestCodeGenContext(CHIRData(context, pkg), options, false,
+        let pkgContext = TestCodeGenContext(pkg, options, false,
             diag)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
         try {

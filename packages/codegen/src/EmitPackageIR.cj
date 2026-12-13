@@ -1,18 +1,10 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
 import std.env.getVariable
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
-import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
-import cjcj::chir.Attribute
-import cjcj::chir.ChirArenaPackage
-import cjcj::chir.CustomDefKind
-import cjcj::chir.EnumType
-import cjcj::chir.ExprKind
-import cjcj::chir.Function
-import cjcj::chir.LocalLoweringTargetChecker
-import cjcj::chir.Type
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{ArchType, EnvironmentType, OSType, ShouldOptimizeFrontendLoops}
 internal import cjcj::option.FinalizedModuleStream
@@ -24,7 +16,7 @@ import cjcj::mangle.SPECIAL_NAME_FOR_INIT_FLAG_RESET_FUNCTION
 import cjcj::mangle.SPECIAL_NAME_FOR_INIT_LITERAL_FUNCTION
 import cjcj::mangle.SPECIAL_NAME_FOR_INIT_RESET_FUNCTION
 import cjcj::option.GlobalOptions
-import cjcj::utils.{CJC_ASSERT, CORE_PACKAGE_NAME, ProfileRecorder, StaticCast, TaskQueue, TaskResult}
+import cjcj::utils.{CJC_ASSERT, CORE_PACKAGE_NAME, ProfileRecorder, TaskQueue, TaskResult}
 
 // Mirror EmitPackageIR.cpp:48-52: the SDK global is sourced from the compiler build-version
 // configuration. Version.cj is the selfhost compile-time configuration carrier for the same
@@ -468,12 +460,12 @@ internal func WithDeferredConstraintReports(checkers: ArrayList<(() -> Unit, () 
     if (let Some(e) <- failure) { throw e }
 }
 
-public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enableIncrement: Bool,
+public func GenPackageModules(options: GlobalOptions, enableIncrement: Bool,
     arenaPackage: ChirArenaPackage, arenaNoHeapAllocChecker: ArenaNoHeapAllocChecker,
     arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker,
     cachedMangleMap!: CachedMangleMap = CachedMangleMap(),
     localLoweringChecker!: Option<LocalLoweringTargetChecker> = None): ArrayList<LLVMModuleHandle> {
-    let cgPkgContext = CGPkgContext(chirData, options, enableIncrement, arenaPackage,
+    let cgPkgContext = CGPkgContext(options, enableIncrement, arenaPackage,
         arenaNoHeapAllocChecker, arenaNoWriteBarrierRecChecker, cachedMangleMap,
         localLoweringChecker: localLoweringChecker)
     var failed = false
@@ -514,8 +506,7 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     let localizedSymbols = HashSet<String>()
     let generate = { => GenSubCHIRPackages(cgPkgContext, localizedSymbols: localizedSymbols) }
     WithDeferredConstraintReports(checkers, { =>
-        if (cgPkgContext.handles.isSome()) { arenaPackage.typeArena.WithReadOnlyTypes(generate) }
-        else { generate() }
+        arenaPackage.typeArena.WithReadOnlyTypes(generate)
     })
     let localizedSymbolsVec = ArrayList<String>()
     for (symbol in localizedSymbols) {
@@ -530,7 +521,7 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     for (symbol in localizedSymbolsVec) {
         localizedSymbolsForPkg.add(symbol)
     }
-    options.symbolsNeedLocalizedPerPkg[cgPkgContext.GetCHIRPackage().GetName()] = localizedSymbolsForPkg
+    options.symbolsNeedLocalizedPerPkg[cgPkgContext.GetDeclarations().GetName()] = localizedSymbolsForPkg
     return cgPkgContext.ReleaseLLVMModules()
     } catch (e: Exception) {
         failed = true
@@ -718,7 +709,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
             let typeInfoCacheMap = cgMod.GetCGContext().genericParamsCacheMap
             let insertFunctionKey = irBuilder.GetInsertFunction().toUIntNative()
             if (!typeInfoCacheMap.contains(insertFunctionKey)) {
-                typeInfoCacheMap[insertFunctionKey] = HashMap<Int64, LLVMValueRef>()
+                typeInfoCacheMap[insertFunctionKey] = HashMap<ChirTypeId, LLVMValueRef>()
             }
             typeInfoCacheMap[insertFunctionKey].clear()
             let blockKey = irBuilder.GetInsertBlock().toUIntNative()
@@ -860,12 +851,12 @@ private func EmitTIOrTTForCustomDefs(cgMod: CGModule): Unit {
             continue
         }
         if (def.GetCustomKind() == CustomDefKind.TYPE_ENUM) {
-            let enumTy = StaticCast<EnumType>(def.GetType().getOrThrow())
+            let enumTy = def.GetType().getOrThrow()
             let cgEnumType = cgMod.GetArenaCGType(enumTy)
             if ((!cgEnumType.IsTrivial() && !cgEnumType.IsZeroSizeEnum()) ||
                 (!cgMod.GetCGContext().GetCompileOptions().disableReflection &&
                     cgMod.GetCGContext().GetCompileOptions().target.env != EnvironmentType.OHOS)) {
-                let ctors = enumTy.GetConstructorInfos(cgMod.GetCGContext().GetCHIRBuilder())
+                let ctors = enumTy.GetConstructorInfos(cgMod.GetCGContext().declarations)
                 var idx: Int64 = 0
                 while (idx < ctors.size) {
                     cgMod.GetOrCreateEnumCtorTIOrTT(enumTy, idx)
@@ -1115,14 +1106,14 @@ private func CreateCJEntryFunction(cgMod: CGModule, moduleHandle: LLVMModuleHand
 
 private func CreateCJEntryTryScope(cgMod: CGModule, irBuilder: IRBuilder2, userMain: LLVMValueRef,
     i32Type: LLVMTypeRef): Unit {
-    let initFn = cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc().getOrThrow()
+    let initFn = cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc().getOrThrow()
     let cgInit = cgMod.GetOrInsertCGFunction(initFn)
     let _ = irBuilder.CreateCallOrInvoke(cgInit.GetRawFunction(), ArrayList<LLVMValueRef>())
 
     let userMainArgs = ArrayList<LLVMValueRef>()
     if (unsafe { LLVMCountParams(userMain) } > 0u32) {
         let getCommandLineArgsFuncCHIRNode = (cgMod.GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(
-            "_CNat18getCommandLineArgsHv").getOrThrow() as Function).getOrThrow()
+            "_CNat18getCommandLineArgsHv").getOrThrow() as ArenaFunction).getOrThrow()
         let getCommandLineArgsFuncReturnType = getCommandLineArgsFuncCHIRNode.GetFuncType().getOrThrow().GetReturnType()
         let retCGType = cgMod.GetArenaCGType(getCommandLineArgsFuncReturnType)
         let commandLineArgs = irBuilder.CreateEntryAlloca(retCGType.GetLLVMType())
@@ -1202,7 +1193,7 @@ private func CreatePrintStackTraceCall(cgMod: CGModule, irBuilder: IRBuilder2, e
     let printStackTraceName = "_CNat5Error15printStackTraceHv"
     if (let Some(printStackTraceValue) <-
         cgMod.GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(printStackTraceName)) {
-        if (let Some(printStackTraceFunc) <- (printStackTraceValue as Function)) {
+        if (let Some(printStackTraceFunc) <- (printStackTraceValue as ArenaFunction)) {
             if (let Some(printStackTraceType) <- printStackTraceFunc.GetFuncType()) {
                 let exceptionTypeInfo = irBuilder.GetTypeInfoFromObject(exceptionValue)
                 let parentDef = printStackTraceFunc.GetParentCustomTypeDef() ?? return
@@ -1213,7 +1204,7 @@ private func CreatePrintStackTraceCall(cgMod: CGModule, irBuilder: IRBuilder2, e
                 let callee = irBuilder.CreateBitCast(funcPtrRaw,
                     unsafe { LLVMPointerType(cgFuncType.LLVMType(), 0u32) })
                 let paramRefTy =
-                    cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(printStackTraceType.GetParamType(0))
+                    cgMod.GetCGContext().declarations.GetRefTy(printStackTraceType.GetParamType(0))
                 let args = ArrayList<CGValue>()
                 args.add(CGValue(exceptionValue, cgMod.GetArenaCGType(paramRefTy)))
                 let _ = irBuilder.CreateCallOrInvoke(cgFuncType, callee, args)
@@ -1225,7 +1216,7 @@ private func CreatePrintStackTraceCall(cgMod: CGModule, irBuilder: IRBuilder2, e
 private func RegisterExceptionRaiser(cgMod: CGModule): Unit {
     if (cgMod.GetCGContext().GetCurrentPkgName() == CORE_PACKAGE_NAME) {
         let moduleHandle = cgMod.GetLLVMModule().getOrThrow()
-        let chirPkgInitFunc = cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc().getOrThrow()
+        let chirPkgInitFunc = cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc().getOrThrow()
         let pkgInitFuncName = chirPkgInitFunc.GetIdentifierWithoutPrefix()
         let llvmPkgInitFunc = GetNamedFunction(moduleHandle, pkgInitFuncName)
         let entryBlock = unsafe { LLVMGetEntryBasicBlock(llvmPkgInitFunc) }
@@ -1256,10 +1247,10 @@ private func RegisterExceptionRaiser(cgMod: CGModule): Unit {
     }
 }
 
-private func GetTypeFromImplicitUsedFuncParam(cgMod: CGModule, funcName: String, paramIndex: Int64): Type {
+private func GetTypeFromImplicitUsedFuncParam(cgMod: CGModule, funcName: String, paramIndex: Int64): ArenaTypeRef {
     let helperValue = cgMod.GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(funcName) ??
         throw IllegalStateException("missing implicit used function: " + funcName)
-    let helperFunc = (helperValue as Function) ??
+    let helperFunc = (helperValue as ArenaFunction) ??
         throw IllegalStateException("implicit used global is not a function: " + funcName)
     let funcType = helperFunc.GetFuncType() ?? throw IllegalStateException("missing function type: " + funcName)
     return funcType.GetParamType(paramIndex).StripAllRefs()
@@ -1309,7 +1300,7 @@ private func SaturatingIntegerValue(irBuilder: IRBuilder2, sourceValue: LLVMValu
     return result
 }
 
-private func EmitImportedCFuncIR(cgMod: CGModule, chirFunc: Function): Unit {
+private func EmitImportedCFuncIR(cgMod: CGModule, chirFunc: ArenaFunction): Unit {
     let chirFuncTy = if (let Some(funcTy) <- chirFunc.GetFuncType()) { funcTy } else { return }
     if (!chirFuncTy.IsCFunc() || (!chirFunc.TestAttr(Attribute.PRIVATE) && !chirFunc.TestAttr(Attribute.FOREIGN))) {
         return
@@ -1329,7 +1320,7 @@ private func EmitImportedCFuncIR(cgMod: CGModule, chirFunc: Function): Unit {
 }
 
 private func SpecifyPackageInitFunc(cgMod: CGModule): Unit {
-    if (let Some(initFn) <- cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc()) {
+    if (let Some(initFn) <- cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc()) {
         let initFuncName = GetCodeGenGlobalName(initFn)
         if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
             LLVMAddNamedMetadataStringOperand(moduleHandle, PKG_INIT_FUNC_METADATA, initFuncName)
@@ -1611,7 +1602,7 @@ private func CollectDependentPackages(cgPkgContext: CGPkgContext, llvmFunc: LLVM
 private func GenerateBinarySectionInfo(cgMod: CGModule): Unit {
     if (cgMod.GetCGContext().GetCGPkgContext().IsCGParallelEnabled()) { return }
     let moduleHandle = cgMod.GetLLVMModule().getOrThrow()
-    let globalInitFuncName = cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc().getOrThrow()
+    let globalInitFuncName = cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc().getOrThrow()
         .GetIdentifierWithoutPrefix()
     let pkgInit = GetNamedFunction(moduleHandle, globalInitFuncName)
     CJC_ASSERT(!pkgInit.isNull())
@@ -1670,7 +1661,7 @@ private func ReplaceLastMangleSpecialName(pkgInitFuncName: String, specialName: 
 }
 
 private func GetPackageInitFuncName(cgMod: CGModule): Option<String> {
-    if (let Some(initFn) <- cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc()) {
+    if (let Some(initFn) <- cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc()) {
         return Some(GetCodeGenGlobalName(initFn))
     }
     return None

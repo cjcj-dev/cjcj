@@ -14,10 +14,10 @@ public class ColdNoReturnSignatureTest {
         let context = CHIRContext()
         let nothing: Type = context.GetNothingType()
         let unit: Type = context.GetUnitTy()
-        @Expect(IsColdNoReturnSignature(true, false, Some(nothing)), true)
-        @Expect(IsColdNoReturnSignature(false, false, Some(nothing)), false)
-        @Expect(IsColdNoReturnSignature(true, true, Some(nothing)), false)
-        @Expect(IsColdNoReturnSignature(true, false, Some(unit)), false)
+        @Expect(IsColdNoReturnSignature(true, false, Some(FixtureTypeRef(nothing))), true)
+        @Expect(IsColdNoReturnSignature(false, false, Some(FixtureTypeRef(nothing))), false)
+        @Expect(IsColdNoReturnSignature(true, true, Some(FixtureTypeRef(nothing))), false)
+        @Expect(IsColdNoReturnSignature(true, false, Some(FixtureTypeRef(unit))), false)
         @Expect(IsColdNoReturnSignature(true, false, None), false)
     }
 
@@ -32,8 +32,7 @@ public class ColdNoReturnSignatureTest {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
-        let data = CHIRData(builder.context, pkg)
-        let module = CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, DiagnosticEngine()))
+        let module = CGModule(SubCHIRPackage(1), TestCodeGenContext(pkg, options, false, DiagnosticEngine()))
         try {
             let rawFunction = module.GetOrInsertCGFunction(function).GetRawFunction()
             @Expect(HasAttributeAtIndex(rawFunction, UInt32.Max, "noreturn"), true)
@@ -54,7 +53,7 @@ public class ColdRaiseOutlinerTest {
         options.optimizationLevel = level
         options.enableCompileDebug = debug
         let diag = DiagnosticEngine()
-        let data = CHIRData(builder.context, builder.CreatePackage("cold_raise_outliner"))
+        let data = builder.CreatePackage("cold_raise_outliner")
         let context = unsafe { LLVMContextCreate() }
         unsafe { LLVMContextSetOpaquePointers(context, if (opaque) { 1 } else { 0 }) }
         return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag),
@@ -656,9 +655,9 @@ public class ColdRaiseOutlinerTest {
             let location = DebugLocation("cold_raise.cj", 1u32, position, position)
             chirFn.SetDebugLocation(location)
             let di = module.GetDIBuilder().getOrThrow()
-            di.SetSubprogram(chirFn, function)
+            di.SetSubprogram(module.FixtureFunction(chirFn), function)
             let cold = unsafe { LLVMGetInstructionParent(throwCall) }
-            let throwLoc = di.CreateDILoc(cold, location, ExprKind.APPLY, Some(chirFn))
+            let throwLoc = di.CreateDILoc(cold, location, ExprKind.APPLY, Some(module.FixtureFunction(chirFn)))
             @Assert(!throwLoc.isNull())
             unsafe { LLVMInstructionSetDebugLoc(throwCall, throwLoc) }
             let originalCalls = Callees(function)

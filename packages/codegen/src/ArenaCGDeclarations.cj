@@ -355,7 +355,7 @@ class ArenaCGTypeUse {
         return (if (kind == TypeKind.TYPE_FUNC) { "CFunc" } else { TypeKindName(kind) }) + ".tt"
     }
 
-    private func QualifiedIdentifier(def: DefSlot): String {
+    func QualifiedIdentifier(def: DefSlot): String {
         let source = decls.Name(def.sourceName)
         if (source.isEmpty() || (ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.PRIVATE) &&
             decls.pkg.DefinitionLinkTypeInfo(row.defId) == BasicLinkage.INTERNAL)) { return NominalIdentifier(def) }

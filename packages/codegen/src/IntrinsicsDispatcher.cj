@@ -16,7 +16,7 @@ public func GenerateIntrinsic(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMV
 }
 
 private func IsExactNonFinalizableReceiver(receiver: ArenaVal): Bool {
-    if (let Some(classType) <- (receiver.GetType().getOrThrow().StripAllRefs() as ClassType)) {
+    if (let Some(classType) <- (receiver.GetType().getOrThrow().StripAllRefs().AsClassType())) {
         let classDef = classType.GetClassDef()
         if (!classDef.CanBeInherited()) {
             return classDef.GetFinalizer().isNone()
@@ -25,7 +25,7 @@ private func IsExactNonFinalizableReceiver(receiver: ArenaVal): Bool {
     if (let Some(local) <- receiver.AsLocalVar()) {
         if (let Some(expression) <- local.DefExpr()) {
             if (let Some(allocation) <- expression.AsAllocation()) {
-                if (let Some(classType) <- (allocation.TypeArg(0) as ClassType)) {
+                if (let Some(classType) <- (allocation.TypeArg(0).AsClassType())) {
                     return classType.GetClassDef().GetFinalizer().isNone()
                 }
             }
@@ -38,8 +38,8 @@ private func IsExactNonFinalizableReceiver(receiver: ArenaVal): Bool {
 }
 
 private func GenerateIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArenaOperands,
-    typeArgs: ArrayList<Type>, resultType: Option<Type>, needArrayBoundCheck: Bool,
-    topLevelFunc: Option<Function>): LLVMValueRef {
+    typeArgs: ArrayList<ArenaTypeRef>, resultType: Option<ArenaTypeRef>, needArrayBoundCheck: Bool,
+    topLevelFunc: Option<ArenaFunction>): LLVMValueRef {
     if (IsOverflowIntrinsic(kind)) {
         return GenerateOverflowIntrinsic(irBuilder, kind, args, resultType)
     }
@@ -327,7 +327,7 @@ private func IsRuntimeIntrinsic(kind: IntrinsicKind): Bool {
 
 // CodeGen/Base/IntrinsicsDispatcher.cpp:717-737
 private func GenerateReflectIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArenaOperands,
-    typeArgs: ArrayList<Type>, resultType: Option<Type>, topLevelFunc: Option<Function>): LLVMValueRef {
+    typeArgs: ArrayList<ArenaTypeRef>, resultType: Option<ArenaTypeRef>, topLevelFunc: Option<ArenaFunction>): LLVMValueRef {
     if (kind == IntrinsicKind.GET_TYPE_BY_MANGLED_NAME) {
         if (typeArgs.isEmpty()) {
             throw IllegalStateException("GET_TYPE_BY_MANGLED_NAME has no instantiated type")
@@ -500,7 +500,7 @@ private func GenerateFuncRefEq(irBuilder: IRBuilder2, args: ArenaOperands): LLVM
 }
 
 private func GenerateExclusiveScope(irBuilder: IRBuilder2, args: ArenaOperands,
-    resultType: Option<Type>): LLVMValueRef {
+    resultType: Option<ArenaTypeRef>): LLVMValueRef {
     if (args.size < 2 || resultType.isNone()) {
         return LLVMNullValue()
     }
@@ -513,7 +513,7 @@ private func GenerateExclusiveScope(irBuilder: IRBuilder2, args: ArenaOperands,
 }
 
 private func GenerateVarrayIntrinsics(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArenaOperands,
-    resultType: Option<Type>, needArrayBoundCheck: Bool): LLVMValueRef {
+    resultType: Option<ArenaTypeRef>, needArrayBoundCheck: Bool): LLVMValueRef {
     let parameters = ArrayList<CGValue>()
     for (operandIndex in 0..args.size) {
         let arg = args[operandIndex]
@@ -558,7 +558,7 @@ private func GenerateVarrayIntrinsics(irBuilder: IRBuilder2, kind: IntrinsicKind
 }
 
 private func GenerateArraySyscall(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArenaOperands,
-    resultType: Option<Type>): LLVMValueRef {
+    resultType: Option<ArenaTypeRef>): LLVMValueRef {
     if (args.isEmpty()) {
         return LLVMNullValue()
     }
@@ -657,7 +657,7 @@ private func GenerateArrayGetElemRef(irBuilder: IRBuilder2, args: ArenaOperands)
 }
 
 private func GenerateArrayCopyTo(irBuilder: IRBuilder2, args: ArenaOperands,
-    resultType: Option<Type>): LLVMValueRef {
+    resultType: Option<ArenaTypeRef>): LLVMValueRef {
     if (args.size != 5) {
         return LLVMNullValue()
     }
@@ -676,15 +676,15 @@ private func GenerateArrayCopyTo(irBuilder: IRBuilder2, args: ArenaOperands,
     return LLVMNullValue()
 }
 
-private func GetRawArrayTypeFromArrayArg(arg: ArenaVal): Option<RawArrayType> {
+private func GetRawArrayTypeFromArrayArg(arg: ArenaVal): Option<ArenaTypeRef> {
     if (let Some(argTy) <- arg.GetType()) {
         let typeArgs = argTy.GetTypeArgs()
         if (!typeArgs.isEmpty()) {
-            if (let Some(rawArrayTy) <- (typeArgs[0] as RawArrayType)) {
+            if (let Some(rawArrayTy) <- (typeArgs[0].AsRawArrayType())) {
                 return rawArrayTy
             }
         }
-        if (let Some(rawArrayTy) <- (argTy.StripAllRefs() as RawArrayType)) {
+        if (let Some(rawArrayTy) <- (argTy.StripAllRefs().AsRawArrayType())) {
             return rawArrayTy
         }
     }
@@ -692,7 +692,7 @@ private func GetRawArrayTypeFromArrayArg(arg: ArenaVal): Option<RawArrayType> {
 }
 
 private func CPointerAdd(irBuilder: IRBuilder2, args: ArenaOperands,
-    resultType: Option<Type>): LLVMValueRef {
+    resultType: Option<ArenaTypeRef>): LLVMValueRef {
     if (args.size < 2 || resultType.isNone()) {
         return LLVMNullValue()
     }
@@ -741,7 +741,7 @@ private func InstrumentPointerOps(irBuilder: IRBuilder2, instFunc: String, ptr: 
         ]), ArrayList<String>([FAST_NATIVE_ATTR]))
 }
 
-private func InsertAsanInstrument(irBuilder: IRBuilder2, typeArgs: ArrayList<Type>, gep: LLVMValueRef,
+private func InsertAsanInstrument(irBuilder: IRBuilder2, typeArgs: ArrayList<ArenaTypeRef>, gep: LLVMValueRef,
     asanFunc: String): Unit {
     let compileOptions = irBuilder.GetCGModule().GetCGContext().GetCompileOptions()
     if (compileOptions.EnableAsan() || compileOptions.EnableHwAsan()) {
@@ -751,8 +751,8 @@ private func InsertAsanInstrument(irBuilder: IRBuilder2, typeArgs: ArrayList<Typ
     }
 }
 
-private func CPointerRead(irBuilder: IRBuilder2, args: ArenaOperands, typeArgs: ArrayList<Type>,
-    resultType: Option<Type>): LLVMValueRef {
+private func CPointerRead(irBuilder: IRBuilder2, args: ArenaOperands, typeArgs: ArrayList<ArenaTypeRef>,
+    resultType: Option<ArenaTypeRef>): LLVMValueRef {
     CJC_ASSERT(args.size == 2)
     let resultTy = resultType.getOrThrow()
     let pointerValue = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
@@ -781,7 +781,7 @@ private func CPointerRead(irBuilder: IRBuilder2, args: ArenaOperands, typeArgs: 
 }
 
 private func CPointerWrite(irBuilder: IRBuilder2, args: ArenaOperands,
-    typeArgs: ArrayList<Type>): LLVMValueRef {
+    typeArgs: ArrayList<ArenaTypeRef>): LLVMValueRef {
     CJC_ASSERT(args.size == 3)
     let pointerValue = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()
     let indexValue = irBuilder.GetCGModule().GetMappedCGValue(args[1]).GetRawValue()
@@ -821,18 +821,18 @@ private func CPointerWrite(irBuilder: IRBuilder2, args: ArenaOperands,
     return LLVMNullValue()
 }
 
-private func GenerateIsSubtypeTypes(irBuilder: IRBuilder2, leftTy: Type, rightTy: Type): LLVMValueRef {
+private func GenerateIsSubtypeTypes(irBuilder: IRBuilder2, leftTy: ArenaTypeRef, rightTy: ArenaTypeRef): LLVMValueRef {
     let args = ArrayList<LLVMValueRef>()
     args.add(CreateTypeInfoAsI8Ptr(irBuilder, leftTy))
     args.add(CreateTypeInfoAsI8Ptr(irBuilder, rightTy))
     return irBuilder.CreateIntrinsicCall(IS_SUBTYPE_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(), args, name: "is.subtype")
 }
 
-private func CreateStaticTypeInfo(irBuilder: IRBuilder2, ty: Type): LLVMValueRef {
+private func CreateStaticTypeInfo(irBuilder: IRBuilder2, ty: ArenaTypeRef): LLVMValueRef {
     return irBuilder.GetCGModule().GetArenaCGType(ty.StripAllRefs()).GetTypeInfo()
 }
 
-private func CreateTypeInfoAsI8Ptr(irBuilder: IRBuilder2, ty: Type): LLVMValueRef {
+private func CreateTypeInfoAsI8Ptr(irBuilder: IRBuilder2, ty: ArenaTypeRef): LLVMValueRef {
     let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
     return irBuilder.CreateBitCast(CreateStaticTypeInfo(irBuilder, ty), i8PtrType, name: "ti.i8")
 }
@@ -844,7 +844,7 @@ private func CastPointerLikeIfNeeded(irBuilder: IRBuilder2, value: LLVMValueRef,
     return irBuilder.CreatePointerCast(value, destType)
 }
 
-private func UnitOrNull(irBuilder: IRBuilder2, resultType: Option<Type>): LLVMValueRef {
+private func UnitOrNull(irBuilder: IRBuilder2, resultType: Option<ArenaTypeRef>): LLVMValueRef {
     if (let Some(resultTy) <- resultType) {
         if (resultTy.IsUnit()) {
             return irBuilder.GetCGModule().GenerateUnitTypeValue()

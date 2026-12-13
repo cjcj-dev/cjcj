@@ -20,7 +20,7 @@ public class MetadataLinkNameLookupTest {
         options.target = TripleInfo()
         options.optimizationLevel = OptimizationLevel.O2
         let diag = DiagnosticEngine()
-        let pkgContext = TestCodeGenContext(CHIRData(context, pkg), options, false,
+        let pkgContext = TestCodeGenContext(pkg, options, false,
             diag)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
         try {

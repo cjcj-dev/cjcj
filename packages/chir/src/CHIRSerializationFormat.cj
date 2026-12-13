@@ -353,7 +353,7 @@ func CHIRAccessLevelFromIndex(index: Int64): AccessLevel {
     }
 }
 
-func CHIRFuncKindFromIndex(index: Int64): FuncKind {
+public func CHIRFuncKindFromIndex(index: Int64): FuncKind {
     return match (index) {
         case 1 => FuncKind.GETTER
         case 2 => FuncKind.SETTER

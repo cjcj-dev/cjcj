@@ -48,7 +48,7 @@ private class SplitterPerfFixture {
 
     func SplitWithOptions(options: GlobalOptions,
         arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<SubCHIRPackage> {
-        let ctx = TestCodeGenContext(CHIRData(c, pkg), options, false, DiagnosticEngine(), arenaPackage: arenaPackage)
+        let ctx = TestCodeGenContext(pkg, options, false, DiagnosticEngine(), arenaPackage: arenaPackage)
         try {
             return CHIRSplitter(ctx).SplitCHIRPackage()
         } finally { ctx.Clear() }
@@ -159,7 +159,7 @@ class CHIRSplitterPerfTest {
         var copies = 0
         for (part in parts) {
             if (part.OwnsFunction(method)) { owners++ }
-            for (fn in part.chirImportedInlineFuncs where fn.nodeId == method.nodeId) {
+            for (fn in part.chirImportedInlineFuncs where fn.GetIdentifier() == method.GetIdentifier()) {
                 @Expect(part.OwnsFunction(fn), false)
                 copies++
             }
@@ -215,7 +215,7 @@ class CHIRSplitterPerfTest {
         for (part in parts) {
             @Assert(part.OwnsFunction(callers[0]) != part.OwnsFunction(callers[1]))
             @Expect(part.chirImportedInlineFuncs.size, if (part.OwnsFunction(specialized)) { 0 } else { 1 })
-            for (fn in part.chirImportedInlineFuncs) { @Expect(fn.nodeId, specialized.nodeId) }
+            for (fn in part.chirImportedInlineFuncs) { @Expect(fn.GetIdentifier(), specialized.GetIdentifier()) }
         }
     }
 

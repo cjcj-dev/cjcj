@@ -27,7 +27,7 @@ private class WasmCABIFixture {
         options.target.arch = arch
         options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { os }
         options.outputMode = mode
-        let context = TestCodeGenContext(CHIRData(c, pkg), options, false, DiagnosticEngine(), arenaPackage: arena)
+        let context = TestCodeGenContext(pkg, options, false, DiagnosticEngine(), arenaPackage: arena)
         let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
         context.AddCGModule(module)
         return module

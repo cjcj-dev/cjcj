@@ -1,16 +1,15 @@
 package cjcj::codegen
 
-import cjcj::basic.Linkage
-import cjcj::chir.{Attribute, ARENA_INVALID_ID}
-import cjcj::chir.Function
+import cjcj::chir.*
+import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.{ArchType, MockMode, OutputMode}
 
 private class FunctionGeneratorImpl {
     private let cgMod: CGModule
-    private let chirFunc: Function
+    private let chirFunc: ArenaFunction
     private var cgFunction: Option<CGFunction> = None
 
-    public init(cgMod: CGModule, chirFunc: Function) {
+    public init(cgMod: CGModule, chirFunc: ArenaFunction) {
         this.cgMod = cgMod
         this.chirFunc = chirFunc
     }
@@ -35,7 +34,7 @@ private class FunctionGeneratorImpl {
             }
             if (body.Root().entry != ARENA_INVALID_ID) {
                 if (options.target.arch == ArchType.WASM32 && options.outputMode == OutputMode.SHARED_LIB &&
-                    chirFunc.IsCFunc() && chirFunc.GetLinkTypeInfo() == Linkage.EXTERNAL &&
+                    chirFunc.IsCFunc() && chirFunc.GetLinkTypeInfo() == BasicLinkage.EXTERNAL &&
                     !chirFunc.TestAttr(Attribute.FOREIGN) && !chirFunc.TestAttr(Attribute.PRIVATE) &&
                     !chirFunc.TestAttr(Attribute.IMPORTED) && !chirFunc.IsLambda()) {
                     let name = GetCodeGenGlobalName(chirFunc)
@@ -75,11 +74,11 @@ private class FunctionGeneratorImpl {
     }
 }
 
-public func EmitFunctionIR(cgMod: CGModule, chirFunc: Function, arenaOwner!: Bool = true): Option<CGFunction> {
+public func EmitFunctionIR(cgMod: CGModule, chirFunc: ArenaFunction, arenaOwner!: Bool = true): Option<CGFunction> {
     let generator = FunctionGeneratorImpl(cgMod, chirFunc)
     let context = cgMod.GetCGContext().GetCGPkgContext()
     if (let Some(reader) <- cgMod.GetFrozenBody(chirFunc)) {
-        let symbols = context.arenaSymbols
+        let symbols = context.arenaDeclarations
         let id = reader.FunctionId()
         try {
             cgMod.WithArenaBody(chirFunc, reader, { body => generator.EmitIR(Some(body)) })

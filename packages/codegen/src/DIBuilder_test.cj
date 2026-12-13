@@ -28,7 +28,7 @@ class DIBuilderTest {
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         options.target.os = os
-        let context = TestCodeGenContext(CHIRData(ctx, pkg), options, false, DiagnosticEngine())
+        let context = TestCodeGenContext(pkg, options, false, DiagnosticEngine())
         let module = CGModule(SubCHIRPackage(1), context)
         var result = ""
         try (ir = IRBuilder2(module)) {
@@ -38,7 +38,7 @@ class DIBuilderTest {
             let fn = module.GetOrInsertFunction("Record_run", signature)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             ir.CreateRetVoid()
-            module.GetDIBuilder().getOrThrow().SetSubprogram(method, fn)
+            module.GetDIBuilder().getOrThrow().SetSubprogram(module.FixtureFunction(method), fn)
             module.FinalizeDebugInfo()
             let handle = module.GetLLVMModule().getOrThrow()
             let verified = VerifyModule(handle)

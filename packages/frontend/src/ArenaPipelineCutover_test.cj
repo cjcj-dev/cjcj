@@ -1,7 +1,7 @@
 package cjcj::frontend
 
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
-import cjcj::chir.{ARENA_FUNCTION, ArenaExprKind, ArenaValueTag, ExprKind, FuncKind, ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.{ARENA_FUNCTION, ARENA_INVALID_ID, AttributeIndex, FuncKindIndex, ArenaExprKind, ArenaValueTag, ExprKind, FuncKind, ToCHIRPhase, ToCHIRPhaseIndex}
 import cjcj::chir.ser.ChirArenaDeserializer
 import cjcj::chir.ChirArenaPackage
 import cjcj::chir.opt.ArenaReplaceSrcCodeImportedVal
@@ -63,15 +63,22 @@ class ArenaPipelineCutoverTest {
         return false
     }
 
+    private func FindFunction(arena: ChirArenaPackage, name: String): UInt32 {
+        for (id in 0..arena.FunctionCount()) {
+            let source = arena.typeArena.ReadFunction(id).sourceName
+            if (source != ARENA_INVALID_ID && arena.typeArena.ReadString(source) == name) { return id }
+        }
+        throw IllegalStateException("Missing function " + name)
+    }
+
     private func CheckPipeline(instance: CompilerInstance): Unit {
         @Assert(instance.PerformCHIRCompilation())
         let data = instance.chirData.getOrThrow()
-        let cold = data.GetCurrentRealCHIRPackage().getOrThrow()
         @Assert(data.GetArenaPackage().isSome())
         if (let Some(arena) <- data.GetArenaPackage()) {
             var mapped = 0
-            for (fn in cold.GetGlobalFunctionsRef()) {
-                if (let Some(id) <- arena.FindFunctionId(fn) && let Some(body) <- arena.GetBody(id)) {
+            for (id in 0..arena.FunctionCount()) {
+                if (let Some(body) <- arena.GetBody(id)) {
                     let rejected = try {
                         body.SetRootGroup(body.RootGroup())
                         false
@@ -313,27 +320,33 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
             instance.invocation.globalOptions.enIncrementalCompilation = true
             @Assert(instance.PerformCHIRCompilation())
             let data = instance.chirData.getOrThrow()
-            let cold = data.GetCurrentRealCHIRPackage().getOrThrow()
             let arena = data.GetArenaPackage().getOrThrow()
-            let records = cold.GetAllStructDef().filter({ def =>
-                def.GetPackageName() == "arena_cutover" && def.GetSrcCodeIdentifier() == "EffectFields"
+            let types = arena.typeArena
+            let records = arena.definitions.filter({ id =>
+                let def = types.ReadDefinition(id)
+                def.sourceName != ARENA_INVALID_ID && types.ReadString(def.sourceName) == "EffectFields" &&
+                    types.ReadString(def.packageName) == "arena_cutover"
             })
             @Assert(records.size, 1)
-            let member = records[0].GetDirectInstanceVars()[0].rawMangledName
-            let functions = cold.GetGlobalFunctionsRef()
-            let constructors = functions.filter({ fn =>
-                fn.GetFuncKind() == FuncKind.STRUCT_CONSTRUCTOR && fn.TestAttr(ChirAttribute.COMPILER_ADD) &&
-                    (fn.GetParentCustomTypeDef().map({ parent => refEq(parent, records[0]) }) ?? false)
-            })
+            let members = types.ReadDefinition(records[0]).members
+            let member = types.ReadString(types.ReadMember(types.DeclarationIdAt(members, 0)).linkageName)
+            let constructors = ArrayList<UInt32>()
+            let attr = AttributeIndex(ChirAttribute.COMPILER_ADD)
+            for (id in 0..arena.FunctionCount()) {
+                let fn = types.ReadFunction(id)
+                let word = if (attr < 64) { fn.attrBits } else { fn.attrHigh }
+                if (fn.owner == records[0] && fn.kind == UInt8(FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR)) &&
+                    (word & (1u64 << UInt64(attr % 64))) != 0) { constructors.add(id) }
+            }
             @Assert(constructors.size, 1)
-            @Assert(arena.HasBody(arena.FindFunctionId(constructors[0]).getOrThrow()))
-            let initializer = functions.filter({ fn => fn.GetSrcCodeIdentifier() == "initializeField" })[0].GetRawMangledName()
-            let caller = functions.filter({ fn => fn.GetSrcCodeIdentifier() == "readField" })[0].GetRawMangledName()
+            @Assert(arena.HasBody(constructors[0]))
+            let initializer = types.ReadString(types.ReadFunction(FindFunction(arena, "initializeField")).linkageName)
+            let caller = types.ReadString(types.ReadFunction(FindFunction(arena, "readField")).linkageName)
             @Assert(!member.isEmpty() && !initializer.isEmpty() && !caller.isEmpty())
             let effects = instance.chirInfo.optEffectMap
             @Expect(effects.get(initializer)?.contains(member) ?? false)
             @Expect(effects.get(member)?.contains(caller) ?? false)
-            @Expect(!effects.contains(constructors[0].GetRawMangledName()))
+            @Expect(!effects.contains(types.ReadString(types.ReadFunction(constructors[0]).linkageName)))
         } finally {
             instance.FreeCHIRData()
             let _ = removeIfExists(root, recursive: true)
@@ -369,9 +382,7 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                     @Assert(instance.PerformCHIRCompilation())
                     let data = instance.chirData.getOrThrow()
                     let arena = data.GetArenaPackage().getOrThrow()
-                    let cold = data.GetCurrentRealCHIRPackage().getOrThrow()
-                    let caller = cold.GetGlobalFunctionsRef().filter({ fn => fn.GetSrcCodeIdentifier() == "dispatch" })[0]
-                    let body = arena.GetBody(arena.FindFunctionId(caller).getOrThrow()).getOrThrow()
+                    let body = arena.GetBody(FindFunction(arena, "dispatch")).getOrThrow()
                     var virtualCalls = 0
                     var directCalls = 0
                     for (e in 0..body.ExprCount() where !body.IsDeleted(e)) {

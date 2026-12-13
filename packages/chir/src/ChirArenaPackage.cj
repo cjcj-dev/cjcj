@@ -204,11 +204,10 @@ public class ChirArenaPackage {
 
     // Full wire packages still need their complete serialization directory.
     public func ReleaseWireMetadataForCodeGen(keepFuncLocations!: Bool = false, keepLocations!: Bool = false,
-        keepDebugOriginals!: Bool = false, keepReflection!: Bool = false): Unit {
+        keepDebugOriginals!: Bool = false, keepReflection!: Bool = false, keepWarnings!: Bool = false): Unit {
         MarkGlobalUsesDirty()
         reflectionReleased = !keepReflection
         if (!keepReflection) { reflectionParameters = None }
-        if (wireMetadata.captureWire) { return }
         if (keepReflection && reflectionParameters.isNone()) {
             let parameters = HashMap<FuncId, Array<ArenaParameterMetadata>>()
             for (id in 0..FunctionCount()) {
@@ -217,7 +216,8 @@ public class ChirArenaPackage {
             }
             reflectionParameters = Some(parameters)
         }
-        let runtimeDiagnostics = NeedsRuntimeConstraintLocations()
+        if (wireMetadata.captureWire) { return }
+        let runtimeDiagnostics = keepWarnings || NeedsRuntimeConstraintLocations()
         let kept = WireMetadata()
         kept.captureWire = false
         for ((source, target) in [(wireMetadata.funcs, kept.funcs), (wireMetadata.globals, kept.globals),
@@ -259,6 +259,18 @@ public class ChirArenaPackage {
             }
         }
         wireMetadata = kept
+    }
+
+    // Call after ReleaseWireMetadataForCodeGen has saved the reflection parameters.
+    public func FreezeCodeGenBodies(): Unit {
+        for (id in 0..FunctionCount()) {
+            let row = typeArena.ReadFunction(id)
+            if (row.name == ARENA_INVALID_ID || !row.defined) {
+                DetachBody(id)
+            } else if (let Some(body) <- GetBody(id)) {
+                body.Freeze()
+            }
+        }
     }
 
     public func ToWirePackage(): ChirArenaWirePackage {

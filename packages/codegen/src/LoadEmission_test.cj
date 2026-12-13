@@ -9,13 +9,13 @@ import std.unittest.testmacro.*
 
 @Test
 class LoadEmissionTest {
-    private func Module(b: CHIRBuilder, pkg: Package, arch: ArchType,
+    private func Module(pkg: Package, arch: ArchType,
         part!: SubCHIRPackage = SubCHIRPackage(1)): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = arch
         options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
-        let context = TestCodeGenContext(CHIRData(b.context, pkg), options, false, DiagnosticEngine())
+        let context = TestCodeGenContext(pkg, options, false, DiagnosticEngine())
         return CGModule(part, context, llvmContext: LLVMContextHandle.Create())
     }
 
@@ -31,7 +31,7 @@ class LoadEmissionTest {
     func plainLoadsKeepNamesAndAlignment(): Unit {
         for (arch in [ArchType.X86_64, ArchType.WASM32]) {
             let b = CHIRBuilder(CHIRContext())
-            let module = Module(b, b.CreatePackage("plain_loads"), arch)
+            let module = Module(b.CreatePackage("plain_loads"), arch)
             try (ir = IRBuilder2(module)) {
                 let ctx = module.GetLLVMContext()
                 let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
@@ -60,7 +60,7 @@ class LoadEmissionTest {
     @TestCase
     func referenceLoadsRespectStorageOwner(): Unit {
         let b = CHIRBuilder(CHIRContext())
-        let module = Module(b, b.CreatePackage("reference_loads"), ArchType.X86_64)
+        let module = Module(b.CreatePackage("reference_loads"), ArchType.X86_64)
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ref = ArenaCGType.GetRefType(ctx)
@@ -124,8 +124,8 @@ class LoadEmissionTest {
         entry.Load(t, slot)
         entry.Exit()
         let part = SubCHIRPackage(1)
-        part.AddFunction(fn)
-        let module = Module(b, pkg, ArchType.X86_64, part: part)
+        let module = Module(pkg, ArchType.X86_64, part: part)
+        part.AddFunction(module.FixtureFunction(fn))
         try {
             EmitFunctionIR(module, fn)
             let body = VerifiedIR(module).split("@generic_load(")[1].split("\n}")[0]
@@ -143,7 +143,7 @@ class LoadEmissionTest {
     func cffiReturnCoercionsEmitUnnamedLoads(): Unit {
         for (arch in [ArchType.X86_64, ArchType.AARCH64]) {
             let b = CHIRBuilder(CHIRContext())
-            let module = Module(b, b.CreatePackage("cffi_loads"), arch)
+            let module = Module(b.CreatePackage("cffi_loads"), arch)
             try (ir = IRBuilder2(module)) {
                 let ctx = module.GetLLVMContext()
                 let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
@@ -209,7 +209,7 @@ class LoadEmissionTest {
             options.target.arch = arch
             options.target.os = os
             options.target.env = env
-            let context = TestCodeGenContext(CHIRData(b.context, pkg), options, false, DiagnosticEngine())
+            let context = TestCodeGenContext(pkg, options, false, DiagnosticEngine())
             let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
             try (ir = IRBuilder2(module)) {
                 let ctx = module.GetLLVMContext()

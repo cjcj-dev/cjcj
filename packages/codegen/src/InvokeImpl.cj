@@ -51,7 +51,7 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
         irBuilder.CreateBr(prepForVirtualCallBB)
         irBuilder.SetInsertPoint(prepForVirtualCallBB)
     }
-    let introType = (invokeExpr.GetOuterType(cgCtx.GetCHIRBuilder()) as ClassType).getOrThrow()
+    let introType = invokeExpr.GetOuterType(cgCtx.declarations)
     let introTi = irBuilder.CreateTypeInfo(introType)
     let vtableOffset = invokeExpr.InvokeMethodOffset()
     let idxOfVFunc = irBuilder.GetInt64(Int64(vtableOffset))
@@ -77,7 +77,7 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
         let rawPtr = irBuilder.CallIntrinsicGetVTableFunc(thisTI, irBuilder.GetInt64(vtableSizeOfIntroType - 1),
             idxOfVFunc, introTi)
         LLVMSetInstructionMetadata(irBuilder.GetLLVMContext(), rawPtr, "IntroType",
-            LLVMCreateMDTupleFromString(irBuilder.GetLLVMContext(), GetTypeQualifiedName(introType)))
+            LLVMCreateMDTupleFromString(irBuilder.GetLLVMContext(), ArenaQualifiedName(introType)))
         lookupCall = rawPtr
         rawPtr
     }
@@ -104,7 +104,7 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
 // AutoEnv receivers and LICM-prepared sites keep the original two lookups.
 // Each execution still performs its own runtime lookup; nothing is cached.
 private func CanFuseOuterTypeInfoLookup(irBuilder: IRBuilder2, invokeExpr: ArenaExpr,
-    introType: ClassType): Bool {
+    introType: ArenaTypeRef): Bool {
     if (!invokeExpr.state.prepForVirtualCallBB.isNull()) {
         return false
     }
@@ -165,14 +165,14 @@ private func GenIRToUnboxResult(irBuilder: IRBuilder2, thisValue: LLVMValueRef, 
     irBuilder.SetInsertPoint(handleEndBB)
 }
 
-private func GetVTableSizeOf(ownerTy: Type): Int64 {
-    if (let Some(classTy) <- (ownerTy.StripAllRefs() as ClassType)) {
+private func GetVTableSizeOf(ownerTy: ArenaTypeRef): Int64 {
+    if (let Some(classTy) <- (ownerTy.StripAllRefs().AsClassType())) {
         let classDef = classTy.GetClassDef()
         if (classDef.IsInterface()) {
             return 0
         }
         var count: Int64 = 0
-        var current: Option<ClassDef> = classDef
+        var current: Option<ArenaDefinition> = classDef
         while (let Some(def) <- current) {
             count++
             current = def.GetSuperClassDef()

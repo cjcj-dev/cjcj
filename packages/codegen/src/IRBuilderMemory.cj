@@ -13,13 +13,13 @@ public class CodeGenFieldInfo {
     public var className: String
     public var qualifiedName: String
     public var fieldName: String
-    public var fieldChirType: Option<Type>
+    public var fieldChirType: Option<ArenaTypeRef>
     public var fieldType: Option<ArenaCGType>
     public var instance: LLVMValueRef
-    public let baseTy: Type
+    public let baseTy: ArenaTypeRef
 
-    public init(className: String, qualifiedName: String, fieldName: String, fieldChirType: Option<Type>,
-        fieldType: Option<ArenaCGType>, instance: LLVMValueRef, baseTy: Type) {
+    public init(className: String, qualifiedName: String, fieldName: String, fieldChirType: Option<ArenaTypeRef>,
+        fieldType: Option<ArenaCGType>, instance: LLVMValueRef, baseTy: ArenaTypeRef) {
         this.className = className
         this.qualifiedName = qualifiedName
         this.fieldName = fieldName
@@ -208,13 +208,13 @@ extend IRBuilder2 {
         return CreateTypedStoreForAddress(this, value, dest)
     }
 
-    public func CreateStore(value: LLVMValueRef, dest: LLVMValueRef, elementType: Type): LLVMValueRef {
-        let refType = GetCGContext().GetCHIRBuilder().context.GetRefTy(elementType)
+    public func CreateStore(value: LLVMValueRef, dest: LLVMValueRef, elementType: ArenaTypeRef): LLVMValueRef {
+        let refType = GetCGContext().declarations.GetRefTy(elementType)
         let refCGType = cgMod.GetArenaCGType(refType)
         return CreateStore(CGValue(value, refCGType), CGValue(dest, refCGType))
     }
 
-    public func CreateStore(value: CGValue, dest: CGValue, elementType: Type): LLVMValueRef {
+    public func CreateStore(value: CGValue, dest: CGValue, elementType: ArenaTypeRef): LLVMValueRef {
         return CreateTypedStoreForAddress(this, value, dest, boxType: Some(elementType))
     }
 
@@ -222,7 +222,7 @@ extend IRBuilder2 {
         return !unsafe { LLVMIsAGlobalVariable(LLVMSelfhostStripInBoundsOffsets(value)) }.isNull()
     }
 
-    public func TryCreateGenericStore(value: CGValue, dest: CGValue, boxType!: Option<Type> = None,
+    public func TryCreateGenericStore(value: CGValue, dest: CGValue, boxType!: Option<ArenaTypeRef> = None,
         strength!: GCWriteStrength = GCWriteStrength.UNKNOWN, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): Option<LLVMValueRef> {
         let valueCGType = value.GetCGType() ?? return None
         let destCGType = dest.GetCGType() ?? return None
@@ -296,7 +296,7 @@ extend IRBuilder2 {
     }
 
     public func StoreGenericMemberValue(baseObject: LLVMValueRef, dest: LLVMValueRef, value: CGValue,
-        baseTy: Type, fieldTy: Option<Type>): LLVMValueRef {
+        baseTy: ArenaTypeRef, fieldTy: Option<ArenaTypeRef>): LLVMValueRef {
         let valueCGType = value.GetCGType() ?? return LLVMNullValue()
         let valueTy = valueCGType.GetOriginal().StripAllRefs()
         let rawValue = value.GetRawValue()
@@ -331,7 +331,7 @@ extend IRBuilder2 {
     }
 
     public func LoadGenericFieldValue(baseObject: LLVMValueRef, source: LLVMValueRef, elementType: ArenaCGType,
-        baseTy: Type, fieldTy: Option<Type>): LLVMValueRef {
+        baseTy: ArenaTypeRef, fieldTy: Option<ArenaTypeRef>): LLVMValueRef {
         let valueTy = elementType.GetOriginal().StripAllRefs()
         let typeInfo = GetGenericFieldTypeInfo(baseTy, fieldTy) ?? CreateTypeInfo(valueTy)
         let blockNames = ArrayList<String>()
@@ -366,12 +366,12 @@ extend IRBuilder2 {
         return phi
     }
 
-    private func GetGenericFieldTypeInfo(baseTy: Type, fieldTy: Option<Type>): Option<LLVMValueRef> {
+    private func GetGenericFieldTypeInfo(baseTy: ArenaTypeRef, fieldTy: Option<ArenaTypeRef>): Option<LLVMValueRef> {
         let genericFieldTy = (fieldTy ?? return None).StripAllRefs()
         if (!genericFieldTy.IsGeneric()) {
             return None
         }
-        let customTy = (baseTy.StripAllRefs() as CustomType) ?? return None
+        let customTy = (baseTy.StripAllRefs().AsCustomType()) ?? return None
         var idx: Int64 = 0
         for (arg in customTy.GetGenericArgs()) {
             if (arg.StripAllRefs().IsEqual(genericFieldTy)) {
@@ -599,7 +599,7 @@ extend IRBuilder2 {
                 ret = CreateBitCast(ret, unsafe { LLVMPointerType(layoutType, 1u32) }, name: AddressTemporaryName(name, ".payload"))
                 ret = CreateStructGEP(layoutType, ret, UInt32(idx + offsetForAutoEnv), name: name)
             } else if (eleType.kind == TypeKind.TYPE_RAWARRAY) {
-                let rawArrayTy = (eleType.GetOriginal() as RawArrayType) ??
+                let rawArrayTy = (eleType.GetOriginal().AsRawArrayType()) ??
                     throw IllegalArgumentException("expected raw array type")
                 ret = GetArrayElementAddr(rawArrayTy, ret, GetInt64(Int64(idx)), false)
             } else {
@@ -645,7 +645,7 @@ extend IRBuilder2 {
                 }
             }
         }
-        let refTy = GetCGContext().GetCHIRBuilder().context.GetRefTy(eleType.GetOriginal())
+        let refTy = GetCGContext().declarations.GetRefTy(eleType.GetOriginal())
         return CGValue(ret, cgMod.GetArenaCGType(refTy))
     }
 
@@ -672,7 +672,7 @@ extend IRBuilder2 {
                 UInt64(index), 0) }]), name: name)
     }
 
-    public func AllocateArray(rawArrayTy: RawArrayType, length: LLVMValueRef): LLVMValueRef {
+    public func AllocateArray(rawArrayTy: ArenaTypeRef, length: LLVMValueRef): LLVMValueRef {
         // C++: CodeGen/CJNative/CJNativeIRBuilder.cpp:1168-1185 IRBuilder2::AllocateArray.
         let rawTypeInfo = CreateTypeInfo(rawArrayTy)
         let rawTypeInfoArg = CreateBitCast(rawTypeInfo,
@@ -698,7 +698,7 @@ extend IRBuilder2 {
         return arrayValue
     }
 
-    public func CallClassIntrinsicAlloc(classTy: Type): LLVMValueRef {
+    public func CallClassIntrinsicAlloc(classTy: ArenaTypeRef): LLVMValueRef {
         let objectValue = CallClassIntrinsicAlloc(ArrayList<LLVMValueRef>([CreateTypeInfo(classTy),
             GetLayoutSize_32(classTy)]), isLocal: classTy.IsLocalRegion())
         if (!objectValue.isNull()) {
@@ -761,8 +761,8 @@ extend IRBuilder2 {
         return updated
     }
 
-    private func AddClassMallocMetadata(objectValue: LLVMValueRef, classTy: Type): Unit {
-        let classType = (classTy as ClassType).getOrThrow()
+    private func AddClassMallocMetadata(objectValue: LLVMValueRef, classTy: ArenaTypeRef): Unit {
+        let classType = classTy
         CJC_ASSERT(!classTy.IsAutoEnvBase())
         let classDef = classType.GetClassDef()
         let mallocType = ArrayList<LLVMMetadataRef>()
@@ -783,7 +783,7 @@ extend IRBuilder2 {
         }
     }
 
-    public func CallValueIntrinsicAlloc(sourceTy: Type): LLVMValueRef {
+    public func CallValueIntrinsicAlloc(sourceTy: ArenaTypeRef): LLVMValueRef {
         let valueTy = sourceTy.StripAllRefs()
         let valueCGType = cgMod.GetArenaCGType(valueTy)
         let typeInfo = if (valueCGType.IsDynamicGI()) {
@@ -806,7 +806,7 @@ extend IRBuilder2 {
         return objectValue
     }
 
-    public func StoreValueToObjectPayload(objectValue: LLVMValueRef, sourceValue: LLVMValueRef, sourceTy: Type): Unit {
+    public func StoreValueToObjectPayload(objectValue: LLVMValueRef, sourceValue: LLVMValueRef, sourceTy: ArenaTypeRef): Unit {
         let valueTy = sourceTy.StripAllRefs()
         if (valueTy.IsUnit()) {
             return
@@ -841,12 +841,12 @@ extend IRBuilder2 {
                 ArrayList<LLVMValueRef>([objectValue, typedPayload, sourcePtr, size]))
             return
         }
-        let addrType = cgMod.GetArenaCGType(GetCGContext().GetCHIRBuilder().context.GetRefTy(valueTy),
+        let addrType = cgMod.GetArenaCGType(GetCGContext().declarations.GetRefTy(valueTy),
             addrSpace: 1u32)
         CreateStore(CGValue(storedValue, valueCGType), CGValue(typedPayload, addrType))
     }
 
-    private func ShouldLoadGenericAggregateBoxSource(sourceValue: LLVMValueRef, valueTy: Type, valueCGType: ArenaCGType): Bool {
+    private func ShouldLoadGenericAggregateBoxSource(sourceValue: LLVMValueRef, valueTy: ArenaTypeRef, valueCGType: ArenaCGType): Bool {
         if (!(valueTy.IsStruct() || valueTy.IsTuple() || valueTy.IsEnum() || valueTy.IsVArray() || valueTy.IsUnit())) {
             return false
         }

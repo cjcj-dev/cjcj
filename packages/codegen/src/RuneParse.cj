@@ -81,7 +81,7 @@ func TryEmitRuneStringUse(ir: IRBuilder2, raw: ArenaExpr): Option<(ArenaExpr, LL
 // Both overloads grow by the UTF-8 byte count and append the same encoding.
 // Resolve the actual overload to retain its normal ABI and GC handling.
 private func TryEmitRuneAppend(ir: IRBuilder2, rune: ArenaVal, append: ArenaExpr,
-    callee: Function): Option<(ArenaExpr, LLVMValueRef)> {
+    callee: ArenaFunction): Option<(ArenaExpr, LLVMValueRef)> {
     let owner = callee.GetParentCustomTypeDef() ?? return None
     for (method in owner.GetMethods()) {
         if (method.GetIdentifierWithoutPrefix() != "_CNat13StringBuilder6appendHc") { continue }

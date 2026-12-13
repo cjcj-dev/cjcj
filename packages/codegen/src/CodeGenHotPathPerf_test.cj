@@ -15,7 +15,7 @@ public class CodeGenHotPathPerfTest {
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
-        let data = CHIRData(chir.context, chir.CreatePackage("codegen_hot_path"))
+        let data = chir.CreatePackage("codegen_hot_path")
         return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag), llvmContext: llvmContext)
     }
 
@@ -27,7 +27,7 @@ public class CodeGenHotPathPerfTest {
         let options = GlobalOptions()
         options.enableCompileTest = true
         options.displayLineInfo = true
-        let ctx = TestCodeGenContext(CHIRData(chir.context, pkg), options, false, DiagnosticEngine())
+        let ctx = TestCodeGenContext(pkg, options, false, DiagnosticEngine())
         let module = CGModule(SubCHIRPackage(1), ctx)
         try {
             let raw = EmitFunctionIR(module, fn).getOrThrow().GetRawFunction()
@@ -51,13 +51,13 @@ public class CodeGenHotPathPerfTest {
                 LLVMFunctionType(LLVMVoidTypeInContext(ir.GetLLVMContext().raw), CPointer<LLVMTypeRef>(), 0u32, 0)
             })
             let di = module.GetDIBuilder().getOrThrow()
-            di.SetSubprogram(fn, raw)
+            di.SetSubprogram(module.FixtureFunction(fn), raw)
             for ((i, leaf) in [20i64, 21i64, 20i64].enumerate()) {
                 let bb = ir.CreateBasicBlockAtEnd(raw, "scope")
                 ir.SetInsertPoint(bb)
                 let pos = Position(UInt32(i + 1), 1u32)
                 let loc = DebugLocation("scopes.cj", 1u32, pos, pos, scopeInfo: ArrayList<Int64>([0, 10, leaf]))
-                let md = di.CreateDILoc(bb, loc, ExprKind.EXIT, Some(fn))
+                let md = di.CreateDILoc(bb, loc, ExprKind.EXIT, Some(module.FixtureFunction(fn)))
                 unsafe { LLVMInstructionSetDebugLoc(ir.CreateRetVoid(), md) }
             }
             di.FinalizeSubProgram(raw)
@@ -293,7 +293,7 @@ public class CodeGenHotPathPerfTest {
             @Expect(array.IsDynamicGI())
             @Expect(array.GetSize().isNone())
             @Expect(array.GetLayoutType().isNull())
-            let storage = ArenaCGType.GenerateArrayLayoutType(module, dynamic)
+            let storage = ArenaCGType.GenerateArrayLayoutType(module, module.FixtureType(dynamic))
             @Assert(!storage.isNull())
             let name = LLVMCStringToString(unsafe { LLVMGetStructName(storage) }).getOrThrow()
             @Expect(name, ARRAY_LAYOUT_PREFIX + "T")

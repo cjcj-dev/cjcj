@@ -1,8 +1,8 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.*
 import cjcj::option.GlobalOptions
 
 public class ArenaCGFunctionSignature {
@@ -22,7 +22,7 @@ public class ArenaCGFunctionSignature {
     private var headeredValue = false
     private var rawType = LLVMNullType()
     // Body emission also needs the original binders of locally instantiated types.
-    private let source: Option<FuncType>
+    private let source: Option<ArenaTypeRef>
     let names = ArrayList<(UInt32, String)>()
     var result = LLVMNullType()
     var sret = LLVMNullType()
@@ -34,7 +34,7 @@ public class ArenaCGFunctionSignature {
 
     init(layouts: ArenaCGTypeLayouts, signature: ArenaCGTypeUse, decl!: FuncSlot = FuncSlot(), wrapped!: Bool = false,
         wrapperEntry!: Bool = false, allowBasePtr!: Bool = true, headeredReceiver!: Bool = false,
-        source!: Option<FuncType> = None) {
+        source!: Option<ArenaTypeRef> = None) {
         this.source = source
         this.layouts = layouts
         this.signature = signature
@@ -170,8 +170,8 @@ public class ArenaCGFunctionSignature {
         return signature.Arg(UInt32(index)).id
     }
 
-    func BodyType(mod: CGModule): FuncType {
-        source ?? (mod.GetCGContext().GetCGPkgContext().arenaSymbols.TypeAt(signature.id) as FuncType).getOrThrow()
+    func BodyType(mod: CGModule): ArenaTypeRef {
+        source ?? (mod.BodyType(signature.id))
     }
 
     func GetParamType(mod: CGModule, index: Int64): ArenaCGType {
@@ -183,7 +183,7 @@ public class ArenaCGFunctionSignature {
             return mod.ResolveType(storage.id, addrSpace: 1)
         }
         if (storage.IsStructType() || storage.IsVArrayType() || (storage.GetSize().isNone() && storage.kind != TypeKind.TYPE_GENERIC)) {
-            let ref = mod.GetCGContext().GetCHIRBuilder().context.GetRefTy(storage.GetOriginal())
+            let ref = mod.GetCGContext().declarations.GetRefTy(storage.GetOriginal())
             let space = unsafe { LLVMGetPointerAddressSpace(args[realArgs[index]]) }
             return mod.GetArenaCGType(ref, addrSpace: space)
         }
@@ -322,7 +322,7 @@ public class ArenaCGModuleDeclarations {
         instantiatedCount!: Int64 = 0, isMethod!: Bool = false, isStatic!: Bool = false, allowBasePtr!: Bool = true,
         forWrapper!: Bool = false, forWithTIWrapper!: Bool = false, headeredReceiver!: Bool = false,
         operand!: Option<FuncSlot> = None, referenceWrapped!: Option<Bool> = None,
-        source!: Option<FuncType> = None): ArenaCGFunctionSignature {
+        source!: Option<ArenaTypeRef> = None): ArenaCGFunctionSignature {
         let row = operand ?? declId.map({ id => decls.types.ReadFunction(id) }) ?? FuncSlot()
         let wrapped = referenceWrapped ?? declId.flatMap({ id => decls.pkg.WrappedRawMethod(id) }).isSome()
         // A coalesced import can have its own override signature and attributes.
@@ -345,7 +345,7 @@ public class ArenaCGModuleDeclarations {
 
     func DeclareFunction(id: FuncId, row: FuncSlot, referenceName: StrId, forWrapper: Bool,
         forWithTIWrapper: Bool, referenceLinkage!: Option<BasicLinkage> = None,
-        referenceWrapped!: Option<Bool> = None, source!: Option<FuncType> = None): Option<(LLVMValueRef, ArenaCGFunctionSignature)> {
+        referenceWrapped!: Option<Bool> = None, source!: Option<ArenaTypeRef> = None): Option<(LLVMValueRef, ArenaCGFunctionSignature)> {
         if (row.signature == ARENA_INVALID_ID || row.name == ARENA_INVALID_ID) { return None }
         let declared = ArenaCGTypeUse(decls, row.signature)
         let ty = OperandSignature(row)
@@ -440,10 +440,10 @@ public class ArenaCGModuleDeclarations {
 }
 
 extend CGModule {
-    public func BuildCallSignature(ty: Type, instantiatedCount!: Int64 = 0, isMethod!: Bool = false,
+    public func BuildCallSignature(ty: ArenaTypeRef, instantiatedCount!: Int64 = 0, isMethod!: Bool = false,
         isStatic!: Bool = false, allowBasePtr!: Bool = true, headeredReceiver!: Bool = false): ArenaCGFunctionSignature {
         return GetArenaLLVMDeclarations().BuildCallSignature(ArenaTypeId(ty), instantiatedCount: instantiatedCount,
             isMethod: isMethod, isStatic: isStatic, allowBasePtr: allowBasePtr, headeredReceiver: headeredReceiver,
-            source: (ty as FuncType).getOrThrow())
+            source: (ty))
     }
 }

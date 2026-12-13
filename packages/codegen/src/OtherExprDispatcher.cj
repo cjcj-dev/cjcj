@@ -119,7 +119,7 @@ public func HandleDebugExpr(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMVal
         return LLVMNullValue()
     }
     let ty = DeRef(debug.Operand(0).GetType().getOrThrow())
-    let isBoxClass = ty.IsClass() && IsCapturedClass((ty as ClassType).getOrThrow().GetClassDef())
+    let isBoxClass = ty.IsClass() && ty.decls.pkg.IsCapturedClass(ty.row.defId)
     let hasSize = cgMod.GetArenaCGType(ty).GetSize().isSome()
     if (!IsReferenceType(ty, cgMod) && hasSize && ty.IsGenericRelated()) {
         irBuilder.CreateBoxedValueForValueType(debug, cgVal)

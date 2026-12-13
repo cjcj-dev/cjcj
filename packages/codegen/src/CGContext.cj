@@ -1,18 +1,7 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.Attribute
-import cjcj::chir.CHIRBuilder
-import cjcj::chir.ClassDef
-import cjcj::chir.ClassType
-import cjcj::chir.CustomTypeDef
-import cjcj::chir.CustomType
-import cjcj::chir.DebugLocation
-import cjcj::chir.Function
-import cjcj::chir.GlobalVar
-import cjcj::chir.Package
-import cjcj::chir.Type
-import cjcj::chir.Value
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.GlobalOptions
 import cjcj::utils.CJC_ASSERT
@@ -21,10 +10,10 @@ public class CallBaseToReplaceInfo {
     public let callWithoutTI: LLVMValueRef
     public let cgFuncCaller: CGFunction
     public let cgFuncCallee: CGFunction
-    public let thisParamType: Type
+    public let thisParamType: ArenaTypeRef
     public let isCalleeMutOrCtor: Bool
 
-    public init(callWithoutTI: LLVMValueRef, cgFuncCaller: CGFunction, cgFuncCallee: CGFunction, thisParamType: Type,
+    public init(callWithoutTI: LLVMValueRef, cgFuncCaller: CGFunction, cgFuncCallee: CGFunction, thisParamType: ArenaTypeRef,
         isCalleeMutOrCtor: Bool) {
         this.callWithoutTI = callWithoutTI
         this.cgFuncCaller = cgFuncCaller
@@ -38,12 +27,12 @@ public class VirtualCallInfo4LICM {
     public let prepForVirtualCallBB: LLVMBasicBlockRef
     public var lookupVirtualInst: LLVMValueRef
     public var getOuterTypeInst: LLVMValueRef = LLVMNullValue()
-    public let thisType: Type
-    public let outerType: ClassType
+    public let thisType: ArenaTypeRef
+    public let outerType: ArenaTypeRef
     public let virtualMethodOffset: UInt64
 
-    public init(prepForVirtualCallBB: LLVMBasicBlockRef, lookupVirtualInst: LLVMValueRef, thisType: Type,
-        outerType: ClassType, virtualMethodOffset: UInt64) {
+    public init(prepForVirtualCallBB: LLVMBasicBlockRef, lookupVirtualInst: LLVMValueRef, thisType: ArenaTypeRef,
+        outerType: ArenaTypeRef, virtualMethodOffset: UInt64) {
         this.prepForVirtualCallBB = prepForVirtualCallBB
         this.lookupVirtualInst = lookupVirtualInst
         this.thisType = thisType
@@ -97,7 +86,7 @@ public class CGContext {
     private let debugLocOfRetExpr: HashMap<UIntNative, ArrayList<DebugLocation>> =
         HashMap<UIntNative, ArrayList<DebugLocation>>()
     private let nonRefBox2RefMap: HashMap<UIntNative, LLVMValueRef> = HashMap<UIntNative, LLVMValueRef>()
-    private let vtableSizeMap: HashMap<CustomTypeDef, UInt16> = HashMap<CustomTypeDef, UInt16>()
+    private let vtableSizeMap: HashMap<ArenaDefinition, UInt16> = HashMap<ArenaDefinition, UInt16>()
     private var cjStringType: LLVMTypeRef = LLVMNullType()
     private var cjStringBacking: LLVMValueRef = LLVMNullValue()
     private var emptyMDTuple: LLVMMetadataRef = LLVMNullMetadata()
@@ -106,8 +95,8 @@ public class CGContext {
     private var coldFalseBranchWeightsMD: LLVMMetadataRef = LLVMNullMetadata()
 
     public var debugValue: LLVMValueRef = LLVMNullValue()
-    public let genericParamsCacheMap: HashMap<UIntNative, HashMap<Int64, LLVMValueRef>> =
-        HashMap<UIntNative, HashMap<Int64, LLVMValueRef>>()
+    public let genericParamsCacheMap: HashMap<UIntNative, HashMap<ChirTypeId, LLVMValueRef>> =
+        HashMap<UIntNative, HashMap<ChirTypeId, LLVMValueRef>>()
     public let genericParamsSizeBlockLevelCacheMap: HashMap<UIntNative, HashMap<UIntNative, LLVMValueRef>> =
         HashMap<UIntNative, HashMap<UIntNative, LLVMValueRef>>()
 
@@ -115,6 +104,8 @@ public class CGContext {
         llvmContext!: LLVMContextHandle = LLVMContextHandle.Create()) {
         this.subCHIRPackage = subCHIRPackage
         this.cgPkgContext = cgPkgContext
+        let arena = cgPkgContext.arenaDeclarations.pkg
+        declarations = ArenaCGDeclarations(arena, localTypes: ArenaLocalInternPool(arena.typeArena))
         this.llvmContext = llvmContext
     }
 
@@ -153,8 +144,8 @@ public class CGContext {
 
     public func GetSubCHIRPackage(): SubCHIRPackage { return subCHIRPackage }
     public func GetCGPkgContext(): CGPkgContext { return cgPkgContext }
-    public func GetCHIRBuilder(): CHIRBuilder { return cgPkgContext.GetCHIRBuilder() }
-    public func GetCHIRPackage(): Package { return cgPkgContext.GetCHIRPackage() }
+    public let declarations: ArenaCGDeclarations
+    public func GetDeclarations(): ArenaCGDeclarations { return declarations }
     public func GetCurrentPkgName(): String { return cgPkgContext.GetCurrentPkgName() }
     public func GetCompileOptions(): GlobalOptions { return cgPkgContext.GetGlobalOptions() }
     public func GetLLVMContext(): LLVMContextHandle { return llvmContext }
@@ -163,7 +154,7 @@ public class CGContext {
     public func IsLineInfoEnabled(): Bool { return cgPkgContext.IsLineInfoEnabled() }
     public func AddLocalizedSymbol(symName: String): Unit { cgPkgContext.AddLocalizedSymbol(symName) }
 
-    public func GetVTableSizeOf(introType: ClassType): UInt16 {
+    public func GetVTableSizeOf(introType: ArenaTypeRef): UInt16 {
         let classDef = introType.GetClassDef()
         if (classDef.IsInterface()) {
             return 0u16
@@ -172,7 +163,7 @@ public class CGContext {
             return cached
         }
         var count = 0u16
-        var current: Option<ClassDef> = Some(classDef)
+        var current: Option<ArenaDefinition> = Some(classDef)
         while (let Some(def) <- current) {
             count++
             current = def.GetSuperClassDef()
@@ -181,8 +172,8 @@ public class CGContext {
         return count
     }
 
-    public func IsCustomTypeOfOtherLLVMModule(chirType: Type): Bool {
-        if (let Some(customType) <- (chirType as CustomType)) {
+    public func IsCustomTypeOfOtherLLVMModule(chirType: ArenaTypeRef): Bool {
+        if (let Some(customType) <- (chirType.AsCustomType())) {
             let customDef = customType.GetCustomTypeDef()
             if (customDef.TestAttr(Attribute.IMPORTED)) {
                 return true
@@ -192,14 +183,14 @@ public class CGContext {
         return false
     }
 
-    public func IsValueOfOtherLLVMModule(chirValue: Value): Bool {
+    public func IsValueOfOtherLLVMModule(chirValue: ArenaSymbol): Bool {
         if (chirValue.TestAttr(Attribute.IMPORTED)) {
             return true
         }
-        if (let Some(chirFunc) <- (chirValue as Function)) {
+        if (let Some(chirFunc) <- (chirValue as ArenaFunction)) {
             // Generic struct methods may be referenced through a declaration in another module.
             return !subCHIRPackage.OwnsFunction(chirFunc)
-        } else if (let Some(chirGV) <- (chirValue as GlobalVar)) {
+        } else if (let Some(chirGV) <- (chirValue as ArenaGlobal)) {
             if (chirGV.IsGlobalVarWithInitializer()) {
                 return !subCHIRPackage.OwnsGlobalVar(chirGV)
             }
@@ -418,11 +409,11 @@ public class CGContext {
         return coldFalseBranchWeightsMD
     }
 
-    public func AddCodeGenAddedFuncsOrVars(ty: Type, codegenAddedName: String): Unit {
+    public func AddCodeGenAddedFuncsOrVars(ty: ArenaTypeRef, codegenAddedName: String): Unit {
         if (!cgPkgContext.GetGlobalOptions().enIncrementalCompilation) {
             return
         }
-        if (let Some(customTy) <- (ty as CustomType)) {
+        if (let Some(customTy) <- (ty.AsCustomType())) {
             AddCodeGenAddedFuncsOrVars(customTy.GetCustomTypeDef().GetIdentifierWithoutPrefix(), codegenAddedName)
         }
     }
@@ -508,7 +499,7 @@ public class CGContext {
     }
 
     // Mirrors CodeGen/CGContext.h:329-336 CGContext::GetTINameArrayForUpperBounds.
-    public static func GetTINameArrayForUpperBounds(upperBounds: ArrayList<Type>): ArrayList<String> {
+    public static func GetTINameArrayForUpperBounds(upperBounds: ArrayList<ArenaTypeRef>): ArrayList<String> {
         let result = ArrayList<String>()
         for (upperBound in upperBounds) {
             result.add(ArenaCGType.GetNameOfTypeInfoGV(DeRef(upperBound)))
@@ -517,7 +508,7 @@ public class CGContext {
     }
 
     // Mirrors CodeGen/CGContext.h:338-356 CGContext::GetGenericTypeUniqueName.
-    public func GetGenericTypeUniqueName(genericTypeName: String, upperBounds: ArrayList<Type>): String {
+    public func GetGenericTypeUniqueName(genericTypeName: String, upperBounds: ArrayList<ArenaTypeRef>): String {
         return GetGenericTypeUniqueName(genericTypeName, CGContext.GetTINameArrayForUpperBounds(upperBounds))
     }
 

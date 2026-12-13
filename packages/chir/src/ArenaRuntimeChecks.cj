@@ -124,7 +124,7 @@ private class ArenaStaticCallConstraints {
         synchronized(reportMutex) {
             if (!roots.contains(fn)) { return }
             let current = pkg.getOrThrow()
-            var location = FunctionLocation(current, fn)
+            var location = ArenaFunctionWarningLocation(current, fn)
             var action = operation
             // CodeGen can detach the body before the deferred reports are flushed.
             let reader = if (body.isSome()) { body } else { current.GetBody(fn) }
@@ -192,19 +192,6 @@ private class ArenaStaticCallConstraints {
         return body.DecodeLocation(packedLoc)
     }
 
-    private func FunctionLocation(current: ChirArenaPackage, fn: FuncId): DebugLocation {
-        if (let Some(extra) <- current.wireMetadata.funcs.get(fn)) {
-            for (i in 0..extra.annotations.len) {
-                let row = current.wireMetadata.annotations[extra.annotations.start + i]
-                if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
-                    let warning = current.typeArena.DecodeFunctionLocation(row.bits)
-                    if (RuntimeConstraintRange(warning).isSome()) { return warning }
-                }
-            }
-        }
-        return ArenaFunctionDebugLocation(current, fn)
-    }
-
     private func Report(site: ArenaConstraintReport): Unit {
         let current = pkg ?? return
         let fn = site.fn
@@ -213,8 +200,8 @@ private class ArenaStaticCallConstraints {
         if (seen.isEmpty()) { reported[fn] = seen }
         if (!seen.add(site.expr ?? ARENA_INVALID_ID)) { return }
         let types = current.typeArena
-        let fnPos = RuntimeConstraintRange(FunctionLocation(current, fn))
-        let rootPos = RuntimeConstraintRange(FunctionLocation(current, root))
+        let fnPos = RuntimeConstraintRange(ArenaFunctionWarningLocation(current, fn))
+        let rootPos = RuntimeConstraintRange(ArenaFunctionWarningLocation(current, root))
         let exprPos = RuntimeConstraintRange(site.location)
         let annotation = if (!writeBarrier) { "NoHeapAlloc" }
             else if ((types.ReadFunction(root).attrHigh & ArenaAttr(recursiveAttr)) != 0) { "NoWriteBarrierRec" }
@@ -265,6 +252,19 @@ public class ArenaNoWriteBarrierRecChecker {
     public func CheckFunction(id: FuncId, expr: Option<ExprId>, body!: Option<ChirFuncArena> = None): Unit {
         checks.CheckFunction(id, expr, "codegen-generated", body)
     }
+}
+
+public func ArenaFunctionWarningLocation(current: ChirArenaPackage, fn: FuncId): DebugLocation {
+    if (let Some(extra) <- current.wireMetadata.funcs.get(fn)) {
+        for (i in 0..extra.annotations.len) {
+            let row = current.wireMetadata.annotations[extra.annotations.start + i]
+            if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
+                let warning = current.typeArena.DecodeFunctionLocation(row.bits)
+                if (RuntimeConstraintRange(warning).isSome()) { return warning }
+            }
+        }
+    }
+    return ArenaFunctionDebugLocation(current, fn)
 }
 
 func RuntimeConstraintRange(loc: DebugLocation): Option<BasicRange> {
@@ -369,17 +369,19 @@ public class LocalLoweringTargetChecker {
     public func Check(symbol: String, fn: Option<Function>, location: Option<DebugLocation>,
         warning!: Option<DebugLocation> = None): Unit {
         if (supported || !IsLocalLoweringSymbol(symbol)) { return }
+        let name = if (let Some(f) <- fn) {
+            if (f.GetSrcCodeIdentifier().isEmpty()) { f.GetIdentifier() } else { f.GetSrcCodeIdentifier() }
+        } else { "<module>" }
+        CheckAt(symbol, name, location, warning, { => fn.map({ f => GetDebugPos(f) }) ?? (false, BasicRange()) })
+    }
+
+    public func CheckAt(symbol: String, name: String, location: Option<DebugLocation>,
+        warning: Option<DebugLocation>, fallback: () -> (Bool, BasicRange)): Unit {
+        if (supported || !IsLocalLoweringSymbol(symbol)) { return }
         var position = (false, BasicRange())
         if (let Some(loc) <- warning) { position = ToRangeIfNotZero(loc) }
         if (!position[0] && let Some(loc) <- location) { position = ToRangeIfNotZero(loc) }
-        if (!position[0]) {
-            if (let Some(f) <- fn) { position = GetDebugPos(f) }
-        }
-        let name = if (let Some(f) <- fn) {
-            if (f.GetSrcCodeIdentifier().isEmpty()) { f.GetIdentifier() } else { f.GetSrcCodeIdentifier() }
-        } else {
-            "<module>"
-        }
+        if (!position[0]) { position = fallback() }
         synchronized(reportMutex) {
             reports.add(LocalLoweringReport(name, symbol, position))
         }

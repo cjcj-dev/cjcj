@@ -104,11 +104,11 @@ extend IRBuilder2 {
     public func CreateCallOrInvokeWithMethodTypeInfo(calleeType: ArenaCGFunctionSignature, callee: LLVMValueRef,
         args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, name!: String = ""): LLVMValueRef {
         return CreateCallOrInvokeWithMethodTypeInfo(calleeType, callee, args, methodTypeInfoArg,
-            ArrayList<Type>(), name: name)
+            ArrayList<ArenaTypeRef>(), name: name)
     }
 
     public func CreateCallOrInvokeWithMethodTypeInfo(calleeType: ArenaCGFunctionSignature, callee: LLVMValueRef,
-        args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<Type>,
+        args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<ArenaTypeRef>,
         thisTypeInfoArg!: Option<LLVMValueRef> = None, name!: String = ""): LLVMValueRef {
         return CreateCallOrInvokeWithMethodTypeInfo(calleeType, callee, args, methodTypeInfoArg, instTypeArgs,
             None, thisTypeInfoArg, name: name)
@@ -118,11 +118,11 @@ extend IRBuilder2 {
         args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, sretTypeInfoArg: Option<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
         return CreateCallOrInvokeWithMethodTypeInfo(calleeType, callee, args, methodTypeInfoArg,
-            ArrayList<Type>(), sretTypeInfoArg, None, name: name)
+            ArrayList<ArenaTypeRef>(), sretTypeInfoArg, None, name: name)
     }
 
     private func CreateCallOrInvokeWithMethodTypeInfo(calleeType: ArenaCGFunctionSignature, callee: LLVMValueRef,
-        args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<Type>,
+        args: ArrayList<CGValue>, methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<ArenaTypeRef>,
         sretTypeInfoArg: Option<LLVMValueRef>, thisTypeInfoArg: Option<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
         let callArgs = TransformFuncArgs(calleeType, args, methodTypeInfoArg, instTypeArgs, sretTypeInfoArg,
@@ -225,7 +225,7 @@ extend IRBuilder2 {
     }
 
     private func TransformFuncArgs(calleeType: ArenaCGFunctionSignature, args: ArrayList<CGValue>,
-        methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<Type>,
+        methodTypeInfoArg: Option<LLVMValueRef>, instTypeArgs: ArrayList<ArenaTypeRef>,
         sretTypeInfoArg: Option<LLVMValueRef>, thisTypeInfoArg: Option<LLVMValueRef>,
         name!: String = ""): ArrayList<LLVMValueRef> {
         let callArgs = ArrayList<LLVMValueRef>()
@@ -355,7 +355,7 @@ extend IRBuilder2 {
 
     private func CreateOuterTypeInfo(callExprWrapper: ArenaExpr,
         thisTypeInfo: Option<LLVMValueRef>): LLVMValueRef {
-        let outerCHIRType = callExprWrapper.GetOuterType(GetCGContext().GetCHIRBuilder())
+        let outerCHIRType = callExprWrapper.GetOuterType(GetCGContext().declarations)
         let typeInfoPtrType = ArenaCGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
 
         let callExpression = callExprWrapper
@@ -363,7 +363,7 @@ extend IRBuilder2 {
             return CreateBitCast(CreateTypeInfo(outerCHIRType), typeInfoPtrType)
         }
 
-        let outerCHIRClassType = (outerCHIRType as ClassType).getOrThrow()
+        let outerCHIRClassType = outerCHIRType
         if (callExprWrapper.IsCalleeStatic()) {
             if (GetCGContext().GetCGPkgContext().NeedOuterTypeInfo(outerCHIRClassType)) {
                 let invokeStaticWrapper = callExprWrapper
@@ -515,7 +515,7 @@ extend IRBuilder2 {
                 }
             } else {
                 let addr = CreateBitCast(payloadPtr, unsafe { LLVMPointerType(argDerefCGType.GetLLVMType(), 1u32) })
-                let addrType = cgMod.GetArenaCGType(GetCGContext().GetCHIRBuilder().context.GetRefTy(argTy),
+                let addrType = cgMod.GetArenaCGType(GetCGContext().declarations.GetRefTy(argTy),
                     addrSpace: 1u32)
                 CreateStore(arg, CGValue(addr, addrType))
             }
@@ -526,7 +526,7 @@ extend IRBuilder2 {
         return (DoSimpleCast(arg, destType, name), None)
     }
 
-    public func CreateReceiverCopyFromHeader(source: LLVMValueRef, recordType: Type): LLVMValueRef {
+    public func CreateReceiverCopyFromHeader(source: LLVMValueRef, recordType: ArenaTypeRef): LLVMValueRef {
         let typeInfo = GetTypeInfoFromObject(source)
         let size = GetSizeFromTypeInfo(typeInfo)
         let copy = CallAllocaGenericWithTypeInfoAndSize(recordType, typeInfo, size)
@@ -604,7 +604,7 @@ extend IRBuilder2 {
         return None
     }
 
-    private func CreateSRetAlloca(retTy: Type, retCGType: ArenaCGType, sretTypeInfoArg: Option<LLVMValueRef>,
+    private func CreateSRetAlloca(retTy: ArenaTypeRef, retCGType: ArenaCGType, sretTypeInfoArg: Option<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
         let allocaName = if (name.isEmpty()) { "sret" } else { name + ".sret" }
         let resultTy = CurrentExpressionResultType() ?? retTy
@@ -614,7 +614,7 @@ extend IRBuilder2 {
         return CreateSRetForUnknownSize(retTy, resultTy, sretTypeInfoArg, name: allocaName)
     }
 
-    private func CurrentExpressionResultType(): Option<Type> {
+    private func CurrentExpressionResultType(): Option<ArenaTypeRef> {
         if (let Some(exprWrapper) <- chirExpr) {
             if (let Some(resultTy) <- exprWrapper.ResultType()) {
                 return Some(resultTy)
@@ -623,7 +623,7 @@ extend IRBuilder2 {
         return None
     }
 
-    private func CreateSRetForUnknownSize(returnTy: Type, resultTy: Type, sretTypeInfoArg: Option<LLVMValueRef>,
+    private func CreateSRetForUnknownSize(returnTy: ArenaTypeRef, resultTy: ArenaTypeRef, sretTypeInfoArg: Option<LLVMValueRef>,
         name!: String = "sret"): LLVMValueRef {
         let returnCGType = cgMod.GetArenaCGType(returnTy)
         if (let Some(genericResultTy) <- GetGenericSRetRuntimeType(returnTy, resultTy)) {
@@ -649,9 +649,9 @@ extend IRBuilder2 {
         return CreateEntryAlloca(returnCGType.GetLLVMType(), name: name)
     }
 
-    private func GetGenericSRetRuntimeType(returnTy: Type, resultTy: Type): Option<Type> {
+    private func GetGenericSRetRuntimeType(returnTy: ArenaTypeRef, resultTy: ArenaTypeRef): Option<ArenaTypeRef> {
         if (returnTy.IsGeneric() && resultTy.IsRef()) {
-            if (let Some(boxTy) <- (resultTy.StripAllRefs() as BoxType)) {
+            if (let Some(boxTy) <- (resultTy.StripAllRefs().AsBoxType())) {
                 return Some(boxTy.GetBaseType())
             }
         }
@@ -661,7 +661,7 @@ extend IRBuilder2 {
         return None
     }
 
-    private func CreateSRetGeneric(returnCGType: ArenaCGType, resultTy: Type, sretTypeInfoArg: Option<LLVMValueRef>,
+    private func CreateSRetGeneric(returnCGType: ArenaCGType, resultTy: ArenaTypeRef, sretTypeInfoArg: Option<LLVMValueRef>,
         name!: String = "sret"): LLVMValueRef {
         let slot = CreateEntryAlloca(returnCGType, name: name)
         CreateStore(unsafe { LLVMConstNull(ArenaCGType.GetRefType(GetLLVMContext())) }, slot)
@@ -685,20 +685,20 @@ extend IRBuilder2 {
         return slot
     }
 
-    public func CallAllocaGeneric(chirTy: Type): LLVMValueRef {
+    public func CallAllocaGeneric(chirTy: ArenaTypeRef): LLVMValueRef {
         let tyForInfo = chirTy.StripAllRefs()
         let typeInfoValue = CreateTypeInfo(tyForInfo)
         return CallAllocaGenericWithTypeInfo(tyForInfo, typeInfoValue)
     }
 
-    internal func CallAllocaGenericWithTypeInfo(chirTy: Type, typeInfoValue: LLVMValueRef): LLVMValueRef {
+    internal func CallAllocaGenericWithTypeInfo(chirTy: ArenaTypeRef, typeInfoValue: LLVMValueRef): LLVMValueRef {
         let tyForInfo = chirTy.StripAllRefs()
         let cgTy = cgMod.GetArenaCGType(tyForInfo)
         return CallAllocaGenericWithTypeInfoAndSize(tyForInfo, typeInfoValue,
             GetLayoutSize32ForAllocaGeneric(cgTy, typeInfoValue))
     }
 
-    public func CallAllocaGenericWithTypeInfoAndSize(chirTy: Type, typeInfoValue: LLVMValueRef,
+    public func CallAllocaGenericWithTypeInfoAndSize(chirTy: ArenaTypeRef, typeInfoValue: LLVMValueRef,
         size: LLVMValueRef): LLVMValueRef {
         let tyForInfo = chirTy.StripAllRefs()
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
@@ -751,7 +751,7 @@ extend IRBuilder2 {
                 let resultTy = if (expression.Kind() == ExprKind.VARRAY_BUILDER) {
                     let varrayBuilder = expression
                     let varrayType = (varrayBuilder.Result().getOrThrow().GetType().getOrThrow() as
-                        VArrayType).getOrThrow()
+                        ArenaTypeRef).getOrThrow()
                     varrayType.GetElementType()
                 } else {
                     expression.Result().getOrThrow().GetType().getOrThrow()
@@ -777,7 +777,7 @@ extend IRBuilder2 {
         return retValue
     }
 
-    private func CopyUnknownSizeSRetReturn(retValue: LLVMValueRef, resultTy: Type): LLVMValueRef {
+    private func CopyUnknownSizeSRetReturn(retValue: LLVMValueRef, resultTy: ArenaTypeRef): LLVMValueRef {
         let typeInfo = CreateTypeInfo(resultTy)
         let tmp = CallAllocaGenericWithTypeInfo(resultTy, typeInfo)
         CallAssignGeneric(tmp, retValue, typeInfo, isLocal: resultTy.IsLocalRegion())

@@ -1,20 +1,20 @@
 package cjcj::codegen
 
-import std.collection.*
 import cjcj::chir.*
+import std.collection.*
 import cjcj::utils.{CJC_ASSERT, CJC_ABORT}
 
-private func ArenaSelectParentType(candidate: ArrayList<ClassType>, callee: Function, args: ArenaOperands,
-    builder: CHIRBuilder): ClassType {
+private func ArenaSelectParentType(candidate: ArrayList<ArenaTypeRef>, callee: ArenaFunction, args: ArenaOperands,
+    builder: ArenaCGDeclarations): ArenaTypeRef {
     CJC_ASSERT(!candidate.isEmpty())
     if (candidate.size == 1) {
         return candidate[0]
     }
     let classDef = candidate[0].GetClassDef()
-    for (parentTy in candidate) { CJC_ASSERT(refEq(parentTy.GetClassDef(), classDef)) }
+    for (parentTy in candidate) { CJC_ASSERT(parentTy.GetClassDef() == classDef) }
 
     let offset: Int64 = if (callee.TestAttr(Attribute.STATIC)) { 0 } else { 1 }
-    let argTypes = ArrayList<Type>()
+    let argTypes = ArrayList<ArenaTypeRef>()
     var argIdx = offset
     while (argIdx < args.size) {
         argTypes.add(args[argIdx].GetType().getOrThrow())
@@ -36,9 +36,9 @@ private func ArenaSelectParentType(candidate: ArrayList<ClassType>, callee: Func
             var argTypeMatched = true
             var paramIdx: Int64 = 0
             while (paramIdx < paramTypes.size) {
-                let instType = ReplaceRawGenericArgType(paramTypes[paramIdx], res[1], builder)
-                if (!ParamTypeIsEquivalent(instType, argTypes[paramIdx]) && !(relaxed &&
-                    ParamTypeIsEquivalent(instType.GetDataType(builder), argTypes[paramIdx].GetDataType(builder)))) {
+                let instType = SubstituteArenaType(paramTypes[paramIdx], res[1], builder)
+                if (!ArenaParamEquivalent(instType, argTypes[paramIdx]) && !(relaxed &&
+                    ArenaParamEquivalent(instType.GetDataType(builder), argTypes[paramIdx].GetDataType(builder)))) {
                     argTypeMatched = false
                     break
                 }
@@ -55,8 +55,8 @@ private func ArenaSelectParentType(candidate: ArrayList<ClassType>, callee: Func
 }
 
 // Names every operand of the failed match so the failing call can be identified from the message alone.
-private func DescribeInstParentMismatch(candidate: ArrayList<ClassType>, callee: Function, argTypes: ArrayList<Type>,
-    paramTypes: ArrayList<Type>, builder: CHIRBuilder): String {
+private func DescribeInstParentMismatch(candidate: ArrayList<ArenaTypeRef>, callee: ArenaFunction, argTypes: ArrayList<ArenaTypeRef>,
+    paramTypes: ArrayList<ArenaTypeRef>, builder: ArenaCGDeclarations): String {
     var text = "callee=${callee.GetIdentifier()} type=${callee.GetFuncType().getOrThrow().ToString()} args=["
     var idx: Int64 = 0
     while (idx < argTypes.size) {
@@ -69,7 +69,7 @@ private func DescribeInstParentMismatch(candidate: ArrayList<ClassType>, callee:
         text += " candidate=${parentTy.ToString()} params=["
         idx = 0
         while (idx < paramTypes.size) {
-            text += (if (idx == 0) { "" } else { ", " }) + ReplaceRawGenericArgType(paramTypes[idx], res[1], builder).ToString()
+            text += (if (idx == 0) { "" } else { ", " }) + SubstituteArenaType(paramTypes[idx], res[1], builder).ToString()
             idx++
         }
         text += "]"
@@ -77,8 +77,8 @@ private func DescribeInstParentMismatch(candidate: ArrayList<ClassType>, callee:
     return text
 }
 
-func ArenaInstParentType(callee: Function, args: ArenaOperands, thisType: Option<Type>,
-    builder: CHIRBuilder): Option<Type> {
+func ArenaInstParentType(callee: ArenaFunction, args: ArenaOperands, thisType: Option<ArenaTypeRef>,
+    builder: ArenaCGDeclarations): Option<ArenaTypeRef> {
     if (!callee.IsMemberFunc()) {
         return None
     }
@@ -88,13 +88,13 @@ func ArenaInstParentType(callee: Function, args: ArenaOperands, thisType: Option
 
     let calleeParentTy = calleeParentDef.GetType().getOrThrow()
     if (!calleeParentTy.IsBuiltinType() && calleeParentDef.IsExtend()) {
-        calleeParentDef = (calleeParentTy as CustomType).getOrThrow().GetCustomTypeDef()
+        calleeParentDef = calleeParentTy.GetCustomTypeDef()
     }
     let derefThisType = thisTy.StripAllRefs()
     CJC_ASSERT(!(derefThisType.IsCustomType() && calleeParentDef.GetType().getOrThrow().IsBuiltinType()))
-    let typeAndDefIsEquivalent = { ty: CustomType, def: CustomTypeDef =>
+    let typeAndDefIsEquivalent = { ty: ArenaTypeRef, def: ArenaDefinition =>
         let typeDef = ty.GetCustomTypeDef()
-        if (typeDef.nodeId == def.nodeId) {
+        if (typeDef.id == def.id) {
             true
         } else if (let Some(defTy) <- def.GetType()) {
             ty == defTy || typeDef.GetIdentifier() == def.GetIdentifier()
@@ -103,28 +103,28 @@ func ArenaInstParentType(callee: Function, args: ArenaOperands, thisType: Option
         }
     }
 
-    if (let Some(customType) <- (derefThisType as CustomType)) {
+    if (let Some(customType) <- (derefThisType.AsCustomType())) {
         if (typeAndDefIsEquivalent(customType, calleeParentDef)) {
             return Some(derefThisType)
         }
-    } else if (let Some(builtinType) <- (derefThisType as BuiltinType)) {
+    } else if (let Some(builtinType) <- (derefThisType.AsBuiltinType())) {
         if (builtinType.IsSameTypeKind(calleeParentDef.GetType().getOrThrow())) {
             return Some(derefThisType)
         }
-    } else if (let Some(genericType) <- (derefThisType as GenericType)) {
+    } else if (let Some(genericType) <- (derefThisType.AsGenericType())) {
         // A modal generic view can have no upper bounds. Use the typed receiver
         // to recover the declaring class or one of its instantiated parents.
-        var lookupType: Type = genericType
+        var lookupType: ArenaTypeRef = genericType
         if (!callee.TestAttr(Attribute.STATIC) && !args.isEmpty() &&
-            (let Some(receiver) <- (args[0].GetType().getOrThrow().StripAllRefs() as ClassType)) &&
+            (let Some(receiver) <- (args[0].GetType().getOrThrow().StripAllRefs().AsClassType())) &&
             genericType.GetUpperBounds().isEmpty()) {
             if (typeAndDefIsEquivalent(receiver, calleeParentDef)) {
                 return Some(receiver)
             }
             lookupType = receiver
         }
-        let genericParents = GetSuperTypesRecusively(lookupType, builder)
-        let matchedGeneric = ArrayList<ClassType>()
+        let genericParents = ArenaSuperTypes(lookupType, builder)
+        let matchedGeneric = ArrayList<ArenaTypeRef>()
         for (parentTy in genericParents) {
             if (typeAndDefIsEquivalent(parentTy, calleeParentDef)) {
                 matchedGeneric.add(parentTy)
@@ -134,8 +134,8 @@ func ArenaInstParentType(callee: Function, args: ArenaOperands, thisType: Option
         return Some(ArenaSelectParentType(matchedGeneric, callee, args, builder))
     }
 
-    let parentTypes = GetSuperTypesRecusively(derefThisType, builder)
-    let matchedTypes = ArrayList<ClassType>()
+    let parentTypes = ArenaSuperTypes(derefThisType, builder)
+    let matchedTypes = ArrayList<ArenaTypeRef>()
     for (parentTy in parentTypes) {
         if (typeAndDefIsEquivalent(parentTy, calleeParentDef)) {
             matchedTypes.add(parentTy)
@@ -145,4 +145,15 @@ func ArenaInstParentType(callee: Function, args: ArenaOperands, thisType: Option
         return Some(derefThisType)
     }
     return Some(ArenaSelectParentType(matchedTypes, callee, args, builder))
+}
+
+private func ArenaParamEquivalent(param: ArenaTypeRef, arg: ArenaTypeRef): Bool {
+    if (param.IsEqual(arg) || arg.IsNothing()) { return true }
+    for ((ty, base) in [(arg, param), (param, arg)]) {
+        if (ty.IsRef() && ty.GetBaseType().IsBox() && ty.GetBaseType().GetBaseType().IsEqual(base)) { return true }
+    }
+    let sub = arg.StripAllRefs()
+    let parent = param.StripAllRefs()
+    return sub.IsAutoEnvInstBase() && parent.IsAutoEnvGenericBase() &&
+        (sub.GetClassDef().GetSuperClassTy().map({ ty => ty.IsEqual(parent) }) ?? false)
 }

@@ -19,7 +19,7 @@ class VFEMetadataTest {
         pair.SetType(inner)
         triple.SetType(outer)
         try (ctx = LLVMContextHandle.Create()) {
-            let root = UnwindGenericRelateType(ctx, outer)
+            let root = UnwindGenericRelateType(ctx, FixtureTypeRef(outer))
             @Assert(root.size, 4)
             @Expect(LLVMGetMDStringValue(LLVMMetadataToValue(ctx, root[0])), Some("wire:Triple.tt"))
             @Expect(LLVMGetMDStringValue(LLVMMetadataToValue(ctx, root[1])), Some("Bool.ti"))

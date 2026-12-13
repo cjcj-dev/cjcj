@@ -1,9 +1,8 @@
 package cjcj::codegen
 
-import cjcj::chir.ArenaSpan
+import cjcj::chir.*
 import std.collection.*
 import std.sort.*
-import cjcj::chir.{Attribute, Function, RawArrayType}
 
 private func NamedGlobalExists(moduleHandle: LLVMModuleHandle, globalName: String): Bool {
     var result = LLVMNullValue()
@@ -98,7 +97,7 @@ public func GetCjStringMaterializeFunction(cgMod: CGModule, moduleIndex: Int64):
 }
 
 private func InitializeOneCjStringLiteral(irBuilder: IRBuilder2, moduleHandle: LLVMModuleHandle,
-    array: LLVMValueRef, rawArrayTy: RawArrayType, offsets: HashMap<String, Int64>,
+    array: LLVMValueRef, rawArrayTy: ArenaTypeRef, offsets: HashMap<String, Int64>,
     cjStringName: String, cjStringContent: String): Unit {
     let globalValue = GetNamedGlobal(moduleHandle, cjStringName)
     if (globalValue.isNull()) { return }
@@ -118,7 +117,7 @@ private func InitializeOneCjStringLiteral(irBuilder: IRBuilder2, moduleHandle: L
     }
     let refSlot = irBuilder.CreateStructGEP(stringType, globalValue, 0u32)
     let cgMod = irBuilder.GetCGModule()
-    let chirContext = irBuilder.GetCGContext().GetCHIRBuilder().context
+    let chirContext = irBuilder.GetCGContext().declarations
     let arrayRefTy = chirContext.GetRefTy(rawArrayTy)
     let refCGType = cgMod.GetArenaCGType(arrayRefTy)
     let addrCGType = cgMod.GetArenaCGType(chirContext.GetRefTy(arrayRefTy))
@@ -151,7 +150,7 @@ private func EmitCjStringMaterializationBody(cgMod: CGModule, irBuilder: IRBuild
     if (cjStrings.isEmpty()) { return }
     let (rawData, offsets) = BuildPackedRawStringData(cjStrings, moduleHandle)
     let bytes = CreateStringBytesGlobal(cgMod, moduleHandle, rawData)
-    let chirContext = cgMod.GetCGContext().GetCHIRBuilder().context
+    let chirContext = cgMod.GetCGContext().declarations
     let rawArrayTy = chirContext.GetRawArrayTy(chirContext.GetUInt8Ty())
     // HotSpot javaClasses.cpp:264-281: allocate a normal byte array, then set_value.
     let array = irBuilder.AllocateArray(rawArrayTy, irBuilder.GetInt64(rawData.size))
@@ -173,7 +172,7 @@ private func EmitCjStringMaterializationBody(cgMod: CGModule, irBuilder: IRBuild
 public func InitializeCjStringLiteral(cgMod: CGModule): Unit {
     let function = GetCjStringMaterializeFunction(cgMod,
         cgMod.GetCGContext().GetSubCHIRPackage().subCHIRPackageIdx)
-    let ordinaryInit = cgMod.GetCGContext().GetCHIRPackage().GetPackageInitFunc().getOrThrow()
+    let ordinaryInit = cgMod.GetCGContext().GetDeclarations().GetPackageInitFunc().getOrThrow()
     let packageFunction = cgMod.GetOrInsertCGFunction(ordinaryInit).GetRawFunction()
     let context = cgMod.GetLLVMContext().raw
     let voidType = unsafe { LLVMVoidTypeInContext(context) }
@@ -258,12 +257,12 @@ private func SetCacheCallLocation(cgMod: CGModule, irBuilder: IRBuilder2, block:
 
 // Called while CHIR block mappings are alive, before EmitFunctionIR frees the body.
 // Every entry ensures all local cache units before consulting the old ordinary/literal Bool.
-public func EmitCjStringInitializationCalls(cgMod: CGModule, chirFunc: Function): Unit {
-    let pkg = cgMod.GetCGContext().GetCHIRPackage()
+public func EmitCjStringInitializationCalls(cgMod: CGModule, chirFunc: ArenaFunction): Unit {
+    let pkg = cgMod.GetCGContext().GetDeclarations()
     let literalInit = pkg.GetPackageLiteralInitFunc() ?? return
     let ordinaryInit = pkg.GetPackageInitFunc() ?? return
-    let isLiteralInit = chirFunc.nodeId == literalInit.nodeId
-    if (!isLiteralInit && chirFunc.nodeId != ordinaryInit.nodeId) { return }
+    let isLiteralInit = chirFunc.id == literalInit.id
+    if (!isLiteralInit && chirFunc.id != ordinaryInit.id) { return }
     let entryBlock = cgMod.GetMappedBB(cgMod.GetCodeGenBody(chirFunc).Root().entry).getOrThrow()
     try (irBuilder = IRBuilder2(cgMod)) {
         unsafe { LLVMPositionBuilderBefore(irBuilder.GetBuilder().raw, LLVMGetFirstInstruction(entryBlock)) }

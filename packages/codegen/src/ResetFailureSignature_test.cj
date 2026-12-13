@@ -29,9 +29,9 @@ public class ResetFailureSignatureTest {
         let parameter = translated.GetParamType(0)
         let reference = (parameter as RefType).getOrThrow()
         @Assert(reference.GetBaseType().IsAny())
-        @Assert(IRBuilder2.IsResetFailureValueType(parameter))
-        @Assert(!IRBuilder2.IsResetFailureValueType(reference.GetBaseType()))
-        @Assert(!IRBuilder2.IsResetFailureValueType(context.GetRefTy(parameter)))
+        @Assert(IRBuilder2.IsResetFailureValueType(FixtureTypeRef(parameter)))
+        @Assert(!IRBuilder2.IsResetFailureValueType(FixtureTypeRef(reference.GetBaseType())))
+        @Assert(!IRBuilder2.IsResetFailureValueType(FixtureTypeRef(context.GetRefTy(parameter))))
     }
 
     @TestCase
@@ -40,7 +40,7 @@ public class ResetFailureSignatureTest {
         let builder = CHIRBuilder(context)
         let impostor = builder.CreateClassDef("fixture", "Any", "Any", isClass: false)
         let other = context.GetRefTy(context.GetClassTy(impostor, ArrayList<Type>()))
-        @Assert(!IRBuilder2.IsResetFailureValueType(other))
-        @Assert(!IRBuilder2.IsResetFailureValueType(context.GetInt32Ty()))
+        @Assert(!IRBuilder2.IsResetFailureValueType(FixtureTypeRef(other)))
+        @Assert(!IRBuilder2.IsResetFailureValueType(FixtureTypeRef(context.GetInt32Ty())))
     }
 }

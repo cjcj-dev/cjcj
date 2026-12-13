@@ -267,7 +267,7 @@ extend IRBuilder2 {
         return proven
     }
 
-    internal func IsStaticHeapClassOrRawArrayType(chirTy: Type): Bool {
+    internal func IsStaticHeapClassOrRawArrayType(chirTy: ArenaTypeRef): Bool {
         if (chirTy.IsModal()) {
             return false
         }
@@ -275,7 +275,7 @@ extend IRBuilder2 {
         if (baseTy.IsModal()) {
             return false
         }
-        if (let Some(classTy) <- (baseTy as ClassType)) {
+        if (let Some(classTy) <- (baseTy.AsClassType())) {
             return !classTy.GetClassDef().IsInterface()
         }
         return baseTy.IsRawArray()

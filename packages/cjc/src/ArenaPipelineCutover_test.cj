@@ -1,7 +1,7 @@
 package cjc
 
 import cjcj::basic.CompilerDiagnosticHandler
-import cjcj::chir.{ClassType, FuncKind, RefType as ChirRefType}
+import cjcj::chir.{ARENA_INVALID_ID, ArenaSpan, FuncKind, FuncKindIndex}
 import cjcj::codegen.{ClearPackageModules, VerifyModule}
 import cjcj::frontend.{CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine, FileExist}
 import cjcj::incremental_compilation.CachedMangleMap
@@ -223,10 +223,12 @@ public func store(dst: Box, src: Box): Unit { update(dst, src) }
                     @Assert(instance.Compile(stage: CompileStage.CHIR))
                     let data = instance.chirData.getOrThrow()
                     @Assert(data.GetArenaPackage().isSome())
-                    let cold = data.GetCurrentRealCHIRPackage().getOrThrow()
-                    @Expect(cold.GetGlobalVarsRef().any({ global =>
-                        global.GetSrcCodeIdentifier() == "seed" && global.GetInitializerValue().isSome() &&
-                            global.GetInitFunc().isNone()
+                    let arena = data.GetArenaPackage().getOrThrow()
+                    let types = arena.typeArena
+                    @Expect(arena.globals.any({ id =>
+                        let global = types.ReadGlobal(id)
+                        global.sourceName != ARENA_INVALID_ID && types.ReadString(global.sourceName) == "seed" &&
+                            global.initializerKind == 1
                     }))
                     let modules = GenPackageModules(instance, false, CachedMangleMap())
                     try {
@@ -264,17 +266,26 @@ public func store(dst: Box, src: Box): Unit { update(dst, src) }
             @Assert(instance.Compile(stage: CompileStage.CHIR))
             let data = instance.chirData.getOrThrow()
             let arena = data.GetArenaPackage().getOrThrow()
-            let cold = data.GetCurrentRealCHIRPackage().getOrThrow()
-            let lifted = cold.GetGlobalFunctionsRef().filter({ fn =>
-                fn.GetPackageName() == "arena_cutover" && fn.GetFuncKind() == FuncKind.LAMBDA
-            })
+            let types = arena.typeArena
+            let lifted = ArrayList<UInt32>()
+            for (id in 0..arena.FunctionCount()) {
+                let fn = types.ReadFunction(id)
+                if (fn.kind == UInt8(FuncKindIndex(FuncKind.LAMBDA)) && fn.packageName != ARENA_INVALID_ID &&
+                    types.ReadString(fn.packageName) == "arena_cutover") { lifted.add(id) }
+            }
             @Assert(lifted.size, 1)
-            let fn = lifted[0]
-            @Assert(arena.HasBody(arena.FindFunctionId(fn).getOrThrow()))
-            @Assert(fn.GetGenericTypeParams().toArray().map({ t => t.GetSrcCodeIdentifier() }), ["T", "R"])
-            let envRef = (fn.GetFuncType().getOrThrow().GetParamTypes()[0] as ChirRefType).getOrThrow()
-            let env = (envRef.GetBaseType() as ClassType).getOrThrow().GetClassDef()
-            @Assert(env.GetGenericTypeParams().toArray().map({ t => t.GetSrcCodeIdentifier() }), ["T", "R"])
+            let fn = types.ReadFunction(lifted[0])
+            @Assert(arena.HasBody(lifted[0]))
+            let genericNames = { span: ArenaSpan =>
+                Array<String>(Int64(span.len), { i =>
+                    types.ReadString(UInt32(types.ReadType(types.DeclarationIdAt(span, UInt32(i))).auxBits))
+                })
+            }
+            @Assert(genericNames(fn.genericParams), ["T", "R"])
+            let envRef = types.TypeArgument(fn.signature, 0)
+            let env = types.ReadDefinition(types.ReadType(types.TypeArgument(envRef, 0)).defId)
+            @Assert(genericNames(env.genericParams), ["T", "R"])
+            let symbol = types.ReadString(fn.name)[1..]
 
             let modules = GenPackageModules(instance, false, CachedMangleMap())
             try {
@@ -286,7 +297,7 @@ public func store(dst: Box, src: Box): Unit { update(dst, src) }
                     @Assert(verified.ok, true)
                     for (functionIR in module.PrintToString().split("\n}") where
                         functionIR.split("\n").any({ line =>
-                            line.startsWith("define ") && line.contains(fn.GetIdentifierWithoutPrefix())
+                            line.startsWith("define ") && line.contains(symbol)
                         })) {
                         functions.add(functionIR)
                     }

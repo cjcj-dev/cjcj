@@ -1,9 +1,8 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::basic.Linkage
-import cjcj::chir.GenericType
-import cjcj::chir.TypeKind
+import cjcj::basic.Linkage as BasicLinkage
 
 public let INTEGER_CONVERT_MAP = HashMap<TypeKind, TypeKind>([
     (TypeKind.TYPE_UINT8, TypeKind.TYPE_INT8),
@@ -81,10 +80,10 @@ public class IntrinsicFuncInfo {
 }
 
 public class GenericTypeAndPath {
-    public let genericType: GenericType
+    public let genericType: ArenaTypeRef
     public let path: ArrayList<Int64> = ArrayList<Int64>()
 
-    public init(genericType: GenericType, path: ArrayList<Int64>) {
+    public init(genericType: ArenaTypeRef, path: ArrayList<Int64>) {
         this.genericType = genericType
         for (value in path) {
             this.path.add(value)
@@ -101,13 +100,13 @@ public func IsCHIRWrapper(chirFuncName: String): Bool {
         chirFuncName.endsWith("_cc_abstractFunc_wrapper")
 }
 
-public func CHIRLinkage2LLVMLinkage(chirLinkage: Linkage): LLVMLinkage {
+public func CHIRLinkage2LLVMLinkage(chirLinkage: BasicLinkage): LLVMLinkage {
     return match (chirLinkage) {
-        case Linkage.WEAK_ODR => LLVMLinkage.WeakODR
-        case Linkage.EXTERNAL => LLVMLinkage.External
-        case Linkage.INTERNAL => LLVMLinkage.Internal
-        case Linkage.LINKONCE_ODR => LLVMLinkage.LinkOnceODR
-        case Linkage.EXTERNAL_WEAK => LLVMLinkage.External
+        case BasicLinkage.WEAK_ODR => LLVMLinkage.WeakODR
+        case BasicLinkage.EXTERNAL => LLVMLinkage.External
+        case BasicLinkage.INTERNAL => LLVMLinkage.Internal
+        case BasicLinkage.LINKONCE_ODR => LLVMLinkage.LinkOnceODR
+        case BasicLinkage.EXTERNAL_WEAK => LLVMLinkage.External
     }
 }
 

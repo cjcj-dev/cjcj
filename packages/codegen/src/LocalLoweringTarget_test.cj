@@ -29,7 +29,7 @@ public class LocalLoweringTargetTest {
         options.target = target
         let diag = DiagnosticEngine()
         let checker = LocalLoweringTargetChecker(options.SupportsLocalModeLowering())
-        let pkgContext = TestCodeGenContext(CHIRData(context, pkg), options, false,
+        let pkgContext = TestCodeGenContext(pkg, options, false,
             diag,
             localLoweringChecker: checker)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
@@ -49,7 +49,7 @@ public class LocalLoweringTargetTest {
                         let modal = if (local) { ModalInfo(CHIRMode.MUST) } else { ModalInfo() }
                         let arrayTy = context.GetRawArrayTy(context.GetUInt8Ty(), modal: modal)
                         @Expect(arrayTy.IsLocalRegion(), local)
-                        ir.AllocateArray(arrayTy, ir.GetInt64(4))
+                        ir.AllocateArray(ir.GetCGModule().FixtureType(arrayTy), ir.GetInt64(4))
                     }
                 } catch (_: LocalLoweringUnsupportedException) {
                     rejected = true

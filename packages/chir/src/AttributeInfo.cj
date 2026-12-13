@@ -71,6 +71,10 @@ struct AttributeInfoBits {
 }
 
 public class AttributeInfo {
+    public static func FromWords(low: UInt64, high: UInt64): AttributeInfo {
+        AttributeInfo(AttributeInfoBits(low, hi: high))
+    }
+
     private var bits: AttributeInfoBits
 
     public init() {

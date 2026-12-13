@@ -15,7 +15,7 @@ class ArrayViewLoadTest {
         options.target.arch = arch
         options.target.os = OSType.LINUX
         options.optimizationLevel = OptimizationLevel.O2
-        let context = TestCodeGenContext(CHIRData(b.context, b.CreatePackage("array_view")), options, false,
+        let context = TestCodeGenContext(b.CreatePackage("array_view"), options, false,
             DiagnosticEngine())
         return CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
     }

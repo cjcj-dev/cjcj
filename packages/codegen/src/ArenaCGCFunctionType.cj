@@ -1,7 +1,7 @@
 package cjcj::codegen
 
-import std.collection.*
 import cjcj::chir.*
+import std.collection.*
 import cjcj::utils.CJC_ASSERT
 import cjcj::option.{ArchType, OSType, TripleInfo}
 
@@ -308,30 +308,30 @@ class ArenaCGCFunctionType {
         }
         if (target.windows) {
             if (size != 1 && size != 2 && size != 4 && size != 8) { return ABIArgInfo.GetIndirect() }
-            return ABIArgInfo.GetDirect(IntType(size))
+            return ABIArgInfo.GetDirect(ArenaTypeRef(size))
         }
         if (target.wasm) {
             return ClassifyWasmAggregate(layouts.data, layout.valueType, UInt64(layout.size), UInt64(layout.alignment))
         }
         if (target.arm32) {
             if (!param) {
-                return if (size > 4) { ABIArgInfo.GetIndirect() } else { ABIArgInfo.GetDirect(IntType(4)) }
+                return if (size > 4) { ABIArgInfo.GetIndirect() } else { ABIArgInfo.GetDirect(ArenaTypeRef(4)) }
             }
             let align = if (layouts.data.GetABITypeAlignment(layout.valueType) <= 4) { 4u64 } else { 8u64 }
-            return ABIArgInfo.GetDirect(unsafe { LLVMArrayType(IntType(align), UInt32(AlignedUpTo(size, align) / align)) })
+            return ABIArgInfo.GetDirect(unsafe { LLVMArrayType(ArenaTypeRef(align), UInt32(AlignedUpTo(size, align) / align)) })
         }
         if (let Some((base, count)) <- Homogeneous(layout.valueType)) {
             return ABIArgInfo.GetDirect(if (target.apple && !param) { layout.valueType } else { unsafe { LLVMArrayType(base, count) } })
         }
-        if (target.apple && !param && size < 8) { return ABIArgInfo.GetDirect(IntType(size)) }
+        if (target.apple && !param && size < 8) { return ABIArgInfo.GetDirect(ArenaTypeRef(size)) }
         if (size > 16) { return ABIArgInfo.GetIndirect() }
         if (size > 8 && layouts.data.GetABITypeAlignment(layout.valueType) < 16) {
-            return ABIArgInfo.GetDirect(unsafe { LLVMArrayType(IntType(8), 2) })
+            return ABIArgInfo.GetDirect(unsafe { LLVMArrayType(ArenaTypeRef(8), 2) })
         }
-        return ABIArgInfo.GetDirect(IntType(AlignedUpTo(size, 8)))
+        return ABIArgInfo.GetDirect(ArenaTypeRef(AlignedUpTo(size, 8)))
     }
 
-    private func IntType(bytes: UInt64): LLVMTypeRef { unsafe { LLVMIntTypeInContext(ctx.raw, UInt32(bytes * 8)) } }
+    private func ArenaTypeRef(bytes: UInt64): LLVMTypeRef { unsafe { LLVMIntTypeInContext(ctx.raw, UInt32(bytes * 8)) } }
 
     private func CollectLeaves(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout, offset: UInt64,
         leaves: ArrayList<(UInt64, LLVMTypeRef)>): Bool {
@@ -369,7 +369,7 @@ class ArenaCGCFunctionType {
         }
         if (integer) {
             if (count == 1 && !first.isNull()) { return first }
-            return IntType(min(8u64, size - offset))
+            return ArenaTypeRef(min(8u64, size - offset))
         }
         if (lastByte <= offset + 4) { return unsafe { LLVMFloatTypeInContext(ctx.raw) } }
         if (floats == 2) { return unsafe { LLVMVectorType(LLVMFloatTypeInContext(ctx.raw), 2) } }
@@ -471,7 +471,7 @@ func IsZeroSizedTypeInC(module: CGModule, id: ChirTypeId): Bool {
 }
 
 private func GetCGType(cgMod: CGModule, llvmTy: LLVMTypeRef): ArenaCGType {
-    let chirContext = cgMod.GetCGContext().GetCHIRBuilder().context
+    let chirContext = cgMod.GetCGContext().declarations
     if (isIntegerTy(llvmTy, 1u32)) {
         return cgMod.GetArenaCGType(chirContext.GetBoolTy())
     }

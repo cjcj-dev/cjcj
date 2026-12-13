@@ -14,7 +14,8 @@ public class PerfWave1CodeGenTest {
         let pkg = builder.context.GetCurPackage().getOrThrow()
         let arena = FixturePackage(pkg, freeze: true, metadata: false)
         let reader = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
-        return ArenaEmitState(reader, fn, ArenaCodeGenSymbols(arena, pkg, builder.context))
+        let decls = ArenaCGDeclarations(arena)
+        return ArenaEmitState(reader, decls.FunctionReference(reader.FunctionId()), decls)
     }
 
     private func NewModule(builder: CHIRBuilder, pkgName!: String = "perf_wave1_cg"): CGModule {
@@ -22,7 +23,7 @@ public class PerfWave1CodeGenTest {
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
-        let data = CHIRData(builder.context, builder.CreatePackage(pkgName))
+        let data = builder.CreatePackage(pkgName)
         return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag))
     }
 
@@ -205,7 +206,7 @@ public class PerfWave1CodeGenTest {
         opts.adaptiveOptimizedAPC = true
         opts.jobs = MaybeUInt64(32u64)
         let diag = DiagnosticEngine()
-        let ctx = TestCodeGenContext(CHIRData(context, pkg), opts, false, diag)
+        let ctx = TestCodeGenContext(pkg, opts, false, diag)
         let snapshot = { =>
             let parts = CHIRSplitter(ctx).SplitCHIRPackage()
             @Expect(parts.size, 3)
@@ -238,7 +239,7 @@ public class PerfWave1CodeGenTest {
 
     private func SplitContext(b: CHIRBuilder, opts: GlobalOptions): CGPkgContext {
         let diag = DiagnosticEngine()
-        return TestCodeGenContext(CHIRData(b.context, b.context.GetCurPackage().getOrThrow()), opts, false,
+        return TestCodeGenContext(b.context.GetCurPackage().getOrThrow(), opts, false,
             diag)
     }
 
@@ -334,10 +335,10 @@ public class PerfWave1CodeGenTest {
         report.EnableAttr(Attribute.IMPORTED)
         FixturePackageInit(b)
         let pkg = b.context.GetCurPackage().getOrThrow()
-        let arena = FixturePackage(pkg, freeze: true, metadata: false)
+        let arena = FixturePackage(pkg, freeze: true)
         let bodyId = expectReleased.map({ fn => arena.FindFunctionId(fn).getOrThrow() })
         if (let Some(id) <- bodyId) { @Assert(arena.HasBody(id)) }
-        let modules = TestGenPackageModules(CHIRData(b.context, pkg), opts, false,
+        let modules = TestGenPackageModules(pkg, opts, false,
             DiagnosticEngine(), arenaPackage: Some(arena))
         if (let Some(id) <- bodyId) { @Expect(!arena.HasBody(id)) }
         return modules
@@ -467,13 +468,14 @@ public class PerfWave1CodeGenTest {
 
         // Fix the partition boundary: no local uses in the owner, both a direct call
         // and an escaping function pointer in the module that borrows its body.
+        let initFn = FixturePackageInit(b)
         let ctx = SplitContext(b, SplitOptions(2u64))
         let owner = SubCHIRPackage(2, index: 0)
         let consumer = SubCHIRPackage(2, index: 1)
-        owner.AddFunction(FixturePackageInit(b))
-        owner.AddFunction(leaf)
-        consumer.AddFunction(caller)
-        consumer.AddImportedInlineFunc(leaf)
+        owner.AddFunction(ctx.arenaDeclarations.FixtureFunction(initFn))
+        owner.AddFunction(ctx.arenaDeclarations.FixtureFunction(leaf))
+        consumer.AddFunction(ctx.arenaDeclarations.FixtureFunction(caller))
+        consumer.AddImportedInlineFunc(ctx.arenaDeclarations.FixtureFunction(leaf))
         try {
             let ownerCG = CGModule(owner, ctx)
             ctx.AddCGModule(ownerCG)
@@ -603,7 +605,7 @@ public class PerfWave1CodeGenTest {
         var imports: Int64 = 0
         for (part in parts) {
             for (fn in part.chirImportedInlineFuncs) {
-                @Expect(fn.nodeId, leaf.nodeId)
+                @Expect(fn.GetIdentifier(), leaf.GetIdentifier())
                 @Expect(part.OwnsFunction(fn), false)
                 imports++
             }
@@ -672,17 +674,17 @@ public class PerfWave1CodeGenTest {
             let maybeLocalArrTy = context.GetRawArrayTy(classRefTy, modal: ModalInfo(CHIRMode.MAYBE))
 
             // Type-level positive & fail-closed checks.
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(classTy), true)
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(classRefTy), true)
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(heapArrTy), true)
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(structTy), false)
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(ifaceTy), false)
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(ifaceRefTy), false)
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(enumTy), false)
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(genericTy), false)
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(modalClassTy), false)
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(localArrTy), false)
-            @Expect(ir.IsStaticHeapClassOrRawArrayType(maybeLocalArrTy), false)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(classTy)), true)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(classRefTy)), true)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(heapArrTy)), true)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(structTy)), false)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(ifaceTy)), false)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(ifaceRefTy)), false)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(enumTy)), false)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(genericTy)), false)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(modalClassTy)), false)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(localArrTy)), false)
+            @Expect(ir.IsStaticHeapClassOrRawArrayType(ir.GetCGModule().FixtureType(maybeLocalArrTy)), false)
 
             let llvmCtx = module.GetLLVMContext().raw
             let refLLVM = ArenaCGType.GetRefType(module.GetLLVMContext())
@@ -726,13 +728,13 @@ public class PerfWave1CodeGenTest {
                     ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt64(4), ir.GetInt64(8)]), name: "heap.arr.inv")
             }
             let invElemVal = CGValue(unsafe { LLVMGetParam(mallocFn, 1u32) }, module.GetArenaCGType(classRefTy))
-            let _ = ir.CallArrayIntrinsicGet(heapArrTy, invokedArr, ir.GetInt64(0), false)
-            let _ = ir.CallArrayIntrinsicSet(heapArrTy, invokedArr, ir.GetInt64(0), invElemVal, false)
+            let _ = ir.CallArrayIntrinsicGet(ir.GetCGModule().FixtureType(heapArrTy), invokedArr, ir.GetInt64(0), false)
+            let _ = ir.CallArrayIntrinsicSet(ir.GetCGModule().FixtureType(heapArrTy), invokedArr, ir.GetInt64(0), invElemVal, false)
             let genericArr = ir.CreateIntrinsicCallNoInvoke(MALLOC_ARRAY_GENERIC_INTRINSIC_NAME,
                 ArrayList<LLVMTypeRef>(), ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt64(4)]),
                 name: "heap.arr.gen")
-            let _ = ir.CallArrayIntrinsicGet(heapArrTy, genericArr, ir.GetInt64(0), false)
-            let _ = ir.CallArrayIntrinsicSet(heapArrTy, genericArr, ir.GetInt64(0), invElemVal, false)
+            let _ = ir.CallArrayIntrinsicGet(ir.GetCGModule().FixtureType(heapArrTy), genericArr, ir.GetInt64(0), false)
+            let _ = ir.CallArrayIntrinsicSet(ir.GetCGModule().FixtureType(heapArrTy), genericArr, ir.GetInt64(0), invElemVal, false)
             let _ = ir.CreateRetVoid()
             ir.SetInsertPoint(mallocUnwind)
             let mallocLp = ir.CreateLandingPad(0u32, name: "lp")
@@ -902,8 +904,8 @@ public class PerfWave1CodeGenTest {
                     ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt64(4), ir.GetInt64(8)]), name: "local.arr.inv")
             }
             let laElemVal = CGValue(unsafe { LLVMGetParam(localAllocFn, 1u32) }, module.GetArenaCGType(classRefTy))
-            let _ = ir.CallArrayIntrinsicGet(heapArrTy, localInvArr, ir.GetInt64(0), false)
-            let _ = ir.CallArrayIntrinsicSet(heapArrTy, localInvArr, ir.GetInt64(0), laElemVal, false)
+            let _ = ir.CallArrayIntrinsicGet(ir.GetCGModule().FixtureType(heapArrTy), localInvArr, ir.GetInt64(0), false)
+            let _ = ir.CallArrayIntrinsicSet(ir.GetCGModule().FixtureType(heapArrTy), localInvArr, ir.GetInt64(0), laElemVal, false)
             let _ = ir.CreateRetVoid()
             ir.SetInsertPoint(laUnwind)
             let laLp = ir.CreateLandingPad(0u32, name: "lp")
@@ -954,10 +956,10 @@ public class PerfWave1CodeGenTest {
             let localArrBase = ir.CreateIntrinsicCallNoInvoke(MALLOC_ARRAY_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(),
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt64(4), ir.GetInt64(8)]), name: "modal.arr.base")
             let localElemVal = CGValue(unsafe { LLVMGetParam(localArrFn, 1u32) }, module.GetArenaCGType(classRefTy))
-            let _ = ir.CallArrayIntrinsicGet(localArrTy, localArrBase, ir.GetInt64(0), false)
-            let _ = ir.CallArrayIntrinsicSet(localArrTy, localArrBase, ir.GetInt64(0), localElemVal, false)
-            let _ = ir.CallArrayIntrinsicGet(maybeLocalArrTy, localArrBase, ir.GetInt64(0), false)
-            let _ = ir.CallArrayIntrinsicSet(maybeLocalArrTy, localArrBase, ir.GetInt64(0), localElemVal, false)
+            let _ = ir.CallArrayIntrinsicGet(ir.GetCGModule().FixtureType(localArrTy), localArrBase, ir.GetInt64(0), false)
+            let _ = ir.CallArrayIntrinsicSet(ir.GetCGModule().FixtureType(localArrTy), localArrBase, ir.GetInt64(0), localElemVal, false)
+            let _ = ir.CallArrayIntrinsicGet(ir.GetCGModule().FixtureType(maybeLocalArrTy), localArrBase, ir.GetInt64(0), false)
+            let _ = ir.CallArrayIntrinsicSet(ir.GetCGModule().FixtureType(maybeLocalArrTy), localArrBase, ir.GetInt64(0), localElemVal, false)
             let _ = ir.CreateRetVoid()
 
             let irText = module.GetLLVMModule().getOrThrow().PrintToString()
@@ -1027,8 +1029,8 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(arrParamFn, "entry"))
             let arrParam = unsafe { LLVMGetParam(arrParamFn, 0u32) }
             let elemVal = CGValue(unsafe { LLVMGetParam(arrParamFn, 1u32) }, module.GetArenaCGType(classRefTy))
-            let _ = ir.CallArrayIntrinsicGet(heapArrTy, arrParam, ir.GetInt64(0), false)
-            let _ = ir.CallArrayIntrinsicSet(heapArrTy, arrParam, ir.GetInt64(0), elemVal, false)
+            let _ = ir.CallArrayIntrinsicGet(ir.GetCGModule().FixtureType(heapArrTy), arrParam, ir.GetInt64(0), false)
+            let _ = ir.CallArrayIntrinsicSet(ir.GetCGModule().FixtureType(heapArrTy), arrParam, ir.GetInt64(0), elemVal, false)
             let _ = ir.CreateRetVoid()
 
             // 3) Negative (fail-closed): Headerless `this` parameter (`THIS_PARAM_HAS_BP`).
@@ -1306,31 +1308,36 @@ public class PerfWave1CodeGenTest {
     public func weakReferentLoadViaHandleLoadExprCarriesHeapSlot(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
-        let module = NewModule(builder, pkgName: "heap_slot_weak_referent_test")
-        try (ir = IRBuilder2(module)) {
-            let nodeDef = builder.CreateClassDef("heap_slot_weak_referent_test", "HeapNode")
-            let nodeTy = context.GetClassTy(nodeDef, ArrayList<Type>())
-            nodeDef.SetType(nodeTy)
-            let nodeRefTy = context.GetRefTy(nodeTy)
-            nodeDef.AddInstanceVar(MemberVarInfo("next", nodeRefTy))
-            // Real std.core Reference._value referent field (GCWriteStrength.cj:71-76).
-            let referenceDef = builder.CreateClassDef("std.core", "Reference", "Reference")
-            let referenceTy = context.GetClassTy(referenceDef, ArrayList<Type>())
-            referenceDef.SetType(referenceTy)
-            let referenceRefTy = context.GetRefTy(referenceTy)
-            referenceDef.AddInstanceVar(MemberVarInfo("_value", nodeRefTy))
+        let pkg = builder.CreatePackage("heap_slot_weak_referent_test")
+        let nodeDef = builder.CreateClassDef("heap_slot_weak_referent_test", "HeapNode")
+        let nodeTy = context.GetClassTy(nodeDef, ArrayList<Type>())
+        nodeDef.SetType(nodeTy)
+        let nodeRefTy = context.GetRefTy(nodeTy)
+        nodeDef.AddInstanceVar(MemberVarInfo("next", nodeRefTy))
+        // Real std.core Reference._value referent field (GCWriteStrength.cj:71-76).
+        let referenceDef = builder.CreateClassDef("std.core", "Reference", "Reference")
+        let referenceTy = context.GetClassTy(referenceDef, ArrayList<Type>())
+        referenceDef.SetType(referenceTy)
+        let referenceRefTy = context.GetRefTy(referenceTy)
+        referenceDef.AddInstanceVar(MemberVarInfo("_value", nodeRefTy))
 
-            // CHIR: %ger = GetElementRef(%ref, [0]) ; %v = Load(%ger)
-            let chirFn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([referenceRefTy]), context.GetUnitTy()),
-                "_CNweakReferentLoad", srcCodeIdentifier: "weakReferentLoad", packageName: "heap_slot_weak_referent_test")
-            let body = FixtureGroup(builder, chirFn)
-            let block = body.Block()
-            body.SetEntryBlock(block)
-            let param = builder.CreateParameter(referenceRefTy, DebugLocation(), chirFn)
-            let ger = block.GetElementRef(context.GetRefTy(nodeRefTy), param, ArrayList<UInt64>([0u64]))
-            block.Load(nodeRefTy, ger)
-            block.Exit()
-            let state = FixtureState(builder, chirFn)
+        // CHIR: %ger = GetElementRef(%ref, [0]) ; %v = Load(%ger)
+        let chirFn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([referenceRefTy]), context.GetUnitTy()),
+            "_CNweakReferentLoad", srcCodeIdentifier: "weakReferentLoad", packageName: "heap_slot_weak_referent_test")
+        let body = FixtureGroup(builder, chirFn)
+        let block = body.Block()
+        body.SetEntryBlock(block)
+        let param = builder.CreateParameter(referenceRefTy, DebugLocation(), chirFn)
+        let ger = block.GetElementRef(context.GetRefTy(nodeRefTy), param, ArrayList<UInt64>([0u64]))
+        block.Load(nodeRefTy, ger)
+        block.Exit()
+        let state = FixtureState(builder, chirFn)
+        let options = GlobalOptions()
+        options.target = TripleInfo()
+        options.target.arch = ArchType.X86_64
+        let module = CGModule(SubCHIRPackage(1), TestCodeGenContext(pkg, options,
+            false, DiagnosticEngine(), arenaPackage: Some(state.symbols.pkg)))
+        try (ir = IRBuilder2(module)) {
             let loadExpr = state.ExpressionAt(state.reader.ReadLink(state.reader.ReadBlock(state.Root().entry).firstExpr).next)
             @Expect(IsWeakReferentLoad(ir, loadExpr.Operand(0), loadExpr), true)
 
@@ -1435,8 +1442,8 @@ public class PerfWave1CodeGenTest {
                 ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt64(4), ir.GetInt64(8)]), name: "ind.arr")
             ir.SetInsertPoint(indNormal)
             let indElemVal = CGValue(indValParam, module.GetArenaCGType(classRefTy))
-            let _ = ir.CallArrayIntrinsicGet(heapArrTy, indArr, ir.GetInt64(0), false)
-            let _ = ir.CallArrayIntrinsicSet(heapArrTy, indArr, ir.GetInt64(0), indElemVal, false)
+            let _ = ir.CallArrayIntrinsicGet(ir.GetCGModule().FixtureType(heapArrTy), indArr, ir.GetInt64(0), false)
+            let _ = ir.CallArrayIntrinsicSet(ir.GetCGModule().FixtureType(heapArrTy), indArr, ir.GetInt64(0), indElemVal, false)
             let _ = ir.CreateRetVoid()
             ir.SetInsertPoint(indUnwind)
             let indLp = ir.CreateLandingPad(0u32, name: "lp")
@@ -1626,7 +1633,8 @@ public class PerfWave1CodeGenTest {
             let ty = c.GetClassTy(def, ArrayList<Type>())
             def.SetType(ty)
             let ref = c.GetRefTy(ty)
-            let _ = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([ref]), ref), name)
+            let initFn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([ref]), ref), name)
+            module.FixtureFunction(initFn)
             let refTy = ArenaCGType.GetRefType(ir.GetLLVMContext())
             let _ = module.GetOrInsertFunction(name, TwoParamFunction(refTy, refTy,
                 ArenaCGType.GetOrCreateTypeInfoPtrType(ir.GetLLVMContext())))
@@ -1638,7 +1646,7 @@ public class PerfWave1CodeGenTest {
             ir.CreateRetVoid()
             let access = module.GetOrInsertFunction("checked_address", TwoParamFunction(voidTy, refTy, i32))
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(access, "entry"))
-            let _ = ir.GetArrayElementAddr(c.GetRawArrayTy(c.GetInt64Ty()), unsafe { LLVMGetParam(access, 0u32) },
+            let _ = ir.GetArrayElementAddr(ir.GetCGModule().FixtureType(c.GetRawArrayTy(c.GetInt64Ty())), unsafe { LLVMGetParam(access, 0u32) },
                 unsafe { LLVMGetParam(access, 1u32) }, true)
             ir.CreateRetVoid()
             let valid = module.GetOrInsertFunction("valid_constant", ZeroParamFunction(voidTy))
@@ -1680,7 +1688,7 @@ public class PerfWave1CodeGenTest {
         let c = CHIRContext()
         let module = NewModule(CHIRBuilder(c))
         try (ir = IRBuilder2(module)) {
-            let def = module.GetCGContext().GetCHIRBuilder().CreateClassDef("perf_wave1_cg", "FillNode")
+            let def = CHIRBuilder(c).CreateClassDef("perf_wave1_cg", "FillNode")
             let ty = c.GetClassTy(def, ArrayList<Type>())
             def.SetType(ty)
             let obj = c.GetRefTy(ty)
@@ -1692,7 +1700,7 @@ public class PerfWave1CodeGenTest {
                 SetCangjieGC(fn)
                 ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
                 ir.CallArrayInit(unsafe { LLVMGetParam(fn, 0u32) }, unsafe { LLVMGetParam(fn, 1u32) },
-                    unsafe { LLVMGetParam(fn, 2u32) }, c.GetRawArrayTy(elemTy))
+                    unsafe { LLVMGetParam(fn, 2u32) }, module.FixtureType(c.GetRawArrayTy(elemTy)))
                 ir.CreateRetVoid()
             }
             @Assert(module.Verify())
@@ -1727,5 +1735,6 @@ public class PerfWave1CodeGenTest {
 }
 
 private func TestAdaptiveSplitNum(options: GlobalOptions, pkg: Package): Int64 {
-    return CHIRSplitter.ComputeAdaptiveSplitNum(options, pkg, FixturePackage(pkg, freeze: true, metadata: false))
+    let arena = FixturePackage(pkg, freeze: true, metadata: false)
+        return CHIRSplitter.ComputeAdaptiveSplitNum(options, ArenaCGDeclarations(arena), arena)
 }

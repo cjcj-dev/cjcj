@@ -87,7 +87,7 @@ private func InitByteArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arra
 }
 
 private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen: LLVMValueRef,
-    value: LLVMValueRef, _: LLVMTypeRef, arrTy: RawArrayType): Unit {
+    value: LLVMValueRef, _: LLVMTypeRef, arrTy: ArenaTypeRef): Unit {
     let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("arr.init.start"),
         GenNameForBB("arr.init.body"), GenNameForBB("arr.init.end")]))
     CJC_ASSERT(blocks.size >= 3)
@@ -114,7 +114,7 @@ private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayL
     var fieldAddr = irBuilder.CreateInBoundsGEP(unsafe { LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw) },
         arrPtr, ArrayList<LLVMValueRef>([offset]))
     let fieldAddrCGType = irBuilder.GetCGModule().GetArenaCGType(
-        ArenaCGType.GetRefTypeOf(irBuilder.GetCGContext().GetCHIRBuilder(), fieldType))
+        ArenaCGType.GetRefTypeOf(irBuilder.GetCGContext().declarations, fieldType))
     let fieldCGType = irBuilder.GetCGModule().GetArenaCGType(fieldType)
     if (!fieldType.IsGeneric()) {
         fieldAddr = irBuilder.CreateBitCast(fieldAddr, unsafe { LLVMPointerType(fieldCGType.GetLLVMType(), 1u32) })
@@ -134,7 +134,7 @@ private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayL
 }
 
 private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen: LLVMValueRef,
-    value: LLVMValueRef, arrayType: LLVMTypeRef, arrTy: RawArrayType, writeKind: ModalWriteKind,
+    value: LLVMValueRef, arrayType: LLVMTypeRef, arrTy: ArenaTypeRef, writeKind: ModalWriteKind,
     fresh: Bool): Unit {
     let preheader = irBuilder.GetInsertBlock()
     let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("arr.init.body"),
@@ -279,7 +279,7 @@ extend IRBuilder2 {
         SetInsertPoint(blocks[1])
     }
 
-    public func GetArrayElementAddr(rawArrayTy: RawArrayType, array: LLVMValueRef, index: LLVMValueRef,
+    public func GetArrayElementAddr(rawArrayTy: ArenaTypeRef, array: LLVMValueRef, index: LLVMValueRef,
         isChecked: Bool): LLVMValueRef {
         let payload = GetPayloadFromObject(array)
         if (isChecked) {
@@ -300,7 +300,7 @@ extend IRBuilder2 {
         return elemPtr
     }
 
-    public func CallArrayIntrinsicGet(rawArrayTy: RawArrayType, array: LLVMValueRef, index: LLVMValueRef,
+    public func CallArrayIntrinsicGet(rawArrayTy: ArenaTypeRef, array: LLVMValueRef, index: LLVMValueRef,
         isChecked: Bool): LLVMValueRef {
         let elementCHIRType = rawArrayTy.GetElementType()
         let elementCGType = cgMod.GetArenaCGType(elementCHIRType)
@@ -329,7 +329,7 @@ extend IRBuilder2 {
         return loaded
     }
 
-    public func CallArrayIntrinsicSet(rawArrayTy: RawArrayType, array: LLVMValueRef, index: LLVMValueRef,
+    public func CallArrayIntrinsicSet(rawArrayTy: ArenaTypeRef, array: LLVMValueRef, index: LLVMValueRef,
         elementValue: CGValue, isChecked: Bool): LLVMValueRef {
         let elementCHIRType = rawArrayTy.GetElementType()
         let elementCGType = cgMod.GetArenaCGType(elementCHIRType)
@@ -348,7 +348,7 @@ extend IRBuilder2 {
                 GetCGContext().MarkProvenHeapSlot(fieldAddr)
             }
             let fieldAddrCGType = cgMod.GetArenaCGType(
-                GetCGContext().GetCHIRBuilder().context.GetRefTy(elementCHIRType))
+                GetCGContext().declarations.GetRefTy(elementCHIRType))
             return CreateTypedStoreForAddress(this, elementValue, CGValue(fieldAddr, fieldAddrCGType),
                 writeKind: RegionWriteKind(rawArrayTy))
         }
@@ -364,7 +364,7 @@ extend IRBuilder2 {
         }
     }
 
-    public func CallArrayIntrinsicCopy(rawArrayTy: RawArrayType, srcArray: LLVMValueRef): LLVMValueRef {
+    public func CallArrayIntrinsicCopy(rawArrayTy: ArenaTypeRef, srcArray: LLVMValueRef): LLVMValueRef {
         let srcLen = CallArrayIntrinsicGetSize(srcArray)
         let dstArray = AllocateArray(rawArrayTy, srcLen)
         if (dstArray.isNull()) {
@@ -374,7 +374,7 @@ extend IRBuilder2 {
         return dstArray
     }
 
-    public func CallArrayIntrinsicCopyTo(rawArrayTy: RawArrayType, srcArray: LLVMValueRef, dstArray: LLVMValueRef,
+    public func CallArrayIntrinsicCopyTo(rawArrayTy: ArenaTypeRef, srcArray: LLVMValueRef, dstArray: LLVMValueRef,
         srcStart: LLVMValueRef, dstStart: LLVMValueRef, copyLen: LLVMValueRef): LLVMValueRef {
         let elementSizeValue = GetSize_64(rawArrayTy.GetElementType())
         let copyLenI64 = CastIntegerToInt64(copyLen)
@@ -451,7 +451,7 @@ extend IRBuilder2 {
     }
 
     public func CallArrayInit(arrPtr: LLVMValueRef, arrayLen: LLVMValueRef, elemValue: LLVMValueRef,
-        arrTy: RawArrayType, fresh!: Bool = false): Unit {
+        arrTy: ArenaTypeRef, fresh!: Bool = false): Unit {
         if (unsafe { LLVMSelfhostIsNullConstant(elemValue) } != 0) {
             return
         }
@@ -507,9 +507,9 @@ extend IRBuilder2 {
     }
 
     public func VArrayInitedByLambda(varrayLen: LLVMValueRef, autoEnv: CGValue,
-        vArrayType: VArrayType): LLVMValueRef {
+        vArrayType: ArenaTypeRef): LLVMValueRef {
         let autoEnvCGType = autoEnv.GetCGType().getOrThrow()
-        let autoEnvClassTy = (autoEnvCGType.GetOriginal().StripAllRefs() as ClassType).getOrThrow()
+        let autoEnvClassTy = autoEnvCGType.GetOriginal().StripAllRefs()
         let autoEnvClsDef = autoEnvClassTy.GetClassDef()
         let methods = autoEnvClsDef.GetMethods()
         CJC_ASSERT(methods.size == 1)
@@ -541,7 +541,7 @@ extend IRBuilder2 {
         CreateBr(startBB)
 
         SetInsertPoint(startBB)
-        let indexCGType = cgMod.GetArenaCGType(GetCGContext().GetCHIRBuilder().context.GetInt64Ty())
+        let indexCGType = cgMod.GetArenaCGType(GetCGContext().declarations.GetInt64Ty())
         let iterator = CreateEntryAlloca(indexCGType, name: "iterator")
         CreateStore(GetInt64(0), iterator)
         CreateBr(bodyBB)
@@ -555,7 +555,7 @@ extend IRBuilder2 {
         let value = CreateCallOrInvoke(initFuncCGType, initFuncPtr, args)
         let elemType = vArrayType.GetElementType()
         let elemCGType = cgMod.GetArenaCGType(elemType)
-        let elemRefType = GetCGContext().GetCHIRBuilder().context.GetRefTy(elemType)
+        let elemRefType = GetCGContext().declarations.GetRefTy(elemType)
         let elemPtrCGType = cgMod.GetArenaCGType(elemRefType)
         let elemIndices = ArrayList<LLVMValueRef>()
         elemIndices.add(GetInt64(0))
@@ -576,7 +576,7 @@ extend IRBuilder2 {
         return varrPtr
     }
 
-    public func VArrayInitedByItem(varrayLen: LLVMValueRef, cgVal: CGValue, vArrayType: Type): LLVMValueRef {
+    public func VArrayInitedByItem(varrayLen: LLVMValueRef, cgVal: CGValue, vArrayType: ArenaTypeRef): LLVMValueRef {
         let arrayCGType = cgMod.GetArenaCGType(vArrayType)
         let arrayType = arrayCGType.GetLLVMType()
         let varrPtr = CreateEntryAlloca(arrayCGType, name: "varray.initialized.by.item")
@@ -591,7 +591,7 @@ extend IRBuilder2 {
         CreateBr(startBB)
 
         SetInsertPoint(startBB)
-        let indexCGType = cgMod.GetArenaCGType(GetCGContext().GetCHIRBuilder().context.GetInt64Ty())
+        let indexCGType = cgMod.GetArenaCGType(GetCGContext().declarations.GetInt64Ty())
         let iterator = CreateEntryAlloca(indexCGType, name: "iterator")
         CreateStore(GetInt64(0), iterator)
         CreateBr(bodyBB)
@@ -602,8 +602,8 @@ extend IRBuilder2 {
         elemIndices.add(GetInt64(0))
         elemIndices.add(index)
         let elemPtr = CreateGEP(arrayType, varrPtr, elemIndices, name: "varr.idx")
-        let vArrayTypeValue = (vArrayType as VArrayType).getOrThrow()
-        let elementRefTy = GetCGContext().GetCHIRBuilder().context.GetRefTy(vArrayTypeValue.GetElementType())
+        let vArrayTypeValue = vArrayType
+        let elementRefTy = GetCGContext().declarations.GetRefTy(vArrayTypeValue.GetElementType())
         let elementPtrCGType = cgMod.GetArenaCGType(elementRefTy)
         CreateStore(cgVal, CGValue(elemPtr, elementPtrCGType))
         let incremented = CreateBinary(ExprKind.ADD, index, GetInt64(1), name: "iterator.next")

@@ -125,7 +125,7 @@ private func BuildArenaFixture(provenAdd!: Bool = false): (CHIRBuilder, Package,
     return (b, pkg, fn, lifted)
 }
 
-private func FixtureModule(b: CHIRBuilder, pkg: Package, arena: ChirArenaPackage,
+private func FixtureModule(pkg: Package, arena: ChirArenaPackage,
     debug!: Bool = false, optimization!: OptimizationLevel = OptimizationLevel.O0): CGModule {
     let options = GlobalOptions()
     options.target = TripleInfo()
@@ -133,9 +133,9 @@ private func FixtureModule(b: CHIRBuilder, pkg: Package, arena: ChirArenaPackage
     options.enableCompileDebug = debug
     options.optimizationLevel = optimization
     let diag = DiagnosticEngine()
-    let context = TestCodeGenContext(CHIRData(b.context, pkg), options, false, diag, arenaPackage: Some(arena))
+    let context = TestCodeGenContext(pkg, options, false, diag, arenaPackage: Some(arena))
     let part = SubCHIRPackage(1)
-    for (fn in pkg.GetGlobalFunctionsRef()) {
+    for (fn in context.arenaDeclarations.GetGlobalFunctions()) {
         if (GetExecutableArenaBody(arena, fn).isSome()) { part.AddFunction(fn) }
     }
     return CGModule(part, context)
@@ -149,10 +149,10 @@ private func VerifiedFixtureIR(mod: CGModule): String {
     return llvm.PrintToString()
 }
 
-private func EmitFixture(b: CHIRBuilder, pkg: Package, functions: Array<Function>,
+private func EmitFixture(pkg: Package, functions: Array<Function>,
     debug!: Bool = false): String {
     let arena = FixturePackage(pkg, freeze: true, metadata: false)
-    let mod = FixtureModule(b, pkg, arena, debug: debug)
+    let mod = FixtureModule(pkg, arena, debug: debug)
     try {
         for (fn in functions) {
             EmitFunctionIR(mod, fn)
@@ -191,10 +191,10 @@ private func EmitSomeReturn(): String {
     entry.Exit()
 
     let arena = FixturePackage(pkg, freeze: true, metadata: false)
-    let mod = FixtureModule(b, pkg, arena, optimization: OptimizationLevel.O2)
+    let mod = FixtureModule(pkg, arena, optimization: OptimizationLevel.O2)
     try {
-        let reader = mod.GetFrozenBody(fn).getOrThrow()
-        mod.WithArenaBody(fn, reader, { body =>
+        let reader = mod.GetFrozenBody(mod.FixtureFunction(fn)).getOrThrow()
+        mod.WithArenaBody(mod.FixtureFunction(fn), reader, { body =>
             let entry = reader.ReadBlock(body.Root().entry)
             let tuple = body.ExpressionAt(reader.ReadLink(reader.ReadLink(entry.firstExpr).next).next)
             @Assert(tuple.Kind() == ExprKind.TUPLE)
@@ -271,7 +271,7 @@ private func EmitReceiverStores(): String {
     let object = b.CreateClassDef("std.core", "Object", "Object")
     let objectTy = b.context.GetClassTy(object, ArrayList<Type>())
     object.SetType(objectTy)
-    return EmitFixture(b, pkg, [GenericReceiverStore(b, objectTy), ReferenceReceiverStore(b, objectTy)])
+    return EmitFixture(pkg, [GenericReceiverStore(b, objectTy), ReferenceReceiverStore(b, objectTy)])
 }
 
 private func EmitDelegatedReceiverStores(tryApply: Bool): String {
@@ -333,7 +333,7 @@ private func EmitDelegatedReceiverStores(tryApply: Bool): String {
         block.StoreElementRef(other, delegated, ArrayList<UInt64>([0]))
     }
     block.Exit()
-    return EmitFixture(b, pkg, [fn])
+    return EmitFixture(pkg, [fn])
 }
 
 private func EmitOverrideUnbox(): String {
@@ -355,7 +355,7 @@ private func EmitOverrideUnbox(): String {
     let unbox = entry.UnBoxToValue(i64, param)
     entry.Store(unbox, ret)
     entry.Exit()
-    return EmitFixture(b, pkg, [fn])
+    return EmitFixture(pkg, [fn])
 }
 
 private func BuildSpawnExceptionFixture(b: CHIRBuilder): Unit {
@@ -402,7 +402,7 @@ private func EmitAliasedSpawn(): String {
     entry.Spawn(closureRef, object, closure: second)
     entry.TrySpawn(closureRef, object, done, unwind, closure: second)
     for (block in [done, unwind]) { block.Exit() }
-    return EmitFixture(b, pkg, [first, second, fn])
+    return EmitFixture(pkg, [first, second, fn])
 }
 
 private func FixtureConstraintOperations(builder: CHIRBuilder, entry: FixtureBlock, heapLocation!: Bool = true,
@@ -454,7 +454,7 @@ private func SplitFixture(builder: CHIRBuilder): Function {
     return leaf
 }
 
-private func SplitContext(b: CHIRBuilder, pkg: Package, diag: DiagnosticEngine,
+private func SplitContext(pkg: Package, diag: DiagnosticEngine,
     arena: ChirArenaPackage): CGPkgContext {
     let options = GlobalOptions()
     options.target = TripleInfo()
@@ -463,7 +463,7 @@ private func SplitContext(b: CHIRBuilder, pkg: Package, diag: DiagnosticEngine,
     options.aggressiveParallelCompile = MaybeUInt64(3)
     options.jobs = MaybeUInt64(3)
     options.optimizationLevel = OptimizationLevel.O2
-    return TestCodeGenContext(CHIRData(b.context, pkg), options, false, diag, arenaPackage: Some(arena))
+    return TestCodeGenContext(pkg, options, false, diag, arenaPackage: Some(arena))
 }
 
 private func EmitSplitDiagnostics(): Array<Diagnostic> {
@@ -472,7 +472,7 @@ private func EmitSplitDiagnostics(): Array<Diagnostic> {
     let leaf = SplitFixture(b)
     let diag = DiagnosticEngine().ForkForBody()
     let arena = FixturePackage(pkg, freeze: true, metadata: false)
-    let context = SplitContext(b, pkg, diag, arena)
+    let context = SplitContext(pkg, diag, arena)
     let parts = CHIRSplitter(context).SplitCHIRPackage()
     let heap = context.arenaNoHeapAllocChecker
     let barrier = context.arenaNoWriteBarrierRecChecker
@@ -482,7 +482,7 @@ private func EmitSplitDiagnostics(): Array<Diagnostic> {
         for (part in parts) { context.AddCGModule(CGModule(part, context)) }
         var borrowed = false
         for (part in parts) {
-            if (part.chirImportedInlineFuncs.any({ fn => fn.nodeId == leaf.nodeId })) { borrowed = true }
+            if (part.chirImportedInlineFuncs.any({ fn => fn.GetIdentifier() == leaf.GetIdentifier() })) { borrowed = true }
         }
         if (!borrowed) { throw IllegalStateException("expected a split importer") }
         context.SetArenaOwners(parts)
@@ -554,19 +554,20 @@ public class ArenaCodeGenTest {
         block.Exit()
         let arena = FixturePackage(pkg, freeze: true)
         let body = arena.GetBody(arena.FindFunctionId(caller).getOrThrow()).getOrThrow()
-        let state = ArenaEmitState(body, caller, ArenaCodeGenSymbols(arena, pkg, context))
-        let parent = (state.ExpressionAt(invoke.id).GetOuterType(builder) as ClassType).getOrThrow()
-        @Expect(parent.GetClassDef().nodeId, owner.nodeId)
+        let decls = ArenaCGDeclarations(arena)
+        let state = ArenaEmitState(body, decls.FunctionReference(body.FunctionId()), decls)
+        let parent = state.ExpressionAt(invoke.id).GetOuterType(decls)
+        @Expect(parent.GetClassDef().id, arena.typeArena.BoundDefinition(owner).getOrThrow())
         let args = parent.GetTypeArgs()
         @Assert(args.size, 1)
-        @Expect(args[0].GetDataType(builder).IsEqual(actual))
+        @Expect(args[0].GetDataType(decls).id == arena.typeArena.BoundType(actual).getOrThrow())
     }
 
     @TestCase
     public func landingPadAttachesPersonalityToRetainedImport(): Unit {
         let b = CHIRBuilder(CHIRContext())
         let pkg = b.CreatePackage(fixtureName)
-        let mod = FixtureModule(b, pkg, FixturePackage(pkg, freeze: true, metadata: false))
+        let mod = FixtureModule(pkg, FixturePackage(pkg, freeze: true, metadata: false))
         try {
             try (irBuilder = IRBuilder2(mod)) {
                 let fnTy = unsafe {
@@ -612,7 +613,7 @@ public class ArenaCodeGenTest {
         entry.Exit()
 
         let arena = FixturePackage(pkg, freeze: true, metadata: false)
-        let mod = FixtureModule(b, pkg, arena)
+        let mod = FixtureModule(pkg, arena)
         try {
             EmitFunctionIR(mod, fn)
             @Assert(VerifiedFixtureIR(mod).contains("rt$CreateArithmeticException_msg"))
@@ -673,7 +674,7 @@ public class ArenaCodeGenTest {
         SyncArenaDeclarationsToColdPackage(arena, pkg, b)
         @Assert(refEq(file.GetType().getOrThrow(), fileTy))
         @Assert(file.GetDirectInstanceVarNum(), 2)
-        let mod = FixtureModule(b, pkg, arena, debug: true)
+        let mod = FixtureModule(pkg, arena, debug: true)
         try {
             EmitFunctionIR(mod, method)
             let ir = VerifiedFixtureIR(mod)
@@ -684,8 +685,8 @@ public class ArenaCodeGenTest {
     }
 
     private func EmitControlFlow(): String {
-        let (b, pkg, fn, lifted) = BuildArenaFixture()
-        return EmitFixture(b, pkg, [lifted, fn], debug: true)
+        let (_, pkg, fn, lifted) = BuildArenaFixture()
+        return EmitFixture(pkg, [lifted, fn], debug: true)
     }
 
     @TestCase
@@ -705,8 +706,8 @@ public class ArenaCodeGenTest {
 
     @TestCase
     public func provenTryAddUsesPlainAddition(): Unit {
-        let (b, pkg, fn, lifted) = BuildArenaFixture(provenAdd: true)
-        let ir = EmitFixture(b, pkg, [lifted, fn])
+        let (_, pkg, fn, lifted) = BuildArenaFixture(provenAdd: true)
+        let ir = EmitFixture(pkg, [lifted, fn])
         @Expect(ir.contains("add i64"))
         @Expect(!ir.contains("llvm.sadd.with.overflow"))
         @Expect(!ir.contains("CreateOverflowException_msg.cold."))
@@ -732,7 +733,7 @@ public class ArenaCodeGenTest {
                 if (proven) { div.Annotate(CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 1) }
                 success.Exit()
                 unwind.Exit()
-                let ir = EmitFixture(b, pkg, [fn])
+                let ir = EmitFixture(pkg, [fn])
                 @Expect(ir.contains(if (op == ExprKind.DIV) { "sdiv i64" } else { "urem i64" }))
                 @Expect(ir.contains("CreateArithmeticException_msg.cold."), !proven)
                 @Expect(ir.contains("div.neg.one"), op == ExprKind.DIV && !proven)
@@ -760,7 +761,7 @@ public class ArenaCodeGenTest {
         rem.SetOverflowStrategy(OverflowStrategy.THROWING)
         success.Exit()
         unwind.Exit()
-        let mod = FixtureModule(b, pkg, FixturePackage(pkg, freeze: true, metadata: false), optimization: level)
+        let mod = FixtureModule(pkg, FixturePackage(pkg, freeze: true, metadata: false), optimization: level)
         try {
             EmitFunctionIR(mod, fn)
             return VerifiedFixtureIR(mod)
@@ -808,7 +809,7 @@ public class ArenaCodeGenTest {
         neg.Annotate(CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, if (proven) { 1u64 } else { 0u64 })
         success.Exit()
         unwind.Exit()
-        return EmitFixture(b, pkg, [fn])
+        return EmitFixture(pkg, [fn])
     }
 
     @TestCase
@@ -842,7 +843,7 @@ public class ArenaCodeGenTest {
         let exRef = c.GetRefTy(exTy)
         let _ = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([exRef]), exRef), name, packageName: fixtureName)
         let arena = FixturePackage(pkg, freeze: true, metadata: false)
-        let mod = FixtureModule(b, pkg, arena)
+        let mod = FixtureModule(pkg, arena)
         try {
             try (args = LibC.malloc<LLVMTypeRef>(count: 2).asResource()) {
                 let llvm = mod.GetLLVMContext()
@@ -886,7 +887,7 @@ public class ArenaCodeGenTest {
         let quotient = entry.Binary(ExprKind.DIV, ty, input, seven, overflowStrategy: OverflowStrategy.THROWING)
         entry.Store(quotient, ret)
         entry.Exit()
-        let ir = EmitFixture(b, pkg, [fn])
+        let ir = EmitFixture(pkg, [fn])
         @Expect(ir.contains("sdiv i8"))
         @Expect(!ir.contains("CreateArithmeticException_msg.cold."))
         @Expect(!ir.contains("CreateOverflowException_msg.cold."))
@@ -901,10 +902,10 @@ public class ArenaCodeGenTest {
         let tupleId = arena.typeArena.ImportType(tuple)
         ReleaseFixtureBodies(pkg)
 
-        let mod = FixtureModule(b, pkg, arena)
+        let mod = FixtureModule(pkg, arena)
         try {
-            let symbols = mod.GetCGContext().GetCGPkgContext().arenaSymbols
-            @Assert(refEq(symbols.TypeAt(tupleId), tuple))
+            let symbols = mod.GetCGContext().GetCGPkgContext().arenaDeclarations
+            @Assert(symbols.TypeAt(tupleId).IsTuple())
             for (definition in [lifted, fn]) { EmitFunctionIR(mod, definition) }
             let ir = VerifiedFixtureIR(mod)
             @Expect(ir.contains("landingpad token"), true)
@@ -923,7 +924,7 @@ public class ArenaCodeGenTest {
             exit.SetDebugLocation(FixtureLocation(7))
         }
         BuildPackageInitFixture(b, pkg)
-        let frozen = FixturePackage(pkg, freeze: true, metadata: false)
+        let frozen = FixturePackage(pkg, freeze: true)
         let defined = pkg.GetGlobalFunctionsRef().toArray().filter({ fn => frozen.FindFunctionId(fn).isSome() })
         if (detach) { ReleaseFixtureBodies(pkg) }
         let arena = if (detach) { Some(frozen) } else { None<ChirArenaPackage> }
@@ -933,7 +934,7 @@ public class ArenaCodeGenTest {
         options.outputMode = OutputMode.STATIC_LIB
         options.enableCompileDebug = true
         let diag = DiagnosticEngine()
-        let modules = TestGenPackageModules(CHIRData(b.context, pkg), options, false, diag, arenaPackage: arena)
+        let modules = TestGenPackageModules(pkg, options, false, diag, arenaPackage: arena)
         try {
             @Assert(modules.size, 1)
             let mod = modules[0]
@@ -941,7 +942,7 @@ public class ArenaCodeGenTest {
             if (!verified.ok) { throw IllegalStateException(verified.message) }
             var emitted = 0
             for (fn in defined) {
-                try (name = unsafe { LibC.mallocCString(GetCodeGenGlobalName(fn)) }.asResource()) {
+                try (name = unsafe { LibC.mallocCString(fn.GetIdentifierWithoutPrefix()) }.asResource()) {
                     let raw = unsafe { LLVMGetNamedFunction(mod.raw, name.value) }
                     if (!raw.isNull() && unsafe { LLVMIsDeclaration(raw) } == 0) {
                         @Assert(!unsafe { LLVMGetSubprogram(raw) }.isNull())
@@ -972,7 +973,7 @@ public class ArenaCodeGenTest {
             let options = GlobalOptions()
             @Assert(ParseTargetTriple(options, target))
             options.outputMode = OutputMode.STATIC_LIB
-            let modules = TestGenPackageModules(CHIRData(b.context, pkg), options, false, DiagnosticEngine())
+            let modules = TestGenPackageModules(pkg, options, false, DiagnosticEngine())
             try {
                 @Assert(modules.size, 1)
                 let ir = modules[0].PrintToString()
@@ -1046,7 +1047,7 @@ public class ArenaCodeGenTest {
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         options.outputMode = OutputMode.STATIC_LIB
-        let modules = GenPackageModules(CHIRData(b.context, pkg), options, false, arena, heap, barrier)
+        let modules = GenPackageModules(options, false, arena, heap, barrier)
         try {
             @Expect(arena.HasBody(leafId), false)
             return diag.TakeBodyEmissions()
@@ -1109,7 +1110,7 @@ public class ArenaCodeGenTest {
             options.target = TripleInfo()
             options.target.arch = ArchType.X86_64
             options.outputMode = OutputMode.STATIC_LIB
-            ClearPackageModules(GenPackageModules(CHIRData(b.context, pkg), options, false, arena, heap, barrier))
+            ClearPackageModules(GenPackageModules(options, false, arena, heap, barrier))
             let reports = diag.TakeBodyEmissions()
             @Assert(reports.size, 2)
             @Expect(reports[0].errorMessage.contains("NoHeapAlloc"))
@@ -1297,9 +1298,10 @@ public class ArenaCodeGenTest {
             let body = FixtureFunctionBody(pkg, caller, arena.typeArena)
             let wrapperSlot = arena.typeArena.ReadFunction(wrapperId)
             arena.AddFunctionBody(callerId, body)
+            CaptureArenaDeclarationMetadata(arena, pkg)
             @Expect(arena.FunctionCount(), functionCount)
-            let symbols = ArenaCodeGenSymbols(arena, pkg, c)
-            @Expect(refEq(symbols.FunctionReference(wrapperId, wrapperSlot.name), wrapper))
+            let symbols = ArenaCGDeclarations(arena)
+            @Expect(symbols.FunctionReference(wrapperId, wrapperSlot.name).GetIdentifier() == wrapper.GetIdentifier())
             @Expect(arena.FunctionCount(), functionCount)
             let options = GlobalOptions()
             options.target = TripleInfo()
@@ -1308,7 +1310,7 @@ public class ArenaCodeGenTest {
             options.aggressiveParallelCompile = MaybeUInt64(width)
             options.jobs = MaybeUInt64(width)
             let diag = DiagnosticEngine()
-            let modules = TestGenPackageModules(CHIRData(c, pkg), options, false, diag, arenaPackage: Some(arena))
+            let modules = TestGenPackageModules(pkg, options, false, diag, arenaPackage: Some(arena))
             try {
                 // Three requested splits are capped by the two executable CHIR functions.
                 @Expect(modules.size, min(Int64(width), 2))
@@ -1318,7 +1320,7 @@ public class ArenaCodeGenTest {
                 for ((decl, linkage) in [(wrapper, LLVMLinkage.External), (cDecl, LLVMLinkage.ExternalWeak)]) {
                     var emitted = false
                     for (module in modules) {
-                        try (name = unsafe { LibC.mallocCString(GetCodeGenGlobalName(decl)) }.asResource()) {
+                        try (name = unsafe { LibC.mallocCString(decl.GetIdentifierWithoutPrefix()) }.asResource()) {
                             let raw = unsafe { LLVMGetNamedFunction(module.raw, name.value) }
                             if (raw.isNull()) { continue }
                             emitted = true
@@ -1351,7 +1353,7 @@ public class ArenaCodeGenTest {
         canonical.EnableAttr(Attribute.IMPORTED)
         alias.EnableAttr(Attribute.IMPORTED)
         let arena = FixturePackage(pkg)
-        let mod = FixtureModule(b, pkg, arena)
+        let mod = FixtureModule(pkg, arena)
         try {
             let id = arena.typeArena.BoundFunction(canonical).getOrThrow()
             @Assert(arena.typeArena.BoundFunction(alias), Some(id))
@@ -1359,7 +1361,7 @@ public class ArenaCodeGenTest {
             let emitted = mod.GetOrInsertCGFunction(alias)
             @Expect(emitted.signature.GetGenericParamIndices().size, 2i64)
             @Assert(emitted.genericParamsMap.size, 1i64)
-            let mapped = emitted.genericParamsMap[operand.objectId]
+            let mapped = emitted.genericParamsMap[mod.FixtureType(operand).id]
             try (ir = IRBuilder2(mod)) {
                 let first = unsafe { LLVMGetParam(emitted.GetRawFunction(), 0u32) }
                 @Expect(mapped(ir).toUIntNative(), first.toUIntNative())
@@ -1378,14 +1380,14 @@ public class ArenaCodeGenTest {
         let entry = FixtureBody(b, fn).Entry()
         entry.Exit()
         let arena = FixturePackage(pkg, freeze: true, metadata: false)
-        let mod = FixtureModule(b, pkg, arena)
+        let mod = FixtureModule(pkg, arena)
         try {
             let context = mod.GetCGContext().GetCGPkgContext()
             context.SetArenaOwners(ArrayList<SubCHIRPackage>([mod.GetCGContext().GetSubCHIRPackage()]))
             let id = arena.FindFunctionId(fn).getOrThrow()
             arena.DetachBody(id)
             ReleaseFixtureBodies(pkg)
-            @Assert(mod.GetFrozenBody(fn).isNone())
+            @Assert(mod.GetFrozenBody(mod.FixtureFunction(fn)).isNone())
             let emitted = mod.GetOrInsertCGFunction(fn)
             let raw = emitted.GetRawFunction()
             @Expect(emitted.signature.cFunc)
@@ -1396,7 +1398,7 @@ public class ArenaCodeGenTest {
     }
 
     @TestCase
-    public func arenaSymbolsBindUnregisteredStructAndDistinctGenericBinders(): Unit {
+    public func arenaReadsUnregisteredStructAndDistinctGenericBinders(): Unit {
         let c = CHIRContext()
         let b = CHIRBuilder(c)
         let pkg = b.CreatePackage(fixtureName)
@@ -1426,14 +1428,13 @@ public class ArenaCodeGenTest {
         ReleaseFixtureBodies(pkg)
         @Assert(pkg.GetAllStructDef().isEmpty())
         @Assert(arena.typeArena.ReadType(firstId).binderId != arena.typeArena.ReadType(secondId).binderId)
-        let symbols = ArenaCodeGenSymbols(arena, pkg, c)
-        @Assert(refEq(symbols.TypeAt(recordId), recordTy))
-        @Assert(refEq(symbols.TypeAt(firstId), first))
-        let other = (symbols.TypeAt(secondId) as GenericType).getOrThrow()
+        let symbols = ArenaCGDeclarations(arena)
+        @Assert(symbols.TypeAt(recordId).IsStruct())
+        let other = symbols.TypeAt(secondId)
         @Expect(other.GetIdentifier(), first.GetIdentifier())
-        @Expect(other.GetModalInfo(), first.GetModalInfo())
-        @Assert(!refEq(other, first))
-        @Assert(refEq(other.GetUpperBounds()[0], bound))
+        @Expect(other.row.modal, symbols.TypeAt(firstId).row.modal)
+        @Assert(other != symbols.TypeAt(firstId))
+        @Assert(other.GetUpperBounds()[0].id, arena.typeArena.BoundType(bound).getOrThrow())
     }
 
     @TestCase
@@ -1452,7 +1453,7 @@ public class ArenaCodeGenTest {
         object.SetType(objectTy)
         let fn = GenericReceiverStore(b, objectTy)
         let arena = FixturePackage(pkg)
-        let mod = FixtureModule(b, pkg, arena)
+        let mod = FixtureModule(pkg, arena)
         try {
             let id = arena.FindFunctionId(fn).getOrThrow()
             let sigId = arena.typeArena.ReadFunction(id).signature
@@ -1523,9 +1524,9 @@ public class ArenaCodeGenTest {
         let pkg = b.CreatePackage(fixtureName)
         let fn = SplitFixture(b)
         let arena = FixturePackage(pkg, freeze: true, metadata: false)
-        let mod = FixtureModule(b, pkg, arena)
+        let mod = FixtureModule(pkg, arena)
         try {
-            mod.WithArenaBody(fn, mod.GetFrozenBody(fn).getOrThrow(), { body =>
+            mod.WithArenaBody(mod.FixtureFunction(fn), mod.GetFrozenBody(mod.FixtureFunction(fn)).getOrThrow(), { body =>
                 let projected = body.ExpressionAt(0)
                 @Expect(projected.GetDebugLocation() == FixtureLocation(4), true)
                 @Expect(ToRangeIfNotZero(projected.WarningLocation())[1], ToRangeIfNotZero(FixtureLocation(40))[1])
@@ -1552,10 +1553,10 @@ public class ArenaCodeGenTest {
 
     @TestCase
     public func bodyIsDetachedAndReclaimableWithModuleAlive(): Unit {
-        let (builder, pkg, fn, lifted) = BuildArenaFixture()
+        let (_, pkg, fn, lifted) = BuildArenaFixture()
         let arena = FixturePackage(pkg, freeze: true, metadata: false)
         let id = arena.FindFunctionId(lifted).getOrThrow()
-        let mod = FixtureModule(builder, pkg, arena)
+        let mod = FixtureModule(pkg, arena)
         try {
             let observed = ObserveBody(arena, lifted)
             @Assert(arena.HasBody(id))
@@ -1578,7 +1579,7 @@ public class ArenaCodeGenTest {
         let arena = FixturePackage(pkg, freeze: true, metadata: false)
         let id = arena.FindFunctionId(leaf).getOrThrow()
         let observed = ObserveBody(arena, leaf)
-        let context = SplitContext(b, pkg, DiagnosticEngine(), arena)
+        let context = SplitContext(pkg, DiagnosticEngine(), arena)
         try {
             let parts = CHIRSplitter(context).SplitCHIRPackage()
             var ownerModule: Option<CGModule> = None
@@ -1622,7 +1623,7 @@ public class ArenaCodeGenTest {
                 for (_ in 0..3) { gc(heavy: true) }
                 @Expect(observed.value.isNone(), true)
                 let pending = otherCG.GetCGContext().GetSubCHIRPackage().chirFuncs[0]
-                @Expect(arena.HasBody(arena.FindFunctionId(pending).getOrThrow()), true)
+                @Expect(arena.HasBody(pending.id), true)
                 let importedIR = importerCG.GetLLVMModule().getOrThrow().PrintToString()
                 @Expect(importedIR.contains("define available_externally"), true)
                 @Expect(importedIR.contains("@shared_leaf("), true)

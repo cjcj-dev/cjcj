@@ -61,13 +61,13 @@ class ArenaCodeGenPerfTest {
         reader.RemoveGroup(deadGroup)
         reader.Freeze(verify: true)
 
-        let context = TestCodeGenContext(CHIRData(c, pkg), Options(), false, DiagnosticEngine(), arenaPackage: Some(arena))
+        let context = TestCodeGenContext(pkg, Options(), false, DiagnosticEngine(), arenaPackage: Some(arena))
         let part = SubCHIRPackage(1)
-        part.AddFunction(fn)
+        part.AddFunction(context.arenaDeclarations.FixtureFunction(fn))
         let cgMod = CGModule(part, context)
         try {
-            cgMod.WithArenaBody(fn, reader, { body =>
-                @Expect(refEq(body.ParameterAt(0).state.function, fn))
+            cgMod.WithArenaBody(cgMod.FixtureFunction(fn), reader, { body =>
+                @Expect(body.ParameterAt(0).state.function.id == reader.FunctionId())
                 @Expect(body.ParameterAt(0).TestAttr(Attribute.READONLY))
                 @Expect(body.ReturnValue().getOrThrow().IsRetValue())
                 @Expect(body.ReturnValue().getOrThrow().DefExpr().getOrThrow() == body.ExpressionAt(block.firstExpr))
@@ -123,11 +123,11 @@ class ArenaCodeGenPerfTest {
             block.StoreElementRef(value, value, ArrayList<UInt64>([0]))
             block.Exit()
             let diag = DiagnosticEngine().ForkForBody()
-            let context = TestCodeGenContext(CHIRData(c, pkg), Options(), false, diag)
+            let context = TestCodeGenContext(pkg, Options(), false, diag)
             @Expect(context.arenaNoHeapAllocChecker.HasConstraints(), constrained)
             @Expect(context.arenaNoWriteBarrierRecChecker.HasConstraints(), constrained)
             let part = SubCHIRPackage(1)
-            part.AddFunction(fn)
+            part.AddFunction(context.arenaDeclarations.FixtureFunction(fn))
             let cgMod = CGModule(part, context)
             try {
                 EmitFunctionIR(cgMod, fn)
@@ -158,19 +158,14 @@ class ArenaCodeGenPerfTest {
             block.Apply(c.GetUnitTy(), callee)
             block.Exit()
             let arena = FixturePackage(pkg)
-            let cold = CHIRBuilder(CHIRContext())
-            let projected = cold.CreatePackage(pkg.GetName())
-            SyncArenaDeclarationsToColdPackage(arena, projected, cold)
             let types = arena.typeArena
             let id = types.ImportFunctionDecl(canonical)
-            let symbols = ArenaCodeGenSymbols(arena, projected, cold.context)
+            let symbols = ArenaCGDeclarations(arena)
             let body = arena.GetBody(types.ImportFunctionDecl(caller)).getOrThrow()
             let operand = body.Operand(body.ReadBlock(body.ReadGroup(body.RootGroup()).entry).firstExpr, 0)
             let name = body.ValueNames(operand)[0]
             @Expect(name != types.ReadFunction(id).name, aliased)
-            @Expect(projected.TryGetGlobalFunc("@alias").isSome(), aliased)
-            @Expect(refEq(symbols.FunctionReference(id, name),
-                projected.TryGetGlobalFunc(callee.GetIdentifier()).getOrThrow()))
+            @Expect(symbols.FunctionName(id, referenceName: name), callee.GetIdentifier())
         }
     }
 }

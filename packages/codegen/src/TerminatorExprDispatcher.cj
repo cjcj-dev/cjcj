@@ -83,7 +83,7 @@ private func HandleExitDebugInfo(irBuilder: IRBuilder2, exitExpr: ArenaExpr): Un
     }
 }
 
-private func CreateRetFromSlot(irBuilder: IRBuilder2, parentFunc: Function, retAddr: LLVMValueRef,
+private func CreateRetFromSlot(irBuilder: IRBuilder2, parentFunc: ArenaFunction, retAddr: LLVMValueRef,
     retType: LLVMTypeRef): LLVMValueRef {
     let cgMod = irBuilder.GetCGModule()
     let cgFunc = irBuilder.GetInsertCGFunction().getOrThrow()
@@ -105,7 +105,7 @@ private func CreateRetFromSlot(irBuilder: IRBuilder2, parentFunc: Function, retA
     return irBuilder.CreateRet(irBuilder.CreateLoad(actualRetType, retAddr))
 }
 
-private func IsVoidLikeReturn(retTy: Type): Bool {
+private func IsVoidLikeReturn(retTy: ArenaTypeRef): Bool {
     return retTy.IsUnit() || retTy.IsNothing() || retTy.IsVoid()
 }
 

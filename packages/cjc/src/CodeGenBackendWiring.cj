@@ -4,7 +4,7 @@ import std.collection.ArrayList
 import std.sync.Mutex
 import cjcj::basic.DiagCategory
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, LocalLoweringTargetChecker}
-import cjcj::codegen.{CHIRData as CodegenCHIRData, ClearPackageModules, GenPackageModules as CodegenGenPackageModules,
+import cjcj::codegen.{ClearPackageModules, GenPackageModules as CodegenGenPackageModules,
     InitInProcessLLVMBackend as InitLLVM, LLVMModuleHandle, ReadBitcodeSourceFileName, SavePackageModule}
 import cjcj::frontend.{CodeGenBackend, CompilerInstance, GenWithLocalLoweringDiagnostics}
 import cjcj::incremental_compilation.CachedMangleMap
@@ -33,16 +33,10 @@ func GenPackageModules(instance: CompilerInstance, enableIncrement: Bool,
         return llvmModules
     }
     let data = instance.chirData.getOrThrow()
-    let currentRealPackage = data.GetCurrentRealCHIRPackage()
-    if (let None <- currentRealPackage) {
-        return llvmModules
-    }
-    let realPackage = currentRealPackage.getOrThrow()
+    let arena = data.GetArenaPackage() ?? return llvmModules
     let codegenOptions = instance.invocation.globalOptions
-    codegenOptions.UpdateCachedDirName(realPackage.GetName())
-    let codegenData = CodegenCHIRData(data.GetRealCHIRContext(), realPackage, handles: data.GetCodeGenHandles(realPackage.GetName()))
+    codegenOptions.UpdateCachedDirName(arena.name)
     let diag = instance.diag.AsBasicDiagnosticEngine()
-    let arena = data.GetArenaPackage().getOrThrow()
     let heap = ArenaNoHeapAllocChecker(diag)
     let barrier = ArenaNoWriteBarrierRecChecker(diag)
     heap.RunOnPackage(arena)
@@ -50,7 +44,7 @@ func GenPackageModules(instance: CompilerInstance, enableIncrement: Bool,
     // CodeGen checks the target at the operation that needs local mode support.
     let localLoweringChecker = LocalLoweringTargetChecker(instance.invocation.globalOptions.SupportsLocalModeLowering())
     let generated = GenWithLocalLoweringDiagnostics(instance.diag, localLoweringChecker, { =>
-        CodegenGenPackageModules(codegenData, codegenOptions, enableIncrement, arena, heap, barrier,
+        CodegenGenPackageModules(codegenOptions, enableIncrement, arena, heap, barrier,
             cachedMangleMap: cachedMangleMap, localLoweringChecker: localLoweringChecker)
     })
     let packageModules = match (generated) {
@@ -85,8 +79,8 @@ func GenPackageModules(instance: CompilerInstance, enableIncrement: Bool,
 // C++: FrontendTool/DefaultCompilerInstance.cpp:252-299.
 private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement: Bool,
     cachedMangleMap: CachedMangleMap, multiPackage: Bool): Bool {
-    let fullPackageName = instance.chirData.getOrThrow().GetCurrentRealCHIRPackage()
-        .map({ pkg => pkg.GetName() }) ?? return true
+    let fullPackageName = instance.chirData.getOrThrow().GetArenaPackage()
+        .map({ pkg => pkg.name }) ?? return true
     let options = instance.invocation.globalOptions
     let compilingMultiplePackages = multiPackage || instance.GetAllCHIRPackages().size > 1
     let llvmModules = GenPackageModules(instance, enableIncrement, cachedMangleMap)

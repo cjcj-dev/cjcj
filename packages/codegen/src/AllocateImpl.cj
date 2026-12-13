@@ -1,6 +1,5 @@
 package cjcj::codegen
 
-import cjcj::chir.*
 import std.collection.*
 
 public func GenerateAllocate(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
@@ -25,8 +24,8 @@ public func GenerateAllocate(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMVa
     return allocaInst
 }
 
-private func InitializeAutoEnvCallableAbi(irBuilder: IRBuilder2, obj: LLVMValueRef, allocatedTy: Type): Unit {
-    let classTy = (allocatedTy as ClassType) ?? return
+private func InitializeAutoEnvCallableAbi(irBuilder: IRBuilder2, obj: LLVMValueRef, allocatedTy: ArenaTypeRef): Unit {
+    let classTy = (allocatedTy.AsClassType()) ?? return
     let payload = irBuilder.GetPayloadFromObject(obj)
     let i8Type = unsafe { LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw) }
     let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }
