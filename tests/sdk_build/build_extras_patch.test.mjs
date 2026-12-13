@@ -38,7 +38,7 @@ const CJPM_BUILD_EXPECTED=[
 ].join('\n');
 
 test('tools pin matches the cjcj-tools revision patched by patchCjpmReleaseOpt',()=>{
-  assert.equal(loadPins().repos.tools.sha,'c7761899cc6f2471cf9215988b745003398ace1b');
+  assert.equal(loadPins().repos.tools.sha,'544abbbe07724c2cfe46a83c2d7e07d93020ae0a');
 });
 
 test('patchCjpmReleaseOpt patches upstream cjpm build.mjs (LF, CRLF, and indentation) idempotently',t=>{
