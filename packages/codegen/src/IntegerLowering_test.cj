@@ -31,9 +31,26 @@ class IntegerLoweringTest {
                     return "?"
                 }
                 public func rem(x: Int64, y: Int64): Int64 { x % y }
+                public func neg(x: Int64): Int64 { x.saturatingNeg() }
                 public func product(x: Int64, y: Int64): Int64 { x.saturatingMul(y) }
                 public func checked(x: Int64, y: Int64): Int64 { x.checkedMul(y) ?? -1 }
                 public func power(x: Int64, y: UInt64): Int64 { x.saturatingPow(y) }
+                public func div64(x: Int64, y: Int64): Int64 { x.checkedDiv(y) ?? -1 }
+                public func mod64(x: Int64, y: Int64): Int64 { x.checkedMod(y) ?? -1 }
+                public func udiv64(x: UInt64, y: UInt64): UInt64 { x.checkedDiv(y) ?? UInt64.Max }
+                public func umod64(x: UInt64, y: UInt64): UInt64 { x.checkedMod(y) ?? UInt64.Max }
+                public func div8(x: Int8, y: Int8): Int8 {
+                    match (x.checkedDiv(y)) { case Some(v) => v case None => -1 }
+                }
+                public func mod8(x: Int8, y: Int8): Int8 {
+                    match (x.checkedMod(y)) { case Some(v) => v case None => -1 }
+                }
+                public func udiv8(x: UInt8, y: UInt8): UInt8 {
+                    match (x.checkedDiv(y)) { case Some(v) => v case None => UInt8.Max }
+                }
+                public func umod8(x: UInt8, y: UInt8): UInt8 {
+                    match (x.checkedMod(y)) { case Some(v) => v case None => UInt8.Max }
+                }
                 main(): Int64 {
                     for (i in 0..128) {
                         let c = Rune(UInt32(i))
@@ -61,6 +78,18 @@ class IntegerLoweringTest {
                     if (product(Int64.Min, -1) != Int64.Max || product(Int64.Min, 2) != Int64.Min) { return 6 }
                     if (checked(Int64.Max, 2) != -1 || checked(7, -3) != -21) { return 7 }
                     if (power(-3, 45) != Int64.Min || power(-3, 44) != Int64.Max || power(3, 3) != 27) { return 8 }
+                    if (rem(11, Int64.Min) != 11 || rem(-11, Int64.Min) != -11 || rem(Int64.Min, -1) != 0) { return 10 }
+                    if (neg(Int64.Min) != Int64.Max) { return 11 }
+                    if (div64(-23, 5) != -4 || mod64(-23, 5) != -3) { return 12 }
+                    if (div64(23, 0) != -1 || mod64(23, 0) != -1) { return 13 }
+                    if (div64(Int64.Min, -1) != -1 || mod64(Int64.Min, -1) != -1) { return 14 }
+                    if (udiv64(UInt64.Max, 2) != UInt64.Max / 2 || umod64(UInt64.Max, 2) != 1) { return 15 }
+                    if (udiv64(23, 0) != UInt64.Max || umod64(23, 0) != UInt64.Max) { return 16 }
+                    if (div8(-23, 5) != -4 || mod8(-23, 5) != -3) { return 17 }
+                    if (div8(23, 0) != -1 || mod8(23, 0) != -1) { return 18 }
+                    if (div8(Int8.Min, -1) != -1 || mod8(Int8.Min, -1) != -1) { return 19 }
+                    if (udiv8(255, 2) != 127 || umod8(255, 2) != 1) { return 20 }
+                    if (udiv8(23, 0) != UInt8.Max || umod8(23, 0) != UInt8.Max) { return 21 }
                     println("ok")
                     return 0
                 }
@@ -72,6 +101,12 @@ class IntegerLoweringTest {
             @Expect(!ir.contains("call void @_CNaiXi8tryParseHRNat6StringE("))
             @Expect(!ir.contains("call void @_CNaiXh8tryParseHRNat6StringE("))
             @Expect(ir.contains("call void @_CNaiXl8tryParseHRNat6StringE("))
+            for (name in ["div64", "mod64", "udiv64", "umod64", "div8", "mod8", "udiv8", "umod8"]) {
+                let width = if (name.endsWith("8")) { "8" } else { "64" }
+                let body = ir.split("define i${width} @_CN7default${name.size}${name}H")[1].split("\n}")[0]
+                @Expect(body.contains("alloca %\"enum.std.core:Option<"))
+                @Expect(!body.contains("call void @llvm.memcpy"))
+            }
             let (rc, out, err) = executeWithOutput(binary, Array<String>())
             if (rc != 0) { throw Exception("integer fixture exit ${rc}: " + String.fromUtf8(err)) }
             @Expect(String.fromUtf8(out), "ok\n")
