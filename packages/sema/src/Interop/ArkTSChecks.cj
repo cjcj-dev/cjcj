@@ -1,8 +1,9 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 // Licensed under Apache-2.0 with Runtime Library Exception.
 
-package cjcj::sema.NativeFFI.ArkTS
+package cjcj::sema.Interop
 
+import std.collection.{ArrayList, HashSet}
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as Anno
 import cjcj::basic.{DiagnosticEngine, DiagKindRefactor}
@@ -86,6 +87,44 @@ public func RejectArkTSDeclExtend(ed: ExtendDecl, diag: DiagnosticEngine): Unit 
     if (!ed.TestAttr(Attribute.IS_BROKEN) && let Some(t) <- ed.extendedType && let Some(d) <- Ty.GetDeclOfTy(t.GetTy()) &&
         !d.TestAttr(Attribute.IS_BROKEN) && (d.HasAnno(Anno.ARKTS) || d.TestAttr(Attribute.ARKTS))) {
         DiagnoseRefactor(diag, DiagKindRefactor.sema_arkts_decl_cannot_be_extended, ed, d.identifier.Val()).Emit()
+        ed.EnableAttr(Attribute.IS_BROKEN)
+    }
+}
+
+public func ArkTSParent(t: Type): Option<Decl> {
+    var target = Ty.GetDeclPtrOfTy(t.GetTy())
+    let seen = HashSet<Decl>()
+    while (let Some(d) <- target) {
+        if (!seen.add(d)) { return None }
+        if (let Some(alias) <- (d as TypeAliasDecl)) { target = Ty.GetDeclPtrOfTy(alias.typeNode?.GetTy() ?? None) }
+        else { return d }
+    }
+    return None
+}
+
+public func ArkTSForeignAncestor(decl: InheritableDecl): Option<Decl> {
+    let pending = ArrayList<InheritableDecl>([decl])
+    let seen = HashSet<Decl>()
+    while (!pending.isEmpty()) {
+        let current = pending.remove(at: pending.size - 1)
+        if (!seen.add(current)) { continue }
+        for (t in current.inheritedTypes) {
+            if (let Some(p) <- ArkTSParent(t)) {
+                if (IsArkTSPreparedInterface(p)) { return p }
+                if (let Some(parent) <- (p as InheritableDecl)) { pending.add(parent) }
+            }
+        }
+    }
+    return None
+}
+
+public func RejectArkTSForeignInterfaceExtend(ed: ExtendDecl, diag: DiagnosticEngine): Unit {
+    if (!ed.TestAttr(Attribute.IS_BROKEN) && let Some(ancestor) <- ArkTSForeignAncestor(ed)) {
+        let ty = ed.extendedType?.GetTy() ?? None
+        let target = Ty.GetDeclPtrOfTy(ty)
+        if (target?.TestAttr(Attribute.IS_BROKEN) ?? false) { return }
+        let name = target?.identifier.Val() ?? if (Ty.IsTyCorrect(ty)) { Ty.ToString(ty) } else { "<extend>" }
+        DiagnoseRefactor(diag, DiagKindRefactor.sema_arkts_foreign_interface_impl_invalid, ed, name, ancestor.identifier.Val()).Emit()
         ed.EnableAttr(Attribute.IS_BROKEN)
     }
 }

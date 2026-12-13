@@ -3,7 +3,7 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import std.sort.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.ArkTS.arktsSupportRefs
+import cjcj::sema.Interop.arktsSupportRefs
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor

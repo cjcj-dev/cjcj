@@ -19,7 +19,6 @@ public let ARKTS_INTEROP_PACKAGE = "ark_interop"
 public let ARKTS_CONTEXT_ABI_PACKAGE = "cj_arkts_context_v1"
 public let ARKTS_INTEROP_FULL_PACKAGE = "ohos.ark_interop"
 public let ARKTS_CONTEXT_ABI_FULL_PACKAGE = ARKTS_CONTEXT_ABI_PACKAGE
-public let ARKTS_PRESET_PACKAGE = "std.interop.arkts"
 public let ARKTS_CONVERSION_EXCEPTION = "ExternConversionException"
 public let ARKTS_RUNTIME_EXCEPTION = "ForeignRuntimeException"
 public let ARKTS_CORE_PACKAGE = "std.core"

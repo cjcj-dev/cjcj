@@ -1409,10 +1409,3 @@ public func ArkTSRestPosition(params: ArrayList<FuncParam>, scanned: Int64): Int
     }
     return rest
 }
-
-public func ArkTSForeignClassLikeMember(member: Decl): Bool {
-    if (let Some(d) <- member.outerDecl && d.IsClassLikeDecl() && d.HasAnno(ArkTSAnnotation.ARKTS)) {
-        return IsExternalForeign(d) || IsArkTSClassWrapper(d)
-    }
-    return false
-}

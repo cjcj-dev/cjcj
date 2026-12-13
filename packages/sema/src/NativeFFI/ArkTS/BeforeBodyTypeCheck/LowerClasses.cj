@@ -6,46 +6,10 @@ package cjcj::sema.NativeFFI.ArkTS.BeforeBodyTypeCheck
 import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as Anno
-import cjcj::basic.{DiagnosticEngine, DiagKindRefactor}
+import cjcj::basic.DiagKindRefactor
 import cjcj::sema.NativeFFI.ArkTS.Utils.*
-
-private func Parent(t: Type): Option<Decl> {
-    var target = Ty.GetDeclPtrOfTy(t.GetTy())
-    let seen = HashSet<Decl>()
-    while (let Some(d) <- target) {
-        if (!seen.add(d)) { return None }
-        if (let Some(alias) <- (d as TypeAliasDecl)) { target = Ty.GetDeclPtrOfTy(alias.typeNode?.GetTy() ?? None) }
-        else { return d }
-    }
-    return None
-}
-
-private func ForeignAncestor(decl: InheritableDecl): Option<Decl> {
-    let pending = ArrayList<InheritableDecl>([decl])
-    let seen = HashSet<Decl>()
-    while (!pending.isEmpty()) {
-        let current = pending.remove(at: pending.size - 1)
-        if (!seen.add(current)) { continue }
-        for (t in current.inheritedTypes) {
-            if (let Some(p) <- Parent(t)) {
-                if (IsArkTSPreparedInterface(p)) { return p }
-                if (let Some(parent) <- (p as InheritableDecl)) { pending.add(parent) }
-            }
-        }
-    }
-    return None
-}
-
-public func RejectArkTSForeignInterfaceExtend(ed: ExtendDecl, diag: DiagnosticEngine): Unit {
-    if (!ed.TestAttr(Attribute.IS_BROKEN) && let Some(ancestor) <- ForeignAncestor(ed)) {
-        let ty = ed.extendedType?.GetTy() ?? None
-        let target = Ty.GetDeclPtrOfTy(ty)
-        if (target?.TestAttr(Attribute.IS_BROKEN) ?? false) { return }
-        let name = target?.identifier.Val() ?? if (Ty.IsTyCorrect(ty)) { Ty.ToString(ty) } else { "<extend>" }
-        DiagnoseRefactor(diag, DiagKindRefactor.sema_arkts_foreign_interface_impl_invalid, ed, name, ancestor.identifier.Val()).Emit()
-        ed.EnableAttr(Attribute.IS_BROKEN)
-    }
-}
+import cjcj::sema.Interop.{ArkTSParent, ArkTSForeignAncestor}
+public import cjcj::sema.Interop.RejectArkTSForeignInterfaceExtend
 
 private func Refuse(lower: ArkTSLoweringContext, owner: ClassLikeDecl, at: Decl, reason: String): Unit {
     let kind = if (owner is InterfaceDecl) { DiagKindRefactor.sema_arkts_foreign_interface_invalid }
@@ -67,7 +31,7 @@ private func CheckParents(lower: ArkTSLoweringContext, owner: ClassLikeDecl): Bo
     var parentWrapper = false
     for (t in owner.inheritedTypes) {
         if (owner is ClassDecl && t.TestAttr(Attribute.COMPILER_ADD)) { continue }
-        let parent = Parent(t)
+        let parent = ArkTSParent(t)
         if (owner is InterfaceDecl) {
             if (let Some(p) <- parent && IsArkTSPreparedInterface(p)) {
                 if (p.TestAttr(Attribute.IS_BROKEN)) { owner.EnableAttr(Attribute.IS_BROKEN); return false }
@@ -246,7 +210,7 @@ private func Propagate(lower: ArkTSLoweringContext, interfaces: ArrayList<ClassL
         for (d in interfaces) {
             if (let Some(id) <- (d as InterfaceDecl) && !id.TestAttr(Attribute.IS_BROKEN)) {
                 for (t in id.inheritedTypes) {
-                    if (let Some(p) <- Parent(t) && p.TestAttr(Attribute.IS_BROKEN) && p is InterfaceDecl &&
+                    if (let Some(p) <- ArkTSParent(t) && p.TestAttr(Attribute.IS_BROKEN) && p is InterfaceDecl &&
                         (IsArkTSPreparedInterface(p) || p.TestAttr(Attribute.FOREIGN))) {
                         id.EnableAttr(Attribute.IS_BROKEN)
                         MarkImpl(lower, id)
@@ -274,7 +238,7 @@ public func LowerArkTSClasses(lower: ArkTSLoweringContext, desugarDefaults: (Fun
             if (let Some(c) <- (d as ClassLikeDecl) && IsArkTSClassWrapper(c)) { classes.add(c) }
             else if (let Some(id) <- (d as InterfaceDecl) && IsArkTSPreparedInterface(id)) { interfaces.add(id) }
             else if (!IsArkTSInterfaceImpl(d) && !(d is InterfaceDecl) && !(d is ExtendDecl) &&
-                let Some(inheritable) <- (d as InheritableDecl) && let Some(p) <- ForeignAncestor(inheritable)) {
+                let Some(inheritable) <- (d as InheritableDecl) && let Some(p) <- ArkTSForeignAncestor(inheritable)) {
                 DiagnoseRefactor(lower.diag, DiagKindRefactor.sema_arkts_foreign_interface_impl_invalid, d,
                     d.identifier.Val(), p.identifier.Val()).Emit()
                 d.EnableAttr(Attribute.IS_BROKEN)

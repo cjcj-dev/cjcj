@@ -3,11 +3,7 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import std.sync.AtomicInt64
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.ArkTS.PrepareTypeCheck as PrepareArkTSInteropTypeCheck
-import cjcj::sema.NativeFFI.ArkTS.{SetExperimentalEnabled, SetTargetSupported, ArkTSTargetSupported, ResetState,
-    DiagnoseCapabilityGate, ExperimentalEnabled, CapabilityEnabled, PassEnabled, PrepareVariablesAndEnums,
-    LowerArkTSClasses, LowerArkTSForeignFunctions, LowerArkTSVariables, arktsSupportRefs, ValidateArkTSHasThisTypes,
-    CheckArkTSExportedVariables, IsArkTSWrapperDesugarReturn, ArkTSLoweringContext, CreateArkTSLoweringContext}
+import cjcj::sema.Interop.{arktsSupportRefs, IsArkTSWrapperDesugarReturn}
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DEFAULT_POSITION as BasicDefaultPosition
@@ -210,15 +206,6 @@ extend TypeChecker {
         return CheckDeclAttributesForPackage(pkg, impl.diag.getOrThrow(), opts: GlobalOptions())
     }
 
-    private func ArkTSLowering(ctx: ASTContext): ArkTSLoweringContext {
-        let diagnostics = impl.diag.getOrThrow()
-        let collector = Collector(scopeManager: impl.scopeManager,
-            enableMacroInLsp: impl.ci?.globalOptions.enableMacroInLSP ?? false)
-        return CreateArkTSLoweringContext(ctx, diagnostics, diagnostics.GetSourceManager(), impl.importManager.getOrThrow(),
-            { written => impl.SetTypeTy(ctx, written) },
-            { node => collector.BuildSymbolTable(ctx, node, impl.diag, buildTrie: impl.ci?.buildTrie ?? false) })
-    }
-
     internal func PreTypeCheck(pkgs: ArrayList<Package>): ArrayList<ASTContext> {
         contexts.clear()
         if (let Some(instance) <- impl.ci) {
@@ -231,15 +218,9 @@ extend TypeChecker {
                 instance.pkgCtxMap[pkg] = ctx
             }
         }
-        let options = impl.ci?.globalOptions ?? OptionGlobalOptions()
-        SetExperimentalEnabled(options.experimentalMode)
-        SetTargetSupported(ArkTSTargetSupported(options))
-        ResetState()
+        BeginInteropTypeCheck(impl.ci?.globalOptions ?? OptionGlobalOptions())
         for (ctx in contexts) {
             if (let Some(pkg) <- contextPackage(ctx)) {
-                if (!CapabilityEnabled()) {
-                    DiagnoseCapabilityGate(pkg, impl.diag.getOrThrow(), !ExperimentalEnabled())
-                }
                 PrepareTypeCheck(ctx, pkg)
             }
         }
@@ -306,7 +287,7 @@ extend TypeChecker {
     }
 
     private func PrepareTypeCheck(ctx: ASTContext, pkg: Package): Unit {
-        PrepareVariablesAndEnums(pkg, impl.diag.getOrThrow())
+        PrepareInteropDeclarations(pkg, impl.diag.getOrThrow())
         ctx.Reset()
         ctx.curPackage = pkg
         ctx.fullPackageName = pkg.fullPackageName
@@ -316,10 +297,7 @@ extend TypeChecker {
         try (recorder = ProfileRecorder("PrepareTypeCheck", "InteropPrepare")) {
             PrepareJavaInteropTypeCheck(pkg, impl.importManager.getOrThrow(), impl.typeManager)
             PrepareObjCInteropTypeCheck(pkg, impl.importManager.getOrThrow(), impl.typeManager)
-            if (PassEnabled(pkg)) {
-                let diag = impl.diag.getOrThrow()
-                PrepareArkTSInteropTypeCheck(pkg, diag, diag.GetSourceManager(), imports: impl.importManager)
-            }
+            PrepareInteropTypes(impl, pkg)
         }
         SeedImportedPackageDecls(ctx)
         AddDefaultFunction(pkg)
@@ -452,19 +430,7 @@ extend TypeChecker {
         for (ctx in activeContexts) {
             impl.ResolveDecls(ctx)
         }
-        if (CapabilityEnabled()) {
-            for (ctx in activeContexts) { impl.ResolveTypeAlias(ctx) }
-            for (ctx in activeContexts) {
-                if (let Some(pkg) <- contextPackage(ctx) && PassEnabled(pkg)) {
-                    let lower = ArkTSLowering(ctx)
-                    LowerArkTSClasses(lower, { fd => GetSingleParamFunc(fd) },
-                        { ty => FFICreateOptionNoneRef(impl.importManager.getOrThrow(), impl.typeManager, ty) },
-                        { params, result => impl.typeManager.GetFunctionTy(params, result) })
-                    LowerArkTSForeignFunctions(lower)
-                    LowerArkTSVariables(lower)
-                }
-            }
-        }
+        let aliasesResolved = LowerInteropDeclarations(impl, activeContexts, { fd => GetSingleParamFunc(fd) })
         for (ctx in activeContexts) {
             if (let Some(pkg) <- contextPackage(ctx)) {
                 if (let Some(diagValue) <- impl.diag) {
@@ -474,7 +440,7 @@ extend TypeChecker {
                 }
                 let _ = PreCheckPackage(ctx, pkg, typeManager: impl.typeManager,
                     importManager: impl.importManager, diag: impl.diag, backendType: GlobalOptions().backend,
-                    aliasesResolved: CapabilityEnabled())
+                    aliasesResolved: aliasesResolved)
                 let _ = CheckDeclAttributesForPackage(pkg, impl.diag.getOrThrow(), opts: GlobalOptions())
                 CheckReturnAndJump(ctx)
                 impl.PreCheckInvalidInherit(ctx, pkg)
@@ -610,10 +576,7 @@ extend TypeChecker {
                 // Check legality of usage after sema type completed.
                 // Mirrors C++ TypeChecker.cpp:2053 (CheckLegalityOfUsage).
                 CheckLegalityOfUsage(ctx, pkg)
-                if (PassEnabled(pkg)) {
-                    ValidateArkTSHasThisTypes(pkg, impl.diag.getOrThrow(), manager)
-                    CheckArkTSExportedVariables(ArkTSLowering(ctx))
-                }
+                CheckInteropExports(impl, ctx, pkg)
                 mpImpl.CheckReturnAndVariableTypes(pkg)
                 mpImpl.ValidateMatchedAnnotationsAndModifiers(pkg)
                 // C++ TypeChecker.cpp:2060-2062 desugars property access in sema before const checking.

@@ -30,7 +30,6 @@ private class EnumMapping {
 
 private let enumTables = HashMap<Decl, ArrayList<EnumMapping>>()
 private let attaching = HashSet<Decl>()
-public let arktsSupportRefs = HashMap<Node, Decl>()
 
 public func ResetState(): Unit {
     enumTables.clear()

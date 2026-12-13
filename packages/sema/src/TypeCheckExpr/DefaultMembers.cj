@@ -3,7 +3,7 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import std.sync.AtomicInt64
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.ArkTS.{ArkTSForeignClassLikeMember, IsArkTSPreparedInterface}
+import cjcj::sema.Interop.{ArkTSForeignClassLikeMember, IsArkTSPreparedInterface}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind

@@ -3,7 +3,7 @@ package cjcj::sema
 import std.collection.*
 import std.sort.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.ArkTS.IsArkTSDecl
+import cjcj::sema.Interop.IsArkTSDecl
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor

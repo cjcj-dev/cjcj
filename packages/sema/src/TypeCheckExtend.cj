@@ -3,7 +3,7 @@ package cjcj::sema
 import std.collection.*
 import std.sort.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.ArkTS.{RejectArkTSDeclExtend, RejectArkTSForeignInterfaceExtend}
+import cjcj::sema.Interop.{RejectArkTSDeclExtend, RejectArkTSForeignInterfaceExtend}
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange

@@ -2,7 +2,7 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.ArkTS.CheckArkTSWriteOnlyUsage
+import cjcj::sema.Interop.CheckArkTSWriteOnlyUsage
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind

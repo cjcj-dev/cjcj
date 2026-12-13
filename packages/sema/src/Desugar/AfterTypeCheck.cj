@@ -2,7 +2,7 @@ package cjcj::sema.Desugar
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.ArkTS.{CapabilityEnabled, CheckArkTSWriteOnlyCompoundTarget}
+import cjcj::sema.Interop.{CapabilityEnabled, CheckArkTSWriteOnlyCompoundTarget}
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::mangle.BaseMangler
 import cjcj::option.GlobalOptions

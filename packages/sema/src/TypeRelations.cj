@@ -2,7 +2,7 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::sema.NativeFFI.ArkTS.ARKTS_PRESET_PACKAGE
+import cjcj::sema.Interop.ARKTS_PRESET_PACKAGE
 
 internal func IsArkTSRootInterface(root: Ty): Bool {
     if (let Some(iface) <- (root as InterfaceTy) && let Some(decl) <- iface.declPtr) {
