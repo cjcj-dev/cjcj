@@ -2,7 +2,7 @@ package cjcj::driver
 
 import cjcj::basic.DiagKindRefactor
 import cjcj::frontend.{CodeGenBackend, CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine,
-    GlobalOptions as FrontendGlobalOptions, RegisterCodeGenBackend}
+    GlobalOptions as FrontendGlobalOptions, WithCodeGenBackend}
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::frontend_tool.DefaultCompilerInstance
 import cjcj::option.{CandidateEmitCHIRPhase, InProcessBackendConfig, MaybeUInt64, Vendor}
@@ -45,6 +45,11 @@ private class DriverTestBackend <: CodeGenBackend {
 class InProcessSingleSourceTest {
     @TestCase
     func smallSingleSourceUsesInProcessBackendAtLowOptimization(): Unit {
+        let backend = DriverTestBackend(1)
+        WithCodeGenBackend<Unit>(Some(backend), { => CheckSingleSource(backend) })
+    }
+
+    private func CheckSingleSource(backend: DriverTestBackend): Unit {
         let key = "CJCJ_INPROCESS_BACKEND"
         let previous = getVariable(key)
         let root = Directory.createTemp(".").toString()
@@ -62,8 +67,7 @@ class InProcessSingleSourceTest {
                         let driver = Driver(command, diag, executableName: sdk + "/bin/cjc")
                         driver.EnvironmentSetup(StringifyEnvironment())
                         @Assert(driver.ParseArgs())
-                        let backend = DriverTestBackend(1)
-                        RegisterCodeGenBackend(backend)
+                        backend.attempts.clear()
                         let opts = DriverFrontendOptions(driver)
                         let invocation = CompilerInvocation()
                         invocation.globalOptions = opts
@@ -90,17 +94,18 @@ class InProcessSingleSourceTest {
 class InProcessGateTest {
     @TestCase
     func bitcodeInputPreservesOpenParseAndPackageErrors(): Unit {
-        RegisterCodeGenBackend(DriverTestBackend(0))
-        let (_, _, openError, message) = ReadBitcodeInputInfo("missing.bc")
-        @Expect(openError == DiagKindRefactor.bc_file_open_failed)
-        @Expect(message, "missing file")
-        @Expect(ReadBitcodeInputInfo("corrupt.bc")[2] == DiagKindRefactor.bc_parse_failed)
-        for (name in ["plain", "-empty", "1-", "4294967296-overflow"]) {
-            @Expect(ReadBitcodeInputInfo(name)[2] == DiagKindRefactor.bc_invalid_package_name)
-        }
-        let (ok, pkg, _, _) = ReadBitcodeInputInfo("10-example.lib")
-        @Expect(ok)
-        @Expect(pkg, "example.lib")
+        WithCodeGenBackend<Unit>(Some(DriverTestBackend(0)), { =>
+            let (_, _, openError, message) = ReadBitcodeInputInfo("missing.bc")
+            @Expect(openError == DiagKindRefactor.bc_file_open_failed)
+            @Expect(message, "missing file")
+            @Expect(ReadBitcodeInputInfo("corrupt.bc")[2] == DiagKindRefactor.bc_parse_failed)
+            for (name in ["plain", "-empty", "1-", "4294967296-overflow"]) {
+                @Expect(ReadBitcodeInputInfo(name)[2] == DiagKindRefactor.bc_invalid_package_name)
+            }
+            let (ok, pkg, _, _) = ReadBitcodeInputInfo("10-example.lib")
+            @Expect(ok)
+            @Expect(pkg, "example.lib")
+        })
     }
 
     private func singleSourceOptions(): DriverOptions {
@@ -113,6 +118,11 @@ class InProcessGateTest {
 
     @TestCase
     func preparationFailureAbortsFinalizedBitcodeStream(): Unit {
+        let backend = DriverTestBackend(2)
+        WithCodeGenBackend<Unit>(Some(backend), { => CheckPreparationFailure(backend) })
+    }
+
+    private func CheckPreparationFailure(backend: DriverTestBackend): Unit {
         let key = "CJCJ_INPROCESS_BACKEND"
         let previous = getVariable(key)
         let root = Directory.createTemp(".").toString()
@@ -135,8 +145,6 @@ class InProcessGateTest {
             driverOpts.optimizationLevel = OptimizationLevel.O2
             driverOpts.jobs = MaybeUInt64(2u64)
             driverOpts.aggressiveParallelCompile = MaybeUInt64(2u64)
-            let backend = DriverTestBackend(2)
-            RegisterCodeGenBackend(backend)
             let opts = DriverFrontendOptions(driver)
             opts.streamFinalizedModules = true
             let published = ArrayList<TempFileInfo>()

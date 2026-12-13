@@ -1,6 +1,6 @@
 package cjc
 
-import cjcj::frontend.{GetCodeGenBackend, RegisterCodeGenBackend}
+import cjcj::frontend.{GetCodeGenBackend, WithCodeGenBackend}
 import cjcj::frontend_tool.ExecuteFrontendWithResult
 import cjcj::option.TempFileManager
 import std.collection.HashMap
@@ -13,6 +13,10 @@ import std.unittest.testmacro.*
 class FrontendToolTest {
     @TestCase
     func standaloneO2InitializesCangjiePipeline(): Unit {
+        WithCodeGenBackend<Unit>(Some(LLVMCodeGenBackend()), { => CheckStandalonePipeline() })
+    }
+
+    private func CheckStandalonePipeline(): Unit {
         let root = Directory.createTemp(".").toString()
         try {
             let sdk = getVariable("CANGJIE_HOME").getOrThrow()
@@ -22,7 +26,6 @@ class FrontendToolTest {
             let args = [exe, "-O2", input, "-o", root + "/main.bc"]
             let env = HashMap<String, String>()
             env["CANGJIE_HOME"] = sdk
-            RegisterCodeGenBackend(LLVMCodeGenBackend())
             @Assert(ExecuteFrontendWithResult(exe, args, env).exitCode, 0)
 
             // LLVM freezes argv on first use. Probe the wrong argv first so the

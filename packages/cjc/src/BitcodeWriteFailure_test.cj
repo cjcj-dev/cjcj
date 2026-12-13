@@ -2,7 +2,7 @@ package cjc
 
 import std.collection.*
 import std.fs.Directory as FSDirectory
-import std.fs.removeIfExists
+import std.fs.{File, removeIfExists}
 import cjcj::utils.{FileUtil, TaskQueue, TaskResult}
 import cjcj::option.TempFileInfo
 import std.unittest.*
@@ -77,6 +77,18 @@ public class BitcodeWriteFailureTest {
             let parsed = LLVMParseBitcodeFile(leftContext, path)
             @Assert(parsed.ok)
             parsed.module.close()
+        }
+    }
+
+    @TestCase
+    public func CorruptBitcodeOpensButFailsToParse(): Unit {
+        try (directory = BitcodeWriteTestDirectory()) {
+            let path = directory.root + "/corrupt.bc"
+            File.writeTo(path, "This is not LLVM bitcode.".toArray())
+            let (opened, message, source) = LLVMCodeGenBackend().ReadBitcodeModuleInfo(path)
+            @Expect(opened)
+            @Expect(message, "")
+            @Expect(source.isNone())
         }
     }
 

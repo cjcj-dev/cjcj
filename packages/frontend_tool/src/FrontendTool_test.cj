@@ -1,7 +1,7 @@
 package cjcj::frontend_tool
 
 import cjcj::frontend.{CodeGenBackend, CompilerInstance, CompilerInvocation, DiagnosticEngine, GlobalOptions,
-    RegisterCodeGenBackend}
+    WithCodeGenBackend}
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{ArchType, OptimizationLevel, ShouldOptimizeFrontendLoops}
 import std.unittest.*
@@ -32,19 +32,23 @@ class FrontendToolTest {
         let invocation = CompilerInvocation()
         let cache = CachedMangleMap()
         try (diag = DiagnosticEngine(), instance = DefaultCompilerInstance(invocation, diag)) {
-            invocation.globalOptions.disableCodeGen = true
-            @Expect(instance.CodegenOnePackage(false))
-            invocation.globalOptions.disableCodeGen = false
-            let message = try {
-                let _ = instance.CodegenOnePackage(false)
-                ""
-            } catch (e: IllegalStateException) {
-                e.message
-            }
-            @Expect(message, "no CodeGenBackend registered")
             let backend = RecordingBackend()
-            RegisterCodeGenBackend(backend)
-            @Expect(!instance.CodegenOnePackage(true, cachedMangleMap: cache, multiPackage: true))
+            WithCodeGenBackend<Unit>(Some(backend), { =>
+                let message = try {
+                    WithCodeGenBackend<Bool>(None, { =>
+                        invocation.globalOptions.disableCodeGen = true
+                        @Expect(instance.CodegenOnePackage(false))
+                        invocation.globalOptions.disableCodeGen = false
+                        instance.CodegenOnePackage(false)
+                    })
+                    ""
+                } catch (e: IllegalStateException) {
+                    e.message
+                }
+                @Expect(message, "no CodeGenBackend registered")
+                // The throwing inner scope must restore the recording backend.
+                @Expect(!instance.CodegenOnePackage(true, cachedMangleMap: cache, multiPackage: true))
+            })
             let (core, incremental, forwarded, multiPackage) = backend.emission.getOrThrow()
             @Expect(refEq(core, instance.core))
             @Expect(incremental)

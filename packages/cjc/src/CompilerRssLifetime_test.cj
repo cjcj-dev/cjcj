@@ -1,7 +1,7 @@
 package cjc
 
 import cjcj::frontend.{CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine, GetCodeGenBackend,
-    RegisterCodeGenBackend}
+    WithCodeGenBackend}
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{MaybeUInt64, OptimizationLevel, OutputMode, TempFileManager}
 import cjcj::utils.FileUtil
@@ -17,6 +17,10 @@ import std.unittest.testmacro.*
 class CompilerRssLifetimeTest {
     @TestCase
     func freeChirDataIsIdempotentAndReleasesChirBeforeBitcodeSave(): Unit {
+        WithCodeGenBackend<Unit>(Some(LLVMCodeGenBackend()), { => CheckChirLifetime() })
+    }
+
+    private func CheckChirLifetime(): Unit {
         let root = FSDirectory.createTemp(".").toString()
         try {
             let input = root + "/input.cj"
@@ -48,7 +52,6 @@ class CompilerRssLifetimeTest {
                 callbacks.add(instance.chirData.isNone())
                 FileUtil.FileExist(file.filePath)
             })
-            RegisterCodeGenBackend(LLVMCodeGenBackend())
             @Assert(GetCodeGenBackend().EmitPackageBitcode(instance, false, CachedMangleMap(), false))
             @Assert(callbacks.size, 2)
             @Expect(callbacks.toArray(), [true, true])
@@ -56,6 +59,7 @@ class CompilerRssLifetimeTest {
             instance.FreeCHIRData()
             @Expect(instance.chirData.isNone())
         } finally {
+            TempFileManager.Instance().DeleteTempFiles()
             let _ = removeIfExists(root, recursive: true)
         }
     }

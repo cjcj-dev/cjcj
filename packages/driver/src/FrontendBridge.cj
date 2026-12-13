@@ -55,11 +55,11 @@ func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
     return cfg
 }
 
-class DriverFrontendOptions <: GlobalOptions {
+public open class DriverFrontendOptions <: GlobalOptions {
     private let opts: DriverOptions
     private let initBackend: (Array<String>) -> (Bool, String)
 
-    init(driver: Driver, initBackend!: (Array<String>) -> (Bool, String) =
+    public init(driver: Driver, initBackend!: (Array<String>) -> (Bool, String) =
         { args => GetCodeGenBackend().InitInProcessLLVMBackend(args) }) {
         super(driver.driverOptions)
         opts = driver.driverOptions
@@ -70,7 +70,7 @@ class DriverFrontendOptions <: GlobalOptions {
         })
     }
 
-    public func PrepareFinalizedBitcode(total: Int64): Unit {
+    public open func PrepareFinalizedBitcode(total: Int64): Unit {
         if (inProcessBackendConfig.isSome() || FinalizedStreamFailed() || !ShouldUseInProcessBackend(opts, total)) {
             return
         }
