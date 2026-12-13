@@ -1006,7 +1006,8 @@ public class ArenaAST2CHIR {
             registry.LinkDefaultParameters()
         }
         PreserveCommonInput(arena)
-        arena.srcCodeImportedFuncs.add(all: GetSrcCodeImportedFuncs())
+        let imported = HashSet<FuncId>(arena.srcCodeImportedFuncs)
+        for (fn in GetSrcCodeImportedFuncs() where imported.add(fn)) { arena.srcCodeImportedFuncs.add(fn) }
         arena.initFuncsForConstVar.add(all: GetInitFuncsForConstVar())
         let bodies = ArrayList<(AstDecl, FuncId, Option<TypeSubst>)>()
         let scheduled = HashSet<FuncId>()
@@ -1060,14 +1061,7 @@ public class ArenaAST2CHIR {
                 }
                 // Body parameters now have their final value IDs. Resolve the
                 // host again after all helpers and root groups are present.
-                for (i in 0..row.defaultHelpers.len) {
-                    let helper = types.DeclarationIdAt(row.defaultHelpers, i)
-                    if (helper == ARENA_INVALID_ID) { continue }
-                    var extra = arena.wireMetadata.funcs.get(helper) ?? WireDeclExtra()
-                    extra.hostFunc = id
-                    extra.hostParam = ParameterValue(arena, id, i)
-                    arena.wireMetadata.funcs[helper] = extra
-                }
+                RefreshDefaultHosts(arena, id, row.defaultHelpers)
             }
         }
         if (opts.enableTimer) {
@@ -1762,14 +1756,32 @@ public class ArenaAST2CHIR {
         }
         let keep = HashSet<DefId>(ProcessExtendsByCommonDecl(local, commonDecls))
         keep.add(all: ProcessExtends(imported))
+        let removed = HashSet<DefId>()
         arena.definitions.removeIf({ id =>
             var row = types.ReadDefinition(id)
             if (row.extendedType == ARENA_INVALID_ID || keep.contains(id)) { return false }
+            removed.add(id)
             row.extendedType = ARENA_INVALID_ID
             row.name = ARENA_INVALID_ID
             types.SetDefinition(id, row)
             true
         })
+        if (removed.isEmpty()) { return }
+        // CR01 omits tombstoned definitions but retains their live declarations.
+        for (id in 0..types.FunctionCount()) {
+            var fn = types.ReadFunction(id)
+            if (removed.contains(fn.owner)) {
+                fn.owner = ARENA_INVALID_ID
+                types.SetFunction(id, fn)
+            }
+        }
+        for (id in 0..types.GlobalCount()) {
+            var global = types.ReadGlobal(id)
+            if (removed.contains(global.owner)) {
+                global.owner = ARENA_INVALID_ID
+                types.SetGlobal(id, global)
+            }
+        }
     }
 
     private func ProcessCommonAndSpecificExtends(): Unit {
@@ -1942,14 +1954,20 @@ public class ArenaAST2CHIR {
         return genericFuncMap
     }
 
-    private func SetExtendInfo(): Unit {
+    func SetExtendInfo(): Unit {
         for (id in arena.definitions) {
             var row = types.ReadDefinition(id)
             if (row.extendedType != ARENA_INVALID_ID) { continue }
+            let extensions = types.ExtendsOf(id)
+            if (extensions.isEmpty() && row.extendInterfaces.len < 2) { continue }
+            // Imported specializations can carry interfaces absent from the extension index.
             let interfaces = ArrayList<ChirTypeId>()
-            for (ext in types.ExtendsOf(id)) {
-                interfaces.add(all: DeclarationIds(types, types.ReadDefinition(ext).parents))
+            let seen = HashSet<ChirTypeId>()
+            let merge = { span: ArenaSpan =>
+                for (ty in DeclarationIds(types, span) where seen.add(ty)) { interfaces.add(ty) }
             }
+            merge(row.extendInterfaces)
+            for (ext in extensions) { merge(types.ReadDefinition(ext).parents) }
             row.extendInterfaces = types.StoreDeclarationIds(interfaces.toArray())
             types.SetDefinition(id, row)
         }
@@ -2283,6 +2301,8 @@ public class ArenaAST2CHIR {
         arena.globals.add(all: common.globals)
         arena.definitions.add(all: common.definitions)
         arena.srcCodeImportedVars.add(all: common.srcCodeImportedVars)
+        let imported = HashSet<FuncId>()
+        for (fn in common.srcCodeImportedFuncs where imported.add(fn)) { arena.srcCodeImportedFuncs.add(fn) }
         for (id in common.definitions) {
             let name = types.ReadString(types.ReadDefinition(id).name)
             if (!deserializedDefs.contains(name)) { deserializedDefs[name] = id }
@@ -2343,6 +2363,12 @@ public class ArenaAST2CHIR {
         if (objectTy != ARENA_INVALID_ID) { return types.GetRefTy(objectTy) }
         let anyTy = types.GetAnyTy()
         if (anyTy != ARENA_INVALID_ID) { return types.GetRefTy(anyTy) }
+        // Standalone packages can provide their own exception root without
+        // registering it as the core Object used by type queries.
+        if (let Some(id) <- FindDefinition(arena, arena.name, "Object")) {
+            let ty = types.ReadDefinition(id).typeId
+            if (ty != ARENA_INVALID_ID && IsClass(types, ty)) { return types.GetRefTy(ty) }
+        }
         return None
     }
 

@@ -262,10 +262,10 @@ private func ArenaBindPattern(types: ChirTypeReader, pattern: ChirTypeId, actual
     if (pattern == ARENA_INVALID_ID || actual == ARENA_INVALID_ID) { return pattern == actual }
     if (ArenaOptKind(types, pattern, TypeKind.TYPE_GENERIC) || ArenaOptKind(types, pattern, TypeKind.TYPE_THIS)) {
         if (let Some(bound) <- bindings.get(pattern)) { return bound == actual }
-        if (pattern != actual) { bindings[pattern] = actual }
+        bindings[pattern] = actual
         return true
     }
-    if (pattern == actual) { return true }
+    // Identical compound types still contribute bindings for their nested parameters.
     let left = types.ReadType(pattern)
     let right = types.ReadType(actual)
     if (left.kind != right.kind || left.defId != right.defId || left.argLen != right.argLen ||

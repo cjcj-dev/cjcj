@@ -82,6 +82,19 @@ private class FoundationLookup {
 @Test
 class ArenaFoundationTest {
     @TestCase
+    func RepeatedBindersRespectIdentityInEqualSubtrees(): Unit {
+        let types = ChirTypeArena()
+        let t = types.InternGenericType("f.T", "T")
+        let pair = types.GetTupleTy([t, t])
+        let bindings = HashMap<ChirTypeId, ChirTypeId>()
+        @Expect(!ArenaOptBind(types, pair, types.GetTupleTy([t, types.GetInt64Ty()]), bindings))
+        bindings.clear()
+        @Expect(ArenaOptBind(types, pair, pair, bindings))
+        @Expect(bindings.get(t), Some(t))
+        @Expect(!ArenaOptBind(types, t, types.GetInt64Ty(), bindings))
+    }
+
+    @TestCase
     func WorkerTypesAndConstantsCommitInOrder(): Unit {
         let arena = ChirTypeArena()
         for (kind in [CustomDefKind.TYPE_CLASS, CustomDefKind.TYPE_STRUCT, CustomDefKind.TYPE_ENUM]) {

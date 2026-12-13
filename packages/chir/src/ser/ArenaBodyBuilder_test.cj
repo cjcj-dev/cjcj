@@ -55,6 +55,18 @@ private func ExpectProvisionalRejection(body: ChirFuncArena): Unit {
 @Test
 class ArenaBodyBuilderTest {
     @TestCase
+    func resumedInitializerContinuesAfterSparseLocalNames(): Unit {
+        let f = BodyBuilderFixture()
+        let ty = f.types.GetInt64Ty()
+        let existing = f.body.CreateValue(ARENA_LOCAL, ty)
+        f.body.SetValueMetadata(existing, ty, 0, 0, name: f.types.InternString("%42"))
+        let resumed = ArenaBodyBuilder(f.body, f.types, f.pool)
+        let local = resumed.CreateLocalVar(ty)
+        let (name, _) = f.body.ValueNames(local.id)
+        @Expect(f.pool.ReadString(name), "%43")
+    }
+
+    @TestCase
     func individualStorageDomainsFailVerificationBeforePatch(): Unit {
         for (site in 0..10) {
             let f = BodyBuilderFixture()

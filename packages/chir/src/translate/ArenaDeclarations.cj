@@ -51,21 +51,31 @@ func LinkDefaultHelper(arena: ChirArenaPackage, host: FuncId, index: UInt32, hel
     defaults[Int64(index)] = helper
     row.defaultHelpers = types.StoreDeclarationIds(defaults)
     types.SetFunction(host, row)
-    var extra = arena.wireMetadata.funcs.get(helper) ?? WireDeclExtra()
-    extra.hostFunc = host
-    extra.hostParam = ParameterValue(arena, host, index)
-    arena.wireMetadata.funcs[helper] = extra
+    // A new helper shifts every later parameter in a wire declaration.
+    RefreshDefaultHosts(arena, host, row.defaultHelpers)
+}
+
+func RefreshDefaultHosts(arena: ChirArenaPackage, host: FuncId, defaults: ArenaSpan): Unit {
+    for (i in 0..defaults.len) {
+        let helper = arena.typeArena.DeclarationIdAt(defaults, i)
+        if (helper == ARENA_INVALID_ID) { continue }
+        var extra = arena.wireMetadata.funcs.get(helper) ?? WireDeclExtra()
+        extra.hostFunc = host
+        extra.hostParam = ParameterValue(arena, host, i)
+        arena.wireMetadata.funcs[helper] = extra
+    }
 }
 
 func ParameterValue(arena: ChirArenaPackage, host: FuncId, index: UInt32): ValId {
     if (let Some(body) <- arena.GetBody(host) && body.RootGroup() != ARENA_INVALID_ID) {
         let root = body.ReadGroup(body.RootGroup())
+        if (index >= root.paramLen) { return ARENA_INVALID_ID }
         return body.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), index)
     }
     // Wire declarations allocate a helper value immediately after its parameter.
     let defaults = arena.typeArena.ReadFunction(host).defaultHelpers
     var slot = index
-    for (i in 0..index where arena.typeArena.DeclarationIdAt(defaults, i) != ARENA_INVALID_ID) {
+    for (i in 0..min(index, defaults.len) where arena.typeArena.DeclarationIdAt(defaults, i) != ARENA_INVALID_ID) {
         slot++
     }
     return (UInt32(ARENA_PARAMETER) << 29) | slot

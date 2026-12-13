@@ -1,6 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
+import std.convert.*
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 
 public struct IrVal {
@@ -78,6 +79,18 @@ public class ArenaBodyBuilder {
         this.types = types
         this.pool = pool
         this.names = names
+        // A resumed initializer can contain sparse ordinals after editing or deserialization.
+        for (i in 0..body.ValueCount()) {
+            let value = body.ValueIdAt(i)
+            let tag = ArenaValueTag(value)
+            if (tag != ARENA_LOCAL && tag != ARENA_PARAMETER) { continue }
+            let (name, _) = body.ValueNames(value)
+            if (name == ARENA_INVALID_ID) { continue }
+            let text = pool.ReadString(name)
+            if (text.startsWith("%") && let Some(index) <- UInt32.tryParse(text[1..])) {
+                nextLocal = max(nextLocal, Int64(index) + 1)
+            }
+        }
     }
 
     private func NumberedValue(id: ValId, ty: ChirTypeId, attrs: UInt64, loc: UInt64, index: Int64): Unit {

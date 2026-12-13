@@ -35,7 +35,7 @@ import cjcj::ast.WildcardPattern as AstWildcardPattern
 import cjcj::ast.IsImpl as AstIsImpl
 import cjcj::ast.IsMirror as AstIsMirror
 import cjcj::incremental_compilation.{IncreKind}
-import cjcj::utils.{CFFI_FUNC_SUFFIX, CJC_ABORT, CJC_ASSERT, STATIC_INIT_FUNC}
+import cjcj::utils.{CFFI_FUNC_SUFFIX, CJC_ABORT, CJC_ASSERT, CORE_PACKAGE_NAME, STATIC_INIT_FUNC}
 
 private let ARENA_USER_MAIN_MANGLED_NAME: String = "user.main"
 private let ARENA_MANGLE_FUNC_PARA_INIT_PREFIX: String = "PI"
@@ -195,7 +195,8 @@ struct DeclTranslator {
         if (decl.TestAttr(AstAttribute.IS_ANNOTATION) && existing.isNone()) {
             driver.classDeclWithAnnotation.add(((decl as AstClassDecl).getOrThrow(), def))
         }
-        if (decl.astKind == ASTKind.CLASS_DECL || decl.astKind == ASTKind.INTERFACE_DECL) {
+        if (packageName == CORE_PACKAGE_NAME &&
+            (decl.astKind == ASTKind.CLASS_DECL || decl.astKind == ASTKind.INTERFACE_DECL)) {
             if (decl.identifier.Val() == "Object") { types.SetObjectDef(def) }
             if (decl.identifier.Val() == "Any") { types.SetAnyDef(def) }
         }

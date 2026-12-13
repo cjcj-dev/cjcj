@@ -268,6 +268,10 @@ class NominalDeclTranslator {
                 hasVarArg: HasVarArg(types, sig), isCFunc: IsCFunc(types, sig)), types.ReadType(sig).modal)
             row.defined = true
             types.SetFunction(cachedFunc, row)
+            // A defined common initializer stores its receiver in the body being replaced.
+            let receiver = types.TypeArgument(row.signature, 0)
+            driver.SetParameters(cachedFunc, [WireParameter(receiver, types.InternString("%0"),
+                types.InternString("this"), 0)])
             driver.DiscardCommonBody(cachedFunc)
             driver.SetFunctionLocation(cachedFunc, DebugLocation())
             cachedFunc

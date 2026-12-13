@@ -651,8 +651,13 @@ class ColdDeclarationProjection {
                 let bodyHelper = body.ParameterDefault(value)
                 if (bodyHelper != ARENA_INVALID_ID) { helper = bodyHelper }
             } else if (let Some(params) <- declared && i < params.size) {
+                let stored = params[i]
+                if (stored.name != ARENA_INVALID_ID) { param.SetIdentifier(Name(stored.name)) }
+                if (stored.sourceName != ARENA_INVALID_ID) { param.SetSrcCodeIdentifier(Name(stored.sourceName)) }
+                param.SetAttrBits(AttributeInfoBits(stored.attrBits, hi: stored.attrHigh))
+                param.SetDebugLocation(types.DecodeFunctionLocation(stored.loc))
                 param.ClearAnnotations()
-                DeclarationAnnotations(param, params[i].annotations)
+                DeclarationAnnotations(param, stored.annotations)
             }
             let key = (UInt64(id) << 32) | UInt64(paramId)
             parameters[key] = param

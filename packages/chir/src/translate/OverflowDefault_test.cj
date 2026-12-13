@@ -191,14 +191,15 @@ class BackportInitializerTest {
         if (cached) {
             let signature = types.GetFuncTy([receiverType], types.GetBoolTy())
             let stale = driver.DeclareFunction(signature, "_CNvalue$varInit")
-            driver.SetParameters(stale, [WireParameter(receiverType, types.InternString("%0"),
-                types.InternString("this"), 0)])
+            // Deserialization captures declaration parameters only for bodiless functions.
+            arena.wireMetadata.declarationParams.remove(stale)
             driver.deserializedFuncs[GLOBAL_VALUE_PREFIX + "_CNvalue$varInit"] = stale
         }
         let translator = driver.CreateNominalTranslator()
         let result = translator.TranslateVarInit(field).getOrThrow()
         @Expect(ReturnTypeOf(types, types.ReadFunction(result).signature), types.GetInt64Ty())
         let (bodyTranslator, emit, _) = TestInitializerTranslator(arena, driver.chirType, driver.globalCache, result)
+        @Expect(bodyTranslator.RootParam(0).ty, receiverType)
         bodyTranslator.LowerMemberInitializer(field)
         bodyTranslator.FinishInitializer()
         emit.body.PatchProvisionalIds(emit.pool.CommitTo(types))

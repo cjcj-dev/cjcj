@@ -103,6 +103,9 @@ class CommonChirArenaTest {
             ArrayList<GenericType>([old]))
         sourceExtend.EnableAttr(Attribute.COMMON)
         sourceExtend.SetExtendedType(context.GetInt64Ty())
+        let oldMethod = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()), "oldMethod")
+        sourceExtend.AddMethod(oldMethod)
+        sourceExtend.AddStaticMemberVar(builder.CreateGlobalVar(context.GetRefTy(context.GetInt64Ty()), "oldGlobal"))
         let mergedExtend = builder.CreateExtend(INVALID_LOCATION, "specific_extend", cold.GetName(), false,
             ArrayList<GenericType>())
         mergedExtend.SetExtendedType(context.GetInt64Ty())
@@ -110,6 +113,7 @@ class CommonChirArenaTest {
         let sig = context.GetFuncTy(ArrayList<Type>([old]), context.GetUnitTy())
         let retained = builder.CreateFunction(sig, "retained", genericTypeParams: ArrayList<GenericType>([old]))
         mergedExtend.AddMethod(retained)
+        retained.EnableAttr(Attribute.IMPORTED)
         retained.SetFuncKind(FuncKind.LAMBDA)
         retained.SetOriginalLambdaInfo(FuncSigInfo(sig, funcName: "retained",
             genericTypeParams: ArrayList<GenericType>([old])))
@@ -144,11 +148,23 @@ class CommonChirArenaTest {
             let target = CHIRBuilder(CHIRContext())
             let lowerer = ArenaAST2CHIR(specific.sources, opts: opts)
             let result = lowerer.BuildArenaPackage(specific.ast)
+            // The unused common extend has been removed. Its surviving members must
+            // still have encodable owners in the live CR01 directory.
+            try (bytes = ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(result))) {
+                let back = ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
+                let backTypes = back.typeArena
+                let method = backTypes.ReadFunction(lowerer.deserializedFuncs["@oldMethod"])
+                let global = backTypes.ReadGlobal(lowerer.deserializedGlobals["@oldGlobal"])
+                @Expect(method.owner, ARENA_INVALID_ID)
+                @Expect(global.owner, ARENA_INVALID_ID)
+            }
             let declarations = ChirArenaDeserializer.ProjectPluginDeclarations(result, target)
             let types = result.typeArena
             let retainedShell = declarations.TryGetGlobalFunc("@retained").getOrThrow()
             let id = result.FindFunctionId(retainedShell).getOrThrow()
             @Expect(result.HasBody(id))
+            @Expect(result.srcCodeImportedFuncs.size, 1)
+            @Expect(result.srcCodeImportedFuncs[0], id)
             @Expect(!retainedShell.hasPendingBody)
             @Expect(declarations.GetExtends().size, 1)
             let secondBody = declarations.TryGetGlobalFunc("@second_only").flatMap({ fn =>
