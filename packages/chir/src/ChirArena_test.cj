@@ -349,6 +349,24 @@ class ChirArenaTest {
     }
 
     @TestCase
+    func RecapturingClearedParameterAnnotationsRemovesEmptyMetadata(): Unit {
+        let ctx = CHIRContext()
+        let builder = CHIRBuilder(ctx)
+        let pkg = builder.CreatePackage("recapture")
+        let signature = ctx.GetFuncTy(ArrayList<Type>([ctx.GetInt64Ty()]), ctx.GetUnitTy())
+        let fn = builder.CreateFunction(signature, "declared", packageName: pkg.GetName())
+        fn.EnableAttr(Attribute.IMPORTED)
+        let param = builder.CreateParameter(ctx.GetInt64Ty(), INVALID_LOCATION, fn)
+        param.GetAnnoInfo().Add("ParameterAnnotation")
+        let arena = BuildArenaPhase5BPackage(pkg)
+        @Assert(arena.wireMetadata.params.size, 1)
+
+        param.SetAnnoInfo(AnnoInfo())
+        CaptureArenaDeclarationMetadata(arena, pkg)
+        @Expect(arena.wireMetadata.params.isEmpty())
+    }
+
+    @TestCase
     func DeclarationRowsPreserveAbiAndVTableOrder(): Unit {
         let builder = CHIRBuilder(CHIRContext())
         let ctx = builder.context

@@ -403,7 +403,7 @@ private func ArenaCaptureFunctionAnnotations(pkg: ChirArenaPackage, functions: A
             let key = (UInt64(id) << 32) | UInt64(param)
             if (let Some(info) <- fn.GetParam(i).GetAnnoInfoIfPresent()) {
                 let extra = ArenaCaptureAnno(pkg, metadata.params.get(key) ?? WireDeclExtra(), info)
-                if (!extra.IsEmpty()) { metadata.params[key] = extra }
+                if (!extra.IsEmpty()) { metadata.params[key] = extra } else { metadata.params.remove(key) }
             }
             slot += ArenaDeclarationParamWidth(types, defaults, UInt32(i))
         }
