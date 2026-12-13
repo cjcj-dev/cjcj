@@ -43,6 +43,67 @@ class ArenaDeclarationMetaTest {
         }
     }
 
+    private func AddArenaFunc(types: ChirTypeArena, name: String, pkg: String, signature: ChirTypeId,
+        defined!: Bool = true): FuncId {
+        var row = FuncSlot()
+        row.name = types.InternString(name)
+        row.packageName = types.InternString(pkg)
+        row.signature = signature
+        row.defined = defined
+        return types.AddFunction(row)
+    }
+
+    private func AddArenaStruct(types: ChirTypeArena, name: String, pkg: String): DefId {
+        var row = DefSlot()
+        row.name = types.InternString(name)
+        row.packageName = types.InternString(pkg)
+        row.kind = UInt8(CustomDefKindIndex(CustomDefKind.TYPE_STRUCT))
+        return types.ReserveDefinition(row)
+    }
+
+    @TestCase
+    func pluginMetadataDoesNotFalseBindDeletedOverloadOrInvalidSignature(): Unit {
+        let oldTypes = ChirTypeArena()
+        let before = ChirArenaPackage(oldTypes, name: "overloads")
+        let intSig = oldTypes.GetFuncTy([oldTypes.GetInt64Ty()], oldTypes.GetUnitTy())
+        let boolSig = oldTypes.GetFuncTy([oldTypes.GetBoolTy()], oldTypes.GetUnitTy())
+        let oldInt = AddArenaFunc(oldTypes, "overloaded", "overloads", intSig)
+        let oldBool = AddArenaFunc(oldTypes, "overloaded", "overloads", boolSig)
+        let oldPkgADef = AddArenaStruct(oldTypes, "Box", "pkg_a")
+        let oldPkgBDef = AddArenaStruct(oldTypes, "Box", "pkg_b")
+        let oldBoxASig = oldTypes.GetFuncTy([oldTypes.GetStructTy(oldPkgADef, [])], oldTypes.GetUnitTy())
+        let oldBoxBSig = oldTypes.GetFuncTy([oldTypes.GetStructTy(oldPkgBDef, [])], oldTypes.GetUnitTy())
+        let oldBoxA = AddArenaFunc(oldTypes, "takeBox", "overloads", oldBoxASig)
+        let oldBoxB = AddArenaFunc(oldTypes, "takeBox", "overloads", oldBoxBSig)
+        let oldInvalid = AddArenaFunc(oldTypes, "nosig", "overloads", ARENA_INVALID_ID, defined: false)
+        before.initFuncsForConstVar.add(all: [oldInt, oldBool, oldBoxA, oldBoxB, oldInvalid])
+        before.nativeTypeGuards = true
+        before.localFrozenFuncs.add(all: [oldInt, oldBool, oldBoxB])
+
+        let newTypes = ChirTypeArena()
+        let after = ChirArenaPackage(newTypes, name: "overloads")
+        let newBoolSig = newTypes.GetFuncTy([newTypes.GetBoolTy()], newTypes.GetUnitTy())
+        // Only the Bool overload survives; oldInt must NOT false-bind to newBool.
+        let newBool = AddArenaFunc(newTypes, "overloaded", "overloads", newBoolSig)
+        let newPkgBDef = AddArenaStruct(newTypes, "Box", "pkg_b")
+        let newPkgADef = AddArenaStruct(newTypes, "Box", "pkg_a")
+        let newBoxB = AddArenaFunc(newTypes, "takeBox", "overloads",
+            newTypes.GetFuncTy([newTypes.GetStructTy(newPkgBDef, [])], newTypes.GetUnitTy()))
+        let newBoxA = AddArenaFunc(newTypes, "takeBox", "overloads",
+            newTypes.GetFuncTy([newTypes.GetStructTy(newPkgADef, [])], newTypes.GetUnitTy()))
+        let newInvalid = AddArenaFunc(newTypes, "nosig", "overloads", ARENA_INVALID_ID, defined: false)
+        let _ = AddArenaFunc(newTypes, "nosig", "overloads",
+            newTypes.GetFuncTy([], newTypes.GetUnitTy()), defined: false)
+
+        RebindArenaPipelineMetadata(before, after)
+
+        @Expect(after.initFuncsForConstVar.toArray(), [newBool, newBoxA, newBoxB, newInvalid])
+        @Expect(after.nativeTypeGuards)
+        @Expect(after.localFrozenFuncs.size, 2)
+        @Expect(after.localFrozenFuncs.contains(newBool))
+        @Expect(after.localFrozenFuncs.contains(newBoxB))
+    }
+
     private func MakeOverload(builder: CHIRBuilder, pkg: Package, param: Type): Function {
         let signature = builder.context.GetFuncTy(ArrayList<Type>([param]), builder.context.GetUnitTy())
         let fn = builder.CreateFunction(signature, "overloaded", packageName: pkg.GetName())

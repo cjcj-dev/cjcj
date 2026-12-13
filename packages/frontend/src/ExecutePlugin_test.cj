@@ -480,6 +480,31 @@ class ExecutePluginTest {
     }
 
     @TestCase
+    func packagePluginRejectsMissingLiteralInit(): Unit {
+        let root = Directory.createTemp(".").toString()
+        let instance = RawPluginInstance(root)
+        try {
+            let input = MakePackageWithInit()
+            let probe = PluginPackageProbe({ pkg =>
+                pkg.typeArena.SetPackageInitFuncIds(pkg.initFunc, ARENA_INVALID_ID)
+            })
+            instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ manager =>
+                manager.AddMetaTransform(probe)
+            })
+            let compiler = ToCHIR(instance, ASTPackage(input.name))
+            let result = compiler.RunLoweredArenaPipeline(input, 1)
+            @Assert(probe.ran)
+            @Expect(result.isNone())
+            @Expect(instance.diag.GetErrorCount() > 0)
+            @Expect(instance.GetAllArenaPackages().isEmpty())
+            @Expect(input.literalInit, input.initFunc)
+        } finally {
+            instance.FreeCHIRData()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
     func pluginAddedDeclarationsKeepLinkageAndFeatures(): Unit {
         let pkg = MakePackageWithInit()
         try (plugin = ExecutePlugin()) {

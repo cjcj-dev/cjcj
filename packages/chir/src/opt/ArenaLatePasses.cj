@@ -1068,6 +1068,62 @@ private func ConstGlobalInitializers(pkg: ChirArenaPackage): ArrayList<FuncId> {
     return result
 }
 
+private func ArenaRawString(arena: ChirTypeArena, id: StrId): String {
+    return if (id == ARENA_INVALID_ID) { "" } else { arena.ReadString(id) }
+}
+
+private func ArenaFunctionRebindKey(arena: ChirTypeArena, row: FuncSlot): Option<String> {
+    if (row.name == ARENA_INVALID_ID) { return None }
+    let mangled = ArenaRawString(arena, row.linkageName)
+    return Some(if (mangled.isEmpty()) { arena.ReadString(row.name) } else { mangled })
+}
+
+// Compare signatures across two independent ChirTypeArenas structurally,
+// including nominal definition package names and one-to-one generic binders.
+private func ArenaTypesStructurallyMatch(left: ChirTypeArena, leftId: ChirTypeId,
+    right: ChirTypeArena, rightId: ChirTypeId,
+    leftBinders: HashMap<UInt32, UInt32>, rightBinders: HashSet<UInt32>): Bool {
+    if (leftId == ARENA_INVALID_ID || rightId == ARENA_INVALID_ID) {
+        return leftId == rightId
+    }
+    let a = left.ReadType(leftId)
+    let b = right.ReadType(rightId)
+    if (a.kind != b.kind || a.modal != b.modal || a.argLen != b.argLen) { return false }
+    match (a.typeKind) {
+        case TypeKind.TYPE_FUNC =>
+            if ((a.flags & 3u16) != (b.flags & 3u16)) { return false }
+        case TypeKind.TYPE_STRUCT | TypeKind.TYPE_CLASS | TypeKind.TYPE_ENUM =>
+            if (a.defId == ARENA_INVALID_ID || b.defId == ARENA_INVALID_ID) {
+                if (a.defId != b.defId) { return false }
+            } else {
+                let defA = left.ReadDefinition(a.defId)
+                let defB = right.ReadDefinition(b.defId)
+                if (ArenaRawString(left, defA.name) != ArenaRawString(right, defB.name) ||
+                    ArenaRawString(left, defA.packageName) != ArenaRawString(right, defB.packageName)) {
+                    return false
+                }
+            }
+        case TypeKind.TYPE_GENERIC =>
+            if (ArenaRawString(left, a.nameId) != ArenaRawString(right, b.nameId)) { return false }
+            if (let Some(mapped) <- leftBinders.get(a.binderId)) { return mapped == b.binderId }
+            if (!rightBinders.add(b.binderId)) { return false }
+            leftBinders[a.binderId] = b.binderId
+            if (a.auxLen != b.auxLen) { return false }
+            for (i in 0..a.auxLen) {
+                if (!ArenaTypesStructurallyMatch(left, left.TypeAuxiliary(leftId, i),
+                    right, right.TypeAuxiliary(rightId, i), leftBinders, rightBinders)) { return false }
+            }
+        case TypeKind.TYPE_RAWARRAY | TypeKind.TYPE_VARRAY =>
+            if (a.auxBits != b.auxBits) { return false }
+        case _ => ()
+    }
+    for (i in 0..a.argLen) {
+        if (!ArenaTypesStructurallyMatch(left, left.TypeArgument(leftId, i),
+            right, right.TypeArgument(rightId, i), leftBinders, rightBinders)) { return false }
+    }
+    return true
+}
+
 // Plugin response directories can reorder functions and blocks. Rebind translation
 // metadata by symbol and block identifier before the rules passes consume it.
 public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirArenaPackage): Unit {
@@ -1075,41 +1131,49 @@ public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirAre
     let old = before.typeArena
     let index = HashMap<String, ArrayList<FuncId>>()
     for (id in 0..after.FunctionCount()) {
-        let name = types.ReadFunction(id).name
-        if (name == ARENA_INVALID_ID) { continue }
-        let symbol = types.ReadString(name)
+        let symbol = ArenaFunctionRebindKey(types, types.ReadFunction(id)) ?? continue
         if (!index.contains(symbol)) { index[symbol] = ArrayList<FuncId>() }
         index[symbol].add(id)
     }
     func Rebind(id: FuncId): Option<FuncId> {
         let fn = old.ReadFunction(id)
-        if (fn.name == ARENA_INVALID_ID) { return None }
-        let symbol = old.ReadString(fn.name)
+        let symbol = ArenaFunctionRebindKey(old, fn) ?? return None
         let candidates = index.get(symbol) ?? return None
-        if (candidates.size == 1) { return Some(candidates[0]) }
-        // Unmangled overloads can share a symbol. Type IDs are local to each directory.
+        // Unmangled overloads can share a symbol. Always verify package and structural
+        // signature even for a single surviving candidate, as plugins may delete an overload.
         var matchId: Option<FuncId> = None
         for (candidate in candidates) {
             let row = types.ReadFunction(candidate)
-            if (ArenaSymbolName(types, row.packageName) != ArenaSymbolName(old, fn.packageName) ||
-                ArenaTypeName(types, row.signature) != ArenaTypeName(old, fn.signature)) { continue }
+            if (ArenaRawString(types, row.packageName) != ArenaRawString(old, fn.packageName) ||
+                !ArenaTypesStructurallyMatch(types, row.signature, old, fn.signature,
+                    HashMap<UInt32, UInt32>(), HashSet<UInt32>())) { continue }
             ArenaRequire(matchId.isNone(), "ambiguous arena function declaration: " + symbol)
             matchId = Some(candidate)
         }
         return matchId
+    }
+    after.nativeTypeGuards = before.nativeTypeGuards
+    after.localFrozenFuncs.clear()
+    for (id in before.localFrozenFuncs) {
+        if (let Some(newId) <- Rebind(id)) { after.localFrozenFuncs.add(newId) }
     }
     // Preserve translation order (including annotation factories), while accounting
     // for globals whose initializer was removed or replaced by the plugin.
     let oldInits = HashSet<FuncId>(ConstGlobalInitializers(before))
     let newInits = ConstGlobalInitializers(after)
     let pending = HashSet<FuncId>(newInits)
+    let added = HashSet<FuncId>()
     after.initFuncsForConstVar.clear()
     for (id in before.initFuncsForConstVar) {
         let newId = Rebind(id) ?? continue
-        if (pending.remove(newId) || !oldInits.contains(id)) { after.initFuncsForConstVar.add(newId) }
+        if ((pending.remove(newId) || !oldInits.contains(id)) && added.add(newId)) {
+            after.initFuncsForConstVar.add(newId)
+        }
     }
     for (id in newInits) {
-        if (pending.remove(id) && after.HasBody(id)) { after.initFuncsForConstVar.add(id) }
+        if (pending.remove(id) && after.HasBody(id) && added.add(id)) {
+            after.initFuncsForConstVar.add(id)
+        }
     }
     for ((key, expr) in before.maybeUnreachable) {
         let id = UInt32(key >> 32)

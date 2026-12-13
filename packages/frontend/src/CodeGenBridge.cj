@@ -322,6 +322,9 @@ class ToCHIR {
                 arena.typeArena.SetFunction(id, row)
             }
         }
+        if (arena.literalInit == ARENA_INVALID_ID) {
+            throw IllegalStateException("missing CHIR literal initializer")
+        }
         return arena
     }
 
