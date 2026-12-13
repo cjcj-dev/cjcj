@@ -112,6 +112,87 @@ private func MakeArenaThrowFixture(pkgName: String,
 @Test
 class ArenaInlineOutlinePerfTest {
     @TestCase
+    func recursiveIntegerGuardMapsArgumentsAndMergesNestedCalls(): Unit {
+        let f = OptPackageFixture()
+        let fn = f.Fn("fold", params: [f.int, f.int, f.int], ret: f.int)
+        let body = fn.body
+        let ret = fn.Value(ArenaOptRef(f.types, f.int))
+        body.SetGroupParameters(fn.group, fn.params, returnValue: ret)
+        body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: ret, payload: [UInt64(f.int)])
+        let test = fn.Value(f.bool)
+        body.AppendExpr(fn.entry, ExprKind.LE, [fn.params[0], fn.params[1]], result: test, payload: [0u64])
+        let base = fn.Block()
+        let recurse = fn.Block()
+        body.AppendExpr(fn.entry, ExprKind.BRANCH, [test, fn.Target(base), fn.Target(recurse)], payload: [0u64])
+        body.AppendExpr(base, ExprKind.STORE, [fn.params[2], ret])
+        fn.Exit(base)
+        let input = fn.Value(f.int)
+        let effect = fn.Apply(recurse, f.Decl("next", [], f.int), result: input)
+        let inner = fn.Value(f.int)
+        let call = fn.Apply(recurse, fn.id, args: [fn.params[0], input, fn.params[1]], result: inner)
+        let outer = fn.Value(f.int)
+        let use = fn.Apply(recurse, fn.id, args: [inner, fn.params[1], input], result: outer)
+        let store = body.AppendExpr(recurse, ExprKind.STORE, [outer, ret])
+        fn.Exit(recurse)
+        fn.Verify()
+
+        @Assert(ArenaInlineRecursiveBaseCase(body, f.types.ReadFunction(fn.id)), 2)
+        fn.Verify()
+        let branch = body.ReadBlock(recurse).lastExpr
+        let guard = body.ReadValue(body.Operand(branch, 0)).defExpr
+        @Expect(body.ReadLink(effect).next, guard)
+        @Expect(body.Operand(guard, 0), fn.params[0])
+        @Expect(body.Operand(guard, 1), input)
+        @Expect(body.Operand(branch, 2), fn.Target(body.ReadLink(call).parent))
+        let hit = body.ReadValue(body.Operand(branch, 1)).meta
+        @Expect(body.Operand(body.ReadBlock(hit).firstExpr, 0), fn.params[1])
+        let firstLoad = body.ReadValue(body.Operand(use, 1)).defExpr
+        let secondLoad = body.ReadValue(body.Operand(store, 0)).defExpr
+        @Assert(ArenaKind(body, firstLoad) == ExprKind.LOAD)
+        @Assert(ArenaKind(body, secondLoad) == ExprKind.LOAD)
+        @Expect(body.Operand(firstLoad, 0) != body.Operand(secondLoad, 0))
+        @Expect(body.Operand(firstLoad, 0), body.Operand(body.ReadLink(call).next, 1))
+        @Expect(body.Operand(secondLoad, 0), body.Operand(body.ReadLink(use).next, 1))
+    }
+
+    @TestCase
+    func recursiveIntegerGuardRequiresPureNonThrowingBase(): Unit {
+        for ((wrapping, effect) in [(true, false), (false, false), (true, true)]) {
+            let f = OptPackageFixture()
+            let fn = f.Fn("reduce", params: [f.int, f.int], ret: f.int)
+            let body = fn.body
+            let ret = fn.Value(ArenaOptRef(f.types, f.int))
+            body.SetGroupParameters(fn.group, fn.params, returnValue: ret)
+            body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: ret, payload: [UInt64(f.int)])
+            let limit = fn.Value(f.int)
+            body.AppendExpr(fn.entry, ExprKind.CONSTANT, [ArenaOptLiteral(body, f.int, LiteralKind.INT)], result: limit)
+            let test = fn.Value(f.bool)
+            body.AppendExpr(fn.entry, ExprKind.EQUAL, [fn.params[0], limit], result: test, payload: [0u64])
+            let base = fn.Block()
+            let recurse = fn.Block()
+            body.AppendExpr(fn.entry, ExprKind.BRANCH, [test, fn.Target(base), fn.Target(recurse)], payload: [0u64])
+            if (effect) { fn.Apply(base, f.Decl("observe", [], f.unit), result: fn.Value(f.unit)) }
+            let one = fn.Value(f.int)
+            body.AppendExpr(base, ExprKind.CONSTANT, [ArenaOptLiteral(body, f.int, LiteralKind.INT, bits: 1)], result: one)
+            let sum = fn.Value(f.int)
+            body.AppendExpr(base, ExprKind.ADD, [fn.params[1], one], result: sum,
+                payload: [if (wrapping) { 2u64 } else { 3u64 }])
+            body.AppendExpr(base, ExprKind.STORE, [sum, ret])
+            fn.Exit(base)
+            let value = fn.Value(f.int)
+            fn.Apply(recurse, fn.id, args: [limit, fn.params[0]], result: value)
+            body.AppendExpr(recurse, ExprKind.STORE, [value, ret])
+            fn.Exit(recurse)
+            fn.Verify()
+            let expected = if (wrapping && !effect) { 1i64 } else { 0i64 }
+            @Expect(ArenaInlineRecursiveBaseCase(body, f.types.ReadFunction(fn.id)), expected)
+            @Expect(fn.Count(ExprKind.ADD), 1 + expected)
+            @Expect(fn.Count(ExprKind.BRANCH), 1 + expected)
+            fn.Verify()
+        }
+    }
+
+    @TestCase
     func recursiveGuardRequiresCallerAndEffectFreeBaseCase(): Unit {
         for ((called, withEffect) in [(true, false), (true, true), (false, false)]) {
             let f = OptPackageFixture()

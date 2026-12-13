@@ -589,8 +589,8 @@ class ArenaDispatchTables {
         return (target, thisType)
     }
 
-    // Only specialize small, local interface families. Keep the dispatch on a
-    // miss, so completeness of the nominal subtype catalog is never required.
+    // Only specialize small, local families. The original dispatch handles
+    // the base class itself and any receiver outside the exact leaf guards.
     func GuardTargets(body: ChirBodyReader, expr: ExprId, packageName: StrId): ArrayList<FuncId> {
         let empty = ArrayList<FuncId>()
         let receiver = body.ReadValue(body.Operand(expr, 1)).typeId
@@ -599,8 +599,9 @@ class ArenaDispatchTables {
         if (!ArenaOptKind(types, base, TypeKind.TYPE_CLASS) || types.ReadType(base).argLen != 0) { return empty }
         let owner = Definition(base)
         if (owner == ARENA_INVALID_ID) { return empty }
-        let iface = types.ReadDefinition(owner)
-        if (!iface.isInterface || iface.packageName != packageName) { return empty }
+        let root = types.ReadDefinition(owner)
+        if (root.packageName != packageName || root.genericParams.len != 0 ||
+            root.extendedType != ARENA_INVALID_ID) { return empty }
         let slot = Slot(body, expr) ?? return empty
         let call = ArenaCallPayload(body, body.Payload(expr))
         if (slot.owner != owner || ArenaOptValueType(types, call.receiver) != base ||
@@ -608,7 +609,9 @@ class ArenaDispatchTables {
         let targets = ArrayList<FuncId>()
         for (id in SubtypesOf(owner)) {
             let def = types.ReadDefinition(id)
-            if (def.isInterface || ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.ABSTRACT)) { continue }
+            if (id == owner || def.isInterface || ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.ABSTRACT)) {
+                continue
+            }
             if (targets.size == 4 || def.packageName != packageName || def.extendedType != ARENA_INVALID_ID ||
                 def.genericParams.len != 0 || !ArenaOptFinal(types, def.typeId)) { return empty }
             let method = ExactTarget(slot, def.typeId, base)

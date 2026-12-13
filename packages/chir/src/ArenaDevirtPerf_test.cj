@@ -67,6 +67,14 @@ class ArenaDevirtPerfTest {
     }
 
     @TestCase
+    func guardedOverridesKeepBaseDispatchAndRequireLocalFinalLeaves(): Unit {
+        CheckGuardedDispatch(2, true, 2, classRoot: true)
+        CheckGuardedDispatch(2, false, 0, classRoot: true)
+        CheckGuardedDispatch(2, true, 0, classRoot: true, openLeaf: true)
+        CheckGuardedDispatch(2, true, 0, classRoot: true, foreignLeaf: true)
+    }
+
+    @TestCase
     func guardedSingleUseDispatcherInlinesIntoCaller(): Unit {
         CheckGuardedDispatch(4, true, 4, inlineCaller: true)
     }
@@ -80,20 +88,24 @@ class ArenaDevirtPerfTest {
     }
 
     private func CheckGuardedDispatch(count: Int64, executable: Bool, guards: Int64,
-        native!: Bool = true, openLeaf!: Bool = false, inlineCaller!: Bool = false): Unit {
+        native!: Bool = true, openLeaf!: Bool = false, inlineCaller!: Bool = false,
+        classRoot!: Bool = false, foreignLeaf!: Bool = false): Unit {
         let f = OptPackageFixture()
         f.pkg.nativeTypeGuards = native
-        let iface = f.Nominal("Op", interfaceDef: true)
-        let ref = ArenaOptRef(f.types, iface)
-        let slot = f.Decl("eval", [ref, f.int], f.int, owner: f.types.ReadType(iface).defId)
+        let root = if (classRoot) { f.Nominal("Op", attrs: ArenaAttr(Attribute.VIRTUAL)) }
+            else { f.Nominal("Op", interfaceDef: true) }
+        let ref = ArenaOptRef(f.types, root)
+        let slot = f.Decl("eval", [ref, f.int], f.int, owner: f.types.ReadType(root).defId)
+        if (classRoot) { f.Table(root, root, slot, slot) }
         for (i in 0..count) {
             let attrs = if (openLeaf && i == 0) { ArenaAttr(Attribute.VIRTUAL) } else { 0u64 }
-            let cls = f.Nominal("Impl${i}", parents: [iface], attrs: attrs)
+            let pkgName = if (foreignLeaf && i == 0) { "other" } else { f.pkg.name }
+            let cls = f.Nominal("Impl${i}", parents: [root], attrs: attrs, pkgName: pkgName)
             let method = f.Fn("eval", params: [ArenaOptRef(f.types, cls), f.int], ret: f.int,
                 owner: f.types.ReadType(cls).defId)
             method.Exit(method.entry, args: [method.params[1]])
             method.Verify()
-            f.Table(cls, iface, slot, method.id)
+            f.Table(cls, root, slot, method.id)
         }
         let caller = f.Fn("apply", params: [ref, f.int], ret: f.int)
         let result = caller.Value(f.int)
@@ -120,6 +132,8 @@ class ArenaDevirtPerfTest {
         ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: executable,
             jobs: 2, inlineDirect: true)
         @Expect(caller.Count(ExprKind.INVOKE), 1)
+        @Expect(caller.body.ReadValue(caller.body.Operand(invoke, 0)).meta, slot)
+        @Expect(caller.body.Operand(invoke, 1), caller.params[0])
         @Expect(caller.Count(ExprKind.BRANCH), guards)
         @Expect(caller.Count(ExprKind.APPLY), guards)
         if (guards != 0) {
