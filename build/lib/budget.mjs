@@ -76,7 +76,9 @@ export function compilerStageBudget(
   if (explicitHeap(env)) return { jobs: String(explicitJobs ?? 1), cjHeapSize };
   const budget = Math.floor((totalMemory * 0.75) / MiB);
   let limit = 1;
-  if (totalMemory >= 14 * GiB) limit = Math.max(3, Math.floor(budget / 12288));
+  // Keep at least 6 GiB per self-hosting compiler on 16 GiB runners so large
+  // packages like cjcj::chir do not OOM under parallel stage2/stage3 builds.
+  if (totalMemory >= 20 * GiB) limit = Math.max(3, Math.floor(budget / 12288));
   else if (totalMemory >= 12 * GiB) limit = 2;
   // The 14 GiB macOS runners lack the Linux swap file. Reserve 4 GiB for
   // native allocations and the OS before dividing the heap between compilers.

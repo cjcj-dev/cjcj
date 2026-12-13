@@ -1582,7 +1582,7 @@ test('Homebrew follows the installed brew under x64 Node',t=>{
 test('compiler budgets divide the host memory across active processes',()=>{
   const p=sdkPlatform('linux-x64'),GiB=1024**3;
   for(const [gib,cpus,jobs,mb,stageJobs,stage3Mb,stage2Mb] of [
-    [7,3,2,2688,1,5376,6737],[16,4,3,4096,3,4096,4096],[128,32,24,4096,8,12288,12288]
+    [7,3,2,2688,1,5376,6737],[16,4,3,4096,2,6144,6144],[128,32,24,4096,8,12288,12288]
   ]){
     const mem=gib*GiB;
     assert.deepEqual(parallelCompilerBudget(p,cpus,{},mem),{jobs:String(jobs),cjHeapSize:mb+'MB'});
@@ -2991,8 +2991,8 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
       }
       assert.deepEqual(budget(14, 4), platform === 'darwin-arm64'
         ? { jobs: '2', cjHeapSize: '5120MB' }
-        : { jobs: '3', cjHeapSize: '3584MB' });
-      assert.deepEqual(budget(16, 4), { jobs: '3', cjHeapSize: '4096MB' });
+        : { jobs: '2', cjHeapSize: '5376MB' });
+      assert.deepEqual(budget(16, 4), { jobs: '2', cjHeapSize: '6144MB' });
       assert.deepEqual(budget(16, 4, '4'), { jobs: '4', cjHeapSize: '3072MB' });
       assert.deepEqual(budget(16, 4, '20000'), { jobs: '20000', cjHeapSize: '4MB' });
       assert.deepEqual(budget(14, 4, undefined, { cjHeapSize: '8GB' }), { jobs: '1', cjHeapSize: '8GB' });
