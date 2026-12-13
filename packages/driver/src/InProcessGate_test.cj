@@ -186,7 +186,13 @@ class InProcessGateTest {
             pkg.host = HostTripleInfo()
             pkg.target = HostTripleInfo()
             pkg.compilePackage = true
-            for (opts in [singleSourceOptions(), files, pkg]) {
+            let debugBuild = singleSourceOptions()
+            debugBuild.enableCompileDebug = true
+            debugBuild.displayLineInfo = true
+            @Expect(!BuildInProcessBackendConfig(debugBuild).clArgs.contains("-disable-debug-info-print"))
+            let macroBuild = singleSourceOptions()
+            macroBuild.compileMacroPackage = true
+            for (opts in [singleSourceOptions(), files, pkg, debugBuild, macroBuild]) {
                 for (count in [1, 4]) {
                     removeVariable(key)
                     @Expect(ShouldUseInProcessBackend(opts, count))
@@ -292,12 +298,10 @@ class InProcessGateTest {
 
             let defaultExclusions: Array<(DriverOptions) -> Unit> = [
                 { o => o.compileCjd = true },
-                { o => o.compileMacroPackage = true },
                 { o => o.commonPartChirs.add("common.chir") },
                 { o => o.bcInputFiles.add("foreign.bc") },
                 { o => o.target.env = EnvironmentType.OHOS },
-                { o => o.enableCoverage = true },
-                { o => o.enableCompileDebug = true }
+                { o => o.enableCoverage = true }
             ]
             for (exclude in defaultExclusions) {
                 let opts = singleSourceOptions()

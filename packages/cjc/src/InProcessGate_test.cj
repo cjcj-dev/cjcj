@@ -3,6 +3,16 @@ package cjc
 import cjcj::driver.{Driver, DriverFrontendOptions, HostTripleInfo}
 @When[os == "Linux"]
 import cjcj::driver.StringifyEnvironment
+@When[os == "Linux"]
+import cjcj::frontend.SourceManager
+@When[os == "Linux"]
+import cjcj::macro_pkg.RuntimeInit
+@When[os == "Linux"]
+import std.collection.HashMap
+@When[os == "Linux"]
+import std.env.{getCommand, getVariables}
+@When[os == "Linux"]
+import std.process.executeWithOutput
 import cjcj::frontend.{CompileStage, CompilerInvocation, DiagnosticEngine, WithCodeGenBackend}
 import cjcj::frontend_tool.DefaultCompilerInstance
 import cjcj::option.{MaybeUInt64, OptimizationLevel, OutputMode, TempFileInfo, TempFileManager}
@@ -133,6 +143,96 @@ class SingleSourceEmissionTest {
                     }
                 }
             }
+        })
+    }
+}
+
+@When[os == "Linux"]
+@Test
+class InProcessProgramTest {
+    // LLVM parses backend flags once per process. Isolate each compiler configuration.
+    private func RunInChild(name: String, run: (String, String) -> Unit): Unit {
+        let key = "CJCJ_TEST_INPROCESS_PROGRAM"
+        if (getVariable(key) == Some(name)) {
+            // The library and its consumer share one process-wide macro runtime.
+            try {
+                WithEmissionFixture(false, run)
+            } finally {
+                RuntimeInit.GetInstance().CloseRuntime()
+            }
+            return
+        }
+        let env = HashMap<String, String>(getVariables())
+        env[key] = name
+        let (rc, out, err) = executeWithOutput(getCommand(),
+            ["--filter=InProcessProgramTest." + name, "--no-color", "--no-progress", "--show-all-output"],
+            environment: env)
+        if (rc != 0) { println(String.fromUtf8(out) + String.fromUtf8(err)) }
+        @Assert(rc, 0)
+        @Assert(String.fromUtf8(out).contains(name))
+    }
+
+    private func Compile(sdk: String, args: Array<String>): Unit {
+        try (diag = DiagnosticEngine()) {
+            diag.SetSourceManager(SourceManager())
+            let driver = Driver(["cjc", "-j", "2"].concat(args), diag, executableName: sdk + "/bin/cjc")
+            driver.EnvironmentSetup(StringifyEnvironment())
+            @Assert(driver.ParseArgs())
+            @Assert(driver.ExecuteCompilation())
+            // An external LLVM invocation would have received bitcode from the frontend.
+            let outputs = driver.driverOptions.frontendOutputFiles
+            @Assert(!outputs.isEmpty())
+            for (file in outputs) { @Expect(file.filePath.endsWith(".o")) }
+        } finally {
+            TempFileManager.Instance().DeleteTempFiles()
+        }
+    }
+
+    private func CheckOutput(program: String, expected: String): Unit {
+        let (rc, out, err) = executeWithOutput(program, [])
+        if (rc != 0) { println(String.fromUtf8(err)) }
+        @Assert(rc, 0)
+        @Expect(String.fromUtf8(out).trimAscii(), expected)
+    }
+
+    @TestCase
+    func debugExecutablePreservesDwarf(): Unit {
+        RunInChild("debugExecutablePreservesDwarf", { root, sdk =>
+            let source = root + "/debug.cj"
+            let program = root + "/debug"
+            File.writeTo(source, "main() { println(42) }\n".toArray())
+            Compile(sdk, ["-g", source, "-o", program])
+            let (rc, sections, _) = executeWithOutput("readelf", ["-wN", "-SW", "-p", ".debug_str", program])
+            @Assert(rc, 0)
+            let dwarf = String.fromUtf8(sections)
+            @Expect(dwarf.contains(".debug_info"))
+            @Expect(dwarf.contains(".debug_line"))
+            @Expect(dwarf.contains("Cangjie Compiler"))
+            CheckOutput(program, "42")
+        })
+    }
+
+    @TestCase
+    func macroLibraryExpandsInConsumer(): Unit {
+        RunInChild("macroLibraryExpandsInConsumer", { root, sdk =>
+            let defs = root + "/defs.cj"
+            let source = root + "/consumer.cj"
+            let program = root + "/consumer"
+            File.writeTo(defs, """
+                macro package minmac
+                import std.ast.*
+                public macro Id(input: Tokens): Tokens { return input }
+                """.toArray())
+            Compile(sdk, ["--compile-macro", defs, "-o", root])
+            File.writeTo(source, """
+                import minmac.*
+                main() {
+                    let result = @Id(771)
+                    println(result)
+                }
+                """.toArray())
+            Compile(sdk, ["--import-path", root, source, "-o", program])
+            CheckOutput(program, "771")
         })
     }
 }

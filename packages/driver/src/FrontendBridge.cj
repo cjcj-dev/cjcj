@@ -27,9 +27,9 @@ func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64): Bool {
         if (value == "0") { return false }
         if (value == "1") { return true }
     }
-    return (opts.compilePackage || !opts.srcFiles.isEmpty()) && !opts.compileCjd && !opts.compileMacroPackage &&
+    return (opts.compilePackage || !opts.srcFiles.isEmpty()) && !opts.compileCjd &&
         !opts.IsCompilingCJMPSpecific() && opts.bcInputFiles.isEmpty() && !opts.IsCrossCompiling() &&
-        !opts.enableCoverage && !opts.enableCompileDebug
+        !opts.enableCoverage
 }
 
 func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
