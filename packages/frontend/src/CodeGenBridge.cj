@@ -264,8 +264,8 @@ class ToCHIR {
         }
         instance.PublishArenaPackage(cold.GetName(), arena)
         let debug = options.enableCompileDebug || options.enableCoverage
-        arena.ReleaseWireMetadataForCodeGen(keepLocations: debug, keepDebugOriginals: debug,
-            keepReflection: !options.disableReflection)
+        arena.ReleaseWireMetadataForCodeGen(keepFuncLocations: options.displayLineInfo, keepLocations: debug,
+            keepDebugOriginals: debug, keepReflection: !options.disableReflection)
         ReleasePhaseFreeHeap(phase: "post-chir-sync")
         return Some(cold)
     }
@@ -847,7 +847,9 @@ public func GetVarInitDepMap(arena: ChirArenaPackage): HashMap<String, String> {
     let types = arena.typeArena
     for (id in arena.globals) {
         let row = types.ReadGlobal(id)
-        if (row.initializerKind != 2 || row.linkageName == ARENA_INVALID_ID) { continue }
+        if (row.initializerKind != 2 || row.initializer == ARENA_INVALID_ID || row.linkageName == ARENA_INVALID_ID) {
+            continue
+        }
         let name = types.ReadString(row.linkageName)
         if (name.isEmpty()) { continue }
         let initName = types.ReadFunction(row.initializer).name

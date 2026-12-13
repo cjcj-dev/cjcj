@@ -5,6 +5,10 @@ import cjcj::chir.{ARENA_INVALID_ID, ArenaMemberSlot, AttributeIndex, ChirArenaP
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.opt.ArenaOptEffectMap
 import cjcj::incremental_compilation.OptEffectStrMap
+import cjcj::option.{MaybeUInt64, OutputMode}
+import std.env.getVariable
+import std.fs.{Directory, removeIfExists}
+import std.fs.File as SourceFile
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -43,6 +47,41 @@ private class IncrementalArena {
 
 @Test
 class ArenaIncrementalMapsTest {
+    @TestCase
+    func DefaultLineInfoRetainsFunctionLocation(): Unit {
+        let invocation = CompilerInvocation()
+        let options = invocation.globalOptions
+        @Assert(options.displayLineInfo)
+        @Assert(!options.enableCompileDebug && !options.enableCoverage)
+        options.cangjieHome = getVariable("CANGJIE_HOME").getOrThrow()
+        options.executablePath = options.cangjieHome + "/bin/cjc"
+        let root = Directory.createTemp(".").toString()
+        options.srcFiles.add(root + "/input.cj")
+        options.output = root + "/result.a"
+        options.outputMode = OutputMode.STATIC_LIB
+        options.jobs = MaybeUInt64(1u64)
+        options.SetCompilationCachedPath()
+        options.UpdateCachedDirName("line_info")
+        let instance = CompilerInstance(invocation, DiagnosticEngine())
+        instance.buildTrie = false
+        try {
+            let source = "package line_info\npublic func lineProbe(): Int64 { 1 }\n"
+            SourceFile.writeTo(options.srcFiles[0], source.toArray())
+            @Assert(instance.Compile(stage: CompileStage.CHIR))
+            let arena = instance.chirData.getOrThrow().GetArenaPackage().getOrThrow()
+            let types = arena.typeArena
+            let name = types.strings.Lookup("lineProbe").getOrThrow()
+            var line = 0u32
+            for (id in 0..arena.FunctionCount() where types.ReadFunction(id).sourceName == name) {
+                line = arena.FunctionLocation(id).GetBeginPos().line
+            }
+            @Expect(line, 2u32)
+        } finally {
+            instance.FreeCHIRData()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
     @TestCase
     func ConstructorEffectsExpandBothEndsAndPreserveTransitiveEdges(): Unit {
         let f = IncrementalArena()
@@ -92,6 +131,18 @@ class ArenaIncrementalMapsTest {
         @Assert(result.size, 1)
         @Expect(result["source"].size, 4)
         for (name in ["caller", "staticCtor", "explicit", "decl"]) { @Expect(result["source"].contains(name)) }
+    }
+
+    @TestCase
+    func InvalidFunctionInitializerIsIgnored(): Unit {
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types)
+        var row = GlobalSlot()
+        row.linkageName = types.strings.Intern("missingInit")
+        row.initializerKind = 2
+        row.initializer = ARENA_INVALID_ID
+        pkg.globals.add(types.AddGlobal(row))
+        @Expect(GetVarInitDepMap(pkg).isEmpty())
     }
 
     @TestCase

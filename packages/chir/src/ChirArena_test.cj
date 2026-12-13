@@ -348,15 +348,24 @@ class ChirArenaTest {
             let pkg = ChirArenaPackage(types)
             pkg.wireMetadata.captureWire = false
             let id = types.AddFunction(FuncSlot())
+            let ctor = types.AddEnumConstructor(ArenaEnumConstructorSlot())
             let member = types.AddMember(ArenaMemberSlot())
             let global = types.AddGlobal(GlobalSlot())
             let def = types.ReserveDefinition(DefSlot())
-            let ty = types.ImportType(CHIRContext().GetInt64Ty())
+            let ctx = CHIRContext()
+            let ty = types.ImportType(ctx.GetInt64Ty())
             let loc = DebugLocation("test.cj", 1u32, Position(4, 2), Position(4, 8))
             var data = WireDeclExtra()
             data.loc = types.EncodeFunctionLocation(loc)
             pkg.wireMetadata.globals[global] = data
+            pkg.wireMetadata.ctors[ctor] = data
+            data.annotations = pkg.wireMetadata.annotations.Append([
+                ArenaAnnotationSlot(CHIRFB_ANNOTATION_IS_CAPTURED_CLASS_IN_CC, 1u64)])
             pkg.wireMetadata.defs[def] = data
+            data.annotations = pkg.wireMetadata.annotations.Append([
+                ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, data.loc)])
+            data.originalName = types.strings.Intern("lambda")
+            data.originalSig = types.ImportType(ctx.GetFuncTy(ArrayList<Type>([ctx.GetInt64Ty()]), ctx.GetUnitTy()))
             data.originalGenerics = types.StoreDeclarationIds([ty])
             pkg.wireMetadata.funcs[id] = data
             data.factory = types.strings.Intern("factory")
@@ -375,9 +384,15 @@ class ChirArenaTest {
                 keepDebugOriginals: originals, keepReflection: reflection)
             pkg.DetachBody(id)
             @Expect(pkg.FunctionLocation(id) == loc, locations || functions)
+            let retained = pkg.wireMetadata.funcs.get(id) ?? WireDeclExtra()
+            @Expect(retained.annotations.len, 0u32)
+            @Expect(pkg.ConstructorLocation(ctor) == loc, locations)
             @Expect(pkg.GlobalLocation(global) == loc, locations)
             @Expect(pkg.DefinitionLocation(def) == loc, locations)
+            @Expect(pkg.IsCapturedClass(def), locations || originals)
             @Expect(pkg.MemberLocation(member) == loc, locations)
+            @Expect(pkg.FunctionOriginalName(id), if (originals) { data.originalName } else { ARENA_INVALID_ID })
+            @Expect(pkg.FunctionOriginalSignature(id), if (originals) { data.originalSig } else { ARENA_INVALID_ID })
             let generics = pkg.FunctionOriginalGenerics(id)
             @Expect(generics.len, if (originals) { 1u32 } else { 0u32 })
             if (originals) { @Expect(types.DeclarationIdAt(generics, 0), ty) }
@@ -394,6 +409,37 @@ class ChirArenaTest {
                 @Expect(params.isEmpty())
             }
         }
+    }
+
+    @TestCase
+    func ReflectionSkipsDetachedDefinitions(): Unit {
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types)
+        pkg.wireMetadata.captureWire = false
+        var row = FuncSlot()
+        row.defined = true
+        let id = types.AddFunction(row)
+        pkg.AddFunctionBody(id, ChirFuncArena(types, functionId: id))
+        pkg.DetachBody(id)
+        @Assert(types.ReadFunction(id).defined)
+        pkg.ReleaseWireMetadataForCodeGen(keepReflection: true)
+        @Expect(pkg.FunctionParameters(id).isEmpty())
+    }
+
+    @TestCase
+    func ReleasingReflectionHidesParametersInFullWirePackages(): Unit {
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types)
+        let id = types.AddFunction(FuncSlot())
+        let body = ChirFuncArena(types, functionId: id)
+        let ty = types.ImportType(CHIRContext().GetInt64Ty())
+        let param = body.CreateValue(ARENA_PARAMETER, ty)
+        body.SetValueMetadata(param, ty, 0, 0, sourceName: types.strings.Intern("arg"))
+        pkg.AddFunctionBody(id, body)
+        @Assert(pkg.FunctionParameters(id)[0].sourceName, "arg")
+        pkg.ReleaseWireMetadataForCodeGen(keepReflection: false)
+        @Expect(pkg.FunctionParameters(id).isEmpty())
+        @Expect(pkg.ToWirePackage().functions[0].ReadValue(param).typeId, ty)
     }
 
     @TestCase
