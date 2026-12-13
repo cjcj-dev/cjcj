@@ -1377,13 +1377,11 @@ public class ArenaPhase5BTest {
         let types = pkg.typeArena
         let target = types.PreparedFunction(referenced)
         let unreferenced = types.PreparedFunction(dead)
-        let initialRebuilds = pkg.globalUsesRebuildCount
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
         ArenaConstEval(diag).RunOnPackage(pkg, ArrayList<BCHIR>(), initFuncs: Some([target, unreferenced]), jobs: 8)
         @Assert(types.ReadGlobal(types.PreparedGlobal(global)).initializerKind, 1u8)
         @Expect(types.ReadGlobal(types.PreparedGlobal(deadGlobal)).initializerKind, 1u8)
-        @Expect(pkg.globalUsesRebuildCount, initialRebuilds)
         @Expect(!pkg.HasBody(unreferenced))
         @Assert(pkg.HasBody(target))
         let body = Phase5BBody(pkg, host).Freeze(verify: true)
@@ -2475,11 +2473,12 @@ public class ArenaPhase5BTest {
         let pkg = f.Import()
         let count = pkg.typeArena.FunctionCount()
         pkg.EnsureGlobalUses(jobs: 2)
-        let rebuilds = pkg.globalUsesRebuildCount
+        let rawId = pkg.typeArena.PreparedFunction(raw)
+        let uses = pkg.funcUses[rawId]
         ArenaCFFIFuncWrapper().RunOnPackage(pkg, jobs: 2)
         @Expect(pkg.typeArena.FunctionCount(), count)
         pkg.EnsureGlobalUses(jobs: 2)
-        @Expect(pkg.globalUsesRebuildCount, rebuilds)
+        @Expect(refEq(uses, pkg.funcUses[rawId]))
     }
 
     @TestCase

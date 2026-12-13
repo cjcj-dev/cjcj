@@ -35,9 +35,7 @@ public class ArenaA2CInitSlotsTest {
         let (res4, _, _) = MakeFixture().Build(workers: 4)
         // Six globals, the file init, both package and imports inits, and read_init_slot.
         @Expect(res1.directTranslatedCount, 12)
-        @Expect(res1.fallbackTranslatedCount, 0)
         @Expect(res4.directTranslatedCount, res1.directTranslatedCount)
-        @Expect(res4.fallbackTranslatedCount, res1.fallbackTranslatedCount)
         @Expect(res4.arena.globals.size, res1.arena.globals.size)
         @Expect(res4.arena.globalUses.size, res1.arena.globalUses.size)
         @Expect(res4.arena.funcUses.size, res1.arena.funcUses.size)

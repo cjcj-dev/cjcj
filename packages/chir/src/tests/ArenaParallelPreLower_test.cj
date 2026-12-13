@@ -115,9 +115,7 @@ class ArenaParallelPreLowerTest {
 
         // All source bodies are emitted directly, including the nested generic functions.
         @Assert(res1.directTranslatedCount > 0)
-        @Expect(res1.fallbackTranslatedCount, 0)
         @Expect(res8.directTranslatedCount, res1.directTranslatedCount)
-        @Expect(res8.fallbackTranslatedCount, res1.fallbackTranslatedCount)
 
         for (pkg in [cold1, cold8]) {
             @Expect(pkg.GetGlobalFunctionsRef().all({ fn => !fn.hasPendingBody }))

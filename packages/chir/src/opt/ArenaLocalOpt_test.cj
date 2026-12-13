@@ -432,11 +432,10 @@ public class ArenaLocalOptTest {
         }
         let arena = FixturePackage(pkg, metadata: false)
         arena.EnsureGlobalUses()
-        let initialBuilds = arena.globalUsesRebuildCount
         @Expect(ArenaLocalOptRunner.RunOnPackage(arena, 2, loads: true, getOrThrow: false, allocates: false), 2)
-        @Expect(arena.globalUsesRebuildCount, initialBuilds)
+        @Expect(arena.UsesNeedRebuild())
         let users = arena.globalUses[arena.typeArena.PreparedGlobal(shared)]
-        @Expect(arena.globalUsesRebuildCount, initialBuilds + 1)
+        @Expect(!arena.UsesNeedRebuild())
         @Assert(users.size, 6)
         for (i in [0, 3]) {
             @Expect(users[i][0], users[i + 1][0])

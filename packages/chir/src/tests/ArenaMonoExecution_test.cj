@@ -35,9 +35,7 @@ class ArenaMonoExecutionTest {
         @Assert(catalog.funcItems.size, 7)
         @Expect(m.f.ast.genericInstantiatedDecls.size, 0)
         @Expect(one.directTranslatedCount, 18)
-        @Expect(one.fallbackTranslatedCount, 0)
         @Expect(four.directTranslatedCount, one.directTranslatedCount)
-        @Expect(four.fallbackTranslatedCount, 0)
         @Expect(ArenaTestWireBytes(one.arena), ArenaTestWireBytes(four.arena))
         let entry = ArenaASTBody(four.arena, "answer")
         for (item in catalog.funcItems) {
@@ -88,7 +86,6 @@ class ArenaMonoExecutionTest {
         let allocated = Node().objectId - before - 1
         @Expect(allocated, 0)
         @Assert(catalog.funcItems.size, 4)
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount, 16)
         for (item in catalog.funcItems where !item.genericDecl.TestAttr(AstAttr.CONSTRUCTOR)) {
             @Expect(item.subst.entries.size, 2)

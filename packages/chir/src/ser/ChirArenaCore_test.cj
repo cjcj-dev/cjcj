@@ -2,7 +2,7 @@ package cjcj::chir.ser
 
 import cjcj::chir.*
 import std.collection.*
-import std.env.{getVariable, setVariable, removeVariable}
+import std.env.getVariable
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -671,38 +671,20 @@ class ChirArenaCoreTest {
 
     @TestCase
     func freezeVerifyTrueStillVerifiesPreviouslyFrozenInvalidArena(): Unit {
-        let variable = "CJCJ_CHIR_ARENA_VERIFY"
-        let previous = getVariable(variable)
         let broken = CoreBody(ChirTypeArena())
         broken.arena.CreateGroup()
-        try {
-            removeVariable(variable)
-            broken.arena.Freeze()
-            @Expect(ArgumentError({ => broken.arena.Freeze(verify: true); () }), "unreachable arena group")
-        } finally {
-            if (let Some(value) <- previous) { setVariable(variable, value) } else { removeVariable(variable) }
-        }
+        broken.arena.Freeze(verify: false)
+        @Expect(ArgumentError({ => broken.arena.Freeze(verify: true); () }), "unreachable arena group")
     }
 
     @TestCase
-    func freezeVerifierGatedByDefaultAndEnabledByEnv(): Unit {
-        let variable = "CJCJ_CHIR_ARENA_VERIFY"
-        let previous = getVariable(variable)
+    func freezeUsesStartupVerificationSetting(): Unit {
+        let enabled = getVariable("CJCJ_CHIR_ARENA_VERIFY") == Some("1")
+        @Expect(ChirArenaVerifier.ShouldVerifyByDefault(), enabled)
         let broken = CoreBody(ChirTypeArena())
         broken.arena.CreateGroup()
-        try {
-            removeVariable(variable)
-            @Expect(!ChirArenaVerifier.ShouldVerifyByDefault())
-            broken.arena.Freeze()
-            broken.arena.Unfreeze()
-            @Expect(VerificationFails({ => broken.arena.Freeze(verify: true); () }))
-            @Expect(VerificationFails({ => ChirArenaVerifier.Verify(broken.arena) }))
-            setVariable(variable, "1")
-            @Expect(ChirArenaVerifier.ShouldVerifyByDefault())
-            @Expect(VerificationFails({ => broken.arena.Freeze(); () }))
-        } finally {
-            if (let Some(value) <- previous) { setVariable(variable, value) } else { removeVariable(variable) }
-        }
+        @Expect(VerificationFails({ => broken.arena.Freeze(); () }), enabled)
+        @Expect(VerificationFails({ => ChirArenaVerifier.Verify(broken.arena) }))
     }
 
     private func VerificationFails(verify: () -> Unit): Bool {

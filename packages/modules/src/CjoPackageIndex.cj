@@ -4,7 +4,6 @@ import cjcj::ast.AttributeIndex
 import cjcj::utils.{TaskQueue, TaskResult}
 import std.collection.ArrayList
 import std.core.Range as WireRange
-import std.env.getVariable
 
 public const ABSENT_CJO_SLOT: UInt32 = 0xFFFF_FFFFu32
 const CJO_TOP_LEVEL: UInt16 = 1
@@ -93,7 +92,7 @@ public class CjoPackageIndex {
     let implicitAndExtend = ArrayList<UInt32>()
     let state: Array<UInt8>
 
-    public init(reader: CjoFlatBuffer, vector: Int64, source: Bool, macroPkg: Bool, jobs: Int64, pkg: String) {
+    public init(reader: CjoFlatBuffer, vector: Int64, source: Bool, macroPkg: Bool, jobs: Int64) {
         bytes = reader.data
         let count = reader.VectorLength(vector)
         rows = Array<CjoDeclIndexSlot>(count, repeat: CjoDeclIndexSlot())
@@ -106,13 +105,10 @@ public class CjoPackageIndex {
             let queue = TaskQueue(jobs)
             let results = ArrayList<TaskResult<Unit>>()
             let chunk = (count + jobs - 1) / jobs
-            let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
             for (start in 0..count : chunk) {
                 let end = if (start + chunk < count) { start + chunk } else { count }
                 results.add(queue.AddTask<Unit>({ =>
-                    if (trace) { eprintln("import-record-worker begin ${pkg} start=${start} thread=${Thread.currentThread.id}") }
                     ReadRows(reader, vector, source, macroPkg, start, end)
-                    if (trace) { eprintln("import-record-worker end ${pkg} start=${start} thread=${Thread.currentThread.id}") }
                 }))
             }
             queue.RunAndWaitForAllTasksCompleted()

@@ -3,7 +3,6 @@ package cjcj::modules
 import cjcj::ast.Package
 import cjcj::utils.{FileUtil, TaskQueue, TaskResult}
 import std.fs.OpenMode
-import std.env.getVariable
 import std.fs.File as CjoPrefetchFile
 import std.collection.*
 
@@ -84,7 +83,7 @@ public func PrebuildCjoArtifacts(data: Array<UInt8>, source: Bool, buildIndex: B
         if (buildIndex && vector >= 0 && types >= 0) {
             // jobs=1: the row table is identical for every job count and the batch is the parallel unit.
             try {
-                index = Some(CjoPackageIndex(reader, vector, source, macroPkg, 1, name))
+                index = Some(CjoPackageIndex(reader, vector, source, macroPkg, 1))
             } catch (_: Exception) {
                 index = None
             }
@@ -134,18 +133,11 @@ extend ImportManager {
         return window
     }
 
-    private func TracePrefetchedCjoBytes(event: String): Unit {
-        if ((getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1") {
-            eprintln("CJCJ_CJO_PREFETCH ${event} pending=${prefetchedCjoBytes} peak=${peakPrefetchedCjoBytes} limit=${IMPORTED_CJO_PREFETCH_BYTES}")
-        }
-    }
-
     func RemovePrefetchedCjoBytes(path: String): Unit {
         prebuiltCjoArtifacts.remove(path)
         if (let Some(data) <- prefetchedCjoData.get(path)) {
             prefetchedCjoData.remove(path)
             prefetchedCjoBytes -= data.size
-            TracePrefetchedCjoBytes("release")
         }
     }
 
@@ -153,8 +145,6 @@ extend ImportManager {
         prefetchedCjoData.clear()
         prebuiltCjoArtifacts.clear()
         prefetchedCjoBytes = 0
-        TracePrefetchedCjoBytes("clear")
-        peakPrefetchedCjoBytes = 0
     }
 
     private func PrefetchImportedCjoBytes(window: ImportedCjoPrefetchWindow): Unit {
@@ -169,7 +159,6 @@ extend ImportManager {
             let size = FileUtil.GetFileSize(path)
             if (size <= 0 || size > IMPORTED_CJO_PREFETCH_BYTES) {
                 window.next++
-                TracePrefetchedCjoBytes("ordered-read")
                 continue
             }
             if (size > IMPORTED_CJO_PREFETCH_BYTES - prefetchedCjoBytes) { break }
@@ -179,8 +168,6 @@ extend ImportManager {
             prefetchedCjoBytes += size
         }
         if (paths.isEmpty()) { return }
-        if (prefetchedCjoBytes > peakPrefetchedCjoBytes) { peakPrefetchedCjoBytes = prefetchedCjoBytes }
-        TracePrefetchedCjoBytes("reserve")
         let queue = TaskQueue(width)
         let results = ArrayList<TaskResult<Option<(Array<UInt8>, PrebuiltCjoArtifacts)>>>()
         let source = importSrcCode
@@ -214,7 +201,6 @@ extend ImportManager {
                 if (firstFailure.isNone()) { firstFailure = Some(e) }
             }
         }
-        TracePrefetchedCjoBytes("ready")
         if (let Some(e) <- firstFailure) { throw e }
     }
 

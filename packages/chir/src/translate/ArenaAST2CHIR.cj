@@ -813,12 +813,10 @@ public struct ArenaAST2CHIRBuildResult {
     public let arena: ChirArenaPackage
     // Counts every AST and synthesized body emitted into the arena.
     public let directTranslatedCount: Int64
-    public let fallbackTranslatedCount: Int64
 
-    init(arena: ChirArenaPackage, directTranslatedCount: Int64, fallbackTranslatedCount: Int64) {
+    init(arena: ChirArenaPackage, directTranslatedCount: Int64) {
         this.arena = arena
         this.directTranslatedCount = directTranslatedCount
-        this.fallbackTranslatedCount = fallbackTranslatedCount
     }
 }
 
@@ -1026,7 +1024,6 @@ public class ArenaAST2CHIR {
                 if (!registry.IsLoweredFunction(item)) { continue }
                 let fn = registry.Shell(item)
                 registry.Bind(types.ImportFunctionDecl(fn), fn)
-                scheduled.add(fn.nodeId)
                 if (fn.hasPendingBody) { bodies.add((item.genericDecl, fn, Some(item.subst))) }
             }
         }
@@ -1049,9 +1046,6 @@ public class ArenaAST2CHIR {
                 }
             }
         }
-        var missingBodies = 0i64
-        var missingUserBodies = 0i64
-        var firstMissingBody: Option<Function> = None
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Finish")) {
             TranslateAnnotationRelatedDecls(arena)
             for (fn in initializerOrder) {
@@ -1066,9 +1060,7 @@ public class ArenaAST2CHIR {
                 let id = types.ImportFunctionDecl(fn)
                 arena.RegisterFunctionId(fn, id)
                 if (fn.hasPendingBody && !arena.HasBody(id)) {
-                    missingBodies++
-                    if (scheduled.contains(fn.nodeId)) { missingUserBodies++ }
-                    if (firstMissingBody.isNone()) { firstMissingBody = Some(fn) }
+                    throw IllegalStateException("missing directly translated body: " + fn.GetIdentifier())
                 }
             }
             FillArenaMetadata(arena)
@@ -1076,16 +1068,10 @@ public class ArenaAST2CHIR {
             CaptureArenaDeclarationMetadata(arena, cold)
         }
         if (opts.enableTimer) {
-            ProfileRecorder.RecordCodeInfo("AST2CHIR user body fallbacks", missingUserBodies)
             ProfileRecorder.RecordCodeInfo("AST2CHIR direct bodies", directTranslatedCount)
-            ProfileRecorder.RecordCodeInfo("AST2CHIR fallback bodies", missingBodies)
         }
-        if (let Some(fn) <- firstMissingBody) {
-            throw IllegalStateException("missing directly translated body: " + fn.GetIdentifier())
-        }
-        let result = ArenaAST2CHIRBuildResult(arena, directTranslatedCount, missingBodies)
         outputPackage = Some(cold)
-        return result
+        return ArenaAST2CHIRBuildResult(arena, directTranslatedCount)
     }
 
     func ChIRFunction(decl: AstDecl): Option<Function> {

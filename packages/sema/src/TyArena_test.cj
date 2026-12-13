@@ -724,22 +724,12 @@ class TyArenaTest {
     }
 
     @TestCase
-    func validationExceptionLeavesArenaReadyForNextMiss(): Unit {
-        let manager = TypeManager(true)
+    func arrayInterningPreservesFullWidthDimensions(): Unit {
+        let manager = TypeManager()
         let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
-        var overflowed = false
-        try {
-            let _ = manager.GetArrayTy(integer, UInt64.Max)
-        } catch (_: OverflowException) {
-            overflowed = true
-        }
-        @Expect(overflowed)
-
-        let first = manager.GetTupleTy([integer, integer])
-        let second = manager.GetTupleTy([integer, integer])
-        @Expect(refEq(first, second))
-        @Expect(first.tyId == second.tyId)
-        @Expect(first.tyId.raw, UInt32(TyArena.BuiltinCount()))
+        let array = manager.GetArrayTy(integer, UInt64.Max)
+        @Expect(manager.GetTySlot(array).payload, UInt64.Max)
+        @Expect(refEq(array, manager.GetArrayTy(integer, UInt64.Max)))
     }
 
     @TestCase

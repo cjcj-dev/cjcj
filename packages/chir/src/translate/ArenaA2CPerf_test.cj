@@ -166,9 +166,7 @@ class ArenaA2CPerfTest {
         let (res8, _, _) = f8.Build(workers: 8)
 
         @Expect(res1.directTranslatedCount, 84)
-        @Expect(res1.fallbackTranslatedCount, 0)
         @Expect(res8.directTranslatedCount, 84)
-        @Expect(res8.fallbackTranslatedCount, 0)
 
         let buf1 = ChirArenaSerializer.Serialize(res1.arena.ToWirePackage())
         let buf8 = ChirArenaSerializer.Serialize(res8.arena.ToWirePackage())
@@ -326,9 +324,7 @@ class ArenaA2CPerfTest {
         let f8 = makeFixture()
         let (res8, _, _) = f8.Build(workers: 8)
 
-        @Expect(res1.fallbackTranslatedCount, 0)
         @Assert(res1.directTranslatedCount >= totalFuncs)
-        @Expect(res8.fallbackTranslatedCount, res1.fallbackTranslatedCount)
         @Expect(res8.directTranslatedCount, res1.directTranslatedCount)
 
         // Positive control: maybeUnreachable MUST be non-empty and match workers=1 identically.
@@ -416,7 +412,6 @@ class ArenaA2CPerfTest {
         for (jobs in [1i64, 8i64]) {
             let f = makeFixture()
             let (result, _, _) = f.Build(workers: jobs)
-            @Expect(result.fallbackTranslatedCount, 0)
             let body = ArenaASTBody(result.arena, "demoted_caller")
             var concreteCalls = 0i64
             for (i in 0..body.ExprCount() where ArenaExprKind(body.ReadExpr(i).kind) == ExprKind.APPLY) {

@@ -280,12 +280,11 @@ class ArenaClosureConvPerfTest {
         caller.AppendExpr(entry, ExprKind.EXIT, [])
 
         f.FreezeAll()
-        @Assert(f.pkg.globalUsesRebuildCount, 0)
+        @Assert(f.pkg.UsesNeedRebuild())
 
         let _ = ArenaClosureConversion.RunOnPackage(f.pkg, jobs: 4)
 
-        // Must NOT trigger RebuildGlobalUses / EnsureGlobalUses during closure conversion.
-        @Expect(f.pkg.globalUsesRebuildCount, 0)
+        @Expect(f.pkg.UsesNeedRebuild())
         // Only escapingTarget should get a $Cf global wrapper class; directOnlyTarget must not.
         let cfNames = f.ClosureDefNames("$Cf")
         @Assert(cfNames.size, 1)
@@ -319,9 +318,8 @@ class ArenaClosureConvPerfTest {
         @Expect(wrappedAllocations, 1)
         f.VerifyAll()
 
-        // Positive control: accessing pkg.funcUses DOES increment globalUsesRebuildCount.
-        let _ = f.pkg.funcUses
-        @Expect(f.pkg.globalUsesRebuildCount, 1)
+        f.pkg.EnsureGlobalUses()
+        @Expect(!f.pkg.UsesNeedRebuild())
     }
 
     @TestCase

@@ -7,7 +7,6 @@ import cjcj::basic.Errorln as Errorf
 import cjcj::basic.Infoln as Infof
 import std.collection.*
 import std.convert.*
-import std.env.getVariable
 import std.fs.File
 
 private let OVERFLOW_NAMES: Array<(String, OverflowStrategy)> = [
@@ -724,19 +723,8 @@ foreign {
 }
 
 public func ReleasePhaseFreeHeap(phase!: String = ""): UInt64 {
-    if (getVariable("CJCJ_PHASE_RELEASE_HEAP") == Some("0")) { return 0 }
-    var keepBytes = UIntNative(0)
-    if (let Some(raw) <- getVariable("CJCJ_PHASE_RELEASE_HEAP_KEEP_MB")) {
-        let mib = UInt64.tryParse(raw, radix: 10) ?? 0
-        if (mib <= UInt64(UIntNative.Max) / (1024 * 1024)) {
-            keepBytes = UIntNative(mib * 1024 * 1024)
-        }
-    }
-    let released = unsafe { UInt64(CJCJ_ReleaseFreeHeap(keepBytes)) }
-    if (getVariable("CJCJ_PHASE_RELEASE_HEAP_TRACE") == Some("1")) {
-        eprintln("CJCJ_PHASE_RELEASE_HEAP phase=${phase} released=${released}")
-    }
-    return released
+    let _ = phase
+    return unsafe { UInt64(CJCJ_ReleaseFreeHeap(0)) }
 }
 
 public func FreeIdleMemoryToOS(phase!: String = "idle"): Unit {

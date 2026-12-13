@@ -423,10 +423,7 @@ public open class GlobalOptions <: Option {
     public var constEvalDebug: Bool = false
     public var computeAnnotationsDebug: Bool = false
     public var disableCodeGen: Bool = false
-    public var disableDeserializer: Bool = false
     public var chirDebugOptimizer: Bool = false
-    public var chirEA: Bool = false
-    public var chirLICM: Bool = false
     public var chirWFC: Bool = false
     public var chirCC: Bool = false
     public var codegenDebugMode: Bool = false
@@ -436,10 +433,7 @@ public open class GlobalOptions <: Option {
     public var disableSemaVic: Bool = false
     public var enableChirRGetOrThrowE: Bool = false
     public var disableChirMergeBlocks: Bool = false
-    public var disableChirUselessImportElimination: Bool = false
-    public var enableOpaque: Bool = false
     public var chirRenderMode: CHIRMode = CHIRMode.NA
-    public var chirHLIR: Bool = false
     public var strictNumberMode: Bool = false
     public var fastMathMode: Bool = false
     public var enableCoverage: Bool = false
@@ -635,10 +629,7 @@ public open class GlobalOptions <: Option {
         constEvalDebug = other.constEvalDebug
         computeAnnotationsDebug = other.computeAnnotationsDebug
         disableCodeGen = other.disableCodeGen
-        disableDeserializer = other.disableDeserializer
         chirDebugOptimizer = other.chirDebugOptimizer
-        chirEA = other.chirEA
-        chirLICM = other.chirLICM
         chirWFC = other.chirWFC
         chirCC = other.chirCC
         codegenDebugMode = other.codegenDebugMode
@@ -648,10 +639,7 @@ public open class GlobalOptions <: Option {
         disableSemaVic = other.disableSemaVic
         enableChirRGetOrThrowE = other.enableChirRGetOrThrowE
         disableChirMergeBlocks = other.disableChirMergeBlocks
-        disableChirUselessImportElimination = other.disableChirUselessImportElimination
-        enableOpaque = other.enableOpaque
         chirRenderMode = other.chirRenderMode
-        chirHLIR = other.chirHLIR
         strictNumberMode = other.strictNumberMode
         fastMathMode = other.fastMathMode
         enableCoverage = other.enableCoverage
@@ -848,8 +836,6 @@ public open class GlobalOptions <: Option {
             addOptimizationFlag(selectedCHIROpts, OptimizationFlag.SWITCH_OPT)
             addOptimizationFlag(selectedCHIROpts, OptimizationFlag.VALUE_RANGE_ANALYSIS)
             addOptimizationFlag(selectedCHIROpts, OptimizationFlag.REDUNDANT_LOAD)
-            chirEA = true
-            chirLICM = true
         } else {
             selectedCHIROpts.clear()
         }
@@ -1806,8 +1792,6 @@ public open class GlobalOptions <: Option {
             BoolToSerializedString(enableMacroInLSP),
             BoolToSerializedString(enableCompileTest),
             BoolToSerializedString(implicitPrelude),
-            BoolToSerializedString(chirEA),
-            BoolToSerializedString(chirLICM),
             BoolToSerializedString(chirCC),
             OptimizationLevelToSerializedString(),
             StackTraceFormatToSerializedString(),
@@ -1830,7 +1814,6 @@ public open class GlobalOptions <: Option {
             BoolToSerializedString(interpMainNoLinkage),
             BoolToSerializedString(disableCodeGen),
             BoolToSerializedString(enableLocalMode),
-            BoolToSerializedString(disableDeserializer),
             BoolToSerializedString(enableArktsInterop),
             AggressiveParallelCompileToSerializedString(),
         ]

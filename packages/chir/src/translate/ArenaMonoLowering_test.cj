@@ -215,7 +215,6 @@ class ArenaMonoLoweringTest {
         @Assert(catalog.funcItems.size, 1)
         let lower = m.f.Lowerer(CHIRContext())
         let built = lower.BuildArenaPackageWithStats(m.f.ast, workers: 4)
-        @Expect(built.fallbackTranslatedCount, 0)
         @Expect(MonoCalls(ArenaASTBody(built.arena, "caller"), catalog.funcItems[0].mangledName), true)
     }
 

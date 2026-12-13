@@ -40,7 +40,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("control", [f.Integer(7)], f.intTy)
 
         let (stats, _, _) = f.Build()
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         SameShape(f, stats.arena, "cast")
         for (arena in [stats.arena, f.IncrementalArena()]) {
@@ -59,7 +58,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("deferred", [local, assign, CreateRefExpr(local)], f.intTy)
 
         let (stats, _, _) = f.Build()
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         SameShape(f, stats.arena, "deferred")
         for (arena in [stats.arena, f.IncrementalArena()]) {
@@ -96,7 +94,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("sum_range", [sum, loop, CreateRefExpr(sum)], f.intTy)
 
         let (stats, _, _) = f.Build()
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         for (arena in [stats.arena, f.IncrementalArena()]) {
             @Expect(ArenaASTExecute(f, arena, "sum_range"), 12)
@@ -110,7 +107,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("destructure", [binding, CreateRefExpr(decl)], f.intTy)
 
         let (stats, _, _) = f.Build()
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         SameShape(f, stats.arena, "destructure")
         for (arena in [stats.arena, f.IncrementalArena()]) {
@@ -131,7 +127,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("destructure", [binding, CreateRefExpr(decl)], f.intTy)
         let (stats, _, _) = f.Build()
         @Expect(stats.directTranslatedCount, 5)
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(ArenaASTExecute(f, stats.arena, "destructure"), 42)
     }
 
@@ -150,7 +145,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("read_item", [CreateRefExpr(decl)], f.intTy)
 
         let (stats, cold, _) = f.Build()
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         for (global in cold.GetGlobalVarsRef()) {
             if (global.GetSrcCodeIdentifier() != "item") { continue }
@@ -236,7 +230,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("trivial_case", [CreateRefExpr(mode)], plainTy)
 
         let (stats, _, _) = f.Build()
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         for (name in ["payload_case", "empty_case", "qualified_case", "trivial_case"]) {
             SameShape(f, stats.arena, name)
@@ -253,7 +246,6 @@ class ArenaTranslatorZeroFallbackTest {
 
         let (stats, _, _) = f.Build()
         @Expect(stats.directTranslatedCount, 5)
-        @Expect(stats.fallbackTranslatedCount, 0)
         for (arena in [stats.arena, f.IncrementalArena()]) {
             let result = ArenaASTExecuteValue(f, arena, "payload_case")
             @Assert(result.kind == InterpreterValueKind.ITUPLE, true)
@@ -281,7 +273,6 @@ class ArenaTranslatorZeroFallbackTest {
             return
         }
         @Expect(stats.directTranslatedCount, 5)
-        @Expect(stats.fallbackTranslatedCount, 0)
         let fields = ArenaASTExecuteValue(f, stats.arena, "payload_case").GetElements()
         @Assert(fields.size, 2)
         @Expect(fields[0].GetBool(), true)
@@ -316,7 +307,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Publish(annotation, "Marker")
 
         let (stats, cold, _) = f.Build()
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         for (global in cold.GetGlobalVarsRef()) {
             if (!global.TestAttr(Attribute.CONST)) { continue }
@@ -375,7 +365,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("read_property", [access], f.intTy, params: [parameter])
 
         let (stats, _, _) = f.Build()
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         for (name in ["record_init", "box_init", "make_record", "make_box", "read_property"]) {
             SameShape(f, stats.arena, name)
@@ -437,7 +426,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("read_field", [reset, f.Call(read, pairTy, [originalValue])], pairTy)
 
         let (stats, _, _) = f.Build()
-        @Expect(stats.fallbackTranslatedCount, 0)
         for (arena in [stats.arena, f.IncrementalArena()]) {
             ArenaUpdateMemberVarPath().RunOnPackage(arena)
             let values = ArenaASTExecuteValue(f, arena, "read_field").GetElements()
@@ -481,7 +469,6 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("critical_section", [sync], f.unitTy, params: [parameter])
 
         let (stats, _, _) = f.Build()
-        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         SameShape(f, stats.arena, "critical_section")
     }

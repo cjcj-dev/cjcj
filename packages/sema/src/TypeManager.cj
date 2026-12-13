@@ -3,7 +3,6 @@ package cjcj::sema
 import std.collection.*
 import std.sort.sort
 import std.sync.{AtomicInt64, Mutex}
-import std.env.getVariable
 import cjcj::ast.*
 import cjcj::modules.GetPackageRelation as ModulesGetPackageRelation
 import cjcj::modules.PackageRelation as ModulesPackageRelation
@@ -549,14 +548,12 @@ private class CanonicalTypeStore {
     private let publishedOwner: AtomicInt64
     private let locations = ArrayList<(Int64, TyId)>(0)
     private let externalIds = HashMap<Int64, (UInt64, TyId, PlaceholderSnapshot)>(0)
-    private let traces: Option<HashMap<Int64, String>>
     private let publishIds: Bool
 
-    public init(validate: Bool, publishIds!: Bool = true) {
+    public init(publishIds!: Bool = true) {
         let shardCount = if (publishIds) { 64 } else { 1 }
         shards = Array<CanonicalTypeShard>(shardCount, { _ => CanonicalTypeShard() })
         publishedOwner = AtomicInt64(identityArena.owner)
-        traces = if (validate) { Some(HashMap<Int64, String>()) } else { None }
         this.publishIds = publishIds
     }
 
@@ -757,11 +754,6 @@ private class CanonicalTypeStore {
             }
 
             let ty = desc.Construct()
-            // Validation can throw. Finish it before assigning a slot or entry.
-            if ((let Some(stacks) <- traces) && ty.Hash() % 16 == 0) {
-                let stack = ThreadSnapshot.dumpCurrentThread().toString()
-                synchronized(idMutex) { stacks[ty.objectId] = stack }
-            }
             shard.entries.reserve(1)
             let id = arena.Append(TySlot(desc.kindIndex, flags: desc.flags, returnTyId: ret, payload: desc.payload),
                 argLen: argLen, modeLen: modeLen)
@@ -834,50 +826,11 @@ private class CanonicalTypeStore {
         return WithSlot<UInt8>(ty, { arena, slot => arena.Mode(slot, index) })
     }
 
-    // Take every shard in order before inspecting or clearing the store.
+    // Take every shard in order before clearing the store.
     // Interning takes at most one shard and always takes it before idMutex.
     private func WithShardsLocked<T>(index: Int64, action: () -> T): T {
         if (index == shards.size) { return action() }
         synchronized(shards[index].mutex) { return WithShardsLocked<T>(index + 1, action) }
-    }
-
-    public func Validate(): Bool {
-        return WithShardsLocked<Bool>(0, { =>
-            let tysByHash = HashMap<Int64, ArrayList<Ty>>()
-            var total: Int64 = 0
-            var sampled: Int64 = 0
-            var violations: Int64 = 0
-            for (shard in shards) {
-                for (entry in shard.entries) {
-                    let ty = entry.ty ?? continue
-                    total++
-                    let hash = ty.Hash()
-                    if (hash % 16 != 0) { continue }
-                    sampled++
-                    if (let Some(tys) <- tysByHash.get(hash)) {
-                        for (other in tys) {
-                            if (ty == other && ty.objectId != other.objectId) {
-                                violations++
-                                eprintln("TY-INTERN-VIOLATION hash=${hash} left=${other.objectId} right=${ty.objectId}")
-                                eprintln("TY-INTERN-LEFT ${other.String()}")
-                                if (let Some(stacks) <- traces) {
-                                    if (let Some(trace) <- stacks.get(other.objectId)) { eprintln(trace) }
-                                }
-                                eprintln("TY-INTERN-RIGHT ${ty.String()}")
-                                if (let Some(stacks) <- traces) {
-                                    if (let Some(trace) <- stacks.get(ty.objectId)) { eprintln(trace) }
-                                }
-                            }
-                        }
-                        tys.add(ty)
-                    } else {
-                        tysByHash[hash] = ArrayList<Ty>([ty])
-                    }
-                }
-            }
-            eprintln("TY-INTERN-VALIDATION TOTAL=${total} SAMPLED=${sampled} VIOLATIONS=${violations}")
-            return violations == 0
-        })
     }
 
     public func Clear(): Unit {
@@ -890,7 +843,6 @@ private class CanonicalTypeStore {
             for (shard in shards) { shard.Clear() }
             locations.clear()
             externalIds.clear()
-            if (let Some(stacks) <- traces) { stacks.clear() }
             identityArena = TyArena()
             publishedOwner.store(identityArena.owner)
         }
@@ -958,12 +910,11 @@ public class TypeManager {
     private var declInstantiationStatus: HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>> =
         HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
     private let canonicalTypes: CanonicalTypeStore
-    private let ephemeralTypes = CanonicalTypeStore(false, publishIds: false)
+    private let ephemeralTypes = CanonicalTypeStore(publishIds: false)
     private let ownsCanonicalTypes: Bool
     private let borrowsBodyTables: Bool
     private var bodyNamespace: String
     public var enumConstructorsFrozen = false
-    private var validateTypeManagerInterning: Bool = false
     private let unsolvedTyVars: ArrayList<GenericsTy> = ArrayList<GenericsTy>()
     private let tyVarScopes: ArrayList<TyVarScope> = ArrayList<TyVarScope>()
     private let memberNames: HashMap<Decl, MemberNameIndex>
@@ -979,10 +930,6 @@ public class TypeManager {
     public var compileTestsOnly: Bool = false
 
     public init() {
-        this((getVariable("CJC_VALIDATE_TY_INTERNING") ?? "") == "1")
-    }
-
-    internal init(validateInterning: Bool) {
         builtinTyToExtendMap = ArrayList<TyExtendsEntry>()
         declToExtendMap = ArrayList<DeclExtendsEntry>()
         declToExtendIndex = HashMap<Int64, DeclExtendsEntry>()
@@ -991,8 +938,7 @@ public class TypeManager {
         memberNames = HashMap<Decl, MemberNameIndex>()
         constructorNames = HashMap<Decl, MemberNameIndex>()
         tyVarScopes.add(TyVarScope())
-        validateTypeManagerInterning = validateInterning
-        canonicalTypes = CanonicalTypeStore(validateTypeManagerInterning)
+        canonicalTypes = CanonicalTypeStore()
         allowLocalCache = false
         ownsCanonicalTypes = true
         borrowsBodyTables = false
@@ -1017,7 +963,6 @@ public class TypeManager {
         ownsCanonicalTypes = false
         borrowsBodyTables = light
         bodyNamespace = "${parent.bodyNamespace}body${ordinal}:"
-        validateTypeManagerInterning = parent.validateTypeManagerInterning
         anyTy = parent.anyTy
         ctypeTy = parent.ctypeTy
         compileTestsOnly = parent.compileTestsOnly
@@ -1411,10 +1356,6 @@ public class TypeManager {
 
     public func SetSemaCTypeTy(semCTypeTy: Ty): Unit {
         ctypeTy = semCTypeTy
-    }
-
-    private func ValidateTypeManagerInterning(): Bool {
-        return canonicalTypes.Validate()
     }
 
     public func GetInstantiatedTys(ty: Ty, mts: MultiTypeSubst): TySet {
@@ -3048,12 +2989,6 @@ public class TypeManager {
     }
 
     public func ReleasePostSemaCaches(): Unit {
-        if (validateTypeManagerInterning) {
-            let interningValid = ValidateTypeManagerInterning()
-            if (!interningValid) {
-                throw IllegalStateException("Ty interning invariant violation")
-            }
-        }
         ReleaseSemaQueryCaches()
         ClearRecordUsedExtends()
         boxedNonGenericDecls.clear()

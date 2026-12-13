@@ -105,11 +105,10 @@ class ArenaSmallOptsPerfTest {
         caller.Exit(caller.entry)
         leaf.Verify()
         caller.Verify()
-        let rebuilds = f.pkg.globalUsesRebuildCount
         @Expect(ArenaSmallOpts(f.pkg, jobs: 2).RunUnit2Void(), 0)
-        @Expect(f.pkg.globalUsesRebuildCount, rebuilds)
+        @Expect(f.pkg.UsesNeedRebuild())
         @Expect(f.pkg.funcUses[leaf.id].size, 1)
-        @Expect(f.pkg.globalUsesRebuildCount, rebuilds + 1)
+        @Expect(!f.pkg.UsesNeedRebuild())
     }
 
     @TestCase

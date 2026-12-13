@@ -34,10 +34,6 @@ public class ChirArenaPackage {
     private let bodies = ArrayList<Option<ChirFuncArena>>()
     private var secondaryUseBodies = 0i64
     private let cachedSharedEpoch = AtomicInt64(-1)
-    @When[test]
-    private var rebuildCount = 0i64
-    @When[test]
-    prop globalUsesRebuildCount: Int64 { get() { synchronized(bodyMutex) { rebuildCount } } }
     private let functionIds = HashMap<Int64, FuncId>()
     // Retain the defining shell when several declarations share an arena ID.
     private let definedDeclarations = HashMap<FuncId, Function>()
@@ -448,7 +444,7 @@ public class ChirArenaPackage {
         }
     }
 
-    private func UsesNeedRebuild(): Bool {
+    func UsesNeedRebuild(): Bool {
         if (globalUsesDirtyFlag.load()) { return true }
         let epoch = cachedSharedEpoch.load()
         return epoch >= 0 && epoch != typeArena.sharedUseEpoch.load()
@@ -492,8 +488,6 @@ public class ChirArenaPackage {
             }
         }
         cachedSharedEpoch.store(if (secondaryUseBodies == 0) { -1 } else { typeArena.ObserveSharedUses() })
-        @When[test]
-        let _ = rebuildCount++
         globalUsesDirtyFlag.store(false)
     }
 

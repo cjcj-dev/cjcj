@@ -73,7 +73,6 @@ private class ForInFinallyFixture {
         let locals: Array<Node> = [counter]
         f.Add("test", locals.concat(nodes).concat([CreateRefExpr(counter)]), f.intTy)
         let (result, _, _) = f.Build()
-        @Expect(result.fallbackTranslatedCount, 0)
         return result.arena
     }
 }
@@ -191,7 +190,6 @@ class ArenaFinallyRethrowTest {
         let locals: Array<Node> = [t.counter]
         t.f.Add("test", locals.concat(nodes).concat([t.f.Integer(0)]), t.f.intTy, params: params)
         let (result, _, _) = t.f.Build()
-        @Assert(result.fallbackTranslatedCount, 0)
         return ArenaASTBody(result.arena, "test")
     }
 
