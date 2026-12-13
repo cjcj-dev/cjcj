@@ -48,6 +48,7 @@ public class ChirArenaPackage {
     private var wireFuncIds: Option<Array<FuncId>> = None
     private var wireDeclIds: Option<Array<DefId>> = None
     var wireMetadata = WireMetadata()
+    private var reflectionParameters: Option<HashMap<FuncId, Array<ArenaParameterMetadata>>> = None
 
     // A declaration can have a row without a wire sidecar. Match the defaults
     // used by declaration projection and let the last annotation win.
@@ -95,6 +96,54 @@ public class ChirArenaPackage {
         return if (factory == ARENA_INVALID_ID) { "none" } else { typeArena.ReadString(factory) }
     }
     public func DefinitionAnnotationFactory(id: DefId): String { FactoryName(wireMetadata.defs.get(id)) }
+    public func MemberAnnotationFactory(id: UInt32): String { FactoryName(wireMetadata.members.get(id)) }
+
+    private func DeclarationLocation(extra: Option<WireDeclExtra>): DebugLocation {
+        typeArena.DecodeFunctionLocation(extra.map({ row => row.loc }) ?? 0u64)
+    }
+
+    public func FunctionLocation(id: FuncId): DebugLocation { DeclarationLocation(wireMetadata.funcs.get(id)) }
+    public func GlobalLocation(id: GlobalId): DebugLocation { DeclarationLocation(wireMetadata.globals.get(id)) }
+    public func DefinitionLocation(id: DefId): DebugLocation { DeclarationLocation(wireMetadata.defs.get(id)) }
+    public func MemberLocation(id: UInt32): DebugLocation { DeclarationLocation(wireMetadata.members.get(id)) }
+
+    public func FunctionOriginalGenerics(id: FuncId): ArenaSpan {
+        wireMetadata.funcs.get(id).map({ row => row.originalGenerics }) ?? ArenaSpan()
+    }
+
+    // Share the compact snapshot made before declaration-only bodies are detached.
+    public func BindReflectionParameters(parameters: HashMap<FuncId, Array<ArenaParameterMetadata>>): Unit {
+        reflectionParameters = Some(parameters)
+    }
+
+    public func FunctionParameters(id: FuncId): Array<ArenaParameterMetadata> {
+        if (let Some(parameters) <- reflectionParameters) {
+            return parameters.get(id) ?? Array<ArenaParameterMetadata>()
+        }
+        if (wireMetadata.captureWire) { return ReadWireParameters(id) }
+        return Array<ArenaParameterMetadata>()
+    }
+
+    private func ReadWireParameters(id: FuncId): Array<ArenaParameterMetadata> {
+        let body = GetBody(id) ?? WireDeclaration(id)
+        let values = if (body.RootGroup() != ARENA_INVALID_ID) {
+            ArenaOptParameters(body, body.ReadGroup(body.RootGroup()))
+        } else {
+            let params = ArrayList<ValId>()
+            for (i in 0..body.ValueCount()) {
+                let value = body.ValueIdAt(i)
+                if (ArenaValueTag(value) == ARENA_PARAMETER) { params.add(value) }
+            }
+            params.toArray()
+        }
+        return values.map({ value =>
+            let (_, source) = body.ValueNames(value)
+            let name = if (source == ARENA_INVALID_ID) { "" } else { typeArena.ReadString(source) }
+            let key = (UInt64(id) << 32) | UInt64(value)
+            let factory = wireMetadata.params.get(key).map({ extra => extra.factory }) ?? ARENA_INVALID_ID
+            ArenaParameterMetadata(name, body.ReadValue(value).typeId, factory)
+        })
+    }
 
     public func FunctionLinkTypeInfo(id: FuncId): BasicLinkage {
         LinkageOf(wireMetadata.funcs.get(id), typeArena.ReadFunction(id).linkage)
@@ -126,46 +175,66 @@ public class ChirArenaPackage {
         return pkg
     }
 
-    // All requested wire outputs and reflection parameters have been emitted.
-    // Keep only declaration queries made through the public CodeGen accessors
-    // (plus function diagnostic locations when runtime call constraints exist).
-    public func ReleaseWireMetadataForCodeGen(): Unit {
-        MarkGlobalUsesDirty()
-        if (wireMetadata.captureWire) { return }
+    private func NeedsRuntimeConstraintLocations(): Bool {
         let constraintMask = ArenaAttr(Attribute.NO_HEAP_ALLOC) | ArenaAttr(Attribute.NO_WRITE_BARRIER) |
             ArenaAttr(Attribute.NO_WRITE_BARRIER_REC)
-        var keepFuncLocations = false
         for (body in SnapshotBodies()) {
             if (let Some(fnBody) <- body) {
                 if ((typeArena.ReadFunction(fnBody.FunctionId()).attrHigh & constraintMask) != 0) {
-                    keepFuncLocations = true
-                    break
+                    return true
                 }
             }
         }
+        return false
+    }
+
+    // Full wire packages still need their complete serialization directory.
+    public func ReleaseWireMetadataForCodeGen(keepFuncLocations!: Bool = false, keepLocations!: Bool = false,
+        keepDebugOriginals!: Bool = false, keepReflection!: Bool = false): Unit {
+        MarkGlobalUsesDirty()
+        if (!keepReflection) { reflectionParameters = None }
+        if (wireMetadata.captureWire) { return }
+        if (keepReflection && reflectionParameters.isNone()) {
+            let parameters = HashMap<FuncId, Array<ArenaParameterMetadata>>()
+            for (id in 0..FunctionCount()) {
+                let params = ReadWireParameters(id)
+                if (!params.isEmpty()) { parameters[id] = params }
+            }
+            reflectionParameters = Some(parameters)
+        }
+        let diagnostics = keepFuncLocations || NeedsRuntimeConstraintLocations()
         let kept = WireMetadata()
         kept.captureWire = false
-        for ((source, target, keepLoc) in [
-            (wireMetadata.funcs, kept.funcs, keepFuncLocations),
-            (wireMetadata.globals, kept.globals, false),
-            (wireMetadata.defs, kept.defs, false),
-            (wireMetadata.ctors, kept.ctors, false)]) {
+        for ((source, target, keepLoc, isFunction) in [
+            (wireMetadata.funcs, kept.funcs, keepLocations || diagnostics, true),
+            (wireMetadata.globals, kept.globals, keepLocations, false),
+            (wireMetadata.defs, kept.defs, keepLocations, false),
+            (wireMetadata.ctors, kept.ctors, false, false)]) {
             for ((id, extra) in source) {
                 var row = WireDeclExtra()
                 row.factory = extra.factory
                 if (keepLoc) { row.loc = extra.loc }
+                if (isFunction && keepDebugOriginals) { row.originalGenerics = extra.originalGenerics }
                 let start = kept.annotations.size
                 for (i in 0..extra.annotations.len) {
                     let entry = wireMetadata.annotations[extra.annotations.start + i]
                     if (entry.kind == CHIRFB_ANNOTATION_LINK_TYPE_INFO ||
                         entry.kind == CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS ||
                         entry.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD ||
-                        (keepLoc && entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING)) {
+                        (isFunction && diagnostics && entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING)) {
                         kept.annotations.Add(entry)
                     }
                 }
                 row.annotations = ArenaSpan(start: start, len: kept.annotations.size - start)
                 if (!row.IsEmpty()) { target[id] = row }
+            }
+        }
+        if (keepLocations || keepReflection) {
+            for ((id, extra) in wireMetadata.members) {
+                var row = WireDeclExtra()
+                if (keepLocations) { row.loc = extra.loc }
+                if (keepReflection) { row.factory = extra.factory }
+                if (!row.IsEmpty()) { kept.members[id] = row }
             }
         }
         wireMetadata = kept

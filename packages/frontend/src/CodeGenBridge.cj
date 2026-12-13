@@ -5,26 +5,22 @@ import std.sync.{Condition, Mutex}
 import cjcj::chir.translate.ArenaAST2CHIR
 import cjcj::chir.{ArenaPhase5BWirePackage, ArenaNoHeapAllocChecker,
     ArenaNoWriteBarrierRecChecker, PrepareArenaCodeGenHandles, FuncId, ToCHIRPhaseIndex, ChirArenaPrinter,
-    ChirArenaWirePackage}
+    ChirArenaWirePackage, ARENA_INVALID_ID, AttributeIndex, DefId, FuncKindIndex}
 import cjcj::chir.opt.{ArenaClosureConversion, ArenaDevirtualization, ArenaFunctionInline, ArenaInlinePolicy,
-    ArenaLocalOptRunner, ArenaRangePropagation, ArenaSmallOpts, ChirPassManager, RebindArenaPipelineMetadata}
+    ArenaLocalOptRunner, ArenaOptEffectMap, ArenaRangePropagation, ArenaSmallOpts, ChirPassManager,
+    RebindArenaPipelineMetadata}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.CHIRBuilder as ChirBuilder
 import cjcj::chir.CHIRType
 import cjcj::chir.CHIRTypeCache
 import cjcj::chir.ChirArenaPackage
-import cjcj::chir.CustomTypeDef as ChirCustomTypeDef
 import cjcj::chir.FuncKind as ChirFuncKind
-import cjcj::chir.Function as ChirFunction
-import cjcj::chir.GlobalValue as ChirGlobalValue
 import cjcj::chir.LocalLoweringTargetChecker
 import cjcj::chir.LocalLoweringUnsupportedException
 import cjcj::chir.LocalLoweringReport
-import cjcj::chir.OptEffectCHIRMap as ChirOptEffectCHIRMap
 import cjcj::chir.Package as RealCHIRPackage
 import cjcj::chir.ToCHIRPhase
-import cjcj::chir.Value as ChirValue
 import cjcj::ast.Package as RealASTPackage
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::codegen.CHIRData as CodegenCHIRData
@@ -48,93 +44,47 @@ import cjcj::utils.ProfileRecorder
 import cjcj::utils.ReleasePhaseFreeHeap
 import cjcj::utils.{TaskQueue, TaskResult}
 
+private func ArenaDeclAttr(low: UInt64, high: UInt64, attr: ChirAttribute): Bool {
+    let index = AttributeIndex(attr)
+    let word = if (index < 64) { low } else { high }
+    return (word & (1u64 << UInt64(index % 64))) != 0
+}
+
 // C++: CHIR/CHIR.cpp:94-102.
-private func IsDesugaredNoneStaticConstructor(arena: ChirArenaPackage, value: ChirValue): Bool {
-    let function = (value as ChirFunction) ?? return false
-    if (!function.TestAttr(ChirAttribute.COMPILER_ADD) || function.TestAttr(ChirAttribute.STATIC)) { return false }
-    let kind = function.GetFuncKind()
-    if (kind != ChirFuncKind.CLASS_CONSTRUCTOR && kind != ChirFuncKind.STRUCT_CONSTRUCTOR) { return false }
-    let id = arena.FindFunctionId(function) ?? return false
-    return arena.HasBody(id)
+private func IsDesugaredNoneStaticConstructor(arena: ChirArenaPackage, id: FuncId): Bool {
+    let row = arena.typeArena.ReadFunction(id)
+    return ArenaDeclAttr(row.attrBits, row.attrHigh, ChirAttribute.COMPILER_ADD) &&
+        !ArenaDeclAttr(row.attrBits, row.attrHigh, ChirAttribute.STATIC) &&
+        (row.kind == UInt8(FuncKindIndex(ChirFuncKind.CLASS_CONSTRUCTOR)) ||
+        row.kind == UInt8(FuncKindIndex(ChirFuncKind.STRUCT_CONSTRUCTOR))) && arena.HasBody(id)
 }
 
 // C++: CHIR/CHIR.cpp:104-111.
-private func GetNoneStaticMemberVars(def: ChirCustomTypeDef): HashSet<String> {
+private func GetNoneStaticMemberVars(arena: ChirArenaPackage, owner: DefId): HashSet<String> {
     let vars = HashSet<String>()
-    for (info in def.GetDirectInstanceVars()) {
-        vars.add(info.rawMangledName)
+    if (owner == ARENA_INVALID_ID) { return vars }
+    let types = arena.typeArena
+    let members = types.ReadDefinition(owner).members
+    for (i in 0..members.len) {
+        let member = types.ReadMember(types.DeclarationIdAt(members, i))
+        if (member.linkageName != ARENA_INVALID_ID &&
+            !ArenaDeclAttr(member.attrBits, member.attrHigh, ChirAttribute.STATIC)) {
+            vars.add(types.ReadString(member.linkageName))
+        }
     }
     return vars
 }
 
-// C++: CHIR/CHIR.cpp:113-116.
-private func GetRawMangledName(value: ChirValue): String {
-    return (value as ChirGlobalValue).getOrThrow().GetRawMangledName()
+private func GetRawMangledName(arena: ChirArenaPackage, id: FuncId): String {
+    let types = arena.typeArena
+    let name = types.ReadFunction(id).linkageName
+    return if (name == ARENA_INVALID_ID) { "" } else { types.ReadString(name) }
 }
 
-// C++: CHIR/CHIR.cpp:118-128.
-private func GetRawMangledNameSet(values: HashSet<ChirValue>): HashSet<String> {
-    let result = HashSet<String>()
-    for (value in values) {
-        let name = GetRawMangledName(value)
-        if (!name.isEmpty()) {
-            result.add(name)
-        }
-    }
-    return result
-}
-
-// C++: CHIR/CHIR.cpp:130-166.
-private func UpdateOptEffectMapBecauseOfInit(arena: ChirArenaPackage, oldMap: ChirOptEffectCHIRMap,
-    newMap: OptEffectStrMap): Unit {
-    let sources = ArrayList<ChirValue>()
-    for ((source, _) in oldMap) {
-        sources.add(source)
-    }
-    for (source in sources) {
-        let affected = oldMap.get(source) ?? continue
-        let effectedNodePatch = HashSet<String>()
-        let affectedValues = ArrayList<ChirValue>()
-        for (value in affected) {
-            affectedValues.add(value)
-        }
-        for (value in affectedValues) {
-            if (IsDesugaredNoneStaticConstructor(arena, value)) {
-                let parentClass = (value as ChirFunction).getOrThrow().GetParentCustomTypeDef().getOrThrow()
-                for (member in GetNoneStaticMemberVars(parentClass)) {
-                    effectedNodePatch.add(member)
-                }
-                affected.remove(value)
-            }
-        }
-        if (!effectedNodePatch.isEmpty()) {
-            let keyName = GetRawMangledName(source)
-            if (!keyName.isEmpty()) {
-                if (!newMap.contains(keyName)) {
-                    newMap[keyName] = HashSet<String>()
-                }
-                for (member in effectedNodePatch) {
-                    newMap[keyName].add(member)
-                }
-            }
-        }
-        if (IsDesugaredNoneStaticConstructor(arena, source)) {
-            let parentClass = (source as ChirFunction).getOrThrow().GetParentCustomTypeDef().getOrThrow()
-            let effectedSet = GetRawMangledNameSet(affected)
-            for (member in effectedNodePatch) {
-                effectedSet.add(member)
-            }
-            for (member in GetNoneStaticMemberVars(parentClass)) {
-                if (!newMap.contains(member)) {
-                    newMap[member] = HashSet<String>()
-                }
-                for (effected in effectedSet) {
-                    newMap[member].add(effected)
-                }
-            }
-            oldMap.remove(source)
-        }
-    }
+private func AddEffects(result: OptEffectStrMap, source: String, names: HashSet<String>): Unit {
+    if (source.isEmpty() || names.isEmpty()) { return }
+    if (!result.contains(source)) { result[source] = HashSet<String>() }
+    result[source].add(all: names)
 }
 
 // C++: CHIR/CHIR.cpp:168-186.
@@ -160,22 +110,35 @@ private func DropOutIllegalString(newMap: OptEffectStrMap): Unit {
     }
 }
 
-// C++: CHIR/CHIR.cpp:188-200.
-private func UpdateEffectMapToString(arena: ChirArenaPackage, oldMap: ChirOptEffectCHIRMap, newMap: OptEffectStrMap): Unit {
+// C++: CHIR/CHIR.cpp:130-166, 188-200.
+func UpdateEffectMapToString(arena: ChirArenaPackage, effects: ArenaOptEffectMap, result: OptEffectStrMap): Unit {
     try (recorder = ProfileRecorder("CHIR", "UpdateEffectMapToString")) {
-        UpdateOptEffectMapBecauseOfInit(arena, oldMap, newMap)
-        for ((source, affected) in oldMap) {
-            let keyName = GetRawMangledName(source)
-            if (!keyName.isEmpty()) {
-                if (!newMap.contains(keyName)) {
-                    newMap[keyName] = HashSet<String>()
-                }
-                for (name in GetRawMangledNameSet(affected)) {
-                    newMap[keyName].add(name)
+        for (id in 0..arena.FunctionCount()) {
+            let affected = effects.AffectedBy(id)
+            if (affected.isEmpty()) { continue }
+            let source = GetRawMangledName(arena, id)
+            let constructor = IsDesugaredNoneStaticConstructor(arena, id)
+            let names = HashSet<String>()
+            for (target in affected) {
+                if (IsDesugaredNoneStaticConstructor(arena, target)) {
+                    let members = GetNoneStaticMemberVars(arena, arena.typeArena.ReadFunction(target).owner)
+                    // Constructor-to-constructor edges also patch the original source key.
+                    if (constructor) { AddEffects(result, source, members) }
+                    names.add(all: members)
+                } else {
+                    let name = GetRawMangledName(arena, target)
+                    if (!name.isEmpty()) { names.add(name) }
                 }
             }
+            if (constructor) {
+                for (member in GetNoneStaticMemberVars(arena, arena.typeArena.ReadFunction(id).owner)) {
+                    AddEffects(result, member, names)
+                }
+            } else {
+                AddEffects(result, source, names)
+            }
         }
-        DropOutIllegalString(newMap)
+        DropOutIllegalString(result)
     }
 }
 
@@ -259,7 +222,7 @@ class ToCHIR {
         DumpCHIRToFile(lowered, "AST_CHIR")
         if (options.outputMode == OutputMode.CHIR) {
             EmitCHIR(outputPath, ArenaPhase5BWirePackage(lowered), options.NeedDumpCHIR())
-            instance.chirData.getOrThrow().SetArenaPackage(declarations.GetName(), lowered)
+            instance.PublishArenaPackage(declarations.GetName(), lowered)
             return Some(declarations)
         }
         let (arena, cold) = if (!options.pluginPaths.isEmpty()) {
@@ -273,7 +236,7 @@ class ToCHIR {
         passes.Canonicalize(instance.kind, instance.cachedInfo, curVirtFuncWrapDep, delVirtFuncWrapForIncr)
         if (options.emitCHIRPhase == CandidateEmitCHIRPhase.RAW) {
             EmitCHIR(outputPath, ArenaPhase5BWirePackage(arena), options.NeedDumpCHIR())
-            instance.chirData.getOrThrow().SetArenaPackage(cold.GetName(), arena)
+            instance.PublishArenaPackage(cold.GetName(), arena)
             return Some(cold)
         }
 
@@ -292,25 +255,17 @@ class ToCHIR {
             }
         }
         try (recorder = ProfileRecorder("CHIR", "DeclarationSync")) {
-            instance.chirData.getOrThrow().SetCodeGenHandles(cold.GetName(), PrepareArenaCodeGenHandles(arena, cold, builder))
+            let handles = PrepareArenaCodeGenHandles(arena, cold, builder)
+            instance.chirData.getOrThrow().SetCodeGenHandles(cold.GetName(), handles)
+            if (!options.disableReflection) { arena.BindReflectionParameters(handles.parameters) }
         }
         if (options.enIncrementalCompilation) {
-            let effectMap = ChirOptEffectCHIRMap()
-            let shells = HashMap<FuncId, ChirFunction>()
-            for (fn in cold.GetGlobalFunctionsRef()) {
-                if (let Some(id) <- arena.FindFunctionId(fn)) { shells[id] = fn }
-            }
-            for ((id, source) in shells) {
-                let affected = HashSet<ChirValue>()
-                for (target in effects.AffectedBy(id)) {
-                    if (let Some(fn) <- shells.get(target)) { affected.add(fn) }
-                }
-                if (!affected.isEmpty()) { effectMap[source] = affected }
-            }
-            UpdateEffectMapToString(arena, effectMap, strEffectMap)
+            UpdateEffectMapToString(arena, effects, strEffectMap)
         }
-        instance.chirData.getOrThrow().SetArenaPackage(cold.GetName(), arena)
-        arena.ReleaseWireMetadataForCodeGen()
+        instance.PublishArenaPackage(cold.GetName(), arena)
+        let debug = options.enableCompileDebug || options.enableCoverage
+        arena.ReleaseWireMetadataForCodeGen(keepLocations: debug, keepDebugOriginals: debug,
+            keepReflection: !options.disableReflection)
         ReleasePhaseFreeHeap(phase: "post-chir-sync")
         return Some(cold)
     }
@@ -887,15 +842,17 @@ public func ConvertFrontendOptionsToCodegenOptions(options: GlobalOptions): Glob
     return options
 }
 
-public func GetVarInitDepMap(chirPkg: RealCHIRPackage): HashMap<String, String> {
+public func GetVarInitDepMap(arena: ChirArenaPackage): HashMap<String, String> {
     let dep = HashMap<String, String>()
-    for (globalVar in chirPkg.GetGlobalVarsWithInit()) {
-        if (globalVar.GetRawMangledName().isEmpty()) {
-            continue
-        }
-        if (let Some(initFunc) <- globalVar.GetInitFunc()) {
-            dep[globalVar.GetRawMangledName()] = initFunc.GetIdentifierWithoutPrefix()
-        }
+    let types = arena.typeArena
+    for (id in arena.globals) {
+        let row = types.ReadGlobal(id)
+        if (row.initializerKind != 2 || row.linkageName == ARENA_INVALID_ID) { continue }
+        let name = types.ReadString(row.linkageName)
+        if (name.isEmpty()) { continue }
+        let initName = types.ReadFunction(row.initializer).name
+        let identifier = if (initName == ARENA_INVALID_ID) { "" } else { types.ReadString(initName) }
+        dep[name] = if (identifier.isEmpty()) { "" } else { identifier[1..] }
     }
     return dep
 }

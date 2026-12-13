@@ -36,7 +36,7 @@ import cjcj::utils.InternalError
 import cjcj::utils.CJC_ABORT
 import cjcj::utils.{TaskQueue, TaskResult}
 import cjcj::chir.ser.ChirArenaDeserializer
-import cjcj::chir.ChirArenaPrinter
+import cjcj::chir.{ChirArenaPackage, ChirArenaPrinter}
 import std.collection.*
 import std.fs.File as FSFile
 import std.sync.AtomicInt64
@@ -758,6 +758,13 @@ public class CompilerInstance <: CompilerStages {
         }
     }
 
+    // The current CodeGen package may still refer to an earlier package.
+    func PublishArenaPackage(name: String, arena: ChirArenaPackage): Unit {
+        chirData.getOrThrow().SetArenaPackage(name, arena)
+        chirInfo.varInitDepMap.clear()
+        chirInfo.varInitDepMap.add(all: GetVarInitDepMap(arena))
+    }
+
     public func GenerateCHIRForPkg(pkg: Package): Bool {
         if (pkg.files.isEmpty()) {
             return true
@@ -780,10 +787,6 @@ public class CompilerInstance <: CompilerStages {
         let packagePosition = PackageDiagnosticPosition(pkg)
         if (let Some(realPkg) <- BuildRealCHIRForASTPackage(this, pkg)) {
             chirData.getOrThrow().AppendNewRealPackage(realPkg)
-            chirInfo.varInitDepMap.clear()
-            for ((rawMangledName, initFuncName) in GetVarInitDepMap(realPkg)) {
-                chirInfo.varInitDepMap[rawMangledName] = initFuncName
-            }
         } else {
             if (diag.GetErrorCount() != 0) {
                 return false
