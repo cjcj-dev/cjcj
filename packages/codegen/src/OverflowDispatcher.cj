@@ -246,9 +246,9 @@ private func GenerateCheckedOverflowBinary(irBuilder: IRBuilder2, kind: ExprKind
         return irBuilder.CreateBinaryTyped(kind, lhsValue, rhsValue, lhs.GetType(), resultType,
             name: ExprKindNameForIR(kind))
     }
-    let value = irBuilder.CreateExtractValue(overflowPair, 0u32)
     let overflow = irBuilder.CreateExtractValue(overflowPair, 1u32)
-    return EmitOverflowCheck(irBuilder, overflow, value, strategy, kind, lhs, lhsValue, rhsValue, resultType)
+    return EmitOverflowCheck(irBuilder, overflow, { => irBuilder.CreateExtractValue(overflowPair, 0u32) }, strategy,
+        kind, lhs, lhsValue, rhsValue, resultType)
 }
 
 private func GenerateOverflowCheckPow(irBuilder: IRBuilder2, kind: ExprKind, lhs: ArenaVal, lhsValue: LLVMValueRef,
@@ -275,8 +275,9 @@ private func GenerateOverflowCheckPow(irBuilder: IRBuilder2, kind: ExprKind, lhs
 
     irBuilder.SetInsertPoint(blocks[2])
     let overflowFlag = irBuilder.CreateLoad(boolType, irBuilder.CreateStructGEP(pairType, pairSlot, 1u32))
-    let value = irBuilder.CreateLoad(elemLLVMType, irBuilder.CreateStructGEP(pairType, pairSlot, 0u32))
-    return EmitOverflowCheck(irBuilder, overflowFlag, value, strategy, kind, lhs, lhsValue, rhsValue, resultType)
+    return EmitOverflowCheck(irBuilder, overflowFlag,
+        { => irBuilder.CreateLoad(elemLLVMType, irBuilder.CreateStructGEP(pairType, pairSlot, 0u32)) }, strategy, kind,
+        lhs, lhsValue, rhsValue, resultType)
 }
 
 private func GenerateOverflowPowCheckParam(irBuilder: IRBuilder2, lhsValue: LLVMValueRef, rhsValue: LLVMValueRef,
@@ -683,18 +684,18 @@ func EmitIntegerOption(ir: IRBuilder2, option: CGType, none: LLVMValueRef, value
     return slot
 }
 
-private func EmitOverflowCheck(irBuilder: IRBuilder2, overflowFlag: LLVMValueRef, value: LLVMValueRef,
+private func EmitOverflowCheck(irBuilder: IRBuilder2, overflowFlag: LLVMValueRef, loadValue: () -> LLVMValueRef,
     strategy: OverflowStrategy, kind: ExprKind, lhs: ArenaVal, lhsValue: LLVMValueRef, rhsValue: LLVMValueRef,
     returnType: Option<Type>): LLVMValueRef {
     if (strategy == OverflowStrategy.CHECKED) {
         let option = CGType.GetOrCreate(irBuilder.GetCGModule(), returnType.getOrThrow())
-        return EmitIntegerOption(irBuilder, option, overflowFlag, value)
+        return EmitIntegerOption(irBuilder, option, overflowFlag, loadValue())
     }
     if (strategy == OverflowStrategy.SATURATING) {
         let limit = SaturationLimit(irBuilder, kind, lhs, lhsValue, rhsValue)
-        return irBuilder.CreateSelect(overflowFlag, limit, value)
+        return irBuilder.CreateSelect(overflowFlag, limit, loadValue())
     }
-    if (irBuilder.GetInsertBlock().isNull()) { return value }
+    if (irBuilder.GetInsertBlock().isNull()) { return loadValue() }
     let expectedFlag = irBuilder.GenerateCallExpectFunction(overflowFlag, irBuilder.GetFalse())
     let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("normal", "overflow"))
     let overflowBr = irBuilder.CreateCondBr(expectedFlag, blocks[1], blocks[0])
@@ -702,7 +703,9 @@ private func EmitOverflowCheck(irBuilder: IRBuilder2, overflowFlag: LLVMValueRef
     irBuilder.AttachColdBranchWeights(overflowBr, true)
     irBuilder.CreateOverflowOrArithmeticException(ExprKindNameForIR(kind))
     irBuilder.SetInsertPoint(blocks[0])
-    return value
+    // Extract or load the non-overflowing result inside `normal` so LLVM sees
+    // the value dominated by the guard and eliminates redundant IV overflow checks.
+    return loadValue()
 }
 
 private func MaybeCastShiftRHS(irBuilder: IRBuilder2, kind: ExprKind, lhs: ArenaVal, rhs: ArenaVal,
