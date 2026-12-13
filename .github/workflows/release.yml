@@ -1,10 +1,6 @@
 name: Release
 run-name: >-
   Release
-  ${{ (inputs.mode == 'verify' || startsWith(inputs.mode, 'publish-')) &&
-      inputs.resume == '' && inputs.platforms == '' &&
-      inputs.prepare_run_id == 'auto' && inputs.seed_run_id == '' &&
-      format('[clean-v1:{0}:{1}:{2}]', inputs.mode, github.run_id, github.sha) || '' }}
   ${{ inputs.mode == 'fast' && '[fast]' || '' }}
   ${{ inputs.resume != '' && '[resume: enabled]' || '' }}
   ${{ inputs.platforms != '' && '[subset: platforms]' || '' }}
@@ -31,7 +27,7 @@ run-name: >-
         - publish-draft
         - publish-draft-release
       bootstrap:
-        description: 'Compiler bootstrap (seed uses a verified clean master Release when available, full starts from the official SDK)'
+        description: 'Compiler bootstrap (seed uses a successful master Release with matching pins when available, full starts from the official SDK)'
         type: choice
         required: true
         default: seed
@@ -39,7 +35,7 @@ run-name: >-
         - seed
         - full
       seed_run_id:
-        description: 'Optional successful master Release run ID with a clean-v1 marker (empty selects the newest eligible run)'
+        description: 'Optional successful master Release run ID with matching pins (empty selects the newest eligible run)'
         type: string
         required: false
         default: ''
@@ -77,7 +73,6 @@ jobs:
       incremental: ${{ steps.plan.outputs.incremental }}
       prepare_run_id: ${{ steps.plan.outputs.prepare_run_id }}
       seed_run_id: ${{ steps.plan.outputs.seed_run_id }}
-      seed: ${{ steps.plan.outputs.seed }}
       stage2_run_id: ${{ steps.plan.outputs.stage2_run_id }}
       core_run_id: ${{ steps.plan.outputs.core_run_id }}
       host_run_id: ${{ steps.plan.outputs.host_run_id }}
@@ -216,23 +211,15 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run_id }}
     - uses: actions/download-artifact@v8.0.2
-      if: needs.plan.outputs.bootstrap_mode != 'seed'
       with:
         name: ${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.core_input_run_id || github.run_id }}
-    - name: Verify and unpack the pinned compiler seed
-      if: needs.plan.outputs.bootstrap_mode == 'seed'
-      env:
-        GH_TOKEN: ${{ github.token }}
-        SEED: ${{ needs.plan.outputs.seed }}
-      run: node build/ci.mjs unpack-seed --name host-sdk-${{ matrix.seed_platform }} --dir ../stage2
     - name: Unpack and verify the native base
       id: base
       run: |-
         node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
-    - name: Unpack stage 2 or incremental rehearsal SDK
-      if: needs.plan.outputs.bootstrap_mode != 'seed'
+    - name: Unpack stage 2 or the seed SDK
       run: node build/ci.mjs unpack-sdk --archives stage2.tar,host-sdk.tar --dir ../stage2 --verify required --fast-seed "$INCREMENTAL"
     - name: Fetch stdlib sources
       run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
@@ -247,19 +234,16 @@ jobs:
       if: runner.os == 'Windows'
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "${{ matrix.seed_platform }}" --mode full
-    - name: Restore cached final std (fast mode)
+    - name: Cache final std (fast mode)
       if: needs.plan.outputs.incremental == 'true'
       id: std_cache
-      uses: actions/cache/restore@v6.1.0
+      uses: actions/cache@v6.1.0
       with:
-        path: ${{ runner.temp }}/final-std-cache.tar
-        key: final-std-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json') }}
-    - name: Unpack cached final std
-      if: needs.plan.outputs.incremental == 'true' && steps.std_cache.outputs.cache-hit == 'true'
-      run: |-
-        mkdir -p ../final-std
-        node build/setup.mjs unpack --archive "$RUNNER_TEMP/final-std-cache.tar" --dir ../final-std
-        rm -f "$RUNNER_TEMP/final-std-cache.tar"
+        path: ${{ runner.temp }}/final-std-cache
+        key: final-std-v2-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json') }}
+    - name: Stage cached final std
+      if: steps.std_cache.outputs.cache-hit == 'true'
+      run: mv "$RUNNER_TEMP/final-std-cache" ../final-std
     - uses: ./.github/actions/sccache
       with:
         component: release-host-core
@@ -289,15 +273,9 @@ jobs:
         [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
         [[ "$PLATFORM" != windows-x64 ]] || extra+=(--platform windows-x64 --native ../base/native)
         node build/build-stdlib.mjs --stage stage3-std --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --out ../final-std
-    - name: Pack final std cache (fast mode)
+    - name: Save final std for caching
       if: needs.plan.outputs.incremental == 'true' && steps.std_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs pack --archive "$RUNNER_TEMP/final-std-cache.tar" --dir ../final-std
-    - name: Save final std cache (fast mode)
-      if: needs.plan.outputs.incremental == 'true' && steps.std_cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6.1.0
-      with:
-        path: ${{ runner.temp }}/final-std-cache.tar
-        key: final-std-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run_id }}-${{ needs.plan.outputs.seed_run_id }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json') }}
+      run: cp -a ../final-std "$RUNNER_TEMP/final-std-cache"
     - name: Restore incremental stage 3 target cache (fast mode)
       if: needs.plan.outputs.incremental == 'true'
       id: target_cache

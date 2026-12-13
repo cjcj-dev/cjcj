@@ -23,7 +23,6 @@ import {
   verifyLinuxElfGlibcCeiling,
   jobs,
 } from './common.mjs';
-import { DEFAULT_VENDOR_DIR as mimallocDir } from '../runtime_shim/verify_mimalloc_vendor.mjs';
 
 const options = parseCliArgs();
 const platform = sdkPlatform(options.platform);
@@ -31,6 +30,7 @@ const win = platform.os === 'win32';
 const mac = platform.os === 'darwin';
 // cjcj-llvm links the vendored mimalloc privately into opt/llc/lld on Unix; libLLVM and MinGW stay untouched.
 const useMimalloc = !win && process.env.CJCJ_DISABLE_MIMALLOC !== '1';
+const mimallocDir = path.join(repo, 'runtime_shim/third_party/mimalloc');
 const mimallocStatic = path.join(mimallocDir, 'src', 'static.c');
 if (useMimalloc && mimallocDir.includes(';'))
   throw Error('mimalloc source path must not contain ";": ' + mimallocDir);

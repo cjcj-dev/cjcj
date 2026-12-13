@@ -111,9 +111,6 @@ export const RELEASE_MODES = Object.freeze({
  */
 export const RESUME_KEYS = Object.freeze(['seed', 'stage2', 'core', 'host', 'cross', 'ci']);
 
-/** Prepare `reuse_llvm` sentinels; any other value must be a numeric run id. */
-export const REUSE_LLVM_MODES = Object.freeze(['auto', 'none']);
-
 /** Prepare `source_refs` CSV keys (`key=<40-hex sha>`). */
 export const SOURCE_REF_KEYS = Object.freeze(['llvm', 'runtime']);
 
@@ -130,7 +127,7 @@ export const DISPATCH_DEFAULTS = Object.freeze({
     seed_run_id: '', prepare_run_id: 'auto', platforms: '', resume: '',
   }),
   prepare: Object.freeze({
-    version: '0.0.2', bootstrap_mode: PREPARE_BOOTSTRAPS[0], platforms: '', source_refs: '', reuse_llvm: 'auto',
+    version: '0.0.2', bootstrap_mode: PREPARE_BOOTSTRAPS[0], platforms: '', source_refs: '',
   }),
   ci: Object.freeze({ prepare_run_id: '' }),
 });

@@ -11,11 +11,9 @@
  *   and extract them under ../overlays/<target> for package --cross-dir.
  */
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { extractArchive, run, sha256File, verifyNativeBaseRefs } from '../common.mjs';
+import { extractArchive, loadPins, run } from '../common.mjs';
 
 const REF_KEYS = ['llvm', 'runtime'];
 export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar']);
@@ -36,6 +34,28 @@ const isFile = (file) => {
     return false;
   }
 };
+
+export function verifyNativeBaseRefs({ baseDir, pins = loadPins() }) {
+  const root = path.resolve(baseDir);
+  const actualRefs = {};
+  for (const key of REF_KEYS) {
+    const expected = pins.repos?.[key]?.sha;
+    if (!expected) throw Error('missing expected pin sha for ' + key);
+    const refPath = path.join(root, `${key}.ref`);
+    const stat = fs.lstatSync(refPath, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+      throw Error(`missing or invalid ${key}.ref in native base: ${refPath}`);
+    }
+    const actual = fs.readFileSync(refPath, 'utf8').trim();
+    if (actual !== expected) {
+      throw Error(
+        `prepare_run_id ${key}.ref (${actual}) does not match build/pins.json (${expected}); run Prepare first`,
+      );
+    }
+    actualRefs[key] = actual;
+  }
+  return actualRefs;
+}
 
 /** Reads `<dir>/{llvm,runtime}.ref` (regular files only) and returns 'llvm.runtime'. */
 export function readRefs(dir) {
@@ -135,48 +155,4 @@ export function downloadOverlays({
     extract(path.join(dir, 'cross.tar'), path.join(overlays, target));
   }
   return plan;
-}
-
-async function downloadSeedZip(url, zip, download, sleep) {
-  for (let attempt = 1; ; attempt++) {
-    // Truncate any partial response before retrying the same immutable artifact.
-    const fd = fs.openSync(zip, 'w');
-    try {
-      await download('gh', ['api', url], { stdio: ['ignore', fd, 'pipe'] });
-      return;
-    } catch (error) {
-      const status = /HTTP (\d{3})/.exec(error.stderr || error.message)?.[1];
-      if (attempt >= 4 || error.code === 'ENOENT' ||
-          (status?.startsWith('4') && status !== '408' && status !== '429')) throw error;
-    } finally {
-      fs.closeSync(fd);
-    }
-    await sleep(1000 * 2 ** (attempt - 1));
-  }
-}
-
-/** GitHub's artifact digest covers the ZIP, before download-artifact unpacks it. */
-export async function unpackSeed({ repo, seed, name, dir, download = execFileSync, sleep = delay }) {
-  const artifact = seed?.artifacts?.[name];
-  if (!repo || !dir || !/^[1-9]\d*$/.test(artifact?.id) || !/^sha256:[a-f0-9]{64}$/.test(artifact.digest))
-    throw Error(`missing or invalid seed metadata for ${name}`);
-  const prepare = name.startsWith('ci-sdk-');
-  const work = fs.mkdtempSync(path.resolve(dir) + '.seed-');
-  const zip = path.join(work, 'seed.zip');
-  const archive = prepare ? 'ci-sdk.tar.gz' : 'host-sdk.tar';
-  const root = path.join(work, 'sdk');
-  try {
-    await downloadSeedZip(`repos/${repo}/actions/artifacts/${artifact.id}/zip`, zip, download, sleep);
-    if ('sha256:' + await sha256File(zip) !== artifact.digest)
-      throw Error(`seed digest mismatch for ${name} artifact ${artifact.id}`);
-    run('unzip', ['-q', zip, archive, '-d', work]);
-    fs.unlinkSync(zip);
-    extractArchive(path.join(work, archive), root);
-    const sdk = prepare ? path.join(root, 'cangjie') : root;
-    if (!isFile(path.join(sdk, 'bin/cjc'))) throw Error(`missing seed compiler for ${name}`);
-    fs.renameSync(sdk, dir);
-    console.log(`Verified ${name} run=${seed.runId} sha=${seed.sha} artifact=${artifact.id}`);
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-  }
 }

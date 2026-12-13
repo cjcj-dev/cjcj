@@ -8,10 +8,6 @@ import {
   loadPins,
   parseCliArgs,
   sdkPlatform,
-  computeLlvmFingerprint,
-  resolvePriorPrepareRun,
-  tryReuseLlvmNative,
-  verifyNativeBaseRefs,
   darwinX64OnArm,
   checkDarwinX64,
   cleanSdkEnvironment,
@@ -240,7 +236,7 @@ async function setup(options) {
     const tuple = sdkPlatform(windows ? 'windows-x64' : 'linux-x64').tuple;
     const members = overlay
       ? ['modules/', 'lib/', 'runtime/lib/'].map((dir) => dir + tuple)
-      : options['llvm-native'] ? ['llvm-inputs.sha256', 'native'] : ['.'];
+      : ['.'];
     if (windows) members.push('lib/libstdFFI.dll', 'lib/libstdFFI.dll.a');
     // -h follows links on both GNU tar and the Windows system bsdtar.
     // --format=pax preserves sub-second mtimes for incremental cache archives.
@@ -271,52 +267,9 @@ async function setup(options) {
   }
   if (sub === 'rosetta') return rosetta(platform);
   if (sub === 'deps') return deps(platform, options.mode || 'full');
-  if (sub === 'llvm-fingerprint') {
-    const fp = computeLlvmFingerprint({ platform: platform.key, sources: options.sources });
-    const outFile = path.resolve(options.out);
-    ensureDir(path.dirname(outFile));
-    fs.writeFileSync(outFile, fp + '\n');
-    if (process.env.GITHUB_OUTPUT) {
-      const ref = cjbindCacheRef(platform.key);
-      fs.appendFileSync(process.env.GITHUB_OUTPUT, `fingerprint=${fp}\ncjbind_ref=${ref}\n`);
-    }
-    console.log(fp);
-    return;
-  }
-  if (sub === 'reuse-llvm') {
-    const result = tryReuseLlvmNative({
-      priorArchive: options['prior-archive'],
-      expectedFingerprintFile: options.fingerprint,
-      outNativeDir: options.out,
-      workDir: options.work,
-    });
-    console.log(
-      result.reused
-        ? `LLVM_REUSE_HIT fingerprint=${result.expected}`
-        : `LLVM_REUSE_MISS reason=${result.reason} expected=${result.expected}` +
-            (result.actual ? ` actual=${result.actual}` : ''),
-    );
-    if (process.env.GITHUB_OUTPUT) {
-      fs.appendFileSync(process.env.GITHUB_OUTPUT, `reused=${result.reused}\n`);
-    }
-    return;
-  }
-  if (sub === 'resolve-prior-prepare') {
-    const result = resolvePriorPrepareRun({
-      platform: platform.key,
-      requestedRunId: options['run-id'],
-      fingerprint: options.fingerprint,
-      currentRunId: options['current-run-id'] || process.env.GITHUB_RUN_ID || '',
-      repository: options.repo || process.env.GITHUB_REPOSITORY || '',
-    });
-    if (result.warning) console.log(`::warning::${result.warning}`);
-    console.log(`PRIOR_PREPARE run_id=${result.runId || 'none'} reason=${result.reason}`);
-    if (process.env.GITHUB_OUTPUT) {
-      fs.appendFileSync(process.env.GITHUB_OUTPUT, `run_id=${result.runId}\n`);
-    }
-    return;
-  }
+  if (sub === 'cjbind-ref') return console.log(cjbindCacheRef(platform.key));
   if (sub === 'verify-native-base') {
+    const { verifyNativeBaseRefs } = await import('./ci/artifacts.mjs');
     verifyNativeBaseRefs({ baseDir: options.base });
     return;
   }

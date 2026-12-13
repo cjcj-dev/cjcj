@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { cjbindCacheRef } from '../../build/setup.mjs';
 import { repo } from '../../build/common.mjs';
 import { versionNeeds } from './fixtures/elf.mjs';
 import {
@@ -30,13 +31,12 @@ import {
   parsePlatforms,
   parseReleaseMode,
   parseResume,
-  parseReuseLlvm,
   parseSourceRefs,
   planCi,
   planPrepare,
 } from '../../build/ci/plans.mjs';
 import { canonicalJson, isOverrideRun, resolveCiAttestation, resolvePrepareRun, resolvePreparePlan, resolveSeedRun } from '../../build/ci/runs.mjs';
-import { overlayPlan, readRefs, sdkRefDir, unpackBase, unpackSeed, unpackSdk } from '../../build/ci/artifacts.mjs';
+import { overlayPlan, readRefs, sdkRefDir, unpackBase, unpackSdk, verifyNativeBaseRefs } from '../../build/ci/artifacts.mjs';
 import { parseChecks, smokePrograms, smokeSdk } from '../../build/ci/smoke.mjs';
 import { checkPins, pinOutputs, readPins } from '../../build/ci/pins.mjs';
 import { resolveSccachePath, sccacheReport, summarizeSccacheStats } from '../../build/ci/sccache.mjs';
@@ -167,15 +167,10 @@ test('dispatch parsers fail closed with actionable messages', () => {
   assert.throws(() => parseSourceRefs('llvm=abc'), /40-hex/);
   assert.throws(() => parseSourceRefs(`llvm=${SHA_A.toUpperCase()}`), /40-hex/);
   assert.throws(() => parseSourceRefs(`stdx=${SHA_A}`), /unknown source_refs key 'stdx'/);
-
-  assert.equal(parseReuseLlvm(''), 'auto');
-  assert.equal(parseReuseLlvm('none'), 'none');
-  assert.equal(parseReuseLlvm('123'), '123');
-  assert.throws(() => parseReuseLlvm('latest'), /invalid reuse_llvm 'latest'/);
 });
 
 test('planPrepare gates the CI SDK and forwards source refs', () => {
-  const plan = planPrepare({ platforms: 'darwin-x64', sourceRefs: `runtime=${SHA_B}`, reuseLlvm: 'none' });
+  const plan = planPrepare({ platforms: 'darwin-x64', sourceRefs: `runtime=${SHA_B}` });
   assert.deepEqual(plan, {
     bootstrap_mode: 'auto',
     linux_runner: 'ubuntu-22.04',
@@ -184,7 +179,6 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
     build_ci_sdk: false,
     llvm_ref: '',
     runtime_ref: SHA_B,
-    reuse_llvm: 'none',
   });
   assert.equal(planPrepare({ platforms: 'linux-x64' }).build_ci_sdk, true);
   assert.equal(
@@ -540,7 +534,7 @@ test('unpackSdk finds refs at the root or in .host and applies the verify policy
 });
 
 test('unpackSdk skips ref checks only for a mode=fast seed host-sdk.tar', () => {
-  const dir = tmp('ci-unpack-seed-');
+  const dir = tmp('ci-host-seed-');
   const base = path.join(dir, 'base');
   fs.mkdirSync(base);
   for (const [name, text] of Object.entries(goodRefs)) fs.writeFileSync(path.join(base, name), text);
@@ -747,7 +741,7 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
   const dir = tmp('ci-cli-');
   try {
     const output = path.join(dir, 'out');
-    let result = cli(['plan-prepare', '--github-output', output], { INPUT_PLATFORMS: 'darwin-x64', INPUT_REUSE_LLVM: '' });
+    let result = cli(['plan-prepare', '--github-output', output], { INPUT_PLATFORMS: 'darwin-x64' });
     assert.equal(result.status, 0, result.stderr);
     const lines = fs.readFileSync(output, 'utf8').trim().split('\n');
     assert.deepEqual(lines, [
@@ -758,7 +752,6 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
       'build_ci_sdk=false',
       'llvm_ref=',
       'runtime_ref=',
-      'reuse_llvm=auto',
       'seed=null',
     ]);
 
@@ -775,7 +768,6 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
       [[], {}, /^::error::usage: node build\/ci.mjs <pins\|/m],
       [['bogus'], {}, /^::error::usage:/m],
       [['plan-ci', 'extra'], {}, /unexpected positional arguments: extra/],
-      [['plan-prepare'], { INPUT_REUSE_LLVM: 'latest' }, /::error::invalid reuse_llvm 'latest'/],
       [['plan-prepare'], { INPUT_SOURCE_REFS: 'llvm=main' }, /::error::source_refs.llvm must be a full lowercase 40-hex/],
       [['resolve-prepare'], {}, /::error::GITHUB_REPOSITORY or --repo is required/],
       [['unpack-sdk', '--dir', dir, '--verify', 'maybe'], {}, /::error::invalid --verify 'maybe'/],
@@ -904,17 +896,14 @@ test('local actions run only after checkout and cache paths stay inside the work
   }
 });
 
-const cleanReleaseTitle = (mode = 'verify', id = 90, sha = SHA_A) =>
-  `Release [clean-v1:${mode}:${id}:${sha}]`;
-
-function seedFixture(workflow, names, { info = {}, newer = [], mutate = () => {} } = {}) {
+function seedFixture(workflow, names, { info = {}, newer = [], pins = JSON.stringify(readPins()) } = {}) {
   const run = {
     id: 90, head_sha: SHA_A, head_branch: 'master', head_repository: { full_name: OWNER },
-    display_title: workflow === 'release' ? cleanReleaseTitle() : 'Prepare',
-    path: `.github/workflows/${workflow}.yml`, event: 'workflow_dispatch', conclusion: 'success', ...info,
+    display_title: workflow, path: `.github/workflows/${workflow}.yml`,
+    event: 'workflow_dispatch', conclusion: 'success', ...info,
   };
   const candidates = [...newer.map(fields => ({ ...run, ...fields })), run];
-  const api = fakeGh({
+  return fakeGh({
     runs: { ...Object.fromEntries(candidates.map(row => [row.id, row])), 100: prepareRun() },
     lists: {
       [workflow + '.yml']: candidates.map(row =>
@@ -922,22 +911,8 @@ function seedFixture(workflow, names, { info = {}, newer = [], mutate = () => {}
       'ci.yml': [[42, SHA_B, 'success', 'push', CI_PATH, 'CI']],
     },
     artifacts: { ...Object.fromEntries(candidates.map(row => [row.id, names])), 100: computeReleasePlan().prepare_artifacts },
+    pins: { [SHA_A]: pins, [SHA_C]: '{}' },
   });
-  return (args) => {
-    if (args.includes('--slurp')) {
-      assert.ok(args.includes('--paginate'));
-      const candidate = candidates.find(row => args.includes(`repos/o/r/actions/runs/${row.id}/artifacts?per_page=100`));
-      assert.ok(candidate);
-      const firstId = candidate === run ? 800 : 900;
-      const records = names.map((name, index) => ({
-        name, id: firstId + index, digest: 'sha256:' + 'a'.repeat(64), expired: false,
-        workflow_run: { id: candidate.id, head_sha: candidate.head_sha, head_branch: 'master' },
-      }));
-      mutate(records);
-      return JSON.stringify([{ artifacts: records.slice(0, 1) }, { artifacts: records.slice(1) }]);
-    }
-    return api(args);
-  };
 }
 
 test('Prepare partitions hosts and gates all four cold stages on the resolved mode', () => {
@@ -957,17 +932,16 @@ test('Prepare partitions hosts and gates all four cold stages on the resolved mo
   assert.equal(stages.length, 6);
   for (const step of stages.slice(0, 4)) assert.equal(step.if, "needs.plan.outputs.bootstrap_mode == 'full'");
   for (const step of stages.slice(4)) assert.equal(step.if, undefined);
-  assert.equal(jobs['ci-sdk'].steps.find(s => s.run?.includes('unpack-seed')).if, "needs.plan.outputs.bootstrap_mode == 'seed'");
 });
 
-test('Prepare auto and required seeds select a verified prior run, full bypasses discovery', () => {
+test('Prepare auto and required seeds select a pins-matching prior run, full bypasses discovery', () => {
   const name = 'ci-sdk-linux-x64';
   const gh = seedFixture('prepare', [name]);
   for (const bootstrapMode of ['auto', 'seed']) {
     const plan = resolvePreparePlan(planPrepare({ bootstrapMode }), { repo: OWNER, gh });
     assert.equal(plan.bootstrap_mode, 'seed');
     assert.equal(plan.seed.sha, SHA_A);
-    assert.equal(plan.seed.artifacts[name].id, '800');
+    assert.equal(plan.seed.runId, '90');
   }
   const none = { repo: OWNER, gh: fakeGh() };
   assert.equal(resolvePreparePlan(planPrepare(), none).bootstrap_mode, 'full');
@@ -985,12 +959,9 @@ test('seed discovery skips ineligible runs and fails closed on invalid explicit 
     { info: { path: CI_PATH } }, { info: { conclusion: 'failure' } },
     { info: { head_branch: 'feature' } }, { info: { head_repository: { full_name: 'other/fork' } } },
     { info: { head_sha: 'bad' } }, { info: { event: 'pull_request' } },
-    { mutate: rows => rows.pop() }, { mutate: rows => rows.push(rows[0]) },
-    { mutate: rows => { rows[0].digest = ''; } }, { mutate: rows => { rows[0].expired = true; } },
-    { mutate: rows => { rows[0].workflow_run.head_sha = SHA_C; } },
-    { mutate: rows => { rows[0].workflow_run.id = 80; } },
+    { names: RELEASE_SEEDS.slice(1) }, { pins: '{}' },
   ]) {
-    const gh = seedFixture('release', RELEASE_SEEDS, fixture);
+    const gh = seedFixture('release', fixture.names ?? RELEASE_SEEDS, fixture);
     assert.equal(resolveSeedRun({ ...options, gh }), null);
     assert.throws(() => resolveSeedRun({ ...options, gh, requested: '90' }), /prior green master/);
   }
@@ -1000,97 +971,31 @@ test('seed discovery skips ineligible runs and fails closed on invalid explicit 
   assert.throws(() => resolveSeedRun({ ...options, gh: () => { throw Error('API failure'); } }), /API failure/);
 });
 
-function publishWithSeed(gh, seedRunId = '') {
-  return resolveReleasePlan({ mode: 'publish-release', prepareRunId: '100', seedRunId },
-    { repo: OWNER, sha: SHA_B, currentRunId: '101', gh });
-}
-
-test('Release provenance: auto skips a newer legacy run and selects the next clean producer', () => {
-  const gh = seedFixture('release', RELEASE_SEEDS, {
-    newer: [{ id: 91, head_sha: SHA_C, display_title: 'Release' }],
-  });
-  const plan = publishWithSeed(gh);
-  assert.equal(plan.seed_run_id, '90');
-  assert.equal(plan.seed.sha, SHA_A);
-  assert.equal(plan.core_input_run_id, '90');
-  assert.equal(plan.seed.artifacts[RELEASE_SEEDS[0]].id, '800');
-});
-
-test('Release provenance: auto falls back to full bootstrap when only legacy runs exist', () => {
-  const gh = seedFixture('release', RELEASE_SEEDS, { info: { display_title: 'Release' } });
-  const plan = publishWithSeed(gh);
-  assert.equal(plan.bootstrap_mode, 'full');
-  assert.equal(plan.seed, null);
-  assert.equal(plan.seed_run_id, '');
-  assert.equal(plan.run_stage2, true);
-  assert.equal(plan.core_input_artifact_prefix, 'stage2-sdk-');
-  assert.equal(plan.required_artifacts['90'], undefined);
-});
-
-test('Release provenance: explicit legacy ID is rejected even with valid artifacts', () => {
-  const gh = seedFixture('release', RELEASE_SEEDS, { info: { display_title: 'Release' } });
-  assert.throws(() => publishWithSeed(gh, '90'), /seed_run_id 90 must be a prior green master release/);
-});
-
-for (const [selector, id] of [['auto', ''], ['explicit', '90']]) {
-  test(`Release provenance: ${selector} pins all three artifacts from a clean producer to its run and SHA`, () => {
-    for (const [mode, spec] of Object.entries(RELEASE_MODES)) {
-      if (mode !== 'verify' && !spec.publish) continue;
-      const gh = seedFixture('release', RELEASE_SEEDS, { info: { display_title: cleanReleaseTitle(mode) } });
-      const plan = publishWithSeed(gh, id);
-      assert.equal(plan.bootstrap_mode, 'seed', mode);
-      assert.equal(plan.run_stage2, false);
-      assert.equal(plan.seed.runId, '90');
-      assert.equal(plan.seed.sha, SHA_A);
-      assert.deepEqual(plan.seed.artifacts, Object.fromEntries(RELEASE_SEEDS.map((name, index) =>
-        [name, { id: String(800 + index), digest: 'sha256:' + 'a'.repeat(64) }])));
-    }
-  });
-}
-
-test('Release provenance: auto rechecks the run details even when the list advertises a clean producer', () => {
-  const api = seedFixture('release', RELEASE_SEEDS);
-  const gh = args => {
-    const response = api(args);
-    if (!args.includes('repos/o/r/actions/runs/90')) return response;
-    return JSON.stringify({ ...JSON.parse(response), display_title: 'Release' });
-  };
-  assert.equal(publishWithSeed(gh).bootstrap_mode, 'full');
-});
-
-test('Release provenance: auto and explicit reject missing, mismatched or ambiguous clean markers', () => {
-  for (const display_title of [
-    undefined, '', cleanReleaseTitle('fast'), cleanReleaseTitle('unknown'),
-    cleanReleaseTitle('verify', 91), cleanReleaseTitle('verify', 90, SHA_C),
-    cleanReleaseTitle() + ' [fast]', cleanReleaseTitle() + ' [resume: enabled]',
-    cleanReleaseTitle() + ' [subset: platforms]', cleanReleaseTitle() + ' [override: prepare]',
-  ]) {
-    const gh = seedFixture('release', RELEASE_SEEDS, { info: { display_title } });
-    assert.equal(publishWithSeed(gh).bootstrap_mode, 'full', String(display_title));
-    assert.throws(() => publishWithSeed(gh, '90'), /seed_run_id 90 must be a prior green master release/);
-  }
-});
-
-test('Release run-name tags disqualify fast, resumed, filtered and overridden seeds', () => {
-  const title = workflow('release')['run-name'];
-  const clean = [
-    "Release ${{ (inputs.mode == 'verify' || startsWith(inputs.mode, 'publish-'))",
-    "inputs.resume == ''", "inputs.platforms == ''", "inputs.prepare_run_id == 'auto'", "inputs.seed_run_id == ''",
-    "format('[clean-v1:{0}:{1}:{2}]', inputs.mode, github.run_id, github.sha) || '' }}",
-  ].join(' && ');
-  assert.ok(title.replace(/\s+/g, ' ').startsWith(clean), title);
+test('Release skips other pins, fast builds, resumes, subsets and overrides', () => {
   const options = { repo: OWNER, workflow: 'release', requiredArtifacts: RELEASE_SEEDS };
-  for (const [condition, tag] of [
-    ["inputs.mode == 'fast'", '[fast]'],
-    ["inputs.resume != ''", '[resume: enabled]'],
-    ["inputs.platforms != ''", '[subset: platforms]'],
-    ["inputs.prepare_run_id != 'auto'", '[override: prepare]'],
-    ["inputs.seed_run_id != ''", '[override: seed]'],
+  const newer = [{ id: 91, head_sha: SHA_C }];
+  for (const tag of ['[fast]', '[resume: enabled]', '[subset: platforms]', '[override: prepare]', '[override: seed]']) {
+    assert.ok(workflow('release')['run-name'].includes(tag));
+    newer.push({ id: 92 + newer.length, display_title: 'Release ' + tag });
+  }
+  const gh = seedFixture('release', RELEASE_SEEDS, { newer });
+  assert.deepEqual(resolveSeedRun({ ...options, gh }), { runId: '90', sha: SHA_A });
+  for (const { id } of newer)
+    assert.throws(() => resolveSeedRun({ ...options, gh, requested: String(id) }), /prior green master/);
+});
+
+test('seed downloads use the selected run and the repository token', () => {
+  for (const [file, job, name, run] of [
+    ['prepare', 'ci-sdk', 'ci-sdk-linux-x64', 'fromJSON(needs.plan.outputs.seed).runId'],
+    ['release', 'host-sdk-core', '${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}',
+      'needs.plan.outputs.core_input_run_id || github.run_id'],
   ]) {
-    assert.ok(title.includes(`${condition} && '${tag}'`));
-    const gh = seedFixture('release', RELEASE_SEEDS, { info: { display_title: 'Release ' + tag } });
-    assert.equal(resolveSeedRun({ ...options, gh }), null);
-    assert.throws(() => resolveSeedRun({ ...options, gh, requested: '90' }), /prior green master/);
+    const doc = workflow(file);
+    assert.equal(doc.permissions.actions, 'read');
+    const step = doc.jobs[job].steps.find(s => s.uses === 'actions/download-artifact@v8.0.2' && s.with.name === name);
+    if (file === 'prepare') assert.equal(step.if, "needs.plan.outputs.bootstrap_mode == 'seed'");
+    assert.equal(step.with['github-token'], '${{ github.token }}');
+    assert.equal(step.with['run-id'], '${{ ' + run + ' }}');
   }
 });
 
@@ -1122,11 +1027,6 @@ test('all seed publish modes consume only three old compilers and rebuild every 
   const release = workflow('release').jobs;
   assert.match(release.package.steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/);
   assert.match(release.publish.if, /needs.package.result == 'success'/);
-  const steps = release['host-sdk-core'].steps;
-  const seed = steps.find(step => step.run?.includes('unpack-seed'));
-  assert.equal(seed.if, "needs.plan.outputs.bootstrap_mode == 'seed'");
-  assert.equal(seed.env.SEED, '${{ needs.plan.outputs.seed }}');
-  assert.equal(steps.find(step => step.run?.includes('--fast-seed')).if, "needs.plan.outputs.bootstrap_mode != 'seed'");
 });
 
 test('Windows-only seed builds stage verified Linux tools before final std and stage 3', () => {
@@ -1171,7 +1071,6 @@ test('Intel-only seed builds get current ARM64 core for final std, stage 3 and s
   const jobs = workflow('release').jobs;
   const intel = jobs['host-sdk-darwin-x64'];
   assert.equal(intel.if, jobs['cross-std'].if.replace('run_cross', 'run_darwin_x64'));
-  assert.ok(!intel.steps.some(step => step.run?.includes('unpack-seed')));
   const unpack = intel.steps.find(step => step.run?.includes('unpack-sdk'));
   assert.equal(unpack.if, undefined);
   assert.ok(unpack.run.includes('--verify required --match-base ../base'));
@@ -1194,60 +1093,6 @@ test('Release validates seed selectors and refuses to emit unresolved seed plans
     assert.equal(plan.seed, null);
   }
   assert.equal(gh.calls.filter(args => args.some(arg => arg.includes('release.yml'))).length, 1);
-});
-
-test('seed download stops after four transient errors or one permanent HTTP error', async t => {
-  const root = tmp('retry-seed-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const seed = { artifacts: { sdk: { id: '800', digest: 'sha256:' + 'a'.repeat(64) } } };
-  for (const [status, expected] of [[503, [1000, 2000, 4000]], [404, []]]) {
-    const delays = [];
-    let attempts = 0;
-    const download = () => {
-      attempts++;
-      throw Error('gh: HTTP ' + status);
-    };
-    await assert.rejects(unpackSeed({
-      repo: OWNER, dir: path.join(root, 'sdk'), name: 'sdk', seed, download, sleep: ms => delays.push(ms),
-    }), /gh: HTTP/);
-    assert.deepEqual(delays, expected);
-    assert.equal(attempts, expected.length + 1);
-    assert.deepEqual(fs.readdirSync(root), []);
-  }
-});
-
-test('seed installer hashes the downloaded ZIP before extracting either SDK layout', async t => {
-  const { createHash } = await import('node:crypto');
-  const root = tmp('seed-zip-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const [name, file, compiler] of [
-    ['ci-sdk-linux-x64', 'ci-sdk.tar.gz', 'cangjie/bin/cjc'],
-    ['host-sdk-linux-x64', 'host-sdk.tar', 'bin/cjc'],
-  ]) {
-    makeTar(root, file, { [compiler]: 'seed compiler' });
-    const zip = spawnSync('zip', ['-q', '-', file], { cwd: root });
-    assert.equal(zip.status, 0);
-    const digest = 'sha256:' + createHash('sha256').update(zip.stdout).digest('hex');
-    const seed = { runId: '90', sha: SHA_A, artifacts: { [name]: { id: '800', digest } } };
-    const dir = path.join(root, name);
-    const download = (cmd, args, { stdio }) => {
-      assert.equal(cmd, 'gh');
-      assert.deepEqual(args, ['api', 'repos/o/r/actions/artifacts/800/zip']);
-      fs.writeFileSync(stdio[1], zip.stdout);
-    };
-    const delays = [];
-    const flaky = (cmd, args, opts) => {
-      if (delays.length) return download(cmd, args, opts);
-      fs.writeFileSync(opts.stdio[1], Buffer.alloc(zip.stdout.length + 100));
-      throw Error('connection reset');
-    };
-    await unpackSeed({ repo: OWNER, name, dir, seed, download: flaky, sleep: ms => delays.push(ms) });
-    assert.deepEqual(delays, [1000]);
-    assert.equal(fs.readFileSync(path.join(dir, 'bin/cjc'), 'utf8'), 'seed compiler');
-    seed.artifacts[name].digest = 'sha256:' + '0'.repeat(64);
-    await assert.rejects(unpackSeed({ repo: OWNER, name, dir, seed, download, sleep: assert.fail }), /digest mismatch/);
-    assert.equal(fs.readFileSync(path.join(dir, 'bin/cjc'), 'utf8'), 'seed compiler');
-  }
 });
 
 test('seed loader checks all three ABI ceilings on cjc and optional host runtime libraries', async t => {
@@ -1322,46 +1167,79 @@ exit ${code}
   }
 });
 
-test('a rejected LLVM cache hit falls back to the prior Prepare archive in the same workspace', t => {
-  const root = tmp('llvm-fallback-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const cwd = path.join(root, 'workspace');
-  const base = path.join(root, 'base');
-  const prior = path.join(root, 'prior-native-base');
-  for (const dir of [cwd, base, prior]) fs.mkdirSync(dir);
-  fs.mkdirSync(path.join(cwd, 'build'));
-  fs.copyFileSync(path.join(repo, 'build/setup.mjs'), path.join(cwd, 'build/setup.mjs'));
-  fs.symlinkSync(path.join(repo, 'build/common.mjs'), path.join(cwd, 'build/common.mjs'));
-  const opt = 'native/third_party/llvm/bin/opt';
-  const fingerprint = 'a'.repeat(64);
-  fs.writeFileSync(path.join(base, 'llvm-inputs.sha256'), fingerprint);
-  makeTar(cwd, 'llvm-native.tar', { 'llvm-inputs.sha256': 'b'.repeat(64), [opt]: 'stale' });
-  makeTar(prior, 'native-base.tar', { 'llvm-inputs.sha256': fingerprint, [opt]: 'current' });
-  const steps = workflow('prepare').jobs['native-base-linux-x64'].steps;
-  const run = id => {
-    const output = path.join(root, id);
-    const step = steps.find(step => step.id === id);
-    const result = spawnSync('bash', ['-ec', step.run], {
-      cwd, encoding: 'utf8', env: { ...process.env, PLATFORM: 'linux-x64', GITHUB_OUTPUT: output },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    return fs.readFileSync(output, 'utf8').trim();
-  };
-  assert.equal(run('cached_llvm'), 'reused=false');
-  assert.equal(fs.existsSync(path.join(base, opt)), false);
-  assert.equal(run('llvm_reuse'), 'reused=true');
-  assert.equal(fs.readFileSync(path.join(base, opt), 'utf8'), 'current');
+test('source-built Intel cjbind cache depends on both the source and host SDK pins', () => {
+  const pins = readPins();
+  const intel = cjbindCacheRef('darwin-x64', pins);
+  const arm = cjbindCacheRef('darwin-arm64', pins);
+  assert.ok(intel.includes(pins.toolchains.cjbind['darwin-x64-source'].sha));
+  assert.ok(intel.includes(pins.hostSdk.platforms['darwin-x64'].sha256));
+  pins.hostSdk.platforms['darwin-x64'].sha256 = '0'.repeat(64);
+  assert.notEqual(cjbindCacheRef('darwin-x64', pins), intel);
+  assert.equal(cjbindCacheRef('darwin-arm64', pins), arm);
 });
 
-test('exact LLVM and cjbind caches are platform scoped and use only their own inputs', () => {
-  const steps = workflow('prepare').jobs['native-base-other'].steps;
-  const restore = steps.find(s => s.id === 'llvm_cache');
-  const save = steps.find(s => s.uses?.includes('cache/save'));
-  assert.deepEqual(restore.with, save.with);
-  assert.equal(restore.if, "needs.plan.outputs.reuse_llvm == 'auto'");
-  assert.equal(restore.with.key, 'llvm-native-v1-${{ env.PLATFORM }}-${{ steps.keys.outputs.fingerprint }}');
-  assert.equal(restore.with['restore-keys'], undefined);
-  assert.equal(steps.find(s => s.id === 'cjbind').with.key,
-    'cjbind-v1-${{ env.PLATFORM }}-${{ steps.keys.outputs.cjbind_ref }}');
-  assert.equal(steps.find(s => s.run?.includes('setup.mjs cjbind')).if, "steps.cjbind.outputs.cache-hit != 'true'");
+test('Release guards every native base and SDK handoff', () => {
+  const release = workflow('release');
+  const verifiedBase = /node build\/ci\.mjs unpack-base --dir \.\.\/base --verify --github-output "\$GITHUB_OUTPUT"/;
+  const expectations = {
+    stage2: [verifiedBase],
+    // mode=fast seeds host-sdk.tar from a prior Release whose refs are legitimately stale: --fast-seed
+    // skips only that archive's ref checks; stage2/host-sdk-core inputs stay --verify required.
+    'host-sdk-core': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"$/m],
+    'host-sdk-extras': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
+    'host-sdk-darwin-x64': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --match-base \.\.\/base --fast-seed "\$INCREMENTAL"$/m],
+    'cross-std': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
+  };
+  for (const [jobName, patterns] of Object.entries(expectations)) {
+    const baseStep = release.jobs[jobName].steps.find(s => s.id === 'base');
+    assert.ok(baseStep, `missing base step in ${jobName}`);
+    const commands = release.jobs[jobName].steps.map(step => step.run).join('\n');
+    for (const pattern of patterns) assert.match(commands, pattern, jobName);
+  }
+  const pkgUnpack = release.jobs.package.steps.find(s => s.name === 'Unpack host and required target libraries');
+  assert.match(pkgUnpack.run, /unpack-sdk --archives host-sdk\.tar --dir \.\.\/host --verify if-present/);
+  // No Release job may unpack a native base without verification or opt out of SDK verification.
+  for (const [jobName, job] of Object.entries(release.jobs)) {
+    for (const step of job.steps) {
+      const run = step.run ?? '';
+      if (/ci\.mjs unpack-base/.test(run)) assert.match(run, /unpack-base[^\n]*--verify\b/, jobName);
+      assert.doesNotMatch(run, /--verify none|setup\.mjs unpack --archive (?:native-base|stage2|host-sdk)/, jobName);
+      // Only the two jobs that consume the mode=fast seed may relax SDK ref checks, and only via INCREMENTAL.
+      if (/--fast-seed/.test(run)) {
+        assert.ok(['host-sdk-core', 'host-sdk-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
+        assert.match(run, /--fast-seed "\$INCREMENTAL"/, jobName);
+        assert.equal(job.env?.INCREMENTAL, '${{ needs.plan.outputs.incremental }}', jobName);
+      }
+    }
+  }
+  for (const jobName of ['host-sdk-extras', 'cross-std', 'package']) {
+    assert.doesNotMatch(JSON.stringify(release.jobs[jobName]), /fast-seed/, jobName);
+  }
+  // darwin-x64 ships its native-base refs in .host like host-sdk-core, and builds tools under Rosetta.
+  const darwin = release.jobs['host-sdk-darwin-x64'];
+  const x64Setup = darwin.steps.filter(s => s.uses === './.github/actions/setup-runner').at(-1);
+  assert.deepEqual(x64Setup.with, { architecture: 'x64', rosetta: 'true' });
+  const pack = darwin.steps.find(s => /setup\.mjs pack --archive host-sdk\.tar/.test(s.run ?? ''));
+  assert.match(pack.run, /mkdir -p \.\.\/host-sdk\/\.host\ncp \.\.\/base\/llvm\.ref \.\.\/base\/runtime\.ref \.\.\/host-sdk\/\.host\/\nnode build\/setup\.mjs pack --archive host-sdk\.tar/);
+});
+
+test('verifyNativeBaseRefs accepts matching refs and rejects either stale pin', t => {
+  const baseDir = tmp('native-refs-');
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+  for (const [file, value] of Object.entries(goodRefs)) fs.writeFileSync(path.join(baseDir, file), value);
+  assert.deepEqual(verifyNativeBaseRefs({ baseDir, pins }), { llvm: SHA_A, runtime: SHA_B });
+  for (const key of ['llvm', 'runtime']) {
+    const file = path.join(baseDir, key + '.ref');
+    fs.writeFileSync(file, SHA_C);
+    assert.throws(() => verifyNativeBaseRefs({ baseDir, pins }), /does not match build\/pins\.json/);
+    fs.writeFileSync(file, pins.repos[key].sha);
+  }
+});
+
+test('verifyNativeBaseRefs rejects symlinked ref files', { skip: process.platform === 'win32' }, t => {
+  const baseDir = tmp('native-refs-');
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(baseDir, 'outside.ref'), SHA_A);
+  fs.symlinkSync('outside.ref', path.join(baseDir, 'llvm.ref'));
+  assert.throws(() => verifyNativeBaseRefs({ baseDir, pins }), /missing or invalid llvm\.ref/);
 });

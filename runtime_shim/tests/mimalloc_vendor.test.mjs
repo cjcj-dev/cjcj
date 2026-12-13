@@ -5,58 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {DEFAULT_VENDOR_DIR, verifyMimallocVendor} from '../verify_mimalloc_vendor.mjs';
 
 const shimDir = path.resolve(import.meta.dirname, '..');
-
-function copyDir(src, dst) {
-  fs.mkdirSync(dst, {recursive: true});
-  for (const entry of fs.readdirSync(src, {withFileTypes: true})) {
-    const from = path.join(src, entry.name);
-    const to = path.join(dst, entry.name);
-    if (entry.isDirectory()) copyDir(from, to);
-    else fs.copyFileSync(from, to);
-  }
-}
-
-test('vendored mimalloc passes offline UPSTREAM.json integrity verification', () => {
-  const result = verifyMimallocVendor(DEFAULT_VENDOR_DIR);
-  assert.match(result.version, /^v\d+\.\d+\.\d+/);
-  assert.match(result.commit, /^[0-9a-f]{40}$/);
-  assert.ok(result.fileCount >= 30, `expected >= 30 vendored files, got ${result.fileCount}`);
-});
-
-test('UPSTREAM.json verifier fails closed on 1-byte tamper, missing file, or extra file', (t) => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mimalloc-vendor-'));
-  t.after(() => fs.rmSync(tmp, {recursive: true, force: true}));
-
-  // 1. Cut-knife: flip 1 byte in src/static.c -> must fail with SHA-256 mismatch
-  const tampered = path.join(tmp, 'tampered');
-  copyDir(DEFAULT_VENDOR_DIR, tampered);
-  const staticC = path.join(tampered, 'src/static.c');
-  const bytes = fs.readFileSync(staticC);
-  bytes[bytes.length - 1] ^= 0x01;
-  fs.writeFileSync(staticC, bytes);
-  assert.throws(() => verifyMimallocVendor(tampered), /MIMALLOC_VENDOR_SHA256_MISMATCH src\/static\.c/);
-
-  // 2. Cut-knife: delete LICENSE -> must fail with file missing
-  const missingLicense = path.join(tmp, 'missing-license');
-  copyDir(DEFAULT_VENDOR_DIR, missingLicense);
-  fs.unlinkSync(path.join(missingLicense, 'LICENSE'));
-  assert.throws(() => verifyMimallocVendor(missingLicense), /MIMALLOC_VENDOR_FILE_MISSING LICENSE/);
-
-  // 3. Cut-knife: drop an untracked extra file -> must fail with extra file
-  const extraFile = path.join(tmp, 'extra-file');
-  copyDir(DEFAULT_VENDOR_DIR, extraFile);
-  fs.writeFileSync(path.join(extraFile, 'src/rogue.c'), 'int rogue = 1;\n');
-  assert.throws(() => verifyMimallocVendor(extraFile), /MIMALLOC_VENDOR_EXTRA_FILE src\/rogue\.c/);
-});
 
 test('cjc_mimalloc.c sets compiler defaults, respects MIMALLOC_* overrides, exports malloc_trim, and supports disabled stub', {skip: process.platform !== 'linux'}, (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cjc-mimalloc-native-'));
   t.after(() => fs.rmSync(tmp, {recursive: true, force: true}));
   const cc = process.env.CC || 'cc';
-  const inc = path.join(DEFAULT_VENDOR_DIR, 'include');
+  const inc = path.join(shimDir, 'third_party/mimalloc/include');
 
   function run(argv, env = process.env) {
     const r = spawnSync(argv[0], argv.slice(1), {env, encoding: 'utf8', timeout: 30000});

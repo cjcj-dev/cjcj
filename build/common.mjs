@@ -70,11 +70,3 @@ export {
   patchEnvsetupContent,
   installEnvsetup,
 } from './lib/sdk-install.mjs';
-export {
-  RUNTIME_LAYOUT_FILES,
-  computeLlvmFingerprint,
-  parseRuntimeLayoutSources,
-  resolvePriorPrepareRun,
-  tryReuseLlvmNative,
-  verifyNativeBaseRefs,
-} from './lib/llvm-fingerprint.mjs';

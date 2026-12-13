@@ -7,9 +7,8 @@
  *   pins            export node/sccache pins as step outputs (builtins only)
  *   check-pins      validate build/pins.json structure (lint job)
  *   plan-ci         ci.yml build matrix
- *   plan-prepare    prepare.yml matrix, CI SDK gate, source refs, LLVM reuse policy
+ *   plan-prepare    prepare.yml matrix, CI SDK gate and source refs
  *   native-seed     stage current AST support and native tools for the seed compiler
- *   unpack-seed     download a pinned seed ZIP and verify its digest before extraction
  *   resolve-prepare pick/validate the Prepare run for ci.yml (all CI artifacts, prefer pins match)
  *   unpack-base     extract native-base.tar [+ verify refs vs build/pins.json] -> refs
  *   unpack-sdk      extract stage2/host-sdk-core/host-sdk archive, verify its refs
@@ -76,7 +75,6 @@ export const SUBCOMMANDS = Object.freeze({
       bootstrapMode: options['bootstrap-mode'] ?? process.env.INPUT_BOOTSTRAP_MODE,
       platforms: options.platforms ?? process.env.INPUT_PLATFORMS,
       sourceRefs: options['source-refs'] ?? process.env.INPUT_SOURCE_REFS,
-      reuseLlvm: options['reuse-llvm'] ?? process.env.INPUT_REUSE_LLVM,
     });
     writeOutputs(options['github-output'], resolvePreparePlan(plan, {
       repo: options.repo || process.env.GITHUB_REPOSITORY,
@@ -87,15 +85,6 @@ export const SUBCOMMANDS = Object.freeze({
     const { prepareNativeSeed } = await import('./ci/seed.mjs');
     const { sdkPlatform } = await import('./common.mjs');
     await prepareNativeSeed(options.dir, options.native, sdkPlatform(options.platform));
-  },
-  async 'unpack-seed'(options) {
-    const { unpackSeed } = await import('./ci/artifacts.mjs');
-    await unpackSeed({
-      repo: process.env.GITHUB_REPOSITORY,
-      seed: JSON.parse(process.env.SEED),
-      name: options.name,
-      dir: options.dir,
-    });
   },
   async 'resolve-prepare'(options) {
     const [{ resolvePrepareRun }, { CI_PREPARE_ARTIFACTS }] = await Promise.all([

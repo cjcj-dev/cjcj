@@ -17,7 +17,6 @@ import {
   pathEnvironment,
   run,
   sdkPlatform,
-  sha256File as fileDigest,
 } from '../common.mjs';
 
 const execute = promisify(execFile);
@@ -260,7 +259,8 @@ export async function macroInstall({ sdk, work, platform }) {
     return file;
   }
   async function artifact(file) {
-    artifacts.push({ file, sha256: await fileDigest(file) });
+    await fs.access(file);
+    artifacts.push({ file });
     await record();
   }
   const cjc = 'cjc' + native.exe; // PATH resolves the public entry, including relocated SDKs.
@@ -291,12 +291,7 @@ export async function macroInstall({ sdk, work, platform }) {
       'libcangjie-runtime' + native.shared,
     );
     await fs.access(runtimeLib);
-    result.entry = {
-      compiler: publicCompiler,
-      runtime,
-      compilerSha256: await fileDigest(publicCompiler),
-      runtimeSha256: await fileDigest(runtimeLib),
-    };
+    result.entry = { compiler: publicCompiler, runtime };
     await record();
 
     const plain = await source(

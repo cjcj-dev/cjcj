@@ -74,11 +74,10 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         if (component === 'native') {
           const [runtime, runtimeReport, llvm, llvmReport] = sessions;
           assert.equal(sessions.length, 4);
-          assert.equal(runtime.with.pin, '${{ steps.sources.outputs.runtime_ref }}');
+          assert.equal(runtime.with.pin, '${{ steps.refs.outputs.runtime }}');
           assert.equal(runtime.with['cache-size'], '1G');
-          assert.equal(llvm.with.pin, '${{ steps.keys.outputs.fingerprint }}');
+          assert.equal(llvm.with.pin, '${{ steps.refs.outputs.llvm }}');
           assert.equal(llvm.with['cache-size'], '5G');
-          assert.equal(llvm.if, "steps.cached_llvm.outputs.reused != 'true' && steps.llvm_reuse.outputs.reused != 'true'");
           assert.equal(llvmReport.if, "always() && steps.llvm_session.outcome == 'success'");
           assert.equal(llvm.id, 'llvm_session');
           for (const [name, expectedComponent, start, end] of [['runtime', 'native-runtime', runtime, runtimeReport], ['llvm', 'native', llvm, llvmReport]]) {
@@ -367,41 +366,6 @@ test('cjcj-dev/sccache pin and installer verify SHA256, reject pre-existing/tamp
     );
     assert.equal(fs.readFileSync(badEnv, 'utf8'), '');
   });
-
-test('Windows LLVM session reuses only the verified runtime session executable', t => {
-  const runnerTemp = fixture(t);
-  const githubEnv = path.join(runnerTemp, 'job-env');
-  const pins = loadPins();
-  const options = { pins, runnerTemp, githubEnv, runnerOs: 'Windows', runnerArch: 'X64' };
-  const spec = resolveSccacheSpec(options);
-  const archive = Buffer.from('pinned archive');
-  pins.toolchains.sccacheSha256['windows-x64'] = crypto.createHash('sha256').update(archive).digest('hex');
-  let downloads = 0;
-  const exec = (cmd, args, opts) => {
-    if (cmd === 'curl') {
-      downloads++;
-      fs.writeFileSync(args[args.indexOf('-o') + 1], archive);
-    } else if (cmd === 'tar') {
-      const pkg = path.join(opts.cwd, spec.pkg);
-      fs.mkdirSync(pkg);
-      fs.writeFileSync(path.join(pkg, 'sccache.exe'), 'verified binary');
-    } else {
-      assert.equal(fs.readFileSync(cmd, 'utf8'), 'verified binary');
-      return 'sccache ' + spec.version.slice(1);
-    }
-  };
-  const first = installSccache({ ...options, exec });
-  const job = Object.fromEntries(fs.readFileSync(githubEnv, 'utf8').trim().split('\n').map(line => line.split('=')));
-  const next = { ...options, exec, existingPath: job.SCCACHE_PATH, verified: job.CJCJ_SCCACHE_VERIFIED };
-  assert.equal(job.SCCACHE_PATH, first.binary);
-  assert.deepEqual(installSccache(next), first);
-  assert.equal(downloads, 1);
-  fs.writeFileSync(first.binary, 'changed');
-  assert.deepEqual(installSccache(next), first);
-  assert.equal(downloads, 2);
-  pins.toolchains.sccacheSha256['windows-x64'] = '0'.repeat(64);
-  assert.throws(() => installSccache(next), /sha256 mismatch/);
-});
 
 test('Windows CPython MSBuild sccache uses CLToolPath and rewrites ProgramDatabase to OldStyle', t => {
   const dir = fixture(t);

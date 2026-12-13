@@ -940,22 +940,21 @@ function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0
   for(const rel of ['lldb/__init__.py','six.py'])put(llvm+'/lib/python3.11/site-packages/'+rel);
   put(work+'/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
   if(cjMimalloc)put(src+'/llvm/llvm/cmake/modules/CJMimalloc.cmake');
-  // `vendor` replaces DEFAULT_VENDOR_DIR with <fixture>/<vendor>/mimalloc (src/static.c present).
-  const vendorDir=vendor===null?null:dir+'/'+vendor+'/mimalloc';
-  if(vendorDir){put(vendorDir+'/src/static.c');put(dir+'/fixture-vendor.mjs',`export const DEFAULT_VENDOR_DIR=${JSON.stringify(vendorDir)};`);}
+  const root=vendor===null?repo:path.join(dir,vendor);
+  const vendorDir=path.join(root,'runtime_shim/third_party/mimalloc');
+  if(vendor!==null)put(vendorDir+'/src/static.c');
   // Seed the call log so a run that fails before its first subprocess still parses.
   put(dir+'/calls',JSON.stringify({cmd:'<seed>',args:[]})+'\n');
   const loader=dir+'/archives.mjs',common=pathToFileURL(path.join(repo,'build/common.mjs')).href;
-  put(dir+'/fixture-common.mjs',`export * from ${JSON.stringify(common)}; export const downloadFile=async()=>{};`);
+  put(dir+'/fixture-common.mjs',`export * from ${JSON.stringify(common)}; export const repo=${JSON.stringify(root)}; export const downloadFile=async()=>{};`);
   put(loader,`import {registerHooks} from 'node:module';
 import fs from 'node:fs';
 const readdir=fs.readdirSync,exists=fs.existsSync;
 fs.readdirSync=(dir,...rest)=>/^\\/usr\\/lib\\/[^/]+-linux-gnu$/.test(String(dir))?[]:readdir(dir,...rest);
 ${hideStatic?"fs.existsSync=file=>String(file).endsWith('/mimalloc/src/static.c')?false:exists(file);":''}
 registerHooks({resolve(specifier,ctx,next){
-  const fixtures={'./common.mjs':'./fixture-common.mjs',${vendorDir?"'../runtime_shim/verify_mimalloc_vendor.mjs':'./fixture-vendor.mjs'":''}};
-  return next(fixtures[specifier] && ctx.parentURL?.endsWith('/build/build-llvm.mjs')
-    ? new URL(fixtures[specifier],import.meta.url).href : specifier,ctx);
+  return next(specifier==='./common.mjs' && ctx.parentURL?.endsWith('/build/build-llvm.mjs')
+    ? new URL('./fixture-common.mjs',import.meta.url).href : specifier,ctx);
 }});`);
   const result=darwinStage(dir,'build-llvm',['--platform',platform,'--sources',src,'--work',work,'--out',out],respond,
     {CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw',...extra},['--import',loader]);
@@ -1051,8 +1050,8 @@ for(const disable of ['','1']){
   });
 }
 for(const platform of ['linux-x64','darwin-arm64']){
-  for(const [label,vendor,error] of [['a backslash','in\\name',/mimalloc source path must not contain "\\" on Unix: \S*\/in\\name\/mimalloc/],
-    ['a semicolon','in;name',/mimalloc source path must not contain ";": \S*\/in;name\/mimalloc/]]){
+  for(const [label,vendor,error] of [['a backslash','in\\name',/mimalloc source path must not contain "\\" on Unix: \S*\/in\\name\/runtime_shim\/third_party\/mimalloc/],
+    ['a semicolon','in;name',/mimalloc source path must not contain ";": \S*\/in;name\/runtime_shim\/third_party\/mimalloc/]]){
     test(`build-llvm rejects ${label} in the Unix mimalloc path: ${platform}`,{skip:process.platform==='win32'},t=>{
       const {child,childArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''},undefined,{vendor});
       assert.equal(child.status,1);assert.equal(childArgs,null);assert.match(child.stderr,error);

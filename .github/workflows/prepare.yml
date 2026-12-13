@@ -27,11 +27,6 @@ run-name: "Prepare${{ inputs.source_refs != '' && format(' [override: {0}]', inp
         type: string
         required: false
         default: ''
-      reuse_llvm:
-        description: "LLVM native reuse when llvm-inputs.sha256 matches: 'auto' (newest eligible prior Prepare), 'none', or a prior Prepare run id"
-        type: string
-        required: false
-        default: auto
 permissions:
   contents: read
   actions: read
@@ -50,7 +45,6 @@ jobs:
       build_ci_sdk: ${{ steps.plan.outputs.build_ci_sdk }}
       llvm_ref: ${{ steps.plan.outputs.llvm_ref }}
       runtime_ref: ${{ steps.plan.outputs.runtime_ref }}
-      reuse_llvm: ${{ steps.plan.outputs.reuse_llvm }}
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
@@ -63,7 +57,6 @@ jobs:
         INPUT_BOOTSTRAP_MODE: ${{ inputs.bootstrap_mode }}
         INPUT_PLATFORMS: ${{ inputs.platforms }}
         INPUT_SOURCE_REFS: ${{ inputs.source_refs }}
-        INPUT_REUSE_LLVM: ${{ inputs.reuse_llvm }}
   native-base-linux-x64:
     needs: plan
     if: needs.plan.outputs.build_ci_sdk == 'true'
@@ -83,65 +76,28 @@ jobs:
         mkdir -p ../base
         git -C ../sources/llvm rev-parse HEAD > ../base/llvm.ref
         git -C ../sources/runtime rev-parse HEAD > ../base/runtime.ref
-        echo "runtime_ref=$(cat ../base/runtime.ref)" >> "$GITHUB_OUTPUT"
+        {
+          echo "llvm=$(cat ../base/llvm.ref)"
+          echo "runtime=$(cat ../base/runtime.ref)"
+          echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
+        } >> "$GITHUB_OUTPUT"
       env:
         LLVM_REF: ${{ needs.plan.outputs.llvm_ref }}
         RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
-      id: sources
+      id: refs
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
       if: runner.os == 'Windows'
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode prepare
-    - name: Compute native cache keys
-      id: keys
-      run: |-
-        node build/setup.mjs llvm-fingerprint --platform "$PLATFORM" --sources ../sources --out ../base/llvm-inputs.sha256
-        cp ../base/llvm-inputs.sha256 llvm-inputs.sha256
-    - name: Restore exact native LLVM
-      if: needs.plan.outputs.reuse_llvm == 'auto'
-      id: llvm_cache
-      uses: actions/cache/restore@v6.1.0
-      with:
-        path: llvm-native.tar
-        key: llvm-native-v1-${{ env.PLATFORM }}-${{ steps.keys.outputs.fingerprint }}
-    - name: Verify and stage cached LLVM
-      id: cached_llvm
-      if: steps.llvm_cache.outputs.cache-hit == 'true'
-      run: |-
-        node build/setup.mjs reuse-llvm --platform "$PLATFORM" --prior-archive llvm-native.tar --fingerprint ../base/llvm-inputs.sha256 --out ../base/native --work ../prior-base-work
-        rm -f llvm-native.tar
-    - name: Resolve prior Prepare when cached LLVM is unavailable or invalid
-      if: steps.cached_llvm.outputs.reused != 'true' && needs.plan.outputs.reuse_llvm != 'none'
-      id: prior_prepare
-      env:
-        GH_TOKEN: ${{ github.token }}
-        REUSE_LLVM_RUN_ID: ${{ needs.plan.outputs.reuse_llvm }}
-        FINGERPRINT: ${{ steps.keys.outputs.fingerprint }}
-      run: node build/setup.mjs resolve-prior-prepare --platform "$PLATFORM" --run-id="$REUSE_LLVM_RUN_ID" --fingerprint "$FINGERPRINT"
-    - name: Download prior native base for LLVM reuse
-      if: steps.prior_prepare.outputs.run_id != ''
-      uses: actions/download-artifact@v8.0.2
-      continue-on-error: true
-      with:
-        name: native-base-${{ env.PLATFORM }}
-        github-token: ${{ github.token }}
-        run-id: ${{ steps.prior_prepare.outputs.run_id }}
-        path: ../prior-native-base
-    - name: Verify and stage prior Prepare LLVM
-      id: llvm_reuse
-      if: steps.prior_prepare.outputs.run_id != ''
-      run: |-
-        node build/setup.mjs reuse-llvm --platform "$PLATFORM" --prior-archive ../prior-native-base/native-base.tar --fingerprint ../base/llvm-inputs.sha256 --out ../base/native --work ../prior-base-work
-        rm -rf ../prior-native-base
     - name: Install bootstrap SDK
       run: node build/setup.mjs host-sdk --platform "$PLATFORM" --out ../base/host
     - uses: actions/cache@v6.1.0
       id: cjbind
       with:
         path: cjbind-cache
-        key: cjbind-v1-${{ env.PLATFORM }}-${{ steps.keys.outputs.cjbind_ref }}
+        key: cjbind-v1-${{ env.PLATFORM }}-${{ steps.refs.outputs.cjbind }}
     - name: Install cjbind
       if: steps.cjbind.outputs.cache-hit != 'true'
       run: node build/setup.mjs cjbind --platform "$PLATFORM" --host-sdk ../base/host --out cjbind-cache
@@ -151,7 +107,7 @@ jobs:
       with:
         component: native-runtime
         platform: ${{ env.PLATFORM }}
-        pin: ${{ steps.sources.outputs.runtime_ref }}
+        pin: ${{ steps.refs.outputs.runtime }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
         cache-size: 1G
     - name: Build the runtime
@@ -176,15 +132,13 @@ jobs:
         if-no-files-found: error
     - uses: ./.github/actions/sccache
       id: llvm_session
-      if: steps.cached_llvm.outputs.reused != 'true' && steps.llvm_reuse.outputs.reused != 'true'
       with:
         component: native
         platform: ${{ env.PLATFORM }}
-        pin: ${{ steps.keys.outputs.fingerprint }}
+        pin: ${{ steps.refs.outputs.llvm }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
         cache-size: 5G
     - name: Build LLVM, CJDB and the compiler shim
-      if: steps.cached_llvm.outputs.reused != 'true' && steps.llvm_reuse.outputs.reused != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
     - uses: ./.github/actions/sccache
       if: always() && steps.llvm_session.outcome == 'success'
@@ -194,23 +148,8 @@ jobs:
         platform: ${{ env.PLATFORM }}
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
-    - name: Pack native LLVM for exact reuse
-      if: steps.llvm_cache.outputs.cache-hit != 'true'
-      run: node build/setup.mjs pack --llvm-native --archive llvm-native.tar --dir ../base
-    - uses: actions/cache/save@v6.1.0
-      if: steps.llvm_cache.outputs.cache-hit != 'true'
-      with:
-        path: llvm-native.tar
-        key: llvm-native-v1-${{ env.PLATFORM }}-${{ steps.keys.outputs.fingerprint }}
-    - uses: actions/upload-artifact@v7.0.2
-      with:
-        name: llvm-fingerprint-${{ env.PLATFORM }}-${{ steps.keys.outputs.fingerprint }}
-        path: llvm-inputs.sha256
-        if-no-files-found: error
     - name: Archive native base
-      run: |-
-        rm -f llvm-native.tar llvm-inputs.sha256
-        node build/setup.mjs pack --archive native-base.tar --dir ../base
+      run: node build/setup.mjs pack --archive native-base.tar --dir ../base
     - uses: actions/upload-artifact@v7.0.2
       with:
         name: native-base-${{ env.PLATFORM }}
@@ -264,12 +203,18 @@ jobs:
         platform: linux-x64
         pin: ${{ steps.pins.outputs.sccache }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
-    - name: Verify and unpack the pinned compiler seed
+    - uses: actions/download-artifact@v8.0.2
       if: needs.plan.outputs.bootstrap_mode == 'seed'
-      env:
-        GH_TOKEN: ${{ github.token }}
-        SEED: ${{ needs.plan.outputs.seed }}
-      run: node build/ci.mjs unpack-seed --name ci-sdk-linux-x64 --dir ../stage2
+      with:
+        name: ci-sdk-linux-x64
+        github-token: ${{ github.token }}
+        run-id: ${{ fromJSON(needs.plan.outputs.seed).runId }}
+    - name: Unpack the compiler seed
+      if: needs.plan.outputs.bootstrap_mode == 'seed'
+      run: |-
+        mkdir -p ../stage2
+        tar -xf ci-sdk.tar.gz -C ../stage2 --strip-components=1
+        rm ci-sdk.tar.gz
     - name: Build H1 with the official SDK
       if: needs.plan.outputs.bootstrap_mode == 'full'
       run: node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out

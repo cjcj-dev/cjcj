@@ -31,7 +31,6 @@ jobs:
     - name: Check Node, pins and Python
       run: |-
         for file in build/*.mjs build/*/*.mjs runtime_shim/*.mjs; do node --check "$file"; done
-        node runtime_shim/verify_mimalloc_vendor.mjs
         node build/ci.mjs check-pins
         python3 -m py_compile scripts/objc_preamble_unit.py test/store_strength/test_checker.py
         node --test runtime_shim/tests/compiler_heap_defaults.test.mjs runtime_shim/tests/mimalloc_vendor.test.mjs tests/sdk_build/*.test.mjs

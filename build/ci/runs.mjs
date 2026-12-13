@@ -18,8 +18,8 @@
  *    push-triggered ci.yml run for exactly this commit.
  */
 
-import { runCapture } from '../common.mjs';
-import { CI_SDK_PLATFORM, RELEASE_MODES, WORKFLOW_PATHS } from './config.mjs';
+import { loadPins, runCapture } from '../common.mjs';
+import { CI_SDK_PLATFORM, WORKFLOW_PATHS } from './config.mjs';
 import { RUN_ID_RE } from './plans.mjs';
 
 const defaultGh = (args) => runCapture('gh', args);
@@ -93,16 +93,6 @@ function pinsAt({ repo, sha, gh }) {
 /** Prepare runs dispatched with source_refs carry this tag in their run-name (display_title). */
 export const OVERRIDE_TAG = '[override:';
 export const isOverrideRun = (run) => String(run?.title ?? run?.display_title ?? '').includes(OVERRIDE_TAG);
-
-function isCleanSeedRun(workflow, { id, headSha, title }) {
-  if (workflow === 'prepare')
-    return !isOverrideRun({ title }) && !/\[fast\]|\[(?:resume|subset):/.test(title);
-  // Legacy Release titles were identical for clean builds and incremental rehearsals.
-  if (typeof title !== 'string') return false;
-  return Object.entries(RELEASE_MODES).some(([mode, spec]) =>
-    (mode === 'verify' || spec.publish) && title.trim() === `Release [clean-v1:${mode}:${id}:${headSha}]`,
-  );
-}
 
 function prepareProvenanceError(run) {
   if (run.head_branch !== 'master') return 'expected master branch';
@@ -247,11 +237,10 @@ export function resolveCiAttestation({ repo, sha, requested = '', requirePush = 
   return run.id;
 }
 
-/** Pin each seed to an immutable artifact ID and the digest of its GitHub ZIP.
- * A seed may predate the current native pins. Its own run and commit must agree.
- */
+/** Select a successful master build with matching pins and all seed SDKs. */
 export function resolveSeedRun({
   repo, workflow, requiredArtifacts, requested = '', currentRunId = '', gh = defaultGh,
+  pinsText = JSON.stringify(loadPins()),
 }) {
   if (!repo) throw Error('GITHUB_REPOSITORY is required to resolve a seed');
   if (workflow !== 'release' && workflow !== 'prepare') throw Error('invalid seed workflow');
@@ -259,42 +248,21 @@ export function resolveSeedRun({
   const candidates = requested
     ? [{ id: requested }]
     : successfulRuns({ repo, workflow, query: 'branch=master&event=workflow_dispatch', gh });
-  for (const candidate of candidates) {
-    const { id, headSha } = candidate;
+  const wanted = canonicalJson(pinsText);
+  for (const { id } of candidates) {
     if (!RUN_ID_RE.test(id)) throw Error(`invalid seed_run_id '${id}'`);
     if (currentRunId && BigInt(id) >= BigInt(currentRunId)) continue;
-    if (!requested && !isCleanSeedRun(workflow, candidate)) continue;
-    const info = runInfo({ repo, runId: id, gh });
-    if (
-      String(info.id) !== id || info.path !== WORKFLOW_PATHS[workflow] ||
-      info.event !== 'workflow_dispatch' || info.conclusion !== 'success' ||
-      info.head_branch !== 'master' || info.head_repository?.full_name !== repo ||
-      !/^[a-f0-9]{40}$/.test(info.head_sha) || (headSha && info.head_sha !== headSha) ||
-      !isCleanSeedRun(workflow, { id, headSha: info.head_sha, title: info.display_title })
-    ) continue;
-
-    const pages = JSON.parse(gh([
-      'api', '--paginate', '--slurp', `repos/${repo}/actions/runs/${id}/artifacts?per_page=100`,
-    ]));
-    const available = pages.flatMap((page) => page.artifacts);
-    const artifacts = {};
-    for (const name of requiredArtifacts) {
-      const matches = available.filter((a) => a.name === name && a.expired === false);
-      if (matches.length !== 1) break;
-      const { id: artifactId, digest, workflow_run: run } = matches[0];
-      if (
-        String(run?.id) !== id || run.head_branch !== 'master' || run.head_sha !== info.head_sha ||
-        !RUN_ID_RE.test(String(artifactId)) || !/^sha256:[a-f0-9]{64}$/.test(digest)
-      ) break;
-      artifacts[name] = { id: String(artifactId), digest };
-    }
-    if (Object.keys(artifacts).length === requiredArtifacts.length)
-      return { runId: id, sha: info.head_sha, artifacts };
+    const run = runInfo({ repo, runId: id, gh });
+    if (run.path !== WORKFLOW_PATHS[workflow] || run.conclusion !== 'success' ||
+        run.head_branch !== 'master' || run.head_repository?.full_name !== repo ||
+        run.event !== 'workflow_dispatch' || !/^[a-f0-9]{40}$/.test(run.head_sha)) continue;
+    if (isOverrideRun(run) || /\[fast\]|\[(?:resume|subset):/.test(run.display_title)) continue;
+    if (missingArtifacts({ repo, runId: id, requiredArtifacts, gh }).length) continue;
+    if (canonicalJson(pinsAt({ repo, sha: run.head_sha, gh })) !== wanted) continue;
+    return { runId: id, sha: run.head_sha };
   }
-  if (requested) {
-    const marker = workflow === 'release' ? 'a matching clean-v1 marker and ' : '';
-    throw Error(`seed_run_id ${requested} must be a prior green master ${workflow} with ${marker}verified seed artifacts`);
-  }
+  if (requested)
+    throw Error(`seed_run_id ${requested} must be a prior green master ${workflow} with matching pins and seed artifacts`);
   return null;
 }
 

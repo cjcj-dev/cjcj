@@ -322,7 +322,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   let seed = null;
   if (plan.bootstrap_mode === 'seed') {
     seed = resolveSeedRun({
-      repo, workflow: 'release', currentRunId, requiredArtifacts: RELEASE_SEEDS,
+      repo, workflow: 'release', currentRunId, pinsText, requiredArtifacts: RELEASE_SEEDS,
       requested: plan.seed_run_id === 'auto' ? '' : plan.seed_run_id,
       ...api,
     });
@@ -394,7 +394,6 @@ export const OUTPUT_KEYS = Object.freeze([
   'prepare_run_id',
   'ci_run_id',
   'seed_run_id',
-  'seed',
   'stage2_run_id',
   'core_run_id',
   'host_run_id',

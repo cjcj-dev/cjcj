@@ -12,7 +12,6 @@ import {
   RELEASE_BOOTSTRAPS,
   RELEASE_MODES,
   RESUME_KEYS,
-  REUSE_LLVM_MODES,
   SOURCE_REF_KEYS,
   prepareRunner,
 } from './config.mjs';
@@ -101,14 +100,7 @@ export function parseSourceRefs(raw) {
   });
 }
 
-/** Prepare `reuse_llvm`: auto | none | <prior Prepare run id>. */
-export function parseReuseLlvm(raw) {
-  const value = String(raw ?? '').trim() || 'auto';
-  if (REUSE_LLVM_MODES.includes(value) || RUN_ID_RE.test(value)) return value;
-  throw Error(`invalid reuse_llvm '${value}' (expected ${REUSE_LLVM_MODES.join(', ')} or a numeric Prepare run id)`);
-}
-
-/** prepare.yml: native-base matrix, CI SDK gate, source overrides and LLVM reuse policy. */
+/** prepare.yml: native-base matrix, CI SDK gate and source overrides. */
 export function planPrepare(inputs = {}) {
   const platforms = parsePlatforms(inputs.platforms);
   const refs = parseSourceRefs(inputs.sourceRefs);
@@ -121,7 +113,6 @@ export function planPrepare(inputs = {}) {
     build_ci_sdk: platforms.includes(CI_SDK_PLATFORM),
     llvm_ref: refs.llvm ?? '',
     runtime_ref: refs.runtime ?? '',
-    reuse_llvm: parseReuseLlvm(inputs.reuseLlvm),
   };
 }
 

@@ -7,10 +7,6 @@
  *  - hle parser assets live in `tools/dtsparser/` without a bundled Node.js
  *    binary or `node_modules`;
  *  - the embedded Python keeps only what LLDB/cjdb loads at runtime.
- *
- * This module deliberately lives outside build/lib: every build/lib/*.mjs file
- * feeds the Prepare `llvm-inputs-v3` fingerprint (build/lib/llvm-fingerprint.mjs),
- * and packaging policy must not invalidate cached LLVM inputs.
  */
 import fs from 'node:fs';
 import path from 'node:path';

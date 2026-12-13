@@ -74,7 +74,6 @@ export function installSccache({
   runnerTemp = process.env.RUNNER_TEMP,
   githubEnv = process.env.GITHUB_ENV,
   existingPath = process.env.SCCACHE_PATH,
-  verified = process.env.CJCJ_SCCACHE_VERIFIED,
   downloadBase,
   exec = execFileSync,
 } = {}) {
@@ -83,11 +82,7 @@ export function installSccache({
   const installRoot = path.join(path.resolve(runnerTemp), 'sccache-tool', spec.pkg);
   const binary = path.join(installRoot, spec.pkg, spec.exe);
   const regular = () => fs.lstatSync(binary, { throwIfNoEntry: false })?.isFile();
-  // The pin hashes the archive. Bind it to the extracted bytes in this job's
-  // environment so subsequent sessions can leave a running Windows exe in place.
-  const fingerprint = () => `${spec.version}:${spec.expectedSha}:${sha256(binary)}`;
-  const reuse = existingPath && path.resolve(existingPath) === binary && verified &&
-    regular() && verified === fingerprint();
+  const reuse = existingPath && path.resolve(existingPath) === binary && regular();
   if (!reuse) {
     extractSccache(spec, installRoot, exec);
     if (!regular()) throw Error('extracted sccache binary missing or not a regular file: ' + binary);
@@ -99,8 +94,7 @@ export function installSccache({
     throw Error(`unexpected sccache --version output for ${spec.version}: ${versionOut}`);
   const normalized = runnerOs === 'Windows' ? binary.replaceAll('\\', '/') : binary;
   if (/[\r\n]/.test(normalized)) throw Error('multiline SCCACHE_PATH');
-  if (githubEnv && !reuse)
-    fs.appendFileSync(githubEnv, `SCCACHE_PATH=${normalized}\nCJCJ_SCCACHE_VERIFIED=${fingerprint()}\n`);
+  if (githubEnv && !reuse) fs.appendFileSync(githubEnv, `SCCACHE_PATH=${normalized}\n`);
   return { binary: normalized, versionOut: String(versionOut).trim() };
 }
 
