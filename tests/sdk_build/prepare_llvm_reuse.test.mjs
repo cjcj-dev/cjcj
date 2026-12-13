@@ -67,7 +67,9 @@ function makeFakeInputs(dir) {
   writeFile(path.join(repoRoot, 'build/build-llvm.mjs'), 'build-llvm-v1\n');
   writeFile(path.join(repoRoot, 'build/common.mjs'), 'common-v1\n');
   writeFile(path.join(repoRoot, 'build/setup.mjs'), 'setup-v1\n');
-  writeFile(path.join(repoRoot, 'build/lib/files.mjs'), 'files-v1\n');
+  for (const name of fs.readdirSync(path.join(repo, 'build/lib'))) {
+    if (name.endsWith('.mjs')) writeFile(path.join(repoRoot, 'build/lib', name), name + '\n');
+  }
   writeFile(
     path.join(repoRoot, '.github/actions/native-windows-tools/action.yml'),
     'win-tools-v1\n',
@@ -167,6 +169,75 @@ test('parseCliArgs preserves empty string values so resolve-prior-prepare --run-
   ]);
   assert.equal(parsedInline['run-id'], '');
   assert.equal(parsedInline['current-run-id'], '');
+});
+
+test('LLVM reuse ignores compiler memory budgets', t => {
+  const inputs = makeFakeInputs(fixture(t));
+  const compute = () => computeLlvmFingerprint({ ...inputs, platform: 'linux-x64' });
+  const before = compute();
+  writeFile(path.join(inputs.repoRoot, 'build/lib/budget.mjs'), 'export const heap = 32;\n');
+  assert.equal(compute(), before);
+});
+
+// common.mjs re-exports the entire SDK build API. Follow only the bindings
+// selected by the entrypoints, then walk relative dependencies recursively.
+function llvmBuildLibraries() {
+  const read = rel => fs.readFileSync(path.join(repo, rel), 'utf8');
+  const names = list => list.split(',').map(s => s.trim().split(/\s+as\s+/)[0]).filter(Boolean);
+  const providers = new Map();
+  const reExports = /export\s*{([^}]*)}\s*from\s*['"](.+?)['"]/g;
+  for (const [, list, file] of read('build/common.mjs').matchAll(reExports)) {
+    for (const name of names(list)) providers.set(name, path.posix.join('build', file));
+  }
+  const visited = new Set();
+  function visit(rel) {
+    if (visited.has(rel)) return;
+    visited.add(rel);
+    let source = read(rel);
+    if (rel === 'build/lib/environment.mjs') {
+      // Only the non-LLVM cjbind branch of setup uses cleanSdkEnvironment.
+      source = source.replace(/export function cleanSdkEnvironment\b.*?^}/ms, '')
+        .replace(/import\s*{\s*compilerHeap\s*}\s*from\s*['"]\.\/budget\.mjs['"];?/, '');
+      assert.doesNotMatch(source, /\b(?:compilerHeap|cleanSdkEnvironment)\b/);
+    }
+    const edges = /\b(?:import|export)\s*(?:\(\s*|([^;'"]*?)\s*\bfrom\s*)?['"](\.[^'"]+)['"]/g;
+    for (const [, bindings, specifier] of source.matchAll(edges)) {
+      const dependency = path.posix.join(path.posix.dirname(rel), specifier);
+      if (dependency !== 'build/common.mjs') {
+        visit(dependency);
+        continue;
+      }
+      assert.match(bindings, /^{[^}]*}$/);
+      for (const name of names(bindings.slice(1, -1))) {
+        assert.ok(providers.has(name), 'missing common.mjs provider for ' + name);
+        if (name === 'cleanSdkEnvironment') {
+          assert.equal(rel, 'build/setup.mjs');
+          assert.equal(source.match(/\bcleanSdkEnvironment\b/g).length, 2, 'audit new SDK budget uses');
+        }
+        visit(providers.get(name));
+      }
+    }
+  }
+  visit('build/build-llvm.mjs');
+  visit('build/setup.mjs');
+  visit('build/lib/llvm-fingerprint.mjs');
+  return new Set([...visited].filter(rel => rel.startsWith('build/lib/')));
+}
+
+test('LLVM fingerprint covers exactly the build libraries used through common.mjs and transitively', t => {
+  const inputs = makeFakeInputs(fixture(t));
+  const compute = () => computeLlvmFingerprint({ ...inputs, platform: 'linux-x64' });
+  const before = compute();
+  const libraries = llvmBuildLibraries();
+  for (const name of fs.readdirSync(path.join(inputs.repoRoot, 'build/lib'))) {
+    const rel = 'build/lib/' + name;
+    const file = path.join(inputs.repoRoot, rel);
+    fs.appendFileSync(file, '// change\n');
+    assert.equal(compute() !== before, libraries.has(rel), rel);
+    fs.writeFileSync(file, name + '\n');
+    libraries.delete(rel);
+  }
+  assert.deepEqual([...libraries], []);
 });
 
 test('computeLlvmFingerprint ignores CJO schema edits and removal', t => {

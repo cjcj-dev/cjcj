@@ -15,6 +15,23 @@ import { copyTree, ensureDir, extractArchive, rmrf, tar } from './files.mjs';
 import { sdkPlatform } from './platforms.mjs';
 import { runCapture } from './process.mjs';
 
+// Follow the helpers selected from common.mjs by build-llvm and setup.
+// environment.mjs uses compilerHeap only for SDK consumers, outside LLVM.
+const LLVM_BUILD_MODULES = [
+  'build/build-llvm.mjs',
+  'build/common.mjs',
+  'build/setup.mjs',
+  'build/lib/cli.mjs',
+  'build/lib/download.mjs',
+  'build/lib/elf-glibc.mjs',
+  'build/lib/environment.mjs',
+  'build/lib/files.mjs',
+  'build/lib/llvm-fingerprint.mjs',
+  'build/lib/platforms.mjs',
+  'build/lib/process.mjs',
+  'build/lib/sdk-install.mjs',
+];
+
 // Baseline runtime layout files read by llvm/CMakeLists.txt:862-867 via
 // runtime/tools/generate-runtime-layout.py:13-20. computeLlvmFingerprint also
 // parses SOURCES dynamically from generate-runtime-layout.py so any newly added
@@ -202,7 +219,7 @@ export function computeLlvmFingerprint({
   };
   updateField(hash, 'pins', JSON.stringify(llvmPins));
 
-  for (const rel of ['build/build-llvm.mjs', 'build/common.mjs', 'build/setup.mjs']) {
+  for (const rel of LLVM_BUILD_MODULES) {
     updateField(hash, 'repo:' + rel, fs.readFileSync(path.join(root, rel)));
   }
   // Composite actions that run before the LLVM build (toolchain, Node, swap).
@@ -211,12 +228,6 @@ export function computeLlvmFingerprint({
     '.github/actions/setup-runner/action.yml',
   ]) {
     updateField(hash, 'repo:' + rel, readOptionalFile(path.join(root, rel)));
-  }
-  for (const file of collectFiles(path.join(root, 'build/lib'), {
-    filter: (_, name) => name.endsWith('.mjs'),
-  })) {
-    const rel = path.relative(root, file).replaceAll(path.sep, '/');
-    updateField(hash, 'repo:' + rel, fs.readFileSync(file));
   }
   for (const file of collectFiles(path.join(root, 'runtime_shim'), {
     filter: (_, name) => !SKIP_SHIM_EXT.test(name),

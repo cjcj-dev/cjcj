@@ -57,10 +57,10 @@ async function windowsCxxImportLibrary(cxx, dll) {
   }
 }
 
-// Stages can link a different LLVM than the SDK running CJPM. Keep the
-// checkout usable by plain cjpm build/test after the stage finishes.
-async function windowsLinkDirectory(source, deterministic) {
-  if (!deterministic) return fs.mkdtemp(path.join(source, 'native-link-'));
+// CJPM runs in source and resolves dependencies relative to each member.
+// Keep the copy at the same depth as packages/ and use one stable path for
+// incremental builds. Exclusive creation also serializes workspace switches.
+async function windowsLinkDirectory(source) {
   const temp = path.join(source, '.native-link');
   try {
     await fs.mkdir(temp);
@@ -71,14 +71,20 @@ async function windowsLinkDirectory(source, deterministic) {
   return temp;
 }
 
-export async function withWindowsCompilerLinks(
-  source,
-  sdk,
-  mingw,
-  build,
-  { deterministic = false } = {},
-) {
-  const packages = path.join(source, 'packages');
+function windowsWorkspace(manifest) {
+  let foundCompiler = false;
+  const staged = manifest.replace(
+    /^\s*(?:build-|test-)?members\s*=\s*\[[^\]]*\]/gm,
+    (list) => list.replace(/(["'])(?:\.\/)?packages\/([^"']+)\1/g, (_, quote, member) => {
+      if (member === 'cjc') foundCompiler = true;
+      return quote + '.native-link/' + member + quote;
+    }),
+  );
+  if (!foundCompiler) throw Error('WINDOWS_COMPILER_WORKSPACE: missing packages/cjc');
+  return staged;
+}
+
+export async function withWindowsCompilerLinks(source, sdk, mingw, build) {
   const llvm = await compilerLlvmLibraries(sdk, sdkPlatform('windows_x86_64'));
   const sdkLibraries = new Set([
     ...llvm.map((row) => '${CANGJIE_HOME}/' + row.relative),
@@ -93,14 +99,26 @@ export async function withWindowsCompilerLinks(
   const mimallocLib = disableMimalloc ? null : await windowsMimallocImportLib(sdk);
   const winMimallocShim = path.join(source, 'runtime_shim/cjc_mimalloc_win_shim.o');
   const useWindowsMimalloc = Boolean(mimallocLib && sync.existsSync(winMimallocShim));
-  const temp = await windowsLinkDirectory(source, deterministic);
+  const temp = await windowsLinkDirectory(source);
+  const workspace = path.join(source, 'cjpm.toml');
+  const original = path.join(temp, 'workspace.original');
+  const overlay = path.join(temp, 'workspace.toml');
   const changes = {};
-  const originals = [];
+  let published = false;
+  // The exit event only permits synchronous cleanup (e.g. process.exit in
+  // a build callback). Keep the backup if restoration itself fails.
+  const restore = () => {
+    if (published) sync.renameSync(original, workspace);
+    rmrf(temp);
+  };
   try {
-    for (const member of await fs.readdir(packages, { withFileTypes: true })) {
+    // CJPM rejects a src-dir symlink outside the module. Copy sources too,
+    // retaining their timestamps so an incremental build can reuse them.
+    await fs.cp(path.join(source, 'packages'), temp, { recursive: true, preserveTimestamps: true });
+    for (const member of await fs.readdir(temp, { withFileTypes: true })) {
       if (!member.isDirectory()) continue;
       const rel = 'packages/' + member.name + '/cjpm.toml';
-      const file = path.join(source, rel);
+      const file = path.join(temp, member.name, 'cjpm.toml');
       if (!isFile(file)) continue;
       const manifest = await fs.readFile(file, 'utf8');
       const options = effectiveLinkOptions(manifest, 'windows_x86_64');
@@ -142,26 +160,30 @@ export async function withWindowsCompilerLinks(
         await fs.writeFile(response, normalized.map((arg) => '"' + arg + '"').join('\n') + '\n');
         value = '@' + rsp;
       }
-      const overlay = path.join(temp, member.name + '.toml');
-      const original = path.join(temp, member.name + '.original');
       const after = rewriteSinglePlatformLinkOption(manifest, 'windows_x86_64', (before) => {
         if (legacy) return value;
         // Keep relative shim inputs and flags in front of any linker response.
         const prefix = before.split(/\s+/).filter((arg) => !stageLibrary(arg));
         return [...prefix, value].join(' ');
       });
-      await fs.writeFile(overlay, after);
-      await fs.link(file, original);
-      await fs.rename(overlay, file);
-      originals.push([original, file]);
+      // A copied manifest can be read-only or a symlink to the checkout.
+      await fs.unlink(file);
+      await fs.writeFile(file, after, { flag: 'wx' });
       changes[rel] = { args: legacy ? args : [...inputs, ...args], rsp };
     }
     if (!changes['packages/cjc/cjpm.toml']) throw Error('WINDOWS_COMPILER_LINK_INPUT');
+    // Publish all members together through the workspace file already staged
+    // for --trimpath. Keep its original inode until restoration succeeds.
+    await fs.writeFile(overlay, windowsWorkspace(await fs.readFile(workspace, 'utf8')));
+    await fs.link(workspace, original);
+    sync.renameSync(overlay, workspace);
+    published = true;
+    process.once('exit', restore);
     await build();
     return changes;
   } finally {
-    await Promise.all(originals.map(([original, file]) => fs.rename(original, file)));
-    await fs.rm(temp, { recursive: true, force: true });
+    process.off('exit', restore);
+    restore();
   }
 }
 
