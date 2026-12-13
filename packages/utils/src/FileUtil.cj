@@ -267,10 +267,16 @@ struct Stat {
 foreign {
     func access(pathname: CString, mode: Int32): Int32
     func realpath(path: CString, resolvedPath: CString): CString
-    func stat(pathname: CString, statbuf: CPointer<Stat>): Int32
     func opendir(dirname: CString): CPointer<Unit>
     func closedir(dirp: CPointer<Unit>): Int32
 }
+
+@When[os == "Linux" || os == "iOS" || (os == "macOS" && arch != "x86_64")]
+foreign func stat(pathname: CString, statbuf: CPointer<Stat>): Int32
+
+// On Intel macOS the plain stat symbol uses the old 32-bit inode layout.
+@When[os == "macOS" && arch == "x86_64"]
+foreign func stat64(pathname: CString, statbuf: CPointer<Stat>): Int32
 
 @When[os == "Linux" && env != "android"]
 foreign func __errno_location(): CPointer<Int32>
@@ -854,7 +860,11 @@ public class FileUtil {
                     return false
                 }
                 unsafe { statbuf.value.write(Stat()) }
-                if (unsafe { stat(cPath.value, statbuf.value) } != 0) {
+                @When[os == "macOS" && arch == "x86_64"]
+                let statRc = unsafe { stat64(cPath.value, statbuf.value) }
+                @When[os == "Linux" || os == "iOS" || (os == "macOS" && arch != "x86_64")]
+                let statRc = unsafe { stat(cPath.value, statbuf.value) }
+                if (statRc != 0) {
                     return false
                 }
                 return S_ISDIR(UInt32(unsafe { statbuf.value.read().st_mode }))

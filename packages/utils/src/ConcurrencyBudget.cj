@@ -44,11 +44,11 @@ foreign {
     func fcntl(fd: Int32, command: Int32, ...): Int32
 }
 
-@When[os == "Linux" || ((os == "macOS" || os == "iOS") && arch != "x86_64")]
+@When[os == "Linux" || os == "iOS" || (os == "macOS" && arch != "x86_64")]
 foreign func fstat(fd: Int32, info: CPointer<Stat>): Int32
 
-// On Intel Darwin the plain fstat symbol uses the old 32-bit inode layout.
-@When[(os == "macOS" || os == "iOS") && arch == "x86_64"]
+// On Intel macOS the plain fstat symbol uses the old 32-bit inode layout.
+@When[os == "macOS" && arch == "x86_64"]
 foreign func fstat64(fd: Int32, info: CPointer<Stat>): Int32
 
 @When[os != "Windows"]
@@ -56,9 +56,9 @@ private func IsJobserverFifo(fd: Int32): Bool {
     var valid = false
     try (info = LibC.malloc<Stat>().asResource()) {
         if (info.value.isNull()) { return false }
-        @When[(os == "macOS" || os == "iOS") && arch == "x86_64"]
+        @When[os == "macOS" && arch == "x86_64"]
         let status = unsafe { fstat64(fd, info.value) }
-        @When[os == "Linux" || ((os == "macOS" || os == "iOS") && arch != "x86_64")]
+        @When[os == "Linux" || os == "iOS" || (os == "macOS" && arch != "x86_64")]
         let status = unsafe { fstat(fd, info.value) }
         valid = status == 0 && S_ISFIFO(UInt32(unsafe { info.value.read().st_mode }))
     }
@@ -474,7 +474,11 @@ public class ConcurrencyBudget {
 
     @When[os == "Windows"]
     private func ReturnToken(_: UInt8): Bool {
-        return unsafe { ReleaseSemaphore(semaphore, 1, CPointer<Int32>()) } != 0
+        if (unsafe { ReleaseSemaphore(semaphore, 1, CPointer<Int32>()) } != 0) {
+            return true
+        }
+        eprintln("warning: failed to return GNU jobserver token")
+        return false
     }
 
     private func ReleaseAllAtExit(): Unit {
