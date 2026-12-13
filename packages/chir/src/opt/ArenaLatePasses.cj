@@ -1082,7 +1082,7 @@ private func ArenaFunctionRebindKey(arena: ChirTypeArena, row: FuncSlot): Option
 // including nominal definition package names and one-to-one generic binders.
 private func ArenaTypesStructurallyMatch(left: ChirTypeArena, leftId: ChirTypeId,
     right: ChirTypeArena, rightId: ChirTypeId,
-    leftBinders: HashMap<UInt32, UInt32>, rightBinders: HashSet<UInt32>): Bool {
+    leftBinders: HashMap<UInt64, UInt64>, rightBinders: HashSet<UInt64>): Bool {
     if (leftId == ARENA_INVALID_ID || rightId == ARENA_INVALID_ID) {
         return leftId == rightId
     }
@@ -1105,9 +1105,13 @@ private func ArenaTypesStructurallyMatch(left: ChirTypeArena, leftId: ChirTypeId
             }
         case TypeKind.TYPE_GENERIC =>
             if (ArenaRawString(left, a.nameId) != ArenaRawString(right, b.nameId)) { return false }
-            if (let Some(mapped) <- leftBinders.get(a.binderId)) { return mapped == b.binderId }
-            if (!rightBinders.add(b.binderId)) { return false }
-            leftBinders[a.binderId] = b.binderId
+            // Key binders with modal because ArenaModalView shares binderId across modal views
+            // while CR01 deserialization assigns an independent binderId per modal generic node.
+            let leftKey = (UInt64(a.binderId) << 8) | UInt64(a.modal)
+            let rightKey = (UInt64(b.binderId) << 8) | UInt64(b.modal)
+            if (let Some(mapped) <- leftBinders.get(leftKey)) { return mapped == rightKey }
+            if (!rightBinders.add(rightKey)) { return false }
+            leftBinders[leftKey] = rightKey
             if (a.auxLen != b.auxLen) { return false }
             for (i in 0..a.auxLen) {
                 if (!ArenaTypesStructurallyMatch(left, left.TypeAuxiliary(leftId, i),
@@ -1146,7 +1150,7 @@ public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirAre
             let row = types.ReadFunction(candidate)
             if (ArenaRawString(types, row.packageName) != ArenaRawString(old, fn.packageName) ||
                 !ArenaTypesStructurallyMatch(types, row.signature, old, fn.signature,
-                    HashMap<UInt32, UInt32>(), HashSet<UInt32>())) { continue }
+                    HashMap<UInt64, UInt64>(), HashSet<UInt64>())) { continue }
             ArenaRequire(matchId.isNone(), "ambiguous arena function declaration: " + symbol)
             matchId = Some(candidate)
         }

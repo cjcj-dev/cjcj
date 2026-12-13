@@ -68,7 +68,7 @@ class ArenaDeclarationMetaTest {
         let intSig = oldTypes.GetFuncTy([oldTypes.GetInt64Ty()], oldTypes.GetUnitTy())
         let boolSig = oldTypes.GetFuncTy([oldTypes.GetBoolTy()], oldTypes.GetUnitTy())
         let oldInt = AddArenaFunc(oldTypes, "overloaded", "overloads", intSig)
-        let oldBool = AddArenaFunc(oldTypes, "overloaded", "overloads", boolSig)
+        let _ = AddArenaFunc(oldTypes, "overloaded", "overloads", boolSig)
         let oldPkgADef = AddArenaStruct(oldTypes, "Box", "pkg_a")
         let oldPkgBDef = AddArenaStruct(oldTypes, "Box", "pkg_b")
         let oldBoxASig = oldTypes.GetFuncTy([oldTypes.GetStructTy(oldPkgADef, [])], oldTypes.GetUnitTy())
@@ -76,9 +76,11 @@ class ArenaDeclarationMetaTest {
         let oldBoxA = AddArenaFunc(oldTypes, "takeBox", "overloads", oldBoxASig)
         let oldBoxB = AddArenaFunc(oldTypes, "takeBox", "overloads", oldBoxBSig)
         let oldInvalid = AddArenaFunc(oldTypes, "nosig", "overloads", ARENA_INVALID_ID, defined: false)
-        before.initFuncsForConstVar.add(all: [oldInt, oldBool, oldBoxA, oldBoxB, oldInvalid])
+        // Put ONLY deleted oldInt (not oldBool) in initFuncsForConstVar and localFrozenFuncs
+        // so any sole-survivor false bind to newBool would visibly pollute both collections.
+        before.initFuncsForConstVar.add(all: [oldInt, oldBoxA, oldBoxB, oldInvalid])
         before.nativeTypeGuards = true
-        before.localFrozenFuncs.add(all: [oldInt, oldBool, oldBoxB])
+        before.localFrozenFuncs.add(all: [oldInt, oldBoxB])
 
         let newTypes = ChirTypeArena()
         let after = ChirArenaPackage(newTypes, name: "overloads")
@@ -97,11 +99,46 @@ class ArenaDeclarationMetaTest {
 
         RebindArenaPipelineMetadata(before, after)
 
-        @Expect(after.initFuncsForConstVar.toArray(), [newBool, newBoxA, newBoxB, newInvalid])
+        @Expect(after.initFuncsForConstVar.toArray(), [newBoxA, newBoxB, newInvalid])
         @Expect(after.nativeTypeGuards)
-        @Expect(after.localFrozenFuncs.size, 2)
-        @Expect(after.localFrozenFuncs.contains(newBool))
+        @Expect(after.localFrozenFuncs.size, 1)
+        @Expect(!after.localFrozenFuncs.contains(newBool))
         @Expect(after.localFrozenFuncs.contains(newBoxB))
+    }
+
+    @TestCase
+    func pluginMetadataRebindsModalGenericViewsAcrossCR01RoundTrip(): Unit {
+        let types = ChirTypeArena()
+        let before = ChirArenaPackage(types, name: "modal_generic")
+        let baseT = types.InternGenericType("T", "T")
+        let localT = ArenaOptWithModal(types, baseT, 2u8)
+        @Assert(types.ReadType(baseT).binderId == types.ReadType(localT).binderId)
+        let sig = types.GetFuncTy([baseT, localT], types.GetUnitTy())
+        let fnId = AddArenaFunc(types, "@modal_fn", "modal_generic", sig)
+        let body = ChirFuncArena(types, functionId: fnId)
+        let group = body.CreateGroup()
+        body.SetRootGroup(group)
+        let entry = body.CreateBlock(group)
+        body.SetGroupEntry(group, entry)
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        body.Freeze(verify: true)
+        before.AddFunctionBody(fnId, body)
+        types.SetPackageInitFuncIds(fnId, fnId)
+        before.initFuncsForConstVar.add(fnId)
+        before.localFrozenFuncs.add(fnId)
+        before.nativeTypeGuards = true
+
+        try (wire = ChirArenaSerializer.Serialize(before.ToWirePackage())) {
+            let after = ChirArenaDeserializer.DeserializePackage(wire.GetBufferPointer(), wire.size)
+            let afterSig = after.typeArena.ReadFunction(after.initFunc).signature
+            let p0 = after.typeArena.TypeArgument(afterSig, 0)
+            let p1 = after.typeArena.TypeArgument(afterSig, 1)
+            @Assert(after.typeArena.ReadType(p0).binderId != after.typeArena.ReadType(p1).binderId)
+            RebindArenaPipelineMetadata(before, after)
+            @Expect(after.initFuncsForConstVar.toArray(), [after.initFunc])
+            @Expect(after.localFrozenFuncs.contains(after.initFunc))
+            @Expect(after.nativeTypeGuards)
+        }
     }
 
     private func MakeOverload(builder: CHIRBuilder, pkg: Package, param: Type): Function {
