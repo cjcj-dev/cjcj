@@ -471,6 +471,7 @@ public func LookupHeadlessIntrinsicKind(name: String): Option<IntrinsicKind> {
     return match (name) {
         case "getTypeForTypeParameter" => IntrinsicKind.GET_TYPE_FOR_TYPE_PARAMETER
         case "isSubtypeTypes" => IntrinsicKind.IS_SUBTYPE_TYPES
+        case "blackBox" => IntrinsicKind.BLACK_BOX
         case _ => None
     }
 }

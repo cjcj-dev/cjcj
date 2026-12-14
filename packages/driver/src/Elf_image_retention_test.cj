@@ -176,20 +176,19 @@ class ElfImageRetentionTest {
     }
 
     @TestCase
-    func LinuxFinalLinkWiresDiscardLocalAndGcSections(): Unit {
-        let check = { debug: Bool, strip: Bool, sanitizer: SanitizerType, gcSec: Bool, expectX: Bool, expectGc: Bool =>
+    func LinuxFinalLinkWiresStripPolicyAndGcSections(): Unit {
+        let check = { env: EnvironmentType, mode: OutputMode, configure: (DriverOptions) -> Unit,
+            expectS: Bool, expectStripDebug: Bool, expectX: Bool, expectGc: Bool =>
             let root = FSDirectory.createTemp(".").toString()
             let options = DriverOptions()
             options.output = root
-            options.outputMode = OutputMode.EXECUTABLE
+            options.outputMode = mode
             options.moduleName = "slim_link_flags"
             options.target.arch = ArchType.X86_64
             options.target.os = OSType.LINUX
-            options.target.env = EnvironmentType.GNU
-            options.enableCompileDebug = debug
-            options.stripSymbolTable = strip
-            options.sanitizerType = sanitizer
-            options.enableGcSections = gcSec
+            options.target.env = env
+            options.target.apiLevel = "31"
+            configure(options)
             let manager = TempFileManager.Instance()
             try {
                 @Assert(manager.Init(options, false), true)
@@ -201,18 +200,28 @@ class ElfImageRetentionTest {
                 try (diag = DiagnosticEngine()) {
                     let driver = Driver(["cjc"], diag)
                     driver.cangjieHome = "/selected runtime"
-                    let chain = Linux_CJNATIVE(driver, options, commands)
+                    let chain: Gnu = match (env) {
+                        case EnvironmentType.OHOS => Ohos_CJNATIVE(driver, options, commands)
+                        case EnvironmentType.ANDROID => Android_CJNATIVE(driver, options, commands)
+                        case _ => Linux_CJNATIVE(driver, options, commands)
+                    }
                     chain.ldPath = "selected-ld"
                     chain.arPath = "selected-ar"
                     @Assert(chain.ProcessGeneration(modules), true)
                     @Assert(commands.size >= 1, true)
                     let args = commands[commands.size - 1][0].GetArgs()
+                    var sawS = false
+                    var sawStripDebug = false
                     var sawX = false
                     var sawGc = false
                     for (arg in args) {
+                        if (arg == "-s") { sawS = true }
+                        if (arg == "--strip-debug") { sawStripDebug = true }
                         if (arg == "-x") { sawX = true }
                         if (arg == "--gc-sections") { sawGc = true }
                     }
+                    @Expect(sawS, expectS)
+                    @Expect(sawStripDebug, expectStripDebug)
                     @Expect(sawX, expectX)
                     @Expect(sawGc, expectGc)
                 }
@@ -221,9 +230,28 @@ class ElfImageRetentionTest {
                 let _ = removeIfExists(root, recursive: true)
             }
         }
-        check(false, false, SanitizerType.NONE, true, true, true)
-        check(true, false, SanitizerType.NONE, false, false, false)
-        check(false, true, SanitizerType.NONE, true, false, true)
-        check(false, false, SanitizerType.ADDRESS, false, false, false)
+        for (env in [EnvironmentType.GNU, EnvironmentType.OHOS, EnvironmentType.ANDROID]) {
+            // Default non-debug executable gets -s (implies --strip-debug, no -x needed).
+            check(env, OutputMode.EXECUTABLE, { o => o.enableGcSections = true }, true, false, false, true)
+            // Shared library keeps -x + --strip-debug and does not get default -s.
+            check(env, OutputMode.SHARED_LIB, { o => o.enableGcSections = true }, false, true, true, true)
+            // Explicit --strip-all strips shared libraries too.
+            check(env, OutputMode.SHARED_LIB, { o => o.stripSymbolTable = true; o.enableGcSections = true },
+                true, false, false, true)
+            // -g preserves full symbols and DWARF.
+            check(env, OutputMode.EXECUTABLE, { o => o.enableCompileDebug = true; o.enableGcSections = false },
+                false, false, false, false)
+            // Sanitizer, sancov, coverage, PGO-gen, and hot-reload keep full symbols on executables.
+            check(env, OutputMode.EXECUTABLE, { o => o.sanitizerType = SanitizerType.ADDRESS; o.enableGcSections = false },
+                false, true, false, false)
+            check(env, OutputMode.EXECUTABLE, { o => o.sancovOption.tracePCGuard = true; o.enableGcSections = false },
+                false, true, false, false)
+            check(env, OutputMode.EXECUTABLE, { o => o.enableCoverage = true; o.enableGcSections = false },
+                false, true, false, false)
+            check(env, OutputMode.EXECUTABLE, { o => o.enablePgoInstrGen = true; o.enableGcSections = false },
+                false, true, false, false)
+            check(env, OutputMode.EXECUTABLE, { o => o.enableHotReload = true; o.enableGcSections = false },
+                false, true, false, false)
+        }
     }
 }

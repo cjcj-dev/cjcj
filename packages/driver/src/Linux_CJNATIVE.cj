@@ -31,6 +31,23 @@ public open class Linux_CJNATIVE <: Gnu {
         return cjldScript
     }
 
+    protected func AppendElfStripFlags(tool: Tool): Unit {
+        let keepSymbols = driverOptions.enableCompileDebug ||
+            driverOptions.EnableSanitizer() ||
+            driverOptions.IsSancovOptionEnabled() ||
+            driverOptions.enableCoverage ||
+            driverOptions.enablePgoInstrGen ||
+            driverOptions.enableHotReload
+        // Final executables default to `-s` when neither debug nor symbol-consuming
+        // instrumentation is enabled; runtime stack traces and reflection use `.cjmetadata`,
+        // not `.symtab`. Shared libraries keep `-x` so dynamic/global symbols remain intact.
+        let stripAll = driverOptions.stripSymbolTable ||
+            (driverOptions.outputMode == OutputMode.EXECUTABLE && !keepSymbols)
+        tool.AppendArgIf(stripAll, "-s")
+        tool.AppendArgIf(!stripAll && !driverOptions.enableCompileDebug, "--strip-debug")
+        tool.AppendArgIf(!stripAll && !keepSymbols, "-x")
+    }
+
     protected open override func GenerateLinkingTool(
         objFiles: ArrayList<TempFileInfo>,
         gccLibPath: String,
@@ -50,17 +67,7 @@ public open class Linux_CJNATIVE <: Gnu {
             tool.AppendArg("-z")
             tool.AppendArg("noexecstack")
         }
-        tool.AppendArgIf(driverOptions.stripSymbolTable, "-s")
-        // This tool only links final executables and shared libraries (static archives, objects and
-        // `ld -r` package objects take other paths and keep their debug data for later `-g` links).
-        // Their DWARF follows this invocation: without `-g` the linker discards the non-allocated
-        // `.debug*` input sections, including those of the DWARF-carrying standard library, while
-        // symbols, relocations, `.eh_frame` and Cangjie metadata stay. `-s` already implies it.
-        tool.AppendArgIf(!driverOptions.stripSymbolTable && !driverOptions.enableCompileDebug, "--strip-debug")
-        // Discard compiler-internal local symbols (e.g. cold raise/throw helpers) in non-debug,
-        // non-sanitizer links; global symbols, `.eh_frame`, and `.cjmetadata` (stack traces + reflection) remain intact.
-        tool.AppendArgIf(!driverOptions.stripSymbolTable && !driverOptions.enableCompileDebug &&
-            !driverOptions.EnableSanitizer(), "-x")
+        AppendElfStripFlags(tool)
         tool.AppendArg("-m")
         tool.AppendArg(GetEmulation())
         tool.AppendArg("--hash-style=both")
