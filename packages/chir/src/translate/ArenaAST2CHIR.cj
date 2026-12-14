@@ -75,15 +75,13 @@ class ArenaInitFileVars {
 }
 
 func ArenaInitSameFile(left: AstFile, right: AstFile): Bool {
-    return left.fileName == right.fileName && left.begin.hashCode() == right.begin.hashCode() &&
-        left.end.hashCode() == right.end.hashCode()
+    return left.objectId == right.objectId
 }
 
-/// Lookup index over per-file init entries, bucketed by file name. Bucket order is insertion order and
-/// `ArenaInitSameFile` implies equal file names, so `Find` returns exactly the first entry a linear scan over
-/// the source list would return, in O(bucket) instead of O(files) per lookup.
+/// Lookup index over per-file init entries, keyed by `AstFile` node identity (`objectId`),
+/// matching `ArenaFileDepMap` and `ArenaTarjanSort`. Preserves first-inserted entry semantics.
 class ArenaInitFileVarsIndex {
-    private let byName = HashMap<String, ArrayList<ArenaInitFileVars>>()
+    private let byId = HashMap<Int64, ArenaInitFileVars>()
 
     public init() {}
 
@@ -94,24 +92,14 @@ class ArenaInitFileVarsIndex {
     }
 
     public func Add(value: ArenaInitFileVars): Unit {
-        if (let Some(bucket) <- byName.get(value.file.fileName)) {
-            bucket.add(value)
-            return
+        let key = value.file.objectId
+        if (!byId.contains(key)) {
+            byId[key] = value
         }
-        let created = ArrayList<ArenaInitFileVars>()
-        created.add(value)
-        byName[value.file.fileName] = created
     }
 
     public func Find(file: AstFile): Option<ArenaInitFileVars> {
-        if (let Some(bucket) <- byName.get(file.fileName)) {
-            for (value in bucket) {
-                if (ArenaInitSameFile(value.file, file)) {
-                    return value
-                }
-            }
-        }
-        return None
+        return byId.get(file.objectId)
     }
 }
 
@@ -368,7 +356,7 @@ private class ArenaDepsUnit<T> where T <: AstNode {
 
     public func AddDeps(unit: ArenaDepsUnit<T>): Unit {
         for (existing in depsUnits) {
-            if (existing.element == unit.element) {
+            if (existing.element.objectId == unit.element.objectId) {
                 return
             }
         }
@@ -377,7 +365,7 @@ private class ArenaDepsUnit<T> where T <: AstNode {
 
     public func AddUsers(unit: ArenaDepsUnit<T>): Unit {
         for (existing in userUnits) {
-            if (existing.element == unit.element) {
+            if (existing.element.objectId == unit.element.objectId) {
                 return
             }
         }
@@ -471,7 +459,7 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
             let newSccUnit = ArenaDepsUnit<T>(unit.element)
             sccUnitsById[unit.element.objectId] = newSccUnit
             newSccUnit.circularDepElements.add(unit.element)
-            while (stack[stack.size - 1].element != unit.element) {
+            while (stack[stack.size - 1].element.objectId != unit.element.objectId) {
                 let topUnit = stack[stack.size - 1]
                 topUnit.stackMember = false
                 diagUnits.add(topUnit)
@@ -544,7 +532,7 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
                 var idx: Int64 = 0
                 var erased = false
                 while (idx < unit.depsUnits.size) {
-                    if (unit.depsUnits[idx].element == curFreeUnit.element) {
+                    if (unit.depsUnits[idx].element.objectId == curFreeUnit.element.objectId) {
                         unit.depsUnits.remove(at: idx)
                         erased = true
                         break
@@ -2869,7 +2857,7 @@ public class ArenaAST2CHIR {
             if (dep.astKind == ASTKind.VAR_DECL || dep.astKind == ASTKind.VAR_WITH_PATTERN_DECL) {
                 let rootFile = rootDecl.curFile.getOrThrow()
                 let depFile = dep.curFile.getOrThrow()
-                if (rootFile == depFile) {
+                if (ArenaInitSameFile(rootFile, depFile)) {
                     var2varDepsInFile.AddDep(rootDecl, dep)
                 } else {
                     fileDependencyMap.AddDep(rootFile, depFile)
