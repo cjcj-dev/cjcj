@@ -15,6 +15,11 @@ foreign func LLVMAppendExistingBasicBlock(fn: LLVMValueRef, block: LLVMBasicBloc
 foreign func LLVMIsAConstantInt(value: LLVMValueRef): LLVMValueRef
 foreign func LLVMGetVolatile(inst: LLVMValueRef): Int32
 foreign func LLVMGetOrdering(inst: LLVMValueRef): Int32
+foreign func LLVMIsInBounds(gep: LLVMValueRef): Int32
+foreign func LLVMGetInstructionCallConv(inst: LLVMValueRef): UInt32
+foreign func LLVMGetCallSiteAttributeCount(call: LLVMValueRef, idx: UInt32): UInt32
+foreign func LLVMGetCallSiteAttributes(call: LLVMValueRef, idx: UInt32, attrs: CPointer<LLVMAttributeRef>): Unit
+foreign func LLVMInstructionGetAllMetadataOtherThanDebugLoc(inst: LLVMValueRef, numEntries: CPointer<UIntNative>): LLVMValueMetadataEntry
 
 // llvm-c/Core.h LLVMOpcode / LLVMTypeKind values used by the cold raise outliner.
 private const COLD_RAISE_OPCODE_RET: Int32 = 1
@@ -533,6 +538,156 @@ private func ColdRaiseFunctionType(context: LLVMContextRef, params: ArrayList<LL
     return functionType
 }
 
+private func StripColdRaiseHelperDebugInfo(cgMod: CGModule, helper: LLVMValueRef): Unit {
+    if (!unsafe { LLVMGetSubprogram(helper) }.isNull()) {
+        // LLVM implements setSubprogram(nullptr) as removing MD_dbg; its C setter requires a nonnull DISubprogram.
+        LLVMEraseGlobalMetadata(cgMod.GetLLVMContext(), helper, "dbg")
+    }
+    var bb = unsafe { LLVMGetFirstBasicBlock(helper) }
+    while (!bb.isNull()) {
+        var inst = unsafe { LLVMGetFirstInstruction(bb) }
+        while (!inst.isNull()) {
+            unsafe { LLVMInstructionSetDebugLoc(inst, LLVMNullMetadata()) }
+            inst = unsafe { LLVMGetNextInstruction(inst) }
+        }
+        bb = unsafe { LLVMGetNextBasicBlock(bb) }
+    }
+}
+
+private func IsColdRaiseDedupOpcode(opcode: Int32): Bool {
+    return opcode == 2 || opcode == 7 || (opcode >= 26 && opcode <= 41) || opcode == 45 || opcode == 60
+}
+
+private func AppendCallSiteAttrs(builder: StringBuilder, call: LLVMValueRef, idx: UInt32): Unit {
+    let count = unsafe { LLVMGetCallSiteAttributeCount(call, idx) }
+    if (count == 0u32) {
+        return
+    }
+    try (buf = LibC.malloc<LLVMAttributeRef>(count: Int64(count)).asResource()) {
+        unsafe { LLVMGetCallSiteAttributes(call, idx, buf.value) }
+        builder.append("@${idx}[")
+        for (k in 0..Int64(count)) {
+            if (k > 0) { builder.append(",") }
+            let attr = unsafe { (buf.value + k).read() }
+            builder.append(attr.toUIntNative().toString())
+        }
+        builder.append("]")
+    }
+}
+
+private func AppendInstMetadata(builder: StringBuilder, inst: LLVMValueRef): Unit {
+    var numEntries: UIntNative = 0
+    let entries = unsafe { LLVMInstructionGetAllMetadataOtherThanDebugLoc(inst, inout numEntries) }
+    if (entries.isNull() || numEntries == 0) {
+        if (!entries.isNull()) {
+            unsafe { LLVMDisposeValueMetadataEntries(entries) }
+        }
+        return
+    }
+    builder.append("!{")
+    for (k in 0u32..UInt32(numEntries)) {
+        if (k > 0u32) { builder.append(",") }
+        let kind = unsafe { LLVMValueMetadataEntriesGetKind(entries, k) }
+        let md = unsafe { LLVMValueMetadataEntriesGetMetadata(entries, k) }
+        builder.append("${kind}:${md.toUIntNative()}")
+    }
+    builder.append("}")
+    unsafe { LLVMDisposeValueMetadataEntries(entries) }
+}
+
+// O(block-size) structural fingerprint using LLVMContext pointer-interned
+// types, constants, globals, attributes and metadata (avoids O(module) IR printing).
+private func ColdRaiseStructuralKey(helper: LLVMValueRef, helperType: LLVMTypeRef,
+    paramAttrKey: String): Option<String> {
+    let sb = StringBuilder()
+    sb.append("ty:${helperType.toUIntNative()}|pa:${paramAttrKey}|")
+    if (unsafe { LLVMHasPersonalityFn(helper) } != 0) {
+        sb.append("pers:${unsafe { LLVMGetPersonalityFn(helper) }.toUIntNative()}|")
+    }
+    let paramIndex = HashMap<UIntNative, Int64>()
+    let paramCount = unsafe { LLVMCountParams(helper) }
+    for (i in 0u32..paramCount) {
+        paramIndex[unsafe { LLVMGetParam(helper, i) }.toUIntNative()] = Int64(i)
+    }
+    let bbIndex = HashMap<UIntNative, Int64>()
+    var bb = unsafe { LLVMGetFirstBasicBlock(helper) }
+    var bbNum: Int64 = 0
+    while (!bb.isNull()) {
+        bbIndex[unsafe { LLVMBasicBlockAsValue(bb) }.toUIntNative()] = bbNum
+        bbNum++
+        bb = unsafe { LLVMGetNextBasicBlock(bb) }
+    }
+    let instIndex = HashMap<UIntNative, Int64>()
+    var instNum: Int64 = 0
+    bb = unsafe { LLVMGetFirstBasicBlock(helper) }
+    while (!bb.isNull()) {
+        sb.append("B{")
+        var inst = unsafe { LLVMGetFirstInstruction(bb) }
+        while (!inst.isNull()) {
+            let opcode = unsafe { LLVMGetInstructionOpcode(inst) }
+            if (!IsColdRaiseDedupOpcode(opcode)) {
+                return None
+            }
+            sb.append("${opcode}:${unsafe { LLVMTypeOf(inst) }.toUIntNative()}")
+            if (opcode == 26) {
+                sb.append(":at=${unsafe { LLVMGetAllocatedType(inst) }.toUIntNative()}:al=${unsafe { LLVMGetAlignment(inst) }}")
+            } else if (opcode == 27 || opcode == 28) {
+                // Skip dedup on atomic memory ops to avoid syncscope/singlethread aliasing.
+                if (unsafe { LLVMGetOrdering(inst) } != 0) {
+                    return None
+                }
+                sb.append(":al=${unsafe { LLVMGetAlignment(inst) }}:v=${unsafe { LLVMGetVolatile(inst) }}")
+            } else if (opcode == 29) {
+                sb.append(":et=${unsafe { LLVMGetGEPSourceElementType(inst) }.toUIntNative()}:ib=${unsafe { LLVMIsInBounds(inst) }}")
+            } else if (opcode == 45) {
+                let numOps = unsafe { LLVMGetNumOperands(inst) }
+                let numArgs = Int32(unsafe { LLVMGetNumArgOperands(inst) })
+                if (numOps <= 0i32 || numArgs != numOps - 1i32 || unsafe { LLVMIsTailCall(inst) } != 0) {
+                    return None
+                }
+                sb.append(":ft=${unsafe { LLVMGetCalledFunctionType(inst) }.toUIntNative()}:cc=${unsafe { LLVMGetInstructionCallConv(inst) }}")
+                AppendCallSiteAttrs(sb, inst, 0u32)
+                AppendCallSiteAttrs(sb, inst, UInt32.Max)
+                for (ai in 0i32..numArgs) {
+                    AppendCallSiteAttrs(sb, inst, UInt32(ai + 1i32))
+                }
+            }
+            sb.append("(")
+            let numOps = unsafe { LLVMGetNumOperands(inst) }
+            for (oi in 0i32..numOps) {
+                if (oi > 0i32) { sb.append(",") }
+                let op = unsafe { LLVMGetOperand(inst, UInt32(oi)) }
+                if (op.isNull()) {
+                    sb.append("null")
+                    continue
+                }
+                let raw = op.toUIntNative()
+                if (let Some(pi) <- paramIndex.get(raw)) {
+                    sb.append("p${pi}")
+                } else if (let Some(ii) <- instIndex.get(raw)) {
+                    sb.append("i${ii}")
+                } else if (let Some(bi) <- bbIndex.get(raw)) {
+                    sb.append("b${bi}")
+                } else if (unsafe { LLVMIsAInstruction(op) }.isNull() && unsafe { LLVMIsAArgument(op) }.isNull()) {
+                    // Constant, GlobalValue or Function: pointer-interned in LLVMContext/Module.
+                    sb.append("c${raw}")
+                } else {
+                    return None
+                }
+            }
+            sb.append(")")
+            AppendInstMetadata(sb, inst)
+            sb.append(";")
+            instIndex[inst.toUIntNative()] = instNum
+            instNum++
+            inst = unsafe { LLVMGetNextInstruction(inst) }
+        }
+        sb.append("}")
+        bb = unsafe { LLVMGetNextBasicBlock(bb) }
+    }
+    return Some(sb.toString())
+}
+
 func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block: LLVMBasicBlockRef,
     throwCall: LLVMValueRef, index: Int64): Bool {
     // 1. Classify every operand defined outside the block.
@@ -595,7 +750,10 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
     AddFnAttr(helper, "noinline")
     AddFnAttr(helper, "noreturn")
     AddFnAttr(helper, "cold")
+    AddFnAttr(helper, "optsize")
+    AddFnAttr(helper, "minsize")
     let forwardNoAlias = ParentAllowsABIForwardedNoAlias(rawFunction)
+    var paramAttrKey = ""
     for (i in 0..liveIns.size) {
         let liveIn = liveIns[i]
         let liveInTy = unsafe { LLVMTypeOf(liveIn) }
@@ -609,23 +767,19 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
         let aggregateType = GetStringAttributeAtIndex(rawFunction, parentAttrIdx, "cj-agg-type")
         if (!aggregateType.isNull()) {
             unsafe { LLVMAddAttributeAtIndex(helper, UInt32(i) + 1u32, aggregateType) }
+            if (let Some(aggName) <- GetStringAttributeValueAtIndex(rawFunction, parentAttrIdx, "cj-agg-type")) {
+                paramAttrKey += "p" + i.toString() + ":agg=" + aggName + ";"
+            }
         }
         if (forwardNoAlias && HasAttributeAtIndex(rawFunction, parentAttrIdx, "noalias")) {
             AddParamAttr(helper, UInt32(i), "noalias")
+            paramAttrKey += "p" + i.toString() + ":noalias;"
         }
     }
     let throwLoc = unsafe { LLVMInstructionGetDebugLoc(throwCall) }
-    let helperScope = ColdRaiseHelperSubprogram(cgMod, rawFunction, helper, throwLoc)
-    let helperLoc = if (helperScope.isNull()) {
-        LLVMNullMetadata()
-    } else {
-        unsafe {
-            LLVMDIBuilderCreateDebugLocation(context, LLVMDILocationGetLine(throwLoc),
-                LLVMDILocationGetColumn(throwLoc), helperScope, LLVMNullMetadata())
-        }
-    }
 
-    try (parentBuilder = IRBuilder2(cgMod), helperBuilder = IRBuilder2(cgMod)) {
+    var chosenHelper = helper
+    try (parentBuilder = IRBuilder2(cgMod)) {
         var stub = LLVMNullBasicBlock()
         try (name = unsafe { LibC.mallocCString("cold.raise") }.asResource()) {
             stub = unsafe { LLVMInsertBasicBlockInContext(context, block, name.value) }
@@ -633,37 +787,39 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
         unsafe { LLVMReplaceAllUsesWith(LLVMBasicBlockAsValue(block), LLVMBasicBlockAsValue(stub)) }
 
         // 3. Splice the raise block into the helper behind a fresh entry.
-        var helperEntry = LLVMNullBasicBlock()
-        // CreateEntryAlloca and the GC zero-init pass must see the replayed slots in this block.
-        try (name = unsafe { LibC.mallocCString("allocas") }.asResource()) {
-            helperEntry = unsafe { LLVMAppendBasicBlockInContext(context, helper, name.value) }
-        }
-        unsafe {
-            LLVMRemoveBasicBlockFromParent(block)
-            LLVMAppendExistingBasicBlock(helper, block)
-        }
-        helperBuilder.SetInsertPoint(helperEntry)
-        let entryBr = helperBuilder.CreateBr(block)
-        unsafe { LLVMInstructionSetDebugLoc(entryBr, LLVMNullMetadata()) }
-        helperBuilder.SetInsertPointBefore(entryBr)
         let replacements = ArrayList<LLVMValueRef>()
-        for (i in 0..allocas.size) {
-            let alloca = allocas[i]
-            let allocatedType = unsafe { LLVMGetAllocatedType(alloca) }
-            let initializers = allocaInitializers[i]
-            let fresh = if (initializers.isEmpty()) {
-                helperBuilder.CreateEntryAlloca(allocatedType)
-            } else {
-                helperBuilder.CreateAllocaAtCurrentPoint(allocatedType, "")
+        try (helperBuilder = IRBuilder2(cgMod)) {
+            var helperEntry = LLVMNullBasicBlock()
+            // CreateEntryAlloca and the GC zero-init pass must see the replayed slots in this block.
+            try (name = unsafe { LibC.mallocCString("allocas") }.asResource()) {
+                helperEntry = unsafe { LLVMAppendBasicBlockInContext(context, helper, name.value) }
             }
-            unsafe { LLVMSetAlignment(fresh, LLVMGetAlignment(alloca)) }
-            if (!initializers.isEmpty()) {
-                ReplayEntryInitializers(helperBuilder, fresh, initializers)
+            unsafe {
+                LLVMRemoveBasicBlockFromParent(block)
+                LLVMAppendExistingBasicBlock(helper, block)
             }
-            replacements.add(fresh)
+            helperBuilder.SetInsertPoint(helperEntry)
+            let entryBr = helperBuilder.CreateBr(block)
+            unsafe { LLVMInstructionSetDebugLoc(entryBr, LLVMNullMetadata()) }
+            helperBuilder.SetInsertPointBefore(entryBr)
+            for (i in 0..allocas.size) {
+                let alloca = allocas[i]
+                let allocatedType = unsafe { LLVMGetAllocatedType(alloca) }
+                let initializers = allocaInitializers[i]
+                let fresh = if (initializers.isEmpty()) {
+                    helperBuilder.CreateEntryAlloca(allocatedType)
+                } else {
+                    helperBuilder.CreateAllocaAtCurrentPoint(allocatedType, "")
+                }
+                unsafe { LLVMSetAlignment(fresh, LLVMGetAlignment(alloca)) }
+                if (!initializers.isEmpty()) {
+                    ReplayEntryInitializers(helperBuilder, fresh, initializers)
+                }
+                replacements.add(fresh)
+            }
         }
 
-        // 4. Remap operands, drop dbg intrinsics, re-scope parent locations.
+        // 4. Remap operands, drop dbg intrinsics, clear debug locs for canonical dedup.
         let dead = ArrayList<LLVMValueRef>()
         var moved = unsafe { LLVMGetFirstInstruction(block) }
         while (!moved.isNull()) {
@@ -686,7 +842,7 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
                         unsafe { LLVMSetOperand(moved, UInt32(i), replacements[allocaIndex]) }
                     }
                 }
-                unsafe { LLVMInstructionSetDebugLoc(moved, helperLoc) }
+                unsafe { LLVMInstructionSetDebugLoc(moved, LLVMNullMetadata()) }
             }
             moved = unsafe { LLVMGetNextInstruction(moved) }
         }
@@ -694,17 +850,50 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
             unsafe { LLVMInstructionEraseFromParent(debugCall) }
         }
 
+        // Same as the generated runtime exception helpers: they bypass CGFunction.Opt.
+        CGFunction.AddZeroInitForStructWithRefField(cgMod, helper)
+
+        // Do not share caller-named helpers across functions in incremental builds,
+        // where recompiling only the first caller would overwrite or drop the shared symbol.
+        var reused = false
+        if (!cgMod.GetCGContext().GetCompileOptions().enIncrementalCompilation) {
+            if (let Some(dedupKey) <- ColdRaiseStructuralKey(helper, helperType, paramAttrKey)) {
+                if (let Some(existing) <- cgMod.GetColdRaiseHelper(dedupKey)) {
+                    // Shared across multiple call sites: clear any single-site line info
+                    // on the helper so stack traces rely on each caller's exact throwLoc.
+                    StripColdRaiseHelperDebugInfo(cgMod, existing)
+                    unsafe { LLVMDeleteFunction(helper) }
+                    chosenHelper = existing
+                    reused = true
+                } else {
+                    cgMod.CacheColdRaiseHelper(dedupKey, helper)
+                }
+            }
+        }
+        if (!reused) {
+            let helperScope = ColdRaiseHelperSubprogram(cgMod, rawFunction, helper, throwLoc)
+            if (!helperScope.isNull()) {
+                let helperLoc = unsafe {
+                    LLVMDIBuilderCreateDebugLocation(context, LLVMDILocationGetLine(throwLoc),
+                        LLVMDILocationGetColumn(throwLoc), helperScope, LLVMNullMetadata())
+                }
+                var inst = unsafe { LLVMGetFirstInstruction(block) }
+                while (!inst.isNull()) {
+                    unsafe { LLVMInstructionSetDebugLoc(inst, helperLoc) }
+                    inst = unsafe { LLVMGetNextInstruction(inst) }
+                }
+            }
+        }
+
         // 5. The parent keeps only the call. It is a plain call: the block had no
         // landing pad, and the helper unwinds straight to the parent's caller.
         parentBuilder.SetInsertPoint(stub)
-        let call = parentBuilder.CreateCall(helper, helperType, liveIns)
+        let call = parentBuilder.CreateCall(chosenHelper, helperType, liveIns)
         // Required by the verifier once the helper owns a DISubprogram.
         if (!throwLoc.isNull()) {
             unsafe { LLVMInstructionSetDebugLoc(call, throwLoc) }
         }
         let _ = parentBuilder.CreateUnreachable()
     }
-    // Same as the generated runtime exception helpers: they bypass CGFunction.Opt.
-    CGFunction.AddZeroInitForStructWithRefField(cgMod, helper)
     return true
 }

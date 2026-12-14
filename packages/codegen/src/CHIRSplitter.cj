@@ -13,6 +13,8 @@ internal import cjcj::incremental_compilation.ReadCodeGenSplitCounts
 import cjcj::option.GlobalOptions
 @When[os == "Windows"]
 import cjcj::basic.StringConvertor
+@When[os == "Windows"]
+import cjcj::utils.CJC_ASSERT
 import cjcj::utils.{FileUtil, ProfileRecorder, REFLECT_PACKAGE_NAME, TaskQueue, TaskResult}
 
 @When[os != "Windows"]

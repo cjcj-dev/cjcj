@@ -378,7 +378,13 @@ public class ArenaCGModuleDeclarations {
                 declared.Arg(declared.row.argLen - 1).kind == TypeKind.TYPE_NOTHING) {
                 AddFnAttr(fn, "noreturn")
                 AddFnAttr(fn, "cold")
+                AddFnAttr(fn, "optsize")
+                AddFnAttr(fn, "minsize")
             }
+        }
+        if (row.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))) {
+            AddFnAttr(fn, "optsize")
+            AddFnAttr(fn, "minsize")
         }
         if (attr(Attribute.NO_SIDE_EFFECT)) {
             AddFnAttr(fn, "nounwind")

@@ -417,7 +417,8 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         if (hadCandidates) { dump("PreInlineDevirtualization") }
     }
     if (inline) {
-        let policy = ArenaInlinePolicy(optimizationLevel: options.optimizationLevel, arrayLambdaOpt: arrayLambdaOpt)
+        let policy = ArenaInlinePolicy(optimizationLevel: options.optimizationLevel,
+            arrayLambdaOpt: arrayLambdaOpt, dedupThrowHelpers: !options.enIncrementalCompilation)
         let inliner = ArenaFunctionInline(arena, policy: policy, jobs: jobs)
         inliner.RunOnPackage()
         small.GetEffectMap().Merge(inliner.GetEffectMap())

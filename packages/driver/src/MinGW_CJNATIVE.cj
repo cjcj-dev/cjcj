@@ -117,6 +117,7 @@ public class MinGW_CJNATIVE <: Gnu {
         // `.debug_*` input sections, including the standard library's, through --strip-debug
         // (-debug:symtab), which keeps the COFF symbol table. `-s` (-debug:none) already implies it.
         tool.AppendArgIf(!driverOptions.stripSymbolTable && !driverOptions.enableCompileDebug, "--strip-debug")
+        tool.AppendArgIf(driverOptions.enableGcSections, "--gc-sections")
         tool.AppendArg("--nxcompat")
         tool.AppendArg("--dynamicbase")
         tool.AppendArg("--high-entropy-va")

@@ -13,10 +13,6 @@ import cjcj::chir.{ARENA_INVALID_ID, ArenaEnumConstructorSlot, ArenaIsProvisiona
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo, Vendor}
 
-foreign {
-    func LLVMPrintValueToString(value: LLVMValueRef): CString
-}
-
 private class DeclarationFixture {
     let types = ChirTypeArena()
     let pkg: ChirArenaPackage

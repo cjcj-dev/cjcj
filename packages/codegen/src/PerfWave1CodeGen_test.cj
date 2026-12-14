@@ -117,6 +117,8 @@ public class PerfWave1CodeGenTest {
             @Expect(g1.toUIntNative(), g2.toUIntNative())
             @Expect(g1.toUIntNative() != g3.toUIntNative(), true)
             @Expect(module.GetCGContext().GetCJStringsRef().size, 2)
+            let modText = module.GetLLVMModule().getOrThrow().PrintToString()
+            @Expect(modText.contains("CJGlobalValue"), false)
             @Expect(module.Verify(), true)
         } finally {
             module.Clear()

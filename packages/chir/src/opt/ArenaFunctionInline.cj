@@ -74,15 +74,17 @@ func ArenaIsScalarType(types: ChirTypeReader, id: ChirTypeId): Bool {
 public struct ArenaInlinePolicy {
     public let optimizationLevel: OptimizationLevel
     public let arrayLambdaOpt: Bool
+    public let dedupThrowHelpers: Bool
     // CHIR has no serialized ALWAYS_INLINE attribute. Feature wiring can
     // supply forced inline requests here without allocating declaration metadata.
     public let alwaysInline: Array<FuncId>
 
     public init(optimizationLevel!: OptimizationLevel = OptimizationLevel.O2, alwaysInline!: Array<FuncId> = [],
-        arrayLambdaOpt!: Bool = false) {
+        arrayLambdaOpt!: Bool = false, dedupThrowHelpers!: Bool = true) {
         this.optimizationLevel = optimizationLevel
         this.alwaysInline = alwaysInline
         this.arrayLambdaOpt = arrayLambdaOpt
+        this.dedupThrowHelpers = dedupThrowHelpers
     }
 }
 
@@ -115,6 +117,7 @@ public class ArenaFunctionInline {
     private let graph: ArenaCallGraph
     private let jobs: Int64
     private let arrayInitUnit: ChirTypeId
+    private let throwHelperCache = HashMap<String, FuncId>()
 
     public init(pkg: ChirArenaPackage, policy!: ArenaInlinePolicy = ArenaInlinePolicy(), jobs!: Int64 = 1) {
         this.pkg = pkg
@@ -553,6 +556,93 @@ public class ArenaFunctionInline {
         return true
     }
 
+    private func AppendAnnotationKey(body: ChirFuncArena, span: ArenaSpan): String {
+        if (span.len == 0) { return "" }
+        var out = ""
+        for (i in 0u32..span.len) {
+            let row = body.ReadAnnotation(span, i)
+            if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) { continue }
+            if (out.isEmpty()) { out = "[" }
+            out += row.kind.toString() + ":" + (if (row.present) { "1" } else { "0" }) + ":"
+            if (row.kind == ARENA_ANNOTATION_FACTORY_INFO) {
+                let ids = ArenaSpan.Unpack(row.bits)
+                out += "ids("
+                for (j in 0u32..ids.len) {
+                    if (j > 0u32) { out += "," }
+                    out += body.IdAt(ids, j).toString()
+                }
+                out += ")"
+            } else {
+                out += row.bits.toString()
+            }
+            out += ";"
+        }
+        return if (out.isEmpty()) { "" } else { out + "]" }
+    }
+
+    private func ThrowConstructionKey(body: ChirFuncArena, exprs: Array<ExprId>, captures: ArrayList<ValId>,
+        helperSig: ChirTypeId): Option<String> {
+        let captureIndex = HashMap<ValId, Int64>()
+        for (i in 0..captures.size) { captureIndex[captures[i]] = i }
+        let producedIndex = HashMap<ValId, Int64>()
+        var key = "sig:" + helperSig.toString()
+        for (ei in 0..exprs.size) {
+            let expr = exprs[ei]
+            let row = body.ReadExpr(expr)
+            let kind = ArenaExprKind(row.kind)
+            let (elow, ehigh) = body.ExprAttributes(expr)
+            key += "|k:" + row.kind.toString() + ",ea:" + elow.toString() + ":" + ehigh.toString() +
+                ",ean:" + AppendAnnotationKey(body, body.ExprAnnotations(expr))
+            if (row.result != ARENA_INVALID_ID) {
+                let vrow = body.ReadValue(row.result)
+                let (vlow, vhigh) = body.ValueAttributes(row.result)
+                key += ",rt:" + vrow.typeId.toString() + ",rm:" + vrow.meta.toString() +
+                    ",va:" + vlow.toString() + ":" + vhigh.toString() +
+                    ",van:" + AppendAnnotationKey(body, body.ValueAnnotations(row.result))
+            } else {
+                key += ",rt:none"
+            }
+            key += ",ops:"
+            let opCount = body.OperandCount(expr)
+            for (i in 0u32..opCount) {
+                if (i > 0u32) { key += "," }
+                let op = body.Operand(expr, i)
+                if (let Some(ci) <- captureIndex.get(op)) {
+                    key += "c" + ci.toString()
+                } else if (let Some(pi) <- producedIndex.get(op)) {
+                    key += "r" + pi.toString()
+                } else if (ArenaValueTag(op) == ARENA_FUNCTION) {
+                    let vrow = body.ReadValue(op)
+                    let (vlow, vhigh) = body.ValueAttributes(op)
+                    let (vname, vsrc) = body.ValueNames(op)
+                    let resolvedName = if (vname == ARENA_INVALID_ID) { pkg.typeArena.ReadFunction(vrow.meta).name } else { vname }
+                    key += "f" + vrow.meta.toString() + ":" + vrow.typeId.toString() +
+                        ":" + vlow.toString() + ":" + vhigh.toString() +
+                        ":" + resolvedName.toString() + ":" + vsrc.toString()
+                } else {
+                    return None
+                }
+            }
+            let span = body.Payload(expr)
+            key += ",pl:" + span.len.toString()
+            for (wi in 0u32..span.len) {
+                let w = body.WordAt(span, wi)
+                if (kind == ExprKind.APPLY && wi == 0u32) {
+                    let instSpan = ArenaSpan.Unpack(w)
+                    key += "[i:" + instSpan.len.toString()
+                    for (ii in 0u32..instSpan.len) {
+                        key += "," + body.IdAt(instSpan, ii).toString()
+                    }
+                    key += "]"
+                } else {
+                    key += "," + w.toString()
+                }
+            }
+            if (row.result != ARENA_INVALID_ID) { producedIndex[row.result] = ei }
+        }
+        return Some(key)
+    }
+
     private func OutlineThrowConstruction(callerId: FuncId, body: ChirFuncArena, block: BlockId,
         exprs: Array<ExprId>, captures: ArrayList<ValId>): Unit {
         let types = pkg.typeArena
@@ -565,75 +655,93 @@ public class ArenaFunctionInline {
         var sigRow = TypeSlot()
         sigRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))
         let helperSig = types.InternType(sigRow, sigArgs)
-        let callerRow = types.ReadFunction(callerId)
-        let rawCaller = ArenaSymbolName(types, callerRow.name)
-        let callerName = if (rawCaller.isEmpty()) { "fn" + callerId.toString() } else { rawCaller }
-        let packageName = if (!pkg.name.isEmpty()) { pkg.name } else { ArenaSymbolName(types, callerRow.packageName) }
-        // Inlining preserves source labels, but each block in the caller has a distinct arena ID.
-        let helperBase = callerName + ".throw." + packageName + ".block." + block.toString()
-        var helperRow = FuncSlot()
-        helperRow.signature = helperSig
-        helperRow.sourceSignature = helperSig
-        helperRow.name = types.strings.Intern("@" + helperBase)
-        helperRow.sourceName = types.strings.Intern("")
-        helperRow.linkageName = types.strings.Intern("")
-        helperRow.packageName = types.strings.Intern(packageName)
-        helperRow.kind = UInt8(FuncKindIndex(FuncKind.DEFAULT))
-        helperRow.linkage = UInt8(LinkageToInt(Linkage.INTERNAL))
-        helperRow.defined = true
-        helperRow.attrBits = ArenaAttr(Attribute.COMPILER_ADD) | ArenaAttr(Attribute.NO_INLINE) |
-            ArenaAttr(Attribute.NO_REFLECT_INFO) | ArenaAttr(Attribute.NO_DEBUG_INFO)
-        let helperId = types.AddFunction(helperRow)
-        ArenaSetFunctionLinkage(pkg, helperId, helperRow.linkage)
-        let (helperBody, entry, helperParams) = ArenaCreateFunctionBody(pkg, helperId)
-        let replacements = HashMap<ValId, ValId>()
-        for (i in 0..captures.size) { replacements[captures[i]] = helperParams[i] }
-        for (expr in exprs) {
-            let kind = ArenaExprKind(body.ReadExpr(expr).kind)
-            let operands = Array<ValId>(Int64(body.OperandCount(expr)), { i =>
-                let op = body.Operand(expr, UInt32(i))
-                if (let Some(rep) <- replacements.get(op)) { rep }
-                else if (ArenaValueTag(op) == ARENA_FUNCTION) {
-                    let vrow = body.ReadValue(op)
-                    let clonedFn = helperBody.CreateValue(ARENA_FUNCTION, vrow.typeId, meta: vrow.meta)
-                    let (vlow, vhigh) = body.ValueAttributes(op)
-                    let (vname, vsrc) = body.ValueNames(op)
-                    helperBody.SetValueMetadata(clonedFn, vrow.typeId, vlow, vhigh, name: vname, sourceName: vsrc, loc: 0)
-                    clonedFn
-                } else { op }
-            })
-            let span = body.Payload(expr)
-            let words = Array<UInt64>(Int64(span.len), { i => body.WordAt(span, UInt32(i)) })
-            if (kind == ExprKind.APPLY) {
-                let instSpan = ArenaSpan.Unpack(words[0])
-                let instIds = Array<UInt32>(Int64(instSpan.len), { i => body.IdAt(instSpan, UInt32(i)) })
-                words[0] = helperBody.StoreIds(instIds).Pack()
-            }
-            let srcRes = body.ReadExpr(expr).result
-            let dstRes = if (srcRes == ARENA_INVALID_ID) { ARENA_INVALID_ID } else {
-                let vrow = body.ReadValue(srcRes)
-                let cloned = helperBody.CreateValue(ARENA_LOCAL, vrow.typeId, meta: vrow.meta)
-                let (vlow, vhigh) = body.ValueAttributes(srcRes)
-                let (vname, vsrc) = body.ValueNames(srcRes)
-                helperBody.SetValueMetadata(cloned, vrow.typeId, vlow, vhigh, name: vname, sourceName: vsrc, loc: 0)
-                let vannos = body.ValueAnnotations(srcRes)
-                if (vannos.len != 0) {
-                    helperBody.SetValueAnnotations(cloned, CopyAnnotationsCrossBody(body, helperBody, vannos))
-                }
-                replacements[srcRes] = cloned
-                cloned
-            }
-            let created = helperBody.AppendExpr(entry, kind, operands, result: dstRes, payload: words, loc: 0)
-            let (elow, ehigh) = body.ExprAttributes(expr)
-            if (elow != 0 || ehigh != 0) { helperBody.SetExprAttributes(created, elow, ehigh) }
-            let eannos = body.ExprAnnotations(expr)
-            if (eannos.len != 0) {
-                helperBody.SetExprAnnotations(created, CopyAnnotationsCrossBody(body, helperBody, eannos))
+        let dedupKey = if (policy.dedupThrowHelpers) {
+            ThrowConstructionKey(body, exprs, captures, helperSig)
+        } else {
+            None<String>
+        }
+        var helperId = ARENA_INVALID_ID
+        if (let Some(key) <- dedupKey) {
+            if (let Some(existing) <- throwHelperCache.get(key)) {
+                helperId = existing
             }
         }
-        helperBody.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
-        helperBody.Unfreeze()
-        pkg.AddFunctionBody(helperId, helperBody)
+        if (helperId == ARENA_INVALID_ID) {
+            let callerRow = types.ReadFunction(callerId)
+            let rawCaller = ArenaSymbolName(types, callerRow.name)
+            let callerName = if (rawCaller.isEmpty()) { "fn" + callerId.toString() } else { rawCaller }
+            let packageName = if (!pkg.name.isEmpty()) { pkg.name } else { ArenaSymbolName(types, callerRow.packageName) }
+            // Inlining preserves source labels, but each block in the caller has a distinct arena ID.
+            let helperBase = callerName + ".throw." + packageName + ".block." + block.toString()
+            var helperRow = FuncSlot()
+            helperRow.signature = helperSig
+            helperRow.sourceSignature = helperSig
+            helperRow.name = types.strings.Intern("@" + helperBase)
+            helperRow.sourceName = types.strings.Intern("")
+            helperRow.linkageName = types.strings.Intern("")
+            helperRow.packageName = types.strings.Intern(packageName)
+            helperRow.kind = UInt8(FuncKindIndex(FuncKind.DEFAULT))
+            helperRow.linkage = UInt8(LinkageToInt(Linkage.INTERNAL))
+            helperRow.defined = true
+            helperRow.attrBits = ArenaAttr(Attribute.COMPILER_ADD) | ArenaAttr(Attribute.NO_INLINE) |
+                ArenaAttr(Attribute.NO_REFLECT_INFO) | ArenaAttr(Attribute.NO_DEBUG_INFO)
+            helperId = types.AddFunction(helperRow)
+            ArenaSetFunctionLinkage(pkg, helperId, helperRow.linkage)
+            let (helperBody, entry, helperParams) = ArenaCreateFunctionBody(pkg, helperId)
+            let replacements = HashMap<ValId, ValId>()
+            for (i in 0..captures.size) { replacements[captures[i]] = helperParams[i] }
+            for (expr in exprs) {
+                let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+                let operands = Array<ValId>(Int64(body.OperandCount(expr)), { i =>
+                    let op = body.Operand(expr, UInt32(i))
+                    if (let Some(rep) <- replacements.get(op)) { rep }
+                    else if (ArenaValueTag(op) == ARENA_FUNCTION) {
+                        let vrow = body.ReadValue(op)
+                        let clonedFn = helperBody.CreateValue(ARENA_FUNCTION, vrow.typeId, meta: vrow.meta)
+                        let (vlow, vhigh) = body.ValueAttributes(op)
+                        let (vname, vsrc) = body.ValueNames(op)
+                        helperBody.SetValueMetadata(clonedFn, vrow.typeId, vlow, vhigh, name: vname, sourceName: vsrc, loc: 0)
+                        clonedFn
+                    } else { op }
+                })
+                let span = body.Payload(expr)
+                let words = Array<UInt64>(Int64(span.len), { i => body.WordAt(span, UInt32(i)) })
+                if (kind == ExprKind.APPLY) {
+                    let instSpan = ArenaSpan.Unpack(words[0])
+                    let instIds = Array<UInt32>(Int64(instSpan.len), { i => body.IdAt(instSpan, UInt32(i)) })
+                    words[0] = helperBody.StoreIds(instIds).Pack()
+                }
+                let srcRes = body.ReadExpr(expr).result
+                let dstRes = if (srcRes == ARENA_INVALID_ID) { ARENA_INVALID_ID } else {
+                    let vrow = body.ReadValue(srcRes)
+                    let cloned = helperBody.CreateValue(ARENA_LOCAL, vrow.typeId, meta: vrow.meta)
+                    let (vlow, vhigh) = body.ValueAttributes(srcRes)
+                    let (vname, vsrc) = body.ValueNames(srcRes)
+                    helperBody.SetValueMetadata(cloned, vrow.typeId, vlow, vhigh, name: vname, sourceName: vsrc, loc: 0)
+                    let vannos = body.ValueAnnotations(srcRes)
+                    if (vannos.len != 0) {
+                        let copied = CopyAnnotationsCrossBody(body, helperBody, vannos)
+                        if (!copied.isEmpty()) { helperBody.SetValueAnnotations(cloned, copied) }
+                    }
+                    replacements[srcRes] = cloned
+                    cloned
+                }
+                let created = helperBody.AppendExpr(entry, kind, operands, result: dstRes, payload: words, loc: 0)
+                let (elow, ehigh) = body.ExprAttributes(expr)
+                if (elow != 0 || ehigh != 0) { helperBody.SetExprAttributes(created, elow, ehigh) }
+                let eannos = body.ExprAnnotations(expr)
+                if (eannos.len != 0) {
+                    let copied = CopyAnnotationsCrossBody(body, helperBody, eannos)
+                    if (!copied.isEmpty()) { helperBody.SetExprAnnotations(created, copied) }
+                }
+            }
+            helperBody.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+            helperBody.Unfreeze()
+            pkg.AddFunctionBody(helperId, helperBody)
+            if (let Some(key) <- dedupKey) {
+                throwHelperCache[key] = helperId
+            }
+        }
         body.Unfreeze()
         let callLoc = body.ReadExpr(exprs[0]).packedLoc
         var idx = exprs.size
@@ -650,16 +758,19 @@ public class ArenaFunctionInline {
 
     private func CopyAnnotationsCrossBody(src: ChirFuncArena, dst: ChirFuncArena,
         span: ArenaSpan): Array<ArenaAnnotationSlot> {
-        Array<ArenaAnnotationSlot>(Int64(span.len), { i =>
-            let row = src.ReadAnnotation(span, UInt32(i))
-            let bits = if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) {
-                if (row.bits == 0) { 0u64 } else { dst.EncodeLocation(src.DecodeLocation(row.bits)) }
-            } else if (row.kind == ARENA_ANNOTATION_FACTORY_INFO) {
+        let out = ArrayList<ArenaAnnotationSlot>()
+        for (i in 0u32..span.len) {
+            let row = src.ReadAnnotation(span, i)
+            if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) {
+                continue
+            }
+            let bits = if (row.kind == ARENA_ANNOTATION_FACTORY_INFO) {
                 let ids = ArenaSpan.Unpack(row.bits)
                 dst.StoreIds(Array<UInt32>(Int64(ids.len), { j => src.IdAt(ids, UInt32(j)) })).Pack()
             } else { row.bits }
-            ArenaAnnotationSlot(row.kind, bits, present: row.present)
-        })
+            out.add(ArenaAnnotationSlot(row.kind, bits, present: row.present))
+        }
+        return out.toArray()
     }
 
     private func Blacklisted(types: ChirTypeReader, fn: FuncSlot): Bool {

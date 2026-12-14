@@ -652,7 +652,6 @@ extend IRBuilder2 {
                 LLVMSetInitializer(result, LLVMConstNull(cgCtx.GetCjStringType()))
                 LLVMSetGlobalConstant(result, 0)
                 addAttribute(result, CJSTRING_LITERAL_ATTR)
-                addAttribute(result, CJGLOBAL_VALUE_ATTR)
                 LLVMSetLinkage(result, LLVMLinkageValue(LLVMLinkage.Private))
             }
             cgCtx.AddCJString(cjStringName, value, privateLiteral: true)

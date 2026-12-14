@@ -1374,6 +1374,23 @@ public open class GlobalOptions <: Option {
         if (outputMode == OutputMode.OBJ && compileTarget == CompileTarget.DEFAULT) {
             compileTarget = CompileTarget.EXECUTABLE
         }
+        // Default to per-function/per-data sections and link-time section GC on Linux ELF
+        // (preserving explicit user overrides, and skipping coverage/hot-reload/PGO-gen/sanitizers/sancov;
+        // -g builds retain unreferenced functions unless --gc-sections is requested).
+        if (backend == BackendType.CJNATIVE && target.os == OSType.LINUX &&
+            !enableCoverage && !enableHotReload && !enablePgoInstrGen &&
+            !EnableSanitizer() && !IsSancovOptionEnabled()) {
+            if (!argList.IsSpecified(ID.FUNC_SECTIONS) && !argList.IsSpecified(ID.NO_FUNC_SECTIONS)) {
+                enableFuncSections = true
+            }
+            if (!argList.IsSpecified(ID.DATA_SECTIONS) && !argList.IsSpecified(ID.NO_DATA_SECTIONS)) {
+                enableDataSections = true
+            }
+            if (!argList.IsSpecified(ID.GC_SECTIONS) && !argList.IsSpecified(ID.NO_GC_SECTIONS) &&
+                !enableCompileDebug) {
+                enableGcSections = true
+            }
+        }
         if (!SetupConditionalCompilationCfg(this)) { return false }
         if (!ReprocessOutputs()) { return false }
         if (!ReprocessInputs()) { return false }

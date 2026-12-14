@@ -373,6 +373,95 @@ class ArenaInlineOutlinePerfTest {
     }
 
     @TestCase
+    func outlinedHelpersDeduplicateIdenticalConstructionsAcrossCallers(): Unit {
+        let f = NamedThrowFixture("dedup_throw")
+        let msg = f.Nominal("Message", kind: TypeKind.TYPE_STRUCT)
+        let ex = f.Nominal("Failure")
+        let ref = ArenaOptRef(f.types, ex)
+        let makeMsg = f.Decl("make_msg", [f.int], msg)
+        let makeOtherMsg = f.Decl("make_other_msg", [f.int], msg)
+        let ctor = f.Decl("init", [ref, msg], ref, owner: f.types.ReadType(ex).defId, kind: FuncKind.CLASS_CONSTRUCTOR)
+
+        let buildThrowCaller = { name: String, msgCallee: FuncId =>
+            let fn = f.Fn(name, params: [f.int, f.bool])
+            let cold = fn.Block()
+            let ok = fn.Block()
+            fn.body.AppendExpr(fn.entry, ExprKind.BRANCH,
+                [fn.params[1], fn.Target(cold), fn.Target(ok)], payload: [0u64])
+            let m = fn.Value(msg)
+            fn.Apply(cold, msgCallee, args: [fn.params[0]], result: m)
+            let alloc = fn.Value(ref)
+            fn.body.AppendExpr(cold, ExprKind.ALLOCATE, [], result: alloc, payload: [UInt64(ex)])
+            let err = fn.Value(ref)
+            fn.Apply(cold, ctor, args: [alloc, m], result: err)
+            fn.body.AppendExpr(cold, ExprKind.RAISE_EXCEPTION, [err])
+            fn.body.AppendExpr(ok, ExprKind.EXIT, [])
+            (fn, cold)
+        }
+        let (callerA, coldA) = buildThrowCaller("caller_a", makeMsg)
+        let (callerB, coldB) = buildThrowCaller("caller_b", makeMsg)
+        let (callerD, coldD) = buildThrowCaller("caller_d", makeMsg)
+        let (callerC, coldC) = buildThrowCaller("caller_c", makeOtherMsg)
+        // Warning-location annotations differ per call site (or may be absent) and must not defeat dedup.
+        let locA = callerA.body.EncodeLocation(DebugLocation("a.cj", 1u32, Position(10, 2), Position(10, 9)))
+        let locB = callerB.body.EncodeLocation(DebugLocation("a.cj", 1u32, Position(20, 2), Position(20, 9)))
+        ArenaSetExprAnnotation(callerA.body, callerA.body.ReadBlock(coldA).firstExpr,
+            CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, locA)
+        ArenaSetExprAnnotation(callerB.body, callerB.body.ReadBlock(coldB).firstExpr,
+            CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, locB)
+        let beforeFuncs = f.types.FunctionCount()
+        let _ = ArenaFunctionInline(f.pkg).RunOnPackage()
+
+        // callerA, callerB, and unannotated callerD share one helper; callerC gets a distinct helper.
+        @Assert(f.types.FunctionCount(), beforeFuncs + 2)
+        let helperA = callerA.body.ReadValue(callerA.body.Operand(callerA.body.ReadBlock(coldA).firstExpr, 0)).meta
+        let helperB = callerB.body.ReadValue(callerB.body.Operand(callerB.body.ReadBlock(coldB).firstExpr, 0)).meta
+        let helperD = callerD.body.ReadValue(callerD.body.Operand(callerD.body.ReadBlock(coldD).firstExpr, 0)).meta
+        let helperC = callerC.body.ReadValue(callerC.body.Operand(callerC.body.ReadBlock(coldC).firstExpr, 0)).meta
+        @Expect(helperA, helperB)
+        @Expect(helperA, helperD)
+        @Expect(helperA != helperC, true)
+        callerA.Verify()
+        callerB.Verify()
+        callerD.Verify()
+        callerC.Verify()
+    }
+
+    @TestCase
+    func outlinedHelpersSkipDedupWhenDisabledForIncremental(): Unit {
+        let f = NamedThrowFixture("dedup_disabled")
+        let msg = f.Nominal("Message", kind: TypeKind.TYPE_STRUCT)
+        let ex = f.Nominal("Failure")
+        let ref = ArenaOptRef(f.types, ex)
+        let ctor = f.Decl("init", [ref, msg], ref, owner: f.types.ReadType(ex).defId, kind: FuncKind.CLASS_CONSTRUCTOR)
+        let makeMsg = f.Decl("message_shared", [f.int], msg)
+        let buildThrowCaller = { name: String =>
+            let fn = f.Fn(name, params: [f.int, f.bool])
+            let cold = fn.Block()
+            let ok = fn.Block()
+            fn.body.AppendExpr(fn.entry, ExprKind.BRANCH,
+                [fn.params[1], fn.Target(cold), fn.Target(ok)], payload: [0u64])
+            let m = fn.Value(msg)
+            fn.Apply(cold, makeMsg, args: [fn.params[0]], result: m)
+            let alloc = fn.Value(ref)
+            fn.body.AppendExpr(cold, ExprKind.ALLOCATE, [], result: alloc, payload: [UInt64(ex)])
+            let err = fn.Value(ref)
+            fn.Apply(cold, ctor, args: [alloc, m], result: err)
+            fn.body.AppendExpr(cold, ExprKind.RAISE_EXCEPTION, [err])
+            fn.body.AppendExpr(ok, ExprKind.EXIT, [])
+            (fn, cold)
+        }
+        let (callerA, coldA) = buildThrowCaller("inc_caller_a")
+        let (callerB, coldB) = buildThrowCaller("inc_caller_b")
+        let beforeFuncs = f.types.FunctionCount()
+        let _ = ArenaFunctionInline(f.pkg, policy: ArenaInlinePolicy(dedupThrowHelpers: false)).RunOnPackage()
+        @Assert(f.types.FunctionCount(), beforeFuncs + 2)
+        let helperA = callerA.body.ReadValue(callerA.body.Operand(callerA.body.ReadBlock(coldA).firstExpr, 0)).meta
+        let helperB = callerB.body.ReadValue(callerB.body.Operand(callerB.body.ReadBlock(coldB).firstExpr, 0)).meta
+        @Expect(helperA != helperB, true)
+    }
+
+    @TestCase
     func outlinedHelpersDistinguishBlocksWithTheSameLabel(): Unit {
         let f = NamedThrowFixture("duplicate_labels")
         let msg = f.Nominal("Message", kind: TypeKind.TYPE_STRUCT)

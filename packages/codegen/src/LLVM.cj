@@ -204,6 +204,7 @@ foreign {
     func LLVMWriteBitcodeToFile(module: LLVMModuleRef, path: CString): Int32
     func LLVMPrintModuleToString(module: LLVMModuleRef): CString
     func LLVMPrintTypeToString(ty: LLVMTypeRef): CString
+    func LLVMPrintValueToString(value: LLVMValueRef): CString
     func LLVMDisposeMessage(message: CString): Unit
 
     func LLVMVoidTypeInContext(context: LLVMContextRef): LLVMTypeRef

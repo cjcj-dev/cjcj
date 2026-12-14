@@ -286,6 +286,8 @@ public class ColdRaiseOutlinerTest {
             @Expect(HasEnumFnAttr(helper, "cold"), true)
             @Expect(HasEnumFnAttr(helper, "noinline"), true)
             @Expect(HasEnumFnAttr(helper, "noreturn"), true)
+            @Expect(HasEnumFnAttr(helper, "optsize"), true)
+            @Expect(HasEnumFnAttr(helper, "minsize"), true)
             // The index is the only live-in; the helper owns ctor + ctor + throw.
             @Expect(unsafe { LLVMCountParams(helper) }, 1u32)
             @Expect(Callees(helper).size, 3)
@@ -671,6 +673,8 @@ public class ColdRaiseOutlinerTest {
             @Expect(HasEnumFnAttr(helper, "cold"), true)
             @Expect(HasEnumFnAttr(helper, "noinline"), true)
             @Expect(HasEnumFnAttr(helper, "noreturn"), true)
+            @Expect(HasEnumFnAttr(helper, "optsize"), true)
+            @Expect(HasEnumFnAttr(helper, "minsize"), true)
             @Expect(unsafe { LLVMCountParams(helper) }, 3u32)
             let helperScope = unsafe { LLVMGetSubprogram(helper) }
             @Assert(!helperScope.isNull())
@@ -1153,6 +1157,153 @@ public class ColdRaiseOutlinerTest {
             @Expect(HasAttributeAtIndex(helper, 2u32, "noalias"), false)
             @Expect(HasAttributeAtIndex(helper, 3u32, "noalias"), true)
             @Expect(HasAttributeAtIndex(helper, 4u32, "noalias"), false)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func deduplicatesIdenticalColdRaiseHelpersAcrossCallers(): Unit {
+        let module = NewModule(CGFixture("cold_raise_outliner"))
+        try (ir = IRBuilder2(module)) {
+            let context = ir.GetLLVMContext().raw
+            let i64 = unsafe { LLVMInt64TypeInContext(context) }
+            let helperFn = module.GetOrInsertFunction("cold.raise.test.dedup.shared", MakeType(i64, [i64]))
+            let otherFn = module.GetOrInsertFunction("cold.raise.test.dedup.distinct", MakeType(i64, [i64]))
+            let p1 = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.dedup.caller1",
+                [i64], 0u32, { fn, _, ctor, throwFn =>
+                    let arg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(helperFn, ArrayList<LLVMValueRef>([arg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            let p2 = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.dedup.caller2",
+                [i64], 0u32, { fn, _, ctor, throwFn =>
+                    let arg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(helperFn, ArrayList<LLVMValueRef>([arg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            let p3 = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.dedup.caller3",
+                [i64], 0u32, { fn, _, ctor, throwFn =>
+                    let arg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(otherFn, ArrayList<LLVMValueRef>([arg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            @Assert(OutlineColdRaiseBlocksUnchecked(module, p1), 1)
+            @Assert(OutlineColdRaiseBlocksUnchecked(module, p2), 1)
+            @Assert(OutlineColdRaiseBlocksUnchecked(module, p3), 1)
+            let h1 = Callees(p1)[0]
+            let h2 = Callees(p2)[0]
+            let h3 = Callees(p3)[0]
+            // Structurally identical callers share one helper; distinct body gets its own.
+            @Expect(h1.toUIntNative() == h2.toUIntNative(), true)
+            @Expect(h1.toUIntNative() != h3.toUIntNative(), true)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func deduplicatesIdenticalColdRaiseHelpersWithDebugInfo(): Unit {
+        let builder = CGFixture("cold_raise_outliner_di")
+        let module = NewModule(builder)
+        try (ir = IRBuilder2(module)) {
+            let context = ir.GetLLVMContext().raw
+            let i64 = unsafe { LLVMInt64TypeInContext(context) }
+            let helperFn = module.GetOrInsertFunction("cold.raise.test.di.shared", MakeType(i64, [i64]))
+            let throw1Ref = Array<LLVMValueRef>(1, repeat: LLVMNullValue())
+            let throw2Ref = Array<LLVMValueRef>(1, repeat: LLVMNullValue())
+            let p1 = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.di.caller1",
+                [i64], 0u32, { fn, _, ctor, throwFn =>
+                    let arg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(helperFn, ArrayList<LLVMValueRef>([arg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    throw1Ref[0] = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            let p2 = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.di.caller2",
+                [i64], 0u32, { fn, _, ctor, throwFn =>
+                    let arg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(helperFn, ArrayList<LLVMValueRef>([arg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    throw2Ref[0] = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            let di = module.GetDIBuilder().getOrThrow()
+            let fnTy = builder.GetFuncTy(ArrayList<ArenaTypeRef>(), builder.GetUnitTy())
+            let chir1 = builder.CreateFunction(fnTy, "diCaller1")
+            let loc1 = DebugLocation("cold_raise_di.cj", 1u32, Position(10u32, 3u32), Position(10u32, 3u32))
+            chir1.SetDebugLocation(loc1)
+            di.SetSubprogram(chir1, p1)
+            let dl1 = di.CreateDILoc(unsafe { LLVMGetInstructionParent(throw1Ref[0]) }, loc1, ExprKind.APPLY, Some(chir1))
+            @Assert(!dl1.isNull())
+            unsafe { LLVMInstructionSetDebugLoc(throw1Ref[0], dl1) }
+            di.FinalizeSubProgram(p1)
+
+            let chir2 = builder.CreateFunction(fnTy, "diCaller2")
+            let loc2 = DebugLocation("cold_raise_di.cj", 1u32, Position(25u32, 5u32), Position(25u32, 5u32))
+            chir2.SetDebugLocation(loc2)
+            di.SetSubprogram(chir2, p2)
+            let dl2 = di.CreateDILoc(unsafe { LLVMGetInstructionParent(throw2Ref[0]) }, loc2, ExprKind.APPLY, Some(chir2))
+            @Assert(!dl2.isNull())
+            unsafe { LLVMInstructionSetDebugLoc(throw2Ref[0], dl2) }
+            di.FinalizeSubProgram(p2)
+
+            @Assert(OutlineColdRaiseBlocks(module, p1), 1)
+            let h1 = Callees(p1)[0]
+            @Assert(!unsafe { LLVMGetSubprogram(h1) }.isNull())
+            @Assert(OutlineColdRaiseBlocks(module, p2), 1)
+            let h2 = Callees(p2)[0]
+            @Expect(h1.toUIntNative() == h2.toUIntNative(), true)
+            @Expect(unsafe { LLVMGetSubprogram(h1) }.isNull(), true)
+            var bb = unsafe { LLVMGetFirstBasicBlock(h1) }
+            while (!bb.isNull()) {
+                var inst = unsafe { LLVMGetFirstInstruction(bb) }
+                while (!inst.isNull()) {
+                    @Expect(unsafe { LLVMInstructionGetDebugLoc(inst) }.isNull(), true)
+                    inst = unsafe { LLVMGetNextInstruction(inst) }
+                }
+                bb = unsafe { LLVMGetNextBasicBlock(bb) }
+            }
+            module.FinalizeDebugInfo()
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func skipsColdRaiseDedupInIncrementalCompilation(): Unit {
+        let module = NewModule(CGFixture("cold_raise_outliner_inc"))
+        module.GetCGContext().GetCompileOptions().enIncrementalCompilation = true
+        try (ir = IRBuilder2(module)) {
+            let context = ir.GetLLVMContext().raw
+            let i64 = unsafe { LLVMInt64TypeInContext(context) }
+            let helperFn = module.GetOrInsertFunction("cold.raise.test.inc.shared", MakeType(i64, [i64]))
+            let p1 = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.inc.caller1",
+                [i64], 0u32, { fn, _, ctor, throwFn =>
+                    let arg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(helperFn, ArrayList<LLVMValueRef>([arg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            let p2 = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.inc.caller2",
+                [i64], 0u32, { fn, _, ctor, throwFn =>
+                    let arg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(helperFn, ArrayList<LLVMValueRef>([arg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            @Assert(OutlineColdRaiseBlocksUnchecked(module, p1), 1)
+            @Assert(OutlineColdRaiseBlocksUnchecked(module, p2), 1)
+            let h1 = Callees(p1)[0]
+            let h2 = Callees(p2)[0]
+            @Expect(h1.toUIntNative() != h2.toUIntNative(), true)
             @Expect(module.Verify(), true)
         } finally {
             module.Clear()

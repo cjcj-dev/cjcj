@@ -174,4 +174,56 @@ class ElfImageRetentionTest {
             let _ = removeIfExists(root, recursive: true)
         }
     }
+
+    @TestCase
+    func LinuxFinalLinkWiresDiscardLocalAndGcSections(): Unit {
+        let check = { debug: Bool, strip: Bool, sanitizer: SanitizerType, gcSec: Bool, expectX: Bool, expectGc: Bool =>
+            let root = FSDirectory.createTemp(".").toString()
+            let options = DriverOptions()
+            options.output = root
+            options.outputMode = OutputMode.EXECUTABLE
+            options.moduleName = "slim_link_flags"
+            options.target.arch = ArchType.X86_64
+            options.target.os = OSType.LINUX
+            options.target.env = EnvironmentType.GNU
+            options.enableCompileDebug = debug
+            options.stripSymbolTable = strip
+            options.sanitizerType = sanitizer
+            options.enableGcSections = gcSec
+            let manager = TempFileManager.Instance()
+            try {
+                @Assert(manager.Init(options, false), true)
+                let commands = ArrayList<ToolBatch>()
+                let modules = ArrayList<ImageRetentionTempFileInfo>()
+                let path = FileUtil.JoinPath(manager.GetTempFolder(), "slim_link_flags.o")
+                modules.add(ImageRetentionTempFileInfo(fileName: "slim_link_flags", filePath: path,
+                    rawPath: path, isFrontendOutput: true))
+                try (diag = DiagnosticEngine()) {
+                    let driver = Driver(["cjc"], diag)
+                    driver.cangjieHome = "/selected runtime"
+                    let chain = Linux_CJNATIVE(driver, options, commands)
+                    chain.ldPath = "selected-ld"
+                    chain.arPath = "selected-ar"
+                    @Assert(chain.ProcessGeneration(modules), true)
+                    @Assert(commands.size >= 1, true)
+                    let args = commands[commands.size - 1][0].GetArgs()
+                    var sawX = false
+                    var sawGc = false
+                    for (arg in args) {
+                        if (arg == "-x") { sawX = true }
+                        if (arg == "--gc-sections") { sawGc = true }
+                    }
+                    @Expect(sawX, expectX)
+                    @Expect(sawGc, expectGc)
+                }
+            } finally {
+                manager.DeleteTempFiles()
+                let _ = removeIfExists(root, recursive: true)
+            }
+        }
+        check(false, false, SanitizerType.NONE, true, true, true)
+        check(true, false, SanitizerType.NONE, false, false, false)
+        check(false, true, SanitizerType.NONE, true, false, true)
+        check(false, false, SanitizerType.ADDRESS, false, false, false)
+    }
 }

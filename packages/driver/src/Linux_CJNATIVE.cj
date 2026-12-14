@@ -57,10 +57,14 @@ public open class Linux_CJNATIVE <: Gnu {
         // `.debug*` input sections, including those of the DWARF-carrying standard library, while
         // symbols, relocations, `.eh_frame` and Cangjie metadata stay. `-s` already implies it.
         tool.AppendArgIf(!driverOptions.stripSymbolTable && !driverOptions.enableCompileDebug, "--strip-debug")
+        // Discard compiler-internal local symbols (e.g. cold raise/throw helpers) in non-debug,
+        // non-sanitizer links; global symbols, `.eh_frame`, and `.cjmetadata` (stack traces + reflection) remain intact.
+        tool.AppendArgIf(!driverOptions.stripSymbolTable && !driverOptions.enableCompileDebug &&
+            !driverOptions.EnableSanitizer(), "-x")
         tool.AppendArg("-m")
         tool.AppendArg(GetEmulation())
         tool.AppendArg("--hash-style=both")
-        tool.AppendArgIf(driverOptions.enableGcSections, "-gc-sections")
+        tool.AppendArgIf(driverOptions.enableGcSections, "--gc-sections")
 
         let cjldScript = GetCjldScript(tool)
         if (driverOptions.outputMode == OutputMode.EXECUTABLE) {

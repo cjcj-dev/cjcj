@@ -78,6 +78,7 @@ private func CreateStringBytesGlobal(cgMod: CGModule, moduleHandle: LLVMModuleHa
     unsafe {
         LLVMSetInitializer(globalValue, bytes)
         LLVMSetGlobalConstant(globalValue, 1)
+        LLVMSetUnnamedAddress(globalValue, LLVMUnnamedAddrValue(LLVMUnnamedAddr.GlobalUnnamedAddr))
         LLVMSetLinkage(globalValue, LLVMLinkageValue(LLVMLinkage.Private))
     }
     return globalValue
@@ -91,6 +92,8 @@ public func GetCjStringMaterializeFunction(cgMod: CGModule, moduleIndex: Int64):
     let function = cgMod.GetOrInsertFunction(name, functionType)
     SetCangjieGC(function)
     AddFnAttr(function, "noinline")
+    AddFnAttr(function, "optsize")
+    AddFnAttr(function, "minsize")
     AddLinkageTypeMetadata(function, LLVMLinkage.External, cgMod.GetCGContext().IsCGParallelEnabled())
     unsafe { LLVMSetVisibility(function, 1) } // hidden, shared by this package's split modules
     return function
@@ -106,15 +109,20 @@ private func InitializeOneCjStringLiteral(irBuilder: IRBuilder2, moduleHandle: L
     let start = irBuilder.GetInt32(pos)
     let size = irBuilder.GetInt32(cjStringContent.size)
     if (irBuilder.GetCGContext().IsPrivateCjString(cjStringName)) {
-        // invariant.load requires these fields to have the same value even
-        // before the package initializer. Only the GC root is published there.
+        // Private literals are read exclusively via ReadStringLiteralCache,
+        // which loads the shared cjStringBacking root and the constant offset
+        // field 1. Marking the descriptor constant lets LLVM fold the offset
+        // to an immediate and eliminates per-literal GC write barriers/roots.
         let nullRef = unsafe { LLVMConstNull(LLVMStructGetTypeAtIndex(stringType, 0u32)) }
         let initializer = TypeInfoConstStruct(stringType, ArrayList<LLVMValueRef>([nullRef, start, size]))
-        unsafe { LLVMSetInitializer(globalValue, initializer) }
-    } else {
-        irBuilder.CreateStore(start, irBuilder.CreateStructGEP(stringType, globalValue, 1u32))
-        irBuilder.CreateStore(size, irBuilder.CreateStructGEP(stringType, globalValue, 2u32))
+        unsafe {
+            LLVMSetInitializer(globalValue, initializer)
+            LLVMSetGlobalConstant(globalValue, 1)
+        }
+        return
     }
+    irBuilder.CreateStore(start, irBuilder.CreateStructGEP(stringType, globalValue, 1u32))
+    irBuilder.CreateStore(size, irBuilder.CreateStructGEP(stringType, globalValue, 2u32))
     let refSlot = irBuilder.CreateStructGEP(stringType, globalValue, 0u32)
     let cgMod = irBuilder.GetCGModule()
     let chirContext = irBuilder.GetCGContext().declarations

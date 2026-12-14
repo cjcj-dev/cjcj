@@ -1051,5 +1051,82 @@ class OptionTableTest {
         }
     }
 
+    @TestCase
+    func SectionAndGcSectionFlagsVisibleAndParsed(): Unit {
+        let src = optionTestSourceFile()
+        // Linux ELF defaults to function/data sections and gc-sections enabled for non-debug builds.
+        let defOpts = GlobalOptions()
+        let parsedDef = parseArgs(["--target=x86_64-unknown-linux-gnu", src])
+        @Assert(parsedDef[0], true)
+        @Expect(defOpts.ParseFromArgs(parsedDef[1]), true)
+        @Expect(defOpts.enableFuncSections, true)
+        @Expect(defOpts.enableDataSections, true)
+        @Expect(defOpts.enableGcSections, true)
+
+        // -g keeps function/data sections for later links but disables default gc-sections.
+        let dbgOpts = GlobalOptions()
+        let parsedDbg = parseArgs(["--target=x86_64-unknown-linux-gnu", "-g", src])
+        @Assert(parsedDbg[0], true)
+        @Expect(dbgOpts.ParseFromArgs(parsedDbg[1]), true)
+        @Expect(dbgOpts.enableFuncSections, true)
+        @Expect(dbgOpts.enableDataSections, true)
+        @Expect(dbgOpts.enableGcSections, false)
+
+        // Coverage and sanitizer/sancov builds keep section defaults off so unreferenced instrumentation sections stay intact.
+        let covOpts = GlobalOptions()
+        let parsedCov = parseArgs(["--target=x86_64-unknown-linux-gnu", "--coverage", src])
+        @Assert(parsedCov[0], true)
+        @Expect(covOpts.ParseFromArgs(parsedCov[1]), true)
+        @Expect(covOpts.enableFuncSections, false)
+        @Expect(covOpts.enableDataSections, false)
+        @Expect(covOpts.enableGcSections, false)
+
+        let sanHome = Directory.createTemp(".").toString()
+        try {
+            let asanDir = FileUtil.JoinPath(sanHome, "runtime/lib/linux_x86_64_cjnative/asan")
+            Directory.create(asanDir, recursive: true)
+            File.writeTo(FileUtil.JoinPath(asanDir, "libcangjie-runtime.so"), Array<Byte>())
+            let sanOpts = GlobalOptions()
+            sanOpts.cangjieHome = sanHome
+            sanOpts.sanitizerType = SanitizerType.ADDRESS
+            let parsedSan = parseArgs(["--target=x86_64-unknown-linux-gnu", src])
+            @Assert(parsedSan[0], true)
+            @Expect(sanOpts.ParseFromArgs(parsedSan[1]), true)
+            @Expect(sanOpts.enableFuncSections, false)
+            @Expect(sanOpts.enableDataSections, false)
+            @Expect(sanOpts.enableGcSections, false)
+        } finally {
+            remove(sanHome, recursive: true)
+        }
+
+        let sancovOpts = GlobalOptions()
+        let parsedSancov = parseArgs(["--target=x86_64-unknown-linux-gnu", "--sanitizer-coverage-trace-pc-guard", src])
+        @Assert(parsedSancov[0], true)
+        @Expect(sancovOpts.ParseFromArgs(parsedSancov[1]), true)
+        @Expect(sancovOpts.enableFuncSections, false)
+        @Expect(sancovOpts.enableDataSections, false)
+        @Expect(sancovOpts.enableGcSections, false)
+
+        // Explicit enable flags override false defaults (e.g. -g or non-Linux target).
+        let onOpts = GlobalOptions()
+        let parsedOn = parseArgs(["--target=x86_64-unknown-linux-gnu", "-g",
+            "--ffunction-sections", "--fdata-sections", "--gc-sections", src])
+        @Assert(parsedOn[0], true)
+        @Expect(onOpts.ParseFromArgs(parsedOn[1]), true)
+        @Expect(onOpts.enableFuncSections, true)
+        @Expect(onOpts.enableDataSections, true)
+        @Expect(onOpts.enableGcSections, true)
+
+        // Explicit disable flags override true defaults on Linux ELF.
+        let offOpts = GlobalOptions()
+        let parsedOff = parseArgs(["--target=x86_64-unknown-linux-gnu", "--fno-function-sections",
+            "--fno-data-sections", "--no-gc-sections", src])
+        @Assert(parsedOff[0], true)
+        @Expect(offOpts.ParseFromArgs(parsedOff[1]), true)
+        @Expect(offOpts.enableFuncSections, false)
+        @Expect(offOpts.enableDataSections, false)
+        @Expect(offOpts.enableGcSections, false)
+    }
+
     // PORT-DEFERRED: DISABLED_OccurrenceTestExistTest checks the C++ tree's LLT filesystem layout and is disabled upstream.
 }

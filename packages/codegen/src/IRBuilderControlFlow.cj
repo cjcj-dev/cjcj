@@ -323,6 +323,8 @@ extend IRBuilder2 {
             AddFnAttr(function, "noinline")
             AddFnAttr(function, "noreturn")
             AddFnAttr(function, "cold")
+            AddFnAttr(function, "optsize")
+            AddFnAttr(function, "minsize")
             try (body = IRBuilder2(cgMod),
                 unwindScope = CodeGenUnwindBlockScope(cgMod, LLVMNullBasicBlock())) {
                 body.SetInsertPoint(body.CreateEntryBasicBlock(function, "entry"))

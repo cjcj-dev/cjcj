@@ -168,6 +168,7 @@ public class CGModule {
     private let extensionDefInterfaces: HashMap<String, ArrayList<MTableInterfaceInfo>> =
         HashMap<String, ArrayList<MTableInterfaceInfo>>()
     private let cSignatures = HashMap<ChirTypeId, ArenaCGFunctionSignature>()
+    private let coldRaiseHelpers = HashMap<String, LLVMValueRef>()
     private let ghostCFuncArgValues: ArrayList<CGValue> = ArrayList<CGValue>()
     private var diBuilder: Option<DIBuilder> = None
     private var incrementalGen: Option<IncrementalGen> = None
@@ -217,8 +218,17 @@ public class CGModule {
     func ReleaseArenaCaches(): Unit {
         // C ABI signatures also retain the per-module layout resolver.
         cSignatures.clear()
+        coldRaiseHelpers.clear()
         arenaLLVMDecls = None
         arenaTypeLayouts = None
+    }
+
+    func GetColdRaiseHelper(key: String): Option<LLVMValueRef> {
+        return coldRaiseHelpers.get(key)
+    }
+
+    func CacheColdRaiseHelper(key: String, helper: LLVMValueRef): Unit {
+        coldRaiseHelpers[key] = helper
     }
 
     func GetArenaTypeLayouts(): ArenaCGTypeLayouts {
