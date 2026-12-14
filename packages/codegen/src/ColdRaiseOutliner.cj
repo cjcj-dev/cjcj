@@ -847,6 +847,7 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
             moved = unsafe { LLVMGetNextInstruction(moved) }
         }
         for (debugCall in dead) {
+            cgMod.GetCGContext().PurgeDeletedValue(debugCall)
             unsafe { LLVMInstructionEraseFromParent(debugCall) }
         }
 
@@ -862,6 +863,7 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
                     // Shared across multiple call sites: clear any single-site line info
                     // on the helper so stack traces rely on each caller's exact throwLoc.
                     StripColdRaiseHelperDebugInfo(cgMod, existing)
+                    cgMod.GetCGContext().PurgeDeletedFunction(helper)
                     unsafe { LLVMDeleteFunction(helper) }
                     chosenHelper = existing
                     reused = true

@@ -1310,4 +1310,52 @@ public class ColdRaiseOutlinerTest {
             module.GetCGContext().GetCGPkgContext().Clear()
         }
     }
+
+    @TestCase
+    public func purgesDeletedColdRaiseHelperValuesFromCGContext(): Unit {
+        let module = NewModule(CGFixture("cold_raise_outliner_purge"))
+        try (ir = IRBuilder2(module)) {
+            let context = ir.GetLLVMContext().raw
+            let i64 = unsafe { LLVMInt64TypeInContext(context) }
+            let helperFn = module.GetOrInsertFunction("cold.raise.test.purge.shared", MakeType(i64, [i64]))
+            let trackedInstRef = Array<LLVMValueRef>(1, repeat: LLVMNullValue())
+            let p1 = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.purge.caller1",
+                [i64], 0u32, { fn, _, ctor, throwFn =>
+                    let arg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(helperFn, ArrayList<LLVMValueRef>([arg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            let p2 = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.purge.caller2",
+                [i64], 0u32, { fn, _, ctor, throwFn =>
+                    let arg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(helperFn, ArrayList<LLVMValueRef>([arg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    trackedInstRef[0] = exc
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            let cgCtx = module.GetCGContext()
+            let trackedInst = trackedInstRef[0]
+            cgCtx.SetBasePtr(trackedInst, p2)
+            cgCtx.SetBoxedValueMap(trackedInst, p2)
+            cgCtx.MarkProvenHeapSlot(trackedInst)
+            @Assert(cgCtx.GetBasePtrOf(trackedInst).isSome(), true)
+            @Assert(cgCtx.GetOriginalNonRefValOfBoxedValue(trackedInst).isSome(), true)
+            @Assert(cgCtx.IsProvenHeapSlot(trackedInst), true)
+
+            @Assert(OutlineColdRaiseBlocksUnchecked(module, p1), 1)
+            @Assert(OutlineColdRaiseBlocksUnchecked(module, p2), 1)
+            let h1 = Callees(p1)[0]
+            let h2 = Callees(p2)[0]
+            @Expect(h1.toUIntNative() == h2.toUIntNative(), true)
+            // Duplicate helper was deleted; its freed instruction address must not linger in CGContext caches.
+            @Expect(cgCtx.GetBasePtrOf(trackedInst).isNone(), true)
+            @Expect(cgCtx.GetOriginalNonRefValOfBoxedValue(trackedInst).isNone(), true)
+            @Expect(cgCtx.IsProvenHeapSlot(trackedInst), false)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
 }

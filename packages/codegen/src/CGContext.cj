@@ -291,6 +291,47 @@ public class CGContext {
         return valueAndBasePtrMap.get(value.toUIntNative())
     }
 
+    public func PurgeDeletedValue(value: LLVMValueRef): Unit {
+        if (value.isNull()) {
+            return
+        }
+        let key = value.toUIntNative()
+        let _ = valueAndBasePtrMap.remove(key)
+        let _ = nonRefBox2RefMap.remove(key)
+        let _ = provenHeapSlotAddrs.remove(key)
+    }
+
+    // Remove all pointer-keyed cache entries belonging to an LLVM function before
+    // LLVMDeleteFunction frees its blocks, arguments, and instructions (otherwise
+    // allocator address reuse in subsequent functions collides with stale basePtrs).
+    public func PurgeDeletedFunction(fn: LLVMValueRef): Unit {
+        if (fn.isNull()) {
+            return
+        }
+        let fnKey = fn.toUIntNative()
+        let _ = virtualCallInfo4LICMMap.remove(fnKey)
+        let _ = debugLocOfRetExpr.remove(fnKey)
+        let _ = genericParamsCacheMap.remove(fnKey)
+        PurgeDeletedValue(fn)
+        let paramCount = unsafe { LLVMCountParams(fn) }
+        for (i in 0u32..paramCount) {
+            PurgeDeletedValue(unsafe { LLVMGetParam(fn, i) })
+        }
+        var bb = unsafe { LLVMGetFirstBasicBlock(fn) }
+        while (!bb.isNull()) {
+            let bbVal = unsafe { LLVMBasicBlockAsValue(bb) }
+            let _ = genericParamsSizeBlockLevelCacheMap.remove(bbVal.toUIntNative())
+            let _ = genericParamsSizeBlockLevelCacheMap.remove(bb.toUIntNative())
+            PurgeDeletedValue(bbVal)
+            var inst = unsafe { LLVMGetFirstInstruction(bb) }
+            while (!inst.isNull()) {
+                PurgeDeletedValue(inst)
+                inst = unsafe { LLVMGetNextInstruction(inst) }
+            }
+            bb = unsafe { LLVMGetNextBasicBlock(bb) }
+        }
+    }
+
     public func GetCjStringType(): LLVMTypeRef {
         if (!cjStringType.isNull()) {
             return cjStringType
