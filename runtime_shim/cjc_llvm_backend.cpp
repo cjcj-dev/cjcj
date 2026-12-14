@@ -647,7 +647,8 @@ bool getStringStructFieldIndex(const Value *ptr, const AllocaInst *ai, int &fiel
         return true;
     }
     const auto *gep = dyn_cast<GetElementPtrInst>(ptr);
-    if (!gep || gep->getPointerOperand()->stripPointerCasts() != ai)
+    if (!gep || gep->getPointerOperand()->stripPointerCasts() != ai ||
+        gep->getSourceElementType() != ai->getAllocatedType())
         return false;
     if (gep->getNumIndices() == 1) {
         const auto *idx0 = dyn_cast<ConstantInt>(gep->getOperand(1));
@@ -672,7 +673,7 @@ bool getStringStructFieldIndex(const Value *ptr, const AllocaInst *ai, int &fiel
 GlobalVariable *extractConstStringStartGV(const Value *val, LoadInst *&startLoadOut)
 {
     auto *load = dyn_cast<LoadInst>(const_cast<Value *>(val));
-    if (!load)
+    if (!load || !load->isSimple())
         return nullptr;
     const Value *ptr = load->getPointerOperand();
     const GlobalVariable *gv = nullptr;
@@ -753,8 +754,8 @@ bool analyzeStringLiteralSlot(AllocaInst *ai, const GlobalVariable *backingGV, c
                 continue;
             }
             if (auto *si = dyn_cast<StoreInst>(inst)) {
-                // Address escape (storing the alloca pointer as a value) is not allowed.
-                if (si->getPointerOperand() != cur || si->getValueOperand() == cur)
+                // Address escape (storing the alloca pointer as a value) or non-simple store is not allowed.
+                if (!si->isSimple() || si->getPointerOperand() != cur || si->getValueOperand() == cur)
                     return false;
                 int fieldIdx = -1;
                 if (!getStringStructFieldIndex(cur, ai, fieldIdx))
@@ -785,7 +786,9 @@ bool analyzeStringLiteralSlot(AllocaInst *ai, const GlobalVariable *backingGV, c
                     out.initHelpers.push_back(helper);
                 continue;
             }
-            if (isa<LoadInst>(inst)) {
+            if (auto *li = dyn_cast<LoadInst>(inst)) {
+                if (!li->isSimple())
+                    return false;
                 nonInitUsers.push_back(inst);
                 continue;
             }
@@ -824,6 +827,11 @@ bool analyzeStringLiteralSlot(AllocaInst *ai, const GlobalVariable *backingGV, c
         return false;
     BasicBlock *initBB = out.store0->getParent();
     if (out.store1->getParent() != initBB || out.store2->getParent() != initBB)
+        return false;
+    if (out.memsetCall &&
+        (!dom.dominates(out.memsetCall, out.store0) ||
+         !dom.dominates(out.memsetCall, out.store1) ||
+         !dom.dominates(out.memsetCall, out.store2)))
         return false;
     StoreInst *last = out.store0;
     if (last->comesBefore(out.store1))
@@ -933,6 +941,10 @@ void optimizeCjStringLiteralReads(Function &function, GlobalVariable *backingGV)
             if (helper->use_empty())
                 helper->eraseFromParent();
         }
+        if (slot->ai->getParent() == domAI->getParent() && slot->ai->comesBefore(domAI))
+            domAI->moveBefore(slot->ai);
+        if (slot->ai->getAlign() > domAI->getAlign())
+            domAI->setAlignment(slot->ai->getAlign());
         slot->ai->replaceAllUsesWith(domAI);
         if (slot->ai->use_empty())
             slot->ai->eraseFromParent();

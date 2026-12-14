@@ -18,6 +18,7 @@
   free_sized;
   free_aligned_sized;
   cfree;
+  vfree;
   memalign;
   posix_memalign;
   aligned_alloc;

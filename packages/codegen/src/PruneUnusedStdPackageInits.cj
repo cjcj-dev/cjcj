@@ -7,13 +7,14 @@ import std.collection.*
 // constants/state with no external side effects when the importing package
 // references zero non-init symbols from them.
 // Excludes std.core ("at"), std.console ("au"), std.ast ("ax"),
+// std.runtime ("ao", tracing startup / atExit side effects),
+// std.deriving* ("ad","bj","bk","bl","bm", builtin @Derive registration side effects),
 // std.unittest* ("aq","bv","bw","bx","by","ca","cb","cc","cd"),
 // and all non-std user packages (which may rely on import-only side effects).
 private func PureStdPackageNameByShortCode(code: String): Option<String> {
     return match (code) {
         case "ab" => Some("std.sync")
         case "ac" => Some("std.collection")
-        case "ad" => Some("std.deriving")
         case "ae" => Some("std.database")
         case "af" => Some("std.net")
         case "ah" => Some("std.io")
@@ -22,7 +23,6 @@ private func PureStdPackageNameByShortCode(code: String): Option<String> {
         case "al" => Some("std.objectpool")
         case "am" => Some("std.reflect")
         case "an" => Some("std.fs")
-        case "ao" => Some("std.runtime")
         case "ap" => Some("std.overflow")
         case "ar" => Some("std.binary")
         case "as" => Some("std.unicode")
@@ -37,10 +37,6 @@ private func PureStdPackageNameByShortCode(code: String): Option<String> {
         case "bf" => Some("std.ref")
         case "bg" => Some("std.math")
         case "bh" => Some("std.collection.concurrent")
-        case "bj" => Some("std.deriving.impl")
-        case "bk" => Some("std.deriving.builtins")
-        case "bl" => Some("std.deriving.api")
-        case "bm" => Some("std.deriving.resolve")
         case "bn" => Some("std.database.sql")
         case "cm" => Some("std.crypto.digest")
         case "cn" => Some("std.crypto.cipher")
@@ -95,15 +91,22 @@ private func MarkUsedStdPackagesFromFFISymbol(name: String, usedCodes: HashSet<S
     else if (name.startsWith("CJ_FS_")) { usedCodes.add("an") }
     else if (name.startsWith("CJ_MATH_")) { usedCodes.add("bg"); usedCodes.add("co") }
     else if (name.startsWith("CJ_TIME_")) { usedCodes.add("bb") }
-    else if (name.startsWith("CJ_OS_")) { usedCodes.add("ao"); usedCodes.add("ay"); usedCodes.add("ba") }
+    else if (name.startsWith("CJ_OS_")) { usedCodes.add("ao"); usedCodes.add("ay"); usedCodes.add("ba"); usedCodes.add("bd") }
+    else if (name.startsWith("CJ_ENV_")) { usedCodes.add("ay") }
     else if (name.startsWith("CJ_STRTOD") || name.startsWith("CJ_FORMAT_")) { usedCodes.add("ai") }
-    else if (name.startsWith("CJ_NET_")) { usedCodes.add("af") }
+    else if (name.startsWith("CJ_NET_") ||
+             name.startsWith("CJ_MRT_Sock") ||
+             name.startsWith("CJ_MRT_Tcpsock") ||
+             name.startsWith("CJ_MRT_Udpsock") ||
+             name.startsWith("CJ_MRT_Rawsock") ||
+             name.startsWith("CJ_MRT_Domainsock") ||
+             name.startsWith("CJ_SockWin")) { usedCodes.add("af") }
     else if (name.startsWith("CJ_CRYPTO_")) { usedCodes.add("be"); usedCodes.add("cm"); usedCodes.add("cn") }
     else if (name.startsWith("CJ_POSIX_")) { usedCodes.add("bd") }
     else if (name.startsWith("CJ_RANDOM_")) { usedCodes.add("av") }
-    else if (name.startsWith("CJ_BINARY_")) { usedCodes.add("ar") }
+    else if (name.startsWith("CJ_BINARY_") || name.startsWith("CJ_Bswap")) { usedCodes.add("ar") }
     else if (name.startsWith("CJ_SYNC_")) { usedCodes.add("ab") }
-    else if (name.startsWith("CJ_IO_")) { usedCodes.add("ah") }
+    else if (name.startsWith("CJ_IO_") || name.startsWith("CJ_BUFFER_")) { usedCodes.add("ah") }
     else if (name.startsWith("CJ_REFLECT_")) { usedCodes.add("am") }
 }
 
@@ -146,10 +149,20 @@ private func MarkUsedStdPackagesFromSymbol(name: String, candidates: HashMap<Str
 }
 
 private func CurrentPackageInitPrefix(pkgName: String): String {
-    let encoded = if (let Some(shortCode) <- StdPackageMangle(pkgName)) {
+    var orgName = ""
+    var newPkgName = pkgName
+    if (let Some(pos) <- pkgName.indexOf("::")) {
+        orgName = pkgName[0..pos + 1]
+        if (pkgName.size > pos + 2) {
+            newPkgName = pkgName[pos + 2..]
+        } else {
+            newPkgName = ""
+        }
+    }
+    let encoded = if (let Some(shortCode) <- StdPackageMangle(newPkgName)) {
         shortCode
     } else {
-        "${pkgName.size}${pkgName}"
+        MangleName(orgName + newPkgName)
     }
     return "_CGP" + encoded
 }
@@ -182,7 +195,7 @@ private func HasAnyUseOutsideInitCallers(fn: LLVMValueRef, currentPkgPrefix: Str
 // the current package's importsInit / literalImportsInit / flagReset functions
 // when zero non-init symbols from that std.* package are referenced anywhere
 // across all split LLVM modules of the current package (for example, an unused
-// `import std.regex.*`, or an intrinsic-only `import std.runtime.blackBox`).
+// `import std.regex.*` or `import std.convert.*`).
 //
 // Conservatively aborts if the current package references std.reflect so
 // dynamic PackageInfo lookups continue to observe all imported std packages.
