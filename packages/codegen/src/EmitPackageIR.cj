@@ -233,6 +233,7 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             taskQueueFinalize.RunAndWaitForAllTasksCompleted()
             ConsumeModuleGenerationResults(results)
         }
+        PruneUnusedStdPackageInits(cgPkgContext)
         cgPkgContext.CollectCrossModuleReferences()
         for (mod in cgModules) { mod.ReleaseArenaCaches() }
         if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }

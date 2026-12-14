@@ -275,11 +275,21 @@ export async function withUnixCompilerRpath(
   }
 }
 
+function isLinuxElfFile(file) {
+  const header = Buffer.alloc(4);
+  const fd = sync.openSync(file, 'r');
+  try {
+    return sync.readSync(fd, header, 0, 4, 0) === 4 && header.readUInt32BE(0) === 0x7f454c46;
+  } finally {
+    sync.closeSync(fd);
+  }
+}
+
 export function installCompilerBinaries(
   out,
   product,
   platform,
-  { seed = false, host, mingw } = {},
+  { seed = false, host, mingw, exec = run } = {},
 ) {
   const binDir = path.join(out, 'bin');
   const toolsBin = path.join(out, 'tools/bin');
@@ -295,6 +305,18 @@ export function installCompilerBinaries(
   // Keep stage0's image under "cjc-stage0" (never shipped in stage2/stage3/SDK).
   const realImage = seed ? stage0Image : cjc;
   copyTree(product, realImage);
+  // Drop .symtab/.strtab from installed Linux ELF stage2/stage3 bin/cjc;
+  // stack traces resolve via .cjmetadata.func_desc and dynamic exports stay in .dynsym.
+  if (
+    !seed &&
+    platform.os === 'linux' &&
+    process.env.CJCJ_KEEP_COMPILER_SYMTAB !== '1' &&
+    isLinuxElfFile(realImage)
+  ) {
+    const llvmStrip = path.join(out, 'third_party/llvm/bin/llvm-strip');
+    const stripBin = sync.existsSync(llvmStrip) ? llvmStrip : 'strip';
+    exec(stripBin, ['--strip-unneeded', realImage]);
+  }
   if (platform.os === 'win32') {
     const keep = new Set(WINDOWS_CXX_RUNTIME_DLLS.map((name) => name.toLowerCase()));
     for (const name of sync.readdirSync(binDir)) {

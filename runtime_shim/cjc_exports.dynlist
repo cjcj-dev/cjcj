@@ -1,0 +1,48 @@
+{
+  /* Macro host ABI callbacks invoked from dlopen'd std.ast / macro libraries. */
+  CJ_AST_*;
+  CJ_CheckAddSpace;
+  CJ_CheckParentContext;
+  CJ_GetChildMessages;
+  CJ_GetMacroPosition;
+  CJ_SetItemInfo;
+
+  /* mimalloc C/C++ allocator interposition for libLLVM-15.so, runtime, and libstdc++. */
+  malloc;
+  calloc;
+  realloc;
+  reallocf;
+  reallocarr;
+  reallocarray;
+  free;
+  free_sized;
+  free_aligned_sized;
+  cfree;
+  memalign;
+  posix_memalign;
+  aligned_alloc;
+  _aligned_malloc;
+  valloc;
+  pvalloc;
+  malloc_size;
+  malloc_good_size;
+  malloc_usable_size;
+  malloc_trim;
+  strdup;
+  strndup;
+  realpath;
+  __libc_malloc;
+  __libc_calloc;
+  __libc_realloc;
+  __libc_free;
+  __libc_cfree;
+  __libc_memalign;
+  __libc_valloc;
+  __libc_pvalloc;
+  __posix_memalign;
+  mi_malloc;
+  _Znwm*;
+  _Znam*;
+  _ZdlPv*;
+  _ZdaPv*;
+};

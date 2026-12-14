@@ -629,13 +629,327 @@ extern "C" void LLVMSelfhostEndFrontendLoops()
     while (count > 0 && !backendState.compare_exchange_weak(count, count - 1)) {}
 }
 
+bool isCjStringBackingRead(const Instruction *inst, const GlobalVariable *backingGV)
+{
+    const auto *call = dyn_cast_or_null<CallInst>(inst);
+    if (!call || call->arg_size() < 1)
+        return false;
+    const Function *callee = call->getCalledFunction();
+    if (!callee || callee->getName() != "llvm.cj.gcread.static.ref")
+        return false;
+    return call->getArgOperand(0)->stripPointerCasts() == backingGV;
+}
+
+bool getStringStructFieldIndex(const Value *ptr, const AllocaInst *ai, int &fieldIdx)
+{
+    if (ptr == ai) {
+        fieldIdx = 0;
+        return true;
+    }
+    const auto *gep = dyn_cast<GetElementPtrInst>(ptr);
+    if (!gep || gep->getPointerOperand()->stripPointerCasts() != ai)
+        return false;
+    if (gep->getNumIndices() == 1) {
+        const auto *idx0 = dyn_cast<ConstantInt>(gep->getOperand(1));
+        if (!idx0 || !idx0->isZero())
+            return false;
+        fieldIdx = 0;
+        return true;
+    }
+    if (gep->getNumIndices() != 2)
+        return false;
+    const auto *idx0 = dyn_cast<ConstantInt>(gep->getOperand(1));
+    const auto *idx1 = dyn_cast<ConstantInt>(gep->getOperand(2));
+    if (!idx0 || !idx0->isZero() || !idx1)
+        return false;
+    const uint64_t f = idx1->getZExtValue();
+    if (f > 2)
+        return false;
+    fieldIdx = static_cast<int>(f);
+    return true;
+}
+
+GlobalVariable *extractConstStringStartGV(const Value *val, LoadInst *&startLoadOut)
+{
+    auto *load = dyn_cast<LoadInst>(const_cast<Value *>(val));
+    if (!load)
+        return nullptr;
+    const Value *ptr = load->getPointerOperand();
+    const GlobalVariable *gv = nullptr;
+    if (const auto *ce = dyn_cast<ConstantExpr>(ptr)) {
+        if (ce->getOpcode() == Instruction::GetElementPtr && ce->getNumOperands() == 3) {
+            const auto *idx0 = dyn_cast<ConstantInt>(ce->getOperand(1));
+            const auto *idx1 = dyn_cast<ConstantInt>(ce->getOperand(2));
+            if (idx0 && idx0->isZero() && idx1 && idx1->getZExtValue() == 1)
+                gv = dyn_cast<GlobalVariable>(ce->getOperand(0)->stripPointerCasts());
+        }
+    } else if (const auto *gep = dyn_cast<GetElementPtrInst>(ptr)) {
+        if (gep->getNumIndices() == 2) {
+            const auto *idx0 = dyn_cast<ConstantInt>(gep->getOperand(1));
+            const auto *idx1 = dyn_cast<ConstantInt>(gep->getOperand(2));
+            if (idx0 && idx0->isZero() && idx1 && idx1->getZExtValue() == 1)
+                gv = dyn_cast<GlobalVariable>(gep->getPointerOperand()->stripPointerCasts());
+        }
+    }
+    if (!gv || !gv->isConstant() || !gv->hasPrivateLinkage())
+        return nullptr;
+    startLoadOut = load;
+    return const_cast<GlobalVariable *>(gv);
+}
+
+bool isReadOnlyCjStringCallee(const CallBase *cb)
+{
+    const Function *callee = cb->getCalledFunction();
+    if (!callee)
+        return false;
+    StringRef name = callee->getName();
+    return name.startswith("_CN") || name.startswith("_CV") || name.startswith("_CPI");
+}
+
+struct VerifiedStringLiteralSlot {
+    AllocaInst *ai = nullptr;
+    CallInst *memsetCall = nullptr;
+    StoreInst *store0 = nullptr;
+    StoreInst *store1 = nullptr;
+    StoreInst *store2 = nullptr;
+    StoreInst *lastInitStore = nullptr;
+    LoadInst *startLoad = nullptr;
+    GlobalVariable *constStringGV = nullptr;
+    uint64_t byteCount = 0;
+    SmallVector<Instruction *, 4> initHelpers;
+};
+
+bool analyzeStringLiteralSlot(AllocaInst *ai, const GlobalVariable *backingGV, const DominatorTree &dom,
+                              VerifiedStringLiteralSlot &out)
+{
+    if (!ai->isStaticAlloca() || !ai->getName().startswith("string.literal"))
+        return false;
+    const auto *st = dyn_cast<StructType>(ai->getAllocatedType());
+    if (!st || !st->hasName() || st->getName() != "record.std.core:String" || st->getNumElements() != 3)
+        return false;
+
+    out.ai = ai;
+    SmallVector<Instruction *, 8> nonInitUsers;
+    SmallVector<Value *, 8> worklist{ai};
+    SmallPtrSet<const Value *, 16> visited{ai};
+
+    while (!worklist.empty()) {
+        Value *cur = worklist.pop_back_val();
+        for (Use &u : cur->uses()) {
+            User *user = u.getUser();
+            auto *inst = dyn_cast<Instruction>(user);
+            if (!inst)
+                return false;
+            if (auto *bc = dyn_cast<BitCastInst>(inst)) {
+                if (visited.insert(bc).second)
+                    worklist.push_back(bc);
+                continue;
+            }
+            if (auto *gep = dyn_cast<GetElementPtrInst>(inst)) {
+                if (gep->getPointerOperand() != cur)
+                    return false;
+                if (visited.insert(gep).second)
+                    worklist.push_back(gep);
+                continue;
+            }
+            if (auto *si = dyn_cast<StoreInst>(inst)) {
+                // Address escape (storing the alloca pointer as a value) is not allowed.
+                if (si->getPointerOperand() != cur || si->getValueOperand() == cur)
+                    return false;
+                int fieldIdx = -1;
+                if (!getStringStructFieldIndex(cur, ai, fieldIdx))
+                    return false;
+                if (fieldIdx == 0) {
+                    if (out.store0 || !isCjStringBackingRead(dyn_cast<Instruction>(si->getValueOperand()), backingGV))
+                        return false;
+                    out.store0 = si;
+                } else if (fieldIdx == 1) {
+                    LoadInst *load = nullptr;
+                    GlobalVariable *gv = extractConstStringStartGV(si->getValueOperand(), load);
+                    if (out.store1 || !gv)
+                        return false;
+                    out.store1 = si;
+                    out.constStringGV = gv;
+                    out.startLoad = load;
+                } else if (fieldIdx == 2) {
+                    const auto *ci = dyn_cast<ConstantInt>(si->getValueOperand());
+                    if (out.store2 || !ci)
+                        return false;
+                    out.store2 = si;
+                    out.byteCount = ci->getZExtValue();
+                } else {
+                    return false;
+                }
+                if (auto *helper = dyn_cast<Instruction>(cur);
+                    helper && helper != ai && !llvm::is_contained(out.initHelpers, helper))
+                    out.initHelpers.push_back(helper);
+                continue;
+            }
+            if (isa<LoadInst>(inst)) {
+                nonInitUsers.push_back(inst);
+                continue;
+            }
+            if (auto *mc = dyn_cast<MemCpyInst>(inst)) {
+                if (mc->getRawDest() == cur)
+                    return false;
+                nonInitUsers.push_back(inst);
+                continue;
+            }
+            if (auto *cb = dyn_cast<CallBase>(inst)) {
+                const Function *callee = cb->getCalledFunction();
+                if (callee && (callee->getName() == "llvm.cj.memset" || callee->getName().startswith("llvm.cj.memset."))) {
+                    if (out.memsetCall || inst->getParent() != ai->getParent() || u.getOperandNo() != 0)
+                        return false;
+                    out.memsetCall = dyn_cast<CallInst>(cb);
+                    if (!out.memsetCall)
+                        return false;
+                    if (auto *helper = dyn_cast<Instruction>(cur);
+                        helper && helper != ai && !llvm::is_contained(out.initHelpers, helper))
+                        out.initHelpers.push_back(helper);
+                    continue;
+                }
+                if (!isReadOnlyCjStringCallee(cb))
+                    return false;
+                unsigned argNo = u.getOperandNo();
+                if (argNo >= cb->arg_size() || cb->paramHasAttr(argNo, Attribute::StructRet))
+                    return false;
+                nonInitUsers.push_back(inst);
+                continue;
+            }
+            return false;
+        }
+    }
+
+    if (!out.store0 || !out.store1 || !out.store2 || !out.constStringGV)
+        return false;
+    BasicBlock *initBB = out.store0->getParent();
+    if (out.store1->getParent() != initBB || out.store2->getParent() != initBB)
+        return false;
+    StoreInst *last = out.store0;
+    if (last->comesBefore(out.store1))
+        last = out.store1;
+    if (last->comesBefore(out.store2))
+        last = out.store2;
+    out.lastInitStore = last;
+    for (Instruction *userInst : nonInitUsers) {
+        if (!dom.dominates(out.lastInitStore, userInst))
+            return false;
+    }
+    return true;
+}
+
+void cseCjStringBackingInDomSubtree(DomTreeNode *node, GlobalVariable *backingGV, Value *domRead)
+{
+    for (Instruction &inst : make_early_inc_range(*node->getBlock())) {
+        if (isCjStringBackingRead(&inst, backingGV)) {
+            if (domRead) {
+                inst.replaceAllUsesWith(domRead);
+                inst.eraseFromParent();
+            } else {
+                domRead = &inst;
+            }
+        }
+    }
+    for (DomTreeNode *child : node->children())
+        cseCjStringBackingInDomSubtree(child, backingGV, domRead);
+}
+
+using StringLitKey = std::pair<GlobalVariable *, uint64_t>;
+
+void collectStringLiteralDedupInDomSubtree(
+    DomTreeNode *node,
+    const DenseMap<Instruction *, VerifiedStringLiteralSlot *> &byLastStore,
+    DenseMap<StringLitKey, AllocaInst *> &activeSlots,
+    SmallVectorImpl<std::pair<VerifiedStringLiteralSlot *, AllocaInst *>> &replacements)
+{
+    SmallVector<StringLitKey, 8> inserted;
+    for (Instruction &inst : *node->getBlock()) {
+        auto it = byLastStore.find(&inst);
+        if (it == byLastStore.end())
+            continue;
+        VerifiedStringLiteralSlot *slot = it->second;
+        StringLitKey key{slot->constStringGV, slot->byteCount};
+        if (auto active = activeSlots.find(key); active != activeSlots.end()) {
+            replacements.push_back({slot, active->second});
+        } else {
+            activeSlots[key] = slot->ai;
+            inserted.push_back(key);
+        }
+    }
+    for (DomTreeNode *child : node->children())
+        collectStringLiteralDedupInDomSubtree(child, byLastStore, activeSlots, replacements);
+    for (const auto &key : inserted)
+        activeSlots.erase(key);
+}
+
+void optimizeCjStringLiteralReads(Function &function, GlobalVariable *backingGV)
+{
+    if (!backingGV || function.isDeclaration())
+        return;
+    StringRef name = function.getName();
+    if (name.contains(".cjstring.materialize.") || name.startswith("_CGP"))
+        return;
+
+    unsigned backingReads = 0;
+    for (const Instruction &inst : instructions(function)) {
+        if (isCjStringBackingRead(&inst, backingGV) && ++backingReads >= 2)
+            break;
+    }
+    if (backingReads < 2)
+        return;
+
+    DominatorTree dom(function);
+    cseCjStringBackingInDomSubtree(dom.getRootNode(), backingGV, nullptr);
+
+    std::vector<VerifiedStringLiteralSlot> slots;
+    for (Instruction &inst : function.getEntryBlock()) {
+        if (auto *ai = dyn_cast<AllocaInst>(&inst)) {
+            VerifiedStringLiteralSlot slot;
+            if (analyzeStringLiteralSlot(ai, backingGV, dom, slot))
+                slots.push_back(std::move(slot));
+        }
+    }
+    if (slots.size() < 2)
+        return;
+
+    DenseMap<Instruction *, VerifiedStringLiteralSlot *> byLastStore;
+    byLastStore.reserve(slots.size());
+    for (auto &slot : slots)
+        byLastStore[slot.lastInitStore] = &slot;
+
+    DenseMap<StringLitKey, AllocaInst *> activeSlots;
+    SmallVector<std::pair<VerifiedStringLiteralSlot *, AllocaInst *>, 32> replacements;
+    collectStringLiteralDedupInDomSubtree(dom.getRootNode(), byLastStore, activeSlots, replacements);
+
+    for (auto &[slot, domAI] : replacements) {
+        slot->store0->eraseFromParent();
+        slot->store1->eraseFromParent();
+        slot->store2->eraseFromParent();
+        if (slot->memsetCall)
+            slot->memsetCall->eraseFromParent();
+        if (slot->startLoad && slot->startLoad->use_empty())
+            slot->startLoad->eraseFromParent();
+        for (Instruction *helper : slot->initHelpers) {
+            if (helper->use_empty())
+                helper->eraseFromParent();
+        }
+        slot->ai->replaceAllUsesWith(domAI);
+        if (slot->ai->use_empty())
+            slot->ai->eraseFromParent();
+    }
+}
+
 // Each worker owns its module, context and pass managers for the whole call.
 extern "C" void LLVMSelfhostOptimizeFrontendLoops(LLVMModuleRef rawModule)
 {
     if (backendState.load(std::memory_order_acquire) == failed)
         return;
-    for (auto &function : *unwrap(rawModule))
+    Module *mod = unwrap(rawModule);
+    GlobalVariable *backingGV = mod->getNamedGlobal(".cjstring.backing");
+    for (auto &function : *mod) {
+        optimizeCjStringLiteralReads(function, backingGV);
         optimizeFrontendFunctionLoops(function);
+    }
 }
 
 // Keep the startup section for package initialization and functions that run

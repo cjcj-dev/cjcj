@@ -3191,3 +3191,28 @@ test('staged extras wait for both builds and propagate child failures before ins
   });
   await buildStagedExtras(process.execPath, [command(root, ''), command(root, '')]);
 });
+
+test('installCompilerBinaries strips non-seed Linux ELF bin/cjc and Linux cjc uses explicit dynamic-list', linux, t => {
+  const dir = fixture(t);
+  const out = path.join(dir, 'sdk');
+  const elfStub = path.join(dir, 'cjc-elf');
+  fs.writeFileSync(elfStub, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]), { mode: 0o755 });
+  const p = sdkPlatform('linux-x64');
+
+  const seedCalls = [];
+  installCompilerBinaries(out, elfStub, p, { seed: true, exec: (cmd, args) => seedCalls.push([cmd, ...args]) });
+  assert.deepEqual(seedCalls, []);
+
+  const stage2Calls = [];
+  installCompilerBinaries(out, elfStub, p, { seed: false, exec: (cmd, args) => stage2Calls.push([cmd, ...args]) });
+  assert.equal(stage2Calls.length, 1);
+  assert.deepEqual(stage2Calls[0].slice(1), ['--strip-unneeded', path.join(out, 'bin/cjc')]);
+
+  const dynlist = fs.readFileSync(path.join(repo, 'runtime_shim/cjc_exports.dynlist'), 'utf8');
+  for (const sym of ['CJ_AST_*', 'CJ_CheckAddSpace', 'malloc', 'free', 'malloc_trim', 'mi_malloc', '_Znwm*']) {
+    assert.ok(dynlist.includes(sym + ';'), `missing dynamic export ${sym} in cjc_exports.dynlist`);
+  }
+  const cjcManifest = fs.readFileSync(path.join(repo, 'packages/cjc/cjpm.toml'), 'utf8');
+  assert.ok(cjcManifest.includes('--dynamic-list=runtime_shim/cjc_exports.dynlist'));
+  assert.ok(!cjcManifest.includes('--export-dynamic'));
+});
