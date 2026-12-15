@@ -358,7 +358,7 @@ async function buildExtras(options) {
     installBuiltTool(name, prefix);
   }
 
-  async function buildToolAsync(name, args, toolEnv) {
+  async function buildToolStageAsync(name, args, toolEnv) {
     const prefix = work + '/install/' + name;
     await runAsync(process.execPath, toolCommandArgs(name, 'build', prefix, args), {
       cwd: tools,
@@ -369,7 +369,7 @@ async function buildExtras(options) {
       toolCommandArgs(name, 'install', prefix, name === 'cjlint' ? ['--analysis-sdk', sdk] : []),
       { cwd: tools, env: toolEnv },
     );
-    installBuiltTool(name, prefix);
+    return prefix;
   }
 
   if (cjpmOnly) buildTool('cjpm', cjpmArgs);
@@ -556,11 +556,19 @@ async function buildExtras(options) {
     patchHleDtsparserPaths(tools);
     const toolBudget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
     const canSpawnAsync = fs.existsSync(tools + '/build.mjs');
+    const explicitHeapOverride = Boolean(process.env.cjHeapSize?.trim() || process.env.CJCJ_HEAP_SIZE?.trim());
     const toolConcurrency =
-      canSpawnAsync && !options.jobs && !process.env.cjHeapSize?.trim() && !process.env.CJCJ_HEAP_SIZE?.trim()
+      canSpawnAsync && !options.jobs && !explicitHeapOverride
         ? Math.min(2, Number(toolBudget.jobs))
         : 1;
     const perToolJobs = String(Math.max(1, Math.floor(Number(jobCount) / toolConcurrency)));
+    const fallbackNote =
+      toolConcurrency === 1 && explicitHeapOverride
+        ? ' (serial fallback: explicit cjHeapSize/CJCJ_HEAP_SIZE override)'
+        : toolConcurrency === 1 && options.jobs
+          ? ' (serial fallback: explicit --jobs override)'
+          : '';
+    console.log(`SDK tools build concurrency=${toolConcurrency} perToolJobs=${perToolJobs}${fallbackNote}`);
     const parallelToolEnv = {
       ...env,
       CANGJIE_BUILD_JOBS: perToolJobs,
@@ -573,14 +581,22 @@ async function buildExtras(options) {
       if (idx >= 0 && idx + 1 < copy.length) copy[idx + 1] = perToolJobs;
       return copy;
     };
+    const stagedPrefixes = new Map();
     await runToolsWithConcurrency(
       Object.entries(flags),
-      (name, args) =>
-        name === 'cjpm' || toolConcurrency <= 1
-          ? Promise.resolve(buildTool(name, args))
-          : buildToolAsync(name, adjustJobs(args), parallelToolEnv),
+      async (name, args) => {
+        if (name === 'cjpm' || toolConcurrency <= 1) {
+          buildTool(name, args);
+        } else {
+          stagedPrefixes.set(name, await buildToolStageAsync(name, adjustJobs(args), parallelToolEnv));
+        }
+      },
       toolConcurrency,
     );
+    // Copy parallel-built tool outputs into sdk/tools serially after all build children finish.
+    for (const [name] of Object.entries(flags)) {
+      if (stagedPrefixes.has(name)) installBuiltTool(name, stagedPrefixes.get(name));
+    }
     if (platform.os === 'linux' && fs.existsSync(sdk + '/third_party/llvm/bin/lldb'))
       installCjdb(sdk, platform);
   }

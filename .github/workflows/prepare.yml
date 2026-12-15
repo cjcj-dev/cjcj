@@ -304,7 +304,7 @@ jobs:
       if: env.BOOTSTRAP_MODE == 'seed'
       with:
         path: final-std-cache
-        key: final-std-v3-${{ env.PLATFORM }}-${{ steps.seed.outputs.sha }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.refs.outputs.pcre2 }}-${{ steps.pin_hash.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/common.mjs', 'build/lib/**') }}
+        key: final-std-v3-${{ env.PLATFORM }}-${{ steps.seed.outputs.sha }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.refs.outputs.pcre2 }}-${{ steps.pin_hash.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**') }}
     - name: Stage cached final std
       if: steps.std_cache.outputs.cache-hit == 'true'
       run: mv final-std-cache ../final-std

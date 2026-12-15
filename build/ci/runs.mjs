@@ -63,6 +63,22 @@ export function listRunArtifacts({ repo, runId, gh = defaultGh }) {
   return new Set(out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
 }
 
+export function listRunJobs({ repo, runId, gh = defaultGh }) {
+  if (!RUN_ID_RE.test(String(runId))) throw Error(`invalid run id '${runId}'`);
+  const out = gh([
+    'api',
+    '--paginate',
+    `repos/${repo}/actions/runs/${runId}/jobs`,
+    '--jq',
+    '.jobs[] | {name, conclusion, steps: [(.steps // [])[] | {name, conclusion}]}',
+  ]);
+  return out
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
 /**
  * Lists successful runs of `workflow` (newest first). `display_title` carries user text (the
  * Prepare run-name embeds source_refs), so it is the last TSV column and may contain anything.

@@ -12,7 +12,7 @@ import { formatOutputs, main, parseCliArgs } from './common.mjs';
 import { RELEASE_TARGETS } from './lib/platforms.mjs';
 import { CI_SDK_PLATFORMS, CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
 import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
-import { assertWorkflowRun, listRunArtifacts, resolveCiAttestation, resolvePrepareRun, resolveSeedRun, runInfo } from './ci/runs.mjs';
+import { assertWorkflowRun, isOverrideRun, listRunArtifacts, listRunJobs, resolveCiAttestation, resolvePrepareRun, resolveSeedRun, runInfo } from './ci/runs.mjs';
 
 const PINS_FILE = new URL('./pins.json', import.meta.url);
 
@@ -107,13 +107,17 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
 
+  const coreSeedPlatforms = new Set(coreHosts.map((host) => host.seed_platform));
   const prepareCiSdks =
     bootstrapMode === 'full' && !reuse.stage2 && !reuse.core && !reuse.host
-      ? [...new Set((rawInputs.prepareCiSdks ?? []).filter((p) => CI_SDK_PLATFORMS.includes(p)))].sort()
+      ? [...new Set((rawInputs.prepareCiSdks ?? []).filter((p) => CI_SDK_PLATFORMS.includes(p) && coreSeedPlatforms.has(p)))].sort()
       : [];
   const prepareCiSdkSet = new Set(prepareCiSdks);
 
-  let crossStage2ArtifactPrefix = fast || seeded || prepareCiSdkSet.size > 0 ? 'host-sdk-core-' : 'stage2-sdk-';
+  const allCrossHostsInCore =
+    crossTargets.length > 0 && crossTargets.every((target) => coreHostNames.has(target.host));
+  let crossStage2ArtifactPrefix =
+    fast || seeded || (prepareCiSdkSet.size > 0 && allCrossHostsInCore) ? 'host-sdk-core-' : 'stage2-sdk-';
   let crossStage2RunId = '';
   if (crossTargets.length > 0) {
     if (reuse.stage2) {
@@ -361,21 +365,39 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
     resolvePrepareRun({ repo, requested: plan.prepare_run_id, publish: plan.publish_allowed, ...api });
   }
 
-  // In full bootstrap mode, reuse Prepare's ci-sdk-<platform> when Prepare built
-  // from the exact commit being released, skipping 87-129m redundant Linux stage2 jobs.
+  // In full bootstrap mode, reuse Prepare's ci-sdk-<platform> ONLY when Prepare
+  // ran on clean master at the exact commit being released, was not dispatched with
+  // source_refs overrides, and provably executed a full stage2 bootstrap from the
+  // official SDK (fail closed if seeded or unverifiable).
   if (plan.bootstrap_mode === 'full' && !plan.stage2_run_id && !plan.core_run_id && !plan.host_run_id && sha) {
     try {
       const prepInfo = runInfo({ repo, runId: plan.prepare_run_id, ...api });
-      if (prepInfo.head_sha === sha) {
+      const cleanMaster =
+        prepInfo.conclusion === 'success' &&
+        prepInfo.head_branch === 'master' &&
+        !isOverrideRun(prepInfo) &&
+        prepInfo.head_sha === sha;
+      if (cleanMaster) {
         const prepArtifacts = listRunArtifacts({ repo, runId: plan.prepare_run_id, ...api });
-        const reusable = CI_SDK_PLATFORMS.filter((platform) => prepArtifacts.has(`ci-sdk-${platform}`));
+        const prepJobs = listRunJobs({ repo, runId: plan.prepare_run_id, ...api });
+        const jobForPlatform = { 'linux-x64': 'ci-sdk', 'linux-aarch64': 'ci-sdk-arm64' };
+        const isCleanFullBootstrap = (platform) => {
+          const job = prepJobs.find((candidate) => candidate.name === jobForPlatform[platform]);
+          if (!job || job.conclusion !== 'success') return false;
+          return (job.steps ?? []).some(
+            (step) => step.name === 'Build stage 2' && step.conclusion === 'success',
+          );
+        };
+        const reusable = CI_SDK_PLATFORMS.filter(
+          (platform) => prepArtifacts.has(`ci-sdk-${platform}`) && isCleanFullBootstrap(platform),
+        );
         if (reusable.length) {
-          log(`Reusing exact-commit Prepare ci-sdk artifacts for full bootstrap: ${reusable.join(', ')}`);
+          log(`Reusing exact-commit clean full-bootstrap Prepare ci-sdk artifacts: ${reusable.join(', ')}`);
           plan = computeReleasePlan({ ...inputs, prepareRunId: plan.prepare_run_id, prepareCiSdks: reusable });
         }
       }
     } catch {
-      // Fail-closed fallback: keep full stage2 when Prepare metadata cannot be checked.
+      // Fail-closed fallback: keep full stage2 when Prepare provenance cannot be verified.
     }
   }
 

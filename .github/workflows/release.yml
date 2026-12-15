@@ -27,7 +27,7 @@ run-name: >-
         - publish-draft
         - publish-draft-release
       bootstrap:
-        description: 'Compiler bootstrap (seed uses a successful master Release with matching pins when available, full starts from the official SDK)'
+        description: 'Compiler bootstrap (seed uses a successful master Release with matching pins when available, full starts from the official SDK and reuses exact-commit clean full-bootstrapped Prepare ci-sdk artifacts when available)'
         type: choice
         required: true
         default: seed
@@ -252,7 +252,7 @@ jobs:
       uses: actions/cache@v6.1.0
       with:
         path: ${{ runner.temp }}/final-std-cache
-        key: final-std-v3-${{ matrix.platform }}-${{ needs.plan.outputs.seed_run_id }}-${{ steps.base.outputs.refs }}-${{ steps.pin_hash.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/common.mjs', 'build/lib/**') }}
+        key: final-std-v3-${{ needs.plan.outputs.bootstrap_mode }}-${{ matrix.platform }}-${{ needs.plan.outputs.seed_run_id }}-${{ steps.base.outputs.refs }}-${{ steps.pin_hash.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**') }}
     - name: Stage cached final std
       if: steps.std_cache.outputs.cache-hit == 'true'
       run: mv "$RUNNER_TEMP/final-std-cache" ../final-std
@@ -502,7 +502,7 @@ jobs:
       uses: actions/cache@v6.1.0
       with:
         path: ${{ runner.temp }}/final-std-cache
-        key: final-std-v3-darwin-x64-${{ needs.plan.outputs.seed_run_id }}-${{ github.sha }}-${{ steps.base.outputs.refs }}-${{ steps.pin_hash.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/common.mjs', 'build/lib/**') }}
+        key: final-std-v3-${{ needs.plan.outputs.bootstrap_mode }}-darwin-x64-${{ needs.plan.outputs.seed_run_id }}-${{ github.sha }}-${{ steps.base.outputs.refs }}-${{ steps.pin_hash.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**') }}
     - name: Stage cached final std
       if: steps.std_cache.outputs.cache-hit == 'true'
       run: mv "$RUNNER_TEMP/final-std-cache" ../final-std

@@ -191,8 +191,9 @@ jobs:
       uses: actions/cache/restore@v6.1.0
       with:
         path: ${{ runner.temp }}/ci-target-cache.tar
-        key: cjcj-ci-target-v1-linux-x64-${{ needs.plan.outputs.prepare_run }}-${{ github.sha }}-
+        key: cjcj-ci-target-v1-linux-x64-${{ needs.plan.outputs.prepare_run }}-${{ github.sha }}-${{ github.run_id }}
         restore-keys: |
+          cjcj-ci-target-v1-linux-x64-${{ needs.plan.outputs.prepare_run }}-${{ github.sha }}-
           cjcj-ci-target-v1-linux-x64-${{ needs.plan.outputs.prepare_run }}-
     - name: Unpack incremental CI target cache
       if: steps.target_cache.outputs.cache-matched-key != ''
@@ -205,7 +206,7 @@ jobs:
         mkdir -p ../prepared
         node build/setup.mjs unpack --archive ci-sdk.tar.gz --dir ../prepared
         node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current --incremental --target-dir ../current.target
-        node build/test-sdk.mjs --sdk ../current --mode packages --shard "${{ matrix.shard }}" --target-dir ../current.target --incremental
+        node build/test-sdk.mjs --sdk ../current --mode packages --shard "${{ matrix.shard }}"
     - uses: ./.github/actions/sccache
       if: always()
       with:

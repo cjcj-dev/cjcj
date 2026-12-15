@@ -125,6 +125,7 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
         : {}),
     };
   } else if (component === 'extras') {
+    const cjbindKey = platform === 'darwin-x64' ? 'darwin-x64-source' : platform;
     slice = {
       platform,
       stdx: repos.stdx?.sha ?? '',
@@ -132,6 +133,9 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       compiler: repos.compiler?.sha ?? '',
       javaInterop: platform === 'linux-x64' ? (repos.javaInterop?.sha ?? '') : '',
       lombok: platform === 'linux-x64' || isWin ? (toolchains.lombok ?? null) : null,
+      cjbind: toolchains.cjbind?.[cjbindKey] ?? null,
+      ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
+      ...(isWin ? { windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null } : {}),
     };
   } else {
     slice = {
@@ -144,6 +148,7 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       llvm: repos.llvm?.sha ?? '',
       flatbuffers: repos.flatbuffers?.sha ?? '',
       crossSdks,
+      ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
     };
   }
   return crypto.createHash('sha256').update(JSON.stringify(canonicalObject(slice))).digest('hex').slice(0, 32);
