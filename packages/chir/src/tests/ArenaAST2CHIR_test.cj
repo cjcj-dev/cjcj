@@ -419,6 +419,85 @@ class ArenaAST2CHIRTest {
     }
 
     @TestCase
+    func packageInitSkipsImportedConstFile(): Unit {
+        let f = ArenaASTFixture()
+        let (arena, importedGlobal) = BuildWithImportedConst(f, f.Integer(0x61c8864680b583eb))
+        let types = arena.typeArena
+        let foreignFileInit = GLOBAL_VALUE_PREFIX + "_CGFatUthread_local$iiHv"
+        let localFileInit = "_CGF13arena_payloadUbody$iiHv"
+        let functionNames = Array<String>(Int64(types.FunctionCount()), { i =>
+            types.ReadString(types.ReadFunction(UInt32(i)).name)
+        })
+        let calls = InitializerCalls(arena.GetBody(arena.initFunc).getOrThrow())
+        @Expect(functionNames.contains(foreignFileInit), false)
+        @Expect(calls.contains(foreignFileInit), false)
+        @Expect(InitializerCalls(ArenaASTBody(arena, localFileInit)).size, 1)
+        @Expect(calls.contains(GLOBAL_VALUE_PREFIX + localFileInit))
+        @Expect(InitializerCalls(arena.GetBody(arena.importsInitFunc).getOrThrow()).toArray(),
+            [GLOBAL_VALUE_PREFIX + "_CGPatiiHv"])
+        @Expect(types.ReadGlobal(importedGlobal).initializerKind, 1u8)
+    }
+
+    @TestCase
+    func importedNonLiteralConstKeepsCompileTimeInitializer(): Unit {
+        let f = ArenaASTFixture()
+        let (arena, importedGlobal) = BuildWithImportedConst(f, f.Binary(TokenKind.ADD, f.Integer(40), f.Integer(2)))
+        let row = arena.typeArena.ReadGlobal(importedGlobal)
+        @Assert(row.initializerKind, 2u8)
+        @Expect(arena.initFuncsForConstVar.contains(row.initializer))
+        @Expect(arena.HasBody(row.initializer))
+        let packageInit = arena.GetBody(arena.initFunc).getOrThrow()
+        @Expect(InitializerCalls(packageInit).contains(GLOBAL_VALUE_PREFIX + "_CGFatUthread_local$iiHv"), false)
+    }
+
+    private func BuildWithImportedConst(f: ArenaASTFixture, initializer: Expr): (ChirArenaPackage, GlobalId) {
+        let core = AstPackage("std.core")
+        let threadLocal = AstFile()
+        threadLocal.fileName = "thread_local.cj"
+        threadLocal.filePath = "std/core/thread_local.cj"
+        threadLocal.curPackage = core
+        let fileId = f.sources.AddSource(threadLocal.filePath, "", packageName: Some(core.fullPackageName))
+        threadLocal.begin = AstPosition(fileId, 1, 1)
+        threadLocal.end = threadLocal.begin
+        core.files.add(threadLocal)
+
+        let alpha = VarDecl()
+        alpha.identifier = SrcIdentifier("ALPHA")
+        alpha.SetTy(f.intTy)
+        alpha.initializer = initializer
+        alpha.isConst = true
+        alpha.isUsedImports = true
+        alpha.EnableAttr(AstAttr.GLOBAL)
+        alpha.EnableAttr(AstAttr.IMPORTED)
+        alpha.EnableAttr(AstAttr.SRC_IMPORTED)
+        alpha.curFile = threadLocal
+        alpha.fullPackageName = core.fullPackageName
+        alpha.begin = threadLocal.begin
+        alpha.end = threadLocal.end
+        alpha.mangledName = "_CNat5ALPHAE"
+        alpha.rawMangleName = alpha.mangledName
+        threadLocal.decls.add(alpha)
+
+        AddGlobalInitializer(f, f.Binary(TokenKind.ADD, CreateRefExpr(alpha), f.Integer(1)))
+        let imports = ArrayList<AstPackage>([core])
+        let lower = ArenaAST2CHIR(f.sources, importedPkgs: imports, directImportedPkgs: imports, chirWFC: true)
+        let arena = lower.BuildArenaPackage(f.ast)
+        let importedGlobal = lower.GetGlobalCache().Get(alpha).GlobalIdOf().getOrThrow()
+        return (arena, importedGlobal)
+    }
+
+    private func InitializerCalls(body: ChirFuncArena): ArrayList<String> {
+        let names = ArrayList<String>()
+        for (i in 0..body.ExprCount()) {
+            if (ArenaKind(body, i) == ExprKind.APPLY) {
+                let callee = body.ReadValue(body.Operand(i, 0)).meta
+                names.add(body.Types().ReadString(body.Types().ReadFunction(callee).name))
+            }
+        }
+        return names
+    }
+
+    @TestCase
     func deepGlobalFileDependencies(): Unit {
         let shallow = DependencyCycleDepth(8)
         let deep = DependencyCycleDepth(256)

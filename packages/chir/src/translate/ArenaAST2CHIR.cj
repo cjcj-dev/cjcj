@@ -3648,14 +3648,14 @@ public class ArenaAST2CHIR {
                 if (let Some(fileLiteralInit) <- TranslateFileLiteralInitializer(fileVars)) {
                     AddInitStep(packageInit, { trans => trans.CallInitializer(fileLiteralInit) })
                 }
-            } else {
-                if (!fileVars.vars.isEmpty() || kind == IncreKind.INCR) {
-                    if (!fileVars.vars.isEmpty() && IsSymbolImportedDecl(fileVars.vars[0])) {
-                        continue
-                    }
-                    if (let Some(fileInit) <- TranslateFileInitializer(fileVars)) {
-                        AddInitStep(packageInit, { trans => trans.CallInitializer(fileInit) })
-                    }
+            } else if (!fileVars.vars.isEmpty() || kind == IncreKind.INCR) {
+                if (IsImportedInitEntry(fileVars) || FileOwnerPackageName(fileVars.file) != arena.name) {
+                    // Runtime initialization belongs to the owning package through importsInit.
+                    TranslateImportedConstInitializers(fileVars)
+                    continue
+                }
+                if (let Some(fileInit) <- TranslateFileInitializer(fileVars)) {
+                    AddInitStep(packageInit, { trans => trans.CallInitializer(fileInit) })
                 }
             }
         }
@@ -3771,13 +3771,13 @@ public class ArenaAST2CHIR {
     }
 
     private func TranslateFileInitializer(fileVars: ArenaInitFileVars): Option<FuncId> {
+        if (IsImportedInitEntry(fileVars) || FileOwnerPackageName(fileVars.file) != arena.name) {
+            return None
+        }
         if (let Some(fileInit) <- TryGetFileInitializer(fileVars.file, "")) {
             CJC_ASSERT(HasFunctionAttr(types.ReadFunction(fileInit), Attribute.INITIALIZER))
             RemoveCommonInitializersReplacedWithSpecific(fileInit, fileVars.vars)
             return fileInit
-        }
-        if (!fileVars.vars.isEmpty() && IsSymbolImportedDecl(fileVars.vars[0])) {
-            return None
         }
         let initFuncs = ArrayList<FuncId>()
         for (decl in fileVars.vars) {
@@ -3811,6 +3811,18 @@ public class ArenaAST2CHIR {
             return false
         }
         return fileVars.vars[0].TestAttr(AstAttribute.IMPORTED)
+    }
+
+    private func TranslateImportedConstInitializers(fileVars: ArenaInitFileVars): Unit {
+        // Keep non-literal const initializers in dependency order for compile-time evaluation.
+        for (decl in fileVars.vars) {
+            if (let Some(varDecl) <- (decl as AstVarDecl) && varDecl.TestAttr(AstAttribute.IMPORTED) &&
+                varDecl.IsConst() && NeedInitGlobalVarByInitFunc(varDecl)) {
+                if (let Some(initFunc) <- TranslateSingleInitializer(varDecl)) {
+                    this.SetFunctionFeatures(initFunc, fileVars.file.GetFeatures())
+                }
+            }
+        }
     }
 
     private func TranslateImportedFileLiteralInitializer(fileVars: ArenaInitFileVars, fn: FuncId): Unit {

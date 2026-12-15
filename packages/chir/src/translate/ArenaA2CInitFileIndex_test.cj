@@ -95,12 +95,12 @@ class ArenaA2CInitFileIndexTest {
         let pkgA = AstPackage("dep_a")
         let fileA = MakeFile("atomic.cj")
         fileA.curPackage = pkgA
-        f.ast.files.add(fileA)
+        pkgA.files.add(fileA)
 
         let pkgB = AstPackage("dep_b")
         let fileB = MakeFile("atomic.cj")
         fileB.curPackage = pkgB
-        f.ast.files.add(fileB)
+        pkgB.files.add(fileB)
 
         let gA = AstVarDecl()
         gA.identifier = SrcIdentifier("g_a")
@@ -108,8 +108,6 @@ class ArenaA2CInitFileIndexTest {
         gA.rawMangleName = gA.mangledName
         gA.fullPackageName = pkgA.fullPackageName
         gA.curFile = fileA
-        gA.toBeCompiled = true
-        gA.EnableAttr(AstAttr.GLOBAL)
         gA.SetTy(f.intTy)
         gA.initializer = f.Binary(TokenKind.ADD, f.Integer(2), f.Integer(3))
         fileA.decls.add(gA)
@@ -120,11 +118,16 @@ class ArenaA2CInitFileIndexTest {
         gB.rawMangleName = gB.mangledName
         gB.fullPackageName = pkgB.fullPackageName
         gB.curFile = fileB
-        gB.toBeCompiled = true
-        gB.EnableAttr(AstAttr.GLOBAL)
         gB.SetTy(f.intTy)
         gB.initializer = f.Binary(TokenKind.ADD, CreateRefExpr(gA), f.Integer(1))
         fileB.decls.add(gB)
+        for (global in [gA, gB]) {
+            global.isConst = true
+            global.isUsedImports = true
+            global.EnableAttr(AstAttr.GLOBAL)
+            global.EnableAttr(AstAttr.IMPORTED)
+            global.EnableAttr(AstAttr.SRC_IMPORTED)
+        }
 
         let localConst = AstVarDecl()
         localConst.identifier = SrcIdentifier("CP_UTF8")
@@ -137,7 +140,9 @@ class ArenaA2CInitFileIndexTest {
         localConst.initializer = f.Integer(65001)
         f.Add("setUtf8OutputCP", [localConst, CreateRefExpr(localConst)], f.intTy)
 
-        let (arena, _, _) = f.Arena()
+        let imports = ArrayList<AstPackage>([pkgA, pkgB])
+        let lower = ArenaAST2CHIR(f.sources, importedPkgs: imports, directImportedPkgs: imports, chirWFC: true)
+        let arena = lower.BuildArenaPackage(f.ast)
         let types = arena.typeArena
         var found = false
         for (gid in arena.globals) {
@@ -150,26 +155,10 @@ class ArenaA2CInitFileIndexTest {
         }
         @Assert(found, true)
 
-        // Verify packageInit calls fileA's init strictly before fileB's init (against LIFO freeNodes order).
-        let pkgInitBody = arena.GetBody(arena.initFunc).getOrThrow()
-        var posA: Int64 = -1
-        var posB: Int64 = -1
-        var order: Int64 = 0
-        for (ei in 0u32..pkgInitBody.ExprCount()) {
-            if (pkgInitBody.IsDeleted(ei)) { continue }
-            let expr = pkgInitBody.ReadExpr(ei)
-            if (ArenaExprKind(expr.kind) != ExprKind.APPLY || pkgInitBody.OperandCount(ei) == 0) { continue }
-            let calleeVal = pkgInitBody.Operand(ei, 0)
-            if (ArenaValueTag(calleeVal) != ARENA_FUNCTION) { continue }
-            let fnId = pkgInitBody.ReadValue(calleeVal).meta
-            let fnName = types.ReadString(types.ReadFunction(fnId).name)
-            if (fnName.contains("5dep_a")) { posA = order }
-            if (fnName.contains("5dep_b")) { posB = order }
-            order++
-        }
-        @Assert(posA >= 0, true)
-        @Assert(posB >= 0, true)
-        @Assert(posA < posB, true)
+        // Const evaluation still follows the cross-file dependency order.
+        let initA = types.ReadGlobal(lower.GetGlobalCache().Get(gA).GlobalIdOf().getOrThrow()).initializer
+        let initB = types.ReadGlobal(lower.GetGlobalCache().Get(gB).GlobalIdOf().getOrThrow()).initializer
+        @Expect(arena.initFuncsForConstVar.toArray(), [initA, initB])
     }
 
     @TestCase
