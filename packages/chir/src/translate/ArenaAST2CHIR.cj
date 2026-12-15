@@ -62,7 +62,7 @@ import cjcj::ast.WildcardPattern as AstWildcardPattern
 import cjcj::ast.IsStaticInitializer as AstIsStaticInitializer
 import cjcj::incremental_compilation.{CompilationCache, IncreKind}
 import cjcj::utils.{ANNOTATION_VAR_POSTFIX, CJC_ABORT, CJC_ASSERT, CORE_PACKAGE_NAME, FileUtil,
-    MAIN_INVOKE, ProfileRecorder, STATIC_INIT_VAR}
+    ProfileRecorder, STATIC_INIT_VAR}
 
 class ArenaInitFileVars {
     public let file: AstFile
@@ -2428,7 +2428,8 @@ public class ArenaAST2CHIR {
             entry.vars.add(varDecl)
         }
         for (funcDecl in globalAndMemberFuncs) {
-            if (funcDecl.TestAttr(AstAttribute.MAIN_ENTRY) || funcDecl.identifier.Val() == MAIN_INVOKE) {
+            let isMainInvoke = (funcDecl as AstFuncDecl).map({ fn => fn.isMainInvoke }) ?? false
+            if (funcDecl.TestAttr(AstAttribute.MAIN_ENTRY) || isMainInvoke) {
                 continue
             }
             funcsAndVars.AddElement(funcDecl)

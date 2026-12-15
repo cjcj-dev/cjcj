@@ -943,7 +943,8 @@ public class ArenaSmallOpts {
             fn.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
             fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
             fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER)) ||
-            fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY))) { return true }
+            fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY)) ||
+            fn.kind == UInt8(FuncKindIndex(FuncKind.NATIVE_ENTRY))) { return true }
         let publicFn = attrs.Test(Attribute.PUBLIC)
         if (fn.signature != ARENA_INVALID_ID && (types.ReadType(fn.signature).flags & 2) != 0) { return true }
         if (publicFn && usesReflection && !attrs.Test(Attribute.NO_REFLECT_INFO)) { return true }

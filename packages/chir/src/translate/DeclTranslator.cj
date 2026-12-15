@@ -37,7 +37,6 @@ import cjcj::ast.IsMirror as AstIsMirror
 import cjcj::incremental_compilation.{IncreKind}
 import cjcj::utils.{CFFI_FUNC_SUFFIX, CJC_ABORT, CJC_ASSERT, CORE_PACKAGE_NAME, STATIC_INIT_FUNC}
 
-private let ARENA_USER_MAIN_MANGLED_NAME: String = "user.main"
 private let ARENA_MANGLE_FUNC_PARA_INIT_PREFIX: String = "PI"
 private let ARENA_MANGLE_TYPE_STRUCT_PREFIX: String = "R"
 private let ARENA_MANGLE_TYPE_CLASS_PREFIX: String = "C"
@@ -258,7 +257,7 @@ struct DeclTranslator {
             funcDecl.TestAttr(AstAttribute.GENERIC_INSTANTIATED) || !funcDecl.TestAttr(AstAttribute.PUBLIC)) {
             attrs.Enable(Attribute.NO_REFLECT_INFO)
         }
-        if (funcDecl.TestAttr(AstAttribute.MAIN_ENTRY) || funcDecl.mangledName == ARENA_USER_MAIN_MANGLED_NAME ||
+        if (funcDecl.TestAttr(AstAttribute.MAIN_ENTRY) || IsNativeEntry(funcDecl) ||
             ArenaStartsWith(funcDecl.mangledName, "rt$")) {
             attrs.Enable(Attribute.NO_INLINE)
         }
@@ -643,6 +642,10 @@ struct DeclTranslator {
         return thisTy
     }
 
+    private func IsNativeEntry(funcDecl: AstFuncDecl): Bool {
+        return if (driver.opts.enableCompileTest) { funcDecl.isTestEntry } else { funcDecl.isMainInvoke }
+    }
+
     private func GetFuncKindFromAST(funcDecl: AstFuncDecl): FuncKind {
         if (funcDecl.isGetter) {
             return FuncKind.GETTER
@@ -655,6 +658,10 @@ struct DeclTranslator {
         }
         if (funcDecl.TestAttr(AstAttribute.MAIN_ENTRY)) {
             return FuncKind.MAIN_ENTRY
+        }
+        // BCHIR uses MAIN_ENTRY to select the source main.
+        if (IsNativeEntry(funcDecl)) {
+            return FuncKind.NATIVE_ENTRY
         }
         if (funcDecl.TestAttr(AstAttribute.MACRO_FUNC)) {
             return FuncKind.MACRO_FUNC

@@ -317,6 +317,7 @@ public func CHIRFuncKindFromIndex(index: Int64): FuncKind {
         case 12 => FuncKind.MACRO_FUNC
         case 13 => FuncKind.DEFAULT_PARAMETER_FUNC
         case 14 => FuncKind.INSTANCEVAR_INIT
+        case 15 => FuncKind.NATIVE_ENTRY
         case _ => FuncKind.DEFAULT
     }
 }

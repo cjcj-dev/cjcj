@@ -1,6 +1,11 @@
 package cjcj::chir.opt
 
 import cjcj::chir.*
+import cjcj::chir.bchir.{BCHIR, CHIR2BCHIR}
+import cjcj::chir.translate.ArenaASTFixture
+import cjcj::ast.Attribute as AstAttribute
+import cjcj::mangle.{CHIRMangler, MAIN_INVOKE}
+import cjcj::option.OptimizationLevel
 import cjcj::utils.{REFLECT_PACKAGE_NAME, STATIC_INIT_FUNC, OverflowStrategy, OverflowStrategyIndex}
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -245,6 +250,38 @@ class ArenaSmallOptsPerfTest {
         let remaining = f.types.ReadDefinition(owner).methods
         @Expect(remaining.len, UInt32(methods.size))
         for (fn in methods.concat([entry.id])) { @Expect(f.pkg.HasBody(fn), true) }
+    }
+
+    @TestCase
+    func executableEliminationKeepsMainInvoke(): Unit {
+        let f = ArenaASTFixture()
+        f.options.optimizationLevel = OptimizationLevel.O2
+        let sourceMain = f.Add("sourceMain", [f.Integer(0)], f.intTy)
+        sourceMain.EnableAttr(AstAttribute.MAIN_ENTRY)
+        let wrapper = f.Add(MAIN_INVOKE, [f.Call(sourceMain, f.intTy, [])], f.intTy)
+        wrapper.isMainInvoke = true
+        wrapper.mangledName = CHIRMangler(false).MangleEntryFunction(wrapper).getOrThrow()
+        wrapper.rawMangleName = wrapper.mangledName
+        let dead = f.Add("dead", [f.Integer(1)], f.intTy)
+        let lower = f.Lowerer()
+        let pkg = lower.BuildArenaPackage(f.ast)
+        let cache = lower.GetGlobalCache()
+        let wrapperId = cache.Get(wrapper).FunctionId().getOrThrow()
+        let deadId = cache.Get(dead).FunctionId().getOrThrow()
+        @Assert(pkg.HasBody(wrapperId))
+        @Assert(pkg.HasBody(deadId))
+        @Assert(pkg.typeArena.ReadFunction(deadId).kind, UInt8(FuncKindIndex(FuncKind.DEFAULT)))
+        @Assert(!pkg.funcUses.contains(wrapperId))
+
+        ArenaSmallOpts(pkg).RunUselessFuncElimination(compileExecutable: true)
+
+        @Expect(!pkg.HasBody(deadId))
+        @Expect(!pkg.typeArena.ReadFunction(deadId).defined)
+        @Expect(pkg.HasBody(wrapperId))
+        @Expect(pkg.typeArena.ReadFunction(wrapperId).defined)
+        let code = BCHIR()
+        CHIR2BCHIR.CompilePackage(pkg.ToWirePackage(), code, f.sources)
+        @Expect(code.GetMainMangledName(), sourceMain.mangledName)
     }
 
     @TestCase

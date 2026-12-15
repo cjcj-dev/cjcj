@@ -389,6 +389,7 @@ public enum FuncKind {
     | DEFAULT | GETTER | SETTER | LAMBDA | CLASS_CONSTRUCTOR | PRIMAL_CLASS_CONSTRUCTOR
     | STRUCT_CONSTRUCTOR | PRIMAL_STRUCT_CONSTRUCTOR | GLOBALVAR_INIT | FINALIZER
     | MAIN_ENTRY | ANNOFACTORY_FUNC | MACRO_FUNC | DEFAULT_PARAMETER_FUNC | INSTANCEVAR_INIT
+    | NATIVE_ENTRY
 }
 
 public func FuncKindIndex(kind: FuncKind): Int64 {
@@ -408,6 +409,7 @@ public func FuncKindIndex(kind: FuncKind): Int64 {
         case FuncKind.MACRO_FUNC => 12
         case FuncKind.DEFAULT_PARAMETER_FUNC => 13
         case FuncKind.INSTANCEVAR_INIT => 14
+        case FuncKind.NATIVE_ENTRY => 15
     }
 }
 
@@ -428,6 +430,7 @@ public func FuncKindName(kind: FuncKind): String {
         case FuncKind.MACRO_FUNC => "macro"
         case FuncKind.DEFAULT_PARAMETER_FUNC => "defaultParameter"
         case FuncKind.INSTANCEVAR_INIT => "memberVariablesInit"
+        case FuncKind.NATIVE_ENTRY => "nativeEntry"
     }
 }
 
