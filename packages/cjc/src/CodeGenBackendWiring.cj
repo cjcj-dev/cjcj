@@ -84,6 +84,7 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
         .map({ pkg => pkg.name }) ?? return true
     let options = instance.invocation.globalOptions
     let compilingMultiplePackages = multiPackage || instance.GetAllArenaPackages().size > 1
+    let preFrontendOutputCount = options.frontendOutputFiles.size
     let llvmModules = GenPackageModules(instance, enableIncrement, cachedMangleMap)
     var failed = false
     // This scope owns every generated module, including diagnostic, path and
@@ -173,8 +174,10 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
             }
 
             if (options.enIncrementalCompilation) {
+                let emittedModuleCount = ResolveEmittedModuleCount(llvmModules.size, preFrontendOutputCount,
+                    options.frontendOutputFiles.size)
                 RecordIncrementalBitcodeFiles(instance, options, fullPackageName,
-                    compilingMultiplePackages, llvmModules.size)
+                    compilingMultiplePackages, emittedModuleCount)
             }
             return true
         } finally {
@@ -193,7 +196,16 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
     }
 }
 
-private func RecordIncrementalBitcodeFiles(instance: CompilerInstance, options: GlobalOptions,
+internal func ResolveEmittedModuleCount(llvmModuleCount: Int64, preFrontendOutputCount: Int64,
+    postFrontendOutputCount: Int64): Int64 {
+    if (llvmModuleCount > 0) {
+        return llvmModuleCount
+    }
+    let streamedCount = postFrontendOutputCount - preFrontendOutputCount
+    return if (streamedCount > 0) { streamedCount } else { 0 }
+}
+
+internal func RecordIncrementalBitcodeFiles(instance: CompilerInstance, options: GlobalOptions,
     fullPackageName: String, compilingMultiplePackages: Bool, moduleCount: Int64): Unit {
     let fileName = options.FrontendOutputStem(fullPackageName)
     if (!compilingMultiplePackages) {

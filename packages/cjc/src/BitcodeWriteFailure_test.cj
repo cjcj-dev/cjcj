@@ -4,7 +4,8 @@ import std.collection.*
 import std.fs.Directory as FSDirectory
 import std.fs.{File, removeIfExists}
 import cjcj::utils.{FileUtil, TaskQueue, TaskResult}
-import cjcj::option.TempFileInfo
+import cjcj::frontend.{CompilerInstance, CompilerInvocation, DiagnosticEngine}
+import cjcj::option.{OutputMode, TempFileInfo}
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::codegen.{ClearPackageModules, LLVMContextHandle, LLVMModuleHandle, LLVMParseBitcodeFile, SavePackageModule}
@@ -264,6 +265,49 @@ public class BitcodeWriteFailureTest {
             } finally {
                 ClearPackageModules(modules)
             }
+        }
+    }
+
+    @TestCase
+    public func IncrementalInProcessStreamedPartitionsRecordAllPartitionNames(): Unit {
+        try (diag = DiagnosticEngine()) {
+            let invocation = CompilerInvocation()
+            let opts = invocation.globalOptions
+            opts.enIncrementalCompilation = true
+            opts.outputMode = OutputMode.STATIC_LIB
+            let instance = CompilerInstance(invocation, diag)
+            // In-process incremental streaming emits N partitions directly into
+            // options.frontendOutputFiles and returns an empty llvmModules list.
+            let preCount = opts.frontendOutputFiles.size
+            opts.frontendOutputFiles.add(TempFileInfo(fileName: "0-pkg", filePath: "/tmp/0-pkg.o",
+                isFrontendOutput: true, isPartitionOutput: true))
+            opts.frontendOutputFiles.add(TempFileInfo(fileName: "1-pkg", filePath: "/tmp/1-pkg.o",
+                isFrontendOutput: true, isPartitionOutput: true))
+            let streamedCount = ResolveEmittedModuleCount(0, preCount, opts.frontendOutputFiles.size)
+            @Expect(streamedCount, 2)
+            RecordIncrementalBitcodeFiles(instance, opts, "pkg", false, streamedCount)
+            @Expect(instance.cachedInfo.bitcodeFilesName.toArray(), ["0-pkg", "1-pkg"])
+
+            // Multi-package build: second package streams 1 partition; delta must be 1, not 3.
+            let preSecond = opts.frontendOutputFiles.size
+            opts.frontendOutputFiles.add(TempFileInfo(fileName: "pkg2", filePath: "/tmp/pkg2.o",
+                isFrontendOutput: true, isPartitionOutput: false))
+            let secondCount = ResolveEmittedModuleCount(0, preSecond, opts.frontendOutputFiles.size)
+            @Expect(secondCount, 1)
+            RecordIncrementalBitcodeFiles(instance, opts, "pkg2", true, secondCount)
+            @Expect(instance.cachedInfo.bitcodeFilesName.toArray(), ["0-pkg", "1-pkg", "pkg2"])
+
+            // OutputMode.OBJ merges partitions into one cached object even when 2 partitions streamed.
+            opts.outputMode = OutputMode.OBJ
+            RecordIncrementalBitcodeFiles(instance, opts, "pkg", false, streamedCount)
+            @Expect(instance.cachedInfo.bitcodeFilesName.toArray(), ["pkg"])
+
+            // Non-streamed path (out-of-process): llvmModules.size takes precedence.
+            opts.outputMode = OutputMode.EXECUTABLE
+            let nonStreamedCount = ResolveEmittedModuleCount(3, preSecond, opts.frontendOutputFiles.size)
+            @Expect(nonStreamedCount, 3)
+            RecordIncrementalBitcodeFiles(instance, opts, "app", false, nonStreamedCount)
+            @Expect(instance.cachedInfo.bitcodeFilesName.toArray(), ["0-app", "1-app", "2-app"])
         }
     }
 
