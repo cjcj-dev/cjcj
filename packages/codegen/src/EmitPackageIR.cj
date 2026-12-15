@@ -520,9 +520,11 @@ private func LookupCHIRGlobalForDeduplication(name: String, pkgCtx: CGPkgContext
     return pkgCtx.FindCHIRGlobalValue(lookupName)
 }
 
-private func IsInternalCHIRSymbol(name: String, pkgCtx: CGPkgContext): Bool {
+private func IsHiddenInternalODRHelper(name: String, pkgCtx: CGPkgContext): Bool {
+    // Cross-package inlining can reference user-defined internal ODR symbols across DSOs.
     if (let Some(chirVal) <- LookupCHIRGlobalForDeduplication(name, pkgCtx)) {
-        return chirVal.TestAttr(Attribute.INTERNAL)
+        return chirVal.TestAttr(Attribute.INTERNAL) && chirVal.TestAttr(Attribute.COMPILER_ADD) &&
+            !chirVal.TestAttr(Attribute.CONST)
     }
     return false
 }
@@ -603,7 +605,7 @@ private func SetSymbolLinkageType(cgMod: CGModule): ArrayList<String> {
             } else if (unsafe { LLVMIsDeclaration(value) } == 0) {
                 // Single-partition (`--apc=1`, `markByMD = false`) definitions carry their
                 // LLVM linkage directly without LinkageType metadata; still attach ELF/COFF
-                // COMDAT and hide Attribute.INTERNAL ODR helpers for CHIR-backed globals/functions.
+                // COMDAT and hide synthesized non-const internal ODR helpers.
                 let currentLinkage = unsafe { LLVMGetLinkage(value) }
                 let isODR = currentLinkage == LLVMLinkageValue(LLVMLinkage.WeakODR) ||
                     currentLinkage == LLVMLinkageValue(LLVMLinkage.LinkOnceAny) ||
@@ -611,7 +613,7 @@ private func SetSymbolLinkageType(cgMod: CGModule): ArrayList<String> {
                 if (isODR) {
                     let name = LLVMCStringToString(unsafe { LLVMGetValueName(value) }) ?? ""
                     AttachComdatIfSupported(value, name, moduleHandle, pkgCtx.GetGlobalOptions().target)
-                    if (IsInternalCHIRSymbol(name, pkgCtx)) {
+                    if (IsHiddenInternalODRHelper(name, pkgCtx)) {
                         names.add(name)
                         unsafe {
                             LLVMSetVisibility(value, 1) // LLVMHiddenVisibility
@@ -696,7 +698,7 @@ private func ApplySymbolLinkage(value: LLVMValueRef, linkage: LLVMLinkage, pkgCt
             }
             unsafe { LLVMSetLinkage(value, LLVMLinkageValue(effectiveLinkage)) }
             AttachComdatIfSupported(value, name, moduleHandle, pkgCtx.GetGlobalOptions().target)
-            if (IsInternalCHIRSymbol(name, pkgCtx)) {
+            if (IsHiddenInternalODRHelper(name, pkgCtx)) {
                 names.add(name)
                 unsafe {
                     LLVMSetVisibility(value, 1) // LLVMHiddenVisibility

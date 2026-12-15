@@ -5,6 +5,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
+import cjcj::basic.LinkageToInt as BasicLinkageIndex
 import cjcj::chir.{ARENA_INVALID_ID, Attribute, FuncKind}
 import cjcj::option.{GlobalOptions, MaybeUInt64, OSType, OptimizationLevel, StableHashString}
 
@@ -100,18 +101,21 @@ public class UniversalMultiObjectApcTest {
                 let monoFn = decls.CreateFunction(voidFnTy, "_CNat5ArrayIlE3getHv", packageName: "std.core")
                 monoFn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
                 monoFn.EnableAttr(Attribute.GENERIC_INSTANTIATED)
-                // 3) Synthesized CHIR ODR internal helpers (LINKONCE_ODR + Attribute.INTERNAL):
+                // 3) Synthesized CHIR ODR internal helpers (LINKONCE_ODR + INTERNAL + COMPILER_ADD):
                 //    cross-partition referenced -> weak_odr hidden (+ comdat on ELF/COFF),
                 //    partition-local -> linkonce_odr hidden (+ comdat on ELF/COFF).
                 let ovfFn = decls.CreateFunction(voidFnTy, "_COsaddHll", packageName: "anchor_pkg")
                 ovfFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
                 ovfFn.EnableAttr(Attribute.INTERNAL)
+                ovfFn.EnableAttr(Attribute.COMPILER_ADD)
                 let ccAdapterFn = decls.CreateFunction(voidFnTy, "_CC$Cw$CiF0llE$g", packageName: "anchor_pkg")
                 ccAdapterFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
                 ccAdapterFn.EnableAttr(Attribute.INTERNAL)
+                ccAdapterFn.EnableAttr(Attribute.COMPILER_ADD)
                 let ccLocalFn = decls.CreateFunction(voidFnTy, "_CCN4core3fooHv$i", packageName: "anchor_pkg")
                 ccLocalFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
                 ccLocalFn.EnableAttr(Attribute.INTERNAL)
+                ccLocalFn.EnableAttr(Attribute.COMPILER_ADD)
                 // 4) Negative control: plain INTERNAL function whose name starts with _CC/_CO must NOT
                 //    be magically promoted to weak_odr/comdat by string-prefix heuristics.
                 let plainCcNameFn = decls.CreateFunction(voidFnTy, "_CC_not_odr", packageName: "anchor_pkg")
@@ -245,9 +249,11 @@ public class UniversalMultiObjectApcTest {
                 let ovfFn = decls.CreateFunction(voidFnTy, "_COsaddHll", packageName: "apc1_odr_pkg")
                 ovfFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
                 ovfFn.EnableAttr(Attribute.INTERNAL)
+                ovfFn.EnableAttr(Attribute.COMPILER_ADD)
                 let ccFn = decls.CreateFunction(voidFnTy, "_CC$Cw$CiF0llE$g", packageName: "apc1_odr_pkg")
                 ccFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
                 ccFn.EnableAttr(Attribute.INTERNAL)
+                ccFn.EnableAttr(Attribute.COMPILER_ADD)
                 let publicOdrFn = decls.CreateFunction(voidFnTy, "_CN12apc1_odr_pkg10public_odrHv", packageName: "apc1_odr_pkg")
                 publicOdrFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
 
@@ -296,6 +302,68 @@ public class UniversalMultiObjectApcTest {
             } finally {
                 pkgCtx.Clear()
             }
+        }
+    }
+
+    @TestCase
+    public func singleModuleInternalConstKeepsDefaultVisibility(): Unit {
+        expectInternalConstDefaultVisibility(1)
+    }
+
+    @TestCase
+    public func splitModuleInternalConstKeepsDefaultVisibility(): Unit {
+        expectInternalConstDefaultVisibility(2)
+    }
+
+    private func expectInternalConstDefaultVisibility(splitCount: Int64): Unit {
+        let b = CGFixture("odr_const_pkg")
+        let arena = b.pkg.typeArena
+        let initFn = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetVoidTy()), "_CGP13odr_const_pkgiiHv",
+            packageName: b.pkg.name)
+        initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        arena.SetPackageInitFuncIds(initFn.id, ARENA_INVALID_ID)
+
+        let name = "_CNat21EMPTY_UINT8_RAW_ARRAYE"
+        let boolTy = b.GetBoolTy()
+        let global = b.CreateGlobalVar(b.GetRefTy(boolTy), name, packageName: b.pkg.name)
+        global.EnableAttr(Attribute.INTERNAL)
+        global.EnableAttr(Attribute.CONST)
+        var row = global.row
+        row.linkage = UInt8(BasicLinkageIndex(BasicLinkage.WEAK_ODR))
+        row.initializerKind = 1
+        row.initializer = arena.InternBoolConstant(boolTy.id, false)
+        arena.SetGlobal(global.id, row)
+
+        let opts = GlobalOptions()
+        opts.target.os = OSType.LINUX
+        opts.aggressiveParallelCompile = MaybeUInt64(UInt64(splitCount))
+        opts.disableCodegenConcurrency = true
+        opts.displayLineInfo = false
+        opts.optimizationLevel = OptimizationLevel.O2
+        let pkgCtx = TestCodeGenContext(FrozenPackage(b.pkg), opts, false, DiagnosticEngine())
+        try {
+            let ownerPart = SubCHIRPackage(splitCount)
+            let _ = ownerPart.AddGlobalVar(pkgCtx.arenaDeclarations.GlobalReference(global.id, row.name, row.typeId))
+            let owner = CGModule(ownerPart, pkgCtx)
+            pkgCtx.AddCGModule(owner)
+            for (index in 1..splitCount) {
+                pkgCtx.AddCGModule(CGModule(SubCHIRPackage(splitCount, index: index), pkgCtx))
+            }
+
+            let localized = HashSet<String>()
+            GenSubCHIRPackages(pkgCtx, localizedSymbols: Some(localized))
+            let handle = owner.GetLLVMModule().getOrThrow()
+            @Assert(VerifyModule(handle).ok)
+            try (symbol = unsafe { LibC.mallocCString(name) }.asResource()) {
+                let raw = unsafe { LLVMGetNamedGlobal(handle.raw, symbol.value) }
+                @Assert(!raw.isNull())
+                @Expect(unsafe { LLVMIsDeclaration(raw) }, 0)
+                @Expect(unsafe { LLVMGetLinkage(raw) }, LLVMLinkageValue(LLVMLinkage.WeakODR))
+                @Expect(unsafe { LLVMGetVisibility(raw) }, 0) // LLVMDefaultVisibility
+            }
+            @Expect(localized.contains(name), false)
+        } finally {
+            pkgCtx.Clear()
         }
     }
 
