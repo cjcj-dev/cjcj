@@ -3239,7 +3239,7 @@ test('disposable stage2 restores cjpm.toml even when cjpm build fails; installed
 
   const dir = fixture(t), host = dir + '/host', native = dir + '/native', src = dir + '/src';
   const parent = dir + '/parent', std = dir + '/std';
-  const git = spawnSync('git', ['rev-parse', '--git-dir'], { cwd: repo, encoding: 'utf8' });
+  const git = spawnSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: repo, encoding: 'utf8' });
   assert.equal(git.status, 0);
   put(dir + '/bin/strip', '#!/bin/sh\nexit 0\n', 0o755);
   put(host + '/LICENSE', 'license');
