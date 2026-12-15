@@ -36,13 +36,16 @@ private func CollectGenericParam(funcDecl: FuncDecl, desugared: FuncDecl): Unit 
     for (constraint in originalGeneric.genericConstraints) {
         let genericConstraint = GenericConstraint()
         CopyBasicInfo(constraint, genericConstraint)
+        genericConstraint.isImplicitlyIntroduced = constraint.isImplicitlyIntroduced
+        if (constraint.TestAttr(Attribute.COMPILER_ADD)) {
+            genericConstraint.EnableAttr(Attribute.COMPILER_ADD)
+        }
         let constraintType = constraint.refType.getOrThrow()
         let constraintIdentifier = constraintType.ref.identifier.Val()
         let newConstraintIdentifier = if (let Some(value) <- orig2New.get(constraintIdentifier)) {
             value
         } else {
-            orig2New[constraintIdentifier] = ""
-            ""
+            constraintIdentifier
         }
         let refType = RefType()
         refType.ref.identifier = SrcIdentifier(newConstraintIdentifier)

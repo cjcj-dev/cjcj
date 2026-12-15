@@ -1,0 +1,137 @@
+package cjcj::sema
+
+import std.collection.*
+import std.unittest.*
+import std.unittest.testmacro.*
+import cjcj::ast.*
+import cjcj::basic.{
+    DiagHandlerKind, DiagKindRefactor, Diagnostic, DiagnosticEngine, DiagnosticHandler, SourceManager
+}
+import cjcj::parse.Parser
+
+private class GenericConstraintDiagRecorder <: DiagnosticHandler {
+    public let records = ArrayList<(DiagKindRefactor, String)>()
+
+    public init(diag: DiagnosticEngine) {
+        super(diag, DiagHandlerKind.LSP_HANDLER)
+    }
+
+    public override func HandleDiagnose(diagnostic: Diagnostic): Unit {
+        records.add((diagnostic.rKind, diagnostic.errorMessage))
+        diag.IncreaseErrorCount(diagnostic.diagCategory)
+    }
+}
+
+private func RunPreCheckAssumptions(source: String): (Package, GenericConstraintDiagRecorder) {
+    let sm = SourceManager()
+    let fileId = sm.AddSource("generic_constraint_test.cj", source)
+    let diag = DiagnosticEngine()
+    diag.SetSourceManager(sm)
+    let recorder = GenericConstraintDiagRecorder(diag)
+    diag.RegisterHandler(recorder)
+
+    let parser = Parser(fileId, source, diag, sm)
+    let file = parser.ParseTopLevel()
+    let pkg = Package()
+    pkg.fullPackageName = "test_generic_constraints"
+    pkg.files.add(file)
+    file.curPackage = pkg
+
+    let ctx = ASTContext(pkg)
+    let collector = Collector()
+    collector.BuildSymbolTable(ctx, pkg, Some(diag))
+    let tm = TypeManager()
+    let _ = PreCheckPackage(ctx, pkg, typeManager: tm, diag: Some(diag))
+    let impl = TypeCheckerImpl(typeManager: tm, diag: diag)
+    impl.CollectAndCheckAssumption(ctx)
+    return (pkg, recorder)
+}
+
+@Test
+public class GenericConstraintPreCheckTest {
+    @TestCase
+    public func extendWithWhereConstraintHasPopulatedSyntheticIdentifierAndNoSpuriousError(): Unit {
+        let source = """
+interface A {}
+class R<T> {}
+extend<T> R<T> <: A where T <: A {}
+"""
+        let (pkg, recorder) = RunPreCheckAssumptions(source)
+        let undefErrors = ArrayList<String>()
+        for ((kind, msg) in recorder.records) {
+            if (kind == DiagKindRefactor.sema_generics_type_variable_not_defined) {
+                undefErrors.add(msg)
+            }
+        }
+        @Expect(undefErrors.size, 0)
+
+        var sawSynthetic = false
+        for (decl in pkg.files[0].decls) {
+            if (let Some(ed) <- (decl as ExtendDecl)) {
+                let generic = ed.generic.getOrThrow()
+                for (gc in generic.genericConstraints) {
+                    if (gc.isImplicitlyIntroduced) {
+                        sawSynthetic = true
+                        let sub = gc.refType.getOrThrow()
+                        @Expect(sub.ref.identifier.Val(), "T")
+                    }
+                }
+            }
+        }
+        @Expect(sawSynthetic, true)
+    }
+
+    @TestCase
+    public func extendOfConstrainedClassInheritsUpperBoundWithMatchingParamName(): Unit {
+        let source = """
+interface A {}
+class C<T> where T <: A {}
+extend<U> C<U> {}
+"""
+        let (pkg, recorder) = RunPreCheckAssumptions(source)
+        let undefErrors = ArrayList<String>()
+        for ((kind, msg) in recorder.records) {
+            if (kind == DiagKindRefactor.sema_generics_type_variable_not_defined) {
+                undefErrors.add(msg)
+            }
+        }
+        @Expect(undefErrors.size, 0)
+
+        var sawSynthetic = false
+        for (decl in pkg.files[0].decls) {
+            if (let Some(ed) <- (decl as ExtendDecl)) {
+                let generic = ed.generic.getOrThrow()
+                for (gc in generic.genericConstraints) {
+                    if (gc.isImplicitlyIntroduced) {
+                        sawSynthetic = true
+                        let sub = gc.refType.getOrThrow()
+                        @Expect(sub.ref.identifier.Val(), "U")
+                    }
+                }
+            }
+        }
+        @Expect(sawSynthetic, true)
+    }
+
+    @TestCase
+    public func extendWithUndefinedWhereTypeVariableStillReportsError(): Unit {
+        let source = """
+interface A {}
+class R<T> {}
+extend<T> R<T> <: A where U <: A {}
+"""
+        let (_, recorder) = RunPreCheckAssumptions(source)
+        var undefCount: Int64 = 0
+        var sawU = false
+        for ((kind, msg) in recorder.records) {
+            if (kind == DiagKindRefactor.sema_generics_type_variable_not_defined) {
+                undefCount++
+                if (msg.contains("'U'")) {
+                    sawU = true
+                }
+            }
+        }
+        @Expect(undefCount >= 1, true)
+        @Expect(sawU, true)
+    }
+}

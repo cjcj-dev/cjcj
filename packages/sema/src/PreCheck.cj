@@ -485,6 +485,7 @@ private func CreateGenericConstraints(generic: Generic): Unit {
             let gc = GenericConstraint()
             // C++ src/Sema/TypeCheckUtil.h:67-79 MakeOwnedNode.
             gc.EnableAttr(Attribute.COMPILER_ADD)
+            gc.isImplicitlyIntroduced = true
             CopyBasicInfo(generic, gc)
             let sortedUpperTys = ArrayList<Ty>()
             for (upper in genericTy.upperBounds) {
@@ -509,10 +510,14 @@ private func CreateGenericConstraints(generic: Generic): Unit {
                 }
                 let sub = RefType()
                 sub.EnableAttr(Attribute.COMPILER_ADD)
+                sub.ref.identifier = param.identifier
                 sub.SetTy(genericTy)
                 CopyBasicInfo(generic, sub)
                 let upper = RefType()
                 upper.EnableAttr(Attribute.COMPILER_ADD)
+                if (!upperTy.name.isEmpty()) {
+                    upper.ref.identifier = SrcIdentifier(upperTy.name)
+                }
                 upper.SetTy(upperTy)
                 CopyBasicInfo(generic, upper)
                 gc.refType = Some(sub)

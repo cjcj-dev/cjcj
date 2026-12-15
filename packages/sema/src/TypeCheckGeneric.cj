@@ -364,7 +364,8 @@ public func CheckGenericConstraints(ctx: ASTContext, typeManager: TypeManager, d
                 break
             }
         }
-        if (!found) {
+        if (!found && !genericConstraint.isImplicitlyIntroduced &&
+            !genericConstraint.TestAttr(Attribute.COMPILER_ADD)) {
             DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_generics_type_variable_not_defined, refType, arguments: [refType.ref.identifier.Val()]).Emit()
         }
     }
@@ -624,7 +625,8 @@ extend TypeCheckerImpl {
                         break
                     }
                 }
-                if (!found) {
+                if (!found && !genericConstraint.isImplicitlyIntroduced &&
+                    !genericConstraint.TestAttr(Attribute.COMPILER_ADD)) {
                     if (let Some(diagEngine) <- diag) {
                         DiagnoseRefactor(diagEngine, BasicDiagKindRefactor.sema_generics_type_variable_not_defined, refType, arguments: [refType.ref.identifier.Val()]).Emit()
                     }
