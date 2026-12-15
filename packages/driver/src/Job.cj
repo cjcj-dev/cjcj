@@ -4,32 +4,50 @@ import std.collection.*
 import cjcj::basic.Errorln
 import cjcj::utils.{ConcurrencyBudget, ProfileRecorder, Semaphore}
 
-// Mirrors Driver/Job.cpp:30-69.
+// Mirrors Driver/Job.cpp:30-69, using blocking OS waits instead of 200us polling.
 // Failures are reported through Errorln with the failed tool's command string, as the C++ driver does
 // with Errorf; the numeric task id only keys the checklist.
+private func RecordFinishedTool(command: Int64, state: ToolFutureState, future: ToolFuture,
+    tools: HashMap<Int64, Tool>, finishedCommands: ArrayList<Int64>, succeeded: ArrayList<Int64>): Bool {
+    if (state == ToolFutureState.FAILED) {
+        if (!ConcurrencyBudget.Get().IsEnabled()) {
+            Semaphore.Get().Release()
+        }
+        let tool = tools[command]
+        let commandString = tool.GetCommandString()
+        Errorln("${commandString}: command failed with exit code ${future.exitCode} (use -V to see invocation)")
+        finishedCommands.add(command)
+        return false
+    }
+    if (state == ToolFutureState.SUCCESS) {
+        if (!ConcurrencyBudget.Get().IsEnabled()) {
+            Semaphore.Get().Release()
+        }
+        finishedCommands.add(command)
+        succeeded.add(command)
+    }
+    return true
+}
+
 private func CheckExecuteResult(checklist: TreeMap<Int64, ToolFuture>, tools: HashMap<Int64, Tool>,
     _: Job, returnIfAnyToolFinished!: Bool = false, succeeded!: ArrayList<Int64> = ArrayList<Int64>()): Bool {
     var success = true
     while (!checklist.isEmpty()) {
         let totalTasks = checklist.size
         let finishedCommands = ArrayList<Int64>()
-        for ((command, future) in checklist) {
-            let state = future.GetState()
-            if (state == ToolFutureState.FAILED) {
-                if (!ConcurrencyBudget.Get().IsEnabled()) {
-                    Semaphore.Get().Release()
+        if (totalTasks == 1) {
+            for ((command, future) in checklist) {
+                let state = future.Wait()
+                if (!RecordFinishedTool(command, state, future, tools, finishedCommands, succeeded)) {
+                    success = false
                 }
-                let tool = tools[command]
-                let commandString = tool.GetCommandString()
-                Errorln("${commandString}: command failed with exit code ${future.exitCode} (use -V to see invocation)")
-                finishedCommands.add(command)
-                success = false
-            } else if (state == ToolFutureState.SUCCESS) {
-                if (!ConcurrencyBudget.Get().IsEnabled()) {
-                    Semaphore.Get().Release()
+            }
+        } else {
+            for ((command, future) in checklist) {
+                let state = future.TryGetState()
+                if (!RecordFinishedTool(command, state, future, tools, finishedCommands, succeeded)) {
+                    success = false
                 }
-                finishedCommands.add(command)
-                succeeded.add(command)
             }
         }
         for (command in finishedCommands) {
@@ -38,7 +56,9 @@ private func CheckExecuteResult(checklist: TreeMap<Int64, ToolFuture>, tools: Ha
         if (returnIfAnyToolFinished && totalTasks != checklist.size) {
             return success
         }
-        sleep(200 * Duration.microsecond)
+        if (!checklist.isEmpty() && finishedCommands.isEmpty()) {
+            WaitForAnyToolFuture(checklist)
+        }
     }
     return success
 }
