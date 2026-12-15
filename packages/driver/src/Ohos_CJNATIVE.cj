@@ -104,7 +104,6 @@ public class Ohos_CJNATIVE <: Linux_CJNATIVE {
         }
         tool.AppendArg("-l:libcangjie-runtime.so")
         tool.AppendArg("-L" + FileUtil.JoinPath(driver.cangjieHome, "lib/" + driverOptions.GetCangjieLibTargetPathName()))
-        tool.AppendArg("-lboundscheck")
         tool.AppendArg("-lm")
         tool.AppendArg("-lc")
         tool.AppendArg("-lclang_rt.builtins")

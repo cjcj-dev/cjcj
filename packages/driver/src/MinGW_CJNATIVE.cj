@@ -160,7 +160,6 @@ public class MinGW_CJNATIVE <: Gnu {
         if (driverOptions.linkStatic) {
             tool.AppendArg("-l:libcangjie-runtime.a")
             tool.AppendArg("-l:libcangjie-thread.a")
-            tool.AppendArg("-l:libboundscheck-static.a")
             tool.AppendArg("-l:libc++.a")
             tool.AppendArg("-lclang_rt-builtins")
             tool.AppendArg("-lunwind")
@@ -170,7 +169,6 @@ public class MinGW_CJNATIVE <: Gnu {
         } else {
             tool.AppendArg("-l:libcangjie-runtime.dll")
             tool.AppendArg("-lclang_rt-builtins")
-            tool.AppendArg("-lboundscheck")
         }
         tool.AppendArg("-lm")
         tool.AppendArg("-lmsvcrt")

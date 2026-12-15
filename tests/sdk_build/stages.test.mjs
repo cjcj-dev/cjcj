@@ -603,8 +603,7 @@ for(const [platform,tuple,suffix,osName,arch] of [
     assert.equal(fs.readFileSync(out+'/third_party/flatbuffers/modules/current','utf8'),'std');
     for(const f of [lib+'/libcangjie-ast-support.a','schema/old','include/old','third_party/flatbuffers/bin/old','third_party/python/old'])
       assert.equal(fs.existsSync(out+'/'+f),false,f);
-    if(platform==='linux-x64')assert.equal(fs.readlinkSync(out+'/'+lib+'/'+bounds),'../../'+run+'/'+bounds,'relative boundscheck link');
-    else assert.equal(fs.existsSync(out+'/'+lib+'/'+bounds),false);
+    assert.equal(fs.existsSync(out+'/'+lib+'/'+bounds),false);
   });
 
   test('final std uses release build type and runtime-input layout: '+platform,linux,t=>{
@@ -897,8 +896,8 @@ test('Windows runtime load probes preserve a Path-only host environment',linux,t
   const dir=fixture(t),src=dir+'/src',out=dir+'/R',win='windows_x86_64_cjnative',bin=dir+'/tools';
   put(src+'/bounds/header');put(src+'/runtime/runtime/src/windows_x86_64_exports.def');
   for(const name of ['libcangjie-thread.a','libcangjie-aio.a'])put(out+'/lib/'+win+'/'+name);
-  for(const name of ['libboundscheck.dll','libcangjie-runtime.dll'])put(out+'/runtime/lib/'+win+'/'+name);
-  // Exercise the CLI and inspect both real child environments at the loader boundary.
+  for(const name of ['libcangjie-runtime.dll'])put(out+'/runtime/lib/'+win+'/'+name);
+  // Exercise the CLI and inspect the real child environment at the loader boundary.
   put(bin+'/python.exe','#!/bin/sh\nexit 0\n',0o755);put(bin+'/bash','#!/bin/sh\nexit 0\n',0o755);
   put(bin+'/clang++.exe','#!/bin/sh\n/bin/cp "$PROBE" "$3"\n',0o755);
   put(dir+'/probe','#!/usr/bin/python3\nimport json,os\nwith open(os.environ["PROBE_LOG"],"a") as f: print(json.dumps({k:v for k,v in os.environ.items() if k.upper()=="PATH"}),file=f)\n',0o755);
@@ -907,7 +906,7 @@ test('Windows runtime load probes preserve a Path-only host environment',linux,t
     PATH:undefined,Path:original,MSYS2_BASH:bin+'/bash',CJCJ_NATIVE_LLVM_BIN:bin,PROBE:dir+'/probe',PROBE_LOG:dir+'/probe.log'
   });
   const rows=fs.readFileSync(dir+'/probe.log','utf8').trim().split('\n').map(s=>JSON.parse(s));
-  assert.equal(rows.length,2);
+  assert.equal(rows.length,1);
   for(const row of rows){
     assert.deepEqual(Object.keys(row),['PATH'],'duplicate Windows Path key at load probe');
     assert.ok(row.PATH.endsWith(original),'load probe lost system PATH');
@@ -938,14 +937,13 @@ cp.spawnSync=(cmd,args,opts)=>{
   return {child,calls:fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse)};
 }
 
-test('Linux runtime checks the installed ELF after both load probes',linux,t=>{
+test('Linux runtime checks the installed ELF after runtime load probe',linux,t=>{
   const dir=fixture(t),src=dir+'/src',out=dir+'/runtime',lib=out+'/runtime/lib/'+tuple;
   const python=dir+'/bin/python3',runtime=lib+'/libcangjie-runtime.so';
   put(python,'#!/bin/sh\nexit 0\n',0o755);
-  put(src+'/bounds/header');
   put(out+'/lib/'+tuple+'/libcangjie-thread.a');
   put(out+'/lib/'+tuple+'/libcangjie-aio.a');
-  put(lib+'/libboundscheck.so');
+  fs.mkdirSync(lib,{recursive:true});
   const {child,calls}=darwinStage(dir,'build-runtime',['--platform','linux-x64','--sources',src,'--out',out],`
     if (cmd===${JSON.stringify(python)} && args.includes('install')) {
       fs.writeFileSync(${JSON.stringify(runtime)},Buffer.from(${JSON.stringify([...elfHeader()])}));
@@ -957,7 +955,7 @@ test('Linux runtime checks the installed ELF after both load probes',linux,t=>{
   assert.ok(child.stderr.includes(runtime+' requires GLIBC_2.38'),child.stderr);
   const scan=calls.findIndex(({cmd})=>cmd==='readelf');
   assert.deepEqual(calls.slice(0,scan).filter(({cmd})=>cmd===out+'.work/load').map(({args})=>args[1]),
-    ['CJ_MCC_HandleReturnSafepoint','memset_s']);
+    ['CJ_MCC_HandleReturnSafepoint']);
 });
 
 // Drive build-llvm.mjs to its first failing subprocess and return the recorded calls.
@@ -1288,11 +1286,9 @@ test('cjbind uses Intel Python and checks the installed executable',{skip:proces
   }
 });
 
-test('Intel runtime stages boundscheck and loads both thin libraries',{skip:process.platform==='win32'},t=>{
+test('Intel runtime loads thin runtime library without boundscheck',{skip:process.platform==='win32'},t=>{
   const dir=fixture(t),src=dir+'/sources',out=dir+'/runtime',tuple='darwin_x86_64_cjnative';
   const lib=out+'/runtime/lib/'+tuple;
-  put(src+'/bounds/header');
-  put(src+'/runtime/runtime/CMakebuild/runtime-staging/lib/x86_64_Release/libboundscheck.dylib','staged');
   put(lib+'/libcangjie-runtime.dylib');
   for(const name of ['libcangjie-thread.a','libcangjie-aio.a'])put(out+'/lib/'+tuple+'/'+name);
   const {child,calls}=darwinStage(dir,'build-runtime',['--platform','darwin-x64','--sources',src,'--out',out],`
@@ -1305,13 +1301,23 @@ test('Intel runtime stages boundscheck and loads both thin libraries',{skip:proc
   assert.deepEqual(invocations[0].args.slice(4,7),['build','--target','native']);
   assert.match(fs.readFileSync(out+'.work/runtime.cmake','utf8'),/^set\(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE\)$/m);
   for(const c of invocations){assert.equal(c.arch,'x86_64');assert.equal(c.processor,'x86_64');}
-  assert.equal(fs.readFileSync(lib+'/libboundscheck.dylib','utf8'),'staged');
+  assert.equal(fs.existsSync(lib+'/libboundscheck.dylib'),false);
   assert.deepEqual(calls.filter(c=>c.cmd==='lipo').map(c=>c.args),[
-    ['-archs',lib+'/libcangjie-runtime.dylib'],['-archs',lib+'/libboundscheck.dylib']]);
+    ['-archs',lib+'/libcangjie-runtime.dylib']]);
   const cc=calls.find(c=>c.cmd==='/usr/bin/clang++').args,i=cc.indexOf('-arch');
   assert.ok(i>=0);assert.equal(cc[i+1],'x86_64');
   assert.deepEqual(calls.filter(c=>c.cmd===out+'.work/load').map(c=>c.args),[
-    [lib+'/libcangjie-runtime.dylib','CJ_MCC_HandleReturnSafepoint'],[lib+'/libboundscheck.dylib','memset_s']]);
+    [lib+'/libcangjie-runtime.dylib','CJ_MCC_HandleReturnSafepoint']]);
+});
+
+test('driver toolchains omit boundscheck link arguments',()=>{
+  const driverDir=path.join(repo,'packages/driver/src');
+  const toolchains=['Android_CJNATIVE.cj','Darwin_CJNATIVE.cj','IOS_CJNATIVE.cj',
+    'Linux_CJNATIVE.cj','MinGW_CJNATIVE.cj','Ohos_CJNATIVE.cj','Wasm_CJNATIVE.cj'];
+  for(const file of toolchains){
+    const text=fs.readFileSync(path.join(driverDir,file),'utf8');
+    assert.equal(/boundscheck/i.test(text),false,file+' still references boundscheck');
+  }
 });
 
 // Expectations from the pinned compiler toolchains and runtime/stdlib/build.py.

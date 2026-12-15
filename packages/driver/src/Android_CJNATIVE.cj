@@ -168,7 +168,6 @@ public class Android_CJNATIVE <: Linux_CJNATIVE {
         }
         tool.AppendArg("-lclang_rt.builtins-" + driverOptions.target.ArchToString() + "-android")
         tool.AppendArg("-l:libcangjie-runtime.so")
-        tool.AppendArg("-lboundscheck")
         tool.AppendArg("-lm")
         tool.AppendArg("-lc")
         tool.AppendArg("-lclang_rt.builtins-" + driverOptions.target.ArchToString() + "-android")

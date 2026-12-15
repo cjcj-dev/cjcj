@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   compilerInvocation,
-  copySource,
   copyTree,
   ensureDir,
   loadPins,
@@ -27,7 +26,6 @@ const out = path.resolve(options.out);
 const build = cwd + '/CMakebuild';
 const work = out + '.work';
 ensureDir(work);
-copySource(sources + '/bounds', cwd + '/third_party/third_party_bounds_checking_function');
 const version = loadPins().runtimeVersion;
 const env = {
   ...nativeBuildEnvironment(platform),
@@ -181,11 +179,8 @@ function buildNativeRuntime() {
   buildPy(args);
   buildPy(['install', '--prefix', out]);
   const lib = out + '/runtime/lib/' + tuple;
-  const staging = build + '/runtime-staging/' + (windows ? 'bin' : 'lib') + '/' + arch + '_Release';
-  if (!fs.existsSync(lib + '/libboundscheck' + suffix))
-    copyTree(staging + '/libboundscheck' + suffix, lib + '/libboundscheck' + suffix);
   if (ios)
-    for (const name of ['libboundscheck', 'libcangjie-runtime']) {
+    for (const name of ['libcangjie-runtime']) {
       const file = lib + '/' + name + suffix;
       const info = runCapture('otool', ['-l', file]);
       if (
@@ -209,8 +204,7 @@ function buildNativeRuntime() {
       }
     }
     if (intelMac)
-      for (const name of ['libcangjie-runtime', 'libboundscheck'])
-        checkDarwinX64(lib + '/' + name + suffix, { thin: true });
+      checkDarwinX64(lib + '/libcangjie-runtime' + suffix, { thin: true });
     const probe = work + '/load' + platform.exe;
     fs.writeFileSync(
       work + '/load.cpp',
@@ -242,10 +236,7 @@ function buildNativeRuntime() {
       run(...compilerInvocation(cxx, [...probeCompileFlags, '-c', source, '-o', input], launcher));
     }
     run(cxx, [input, '-o', probe, ...probeCompileFlags, ...probeLinkFlags]);
-    for (const [name, sym] of [
-      ['libcangjie-runtime', 'CJ_MCC_HandleReturnSafepoint'],
-      ['libboundscheck', 'memset_s'],
-    ])
+    for (const [name, sym] of [['libcangjie-runtime', 'CJ_MCC_HandleReturnSafepoint']])
       run(probe, [lib + '/' + name + suffix, sym], {
         env: {
           ...env,
@@ -287,7 +278,6 @@ function stageLanguageInputs() {
     'include',
     'build/resolve_runtime_headers.py',
     'build/resolve_runtime_headers.mjs',
-    'third_party/third_party_bounds_checking_function/include',
     'CMakebuild/compile_commands.json',
     'CMakebuild/gc-unit.status',
   ])

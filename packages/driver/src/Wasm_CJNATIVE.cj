@@ -133,8 +133,6 @@ public class Wasm_CJNATIVE <: Gnu {
             }
             return false
         }
-        let bounds = FileUtil.JoinPath(cangjieLibPath, "libboundscheck.a")
-        if (FileUtil.FileExist(bounds)) { AddLinkOrderedSetValue(stdArchives, bounds) }
         AppendSortedLinkOrderedSet(tool, stdArchives)
         // W4 installs the CJW_THREADS build under the same archive name in its threaded SDK.
         tool.AppendArg(runtimeLib)

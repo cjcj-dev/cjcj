@@ -823,12 +823,6 @@ function installStd(install, out, tuple) {
       );
     },
   });
-  if (['linux_x86_64_cjnative', 'linux_aarch64_cjnative'].includes(tuple)) {
-    const link = path.join(out, lib, 'libboundscheck.so');
-    fs.accessSync(path.join(out, rt, 'libboundscheck.so'));
-    rmrf(link);
-    fs.symlinkSync('../../' + rt + '/libboundscheck.so', link);
-  }
 }
 async function buildStd(options) {
   const platform = sdkPlatform(options.platform);
@@ -1130,10 +1124,7 @@ async function buildStdPass(options, crossSdk) {
       : undefined;
   const py = await resolveHostPython(parent);
   ensureDir(work);
-  for (const [from, to] of [
-    ['bounds', 'boundscheck-v1.1.16'],
-    ['pcre2', 'pcre2'],
-  ])
+  for (const [from, to] of [['pcre2', 'pcre2']])
     copySource(src + '/' + from, stdlib + '/third_party/' + to);
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
   const runtimeFirst = ['runtime/lib/' + tuple, 'lib/' + tuple];

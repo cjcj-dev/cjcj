@@ -168,11 +168,9 @@ public open class Darwin_CJNATIVE <: MachO {
         if (driverOptions.linkStatic) {
             tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libcangjie-runtime.a"))
             tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libcangjie-thread.a"))
-            tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libboundscheck-static.a"))
             tool.AppendArg("-lc++")
         } else {
             tool.AppendArg("-lcangjie-runtime")
-            tool.AppendArg("-lboundscheck")
         }
         tool.AppendArg("-lSystem")
         tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libclang_rt.osx.a"))

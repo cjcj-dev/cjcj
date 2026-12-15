@@ -126,11 +126,9 @@ public open class Linux_CJNATIVE <: Gnu {
                     driverOptions.GetCangjieLibTargetPathName()), driverOptions.SanitizerTypeToShortString())
                 tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libcangjie-runtime.a"))
                 tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libcangjie-thread.a"))
-                tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "libboundscheck-static.a"))
             } else {
                 tool.AppendArg("-l:libcangjie-runtime.a")
                 tool.AppendArg("-l:libcangjie-thread.a")
-                tool.AppendArg("-l:libboundscheck-static.a")
             }
             tool.AppendArg("-lstdc++")
             tool.AppendArg("-lpthread")
@@ -139,7 +137,6 @@ public open class Linux_CJNATIVE <: Gnu {
             tool.AppendArg("-lc")
         } else {
             tool.AppendArg("-l:libcangjie-runtime.so")
-            tool.AppendArg("-lboundscheck")
             tool.AppendArg("-lm")
             tool.AppendArg("-lc")
         }
