@@ -1547,11 +1547,10 @@ test('WASI builds std.core without compiler sources or an include argument',linu
   const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/rt',out=dir+'/out',tuple='wasm32_wasi_cjnative';
   const core=src+'/runtime/stdlib/libs/std/core',bin=sdk+'/third_party/llvm/bin';
   put(core+'/core.cj','package std.core');put(core+'/native/typetemplate.c');
-  put(core+'/native/CMakeLists.txt','--redefine-sym ${SYM_PREFIX}Old=${SYM_PREFIX}New');
   put(src+'/bounds/include/b.h');put(src+'/bounds/src/b.c');put(src+'/pcre2/p.h');
   put(dir+'/sysroot/marker');put(rt+'/runtime/lib/'+tuple+'/libcangjie-runtime.a','runtime');
   put(sdk+'/bin/cjc','#!/bin/sh\n[ "$cjHeapSize/$CANGJIE_BUILD_JOBS" = 4096MB/3 ] || exit 43\nfor a do case "$a" in --output=*) f=${a#*=}; echo core > "$f"; echo mod > "$f.cjo"; exit 0;; esac; done; exit 1\n',0o755);
-  put(bin+'/clang','#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; echo @Old > "$2"\n',0o755);
+  put(bin+'/clang','#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; echo obj > "$2"\n',0o755);
   put(bin+'/llvm-ar','#!/bin/sh\ntest -s "$2"\n',0o755);
   put(dir+'/cache wrapper',`#!/bin/sh
 printf '%s\\n' "$*" >> "${dir}/launch.log"
@@ -1561,8 +1560,10 @@ exec "$@"
     ...noHeap,CJCJ_WASI_SYSROOT:dir+'/sysroot',CMAKE_C_COMPILER_LAUNCHER:dir+'/cache wrapper',
   },hardware(dir,16,4));
   const commands=fs.readFileSync(dir+'/launch.log','utf8').trim().split('\n');
-  assert.equal(commands.length,3);
+  assert.equal(commands.length,2);
   assert.ok(commands.every(command=>command.includes('/third_party/llvm/bin/clang --target=wasm32-wasi ')));
+  assert.ok(commands.every(command=>!command.includes('-emit-llvm') && !command.includes('typetemplate.ll')));
+  assert.ok(commands[0].includes('-c ') && commands[0].includes('typetemplate.c') && commands[0].includes('-o typetemplate.o'));
   assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.core.cjo','utf8'),'mod\n');
   assert.match(fs.readFileSync(out+'/lib/'+tuple+'/wasm-toolchain.id','utf8'),/^cjw2-[0-9a-f]{32}\n$/);
 });

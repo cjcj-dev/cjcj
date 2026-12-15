@@ -74,17 +74,8 @@ export function wasmStdInputs({ stdlibSource, boundscheckSource, clang, llvmAr }
   ) {
     throw new Error('expected std.core native sources and boundscheck src/*.c and include/');
   }
-  // Native CMake renames the type info/template exports on the object. Wasm objcopy cannot
-  // rename these symbols, so use the same recipe on Clang's IR before it becomes an object.
-  const cmake = fs.readFileSync(path.join(native, 'CMakeLists.txt'), 'utf8');
-  const renames = new Map(
-    Array.from(
-      cmake.matchAll(/--redefine-sym\s+\$\{SYM_PREFIX\}(\w+)=\$\{SYM_PREFIX\}([\w.]+)/g),
-      ([, from, to]) => [from, to],
-    ),
-  );
-  if (!renames.size)
-    throw new Error(`missing typetemplate symbol renames in ${native}/CMakeLists.txt`);
+  // typetemplate.c emits `<name>.ti` / `<name>.tt` directly via C `__asm__` symbol labels
+  // (and `-DCJ_WASM_TYPE_SYMBOLS` stays compatible with older stdlib checkouts).
   return {
     stdlibSource: path.resolve(stdlibSource),
     core,
@@ -94,7 +85,6 @@ export function wasmStdInputs({ stdlibSource, boundscheckSource, clang, llvmAr }
     llvmAr,
     nativeSources,
     boundsSources,
-    renames,
   };
 }
 
@@ -110,7 +100,7 @@ export function buildWasmStdCore(
   inputs,
   { cjcArgs = [], env = wasmCompilerEnv(sdk) } = {},
 ) {
-  const { core, native, bounds, clang, llvmAr, nativeSources, boundsSources, renames } = inputs;
+  const { core, native, bounds, clang, llvmAr, nativeSources, boundsSources } = inputs;
   fs.mkdirSync(work);
   function run(cmd, args) {
     const { status, signal, error } = spawnSync(cmd, args, {
@@ -150,33 +140,16 @@ export function buildWasmStdCore(
     throw new Error('cjc did not produce both std.core outputs');
 
   const wasi = [target, `--sysroot=${path.join(sdk, SYSROOT_DIR)}`, '-O2'];
-  const irFile = path.join(work, 'typetemplate.ll');
   compile([
     ...wasi,
+    '-DCJ_WASM_TYPE_SYMBOLS',
     `-I${path.join(sdk, 'include')}`,
     `-I${native}`,
-    '-S',
-    '-emit-llvm',
+    '-c',
     path.join(native, 'typetemplate.c'),
     '-o',
-    irFile,
+    'typetemplate.o',
   ]);
-  const ir = fs.readFileSync(irFile, 'utf8');
-  const seen = new Set();
-  fs.writeFileSync(
-    irFile,
-    ir.replace(/@([\w.$-]+)/g, (symbol, name) => {
-      if (!renames.has(name)) return symbol;
-      seen.add(name);
-      return `@"${renames.get(name)}"`;
-    }),
-  );
-  const missing = [...renames.keys()].filter((name) => !seen.has(name));
-  if (missing.length)
-    throw new Error(
-      `typetemplate IR lacks symbols from native rename recipe: ${missing.join(', ')}`,
-    );
-  compile([target, '-O2', '-c', irFile, '-o', 'typetemplate.o']);
   const objects = ['typetemplate.o'];
   const boundsInclude = `-I${path.join(bounds, 'include')}`;
   for (const name of nativeSources.filter((name) => name !== 'typetemplate.c')) {
