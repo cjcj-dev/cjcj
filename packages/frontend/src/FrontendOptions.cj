@@ -99,7 +99,8 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & FinalizedModuleStre
         let prefix = if (index.isEmpty()) { "" } else { index + "-" }
         let stem = FrontendOutputStem(packageName)
         let info = TempFileManager.Instance().CreateNewFileInfo(
-            TempFileInfo(fileName: prefix + stem, isFrontendOutput: true), kind)
+            TempFileInfo(fileName: prefix + stem, isFrontendOutput: true,
+                isPartitionOutput: !index.isEmpty()), kind)
         frontendOutputFiles.add(info)
         let path = info.filePath
         if (FileUtil.FileExist(path) && !FileUtil.Remove(path)) {

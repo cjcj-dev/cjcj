@@ -538,6 +538,9 @@ private func NeedsCrossPackageDeduplication(name: String, pkgCtx: CGPkgContext):
         return false
     }
     if (name.endsWith(".ti") || name.endsWith(".tt")) {
+        // Static generic-instantiation `.ti` globals are emitted as `Private` via `EmitStaticGenericTIs`
+        // without package-prefixed names; any non-current-package `.ti`/`.tt` promoted across partitions
+        // must be WeakODR so independent packages instantiating the same foreign generic type deduplicate.
         return !name.startsWith(currentPkg + ":")
     }
     return false

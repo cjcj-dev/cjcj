@@ -12,9 +12,10 @@ import std.process.execute
 import std.unittest.*
 import std.unittest.testmacro.*
 
-private func PartialLinkModule(dir: String, name: String): PartialLinkTempFileInfo {
+private func PartialLinkModule(dir: String, name: String, isPartition!: Bool = false): PartialLinkTempFileInfo {
     let path = FileUtil.JoinPath(dir, name + ".o")
-    return PartialLinkTempFileInfo(fileName: name, filePath: path, rawPath: path, isFrontendOutput: true)
+    return PartialLinkTempFileInfo(fileName: name, filePath: path, rawPath: path, isFrontendOutput: true,
+        isPartitionOutput: isPartition)
 }
 
 private func PartialLinkArgs(tool: Tool): Array<String> {
@@ -39,7 +40,7 @@ private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<St
 
 private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<String>, toolDirs: Array<String>,
     check: (ToolBatch, ToolBatch, String) -> Unit, incremental!: Bool = false,
-    mode!: OutputMode = OutputMode.OBJ): Unit {
+    mode!: OutputMode = OutputMode.OBJ, partitionMode!: Int64 = -1): Unit {
     let root = FSDirectory.createTemp(".").toString()
     let options = DriverOptions()
     options.output = root
@@ -59,7 +60,12 @@ private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<St
         let tempDir = manager.GetTempFolder()
         let modules = ArrayList<PartialLinkTempFileInfo>()
         for (name in moduleNames) {
-            modules.add(PartialLinkModule(tempDir, name))
+            let isPartition = if (partitionMode < 0) {
+                name != StripPartitionPrefix(name)
+            } else {
+                partitionMode != 0
+            }
+            modules.add(PartialLinkModule(tempDir, name, isPartition: isPartition))
         }
         let commands = ArrayList<ToolBatch>()
         try (diag = DiagnosticEngine()) {
@@ -70,7 +76,7 @@ private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<St
             chain.arPath = "/usr/bin/ar"
             chain.llvmArPath = "llvm-ar"
             @Assert(chain.ProcessGeneration(modules), true)
-            if (mode == OutputMode.OBJ) {
+            if (mode == OutputMode.OBJ && modules.size > 1) {
                 @Assert(commands.size, 2)
                 check(commands[0], commands[1], tempDir)
             } else {
@@ -170,6 +176,40 @@ class PartialLinkOutputTest {
     }
 
     @TestCase
+    func DigitPrefixedSourceNameIsPreservedForSingleModuleAndStrippedOnceForMultiPartitionObj(): Unit {
+        // Single-module `0-app.cj` (isPartitionOutput=false) must NOT have `0-` stripped.
+        BuildPartialLinkGraph([], ["0-app"], [], { roots, archive, tempDir =>
+            @Expect(roots.isEmpty(), true)
+            @Assert(archive.size, 1)
+            let arArgs = PartialLinkArgs(archive[0])
+            @Expect(arArgs[1].endsWith("/lib0-app.a"), true)
+            @Expect(PartialLinkHasArg(arArgs, FileUtil.JoinPath(tempDir, "0-app.o")), true)
+        }, mode: OutputMode.STATIC_LIB, partitionMode: 0)
+        BuildPartialLinkGraph([], ["0-app"], [], { roots, objCopy, tempDir =>
+            @Expect(roots.isEmpty(), true)
+            @Assert(objCopy.size, 1)
+            @Expect(objCopy[0].name, "CacheCopy")
+            let copyArgs = PartialLinkArgs(objCopy[0])
+            @Expect(copyArgs[0], FileUtil.JoinPath(tempDir, "0-app.o"))
+            @Expect(copyArgs[1].endsWith("/0-app.o"), true)
+        }, mode: OutputMode.OBJ, partitionMode: 0)
+        // Multi-partition OutputMode.OBJ for `0-app.cj` (`0-0-app`, `1-0-app` with isPartitionOutput=true)
+        // must strip ONLY the partition prefix -> `0-app.o` (NOT `app.o`).
+        BuildPartialLinkGraph([], ["0-0-app", "1-0-app"], [], { roots, objCopy, tempDir =>
+            @Assert(roots.size, 1)
+            let merged = FileUtil.JoinPath(tempDir, "0-app.o")
+            @Expect(PartialLinkArgs(roots[0]), ["-o", merged, "-r",
+                FileUtil.JoinPath(tempDir, "0-0-app.o"), FileUtil.JoinPath(tempDir, "1-0-app.o")])
+            @Assert(objCopy.size, 1)
+            @Expect(objCopy[0].name, "CacheCopy")
+            let copyArgs = PartialLinkArgs(objCopy[0])
+            @Expect(copyArgs[0], merged)
+            @Expect(copyArgs[1].endsWith("/0-app.o"), true)
+            @Expect(copyArgs[1].endsWith("/app.o"), false)
+        }, mode: OutputMode.OBJ, partitionMode: 1)
+    }
+
+    @TestCase
     func MinGWSharedLibSkipsPartialLinkAndExcludesInternalSymbols(): Unit {
         let root = FSDirectory.createTemp(".").toString()
         let options = DriverOptions()
@@ -187,8 +227,8 @@ class PartialLinkOutputTest {
             @Assert(manager.Init(options, false), true)
             let tempDir = manager.GetTempFolder()
             let modules = ArrayList<PartialLinkTempFileInfo>([
-                PartialLinkModule(tempDir, "0-pkg"),
-                PartialLinkModule(tempDir, "1-pkg")
+                PartialLinkModule(tempDir, "0-pkg", isPartition: true),
+                PartialLinkModule(tempDir, "1-pkg", isPartition: true)
             ])
             let commands = ArrayList<ToolBatch>()
             try (diag = DiagnosticEngine()) {

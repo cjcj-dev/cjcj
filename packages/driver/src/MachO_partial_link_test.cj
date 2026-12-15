@@ -12,10 +12,11 @@ import std.process.execute
 import std.unittest.*
 import std.unittest.testmacro.*
 
-private func MachOModule(dir: String, name: String, foreignInput!: Bool = false): MachOPartialTempFileInfo {
+private func MachOModule(dir: String, name: String, foreignInput!: Bool = false,
+    isPartition!: Bool = false): MachOPartialTempFileInfo {
     let path = FileUtil.JoinPath(dir, name + ".o")
     return MachOPartialTempFileInfo(fileName: name, filePath: path, rawPath: path,
-        isFrontendOutput: !foreignInput, isForeignInput: foreignInput)
+        isFrontendOutput: !foreignInput, isForeignInput: foreignInput, isPartitionOutput: isPartition)
 }
 
 private func MachOHasArg(args: Array<String>, value: String): Bool {
@@ -40,7 +41,8 @@ private func BuildMachOPartialLinkGraph(
     partialLd!: String = "/usr/bin/ld",
     perPkgSymbols!: Array<(String, Array<String>)> = [],
     foreignNames!: Array<String> = [],
-    expectSuccess!: Bool = true
+    expectSuccess!: Bool = true,
+    partitionMode!: Int64 = -1
 ): Unit {
     let root = FSDirectory.createTemp(".").toString()
     let options = DriverOptions()
@@ -76,7 +78,12 @@ private func BuildMachOPartialLinkGraph(
         let tempDir = manager.GetTempFolder()
         let modules = ArrayList<MachOPartialTempFileInfo>()
         for (name in moduleNames) {
-            modules.add(MachOModule(tempDir, name))
+            let isPartition = if (partitionMode < 0) {
+                name != StripPartitionPrefix(name)
+            } else {
+                partitionMode != 0
+            }
+            modules.add(MachOModule(tempDir, name, isPartition: isPartition))
         }
         for (name in foreignNames) {
             let foreignObj = MachOModule(tempDir, name, foreignInput: true)
@@ -309,6 +316,42 @@ class MachOPartialLinkTest {
                 expectSuccess: false
             )
         }
+    }
+
+    @TestCase
+    func DigitPrefixedSourceNameIsPreservedForSingleModuleAndStrippedOnceForMultiPartitionObj(): Unit {
+        // Single-module `0-app.cj` (isPartitionOutput=false) keeps `0-app` for STATIC_LIB and OBJ.
+        BuildMachOPartialLinkGraph(
+            [],
+            ["0-app"],
+            { commands, tempDir =>
+                @Assert(commands.size, 1)
+                let arArgs = commands[0][0].GetArgs()
+                @Expect(arArgs[1].endsWith("/lib0-app.a"), true)
+                @Expect(MachOHasArg(arArgs, FileUtil.JoinPath(tempDir, "0-app.o")), true)
+            },
+            mode: OutputMode.STATIC_LIB,
+            partialLd: "",
+            partitionMode: 0
+        )
+        // Multi-partition OutputMode.OBJ for `0-app.cj` (`0-0-app`, `1-0-app` with isPartitionOutput=true)
+        // strips ONLY the partition prefix -> `0-app.o` (NOT `app.o`).
+        BuildMachOPartialLinkGraph(
+            [],
+            ["0-0-app", "1-0-app"],
+            { commands, tempDir =>
+                @Assert(commands.size, 2)
+                let merged = FileUtil.JoinPath(tempDir, "0-app.o")
+                @Expect(commands[0][0].GetArgs(), ["-r", "-arch", "arm64", "-o", merged,
+                    FileUtil.JoinPath(tempDir, "0-0-app.o"), FileUtil.JoinPath(tempDir, "1-0-app.o")])
+                let copyArgs = commands[1][0].GetArgs()
+                @Expect(copyArgs[0], merged)
+                @Expect(copyArgs[1].endsWith("/0-app.o"), true)
+                @Expect(copyArgs[1].endsWith("/app.o"), false)
+            },
+            mode: OutputMode.OBJ,
+            partitionMode: 1
+        )
     }
 }
 

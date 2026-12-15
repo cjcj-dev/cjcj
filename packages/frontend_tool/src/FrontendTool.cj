@@ -422,7 +422,8 @@ private func CopyOptionTempFileList(
             filePath: value.filePath,
             rawPath: value.rawPath,
             isFrontendOutput: value.isFrontendOutput,
-            isForeignInput: value.isForeignInput))
+            isForeignInput: value.isForeignInput,
+            isPartitionOutput: value.isPartitionOutput))
     }
 }
 

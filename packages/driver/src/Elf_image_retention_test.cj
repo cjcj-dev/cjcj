@@ -31,7 +31,7 @@ private func CheckElfImageRetention(mode: OutputMode, multipleModules: Bool): Un
                 for (name in if (multipleModules) { ["0-image", "1-image"] } else { ["image"] }) {
                     let path = FileUtil.JoinPath(manager.GetTempFolder(), name + ".o")
                     modules.add(ImageRetentionTempFileInfo(fileName: name, filePath: path,
-                        rawPath: path, isFrontendOutput: true))
+                        rawPath: path, isFrontendOutput: true, isPartitionOutput: multipleModules))
                 }
                 try (diag = DiagnosticEngine()) {
                     let driver = Driver(["cjc"], diag)

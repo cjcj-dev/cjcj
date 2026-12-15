@@ -340,9 +340,13 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
     }
 
     private func LoadCachedCodegenResult(): Unit {
-        for (fileName in core.cachedInfo.bitcodeFilesName) {
+        let files = core.cachedInfo.bitcodeFilesName
+        let isPartitionSet = invocation.globalOptions.outputMode != OutputMode.OBJ && files.size > 1
+        for (idx in 0..files.size) {
+            let fileName = files[idx]
             let cachePath = invocation.globalOptions.GenerateCachedPathNameForCodeGen(fileName, ".bc")
-            let bcFileInfo = TempFileInfo(fileName: fileName, filePath: cachePath, isFrontendOutput: true)
+            let bcFileInfo = TempFileInfo(fileName: fileName, filePath: cachePath, isFrontendOutput: true,
+                isPartitionOutput: isPartitionSet && fileName.startsWith("${idx}-"))
             invocation.globalOptions.frontendOutputFiles.add(bcFileInfo)
         }
     }

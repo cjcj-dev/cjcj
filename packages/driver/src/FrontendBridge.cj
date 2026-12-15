@@ -235,7 +235,8 @@ private func ApplyFrontendOutputs(opts: DriverOptions, frontendOpts: FrontendToo
             filePath: output.filePath,
             rawPath: output.rawPath,
             isFrontendOutput: output.isFrontendOutput,
-            isForeignInput: output.isForeignInput))
+            isForeignInput: output.isForeignInput,
+            isPartitionOutput: output.isPartitionOutput))
     }
     opts.cjoOutputFiles.clear()
     for (output in frontendOpts.cjoOutputFiles) {
@@ -244,7 +245,8 @@ private func ApplyFrontendOutputs(opts: DriverOptions, frontendOpts: FrontendToo
             filePath: output.filePath,
             rawPath: output.rawPath,
             isFrontendOutput: output.isFrontendOutput,
-            isForeignInput: output.isForeignInput))
+            isForeignInput: output.isForeignInput,
+            isPartitionOutput: output.isPartitionOutput))
     }
     opts.inputCjoFile = frontendOpts.inputCjoFile
     opts.compilationCachedPath = frontendOpts.compilationCachedPath

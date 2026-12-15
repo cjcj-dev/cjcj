@@ -4,7 +4,7 @@ import std.collection.*
 import std.sort.*
 import cjcj::utils.InternalError
 
-private func StripPartitionPrefix(fileName: String): String {
+func StripPartitionPrefix(fileName: String): String {
     if (let Some(pos) <- fileName.indexOf("-")) {
         if (pos > 0 && pos + 1 < fileName.size) {
             var allDigits = true
@@ -460,7 +460,7 @@ public open class ToolChain {
         let base = if (objFiles.isEmpty()) {
             TempFileInfo(fileName: driverOptions.moduleName)
         } else {
-            let name = if (objFiles[0].isFrontendOutput && !objFiles[0].isForeignInput) {
+            let name = if (objFiles[0].isFrontendOutput && !objFiles[0].isForeignInput && objFiles[0].isPartitionOutput) {
                 StripPartitionPrefix(objFiles[0].fileName)
             } else {
                 objFiles[0].fileName

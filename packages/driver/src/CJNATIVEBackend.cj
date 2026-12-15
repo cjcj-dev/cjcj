@@ -317,7 +317,8 @@ public class CJNATIVEBackend <: Backend {
         let tempBitCodeFiles = ArrayList<TempFileInfo>()
         for (file in bitCodeFiles) {
             tempBitCodeFiles.add(TempFileInfo(fileName: file.fileName, filePath: file.filePath, rawPath: file.rawPath,
-                isFrontendOutput: file.isFrontendOutput, isForeignInput: file.isForeignInput))
+                isFrontendOutput: file.isFrontendOutput, isForeignInput: file.isForeignInput,
+                isPartitionOutput: file.isPartitionOutput))
         }
         if (driverOptions.IsLTOEnabled()) {
             let inputs = ArrayList<TempFileInfo>()

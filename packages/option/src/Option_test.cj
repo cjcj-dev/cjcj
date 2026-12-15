@@ -67,7 +67,7 @@ class OptionTest {
         original.outputDir.value = "stored without a presence flag"
         original.printBCHIR[2] = true
         original.inputLibraryOrder.add(OrderedInput("lib", 3u64))
-        original.frontendOutputFiles.add(TempFileInfo(fileName: "unit", isFrontendOutput: true))
+        original.frontendOutputFiles.add(TempFileInfo(fileName: "unit", isFrontendOutput: true, isPartitionOutput: true))
         original.symbolsNeedLocalizedPerPkg.add("pkg", ArrayList<String>(["symbol"]))
         original.sancovOption.traceCmp = true
 
@@ -80,6 +80,7 @@ class OptionTest {
         @Expect(copy.printBCHIR[2])
         @Expect(copy.inputLibraryOrder[0].index, 3u64)
         @Expect(copy.frontendOutputFiles[0].isFrontendOutput)
+        @Expect(copy.frontendOutputFiles[0].isPartitionOutput)
         @Expect(copy.sancovOption.traceCmp)
 
         copy.importPaths[0] = "changed"

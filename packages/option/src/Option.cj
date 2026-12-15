@@ -155,18 +155,21 @@ public struct TempFileInfo {
     public var rawPath: String
     public var isFrontendOutput: Bool
     public var isForeignInput: Bool
+    public var isPartitionOutput: Bool
     public init(
         fileName!: String = "",
         filePath!: String = "",
         rawPath!: String = "",
         isFrontendOutput!: Bool = false,
-        isForeignInput!: Bool = false
+        isForeignInput!: Bool = false,
+        isPartitionOutput!: Bool = false
     ) {
         this.fileName = fileName
         this.filePath = filePath
         this.rawPath = rawPath
         this.isFrontendOutput = isFrontendOutput
         this.isForeignInput = isForeignInput
+        this.isPartitionOutput = isPartitionOutput
     }
 }
 

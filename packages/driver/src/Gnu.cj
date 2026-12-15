@@ -124,7 +124,7 @@ public open class Gnu <: ToolChain {
                 continue
             }
             let fileName = FileUtil.GetFileNameWithoutExtension(objFile.filePath)
-            let pkgName = if (let Some(pos) <- fileName.indexOf("-")) { fileName[pos + 1..] } else { fileName }
+            let pkgName = if (objFile.isPartitionOutput) { StripPartitionPrefix(fileName) } else { fileName }
             var groupIndex: Int64 = -1
             var idx: Int64 = 0
             while (idx < packageNames.size) {

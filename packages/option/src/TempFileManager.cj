@@ -148,6 +148,7 @@ public class TempFileManager {
         created.rawPath = info.rawPath
         created.isFrontendOutput = info.isFrontendOutput
         created.isForeignInput = info.isForeignInput
+        created.isPartitionOutput = info.isPartitionOutput
         return created
     }
 
