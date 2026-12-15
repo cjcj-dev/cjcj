@@ -1104,7 +1104,9 @@ test('seed downloads use the selected run and the repository token', () => {
   for (const [file, job, name, run] of [
     ['prepare', 'ci-sdk', 'ci-sdk-${{ env.PLATFORM }}', 'env.SEED_RUN_ID'],
     ['prepare', 'ci-sdk-arm64', 'ci-sdk-${{ env.PLATFORM }}', 'env.SEED_RUN_ID'],
-    ['release', 'host-sdk-core', '${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}',
+    ['release', 'host-sdk-core-non-darwin', '${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}',
+      'needs.plan.outputs.core_input_run_id || github.run_id'],
+    ['release', 'host-sdk-core-darwin', '${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}',
       'needs.plan.outputs.core_input_run_id || github.run_id'],
   ]) {
     const doc = workflow(file);
@@ -1152,8 +1154,8 @@ test('Windows-only seed builds stage verified Linux tools before final std and s
   assert.deepEqual(plan.required_artifacts['100'], ['native-base-linux-x64', 'native-base-windows-x64']);
   assert.deepEqual(computeReleasePlan(inputs).prepare_artifacts, plan.required_artifacts['100']);
   assert.deepEqual(plan.core_matrix.include.map(row => row.seed_platform), ['linux-x64']);
-  const core = workflow('release').jobs['host-sdk-core'];
-  assert.deepEqual(core.needs, ['plan', 'stage2']);
+  const core = workflow('release').jobs['host-sdk-core-non-darwin'];
+  assert.deepEqual(core.needs, ['plan', 'stage2-linux']);
   const download = core.steps.find(step => step.with?.name === 'native-base-linux-x64');
   assert.equal(download.if, "needs.plan.outputs.bootstrap_mode == 'seed' && matrix.platform == 'windows-x64'");
   assert.equal(download.with['run-id'], '${{ needs.plan.outputs.prepare_run_id }}');
@@ -1187,7 +1189,7 @@ test('Intel-only seed builds get current ARM64 core for final std, stage 3 and s
   }
   const jobs = workflow('release').jobs;
   const intel = jobs['host-sdk-darwin-x64'];
-  assert.equal(intel.if, jobs['cross-std'].if.replace('run_cross', 'run_darwin_x64'));
+  assert.equal(intel.if, jobs['cross-std-darwin'].if.replace('run_cross_darwin', 'run_darwin_x64'));
   const unpack = intel.steps.find(step => step.run?.includes('unpack-sdk'));
   assert.equal(unpack.if, undefined);
   assert.ok(unpack.run.includes('--verify required --match-base ../base'));
@@ -1271,13 +1273,17 @@ test('Release guards every native base and SDK handoff', () => {
   const release = workflow('release');
   const verifiedBase = /node build\/ci\.mjs unpack-base --dir \.\.\/base --verify --github-output "\$GITHUB_OUTPUT"/;
   const expectations = {
-    stage2: [verifiedBase],
+    'stage2-linux': [verifiedBase],
+    'stage2-darwin': [verifiedBase],
     // mode=fast seeds host-sdk.tar from a prior Release whose refs are legitimately stale: --fast-seed
     // skips only that archive's ref checks; stage2/host-sdk-core inputs stay --verify required.
-    'host-sdk-core': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"$/m],
-    'host-sdk-extras': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
+    'host-sdk-core-non-darwin': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"$/m],
+    'host-sdk-core-darwin': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"$/m],
+    'host-sdk-extras-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
+    'host-sdk-extras-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
     'host-sdk-darwin-x64': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --match-base \.\.\/base --fast-seed "\$INCREMENTAL"$/m],
-    'cross-std': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
+    'cross-std-linux': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
+    'cross-std-darwin': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
   };
   for (const [jobName, patterns] of Object.entries(expectations)) {
     const baseStep = release.jobs[jobName].steps.find(s => s.id === 'base');
@@ -1293,15 +1299,15 @@ test('Release guards every native base and SDK handoff', () => {
       const run = step.run ?? '';
       if (/ci\.mjs unpack-base/.test(run)) assert.match(run, /unpack-base[^\n]*--verify\b/, jobName);
       assert.doesNotMatch(run, /--verify none|setup\.mjs unpack --archive (?:native-base|stage2|host-sdk)/, jobName);
-      // Only the two jobs that consume the mode=fast seed may relax SDK ref checks, and only via INCREMENTAL.
+      // Only the jobs that consume the mode=fast seed may relax SDK ref checks, and only via INCREMENTAL.
       if (/--fast-seed/.test(run)) {
-        assert.ok(['host-sdk-core', 'host-sdk-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
+        assert.ok(['host-sdk-core-non-darwin', 'host-sdk-core-darwin', 'host-sdk-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
         assert.match(run, /--fast-seed "\$INCREMENTAL"/, jobName);
         assert.equal(job.env?.INCREMENTAL, '${{ needs.plan.outputs.incremental }}', jobName);
       }
     }
   }
-  for (const jobName of ['host-sdk-extras', 'cross-std', 'package']) {
+  for (const jobName of ['host-sdk-extras-non-darwin', 'host-sdk-extras-darwin', 'cross-std-linux', 'cross-std-darwin', 'package']) {
     assert.doesNotMatch(JSON.stringify(release.jobs[jobName]), /fast-seed/, jobName);
   }
   // darwin-x64 ships its native-base refs in .host like host-sdk-core, and builds tools under Rosetta.
@@ -1622,13 +1628,15 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
     'test-sdk.mjs must compile shard tests in an isolated target dir under the newly-built compiler');
 
   const rel = workflow('release');
-  for (const jobName of ['host-sdk-core', 'host-sdk-darwin-x64']) {
+  for (const jobName of ['host-sdk-core-non-darwin', 'host-sdk-core-darwin', 'host-sdk-darwin-x64']) {
     const stdCache = rel.jobs[jobName].steps.find((s) => s.id === 'std_cache');
     assert.match(stdCache.if, /bootstrap_mode == 'seed'/);
     assert.ok(stdCache.with.key.includes('needs.plan.outputs.bootstrap_mode'), `${jobName} final-std key must isolate bootstrap_mode`);
     assert.ok(stdCache.with.key.includes("'runtime_shim/**'"), `${jobName} final-std key must hash runtime_shim/**`);
   }
-  assert.match(rel.jobs['cross-std'].steps.find((s) => s.run?.includes('setup.mjs deps')).run, /--mode cross/);
+  for (const jobName of ['cross-std-linux', 'cross-std-darwin']) {
+    assert.match(rel.jobs[jobName].steps.find((s) => s.run?.includes('setup.mjs deps')).run, /--mode cross/);
+  }
 
   const buildLlvm = fs.readFileSync(path.join(repo, 'build/build-llvm.mjs'), 'utf8');
   for (const flag of ['-DCLANG_ENABLE_STATIC_ANALYZER=OFF', '-DCLANG_ENABLE_ARCMT=OFF', '-DLLVM_INCLUDE_TESTS=OFF', '-DLLDB_INCLUDE_TESTS=OFF']) {

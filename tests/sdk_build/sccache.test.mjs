@@ -30,11 +30,15 @@ const workflowJobs = {
     'ci-sdk-arm64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
   },
   release: {
-    stage2: ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
-    'host-sdk-core': ['release-host-core', '${{ matrix.platform }}', 'pins', 'sccache'],
-    'host-sdk-extras': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
+    'stage2-linux': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
+    'stage2-darwin': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
+    'host-sdk-core-non-darwin': ['release-host-core', '${{ matrix.platform }}', 'pins', 'sccache'],
+    'host-sdk-core-darwin': ['release-host-core', '${{ matrix.platform }}', 'pins', 'sccache'],
+    'host-sdk-extras-non-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
+    'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-darwin-x64': ['release-darwin-x64', 'darwin-x64', 'pins', 'sccache'],
-    'cross-std': ['release-cross-std', '${{ matrix.host }}-${{ matrix.target }}', 'base', 'refs', 'cross'],
+    'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.target }}', 'base', 'refs', 'cross'],
+    'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.target }}', 'base', 'refs', 'cross'],
   },
 };
 

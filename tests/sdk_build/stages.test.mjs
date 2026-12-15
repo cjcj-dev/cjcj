@@ -232,7 +232,7 @@ for(const workflow of ['prepare','release']){
   });
 }
 
-for(const [workflow,jobs] of Object.entries({prepare:['ci-sdk'],ci:['build-and-smoke','package-tests'],release:['stage2','host-sdk-core','host-sdk-extras','host-sdk-darwin-x64']})){
+for(const [workflow,jobs] of Object.entries({prepare:['ci-sdk'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','stage2-darwin','host-sdk-core-non-darwin','host-sdk-core-darwin','host-sdk-extras-non-darwin','host-sdk-extras-darwin','host-sdk-darwin-x64']})){
   test(workflow+' sets the compiler heap for each SDK job',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const blocks=yaml.split(/^  (?=[\w-]+:[ \t]*$)/m);
@@ -1332,10 +1332,10 @@ function releaseJobs(){return parseYaml('.github/workflows/release.yml').jobs;}
 const setupRunner='./.github/actions/setup-runner';
 
 test('release produces exactly one overlay for every package dependency',linux,()=>{
-  const workflow=releaseJobs(),{plan,stage2,'host-sdk-core':core,'host-sdk-extras':extras,'cross-std':cross,package:pkg}=workflow;
+  const workflow=releaseJobs(),{plan,'stage2-linux':stage2Linux,'stage2-darwin':stage2Darwin,'host-sdk-core-non-darwin':coreNonDarwin,'host-sdk-core-darwin':coreDarwin,'host-sdk-extras-non-darwin':extras,'host-sdk-extras-darwin':extrasDarwin,'cross-std-linux':cross,'cross-std-darwin':crossDarwin,package:pkg}=workflow;
   assert.ok(plan?.steps.some(s=>s.run?.includes('build/release-plan.mjs')));
-  assert.ok(stage2&&core&&extras);
-  assert.deepEqual(pkg.needs.sort(),['cross-std','host-sdk-darwin-x64','host-sdk-extras','plan']);
+  assert.ok(stage2Linux&&stage2Darwin&&coreNonDarwin&&coreDarwin&&extras&&extrasDarwin&&cross&&crossDarwin);
+  assert.deepEqual(pkg.needs.sort(),['cross-std-darwin','cross-std-linux','host-sdk-darwin-x64','host-sdk-extras-darwin','host-sdk-extras-non-darwin','plan']);
   assert.match(pkg.strategy.matrix,/fromJSON\(needs\.plan\.outputs\.package_matrix\)/);
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.deepEqual(fullPlan.cross_matrix.include.map(r=>r.target).sort(),[...crossRows.map(([t])=>t),'wasm32-wasi'].sort());
@@ -1382,7 +1382,8 @@ test('release produces exactly one overlay for every package dependency',linux,(
 });
 
 test('release fetches and passes cross compiler inputs only for native std targets',linux,t=>{
-  const dir=fixture(t),steps=releaseJobs()['cross-std'].steps,cwd=dir+'/checkout';
+  const dir=fixture(t),jobs=releaseJobs(),steps=jobs['cross-std-linux'].steps,cwd=dir+'/checkout';
+  assert.deepEqual(jobs['cross-std-darwin'].steps,steps);
   fs.mkdirSync(cwd);put(dir+'/stage2/llvm.ref','selected-llvm');put(dir+'/stage2/runtime.ref','selected-runtime');
   const script=steps.filter(s=>s.run?.includes('build/setup.mjs sources')||s.run?.includes('build/build-stdlib.mjs')).map(s=>s.run).join('\n');
   // Execute the actual bash branches; intercept only the external producers.
@@ -2016,8 +2017,9 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.ok(!fullPlan.stage2_matrix.include.some(row=>row.platform==='darwin-x64'));
   assert.equal(intel['runs-on'],'macos-15');
-  assert.deepEqual(intel.needs,['plan','stage2','host-sdk-core']);
-  assert.deepEqual(jobs['cross-std'].needs,['plan','stage2','host-sdk-core']);
+  assert.deepEqual(intel.needs,['plan','stage2-darwin','host-sdk-core-darwin']);
+  assert.deepEqual(jobs['cross-std-linux'].needs,['plan','stage2-linux','host-sdk-core-non-darwin']);
+  assert.deepEqual(jobs['cross-std-darwin'].needs,['plan','stage2-darwin','host-sdk-core-darwin']);
   const downloads=intel.steps.filter(s=>s.uses?.includes('download-artifact')).map(s=>[s.with.name,s.with['run-id']]);
   assert.deepEqual(downloads,[
     ['native-base-darwin-x64','${{ needs.plan.outputs.prepare_run_id }}'],
@@ -2033,7 +2035,7 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   }
   assert.deepEqual(sequence,[['arm64','stage3-std'],['arm64','stage3'],['arm64','stdx'],['x64','tools']]);
   assert.equal(intel.steps.at(-1).with.name,'host-sdk-darwin-x64');
-  assert.deepEqual(pkg.needs,['plan','host-sdk-extras','host-sdk-darwin-x64','cross-std']);
+  assert.deepEqual(pkg.needs,['plan','host-sdk-extras-non-darwin','host-sdk-extras-darwin','host-sdk-darwin-x64','cross-std-linux','cross-std-darwin']);
   assert.equal(RELEASE_TARGETS.find(r=>r.key==='darwin-x64').runner,'macos-15');
   // Package selects x64 Node (after Rosetta) only for darwin-x64, before --verify-relocated.
   const runner=pkg.steps.findIndex(s=>s.uses===setupRunner);
@@ -2050,8 +2052,10 @@ test('Release builds the Intel host next to cross-std and switches Node only for
 });
 
 test('release host-sdk-core passes --local-mode-api to Build final std only on linux-x64',linux,()=>{
-  const core=releaseJobs()['host-sdk-core'];
+  const jobs=releaseJobs(),core=jobs['host-sdk-core-non-darwin'],coreDarwin=jobs['host-sdk-core-darwin'];
   assert.equal(core.env.PLATFORM,'${{ matrix.platform }}');
+  assert.equal(coreDarwin.env.PLATFORM,'${{ matrix.platform }}');
+  assert.deepEqual(coreDarwin.steps,core.steps);
   const platforms=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'}).core_matrix.include.map(row=>row.platform);
   assert.deepEqual(platforms,['linux-x64','linux-aarch64','darwin-arm64','windows-x64']);
   const step=core.steps.find(s=>s.name==='Build final std');

@@ -15,6 +15,7 @@ import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseRelea
 import { assertWorkflowRun, isOverrideRun, listRunArtifacts, listRunJobs, resolveCiAttestation, resolvePrepareRun, resolveSeedRun, runInfo, sameCompilerTree } from './ci/runs.mjs';
 
 const PINS_FILE = new URL('./pins.json', import.meta.url);
+const isDarwinPlatform = (platform) => platform.startsWith('darwin-');
 
 /**
  * @param {object} rawInputs
@@ -287,6 +288,15 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
 
+  const stage2LinuxHosts = stage2Hosts.filter((host) => !isDarwinPlatform(host.platform));
+  const stage2DarwinHosts = stage2Hosts.filter((host) => isDarwinPlatform(host.platform));
+  const coreNonDarwinHosts = coreHosts.filter((host) => !isDarwinPlatform(host.platform));
+  const coreDarwinHosts = coreHosts.filter((host) => isDarwinPlatform(host.platform));
+  const extrasNonDarwinHosts = extrasHosts.filter((host) => !isDarwinPlatform(host.platform));
+  const extrasDarwinHosts = extrasHosts.filter((host) => isDarwinPlatform(host.platform));
+  const crossLinuxTargets = crossTargets.filter((target) => !isDarwinPlatform(target.host));
+  const crossDarwinTargets = crossTargets.filter((target) => isDarwinPlatform(target.host));
+
   return {
     mode,
     publish_allowed: publish,
@@ -311,15 +321,31 @@ export function computeReleasePlan(rawInputs = {}) {
     cross_stage2_artifact_prefix: crossStage2ArtifactPrefix,
     cross_stage2_run_id: crossStage2RunId,
     run_stage2: stage2Hosts.length > 0,
+    run_stage2_linux: stage2LinuxHosts.length > 0,
+    run_stage2_darwin: stage2DarwinHosts.length > 0,
     run_core: coreHosts.length > 0,
+    run_core_non_darwin: coreNonDarwinHosts.length > 0,
+    run_core_darwin: coreDarwinHosts.length > 0,
     run_extras: extrasHosts.length > 0,
+    run_extras_non_darwin: extrasNonDarwinHosts.length > 0,
+    run_extras_darwin: extrasDarwinHosts.length > 0,
     run_darwin_x64: runDarwinX64,
     run_cross: crossTargets.length > 0,
+    run_cross_linux: crossLinuxTargets.length > 0,
+    run_cross_darwin: crossDarwinTargets.length > 0,
     run_package: packageTargets.length > 0,
     stage2_matrix: { include: stage2Hosts },
+    stage2_linux_matrix: { include: stage2LinuxHosts },
+    stage2_darwin_matrix: { include: stage2DarwinHosts },
     core_matrix: { include: coreHosts },
+    core_non_darwin_matrix: { include: coreNonDarwinHosts },
+    core_darwin_matrix: { include: coreDarwinHosts },
     extras_matrix: { include: extrasHosts },
+    extras_non_darwin_matrix: { include: extrasNonDarwinHosts },
+    extras_darwin_matrix: { include: extrasDarwinHosts },
     cross_matrix: { include: crossTargets },
+    cross_linux_matrix: { include: crossLinuxTargets },
+    cross_darwin_matrix: { include: crossDarwinTargets },
     package_matrix: { include: packageTargets },
     cross_run_ids: crossRunIds,
     required_artifacts: Object.fromEntries(
@@ -466,15 +492,31 @@ export const OUTPUT_KEYS = Object.freeze([
   'cross_stage2_artifact_prefix',
   'cross_stage2_run_id',
   'run_stage2',
+  'run_stage2_linux',
+  'run_stage2_darwin',
   'run_core',
+  'run_core_non_darwin',
+  'run_core_darwin',
   'run_extras',
+  'run_extras_non_darwin',
+  'run_extras_darwin',
   'run_darwin_x64',
   'run_cross',
+  'run_cross_linux',
+  'run_cross_darwin',
   'run_package',
   'stage2_matrix',
+  'stage2_linux_matrix',
+  'stage2_darwin_matrix',
   'core_matrix',
+  'core_non_darwin_matrix',
+  'core_darwin_matrix',
   'extras_matrix',
+  'extras_non_darwin_matrix',
+  'extras_darwin_matrix',
   'cross_matrix',
+  'cross_linux_matrix',
+  'cross_darwin_matrix',
   'package_matrix',
   'cross_run_ids',
 ]);

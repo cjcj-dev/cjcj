@@ -84,16 +84,24 @@ jobs:
       darwin_x64_stage2_run_id: ${{ steps.plan.outputs.darwin_x64_stage2_run_id }}
       cross_stage2_artifact_prefix: ${{ steps.plan.outputs.cross_stage2_artifact_prefix }}
       cross_stage2_run_id: ${{ steps.plan.outputs.cross_stage2_run_id }}
-      run_stage2: ${{ steps.plan.outputs.run_stage2 }}
-      run_core: ${{ steps.plan.outputs.run_core }}
-      run_extras: ${{ steps.plan.outputs.run_extras }}
+      run_stage2_linux: ${{ steps.plan.outputs.run_stage2_linux }}
+      run_stage2_darwin: ${{ steps.plan.outputs.run_stage2_darwin }}
+      run_core_non_darwin: ${{ steps.plan.outputs.run_core_non_darwin }}
+      run_core_darwin: ${{ steps.plan.outputs.run_core_darwin }}
+      run_extras_non_darwin: ${{ steps.plan.outputs.run_extras_non_darwin }}
+      run_extras_darwin: ${{ steps.plan.outputs.run_extras_darwin }}
       run_darwin_x64: ${{ steps.plan.outputs.run_darwin_x64 }}
-      run_cross: ${{ steps.plan.outputs.run_cross }}
+      run_cross_linux: ${{ steps.plan.outputs.run_cross_linux }}
+      run_cross_darwin: ${{ steps.plan.outputs.run_cross_darwin }}
       run_package: ${{ steps.plan.outputs.run_package }}
-      stage2_matrix: ${{ steps.plan.outputs.stage2_matrix }}
-      core_matrix: ${{ steps.plan.outputs.core_matrix }}
-      extras_matrix: ${{ steps.plan.outputs.extras_matrix }}
-      cross_matrix: ${{ steps.plan.outputs.cross_matrix }}
+      stage2_linux_matrix: ${{ steps.plan.outputs.stage2_linux_matrix }}
+      stage2_darwin_matrix: ${{ steps.plan.outputs.stage2_darwin_matrix }}
+      core_non_darwin_matrix: ${{ steps.plan.outputs.core_non_darwin_matrix }}
+      core_darwin_matrix: ${{ steps.plan.outputs.core_darwin_matrix }}
+      extras_non_darwin_matrix: ${{ steps.plan.outputs.extras_non_darwin_matrix }}
+      extras_darwin_matrix: ${{ steps.plan.outputs.extras_darwin_matrix }}
+      cross_linux_matrix: ${{ steps.plan.outputs.cross_linux_matrix }}
+      cross_darwin_matrix: ${{ steps.plan.outputs.cross_darwin_matrix }}
       package_matrix: ${{ steps.plan.outputs.package_matrix }}
       cross_run_ids: ${{ steps.plan.outputs.cross_run_ids }}
     steps:
@@ -112,18 +120,18 @@ jobs:
         INPUT_PLATFORMS: ${{ inputs.platforms }}
         INPUT_RESUME: ${{ inputs.resume }}
 
-  stage2:
+  stage2-linux:
     needs: plan
-    if: ${{ needs.plan.outputs.run_stage2 == 'true' }}
+    if: ${{ needs.plan.outputs.run_stage2_linux == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.stage2_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.stage2_linux_matrix) }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: ${{ matrix.platform }}
       VERSION: ${{ inputs.version }}
-    steps:
+    steps: &stage2_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
@@ -187,21 +195,34 @@ jobs:
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
 
-  host-sdk-core:
-    needs:
-    - plan
-    - stage2
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2.result == 'skipped')) && needs.plan.outputs.run_core == 'true' }}
+  stage2-darwin:
+    needs: plan
+    if: ${{ needs.plan.outputs.run_stage2_darwin == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.core_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.stage2_darwin_matrix) }}
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: ${{ matrix.platform }}
+      VERSION: ${{ inputs.version }}
+    steps: *stage2_steps
+
+  host-sdk-core-non-darwin:
+    needs:
+    - plan
+    - stage2-linux
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-linux.result == 'success' || (needs.plan.outputs.run_stage2_linux != 'true' && needs.stage2-linux.result == 'skipped')) && needs.plan.outputs.run_core_non_darwin == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.core_non_darwin_matrix) }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: ${{ matrix.platform }}
       VERSION: ${{ inputs.version }}
       INCREMENTAL: ${{ needs.plan.outputs.incremental }}
-    steps:
+    steps: &core_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
@@ -346,20 +367,36 @@ jobs:
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
 
-  host-sdk-extras:
+  host-sdk-core-darwin:
     needs:
     - plan
-    - host-sdk-core
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-core.result == 'success' || (needs.plan.outputs.run_core != 'true' && needs.host-sdk-core.result == 'skipped')) && needs.plan.outputs.run_extras == 'true' }}
+    - stage2-darwin
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-darwin.result == 'success' || (needs.plan.outputs.run_stage2_darwin != 'true' && needs.stage2-darwin.result == 'skipped')) && needs.plan.outputs.run_core_darwin == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.extras_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.core_darwin_matrix) }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: ${{ matrix.platform }}
       VERSION: ${{ inputs.version }}
-    steps:
+      INCREMENTAL: ${{ needs.plan.outputs.incremental }}
+    steps: *core_steps
+
+  host-sdk-extras-non-darwin:
+    needs:
+    - plan
+    - host-sdk-core-non-darwin
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-core-non-darwin.result == 'success' || (needs.plan.outputs.run_core_non_darwin != 'true' && needs.host-sdk-core-non-darwin.result == 'skipped')) && needs.plan.outputs.run_extras_non_darwin == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.extras_non_darwin_matrix) }}
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: ${{ matrix.platform }}
+      VERSION: ${{ inputs.version }}
+    steps: &extras_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
@@ -454,12 +491,27 @@ jobs:
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
 
+  host-sdk-extras-darwin:
+    needs:
+    - plan
+    - host-sdk-core-darwin
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-core-darwin.result == 'success' || (needs.plan.outputs.run_core_darwin != 'true' && needs.host-sdk-core-darwin.result == 'skipped')) && needs.plan.outputs.run_extras_darwin == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.extras_darwin_matrix) }}
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: ${{ matrix.platform }}
+      VERSION: ${{ inputs.version }}
+    steps: *extras_steps
+
   host-sdk-darwin-x64:
     needs:
     - plan
-    - stage2
-    - host-sdk-core
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2.result == 'skipped')) && (needs.host-sdk-core.result == 'success' || (needs.plan.outputs.run_core != 'true' && needs.host-sdk-core.result == 'skipped')) && needs.plan.outputs.run_darwin_x64 == 'true' }}
+    - stage2-darwin
+    - host-sdk-core-darwin
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-darwin.result == 'success' || (needs.plan.outputs.run_stage2_darwin != 'true' && needs.stage2-darwin.result == 'skipped')) && (needs.host-sdk-core-darwin.result == 'success' || (needs.plan.outputs.run_core_darwin != 'true' && needs.host-sdk-core-darwin.result == 'skipped')) && needs.plan.outputs.run_darwin_x64 == 'true' }}
     runs-on: macos-15
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
@@ -576,21 +628,21 @@ jobs:
         if-no-files-found: error
         compression-level: 0
 
-  cross-std:
+  cross-std-linux:
     needs:
     - plan
-    - stage2
-    - host-sdk-core
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2.result == 'success' || (needs.plan.outputs.run_stage2 != 'true' && needs.stage2.result == 'skipped')) && (needs.host-sdk-core.result == 'success' || (needs.plan.outputs.run_core != 'true' && needs.host-sdk-core.result == 'skipped')) && needs.plan.outputs.run_cross == 'true' }}
+    - stage2-linux
+    - host-sdk-core-non-darwin
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-linux.result == 'success' || (needs.plan.outputs.run_stage2_linux != 'true' && needs.stage2-linux.result == 'skipped')) && (needs.host-sdk-core-non-darwin.result == 'success' || (needs.plan.outputs.run_core_non_darwin != 'true' && needs.host-sdk-core-non-darwin.result == 'skipped')) && needs.plan.outputs.run_cross_linux == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.cross_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.cross_linux_matrix) }}
     env:
       PLATFORM: ${{ matrix.host }}
       TARGET: ${{ matrix.target }}
       KIND: ${{ matrix.kind }}
-    steps:
+    steps: &cross_std_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
@@ -646,13 +698,31 @@ jobs:
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
 
+  cross-std-darwin:
+    needs:
+    - plan
+    - stage2-darwin
+    - host-sdk-core-darwin
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-darwin.result == 'success' || (needs.plan.outputs.run_stage2_darwin != 'true' && needs.stage2-darwin.result == 'skipped')) && (needs.host-sdk-core-darwin.result == 'success' || (needs.plan.outputs.run_core_darwin != 'true' && needs.host-sdk-core-darwin.result == 'skipped')) && needs.plan.outputs.run_cross_darwin == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.cross_darwin_matrix) }}
+    env:
+      PLATFORM: ${{ matrix.host }}
+      TARGET: ${{ matrix.target }}
+      KIND: ${{ matrix.kind }}
+    steps: *cross_std_steps
+
   package:
     needs:
     - plan
-    - host-sdk-extras
+    - host-sdk-extras-non-darwin
+    - host-sdk-extras-darwin
     - host-sdk-darwin-x64
-    - cross-std
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-extras.result == 'success' || (needs.plan.outputs.run_extras != 'true' && needs.host-sdk-extras.result == 'skipped')) && (needs.host-sdk-darwin-x64.result == 'success' || (needs.plan.outputs.run_darwin_x64 != 'true' && needs.host-sdk-darwin-x64.result == 'skipped')) && (needs.cross-std.result == 'success' || (needs.plan.outputs.run_cross != 'true' && needs.cross-std.result == 'skipped')) && needs.plan.outputs.run_package == 'true' }}
+    - cross-std-linux
+    - cross-std-darwin
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-extras-non-darwin.result == 'success' || (needs.plan.outputs.run_extras_non_darwin != 'true' && needs.host-sdk-extras-non-darwin.result == 'skipped')) && (needs.host-sdk-extras-darwin.result == 'success' || (needs.plan.outputs.run_extras_darwin != 'true' && needs.host-sdk-extras-darwin.result == 'skipped')) && (needs.host-sdk-darwin-x64.result == 'success' || (needs.plan.outputs.run_darwin_x64 != 'true' && needs.host-sdk-darwin-x64.result == 'skipped')) && (needs.cross-std-linux.result == 'success' || (needs.plan.outputs.run_cross_linux != 'true' && needs.cross-std-linux.result == 'skipped')) && (needs.cross-std-darwin.result == 'success' || (needs.plan.outputs.run_cross_darwin != 'true' && needs.cross-std-darwin.result == 'skipped')) && needs.plan.outputs.run_package == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

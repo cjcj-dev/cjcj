@@ -498,3 +498,331 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.match(fs.readFileSync(path.join(src, 'runtime/stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'utf8'), /if\(CMAKE_HOST_WIN32\)/);
   assert.ok(fs.existsSync(path.join(out, 'runtime/lib/' + tuple + '/libcangjie-std-deriving.dll')));
 });
+
+function loadReleaseWorkflow() {
+  const res = spawnSync('/usr/bin/python3', [
+    '-c',
+    'import json,sys,yaml; print(json.dumps(yaml.safe_load(sys.stdin)))',
+  ], {input: fs.readFileSync(path.join(repo, '.github/workflows/release.yml')), encoding: 'utf8'});
+  assert.equal(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+// Faithful GitHub Actions job-level `if:` evaluator for release.yml DAG simulation.
+function evalJobIf(expr, {jobName, declaredNeeds, planOutputs, results, inputs, cancelled}) {
+  if (!expr) return declaredNeeds.every(dep => results[dep] === 'success');
+  const trimmed = String(expr).trim().replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, '$1');
+  const hasStatusFn = /\b(?:always|cancelled|success|failure)\s*\(/.test(trimmed);
+  // GitHub Actions implicitly prepends `success()` unless a status check function is present.
+  if (!hasStatusFn && !declaredNeeds.every(dep => results[dep] === 'success')) return false;
+
+  const tokens = [];
+  const re = /(?:(&&|\|\||==|!=|[()!])|'([^']*)'|([A-Za-z_][\w.-]*(?:\(\))?))/gy;
+  let pos = 0;
+  while (pos < trimmed.length) {
+    while (pos < trimmed.length && /\s/.test(trimmed[pos])) pos++;
+    if (pos >= trimmed.length) break;
+    if (trimmed.slice(pos).startsWith('startsWith(')) {
+      const m = /^startsWith\(\s*inputs\.([A-Za-z_]\w*)\s*,\s*'([^']*)'\s*\)/.exec(trimmed.slice(pos));
+      assert.ok(m, `${jobName}: unsupported startsWith in if: ${trimmed.slice(pos)}`);
+      tokens.push({type: 'bool', value: String(inputs[m[1]] ?? '').startsWith(m[2])});
+      pos += m[0].length;
+      continue;
+    }
+    re.lastIndex = pos;
+    const m = re.exec(trimmed);
+    assert.ok(m && m.index === pos, `${jobName}: unexpected token in if: ${trimmed.slice(pos)}`);
+    pos = re.lastIndex;
+    if (m[1]) tokens.push({type: 'op', value: m[1]});
+    else if (m[2] !== undefined) tokens.push({type: 'str', value: m[2]});
+    else tokens.push({type: 'ident', value: m[3]});
+  }
+
+  let idx = 0;
+  const peek = () => tokens[idx];
+  const consume = () => tokens[idx++];
+  const resolveIdent = (name) => {
+    if (name === 'cancelled()') return cancelled;
+    if (name === 'always()') return true;
+    const resMatch = /^needs\.([\w-]+)\.result$/.exec(name);
+    if (resMatch) {
+      assert.ok(declaredNeeds.includes(resMatch[1]), `${jobName}: if references undeclared need '${resMatch[1]}'`);
+      return results[resMatch[1]];
+    }
+    const outMatch = /^needs\.plan\.outputs\.([\w-]+)$/.exec(name);
+    if (outMatch) {
+      assert.ok(Object.hasOwn(planOutputs, outMatch[1]), `${jobName}: if references unknown plan output '${outMatch[1]}'`);
+      return planOutputs[outMatch[1]];
+    }
+    throw Error(`${jobName}: unsupported identifier '${name}' in if`);
+  };
+  const parseAtom = () => {
+    const t = consume();
+    assert.ok(t, `${jobName}: unexpected end of if expression`);
+    if (t.type === 'op' && t.value === '(') {
+      const v = parseOr();
+      assert.equal(consume()?.value, ')', `${jobName}: missing ')'`);
+      return v;
+    }
+    if (t.type === 'op' && t.value === '!') return !parseAtom();
+    if (t.type === 'bool') return t.value;
+    if (t.type === 'str') return t.value;
+    if (t.type === 'ident') return resolveIdent(t.value);
+    throw Error(`${jobName}: unexpected token ${JSON.stringify(t)}`);
+  };
+  const parseCmp = () => {
+    const left = parseAtom();
+    if (peek()?.type === 'op' && (peek().value === '==' || peek().value === '!=')) {
+      const op = consume().value;
+      const right = parseAtom();
+      return op === '==' ? left === right : left !== right;
+    }
+    return Boolean(left);
+  };
+  const parseAnd = () => {
+    let v = parseCmp();
+    while (peek()?.type === 'op' && peek().value === '&&') { consume(); const rhs = parseCmp(); v = v && rhs; }
+    return v;
+  };
+  const parseOr = () => {
+    let v = parseAnd();
+    while (peek()?.type === 'op' && peek().value === '||') { consume(); const rhs = parseAnd(); v = v || rhs; }
+    return v;
+  };
+  const out = parseOr();
+  assert.equal(idx, tokens.length, `${jobName}: trailing tokens in if`);
+  return Boolean(out);
+}
+
+function simulateReleaseDag(workflow, plan, {mode = plan.mode, failJobs = [], cancelled = false} = {}) {
+  const jobs = workflow.jobs;
+  const planJobOutputs = jobs.plan.outputs;
+  const formattedPlan = plan.bootstrap_mode === 'seed'
+    ? {...plan, seed: {runId: plan.seed_run_id || '90', sha: '0'.repeat(40)}, seed_run_id: plan.seed_run_id || '90'}
+    : plan;
+  const withCi = formattedPlan.publish_allowed ? {...formattedPlan, ci_run_id: formattedPlan.ci_run_id || '777'} : formattedPlan;
+  const rawOutputs = Object.fromEntries(
+    formatGithubOutputs(withCi).trim().split('\n').map(line => {
+      const eq = line.indexOf('=');
+      return [line.slice(0, eq), line.slice(eq + 1)];
+    }),
+  );
+  // Every output exposed by plan job in release.yml must be emitted by formatGithubOutputs().
+  for (const key of Object.keys(planJobOutputs)) {
+    assert.ok(Object.hasOwn(rawOutputs, key), `release.yml plan.outputs.${key} is not emitted by formatGithubOutputs`);
+  }
+  const durations = {
+    plan: 1,
+    'stage2-linux': 15,
+    'stage2-darwin': 30,
+    'host-sdk-core-non-darwin': 15,
+    'host-sdk-core-darwin': 15,
+    'host-sdk-extras-non-darwin': 15,
+    'host-sdk-extras-darwin': 15,
+    'host-sdk-darwin-x64': 20,
+    'cross-std-linux': 10,
+    'cross-std-darwin': 10,
+    package: 5,
+    publish: 1,
+  };
+  const failSet = new Set(failJobs);
+  const results = {plan: failSet.has('plan') ? 'failure' : 'success'};
+  const startTime = {plan: 0};
+  const endTime = {plan: durations.plan};
+  const remaining = new Set(Object.keys(jobs).filter(name => name !== 'plan'));
+  while (remaining.size > 0) {
+    let progressed = false;
+    for (const jobName of [...remaining]) {
+      const job = jobs[jobName];
+      const needs = Array.isArray(job.needs) ? job.needs : job.needs ? [job.needs] : [];
+      if (!needs.every(dep => Object.hasOwn(results, dep))) continue;
+      remaining.delete(jobName);
+      progressed = true;
+      const shouldRun = evalJobIf(job.if, {
+        jobName,
+        declaredNeeds: needs,
+        planOutputs: Object.fromEntries(Object.keys(planJobOutputs).map(k => [k, rawOutputs[k]])),
+        results,
+        inputs: {mode},
+        cancelled,
+      });
+      const readyAt = Math.max(0, ...needs.map(dep => endTime[dep]));
+      if (!shouldRun) {
+        results[jobName] = 'skipped';
+        startTime[jobName] = readyAt;
+        endTime[jobName] = readyAt;
+      } else {
+        if (job.strategy?.matrix) {
+          const m = /fromJSON\(needs\.plan\.outputs\.([\w-]+)\)/.exec(job.strategy.matrix);
+          assert.ok(m, `${jobName}: unexpected matrix expression ${job.strategy.matrix}`);
+          assert.ok(Object.hasOwn(planJobOutputs, m[1]), `${jobName}: missing plan.outputs.${m[1]}`);
+          const matrix = JSON.parse(rawOutputs[m[1]]);
+          assert.ok(matrix.include.length > 0, `${jobName}: scheduled to run with empty matrix`);
+        }
+        startTime[jobName] = readyAt;
+        endTime[jobName] = readyAt + (durations[jobName] ?? 1);
+        results[jobName] = failSet.has(jobName) ? 'failure' : 'success';
+      }
+    }
+    assert.ok(progressed, `cyclic or unresolved needs among: ${[...remaining].join(', ')}`);
+  }
+  return {results, startTime, endTime};
+}
+
+test('release.yml decouples non-darwin and darwin lanes across full (with/without prepare reuse), seed, fast, subset, and failure scenarios', linux, () => {
+  const workflow = loadReleaseWorkflow();
+  const jobs = workflow.jobs;
+
+  // Static structural invariants: non-darwin lane must never depend on darwin lane and vice versa.
+  assert.deepEqual(jobs['stage2-linux'].needs, 'plan');
+  assert.deepEqual(jobs['stage2-darwin'].needs, 'plan');
+  assert.deepEqual(jobs['host-sdk-core-non-darwin'].needs, ['plan', 'stage2-linux']);
+  assert.deepEqual(jobs['host-sdk-core-darwin'].needs, ['plan', 'stage2-darwin']);
+  assert.deepEqual(jobs['host-sdk-extras-non-darwin'].needs, ['plan', 'host-sdk-core-non-darwin']);
+  assert.deepEqual(jobs['host-sdk-extras-darwin'].needs, ['plan', 'host-sdk-core-darwin']);
+  assert.deepEqual(jobs['host-sdk-darwin-x64'].needs, ['plan', 'stage2-darwin', 'host-sdk-core-darwin']);
+  assert.deepEqual(jobs['cross-std-linux'].needs, ['plan', 'stage2-linux', 'host-sdk-core-non-darwin']);
+  assert.deepEqual(jobs['cross-std-darwin'].needs, ['plan', 'stage2-darwin', 'host-sdk-core-darwin']);
+
+  // Partition invariants across modes.
+  for (const plan of [
+    computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '100'}),
+    computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', prepareCiSdks: ['linux-x64', 'linux-aarch64']}),
+    computeReleasePlan({mode: 'publish-release', bootstrap: 'seed', prepareRunId: '100'}),
+    computeReleasePlan({mode: 'fast', prepareRunId: '100', resume: 'seed=500'}),
+  ]) {
+    const union = (a, b, key) => [...a.include.map(r => r[key]), ...b.include.map(r => r[key])].sort();
+    assert.deepEqual(union(plan.stage2_linux_matrix, plan.stage2_darwin_matrix, 'platform'),
+      plan.stage2_matrix.include.map(r => r.platform).sort());
+    assert.deepEqual(union(plan.core_non_darwin_matrix, plan.core_darwin_matrix, 'platform'),
+      plan.core_matrix.include.map(r => r.platform).sort());
+    assert.deepEqual(union(plan.extras_non_darwin_matrix, plan.extras_darwin_matrix, 'platform'),
+      plan.extras_matrix.include.map(r => r.platform).sort());
+    assert.deepEqual(union(plan.cross_linux_matrix, plan.cross_darwin_matrix, 'target'),
+      plan.cross_matrix.include.map(r => r.target).sort());
+    for (const row of plan.core_non_darwin_matrix.include) {
+      assert.ok(!row.seed_platform.startsWith('darwin-'), `non-darwin core ${row.platform} cannot depend on darwin seed`);
+    }
+    for (const row of plan.core_darwin_matrix.include) {
+      assert.ok(row.seed_platform.startsWith('darwin-'), `darwin core ${row.platform} must use darwin seed`);
+    }
+  }
+
+  // 1. bootstrap=full WITH Prepare ci-sdk reuse: non-darwin core, extras, and cross-std run BEFORE stage2-darwin finishes!
+  const fullReused = computeReleasePlan({
+    mode: 'verify', bootstrap: 'full', prepareRunId: '100', prepareCiSdks: ['linux-x64', 'linux-aarch64'],
+  });
+  assert.equal(fullReused.run_stage2_linux, false);
+  assert.equal(fullReused.run_stage2_darwin, true);
+  assert.deepEqual(fullReused.core_non_darwin_matrix.include.map(r => r.platform), ['linux-x64', 'linux-aarch64', 'windows-x64']);
+  assert.deepEqual(fullReused.core_darwin_matrix.include.map(r => r.platform), ['darwin-arm64']);
+  const simReused = simulateReleaseDag(workflow, fullReused);
+  assert.equal(simReused.results['stage2-linux'], 'skipped');
+  assert.equal(simReused.results['stage2-darwin'], 'success');
+  assert.equal(simReused.results['host-sdk-core-non-darwin'], 'success');
+  assert.equal(simReused.results['host-sdk-extras-non-darwin'], 'success');
+  assert.equal(simReused.results['cross-std-linux'], 'success');
+  assert.equal(simReused.results['host-sdk-core-darwin'], 'success');
+  assert.equal(simReused.results['host-sdk-extras-darwin'], 'success');
+  assert.equal(simReused.results['host-sdk-darwin-x64'], 'success');
+  assert.equal(simReused.results['cross-std-darwin'], 'success');
+  assert.equal(simReused.results.package, 'success');
+  assert.equal(simReused.startTime['host-sdk-core-non-darwin'], simReused.endTime.plan,
+    'host-sdk-core-non-darwin must start immediately after plan when stage2-linux is skipped');
+  assert.ok(simReused.endTime['host-sdk-core-non-darwin'] < simReused.endTime['stage2-darwin'],
+    'host-sdk-core-non-darwin must finish before stage2-darwin finishes');
+  assert.ok(simReused.startTime['host-sdk-extras-non-darwin'] < simReused.endTime['stage2-darwin'],
+    'host-sdk-extras-non-darwin must start before stage2-darwin finishes');
+  assert.ok(simReused.startTime['cross-std-linux'] < simReused.endTime['stage2-darwin'],
+    'cross-std-linux must start before stage2-darwin finishes');
+
+  // 2. bootstrap=full WITHOUT Prepare reuse: stage2-linux and stage2-darwin run in parallel, non-darwin core does not wait for stage2-darwin.
+  const fullCold = computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '100'});
+  assert.deepEqual(fullCold.stage2_linux_matrix.include.map(r => r.platform), ['linux-x64', 'linux-aarch64']);
+  assert.deepEqual(fullCold.stage2_darwin_matrix.include.map(r => r.platform), ['darwin-arm64']);
+  const simCold = simulateReleaseDag(workflow, fullCold);
+  assert.equal(simCold.startTime['stage2-linux'], simCold.endTime.plan);
+  assert.equal(simCold.startTime['stage2-darwin'], simCold.endTime.plan);
+  assert.equal(simCold.startTime['host-sdk-core-non-darwin'], simCold.endTime['stage2-linux']);
+  assert.ok(simCold.startTime['host-sdk-core-non-darwin'] < simCold.endTime['stage2-darwin']);
+  assert.equal(simCold.results.package, 'success');
+  assert.equal(simCold.results.publish, 'success');
+
+  // 3. bootstrap=seed and mode=fast: both stage2 jobs skipped, both core lanes start immediately in parallel.
+  for (const plan of [
+    computeReleasePlan({mode: 'publish-prerelease', bootstrap: 'seed', prepareRunId: '100'}),
+    computeReleasePlan({mode: 'fast', prepareRunId: '100', resume: 'seed=500'}),
+  ]) {
+    const sim = simulateReleaseDag(workflow, plan);
+    assert.equal(sim.results['stage2-linux'], 'skipped');
+    assert.equal(sim.results['stage2-darwin'], 'skipped');
+    assert.equal(sim.startTime['host-sdk-core-non-darwin'], sim.endTime.plan);
+    assert.equal(sim.startTime['host-sdk-core-darwin'], sim.endTime.plan);
+    assert.equal(sim.results['host-sdk-core-non-darwin'], 'success');
+    assert.equal(sim.results['host-sdk-core-darwin'], 'success');
+    assert.equal(sim.results.package, 'success');
+    assert.equal(sim.results.publish, plan.publish_allowed ? 'success' : 'skipped');
+  }
+
+  // 4. Platform subsets and resume breakpoints run cleanly when unselected lanes are skipped.
+  const winReused = computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'windows-x64', prepareCiSdks: ['linux-x64']});
+  const simWin = simulateReleaseDag(workflow, winReused);
+  assert.equal(simWin.results['stage2-linux'], 'skipped');
+  assert.equal(simWin.results['stage2-darwin'], 'skipped');
+  assert.equal(simWin.results['host-sdk-core-non-darwin'], 'success');
+  assert.equal(simWin.results['host-sdk-extras-non-darwin'], 'success');
+  assert.equal(simWin.results['host-sdk-core-darwin'], 'skipped');
+  assert.equal(simWin.results.package, 'success');
+
+  const intelFull = computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'darwin-x64', prepareCiSdks: ['linux-x64', 'linux-aarch64']});
+  const simIntelFull = simulateReleaseDag(workflow, intelFull);
+  assert.equal(simIntelFull.results['stage2-linux'], 'skipped');
+  assert.equal(simIntelFull.results['stage2-darwin'], 'success');
+  assert.equal(simIntelFull.results['host-sdk-core-darwin'], 'skipped');
+  assert.equal(simIntelFull.results['host-sdk-darwin-x64'], 'success');
+  assert.equal(simIntelFull.results.package, 'success');
+
+  const intelSeed = computeReleasePlan({mode: 'verify', bootstrap: 'seed', prepareRunId: '100', platforms: 'darwin-x64'});
+  const simIntelSeed = simulateReleaseDag(workflow, intelSeed);
+  assert.equal(simIntelSeed.results['stage2-darwin'], 'skipped');
+  assert.equal(simIntelSeed.results['host-sdk-core-darwin'], 'success');
+  assert.equal(simIntelSeed.results['host-sdk-darwin-x64'], 'success');
+  assert.equal(simIntelSeed.results.package, 'success');
+
+  const resumedCore = computeReleasePlan({mode: 'verify', prepareRunId: '100', resume: 'core=300'});
+  const simResumedCore = simulateReleaseDag(workflow, resumedCore);
+  assert.equal(simResumedCore.results['host-sdk-core-non-darwin'], 'skipped');
+  assert.equal(simResumedCore.results['host-sdk-core-darwin'], 'skipped');
+  assert.equal(simResumedCore.results['host-sdk-extras-non-darwin'], 'success');
+  assert.equal(simResumedCore.results['host-sdk-extras-darwin'], 'success');
+  assert.equal(simResumedCore.results['host-sdk-darwin-x64'], 'success');
+  assert.equal(simResumedCore.results['cross-std-linux'], 'success');
+  assert.equal(simResumedCore.results['cross-std-darwin'], 'success');
+  assert.equal(simResumedCore.results.package, 'success');
+
+  // 5. Fail-closed negative controls: any active upstream failure skips its dependents, package, and publish.
+  const failStage2Linux = simulateReleaseDag(workflow, fullCold, {failJobs: ['stage2-linux']});
+  assert.equal(failStage2Linux.results['host-sdk-core-non-darwin'], 'skipped');
+  assert.equal(failStage2Linux.results['host-sdk-extras-non-darwin'], 'skipped');
+  assert.equal(failStage2Linux.results['cross-std-linux'], 'skipped');
+  assert.equal(failStage2Linux.results.package, 'skipped');
+  assert.equal(failStage2Linux.results.publish, 'skipped');
+
+  const failStage2Darwin = simulateReleaseDag(workflow, fullReused, {failJobs: ['stage2-darwin']});
+  assert.equal(failStage2Darwin.results['host-sdk-core-non-darwin'], 'success');
+  assert.equal(failStage2Darwin.results['host-sdk-core-darwin'], 'skipped');
+  assert.equal(failStage2Darwin.results['host-sdk-extras-darwin'], 'skipped');
+  assert.equal(failStage2Darwin.results['host-sdk-darwin-x64'], 'skipped');
+  assert.equal(failStage2Darwin.results['cross-std-darwin'], 'skipped');
+  assert.equal(failStage2Darwin.results.package, 'skipped');
+
+  const failCoreNonDarwin = simulateReleaseDag(workflow, fullReused, {failJobs: ['host-sdk-core-non-darwin']});
+  assert.equal(failCoreNonDarwin.results['host-sdk-extras-non-darwin'], 'skipped');
+  assert.equal(failCoreNonDarwin.results['cross-std-linux'], 'skipped');
+  assert.equal(failCoreNonDarwin.results.package, 'skipped');
+
+  const simCancelled = simulateReleaseDag(workflow, fullReused, {cancelled: true});
+  for (const jobName of Object.keys(jobs).filter(n => n !== 'plan' && n !== 'stage2-linux' && n !== 'stage2-darwin')) {
+    assert.equal(simCancelled.results[jobName], 'skipped', `${jobName} must skip on cancel`);
+  }
+});
