@@ -5,7 +5,7 @@ import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.{ARENA_INVALID_ID, ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, Attribute,
     CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, CHIRMode, ChirArenaPackage,
     ChirFuncArena, DebugLocation, DefId, ExprKind, ExprKindName, FuncKind, INVALID_LOCATION, IntrinsicKind,
-    ModalInfo, Position, ToRangeIfNotZero}
+    Linkage as ChirLinkage, ModalInfo, Position, ToRangeIfNotZero}
 import cjcj::chir.opt.{ArenaMarkClassHasInited, ArenaVTable}
 import cjcj::option.{ParseTargetTriple, ArchType, GlobalOptions, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
 import cjcj::utils.{HAS_INITED_IDENT, OverflowStrategy}
@@ -1606,5 +1606,144 @@ public class ArenaCodeGenTest {
         } finally {
             context.Clear()
         }
+    }
+
+    @TestCase
+    public func closureAdapterFactoryEmitsFastPathAndColdSlowWrapper(): Unit {
+        let c = CGFixture(fixtureName)
+        let pkg = c.pkg
+        let i64 = c.GetInt64Ty()
+
+        let p0 = c.GetGenericTy("cc_p0", "cc_p0")
+        let r0 = c.GetGenericTy("cc_r0", "cc_r0")
+        let cgDef = c.CreateClassDef(fixtureName, "$Cg1")
+        pkg.definitions.add(cgDef.id)
+        cgDef.EnableAttr(Attribute.ABSTRACT)
+        cgDef.AddGenericTypeParam(p0)
+        cgDef.AddGenericTypeParam(r0)
+        cgDef.SetType(c.GetClassTy(cgDef, ArrayList<ArenaTypeRef>([p0, r0])))
+        let cgConcrete = c.GetClassTy(cgDef, ArrayList<ArenaTypeRef>([i64, i64]))
+
+        let ciDef = c.CreateClassDef(fixtureName, "$CiF0llE")
+        pkg.definitions.add(ciDef.id)
+        ciDef.EnableAttr(Attribute.ABSTRACT)
+        ciDef.SetSuperClassTy(cgConcrete)
+        let ciTy = c.GetClassTy(ciDef, ArrayList<ArenaTypeRef>())
+        ciDef.SetType(ciTy)
+
+        let cwDef = c.CreateClassDef(fixtureName, "$Cw$CiF0llE")
+        pkg.definitions.add(cwDef.id)
+        cwDef.SetSuperClassTy(ciTy)
+        cwDef.AddField("v", c.GetRefTy(cgConcrete))
+        let cwTy = c.GetClassTy(cwDef, ArrayList<ArenaTypeRef>())
+        cwDef.SetType(cwTy)
+
+        let cwRef = c.GetRefTy(cwTy)
+        let gMethod = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([cwRef, i64]), i64),
+            "_CC$Cw$CiF0llE$g", srcCodeIdentifier: "$GenericVirtualFunc", packageName: fixtureName)
+        let _ = gMethod.Param(cwRef, FixtureLocation(1))
+        let gp1 = gMethod.Param(i64, FixtureLocation(1))
+        let gEntry = FixtureBody(gMethod).Entry()
+        let gSlot = gEntry.Allocate(c.GetRefTy(i64), i64)
+        gSlot.ReturnSlot()
+        gEntry.Store(gp1, gSlot)
+        gEntry.Exit()
+        cwDef.AddMethod(gMethod)
+
+        let iMethod = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([cwRef, i64]), i64),
+            "_CC$Cw$CiF0llE$i", srcCodeIdentifier: "$InstVirtualFunc", packageName: fixtureName)
+        let _ = iMethod.Param(cwRef, FixtureLocation(2))
+        let ip1 = iMethod.Param(i64, FixtureLocation(2))
+        let iEntry = FixtureBody(iMethod).Entry()
+        let iSlot = iEntry.Allocate(c.GetRefTy(i64), i64)
+        iSlot.ReturnSlot()
+        iEntry.Store(ip1, iSlot)
+        iEntry.Exit()
+        cwDef.AddMethod(iMethod)
+
+        let cgRef = c.GetRefTy(cgConcrete)
+        let ciRef = c.GetRefTy(ciTy)
+        let slowWrap = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([cgRef]), ciRef),
+            "_CC$Cw$CiF0llE$w", srcCodeIdentifier: "_CC$Cw$CiF0llE$w", packageName: fixtureName)
+        slowWrap.EnableAttr(Attribute.COMPILER_ADD)
+        slowWrap.EnableAttr(Attribute.NO_INLINE)
+        let sParam = slowWrap.Param(cgRef, FixtureLocation(3))
+        let sEntry = FixtureBody(slowWrap).Entry()
+        let sRet = sEntry.Allocate(c.GetRefTy(ciRef), ciRef)
+        sRet.ReturnSlot()
+        let env = sEntry.Allocate(cwRef, cwTy)
+        sEntry.StoreElementRef(sParam, env, ArrayList<UInt64>([0u64]))
+        let sCast = sEntry.ClassStaticCast(ciRef, env)
+        sEntry.Store(sCast, sRet)
+        sEntry.Exit()
+
+        let fastAdapt = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([cgRef]), ciRef),
+            "_CC$Cw$CiF0llE$a", srcCodeIdentifier: "_CC$Cw$CiF0llE$a", packageName: fixtureName)
+        fastAdapt.EnableAttr(Attribute.COMPILER_ADD)
+        let aParam = fastAdapt.Param(cgRef, FixtureLocation(4))
+        let aEntry = FixtureBody(fastAdapt).Entry()
+        let aRet = aEntry.Allocate(c.GetRefTy(ciRef), ciRef)
+        aRet.ReturnSlot()
+        let slowCall = aEntry.Apply(ciRef, slowWrap, args: [aParam])
+        aEntry.Store(slowCall, aRet)
+        aEntry.Exit()
+
+        let annotated = WithAnnotations(pkg, env: true, linkage: ChirLinkage.INTERNAL)
+        let decls = ArenaCGDeclarations(annotated)
+        let funcs = [
+            decls.FindFunction("@_CC$Cw$CiF0llE$w"),
+            decls.FindFunction("@_CC$Cw$CiF0llE$a")
+        ]
+        let ir = EmitFixture(annotated, funcs)
+        @Expect(ir.contains("adapt.entry:"))
+        @Expect(ir.contains("adapt.check.ti:"))
+        @Expect(ir.contains("adapt.check.slot:"))
+        @Expect(ir.contains("adapt.fast:"))
+        @Expect(ir.contains("Closure<(Int64)->Int64>.ti"))
+        @Expect(ir.contains("inlinehint"))
+        @Expect(ir.contains("cold"))
+        @Expect(ir.contains("noinline"))
+    }
+
+    @TestCase
+    public func genericOnlyAutoEnvExplicitlyZeroesInstSlot(): Unit {
+        let c = CGFixture(fixtureName)
+        let pkg = c.pkg
+        let i64 = c.GetInt64Ty()
+        let envDef = c.CreateClassDef(fixtureName, "$ClGenericOnly")
+        pkg.definitions.add(envDef.id)
+        let envTy = c.GetClassTy(envDef, ArrayList<ArenaTypeRef>())
+        envDef.SetType(envTy)
+
+        let envRef = c.GetRefTy(envTy)
+        let gMethod = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([envRef, i64]), i64),
+            "_CC$ClGenericOnly$g", srcCodeIdentifier: "$GenericVirtualFunc", packageName: fixtureName)
+        let _ = gMethod.Param(envRef, FixtureLocation(1))
+        let gp1 = gMethod.Param(i64, FixtureLocation(1))
+        let gEntry = FixtureBody(gMethod).Entry()
+        let gSlot = gEntry.Allocate(c.GetRefTy(i64), i64)
+        gSlot.ReturnSlot()
+        gEntry.Store(gp1, gSlot)
+        gEntry.Exit()
+        envDef.AddMethod(gMethod)
+
+        let maker = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>(), envRef),
+            "makeGenericEnv", srcCodeIdentifier: "makeGenericEnv", packageName: fixtureName)
+        let mEntry = FixtureBody(maker).Entry()
+        let mSlot = mEntry.Allocate(c.GetRefTy(envRef), envRef)
+        mSlot.ReturnSlot()
+        let obj = mEntry.Allocate(envRef, envTy)
+        mEntry.Store(obj, mSlot)
+        mEntry.Exit()
+
+        let annotated = WithAnnotations(pkg, env: true, linkage: ChirLinkage.INTERNAL)
+        let decls = ArenaCGDeclarations(annotated)
+        let funcs = [decls.FindFunction("@makeGenericEnv")]
+        let ir = EmitFixture(annotated, funcs)
+        @Expect(ir.contains("getelementptr inbounds ptr, ptr addrspace(1)") ||
+            ir.contains("getelementptr inbounds i8*, i8* addrspace(1)*"))
+        @Expect(ir.contains(", i32 1"))
+        @Expect(ir.contains("store ptr null, ptr addrspace(1)") ||
+            ir.contains("store i8* null, i8* addrspace(1)*"))
     }
 }

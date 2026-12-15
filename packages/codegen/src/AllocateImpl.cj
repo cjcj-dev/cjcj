@@ -42,4 +42,12 @@ private func InitializeAutoEnvCallableAbi(irBuilder: IRBuilder2, obj: LLVMValueR
         irBuilder.CreateStore(methodPtr, slot)
         idx++
     }
+    let nullMethodPtr = unsafe { LLVMConstNull(i8PtrType) }
+    while (idx < 2) {
+        let indices = ArrayList<LLVMValueRef>()
+        indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(irBuilder.GetLLVMContext().raw), UInt64(idx), 0) })
+        let slot = irBuilder.CreateInBoundsGEP(i8PtrType, typedPayload, indices, name: "autoenv.method.addr")
+        irBuilder.CreateStore(nullMethodPtr, slot)
+        idx++
+    }
 }

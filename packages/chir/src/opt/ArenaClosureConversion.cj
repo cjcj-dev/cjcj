@@ -137,6 +137,7 @@ private class ArenaClosureConversionPass {
     private let unit: ChirTypeId
     private let object: ChirTypeId
     private let classes = HashMap<String, DefId>()
+    private let adapterFactories = HashMap<DefId, FuncId>()
     private let preExistingClosureDefs = HashMap<String, ArrayList<DefId>>()
     private let defFlags = ArrayList<UInt8>()
     private let globalEnvs = HashMap<FuncId, DefId>()
@@ -2907,6 +2908,7 @@ private class ArenaClosureConversionPass {
         let boxed = if (IsSpecializedBase(wanted) && !InheritsClosureBase(have, types.ReadType(wanted).defId)) {
             WrapSpecializedBase(body, block, before, input, wanted)
         } else { input }
+        if (ValueType(body, boxed) == needed) { return boxed }
         return Insert(body, block, before, ExprKind.CLASS_STATIC_CAST, [boxed], ty: needed)
     }
 
@@ -2922,7 +2924,18 @@ private class ArenaClosureConversionPass {
     private func WrapSpecializedBase(body: ChirFuncArena, block: BlockId, before: ExprId, input: ValId,
         base: ChirTypeId): ValId {
         let adapter = Adapter(base)
-        let mode = types.ReadType(StripRefs(ValueType(body, input))).modal
+        let have = StripRefs(ValueType(body, input))
+        let mode = types.ReadType(have).modal
+        if (mode == 0 && types.ReadType(base).modal == 0 && IsGenericBase(have)) {
+            if (let Some(factory) <- adapterFactories.get(adapter)) {
+                let expectedParam = types.TypeArgument(types.ReadFunction(factory).signature, 0)
+                let arg = if (ValueType(body, input) == expectedParam) { input } else {
+                    Insert(body, block, before, ExprKind.CLASS_STATIC_CAST, [input], ty: expectedParam)
+                }
+                return Insert(body, block, before, ExprKind.APPLY, [FuncRef(body, factory), arg],
+                    ty: Ref(base), payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+            }
+        }
         return PopulateEnv(body, block, before, ClassType(adapter, [], mode: mode), [input])
     }
 
@@ -2963,6 +2976,25 @@ private class ArenaClosureConversionPass {
             ty: genericRet, payload: [0u64, UInt64(types.ReadDefinition(adapter).typeId), 0u64])
         let unboxed = ConvertABIValue(directBody, directEntry, ARENA_INVALID_ID, called, directRet)
         Return(directBody, directEntry, unboxed, directSlot)
+        let adaptSig = FunctionType([Ref(parent)], Ref(def.typeId))
+        let slowAttrs = [Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO, Attribute.INTERNAL,
+            Attribute.NO_DEBUG_INFO, Attribute.NO_INLINE]
+        let slowWrap = NewFunction("_CC" + name + "$w", types.strings.Intern("_CC" + name + "$w"),
+            adaptSig, slowAttrs)
+        let (slowBody, slowEntry, slowParams, slowRet, slowSlot) = CreateMethodBody(slowWrap)
+        let slowEnv = PopulateEnv(slowBody, slowEntry, ARENA_INVALID_ID, ClassType(adapter, []), [slowParams[0]])
+        let slowCast = Insert(slowBody, slowEntry, ARENA_INVALID_ID, ExprKind.CLASS_STATIC_CAST, [slowEnv], ty: slowRet)
+        Return(slowBody, slowEntry, slowCast, slowSlot)
+        let fastAttrs = [Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO, Attribute.INTERNAL,
+            Attribute.NO_DEBUG_INFO]
+        let fastAdapt = NewFunction("_CC" + name + "$a", types.strings.Intern("_CC" + name + "$a"),
+            adaptSig, fastAttrs)
+        let (adaptBody, adaptEntry, adaptParams, adaptRet, adaptSlot) = CreateMethodBody(fastAdapt)
+        let wrapped = Insert(adaptBody, adaptEntry, ARENA_INVALID_ID, ExprKind.APPLY,
+            [FuncRef(adaptBody, slowWrap), adaptParams[0]], ty: adaptRet,
+            payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+        Return(adaptBody, adaptEntry, wrapped, adaptSlot)
+        adapterFactories[adapter] = fastAdapt
         return adapter
     }
 

@@ -413,6 +413,64 @@ class ArenaClosureConversionTest {
     }
 
     @TestCase
+    func genericClosureBaseAdaptsThroughFastFactoryAndColdSlowWrapper(): Unit {
+        let f = ArenaCCFixture()
+        var row = TypeSlot()
+        row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        row.binderId = f.types.ReserveBinder()
+        row.nameId = f.types.strings.Intern("_C5fetch_T")
+        row.auxBits = UInt64(f.types.strings.Intern("T"))
+        let generic = f.types.InternType(row, [])
+        let (fetch, fetchEntry, fetchParams) = f.Define("_C5fetch", f.Signature([generic], generic),
+            generics: [generic])
+        f.Return(fetch, fetch.RootGroup(), fetchEntry, fetchParams[0])
+
+        let concrete = f.Signature([f.intType], f.intType)
+        let (body, entry, p) = f.Define("_C4host", concrete)
+        let (lambda, group, child, lParams) = f.Lambda(body, entry, "_CLinc", concrete)
+        f.Return(body, group, child, lParams[0])
+        let fetched = f.Result(body, entry, ExprKind.APPLY, [f.Reference(body, fetch.FunctionId()), lambda],
+            concrete, payload: [body.StoreIds([concrete]).Pack(), ccAbsent, 0u64])
+        let called = f.Result(body, entry, ExprKind.APPLY, [fetched, p[0]], f.intType, payload: ccCall)
+        f.Return(body, body.RootGroup(), entry, called)
+        f.Run()
+
+        let adapterDef = f.types.ReadDefinition(f.FindDefinition("$Cw$CiF0llE"))
+        @Assert(adapterDef.methods.len, 2u32)
+
+        let slowId = f.FindFunction("_CC$Cw$CiF0llE$w")
+        let slowFn = f.types.ReadFunction(slowId)
+        @Assert(ArenaHasAttr((slowFn.attrBits, slowFn.attrHigh), Attribute.NO_INLINE))
+        @Assert(ArenaHasAttr((slowFn.attrBits, slowFn.attrHigh), Attribute.COMPILER_ADD))
+        let slowBody = f.pkg.GetBody(slowId).getOrThrow()
+        @Assert(f.Instructions(slowBody, ExprKind.ALLOCATE).size, 2)
+
+        let fastId = f.FindFunction("_CC$Cw$CiF0llE$a")
+        let fastFn = f.types.ReadFunction(fastId)
+        @Assert(!ArenaHasAttr((fastFn.attrBits, fastFn.attrHigh), Attribute.NO_INLINE))
+        @Assert(ArenaHasAttr((fastFn.attrBits, fastFn.attrHigh), Attribute.COMPILER_ADD))
+        let fastBody = f.pkg.GetBody(fastId).getOrThrow()
+        let fastApplies = f.Instructions(fastBody, ExprKind.APPLY)
+        @Assert(fastApplies.size, 1)
+        @Assert(fastBody.ReadValue(fastBody.Operand(fastApplies[0], 0)).meta, slowId)
+
+        // Caller invokes _CC$Cw$CiF0llE$a instead of inline-allocating $Cw$CiF0llE.
+        var callsFastFactory = false
+        for (applyExpr in f.Instructions(body, ExprKind.APPLY)) {
+            let callee = body.Operand(applyExpr, 0)
+            if (ArenaValueTag(callee) == ARENA_FUNCTION && body.ReadValue(callee).meta == fastId) {
+                callsFastFactory = true
+            }
+        }
+        @Assert(callsFastFactory)
+        let adapterId = f.FindDefinition("$Cw$CiF0llE")
+        for (allocExpr in f.Instructions(body, ExprKind.ALLOCATE)) {
+            let allocTy = UInt32(body.WordAt(body.Payload(allocExpr), 0))
+            @Assert(f.types.ReadType(allocTy).defId != adapterId)
+        }
+    }
+
+    @TestCase
     func escapedMonomorphizedMemberOfGenericClassGetsNonGenericWrapper(): Unit {
         // std.net: SocketCommon<NS>.lazyLocalAddress instantiated for DopraOtherSocketImpl and
         // passed as a value from the concrete UnixSocket.localAddress getter.

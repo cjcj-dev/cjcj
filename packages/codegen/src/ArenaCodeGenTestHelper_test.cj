@@ -428,6 +428,10 @@ struct CGBlock {
         Emit(ExprKind.UNBOX_TO_VALUE, ty, [value.value])
     }
 
+    func ClassStaticCast(ty: ArenaTypeRef, value: CGOperand): CGOperand {
+        Emit(ExprKind.CLASS_STATIC_CAST, ty, [value.value])
+    }
+
     func Debug(ty: ArenaTypeRef, value: CGOperand, name: String): CGOperand {
         Emit(ExprKind.DEBUGEXPR, ty, [value.value], payload: [UInt64(types.InternString(name))])
     }
