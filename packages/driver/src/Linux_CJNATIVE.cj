@@ -119,6 +119,26 @@ public open class Linux_CJNATIVE <: Gnu {
         super.AddSystemLibraryPaths()
     }
 
+    protected open override func AppendCRuntimeLibrarySearchPaths(tool: Tool): Unit {
+        // Bundled ld.lld has no built-in SEARCH_DIR and no cjld.lds script.
+        // Emit discovered C runtime library directories after user -L, SDK libs,
+        // $LIBRARY_PATH, and gccLibPath so system dirs always have lowest precedence.
+        // Android_CJNATIVE and Ohos_CJNATIVE manage their own sysroot/toolchain -L paths.
+        if (driverOptions.target.os != OSType.LINUX ||
+            driverOptions.target.env == EnvironmentType.ANDROID ||
+            driverOptions.target.env == EnvironmentType.OHOS) {
+            return
+        }
+        let seen = HashSet<String>()
+        for (path in GetCRuntimeLibraryPath()) {
+            if (path.isEmpty() || seen.contains(path) || !FileUtil.IsDir(path)) {
+                continue
+            }
+            seen.add(path)
+            tool.AppendArg("-L" + path)
+        }
+    }
+
     protected open override func GenerateLinkOptions(tool: Tool): Unit {
         if (driverOptions.linkStatic) {
             if (driverOptions.EnableSanitizer()) {

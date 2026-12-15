@@ -506,6 +506,7 @@ public open class Gnu <: ToolChain {
         if (!gccLibPath.isEmpty()) {
             tool.AppendArg("-L" + gccLibPath)
         }
+        AppendCRuntimeLibrarySearchPaths(tool)
         if (driverOptions.discardEhFrame && driverOptions.target.os != OSType.WINDOWS) {
             tool.AppendArg("-T")
             tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "discard_eh_frame.lds"))
@@ -531,6 +532,10 @@ public open class Gnu <: ToolChain {
         HandleSanitizer(tool, cangjieLibPath, gccLibPath)
         GenerateLinkOptionsOfBuiltinLibs(tool)
         GenerateLinkOptions(tool)
+    }
+
+    protected open func AppendCRuntimeLibrarySearchPaths(tool: Tool): Unit {
+        let _ = tool
     }
 
     protected open func GenerateLinkOptions(tool: Tool): Unit {

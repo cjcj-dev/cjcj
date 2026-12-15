@@ -20,6 +20,25 @@ private func HasLinkArg(args: Array<String>, expected: String): Bool {
     return false
 }
 
+private func FindLinkArgIndex(args: Array<String>, expected: String): Int64 {
+    for (i in 0..args.size) {
+        if (args[i] == expected) {
+            return i
+        }
+    }
+    return -1
+}
+
+private func CountLinkArg(args: Array<String>, expected: String): Int64 {
+    var count: Int64 = 0
+    for (arg in args) {
+        if (arg == expected) {
+            count++
+        }
+    }
+    return count
+}
+
 @When[os == "Linux"]
 private func InstallFakeExecutable(dir: String, name: String): String {
     let path = FileUtil.JoinPath(dir, name)
@@ -412,6 +431,162 @@ class BundledToolDefaultsTest {
                     }
                 }
             }
+        }
+    }
+
+    @TestCase
+    func LinuxBundledLldEmitsCRuntimeLibrarySearchPathsAfterGccLibPath(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        let llvmBin = FileUtil.JoinPath(root, "third_party/llvm/bin")
+        let userLib = FileUtil.JoinPath(root, "user-lib")
+        let sysroot = FileUtil.JoinPath(root, "sysroot")
+        let sysLib = FileUtil.JoinPath(sysroot, "lib")
+        let sysUsrLib = FileUtil.JoinPath(sysroot, "usr/lib")
+        let sysTripleLib = FileUtil.JoinPath(sysUsrLib, "aarch64-linux-gnu")
+        let sysGccLib = FileUtil.JoinPath(sysUsrLib, "gcc/aarch64-linux-gnu/14")
+        let armSysroot = FileUtil.JoinPath(root, "arm-sysroot")
+        let armLib = FileUtil.JoinPath(armSysroot, "lib")
+        let armUsrLib = FileUtil.JoinPath(armSysroot, "usr/lib")
+        FSDirectory.create(llvmBin, recursive: true)
+        FSDirectory.create(userLib, recursive: true)
+        FSDirectory.create(sysLib, recursive: true)
+        FSDirectory.create(sysTripleLib, recursive: true)
+        FSDirectory.create(sysGccLib, recursive: true)
+        FSDirectory.create(armLib, recursive: true)
+        FSDirectory.create(armUsrLib, recursive: true)
+        File.writeTo(FileUtil.JoinPath(sysGccLib, "crtbeginS.o"), Array<UInt8>())
+        File.writeTo(FileUtil.JoinPath(sysGccLib, "crtendS.o"), Array<UInt8>())
+        let manager = TempFileManager.Instance()
+        try {
+            let _ = InstallFakeExecutable(llvmBin, "llvm-objcopy")
+            let _ = InstallFakeExecutable(llvmBin, "llvm-ar")
+            let bundledLld = InstallFakeExecutable(llvmBin, "ld.lld")
+
+            // 1. Cross-compile Linux aarch64 with --sysroot: bundled ld.lld must receive
+            //    sysroot C runtime library dirs AFTER user -L, Cangjie SDK -L, and -L<gccLibPath>.
+            let crossOpts = DriverOptions()
+            crossOpts.output = root
+            crossOpts.outputMode = OutputMode.EXECUTABLE
+            crossOpts.moduleName = "cross_sysroot_c_rt"
+            crossOpts.host.arch = ArchType.X86_64
+            crossOpts.host.os = OSType.LINUX
+            crossOpts.host.env = EnvironmentType.GNU
+            crossOpts.target.arch = ArchType.AARCH64
+            crossOpts.target.os = OSType.LINUX
+            crossOpts.target.env = EnvironmentType.GNU
+            crossOpts.sysroot = sysroot
+            crossOpts.customizedSysroot = true
+            crossOpts.librarySearchPaths.add(userLib)
+            @Assert(manager.Init(crossOpts, false), true)
+            let crossCmds = ArrayList<ToolBatch>()
+            try (diag = DiagnosticEngine()) {
+                let driver = Driver(["cjc"], diag)
+                driver.cangjieHome = root
+                let chain = Linux_CJNATIVE(driver, crossOpts, crossCmds)
+                chain.InitializeLibraryPaths()
+                @Assert(chain.PrepareDependencyPath(), true)
+                @Expect(chain.ldPath, bundledLld)
+                let objPath = FileUtil.JoinPath(manager.GetTempFolder(), "cross_sysroot_c_rt.o")
+                let objs = ArrayList<BundledTempFileInfo>([
+                    BundledTempFileInfo(fileName: "cross_sysroot_c_rt", filePath: objPath,
+                        rawPath: objPath, isFrontendOutput: true)
+                ])
+                @Assert(chain.ProcessGeneration(objs), true)
+                @Assert(crossCmds.size, 1)
+                let args = crossCmds[0][0].GetArgs()
+                let userIdx = FindLinkArgIndex(args, "-L" + userLib)
+                let sdkIdx = FindLinkArgIndex(args, "-L" + FileUtil.JoinPath(root, "lib/linux_aarch64_cjnative"))
+                let gccIdx = FindLinkArgIndex(args, "-L" + sysGccLib)
+                let tripleIdx = FindLinkArgIndex(args, "-L" + sysTripleLib)
+                let usrLibIdx = FindLinkArgIndex(args, "-L" + sysUsrLib)
+                let libIdx = FindLinkArgIndex(args, "-L" + sysLib)
+                @Assert(userIdx >= 0, true)
+                @Assert(sdkIdx > userIdx, true)
+                @Assert(gccIdx > sdkIdx, true)
+                @Assert(tripleIdx > gccIdx, true)
+                @Assert(usrLibIdx > gccIdx, true)
+                @Assert(libIdx > gccIdx, true)
+                @Expect(CountLinkArg(args, "-L" + sysTripleLib), 1)
+                @Expect(CountLinkArg(args, "-L" + sysUsrLib), 1)
+            }
+            manager.DeleteTempFiles()
+
+            // 2. Native Linux host (default sysroot="/"): every discovered existing C runtime
+            //    directory is emitted as -L after user -L and SDK -L.
+            let nativeOpts = DriverOptions()
+            nativeOpts.output = root
+            nativeOpts.outputMode = OutputMode.EXECUTABLE
+            nativeOpts.moduleName = "native_linux_c_rt"
+            nativeOpts.host = HostTripleInfo()
+            nativeOpts.target = HostTripleInfo()
+            nativeOpts.librarySearchPaths.add(userLib)
+            @Assert(manager.Init(nativeOpts, false), true)
+            let nativeCmds = ArrayList<ToolBatch>()
+            try (diag = DiagnosticEngine()) {
+                let driver = Driver(["cjc"], diag)
+                driver.cangjieHome = root
+                let chain = Linux_CJNATIVE(driver, nativeOpts, nativeCmds)
+                chain.InitializeLibraryPaths()
+                @Assert(chain.PrepareDependencyPath(), true)
+                @Expect(chain.ldPath, bundledLld)
+                let objPath = FileUtil.JoinPath(manager.GetTempFolder(), "native_linux_c_rt.o")
+                let objs = ArrayList<BundledTempFileInfo>([
+                    BundledTempFileInfo(fileName: "native_linux_c_rt", filePath: objPath,
+                        rawPath: objPath, isFrontendOutput: true)
+                ])
+                @Assert(chain.ProcessGeneration(objs), true)
+                @Assert(nativeCmds.size, 1)
+                let args = nativeCmds[0][0].GetArgs()
+                let cRuntimeDirs = chain.GetCRuntimeLibraryPath()
+                @Assert(!cRuntimeDirs.isEmpty(), true)
+                let userIdx = FindLinkArgIndex(args, "-L" + userLib)
+                let runtimeIdx = FindLinkArgIndex(args,
+                    "-L" + FileUtil.JoinPath(FileUtil.JoinPath(root, "runtime/lib"), nativeOpts.GetCangjieLibTargetPathName()))
+                @Assert(userIdx >= 0, true)
+                @Assert(runtimeIdx > userIdx, true)
+                for (dir in cRuntimeDirs) {
+                    if (FileUtil.IsDir(dir)) {
+                        let idx = FindLinkArgIndex(args, "-L" + dir)
+                        @Assert(idx > runtimeIdx, true)
+                        @Expect(CountLinkArg(args, "-L" + dir), 1)
+                    }
+                }
+            }
+            manager.DeleteTempFiles()
+
+            // 3. ARM32 deduplication: archFolderName == "lib" adds <sysroot>/lib and
+            //    <sysroot>/usr/lib twice in AddCRuntimeLibraryPaths; emitted -L must be deduplicated.
+            let armOpts = DriverOptions()
+            armOpts.output = root
+            armOpts.outputMode = OutputMode.EXECUTABLE
+            armOpts.moduleName = "arm32_dedup_c_rt"
+            armOpts.target.arch = ArchType.ARM32
+            armOpts.target.os = OSType.LINUX
+            armOpts.target.env = EnvironmentType.GNU
+            armOpts.sysroot = armSysroot
+            armOpts.customizedSysroot = true
+            @Assert(manager.Init(armOpts, false), true)
+            let armCmds = ArrayList<ToolBatch>()
+            try (diag = DiagnosticEngine()) {
+                let driver = Driver(["cjc"], diag)
+                driver.cangjieHome = root
+                let chain = Linux_CJNATIVE(driver, armOpts, armCmds)
+                chain.InitializeLibraryPaths()
+                @Assert(chain.PrepareDependencyPath(), true)
+                let objPath = FileUtil.JoinPath(manager.GetTempFolder(), "arm32_dedup_c_rt.o")
+                let objs = ArrayList<BundledTempFileInfo>([
+                    BundledTempFileInfo(fileName: "arm32_dedup_c_rt", filePath: objPath,
+                        rawPath: objPath, isFrontendOutput: true)
+                ])
+                @Assert(chain.ProcessGeneration(objs), true)
+                @Assert(armCmds.size, 1)
+                let args = armCmds[0][0].GetArgs()
+                @Expect(CountLinkArg(args, "-L" + armLib), 1)
+                @Expect(CountLinkArg(args, "-L" + armUsrLib), 1)
+            }
+        } finally {
+            manager.DeleteTempFiles()
+            let _ = removeIfExists(root, recursive: true)
         }
     }
 }
