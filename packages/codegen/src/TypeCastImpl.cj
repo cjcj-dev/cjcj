@@ -423,7 +423,8 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
         let layout = targetArray.GetLLVMType()
         let tmp = irBuilder.CreateEntryAlloca(targetArray)
         if (irBuilder.IsTypeContainsRef(layout)) {
-            irBuilder.CopyReferenceAggregateToNative(layout, tmp, sourceValue, irBuilder.GetLayoutSize_64(targetTy))
+            irBuilder.CopyReferenceAggregateToNative(layout, tmp, sourceValue, irBuilder.GetLayoutSize_64(targetTy),
+                untrustedRef: irBuilder.IsUntrustedRefCHIRType(targetTy))
         } else {
             irBuilder.CreateMemCpy(tmp, 0u32, sourceValue, 0u32, irBuilder.GetLayoutSize_32(targetTy))
         }
@@ -441,7 +442,8 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
             let args = ArrayList<LLVMValueRef>([
                 tmp, sourceValue, dataPtr, irBuilder.GetLayoutSize_64(targetTy)
             ])
-            irBuilder.CallGCReadAgg(targetCGType.GetLayoutType(), args)
+            irBuilder.CallGCReadAgg(targetCGType.GetLayoutType(), args,
+                untrustedRef: irBuilder.IsUntrustedRefCHIRType(targetTy))
         } else {
             irBuilder.CreateMemCpy(tmp, 0u32, dataPtr, 0u32, irBuilder.GetLayoutSize_32(targetTy))
         }

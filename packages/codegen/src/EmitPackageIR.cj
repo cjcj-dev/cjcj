@@ -547,12 +547,6 @@ private func NeedsCrossPackageDeduplication(name: String, pkgCtx: CGPkgContext):
         }
         return false
     }
-    if (name.endsWith(".ti") || name.endsWith(".tt")) {
-        // Static generic-instantiation `.ti` globals are emitted as `Private` via `EmitStaticGenericTIs`
-        // without package-prefixed names; any non-current-package `.ti`/`.tt` promoted across partitions
-        // must be WeakODR so independent packages instantiating the same foreign generic type deduplicate.
-        return !name.startsWith(currentPkg + ":")
-    }
     return false
 }
 
@@ -614,6 +608,27 @@ private func SetSymbolLinkageType(cgMod: CGModule): ArrayList<String> {
                 unsafe { LLVMGlobalEraseMetadata(value, kind) }
                 if (unsafe { LLVMIsDeclaration(value) } == 0) {
                     ApplySymbolLinkage(value, linkage, pkgCtx, moduleHandle, names)
+                }
+            } else if (unsafe { LLVMIsDeclaration(value) } == 0) {
+                // Single-partition (`--apc=1`, `markByMD = false`) definitions carry their
+                // LLVM linkage directly without LinkageType metadata; still attach ELF/COFF
+                // COMDAT and hide Attribute.INTERNAL ODR helpers for CHIR-backed globals/functions.
+                let currentLinkage = unsafe { LLVMGetLinkage(value) }
+                let isODR = currentLinkage == LLVMLinkageValue(LLVMLinkage.WeakODR) ||
+                    currentLinkage == LLVMLinkageValue(LLVMLinkage.LinkOnceAny) ||
+                    currentLinkage == LLVMLinkageValue(LLVMLinkage.LinkOnceODR)
+                if (isODR) {
+                    let name = LLVMCStringToString(unsafe { LLVMGetValueName(value) }) ?? ""
+                    if (LookupCHIRGlobalForDeduplication(name, pkgCtx).isSome()) {
+                        AttachComdatIfSupported(value, name, moduleHandle, pkgCtx.GetGlobalOptions().target)
+                        if (IsInternalCHIRSymbol(name, pkgCtx)) {
+                            names.add(name)
+                            unsafe {
+                                LLVMSetVisibility(value, 1) // LLVMHiddenVisibility
+                                LLVMSetDLLStorageClass(value, 0) // LLVMDefaultStorageClass
+                            }
+                        }
+                    }
                 }
             }
             // Some ODR definitions have no LinkageType annotation.
@@ -824,7 +839,8 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
                     let load = irBuilder.CreateEntryAlloca(thisLLVMType)
                     let _ = irBuilder.CreateCJMemSetStructWith0(load)
                     irBuilder.CallGCReadAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                        [load, basePtr, thisParamWithoutTI, size64]))
+                        [load, basePtr, thisParamWithoutTI, size64]),
+                        untrustedRef: irBuilder.IsUntrustedRefCHIRType(thisCHIRType))
                     irBuilder.CallGCWriteAgg(thisLLVMType, ArrayList<LLVMValueRef>(
                         [thisParamWithTI, payloadPtr, load, size64]))
                 } else {
@@ -887,7 +903,8 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
                 let load = irBuilder.CreateEntryAlloca(thisLLVMType)
                 let _ = irBuilder.CreateCJMemSetStructWith0(load)
                 irBuilder.CallGCReadAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                    [load, thisParamWithTI, payloadPtr, size64]))
+                    [load, thisParamWithTI, payloadPtr, size64]),
+                    untrustedRef: irBuilder.IsUntrustedRefCHIRType(thisCHIRType))
                 irBuilder.CallGCWriteAgg(thisLLVMType, ArrayList<LLVMValueRef>(
                     [basePtr, thisParamWithoutTI, load, size64]))
             } else {
@@ -1893,7 +1910,10 @@ private let WASM_METADATA_ATTRIBUTES: Array<(String, String)> = [
     (CJTYPE_NAME_ATTR, "type_fields"), (CJTI_OFFSETS_ATTR, "type_fields"),
     (CJTI_TYPE_ARGS_ATTR, "type_fields"), (CJTI_FIELDS_ATTR, "type_fields"),
     (CJTT_FIELDS_FNS_ATTR, "type_fields"), (CJTI_UPPER_BOUNDS_ATTR, "type_fields"),
-    (CJED_FUNC_TABLE_ATTR, "type_fields"), ("CFileReflect", "reflect_gv")
+    (CJED_FUNC_TABLE_ATTR, "type_fields"),
+    ("CFileReflectPkgInfo", "reflect_pkginfo"),
+    ("CFileReflectStr", "reflect_gv"),
+    ("CFileReflect", "reflect_gv")
 ]
 
 private func SetWasmMetadataSection(global: LLVMValueRef, suffix: String): Unit {
@@ -1910,9 +1930,7 @@ private func PlaceWasmMetadata(module: LLVMModuleHandle, used: ArrayList<LLVMVal
                 if (unsafe { LLVMIsDeclaration(global) == 0 &&
                     LLVMSelfhostGlobalObjectHasEmptySection(global) != 0 &&
                     LLVMSelfhostGlobalVariableHasAttribute(global, key.value, UInt32(attribute.size)) != 0 }) {
-                    let pkgInfo = attribute == "CFileReflect" &&
-                        (LLVMCStringToString(unsafe { LLVMGetValueName(global) }) ?? "").endsWith(".packageInfo")
-                    SetWasmMetadataSection(global, if (pkgInfo) { "reflect_pkginfo" } else { suffix })
+                    SetWasmMetadataSection(global, suffix)
                     used.add(global)
                 }
                 global = unsafe { LLVMGetNextGlobal(global) }

@@ -219,4 +219,182 @@ public class UniversalMultiObjectApcTest {
             }
         }
     }
+
+    @TestCase
+    public func singleModuleApc1OdrHelpersEmitComdatHiddenAndLocalized(): Unit {
+        for (targetOS in [OSType.LINUX, OSType.DARWIN, OSType.WINDOWS, OSType.WASI]) {
+            let b = CGFixture("apc1_odr_pkg")
+            let opts = GlobalOptions()
+            opts.target.os = targetOS
+            opts.jobs = MaybeUInt64(1u64)
+            opts.aggressiveParallelCompile = MaybeUInt64(1u64)
+            opts.disableCodegenConcurrency = true
+            opts.displayLineInfo = false
+            opts.optimizationLevel = OptimizationLevel.O0
+            let diag = DiagnosticEngine()
+            let pkgCtx = TestCodeGenContext(FrozenPackage(b.pkg), opts, false, diag)
+            try {
+                let mod = CGModule(SubCHIRPackage(1, index: 0), pkgCtx)
+                pkgCtx.AddCGModule(mod)
+                let decls = pkgCtx.arenaDeclarations
+                let voidFnTy = decls.GetFuncTy(ArrayList<ArenaTypeRef>(), decls.GetVoidTy())
+                let pkgInit = decls.CreateFunction(voidFnTy, "_CGP12apc1_odr_pkgiiHv", packageName: "apc1_odr_pkg")
+                pkgInit.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+                decls.pkg.typeArena.SetPackageInitFuncIds(pkgInit.id, ARENA_INVALID_ID)
+
+                let ovfFn = decls.CreateFunction(voidFnTy, "_COsaddHll", packageName: "apc1_odr_pkg")
+                ovfFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
+                ovfFn.EnableAttr(Attribute.INTERNAL)
+                let ccFn = decls.CreateFunction(voidFnTy, "_CC$Cw$CiF0llE$g", packageName: "apc1_odr_pkg")
+                ccFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
+                ccFn.EnableAttr(Attribute.INTERNAL)
+                let publicOdrFn = decls.CreateFunction(voidFnTy, "_CN12apc1_odr_pkg10public_odrHv", packageName: "apc1_odr_pkg")
+                publicOdrFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
+
+                // Simulate --apc=1 / parallel == false (markByMD = false -> direct LLVM linkage, no LinkageType MD).
+                let defineApc1 = { fn: ArenaFunction, linkage: LLVMLinkage =>
+                    let raw = mod.GetOrInsertCGFunction(fn).GetRawFunction()
+                    try (ir = IRBuilder2(mod)) {
+                        ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(raw, "entry"))
+                        ir.CreateRetVoid()
+                    }
+                    AddLinkageTypeMetadata(raw, linkage, false)
+                    return raw
+                }
+                let _ = defineApc1(ovfFn, LLVMLinkage.LinkOnceODR)
+                let _ = defineApc1(ccFn, LLVMLinkage.LinkOnceODR)
+                let _ = defineApc1(publicOdrFn, LLVMLinkage.LinkOnceODR)
+
+                let localized = HashSet<String>()
+                GenSubCHIRPackages(pkgCtx, localizedSymbols: Some(localized))
+
+                let handle = mod.GetLLVMModule().getOrThrow()
+                @Assert(VerifyModule(handle).ok)
+                let ir = handle.PrintToString()
+                let expectsComdat = targetOS == OSType.LINUX || targetOS == OSType.WINDOWS
+
+                @Expect(ir.contains("define linkonce_odr hidden void @_COsaddHll()"), true)
+                @Expect(ir.contains("define linkonce_odr hidden void @\"_CC$Cw$CiF0llE$g\"()"), true)
+                @Expect(ir.contains("define linkonce_odr void @_CN12apc1_odr_pkg10public_odrHv()"), true)
+                @Expect(ir.contains("$_COsaddHll = comdat any"), expectsComdat)
+                @Expect(ir.contains("$\"_CC$Cw$CiF0llE$g\" = comdat any"), expectsComdat)
+                @Expect(ir.contains("$_CN12apc1_odr_pkg10public_odrHv = comdat any"), expectsComdat)
+                @Expect(localized.contains("_COsaddHll"), true)
+                @Expect(localized.contains("_CC$Cw$CiF0llE$g"), true)
+                @Expect(localized.contains("_CN12apc1_odr_pkg10public_odrHv"), false)
+            } finally {
+                pkgCtx.Clear()
+            }
+        }
+    }
+
+    @TestCase
+    public func semanticLLVMAttributesForStringAnnoExceptionAndUntrustedRef(): Unit {
+        let b = CGFixture("semantic_attrs_pkg")
+        let pkg = b.pkg
+        let i64Ty = b.GetInt64Ty()
+        let clsDef = b.CreateClassDef(pkg.name, "Node", "Node")
+        pkg.definitions.add(clsDef.id)
+        clsDef.AddField("x", i64Ty)
+        let clsTy = b.GetClassTy(clsDef, ArrayList<ArenaTypeRef>())
+        clsDef.SetType(clsTy)
+        let refCls = b.GetRefTy(clsTy)
+
+        let optDef = b.CreateEnumDef(pkg.name, "OptNode")
+        pkg.definitions.add(optDef.id)
+        let optTy = b.GetEnumTy(optDef, ArrayList<ArenaTypeRef>())
+        optDef.SetType(optTy)
+        optDef.AddCtor("None", ArrayList<ArenaTypeRef>())
+        optDef.AddCtor("Some", ArrayList<ArenaTypeRef>([refCls]))
+
+        let safeStructDef = b.CreateStructDef(pkg.name, "SafePair")
+        pkg.definitions.add(safeStructDef.id)
+        safeStructDef.AddField("node", refCls)
+        safeStructDef.AddField("n", i64Ty)
+        let safeStructTy = b.GetStructTy(safeStructDef, ArrayList<ArenaTypeRef>())
+        safeStructDef.SetType(safeStructTy)
+
+        let enumStructDef = b.CreateStructDef(pkg.name, "OptPair")
+        pkg.definitions.add(enumStructDef.id)
+        enumStructDef.AddField("opt", optTy)
+        enumStructDef.AddField("n", i64Ty)
+        let enumStructTy = b.GetStructTy(enumStructDef, ArrayList<ArenaTypeRef>())
+        enumStructDef.SetType(enumStructTy)
+
+        let voidFnTy = b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetUnitTy())
+        let annoInit = b.CreateFunction(voidFnTy, "custom_anno_init", packageName: pkg.name)
+        var annoInitRow = pkg.typeArena.ReadFunction(annoInit.id)
+        annoInitRow.isAnnoInit = true
+        pkg.typeArena.SetFunction(annoInit.id, annoInitRow)
+        let annoFactory = b.CreateFunction(voidFnTy, "custom_anno_factory", packageName: pkg.name)
+        annoFactory.SetFuncKind(FuncKind.ANNOFACTORY_FUNC)
+
+        let opts = GlobalOptions()
+        opts.target.os = OSType.LINUX
+        opts.optimizationLevel = OptimizationLevel.O2
+        let pkgCtx = TestCodeGenContext(FrozenPackage(pkg), opts, false, DiagnosticEngine())
+        let mod = CGModule(SubCHIRPackage(1), pkgCtx, llvmContext: LLVMContextHandle.Create())
+        try (ir = IRBuilder2(mod)) {
+            let matFn = GetCjStringMaterializeFunction(mod, 0)
+            @Expect(HasAttributeAtIndex(matFn, UInt32.Max, "cj.string.materialize"), true)
+
+            let decls = mod.GetCGContext().declarations
+            let rawAnnoInit = mod.GetOrInsertCGFunction(decls.FunctionReference(annoInit.id)).GetRawFunction()
+            let rawAnnoFactory = mod.GetOrInsertCGFunction(decls.FunctionReference(annoFactory.id)).GetRawFunction()
+            @Expect(HasAttributeAtIndex(rawAnnoInit, UInt32.Max, "cj.anno.init"), true)
+            @Expect(HasAttributeAtIndex(rawAnnoFactory, UInt32.Max, "cj.anno.factory"), true)
+            @Expect(HasAttributeAtIndex(rawAnnoFactory, UInt32.Max, "cj.anno.init"), false)
+
+            let safeTy = decls.TypeAt(safeStructTy.id)
+            let enumTy = decls.TypeAt(enumStructTy.id)
+            @Expect(ir.IsUntrustedRefCHIRType(safeTy), false)
+            @Expect(ir.IsUntrustedRefCHIRType(enumTy), true)
+
+            // Emit gcread.struct and gcread.static.struct for both safe and enum-bearing structs.
+            let ctx = mod.GetLLVMContext()
+            let refTy = ArenaCGType.GetRefType(ctx)
+            let unitTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let testFn = mod.GetOrInsertFunction("test_untrusted_reads",
+                ArenaCGType.GetCodeGenFunctionType(ctx, unitTy, ArrayList<LLVMTypeRef>([refTy])))
+            SetCangjieGC(testFn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(testFn, "entry"))
+            let owner = unsafe { LLVMGetParam(testFn, 0u32) }
+            let safeLLVM = mod.GetArenaCGType(safeTy).GetLLVMType()
+            let enumLLVM = mod.GetArenaCGType(enumTy).GetLLVMType()
+            let dstSafe = ir.CreateEntryAlloca(safeLLVM, name: "dst.safe")
+            let dstEnum = ir.CreateEntryAlloca(enumLLVM, name: "dst.enum")
+            let srcPayload = ir.GetPayloadFromObject(owner)
+            let safeCall = ir.CallGCReadStruct(dstSafe, owner, srcPayload, ir.GetInt64(16), safeLLVM,
+                untrustedRef: ir.IsUntrustedRefCHIRType(safeTy))
+            let enumCall = ir.CallGCReadStruct(dstEnum, owner, srcPayload, ir.GetInt64(16), enumLLVM,
+                untrustedRef: ir.IsUntrustedRefCHIRType(enumTy))
+            let gvEnum = GetOrInsertLLVMGlobal(mod.GetLLVMModule().getOrThrow(), "global_enum_pair", enumLLVM)
+            let staticEnumCall = ir.CallGCReadStaticAgg(enumLLVM,
+                ArrayList<LLVMValueRef>([dstEnum, gvEnum, ir.GetInt64(16)]),
+                untrustedRef: ir.IsUntrustedRefCHIRType(enumTy))
+            ir.CreateRetVoid()
+
+            let handle = mod.GetLLVMModule().getOrThrow()
+            @Assert(VerifyModule(handle).ok)
+            let untrustedKind = LLVMGetMDKindID(ctx, "untrusted_ref")
+            @Expect(unsafe { LLVMGetMetadata(safeCall, untrustedKind) }.isNull(), true)
+            @Expect(unsafe { LLVMGetMetadata(enumCall, untrustedKind) }.isNull(), false)
+            @Expect(unsafe { LLVMGetMetadata(staticEnumCall, untrustedKind) }.isNull(), false)
+
+            // Verify fallback runtime exception helper gets cj.exception.factory + readonly String param.
+            let exBlock = ir.CreateBasicBlockAtEnd(testFn, "ex.check")
+            ir.SetInsertPoint(exBlock)
+            ir.CreateOverflowOrArithmeticException("overflow", isOverflow: false)
+            var exHelper = LLVMNullValue()
+            try (cName = unsafe { LibC.mallocCString("rt$CreateArithmeticException_msg") }.asResource()) {
+                exHelper = unsafe { LLVMGetNamedFunction(handle.raw, cName.value) }
+            }
+            @Assert(!exHelper.isNull(), true)
+            @Expect(HasAttributeAtIndex(exHelper, UInt32.Max, "cj.exception.factory"), true)
+            @Expect(HasAttributeAtIndex(exHelper, 1u32, "readonly"), true)
+        } finally {
+            mod.Clear()
+            pkgCtx.Clear()
+        }
+    }
 }

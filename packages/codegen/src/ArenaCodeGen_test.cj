@@ -4,7 +4,8 @@ import cjcj::basic.{Diagnostic, DiagnosticEngine}
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.{ARENA_INVALID_ID, ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, Attribute,
     CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, CHIRMode, ChirArenaPackage,
-    ChirFuncArena, DebugLocation, DefId, ExprKind, ExprKindName, FuncKind, INVALID_LOCATION, IntrinsicKind,
+    ChirFuncArena, CLOSURE_ADAPTER_FACTORY, CLOSURE_ADAPTER_SLOW_WRAPPER, DebugLocation, DefId, ExprKind, ExprKindName,
+    FuncKind, INVALID_LOCATION, IntrinsicKind,
     Linkage as ChirLinkage, ModalInfo, Position, ToRangeIfNotZero}
 import cjcj::chir.opt.{ArenaMarkClassHasInited, ArenaVTable}
 import cjcj::option.{ParseTargetTriple, ArchType, GlobalOptions, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
@@ -1667,6 +1668,9 @@ public class ArenaCodeGenTest {
             "_CC$Cw$CiF0llE$w", srcCodeIdentifier: "_CC$Cw$CiF0llE$w", packageName: fixtureName)
         slowWrap.EnableAttr(Attribute.COMPILER_ADD)
         slowWrap.EnableAttr(Attribute.NO_INLINE)
+        var slowRow = pkg.typeArena.ReadFunction(slowWrap.id)
+        slowRow.closureAdapterKind = CLOSURE_ADAPTER_SLOW_WRAPPER
+        pkg.typeArena.SetFunction(slowWrap.id, slowRow)
         let sParam = slowWrap.Param(cgRef, FixtureLocation(3))
         let sEntry = FixtureBody(slowWrap).Entry()
         let sRet = sEntry.Allocate(c.GetRefTy(ciRef), ciRef)
@@ -1680,6 +1684,9 @@ public class ArenaCodeGenTest {
         let fastAdapt = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([cgRef]), ciRef),
             "_CC$Cw$CiF0llE$a", srcCodeIdentifier: "_CC$Cw$CiF0llE$a", packageName: fixtureName)
         fastAdapt.EnableAttr(Attribute.COMPILER_ADD)
+        var fastRow = pkg.typeArena.ReadFunction(fastAdapt.id)
+        fastRow.closureAdapterKind = CLOSURE_ADAPTER_FACTORY
+        pkg.typeArena.SetFunction(fastAdapt.id, fastRow)
         let aParam = fastAdapt.Param(cgRef, FixtureLocation(4))
         let aEntry = FixtureBody(fastAdapt).Entry()
         let aRet = aEntry.Allocate(c.GetRefTy(ciRef), ciRef)

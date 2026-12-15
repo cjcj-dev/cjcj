@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
+import cjcj::chir.CustomDefKind
 import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, OSType, TripleInfo}
 import std.collection.ArrayList
 import std.unittest.*
@@ -19,10 +20,26 @@ class ArrayViewLoadTest {
         return CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
     }
 
+    private func CreateStructType(b: ArenaCGDeclarations, pkgName: String, srcName: String,
+        genericArgs!: ArrayList<ArenaTypeRef> = ArrayList<ArenaTypeRef>()): ArenaTypeRef {
+        let def = b.Nominal(CustomDefKind.TYPE_STRUCT, pkgName, srcName, source: srcName)
+        b.pkg.definitions.add(def.id)
+        let ty = b.GetStructTy(def, genericArgs)
+        def.SetType(ty)
+        return ty
+    }
+
     // Loads a three-field record from a managed object into a local and
     // returns whether the typed view path handled it, plus the function body.
-    private func Emit(arch: ArchType, name: String, indexWidth!: UInt32 = 64u32): (Bool, String) {
+    private func Emit(arch: ArchType, pkgName: String, srcName: String,
+        llvmStructName!: String = "record.custom", indexWidth!: UInt32 = 64u32,
+        genericCount!: Int64 = 0): (Bool, String) {
         let b = CGFixture("array_view")
+        let args = ArrayList<ArenaTypeRef>()
+        for (_ in 0..genericCount) {
+            args.add(b.GetInt64Ty())
+        }
+        let chirStructTy = CreateStructType(b, pkgName, srcName, genericArgs: args)
         let module = Module(b, arch)
         // try-with-resources is Unit-typed, so the result leaves through a local.
         var result = (false, "")
@@ -30,7 +47,7 @@ class ArrayViewLoadTest {
             let ctx = module.GetLLVMContext()
             let ref = ArenaCGType.GetRefType(ctx)
             let word = unsafe { LLVMIntTypeInContext(ctx.raw, indexWidth) }
-            let layout = GetOrCreateNamedStructType(ctx, name)
+            let layout = GetOrCreateNamedStructType(ctx, llvmStructName)
             SetStructTypeBody(layout, ArrayList<LLVMTypeRef>([ref, word, word]))
             let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let fn = module.GetOrInsertFunction("copy",
@@ -40,7 +57,8 @@ class ArrayViewLoadTest {
             let owner = unsafe { LLVMGetParam(fn, 0u32) }
             let source = ir.GetPayloadFromObject(owner)
             let destination = ir.CreateEntryAlloca(layout, name: "view")
-            let typed = ir.TryLoadManagedView(layout, source, owner, destination)
+            let modChirTy = module.GetCGContext().declarations.TypeAt(chirStructTy.id)
+            let typed = ir.TryLoadManagedView(layout, source, owner, destination, chirType: Some(modChirTy))
             ir.CreateRetVoid()
             let handle = module.GetLLVMModule().getOrThrow()
             let verified = VerifyModule(handle)
@@ -55,7 +73,7 @@ class ArrayViewLoadTest {
 
     @TestCase
     func managedArrayViewUsesTypedScalarLoads(): Unit {
-        let (typed, body) = Emit(ArchType.X86_64, "record.std.core:Array<T>")
+        let (typed, body) = Emit(ArchType.X86_64, "std.core", "Array", genericCount: 1)
         @Expect(typed)
         @Expect(body.contains("call ptr addrspace(1) @llvm.cj.gcread.ref("))
         @Expect(!body.contains("@llvm.cj.gcread.struct."))
@@ -65,12 +83,12 @@ class ArrayViewLoadTest {
 
     @TestCase
     func managedStringViewUsesTypedScalarLoads(): Unit {
-        let (typed, body) = Emit(ArchType.X86_64, "record.std.core:String", indexWidth: 32u32)
+        let (typed, body) = Emit(ArchType.X86_64, "std.core", "String", indexWidth: 32u32)
         @Expect(typed)
         @Expect(body.contains("call ptr addrspace(1) @llvm.cj.gcread.ref("))
         @Expect(body.split("load i32, ptr addrspace(1)").size, 3)
         @Expect(body.split("store i32 ").size, 3)
-        let (wrongLayout, _) = Emit(ArchType.X86_64, "record.std.core:String")
+        let (wrongLayout, _) = Emit(ArchType.X86_64, "std.core", "String")
         @Expect(!wrongLayout)
     }
 
@@ -113,7 +131,8 @@ class ArrayViewLoadTest {
 
     @TestCase
     func otherRecordsKeepTheGenericLoad(): Unit {
-        let (typed, body) = Emit(ArchType.X86_64, "record.default:View")
+        // Even if the LLVM struct carries a fake std.core:Array name, non-Array CHIR types keep generic loads.
+        let (typed, body) = Emit(ArchType.X86_64, "default", "View", llvmStructName: "record.std.core:Array<T>")
         @Expect(!typed)
         @Expect(!body.contains("@llvm.cj.gcread.ref("))
     }
@@ -121,7 +140,7 @@ class ArrayViewLoadTest {
     @TestCase
     func thirtyTwoBitTargetsKeepTheGenericLoad(): Unit {
         for (arch in [ArchType.ARM32, ArchType.WASM32]) {
-            let (typed, body) = Emit(arch, "record.std.core:Array<T>")
+            let (typed, body) = Emit(arch, "std.core", "Array", genericCount: 1)
             @Expect(!typed)
             @Expect(!body.contains("@llvm.cj.gcread.ref("))
         }

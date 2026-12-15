@@ -936,11 +936,11 @@ private class SplitGraphNode <: FunctionSplitItem {
         parentDef = if (row.owner == ARENA_INVALID_ID) { None } else { Some(Int64(row.owner)) }
         let linkage = decls.pkg.FunctionLinkTypeInfo(id)
         let wrapped = decls.pkg.WrappedRawMethod(id).isSome()
-        eligible = exprNum >= 1 && exprNum <= 96 && InlineCandidate(decls, row, name, linkage, wrapped)
+        eligible = exprNum >= 1 && exprNum <= 96 && InlineCandidate(decls, row, linkage, wrapped)
     }
 }
 
-private func InlineCandidate(decls: ArenaCGDeclarations, row: FuncSlot, name: String, linkage: CHIRLinkage, wrapped: Bool): Bool {
+private func InlineCandidate(decls: ArenaCGDeclarations, row: FuncSlot, linkage: CHIRLinkage, wrapped: Bool): Bool {
     let attr = { a: Attribute => ArenaDeclAttr(row.attrBits, row.attrHigh, a) }
     let kind = { k: FuncKind => row.kind == UInt8(FuncKindIndex(k)) }
     if (attr(Attribute.IMPORTED) && !attr(Attribute.GENERIC_INSTANTIATED) &&
@@ -954,7 +954,7 @@ private func InlineCandidate(decls: ArenaCGDeclarations, row: FuncSlot, name: St
         kind(FuncKind.MAIN_ENTRY) || kind(FuncKind.MACRO_FUNC) || kind(FuncKind.ANNOFACTORY_FUNC) ||
         attr(Attribute.NO_INLINE) || attr(Attribute.FOREIGN) || attr(Attribute.NON_RECOMPILE) ||
         attr(Attribute.GENERIC) || (decls.TypeRow(row.signature).flags & 2) != 0 ||
-        row.isCFFIWrapper || IsCHIRWrapper(name) || row.genericParams.len != 0 || wrapped) {
+        row.isCFFIWrapper || row.genericParams.len != 0 || wrapped) {
         return false
     }
     let canCopy = !primal && !(ctor && !attr(Attribute.STATIC))

@@ -95,11 +95,6 @@ public class GenericTypeAndPath {
     }
 }
 
-public func IsCHIRWrapper(chirFuncName: String): Bool {
-    return chirFuncName.endsWith("_cc_imported_wrapper") || chirFuncName.endsWith("_cc_wrapper") ||
-        chirFuncName.endsWith("_cc_abstractFunc_wrapper")
-}
-
 public func CHIRLinkage2LLVMLinkage(chirLinkage: BasicLinkage): LLVMLinkage {
     return match (chirLinkage) {
         case BasicLinkage.WEAK_ODR => LLVMLinkage.WeakODR

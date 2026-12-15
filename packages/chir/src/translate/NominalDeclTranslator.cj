@@ -117,6 +117,7 @@ class NominalDeclTranslator {
         row.attrBits = ArenaAttr(Attribute.CONST) | ArenaAttr(Attribute.COMPILER_ADD) |
             ArenaAttr(Attribute.INITIALIZER) | ArenaAttr(Attribute.NO_INLINE) | ArenaAttr(Attribute.NO_REFLECT_INFO)
         row.defined = true
+        row.isAnnoInit = true
         types.SetFunction(initFunc, row)
         initFuncsForAnnoFactory.add(initFunc)
         driver.SetGlobalInit(globalVar, initFunc)

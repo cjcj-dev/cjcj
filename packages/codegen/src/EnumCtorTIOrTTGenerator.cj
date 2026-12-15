@@ -54,7 +54,11 @@ public class EnumCtorTIOrTTGenerator {
         GenerateGenericEnumCtorTypeTemplate(tt)
         var linkageType = LinkageOfCustomTypeDef(enumDef)
         if (LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.Internal)) {
-            linkageType = LLVMLinkage.Private
+            linkageType = if (enumDef.GetPackageName() != cgCtx.GetCurrentPkgName()) {
+                LLVMLinkage.LinkOnceODR
+            } else {
+                LLVMLinkage.Private
+            }
         }
         AddLinkageTypeMetadata(tt, linkageType, cgCtx.IsCGParallelEnabled())
     }
@@ -88,7 +92,11 @@ public class EnumCtorTIOrTTGenerator {
         GenerateNonGenericEnumCtorTypeInfo(ti)
         var linkageType = LinkageOfCustomTypeDef(enumDef)
         if (LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.Internal)) {
-            linkageType = LLVMLinkage.Private
+            linkageType = if (enumDef.GetPackageName() != cgCtx.GetCurrentPkgName()) {
+                LLVMLinkage.LinkOnceODR
+            } else {
+                LLVMLinkage.Private
+            }
         }
         if (cgCtx.GetCompileOptions().target.os != OSType.WINDOWS) {
             linkageType = LLVMLinkage.LinkOnceODR

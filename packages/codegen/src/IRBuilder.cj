@@ -302,7 +302,8 @@ extend IRBuilder2 {
         return storageType.toUIntNative() == unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }.toUIntNative()
     }
 
-    public func CreateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name!: String = ""): LLVMValueRef {
+    public func CreateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name!: String = "",
+        chirType!: Option<ArenaTypeRef> = None): LLVMValueRef {
         let elementKind = unsafe { LLVMGetTypeKind(elementType) }
         let isAggregate = elementKind == BUILDER_LLVM_STRUCT_TYPE_KIND || elementKind == BUILDER_LLVM_ARRAY_TYPE_KIND
         let global = unsafe { LLVMIsAGlobalVariable(LLVMSelfhostStripInBoundsOffsets(addr)) }
@@ -311,11 +312,11 @@ extend IRBuilder2 {
                 return CreateReadOnlyGlobalLoad(elementType, addr, name, isAggregate)
             }
             if (IsTypeContainsRef(elementType)) {
-                return CreateStaticReferenceLoad(elementType, addr, isAggregate)
+                return CreateStaticReferenceLoad(elementType, addr, isAggregate, chirType: chirType)
             }
         }
         if (isAggregate) {
-            return CreateAggregateLoad(elementType, addr, elementKind)
+            return CreateAggregateLoad(elementType, addr, elementKind, chirType: chirType)
         }
         if (elementKind == LLVM_FUNCTION_TYPE_KIND) {
             return addr
@@ -348,8 +349,22 @@ extend IRBuilder2 {
         return loaded
     }
 
+    internal func CurrentLoadResultType(): Option<ArenaTypeRef> {
+        if (let Some(currentExpr) <- chirExpr) {
+            if (let Some(result) <- currentExpr.Result()) {
+                return result.GetType()
+            }
+        }
+        return None
+    }
+
+    internal func ResolveLoadType(chirType: Option<ArenaTypeRef>): Option<ArenaTypeRef> {
+        if (chirType.isSome()) { return chirType }
+        return CurrentLoadResultType()
+    }
+
     internal func CreateStaticReferenceLoad(elementType: LLVMTypeRef, addr: LLVMValueRef,
-        isAggregate: Bool): LLVMValueRef {
+        isAggregate: Bool, chirType!: Option<ArenaTypeRef> = None): LLVMValueRef {
         if (!isAggregate) {
             return CallGCReadStaticRef(addr)
         }
@@ -357,11 +372,14 @@ extend IRBuilder2 {
         let size = unsafe {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(elementType), 0)
         }
-        CallGCReadStaticAgg(elementType, ArrayList<LLVMValueRef>([tempVal, addr, size]))
+        let resolvedType = ResolveLoadType(chirType)
+        let untrustedRef = resolvedType.map({ t => IsUntrustedRefCHIRType(t) }) ?? false
+        CallGCReadStaticAgg(elementType, ArrayList<LLVMValueRef>([tempVal, addr, size]), untrustedRef: untrustedRef)
         return tempVal
     }
 
-    internal func CreateAggregateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, elementKind: Int32): LLVMValueRef {
+    internal func CreateAggregateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, elementKind: Int32,
+        chirType!: Option<ArenaTypeRef> = None): LLVMValueRef {
         if (elementKind == BUILDER_LLVM_STRUCT_TYPE_KIND) {
             let structName = LLVMCStringToString(unsafe { LLVMGetStructName(elementType) }) ?? ""
             if (structName == UNIT_TYPE_STR) {
@@ -373,11 +391,14 @@ extend IRBuilder2 {
         let size = unsafe {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), sizeInBytes, 0)
         }
+        let resolvedType = ResolveLoadType(chirType)
         if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
-            if (TryLoadManagedView(elementType, addr, baseObject, tempVal)) {
+            if (TryLoadManagedView(elementType, addr, baseObject, tempVal, chirType: resolvedType)) {
                 return tempVal
             } else if (IsTypeContainsRef(elementType)) {
-                CallGCReadAgg(elementType, ArrayList<LLVMValueRef>([tempVal, baseObject, addr, size]))
+                let untrustedRef = resolvedType.map({ t => IsUntrustedRefCHIRType(t) }) ?? false
+                CallGCReadAgg(elementType, ArrayList<LLVMValueRef>([tempVal, baseObject, addr, size]),
+                    untrustedRef: untrustedRef)
             } else {
                 CopyNoRefOrMemCpy(elementType, tempVal, addr, size)
             }
@@ -407,7 +428,7 @@ extend IRBuilder2 {
     }
 
     func TryLoadManagedView(layout: LLVMTypeRef, source: LLVMValueRef, owner: LLVMValueRef,
-        destination: LLVMValueRef): Bool {
+        destination: LLVMValueRef, chirType!: Option<ArenaTypeRef> = None): Bool {
         let options = GetCGContext().GetCompileOptions()
         // The field check below assumes 64-bit words; the LLVM barrier split
         // (CJBarrierSplit.cpp:454) skips 32-bit pointer targets as well.
@@ -420,10 +441,18 @@ extend IRBuilder2 {
             return false
         }
         let refTy = ArenaCGType.GetRefType(GetLLVMContext())
-        let indexTy = match (LLVMCStringToString(unsafe { LLVMGetStructName(layout) }) ?? "") {
-            case "record.std.core:Array<T>" => unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
-            case "record.std.core:String" => unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }
-            case _ => return false
+        let resolvedType = ResolveLoadType(chirType)
+        let indexTy = if (let Some(ty) <- resolvedType) {
+            let stripped = DeRef(ty)
+            if (stripped.IsStructArray()) {
+                unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
+            } else if (stripped.IsString()) {
+                unsafe { LLVMInt32TypeInContext(GetLLVMContext().raw) }
+            } else {
+                return false
+            }
+        } else {
+            return false
         }
         if (unsafe { LLVMStructGetTypeAtIndex(layout, 0u32) }.toUIntNative() != refTy.toUIntNative() ||
             unsafe { LLVMStructGetTypeAtIndex(layout, 1u32) }.toUIntNative() != indexTy.toUIntNative() ||
@@ -590,7 +619,7 @@ extend IRBuilder2 {
             }
             return tempVal
         }
-        let loaded = CreateLoad(elementType, cgVal.GetRawValue(), name: name)
+        let loaded = CreateLoad(elementType, cgVal.GetRawValue(), name: name, chirType: Some(originalType))
         if (originalType.IsEnum()) {
             LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "untrusted_ref",
                 GetCGContext().GetEmptyMDTuple())
@@ -632,6 +661,9 @@ extend IRBuilder2 {
                 fnKind == FuncKind.FINALIZER) {
                 return
             }
+            if (!IsDirectNonGenericClassFieldAccess(expr)) {
+                return
+            }
         } else {
             return
         }
@@ -642,17 +674,29 @@ extend IRBuilder2 {
             unsafe { LLVMGetNumOperands(slotAddress) } != 3) {
             return
         }
-        let gepTy = unsafe { LLVMGetGEPSourceElementType(slotAddress) }
-        if (gepTy.isNull() || unsafe { LLVMGetTypeKind(gepTy) } != 10 ||
-            unsafe { LLVMIsLiteralStruct(gepTy) } != 0) { return }
-        let structName = LLVMCStringToString(unsafe { LLVMGetStructName(gepTy) }) ?? ""
-        if (!structName.startsWith("ObjLayout.") || structName.contains("<")) { return }
         let payload = cgMod.GetArenaCGType(stripped).GetSize() ?? 0
         if (payload <= 0) { return }
         let derefBytes = RuntimeLayout.ObjectHeaderSize + UInt64(payload)
         let bytesVal = unsafe { LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), derefBytes, 0) }
         let md = LLVMCreateMDTuple(GetLLVMContext(), LLVMValueToMetadata(bytesVal))
         LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "cj.deref", md)
+    }
+
+    private func IsDirectNonGenericClassFieldAccess(expr: ArenaExpr): Bool {
+        let (baseVal, pathLen) = if (expr.Kind() == ExprKind.LOAD) {
+            let localVar = expr.Operand(0).AsLocalVar() ?? return false
+            let defExpr = localVar.DefExpr() ?? return false
+            if (defExpr.Kind() != ExprKind.GET_ELEMENT_REF) { return false }
+            (defExpr.Operand(0), defExpr.IndexPath().size)
+        } else if (expr.Kind() == ExprKind.FIELD) {
+            (expr.Operand(0), expr.IndexPath().size)
+        } else {
+            return false
+        }
+        if (pathLen != 1) { return false }
+        let baseTy = (baseVal.GetType() ?? return false).StripAllRefs()
+        return baseTy.IsClass() && !baseTy.IsAutoEnv() && baseTy.GetTypeArgs().isEmpty() &&
+            baseTy.GetClassDef().GetGenericTypeParams().isEmpty() && !baseTy.GetClassDef().IsInterface()
     }
 
     private func IsCurrentLoadCTypeAggregate(): Bool {

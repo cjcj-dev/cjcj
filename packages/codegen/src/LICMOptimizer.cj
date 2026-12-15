@@ -35,10 +35,7 @@ class LICMOptimizer {
         let bbSet = HashSet<UIntNative>()
         var basicBlock = unsafe { LLVMGetFirstBasicBlock(cgFunc.GetRawFunction()) }
         while (!basicBlock.isNull()) {
-            let basicBlockName = LLVMCStringToString(unsafe { LLVMGetBasicBlockName(basicBlock) }) ?? ""
-            if (basicBlockName.startsWith("prepForVirtualCall.bb")) {
-                bbSet.add(basicBlock.toUIntNative())
-            }
+            bbSet.add(basicBlock.toUIntNative())
             basicBlock = unsafe { LLVMGetNextBasicBlock(basicBlock) }
         }
 

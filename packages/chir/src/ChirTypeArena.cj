@@ -78,6 +78,14 @@ public class ChirStringTable {
     }
 }
 
+public const CLOSURE_ADAPTER_NONE: UInt8 = 0
+public const CLOSURE_ADAPTER_SLOW_WRAPPER: UInt8 = 1
+public const CLOSURE_ADAPTER_FACTORY: UInt8 = 2
+
+public const CFFI_WRAPPER_NONE: UInt8 = 0
+public const CFFI_WRAPPER_PUBLIC_STUB: UInt8 = 1
+public const CFFI_WRAPPER_PKG_WRAPPER: UInt8 = 2
+
 public struct FuncSlot {
     public var attrBits: UInt64 = 0
     public var attrHigh: UInt64 = 0
@@ -95,6 +103,9 @@ public struct FuncSlot {
     public var linkage: UInt8 = 0
     public var defined: Bool = false
     public var isCFFIWrapper: Bool = false
+    public var cffiWrapperKind: UInt8 = CFFI_WRAPPER_NONE
+    public var closureAdapterKind: UInt8 = CLOSURE_ADAPTER_NONE
+    public var isAnnoInit: Bool = false
     public var propLoc: UInt64 = 0
 }
 

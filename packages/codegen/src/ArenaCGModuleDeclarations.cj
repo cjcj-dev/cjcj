@@ -199,9 +199,12 @@ public class ArenaCGFunctionSignature {
 
     func SetAggregateParamAttributes(fn: LLVMValueRef): Unit {
         for (i in 0..signature.row.argLen - 1) {
-            let layout = layouts.Resolve(signature.Arg(i)).getOrThrow()
+            let param = signature.Arg(i)
+            let layout = layouts.Resolve(param).getOrThrow()
             if (let Some(size) <- layout.knownSize) {
-                AddAggregateParamAttribute(fn, UInt32(realArgs[Int64(i)]), layout.valueType, size: size)
+                let isCoreArray = IsStructArray(layouts.declarations.interner, param.id)
+                AddAggregateParamAttribute(fn, UInt32(realArgs[Int64(i)]), layout.valueType, size: size,
+                    isCoreArray: isCoreArray)
             }
         }
     }
@@ -219,9 +222,16 @@ public class ArenaCGFunctionSignature {
         }
         SetSRetAttributes(fn)
         let count = min(declared.row.argLen - 1, UInt32(realArgs.size))
-        for (i in 0..count where declared.Arg(i).kind == TypeKind.TYPE_STRUCT) {
-            AddParamAttr(fn, UInt32(realArgs[Int64(i)]), "readonly")
-            AddParamAttr(fn, UInt32(realArgs[Int64(i)]), "nocapture")
+        for (i in 0..count) {
+            let declaredParam = declared.Arg(i)
+            let sigParam = signature.Arg(i)
+            let paramIdx = realArgs[Int64(i)]
+            if (declaredParam.kind == TypeKind.TYPE_STRUCT ||
+                (sigParam.kind == TypeKind.TYPE_STRUCT && IsString(layouts.declarations.interner, sigParam.id) &&
+                    unsafe { LLVMGetTypeKind(args[paramIdx]) } == 12)) {
+                AddParamAttr(fn, UInt32(paramIdx), "readonly")
+                AddParamAttr(fn, UInt32(paramIdx), "nocapture")
+            }
         }
         SetAggregateParamAttributes(fn)
         SetManagedObjectAttributes(fn, options)
@@ -396,10 +406,10 @@ public class ArenaCGModuleDeclarations {
         let name = SymbolName(decls.FunctionName(id, referenceName: referenceName))
         let fn = GetOrInsertFunctionDeclaration(moduleHandle, name, sig.LLVMType())
         let linkage = referenceLinkage ?? decls.pkg.FunctionLinkTypeInfo(id)
-        if (row.defined) { AddLinkageTypeMetadata(fn, CHIRLinkage2LLVMLinkage(linkage), parallel && !IsCHIRWrapper(name)) }
+        if (row.defined) { AddLinkageTypeMetadata(fn, CHIRLinkage2LLVMLinkage(linkage), parallel) }
         else if (linkage == BasicLinkage.EXTERNAL_WEAK) { unsafe { LLVMSetLinkage(fn, LLVMLinkageValue(LLVMLinkage.ExternalWeak)) } }
         if (row.defined && sig.cFunc) {
-            SetCFFIStub(row.isCFFIWrapper, decls.Name(row.name), fn)
+            SetCFFIStub(row.cffiWrapperKind, row.isCFFIWrapper, fn)
         }
         sig.SetAttributes(fn, declared, options)
         if (forWrapper) { AddFnAttr(fn, "wrapper") }
@@ -425,6 +435,12 @@ public class ArenaCGModuleDeclarations {
         if (row.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))) {
             AddFnAttr(fn, "optsize")
             AddFnAttr(fn, "minsize")
+        }
+        if (row.isAnnoInit) {
+            AddFnAttr(fn, "cj.anno.init")
+        }
+        if (row.kind == UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC))) {
+            AddFnAttr(fn, "cj.anno.factory")
         }
         if (attr(Attribute.NO_SIDE_EFFECT)) {
             AddFnAttr(fn, "nounwind")

@@ -460,17 +460,20 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
     let aggregateType = destCGType.GetLLVMType()
     let dest = addr.GetRawValue()
     if (irBuilder.IsTypeContainsRef(aggregateType)) {
+        let untrusted = irBuilder.IsUntrustedRefCHIRType(destCGType.GetOriginal())
         let fieldSizeValue = irBuilder.GetInt64(fieldSize)
         if (irBuilder.IsGlobalVariableBasePtr(dest)) {
-            let source = irBuilder.ReadManagedAggregateSourceIfNeeded(raw, aggregateType, fieldSizeValue)
+            let source = irBuilder.ReadManagedAggregateSourceIfNeeded(raw, aggregateType, fieldSizeValue,
+                untrustedRef: untrusted)
             return Some(CallGCWriteStaticStruct(irBuilder, dest, source, fieldSizeValue, aggregateType))
         }
         if (IsAddressSpacePointer(dest, 1u32) && !irBuilder.IsPlainLocalReferenceAddress(dest)) {
-            let source = irBuilder.ReadManagedAggregateSourceIfNeeded(raw, aggregateType, fieldSizeValue)
+            let source = irBuilder.ReadManagedAggregateSourceIfNeeded(raw, aggregateType, fieldSizeValue,
+                untrustedRef: untrusted)
             let baseObj = irBuilder.GetTrackedManagedBase(dest) ?? dest
             return Some(irBuilder.CallGCWriteStruct(baseObj, dest, source, fieldSizeValue, aggregateType))
         }
-        irBuilder.CopyReferenceAggregateToNative(aggregateType, dest, raw, fieldSizeValue)
+        irBuilder.CopyReferenceAggregateToNative(aggregateType, dest, raw, fieldSizeValue, untrustedRef: untrusted)
     } else {
         irBuilder.CopyNativeAggregate(aggregateType, raw, dest)
     }
@@ -488,7 +491,8 @@ private func TryStoreStaticAggregateValueForAddress(irBuilder: IRBuilder2, store
     let fieldSizeValue = irBuilder.GetInt64(destCGType.GetSize() ?? 0)
     let storedType = unsafe { LLVMTypeOf(storedValue) }
     let source = if (IsPointerLLVMType(storedType)) {
-        irBuilder.ReadManagedAggregateSourceIfNeeded(storedValue, aggregateType, fieldSizeValue)
+        irBuilder.ReadManagedAggregateSourceIfNeeded(storedValue, aggregateType, fieldSizeValue,
+            untrustedRef: irBuilder.IsUntrustedRefCHIRType(destCGType.GetOriginal()))
     } else {
         let kind = unsafe { LLVMGetTypeKind(storedType) }
         if (kind != LLVM_STRUCT_TYPE_KIND && kind != LLVM_ARRAY_TYPE_KIND && kind != LLVM_VECTOR_TYPE_KIND &&
@@ -731,7 +735,8 @@ private func StoreRawArrayAggregateElement(irBuilder: IRBuilder2, rawArrayValue:
     }
     let elementType = elementCGType.GetLLVMType()
     if (irBuilder.IsTypeContainsRef(elementType)) {
-        let source = irBuilder.ReadManagedAggregateSourceIfNeeded(rawElementValue, elementType, sizeValue)
+        let source = irBuilder.ReadManagedAggregateSourceIfNeeded(rawElementValue, elementType, sizeValue,
+            untrustedRef: irBuilder.IsUntrustedRefCHIRType(elementCGType.GetOriginal()))
         return irBuilder.CallGCWriteStruct(rawArrayValue, elementPtr, source, sizeValue, elementType)
     }
     let align = irBuilder.GetCGModule().GetABITypeAlignment(elementType)

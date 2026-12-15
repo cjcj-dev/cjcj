@@ -283,7 +283,14 @@ class ArenaCGTypeInfos {
                 unsafe { LLVMSetLinkage(info, LLVMLinkageValue(LLVMLinkage.LinkOnceODR)); LLVMSetVisibility(info, 1) }
             }
         } else if (ty.row.defId != ARENA_INVALID_ID) {
-            AddLinkageTypeMetadata(info, CHIRLinkage2LLVMLinkage(decls.pkg.DefinitionLinkTypeInfo(ty.row.defId)), symbols.parallel)
+            let defLinkage = decls.pkg.DefinitionLinkTypeInfo(ty.row.defId)
+            let isForeignDef = decls.Name(def.packageName) != decls.GetName()
+            let llvmLinkage = if (isForeignDef && defLinkage == BasicLinkage.INTERNAL) {
+                LLVMLinkage.LinkOnceODR
+            } else {
+                CHIRLinkage2LLVMLinkage(defLinkage)
+            }
+            AddLinkageTypeMetadata(info, llvmLinkage, symbols.parallel)
         } else { unsafe { LLVMSetLinkage(info, LLVMLinkageValue(LLVMLinkage.LinkOnceODR)) } }
         if (ty.kind == TypeKind.TYPE_CLASS && (!modifiable || ty.row.argLen == 0)) {
             let extName = GenClassTypeInfoExtPart(moduleHandle, ctx, layouts.data, info)
@@ -438,8 +445,12 @@ class ArenaCGTypeInfos {
                 continue
             }
             DefineTypeTemplate(ty, def, name, template, finalizer)
-            let llvmLinkage = if (linkage == BasicLinkage.INTERNAL) { LLVMLinkage.Private }
-                else { CHIRLinkage2LLVMLinkage(linkage) }
+            let isForeignDef = decls.Name(def.packageName) != decls.GetName()
+            let llvmLinkage = if (linkage == BasicLinkage.INTERNAL) {
+                if (isForeignDef) { LLVMLinkage.LinkOnceODR } else { LLVMLinkage.Private }
+            } else {
+                CHIRLinkage2LLVMLinkage(linkage)
+            }
             AddLinkageTypeMetadata(template, llvmLinkage, symbols.parallel)
             if (symbols.options.enableCompileDebug && let Some(di) <- diBuilder && let Some(owner) <- layouts.owner) {
                 di.CreateAnonymousTypeForGenericType(template, owner.GetCGPkgContext().arenaDeclarations.TypeAt(id))

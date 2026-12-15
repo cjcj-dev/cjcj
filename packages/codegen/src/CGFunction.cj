@@ -81,7 +81,8 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
                 let tmp = builder.CreateEntryAlloca(paramDerefType)
                 if (builder.IsTypeContainsRef(paramDerefType)) {
                     builder.CreateCJMemSetStructWith0(tmp)
-                    builder.CallGCReadStruct(tmp, thisVal, dataPtr, builder.GetInt64(size), paramDerefType)
+                    builder.CallGCReadStruct(tmp, thisVal, dataPtr, builder.GetInt64(size), paramDerefType,
+                        untrustedRef: builder.IsUntrustedRefCHIRType(receiverType.GetOriginal()))
                 } else {
                     builder.CallGCReadGenericPayload(tmp, thisVal, builder.GetInt32(size))
                 }

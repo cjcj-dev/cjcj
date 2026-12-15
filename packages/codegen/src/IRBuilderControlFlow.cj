@@ -515,10 +515,16 @@ extend IRBuilder2 {
     private func GetOrInsertRuntimeExceptionHelper(funcName: String): (LLVMValueRef, LLVMTypeRef) {
         if (let Some(helperNode) <- GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(funcName)) {
             let cgFunctionValue = cgMod.GetOrInsertCGFunction(helperNode)
-            return (cgFunctionValue.GetRawFunction(), cgFunctionValue.signature.LLVMType())
+            let rawFn = cgFunctionValue.GetRawFunction()
+            AddFnAttr(rawFn, "cj.exception.factory")
+            return (rawFn, cgFunctionValue.signature.LLVMType())
         }
         let fallbackType = GetRuntimeExceptionHelperType()
-        return (GetOrInsertRuntimeFunction(funcName, fallbackType), fallbackType)
+        let rawFn = GetOrInsertRuntimeFunction(funcName, fallbackType)
+        AddFnAttr(rawFn, "cj.exception.factory")
+        AddParamAttr(rawFn, 0u32, "readonly")
+        AddParamAttr(rawFn, 0u32, "nocapture")
+        return (rawFn, fallbackType)
     }
 
     internal func CreateImplicitUsedFunctionCall(helperName: String, args: ArrayList<LLVMValueRef>): LLVMValueRef {

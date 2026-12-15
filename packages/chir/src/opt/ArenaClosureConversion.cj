@@ -542,7 +542,8 @@ private class ArenaClosureConversionPass {
 
     private func NewFunction(name: String, source: StrId, signature: ChirTypeId, attrs: Array<Attribute>,
         owner!: DefId = ARENA_INVALID_ID, generics!: Array<ChirTypeId> = [], defined!: Bool = true,
-        lambda!: Bool = false, loc!: UInt64 = 0, linkage!: Option<Linkage> = None): FuncId {
+        lambda!: Bool = false, loc!: UInt64 = 0, linkage!: Option<Linkage> = None,
+        closureAdapterKind!: UInt8 = CLOSURE_ADAPTER_NONE): FuncId {
         let (low, high) = Attrs(attrs)
         var row = FuncSlot()
         row.attrBits = low
@@ -558,6 +559,7 @@ private class ArenaClosureConversionPass {
         row.genericParams = types.StoreDeclarationIds(generics)
         row.defined = defined
         row.kind = if (lambda) { UInt8(FuncKindIndex(FuncKind.LAMBDA)) } else { 0u8 }
+        row.closureAdapterKind = closureAdapterKind
         row.propLoc = loc
         let id = types.AddFunction(row)
         if (defined) {
@@ -2985,7 +2987,8 @@ private class ArenaClosureConversionPass {
         let slowAttrs = [Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO, Attribute.INTERNAL,
             Attribute.NO_DEBUG_INFO, Attribute.NO_INLINE]
         let slowWrap = NewFunction("_CC" + name + "$w", types.strings.Intern("_CC" + name + "$w"),
-            adaptSig, slowAttrs, linkage: Some(Linkage.LINKONCE_ODR))
+            adaptSig, slowAttrs, linkage: Some(Linkage.LINKONCE_ODR),
+            closureAdapterKind: CLOSURE_ADAPTER_SLOW_WRAPPER)
         let (slowBody, slowEntry, slowParams, slowRet, slowSlot) = CreateMethodBody(slowWrap)
         let slowEnv = PopulateEnv(slowBody, slowEntry, ARENA_INVALID_ID, ClassType(adapter, []), [slowParams[0]])
         let slowCast = Insert(slowBody, slowEntry, ARENA_INVALID_ID, ExprKind.CLASS_STATIC_CAST, [slowEnv], ty: slowRet)
@@ -2993,7 +2996,8 @@ private class ArenaClosureConversionPass {
         let fastAttrs = [Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO, Attribute.INTERNAL,
             Attribute.NO_DEBUG_INFO]
         let fastAdapt = NewFunction("_CC" + name + "$a", types.strings.Intern("_CC" + name + "$a"),
-            adaptSig, fastAttrs, linkage: Some(Linkage.LINKONCE_ODR))
+            adaptSig, fastAttrs, linkage: Some(Linkage.LINKONCE_ODR),
+            closureAdapterKind: CLOSURE_ADAPTER_FACTORY)
         let (adaptBody, adaptEntry, adaptParams, adaptRet, adaptSlot) = CreateMethodBody(fastAdapt)
         let wrapped = Insert(adaptBody, adaptEntry, ARENA_INVALID_ID, ExprKind.APPLY,
             [FuncRef(adaptBody, slowWrap), adaptParams[0]], ty: adaptRet,

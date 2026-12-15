@@ -91,6 +91,7 @@ public func GetCjStringMaterializeFunction(cgMod: CGModule, moduleIndex: Int64):
     let name = cgMod.GetCGContext().GetCurrentPkgName() + ".cjstring.materialize." + moduleIndex.toString()
     let function = cgMod.GetOrInsertFunction(name, functionType)
     SetCangjieGC(function)
+    AddFnAttr(function, "cj.string.materialize")
     AddFnAttr(function, "noinline")
     AddFnAttr(function, "optsize")
     AddFnAttr(function, "minsize")

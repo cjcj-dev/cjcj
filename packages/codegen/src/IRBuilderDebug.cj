@@ -223,8 +223,9 @@ extend IRBuilder2 {
                     // Reference aggregates use the typed GC read; non-reference
                     // aggregates retain their managed addresses through typed copies.
                     if (IsTypeContainsRef(elementType)) {
+                        let untrusted = operand.GetType().map({ t => IsUntrustedRefCHIRType(t) }) ?? false
                         CallGCReadAgg(elementType,
-                            ArrayList<LLVMValueRef>([temp, boxedValue, castedPtr, size]))
+                            ArrayList<LLVMValueRef>([temp, boxedValue, castedPtr, size]), untrustedRef: untrusted)
                     } else {
                         CopyNoRefOrMemCpy(elementType, temp, castedPtr, size)
                     }

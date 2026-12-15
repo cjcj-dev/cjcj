@@ -37,14 +37,14 @@ public func IsColdNoReturnSignature(noInline: Bool, isForeign: Bool, returnType:
     return false
 }
 
-func SetCFFIStub(wrapper: Bool, identifier: String, rawFunction: LLVMValueRef): Unit {
+func SetCFFIStub(wrapperKind: UInt8, isWrapper: Bool, rawFunction: LLVMValueRef): Unit {
     CJC_ASSERT(!rawFunction.isNull())
-    if (!wrapper) {
-        AddFnAttr(rawFunction, C2CJ_ATTR)
-    } else if (identifier.contains(":")) {
+    if (wrapperKind == CFFI_WRAPPER_PKG_WRAPPER) {
         AddFnAttr(rawFunction, "pkg_c_wrapper")
-    } else {
+    } else if (wrapperKind == CFFI_WRAPPER_PUBLIC_STUB || isWrapper) {
         AddFnAttr(rawFunction, CJSTUB_ATTR)
+    } else {
+        AddFnAttr(rawFunction, C2CJ_ATTR)
     }
 }
 

@@ -446,7 +446,8 @@ public class ArenaCFFIFuncWrapper {
         }
         let rawPackage = ArenaSymbolName(types, raw.packageName)
         let packageName = if (rawPackage.isEmpty()) { pkg.name } else { rawPackage }
-        if (isForeign || (external && (raw.attrBits & ArenaAttr(Attribute.PRIVATE)) != 0)) {
+        let isPkgWrapper = isForeign || (external && (raw.attrBits & ArenaAttr(Attribute.PRIVATE)) != 0)
+        if (isPkgWrapper) {
             name = packageName + ":" + name
         }
         var wrapper = FuncSlot()
@@ -456,6 +457,7 @@ public class ArenaCFFIFuncWrapper {
         wrapper.linkageName = types.strings.Intern("")
         wrapper.packageName = types.strings.Intern(packageName)
         wrapper.isCFFIWrapper = true
+        wrapper.cffiWrapperKind = if (isPkgWrapper) { CFFI_WRAPPER_PKG_WRAPPER } else { CFFI_WRAPPER_PUBLIC_STUB }
         wrapper.defined = !imported
         wrapper.kind = if (imported) { 0 } else { raw.kind }
         wrapper.genericParams = if (imported) { raw.genericParams } else { ArenaSpan() }

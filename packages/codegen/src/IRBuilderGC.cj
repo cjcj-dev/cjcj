@@ -386,8 +386,48 @@ extend IRBuilder2 {
         return LLVMNullValue()
     }
 
+    public func IsUntrustedRefCHIRType(ty: ArenaTypeRef): Bool {
+        return IsUntrustedRefCHIRTypeRec(ty, HashSet<ChirTypeId>())
+    }
+
+    private func IsUntrustedRefCHIRTypeRec(ty: ArenaTypeRef, visited: HashSet<ChirTypeId>): Bool {
+        let stripped = DeRef(ty)
+        if (!visited.add(stripped.id)) {
+            return false
+        }
+        if (stripped.IsEnum()) {
+            return true
+        }
+        if (stripped.IsStruct()) {
+            for (memberTy in stripped.GetInstantiatedMemberTys(GetCGContext().declarations)) {
+                if (IsUntrustedRefCHIRTypeRec(memberTy, visited)) {
+                    return true
+                }
+            }
+            return false
+        }
+        if (stripped.IsTuple()) {
+            for (elemTy in stripped.GetElementTypes()) {
+                if (IsUntrustedRefCHIRTypeRec(elemTy, visited)) {
+                    return true
+                }
+            }
+            return false
+        }
+        if (stripped.IsVArray()) {
+            return IsUntrustedRefCHIRTypeRec(stripped.GetElementType(), visited)
+        }
+        return false
+    }
+
+    private func AttachUntrustedRefIfNeeded(call: LLVMValueRef, untrustedRef: Bool): Unit {
+        if (untrustedRef && !call.isNull()) {
+            LLVMSetInstructionMetadata(GetLLVMContext(), call, "untrusted_ref", GetCGContext().GetEmptyMDTuple())
+        }
+    }
+
     internal func ReadManagedAggregateSourceIfNeeded(source: LLVMValueRef, structType: LLVMTypeRef,
-        size: LLVMValueRef, sourceBase!: Option<LLVMValueRef> = None): LLVMValueRef {
+        size: LLVMValueRef, sourceBase!: Option<LLVMValueRef> = None, untrustedRef!: Bool = false): LLVMValueRef {
         let sourceRoot = unsafe { LLVMSelfhostStripInBoundsOffsets(source) }
         let isGlobal = !unsafe { LLVMIsAGlobalVariable(sourceRoot) }.isNull()
         if (isGlobal) {
@@ -410,10 +450,12 @@ extend IRBuilder2 {
         }
         let address = CreateBitCast(temp, unsafe { LLVMPointerType(structType, 0u32) })
         if (isGlobal) {
-            CallGCReadStaticAgg(structType, ArrayList<LLVMValueRef>([address, source, size]))
+            CallGCReadStaticAgg(structType, ArrayList<LLVMValueRef>([address, source, size]),
+                untrustedRef: untrustedRef)
         } else {
             let base = sourceBase ?? GetTrackedManagedBase(source) ?? source
-            CallGCReadAgg(structType, ArrayList<LLVMValueRef>([address, base, source, size]))
+            CallGCReadAgg(structType, ArrayList<LLVMValueRef>([address, base, source, size]),
+                untrustedRef: untrustedRef)
         }
         return address
     }
@@ -568,13 +610,14 @@ extend IRBuilder2 {
                 LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
             }
             if (IsTypeContainsRef(structType)) {
+                let untrusted = IsUntrustedRefCHIRType(structCGType.GetOriginal())
                 if (isDstAddrspace1) {
                     StoreStructManagedMemberValue(base, place, cgValue, valueCGType)
                 } else if (IsGlobalVariableBasePtr(place)) {
-                    let source = ReadManagedAggregateSourceIfNeeded(value, structType, size)
+                    let source = ReadManagedAggregateSourceIfNeeded(value, structType, size, untrustedRef: untrusted)
                     CallGCWriteStaticAgg(structType, ArrayList<LLVMValueRef>([place, source, size]))
                 } else {
-                    CopyReferenceAggregateToNative(structType, place, value, size)
+                    CopyReferenceAggregateToNative(structType, place, value, size, untrustedRef: untrusted)
                 }
             } else if (isDstAddrspace1) {
                 CopyNoRefOrMemCpy(structType, place, value, size)
@@ -593,10 +636,10 @@ extend IRBuilder2 {
     }
 
     func CopyReferenceAggregateToNative(aggregateType: LLVMTypeRef, destination: LLVMValueRef,
-        source: LLVMValueRef, size: LLVMValueRef): Unit {
+        source: LLVMValueRef, size: LLVMValueRef, untrustedRef!: Bool = false): Unit {
         if ((GetPointerAddressSpace(destination) ?? 0u32) == 1u32) {
             // Aggregate read barriers require an AS0 destination, even for AS1 stack aliases.
-            let staged = ReadManagedAggregateSourceIfNeeded(source, aggregateType, size)
+            let staged = ReadManagedAggregateSourceIfNeeded(source, aggregateType, size, untrustedRef: untrustedRef)
             // CJ IR restricts addrspacecast users to calls and stores. Address
             // fields through the backing slot when the destination is a cast.
             let slot = if (unsafe { LLVMIsAAddrSpaceCastInst(destination) }.isNull()) {
@@ -610,11 +653,13 @@ extend IRBuilder2 {
         let sourceRoot = unsafe { LLVMSelfhostStripInBoundsOffsets(source) }
         if (!unsafe { LLVMIsAGlobalVariable(sourceRoot) }.isNull() &&
             unsafe { LLVMIsGlobalConstant(sourceRoot) } == 0) {
-            CallGCReadStaticAgg(aggregateType, ArrayList<LLVMValueRef>([destination, source, size]))
+            CallGCReadStaticAgg(aggregateType, ArrayList<LLVMValueRef>([destination, source, size]),
+                untrustedRef: untrustedRef)
         } else if ((GetPointerAddressSpace(source) ?? 0u32) == 1u32 &&
             !IsPlainLocalReferenceAddress(source)) {
             let base = GetTrackedManagedBase(source) ?? source
-            CallGCReadAgg(aggregateType, ArrayList<LLVMValueRef>([destination, base, source, size]))
+            CallGCReadAgg(aggregateType, ArrayList<LLVMValueRef>([destination, base, source, size]),
+                untrustedRef: untrustedRef)
         } else {
             CopyNativeAggregate(aggregateType, source, destination)
         }
@@ -786,11 +831,13 @@ extend IRBuilder2 {
         let valueType = value.GetCGType().getOrThrow()
         var inst = LLVMNullValue()
         if (valueType.IsStructPtrType()) {
-            let structType = valueType.GetPointeeCGType().getOrThrow().GetLLVMType()
+            let pointeeType = valueType.GetPointeeCGType().getOrThrow()
+            let structType = pointeeType.GetLLVMType()
             let size = unsafe {
                 LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
             }
-            let source = ReadManagedAggregateSourceIfNeeded(value.GetRawValue(), structType, size)
+            let source = ReadManagedAggregateSourceIfNeeded(value.GetRawValue(), structType, size,
+                untrustedRef: IsUntrustedRefCHIRType(pointeeType.GetOriginal()))
             inst = CallGCWriteStaticAgg(structType, ArrayList<LLVMValueRef>([globalVar.GetRawValue(), source, size]))
         } else {
             inst = CallGCWriteStaticRef(value.GetRawValue(), globalVar.GetRawValue())
@@ -913,7 +960,8 @@ extend IRBuilder2 {
         return CreateIntrinsicCallNoInvoke(GCREAD_STATIC_REF_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(), args)
     }
 
-    public func CallGCReadStaticAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>): LLVMValueRef {
+    public func CallGCReadStaticAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>,
+        untrustedRef!: Bool = false): LLVMValueRef {
         CJC_ASSERT(args.size == 3)
         var call = LLVMNullValue()
         if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
@@ -923,6 +971,7 @@ extend IRBuilder2 {
             }
         }
         SetAggTypeMetadata(call, structType)
+        AttachUntrustedRefIfNeeded(call, untrustedRef)
         return call
     }
 
@@ -1013,7 +1062,7 @@ extend IRBuilder2 {
     }
 
     public func CallGCWriteAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>,
-        sourceBase!: Option<LLVMValueRef> = None): LLVMValueRef {
+        sourceBase!: Option<LLVMValueRef> = None, untrustedRef!: Option<Bool> = None): LLVMValueRef {
         CJC_ASSERT(args.size == 4)
         let sizeValue = args[3]
         let sizeType = unsafe { LLVMTypeOf(sizeValue) }
@@ -1027,7 +1076,18 @@ extend IRBuilder2 {
         let destPtrTy = unsafe { LLVMPointerType(i8Type, 1u32) }
         // Both the write barrier and Wasm box initialization need plain source slots.
         let address = MaterializeAggSource(args[2])
-        let source = ReadManagedAggregateSourceIfNeeded(address, structType, sizeValue, sourceBase: sourceBase)
+        let resolvedUntrusted = untrustedRef ?? { =>
+            if (let Some(expr) <- chirExpr) {
+                if (expr.OperandCount() > 0) {
+                    if (let Some(opTy) <- expr.Operand(0).GetType()) {
+                        return IsUntrustedRefCHIRType(opTy)
+                    }
+                }
+            }
+            return false
+        }()
+        let source = ReadManagedAggregateSourceIfNeeded(address, structType, sizeValue, sourceBase: sourceBase,
+            untrustedRef: resolvedUntrusted)
         if (GetCGContext().GetCompileOptions().target.IsWasm() &&
             DirectCalleeName(args[0]) == MALLOC_OBJECT_INTRINSIC_NAME &&
             unsafe { LLVMSelfhostIsConstantInt(sizeValue) } != 0 &&
@@ -1058,7 +1118,7 @@ extend IRBuilder2 {
     }
 
     public func CallGCReadStruct(dest: LLVMValueRef, baseObject: LLVMValueRef, source: LLVMValueRef,
-        size: LLVMValueRef, structType: LLVMTypeRef): LLVMValueRef {
+        size: LLVMValueRef, structType: LLVMTypeRef, untrustedRef!: Bool = false): LLVMValueRef {
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let destRawTy = unsafe { LLVMTypeOf(dest) }
         let destAddrSpace = if (!destRawTy.isNull() && unsafe { LLVMGetTypeKind(destRawTy) } == 12) {
@@ -1079,10 +1139,12 @@ extend IRBuilder2 {
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, args)
         SetAggTypeMetadata(call, structType)
         SetHeapSlotMetadata(call, baseObject, source)
+        AttachUntrustedRefIfNeeded(call, untrustedRef)
         return call
     }
 
-    public func CallGCReadAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>): LLVMValueRef {
+    public func CallGCReadAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>,
+        untrustedRef!: Bool = false): LLVMValueRef {
         CJC_ASSERT(args.size == 4)
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let destRawTy = unsafe { LLVMTypeOf(args[0]) }
@@ -1111,6 +1173,7 @@ extend IRBuilder2 {
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, fixedArgs)
         SetAggTypeMetadata(call, structType)
         SetHeapSlotMetadata(call, args[1], args[2])
+        AttachUntrustedRefIfNeeded(call, untrustedRef)
         return call
     }
 

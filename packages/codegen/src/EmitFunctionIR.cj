@@ -6,15 +6,11 @@ import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.{ArchType, MockMode, OutputMode}
 
 private func IsClosureAdapterSlowWrapper(chirFunc: ArenaFunction): Bool {
-    if (!chirFunc.TestAttr(Attribute.COMPILER_ADD)) { return false }
-    let name = chirFunc.GetIdentifierWithoutPrefix()
-    return name.startsWith("_CC$Cw$") && name.endsWith("$w")
+    return chirFunc.row.closureAdapterKind == CLOSURE_ADAPTER_SLOW_WRAPPER
 }
 
 private func IsClosureAdapterFactory(cgMod: CGModule, chirFunc: ArenaFunction, cgFunc: CGFunction): Bool {
-    if (!chirFunc.TestAttr(Attribute.COMPILER_ADD)) { return false }
-    let name = chirFunc.GetIdentifierWithoutPrefix()
-    if (!name.startsWith("_CC$Cw$") || !name.endsWith("$a")) { return false }
+    if (chirFunc.row.closureAdapterKind != CLOSURE_ADAPTER_FACTORY) { return false }
     if (cgMod.GetCodeGenParamCount(chirFunc) != 1) { return false }
     if (cgFunc.IsSRet()) { return false }
     let retTy = chirFunc.GetReturnType() ?? return false
@@ -113,9 +109,10 @@ private class FunctionGeneratorImpl {
                     !chirFunc.TestAttr(Attribute.FOREIGN) && !chirFunc.TestAttr(Attribute.PRIVATE) &&
                     !chirFunc.TestAttr(Attribute.IMPORTED) && !chirFunc.IsLambda()) {
                     let name = GetCodeGenGlobalName(chirFunc)
-                    // The C entry has the source name. Wrappers for private and
-                    // foreign functions carry a package-qualified name.
-                    if (name == chirFunc.GetSrcCodeIdentifier() && !name.contains(":")) {
+                    // The C entry exports its source name. Package-scoped wrappers
+                    // for private and foreign functions are marked CFFI_WRAPPER_PKG_WRAPPER.
+                    if (chirFunc.row.cffiWrapperKind != CFFI_WRAPPER_PKG_WRAPPER &&
+                        name == chirFunc.GetSrcCodeIdentifier()) {
                         AddFnStringAttr(rawFunction, "wasm-export-name", attrValue: name)
                     }
                 }

@@ -5,11 +5,8 @@ import cjcj::chir.*
 
 import std.collection.*
 import cjcj::basic.SourceManager
-import cjcj::mangle.MANGLE_CANGJIE_PREFIX
-import cjcj::mangle.MANGLE_FUNC_PARA_INIT_PREFIX
-import cjcj::mangle.MANGLE_GLOBAL_VARIABLE_INIT_PREFIX
 import cjcj::option.{MockMode, OSType}
-import cjcj::utils.{CC_DEF_PREFIX, CJC_ASSERT, OBJECT_NAME}
+import cjcj::utils.{CJC_ASSERT, OBJECT_NAME}
 
 // GAP_TODO(C07-debug-location-parity):
 // - EmitExpressionIR.cpp:64-66 enableCompileDebug parameter loads
@@ -150,7 +147,7 @@ public class DIBuilder {
             chirFunc.GetDebugLocation()
         }
         let diFile = GetOrCreateFile(position)
-        let isGV = funcName.startsWith(MANGLE_CANGJIE_PREFIX + MANGLE_GLOBAL_VARIABLE_INIT_PREFIX)
+        let isGV = chirFunc.GetFuncKind() == FuncKind.GLOBALVAR_INIT
         let isCompilerAddInit = chirFunc.GetSrcCodeIdentifier() == "init" && chirFunc.TestAttr(Attribute.NO_DEBUG_INFO)
         var scopeLine = if (isGV) { 0u32 } else { position.GetBeginPos().line }
         scopeLine = if (isCompilerAddInit) { position.GetEndPos().line } else { scopeLine }
@@ -1108,7 +1105,7 @@ public class DIBuilder {
             classTy.GetInstantiatedMemberTys(chirBuilder).size)
         for (member in classDef.GetDirectInstanceVars()) {
             if (member.TestAttr(Attribute.NO_DEBUG_INFO) &&
-                classDef.GetSrcCodeIdentifier().startsWith(CC_DEF_PREFIX)) {
+                classDef.decls.pkg.IsAutoEnvClass(classDef.id)) {
                 idx++
                 continue
             }
@@ -2150,7 +2147,7 @@ private func IsBoxSelf(ty: ArenaTypeRef, cgMod: CGModule): Bool {
 }
 
 private func IsParaInitFunc(chirFunc: ArenaFunction): Bool {
-    return chirFunc.GetIdentifierWithoutPrefix().startsWith(MANGLE_CANGJIE_PREFIX + MANGLE_FUNC_PARA_INIT_PREFIX)
+    return chirFunc.GetFuncKind() == FuncKind.DEFAULT_PARAMETER_FUNC
 }
 
 // Mirrors CodeGen/DIBuilder.cpp:58-75 GenerateLinkageName.
