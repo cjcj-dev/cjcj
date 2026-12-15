@@ -519,19 +519,29 @@ private func AttachComdatIfSupported(value: LLVMValueRef, name: String, moduleHa
     }
 }
 
-private func NeedsCrossPackageDeduplication(name: String, pkgCtx: CGPkgContext): Bool {
-    if (name.isEmpty()) { return false }
-    // Overflow operator wrappers (_CO<strategy><op>H<arg>) carry no package qualifier.
-    if (name.startsWith("_CO")) { return true }
-    // Package-init once flags are unqualified; pinned to mainModule, guarded here as defense-in-depth.
-    if (name == GV_PKG_INIT_ONCE_FLAG || name == HAS_INVOKED_PKG_INIT_LITERAL) { return true }
-    let currentPkg = pkgCtx.GetCurrentPkgName()
+private func LookupCHIRGlobalForDeduplication(name: String, pkgCtx: CGPkgContext): Option<ArenaSymbol> {
+    if (name.isEmpty()) { return None }
     let lookupName = if (name.endsWith(POSTFIX_WITHOUT_TI)) {
         name[0..name.size - POSTFIX_WITHOUT_TI.size]
     } else {
         name
     }
-    if (let Some(chirVal) <- pkgCtx.FindCHIRGlobalValue(lookupName)) {
+    return pkgCtx.FindCHIRGlobalValue(lookupName)
+}
+
+private func IsInternalCHIRSymbol(name: String, pkgCtx: CGPkgContext): Bool {
+    if (let Some(chirVal) <- LookupCHIRGlobalForDeduplication(name, pkgCtx)) {
+        return chirVal.TestAttr(Attribute.INTERNAL)
+    }
+    return false
+}
+
+private func NeedsCrossPackageDeduplication(name: String, pkgCtx: CGPkgContext): Bool {
+    if (name.isEmpty()) { return false }
+    // Package-init once flags are unqualified; pinned to mainModule, guarded here as defense-in-depth.
+    if (name == GV_PKG_INIT_ONCE_FLAG || name == HAS_INVOKED_PKG_INIT_LITERAL) { return true }
+    let currentPkg = pkgCtx.GetCurrentPkgName()
+    if (let Some(chirVal) <- LookupCHIRGlobalForDeduplication(name, pkgCtx)) {
         if (chirVal.TestAttr(Attribute.GENERIC_INSTANTIATED) || chirVal.GetPackageName() != currentPkg) {
             return true
         }
@@ -666,8 +676,29 @@ private func DecodeSymbolLinkage(context: LLVMContextHandle, md: LLVMMetadataRef
 private func ApplySymbolLinkage(value: LLVMValueRef, linkage: LLVMLinkage, pkgCtx: CGPkgContext,
     moduleHandle: LLVMModuleHandle, names: ArrayList<String>): Unit {
     match (linkage) {
-        case AvailableExternally | WeakODR | LinkOnceAny | LinkOnceODR =>
+        case AvailableExternally =>
             unsafe { LLVMSetLinkage(value, LLVMLinkageValue(linkage)) }
+        case WeakODR | LinkOnceAny | LinkOnceODR =>
+            let name = LLVMCStringToString(unsafe { LLVMGetValueName(value) }) ?? ""
+            let isLinkOnceODR = match (linkage) {
+                case LinkOnceODR => true
+                case _ => false
+            }
+            let effectiveLinkage = if (isLinkOnceODR &&
+                pkgCtx.IsCGParallelEnabled() && pkgCtx.IsCrossModuleReferenced(name)) {
+                LLVMLinkage.WeakODR
+            } else {
+                linkage
+            }
+            unsafe { LLVMSetLinkage(value, LLVMLinkageValue(effectiveLinkage)) }
+            AttachComdatIfSupported(value, name, moduleHandle, pkgCtx.GetGlobalOptions().target)
+            if (IsInternalCHIRSymbol(name, pkgCtx)) {
+                names.add(name)
+                unsafe {
+                    LLVMSetVisibility(value, 1) // LLVMHiddenVisibility
+                    LLVMSetDLLStorageClass(value, 0) // LLVMDefaultStorageClass
+                }
+            }
         case Internal | Private =>
             let name = LLVMCStringToString(unsafe { LLVMGetValueName(value) }) ?? ""
             names.add(name)

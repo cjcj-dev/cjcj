@@ -542,7 +542,7 @@ private class ArenaClosureConversionPass {
 
     private func NewFunction(name: String, source: StrId, signature: ChirTypeId, attrs: Array<Attribute>,
         owner!: DefId = ARENA_INVALID_ID, generics!: Array<ChirTypeId> = [], defined!: Bool = true,
-        lambda!: Bool = false, loc!: UInt64 = 0): FuncId {
+        lambda!: Bool = false, loc!: UInt64 = 0, linkage!: Option<Linkage> = None): FuncId {
         let (low, high) = Attrs(attrs)
         var row = FuncSlot()
         row.attrBits = low
@@ -553,7 +553,8 @@ private class ArenaClosureConversionPass {
         row.sourceName = source
         row.packageName = packageName
         row.owner = owner
-        row.linkage = UInt8(LinkageToInt(if (defined) { Linkage.INTERNAL } else { Linkage.EXTERNAL }))
+        let effectiveLinkage = linkage ?? (if (defined) { Linkage.INTERNAL } else { Linkage.EXTERNAL })
+        row.linkage = UInt8(LinkageToInt(effectiveLinkage))
         row.genericParams = types.StoreDeclarationIds(generics)
         row.defined = defined
         row.kind = if (lambda) { UInt8(FuncKindIndex(FuncKind.LAMBDA)) } else { 0u8 }
@@ -2199,11 +2200,13 @@ private class ArenaClosureConversionPass {
         let genericParams = params.map({ ty => if (IsReferenceABI(ty)) { ty } else { BoxRef(ty) } })
         let genericRet = if (types.ReadType(ret).kind == ccGenericKind) { ret } else { BoxRef(ret) }
         let generic = NewFunction(prefix + "$g", types.strings.Intern(ccGenericMethod),
-            FunctionType(AppendArrays([env], genericParams), genericRet), attrs.toArray(), owner: def)
+            FunctionType(AppendArrays([env], genericParams), genericRet), attrs.toArray(), owner: def,
+            linkage: Some(Linkage.LINKONCE_ODR))
         Forward(generic, target, params, ret, inst, hasEnv, thisType)
         if (!HasGenerics(sig)) {
             let specialized = NewFunction(prefix + "$i", types.strings.Intern(ccInstMethod),
-                FunctionType(AppendArrays([env], params), ret), attrs.toArray(), owner: def)
+                FunctionType(AppendArrays([env], params), ret), attrs.toArray(), owner: def,
+                linkage: Some(Linkage.LINKONCE_ODR))
             Forward(specialized, target, params, ret, inst, hasEnv, thisType)
         }
     }
@@ -2956,7 +2959,8 @@ private class ArenaClosureConversionPass {
         let genericParams = params.map({ ty => if (IsReferenceABI(ty)) { ty } else { BoxRef(ty) } })
         let genericRet = if (types.ReadType(ret).kind == ccGenericKind) { ret } else { BoxRef(ret) }
         let generic = NewFunction("_CC" + name + "$g", types.strings.Intern(ccGenericMethod),
-            FunctionType(AppendArrays([self], genericParams), genericRet), attrs, owner: adapter)
+            FunctionType(AppendArrays([self], genericParams), genericRet), attrs, owner: adapter,
+            linkage: Some(Linkage.LINKONCE_ODR))
         let (body, entry, values, returnType, slot) = CreateMethodBody(generic)
         let field = Insert(body, entry, ARENA_INVALID_ID, ExprKind.GET_ELEMENT_REF, [values[0]],
             ty: Ref(Ref(parent)), payload: [0u64])
@@ -2966,7 +2970,8 @@ private class ArenaClosureConversionPass {
             payload: [0u64, UInt64(parent), UInt64(OverflowStrategyIndex(OverflowStrategy.NA)), 1u64, 0u64])
         Return(body, entry, invoked, slot)
         let method = NewFunction("_CC" + name + "$i", types.strings.Intern(ccInstMethod),
-            FunctionType(AppendArrays([self], params), ret), attrs, owner: adapter)
+            FunctionType(AppendArrays([self], params), ret), attrs, owner: adapter,
+            linkage: Some(Linkage.LINKONCE_ODR))
         let (directBody, directEntry, directParams, directRet, directSlot) = CreateMethodBody(method)
         let boxed = Array<ValId>(params.size, { i =>
             ConvertABIValue(directBody, directEntry, ARENA_INVALID_ID, directParams[i + 1], genericParams[i])
@@ -2980,7 +2985,7 @@ private class ArenaClosureConversionPass {
         let slowAttrs = [Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO, Attribute.INTERNAL,
             Attribute.NO_DEBUG_INFO, Attribute.NO_INLINE]
         let slowWrap = NewFunction("_CC" + name + "$w", types.strings.Intern("_CC" + name + "$w"),
-            adaptSig, slowAttrs)
+            adaptSig, slowAttrs, linkage: Some(Linkage.LINKONCE_ODR))
         let (slowBody, slowEntry, slowParams, slowRet, slowSlot) = CreateMethodBody(slowWrap)
         let slowEnv = PopulateEnv(slowBody, slowEntry, ARENA_INVALID_ID, ClassType(adapter, []), [slowParams[0]])
         let slowCast = Insert(slowBody, slowEntry, ARENA_INVALID_ID, ExprKind.CLASS_STATIC_CAST, [slowEnv], ty: slowRet)
@@ -2988,7 +2993,7 @@ private class ArenaClosureConversionPass {
         let fastAttrs = [Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO, Attribute.INTERNAL,
             Attribute.NO_DEBUG_INFO]
         let fastAdapt = NewFunction("_CC" + name + "$a", types.strings.Intern("_CC" + name + "$a"),
-            adaptSig, fastAttrs)
+            adaptSig, fastAttrs, linkage: Some(Linkage.LINKONCE_ODR))
         let (adaptBody, adaptEntry, adaptParams, adaptRet, adaptSlot) = CreateMethodBody(fastAdapt)
         let wrapped = Insert(adaptBody, adaptEntry, ARENA_INVALID_ID, ExprKind.APPLY,
             [FuncRef(adaptBody, slowWrap), adaptParams[0]], ty: adaptRet,

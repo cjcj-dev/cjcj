@@ -191,8 +191,8 @@ public class ArenaVTable {
         fn.signature = VTableSignature(types, args, self)
         fn.defined = true
         for (attr in [Attribute.NO_REFLECT_INFO, Attribute.NO_DEBUG_INFO, Attribute.COMPILER_ADD, Attribute.OPERATOR,
-            Attribute.VIRTUAL, Attribute.FINAL]) { fn = VTableSetAttr(fn, attr, true) }
-        let id = Register(owner, fn, symbol, OverflowStrategyPrefix(strategy) + name, BasicLinkage.INTERNAL)
+            Attribute.VIRTUAL, Attribute.FINAL, Attribute.INTERNAL]) { fn = VTableSetAttr(fn, attr, true) }
+        let id = Register(owner, fn, symbol, OverflowStrategyPrefix(strategy) + name, BasicLinkage.LINKONCE_ODR)
         let (body, entry, params) = ArenaCreateFunctionBody(pkg, id)
         let storage = AllocateReturn(body, entry, params, self, ArenaRefType(types, self))
         let value = body.CreateValue(ARENA_LOCAL, self)

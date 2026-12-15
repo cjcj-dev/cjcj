@@ -1316,7 +1316,8 @@ public class ArenaPhase5BTest {
         for (body in decoded.functions) {
             let row = decoded.types.ReadFunction(body.FunctionId())
             if (!row.defined || (row.attrBits & ArenaAttr(Attribute.OPERATOR)) == 0) { continue }
-            @Expect(row.linkage, UInt8(LinkageToInt(Linkage.INTERNAL)))
+            @Expect(row.linkage, UInt8(LinkageToInt(Linkage.LINKONCE_ODR)))
+            @Expect((row.attrBits & ArenaAttr(Attribute.INTERNAL)) != 0, true)
             @Expect(row.sourceSignature, ARENA_INVALID_ID)
             let op = body.ReadLink(body.ReadBlock(Phase5BEntry(body)).firstExpr).next
             @Expect(ArenaExprKind(body.ReadExpr(op).kind), ExprKind.ADD)

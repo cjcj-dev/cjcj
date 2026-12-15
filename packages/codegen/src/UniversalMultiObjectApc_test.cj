@@ -100,29 +100,64 @@ public class UniversalMultiObjectApcTest {
                 let monoFn = decls.CreateFunction(voidFnTy, "_CNat5ArrayIlE3getHv", packageName: "std.core")
                 monoFn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
                 monoFn.EnableAttr(Attribute.GENERIC_INSTANTIATED)
-                // 3) Unqualified overflow operator wrapper (_CO...) referenced by sibling partition.
+                // 3) Synthesized CHIR ODR internal helpers (LINKONCE_ODR + Attribute.INTERNAL):
+                //    cross-partition referenced -> weak_odr hidden (+ comdat on ELF/COFF),
+                //    partition-local -> linkonce_odr hidden (+ comdat on ELF/COFF).
                 let ovfFn = decls.CreateFunction(voidFnTy, "_COsaddHll", packageName: "anchor_pkg")
-                ovfFn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+                ovfFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
+                ovfFn.EnableAttr(Attribute.INTERNAL)
+                let ccAdapterFn = decls.CreateFunction(voidFnTy, "_CC$Cw$CiF0llE$g", packageName: "anchor_pkg")
+                ccAdapterFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
+                ccAdapterFn.EnableAttr(Attribute.INTERNAL)
+                let ccLocalFn = decls.CreateFunction(voidFnTy, "_CCN4core3fooHv$i", packageName: "anchor_pkg")
+                ccLocalFn.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
+                ccLocalFn.EnableAttr(Attribute.INTERNAL)
+                // 4) Negative control: plain INTERNAL function whose name starts with _CC/_CO must NOT
+                //    be magically promoted to weak_odr/comdat by string-prefix heuristics.
+                let plainCcNameFn = decls.CreateFunction(voidFnTy, "_CC_not_odr", packageName: "anchor_pkg")
+                plainCcNameFn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+                let plainCoNameFn = decls.CreateFunction(voidFnTy, "_CO_not_odr", packageName: "anchor_pkg")
+                plainCoNameFn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
 
-                let defineBody = { mod: CGModule, fn: ArenaFunction =>
+                let defineBody = { mod: CGModule, fn: ArenaFunction, linkage: LLVMLinkage =>
                     let raw = mod.GetOrInsertCGFunction(fn).GetRawFunction()
                     try (ir = IRBuilder2(mod)) {
                         ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(raw, "entry"))
                         ir.CreateRetVoid()
                     }
-                    AddLinkageTypeMetadata(raw, LLVMLinkage.Internal, true)
+                    AddLinkageTypeMetadata(raw, linkage, true)
                     return raw
                 }
-                let _ = defineBody(owner, privFn)
-                let _ = defineBody(owner, monoFn)
-                let _ = defineBody(owner, ovfFn)
+                let _ = defineBody(owner, privFn, LLVMLinkage.Internal)
+                let _ = defineBody(owner, monoFn, LLVMLinkage.Internal)
+                let _ = defineBody(owner, ovfFn, LLVMLinkage.LinkOnceODR)
+                let _ = defineBody(owner, ccAdapterFn, LLVMLinkage.LinkOnceODR)
+                let _ = defineBody(owner, ccLocalFn, LLVMLinkage.LinkOnceODR)
+                let _ = defineBody(owner, plainCcNameFn, LLVMLinkage.Internal)
+                let _ = defineBody(owner, plainCoNameFn, LLVMLinkage.Internal)
 
-                // Consumer calls all three from an external entry function so they are cross-module referenced.
+                // Keep ccLocalFn alive within owner (partition-local call, not cross-partition).
+                let ownerEntry = decls.CreateFunction(voidFnTy, "_CN10anchor_pkg5localHv", packageName: "anchor_pkg")
+                let ownerEntryRaw = owner.GetOrInsertCGFunction(ownerEntry).GetRawFunction()
+                let ownerCcLocal = owner.GetOrInsertCGFunction(ccLocalFn).GetRawFunction()
+                try (ir = IRBuilder2(owner)) {
+                    ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(ownerEntryRaw, "entry"))
+                    let voidTy = unsafe { LLVMVoidTypeInContext(owner.GetLLVMContext().raw) }
+                    let callTy = unsafe { LLVMFunctionType(voidTy, CPointer<LLVMTypeRef>(), 0u32, 0) }
+                    let _ = ir.CreateCall(ownerCcLocal, callTy, ArrayList<LLVMValueRef>())
+                    ir.CreateRetVoid()
+                }
+                AddLinkageTypeMetadata(ownerEntryRaw, LLVMLinkage.External, true)
+
+                // Consumer calls cross-partition targets from an external entry function.
                 let caller = decls.CreateFunction(voidFnTy, "_CN10anchor_pkg6callerHv", packageName: "anchor_pkg")
                 let callerRaw = consumer.GetOrInsertCGFunction(caller).GetRawFunction()
                 let declPriv = consumer.GetOrInsertCGFunction(privFn).GetRawFunction()
                 let declMono = consumer.GetOrInsertCGFunction(monoFn).GetRawFunction()
                 let declOvf = consumer.GetOrInsertCGFunction(ovfFn).GetRawFunction()
+                let declCcAdapter = consumer.GetOrInsertCGFunction(ccAdapterFn).GetRawFunction()
+                let declPlainCc = consumer.GetOrInsertCGFunction(plainCcNameFn).GetRawFunction()
+                let declPlainCo = consumer.GetOrInsertCGFunction(plainCoNameFn).GetRawFunction()
                 try (ir = IRBuilder2(consumer)) {
                     ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(callerRaw, "entry"))
                     let voidTy = unsafe { LLVMVoidTypeInContext(consumer.GetLLVMContext().raw) }
@@ -130,11 +165,15 @@ public class UniversalMultiObjectApcTest {
                     let _ = ir.CreateCall(declPriv, callTy, ArrayList<LLVMValueRef>())
                     let _ = ir.CreateCall(declMono, callTy, ArrayList<LLVMValueRef>())
                     let _ = ir.CreateCall(declOvf, callTy, ArrayList<LLVMValueRef>())
+                    let _ = ir.CreateCall(declCcAdapter, callTy, ArrayList<LLVMValueRef>())
+                    let _ = ir.CreateCall(declPlainCc, callTy, ArrayList<LLVMValueRef>())
+                    let _ = ir.CreateCall(declPlainCo, callTy, ArrayList<LLVMValueRef>())
                     ir.CreateRetVoid()
                 }
                 AddLinkageTypeMetadata(callerRaw, LLVMLinkage.External, true)
 
-                GenSubCHIRPackages(pkgCtx)
+                let localized = HashSet<String>()
+                GenSubCHIRPackages(pkgCtx, localizedSymbols: Some(localized))
 
                 let ownerHandle = owner.GetLLVMModule().getOrThrow()
                 let consumerHandle = consumer.GetLLVMModule().getOrThrow()
@@ -143,15 +182,27 @@ public class UniversalMultiObjectApcTest {
                 let ownerIR = ownerHandle.PrintToString()
                 let consumerIR = consumerHandle.PrintToString()
 
-                // Package-owned private function keeps its exact name (stacktrace fidelity) and is hidden.
+                // Package-owned private functions (including _CC_not_odr / _CO_not_odr negative controls)
+                // keep their exact names and hidden visibility without weak_odr/comdat heuristics.
                 @Expect(ownerIR.contains("define hidden void @_CN10anchor_pkg7priv_fnHv()"), true)
-                // Cross-package colliding INTERNAL symbols (generic instantiation + _CO wrapper)
-                // become weak_odr hidden (+ comdat on ELF/Windows, no comdat on Darwin/Wasm).
+                @Expect(ownerIR.contains("define hidden void @_CC_not_odr()"), true)
+                @Expect(ownerIR.contains("define hidden void @_CO_not_odr()"), true)
+                @Expect(ownerIR.contains("$_CC_not_odr = comdat any"), false)
+                @Expect(ownerIR.contains("$_CO_not_odr = comdat any"), false)
+                // Semantic CHIR ODR internal helpers + generic instantiations become weak_odr/linkonce_odr
+                // hidden (+ comdat on ELF/Windows, no comdat on Darwin/Wasm) and stay in localizedSymbols.
                 let expectsComdat = targetOS == OSType.LINUX || targetOS == OSType.WINDOWS
                 @Expect(ownerIR.contains("define weak_odr hidden void @_CNat5ArrayIlE3getHv()"), true)
                 @Expect(ownerIR.contains("define weak_odr hidden void @_COsaddHll()"), true)
+                @Expect(ownerIR.contains("define weak_odr hidden void @\"_CC$Cw$CiF0llE$g\"()"), true)
+                @Expect(ownerIR.contains("define linkonce_odr hidden void @\"_CCN4core3fooHv$i\"()"), true)
                 @Expect(ownerIR.contains("$_CNat5ArrayIlE3getHv = comdat any"), expectsComdat)
                 @Expect(ownerIR.contains("$_COsaddHll = comdat any"), expectsComdat)
+                @Expect(ownerIR.contains("$\"_CC$Cw$CiF0llE$g\" = comdat any"), expectsComdat)
+                @Expect(ownerIR.contains("$\"_CCN4core3fooHv$i\" = comdat any"), expectsComdat)
+                @Expect(localized.contains("_COsaddHll"), true)
+                @Expect(localized.contains("_CC$Cw$CiF0llE$g"), true)
+                @Expect(localized.contains("_CCN4core3fooHv$i"), true)
 
                 // Partition archive anchor cycle: partition 0 links to 1, partition 1 links to 0.
                 let hash = StableHashString("anchor_pkg")

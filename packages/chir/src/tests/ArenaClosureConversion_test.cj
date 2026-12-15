@@ -437,11 +437,18 @@ class ArenaClosureConversionTest {
 
         let adapterDef = f.types.ReadDefinition(f.FindDefinition("$Cw$CiF0llE"))
         @Assert(adapterDef.methods.len, 2u32)
+        for (i in 0u32..adapterDef.methods.len) {
+            let methodFn = f.types.ReadFunction(f.types.DeclarationIdAt(adapterDef.methods, i))
+            @Expect(methodFn.linkage, UInt8(LinkageToInt(Linkage.LINKONCE_ODR)))
+            @Expect(ArenaHasAttr((methodFn.attrBits, methodFn.attrHigh), Attribute.INTERNAL), true)
+        }
 
         let slowId = f.FindFunction("_CC$Cw$CiF0llE$w")
         let slowFn = f.types.ReadFunction(slowId)
         @Assert(ArenaHasAttr((slowFn.attrBits, slowFn.attrHigh), Attribute.NO_INLINE))
         @Assert(ArenaHasAttr((slowFn.attrBits, slowFn.attrHigh), Attribute.COMPILER_ADD))
+        @Expect(slowFn.linkage, UInt8(LinkageToInt(Linkage.LINKONCE_ODR)))
+        @Expect(ArenaHasAttr((slowFn.attrBits, slowFn.attrHigh), Attribute.INTERNAL), true)
         let slowBody = f.pkg.GetBody(slowId).getOrThrow()
         @Assert(f.Instructions(slowBody, ExprKind.ALLOCATE).size, 2)
 
@@ -449,6 +456,8 @@ class ArenaClosureConversionTest {
         let fastFn = f.types.ReadFunction(fastId)
         @Assert(!ArenaHasAttr((fastFn.attrBits, fastFn.attrHigh), Attribute.NO_INLINE))
         @Assert(ArenaHasAttr((fastFn.attrBits, fastFn.attrHigh), Attribute.COMPILER_ADD))
+        @Expect(fastFn.linkage, UInt8(LinkageToInt(Linkage.LINKONCE_ODR)))
+        @Expect(ArenaHasAttr((fastFn.attrBits, fastFn.attrHigh), Attribute.INTERNAL), true)
         let fastBody = f.pkg.GetBody(fastId).getOrThrow()
         let fastApplies = f.Instructions(fastBody, ExprKind.APPLY)
         @Assert(fastApplies.size, 1)
