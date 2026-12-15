@@ -229,6 +229,39 @@ func AddDereferenceableParamAttribute(fn: LLVMValueRef, paramIdx: UInt32, size: 
     }
 }
 
+func AddDereferenceableOrNullParamAttribute(fn: LLVMValueRef, paramIdx: UInt32, size: UInt64): Unit {
+    let kind = GetAttributeKind("dereferenceable_or_null")
+    if (kind != 0u32 && size != 0u64 && !HasAttributeAtIndex(fn, paramIdx + 1u32, "dereferenceable") &&
+        !HasAttributeAtIndex(fn, paramIdx + 1u32, "dereferenceable_or_null")) {
+        let attr = unsafe { LLVMCreateEnumAttribute(GetLLVMValueContext(fn), kind, size) }
+        unsafe { LLVMAddAttributeAtIndex(fn, paramIdx + 1u32, attr) }
+    }
+}
+
+func AddAlignParamAttribute(fn: LLVMValueRef, paramIdx: UInt32, alignment: UInt64): Unit {
+    let kind = GetAttributeKind("align")
+    if (kind != 0u32 && alignment > 1u64 && !HasAttributeAtIndex(fn, paramIdx + 1u32, "align")) {
+        let attr = unsafe { LLVMCreateEnumAttribute(GetLLVMValueContext(fn), kind, alignment) }
+        unsafe { LLVMAddAttributeAtIndex(fn, paramIdx + 1u32, attr) }
+    }
+}
+
+func AddDereferenceableRetAttribute(fn: LLVMValueRef, size: UInt64): Unit {
+    let kind = GetAttributeKind("dereferenceable")
+    if (kind != 0u32 && size != 0u64 && !HasAttributeAtIndex(fn, 0u32, "dereferenceable")) {
+        let attr = unsafe { LLVMCreateEnumAttribute(GetLLVMValueContext(fn), kind, size) }
+        unsafe { LLVMAddAttributeAtIndex(fn, 0u32, attr) }
+    }
+}
+
+func AddAlignRetAttribute(fn: LLVMValueRef, alignment: UInt64): Unit {
+    let kind = GetAttributeKind("align")
+    if (kind != 0u32 && alignment > 1u64 && !HasAttributeAtIndex(fn, 0u32, "align")) {
+        let attr = unsafe { LLVMCreateEnumAttribute(GetLLVMValueContext(fn), kind, alignment) }
+        unsafe { LLVMAddAttributeAtIndex(fn, 0u32, attr) }
+    }
+}
+
 public func AddParamAttr(callBase: LLVMValueRef, paramIdx: UInt32, attrName: String): Unit {
     AddAttributeAtIndex(callBase, paramIdx + 1u32, attrName)
 }

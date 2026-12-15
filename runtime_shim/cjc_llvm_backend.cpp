@@ -496,6 +496,80 @@ void applyBackendAttributes(Module &m, StringRef cpu, StringRef features, String
     }
 }
 
+struct PromoteCJFieldDerefPass : PassInfoMixin<PromoteCJFieldDerefPass> {
+    PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const
+    {
+        LLVMContext &Ctx = M.getContext();
+        const unsigned CJDerefKind = Ctx.getMDKindID("cj.deref");
+        Type *I64Ty = Type::getInt64Ty(Ctx);
+        MDNode *Align8MD = MDNode::get(Ctx, ConstantAsMetadata::get(ConstantInt::get(I64Ty, 8)));
+        MDNode *EmptyMD = MDNode::get(Ctx, {});
+        bool Changed = false;
+        for (Function &F : M) {
+            if (F.isDeclaration())
+                continue;
+            for (Instruction &I : instructions(F)) {
+                auto *LI = dyn_cast<LoadInst>(&I);
+                if (!LI)
+                    continue;
+                MDNode *MD = LI->getMetadata(CJDerefKind);
+                if (!MD)
+                    continue;
+                auto *PT = dyn_cast<PointerType>(LI->getType());
+                if (PT && PT->getAddressSpace() == 1 && MD->getNumOperands() == 1) {
+                    if (auto *CAM = dyn_cast<ConstantAsMetadata>(MD->getOperand(0))) {
+                        if (auto *CI = dyn_cast<ConstantInt>(CAM->getValue());
+                            CI && CI->getZExtValue() >= 8) {
+                            LI->setMetadata(LLVMContext::MD_dereferenceable,
+                                            MDNode::get(Ctx, ConstantAsMetadata::get(CI)));
+                            LI->setMetadata(LLVMContext::MD_align, Align8MD);
+                            LI->setMetadata(LLVMContext::MD_nonnull, EmptyMD);
+                        }
+                    }
+                }
+                LI->setMetadata(CJDerefKind, nullptr);
+                Changed = true;
+            }
+        }
+        return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+    }
+};
+
+struct StripCJGCLoadMetadataPass : PassInfoMixin<StripCJGCLoadMetadataPass> {
+    PreservedAnalyses run(Module &M, ModuleAnalysisManager &) const
+    {
+        LLVMContext &Ctx = M.getContext();
+        const unsigned CJDerefKind = Ctx.getMDKindID("cj.deref");
+        bool Changed = false;
+        for (Function &F : M) {
+            if (F.isDeclaration())
+                continue;
+            for (Instruction &I : instructions(F)) {
+                auto *LI = dyn_cast<LoadInst>(&I);
+                if (!LI)
+                    continue;
+                auto *PT = dyn_cast<PointerType>(LI->getType());
+                if (!PT || PT->getAddressSpace() != 1)
+                    continue;
+                const unsigned Kinds[] = {
+                    LLVMContext::MD_dereferenceable,
+                    LLVMContext::MD_dereferenceable_or_null,
+                    LLVMContext::MD_align,
+                    LLVMContext::MD_nonnull,
+                    CJDerefKind,
+                };
+                for (unsigned Kind : Kinds) {
+                    if (LI->getMetadata(Kind)) {
+                        LI->setMetadata(Kind, nullptr);
+                        Changed = true;
+                    }
+                }
+            }
+        }
+        return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+    }
+};
+
 Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInfoImpl &tli,
                            const LLVMSelfhostBackendConfig &cfg)
 {
@@ -508,6 +582,16 @@ Error optimizeBackendModule(Module &m, TargetMachine *tm, const TargetLibraryInf
     si.registerCallbacks(pic, &fam);
     PipelineTuningOptions pto;
     PassBuilder pb(tm, pto, None, &pic);
+    if (CJPipeline) {
+        pb.registerPipelineStartEPCallback([](ModulePassManager &MPM, OptimizationLevel Level) {
+            if (Level.getSpeedupLevel() >= 2)
+                MPM.addPass(PromoteCJFieldDerefPass());
+        });
+        pb.registerOptimizerLastEPCallback([](ModulePassManager &MPM, OptimizationLevel Level) {
+            if (Level.getSpeedupLevel() >= 2)
+                MPM.addPass(StripCJGCLoadMetadataPass());
+        });
+    }
     AAManager aa;
     if (auto err = pb.parseAAPipeline(aa, "default"))
         return err;

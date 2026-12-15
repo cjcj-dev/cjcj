@@ -26,9 +26,12 @@ private const COLD_RAISE_OPCODE_RET: Int32 = 1
 private const COLD_RAISE_OPCODE_UNREACHABLE: Int32 = 7
 private const COLD_RAISE_OPCODE_LOAD: Int32 = 27
 private const COLD_RAISE_OPCODE_STORE: Int32 = 28
+private const COLD_RAISE_OPCODE_GEP: Int32 = 29
 private const COLD_RAISE_OPCODE_BITCAST: Int32 = 41
+private const COLD_RAISE_OPCODE_ICMP: Int32 = 42
 private const COLD_RAISE_OPCODE_PHI: Int32 = 44
 private const COLD_RAISE_OPCODE_CALL: Int32 = 45
+private const COLD_RAISE_OPCODE_EXTRACTVALUE: Int32 = 53
 private const COLD_RAISE_OPCODE_LANDINGPAD: Int32 = 59
 private const COLD_RAISE_TYPE_HALF: Int32 = 1
 private const COLD_RAISE_TYPE_FLOAT: Int32 = 2
@@ -49,6 +52,13 @@ private const COLD_RAISE_MIN_CALLS: Int64 = 3
 // would only run the cost analysis further before giving up. Untuned: no
 // accessor was measured against it.
 private const COLD_EXIT_HINT_MAX_HOT_INSTS: Int64 = 256
+// Small acyclic cold-exit dispatchers (e.g. virtual method implementations
+// delegating to a few module-local helpers after null/tag guards) can exceed
+// the default O2 inline threshold (225) solely because their helpers inline
+// bottom-up first, while still fitting comfortably under inlinehint's 325.
+private const COLD_EXIT_DISPATCHER_MAX_HOT_INSTS: Int64 = 96
+private const COLD_EXIT_DISPATCHER_MAX_CALLS: Int64 = 4
+private const COLD_TRAMPOLINE_MAX_INSTS: Int64 = 6
 
 // The cap as the rest of the package sees it; the constant stays file-private.
 func ColdExitHintMaxHotInsts(): Int64 {
@@ -109,13 +119,50 @@ private func IsHotPathIntrinsicCall(callee: LLVMValueRef): Bool {
     return name.startsWith("llvm.") && !name.startsWith("llvm.cj.malloc")
 }
 
+private func HasControlFlowCycle(rawFunction: LLVMValueRef): Bool {
+    // 0 = unvisited, 1 = visiting (on stack), 2 = finished
+    let state = HashMap<UIntNative, Int64>()
+    let entry = unsafe { LLVMGetEntryBasicBlock(rawFunction) }
+    if (entry.isNull()) { return false }
+    let stack = ArrayList<(LLVMBasicBlockRef, UInt32)>()
+    let entryKey = entry.toUIntNative()
+    state[entryKey] = 1
+    stack.add((entry, 0u32))
+    while (!stack.isEmpty()) {
+        let topIdx = stack.size - 1
+        let (bb, nextSucc) = stack[topIdx]
+        let term = unsafe { LLVMGetBasicBlockTerminator(bb) }
+        let succCount = if (term.isNull()) { 0u32 } else { unsafe { LLVMGetNumSuccessors(term) } }
+        if (nextSucc >= succCount) {
+            state[bb.toUIntNative()] = 2
+            stack.remove(at: topIdx)
+            continue
+        }
+        stack[topIdx] = (bb, nextSucc + 1u32)
+        let succ = unsafe { LLVMGetSuccessor(term, nextSucc) }
+        if (succ.isNull()) { continue }
+        let succKey = succ.toUIntNative()
+        let succState = state.get(succKey) ?? 0
+        if (succState == 1) { return true }
+        if (succState == 0) {
+            state[succKey] = 1
+            stack.add((succ, 0u32))
+        }
+    }
+    return false
+}
+
 /**
- * Tags small checked accessors with inlinehint (inline threshold 225 -> 325 at
- * O2). A function qualifies when it is not noinline, has at least one cold exit
- * (an unreachable-terminated block or a call to a noreturn function), every
- * other call is a non-allocating intrinsic, it contains no invoke, and its
- * remaining hot-path instructions fit COLD_EXIT_HINT_MAX_HOT_INSTS. Cold
- * blocks are not counted: the cangjie-pipeline InlineCost skips them too.
+ * Tags small checked accessors and small acyclic cold-exit dispatchers with
+ * inlinehint (inline threshold 225 -> 325 at O2). A leaf accessor qualifies
+ * when it is not noinline, has at least one cold exit (an unreachable-terminated
+ * block or a call to a noreturn function), every other call is a non-allocating
+ * intrinsic, it contains no invoke, and its remaining hot-path instructions fit
+ * COLD_EXIT_HINT_MAX_HOT_INSTS. A small acyclic dispatcher additionally allows
+ * up to COLD_EXIT_DISPATCHER_MAX_CALLS direct calls to defined, non-self,
+ * non-noinline, non-cold module helpers when its hot-path instructions fit
+ * COLD_EXIT_DISPATCHER_MAX_HOT_INSTS and its CFG has no loops. Cold blocks are
+ * not counted: the cangjie-pipeline InlineCost skips them too.
  * Only the inline threshold changes; the IR is untouched.
  */
 func MarkColdExitAccessorInlineHint(rawFunction: LLVMValueRef): Bool {
@@ -126,6 +173,7 @@ func MarkColdExitAccessorInlineHint(rawFunction: LLVMValueRef): Bool {
     }
     var hotInsts: Int64 = 0
     var coldExits: Int64 = 0
+    var directDefinedCalls: Int64 = 0
     var block = unsafe { LLVMGetFirstBasicBlock(rawFunction) }
     while (!block.isNull()) {
         let terminator = unsafe { LLVMGetBasicBlockTerminator(block) }
@@ -150,7 +198,19 @@ func MarkColdExitAccessorInlineHint(rawFunction: LLVMValueRef): Bool {
                         coldExits++
                         hot = false
                     } else if (!IsHotPathIntrinsicCall(callee)) {
-                        return false
+                        // Allow a small number of direct calls to module-local,
+                        // non-recursive, non-noinline, non-cold helpers.
+                        if (unsafe { LLVMIsDeclaration(callee) } != 0 ||
+                            callee.toUIntNative() == rawFunction.toUIntNative() ||
+                            HasAttributeAtIndex(callee, UInt32.Max, "noinline") ||
+                            HasAttributeAtIndex(callee, UInt32.Max, "cold") ||
+                            ColdRaiseValueName(callee).startsWith("llvm.")) {
+                            return false
+                        }
+                        directDefinedCalls++
+                        if (directDefinedCalls > COLD_EXIT_DISPATCHER_MAX_CALLS) {
+                            return false
+                        }
                     }
                 }
                 if (hot) {
@@ -167,8 +227,24 @@ func MarkColdExitAccessorInlineHint(rawFunction: LLVMValueRef): Bool {
     if (coldExits == 0) {
         return false
     }
+    if (directDefinedCalls > 0) {
+        if (hotInsts > COLD_EXIT_DISPATCHER_MAX_HOT_INSTS || HasControlFlowCycle(rawFunction)) {
+            return false
+        }
+    }
     AddFnAttr(rawFunction, "inlinehint")
     return true
+}
+
+// Re-run after all function bodies in the module are emitted so small acyclic
+// cold-exit dispatchers whose helpers appear later in the module see their
+// callees as defined functions rather than forward declarations.
+func HintColdExitDispatchers(module: LLVMModuleRef): Unit {
+    var fn = unsafe { LLVMGetFirstFunction(module) }
+    while (!fn.isNull()) {
+        let _ = MarkColdExitAccessorInlineHint(fn)
+        fn = unsafe { LLVMGetNextFunction(fn) }
+    }
 }
 
 private func IsColdExit(block: LLVMBasicBlockRef): Bool {
@@ -193,6 +269,52 @@ private func IsColdExit(block: LLVMBasicBlockRef): Bool {
     return false
 }
 
+// CHIR lowers Option.getOrThrow() as a two-step check diamond:
+//   pred:    br %isSome, label %some, label %recheck
+//   some:    store ...; br label %merge
+//   recheck: %isNone = ...; br %isNone, label %cold.raise, label %merge
+// When SimplifyCFG folds pred -> recheck -> cold.raise, pred's branch survives
+// and recheck's !prof is lost unless pred itself is also weighted cold toward
+// recheck. Recognize this 1-hop pure cold-check trampoline precisely.
+private func IsRedundantColdCheckTrampoline(candidate: LLVMBasicBlockRef, otherSucc: LLVMBasicBlockRef): Bool {
+    let term = unsafe { LLVMGetBasicBlockTerminator(candidate) }
+    if (term.isNull() || unsafe { LLVMSelfhostIsBranchInst(term) == 0 || LLVMGetNumSuccessors(term) != 2 }) {
+        return false
+    }
+    let s0 = unsafe { LLVMGetSuccessor(term, 0u32) }
+    let s1 = unsafe { LLVMGetSuccessor(term, 1u32) }
+    let c0 = IsColdExit(s0)
+    let c1 = IsColdExit(s1)
+    if (c0 == c1) { return false }
+    let nonColdSucc = if (c0) { s1 } else { s0 }
+    if (otherSucc.toUIntNative() != nonColdSucc.toUIntNative()) {
+        let otherTerm = unsafe { LLVMGetBasicBlockTerminator(otherSucc) }
+        if (otherTerm.isNull() || unsafe { LLVMSelfhostIsBranchInst(otherTerm) == 0 || LLVMGetNumSuccessors(otherTerm) != 1 }) {
+            return false
+        }
+        if (unsafe { LLVMGetSuccessor(otherTerm, 0u32) }.toUIntNative() != nonColdSucc.toUIntNative()) {
+            return false
+        }
+    }
+    var count: Int64 = 0
+    var inst = unsafe { LLVMGetFirstInstruction(candidate) }
+    while (!inst.isNull() && inst.toUIntNative() != term.toUIntNative()) {
+        if (!IsColdRaiseDebugIntrinsic(inst)) {
+            count++
+            if (count > COLD_TRAMPOLINE_MAX_INSTS) { return false }
+            let op = unsafe { LLVMGetInstructionOpcode(inst) }
+            let pureCheck = op == COLD_RAISE_OPCODE_ICMP || op == COLD_RAISE_OPCODE_LOAD ||
+                op == COLD_RAISE_OPCODE_GEP || op == COLD_RAISE_OPCODE_BITCAST ||
+                op == COLD_RAISE_OPCODE_EXTRACTVALUE
+            if (!pureCheck || (op == COLD_RAISE_OPCODE_LOAD && unsafe { LLVMGetVolatile(inst) } != 0)) {
+                return false
+            }
+        }
+        inst = unsafe { LLVMGetNextInstruction(inst) }
+    }
+    return true
+}
+
 // CHIR-inlined checks branch to throw blocks just like intrinsic checks, but
 // only the latter have weights when the function body is first emitted.
 private func WeightColdExit(ctx: CGContext, block: LLVMBasicBlockRef): Unit {
@@ -200,8 +322,10 @@ private func WeightColdExit(ctx: CGContext, block: LLVMBasicBlockRef): Unit {
     if (branch.isNull() || unsafe { LLVMSelfhostIsBranchInst(branch) == 0 || LLVMGetNumSuccessors(branch) != 2 }) {
         return
     }
-    let coldTrue = IsColdExit(unsafe { LLVMGetSuccessor(branch, 0u32) })
-    let coldFalse = IsColdExit(unsafe { LLVMGetSuccessor(branch, 1u32) })
+    let s0 = unsafe { LLVMGetSuccessor(branch, 0u32) }
+    let s1 = unsafe { LLVMGetSuccessor(branch, 1u32) }
+    let coldTrue = IsColdExit(s0) || IsRedundantColdCheckTrampoline(s0, s1)
+    let coldFalse = IsColdExit(s1) || IsRedundantColdCheckTrampoline(s1, s0)
     if (coldTrue == coldFalse || LLVMGetInstructionMetadata(ctx.GetLLVMContext(), branch, "prof").isSome()) {
         return
     }

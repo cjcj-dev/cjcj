@@ -594,8 +594,49 @@ extend IRBuilder2 {
         if (originalType.IsEnum()) {
             LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "untrusted_ref",
                 GetCGContext().GetEmptyMDTuple())
+        } else {
+            TryAttachClassFieldDerefMetadata(loaded, cgVal.GetRawValue(), originalType)
         }
         return loaded
+    }
+
+    // Tag gcread.ref of concrete non-Option class fields on non-generic ObjLayout
+    // structs with !cj.deref !{i64 N}. The in-process LLVM backend promotes this
+    // to !dereferenceable + !align + !nonnull right after CJGCInstrReplace so
+    // LICM can hoist conditional class-field dereferences out of loops, and strips
+    // load-only metadata before CJGCInstrRestore.
+    private func TryAttachClassFieldDerefMetadata(loaded: LLVMValueRef, slotAddress: LLVMValueRef,
+        originalType: ArenaTypeRef): Unit {
+        let target = GetCGContext().GetCompileOptions().target
+        if (target.IsWasm() || target.Is32BitPointer()) { return }
+        if (loaded.isNull() || DirectCalleeName(loaded) != "llvm.cj.gcread.ref") { return }
+        if (originalType.IsEnum() || originalType.IsGeneric()) { return }
+        let stripped = originalType.StripAllRefs()
+        if (!stripped.IsClass() || stripped.IsAutoEnvBase()) { return }
+        if (stripped.GetClassDef().IsInterface()) { return }
+        if (let Some(expr) <- chirExpr) {
+            let fn = expr.TopLevelFunc()
+            let fnKind = fn.GetFuncKind()
+            if (fn.TestAttr(Attribute.GENERIC_INSTANTIATED) ||
+                fnKind == FuncKind.CLASS_CONSTRUCTOR || fnKind == FuncKind.PRIMAL_CLASS_CONSTRUCTOR ||
+                fnKind == FuncKind.STRUCT_CONSTRUCTOR || fnKind == FuncKind.PRIMAL_STRUCT_CONSTRUCTOR ||
+                fnKind == FuncKind.FINALIZER) {
+                return
+            }
+        } else {
+            return
+        }
+        if (slotAddress.isNull() || unsafe { LLVMIsAGetElementPtrInst(slotAddress) }.isNull()) { return }
+        let gepTy = unsafe { LLVMGetGEPSourceElementType(slotAddress) }
+        if (gepTy.isNull() || unsafe { LLVMGetTypeKind(gepTy) } != 10 ||
+            unsafe { LLVMIsLiteralStruct(gepTy) } != 0) { return }
+        let structName = LLVMCStringToString(unsafe { LLVMGetStructName(gepTy) }) ?? ""
+        if (!structName.startsWith("ObjLayout.") || structName.contains("<")) { return }
+        let payload = cgMod.GetArenaCGType(stripped).GetSize() ?? 0
+        let derefBytes = RuntimeLayout.ObjectHeaderSize + UInt64(payload)
+        let bytesVal = unsafe { LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), derefBytes, 0) }
+        let md = LLVMCreateMDTuple(GetLLVMContext(), LLVMValueToMetadata(bytesVal))
+        LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "cj.deref", md)
     }
 
     private func IsCurrentLoadCTypeAggregate(): Bool {

@@ -927,7 +927,7 @@ extend IRBuilder2 {
     }
 
     // The callee name of a direct call instruction, or "" for any other value.
-    private func DirectCalleeName(value: LLVMValueRef): String {
+    internal func DirectCalleeName(value: LLVMValueRef): String {
         if (value.isNull() || unsafe { LLVMIsAInstruction(value) }.isNull() ||
             unsafe { LLVMGetInstructionOpcode(value) } != 45) { return "" } // 45: LLVMCall
         let callee = unsafe { LLVMGetCalledValue(value) }

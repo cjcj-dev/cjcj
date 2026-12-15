@@ -224,7 +224,7 @@ public class ArenaCGFunctionSignature {
             AddParamAttr(fn, UInt32(realArgs[Int64(i)]), "nocapture")
         }
         SetAggregateParamAttributes(fn)
-        SetReceiverAttributes(fn)
+        SetManagedObjectAttributes(fn)
         if (receiverBase) {
             AddFnStringAttr(fn, STRUCT_MUT_FUNC_ATTR)
             AddFnStringAttr(fn, THIS_PARAM_HAS_BP)
@@ -236,22 +236,55 @@ public class ArenaCGFunctionSignature {
         }
     }
 
-    private func SetReceiverAttributes(fn: LLVMValueRef): Unit {
-        if (decl.owner == ARENA_INVALID_ID || wrapped || wrapperEntry || realArgs.isEmpty() ||
-            ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.STATIC) ||
-            layouts.target.IsWasm() || layouts.target.Is32BitPointer()) { return }
-        let index = UInt32(realArgs[0])
-        let raw = args[Int64(index)]
-        if (unsafe { LLVMGetTypeKind(raw) } != 12 || unsafe { LLVMGetPointerAddressSpace(raw) } != 1u32) { return }
-        let param = signature.Arg(0)
-        let receiver = if (param.kind == TypeKind.TYPE_REFTYPE) { param.Arg(0) } else { param }
-        if (receiver.kind == TypeKind.TYPE_RAWARRAY) {
-            AddDereferenceableParamAttribute(fn, index, RuntimeLayout.ArrayHeaderSize)
-        } else if (receiver.kind == TypeKind.TYPE_CLASS &&
-            !layouts.declarations.types.ReadDefinition(receiver.row.defId).isInterface) {
-            // A generic receiver may have only its header size known here.
-            let payload = layouts.Resolve(receiver).flatMap({ layout => layout.knownSize }) ?? 0i64
-            AddDereferenceableParamAttribute(fn, index, RuntimeLayout.ObjectHeaderSize + UInt64(payload))
+    private func ManagedObjectDerefSize(param: ArenaCGTypeUse): Option<UInt64> {
+        let target = if (param.kind == TypeKind.TYPE_REFTYPE) { param.Arg(0) } else { param }
+        if (target.kind == TypeKind.TYPE_RAWARRAY) {
+            return Some(RuntimeLayout.ArrayHeaderSize)
+        }
+        if (target.kind == TypeKind.TYPE_CLASS &&
+            !layouts.declarations.types.ReadDefinition(target.row.defId).isInterface) {
+            // A generic class may have only its header size known here.
+            let payload = layouts.Resolve(target).flatMap({ layout => layout.knownSize }) ?? 0i64
+            return Some(RuntimeLayout.ObjectHeaderSize + UInt64(payload))
+        }
+        return None
+    }
+
+    // Non-Option class and RawArray heap objects are 8-byte aligned on 64-bit
+    // targets and dereferenceable for at least their header (+ concrete payload).
+    // Generic-instantiated non-receiver parameters can legally receive null via
+    // unsafe zeroValue<T>() (e.g. Array<T>(n, repeat: zeroValue<T>())), so they
+    // use dereferenceable_or_null while keeping align 8 (null is 8-byte aligned).
+    private func SetManagedObjectAttributes(fn: LLVMValueRef): Unit {
+        if (wrapped || wrapperEntry || layouts.target.IsWasm() || layouts.target.Is32BitPointer()) { return }
+        let isGenericInst = ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.GENERIC_INSTANTIATED)
+        let hasReceiver = decl.owner != ARENA_INVALID_ID &&
+            !ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.STATIC)
+        let paramCount = min(Int64(signature.row.argLen) - 1, realArgs.size)
+        for (i in 0..paramCount) {
+            let index = UInt32(realArgs[i])
+            let raw = args[Int64(index)]
+            if (unsafe { LLVMGetTypeKind(raw) } != 12 || unsafe { LLVMGetPointerAddressSpace(raw) } != 1u32) {
+                continue
+            }
+            if (let Some(derefBytes) <- ManagedObjectDerefSize(signature.Arg(UInt32(i)))) {
+                AddAlignParamAttribute(fn, index, RuntimeLayout.ObjectHeaderSize)
+                if ((i == 0 && hasReceiver) || !isGenericInst) {
+                    AddDereferenceableParamAttribute(fn, index, derefBytes)
+                } else {
+                    AddDereferenceableOrNullParamAttribute(fn, index, derefBytes)
+                }
+            }
+        }
+        if (!HasSRet() && !result.isNull() && unsafe { LLVMGetTypeKind(result) } == 12 &&
+            unsafe { LLVMGetPointerAddressSpace(result) } == 1u32) {
+            let ret = signature.Arg(signature.row.argLen - 1)
+            if (let Some(derefBytes) <- ManagedObjectDerefSize(ret)) {
+                AddAlignRetAttribute(fn, RuntimeLayout.ObjectHeaderSize)
+                if (IsConstructorType()) {
+                    AddDereferenceableRetAttribute(fn, derefBytes)
+                }
+            }
         }
     }
 }

@@ -176,6 +176,39 @@ extend IRBuilder2 {
             }
             return alignment
         }
+        if (!unsafe { LLVMIsAArgument(address) }.isNull()) {
+            let fn = unsafe { LLVMGetParamParent(address) }
+            if (!fn.isNull()) {
+                var param = unsafe { LLVMGetFirstParam(fn) }
+                var paramIdx: UInt32 = 0u32
+                while (!param.isNull()) {
+                    if (param.toUIntNative() == address.toUIntNative()) {
+                        let attr = GetAttributeAtIndex(fn, paramIdx + 1u32, "align")
+                        if (!attr.isNull()) {
+                            let value = unsafe { LLVMGetEnumAttributeValue(attr) }
+                            if (value > 1u64) { return UInt32(value) }
+                        }
+                        break
+                    }
+                    param = unsafe { LLVMGetNextParam(param) }
+                    paramIdx++
+                }
+            }
+            return 1u32
+        }
+        if (!unsafe { LLVMIsACallInst(address) }.isNull() &&
+            !GetCGContext().GetCompileOptions().target.IsWasm() &&
+            !GetCGContext().GetCompileOptions().target.Is32BitPointer() &&
+            (GetPointerAddressSpace(address) ?? 0u32) == 1u32) {
+            let calleeName = DirectCalleeName(address)
+            if (calleeName == "llvm.cj.gcread.ref" || calleeName == "llvm.cj.gcread.static.ref" ||
+                calleeName == "llvm.cj.gcread.weakref" || calleeName == "llvm.cj.malloc.object" ||
+                calleeName == "llvm.cj.malloc.local.object" || calleeName == "llvm.cj.malloc.array" ||
+                calleeName == "llvm.cj.malloc.local.array" || calleeName == "llvm.cj.malloc.array.generic" ||
+                calleeName == "llvm.cj.malloc.local.array.generic") {
+                return UInt32(RuntimeLayout.ObjectHeaderSize)
+            }
+        }
         // A raw pointer, join, or constant expression has no proven alignment.
         // Do not promote its guarantee from a cast's destination type.
         return 1u32

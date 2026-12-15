@@ -338,6 +338,9 @@ foreign {
     @FastNative
     func LLVMCountParams(fn: LLVMValueRef): UInt32
     func LLVMGetParam(fn: LLVMValueRef, index: UInt32): LLVMValueRef
+    func LLVMGetParamParent(arg: LLVMValueRef): LLVMValueRef
+    func LLVMGetFirstParam(fn: LLVMValueRef): LLVMValueRef
+    func LLVMGetNextParam(arg: LLVMValueRef): LLVMValueRef
     func LLVMGetPreviousParam(arg: LLVMValueRef): LLVMValueRef
     @FastNative
     func LLVMHasPersonalityFn(fn: LLVMValueRef): Int32

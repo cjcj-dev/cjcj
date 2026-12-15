@@ -338,7 +338,10 @@ private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
     if (ShouldOptimizeFrontendLoops(options)) {
         let rawModule = module.GetLLVMModule().getOrThrow().raw
         unsafe { LLVMSelfhostOptimizeFrontendLoops(rawModule) }
-        if (!options.enableCompileDebug && !options.enableCoverage) { HintSingleUseStructReturns(rawModule) }
+        if (!options.enableCompileDebug && !options.enableCoverage) {
+            HintSingleUseStructReturns(rawModule)
+            HintColdExitDispatchers(rawModule)
+        }
     }
     return names
 }
