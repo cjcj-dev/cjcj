@@ -27,13 +27,6 @@ import {
   installToolLibraries,
   requireCompilerInclude,
 } from './lib/sdk-install.mjs';
-import {
-  patchCjlintSdkAnalysisRoot,
-  patchHleDtsparserPaths,
-  patchCjprofBootstrap,
-  patchCjpmReleaseOpt,
-  patchWindowsFrontendCxxLibraries,
-} from './extras/source-patches.mjs';
 
 export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
   const srcHeader = path.join(sdk, 'runtime/include/Cangjie.h');
@@ -346,8 +339,6 @@ async function buildExtras(options) {
   }
 
   function buildTool(name, args) {
-    if (name === 'cjpm') patchCjpmReleaseOpt(tools);
-    if (name === 'cjprof' && env.CMAKE_C_COMPILER_LAUNCHER) patchCjprofBootstrap(tools);
     const prefix = work + '/install/' + name;
     run(process.execPath, toolCommandArgs(name, 'build', prefix, args), { cwd: tools, env });
     run(
@@ -549,11 +540,6 @@ async function buildExtras(options) {
         },
       }),
     );
-    if (platform.os === 'win32') patchWindowsFrontendCxxLibraries(tools);
-    patchCjpmReleaseOpt(tools);
-    if (env.CMAKE_C_COMPILER_LAUNCHER) patchCjprofBootstrap(tools);
-    patchCjlintSdkAnalysisRoot(tools);
-    patchHleDtsparserPaths(tools);
     const toolBudget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
     const canSpawnAsync = fs.existsSync(tools + '/build.mjs');
     const explicitHeapOverride = Boolean(process.env.cjHeapSize?.trim() || process.env.CJCJ_HEAP_SIZE?.trim());

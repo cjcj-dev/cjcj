@@ -9,7 +9,6 @@ import { javaInteropBuildEnvironment } from '../../build/build-extras.mjs';
 import { pcre2Objects } from '../../build/build-stdlib.mjs';
 import { loadPins, repo } from '../../build/common.mjs';
 import { configureWindowsCpythonSccache } from '../../build/lib/sdk-install.mjs';
-import { patchCjprofBootstrap } from '../../build/extras/source-patches.mjs';
 import { installSccache, resolveSccacheSpec } from '../../build/install-sccache.mjs';
 
 const actionPath = './.github/actions/sccache';
@@ -225,37 +224,6 @@ test('WASI pcre2 passes compile-only arguments and the cache environment to its 
         launcher ? [clang, '--target=wasm32-wasi'] : ['--target=wasm32-wasi']);
       assert.ok(args.includes('-c'));
       assert.equal(opts.env, env);
-    }
-  }
-});
-
-test('cjprof compiles the JNI C object through the launcher and links with the original inputs', t => {
-  const dir = fixture(t);
-  const file = path.join(dir, 'packages/cjprof/build/build.mjs');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `import path from 'node:path';
-const [root, build, extra] = process.argv.slice(2);
-const run = argv => console.log(JSON.stringify(argv));
-const bootstrap = ['clang', '-std=c11', '-shared', '-include', 'Cangjie.h',
-  path.join(root, 'native', 'jni-bootstrap.c'), extra, '-o', 'jni'];
-run(bootstrap);
-`);
-  assert.equal(patchCjprofBootstrap(dir), true);
-  assert.equal(patchCjprofBootstrap(dir), false);
-  const root = path.dirname(file);
-  const source = path.join(root, 'native', 'jni-bootstrap.c');
-  const object = path.join(dir, 'jni-bootstrap.o');
-  for (const linkInput of ['-ldl', 'cjprof-jni.def']) {
-    for (const launcher of ['/cache bin/sccache', undefined]) {
-      const result = spawnSync(process.execPath, [file, root, dir, linkInput], {
-        encoding: 'utf8', env: { ...process.env, CMAKE_C_COMPILER_LAUNCHER: launcher },
-      });
-      assert.equal(result.status, 0, result.stderr);
-      const calls = result.stdout.trim().split('\n').map(JSON.parse);
-      assert.deepEqual(calls, launcher ? [
-        [launcher, 'clang', '-std=c11', '-include', 'Cangjie.h', '-c', source, '-o', object],
-        ['clang', '-shared', object, linkInput, '-o', 'jni'],
-      ] : [['clang', '-std=c11', '-shared', '-include', 'Cangjie.h', source, linkInput, '-o', 'jni']]);
     }
   }
 });

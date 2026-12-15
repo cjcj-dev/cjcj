@@ -12,11 +12,13 @@ import { downloadFile } from '../../build/lib/download.mjs';
 import { cleanSdkEnvironment, sdkEnvironment } from '../../build/lib/environment.mjs';
 import { RELEASE_TARGETS, homebrewPrefix, sdkPlatform } from '../../build/lib/platforms.mjs';
 import { effectiveLinkOptions, stage0LinkOptions } from '../../build/compiler/link-options.mjs';
-import { verifyWindowsCxxRuntimeImports, withWindowsCompilerLinks } from '../../build/compiler/windows.mjs';
+import { buildWindowsCompilerOverrideLinkOption, verifyWindowsCxxRuntimeImports, withWindowsCompilerLinks } from '../../build/compiler/windows.mjs';
 import {
-  cjpmBuildEnvironment, installCompilerBinaries, prepareTrimpath, startStage, wireAttributeHeader, withUnixCompilerRpath,
+  buildUnixCompilerOverrideLinkOption, cjpmBuildEnvironment, cjpmSupportsCliOverrides,
+  compilerCliOverrideArgs, installCompilerBinaries, prepareTrimpath, startStage, wireAttributeHeader,
+  withUnixCompilerRpath,
 } from '../../build/build-compiler.mjs';
-import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
+import {stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 import {stageWindowsOpenSslPrefix,syncJavaInteropRuntimeHeader} from '../../build/build-extras.mjs';
 import {computeReleasePlan} from '../../build/release-plan.mjs';
 import {downloadOverlays} from '../../build/ci/artifacts.mjs';
@@ -2101,10 +2103,6 @@ test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include t
   const src=path.join(dir,'a\\cjcj\\src'),sdk=path.join(dir,'a\\cjcj\\stage0'),rt=path.join(dir,'a\\cjcj\\rt'),out=path.join(dir,'a\\cjcj\\out'),inc=path.join(dir,'a\\cjcj\\inc');
   const winTuple='windows_x86_64_cjnative',lib='lib/'+winTuple,run='runtime/'+lib,bounds='libboundscheck.dll';
   put(src+'/bounds/header');put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+bounds,'validated R');
-  put(src+'/runtime/stdlib/libs/std/ast/native/CMakeLists.txt',
-    'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\nif(NOT EXISTS ${FLATC_EXECUTABLE})\n  message(FATAL_ERROR "missing")\nendif()\n');
-  put(src+'/runtime/stdlib/cmake/modules/BoundsCheck.cmake',
-    'if (MINGW)\n    set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)\n    set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)\n    set(WARNING_FLAGS "-w")\nendif()\n');
   put(inc+'/cangjie/CHIR/IR/AttributeInfo.h','namespace Cangjie::CHIR { class AttributeInfo {}; }');
   for(const rel of [lib+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs','include/flatbuffers/StdAstFormat_generated.h',
     'third_party/flatbuffers/bin/flatc.exe'])put(sdk+'/'+rel,'native');
@@ -2112,9 +2110,7 @@ test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include t
     run+'/libcangjie-std-core.dll','lib/libstdFFI.dll',lib+'/'+bounds,run+'/'+bounds,lib+'/libcangjie-ast-support.a',
     'third_party/flatbuffers/modules/current'];
   put(src+'/runtime/stdlib/build.py',`import json, os, pathlib, sys
-ast_cmake = pathlib.Path('libs/std/ast/native/CMakeLists.txt').read_text()
-bounds_cmake = pathlib.Path('cmake/modules/BoundsCheck.cmake').read_text()
-with open('calls.jsonl','a') as f: print(json.dumps({'argv':sys.argv[1:],'home':os.environ.get('CANGJIE_HOME',''),'ast_cmake':ast_cmake,'bounds_cmake':bounds_cmake}),file=f)
+with open('calls.jsonl','a') as f: print(json.dumps({'argv':sys.argv[1:],'home':os.environ.get('CANGJIE_HOME','')}),file=f)
 if sys.argv[1]=='install':
  for rel in ${JSON.stringify(files)}:
   f=pathlib.Path(sys.argv[-1])/rel; f.parent.mkdir(exist_ok=True,parents=True); f.write_text('std')
@@ -2124,12 +2120,6 @@ if sys.argv[1]=='install':
   const calls=fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').trim().split('\n').map(JSON.parse);
   const buildCall=calls.find(c=>c.argv[0]==='build');
   assert.ok(buildCall,'expected build invocation');
-  assert.ok(buildCall.ast_cmake.includes('set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc${CMAKE_EXECUTABLE_SUFFIX})'),
-    'expected Windows ast CMakeLists.txt to append ${CMAKE_EXECUTABLE_SUFFIX}: '+buildCall.ast_cmake);
-  assert.ok(buildCall.bounds_cmake.includes('if(NOT CMAKE_C_COMPILER)\n        set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)\n    endif()'),
-    'expected Windows BoundsCheck.cmake to guard CMAKE_C_COMPILER: '+buildCall.bounds_cmake);
-  assert.ok(buildCall.bounds_cmake.includes('if(NOT CMAKE_CXX_COMPILER)\n        set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)\n    endif()'),
-    'expected Windows BoundsCheck.cmake to guard CMAKE_CXX_COMPILER: '+buildCall.bounds_cmake);
   assert.equal(buildCall.home.includes('\\'),false,'CANGJIE_HOME must not contain backslashes: '+buildCall.home);
   assert.ok(buildCall.home.endsWith('/a/cjcj/stage0'),buildCall.home);
   const targetLibs=buildCall.argv.filter(a=>a.startsWith('--target-lib='));
@@ -2487,77 +2477,108 @@ test('Windows C++ runtime import verification checks cjc.exe -> libc++.dll and l
   });
 });
 
-test('patchWindowsStdlibCmake idempotently adds CMAKE_EXECUTABLE_SUFFIX for flatc on Windows only',t=>{
-  const dir=fixture(t),cmake=path.join(dir,'libs/std/ast/native/CMakeLists.txt');
-  const orig='set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\nif(NOT EXISTS ${FLATC_EXECUTABLE})\nendif()\n';
-  put(cmake,orig);
-  // Negative control: Linux and Darwin must not modify CMakeLists.txt.
-  assert.equal(patchWindowsStdlibCmake(dir,'linux'),false);
-  assert.equal(patchWindowsStdlibCmake(dir,'darwin'),false);
-  assert.equal(fs.readFileSync(cmake,'utf8'),orig);
-  // First Windows call patches flatc line.
-  assert.equal(patchWindowsStdlibCmake(dir,'win32'),true);
-  const patched=fs.readFileSync(cmake,'utf8');
-  assert.ok(patched.includes('set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc${CMAKE_EXECUTABLE_SUFFIX})'),patched);
-  // Second Windows call is a no-op (idempotent, no double suffix).
-  assert.equal(patchWindowsStdlibCmake(dir,'win32'),false);
-  assert.equal(fs.readFileSync(cmake,'utf8'),patched);
-  // Missing file is a safe no-op.
-  assert.equal(patchWindowsStdlibCmake(path.join(dir,'nonexistent'),'win32'),false);
+test('build-runtime relies on runtime install for cjthread/aio archives without recursive salvage',()=>{
+  const src=fs.readFileSync(path.join(repo,'build/build-runtime.mjs'),'utf8');
+  assert.doesNotMatch(src,/cjthread-build/);
+  assert.match(src,/missing ' \+ name/);
 });
 
-test('patchWindowsStdlibCmake idempotently guards BoundsCheck.cmake compiler overrides on Windows only',t=>{
-  const dir=fixture(t),bounds=path.join(dir,'cmake/modules/BoundsCheck.cmake');
-  const orig=[
-    'if (MINGW)',
-    '    set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)',
-    '    set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)',
-    '    set(WARNING_FLAGS "-w")',
-    'endif()',
-    '',
-  ].join('\n');
-  put(bounds,orig);
-  // Negative control: Linux and Darwin must leave BoundsCheck.cmake untouched.
-  assert.equal(patchWindowsStdlibCmake(dir,'linux'),false);
-  assert.equal(patchWindowsStdlibCmake(dir,'darwin'),false);
-  assert.equal(fs.readFileSync(bounds,'utf8'),orig);
-  // First Windows call guards both C and CXX compiler assignments.
-  assert.equal(patchWindowsStdlibCmake(dir,'win32'),true);
-  const patched=fs.readFileSync(bounds,'utf8');
-  const expected=[
-    'if (MINGW)',
-    '    if(NOT CMAKE_C_COMPILER)',
-    '        set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)',
-    '    endif()',
-    '    if(NOT CMAKE_CXX_COMPILER)',
-    '        set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)',
-    '    endif()',
-    '    set(WARNING_FLAGS "-w")',
-    'endif()',
-    '',
-  ].join('\n');
-  assert.equal(patched,expected);
-  // Second Windows call is idempotent (no-op, returns false).
-  assert.equal(patchWindowsStdlibCmake(dir,'win32'),false);
-  assert.equal(fs.readFileSync(bounds,'utf8'),expected);
+test('compilerCliOverrideArgs and buildUnixCompilerOverrideLinkOption emit CLI overrides without mutating manifests',async t=>{
+  const dir=fixture(t);
+  assert.deepEqual(
+    compilerCliOverrideArgs({stage:'stage2',source:dir,linkOption:'-rpath $ORIGIN'}),
+    ['--opt-level','1','--override-compile-option',`--trimpath ${JSON.stringify(path.resolve(dir).replaceAll('\\','/'))}`,'--override-link-option','-rpath $ORIGIN'],
+  );
+  assert.deepEqual(
+    compilerCliOverrideArgs({stage:'installed',source:dir,debug:true,linkOption:''}),
+    [],
+  );
+  const pkgText='[target.x86_64-unknown-linux-gnu]\nlink-option = "--export-dynamic -rpath /stale runtime_shim/cjselfhost_llvmshim.o"\n';
+  const {linkOption,temp}=await buildUnixCompilerOverrideLinkOption(
+    dir,pkgText,'linux_x86_64',sdkPlatform('linux-x64'),{seed:false,host:dir+'/host',native:dir+'/native'},
+  );
+  assert.ok(temp&&fs.existsSync(path.join(temp,'linux-rpath.rsp')));
+  assert.match(linkOption,/runtime_shim\/cjselfhost_llvmshim\.o @\.native-link\/linux-rpath\.rsp$/);
+  assert.doesNotMatch(linkOption,/\/stale/);
 
-  // CRLF line endings (common on Windows git checkouts) are also patched and preserved.
-  const crlfDir=fixture(t),crlfBounds=path.join(crlfDir,'cmake/modules/BoundsCheck.cmake');
-  put(crlfBounds,orig.replaceAll('\n','\r\n'));
-  assert.equal(patchWindowsStdlibCmake(crlfDir,'win32'),true);
-  assert.equal(fs.readFileSync(crlfBounds,'utf8'),expected.replaceAll('\n','\r\n'));
-  assert.equal(patchWindowsStdlibCmake(crlfDir,'win32'),false);
+  const winSrc=path.join(dir,'win-src'),winSdk=path.join(dir,'win-sdk'),winMingw=path.join(dir,'win-mingw');
+  put(path.join(winSrc,'packages/cjc/cjpm.toml'),
+    '[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
+  put(path.join(winSdk,'third_party/llvm/bin/libLLVM-15.dll'),'llvm');
+  put(path.join(winSdk,'third_party/llvm/bin/libLLVM-Foundation-15.dll'),'llvmf');
+  put(path.join(winMingw,'x86_64-w64-mingw32/lib/libc++.dll.a'),'cxx');
+  put(path.join(winMingw,'x86_64-w64-mingw32/lib/libunwind.dll.a'),'unwind');
+  const winLink=await buildWindowsCompilerOverrideLinkOption(winSrc,winSdk,winMingw,path.join(winSrc,'.native-link'));
+  assert.match(winLink,/--stack=0x4000000/);
+  assert.match(winLink,/libLLVM-15\.dll/);
+  assert.match(winLink,/libc\+\+\.dll\.a/);
+});
 
-  // When both files are present, a single call patches both without short-circuiting.
-  const bothDir=fixture(t);
-  const bothAst=path.join(bothDir,'libs/std/ast/native/CMakeLists.txt');
-  const bothBounds=path.join(bothDir,'cmake/modules/BoundsCheck.cmake');
-  put(bothAst,'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
-  put(bothBounds,orig);
-  assert.equal(patchWindowsStdlibCmake(bothDir,'win32'),true);
-  assert.ok(fs.readFileSync(bothAst,'utf8').includes('flatc${CMAKE_EXECUTABLE_SUFFIX})'));
-  assert.equal(fs.readFileSync(bothBounds,'utf8'),expected);
-  assert.equal(patchWindowsStdlibCmake(bothDir,'win32'),false);
+test('build-compiler uses CLI overrides and preserves release/bin when cjpm supports them',linux,t=>{
+  const dir=fixture(t),host=dir+'/host',native=dir+'/native',parent=dir+'/parent',std=dir+'/std',src=dir+'/src';
+  const tuple=sdkPlatform('linux-x64').tuple;
+  const git=spawnSync('git',['rev-parse','--absolute-git-dir'],{cwd:repo,encoding:'utf8'});
+  assert.equal(git.status,0);
+  put(dir+'/bin/strip','#!/bin/sh\nexit 0\n',0o755);
+  put(host+'/LICENSE','license');
+  put(host+'/Open_Source_Software_Notice.docx','notice');
+  put(host+'/tools/bin/cjpm',`#!/bin/sh
+if [ "$1" = "build" ] && [ "$2" = "--help" ]; then
+  printf '%s\\n' "--opt-level --override-compile-option --override-link-option"
+  exit 0
+fi
+printf '%s\\n' "$@" > "$RECORD_ARGS"
+cp "$PWD/cjpm.toml" "$RECORD_TOML"
+cp "$PWD/packages/cjc/cjpm.toml" "$RECORD_PKG_TOML"
+tdir=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--target-dir" ]; then tdir="$a"; break; fi
+  prev="$a"
+done
+if [ -f "$tdir/release/bin/stale-marker" ]; then
+  printf 'preserved' > "$RECORD_BIN_STATE"
+else
+  printf 'deleted' > "$RECORD_BIN_STATE"
+fi
+mkdir -p "$tdir/release/bin"
+printf 'built' > "$tdir/release/bin/cjc"
+`,0o755);
+  assert.equal(cjpmSupportsCliOverrides(host+'/tools/bin/cjpm',process.env),true);
+  put(native+'/third_party/llvm/lib/libLLVM-15.so','LLVM');
+  put(native+'/third_party/llvm/bin/lldb');
+  put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
+  const origToml='[workspace]\ncompile-option = "-O2"\n';
+  const origPkgToml='[package]\n[target.x86_64-unknown-linux-gnu]\nlink-option = "--export-dynamic runtime_shim/cjselfhost_llvmshim.o"\n';
+  put(src+'/cjpm.toml',origToml);
+  put(src+'/packages/cjc/cjpm.toml',origPkgToml);
+  put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
+  put(src+'/schema/StdxChirFormat.fbs');
+  put(src+'/packages/chir/src/Enums.cj','public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
+  put(parent+'/bin/cjc','parent');
+  put(parent+'/bin/cjc-frontend','parent');
+  put(parent+'/tools/bin/chir-dis','parent');
+  put(parent+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
+  put(parent+'/third_party/llvm/lib/libLLVM-15.so','LLVM');
+  put(parent+'/third_party/llvm/bin/lldb');
+  put(std+'/modules/'+tuple+'/current','std');
+  put(std+'/lib/'+tuple+'/current','std');
+  put(std+'/runtime/lib/'+tuple+'/current','R');
+  const targetDir=dir+'/inc-target';
+  put(targetDir+'/release/bin/stale-marker','keep');
+  const seenArgs=dir+'/args.txt',seenToml=dir+'/seen.toml',seenPkgToml=dir+'/seen-pkg.toml',binState=dir+'/bin-state.txt';
+  cli('build-compiler',
+    ['--stage','stage2','--incremental','--target-dir',targetDir,'--sdk',parent,'--std',std,
+      '--native',native,'--host-sdk',host,'--source',src,'--out',dir+'/out-stage2'],
+    {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),
+      RECORD_ARGS:seenArgs,RECORD_TOML:seenToml,RECORD_PKG_TOML:seenPkgToml,RECORD_BIN_STATE:binState});
+  const argv=fs.readFileSync(seenArgs,'utf8').trim().split('\n');
+  assert.ok(argv.includes('--opt-level')&&argv[argv.indexOf('--opt-level')+1]==='1',JSON.stringify(argv));
+  assert.ok(argv.includes('--override-compile-option'),JSON.stringify(argv));
+  assert.ok(argv.includes('--override-link-option'),JSON.stringify(argv));
+  assert.equal(fs.readFileSync(seenToml,'utf8'),origToml,'workspace cjpm.toml must not be mutated');
+  assert.equal(fs.readFileSync(seenPkgToml,'utf8'),origPkgToml,'packages/cjc/cjpm.toml must not be mutated');
+  assert.equal(fs.readFileSync(binState,'utf8'),'preserved','incremental build with CLI-capable cjpm must preserve release/bin');
 });
 
 test('test-sdk packages runs workspace and compiler_unittest with separate XML reports and an isolated tmp',linux,t=>{

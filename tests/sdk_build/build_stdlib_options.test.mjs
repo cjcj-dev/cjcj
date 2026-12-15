@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {patchStdlibOptLevel,requiredStdOutputs,stdlibBuildFlags,stdlibDisposableOptimization} from '../../build/build-stdlib.mjs';
+import {requiredStdOutputs,stdlibBuildFlags,stdlibDisposableOptimization} from '../../build/build-stdlib.mjs';
 import { loadPins, repo } from '../../build/common.mjs';
 import { crossTuples } from '../../build/lib/platforms.mjs';
 
@@ -13,7 +13,7 @@ const modules=`modules/${tuple}/std`;
 const coreOutputs=[`${modules}/std.core.cjo`,`lib/${tuple}/libcangjie-std-core.a`,
   `runtime/lib/${tuple}/libcangjie-std-core.so`,'lib/libstdFFI.so'];
 const bc=`${modules}/libstd.core.bc`,ast=`${modules}/std.ast.cjo`;
-const fastFlags=['--stdlib-debug-info','off','--stdlib-build-lto-bc','off'];
+const fastFlags=['--stdlib-debug-info','off','--stdlib-build-lto-bc','off','--stdlib-opt-level','-O1'];
 const deprecatedFlag='--build-args=--warn-off=deprecated';
 
 // Run the real build wrapper with a Python stand-in that records argv and installs only the requested fixture files.
@@ -90,7 +90,7 @@ if sys.argv[1] == 'install':
 
 function toggleArgs(args){
   return args.flatMap((arg,i)=>{
-    if(!/^--stdlib-(debug-info|build-lto-bc)(=|$)/.test(arg))return [];
+    if(!/^--stdlib-(debug-info|build-lto-bc|opt-level)(=|$)/.test(arg))return [];
     return arg.includes('=')?[arg]:args.slice(i,i+2);
   });
 }
@@ -169,7 +169,7 @@ for(const cross of Object.keys(crossTuples)){
   });
 }
 
-test('disposable stdlib stages compile at -O1 and restore AddCangjieSource.cmake; stage3-std and cross stay -O2',t=>{
+test('disposable stdlib stages pass --stdlib-opt-level -O1 without mutating AddCangjieSource.cmake; stage3-std and cross stay -O2',t=>{
   assert.equal(stdlibDisposableOptimization('std-bootstrap'),'-O1');
   assert.equal(stdlibDisposableOptimization('stage1-std'),'-O1');
   assert.equal(stdlibDisposableOptimization('stage3-std'),null);
@@ -188,27 +188,25 @@ test('disposable stdlib stages compile at -O1 and restore AddCangjieSource.cmake
     '    endif()',
     '',
   ].join('\n');
-  const patched=patchStdlibOptLevel(cmakeOriginal,'-O1');
-  assert.ok(patched.includes('list(APPEND COMPILE_CMD "$<IF:$<CONFIG:MinSizeRel>,-Os,-O1>")'));
-  assert.ok(patched.includes('list(APPEND COMPILE_BC_CMD "-O2")'));
-  assert.equal(patchStdlibOptLevel(cmakeOriginal,null),cmakeOriginal);
 
   if(process.platform!=='linux')return;
   for(const stage of ['std-bootstrap','stage1-std']){
-    const {child,seenCmake,finalCmake}=runStd(t,stage,[...coreOutputs,bc],{cmakeSource:cmakeOriginal});
+    const {child,buildArgs,seenCmake,finalCmake}=runStd(t,stage,[...coreOutputs,bc],{cmakeSource:cmakeOriginal});
     assert.equal(child.status,0,child.stderr);
-    assert.ok(seenCmake.includes('list(APPEND COMPILE_CMD "$<IF:$<CONFIG:MinSizeRel>,-Os,-O1>")'),`${stage} must see -O1`);
-    assert.equal(finalCmake,cmakeOriginal,`${stage} must restore AddCangjieSource.cmake`);
+    const optIdx=buildArgs.indexOf('--stdlib-opt-level');
+    assert.ok(optIdx>=0&&buildArgs[optIdx+1]==='-O1',`${stage} must pass --stdlib-opt-level -O1: ${JSON.stringify(buildArgs)}`);
+    assert.equal(seenCmake,cmakeOriginal,`${stage} must not mutate AddCangjieSource.cmake`);
+    assert.equal(finalCmake,cmakeOriginal,`${stage} must leave AddCangjieSource.cmake untouched`);
   }
-  // Failure path must still restore AddCangjieSource.cmake byte-for-byte.
   const failed=runStd(t,'stage1-std',[...coreOutputs,bc],{cmakeSource:cmakeOriginal,failBuild:true});
   assert.notEqual(failed.child.status,0);
-  assert.ok(failed.seenCmake.includes('list(APPEND COMPILE_CMD "$<IF:$<CONFIG:MinSizeRel>,-Os,-O1>")'));
-  assert.equal(failed.finalCmake,cmakeOriginal,'failed disposable stdlib must restore AddCangjieSource.cmake');
+  assert.equal(failed.seenCmake,cmakeOriginal);
+  assert.equal(failed.finalCmake,cmakeOriginal);
 
-  // Final stage3-std must stay at -O2 throughout.
+  // Final stage3-std must stay at default -O2 with no --stdlib-opt-level override.
   const finalRun=runStd(t,'stage3-std',[...coreOutputs,bc,ast],{include:true,cmakeSource:cmakeOriginal});
   assert.equal(finalRun.child.status,0,finalRun.stderr);
+  assert.equal(finalRun.buildArgs.includes('--stdlib-opt-level'),false,'stage3-std must not pass --stdlib-opt-level');
   assert.equal(finalRun.seenCmake,cmakeOriginal,'stage3-std must keep -O2');
   assert.equal(finalRun.finalCmake,cmakeOriginal);
 });

@@ -820,31 +820,13 @@ export function stdlibBuildFlags(stage, cross) {
   if (!cross && (stage === 'std-bootstrap' || stage === 'stage1-std')) {
     flags.push('--stdlib-debug-info', 'off', '--stdlib-build-lto-bc', 'off');
   }
+  const optLevel = stdlibDisposableOptimization(stage, cross);
+  if (optLevel) flags.push('--stdlib-opt-level', optLevel);
   flags.push('--build-args=--warn-off=deprecated');
   return flags;
 }
 export function stdlibDisposableOptimization(stage, cross) {
   return !cross && (stage === 'std-bootstrap' || stage === 'stage1-std') ? '-O1' : null;
-}
-const ADD_CANGJIE_SOURCE_OPT_LINE =
-  /^([ \t]*list\(APPEND COMPILE_CMD "\$<IF:\$<CONFIG:MinSizeRel>,-Os,)-O2(>"\)\r?)$/m;
-export function patchStdlibOptLevel(text, optLevel) {
-  if (!optLevel) return text;
-  return text.replace(ADD_CANGJIE_SOURCE_OPT_LINE, `$1${optLevel}$2`);
-}
-function withDisposableStdlibOpt(stdlib, optLevel, fn) {
-  if (!optLevel) return fn();
-  const cmakeFile = path.join(stdlib, 'cmake/modules/AddCangjieSource.cmake');
-  if (!fs.existsSync(cmakeFile)) return fn();
-  const before = fs.readFileSync(cmakeFile);
-  const beforeText = before.toString('utf8');
-  const afterText = patchStdlibOptLevel(beforeText, optLevel);
-  if (afterText !== beforeText) fs.writeFileSync(cmakeFile, afterText);
-  try {
-    return fn();
-  } finally {
-    fs.writeFileSync(cmakeFile, before);
-  }
 }
 export function requiredStdOutputs({ stage, cross, tuple, shared, os, include }) {
   let suffix = shared;
@@ -884,184 +866,6 @@ export function stdlibNativeTargetArgs({ os, stdlib, snap }) {
     '--target-lib=' + norm(stdlib + '/build/build/lib'),
     '--target-lib=' + norm(snap),
   ];
-}
-const FLATC_CMAKE_LINE = 'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)';
-const FLATC_CMAKE_PATCHED =
-  'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc${CMAKE_EXECUTABLE_SUFFIX})';
-const BOUNDSCHECK_COMPILER_PATCHES = [
-  {
-    variable: 'CMAKE_C_COMPILER',
-    guard: /^[ \t]*if\s*\(\s*NOT\s+CMAKE_C_COMPILER\s*\)/m,
-    line: /^([ \t]*)set\(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc\)(?=\r?$)/m,
-    statement: 'set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)',
-  },
-  {
-    variable: 'CMAKE_CXX_COMPILER',
-    guard: /^[ \t]*if\s*\(\s*NOT\s+CMAKE_CXX_COMPILER\s*\)/m,
-    line: /^([ \t]*)set\(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g\+\+\)(?=\r?$)/m,
-    statement: 'set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)',
-  },
-];
-const MINGW_WARNINGS_LINE =
-  /^([ \t]*)set\(WARNINGS_SETTINGS "-w -Wdate-time -Wno-int-conversion"\)(?=\r?$)/m;
-const MINGW_WARNINGS_PATCHED =
-  'set(WARNINGS_SETTINGS "-w -Wdate-time -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-implicit-int -Wno-incompatible-function-pointer-types -Wno-return-type")';
-const STDFFI_MINGW_BLOCK =
-  /^([ \t]*if\s*\(\s*MINGW\s*\)[ \t]*\r?\n)((?:(?![ \t]*(?:else|elseif|endif)\b).*\r?\n)*?)([ \t]*(?:else|elseif|endif)\s*\()/gm;
-const STDFFI_WS2_LINE = /^([ \t]*)target_link_libraries\(\$\{libname\} ws2_32\)(?=\r?$)/m;
-const STDFFI_PTHREAD_LINE = /^[ \t]*target_link_libraries\(\$\{libname\} pthread\)(?=\r?$)/m;
-const SHARED_LIB_BUILTINS_LINE =
-  /^([ \t]*)list\(APPEND flags_to_compile "-lclang_rt-builtins"\)(?=\r?$)/m;
-const SHARED_LIB_PTHREAD_LINE =
-  /^[ \t]*list\(\s*APPEND\s+flags_to_compile\b[^#\r\n]*[\s"]-lpthread(?=["\s)])/m;
-const STDCPP_DARWIN_BLOCK =
-  /^(([ \t]*)if\s*\(\s*DARWIN\s*\)[ \t]*\r?\n)((?:(?![ \t]*(?:if|endif)\s*\().*\r?\n)*?)([ \t]*endif\s*\(\s*\)(?=[ \t]*\r?$))/gm;
-const STDCPP_SET_LINE = /^([ \t]*)set\(\s*STDCPP_FLAG\b/m;
-const STDCPP_ELSE_LINE = /^[ \t]*else\s*\(/m;
-const STDCPP_MINGW_GUARD =
-  /^[ \t]*(?:else)?if\s*\([^#\r\n]*(?<!\bNOT[ \t]+)\bMINGW\b[^#\r\n]*\)[ \t]*\r?\n(?:(?![ \t]*(?:else|elseif|endif)\b).*\r?\n)*?[ \t]*set\(\s*STDCPP_FLAG\b/m;
-const STDCPP_MINGW_ELSEIF = /^[ \t]*elseif\s*\([^#\r\n]*(?<!\bNOT[ \t]+)\bMINGW\b/m;
-const SHARED_LIB_WIN32_ENV_BLOCK =
-  /^([ \t]*)if\s*\(\s*WIN32\s*\)[ \t]*(\r?\n[ \t]*list\(APPEND set_env_path "LIBRARY_PATH=\$\{CMAKE_BINARY_DIR\}\/lib\/;\$\{ENV_LIBRARY_PATH\}"\))/m;
-const SKIP_FIND_OPENSSL_LINE =
-  /^([ \t]*)option\(\s*CANGJIE_SKIP_FIND_OPENSSL\s+("[^"]*")\s+OFF\s*\)(?=\r?$)/m;
-export function patchWindowsStdlibCmake(stdlib, os, { hostWin = true } = {}) {
-  if (os !== 'win32') return false;
-  let changed = false;
-  // cangjie-runtime@cd3f2c0ced stdlib/CMakeLists.txt:157,251 unconditionally runs
-  // PrepareOpenSSL (requiring Windows OpenSSL 3 .dll.a) unless CANGJIE_SKIP_FIND_OPENSSL
-  // is ON, even though stdlib/libs/ never references OPENSSL_* link options.
-  const rootCmakeFile = path.join(stdlib, 'CMakeLists.txt');
-  if (!hostWin && fs.existsSync(rootCmakeFile)) {
-    const before = fs.readFileSync(rootCmakeFile, 'utf8');
-    const next = before.replace(
-      SKIP_FIND_OPENSSL_LINE,
-      '$1option(CANGJIE_SKIP_FIND_OPENSSL $2 ON)',
-    );
-    if (next !== before) {
-      fs.writeFileSync(rootCmakeFile, next);
-      changed = true;
-    }
-  }
-  // cangjie-runtime@de3d249886 stdlib/libs/std/ast/native/CMakeLists.txt:12-16 checks
-  // NOT EXISTS ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc without ${CMAKE_EXECUTABLE_SUFFIX}.
-  // Only append ${CMAKE_EXECUTABLE_SUFFIX} on Windows hosts; on Linux cross-builds
-  // the host flatc binary has no .exe suffix while CMAKE_EXECUTABLE_SUFFIX is ".exe".
-  const astFile = path.join(stdlib, 'libs/std/ast/native/CMakeLists.txt');
-  if (hostWin && fs.existsSync(astFile)) {
-    const before = fs.readFileSync(astFile, 'utf8');
-    if (!before.includes(FLATC_CMAKE_PATCHED) && before.includes(FLATC_CMAKE_LINE)) {
-      fs.writeFileSync(astFile, before.replace(FLATC_CMAKE_LINE, FLATC_CMAKE_PATCHED));
-      changed = true;
-    }
-  }
-  // cangjie-runtime@de3d249886 stdlib/cmake/modules/BoundsCheck.cmake:22-24 unconditionally
-  // overwrites CMAKE_C_COMPILER / CMAKE_CXX_COMPILER with bare x86_64-w64-mingw32-gcc/g++,
-  // causing Ninja on Windows to resolve gcc from ninja.exe's directory instead of the resolved toolchain.
-  const boundsFile = path.join(stdlib, 'cmake/modules/BoundsCheck.cmake');
-  if (fs.existsSync(boundsFile)) {
-    const before = fs.readFileSync(boundsFile, 'utf8');
-    const eol = before.includes('\r\n') ? '\r\n' : '\n';
-    let next = before;
-    for (const { variable, guard, line, statement } of BOUNDSCHECK_COMPILER_PATCHES) {
-      if (guard.test(next) || !line.test(next)) continue;
-      next = next.replace(
-        line,
-        (_, indent) =>
-          `${indent}if(NOT ${variable})${eol}${indent}    ${statement}${eol}${indent}endif()`,
-      );
-    }
-    if (next !== before) {
-      fs.writeFileSync(boundsFile, next);
-      changed = true;
-    }
-  }
-  // cangjie-runtime@de3d249886 stdlib/cmake/mingw_x86_64_toolchain.cmake:32 only suppresses
-  // -Wint-conversion, missing Clang 16-23 C99/C11 default-error checks (overriding -w) that break
-  // stdlib/libs/std/core/native/console_read.c:145,179 (-Wincompatible-pointer-types),
-  // stdlib/libs/std/process/native/process_ffi_win.c:61,278 (-Wimplicit-function-declaration,
-  // -Wimplicit-int), and stdlib/libs/std/fs/native/file_system_win.c:102.
-  const mingwToolchainFile = path.join(stdlib, 'cmake/mingw_x86_64_toolchain.cmake');
-  if (fs.existsSync(mingwToolchainFile)) {
-    const before = fs.readFileSync(mingwToolchainFile, 'utf8');
-    if (!before.includes(MINGW_WARNINGS_PATCHED) && MINGW_WARNINGS_LINE.test(before)) {
-      const next = before.replace(
-        MINGW_WARNINGS_LINE,
-        (_, indent) => `${indent}${MINGW_WARNINGS_PATCHED}`,
-      );
-      if (next !== before) {
-        fs.writeFileSync(mingwToolchainFile, next);
-        changed = true;
-      }
-    }
-  }
-  // cangjie-runtime@de3d249886 stdlib/libs/CMakeLists.txt:132-135 links crypt32 and ws2_32 for
-  // stdFFI under MINGW but omits pthread (whereas stdlib/libs/cmake/AddCJNATIVELibrary.cmake:610
-  // passes -lpthread for other targets), leaving clock_gettime64 and pthread_mutex_{lock,unlock}
-  // unresolved when linking libstdFFI.dll with Clang/winpthreads.
-  const libsCmakeFile = path.join(stdlib, 'libs/CMakeLists.txt');
-  if (fs.existsSync(libsCmakeFile)) {
-    const before = fs.readFileSync(libsCmakeFile, 'utf8');
-    const eol = before.includes('\r\n') ? '\r\n' : '\n';
-    const next = before.replace(STDFFI_MINGW_BLOCK, (block, open, body, close) => {
-      if (STDFFI_PTHREAD_LINE.test(body) || !STDFFI_WS2_LINE.test(body)) return block;
-      const patchedBody = body.replace(
-        STDFFI_WS2_LINE,
-        (line, indent) => `${line}${eol}${indent}target_link_libraries(\${libname} pthread)`,
-      );
-      return `${open}${patchedBody}${close}`;
-    });
-    if (next !== before) {
-      fs.writeFileSync(libsCmakeFile, next);
-      changed = true;
-    }
-  }
-  // cangjie-runtime@de3d249886 stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake:200-202 links
-  // Windows stdlib DLLs with -lclang_rt-builtins and -Wl,--no-undefined without -lpthread,
-  // leaving clock_gettime64 (from random.c/time.c via pthread_time.h:102) and pthread_* unresolved
-  // under llvm-mingw's winpthreads.
-  const sharedLibCmakeFile = path.join(stdlib, 'libs/cmake/MakeCJNATIVEStdSharedLib.cmake');
-  if (fs.existsSync(sharedLibCmakeFile)) {
-    const before = fs.readFileSync(sharedLibCmakeFile, 'utf8');
-    const eol = before.includes('\r\n') ? '\r\n' : '\n';
-    let next = before.replace(STDFFI_MINGW_BLOCK, (block, open, body, close) => {
-      if (SHARED_LIB_PTHREAD_LINE.test(body) || !SHARED_LIB_BUILTINS_LINE.test(body)) return block;
-      const patchedBody = body.replace(
-        SHARED_LIB_BUILTINS_LINE,
-        (line, indent) => `${line}${eol}${indent}list(APPEND flags_to_compile "-lpthread")`,
-      );
-      return `${open}${patchedBody}${close}`;
-    });
-    // MakeCJNATIVEStdSharedLib.cmake:338 checks WIN32 (target OS) instead of
-    // CMAKE_HOST_WIN32 when selecting ';' vs ':' for LIBRARY_PATH, breaking Linux->Windows cross builds.
-    next = next.replace(SHARED_LIB_WIN32_ENV_BLOCK, '$1if(CMAKE_HOST_WIN32)$2');
-    if (next !== before) {
-      fs.writeFileSync(sharedLibCmakeFile, next);
-      changed = true;
-    }
-  }
-  // cangjie-runtime@de3d249886 stdlib/libs/cmake/AddCJNATIVELibrary.cmake:568-573 defaults
-  // STDCPP_FLAG to -lstdc++ on MINGW, but llvm-mingw Clang compiles std-ast against libc++ and
-  // libunwind and does not ship libstdc++.
-  const addLibCmakeFile = path.join(stdlib, 'libs/cmake/AddCJNATIVELibrary.cmake');
-  if (fs.existsSync(addLibCmakeFile)) {
-    const before = fs.readFileSync(addLibCmakeFile, 'utf8');
-    if (!STDCPP_MINGW_GUARD.test(before)) {
-      const eol = before.includes('\r\n') ? '\r\n' : '\n';
-      const next = before.replace(STDCPP_DARWIN_BLOCK, (block, open, ifIndent, body, close) => {
-        const setMatch = STDCPP_SET_LINE.exec(body);
-        if (!setMatch || STDCPP_ELSE_LINE.test(body) || STDCPP_MINGW_ELSEIF.test(body))
-          return block;
-        const bodyIndent = setMatch[1];
-        return `${open}${body}${ifIndent}elseif(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")${eol}${bodyIndent}set(STDCPP_FLAG -lc++ -lunwind)${eol}${close}`;
-      });
-      if (next !== before) {
-        fs.writeFileSync(addLibCmakeFile, next);
-        changed = true;
-      }
-    }
-  }
-  return changed;
 }
 async function buildStdPass(options, crossSdk) {
   const src = path.resolve(options.sources);
@@ -1240,7 +1044,6 @@ async function buildStdPass(options, crossSdk) {
   // Each pass consumes a different compiler/stdlib combination. An old Ninja
   // graph embeds the previous SDK paths even when the target tuple is unchanged.
   buildPy('clean');
-  patchWindowsStdlibCmake(stdlib, platform.os, { hostWin: !winCrossSdk });
   if (!cross) {
     const hostExe = crossSdk ? '' : platform.exe;
     for (const rel of [
@@ -1330,10 +1133,8 @@ async function buildStdPass(options, crossSdk) {
   }
   if (include) buildArgs.push('--include=' + stdlibCmakePath(include, platform.os));
   buildArgs.push(...stdlibBuildFlags(options.stage, cross));
-  withDisposableStdlibOpt(stdlib, stdlibDisposableOptimization(options.stage, cross), () => {
-    buildPy(...buildArgs);
-    buildPy('install', '--prefix', install);
-  });
+  buildPy(...buildArgs);
+  buildPy('install', '--prefix', install);
   const required = requiredStdOutputs({
     stage: options.stage,
     cross,

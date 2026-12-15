@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import sync from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import {
   compilerInvocation,
   copyTree,
@@ -21,6 +22,7 @@ import { checkDarwinX64, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './li
 import {
   WINDOWS_CXX_RUNTIME_DLLS,
   WINDOWS_MINGW_CRT,
+  buildWindowsCompilerOverrideLinkOption,
   buildWindowsStage0Forwarder,
   copyWindowsHostRuntimeDlls,
   isDirectory,
@@ -67,6 +69,102 @@ export function withSeedOptimization(config) {
 
 export function isDisposableCompilerStage(stage) {
   return stage === 'stage0' || stage === 'stage2';
+}
+
+// Detect whether cjpm supports our first-class CLI overrides (cjcj-tools c9c85b66)
+// and external link-input fingerprinting. Pinned official hostSdk 1.3.0 cjpm lacks
+// these flags and uses the scoped legacy manifest-mutation fallback below.
+export function cjpmSupportsCliOverrides(cjpm, env) {
+  const result = spawnSync(cjpm, ['build', '--help'], { env, encoding: 'utf8' });
+  const text = `${result.stdout || ''}\n${result.stderr || ''}`;
+  return (
+    text.includes('--opt-level') &&
+    text.includes('--override-compile-option') &&
+    text.includes('--override-link-option')
+  );
+}
+
+export function compilerCliOverrideArgs({ stage, seed = false, source, debug = false, linkOption = '' }) {
+  const args = [];
+  if (seed || isDisposableCompilerStage(stage)) {
+    args.push('--opt-level', '1');
+  }
+  if (!debug && source) {
+    const normalizedRoot = path.resolve(source).replaceAll('\\', '/');
+    args.push('--override-compile-option', `--trimpath ${JSON.stringify(normalizedRoot)}`);
+  }
+  if (linkOption) {
+    args.push('--override-link-option', linkOption);
+  }
+  return args;
+}
+
+export async function buildUnixCompilerOverrideLinkOption(
+  source,
+  pkgText,
+  platformName,
+  platform,
+  { seed = false, host, native, darwinSdk = null, stage0LlvmRelative = null, legacyHost = false },
+) {
+  const baseText =
+    seed && stage0LlvmRelative
+      ? stage0LinkOptions(
+          pkgText,
+          platform,
+          stage0LlvmRelative,
+          path.join(native, 'third_party/llvm', platform.llvmDirectory),
+          !legacyHost,
+        )
+      : pkgText;
+  const tokens = effectiveLinkOptions(baseText, platformName);
+  if (platform.os === 'linux') {
+    const rpath = seed
+      ? path.join(host, 'runtime/lib', platform.tuple) +
+        ':' +
+        path.join(native, 'third_party/llvm/lib')
+      : '$ORIGIN/../runtime/lib/' + platform.tuple + ':$ORIGIN/../third_party/llvm/lib';
+    if (/["\\\r\n]/.test(rpath)) throw Error('LINUX_RPATH_ARGUMENT ' + rpath);
+    const temp = path.join(source, '.native-link');
+    rmrf(temp);
+    await fs.mkdir(temp, { recursive: true });
+    await fs.writeFile(
+      path.join(temp, 'linux-rpath.rsp'),
+      '--disable-new-dtags\n-rpath\n"' + rpath + '"\n',
+    );
+    const rspRef = '@.native-link/linux-rpath.rsp';
+    const trimmed = stripLinuxRpathTokens(tokens).join(' ');
+    const linkOption = !trimmed
+      ? '--export-dynamic ' + rspRef
+      : trimmed.startsWith('@')
+        ? '--export-dynamic ' + trimmed + ' ' + rspRef
+        : trimmed + ' ' + rspRef;
+    return { linkOption, temp };
+  }
+  if (platform.os === 'darwin') {
+    const desired = seed
+      ? [
+          path.join(host, 'runtime/lib', platform.tuple),
+          path.join(native, 'third_party/llvm/lib'),
+        ]
+      : [
+          '@executable_path/../runtime/lib/' + platform.tuple,
+          '@executable_path/../third_party/llvm/lib',
+        ];
+    if (desired.some((entry) => /[\s"\r\n]/.test(entry)))
+      throw Error('DARWIN_RPATH_ARGUMENT ' + desired.join(' '));
+    const oldLlvm = '${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib';
+    const newLlvm = path.join(native, 'third_party/llvm/lib/libLLVM.dylib');
+    if (!seed && darwinSdk) {
+      if (!tokens.includes(oldLlvm)) throw Error('missing Darwin LLVM link input');
+      if (/[\s"\r\n]/.test(newLlvm)) throw Error('DARWIN_LLVM_ARGUMENT ' + newLlvm);
+    }
+    const rpathArgs = desired.flatMap((dir) => ['-rpath', dir]);
+    const cleaned = stripRpathPairs(tokens).map((token) =>
+      !seed && darwinSdk && token === oldLlvm ? newLlvm : token,
+    );
+    return { linkOption: [...cleaned, ...rpathArgs].join(' '), temp: null };
+  }
+  return { linkOption: tokens.join(' '), temp: null };
 }
 
 // Upstream stdlib/cmake/modules/AddCangjieSource.cmake:125-136:
@@ -598,7 +696,31 @@ async function assembleStage(options, crossSdk) {
   const backup = seed ? await fs.mkdtemp(path.join(shimDir, '.stage0-')) : null;
   const objects = [];
   let link;
+  let cjpmStageDir = null;
+  let cliTempDir = null;
   try {
+    let cjpm = path.join(host, 'tools/bin/cjpm' + hostExe);
+    let cjpmEnv = cjpmBuildEnvironment(
+      options.stage,
+      cleanSdkEnvironment(seed ? host : sdk, hostPlatformKey, env, host),
+    );
+    // Native Windows stage3 runs official host cjpm.exe (H) against stage2 cjc.exe (R).
+    // Stage H runtime DLLs beside a temporary cjpm.exe copy so PATH serves R to cjc.exe.
+    if (win && !winCrossSdk && options.stage === 'stage3') {
+      cjpmStageDir = out + '.cjpm-host';
+      rmrf(cjpmStageDir);
+      ensureDir(cjpmStageDir);
+      copyTree(cjpm, path.join(cjpmStageDir, 'cjpm.exe'));
+      copyWindowsHostRuntimeDlls(host, cjpmStageDir, platform);
+      cjpm = path.join(cjpmStageDir, 'cjpm.exe');
+      cjpmEnv = cjpmBuildEnvironment(
+        options.stage,
+        cleanSdkEnvironment(sdk, hostPlatformKey, env, sdk),
+      );
+    }
+    const useCliOverrides = cjpmSupportsCliOverrides(cjpm, cjpmEnv);
+    let legacyHost = false;
+    let stage0LlvmRelative = null;
     if (seed) {
       for (const name of [
         'cjselfhost_support.o',
@@ -624,60 +746,49 @@ async function assembleStage(options, crossSdk) {
       const rootText = saved[0][1].toString();
       const pkgText = saved[2][1].toString();
       // The pinned Linux host exports only CJ_MRT_CjRuntimeInit.
-      const legacyHost = platform.os === 'linux' && !runCapture('nm', [
+      legacyHost = platform.os === 'linux' && !runCapture('nm', [
         '-D', path.join(host, 'runtime/lib', platform.tuple, 'libcangjie-runtime.so'),
       ]).includes('CJ_MRT_CjRuntimeInitWithConfigV1');
       if (!win) {
         const directory = path.join(native, 'third_party/llvm', platform.llvmDirectory);
-        const relative = 'runtime_shim/stage0-' + platform.llvmLibrary;
-        const linkFile = path.join(source, relative);
+        stage0LlvmRelative = 'runtime_shim/stage0-' + platform.llvmLibrary;
+        const linkFile = path.join(source, stage0LlvmRelative);
         await fs.symlink(path.join(directory, platform.llvmLibrary), linkFile);
         link = linkFile;
-        await fs.writeFile(pkg, stage0LinkOptions(pkgText, platform, relative, directory, !legacyHost));
+        if (!useCliOverrides) {
+          await fs.writeFile(
+            pkg,
+            stage0LinkOptions(pkgText, platform, stage0LlvmRelative, directory, !legacyHost),
+          );
+        }
       }
-      // Upstream official cjc miscompiles cjcj at -O2 (CHIR generic
-      // concrete-to-interface upcast loss), causing stage0 to hit signal 11
-      // during stdlib bootstrap. Keep stage0 (and disposable stage2) at -O1;
-      // stage3 and installed compilers stay at -O2.
-      await fs.writeFile(manifest, withSeedOptimization(rootText));
+      if (!useCliOverrides) {
+        // Upstream official cjc miscompiles cjcj at -O2 (CHIR generic
+        // concrete-to-interface upcast loss), causing stage0 to hit signal 11
+        // during stdlib bootstrap. Keep stage0 (and disposable stage2) at -O1;
+        // stage3 and installed compilers stay at -O2.
+        await fs.writeFile(manifest, withSeedOptimization(rootText));
+      }
       copyTree(path.join(native, shim), source + '/runtime_shim/cjselfhost_llvmshim.o');
       await buildStage0Objects(source, native, platform, env, legacyHost);
     } else {
       // Stamp the checkout before the build edits tracked version metadata.
       run(process.execPath, [source + '/runtime_shim/build_shim.mjs'], { cwd: source, env });
       if (options.version) await injectVersion(source, options.version);
-      if (isDisposableCompilerStage(options.stage)) {
+      if (!useCliOverrides && isDisposableCompilerStage(options.stage)) {
         // stage2 is a disposable bootstrap compiler discarded after building final-std
         // and stage3; compile it at -O1 (skips CHIR -O2 passes) while stage3 and
         // installed compilers stay at -O2.
         await fs.writeFile(manifest, withSeedOptimization(saved[0][1].toString()));
       }
     }
-    if (!win) await prepareTrimpath(source);
-    let cjpm = path.join(host, 'tools/bin/cjpm' + hostExe);
-    let cjpmStageDir = null;
-    let cjpmEnv = cjpmBuildEnvironment(
-      options.stage,
-      cleanSdkEnvironment(seed ? host : sdk, hostPlatformKey, env, host),
-    );
-    // Native Windows stage3 runs official host cjpm.exe (H) against stage2 cjc.exe (R).
-    // Stage H runtime DLLs beside a temporary cjpm.exe copy so PATH serves R to cjc.exe.
-    if (win && !winCrossSdk && options.stage === 'stage3') {
-      cjpmStageDir = out + '.cjpm-host';
-      rmrf(cjpmStageDir);
-      ensureDir(cjpmStageDir);
-      copyTree(cjpm, path.join(cjpmStageDir, 'cjpm.exe'));
-      copyWindowsHostRuntimeDlls(host, cjpmStageDir, platform);
-      cjpm = path.join(cjpmStageDir, 'cjpm.exe');
-      cjpmEnv = cjpmBuildEnvironment(
-        options.stage,
-        cleanSdkEnvironment(sdk, hostPlatformKey, env, sdk),
-      );
+    if (!useCliOverrides) {
+      if (!win) await prepareTrimpath(source);
+      // Legacy hostSdk cjpm --incremental does not hash external runtime_shim/*.o
+      // or CJCJ_COMMIT; clear release/bin so the final binary always relinks fresh.
+      if (incremental) rmrf(path.join(release, 'bin'));
     }
-    // cjpm --incremental checks exe existence without hashing external runtime_shim/*.o
-    // or CJCJ_COMMIT; clear release/bin so the final binary always relinks fresh.
-    if (incremental) rmrf(path.join(release, 'bin'));
-    const build = () => withCjpmLauncher(cjpm, cjpmEnv, target, (env) =>
+    const build = (extraArgs = []) => withCjpmLauncher(cjpm, cjpmEnv, target, (env) =>
       run(
         cjpm,
         [
@@ -688,12 +799,38 @@ async function assembleStage(options, crossSdk) {
           target,
           '-j',
           budget.jobs,
+          ...extraArgs,
         ],
         { cwd: source, env },
       ),
     );
     try {
-      if (win) {
+      if (useCliOverrides) {
+        let linkOption;
+        if (win) {
+          cliTempDir = path.join(source, '.native-link');
+          rmrf(cliTempDir);
+          linkOption = await buildWindowsCompilerOverrideLinkOption(source, native, mingw, cliTempDir);
+        } else {
+          const unixOverride = await buildUnixCompilerOverrideLinkOption(
+            source,
+            saved[2][1].toString(),
+            platformName,
+            platform,
+            { seed, host, native, darwinSdk, stage0LlvmRelative, legacyHost },
+          );
+          linkOption = unixOverride.linkOption;
+          cliTempDir = unixOverride.temp;
+        }
+        await build(
+          compilerCliOverrideArgs({
+            stage: options.stage,
+            seed,
+            source,
+            linkOption,
+          }),
+        );
+      } else if (win) {
         await withWindowsCompilerLinks(source, native, mingw, build, {
           prepareWorkspace: prepareTrimpath,
         });
@@ -708,6 +845,7 @@ async function assembleStage(options, crossSdk) {
         );
       }
     } finally {
+      if (cliTempDir) rmrf(cliTempDir);
       if (cjpmStageDir) rmrf(cjpmStageDir);
     }
   } finally {

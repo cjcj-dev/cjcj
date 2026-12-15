@@ -73,7 +73,7 @@ CI 通过 `build/test-sdk.mjs` 的 `smoke` 与 `packages` 模式验证编译器�
 完整原生构建仍使用固定版本的 C++ 工程提供 CMake、平台工具链、LLDB、调试器前端、
 `cangjie-ast-support`、FlatBuffers 工具和头文件。交叉标准库的 AST 支持同样使用该工程。
 SDK 提供的 `flatc` 用于处理 `schema/StdxChirFormat.fbs` 等下游输入，因此 Prepare 的
-LLVM 指纹仍包含 FlatBuffers 源码版本。`build/extras/source-patches.mjs` 处理的是 `cjcj-tools`。
+LLVM 指纹仍包含 FlatBuffers 源码版本。`cjcj-tools` 所需的构建与安装逻辑已直接合入上游仓。
 
 ## 性能
 

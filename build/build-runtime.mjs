@@ -192,13 +192,7 @@ function buildNativeRuntime() {
       copyTree(cwd + '/src/windows_x86_64_exports.def', out + '/windows_x86_64_exports.def');
     for (const name of ['libcangjie-thread.a', 'libcangjie-aio.a']) {
       const dest = out + '/lib/' + tuple + '/' + name;
-      if (!fs.existsSync(dest)) {
-        const found = fs
-          .readdirSync(build + '/cjthread-build', { recursive: true })
-          .find((file) => path.basename(file) === name);
-        if (!found) throw Error('missing ' + name);
-        copyTree(build + '/cjthread-build/' + found, dest);
-      }
+      if (!fs.existsSync(dest)) throw Error('missing ' + name);
     }
     if (intelMac)
       checkDarwinX64(lib + '/libcangjie-runtime' + suffix, { thin: true });

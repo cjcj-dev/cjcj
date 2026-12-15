@@ -9,7 +9,6 @@ import { RELEASE_TARGETS } from '../../build/lib/platforms.mjs';
 import {computeReleasePlan, formatGithubOutputs} from '../../build/release-plan.mjs';
 import {parsePlatforms, parseResume} from '../../build/ci/plans.mjs';
 import {withWindowsCompilerLinks} from '../../build/compiler/windows.mjs';
-import {patchWindowsStdlibCmake} from '../../build/build-stdlib.mjs';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-release-plan-'));
@@ -303,31 +302,6 @@ test('withWindowsCompilerLinks uses fixed .native-link response path and cleans 
   assert.equal(fs.existsSync(path.join(src, '.native-link')), false);
 });
 
-test('patchWindowsStdlibCmake skips flatc .exe suffix on Linux hosts, skips OpenSSL find, and fixes WIN32 LIBRARY_PATH guard', t => {
-  const dir = fixture(t);
-  const rootCmake = path.join(dir, 'CMakeLists.txt');
-  const ast = path.join(dir, 'libs/std/ast/native/CMakeLists.txt');
-  const shared = path.join(dir, 'libs/cmake/MakeCJNATIVEStdSharedLib.cmake');
-  const rootOrig = 'option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package, OpenSSL library will be searched by linker" OFF)\n';
-  const astOrig = 'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n';
-  const sharedOrig = [
-    '        if(WIN32)',
-    '            list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")',
-    '        else()',
-    '            list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/:${ENV_LIBRARY_PATH}")',
-    '        endif()',
-    '',
-  ].join('\n');
-  put(rootCmake, rootOrig);
-  put(ast, astOrig);
-  put(shared, sharedOrig);
-  assert.equal(patchWindowsStdlibCmake(dir, 'win32', {hostWin: false}), true);
-  assert.match(fs.readFileSync(rootCmake, 'utf8'), /option\(CANGJIE_SKIP_FIND_OPENSSL "[^"]+" ON\)/);
-  assert.equal(fs.readFileSync(ast, 'utf8'), astOrig, 'Linux host must keep flatc without .exe suffix');
-  assert.match(fs.readFileSync(shared, 'utf8'), /if\(CMAKE_HOST_WIN32\)\n\s+list\(APPEND set_env_path "LIBRARY_PATH=\$\{CMAKE_BINARY_DIR\}\/lib\/;\$\{ENV_LIBRARY_PATH\}"\)/);
-  assert.equal(patchWindowsStdlibCmake(dir, 'win32', {hostWin: false}), false, 'patch must be idempotent');
-});
-
 test('Linux->Windows stage3 cross-build uses Linux cjpm/flatc/llvm-readobj and mingw32 clang++', t => {
   if (process.platform !== 'linux' || process.arch !== 'x64') return;
   const dir = fixture(t), src = path.join(dir, 'src'), parent = path.join(dir, 'linux-stage2');
@@ -494,10 +468,12 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.ok(buildCall.args.includes('--target') && buildCall.args.includes('windows-x86_64'));
   assert.equal(buildCall.args[buildCall.args.indexOf('--target-toolchain') + 1], path.join(mingw, 'bin'));
   assert.equal(buildCall.args[buildCall.args.indexOf('--target-sysroot') + 1], mingw);
-  assert.match(fs.readFileSync(path.join(src, 'runtime/stdlib/CMakeLists.txt'), 'utf8'), /option\(CANGJIE_SKIP_FIND_OPENSSL "[^"]+" ON\)/);
+  assert.equal(fs.readFileSync(path.join(src, 'runtime/stdlib/CMakeLists.txt'), 'utf8'),
+    'option(CANGJIE_SKIP_FIND_OPENSSL "Do not look for OpenSSL package" OFF)\n');
   assert.equal(fs.readFileSync(path.join(src, 'runtime/stdlib/libs/std/ast/native/CMakeLists.txt'), 'utf8'),
     'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
-  assert.match(fs.readFileSync(path.join(src, 'runtime/stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'utf8'), /if\(CMAKE_HOST_WIN32\)/);
+  assert.equal(fs.readFileSync(path.join(src, 'runtime/stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake'), 'utf8'),
+    'if(WIN32)\n  list(APPEND set_env_path "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib/;${ENV_LIBRARY_PATH}")\nendif()\n');
   assert.ok(fs.existsSync(path.join(out, 'runtime/lib/' + tuple + '/libcangjie-std-deriving.dll')));
 });
 

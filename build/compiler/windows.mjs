@@ -240,6 +240,51 @@ async function compilerLlvmLibraries(sdk, platform) {
   );
 }
 
+// Compute the exact --override-link-option string for our cjcj-tools cjpm without
+// copying packages/ or mutating cjpm.toml on disk.
+export async function buildWindowsCompilerOverrideLinkOption(source, sdk, mingw, temp) {
+  const llvm = await compilerLlvmLibraries(sdk, sdkPlatform('windows_x86_64'));
+  const sdkLibraries = new Set([
+    ...llvm.map((row) => '${CANGJIE_HOME}/' + row.relative),
+    ...WINDOWS_CXX_RUNTIME_DLLS.map((dll) => '${CANGJIE_HOME}/bin/' + dll),
+  ]);
+  const cxx = path.join(mingw, 'x86_64-w64-mingw32/lib');
+  const cxxImportLibraries = await Promise.all(
+    WINDOWS_CXX_RUNTIME_DLLS.map((dll) => windowsCxxImportLibrary(cxx, dll)),
+  );
+  const disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1';
+  const mimallocLib = disableMimalloc ? null : await windowsMimallocImportLib(sdk);
+  const winMimallocShim = path.join(source, 'runtime_shim/cjc_mimalloc_win_shim.o');
+  const useWindowsMimalloc = Boolean(mimallocLib && sync.existsSync(winMimallocShim));
+  const manifest = await fs.readFile(path.join(source, 'packages/cjc/cjpm.toml'), 'utf8');
+  const options = effectiveLinkOptions(manifest, 'windows_x86_64');
+  const stageLibrary = (arg) => sdkLibraries.has(arg) || arg === '@.native-link/cjc.rsp';
+  const prefix = options.filter((arg) => !stageLibrary(arg));
+  const args = [...llvm.map((row) => row.file), ...cxxImportLibraries];
+  if (useWindowsMimalloc) {
+    args.push(
+      winMimallocShim,
+      mimallocLib,
+      '--wrap=malloc',
+      '--wrap=calloc',
+      '--wrap=realloc',
+      '--wrap=free',
+      '--wrap=_heapmin',
+    );
+  }
+  if (args.some((arg) => /["\r\n]/.test(arg))) throw Error('WINDOWS_LINK_ARGUMENT packages/cjc/cjpm.toml');
+  const normalized = args.map((arg) => arg.replaceAll('\\', '/'));
+  let suffix = normalized.join(' ');
+  if (normalized.some((arg) => /\s/.test(arg))) {
+    await fs.mkdir(temp, { recursive: true });
+    const response = path.join(temp, 'cjc.rsp');
+    const rsp = path.relative(source, response).split(path.sep).join('/');
+    await fs.writeFile(response, normalized.map((arg) => '"' + arg + '"').join('\n') + '\n');
+    suffix = '@' + rsp;
+  }
+  return [...prefix, suffix].filter(Boolean).join(' ');
+}
+
 // packages/driver/src/MinGW_CJNATIVE.cj:11,136,147 and Gnu.cj:26 link every
 // Windows executable/DLL against ${CANGJIE_HOME}/third_party/mingw/lib/{crt2,dllcrt2,crtbegin,CRT_glob,crtend}.o.
 export const WINDOWS_MINGW_CRT = Object.freeze([
