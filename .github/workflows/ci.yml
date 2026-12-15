@@ -11,6 +11,11 @@ name: CI
         type: string
         required: false
         default: ''
+      full_bootstrap:
+        description: 'Run full stage0->stage2 bootstrap instead of fast incremental build on top of Prepare ci-sdk'
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
   actions: read
@@ -40,7 +45,10 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       build_matrix: ${{ steps.matrix.outputs.build_matrix }}
+      test_shards: ${{ steps.matrix.outputs.test_shards }}
+      full_bootstrap: ${{ steps.matrix.outputs.full_bootstrap }}
       prepare_run: ${{ steps.prepare.outputs.run }}
+      has_arm64_ci_sdk: ${{ steps.prepare.outputs.has_arm64_ci_sdk }}
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
@@ -48,6 +56,8 @@ jobs:
     - name: Plan the build matrix
       id: matrix
       run: node build/ci.mjs plan-ci --github-output "$GITHUB_OUTPUT"
+      env:
+        INPUT_FULL_BOOTSTRAP: ${{ inputs.full_bootstrap }}
     - name: Select successful Prepare run
       id: prepare
       run: node build/ci.mjs resolve-prepare --github-output "$GITHUB_OUTPUT"
@@ -63,6 +73,7 @@ jobs:
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: ${{ matrix.platform }}
+      FAST_CI: ${{ needs.plan.outputs.full_bootstrap != 'true' && (matrix.platform == 'linux-x64' || needs.plan.outputs.has_arm64_ci_sdk == 'true') }}
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
@@ -70,22 +81,63 @@ jobs:
       with:
         swap: 'true'
     - uses: actions/download-artifact@v8.0.2
+      if: env.FAST_CI == 'true'
+      with:
+        name: ci-sdk-${{ matrix.platform }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.prepare_run }}
+    - uses: actions/download-artifact@v8.0.2
+      if: env.FAST_CI != 'true'
       with:
         name: native-base-${{ matrix.platform }}
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run }}
     - name: Unpack native base
       id: base
+      if: env.FAST_CI != 'true'
       run: node build/ci.mjs unpack-base --dir ../base --github-output "$GITHUB_OUTPUT"
     - name: Install build dependencies
-      run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+      run: node build/setup.mjs deps --platform "$PLATFORM" --mode "${{ env.FAST_CI == 'true' && 'ci' || 'full' }}"
     - uses: ./.github/actions/sccache
       with:
         component: ci-build
         platform: ${{ matrix.platform }}
-        pin: ${{ format('{0}.{1}', steps.base.outputs.refs, hashFiles('build/pins.json')) }}
+        pin: ${{ needs.plan.outputs.prepare_run }}
+        cache-size: 512M
         sccache-version: ${{ steps.pins.outputs.sccache }}
-    - name: Build and smoke test this checkout
+    - name: Restore incremental CI target cache
+      if: env.FAST_CI == 'true'
+      id: target_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ runner.temp }}/ci-target-cache.tar
+        key: cjcj-ci-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run }}-${{ github.sha }}-${{ github.run_id }}
+        restore-keys: |
+          cjcj-ci-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run }}-
+    - name: Unpack incremental CI target cache
+      if: env.FAST_CI == 'true' && steps.target_cache.outputs.cache-matched-key != ''
+      run: |-
+        mkdir -p ../current.target
+        node build/setup.mjs unpack --archive "$RUNNER_TEMP/ci-target-cache.tar" --dir ../current.target
+        rm -f "$RUNNER_TEMP/ci-target-cache.tar"
+    - name: Build and smoke test this checkout (fast incremental)
+      if: env.FAST_CI == 'true'
+      run: |-
+        mkdir -p ../prepared
+        node build/setup.mjs unpack --archive ci-sdk.tar.gz --dir ../prepared
+        node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current --incremental --target-dir ../current.target
+        node build/test-sdk.mjs --sdk ../current --mode smoke
+    - name: Pack incremental CI target cache (PAX nanosecond mtimes)
+      if: env.FAST_CI == 'true' && github.ref == 'refs/heads/master' && github.event_name == 'push'
+      run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/ci-target-cache.tar" --dir ../current.target
+    - name: Save incremental CI target cache
+      if: env.FAST_CI == 'true' && github.ref == 'refs/heads/master' && github.event_name == 'push'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ${{ runner.temp }}/ci-target-cache.tar
+        key: cjcj-ci-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run }}-${{ github.sha }}-${{ github.run_id }}
+    - name: Build and smoke test this checkout (full bootstrap)
+      if: env.FAST_CI != 'true'
       run: |-
         node build/setup.mjs sources --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src
         node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage0
@@ -94,7 +146,7 @@ jobs:
         node build/build-stdlib.mjs --stage stage1-std --sources ../src --sdk ../initial --runtime ../base/runtime --out ../stage1
         node build/build-compiler.mjs --stage stage2 --sdk ../initial --std ../stage1 --native ../base/native --host-sdk ../base/host --out ../current
         node build/test-sdk.mjs --sdk ../current --mode smoke
-    - name: Check generic tuple payload against the rebuilt stage1 stdlib
+    - name: Check generic tuple payload against the rebuilt stdlib
       if: matrix.platform == 'linux-x64'
       run: python3 tests/run.py generic_tuple_payload ../current ../tuple-check
     - uses: ./.github/actions/sccache
@@ -104,10 +156,13 @@ jobs:
         component: ci-build
         platform: ${{ matrix.platform }}
         require-requests: ${{ job.status == 'success' }}
-        save: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' && (github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch') }}
   package-tests:
     needs: plan
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.test_shards) }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: linux-x64
@@ -123,19 +178,34 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run }}
     - name: Install build dependencies
-      run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+      run: node build/setup.mjs deps --platform "$PLATFORM" --mode ci
     - uses: ./.github/actions/sccache
       with:
         component: ci-package-tests
         platform: linux-x64
-        pin: ${{ format('{0}.{1}', needs.plan.outputs.prepare_run, hashFiles('build/pins.json')) }}
+        pin: ${{ needs.plan.outputs.prepare_run }}
+        cache-size: 512M
         sccache-version: ${{ steps.pins.outputs.sccache }}
-    - name: Build this checkout and run workspace package tests
+    - name: Restore incremental CI target cache
+      id: target_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ runner.temp }}/ci-target-cache.tar
+        key: cjcj-ci-target-v1-linux-x64-${{ needs.plan.outputs.prepare_run }}-${{ github.sha }}-
+        restore-keys: |
+          cjcj-ci-target-v1-linux-x64-${{ needs.plan.outputs.prepare_run }}-
+    - name: Unpack incremental CI target cache
+      if: steps.target_cache.outputs.cache-matched-key != ''
+      run: |-
+        mkdir -p ../current.target
+        node build/setup.mjs unpack --archive "$RUNNER_TEMP/ci-target-cache.tar" --dir ../current.target
+        rm -f "$RUNNER_TEMP/ci-target-cache.tar"
+    - name: Build this checkout and run sharded workspace package tests
       run: |-
         mkdir -p ../prepared
         node build/setup.mjs unpack --archive ci-sdk.tar.gz --dir ../prepared
-        node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current
-        node build/test-sdk.mjs --sdk ../current --mode packages
+        node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current --incremental --target-dir ../current.target
+        node build/test-sdk.mjs --sdk ../current --mode packages --shard "${{ matrix.shard }}" --target-dir ../current.target --incremental
     - uses: ./.github/actions/sccache
       if: always()
       with:
@@ -143,4 +213,4 @@ jobs:
         component: ci-package-tests
         platform: linux-x64
         require-requests: ${{ job.status == 'success' }}
-        save: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' && matrix.shard == 'backend' && github.ref == 'refs/heads/master' }}

@@ -30,7 +30,7 @@ export function assertSdkComponents(sdk, platform, profile) {
     }
     required.push(...tools.map(name => 'tools/bin/' + name + platform.exe));
     if (platform.key === 'linux-x64') required.push(...javaInteropFiles(platform.tuple));
-  } else if (profile !== 'ci' || platform.key !== 'linux-x64') {
+  } else if (profile !== 'ci' || platform.os !== 'linux') {
     throw Error('invalid SDK profile for ' + platform.key);
   }
   for (const rel of required) {

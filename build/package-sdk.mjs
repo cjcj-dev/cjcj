@@ -38,7 +38,7 @@ const options = parseCliArgs();
 const ci = options.profile === 'ci';
 if (options.profile !== undefined && (!ci || options.publish || options.target ||
     options['cross-dir'] || options['verify-relocated']))
-  throw Error('--profile ci is only available for the internal linux-x64 SDK');
+  throw Error('--profile ci is only available for internal Linux CI SDKs');
 const out = path.resolve(options.out);
 const version = options.version;
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version || ''))
@@ -121,7 +121,7 @@ async function pack() {
   );
   if (options.target && !target) throw Error('unknown release target ' + options.target);
   const platform = sdkPlatform(target?.host || options.platform);
-  if (ci && platform.key !== 'linux-x64') throw Error('--profile ci requires linux-x64');
+  if (ci && platform.os !== 'linux') throw Error('--profile ci requires a Linux host');
   const source = path.resolve(options.sdk);
   ensureDir(out);
   const work = fs.mkdtempSync(path.join(path.dirname(out), 'pack-'));

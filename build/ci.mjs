@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,6 +64,91 @@ export function resolveSccachePath(sccachePath, { exists = isFile } = {}) {
   return file;
 }
 
+export const PIN_HASH_COMPONENTS = Object.freeze(['llvm', 'runtime', 'stdlib', 'extras', 'cross']);
+
+function canonicalObject(value) {
+  if (Array.isArray(value)) return value.map(canonicalObject);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalObject(value[key])]));
+  }
+  return value;
+}
+
+/**
+ * Computes a component-scoped SHA-256 fingerprint over only the build/pins.json
+ * fields that affect `component` on `platform`, so bumping unrelated pins
+ * (e.g. runtime or tools) never invalidates LLVM or stdlib caches.
+ */
+export function componentPinHash(component, platform = 'linux-x64', pins = loadPins()) {
+  if (!PIN_HASH_COMPONENTS.includes(component)) {
+    throw Error(`unknown pin-hash component '${component}' (expected ${PIN_HASH_COMPONENTS.join(', ')})`);
+  }
+  const { runtimeVersion, repos = {}, toolchains = {}, crossSdks = {} } = pins;
+  const isWin = platform === 'windows-x64';
+  const isMac = platform.startsWith('darwin-');
+  let slice;
+  if (component === 'llvm') {
+    const pyKey = isWin ? 'windows-x64-source' : platform;
+    slice = {
+      platform,
+      llvm: repos.llvm?.sha ?? '',
+      compiler: repos.compiler?.sha ?? '',
+      bounds: repos.bounds?.sha ?? '',
+      flatbuffers: repos.flatbuffers?.sha ?? '',
+      libxml2: toolchains.libxml2 ?? null,
+      python: toolchains.python?.[pyKey] ?? null,
+      ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
+      ...(isWin ? { windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null } : {}),
+    };
+  } else if (component === 'runtime') {
+    slice = {
+      platform,
+      runtimeVersion: runtimeVersion ?? '',
+      runtime: repos.runtime?.sha ?? '',
+      bounds: repos.bounds?.sha ?? '',
+      ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
+      ...(isWin ? { windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null } : {}),
+    };
+  } else if (component === 'stdlib') {
+    slice = {
+      platform,
+      runtimeVersion: runtimeVersion ?? '',
+      runtime: repos.runtime?.sha ?? '',
+      bounds: repos.bounds?.sha ?? '',
+      pcre2: repos.pcre2?.sha ?? '',
+      ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
+      ...(isWin
+        ? {
+            linuxWindowsLlvmMingw: toolchains.linuxWindowsLlvmMingw ?? null,
+            windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null,
+          }
+        : {}),
+    };
+  } else if (component === 'extras') {
+    slice = {
+      platform,
+      stdx: repos.stdx?.sha ?? '',
+      tools: repos.tools?.sha ?? '',
+      compiler: repos.compiler?.sha ?? '',
+      javaInterop: platform === 'linux-x64' ? (repos.javaInterop?.sha ?? '') : '',
+      lombok: platform === 'linux-x64' || isWin ? (toolchains.lombok ?? null) : null,
+    };
+  } else {
+    slice = {
+      platform,
+      runtimeVersion: runtimeVersion ?? '',
+      runtime: repos.runtime?.sha ?? '',
+      bounds: repos.bounds?.sha ?? '',
+      pcre2: repos.pcre2?.sha ?? '',
+      compiler: repos.compiler?.sha ?? '',
+      llvm: repos.llvm?.sha ?? '',
+      flatbuffers: repos.flatbuffers?.sha ?? '',
+      crossSdks,
+    };
+  }
+  return crypto.createHash('sha256').update(JSON.stringify(canonicalObject(slice))).digest('hex').slice(0, 32);
+}
+
 /** Summarizes sccache JSON statistics: hit/miss totals and a per-language breakdown. */
 export function summarizeSccacheStats(json) {
   const stats = json?.stats;
@@ -88,7 +174,8 @@ export function summarizeSccacheStats(json) {
     hits,
     misses,
     summary: `sccache: ${hits} hits, ${misses} misses${detail}`,
-    save: stats.compile_requests > 0,
+    // Skip uploading a duplicate cache tarball when zero new objects were compiled.
+    save: stats.compile_requests > 0 && misses > 0,
   };
 }
 
@@ -213,6 +300,14 @@ export const SUBCOMMANDS = Object.freeze({
   pins(options) {
     writeOutputs(options['github-output'], pinOutputs());
   },
+  'pin-hash'(options) {
+    const platform = options.platform || process.env.PLATFORM || 'linux-x64';
+    const selected = options.components ? csv(options.components) : [...PIN_HASH_COMPONENTS];
+    if (!selected.length) throw Error('pin-hash requires at least one component');
+    const pins = loadPins();
+    const out = Object.fromEntries(selected.map((name) => [name, componentPinHash(name, platform, pins)]));
+    writeOutputs(options['github-output'], out);
+  },
   async 'check-pins'() {
     const { PLATFORMS } = await import('./lib/platforms.mjs');
     const problems = checkPins(loadPins(), Object.keys(PLATFORMS));
@@ -221,7 +316,10 @@ export const SUBCOMMANDS = Object.freeze({
   },
   async 'plan-ci'(options) {
     const { planCi } = await import('./ci/plans.mjs');
-    writeOutputs(options['github-output'], planCi());
+    writeOutputs(
+      options['github-output'],
+      planCi({ fullBootstrap: options['full-bootstrap'] ?? process.env.INPUT_FULL_BOOTSTRAP }),
+    );
   },
   async 'plan-prepare'(options) {
     const { planPrepare } = await import('./ci/plans.mjs');
@@ -242,22 +340,25 @@ export const SUBCOMMANDS = Object.freeze({
     prepareNativeSeed(options.dir, options.native, sdkPlatform(options.platform));
   },
   async 'resolve-prepare'(options) {
-    const [{ resolvePrepareRun }, { CI_PREPARE_ARTIFACTS }] = await Promise.all([
+    const [{ listRunArtifacts, resolvePrepareRun }, { CI_PREPARE_ARTIFACTS }] = await Promise.all([
       import('./ci/runs.mjs'),
       import('./ci/config.mjs'),
     ]);
+    const repoName = options.repo || process.env.GITHUB_REPOSITORY;
     // ci.yml downloads native-base-<CI host> and the CI SDK: verify them for auto and explicit ids,
     // and prefer a pins-matching run so pins-bump PRs still fall back to the newest complete one.
     const { runId, reason } = resolvePrepareRun({
-      repo: options.repo || process.env.GITHUB_REPOSITORY,
+      repo: repoName,
       requested: options['run-id'] ?? process.env.INPUT_PREPARE_RUN_ID ?? '',
       preferPins: true,
       pinsText: fs.readFileSync(new URL('./pins.json', import.meta.url), 'utf8'),
       requiredArtifacts: [...CI_PREPARE_ARTIFACTS],
       log: console.log,
     });
-    console.log(`PREPARE run_id=${runId} reason=${reason}`);
-    writeOutputs(options['github-output'], { run: runId });
+    const available = listRunArtifacts({ repo: repoName, runId });
+    const hasArm64CiSdk = available.has('ci-sdk-linux-aarch64');
+    console.log(`PREPARE run_id=${runId} reason=${reason} has_arm64_ci_sdk=${hasArm64CiSdk}`);
+    writeOutputs(options['github-output'], { run: runId, has_arm64_ci_sdk: hasArm64CiSdk });
   },
   async 'unpack-base'(options) {
     const { unpackBase } = await import('./ci/artifacts.mjs');

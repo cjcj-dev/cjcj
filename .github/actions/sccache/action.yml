@@ -34,7 +34,7 @@ inputs:
   cache-size:
     description: SCCACHE_CACHE_SIZE for this component's disk cache.
     required: false
-    default: 2G
+    default: 1G
   sccache-version:
     description: cjcj-dev/sccache release tag to install.
     required: false
@@ -94,6 +94,7 @@ runs:
         {
           echo "SCCACHE_DIR=$dir"
           echo "SCCACHE_CACHE_SIZE=$CACHE_SIZE"
+          echo "SCCACHE_CACHE_MULTIARCH=1"
           echo "SCCACHE_IDLE_TIMEOUT=0"
           echo "SCCACHE_GHA_ENABLED=false"
           echo "SCCACHE_LOG=warn"

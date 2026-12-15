@@ -150,6 +150,49 @@ export async function buildStagedExtras(py, builds) {
   if (errors.length > 1) throw new AggregateError(errors, errors.map(error => error.message).join('\n'));
 }
 
+/**
+ * Runs independent SDK tool builds with bounded concurrency and waits for all
+ * active children before propagating failures. `cjpm` is always run first
+ * because `cjfmt`, `lsp`, and `cjlint` consume the installed `cjpm` binary.
+ */
+export async function runToolsWithConcurrency(entries, worker, concurrency = 1) {
+  const limit = Math.max(1, Number(concurrency) || 1);
+  const first = entries.filter(([name]) => name === 'cjpm');
+  const rest = entries.filter(([name]) => name !== 'cjpm');
+  for (const [name, args] of first) await worker(name, args);
+  if (!rest.length) return;
+  if (limit === 1 || rest.length === 1) {
+    for (const [name, args] of rest) await worker(name, args);
+    return;
+  }
+  let cursor = 0;
+  const errors = [];
+  const lane = async () => {
+    while (cursor < rest.length) {
+      const [name, args] = rest[cursor++];
+      try {
+        await worker(name, args);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, rest.length) }, lane));
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, errors.map(e => e.message).join('\n'));
+}
+
+function runAsync(cmd, args, opts) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { ...opts, stdio: 'inherit' });
+    child.on('error', reject);
+    child.on('close', (code, signal) => {
+      if (code === 0) resolve();
+      else reject(Error([cmd, ...args].join(' ') + ' exited ' + (signal || code)));
+    });
+  });
+}
+
 async function buildExtras(options) {
   const platform = sdkPlatform(options.platform);
   const src = path.resolve(options.sources);
@@ -176,7 +219,7 @@ async function buildExtras(options) {
     options.only || 'stdx,tools' + (platform.key === 'linux-x64' ? ',java-interop' : '')
   ).split(',');
   const cjpmOnly = options.only === 'cjpm';
-  if (cjpmOnly && platform.key !== 'linux-x64') throw Error('--only cjpm requires linux-x64');
+  if (cjpmOnly && platform.os !== 'linux') throw Error('--only cjpm requires a Linux host');
   const budget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
   const parallelJava = steps.includes('java-interop') && steps.includes('stdx') && Number(budget.jobs) > 1 &&
     !options.jobs && !process.env.cjHeapSize?.trim() && !process.env.CJCJ_HEAP_SIZE?.trim();
@@ -271,32 +314,11 @@ async function buildExtras(options) {
     ...(platform.os !== 'win32' ? ['--set-rpath', origin + '/../../runtime/lib/' + platform.tuple] : []),
   ];
 
-  function buildTool(name, args) {
-    if (name === 'cjpm') patchCjpmReleaseOpt(tools);
-    if (name === 'cjprof' && env.CMAKE_C_COMPILER_LAUNCHER) patchCjprofBootstrap(tools);
-    const prefix = work + '/install/' + name;
-    const tool = (phase, extra) =>
-      run(
-        process.execPath,
-        [
-          tools + '/build.mjs',
-          phase,
-          '--tool',
-          name,
-          '--build-root',
-          work + '/build',
-          ...(phase === 'install' ? ['--prefix', prefix] : []),
-          '--',
-          ...extra,
-        ],
-        { cwd: tools, env },
-      );
-    tool('build', args);
-    tool('install', name === 'cjlint' ? ['--analysis-sdk', sdk] : []);
+  function installBuiltTool(name, prefix) {
     const binary = name === 'lsp' ? 'cangjie-lsp' : name;
     const publicName = name === 'lsp' ? 'LSPServer' : name;
     const installed = [binary, ...(name === 'hle' ? ['main'] : [])]
-      .map((name) => prefix + '/bin/' + name + platform.exe)
+      .map((candidate) => prefix + '/bin/' + candidate + platform.exe)
       .find((file) => fs.existsSync(file));
     if (!installed) throw Error('missing installed ' + name + ' binary under ' + prefix);
     copyTree(installed, sdk + '/tools/bin/' + publicName + platform.exe);
@@ -307,6 +329,47 @@ async function buildExtras(options) {
       if (fs.existsSync(prefix + '/' + part))
         copyTree(prefix + '/' + part, sdk + '/tools/' + part);
     installToolLibraries(prefix + '/lib', sdk, platform);
+  }
+
+  function toolCommandArgs(name, phase, prefix, extra) {
+    return [
+      tools + '/build.mjs',
+      phase,
+      '--tool',
+      name,
+      '--build-root',
+      work + '/build',
+      ...(phase === 'install' ? ['--prefix', prefix] : []),
+      '--',
+      ...extra,
+    ];
+  }
+
+  function buildTool(name, args) {
+    if (name === 'cjpm') patchCjpmReleaseOpt(tools);
+    if (name === 'cjprof' && env.CMAKE_C_COMPILER_LAUNCHER) patchCjprofBootstrap(tools);
+    const prefix = work + '/install/' + name;
+    run(process.execPath, toolCommandArgs(name, 'build', prefix, args), { cwd: tools, env });
+    run(
+      process.execPath,
+      toolCommandArgs(name, 'install', prefix, name === 'cjlint' ? ['--analysis-sdk', sdk] : []),
+      { cwd: tools, env },
+    );
+    installBuiltTool(name, prefix);
+  }
+
+  async function buildToolAsync(name, args, toolEnv) {
+    const prefix = work + '/install/' + name;
+    await runAsync(process.execPath, toolCommandArgs(name, 'build', prefix, args), {
+      cwd: tools,
+      env: toolEnv,
+    });
+    await runAsync(
+      process.execPath,
+      toolCommandArgs(name, 'install', prefix, name === 'cjlint' ? ['--analysis-sdk', sdk] : []),
+      { cwd: tools, env: toolEnv },
+    );
+    installBuiltTool(name, prefix);
   }
 
   if (cjpmOnly) buildTool('cjpm', cjpmArgs);
@@ -487,9 +550,37 @@ async function buildExtras(options) {
       }),
     );
     if (platform.os === 'win32') patchWindowsFrontendCxxLibraries(tools);
+    patchCjpmReleaseOpt(tools);
+    if (env.CMAKE_C_COMPILER_LAUNCHER) patchCjprofBootstrap(tools);
     patchCjlintSdkAnalysisRoot(tools);
     patchHleDtsparserPaths(tools);
-    for (const [name, args] of Object.entries(flags)) buildTool(name, args);
+    const toolBudget = parallelCompilerBudget(jobs, process.env, undefined, options.jobs);
+    const canSpawnAsync = fs.existsSync(tools + '/build.mjs');
+    const toolConcurrency =
+      canSpawnAsync && !options.jobs && !process.env.cjHeapSize?.trim() && !process.env.CJCJ_HEAP_SIZE?.trim()
+        ? Math.min(2, Number(toolBudget.jobs))
+        : 1;
+    const perToolJobs = String(Math.max(1, Math.floor(Number(jobCount) / toolConcurrency)));
+    const parallelToolEnv = {
+      ...env,
+      CANGJIE_BUILD_JOBS: perToolJobs,
+      cjHeapSize: toolBudget.cjHeapSize,
+    };
+    const adjustJobs = (args) => {
+      if (toolConcurrency <= 1) return args;
+      const copy = [...args];
+      const idx = copy.indexOf('--jobs');
+      if (idx >= 0 && idx + 1 < copy.length) copy[idx + 1] = perToolJobs;
+      return copy;
+    };
+    await runToolsWithConcurrency(
+      Object.entries(flags),
+      (name, args) =>
+        name === 'cjpm' || toolConcurrency <= 1
+          ? Promise.resolve(buildTool(name, args))
+          : buildToolAsync(name, adjustJobs(args), parallelToolEnv),
+      toolConcurrency,
+    );
     if (platform.os === 'linux' && fs.existsSync(sdk + '/third_party/llvm/bin/lldb'))
       installCjdb(sdk, platform);
   }

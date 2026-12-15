@@ -10,9 +10,9 @@
 import fs from 'node:fs';
 import { formatOutputs, main, parseCliArgs } from './common.mjs';
 import { RELEASE_TARGETS } from './lib/platforms.mjs';
-import { CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
+import { CI_SDK_PLATFORMS, CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
 import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
-import { assertWorkflowRun, listRunArtifacts, resolveCiAttestation, resolvePrepareRun, resolveSeedRun } from './ci/runs.mjs';
+import { assertWorkflowRun, listRunArtifacts, resolveCiAttestation, resolvePrepareRun, resolveSeedRun, runInfo } from './ci/runs.mjs';
 
 const PINS_FILE = new URL('./pins.json', import.meta.url);
 
@@ -107,7 +107,13 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
 
-  let crossStage2ArtifactPrefix = fast || seeded ? 'host-sdk-core-' : 'stage2-sdk-';
+  const prepareCiSdks =
+    bootstrapMode === 'full' && !reuse.stage2 && !reuse.core && !reuse.host
+      ? [...new Set((rawInputs.prepareCiSdks ?? []).filter((p) => CI_SDK_PLATFORMS.includes(p)))].sort()
+      : [];
+  const prepareCiSdkSet = new Set(prepareCiSdks);
+
+  let crossStage2ArtifactPrefix = fast || seeded || prepareCiSdkSet.size > 0 ? 'host-sdk-core-' : 'stage2-sdk-';
   let crossStage2RunId = '';
   if (crossTargets.length > 0) {
     if (reuse.stage2) {
@@ -124,10 +130,13 @@ export function computeReleasePlan(rawInputs = {}) {
 
   // Determine which native hosts need stage2 (full mode only, when a current-run consumer needs stage2-sdk-*).
   // windows-x64 is cross-compiled from linux-x64 stage2, so stage2 never runs on windows-2025.
+  // Platforms already satisfied by exact-commit Prepare ci-sdk-* artifacts skip redundant stage2.
   const stage2HostNames = new Set();
   if (bootstrapMode === 'full' && !reuse.stage2) {
     if (!reuse.core && !reuse.host) {
-      for (const host of coreHosts) stage2HostNames.add(host.seed_platform);
+      for (const host of coreHosts) {
+        if (!prepareCiSdkSet.has(host.seed_platform)) stage2HostNames.add(host.seed_platform);
+      }
     }
     if (
       runDarwinX64 &&
@@ -237,12 +246,18 @@ export function computeReleasePlan(rawInputs = {}) {
 
   const coreInputArtifactPrefix = fast || seeded ? 'host-sdk-' : 'stage2-sdk-';
   const coreInputRunId = fast || seeded ? seedRunId : reuse.stage2 || '';
+  const usedPrepareCiSdks = new Set();
   for (const host of coreHosts) {
-    requireInput(
-      coreInputRunId,
-      `${coreInputArtifactPrefix}${host.seed_platform}`,
-      `host-sdk-core(${host.platform})`,
-    );
+    if (prepareCiSdkSet.has(host.seed_platform)) {
+      usedPrepareCiSdks.add(host.seed_platform);
+      requirePrepare(`ci-sdk-${host.seed_platform}`, `host-sdk-core(${host.platform})`);
+    } else {
+      requireInput(
+        coreInputRunId,
+        `${coreInputArtifactPrefix}${host.seed_platform}`,
+        `host-sdk-core(${host.platform})`,
+      );
+    }
   }
   for (const host of extrasHosts) {
     requireInput(
@@ -278,6 +293,7 @@ export function computeReleasePlan(rawInputs = {}) {
     seed: null,
     prepare_run_id: prepareRunId,
     prepare_artifacts: [...prepareArtifacts].sort(),
+    prepare_ci_sdks: [...usedPrepareCiSdks].sort(),
     ci_run_id: resume.ci || '',
     seed_run_id: seedRunId,
     stage2_run_id: reuse.stage2 || '',
@@ -345,6 +361,24 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
     resolvePrepareRun({ repo, requested: plan.prepare_run_id, publish: plan.publish_allowed, ...api });
   }
 
+  // In full bootstrap mode, reuse Prepare's ci-sdk-<platform> when Prepare built
+  // from the exact commit being released, skipping 87-129m redundant Linux stage2 jobs.
+  if (plan.bootstrap_mode === 'full' && !plan.stage2_run_id && !plan.core_run_id && !plan.host_run_id && sha) {
+    try {
+      const prepInfo = runInfo({ repo, runId: plan.prepare_run_id, ...api });
+      if (prepInfo.head_sha === sha) {
+        const prepArtifacts = listRunArtifacts({ repo, runId: plan.prepare_run_id, ...api });
+        const reusable = CI_SDK_PLATFORMS.filter((platform) => prepArtifacts.has(`ci-sdk-${platform}`));
+        if (reusable.length) {
+          log(`Reusing exact-commit Prepare ci-sdk artifacts for full bootstrap: ${reusable.join(', ')}`);
+          plan = computeReleasePlan({ ...inputs, prepareRunId: plan.prepare_run_id, prepareCiSdks: reusable });
+        }
+      }
+    } catch {
+      // Fail-closed fallback: keep full stage2 when Prepare metadata cannot be checked.
+    }
+  }
+
   if (plan.publish_allowed || plan.ci_run_id) {
     plan = {
       ...plan,
@@ -391,6 +425,7 @@ export const OUTPUT_KEYS = Object.freeze([
   'bootstrap_mode',
   'incremental',
   'prepare_run_id',
+  'prepare_ci_sdks',
   'ci_run_id',
   'seed_run_id',
   'stage2_run_id',

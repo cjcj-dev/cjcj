@@ -271,11 +271,24 @@ export function resolveSeedRun({
 }
 
 export function resolvePreparePlan(plan, options) {
-  if (!plan.build_ci_sdk || plan.bootstrap_mode === 'full')
-    return { ...plan, bootstrap_mode: 'full', seed: null };
-  const seed = resolveSeedRun({
-    ...options, workflow: 'prepare', requiredArtifacts: [`ci-sdk-${CI_SDK_PLATFORM}`],
-  });
-  if (!seed && plan.bootstrap_mode === 'seed') throw Error('no eligible green master Prepare seed');
-  return { ...plan, bootstrap_mode: seed ? 'seed' : 'full', seed };
+  let bootstrap_mode = 'full';
+  let seed = null;
+  if (plan.build_ci_sdk && plan.bootstrap_mode !== 'full') {
+    seed = resolveSeedRun({
+      ...options, workflow: 'prepare', requiredArtifacts: [`ci-sdk-${CI_SDK_PLATFORM}`],
+    });
+    if (!seed && plan.bootstrap_mode === 'seed') throw Error('no eligible green master Prepare seed');
+    bootstrap_mode = seed ? 'seed' : 'full';
+  }
+  let bootstrap_mode_arm64 = 'full';
+  let seed_arm64 = null;
+  if (plan.build_ci_sdk_arm64 && plan.bootstrap_mode !== 'full') {
+    seed_arm64 = resolveSeedRun({
+      ...options, workflow: 'prepare', requiredArtifacts: ['ci-sdk-linux-aarch64'],
+    });
+    // Allow arm64 to fall back to full bootstrap on the first run before any
+    // master Prepare has published ci-sdk-linux-aarch64, even when x64 is seeded.
+    bootstrap_mode_arm64 = seed_arm64 ? 'seed' : 'full';
+  }
+  return { ...plan, bootstrap_mode, seed, bootstrap_mode_arm64, seed_arm64 };
 }

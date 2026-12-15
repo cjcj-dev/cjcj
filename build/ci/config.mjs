@@ -35,13 +35,56 @@ export const RUNNER_OVERRIDES = Object.freeze({
 
 export const prepareRunner = runner;
 
-/** Hosts whose native base feeds the CI SDK built by Prepare/ci-sdk. */
+/** Hosts whose native base feeds the CI SDKs built by Prepare. */
 export const CI_SDK_PLATFORM = 'linux-x64';
+export const CI_SDK_PLATFORMS = Object.freeze(['linux-x64', 'linux-aarch64']);
 
 /** ci.yml build-and-smoke matrix. */
 export const CI_HOSTS = Object.freeze(
   ['linux-x64', 'linux-aarch64'].map((platform) => Object.freeze({ platform, runner: runner(platform) })),
 );
+
+/**
+ * Balanced shards for `test-sdk.mjs --mode packages` in ci.yml.
+ * Every workspace test-member in cjpm.toml plus packages/compiler_unittest
+ * appears in exactly one shard (verified by tests/sdk_build/ci_modules.test.mjs).
+ */
+export const CI_TEST_SHARDS = Object.freeze([
+  Object.freeze({
+    shard: 'frontend',
+    modules: Object.freeze([
+      'cjcj::basic',
+      'cjcj::utils',
+      'cjcj::flatbuffers',
+      'cjcj::option',
+      'cjcj::lex',
+      'cjcj::ast',
+      'cjcj::parse',
+      'cjcj::conditional_compilation',
+      'cjcj::modules',
+      'cjcj::macro_pkg',
+      'cjcj::meta_transformation',
+      'cjcj::mangle',
+      'cjcj::sema',
+    ]),
+  }),
+  Object.freeze({
+    shard: 'backend',
+    modules: Object.freeze([
+      'cjcj::chir',
+      'cjcj::codegen',
+      'cjcj::incremental_compilation',
+      'cjcj::frontend',
+      'cjcj::frontend_tool',
+      'cjcj::driver',
+      'cjc',
+    ]),
+  }),
+  Object.freeze({
+    shard: 'compiler-unittest',
+    member: 'packages/compiler_unittest',
+  }),
+]);
 
 /** Prepare artifacts ci.yml consumes: one native base per CI host plus the CI SDK. */
 export const CI_PREPARE_ARTIFACTS = Object.freeze([
@@ -129,7 +172,7 @@ export const DISPATCH_DEFAULTS = Object.freeze({
   prepare: Object.freeze({
     version: '0.0.2', bootstrap_mode: PREPARE_BOOTSTRAPS[0], platforms: '', source_refs: '',
   }),
-  ci: Object.freeze({ prepare_run_id: '' }),
+  ci: Object.freeze({ prepare_run_id: '', full_bootstrap: 'false' }),
 });
 
 /** Workflow files referenced by run validation. */

@@ -17,20 +17,24 @@ const succeeded = "${{ job.status == 'success' }}";
 const action = '.github/actions/sccache/action.yml';
 const workflowJobs = {
   ci: {
-    'build-and-smoke': ['ci-build', '${{ matrix.platform }}', 'base', 'refs'],
-    'package-tests': ['ci-package-tests', 'linux-x64', 'needs.plan', 'prepare_run'],
+    'build-and-smoke': ['ci-build', '${{ matrix.platform }}', 'needs.plan', 'prepare_run', null,
+      "${{ job.status == 'success' && (github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch') }}"],
+    'package-tests': ['ci-package-tests', 'linux-x64', 'needs.plan', 'prepare_run', null,
+      "${{ job.status == 'success' && matrix.shard == 'backend' && github.ref == 'refs/heads/master' }}"],
   },
   prepare: {
     'native-base-linux-x64': ['native'],
+    'native-base-linux-aarch64': ['native'],
     'native-base-other': ['native'],
-    'ci-sdk': ['prepare-ci-sdk', 'linux-x64', 'pins', 'sccache'],
+    'ci-sdk': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'ci-sdk-arm64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
   },
   release: {
     stage2: ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
     'host-sdk-core': ['release-host-core', '${{ matrix.platform }}', 'pins', 'sccache'],
-    'host-sdk-extras': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs'],
+    'host-sdk-extras': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-darwin-x64': ['release-darwin-x64', 'darwin-x64', 'pins', 'sccache'],
-    'cross-std': ['release-cross-std', '${{ matrix.host }}-${{ matrix.target }}', 'base', 'refs'],
+    'cross-std': ['release-cross-std', '${{ matrix.host }}-${{ matrix.target }}', 'base', 'refs', 'cross'],
   },
 };
 
@@ -69,16 +73,16 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
       assert.match(runs.steps.find(step => step.id === 'restore').with.key,
         /inputs\.component.*inputs\.platform.*inputs\.pin.*github\.run_id.*github\.run_attempt/);
 
-      for (const [job, [component, platform, pinStep, pinOutput]] of Object.entries(expected)) {
+      for (const [job, [component, platform, pinStep, pinOutput, pinHashComponent, expectedSave = succeeded]] of Object.entries(expected)) {
         const { steps } = jobs[job];
         const sessions = steps.filter(step => step.uses === actionPath);
         if (component === 'native') {
           const [runtime, runtimeReport, llvm, llvmReport] = sessions;
           assert.equal(sessions.length, 4);
           assert.equal(runtime.with.pin, '${{ steps.refs.outputs.runtime }}');
-          assert.equal(runtime.with['cache-size'], '1G');
+          assert.equal(runtime.with['cache-size'], '512M');
           assert.equal(llvm.with.pin, '${{ steps.refs.outputs.llvm }}');
-          assert.equal(llvm.with['cache-size'], '5G');
+          assert.equal(llvm.with['cache-size'], '2G');
           for (const [name, expectedComponent, start, end] of [['runtime', 'native-runtime', runtime, runtimeReport], ['llvm', 'native', llvm, llvmReport]]) {
             const build = steps.findIndex(step => step.run?.includes('build/build-' + name + '.mjs'));
             assert.ok(steps.indexOf(start) < build && build < steps.indexOf(end));
@@ -106,9 +110,13 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         const pinSource = pinStep.startsWith('needs.') ? `${pinStep}.outputs.${pinOutput}` : `steps.${pinStep}.outputs.${pinOutput}`;
         if (pinStep === 'pins') {
           assert.equal(start.with.pin, '${{ steps.pins.outputs.sccache }}');
-        } else assert.equal(start.with.pin,
-          `${'${{'} format('{0}.{1}', ${pinSource}, hashFiles('build/pins.json')) }}`,
-          job);
+        } else if (pinHashComponent) {
+          assert.equal(start.with.pin,
+            `${'${{'} format('{0}.{1}', ${pinSource}, steps.pin_hash.outputs.${pinHashComponent}) }}`,
+            job);
+        } else {
+          assert.equal(start.with.pin, `${'${{'} ${pinSource} }}`, job);
+        }
         if (pinStep.startsWith('needs.')) {
           // Job-level pin: the upstream plan job resolves it once for every consumer.
           const upstream = pinStep.slice('needs.'.length);
@@ -121,7 +129,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}', job);
         assert.ok(steps.slice(0, first).some(step => step.id === 'pins' && step.uses === setupRunner), job);
         assert.deepEqual(report.with, {
-          mode: 'report', component, platform, 'require-requests': succeeded, save: succeeded,
+          mode: 'report', component, platform, 'require-requests': succeeded, save: expectedSave,
         }, job);
         assert.equal(report.if, 'always()', job);
         for (const [i, step] of steps.entries()) {
@@ -162,6 +170,7 @@ fi
     for (const [required, requests, hits, misses, exit, save] of [
       ['true', 0, 0, 0, 1, ''],
       ['true', 2, 0, 0, 1, ''],
+      ['true', 2, 2, 0, 0, 'save=false\n'],
       ['true', 2, 1, 1, 0, 'save=true\n'],
       ['false', 0, 0, 0, 0, 'save=false\n'],
     ]) {
@@ -306,6 +315,7 @@ test('cjcj-dev/sccache pin and installer verify SHA256, reject pre-existing/tamp
     assert.doesNotMatch(installStep.run, /CJCJ_PINS_PATH|CJCJ_SCCACHE_DOWNLOAD_BASE/);
     assert.match(configScript, /CANGJIE_COMPILER_LAUNCHER=\$SCCACHE_PATH/);
     assert.match(configScript, /CMAKE_CANGJIE_COMPILER_LAUNCHER=\$SCCACHE_PATH/);
+    assert.match(configScript, /SCCACHE_CACHE_MULTIARCH=1/);
 
     const dir = fixture(t);
     const version = 'v0.21.0-cjcj.9';

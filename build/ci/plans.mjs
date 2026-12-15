@@ -8,6 +8,8 @@ import {
   ALL_PLATFORMS,
   CI_HOSTS,
   CI_SDK_PLATFORM,
+  CI_SDK_PLATFORMS,
+  CI_TEST_SHARDS,
   PREPARE_BOOTSTRAPS,
   RELEASE_BOOTSTRAPS,
   RELEASE_MODES,
@@ -100,23 +102,34 @@ export function parseSourceRefs(raw) {
   });
 }
 
-/** prepare.yml: native-base matrix, CI SDK gate and source overrides. */
+/** prepare.yml: native-base matrix, dual-arch Linux CI SDK gates and source overrides. */
 export function planPrepare(inputs = {}) {
   const platforms = parsePlatforms(inputs.platforms);
   const refs = parseSourceRefs(inputs.sourceRefs);
-  const other = platforms.filter((platform) => platform !== CI_SDK_PLATFORM);
+  const ciSdkSet = new Set(CI_SDK_PLATFORMS);
+  const other = platforms.filter((platform) => !ciSdkSet.has(platform));
   return {
     bootstrap_mode: parseBootstrap(inputs.bootstrapMode, 'prepare'),
     linux_runner: prepareRunner(CI_SDK_PLATFORM),
+    arm64_runner: prepareRunner('linux-aarch64'),
     build_other: other.length > 0,
     native_matrix: { include: other.map((platform) => ({ platform, runner: prepareRunner(platform) })) },
     build_ci_sdk: platforms.includes(CI_SDK_PLATFORM),
+    build_ci_sdk_arm64: platforms.includes('linux-aarch64'),
     llvm_ref: refs.llvm ?? '',
     runtime_ref: refs.runtime ?? '',
   };
 }
 
-/** ci.yml: build-and-smoke matrix. */
-export function planCi() {
-  return { build_matrix: { include: CI_HOSTS.map((host) => ({ ...host })) } };
+/** ci.yml: build-and-smoke matrix, package-tests shard matrix, and bootstrap mode. */
+export function planCi(inputs = {}) {
+  const rawFull = String(inputs.fullBootstrap ?? '').trim().toLowerCase();
+  if (rawFull && rawFull !== 'true' && rawFull !== 'false') {
+    throw Error(`invalid full_bootstrap '${inputs.fullBootstrap}' (expected true or false)`);
+  }
+  return {
+    build_matrix: { include: CI_HOSTS.map((host) => ({ ...host })) },
+    test_shards: { include: CI_TEST_SHARDS.map(({ shard }) => ({ shard })) },
+    full_bootstrap: rawFull === 'true',
+  };
 }

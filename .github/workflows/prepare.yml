@@ -18,7 +18,7 @@ run-name: "Prepare${{ inputs.source_refs != '' && format(' [override: {0}]', inp
         - seed
         - full
       platforms:
-        description: 'Native base platforms (empty/all = all 5, or CSV: linux-x64,linux-aarch64,darwin-arm64,darwin-x64,windows-x64); the CI SDK is built when linux-x64 is selected'
+        description: 'Native base platforms (empty/all = all 5, or CSV: linux-x64,linux-aarch64,darwin-arm64,darwin-x64,windows-x64); Linux CI SDKs are built when linux-x64 or linux-aarch64 is selected'
         type: string
         required: false
         default: ''
@@ -39,17 +39,21 @@ jobs:
     outputs:
       bootstrap_mode: ${{ steps.plan.outputs.bootstrap_mode }}
       seed: ${{ steps.plan.outputs.seed }}
+      bootstrap_mode_arm64: ${{ steps.plan.outputs.bootstrap_mode_arm64 }}
+      seed_arm64: ${{ steps.plan.outputs.seed_arm64 }}
       linux_runner: ${{ steps.plan.outputs.linux_runner }}
+      arm64_runner: ${{ steps.plan.outputs.arm64_runner }}
       build_other: ${{ steps.plan.outputs.build_other }}
       native_matrix: ${{ steps.plan.outputs.native_matrix }}
       build_ci_sdk: ${{ steps.plan.outputs.build_ci_sdk }}
+      build_ci_sdk_arm64: ${{ steps.plan.outputs.build_ci_sdk_arm64 }}
       llvm_ref: ${{ steps.plan.outputs.llvm_ref }}
       runtime_ref: ${{ steps.plan.outputs.runtime_ref }}
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
-    - name: Plan native bases, CI SDK and source overrides
+    - name: Plan native bases, CI SDKs and source overrides
       id: plan
       run: node build/ci.mjs plan-prepare --github-output "$GITHUB_OUTPUT"
       env:
@@ -67,6 +71,9 @@ jobs:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
+    - name: Compute component pin hashes
+      id: pin_hash
+      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components llvm,runtime --github-output "$GITHUB_OUTPUT"
     - name: Fetch selected source commits
       run: |-
         overrides=()
@@ -108,7 +115,7 @@ jobs:
       id: runtime_cache
       with:
         path: runtime-native-cache
-        key: runtime-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ hashFiles('build/build-runtime.mjs', 'build/pins.json', 'build/common.mjs', 'build/lib/**') }}
+        key: runtime-native-v3-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime }}-${{ hashFiles('build/build-runtime.mjs', 'build/common.mjs', 'build/lib/**') }}
     - name: Stage cached runtime and Linux test inputs
       if: steps.runtime_cache.outputs.cache-hit == 'true'
       run: |-
@@ -122,7 +129,7 @@ jobs:
         platform: ${{ env.PLATFORM }}
         pin: ${{ steps.refs.outputs.runtime }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
-        cache-size: 1G
+        cache-size: 512M
     - name: Build the runtime
       if: steps.runtime_cache.outputs.cache-hit != 'true'
       run: |-
@@ -152,7 +159,7 @@ jobs:
       if: needs.plan.outputs.runtime_ref == ''
       with:
         path: llvm-native-cache
-        key: llvm-native-v2-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/pins.json', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**') }}
+        key: llvm-native-v3-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**') }}
     - name: Stage cached LLVM
       if: steps.llvm_cache.outputs.cache-hit == 'true'
       run: mv llvm-native-cache ../base/native
@@ -164,7 +171,7 @@ jobs:
         platform: ${{ env.PLATFORM }}
         pin: ${{ steps.refs.outputs.llvm }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
-        cache-size: 5G
+        cache-size: 2G
     - name: Build LLVM, CJDB and the compiler shim
       if: steps.llvm_cache.outputs.cache-hit != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
@@ -193,6 +200,13 @@ jobs:
         path: native-base.tar
         if-no-files-found: error
         compression-level: 0
+  native-base-linux-aarch64:
+    needs: plan
+    if: needs.plan.outputs.build_ci_sdk_arm64 == 'true'
+    runs-on: ${{ needs.plan.outputs.arm64_runner }}
+    env:
+      PLATFORM: linux-aarch64
+    steps: *native_steps
   native-base-other:
     needs: plan
     if: needs.plan.outputs.build_other == 'true'
@@ -213,15 +227,21 @@ jobs:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: linux-x64
       VERSION: ${{ inputs.version }}
-    steps:
+      BOOTSTRAP_MODE: ${{ needs.plan.outputs.bootstrap_mode }}
+      SEED_RUN_ID: ${{ fromJSON(needs.plan.outputs.seed).runId }}
+      SEED_SHA: ${{ fromJSON(needs.plan.outputs.seed).sha }}
+    steps: &ci_sdk_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
       with:
         swap: 'true'
+    - name: Compute component pin hashes
+      id: pin_hash
+      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components stdlib --github-output "$GITHUB_OUTPUT"
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: native-base-linux-x64
+        name: native-base-${{ env.PLATFORM }}
     - name: Unpack native base
       id: base
       run: node build/ci.mjs unpack-base --dir ../base --github-output "$GITHUB_OUTPUT"
@@ -240,80 +260,81 @@ jobs:
     - uses: ./.github/actions/sccache
       with:
         component: prepare-ci-sdk
-        platform: linux-x64
+        platform: ${{ env.PLATFORM }}
         pin: ${{ steps.pins.outputs.sccache }}
+        cache-size: 1G
         sccache-version: ${{ steps.pins.outputs.sccache }}
     - uses: actions/download-artifact@v8.0.2
-      if: needs.plan.outputs.bootstrap_mode == 'seed'
+      if: env.BOOTSTRAP_MODE == 'seed'
       with:
-        name: ci-sdk-linux-x64
+        name: ci-sdk-${{ env.PLATFORM }}
         github-token: ${{ github.token }}
-        run-id: ${{ fromJSON(needs.plan.outputs.seed).runId }}
+        run-id: ${{ env.SEED_RUN_ID }}
     - name: Unpack the compiler seed
       id: seed
-      if: needs.plan.outputs.bootstrap_mode == 'seed'
-      env:
-        SEED_SHA: ${{ fromJSON(needs.plan.outputs.seed).sha }}
+      if: env.BOOTSTRAP_MODE == 'seed'
       run: |-
         echo "sha=$SEED_SHA" >> "$GITHUB_OUTPUT"
         mkdir -p ../stage2
         tar -xf ci-sdk.tar.gz -C ../stage2 --strip-components=1
         rm ci-sdk.tar.gz
     - name: Build H1 with the official SDK
-      if: needs.plan.outputs.bootstrap_mode == 'full'
+      if: env.BOOTSTRAP_MODE == 'full'
       run: node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out
         ../stage0
     - name: Bootstrap the standard library
-      if: needs.plan.outputs.bootstrap_mode == 'full'
+      if: env.BOOTSTRAP_MODE == 'full'
       run: |-
         node build/build-stdlib.mjs --stage std-bootstrap --sources ../src --runtime ../base/runtime --sdk ../stage0 --out ../initial
         rm -rf ../stage0 ../stage0.target
     - name: Rebuild the standard library using the bootstrap modules
-      if: needs.plan.outputs.bootstrap_mode == 'full'
+      if: env.BOOTSTRAP_MODE == 'full'
       run: |-
         node build/build-stdlib.mjs --stage stage1-std --sources ../src --runtime ../base/runtime --sdk ../initial --out ../stage1
     - name: Build stage 2
-      if: needs.plan.outputs.bootstrap_mode == 'full'
+      if: env.BOOTSTRAP_MODE == 'full'
       run: |-
         node build/build-compiler.mjs --stage stage2 --sdk ../initial --std ../stage1 --native ../base/native --host-sdk ../base/host --out ../stage2 --version "$VERSION"
         rm -rf ../initial ../stage1
     - name: Stage current native inputs for the seed compiler
-      if: needs.plan.outputs.bootstrap_mode == 'seed'
+      if: env.BOOTSTRAP_MODE == 'seed'
       run: node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
     - uses: actions/cache@v6.1.0
       id: std_cache
-      if: needs.plan.outputs.bootstrap_mode == 'seed'
+      if: env.BOOTSTRAP_MODE == 'seed'
       with:
         path: final-std-cache
-        key: final-std-v2-linux-x64-${{ steps.seed.outputs.sha }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.refs.outputs.pcre2 }}-${{ hashFiles('build/build-stdlib.mjs', 'build/pins.json', 'build/common.mjs', 'build/lib/**') }}
+        key: final-std-v3-${{ env.PLATFORM }}-${{ steps.seed.outputs.sha }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.refs.outputs.pcre2 }}-${{ steps.pin_hash.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/common.mjs', 'build/lib/**') }}
     - name: Stage cached final std
       if: steps.std_cache.outputs.cache-hit == 'true'
       run: mv final-std-cache ../final-std
     - name: Build final std
       if: steps.std_cache.outputs.cache-hit != 'true'
       run: |-
-        node build/build-stdlib.mjs --stage stage3-std --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include --local-mode-api --out ../final-std
+        extra=()
+        [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
+        node build/build-stdlib.mjs --stage stage3-std --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --out ../final-std
     - name: Build stage 3
       run: |-
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
     - name: Stage built final std for caching
-      if: needs.plan.outputs.bootstrap_mode == 'seed' && steps.std_cache.outputs.cache-hit != 'true'
+      if: env.BOOTSTRAP_MODE == 'seed' && steps.std_cache.outputs.cache-hit != 'true'
       run: mv ../final-std final-std-cache
     - name: Reuse cjpm when the seed matches the current build
       id: seed_cjpm
-      if: needs.plan.outputs.bootstrap_mode == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''
-      env:
-        SEED_SHA: ${{ steps.seed.outputs.sha }}
+      if: env.BOOTSTRAP_MODE == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''
       run: |-
         tools=../stage2/tools
         [[ -x "$tools/bin/cjpm" && -s "$tools/config/cangjie-repo.toml" ]] || exit 0
         git cat-file -e "$SEED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$SEED_SHA" || exit 0
         git diff --quiet "$SEED_SHA" -- build/pins.json build/common.mjs build/lib build/build-extras.mjs build/extras build/build-runtime.mjs build/build-stdlib.mjs || exit 0
 
+        tuple=linux_x86_64_cjnative
+        [[ "${PLATFORM:-linux-x64}" != linux-aarch64 ]] || tuple=linux_aarch64_cjnative
         CANGJIE_HOME=$(realpath ../host-sdk)
         export CANGJIE_HOME
         export PATH="$CANGJIE_HOME/bin:$CANGJIE_HOME/tools/bin:$CANGJIE_HOME/third_party/llvm/bin:$PATH"
-        export LD_LIBRARY_PATH="$CANGJIE_HOME/runtime/lib/linux_x86_64_cjnative:$CANGJIE_HOME/lib/linux_x86_64_cjnative:$CANGJIE_HOME/tools/lib"
+        export LD_LIBRARY_PATH="$CANGJIE_HOME/runtime/lib/$tuple:$CANGJIE_HOME/lib/$tuple:$CANGJIE_HOME/tools/lib"
         dest=../host-sdk/tools
         mkdir -p "$dest"
         cp -a "$dest" ../stage3-tools
@@ -334,14 +355,14 @@ jobs:
     - name: Package and smoke test the CI SDK
       run: |-
         rm -rf ../stage2 ../final-std
-        node build/package-sdk.mjs --profile ci --sdk ../host-sdk --compiler-source ../src/compiler --version "$VERSION" --out ../dist
+        node build/package-sdk.mjs --profile ci --platform "$PLATFORM" --sdk ../host-sdk --compiler-source ../src/compiler --version "$VERSION" --out ../dist
         mkdir -p ../ci-sdk
-        node build/setup.mjs unpack --archive "../dist/cjcj-$VERSION-linux-x64.tar.gz" --dir ../ci-sdk
-        node build/test-sdk.mjs --sdk ../ci-sdk/cangjie --mode smoke --profile ci
-        mv "../dist/cjcj-$VERSION-linux-x64.tar.gz" ci-sdk.tar.gz
+        node build/setup.mjs unpack --archive "../dist/cjcj-$VERSION-$PLATFORM.tar.gz" --dir ../ci-sdk
+        node build/test-sdk.mjs --sdk ../ci-sdk/cangjie --platform "$PLATFORM" --mode smoke --profile ci
+        mv "../dist/cjcj-$VERSION-$PLATFORM.tar.gz" ci-sdk.tar.gz
     - uses: actions/upload-artifact@v7.0.2
       with:
-        name: ci-sdk-linux-x64
+        name: ci-sdk-${{ env.PLATFORM }}
         path: ci-sdk.tar.gz
         if-no-files-found: error
         compression-level: 0
@@ -350,6 +371,20 @@ jobs:
       with:
         mode: report
         component: prepare-ci-sdk
-        platform: linux-x64
+        platform: ${{ env.PLATFORM }}
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
+  ci-sdk-arm64:
+    if: needs.plan.outputs.build_ci_sdk_arm64 == 'true'
+    needs:
+    - plan
+    - native-base-linux-aarch64
+    runs-on: ${{ needs.plan.outputs.arm64_runner }}
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: linux-aarch64
+      VERSION: ${{ inputs.version }}
+      BOOTSTRAP_MODE: ${{ needs.plan.outputs.bootstrap_mode_arm64 }}
+      SEED_RUN_ID: ${{ fromJSON(needs.plan.outputs.seed_arm64).runId }}
+      SEED_SHA: ${{ fromJSON(needs.plan.outputs.seed_arm64).sha }}
+    steps: *ci_sdk_steps

@@ -7,13 +7,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cjbindCacheRef } from '../../build/setup.mjs';
+import { cjbindCacheRef, darwinDepsForMode, linuxDepsForMode } from '../../build/setup.mjs';
+import { runToolsWithConcurrency } from '../../build/build-extras.mjs';
+import { packageTestCommands } from '../../build/test-sdk.mjs';
 import { formatOutputs, loadPins, repo } from '../../build/common.mjs';
 import {
   ALL_PLATFORMS,
   CI_HOSTS,
   CI_PREPARE_ARTIFACTS,
   CI_SDK_PLATFORM,
+  CI_SDK_PLATFORMS,
+  CI_TEST_SHARDS,
   CORE_HOSTS,
   CROSS_STD_TARGETS,
   DISPATCH_DEFAULTS,
@@ -36,8 +40,8 @@ import {
 import { canonicalJson, isOverrideRun, resolveCiAttestation, resolvePrepareRun, resolvePreparePlan, resolveSeedRun } from '../../build/ci/runs.mjs';
 import { overlayPlan, prepareNativeSeed, readRefs, sdkRefDir, unpackBase, unpackSdk, verifyNativeBaseRefs } from '../../build/ci/artifacts.mjs';
 import {
-  SUBCOMMANDS, checkPins, parseBool, parseChecks, pinOutputs, resolveSccachePath,
-  sccacheReport, smokePrograms, smokeSdk, summarizeSccacheStats,
+  PIN_HASH_COMPONENTS, SUBCOMMANDS, checkPins, componentPinHash, parseBool, parseChecks, pinOutputs,
+  resolveSccachePath, sccacheReport, smokePrograms, smokeSdk, summarizeSccacheStats,
 } from '../../build/ci.mjs';
 import { computeReleasePlan, formatGithubOutputs, resolveReleasePlan } from '../../build/release-plan.mjs';
 
@@ -112,8 +116,8 @@ const PREPARE_PATH = '.github/workflows/prepare.yml';
 test('config owns the runner topology the workflows consume', () => {
   assert.deepEqual(ALL_PLATFORMS, ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'darwin-x64', 'windows-x64']);
   assert.equal(planPrepare({}).linux_runner, 'ubuntu-22.04');
+  assert.equal(planPrepare({}).arm64_runner, 'ubuntu-22.04-arm');
   assert.deepEqual(planPrepare({}).native_matrix.include, [
-    { platform: 'linux-aarch64', runner: 'ubuntu-22.04-arm' },
     { platform: 'darwin-arm64', runner: 'macos-15' },
     { platform: 'darwin-x64', runner: 'macos-15' },
     { platform: 'windows-x64', runner: 'windows-2025' },
@@ -172,13 +176,17 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
   assert.deepEqual(plan, {
     bootstrap_mode: 'auto',
     linux_runner: 'ubuntu-22.04',
+    arm64_runner: 'ubuntu-22.04-arm',
     build_other: true,
     native_matrix: { include: [{ platform: 'darwin-x64', runner: 'macos-15' }] },
     build_ci_sdk: false,
+    build_ci_sdk_arm64: false,
     llvm_ref: '',
     runtime_ref: SHA_B,
   });
   assert.equal(planPrepare({ platforms: 'linux-x64' }).build_ci_sdk, true);
+  assert.equal(planPrepare({ platforms: 'linux-x64' }).build_ci_sdk_arm64, false);
+  assert.equal(planPrepare({ platforms: 'linux-aarch64' }).build_ci_sdk_arm64, true);
   assert.equal(
     formatOutputs(plan, ['build_ci_sdk', 'native_matrix']),
     'build_ci_sdk=false\nnative_matrix={"include":[{"platform":"darwin-x64","runner":"macos-15"}]}\n',
@@ -721,7 +729,15 @@ test('sccache helpers resolve the launcher and gate the cache save on real compi
     assert.equal(fs.readFileSync(summaryFile, 'utf8'), 'sccache: 0 hits, 0 misses\n', 'summary is written before the guard');
     assert.ok(!fs.existsSync(outputFile), 'no save output when the guard trips');
     sccacheReport({ statsFile, outputFile, requireRequests: false });
-    assert.equal(fs.readFileSync(outputFile, 'utf8'), 'save=true\n');
+    assert.equal(fs.readFileSync(outputFile, 'utf8'), 'save=false\n', 'zero misses skips redundant cache upload');
+    fs.writeFileSync(statsFile, JSON.stringify(stats(4, { 'C/C++': 4 }, {})));
+    fs.writeFileSync(outputFile, '');
+    sccacheReport({ statsFile, outputFile, requireRequests: true });
+    assert.equal(fs.readFileSync(outputFile, 'utf8'), 'save=false\n', '100% cache hit skips redundant cache upload');
+    fs.writeFileSync(statsFile, JSON.stringify(stats(4, { 'C/C++': 3 }, { 'C/C++': 1 })));
+    fs.writeFileSync(outputFile, '');
+    sccacheReport({ statsFile, outputFile, requireRequests: true });
+    assert.equal(fs.readFileSync(outputFile, 'utf8'), 'save=true\n', 'misses > 0 persists updated cache');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -745,12 +761,16 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
     assert.deepEqual(lines, [
       'bootstrap_mode=full',
       'linux_runner=ubuntu-22.04',
+      'arm64_runner=ubuntu-22.04-arm',
       'build_other=true',
       'native_matrix={"include":[{"platform":"darwin-x64","runner":"macos-15"}]}',
       'build_ci_sdk=false',
+      'build_ci_sdk_arm64=false',
       'llvm_ref=',
       'runtime_ref=',
       'seed=null',
+      'bootstrap_mode_arm64=full',
+      'seed_arm64=null',
     ]);
 
     result = cli(['pins', '--github-output', output]);
@@ -916,41 +936,48 @@ function seedFixture(workflow, names, { info = {}, newer = [], pins = JSON.strin
 test('Prepare partitions hosts and gates all four cold stages on the resolved mode', () => {
   const jobs = workflow('prepare').jobs;
   assert.deepEqual(jobs['ci-sdk'].needs, ['plan', 'native-base-linux-x64']);
+  assert.deepEqual(jobs['ci-sdk-arm64'].needs, ['plan', 'native-base-linux-aarch64']);
   assert.deepEqual(jobs['native-base-linux-x64'].steps, jobs['native-base-other'].steps);
+  assert.deepEqual(jobs['native-base-linux-x64'].steps, jobs['native-base-linux-aarch64'].steps);
+  assert.deepEqual(jobs['ci-sdk'].steps, jobs['ci-sdk-arm64'].steps);
   assert.equal(jobs['native-base-other'].if, "needs.plan.outputs.build_other == 'true'");
   assert.equal(jobs['native-base-linux-x64'].if, jobs['ci-sdk'].if);
+  assert.equal(jobs['native-base-linux-aarch64'].if, jobs['ci-sdk-arm64'].if);
   for (const platforms of ['all', ...ALL_PLATFORMS, 'windows-x64,linux-x64']) {
     const plan = planPrepare({ platforms });
-    const other = parsePlatforms(platforms).filter(p => p !== 'linux-x64');
+    const other = parsePlatforms(platforms).filter(p => !CI_SDK_PLATFORMS.includes(p));
     assert.deepEqual(plan.native_matrix.include.map(row => row.platform), other);
     assert.equal(plan.build_other, other.length > 0);
     assert.equal(plan.build_ci_sdk, parsePlatforms(platforms).includes('linux-x64'));
+    assert.equal(plan.build_ci_sdk_arm64, parsePlatforms(platforms).includes('linux-aarch64'));
   }
   const stages = jobs['ci-sdk'].steps.filter(step => step.run?.includes('--stage '));
   assert.equal(stages.length, 6);
-  for (const step of stages.slice(0, 4)) assert.equal(step.if, "needs.plan.outputs.bootstrap_mode == 'full'");
+  for (const step of stages.slice(0, 4)) assert.equal(step.if, "env.BOOTSTRAP_MODE == 'full'");
   assert.equal(stages[4].if, "steps.std_cache.outputs.cache-hit != 'true'");
   assert.equal(stages[5].if, undefined);
 });
 
-test('Prepare caches exact native and seed-built std directories', () => {
+test('Prepare caches exact native and seed-built std directories with surgical component pin hashes', () => {
   const jobs = workflow('prepare').jobs;
   const native = jobs['native-base-linux-x64'].steps;
   const sdk = jobs['ci-sdk'].steps;
   for (const [steps, id, dir, inputs] of [
-    [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/**']],
-    [native, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime', 'refs.outputs.bounds', 'build/build-runtime.mjs']],
-    [sdk, 'std_cache', 'final-std', ['linux-x64', 'seed.outputs.sha', 'refs.outputs.llvm', 'refs.outputs.runtime',
-      'refs.outputs.bounds', 'refs.outputs.pcre2', 'build/build-stdlib.mjs']],
+    [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'pin_hash.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/**']],
+    [native, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime', 'refs.outputs.bounds', 'pin_hash.outputs.runtime', 'build/build-runtime.mjs']],
+    [sdk, 'std_cache', 'final-std', ['env.PLATFORM', 'seed.outputs.sha', 'refs.outputs.llvm', 'refs.outputs.runtime',
+      'refs.outputs.bounds', 'refs.outputs.pcre2', 'pin_hash.outputs.stdlib', 'build/build-stdlib.mjs']],
   ]) {
     const cache = steps.find(step => step.id === id);
     assert.equal(cache.uses, 'actions/cache@v6.1.0');
     assert.equal(cache.with.path, dir + '-cache');
     assert.equal(cache.with['restore-keys'], undefined);
-    assert.ok(cache.with.key.startsWith(dir + '-v2-'));
-    for (const input of [...inputs, 'hashFiles(', 'build/pins.json', 'build/common.mjs', 'build/lib/**']) assert.ok(cache.with.key.includes(input), input);
+    assert.ok(cache.with.key.startsWith(dir + '-v3-'), cache.with.key);
+    // Surgical keys must NOT hash the monolithic build/pins.json file.
+    assert.ok(!cache.with.key.includes('build/pins.json'), `${id} must not hash monolithic build/pins.json`);
+    for (const input of [...inputs, 'hashFiles(', 'build/common.mjs', 'build/lib/**']) assert.ok(cache.with.key.includes(input), input);
   }
-  assert.equal(sdk.find(s => s.id === 'std_cache').if, "needs.plan.outputs.bootstrap_mode == 'seed'");
+  assert.equal(sdk.find(s => s.id === 'std_cache').if, "env.BOOTSTRAP_MODE == 'seed'");
   assert.equal(native.find(s => s.id === 'llvm_cache').if, "needs.plan.outputs.runtime_ref == ''");
 });
 
@@ -959,8 +986,8 @@ test('Prepare reuses runnable seed cjpm only with matching build inputs and roll
   const seed = steps.find(s => s.id === 'seed_cjpm');
   const fallback = steps.find(s => s.run?.includes('build-extras.mjs --only cjpm'));
   assert.ok(steps.indexOf(seed) < steps.indexOf(fallback));
-  assert.equal(seed.if, "needs.plan.outputs.bootstrap_mode == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''");
-  assert.equal(seed.env.SEED_SHA, '${{ steps.seed.outputs.sha }}');
+  assert.equal(seed.if, "env.BOOTSTRAP_MODE == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''");
+  assert.equal(workflow('prepare').jobs['ci-sdk'].env.SEED_SHA, '${{ fromJSON(needs.plan.outputs.seed).sha }}');
   assert.equal(fallback.if, "steps.seed_cjpm.outputs.reused != 'true'");
   assert.match(fallback.run, /--repos tools,stdx/);
 
@@ -1064,14 +1091,15 @@ test('Release skips other pins, fast builds, resumes, subsets and overrides', ()
 
 test('seed downloads use the selected run and the repository token', () => {
   for (const [file, job, name, run] of [
-    ['prepare', 'ci-sdk', 'ci-sdk-linux-x64', 'fromJSON(needs.plan.outputs.seed).runId'],
+    ['prepare', 'ci-sdk', 'ci-sdk-${{ env.PLATFORM }}', 'env.SEED_RUN_ID'],
+    ['prepare', 'ci-sdk-arm64', 'ci-sdk-${{ env.PLATFORM }}', 'env.SEED_RUN_ID'],
     ['release', 'host-sdk-core', '${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}',
       'needs.plan.outputs.core_input_run_id || github.run_id'],
   ]) {
     const doc = workflow(file);
     assert.equal(doc.permissions.actions, 'read');
     const step = doc.jobs[job].steps.find(s => s.uses === 'actions/download-artifact@v8.0.2' && s.with.name === name);
-    if (file === 'prepare') assert.equal(step.if, "needs.plan.outputs.bootstrap_mode == 'seed'");
+    if (file === 'prepare') assert.equal(step.if, "env.BOOTSTRAP_MODE == 'seed'");
     assert.equal(step.with['github-token'], '${{ github.token }}');
     assert.equal(step.with['run-id'], '${{ ' + run + ' }}');
   }
@@ -1235,7 +1263,7 @@ test('Release guards every native base and SDK handoff', () => {
     stage2: [verifiedBase],
     // mode=fast seeds host-sdk.tar from a prior Release whose refs are legitimately stale: --fast-seed
     // skips only that archive's ref checks; stage2/host-sdk-core inputs stay --verify required.
-    'host-sdk-core': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"$/m],
+    'host-sdk-core': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"$/m],
     'host-sdk-extras': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
     'host-sdk-darwin-x64': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --match-base \.\.\/base --fast-seed "\$INCREMENTAL"$/m],
     'cross-std': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
@@ -1292,4 +1320,172 @@ test('verifyNativeBaseRefs rejects symlinked ref files', { skip: process.platfor
   fs.writeFileSync(path.join(baseDir, 'outside.ref'), SHA_A);
   fs.symlinkSync('outside.ref', path.join(baseDir, 'llvm.ref'));
   assert.throws(() => verifyNativeBaseRefs({ baseDir, pins }), /missing or invalid llvm\.ref/);
+});
+
+// ---------------------------------------------------------------- CI/Release speed engineering
+test('componentPinHash isolates LLVM, runtime, stdlib, extras and cross cache keys', () => {
+  const base = loadPins();
+  const initial = Object.fromEntries(
+    PIN_HASH_COMPONENTS.map((comp) => [comp, componentPinHash(comp, 'darwin-x64', base)]),
+  );
+  for (const hash of Object.values(initial)) assert.match(hash, /^[0-9a-f]{32}$/);
+
+  // Mutating runtime.sha MUST NOT invalidate llvm or extras, MUST invalidate runtime/stdlib/cross.
+  const rtBump = structuredClone(base);
+  rtBump.repos.runtime.sha = SHA_B;
+  assert.equal(componentPinHash('llvm', 'darwin-x64', rtBump), initial.llvm, 'runtime bump must not invalidate llvm');
+  assert.equal(componentPinHash('extras', 'darwin-x64', rtBump), initial.extras, 'runtime bump must not invalidate extras');
+  assert.notEqual(componentPinHash('runtime', 'darwin-x64', rtBump), initial.runtime, 'runtime bump must invalidate runtime');
+  assert.notEqual(componentPinHash('stdlib', 'darwin-x64', rtBump), initial.stdlib, 'runtime bump must invalidate stdlib');
+  assert.notEqual(componentPinHash('cross', 'darwin-x64', rtBump), initial.cross, 'runtime bump must invalidate cross');
+
+  // Mutating tools.sha or stdx.sha MUST NOT invalidate llvm, runtime, stdlib, or cross.
+  const toolsBump = structuredClone(base);
+  toolsBump.repos.tools.sha = SHA_C;
+  toolsBump.repos.stdx.sha = SHA_A;
+  assert.equal(componentPinHash('llvm', 'darwin-x64', toolsBump), initial.llvm);
+  assert.equal(componentPinHash('runtime', 'darwin-x64', toolsBump), initial.runtime);
+  assert.equal(componentPinHash('stdlib', 'darwin-x64', toolsBump), initial.stdlib);
+  assert.equal(componentPinHash('cross', 'darwin-x64', toolsBump), initial.cross);
+  assert.notEqual(componentPinHash('extras', 'darwin-x64', toolsBump), initial.extras);
+
+  // Mutating llvm.sha MUST invalidate llvm and cross, and MUST NOT invalidate runtime/stdlib/extras.
+  const llvmBump = structuredClone(base);
+  llvmBump.repos.llvm.sha = SHA_A;
+  assert.notEqual(componentPinHash('llvm', 'darwin-x64', llvmBump), initial.llvm);
+  assert.notEqual(componentPinHash('cross', 'darwin-x64', llvmBump), initial.cross);
+  assert.equal(componentPinHash('runtime', 'darwin-x64', llvmBump), initial.runtime);
+  assert.equal(componentPinHash('stdlib', 'darwin-x64', llvmBump), initial.stdlib);
+  assert.equal(componentPinHash('extras', 'darwin-x64', llvmBump), initial.extras);
+
+  assert.throws(() => componentPinHash('bogus', 'linux-x64', base), /unknown pin-hash component/);
+});
+
+test('CI_TEST_SHARDS partitions every cjpm.toml test-member plus compiler_unittest without overlap', () => {
+  const rootToml = fs.readFileSync(path.join(repo, 'cjpm.toml'), 'utf8');
+  const testMembersBlock = /test-members\s*=\s*\[([\s\S]*?)\]/.exec(rootToml)?.[1] ?? '';
+  const memberDirs = [...testMembersBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(memberDirs.length >= 20, 'expected workspace test-members');
+  const expectedModules = memberDirs.map((dir) => {
+    const manifest = fs.readFileSync(path.join(repo, dir, 'cjpm.toml'), 'utf8');
+    const name = /\bname\s*=\s*"([^"]+)"/.exec(manifest)[1];
+    const org = /\borganization\s*=\s*"([^"]+)"/.exec(manifest)?.[1];
+    return org ? `${org}::${name}` : name;
+  });
+
+  const shardModules = CI_TEST_SHARDS.flatMap((s) => s.modules ?? []);
+  assert.equal(new Set(shardModules).size, shardModules.length, 'duplicate module across CI_TEST_SHARDS');
+  assert.deepEqual([...shardModules].sort(), [...expectedModules].sort(), 'CI_TEST_SHARDS must cover every test-member');
+  assert.ok(CI_TEST_SHARDS.some((s) => s.member === 'packages/compiler_unittest'));
+
+  assert.deepEqual(
+    packageTestCommands('frontend', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
+    [['test', '--module', CI_TEST_SHARDS[0].modules.join(' '), '--report-path=/rep/frontend', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
+  );
+  assert.deepEqual(
+    packageTestCommands('compiler-unittest', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
+    [['test', '-m', 'packages/compiler_unittest', '--report-path=/rep/compiler-unittest', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
+  );
+  assert.throws(() => packageTestCommands('nope', '/rep', '/tgt'), /unknown --shard/);
+});
+
+test('setup.mjs lean cross and ci dependency modes exclude heavy unrelated packages', () => {
+  const cross24 = linuxDepsForMode('cross', false);
+  assert.ok(cross24.includes('ninja-build') && cross24.includes('cmake') && cross24.includes('libtinfo6'));
+  for (const heavy of ['libopenmpi-dev', 'libcups2-dev', 'gdb', 'lldb', 'clang-15', 'vim', 'mingw-w64-x86-64-dev']) {
+    assert.ok(!cross24.includes(heavy), `cross mode must not install ${heavy}`);
+  }
+  const ci22 = linuxDepsForMode('ci', true);
+  assert.ok(ci22.includes('mingw-w64-x86-64-dev') && ci22.includes('libtinfo5'));
+  assert.ok(!ci22.includes('libopenmpi-dev') && !ci22.includes('lldb'));
+
+  const macPrepare = darwinDepsForMode('prepare', 'x64');
+  const macRelease = darwinDepsForMode('full', 'x64');
+  assert.ok(macPrepare.includes('llvm@16') && macPrepare.includes('uv'));
+  assert.ok(!macRelease.includes('llvm@16') && !macRelease.includes('uv') && !macRelease.includes('googletest'));
+  assert.ok(macRelease.includes('ninja') && macRelease.includes('openssl@3'));
+});
+
+test('runToolsWithConcurrency runs cjpm first, bounds parallelism, and waits for active peers on error', async () => {
+  const order = [];
+  let active = 0;
+  let maxActive = 0;
+  await runToolsWithConcurrency(
+    [['cjfmt', []], ['cjpm', []], ['hle', []], ['cjcov', []], ['cjcompat', []]],
+    async (name) => {
+      order.push(`start:${name}`);
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 15));
+      active--;
+      order.push(`end:${name}`);
+    },
+    2,
+  );
+  assert.equal(order[0], 'start:cjpm');
+  assert.equal(order[1], 'end:cjpm', 'cjpm must finish before dependent tools start');
+  assert.equal(maxActive, 2);
+
+  const settled = [];
+  await assert.rejects(
+    () => runToolsWithConcurrency(
+      [['hle', []], ['cjcov', []]],
+      async (name) => {
+        await new Promise((r) => setTimeout(r, name === 'hle' ? 5 : 20));
+        settled.push(name);
+        throw Error(`fail:${name}`);
+      },
+      2,
+    ),
+    AggregateError,
+  );
+  assert.deepEqual(settled.sort(), ['cjcov', 'hle'], 'waits for all active tools before rejecting');
+});
+
+test('Release full bootstrap reuses exact-commit Prepare ci-sdk artifacts and fails closed on commit mismatch', () => {
+  const pinsText = fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8');
+  const fullPlan = computeReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100', prepareCiSdks: ['linux-x64', 'linux-aarch64'] });
+  assert.deepEqual(fullPlan.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
+  assert.deepEqual(fullPlan.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64'], 'only darwin-arm64 still needs stage2');
+  assert.ok(fullPlan.prepare_artifacts.includes('ci-sdk-linux-x64'));
+  assert.ok(fullPlan.prepare_artifacts.includes('ci-sdk-linux-aarch64'));
+  assert.equal(fullPlan.cross_stage2_artifact_prefix, 'host-sdk-core-');
+
+  const allArtifacts = [
+    ...computeReleasePlan({ bootstrap: 'full', prepareRunId: '100' }).prepare_artifacts,
+    'ci-sdk-linux-x64',
+    'ci-sdk-linux-aarch64',
+  ];
+  const gh = fakeGh({
+    runs: { 100: prepareRun(SHA_A) },
+    lists: { 'prepare.yml': [[100, SHA_A, 'success']] },
+    pins: { [SHA_A]: pinsText },
+    artifacts: { 100: allArtifacts },
+  });
+  // Exact commit match -> skips Linux x64 and arm64 stage2!
+  const matched = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_A, pinsText, gh });
+  assert.deepEqual(matched.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
+  assert.deepEqual(matched.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64']);
+
+  // Commit differs -> fail closed, keep full stage2 for all 3 native hosts!
+  const mismatched = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_B, pinsText, gh });
+  assert.deepEqual(mismatched.prepare_ci_sdks, []);
+  assert.deepEqual(mismatched.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
+});
+
+test('ci.yml fast incremental path, sharded package-tests, and build-llvm.mjs disable flags are wired', () => {
+  const ci = workflow('ci');
+  assert.equal(ci.jobs['package-tests'].strategy.matrix, '${{ fromJSON(needs.plan.outputs.test_shards) }}');
+  assert.ok(ci.jobs['build-and-smoke'].steps.some((s) => s.run?.includes('--stage installed') && s.run?.includes('--incremental')));
+  assert.ok(ci.jobs['build-and-smoke'].steps.some((s) => s.uses === 'actions/cache/save@v6.1.0' && s.if?.includes("github.ref == 'refs/heads/master'")));
+
+  const rel = workflow('release');
+  assert.match(rel.jobs['host-sdk-core'].steps.find((s) => s.id === 'std_cache').if, /bootstrap_mode == 'seed'/);
+  assert.match(rel.jobs['host-sdk-darwin-x64'].steps.find((s) => s.id === 'std_cache').if, /bootstrap_mode == 'seed'/);
+  assert.match(rel.jobs['cross-std'].steps.find((s) => s.run?.includes('setup.mjs deps')).run, /--mode cross/);
+
+  const buildLlvm = fs.readFileSync(path.join(repo, 'build/build-llvm.mjs'), 'utf8');
+  for (const flag of ['-DCLANG_ENABLE_STATIC_ANALYZER=OFF', '-DCLANG_ENABLE_ARCMT=OFF', '-DLLVM_INCLUDE_TESTS=OFF', '-DLLDB_INCLUDE_TESTS=OFF']) {
+    assert.ok(buildLlvm.includes(flag), `build-llvm.mjs missing ${flag}`);
+  }
 });

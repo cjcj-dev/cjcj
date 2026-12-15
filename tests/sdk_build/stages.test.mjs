@@ -497,7 +497,7 @@ test('stage 2, stage 3 and the relocated package exclude bootstrap tools',linux,
 set -eu
 test "$cjHeapSize" = "$EXPECTED_HEAP" || exit 44
 test "$4" = -j && test "$5" = "$EXPECTED_JOBS" && test "$CANGJIE_BUILD_JOBS" = "$EXPECTED_JOBS" || exit 45
-if [ "$EXPECTED_HEAP" = 6144MB ]; then
+if [ "$EXPECTED_HEAP" = 4096MB ]; then
   test "$cjRegionSize/$cjExemptionThreshold/$cjGarbageThreshold" = 2048KB/1.0/0.1 || exit 46
 fi
 mkdir -p "$3/release/bin"
@@ -518,7 +518,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     cli('build-compiler',['--stage',stage,'--sdk',parent,'--std',std,'--native',native,'--host-sdk',host,'--source',src,'--out',out],
       {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',
         cjRegionSize:'',cjExemptionThreshold:'',cjGarbageThreshold:'',
-        EXPECTED_JOBS:stage==='stage2'?'2':'1',EXPECTED_HEAP:stage==='stage2'?'6144MB':'4GB'},hardware(dir,16,4));
+        EXPECTED_JOBS:stage==='stage2'?'3':'1',EXPECTED_HEAP:stage==='stage2'?'4096MB':'4GB'},hardware(dir,16,4));
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
     assert.equal(fs.readFileSync(out+'/tools/bin/native-only','utf8'),'native');
     assert.equal(fs.readFileSync(out+'/LICENSE','utf8'),'host license');
@@ -1605,7 +1605,7 @@ test('Homebrew follows the installed brew under x64 Node',t=>{
 test('compiler budgets divide the host memory across active processes',()=>{
   const p=sdkPlatform('linux-x64'),GiB=1024**3;
   for(const [gib,cpus,jobs,mb,stageJobs,stage3Mb,stage2Mb] of [
-    [7,3,2,2688,1,5376,6737],[16,4,3,4096,2,6144,6144],[128,32,24,4096,8,12288,12288]
+    [7,3,2,2688,1,5376,6737],[16,4,3,4096,3,4096,4096],[128,32,24,4096,16,6144,6144]
   ]){
     const mem=gib*GiB;
     assert.deepEqual(parallelCompilerBudget(cpus,{},mem),{jobs:String(jobs),cjHeapSize:mb+'MB'});
@@ -1615,7 +1615,7 @@ test('compiler budgets divide the host memory across active processes',()=>{
       {jobs:String(cpus),cjHeapSize:(gib===7?6737:15360)+'MB'});
   }
   for(const stage of ['stage2','stage3'])
-    assert.deepEqual(compilerStageBudget(stage,p,undefined,{},20*GiB,4),{jobs:'3',cjHeapSize:'5120MB'});
+    assert.deepEqual(compilerStageBudget(stage,p,undefined,{},20*GiB,4),{jobs:'4',cjHeapSize:'3840MB'});
   const mem=16*GiB;
   for(const key of ['cjHeapSize','CJCJ_HEAP_SIZE']){
     assert.deepEqual(parallelCompilerBudget(4,{[key]:' 6GB '},mem),{jobs:'4',cjHeapSize:'6GB'});
@@ -3158,7 +3158,7 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
     for (const stage of ['stage2', 'stage3']) {
       const budget = (ram, cpu, jobs, env = {}) =>
         compilerStageBudget(stage, sdkPlatform(platform), jobs, env, ram * GiB, cpu);
-      for (const [ram, cpu, jobs] of [[11,4,1], [12,4,2], [13,2,2], [16,2,2], [16,1,1], [24,8,3]]) {
+      for (const [ram, cpu, jobs] of [[11,4,1], [12,4,2], [13,2,2], [16,2,2], [16,1,1], [24,8,4]]) {
         const result = budget(ram, cpu);
         assert.equal(result.jobs, String(jobs));
         if (jobs > 1) assert.ok(parseInt(result.cjHeapSize) * jobs <= ram * 768);
@@ -3166,7 +3166,13 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
       assert.deepEqual(budget(14, 4), platform === 'darwin-arm64'
         ? { jobs: '2', cjHeapSize: '5120MB' }
         : { jobs: '2', cjHeapSize: '5376MB' });
-      assert.deepEqual(budget(16, 4), { jobs: '2', cjHeapSize: '6144MB' });
+      assert.deepEqual(budget(16, 4), platform === 'linux-x64'
+        ? { jobs: '3', cjHeapSize: '4096MB' }
+        : { jobs: '2', cjHeapSize: '6144MB' });
+      if (platform === 'linux-x64') {
+        // GitHub 16 GiB Linux runners report ~15.6 GiB totalmem and mount 12 GiB swap.
+        assert.deepEqual(budget(15.6, 4), { jobs: '3', cjHeapSize: '3993MB' });
+      }
       assert.deepEqual(budget(16, 4, '4'), { jobs: '4', cjHeapSize: '3072MB' });
       assert.deepEqual(budget(16, 4, '20000'), { jobs: '20000', cjHeapSize: '4MB' });
       assert.deepEqual(budget(14, 4, undefined, { cjHeapSize: '8GB' }), { jobs: '1', cjHeapSize: '8GB' });

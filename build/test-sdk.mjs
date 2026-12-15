@@ -5,6 +5,7 @@ import sync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ensureDir, main, parseCliArgs, repo, rmrf, run, runCapture } from './common.mjs';
+import { CI_TEST_SHARDS } from './ci/config.mjs';
 import { jobs } from './lib/budget.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
@@ -123,6 +124,33 @@ async function testCjpm(cjpm, work, platform, opts) {
     runCapture(work + '/target/release/bin/main' + platform.exe, [], opts).trim(),
     'Hello, Cangjie',
   );
+}
+
+export function packageTestCommands(shard, reportRoot, targetDir, { incremental = false, jobCount = jobs } = {}) {
+  const name = String(shard ?? 'all').trim() || 'all';
+  const common = [
+    ...(incremental ? ['--incremental'] : []),
+    '-j',
+    String(jobCount),
+    '--no-color',
+    '--report-format=xml',
+    '--target-dir',
+    targetDir,
+  ];
+  if (name === 'all') {
+    return [
+      ['test', '--report-path=' + reportRoot, ...common],
+      ['test', '-m', 'packages/compiler_unittest', '--report-path=' + reportRoot + '/compiler_unittest', ...common],
+    ];
+  }
+  const spec = CI_TEST_SHARDS.find((entry) => entry.shard === name);
+  if (!spec) {
+    throw Error(`unknown --shard '${name}' (expected all, ${CI_TEST_SHARDS.map((s) => s.shard).join(', ')})`);
+  }
+  if (spec.member) {
+    return [['test', '-m', spec.member, '--report-path=' + reportRoot + '/' + spec.shard, ...common]];
+  }
+  return [['test', '--module', spec.modules.join(' '), '--report-path=' + reportRoot + '/' + spec.shard, ...common]];
 }
 
 export function packageCompileOptions(manifest, source = 'cjpm.toml') {
@@ -293,8 +321,8 @@ async function test(options, work) {
   const cjpm = path.join(sdk, 'tools/bin/cjpm' + platform.exe);
   const python = await resolveHostPython(sdk);
   const opts = { cwd: work, env };
-  if (options.profile && (options.profile !== 'ci' || options.mode !== 'smoke' || platform.key !== 'linux-x64'))
-    throw Error('--profile ci requires linux-x64 smoke tests');
+  if (options.profile && (options.profile !== 'ci' || options.mode !== 'smoke' || platform.os !== 'linux'))
+    throw Error('--profile ci requires Linux smoke tests');
   if (options.mode === 'smoke') {
     if (options.profile === 'ci') await testCjpm(cjpm, work, platform, opts);
     for (const [file, source] of Object.entries(smokeSources)) {
@@ -474,25 +502,14 @@ async function test(options, work) {
       { cwd: tree, env },
     );
     // CJPM excludes members outside build-members from the workspace test run.
-    function runTests(reportDir, ...args) {
-      run(
-        cjpm,
-        [
-          'test',
-          ...args,
-          '-j',
-          jobs,
-          '--no-color',
-          '--report-format=xml',
-          '--report-path=' + reportDir,
-          '--target-dir',
-          work + '/target',
-        ],
-        { cwd: tree, env },
-      );
+    const targetDir = options['target-dir'] ? path.resolve(options['target-dir']) : work + '/target';
+    const incremental = Boolean(options.incremental);
+    for (const argv of packageTestCommands(options.shard, work + '/reports', targetDir, {
+      incremental,
+      jobCount: options.jobs || jobs,
+    })) {
+      run(cjpm, argv, { cwd: tree, env });
     }
-    runTests(work + '/reports');
-    runTests(work + '/reports/compiler_unittest', '-m', 'packages/compiler_unittest');
   } else throw Error('unknown test mode ' + options.mode);
 }
 

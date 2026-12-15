@@ -20,7 +20,7 @@ import { cleanSdkEnvironment } from '../lib/environment.mjs';
 import { sdkPlatform } from '../lib/platforms.mjs';
 
 const REF_KEYS = ['llvm', 'runtime'];
-export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar']);
+export const SDK_ARCHIVES = Object.freeze(['stage2.tar', 'host-sdk-core.tar', 'host-sdk.tar', 'ci-sdk.tar.gz']);
 export const VERIFY_POLICIES = Object.freeze(['required', 'if-present', 'none']);
 /**
  * mode=fast bootstraps from a prior Release's host-sdk.tar (resume seed). Its `.host/*.ref`
@@ -28,6 +28,11 @@ export const VERIFY_POLICIES = Object.freeze(['required', 'if-present', 'none'])
  * build/pins.json nor matched against the native base; `unpack-base --verify` stays the authority.
  */
 export const FAST_SEED_ARCHIVE = 'host-sdk.tar';
+/**
+ * Packaged CI SDK from a pins-and-commit-matched Prepare run (contains top-level `cangjie/`).
+ * Its native base refs are already verified via `unpack-base --verify` in the consuming job.
+ */
+export const CI_SDK_ARCHIVE = 'ci-sdk.tar.gz';
 
 const lstat = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
 
@@ -111,12 +116,14 @@ export function unpackSdk({
   if (typeof fastSeed !== 'boolean') throw Error(`invalid fastSeed '${fastSeed}' (expected a boolean)`);
   const archive = archives.find((name) => isFile(name));
   if (!archive) throw Error(`none of the SDK archives are present: ${archives.join(', ')}`);
-  extractArchive(archive, dir);
+  const isCiSdk = path.basename(archive) === CI_SDK_ARCHIVE;
+  extractArchive(archive, dir, isCiSdk ? ['--strip-components=1'] : []);
   if (!keepArchive) fs.rmSync(archive, { force: true });
   const refDir = sdkRefDir(dir);
   // Only a fast-mode seed host-sdk.tar skips ref checks; stage2/host-sdk-core stay strict.
   const seeded = fastSeed && path.basename(archive) === FAST_SEED_ARCHIVE;
   if (seeded) return { archive, refDir: '', refs: '', seeded };
+  if (isCiSdk && !refDir) return { archive, refDir: '', refs: '', seeded: false };
   if (!refDir && verify === 'required') throw Error(`${archive} carries no llvm.ref/runtime.ref (checked ${dir} and ${dir}/.host)`);
   if (refDir && verify !== 'none') verifyNativeBaseRefs({ baseDir: refDir, ...(pins ? { pins } : {}) });
   const refs = refDir ? readRefs(refDir) : '';

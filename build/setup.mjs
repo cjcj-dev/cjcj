@@ -45,36 +45,61 @@ function rosetta(platform) {
     probe();
   }
 }
-async function deps(platform, mode) {
-  if (!['full', 'prepare'].includes(mode)) throw Error('expected prepare or full');
-  if (platform.os === 'linux') {
-    const old = /^VERSION_ID="?22\.04"?$/m.test(fs.readFileSync('/etc/os-release', 'utf8'));
-    const packages =
-      'clang llvm lld cmake ninja-build make gdb coreutils swig libedit-dev libffi-dev patchelf binutils'.split(
+const LINUX_APT_RETRIES = [
+  '-o',
+  'Acquire::Retries=3',
+  '-o',
+  'Acquire::http::Timeout=30',
+  '-o',
+  'Acquire::https::Timeout=30',
+];
+
+export function linuxDepsForMode(mode, isUbuntu22) {
+  const tinfo = isUbuntu22 ? ['libtinfo5'] : ['libtinfo6'];
+  const ncurses = isUbuntu22 ? ['libncurses5-dev'] : ['libncurses-dev'];
+  if (mode === 'ci') {
+    return [
+      'clang',
+      'lld',
+      'binutils',
+      'coreutils',
+      'patchelf',
+      'mingw-w64-x86-64-dev',
+      ...tinfo,
+    ];
+  }
+  if (mode === 'cross') {
+    return [
+      'cmake',
+      'ninja-build',
+      'make',
+      'clang',
+      'lld',
+      'patchelf',
+      'binutils',
+      'coreutils',
+      ...tinfo,
+    ];
+  }
+  const packages =
+    'clang llvm lld cmake ninja-build make gdb coreutils swig libedit-dev libffi-dev patchelf binutils'.split(
+      ' ',
+    );
+  if (mode === 'full') {
+    packages.push(
+      ...'tar unzip wget curl libcurl4 expat openssl gcc g++ gettext nfs-common libtool sqlite3 zlib1g-dev libssl-dev libcurl4-openssl-dev autoconf build-essential rapidjson-dev texinfo libelf-dev libdwarf-dev openssh-client ssh dos2unix libxext-dev libxtst-dev libxt-dev libcups2-dev clang-15 libxrender-dev zip bzip2 libopenmpi-dev vim lldb libclang-15-dev libgtest-dev rpm patch cpio rpm2cpio strace net-tools python3-dev'.split(
         ' ',
-      );
-    if (mode === 'full')
-      packages.push(
-        ...'tar unzip wget curl libcurl4 expat openssl gcc g++ gettext nfs-common libtool sqlite3 zlib1g-dev libssl-dev libcurl4-openssl-dev autoconf build-essential rapidjson-dev texinfo libelf-dev libdwarf-dev openssh-client ssh dos2unix libxext-dev libxtst-dev libxt-dev libcups2-dev clang-15 libxrender-dev zip bzip2 libopenmpi-dev vim lldb libclang-15-dev libgtest-dev rpm patch cpio rpm2cpio strace net-tools python3-dev'.split(
-          ' ',
-        ),
-      );
+      ),
+    );
     // Linux SDK smoke runs the MinGW constructor regression alongside the POSIX checks.
-    if (mode === 'full') packages.push('mingw-w64-x86-64-dev');
-    run('sudo', ['apt-get', 'update', '-qq']);
-    run('sudo', [
-      'env',
-      'DEBIAN_FRONTEND=noninteractive',
-      'apt-get',
-      'install',
-      '-y',
-      '--no-install-recommends',
-      ...packages,
-      ...(old ? ['libtinfo5', 'libncurses5-dev'] : ['libtinfo6', 'libncurses-dev']),
-    ]);
-  } else if (platform.os === 'darwin') {
-    rosetta(platform);
-    const pkgs = [
+    packages.push('mingw-w64-x86-64-dev');
+  }
+  return [...packages, ...tinfo, ...ncurses];
+}
+
+export function darwinDepsForMode(mode, arch) {
+  if (mode === 'prepare') {
+    return [
       'ninja',
       'llvm@16',
       'openssl@3',
@@ -83,12 +108,38 @@ async function deps(platform, mode) {
       'gnu-tar',
       'swig',
       'coreutils',
-      ...(platform.arch === 'x64' ? ['uv'] : []),
+      ...(arch === 'x64' ? ['uv'] : []),
     ];
-    const deps = runCapture('brew', ['deps', '--formula', '--union', ...pkgs])
+  }
+  // Release, cross-std and CI jobs consume the prepared LLVM/cjbind artifacts and do not
+  // need Homebrew's 1.4 GiB llvm@16 bottle, bison, googletest, swig or uv.
+  return ['ninja', 'openssl@3', 'gnu-tar', 'coreutils'];
+}
+
+async function deps(platform, mode) {
+  if (!['full', 'prepare', 'cross', 'ci'].includes(mode))
+    throw Error('expected prepare, full, cross, or ci');
+  if (platform.os === 'linux') {
+    const old = /^VERSION_ID="?22\.04"?$/m.test(fs.readFileSync('/etc/os-release', 'utf8'));
+    const packages = linuxDepsForMode(mode, old);
+    run('sudo', ['apt-get', 'update', '-qq', ...LINUX_APT_RETRIES]);
+    run('sudo', [
+      'env',
+      'DEBIAN_FRONTEND=noninteractive',
+      'apt-get',
+      'install',
+      '-y',
+      '--no-install-recommends',
+      ...LINUX_APT_RETRIES,
+      ...packages,
+    ]);
+  } else if (platform.os === 'darwin') {
+    rosetta(platform);
+    const pkgs = darwinDepsForMode(mode, platform.arch);
+    const pyDeps = runCapture('brew', ['deps', '--formula', '--union', ...pkgs])
       .split(/\s+/)
       .filter((formula) => /^python@\d+\.\d+$/.test(formula));
-    run('brew', ['install', '--skip-link', ...new Set(['python@3.11', ...deps])]);
+    run('brew', ['install', '--skip-link', ...new Set(['python@3.11', ...pyDeps])]);
     run('brew', ['install', ...pkgs]);
     appendGithubPath(runCapture('brew', ['--prefix', 'python@3.11']).trim() + '/libexec/bin');
     const dir = path.join(
