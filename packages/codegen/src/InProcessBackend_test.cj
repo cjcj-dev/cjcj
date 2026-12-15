@@ -143,7 +143,7 @@ class InProcessBackendTest {
             File.writeTo(input, BACKEND_VECTOR_IR.toArray())
             Tool("opt", ["--cangjie-pipeline", "-passes=default<Oz>", "-function-sections", input, "-o", bc])
             Tool("llc", ["--cangjie-pipeline", "-O2", "-function-sections", "--frame-pointer=non-leaf",
-                "--relocation-model=pic", "-mcpu=x86-64", "-mattr=-avx", "-filetype=obj", bc, "-o", expected])
+                "--relocation-model=pic", "-mcpu=x86-64", "-filetype=obj", bc, "-o", expected])
             CheckSuccess(Compile(InProcessBackendConfig(opts, "x86-64"), actual, ir: BACKEND_VECTOR_IR))
             @Expect(File.readFrom(actual) == File.readFrom(expected))
         })
@@ -416,7 +416,7 @@ class InProcessBackendDestinationTest {
         let cfg = InProcessBackendConfig(opts, "generic")
         @Expect(cfg.passes, "default<Oz>")
         @Expect(cfg.cgOptLevel, 2i32)
-        @Expect(cfg.features, "-avx")
+        @Expect(cfg.features, "")
         @Expect(cfg.cpu, "generic")
         @Expect(cfg.dataSections && !cfg.useDefaultDataSections && cfg.fastMathContract)
         @Expect(cfg.relocMode, 2i32)

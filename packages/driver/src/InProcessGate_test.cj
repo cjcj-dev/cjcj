@@ -514,7 +514,7 @@ class InProcessGateTest {
         @Expect(cfg.passes, "default<Oz>,insert-gcov-profiling,hwasan,instcombine")
         @Expect(cfg.cgOptLevel, 2i32)
         @Expect(cfg.cpu, "x86-64")
-        @Expect(cfg.features, "+tagged-globals,-avx")
+        @Expect(cfg.features, "+tagged-globals")
         @Expect(cfg.functionSections && cfg.dataSections && !cfg.useDefaultDataSections)
         @Expect(cfg.fastMathContract && cfg.verifyOut)
         @Expect(cfg.framePointer, "non-leaf")
@@ -562,7 +562,7 @@ class InProcessGateTest {
             let cfg = BuildInProcessBackendConfig(opts)
             @Expect(opt.toArray(), ["--cangjie-pipeline"])
             @Expect(cfg.cpu, cpu)
-            @Expect(cfg.features, "-avx")
+            @Expect(cfg.features, "")
             @Expect(cfg.framePointer, "non-leaf")
             for (arg in cfg.clArgs) {
                 @Expect(!arg.startsWith("-mcpu=") && !arg.startsWith("-mattr=") &&

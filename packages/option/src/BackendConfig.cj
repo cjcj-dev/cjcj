@@ -67,7 +67,6 @@ public struct BackendOptions {
             if (opts.wasmRelaxedSimd) { attrs.add("+relaxed-simd") }
         }
         if (opts.EnableHwAsan()) { attrs.add("+tagged-globals") }
-        if (!cpu.isEmpty() && opts.target.arch == ArchType.X86_64) { attrs.add("-avx") }
         features = String.join(attrs.toArray(), delimiter: ",")
         functionSections = opts.enableFuncSections
         dataSections = opts.enableDataSections
