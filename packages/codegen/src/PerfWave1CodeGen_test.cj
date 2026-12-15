@@ -1645,7 +1645,8 @@ public class PerfWave1CodeGenTest {
             let text = module.GetLLVMModule().getOrThrow().PrintToString()
             let checked = ExtractFunctionIR(text, "checked_array")
             let pointerSpelling = if (unsafe { LLVMPointerTypeIsOpaque(refTy) } != 0) { "ptr" } else { "i8*" }
-            @Expect(CountOccurrences(ExtractFunctionIR(text, "checked_address"), "getelementptr ${pointerSpelling}, "), 1)
+            @Expect(CountOccurrences(ExtractFunctionIR(text, "checked_address"),
+                "getelementptr inbounds ${pointerSpelling}, "), 1)
             @Expect(CountOccurrences(checked, "icmp "), 1)
             @Expect(checked.contains("icmp uge i64"))
             @Expect(checked.contains("!range"))

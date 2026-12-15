@@ -693,7 +693,7 @@ extend IRBuilder2 {
         return CGValue(ret, cgMod.GetArenaCGType(refTy))
     }
 
-    public func GetPayloadFromObject(objectValue: LLVMValueRef): LLVMValueRef {
+    public func GetPayloadFromObject(objectValue: LLVMValueRef, inBounds!: Bool = false): LLVMValueRef {
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }
         let objectSlotType = unsafe { LLVMPointerType(i8PtrType, 1u32) }
@@ -704,7 +704,7 @@ extend IRBuilder2 {
         let headerSlots = RuntimeLayout.ObjectHeaderSize / GetPtrSize()
         let indices = ArrayList<LLVMValueRef>()
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), headerSlots, 0) })
-        let payload = CreateRawGEP(i8PtrType, objectSlot, indices, name: AddressTemporaryName("", "obj.payload"))
+        let payload = CreateIndexedGEP(i8PtrType, objectSlot, indices, AddressTemporaryName("", "obj.payload"), inBounds)
         TrackBasePtr(payload, objectValue)
         return payload
     }

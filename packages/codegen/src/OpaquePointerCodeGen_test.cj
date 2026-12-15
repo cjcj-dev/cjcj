@@ -103,6 +103,30 @@ class OpaquePointerCodeGenTest {
     }
 
     @TestCase
+    func uncheckedRawArrayElementKeepsPayloadOffsetInBounds(): Unit {
+        let b = CGFixture("raw_array_gep_bounds")
+        let module = Module(b.pkg, debug: true)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let signature = ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                ArrayList<LLVMTypeRef>([ArenaCGType.GetRefType(ctx), word]))
+            let fn = module.GetOrInsertFunction("array_element", signature)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let array = unsafe { LLVMGetParam(fn, 0u32) }
+            let index = unsafe { LLVMGetParam(fn, 1u32) }
+            let _ = ir.GetArrayElementAddr(b.GetRawArrayTy(b.GetInt64Ty()), array, index, false)
+            ir.CreateRetVoid()
+            let body = VerifiedIR(module)
+            @Expect(body.contains("%obj.payload = getelementptr inbounds ptr,"))
+            @Expect(body.contains("%arr.idx.get.gep = getelementptr inbounds %ArrayLayout.Int64, ptr addrspace(1) %obj.payload"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func objectTypeInfoLoadIsInvariant(): Unit {
         let b = CGFixture("object_type_info")
         let module = Module(b.pkg)

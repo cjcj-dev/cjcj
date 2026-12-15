@@ -281,7 +281,8 @@ extend IRBuilder2 {
 
     public func GetArrayElementAddr(rawArrayTy: ArenaTypeRef, array: LLVMValueRef, index: LLVMValueRef,
         isChecked: Bool): LLVMValueRef {
-        let payload = GetPayloadFromObject(array)
+        // A RawArray has storage for its object header and length even when empty.
+        let payload = GetPayloadFromObject(array, inBounds: true)
         if (isChecked) {
             EmitIndexCheck(LoadArrayLength(payload), index, true)
         }
