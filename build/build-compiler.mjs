@@ -43,7 +43,7 @@ import {
   stripRpathPairs,
   workspaceLinkOptions,
 } from './compiler/link-options.mjs';
-import { buildSupport } from './compiler/support.mjs';
+import { buildSupport, isValidCachedLlvmShim, shimTool } from './compiler/support.mjs';
 
 const VERSION_LINE = /^public let CANGJIE_VERSION: String = "([^"\n]*)"$/gm;
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -564,7 +564,7 @@ export function withCjpmLauncher(cjpm, env, target, build) {
   }
 }
 
-async function buildStage0Objects(source, native, platform, env, legacyHost) {
+async function buildStage0Objects(source, native, platform, env, legacyHost, cachedShim) {
   const win = platform.os === 'win32';
   const compileEnv = shimCompileEnvironment(process.env, platform.os);
   if (win) compileEnv.MINGW_PATH = env.MINGW_PATH;
@@ -572,6 +572,18 @@ async function buildStage0Objects(source, native, platform, env, legacyHost) {
   const flags = [...archArgs, '-O2', ...(win ? [] : ['-fPIC'])];
   const options = { cwd: source, env: compileEnv };
   const cxx = env.CXX || shimCxx(compileEnv, platform.os);
+  const nm = shimTool('nm', compileEnv, cxx, win);
+  const shimDest = path.join(source, 'runtime_shim/cjselfhost_llvmshim.o');
+  if (cachedShim && sync.existsSync(cachedShim) && isValidCachedLlvmShim(nm, cachedShim, compileEnv)) {
+    copyTree(cachedShim, shimDest);
+  } else {
+    const shimArgs = [
+      ...flags, '-std=c++17', '-DNDEBUG', '-fno-rtti', '-fno-exceptions',
+      '-I' + env.CJCJ_LLVM_INCLUDE_DIR,
+      '-c', 'runtime_shim/cjselfhost_llvmshim.cpp', '-o', 'runtime_shim/cjselfhost_llvmshim.o',
+    ];
+    run(...compilerInvocation(cxx, shimArgs, env.CMAKE_CXX_COMPILER_LAUNCHER), options);
+  }
   const backend = [
     ...flags, '-std=c++17', '-fno-rtti', '-fno-exceptions', '-I' + env.CJCJ_LLVM_INCLUDE_DIR,
     '-c', 'runtime_shim/cjc_llvm_backend.cpp', '-o', 'runtime_shim/cjc_llvm_backend.o',
@@ -790,8 +802,7 @@ async function assembleStage(options, crossSdk) {
         // stage3 and installed compilers stay at -O2.
         await fs.writeFile(manifest, withSeedOptimization(rootText));
       }
-      copyTree(path.join(native, shim), source + '/runtime_shim/cjselfhost_llvmshim.o');
-      await buildStage0Objects(source, native, platform, env, legacyHost);
+      await buildStage0Objects(source, native, platform, env, legacyHost, path.join(native, shim));
     } else {
       // Stamp the checkout before the build edits tracked version metadata.
       run(process.execPath, [source + '/runtime_shim/build_shim.mjs'], { cwd: source, env });

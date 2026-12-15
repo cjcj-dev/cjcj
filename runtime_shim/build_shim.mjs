@@ -7,7 +7,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 import { shimCompileEnvironment, shimCxx } from '../build/lib/environment.mjs';
-import {buildSupport, shimTool} from '../build/compiler/support.mjs';
+import {buildSupport, isValidCachedLlvmShim, shimTool} from '../build/compiler/support.mjs';
 
 const compileEnv = shimCompileEnvironment(process.env);
 const targetWin = (process.env.CJCJ_TARGET_OS || process.platform) === 'win32';
@@ -103,15 +103,9 @@ if (useInstalled) {
   }
   // Validate cached shim object: reject stale SDK objects carrying support
   // symbols or missing current CJC* W03/W04 exports so build_shim rebuilds fresh.
-  const names = spawnSync(nm, [sourceBuiltObject], {env: compileEnv, encoding: 'utf8'});
-  if (names.error) throw names.error;
-  if (names.status !== 0) throw Error(`${nm} failed for ${sourceBuiltObject}: ${names.stderr}`);
-  const hasDuplicateSupport =
-    hasSupport && /CJSelfhost(StrtoldToFloat32|CheckMacroRuntimeBinding)/.test(names.stdout);
-  const hasRequiredCjcSymbols =
-    /\b_?CJCSetStoreCJStrength\b/.test(names.stdout) &&
-    /\b_?CJCLLVMHasStoreCJStrength\b/.test(names.stdout);
-  useInstalled = !hasDuplicateSupport && hasRequiredCjcSymbols;
+  useInstalled = isValidCachedLlvmShim(nm, sourceBuiltObject, compileEnv, {
+    checkSupportConflict: hasSupport,
+  });
 }
 if (useInstalled) {
   if (path.resolve(sourceBuiltObject) !== path.resolve(shimObject)) {

@@ -301,7 +301,7 @@ function compilerFixture(t){
   for(const file of ['.gitignore','cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml','build/common.mjs',
     ...['lib','compiler'].flatMap(dir=>fs.readdirSync(path.join(repo,'build',dir)).map(name=>`build/${dir}/${name}`)),
     'packages/basic/src/Version.cj','schema/StdxChirFormat.fbs','packages/chir/src/Enums.cj',
-    'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjc_llvm_backend.cpp','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
+    'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjselfhost_llvmshim.cpp','runtime_shim/cjc_llvm_backend.cpp','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
     put(src+'/'+file,fs.readFileSync(path.join(repo,file)));
   const env={...process.env,CC:dir+'/bin/cc',CXX:dir+'/bin/cc',CMAKE_CXX_COMPILER_LAUNCHER:'',CMAKE_C_COMPILER_LAUNCHER:'',
     PATH:dir+'/bin:'+process.env.PATH};
@@ -1805,7 +1805,8 @@ cp.spawnSync=(cmd,args,opts)=>{
     return {status:process.env.STOP_AT_COMPILE==='1'?42:0};
   }
   if(cmd==='git')return {status:0,stdout:args.includes('rev-parse')?'cafef00d':''};
-  if(args.includes('--version') || cmd==='nm')return {status:0,stdout:''};
+  if(args.includes('--version'))return {status:0,stdout:''};
+  if(/(?:^|[\\\\/])(?:llvm-)?nm(?:\\.exe)?$/.test(cmd))return {status:0,stdout:'0000000000000000 T CJCSetStoreCJStrength\\n0000000000000010 T CJCLLVMHasStoreCJStrength\\n'};
   return original(cmd,args,opts);
 };
 syncBuiltinESMExports();`);
@@ -2481,6 +2482,21 @@ test('Windows C++ runtime import verification checks cjc.exe -> libc++.dll and l
   assert.throws(()=>verifyWindowsCxxRuntimeImports(badOrdField,binary),{
     message:`Unexpected Windows ordinal-only imports in ${binary}: msvcrt.dll#42`,
   });
+});
+
+test('stage0 rebuilds cjselfhost_llvmshim.cpp when cached native-base shim lacks required CJC* exports',linux,t=>{
+  const {dir,src,host,native,out,exec}=compilerFixture(t);
+  // Simulate a stale native-base cached shim missing CJCLLVMHasStoreCJStrength.
+  put(dir+'/bin/llvm-nm','#!/bin/sh\nprintf "0000000000000000 T LLVMSelfhostInitTargetComponent\\n"\n',0o755);
+  put(host+'/tools/bin/cjpm',`#!/bin/sh
+set -eu
+grep -Fq -- '-c runtime_shim/cjselfhost_llvmshim.cpp' runtime_shim/cjselfhost_llvmshim.o
+grep -Fq -- '-I${native}/third_party/llvm/include' runtime_shim/cjselfhost_llvmshim.o
+mkdir -p "$3/release/bin"
+echo stage0 > "$3/release/bin/cjc"
+`,0o755);
+  exec(process.execPath,['build/build-compiler.mjs','--stage','stage0','--host-sdk',host,'--native',native,'--out',out]);
+  assert.equal(fs.readFileSync(out+'/bin/cjc-stage0','utf8').trim(),'stage0');
 });
 
 test('build-runtime relies on runtime install for cjthread/aio archives without recursive salvage',()=>{

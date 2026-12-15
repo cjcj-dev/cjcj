@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { compilerInvocation, run } from '../common.mjs';
 
 export const supportArchive = 'runtime_shim/libcjselfhost_support.a';
@@ -20,6 +21,18 @@ export function shimTool(tool, env, compiler, targetWin) {
     }
   }
   return targetWin ? names[0] : env.NM || 'nm';
+}
+
+export function isValidCachedLlvmShim(nm, objectPath, env, { checkSupportConflict = true } = {}) {
+  const names = spawnSync(nm, [objectPath], { env, encoding: 'utf8' });
+  if (names.error) throw names.error;
+  if (names.status !== 0) throw Error(`${nm} failed for ${objectPath}: ${names.stderr}`);
+  const hasDuplicateSupport =
+    checkSupportConflict && /CJSelfhost(StrtoldToFloat32|CheckMacroRuntimeBinding)/.test(names.stdout);
+  const hasRequiredCjcSymbols =
+    /\b_?CJCSetStoreCJStrength\b/.test(names.stdout) &&
+    /\b_?CJCLLVMHasStoreCJStrength\b/.test(names.stdout);
+  return !hasDuplicateSupport && hasRequiredCjcSymbols;
 }
 
 export function buildSupport(
