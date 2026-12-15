@@ -4,6 +4,25 @@ import std.collection.*
 import std.sort.*
 import cjcj::utils.InternalError
 
+private func StripPartitionPrefix(fileName: String): String {
+    if (let Some(pos) <- fileName.indexOf("-")) {
+        if (pos > 0 && pos + 1 < fileName.size) {
+            var allDigits = true
+            for (i in 0..pos) {
+                let b = fileName[i]
+                if (b < b'0' || b > b'9') {
+                    allDigits = false
+                    break
+                }
+            }
+            if (allDigits) {
+                return fileName[pos + 1..]
+            }
+        }
+    }
+    return fileName
+}
+
 private func GetElementFromOrderVector(
     orderVector: ArrayList<OrderedInput>, name: String
 ): Option<OrderedInput> {
@@ -441,7 +460,12 @@ public open class ToolChain {
         let base = if (objFiles.isEmpty()) {
             TempFileInfo(fileName: driverOptions.moduleName)
         } else {
-            TempFileInfo(fileName: objFiles[0].fileName)
+            let name = if (objFiles[0].isFrontendOutput && !objFiles[0].isForeignInput) {
+                StripPartitionPrefix(objFiles[0].fileName)
+            } else {
+                objFiles[0].fileName
+            }
+            TempFileInfo(fileName: name)
         }
         return TempFileManager.Instance().CreateNewFileInfo(base, kind)
     }
@@ -525,7 +549,7 @@ public open class ToolChain {
         return toolPath
     }
 
-    protected func FindUserToolPath(toolName: String): String {
+    protected func FindOptionalUserToolPath(toolName: String): String {
         let paths = ArrayList<String>()
         for (path in driverOptions.toolChainPaths) {
             paths.add(path)
@@ -538,7 +562,11 @@ public open class ToolChain {
         for (path in driverOptions.environment.paths) {
             paths.add(path)
         }
-        let toolPath = FindToolPath(toolName, paths)
+        return FindToolPath(toolName, paths)
+    }
+
+    protected func FindUserToolPath(toolName: String): String {
+        let toolPath = FindOptionalUserToolPath(toolName)
         if (toolPath.isEmpty()) {
             eprintln("error: not found `" + toolName + "` in search paths. You may add search path by `-B` option.")
         }

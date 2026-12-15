@@ -30,19 +30,20 @@ private func PartialLinkHasArg(args: Array<String>, value: String): Bool {
     return false
 }
 
-// Builds the Linux staticlib task graph for the given codegen objects and returns
-// (package roots, archive batch, temporary folder).
+// Builds the Linux OutputMode.OBJ task graph for the given codegen objects (which still uses
+// `ld -r` + `llvm-objcopy`) and returns (package roots, final output batch, temporary folder).
 private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<String>,
     check: (ToolBatch, ToolBatch, String) -> Unit, incremental!: Bool = false): Unit {
     BuildPartialLinkGraph(symbols, moduleNames, [], check, incremental: incremental)
 }
 
 private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<String>, toolDirs: Array<String>,
-    check: (ToolBatch, ToolBatch, String) -> Unit, incremental!: Bool = false): Unit {
+    check: (ToolBatch, ToolBatch, String) -> Unit, incremental!: Bool = false,
+    mode!: OutputMode = OutputMode.OBJ): Unit {
     let root = FSDirectory.createTemp(".").toString()
     let options = DriverOptions()
     options.output = root
-    options.outputMode = OutputMode.STATIC_LIB
+    options.outputMode = mode
     options.moduleName = "partial_link"
     options.enIncrementalCompilation = incremental
     options.aggressiveParallelCompile = MaybeUInt64(4u64)
@@ -69,8 +70,13 @@ private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<St
             chain.arPath = "/usr/bin/ar"
             chain.llvmArPath = "llvm-ar"
             @Assert(chain.ProcessGeneration(modules), true)
-            @Assert(commands.size, 2)
-            check(commands[0], commands[1], tempDir)
+            if (mode == OutputMode.OBJ) {
+                @Assert(commands.size, 2)
+                check(commands[0], commands[1], tempDir)
+            } else {
+                @Assert(commands.size, 1)
+                check(ToolBatch(), commands[0], tempDir)
+            }
         }
     } finally {
         manager.DeleteTempFiles()
@@ -133,7 +139,7 @@ class PartialLinkOutputTest {
             @Expect(objcopyArgs[1], packageObject)
             @Expect(objcopyArgs[2].startsWith("--localize-symbols="), true)
             @Expect(objcopyArgs[2].endsWith("pkg.__symbols"), true)
-            // The partial link is dropped right after objcopy; CacheCopy and ar consume the package object.
+            // The partial link is dropped right after objcopy; CacheCopy and OBJ copy consume the package object.
             @Assert(objcopy.successors.size, 1)
             let drop = objcopy.successors[0]
             @Expect(drop.name, "RemoveTemporary")
@@ -142,13 +148,67 @@ class PartialLinkOutputTest {
             @Expect(drop.successors[0].name, "CacheCopy")
             @Expect(PartialLinkArgs(drop.successors[0])[0], packageObject)
             @Assert(archive.size, 1)
-            // The compiler's own package objects are archived by the bundled llvm-ar with the same `crD`.
+            @Expect(archive[0].name, "CacheCopy")
+            let objArgs = PartialLinkArgs(archive[0])
+            @Expect(objArgs[0], packageObject)
+            @Expect(PartialLinkHasArg(objArgs, partial), false)
+        }, incremental: true)
+    }
+
+    @TestCase
+    func StaticLibSkipsPartialLinkAndArchivesPartitionsDirectlyWithStrippedName(): Unit {
+        BuildPartialLinkGraph(["_CN3pkg5localE"], ["0-pkg", "1-pkg"], [], { roots, archive, tempDir =>
+            @Expect(roots.isEmpty(), true)
+            @Assert(archive.size, 1)
             @Expect(archive[0].name, "llvm-ar")
             let arArgs = PartialLinkArgs(archive[0])
             @Expect(arArgs[0], "crD")
-            @Expect(arArgs[arArgs.size - 1], packageObject)
-            @Expect(PartialLinkHasArg(arArgs, partial), false)
-        }, incremental: true)
+            @Expect(arArgs[1].endsWith("/libpkg.a"), true)
+            @Expect(PartialLinkHasArg(arArgs, FileUtil.JoinPath(tempDir, "0-pkg.o")), true)
+            @Expect(PartialLinkHasArg(arArgs, FileUtil.JoinPath(tempDir, "1-pkg.o")), true)
+        }, mode: OutputMode.STATIC_LIB)
+    }
+
+    @TestCase
+    func MinGWSharedLibSkipsPartialLinkAndExcludesInternalSymbols(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        let options = DriverOptions()
+        options.output = root
+        options.outputMode = OutputMode.SHARED_LIB
+        options.moduleName = "mingw_apc"
+        options.target.arch = ArchType.X86_64
+        options.target.os = OSType.WINDOWS
+        options.target.env = EnvironmentType.GNU
+        options.aggressiveParallelCompile = MaybeUInt64(4u64)
+        options.symbolsNeedLocalized.add("_CN3pkg5localE")
+        options.symbolsNeedLocalized.add(".cj.part.ignored.0")
+        let manager = TempFileManager.Instance()
+        try {
+            @Assert(manager.Init(options, false), true)
+            let tempDir = manager.GetTempFolder()
+            let modules = ArrayList<PartialLinkTempFileInfo>([
+                PartialLinkModule(tempDir, "0-pkg"),
+                PartialLinkModule(tempDir, "1-pkg")
+            ])
+            let commands = ArrayList<ToolBatch>()
+            try (diag = DiagnosticEngine()) {
+                let driver = Driver(["cjc"], diag)
+                driver.cangjieHome = root
+                let chain = MinGW_CJNATIVE(driver, options, commands)
+                chain.ldPath = "/sdk/third_party/llvm/bin/ld.lld"
+                chain.arPath = "/sdk/third_party/llvm/bin/llvm-ar"
+                @Assert(chain.ProcessGeneration(modules), true)
+                @Assert(commands.size, 1)
+                let linkArgs = PartialLinkArgs(commands[0][0])
+                @Expect(PartialLinkHasArg(linkArgs, FileUtil.JoinPath(tempDir, "0-pkg.o")), true)
+                @Expect(PartialLinkHasArg(linkArgs, FileUtil.JoinPath(tempDir, "1-pkg.o")), true)
+                @Expect(PartialLinkHasArg(linkArgs, "--exclude-symbols=_CN3pkg5localE"), true)
+                @Expect(linkArgs[1].endsWith("/libpkg.dll"), true)
+            }
+        } finally {
+            manager.DeleteTempFiles()
+            let _ = removeIfExists(root, recursive: true)
+        }
     }
 
     @TestCase
@@ -164,9 +224,9 @@ class PartialLinkOutputTest {
                 for (i in 0..2) {
                     let output = FileUtil.JoinPath(tempDir, if (i == 0) { "p.o" } else { "p.partial.o" })
                     @Expect(PartialLinkArgs(roots[i].successors[0])[1], output)
-                    @Expect(PartialLinkHasArg(PartialLinkArgs(archive[0]), output), true)
                     @Expect(first != output && second != output, true)
                 }
+                @Expect(PartialLinkArgs(archive[0])[0], FileUtil.JoinPath(tempDir, "p.o"))
             })
     }
 
@@ -179,8 +239,8 @@ class PartialLinkOutputTest {
                 FileUtil.JoinPath(tempDir, "1-pkg.o")])
             @Assert(roots[0].successors.size, 1)
             @Expect(roots[0].successors[0].name, "CacheCopy")
-            let arArgs = PartialLinkArgs(archive[0])
-            @Expect(arArgs[arArgs.size - 1], packageObject)
+            let objArgs = PartialLinkArgs(archive[0])
+            @Expect(objArgs[0], packageObject)
         }, incremental: true)
     }
 
@@ -192,7 +252,7 @@ class PartialLinkOutputTest {
             @Expect(roots[0].successors.isEmpty())
             @Assert(archive.size, 1)
             @Expect(archive[0].successors.isEmpty())
-            @Expect(PartialLinkHasArg(PartialLinkArgs(archive[0]), FileUtil.JoinPath(tempDir, "pkg.o")))
+            @Expect(PartialLinkArgs(archive[0])[0], FileUtil.JoinPath(tempDir, "pkg.o"))
         })
     }
 
@@ -213,9 +273,7 @@ class PartialLinkOutputTest {
             @Expect(FileUtil.GetDirPath(PartialLinkArgs(ld)[1]) != tempDir, true)
             @Expect(PartialLinkArgs(ld.successors[0])[1], FileUtil.JoinPath(tempDir, "other.o"))
             @Expect(ld.successors[0].successors[0].name, "RemoveTemporary")
-            let arArgs = PartialLinkArgs(archive[0])
-            @Expect(PartialLinkHasArg(arArgs, packageObject), true)
-            @Expect(PartialLinkHasArg(arArgs, FileUtil.JoinPath(tempDir, "other.o")), true)
+            @Expect(PartialLinkArgs(archive[0])[0], packageObject)
         })
     }
 
@@ -317,7 +375,7 @@ class PartialLinkOutputTest {
         BuildPartialLinkGraph(["_CN3pkg5localE"], ["0-pkg", "1-pkg"], ["/opt/user-tools"], { _, archive, _ =>
             @Assert(archive.size, 1)
             @Expect(archive[0].name, "/usr/bin/ar")
-        })
+        }, mode: OutputMode.STATIC_LIB)
     }
 }
 

@@ -309,6 +309,8 @@ foreign {
     @FastNative
     func LLVMSetVisibility(global: LLVMValueRef, visibility: Int32): Unit
     @FastNative
+    func LLVMSetDLLStorageClass(global: LLVMValueRef, storageClass: Int32): Unit
+    @FastNative
     func LLVMGetThreadLocalMode(global: LLVMValueRef): Int32
     @FastNative
     func LLVMSetThreadLocalMode(global: LLVMValueRef, mode: Int32): Unit

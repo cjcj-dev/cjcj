@@ -183,7 +183,7 @@ public class EnumCtorTIOrTTGenerator {
             LLVMSetGlobalConstant(typeInfoOfGenericArgs, 1)
             LLVMSetUnnamedAddress(typeInfoOfGenericArgs, LLVMUnnamedAddrValue(LLVMUnnamedAddr.GlobalUnnamedAddr))
         }
-        AddLinkageTypeMetadata(typeInfoOfGenericArgs, LLVMLinkage.Private, cgCtx.IsCGParallelEnabled())
+        AddLinkageTypeMetadata(typeInfoOfGenericArgs, LLVMLinkage.Private, false)
         return unsafe { LLVMConstBitCast(typeInfoOfGenericArgs, i8PtrTy) }
     }
 

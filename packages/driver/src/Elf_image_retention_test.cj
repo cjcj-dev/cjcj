@@ -42,7 +42,8 @@ private func CheckElfImageRetention(mode: OutputMode, multipleModules: Bool): Un
                     chain.ldPath = "selected-ld"
                     chain.arPath = "selected-ar"
                     @Assert(chain.ProcessGeneration(modules), true)
-                    @Assert(commands.size, if (multipleModules) { 2 } else { 1 })
+                    let expectsPartialLink = multipleModules && mode == OutputMode.OBJ
+                    @Assert(commands.size, if (expectsPartialLink) { 2 } else { 1 })
                     for (batchIndex in 0..commands.size) {
                         @Assert(commands[batchIndex].size, 1)
                         let args = commands[batchIndex][0].GetArgs()
@@ -90,6 +91,7 @@ class ElfImageRetentionTest {
 
     @TestCase
     func PartialLinkDoesNotAcquireTheFinalImageFlag(): Unit {
+        CheckElfImageRetention(OutputMode.OBJ, true)
         CheckElfImageRetention(OutputMode.SHARED_LIB, true)
     }
 

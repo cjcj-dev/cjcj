@@ -7,9 +7,9 @@ import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, Local
 import cjcj::codegen.{CGUObjectCacheSession, ClearPackageModules, ComputeCGUContentHash,
     GenPackageModules as CodegenGenPackageModules, InitInProcessLLVMBackend as InitLLVM, LLVMModuleHandle,
     ReadBitcodeSourceFileName, SavePackageModule, ShouldUseCGUObjectCache}
-import cjcj::frontend.{CodeGenBackend, CompilerInstance, GenWithLocalLoweringDiagnostics}
+import cjcj::frontend.{CodeGenBackend, CompilerInstance, GenWithLocalLoweringDiagnostics, GlobalOptions}
 import cjcj::incremental_compilation.{CGUPendingEntry, CachedMangleMap}
-import cjcj::option.{TempFileInfo, TempFileKind}
+import cjcj::option.{OutputMode, TempFileInfo, TempFileKind}
 import cjcj::utils.{CJC_ASSERT, ProfileRecorder, ReleasePhaseFreeHeap, TaskQueue, TaskResult}
 
 class LLVMCodeGenBackend <: CodeGenBackend {
@@ -108,8 +108,13 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
                     paths.add(path)
                     fileInfos.add(options.frontendOutputFiles[options.frontendOutputFiles.size - 1])
                 }
-                return StreamGeneratedBitcode(llvmModules, paths, fileInfos, ready,
+                let saved = StreamGeneratedBitcode(llvmModules, paths, fileInfos, ready,
                     maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
+                if (saved && options.enIncrementalCompilation) {
+                    RecordIncrementalBitcodeFiles(instance, options, fullPackageName,
+                        compilingMultiplePackages, llvmModules.size)
+                }
+                return saved
             }
             options.UpdateCachedDirName(fullPackageName)
             if (ShouldUseCGUObjectCache(options) && !llvmModules.isEmpty()) {
@@ -168,13 +173,8 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
             }
 
             if (options.enIncrementalCompilation) {
-                let fileName = options.FrontendOutputStem(fullPackageName)
-                if (compilingMultiplePackages) {
-                    instance.cachedInfo.bitcodeFilesName.add(fileName)
-                } else {
-                    instance.cachedInfo.bitcodeFilesName.clear()
-                    instance.cachedInfo.bitcodeFilesName.add(fileName)
-                }
+                RecordIncrementalBitcodeFiles(instance, options, fullPackageName,
+                    compilingMultiplePackages, llvmModules.size)
             }
             return true
         } finally {
@@ -189,6 +189,21 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
             ReleasePhaseFreeHeap(phase: "post-emit-bc")
         } catch (e: Exception) {
             if (!failed) { throw e }
+        }
+    }
+}
+
+private func RecordIncrementalBitcodeFiles(instance: CompilerInstance, options: GlobalOptions,
+    fullPackageName: String, compilingMultiplePackages: Bool, moduleCount: Int64): Unit {
+    let fileName = options.FrontendOutputStem(fullPackageName)
+    if (!compilingMultiplePackages) {
+        instance.cachedInfo.bitcodeFilesName.clear()
+    }
+    if (options.outputMode == OutputMode.OBJ || moduleCount <= 1) {
+        instance.cachedInfo.bitcodeFilesName.add(fileName)
+    } else {
+        for (index in 0..moduleCount) {
+            instance.cachedInfo.bitcodeFilesName.add("${index}-${fileName}")
         }
     }
 }

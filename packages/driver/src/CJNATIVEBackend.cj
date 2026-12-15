@@ -230,14 +230,17 @@ public class CJNATIVEBackend <: Backend {
                 nonForeignObjCount++
             }
         }
-        let hasParallelModules = (driverOptions.aggressiveParallelCompile.hasValue &&
-            driverOptions.aggressiveParallelCompile.value > 1u64) ||
-            (driverOptions.adaptiveOptimizedAPC && nonForeignObjCount > 1)
+        // Only `--output-type=obj` merges partitions into one cached pkg.o; multi-object
+        // builds (`staticlib`, `exe`, `dylib`) cache each partition object directly.
+        let mergesPartitions = driverOptions.outputMode == OutputMode.OBJ &&
+            ((driverOptions.aggressiveParallelCompile.hasValue &&
+                driverOptions.aggressiveParallelCompile.value > 1u64) ||
+                (driverOptions.adaptiveOptimizedAPC && nonForeignObjCount > 1))
         let batch = ArrayList<Tool>()
         for (objFile in objFiles) {
             let srcFile = objFile.filePath
             let destFile = driverOptions.GetHashedObjFileName(FileUtil.GetFileNameWithoutExtension(srcFile)) + ".o"
-            if (hasParallelModules) {
+            if (mergesPartitions) {
                 let isParallelCompileObjFile = { =>
                     let fileName = FileUtil.GetFileNameWithoutExtension(srcFile)
                     let extension = FileUtil.GetFileExtension(srcFile)

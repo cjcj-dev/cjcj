@@ -48,10 +48,10 @@ public class Wasm_CJNATIVE <: Gnu {
         return true
     }
 
-    // ProcessGeneration is inherited from Gnu: parallel codegen partitions of one package are merged
-    // with `wasm-ld -r` and the package-private copies of imported symbols are localized with the
-    // bundled llvm-objcopy (wasm --localize-symbols), as for ELF. Without it a user package and a
-    // statically linked std package both define the same global-init functions.
+    // ProcessGeneration is inherited from Gnu: staticlib, exe, and dylib pass partition objects
+    // directly without `wasm-ld -r` (codegen pins package-init flags to mainModule, hides
+    // cross-partition symbols, deduplicates generics via WeakODR, and links partitions with an
+    // archive anchor cycle). Only `--output-type=obj` still uses `wasm-ld -r` + llvm-objcopy.
 
     protected override func GenerateArchiveTool(objFiles: ArrayList<TempFileInfo>): Bool {
         if (!super.GenerateArchiveTool(objFiles)) { return false }

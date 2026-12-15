@@ -377,10 +377,86 @@ class OptionTest {
                 } else {
                     requested
                 }
-                let expected = if (target == "x86_64-unknown-linux-gnu") { clamped } else { 1u64 }
+                let expected = clamped
                 println("NORMALIZED target=${target} apc=${apc} present=${opts.aggressiveParallelCompile.hasValue} value=${opts.aggressiveParallelCompile.value} expected=${expected}")
                 @Expect(opts.aggressiveParallelCompile.hasValue, true)
                 @Expect(opts.aggressiveParallelCompile.value, expected)
+            }
+        }
+    }
+
+    @TestCase
+    func ApcUniversalPlatformAndObjModeNormalization(): Unit {
+        let hardware = GetHardwareConcurrency()
+        let makeHostOpts = { hostOS: OSType =>
+            let opts = GlobalOptions()
+            opts.host.os = hostOS
+            if (hostOS == OSType.DARWIN) {
+                opts.host.arch = ArchType.AARCH64
+                opts.host.vendor = Vendor.APPLE
+                opts.host.env = EnvironmentType.NOT_AVAILABLE
+            } else {
+                opts.host.arch = ArchType.X86_64
+                opts.host.vendor = Vendor.UNKNOWN
+                opts.host.env = EnvironmentType.GNU
+            }
+            return opts
+        }
+        // Multi-object outputs (exe/staticlib/dylib) support APC across ALL native & cross targets.
+        for (hostOS in [OSType.LINUX, OSType.DARWIN, OSType.WINDOWS]) {
+            for (target in ["x86_64-unknown-linux-gnu", "x86_64-w64-mingw32",
+                "aarch64-apple-darwin", "aarch64-apple-ios"]) {
+                for (level in ["-O0", "-O1", "-O2", "-Os", "-Oz"]) {
+                    let parsed = parseArgs(iosLtoArgs(srcFile,
+                        ["--experimental", "--target", target, level, "-j", "7"]))
+                    @Assert(parsed[0])
+                    let opts = makeHostOpts(hostOS)
+                    @Assert(opts.ParseFromArgs(parsed[1]))
+                    let lowOpt = level == "-O0" || level == "-O1"
+                    @Expect(opts.aggressiveParallelCompile.hasValue, true)
+                    @Expect(opts.aggressiveParallelCompile.value, if (lowOpt) { 4u64 } else { 1u64 })
+                    @Expect(opts.adaptiveOptimizedAPC, !lowOpt)
+                }
+                for (apc in [["--apc"], ["--apc=3"], ["--apc=1"], ["--apc-split-num", "5"]]) {
+                    let extra = ArrayList<String>(["--experimental", "--target", target, "-O2", "-j", "7"])
+                    extra.add(all: apc)
+                    let parsed = parseArgs(iosLtoArgs(srcFile, extra.toArray()))
+                    @Assert(parsed[0])
+                    let opts = makeHostOpts(hostOS)
+                    @Assert(opts.ParseFromArgs(parsed[1]))
+                    let requested = if (apc[0] == "--apc") {
+                        7u64
+                    } else if (apc[0] == "--apc=3") {
+                        3u64
+                    } else if (apc[0] == "--apc=1") {
+                        1u64
+                    } else {
+                        5u64
+                    }
+                    let expected = if (apc[0] != "--apc-split-num" && requested > hardware) {
+                        hardware
+                    } else {
+                        requested
+                    }
+                    @Expect(opts.aggressiveParallelCompile.value, expected)
+                    @Expect(opts.adaptiveOptimizedAPC, false)
+                }
+            }
+        }
+        // Single-object `--output-type=obj` supports APC only where a relocatable `ld -r` exists:
+        // Linux on any host, and Darwin/iOS on a Darwin host; Windows and cross-Darwin clamp to 1.
+        for (hostOS in [OSType.LINUX, OSType.DARWIN]) {
+            for (target in ["x86_64-unknown-linux-gnu", "x86_64-w64-mingw32",
+                "aarch64-apple-darwin", "aarch64-apple-ios"]) {
+                let parsed = parseArgs(iosLtoArgs(srcFile,
+                    ["--experimental", "--target", target, "--output-type=obj", "-O0", "-j", "7"]))
+                @Assert(parsed[0])
+                let opts = makeHostOpts(hostOS)
+                @Assert(opts.ParseFromArgs(parsed[1]))
+                let objApcSupported = target == "x86_64-unknown-linux-gnu" ||
+                    (hostOS == OSType.DARWIN &&
+                        (target == "aarch64-apple-darwin" || target == "aarch64-apple-ios"))
+                @Expect(opts.aggressiveParallelCompile.value, if (objApcSupported) { 4u64 } else { 1u64 })
             }
         }
     }

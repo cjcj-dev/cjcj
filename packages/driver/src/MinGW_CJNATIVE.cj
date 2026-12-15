@@ -1,6 +1,7 @@
 package cjcj::driver
 
 import std.collection.*
+import std.sort.*
 
 public class MinGW_CJNATIVE <: Gnu {
     private var mingwSysroot: String = ""
@@ -131,6 +132,7 @@ public class MinGW_CJNATIVE <: Gnu {
             // the full CRT entry before confirming this image's native attach.
             tool.AppendArg("__CJ_DllMainCRTStartupV1")
             tool.AppendArg("--export-all-symbols")
+            AppendMinGWExcludedInternalSymbols(tool)
         }
         if (driverOptions.outputMode == OutputMode.EXECUTABLE ||
             driverOptions.outputMode == OutputMode.SHARED_LIB) {
@@ -189,6 +191,31 @@ public class MinGW_CJNATIVE <: Gnu {
         tool.AppendArg("-lmoldname")
         tool.AppendArg("-lmingwex")
         tool.AppendArg("-lmsvcrt")
+    }
+
+    private func AppendMinGWExcludedInternalSymbols(tool: Tool): Unit {
+        let seen = HashSet<String>()
+        let excluded = ArrayList<String>()
+        let addSymbol = { sym: String =>
+            if (!sym.isEmpty() && !sym.startsWith(".") && seen.add(sym)) {
+                excluded.add(sym)
+            }
+        }
+        for (sym in driverOptions.symbolsNeedLocalized) { addSymbol(sym) }
+        for ((_, syms) in driverOptions.symbolsNeedLocalizedPerPkg) {
+            for (sym in syms) { addSymbol(sym) }
+        }
+        if (excluded.isEmpty()) { return }
+        sort(excluded)
+        let chunkSize = 64
+        var idx = 0
+        while (idx < excluded.size) {
+            let base = idx
+            let end = if (base + chunkSize < excluded.size) { base + chunkSize } else { excluded.size }
+            let slice = Array<String>(end - base, { i => excluded[base + i] })
+            tool.AppendArg("--exclude-symbols=" + String.join(slice, delimiter: ","))
+            idx = end
+        }
     }
 
     // C++: Driver/Toolchains/CJNATIVE/MinGW_CJNATIVE.cpp:214-222.

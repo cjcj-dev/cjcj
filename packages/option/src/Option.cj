@@ -1613,12 +1613,16 @@ public open class GlobalOptions <: Option {
     private func RefactAggressiveParallelCompileOption(jobCount: UInt64): Unit {
         adaptiveOptimizedAPC = false
         limitDefaultAPCForSmallPackages = false
-        if (target.os == OSType.WINDOWS || target.os == OSType.DARWIN || target.os == OSType.IOS) {
-            if (aggressiveParallelCompile.hasValue || aggressiveParallelCompileWithoutArg) {
-                Warningln("'--apc' is not supported when targeting " + target.OSToString() + ".")
+        let isAppleTarget = target.os == OSType.DARWIN || target.os == OSType.IOS
+        let needsUnsupportedObjPartialLink = outputMode == OutputMode.OBJ &&
+            (target.os == OSType.WINDOWS || (isAppleTarget && host.os != OSType.DARWIN))
+        if (needsUnsupportedObjPartialLink) {
+            if ((aggressiveParallelCompile.ToOption() ?? 0u64) > 1u64 || aggressiveParallelCompileWithoutArg) {
+                Warningln("'--apc' is not supported for '--output-type=obj' when targeting " + target.OSToString() + ".")
             }
-            if (aggressiveParallelCompileSplitNum.hasValue) {
-                Warningln("'--apc-split-num' is not supported when targeting " + target.OSToString() + ".")
+            if ((aggressiveParallelCompileSplitNum.ToOption() ?? 0u64) > 1u64) {
+                Warningln("'--apc-split-num' is not supported for '--output-type=obj' when targeting " +
+                    target.OSToString() + ".")
             }
             aggressiveParallelCompile = MaybeUInt64(1u64)
             return

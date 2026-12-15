@@ -93,7 +93,11 @@ public open class Gnu <: ToolChain {
                 codegenOutputBCNum++
             }
         }
-        if (codegenOutputBCNum > 1) {
+        // Only `--output-type=obj` needs a relocatable merge into one `.o`. Archives,
+        // executables, and shared libraries consume partition objects directly (hidden
+        // cross-partition symbols, WeakODR+COMDAT for cross-package generics, and
+        // partition anchor cycles preserve archive extraction equivalence without `ld -r`).
+        if (codegenOutputBCNum > 1 && driverOptions.outputMode == OutputMode.OBJ) {
             return PerformPartialLinkAndContinue(input)
         }
         return FinishGeneration(input)

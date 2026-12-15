@@ -209,6 +209,49 @@ class InProcessGateTest {
     }
 
     @TestCase
+    func darwinMultiModuleApcRoutesThroughInProcessAndCrossFallback(): Unit {
+        let key = "CJCJ_INPROCESS_BACKEND"
+        let previous = getVariable(key)
+        try {
+            removeVariable(key)
+            let darwinNative = DriverOptions()
+            darwinNative.host.arch = ArchType.AARCH64
+            darwinNative.host.vendor = Vendor.APPLE
+            darwinNative.host.os = OSType.DARWIN
+            darwinNative.host.env = EnvironmentType.NOT_AVAILABLE
+            darwinNative.target.arch = ArchType.AARCH64
+            darwinNative.target.vendor = Vendor.APPLE
+            darwinNative.target.os = OSType.DARWIN
+            darwinNative.target.env = EnvironmentType.NOT_AVAILABLE
+            darwinNative.compilePackage = true
+            darwinNative.aggressiveParallelCompile = MaybeUInt64(4u64)
+            @Expect(ShouldUseInProcessBackend(darwinNative, 4))
+            @Expect(BuildInProcessBackendConfig(darwinNative).clArgs.contains("--cj-stack-grow=false"))
+            setVariable(key, "0")
+            @Expect(!ShouldUseInProcessBackend(darwinNative, 4))
+            removeVariable(key)
+            darwinNative.enIncrementalCompilation = true
+            @Expect(ShouldUseInProcessBackend(darwinNative, 4))
+
+            let darwinToIos = DriverOptions()
+            darwinToIos.host.arch = ArchType.AARCH64
+            darwinToIos.host.vendor = Vendor.APPLE
+            darwinToIos.host.os = OSType.DARWIN
+            darwinToIos.host.env = EnvironmentType.NOT_AVAILABLE
+            darwinToIos.target.arch = ArchType.AARCH64
+            darwinToIos.target.vendor = Vendor.APPLE
+            darwinToIos.target.os = OSType.IOS
+            darwinToIos.target.env = EnvironmentType.SIMULATOR
+            darwinToIos.compilePackage = true
+            darwinToIos.aggressiveParallelCompile = MaybeUInt64(4u64)
+            // Cross-targeting iOS from Darwin routes through the in-process backend by default.
+            @Expect(ShouldUseInProcessBackend(darwinToIos, 4))
+        } finally {
+            if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
+        }
+    }
+
+    @TestCase
     func emptyBatchDoesNotInitializeOrPublish(): Unit {
         let driver = Driver(Array<String>(), DiagnosticEngine())
         driver.driverOptions.srcFiles.add("main.cj")

@@ -706,9 +706,21 @@ public class CHIRSplitter {
         if (packages.isEmpty()) {
             return
         }
+        var mainIdx: Int64 = 0
+        for (i in 0..packages.size) {
+            if (packages[i].mainModule) {
+                mainIdx = i
+                break
+            }
+        }
         for (globalVar in cgPkgCtx.GetDeclarations().GetGlobalVarsWithInit()) {
             let name = globalVar.GetIdentifierWithoutPrefix()
-            let targetIndex = if (subCHIRPackagesCache.gvsCache.contains(name)) {
+            // Package-init once flags carry unqualified names shared by every package and are
+            // only touched by packageInit / literalInit / reset in mainModule; pin them there
+            // so they remain module-local (`internal`) without cross-partition promotion.
+            let targetIndex = if (name == GV_PKG_INIT_ONCE_FLAG || name == "has_invoked_pkg_init_literal") {
+                mainIdx
+            } else if (subCHIRPackagesCache.gvsCache.contains(name)) {
                 subCHIRPackagesCache.gvsCache[name]
             } else {
                 NextRoundRobinIndex(packages)

@@ -6,7 +6,8 @@ import std.env.getVariable
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops}
+import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops,
+    StableHashString, TripleInfo}
 internal import cjcj::option.FinalizedModuleStream
 import cjcj::mangle.MANGLE_FUNC_PARAM_TYPE_PREFIX
 import cjcj::mangle.MANGLE_VOID_TY_SUFFIX
@@ -140,6 +141,7 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     KeepSomeTypesManually(cgMod)
     cgMod.EraseUselessInstsAndDeclarations()
     subDirNum = DumpIRIfNeeded(cgMod, "FinalizedIR", subDirNum)
+    EmitPartitionArchiveAnchor(cgMod)
     EmitStaticGenericTIsAndLLVMUsed(cgMod)
     if (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3) {
         EmitPrespecializedTypeInfos(cgMod)
@@ -490,14 +492,98 @@ public func GenPackageModules(options: GlobalOptions, enableIncrement: Bool,
 
 // A linkonce_odr owner with no local uses can disappear during per-module optimization.
 // Inspect the final LLVM linkage: some definitions (e.g. type info) have no CHIR linkage metadata.
-private func RetainCrossModuleODROwner(value: LLVMValueRef, pkgCtx: CGPkgContext): Unit {
+private func RetainCrossModuleODROwner(value: LLVMValueRef, pkgCtx: CGPkgContext,
+    moduleHandle: LLVMModuleHandle): Unit {
     if (pkgCtx.IsCGParallelEnabled() &&
         unsafe { LLVMGetLinkage(value) } == LLVMLinkageValue(LLVMLinkage.LinkOnceODR) &&
         unsafe { LLVMIsDeclaration(value) } == 0 &&
         let Some(name) <- LLVMCStringToString(unsafe { LLVMGetValueName(value) }) &&
         pkgCtx.IsCrossModuleReferenced(name)) {
         unsafe { LLVMSetLinkage(value, LLVMLinkageValue(LLVMLinkage.WeakODR)) }
+        if (pkgCtx.GetGlobalOptions().target.os == OSType.WINDOWS) {
+            AttachComdatIfSupported(value, name, moduleHandle, pkgCtx.GetGlobalOptions().target)
+        }
     }
+}
+
+private func AttachComdatIfSupported(value: LLVMValueRef, name: String, moduleHandle: LLVMModuleHandle,
+    target: TripleInfo): Unit {
+    if (target.os != OSType.LINUX && target.os != OSType.WINDOWS) {
+        return
+    }
+    if (name.isEmpty()) { return }
+    try (cname = unsafe { LibC.mallocCString(name) }.asResource()) {
+        unsafe {
+            LLVMSetComdat(value, LLVMGetOrInsertComdat(moduleHandle.raw, cname.value))
+        }
+    }
+}
+
+private func NeedsCrossPackageDeduplication(name: String, pkgCtx: CGPkgContext): Bool {
+    if (name.isEmpty()) { return false }
+    // Overflow operator wrappers (_CO<strategy><op>H<arg>) carry no package qualifier.
+    if (name.startsWith("_CO")) { return true }
+    // Package-init once flags are unqualified; pinned to mainModule, guarded here as defense-in-depth.
+    if (name == GV_PKG_INIT_ONCE_FLAG || name == HAS_INVOKED_PKG_INIT_LITERAL) { return true }
+    let currentPkg = pkgCtx.GetCurrentPkgName()
+    let lookupName = if (name.endsWith(POSTFIX_WITHOUT_TI)) {
+        name[0..name.size - POSTFIX_WITHOUT_TI.size]
+    } else {
+        name
+    }
+    if (let Some(chirVal) <- pkgCtx.FindCHIRGlobalValue(lookupName)) {
+        if (chirVal.TestAttr(Attribute.GENERIC_INSTANTIATED) || chirVal.GetPackageName() != currentPkg) {
+            return true
+        }
+        return false
+    }
+    if (name.endsWith(".ti") || name.endsWith(".tt")) {
+        return !name.startsWith(currentPkg + ":")
+    }
+    return false
+}
+
+// Keep all partitions of a split package linked as one archive extraction unit so static
+// libraries (`libpkg.a`) without `ld -r` pull in every partition's extensions, reflection
+// metadata, and static generic TypeInfos whenever any partition is referenced.
+private func EmitPartitionArchiveAnchor(cgMod: CGModule): Unit {
+    let total = cgMod.GetCGContext().GetCGPkgContext().GetCGModules().size
+    if (total <= 1) { return }
+    let moduleHandle = cgMod.GetLLVMModule() ?? return
+    let sub = cgMod.GetCGContext().GetSubCHIRPackage()
+    let idx = sub.subCHIRPackageIdx
+    if (idx < 0 || idx >= total) { return }
+    let nextIdx = (idx + 1) % total
+    let pkgHash = StableHashString(cgMod.GetCGContext().GetCurrentPkgName())
+    // Leading '.' keeps the anchor out of MinGW/COFF `--export-all-symbols` tables (lld/COFF/MinGW.cpp:71).
+    let myAnchorName = ".cj.part." + pkgHash + "." + idx.toString()
+    let nextAnchorName = ".cj.part." + pkgHash + "." + nextIdx.toString()
+    let linkGlobalName = ".cj.part.link." + pkgHash + "." + idx.toString()
+    let ctx = cgMod.GetLLVMContext().raw
+    let i8Ty = unsafe { LLVMInt8TypeInContext(ctx) }
+    let i8PtrTy = unsafe { LLVMPointerType(i8Ty, 0u32) }
+    let myAnchor = GetOrInsertLLVMGlobal(moduleHandle, myAnchorName, i8Ty)
+    unsafe {
+        LLVMSetInitializer(myAnchor, LLVMConstInt(i8Ty, 0u64, 0))
+        LLVMSetGlobalConstant(myAnchor, 1)
+        LLVMSetLinkage(myAnchor, LLVMLinkageValue(LLVMLinkage.External))
+        LLVMSetVisibility(myAnchor, 1) // LLVMHiddenVisibility
+        LLVMSetDLLStorageClass(myAnchor, 0) // LLVMDefaultStorageClass
+    }
+    let nextAnchor = GetOrInsertLLVMGlobal(moduleHandle, nextAnchorName, i8Ty)
+    unsafe {
+        LLVMSetGlobalConstant(nextAnchor, 1)
+        LLVMSetVisibility(nextAnchor, 1) // LLVMHiddenVisibility
+        LLVMSetDLLStorageClass(nextAnchor, 0) // LLVMDefaultStorageClass
+    }
+    let linkGlobal = GetOrInsertLLVMGlobal(moduleHandle, linkGlobalName, i8PtrTy)
+    unsafe {
+        LLVMSetInitializer(linkGlobal, nextAnchor)
+        LLVMSetGlobalConstant(linkGlobal, 1)
+        LLVMSetLinkage(linkGlobal, LLVMLinkageValue(LLVMLinkage.Private))
+    }
+    cgMod.GetCGContext().AddLLVMUsedVars(myAnchorName)
+    cgMod.GetCGContext().AddLLVMUsedVars(linkGlobalName)
 }
 
 private func SetSymbolLinkageType(cgMod: CGModule): ArrayList<String> {
@@ -514,11 +600,11 @@ private func SetSymbolLinkageType(cgMod: CGModule): ArrayList<String> {
             if (let Some(linkage) <- ReadSymbolLinkage(value, context, kind, count.value, decoded)) {
                 unsafe { LLVMGlobalEraseMetadata(value, kind) }
                 if (unsafe { LLVMIsDeclaration(value) } == 0) {
-                    ApplySymbolLinkage(value, linkage, pkgCtx, names)
+                    ApplySymbolLinkage(value, linkage, pkgCtx, moduleHandle, names)
                 }
             }
             // Some ODR definitions have no LinkageType annotation.
-            RetainCrossModuleODROwner(value, pkgCtx)
+            RetainCrossModuleODROwner(value, pkgCtx, moduleHandle)
         }
         var global = unsafe { LLVMGetFirstGlobal(moduleHandle.raw) }
         while (!global.isNull()) {
@@ -575,14 +661,26 @@ private func DecodeSymbolLinkage(context: LLVMContextHandle, md: LLVMMetadataRef
 }
 
 private func ApplySymbolLinkage(value: LLVMValueRef, linkage: LLVMLinkage, pkgCtx: CGPkgContext,
-    names: ArrayList<String>): Unit {
+    moduleHandle: LLVMModuleHandle, names: ArrayList<String>): Unit {
     match (linkage) {
         case AvailableExternally | WeakODR | LinkOnceAny | LinkOnceODR =>
             unsafe { LLVMSetLinkage(value, LLVMLinkageValue(linkage)) }
         case Internal | Private =>
             let name = LLVMCStringToString(unsafe { LLVMGetValueName(value) }) ?? ""
             names.add(name)
-            if (pkgCtx.IsCrossModuleReferenced(name)) { return }
+            if (pkgCtx.IsCrossModuleReferenced(name)) {
+                // Keep promoted cross-partition symbols out of dynamic export tables
+                // (STV_HIDDEN on ELF, N_PEXT on Mach-O, hidden on Wasm, non-dllexport on COFF).
+                unsafe {
+                    LLVMSetVisibility(value, 1) // LLVMHiddenVisibility
+                    LLVMSetDLLStorageClass(value, 0) // LLVMDefaultStorageClass
+                }
+                if (NeedsCrossPackageDeduplication(name, pkgCtx)) {
+                    unsafe { LLVMSetLinkage(value, LLVMLinkageValue(LLVMLinkage.WeakODR)) }
+                    AttachComdatIfSupported(value, name, moduleHandle, pkgCtx.GetGlobalOptions().target)
+                }
+                return
+            }
             let current = unsafe { LLVMGetLinkage(value) }
             if (current != LLVMLinkageValue(LLVMLinkage.LinkOnceODR) &&
                 current != LLVMLinkageValue(LLVMLinkage.WeakODR) &&

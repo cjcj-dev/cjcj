@@ -47,8 +47,29 @@ private func MachOLTOCStdFFILib(staticLib: String): Option<String> {
     }
 }
 
+// Mach-O symbols carry a leading '_' relative to LLVM IR names, except when the IR name
+// starts with '\x01' (LLVM's literal/no-mangle marker, llvm/lib/IR/Mangler.cpp:42-60).
+func RenderMachOSymbolLocalizationFile(symbols: ArrayList<String>): String {
+    let builder = StringBuilder()
+    for (symbol in symbols) {
+        if (symbol.isEmpty()) { continue }
+        if (symbol[0] == 1u8) {
+            if (symbol.size == 1) { continue }
+            builder.append(symbol[1..])
+        } else {
+            builder.append("_")
+            builder.append(symbol)
+        }
+        builder.append("\n")
+    }
+    return builder.toString()
+}
+
 public open class MachO <: ToolChain {
     protected var ldPath: String = ""
+    // Apple system `ld` for Mach-O relocatable partial linking (`ld -r`); LLVM 15 `ld64.lld`
+    // does not implement `-r` (MH_OBJECT). Empty when cross-compiling from a non-Darwin host.
+    protected var partialLdPath: String = ""
     protected var arPath: String = ""
     protected var dsymutilPath: String = ""
     protected var stripPath: String = ""
@@ -88,25 +109,198 @@ public open class MachO <: ToolChain {
     public open override func PrepareDependencyPath(): Bool {
         arPath = FindUserToolPath(ToolName(ToolID.AR))
         ldPath = FindCangjieLLVMToolPath(ToolName(ToolID.LD64_LLD))
+        partialLdPath = if (driverOptions.host.os == OSType.DARWIN) {
+            FindOptionalUserToolPath(ToolName(ToolID.LD))
+        } else {
+            ""
+        }
         dsymutilPath = FindUserToolPath(ToolName(ToolID.DSYMUTIL))
         stripPath = FindUserToolPath(ToolName(ToolID.STRIP))
         return !arPath.isEmpty() && !ldPath.isEmpty() && !dsymutilPath.isEmpty() && !stripPath.isEmpty()
     }
 
     public open override func ProcessGeneration(input: ArrayList<TempFileInfo>): Bool {
+        var codegenOutputBCNum: Int64 = 0
+        for (obj in input) {
+            if (!obj.isForeignInput) {
+                codegenOutputBCNum++
+            }
+        }
+        // Only `--output-type=obj` needs Apple `ld -r` to emit a single relocatable `.o`.
+        // Archives, executables, and dylibs consume partition objects directly on both
+        // native Darwin and non-Darwin cross-compilation hosts.
+        if (codegenOutputBCNum > 1 && driverOptions.outputMode == OutputMode.OBJ && !driverOptions.IsLTOEnabled()) {
+            return PerformPartialLinkAndContinue(input)
+        }
+        return FinishGeneration(input)
+    }
+
+    protected func FinishGeneration(objFiles: ArrayList<TempFileInfo>): Bool {
         if (driverOptions.outputMode == OutputMode.STATIC_LIB) {
-            return GenerateArchiveTool(input)
+            return GenerateArchiveTool(objFiles)
         }
         if (driverOptions.outputMode == OutputMode.OBJ) {
-            GenerateObjTool(input)
+            GenerateObjTool(objFiles)
             return true
         }
-        let output = GenerateLinking(input)
+        let output = GenerateLinking(objFiles)
         if (driverOptions.enableCompileDebug) {
             GenerateDebugSymbolFile(output)
         }
         if (driverOptions.stripSymbolTable) {
             GenerateStripSymbolFile(output)
+        }
+        return true
+    }
+
+    protected func PerformPartialLinkAndContinue(objFiles: ArrayList<TempFileInfo>): Bool {
+        let packageNames = ArrayList<String>()
+        let packageModules = ArrayList<ArrayList<TempFileInfo>>()
+        let foreignInputs = ArrayList<TempFileInfo>()
+        for (objFile in objFiles) {
+            if (objFile.isForeignInput) {
+                foreignInputs.add(objFile)
+                continue
+            }
+            let fileName = FileUtil.GetFileNameWithoutExtension(objFile.filePath)
+            let pkgName = if (let Some(pos) <- fileName.indexOf("-")) { fileName[pos + 1..] } else { fileName }
+            var groupIndex: Int64 = -1
+            var idx: Int64 = 0
+            while (idx < packageNames.size) {
+                if (packageNames[idx] == pkgName) {
+                    groupIndex = idx
+                    break
+                }
+                idx++
+            }
+            if (groupIndex < 0) {
+                packageNames.add(pkgName)
+                let group = ArrayList<TempFileInfo>()
+                group.add(objFile)
+                packageModules.add(group)
+            } else {
+                packageModules[groupIndex].add(objFile)
+            }
+        }
+
+        let processedObjFiles = ArrayList<TempFileInfo>()
+        let packageRoots = ToolBatch()
+        var groupIdx: Int64 = 0
+        while (groupIdx < packageNames.size) {
+            if (!PartialLinkOnePackage(packageNames[groupIdx], packageModules[groupIdx], processedObjFiles,
+                packageRoots)) {
+                return false
+            }
+            groupIdx++
+        }
+        if (!packageRoots.isEmpty()) { backendCmds.add(packageRoots) }
+        for (foreignInput in foreignInputs) {
+            processedObjFiles.add(foreignInput)
+        }
+        return FinishGeneration(processedObjFiles)
+    }
+
+    protected func PartialLinkOnePackage(
+        pkgName: String,
+        modules: ArrayList<TempFileInfo>,
+        processedObjFiles: ArrayList<TempFileInfo>,
+        packageRoots: ToolBatch
+    ): Bool {
+        if (modules.isEmpty()) {
+            return true
+        }
+        let chain = ToolBatch()
+        let dirPath = FileUtil.GetDirPath(modules[0].filePath)
+        let outputFile = FileUtil.JoinPath(dirPath, pkgName + ".o")
+        let outputDir = FileUtil.GetAbsPath(FileUtil.GetDirPath(outputFile)) ?? FileUtil.GetDirPath(outputFile)
+        let symbolFile = FileUtil.JoinPath(outputDir, pkgName + ".__symbols")
+        let symbolsToLocalize = if (let Some(perPkgSymbols) <- driverOptions.symbolsNeedLocalizedPerPkg.get(pkgName)) {
+            perPkgSymbols
+        } else {
+            driverOptions.symbolsNeedLocalized
+        }
+        let renderedSymbols = RenderMachOSymbolLocalizationFile(symbolsToLocalize)
+        let needsLocalization = !renderedSymbols.isEmpty()
+        let singleAlreadyAtOutput = modules.size == 1 && modules[0].filePath == outputFile
+        let needsPartialLink = !singleAlreadyAtOutput || needsLocalization
+
+        if (needsPartialLink) {
+            if (partialLdPath.isEmpty()) {
+                if (driverOptions.host.os != OSType.DARWIN) {
+                    eprintln("error: Mach-O partial linking is only supported on a Darwin host.")
+                } else {
+                    eprintln("error: not found `" + ToolName(ToolID.LD) +
+                        "` in search paths. You may add search path by `-B` option.")
+                }
+                return false
+            }
+            let arch = GetTargetArchString()
+            if (arch.isEmpty()) {
+                eprintln("error: unsupported Mach-O architecture for partial link: " +
+                    driverOptions.target.ArchToString())
+                return false
+            }
+            if (needsLocalization && !FileUtil.WriteToFile(symbolFile, renderedSymbols)) {
+                eprintln("error: failed to write symbol localization list: " + symbolFile)
+                return false
+            }
+            // Avoid reading and writing the same path when localizing an already-merged single module.
+            let linkOutput = if (singleAlreadyAtOutput) {
+                try {
+                    TempFileManager.Instance().CreateUniqueTempFileInfo(TempFileKind.T_OBJ).filePath
+                } catch (e: Exception) {
+                    eprintln("error: failed to create partial-link temporary: " + e.message)
+                    return false
+                }
+            } else {
+                outputFile
+            }
+            // Apple ld64/ld-prime with `-r` (and without `-keep_private_externs`) converts symbols
+            // matched by `-unexported_symbols_list` from private externs into local symbols.
+            let tool = Tool(partialLdPath, ToolType.BACKEND, driverOptions.environment.allVariables)
+            tool.AppendArg("-r")
+            tool.AppendArg("-arch")
+            tool.AppendArg(arch)
+            tool.AppendArg("-o")
+            tool.AppendArg(linkOutput)
+            for (module in modules) {
+                tool.AppendArg(module.filePath)
+            }
+            if (needsLocalization) {
+                tool.AppendArg("-unexported_symbols_list")
+                tool.AppendArg(symbolFile)
+            }
+            chain.add(tool)
+            if (linkOutput != outputFile) {
+                let replaceOutput = Tool("CacheCopy", ToolType.INTERNAL_IMPLEMENTED,
+                    driverOptions.environment.allVariables)
+                replaceOutput.AppendArg(linkOutput)
+                replaceOutput.AppendArg(outputFile)
+                chain.add(replaceOutput)
+                if (!driverOptions.saveTemps) {
+                    let dropPartial = Tool("RemoveTemporary", ToolType.INTERNAL_IMPLEMENTED,
+                        driverOptions.environment.allVariables)
+                    dropPartial.AppendArg(linkOutput)
+                    chain.add(dropPartial)
+                }
+            }
+        }
+
+        processedObjFiles.add(TempFileInfo(fileName: FileUtil.GetFileNameWithoutExtension(outputFile),
+            filePath: outputFile, rawPath: outputFile, isFrontendOutput: true))
+        if (driverOptions.enIncrementalCompilation &&
+            ((driverOptions.aggressiveParallelCompile.hasValue &&
+                driverOptions.aggressiveParallelCompile.value > 1u64) ||
+                (driverOptions.adaptiveOptimizedAPC && modules.size > 1))) {
+            let destFile = driverOptions.GetHashedObjFileNameForPackage(pkgName, pkgName) + ".o"
+            let cacheCopyTool = Tool("CacheCopy", ToolType.INTERNAL_IMPLEMENTED, driverOptions.environment.allVariables)
+            cacheCopyTool.AppendArg(outputFile)
+            cacheCopyTool.AppendArg(destFile)
+            chain.add(cacheCopyTool)
+        }
+        if (!chain.isEmpty()) {
+            packageRoots.add(chain[0])
+            for (idx in 1..chain.size) { chain[idx - 1].successors.add(chain[idx]) }
         }
         return true
     }
@@ -148,7 +342,9 @@ public open class MachO <: ToolChain {
     }
 
     protected open func GetTargetArchString(): String {
-        if (driverOptions.target.arch == ArchType.AARCH64) { return "arm64" }
+        if (driverOptions.target.arch == ArchType.AARCH64 || driverOptions.target.arch == ArchType.ARM64) {
+            return "arm64"
+        }
         if (driverOptions.target.arch == ArchType.X86_64) { return "x86_64" }
         return ""
     }
