@@ -178,7 +178,10 @@ def main():
     libdirs = (sdk / "runtime/lib/linux_x86_64_cjnative", llvm / "lib", sdk / "tools/lib")
     inherited = [path for path in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep) if path]
     env = dict(os.environ, CANGJIE_HOME=str(sdk), LD_LIBRARY_PATH=os.pathsep.join([*map(str, libdirs), *inherited]))
-    compile_args = [cjc, src, "-O2", "--int-overflow", "wrapping"]
+    # Non-debug Linux ELF executables default to `-s`; `--export-dynamic` retains
+    # `.dynsym` for `llvm-objdump --disassemble-symbols` without adding `-g` IR
+    # metadata or forcing the external backend via `--save-temps`.
+    compile_args = [cjc, src, "-O2", "--int-overflow", "wrapping", "--link-options=--export-dynamic"]
     external, in_process = out / "external", out / "in-process"
     in_process_ir = out / "in-process-ir"
     in_process_ir.mkdir(exist_ok=True)
