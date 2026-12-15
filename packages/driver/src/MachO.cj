@@ -403,7 +403,6 @@ public open class MachO <: ToolChain {
         let cangjieLibPath = FileUtil.JoinPath(FileUtil.JoinPath(driver.cangjieHome, "lib"),
             driverOptions.GetCangjieLibTargetPathName())
         HandleLibrarySearchPaths(tool, cangjieLibPath)
-        tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "section.o"))
         tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "cjstart.o"))
         SortInputlibraryFileAndAppend(tool, objFiles)
         if (driverOptions.enablePgoInstrGen) {

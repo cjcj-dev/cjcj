@@ -42,7 +42,7 @@ class CrossPackageLinkTest {
                 @Expect(!undefined.contains("pkgC"))
                 if (!requiredSymbol.isEmpty()) { @Expect(undefined.contains(requiredSymbol)) }
                 Run("cc", ["-shared", "-Wl,--no-undefined", "-Wl,--no-copy-dt-needed-entries",
-                    "-Wl,-T," + lib + "/cjld.shared.lds", lib + "/cjstart.o", "-Wl,--whole-archive",
+                    lib + "/cjstart.o", "-Wl,--whole-archive",
                     dir + "/libpkgA.a", "-Wl,--no-whole-archive", "-L", dir, "-lpkgB",
                     "-L", sdk + "/runtime/lib/" + target, "-lcangjie-std-core", "-lcangjie-runtime",
                     "-o", dir + "/libpkgA.so"])

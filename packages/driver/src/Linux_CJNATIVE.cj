@@ -14,11 +14,9 @@ public open class Linux_CJNATIVE <: Gnu {
         return ("", "")
     }
 
-    private func GetCjldScript(tool: Tool): String {
-        var cjldScript = "cjld.lds"
+    private func ConfigureElfLinkMode(tool: Tool): Unit {
         if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("-shared")
-            cjldScript = "cjld.shared.lds"
         }
         if (driverOptions.outputMode == OutputMode.EXECUTABLE ||
             driverOptions.outputMode == OutputMode.SHARED_LIB) {
@@ -28,7 +26,6 @@ public open class Linux_CJNATIVE <: Gnu {
                 tool.AppendArg(dynamicLinker)
             }
         }
-        return cjldScript
     }
 
     protected func AppendElfStripFlags(tool: Tool): Unit {
@@ -72,9 +69,13 @@ public open class Linux_CJNATIVE <: Gnu {
         tool.AppendArg("-m")
         tool.AppendArg(GetEmulation())
         tool.AppendArg("--hash-style=both")
-        tool.AppendArgIf(driverOptions.enableGcSections, "--gc-sections")
+        if (driverOptions.enableGcSections) {
+            tool.AppendArg("--gc-sections")
+            tool.AppendArg("-z")
+            tool.AppendArg("start-stop-gc")
+        }
 
-        let cjldScript = GetCjldScript(tool)
+        ConfigureElfLinkMode(tool)
         if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
             tool.AppendArg("-pie")
             if (let Some(crt1) <- FileUtil.FindFileByName("Scrt1.o", GetCRuntimeLibraryPath().toArray())) {
@@ -100,7 +101,7 @@ public open class Linux_CJNATIVE <: Gnu {
         // Ordinary shared/executable outputs retain their existing ordering.
         let macroRuntimeRpath = UsesMacroRuntimeRpath()
         if (macroRuntimeRpath) { GenerateRuntimePath(tool) }
-        HandleLLVMLinkOptions(objFiles, gccLibPath, tool, cjldScript)
+        HandleLLVMLinkOptions(objFiles, gccLibPath, tool)
         if (!macroRuntimeRpath) { GenerateRuntimePath(tool) }
         tool.AppendArg(GetGccLibFile(gccCrtFilePair[1], gccLibPath))
         if (let Some(crtn) <- FileUtil.FindFileByName("crtn.o", GetCRuntimeLibraryPath().toArray())) {

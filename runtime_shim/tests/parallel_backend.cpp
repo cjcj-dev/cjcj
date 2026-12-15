@@ -118,7 +118,7 @@ std::string compile(unsigned index, const std::string &path, bool tsan, std::ato
     if (!file || (arrived && !observer.overlapped))
         return {};
     StringRef object = (*file)->getBuffer();
-    if (!object.startswith("\x7f" "ELF") || !object.contains(".cjmetadata.stackmap") ||
+    if (!object.startswith("\x7f" "ELF") || !object.contains("cjmeta_stackmap") ||
         !module->getFunction("llvm.cj.gc.statepoint") ||
         (tsan && !object.contains("__tsan_atomic64_store")))
         return {};

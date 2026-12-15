@@ -96,13 +96,10 @@ public class MinGW_CJNATIVE <: Gnu {
         return true
     }
 
-    private func GetMinGWCjldScript(tool: Tool): String {
-        var cjldScript = "cjld.lds"
+    private func ConfigureMinGWLinkMode(tool: Tool): Unit {
         if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("-shared")
-            cjldScript = "cjld.shared.lds"
         }
-        return cjldScript
     }
 
     protected override func GenerateLinkingTool(
@@ -124,7 +121,7 @@ public class MinGW_CJNATIVE <: Gnu {
         tool.AppendArg("--high-entropy-va")
         tool.AppendArg("-m")
         tool.AppendArg(GetEmulation())
-        let cjldScript = GetMinGWCjldScript(tool)
+        ConfigureMinGWLinkMode(tool)
         tool.AppendArg("-Bdynamic")
         if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("-e")
@@ -149,7 +146,7 @@ public class MinGW_CJNATIVE <: Gnu {
         if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
             tool.AppendArg(FileUtil.JoinPath(mingwLibPath, "CRT_glob.o"))
         }
-        HandleLLVMLinkOptions(objFiles, gccLibPath, tool, cjldScript)
+        HandleLLVMLinkOptions(objFiles, gccLibPath, tool)
         tool.AppendArg(GetGccLibFile(gccCrtFilePair[1], gccLibPath))
         backendCmds.add(MakeSingleToolBatch(tool))
     }

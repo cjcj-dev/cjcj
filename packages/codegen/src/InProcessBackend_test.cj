@@ -218,10 +218,8 @@ class InProcessBackendTest {
                 @Assert(data[0..4] == [0x7fu8, 0x45u8, 0x4cu8, 0x46u8])
                 let sections = Tool("llvm-objdump", ["-h", obj])
                 @Expect(sections.contains(".text.gc_probe "))
-                @Expect(sections.contains(".cjmetadata.stackmap.gc_probe ") ||
-                    sections.contains(".cjmetadata.stackmap "))
-                @Expect(sections.contains(".cjmetadata.methodinfo.gc_probe ") ||
-                    sections.contains(".cjmetadata.methodinfo "))
+                @Expect(sections.contains("cjmeta_stackmap "))
+                @Expect(sections.contains("cjmeta_methodinfo "))
                 let bc = root + "/reference.bc"
                 let refObj = root + "/reference.o"
                 Tool("opt", ["--cangjie-pipeline", "-passes=" + cfg.passes, "-function-sections", input, "-o", bc])
@@ -294,8 +292,7 @@ class InProcessBackendTest {
             let cfg = Config(0)
             CheckSuccess(Compile(cfg, obj))
             let gcSections = Tool("llvm-objdump", ["-h", obj])
-            @Assert(gcSections.contains(".cjmetadata.stackmap.gc_probe ") ||
-                gcSections.contains(".cjmetadata.stackmap "))
+            @Assert(gcSections.contains("cjmeta_stackmap "))
             let reference = File.readFrom(obj)
             let (ok, message) = InitInProcessLLVMBackend(["backend"])
             @Expect(!ok)

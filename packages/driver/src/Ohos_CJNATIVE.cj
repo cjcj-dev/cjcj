@@ -32,18 +32,15 @@ public class Ohos_CJNATIVE <: Linux_CJNATIVE {
         return true
     }
 
-    private func GetOhosCjldScript(tool: Tool): String {
-        var cjldScript = "cjld.lds"
+    private func ConfigureOhosLinkMode(tool: Tool): Unit {
         if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("-shared")
-            cjldScript = "cjld.shared.lds"
         }
         if (driverOptions.outputMode == OutputMode.EXECUTABLE ||
             driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("-dynamic-linker")
             tool.AppendArg(GetDynamicLinkerPath(driverOptions.target))
         }
-        return cjldScript
     }
 
     protected override func GenerateLinkingTool(
@@ -74,7 +71,7 @@ public class Ohos_CJNATIVE <: Linux_CJNATIVE {
         tool.AppendArg("--hash-style=gnu")
         tool.AppendArg("-m")
         tool.AppendArg(GetEmulation())
-        let cjldScript = GetOhosCjldScript(tool)
+        ConfigureOhosLinkMode(tool)
         if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
             tool.AppendArg("-pie")
             if (let Some(crt1) <- FileUtil.FindFileByName("Scrt1.o", GetCRuntimeLibraryPath().toArray())) {
@@ -88,7 +85,7 @@ public class Ohos_CJNATIVE <: Linux_CJNATIVE {
         } else {
             tool.AppendArg("crti.o")
         }
-        HandleLLVMLinkOptions(objFiles, gccLibPath, tool, cjldScript)
+        HandleLLVMLinkOptions(objFiles, gccLibPath, tool)
         GenerateRuntimePath(tool)
         if (let Some(crtn) <- FileUtil.FindFileByName("crtn.o", GetCRuntimeLibraryPath().toArray())) {
             tool.AppendArg(crtn)

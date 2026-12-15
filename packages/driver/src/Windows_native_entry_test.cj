@@ -54,6 +54,12 @@ private func CheckNativeEntry(mode: OutputMode, windows: Bool, explicitSysroot: 
             @Expect(NativeEntryCount(args, "DllMainCRTStartup"), 0)
             let finalLink = mode == OutputMode.SHARED_LIB || mode == OutputMode.EXECUTABLE
             @Expect(NativeEntryCount(args, FileUtil.JoinPath(lib, "cjstart.o")), if (finalLink) { 1 } else { 0 })
+            @Expect(NativeEntryCount(args, FileUtil.JoinPath(lib, "section.o")), 0)
+            @Expect(NativeEntryCount(args, "-T"), 0)
+            for (arg in args) {
+                @Expect(!arg.endsWith("cjld.lds"))
+                @Expect(!arg.endsWith("cjld.shared.lds"))
+            }
             @Expect(NativeEntryCount(args, FileUtil.JoinPath("/selected runtime/third_party/mingw/lib", "dllcrt2.o")),
                 if (dll) { 1 } else { 0 })
             @Expect(NativeEntryCount(args, FileUtil.JoinPath("/selected runtime/third_party/mingw/lib", "crt2.o")),
@@ -93,5 +99,47 @@ class WindowsNativeEntryTest {
     @TestCase
     func LinuxSharedLibraryKeepsItsEntry(): Unit {
         CheckNativeEntry(OutputMode.SHARED_LIB, false, false)
+    }
+
+    @TestCase
+    func LinuxExecutableUsesNativeSectionMetadata(): Unit {
+        CheckNativeEntry(OutputMode.EXECUTABLE, false, false)
+    }
+
+    @TestCase
+    func LinuxGcSectionsEnablesStartStopGc(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        let options = DriverOptions()
+        options.output = root
+        options.outputMode = OutputMode.EXECUTABLE
+        options.moduleName = "native_gc_sec"
+        options.target.arch = ArchType.X86_64
+        options.target.os = OSType.LINUX
+        options.target.env = EnvironmentType.GNU
+        options.enableGcSections = true
+        let manager = TempFileManager.Instance()
+        try {
+            @Assert(manager.Init(options, false), true)
+            let commands = ArrayList<ToolBatch>()
+            let modules = ArrayList<NativeEntryTempFileInfo>()
+            let input = FileUtil.JoinPath(manager.GetTempFolder(), "native_gc_sec.o")
+            modules.add(NativeEntryTempFileInfo(fileName: "native_gc_sec", filePath: input,
+                rawPath: input, isFrontendOutput: true))
+            try (diag = DiagnosticEngine()) {
+                let driver = Driver(["cjc"], diag)
+                driver.cangjieHome = "/selected runtime"
+                let chain = Linux_CJNATIVE(driver, options, commands)
+                chain.ldPath = "selected-ld"
+                chain.arPath = "selected-ar"
+                @Assert(chain.ProcessGeneration(modules), true)
+                let args = commands[0][0].GetArgs()
+                @Expect(NativeEntryCount(args, "--gc-sections"), 1)
+                @Expect(NativeEntryCount(args, "start-stop-gc"), 1)
+                @Expect(NativeEntryCount(args, "-T"), 0)
+            }
+        } finally {
+            manager.DeleteTempFiles()
+            let _ = removeIfExists(root, recursive: true)
+        }
     }
 }

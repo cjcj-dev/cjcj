@@ -27,7 +27,7 @@ for asm in assemblies:
     active = False
     for line in asm.read_text().splitlines():
         if '.section' in line:
-            active = '.cjmetadata.gcroots' in line
+            active = 'cjmeta_gcroots' in line or '.cjmetadata.gcroots' in line
         elif active and '.quad' in line:
             roots.append(line)
 cache_count = 0

@@ -98,18 +98,15 @@ public class Android_CJNATIVE <: Linux_CJNATIVE {
         return true
     }
 
-    private func GetAndroidCjldScript(tool: Tool): String {
-        var cjldScript = "cjld.lds"
+    private func ConfigureAndroidLinkMode(tool: Tool): Unit {
         if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("-shared")
-            cjldScript = "cjld.shared.lds"
         }
         if (driverOptions.outputMode == OutputMode.EXECUTABLE ||
             driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("-dynamic-linker")
             tool.AppendArg(GetDynamicLinkerPath(driverOptions.target))
         }
-        return cjldScript
     }
 
     protected override func GenerateLinkingTool(
@@ -134,7 +131,7 @@ public class Android_CJNATIVE <: Linux_CJNATIVE {
         tool.AppendArg("-EL")
         tool.AppendArg("-m")
         tool.AppendArg(GetEmulation())
-        let cjldScript = GetAndroidCjldScript(tool)
+        ConfigureAndroidLinkMode(tool)
         if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
             tool.AppendArg("-pie")
         }
@@ -148,7 +145,7 @@ public class Android_CJNATIVE <: Linux_CJNATIVE {
         } else {
             tool.AppendArg(crtBeginName)
         }
-        HandleLLVMLinkOptions(objFiles, gccLibPath, tool, cjldScript)
+        HandleLLVMLinkOptions(objFiles, gccLibPath, tool)
         let crtEndName = if (driverOptions.outputMode == OutputMode.EXECUTABLE) {
             "crtend_android.o"
         } else {

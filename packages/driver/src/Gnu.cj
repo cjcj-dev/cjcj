@@ -498,8 +498,7 @@ public open class Gnu <: ToolChain {
     protected func HandleLLVMLinkOptions(
         objFiles: ArrayList<TempFileInfo>,
         gccLibPath: String,
-        tool: Tool,
-        cjldScript: String
+        tool: Tool
     ): Unit {
         let cangjieLibPath = FileUtil.JoinPath(FileUtil.JoinPath(driver.cangjieHome, "lib"),
             driverOptions.GetCangjieLibTargetPathName())
@@ -512,14 +511,10 @@ public open class Gnu <: ToolChain {
             tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "discard_eh_frame.lds"))
         }
         if (driverOptions.target.os == OSType.WINDOWS) {
-            tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "section.o"))
             if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
                 // Keep the DLL CRT dependency out of common cjstart.o/exe.
                 tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "cjstartdllentry.o"))
             }
-        } else {
-            tool.AppendArg("-T")
-            tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, cjldScript))
         }
         tool.AppendArg(FileUtil.JoinPath(cangjieLibPath, "cjstart.o"))
         if (driverOptions.target.env == EnvironmentType.OHOS && driverOptions.enablePgoInstrGen) {
