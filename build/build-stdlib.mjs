@@ -821,7 +821,7 @@ export function stdlibBuildFlags(stage, cross) {
     flags.push('--stdlib-debug-info', 'off', '--stdlib-build-lto-bc', 'off');
   }
   const optLevel = stdlibDisposableOptimization(stage, cross);
-  if (optLevel) flags.push('--stdlib-opt-level', optLevel);
+  if (optLevel) flags.push('--stdlib-opt-level=' + optLevel);
   flags.push('--build-args=--warn-off=deprecated');
   return flags;
 }

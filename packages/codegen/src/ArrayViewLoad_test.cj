@@ -75,8 +75,12 @@ class ArrayViewLoadTest {
     func managedArrayViewUsesTypedScalarLoads(): Unit {
         let (typed, body) = Emit(ArchType.X86_64, "std.core", "Array", genericCount: 1)
         @Expect(typed)
-        @Expect(body.contains("load ptr addrspace(1), ptr addrspace(1)"))
-        @Expect(!body.contains("@llvm.cj.gcread.ref("))
+        if (HasLLVMStoreCJStrength()) {
+            @Expect(body.contains("load ptr addrspace(1), ptr addrspace(1)"))
+            @Expect(!body.contains("@llvm.cj.gcread.ref("))
+        } else {
+            @Expect(body.contains("call ptr addrspace(1) @llvm.cj.gcread.ref("))
+        }
         @Expect(!body.contains("@llvm.cj.gcread.struct."))
         @Expect(body.split("load i64, ptr addrspace(1)").size, 3)
         @Expect(body.split("store i64 ").size, 3)
@@ -86,8 +90,12 @@ class ArrayViewLoadTest {
     func managedStringViewUsesTypedScalarLoads(): Unit {
         let (typed, body) = Emit(ArchType.X86_64, "std.core", "String", indexWidth: 32u32)
         @Expect(typed)
-        @Expect(body.contains("load ptr addrspace(1), ptr addrspace(1)"))
-        @Expect(!body.contains("@llvm.cj.gcread.ref("))
+        if (HasLLVMStoreCJStrength()) {
+            @Expect(body.contains("load ptr addrspace(1), ptr addrspace(1)"))
+            @Expect(!body.contains("@llvm.cj.gcread.ref("))
+        } else {
+            @Expect(body.contains("call ptr addrspace(1) @llvm.cj.gcread.ref("))
+        }
         @Expect(body.split("load i32, ptr addrspace(1)").size, 3)
         @Expect(body.split("store i32 ").size, 3)
         let (wrongLayout, _) = Emit(ArchType.X86_64, "std.core", "String")

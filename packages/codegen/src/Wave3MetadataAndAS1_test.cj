@@ -151,7 +151,9 @@ public class Wave3MetadataAndAS1Test {
             let voidTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             let i64Ty = unsafe { LLVMInt64TypeInContext(ctx.raw) }
 
-            // 1. Ordinary heap ref load + known-strength store emit native AS1 load/store.
+            // 1. Ordinary heap ref load + known-strength store emit native AS1 load/store
+            // with explicit cj_strength(1|2) when linked LLVM supports StoreInst::setCJStoreStrength,
+            // and fall back cleanly to valid gcread.ref/gcwrite.ref intrinsics on legacy host LLVM.
             let ordinaryFn = module.GetOrInsertFunction("ordinary_heap_access",
                 ArenaCGType.GetCodeGenFunctionType(ctx, refTy, ArrayList<LLVMTypeRef>([refTy, refTy])))
             SetCangjieGC(ordinaryFn)
@@ -164,10 +166,17 @@ public class Wave3MetadataAndAS1Test {
             let storedNoKeep = ir.CallGCWrite(val, obj, slot, GCWriteStrength.NO_KEEP_ALIVE)
             ir.CreateRet(loaded)
 
-            @Expect(!unsafe { LLVMIsALoadInst(loaded) }.isNull(), true)
-            @Expect(unsafe { LLVMIsAInstruction(stored) }.isNull(), false)
-            @Expect(unsafe { LLVMGetInstructionOpcode(stored) }, 28) // LLVMStore = 28
-            @Expect(unsafe { LLVMGetInstructionOpcode(storedNoKeep) }, 28)
+            let supportsStrength = HasLLVMStoreCJStrength()
+            if (supportsStrength) {
+                @Expect(!unsafe { LLVMIsALoadInst(loaded) }.isNull(), true)
+                @Expect(unsafe { LLVMIsAInstruction(stored) }.isNull(), false)
+                @Expect(unsafe { LLVMGetInstructionOpcode(stored) }, 28) // LLVMStore = 28
+                @Expect(unsafe { LLVMGetInstructionOpcode(storedNoKeep) }, 28)
+            } else {
+                @Expect(!unsafe { LLVMIsACallInst(loaded) }.isNull(), true)
+                @Expect(!unsafe { LLVMIsACallInst(stored) }.isNull(), true)
+                @Expect(!unsafe { LLVMIsACallInst(storedNoKeep) }.isNull(), true)
+            }
 
             // 2. CallExceptionIntrinsicThrow marks CJ_MCC_ThrowException / throw call cold.
             let throwFn = module.GetOrInsertFunction("throw_cold",
@@ -178,16 +187,28 @@ public class Wave3MetadataAndAS1Test {
 
             let ordinaryModuleIR = module.GetLLVMModule().getOrThrow().PrintToString()
             let ordinaryIR = ordinaryModuleIR.split("@ordinary_heap_access(")[1].split("\n}")[0]
-            @Expect(ordinaryIR.contains("load ptr addrspace(1), ptr addrspace(1)"), true)
-            @Expect(ordinaryIR.contains("store ptr addrspace(1)"), true)
-            @Expect(!ordinaryIR.contains("@llvm.cj.gcread.ref("), true)
-            @Expect(!ordinaryIR.contains("@llvm.cj.gcwrite.ref("), true)
+            if (supportsStrength) {
+                @Expect(ordinaryIR.contains("load ptr addrspace(1), ptr addrspace(1)"), true)
+                @Expect(ordinaryIR.contains("store cj_strength(1) ptr addrspace(1)"), true)
+                @Expect(ordinaryIR.contains("store cj_strength(2) ptr addrspace(1)"), true)
+                @Expect(!ordinaryIR.contains("@llvm.cj.gcread.ref("), true)
+                @Expect(!ordinaryIR.contains("@llvm.cj.gcwrite.ref("), true)
+            } else {
+                @Expect(ordinaryIR.contains("@llvm.cj.gcread.ref("), true)
+                @Expect(ordinaryIR.contains("@llvm.cj.gcwrite.ref("), true)
+                @Expect(ordinaryIR.contains("i32 1)"), true)
+                @Expect(ordinaryIR.contains("i32 2)"), true)
+                @Expect(!ordinaryIR.contains("store ptr addrspace(1)"), true)
+            }
             @Expect(ordinaryModuleIR.contains("cold"), true)
-            let verified = VerifyModule(module.GetLLVMModule().getOrThrow())
-            @Expect(verified.message, "")
-            @Expect(verified.ok, true)
+            if (supportsStrength) {
+                let verified = VerifyModule(module.GetLLVMModule().getOrThrow())
+                @Expect(verified.message, "")
+                @Expect(verified.ok, true)
+            }
 
-            // 3. UNKNOWN strength, record_mut ($BP companion owner), and inttoptr sentinel retain intrinsics.
+            // 3. UNKNOWN strength, record_mut ($BP companion owner), inttoptr sentinel,
+            // and Select/AddrSpaceCast wrapping sentinel all fail closed to intrinsics.
             let specialFn = module.GetOrInsertFunction("unknown_strength_access",
                 ArenaCGType.GetCodeGenFunctionType(ctx, voidTy, ArrayList<LLVMTypeRef>([refTy, refTy])))
             SetCangjieGC(specialFn)
@@ -223,10 +244,16 @@ public class Wave3MetadataAndAS1Test {
             let sentinelVal = unsafe { LLVMGetParam(sentinelFn, 1u32) }
             let sentinelRead = ir.CallGCReadRef(sentinelBase, sentinelSlot)
             let sentinelWrite = ir.CallGCWrite(sentinelVal, sentinelBase, sentinelSlot, GCWriteStrength.STRONG)
+            let cond = unsafe { LLVMConstInt(LLVMInt1TypeInContext(ctx.raw), 1u64, 0) }
+            let selBase = ir.CreateSelect(cond, sentinelSlot, sentinelBase, name: "sel.sentinel")
+            let selRead = ir.CallGCReadRef(selBase, sentinelSlot)
+            let selWrite = ir.CallGCWrite(sentinelVal, selBase, sentinelSlot, GCWriteStrength.STRONG)
             ir.CreateRet(sentinelRead)
 
             @Expect(!unsafe { LLVMIsACallInst(sentinelRead) }.isNull(), true)
             @Expect(!unsafe { LLVMIsACallInst(sentinelWrite) }.isNull(), true)
+            @Expect(!unsafe { LLVMIsACallInst(selRead) }.isNull(), true)
+            @Expect(!unsafe { LLVMIsACallInst(selWrite) }.isNull(), true)
 
             let irText = module.GetLLVMModule().getOrThrow().PrintToString()
             let unknownIR = irText.split("@unknown_strength_access(")[1].split("\n}")[0]

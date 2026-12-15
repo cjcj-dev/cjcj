@@ -839,7 +839,12 @@ foreign {
     func LLVMSelfhostGlobalValueSetDSOLocal(globalValue: LLVMValueRef, local: Int32): Unit
     func LLVMSelfhostNamedMetadataClearOperands(module: LLVMModuleRef, name: CString, nameLen: UInt32): Unit
     func LLVMSelfhostNamedMetadataEraseFromParent(module: LLVMModuleRef, name: CString, nameLen: UInt32): Unit
+    func CJCLLVMHasStoreCJStrength(): UInt8
     func CJCSetStoreCJStrength(storeInst: LLVMValueRef, strength: UInt32): Unit
+}
+
+public func HasLLVMStoreCJStrength(): Bool {
+    return unsafe { CJCLLVMHasStoreCJStrength() != 0u8 }
 }
 
 public func LLVMNullContext(): LLVMContextRef { return LLVMContextRef() }

@@ -161,49 +161,90 @@ extend IRBuilder2 {
         return None
     }
 
+    private func KeepsIntrinsicPointerRec(value: LLVMValueRef, checkSlotThis: Bool,
+        visited: HashSet<UIntNative>, remaining: Box<Int64>): Bool {
+        if (value.isNull()) {
+            return true
+        }
+        let stripped = StripSameAddrSpacePointerOffsets(value, 1u32)
+        let cur = if (stripped.isNull()) { value } else { stripped }
+        let key = cur.toUIntNative()
+        if (!visited.add(key)) {
+            return false
+        }
+        if (remaining.value <= 0) {
+            return true // fail closed on deep CFG/pointer chains
+        }
+        remaining.value--
+
+        if (!checkSlotThis) {
+            if (!unsafe { LLVMIsAConstantPointerNull(cur) }.isNull()) {
+                return true
+            }
+            if (!unsafe { LLVMIsAInstruction(cur) }.isNull() &&
+                unsafe { LLVMGetInstructionOpcode(cur) } == 40) {
+                return true
+            }
+            if (!unsafe { LLVMIsAConstantExpr(cur) }.isNull() &&
+                unsafe { LLVMGetConstOpcode(cur) } == 40) {
+                return true
+            }
+        }
+        if (!unsafe { LLVMIsAAddrSpaceCastInst(cur) }.isNull() ||
+            (!unsafe { LLVMIsAConstantExpr(cur) }.isNull() && unsafe { LLVMGetConstOpcode(cur) } == 60)) {
+            let src = unsafe { LLVMGetOperand(cur, 0u32) }
+            if ((GetPointerAddressSpace(src) ?? 0u32) != 1u32) {
+                return true
+            }
+            return KeepsIntrinsicPointerRec(src, checkSlotThis, visited, remaining)
+        }
+        if (!unsafe { LLVMIsASelectInst(cur) }.isNull()) {
+            return KeepsIntrinsicPointerRec(unsafe { LLVMGetOperand(cur, 1u32) }, checkSlotThis, visited, remaining) ||
+                KeepsIntrinsicPointerRec(unsafe { LLVMGetOperand(cur, 2u32) }, checkSlotThis, visited, remaining)
+        }
+        if (!unsafe { LLVMIsAPHINode(cur) }.isNull()) {
+            let count = unsafe { LLVMGetNumOperands(cur) }
+            if (count <= 0) {
+                return true
+            }
+            for (i in 0..count) {
+                if (KeepsIntrinsicPointerRec(unsafe { LLVMGetOperand(cur, UInt32(i)) }, checkSlotThis, visited, remaining)) {
+                    return true
+                }
+            }
+            return false
+        }
+        if (let Some((fn, argNo)) <- ParamIndexOfArgument(cur)) {
+            if (HasStringAttributeAtIndex(fn, UInt32.Max, STRUCT_MUT_FUNC_ATTR)) {
+                let thisIndex: UInt32 = if (HasAttributeAtIndex(fn, 1u32, "sret")) { 1u32 } else { 0u32 }
+                if (checkSlotThis) {
+                    if (argNo == thisIndex) { return true }
+                } else if (argNo == thisIndex + 1u32) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     // Mirror LLVM CJBarrierSplit::keepsIntrinsicBaseObj (CJBarrierSplit.cpp:326-346):
     // only record_mut ($BP companion owner / this receiver), explicit inttoptr/null
-    // global-struct sentinels, or non-AS1/plain slots retain the baseObj-carrying
-    // barrier intrinsic. Ordinary managed heap accesses emit native AS1 load/store.
+    // global-struct sentinels (including across PHI/select/addrspacecast), or non-AS1/plain
+    // slots retain the baseObj-carrying barrier intrinsic. Ordinary managed heap accesses
+    // emit native AS1 load/store when the linked LLVM supports StoreInst::setCJStoreStrength.
     private func KeepsIntrinsicBaseObj(baseObj: LLVMValueRef, slot: LLVMValueRef): Bool {
         if (slot.isNull() || (GetPointerAddressSpace(slot) ?? 0u32) != 1u32 ||
             IsPlainLocalReferenceAddress(slot)) {
             return true
         }
-        if (baseObj.isNull() || !unsafe { LLVMIsAConstantPointerNull(baseObj) }.isNull()) {
+        if (baseObj.isNull()) {
             return true
         }
-        let strippedBase = StripSameAddrSpacePointerOffsets(baseObj, 1u32)
-        let baseRoot = if (strippedBase.isNull()) { baseObj } else { strippedBase }
-        if (!unsafe { LLVMIsAConstantPointerNull(baseRoot) }.isNull()) {
+        if (KeepsIntrinsicPointerRec(baseObj, false, HashSet<UIntNative>(), Box<Int64>(64))) {
             return true
         }
-        if (!unsafe { LLVMIsAInstruction(baseRoot) }.isNull() &&
-            unsafe { LLVMGetInstructionOpcode(baseRoot) } == 40) {
+        if (KeepsIntrinsicPointerRec(slot, true, HashSet<UIntNative>(), Box<Int64>(64))) {
             return true
-        }
-        if (!unsafe { LLVMIsAConstantExpr(baseRoot) }.isNull() &&
-            unsafe { LLVMGetConstOpcode(baseRoot) } == 40) {
-            return true
-        }
-        if (let Some((fn, argNo)) <- ParamIndexOfArgument(baseRoot)) {
-            if (HasStringAttributeAtIndex(fn, UInt32.Max, STRUCT_MUT_FUNC_ATTR)) {
-                let thisIndex: UInt32 = if (HasAttributeAtIndex(fn, 1u32, "sret")) { 1u32 } else { 0u32 }
-                if (argNo == thisIndex + 1u32) {
-                    return true
-                }
-            }
-        }
-        let strippedSlot = StripSameAddrSpacePointerOffsets(slot, 1u32)
-        if (!strippedSlot.isNull()) {
-            if (let Some((fn, argNo)) <- ParamIndexOfArgument(strippedSlot)) {
-                if (HasStringAttributeAtIndex(fn, UInt32.Max, STRUCT_MUT_FUNC_ATTR)) {
-                    let thisIndex: UInt32 = if (HasAttributeAtIndex(fn, 1u32, "sret")) { 1u32 } else { 0u32 }
-                    if (argNo == thisIndex) {
-                        return true
-                    }
-                }
-            }
         }
         return false
     }
@@ -801,7 +842,7 @@ extend IRBuilder2 {
             case GCWriteStrength.STRONG | GCWriteStrength.NO_KEEP_ALIVE => true
             case _ => false
         }
-        if (isOrdinary && isKnownStrength && !KeepsIntrinsicBaseObj(baseObj, fieldPtr)) {
+        if (HasLLVMStoreCJStrength() && isOrdinary && isKnownStrength && !KeepsIntrinsicBaseObj(baseObj, fieldPtr)) {
             CheckNoWriteBarrierRec()
             let val = CreatePointerCast(value, gcRefType, name: "gcwrite.val")
             let slot = CreatePointerCast(fieldPtr, gcRefPtrType, name: "gcwrite.field")
@@ -1028,7 +1069,7 @@ extend IRBuilder2 {
         let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let refPlaceTy = unsafe { LLVMPointerType(refTy, 1u32) }
         let slot = CreatePointerCast(place, refPlaceTy, name: "gcread.ref.place")
-        if (KeepsIntrinsicBaseObj(baseObject, place)) {
+        if (!HasLLVMStoreCJStrength() || KeepsIntrinsicBaseObj(baseObject, place)) {
             let args = ArrayList<LLVMValueRef>()
             args.add(CreatePointerCast(baseObject, refTy, name: "gcread.ref.base"))
             args.add(slot)

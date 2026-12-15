@@ -57,6 +57,7 @@ void initializeTargetInfos()
 
 void initializeBackendPasses()
 {
+    initializeTargetInfos();
     // LLVM 15's InitializeAllTargets also calls InitializeAllTargetInfos.
     InitializeAllTargets();
     InitializeAllTargetMCs();

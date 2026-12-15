@@ -15,6 +15,7 @@ import {
   effectiveLinkOptions,
   linkOptionLines,
   rewriteSinglePlatformLinkOption,
+  workspaceLinkOptions,
 } from './link-options.mjs';
 
 // Windows wraps the CRT allocator into mimalloc only when the import library
@@ -257,9 +258,17 @@ export async function buildWindowsCompilerOverrideLinkOption(source, sdk, mingw,
   const winMimallocShim = path.join(source, 'runtime_shim/cjc_mimalloc_win_shim.o');
   const useWindowsMimalloc = Boolean(mimallocLib && sync.existsSync(winMimallocShim));
   const manifest = await fs.readFile(path.join(source, 'packages/cjc/cjpm.toml'), 'utf8');
+  const rootManifestPath = path.join(source, 'cjpm.toml');
+  const workspaceTokens = sync.existsSync(rootManifestPath)
+    ? workspaceLinkOptions(await fs.readFile(rootManifestPath, 'utf8'))
+    : [];
   const options = effectiveLinkOptions(manifest, 'windows_x86_64');
   const stageLibrary = (arg) => sdkLibraries.has(arg) || arg === '@.native-link/cjc.rsp';
-  const prefix = options.filter((arg) => !stageLibrary(arg));
+  const pkgPrefix = options.filter((arg) => !stageLibrary(arg));
+  const prefix = [
+    ...workspaceTokens.filter((token) => !pkgPrefix.includes(token)),
+    ...pkgPrefix,
+  ];
   const args = [...llvm.map((row) => row.file), ...cxxImportLibraries];
   if (useWindowsMimalloc) {
     args.push(

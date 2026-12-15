@@ -1142,6 +1142,12 @@ void SetStoreStrengthIfSupported(StoreT *store, uint32_t strength)
 }
 } // namespace
 
+// W03: query whether the compiled LLVM headers support StoreInst::setCJStoreStrength.
+extern "C" uint8_t CJCLLVMHasStoreCJStrength()
+{
+    return HasSetCJStoreStrength<StoreInst>::value ? 1u : 0u;
+}
+
 // W03: set managed AS1 store strength directly on llvm::StoreInst (llvm/IR/Instructions.h).
 extern "C" void CJCSetStoreCJStrength(LLVMValueRef StoreInstRef, uint32_t Strength)
 {

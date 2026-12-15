@@ -1447,13 +1447,22 @@ public class ArenaCodeGenTest {
         @Expect(ir.contains("call void @llvm.cj.gcread.generic(") ||
             ir.contains("call void @llvm.cj.assign.generic(") ||
             ir.contains("call void @llvm.cj.gcwrite.generic.payload("), true)
-        var nativeWrites: Int64 = 0
-        for (line in ir.split("\n") where line.contains("store ptr addrspace(1)") &&
-            line.contains(", ptr addrspace(1)")) {
-            nativeWrites++
+        var strong: Int64 = 0
+        var weak: Int64 = 0
+        if (HasLLVMStoreCJStrength()) {
+            for (line in ir.split("\n") where line.contains(", ptr addrspace(1)")) {
+                if (line.contains("store cj_strength(1) ptr addrspace(1)")) { strong++ }
+                if (line.contains("store cj_strength(2) ptr addrspace(1)")) { weak++ }
+            }
+            @Expect(!ir.contains("@llvm.cj.gcwrite.ref("))
+        } else {
+            for (line in ir.split("\n") where line.contains("@llvm.cj.gcwrite.ref(")) {
+                if (line.contains("i32 1)")) { strong++ }
+                if (line.contains("i32 2)")) { weak++ }
+            }
         }
-        @Expect(nativeWrites, 3)
-        @Expect(!ir.contains("@llvm.cj.gcwrite.ref("))
+        @Expect(strong, 2)
+        @Expect(weak, 1)
     }
 
     @TestCase
@@ -1461,12 +1470,24 @@ public class ArenaCodeGenTest {
         for (tryApply in [false, true]) {
             let ir = EmitDelegatedReceiverStores(tryApply)
             let writes = ArrayList<String>()
-            for (line in ir.split("\n") where line.contains("store ptr addrspace(1)") &&
-                line.contains(", ptr addrspace(1)")) {
-                writes.add(line)
+            if (HasLLVMStoreCJStrength()) {
+                for (line in ir.split("\n") where line.contains("store cj_strength(") &&
+                    line.contains(", ptr addrspace(1)")) {
+                    writes.add(line)
+                }
+                @Assert(writes.size, 2)
+                @Expect(writes[0].contains("store cj_strength(1) ptr addrspace(1)"), true)
+                @Expect(writes[1].contains("store cj_strength(2) ptr addrspace(1)"), true)
+                @Expect(!ir.contains("@llvm.cj.gcwrite.ref("))
+            } else {
+                for (line in ir.split("\n") where line.contains("@llvm.cj.gcwrite.ref(") &&
+                    !line.startsWith("declare ")) {
+                    writes.add(line)
+                }
+                @Assert(writes.size, 2)
+                @Expect(writes[0].contains("i32 1)"), true)
+                @Expect(writes[1].contains("i32 2)"), true)
             }
-            @Assert(writes.size, 2)
-            @Expect(!ir.contains("@llvm.cj.gcwrite.ref("))
         }
     }
 

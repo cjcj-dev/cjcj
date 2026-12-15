@@ -41,6 +41,7 @@ import {
   stage0LinkOptions,
   stripLinuxRpathTokens,
   stripRpathPairs,
+  workspaceLinkOptions,
 } from './compiler/link-options.mjs';
 import { buildSupport } from './compiler/support.mjs';
 
@@ -78,6 +79,7 @@ export function cjpmSupportsCliOverrides(cjpm, env) {
   const result = spawnSync(cjpm, ['build', '--help'], { env, encoding: 'utf8' });
   const text = `${result.stdout || ''}\n${result.stderr || ''}`;
   return (
+    result.status === 0 &&
     text.includes('--opt-level') &&
     text.includes('--override-compile-option') &&
     text.includes('--override-link-option')
@@ -104,8 +106,23 @@ export async function buildUnixCompilerOverrideLinkOption(
   pkgText,
   platformName,
   platform,
-  { seed = false, host, native, darwinSdk = null, stage0LlvmRelative = null, legacyHost = false },
+  {
+    seed = false,
+    host,
+    native,
+    darwinSdk = null,
+    stage0LlvmRelative = null,
+    legacyHost = false,
+    workspaceText = null,
+  },
 ) {
+  const rootText =
+    workspaceText !== null
+      ? workspaceText
+      : sync.existsSync(path.join(source, 'cjpm.toml'))
+        ? await fs.readFile(path.join(source, 'cjpm.toml'), 'utf8')
+        : '';
+  const workspaceTokens = workspaceLinkOptions(rootText);
   const baseText =
     seed && stage0LlvmRelative
       ? stage0LinkOptions(
@@ -116,7 +133,11 @@ export async function buildUnixCompilerOverrideLinkOption(
           !legacyHost,
         )
       : pkgText;
-  const tokens = effectiveLinkOptions(baseText, platformName);
+  const pkgTokens = effectiveLinkOptions(baseText, platformName);
+  const tokens = [
+    ...workspaceTokens.filter((token) => !pkgTokens.includes(token)),
+    ...pkgTokens,
+  ];
   if (platform.os === 'linux') {
     const rpath = seed
       ? path.join(host, 'runtime/lib', platform.tuple) +
@@ -817,7 +838,15 @@ async function assembleStage(options, crossSdk) {
             saved[2][1].toString(),
             platformName,
             platform,
-            { seed, host, native, darwinSdk, stage0LlvmRelative, legacyHost },
+            {
+              seed,
+              host,
+              native,
+              darwinSdk,
+              stage0LlvmRelative,
+              legacyHost,
+              workspaceText: saved[0][1].toString(),
+            },
           );
           linkOption = unixOverride.linkOption;
           cliTempDir = unixOverride.temp;

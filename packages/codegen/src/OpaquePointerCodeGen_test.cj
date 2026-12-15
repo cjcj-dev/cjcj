@@ -908,10 +908,15 @@ class OpaquePointerCodeGenTest {
                     for (call in calls) { @Expect(call.contains("!AggType ")) }
                 }
                 if (scalar) {
-                    @Expect(body.contains("load ptr addrspace(1), ptr addrspace(1)"))
-                    @Expect(body.contains("store ptr addrspace(1)"))
-                    @Expect(!body.contains("@llvm.cj.gcread.ref("))
-                    @Expect(!body.contains("@llvm.cj.gcwrite.ref("))
+                    if (HasLLVMStoreCJStrength()) {
+                        @Expect(body.contains("load ptr addrspace(1), ptr addrspace(1)"))
+                        @Expect(body.contains("store cj_strength(1) ptr addrspace(1)"))
+                        @Expect(!body.contains("@llvm.cj.gcread.ref("))
+                        @Expect(!body.contains("@llvm.cj.gcwrite.ref("))
+                    } else {
+                        @Expect(body.contains("@llvm.cj.gcread.ref("))
+                        @Expect(body.contains("@llvm.cj.gcwrite.ref("))
+                    }
                 }
             }
             // Finalization emits type-bearing !AggType metadata without 0_for_keeping_some_types.
@@ -1075,8 +1080,13 @@ class OpaquePointerCodeGenTest {
             let bounds = instructions.filter({ line => line.contains("icmp ne i64") && line.contains(", 16") })
             @Expect(bounds.toArray().size, 2)
             @Expect(body.contains("icmp ne ptr addrspace(1)"))
-            @Expect(instructions.filter({ line => line.contains("store ptr addrspace(1) %typed.copy.leaf, ptr addrspace(1)") }).toArray().size, 1)
-            @Expect(!body.contains("@llvm.cj.gcwrite.ref(") && !body.contains("llvm.memcpy"))
+            if (HasLLVMStoreCJStrength()) {
+                @Expect(instructions.filter({ line => line.contains("store cj_strength(1) ptr addrspace(1) %typed.copy.leaf, ptr addrspace(1)") }).toArray().size, 1)
+                @Expect(!body.contains("@llvm.cj.gcwrite.ref(") && !body.contains("llvm.memcpy"))
+            } else {
+                @Expect(instructions.filter({ line => line.contains("@llvm.cj.gcwrite.ref(") && line.contains("i32 1)") }).toArray().size, 1)
+                @Expect(!body.contains("llvm.memcpy"))
+            }
             let zero = text.split("@empty_copy(")[1].split("\n}")[0]
             @Expect(!zero.contains("typed.copy") && !zero.contains("call ") && !zero.contains("br "))
             CheckCJIR(module)
@@ -1130,9 +1140,12 @@ class OpaquePointerCodeGenTest {
                 if (name == "native_copy") {
                     @Expect(writes.size, 0)
                     @Expect(body.contains("store ptr addrspace(1) %typed.copy.leaf, ptr %typed.copy.dst.element"))
-                } else {
+                } else if (HasLLVMStoreCJStrength()) {
                     @Expect(writes.size, 0)
-                    @Expect(body.contains("store ptr addrspace(1) %typed.copy.leaf, ptr addrspace(1) %typed.copy.dst.element"))
+                    @Expect(body.contains("store cj_strength(1) ptr addrspace(1) %typed.copy.leaf, ptr addrspace(1) %typed.copy.dst.element"))
+                } else {
+                    @Expect(writes.size, 1)
+                    @Expect(writes[0].contains("i32 1)"))
                 }
             }
         } finally {

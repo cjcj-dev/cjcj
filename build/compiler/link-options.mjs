@@ -38,6 +38,12 @@ function effectiveSections(platform) {
   return ['package', 'target.' + triple];
 }
 
+export function workspaceLinkOptions(text) {
+  return linkOptionLines(text)
+    .filter((row) => row.section === 'workspace')
+    .flatMap((row) => row.value.split(/\s+/).filter(Boolean));
+}
+
 export function effectiveLinkOptions(text, platform) {
   const wanted = effectiveSections(platform);
   return linkOptionLines(text)

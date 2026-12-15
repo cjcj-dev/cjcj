@@ -550,7 +550,7 @@ function verifyShimExports() {
   );
   const declarations = fs
     .readFileSync(repo + '/runtime_shim/cjselfhost_llvmshim.cpp', 'utf8')
-    .matchAll(/^[ \t]*extern "C" [^\n(]*?\b(LLVM\w+)\s*\(/gm);
+    .matchAll(/^[ \t]*extern "C" [^\n(]*?\b((?:LLVM|CJC)\w+)\s*\(/gm);
   for (const name of new Set([
     'LLVMSelfhostInitTargetComponent',
     'LLVMSelfhostArrayType64',

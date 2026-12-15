@@ -13,7 +13,7 @@ const modules=`modules/${tuple}/std`;
 const coreOutputs=[`${modules}/std.core.cjo`,`lib/${tuple}/libcangjie-std-core.a`,
   `runtime/lib/${tuple}/libcangjie-std-core.so`,'lib/libstdFFI.so'];
 const bc=`${modules}/libstd.core.bc`,ast=`${modules}/std.ast.cjo`;
-const fastFlags=['--stdlib-debug-info','off','--stdlib-build-lto-bc','off','--stdlib-opt-level','-O1'];
+const fastFlags=['--stdlib-debug-info','off','--stdlib-build-lto-bc','off','--stdlib-opt-level=-O1'];
 const deprecatedFlag='--build-args=--warn-off=deprecated';
 
 // Run the real build wrapper with a Python stand-in that records argv and installs only the requested fixture files.
@@ -193,8 +193,8 @@ test('disposable stdlib stages pass --stdlib-opt-level -O1 without mutating AddC
   for(const stage of ['std-bootstrap','stage1-std']){
     const {child,buildArgs,seenCmake,finalCmake}=runStd(t,stage,[...coreOutputs,bc],{cmakeSource:cmakeOriginal});
     assert.equal(child.status,0,child.stderr);
-    const optIdx=buildArgs.indexOf('--stdlib-opt-level');
-    assert.ok(optIdx>=0&&buildArgs[optIdx+1]==='-O1',`${stage} must pass --stdlib-opt-level -O1: ${JSON.stringify(buildArgs)}`);
+    assert.ok(buildArgs.includes('--stdlib-opt-level=-O1'),`${stage} must pass --stdlib-opt-level=-O1: ${JSON.stringify(buildArgs)}`);
+    assert.equal(buildArgs.includes('--stdlib-opt-level'),false,`${stage} must not split --stdlib-opt-level and -O1 into two argparse tokens`);
     assert.equal(seenCmake,cmakeOriginal,`${stage} must not mutate AddCangjieSource.cmake`);
     assert.equal(finalCmake,cmakeOriginal,`${stage} must leave AddCangjieSource.cmake untouched`);
   }

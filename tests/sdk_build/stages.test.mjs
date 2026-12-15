@@ -318,7 +318,8 @@ function compilerFixture(t){
   put(host+'/lib/'+tuple+'/host');put(host+'/runtime/lib/'+tuple+'/host');
   // Stand in for native tools: record which inputs the real stage scripts selected.
   put(dir+'/bin/cc','#!/bin/sh\nargs="$*"\nwhile [ "$1" != "-o" ]; do shift || exit 1; done\nprintf "%s" "$args" > "$2"\n',0o755);
-  put(dir+'/bin/nm','#!/bin/sh\nexit 0\n',0o755);
+  put(dir+'/bin/nm','#!/bin/sh\nprintf "0000000000000000 T CJCSetStoreCJStrength\\n0000000000000010 T CJCLLVMHasStoreCJStrength\\n"\n',0o755);
+  put(dir+'/bin/llvm-nm','#!/bin/sh\nprintf "0000000000000000 T CJCSetStoreCJStrength\\n0000000000000010 T CJCLLVMHasStoreCJStrength\\n"\n',0o755);
   put(host+'/LICENSE');put(host+'/Open_Source_Software_Notice.docx');
   put(dir+'/std/lib/'+tuple+'/current');put(dir+'/std/runtime/lib/'+tuple+'/current');
   put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
@@ -1851,9 +1852,13 @@ test('Windows shim uses MinGW llvm-ar and llvm-nm with the clean compile environ
   put(native+'/third_party/llvm/include/llvm/Config/llvm-config.h');
   for(const [root,suffix] of [[dir+'/mingw/bin',''],[dir+'/bin','.exe']]){
     for(const tool of ['llvm-ar','llvm-nm']){
+      if(suffix)fs.rmSync(root+'/'+tool,{force:true});
       put(root+'/'+tool+suffix,`#!/bin/sh
 test -z "$CPATH" || exit 3
 echo "${tool} $*" >> "${root}/tools.log"
+if [ "${tool}" = "llvm-nm" ]; then
+  printf '0000000000000000 T CJCSetStoreCJStrength\\n0000000000000010 T CJCLLVMHasStoreCJStrength\\n'
+fi
 `,0o755);
     }
     const env={CJCJ_TARGET_OS:'win32',MINGW_PATH:root===dir+'/bin'?'':dir+'/mingw',
@@ -1875,6 +1880,7 @@ test('Darwin shim passes -arch to all target compiles and selects zone override 
     fs.cpSync(repo+'/build/lib',dir+'/build/lib',{recursive:true});
     put(src+'/build_shim.mjs',fs.readFileSync(repo+'/runtime_shim/build_shim.mjs'));
     put(dir+'/prebuilt','intel');
+    put(dir+'/llvm-nm','#!/bin/sh\nprintf "0000000000000000 T _CJCSetStoreCJStrength\\n0000000000000010 T _CJCLLVMHasStoreCJStrength\\n"\n',0o755);
     put(dir+'/sdk/third_party/llvm/include/llvm/IR/Module.h');
     put(cc,'#!/bin/sh\nprintf "%s\\n" "$*" >> "$CC_LOG"\n',0o755);
     put(dir+'/darwin.mjs',"Object.defineProperty(process,'platform',{value:'darwin'});");
@@ -2493,15 +2499,26 @@ test('compilerCliOverrideArgs and buildUnixCompilerOverrideLinkOption emit CLI o
     compilerCliOverrideArgs({stage:'installed',source:dir,debug:true,linkOption:''}),
     [],
   );
+  const workspaceToml='[workspace]\nlink-option = "runtime_shim/cjc_runtime_config.o"\n';
+  put(path.join(dir,'cjpm.toml'),workspaceToml);
   const pkgText='[target.x86_64-unknown-linux-gnu]\nlink-option = "--export-dynamic -rpath /stale runtime_shim/cjselfhost_llvmshim.o"\n';
   const {linkOption,temp}=await buildUnixCompilerOverrideLinkOption(
     dir,pkgText,'linux_x86_64',sdkPlatform('linux-x64'),{seed:false,host:dir+'/host',native:dir+'/native'},
   );
   assert.ok(temp&&fs.existsSync(path.join(temp,'linux-rpath.rsp')));
+  assert.ok(linkOption.includes('runtime_shim/cjc_runtime_config.o'),linkOption);
   assert.match(linkOption,/runtime_shim\/cjselfhost_llvmshim\.o @\.native-link\/linux-rpath\.rsp$/);
   assert.doesNotMatch(linkOption,/\/stale/);
 
+  const darwinPkgText='[target.aarch64-apple-darwin]\nlink-option = "runtime_shim/cjselfhost_llvmshim.o ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib"\n';
+  const darwinOverride=await buildUnixCompilerOverrideLinkOption(
+    dir,darwinPkgText,'darwin_aarch64',sdkPlatform('darwin-arm64'),{seed:false,host:dir+'/host',native:dir+'/native'},
+  );
+  assert.ok(darwinOverride.linkOption.includes('runtime_shim/cjc_runtime_config.o'),darwinOverride.linkOption);
+  assert.match(darwinOverride.linkOption,/-rpath @executable_path\/\.\.\/third_party\/llvm\/lib/);
+
   const winSrc=path.join(dir,'win-src'),winSdk=path.join(dir,'win-sdk'),winMingw=path.join(dir,'win-mingw');
+  put(path.join(winSrc,'cjpm.toml'),workspaceToml);
   put(path.join(winSrc,'packages/cjc/cjpm.toml'),
     '[target.x86_64-w64-mingw32]\nlink-option = "--stack=0x4000000 ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-15.dll ${CANGJIE_HOME}/third_party/llvm/bin/libLLVM-Foundation-15.dll ${CANGJIE_HOME}/bin/libc++.dll ${CANGJIE_HOME}/bin/libunwind.dll"\n');
   put(path.join(winSdk,'third_party/llvm/bin/libLLVM-15.dll'),'llvm');
@@ -2509,9 +2526,15 @@ test('compilerCliOverrideArgs and buildUnixCompilerOverrideLinkOption emit CLI o
   put(path.join(winMingw,'x86_64-w64-mingw32/lib/libc++.dll.a'),'cxx');
   put(path.join(winMingw,'x86_64-w64-mingw32/lib/libunwind.dll.a'),'unwind');
   const winLink=await buildWindowsCompilerOverrideLinkOption(winSrc,winSdk,winMingw,path.join(winSrc,'.native-link'));
+  assert.ok(winLink.includes('runtime_shim/cjc_runtime_config.o'),winLink);
   assert.match(winLink,/--stack=0x4000000/);
   assert.match(winLink,/libLLVM-15\.dll/);
   assert.match(winLink,/libc\+\+\.dll\.a/);
+
+  // Non-zero cjpm build --help exit must fail closed even if output mentions flag names.
+  const brokenCjpm=path.join(dir,'broken-cjpm');
+  put(brokenCjpm,'#!/bin/sh\necho "--opt-level --override-compile-option --override-link-option"\nexit 2\n',0o755);
+  assert.equal(cjpmSupportsCliOverrides(brokenCjpm,process.env),false);
 });
 
 test('build-compiler uses CLI overrides and preserves release/bin when cjpm supports them',linux,t=>{

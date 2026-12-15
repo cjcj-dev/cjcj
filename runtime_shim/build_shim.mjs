@@ -101,14 +101,17 @@ if (useInstalled) {
     console.error(`ERR: source-built shim artifact missing: ${sourceBuiltObject}`);
     process.exit(1);
   }
-  // Older SDK objects still export the support functions. Rebuild against
-  // their installed LLVM headers to avoid duplicate definitions.
-  if (hasSupport) {
-    const names = spawnSync(nm, [sourceBuiltObject], {env: compileEnv, encoding: 'utf8'});
-    if (names.error) throw names.error;
-    if (names.status !== 0) throw Error(`${nm} failed for ${sourceBuiltObject}: ${names.stderr}`);
-    useInstalled = !/CJSelfhost(StrtoldToFloat32|CheckMacroRuntimeBinding)/.test(names.stdout);
-  }
+  // Validate cached shim object: reject stale SDK objects carrying support
+  // symbols or missing current CJC* W03/W04 exports so build_shim rebuilds fresh.
+  const names = spawnSync(nm, [sourceBuiltObject], {env: compileEnv, encoding: 'utf8'});
+  if (names.error) throw names.error;
+  if (names.status !== 0) throw Error(`${nm} failed for ${sourceBuiltObject}: ${names.stderr}`);
+  const hasDuplicateSupport =
+    hasSupport && /CJSelfhost(StrtoldToFloat32|CheckMacroRuntimeBinding)/.test(names.stdout);
+  const hasRequiredCjcSymbols =
+    /\b_?CJCSetStoreCJStrength\b/.test(names.stdout) &&
+    /\b_?CJCLLVMHasStoreCJStrength\b/.test(names.stdout);
+  useInstalled = !hasDuplicateSupport && hasRequiredCjcSymbols;
 }
 if (useInstalled) {
   if (path.resolve(sourceBuiltObject) !== path.resolve(shimObject)) {
