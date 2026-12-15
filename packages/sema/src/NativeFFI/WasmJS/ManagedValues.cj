@@ -1,11 +1,9 @@
 package cjcj::sema.NativeFFI.WasmJS
 
 import cjcj::ast.*
-import cjcj::basic.{DiagnosticEngine, SourceManager}
-import cjcj::parse.Parser
+import cjcj::basic.Position
 import std.collection.*
 
-private let rawPtr = "CPointer<UInt8>"
 private let scalarFields = ["Int8","UInt8","Byte","Int16","UInt16","Int32","UInt32","Int64","UInt64","Bool","Float32","Float64"]
 
 func copiedValue(t: String): Bool {
@@ -38,7 +36,7 @@ class JsValueBridges {
     let rawImports = HashSet<Decl>()
     let releases = ArrayList<FuncDecl>()
 
-    func prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager, bridges: HashSet<Int64>): Unit {
+    func prepare(pkg: Package, bridges: HashSet<Int64>): Unit {
         guestHandles.clear()
         foreignHandles.clear()
         records.clear()
@@ -66,45 +64,79 @@ class JsValueBridges {
                 return guestHandles.contains(item) || foreignHandles.contains(item) || descriptor(item)
             }
             func register(t: String, direction: String): Unit {
-                let name = helperName(direction,t) + suffix
+                let name = helperName(direction, t) + suffix
                 if (!helpers.add(name)) { return }
                 let direct = guestHandles.contains(t)
                 let item = if (direct) { t } else if (t.startsWith("Option<")) { jsInner(t) } else { "" }
                 if (!item.isEmpty() && descriptor(item)) { register(item, direction) }
-                var readItem = ""
-                var writeItem = ""
-                var releaseItem = ""
+                var readItem: Option<(Expr) -> Expr> = None
+                var writeItem: Option<() -> Expr> = None
+                var releaseItem: Option<(Expr) -> Expr> = None
                 if (let Some(proxy) <- foreignHandles.get(item)) {
-                    readItem = proxy + "(__cj_wasm_keep(SLOT),())"
-                    writeItem = "__cj_wasm_keep(x." + tokenProperty + ")"
-                    releaseItem = "__cj_wasm_host_release(SLOT)"
+                    readItem = Some({ slot: Expr =>
+                        wasmCallName(proxy, [wasmCallName("__cj_wasm_keep", [slot]), CreateUnitExpr()])
+                    })
+                    writeItem = Some({ =>
+                        wasmCallName("__cj_wasm_keep", [CreateMemberAccess(CreateRefExpr("x"), tokenProperty)])
+                    })
+                    releaseItem = Some({ slot: Expr =>
+                        wasmCallName("__cj_wasm_host_release", [slot])
+                    })
                 } else if (let Some((holder, tag)) <- guestHandles.get(item)) {
-                    readItem = helperName("deref", item) + suffix + "(SLOT)" + (if (holder == item) { "" } else { ".value" })
-                    writeItem = helperName("acquire", item) + suffix + "(" + (if (holder == item) { "x" } else { holder + "(x)" }) + ")"
+                    let derefName = helperName("deref", item) + suffix
+                    let acquireName = helperName("acquire", item) + suffix
+                    readItem = Some({ slot: Expr =>
+                        let derefCall: Expr = wasmCallName(derefName, [slot])
+                        if (holder == item) { derefCall } else { CreateMemberAccess(derefCall, "value") }
+                    })
+                    writeItem = Some({ =>
+                        let arg: Expr = if (holder == item) { CreateRefExpr("x") } else { wasmCallName(holder, [CreateRefExpr("x")]) }
+                        wasmCallName(acquireName, [arg])
+                    })
                     if (direction != "free") {
                         let op = if (direction == "read") { "deref" } else { "acquire" }
-                        let fn = helperName(op,item) + suffix
+                        let fn = helperName(op, item) + suffix
                         if (helpers.add(fn)) {
-                            let signature = if (direction == "read") { "(id: UInt32): " + holder } else { "(value: " + holder + "): UInt32" }
-                            let hook = (Parser("foreign func " + fn + signature, diag, sources, pos: file.begin)
-                                .ParseTopLevel().decls[0] as FuncDecl).getOrThrow()
+                            let hook = if (direction == "read") {
+                                wasmForeignFunc(fn,
+                                    ArrayList<FuncParam>([CreateFuncParam("id", PrimitiveType("UInt32"), None, None)]),
+                                    CreateRefType(holder), file.begin)
+                            } else {
+                                wasmForeignFunc(fn,
+                                    ArrayList<FuncParam>([CreateFuncParam("value", CreateRefType(holder), None, None)]),
+                                    PrimitiveType("UInt32"), file.begin)
+                            }
                             hook.isWasmJsHandleIntrinsic = true
                             hook.EnableAttr(Attribute.JS_IMPORT)
                             rawImports.add(hook)
-                            handleHooks[hook] = (op,tag)
+                            handleHooks[hook] = (op, tag)
                             generated.add(hook)
                         }
                     }
                 }
                 let nested = !item.isEmpty() && descriptor(item)
-                let source = if (!direct) { descriptorFunctions(t, suffix, nested, readItem, writeItem, releaseItem) }
-                    else if (direction == "read") {
-                        "private func " + name + "(token: UInt32): " + t + " { unsafe { " + readItem.replace("SLOT","token") + " } }"
+                let helperDecl = if (direct) {
+                    if (direction == "read") {
+                        wasmFunc(name,
+                            ArrayList<FuncParam>([CreateFuncParam("token", PrimitiveType("UInt32"), None, None)]),
+                            wasmTypeFromString(t),
+                            ArrayList<Node>([wasmUnsafeBlock(ArrayList<Node>([readItem.getOrThrow()(CreateRefExpr("token"))]))]),
+                            file.begin, isPrivate: true)
                     } else {
-                        "private func " + name + "(x: " + t + "): UInt32 { unsafe { " + writeItem + " } }"
+                        wasmFunc(name,
+                            ArrayList<FuncParam>([CreateFuncParam("x", wasmTypeFromString(t), None, None)]),
+                            PrimitiveType("UInt32"),
+                            ArrayList<Node>([wasmUnsafeBlock(ArrayList<Node>([writeItem.getOrThrow()()]))]),
+                            file.begin, isPrivate: true)
                     }
-                let parsed = Parser(source, diag, sources, pos: file.begin).SetCurFile(file).ParseTopLevel()
-                for (decl in parsed.decls where decl.identifier.Val() == name) { generated.add(decl) }
+                } else if (direction == "free") {
+                    buildDescriptorFree(name, t, suffix, nested, releaseItem, file.begin)
+                } else if (direction == "read") {
+                    buildDescriptorRead(name, t, suffix, nested, readItem, file.begin)
+                } else {
+                    buildDescriptorWrite(name, t, suffix, nested, writeItem, file.begin)
+                }
+                generated.add(helperDecl)
             }
             for (d in file.decls where d is FuncDecl && (d.TestAnyAttr(Attribute.JS_EXPORT, Attribute.JS_IMPORT) ||
                 bridges.contains(d.objectId))) {
@@ -135,7 +167,7 @@ class JsValueBridges {
                 if (descriptor(rt) || (imported && guestHandles.contains(rt))) { register(rt, if (imported) { "read" } else { "write" }) }
                 if (d.TestAttr(Attribute.JS_IMPORT)) {
                     if (d.TestAttr(Attribute.FOREIGN)) {
-                        importBridge(f, suffix, params, generated, diag, sources, file, descriptor)
+                        importBridge(f, suffix, params, generated, file, descriptor)
                     }
                     continue
                 }
@@ -149,8 +181,9 @@ class JsValueBridges {
             for (d in generated) { attachJsDecl(d, file, pkg.fullPackageName); file.decls.add(d) }
         }
     }
+
     private func importBridge(f: FuncDecl, suffix: String, params: ArrayList<FuncParam>, generated: ArrayList<Decl>,
-        diag: DiagnosticEngine, sources: SourceManager, file: File, descriptor: (String) -> Bool): Unit {
+        file: File, descriptor: (String) -> Bool): Unit {
         let body = f.funcBody.getOrThrow()
         let ret = body.retType.getOrThrow()
         let rt = ret.ToString()
@@ -166,43 +199,68 @@ class JsValueBridges {
         adapters.add(f, raw)
         rawImports.add(raw)
         generated.add(raw)
-        let args = ArrayList<String>()
-        let prefix = StringBuilder()
-        let cleanup = ArrayList<String>()
+
+        let callArgs = ArrayList<FuncArg>()
+        let scopedArgs = ArrayList<(String, String, String)>()
         for (i in 0..body.paramLists[0].params.size) {
             let p = body.paramLists[0].params[i]
             let t = p.typeNode.getOrThrow().ToString()
             let variable = p.identifier.Val()
             if (descriptor(t)) {
                 let tmp = "__cj_arg_" + i.toString()
-                prefix.append("let " + tmp + " = " + helperName("write",t) + suffix + "(" + variable + ")\ntry {\n")
-                args.add(tmp)
-                cleanup.add("} finally { " + helperName("free",t) + suffix + "(" + tmp + ") }\n")
+                scopedArgs.add((tmp, t, variable))
+                callArgs.add(CreateFuncArg(CreateRefExpr(tmp)))
             } else if (guestHandles.contains(t)) {
-                args.add(helperName("write",t) + suffix + "(" + variable + ")")
-            } else { args.add(variable) }
+                callArgs.add(CreateFuncArg(wasmCallName(helperName("write", t) + suffix, [CreateRefExpr(variable)])))
+            } else {
+                callArgs.add(CreateFuncArg(CreateRefExpr(variable)))
+            }
         }
-        let call = name + "(" + String.join(args.toArray(), delimiter: ",") + ")"
+        let callExpr = CreateCallExpr(CreateRefExpr(name), callArgs)
         let release = name + "_release"
-        let result = if (releaseResult) {
-            "let result = " + call + "\ntry { " + helperName("read",rt) + suffix + "(result) } finally { " +
-                release + "(result) }\n"
-        } else if (guestHandles.contains(rt)) { helperName("read",rt) + suffix + "(" + call + ")\n" }
-        else { call + "\n" }
-        var i = cleanup.size
-        let source = StringBuilder("private func __cj_wrapper(): " + rt + " { unsafe {\n" + prefix.toString() + result)
-        while (i > 0) { i--; source.append(cleanup[i]) }
-        source.append("} }")
+        var innerNodes = ArrayList<Node>()
         if (releaseResult) {
-            source.append("\nforeign func " + release + "(p: " + (if (records.contains(rt)) { "UInt32" } else { rawPtr }) + "): Unit")
+            innerNodes.add(wasmLet("result", callExpr))
+            let tryResult = TryExpr()
+            tryResult.EnableAttr(Attribute.COMPILER_ADD)
+            tryResult.tryBlock = CreateBlock(ArrayList<Node>([
+                wasmCallName(helperName("read", rt) + suffix, [CreateRefExpr("result")])
+            ]))
+            tryResult.finallyBlock = CreateBlock(ArrayList<Node>([
+                wasmCallName(release, [CreateRefExpr("result")])
+            ]))
+            innerNodes.add(tryResult)
+        } else if (guestHandles.contains(rt)) {
+            innerNodes.add(wasmCallName(helperName("read", rt) + suffix, [callExpr]))
+        } else {
+            innerNodes.add(callExpr)
         }
-        let parsed = Parser(source.toString(), diag, sources, pos: f.end).ParseTopLevel()
-        body.body = (parsed.decls[0] as FuncDecl).getOrThrow().funcBody.getOrThrow().body
+        var idx = scopedArgs.size
+        while (idx > 0) {
+            idx--
+            let (tmp, t, variable) = scopedArgs[idx]
+            let tryArg = TryExpr()
+            tryArg.EnableAttr(Attribute.COMPILER_ADD)
+            tryArg.tryBlock = CreateBlock(innerNodes)
+            tryArg.finallyBlock = CreateBlock(ArrayList<Node>([
+                wasmCallName(helperName("free", t) + suffix, [CreateRefExpr(tmp)])
+            ]))
+            innerNodes = ArrayList<Node>([
+                wasmLet(tmp, wasmCallName(helperName("write", t) + suffix, [CreateRefExpr(variable)])),
+                tryArg
+            ])
+        }
+        let wrapperBody = CreateBlock(ArrayList<Node>([wasmUnsafeBlock(innerNodes)]))
+        wasmSetPos(wrapperBody, f.end)
+        body.body = wrapperBody
         attachJsDecl(f, file, f.fullPackageName)
         makeManaged(f)
         body.DisableAttr(Attribute.C)
         if (releaseResult) {
-            let free = (parsed.decls[1] as FuncDecl).getOrThrow()
+            let free = wasmForeignFunc(release,
+                ArrayList<FuncParam>([CreateFuncParam("p",
+                    if (records.contains(rt)) { PrimitiveType("UInt32") } else { rawType() }, None, None)]),
+                PrimitiveType("Unit"), f.end)
             free.EnableAttr(Attribute.C)
             free.EnableAttr(Attribute.JS_IMPORT)
             free.funcBody.getOrThrow().EnableAttr(Attribute.C)
@@ -213,42 +271,195 @@ class JsValueBridges {
     }
 }
 
-private func descriptorFunctions(t: String, suffix: String, nested: Bool, readItem: String, writeItem: String,
-    releaseItem: String): String {
-    let release = "private func " + helperName("free", t) + suffix + "(p: " + rawPtr + "): Unit { unsafe {\n" +
-        (if (nested) {
-            "if (!p.isNull() && p.read() != 0u8) { " + helperName("free", jsInner(t)) + suffix +
-                "(CPointer<" + rawPtr + ">(p + 8).read()) }\n"
-        } else if (!releaseItem.isEmpty()) {
-            "if (!p.isNull() && p.read() != 0u8) { " + releaseItem.replace("SLOT", "CPointer<UInt32>(p + 8).read()") + " }\n"
-        } else { "" }) + "LibC.free(p)\n} }\n"
-    let read = release + "private func " + helperName("read", t) + suffix + "(p: " + rawPtr + "): " + t + " { unsafe {\n"
-    let write = "private func " + helperName("write", t) + suffix + "(v: " + t + "): " + rawPtr + " { unsafe {\n"
+private func buildDescriptorFree(name: String, t: String, suffix: String, nested: Bool,
+    releaseItem: Option<(Expr) -> Expr>, pos: Position): FuncDecl {
+    let nodes = ArrayList<Node>()
+    let pPlus8 = CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("8"), TokenKind.ADD)
+    if (nested) {
+        let innerRead = wasmMethodCall(wasmPointerCast(rawType(), pPlus8), "read", [])
+        let cond = CreateBinaryExpr(
+            CreateUnaryExpr(wasmMethodCall(CreateRefExpr("p"), "isNull", []), TokenKind.NOT),
+            CreateBinaryExpr(wasmMethodCall(CreateRefExpr("p"), "read", []), wasmIntLit("0u8"), TokenKind.NOTEQ),
+            TokenKind.AND)
+        nodes.add(CreateIfExpr(cond, CreateBlock(ArrayList<Node>([
+            wasmCallName(helperName("free", jsInner(t)) + suffix, [innerRead])
+        ]))))
+    } else if (let Some(release) <- releaseItem) {
+        let slotRead = wasmMethodCall(wasmPointerCast(PrimitiveType("UInt32"), pPlus8), "read", [])
+        let cond = CreateBinaryExpr(
+            CreateUnaryExpr(wasmMethodCall(CreateRefExpr("p"), "isNull", []), TokenKind.NOT),
+            CreateBinaryExpr(wasmMethodCall(CreateRefExpr("p"), "read", []), wasmIntLit("0u8"), TokenKind.NOTEQ),
+            TokenKind.AND)
+        nodes.add(CreateIfExpr(cond, CreateBlock(ArrayList<Node>([release(slotRead)]))))
+    }
+    nodes.add(wasmMethodCall(CreateRefExpr("LibC"), "free", [CreateRefExpr("p")]))
+    return wasmFunc(name, ArrayList<FuncParam>([CreateFuncParam("p", rawType(), None, None)]),
+        PrimitiveType("Unit"), ArrayList<Node>([wasmUnsafeBlock(nodes)]), pos, isPrivate: true)
+}
+
+private func buildDescriptorRead(name: String, t: String, suffix: String, nested: Bool,
+    readItem: Option<(Expr) -> Expr>, pos: Position): FuncDecl {
+    let nodes = ArrayList<Node>()
     if (t.startsWith("Option<")) {
         let item = jsInner(t)
-        let repr = if (!readItem.isEmpty()) { "UInt32" } else if (nested) { rawPtr } else if (item == "Bool") { "UInt8" } else { item }
-        let slot = "CPointer<" + repr + ">(p + 8)"
-        let load = slot + ".read()"
-        let lift = if (!readItem.isEmpty()) { readItem.replace("SLOT", load) } else if (nested) { helperName("read", item) + suffix + "(" + load + ")" }
-            else if (item == "Bool") { load + " != 0" } else { load }
-        let lower = if (!writeItem.isEmpty()) { writeItem } else if (nested) { helperName("write", item) + suffix + "(x)" }
-            else if (item == "Bool") { "if (x) { 1u8 } else { 0u8 }" } else { "x" }
-        return read + "if (p.read() == 0) { None } else { Some(" + lift + ") }\n} }\n" +
-            write + "let p = LibC.malloc<UInt8>(count: 16)\nif (p.isNull()) { return p }\nCPointer<UInt64>(p + 8).write(0u64)\nif (let Some(x) <- v) { " +
-            "p.write(1u8)\n" + slot + ".write(" + lower + ")\n} else { p.write(0u8) }\np\n} }"
+        let reprType: Type = if (readItem.isSome()) { PrimitiveType("UInt32") }
+            else if (nested) { rawType() }
+            else if (item == "Bool") { PrimitiveType("UInt8") }
+            else { wasmTypeFromString(item) }
+        let load = wasmMethodCall(
+            wasmPointerCast(reprType, CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("8"), TokenKind.ADD)),
+            "read", [])
+        let lift: Expr = if (let Some(read) <- readItem) { read(load) }
+            else if (nested) { wasmCallName(helperName("read", item) + suffix, [load]) }
+            else if (item == "Bool") { CreateBinaryExpr(load, wasmIntLit("0"), TokenKind.NOTEQ) }
+            else { load }
+        nodes.add(CreateIfExpr(
+            CreateBinaryExpr(wasmMethodCall(CreateRefExpr("p"), "read", []), wasmIntLit("0"), TokenKind.EQUAL),
+            CreateBlock(ArrayList<Node>([CreateRefExpr("None")])),
+            CreateBlock(ArrayList<Node>([wasmCallName("Some", [lift])])),
+            None))
+    } else {
+        let str = t == "String"
+        let startExpr: Expr = if (str) {
+            wasmTypeConv("Int64", wasmMethodCall(
+                wasmPointerCast(PrimitiveType("UInt32"), CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("4"), TokenKind.ADD)),
+                "read", []))
+        } else {
+            wasmMethodCall(
+                wasmPointerCast(PrimitiveType("Int64"), CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("8"), TokenKind.ADD)),
+                "read", [])
+        }
+        let lenExpr: Expr = if (str) {
+            wasmTypeConv("Int64", wasmMethodCall(
+                wasmPointerCast(PrimitiveType("UInt32"), CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("8"), TokenKind.ADD)),
+                "read", []))
+        } else {
+            wasmMethodCall(
+                wasmPointerCast(PrimitiveType("Int64"), CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("16"), TokenKind.ADD)),
+                "read", [])
+        }
+        let dataPtr = CreateBinaryExpr(
+            CreateBinaryExpr(wasmMethodCall(wasmPointerCast(rawType(), CreateRefExpr("p")), "read", []),
+                wasmIntLit("16"), TokenKind.ADD),
+            startExpr, TokenKind.ADD)
+        nodes.add(wasmLet("data", dataPtr))
+        nodes.add(wasmLet("count", lenExpr))
+        nodes.add(wasmLet("bytes", CreateCallExpr(
+            wasmGenericRef("Array", [PrimitiveType("UInt8")]),
+            ArrayList<FuncArg>([
+                CreateFuncArg(CreateRefExpr("count")),
+                CreateFuncArg(wasmIntLit("0u8"), "repeat")
+            ]))))
+        nodes.add(wasmLet("h", wasmCallName("acquireArrayRawData", [CreateRefExpr("bytes")])))
+        nodes.add(wasmLet("i", wasmIntLit("0i64"), isVar: true))
+        let dstAddr = CreateBinaryExpr(CreateMemberAccess(CreateRefExpr("h"), "pointer"), CreateRefExpr("i"), TokenKind.ADD)
+        let srcAddr = CreateBinaryExpr(CreateRefExpr("data"), CreateRefExpr("i"), TokenKind.ADD)
+        nodes.add(wasmWhile(
+            CreateBinaryExpr(CreateRefExpr("i"), CreateRefExpr("count"), TokenKind.LT),
+            ArrayList<Node>([
+                wasmMethodCall(dstAddr, "write", [wasmMethodCall(srcAddr, "read", [])]),
+                wasmIncr(CreateRefExpr("i"))
+            ])))
+        nodes.add(wasmCallName("releaseArrayRawData", [CreateRefExpr("h")]))
+        nodes.add(if (str) {
+            wasmMethodCall(CreateRefExpr("String"), "withRawData", [CreateRefExpr("bytes")])
+        } else {
+            CreateRefExpr("bytes")
+        })
     }
-    let str = t == "String"
-    let len = if (str) { "Int64(CPointer<UInt32>(p + 8).read())" } else { "CPointer<Int64>(p + 16).read()" }
-    let start = if (str) { "Int64(CPointer<UInt32>(p + 4).read())" } else { "CPointer<Int64>(p + 8).read()" }
-    return read + "let data = CPointer<" + rawPtr + ">(p).read() + 16 + " + start + "\n" +
-        "let count = " + len + "\nlet bytes = Array<UInt8>(count, repeat: 0u8)\n" +
-        "let h = acquireArrayRawData(bytes)\nvar i = 0i64\nwhile (i < count) { (h.pointer + i).write((data + i).read()); i++ }\nreleaseArrayRawData(h)\n" +
-        (if (str) { "String.withRawData(bytes)" } else { "bytes" }) + "\n} }\n" + write +
-        "let data = " + (if (str) { "v.rawData()" } else { "v" }) + "\n" +
-        "let p = LibC.malloc<UInt8>(count: 40 + data.size)\nif (p.isNull()) { return p }\nlet raw = p + 24\n" +
-        "CPointer<" + rawPtr + ">(p).write(raw)\nCPointer<UInt64>(raw).write(0u64)\n" +
-        "CPointer<Int64>(raw + 8).write(data.size)\n" +
-        (if (str) { "CPointer<UInt32>(p + 4).write(0u32)\nCPointer<UInt32>(p + 8).write(UInt32(data.size))\n" }
-         else { "CPointer<Int64>(p + 8).write(0i64)\nCPointer<Int64>(p + 16).write(data.size)\n" }) +
-        "let h = acquireArrayRawData(data)\nvar i = 0i64\nwhile (i < data.size) { (raw + 16 + i).write((h.pointer + i).read()); i++ }\nreleaseArrayRawData(h)\np\n} }"
+    return wasmFunc(name, ArrayList<FuncParam>([CreateFuncParam("p", rawType(), None, None)]),
+        wasmTypeFromString(t), ArrayList<Node>([wasmUnsafeBlock(nodes)]), pos, isPrivate: true)
+}
+
+private func buildDescriptorWrite(name: String, t: String, suffix: String, nested: Bool,
+    writeItem: Option<() -> Expr>, pos: Position): FuncDecl {
+    let nodes = ArrayList<Node>()
+    if (t.startsWith("Option<")) {
+        let item = jsInner(t)
+        let reprType: Type = if (writeItem.isSome()) { PrimitiveType("UInt32") }
+            else if (nested) { rawType() }
+            else if (item == "Bool") { PrimitiveType("UInt8") }
+            else { wasmTypeFromString(item) }
+        let lower: Expr = if (let Some(write) <- writeItem) { write() }
+            else if (nested) { wasmCallName(helperName("write", item) + suffix, [CreateRefExpr("x")]) }
+            else if (item == "Bool") {
+                CreateIfExpr(CreateRefExpr("x"),
+                    CreateBlock(ArrayList<Node>([wasmIntLit("1u8")])),
+                    CreateBlock(ArrayList<Node>([wasmIntLit("0u8")])), None)
+            } else { CreateRefExpr("x") }
+        nodes.add(wasmLet("p", CreateCallExpr(
+            wasmGenericMember(CreateRefExpr("LibC"), "malloc", [PrimitiveType("UInt8")]),
+            ArrayList<FuncArg>([CreateFuncArg(wasmIntLit("16"), "count")]))))
+        nodes.add(CreateIfExpr(
+            wasmMethodCall(CreateRefExpr("p"), "isNull", []),
+            CreateBlock(ArrayList<Node>([CreateReturnExpr(CreateRefExpr("p"))]))))
+        nodes.add(wasmMethodCall(
+            wasmPointerCast(PrimitiveType("UInt64"), CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("8"), TokenKind.ADD)),
+            "write", [wasmIntLit("0u64")]))
+        let somePat = EnumPattern()
+        somePat.constructor = CreateRefExpr("Some")
+        somePat.patterns.add(VarOrEnumPattern(SrcIdentifier("x")))
+        let letCond = LetPatternDestructor()
+        letCond.patterns.add(somePat)
+        letCond.initializer = CreateRefExpr("v")
+        let thenBlock = CreateBlock(ArrayList<Node>([
+            wasmMethodCall(CreateRefExpr("p"), "write", [wasmIntLit("1u8")]),
+            wasmMethodCall(
+                wasmPointerCast(reprType, CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("8"), TokenKind.ADD)),
+                "write", [lower])
+        ]))
+        let elseBlock = CreateBlock(ArrayList<Node>([
+            wasmMethodCall(CreateRefExpr("p"), "write", [wasmIntLit("0u8")])
+        ]))
+        nodes.add(CreateIfExpr(letCond, thenBlock, elseBlock, None))
+        nodes.add(CreateRefExpr("p"))
+    } else {
+        let str = t == "String"
+        nodes.add(wasmLet("data", if (str) { wasmMethodCall(CreateRefExpr("v"), "rawData", []) } else { CreateRefExpr("v") }))
+        nodes.add(wasmLet("p", CreateCallExpr(
+            wasmGenericMember(CreateRefExpr("LibC"), "malloc", [PrimitiveType("UInt8")]),
+            ArrayList<FuncArg>([CreateFuncArg(
+                CreateBinaryExpr(wasmIntLit("40"), CreateMemberAccess(CreateRefExpr("data"), "size"), TokenKind.ADD),
+                "count")]))))
+        nodes.add(CreateIfExpr(
+            wasmMethodCall(CreateRefExpr("p"), "isNull", []),
+            CreateBlock(ArrayList<Node>([CreateReturnExpr(CreateRefExpr("p"))]))))
+        nodes.add(wasmLet("raw", CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("24"), TokenKind.ADD)))
+        nodes.add(wasmMethodCall(wasmPointerCast(rawType(), CreateRefExpr("p")), "write", [CreateRefExpr("raw")]))
+        nodes.add(wasmMethodCall(wasmPointerCast(PrimitiveType("UInt64"), CreateRefExpr("raw")), "write", [wasmIntLit("0u64")]))
+        nodes.add(wasmMethodCall(
+            wasmPointerCast(PrimitiveType("Int64"), CreateBinaryExpr(CreateRefExpr("raw"), wasmIntLit("8"), TokenKind.ADD)),
+            "write", [CreateMemberAccess(CreateRefExpr("data"), "size")]))
+        if (str) {
+            nodes.add(wasmMethodCall(
+                wasmPointerCast(PrimitiveType("UInt32"), CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("4"), TokenKind.ADD)),
+                "write", [wasmIntLit("0u32")]))
+            nodes.add(wasmMethodCall(
+                wasmPointerCast(PrimitiveType("UInt32"), CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("8"), TokenKind.ADD)),
+                "write", [wasmTypeConv("UInt32", CreateMemberAccess(CreateRefExpr("data"), "size"))]))
+        } else {
+            nodes.add(wasmMethodCall(
+                wasmPointerCast(PrimitiveType("Int64"), CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("8"), TokenKind.ADD)),
+                "write", [wasmIntLit("0i64")]))
+            nodes.add(wasmMethodCall(
+                wasmPointerCast(PrimitiveType("Int64"), CreateBinaryExpr(CreateRefExpr("p"), wasmIntLit("16"), TokenKind.ADD)),
+                "write", [CreateMemberAccess(CreateRefExpr("data"), "size")]))
+        }
+        nodes.add(wasmLet("h", wasmCallName("acquireArrayRawData", [CreateRefExpr("data")])))
+        nodes.add(wasmLet("i", wasmIntLit("0i64"), isVar: true))
+        let dstAddr = CreateBinaryExpr(
+            CreateBinaryExpr(CreateRefExpr("raw"), wasmIntLit("16"), TokenKind.ADD),
+            CreateRefExpr("i"), TokenKind.ADD)
+        let srcAddr = CreateBinaryExpr(CreateMemberAccess(CreateRefExpr("h"), "pointer"), CreateRefExpr("i"), TokenKind.ADD)
+        nodes.add(wasmWhile(
+            CreateBinaryExpr(CreateRefExpr("i"), CreateMemberAccess(CreateRefExpr("data"), "size"), TokenKind.LT),
+            ArrayList<Node>([
+                wasmMethodCall(dstAddr, "write", [wasmMethodCall(srcAddr, "read", [])]),
+                wasmIncr(CreateRefExpr("i"))
+            ])))
+        nodes.add(wasmCallName("releaseArrayRawData", [CreateRefExpr("h")]))
+        nodes.add(CreateRefExpr("p"))
+    }
+    return wasmFunc(name, ArrayList<FuncParam>([CreateFuncParam("v", wasmTypeFromString(t), None, None)]),
+        rawType(), ArrayList<Node>([wasmUnsafeBlock(nodes)]), pos, isPrivate: true)
 }

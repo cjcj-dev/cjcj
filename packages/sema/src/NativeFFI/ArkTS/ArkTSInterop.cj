@@ -14,7 +14,7 @@ public import cjcj::sema.NativeFFI.ArkTS.Utils.{IsArkTSInteropEnabled, SetExperi
 public import cjcj::sema.NativeFFI.ArkTS.BeforeTypeCheck.{AddArkTSInteropImports, PrepareTypeCheck, PrepareClasses,
     PrepareInterfaces, DiagnoseCapabilityGate, DiagnoseArkTSDeclarations, DiagnoseArkTSHasThis,
     DiagnoseArkTSWriteOnlyPlacement, ValidateArkTSHasThisTypes}
-public import cjcj::sema.NativeFFI.ArkTS.Utils.{ArkTSEntryWrapperSource, ArkTSDeclOptions, IsGlobalVar}
+public import cjcj::sema.NativeFFI.ArkTS.Utils.{ArkTSDeclOptions, IsGlobalVar}
 public import cjcj::sema.NativeFFI.ArkTS.BeforeBodyTypeCheck.{ArkTSLoweringContext, LowerArkTSFunctions, BindArkTSSupportReferences}
 public import cjcj::sema.NativeFFI.ArkTS.BeforeBodyTypeCheck.{LowerArkTSClasses, RejectArkTSForeignInterfaceExtend}
 

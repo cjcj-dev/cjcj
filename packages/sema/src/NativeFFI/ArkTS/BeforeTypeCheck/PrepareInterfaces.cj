@@ -29,15 +29,12 @@ private func PrepareInterface(id: InterfaceDecl, file: File, pkg: Package, diag:
         RefuseClassLike(id, diag, "the wrapper needs the imported declaration 'ohos.ark_interop.JSObject'")
         return
     }
-    let source = "interface __cj_arkts_support {\n    func " + ARKTS_CLASS_REF_ACCESSOR + "(): JSObject\n}\n"
-    let holder = ParseArkTSReferenceHolder(source, id, diag, sources, imports)
-    if (holder.isNone() || !(holder.getOrThrow() is InterfaceDecl) || holder.getOrThrow().GetMemberDecls().isEmpty()) {
+    let accessorOpt = CreateArkTSReferenceAccessor(id, imports)
+    if (let None <- accessorOpt) {
         RefuseClassLike(id, diag, "cannot declare the wrapper reference accessor")
         return
     }
-    let accessor = holder.getOrThrow().GetMemberDecls()[0]
-    accessor.EnableAttr(Attribute.COMPILER_ADD)
-    InsertArkTSMember(id, accessor)
+    InsertArkTSMember(id, accessorOpt.getOrThrow())
     RemoveForeignModifier(id)
     for (member in id.GetMemberDecls()) {
         if (member is FuncDecl && !member.TestAttr(Attribute.CONSTRUCTOR)) { member.EnableAttr(Attribute.ABSTRACT) }

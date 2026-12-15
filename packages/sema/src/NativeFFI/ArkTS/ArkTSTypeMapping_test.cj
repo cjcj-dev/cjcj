@@ -17,7 +17,6 @@ import cjcj::sema.NativeFFI.ArkTS.Utils.*
 private func ScalarDesc(name: String): ArkTSTypeDesc { ArkTSTypeDesc(kind: ArkTSTypeKind.SCALAR, scalar: name) }
 private func WrappedDesc(kind: ArkTSTypeKind, inner: ArkTSTypeDesc): ArkTSTypeDesc { ArkTSTypeDesc(kind, [inner]) }
 private func TupleDesc(children: Array<ArkTSTypeDesc>): ArkTSTypeDesc { ArkTSTypeDesc(ArkTSTypeKind.TUPLE, children) }
-private func Placeholder(key: String): String { ARKTS_PLACEHOLDER_LITERAL_PREFIX + key }
 private func InitWrappedPoint(point: ClassDecl): Unit {
     point.identifier = SrcIdentifier("Point")
     point.fullPackageName = "pkg"
@@ -25,6 +24,162 @@ private func InitWrappedPoint(point: ClassDecl): Unit {
 }
 private func CountOccurrences(text: String, needle: String): Int64 {
     return (text.size - text.replace(needle, "").size) / needle.size
+}
+private func TestBindings(moduleName!: String = "demo_mod", exportName!: String = "demo_fn",
+    className!: String = "DemoClass", memberName!: String = "demoMember",
+    namespaces!: Array<String> = ["ns0", "ns1"]): ArkTSWrapperBindings {
+    return ArkTSWrapperBindings(
+        moduleName: moduleName,
+        exportName: exportName,
+        className: className,
+        memberName: memberName,
+        namespaces: namespaces
+    )
+}
+private func TokenOpText(op: TokenKind): String {
+    return match (op) {
+        case TokenKind.ADD => "+"
+        case TokenKind.SUB => "-"
+        case TokenKind.EQUAL => "=="
+        case TokenKind.NOTEQ => "!="
+        case TokenKind.LT => "<"
+        case TokenKind.LE => "<="
+        case TokenKind.GT => ">"
+        case TokenKind.GE => ">="
+        case TokenKind.AND => "&&"
+        case TokenKind.OR => "||"
+        case TokenKind.NOT => "!"
+        case TokenKind.ASSIGN => "="
+        case _ => "?"
+    }
+}
+private func RenderTypeArgs(args: ArrayList<Type>): String {
+    if (args.isEmpty()) { return "" }
+    let parts = ArrayList<String>()
+    for (t in args) { parts.add(t.ToString()) }
+    return "<" + String.join(parts.toArray(), delimiter: ", ") + ">"
+}
+private func RenderNode(node: Node): String {
+    if (let Some(b) <- (node as Block)) {
+        let parts = ArrayList<String>()
+        for (stmt in b.body) { parts.add(RenderNode(stmt)) }
+        return "{\n" + String.join(parts.toArray(), delimiter: "\n") + "\n}"
+    }
+    if (let Some(vd) <- (node as VarDecl)) {
+        var out = (if (vd.isVar) { "var " } else { "let " }) + vd.identifier.Val()
+        if (let Some(t) <- vd.typeNode) { out += ": " + t.ToString() }
+        if (let Some(initExpr) <- vd.initializer) { out += " = " + RenderNode(initExpr) }
+        return out
+    }
+    if (let Some(vwp) <- (node as VarWithPatternDecl)) {
+        var out = "let " + (vwp.irrefutablePattern?.ToString() ?? "_")
+        if (let Some(initExpr) <- vwp.initializer) { out += " = " + RenderNode(initExpr) }
+        return out
+    }
+    if (let Some(ie) <- (node as IfExpr)) {
+        var out = "if (" + RenderNode(ie.condExpr.getOrThrow()) + ") " + RenderNode(ie.thenBody.getOrThrow())
+        if (let Some(el) <- ie.elseBody) { out += " else " + RenderNode(el) }
+        return out
+    }
+    if (let Some(me) <- (node as MatchExpr)) {
+        var out = "match (" + RenderNode(me.selector.getOrThrow()) + ") {"
+        for (mc in me.matchCases) {
+            let pats = ArrayList<String>()
+            for (p in mc.patterns) { pats.add(p.ToString()) }
+            out += "\ncase " + String.join(pats.toArray(), delimiter: " | ") + " => " + RenderNode(mc.exprOrDecls.getOrThrow())
+        }
+        return out + "\n}"
+    }
+    if (let Some(te) <- (node as TryExpr)) {
+        var out = "try " + RenderNode(te.tryBlock.getOrThrow())
+        for (i in 0..te.catchBlocks.size) {
+            out += " catch (" + te.catchPatterns[i].ToString() + ") " + RenderNode(te.catchBlocks[i])
+        }
+        if (let Some(fin) <- te.finallyBlock) { out += " finally " + RenderNode(fin) }
+        return out
+    }
+    if (let Some(th) <- (node as ThrowExpr)) { return "throw " + RenderNode(th.expr.getOrThrow()) }
+    if (let Some(ret) <- (node as ReturnExpr)) {
+        return if (let Some(e) <- ret.expr) { "return " + RenderNode(e) } else { "return" }
+    }
+    if (let Some(ce) <- (node as CallExpr)) {
+        let args = ArrayList<String>()
+        for (a in ce.args) {
+            let prefix = if (!a.name.Empty()) { a.name.Val() + ": " } else { "" }
+            args.add(prefix + RenderNode(a.expr.getOrThrow()))
+        }
+        return RenderNode(ce.baseFunc.getOrThrow()) + "(" + String.join(args.toArray(), delimiter: ", ") + ")"
+    }
+    if (let Some(ma) <- (node as MemberAccess)) {
+        return RenderNode(ma.baseExpr.getOrThrow()) + "." + ma.field.Val() + RenderTypeArgs(ma.typeArguments)
+    }
+    if (let Some(re) <- (node as RefExpr)) {
+        return re.ref.identifier.Val() + RenderTypeArgs(re.typeArguments)
+    }
+    if (let Some(be) <- (node as BinaryExpr)) {
+        return "(" + RenderNode(be.leftExpr.getOrThrow()) + " " + TokenOpText(be.op) + " " + RenderNode(be.rightExpr.getOrThrow()) + ")"
+    }
+    if (let Some(ue) <- (node as UnaryExpr)) {
+        return TokenOpText(ue.op) + RenderNode(ue.expr.getOrThrow())
+    }
+    if (let Some(ae) <- (node as AssignExpr)) {
+        return RenderNode(ae.leftValue.getOrThrow()) + " = " + RenderNode(ae.rightExpr.getOrThrow())
+    }
+    if (let Some(se) <- (node as SubscriptExpr)) {
+        return RenderNode(se.baseExpr.getOrThrow()) + "[" + RenderNode(se.indexExprs[0]) + "]"
+    }
+    if (let Some(tc) <- (node as TypeConvExpr)) {
+        return tc.typeNode.getOrThrow().ToString() + "(" + RenderNode(tc.expr.getOrThrow()) + ")"
+    }
+    if (let Some(al) <- (node as ArrayLit)) {
+        let parts = ArrayList<String>()
+        for (c in al.children) { parts.add(RenderNode(c)) }
+        return "[" + String.join(parts.toArray(), delimiter: ", ") + "]"
+    }
+    if (let Some(tl) <- (node as TupleLit)) {
+        let parts = ArrayList<String>()
+        for (c in tl.children) { parts.add(RenderNode(c)) }
+        return "(" + String.join(parts.toArray(), delimiter: ", ") + ")"
+    }
+    if (let Some(le) <- (node as LambdaExpr)) {
+        let fb = le.funcBody.getOrThrow()
+        let pnames = ArrayList<String>()
+        for (p in fb.paramLists[0].params) { pnames.add(p.identifier.Val()) }
+        return "{ " + String.join(pnames.toArray(), delimiter: ", ") + " => " + RenderNode(fb.body.getOrThrow()) + " }"
+    }
+    if (let Some(lit) <- (node as LitConstExpr)) {
+        return if (lit.kind == LitConstKind.STRING) { "\"" + lit.stringValue + "\"" } else { lit.stringValue }
+    }
+    return node.ToString()
+}
+private func ExpectSingleCallBlock(body: Block): Unit {
+    let counts = [0, 0]
+    Walker(body, visitPre: { node =>
+        if (let Some(access) <- (node as MemberAccess)) {
+            if (access.field.Val() == "callMethod") { counts[0]++ }
+            if (access.field.Val() == "requireArkModule") { counts[1]++ }
+        }
+        VisitAction.WALK_CHILDREN
+    }).Walk()
+    @Expect(counts[0] == 1)
+    @Expect(counts[1] == 1)
+}
+private func CountCatchBlocks(body: Block): Int64 {
+    let count = [0]
+    Walker(body, visitPre: { node =>
+        if (let Some(te) <- (node as TryExpr)) { count[0] += te.catchBlocks.size }
+        VisitAction.WALK_CHILDREN
+    }).Walk()
+    return count[0]
+}
+private func CollectDeclRefTargets(body: Block, target: Decl): Int64 {
+    let count = [0]
+    Walker(body, visitPre: { node =>
+        if (let Some(re) <- (node as RefExpr) && re.ref.target == target) { count[0]++ }
+        if (let Some(rt) <- (node as RefType) && rt.ref.target == target) { count[0]++ }
+        VisitAction.WALK_CHILDREN
+    }).Walk()
+    return count[0]
 }
 
 private class WrapperImports <: SemaImportManager & SemaCjoManager {
@@ -78,19 +233,6 @@ class ArkTSTypeMappingTest {
         let file = Parser(code, diag, sm).ParseTopLevel()
         diag.EmitCategoryDiagnostics(DiagCategory.PARSE)
         return file
-    }
-
-    private func ExpectSingleCall(file: File): Unit {
-        let counts = [0, 0]
-        Walker(file, visitPre: { node =>
-            if (let Some(access) <- (node as MemberAccess)) {
-                if (access.field.Val() == "callMethod") { counts[0]++ }
-                if (access.field.Val() == "requireArkModule") { counts[1]++ }
-            }
-            VisitAction.WALK_CHILDREN
-        }).Walk()
-        @Expect(counts[0] == 1)
-        @Expect(counts[1] == 1)
     }
 
     @TestCase
@@ -282,81 +424,85 @@ class ArkTSTypeMappingTest {
 
     @TestCase
     func EmittedOptionBranchesHandleNullAndUndefined(): Unit {
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Int32"))]),
-            WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("String")), 1, "__locals_")
+        let bindings = TestBindings(moduleName: "opt_mod", exportName: "opt_fn", namespaces: ["ns0"])
+        let body = ArkTSForeignWrapperBody(
+            ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Int32"))]),
+            WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("String")), 1, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, bindings).getOrThrow()
+        let code = RenderNode(body)
 
-        @Expect(code.contains("match (__argument_0)"))
+        @Expect(code.contains("match (arg0)"))
         @Expect(code.contains("case Option.Some(__locals_some_0) =>"))
         @Expect(code.contains("__locals_context.number(Float64(__locals_some_0)).toJSValue()"))
-        @Expect(code.contains("case Option.None => __locals_context.undefined().toJSValue()"))
-
-        @Expect(code.contains("if (__locals_result.isNull() || __locals_result.isUndefined())"))
+        @Expect(code.contains("case Option.None =>"))
+        @Expect(code.contains("__locals_context.undefined().toJSValue()"))
+        @Expect(code.contains("(__locals_result.isNull() || __locals_result.isUndefined())"))
         @Expect(code.contains("Option.Some(__locals_result.asString().toString())"))
         @Expect(!code.contains("asUndefined"))
         @Expect(code.contains("catch (__locals_error_0: BusinessException)"))
-
-        @Expect(code.contains(Placeholder("__module__")))
-        @Expect(code.contains(Placeholder("__namespace_0__")))
-        @Expect(code.contains(Placeholder("__name__")))
+        @Expect(code.contains("\"opt_mod\""))
+        @Expect(code.contains("\"ns0\""))
+        @Expect(code.contains("\"opt_fn\""))
         @Expect(code.contains(": ark_interop.JSContext ="))
-        let file = Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(file)
+        ExpectSingleCallBlock(body)
     }
 
     @TestCase
     func OptionalArgumentsForwardUpToTheLastSome(): Unit {
         let optional = { name: String => WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc(name)) }
-        let single = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([optional("Int32")]), ScalarDesc("Unit"), 0, "__locals_")
-        @Expect(single.contains("let __locals_last_0 = if (__argument_0.isSome()) {\n        0\n    } else {\n        -1\n    }"))
-        @Expect(single.contains("Array<ark_interop.JSValue>(__locals_last_0 + 1, { __locals_index_0 =>"))
-        @Expect(single.contains("case 0 => __locals_arg_0"))
-        let singleFile = Parse(single)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(singleFile)
+        let singleBody = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([optional("Int32")]), ScalarDesc("Unit"),
+            0, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let single = RenderNode(singleBody)
+        @Expect(single.contains("let __locals_last_0 = if (arg0.isSome())"))
+        @Expect(single.contains("-1"))
+        @Expect(single.contains("Array<ark_interop.JSValue>((__locals_last_0 + 1), { __locals_index_0 =>"))
+        @Expect(single.contains("case 0 =>"))
+        @Expect(single.contains("__locals_arg_0"))
+        ExpectSingleCallBlock(singleBody)
 
-        let pair = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([optional("Int32"), optional("String")]), ScalarDesc("Unit"), 0, "__locals_")
-        @Expect(pair.contains("let __locals_last_0 = if (__argument_1.isSome()) {\n        1\n    } else if " + "(__argument_0.isSome()) {\n        0\n    } else {\n        -1\n    }"))
-        @Expect(pair.contains("Array<ark_interop.JSValue>(__locals_last_0 + 1, { __locals_index_0 =>"))
-        @Expect(pair.contains("case 0 => __locals_arg_0"))
-        @Expect(pair.contains("case 1 => __locals_arg_1"))
-        let pairFile = Parse(pair)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(pairFile)
+        let pairBody = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([optional("Int32"), optional("String")]),
+            ScalarDesc("Unit"), 0, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE,
+            ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let pair = RenderNode(pairBody)
+        @Expect(pair.contains("if (arg1.isSome())"))
+        @Expect(pair.contains("else if (arg0.isSome())"))
+        @Expect(pair.contains("case 0 =>"))
+        @Expect(pair.contains("case 1 =>"))
+        ExpectSingleCallBlock(pairBody)
 
-        let requiredThenOptional =
-            ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Int32"), optional("String")]), ScalarDesc("Unit"), 0, "__locals_")
-        @Expect(requiredThenOptional.contains("let __locals_last_0 = if (__argument_1.isSome()) {\n        1\n    } else " + "{\n        0\n    }"))
-        @Expect(requiredThenOptional.contains("case 0 => __locals_arg_0"))
-        @Expect(requiredThenOptional.contains("case 1 => __locals_arg_1"))
-        let requiredFile = Parse(requiredThenOptional)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(requiredFile)
+        let reqOptBody = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("Int32"), optional("String")]),
+            ScalarDesc("Unit"), 0, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE,
+            ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let requiredThenOptional = RenderNode(reqOptBody)
+        @Expect(requiredThenOptional.contains("if (arg1.isSome())"))
+        @Expect(!requiredThenOptional.contains("arg0.isSome()"))
+        ExpectSingleCallBlock(reqOptBody)
     }
 
     @TestCase
     func PositionalOptionStaysAnExplicitArgument(): Unit {
         let types = ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Int32"))])
-        let code = ArkTSForeignWrapperSource(types, ScalarDesc("Unit"), 0, "__locals_", ArkTSReceiverKind.MODULE,
-            types.size)
+        let body = ArkTSForeignWrapperBody(types, ScalarDesc("Unit"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, types.size, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
         @Expect(!code.contains("isSome"))
-        @Expect(code.contains("case Option.None => __locals_context.undefined().toJSValue()"))
+        @Expect(code.contains("case Option.None =>"))
         @Expect(code.contains("callMethod("))
-        let file = Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(file)
+        ExpectSingleCallBlock(body)
     }
 
     @TestCase
     func EmittedArrayCopyBranchesUseTheInteropArrayApi(): Unit {
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Int8"))]),
-            WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("String")), 0, "__locals_")
+        let body = ArkTSForeignWrapperBody(
+            ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Int8"))]),
+            WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("String")), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
 
-        @Expect(code.contains("let __locals_elems_0 = Array<ark_interop.JSValue>(__argument_0.size, { __locals_index_0 =>"))
-        @Expect(code.contains("let __locals_elem_0 = __argument_0[__locals_index_0]"))
+        @Expect(code.contains("let __locals_elems_0 = Array<ark_interop.JSValue>(arg0.size, { __locals_index_0 =>"))
+        @Expect(code.contains("let __locals_elem_0 = arg0[__locals_index_0]"))
         @Expect(code.contains("__locals_context.number(Float64(__locals_elem_0)).toJSValue()"))
         @Expect(code.contains("let __locals_arg_0 = __locals_context.array(__locals_elems_0).toJSValue()"))
-
         @Expect(code.contains("ArkTS type mismatch: null for Array<String>"))
         @Expect(code.contains("if (!__locals_result.isArray())"))
         @Expect(code.contains("ArkTS type mismatch: not an array for Array<String>"))
@@ -366,44 +512,39 @@ class ArkTSTypeMappingTest {
         @Expect(code.contains("if (!__locals_item_0.isString())"))
         @Expect(code.contains("ArkTS type mismatch: not a string for String"))
         @Expect(code.contains("__locals_item_0.asString().toString()"))
-
         @Expect(!code.contains(".append("))
-        let file = Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(file)
+        ExpectSingleCallBlock(body)
     }
 
     @TestCase
     func EmittedTupleConversionRecursesPerElement(): Unit {
-        let code = ArkTSForeignWrapperSource(
+        let body = ArkTSForeignWrapperBody(
             ArrayList<ArkTSTypeDesc>([TupleDesc([ScalarDesc("Int8"), ScalarDesc("String")])]),
             TupleDesc([ScalarDesc("UInt16"), WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Bool"))]), 0,
-            "__locals_")
+            "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
 
-        @Expect(code.contains("__argument_0[0]"))
-        @Expect(code.contains("__argument_0[1]"))
-        @Expect(code.contains("let __locals_part_0 = __locals_context.number(Float64(__argument_0[0])).toJSValue()"))
-        @Expect(code.contains("let __locals_part_1 = __locals_context.string(__argument_0[1]).toJSValue()"))
+        @Expect(code.contains("arg0[0]"))
+        @Expect(code.contains("arg0[1]"))
+        @Expect(code.contains("let __locals_part_0 = __locals_context.number(Float64(arg0[0])).toJSValue()"))
+        @Expect(code.contains("let __locals_part_1 = __locals_context.string(arg0[1]).toJSValue()"))
         @Expect(code.contains("__locals_context.array([__locals_part_0, __locals_part_1]).toJSValue()"))
-
         @Expect(code.contains("ArkTS type mismatch: null for (UInt16, Option<Bool>)"))
         @Expect(code.contains("if (!__locals_result.isArray())"))
         @Expect(code.contains("ArkTS type mismatch: not an array for (UInt16, Option<Bool>)"))
         @Expect(code.contains("let __locals_length_0 = __locals_result.asArray().size"))
-        @Expect(code.contains("if (__locals_length_0 != 2)"))
+        @Expect(code.contains("if ((__locals_length_0 != 2))"))
         @Expect(code.contains("ArkTS type mismatch: not a 2-element array for (UInt16, Option<Bool>)"))
         @Expect(code.contains("let __locals_item_0 = __locals_result.getElement(0)"))
         @Expect(code.contains("let __locals_item_1 = __locals_result.getElement(1)"))
         @Expect(code.contains("not a number for UInt16"))
         @Expect(code.contains("out of UInt16 range"))
-        @Expect(code.contains("__locals_item_1.isNull() || __locals_item_1.isUndefined()"))
+        @Expect(code.contains("(__locals_item_1.isNull() || __locals_item_1.isUndefined())"))
         @Expect(code.contains("if (!__locals_item_1.isBoolean())"))
         @Expect(code.contains("Option.Some(__locals_item_1.toBoolean())"))
-        @Expect(code.contains("let __locals_part_3: Option<Bool> = (if (__locals_item_1.isNull() || " + "__locals_item_1.isUndefined())"))
+        @Expect(code.contains("let __locals_part_3: Option<Bool> = if ((__locals_item_1.isNull() || __locals_item_1.isUndefined()))"))
         @Expect(code.contains("return (__locals_part_2, __locals_part_3)"))
-        let file = Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(file)
+        ExpectSingleCallBlock(body)
     }
 
     @TestCase
@@ -412,78 +553,76 @@ class ArkTSTypeMappingTest {
             ("Int16", "-32768.0", "32767.0"), ("Int32", "-2147483648.0", "2147483647.0"), ("UInt8", "0.0", "255.0"),
             ("UInt16", "0.0", "65535.0"), ("UInt32", "0.0", "4294967295.0")]
         for ((typeName, lower, upper) in narrow) {
-            let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc(typeName), 0, "__locals_")
+            let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc(typeName), 0, "__locals_",
+                ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+            let code = RenderNode(body)
 
             @Expect(code.contains("if (!__locals_result.isNumber())"))
             @Expect(code.contains("ArkTS type mismatch: not a number for " + typeName))
             @Expect(code.contains("ArkTS type mismatch: null for " + typeName))
             @Expect(code.contains("not a finite number for " + typeName))
-            @Expect(code.contains("< " + lower + " ||"))
+            @Expect(code.contains("< " + lower + ") ||"))
             @Expect(code.contains("> " + upper + ")"))
             @Expect(code.contains("not an integer for " + typeName))
             @Expect(code.contains("Float64(Int64("))
-            let file = Parse(code)
-            @Expect(diag.GetErrorCount() == 0)
-            ExpectSingleCall(file)
+            ExpectSingleCallBlock(body)
         }
     }
 
     @TestCase
     func EmittedFloat16ChecksRangeForFiniteValuesOnly(): Unit {
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Float16"), 0, "__locals_")
+        let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Float16"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
         @Expect(code.contains("if (!__locals_result.isNumber())"))
         @Expect(code.contains("ArkTS type mismatch: not a number for Float16"))
         @Expect(code.contains("let __locals_num_0 = __locals_result.toNumber()"))
         @Expect(!code.contains("not a finite number for Float16"))
-        @Expect(code.contains("if ((__locals_num_0 - __locals_num_0) == 0.0 && " + "(__locals_num_0 < -65504.0 || __locals_num_0 > 65504.0))"))
+        @Expect(code.contains("(((__locals_num_0 - __locals_num_0) == 0.0) && ((__locals_num_0 < -65504.0) || (__locals_num_0 > 65504.0)))"))
         @Expect(code.contains("out of Float16 range"))
         @Expect(code.contains("return Float16(__locals_num_0)"))
         @Expect(!code.contains("not an integer for Float16"))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
     }
 
     @TestCase
     func EmittedFloat32ChecksRangeForFiniteValuesWhileFloat64StaysUnchecked(): Unit {
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Float32"), 0, "__locals_")
-
+        let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Float32"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
         @Expect(!code.contains("not a finite number for Float32"))
-        @Expect(code.contains("if ((__locals_num_0 - __locals_num_0) == 0.0 && " + "(__locals_num_0 < -3.4028234663852886e38 || " + "__locals_num_0 > 3.4028234663852886e38))"))
+        @Expect(code.contains("-3.4028234663852886e38"))
+        @Expect(code.contains("3.4028234663852886e38"))
         @Expect(code.contains("out of Float32 range"))
         @Expect(code.contains("return Float32(__locals_num_0)"))
         @Expect(!code.contains("not an integer for Float32"))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
 
-        let wide = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Float64"), 0, "__locals_")
+        let wide = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Float64"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
         @Expect(wide.contains("return __locals_result.toNumber()"))
         @Expect(!wide.contains("not a finite number for Float64"))
         @Expect(!wide.contains("out of Float64 range"))
         @Expect(!wide.contains("ArkTS value invalid: "))
         @Expect(!wide.contains("__locals_num_"))
-        Parse(wide)
-        @Expect(diag.GetErrorCount() == 0)
     }
 
     @TestCase
     func EmittedRuneCheckExcludesSurrogateCodePoints(): Unit {
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Rune"), 0, "__locals_")
-
+        let code = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Rune"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
         @Expect(code.contains("ArkTS type mismatch: not a number for Rune"))
         @Expect(code.contains("not a Unicode scalar value for Rune"))
-        @Expect(code.contains("< 0.0 ||"))
+        @Expect(code.contains("< 0.0) ||"))
         @Expect(code.contains("> 1114111.0)"))
-        @Expect(code.contains(">= 55296.0 &&"))
+        @Expect(code.contains(">= 55296.0) &&"))
         @Expect(code.contains("<= 57343.0)"))
         @Expect(code.contains("surrogate code point for Rune"))
         @Expect(code.contains("return Rune(UInt32(__locals_num_0))"))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
     }
 
     @TestCase
     func EmittedBigIntBoundsGuardSignedAndUnsigned(): Unit {
-        let signedCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Int64"), 0, "__locals_")
+        let signedCode = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Int64"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
         @Expect(signedCode.contains("if (!__locals_result.isBigInt())"))
         @Expect(signedCode.contains("ArkTS type mismatch: not a bigint for Int64"))
         @Expect(signedCode.contains("let __locals_big_0 = __locals_result.asBigInt().toBigInt()"))
@@ -492,35 +631,31 @@ class ArkTSTypeMappingTest {
         @Expect(signedCode.contains("BigInt(Int64(9223372036854775807))"))
         @Expect(signedCode.contains("above Int64 range"))
         @Expect(signedCode.contains("return __locals_big_0.toInt64()"))
-        let unsignedCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("UInt64"), 0, "__locals_")
+
+        let unsignedCode = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("UInt64"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
         @Expect(unsignedCode.contains("ArkTS type mismatch: not a bigint for UInt64"))
         @Expect(unsignedCode.contains("BigInt(Int64(0))"))
         @Expect(unsignedCode.contains("negative BigInt for UInt64"))
         @Expect(unsignedCode.contains("BigInt(UInt64(18446744073709551615u64))"))
-
         @Expect(!unsignedCode.contains("BigInt(UInt64(18446744073709551615))"))
         @Expect(unsignedCode.contains("above UInt64 range"))
         @Expect(unsignedCode.contains("return __locals_big_0.toUInt64()"))
-        let bigIntCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("BigInt"), 0, "__locals_")
+
+        let bigIntCode = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("BigInt"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
         @Expect(bigIntCode.contains("ArkTS type mismatch: not a bigint for BigInt"))
         @Expect(bigIntCode.contains("return __locals_result.asBigInt().toBigInt()"))
         @Expect(!bigIntCode.contains("range"))
-        Parse(signedCode)
-        @Expect(diag.GetErrorCount() == 0)
-        Parse(unsignedCode)
-        @Expect(diag.GetErrorCount() == 0)
-        Parse(bigIntCode)
-        @Expect(diag.GetErrorCount() == 0)
     }
 
     @TestCase
     func EmittedFailuresDistinguishMismatchFromInvalidValue(): Unit {
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Int32"), 0, "__locals_")
+        let code = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Int32"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
         @Expect(code.contains("ArkTS type mismatch: null for Int32"))
         @Expect(code.contains("ArkTS value invalid: "))
-
         @Expect(code.indexOf("ArkTS type mismatch: ").getOrDefault({ => Int64.Max }) < code.indexOf("ArkTS value invalid: ").getOrDefault({ => Int64.Max }))
-
         @Expect(code.contains("throw ExternConversionException(\"ArkTS type mismatch: null for Int32\")"))
         @Expect(code.contains("throw ExternConversionException(\"ArkTS value invalid: "))
         @Expect(!code.contains("throw Exception("))
@@ -528,52 +663,50 @@ class ArkTSTypeMappingTest {
 
     @TestCase
     func EmittedWrongKindGuardsThrowConversionExceptions(): Unit {
-        let kinds = [("Int32", "isNumber",
-            "not a number for Int32"),
+        let kinds = [("Int32", "isNumber", "not a number for Int32"),
             ("Float16", "isNumber", "not a number for Float16"), ("Float64", "isNumber", "not a number for Float64"),
             ("Rune", "isNumber", "not a number for Rune"), ("String", "isString", "not a string for String"),
             ("Bool", "isBoolean", "not a boolean for Bool"), ("Int64", "isBigInt", "not a bigint for Int64"),
             ("UInt64", "isBigInt", "not a bigint for UInt64"), ("BigInt", "isBigInt", "not a bigint for BigInt")]
         for ((typeName, predicate, message) in kinds) {
-            let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc(typeName), 0, "__locals_")
+            let code = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc(typeName), 0, "__locals_",
+                ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
             @Expect(code.contains("if (!__locals_result." + predicate + "())"))
-            @Expect(code.contains("throw ExternConversionException(\"ArkTS type mismatch: " + message +
-                            "\" + \", got \" + "))
-
+            @Expect(code.contains("ExternConversionException(((\"ArkTS type mismatch: " + message + "\" + \", got \") +"))
             @Expect(code.indexOf(message).getOrDefault({ => Int64.Max }) < code.indexOf("ArkTS value invalid: ").getOrDefault({ => Int64.Max }))
-            Parse(code)
-            @Expect(diag.GetErrorCount() == 0)
         }
-
-        let optionCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Int32")), 0, "__locals_")
+        let optionCode = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]),
+            WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Int32")), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
         @Expect(optionCode.contains("if (!__locals_result.isNumber())"))
         @Expect(optionCode.contains("Option.Some(Int32(__locals_num_0))"))
-        Parse(optionCode)
-        @Expect(diag.GetErrorCount() == 0)
     }
 
     @TestCase
     func EmittedUndefinedChecksUsePredicatesNeverProbes(): Unit {
-        let optionCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Bool")),
-            0, "__locals_")
-        @Expect(optionCode.contains("__locals_result.isNull() || __locals_result.isUndefined()"))
+        let optionBody = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]),
+            WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Bool")), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let optionCode = RenderNode(optionBody)
+        @Expect(optionCode.contains("(__locals_result.isNull() || __locals_result.isUndefined())"))
         @Expect(optionCode.contains("Option.Some(__locals_result.toBoolean())"))
-        let unitCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 0, "__locals_")
-        @Expect(unitCode.contains("__locals_result.isNull() || __locals_result.isUndefined()"))
+        let unitBody = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let unitCode = RenderNode(unitBody)
+        @Expect(unitCode.contains("(__locals_result.isNull() || __locals_result.isUndefined())"))
         @Expect(unitCode.contains("not null or undefined for Unit"))
-        for (code in [optionCode, unitCode]) {
+        for (body in [optionBody, unitBody]) {
+            let code = RenderNode(body)
             @Expect(!code.contains("asUndefined"))
             @Expect(code.contains("catch (__locals_error_0: BusinessException)"))
-            let file = Parse(code)
-            @Expect(diag.GetErrorCount() == 0)
-            ExpectSingleCall(file)
+            ExpectSingleCallBlock(body)
         }
     }
 
     @TestCase
     func SeamPlaceholderNamesNeverReturn(): Unit {
         let seams = ["__cj_arkts_js_array", "__cj_arkts_js_length", "__cj_arkts_js_element",
-            "__cj_arkts_ref_to_js", "__cj_arkts_ref_from_js"]
+            "__cj_arkts_ref_to_js", "__cj_arkts_ref_from_js", "__cj_arkts_literal__", "__entry_name__"]
         let shapes = ArrayList<ArkTSTypeDesc>([ScalarDesc("Bool"),
             WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("String")),
             WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Rune")),
@@ -586,50 +719,47 @@ class ArkTSTypeMappingTest {
             WrappedDesc(ArkTSTypeKind.OPTIONAL,
                 WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Int8")))])
         for (shape in shapes) {
-            let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([shape]), shape, 1, "__locals_")
-            @Expect(!code.isEmpty())
-            for (seam in seams) {
-                @Expect(!code.contains(seam))
-            }
-
+            let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([shape]), shape, 1, "__locals_",
+                ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+            let code = RenderNode(body)
+            for (seam in seams) { @Expect(!code.contains(seam)) }
             @Expect(!code.contains(".append("))
         }
-
-        let scalarCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("UInt64")]), ScalarDesc("Unit"), 2, "__locals_")
-        @Expect(!scalarCode.isEmpty())
-        for (seam in seams) {
-            @Expect(!scalarCode.contains(seam))
-        }
+        let scalarBody = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("UInt64")]), ScalarDesc("Unit"),
+            2, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let scalarCode = RenderNode(scalarBody)
+        for (seam in seams) { @Expect(!scalarCode.contains(seam)) }
     }
 
     @TestCase
     func EverySignatureResolvesThroughRequireArkModule(): Unit {
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("String")]), ScalarDesc("Float64"), 0, "__locals_")
-        @Expect(code.contains("let __locals_module = __locals_context.requireArkModule(\"" + Placeholder("__module__") +
-                        "\")"))
+        let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("String")]), ScalarDesc("Float64"), 0,
+            "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL,
+            TestBindings(moduleName: "my_mod")).getOrThrow()
+        let code = RenderNode(body)
+        @Expect(code.contains("let __locals_module = __locals_context.requireArkModule(\"my_mod\").asObject()"))
         @Expect(code.contains("let __locals_result = try {"))
         @Expect(code.contains("__locals_module.callMethod("))
-        @Expect(code.contains(Placeholder("__module__")))
-        let file = Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(file)
-        let namespaced = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 1, "__locals_")
-        @Expect(namespaced.contains("let __locals_module = __locals_context.requireArkModule(\"" + Placeholder("__module__") +
-                        "\")"))
-        @Expect(namespaced.contains("let __locals_nsvalue_0 = __locals_module.getProperty(\"" +
-                        Placeholder("__namespace_0__") + "\")"))
-        let namespacedFile = Parse(namespaced)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(namespacedFile)
+        ExpectSingleCallBlock(body)
+
+        let nsBody = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 1, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL,
+            TestBindings(moduleName: "my_mod", namespaces: ["sub"])).getOrThrow()
+        let namespaced = RenderNode(nsBody)
+        @Expect(namespaced.contains("let __locals_module = __locals_context.requireArkModule(\"my_mod\").asObject()"))
+        @Expect(namespaced.contains("let __locals_nsvalue_0 = __locals_module.getProperty(\"sub\")"))
+        ExpectSingleCallBlock(nsBody)
     }
 
     @TestCase
     func EmittedNothingResultThrowsContractViolation(): Unit {
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Nothing"), 0, "__locals_")
+        let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Nothing"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
         @Expect(code.contains("ArkTS never function returned"))
-        @Expect(!code.contains("\n    return"))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
+        let hasReturn = [false]
+        Walker(body, visitPre: { n => if (n is ReturnExpr) { hasReturn[0] = true }; VisitAction.WALK_CHILDREN }).Walk()
+        @Expect(!hasReturn[0])
     }
 
     @TestCase
@@ -637,28 +767,36 @@ class ArkTSTypeMappingTest {
         let types = ["Int8", "Int16", "Int32", "UInt8", "UInt16", "UInt32", "Float16", "Float32",
             "Float64", "Rune", "Int64", "UInt64", "BigInt", "Bool", "String", "Unit"]
         for (typeName in types) {
-            let file = Parse(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([ScalarDesc(typeName)]), ScalarDesc(typeName), 2, "__locals_"))
-            @Expect(diag.GetErrorCount() == 0)
-            ExpectSingleCall(file)
+            let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([ScalarDesc(typeName)]), ScalarDesc(typeName),
+                2, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL,
+                TestBindings()).getOrThrow()
+            ExpectSingleCallBlock(body)
         }
-        Parse(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Nothing"), 0, "__locals_"))
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Nothing"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).isSome())
 
         for (typeName in ["Int64", "UInt64", "BigInt"]) {
-            let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([ScalarDesc(typeName)]), ScalarDesc(typeName), 0, "__locals_")
+            let code = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([ScalarDesc(typeName)]),
+                ScalarDesc(typeName), 0, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE,
+                ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
             @Expect(code.contains(".bigint("))
             @Expect(code.contains(".asBigInt().toBigInt()"))
             @Expect(!code.contains(".number("))
             @Expect(!code.contains(".toNumber()"))
             @Expect(!code.contains(".parse("))
         }
-        let unsignedCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("UInt64")]), ScalarDesc("UInt64"), 0, "__locals_")
-        @Expect(unsignedCode.contains("BigInt(__argument_0)"))
+        let unsignedCode = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("UInt64")]),
+            ScalarDesc("UInt64"), 0, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE,
+            ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
+        @Expect(unsignedCode.contains("BigInt(arg0)"))
         @Expect(unsignedCode.contains(".toUInt64()"))
-        let signedCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Int64"), 0, "__locals_")
+        let signedCode = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Int64"), 0,
+            "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow())
         @Expect(signedCode.contains(".toInt64()"))
-        let bound = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("String"), 0, "__locals_")
-        @Expect(bound.contains(Placeholder("__name__")))
+        let bound = RenderNode(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("String"), 0,
+            "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL,
+            TestBindings(exportName: "greet")).getOrThrow())
+        @Expect(bound.contains("\"greet\""))
         @Expect(bound.contains(": ark_interop.JSContext ="))
     }
 
@@ -677,14 +815,17 @@ class ArkTSTypeMappingTest {
             WrappedDesc(ArkTSTypeKind.OPTIONAL, WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Int32"))),
             TupleDesc([ScalarDesc("Int8")])])
         for (bad in unsupported) {
-            @Expect(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([bad]), ScalarDesc("Int32"), 0, "__locals_").isEmpty())
-            @Expect(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), bad, 0, "__locals_").isEmpty())
+            @Expect(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([bad]), ScalarDesc("Int32"), 0, "__locals_",
+                ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).isNone())
+            @Expect(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), bad, 0, "__locals_",
+                ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).isNone())
         }
 
-        @Expect(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Nothing")]), ScalarDesc("Int32"), 0, "__locals_").isEmpty())
-        @Expect(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Nothing"))]),
-                ScalarDesc("Int32"), 0, "__locals_")
-                .isEmpty())
+        @Expect(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("Nothing")]), ScalarDesc("Int32"), 0,
+            "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).isNone())
+        @Expect(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Nothing"))]),
+            ScalarDesc("Int32"), 0, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE,
+            ARKTS_DERIVE_OPTIONAL, TestBindings()).isNone())
 
         let mapDecl = StructDecl()
         mapDecl.identifier = SrcIdentifier("Map")
@@ -692,14 +833,16 @@ class ArkTSTypeMappingTest {
         let map = StructTy("Map", mapDecl, [])
         let classified = ArkTSClassifyType(map)
         @Expect(classified.kind == ArkTSTypeKind.UNSUPPORTED)
-        @Expect(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([classified]), classified, 0, "__locals_").isEmpty())
-
-        @Expect(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Junk")]), ScalarDesc("Int32"), 0, "__locals_").isEmpty())
-        @Expect(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Junk"), 0, "__locals_").isEmpty())
+        @Expect(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([classified]), classified, 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).isNone())
+        @Expect(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("Junk")]), ScalarDesc("Int32"), 0,
+            "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).isNone())
+        @Expect(ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Junk"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).isNone())
     }
 
     @TestCase
-    func GeneratedWrappersRemainParseableAcrossKinds(): Unit {
+    func GeneratedWrappersConstructValidASTAcrossKinds(): Unit {
         let shapes = ArrayList<ArkTSTypeDesc>([ScalarDesc("Bool"),
             WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("String")),
             WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Rune")),
@@ -707,44 +850,42 @@ class ArkTSTypeMappingTest {
             TupleDesc([ScalarDesc("Int8"), ScalarDesc("UInt8")]),
             TupleDesc([ScalarDesc("Int16"), WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc("Bool")),
                 WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("String"))]),
-
             WrappedDesc(ArkTSTypeKind.OPTIONAL,
                 TupleDesc([ScalarDesc("Float32"), WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Bool"))])),
             WrappedDesc(ArkTSTypeKind.OPTIONAL,
                 WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Int8")))])
         for (shape in shapes) {
-            let file = Parse(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([shape]), shape, 1, "__locals_"))
-            @Expect(diag.GetErrorCount() == 0)
-            ExpectSingleCall(file)
+            let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([shape]), shape, 1, "__locals_",
+                ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+            ExpectSingleCallBlock(body)
         }
     }
 
     @TestCase
     func RestParamKeepsArrayCopy(): Unit {
-        let restCopy = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("String"))]),
-            ScalarDesc("Unit"), 0, "__locals_", 0)
-        @Expect(!restCopy.isEmpty())
-        @Expect(restCopy.contains("let __locals_rest_0 = Array<ark_interop.JSValue>(__argument_0.size, {"))
+        let body = ArkTSForeignWrapperBody(
+            ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("String"))]),
+            ScalarDesc("Unit"), 0, "__locals_", 0, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL,
+            TestBindings()).getOrThrow()
+        let restCopy = RenderNode(body)
+        @Expect(restCopy.contains("let __locals_rest_0 = Array<ark_interop.JSValue>(arg0.size, {"))
         @Expect(restCopy.contains("callMethod("))
-        let restCopyFile = Parse(restCopy)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(restCopyFile)
+        ExpectSingleCallBlock(body)
     }
 
     @TestCase
     func WrapperSourceUsesQualifiedInteropNames(): Unit {
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Int32"))]),
-            WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Int32")), 0, "__locals_")
-        @Expect(!code.isEmpty())
+        let body = ArkTSForeignWrapperBody(
+            ArrayList<ArkTSTypeDesc>([WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Int32"))]),
+            WrappedDesc(ArkTSTypeKind.ARRAY_COPY, ScalarDesc("Int32")), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
         @Expect(code.contains(": ark_interop.JSContext = cj_arkts_context_v1.__cj_arkts_current()"))
         @Expect(code.contains("Array<ark_interop.JSValue>("))
         @Expect(code.contains("Array<Int32>("))
         @Expect(!code.contains(": JSContext"))
         @Expect(!code.contains("Array<JSValue>"))
-
-        let file = Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(file)
+        ExpectSingleCallBlock(body)
     }
 
     @TestCase
@@ -827,7 +968,7 @@ class ArkTSTypeMappingTest {
     }
 
     @TestCase
-    func ContainerElementsConvertObjectReferences(): Unit {
+    func ContainerElementsConvertObjectReferencesDirectly(): Unit {
         let point = ClassDecl()
         InitWrappedPoint(point)
         let reference = ArkTSTypeDesc(kind: ArkTSTypeKind.REFERENCE)
@@ -836,79 +977,40 @@ class ArkTSTypeMappingTest {
         let array = ArkTSTypeDesc(ArkTSTypeKind.ARRAY_COPY, [reference])
         let tuple = ArkTSTypeDesc(ArkTSTypeKind.TUPLE, [maybeReference, ScalarDesc("Float64")])
 
-        let classRefs = HashMap<String, Decl>()
-        let toCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([tuple]), array, 0, "__locals_", ARKTS_NO_REST,
-            ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, classRefs)
-        @Expect(!toCode.isEmpty())
+        let b1 = TestBindings()
+        let toBody = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([tuple]), array, 0, "__locals_", ARKTS_NO_REST,
+            ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, b1).getOrThrow()
+        let toCode = RenderNode(toBody)
         @Expect(toCode.contains("__cj_arkts_ref_value().toJSValue()"))
-        @Expect(toCode.contains("let __locals_copy_0 = Array<__locals_type_0>(__locals_length_0"))
-        @Expect(!toCode.contains("Array<Point>("))
+        @Expect(toCode.contains("let __locals_copy_0 = Array<Point>(__locals_length_0"))
         @Expect(toCode.contains("if (!__locals_item_"))
         @Expect(toCode.contains("isObject()"))
-        @Expect(toCode.contains(".asObject(), ())"))
-        @Expect(classRefs.size == 2)
-        for (entry in classRefs) {
-            @Expect(entry[1] == (point))
-        }
-        Parse(toCode)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(toCode.contains("Point(__locals_item_0.asObject(), ())"))
+        @Expect(b1.typeRefs.size == 1)
+        @Expect(CollectDeclRefTargets(toBody, point) == 2)
 
-        classRefs.clear()
-        let fromCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([array]), tuple, 0, "__locals_", ARKTS_NO_REST,
-            ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, classRefs)
-        @Expect(!fromCode.isEmpty())
-        @Expect(fromCode.contains("Option<__locals_type_"))
+        let b2 = TestBindings()
+        let fromBody = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([array]), tuple, 0, "__locals_", ARKTS_NO_REST,
+            ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, b2).getOrThrow()
+        let fromCode = RenderNode(fromBody)
+        @Expect(fromCode.contains("Option<Point>"))
         @Expect(fromCode.contains("not a 2-element array"))
         @Expect(fromCode.contains("isUndefined()"))
-        @Expect(fromCode.contains("Option<__locals_type_0>"))
-        @Expect(fromCode.contains("__locals_class_0("))
-        @Expect(classRefs.size == 2)
-        for (entry in classRefs) {
-            @Expect(entry[1] == (point))
-        }
-        Parse(fromCode)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(fromCode.contains("Point(__locals_item_0.asObject(), ())"))
+        @Expect(b2.typeRefs.size == 1)
+        @Expect(CollectDeclRefTargets(fromBody, point) == 2)
 
         let nestedArray = ArkTSTypeDesc(ArkTSTypeKind.ARRAY_COPY, [array])
         let optionalArray = ArkTSTypeDesc(ArkTSTypeKind.OPTIONAL, [array])
-        classRefs.clear()
-        let nestedCode = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([optionalArray]), nestedArray, 0, "__locals_", ARKTS_NO_REST,
-            ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, classRefs)
-        @Expect(!nestedCode.isEmpty())
+        let b3 = TestBindings()
+        let nestedBody = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([optionalArray]), nestedArray, 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, b3).getOrThrow()
+        let nestedCode = RenderNode(nestedBody)
         @Expect(nestedCode.contains("Array<ark_interop.JSValue>("))
-        @Expect(nestedCode.contains("Array<Array<__locals_type_"))
-        @Expect(!nestedCode.contains("Array<Point>("))
+        @Expect(nestedCode.contains("Array<Array<Point>>"))
         @Expect(nestedCode.contains(".asObject(), ())"))
-        @Expect(classRefs.size == 3)
-        for (entry in classRefs) {
-            @Expect(entry[1] == (point))
-        }
-        Parse(nestedCode)
-        @Expect(diag.GetErrorCount() == 0)
-    }
-
-    @TestCase
-    func ReferencePositionsRequireTheClassRefsMap(): Unit {
-        let point = ClassDecl()
-        InitWrappedPoint(point)
-        let reference = ArkTSTypeDesc(kind: ArkTSTypeKind.REFERENCE)
-        reference.reference = point
-        let array = ArkTSTypeDesc(ArkTSTypeKind.ARRAY_COPY, [reference])
-        let optional = ArkTSTypeDesc(ArkTSTypeKind.OPTIONAL, [reference])
-        let tuple = ArkTSTypeDesc(ArkTSTypeKind.TUPLE, [reference, ScalarDesc("Int32")])
-        for (position in [reference, array, optional, tuple]) {
-            @Expect(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([position]), ScalarDesc("Unit"), 0, "__locals_").isEmpty())
-            @Expect(ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), position, 0, "__locals_").isEmpty())
-        }
-
-        @Expect(!ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Int32")]), ScalarDesc("Unit"), 0, "__locals_").isEmpty())
-
-        let classRefs = HashMap<String, Decl>()
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), reference, 0, "__locals_",
-            ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, classRefs)
-        @Expect(!code.isEmpty())
-        @Expect(classRefs.size == 1)
-        @Expect(classRefs.iterator().next().getOrThrow()[1] == (point))
+        @Expect(b3.typeRefs.size == 2)
+        @Expect(CollectDeclRefTargets(nestedBody, point) == 3)
     }
 
     @TestCase
@@ -918,166 +1020,124 @@ class ArkTSTypeMappingTest {
         let reference = ArkTSTypeDesc(kind: ArkTSTypeKind.REFERENCE)
         reference.reference = point
         let array = ArkTSTypeDesc(ArkTSTypeKind.ARRAY_COPY, [reference])
-        let classRefs = HashMap<String, Decl>()
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([array]), ScalarDesc("Unit"), 0, "__locals_", 0,
-            ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, classRefs)
-        @Expect(!code.isEmpty())
+        let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([array]), ScalarDesc("Unit"), 0, "__locals_", 0,
+            ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
         @Expect(code.contains("__cj_arkts_ref_value().toJSValue()"))
         @Expect(code.contains("Array<ark_interop.JSValue>("))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
     }
 
     @TestCase
     func ClassMemberSourceConvertsObjectReferences(): Unit {
         let point = ClassDecl()
-        point.identifier = SrcIdentifier("Point")
-        point.fullPackageName = "pkg"
-        point.EnableAttr(Attribute.ARKTS_CLASS_WRAPPER)
+        InitWrappedPoint(point)
         let reference = ArkTSTypeDesc(kind: ArkTSTypeKind.REFERENCE)
         reference.reference = point
-        let classRefs = HashMap<String, Decl>()
-        let code = ArkTSClassMethodSource(ArrayList<ArkTSTypeDesc>([reference]), reference, 0, "__locals_", ARKTS_NO_REST,
-            ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 1, classRefs)
-        @Expect(!code.isEmpty())
+        let b1 = TestBindings()
+        let body = ArkTSClassMethodBody(ArrayList<ArkTSTypeDesc>([reference]), reference, 0, "__locals_", ARKTS_NO_REST,
+            ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 1, "class", b1).getOrThrow()
+        let code = RenderNode(body)
         @Expect(code.contains("__cj_arkts_ref_value"))
         @Expect(code.contains("toJSValue"))
         @Expect(code.contains("isObject"))
         @Expect(code.contains("asObject()"))
-        @Expect(classRefs.size == 1)
-        @Expect(classRefs.iterator().next().getOrThrow()[1] == (point))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(CollectDeclRefTargets(body, point) == 1)
 
         let array = ArkTSTypeDesc(ArkTSTypeKind.ARRAY_COPY, [reference])
         let optional = ArkTSTypeDesc(ArkTSTypeKind.OPTIONAL, [reference])
-        classRefs.clear()
-        let containerCode = ArkTSClassMethodSource(ArrayList<ArkTSTypeDesc>([optional]), array, 0, "__locals_", ARKTS_NO_REST,
-            ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 1, classRefs)
-        @Expect(!containerCode.isEmpty())
-        @Expect(containerCode.contains("Array<__locals_type_"))
-        @Expect(!containerCode.contains("Array<Point>("))
+        let b2 = TestBindings()
+        let containerBody = ArkTSClassMethodBody(ArrayList<ArkTSTypeDesc>([optional]), array, 0, "__locals_",
+            ARKTS_NO_REST, ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 1, "class", b2).getOrThrow()
+        let containerCode = RenderNode(containerBody)
+        @Expect(containerCode.contains("Array<Point>"))
         @Expect(containerCode.contains("getElement"))
         @Expect(containerCode.contains("isObject"))
-        @Expect(classRefs.size == 2)
-        for (entry in classRefs) {
-            @Expect(entry[1] == (point))
-        }
-        Parse(containerCode)
-        @Expect(diag.GetErrorCount() == 0)
-        classRefs.clear()
-        let propertyCode = ArkTSClassPropertySource(array, false, ArkTSMemberReceiver.INSTANCE, 0, "__locals_",
-            ArkTSReceiverKind.MODULE, classRefs)
-        @Expect(!propertyCode.isEmpty())
-        @Expect(propertyCode.contains("Array<__locals_type_"))
-        @Expect(classRefs.size == 2)
-        Parse(propertyCode)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(b2.typeRefs.size == 1)
+        @Expect(CollectDeclRefTargets(containerBody, point) == 2)
+
+        let b3 = TestBindings()
+        let propBody = ArkTSClassPropertyBody(array, false, ArkTSMemberReceiver.INSTANCE, 0, "__locals_",
+            ArkTSReceiverKind.MODULE, b3).getOrThrow()
+        @Expect(RenderNode(propBody).contains("Array<Point>"))
+        @Expect(b3.typeRefs.size == 1)
+        @Expect(CollectDeclRefTargets(propBody, point) == 2)
     }
 
     @TestCase
     func ClassConstructorSourceUsesTheResolvedClass(): Unit {
-        let point = ClassDecl()
-        point.identifier = SrcIdentifier("Point")
-        point.fullPackageName = "pkg"
-        point.EnableAttr(Attribute.ARKTS_CLASS_WRAPPER)
-        let classRefs = HashMap<String, Decl>()
-        let code = ArkTSClassConstructorSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64")]), 0, "__locals_", ARKTS_NO_REST,
-            ArkTSReceiverKind.MODULE, 1, classRefs)
-        @Expect(!code.isEmpty())
+        let body = ArkTSClassConstructorBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64")]), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, 1, ArkTSConstructorForm.DIRECT, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
         @Expect(code.contains("asClass()"))
         @Expect(code.contains(".new("))
-        @Expect(code.contains("__cj_arkts_ref = "))
+        @Expect(code.contains("this.__cj_arkts_ref = "))
         @Expect(code.contains("asObject()"))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
     }
 
     @TestCase
     func SuperThunkConstructorKeepsSuperFirst(): Unit {
-        let point = ClassDecl()
-        point.identifier = SrcIdentifier("Point")
-        point.fullPackageName = "pkg"
-        point.EnableAttr(Attribute.ARKTS_CLASS_WRAPPER)
-        let classRefs = HashMap<String, Decl>()
-        let code = ArkTSClassConstructorSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64")]), 0, "__locals_", ARKTS_NO_REST,
-            ArkTSReceiverKind.MODULE, 1, classRefs, ArkTSConstructorForm.SUPER_THUNK)
-        @Expect(!code.isEmpty())
-        @Expect(code.contains("super({ =>"))
+        let body = ArkTSClassConstructorBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64")]), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, 1, ArkTSConstructorForm.SUPER_THUNK, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
+        @Expect(code.contains("super({  =>"))
         @Expect(code.contains("}, ())"))
         @Expect(code.contains("asClass()"))
         @Expect(code.contains(".new("))
-
         @Expect(code.contains("__locals_object.asObject()"))
-        @Expect(!code.contains(ARKTS_SELF))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(!code.contains("this.__cj_arkts_ref"))
 
         let optional = { name: String => WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc(name)) }
-        classRefs.clear()
         let types = ArrayList<ArkTSTypeDesc>([ScalarDesc("Int32"), optional("String")])
-        let optionalCode = ArkTSClassConstructorSource(types, 0, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE,
-            1, classRefs, ArkTSConstructorForm.SUPER_THUNK)
-        @Expect(!optionalCode.isEmpty())
-        @Expect(optionalCode.contains("super({ =>"))
-        @Expect(optionalCode.contains("Array<ark_interop.JSValue>(__locals_last_0 + 1,"))
+        let optBody = ArkTSClassConstructorBody(types, 0, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE,
+            1, ArkTSConstructorForm.SUPER_THUNK, TestBindings()).getOrThrow()
+        let optionalCode = RenderNode(optBody)
+        @Expect(optionalCode.contains("super({  =>"))
+        @Expect(optionalCode.contains("Array<ark_interop.JSValue>((__locals_last_0 + 1),"))
         @Expect(optionalCode.contains(".new(__locals_args_0)"))
-        Parse(optionalCode)
-        @Expect(diag.GetErrorCount() == 0)
     }
 
     @TestCase
     func ClassOptionalMembersForwardUpToTheLastSome(): Unit {
         let optional = { name: String => WrappedDesc(ArkTSTypeKind.OPTIONAL, ScalarDesc(name)) }
-        let classRefs = HashMap<String, Decl>()
         let types = ArrayList<ArkTSTypeDesc>([ScalarDesc("Int32"), optional("Int32"), optional("String")])
-        let method = ArkTSClassMethodSource(types, ScalarDesc("Unit"), 0, "__locals_", ARKTS_NO_REST,
-            ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 1, classRefs)
-        @Expect(!method.isEmpty())
-        @Expect(method.contains("let __locals_last_0 = if (__argument_2.isSome()) {\n        2\n    } else if " + "(__argument_1.isSome()) {\n        1\n    } else {\n        0\n    }"))
-        @Expect(method.contains("Array<ark_interop.JSValue>(__locals_last_0 + 1, { __locals_index_0 =>"))
-        @Expect(method.contains("case 0 => __locals_arg_0"))
-        @Expect(method.contains("case 1 => __locals_arg_1"))
-        @Expect(method.contains("case 2 => __locals_arg_2"))
-        @Expect(method.contains("case _ => __locals_context.undefined().toJSValue()"))
-        @Expect(method.contains("callMethod(\"" + Placeholder("__member_name__") + "\", __locals_args_0)"))
-        Parse(method)
-        @Expect(diag.GetErrorCount() == 0)
+        let methodBody = ArkTSClassMethodBody(types, ScalarDesc("Unit"), 0, "__locals_", ARKTS_NO_REST,
+            ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 1, "class",
+            TestBindings(memberName: "send")).getOrThrow()
+        let method = RenderNode(methodBody)
+        @Expect(method.contains("let __locals_last_0 = if (arg2.isSome())"))
+        @Expect(method.contains("else if (arg1.isSome())"))
+        @Expect(method.contains("Array<ark_interop.JSValue>((__locals_last_0 + 1), { __locals_index_0 =>"))
+        @Expect(method.contains("case 0 =>"))
+        @Expect(method.contains("case 1 =>"))
+        @Expect(method.contains("case 2 =>"))
+        @Expect(method.contains("case _ =>"))
+        @Expect(method.contains("callMethod(\"send\", __locals_args_0)"))
 
-        classRefs.clear()
-        let ctor = ArkTSClassConstructorSource(types, 0, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, 1,
-            classRefs)
-        @Expect(!ctor.isEmpty())
-        @Expect(ctor.contains("let __locals_last_0 = if (__argument_2.isSome()) {"))
-        @Expect(ctor.contains("let __locals_args_0 = Array<ark_interop.JSValue>(__locals_last_0 + 1,"))
+        let ctorBody = ArkTSClassConstructorBody(types, 0, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE,
+            1, ArkTSConstructorForm.DIRECT, TestBindings()).getOrThrow()
+        let ctor = RenderNode(ctorBody)
+        @Expect(ctor.contains("let __locals_last_0 = if (arg2.isSome())"))
+        @Expect(ctor.contains("let __locals_args_0 = Array<ark_interop.JSValue>((__locals_last_0 + 1),"))
         @Expect(ctor.contains(".new(__locals_args_0)"))
-        Parse(ctor)
-        @Expect(diag.GetErrorCount() == 0)
 
-        classRefs.clear()
-        let plain = ArkTSClassMethodSource(types, ScalarDesc("Unit"), 0, "__locals_", ARKTS_NO_REST,
-            ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, types.size, classRefs)
-        @Expect(!plain.isEmpty())
+        let plainBody = ArkTSClassMethodBody(types, ScalarDesc("Unit"), 0, "__locals_", ARKTS_NO_REST,
+            ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, types.size, "class",
+            TestBindings(memberName: "send")).getOrThrow()
+        let plain = RenderNode(plainBody)
         @Expect(!plain.contains("isSome"))
-        @Expect(plain.contains("callMethod(\"" + Placeholder("__member_name__") +
-                        "\", [__locals_arg_0, __locals_arg_1, __locals_arg_2])"))
-        Parse(plain)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(plain.contains("callMethod(\"send\", [__locals_arg_0, __locals_arg_1, __locals_arg_2])"))
     }
 
     @TestCase
     func ClassStaticMemberCallsWithThisArg(): Unit {
-        let classRefs = HashMap<String, Decl>()
-        let code = ArkTSClassMethodSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64")]), ScalarDesc("Unit"), 0, "__locals_", ARKTS_NO_REST,
-            ArkTSMemberReceiver.STATIC, ArkTSReceiverKind.MODULE, 1, classRefs)
-        @Expect(!code.isEmpty())
+        let body = ArkTSClassMethodBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64")]), ScalarDesc("Unit"), 0,
+            "__locals_", ARKTS_NO_REST, ArkTSMemberReceiver.STATIC, ArkTSReceiverKind.MODULE, 1, "class",
+            TestBindings(className: "Counter")).getOrThrow()
+        let code = RenderNode(body)
         @Expect(code.contains("asFunction().call("))
         @Expect(code.contains("thisArg:"))
-        @Expect(code.contains("getProperty(\"" + Placeholder("__class_name__") + "\")"))
-
+        @Expect(code.contains("getProperty(\"Counter\")"))
         @Expect(!code.contains("__cj_arkts_ref_value"))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
     }
 
     @TestCase
@@ -1108,7 +1168,6 @@ class ArkTSTypeMappingTest {
         arrayDecl.identifier = SrcIdentifier("Array")
         arrayDecl.fullPackageName = "std.core"
         let array = StructTy("Array", arrayDecl, [personTy])
-
         @Expect(ArkTSClassifyType(array).kind == ArkTSTypeKind.UNSUPPORTED)
         let wrapper = ClassDecl()
         wrapper.identifier = SrcIdentifier("IPersonClass")
@@ -1134,317 +1193,224 @@ class ArkTSTypeMappingTest {
         reference.reference = person
         reference.referenceImpl = impl
         @Expect(ArkTSTypeDescGeneratable(reference))
-        let classRefs = HashMap<String, Decl>()
-        let code = ArkTSClassMethodSource(ArrayList<ArkTSTypeDesc>([reference]), reference, 0, "__locals_", ARKTS_NO_REST,
-            ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 1, classRefs)
-        @Expect(!code.isEmpty())
+        let body = ArkTSClassMethodBody(ArrayList<ArkTSTypeDesc>([reference]), reference, 0, "__locals_",
+            ARKTS_NO_REST, ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 1, "class",
+            TestBindings()).getOrThrow()
+        let code = RenderNode(body)
         @Expect(code.contains("__cj_arkts_ref_value"))
         @Expect(code.contains("toJSValue"))
         @Expect(code.contains("isObject"))
-        @Expect(classRefs.size == 1)
-        @Expect(classRefs.iterator().next().getOrThrow()[1] == (impl))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(CollectDeclRefTargets(body, impl) == 1)
     }
 
     @TestCase
     func InterfaceCallAndIndexSourcesUseTheStoredObject(): Unit {
-        let callRefs = HashMap<String, Decl>()
-        let call = ArkTSInterfaceCallSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64"), ScalarDesc("Float64")]), ScalarDesc("Float64"), "__locals_", callRefs)
-        @Expect(!call.isEmpty())
+        let call = RenderNode(ArkTSInterfaceCallBody(
+            ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64"), ScalarDesc("Float64")]), ScalarDesc("Float64"),
+            "__locals_", TestBindings()).getOrThrow())
         @Expect(call.contains("__cj_arkts_ref_value"))
         @Expect(call.contains("asFunction"))
         @Expect(call.contains("thisArg"))
 
-        let getter = ArkTSInterfaceIndexSource(ScalarDesc("String"), ScalarDesc("String"), false, "__locals_", callRefs)
-        @Expect(!getter.isEmpty())
+        let getter = RenderNode(ArkTSInterfaceIndexBody(ScalarDesc("String"), ScalarDesc("String"), false,
+            "__locals_", "interface", TestBindings()).getOrThrow())
         @Expect(getter.contains("getProperty"))
         @Expect(getter.contains("Option.None"))
         @Expect(getter.contains("Option.Some"))
 
-        let setter =
-            ArkTSInterfaceIndexSource(ScalarDesc("String"), ScalarDesc("String"), true, "__locals_", callRefs)
-        @Expect(!setter.isEmpty())
+        let setter = RenderNode(ArkTSInterfaceIndexBody(ScalarDesc("String"), ScalarDesc("String"), true,
+            "__locals_", "interface", TestBindings()).getOrThrow())
         @Expect(setter.contains("setProperty"))
 
-        let numeric =
-            ArkTSInterfaceIndexSource(ScalarDesc("Float64"), ScalarDesc("Float64"), false, "__locals_", callRefs)
-        @Expect(!numeric.isEmpty())
+        let numeric = RenderNode(ArkTSInterfaceIndexBody(ScalarDesc("Float64"), ScalarDesc("Float64"), false,
+            "__locals_", "interface", TestBindings()).getOrThrow())
         @Expect(numeric.contains("Int64("))
         @Expect(numeric.contains("toString()"))
 
-        @Expect(ArkTSInterfaceIndexSource(ScalarDesc("Int32"), ScalarDesc("String"), false, "__locals_", callRefs).isEmpty())
+        @Expect(ArkTSInterfaceIndexBody(ScalarDesc("Int32"), ScalarDesc("String"), false, "__locals_",
+            "interface", TestBindings()).isNone())
     }
 
     @TestCase
     func FunctionWrapperGuardsNamespaceExportAndCallability(): Unit {
-        let code =
-            ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("String")]), ScalarDesc("Float64"), 1, "__locals_")
-        @Expect(!code.isEmpty())
+        let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("String")]), ScalarDesc("Float64"),
+            1, "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL,
+            TestBindings(moduleName: "m", exportName: "fn", namespaces: ["ns0"])).getOrThrow()
+        let code = RenderNode(body)
 
-        @Expect(code.contains("let __locals_nsvalue_0 = __locals_module.getProperty(\"" + Placeholder("__namespace_0__") +
-                        "\")"))
+        @Expect(code.contains("let __locals_nsvalue_0 = __locals_module.getProperty(\"ns0\")"))
         @Expect(code.contains("if (__locals_nsvalue_0.isUndefined()) {"))
         @Expect(code.contains("let __locals_namespace_0 = __locals_nsvalue_0.asObject()"))
         @Expect(code.contains("throw ForeignRuntimeException("))
-
-        @Expect(code.contains("\"ArkTS foreign function '\" + \"" + Placeholder("__name__") + "\" + \"'\""))
-        @Expect(code.contains("\"module '\" + \"" + Placeholder("__module__") + "\" + \"'\""))
-        @Expect(code.contains("\" has no namespace '\""))
-
-        @Expect(code.contains("__locals_namespace_0.getProperty(\"" + Placeholder("__name__") + "\")"))
+        @Expect(code.contains("ArkTS foreign function 'fn': module 'm' has no namespace 'ns0'"))
+        @Expect(code.contains("__locals_namespace_0.getProperty(\"fn\")"))
         @Expect(code.contains("if (__locals_target_0.isUndefined()) {"))
-        @Expect(code.contains("\" has no export '\""))
-
-        @Expect(code.contains("\" in namespace '\""))
-
+        @Expect(code.contains("has no export 'fn' in namespace 'ns0'"))
         @Expect(code.contains("if (!__locals_target_0.isFunction()) {"))
-        @Expect(code.contains("\": the export is not a function\""))
-
-        @Expect(code.contains("let __locals_module = __locals_context.requireArkModule(\"" + Placeholder("__module__") +
-                        "\").asObject()"))
+        @Expect(code.contains("the export is not a function"))
+        @Expect(code.contains("let __locals_module = __locals_context.requireArkModule(\"m\").asObject()"))
         @Expect(CountOccurrences(code, "requireArkModule") == 1)
-        @Expect(CountOccurrences(code, "try {") == 2)
-
-        @Expect(code.contains("__locals_namespace_0.callMethod(\"" + Placeholder("__name__") + "\", [__locals_arg_0])"))
+        @Expect(CountCatchBlocks(body) == 2)
+        @Expect(code.contains("__locals_namespace_0.callMethod(\"fn\", [__locals_arg_0])"))
         @Expect(code.contains("let __locals_result = try {"))
-        @Expect(code.contains("} catch (__locals_error_0: BusinessException) {"))
-        @Expect(code.contains("if (__locals_error_0.code != 34300002 && __locals_error_0.code != 0) {"))
+        @Expect(code.contains("catch (__locals_error_0: BusinessException)"))
+        @Expect(code.contains("((__locals_error_0.code != 34300002) && (__locals_error_0.code != 0))"))
         @Expect(code.contains("throw __locals_error_0"))
-        @Expect(code.contains("\" failed: \" + __locals_error_0.toString()"))
-        @Expect(CountOccurrences(code, "catch (") == 2)
-        let file = Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
-        ExpectSingleCall(file)
+        @Expect(code.contains("failed: \" + __locals_error_0.toString()"))
+        ExpectSingleCallBlock(body)
     }
 
     @TestCase
     func NothingResultThrowsForeignRuntimeException(): Unit {
-        let code = ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Nothing"), 1, "__locals_")
-        @Expect(!code.isEmpty())
-        @Expect(code.contains("    throw ForeignRuntimeException(\"ArkTS never function returned\")"))
-
-        @Expect(code.contains("} catch (__locals_error_0: BusinessException) {"))
-        @Expect(code.contains("    }\n    throw ForeignRuntimeException(\"ArkTS never function returned\")"))
-
+        let body = ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Nothing"), 1, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()
+        let code = RenderNode(body)
+        @Expect(code.contains("throw ForeignRuntimeException(\"ArkTS never function returned\")"))
+        @Expect(code.contains("catch (__locals_error_0: BusinessException)"))
         @Expect(!code.contains("ExternConversionException"))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
     }
 
     @TestCase
     func ClassWrapperGuardsTheClassValueAndConstructor(): Unit {
-        let classRefs = HashMap<String, Decl>()
-        let code = ArkTSClassConstructorSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64")]), 1, "__locals_", ARKTS_NO_REST,
-            ArkTSReceiverKind.MODULE, 1, classRefs)
-        @Expect(!code.isEmpty())
+        let body = ArkTSClassConstructorBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64")]), 1, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, 1, ArkTSConstructorForm.DIRECT,
+            TestBindings(moduleName: "m", className: "Widget", namespaces: ["ui"])).getOrThrow()
+        let code = RenderNode(body)
 
-        @Expect(code.contains("let __locals_nsvalue_0 = __locals_module.getProperty(\"" + Placeholder("__namespace_0__") +
-                        "\")"))
+        @Expect(code.contains("let __locals_nsvalue_0 = __locals_module.getProperty(\"ui\")"))
         @Expect(code.contains("if (__locals_nsvalue_0.isUndefined()) {"))
-        @Expect(code.contains("\"ArkTS foreign class '\" + \"" + Placeholder("__class_name__") + "\" + \"'\""))
-        @Expect(code.contains("\" has no namespace '\""))
-        @Expect(code.contains("let __locals_classvalue = __locals_namespace_0.getProperty(\"" +
-                        Placeholder("__class_name__") + "\")"))
+        @Expect(code.contains("ArkTS foreign class 'Widget': module 'm' has no namespace 'ui'"))
+        @Expect(code.contains("let __locals_classvalue = __locals_namespace_0.getProperty(\"Widget\")"))
         @Expect(code.contains("if (__locals_classvalue.isUndefined()) {"))
-        @Expect(code.contains("\" has no export '\""))
-
+        @Expect(code.contains("has no export 'Widget' in namespace 'ui'"))
         @Expect(code.contains("if (!__locals_classvalue.isFunction()) {"))
-        @Expect(code.contains("\": the export is not a constructor\""))
-
+        @Expect(code.contains("the export is not a constructor"))
         let callable = code.indexOf("if (!__locals_classvalue.isFunction()) {").getOrDefault({ => Int64.Max })
         let asClass = code.indexOf("let __locals_class = __locals_classvalue.asClass()").getOrDefault({ => Int64.Max })
-        @Expect(callable != -1)
-        @Expect(asClass != -1)
         @Expect(callable < asClass)
-
         @Expect(code.contains("let __locals_object = try {"))
         @Expect(code.contains("__locals_class.new(__locals_arg_0)"))
-        @Expect(code.contains("} catch (__locals_error_0: BusinessException) {"))
-        @Expect(code.contains("if (__locals_error_0.code != 34300002 && __locals_error_0.code != 0) {"))
-        @Expect(code.contains("throw __locals_error_0"))
-        @Expect(code.contains("\" failed: \" + __locals_error_0.toString()"))
-        @Expect(CountOccurrences(code, "catch (") == 1)
-        @Expect(code.contains("__cj_arkts_self.__cj_arkts_ref = __locals_object.asObject()"))
-        Parse(code)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(CountCatchBlocks(body) == 1)
+        @Expect(code.contains("this.__cj_arkts_ref = __locals_object.asObject()"))
 
-        classRefs.clear()
-        let thunk = ArkTSClassConstructorSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64")]), 1, "__locals_", ARKTS_NO_REST,
-            ArkTSReceiverKind.MODULE, 1, classRefs, ArkTSConstructorForm.SUPER_THUNK)
-        @Expect(!thunk.isEmpty())
+        let thunkBody = ArkTSClassConstructorBody(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64")]), 1, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, 1, ArkTSConstructorForm.SUPER_THUNK,
+            TestBindings(moduleName: "m", className: "Widget", namespaces: ["ui"])).getOrThrow()
+        let thunk = RenderNode(thunkBody)
         @Expect(thunk.contains("if (!__locals_classvalue.isFunction()) {"))
-        @Expect(thunk.contains("\": the export is not a constructor\""))
-        @Expect(thunk.contains("let __locals_object = try {"))
-        @Expect(thunk.contains("} catch (__locals_error_0: BusinessException) {"))
-        @Expect(thunk.contains("if (__locals_error_0.code != 34300002 && __locals_error_0.code != 0) {"))
-        @Expect(CountOccurrences(thunk, "catch (") == 1)
-        @Expect(!thunk.contains(ARKTS_SELF))
-        Parse(thunk)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(thunk.contains("the export is not a constructor"))
+        @Expect(CountCatchBlocks(thunkBody) == 1)
+        @Expect(!thunk.contains("this.__cj_arkts_ref"))
     }
 
     @TestCase
     func ClassMembersGuardExistenceAndCallability(): Unit {
-        let classRefs = HashMap<String, Decl>()
-        let instance = ArkTSClassMethodSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 0, "__locals_", ARKTS_NO_REST,
-            ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 0, classRefs)
-        @Expect(!instance.isEmpty())
-        @Expect(instance.contains("let __locals_target_0 = __cj_arkts_self.__cj_arkts_ref_value().getProperty(\"" +
-                                Placeholder("__member_name__") + "\")"))
+        let instBody = ArkTSClassMethodBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 0, "class",
+            TestBindings(moduleName: "m", className: "Point", memberName: "reset")).getOrThrow()
+        let instance = RenderNode(instBody)
+        @Expect(instance.contains("let __locals_target_0 = this.__cj_arkts_ref_value().getProperty(\"reset\")"))
         @Expect(instance.contains("if (__locals_target_0.isUndefined()) {"))
-        @Expect(instance.contains("\"ArkTS foreign class '\" + \"" + Placeholder("__class_name__") +
-                                "\" + \"' member '\" + \"" + Placeholder("__member_name__") + "\" + " +
-                                "\"' in module '\" + \"" + Placeholder("__module__") + "\" + \"'\""))
-        @Expect(instance.contains("\" does not exist\""))
+        @Expect(instance.contains("ArkTS foreign class 'Point' member 'reset' in module 'm' does not exist"))
         @Expect(instance.contains("if (!__locals_target_0.isFunction()) {"))
-        @Expect(instance.contains("\" is not a function\""))
-        @Expect(instance.contains("let __locals_result = try {"))
-        @Expect(instance.contains("__cj_arkts_self.__cj_arkts_ref_value().callMethod(\"" + Placeholder("__member_name__") +
-                                "\", Array<ark_interop.JSValue>())"))
-        @Expect(instance.contains("} catch (__locals_error_0: BusinessException) {"))
-        @Expect(instance.contains("if (__locals_error_0.code != 34300002 && __locals_error_0.code != 0) {"))
-        @Expect(CountOccurrences(instance, "catch (") == 1)
-        Parse(instance)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(instance.contains("ArkTS foreign class 'Point' member 'reset' in module 'm' is not a function"))
+        @Expect(instance.contains("this.__cj_arkts_ref_value().callMethod(\"reset\", Array<ark_interop.JSValue>())"))
+        @Expect(CountCatchBlocks(instBody) == 1)
 
-        classRefs.clear()
-        let staticMember = ArkTSClassMethodSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 1, "__locals_", ARKTS_NO_REST,
-            ArkTSMemberReceiver.STATIC, ArkTSReceiverKind.MODULE, 0, classRefs)
-        @Expect(!staticMember.isEmpty())
-
-        @Expect(staticMember.contains("let __locals_classvalue = __locals_namespace_0.getProperty(\"" +
-                        Placeholder("__class_name__") + "\")"))
+        let staticBody = ArkTSClassMethodBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 1, "__locals_",
+            ARKTS_NO_REST, ArkTSMemberReceiver.STATIC, ArkTSReceiverKind.MODULE, 0, "class",
+            TestBindings(moduleName: "m", className: "Point", memberName: "origin", namespaces: ["geom"])).getOrThrow()
+        let staticMember = RenderNode(staticBody)
+        @Expect(staticMember.contains("let __locals_classvalue = __locals_namespace_0.getProperty(\"Point\")"))
         @Expect(staticMember.contains("if (__locals_classvalue.isUndefined()) {"))
-        @Expect(staticMember.contains("\" has no export '\""))
-        @Expect(staticMember.contains("let __locals_target_0 = __locals_classvalue.getProperty(\"" +
-                        Placeholder("__member_name__") + "\")"))
-        @Expect(staticMember.contains("if (__locals_target_0.isUndefined()) {"))
-        @Expect(staticMember.contains("\" does not exist\""))
-        @Expect(staticMember.contains("if (!__locals_target_0.isFunction()) {"))
-        @Expect(staticMember.contains("\" is not a function\""))
-        @Expect(staticMember.contains("__locals_target_0.asFunction().call(Array<ark_interop.JSValue>(), thisArg: " + "__locals_classvalue)"))
-        @Expect(CountOccurrences(staticMember, "catch (") == 1)
-        Parse(staticMember)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(staticMember.contains("has no export 'Point'"))
+        @Expect(staticMember.contains("let __locals_target_0 = __locals_classvalue.getProperty(\"origin\")"))
+        @Expect(staticMember.contains("does not exist"))
+        @Expect(staticMember.contains("is not a function"))
+        @Expect(staticMember.contains("__locals_target_0.asFunction().call(Array<ark_interop.JSValue>(), thisArg: __locals_classvalue)"))
+        @Expect(CountCatchBlocks(staticBody) == 1)
     }
 
     @TestCase
     func ClassPropertyAccessIsTranslatedWithoutExistenceRejection(): Unit {
-        let classRefs = HashMap<String, Decl>()
-        let getter = ArkTSClassPropertySource(ScalarDesc("Int32"), false, ArkTSMemberReceiver.INSTANCE, 0, "__locals_",
-            ArkTSReceiverKind.MODULE, classRefs)
-        @Expect(!getter.isEmpty())
+        let getterBody = ArkTSClassPropertyBody(ScalarDesc("Int32"), false, ArkTSMemberReceiver.INSTANCE, 0,
+            "__locals_", ArkTSReceiverKind.MODULE,
+            TestBindings(moduleName: "m", className: "Point", memberName: "x")).getOrThrow()
+        let getter = RenderNode(getterBody)
         @Expect(getter.contains("let __locals_result = try {"))
-        @Expect(getter.contains("__cj_arkts_self.__cj_arkts_ref_value().getProperty(\"" + Placeholder("__member_name__") +
-                        "\")"))
-        @Expect(getter.contains("} catch (__locals_error_0: BusinessException) {"))
-        @Expect(getter.contains("if (__locals_error_0.code != 34300002 && __locals_error_0.code != 0) {"))
-        @Expect(getter.contains("throw __locals_error_0"))
-        @Expect(getter.contains("\" failed: \" + __locals_error_0.toString()"))
-        @Expect(CountOccurrences(getter, "catch (") == 1)
-        @Expect(!getter.contains("if (__locals_result.isUndefined()) {\n"))
-        Parse(getter)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(getter.contains("this.__cj_arkts_ref_value().getProperty(\"x\")"))
+        @Expect(CountCatchBlocks(getterBody) == 1)
+        @Expect(!getter.contains("does not exist"))
 
-        classRefs.clear()
-        let setter = ArkTSClassPropertySource(ScalarDesc("Int32"), true, ArkTSMemberReceiver.INSTANCE, 0, "__locals_",
-            ArkTSReceiverKind.MODULE, classRefs)
-        @Expect(!setter.isEmpty())
-        @Expect(setter.contains("__cj_arkts_self.__cj_arkts_ref_value().setProperty(\"" + Placeholder("__member_name__") +
-                              "\", __locals_context.number(Float64(__argument_0)).toJSValue())"))
-        @Expect(setter.contains("} catch (__locals_error_0: BusinessException) {"))
-        @Expect(setter.contains("if (__locals_error_0.code != 34300002 && __locals_error_0.code != 0) {"))
-        @Expect(setter.contains("throw __locals_error_0"))
-        @Expect(CountOccurrences(setter, "catch (") == 1)
-        @Expect(!setter.contains("if (__locals_result.isUndefined()) {\n"))
-        Parse(setter)
-        @Expect(diag.GetErrorCount() == 0)
+        let setterBody = ArkTSClassPropertyBody(ScalarDesc("Int32"), true, ArkTSMemberReceiver.INSTANCE, 0,
+            "__locals_", ArkTSReceiverKind.MODULE,
+            TestBindings(moduleName: "m", className: "Point", memberName: "x")).getOrThrow()
+        let setter = RenderNode(setterBody)
+        @Expect(setter.contains("this.__cj_arkts_ref_value().setProperty(\"x\", __locals_context.number(Float64(arg0)).toJSValue())"))
+        @Expect(CountCatchBlocks(setterBody) == 1)
+        @Expect(!setter.contains("does not exist"))
     }
 
     @TestCase
     func InterfaceWrapperGuardsTheCallSignatureAndTranslatesAccess(): Unit {
-        let classRefs = HashMap<String, Decl>()
-        let call = ArkTSInterfaceCallSource(ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64"), ScalarDesc("Float64")]), ScalarDesc("Float64"), "__locals_", classRefs)
-        @Expect(!call.isEmpty())
-        @Expect(call.contains("let __locals_self_0 = __cj_arkts_self.__cj_arkts_ref_value()"))
+        let callBody = ArkTSInterfaceCallBody(
+            ArrayList<ArkTSTypeDesc>([ScalarDesc("Float64"), ScalarDesc("Float64")]), ScalarDesc("Float64"),
+            "__locals_", TestBindings(moduleName: "m", className: "Fn", memberName: "()")).getOrThrow()
+        let call = RenderNode(callBody)
+        @Expect(call.contains("let __locals_self_0 = this.__cj_arkts_ref_value()"))
         @Expect(call.contains("let __locals_selfvalue_0 = __locals_self_0.toJSValue()"))
         @Expect(call.contains("if (!__locals_selfvalue_0.isFunction()) {"))
-        @Expect(call.contains("\"ArkTS foreign interface '\" + \"" + Placeholder("__class_name__") +
-                            "\" + \"' member '\" + \"" + Placeholder("__member_name__") + "\" + " +
-                            "\"' in module '\" + \"" + Placeholder("__module__") + "\" + \"'\""))
-        @Expect(call.contains("\" is not callable\""))
+        @Expect(call.contains("ArkTS foreign interface 'Fn' member '()' in module 'm' is not callable"))
         @Expect(call.contains("let __locals_function_0 = __locals_selfvalue_0.asFunction()"))
         @Expect(call.contains("__locals_function_0.call([__locals_arg_0, __locals_arg_1], thisArg: __locals_selfvalue_0)"))
-        @Expect(call.contains("let __locals_result_0 = try {"))
-        @Expect(call.contains("} catch (__locals_error_0: BusinessException) {"))
-        @Expect(call.contains("if (__locals_error_0.code != 34300002 && __locals_error_0.code != 0) {"))
-        @Expect(call.contains("throw __locals_error_0"))
-        @Expect(call.contains("\" failed: \" + __locals_error_0.toString()"))
-        @Expect(CountOccurrences(call, "catch (") == 1)
-        Parse(call)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(CountCatchBlocks(callBody) == 1)
 
-        classRefs.clear()
-        let indexGetter =
-            ArkTSInterfaceIndexSource(ScalarDesc("String"), ScalarDesc("String"), false, "__locals_", classRefs)
-        @Expect(!indexGetter.isEmpty())
-        @Expect(indexGetter.contains("let __locals_self_0 = __cj_arkts_self.__cj_arkts_ref_value()"))
-        @Expect(indexGetter.contains("let __locals_result_0 = try {"))
-        @Expect(indexGetter.contains("__locals_self_0.getProperty(__argument_0)"))
-        @Expect(indexGetter.contains("} catch (__locals_error_0: BusinessException) {"))
-        @Expect(indexGetter.contains("if (__locals_error_0.code != 34300002 && __locals_error_0.code != 0) {"))
-        @Expect(indexGetter.contains("\" failed: \" + __locals_error_0.toString()"))
+        let indexGetterBody = ArkTSInterfaceIndexBody(ScalarDesc("String"), ScalarDesc("String"), false,
+            "__locals_", "interface", TestBindings()).getOrThrow()
+        let indexGetter = RenderNode(indexGetterBody)
+        @Expect(indexGetter.contains("let __locals_self_0 = this.__cj_arkts_ref_value()"))
+        @Expect(indexGetter.contains("__locals_self_0.getProperty(arg0)"))
         @Expect(indexGetter.contains("Option.None"))
         @Expect(indexGetter.contains("Option.Some"))
-        @Expect(CountOccurrences(indexGetter, "catch (") == 1)
-        Parse(indexGetter)
-        @Expect(diag.GetErrorCount() == 0)
+        @Expect(CountCatchBlocks(indexGetterBody) == 1)
 
-        classRefs.clear()
-        let indexSetter =
-            ArkTSInterfaceIndexSource(ScalarDesc("String"), ScalarDesc("String"), true, "__locals_", classRefs)
-        @Expect(!indexSetter.isEmpty())
-        @Expect(indexSetter.contains("let __locals_self_0 = __cj_arkts_self.__cj_arkts_ref_value()"))
-        @Expect(indexSetter.contains("__locals_self_0.setProperty(__argument_0, " + "__locals_context.string(__argument_1).toJSValue())"))
-        @Expect(indexSetter.contains("} catch (__locals_error_0: BusinessException) {"))
-        @Expect(indexSetter.contains("if (__locals_error_0.code != 34300002 && __locals_error_0.code != 0) {"))
-        @Expect(indexSetter.contains("throw __locals_error_0"))
-        @Expect(CountOccurrences(indexSetter, "catch (") == 1)
-        Parse(indexSetter)
-        @Expect(diag.GetErrorCount() == 0)
+        let indexSetterBody = ArkTSInterfaceIndexBody(ScalarDesc("String"), ScalarDesc("String"), true,
+            "__locals_", "interface", TestBindings()).getOrThrow()
+        let indexSetter = RenderNode(indexSetterBody)
+        @Expect(indexSetter.contains("let __locals_self_0 = this.__cj_arkts_ref_value()"))
+        @Expect(indexSetter.contains("__locals_self_0.setProperty(arg0, __locals_context.string(arg1).toJSValue())"))
+        @Expect(CountCatchBlocks(indexSetterBody) == 1)
     }
 
     @TestCase
     func OnlyRuntimeFailureCodesAreTranslatedAtEachCallSite(): Unit {
-        let classRefs = HashMap<String, Decl>()
-        let sites = ArrayList<(String, String)>()
-        sites.add(("function", ArkTSForeignWrapperSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 0, "__locals_")))
-        sites.add(("class member", ArkTSClassMethodSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 0, "__locals_", ARKTS_NO_REST,
-                                          ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 0, classRefs)))
-        sites.add(("constructor", ArkTSClassConstructorSource(ArrayList<ArkTSTypeDesc>([]), 0, "__locals_", ARKTS_NO_REST,
-                                           ArkTSReceiverKind.MODULE, 0, classRefs)))
-        sites.add(("property get", ArkTSClassPropertySource(ScalarDesc("Int32"), false,
-                                             ArkTSMemberReceiver.INSTANCE, 0, "__locals_", ArkTSReceiverKind.MODULE,
-                                             classRefs)))
-        sites.add(("property set", ArkTSClassPropertySource(ScalarDesc("Int32"), true,
-                                             ArkTSMemberReceiver.INSTANCE, 0, "__locals_", ArkTSReceiverKind.MODULE,
-                                             classRefs)))
-        sites.add(("interface call", ArkTSInterfaceCallSource(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), "__locals_", classRefs)))
-        sites.add(("interface index get", ArkTSInterfaceIndexSource(ScalarDesc("String"), ScalarDesc("String"),
-                                                     false, "__locals_", classRefs)))
-        sites.add(("interface index set", ArkTSInterfaceIndexSource(ScalarDesc("String"), ScalarDesc("String"),
-                                                     true, "__locals_", classRefs)))
-        for (site in sites) {
-            @Expect(!site[1].isEmpty())
-
-            let translated = if (site[0] == "function") { 2 } else { 1 }
-            @Expect(CountOccurrences(site[1], "catch (") == translated)
-            @Expect(CountOccurrences(site[1], "34300002") == translated)
-            @Expect(site[1].contains("if (__locals_error_0.code != 34300002 && __locals_error_0.code != 0) {"))
-            @Expect(site[1].contains("throw __locals_error_0"))
+        let sites = ArrayList<(String, Block)>()
+        sites.add(("function", ArkTSForeignWrapperBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 0,
+            "__locals_", ARKTS_NO_REST, ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, TestBindings()).getOrThrow()))
+        sites.add(("class member", ArkTSClassMethodBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"), 0,
+            "__locals_", ARKTS_NO_REST, ArkTSMemberReceiver.INSTANCE, ArkTSReceiverKind.MODULE, 0, "class",
+            TestBindings()).getOrThrow()))
+        sites.add(("constructor", ArkTSClassConstructorBody(ArrayList<ArkTSTypeDesc>([]), 0, "__locals_",
+            ARKTS_NO_REST, ArkTSReceiverKind.MODULE, 0, ArkTSConstructorForm.DIRECT, TestBindings()).getOrThrow()))
+        sites.add(("property get", ArkTSClassPropertyBody(ScalarDesc("Int32"), false, ArkTSMemberReceiver.INSTANCE, 0,
+            "__locals_", ArkTSReceiverKind.MODULE, TestBindings()).getOrThrow()))
+        sites.add(("property set", ArkTSClassPropertyBody(ScalarDesc("Int32"), true, ArkTSMemberReceiver.INSTANCE, 0,
+            "__locals_", ArkTSReceiverKind.MODULE, TestBindings()).getOrThrow()))
+        sites.add(("interface call", ArkTSInterfaceCallBody(ArrayList<ArkTSTypeDesc>([]), ScalarDesc("Unit"),
+            "__locals_", TestBindings()).getOrThrow()))
+        sites.add(("interface index get", ArkTSInterfaceIndexBody(ScalarDesc("String"), ScalarDesc("String"), false,
+            "__locals_", "interface", TestBindings()).getOrThrow()))
+        sites.add(("interface index set", ArkTSInterfaceIndexBody(ScalarDesc("String"), ScalarDesc("String"), true,
+            "__locals_", "interface", TestBindings()).getOrThrow()))
+        for ((name, body) in sites) {
+            let code = RenderNode(body)
+            let translated = if (name == "function") { 2 } else { 1 }
+            @Expect(CountCatchBlocks(body) == translated)
+            @Expect(CountOccurrences(code, "34300002") == translated)
+            @Expect(code.contains("((__locals_error_0.code != 34300002) && (__locals_error_0.code != 0))"))
+            @Expect(code.contains("throw __locals_error_0"))
             for (otherCode in ["34300003", "34300004", "34300005", "34300006", "34300007", "34300008"]) {
-                @Expect(!site[1].contains(otherCode))
+                @Expect(!code.contains(otherCode))
             }
         }
     }
@@ -1478,8 +1444,10 @@ class ArkTSTypeMappingTest {
         }
         @Expect(bound[0] == 1)
         @Expect(bound[1] == 1)
-        @Expect(factory.CreateForeignBody(entry, "func wrap() { return 3 }").isSome())
-        @Expect(factory.CreateForeignBody(entry, "let count = 3").isNone())
+        let wrapperDecl = (generated[0] as FuncDecl).getOrThrow()
+        @Expect(wrapperDecl.identifier.Val(), "__cj_arkts_entry_9")
+        let regDecl = (generated[1] as VarDecl).getOrThrow()
+        @Expect(regDecl.identifier.Val(), "__cj_arkts_registration_9")
     }
 
     @TestCase

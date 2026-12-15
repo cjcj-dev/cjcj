@@ -40,14 +40,14 @@ public class WasmJsSurface {
     private let futures = JsFutureResults()
     private let classNames = HashSet<String>()
 
-    public func Prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
+    public func Prepare(pkg: Package, _: DiagnosticEngine, _: SourceManager): Unit {
         let bridges = HashSet<Int64>()
-        foreignClasses.prepare(pkg, diag, sources)
+        foreignClasses.prepare(pkg)
         PrepareWasmJsGlobals(pkg)
         classes.prepare(pkg, bridges)
         futures.prepare(pkg, bridges)
-        structs.prepare(pkg, diag, sources, bridges)
-        values.prepare(pkg, diag, sources, bridges)
+        structs.prepare(pkg, bridges)
+        values.prepare(pkg, bridges)
     }
 
     private func boundaryType(t: Ty): String {

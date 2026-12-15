@@ -6,7 +6,7 @@ package cjcj::sema.NativeFFI.ArkTS.BeforeBodyTypeCheck
 import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as Anno
-import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, Range as BasicRange, SourceManager}
+import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, Position, Range as BasicRange, SourceManager}
 import cjcj::modules.SemaImportManager
 import cjcj::sema.NativeFFI.ArkTS.Utils.*
 
@@ -149,50 +149,24 @@ func CollectBody(lower: ArkTSLoweringContext, fb: FuncBody, params: ArrayList<Fu
     } finally { ctx.currentScopeName = scope; ctx.currentScopeLevel = level }
 }
 
-public func InstallArkTSBody(lower: ArkTSLoweringContext, fd: FuncDecl, code: String,
-    literals: HashMap<String, String>, classes: HashMap<String, Decl>, owner!: Option<Decl> = None,
-    reported!: HashSet<Decl> = HashSet<Decl>(), variableGetter!: Bool = false): Bool {
+public func InstallArkTSBody(lower: ArkTSLoweringContext, fd: FuncDecl, body: Block,
+    bindings: ArkTSWrapperBindings, owner!: Option<Decl> = None,
+    reported!: HashSet<Decl> = HashSet<Decl>()): Bool {
     let fb = fd.funcBody ?? return false
-    let body = ASTFactory(lower.diag, lower.sources).CreateForeignBody(fd, code) ?? return false
     let params = Params(fb)
-    let args = HashMap<String, FuncParam>()
-    for (i in 0..params.size) { args[ARKTS_PLACEHOLDER_ARGUMENT + i.toString()] = params[i] }
     let staged = HashMap<Node, Decl>()
+    for ((node, decl) in bindings.typeRefs) { staged[node] = decl }
     Walker(body, visitPre: { node =>
         node.curFile = fd.curFile
-        node.begin = fd.begin
-        node.end = fd.end
-        if (let Some(lit) <- (node as LitConstExpr) && let Some(v) <- ArkTSRebindPlaceholderLiteral(lit.rawString, literals)) {
-            lit.stringValue = v
-        }
-        if (let Some(rt) <- (node as RefType)) { BindArkTSRefTypePlaceholder(rt, classes, staged) }
-        if (let Some(e) <- (node as RefExpr)) {
-            let name = e.ref.identifier.Val()
-            if (variableGetter && name == ARKTS_CONVERSION_EXCEPTION) { e.ref.identifier = SrcIdentifier(ARKTS_CONVERSION_ALIAS) }
-            if (let Some(param) <- args.get(name)) {
-                e.ref.identifier = param.identifier
-                e.ref.target = param
-                if (let Some(t) <- (param.typeNode?.GetTy() ?? None)) { e.SetTy(t) }
-                e.begin = fd.end
-            } else if (name == ARKTS_SELF && let Some(d) <- owner) {
-                e.isThis = true
-                e.ref.identifier = SrcIdentifier("this")
-                e.ref.target = d
-                if (let Some(t) <- d.GetTy()) { e.SetTy(t) }
-            } else if (let Some(d) <- classes.get(name)) {
-                e.ref.identifier = d.identifier
-                e.ref.target = d
-                e.ref.targets.clear()
-                e.ref.targets.add(d)
-                if (let Some(t) <- d.GetTy()) { e.SetTy(t) }
-            }
-        }
+        if (node.begin.IsZero()) { node.begin = fd.begin }
+        if (node.end.IsZero()) { node.end = fd.end }
         if (let Some(ret) <- (node as ReturnExpr)) { ret.refFuncBody = fb }
         VisitAction.WALK_CHILDREN
     }).Walk()
     let diagnosticName = if (fd.TestAttr(Attribute.CONSTRUCTOR) && owner.isSome()) { owner.getOrThrow().identifier.Val() }
         else if (let Some(p) <- fd.propDecl) { p.identifier.Val() }
-        else { literals.get(ARKTS_PLACEHOLDER_MEMBER) ?? fd.identifier.Val() }
+        else if (!bindings.memberName.isEmpty()) { bindings.memberName }
+        else { fd.identifier.Val() }
     if (!BindArkTSSupportReferences(fd, body, lower.imports, lower.diag, staged, diagnosticName,
         anchor: owner, reported: reported)) {
         fd.EnableAttr(Attribute.IS_BROKEN)
@@ -207,16 +181,34 @@ public func InstallArkTSBody(lower: ArkTSLoweringContext, fd: FuncDecl, code: St
 
 public class ArkTSLocator {
     public let receiver: ArkTSReceiverKind
-    public let literals = HashMap<String, String>()
+    public let moduleName: String
+    public let exportName: String
+    public let className: String
+    public let namespaces: Array<String>
     public let depth: Int64
     public init(decl: Decl, moduleName: String, options: HashMap<String, String>) {
         receiver = ArkTSReceiverFor(options.contains("module"), moduleName)
-        literals[ARKTS_PLACEHOLDER_MODULE] = moduleName
-        literals[ARKTS_PLACEHOLDER_NAME] = options.get("foreignName") ?? decl.identifier.Val()
-        literals[ARKTS_PLACEHOLDER_CLASS] = literals[ARKTS_PLACEHOLDER_NAME]
-        let segments = ArkTSNamespaceSegments(options.get("namespace") ?? "")
-        depth = segments.size
-        for (i in 0..depth) { literals[ARKTS_PLACEHOLDER_NAMESPACE + i.toString() + "__"] = segments[i] }
+        this.moduleName = moduleName
+        this.exportName = options.get("foreignName") ?? decl.identifier.Val()
+        this.className = this.exportName
+        this.namespaces = ArkTSNamespaceSegments(options.get("namespace") ?? "")
+        depth = namespaces.size
+    }
+
+    public func MakeBindings(params!: ArrayList<FuncParam> = ArrayList<FuncParam>(),
+        owner!: Option<Decl> = None, memberName!: String = "",
+        variableGetter!: Bool = false, argPos!: Position = INVALID_POSITION): ArkTSWrapperBindings {
+        return ArkTSWrapperBindings(
+            moduleName: moduleName,
+            exportName: exportName,
+            className: className,
+            memberName: memberName,
+            namespaces: namespaces,
+            params: params,
+            owner: owner,
+            variableGetter: variableGetter,
+            argPos: argPos
+        )
     }
 }
 
@@ -407,13 +399,14 @@ public func LowerArkTSFunctions(lower: ArkTSLoweringContext): Unit {
                     fd.EnableAttr(Attribute.IS_BROKEN)
                     continue
                 }
-                let classes = HashMap<String, Decl>()
-                let code = ArkTSForeignWrapperSource(sig.types, sig.result, locator.depth, ArkTSForeignLocalPrefix(sig.params),
-                    sig.rest, locator.receiver, sig.optionalStart, classes)
-                if (code.isEmpty()) {
+                let bindings = locator.MakeBindings(params: sig.params, argPos: fd.end)
+                if (let Some(body) <- ArkTSForeignWrapperBody(sig.types, sig.result, locator.depth,
+                    ArkTSForeignLocalPrefix(sig.params), sig.rest, locator.receiver, sig.optionalStart, bindings)) {
+                    InstallArkTSBody(lower, fd, body, bindings)
+                } else {
                     DiagnoseRefactor(lower.diag, DiagKindRefactor.sema_arkts_foreign_unsupported_signature, fd, fd.identifier.Val()).Emit()
                     fd.EnableAttr(Attribute.IS_BROKEN)
-                } else { InstallArkTSBody(lower, fd, code, locator.literals, classes) }
+                }
             }
         }
     }

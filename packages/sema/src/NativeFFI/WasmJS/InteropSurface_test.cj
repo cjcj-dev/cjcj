@@ -1,6 +1,6 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{AddCurFile, FuncTy, Package, PrimitiveTy, Ty, TypeKind}
+import cjcj::ast.{AddCurFile, Attribute, CallExpr, ClassDecl, Decl, FuncDecl, FuncTy, Package, PrimitiveTy, PropDecl, TryExpr, Ty, TypeKind, VarDecl, VisitAction, Walker}
 import cjcj::basic.{DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OSType, OutputMode}
 import cjcj::parse.Parser
@@ -110,5 +110,119 @@ class WasmJsSurfaceTest {
         let (native, errors) = resolve(source,[f], enabled: false)
         @Expect(errors,0u64)
         @Expect(native.BindMangledNames().bindings.isEmpty())
+    }
+
+    @TestCase
+    func directAstConstructionForWasmJsStructForeignAndManagedBridges(): Unit {
+        let diag = DiagnosticEngine()
+        let sm = SourceManager()
+        diag.SetSourceManager(sm)
+        let source = #"
+@JSExport public struct Point {
+    public var x: Int32
+    public init(x: Int32) { this.x = x }
+}
+@JS[module: "./host.mjs"] foreign class HostBox {
+    public init(v: Int32)
+    public func read(): Int32
+}
+@JS[module: "./host.mjs"] foreign interface HostView {
+    func label(): Int32
+}
+@JS[module: "./host.mjs"] foreign func echo(text: String, opt: Option<Int32>): String
+@JSExport public func greet(name: String, point: Point): Option<String> { Some(name) }
+"#
+        let file = Parser(source, diag, sm).EnableCustomAnno().SetWasmJsInteropEnabled(true).ParseTopLevel()
+        @Assert(diag.GetErrorCount(), 0u64)
+        let pkg = Package("demo")
+        pkg.files.add(file)
+        AddCurFile(pkg)
+
+        let surface = WasmJsSurface()
+        surface.Prepare(pkg, diag, sm)
+        @Assert(diag.GetErrorCount(), 0u64)
+
+        var foundBoxClass = false
+        var foundProxyClass = false
+        var foundRetain = false
+        var foundRelease = false
+        var foundKeepUnsafe = false
+        var foundReadString = false
+        var foundWriteString = false
+        var foundFreeString = false
+        var foundOptionIntWrite = false
+        var foundImportRelease = false
+        var foundEchoTryFinally = false
+
+        for (d in file.decls) {
+            let name = d.identifier.Val()
+            if (let Some(cls) <- (d as ClassDecl) && name == "__cj_wasm_value_Point") {
+                foundBoxClass = true
+                @Expect(cls.GetMemberDecls().size, 2)
+                @Expect(cls.GetMemberDecls()[0] is VarDecl)
+                @Expect(cls.GetMemberDecls()[1].TestAttr(Attribute.CONSTRUCTOR))
+            }
+            if (let Some(cls) <- (d as ClassDecl) && name == "__cj_wasm_proxy_HostView") {
+                foundProxyClass = true
+                @Expect(!cls.inheritedTypes.isEmpty())
+                var hasTokenField = false
+                var hasHandleProp = false
+                var hasDispose = false
+                var hasFinalizer = false
+                for (m in cls.GetMemberDecls()) {
+                    if (m is VarDecl && m.identifier.Val() == "__cj_wasm_js_token") { hasTokenField = true }
+                    if (m is PropDecl && m.identifier.Val() == "__cj_wasm_js_handle") { hasHandleProp = true }
+                    if (m is FuncDecl && m.identifier.Val() == "dispose") { hasDispose = true }
+                    if (let Some(f) <- (m as FuncDecl) && f.IsFinalizer()) { hasFinalizer = true }
+                }
+                @Expect(hasTokenField)
+                @Expect(hasHandleProp)
+                @Expect(hasDispose)
+                @Expect(hasFinalizer)
+            }
+            if (let Some(f) <- (d as FuncDecl)) {
+                if (name == "__cj_wasm_host_retain") {
+                    foundRetain = f.TestAttr(Attribute.FOREIGN) && f.TestAttr(Attribute.C)
+                } else if (name == "__cj_wasm_host_release") {
+                    foundRelease = f.TestAttr(Attribute.FOREIGN) && f.TestAttr(Attribute.C)
+                } else if (name == "__cj_wasm_keep") {
+                    let unsafeCall = [false]
+                    Walker(f, visitPre: { n =>
+                        if (let Some(ce) <- (n as CallExpr) && ce.TestAttr(Attribute.UNSAFE)) { unsafeCall[0] = true }
+                        VisitAction.WALK_CHILDREN
+                    }).Walk()
+                    foundKeepUnsafe = unsafeCall[0]
+                } else if (name == "__cj_wasm_read_String_0") {
+                    foundReadString = f.funcBody.getOrThrow().body.isSome()
+                } else if (name == "__cj_wasm_write_String_0") {
+                    foundWriteString = f.funcBody.getOrThrow().body.isSome()
+                } else if (name == "__cj_wasm_free_String_0") {
+                    foundFreeString = f.funcBody.getOrThrow().body.isSome()
+                } else if (name == "__cj_wasm_write_Option_Int32__0") {
+                    foundOptionIntWrite = f.funcBody.getOrThrow().body.isSome()
+                } else if (name.endsWith("_release") && name.startsWith("__cj_wasm_import_")) {
+                    foundImportRelease = f.TestAttr(Attribute.FOREIGN) && f.TestAttr(Attribute.C)
+                } else if (name == "echo") {
+                    let tryCount = [0]
+                    Walker(f, visitPre: { n =>
+                        if (let Some(te) <- (n as TryExpr) && te.finallyBlock.isSome()) { tryCount[0]++ }
+                        VisitAction.WALK_CHILDREN
+                    }).Walk()
+                    // 2 descriptor args (String, Option<Int32>) + 1 descriptor result (String) = 3 try-finally blocks
+                    foundEchoTryFinally = tryCount[0] == 3
+                }
+            }
+        }
+        @Expect(foundBoxClass)
+        @Expect(foundProxyClass)
+        @Expect(foundRetain)
+        @Expect(foundRelease)
+        @Expect(foundKeepUnsafe)
+        @Expect(foundReadString)
+        @Expect(foundWriteString)
+        @Expect(foundFreeString)
+        @Expect(foundOptionIntWrite)
+        @Expect(foundImportRelease)
+        @Expect(foundEchoTryFinally)
     }
 }

@@ -1,8 +1,7 @@
 package cjcj::sema.NativeFFI.WasmJS
 
 import cjcj::ast.*
-import cjcj::basic.{DiagnosticEngine, SourceManager}
-import cjcj::parse.Parser
+import cjcj::basic.Position
 import std.collection.*
 
 struct JsProviderEntry {
@@ -33,7 +32,7 @@ class JsForeignBridges {
 
     func isGenerated(d: Decl): Bool { return generated.contains(d) }
 
-    func prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
+    func prepare(pkg: Package): Unit {
         let proxies = HashMap<String, String>()
         for (file in pkg.files) {
             for (d in file.decls where d.TestAttr(Attribute.JS_IMPORT) && d is ClassLikeDecl) {
@@ -43,12 +42,20 @@ class JsForeignBridges {
         }
         if (proxies.isEmpty()) { return }
         let hooks = pkg.files[0]
-        let hookSource = "foreign func __cj_wasm_host_retain(h: UInt32): UInt32\n" +
-            "foreign func __cj_wasm_host_release(h: UInt32): Unit\n" +
-            "func __cj_wasm_keep(h: UInt32): UInt32 { unsafe { __cj_wasm_host_retain(h) } }"
-        let parsedHooks = Parser(hookSource, diag, sources, pos: hooks.begin).ParseTopLevel()
-        for (decl in parsedHooks.decls) {
-            let f = (decl as FuncDecl).getOrThrow()
+        let retain = wasmForeignFunc("__cj_wasm_host_retain",
+            ArrayList<FuncParam>([CreateFuncParam("h", PrimitiveType("UInt32"), None, None)]),
+            PrimitiveType("UInt32"), hooks.begin)
+        let release = wasmForeignFunc("__cj_wasm_host_release",
+            ArrayList<FuncParam>([CreateFuncParam("h", PrimitiveType("UInt32"), None, None)]),
+            PrimitiveType("Unit"), hooks.begin)
+        let keep = wasmFunc("__cj_wasm_keep",
+            ArrayList<FuncParam>([CreateFuncParam("h", PrimitiveType("UInt32"), None, None)]),
+            PrimitiveType("UInt32"),
+            ArrayList<Node>([wasmUnsafeBlock(ArrayList<Node>([
+                wasmCallName("__cj_wasm_host_retain", [CreateRefExpr("h")])
+            ]))]),
+            hooks.begin)
+        for (f in [retain, release, keep]) {
             if (f.TestAttr(Attribute.FOREIGN)) {
                 f.EnableAttr(Attribute.C)
                 f.EnableAttr(Attribute.JS_IMPORT)
@@ -69,15 +76,7 @@ class JsForeignBridges {
                     let cls = proxies[name]
                     let hasDispose = owner.GetMemberDecls().toArray().any { m => m.identifier.Val() == "dispose" }
                     let disposeName = if (hasDispose) { "__cj_wasm_dispose" } else { "dispose" }
-                    let support = "class " + cls + (if (iface) { " <: " + name } else { "" }) + " {\n" +
-                        "private var " + tokenField + ": UInt32\npublic prop " + tokenProperty + ": UInt32 { get() { " +
-                        tokenField + " } }\npublic init(raw: UInt32, _: Unit) { this." + tokenField + " = raw }\n" +
-                        "public func " + disposeName + "(): Unit { let h = " + tokenField +
-                        "\nif (h != 0u32) { " + tokenField + " = 0u32; unsafe { __cj_wasm_host_release(h) } } }\n" +
-                        "~init() { if (" + tokenField + " != 0u32) { unsafe { __cj_wasm_host_release(" + tokenField + ") } } }\n}"
-                    let parsed = Parser(support, diag, sources, pos: owner.begin).SetCurFile(file).ParseTopLevel()
-                    if (parsed.decls.isEmpty()) { continue }
-                    let holder = (parsed.decls[0] as ClassDecl).getOrThrow()
+                    let holder = buildForeignSupportClass(cls, if (iface) { Some(name) } else { None }, disposeName, owner.begin)
                     let target = if (iface) { holder } else { (owner as ClassDecl).getOrThrow() }
                     let originals = owner.GetMemberDecls().toArray()
                     if (iface) {
@@ -85,6 +84,7 @@ class JsForeignBridges {
                         for (source in holder.GetMemberDecls() where source.identifier.Val() == disposeName) {
                             let dispose = (ASTCloner.Clone(source) as FuncDecl).getOrThrow()
                             dispose.funcBody.getOrThrow().body = None
+                            dispose.funcBody.getOrThrow().parentClassLike = owner
                             dispose.EnableAttr(Attribute.ABSTRACT)
                             dispose.outerDecl = owner
                             owner.GetMemberDecls().add(dispose)
@@ -100,6 +100,9 @@ class JsForeignBridges {
                     } else {
                         for (m in holder.GetMemberDecls()) {
                             m.outerDecl = target
+                            if (let Some(fd) <- (m as FuncDecl) && let Some(fb) <- fd.funcBody) {
+                                fb.parentClassLike = target
+                            }
                             target.GetMemberDecls().add(m)
                         }
                     }
@@ -196,4 +199,102 @@ class JsForeignBridges {
         body.DisableAttr(Attribute.C)
         makeManaged(f)
     }
+}
+
+private func buildForeignSupportClass(clsName: String, ifaceName: Option<String>, disposeName: String,
+    pos: Position): ClassDecl {
+    let cls = ClassDecl()
+    cls.identifier = SrcIdentifier(clsName)
+    cls.EnableAttr(Attribute.GLOBAL)
+    cls.EnableAttr(Attribute.COMPILER_ADD)
+    if (let Some(iface) <- ifaceName) {
+        cls.inheritedTypes.add(CreateRefType(iface))
+    }
+    let body = ClassBody()
+    cls.body = body
+
+    let field = VarDecl()
+    field.identifier = SrcIdentifier(tokenField)
+    field.isVar = true
+    field.typeNode = PrimitiveType("UInt32")
+    field.outerDecl = cls
+    field.EnableAttr(Attribute.PRIVATE)
+    field.EnableAttr(Attribute.IN_CLASSLIKE)
+    field.EnableAttr(Attribute.COMPILER_ADD)
+    body.decls.add(field)
+
+    let propDecl = PropDecl()
+    propDecl.identifier = SrcIdentifier(tokenProperty)
+    propDecl.typeNode = PrimitiveType("UInt32")
+    propDecl.outerDecl = cls
+    propDecl.EnableAttr(Attribute.PUBLIC)
+    propDecl.EnableAttr(Attribute.IN_CLASSLIKE)
+    propDecl.EnableAttr(Attribute.COMPILER_ADD)
+    InsertPropGetterSignature(propDecl, Attribute.COMPILER_ADD)
+    let getter = propDecl.getters[0]
+    getter.outerDecl = propDecl
+    getter.funcBody.getOrThrow().body = CreateBlock(ArrayList<Node>([CreateRefExpr(tokenField)]))
+    body.decls.add(propDecl)
+
+    let ctorBody = CreateFuncBody(
+        ArrayList<FuncParamList>([CreateFuncParamList(ArrayList<FuncParam>([
+            CreateFuncParam("raw", PrimitiveType("UInt32"), None, None),
+            CreateFuncParam("_", PrimitiveType("Unit"), None, None)
+        ]))]),
+        None,
+        CreateBlock(ArrayList<Node>([
+            CreateAssignExpr(CreateMemberAccess(CreateRefExpr("this"), tokenField), CreateRefExpr("raw"))
+        ])),
+        None
+    )
+    ctorBody.parentClassLike = cls
+    let ctor = CreateFuncDecl("init", ctorBody, None)
+    ctor.outerDecl = cls
+    ctor.EnableAttr(Attribute.PUBLIC)
+    ctor.EnableAttr(Attribute.CONSTRUCTOR)
+    ctor.EnableAttr(Attribute.IN_CLASSLIKE)
+    body.decls.add(ctor)
+
+    let disposeThen = CreateBlock(ArrayList<Node>([
+        CreateAssignExpr(CreateRefExpr(tokenField), wasmIntLit("0u32")),
+        wasmUnsafeBlock(ArrayList<Node>([wasmCallName("__cj_wasm_host_release", [CreateRefExpr("h")])]))
+    ]))
+    let disposeBody = CreateFuncBody(
+        ArrayList<FuncParamList>([CreateFuncParamList(ArrayList<FuncParam>())]),
+        PrimitiveType("Unit"),
+        CreateBlock(ArrayList<Node>([
+            wasmLet("h", CreateRefExpr(tokenField)),
+            CreateIfExpr(CreateBinaryExpr(CreateRefExpr("h"), wasmIntLit("0u32"), TokenKind.NOTEQ), disposeThen)
+        ])),
+        None
+    )
+    disposeBody.parentClassLike = cls
+    let dispose = CreateFuncDecl(disposeName, disposeBody, None)
+    dispose.outerDecl = cls
+    dispose.EnableAttr(Attribute.PUBLIC)
+    dispose.EnableAttr(Attribute.IN_CLASSLIKE)
+    body.decls.add(dispose)
+
+    let finalizerBody = CreateFuncBody(
+        ArrayList<FuncParamList>([CreateFuncParamList(ArrayList<FuncParam>())]),
+        None,
+        CreateBlock(ArrayList<Node>([
+            CreateIfExpr(
+                CreateBinaryExpr(CreateRefExpr(tokenField), wasmIntLit("0u32"), TokenKind.NOTEQ),
+                CreateBlock(ArrayList<Node>([
+                    wasmUnsafeBlock(ArrayList<Node>([wasmCallName("__cj_wasm_host_release", [CreateRefExpr(tokenField)])]))
+                ]))
+            )
+        ])),
+        None
+    )
+    finalizerBody.parentClassLike = cls
+    let finalizer = CreateFuncDecl("~init", finalizerBody, None)
+    finalizer.outerDecl = cls
+    finalizer.EnableAttr(Attribute.FINALIZER)
+    finalizer.EnableAttr(Attribute.IN_CLASSLIKE)
+    body.decls.add(finalizer)
+
+    wasmSetPos(cls, pos)
+    return cls
 }

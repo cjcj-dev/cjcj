@@ -5,37 +5,248 @@ package cjcj::sema.NativeFFI.ArkTS.Utils
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.StringConvertor
 import cjcj::basic.{DiagnosticEngine, DiagKindRefactor}
 import cjcj::ast.AnnotationKind as ArkTSAnnotation
 
-private let ARKTS_JS_CONTEXT = ARKTS_INTEROP_PACKAGE + ".JSContext"
-private let ARKTS_JS_VALUE = ARKTS_INTEROP_PACKAGE + ".JSValue"
 private let ARKTS_OPTION = "Option"
 private let ARKTS_MISMATCH = "ArkTS type mismatch: "
 private let ARKTS_INVALID = "ArkTS value invalid: "
 private let ARKTS_NEVER_EXCEPTION = ARKTS_RUNTIME_EXCEPTION
 private let ARKTS_NEVER_MESSAGE = "ArkTS never function returned"
 
-private class ArkTSEmitted {
-    public var pre = ""
-    public var expr = ""
+private func arktsStrLit(text: String): LitConstExpr {
+    let lit = CreateLitConstExpr(LitConstKind.STRING, text)
+    lit.rawString = text
+    lit.EnableAttr(Attribute.COMPILER_ADD)
+    return lit
 }
 
-private class EnumDispatch {
-    public var dispatch = "("
-    public var kindList = ""
-    public var firstGuard = true
-    public var shadowed = false
+private func arktsIntLit(text: String): LitConstExpr {
+    let lit = CreateLitConstExpr(LitConstKind.INTEGER, text)
+    lit.rawString = text
+    lit.EnableAttr(Attribute.COMPILER_ADD)
+    return lit
 }
 
-private class ArkTSValueEmitter {
+private func arktsFloatLit(text: String): LitConstExpr {
+    let lit = CreateLitConstExpr(LitConstKind.FLOAT, text)
+    lit.rawString = text
+    lit.EnableAttr(Attribute.COMPILER_ADD)
+    return lit
+}
+
+private func arktsNumLit(text: String): LitConstExpr {
+    let trimmed = if (text.startsWith("-") || text.startsWith("+")) { text[1..] } else { text }
+    let isHex = trimmed.startsWith("0x") || trimmed.startsWith("0X")
+    if (!isHex && (trimmed.contains(".") || trimmed.contains("e") || trimmed.contains("E"))) {
+        return arktsFloatLit(text)
+    }
+    return arktsIntLit(text)
+}
+
+private func arktsIdent(name: String): SrcIdentifier {
+    if (name.size >= 2 && name.startsWith("`") && name.endsWith("`")) {
+        return SrcIdentifier(name[1..name.size - 1], name, INVALID_POSITION, INVALID_POSITION, true)
+    }
+    return SrcIdentifier(name)
+}
+
+private func arktsQualifiedType(pkgName: String, typeName: String): QualifiedType {
+    let qt = QualifiedType()
+    qt.baseType = CreateRefType(pkgName)
+    qt.field = SrcIdentifier(typeName)
+    qt.EnableAttr(Attribute.COMPILER_ADD)
+    return qt
+}
+
+private func arktsJSValueType(): QualifiedType {
+    return arktsQualifiedType(ARKTS_INTEROP_PACKAGE, "JSValue")
+}
+
+private func arktsJSContextType(): QualifiedType {
+    return arktsQualifiedType(ARKTS_INTEROP_PACKAGE, "JSContext")
+}
+
+private func arktsCall(callee: Expr, args: Array<Expr>): CallExpr {
+    let list = ArrayList<FuncArg>()
+    for (arg in args) { list.add(CreateFuncArg(arg)) }
+    return CreateCallExpr(callee, list)
+}
+
+private func arktsCallName(name: String, args: Array<Expr>): CallExpr {
+    return arktsCall(CreateRefExpr(name), args)
+}
+
+private func arktsMethod(base: Expr, method: String, args: Array<Expr>): CallExpr {
+    return arktsCall(CreateMemberAccess(base, method), args)
+}
+
+private func arktsTypeConv(primName: String, expr: Expr): TypeConvExpr {
+    let conv = TypeConvExpr()
+    conv.typeNode = PrimitiveType(primName)
+    conv.expr = expr
+    conv.EnableAttr(Attribute.COMPILER_ADD)
+    return conv
+}
+
+private func arktsLet(name: String, initExpr: Expr, typeNode!: Option<Type> = None): VarDecl {
+    let decl = CreateVarDecl(name, initExpr, typeNode)
+    decl.isVar = false
+    return decl
+}
+
+private func arktsSubscript(base: Expr, index: Expr): SubscriptExpr {
+    let sub = SubscriptExpr()
+    sub.baseExpr = base
+    sub.indexExprs.add(index)
+    sub.EnableAttr(Attribute.COMPILER_ADD)
+    return sub
+}
+
+private func arktsArrayLit(elements: ArrayList<Expr>): ArrayLit {
+    let arr = ArrayLit()
+    for (e in elements) { arr.children.add(e) }
+    arr.EnableAttr(Attribute.COMPILER_ADD)
+    return arr
+}
+
+private func arktsTupleLit(elements: ArrayList<Expr>): TupleLit {
+    let tup = TupleLit()
+    for (e in elements) { tup.children.add(e) }
+    tup.EnableAttr(Attribute.COMPILER_ADD)
+    return tup
+}
+
+private func arktsIf(cond: Expr, thenNodes: ArrayList<Node>, elseExpr!: Option<Expr> = None): IfExpr {
+    let ret = IfExpr()
+    ret.condExpr = cond
+    ret.thenBody = CreateBlock(thenNodes)
+    if (let Some(e) <- elseExpr) {
+        ret.hasElse = true
+        ret.isElseIf = e is IfExpr
+        ret.elseBody = e
+    }
+    ret.EnableAttr(Attribute.COMPILER_ADD)
+    return ret
+}
+
+private func arktsThrow(expr: Expr): ThrowExpr {
+    let ret = ThrowExpr()
+    ret.expr = expr
+    ret.EnableAttr(Attribute.COMPILER_ADD)
+    return ret
+}
+
+private func arktsLambda(paramNames: Array<String>, bodyNodes: ArrayList<Node>): LambdaExpr {
+    let params = ArrayList<FuncParam>()
+    for (name in paramNames) { params.add(CreateFuncParam(name)) }
+    let fb = CreateFuncBody(ArrayList<FuncParamList>([CreateFuncParamList(params)]), None,
+        CreateBlock(bodyNodes), None)
+    let lambda = CreateLambdaExpr(fb)
+    lambda.EnableAttr(Attribute.COMPILER_ADD)
+    return lambda
+}
+
+private func arktsGenericArrayCall(elemType: Type, args: Array<Expr>): CallExpr {
+    let arrayRef = CreateRefExpr("Array")
+    arrayRef.typeArguments.add(elemType)
+    return arktsCall(arrayRef, args)
+}
+
+private func arktsDeclRef(decl: Decl): RefExpr {
+    let re = RefExpr()
+    re.ref.identifier = decl.identifier
+    re.ref.target = decl
+    re.ref.targets.add(decl)
+    if (let Some(ty) <- decl.GetTy()) { re.SetTy(ty) }
+    re.EnableAttr(Attribute.COMPILER_ADD)
+    return re
+}
+
+private func arktsDeclMemberAccess(decl: Decl, memberName: String): MemberAccess {
+    let ma = MemberAccess()
+    ma.baseExpr = arktsDeclRef(decl)
+    ma.field = arktsIdent(memberName)
+    ma.EnableAttr(Attribute.COMPILER_ADD)
+    return ma
+}
+
+private func arktsMatchCase(pattern: Pattern, bodyNodes: ArrayList<Node>, selector: Expr): MatchCase {
+    let mc = MatchCase()
+    pattern.ctxExpr = selector
+    mc.patterns.add(pattern)
+    mc.exprOrDecls = CreateBlock(bodyNodes)
+    mc.EnableAttr(Attribute.COMPILER_ADD)
+    return mc
+}
+
+private func arktsMatchExpr(selector: Expr, cases: ArrayList<MatchCase>): MatchExpr {
+    let me = MatchExpr()
+    me.matchMode = true
+    me.selector = selector
+    for (mc in cases) { me.matchCases.add(mc) }
+    me.EnableAttr(Attribute.COMPILER_ADD)
+    return me
+}
+
+private func arktsValueDescription(valueName: String): Expr {
+    let isNull = arktsMethod(CreateRefExpr(valueName), "isNull", [])
+    let isUndef = arktsMethod(CreateRefExpr(valueName), "isUndefined", [])
+    let isBool = arktsMethod(CreateRefExpr(valueName), "isBoolean", [])
+    let isStr = arktsMethod(CreateRefExpr(valueName), "isString", [])
+    let strBranch = arktsIf(isStr,
+        ArrayList<Node>([arktsMethod(arktsMethod(CreateRefExpr(valueName), "asString", []), "toString", [])]),
+        elseExpr: CreateBlock(ArrayList<Node>([arktsStrLit("object")])))
+    let boolBranch = arktsIf(isBool,
+        ArrayList<Node>([arktsMethod(arktsMethod(CreateRefExpr(valueName), "toBoolean", []), "toString", [])]),
+        elseExpr: strBranch)
+    let undefBranch = arktsIf(isUndef,
+        ArrayList<Node>([arktsStrLit("undefined")]),
+        elseExpr: boolBranch)
+    return arktsIf(isNull,
+        ArrayList<Node>([arktsStrLit("null")]),
+        elseExpr: undefBranch)
+}
+
+private class ArkTSEmittedExpr {
+    public let pre = ArrayList<Node>()
+    public var expr: Option<Expr> = None
+    public init() {}
+    public init(expr: Expr) { this.expr = expr }
+}
+
+private class EnumGuardResult {
+    public let always: Bool
+    public let tag: String
+    public let expr: Option<Expr>
+    public init(always!: Bool = false, tag!: String = "", expr!: Option<Expr> = None) {
+        this.always = always
+        this.tag = tag
+        this.expr = expr
+    }
+}
+
+private class EnumBranch {
+    public let cond: Expr
+    public let body: ArrayList<Node>
+    public init(cond: Expr, body: ArrayList<Node>) {
+        this.cond = cond
+        this.body = body
+    }
+}
+
+private class ArkTSASTEmitter {
     public let prefix: String
-    public var code = ""
-    public var classRefs: Option<HashMap<String, Decl>> = None
+    public let bindings: ArkTSWrapperBindings
+    public let stmts = ArrayList<Node>()
     public var broken = false
+    public var ctxUsed = false
     private let nextLocal = HashMap<String, Int64>()
-    public init(prefix: String) { this.prefix = prefix }
+
+    public init(prefix: String, bindings: ArkTSWrapperBindings) {
+        this.prefix = prefix
+        this.bindings = bindings
+    }
 
     public func Fresh(role: String): String {
         let i = nextLocal.get(role) ?? 0
@@ -43,591 +254,962 @@ private class ArkTSValueEmitter {
         return prefix + role + "_" + i.toString()
     }
 
-    func TypeName(desc: ArkTSTypeDesc): String {
-        return ArkTSTypeDescName(desc, reference: { refDesc =>
-            if (let Some(decl) <- refDesc.reference && let Some(refs) <- classRefs) {
-                let slot = Fresh("type")
-                refs[slot] = decl
-                return slot
-            }
-            return ""
-        })
+    public func CtxRef(): RefExpr {
+        ctxUsed = true
+        return CreateRefExpr(prefix + "context")
     }
-    public func ToJS(desc: ArkTSTypeDesc, source: String, ctx: String, indent: String): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
+
+    public func ArgRef(index: Int64): RefExpr {
+        if (index >= 0 && index < bindings.params.size) {
+            let param = bindings.params[index]
+            let re = RefExpr()
+            re.ref.identifier = param.identifier
+            re.ref.target = param
+            if (let Some(t) <- (param.typeNode?.GetTy() ?? None)) { re.SetTy(t) }
+            if (!bindings.argPos.IsZero()) { re.begin = bindings.argPos }
+            re.EnableAttr(Attribute.COMPILER_ADD)
+            return re
+        }
+        return CreateRefExpr("arg" + index.toString())
+    }
+
+    public func SelfRef(): RefExpr {
+        let re = CreateRefExpr("this")
+        re.isThis = true
+        if (let Some(owner) <- bindings.owner) {
+            re.ref.target = owner
+            if (let Some(ty) <- owner.GetTy()) { re.SetTy(ty) }
+        }
+        return re
+    }
+
+    public func ConversionExceptionName(): String {
+        return if (bindings.variableGetter) { ARKTS_CONVERSION_ALIAS } else { ARKTS_CONVERSION_EXCEPTION }
+    }
+
+    public func ConversionThrow(reason: String, gotExpr!: Option<Expr> = None): ThrowExpr {
+        var msg: Expr = arktsStrLit(reason)
+        if (let Some(got) <- gotExpr) {
+            msg = CreateBinaryExpr(CreateBinaryExpr(msg, arktsStrLit(", got "), TokenKind.ADD), got, TokenKind.ADD)
+        }
+        return arktsThrow(arktsCallName(ConversionExceptionName(), [msg]))
+    }
+
+    public func RuntimeThrow(msgExpr: Expr): ThrowExpr {
+        return arktsThrow(arktsCallName(ARKTS_RUNTIME_EXCEPTION, [msgExpr]))
+    }
+
+    public func FailureContext(kind: String, name: String): String {
+        return "ArkTS foreign " + kind + " '" + name + "'"
+    }
+
+    public func MemberFailureContext(kind: String, owner: String, member: String): String {
+        return "ArkTS foreign " + kind + " '" + owner + "' member '" + member + "' in module '" + bindings.moduleName + "'"
+    }
+
+    public func FailureLocator(globalReceiver: Bool): String {
+        return if (globalReceiver) { "the global object" } else { "module '" + bindings.moduleName + "'" }
+    }
+
+    public func NamespacePath(endExclusive: Int64): String {
+        var path = ""
+        for (i in 0..endExclusive) {
+            if (i > 0) { path += "." }
+            path += if (i < bindings.namespaces.size) { bindings.namespaces[i] } else { "" }
+        }
+        return path
+    }
+
+    public func CallTranslation(callExpr: Expr, contextText: String, errorName: String): TryExpr {
+        let tryExpr = TryExpr()
+        tryExpr.EnableAttr(Attribute.COMPILER_ADD)
+        tryExpr.tryBlock = CreateBlock(ArrayList<Node>([callExpr]))
+        let pat = ExceptTypePattern()
+        pat.pattern = VarPattern(SrcIdentifier(errorName), false)
+        pat.types.add(CreateRefType(ARKTS_BUSINESS_EXCEPTION))
+        pat.EnableAttr(Attribute.COMPILER_ADD)
+        tryExpr.catchPatterns.add(pat)
+
+        let codeNotExt = CreateBinaryExpr(
+            CreateMemberAccess(CreateRefExpr(errorName), "code"),
+            arktsIntLit(ARKTS_LIBRARY_EXTERNAL_ERROR),
+            TokenKind.NOTEQ)
+        let codeNotThrow = CreateBinaryExpr(
+            CreateMemberAccess(CreateRefExpr(errorName), "code"),
+            arktsIntLit(ARKTS_LIBRARY_ARKTS_THROW),
+            TokenKind.NOTEQ)
+        let rethrowIf = arktsIf(
+            CreateBinaryExpr(codeNotExt, codeNotThrow, TokenKind.AND),
+            ArrayList<Node>([arktsThrow(CreateRefExpr(errorName))]))
+        let errMsg = CreateBinaryExpr(
+            arktsStrLit(contextText + " failed: "),
+            arktsMethod(CreateRefExpr(errorName), "toString", []),
+            TokenKind.ADD)
+        tryExpr.catchBlocks.add(CreateBlock(ArrayList<Node>([rethrowIf, RuntimeThrow(errMsg)])))
+        return tryExpr
+    }
+
+    public func EmitNamespaceGuard(receiverName: String, valueName: String, nextName: String, index: Int64,
+        contextText: String, globalReceiver: Bool): Unit {
+        let seg = if (index < bindings.namespaces.size) { bindings.namespaces[index] } else { "" }
+        let msg = contextText + ": " + FailureLocator(globalReceiver) + " has no namespace '" +
+            NamespacePath(index + 1) + "'"
+        stmts.add(arktsLet(valueName, arktsMethod(CreateRefExpr(receiverName), "getProperty", [arktsStrLit(seg)])))
+        stmts.add(arktsIf(
+            arktsMethod(CreateRefExpr(valueName), "isUndefined", []),
+            ArrayList<Node>([RuntimeThrow(arktsStrLit(msg))])))
+        stmts.add(arktsLet(nextName, arktsMethod(CreateRefExpr(valueName), "asObject", [])))
+    }
+
+    public func EmitExportGuard(receiverName: String, targetName: String, exportName: String, contextText: String,
+        globalReceiver: Bool, namespaceDepth: Int64, errorName!: String = "", undefinedIsMissing!: Bool = true): Unit {
+        var msg = contextText + ": " + FailureLocator(globalReceiver) + " has no export '" + exportName + "'"
+        if (namespaceDepth > 0) {
+            msg += " in namespace '" + NamespacePath(namespaceDepth) + "'"
+        }
+        var readExpr: Expr = arktsMethod(CreateRefExpr(receiverName), "getProperty", [arktsStrLit(exportName)])
+        if (!errorName.isEmpty()) {
+            readExpr = CallTranslation(readExpr, contextText, errorName)
+        }
+        stmts.add(arktsLet(targetName, readExpr))
+        if (undefinedIsMissing) {
+            stmts.add(arktsIf(
+                arktsMethod(CreateRefExpr(targetName), "isUndefined", []),
+                ArrayList<Node>([RuntimeThrow(arktsStrLit(msg))])))
+        }
+    }
+
+    public func EmitMemberGuard(receiverExpr: Expr, targetName: String, memberName: String, contextText: String): Unit {
+        stmts.add(arktsLet(targetName, arktsMethod(receiverExpr, "getProperty", [arktsStrLit(memberName)])))
+        stmts.add(arktsIf(
+            arktsMethod(CreateRefExpr(targetName), "isUndefined", []),
+            ArrayList<Node>([RuntimeThrow(arktsStrLit(contextText + " does not exist"))])))
+    }
+
+    public func EmitCallableGuard(targetName: String, contextText: String, reason: String): Unit {
+        stmts.add(arktsIf(
+            CreateUnaryExpr(arktsMethod(CreateRefExpr(targetName), "isFunction", []), TokenKind.NOT),
+            ArrayList<Node>([RuntimeThrow(arktsStrLit(contextText + reason))])))
+    }
+
+    public func BuildTypeNode(desc: ArkTSTypeDesc): Type {
         if (desc.kind == ArkTSTypeKind.SCALAR) {
-            return ToJSScalar(desc, source, ctx, indent)
+            if (desc.scalar == "String" || desc.scalar == "BigInt") {
+                return CreateRefType(desc.scalar)
+            }
+            return PrimitiveType(desc.scalar)
         }
-        if (desc.kind == ArkTSTypeKind.OPTIONAL) {
-            return ToJSOptional(desc, source, ctx, indent)
+        if ((desc.kind == ArkTSTypeKind.REFERENCE || desc.kind == ArkTSTypeKind.ENUM) &&
+            let Some(decl) <- desc.reference) {
+            let rt = RefType()
+            rt.ref.identifier = decl.identifier
+            rt.ref.target = decl
+            rt.ref.targets.add(decl)
+            if (let Some(ty) <- decl.GetTy()) { rt.SetTy(ty) }
+            rt.EnableAttr(Attribute.COMPILER_ADD)
+            bindings.typeRefs[rt] = decl
+            return rt
         }
-        if (desc.kind == ArkTSTypeKind.REFERENCE) {
-            emitted.expr = "(" + source + ")." + ARKTS_CLASS_REF_ACCESSOR + "().toJSValue()"
-            return emitted
+        if (desc.kind == ArkTSTypeKind.OPTIONAL && desc.elements.size == 1) {
+            return CreateRefType(ARKTS_OPTION, ArrayList<Type>([BuildTypeNode(desc.elements[0])]))
         }
-        if (desc.kind == ArkTSTypeKind.ENUM) {
-            return ToJSEnum(desc, source, ctx, indent)
-        }
-        if (desc.kind == ArkTSTypeKind.ARRAY_COPY) {
-            return ToJSArrayCopy(desc, source, ctx, indent)
+        if (desc.kind == ArkTSTypeKind.ARRAY_COPY && desc.elements.size == 1) {
+            return CreateRefType("Array", ArrayList<Type>([BuildTypeNode(desc.elements[0])]))
         }
         if (desc.kind == ArkTSTypeKind.TUPLE) {
-            return ToJSTuple(desc, source, ctx, indent)
+            let tt = TupleType()
+            for (child in desc.elements) { tt.fieldTypes.add(BuildTypeNode(child)) }
+            tt.EnableAttr(Attribute.COMPILER_ADD)
+            return tt
         }
-        return emitted
+        return PrimitiveType("Unit")
     }
 
-    func ToJSScalar(desc: ArkTSTypeDesc, source: String, ctx: String, indent: String): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
+    public func ToJS(desc: ArkTSTypeDesc, source: Expr): ArkTSEmittedExpr {
+        if (desc.kind == ArkTSTypeKind.SCALAR) { return ToJSScalar(desc, source) }
+        if (desc.kind == ArkTSTypeKind.OPTIONAL) { return ToJSOptional(desc, source) }
+        if (desc.kind == ArkTSTypeKind.REFERENCE) {
+            return ArkTSEmittedExpr(arktsMethod(arktsMethod(source, ARKTS_CLASS_REF_ACCESSOR, []), "toJSValue", []))
+        }
+        if (desc.kind == ArkTSTypeKind.ENUM) { return ToJSEnum(desc, source) }
+        if (desc.kind == ArkTSTypeKind.ARRAY_COPY) { return ToJSArrayCopy(desc, source) }
+        if (desc.kind == ArkTSTypeKind.TUPLE) { return ToJSTuple(desc, source) }
+        return ArkTSEmittedExpr()
+    }
+
+    private func ToJSScalar(desc: ArkTSTypeDesc, source: Expr): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
         if (desc.scalar == "UInt64") {
             let big = Fresh("bigint")
-            emitted.pre = indent + "let " + big + " = BigInt(" + source + ")\n"
-            emitted.expr = ctx + ".bigint(" + big + ").toJSValue()"
+            emitted.pre.add(arktsLet(big, arktsCallName("BigInt", [source])))
+            emitted.expr = arktsMethod(arktsMethod(CtxRef(), "bigint", [CreateRefExpr(big)]), "toJSValue", [])
             return emitted
         }
-        emitted.expr = ArkTSScalarToJS(desc.scalar, ctx, source)
+        if (desc.scalar == "Unit") {
+            emitted.expr = arktsMethod(arktsMethod(CtxRef(), "undefined", []), "toJSValue", [])
+            return emitted
+        }
+        var method = "number"
+        var value = source
+        if (desc.scalar == "String") {
+            method = "string"
+        } else if (desc.scalar == "Bool") {
+            method = "boolean"
+        } else if (desc.scalar == "Int64" || desc.scalar == "BigInt") {
+            method = "bigint"
+        } else if (desc.scalar == "Rune") {
+            value = arktsTypeConv("Float64", arktsTypeConv("UInt32", source))
+        } else if (desc.scalar != "Float64") {
+            value = arktsTypeConv("Float64", source)
+        }
+        emitted.expr = arktsMethod(arktsMethod(CtxRef(), method, [value]), "toJSValue", [])
         return emitted
     }
 
-    func ToJSOptional(desc: ArkTSTypeDesc, source: String, ctx: String, indent: String): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
+    private func ToJSOptional(desc: ArkTSTypeDesc, source: Expr): ArkTSEmittedExpr {
         let bound = Fresh("some")
-        let inner = ToJS(desc.elements[0], bound, ctx, indent + "        ")
-        emitted.expr = "match (" + source + ") {\n" + indent + "    case " + ARKTS_OPTION + ".Some(" + bound +
-            ") =>\n" + inner.pre + indent + "        " + inner.expr + "\n" + indent + "    case " + ARKTS_OPTION +
-            ".None => " + ctx + ".undefined().toJSValue()\n" + indent + "}"
-        return emitted
+        let inner = ToJS(desc.elements[0], CreateRefExpr(bound))
+        let someCtor = CreateMemberAccess(CreateRefExpr(ARKTS_OPTION), "Some")
+        someCtor.isPattern = true
+        let somePat = EnumPattern()
+        somePat.constructor = someCtor
+        somePat.patterns.add(VarOrEnumPattern(SrcIdentifier(bound)))
+        somePat.EnableAttr(Attribute.COMPILER_ADD)
+        let someBody = ArrayList<Node>(inner.pre)
+        if (let Some(e) <- inner.expr) { someBody.add(e) }
+
+        let noneCtor = CreateMemberAccess(CreateRefExpr(ARKTS_OPTION), "None")
+        noneCtor.isPattern = true
+        let nonePat = EnumPattern()
+        nonePat.constructor = noneCtor
+        nonePat.EnableAttr(Attribute.COMPILER_ADD)
+        let noneBody = ArrayList<Node>([arktsMethod(arktsMethod(CtxRef(), "undefined", []), "toJSValue", [])])
+
+        let cases = ArrayList<MatchCase>([
+            arktsMatchCase(somePat, someBody, source),
+            arktsMatchCase(nonePat, noneBody, source)
+        ])
+        return ArkTSEmittedExpr(arktsMatchExpr(source, cases))
     }
 
-    func ToJSEnum(desc: ArkTSTypeDesc, source: String, ctx: String, indent: String): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
-        if (desc.reference.isNone() || classRefs.isNone() || desc.enumMembers.isEmpty()) {
-            return emitted
-        }
-        let slot = Fresh("enum")
-        classRefs.getOrThrow()[slot] = desc.reference.getOrThrow()
-        var body = "match (" + source + ") {\n"
+    private func ToJSEnum(desc: ArkTSTypeDesc, source: Expr): ArkTSEmittedExpr {
+        let enumDecl = desc.reference ?? return ArkTSEmittedExpr()
+        if (desc.enumMembers.isEmpty()) { return ArkTSEmittedExpr() }
+        let cases = ArrayList<MatchCase>()
         for (member in desc.enumMembers) {
+            let ctorAccess = arktsDeclMemberAccess(enumDecl, member.name)
+            ctorAccess.isPattern = true
+            let pat = EnumPattern()
+            pat.constructor = ctorAccess
+            pat.EnableAttr(Attribute.COMPILER_ADD)
             if (member.kind == ArkTSEnumValueKind.PAYLOAD && !member.payload.isEmpty()) {
                 let bound = Fresh("payload")
-                let inner = ToJS(member.payload[0], bound, ctx, indent + "        ")
-                body += indent + "    case " + slot + "." + member.name + "(" + bound + ") =>\n" + inner.pre +
-                    indent + "        " + inner.expr + "\n"
+                pat.patterns.add(VarOrEnumPattern(SrcIdentifier(bound)))
+                let inner = ToJS(member.payload[0], CreateRefExpr(bound))
+                let body = ArrayList<Node>(inner.pre)
+                if (let Some(e) <- inner.expr) { body.add(e) }
+                cases.add(arktsMatchCase(pat, body, source))
                 continue
             }
-            var converted = ""
-            if (member.kind == ArkTSEnumValueKind.STRING) {
-                converted =
-                    ctx + ".string(\"" + ArkTSUserStringSpelling(member.value) + "\").toJSValue()"
+            let converted: Expr = if (member.kind == ArkTSEnumValueKind.STRING) {
+                arktsMethod(arktsMethod(CtxRef(), "string", [arktsStrLit(member.value)]), "toJSValue", [])
             } else if (member.kind == ArkTSEnumValueKind.BOOLEAN) {
-                converted = ctx + ".boolean(" + member.value + ").toJSValue()"
+                arktsMethod(arktsMethod(CtxRef(), "boolean", [CreateBoolLit(member.value == "true")]), "toJSValue", [])
             } else {
-                converted = ctx + ".number(Float64(" + member.value + ")).toJSValue()"
+                arktsMethod(arktsMethod(CtxRef(), "number", [arktsTypeConv("Float64", arktsNumLit(member.value))]), "toJSValue", [])
             }
-            body += indent + "    case " + slot + "." + member.name + " => " + converted + "\n"
+            cases.add(arktsMatchCase(pat, ArrayList<Node>([converted]), source))
         }
-        body += indent + "}"
-        emitted.expr = body
-        return emitted
+        return ArkTSEmittedExpr(arktsMatchExpr(source, cases))
     }
 
-    func ToJSArrayCopy(desc: ArkTSTypeDesc, source: String, ctx: String, indent: String): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
+    private func ToJSArrayCopy(desc: ArkTSTypeDesc, source: Expr): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
         let elements = Fresh("elems")
         let index = Fresh("index")
         let item = Fresh("elem")
-        let inner = ToJS(desc.elements[0], item, ctx, indent + "    ")
-        emitted.pre = indent + "let " + elements + " = Array<" + ARKTS_JS_VALUE + ">(" + source + ".size, { " +
-            index + " =>\n" + indent + "    let " + item + " = " + source + "[" + index + "]\n" + inner.pre +
-            indent + "    " + inner.expr + "\n" + indent + "})\n"
-        emitted.expr = ctx + ".array(" + elements + ").toJSValue()"
+        let inner = ToJS(desc.elements[0], CreateRefExpr(item))
+        let lambdaNodes = ArrayList<Node>()
+        let clonedSource = (ASTCloner.Clone(source) as Expr).getOrThrow()
+        lambdaNodes.add(arktsLet(item, arktsSubscript(clonedSource, CreateRefExpr(index))))
+        lambdaNodes.add(all: inner.pre)
+        if (let Some(e) <- inner.expr) { lambdaNodes.add(e) }
+        let arrayInit = arktsGenericArrayCall(
+            arktsJSValueType(),
+            [CreateMemberAccess(source, "size"), arktsLambda([index], lambdaNodes)])
+        emitted.pre.add(arktsLet(elements, arrayInit))
+        emitted.expr = arktsMethod(arktsMethod(CtxRef(), "array", [CreateRefExpr(elements)]), "toJSValue", [])
         return emitted
     }
 
-    func ToJSTuple(desc: ArkTSTypeDesc, source: String, ctx: String, indent: String): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
-        let converted = ArrayList<String>()
+    private func ToJSTuple(desc: ArkTSTypeDesc, source: Expr): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
+        let converted = ArrayList<Expr>()
         for (i in 0..desc.elements.size) {
             let part = Fresh("part")
-            let inner = ToJS(desc.elements[i], source + "[" + i.toString() + "]", ctx, indent)
-            emitted.pre += inner.pre
-            emitted.pre += indent + "let " + part + " = " + inner.expr + "\n"
-            converted.add(part)
+            let elemSource = arktsSubscript((ASTCloner.Clone(source) as Expr).getOrThrow(), arktsIntLit(i.toString()))
+            let inner = ToJS(desc.elements[i], elemSource)
+            emitted.pre.add(all: inner.pre)
+            if (let Some(e) <- inner.expr) { emitted.pre.add(arktsLet(part, e)) }
+            converted.add(CreateRefExpr(part))
         }
-        emitted.expr = ctx + ".array([" + ArkTSJoin(converted, ", ") + "]).toJSValue()"
+        emitted.expr = arktsMethod(arktsMethod(CtxRef(), "array", [arktsArrayLit(converted)]), "toJSValue", [])
         return emitted
     }
 
-    func NullGuard(value: String, typeName: String, indent: String): String {
-        return indent + "if (" + value + ".isNull()) {\n" +
-            ArkTSConversionThrow(ARKTS_MISMATCH + "null for " + typeName, indent + "    ") + indent +
-            "}\n"
+    private func NullGuard(value: String, typeName: String): IfExpr {
+        return arktsIf(
+            arktsMethod(CreateRefExpr(value), "isNull", []),
+            ArrayList<Node>([ConversionThrow(ARKTS_MISMATCH + "null for " + typeName)]))
     }
 
-    func UndefinedGuard(value: String, typeName: String, indent: String): String {
-        return indent + "if (" + value + ".isUndefined()) {\n" +
-            ArkTSConversionThrow(ARKTS_MISMATCH + "undefined for " + typeName, indent + "    ") +
-            indent + "}\n"
+    private func UndefinedGuard(value: String, typeName: String): IfExpr {
+        return arktsIf(
+            arktsMethod(CreateRefExpr(value), "isUndefined", []),
+            ArrayList<Node>([ConversionThrow(ARKTS_MISMATCH + "undefined for " + typeName)]))
     }
 
-    func KindGuard(value: String, predicate: String, kind: String, typeName: String, indent: String): String {
-        return indent + "if (!" + value + "." + predicate + "()) {\n" +
-            ArkTSConversionThrow(ARKTS_MISMATCH + "not " + kind + " for " + typeName, indent + "    ",
-                ArkTSValueDescription(value)) +
-            indent + "}\n"
+    private func KindGuard(value: String, predicate: String, kind: String, typeName: String): IfExpr {
+        return arktsIf(
+            CreateUnaryExpr(arktsMethod(CreateRefExpr(value), predicate, []), TokenKind.NOT),
+            ArrayList<Node>([ConversionThrow(ARKTS_MISMATCH + "not " + kind + " for " + typeName,
+                gotExpr: arktsValueDescription(value))]))
     }
 
-    public func FromJS(desc: ArkTSTypeDesc, value: String, indent: String, nullablePosition: Bool): ArkTSEmitted {
+    public func FromJS(desc: ArkTSTypeDesc, value: String): ArkTSEmittedExpr {
+        return FromJS(desc, value, false)
+    }
+
+    public func FromJS(desc: ArkTSTypeDesc, value: String, nullablePosition: Bool): ArkTSEmittedExpr {
         match (desc.kind) {
             case k where k == ArkTSTypeKind.SCALAR =>
-                return ScalarFromJS(desc.scalar, value, indent, nullablePosition)
+                return ScalarFromJS(desc.scalar, value, nullablePosition)
             case k where k == ArkTSTypeKind.OPTIONAL =>
-                return FromJSOptional(desc, value, indent)
+                return FromJSOptional(desc, value)
             case k where k == ArkTSTypeKind.REFERENCE =>
-                return FromJSReference(desc, value, indent, nullablePosition)
+                return FromJSReference(desc, value, nullablePosition)
             case k where k == ArkTSTypeKind.ENUM =>
-                return FromJSEnum(desc, value, indent, nullablePosition)
+                return FromJSEnum(desc, value, nullablePosition)
             case k where k == ArkTSTypeKind.ARRAY_COPY =>
-                return FromJSArrayCopy(desc, value, indent, nullablePosition)
+                return FromJSArrayCopy(desc, value, nullablePosition)
             case k where k == ArkTSTypeKind.TUPLE =>
-                return FromJSTuple(desc, value, indent, nullablePosition)
+                return FromJSTuple(desc, value, nullablePosition)
             case _ =>
-                return ArkTSEmitted()
+                return ArkTSEmittedExpr()
         }
     }
 
-    func FromJSOptional(desc: ArkTSTypeDesc, value: String, indent: String): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
-        let inner = FromJS(desc.elements[0], value, indent + "    ", true)
-        emitted.expr = "(if (" + value + ".isNull() || " + value + ".isUndefined()) {\n" + indent + "    " +
-            ARKTS_OPTION + ".None\n" + indent + "} else {\n" + inner.pre + indent + "    " + ARKTS_OPTION +
-            ".Some(" + inner.expr + ")\n" + indent + "})"
-        return emitted
+    private func FromJSOptional(desc: ArkTSTypeDesc, value: String): ArkTSEmittedExpr {
+        let inner = FromJS(desc.elements[0], value, true)
+        let cond = CreateBinaryExpr(
+            arktsMethod(CreateRefExpr(value), "isNull", []),
+            arktsMethod(CreateRefExpr(value), "isUndefined", []),
+            TokenKind.OR)
+        let noneExpr = CreateMemberAccess(CreateRefExpr(ARKTS_OPTION), "None")
+        let elseNodes = ArrayList<Node>(inner.pre)
+        if (let Some(e) <- inner.expr) {
+            elseNodes.add(arktsMethod(CreateRefExpr(ARKTS_OPTION), "Some", [e]))
+        }
+        return ArkTSEmittedExpr(arktsIf(cond, ArrayList<Node>([noneExpr]), elseExpr: CreateBlock(elseNodes)))
     }
 
-    func FromJSReference(desc: ArkTSTypeDesc, value: String, indent: String, nullablePosition: Bool): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
-        if (desc.reference.isNone() || classRefs.isNone()) {
+    private func FromJSReference(desc: ArkTSTypeDesc, value: String, nullablePosition: Bool): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
+        if (desc.reference.isNone()) {
             broken = true
             return emitted
         }
         var constructor = desc.reference.getOrThrow()
-        if (IsArkTSPreparedInterface(desc.reference.getOrThrow())) {
+        if (IsArkTSPreparedInterface(constructor)) {
             if (desc.referenceImpl.isNone()) {
                 broken = true
                 return emitted
             }
             constructor = desc.referenceImpl.getOrThrow()
         }
-        let slot = Fresh("class")
-        classRefs.getOrThrow()[slot] = constructor
+        let name = ArkTSTypeDescName(desc)
         if (!nullablePosition) {
-            emitted.pre += NullGuard(value, ArkTSTypeDescName(desc), indent)
-            emitted.pre += UndefinedGuard(value, ArkTSTypeDescName(desc), indent)
+            emitted.pre.add(NullGuard(value, name))
+            emitted.pre.add(UndefinedGuard(value, name))
         }
-        emitted.pre += KindGuard(value, "isObject", "an object", ArkTSTypeDescName(desc), indent)
-        emitted.expr = slot + "(" + value + ".asObject(), ())"
+        emitted.pre.add(KindGuard(value, "isObject", "an object", name))
+        emitted.expr = arktsCall(arktsDeclRef(constructor),
+            [arktsMethod(CreateRefExpr(value), "asObject", []), CreateUnitExpr()])
         return emitted
     }
 
-    func EnumThrowInline(reason: String): String {
-        return "throw " + ARKTS_CONVERSION_EXCEPTION + "(\"" +
-            StringConvertor.RecoverForArkTSSource(reason) + "\")"
+    private func NoteKindTag(kindTags: ArrayList<String>, tag: String): Unit {
+        if (tag.isEmpty()) { return }
+        if (!kindTags.contains(tag)) { kindTags.add(tag) }
     }
 
-    func NoteEnumKindPredicate(kindPredicates: ArrayList<String>, predicate: String): Unit {
-        if (predicate.isEmpty() || predicate == "true" || predicate == "false") {
-            return
-        }
-        if (!kindPredicates.contains(predicate)) {
-            kindPredicates.add(predicate)
-        }
-    }
-
-    func EnumScalarPayloadGuard(scalar: String, value: String, kindPredicates: ArrayList<String>): String {
+    private func EnumScalarPayloadGuard(scalar: String, value: String, kindTags: ArrayList<String>): EnumGuardResult {
         if (scalar == "String") {
-            NoteEnumKindPredicate(kindPredicates, value + ".isString()")
-            return value + ".isString()"
+            NoteKindTag(kindTags, "isString")
+            return EnumGuardResult(tag: "isString", expr: arktsMethod(CreateRefExpr(value), "isString", []))
         }
         if (scalar == "Bool") {
-            NoteEnumKindPredicate(kindPredicates, value + ".isBoolean()")
-            return value + ".isBoolean()"
+            NoteKindTag(kindTags, "isBoolean")
+            return EnumGuardResult(tag: "isBoolean", expr: arktsMethod(CreateRefExpr(value), "isBoolean", []))
         }
         if (scalar == "Int64" || scalar == "UInt64" || scalar == "BigInt") {
-            NoteEnumKindPredicate(kindPredicates, value + ".isBigInt()")
-            return value + ".isBigInt()"
+            NoteKindTag(kindTags, "isBigInt")
+            return EnumGuardResult(tag: "isBigInt", expr: arktsMethod(CreateRefExpr(value), "isBigInt", []))
         }
         if (scalar == "Unit") {
-            return "(" + value + ".isNull() || " + value + ".isUndefined())"
+            return EnumGuardResult(expr: CreateBinaryExpr(
+                arktsMethod(CreateRefExpr(value), "isNull", []),
+                arktsMethod(CreateRefExpr(value), "isUndefined", []),
+                TokenKind.OR))
         }
         if (scalar == "Nothing") {
-            return "false"
+            return EnumGuardResult(expr: CreateBoolLit(false))
         }
-        NoteEnumKindPredicate(kindPredicates, value + ".isNumber()")
-        return value + ".isNumber()"
+        NoteKindTag(kindTags, "isNumber")
+        return EnumGuardResult(tag: "isNumber", expr: arktsMethod(CreateRefExpr(value), "isNumber", []))
     }
 
-    func EnumNestedEnumGuard(payload: ArkTSTypeDesc, value: String, kindPredicates: ArrayList<String>): String {
-        var commonGuard = ""
+    private func EnumNestedEnumGuard(payload: ArkTSTypeDesc, value: String, kindTags: ArrayList<String>): EnumGuardResult {
+        var commonTag = ""
         for (member in payload.enumMembers) {
-            var current = ""
+            var currentTag = ""
             if (member.kind == ArkTSEnumValueKind.NUMBER) {
-                current = value + ".isNumber()"
+                currentTag = "isNumber"
             } else if (member.kind == ArkTSEnumValueKind.STRING) {
-                current = value + ".isString()"
+                currentTag = "isString"
             } else if (member.kind == ArkTSEnumValueKind.BOOLEAN) {
-                current = value + ".isBoolean()"
+                currentTag = "isBoolean"
             } else if (member.kind == ArkTSEnumValueKind.PAYLOAD && !member.payload.isEmpty()) {
-                current = EnumPayloadGuard(member.payload[0], value, kindPredicates)
+                let res = EnumPayloadGuard(member.payload[0], value, kindTags)
+                if (res.always || res.tag.isEmpty()) { return EnumGuardResult(always: true) }
+                currentTag = res.tag
+            } else {
+                return EnumGuardResult(always: true)
             }
-            if (current.isEmpty() || current == "true") {
-                return "true"
-            }
-            if (commonGuard.isEmpty()) {
-                commonGuard = current
-            } else if (commonGuard != current) {
-                return "true"
+            if (commonTag.isEmpty()) {
+                commonTag = currentTag
+            } else if (commonTag != currentTag) {
+                return EnumGuardResult(always: true)
             }
         }
-        if (commonGuard.isEmpty()) {
-            return "true"
-        }
-        NoteEnumKindPredicate(kindPredicates, commonGuard)
-        return commonGuard
+        if (commonTag.isEmpty()) { return EnumGuardResult(always: true) }
+        NoteKindTag(kindTags, commonTag)
+        return EnumGuardResult(tag: commonTag, expr: arktsMethod(CreateRefExpr(value), commonTag, []))
     }
 
-    func EnumPayloadGuard(payload: ArkTSTypeDesc, value: String, kindPredicates: ArrayList<String>): String {
+    private func EnumPayloadGuard(payload: ArkTSTypeDesc, value: String, kindTags: ArrayList<String>): EnumGuardResult {
         match (payload.kind) {
             case k where k == ArkTSTypeKind.SCALAR =>
-                return EnumScalarPayloadGuard(payload.scalar, value, kindPredicates)
+                return EnumScalarPayloadGuard(payload.scalar, value, kindTags)
             case k where k == ArkTSTypeKind.REFERENCE =>
-                NoteEnumKindPredicate(kindPredicates, value + ".isObject()")
-                return value + ".isObject()"
+                NoteKindTag(kindTags, "isObject")
+                return EnumGuardResult(tag: "isObject", expr: arktsMethod(CreateRefExpr(value), "isObject", []))
             case k where k == ArkTSTypeKind.ARRAY_COPY || k == ArkTSTypeKind.TUPLE =>
-                NoteEnumKindPredicate(kindPredicates, value + ".isArray()")
-                return value + ".isArray()"
+                NoteKindTag(kindTags, "isArray")
+                return EnumGuardResult(tag: "isArray", expr: arktsMethod(CreateRefExpr(value), "isArray", []))
             case k where k == ArkTSTypeKind.OPTIONAL =>
-                if (payload.elements.isEmpty()) {
-                    return "true"
-                }
-                let inner = EnumPayloadGuard(payload.elements[0], value, kindPredicates)
-                if (inner == "true") {
-                    return "true"
-                }
-                return "(" + value + ".isNull() || " + value + ".isUndefined() || (" + inner + "))"
+                if (payload.elements.isEmpty()) { return EnumGuardResult(always: true) }
+                let inner = EnumPayloadGuard(payload.elements[0], value, kindTags)
+                if (inner.always || inner.expr.isNone()) { return EnumGuardResult(always: true) }
+                let nullOrUndef = CreateBinaryExpr(
+                    arktsMethod(CreateRefExpr(value), "isNull", []),
+                    arktsMethod(CreateRefExpr(value), "isUndefined", []),
+                    TokenKind.OR)
+                return EnumGuardResult(expr: CreateBinaryExpr(nullOrUndef, inner.expr.getOrThrow(), TokenKind.OR))
             case k where k == ArkTSTypeKind.ENUM =>
-                return EnumNestedEnumGuard(payload, value, kindPredicates)
+                return EnumNestedEnumGuard(payload, value, kindTags)
             case _ =>
-                return "true"
+                return EnumGuardResult(always: true)
         }
     }
 
-    func EnumLiteralGuard(member: ArkTSEnumMember, value: String, kindPredicates: ArrayList<String>): String {
+    private func EnumLiteralGuard(member: ArkTSEnumMember, value: String, kindTags: ArrayList<String>): Option<Expr> {
         match (member.kind) {
             case ArkTSEnumValueKind.NUMBER =>
-                NoteEnumKindPredicate(kindPredicates, value + ".isNumber()")
-                return value + ".isNumber() && " + value + ".toNumber() == Float64(" + member.value + ")"
+                NoteKindTag(kindTags, "isNumber")
+                return CreateBinaryExpr(
+                    arktsMethod(CreateRefExpr(value), "isNumber", []),
+                    CreateBinaryExpr(
+                        arktsMethod(CreateRefExpr(value), "toNumber", []),
+                        arktsTypeConv("Float64", arktsNumLit(member.value)),
+                        TokenKind.EQUAL),
+                    TokenKind.AND)
             case ArkTSEnumValueKind.STRING =>
-                NoteEnumKindPredicate(kindPredicates, value + ".isString()")
-                return value + ".isString() && " + value + ".asString().toString() == \"" +
-                    ArkTSUserStringSpelling(member.value) + "\""
+                NoteKindTag(kindTags, "isString")
+                return CreateBinaryExpr(
+                    arktsMethod(CreateRefExpr(value), "isString", []),
+                    CreateBinaryExpr(
+                        arktsMethod(arktsMethod(CreateRefExpr(value), "asString", []), "toString", []),
+                        arktsStrLit(member.value),
+                        TokenKind.EQUAL),
+                    TokenKind.AND)
             case ArkTSEnumValueKind.BOOLEAN =>
-                NoteEnumKindPredicate(kindPredicates, value + ".isBoolean()")
-                return value + ".isBoolean() && " + value + ".toBoolean() == " + member.value
+                NoteKindTag(kindTags, "isBoolean")
+                return CreateBinaryExpr(
+                    arktsMethod(CreateRefExpr(value), "isBoolean", []),
+                    CreateBinaryExpr(
+                        arktsMethod(CreateRefExpr(value), "toBoolean", []),
+                        CreateBoolLit(member.value == "true"),
+                        TokenKind.EQUAL),
+                    TokenKind.AND)
             case _ =>
-                return ""
+                return None
         }
     }
 
-    func NoteEnumKindLabel(state: EnumDispatch, label: String): Unit {
-        if (state.kindList.contains(label)) {
-            return
-        }
-        if (!state.kindList.isEmpty()) {
-            state.kindList += ", "
-        }
-        state.kindList += label
-    }
-
-    func AddEnumBranch(state: EnumDispatch, indent: String, condition: String, body: String): Unit {
-        state.dispatch += (if (state.firstGuard) { "if (" } else { " else if (" }) + condition + ") {\n" + body + indent + "}"
-        state.firstGuard = false
-    }
-
-    func AppendEnumPayloadBranch(member: ArkTSEnumMember, value: String, indent: String, slot: String,
-        kindPredicates: ArrayList<String>, state: EnumDispatch): Bool {
-        if (member.payload.isEmpty()) {
-            return true
-        }
-        let conditionCode = EnumPayloadGuard(member.payload[0], value, kindPredicates)
-        let inner = FromJS(member.payload[0], value, indent + "    ")
-        let body = inner.pre + indent + "    " + slot + "." + member.name + "(" + inner.expr + ")\n"
-        if (conditionCode == "true") {
-            if (state.firstGuard) {
-                state.dispatch = "{\n" + body + indent + "}"
-            } else {
-                state.dispatch += " else {\n" + body + indent + "})"
-            }
-            state.shadowed = true
-            return false
-        }
-        AddEnumBranch(state, indent, conditionCode, body)
-        NoteEnumKindLabel(state, "payload")
-        return true
-    }
-
-    func FinishEnumDispatch(initial: String, kindPredicates: ArrayList<String>, kindList: String, name: String,
-        indent: String, shadowed: Bool, firstGuard: Bool): String {
-        var dispatch = initial
-        if (shadowed || firstGuard) {
-            return dispatch
-        }
-        var predicate = ""
-        for (one in kindPredicates) {
-            if (!predicate.isEmpty()) {
-                predicate += " || "
-            }
-            predicate += one
-        }
-        if (!predicate.isEmpty()) {
-            dispatch += " else if (" + predicate + ") {\n" + indent + "    " +
-                EnumThrowInline(ARKTS_INVALID + "unknown value for " + name) + "\n" + indent + "}"
-        }
-        dispatch += " else {\n" + indent + "    " +
-            EnumThrowInline(ARKTS_MISMATCH + "not a " + kindList + " for " + name) + "\n" + indent + "})"
-        return dispatch
-    }
-
-    func FromJSEnum(desc: ArkTSTypeDesc, value: String, indent: String, nullablePosition: Bool): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
-        if (desc.reference.isNone() || classRefs.isNone() || desc.enumMembers.isEmpty()) {
+    private func FromJSEnum(desc: ArkTSTypeDesc, value: String, nullablePosition: Bool): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
+        if (desc.reference.isNone() || desc.enumMembers.isEmpty()) {
             broken = true
             return emitted
         }
-        let slot = Fresh("enum")
-        classRefs.getOrThrow()[slot] = desc.reference.getOrThrow()
+        let enumDecl = desc.reference.getOrThrow()
         let name = ArkTSTypeDescName(desc)
         if (!nullablePosition) {
-            emitted.pre += NullGuard(value, name, indent)
+            emitted.pre.add(NullGuard(value, name))
         }
-        let kindPredicates = ArrayList<String>()
-        let state = EnumDispatch()
+        let kindTags = ArrayList<String>()
+        let kindLabels = ArrayList<String>()
+        let branches = ArrayList<EnumBranch>()
+        var catchAllBody: Option<ArrayList<Node>> = None
         for (member in desc.enumMembers) {
             if (member.kind == ArkTSEnumValueKind.PAYLOAD) {
-                if (!AppendEnumPayloadBranch(member, value, indent, slot, kindPredicates, state)) {
+                if (member.payload.isEmpty()) { continue }
+                let guard = EnumPayloadGuard(member.payload[0], value, kindTags)
+                let inner = FromJS(member.payload[0], value)
+                let body = ArrayList<Node>(inner.pre)
+                if (let Some(e) <- inner.expr) {
+                    body.add(arktsCall(arktsDeclMemberAccess(enumDecl, member.name), [e]))
+                }
+                if (guard.always || guard.expr.isNone()) {
+                    catchAllBody = body
                     break
                 }
+                branches.add(EnumBranch(guard.expr.getOrThrow(), body))
+                if (!kindLabels.contains("payload")) { kindLabels.add("payload") }
                 continue
             }
-            let conditionCode = EnumLiteralGuard(member, value, kindPredicates)
-            if (conditionCode.isEmpty()) {
-                continue
+            if (let Some(cond) <- EnumLiteralGuard(member, value, kindTags)) {
+                branches.add(EnumBranch(cond, ArrayList<Node>([arktsDeclMemberAccess(enumDecl, member.name)])))
+                let label = if (member.kind == ArkTSEnumValueKind.NUMBER) { "number" }
+                    else if (member.kind == ArkTSEnumValueKind.STRING) { "string" }
+                    else { "boolean" }
+                if (!kindLabels.contains(label)) { kindLabels.add(label) }
             }
-            AddEnumBranch(state, indent, conditionCode, indent + "    " + slot + "." + member.name + "\n")
-            let label = if (member.kind == ArkTSEnumValueKind.NUMBER) { "number" } else { if (member.kind == ArkTSEnumValueKind.STRING) { "string" } else { "boolean" } }
-            NoteEnumKindLabel(state, label)
         }
-        emitted.expr = FinishEnumDispatch(state.dispatch, kindPredicates, state.kindList, name, indent, state.shadowed, state.firstGuard)
+        if (branches.isEmpty()) {
+            if (let Some(body) <- catchAllBody) {
+                emitted.expr = CreateBlock(body)
+            }
+            return emitted
+        }
+        var elseChain: Expr = if (let Some(body) <- catchAllBody) {
+            CreateBlock(body)
+        } else {
+            let mismatchBlock = CreateBlock(ArrayList<Node>([
+                ConversionThrow(ARKTS_MISMATCH + "not a " + ArkTSJoin(kindLabels, ", ") + " for " + name)
+            ]))
+            if (kindTags.isEmpty()) {
+                mismatchBlock
+            } else {
+                var pred: Expr = arktsMethod(CreateRefExpr(value), kindTags[0], [])
+                for (i in 1..kindTags.size) {
+                    pred = CreateBinaryExpr(pred, arktsMethod(CreateRefExpr(value), kindTags[i], []), TokenKind.OR)
+                }
+                arktsIf(pred,
+                    ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "unknown value for " + name)]),
+                    elseExpr: mismatchBlock)
+            }
+        }
+        var idx = branches.size
+        while (idx > 0) {
+            idx--
+            let b = branches[idx]
+            elseChain = arktsIf(b.cond, b.body, elseExpr: elseChain)
+        }
+        emitted.expr = elseChain
         return emitted
     }
 
-    func FromJSArrayCopy(desc: ArkTSTypeDesc, value: String, indent: String, nullablePosition: Bool): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
+    private func FromJSArrayCopy(desc: ArkTSTypeDesc, value: String, nullablePosition: Bool): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
         let length = Fresh("length")
         let copy = Fresh("copy")
         let index = Fresh("index")
         let item = Fresh("item")
-        let inner = FromJS(desc.elements[0], item, indent + "    ")
-        if (!nullablePosition) {
-            emitted.pre += NullGuard(value, ArkTSTypeDescName(desc), indent)
-        }
-        emitted.pre += KindGuard(value, "isArray", "an array", ArkTSTypeDescName(desc), indent)
-        emitted.pre += indent + "let " + length + " = " + value + ".asArray().size\n"
-        let elementType = "<" + TypeName(desc.elements[0]) + ">"
-        emitted.pre += indent + "let " + copy + " = Array" + elementType + "(" + length + ", { " + index +
-            " =>\n" + indent + "    let " + item + " = " + value + ".getElement(" + index + ")\n" + inner.pre +
-            indent + "    " + inner.expr + "\n" + indent + "})\n"
-        emitted.expr = copy
+        let inner = FromJS(desc.elements[0], item)
+        let name = ArkTSTypeDescName(desc)
+        if (!nullablePosition) { emitted.pre.add(NullGuard(value, name)) }
+        emitted.pre.add(KindGuard(value, "isArray", "an array", name))
+        emitted.pre.add(arktsLet(length, CreateMemberAccess(arktsMethod(CreateRefExpr(value), "asArray", []), "size")))
+        let lambdaNodes = ArrayList<Node>()
+        lambdaNodes.add(arktsLet(item, arktsMethod(CreateRefExpr(value), "getElement", [CreateRefExpr(index)])))
+        lambdaNodes.add(all: inner.pre)
+        if (let Some(e) <- inner.expr) { lambdaNodes.add(e) }
+        emitted.pre.add(arktsLet(copy, arktsGenericArrayCall(
+            BuildTypeNode(desc.elements[0]),
+            [CreateRefExpr(length), arktsLambda([index], lambdaNodes)])))
+        emitted.expr = CreateRefExpr(copy)
         return emitted
     }
 
-    func FromJSTuple(desc: ArkTSTypeDesc, value: String, indent: String, nullablePosition: Bool): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
-        if (!nullablePosition) {
-            emitted.pre += NullGuard(value, ArkTSTypeDescName(desc), indent)
-        }
-        emitted.pre += KindGuard(value, "isArray", "an array", ArkTSTypeDescName(desc), indent)
+    private func FromJSTuple(desc: ArkTSTypeDesc, value: String, nullablePosition: Bool): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
+        let name = ArkTSTypeDescName(desc)
+        if (!nullablePosition) { emitted.pre.add(NullGuard(value, name)) }
+        emitted.pre.add(KindGuard(value, "isArray", "an array", name))
         let length = Fresh("length")
-        emitted.pre += indent + "let " + length + " = " + value + ".asArray().size\n"
-        emitted.pre += indent + "if (" + length + " != " + desc.elements.size.toString() + ") {\n" +
-            ArkTSConversionThrow(ARKTS_MISMATCH + "not a " + desc.elements.size.toString() +
-                "-element array for " + ArkTSTypeDescName(desc), indent + "    ") +
-            indent + "}\n"
-        let converted = ArrayList<String>()
+        emitted.pre.add(arktsLet(length, CreateMemberAccess(arktsMethod(CreateRefExpr(value), "asArray", []), "size")))
+        emitted.pre.add(arktsIf(
+            CreateBinaryExpr(CreateRefExpr(length), arktsIntLit(desc.elements.size.toString()), TokenKind.NOTEQ),
+            ArrayList<Node>([ConversionThrow(ARKTS_MISMATCH + "not a " + desc.elements.size.toString() +
+                "-element array for " + name)])))
+        let converted = ArrayList<Expr>()
         for (i in 0..desc.elements.size) {
             let item = Fresh("item")
-            emitted.pre += indent + "let " + item + " = " + value + ".getElement(" + i.toString() + ")\n"
+            emitted.pre.add(arktsLet(item, arktsMethod(CreateRefExpr(value), "getElement", [arktsIntLit(i.toString())])))
             let part = Fresh("part")
-            let inner = FromJS(desc.elements[i], item, indent)
-            emitted.pre += inner.pre
-            emitted.pre += indent + "let " + part +
-                (if (desc.elements[i].kind == ArkTSTypeKind.OPTIONAL) { ": " + TypeName(desc.elements[i]) } else { "" }) +
-                " = " + inner.expr + "\n"
-            converted.add(part)
+            let inner = FromJS(desc.elements[i], item)
+            emitted.pre.add(all: inner.pre)
+            let typeAnnotation: Option<Type> = if (desc.elements[i].kind == ArkTSTypeKind.OPTIONAL) {
+                BuildTypeNode(desc.elements[i])
+            } else { None }
+            if (let Some(e) <- inner.expr) {
+                emitted.pre.add(arktsLet(part, e, typeNode: typeAnnotation))
+            }
+            converted.add(CreateRefExpr(part))
         }
-        emitted.expr = "(" + ArkTSJoin(converted, ", ") + ")"
+        emitted.expr = arktsTupleLit(converted)
         return emitted
     }
 
-    func ScalarFromJS(typeName: String, value: String, indent: String, nullablePosition: Bool): ArkTSEmitted {
+    private func ScalarFromJS(typeName: String, value: String, nullablePosition: Bool): ArkTSEmittedExpr {
         if (let Some((lower, upper)) <- ArkTSNarrowBounds(typeName)) {
-            return ScalarFromJSNarrow(typeName, value, indent, nullablePosition, lower, upper)
+            return ScalarFromJSNarrow(typeName, value, nullablePosition, lower, upper)
         }
-        if (typeName == "Rune") {
-            return ScalarFromJSRune(typeName, value, indent, nullablePosition)
-        }
+        if (typeName == "Rune") { return ScalarFromJSRune(typeName, value, nullablePosition) }
         if (typeName == "Int64" || typeName == "UInt64" || typeName == "BigInt") {
-            return ScalarFromJSBigInt(typeName, value, indent, nullablePosition)
+            return ScalarFromJSBigInt(typeName, value, nullablePosition)
         }
         if (typeName == "String" || typeName == "Bool" || typeName == "Float16" || typeName == "Float32" || typeName == "Float64") {
-            return ScalarFromJSStringOrFloat(typeName, value, indent, nullablePosition)
+            return ScalarFromJSStringOrFloat(typeName, value, nullablePosition)
         }
-        if (typeName == "Unit") {
-            return ScalarFromJSUnit(value, indent)
-        }
+        if (typeName == "Unit") { return ScalarFromJSUnit(value) }
         if (typeName == "Nothing") {
-            return ScalarFromJSNothing()
+            return ArkTSEmittedExpr(arktsThrow(arktsCallName(ARKTS_NEVER_EXCEPTION, [arktsStrLit(ARKTS_NEVER_MESSAGE)])))
         }
         throw IllegalStateException("unhandled ArkTS scalar: " + typeName)
     }
 
-    func ScalarFromJSNarrow(typeName: String, value: String, indent: String, nullablePosition: Bool,
-        lower: String, upper: String): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
+    private func ScalarFromJSNarrow(typeName: String, value: String, nullablePosition: Bool,
+        lower: String, upper: String): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
         let number = Fresh("num")
-        if (!nullablePosition) {
-            emitted.pre += NullGuard(value, typeName, indent)
-        }
-        emitted.pre += KindGuard(value, "isNumber", "a number", typeName, indent)
-        emitted.pre += indent + "let " + number + " = " + value + ".toNumber()\n"
-        emitted.pre += indent + "if (" + number + " - " + number + " != 0.0) {\n" +
-            ArkTSConversionThrow(ARKTS_INVALID + "not a finite number for " + typeName, indent + "    ") +
-            indent + "}\n"
-        emitted.pre += indent + "if (" + number + " < " + lower + " || " + number + " > " + upper + ") {\n" +
-            ArkTSConversionThrow(ARKTS_INVALID + "out of " + typeName + " range", indent + "    ",
-                number + ".toString()") +
-            indent + "}\n"
-        emitted.pre += indent + "if (" + number + " != Float64(Int64(" + number + "))) {\n" +
-            ArkTSConversionThrow(ARKTS_INVALID + "not an integer for " + typeName, indent + "    ") +
-            indent + "}\n"
-        emitted.expr = typeName + "(" + number + ")"
+        if (!nullablePosition) { emitted.pre.add(NullGuard(value, typeName)) }
+        emitted.pre.add(KindGuard(value, "isNumber", "a number", typeName))
+        emitted.pre.add(arktsLet(number, arktsMethod(CreateRefExpr(value), "toNumber", [])))
+        emitted.pre.add(arktsIf(
+            CreateBinaryExpr(
+                CreateBinaryExpr(CreateRefExpr(number), CreateRefExpr(number), TokenKind.SUB),
+                arktsFloatLit("0.0"), TokenKind.NOTEQ),
+            ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "not a finite number for " + typeName)])))
+        emitted.pre.add(arktsIf(
+            CreateBinaryExpr(
+                CreateBinaryExpr(CreateRefExpr(number), arktsFloatLit(lower), TokenKind.LT),
+                CreateBinaryExpr(CreateRefExpr(number), arktsFloatLit(upper), TokenKind.GT),
+                TokenKind.OR),
+            ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "out of " + typeName + " range",
+                gotExpr: arktsMethod(CreateRefExpr(number), "toString", []))])))
+        emitted.pre.add(arktsIf(
+            CreateBinaryExpr(
+                CreateRefExpr(number),
+                arktsTypeConv("Float64", arktsTypeConv("Int64", CreateRefExpr(number))),
+                TokenKind.NOTEQ),
+            ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "not an integer for " + typeName)])))
+        emitted.expr = arktsTypeConv(typeName, CreateRefExpr(number))
         return emitted
     }
 
-    func ScalarFromJSRune(typeName: String, value: String, indent: String, nullablePosition: Bool): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
+    private func ScalarFromJSRune(typeName: String, value: String, nullablePosition: Bool): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
         let number = Fresh("num")
-        if (!nullablePosition) {
-            emitted.pre += NullGuard(value, typeName, indent)
-        }
-        emitted.pre += KindGuard(value, "isNumber", "a number", typeName, indent)
-        emitted.pre += indent + "let " + number + " = " + value + ".toNumber()\n"
-        emitted.pre += indent + "if (" + number + " - " + number + " != 0.0) {\n" +
-            ArkTSConversionThrow(ARKTS_INVALID + "not a finite number for Rune", indent + "    ") +
-            indent + "}\n"
-        emitted.pre += indent + "if (" + number + " < 0.0 || " + number + " > 1114111.0) {\n" +
-            ArkTSConversionThrow(ARKTS_INVALID + "not a Unicode scalar value for Rune", indent + "    ") +
-            indent + "}\n"
-        emitted.pre += indent + "if (" + number + " != Float64(Int64(" + number + "))) {\n" +
-            ArkTSConversionThrow(ARKTS_INVALID + "not an integer for Rune", indent + "    ") +
-            indent + "}\n"
-        emitted.pre += indent + "if (" + number + " >= 55296.0 && " + number + " <= 57343.0) {\n" +
-            ArkTSConversionThrow(ARKTS_INVALID + "surrogate code point for Rune", indent + "    ") +
-            indent + "}\n"
-        emitted.expr = "Rune(UInt32(" + number + "))"
+        if (!nullablePosition) { emitted.pre.add(NullGuard(value, typeName)) }
+        emitted.pre.add(KindGuard(value, "isNumber", "a number", typeName))
+        emitted.pre.add(arktsLet(number, arktsMethod(CreateRefExpr(value), "toNumber", [])))
+        emitted.pre.add(arktsIf(
+            CreateBinaryExpr(
+                CreateBinaryExpr(CreateRefExpr(number), CreateRefExpr(number), TokenKind.SUB),
+                arktsFloatLit("0.0"), TokenKind.NOTEQ),
+            ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "not a finite number for Rune")])))
+        emitted.pre.add(arktsIf(
+            CreateBinaryExpr(
+                CreateBinaryExpr(CreateRefExpr(number), arktsFloatLit("0.0"), TokenKind.LT),
+                CreateBinaryExpr(CreateRefExpr(number), arktsFloatLit("1114111.0"), TokenKind.GT),
+                TokenKind.OR),
+            ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "not a Unicode scalar value for Rune")])))
+        emitted.pre.add(arktsIf(
+            CreateBinaryExpr(
+                CreateRefExpr(number),
+                arktsTypeConv("Float64", arktsTypeConv("Int64", CreateRefExpr(number))),
+                TokenKind.NOTEQ),
+            ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "not an integer for Rune")])))
+        emitted.pre.add(arktsIf(
+            CreateBinaryExpr(
+                CreateBinaryExpr(CreateRefExpr(number), arktsFloatLit("55296.0"), TokenKind.GE),
+                CreateBinaryExpr(CreateRefExpr(number), arktsFloatLit("57343.0"), TokenKind.LE),
+                TokenKind.AND),
+            ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "surrogate code point for Rune")])))
+        emitted.expr = arktsTypeConv("Rune", arktsTypeConv("UInt32", CreateRefExpr(number)))
         return emitted
     }
 
-    func ScalarFromJSBigInt(typeName: String, value: String, indent: String, nullablePosition: Bool): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
-        if (!nullablePosition) {
-            emitted.pre += NullGuard(value, typeName, indent)
-        }
-        emitted.pre += KindGuard(value, "isBigInt", "a bigint", typeName, indent)
+    private func ScalarFromJSBigInt(typeName: String, value: String, nullablePosition: Bool): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
+        if (!nullablePosition) { emitted.pre.add(NullGuard(value, typeName)) }
+        emitted.pre.add(KindGuard(value, "isBigInt", "a bigint", typeName))
         if (typeName == "BigInt") {
-            emitted.expr = value + ".asBigInt().toBigInt()"
+            emitted.expr = arktsMethod(arktsMethod(CreateRefExpr(value), "asBigInt", []), "toBigInt", [])
             return emitted
         }
         let big = Fresh("big")
-        emitted.pre += indent + "let " + big + " = " + value + ".asBigInt().toBigInt()\n"
+        emitted.pre.add(arktsLet(big, arktsMethod(arktsMethod(CreateRefExpr(value), "asBigInt", []), "toBigInt", [])))
         if (typeName == "Int64") {
-            emitted.pre += indent + "if (" + big + " < BigInt(Int64(-9223372036854775808))) {\n" +
-                ArkTSConversionThrow(ARKTS_INVALID + "below Int64 range", indent + "    ",
-                    big + ".toString()") +
-                indent + "}\n"
-            emitted.pre += indent + "if (" + big + " > BigInt(Int64(9223372036854775807))) {\n" +
-                ArkTSConversionThrow(ARKTS_INVALID + "above Int64 range", indent + "    ",
-                    big + ".toString()") +
-                indent + "}\n"
-            emitted.expr = big + ".toInt64()"
+            emitted.pre.add(arktsIf(
+                CreateBinaryExpr(CreateRefExpr(big),
+                    arktsCallName("BigInt", [arktsTypeConv("Int64", arktsIntLit("-9223372036854775808"))]),
+                    TokenKind.LT),
+                ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "below Int64 range",
+                    gotExpr: arktsMethod(CreateRefExpr(big), "toString", []))])))
+            emitted.pre.add(arktsIf(
+                CreateBinaryExpr(CreateRefExpr(big),
+                    arktsCallName("BigInt", [arktsTypeConv("Int64", arktsIntLit("9223372036854775807"))]),
+                    TokenKind.GT),
+                ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "above Int64 range",
+                    gotExpr: arktsMethod(CreateRefExpr(big), "toString", []))])))
+            emitted.expr = arktsMethod(CreateRefExpr(big), "toInt64", [])
             return emitted
         }
-        emitted.pre += indent + "if (" + big + " < BigInt(Int64(0))) {\n" +
-            ArkTSConversionThrow(ARKTS_INVALID + "negative BigInt for UInt64", indent + "    ",
-                big + ".toString()") +
-            indent + "}\n"
-        emitted.pre += indent + "if (" + big + " > BigInt(UInt64(18446744073709551615u64))) {\n" +
-            ArkTSConversionThrow(ARKTS_INVALID + "above UInt64 range", indent + "    ",
-                big + ".toString()") + indent +
-            "}\n"
-        emitted.expr = big + ".toUInt64()"
+        emitted.pre.add(arktsIf(
+            CreateBinaryExpr(CreateRefExpr(big),
+                arktsCallName("BigInt", [arktsTypeConv("Int64", arktsIntLit("0"))]),
+                TokenKind.LT),
+            ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "negative BigInt for UInt64",
+                gotExpr: arktsMethod(CreateRefExpr(big), "toString", []))])))
+        emitted.pre.add(arktsIf(
+            CreateBinaryExpr(CreateRefExpr(big),
+                arktsCallName("BigInt", [arktsTypeConv("UInt64", arktsIntLit("18446744073709551615u64"))]),
+                TokenKind.GT),
+            ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "above UInt64 range",
+                gotExpr: arktsMethod(CreateRefExpr(big), "toString", []))])))
+        emitted.expr = arktsMethod(CreateRefExpr(big), "toUInt64", [])
         return emitted
     }
 
-    func ScalarFromJSStringOrFloat(typeName: String, value: String, indent: String, nullablePosition: Bool): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
-        if (!nullablePosition) {
-            emitted.pre += NullGuard(value, typeName, indent)
-        }
+    private func ScalarFromJSStringOrFloat(typeName: String, value: String, nullablePosition: Bool): ArkTSEmittedExpr {
+        let emitted = ArkTSEmittedExpr()
+        if (!nullablePosition) { emitted.pre.add(NullGuard(value, typeName)) }
         if (typeName == "String") {
-            emitted.pre += KindGuard(value, "isString", "a string", typeName, indent)
-            emitted.expr = value + ".asString().toString()"
+            emitted.pre.add(KindGuard(value, "isString", "a string", typeName))
+            emitted.expr = arktsMethod(arktsMethod(CreateRefExpr(value), "asString", []), "toString", [])
         } else if (typeName == "Bool") {
-            emitted.pre += KindGuard(value, "isBoolean", "a boolean", typeName, indent)
-            emitted.expr = value + ".toBoolean()"
+            emitted.pre.add(KindGuard(value, "isBoolean", "a boolean", typeName))
+            emitted.expr = arktsMethod(CreateRefExpr(value), "toBoolean", [])
         } else if (let Some((lower, upper)) <- ArkTSFloatBounds(typeName)) {
-            emitted.pre += KindGuard(value, "isNumber", "a number", typeName, indent)
+            emitted.pre.add(KindGuard(value, "isNumber", "a number", typeName))
             let number = Fresh("num")
-            emitted.pre += indent + "let " + number + " = " + value + ".toNumber()\n"
-            emitted.pre += indent + "if ((" + number + " - " + number + ") == 0.0 && (" + number + " < " + lower +
-                " || " + number + " > " + upper + ")) {\n" +
-                ArkTSConversionThrow(ARKTS_INVALID + "out of " + typeName + " range", indent + "    ") +
-                indent + "}\n"
-            emitted.expr = typeName + "(" + number + ")"
+            emitted.pre.add(arktsLet(number, arktsMethod(CreateRefExpr(value), "toNumber", [])))
+            let isFinite = CreateBinaryExpr(
+                CreateBinaryExpr(CreateRefExpr(number), CreateRefExpr(number), TokenKind.SUB),
+                arktsFloatLit("0.0"), TokenKind.EQUAL)
+            let outOfRange = CreateBinaryExpr(
+                CreateBinaryExpr(CreateRefExpr(number), arktsFloatLit(lower), TokenKind.LT),
+                CreateBinaryExpr(CreateRefExpr(number), arktsFloatLit(upper), TokenKind.GT),
+                TokenKind.OR)
+            emitted.pre.add(arktsIf(
+                CreateBinaryExpr(isFinite, outOfRange, TokenKind.AND),
+                ArrayList<Node>([ConversionThrow(ARKTS_INVALID + "out of " + typeName + " range")])))
+            emitted.expr = arktsTypeConv(typeName, CreateRefExpr(number))
         } else {
-            emitted.pre += KindGuard(value, "isNumber", "a number", typeName, indent)
-            emitted.expr = value + ".toNumber()"
+            emitted.pre.add(KindGuard(value, "isNumber", "a number", typeName))
+            emitted.expr = arktsMethod(CreateRefExpr(value), "toNumber", [])
         }
         return emitted
     }
 
-    func ScalarFromJSUnit(value: String, indent: String): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
-        emitted.expr = "(if (" + value + ".isNull() || " + value + ".isUndefined()) {\n" + indent +
-            "    ()\n" + indent + "} else {\n" +
-            ArkTSConversionThrow(ARKTS_MISMATCH + "not null or undefined for Unit", indent + "    ") +
-            indent + "})"
-        return emitted
+    private func ScalarFromJSUnit(value: String): ArkTSEmittedExpr {
+        let cond = CreateBinaryExpr(
+            arktsMethod(CreateRefExpr(value), "isNull", []),
+            arktsMethod(CreateRefExpr(value), "isUndefined", []),
+            TokenKind.OR)
+        return ArkTSEmittedExpr(arktsIf(cond,
+            ArrayList<Node>([CreateUnitExpr()]),
+            elseExpr: CreateBlock(ArrayList<Node>([ConversionThrow(ARKTS_MISMATCH + "not null or undefined for Unit")]))))
     }
 
-    func ScalarFromJSNothing(): ArkTSEmitted {
-        let emitted = ArkTSEmitted()
-        emitted.expr = "throw " + ARKTS_NEVER_EXCEPTION + "(\"" + ARKTS_NEVER_MESSAGE + "\")"
-        return emitted
+    public func EmitArguments(types: ArrayList<ArkTSTypeDesc>, count: Int64): ArrayList<String> {
+        let args = ArrayList<String>()
+        for (i in 0..count) {
+            let emitted = ToJS(types[i], ArgRef(i))
+            let local = Fresh("arg")
+            stmts.add(all: emitted.pre)
+            if (let Some(e) <- emitted.expr) { stmts.add(arktsLet(local, e)) }
+            args.add(local)
+        }
+        return args
     }
 
-    public func FromJS(desc: ArkTSTypeDesc, value: String, indent: String): ArkTSEmitted {
-        return FromJS(desc, value, indent, false)
+    public func EmitRestCallArray(element: ArkTSTypeDesc, restIndex: Int64, fixed: ArrayList<String>): Expr {
+        let items = Fresh("rest")
+        let index = Fresh("index")
+        let item = Fresh("elem")
+        let inner = ToJS(element, CreateRefExpr(item))
+        let restLambdaNodes = ArrayList<Node>()
+        restLambdaNodes.add(arktsLet(item, arktsSubscript(ArgRef(restIndex), CreateRefExpr(index))))
+        restLambdaNodes.add(all: inner.pre)
+        if (let Some(e) <- inner.expr) { restLambdaNodes.add(e) }
+        stmts.add(arktsLet(items, arktsGenericArrayCall(
+            arktsJSValueType(),
+            [CreateMemberAccess(ArgRef(restIndex), "size"), arktsLambda([index], restLambdaNodes)])))
+        if (fixed.isEmpty()) { return CreateRefExpr(items) }
+        let callIndex = Fresh("index")
+        let callArgs = Fresh("args")
+        let selector = CreateRefExpr(callIndex)
+        let cases = ArrayList<MatchCase>()
+        for (i in 0..fixed.size) {
+            let pat = ConstPattern()
+            pat.literal = arktsIntLit(i.toString())
+            pat.EnableAttr(Attribute.COMPILER_ADD)
+            cases.add(arktsMatchCase(pat, ArrayList<Node>([CreateRefExpr(fixed[i])]), selector))
+        }
+        let wild = WildcardPattern()
+        wild.EnableAttr(Attribute.COMPILER_ADD)
+        let restLookup = arktsSubscript(CreateRefExpr(items),
+            CreateBinaryExpr(CreateRefExpr(callIndex), arktsIntLit(fixed.size.toString()), TokenKind.SUB))
+        cases.add(arktsMatchCase(wild, ArrayList<Node>([restLookup]), selector))
+        let totalLen = CreateBinaryExpr(arktsIntLit(fixed.size.toString()),
+            CreateMemberAccess(ArgRef(restIndex), "size"), TokenKind.ADD)
+        stmts.add(arktsLet(callArgs, arktsGenericArrayCall(
+            arktsJSValueType(),
+            [totalLen, arktsLambda([callIndex], ArrayList<Node>([arktsMatchExpr(selector, cases)]))])))
+        return CreateRefExpr(callArgs)
+    }
+
+    public func EmitOptionalCallArray(types: ArrayList<ArkTSTypeDesc>, optionalStart: Int64, args: ArrayList<String>): Expr {
+        let last = Fresh("last")
+        let callIndex = Fresh("index")
+        let callArgs = Fresh("args")
+        var lastExpr: Expr = CreateBlock(ArrayList<Node>([arktsIntLit((optionalStart - 1).toString())]))
+        for (position in optionalStart..types.size) {
+            lastExpr = arktsIf(
+                arktsMethod(ArgRef(position), "isSome", []),
+                ArrayList<Node>([arktsIntLit(position.toString())]),
+                elseExpr: lastExpr)
+        }
+        stmts.add(arktsLet(last, lastExpr))
+        let selector = CreateRefExpr(callIndex)
+        let cases = ArrayList<MatchCase>()
+        for (i in 0..args.size) {
+            let pat = ConstPattern()
+            pat.literal = arktsIntLit(i.toString())
+            pat.EnableAttr(Attribute.COMPILER_ADD)
+            cases.add(arktsMatchCase(pat, ArrayList<Node>([CreateRefExpr(args[i])]), selector))
+        }
+        let wild = WildcardPattern()
+        wild.EnableAttr(Attribute.COMPILER_ADD)
+        cases.add(arktsMatchCase(wild,
+            ArrayList<Node>([arktsMethod(arktsMethod(CtxRef(), "undefined", []), "toJSValue", [])]), selector))
+        let totalLen = CreateBinaryExpr(CreateRefExpr(last), arktsIntLit("1"), TokenKind.ADD)
+        stmts.add(arktsLet(callArgs, arktsGenericArrayCall(
+            arktsJSValueType(),
+            [totalLen, arktsLambda([callIndex], ArrayList<Node>([arktsMatchExpr(selector, cases)]))])))
+        return CreateRefExpr(callArgs)
+    }
+
+    public func BuildCallArgsExpr(types: ArrayList<ArkTSTypeDesc>, args: ArrayList<String>, restIndex: Int64,
+        start: Int64): Expr {
+        var optionalStart = start
+        if (optionalStart == ARKTS_DERIVE_OPTIONAL) {
+            optionalStart = types.size
+            while (optionalStart > 0 && types[optionalStart - 1].kind == ArkTSTypeKind.OPTIONAL) {
+                optionalStart--
+            }
+        }
+        if (restIndex != ARKTS_NO_REST) {
+            return EmitRestCallArray(types[restIndex].elements[0], restIndex, args)
+        }
+        if (optionalStart < types.size) {
+            return EmitOptionalCallArray(types, optionalStart, args)
+        }
+        if (args.isEmpty()) { return arktsGenericArrayCall(arktsJSValueType(), []) }
+        let elems = ArrayList<Expr>()
+        for (a in args) { elems.add(CreateRefExpr(a)) }
+        return arktsArrayLit(elems)
+    }
+
+    public func EmitClassValuePreamble(namespaceDepth: Int64, receiver: ArkTSReceiverKind, classValue: String): Unit {
+        var recv = prefix + "module"
+        let globalReceiver = receiver == ArkTSReceiverKind.GLOBAL
+        let contextText = FailureContext("class", bindings.className)
+        let recvInit: Expr = if (globalReceiver) {
+            CreateMemberAccess(CtxRef(), "global")
+        } else {
+            arktsMethod(arktsMethod(CtxRef(), "requireArkModule", [arktsStrLit(bindings.moduleName)]), "asObject", [])
+        }
+        stmts.add(arktsLet(recv, recvInit))
+        for (i in 0..namespaceDepth) {
+            let value = prefix + "nsvalue_" + i.toString()
+            let next = prefix + "namespace_" + i.toString()
+            EmitNamespaceGuard(recv, value, next, i, contextText, globalReceiver)
+            recv = next
+        }
+        EmitExportGuard(recv, classValue, bindings.className, contextText, globalReceiver, namespaceDepth)
+    }
+
+    public func BuildPrologue(): ArrayList<Node> {
+        let ctxName = prefix + "context"
+        let nodes = ArrayList<Node>()
+        let currentCall = arktsMethod(CreateRefExpr(ARKTS_CONTEXT_ABI_PACKAGE), ARKTS_CONTEXT_CURRENT, [])
+        nodes.add(arktsLet(ctxName, currentCall, typeNode: arktsJSContextType()))
+        if (!ctxUsed) {
+            let discard = VarWithPatternDecl()
+            discard.isVar = false
+            discard.irrefutablePattern = WildcardPattern()
+            discard.initializer = CreateMemberAccess(CreateRefExpr(ctxName), "env")
+            discard.EnableAttr(Attribute.COMPILER_ADD)
+            discard.toBeCompiled = true
+            nodes.add(discard)
+        }
+        return nodes
+    }
+
+    public func FinishBody(): Block {
+        let nodes = BuildPrologue()
+        nodes.add(all: stmts)
+        return CreateBlock(nodes)
+    }
+
+    public func FinishSuperBody(): Block {
+        let inner = BuildPrologue()
+        inner.add(all: stmts)
+        let thunk = arktsLambda([], inner)
+        let superCall = CreateCallExpr(CreateRefExpr("super"), ArrayList<FuncArg>([
+            CreateFuncArg(thunk),
+            CreateFuncArg(CreateUnitExpr())
+        ]))
+        return CreateBlock(ArrayList<Node>([superCall]))
+    }
+
+    public func FinishReturn(resultType: ArkTSTypeDesc, resultName: String,
+        prependPrologue!: Bool = true): Option<Block> {
+        if (resultType.kind == ArkTSTypeKind.SCALAR && resultType.scalar == "Nothing") {
+            stmts.add(arktsThrow(arktsCallName(ARKTS_NEVER_EXCEPTION, [arktsStrLit(ARKTS_NEVER_MESSAGE)])))
+            return if (prependPrologue) { FinishBody() } else { CreateBlock(stmts) }
+        }
+        let emitted = FromJS(resultType, resultName)
+        if (broken || emitted.expr.isNone()) { return None }
+        stmts.add(all: emitted.pre)
+        stmts.add(CreateReturnExpr(emitted.expr.getOrThrow()))
+        return if (prependPrologue) { FinishBody() } else { CreateBlock(stmts) }
     }
 }
 
@@ -643,269 +1225,10 @@ public func ArkTSForeignLocalPrefix(params: ArrayList<FuncParam>): String {
     return prefix
 }
 
-public func ArkTSRebindPlaceholderLiteral(value: String, literals: HashMap<String, String>): Option<String> {
-    if (!value.startsWith(ARKTS_PLACEHOLDER_LITERAL_PREFIX)) { return None }
-    return literals.get(value[ARKTS_PLACEHOLDER_LITERAL_PREFIX.size..])
-}
-
-private func ArkTSOptionalCallArray(emitter: ArkTSValueEmitter, types: ArrayList<ArkTSTypeDesc>,
-    optionalStart: Int64, args: ArrayList<String>, ctx: String): String {
-    let last = emitter.Fresh("last")
-    let callIndex = emitter.Fresh("index")
-    let callArgs = emitter.Fresh("args")
-    emitter.code += "    let " + last + " = "
-    var firstCondition = true
-    for (i in types.size..optionalStart : -1) {
-        let position = i - 1
-        emitter.code += if (firstCondition) { "if (" } else { "else if (" }
-        emitter.code += ARKTS_PLACEHOLDER_ARGUMENT + position.toString() + ".isSome()) {\n        " +
-            position.toString() + "\n    } "
-        firstCondition = false
-    }
-    emitter.code += "else {\n        " + (optionalStart - 1).toString() + "\n    }\n"
-    emitter.code += "    let " + callArgs + " = Array<" + ARKTS_JS_VALUE + ">(" + last + " + 1, { " + callIndex + " =>\n"
-    emitter.code += "        match (" + callIndex + ") {\n"
-    for (i in 0..args.size) {
-        emitter.code += "            case " + i.toString() + " => " + args[i] + "\n"
-    }
-    emitter.code += "            case _ => " + ctx + ".undefined().toJSValue()\n"
-    emitter.code += "        }\n    })\n"
-    return callArgs
-}
-
 private func ArkTSWrapperSignatureSupported(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
-    restIndex: Int64, classRefs: Option<HashMap<String, Decl>>): Bool {
+    restIndex: Int64): Bool {
     let rest = restIndex != ARKTS_NO_REST
     if (rest && (restIndex + 1 != types.size || types[restIndex].kind != ArkTSTypeKind.ARRAY_COPY)) {
-        return false
-    }
-    for (typeName in types) {
-        if (!ArkTSTypeDescGeneratable(typeName) || ArkTSTypeDescContainsNothing(typeName)) {
-            return false
-        }
-    }
-    if (!ArkTSTypeDescGeneratable(resultType)) {
-        return false
-    }
-    if (classRefs.isSome()) {
-        return true
-    }
-    var needsClassBinding = ArkTSTypeDescContainsReference(resultType)
-    for (typeName in types) {
-        needsClassBinding = needsClassBinding || ArkTSTypeDescContainsReference(typeName)
-    }
-    return !needsClassBinding
-}
-
-private func ArkTSWrapperCallArray(emitter: ArkTSValueEmitter, types: ArrayList<ArkTSTypeDesc>,
-    args: ArrayList<String>, restIndex: Int64, start: Int64, ctx: String, prefix: String): String {
-    var optionalStart = start
-    if (optionalStart == ARKTS_DERIVE_OPTIONAL) {
-        optionalStart = types.size
-        while (optionalStart > 0 && types[optionalStart - 1].kind == ArkTSTypeKind.OPTIONAL) {
-            optionalStart--
-        }
-    }
-    if (restIndex != ARKTS_NO_REST) {
-        return ArkTSRestCallArray(emitter, types[restIndex].elements[0], restIndex, args, prefix)
-    }
-    if (optionalStart < types.size) {
-        return ArkTSOptionalCallArray(emitter, types, optionalStart, args, ctx)
-    }
-    return if (args.isEmpty()) { "Array<" + ARKTS_JS_VALUE + ">()" } else { "[" + ArkTSJoin(args, ", ") + "]" }
-}
-
-public func ArkTSForeignWrapperSource(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
-    namespaceDepth: Int64, prefix: String, restIndex: Int64, receiver: ArkTSReceiverKind, optionalStart: Int64,
-    classRefs: Option<HashMap<String, Decl>>): String {
-    if (!ArkTSWrapperSignatureSupported(types, resultType, restIndex, classRefs)) {
-        return ""
-    }
-    let ctx = prefix + "context"
-    var recv = prefix + "module"
-    let globalReceiver = receiver == ArkTSReceiverKind.GLOBAL
-    let context = ArkTSFailureContext("function", ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_NAME))
-    let emitter = ArkTSValueEmitter(prefix)
-    emitter.code = "func " + ARKTS_WRAPPER_ENTRY + "() {\n    let " + ctx + ": " +
-        ARKTS_JS_CONTEXT + " = " + ARKTS_CONTEXT_ABI_PACKAGE + "." + ARKTS_CONTEXT_CURRENT + "()\n"
-    if (globalReceiver) {
-        emitter.code += "    let " + recv + " = " + ctx + ".global\n"
-    } else {
-        emitter.code += "    let " + recv + " = " + ctx + ".requireArkModule(" +
-            ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MODULE) + ").asObject()\n"
-    }
-    emitter.classRefs = classRefs
-    for (i in 0..namespaceDepth) {
-        let value = emitter.Fresh("nsvalue")
-        let next = prefix + "namespace_" + i.toString()
-        emitter.code += ArkTSNamespaceGuard(recv, value, next, i, context, globalReceiver, "    ")
-        recv = next
-    }
-    let fixed = if (restIndex == ARKTS_NO_REST) { types.size } else { restIndex }
-    let args = ArkTSArgumentSource(emitter, types, fixed)
-    let result = prefix + "result"
-    let callArgsExpr = ArkTSWrapperCallArray(emitter, types, args, restIndex, optionalStart, ctx, prefix)
-    let target = emitter.Fresh("target")
-    let error = emitter.Fresh("error")
-    emitter.code += ArkTSExportGuard(recv, target, ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_NAME), context, globalReceiver,
-        "    ", namespaceDepth, error: error)
-    emitter.code += ArkTSCallableGuard(target, context, ": the export is not a function", "    ")
-    let callExpr = recv + ".callMethod(" + ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_NAME) + ", " + callArgsExpr + ")"
-    emitter.code += "    let " + result + " = " + ArkTSCallTranslation(callExpr, context, error, "    ") + "\n"
-    if (resultType.kind == ArkTSTypeKind.SCALAR && resultType.scalar == "Nothing") {
-        return emitter.code + "    throw " + ARKTS_NEVER_EXCEPTION + "(\"" + ARKTS_NEVER_MESSAGE + "\")\n}\n"
-    }
-    let emitted = emitter.FromJS(resultType, result, "    ")
-    if (emitter.broken) {
-        return ""
-    }
-    return emitter.code + emitted.pre + "    return " + emitted.expr + "\n}\n"
-}
-
-public func ArkTSForeignWrapperSource(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
-    namespaceDepth: Int64, prefix: String, receiver: ArkTSReceiverKind, optionalStart: Int64,
-    classRefs: Option<HashMap<String, Decl>>): String {
-    return ArkTSForeignWrapperSource(
-        types, resultType, namespaceDepth, prefix, ARKTS_NO_REST, receiver, optionalStart, classRefs)
-}
-
-private func ArkTSBodyPrologue(prefix: String, code: String): String {
-    let ctx = prefix + "context"
-    let header = "    let " + ctx + ": " + ARKTS_JS_CONTEXT + " = " + ARKTS_CONTEXT_ABI_PACKAGE + "." +
-        ARKTS_CONTEXT_CURRENT + "()\n"
-    let discard = if (!code.contains(ctx)) { "    let _ = " + ctx + ".env\n" } else { "" }
-    return header + discard
-}
-
-private func ArkTSFinishBody(prefix: String, code: String): String {
-    return "func " + ARKTS_WRAPPER_ENTRY + "() {\n" + ArkTSBodyPrologue(prefix, code) + code + "}\n"
-}
-
-private func ArkTSFinishSuperBody(prefix: String, code: String): String {
-    return "func " + ARKTS_WRAPPER_ENTRY + "() {\n    super({ =>\n" + ArkTSBodyPrologue(prefix, code) +
-        code + "    }, ())\n}\n"
-}
-
-private func ArkTSClassValuePreamble(prefix: String, namespaceDepth: Int64, receiver: ArkTSReceiverKind,
-    classValue: String): String {
-    let ctx = prefix + "context"
-    var recv = prefix + "module"
-    let globalReceiver = receiver == ArkTSReceiverKind.GLOBAL
-    let context = ArkTSFailureContext("class", ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_CLASS))
-    var code = "    let " + recv + " = "
-    if (globalReceiver) {
-        code += ctx + ".global\n"
-    } else {
-        code += ctx + ".requireArkModule(" + ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MODULE) + ").asObject()\n"
-    }
-    for (i in 0..namespaceDepth) {
-        let value = prefix + "nsvalue_" + i.toString()
-        let next = prefix + "namespace_" + i.toString()
-        code += ArkTSNamespaceGuard(recv, value, next, i, context, globalReceiver, "    ")
-        recv = next
-    }
-    code += ArkTSExportGuard(recv, classValue, ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_CLASS), context,
-        globalReceiver, "    ", namespaceDepth)
-    return code
-}
-
-private func ArkTSArgumentSource(emitter: ArkTSValueEmitter, types: ArrayList<ArkTSTypeDesc>, count: Int64): ArrayList<String> {
-    let args = ArrayList<String>()
-    for (i in 0..count) {
-        let emitted = emitter.ToJS(types[i], ARKTS_PLACEHOLDER_ARGUMENT + i.toString(),
-            emitter.prefix + "context", "    ")
-        let local = emitter.Fresh("arg")
-        emitter.code += emitted.pre
-        emitter.code += "    let " + local + " = " + emitted.expr + "\n"
-        args.add(local)
-    }
-    return args
-}
-
-private func ArkTSRestCallArray(emitter: ArkTSValueEmitter, element: ArkTSTypeDesc, restIndex: Int64,
-    fixed: ArrayList<String>, prefix: String): String {
-    let items = emitter.Fresh("rest")
-    let index = emitter.Fresh("index")
-    let item = emitter.Fresh("elem")
-    let inner = emitter.ToJS(element, item, prefix + "context", "        ")
-    let restLength = ARKTS_PLACEHOLDER_ARGUMENT + restIndex.toString() + ".size"
-    emitter.code += "    let " + items + " = Array<" + ARKTS_JS_VALUE + ">(" + restLength + ", { " + index +
-        " =>\n        let " + item + " = " + ARKTS_PLACEHOLDER_ARGUMENT + restIndex.toString() + "[" + index +
-        "]\n" + inner.pre + "        " + inner.expr + "\n    })\n"
-    if (fixed.isEmpty()) {
-        return items
-    }
-    let callIndex = emitter.Fresh("index")
-    let callArgs = emitter.Fresh("args")
-    emitter.code += "    let " + callArgs + " = Array<" + ARKTS_JS_VALUE + ">(" + fixed.size.toString() + " + " +
-        restLength + ", { " + callIndex + " =>\n        match (" + callIndex + ") {\n"
-    for (i in 0..fixed.size) {
-        emitter.code += "            case " + i.toString() + " => " + fixed[i] + "\n"
-    }
-    emitter.code += "            case _ => " + items + "[" + callIndex + " - " + fixed.size.toString() +
-        "]\n        }\n    })\n"
-    return callArgs
-}
-
-public func ArkTSQuotedLiteral(text: String): String {
-    return ArkTSLiteral(text)
-}
-
-public func ArkTSPlaceholderLiteral(text: String): String {
-    return ArkTSPlaceholderLiteralImpl(text)
-}
-
-public func ArkTSGlobalVariableGetterSource(valueType: ArkTSTypeDesc, namespaceDepth: Int64, prefix: String,
-    receiver: ArkTSReceiverKind, classRefs: Option<HashMap<String, Decl>>): String {
-    if (!ArkTSTypeDescGeneratable(valueType)) {
-        return ""
-    }
-    if (classRefs.isNone() && ArkTSTypeDescContainsReference(valueType)) {
-        return ""
-    }
-    let ctx = prefix + "context"
-    var recv = prefix + "module"
-    let globalReceiver = receiver == ArkTSReceiverKind.GLOBAL
-    let context = ArkTSFailureContext("variable", ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_NAME))
-    let emitter = ArkTSValueEmitter(prefix)
-    emitter.code = "func " + ARKTS_WRAPPER_ENTRY + "() {\n    let " + ctx + ": " + ARKTS_JS_CONTEXT +
-        " = " + ARKTS_CONTEXT_ABI_PACKAGE + "." + ARKTS_CONTEXT_CURRENT + "()\n"
-    if (globalReceiver) {
-        emitter.code += "    let " + recv + " = " + ctx + ".global\n"
-    } else {
-        emitter.code += "    let " + recv + " = " + ctx + ".requireArkModule(" +
-            ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MODULE) + ").asObject()\n"
-    }
-    emitter.classRefs = classRefs
-    for (i in 0..namespaceDepth) {
-        var value = emitter.Fresh("nsvalue")
-        let next = prefix + "namespace_" + i.toString()
-        emitter.code += ArkTSNamespaceGuard(recv, value, next, i, context, globalReceiver, "    ")
-        recv = next
-    }
-    let value = emitter.Fresh("value")
-    let error = emitter.Fresh("error")
-    emitter.code += ArkTSExportGuard(recv, value, ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_NAME), context, globalReceiver,
-        "    ", namespaceDepth, error, valueType.kind != ArkTSTypeKind.OPTIONAL)
-    if (valueType.kind == ArkTSTypeKind.SCALAR && valueType.scalar == "Nothing") {
-        return emitter.code + "    throw " + ARKTS_RUNTIME_EXCEPTION + "(\"" + ARKTS_NEVER_MESSAGE + "\")\n}\n"
-    }
-    let emitted = emitter.FromJS(valueType, value, "    ")
-    if (emitter.broken) {
-        return ""
-    }
-    return emitter.code + emitted.pre + "    return " + emitted.expr + "\n}\n"
-}
-
-public func ArkTSNamespaceResolution(receiver: String, value: String, next: String, index: Int64, kind: String,
-    name: String, globalReceiver: Bool, indent: String): String {
-    return ArkTSNamespaceGuard(receiver, value, next, index, ArkTSFailureContext(kind, name), globalReceiver, indent)
-}
-
-private func ArkTSClassMethodSignatureValid(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
-    restIndex: Int64): Bool {
-    if (restIndex != ARKTS_NO_REST &&
-        (restIndex + 1 != types.size || types[restIndex].kind != ArkTSTypeKind.ARRAY_COPY)) {
         return false
     }
     for (typeName in types) {
@@ -916,285 +1239,291 @@ private func ArkTSClassMethodSignatureValid(types: ArrayList<ArkTSTypeDesc>, res
     return ArkTSTypeDescGeneratable(resultType)
 }
 
-private func EmitArkTSMethodCall(emitter: ArkTSValueEmitter, receiverObject: String,
-    context: String, staticMember: Bool, result: String, argArray: String): Unit {
+public func ArkTSForeignWrapperBody(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
+    namespaceDepth: Int64, prefix: String, restIndex: Int64, receiver: ArkTSReceiverKind, optionalStart: Int64,
+    bindings: ArkTSWrapperBindings): Option<Block> {
+    if (!ArkTSWrapperSignatureSupported(types, resultType, restIndex)) { return None }
+    let emitter = ArkTSASTEmitter(prefix, bindings)
+    let ctxName = prefix + "context"
+    var recv = prefix + "module"
+    let globalReceiver = receiver == ArkTSReceiverKind.GLOBAL
+    let contextText = emitter.FailureContext("function", bindings.exportName)
+
+    emitter.stmts.add(arktsLet(ctxName,
+        arktsMethod(CreateRefExpr(ARKTS_CONTEXT_ABI_PACKAGE), ARKTS_CONTEXT_CURRENT, []),
+        typeNode: arktsJSContextType()))
+    let recvInit: Expr = if (globalReceiver) {
+        CreateMemberAccess(emitter.CtxRef(), "global")
+    } else {
+        arktsMethod(arktsMethod(emitter.CtxRef(), "requireArkModule", [arktsStrLit(bindings.moduleName)]), "asObject", [])
+    }
+    emitter.stmts.add(arktsLet(recv, recvInit))
+    for (i in 0..namespaceDepth) {
+        let value = emitter.Fresh("nsvalue")
+        let next = prefix + "namespace_" + i.toString()
+        emitter.EmitNamespaceGuard(recv, value, next, i, contextText, globalReceiver)
+        recv = next
+    }
+    let fixed = if (restIndex == ARKTS_NO_REST) { types.size } else { restIndex }
+    let args = emitter.EmitArguments(types, fixed)
+    let result = prefix + "result"
+    let callArgsExpr = emitter.BuildCallArgsExpr(types, args, restIndex, optionalStart)
     let target = emitter.Fresh("target")
     let error = emitter.Fresh("error")
-    emitter.code += ArkTSMemberGuard(
-        receiverObject, target, ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MEMBER), context, "    ")
-    emitter.code += ArkTSCallableGuard(target, context, " is not a function", "    ")
-    let callExpr = if (staticMember) { target + ".asFunction().call(" + argArray + ", thisArg: " + receiverObject + ")" } else { receiverObject + ".callMethod(" + ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MEMBER) + ", " + argArray +
-            ")" }
-    emitter.code += "    let " + result + " = " + ArkTSCallTranslation(callExpr, context, error, "    ") + "\n"
+    emitter.EmitExportGuard(recv, target, bindings.exportName, contextText, globalReceiver, namespaceDepth, errorName: error)
+    emitter.EmitCallableGuard(target, contextText, ": the export is not a function")
+    let callExpr = arktsMethod(CreateRefExpr(recv), "callMethod", [arktsStrLit(bindings.exportName), callArgsExpr])
+    emitter.stmts.add(arktsLet(result, emitter.CallTranslation(callExpr, contextText, error)))
+    return emitter.FinishReturn(resultType, result, prependPrologue: false)
 }
 
-public func ArkTSClassMethodSource(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
+public func ArkTSGlobalVariableGetterBody(valueType: ArkTSTypeDesc, namespaceDepth: Int64, prefix: String,
+    receiver: ArkTSReceiverKind, bindings: ArkTSWrapperBindings): Option<Block> {
+    if (!ArkTSTypeDescGeneratable(valueType)) { return None }
+    let emitter = ArkTSASTEmitter(prefix, bindings)
+    let ctxName = prefix + "context"
+    var recv = prefix + "module"
+    let globalReceiver = receiver == ArkTSReceiverKind.GLOBAL
+    let contextText = emitter.FailureContext("variable", bindings.exportName)
+
+    emitter.stmts.add(arktsLet(ctxName,
+        arktsMethod(CreateRefExpr(ARKTS_CONTEXT_ABI_PACKAGE), ARKTS_CONTEXT_CURRENT, []),
+        typeNode: arktsJSContextType()))
+    let recvInit: Expr = if (globalReceiver) {
+        CreateMemberAccess(emitter.CtxRef(), "global")
+    } else {
+        arktsMethod(arktsMethod(emitter.CtxRef(), "requireArkModule", [arktsStrLit(bindings.moduleName)]), "asObject", [])
+    }
+    emitter.stmts.add(arktsLet(recv, recvInit))
+    for (i in 0..namespaceDepth) {
+        let value = emitter.Fresh("nsvalue")
+        let next = prefix + "namespace_" + i.toString()
+        emitter.EmitNamespaceGuard(recv, value, next, i, contextText, globalReceiver)
+        recv = next
+    }
+    let value = emitter.Fresh("value")
+    let error = emitter.Fresh("error")
+    emitter.EmitExportGuard(recv, value, bindings.exportName, contextText, globalReceiver, namespaceDepth,
+        errorName: error, undefinedIsMissing: valueType.kind != ArkTSTypeKind.OPTIONAL)
+    return emitter.FinishReturn(valueType, value, prependPrologue: false)
+}
+
+public func ArkTSClassMethodBody(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
     namespaceDepth: Int64, prefix: String, restIndex: Int64, memberReceiver: ArkTSMemberReceiver,
-    receiver: ArkTSReceiverKind, optionalStart: Int64, classRefs: HashMap<String, Decl>, ownerKind: String): String {
-    if (!ArkTSClassMethodSignatureValid(types, resultType, restIndex)) {
-        return ""
-    }
-    let emitter = ArkTSValueEmitter(prefix)
-    emitter.classRefs = classRefs
-    var receiverObject = ""
-    if (memberReceiver == ArkTSMemberReceiver.INSTANCE) {
-        receiverObject = ARKTS_SELF + "." + ARKTS_CLASS_REF_ACCESSOR + "()"
-    } else {
-        let classValue = prefix + "classvalue"
-        emitter.code += ArkTSClassValuePreamble(prefix, namespaceDepth, receiver, classValue)
-        receiverObject = classValue
-    }
-    let args = ArkTSArgumentSource(emitter, types, if (restIndex == ARKTS_NO_REST) { types.size } else { restIndex })
-    let result = prefix + "result"
+    receiver: ArkTSReceiverKind, optionalStart: Int64, ownerKind: String,
+    bindings: ArkTSWrapperBindings): Option<Block> {
+    if (!ArkTSWrapperSignatureSupported(types, resultType, restIndex)) { return None }
+    let emitter = ArkTSASTEmitter(prefix, bindings)
     let staticMember = memberReceiver == ArkTSMemberReceiver.STATIC
-    let optionals = restIndex == ARKTS_NO_REST && optionalStart < args.size
-    let context = ArkTSMemberFailureContext(ownerKind, ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_CLASS),
-        ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MEMBER))
-    if (restIndex != ARKTS_NO_REST) {
-        EmitArkTSMethodCall(emitter, receiverObject, context, staticMember, result,
-            ArkTSRestCallArray(emitter, types[restIndex].elements[0], restIndex, args, prefix))
-    } else if (optionals) {
-        EmitArkTSMethodCall(emitter, receiverObject, context, staticMember, result,
-            ArkTSOptionalCallArray(emitter, types, optionalStart, args, prefix + "context"))
+    let receiverExpr: () -> Expr = if (staticMember) {
+        let classValue = prefix + "classvalue"
+        emitter.EmitClassValuePreamble(namespaceDepth, receiver, classValue)
+        { => CreateRefExpr(classValue) }
     } else {
-        EmitArkTSMethodCall(emitter, receiverObject, context, staticMember, result,
-            if (args.isEmpty()) { "Array<" + ARKTS_JS_VALUE + ">()" } else { "[" + ArkTSJoin(args, ", ") + "]" })
+        { => arktsMethod(emitter.SelfRef(), ARKTS_CLASS_REF_ACCESSOR, []) }
     }
-    if (resultType.kind == ArkTSTypeKind.SCALAR && resultType.scalar == "Nothing") {
-        return ArkTSFinishBody(prefix,
-            emitter.code + "    throw " + ARKTS_NEVER_EXCEPTION + "(\"" + ARKTS_NEVER_MESSAGE + "\")\n")
+    let fixed = if (restIndex == ARKTS_NO_REST) { types.size } else { restIndex }
+    let args = emitter.EmitArguments(types, fixed)
+    let result = prefix + "result"
+    let argArray: Expr = if (restIndex != ARKTS_NO_REST) {
+        emitter.EmitRestCallArray(types[restIndex].elements[0], restIndex, args)
+    } else if (optionalStart < args.size) {
+        emitter.EmitOptionalCallArray(types, optionalStart, args)
+    } else if (args.isEmpty()) {
+        arktsGenericArrayCall(arktsJSValueType(), [])
+    } else {
+        let elems = ArrayList<Expr>()
+        for (a in args) { elems.add(CreateRefExpr(a)) }
+        arktsArrayLit(elems)
     }
-    let emitted = emitter.FromJS(resultType, result, "    ")
-    if (emitter.broken) {
-        return ""
+    let contextText = emitter.MemberFailureContext(ownerKind, bindings.className, bindings.memberName)
+    let target = emitter.Fresh("target")
+    let error = emitter.Fresh("error")
+    emitter.EmitMemberGuard(receiverExpr(), target, bindings.memberName, contextText)
+    emitter.EmitCallableGuard(target, contextText, " is not a function")
+    let callExpr: Expr = if (staticMember) {
+        CreateCallExpr(
+            CreateMemberAccess(arktsMethod(CreateRefExpr(target), "asFunction", []), "call"),
+            ArrayList<FuncArg>([CreateFuncArg(argArray), CreateFuncArg(receiverExpr(), "thisArg")]))
+    } else {
+        arktsMethod(receiverExpr(), "callMethod", [arktsStrLit(bindings.memberName), argArray])
     }
-    return ArkTSFinishBody(prefix, emitter.code + emitted.pre + "    return " + emitted.expr + "\n")
+    emitter.stmts.add(arktsLet(result, emitter.CallTranslation(callExpr, contextText, error)))
+    return emitter.FinishReturn(resultType, result)
 }
 
-public func ArkTSClassConstructorSource(types: ArrayList<ArkTSTypeDesc>, namespaceDepth: Int64, prefix: String,
-    restIndex: Int64, receiver: ArkTSReceiverKind, optionalStart: Int64, classRefs: HashMap<String, Decl>,
-    form: ArkTSConstructorForm): String {
+public func ArkTSClassConstructorBody(types: ArrayList<ArkTSTypeDesc>, namespaceDepth: Int64, prefix: String,
+    restIndex: Int64, receiver: ArkTSReceiverKind, optionalStart: Int64, form: ArkTSConstructorForm,
+    bindings: ArkTSWrapperBindings): Option<Block> {
     if (restIndex != ARKTS_NO_REST &&
         (restIndex + 1 != types.size || types[restIndex].kind != ArkTSTypeKind.ARRAY_COPY)) {
-        return ""
+        return None
     }
     for (typeName in types) {
         if (!ArkTSTypeDescGeneratable(typeName) || ArkTSTypeDescContainsNothing(typeName)) {
-            return ""
+            return None
         }
     }
-    let emitter = ArkTSValueEmitter(prefix)
-    emitter.classRefs = classRefs
+    let emitter = ArkTSASTEmitter(prefix, bindings)
     let classValue = prefix + "classvalue"
-        let context = ArkTSFailureContext("class", ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_CLASS))
-    emitter.code += ArkTSClassValuePreamble(prefix, namespaceDepth, receiver, classValue)
-    emitter.code += ArkTSCallableGuard(classValue, context, ": the export is not a constructor", "    ")
+    let contextText = emitter.FailureContext("class", bindings.className)
+    emitter.EmitClassValuePreamble(namespaceDepth, receiver, classValue)
+    emitter.EmitCallableGuard(classValue, contextText, ": the export is not a constructor")
     let clazz = prefix + "class"
-    emitter.code += "    let " + clazz + " = " + classValue + ".asClass()\n"
-    let args = ArkTSArgumentSource(emitter, types, if (restIndex == ARKTS_NO_REST) { types.size } else { restIndex })
+    emitter.stmts.add(arktsLet(clazz, arktsMethod(CreateRefExpr(classValue), "asClass", [])))
+    let fixed = if (restIndex == ARKTS_NO_REST) { types.size } else { restIndex }
+    let args = emitter.EmitArguments(types, fixed)
     let object = prefix + "object"
     let optionals = restIndex == ARKTS_NO_REST && optionalStart < args.size
-    var callArgsExpr = ""
+    let newArgs = ArrayList<Expr>()
     if (restIndex != ARKTS_NO_REST) {
-        callArgsExpr =
-            ArkTSRestCallArray(emitter, types[restIndex].elements[0], restIndex, args, prefix)
+        newArgs.add(emitter.EmitRestCallArray(types[restIndex].elements[0], restIndex, args))
     } else if (optionals) {
-        callArgsExpr = ArkTSOptionalCallArray(emitter, types, optionalStart, args, prefix + "context")
-    } else if (args.isEmpty()) {
-        callArgsExpr = ""
-    } else {
-        callArgsExpr = if (args.size == 1) { args[0] } else { "[" + ArkTSJoin(args, ", ") + "]" }
+        newArgs.add(emitter.EmitOptionalCallArray(types, optionalStart, args))
+    } else if (args.size == 1) {
+        newArgs.add(CreateRefExpr(args[0]))
+    } else if (args.size > 1) {
+        let elems = ArrayList<Expr>()
+        for (a in args) { elems.add(CreateRefExpr(a)) }
+        newArgs.add(arktsArrayLit(elems))
     }
     let error = emitter.Fresh("error")
-    let newExpr = clazz + ".new(" + callArgsExpr + ")"
-    emitter.code += "    let " + object + " = " + ArkTSCallTranslation(newExpr, context, error, "    ") + "\n"
+    let newExpr = arktsMethod(CreateRefExpr(clazz), "new", newArgs.toArray())
+    emitter.stmts.add(arktsLet(object, emitter.CallTranslation(newExpr, contextText, error)))
     if (form == ArkTSConstructorForm.SUPER_THUNK) {
-        return ArkTSFinishSuperBody(prefix, emitter.code + "    " + object + ".asObject()\n")
+        emitter.stmts.add(arktsMethod(CreateRefExpr(object), "asObject", []))
+        return emitter.FinishSuperBody()
     }
-    return ArkTSFinishBody(prefix,
-        emitter.code + "    " + ARKTS_SELF + "." + ARKTS_CLASS_REF_FIELD + " = " + object + ".asObject()\n")
+    emitter.stmts.add(CreateAssignExpr(
+        CreateMemberAccess(emitter.SelfRef(), ARKTS_CLASS_REF_FIELD),
+        arktsMethod(CreateRefExpr(object), "asObject", [])))
+    return emitter.FinishBody()
 }
 
-public func ArkTSClassPropertySource(valueType: ArkTSTypeDesc, setter: Bool,
+public func ArkTSClassPropertyBody(valueType: ArkTSTypeDesc, setter: Bool,
     memberReceiver: ArkTSMemberReceiver, namespaceDepth: Int64, prefix: String, receiver: ArkTSReceiverKind,
-    classRefs: HashMap<String, Decl>): String {
-    if (!ArkTSTypeDescGeneratable(valueType) || ArkTSTypeDescContainsNothing(valueType)) {
-        return ""
-    }
-    let emitter = ArkTSValueEmitter(prefix)
-    emitter.classRefs = classRefs
-        var object = ""
-    if (memberReceiver == ArkTSMemberReceiver.STATIC) {
+    bindings: ArkTSWrapperBindings): Option<Block> {
+    if (!ArkTSTypeDescGeneratable(valueType) || ArkTSTypeDescContainsNothing(valueType)) { return None }
+    let emitter = ArkTSASTEmitter(prefix, bindings)
+    let objectExpr: Expr = if (memberReceiver == ArkTSMemberReceiver.STATIC) {
         let classValue = prefix + "classvalue"
-        emitter.code += ArkTSClassValuePreamble(prefix, namespaceDepth, receiver, classValue)
-        object = classValue
+        emitter.EmitClassValuePreamble(namespaceDepth, receiver, classValue)
+        CreateRefExpr(classValue)
     } else {
-        object = ARKTS_SELF + "." + ARKTS_CLASS_REF_ACCESSOR + "()"
+        arktsMethod(emitter.SelfRef(), ARKTS_CLASS_REF_ACCESSOR, [])
     }
-    let context = ArkTSMemberFailureContext("class", ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_CLASS),
-        ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MEMBER))
+    let contextText = emitter.MemberFailureContext("class", bindings.className, bindings.memberName)
     if (setter) {
-        let value = emitter.ToJS(valueType, ARKTS_PLACEHOLDER_ARGUMENT + "0", prefix + "context", "    ")
-        emitter.code += value.pre
-        var error = emitter.Fresh("error")
-        let setExpr = object + ".setProperty(" + ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MEMBER) + ", " + value.expr + ")"
-        return ArkTSFinishBody(prefix, emitter.code + "    " + ArkTSCallTranslation(setExpr, context, error, "    ") + "\n")
+        let value = emitter.ToJS(valueType, emitter.ArgRef(0))
+        emitter.stmts.add(all: value.pre)
+        let error = emitter.Fresh("error")
+        let setExpr = arktsMethod(objectExpr, "setProperty", [arktsStrLit(bindings.memberName), value.expr.getOrThrow()])
+        emitter.stmts.add(emitter.CallTranslation(setExpr, contextText, error))
+        return emitter.FinishBody()
     }
     let result = prefix + "result"
     let error = emitter.Fresh("error")
-    let getExpr = object + ".getProperty(" + ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MEMBER) + ")"
-    emitter.code += "    let " + result + " = " + ArkTSCallTranslation(getExpr, context, error, "    ") + "\n"
-    let emitted = emitter.FromJS(valueType, result, "    ")
-    if (emitter.broken) {
-        return ""
-    }
-    return ArkTSFinishBody(prefix, emitter.code + emitted.pre + "    return " + emitted.expr + "\n")
+    let getExpr = arktsMethod(objectExpr, "getProperty", [arktsStrLit(bindings.memberName)])
+    emitter.stmts.add(arktsLet(result, emitter.CallTranslation(getExpr, contextText, error)))
+    return emitter.FinishReturn(valueType, result)
 }
 
-public func ArkTSInterfaceCallSource(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc, prefix: String,
-    classRefs: HashMap<String, Decl>): String {
+public func ArkTSInterfaceCallBody(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc, prefix: String,
+    bindings: ArkTSWrapperBindings): Option<Block> {
     for (typeName in types) {
-        if (!ArkTSTypeDescGeneratable(typeName) || ArkTSTypeDescContainsNothing(typeName)) {
-            return ""
-        }
+        if (!ArkTSTypeDescGeneratable(typeName) || ArkTSTypeDescContainsNothing(typeName)) { return None }
     }
-    if (!ArkTSTypeDescGeneratable(resultType)) {
-        return ""
-    }
-    let emitter = ArkTSValueEmitter(prefix)
-    emitter.classRefs = classRefs
-    let context = ArkTSMemberFailureContext("interface", ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_CLASS),
-        ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MEMBER))
+    if (!ArkTSTypeDescGeneratable(resultType)) { return None }
+    let emitter = ArkTSASTEmitter(prefix, bindings)
+    let contextText = emitter.MemberFailureContext("interface", bindings.className, bindings.memberName)
     let self = emitter.Fresh("self")
     let selfValue = emitter.Fresh("selfvalue")
     let function = emitter.Fresh("function")
-    emitter.code = "    let " + self + " = " + ARKTS_SELF + "." + ARKTS_CLASS_REF_ACCESSOR + "()\n"
-    emitter.code += "    let " + selfValue + " = " + self + ".toJSValue()\n"
-    emitter.code += ArkTSCallableGuard(selfValue, context, " is not callable", "    ")
-    emitter.code += "    let " + function + " = " + selfValue + ".asFunction()\n"
-    let args = ArkTSArgumentSource(emitter, types, types.size)
+    emitter.stmts.add(arktsLet(self, arktsMethod(emitter.SelfRef(), ARKTS_CLASS_REF_ACCESSOR, [])))
+    emitter.stmts.add(arktsLet(selfValue, arktsMethod(CreateRefExpr(self), "toJSValue", [])))
+    emitter.EmitCallableGuard(selfValue, contextText, " is not callable")
+    emitter.stmts.add(arktsLet(function, arktsMethod(CreateRefExpr(selfValue), "asFunction", [])))
+    let args = emitter.EmitArguments(types, types.size)
     let result = emitter.Fresh("result")
     let error = emitter.Fresh("error")
-    let callExpr = function + ".call(" +
-        (if (args.isEmpty()) { "Array<" + ARKTS_JS_VALUE + ">()" } else { "[" + ArkTSJoin(args, ", ") + "]" }) +
-        ", thisArg: " + selfValue + ")"
-    emitter.code += "    let " + result + " = " + ArkTSCallTranslation(callExpr, context, error, "    ") + "\n"
-    if (resultType.kind == ArkTSTypeKind.SCALAR && resultType.scalar == "Nothing") {
-        return ArkTSFinishBody(prefix,
-            emitter.code + "    throw " + ARKTS_NEVER_EXCEPTION + "(\"" + ARKTS_NEVER_MESSAGE + "\")\n")
+    let argArray: Expr = if (args.isEmpty()) {
+        arktsGenericArrayCall(arktsJSValueType(), [])
+    } else {
+        let elems = ArrayList<Expr>()
+        for (a in args) { elems.add(CreateRefExpr(a)) }
+        arktsArrayLit(elems)
     }
-    let emitted = emitter.FromJS(resultType, result, "    ")
-    if (emitter.broken) {
-        return ""
-    }
-    return ArkTSFinishBody(prefix, emitter.code + emitted.pre + "    return " + emitted.expr + "\n")
+    let callExpr = CreateCallExpr(
+        CreateMemberAccess(CreateRefExpr(function), "call"),
+        ArrayList<FuncArg>([CreateFuncArg(argArray), CreateFuncArg(CreateRefExpr(selfValue), "thisArg")]))
+    emitter.stmts.add(arktsLet(result, emitter.CallTranslation(callExpr, contextText, error)))
+    return emitter.FinishReturn(resultType, result)
 }
 
-private func EmitArkTSNumberIndexKey(emitter: ArkTSValueEmitter, key: String): String {
-    let number = emitter.Fresh("keynum")
-    let canonical = emitter.Fresh("key")
-    emitter.code += "    let " + number + " = " + key + "\n"
-    emitter.code += "    if (" + number + " - " + number + " != 0.0) {\n" +
-        ArkTSConversionThrow(ARKTS_INVALID + "not a finite number for an index key", "        ") +
-        "    }\n"
-    emitter.code += "    if (" + number + " < -9.223372036854776e18 || " + number + " >= 9.223372036854776e18) {\n" +
-        ArkTSConversionThrow(ARKTS_INVALID + "index key out of Int64 range", "        ") + "    }\n"
-    emitter.code += "    if (" + number + " != Float64(Int64(" + number + "))) {\n" +
-        ArkTSConversionThrow(ARKTS_INVALID + "not an integer index key", "        ") + "    }\n"
-    emitter.code += "    let " + canonical + " = Int64(" + number + ").toString()\n"
-    return canonical
-}
-
-private func ArkTSInterfaceIndexSetterBody(emitter: ArkTSValueEmitter, valueType: ArkTSTypeDesc, prefix: String,
-    code: String, self: String, key: String, context: String): String {
-    let value = emitter.ToJS(valueType, ARKTS_PLACEHOLDER_ARGUMENT + "1", prefix + "context", "    ")
-    let error = emitter.Fresh("error")
-    let setExpr = self + ".setProperty(" + key + ", " + value.expr + ")"
-    return ArkTSFinishBody(prefix,
-        code + value.pre + "    " + ArkTSCallTranslation(setExpr, context, error, "    ") + "\n")
-}
-
-private func ArkTSInterfaceIndexGetterBody(emitter: ArkTSValueEmitter, valueType: ArkTSTypeDesc, prefix: String,
-    code: String, self: String, key: String, context: String): String {
-    let result = emitter.Fresh("result")
-    let error = emitter.Fresh("error")
-    let getExpr = self + ".getProperty(" + key + ")"
-    let read = "    let " + result + " = " + ArkTSCallTranslation(getExpr, context, error, "    ") + "\n"
-    let inner = emitter.FromJS(valueType, result, "    ")
-    if (emitter.broken) {
-        return ""
-    }
-    let option = "(if (" + result + ".isNull() || " + result + ".isUndefined()) {\n" + "    " +
-        ARKTS_OPTION + ".None\n" + "} else {\n" + inner.pre + "    " + ARKTS_OPTION + ".Some(" + inner.expr + ")\n" +
-        "})"
-    return ArkTSFinishBody(prefix, code + read + "    return " + option + "\n")
-}
-
-public func ArkTSInterfaceIndexSource(keyType: ArkTSTypeDesc, valueType: ArkTSTypeDesc, setter: Bool,
-    prefix: String, classRefs: HashMap<String, Decl>, ownerKind: String): String {
+public func ArkTSInterfaceIndexBody(keyType: ArkTSTypeDesc, valueType: ArkTSTypeDesc, setter: Bool,
+    prefix: String, ownerKind: String, bindings: ArkTSWrapperBindings): Option<Block> {
     if (!ArkTSTypeDescGeneratable(keyType) || ArkTSTypeDescContainsNothing(keyType) ||
         !ArkTSTypeDescGeneratable(valueType) || ArkTSTypeDescContainsNothing(valueType)) {
-        return ""
+        return None
     }
     let stringKey = keyType.kind == ArkTSTypeKind.SCALAR && keyType.scalar == "String"
     let numberKey = keyType.kind == ArkTSTypeKind.SCALAR && keyType.scalar == "Float64"
-    if (!stringKey && !numberKey) {
-        return ""
-    }
-    let emitter = ArkTSValueEmitter(prefix)
-    emitter.classRefs = classRefs
-    var key = ARKTS_PLACEHOLDER_ARGUMENT + "0"
-        if (numberKey) {
-        key = EmitArkTSNumberIndexKey(emitter, key)
-    }
-    let context = ArkTSMemberFailureContext(ownerKind, ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_CLASS),
-        ArkTSPlaceholderLiteralImpl(ARKTS_PLACEHOLDER_MEMBER))
+    if (!stringKey && !numberKey) { return None }
+    let emitter = ArkTSASTEmitter(prefix, bindings)
     let self = emitter.Fresh("self")
-    emitter.code = "    let " + self + " = " + ARKTS_SELF + "." + ARKTS_CLASS_REF_ACCESSOR + "()\n" + emitter.code
-    if (setter) {
-        return ArkTSInterfaceIndexSetterBody(emitter, valueType, prefix, emitter.code, self, key, context)
+    emitter.stmts.add(arktsLet(self, arktsMethod(emitter.SelfRef(), ARKTS_CLASS_REF_ACCESSOR, [])))
+    var keyExpr: Expr = emitter.ArgRef(0)
+    if (numberKey) {
+        let number = emitter.Fresh("keynum")
+        let canonical = emitter.Fresh("key")
+        emitter.stmts.add(arktsLet(number, keyExpr))
+        emitter.stmts.add(arktsIf(
+            CreateBinaryExpr(
+                CreateBinaryExpr(CreateRefExpr(number), CreateRefExpr(number), TokenKind.SUB),
+                arktsFloatLit("0.0"), TokenKind.NOTEQ),
+            ArrayList<Node>([emitter.ConversionThrow(ARKTS_INVALID + "not a finite number for an index key")])))
+        emitter.stmts.add(arktsIf(
+            CreateBinaryExpr(
+                CreateBinaryExpr(CreateRefExpr(number), arktsFloatLit("-9.223372036854776e18"), TokenKind.LT),
+                CreateBinaryExpr(CreateRefExpr(number), arktsFloatLit("9.223372036854776e18"), TokenKind.GE),
+                TokenKind.OR),
+            ArrayList<Node>([emitter.ConversionThrow(ARKTS_INVALID + "index key out of Int64 range")])))
+        emitter.stmts.add(arktsIf(
+            CreateBinaryExpr(
+                CreateRefExpr(number),
+                arktsTypeConv("Float64", arktsTypeConv("Int64", CreateRefExpr(number))),
+                TokenKind.NOTEQ),
+            ArrayList<Node>([emitter.ConversionThrow(ARKTS_INVALID + "not an integer index key")])))
+        emitter.stmts.add(arktsLet(canonical, arktsMethod(arktsTypeConv("Int64", CreateRefExpr(number)), "toString", [])))
+        keyExpr = CreateRefExpr(canonical)
     }
-    return ArkTSInterfaceIndexGetterBody(emitter, valueType, prefix, emitter.code, self, key, context)
-}
-
-public func ArkTSForeignWrapperSource(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
-    namespaceDepth: Int64, prefix: String): String {
-    return ArkTSForeignWrapperSource(types, resultType, namespaceDepth, prefix, ARKTS_NO_REST,
-        ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, None)
-}
-
-public func ArkTSForeignWrapperSource(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
-    namespaceDepth: Int64, prefix: String, restIndex: Int64): String {
-    return ArkTSForeignWrapperSource(types, resultType, namespaceDepth, prefix, restIndex,
-        ArkTSReceiverKind.MODULE, ARKTS_DERIVE_OPTIONAL, None)
-}
-
-public func ArkTSForeignWrapperSource(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
-    namespaceDepth: Int64, prefix: String, receiver: ArkTSReceiverKind, optionalStart: Int64): String {
-    return ArkTSForeignWrapperSource(types, resultType, namespaceDepth, prefix, receiver, optionalStart, None)
-}
-
-public func ArkTSForeignWrapperSource(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc,
-    namespaceDepth: Int64, prefix: String, receiver: ArkTSReceiverKind): String {
-    return ArkTSForeignWrapperSource(types, resultType, namespaceDepth, prefix, receiver, ARKTS_DERIVE_OPTIONAL, None)
-}
-
-public func ArkTSClassMethodSource(types: ArrayList<ArkTSTypeDesc>, resultType: ArkTSTypeDesc, namespaceDepth: Int64,
-    prefix: String, restIndex: Int64, memberReceiver: ArkTSMemberReceiver, receiver: ArkTSReceiverKind,
-    optionalStart: Int64, classRefs: HashMap<String, Decl>): String {
-    return ArkTSClassMethodSource(types, resultType, namespaceDepth, prefix, restIndex, memberReceiver, receiver,
-        optionalStart, classRefs, "class")
-}
-
-public func ArkTSClassConstructorSource(types: ArrayList<ArkTSTypeDesc>, namespaceDepth: Int64, prefix: String,
-    restIndex: Int64, receiver: ArkTSReceiverKind, optionalStart: Int64, classRefs: HashMap<String, Decl>): String {
-    return ArkTSClassConstructorSource(types, namespaceDepth, prefix, restIndex, receiver, optionalStart,
-        classRefs, ArkTSConstructorForm.DIRECT)
-}
-
-public func ArkTSInterfaceIndexSource(keyType: ArkTSTypeDesc, valueType: ArkTSTypeDesc, setter: Bool,
-    prefix: String, classRefs: HashMap<String, Decl>): String {
-    return ArkTSInterfaceIndexSource(keyType, valueType, setter, prefix, classRefs, "interface")
+    let contextText = emitter.MemberFailureContext(ownerKind, bindings.className, bindings.memberName)
+    if (setter) {
+        let value = emitter.ToJS(valueType, emitter.ArgRef(1))
+        emitter.stmts.add(all: value.pre)
+        let error = emitter.Fresh("error")
+        let setExpr = arktsMethod(CreateRefExpr(self), "setProperty", [keyExpr, value.expr.getOrThrow()])
+        emitter.stmts.add(emitter.CallTranslation(setExpr, contextText, error))
+        return emitter.FinishBody()
+    }
+    let result = emitter.Fresh("result")
+    let error = emitter.Fresh("error")
+    let getExpr = arktsMethod(CreateRefExpr(self), "getProperty", [keyExpr])
+    emitter.stmts.add(arktsLet(result, emitter.CallTranslation(getExpr, contextText, error)))
+    let inner = emitter.FromJS(valueType, result)
+    if (emitter.broken || inner.expr.isNone()) { return None }
+    let nullOrUndef = CreateBinaryExpr(
+        arktsMethod(CreateRefExpr(result), "isNull", []),
+        arktsMethod(CreateRefExpr(result), "isUndefined", []),
+        TokenKind.OR)
+    let elseNodes = ArrayList<Node>(inner.pre)
+    elseNodes.add(arktsMethod(CreateRefExpr(ARKTS_OPTION), "Some", [inner.expr.getOrThrow()]))
+    let optionExpr = arktsIf(
+        nullOrUndef,
+        ArrayList<Node>([CreateMemberAccess(CreateRefExpr(ARKTS_OPTION), "None")]),
+        elseExpr: CreateBlock(elseNodes))
+    emitter.stmts.add(CreateReturnExpr(optionExpr))
+    return emitter.FinishBody()
 }
 
 public func ArkTSDefaultModule(packageName: String): String { packageName }

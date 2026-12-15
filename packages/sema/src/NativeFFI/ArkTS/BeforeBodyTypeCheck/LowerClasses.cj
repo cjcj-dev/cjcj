@@ -68,29 +68,29 @@ private func MemberName(member: Decl): String {
     return member.identifier.Val()
 }
 
-private func IndexSource(lower: ArkTSLoweringContext, owner: ClassLikeDecl, fd: FuncDecl, sig: Signature,
-    prefix: String, refs: HashMap<String, Decl>, kind: String): String {
-    if (sig.rest != ARKTS_NO_REST) { Refuse(lower, owner, fd, "an index signature must not use a rest parameter"); return "" }
+private func IndexBody(lower: ArkTSLoweringContext, owner: ClassLikeDecl, fd: FuncDecl, sig: Signature,
+    prefix: String, bindings: ArkTSWrapperBindings, kind: String): Option<Block> {
+    if (sig.rest != ARKTS_NO_REST) { Refuse(lower, owner, fd, "an index signature must not use a rest parameter"); return None }
     let setter = sig.params.size == 2
     var value = sig.result
     if (setter) {
-        if (!sig.params[1].isNamedParam) { Refuse(lower, owner, fd, "an index setter's value parameter must be named"); return "" }
+        if (!sig.params[1].isNamedParam) { Refuse(lower, owner, fd, "an index setter's value parameter must be named"); return None }
         if (sig.result.kind != ArkTSTypeKind.SCALAR || sig.result.scalar != "Unit") {
             Refuse(lower, owner, fd, "an index setter must return Unit")
-            return ""
+            return None
         }
         value = sig.types[1]
     } else if (sig.params.size == 1) {
         if (sig.result.kind != ArkTSTypeKind.OPTIONAL || sig.result.elements.size != 1) {
             Refuse(lower, owner, fd, "an index getter must return Option<T>")
-            return ""
+            return None
         }
         value = sig.result.elements[0]
     } else {
         Refuse(lower, owner, fd, "an index signature takes one key or a key and a named value")
-        return ""
+        return None
     }
-    return ArkTSInterfaceIndexSource(sig.types[0], value, setter, prefix, refs, kind)
+    return ArkTSInterfaceIndexBody(sig.types[0], value, setter, prefix, kind, bindings)
 }
 
 private func LowerMethod(lower: ArkTSLoweringContext, owner: ClassLikeDecl, fd: FuncDecl, loc: ArkTSLocator,
@@ -122,29 +122,28 @@ private func LowerMethod(lower: ArkTSLoweringContext, owner: ClassLikeDecl, fd: 
         Refuse(lower, owner, fd, "unsupported rest parameter")
         return
     }
-    let refs = HashMap<String, Decl>()
     let prefix = ArkTSForeignLocalPrefix(sig.params)
     let kind = if (iface) { "interface" } else { "class" }
     let depth = if (iface) { 0 } else { loc.depth }
-    var code = ""
-    if (index) { code = IndexSource(lower, owner, fd, sig, prefix, refs, kind) }
+    let bindings = loc.MakeBindings(params: sig.params, owner: owner, memberName: MemberName(fd), argPos: fd.end)
+    var bodyOpt: Option<Block> = None
+    if (index) { bodyOpt = IndexBody(lower, owner, fd, sig, prefix, bindings, kind) }
     else if (operatorMember && !iface) { Refuse(lower, owner, fd, "operator members on foreign class are not supported"); return }
     else if (call) {
         if (sig.rest != ARKTS_NO_REST) { Refuse(lower, owner, fd, "a call signature must not use a rest parameter"); return }
-        code = ArkTSInterfaceCallSource(sig.types, sig.result, prefix, refs)
+        bodyOpt = ArkTSInterfaceCallBody(sig.types, sig.result, prefix, bindings)
     } else if (fd.TestAttr(Attribute.CONSTRUCTOR)) {
         let form = if (OwnsField(owner)) { ArkTSConstructorForm.DIRECT } else { ArkTSConstructorForm.SUPER_THUNK }
-        code = ArkTSClassConstructorSource(sig.types, depth, prefix, sig.rest, loc.receiver, sig.optionalStart, refs, form)
+        bodyOpt = ArkTSClassConstructorBody(sig.types, depth, prefix, sig.rest, loc.receiver, sig.optionalStart, form, bindings)
     } else {
         let recv = if (!iface && fd.TestAttr(Attribute.STATIC)) { ArkTSMemberReceiver.STATIC } else { ArkTSMemberReceiver.INSTANCE }
-        code = ArkTSClassMethodSource(sig.types, sig.result, depth, prefix, sig.rest, recv, loc.receiver, sig.optionalStart, refs, kind)
+        bodyOpt = ArkTSClassMethodBody(sig.types, sig.result, depth, prefix, sig.rest, recv, loc.receiver, sig.optionalStart, kind, bindings)
     }
-    if (code.isEmpty()) {
+    if (let None <- bodyOpt) {
         if (!fd.TestAttr(Attribute.IS_BROKEN)) { Refuse(lower, owner, fd, "unsupported member signature") }
         return
     }
-    loc.literals[ARKTS_PLACEHOLDER_MEMBER] = MemberName(fd)
-    if (InstallArkTSBody(lower, fd, code, loc.literals, refs, owner: owner, reported: reported)) {
+    if (InstallArkTSBody(lower, fd, bodyOpt.getOrThrow(), bindings, owner: owner, reported: reported)) {
         fd.DisableAttr(Attribute.ABSTRACT)
         if (iface) { Promote(fd) }
     } else if (!fd.TestAttr(Attribute.IS_BROKEN)) { Refuse(lower, owner, fd, "cannot generate the wrapper body") }
@@ -175,17 +174,17 @@ private func LowerProperty(lower: ArkTSLoweringContext, owner: ClassLikeDecl, pd
         return
     }
     let recv = if (pd.TestAttr(Attribute.STATIC)) { ArkTSMemberReceiver.STATIC } else { ArkTSMemberReceiver.INSTANCE }
-    loc.literals[ARKTS_PLACEHOLDER_MEMBER] = MemberName(pd)
+    let memberName = MemberName(pd)
     for (setter in [false, true]) {
         let accessors = if (setter) { pd.setters } else { pd.getters }
         for (fd in accessors) {
             let fb = fd.funcBody ?? continue
             if (setter && (fb.paramLists.isEmpty() || fb.paramLists[0].params.isEmpty())) { continue }
-            let refs = HashMap<String, Decl>()
-            let code = ArkTSClassPropertySource(desc, setter, recv, if (iface) { 0 } else { loc.depth },
-                ArkTSForeignLocalPrefix(ArrayList<FuncParam>()), loc.receiver, refs)
-            if (code.isEmpty()) { Refuse(lower, owner, fd, "unsupported property signature") }
-            else if (InstallArkTSBody(lower, fd, code, loc.literals, refs, owner: owner, reported: reported)) {
+            let bindings = loc.MakeBindings(params: Params(fb), owner: owner, memberName: memberName, argPos: fd.end)
+            let bodyOpt = ArkTSClassPropertyBody(desc, setter, recv, if (iface) { 0 } else { loc.depth },
+                ArkTSForeignLocalPrefix(ArrayList<FuncParam>()), loc.receiver, bindings)
+            if (let None <- bodyOpt) { Refuse(lower, owner, fd, "unsupported property signature") }
+            else if (InstallArkTSBody(lower, fd, bodyOpt.getOrThrow(), bindings, owner: owner, reported: reported)) {
                 fd.DisableAttr(Attribute.ABSTRACT)
                 if (iface) { Promote(fd) }
             } else if (!fd.TestAttr(Attribute.IS_BROKEN)) { Refuse(lower, owner, fd, "cannot generate the wrapper body") }

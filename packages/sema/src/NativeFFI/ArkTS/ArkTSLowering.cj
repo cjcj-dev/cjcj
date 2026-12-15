@@ -319,9 +319,9 @@ public func LowerArkTSVariables(lower: ArkTSLoweringContext): Unit {
                     continue
                 }
                 let loc = GetArkTSLocator(fd, pkg, lower.diag) ?? continue
-                let refs = HashMap<String, Decl>()
-                let code = ArkTSGlobalVariableGetterSource(desc, loc.depth, ARKTS_GENERATED_PREFIX, loc.receiver, refs)
-                if (code.isEmpty() || !InstallArkTSBody(lower, fd, code, loc.literals, refs, variableGetter: true)) {
+                let bindings = loc.MakeBindings(variableGetter: true, argPos: fd.end)
+                let bodyOpt = ArkTSGlobalVariableGetterBody(desc, loc.depth, ARKTS_GENERATED_PREFIX, loc.receiver, bindings)
+                if (bodyOpt.isNone() || !InstallArkTSBody(lower, fd, bodyOpt.getOrThrow(), bindings)) {
                     if (!fd.TestAttr(Attribute.IS_BROKEN)) {
                         DiagnoseRefactor(lower.diag, DiagKindRefactor.sema_arkts_foreign_wrapper_unavailable, fd, fd.identifier.Val()).Emit()
                     }

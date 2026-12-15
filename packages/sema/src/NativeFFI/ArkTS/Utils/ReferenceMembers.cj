@@ -3,11 +3,10 @@
 
 package cjcj::sema.NativeFFI.ArkTS.Utils
 
+import std.collection.ArrayList
 import cjcj::ast.*
-import cjcj::basic.{DiagnosticEngine, SourceManager}
+import cjcj::basic.{DiagnosticEngine, Position, SourceManager}
 import cjcj::modules.SemaImportManager
-import cjcj::parse.Parser
-import cjcj::basic.Position
 import cjcj::utils.GetRootPackageName
 
 public func FindArkTSJSObject(imports: SemaImportManager, file: File): Option<Decl> {
@@ -17,53 +16,87 @@ public func FindArkTSJSObject(imports: SemaImportManager, file: File): Option<De
     return None
 }
 
-public func ParseArkTSReferenceHolder(code: String, anchor: Decl, diag: DiagnosticEngine,
-    sources: SourceManager, imports: SemaImportManager): Option<Decl> {
-    let errors = diag.GetErrorCount()
-    if (let Some(file) <- anchor.curFile) {
-        let holder = Parser(code, diag, sources, pos: anchor.begin).SetCurFile(file).ParseTopLevel()
-        if (holder.decls.isEmpty() || errors != diag.GetErrorCount()) { return None }
-        if (let Some(jsObject) <- FindArkTSJSObject(imports, file)) {
-            Walker(holder.decls[0], visitPre: { node =>
-                if (let Some(rt) <- (node as RefType) && rt.ref.target.isNone() && rt.ref.identifier.Val() == "JSObject") {
-                    rt.ref.target = jsObject
-                    if (let Some(ty) <- jsObject.GetTy()) { rt.SetTy(ty) }
-                }
-                VisitAction.WALK_CHILDREN
-            }).Walk()
-            return holder.decls[0]
-        }
-    }
-    return None
+public func CreateArkTSJSObjectType(jsObject: Decl): RefType {
+    let rt = CreateRefType("JSObject")
+    rt.ref.target = jsObject
+    if (let Some(ty) <- jsObject.GetTy()) { rt.SetTy(ty) }
+    return rt
 }
 
-public func InsertArkTSReferenceMembers(cd: ClassDecl, wrapperParent: Bool, diag: DiagnosticEngine,
-    sources: SourceManager, imports: SemaImportManager): Bool {
-    var code = "class __cj_arkts_support {\n"
-    if (!wrapperParent) { code += "    private var " + ARKTS_CLASS_REF_FIELD + ": JSObject\n" }
+public func CreateArkTSReferenceAccessor(owner: InterfaceDecl, imports: SemaImportManager): Option<FuncDecl> {
+    let file = owner.curFile ?? return None
+    let jsObject = FindArkTSJSObject(imports, file) ?? return None
+    let fb = CreateFuncBody(ArrayList<FuncParamList>([CreateFuncParamList(ArrayList<FuncParam>())]),
+        CreateArkTSJSObjectType(jsObject), None, None)
+    let fd = CreateFuncDecl(ARKTS_CLASS_REF_ACCESSOR, fb, None)
+    fd.EnableAttr(Attribute.PUBLIC)
+    fd.EnableAttr(Attribute.ABSTRACT)
+    fd.EnableAttr(Attribute.COMPILER_ADD)
+    return fd
+}
+
+public func InsertArkTSReferenceMembers(cd: ClassDecl, wrapperParent: Bool, _: DiagnosticEngine,
+    _: SourceManager, imports: SemaImportManager): Bool {
+    let file = cd.curFile ?? return false
+    let jsObject = FindArkTSJSObject(imports, file) ?? return false
+    if (!wrapperParent) {
+        let field = VarDecl()
+        field.identifier = SrcIdentifier(ARKTS_CLASS_REF_FIELD)
+        field.isVar = true
+        field.typeNode = CreateArkTSJSObjectType(jsObject)
+        field.EnableAttr(Attribute.PRIVATE)
+        field.EnableAttr(Attribute.COMPILER_ADD)
+        InsertArkTSMember(cd, field)
+    }
     for (thunk in [false, true]) {
-        let ty = if (thunk) { "() -> JSObject" } else { "JSObject" }
-        code += "    public init(" + ARKTS_CLASS_CTOR_PARAM + ": " + ty + ", _: Unit) {\n"
-        if (wrapperParent) { code += "        super(" + ARKTS_CLASS_CTOR_PARAM + ", ())\n" }
-        else {
-            let value = ARKTS_CLASS_CTOR_PARAM + if (thunk) { "()" } else { "" }
-            code += "        this." + ARKTS_CLASS_REF_FIELD + " = " + value + "\n"
+        let paramType: Type = if (thunk) {
+            let ft = FuncType()
+            ft.retType = CreateArkTSJSObjectType(jsObject)
+            ft.EnableAttr(Attribute.COMPILER_ADD)
+            ft
+        } else {
+            CreateArkTSJSObjectType(jsObject)
         }
-        code += "    }\n"
+        let params = ArrayList<FuncParam>([
+            CreateFuncParam(ARKTS_CLASS_CTOR_PARAM, paramType, None, None),
+            CreateFuncParam("_", PrimitiveType("Unit"), None, None)
+        ])
+        let stmt: Node = if (wrapperParent) {
+            CreateCallExpr(CreateRefExpr("super"), ArrayList<FuncArg>([
+                CreateFuncArg(CreateRefExpr(ARKTS_CLASS_CTOR_PARAM)),
+                CreateFuncArg(CreateUnitExpr())
+            ]))
+        } else {
+            let rhs: Expr = if (thunk) {
+                CreateCallExpr(CreateRefExpr(ARKTS_CLASS_CTOR_PARAM), ArrayList<FuncArg>())
+            } else {
+                CreateRefExpr(ARKTS_CLASS_CTOR_PARAM)
+            }
+            CreateAssignExpr(CreateMemberAccess(CreateRefExpr("this"), ARKTS_CLASS_REF_FIELD), rhs)
+        }
+        let ctorBody = CreateFuncBody(ArrayList<FuncParamList>([CreateFuncParamList(params)]), None,
+            CreateBlock(ArrayList<Node>([stmt])), None)
+        let ctor = CreateFuncDecl("init", ctorBody, None)
+        ctor.EnableAttr(Attribute.PUBLIC)
+        ctor.EnableAttr(Attribute.CONSTRUCTOR)
+        ctor.EnableAttr(Attribute.COMPILER_ADD)
+        InsertArkTSMember(cd, ctor)
     }
     if (!wrapperParent) {
-        code += "    public func " + ARKTS_CLASS_REF_ACCESSOR + "(): JSObject {\n        return this." +
-            ARKTS_CLASS_REF_FIELD + "\n    }\n"
+        let accessorBody = CreateFuncBody(
+            ArrayList<FuncParamList>([CreateFuncParamList(ArrayList<FuncParam>())]),
+            CreateArkTSJSObjectType(jsObject),
+            CreateBlock(ArrayList<Node>([
+                CreateReturnExpr(CreateMemberAccess(CreateRefExpr("this"), ARKTS_CLASS_REF_FIELD))
+            ])),
+            None
+        )
+        let accessor = CreateFuncDecl(ARKTS_CLASS_REF_ACCESSOR, accessorBody, None)
+        accessor.EnableAttr(Attribute.PUBLIC)
+        accessor.EnableAttr(Attribute.COMPILER_ADD)
+        InsertArkTSMember(cd, accessor)
     }
-    if (let Some(holder) <- ParseArkTSReferenceHolder(code + "}\n", cd, diag, sources, imports) &&
-        let Some(cls) <- (holder as ClassDecl) && let Some(body) <- cls.body) {
-        for (member in body.decls) {
-            member.EnableAttr(Attribute.COMPILER_ADD)
-            InsertArkTSMember(cd, member)
-        }
-        return true
-    }
-    return false
+    return true
 }
 
 private func BindGenerated(decl: Decl, file: Option<File>, pkg: String, pos: Position): Unit {

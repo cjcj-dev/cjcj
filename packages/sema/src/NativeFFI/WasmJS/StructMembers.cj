@@ -1,8 +1,7 @@
 package cjcj::sema.NativeFFI.WasmJS
 
 import cjcj::ast.*
-import cjcj::basic.{DiagnosticEngine, SourceManager}
-import cjcj::parse.Parser
+import cjcj::basic.Position
 import std.collection.*
 
 func structBox(name: String): String { return "__cj_wasm_value_" + name }
@@ -44,7 +43,7 @@ class JsStructBridges {
     let adapters = HashMap<Decl, FuncDecl>()
     private let types = HashSet<String>()
 
-    func prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager, bridges: HashSet<Int64>): Unit {
+    func prepare(pkg: Package, bridges: HashSet<Int64>): Unit {
         let proxies = HashMap<String,String>()
         for (file in pkg.files) {
             for (d in file.decls where d is ClassLikeDecl && d.TestAttr(Attribute.JS_IMPORT)) {
@@ -63,9 +62,7 @@ class JsStructBridges {
                 let box = structBox(name)
                 let members = ArrayList<JsClassEntry>()
                 entries.add(d, members)
-                let body = "class " + box + " { public var value: " + name + "\npublic init(v: " + name + ") { value = v } }"
-                let holder = Parser(body, diag, sources, pos: d.begin).SetCurFile(file).ParseTopLevel()
-                added.add(all: holder.decls)
+                added.add(buildStructBoxClass(box, name, d.begin))
                 if (needsStructReceiver(d)) { continue }
                 let fields = ArrayList<VarDecl>()
                 for (m in d.GetMemberDecls() where !m.TestAnyAttr(Attribute.PRIVATE, Attribute.PROTECTED,
@@ -134,6 +131,44 @@ class JsStructBridges {
             for (d in added) { attachJsDecl(d, file, pkg.fullPackageName); file.decls.add(d) }
         }
     }
+}
+
+private func buildStructBoxClass(box: String, targetName: String, pos: Position): ClassDecl {
+    let cls = ClassDecl()
+    cls.identifier = SrcIdentifier(box)
+    cls.EnableAttr(Attribute.GLOBAL)
+    cls.EnableAttr(Attribute.COMPILER_ADD)
+    let body = ClassBody()
+    cls.body = body
+
+    let field = VarDecl()
+    field.identifier = SrcIdentifier("value")
+    field.isVar = true
+    field.typeNode = CreateRefType(targetName)
+    field.outerDecl = cls
+    field.EnableAttr(Attribute.PUBLIC)
+    field.EnableAttr(Attribute.IN_CLASSLIKE)
+    field.EnableAttr(Attribute.COMPILER_ADD)
+    body.decls.add(field)
+
+    let ctorBody = CreateFuncBody(
+        ArrayList<FuncParamList>([CreateFuncParamList(ArrayList<FuncParam>([
+            CreateFuncParam("v", CreateRefType(targetName), None, None)
+        ]))]),
+        None,
+        CreateBlock(ArrayList<Node>([CreateAssignExpr(CreateRefExpr("value"), CreateRefExpr("v"))])),
+        None
+    )
+    ctorBody.parentClassLike = cls
+    let ctor = CreateFuncDecl("init", ctorBody, None)
+    ctor.outerDecl = cls
+    ctor.EnableAttr(Attribute.PUBLIC)
+    ctor.EnableAttr(Attribute.CONSTRUCTOR)
+    ctor.EnableAttr(Attribute.IN_CLASSLIKE)
+    body.decls.add(ctor)
+
+    wasmSetPos(cls, pos)
+    return cls
 }
 
 private func cloneStructType(t: Type): Type { return (ASTCloner.Clone(t) as Type).getOrThrow() }

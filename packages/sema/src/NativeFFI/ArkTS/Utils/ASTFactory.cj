@@ -6,58 +6,97 @@ package cjcj::sema.NativeFFI.ArkTS.Utils
 import std.collection.ArrayList
 import cjcj::ast.*
 import cjcj::basic.{DiagnosticEngine, SourceManager}
-import cjcj::parse.Parser
-import cjcj::parse.ScopeKind as ParserScope
 
-public func ArkTSEntryWrapperSource(suffix: String, prefix!: String = ARKTS_GENERATED_PREFIX): String {
-    return "func " + prefix + "entry_" + suffix + "(\n    " + prefix +
-        "ctx: ark_interop.JSContext,\n    _: ark_interop.JSCallInfo\n): ark_interop.JSValue {\n    let " + prefix +
-        "previous = cj_arkts_context_v1.__cj_arkts_enter(" + prefix +
-        "ctx)\n    try {\n        " + prefix + "original()\n        return " + prefix +
-        "ctx.undefined().toJSValue()\n    } finally {\n        cj_arkts_context_v1.__cj_arkts_restore(" + prefix +
-        "previous)\n    }\n}\n\nlet " + prefix + "registration_" + suffix +
-        " = ark_interop.JSModule.registerFunc(\"__entry_name__\", " + prefix + "entry_" + suffix + ")\n"
+private func CreateQualifiedInteropType(pkgName: String, typeName: String): QualifiedType {
+    let qt = QualifiedType()
+    qt.baseType = CreateRefType(pkgName)
+    qt.field = SrcIdentifier(typeName)
+    qt.EnableAttr(Attribute.COMPILER_ADD)
+    return qt
 }
 
 public class ASTFactory {
-    private let diag: DiagnosticEngine
-    private let sources: SourceManager
-
-    public init(diag: DiagnosticEngine, sources: SourceManager) {
-        this.diag = diag
-        this.sources = sources
-    }
+    public init(_: DiagnosticEngine, _: SourceManager) {}
+    public init() {}
 
     public func CreateEntry(entry: FuncDecl, suffix: String, prefix: String): ArrayList<Decl> {
-        let parser = Parser(ArkTSEntryWrapperSource(suffix, prefix: prefix), diag, sources, pos: entry.begin)
-        if (let Some(file) <- entry.curFile) { parser.SetCurFile(file) }
-        let decls = parser.ParseTopLevel().decls
+        let entryFuncName = prefix + "entry_" + suffix
+        let ctxName = prefix + "ctx"
+        let prevName = prefix + "previous"
+        let regName = prefix + "registration_" + suffix
+
+        let params = ArrayList<FuncParam>([
+            CreateFuncParam(ctxName, CreateQualifiedInteropType(ARKTS_INTEROP_PACKAGE, "JSContext"), None, None),
+            CreateFuncParam("_", CreateQualifiedInteropType(ARKTS_INTEROP_PACKAGE, "JSCallInfo"), None, None)
+        ])
+
+        let enterCall = CreateCallExpr(
+            CreateMemberAccess(CreateRefExpr(ARKTS_CONTEXT_ABI_PACKAGE), "__cj_arkts_enter"),
+            ArrayList<FuncArg>([CreateFuncArg(CreateRefExpr(ctxName))])
+        )
+        let prevDecl = CreateVarDecl(prevName, enterCall, None)
+
+        let entryRef = RefExpr()
+        entryRef.ref.identifier = entry.identifier
+        entryRef.ref.target = entry
+        entryRef.EnableAttr(Attribute.COMPILER_ADD)
+        let callOriginal = CreateCallExpr(entryRef, ArrayList<FuncArg>())
+
+        let undefCall = CreateCallExpr(
+            CreateMemberAccess(CreateRefExpr(ctxName), "undefined"),
+            ArrayList<FuncArg>()
+        )
+        let toJsValueCall = CreateCallExpr(
+            CreateMemberAccess(undefCall, "toJSValue"),
+            ArrayList<FuncArg>()
+        )
+        let returnExpr = CreateReturnExpr(toJsValueCall)
+
+        let restoreCall = CreateCallExpr(
+            CreateMemberAccess(CreateRefExpr(ARKTS_CONTEXT_ABI_PACKAGE), "__cj_arkts_restore"),
+            ArrayList<FuncArg>([CreateFuncArg(CreateRefExpr(prevName))])
+        )
+
+        let tryExpr = TryExpr()
+        tryExpr.EnableAttr(Attribute.COMPILER_ADD)
+        tryExpr.tryBlock = CreateBlock(ArrayList<Node>([callOriginal, returnExpr]))
+        tryExpr.finallyBlock = CreateBlock(ArrayList<Node>([restoreCall]))
+
+        let wrapperBody = CreateFuncBody(
+            ArrayList<FuncParamList>([CreateFuncParamList(params)]),
+            CreateQualifiedInteropType(ARKTS_INTEROP_PACKAGE, "JSValue"),
+            CreateBlock(ArrayList<Node>([prevDecl, tryExpr])),
+            None
+        )
+        let wrapperDecl = CreateFuncDecl(entryFuncName, wrapperBody, None)
+        wrapperDecl.EnableAttr(Attribute.GLOBAL)
+        wrapperDecl.EnableAttr(Attribute.COMPILER_ADD)
+
+        let entryNameLit = CreateLitConstExpr(LitConstKind.STRING, entry.identifier.Val())
+        entryNameLit.rawString = entry.identifier.Val()
+        entryNameLit.EnableAttr(Attribute.COMPILER_ADD)
+        let registerCallee = CreateMemberAccess(
+            CreateMemberAccess(CreateRefExpr(ARKTS_INTEROP_PACKAGE), "JSModule"),
+            "registerFunc"
+        )
+        let registerCall = CreateCallExpr(registerCallee, ArrayList<FuncArg>([
+            CreateFuncArg(entryNameLit),
+            CreateFuncArg(CreateRefExpr(entryFuncName))
+        ]))
+        let regDecl = CreateVarDecl(regName, registerCall, None)
+        regDecl.EnableAttr(Attribute.GLOBAL)
+        regDecl.EnableAttr(Attribute.COMPILER_ADD)
+
+        let decls = ArrayList<Decl>([wrapperDecl, regDecl])
         for (decl in decls) {
             Walker(decl, visitPre: { node =>
                 node.curFile = entry.curFile
                 node.begin = entry.begin
                 node.end = entry.end
-                if (let Some(lit) <- (node as LitConstExpr) && lit.stringValue == "__entry_name__") {
-                    lit.stringValue = entry.identifier.Val()
-                }
-                if (let Some(re) <- (node as RefExpr) && re.ref.identifier.Val() == prefix + "original") {
-                    re.ref.identifier = entry.identifier
-                    re.ref.target = entry
-                }
                 VisitAction.WALK_CHILDREN
             }).Walk()
             decl.EnableAttr(Attribute.COMPILER_ADD)
         }
         return decls
-    }
-
-    public func CreateForeignBody(fd: FuncDecl, code: String): Option<Block> {
-        let errors = diag.GetErrorCount()
-        let parser = Parser(code, diag, sources, pos: fd.begin)
-        if (let Some(file) <- fd.curFile) { parser.SetCurFile(file) }
-        let decl = parser.ParseDecl(ParserScope.TOPLEVEL)
-        if (diag.GetErrorCount() == errors && let Some(wrapper) <- (decl as FuncDecl) &&
-            let Some(fb) <- wrapper.funcBody) { return fb.body }
-        return None
     }
 }
