@@ -450,7 +450,34 @@ class ArenaAST2CHIRTest {
         @Expect(InitializerCalls(packageInit).contains(GLOBAL_VALUE_PREFIX + "_CGFatUthread_local$iiHv"), false)
     }
 
-    private func BuildWithImportedConst(f: ArenaASTFixture, initializer: Expr): (ChirArenaPackage, GlobalId) {
+    @TestCase
+    func mainLocalConstKeepsInitializerAfterImportedConst(): Unit {
+        let f = ArenaASTFixture()
+        let (core, alpha) = CreateImportedConst(f, f.Binary(TokenKind.ADD, f.Integer(40), f.Integer(2)))
+        let local = VarDecl()
+        local.identifier = SrcIdentifier("x")
+        local.mangledName = "_CN13arena_payload4mainHvE1xK_E"
+        local.rawMangleName = local.mangledName
+        local.fullPackageName = f.ast.fullPackageName
+        local.curFile = f.file
+        local.isConst = true
+        local.SetTy(f.intTy)
+        local.initializer = f.Binary(TokenKind.ADD, CreateRefExpr(alpha), f.Integer(1))
+        // The lowered main is excluded from global dependency analysis, leaving only the imported file entry.
+        f.Add("main", [local, CreateRefExpr(local)], f.intTy).EnableAttr(AstAttr.MAIN_ENTRY)
+
+        let lower = LowerWithImport(f, core)
+        let arena = lower.BuildArenaPackage(f.ast)
+        let cache = lower.GetGlobalCache()
+        let types = arena.typeArena
+        let importedRow = types.ReadGlobal(cache.Get(alpha).GlobalIdOf().getOrThrow())
+        let localRow = types.ReadGlobal(cache.Get(local).GlobalIdOf().getOrThrow())
+        @Assert(localRow.initializerKind, 2u8)
+        @Expect(arena.HasBody(localRow.initializer))
+        @Expect(arena.initFuncsForConstVar.toArray(), [importedRow.initializer, localRow.initializer])
+    }
+
+    private func CreateImportedConst(f: ArenaASTFixture, initializer: Expr): (AstPackage, VarDecl) {
         let core = AstPackage("std.core")
         let threadLocal = AstFile()
         threadLocal.fileName = "thread_local.cj"
@@ -477,10 +504,18 @@ class ArenaAST2CHIRTest {
         alpha.mangledName = "_CNat5ALPHAE"
         alpha.rawMangleName = alpha.mangledName
         threadLocal.decls.add(alpha)
+        return (core, alpha)
+    }
 
-        AddGlobalInitializer(f, f.Binary(TokenKind.ADD, CreateRefExpr(alpha), f.Integer(1)))
+    private func LowerWithImport(f: ArenaASTFixture, core: AstPackage): ArenaAST2CHIR {
         let imports = ArrayList<AstPackage>([core])
-        let lower = ArenaAST2CHIR(f.sources, importedPkgs: imports, directImportedPkgs: imports, chirWFC: true)
+        return ArenaAST2CHIR(f.sources, importedPkgs: imports, directImportedPkgs: imports, chirWFC: true)
+    }
+
+    private func BuildWithImportedConst(f: ArenaASTFixture, initializer: Expr): (ChirArenaPackage, GlobalId) {
+        let (core, alpha) = CreateImportedConst(f, initializer)
+        AddGlobalInitializer(f, f.Binary(TokenKind.ADD, CreateRefExpr(alpha), f.Integer(1)))
+        let lower = LowerWithImport(f, core)
         let arena = lower.BuildArenaPackage(f.ast)
         let importedGlobal = lower.GetGlobalCache().Get(alpha).GlobalIdOf().getOrThrow()
         return (arena, importedGlobal)
