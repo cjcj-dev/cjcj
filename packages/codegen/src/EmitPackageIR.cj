@@ -523,8 +523,7 @@ private func LookupCHIRGlobalForDeduplication(name: String, pkgCtx: CGPkgContext
 private func IsHiddenInternalODRHelper(name: String, pkgCtx: CGPkgContext): Bool {
     // Cross-package inlining can reference user-defined internal ODR symbols across DSOs.
     if (let Some(chirVal) <- LookupCHIRGlobalForDeduplication(name, pkgCtx)) {
-        return chirVal.TestAttr(Attribute.INTERNAL) && chirVal.TestAttr(Attribute.COMPILER_ADD) &&
-            !chirVal.TestAttr(Attribute.CONST)
+        return chirVal.TestAttr(Attribute.INTERNAL) && chirVal.TestAttr(Attribute.COMPILER_ADD)
     }
     return false
 }
@@ -605,7 +604,7 @@ private func SetSymbolLinkageType(cgMod: CGModule): ArrayList<String> {
             } else if (unsafe { LLVMIsDeclaration(value) } == 0) {
                 // Single-partition (`--apc=1`, `markByMD = false`) definitions carry their
                 // LLVM linkage directly without LinkageType metadata; still attach ELF/COFF
-                // COMDAT and hide synthesized non-const internal ODR helpers.
+                // COMDAT and hide synthesized internal ODR helpers.
                 let currentLinkage = unsafe { LLVMGetLinkage(value) }
                 let isODR = currentLinkage == LLVMLinkageValue(LLVMLinkage.WeakODR) ||
                     currentLinkage == LLVMLinkageValue(LLVMLinkage.LinkOnceAny) ||

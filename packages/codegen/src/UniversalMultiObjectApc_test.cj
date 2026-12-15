@@ -306,6 +306,57 @@ public class UniversalMultiObjectApcTest {
     }
 
     @TestCase
+    public func synthesizedConstODRHelperIsHiddenWithComdat(): Unit {
+        for (splitCount in [1, 2]) {
+            let b = CGFixture("odr_const_helper_pkg")
+            let voidFnTy = b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetVoidTy())
+            let initFn = b.CreateFunction(voidFnTy, "_CGP20odr_const_helper_pkgiiHv", packageName: b.pkg.name)
+            initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+            b.pkg.typeArena.SetPackageInitFuncIds(initFn.id, ARENA_INVALID_ID)
+
+            // Closure conversion copies CONST from the wrapped function onto its override.
+            let name = "_CCN20odr_const_helper_pkg3fooHv$i"
+            let helper = b.CreateFunction(voidFnTy, name, packageName: b.pkg.name)
+            helper.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
+            helper.EnableAttr(Attribute.INTERNAL)
+            helper.EnableAttr(Attribute.COMPILER_ADD)
+            helper.EnableAttr(Attribute.CONST)
+            CGGroup(helper).Block().Exit()
+
+            let opts = GlobalOptions()
+            opts.target.os = OSType.LINUX
+            opts.aggressiveParallelCompile = MaybeUInt64(UInt64(splitCount))
+            opts.disableCodegenConcurrency = true
+            opts.displayLineInfo = false
+            opts.optimizationLevel = OptimizationLevel.O2
+            let pkgCtx = TestCodeGenContext(FrozenPackage(b.pkg), opts, false, DiagnosticEngine())
+            try {
+                let ownerPart = SubCHIRPackage(splitCount)
+                let _ = ownerPart.AddFunction(pkgCtx.arenaDeclarations.FunctionReference(helper.id))
+                let owner = CGModule(ownerPart, pkgCtx)
+                pkgCtx.AddCGModule(owner)
+                for (index in 1..splitCount) {
+                    pkgCtx.AddCGModule(CGModule(SubCHIRPackage(splitCount, index: index), pkgCtx))
+                }
+
+                GenSubCHIRPackages(pkgCtx)
+                let handle = owner.GetLLVMModule().getOrThrow()
+                @Assert(VerifyModule(handle).ok)
+                try (symbol = unsafe { LibC.mallocCString(name) }.asResource()) {
+                    let raw = unsafe { LLVMGetNamedFunction(handle.raw, symbol.value) }
+                    @Assert(!raw.isNull())
+                    @Expect(unsafe { LLVMIsDeclaration(raw) }, 0)
+                    @Expect(unsafe { LLVMGetLinkage(raw) }, LLVMLinkageValue(LLVMLinkage.LinkOnceODR))
+                    @Expect(unsafe { LLVMGetVisibility(raw) }, 1) // LLVMHiddenVisibility
+                }
+                @Expect(handle.PrintToString().contains("$\"${name}\" = comdat any"), true)
+            } finally {
+                pkgCtx.Clear()
+            }
+        }
+    }
+
+    @TestCase
     public func singleModuleInternalConstKeepsDefaultVisibility(): Unit {
         expectInternalConstDefaultVisibility(1)
     }
