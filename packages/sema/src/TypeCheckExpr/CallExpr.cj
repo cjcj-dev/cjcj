@@ -2,8 +2,6 @@ package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.Diagnostic
 import cjcj::sema.*
@@ -191,8 +189,7 @@ extend TypeChecker {
             }
             if (!insideCtor) {
                 if (let Some(diag) <- impl.diag) {
-                    Diagnose(diag, ce, BasicDiagKind.sema_invalid_this_call_outside_ctor,
-                        args: [BasicDiagArgument(re.ref.identifier.Val())]).Emit()
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_this_call_outside_ctor, ce, arguments: [re.ref.identifier.Val()]).Emit()
                 }
                 return false
             }
@@ -248,7 +245,7 @@ extend TypeChecker {
             if ((let Some(baseExprTy) <- baseExpr.GetTy()) &&
                 (baseExprTy as VArrayTy).isSome() && ma.field.Val() == "size") {
                 if (let Some(diag) <- impl.diag) {
-                    Diagnose(diag, ce, BasicDiagKind.sema_no_match_operator_function_call).Emit()
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_no_match_operator_function_call, ce).Emit()
                 }
                 ma.SetTy(TypeManager.GetInvalidTy())
             }
@@ -393,8 +390,7 @@ extend TypeChecker {
             }
             if (!impl.typeManager.IsTyEqual(ty, toTokensDecl.getOrThrow().GetTy().getOrThrow())) {
                 if (let Some(diag) <- impl.diag) {
-                    Diagnose(diag, ce, BasicDiagKind.sema_invalid_tokens_implementation,
-                        args: [BasicDiagArgument(baseExpr.GetTy().getOrThrow().String())]).Emit()
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_tokens_implementation, ce, arguments: [baseExpr.GetTy().getOrThrow().String()]).Emit()
                 }
             }
         }
@@ -433,7 +429,7 @@ extend TypeChecker {
         if (!ChkCallExpr(ctx, target, desugarCallExpr)) {
             RecoverToCallExpr(ce)
             if (let Some(diag) <- impl.diag) {
-                Diagnose(diag, ce, BasicDiagKind.sema_no_match_operator_function_call).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_no_match_operator_function_call, ce).Emit()
             }
             ce.SetTy(TypeManager.GetInvalidTy())
             return false

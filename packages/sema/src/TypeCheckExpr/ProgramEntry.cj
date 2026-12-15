@@ -2,7 +2,6 @@ package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::option.OutputMode as OptionOutputMode
@@ -198,7 +197,7 @@ extend TypeChecker {
             }
             if (!impl.mainFunctionMap.isEmpty() &&
                 (!impl.mainFunctionMap.contains(file) || !ContainsMainFunction(file, fd))) {
-                Diagnose(diagValue, fd, BasicDiagKind.sema_redefinition_entry).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_redefinition_entry, fd).Emit()
             }
         }
         if (let Some(body) <- fd.funcBody) {
@@ -206,7 +205,7 @@ extend TypeChecker {
                 if (let Some(retTy) <- retType.GetTy()) {
                     if (Ty.IsTyCorrect(retTy) && !(retTy.IsInteger() || retTy.IsUnit())) {
                         if (let Some(diagValue2) <- impl.diag) {
-                            Diagnose(diagValue2, fd, BasicDiagKind.sema_unexpected_return_type_for_entry).Emit()
+                            DiagnoseRefactor(diagValue2, BasicDiagKindRefactor.sema_unexpected_return_type_for_entry, fd).Emit()
                         }
                     }
                 }
@@ -235,7 +234,7 @@ extend TypeChecker {
         }
         if (invalidParamTy) {
             if (let Some(diagValue3) <- impl.diag) {
-                Diagnose(diagValue3, fd, BasicDiagKind.sema_unexpected_param_for_entry).Emit()
+                DiagnoseRefactor(diagValue3, BasicDiagKindRefactor.sema_unexpected_param_for_entry, fd).Emit()
             }
         }
         AddMainFunction(file, fd)
@@ -256,7 +255,7 @@ extend TypeChecker {
         }
         if (let Some(diagValue) <- impl.diag) {
             let file = instance.sourcePackages[0].files[0]
-            let builder = diagValue.Diagnose(file.begin, BasicDiagKind.sema_missing_entry)
+            let builder = diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_missing_entry, file.begin)
             builder.Emit()
         }
     }

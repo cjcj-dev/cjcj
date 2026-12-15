@@ -441,8 +441,7 @@ public func WaitMacroCallEvalResultFromServer(call: MacroCall): Unit {
     }
     call.isDataReady = true
     for (parentName in call.assertParents) {
-        call.ci.getOrThrow().GetDiag().Diagnose(call.GetBeginPos(), DiagKind.macro_assert_parent_context_failed,
-            args: [DiagArgument(call.GetFullName()), DiagArgument(parentName)]).Emit()
+        call.ci.getOrThrow().GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_assert_parent_context_failed, call.GetBeginPos(), arguments: [call.GetFullName(), parentName]).Emit()
     }
 }
 

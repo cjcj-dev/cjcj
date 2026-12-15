@@ -1,7 +1,7 @@
 package cjcj::sema.TypeCheckExpr
 
 import cjcj::ast.*
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 
 private func invalidTypeConvExpr(tce: TypeConvExpr): Ty {
@@ -33,7 +33,7 @@ extend TypeChecker {
         }
         if (!CanSkipDiag(expr)) {
             if (let Some(diag) <- impl.diag) {
-                Diagnose(diag, expr, BasicDiagKind.sema_numeric_convert_must_be_numeric).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_numeric_convert_must_be_numeric, expr).Emit()
             }
         }
         return invalidTypeConvExpr(tce)

@@ -24,23 +24,6 @@ private class LSPDiagnosticHandlerTest <: DiagnosticHandler {
 @Test
 class EngineTest {
     @TestCase
-    func diagnosticArgumentNarrowing(): Unit {
-        let args = [DiagArgument(), DiagArgument(2147483648i64), DiagArgument(-4294967297i64),
-            DiagArgument(UInt64.Max), DiagArgument(4294967297u64)]
-        let expected: Array<Int32> = [0, Int32.Min, -1, -1, 1]
-        for (i in 0..args.size) {
-            match (args[i].payload) {
-                case DiagArgumentValue.Integer(value) => @Expect(value, expected[i])
-                case _ => @Assert(false)
-            }
-        }
-        match (DiagArgument(b'x').payload) {
-            case DiagArgumentValue.Character(value) => @Expect(value, "x")
-            case _ => @Assert(false)
-        }
-    }
-
-    @TestCase
     func diagnosticArgumentFormatting(): Unit {
         let engine = DiagnosticEngine()
         let sm = SourceManager()
@@ -48,16 +31,20 @@ class EngineTest {
         engine.SetSourceManager(sm)
         let first = Position(fileID, 2, 3)
         let second = Position(fileID, 4, 5)
-        let diagnostic = Diagnostic(first, second, DiagKind.sema_capture_has_shadow_variable,
-            args: [DiagArgument("x"), DiagArgument(first), DiagArgument(second)])
-        engine.ConvertArgsToDiagMessage(diagnostic)
         let path = sm.GetSource(fileID).path
-        @Expect(diagnostic.diagMessage,
+        let builder = engine.DiagnoseRefactor(
+            DiagKindRefactor.sema_capture_has_shadow_variable,
+            first,
+            second,
+            arguments: ["x", "${path}:${first.line}:${first.column}", "${path}:${second.line}:${second.column}"]
+        )
+        @Expect(builder.diagnostic.errorMessage,
             "the variable 'x' actually captures this decl ${path}:2:3, can not captures the decl ${path}:4:5")
+        @Expect(builder.diagnostic.diagCategory, DiagCategory.SEMA)
 
-        let empty = Diagnostic(first, second, DiagKind.chir_used_before_initialization, args: [DiagArgument("")])
-        engine.ConvertArgsToDiagMessage(empty)
-        @Expect(empty.kind, DEFAULT_KIND)
+        let noPos = engine.DiagnoseRefactor(DiagKindRefactor.chir_used_before_initialization, arguments: ["v"])
+        @Expect(noPos.diagnostic.errorMessage, "variable 'v' is used before initialization")
+        @Expect(noPos.diagnostic.mainHint.range.IsDefault(), true)
     }
 
     private func warning(group: WarnGroup): Diagnostic {
@@ -295,12 +282,17 @@ note: this is a note test
         @Expect(DiagnosticEmitter(builder.diagnostic, true, true, sm).Render(), expectedOut)
     }
 
-    // C++ anchor: cangjie_compiler/unittests/Basic/EngineTest.cpp:316 TEST(EngineTest, OldDiagKindDefGuard)
     @TestCase
-    func oldDiagKindDefGuard(): Unit {
-        @Expect(DiagKindIndex(DiagKind.chir_diag_end), 15)
-        @Expect(DiagKindIndex(DiagKind.macro_expand_diag_end), 57)
-        @Expect(DiagKindIndex(DiagKind.sema_diag_end), 287)
+    func diagKindRefactorTablesAndCategories(): Unit {
+        @Expect(rDiagSeveritys.size, RE_DIAG_KIND_STR_SIZE)
+        @Expect(rWarnGroups.size, RE_DIAG_KIND_STR_SIZE)
+        @Expect(RE_DIAG_KIND_STR[DiagKindRefactorIndex(DiagKindRefactor.macro_undeclared_identifier)],
+            "macro_undeclared_identifier")
+        @Expect(errorData[DiagKindRefactorIndex(DiagKindRefactor.sema_array_size_type_error)].message,
+            "array size must be of type Int64")
+        @Expect(GetDiagnoseCategory(DiagKindRefactor.macro_undeclared_identifier), DiagCategory.MACRO_EXPAND)
+        @Expect(GetDiagnoseCategory(DiagKindRefactor.sema_array_size_type_error), DiagCategory.SEMA)
+        @Expect(GetDiagnoseCategory(DiagKindRefactor.chir_file_might_circular_dependency), DiagCategory.OTHER)
     }
 
     // See compiler_unittest/src/PortDeferred.cj for apiTest, apiTest2, apiTest4, and the Windows ShowColorTest branch.

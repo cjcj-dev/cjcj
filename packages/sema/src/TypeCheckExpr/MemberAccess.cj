@@ -3,7 +3,6 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import std.sort.*
 import cjcj::ast.*
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 
@@ -95,8 +94,7 @@ extend TypeChecker {
         let baseExpr = ma.baseExpr.getOrThrow()
         let typeArgs = GetSyntaxTypeArguments(baseExpr)
         if ((typeArgs.map({ args => args.size }) ?? 0) == 0) {
-            let builder = Diagnose(impl.diag.getOrThrow(), ma,
-                BasicDiagKind.sema_generic_type_without_type_argument)
+            let builder = DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_generic_type_without_type_argument, ma)
             builder.Emit()
             ma.SetTy(TypeManager.GetInvalidTy())
             return
@@ -466,8 +464,7 @@ extend TypeChecker {
             }
         }
         if (tempTargets.isEmpty()) {
-            let builder = Diagnose(impl.diag.getOrThrow(), ma, ma.field.Begin(),
-                BasicDiagKind.sema_generic_no_member_match_in_upper_bounds)
+            let builder = DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_generic_no_member_match_in_upper_bounds, ma, ma.field.Begin())
             builder.Emit()
             return None
         }

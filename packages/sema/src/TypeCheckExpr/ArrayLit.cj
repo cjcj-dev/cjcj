@@ -1,7 +1,6 @@
 package cjcj::sema.TypeCheckExpr
 
 import cjcj::ast.*
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 
@@ -30,7 +29,7 @@ extend TypeChecker {
             if (targetTy.IsInvalid()) {
                 if (arrayLit.children.isEmpty()) {
                     if (let Some(diag) <- impl.diag) {
-                        Diagnose(diag, arrayLit, BasicDiagKind.sema_empty_arrayLit_type_undefined).Emit()
+                        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_empty_arrayLit_type_undefined, arrayLit).Emit()
                     }
                     return false
                 }

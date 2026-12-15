@@ -2,8 +2,6 @@ package cjcj::sema.CJMP
 
 import cjcj::ast.*
 import cjcj::sema.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.Position as BasicPosition
 import cjcj::basic.Range as BasicRange
@@ -90,11 +88,7 @@ extend MPTypeCheckerImpl {
         let commonGenericsCount = commonFunc.GetGenericsCount()
         let specificGenericsCount = specificFunc.GetGenericsCount()
         if (commonGenericsCount != specificGenericsCount) {
-            let builder = Diagnose(
-                diag,
-                specificFunc,
-                BasicDiagKind.sema_generic_member_type_argument_different,
-                args: [BasicDiagArgument(specificFunc.identifier.Val())])
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_generic_member_type_argument_different, specificFunc, arguments: [specificFunc.identifier.Val()])
             builder.Emit()
             return false
         }

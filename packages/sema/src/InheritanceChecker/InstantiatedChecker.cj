@@ -2,7 +2,7 @@ package cjcj::sema.InheritanceChecker
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.{DiagArgument, DiagKind, DiagKindRefactor}
+import cjcj::basic.{DiagKindRefactor}
 import cjcj::sema.*
 
 public class InstantiationTriggerInfo {
@@ -323,13 +323,13 @@ private func WillCauseInfiniteInstantiation(
     typeMapping: TypeSubst
 ): Bool {
     if (HaveCyclicSubstitution(checker.typeManager, typeMapping)) {
-        Diagnose(checker.diag, triggerNode, DiagKind.sema_generic_infinite_instantiation).Emit()
+        DiagnoseRefactor(checker.diag, DiagKindRefactor.sema_generic_infinite_instantiation, triggerNode).Emit()
         checker.MarkInfiniteInstantiationOccurred()
         return true
     }
     if (let Some(currentMapping) <- checker.CurrentInstantiationTypeMap()) {
         if (HaveCyclicSubstitution(checker.typeManager, currentMapping)) {
-            Diagnose(checker.diag, triggerNode, DiagKind.sema_generic_infinite_instantiation).Emit()
+            DiagnoseRefactor(checker.diag, DiagKindRefactor.sema_generic_infinite_instantiation, triggerNode).Emit()
             checker.MarkInfiniteInstantiationOccurred()
             return true
         }
@@ -346,7 +346,7 @@ private func WillCauseInfiniteInstantiation(
     for (idx in 0..instTys.size) {
         if (let Some(genericTy) <- generic.typeParameters[idx].GetTy()) {
             if (HasSelfRecursiveInstantiation(checker, genericTy, instTys[idx], currentMapping, triggeredInside)) {
-                Diagnose(checker.diag, triggerNode, DiagKind.sema_generic_infinite_instantiation).Emit()
+                DiagnoseRefactor(checker.diag, DiagKindRefactor.sema_generic_infinite_instantiation, triggerNode).Emit()
                 checker.MarkInfiniteInstantiationOccurred()
                 return true
             }
@@ -535,13 +535,7 @@ func CheckCStructArguments(
         return
     }
     if (Ty.IsCStructType(ty)) {
-        Diagnose(
-            checker.diag,
-            node,
-            leftAnglePos,
-            DiagKind.sema_cffi_cannot_have_type_param,
-            args: [DiagArgument("struct with @C")]
-        ).Emit()
+        DiagnoseRefactor(checker.diag, DiagKindRefactor.sema_cffi_cannot_have_type_param, node, leftAnglePos, arguments: ["struct with @C"]).Emit()
     }
     let _ = node
     for (typeArg in typeArgs) {
@@ -556,7 +550,7 @@ func CheckCStructArgument(checker: StructInheritanceChecker, ty: Ty, typeArg: Ty
     if (let Some(typeArgTy) <- typeArg.GetTy()) {
         if (ty.IsPointer()) {
             if (!typeArgTy.IsGeneric() && !Ty.IsMetCType(typeArgTy)) {
-                Diagnose(checker.diag, typeArg, DiagKind.sema_illegal_cpointer_generic_type).Emit()
+                DiagnoseRefactor(checker.diag, DiagKindRefactor.sema_illegal_cpointer_generic_type, typeArg).Emit()
             }
             return
         }
@@ -575,7 +569,7 @@ func CheckCStruct(checker: StructInheritanceChecker, ty: Ty, typeArg: Type): Uni
         if (ty.HasTypeArgs()) {
             let element = ty.TypeArgAt(0)
             if (!element.IsGeneric() && !Ty.IsMetCType(element)) {
-                Diagnose(checker.diag, typeArg, DiagKind.sema_illegal_cpointer_generic_type).Emit()
+                DiagnoseRefactor(checker.diag, DiagKindRefactor.sema_illegal_cpointer_generic_type, typeArg).Emit()
             }
         }
         return

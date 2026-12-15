@@ -2,8 +2,6 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
@@ -449,9 +447,7 @@ public func CheckFuncAccessControl(diag: BasicDiagnosticEngine, typeManager: Typ
         return accessibleDecl
     }
     if (!targets.isEmpty() && targets[0].astKind == ASTKind.FUNC_DECL) {
-        let builder = Diagnose(diag, accessSite,
-            BasicDiagKind.sema_invalid_access_function,
-            args: [BasicDiagArgument(targets[0].identifier.Val())])
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_access_function, accessSite, arguments: [targets[0].identifier.Val()])
         builder.Emit()
     }
     return None
@@ -463,9 +459,7 @@ public func CheckNonFuncAccessControl(diag: BasicDiagnosticEngine, typeManager: 
     if (IsLegalAccess(typeManager, sym, target, accessSite, importManager: importManager)) {
         return true
     }
-    let builder = Diagnose(diag, accessSite,
-        BasicDiagKind.sema_invalid_access_control,
-        args: [BasicDiagArgument(target.identifier.Val())])
+    let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_access_control, accessSite, arguments: [target.identifier.Val()])
     builder.Emit()
     return false
 }
@@ -692,9 +686,7 @@ public func CheckMutationInStructNonMut(diag: BasicDiagnosticEngine, structDecl:
         if (let Some(refExpr) <- (currentExpr as RefExpr)) {
             if (let Some(target) <- refExpr.GetTarget()) {
                 if (ContainsDeclKey(forbiddenVars, target)) {
-                    let builder = Diagnose(diag, expr,
-                        BasicDiagKind.sema_cannot_modify_var,
-                        args: [BasicDiagArgument(target.identifier.Val())])
+                    let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cannot_modify_var, expr, arguments: [target.identifier.Val()])
                     builder.Emit()
                     return
                 }
@@ -712,9 +704,7 @@ public func CheckMutationInStructNonMut(diag: BasicDiagnosticEngine, structDecl:
                     if (refExpr.isThis) {
                         if (let Some(target) <- memberAccess.GetTarget()) {
                             if (ContainsDeclKey(forbiddenVars, target)) {
-                                let builder = Diagnose(diag, expr,
-                                    BasicDiagKind.sema_cannot_modify_var,
-                                    args: [BasicDiagArgument(target.identifier.Val())])
+                                let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cannot_modify_var, expr, arguments: [target.identifier.Val()])
                                 builder.Emit()
                                 return
                             }

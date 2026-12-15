@@ -3,8 +3,6 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.Interop.ApplyArkTSHasThisType
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::option.IsUnsafeBackend as OptionIsUnsafeBackend
 import cjcj::sema.*
@@ -192,10 +190,7 @@ extend TypeChecker {
         if (!CheckThisTypeOfFuncBody(fb)) {
             if (let Some(diagValue) <- impl.diag) {
                 let retType2 = fb.retType.getOrThrow()
-                diagValue.Diagnose(
-                    retType2.begin,
-                    retType2.end,
-                    BasicDiagKind.sema_invalid_position_of_this_type).Emit()
+                diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_invalid_position_of_this_type, retType2.begin, retType2.end).Emit()
             }
         }
         let paramTys = ArrayList<Ty>()
@@ -221,8 +216,7 @@ extend TypeChecker {
         if ((let Some(redef) <- redefModifier) && (let None <- staticModifier) &&
             (let None <- fd.propDecl)) {
             if (let Some(diagValue) <- impl.diag) {
-                Diagnose(diagValue, redef, BasicDiagKind.sema_redef_modify_static_func,
-                    args: [BasicDiagArgument("function")]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_redef_modify_static_func, redef, arguments: ["function"]).Emit()
             }
         }
 
@@ -635,8 +629,7 @@ extend TypeChecker {
         retTy = joinedRet
         if (let Some(errMsg) <- optErrs) {
             if (let Some(diagValue) <- impl.diag) {
-                let builder = Diagnose(diagValue, lastNode,
-                    BasicDiagKind.sema_incompatible_func_body_and_return_type)
+                let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_incompatible_func_body_and_return_type, lastNode)
                 builder.AddNote(errMsg)
                 builder.Emit()
             }

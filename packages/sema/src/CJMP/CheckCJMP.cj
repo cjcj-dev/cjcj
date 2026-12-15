@@ -6,7 +6,6 @@ import cjcj::sema.*
 import cjcj::sema.InheritanceChecker.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
-import cjcj::basic.{DiagKind as BasicDiagKind, DiagArgument as BasicDiagArgument}
 import cjcj::utils.CJC_ASSERT
 import cjcj::utils.CJC_ASSERT_WITH_MSG
 
@@ -233,8 +232,7 @@ private func MatchNominativeDecl(checker: MPTypeCheckerImpl, commonDecl: Decl, s
     let commonCount = commonDecl.GetGenericsCount()
     let specificCount = specificDecl.GetGenericsCount()
     if (commonCount != specificCount) {
-        let diagnostic = Diagnose(checker.diag, specificDecl, BasicDiagKind.sema_generic_member_type_argument_different,
-            args: [BasicDiagArgument(specificDecl.identifier.Val())])
+        let diagnostic = DiagnoseRefactor(checker.diag, BasicDiagKindRefactor.sema_generic_member_type_argument_different, specificDecl, arguments: [specificDecl.identifier.Val()])
         AddNote(diagnostic, specificDecl, MakeRangeForDeclIdentifier(specificDecl),
             "'specific' ${DeclKindToString(specificDecl)} declares ${specificCount} type parameters")
         AddNote(diagnostic, commonDecl, MakeRangeForDeclIdentifier(commonDecl),

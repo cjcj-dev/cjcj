@@ -4,8 +4,6 @@ import std.collection.*
 import std.sort.*
 import cjcj::ast.*
 import cjcj::sema.Interop.IsArkTSDecl
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Position as BasicPosition
@@ -700,9 +698,7 @@ private func CheckAssumption(typeManager: TypeManager, ctx: ASTContext, diag: Ba
         CheckGenericConstraints(ctx, typeManager, diag, generic)
         if (!CheckUpperBoundsLegality(typeManager, generic)) {
             let declTy = decl.GetTy().getOrThrow()
-            let builder = Diagnose(diag, decl,
-                BasicDiagKind.sema_generic_type_argument_not_match_constraint,
-                args: [BasicDiagArgument(declTy.String())])
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_generic_type_argument_not_match_constraint, decl, arguments: [declTy.String()])
             builder.Emit()
         }
         ExposeGenericUpperBounds(ctx, generic)
@@ -783,7 +779,7 @@ private func AddObjectSuperClass(ctx: ASTContext, pkg: Package, classDecl: Class
         classDecl.inheritedTypes.add(objectType, at: 0)
     } else {
         let diag = BasicDiagnosticEngine()
-        let builder = diag.Diagnose(classDecl.begin, classDecl.end, BasicDiagKind.sema_no_core_object)
+        let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_no_core_object, classDecl.begin, classDecl.end)
         builder.Emit()
     }
 }
@@ -964,8 +960,7 @@ private func PreCheckMacroRedefinition(diag: BasicDiagnosticEngine, funcs: Array
     let cnt1 = macroVec[1].funcBody.getOrThrow().paramLists[0].params.size
     if ((macroVec.size == 2 && cnt0 == cnt1) || macroVec.size > 2) {
         for (macroDecl2 in macroVec) {
-            Diagnose(diag, macroDecl2, BasicDiagKind.sema_expand_macro_redefinition,
-                args: [BasicDiagArgument(macroDecl2.identifier.Val())]).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_expand_macro_redefinition, macroDecl2, arguments: [macroDecl2.identifier.Val()]).Emit()
         }
     }
 }
@@ -997,9 +992,7 @@ private func preCheckFuncRedefinitionForEnum(diag: BasicDiagnosticEngine, funcs:
         let paramTys = GetParamTys(funcDecl)
         let arity = UInt64(paramTys.size)
         if (paramNum.contains(arity)) {
-            let builder = diag.Diagnose(funcDecl.begin, funcDecl.end,
-                BasicDiagKind.sema_duplicated_item_in_enum,
-                args: [BasicDiagArgument(funcDecl.identifier.Val()), BasicDiagArgument(enumDecl.identifier.Val())])
+            let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_duplicated_item_in_enum, funcDecl.begin, funcDecl.end, arguments: [funcDecl.identifier.Val(), enumDecl.identifier.Val()])
             builder.Emit()
         } else {
             paramNum.add(arity)
@@ -1155,14 +1148,13 @@ extend TypeCheckerImpl {
                 continue
             }
             let kind = if (inheritableDecl.astKind == ASTKind.INTERFACE_DECL) {
-                BasicDiagKind.sema_interface_is_not_inheritable
+                BasicDiagKindRefactor.sema_interface_is_not_inheritable
             } else {
-                BasicDiagKind.sema_interface_is_not_implementable
+                BasicDiagKindRefactor.sema_interface_is_not_implementable
             }
             for (inheritedType in inheritableDecl.inheritedTypes) {
                 if (inheritedType.GetTy().getOrThrow().IsCType()) {
-                    Diagnose(diag.getOrThrow(), inheritedType, kind,
-                        args: [BasicDiagArgument(CTYPE_NAME)]).Emit()
+                    DiagnoseRefactor(diag.getOrThrow(), kind, inheritedType, arguments: [CTYPE_NAME]).Emit()
                 }
             }
         }

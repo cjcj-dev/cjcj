@@ -1051,11 +1051,7 @@ public class DiagnosticEmitter {
                 return
             }
             let subDiag = diagnostic.subDiags[0]
-            if (diagnostic.isRefactor) {
-                swapRefactorMacroNote(subDiag, mainHint)
-            } else {
-                swapLegacyMacroNote(subDiag)
-            }
+            swapRefactorMacroNote(subDiag, mainHint)
             macroNoteSwapped = true
         }
     }
@@ -1069,21 +1065,6 @@ public class DiagnosticEmitter {
         diagnostic.subDiags[0] = newSubDiag
         diagnostic.errorMessage = subDiag.subDiagMessage
         diagnostic.mainHint = IntegratedString(subDiag.mainHint.range, "", mainHint.color)
-        diagnostic.otherHints.clear()
-        for (hint in subDiag.otherHints) {
-            diagnostic.otherHints.add(hint)
-        }
-    }
-
-    private func swapLegacyMacroNote(subDiag: SubDiagnostic): Unit {
-        let newSubDiag = SubDiagnostic(diagnostic.diagMessage)
-        newSubDiag.AddMainHint(MakeRange(diagnostic.start, diagnostic.end), "")
-        diagnostic.subDiags.add(newSubDiag, at: 0)
-        diagnostic.diagMessage = subDiag.subDiagMessage
-        diagnostic.errorMessage = subDiag.subDiagMessage
-        diagnostic.start = subDiag.mainHint.range.begin
-        diagnostic.end = subDiag.mainHint.range.end
-        diagnostic.mainHint = IntegratedString(subDiag.mainHint.range, "", diagnostic.mainHint.color)
         diagnostic.otherHints.clear()
         for (hint in subDiag.otherHints) {
             diagnostic.otherHints.add(hint)

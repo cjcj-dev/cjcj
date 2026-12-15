@@ -2,8 +2,6 @@ package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.*
@@ -100,14 +98,12 @@ private func ChkTupleAccess(typeManager: TypeManager, _: ASTContext, target: Opt
     }
     let indexExpr = se.indexExprs[0]
     if ((indexExpr as LitConstExpr).isNone()) {
-        let builder = Diagnose(diag, indexExpr, BasicDiagKind.sema_builtin_invalid_index,
-            args: [BasicDiagArgument("tuple")])
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_builtin_invalid_index, indexExpr, arguments: ["tuple"])
         builder.Emit()
         return false
     }
     if (!checker(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64), indexExpr)) {
-        let builder = Diagnose(diag, indexExpr, BasicDiagKind.sema_builtin_invalid_index,
-            args: [BasicDiagArgument("tuple")])
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_builtin_invalid_index, indexExpr, arguments: ["tuple"])
         builder.Emit()
         return false
     }
@@ -115,8 +111,7 @@ private func ChkTupleAccess(typeManager: TypeManager, _: ASTContext, target: Opt
     let index = literalIndex.constNumValue.asInt.Uint64()
     if (index >= UInt64(tupleTy.typeArgs.size)) {
         if (se.ShouldDiagnose(allowCompilerAdd: true)) {
-            let builder = Diagnose(diag, indexExpr, BasicDiagKind.sema_builtin_index_in_bound,
-                args: [BasicDiagArgument("tuple")])
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_builtin_index_in_bound, indexExpr, arguments: ["tuple"])
             builder.Emit()
         }
         return false

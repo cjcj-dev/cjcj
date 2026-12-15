@@ -5,8 +5,7 @@ import cjcj::chir.ser.ChirArenaDeserializer
 import cjcj::ast.IsExternalForeign
 
 import cjcj::basic.{Linkage as BasicLinkage, LinkageToInt as BasicLinkageIndex}
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
 import cjcj::ast.{IsInstanceConstructor, MonoItem, NameReferenceExpr, TypeSubst}
@@ -597,8 +596,8 @@ private class ArenaFileCirDepsChecker <: ArenaTarjanSort<AstFile> {
                 diagStr += " and " + fileName
             }
         }
-        diag.Diagnose(BasicDiagKind.chir_file_might_circular_dependency,
-            args: [BasicDiagArgument(diagStr)]).Emit()
+        diag.DiagnoseRefactor(BasicDiagKindRefactor.chir_file_might_circular_dependency,
+            arguments: [diagStr]).Emit()
     }
 
     public override func GetEleStr(node: AstFile): String {
@@ -2880,8 +2879,8 @@ public class ArenaAST2CHIR {
             for (dep in var2varDepsInFile.GetDep(varDecl)) {
                 if (!alreadyInited.Contains(dep)) {
                     if (let Some(diagValue) <- diag) {
-                        diagValue.Diagnose(BasicDiagKind.chir_used_before_initialization,
-                            args: [BasicDiagArgument(dep.identifier.Val())]).Emit()
+                        diagValue.DiagnoseRefactor(BasicDiagKindRefactor.chir_used_before_initialization,
+                            arguments: [dep.identifier.Val()]).Emit()
                     } else {
                         failure = true
                         failureReason = "variable '${dep.identifier.Val()}' is used before initialization"

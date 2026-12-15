@@ -1,7 +1,7 @@
 package cjcj::macro_pkg
 
 import std.collection.*
-import cjcj::ast.{Diagnose, VisitAction, Walker}
+import cjcj::ast.{DiagnoseRefactor, VisitAction, Walker}
 
 public let TEST_REGISTER_ATTR: String = "TEST_REGISTER"
 public let TEST_ENTRY_NAME: String = "$test.entry"
@@ -389,16 +389,13 @@ public class TestEntryConstructor {
         }
         if (let Some(classDecl) <- getClassFromMacro(med)) {
             if (findMacro(med, "Test") && findModifier(classDecl, "foreign")) {
-                Diagnose(diag, getMacroDecl(med, "Test"), DiagKind.macro_using_error,
-                    args: [DiagArgument("@Test modified foreign class")]).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_using_error, getMacroDecl(med, "Test"), arguments: ["@Test modified foreign class"]).Emit()
             }
             if (findMacro(med, "TestCase") && findModifier(classDecl, "foreign")) {
-                Diagnose(diag, getMacroDecl(med, "TestCase"), DiagKind.macro_using_error,
-                    args: [DiagArgument("@TestCase modified foreign class")]).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_using_error, getMacroDecl(med, "TestCase"), arguments: ["@TestCase modified foreign class"]).Emit()
             }
             if (findMacro(med, "Test") && !IsRightClassConstructor(classDecl)) {
-                Diagnose(diag, getMacroDecl(med, "Test"), DiagKind.macro_using_error,
-                    args: [DiagArgument("Class modified by @Test must contain a parameterless construction.")]).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_using_error, getMacroDecl(med, "Test"), arguments: ["Class modified by @Test must contain a parameterless construction."]).Emit()
             }
         }
     }
@@ -409,20 +406,16 @@ public class TestEntryConstructor {
         }
         if (let Some(fd) <- getFuncFromMacro(med)) {
             if (macroName == "Test" && !containsFunc(funcs, fd)) {
-                Diagnose(diag, getMacroDecl(med, macroName), DiagKind.macro_using_error,
-                    args: [DiagArgument("@" + macroName + " modified function is not top level")]).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_using_error, getMacroDecl(med, macroName), arguments: ["@" + macroName + " modified function is not top level"]).Emit()
             }
             if (macroName == "TestCase" && containsFunc(funcs, fd)) {
-                Diagnose(diag, getMacroDecl(med, macroName), DiagKind.macro_using_error,
-                    args: [DiagArgument("@" + macroName + " modified top level function")]).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_using_error, getMacroDecl(med, macroName), arguments: ["@" + macroName + " modified top level function"]).Emit()
             }
             if (!isUnitFunction(fd)) {
-                Diagnose(diag, getMacroDecl(med, macroName), DiagKind.macro_using_error,
-                    args: [DiagArgument("@" + macroName + " modified function type is not ()->Unit")]).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_using_error, getMacroDecl(med, macroName), arguments: ["@" + macroName + " modified function type is not ()->Unit"]).Emit()
             }
             if (findModifier(fd, "foreign")) {
-                Diagnose(diag, getMacroDecl(med, macroName), DiagKind.macro_using_error,
-                    args: [DiagArgument("@" + macroName + " modified foreign function")]).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_using_error, getMacroDecl(med, macroName), arguments: ["@" + macroName + " modified foreign function"]).Emit()
             }
         }
     }

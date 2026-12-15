@@ -4,8 +4,6 @@ import std.collection.*
 import std.sort.*
 import cjcj::ast.*
 import cjcj::sema.Interop.arktsSupportRefs
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.*
@@ -106,9 +104,8 @@ func DiagForGenericParamMemberNotFound(diag: BasicDiagnosticEngine, ma: MemberAc
         if (let Some(genericTy) <- (genericParamDecl.GetTy().getOrThrow() as GenericsTy)) {
             if (genericTy.isUpperBoundLegal) {
                 let baseExpr = ma.baseExpr.getOrThrow()
-                let builder = Diagnose(diag, baseExpr, BasicDiagKind.sema_invalid_field_expose_access,
-                    args: [BasicDiagArgument(ma.field.Val()), BasicDiagArgument("exposed generic parameter"),
-                        BasicDiagArgument(genericParamDecl.identifier.Val())])
+                let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_field_expose_access, baseExpr, arguments: [ma.field.Val(), "exposed generic parameter",
+                        genericParamDecl.identifier.Val()])
                 builder.Emit()
             }
         }
@@ -367,7 +364,7 @@ func CheckInferrableEnumReference(diag: Option<BasicDiagnosticEngine>, typeManag
     let refineResult = EnumSugarTargetsFinder.RefineTargetTy(typeManager, target, expr.GetTarget())
     if (let None <- refineResult) {
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, expr, BasicDiagKind.sema_generic_type_without_type_argument).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_generic_type_without_type_argument, expr).Emit()
         }
         return false
     }
@@ -483,21 +480,19 @@ extend TypeChecker {
         }
         if (matched > 1u32) {
             if (let Some(diag) <- impl.diag) {
-                Diagnose(diag, nre, BasicDiagKind.sema_ambiguous_func_ref,
-                    args: [BasicDiagArgument(funcTargets[0].identifier.Val())]).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_ambiguous_func_ref, nre, arguments: [funcTargets[0].identifier.Val()]).Emit()
             }
         } else if (matched == 0u32) {
             if (Ty.IsTyCorrect(nre.GetTy()) && nre.GetTy().getOrThrow().HasQuestTy()) {
                 DiagUnableToInferReturnType(impl.diag.getOrThrow(), funcTargets[0], nre)
             } else if (pair.genericIgnored) {
                 if (let Some(diag2) <- impl.diag) {
-                    Diagnose(diag2, nre, BasicDiagKind.sema_generic_type_without_type_argument).Emit()
+                    DiagnoseRefactor(diag2, BasicDiagKindRefactor.sema_generic_type_without_type_argument, nre).Emit()
                 }
             } else if (let Some(candidateTy) <- validCandidateTy) {
                 DiagMismatchedTypesWithFoundTy(impl.diag.getOrThrow(), nre, target, candidateTy)
             } else if (let Some(diag3) <- impl.diag) {
-                Diagnose(diag3, nre, BasicDiagKind.sema_no_match_function_declaration_for_ref,
-                    args: [BasicDiagArgument(funcTargets[0].identifier.Val())]).Emit()
+                DiagnoseRefactor(diag3, BasicDiagKindRefactor.sema_no_match_function_declaration_for_ref, nre, arguments: [funcTargets[0].identifier.Val()]).Emit()
             }
             if (funcTargets.size > 1) {
                 ReplaceTarget(nre, None)
@@ -654,8 +649,7 @@ extend TypeChecker {
             let cannotInfer = tys.values.size != 1 && target.isSome() &&
                 target.getOrThrow().astKind == ASTKind.FUNC_DECL && !ctx.HasTargetTy(expr)
             if (cannotInfer) {
-                let builder = Diagnose(impl.diag.getOrThrow(), expr, BasicDiagKind.sema_ambiguous_func_ref,
-                    args: [BasicDiagArgument(target.getOrThrow().identifier.Val())])
+                let builder = DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_ambiguous_func_ref, expr, arguments: [target.getOrThrow().identifier.Val()])
                 builder.Emit()
             }
             expr.SetTy(tys.values[0])
@@ -741,9 +735,7 @@ extend TypeChecker {
                 let isFuncTarget = if (let Some(_) <- (targetForMapping as FuncDecl)) { true } else { false }
                 if (tys.values.size != 1 && isFuncTarget && !ctx.HasTargetTy(nameRef)) {
                     if (let Some(diagValue) <- impl.diag) {
-                        let builder = diagValue.Diagnose(nameRef.begin, nameRef.end,
-                            BasicDiagKind.sema_ambiguous_func_ref,
-                            args: [BasicDiagArgument(targetForMapping.identifier.Val())])
+                        let builder = diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_ambiguous_func_ref, nameRef.begin, nameRef.end, arguments: [targetForMapping.identifier.Val()])
                         builder.Emit()
                     }
                 }
@@ -769,8 +761,7 @@ extend TypeChecker {
             case Some(value) => value
             case None =>
                 if (let Some(diagValue) <- impl.diag) {
-                    diagValue.Diagnose(typeArgument.GetBegin(), typeArgument.GetEnd(),
-                        BasicDiagKind.sema_cfunc_type).Emit()
+                    diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_cfunc_type, typeArgument.GetBegin(), typeArgument.GetEnd()).Emit()
                 }
                 re.SetTy(TypeManager.GetInvalidTy())
                 return
@@ -869,8 +860,7 @@ extend TypeChecker {
         let symbol = ScopeManager.GetCurSymbolByKind(SymbolKind.STRUCT, ctx, re.scopeName)
         if ((let None <- symbol) || (let None <- symbol.getOrThrow().node) ||
             (let None <- (symbol.getOrThrow().node.getOrThrow() as InheritableDecl))) {
-            Diagnose(impl.diag.getOrThrow(), re, BasicDiagKind.sema_this_super_use_error_outside_class,
-                args: [BasicDiagArgument(re.ref.identifier.Val())]).Emit()
+            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_this_super_use_error_outside_class, re, arguments: [re.ref.identifier.Val()]).Emit()
             return
         }
         let node = symbol.getOrThrow().node.getOrThrow()

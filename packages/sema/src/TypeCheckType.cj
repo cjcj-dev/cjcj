@@ -3,8 +3,6 @@ package cjcj::sema
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.Interop.arktsSupportRefs
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
@@ -18,8 +16,8 @@ private func TypeCheckTypeRange(node: Node): BasicRange {
     return MakeRange(node.begin, rangeEnd)
 }
 
-private func TypeCheckTypeEmitOld(diag: BasicDiagnosticEngine, node: Node, kind: BasicDiagKind): Unit {
-    let builder = Diagnose(diag, node, kind)
+private func TypeCheckTypeEmitRefactor(diag: BasicDiagnosticEngine, node: Node, kind: BasicDiagKindRefactor): Unit {
+    let builder = DiagnoseRefactor(diag, kind, node)
     builder.Emit()
 }
 
@@ -27,9 +25,9 @@ private func TypeCheckTypeEmitOld(diag: BasicDiagnosticEngine, node: Node, kind:
 private func CheckCFuncParamType(diag: BasicDiagnosticEngine, typeNode: Type): Unit {
     let ty = typeNode.GetTy().getOrThrow()
     if (ty.IsUnit()) {
-        diag.Diagnose(typeNode.begin, typeNode.end, BasicDiagKind.sema_cfunc_cannot_have_unit_args).Emit()
+        diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_cfunc_cannot_have_unit_args, typeNode.begin, typeNode.end).Emit()
     } else if (!Ty.IsMetCType(ty)) {
-        diag.Diagnose(typeNode.begin, typeNode.end, BasicDiagKind.sema_invalid_cfunc_arg_type).Emit()
+        diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_invalid_cfunc_arg_type, typeNode.begin, typeNode.end).Emit()
     }
 }
 
@@ -44,9 +42,7 @@ private func TypeCheckTypeCheckAccessLegality(
     if (IsLegalAccess(tm, None, target, typeNode, importManager: importManager)) {
         return true
     }
-    let builder = Diagnose(diag, typeNode,
-        BasicDiagKind.sema_invalid_access_control,
-        args: [BasicDiagArgument(target.identifier.Val())])
+    let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_access_control, typeNode, arguments: [target.identifier.Val()])
     builder.Emit()
     if (clearTargetOnFail) {
         typeNode.SetTarget(None)
@@ -442,7 +438,7 @@ public func CheckRefType(
         }
     }
     if (!IsGenericTypeWithTypeArgs(refType)) {
-        Diagnose(diag, refType, BasicDiagKind.sema_generic_type_without_type_argument).Emit()
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_generic_type_without_type_argument, refType).Emit()
         refType.SetTy(TypeManager.GetInvalidTy())
         return false
     }
@@ -489,7 +485,7 @@ public func TypeCheckTypeCheckQualifiedType(
         valid = false
     }
     if (!IsGenericTypeWithTypeArgs(qualifiedType)) {
-        TypeCheckTypeEmitOld(diag, qualifiedType, BasicDiagKind.sema_generic_type_without_type_argument)
+        TypeCheckTypeEmitRefactor(diag, qualifiedType, BasicDiagKindRefactor.sema_generic_type_without_type_argument)
         qualifiedType.SetTarget(None)
         qualifiedType.SetTy(TypeManager.GetInvalidTy())
         return false
@@ -510,7 +506,7 @@ public func TypeCheckTypeCheckTupleType(diag: BasicDiagnosticEngine, tupleType: 
     for (fieldType in tupleType.fieldTypes) {
         if (let Some(fieldTy) <- fieldType.GetTy()) {
             if (Ty.IsCTypeConstraint(fieldTy)) {
-                TypeCheckTypeEmitOld(diag, fieldType, BasicDiagKind.sema_invalid_tuple_field_ctype)
+                TypeCheckTypeEmitRefactor(diag, fieldType, BasicDiagKindRefactor.sema_invalid_tuple_field_ctype)
                 return false
             }
         }

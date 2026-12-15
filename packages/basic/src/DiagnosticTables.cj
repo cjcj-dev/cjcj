@@ -747,6 +747,194 @@ public let errorData: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
     ErrorData(SemaMessages.sema_array_first_arg_cannot_be_named),
     ErrorData(SemaMessages.sema_array_second_arg_cannot_be_named),
     ErrorData(SemaMessages.sema_array_second_wrong_named_arg),
+    ErrorData(SemaMessages.sema_diag_report_error_message),
+    ErrorData(SemaMessages.sema_incompatible_expo_target_type),
+    ErrorData(SemaMessages.sema_ambiguous_expo_right_operand_type),
+    ErrorData(SemaMessages.sema_not_a_type),
+    ErrorData(SemaMessages.sema_incompatible_func_body_and_return_type),
+    ErrorData(SemaMessages.sema_type_must_toplevel),
+    ErrorData(SemaMessages.sema_undeclared_type_name),
+    ErrorData(SemaMessages.sema_expand_macro_redefinition),
+    ErrorData(SemaMessages.sema_used_before_initialization),
+    ErrorData(SemaMessages.sema_global_var_used_before_initialization),
+    ErrorData(SemaMessages.sema_duplicated_item_in_enum),
+    ErrorData(SemaMessages.sema_invalid_constructor_in_enum),
+    ErrorData(SemaMessages.sema_multiple_constructor_in_enum),
+    ErrorData(SemaMessages.sema_enum_constructor_type_not_match),
+    ErrorData(SemaMessages.sema_invalid_enum_member_access),
+    ErrorData(SemaMessages.sema_invalid_type_param_of_enum_member_access),
+    ErrorData(SemaMessages.sema_invalid_loop_control),
+    ErrorData(SemaMessages.sema_cannot_currying),
+    ErrorData(SemaMessages.sema_value_type_recursive),
+    ErrorData(SemaMessages.sema_inheritance_cycle),
+    ErrorData(SemaMessages.sema_typealias_cycle),
+    ErrorData(SemaMessages.sema_typealias_external_refer_internal),
+    ErrorData(SemaMessages.sema_invalid_coalescing),
+    ErrorData(SemaMessages.sema_shift_count_overflow),
+    ErrorData(SemaMessages.sema_negative_shift_count),
+    ErrorData(SemaMessages.sema_func_capture_var_cannot_assign),
+    ErrorData(SemaMessages.sema_func_capture_var_cannot_return),
+    ErrorData(SemaMessages.sema_func_capture_var_cannot_param),
+    ErrorData(SemaMessages.sema_func_capture_var_cannot_expr),
+    ErrorData(SemaMessages.sema_fail_flow_expr_operand_has_named_param),
+    ErrorData(SemaMessages.sema_operator_overload_invalid_num_parameter),
+    ErrorData(SemaMessages.sema_operator_overload_built_in_unary_operator),
+    ErrorData(SemaMessages.sema_operator_overload_built_in_binary_operator),
+    ErrorData(SemaMessages.sema_inconsistency_elemType),
+    ErrorData(SemaMessages.sema_tuple_pattern_not_match),
+    ErrorData(SemaMessages.sema_pointer_too_much_argument),
+    ErrorData(SemaMessages.sema_cfunc_too_many_arguments),
+    ErrorData(SemaMessages.sema_pointer_single_element_type_error),
+    ErrorData(SemaMessages.sema_pointer_unknow_generic_type),
+    ErrorData(SemaMessages.sema_builtin_invalid_index),
+    ErrorData(SemaMessages.sema_builtin_index_in_bound),
+    ErrorData(SemaMessages.sema_tuple_element_cmp_not_bool),
+    ErrorData(SemaMessages.sema_tuple_cmp_not_supported),
+    ErrorData(SemaMessages.sema_step_non_zero_range),
+    ErrorData(SemaMessages.sema_inconsistency_range_elemType),
+    ErrorData(SemaMessages.sema_range_step_not_int64),
+    ErrorData(SemaMessages.sema_no_match_function_declaration_for_call),
+    ErrorData(SemaMessages.sema_no_match_function_declaration_for_ref),
+    ErrorData(SemaMessages.sema_no_match_constructor),
+    ErrorData(SemaMessages.sema_ambiguous_arg_type),
+    ErrorData(SemaMessages.sema_ambiguous_match),
+    ErrorData(SemaMessages.sema_ambiguous_constructor_match),
+    ErrorData(SemaMessages.sema_ambiguous_func_ref),
+    ErrorData(SemaMessages.sema_mismatched_type_for_pattern_in_vardecl),
+    ErrorData(SemaMessages.sema_parameters_and_arguments_mismatch),
+    ErrorData(SemaMessages.sema_cstruct_cannot_autobox),
+    ErrorData(SemaMessages.sema_unit_cannot_as_cfunc_arg),
+    ErrorData(SemaMessages.sema_no_match_operator_function_call),
+    ErrorData(SemaMessages.sema_pattern_can_not_be_assigned),
+    ErrorData(SemaMessages.sema_unknown_named_argument),
+    ErrorData(SemaMessages.sema_multiple_named_argument),
+    ErrorData(SemaMessages.sema_invalid_named_arguments),
+    ErrorData(SemaMessages.sema_unsupport_named_argument),
+    ErrorData(SemaMessages.sema_pattern_not_match),
+    ErrorData(SemaMessages.sema_type_incompatible),
+    ErrorData(SemaMessages.sema_subscript_set_not_supported),
+    ErrorData(SemaMessages.sema_subscript_get_set_not_supported),
+    ErrorData(SemaMessages.sema_tuple_pattern_with_correct_size_expected),
+    ErrorData(SemaMessages.sema_enum_pattern_param_size_error),
+    ErrorData(SemaMessages.sema_match_case_must_have_default),
+    ErrorData(SemaMessages.sema_match_case_has_no_type),
+    ErrorData(SemaMessages.sema_package_internal_decl_obtain_illegal),
+    ErrorData(SemaMessages.sema_package_name_conflict),
+    ErrorData(SemaMessages.sema_invalid_access_control),
+    ErrorData(SemaMessages.sema_invalid_access_function),
+    ErrorData(SemaMessages.sema_func_no_override_or_redefine_modifier),
+    ErrorData(SemaMessages.sema_unexpected_param_for_entry),
+    ErrorData(SemaMessages.sema_unexpected_return_type_for_entry),
+    ErrorData(SemaMessages.sema_redefinition_entry),
+    ErrorData(SemaMessages.sema_missing_entry),
+    ErrorData(SemaMessages.sema_numeric_convert_must_be_numeric),
+    ErrorData(SemaMessages.sema_cfunc_ctor_must_be_cpointer),
+    ErrorData(SemaMessages.sema_ref_not_be_type),
+    ErrorData(SemaMessages.sema_expr_in_forin_must_has_iterator),
+    ErrorData(SemaMessages.sema_forin_pattern_must_be_irrefutable),
+    ErrorData(SemaMessages.sema_wrong_forin_guard),
+    ErrorData(SemaMessages.sema_generics_type_variable_not_defined),
+    ErrorData(SemaMessages.sema_generic_type_argument_not_match_constraint),
+    ErrorData(SemaMessages.sema_generic_type_without_type_argument),
+    ErrorData(SemaMessages.sema_non_generic_function_with_type_argument),
+    ErrorData(SemaMessages.sema_throw_expr_with_wrong_type),
+    ErrorData(SemaMessages.sema_except_catch_type_error),
+    ErrorData(SemaMessages.sema_no_core_object),
+    ErrorData(SemaMessages.sema_generic_infinite_instantiation),
+    ErrorData(SemaMessages.sema_forbid_generic_constructor),
+    ErrorData(SemaMessages.sema_forbid_generic_finalizer),
+    ErrorData(SemaMessages.sema_flow_expressions_use_this_or_super),
+    ErrorData(SemaMessages.sema_cannot_convert_literal),
+    ErrorData(SemaMessages.sema_cannot_have_parameter),
+    ErrorData(SemaMessages.sema_unexpected_wrapper),
+    ErrorData(SemaMessages.sema_native_var_error),
+    ErrorData(SemaMessages.sema_illegal_use_of_annotation),
+    ErrorData(SemaMessages.sema_cffi_cannot_have_type_param),
+    ErrorData(SemaMessages.sema_unsafe_function_invoke_failed),
+    ErrorData(SemaMessages.sema_func_capture_var_not_ctype),
+    ErrorData(SemaMessages.sema_cfunc_cannot_capture_var),
+    ErrorData(SemaMessages.sema_cfunc_cannot_capture_this),
+    ErrorData(SemaMessages.sema_illegal_cpointer_generic_type),
+    ErrorData(SemaMessages.sema_invalid_cfunc_arg_type),
+    ErrorData(SemaMessages.sema_cfunc_type),
+    ErrorData(SemaMessages.sema_invalid_tuple_field_ctype),
+    ErrorData(SemaMessages.sema_enum_pattern_func_cty_error),
+    ErrorData(SemaMessages.sema_enum_pattern_func_param_cty_error),
+    ErrorData(SemaMessages.sema_illegal_member_of_cstruct),
+    ErrorData(SemaMessages.sema_cfunc_cannot_have_unit_args),
+    ErrorData(SemaMessages.sema_cstruct_cannot_have_unit_fields),
+    ErrorData(SemaMessages.sema_cfunc_cannot_have_named_args),
+    ErrorData(SemaMessages.sema_cfunc_var_cannot_have_var_param),
+    ErrorData(SemaMessages.sema_inheritance_non_ref_type),
+    ErrorData(SemaMessages.sema_class_uninitialized_field),
+    ErrorData(SemaMessages.sema_this_or_super_not_allowed_to_initialize_non_static_member),
+    ErrorData(SemaMessages.sema_this_or_super_not_allowed_to_initialize_static_member),
+    ErrorData(SemaMessages.sema_illegal_usage_of_super_member),
+    ErrorData(SemaMessages.sema_illegal_usage_of_member),
+    ErrorData(SemaMessages.sema_invalid_assignment_to_this_expr),
+    ErrorData(SemaMessages.sema_invalid_override_member_in_class),
+    ErrorData(SemaMessages.sema_invalid_override_or_redefine_member_in_interface),
+    ErrorData(SemaMessages.sema_illegal_this_in_interface),
+    ErrorData(SemaMessages.sema_use_super_in_interface),
+    ErrorData(SemaMessages.sema_super_use_error_inside_non_class),
+    ErrorData(SemaMessages.sema_assignment_of_member_variable_cannot_use_this_or_super),
+    ErrorData(SemaMessages.sema_illegal_super_alone),
+    ErrorData(SemaMessages.sema_abstract_class_can_not_be_instantiated),
+    ErrorData(SemaMessages.sema_interface_can_not_be_instantiated),
+    ErrorData(SemaMessages.sema_non_inheritable_super_class),
+    ErrorData(SemaMessages.sema_superclass_must_be_placed_at_first),
+    ErrorData(SemaMessages.sema_illegal_multi_inheritance),
+    ErrorData(SemaMessages.sema_invalid_this_call_outside_ctor),
+    ErrorData(SemaMessages.sema_invalid_string_implementation),
+    ErrorData(SemaMessages.sema_invalid_tokens_implementation),
+    ErrorData(SemaMessages.sema_multiple_primary_constructors),
+    ErrorData(SemaMessages.sema_interface_is_not_inheritable),
+    ErrorData(SemaMessages.sema_interface_is_not_implementable),
+    ErrorData(SemaMessages.sema_inherit_duplicate_interface),
+    ErrorData(SemaMessages.sema_illegal_place_of_calling_this_or_super),
+    ErrorData(SemaMessages.sema_illegal_place_of_calling_this_primary_constructor),
+    ErrorData(SemaMessages.sema_this_super_use_error_outside_class),
+    ErrorData(SemaMessages.sema_missing_func_body),
+    ErrorData(SemaMessages.sema_interface_member_must_be_implemented),
+    ErrorData(SemaMessages.sema_interface_member_must_be_implemented_in_struct),
+    ErrorData(SemaMessages.sema_member_variable_can_not_shadow),
+    ErrorData(SemaMessages.sema_missing_overridden_func),
+    ErrorData(SemaMessages.sema_missing_redefined_func),
+    ErrorData(SemaMessages.sema_static_and_non_static_member_cannot_have_same_name),
+    ErrorData(SemaMessages.sema_generic_member_type_argument_different),
+    ErrorData(SemaMessages.sema_illegal_access_non_static_member),
+    ErrorData(SemaMessages.sema_cannot_modify_var),
+    ErrorData(SemaMessages.sema_illegal_capture_this),
+    ErrorData(SemaMessages.sema_object_cannot_access_static_member),
+    ErrorData(SemaMessages.sema_abstract_method_cannot_be_accessed_directly),
+    ErrorData(SemaMessages.sema_return_type_invariance),
+    ErrorData(SemaMessages.sema_static_members_cannot_call_members),
+    ErrorData(SemaMessages.sema_class_inherit_non_class_nor_interface),
+    ErrorData(SemaMessages.sema_type_implement_non_interface),
+    ErrorData(SemaMessages.sema_interface_inherit_non_interface),
+    ErrorData(SemaMessages.sema_generic_in_operator_overload),
+    ErrorData(SemaMessages.sema_illegal_this_outside_struct_constructor),
+    ErrorData(SemaMessages.sema_static_function_cannot_access_non_static_member),
+    ErrorData(SemaMessages.sema_static_variable_cannot_access_non_static_member),
+    ErrorData(SemaMessages.sema_static_lambdaExpr_cannot_access_non_static),
+    ErrorData(SemaMessages.sema_redef_modify_static_func),
+    ErrorData(SemaMessages.sema_illegal_member_used_in_open_constructor),
+    ErrorData(SemaMessages.sema_finalizer_forbidden_in_class),
+    ErrorData(SemaMessages.sema_generic_no_member_match_in_upper_bounds),
+    ErrorData(SemaMessages.sema_generic_ambiguous_method_match_in_upper_bounds),
+    ErrorData(SemaMessages.sema_generic_no_method_match_in_upper_bounds),
+    ErrorData(SemaMessages.sema_cannot_instantiated_by_incomplete_type),
+    ErrorData(SemaMessages.sema_invalid_field_expose_access),
+    ErrorData(SemaMessages.sema_capture_this_or_instance_field_in_func),
+    ErrorData(SemaMessages.sema_use_this_as_an_expression_in_func),
+    ErrorData(SemaMessages.sema_incompatible_mut_modifier_between_struct_and_interface),
+    ErrorData(SemaMessages.sema_immutable_function_cannot_access_mutable_function),
+    ErrorData(SemaMessages.sema_invalid_position_of_this_type),
+    ErrorData(SemaMessages.sema_property_override_implement_type_diff),
+    ErrorData(SemaMessages.typealias_unused_type_parameters),
+    ErrorData(SemaMessages.sema_capture_has_shadow_variable),
+    ErrorData(SemaMessages.sema_useless_exception_type),
+    ErrorData(SemaMessages.sema_ignore_open),
     ErrorData(SemaMessages.sema_diag_end),
     ErrorData(DriverMacroMessages.conditional_compilation_unexpected_cfg_name),
     ErrorData(LexParseMessages.parse_deprecated_interop_annotation),
@@ -832,6 +1020,43 @@ public let errorData: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
     ErrorData(LexParseMessages.parse_wasm_js_foreign_definition),
     ErrorData(LexParseMessages.parse_wasm_js_invalid_export_name),
     ErrorData(LexParseMessages.parse_wasm_js_reserved_export_name),
+    ErrorData(DriverMacroMessages.macro_expand_diag_begin),
+    ErrorData(DriverMacroMessages.macro_undeclared_identifier),
+    ErrorData(DriverMacroMessages.macro_expect_attributed_macro),
+    ErrorData(DriverMacroMessages.macro_evaluate_failed),
+    ErrorData(DriverMacroMessages.macro_expect_macro_definition),
+    ErrorData(DriverMacroMessages.macro_undefined_pkg_name),
+    ErrorData(DriverMacroMessages.macro_expect_plain_macro),
+    ErrorData(DriverMacroMessages.macro_expand_invalid_attr_tokens),
+    ErrorData(DriverMacroMessages.macro_expand_invalid_input_tokens),
+    ErrorData(DriverMacroMessages.macro_expand_invalid_escape),
+    ErrorData(DriverMacroMessages.macro_unexpect_def_and_call_in_same_pkg),
+    ErrorData(DriverMacroMessages.macro_expand_invalid_node_replace),
+    ErrorData(DriverMacroMessages.macro_ambiguous_match),
+    ErrorData(DriverMacroMessages.macro_using_error),
+    ErrorData(DriverMacroMessages.can_not_open_macro_library),
+    ErrorData(DriverMacroMessages.macro_expect_decl_not_enum_constructor),
+    ErrorData(DriverMacroMessages.macro_expect_declaration),
+    ErrorData(DriverMacroMessages.macro_expect_enum_constructor),
+    ErrorData(DriverMacroMessages.macro_expect_one_enum_constructor),
+    ErrorData(DriverMacroMessages.macro_expect_one_expr),
+    ErrorData(DriverMacroMessages.macro_unexpect_no_expr),
+    ErrorData(DriverMacroMessages.macro_call_map_to_empty_value_token),
+    ErrorData(DriverMacroMessages.macro_call_map_info_failed),
+    ErrorData(DriverMacroMessages.macro_call_save_file_failed),
+    ErrorData(DriverMacroMessages.macro_named_parameter_after_unnamed),
+    ErrorData(DriverMacroMessages.macro_unexpected_empty_parameter),
+    ErrorData(DriverMacroMessages.macro_assert_parent_context_failed),
+    ErrorData(DriverMacroMessages.macro_build_in_unexpect_params),
+    ErrorData(DriverMacroMessages.macro_build_in_unexpect_params_attrs),
+    ErrorData(DriverMacroMessages.macro_is_deprecated_error),
+    ErrorData(DriverMacroMessages.macro_is_deprecated_warning),
+    ErrorData(DriverMacroMessages.macro_expand_diag_end),
+    ErrorData(ChirMessages.chir_file_might_circular_dependency),
+    ErrorData(ChirMessages.chir_sancov_illegal_usage_of_pc_table),
+    ErrorData(ChirMessages.chir_sancov_illegal_usage_of_level),
+    ErrorData(ChirMessages.interp_cannot_interp_node),
+    ErrorData(ChirMessages.const_eval_exception),
 ] })
 
 public let rDiagSeveritys: Array<DiagSeverity> = [
@@ -1580,6 +1805,194 @@ public let rDiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_WARNING,
+    DiagSeverity.DS_WARNING,
+    DiagSeverity.DS_WARNING,
+    DiagSeverity.DS_WARNING,
+    DiagSeverity.DS_ERROR,
     DiagSeverity.DS_WARNING,
     DiagSeverity.DS_WARNING,
     DiagSeverity.DS_ERROR,
@@ -1658,6 +2071,43 @@ public let rDiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_WARNING,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
@@ -2412,6 +2862,194 @@ public let rWarnGroups: Array<WarnGroup> = [
     WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.UNUSED,
+    WarnGroup.SEMANTICS,
+    WarnGroup.UNUSED,
+    WarnGroup.UNUSED,
+    WarnGroup.NONE,
     WarnGroup.UNEXPECTED_CFG,
     WarnGroup.DEPRECATED,
     WarnGroup.NONE,
@@ -2490,6 +3128,43 @@ public let rWarnGroups: Array<WarnGroup> = [
     WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.DEPRECATED,
     WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
@@ -3243,6 +3918,194 @@ public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
     "sema_array_first_arg_cannot_be_named",
     "sema_array_second_arg_cannot_be_named",
     "sema_array_second_wrong_named_arg",
+    "sema_diag_report_error_message",
+    "sema_incompatible_expo_target_type",
+    "sema_ambiguous_expo_right_operand_type",
+    "sema_not_a_type",
+    "sema_incompatible_func_body_and_return_type",
+    "sema_type_must_toplevel",
+    "sema_undeclared_type_name",
+    "sema_expand_macro_redefinition",
+    "sema_used_before_initialization",
+    "sema_global_var_used_before_initialization",
+    "sema_duplicated_item_in_enum",
+    "sema_invalid_constructor_in_enum",
+    "sema_multiple_constructor_in_enum",
+    "sema_enum_constructor_type_not_match",
+    "sema_invalid_enum_member_access",
+    "sema_invalid_type_param_of_enum_member_access",
+    "sema_invalid_loop_control",
+    "sema_cannot_currying",
+    "sema_value_type_recursive",
+    "sema_inheritance_cycle",
+    "sema_typealias_cycle",
+    "sema_typealias_external_refer_internal",
+    "sema_invalid_coalescing",
+    "sema_shift_count_overflow",
+    "sema_negative_shift_count",
+    "sema_func_capture_var_cannot_assign",
+    "sema_func_capture_var_cannot_return",
+    "sema_func_capture_var_cannot_param",
+    "sema_func_capture_var_cannot_expr",
+    "sema_fail_flow_expr_operand_has_named_param",
+    "sema_operator_overload_invalid_num_parameter",
+    "sema_operator_overload_built_in_unary_operator",
+    "sema_operator_overload_built_in_binary_operator",
+    "sema_inconsistency_elemType",
+    "sema_tuple_pattern_not_match",
+    "sema_pointer_too_much_argument",
+    "sema_cfunc_too_many_arguments",
+    "sema_pointer_single_element_type_error",
+    "sema_pointer_unknow_generic_type",
+    "sema_builtin_invalid_index",
+    "sema_builtin_index_in_bound",
+    "sema_tuple_element_cmp_not_bool",
+    "sema_tuple_cmp_not_supported",
+    "sema_step_non_zero_range",
+    "sema_inconsistency_range_elemType",
+    "sema_range_step_not_int64",
+    "sema_no_match_function_declaration_for_call",
+    "sema_no_match_function_declaration_for_ref",
+    "sema_no_match_constructor",
+    "sema_ambiguous_arg_type",
+    "sema_ambiguous_match",
+    "sema_ambiguous_constructor_match",
+    "sema_ambiguous_func_ref",
+    "sema_mismatched_type_for_pattern_in_vardecl",
+    "sema_parameters_and_arguments_mismatch",
+    "sema_cstruct_cannot_autobox",
+    "sema_unit_cannot_as_cfunc_arg",
+    "sema_no_match_operator_function_call",
+    "sema_pattern_can_not_be_assigned",
+    "sema_unknown_named_argument",
+    "sema_multiple_named_argument",
+    "sema_invalid_named_arguments",
+    "sema_unsupport_named_argument",
+    "sema_pattern_not_match",
+    "sema_type_incompatible",
+    "sema_subscript_set_not_supported",
+    "sema_subscript_get_set_not_supported",
+    "sema_tuple_pattern_with_correct_size_expected",
+    "sema_enum_pattern_param_size_error",
+    "sema_match_case_must_have_default",
+    "sema_match_case_has_no_type",
+    "sema_package_internal_decl_obtain_illegal",
+    "sema_package_name_conflict",
+    "sema_invalid_access_control",
+    "sema_invalid_access_function",
+    "sema_func_no_override_or_redefine_modifier",
+    "sema_unexpected_param_for_entry",
+    "sema_unexpected_return_type_for_entry",
+    "sema_redefinition_entry",
+    "sema_missing_entry",
+    "sema_numeric_convert_must_be_numeric",
+    "sema_cfunc_ctor_must_be_cpointer",
+    "sema_ref_not_be_type",
+    "sema_expr_in_forin_must_has_iterator",
+    "sema_forin_pattern_must_be_irrefutable",
+    "sema_wrong_forin_guard",
+    "sema_generics_type_variable_not_defined",
+    "sema_generic_type_argument_not_match_constraint",
+    "sema_generic_type_without_type_argument",
+    "sema_non_generic_function_with_type_argument",
+    "sema_throw_expr_with_wrong_type",
+    "sema_except_catch_type_error",
+    "sema_no_core_object",
+    "sema_generic_infinite_instantiation",
+    "sema_forbid_generic_constructor",
+    "sema_forbid_generic_finalizer",
+    "sema_flow_expressions_use_this_or_super",
+    "sema_cannot_convert_literal",
+    "sema_cannot_have_parameter",
+    "sema_unexpected_wrapper",
+    "sema_native_var_error",
+    "sema_illegal_use_of_annotation",
+    "sema_cffi_cannot_have_type_param",
+    "sema_unsafe_function_invoke_failed",
+    "sema_func_capture_var_not_ctype",
+    "sema_cfunc_cannot_capture_var",
+    "sema_cfunc_cannot_capture_this",
+    "sema_illegal_cpointer_generic_type",
+    "sema_invalid_cfunc_arg_type",
+    "sema_cfunc_type",
+    "sema_invalid_tuple_field_ctype",
+    "sema_enum_pattern_func_cty_error",
+    "sema_enum_pattern_func_param_cty_error",
+    "sema_illegal_member_of_cstruct",
+    "sema_cfunc_cannot_have_unit_args",
+    "sema_cstruct_cannot_have_unit_fields",
+    "sema_cfunc_cannot_have_named_args",
+    "sema_cfunc_var_cannot_have_var_param",
+    "sema_inheritance_non_ref_type",
+    "sema_class_uninitialized_field",
+    "sema_this_or_super_not_allowed_to_initialize_non_static_member",
+    "sema_this_or_super_not_allowed_to_initialize_static_member",
+    "sema_illegal_usage_of_super_member",
+    "sema_illegal_usage_of_member",
+    "sema_invalid_assignment_to_this_expr",
+    "sema_invalid_override_member_in_class",
+    "sema_invalid_override_or_redefine_member_in_interface",
+    "sema_illegal_this_in_interface",
+    "sema_use_super_in_interface",
+    "sema_super_use_error_inside_non_class",
+    "sema_assignment_of_member_variable_cannot_use_this_or_super",
+    "sema_illegal_super_alone",
+    "sema_abstract_class_can_not_be_instantiated",
+    "sema_interface_can_not_be_instantiated",
+    "sema_non_inheritable_super_class",
+    "sema_superclass_must_be_placed_at_first",
+    "sema_illegal_multi_inheritance",
+    "sema_invalid_this_call_outside_ctor",
+    "sema_invalid_string_implementation",
+    "sema_invalid_tokens_implementation",
+    "sema_multiple_primary_constructors",
+    "sema_interface_is_not_inheritable",
+    "sema_interface_is_not_implementable",
+    "sema_inherit_duplicate_interface",
+    "sema_illegal_place_of_calling_this_or_super",
+    "sema_illegal_place_of_calling_this_primary_constructor",
+    "sema_this_super_use_error_outside_class",
+    "sema_missing_func_body",
+    "sema_interface_member_must_be_implemented",
+    "sema_interface_member_must_be_implemented_in_struct",
+    "sema_member_variable_can_not_shadow",
+    "sema_missing_overridden_func",
+    "sema_missing_redefined_func",
+    "sema_static_and_non_static_member_cannot_have_same_name",
+    "sema_generic_member_type_argument_different",
+    "sema_illegal_access_non_static_member",
+    "sema_cannot_modify_var",
+    "sema_illegal_capture_this",
+    "sema_object_cannot_access_static_member",
+    "sema_abstract_method_cannot_be_accessed_directly",
+    "sema_return_type_invariance",
+    "sema_static_members_cannot_call_members",
+    "sema_class_inherit_non_class_nor_interface",
+    "sema_type_implement_non_interface",
+    "sema_interface_inherit_non_interface",
+    "sema_generic_in_operator_overload",
+    "sema_illegal_this_outside_struct_constructor",
+    "sema_static_function_cannot_access_non_static_member",
+    "sema_static_variable_cannot_access_non_static_member",
+    "sema_static_lambdaExpr_cannot_access_non_static",
+    "sema_redef_modify_static_func",
+    "sema_illegal_member_used_in_open_constructor",
+    "sema_finalizer_forbidden_in_class",
+    "sema_generic_no_member_match_in_upper_bounds",
+    "sema_generic_ambiguous_method_match_in_upper_bounds",
+    "sema_generic_no_method_match_in_upper_bounds",
+    "sema_cannot_instantiated_by_incomplete_type",
+    "sema_invalid_field_expose_access",
+    "sema_capture_this_or_instance_field_in_func",
+    "sema_use_this_as_an_expression_in_func",
+    "sema_incompatible_mut_modifier_between_struct_and_interface",
+    "sema_immutable_function_cannot_access_mutable_function",
+    "sema_invalid_position_of_this_type",
+    "sema_property_override_implement_type_diff",
+    "typealias_unused_type_parameters",
+    "sema_capture_has_shadow_variable",
+    "sema_useless_exception_type",
+    "sema_ignore_open",
     "sema_diag_end",
     "conditional_compilation_unexpected_cfg_name",
     "parse_deprecated_interop_annotation",
@@ -3328,8 +4191,45 @@ public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
     "parse_wasm_js_foreign_definition",
     "parse_wasm_js_invalid_export_name",
     "parse_wasm_js_reserved_export_name",
+    "macro_expand_diag_begin",
+    "macro_undeclared_identifier",
+    "macro_expect_attributed_macro",
+    "macro_evaluate_failed",
+    "macro_expect_macro_definition",
+    "macro_undefined_pkg_name",
+    "macro_expect_plain_macro",
+    "macro_expand_invalid_attr_tokens",
+    "macro_expand_invalid_input_tokens",
+    "macro_expand_invalid_escape",
+    "macro_unexpect_def_and_call_in_same_pkg",
+    "macro_expand_invalid_node_replace",
+    "macro_ambiguous_match",
+    "macro_using_error",
+    "can_not_open_macro_library",
+    "macro_expect_decl_not_enum_constructor",
+    "macro_expect_declaration",
+    "macro_expect_enum_constructor",
+    "macro_expect_one_enum_constructor",
+    "macro_expect_one_expr",
+    "macro_unexpect_no_expr",
+    "macro_call_map_to_empty_value_token",
+    "macro_call_map_info_failed",
+    "macro_call_save_file_failed",
+    "macro_named_parameter_after_unnamed",
+    "macro_unexpected_empty_parameter",
+    "macro_assert_parent_context_failed",
+    "macro_build_in_unexpect_params",
+    "macro_build_in_unexpect_params_attrs",
+    "macro_is_deprecated_error",
+    "macro_is_deprecated_warning",
+    "macro_expand_diag_end",
+    "chir_file_might_circular_dependency",
+    "chir_sancov_illegal_usage_of_pc_table",
+    "chir_sancov_illegal_usage_of_level",
+    "interp_cannot_interp_node",
+    "const_eval_exception",
 ] })
-public let RE_DIAG_KIND_STR_SIZE: Int64 = 829
+public let RE_DIAG_KIND_STR_SIZE: Int64 = 1054
 
 public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
     return match (kind) {
@@ -4077,90 +4977,315 @@ public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
         case DiagKindRefactor.sema_array_first_arg_cannot_be_named => 741
         case DiagKindRefactor.sema_array_second_arg_cannot_be_named => 742
         case DiagKindRefactor.sema_array_second_wrong_named_arg => 743
-        case DiagKindRefactor.sema_diag_end => 744
-        case DiagKindRefactor.conditional_compilation_unexpected_cfg_name => 745
-        case DiagKindRefactor.parse_deprecated_interop_annotation => 746
-        case DiagKindRefactor.parse_objc_func_must_be_foreign => 747
-        case DiagKindRefactor.sema_objc_mirror_interface_subtype_must_be_annotated => 748
-        case DiagKindRefactor.sema_java_impl_prop_must_be_java_compatible => 749
-        case DiagKindRefactor.parse_local_mode_disabled => 750
-        case DiagKindRefactor.parse_unexpected_modal_type => 751
-        case DiagKindRefactor.sema_local_api_disabled => 752
-        case DiagKindRefactor.parse_foreign_name_on_arkts_constructor => 753
-        case DiagKindRefactor.parse_arkts_rest_param_on_block => 754
-        case DiagKindRefactor.parse_arkts_raw_value_on_block => 755
-        case DiagKindRefactor.parse_arkts_has_this_on_block => 756
-        case DiagKindRefactor.parse_arkts_rest_param_non_foreign_not_supported => 757
-        case DiagKindRefactor.parse_raw_value_not_literal => 758
-        case DiagKindRefactor.parse_has_this_invalid_argument => 759
-        case DiagKindRefactor.parse_rest_param_function_has_named_params => 760
-        case DiagKindRefactor.sema_arkts_requires_experimental => 761
-        case DiagKindRefactor.sema_arkts_requires_ohos_target => 762
-        case DiagKindRefactor.sema_arkts_bridge_pending => 763
-        case DiagKindRefactor.sema_arkts_foreign_var_unsupported => 764
-        case DiagKindRefactor.sema_arkts_exported_var_unsupported_type => 765
-        case DiagKindRefactor.sema_arkts_global_var_not_foreign_func => 766
-        case DiagKindRefactor.sema_arkts_global_var_has_params => 767
-        case DiagKindRefactor.sema_arkts_global_var_value_invalid => 768
-        case DiagKindRefactor.sema_arkts_enum_member => 769
-        case DiagKindRefactor.sema_arkts_enum_generic => 770
-        case DiagKindRefactor.sema_arkts_enum_super => 771
-        case DiagKindRefactor.sema_arkts_enum_non_exhaustive => 772
-        case DiagKindRefactor.sema_arkts_enum_payload => 773
-        case DiagKindRefactor.sema_arkts_enum_payload_arity => 774
-        case DiagKindRefactor.sema_arkts_raw_value_misplaced => 775
-        case DiagKindRefactor.sema_arkts_raw_value_payload_ctor => 776
-        case DiagKindRefactor.sema_arkts_enum_value_type_mismatch => 777
-        case DiagKindRefactor.sema_arkts_foreign_wrapper_unavailable => 778
-        case DiagKindRefactor.sema_arkts_foreign_unsupported_signature => 779
-        case DiagKindRefactor.sema_arkts_foreign_support_unavailable => 780
-        case DiagKindRefactor.sema_arkts_foreign_param_type_unsupported => 781
-        case DiagKindRefactor.sema_arkts_foreign_ret_type_unsupported => 782
-        case DiagKindRefactor.sema_arkts_foreign_option_invalid => 783
-        case DiagKindRefactor.sema_arkts_foreign_option_duplicated => 784
-        case DiagKindRefactor.sema_arkts_option_invalid => 785
-        case DiagKindRefactor.sema_arkts_option_duplicated => 786
-        case DiagKindRefactor.sema_arkts_foreign_module_empty => 787
-        case DiagKindRefactor.sema_arkts_foreign_name_empty => 788
-        case DiagKindRefactor.sema_arkts_foreign_namespace_empty => 789
-        case DiagKindRefactor.sema_arkts_foreign_namespace_invalid => 790
-        case DiagKindRefactor.sema_arkts_option_empty => 791
-        case DiagKindRefactor.sema_arkts_namespace_invalid => 792
-        case DiagKindRefactor.sema_arkts_foreign_rest_type_unsupported => 793
-        case DiagKindRefactor.sema_arkts_foreign_named_param_without_default => 794
-        case DiagKindRefactor.sema_arkts_foreign_module_path_invalid => 795
-        case DiagKindRefactor.sema_arkts_foreign_external_type_deferred => 796
-        case DiagKindRefactor.sema_arkts_foreign_class_invalid => 797
-        case DiagKindRefactor.sema_arkts_write_only_read => 798
-        case DiagKindRefactor.sema_arkts_write_only_placement_invalid => 799
-        case DiagKindRefactor.sema_arkts_foreign_interface_invalid => 800
-        case DiagKindRefactor.sema_arkts_foreign_interface_impl_invalid => 801
-        case DiagKindRefactor.sema_arkts_entry_shape_not_supported => 802
-        case DiagKindRefactor.sema_arkts_has_this_not_supported => 803
-        case DiagKindRefactor.sema_arkts_entry_name_duplicated => 804
-        case DiagKindRefactor.sema_arkts_entry_generated_name_conflict => 805
-        case DiagKindRefactor.sema_arkts_option_module_only_foreign => 806
-        case DiagKindRefactor.sema_arkts_annotation_placement_invalid => 807
-        case DiagKindRefactor.sema_arkts_generic_foreign_unsupported => 808
-        case DiagKindRefactor.sema_arkts_foreign_named_param_not_option => 809
-        case DiagKindRefactor.sema_arkts_foreign_function_generic => 810
-        case DiagKindRefactor.sema_arkts_module_path_invalid => 811
-        case DiagKindRefactor.sema_arkts_has_this_placement_invalid => 812
-        case DiagKindRefactor.sema_arkts_has_this_global_var_conflict => 813
-        case DiagKindRefactor.sema_arkts_has_this_overload_conflict => 814
-        case DiagKindRefactor.sema_arkts_has_this_type_unsupported => 815
-        case DiagKindRefactor.sema_arkts_decl_cannot_be_extended => 816
-        case DiagKindRefactor.sema_arkts_foreign_runtime_unavailable => 817
-        case DiagKindRefactor.parse_wasm_js_annotation_syntax => 818
-        case DiagKindRefactor.parse_wasm_js_unknown_option => 819
-        case DiagKindRefactor.parse_wasm_js_duplicate_option => 820
-        case DiagKindRefactor.parse_wasm_js_option_type => 821
-        case DiagKindRefactor.parse_wasm_js_empty_option => 822
-        case DiagKindRefactor.parse_wasm_js_option_conflict => 823
-        case DiagKindRefactor.parse_wasm_js_annotation_placement => 824
-        case DiagKindRefactor.parse_wasm_js_requires_target => 825
-        case DiagKindRefactor.parse_wasm_js_foreign_definition => 826
-        case DiagKindRefactor.parse_wasm_js_invalid_export_name => 827
-        case DiagKindRefactor.parse_wasm_js_reserved_export_name => 828
+        case DiagKindRefactor.sema_diag_report_error_message => 744
+        case DiagKindRefactor.sema_incompatible_expo_target_type => 745
+        case DiagKindRefactor.sema_ambiguous_expo_right_operand_type => 746
+        case DiagKindRefactor.sema_not_a_type => 747
+        case DiagKindRefactor.sema_incompatible_func_body_and_return_type => 748
+        case DiagKindRefactor.sema_type_must_toplevel => 749
+        case DiagKindRefactor.sema_undeclared_type_name => 750
+        case DiagKindRefactor.sema_expand_macro_redefinition => 751
+        case DiagKindRefactor.sema_used_before_initialization => 752
+        case DiagKindRefactor.sema_global_var_used_before_initialization => 753
+        case DiagKindRefactor.sema_duplicated_item_in_enum => 754
+        case DiagKindRefactor.sema_invalid_constructor_in_enum => 755
+        case DiagKindRefactor.sema_multiple_constructor_in_enum => 756
+        case DiagKindRefactor.sema_enum_constructor_type_not_match => 757
+        case DiagKindRefactor.sema_invalid_enum_member_access => 758
+        case DiagKindRefactor.sema_invalid_type_param_of_enum_member_access => 759
+        case DiagKindRefactor.sema_invalid_loop_control => 760
+        case DiagKindRefactor.sema_cannot_currying => 761
+        case DiagKindRefactor.sema_value_type_recursive => 762
+        case DiagKindRefactor.sema_inheritance_cycle => 763
+        case DiagKindRefactor.sema_typealias_cycle => 764
+        case DiagKindRefactor.sema_typealias_external_refer_internal => 765
+        case DiagKindRefactor.sema_invalid_coalescing => 766
+        case DiagKindRefactor.sema_shift_count_overflow => 767
+        case DiagKindRefactor.sema_negative_shift_count => 768
+        case DiagKindRefactor.sema_func_capture_var_cannot_assign => 769
+        case DiagKindRefactor.sema_func_capture_var_cannot_return => 770
+        case DiagKindRefactor.sema_func_capture_var_cannot_param => 771
+        case DiagKindRefactor.sema_func_capture_var_cannot_expr => 772
+        case DiagKindRefactor.sema_fail_flow_expr_operand_has_named_param => 773
+        case DiagKindRefactor.sema_operator_overload_invalid_num_parameter => 774
+        case DiagKindRefactor.sema_operator_overload_built_in_unary_operator => 775
+        case DiagKindRefactor.sema_operator_overload_built_in_binary_operator => 776
+        case DiagKindRefactor.sema_inconsistency_elemType => 777
+        case DiagKindRefactor.sema_tuple_pattern_not_match => 778
+        case DiagKindRefactor.sema_pointer_too_much_argument => 779
+        case DiagKindRefactor.sema_cfunc_too_many_arguments => 780
+        case DiagKindRefactor.sema_pointer_single_element_type_error => 781
+        case DiagKindRefactor.sema_pointer_unknow_generic_type => 782
+        case DiagKindRefactor.sema_builtin_invalid_index => 783
+        case DiagKindRefactor.sema_builtin_index_in_bound => 784
+        case DiagKindRefactor.sema_tuple_element_cmp_not_bool => 785
+        case DiagKindRefactor.sema_tuple_cmp_not_supported => 786
+        case DiagKindRefactor.sema_step_non_zero_range => 787
+        case DiagKindRefactor.sema_inconsistency_range_elemType => 788
+        case DiagKindRefactor.sema_range_step_not_int64 => 789
+        case DiagKindRefactor.sema_no_match_function_declaration_for_call => 790
+        case DiagKindRefactor.sema_no_match_function_declaration_for_ref => 791
+        case DiagKindRefactor.sema_no_match_constructor => 792
+        case DiagKindRefactor.sema_ambiguous_arg_type => 793
+        case DiagKindRefactor.sema_ambiguous_match => 794
+        case DiagKindRefactor.sema_ambiguous_constructor_match => 795
+        case DiagKindRefactor.sema_ambiguous_func_ref => 796
+        case DiagKindRefactor.sema_mismatched_type_for_pattern_in_vardecl => 797
+        case DiagKindRefactor.sema_parameters_and_arguments_mismatch => 798
+        case DiagKindRefactor.sema_cstruct_cannot_autobox => 799
+        case DiagKindRefactor.sema_unit_cannot_as_cfunc_arg => 800
+        case DiagKindRefactor.sema_no_match_operator_function_call => 801
+        case DiagKindRefactor.sema_pattern_can_not_be_assigned => 802
+        case DiagKindRefactor.sema_unknown_named_argument => 803
+        case DiagKindRefactor.sema_multiple_named_argument => 804
+        case DiagKindRefactor.sema_invalid_named_arguments => 805
+        case DiagKindRefactor.sema_unsupport_named_argument => 806
+        case DiagKindRefactor.sema_pattern_not_match => 807
+        case DiagKindRefactor.sema_type_incompatible => 808
+        case DiagKindRefactor.sema_subscript_set_not_supported => 809
+        case DiagKindRefactor.sema_subscript_get_set_not_supported => 810
+        case DiagKindRefactor.sema_tuple_pattern_with_correct_size_expected => 811
+        case DiagKindRefactor.sema_enum_pattern_param_size_error => 812
+        case DiagKindRefactor.sema_match_case_must_have_default => 813
+        case DiagKindRefactor.sema_match_case_has_no_type => 814
+        case DiagKindRefactor.sema_package_internal_decl_obtain_illegal => 815
+        case DiagKindRefactor.sema_package_name_conflict => 816
+        case DiagKindRefactor.sema_invalid_access_control => 817
+        case DiagKindRefactor.sema_invalid_access_function => 818
+        case DiagKindRefactor.sema_func_no_override_or_redefine_modifier => 819
+        case DiagKindRefactor.sema_unexpected_param_for_entry => 820
+        case DiagKindRefactor.sema_unexpected_return_type_for_entry => 821
+        case DiagKindRefactor.sema_redefinition_entry => 822
+        case DiagKindRefactor.sema_missing_entry => 823
+        case DiagKindRefactor.sema_numeric_convert_must_be_numeric => 824
+        case DiagKindRefactor.sema_cfunc_ctor_must_be_cpointer => 825
+        case DiagKindRefactor.sema_ref_not_be_type => 826
+        case DiagKindRefactor.sema_expr_in_forin_must_has_iterator => 827
+        case DiagKindRefactor.sema_forin_pattern_must_be_irrefutable => 828
+        case DiagKindRefactor.sema_wrong_forin_guard => 829
+        case DiagKindRefactor.sema_generics_type_variable_not_defined => 830
+        case DiagKindRefactor.sema_generic_type_argument_not_match_constraint => 831
+        case DiagKindRefactor.sema_generic_type_without_type_argument => 832
+        case DiagKindRefactor.sema_non_generic_function_with_type_argument => 833
+        case DiagKindRefactor.sema_throw_expr_with_wrong_type => 834
+        case DiagKindRefactor.sema_except_catch_type_error => 835
+        case DiagKindRefactor.sema_no_core_object => 836
+        case DiagKindRefactor.sema_generic_infinite_instantiation => 837
+        case DiagKindRefactor.sema_forbid_generic_constructor => 838
+        case DiagKindRefactor.sema_forbid_generic_finalizer => 839
+        case DiagKindRefactor.sema_flow_expressions_use_this_or_super => 840
+        case DiagKindRefactor.sema_cannot_convert_literal => 841
+        case DiagKindRefactor.sema_cannot_have_parameter => 842
+        case DiagKindRefactor.sema_unexpected_wrapper => 843
+        case DiagKindRefactor.sema_native_var_error => 844
+        case DiagKindRefactor.sema_illegal_use_of_annotation => 845
+        case DiagKindRefactor.sema_cffi_cannot_have_type_param => 846
+        case DiagKindRefactor.sema_unsafe_function_invoke_failed => 847
+        case DiagKindRefactor.sema_func_capture_var_not_ctype => 848
+        case DiagKindRefactor.sema_cfunc_cannot_capture_var => 849
+        case DiagKindRefactor.sema_cfunc_cannot_capture_this => 850
+        case DiagKindRefactor.sema_illegal_cpointer_generic_type => 851
+        case DiagKindRefactor.sema_invalid_cfunc_arg_type => 852
+        case DiagKindRefactor.sema_cfunc_type => 853
+        case DiagKindRefactor.sema_invalid_tuple_field_ctype => 854
+        case DiagKindRefactor.sema_enum_pattern_func_cty_error => 855
+        case DiagKindRefactor.sema_enum_pattern_func_param_cty_error => 856
+        case DiagKindRefactor.sema_illegal_member_of_cstruct => 857
+        case DiagKindRefactor.sema_cfunc_cannot_have_unit_args => 858
+        case DiagKindRefactor.sema_cstruct_cannot_have_unit_fields => 859
+        case DiagKindRefactor.sema_cfunc_cannot_have_named_args => 860
+        case DiagKindRefactor.sema_cfunc_var_cannot_have_var_param => 861
+        case DiagKindRefactor.sema_inheritance_non_ref_type => 862
+        case DiagKindRefactor.sema_class_uninitialized_field => 863
+        case DiagKindRefactor.sema_this_or_super_not_allowed_to_initialize_non_static_member => 864
+        case DiagKindRefactor.sema_this_or_super_not_allowed_to_initialize_static_member => 865
+        case DiagKindRefactor.sema_illegal_usage_of_super_member => 866
+        case DiagKindRefactor.sema_illegal_usage_of_member => 867
+        case DiagKindRefactor.sema_invalid_assignment_to_this_expr => 868
+        case DiagKindRefactor.sema_invalid_override_member_in_class => 869
+        case DiagKindRefactor.sema_invalid_override_or_redefine_member_in_interface => 870
+        case DiagKindRefactor.sema_illegal_this_in_interface => 871
+        case DiagKindRefactor.sema_use_super_in_interface => 872
+        case DiagKindRefactor.sema_super_use_error_inside_non_class => 873
+        case DiagKindRefactor.sema_assignment_of_member_variable_cannot_use_this_or_super => 874
+        case DiagKindRefactor.sema_illegal_super_alone => 875
+        case DiagKindRefactor.sema_abstract_class_can_not_be_instantiated => 876
+        case DiagKindRefactor.sema_interface_can_not_be_instantiated => 877
+        case DiagKindRefactor.sema_non_inheritable_super_class => 878
+        case DiagKindRefactor.sema_superclass_must_be_placed_at_first => 879
+        case DiagKindRefactor.sema_illegal_multi_inheritance => 880
+        case DiagKindRefactor.sema_invalid_this_call_outside_ctor => 881
+        case DiagKindRefactor.sema_invalid_string_implementation => 882
+        case DiagKindRefactor.sema_invalid_tokens_implementation => 883
+        case DiagKindRefactor.sema_multiple_primary_constructors => 884
+        case DiagKindRefactor.sema_interface_is_not_inheritable => 885
+        case DiagKindRefactor.sema_interface_is_not_implementable => 886
+        case DiagKindRefactor.sema_inherit_duplicate_interface => 887
+        case DiagKindRefactor.sema_illegal_place_of_calling_this_or_super => 888
+        case DiagKindRefactor.sema_illegal_place_of_calling_this_primary_constructor => 889
+        case DiagKindRefactor.sema_this_super_use_error_outside_class => 890
+        case DiagKindRefactor.sema_missing_func_body => 891
+        case DiagKindRefactor.sema_interface_member_must_be_implemented => 892
+        case DiagKindRefactor.sema_interface_member_must_be_implemented_in_struct => 893
+        case DiagKindRefactor.sema_member_variable_can_not_shadow => 894
+        case DiagKindRefactor.sema_missing_overridden_func => 895
+        case DiagKindRefactor.sema_missing_redefined_func => 896
+        case DiagKindRefactor.sema_static_and_non_static_member_cannot_have_same_name => 897
+        case DiagKindRefactor.sema_generic_member_type_argument_different => 898
+        case DiagKindRefactor.sema_illegal_access_non_static_member => 899
+        case DiagKindRefactor.sema_cannot_modify_var => 900
+        case DiagKindRefactor.sema_illegal_capture_this => 901
+        case DiagKindRefactor.sema_object_cannot_access_static_member => 902
+        case DiagKindRefactor.sema_abstract_method_cannot_be_accessed_directly => 903
+        case DiagKindRefactor.sema_return_type_invariance => 904
+        case DiagKindRefactor.sema_static_members_cannot_call_members => 905
+        case DiagKindRefactor.sema_class_inherit_non_class_nor_interface => 906
+        case DiagKindRefactor.sema_type_implement_non_interface => 907
+        case DiagKindRefactor.sema_interface_inherit_non_interface => 908
+        case DiagKindRefactor.sema_generic_in_operator_overload => 909
+        case DiagKindRefactor.sema_illegal_this_outside_struct_constructor => 910
+        case DiagKindRefactor.sema_static_function_cannot_access_non_static_member => 911
+        case DiagKindRefactor.sema_static_variable_cannot_access_non_static_member => 912
+        case DiagKindRefactor.sema_static_lambdaExpr_cannot_access_non_static => 913
+        case DiagKindRefactor.sema_redef_modify_static_func => 914
+        case DiagKindRefactor.sema_illegal_member_used_in_open_constructor => 915
+        case DiagKindRefactor.sema_finalizer_forbidden_in_class => 916
+        case DiagKindRefactor.sema_generic_no_member_match_in_upper_bounds => 917
+        case DiagKindRefactor.sema_generic_ambiguous_method_match_in_upper_bounds => 918
+        case DiagKindRefactor.sema_generic_no_method_match_in_upper_bounds => 919
+        case DiagKindRefactor.sema_cannot_instantiated_by_incomplete_type => 920
+        case DiagKindRefactor.sema_invalid_field_expose_access => 921
+        case DiagKindRefactor.sema_capture_this_or_instance_field_in_func => 922
+        case DiagKindRefactor.sema_use_this_as_an_expression_in_func => 923
+        case DiagKindRefactor.sema_incompatible_mut_modifier_between_struct_and_interface => 924
+        case DiagKindRefactor.sema_immutable_function_cannot_access_mutable_function => 925
+        case DiagKindRefactor.sema_invalid_position_of_this_type => 926
+        case DiagKindRefactor.sema_property_override_implement_type_diff => 927
+        case DiagKindRefactor.typealias_unused_type_parameters => 928
+        case DiagKindRefactor.sema_capture_has_shadow_variable => 929
+        case DiagKindRefactor.sema_useless_exception_type => 930
+        case DiagKindRefactor.sema_ignore_open => 931
+        case DiagKindRefactor.sema_diag_end => 932
+        case DiagKindRefactor.conditional_compilation_unexpected_cfg_name => 933
+        case DiagKindRefactor.parse_deprecated_interop_annotation => 934
+        case DiagKindRefactor.parse_objc_func_must_be_foreign => 935
+        case DiagKindRefactor.sema_objc_mirror_interface_subtype_must_be_annotated => 936
+        case DiagKindRefactor.sema_java_impl_prop_must_be_java_compatible => 937
+        case DiagKindRefactor.parse_local_mode_disabled => 938
+        case DiagKindRefactor.parse_unexpected_modal_type => 939
+        case DiagKindRefactor.sema_local_api_disabled => 940
+        case DiagKindRefactor.parse_foreign_name_on_arkts_constructor => 941
+        case DiagKindRefactor.parse_arkts_rest_param_on_block => 942
+        case DiagKindRefactor.parse_arkts_raw_value_on_block => 943
+        case DiagKindRefactor.parse_arkts_has_this_on_block => 944
+        case DiagKindRefactor.parse_arkts_rest_param_non_foreign_not_supported => 945
+        case DiagKindRefactor.parse_raw_value_not_literal => 946
+        case DiagKindRefactor.parse_has_this_invalid_argument => 947
+        case DiagKindRefactor.parse_rest_param_function_has_named_params => 948
+        case DiagKindRefactor.sema_arkts_requires_experimental => 949
+        case DiagKindRefactor.sema_arkts_requires_ohos_target => 950
+        case DiagKindRefactor.sema_arkts_bridge_pending => 951
+        case DiagKindRefactor.sema_arkts_foreign_var_unsupported => 952
+        case DiagKindRefactor.sema_arkts_exported_var_unsupported_type => 953
+        case DiagKindRefactor.sema_arkts_global_var_not_foreign_func => 954
+        case DiagKindRefactor.sema_arkts_global_var_has_params => 955
+        case DiagKindRefactor.sema_arkts_global_var_value_invalid => 956
+        case DiagKindRefactor.sema_arkts_enum_member => 957
+        case DiagKindRefactor.sema_arkts_enum_generic => 958
+        case DiagKindRefactor.sema_arkts_enum_super => 959
+        case DiagKindRefactor.sema_arkts_enum_non_exhaustive => 960
+        case DiagKindRefactor.sema_arkts_enum_payload => 961
+        case DiagKindRefactor.sema_arkts_enum_payload_arity => 962
+        case DiagKindRefactor.sema_arkts_raw_value_misplaced => 963
+        case DiagKindRefactor.sema_arkts_raw_value_payload_ctor => 964
+        case DiagKindRefactor.sema_arkts_enum_value_type_mismatch => 965
+        case DiagKindRefactor.sema_arkts_foreign_wrapper_unavailable => 966
+        case DiagKindRefactor.sema_arkts_foreign_unsupported_signature => 967
+        case DiagKindRefactor.sema_arkts_foreign_support_unavailable => 968
+        case DiagKindRefactor.sema_arkts_foreign_param_type_unsupported => 969
+        case DiagKindRefactor.sema_arkts_foreign_ret_type_unsupported => 970
+        case DiagKindRefactor.sema_arkts_foreign_option_invalid => 971
+        case DiagKindRefactor.sema_arkts_foreign_option_duplicated => 972
+        case DiagKindRefactor.sema_arkts_option_invalid => 973
+        case DiagKindRefactor.sema_arkts_option_duplicated => 974
+        case DiagKindRefactor.sema_arkts_foreign_module_empty => 975
+        case DiagKindRefactor.sema_arkts_foreign_name_empty => 976
+        case DiagKindRefactor.sema_arkts_foreign_namespace_empty => 977
+        case DiagKindRefactor.sema_arkts_foreign_namespace_invalid => 978
+        case DiagKindRefactor.sema_arkts_option_empty => 979
+        case DiagKindRefactor.sema_arkts_namespace_invalid => 980
+        case DiagKindRefactor.sema_arkts_foreign_rest_type_unsupported => 981
+        case DiagKindRefactor.sema_arkts_foreign_named_param_without_default => 982
+        case DiagKindRefactor.sema_arkts_foreign_module_path_invalid => 983
+        case DiagKindRefactor.sema_arkts_foreign_external_type_deferred => 984
+        case DiagKindRefactor.sema_arkts_foreign_class_invalid => 985
+        case DiagKindRefactor.sema_arkts_write_only_read => 986
+        case DiagKindRefactor.sema_arkts_write_only_placement_invalid => 987
+        case DiagKindRefactor.sema_arkts_foreign_interface_invalid => 988
+        case DiagKindRefactor.sema_arkts_foreign_interface_impl_invalid => 989
+        case DiagKindRefactor.sema_arkts_entry_shape_not_supported => 990
+        case DiagKindRefactor.sema_arkts_has_this_not_supported => 991
+        case DiagKindRefactor.sema_arkts_entry_name_duplicated => 992
+        case DiagKindRefactor.sema_arkts_entry_generated_name_conflict => 993
+        case DiagKindRefactor.sema_arkts_option_module_only_foreign => 994
+        case DiagKindRefactor.sema_arkts_annotation_placement_invalid => 995
+        case DiagKindRefactor.sema_arkts_generic_foreign_unsupported => 996
+        case DiagKindRefactor.sema_arkts_foreign_named_param_not_option => 997
+        case DiagKindRefactor.sema_arkts_foreign_function_generic => 998
+        case DiagKindRefactor.sema_arkts_module_path_invalid => 999
+        case DiagKindRefactor.sema_arkts_has_this_placement_invalid => 1000
+        case DiagKindRefactor.sema_arkts_has_this_global_var_conflict => 1001
+        case DiagKindRefactor.sema_arkts_has_this_overload_conflict => 1002
+        case DiagKindRefactor.sema_arkts_has_this_type_unsupported => 1003
+        case DiagKindRefactor.sema_arkts_decl_cannot_be_extended => 1004
+        case DiagKindRefactor.sema_arkts_foreign_runtime_unavailable => 1005
+        case DiagKindRefactor.parse_wasm_js_annotation_syntax => 1006
+        case DiagKindRefactor.parse_wasm_js_unknown_option => 1007
+        case DiagKindRefactor.parse_wasm_js_duplicate_option => 1008
+        case DiagKindRefactor.parse_wasm_js_option_type => 1009
+        case DiagKindRefactor.parse_wasm_js_empty_option => 1010
+        case DiagKindRefactor.parse_wasm_js_option_conflict => 1011
+        case DiagKindRefactor.parse_wasm_js_annotation_placement => 1012
+        case DiagKindRefactor.parse_wasm_js_requires_target => 1013
+        case DiagKindRefactor.parse_wasm_js_foreign_definition => 1014
+        case DiagKindRefactor.parse_wasm_js_invalid_export_name => 1015
+        case DiagKindRefactor.parse_wasm_js_reserved_export_name => 1016
+        case DiagKindRefactor.macro_expand_diag_begin => 1017
+        case DiagKindRefactor.macro_undeclared_identifier => 1018
+        case DiagKindRefactor.macro_expect_attributed_macro => 1019
+        case DiagKindRefactor.macro_evaluate_failed => 1020
+        case DiagKindRefactor.macro_expect_macro_definition => 1021
+        case DiagKindRefactor.macro_undefined_pkg_name => 1022
+        case DiagKindRefactor.macro_expect_plain_macro => 1023
+        case DiagKindRefactor.macro_expand_invalid_attr_tokens => 1024
+        case DiagKindRefactor.macro_expand_invalid_input_tokens => 1025
+        case DiagKindRefactor.macro_expand_invalid_escape => 1026
+        case DiagKindRefactor.macro_unexpect_def_and_call_in_same_pkg => 1027
+        case DiagKindRefactor.macro_expand_invalid_node_replace => 1028
+        case DiagKindRefactor.macro_ambiguous_match => 1029
+        case DiagKindRefactor.macro_using_error => 1030
+        case DiagKindRefactor.can_not_open_macro_library => 1031
+        case DiagKindRefactor.macro_expect_decl_not_enum_constructor => 1032
+        case DiagKindRefactor.macro_expect_declaration => 1033
+        case DiagKindRefactor.macro_expect_enum_constructor => 1034
+        case DiagKindRefactor.macro_expect_one_enum_constructor => 1035
+        case DiagKindRefactor.macro_expect_one_expr => 1036
+        case DiagKindRefactor.macro_unexpect_no_expr => 1037
+        case DiagKindRefactor.macro_call_map_to_empty_value_token => 1038
+        case DiagKindRefactor.macro_call_map_info_failed => 1039
+        case DiagKindRefactor.macro_call_save_file_failed => 1040
+        case DiagKindRefactor.macro_named_parameter_after_unnamed => 1041
+        case DiagKindRefactor.macro_unexpected_empty_parameter => 1042
+        case DiagKindRefactor.macro_assert_parent_context_failed => 1043
+        case DiagKindRefactor.macro_build_in_unexpect_params => 1044
+        case DiagKindRefactor.macro_build_in_unexpect_params_attrs => 1045
+        case DiagKindRefactor.macro_is_deprecated_error => 1046
+        case DiagKindRefactor.macro_is_deprecated_warning => 1047
+        case DiagKindRefactor.macro_expand_diag_end => 1048
+        case DiagKindRefactor.chir_file_might_circular_dependency => 1049
+        case DiagKindRefactor.chir_sancov_illegal_usage_of_pc_table => 1050
+        case DiagKindRefactor.chir_sancov_illegal_usage_of_level => 1051
+        case DiagKindRefactor.interp_cannot_interp_node => 1052
+        case DiagKindRefactor.const_eval_exception => 1053
     }
 }

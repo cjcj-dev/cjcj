@@ -4,8 +4,6 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::sema.Interop.IsGatedArkTSDecl
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
@@ -24,10 +22,10 @@ public func RequiresCSignatureCheck(fd: FuncDecl): Bool {
 private func TypeCheckDeclEmitDiag(
     diag: BasicDiagnosticEngine,
     node: Node,
-    kind: BasicDiagKind,
-    args!: Array<BasicDiagArgument> = Array<BasicDiagArgument>()
+    kind: BasicDiagKindRefactor,
+    arguments!: Array<String> = Array<String>()
 ): Unit {
-    let builder = Diagnose(diag, node, kind, args: args)
+    let builder = DiagnoseRefactor(diag, kind, node, arguments: arguments)
     builder.Emit()
 }
 
@@ -269,8 +267,7 @@ public func CheckStaticVarAccessNonStatic(diag: BasicDiagnosticEngine, vd: VarDe
                 !target.IsTypeDecl() && !target.TestAttr(Attribute.CONSTRUCTOR) &&
                 !target.TestAttr(Attribute.ENUM_CONSTRUCTOR) && hasOuterDecl
             if (invalidAccess) {
-                Diagnose(diag, vd, BasicDiagKind.sema_static_variable_cannot_access_non_static_member,
-                    args: [BasicDiagArgument(refExpr.ref.identifier.Val())]).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_static_variable_cannot_access_non_static_member, vd, arguments: [refExpr.ref.identifier.Val()]).Emit()
             }
         } else if (node.astKind == ASTKind.MEMBER_ACCESS || node.astKind == ASTKind.FUNC_BODY) {
             return VisitAction.SKIP_CHILDREN
@@ -291,8 +288,7 @@ public func CheckPropDecl(pd: PropDecl, typeSynthesizer: (Type) -> Ty, declSynth
     if (let Some(modifier) <- redefModifier) {
         if (let None <- staticModifier) {
             if (let Some(diagValue) <- diag) {
-                TypeCheckDeclEmitDiag(diagValue, modifier, BasicDiagKind.sema_redef_modify_static_func,
-                    args: [BasicDiagArgument("property")])
+                TypeCheckDeclEmitDiag(diagValue, modifier, BasicDiagKindRefactor.sema_redef_modify_static_func, arguments: ["property"])
             }
             pd.SetTy(TypeManager.GetInvalidTy())
         }
@@ -306,14 +302,12 @@ public func CheckPropDecl(pd: PropDecl, typeSynthesizer: (Type) -> Ty, declSynth
             if (!body.paramLists.isEmpty()) {
                 if (!body.paramLists[0].params.isEmpty()) {
                     if (let Some(diagValue2) <- diag) {
-                        TypeCheckDeclEmitDiag(diagValue2, getter, BasicDiagKind.sema_cannot_have_parameter,
-                            args: [BasicDiagArgument("getter")])
+                        TypeCheckDeclEmitDiag(diagValue2, getter, BasicDiagKindRefactor.sema_cannot_have_parameter, arguments: ["getter"])
                     }
                 }
                 if (body.paramLists.size > 1) {
                     if (let Some(diagValue3) <- diag) {
-                        TypeCheckDeclEmitDiag(diagValue3, getter, BasicDiagKind.sema_cannot_currying,
-                            args: [BasicDiagArgument("getter")])
+                        TypeCheckDeclEmitDiag(diagValue3, getter, BasicDiagKindRefactor.sema_cannot_currying, arguments: ["getter"])
                     }
                 }
             }
@@ -324,8 +318,7 @@ public func CheckPropDecl(pd: PropDecl, typeSynthesizer: (Type) -> Ty, declSynth
         if (let Some(body2) <- setter.funcBody) {
             if (body2.paramLists.size > 1) {
                 if (let Some(diagValue4) <- diag) {
-                    TypeCheckDeclEmitDiag(diagValue4, setter, BasicDiagKind.sema_cannot_currying,
-                        args: [BasicDiagArgument("setter")])
+                    TypeCheckDeclEmitDiag(diagValue4, setter, BasicDiagKindRefactor.sema_cannot_currying, arguments: ["setter"])
                 }
             }
         }
@@ -348,16 +341,13 @@ public func TypeCheckDeclCheckOperatorOverloadFunc(diag: BasicDiagnosticEngine, 
             }
             if (funcTy.paramTys.size == 0) {
                 if (!IsUnaryOperator(fd.op)) {
-                    TypeCheckDeclEmitDiag(diag, fd, BasicDiagKind.sema_operator_overload_invalid_num_parameter,
-                        args: [BasicDiagArgument(fd.identifier.Val())])
+                    TypeCheckDeclEmitDiag(diag, fd, BasicDiagKindRefactor.sema_operator_overload_invalid_num_parameter, arguments: [fd.identifier.Val()])
                     return false
                 }
                 if (let Some(outer) <- fd.outerDecl) {
                     if (let Some(baseTy) <- outer.GetTy()) {
                         if (IsBuiltinUnaryExpr(fd.op, baseTy)) {
-                            TypeCheckDeclEmitDiag(diag, fd,
-                                BasicDiagKind.sema_operator_overload_built_in_unary_operator,
-                                args: [BasicDiagArgument(fd.identifier.Val()), BasicDiagArgument(baseTy.String())])
+                            TypeCheckDeclEmitDiag(diag, fd, BasicDiagKindRefactor.sema_operator_overload_built_in_unary_operator, arguments: [fd.identifier.Val(), baseTy.String()])
                             return false
                         }
                     }
@@ -366,20 +356,17 @@ public func TypeCheckDeclCheckOperatorOverloadFunc(diag: BasicDiagnosticEngine, 
             }
             if (funcTy.paramTys.size == 1) {
                 if (!IsBinaryOperator(fd.op)) {
-                    TypeCheckDeclEmitDiag(diag, fd, BasicDiagKind.sema_operator_overload_invalid_num_parameter,
-                        args: [BasicDiagArgument(fd.identifier.Val())])
+                    TypeCheckDeclEmitDiag(diag, fd, BasicDiagKindRefactor.sema_operator_overload_invalid_num_parameter, arguments: [fd.identifier.Val()])
                     return false
                 }
                 if (fd.fullPackageName != "std.core") {
                     if (let Some(outer) <- fd.outerDecl) {
                         if (let Some(baseTy) <- outer.GetTy()) {
                             if (IsBuiltinBinaryExpr(fd.op, baseTy, funcTy.paramTys[0])) {
-                                TypeCheckDeclEmitDiag(diag, fd,
-                                    BasicDiagKind.sema_operator_overload_built_in_binary_operator,
-                                    args: [
-                                        BasicDiagArgument(fd.identifier.Val()),
-                                        BasicDiagArgument(baseTy.String()),
-                                        BasicDiagArgument(funcTy.paramTys[0].String())
+                                TypeCheckDeclEmitDiag(diag, fd, BasicDiagKindRefactor.sema_operator_overload_built_in_binary_operator, arguments: [
+                                        fd.identifier.Val(),
+                                        baseTy.String(),
+                                        funcTy.paramTys[0].String()
                                     ])
                                 return false
                             }
@@ -394,8 +381,7 @@ public func TypeCheckDeclCheckOperatorOverloadFunc(diag: BasicDiagnosticEngine, 
     } else {
         return true
     }
-    TypeCheckDeclEmitDiag(diag, fd, BasicDiagKind.sema_operator_overload_invalid_num_parameter,
-        args: [BasicDiagArgument(fd.identifier.Val())])
+    TypeCheckDeclEmitDiag(diag, fd, BasicDiagKindRefactor.sema_operator_overload_invalid_num_parameter, arguments: [fd.identifier.Val()])
     return false
 }
 
@@ -410,14 +396,12 @@ public func TypeCheckDeclCheckIndexOperatorOverload(
     }
     let body = fd.funcBody.getOrThrow()
     if (body.paramLists.isEmpty()) {
-        TypeCheckDeclEmitDiag(diag, fd, BasicDiagKind.sema_operator_overload_invalid_num_parameter,
-            args: [BasicDiagArgument(fd.identifier.Val())])
+        TypeCheckDeclEmitDiag(diag, fd, BasicDiagKindRefactor.sema_operator_overload_invalid_num_parameter, arguments: [fd.identifier.Val()])
         return false
     }
     let params = body.paramLists[0].params
     if (params.isEmpty()) {
-        TypeCheckDeclEmitDiag(diag, fd, BasicDiagKind.sema_operator_overload_invalid_num_parameter,
-            args: [BasicDiagArgument(fd.identifier.Val())])
+        TypeCheckDeclEmitDiag(diag, fd, BasicDiagKindRefactor.sema_operator_overload_invalid_num_parameter, arguments: [fd.identifier.Val()])
         return false
     }
     if (!params[params.size - 1].isNamedParam) {
@@ -512,8 +496,7 @@ public func TypeCheckDeclSynchronizeTypeAndInitializer(
                     vd.SetTy(TypeManager.GetInvalidTy())
                     if (let Some(diagValue) <- diag) {
                         if (vd.ShouldDiagnose() && !CanSkipDiag(initializer)) {
-                            Diagnose(diagValue, initializer,
-                                BasicDiagKind.sema_cfunc_var_cannot_have_var_param).Emit()
+                            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_cfunc_var_cannot_have_var_param, initializer).Emit()
                         }
                     }
                     return TypeManager.GetInvalidTy()
@@ -551,7 +534,7 @@ public func TypeCheckDeclSetEnumElementTy(
         return TypeCheckDeclSetEnumElementTyForFunc(tm, funcDecl, diag: diag)
     }
     if (let Some(diagValue) <- diag) {
-        TypeCheckDeclEmitDiag(diagValue, constructor, BasicDiagKind.sema_invalid_constructor_in_enum)
+        TypeCheckDeclEmitDiag(diagValue, constructor, BasicDiagKindRefactor.sema_invalid_constructor_in_enum)
     }
     constructor.SetTy(TypeManager.GetInvalidTy())
     return TypeManager.GetInvalidTy()
@@ -572,11 +555,9 @@ private func TypeCheckDeclCheckEnumFuncDeclIsCStructParam(diag: BasicDiagnosticE
                     if (let Some(decl) <- structTy.declPtr) {
                         if (decl.identifier.Val() != "String") {
                             if (let Some(outer) <- funcDecl.outerDecl) {
-                                Diagnose(diag, funcDecl,
-                                    BasicDiagKind.sema_enum_pattern_func_param_cty_error,
-                                    args: [
-                                        BasicDiagArgument(funcDecl.identifier.Val()),
-                                        BasicDiagArgument(outer.identifier.Val())
+                                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_enum_pattern_func_param_cty_error, funcDecl, arguments: [
+                                        funcDecl.identifier.Val(),
+                                        outer.identifier.Val()
                                     ]).Emit()
                             }
                         }
@@ -637,8 +618,7 @@ public func TypeCheckDeclSetEnumElementTyForFunc(
     if (let Some(diagValue) <- diag) {
         let outer = funcDecl.outerDecl.getOrThrow()
         if (outer.TestAttr(Attribute.C)) {
-            Diagnose(diagValue, funcDecl, BasicDiagKind.sema_enum_pattern_func_cty_error,
-                args: [BasicDiagArgument(funcDecl.identifier.Val()), BasicDiagArgument(outer.identifier.Val())]).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_enum_pattern_func_cty_error, funcDecl, arguments: [funcDecl.identifier.Val(), outer.identifier.Val()]).Emit()
         } else {
             TypeCheckDeclCheckEnumFuncDeclIsCStructParam(diagValue, funcDecl)
         }
@@ -775,12 +755,11 @@ public func CheckTypeAliasAccess(diag: BasicDiagnosticEngine, tad: TypeAliasDecl
             if (let Some(target) <- refType.ref.target) {
                 if (target.astKind != ASTKind.GENERIC_PARAM_DECL &&
                     !TypeCheckDeclIsCompatibleAccessLevel(tadLevel, GetAccessLevel(target))) {
-                    Diagnose(diag, tad, BasicDiagKind.sema_typealias_external_refer_internal,
-                        args: [
-                            BasicDiagArgument(tadLevelStr),
-                            BasicDiagArgument(tad.identifier.Val()),
-                            BasicDiagArgument(GetAccessLevelStr(target)),
-                            BasicDiagArgument(target.identifier.Val())
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_typealias_external_refer_internal, tad, arguments: [
+                            tadLevelStr,
+                            tad.identifier.Val(),
+                            GetAccessLevelStr(target),
+                            target.identifier.Val()
                         ]).Emit()
                 }
             }
@@ -808,8 +787,7 @@ public func CheckTypeAlias(
     if (let Some(_) <- tad.generic) {
         let unusedTys = GetUnusedTysInTypeAlias(tad)
         if (!unusedTys.isEmpty()) {
-            Diagnose(diag, tad, BasicDiagKind.typealias_unused_type_parameters,
-                args: [BasicDiagArgument(Ty.GetTypesToStr(unusedTys, ","))]).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.typealias_unused_type_parameters, tad, arguments: [Ty.GetTypesToStr(unusedTys, ",")]).Emit()
         }
     }
     if (!typeNode.TestAttr(Attribute.IS_CHECK_VISITED)) {
@@ -843,8 +821,7 @@ private func TypeCheckDeclCheckImplementedInterfaces(
         }
         if (!hasInterface) {
             interfaceType.SetTy(TypeManager.GetInvalidTy())
-            TypeCheckDeclEmitDiag(diag, decl, BasicDiagKind.sema_type_implement_non_interface,
-                args: [BasicDiagArgument(declKind), BasicDiagArgument(decl.identifier.Val())])
+            TypeCheckDeclEmitDiag(diag, decl, BasicDiagKindRefactor.sema_type_implement_non_interface, arguments: [declKind, decl.identifier.Val()])
             valid = false
         }
     }
@@ -881,9 +858,7 @@ public func TypeCheckDeclCheckStructInheritedTypes(diag: BasicDiagnosticEngine, 
     if (let Some(structTy) <- structDecl.GetTy()) {
         if (Ty.IsCStructType(structTy)) {
             if (let Some(generic) <- structDecl.generic) {
-                let builder = diag.Diagnose(generic.leftAnglePos,
-                    BasicDiagKind.sema_cffi_cannot_have_type_param,
-                    args: [BasicDiagArgument("struct with @C")])
+                let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_cffi_cannot_have_type_param, generic.leftAnglePos, arguments: ["struct with @C"])
                 builder.Emit()
                 valid = false
             }

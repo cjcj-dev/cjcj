@@ -1,8 +1,7 @@
 package cjcj::sema.TypeCheckExpr
 
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 import cjcj::sema.Desugar.*
 
@@ -102,8 +101,7 @@ extend TypeChecker {
         me.SetTy(joinedMeTy)
         if (let Some(errMsg) <- optErrs) {
             if (let Some(diag) <- impl.diag) {
-                let builder = Diagnose(diag, me, BasicDiagKind.sema_type_incompatible,
-                    args: [BasicDiagArgument("MatchCase")])
+                let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_type_incompatible, me, arguments: ["MatchCase"])
                 builder.AddNote(errMsg)
                 builder.Emit()
             }

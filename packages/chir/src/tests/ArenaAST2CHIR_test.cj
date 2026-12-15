@@ -19,7 +19,7 @@ import cjcj::ast.{ASTMode, ArrayExpr, ArrayTy, Attribute as AstAttr, CallExpr, C
     SpawnExpr, SrcIdentifier, StructBody, StructDecl, StructTy, SubscriptExpr, ThrowExpr, TokenKind, TryExpr, TupleTy,
     TypeKind as AstTypeKind, UnaryExpr, VArrayTy, ExtendDecl, IntersectionTy, UnionTy, VarDecl, VarPattern, WhileExpr,
     WildcardExpr, WildcardPattern}
-import cjcj::basic.{Diagnostic, DiagnosticEngine, DiagnosticHandler, DiagHandlerKind, DiagKind,
+import cjcj::basic.{Diagnostic, DiagnosticEngine, DiagnosticHandler, DiagHandlerKind, DiagKindRefactor,
     Linkage as BasicLinkage, LinkageToInt as BasicLinkageToInt}
 import cjcj::sema.TypeManager
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarRangeExpr
@@ -32,7 +32,7 @@ private class DependencyCycleHandler <: DiagnosticHandler {
     init(diag: DiagnosticEngine) { super(diag, DiagHandlerKind.HANDLER) }
 
     public override func HandleDiagnose(diagnostic: Diagnostic): Unit {
-        if (diagnostic.kind == DiagKind.chir_file_might_circular_dependency) {
+        if (diagnostic.rKind == DiagKindRefactor.chir_file_might_circular_dependency) {
             stackDepth = Exception().getStackTrace().size
         }
     }

@@ -2,9 +2,7 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 
 private func BoolTy(): Ty {
@@ -247,7 +245,7 @@ public func CheckMatchExprNoSelectorExhaustiveness(me: MatchExpr, hasDefault!: B
         if (Ty.IsInitialTy(matchCaseOther.GetTy())) {
             ok = false
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, matchCaseOther, BasicDiagKind.sema_match_case_has_no_type).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_match_case_has_no_type, matchCaseOther).Emit()
             }
         }
         idx++
@@ -255,7 +253,7 @@ public func CheckMatchExprNoSelectorExhaustiveness(me: MatchExpr, hasDefault!: B
     if (!foundDefault) {
         ok = false
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, me, BasicDiagKind.sema_match_case_must_have_default).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_match_case_must_have_default, me).Emit()
         }
     }
     if (foundDefault) {
@@ -321,13 +319,11 @@ public func SynNormalMatchCaseBody(typeManager: TypeManager, ctx: ASTContext,
     if (let Some(errMsg) <- optErrs) {
         if (let Some(engine) <- diag) {
             let builder = if (SugarKindEq(me.sugarKind, SugarKind.IF_LET)) {
-                Diagnose(engine, me, BasicDiagKind.sema_diag_report_error_message,
-                    args: [BasicDiagArgument("types " + Ty.ToString(me.matchCases[0].GetTy()) + " and " +
+                DiagnoseRefactor(engine, BasicDiagKindRefactor.sema_diag_report_error_message, me, arguments: ["types " + Ty.ToString(me.matchCases[0].GetTy()) + " and " +
                         Ty.ToString(me.matchCases[1].GetTy()) +
-                        " of the two branches of this 'if' expression mismatch")])
+                        " of the two branches of this 'if' expression mismatch"])
             } else {
-                Diagnose(engine, me, BasicDiagKind.sema_type_incompatible,
-                    args: [BasicDiagArgument("MatchCase")])
+                DiagnoseRefactor(engine, BasicDiagKindRefactor.sema_type_incompatible, me, arguments: ["MatchCase"])
             }
             builder.AddNote(errMsg)
             builder.Emit()

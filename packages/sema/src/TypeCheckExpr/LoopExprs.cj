@@ -1,8 +1,7 @@
 package cjcj::sema.TypeCheckExpr
 
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 
 extend TypeChecker {
@@ -12,8 +11,7 @@ extend TypeChecker {
         }
         if (let Some(diagValue) <- impl.diag) {
             let tyStr = expr.GetTy().getOrThrow().String()
-            let builder = Diagnose(diagValue, expr,
-                BasicDiagKind.sema_expr_in_forin_must_has_iterator, args: [BasicDiagArgument(tyStr)])
+            let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_expr_in_forin_must_has_iterator, expr, arguments: [tyStr])
             builder.Emit()
         }
     }
@@ -23,15 +21,14 @@ extend TypeChecker {
             return
         }
         if (let Some(diagValue) <- impl.diag) {
-            let builder = Diagnose(diagValue, expr, BasicDiagKind.sema_wrong_forin_guard)
+            let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_wrong_forin_guard, expr)
             builder.Emit()
         }
     }
 
     private func DiagnoseForInPattern(forInExpr: ForInExpr): Unit {
         if (let Some(diagValue) <- impl.diag) {
-            let builder = Diagnose(diagValue, forInExpr,
-                BasicDiagKind.sema_forin_pattern_must_be_irrefutable)
+            let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_forin_pattern_must_be_irrefutable, forInExpr)
             builder.Emit()
         }
     }

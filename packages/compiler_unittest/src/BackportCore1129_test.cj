@@ -1,7 +1,7 @@
 package cjcj::compiler_unittest
 
 import cjcj::ast.*
-import cjcj::basic.{DiagCategory, DiagKind, DiagKindRefactor, DiagnosticEngine, Position}
+import cjcj::basic.{DiagCategory, DiagKindRefactor, DiagnosticEngine, Position}
 import cjcj::frontend.CompileStage
 import cjcj::sema.{Collector, TypeManager}
 import cjcj::sema.CJMP.MPTypeCheckerImpl
@@ -75,7 +75,7 @@ class BackportCore1129Test {
         checker.PrepareTypeCheck4CJMP(pkg)
         let diagnostics = diag.GetCategoryDiagnostic(DiagCategory.SEMA)
         @Assert(diagnostics.size, 1)
-        @Expect(diagnostics[0].kind, DiagKind.sema_generic_member_type_argument_different)
+        @Expect(diagnostics[0].rKind, DiagKindRefactor.sema_generic_member_type_argument_different)
         @Expect(common.TestAttr(Attribute.IS_BROKEN), true)
         @Expect(specific.TestAttr(Attribute.IS_BROKEN), true)
         @Expect(refEq(member.outerDecl.getOrThrow(), common), true)

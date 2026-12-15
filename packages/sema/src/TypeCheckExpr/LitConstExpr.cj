@@ -1,8 +1,6 @@
 package cjcj::sema.TypeCheckExpr
 
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.MakeRange as BasicMakeRange
@@ -66,8 +64,7 @@ public func ChkLitConstExprOfTypeBool(typeManager: TypeManager, target: Ty, lce:
         return true
     }
     if (let Some(diagValue) <- diag) {
-        Diagnose(diagValue, lce, BasicDiagKind.sema_cannot_convert_literal,
-            args: [BasicDiagArgument("a boolean"), BasicDiagArgument(target.String())]).Emit()
+        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_cannot_convert_literal, lce, arguments: ["a boolean", target.String()]).Emit()
     }
     lce.SetTy(TypeManager.GetNonNullTy(lce.GetTy() ?? TypeManager.GetInvalidTy()))
     return false
@@ -102,8 +99,7 @@ public func ChkLitConstExprOfTypeInteger(typeManager: TypeManager, target: Ty, l
             return true
         }
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, lce, BasicDiagKind.sema_cannot_convert_literal,
-                args: [BasicDiagArgument(lce.stringValue), BasicDiagArgument(target.String())]).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_cannot_convert_literal, lce, arguments: [lce.stringValue, target.String()]).Emit()
         }
         return false
     }
@@ -117,8 +113,7 @@ public func ChkLitConstExprOfTypeInteger(typeManager: TypeManager, target: Ty, l
     }
     if (!target.IsInvalid()) {
         if (let Some(diagValue2) <- diag) {
-            Diagnose(diagValue2, lce, BasicDiagKind.sema_cannot_convert_literal,
-                args: [BasicDiagArgument("an integer"), BasicDiagArgument(target.String())]).Emit()
+            DiagnoseRefactor(diagValue2, BasicDiagKindRefactor.sema_cannot_convert_literal, lce, arguments: ["an integer", target.String()]).Emit()
         }
         let _ = InvalidLitConstExpr(lce)
         return false
@@ -142,8 +137,7 @@ public func ChkLitConstExprOfTypeFloat(typeManager: TypeManager, target: Ty, lce
             return true
         }
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, lce, BasicDiagKind.sema_cannot_convert_literal,
-                args: [BasicDiagArgument(lce.stringValue), BasicDiagArgument(target.String())]).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_cannot_convert_literal, lce, arguments: [lce.stringValue, target.String()]).Emit()
         }
         return false
     }
@@ -156,8 +150,7 @@ public func ChkLitConstExprOfTypeFloat(typeManager: TypeManager, target: Ty, lce
         return true
     }
     if (let Some(diagValue2) <- diag) {
-        Diagnose(diagValue2, lce, BasicDiagKind.sema_cannot_convert_literal,
-            args: [BasicDiagArgument("a floating-point"), BasicDiagArgument(target.String())]).Emit()
+        DiagnoseRefactor(diagValue2, BasicDiagKindRefactor.sema_cannot_convert_literal, lce, arguments: ["a floating-point", target.String()]).Emit()
     }
     lce.SetTy(TypeManager.GetNonNullTy(lce.GetTy() ?? TypeManager.GetInvalidTy()))
     return false
@@ -175,8 +168,7 @@ public func ChkLitConstExprOfTypeChar(typeManager: TypeManager, target: Ty, lce:
         return true
     }
     if (let Some(diagValue) <- diag) {
-        Diagnose(diagValue, lce, BasicDiagKind.sema_cannot_convert_literal,
-            args: [BasicDiagArgument("a character"), BasicDiagArgument(target.String())]).Emit()
+        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_cannot_convert_literal, lce, arguments: ["a character", target.String()]).Emit()
     }
     lce.SetTy(TypeManager.GetNonNullTy(lce.GetTy() ?? TypeManager.GetInvalidTy()))
     return false
@@ -254,9 +246,7 @@ public func SynLitConstStringExpr(lce: LitConstExpr, stringTy!: Option<Ty> = Non
             if (!tm.IsSubtype(blockTy, toStringInterfaceTy)) {
                 if (Ty.IsTyCorrect(blockTy)) {
                     if (let Some(diagValue) <- diag) {
-                        let builder = Diagnose(diagValue, block,
-                            BasicDiagKind.sema_invalid_string_implementation,
-                            args: [BasicDiagArgument(blockTy.String())])
+                        let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_invalid_string_implementation, block, arguments: [blockTy.String()])
                         builder.Emit()
                     }
                 }

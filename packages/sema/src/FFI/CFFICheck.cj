@@ -5,8 +5,6 @@ import cjcj::ast.*
 import cjcj::sema.Interop.{IsArkTSDecl, IsGatedArkTSDecl, CheckAnnoRawValue}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::sema.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Position as BasicPosition
@@ -56,12 +54,6 @@ public func GetFuncBodyRange(body: FuncBody, typeNode: Type): BasicRange {
 private func EmitRefactor(diag: BasicDiagnosticEngine, kind: BasicDiagKindRefactor, node: Node,
     args!: Array<String> = Array<String>()): Unit {
     let builder = DiagnoseRefactor(diag, kind, node, arguments: args)
-    builder.Emit()
-}
-
-private func EmitLegacy(diag: BasicDiagnosticEngine, kind: BasicDiagKind, node: Node,
-    args!: Array<BasicDiagArgument> = Array<BasicDiagArgument>()): Unit {
-    let builder = diag.Diagnose(node.begin, kind, args: args)
     builder.Emit()
 }
 
@@ -163,19 +155,11 @@ public func CheckAnnoC(decl: Decl, annotation: Annotation, diag: BasicDiagnostic
     }
     if (decl.astKind == ASTKind.FUNC_DECL) {
         if (let Some(generic) <- decl.GetGeneric()) {
-            EmitLegacy(
-                diag,
-                BasicDiagKind.sema_cffi_cannot_have_type_param,
-                generic,
-                args: [BasicDiagArgument(CFUNC_NAME)])
+            EmitRefactor(diag, BasicDiagKindRefactor.sema_cffi_cannot_have_type_param, generic, args: [CFUNC_NAME])
         }
     }
     if (decl.astKind != ASTKind.FUNC_DECL && decl.astKind != ASTKind.STRUCT_DECL) {
-        EmitLegacy(
-            diag,
-            BasicDiagKind.sema_illegal_use_of_annotation,
-            annotation,
-            args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument("@C")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_use_of_annotation, annotation, args: [DeclKindToString(decl), "@C"])
     } else if (!IsTopLevelDecl(decl)) {
         EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_scope_use_of_annotation, annotation, args: ["@C"])
     }
@@ -274,20 +258,12 @@ public func CheckAnnoCallingConv(decl: Decl, annotation: Annotation, diag: Basic
 
 public func CheckAnnoFastNative(decl: Decl, annotation: Annotation, diag: BasicDiagnosticEngine): Unit {
     if (!annotation.args.isEmpty()) {
-        EmitLegacy(
-            diag,
-            BasicDiagKind.sema_annotation_error_arg_num,
-            annotation.args[0],
-            args: [BasicDiagArgument("@FastNative"), BasicDiagArgument("no")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_annotation_error_arg_num, annotation.args[0], args: ["@FastNative", "no"])
     }
     if (decl.astKind != ASTKind.FUNC_DECL ||
         (!IsExternalForeign(decl) && !decl.HasAnno(AstAnnotationKind.NO_HEAP_ALLOC))) {
         let prefix = if (decl.astKind == ASTKind.FUNC_DECL) { "non-foreign " } else { "" }
-        EmitLegacy(
-            diag,
-            BasicDiagKind.sema_illegal_use_of_annotation,
-            annotation,
-            args: [BasicDiagArgument(prefix + DeclKindToString(decl)), BasicDiagArgument("@FastNative")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_use_of_annotation, annotation, args: [prefix + DeclKindToString(decl), "@FastNative"])
         return
     }
     if (!IsTopLevelDecl(decl)) {
@@ -297,82 +273,60 @@ public func CheckAnnoFastNative(decl: Decl, annotation: Annotation, diag: BasicD
 
 public func CheckAnnoNoHeapAlloc(decl: Decl, annotation: Annotation, diag: BasicDiagnosticEngine): Unit {
     if (!annotation.args.isEmpty()) {
-        EmitLegacy(diag, BasicDiagKind.sema_annotation_error_arg_num, annotation.args[0],
-            args: [BasicDiagArgument("@NoHeapAlloc"), BasicDiagArgument("no")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_annotation_error_arg_num, annotation.args[0], args: ["@NoHeapAlloc", "no"])
     }
     if (decl.astKind != ASTKind.FUNC_DECL) {
-        EmitLegacy(diag, BasicDiagKind.sema_illegal_use_of_annotation, annotation,
-            args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument("@NoHeapAlloc")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_use_of_annotation, annotation, args: [DeclKindToString(decl), "@NoHeapAlloc"])
     }
 }
 
 public func CheckAnnoNoWriteBarrier(decl: Decl, annotation: Annotation, diag: BasicDiagnosticEngine): Unit {
     if (!annotation.args.isEmpty()) {
-        EmitLegacy(diag, BasicDiagKind.sema_annotation_error_arg_num, annotation.args[0],
-            args: [BasicDiagArgument("@NoWriteBarrier"), BasicDiagArgument("no")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_annotation_error_arg_num, annotation.args[0], args: ["@NoWriteBarrier", "no"])
     }
     if (decl.astKind != ASTKind.FUNC_DECL) {
-        EmitLegacy(diag, BasicDiagKind.sema_illegal_use_of_annotation, annotation,
-            args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument("@NoWriteBarrier")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_use_of_annotation, annotation, args: [DeclKindToString(decl), "@NoWriteBarrier"])
     }
 }
 
 public func CheckAnnoNoWriteBarrierRec(decl: Decl, annotation: Annotation, diag: BasicDiagnosticEngine): Unit {
     if (!annotation.args.isEmpty()) {
-        EmitLegacy(diag, BasicDiagKind.sema_annotation_error_arg_num, annotation.args[0],
-            args: [BasicDiagArgument("@NoWriteBarrierRec"), BasicDiagArgument("no")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_annotation_error_arg_num, annotation.args[0], args: ["@NoWriteBarrierRec", "no"])
     }
     if (decl.astKind != ASTKind.FUNC_DECL) {
-        EmitLegacy(diag, BasicDiagKind.sema_illegal_use_of_annotation, annotation,
-            args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument("@NoWriteBarrierRec")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_use_of_annotation, annotation, args: [DeclKindToString(decl), "@NoWriteBarrierRec"])
     }
 }
 
 public func CheckAnnoNoStackGrow(decl: Decl, annotation: Annotation, diag: BasicDiagnosticEngine): Unit {
     if (!annotation.args.isEmpty()) {
-        EmitLegacy(diag, BasicDiagKind.sema_annotation_error_arg_num, annotation.args[0],
-            args: [BasicDiagArgument("@NoStackGrow"), BasicDiagArgument("no")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_annotation_error_arg_num, annotation.args[0], args: ["@NoStackGrow", "no"])
     }
     if (decl.astKind != ASTKind.FUNC_DECL) {
-        EmitLegacy(diag, BasicDiagKind.sema_illegal_use_of_annotation, annotation,
-            args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument("@NoStackGrow")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_use_of_annotation, annotation, args: [DeclKindToString(decl), "@NoStackGrow"])
     }
 }
 
 public func CheckAnnoSystemStack(decl: Decl, annotation: Annotation, diag: BasicDiagnosticEngine): Unit {
     if (!annotation.args.isEmpty()) {
-        EmitLegacy(diag, BasicDiagKind.sema_annotation_error_arg_num, annotation.args[0],
-            args: [BasicDiagArgument("@SystemStack"), BasicDiagArgument("no")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_annotation_error_arg_num, annotation.args[0], args: ["@SystemStack", "no"])
     }
     if (decl.astKind != ASTKind.FUNC_DECL) {
-        EmitLegacy(diag, BasicDiagKind.sema_illegal_use_of_annotation, annotation,
-            args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument("@SystemStack")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_use_of_annotation, annotation, args: [DeclKindToString(decl), "@SystemStack"])
     }
 }
 
 public func CheckAnnoFrozen(decl: Decl, annotation: Annotation, diag: BasicDiagnosticEngine): Unit {
     if (!annotation.args.isEmpty()) {
-        EmitLegacy(
-            diag,
-            BasicDiagKind.sema_annotation_error_arg_num,
-            annotation.args[0],
-            args: [BasicDiagArgument("@Frozen"), BasicDiagArgument("no")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_annotation_error_arg_num, annotation.args[0], args: ["@Frozen", "no"])
     }
     if (decl.astKind != ASTKind.FUNC_DECL && decl.astKind != ASTKind.PROP_DECL) {
-        EmitLegacy(
-            diag,
-            BasicDiagKind.sema_illegal_use_of_annotation,
-            annotation,
-            args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument("@Frozen")])
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_use_of_annotation, annotation, args: [DeclKindToString(decl), "@Frozen"])
         return
     }
     if (let Some(outer) <- decl.outerDecl) {
         if (outer.astKind == ASTKind.FUNC_DECL) {
-            EmitLegacy(
-                diag,
-                BasicDiagKind.sema_illegal_use_of_annotation,
-                annotation,
-                args: [BasicDiagArgument("local function"), BasicDiagArgument("@Frozen")])
+            EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_use_of_annotation, annotation, args: ["local function", "@Frozen"])
         }
     }
 }
@@ -384,21 +338,13 @@ public func PreCheckAnnoForCFFI(decl: Decl, diag: BasicDiagnosticEngine): Unit {
     }
     if (HasModifier(decl, TokenKind.FOREIGN) && !HasCAnnotation(decl) && !decl.HasAnno(AstAnnotationKind.ARKTS)) {
         if (decl.astKind == ASTKind.CLASS_DECL) {
-            EmitLegacy(
-                diag,
-                BasicDiagKind.sema_unexpected_wrapper,
-                decl,
-                args: [BasicDiagArgument("class declaration")])
+            EmitRefactor(diag, BasicDiagKindRefactor.sema_unexpected_wrapper, decl, args: ["class declaration"])
         } else if (decl.astKind == ASTKind.INTERFACE_DECL) {
-            EmitLegacy(
-                diag,
-                BasicDiagKind.sema_unexpected_wrapper,
-                decl,
-                args: [BasicDiagArgument("interface declaration")])
+            EmitRefactor(diag, BasicDiagKindRefactor.sema_unexpected_wrapper, decl, args: ["interface declaration"])
         } else if (decl.astKind == ASTKind.ENUM_DECL) {
-            EmitLegacy(diag, BasicDiagKind.sema_unexpected_wrapper, decl, args: [BasicDiagArgument("enum declaration")])
+            EmitRefactor(diag, BasicDiagKindRefactor.sema_unexpected_wrapper, decl, args: ["enum declaration"])
         } else if (decl.astKind == ASTKind.VAR_DECL) {
-            Diagnose(diag, decl, BasicDiagKind.sema_native_var_error).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_native_var_error, decl).Emit()
         }
     }
     if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
@@ -444,20 +390,14 @@ public func CheckCFuncParam(param: FuncParam, diag: BasicDiagnosticEngine): Unit
         return
     }
     if (param.isNamedParam) {
-        EmitLegacy(diag, BasicDiagKind.sema_cfunc_cannot_have_named_args, param)
+        EmitRefactor(diag, BasicDiagKindRefactor.sema_cfunc_cannot_have_named_args, param)
     }
     if (let Some(ty) <- paramTy) {
         if (ty.IsUnit()) {
-            let builder = diag.Diagnose(
-                param.identifier.GetRawPos(),
-                param.typeNode.getOrThrow().end,
-                BasicDiagKind.sema_cfunc_cannot_have_unit_args)
+            let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_cfunc_cannot_have_unit_args, param.identifier.GetRawPos(), param.typeNode.getOrThrow().end)
             builder.Emit()
         } else if (!Ty.IsMetCType(ty)) {
-            let builder = diag.Diagnose(
-                param.identifier.GetRawPos(),
-                param.typeNode.getOrThrow().end,
-                BasicDiagKind.sema_invalid_cfunc_arg_type)
+            let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_invalid_cfunc_arg_type, param.identifier.GetRawPos(), param.typeNode.getOrThrow().end)
             builder.Emit()
         }
     }
@@ -466,12 +406,10 @@ public func CheckCFuncParam(param: FuncParam, diag: BasicDiagnosticEngine): Unit
 public func CheckCFuncParamType(typeNode: Type, diag: BasicDiagnosticEngine): Unit {
     if (let Some(ty) <- typeNode.GetTy()) {
         if (ty.IsUnit()) {
-            let builder = diag.Diagnose(
-                typeNode.begin, typeNode.end, BasicDiagKind.sema_cfunc_cannot_have_unit_args)
+            let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_cfunc_cannot_have_unit_args, typeNode.begin, typeNode.end)
             builder.Emit()
         } else if (!Ty.IsMetCType(ty)) {
-            let builder = diag.Diagnose(
-                typeNode.begin, typeNode.end, BasicDiagKind.sema_invalid_cfunc_arg_type)
+            let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_invalid_cfunc_arg_type, typeNode.begin, typeNode.end)
             builder.Emit()
         }
     }
@@ -540,11 +478,7 @@ public func CheckCTypeMember(decl: Decl, diag: BasicDiagnosticEngine): Unit {
             }
             if (let Some(varTy) <- varDecl.GetTy()) {
                 if (varTy.IsUnit()) {
-                    let builder = diag.Diagnose(
-                        varDecl.identifier.GetRawPos(),
-                        rangeEnd,
-                        BasicDiagKind.sema_cstruct_cannot_have_unit_fields,
-                        args: [BasicDiagArgument(varDecl.identifier.Val())])
+                    let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_cstruct_cannot_have_unit_fields, varDecl.identifier.GetRawPos(), rangeEnd)
                     builder.Emit()
                     return
                 }
@@ -552,11 +486,7 @@ public func CheckCTypeMember(decl: Decl, diag: BasicDiagnosticEngine): Unit {
                     return
                 }
             }
-            let builder = diag.Diagnose(
-                varDecl.identifier.GetRawPos(),
-                rangeEnd,
-                BasicDiagKind.sema_illegal_member_of_cstruct,
-                args: [BasicDiagArgument(varDecl.identifier.Val()), BasicDiagArgument(outer.identifier.Val())])
+            let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_illegal_member_of_cstruct, varDecl.identifier.GetRawPos(), rangeEnd, arguments: [varDecl.identifier.Val(), outer.identifier.Val()])
             builder.Emit()
         }
     }
@@ -583,7 +513,7 @@ public func CheckUnsafeInvoke(
             isUnsafe = isUnsafe || funcTy.isC
         }
         if (isUnsafe && !call.TestAttr(Attribute.UNSAFE)) {
-            let builder = Diagnose(diag, call, BasicDiagKind.sema_unsafe_function_invoke_failed)
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_unsafe_function_invoke_failed, call)
             builder.Emit()
         }
     }

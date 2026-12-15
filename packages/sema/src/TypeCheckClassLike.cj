@@ -3,8 +3,6 @@ package cjcj::sema
 import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
@@ -31,13 +29,13 @@ private func TypeCheckClassLikeIdentifierRange(decl: Decl): BasicRange {
     return TypeCheckClassLikeRange(decl)
 }
 
-private func TypeCheckClassLikeEmitOld(
+private func TypeCheckClassLikeEmitRefactor(
     diag: BasicDiagnosticEngine,
     node: Node,
-    kind: BasicDiagKind,
-    args!: Array<BasicDiagArgument> = Array<BasicDiagArgument>()
+    kind: BasicDiagKindRefactor,
+    arguments!: Array<String> = Array<String>()
 ): Unit {
-    let builder = Diagnose(diag, node, kind, args: args)
+    let builder = DiagnoseRefactor(diag, kind, node, arguments: arguments)
     builder.Emit()
 }
 
@@ -243,19 +241,16 @@ public func TypeCheckClassLikeCheckAndAddSubDecls(
         }
         if (let Some(superClass) <- (targetDecl as ClassDecl)) {
             if (result.hasSuperClass) {
-                TypeCheckClassLikeEmitOld(diag, typeNode, BasicDiagKind.sema_illegal_multi_inheritance,
-                    args: [BasicDiagArgument(classDecl.identifier.Val())])
+                TypeCheckClassLikeEmitRefactor(diag, typeNode, BasicDiagKindRefactor.sema_illegal_multi_inheritance, arguments: [classDecl.identifier.Val()])
                 result.valid = false
             } else if (result.classLikeCount != 0) {
-                TypeCheckClassLikeEmitOld(diag, typeNode, BasicDiagKind.sema_superclass_must_be_placed_at_first,
-                    args: [BasicDiagArgument(superClass.identifier.Val())])
+                TypeCheckClassLikeEmitRefactor(diag, typeNode, BasicDiagKindRefactor.sema_superclass_must_be_placed_at_first, arguments: [superClass.identifier.Val()])
                 result.valid = false
             }
             TypeCheckClassLikeAddUniqueSubDecl(superClass, classDecl)
             if ((!superClass.TestAttr(Attribute.ABSTRACT) && !superClass.TestAttr(Attribute.OPEN)) ||
                 TypeCheckClassLikeIsDeclOpenToMock(superClass)) {
-                TypeCheckClassLikeEmitOld(diag, typeNode, BasicDiagKind.sema_non_inheritable_super_class,
-                    args: [BasicDiagArgument(superClass.identifier.Val())])
+                TypeCheckClassLikeEmitRefactor(diag, typeNode, BasicDiagKindRefactor.sema_non_inheritable_super_class, arguments: [superClass.identifier.Val()])
                 result.valid = false
             }
             result.hasSuperClass = true
@@ -269,8 +264,7 @@ public func TypeCheckClassLikeCheckAndAddSubDecls(
             }
         }
     }
-    TypeCheckClassLikeEmitOld(diag, typeNode, BasicDiagKind.sema_class_inherit_non_class_nor_interface,
-        args: [BasicDiagArgument(classDecl.identifier.Val())])
+    TypeCheckClassLikeEmitRefactor(diag, typeNode, BasicDiagKindRefactor.sema_class_inherit_non_class_nor_interface, arguments: [classDecl.identifier.Val()])
     result.valid = false
 }
 
@@ -374,8 +368,7 @@ public func TypeCheckClassLikeCheckInterfaceInheritedTypes(
             }
         }
         if (!hasInterfaceTy) {
-            TypeCheckClassLikeEmitOld(diag, interfaceDecl, BasicDiagKind.sema_interface_inherit_non_interface,
-                args: [BasicDiagArgument(interfaceDecl.identifier.Val())])
+            TypeCheckClassLikeEmitRefactor(diag, interfaceDecl, BasicDiagKindRefactor.sema_interface_inherit_non_interface, arguments: [interfaceDecl.identifier.Val()])
             valid = false
         }
     }

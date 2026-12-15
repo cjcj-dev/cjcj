@@ -359,8 +359,7 @@ private func SetMacroCallEvalResult(macCall: MacroCall, diag: DiagnosticEngine):
     let invocation = macCall.RequireInvocation()
     if (MacroExpandFailed(invocation.newTokens) || macCall.status == MacroEvalStatus.FAIL) {
         macCall.status = MacroEvalStatus.FAIL
-        diag.Diagnose(macCall.GetBeginPos(), DiagKind.macro_evaluate_failed,
-            args: [DiagArgument(macCall.GetFullName())]).Emit()
+        diag.DiagnoseRefactor(DiagKindRefactor.macro_evaluate_failed, macCall.GetBeginPos(), arguments: [macCall.GetFullName()]).Emit()
     } else {
         macCall.status = MacroEvalStatus.SUCCESS
     }
@@ -373,12 +372,10 @@ private func HandleBeforeMacroCallEval(macCall: MacroCall, diag: DiagnosticEngin
     }
     let invocation = macCall.RequireInvocation()
     if (invocation.HasAttr()) {
-        diag.Diagnose(macCall.GetBeginPos(), DiagKind.macro_build_in_unexpect_params_attrs,
-            args: [DiagArgument(macCallFullName)]).Emit()
+        diag.DiagnoseRefactor(DiagKindRefactor.macro_build_in_unexpect_params_attrs, macCall.GetBeginPos(), arguments: [macCallFullName]).Emit()
     }
     if (!invocation.args.isEmpty()) {
-        diag.Diagnose(macCall.GetBeginPos(), DiagKind.macro_build_in_unexpect_params,
-            args: [DiagArgument(macCallFullName)]).Emit()
+        diag.DiagnoseRefactor(DiagKindRefactor.macro_build_in_unexpect_params, macCall.GetBeginPos(), arguments: [macCallFullName]).Emit()
     }
     let newTokens = ArrayList<Token>()
     let macroNode = macCall.RequireNode()
@@ -928,13 +925,12 @@ public class MacroEvaluation {
         }
         ExpandBuildInMacro(attrTokens, macCall)
         if (!preprocessTokens(attrTokens, escapePosVec)) {
-            ci.GetDiag().Diagnose(attrTokens[0].Begin(), DiagKind.macro_expand_invalid_escape).Emit()
+            ci.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expand_invalid_escape, attrTokens[0].Begin()).Emit()
             return false
         }
         for (token in attrTokens) {
             if (token.kind == TokenKind.AT && !isEscapedAt(token.Begin(), escapePosVec)) {
-                ci.GetDiag().Diagnose(token.Begin(), DiagKind.macro_expand_invalid_attr_tokens,
-                    args: [DiagArgument(token.Value())]).Emit()
+                ci.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expand_invalid_attr_tokens, token.Begin(), arguments: [token.Value()]).Emit()
                 return false
             }
         }
@@ -1156,12 +1152,12 @@ public class MacroEvaluation {
                 if (isDeprecatedAnnotation(anno)) {
                     let (message, since, strict) = extractDeprecatedAnnotationArgs(anno)
                     let diagKind = if (strict) {
-                        DiagKind.macro_is_deprecated_error
+                        DiagKindRefactor.macro_is_deprecated_error
                     } else {
-                        DiagKind.macro_is_deprecated_warning
+                        DiagKindRefactor.macro_is_deprecated_warning
                     }
-                    ci.GetDiag().Diagnose(macCall.GetBeginPos(), diagKind,
-                        args: [DiagArgument(macCall.GetFullName()), DiagArgument(since), DiagArgument(message)]).Emit()
+                    ci.GetDiag().DiagnoseRefactor(diagKind, macCall.GetBeginPos(),
+                        arguments: [macCall.GetFullName(), since, message]).Emit()
                 }
             }
         }
@@ -1232,7 +1228,7 @@ public class MacroEvaluation {
             0
         }
         if (!preprocessTokens(inputTokens, escapePosVec)) {
-            ci.GetDiag().Diagnose(inputTokens[0].Begin(), DiagKind.macro_expand_invalid_escape).Emit()
+            ci.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expand_invalid_escape, inputTokens[0].Begin()).Emit()
             return
         }
         var startIndex = Box<Int64>(tokenStartOffset)
@@ -1245,7 +1241,7 @@ public class MacroEvaluation {
             if (currentToken.kind == TokenKind.AT && !isEscapedAt(currentToken.Begin(), escapePosVec) &&
                 !isModalAfterAt(inputTokens, curIndex.value, !reEval) &&
                 (curIndex.value == inputTokens.size - 1 || !IsIdentifierOrContextualKeyword(inputTokens[curIndex.value + 1].kind))) {
-                ci.GetDiag().Diagnose(currentToken.Begin(), DiagKind.macro_expand_invalid_input_tokens).Emit()
+                ci.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expand_invalid_input_tokens, currentToken.Begin()).Emit()
             }
             if (currentToken.kind == TokenKind.QUOTE && curIndex.value + 1 < inputTokens.size &&
                 inputTokens[curIndex.value + 1].kind == TokenKind.LPAREN) {

@@ -121,10 +121,7 @@ public class DiagnosticJsonFormatter {
     }
 
     private func diagnosticName(diagnostic: Diagnostic): String {
-        if (diagnostic.isRefactor && !diagnostic.isConvertedToRefactor) {
-            return DiagKindRefactorName(diagnostic.rKind)
-        }
-        return DiagKindName(diagnostic.kind)
+        return DiagKindRefactorName(diagnostic.rKind)
     }
 
     private static func appendField(

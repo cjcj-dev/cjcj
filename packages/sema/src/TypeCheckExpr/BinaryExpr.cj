@@ -3,8 +3,7 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.Diagnostic
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.*
 import cjcj::sema.Desugar.*
@@ -346,8 +345,7 @@ private func CheckFlowOperandsHaveNamedParam(callExpr: CallExpr, diag: Option<Ba
             if (let Some(refExpr) <- (argExpr as RefExpr)) {
                 if (RefExprTargetIsFuncDeclAndHasNamedParam(refExpr)) {
                     if (let Some(diagValue) <- diag) {
-                        Diagnose(diagValue, argExpr,
-                            BasicDiagKind.sema_fail_flow_expr_operand_has_named_param).Emit()
+                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_fail_flow_expr_operand_has_named_param, argExpr).Emit()
                     }
                     return true
                 }
@@ -390,8 +388,7 @@ private func SynFlowExpr(typeManager: TypeManager, ctx: ASTContext, be: BinaryEx
             if (let Some(refExpr) <- (exp as RefExpr)) {
                 if (refExpr.isAlone && refExpr.isThis) {
                     if (let Some(diagValue) <- diag) {
-                        Diagnose(diagValue, refExpr, BasicDiagKind.sema_flow_expressions_use_this_or_super,
-                            args: [BasicDiagArgument(refExpr.ref.identifier.Val())]).Emit()
+                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_flow_expressions_use_this_or_super, refExpr, arguments: [refExpr.ref.identifier.Val()]).Emit()
                     }
                     return false
                 }
@@ -577,7 +574,7 @@ private func ChkExpoExprExponent(typeManager: TypeManager, exponent: Expr, exTys
     }
     if (answers > 1) {
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, exponent, BasicDiagKind.sema_ambiguous_expo_right_operand_type).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_ambiguous_expo_right_operand_type, exponent).Emit()
         }
         isWellTyped = false
     } else if (answers == 1) {
@@ -835,9 +832,8 @@ private func CheckTupleCanEqual(_: TypeManager, be: BinaryExpr, leftTy: Ty, righ
         if (let Some(rightTuple) <- (rightTy as TupleTy)) {
             if (leftTuple.typeArgs.size != rightTuple.typeArgs.size) {
                 if (let Some(diagValue) <- diag) {
-                    Diagnose(diagValue, be, BasicDiagKind.sema_tuple_cmp_not_supported,
-                        args: [BasicDiagArgument(TokenKindLiteral(be.op)), BasicDiagArgument(leftTuple.String()),
-                            BasicDiagArgument(rightTuple.String())]).Emit()
+                    DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_tuple_cmp_not_supported, be, arguments: [TokenKindLiteral(be.op), leftTuple.String(),
+                            rightTuple.String()]).Emit()
                 }
                 be.SetTy(TypeManager.GetInvalidTy())
                 return false
@@ -868,9 +864,8 @@ private func CheckTupleCanEqual(_: TypeManager, be: BinaryExpr, leftTy: Ty, righ
                 }
                 if (!Ty.IsTyCorrect(returnTy)) {
                     if (let Some(diagValue) <- diag) {
-                        Diagnose(diagValue, be, BasicDiagKind.sema_tuple_cmp_not_supported,
-                            args: [BasicDiagArgument(TokenKindLiteral(be.op)), BasicDiagArgument(leftTuple.String()),
-                                BasicDiagArgument(rightTuple.String())]).Emit()
+                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_tuple_cmp_not_supported, be, arguments: [TokenKindLiteral(be.op), leftTuple.String(),
+                                rightTuple.String()]).Emit()
                     }
                     be.SetTy(TypeManager.GetInvalidTy())
                     return false
@@ -878,9 +873,8 @@ private func CheckTupleCanEqual(_: TypeManager, be: BinaryExpr, leftTy: Ty, righ
                 if (!returnTy.IsBoolean()) {
                     let argumentTys = GetDesugaredBinaryExprArgTys(elementCmpExpr)
                     if (let Some(diagValue) <- diag) {
-                        Diagnose(diagValue, be, BasicDiagKind.sema_tuple_element_cmp_not_bool,
-                            args: [BasicDiagArgument(TokenKindLiteral(be.op)), BasicDiagArgument(argumentTys[0]),
-                                BasicDiagArgument(argumentTys[1])]).Emit()
+                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_tuple_element_cmp_not_bool, be, arguments: [TokenKindLiteral(be.op), argumentTys[0],
+                                argumentTys[1]]).Emit()
                     }
                     be.SetTy(TypeManager.GetInvalidTy())
                     return false
@@ -983,8 +977,7 @@ private func ChkFlowExpr(typeManager: TypeManager, ctx: ASTContext, target: Ty, 
             if (let Some(refExpr) <- (exp as RefExpr)) {
                 if (refExpr.isAlone && refExpr.isThis) {
                     if (let Some(diagValue) <- diag) {
-                        Diagnose(diagValue, refExpr, BasicDiagKind.sema_flow_expressions_use_this_or_super,
-                            args: [BasicDiagArgument(refExpr.ref.identifier.Val())]).Emit()
+                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_flow_expressions_use_this_or_super, refExpr, arguments: [refExpr.ref.identifier.Val()]).Emit()
                     }
                     return false
                 }
@@ -1073,7 +1066,7 @@ private func SynCoalescingExpr(impl: TypeCheckerImpl, be: BinaryExpr,
             let invalidTy = BinaryInvalid(be)
             if (!CanSkipDiag(leftExpr)) {
                 if (let Some(diagValue) <- impl.diag) {
-                    Diagnose(diagValue, leftExpr, BasicDiagKind.sema_invalid_coalescing).Emit()
+                    DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_invalid_coalescing, leftExpr).Emit()
                 }
             }
             return invalidTy
@@ -1112,7 +1105,7 @@ private func ChkCoalescingExpr(impl: TypeCheckerImpl, target: Ty, be: BinaryExpr
             let _ = BinaryInvalid(be)
             if (!CanSkipDiag(leftExpr)) {
                 if (let Some(diagValue) <- impl.diag) {
-                    Diagnose(diagValue, leftExpr, BasicDiagKind.sema_invalid_coalescing).Emit()
+                    DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_invalid_coalescing, leftExpr).Emit()
                 }
             }
             return false
@@ -1211,8 +1204,7 @@ private func ChkExpoExpr(typeManager: TypeManager, target: Ty, be: BinaryExpr,
         }
         if (!i64Compatible && !f64Compatible) {
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, be, BasicDiagKind.sema_incompatible_expo_target_type,
-                    args: [BasicDiagArgument(target.String())]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_incompatible_expo_target_type, be, arguments: [target.String()]).Emit()
             }
         }
         if (isBaseWellTyped && isExponentWellTyped) {
@@ -1647,8 +1639,7 @@ extend TypeChecker {
                 if (let Some(refExpr) <- (expr as RefExpr)) {
                     if (refExpr.isAlone && refExpr.isThis) {
                         if (let Some(diag) <- impl.diag) {
-                            Diagnose(diag, refExpr, BasicDiagKind.sema_flow_expressions_use_this_or_super,
-                                args: [BasicDiagArgument(refExpr.ref.identifier.Val())]).Emit()
+                            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_flow_expressions_use_this_or_super, refExpr, arguments: [refExpr.ref.identifier.Val()]).Emit()
                         }
                         return false
                     }

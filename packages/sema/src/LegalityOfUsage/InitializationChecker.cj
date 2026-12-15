@@ -3,8 +3,6 @@ package cjcj::sema.LegalityOfUsage
 import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::sema.*
@@ -1306,8 +1304,7 @@ public class InitializationChecker {
     }
 
     private func AddIllegalMemberUse(expr: Expr, target: Decl): Unit {
-        Diagnose(diag, expr, BasicDiagKind.sema_illegal_usage_of_member,
-            args: [BasicDiagArgument(target.identifier.Val())]).Emit()
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_usage_of_member, expr, arguments: [target.identifier.Val()]).Emit()
     }
 
     private func CheckIllegalMemberAccess(expr: Expr, target: Decl, targetStruct: Node): Bool {
@@ -1375,8 +1372,7 @@ public class InitializationChecker {
                 hasInheritableOuter = true
             }
             if (!hasInheritableOuter) {
-                Diagnose(diag, refExpr, BasicDiagKind.sema_illegal_usage_of_super_member,
-                    args: [BasicDiagArgument(refExpr.ref.identifier.Val())]).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_usage_of_super_member, refExpr, arguments: [refExpr.ref.identifier.Val()]).Emit()
                 return false
             }
         } else if (target.IsFuncOrProp()) {
@@ -1396,8 +1392,7 @@ public class InitializationChecker {
             let invalidThis = refExpr.isThis && refExpr.isAlone && target.IsStructOrClassDecl() &&
                 !IsAllMembersInitialized(target)
             if (invalidThis) {
-                Diagnose(diag, refExpr, BasicDiagKind.sema_illegal_usage_of_member,
-                    args: [BasicDiagArgument("this")]).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_usage_of_member, refExpr, arguments: ["this"]).Emit()
                 return false
             }
             RecordInstanceVariableUsage(target)
@@ -1448,8 +1443,7 @@ public class InitializationChecker {
                         return false
                     }
                     if (!refExpr.TestAttr(Attribute.LEFT_VALUE)) {
-                        Diagnose(diag, refExpr, BasicDiagKind.sema_used_before_initialization,
-                            args: [BasicDiagArgument(refExpr.ref.identifier.Val())]).Emit()
+                        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_used_before_initialization, refExpr, arguments: [refExpr.ref.identifier.Val()]).Emit()
                         return false
                     }
                 }
@@ -1507,8 +1501,7 @@ public class InitializationChecker {
                 false
             }
             if (isInSameDecl && !IsInitialized(member)) {
-                Diagnose(diag, member, BasicDiagKind.sema_used_before_initialization,
-                    args: [BasicDiagArgument(target.identifier.Val())]).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_used_before_initialization, member, arguments: [target.identifier.Val()]).Emit()
                 return false
             }
         }
@@ -2285,8 +2278,7 @@ public class InitializationChecker {
         for (decl in info.nonFuncDecls) {
             if (let Some(varDecl) <- (decl as VarDecl)) {
                 if (!varDecl.TestAttr(Attribute.COMMON) && (let None <- varDecl.initializer)) {
-                    Diagnose(diag, decl, BasicDiagKind.sema_class_uninitialized_field,
-                        args: [BasicDiagArgument(decl.identifier.Val())]).Emit()
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_class_uninitialized_field, decl, arguments: [decl.identifier.Val()]).Emit()
                 }
             }
         }
@@ -2394,12 +2386,10 @@ public class InitializationChecker {
                 continue
             }
             if (fd.TestAttr(Attribute.COMPILER_ADD) && fd.TestAttr(Attribute.PRIMARY_CONSTRUCTOR)) {
-                Diagnose(diag, fd, BasicDiagKind.sema_class_uninitialized_field,
-                    args: [BasicDiagArgument(decl.identifier.Val())]).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_class_uninitialized_field, fd, arguments: [decl.identifier.Val()]).Emit()
             } else {
                 let diagNode: Node = if (fd.TestAttr(Attribute.COMPILER_ADD)) { decl } else { fd }
-                Diagnose(diag, diagNode, BasicDiagKind.sema_class_uninitialized_field,
-                    args: [BasicDiagArgument(decl.identifier.Val())]).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_class_uninitialized_field, diagNode, arguments: [decl.identifier.Val()]).Emit()
             }
         }
     }

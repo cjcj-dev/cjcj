@@ -2,8 +2,6 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::option.GlobalOptions as OptionGlobalOptions
@@ -242,8 +240,7 @@ private class DeclAttributeCheckerImpl {
                 (!classDecl.TestAttr(Attribute.ABSTRACT) && !classDecl.TestAttr(Attribute.FOREIGN))) &&
             !classDecl.TestAttr(Attribute.OBJ_C_FOREIGN)
         if (invalidAbstract && !member.TestAttr(Attribute.COMMON_WITH_DEFAULT)) {
-            Diagnose(diag, member, BasicDiagKind.sema_missing_func_body,
-                args: [BasicDiagArgument(memberKind), BasicDiagArgument(member.identifier.Val())]).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_missing_func_body, member, arguments: [memberKind, member.identifier.Val()]).Emit()
         }
         if (member.TestAttr(Attribute.ABSTRACT) && classDecl.TestAttr(Attribute.ABSTRACT)) {
             if (!member.TestAttr(Attribute.PUBLIC) && !member.TestAttr(Attribute.PROTECTED)) {
@@ -259,7 +256,7 @@ private class DeclAttributeCheckerImpl {
         let isInheritableClass = classDecl.TestAttr(Attribute.OPEN) || classDecl.TestAttr(Attribute.ABSTRACT)
         if (member.TestAttr(Attribute.OPEN)) {
             if (!isInheritableClass) {
-                Diagnose(diag, member, BasicDiagKind.sema_ignore_open).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_ignore_open, member).Emit()
             } else if (!member.TestAttr(Attribute.PUBLIC) && !member.TestAttr(Attribute.PROTECTED)) {
                 DiagnoseRefactor(
                     diag,
@@ -279,10 +276,8 @@ private class DeclAttributeCheckerImpl {
         }
         if (let Some(funcDecl) <- (member as FuncDecl)) {
             if (funcDecl.IsFinalizer() && isInheritableClass) {
-                Diagnose(diag, funcDecl, BasicDiagKind.sema_finalizer_forbidden_in_class,
-                    args: [BasicDiagArgument(classDecl.identifier.Val()),
-                        BasicDiagArgument(if (classDecl.TestAttr(Attribute.OPEN)) { "open" } else { "abstract" })]
-                ).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_finalizer_forbidden_in_class, funcDecl, arguments: [classDecl.identifier.Val(),
+                        if (classDecl.TestAttr(Attribute.OPEN)) { "open" } else { "abstract" }]).Emit()
             }
         }
     }
@@ -352,7 +347,7 @@ private class DeclAttributeCheckerImpl {
             if (let Some(_) <- body.generic) {
                 if (funcDecl.TestAttr(Attribute.OPERATOR)) {
                     // C++ src/Sema/DeclAttributeChecker.cpp:419-424.
-                    Diagnose(diag, funcDecl, BasicDiagKind.sema_generic_in_operator_overload).Emit()
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_generic_in_operator_overload, funcDecl).Emit()
                 }
             }
         }

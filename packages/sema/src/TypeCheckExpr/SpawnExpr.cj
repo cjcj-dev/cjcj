@@ -2,7 +2,6 @@ package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.TypeManager
@@ -34,7 +33,7 @@ public func CheckSpawnArgValid(typeManager: TypeManager, arg: Expr,
         }
         if (let None <- threadContextTy) {
             if (let Some(diagValue) <- diag) {
-                let builder = diagValue.Diagnose(arg.begin, arg.end, BasicDiagKind.sema_no_core_object)
+                let builder = diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_no_core_object, arg.begin, arg.end)
                 builder.Emit()
             }
             return false
@@ -105,7 +104,7 @@ public func SynSpawnExpr(typeManager: TypeManager, se: SpawnExpr,
                     return TypeManager.GetInvalidTy()
                 }
                 if (let Some(diagValue) <- diag) {
-                    let builder = diagValue.Diagnose(se.begin, se.end, BasicDiagKind.sema_no_core_object)
+                    let builder = diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_no_core_object, se.begin, se.end)
                     builder.Emit()
                 }
                 se.SetTy(TypeManager.GetInvalidTy())
@@ -227,7 +226,7 @@ extend TypeChecker {
         if (!TypeManager.IsCoreFutureType(target)) {
             if (let None <- LookupCoreFutureForSpawn(ctx)) {
                 if (let Some(diagValue) <- impl.diag) {
-                    let builder = diagValue.Diagnose(expr.begin, expr.end, BasicDiagKind.sema_no_core_object)
+                    let builder = diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_no_core_object, expr.begin, expr.end)
                     builder.Emit()
                 }
                 expr.SetTy(TypeManager.GetInvalidTy())

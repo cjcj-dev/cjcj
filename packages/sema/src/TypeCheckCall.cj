@@ -7,9 +7,7 @@ import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, PData}
 import cjcj::basic.Diagnostic as BasicDiagnostic
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.DiagSeverity as BasicDiagSeverity
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
-import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagnosticBuilder
 import cjcj::basic.SubDiagnostic
 import cjcj::modules.SemaImportManager
@@ -70,23 +68,6 @@ private class CallInferenceFailure {
     public var candidate: Option<FuncDecl> = None
 
     public init() {}
-}
-
-private func DiagOld(diag: BasicDiagnosticEngine, node: Node, kind: BasicDiagKind,
-    args!: Array<BasicDiagArgument> = Array<BasicDiagArgument>()): Unit {
-    Diagnose(diag, node, kind, args: args).Emit()
-}
-
-private func StringDiagArgs(values: Array<String>): Array<BasicDiagArgument> {
-    let args = ArrayList<BasicDiagArgument>()
-    for (value in values) {
-        args.add(BasicDiagArgument(value))
-    }
-    return args.toArray()
-}
-
-private func DiagOldStrings(diag: BasicDiagnosticEngine, node: Node, kind: BasicDiagKind, values: Array<String>): Unit {
-    DiagOld(diag, node, kind, args: StringDiagArgs(values))
 }
 
 private func DiagRef(diag: BasicDiagnosticEngine, node: Node, kind: BasicDiagKindRefactor,
@@ -202,23 +183,20 @@ private func CheckNameArgInParams(diag: Option<BasicDiagnosticEngine>, arg: Func
         }
         if (!param.isNamedParam) {
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, arg, BasicDiagKind.sema_invalid_named_arguments,
-                    args: [BasicDiagArgument(argName)]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_invalid_named_arguments, arg, arguments: [argName]).Emit()
             }
             return None
         }
         if (marks[idx]) {
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, arg, BasicDiagKind.sema_multiple_named_argument,
-                    args: [BasicDiagArgument(argName)]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_multiple_named_argument, arg, arguments: [argName]).Emit()
             }
             return None
         }
         return Some(idx)
     }
     if (let Some(diagValue) <- diag) {
-        Diagnose(diagValue, arg, BasicDiagKind.sema_unknown_named_argument,
-            args: [BasicDiagArgument(argName)]).Emit()
+        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_unknown_named_argument, arg, arguments: [argName]).Emit()
     }
     return None
 }
@@ -1964,7 +1942,7 @@ private func GenerateExtendGenericTypeMapping(typeManager: TypeManager, diag: Op
     if (GetCurrentGeneric(fd, ce).isNone() && extendDecl.TestAttr(Attribute.GENERIC) &&
         HasSyntaxTypeArguments(base)) {
         if (let Some(diagValue) <- diag) {
-            DiagOld(diagValue, ce, BasicDiagKind.sema_non_generic_function_with_type_argument)
+            DiagRef(diagValue, ce, BasicDiagKindRefactor.sema_non_generic_function_with_type_argument)
         }
         return false
     }
@@ -2091,7 +2069,7 @@ extend InstCtxScope {
                 if (GetCurrentGeneric(fd, ce).isNone() &&
                     (let Some(args) <- typeArgs) && !args.isEmpty()) {
                     if (let Some(diagValue) <- diag) {
-                        DiagOld(diagValue, ce, BasicDiagKind.sema_non_generic_function_with_type_argument)
+                        DiagRef(diagValue, ce, BasicDiagKindRefactor.sema_non_generic_function_with_type_argument)
                     }
                     return false
                 }
@@ -2654,7 +2632,7 @@ private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<Basic
                     if (idx3 < ce.args.size) {
                         if (let Some(expr) <- ce.args[idx3].expr) {
                             if (let Some(diagValue) <- diag) {
-                                DiagOld(diagValue, expr, BasicDiagKind.sema_generic_type_without_type_argument)
+                                DiagRef(diagValue, expr, BasicDiagKindRefactor.sema_generic_type_without_type_argument)
                             }
                         }
                     }
@@ -2926,7 +2904,7 @@ private func CheckCallArgCompatible(typeManager: TypeManager, diag: Option<Basic
         }
         if (ce.args[idx].ShouldDiagnose() && !CanSkipDiag(ce.args[idx])) {
             if (let Some(diagValue) <- diag) {
-                DiagOld(diagValue, ce.args[idx], BasicDiagKind.sema_parameters_and_arguments_mismatch)
+                DiagRef(diagValue, ce.args[idx], BasicDiagKindRefactor.sema_parameters_and_arguments_mismatch)
             }
         }
         return false
@@ -2940,7 +2918,7 @@ private func CheckCallArgCompatible(typeManager: TypeManager, diag: Option<Basic
     // C++ CheckWithCache(ctx, paramTy, arg) => arg <: param (TypeCheckCall.cpp)
     if (!typeManager.IsSubtype(normalizedArgTy, normalizedParamTy)) {
         if (let Some(diagValue) <- diag) {
-            DiagOld(diagValue, ce.args[idx], BasicDiagKind.sema_parameters_and_arguments_mismatch)
+            DiagRef(diagValue, ce.args[idx], BasicDiagKindRefactor.sema_parameters_and_arguments_mismatch)
         }
         return false
     }
@@ -2968,7 +2946,7 @@ private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDia
         let argTy = ce.args[idx].GetTy().getOrThrow()
         if (fd.TestAttr(Attribute.C) && argTy.IsUnit()) {
             if (let Some(diagValue) <- diag) {
-                DiagOld(diagValue, ce.args[idx], BasicDiagKind.sema_unit_cannot_as_cfunc_arg)
+                DiagRef(diagValue, ce.args[idx], BasicDiagKindRefactor.sema_unit_cannot_as_cfunc_arg)
             }
             return false
         }
@@ -2980,7 +2958,7 @@ private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDia
         }
         if (Ty.IsCStructType(argTy) && !SameTy(argTy, paramTy)) {
             if (let Some(diagValue) <- diag) {
-                DiagOldStrings(diagValue, ce.args[idx], BasicDiagKind.sema_cstruct_cannot_autobox, [paramTy.String()])
+                DiagRef(diagValue, ce.args[idx], BasicDiagKindRefactor.sema_cstruct_cannot_autobox, args: [paramTy.String()])
             }
             return false
         }
@@ -3071,12 +3049,17 @@ private func CheckGenericDeclInstantiation(typeManager: TypeManager, diag: Optio
                         case None => checkNode
                     }
                     let declTy = decl.GetTy() ?? TypeManager.GetInvalidTy()
-                    let builder = Diagnose(diagValue, diagNode,
-                        BasicDiagKind.sema_generic_type_argument_not_match_constraint,
-                        args: [BasicDiagArgument(declTy.String())])
-                    AddNote(builder, constraint, BasicDiagKind.sema_which_constraint_not_match,
-                        args: [BasicDiagArgument(instTy.String()),
-                            BasicDiagArgument("'" + instantiatedUpperBoundTy.String() + "'")])
+                    let builder = DiagnoseRefactor(diagValue,
+                        BasicDiagKindRefactor.sema_generic_type_argument_not_match_constraint,
+                        diagNode,
+                        arguments: [declTy.String()])
+                    let noteMsg = "'${instTy.String()}' is not a subtype of '${instantiatedUpperBoundTy.String()}'"
+                    let notePos = constraint.GetBegin()
+                    if (notePos.IsZero()) {
+                        builder.AddNote(noteMsg)
+                    } else {
+                        builder.AddNote(notePos, noteMsg)
+                    }
                     builder.Emit()
                 }
                 return false
@@ -3750,7 +3733,7 @@ private func GetArgsCombination(typeManager: TypeManager, diag: Option<BasicDiag
         let funcs = validFuncTys.candidates
         if (funcs.isEmpty() && validFuncTys.genericIgnored) {
             if (let Some(diagValue) <- diag) {
-                DiagOld(diagValue, arg, BasicDiagKind.sema_generic_type_without_type_argument)
+                DiagRef(diagValue, arg, BasicDiagKindRefactor.sema_generic_type_without_type_argument)
             }
             return ArrayList<ArrayList<Ty>>(0)
         }
@@ -3926,8 +3909,7 @@ internal func CheckCallKind(diag: Option<BasicDiagnosticEngine>, ce: CallExpr, d
     match (decl.astKind) {
         case ASTKind.INTERFACE_DECL =>
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, ce, BasicDiagKind.sema_interface_can_not_be_instantiated,
-                    args: [BasicDiagArgument(decl.identifier.Val())]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_interface_can_not_be_instantiated, ce, arguments: [decl.identifier.Val()]).Emit()
             }
             ce.callKind = CallKind.CALL_INVALID
             true
@@ -3942,8 +3924,7 @@ internal func CheckCallKind(diag: Option<BasicDiagnosticEngine>, ce: CallExpr, d
             }
             if (decl.TestAttr(Attribute.ABSTRACT) && !isSuper && !isThis) {
                 if (let Some(diagValue) <- diag) {
-                    Diagnose(diagValue, ce, BasicDiagKind.sema_abstract_class_can_not_be_instantiated,
-                        args: [BasicDiagArgument(decl.identifier.Val())]).Emit()
+                    DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_abstract_class_can_not_be_instantiated, ce, arguments: [decl.identifier.Val()]).Emit()
                 }
                 ce.callKind = CallKind.CALL_INVALID
                 return true
@@ -4033,11 +4014,9 @@ private func diagForInvalidAccess(diag: BasicDiagnosticEngine, re: RefExpr, decl
             let propDeclName = "*et"
             identifierName = funcDecl.identifier.Val()[identifierName.size - propDeclName.size..]
         }
-        Diagnose(diag, re, BasicDiagKind.sema_static_function_cannot_access_non_static_member,
-            args: StringDiagArgs([decl.identifier.Val(), identifierName])).Emit()
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_static_function_cannot_access_non_static_member, re, arguments: [decl.identifier.Val(), identifierName]).Emit()
     } else {
-        Diagnose(diag, re, BasicDiagKind.sema_static_lambdaExpr_cannot_access_non_static,
-            args: StringDiagArgs([decl.identifier.Val()])).Emit()
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_static_lambdaExpr_cannot_access_non_static, re, arguments: [decl.identifier.Val()]).Emit()
     }
 }
 
@@ -4458,7 +4437,7 @@ private func CheckCallArgs(diag: Option<BasicDiagnosticEngine>, typeManager: Typ
     for (arg in ce.args) {
         if (!arg.name.Empty()) {
             if (let Some(diagValue) <- diag) {
-                DiagOld(diagValue, arg, BasicDiagKind.sema_unsupport_named_argument)
+                DiagRef(diagValue, arg, BasicDiagKindRefactor.sema_unsupport_named_argument)
             }
         }
     }
@@ -4612,7 +4591,7 @@ internal func CheckNonNormalCall(typeManager: TypeManager, diag: Option<BasicDia
         }
         if (funcTy.isC && !ce.TestAttr(Attribute.UNSAFE) && !IsValidCFuncConstructorCall(ce)) {
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, ce, BasicDiagKind.sema_unsafe_function_invoke_failed).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_unsafe_function_invoke_failed, ce).Emit()
             }
             res = false
         }
@@ -4635,7 +4614,7 @@ private func IsSearchTargetInMemberAccessUpperBound(ce: CallExpr): Bool {
 }
 
 private func GetErrorKindForCall(candidatesBeforeCheck: ArrayList<FuncDecl>,
-    candidatesAfterCheck: ArrayList<FuncDecl>, ce: CallExpr): BasicDiagKind {
+    candidatesAfterCheck: ArrayList<FuncDecl>, ce: CallExpr): BasicDiagKindRefactor {
     let hasEmpty = candidatesBeforeCheck.isEmpty() || candidatesAfterCheck.isEmpty()
     var target: Option<Decl> = None
     if (let Some(baseFunc) <- ce.baseFunc) {
@@ -4643,32 +4622,32 @@ private func GetErrorKindForCall(candidatesBeforeCheck: ArrayList<FuncDecl>,
     }
     if (hasEmpty) {
         if (IsSearchTargetInMemberAccessUpperBound(ce)) {
-            return BasicDiagKind.sema_generic_no_method_match_in_upper_bounds
+            return BasicDiagKindRefactor.sema_generic_no_method_match_in_upper_bounds
         }
         if (let Some(targetDecl) <- target) {
             if (targetDecl.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
-                return BasicDiagKind.sema_enum_constructor_type_not_match
+                return BasicDiagKindRefactor.sema_enum_constructor_type_not_match
             }
         }
         if (ce.callKind == CallKind.CALL_OBJECT_CREATION ||
             ce.callKind == CallKind.CALL_STRUCT_CREATION) {
-            return BasicDiagKind.sema_no_match_constructor
+            return BasicDiagKindRefactor.sema_no_match_constructor
         }
-        return BasicDiagKind.sema_no_match_function_declaration_for_call
+        return BasicDiagKindRefactor.sema_no_match_function_declaration_for_call
     }
     if (IsSearchTargetInMemberAccessUpperBound(ce)) {
-        return BasicDiagKind.sema_generic_ambiguous_method_match_in_upper_bounds
+        return BasicDiagKindRefactor.sema_generic_ambiguous_method_match_in_upper_bounds
     }
     if (let Some(targetDecl) <- target) {
         if (targetDecl.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
-            return BasicDiagKind.sema_multiple_constructor_in_enum
+            return BasicDiagKindRefactor.sema_multiple_constructor_in_enum
         }
     }
     if (ce.callKind == CallKind.CALL_OBJECT_CREATION ||
         ce.callKind == CallKind.CALL_STRUCT_CREATION) {
-        return BasicDiagKind.sema_ambiguous_constructor_match
+        return BasicDiagKindRefactor.sema_ambiguous_constructor_match
     }
-    return BasicDiagKind.sema_ambiguous_match
+    return BasicDiagKindRefactor.sema_ambiguous_match
 }
 
 internal func DiagnoseForCall(diag: Option<BasicDiagnosticEngine>, typeManager: TypeManager,
@@ -4700,8 +4679,7 @@ internal func DiagnoseForCall(diag: Option<BasicDiagnosticEngine>, typeManager: 
     let errorKind = GetErrorKindForCall(candidatesBeforeCheck, candidatesAfterCheck, ce)
     if (candidatesBeforeCheck.isEmpty()) {
         ce.callKind = CallKind.CALL_INVALID
-        let builder = Diagnose(diagValue, ce, identifierPos, errorKind,
-            args: [BasicDiagArgument(identifier)])
+        let builder = DiagnoseRefactor(diagValue, errorKind, ce, identifierPos, arguments: [identifier])
         if (let Some(memberAccess) <- (baseFunc as MemberAccess)) {
             RecommendImportForMemberAccess(typeManager, Some(importManager), memberAccess, builder)
         }
@@ -4713,19 +4691,24 @@ internal func DiagnoseForCall(diag: Option<BasicDiagnosticEngine>, typeManager: 
     }
     let hasEmpty = candidatesBeforeCheck.isEmpty() || candidatesAfterCheck.isEmpty()
     let candidates = if (hasEmpty) { candidatesBeforeCheck } else { candidatesAfterCheck }
-    let noteKind = if (hasEmpty) {
-        BasicDiagKind.sema_found_possible_candidate_decl
+    let noteMsg = if (hasEmpty) {
+        "found possible candidate"
     } else {
-        BasicDiagKind.sema_found_candidate_decl
+        "found candidate"
     }
     let importedTargets = ArrayList<Decl>()
-    let builder = Diagnose(diagValue, ce, identifierPos, errorKind,
-        args: [BasicDiagArgument(identifier)])
+    let builder = DiagnoseRefactor(diagValue, errorKind, ce, identifierPos,
+        arguments: [identifier])
     for (candidate in candidates) {
         if (candidate.TestAttr(Attribute.IMPORTED)) {
             importedTargets.add(candidate)
         } else {
-            AddNote(builder, candidate, candidate.identifier.Begin(), noteKind)
+            let notePos = candidate.GetMacroCallPos(candidate.identifier.Begin())
+            if (notePos.IsZero()) {
+                builder.AddNote(noteMsg)
+            } else {
+                builder.AddNote(notePos, noteMsg)
+            }
         }
     }
     let fullPackageName = ce.curFile.getOrThrow().curPackage.getOrThrow().fullPackageName
@@ -4846,12 +4829,11 @@ public func DiagnoseForMultiMapping(diag: Option<BasicDiagnosticEngine>, ce: Cal
         }
     }
     if (resMappings.isEmpty()) {
-        DiagOld(diagValue, ce, BasicDiagKind.sema_parameters_and_arguments_mismatch)
+        DiagRef(diagValue, ce, BasicDiagKindRefactor.sema_parameters_and_arguments_mismatch)
     } else if (resMappings.size > typeMappings.size) {
-        DiagOldStrings(diagValue, ce, BasicDiagKind.sema_generic_ambiguous_method_match_in_upper_bounds,
-            [fd.identifier.Val()])
+        DiagRef(diagValue, ce, BasicDiagKindRefactor.sema_generic_ambiguous_method_match_in_upper_bounds, args: [fd.identifier.Val()])
     } else {
-        DiagOld(diagValue, ce, BasicDiagKind.sema_ambiguous_arg_type)
+        DiagRef(diagValue, ce, BasicDiagKindRefactor.sema_ambiguous_arg_type)
     }
 }
 

@@ -1,6 +1,6 @@
 package cjcj::macro_pkg
 
-import cjcj::basic.{DiagArgument, DiagKind}
+import cjcj::basic.DiagKindRefactor
 import cjcj::lex.{Lexer as RealLexer, StringPartKind, TOKEN_KIND_VALUES}
 import std.collection.*
 import std.fs.File as FSFile
@@ -58,11 +58,9 @@ private func ReportMappingFailedDiag(
         }
         if (oldTokens[idx].kind != newTokens[idx].kind || oldTokens[idx].Value() != newTokens[idx].Value()) {
             if (oldTokens[idx].Value().isEmpty()) {
-                ci.GetDiag().Diagnose(mcPos, DiagKind.macro_call_map_to_empty_value_token,
-                    args: [DiagArgument(TOKEN_KIND_VALUES[TokenKindIndex(oldTokens[idx].kind)])]).Emit()
+                ci.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_call_map_to_empty_value_token, mcPos, arguments: [TOKEN_KIND_VALUES[TokenKindIndex(oldTokens[idx].kind)]]).Emit()
             } else {
-                ci.GetDiag().Diagnose(mcPos, DiagKind.macro_call_map_info_failed,
-                    args: [DiagArgument(oldTokens[idx].Value()), DiagArgument(newTokens[idx].Value())]).Emit()
+                ci.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_call_map_info_failed, mcPos, arguments: [oldTokens[idx].Value(), newTokens[idx].Value()]).Emit()
             }
             return
         }
@@ -360,7 +358,7 @@ private func GenerateMacroCallFile(file: File, nodes: ArrayList<Node>, ci: Macro
     if (ci.GetGlobalOptions().enableMacroInLSP || ci.GetGlobalOptions().enableMacroDebug) {
         let source = sm.GetSource(fileID)
         if (!writeStringToFile(path, source.buffer)) {
-            ci.GetDiag().Diagnose(file.begin, DiagKind.macro_call_save_file_failed).Emit()
+            ci.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_call_save_file_failed, file.begin).Emit()
         }
     } else {
         removeMacroCallFile(path)

@@ -3,23 +3,13 @@ package cjcj::sema
 import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
-import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.Position as BasicPosition
 import cjcj::modules.SemaImportManager
 import cjcj::utils.{CSTRING_NAME, PData}
 
 private func ToBasicPosition(pos: Position): BasicPosition {
     return BasicPosition(pos.fileID, pos.line, pos.column)
-}
-
-private func StringDiagArgs(values: Array<String>): Array<BasicDiagArgument> {
-    let args = ArrayList<BasicDiagArgument>()
-    for (value in values) {
-        args.add(BasicDiagArgument(value))
-    }
-    return args.toArray()
 }
 
 private func InvalidExprTy(expr: Expr): Ty {
@@ -147,7 +137,7 @@ private func DesugarPointerCall(typeManager: TypeManager, ctx: Option<ASTContext
     }
     if (ce.args.size > 1) {
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, ce, BasicDiagKind.sema_pointer_too_much_argument).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_pointer_too_much_argument, ce).Emit()
         }
     }
     pointerExpr.scopeName = ce.scopeName
@@ -363,8 +353,7 @@ public func SynArrayLit(typeManager: TypeManager, arrayLit: ArrayLit, arrayStruc
     if (let Some(errMsg) <- optErrs) {
         arrayLit.SetTy(TypeManager.GetInvalidTy())
         if (let Some(diagValue) <- diag) {
-            let builder = Diagnose(diagValue, arrayLit, BasicDiagKind.sema_inconsistency_elemType,
-                args: [BasicDiagArgument("array")])
+            let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_inconsistency_elemType, arrayLit, arguments: ["array"])
             builder.AddNote(errMsg)
             builder.Emit()
         }
@@ -719,8 +708,7 @@ public func ChkVArrayArg(typeManager: TypeManager, arrayExpr: ArrayExpr,
         } else {
             if (arg.name.Val() != "repeat") {
                 if (let Some(diagValue) <- diag) {
-                    let builder = Diagnose(diagValue, arg,
-                        BasicDiagKind.sema_unknown_named_argument, args: [BasicDiagArgument(arg.name.Val())])
+                    let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_unknown_named_argument, arg, arguments: [arg.name.Val()])
                     builder.AddNote("expect the name of the named parameter is 'item'")
                     builder.Emit()
                 }
@@ -815,7 +803,7 @@ public func ChkPointerExpr(typeManager: TypeManager, target: Ty, pointerExpr: Po
     pointerExpr.SetTy(pointerTypeNode.GetTy() ?? TypeManager.GetInvalidTy())
     if (!Ty.IsTyCorrect(pointerExpr.GetTy())) {
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, pointerExpr, BasicDiagKind.sema_pointer_unknow_generic_type).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_pointer_unknow_generic_type, pointerExpr).Emit()
         }
         return false
     } else if (!ret) {
@@ -833,8 +821,7 @@ public func ChkPointerExpr(typeManager: TypeManager, target: Ty, pointerExpr: Po
         if (!Ty.IsTyCorrect(argTy) || (!argTy.IsPointer() && !argTy.IsCFunc())) {
             if (let Some(diagValue) <- diag) {
                 if (!CanSkipDiag(arg)) {
-                    let builder = Diagnose(diagValue, pointerExpr,
-                        BasicDiagKind.sema_pointer_single_element_type_error)
+                    let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_pointer_single_element_type_error, pointerExpr)
                     builder.Emit()
                 }
             }
@@ -842,8 +829,7 @@ public func ChkPointerExpr(typeManager: TypeManager, target: Ty, pointerExpr: Po
         }
         if (!arg.name.Empty()) {
             if (let Some(diagValue) <- diag) {
-                diagValue.Diagnose(arg.name.Begin(), arg.name.End(), BasicDiagKind.sema_unknown_named_argument,
-                    args: [BasicDiagArgument(arg.name.Val())]).Emit()
+                diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_unknown_named_argument, arg.name.Begin(), arg.name.End(), arguments: [arg.name.Val()]).Emit()
             }
             return false
         }
@@ -889,7 +875,7 @@ public func SynCFuncCall(typeManager: TypeManager, ce: CallExpr,
     }
     if (ce.args.size != 1) {
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, base, BasicDiagKind.sema_cfunc_too_many_arguments).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_cfunc_too_many_arguments, base).Emit()
         }
         ce.SetTy(TypeManager.GetInvalidTy())
         return false
@@ -907,8 +893,7 @@ public func SynCFuncCall(typeManager: TypeManager, ce: CallExpr,
     if (!ce.args[0].name.Empty()) {
         if (let Some(diagValue) <- diag) {
             let arg = ce.args[0]
-            diagValue.Diagnose(arg.name.Begin(), arg.name.End(), BasicDiagKind.sema_unknown_named_argument,
-                args: [BasicDiagArgument(arg.name.Val())]).Emit()
+            diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_unknown_named_argument, arg.name.Begin(), arg.name.End(), arguments: [arg.name.Val()]).Emit()
         }
         valid = false
     }
@@ -918,7 +903,7 @@ public func SynCFuncCall(typeManager: TypeManager, ce: CallExpr,
         return valid
     }
     if (let Some(diagValue) <- diag) {
-        Diagnose(diagValue, ce.args[0], BasicDiagKind.sema_cfunc_ctor_must_be_cpointer).Emit()
+        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_cfunc_ctor_must_be_cpointer, ce.args[0]).Emit()
     }
     ce.SetTy(TypeManager.GetInvalidTy())
     let _ = typeManager
@@ -1088,8 +1073,7 @@ private func ChkNumericTypeAliasCall(typeManager: TypeManager, ctx: Option<ASTCo
     let baseTy = NumericTypeAliasCallTy(typeManager, ce) ?? return false
     let arg = ce.args[0]
     if (!arg.name.Val().isEmpty()) {
-        let _ = diag.Diagnose(ToBasicPosition(arg.name.Begin()), ToBasicPosition(arg.name.End()),
-            BasicDiagKind.sema_unknown_named_argument, args: StringDiagArgs([arg.name.Val()])).Emit()
+        let _ = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_unknown_named_argument, ToBasicPosition(arg.name.Begin()), ToBasicPosition(arg.name.End()), arguments: [arg.name.Val()]).Emit()
         ce.SetTy(TypeManager.GetInvalidTy())
         return false
     }

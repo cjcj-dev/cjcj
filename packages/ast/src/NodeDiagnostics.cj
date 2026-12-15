@@ -1,8 +1,7 @@
 package cjcj::ast
 
 import cjcj::basic.{
-    Diagnostic, DiagnosticBuilder, DiagnosticEngine, DiagArgument, DiagKind, DiagKindRefactor, GetDiagnoseCategory,
-    SubDiagnostic
+    Diagnostic, DiagnosticBuilder, DiagnosticEngine, DiagKindRefactor, GetDiagnoseCategory, SubDiagnostic
 }
 import cjcj::basic.Range as BasicRange
 
@@ -29,46 +28,6 @@ public func AddMacroCallNote(
             diag.AddMacroCallNote(diagnostic, invocation.macroCallDiagInfo, pos)
         }
     }
-}
-
-public func Diagnose(
-    diag: DiagnosticEngine,
-    node: Node,
-    pos: Position,
-    kind: DiagKind,
-    args!: Array<DiagArgument> = Array<DiagArgument>()
-): DiagnosticBuilder {
-    if (node.isInMacroCall) {
-        let diagnostic = Diagnostic()
-        diagnostic.isInMacroCall = true
-        return DiagnosticBuilder(diag, diagnostic)
-    }
-    if (let Some(_) <- node.curMacroCall) {
-        let begin = node.GetMacroCallPos(pos)
-        let diagnostic = Diagnostic(begin, begin + 1, kind, args: args)
-        AddMacroCallNote(diag, diagnostic, node, pos)
-        return DiagnosticBuilder(diag, diagnostic)
-    }
-    return diag.Diagnose(pos, kind, args: args)
-}
-
-public func Diagnose(
-    diag: DiagnosticEngine,
-    node: Node,
-    kind: DiagKind,
-    args!: Array<DiagArgument> = Array<DiagArgument>()
-): DiagnosticBuilder {
-    if (node.isInMacroCall) {
-        let diagnostic = Diagnostic()
-        diagnostic.isInMacroCall = true
-        return DiagnosticBuilder(diag, diagnostic)
-    }
-    if (let Some(_) <- node.curMacroCall) {
-        let diagnostic = Diagnostic(node.GetBegin(), node.GetEnd(), kind, args: args)
-        AddMacroCallNote(diag, diagnostic, node, node.begin)
-        return DiagnosticBuilder(diag, diagnostic)
-    }
-    return diag.Diagnose(node.GetBegin(), kind, args: args)
 }
 
 public func DiagnoseRefactor(
@@ -275,27 +234,6 @@ public func AddNote(builder: DiagnosticBuilder, node: Node, note: String): Unit 
     builder.diag.CheckRange(builder.diagnostic.GetDiagCategory(), range)
     let subDiag = SubDiagnostic(range, note)
     builder.AddNote(subDiag)
-}
-
-public func AddNote(
-    builder: DiagnosticBuilder,
-    node: Node,
-    kind: DiagKind,
-    args!: Array<DiagArgument> = Array<DiagArgument>()
-): Unit {
-    builder.AddNote(node.GetBegin(), kind, args: args)
-}
-
-public func AddNote(
-    builder: DiagnosticBuilder,
-    node: Node,
-    pos: Position,
-    kind: DiagKind,
-    args!: Array<DiagArgument> = Array<DiagArgument>()
-): Unit {
-    let begin = node.GetMacroCallPos(pos)
-    let end = if (begin == DEFAULT_POSITION) { begin } else { begin + 1 }
-    builder.diagnostic.notes.add(Diagnostic(begin, end, kind, args: args))
 }
 
 public func AddNote(builder: DiagnosticBuilder, node: Node, range: BasicRange, note: String): Unit {

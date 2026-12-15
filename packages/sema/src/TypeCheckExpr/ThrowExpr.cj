@@ -1,7 +1,7 @@
 package cjcj::sema.TypeCheckExpr
 
 import cjcj::ast.*
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.*
 
@@ -85,7 +85,7 @@ public func SynThrowExpr(typeManager: TypeManager, te: ThrowExpr,
         }
     }
     if (let Some(diagValue) <- diag) {
-        let builder = Diagnose(diagValue, te, BasicDiagKind.sema_throw_expr_with_wrong_type)
+        let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_throw_expr_with_wrong_type, te)
         builder.Emit()
     }
     let invalidTy = TypeManager.GetInvalidTy()

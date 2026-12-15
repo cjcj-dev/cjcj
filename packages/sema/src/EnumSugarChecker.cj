@@ -3,9 +3,7 @@ package cjcj::sema
 import std.collection.*
 import std.sort.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
-
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 private func FirstVarDeclOrFirst(values: ArrayList<Decl>): Decl {
     for (decl in values) {
         if (decl.astKind == ASTKind.VAR_DECL) {
@@ -66,9 +64,7 @@ public class EnumSugarChecker {
         }
         if (varDeclTargets.size > 1) {
             if (let Some(diag) <- typeChecker.diag) {
-                let builder = Diagnose(diag, refExpr,
-                    BasicDiagKind.sema_multiple_constructor_in_enum,
-                    args: [BasicDiagArgument(varDeclTargets[0].identifier.Val())])
+                let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_multiple_constructor_in_enum, refExpr, arguments: [varDeclTargets[0].identifier.Val()])
                 sort(varDeclTargets, by: { left: Decl, right: Decl =>
                     if (left.begin < right.begin) {
                         Ordering.LT
@@ -79,7 +75,12 @@ public class EnumSugarChecker {
                     }
                 })
                 for (decl in varDeclTargets) {
-                    AddNote(builder, decl, BasicDiagKind.sema_found_candidate_decl)
+                    let pos = decl.GetBegin()
+                    if (pos.IsZero()) {
+                        builder.AddNote("found candidate")
+                    } else {
+                        builder.AddNote(pos, "found candidate")
+                    }
                 }
                 builder.Emit()
             }
@@ -130,8 +131,7 @@ public class EnumSugarChecker {
                     let referenceNeedTypeInfer = !ctx.HasTargetTy(refExpr) && !refExpr.isInFlowExpr
                     if (referenceNeedTypeInfer && refExpr.OuterArgSize() == 0) {
                         if (let Some(diag) <- typeChecker.diag) {
-                            Diagnose(diag, refExpr,
-                                BasicDiagKind.sema_generic_type_without_type_argument).Emit()
+                            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_generic_type_without_type_argument, refExpr).Emit()
                         }
                         enumSugarTargets.clear()
                     }

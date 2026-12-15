@@ -3,9 +3,7 @@ package cjcj::sema
 import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
-
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 private func WalkMacroCall(macrocall: Node, decl: Decl): Unit {
     let walker = Walker(decl, visitPre: { curNode: Node =>
         curNode.isInMacroCall = true
@@ -94,8 +92,7 @@ public class Collector {
             } else if (let Some(enumDecl) <- (node as EnumDecl)) {
                 // C++ src/Sema/Collector.cpp:180-214 Collector::CollectEnumDecl.
                 if (enumDecl.scopeLevel != 0u32) {
-                    Diagnose(diag.getOrThrow(), enumDecl, BasicDiagKind.sema_type_must_toplevel,
-                        args: [BasicDiagArgument("enum")]).Emit()
+                    DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_type_must_toplevel, enumDecl, arguments: ["enum"]).Emit()
                 }
                 let currentWalker = walkerBox.value.getOrThrow()
                 if (let Some(annotations) <- enumDecl.GetAnnotationsOrNone()) {
@@ -144,8 +141,7 @@ public class Collector {
                 return VisitAction.SKIP_CHILDREN
             } else if (let Some(extendDecl) <- (node as ExtendDecl)) {
                 if (extendDecl.scopeLevel != 0u32) {
-                    Diagnose(diag.getOrThrow(), extendDecl, BasicDiagKind.sema_type_must_toplevel,
-                        args: [BasicDiagArgument("extend")]).Emit()
+                    DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_type_must_toplevel, extendDecl, arguments: ["extend"]).Emit()
                 }
                 let currentWalker = walkerBox.value.getOrThrow()
                 if (let Some(annotations) <- extendDecl.GetAnnotationsOrNone()) {

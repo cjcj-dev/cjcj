@@ -4,8 +4,6 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.Interop.CheckArkTSWriteOnlyUsage
 import cjcj::ast.AnnotationKind as AstAnnotationKind
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticBuilder as BasicDiagnosticBuilder
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
@@ -384,8 +382,7 @@ public func CheckInvalidRefInCFunc(
         (target.TestAnyAttr(Attribute.IN_CLASSLIKE, Attribute.IN_STRUCT, Attribute.IN_ENUM) ||
         target.TestAttr(Attribute.IN_EXTEND))
     if (isNonStaticMember) {
-        Diagnose(diag, refExpr, BasicDiagKind.sema_cfunc_cannot_capture_this,
-            args: [BasicDiagArgument("this")]).Emit()
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cfunc_cannot_capture_this, refExpr, arguments: ["this"]).Emit()
     }
 }
 
@@ -398,11 +395,9 @@ public func CheckInvalidRefInCFunc(
         return
     }
     if (refExpr.isThis) {
-        Diagnose(diag, refExpr, BasicDiagKind.sema_cfunc_cannot_capture_this,
-            args: [BasicDiagArgument("this")]).Emit()
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cfunc_cannot_capture_this, refExpr, arguments: ["this"]).Emit()
     } else if (refExpr.isSuper) {
-        Diagnose(diag, refExpr, BasicDiagKind.sema_cfunc_cannot_capture_this,
-            args: [BasicDiagArgument("super")]).Emit()
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_cfunc_cannot_capture_this, refExpr, arguments: ["super"]).Emit()
     }
 }
 
@@ -731,8 +726,7 @@ public func TypeCheckReferenceFilterTargetsForFuncReference(
         FilterBoundMethodReceivers(tm, ctx, expr, methods)
         targets.clear()
         if (methods.isEmpty()) {
-            Diagnose(diag, expr, BasicDiagKind.sema_no_match_function_declaration_for_ref,
-                args: [BasicDiagArgument(name)]).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_no_match_function_declaration_for_ref, expr, arguments: [name]).Emit()
             return false
         }
         if (methods.size > 1) {
@@ -871,8 +865,7 @@ public func FilterAndCheckTargetsOfRef(
     TypeCheckReferenceRemoveDuplicateTargets(tm, targets)
     TypeCheckReferenceFilterCandidatesForRef(tm, ctx, re, targets)
     if (targets.isEmpty()) {
-        Diagnose(diag, re, BasicDiagKind.sema_undeclared_identifier,
-            args: [BasicDiagArgument(re.ref.identifier.Val())]).Emit()
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_undeclared_identifier, re, arguments: [re.ref.identifier.Val()]).Emit()
         return false
     }
     if (targets.size == 1 && targets[0].getOrThrow().astKind == ASTKind.PACKAGE_DECL && re.isAlone) {
@@ -928,9 +921,7 @@ public func FilterAndCheckTargetsOfNameAccess(
         }
     }
     if (targets.isEmpty()) {
-        let builder = Diagnose(diag, ma,
-            BasicDiagKind.sema_illegal_access_non_static_member,
-            args: [BasicDiagArgument(ma.field.Val())])
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_access_non_static_member, ma, arguments: [ma.field.Val()])
         builder.Emit()
         return false
     }
@@ -976,7 +967,7 @@ public func FilterAndCheckTargetsOfNameAccess(
             if (let Some(targetOfBase) <- baseExpr.GetTarget()) {
                 if (targetOfBase.IsTypeDecl() && (let Some(_) <- targetOfBase.GetGeneric()) &&
                     NeedFurtherInstantiation(baseExpr)) {
-                    Diagnose(diag, baseExpr, BasicDiagKind.sema_generic_type_without_type_argument).Emit()
+                    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_generic_type_without_type_argument, baseExpr).Emit()
                     return false
                 }
             }
@@ -1037,8 +1028,7 @@ public func TypeCheckReferenceFilterAndGetTargetsOfObjAccess(
         }
     }
     if (targets.isEmpty()) {
-        let builder = Diagnose(diag, ma, BasicDiagKind.sema_object_cannot_access_static_member,
-            args: [BasicDiagArgument(ma.field.Val())])
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_object_cannot_access_static_member, ma, arguments: [ma.field.Val()])
         builder.Emit()
     }
     var hasTarget = ctx.HasTargetTy(ma) || ma.isInFlowExpr
@@ -1099,9 +1089,14 @@ private func TypeCheckReferenceEmitRefNotType(
     name: String,
     target: Decl
 ): Unit {
-    let builder = Diagnose(diag, usage, BasicDiagKind.sema_ref_not_be_type,
-        args: [BasicDiagArgument(name)])
-    AddNote(builder, target, BasicDiagKind.sema_found_candidate_decl)
+    let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_ref_not_be_type, usage,
+        arguments: [name])
+    let targetPos = target.GetBegin()
+    if (targetPos.IsZero()) {
+        builder.AddNote("found candidate")
+    } else {
+        builder.AddNote(targetPos, "found candidate")
+    }
     builder.Emit()
 }
 
@@ -1117,11 +1112,10 @@ private func TypeCheckReferenceIsNamespaceMemberAccessLegal(
         let packageName = TypeCheckReferencePackageNameOfAccessSite(ma)
         let targetPackage = target.fullPackageName
         if (!TypeCheckReferenceIsVisibleFromPackage(target, packageName)) {
-            let builder = Diagnose(diag, ma, BasicDiagKind.sema_package_internal_decl_obtain_illegal,
-                args: [
-                    BasicDiagArgument(GetAccessLevelStr(target)),
-                    BasicDiagArgument(ma.field.Val()),
-                    BasicDiagArgument(targetPackage)
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_package_internal_decl_obtain_illegal, ma, arguments: [
+                    GetAccessLevelStr(target),
+                    ma.field.Val(),
+                    targetPackage
                 ])
             builder.Emit()
             valid = false
@@ -1136,9 +1130,7 @@ private func TypeCheckReferenceIsNamespaceMemberAccessLegal(
         valid = false
     }
     if (target.TestAttr(Attribute.ENUM_CONSTRUCTOR) && ma.HasNonEmptyTypeArguments()) {
-        let builder = Diagnose(diag, ma,
-            BasicDiagKind.sema_invalid_type_param_of_enum_member_access,
-            args: [BasicDiagArgument(ma.field.Val()), BasicDiagArgument(targetOfBaseDecl.identifier.Val())])
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_type_param_of_enum_member_access, ma, arguments: [ma.field.Val(), targetOfBaseDecl.identifier.Val()])
         builder.Emit()
         valid = false
     }
@@ -1167,9 +1159,7 @@ extend TypeCheckerImpl {
             } else {
                 destNode.identifier.Val()
             }
-            Diagnose(diag.getOrThrow(), srcNode, pos,
-                BasicDiagKind.sema_immutable_function_cannot_access_mutable_function,
-                args: [BasicDiagArgument(srcName), BasicDiagArgument(dstName)]).Emit()
+            DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_immutable_function_cannot_access_mutable_function, srcNode, pos, arguments: [srcName, dstName]).Emit()
         }
     }
 
@@ -1191,9 +1181,8 @@ extend TypeCheckerImpl {
         let useMemberInCtor = inOpenClassCtor &&
             decl.TestAnyAttr(Attribute.IN_CLASSLIKE, Attribute.IN_EXTEND)
         if (useMemberInCtor) {
-            Diagnose(diag.getOrThrow(), fd, pos, BasicDiagKind.sema_illegal_member_used_in_open_constructor,
-                args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument(decl.identifier.Val()),
-                    BasicDiagArgument(fdOuterDecl.identifier.Val())]).Emit()
+            DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_illegal_member_used_in_open_constructor, fd, pos, arguments: [DeclKindToString(decl), decl.identifier.Val(),
+                    fdOuterDecl.identifier.Val()]).Emit()
         }
         if (fd.IsFinalizer() && typeManager.IsSubtype(
             fdOuterDecl.GetTy().getOrThrow(), declOuterDecl.GetTy().getOrThrow())) {
@@ -1228,7 +1217,7 @@ extend TypeCheckerImpl {
             }
         }
         if (target.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
-            Diagnose(diag.getOrThrow(), ma, BasicDiagKind.sema_invalid_enum_member_access).Emit()
+            DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_invalid_enum_member_access, ma).Emit()
         }
         if (target.astKind == ASTKind.VAR_DECL && ma.HasNonEmptyTypeArguments() && ma.isAlone) {
             DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_generic_argument_no_match, ma).Emit()
@@ -1271,9 +1260,7 @@ public func CheckInstanceMemberAccessLegality(
     if (let Some(baseExpr) <- ma.baseExpr) {
         if (let Some(refExpr) <- (baseExpr as RefExpr)) {
             if (refExpr.isSuper && target.TestAttr(Attribute.ABSTRACT)) {
-                let builder = Diagnose(diag, ma,
-                    BasicDiagKind.sema_abstract_method_cannot_be_accessed_directly,
-                    args: [BasicDiagArgument(target.identifier.Val())])
+                let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_abstract_method_cannot_be_accessed_directly, ma, arguments: [target.identifier.Val()])
                 builder.Emit()
                 valid = false
             }
@@ -1448,20 +1435,12 @@ public func CheckThisOrSuperInInitializer(
         return true
     }
     if (node.TestAttr(Attribute.STATIC)) {
-        let builder = Diagnose(
-            diag,
-            re,
-            BasicDiagKind.sema_this_or_super_not_allowed_to_initialize_static_member,
-            args: [BasicDiagArgument(re.ref.identifier.Val())])
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_this_or_super_not_allowed_to_initialize_static_member, re, arguments: [re.ref.identifier.Val()])
         builder.Emit()
         return false
     }
     if (re.isSuper || (re.isThis && re.isAlone)) {
-        let builder = Diagnose(
-            diag,
-            re,
-            BasicDiagKind.sema_this_or_super_not_allowed_to_initialize_non_static_member,
-            args: [BasicDiagArgument(re.ref.identifier.Val())])
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_this_or_super_not_allowed_to_initialize_non_static_member, re, arguments: [re.ref.identifier.Val()])
         builder.Emit()
         return false
     }
@@ -1481,18 +1460,14 @@ private func CheckUsageOfThis(
     var valid = true
     if (let Some(curFuncBody) <- curFuncBodyOpt) {
         if (curFuncBody.TestAttr(Attribute.STATIC)) {
-            let builder = Diagnose(
-                diag,
-                re,
-                BasicDiagKind.sema_static_members_cannot_call_members,
-                args: [BasicDiagArgument(re.ref.identifier.Val())])
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_static_members_cannot_call_members, re, arguments: [re.ref.identifier.Val()])
             builder.Emit()
             valid = false
         }
     }
     if (outerDecl.astKind == ASTKind.INTERFACE_DECL) {
         if (let Some(_) <- re.callOrPattern) {
-            let builder = Diagnose(diag, re, BasicDiagKind.sema_illegal_this_in_interface)
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_this_in_interface, re)
             builder.Emit()
             valid = false
         }
@@ -1519,13 +1494,9 @@ private func CheckUsageOfThis(
             }
         }
         if (lambdaOrNestedFuncInMutFunc) {
-            let builder = Diagnose(
-                diag,
-                re,
-                BasicDiagKind.sema_capture_this_or_instance_field_in_func,
-                args: [
-                    BasicDiagArgument(re.ref.identifier.Val()),
-                    BasicDiagArgument("mutable function '" + outMostFunc.identifier.Val() + "'")
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_capture_this_or_instance_field_in_func, re, arguments: [
+                    re.ref.identifier.Val(),
+                    "mutable function '" + outMostFunc.identifier.Val() + "'"
                 ])
             builder.Emit()
             valid = false
@@ -1541,11 +1512,7 @@ private func CheckUsageOfThis(
             } else {
                 "constructor of " + (if (outerDecl.TestAttr(Attribute.OPEN)) { "open" } else { "abstract" }) + " class"
             }
-            let builder = Diagnose(
-                diag,
-                re,
-                BasicDiagKind.sema_use_this_as_an_expression_in_func,
-                args: [BasicDiagArgument(info)])
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_use_this_as_an_expression_in_func, re, arguments: [info])
             builder.Emit()
             valid = false
         }
@@ -1567,8 +1534,7 @@ private func CheckUsageOfThis(
             }
         }
         if (notInConstructor && insideConstructor) {
-            Diagnose(diag, re, BasicDiagKind.sema_illegal_capture_this,
-                args: [BasicDiagArgument("struct")]).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_capture_this, re, arguments: ["struct"]).Emit()
             valid = false
         }
         var inInvalidCtx = false
@@ -1580,10 +1546,7 @@ private func CheckUsageOfThis(
             }
         }
         if (inInvalidCtx) {
-            let builder = Diagnose(
-                diag,
-                re,
-                BasicDiagKind.sema_illegal_this_outside_struct_constructor)
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_this_outside_struct_constructor, re)
             builder.Emit()
             valid = false
         }
@@ -1613,17 +1576,13 @@ private func CheckUsageOfSuper(
     var valid = true
     if (let Some(curFuncBody) <- curFuncBodyOpt) {
         if (curFuncBody.TestAttr(Attribute.STATIC)) {
-            let builder = Diagnose(
-                diag,
-                re,
-                BasicDiagKind.sema_static_members_cannot_call_members,
-                args: [BasicDiagArgument(re.ref.identifier.Val())])
+            let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_static_members_cannot_call_members, re, arguments: [re.ref.identifier.Val()])
             builder.Emit()
             valid = false
         }
     }
     if (outerDecl.astKind == ASTKind.INTERFACE_DECL) {
-        let builder = Diagnose(diag, re, BasicDiagKind.sema_use_super_in_interface)
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_use_super_in_interface, re)
         builder.Emit()
         valid = false
     }
@@ -1632,11 +1591,11 @@ private func CheckUsageOfSuper(
         builder.Emit()
         valid = false
     } else if (outerDecl.astKind != ASTKind.CLASS_DECL) {
-        let builder = Diagnose(diag, re, BasicDiagKind.sema_super_use_error_inside_non_class)
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_super_use_error_inside_non_class, re)
         builder.Emit()
         valid = false
     } else if (re.isAlone) {
-        let builder = Diagnose(diag, re, BasicDiagKind.sema_illegal_super_alone)
+        let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_illegal_super_alone, re)
         builder.Emit()
         valid = false
     }
@@ -1785,13 +1744,11 @@ private func CheckIllegalMemberHelper(
         pos = memberAccess.GetFieldPos()
     }
     if (inSameDecl && reportThis) {
-        diag.Diagnose(pos, BasicDiagKind.sema_assignment_of_member_variable_cannot_use_this_or_super,
-            args: [BasicDiagArgument(identifier), BasicDiagArgument(errorStr)]).Emit()
+        diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_assignment_of_member_variable_cannot_use_this_or_super, pos, arguments: [identifier, errorStr]).Emit()
     } else if (!inSameDecl) {
         let exprStructTy = exprStruct.node.getOrThrow().GetTy().getOrThrow()
         if (tm.IsSubtype(exprStructTy, exprStructTy)) {
-            diag.Diagnose(pos, BasicDiagKind.sema_assignment_of_member_variable_cannot_use_this_or_super,
-                args: [BasicDiagArgument(identifier), BasicDiagArgument(errorStr)]).Emit()
+            diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_assignment_of_member_variable_cannot_use_this_or_super, pos, arguments: [identifier, errorStr]).Emit()
         }
     }
 }
@@ -1808,8 +1765,7 @@ private func CheckIllegalMemberWalker(
     let walker = Walker(node, visitPre: { current: Node =>
         if (let Some(refExpr) <- (current as RefExpr)) {
             if (reportThis && refExpr.isThis && refExpr.isAlone) {
-                Diagnose(diag, refExpr, BasicDiagKind.sema_assignment_of_member_variable_cannot_use_this_or_super,
-                    args: [BasicDiagArgument(refExpr.ref.identifier.Val()), BasicDiagArgument(errorStr)]).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_assignment_of_member_variable_cannot_use_this_or_super, refExpr, arguments: [refExpr.ref.identifier.Val(), errorStr]).Emit()
             }
             CheckIllegalMemberHelper(diag, tm, ctx, reportThis, errorStr, refExpr)
             return VisitAction.WALK_CHILDREN
@@ -1818,9 +1774,7 @@ private func CheckIllegalMemberWalker(
             if (let Some(baseExpr) <- memberAccess.baseExpr) {
                 if (let Some(refExpr) <- (baseExpr as RefExpr)) {
                     if ((refExpr.isThis && reportThis) || refExpr.isSuper) {
-                        Diagnose(diag, memberAccess,
-                            BasicDiagKind.sema_assignment_of_member_variable_cannot_use_this_or_super,
-                            args: [BasicDiagArgument(refExpr.ref.identifier.Val()), BasicDiagArgument(errorStr)]).Emit()
+                        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_assignment_of_member_variable_cannot_use_this_or_super, memberAccess, arguments: [refExpr.ref.identifier.Val(), errorStr]).Emit()
                         return VisitAction.SKIP_CHILDREN
                     }
                     if (refExpr.isThis || refExpr.isSuper) {

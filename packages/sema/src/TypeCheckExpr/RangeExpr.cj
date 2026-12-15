@@ -2,7 +2,7 @@ package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 
 private func IsLitConstExpr(expr: Option<Expr>): Bool {
@@ -39,7 +39,7 @@ extend TypeChecker {
         let inconsistent = !ctx.HasTargetTy(re) && re.startExpr.isSome() && re.stopExpr.isSome() && !isWellTyped
         if (inconsistent && !CanSkipDiag(re.startExpr.getOrThrow()) && !CanSkipDiag(re.stopExpr.getOrThrow())) {
             if (let Some(diag) <- impl.diag) {
-                Diagnose(diag, re, BasicDiagKind.sema_inconsistency_range_elemType).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_inconsistency_range_elemType, re).Emit()
             }
         }
         let typeArgs = ArrayList<Ty>()
@@ -55,13 +55,13 @@ extend TypeChecker {
             if (!Check(ctx, TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64), stepExpr)) {
                 if (!CanSkipDiag(stepExpr)) {
                     if (let Some(diag2) <- impl.diag) {
-                        Diagnose(diag2, re, BasicDiagKind.sema_range_step_not_int64).Emit()
+                        DiagnoseRefactor(diag2, BasicDiagKindRefactor.sema_range_step_not_int64, re).Emit()
                     }
                 }
                 isWellTyped = false
             } else if (stepExpr.isConst && stepExpr.constNumValue.asInt.Uint64() == 0u64) {
                 if (let Some(diag3) <- impl.diag) {
-                    Diagnose(diag3, stepExpr, BasicDiagKind.sema_step_non_zero_range).Emit()
+                    DiagnoseRefactor(diag3, BasicDiagKindRefactor.sema_step_non_zero_range, stepExpr).Emit()
                 }
             }
         }
@@ -95,7 +95,7 @@ extend TypeChecker {
         } else { GetCoreDecl(ctx, "Range") as StructDecl }
         if (re.decl.isNone()) {
             if (let Some(diag) <- impl.diag) {
-                Diagnose(diag, re, BasicDiagKind.sema_no_core_object).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_no_core_object, re).Emit()
             }
             return false
         }

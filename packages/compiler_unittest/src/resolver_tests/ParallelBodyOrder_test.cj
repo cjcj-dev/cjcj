@@ -483,7 +483,7 @@ public class ParallelBodyOrderTest {
         let diag = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
         for (d in diag.GetCategoryDiagnostic(DiagCategory.SEMA)) {
             let pos = if (d.isRefactor) { d.mainHint.range.begin } else { d.start }
-            var row = "${pos.line}:${pos.column}:${d.GetDiagKind()}:${d.errorMessage}:${d.diagMessage}"
+            var row = "${pos.line}:${pos.column}:${d.GetDiagKind()}:${d.errorMessage}"
             for (note in d.subDiags) { row += ":" + note.subDiagMessage }
             out.add(row)
         }

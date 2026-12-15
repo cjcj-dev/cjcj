@@ -3,8 +3,7 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import std.sync.AtomicInt64
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.Diagnostic
 import cjcj::sema.*
 import cjcj::sema.LegalityOfUsage.*
@@ -112,12 +111,11 @@ extend TypeChecker {
                 (funcOuter.TestAttr(Attribute.ABSTRACT) || funcOuter.TestAttr(Attribute.OPEN)))
         if (needCheck && (let Some(declOuter) <- decl.outerDecl) && funcOuter == declOuter) {
             if (let Some(diagValue) <- impl.diag) {
-                Diagnose(diagValue, nre, BasicDiagKind.sema_illegal_capture_this,
-                    args: [BasicDiagArgument(if (decl.TestAttr(Attribute.IN_STRUCT)) {
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_illegal_capture_this, nre, arguments: [if (decl.TestAttr(Attribute.IN_STRUCT)) {
                         "struct"
                     } else {
                         "inheritable class"
-                    })]).Emit()
+                    }]).Emit()
             }
         }
     }
@@ -134,9 +132,8 @@ extend TypeChecker {
                 if (funcDecl.TestAttr(Attribute.MUT) && isNested && decl.TestAttr(Attribute.IN_STRUCT) &&
                     decl.astKind == ASTKind.VAR_DECL) {
                     if (let Some(diagValue) <- impl.diag) {
-                        Diagnose(diagValue, nre, BasicDiagKind.sema_capture_this_or_instance_field_in_func,
-                            args: [BasicDiagArgument(decl.identifier.Val()),
-                                BasicDiagArgument("mutable function '" + funcDecl.identifier.Val() + "'")]).Emit()
+                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_capture_this_or_instance_field_in_func, nre, arguments: [decl.identifier.Val(),
+                                "mutable function '" + funcDecl.identifier.Val() + "'"]).Emit()
                     }
                 }
                 if (funcDecl.IsFinalizer() &&
@@ -145,8 +142,7 @@ extend TypeChecker {
                     IsDeclaredFuncOrProp(decl) &&
                     !decl.TestAttr(Attribute.STATIC)) {
                     if (let Some(diagValue2) <- impl.diag) {
-                        Diagnose(diagValue2, nre, BasicDiagKind.sema_capture_this_or_instance_field_in_func,
-                            args: [BasicDiagArgument(decl.identifier.Val()), BasicDiagArgument("finalizer")]).Emit()
+                        DiagnoseRefactor(diagValue2, BasicDiagKindRefactor.sema_capture_this_or_instance_field_in_func, nre, arguments: [decl.identifier.Val(), "finalizer"]).Emit()
                     }
                 }
             }
@@ -200,9 +196,13 @@ extend TypeChecker {
                     continue
                 }
                 if (let Some(diagValue) <- impl.diag) {
-                    Diagnose(diagValue, re, BasicDiagKind.sema_capture_has_shadow_variable,
-                        args: [BasicDiagArgument(target.identifier.Val()), BasicDiagArgument(target.begin),
-                            BasicDiagArgument(decl.begin)]).Emit()
+                    let sm = diagValue.GetSourceManager()
+                    let targetPath = sm.GetSource(target.begin.fileID).path
+                    let declPath = sm.GetSource(decl.begin.fileID).path
+                    let targetLoc = "${targetPath}:${target.begin.line}:${target.begin.column}"
+                    let declLoc = "${declPath}:${decl.begin.line}:${decl.begin.column}"
+                    DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_capture_has_shadow_variable, re,
+                        arguments: [target.identifier.Val(), targetLoc, declLoc]).Emit()
                 }
                 return
             }
@@ -252,7 +252,7 @@ extend TypeChecker {
     }
 
     // C++ src/Sema/TypeChecker.cpp:1698-1719.
-    public func CheckLegalUseOfClosure(expr: Expr, kind: BasicDiagKind, lambdaSource: LambdaSource): Unit {
+    public func CheckLegalUseOfClosure(expr: Expr, kind: BasicDiagKindRefactor, lambdaSource: LambdaSource): Unit {
         if (expr.TestAttr(Attribute.IS_BROKEN)) {
             return
         }
@@ -264,9 +264,8 @@ extend TypeChecker {
                     }
                 } else if (let CaptureKind.TRANSITIVE_CAPTURE <- funcBody.captureKind) {
                     if (let Some(diagValue2) <- impl.diag) {
-                        Diagnose(diagValue2, expr, kind,
-                            args: [BasicDiagArgument("lambda"), BasicDiagArgument("transitively"),
-                                BasicDiagArgument("lambda")]).Emit()
+                        DiagnoseRefactor(diagValue2, kind, expr,
+                            arguments: ["lambda", "transitively", "lambda"]).Emit()
                     }
                 }
             }
@@ -280,9 +279,8 @@ extend TypeChecker {
                     }
                 } else if (let CaptureKind.TRANSITIVE_CAPTURE <- funcBody2.captureKind) {
                     if (let Some(diagValue4) <- impl.diag) {
-                        Diagnose(diagValue4, expr, kind,
-                            args: [BasicDiagArgument(funcDecl.identifier.Val()), BasicDiagArgument("transitively"),
-                                BasicDiagArgument(funcDecl.identifier.Val())]).Emit()
+                        DiagnoseRefactor(diagValue4, kind, expr, arguments: [funcDecl.identifier.Val(), "transitively",
+                                funcDecl.identifier.Val()]).Emit()
                     }
                 }
             }
@@ -293,44 +291,42 @@ extend TypeChecker {
     public func CheckLegalUseOfClosure(ctx: ASTContext, node: Node, lambdaSource: LambdaSource): Unit {
         if (let Some(varDecl) <- (node as VarDecl)) {
             if (let Some(initializer) <- varDecl.initializer) {
-                CheckLegalUseOfClosure(initializer, BasicDiagKind.sema_func_capture_var_cannot_assign, lambdaSource)
+                CheckLegalUseOfClosure(initializer, BasicDiagKindRefactor.sema_func_capture_var_cannot_assign, lambdaSource)
             }
         } else if (let Some(returnExpr) <- (node as ReturnExpr)) {
             if (let Some(expr) <- returnExpr.expr) {
-                CheckLegalUseOfClosure(expr, BasicDiagKind.sema_func_capture_var_cannot_return, lambdaSource)
+                CheckLegalUseOfClosure(expr, BasicDiagKindRefactor.sema_func_capture_var_cannot_return, lambdaSource)
             }
         } else if (let Some(callExpr) <- (node as CallExpr)) {
             if ((let Some(baseExpr) <- callExpr.baseFunc) && (let Some(baseRef) <- (baseExpr as RefExpr)) &&
                 IsCapturedInCFuncLambda(ctx, baseRef)) {
                 if (let Some(diagValue) <- impl.diag) {
-                    Diagnose(diagValue, baseRef, BasicDiagKind.sema_cfunc_cannot_capture_var,
-                        args: [BasicDiagArgument(baseRef.ref.identifier.Val())]).Emit()
+                    DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_cfunc_cannot_capture_var, baseRef, arguments: [baseRef.ref.identifier.Val()]).Emit()
                 }
             }
             for (arg in callExpr.args) {
                 if (let Some(argExpr) <- arg.expr) {
-                    CheckLegalUseOfClosure(argExpr, BasicDiagKind.sema_func_capture_var_cannot_param, lambdaSource)
+                    CheckLegalUseOfClosure(argExpr, BasicDiagKindRefactor.sema_func_capture_var_cannot_param, lambdaSource)
                 }
             }
         } else if (let Some(refExpr) <- (node as RefExpr)) {
             if (!refExpr.isBaseFunc) {
-                CheckLegalUseOfClosure(refExpr, BasicDiagKind.sema_func_capture_var_cannot_expr, lambdaSource)
+                CheckLegalUseOfClosure(refExpr, BasicDiagKindRefactor.sema_func_capture_var_cannot_expr, lambdaSource)
                 if ((let Some(target) <- refExpr.GetTarget()) && (let Some(varDecl2) <- (target as VarDecl)) &&
                     IsCapturedCStructOfClosure(varDecl2)) {
                     if (let Some(diagValue2) <- impl.diag) {
-                        Diagnose(diagValue2, refExpr, BasicDiagKind.sema_func_capture_var_not_ctype).Emit()
+                        DiagnoseRefactor(diagValue2, BasicDiagKindRefactor.sema_func_capture_var_not_ctype, refExpr).Emit()
                     }
                 }
                 if (IsCapturedInCFuncLambda(ctx, refExpr)) {
                     if (let Some(diagValue3) <- impl.diag) {
-                        Diagnose(diagValue3, refExpr, BasicDiagKind.sema_cfunc_cannot_capture_var,
-                            args: [BasicDiagArgument(refExpr.ref.identifier.Val())]).Emit()
+                        DiagnoseRefactor(diagValue3, BasicDiagKindRefactor.sema_cfunc_cannot_capture_var, refExpr, arguments: [refExpr.ref.identifier.Val()]).Emit()
                     }
                 }
             }
         } else if (let Some(lambdaExpr) <- (node as LambdaExpr)) {
             if (!lambdaExpr.isBaseFunc) {
-                CheckLegalUseOfClosure(lambdaExpr, BasicDiagKind.sema_func_capture_var_cannot_expr, lambdaSource)
+                CheckLegalUseOfClosure(lambdaExpr, BasicDiagKindRefactor.sema_func_capture_var_cannot_expr, lambdaSource)
             }
         }
     }

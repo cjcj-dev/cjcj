@@ -463,8 +463,7 @@ public class MacroCall {
                 if (reportsForServer) { assertParents.add(parentStr) }
                 else { pendingParentReports.add(parentStr) }
             } else if (let Some(instance) <- ci) {
-                instance.GetDiag().Diagnose(begin, DiagKind.macro_assert_parent_context_failed,
-                    args: [DiagArgument(GetFullName()), DiagArgument(parentStr)]).Emit()
+                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_assert_parent_context_failed, begin, arguments: [GetFullName(), parentStr]).Emit()
             } else {
                 assertParents.add(parentStr)
             }
@@ -476,8 +475,7 @@ public class MacroCall {
         if (deferReports) {
             pendingParentReports.add(parentName)
         } else if (let Some(instance) <- ci) {
-            instance.GetDiag().Diagnose(begin, DiagKind.macro_assert_parent_context_failed,
-                args: [DiagArgument(GetFullName()), DiagArgument(parentName)]).Emit()
+            instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_assert_parent_context_failed, begin, arguments: [GetFullName(), parentName]).Emit()
         } else {
             assertParents.add(parentName)
         }
@@ -491,8 +489,7 @@ public class MacroCall {
         pendingReports.clear()
         for (parentName in pendingParentReports) {
             if (let Some(instance) <- ci) {
-                instance.GetDiag().Diagnose(begin, DiagKind.macro_assert_parent_context_failed,
-                    args: [DiagArgument(GetFullName()), DiagArgument(parentName)]).Emit()
+                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_assert_parent_context_failed, begin, arguments: [GetFullName(), parentName]).Emit()
             } else {
                 assertParents.add(parentName)
             }

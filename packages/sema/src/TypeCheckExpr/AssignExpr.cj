@@ -3,8 +3,6 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagSeverity
 import cjcj::basic.Diagnostic
@@ -49,9 +47,9 @@ private func IsAssignableSubScriptExpr(se: SubscriptExpr, isCompound: Bool,
     }
     CJC_ASSERT(se.baseExpr.isSome() && !se.indexExprs.isEmpty())
     let diagKind = if (isCompound) {
-        BasicDiagKind.sema_subscript_get_set_not_supported
+        BasicDiagKindRefactor.sema_subscript_get_set_not_supported
     } else {
-        BasicDiagKind.sema_subscript_set_not_supported
+        BasicDiagKindRefactor.sema_subscript_set_not_supported
     }
     let indexTy = TypeManager.GetNonNullTy(se.indexExprs[0].GetTy() ?? TypeManager.GetInvalidTy())
     let baseTy = TypeManager.GetNonNullTy(se.baseExpr.getOrThrow().GetTy() ?? TypeManager.GetInvalidTy())
@@ -60,8 +58,7 @@ private func IsAssignableSubScriptExpr(se: SubscriptExpr, isCompound: Bool,
         for (diagnostic2 in diags) {
             diag.Diagnose(diagnostic2).Emit()
         }
-        Diagnose(diag, se, diagKind,
-            args: [BasicDiagArgument(baseTy.String()), BasicDiagArgument(indexTy.String())]).Emit()
+        DiagnoseRefactor(diag, diagKind, se, arguments: [baseTy.String(), indexTy.String()]).Emit()
         return false
     }
     return true
@@ -90,7 +87,7 @@ func IsAssignable(e: Expr, isCompound: Bool,
             for (diagnostic2 in diags) {
                 diag.Diagnose(diagnostic2).Emit()
             }
-            Diagnose(diag, e, BasicDiagKind.sema_invalid_assignment_to_this_expr).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_assignment_to_this_expr, e).Emit()
             return false
         }
     } else if (let Some(memberAccess) <- (e as MemberAccess)) {
@@ -266,8 +263,7 @@ func PreCheckCompoundAssign(ae: AssignExpr, leftTy: Ty, diags: Array<Diagnostic>
                 for (diagnostic in diags) {
                     diag.Diagnose(diagnostic).Emit()
                 }
-                Diagnose(diag, ae, BasicDiagKind.sema_type_incompatible,
-                    args: [BasicDiagArgument("compound assignment expression")]).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_type_incompatible, ae, arguments: ["compound assignment expression"]).Emit()
             }
             return false
         }
@@ -283,11 +279,11 @@ func IsShiftAssignValid(ae: AssignExpr, leftTy: Ty, diag: BasicDiagnosticEngine)
         if (let Some(lit) <- (rightExpr as LitConstExpr)) {
             InitializeLitConstValue(lit)
             if (lit.constNumValue.asInt.IsNegativeNum()) {
-                Diagnose(diag, rightExpr, BasicDiagKind.sema_negative_shift_count).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_negative_shift_count, rightExpr).Emit()
                 return false
             }
             if (leftTy.IsIntegerSubType() && lit.constNumValue.asInt.GreaterThanOrEqualBitLen(leftTy.kind)) {
-                Diagnose(diag, rightExpr, BasicDiagKind.sema_shift_count_overflow).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_shift_count_overflow, rightExpr).Emit()
                 return false
             }
         }
@@ -430,8 +426,7 @@ extend TypeChecker {
                 checker: Some({ targetTy: Ty, operand2: Expr => Check(ctx, targetTy, operand2) }),
                 diag: impl.diag)) {
                 if (ae.ShouldDiagnose()) {
-                    Diagnose(impl.diag.getOrThrow(), ae, BasicDiagKind.sema_type_incompatible,
-                        args: [BasicDiagArgument("assignment")]).Emit()
+                    DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_type_incompatible, ae, arguments: ["assignment"]).Emit()
                 }
                 ae.SetTy(TypeManager.GetInvalidTy())
             }
@@ -445,8 +440,7 @@ extend TypeChecker {
             let _ = ChkLitConstExprRange((rightExpr as LitConstExpr).getOrThrow())
         } else if (!Check(ctx, concreteLeftTy, rightExpr)) {
             if (ae.ShouldDiagnose() && !CanSkipDiag(rightExpr)) {
-                Diagnose(impl.diag.getOrThrow(), ae, BasicDiagKind.sema_type_incompatible,
-                    args: [BasicDiagArgument("assignment")]).Emit()
+                DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_type_incompatible, ae, arguments: ["assignment"]).Emit()
             }
             return TypeManager.GetInvalidTy()
         }

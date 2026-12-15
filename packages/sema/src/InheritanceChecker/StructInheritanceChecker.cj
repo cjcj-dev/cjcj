@@ -3,7 +3,7 @@ package cjcj::sema.InheritanceChecker
 import std.collection.*
 import std.sort.sort
 import cjcj::ast.*
-import cjcj::basic.{DiagnosticEngine, DiagArgument, DiagKind, DiagKindRefactor, MakeRange, SubDiagnostic}
+import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, MakeRange, SubDiagnostic}
 import cjcj::basic.Range as BasicRange
 import cjcj::modules.{GetPackageRelation, PackageRelation, SemaImportManager}
 import cjcj::option.GlobalOptions as OptionGlobalOptions
@@ -1518,16 +1518,11 @@ public class StructInheritanceChecker {
         } else {
             let prefix = if (checkingDecl.astKind == ASTKind.EXTEND_DECL) { "extend " } else { "" }
             let classNameOverride = prefix + InheritedDisplayName(checkingDecl)
-            let builder = Diagnose(
-                diag,
-                checkingDecl,
-                DiagKind.sema_interface_member_must_be_implemented_in_struct,
-                args: [
-                    DiagArgument(funcOrProp),
-                    DiagArgument(childDecl.identifier.Val()),
-                    DiagArgument(classNameOverride)
-                ]
-            )
+            let builder = DiagnoseRefactor(diag, DiagKindRefactor.sema_interface_member_must_be_implemented_in_struct, checkingDecl, arguments: [
+                    funcOrProp,
+                    childDecl.identifier.Val(),
+                    classNameOverride
+                ])
             builder.AddNote(
                 DeclIdentifierRange(childDecl),
                 "member " + memberStr + " may not be visible to '" + classNameOverride + "'"
@@ -1579,12 +1574,7 @@ public class StructInheritanceChecker {
             if (memberDecl.TestAttr(Attribute.ABSTRACT) && !isAbstractDecl) {
                 unimplementedMembers.add(member.Clone())
             } else if (member.shouldBeImplemented) {
-                Diagnose(
-                    diag,
-                    structDecl,
-                    DiagKind.sema_interface_member_must_be_implemented,
-                    args: [DiagArgument(DeclKindText(memberDecl)), DiagArgument(entry.name), DiagArgument(structName)]
-                ).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.sema_interface_member_must_be_implemented, structDecl, arguments: [DeclKindText(memberDecl), entry.name, structName]).Emit()
             } else if (let Some(outer) <- memberDecl.outerDecl) {
                 if (!SameDecl(outer, structDecl)) {
                     if (isStaticAbsMember && isAbstractClass) {
@@ -1709,12 +1699,7 @@ public class StructInheritanceChecker {
             "parent class or interfaces"
         }
         if (child.TestAttr(Attribute.STATIC) != parentDecl.TestAttr(Attribute.STATIC)) {
-            Diagnose(
-                diag,
-                child,
-                DiagKind.sema_static_and_non_static_member_cannot_have_same_name,
-                args: [DiagArgument(childStatic), DiagArgument(name), DiagArgument(parentStatic), DiagArgument(inheritance)]
-            ).Emit()
+            DiagnoseRefactor(diag, DiagKindRefactor.sema_static_and_non_static_member_cannot_have_same_name, child, arguments: [childStatic, name, parentStatic, inheritance]).Emit()
             return
         }
         if (child.astKind != parentDecl.astKind) {
@@ -1728,12 +1713,7 @@ public class StructInheritanceChecker {
                 builder.Emit()
             }
         } else if (parentDecl.astKind == ASTKind.VAR_DECL) {
-            Diagnose(
-                diag,
-                child,
-                DiagKind.sema_member_variable_can_not_shadow,
-                args: [DiagArgument(name)]
-            ).Emit()
+            DiagnoseRefactor(diag, DiagKindRefactor.sema_member_variable_can_not_shadow, child, arguments: [name]).Emit()
         }
     }
 
@@ -1751,12 +1731,7 @@ public class StructInheritanceChecker {
             return
         }
         if (!parentDecl.TestAttr(Attribute.STATIC) && child.TestAttr(Attribute.REDEF)) {
-            Diagnose(
-                diag,
-                child,
-                DiagKind.sema_func_no_override_or_redefine_modifier,
-                args: [DiagArgument("redef"), DiagArgument(typeText), DiagArgument(name)]
-            ).Emit()
+            DiagnoseRefactor(diag, DiagKindRefactor.sema_func_no_override_or_redefine_modifier, child, arguments: ["redef", typeText, name]).Emit()
         } else if (!parentDecl.TestAttr(Attribute.ABSTRACT) && !parentDecl.TestAttr(Attribute.STATIC)) {
             let notInInterface = if (let Some(parentOuter) <- parentDecl.outerDecl) {
                 parentOuter.astKind != ASTKind.INTERFACE_DECL
@@ -1766,21 +1741,11 @@ public class StructInheritanceChecker {
             if ((!parentDecl.TestAttr(Attribute.OPEN) && notInInterface) || TestManager.IsDeclOpenToMock(parentDecl)) {
                 DiagCannotOverride(diag, child, parentDecl)
             } else if (child.TestAttr(Attribute.ABSTRACT) && notInInterface) {
-                Diagnose(
-                    diag,
-                    child,
-                    DiagKind.sema_invalid_override_member_in_class,
-                    args: [DiagArgument(typeText), DiagArgument(name), DiagArgument(typeText)]
-                ).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.sema_invalid_override_member_in_class, child, arguments: [typeText, name, typeText]).Emit()
             } else if (child.TestAttr(Attribute.ABSTRACT) && !notInInterface) {
                 // An intermediate abstract superclass can hide this redeclaration from
                 // CheckInheritanceForInterface; diagnose the inherited default here.
-                Diagnose(
-                    diag,
-                    child,
-                    DiagKind.sema_invalid_override_or_redefine_member_in_interface,
-                    args: [DiagArgument(typeText), DiagArgument(name), DiagArgument(typeText)]
-                ).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.sema_invalid_override_or_redefine_member_in_interface, child, arguments: [typeText, name, typeText]).Emit()
             }
         }
     }
@@ -1794,7 +1759,7 @@ public class StructInheritanceChecker {
             return
         }
         if (TyOptionsDiffer(parent.ty, child.GetTy()) || !parent.inconsistentTypes.IsEmpty()) {
-            Diagnose(diag, child, DiagKind.sema_property_override_implement_type_diff).Emit()
+            DiagnoseRefactor(diag, DiagKindRefactor.sema_property_override_implement_type_diff, child).Emit()
         }
         if (let Some(parentProp) <- (parentDecl as PropDecl)) {
             if (let Some(childProp) <- (child as PropDecl)) {
@@ -1836,12 +1801,7 @@ public class StructInheritanceChecker {
                 }
                 let typeText = DeclKindText(interfaceMember)
                 if (childDecl.TestAttr(Attribute.ABSTRACT) && !interfaceMember.TestAttr(Attribute.ABSTRACT)) {
-                    Diagnose(
-                        diag,
-                        childDecl,
-                        DiagKind.sema_invalid_override_or_redefine_member_in_interface,
-                        args: [DiagArgument(typeText), DiagArgument(childDecl.identifier.Val()), DiagArgument(typeText)]
-                    ).Emit()
+                    DiagnoseRefactor(diag, DiagKindRefactor.sema_invalid_override_or_redefine_member_in_interface, childDecl, arguments: [typeText, childDecl.identifier.Val(), typeText]).Emit()
                 }
                 childDecl.EnableAttr(Attribute.INTERFACE_IMPL)
                 if (let Some(propDecl) <- (childDecl as PropDecl)) {
@@ -1906,12 +1866,7 @@ public class StructInheritanceChecker {
                                 CheckAccessVisibility(parentFunc, childFunc, diagNode)
                                 CheckGenericTypeArgInfo(parent, child)
                             } else if (inheritedByExtension || !CheckReturnOverrideByGeneric(parentFuncTy, childFuncTy)) {
-                                let builder = Diagnose(
-                                    diag,
-                                    childFunc,
-                                    DiagKind.sema_return_type_invariance,
-                                    args: [DiagArgument(childFunc.identifier.Val()), DiagArgument(parentFuncTy.retTy.String())]
-                                )
+                                let builder = DiagnoseRefactor(diag, DiagKindRefactor.sema_return_type_invariance, childFunc, arguments: [childFunc.identifier.Val(), parentFuncTy.retTy.String()])
                                 builder.AddNote(DeclRange(parentFunc), "cannot override/implement the following function")
                                 builder.Emit()
                             } else {
@@ -1996,12 +1951,7 @@ public class StructInheritanceChecker {
                 }
             }
             let interfaceName = if (let Some(outer) <- parentDecl.outerDecl) { outer.identifier.Val() } else { "" }
-            Diagnose(
-                diag,
-                diagDecl,
-                DiagKind.sema_incompatible_mut_modifier_between_struct_and_interface,
-                args: [DiagArgument(child.identifier.Val()), DiagArgument(interfaceName)]
-            ).Emit()
+            DiagnoseRefactor(diag, DiagKindRefactor.sema_incompatible_mut_modifier_between_struct_and_interface, diagDecl, arguments: [child.identifier.Val(), interfaceName]).Emit()
         }
     }
 
@@ -2126,19 +2076,9 @@ public class StructInheritanceChecker {
         if (let Some(childDecl) <- child.decl) {
             let typeText = DeclKindText(childDecl)
             if (childDecl.TestAttr(Attribute.OVERRIDE)) {
-                Diagnose(
-                    diag,
-                    childDecl,
-                    DiagKind.sema_missing_overridden_func,
-                    args: [DiagArgument(typeText), DiagArgument(childDecl.identifier.Val()), DiagArgument(typeText)]
-                ).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.sema_missing_overridden_func, childDecl, arguments: [typeText, childDecl.identifier.Val(), typeText]).Emit()
             } else if (childDecl.TestAttr(Attribute.REDEF) && childDecl.TestAttr(Attribute.STATIC)) {
-                Diagnose(
-                    diag,
-                    childDecl,
-                    DiagKind.sema_missing_redefined_func,
-                    args: [DiagArgument(typeText), DiagArgument(childDecl.identifier.Val()), DiagArgument(typeText)]
-                ).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.sema_missing_redefined_func, childDecl, arguments: [typeText, childDecl.identifier.Val(), typeText]).Emit()
             }
         }
     }

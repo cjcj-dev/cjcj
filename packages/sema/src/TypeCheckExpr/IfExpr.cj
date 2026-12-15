@@ -2,8 +2,6 @@ package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 
@@ -281,8 +279,7 @@ extend TypeChecker {
                         " of the two branches of this 'if' expression mismatch"
                     }
                     if (let Some(diagValue) <- impl.diag) {
-                        let builder = Diagnose(diagValue, ifExpr, BasicDiagKind.sema_diag_report_error_message,
-                            args: [BasicDiagArgument(diagMessage)])
+                        let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_diag_report_error_message, ifExpr, arguments: [diagMessage])
                         builder.AddNote(errMsg)
                         builder.Emit()
                     }

@@ -2,8 +2,6 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
@@ -220,8 +218,7 @@ extend TypeCheckerImpl {
                     }
                     message += rootDecl.identifier.Val()
                     if (let Some(diagValue) <- diag) {
-                        Diagnose(diagValue, rootDecl, BasicDiagKind.sema_value_type_recursive,
-                            args: [BasicDiagArgument(message)]).Emit()
+                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_value_type_recursive, rootDecl, arguments: [message]).Emit()
                     }
                 }
                 return
@@ -493,8 +490,7 @@ extend TypeCheckerImpl {
             let message = "array element type '" + typeName + "' has size at least " + sizeText +
                 " bytes, which exceeds the current 2 GiB (" + "${ARRAY_ELEMENT_SIZE_LIMIT}" +
                 " bytes) array-element implementation limit"
-            let builder = Diagnose(diagValue, node, BasicDiagKind.sema_diag_report_error_message,
-                args: [BasicDiagArgument(message)])
+            let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_diag_report_error_message, node, arguments: [message])
             builder.AddNote(
                 "this limit matches the CodeGen array-copy chunk ABI (element size must fit in Int32); " +
                 "previously reported only as an internal compiler error")

@@ -1,7 +1,7 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{ASTMode, Attribute, ClassLikeTy, ClassTy, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, StructDecl, StructTy, Ty, VarDecl, WasmJsAnnotationInfo}
-import cjcj::basic.{DiagArgument, DiagKind, DiagnosticEngine, SourceManager}
+import cjcj::ast.{ASTMode, Attribute, ClassLikeTy, ClassTy, Decl, DiagnoseRefactor, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, StructDecl, StructTy, Ty, VarDecl, WasmJsAnnotationInfo}
+import cjcj::basic.{DiagKindRefactor, DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OutputMode, WasmJsBinding, WasmJsInterop}
 import std.collection.*
 
@@ -171,7 +171,7 @@ public class WasmJsSurface {
             manifest = WasmJsExportRecord.Parse(String.join(lines.toArray(), delimiter: "\n")).Serialize()
         } catch (e: IllegalArgumentException) {
             if (let Some(d) <- current) {
-                Diagnose(diag, d, DiagKind.sema_diag_report_error_message, args: [DiagArgument(e.message)]).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.sema_diag_report_error_message, d, arguments: [e.message]).Emit()
             } else { throw e }
         }
     }

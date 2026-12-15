@@ -23,8 +23,7 @@ extend MacroCall {
         if (!handle.opened) {
             status = MacroEvalStatus.FAIL
             if (let Some(instance) <- ci) {
-                instance.GetDiag().Diagnose(DiagKind.can_not_open_macro_library,
-                    args: [DiagArgument(libPath)]).Emit()
+                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.can_not_open_macro_library, arguments: [libPath]).Emit()
             }
             return false
         }

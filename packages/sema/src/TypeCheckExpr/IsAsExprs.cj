@@ -1,7 +1,7 @@
 package cjcj::sema.TypeCheckExpr
 
 import cjcj::ast.*
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.*
 
@@ -105,7 +105,7 @@ public func SynAsExpr(typeManager: TypeManager, ae: AsExpr, optionDecl: Option<E
                     ae.SetTy(optionTy)
                     return optionTy
                 } else if (let Some(diagValue) <- diag) {
-                    let builder = Diagnose(diagValue, ae, BasicDiagKind.sema_no_core_object)
+                    let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_no_core_object, ae)
                     builder.Emit()
                 }
             }

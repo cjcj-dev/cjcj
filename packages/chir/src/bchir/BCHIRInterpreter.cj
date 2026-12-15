@@ -2,8 +2,7 @@ package cjcj::chir.bchir
 
 import cjcj::chir.*
 import cjcj::basic.DEFAULT_POSITION as BasicDefaultPosition
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Position as BasicPosition
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, OverflowStrategy}
@@ -535,7 +534,7 @@ public class BCHIRInterpreter {
     }
 
     // Mirrors C++ BCHIRInterpreter.h:294-311.
-    private func FailWith(opIndex: Int64, excErrorMsg: String, kind: BasicDiagKind, arg: String): Unit {
+    private func FailWith(opIndex: Int64, excErrorMsg: String, kind: BasicDiagKindRefactor, arg: String): Unit {
         let sourceManager = diag.GetSourceManager()
         let position = bchir.GetLinkedByteCode().GetCodePositionAnnotation(opIndex) ??
             BCHIRCodePosition(0, 0, 0)
@@ -543,9 +542,9 @@ public class BCHIRInterpreter {
         let fileID = sourceManager.TryGetFileID(fileName) ?? sourceManager.AddSource(fileName, "")
         let diagnosticPosition = BasicPosition(fileID, position.line, position.column)
         if (diagnosticPosition.IsZero()) {
-            diag.Diagnose(kind, args: [BasicDiagArgument(arg)]).Emit()
+            diag.DiagnoseRefactor(kind, arguments: [arg]).Emit()
         } else {
-            diag.Diagnose(diagnosticPosition, kind, args: [BasicDiagArgument(arg)]).Emit()
+            diag.DiagnoseRefactor(kind, diagnosticPosition, arguments: [arg]).Emit()
         }
         RaiseError(opIndex, excErrorMsg)
     }
@@ -563,7 +562,7 @@ public class BCHIRInterpreter {
                 errorPosition = BasicPosition(fileID, applyPosition.line, applyPosition.column)
             }
         }
-        let error = diag.Diagnose(errorPosition, BasicDiagKind.const_eval_exception)
+        let error = diag.DiagnoseRefactor(BasicDiagKindRefactor.const_eval_exception, errorPosition)
         error.AddNote(exceptionName)
         error.Emit()
     }
@@ -620,7 +619,7 @@ public class BCHIRInterpreter {
             return CastValueToTypeKind(value, sourceKind, targetKind, strategy, is32BitPointer)
         }
         FailWith(opIndex, "interpreter cannot perform integer typecast",
-            BasicDiagKind.interp_cannot_interp_node, "InterpretTypeCastForInt")
+            BasicDiagKindRefactor.interp_cannot_interp_node, "InterpretTypeCastForInt")
         return None
     }
 
@@ -634,7 +633,7 @@ public class BCHIRInterpreter {
             return CastValueToTypeKind(value, sourceKind, targetKind, strategy, is32BitPointer)
         }
         FailWith(opIndex, "interpreter cannot perform float typecast",
-            BasicDiagKind.interp_cannot_interp_node, "InterpretTypeCastForFloat")
+            BasicDiagKindRefactor.interp_cannot_interp_node, "InterpretTypeCastForFloat")
         return None
     }
 

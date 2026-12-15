@@ -2,8 +2,6 @@ package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 import cjcj::sema.FFI.*
@@ -70,12 +68,10 @@ extend TypeChecker {
         }
         var hasBrokenBody = funcBody.generic.isSome() && !fd.TestAttr(Attribute.STATIC)
         if (hasBrokenBody) {
-            Diagnose(impl.diag.getOrThrow(), fd, BasicDiagKind.sema_forbid_generic_constructor,
-                args: [BasicDiagArgument(fd.identifier.Val())]).Emit()
+            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_forbid_generic_constructor, fd, arguments: [fd.identifier.Val()]).Emit()
         }
         if (funcBody.paramLists.size > 1) {
-            Diagnose(impl.diag.getOrThrow(), funcBody.paramLists[0], BasicDiagKind.sema_cannot_currying,
-                args: [BasicDiagArgument("constructor")]).Emit()
+            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_cannot_currying, funcBody.paramLists[0], arguments: ["constructor"]).Emit()
             hasBrokenBody = true
         }
         if (hasBrokenBody) {
@@ -125,8 +121,7 @@ extend TypeChecker {
                 continue
             }
             if (refExpr.isThis && fd.TestAttr(Attribute.PRIMARY_CONSTRUCTOR)) {
-                Diagnose(impl.diag.getOrThrow(), callExpr,
-                    BasicDiagKind.sema_illegal_place_of_calling_this_primary_constructor).Emit()
+                DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_illegal_place_of_calling_this_primary_constructor, callExpr).Emit()
             } else if (match (firstExprOrDeclPtr) {
                 case Some(first) => callExpr != first
                 case None => true
@@ -143,11 +138,9 @@ extend TypeChecker {
                     }
                 }
                 if (notIllegalPlace) {
-                    Diagnose(impl.diag.getOrThrow(), callExpr,
-                        BasicDiagKind.sema_illegal_place_of_calling_this_or_super,
-                        args: [BasicDiagArgument(refExpr.ref.identifier.Val()),
-                            BasicDiagArgument(if (decl.astKind == ASTKind.CLASS_DECL) { "class" } else { "struct" }),
-                            BasicDiagArgument(decl.identifier.Val())]).Emit()
+                    DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_illegal_place_of_calling_this_or_super, callExpr, arguments: [refExpr.ref.identifier.Val(),
+                            if (decl.astKind == ASTKind.CLASS_DECL) { "class" } else { "struct" },
+                            decl.identifier.Val()]).Emit()
                 }
             }
             let needReset = eraseSuper && refExpr.isSuper && callExpr.TestAttr(Attribute.COMPILER_ADD) &&
@@ -211,17 +204,14 @@ extend TypeChecker {
         }
         let invalidGeneric = funcBody.generic.isSome() && !fd.TestAttr(Attribute.STATIC) && fd.outerDecl.isSome()
         if (invalidGeneric) {
-            Diagnose(impl.diag.getOrThrow(), fd, BasicDiagKind.sema_forbid_generic_finalizer,
-                args: [BasicDiagArgument(fd.identifier.Val())]).Emit()
+            DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_forbid_generic_finalizer, fd, arguments: [fd.identifier.Val()]).Emit()
         }
         if (!funcBody.paramLists.isEmpty()) {
             if (funcBody.paramLists.size > 1) {
-                Diagnose(impl.diag.getOrThrow(), funcBody.paramLists[0], BasicDiagKind.sema_cannot_currying,
-                    args: [BasicDiagArgument("finalizer")]).Emit()
+                DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_cannot_currying, funcBody.paramLists[0], arguments: ["finalizer"]).Emit()
             }
             if (!funcBody.paramLists[0].params.isEmpty()) {
-                Diagnose(impl.diag.getOrThrow(), fd, BasicDiagKind.sema_cannot_have_parameter,
-                    args: [BasicDiagArgument("finalizer")]).Emit()
+                DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_cannot_have_parameter, fd, arguments: ["finalizer"]).Emit()
             }
         }
     }
@@ -859,15 +849,14 @@ extend TypeChecker {
                     }), refInferer: Some({ refExpr: RefExpr => InferRefExpr(ctx, refExpr) }), diag: impl.diag)
                 if (!patternMatches) {
                     if (let Some(diagValue) <- impl.diag) {
-                        Diagnose(diagValue, pattern,
-                            BasicDiagKind.sema_mismatched_type_for_pattern_in_vardecl).Emit()
+                        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_mismatched_type_for_pattern_in_vardecl, pattern).Emit()
                     }
                 }
             }
             let isIrrefutable = IsIrrefutablePattern(pattern)
             if (!isIrrefutable) {
                 if (let Some(diagValue) <- impl.diag) {
-                    Diagnose(diagValue, pattern, BasicDiagKind.sema_pattern_can_not_be_assigned).Emit()
+                    DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_pattern_can_not_be_assigned, pattern).Emit()
                 }
             }
             if (patternMatches && isIrrefutable) {

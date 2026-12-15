@@ -17,7 +17,7 @@ import cjcj::basic.Range as BasicRange
 import cjcj::option.GlobalOptions as RealGlobalOptions
 
 public import cjcj::basic.{
-    BEGIN_POSITION, DEFAULT_POSITION, INVALID_POSITION, DiagArgument, DiagKind, DiagKindRefactor, DiagSeverity,
+    BEGIN_POSITION, DEFAULT_POSITION, INVALID_POSITION, DiagKindRefactor, DiagSeverity,
     Diagnostic, DiagnosticEngine, MacroCallDiagInfo, Position, Source, SourceManager
 }
 public import cjcj::lex.{Token, TokenKind, TokenKindIndex, TokenKindLiteral}

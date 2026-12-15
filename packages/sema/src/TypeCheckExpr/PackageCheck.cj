@@ -4,7 +4,6 @@ import std.collection.*
 import std.sync.AtomicInt64
 import cjcj::ast.*
 import cjcj::sema.Interop.{arktsSupportRefs, IsArkTSWrapperDesugarReturn}
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DEFAULT_POSITION as BasicDefaultPosition
 import cjcj::basic.DiagnosticEngine as BodyDiagnosticEngine
@@ -502,7 +501,7 @@ extend TypeChecker {
         for (sym in impl.GetSymsByASTKind(ctx, ASTKind.JUMP_EXPR)) {
             let node2 = sym.node.getOrThrow()
             if (let None <- GetRefLoopSymbol(ctx, node2)) {
-                Diagnose(diag, node2, BasicDiagKind.sema_invalid_loop_control).Emit()
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_loop_control, node2).Emit()
                 node2.SetTy(TypeManager.GetInvalidTy())
             }
         }

@@ -5,7 +5,6 @@ import std.collection.*
 import cjcj::basic.DiagKindRefactor
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::mangle.{MANGLE_CANGJIE_PREFIX as CangjieManglePrefix,
     MANGLE_FUNC_PARAM_TYPE_PREFIX as FuncParamManglePrefix, MANGLE_GLOBAL_FILE_INIT_PREFIX,
     MANGLE_GLOBAL_VARIABLE_INIT_PREFIX, MANGLE_VOID_TY_SUFFIX as VoidMangleSuffix, MangleName,
@@ -617,11 +616,11 @@ public class ArenaSanitizerCoverage {
         let selected = option.coverageType == SanitizerCoverageType.SCK_FUNCTION ||
             option.coverageType == SanitizerCoverageType.SCK_BB
         if (!coverage && option.pcTable) {
-            diag.Diagnose(BasicDiagKind.chir_sancov_illegal_usage_of_pc_table).Emit()
+            diag.DiagnoseRefactor(DiagKindRefactor.chir_sancov_illegal_usage_of_pc_table).Emit()
             return false
         }
         if ((coverage && option.coverageType == SanitizerCoverageType.SCK_NONE) || (!coverage && selected)) {
-            diag.Diagnose(BasicDiagKind.chir_sancov_illegal_usage_of_level).Emit()
+            diag.DiagnoseRefactor(DiagKindRefactor.chir_sancov_illegal_usage_of_level).Emit()
             return false
         }
         if (coverage || option.traceCmp || option.traceMemCmp || option.stackDepth) {

@@ -2,8 +2,6 @@ package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::sema.*
@@ -34,7 +32,7 @@ private func ChkTryWildcardPattern(target: Ty, pattern: WildcardPattern, include
         for (includedTy in included) {
             if (refEq(includedTy, target)) {
                 if (let Some(diagValue) <- diag) {
-                    let builder = Diagnose(diagValue, pattern, BasicDiagKind.sema_useless_exception_type)
+                    let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_useless_exception_type, pattern)
                     builder.Emit()
                 }
                 break
@@ -64,7 +62,7 @@ private func ChkExceptTypePattern(typeManager: TypeManager, exceptPattern: Excep
                 false
             }))) {
             if (let Some(diagValue) <- diag) {
-                let builder = Diagnose(diagValue, typeNode, BasicDiagKind.sema_except_catch_type_error)
+                let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_except_catch_type_error, typeNode)
                 builder.Emit()
             }
             result = false
@@ -79,7 +77,7 @@ private func ChkExceptTypePattern(typeManager: TypeManager, exceptPattern: Excep
         }
         if (includedBySubtype) {
             if (let Some(diagValue2) <- diag) {
-                let builder2 = Diagnose(diagValue2, typeNode, BasicDiagKind.sema_useless_exception_type)
+                let builder2 = DiagnoseRefactor(diagValue2, BasicDiagKindRefactor.sema_useless_exception_type, typeNode)
                 builder2.Emit()
             }
         } else {
@@ -109,8 +107,7 @@ private func ChkExceptTypePattern(typeManager: TypeManager, exceptPattern: Excep
     exceptPattern.SetTy(joinedTy)
     if (let Some(errMsg) <- optErrs) {
         if (let Some(diagValue3) <- diag) {
-            let builder3 = Diagnose(diagValue3, exceptPattern,
-                BasicDiagKind.sema_type_incompatible, args: [BasicDiagArgument("pattern")])
+            let builder3 = DiagnoseRefactor(diagValue3, BasicDiagKindRefactor.sema_type_incompatible, exceptPattern, arguments: ["pattern"])
             builder3.AddNote(errMsg)
             builder3.Emit()
         }
@@ -422,12 +419,10 @@ private func SynTryExprCatchesAndHandles(typeManager: TypeManager, te: TryExpr, 
                 ok = false
                 if (te.ShouldDiagnose()) {
                     if (let Some(diagValue) <- diag) {
-                        let builder = Diagnose(diagValue, catchBlock,
-                            BasicDiagKind.sema_diag_report_error_message,
-                            args: [BasicDiagArgument("The type of this catch block is '" +
+                        let builder = DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_diag_report_error_message, catchBlock, arguments: ["The type of this catch block is '" +
                                 Ty.ToString(Some(catchTy)) +
                                 "', which mismatches the smallest common supertype '" + joinedTy.String() +
-                                "' of previous branches.")])
+                                "' of previous branches."])
                         AddNote(builder, te, errMsg)
                         builder.Emit()
                     }

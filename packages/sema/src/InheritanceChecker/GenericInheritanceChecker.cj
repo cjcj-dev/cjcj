@@ -2,7 +2,7 @@ package cjcj::sema.InheritanceChecker
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.{DiagnosticEngine, DiagArgument, DiagKind, DiagKindRefactor}
+import cjcj::basic.{DiagnosticEngine, DiagKindRefactor}
 import cjcj::sema.*
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK}
 
@@ -107,12 +107,7 @@ public func CheckGenericTypeBoundsMapped(
     typeManager: TypeManager
 ): Unit {
     if (parent.GetGenericsCount() != child.GetGenericsCount()) {
-        Diagnose(
-            diag,
-            child,
-            DiagKind.sema_generic_member_type_argument_different,
-            args: [DiagArgument(child.identifier.Val())]
-        ).Emit()
+        DiagnoseRefactor(diag, DiagKindRefactor.sema_generic_member_type_argument_different, child, arguments: [child.identifier.Val()]).Emit()
         return
     }
     let childGeneric = child.GetGeneric()

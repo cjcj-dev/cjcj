@@ -2,8 +2,6 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 
@@ -555,8 +553,7 @@ public func FindEnumPatternTarget(typeManager: TypeManager, ctx: ASTContext,
     // C++: TypeCheckPattern.cpp:526-530 TypeCheckerImpl::FindEnumPatternTarget.
     if (candidates.isEmpty()) {
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, pattern, BasicDiagKind.sema_undeclared_identifier,
-                args: [BasicDiagArgument(pattern.GetIdentifier())]).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_undeclared_identifier, pattern, arguments: [pattern.GetIdentifier()]).Emit()
         }
         constructor.SetTy(TypeManager.GetInvalidTy())
         return false
@@ -596,7 +593,7 @@ public func FindEnumPatternTarget(typeManager: TypeManager, ctx: ASTContext,
     }
     // C++: TypeCheckPattern.cpp:553-557 TypeCheckerImpl::FindEnumPatternTarget.
     if (let Some(diagValue) <- diag) {
-        Diagnose(diagValue, pattern, BasicDiagKind.sema_enum_pattern_param_size_error).Emit()
+        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_enum_pattern_param_size_error, pattern).Emit()
     }
     constructor.SetTy(TypeManager.GetInvalidTy())
     return false
@@ -747,8 +744,7 @@ public func IsFuncTyEnumPatternMatched(typeManager: TypeManager, ctx: ASTContext
     diag!: Option<BasicDiagnosticEngine> = None): Bool {
     if (funcTy.paramTys.size != pattern.patterns.size) {
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, pattern, BasicDiagKind.sema_pattern_not_match,
-                args: [BasicDiagArgument("enum")]).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_pattern_not_match, pattern, arguments: ["enum"]).Emit()
         }
         return false
     }
@@ -762,8 +758,7 @@ public func IsFuncTyEnumPatternMatched(typeManager: TypeManager, ctx: ASTContext
     }
     if (!typeManager.IsTyEqual(funcTy.retTy, target)) {
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, pattern, BasicDiagKind.sema_pattern_not_match,
-                args: [BasicDiagArgument("enum")]).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_pattern_not_match, pattern, arguments: ["enum"]).Emit()
         }
         return false
     }
@@ -823,8 +818,7 @@ public func ChkEnumPattern(typeManager: TypeManager, ctx: ASTContext, target: Ty
         }
     }
     if (let Some(diagValue) <- diag) {
-        Diagnose(diagValue, pattern, BasicDiagKind.sema_pattern_not_match,
-            args: [BasicDiagArgument("enum")]).Emit()
+        DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_pattern_not_match, pattern, arguments: ["enum"]).Emit()
     }
     return InvalidPatternTy(pattern)
 }
@@ -908,7 +902,7 @@ public func ChkTuplePattern(typeManager: TypeManager, ctx: ASTContext, target: T
     if (let Some(tupleTy) <- (target as TupleTy)) {
         if (tupleTy.typeArgs.size != pattern.patterns.size) {
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, pattern, BasicDiagKind.sema_tuple_pattern_with_correct_size_expected).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_tuple_pattern_with_correct_size_expected, pattern).Emit()
             }
             return InvalidPatternTy(pattern)
         }
@@ -928,8 +922,7 @@ public func ChkTuplePattern(typeManager: TypeManager, ctx: ASTContext, target: T
         if (isPatternInMatch) {
             DiagMismatchedTypesWithFoundTy(diagValue, pattern, target.String(), "Tuple")
         } else {
-            Diagnose(diagValue, pattern, BasicDiagKind.sema_tuple_pattern_not_match,
-                args: [BasicDiagArgument("initializer")]).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_tuple_pattern_not_match, pattern, arguments: ["initializer"]).Emit()
         }
     }
     return InvalidPatternTy(pattern)

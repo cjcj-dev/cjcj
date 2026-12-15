@@ -2,12 +2,7 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.{
-    DiagnosticEngine as BasicDiagnosticEngine,
-    DiagArgument as BasicDiagArgument,
-    DiagKind as BasicDiagKind,
-    DiagKindRefactor as BasicDiagKindRefactor
-}
+import cjcj::basic.{DiagnosticEngine as BasicDiagnosticEngine, DiagKindRefactor as BasicDiagKindRefactor}
 
 private func typeListContainsTy(values: ArrayList<Ty>, ty: Ty): Bool {
     for (value in values) {
@@ -332,9 +327,7 @@ private func emitIncompleteInstantiation(diag: Option<BasicDiagnosticEngine>, no
         } else {
             "interface or abstract class '" + instTy.String() + "'"
         }
-        let builder = Diagnose(diagEngine, node,
-            BasicDiagKind.sema_cannot_instantiated_by_incomplete_type,
-            args: [BasicDiagArgument(genericTy.String()), BasicDiagArgument(typeString)])
+        let builder = DiagnoseRefactor(diagEngine, BasicDiagKindRefactor.sema_cannot_instantiated_by_incomplete_type, node, arguments: [genericTy.String(), typeString])
         if (isNothing) {
             builder.AddNote("'Nothing' type has no members")
         }
@@ -372,8 +365,7 @@ public func CheckGenericConstraints(ctx: ASTContext, typeManager: TypeManager, d
             }
         }
         if (!found) {
-            Diagnose(diag, refType, BasicDiagKind.sema_generics_type_variable_not_defined,
-                args: [BasicDiagArgument(refType.ref.identifier.Val())]).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_generics_type_variable_not_defined, refType, arguments: [refType.ref.identifier.Val()]).Emit()
         }
     }
 }
@@ -634,9 +626,7 @@ extend TypeCheckerImpl {
                 }
                 if (!found) {
                     if (let Some(diagEngine) <- diag) {
-                        Diagnose(diagEngine, refType,
-                            BasicDiagKind.sema_generics_type_variable_not_defined,
-                            args: [BasicDiagArgument(refType.ref.identifier.Val())]).Emit()
+                        DiagnoseRefactor(diagEngine, BasicDiagKindRefactor.sema_generics_type_variable_not_defined, refType, arguments: [refType.ref.identifier.Val()]).Emit()
                     }
                 }
             }
@@ -726,12 +716,17 @@ extend TypeCheckerImpl {
                     sameTyButCType) {
                     if (let Some(declTy) <- targetDecl.GetTy()) {
                         if (let Some(diagEngine) <- diag) {
-                            let builder = Diagnose(diagEngine, checkNode,
-                                BasicDiagKind.sema_generic_type_argument_not_match_constraint,
-                                args: [BasicDiagArgument(declTy.String())])
-                            AddNote(builder, constraint, BasicDiagKind.sema_which_constraint_not_match,
-                                args: [BasicDiagArgument(instTy.String()),
-                                    BasicDiagArgument("'" + upperBoundTy.String() + "'")])
+                            let builder = DiagnoseRefactor(diagEngine,
+                                BasicDiagKindRefactor.sema_generic_type_argument_not_match_constraint,
+                                checkNode,
+                                arguments: [declTy.String()])
+                            let noteMsg = "'${instTy.String()}' is not a subtype of '${upperBoundTy.String()}'"
+                            let notePos = constraint.GetBegin()
+                            if (notePos.IsZero()) {
+                                builder.AddNote(noteMsg)
+                            } else {
+                                builder.AddNote(notePos, noteMsg)
+                            }
                             builder.Emit()
                         }
                     }
@@ -814,12 +809,17 @@ extend TypeCheckerImpl {
                     if (let Some(declTy) <- decl.GetTy()) {
                         let diagNode = getGenericConstraintDiagNode(checkNode, typeNodes, instTy)
                         if (let Some(diagEngine) <- diag) {
-                            let builder = Diagnose(diagEngine, diagNode,
-                                BasicDiagKind.sema_generic_type_argument_not_match_constraint,
-                                args: [BasicDiagArgument(declTy.String())])
-                            AddNote(builder, constraint, BasicDiagKind.sema_which_constraint_not_match,
-                                args: [BasicDiagArgument(instTy.String()),
-                                    BasicDiagArgument("'" + upperBoundTy.String() + "'")])
+                            let builder = DiagnoseRefactor(diagEngine,
+                                BasicDiagKindRefactor.sema_generic_type_argument_not_match_constraint,
+                                diagNode,
+                                arguments: [declTy.String()])
+                            let noteMsg = "'${instTy.String()}' is not a subtype of '${upperBoundTy.String()}'"
+                            let notePos = constraint.GetBegin()
+                            if (notePos.IsZero()) {
+                                builder.AddNote(noteMsg)
+                            } else {
+                                builder.AddNote(notePos, noteMsg)
+                            }
                             builder.Emit()
                         }
                     }

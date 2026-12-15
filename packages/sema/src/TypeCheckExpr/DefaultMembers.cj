@@ -5,8 +5,7 @@ import std.sync.AtomicInt64
 import cjcj::ast.*
 import cjcj::sema.Interop.{ArkTSForeignClassLikeMember, IsArkTSPreparedInterface}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::sema.*
 import cjcj::sema.Desugar.*
 import cjcj::utils.CORE_PACKAGE_NAME as UTILS_CORE_PACKAGE_NAME
@@ -104,23 +103,18 @@ extend TypeChecker {
             if (let Some(primaryCtorDecl) <- (decl as PrimaryCtorDecl)) {
                 if (primaryCtor) {
                     let typeName = if (inheritableDecl.astKind == ASTKind.CLASS_DECL) { "class" } else { "struct" }
-                    Diagnose(impl.diag.getOrThrow(), primaryCtorDecl,
-                        BasicDiagKind.sema_multiple_primary_constructors,
-                        args: [BasicDiagArgument(typeName),
-                            BasicDiagArgument(inheritableDecl.identifier.Val())]).Emit()
+                    DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_multiple_primary_constructors, primaryCtorDecl, arguments: [typeName,
+                            inheritableDecl.identifier.Val()]).Emit()
                 } else {
                     primaryCtor = true
                     target = primaryCtorDecl
                 }
                 if (let Some(funcBody) <- primaryCtorDecl.funcBody) {
                     if (funcBody.generic.isSome()) {
-                        Diagnose(impl.diag.getOrThrow(), decl, BasicDiagKind.sema_forbid_generic_constructor,
-                            args: [BasicDiagArgument(decl.identifier.Val())]).Emit()
+                        DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_forbid_generic_constructor, decl, arguments: [decl.identifier.Val()]).Emit()
                     }
                     if (funcBody.paramLists.size > 1) {
-                        Diagnose(impl.diag.getOrThrow(), funcBody.paramLists[0],
-                            BasicDiagKind.sema_cannot_currying,
-                            args: [BasicDiagArgument("constructor")]).Emit()
+                        DiagnoseRefactor(impl.diag.getOrThrow(), BasicDiagKindRefactor.sema_cannot_currying, funcBody.paramLists[0], arguments: ["constructor"]).Emit()
                     }
                 }
             }

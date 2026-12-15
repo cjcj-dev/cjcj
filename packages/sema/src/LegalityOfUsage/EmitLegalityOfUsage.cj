@@ -3,9 +3,7 @@ package cjcj::sema.LegalityOfUsage
 import std.collection.*
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
-import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.MakeRange as BasicMakeRange
 
 // Faithful to DiagForStaticVariableDependsGeneric (Diags.cpp:706-723) used by
@@ -40,13 +38,11 @@ private func EmitGlobalVarInitializationIssue(diag: BasicDiagnosticEngine,
         // sema_global_var_used_before_initialization with two args: the reference name and
         // the qualified identifier of the variable being defined (issue.user).
         case GlobalVarInitIssueKind.USED_BEFORE_INITIALIZATION =>
-            Diagnose(diag, issue.refNode, issue.refPos, BasicDiagKind.sema_global_var_used_before_initialization,
-                args: [BasicDiagArgument(issue.refName), BasicDiagArgument(GlobalVarDefinedName(issue))]).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_global_var_used_before_initialization, issue.refNode, issue.refPos, arguments: [issue.refName, GlobalVarDefinedName(issue)]).Emit()
         // ToposortDFS cycle detection (GlobalVarChecker.cpp:646):
         // sema_used_before_initialization with one arg: the reference name.
         case GlobalVarInitIssueKind.INITIALIZATION_CYCLE =>
-            Diagnose(diag, issue.refNode, issue.refPos, BasicDiagKind.sema_used_before_initialization,
-                args: [BasicDiagArgument(issue.refName)]).Emit()
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_used_before_initialization, issue.refNode, issue.refPos, arguments: [issue.refName]).Emit()
         // CollectForStaticInit (GlobalVarChecker.cpp:334-335):
         // sema_common_static_let_cant_be_initialized_in_static_init with one arg (variable name).
         case GlobalVarInitIssueKind.COMMON_STATIC_LET_INITIALIZED_IN_STATIC_INIT =>
@@ -78,8 +74,7 @@ private func GlobalVarDefinedName(issue: GlobalVarInitializationIssue): String {
 // Faithful to CheckSubscriptLegality (LegalityOfUsage.cpp:278-288):
 // Diagnose(se, sema_builtin_index_in_bound, "VArray") with a hint on the index expr.
 private func EmitSubscriptLegalityIssue(diag: BasicDiagnosticEngine, issue: SubscriptLegalityIssue): Unit {
-    let builder = diag.Diagnose(issue.node.GetBegin(), BasicDiagKind.sema_builtin_index_in_bound,
-        args: [BasicDiagArgument("VArray")])
+    let builder = diag.DiagnoseRefactor(BasicDiagKindRefactor.sema_builtin_index_in_bound, issue.node.GetBegin(), arguments: ["VArray"])
     let indexRange = BasicMakeRange(issue.indexExpr.GetBegin(), issue.indexExpr.GetEnd())
     builder.AddHint(indexRange, arguments: [issue.message])
     builder.Emit()

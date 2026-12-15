@@ -2,8 +2,7 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
+import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::modules.SemaImportManager
 import cjcj::option.GetHardwareConcurrency
@@ -373,8 +372,7 @@ public class TypeCheckerImpl {
                 }
             }
         } else {
-            Diagnose(diag.getOrThrow(), decl, BasicDiagKind.sema_inheritance_non_ref_type,
-                args: [BasicDiagArgument(decl.identifier.Val())]).Emit()
+            DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_inheritance_non_ref_type, decl, arguments: [decl.identifier.Val()]).Emit()
         }
     }
 
@@ -443,8 +441,7 @@ public class TypeCheckerImpl {
         extendDecl: Option<ExtendDecl>): Unit {
         let diagInfo = ConstructDiagInfoForCycle(decl, path)
         let diagnoseNode: Decl = if (let Some(value) <- extendDecl) { value } else { decl }
-        Diagnose(diag.getOrThrow(), diagnoseNode, BasicDiagKind.sema_inheritance_cycle,
-            args: [BasicDiagArgument(diagInfo)]).Emit()
+        DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_inheritance_cycle, diagnoseNode, arguments: [diagInfo]).Emit()
     }
 
     public func GetDupInterfaceRecursively(triggerNode: Node, interfaceTy: Ty, instantiateMap: TypeSubst,
@@ -539,9 +536,8 @@ public class TypeCheckerImpl {
         if (let Some(value) <- interfaceDecl) {
             let baseDecl = Ty.GetDeclPtrOfTy(decl.GetTy())
             let name = if (let Some(base) <- baseDecl) { base.identifier.Val() } else { Ty.ToString(decl.GetTy()) }
-            Diagnose(diag.getOrThrow(), triggerNode, BasicDiagKind.sema_inherit_duplicate_interface,
-                args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument(name),
-                    BasicDiagArgument(value.identifier.Val())]).Emit()
+            DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_inherit_duplicate_interface, triggerNode, arguments: [DeclKindToString(decl), name,
+                    value.identifier.Val()]).Emit()
         }
     }
 

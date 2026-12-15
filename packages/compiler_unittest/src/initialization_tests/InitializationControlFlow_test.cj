@@ -3,7 +3,7 @@ package cjcj::compiler_unittest.initialization_tests
 import std.unittest.*
 import std.unittest.testmacro.*
 import std.env.getVariable
-import cjcj::basic.{DiagCategory, DiagKind, DiagKindRefactor}
+import cjcj::basic.{DiagCategory, DiagKindRefactor}
 import cjcj::compiler_unittest.*
 import cjcj::frontend.CompileStage
 
@@ -31,9 +31,9 @@ private func ExpectInitializationDiagnostic(code: String, immutable!: Bool = fal
         let expectedKind = if (immutable) {
             diagnostic.isRefactor && diagnostic.rKind == DiagKindRefactor.sema_cannot_assign_to_immutable
         } else if (constructor) {
-            diagnostic.kind == DiagKind.sema_class_uninitialized_field
+            diagnostic.rKind == DiagKindRefactor.sema_class_uninitialized_field
         } else {
-            diagnostic.kind == DiagKind.sema_used_before_initialization
+            diagnostic.rKind == DiagKindRefactor.sema_used_before_initialization
         }
         let diagnosticLine = if (diagnostic.isRefactor) {
             diagnostic.mainHint.range.begin.line

@@ -3,8 +3,6 @@ package cjcj::sema
 import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
-import cjcj::basic.DiagArgument as BasicDiagArgument
-import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::modules.SemaImportManager
@@ -112,8 +110,7 @@ private func findImportedPackageDecl(
         result.conflicted = conflicted
         if (conflicted) {
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, qt, BasicDiagKind.sema_package_name_conflict,
-                    args: [BasicDiagArgument(packageName)]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_package_name_conflict, qt, arguments: [packageName]).Emit()
             }
         }
         return result
@@ -267,8 +264,7 @@ private func getTyFromASTCFuncType(typeManager: TypeManager, ctx: ASTContext, rt
         return typeManager.GetFunctionTy(paramTys.toArray(), retTy, cfg: cfg)
     }
     if (let Some(diagValue) <- diag) {
-        diagValue.Diagnose(argument.GetBegin(), argument.GetEnd(),
-            BasicDiagKind.sema_cfunc_type).Emit()
+        diagValue.DiagnoseRefactor(BasicDiagKindRefactor.sema_cfunc_type, argument.GetBegin(), argument.GetEnd()).Emit()
     }
     return TypeManager.GetInvalidTy()
 }
@@ -387,8 +383,7 @@ private func CheckTypeAliasCycleForOneDecl(diag: Option<BasicDiagnosticEngine>, 
     if (isVisitStatus(tad.checkFlag, InheritanceVisitStatus.VISITING)) {
         let diagInfo = ConstructDiagInfoForCycle(tad, path)
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, tad, BasicDiagKind.sema_typealias_cycle,
-                args: [BasicDiagArgument(diagInfo)]).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_typealias_cycle, tad, arguments: [diagInfo]).Emit()
         }
         return
     }
@@ -601,11 +596,9 @@ public func GetTyFromASTRefType(typeManager: TypeManager, ctx: ASTContext, rt: R
         }
         if (let Some(diagValue) <- diag) {
             if (found.isEmpty()) {
-                Diagnose(diagValue, rt, BasicDiagKind.sema_undeclared_type_name,
-                    args: [BasicDiagArgument(rt.ref.identifier.Val())]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_undeclared_type_name, rt, arguments: [rt.ref.identifier.Val()]).Emit()
             } else {
-                Diagnose(diagValue, rt, BasicDiagKind.sema_not_a_type,
-                    args: [BasicDiagArgument(rt.ref.identifier.Val())]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_not_a_type, rt, arguments: [rt.ref.identifier.Val()]).Emit()
             }
         }
         return TypeManager.GetInvalidTy()
@@ -661,16 +654,14 @@ public func GetTyFromASTType(typeManager: TypeManager, ctx: ASTContext, qt: Qual
             info: LookupInfo(lookupInherit: false, lookupExtend: false), importManager: importManager)
         if (targetsOfField.isEmpty()) {
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, qt, qt.field.Begin(), BasicDiagKind.sema_undeclared_type_name,
-                    args: [BasicDiagArgument(qt.field.Val())]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_undeclared_type_name, qt, qt.field.Begin(), arguments: [qt.field.Val()]).Emit()
             }
             return TypeManager.GetInvalidTy()
         }
         let target = targetsOfField[0]
         if (!target.IsTypeDecl()) {
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, qt, qt.field.Begin(), BasicDiagKind.sema_not_a_type,
-                    args: [BasicDiagArgument(qt.field.Val())]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_not_a_type, qt, qt.field.Begin(), arguments: [qt.field.Val()]).Emit()
             }
             return TypeManager.GetInvalidTy()
         }
@@ -772,8 +763,7 @@ public func SetTypeAliasDeclTy(typeManager: TypeManager, ctx: ASTContext, tad: T
                 "Unknown type"
             }
             if (let Some(diagValue) <- diag) {
-                Diagnose(diagValue, typeNode, BasicDiagKind.sema_not_a_type,
-                    args: [BasicDiagArgument(name)]).Emit()
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_not_a_type, typeNode, arguments: [name]).Emit()
             }
         }
     }

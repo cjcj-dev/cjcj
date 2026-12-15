@@ -32,23 +32,9 @@ struct ChirMessages {
     static const chir_eval_support = "const evaluation has been disabled by compiler option `--no-interp-const-eval`"
     static const chir_annotation_not_applicable = "'@%s' not applicable to %s"
     static const chir_diag_end = "chir_diag_end"
-}
-
-struct LegacyChirMessages {
-    static const chir_diag_begin = ""
-    static const chir_var_might_circular_dependency = "%s might have circular dependency"
     static const chir_file_might_circular_dependency = "%s might have file circular dependency"
-    static const chir_used_before_initialization = "variable '%s' is used before initialization"
     static const chir_sancov_illegal_usage_of_pc_table = "use '--sanitizer-coverage-pc-table, [inline-bool-flag|inline-8bit-counters|trace-pc-guard]' instead"
     static const chir_sancov_illegal_usage_of_level = "'--sanitizer-coverage-level' is illegal here"
     static const interp_cannot_interp_node = "['%s'] failed to interpret node '%s'"
-    static const interp_malloc_failed = "failed allocating memory"
-    static const interp_unsupported = "['%s'] unsupported '%s'"
-    static const interp_unsupported_type = "['%s'] unsupported type '%s'"
-    static const interp_cannot_convert_array2ffi = "cannot convert array to FFI value"
-    static const interp_cannot_load_incremental_bchir = "could not load previous incremental BCHIR"
     static const const_eval_exception = "an exception was thrown while evaluating constant"
-    static const const_eval_load_dep = "failed to load const eval dependency '%s'"
-    static const const_eval_unsupported = "tried to run non-const code in const eval"
-    static const chir_diag_end = ""
 }

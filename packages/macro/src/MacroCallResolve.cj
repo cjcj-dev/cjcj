@@ -94,8 +94,7 @@ private func GetAllDeclsForMacroName(macCall: MacroCall, macroName: String, out:
                         pkgNameMaybeAlias)
                     if (let Some(packageDecl) <- packageDeclOpt) {
                         if (isConflicted) {
-                            instance.GetDiag().Diagnose(macCall.GetBeginPos(), DiagKind.sema_package_name_conflict,
-                                args: [DiagArgument(pkgNameMaybeAlias)]).Emit()
+                            instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.sema_package_name_conflict, macCall.GetBeginPos(), arguments: [pkgNameMaybeAlias]).Emit()
                             return false
                         }
                         for (foundDecl in instance.importManager.GetPackageMembersByName(packageDecl.srcPackage,
@@ -103,8 +102,7 @@ private func GetAllDeclsForMacroName(macCall: MacroCall, macroName: String, out:
                             out.add(foundDecl)
                         }
                     } else {
-                        instance.GetDiag().Diagnose(macCall.GetBeginPos(), DiagKind.macro_undefined_pkg_name,
-                            args: [DiagArgument(pkgNameMaybeAlias)]).Emit()
+                        instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_undefined_pkg_name, macCall.GetBeginPos(), arguments: [pkgNameMaybeAlias]).Emit()
                         return false
                     }
                 } else {
@@ -125,8 +123,7 @@ private func GetValidFuncDecl(macCall: MacroCall, decls: ArrayList<Decl>): Bool 
     for (decl in decls) {
         if (!decl.TestAttr(Attribute.MACRO_FUNC) || !ASTKindEquals(decl.astKind, ASTKind.FUNC_DECL)) {
             if (invocation.hasParenthesis) {
-                instance.GetDiag().Diagnose(macCall.GetBeginPos(), DiagKind.macro_expect_macro_definition,
-                    args: [DiagArgument(invocation.macroCallDiagInfo.identifier)]).Emit()
+                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expect_macro_definition, macCall.GetBeginPos(), arguments: [invocation.macroCallDiagInfo.identifier]).Emit()
                 return false
             }
         }
@@ -144,8 +141,7 @@ private func GetValidFuncDecl(macCall: MacroCall, decls: ArrayList<Decl>): Bool 
             let identifier = invocation.macroCallDiagInfo.identifier
             let content = instance.GetDiag().GetSourceManager().GetContentBetween(pos, pos + identifier.size)
             if (content == identifier) {
-                instance.GetDiag().Diagnose(macCall.GetBeginPos(), DiagKind.macro_undeclared_identifier,
-                    args: [DiagArgument(identifier)]).Emit()
+                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_undeclared_identifier, macCall.GetBeginPos(), arguments: [identifier]).Emit()
             }
         }
         return false
@@ -154,13 +150,11 @@ private func GetValidFuncDecl(macCall: MacroCall, decls: ArrayList<Decl>): Bool 
         let argsSize = fds[0].funcBody.getOrThrow().paramLists[0].params.size
         if (macCall.HasAttribute()) {
             if (argsSize != MACRO_ATTR_ARGS) {
-                instance.GetDiag().Diagnose(macCall.GetBeginPos(), DiagKind.macro_expect_attributed_macro,
-                    args: [DiagArgument(invocation.macroCallDiagInfo.identifier)]).Emit()
+                instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expect_attributed_macro, macCall.GetBeginPos(), arguments: [invocation.macroCallDiagInfo.identifier]).Emit()
                 return false
             }
         } else if (argsSize != MACRO_COMMON_ARGS) {
-            instance.GetDiag().Diagnose(macCall.GetBeginPos(), DiagKind.macro_expect_plain_macro,
-                args: [DiagArgument(invocation.macroCallDiagInfo.identifier)]).Emit()
+            instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_expect_plain_macro, macCall.GetBeginPos(), arguments: [invocation.macroCallDiagInfo.identifier]).Emit()
             return false
         }
         macCall.BindDefinition(fds[0])
@@ -171,8 +165,7 @@ private func GetValidFuncDecl(macCall: MacroCall, decls: ArrayList<Decl>): Bool 
         let argsSize1 = fds[0].funcBody.getOrThrow().paramLists[0].params.size
         let argsSize2 = fds[1].funcBody.getOrThrow().paramLists[0].params.size
         if (argsSize1 == argsSize2) {
-            instance.GetDiag().Diagnose(macCall.GetBeginPos(), DiagKind.macro_ambiguous_match,
-                args: [DiagArgument(invocation.macroCallDiagInfo.identifier)]).Emit()
+            instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_ambiguous_match, macCall.GetBeginPos(), arguments: [invocation.macroCallDiagInfo.identifier]).Emit()
             return false
         }
         if (macCall.HasAttribute()) {
@@ -200,8 +193,7 @@ private func BindDefinition(macCall: MacroCall, macroName: String): Bool {
         return true
     }
     if (let Some(instance) <- macCall.ci) {
-        instance.GetDiag().Diagnose(macCall.GetBeginPos(), DiagKind.macro_ambiguous_match,
-            args: [DiagArgument(macCall.GetIdentifier())]).Emit()
+        instance.GetDiag().DiagnoseRefactor(DiagKindRefactor.macro_ambiguous_match, macCall.GetBeginPos(), arguments: [macCall.GetIdentifier()]).Emit()
     }
     return false
 }

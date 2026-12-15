@@ -26,45 +26,6 @@ private func HashForPosition(pos: Position): UInt64 {
         (SignedDiagnosticInt64Bits(pos.column) << 20)
 }
 
-enum DiagArgumentValue {
-    | Integer(Int32)
-    | Text(String)
-    | Character(String)
-    | Location(Position)
-}
-
-// Keep the overloaded DiagArgument(...) constructors used by diagnostic callers.
-public struct DiagArgument {
-    let payload: DiagArgumentValue
-
-    public init() {
-        payload = DiagArgumentValue.Integer(0)
-    }
-
-    // The %d formatter uses the low 32 bits as a signed integer.
-    @OverflowWrapping
-    public init(value: Int64) {
-        payload = DiagArgumentValue.Integer(Int32(value))
-    }
-
-    @OverflowWrapping
-    public init(value: UInt64) {
-        payload = DiagArgumentValue.Integer(Int32(value))
-    }
-
-    public init(value: UInt8) {
-        payload = DiagArgumentValue.Character(String.fromUtf8([value]))
-    }
-
-    public init(value: String) {
-        payload = DiagArgumentValue.Text(value)
-    }
-
-    public init(position: Position) {
-        payload = DiagArgumentValue.Location(position)
-    }
-}
-
 public func DiagCategoryIndex(category: DiagCategory): Int64 {
     return match (category) {
         case DiagCategory.LEX => 0
@@ -234,40 +195,23 @@ public class SubDiagnostic {
 }
 
 public class Diagnostic <: Hashable & Equatable<Diagnostic> {
-    public var start: Position = Position()
-    public var end: Position = Position()
-    public var kind: DiagKind = DEFAULT_KIND
+    public var start: Position = INVALID_POSITION
+    public var end: Position = INVALID_POSITION
     public var printSourceCode: Bool = true
-    public var isRefactor: Bool = false
-    public var isConvertedToRefactor: Bool = false
-    public var rKind: DiagKindRefactor = DiagKindRefactor.lex_diag_begin
+    public var isRefactor: Bool = true
+    public var rKind: DiagKindRefactor = DiagKindRefactor.parse_diag_begin
     public var errorMessage: String = ""
     public var mainHint: IntegratedString = IntegratedString()
     public let otherHints: ArrayList<IntegratedString> = ArrayList<IntegratedString>()
     public let subDiags: ArrayList<SubDiagnostic> = ArrayList<SubDiagnostic>()
     public let helps: ArrayList<DiagHelp> = ArrayList<DiagHelp>()
-    public let args: ArrayList<DiagArgument> = ArrayList<DiagArgument>()
     public var diagSeverity: DiagSeverity = DiagSeverity.DS_ERROR
-    public var diagMessage: String = ""
     public var diagCategory: DiagCategory = DiagCategory.SEMA
     public var warnGroup: WarnGroup = WarnGroup.NONE
-    public let notes: ArrayList<Diagnostic> = ArrayList<Diagnostic>()
     public var macroDiagInfo: Option<MacroCallDiagInfo> = None
     public var isInMacroCall: Bool = false
 
-    public init() {
-        setLegacyMetadata(kind)
-    }
-
-    public init(start: Position, end: Position, kind: DiagKind, args!: Array<DiagArgument> = Array<DiagArgument>()) {
-        this.start = start
-        this.end = end
-        this.kind = kind
-        for (arg in args) {
-            this.args.add(arg)
-        }
-        setLegacyMetadata(kind)
-    }
+    public init() {}
 
     public init(refactor: Bool, range: Range, kind: DiagKindRefactor, arguments!: Array<String> = Array<String>()) {
         isRefactor = refactor
@@ -293,14 +237,6 @@ public class Diagnostic <: Hashable & Equatable<Diagnostic> {
     public func hashCode(): Int64 {
         return Int64((mainHint.range.Hash() >> 1) ^
             if (diagSeverity == DiagSeverity.DS_ERROR) { 1u64 } else { 0u64 })
-    }
-
-    private func setLegacyMetadata(kind: DiagKind): Unit {
-        let index = DiagKindIndex(kind)
-        diagSeverity = DiagSeveritys[index]
-        diagCategory = GetDiagnoseCategory(kind)
-        warnGroup = warnGroups[index]
-        rKind = DiagKindRefactor.parse_diag_begin
     }
 
     public func IsValid(): Bool {
@@ -330,9 +266,6 @@ public class Diagnostic <: Hashable & Equatable<Diagnostic> {
     }
 
     public func GetErrorMessage(): String {
-        if (!diagMessage.isEmpty()) {
-            return diagMessage
-        }
         return errorMessage
     }
 
@@ -341,10 +274,7 @@ public class Diagnostic <: Hashable & Equatable<Diagnostic> {
     }
 
     public func GetDiagKind(): Int64 {
-        if (!start.IsZero()) {
-            return DiagKindIndex(kind)
-        }
-        return DiagKindIndex(DiagKind.sema_diag_end) + DiagKindRefactorIndex(rKind)
+        return DiagKindRefactorIndex(rKind)
     }
 
     public func HandleBadOtherHints(): Unit {
@@ -590,10 +520,7 @@ public class CompilerDiagnosticHandler <: DiagnosticHandler {
     }
 
     public override func HandleDiagnose(myDiag: Diagnostic): Unit {
-        var diagnostic = myDiag
-        if (!diagnostic.isRefactor) {
-            convertOldDiagToNew(diagnostic)
-        }
+        let diagnostic = myDiag
         if (HasPrevDiag(diagnostic.mainHint.range.begin, diagnostic.errorMessage)) {
             return
         }
@@ -768,11 +695,6 @@ public class DiagnosticBuilder <: Resource {
         }
     }
 
-    public func AddNote(pos: Position, kind: DiagKind, args!: Array<DiagArgument> = Array<DiagArgument>()): Unit {
-        let noteEnd = if (pos == DEFAULT_POSITION) { pos } else { pos + 1 }
-        diagnostic.notes.add(Diagnostic(pos, noteEnd, kind, args: args))
-    }
-
     public func AddHint(pos: Position, arguments!: Array<String> = Array<String>()): Unit {
         let argumentList = ArrayList<String>()
         for (argument in arguments) {
@@ -880,15 +802,6 @@ public class DiagnosticBuilder <: Resource {
             storedDiags.add(diagnostic)
             diag.SetStoredDiags(storedDiags.toArray())
             return
-        }
-        if (!diagnostic.isRefactor) {
-            diag.ConvertArgsToDiagMessage(diagnostic)
-            if (diag.DiagFilter(diagnostic)) {
-                return
-            }
-            if (diagnostic.kind == DEFAULT_KIND) {
-                return
-            }
         }
         if (diagnostic.isInMacroCall) {
             return
@@ -1036,29 +949,6 @@ private func severityColor(severity: DiagSeverity): DiagColor {
         case DiagSeverity.DS_NOTE => DiagColor.RED
         case DiagSeverity.DS_HINT => DiagColor.RED
     }
-}
-
-private func convertOldDiagToNew(diagnostic: Diagnostic): Unit {
-    diagnostic.isConvertedToRefactor = true
-    diagnostic.isRefactor = true
-    diagnostic.errorMessage = diagnostic.diagMessage
-    let first = diagnostic.start
-    let second = if (diagnostic.end == DEFAULT_POSITION || diagnostic.end > diagnostic.start) {
-        diagnostic.end
-    } else {
-        diagnostic.start + 1
-    }
-    diagnostic.mainHint = IntegratedString(MakeRange(first, second), "", severityColor(diagnostic.diagSeverity))
-    for (note in diagnostic.notes) {
-        let noteFirst = note.start
-        let noteSecond = if (note.end == DEFAULT_POSITION || note.end > note.start) { note.end } else { note.start + 1 }
-        diagnostic.subDiags.add(SubDiagnostic(MakeRange(noteFirst, noteSecond), note.diagMessage))
-    }
-    diagnostic.start = INVALID_POSITION
-    diagnostic.end = INVALID_POSITION
-    diagnostic.diagMessage = ""
-    diagnostic.notes.clear()
-    diagnostic.rKind = DiagKindRefactor.lex_diag_begin
 }
 
 private let emptyStoredDiags: Array<Diagnostic> = []
@@ -1297,51 +1187,6 @@ public class DiagnosticEngine <: Resource {
     public func IsCheckRangeErrorCodeRatherICE(): Bool { return checkRangeErrorCodeRatherICE }
     public func SetDiagEngineErrorCode(errorCode: DiagEngineErrorCode): Unit { diagEngineErrorCode = errorCode }
     public func HardDisable(): Bool { return hardDisable }
-
-    public func ConvertArgsToDiagMessage(diagnostic: Diagnostic): Unit {
-        var formatStr = DiagMessages[DiagKindIndex(diagnostic.kind)]
-        var index: Int64 = 0
-        var formatPos = formatStr.indexOf("%")
-        while (let Some(pos) <- formatPos) {
-            if (index >= diagnostic.args.size) {
-                break
-            }
-            if (pos + 1 >= formatStr.size) {
-                return
-            }
-            let argStr = getArgStr(formatStr[pos + 1], index, diagnostic)
-            if (!argStr.isEmpty()) {
-                formatStr = formatStr[0..pos] + argStr + formatStr[pos + 2..]
-                formatPos = formatStr.indexOf("%", pos + argStr.size)
-            } else {
-                formatPos = formatStr.indexOf("%", pos)
-            }
-            index++
-        }
-        diagnostic.diagMessage = formatStr
-        for (note in diagnostic.notes) {
-            ConvertArgsToDiagMessage(note)
-        }
-    }
-
-    private func getArgStr(formatChar: UInt8, index: Int64, diagnostic: Diagnostic): String {
-        match ((formatChar, diagnostic.args[index].payload)) {
-            case (b'd', DiagArgumentValue.Integer(value)) => return "${value}"
-            case (b's', DiagArgumentValue.Text(value)) =>
-                if (value.isEmpty()) {
-                    diagnostic.kind = DEFAULT_KIND
-                }
-                return value
-            case (b'c', DiagArgumentValue.Character(value)) => return value
-            case (b'p', DiagArgumentValue.Location(pos)) =>
-                let path = GetSourceManager().GetSource(pos.fileID).path
-                return "${path}:${pos.line}:${pos.column}"
-            case (b'd', _) | (b's', _) | (b'c', _) | (b'p', _) =>
-                Errorln("The num ${index}format parameter does not match")
-            case _ => Errorln("%" + String.fromUtf8([formatChar]) + " is illegal format")
-        }
-        return ""
-    }
 
     public func HandleDiagnostic(diagnostic: Diagnostic): Unit {
         if (!enableDiagnose) {
@@ -1673,31 +1518,38 @@ public class DiagnosticEngine <: Resource {
         return StashDisableDiagnoseStatus(this, hasTargetType: hasTargetType)
     }
 
-    public func Diagnose(
-        start: Position,
-        end: Position,
-        kind: DiagKind,
-        args!: Array<DiagArgument> = Array<DiagArgument>()
+    public func Diagnose(diagnostic: Diagnostic): DiagnosticBuilder {
+        return DiagnosticBuilder(this, diagnostic)
+    }
+
+    public func DiagnoseRefactor(
+        kind: DiagKindRefactor,
+        arguments!: Array<String> = Array<String>()
     ): DiagnosticBuilder {
         if (HardDisable()) {
             return DiagnosticBuilder(this, Diagnostic())
         }
-        return DiagnosticBuilder(this, Diagnostic(start, end, kind, args: args))
+        return DiagnosticBuilder(
+            this,
+            Diagnostic(true, MakeRange(DEFAULT_POSITION, DEFAULT_POSITION), kind, arguments: arguments)
+        )
     }
 
-    public func Diagnose(pos: Position, kind: DiagKind, args!: Array<DiagArgument> = Array<DiagArgument>()): DiagnosticBuilder {
-        return Diagnose(pos, pos + 1, kind, args: args)
-    }
-
-    public func Diagnose(kind: DiagKind, args!: Array<DiagArgument> = Array<DiagArgument>()): DiagnosticBuilder {
+    public func DiagnoseRefactor(
+        kind: DiagKindRefactor,
+        start: Position,
+        end: Position,
+        arguments!: Array<String> = Array<String>()
+    ): DiagnosticBuilder {
         if (HardDisable()) {
             return DiagnosticBuilder(this, Diagnostic())
         }
-        return DiagnosticBuilder(this, Diagnostic(DEFAULT_POSITION, DEFAULT_POSITION, kind, args: args))
-    }
-
-    public func Diagnose(diagnostic: Diagnostic): DiagnosticBuilder {
-        return DiagnosticBuilder(this, diagnostic)
+        let fixedEnd = if (end == DEFAULT_POSITION || end > start) { end } else { start + 1 }
+        let range = MakeRange(start, fixedEnd)
+        if (let Some(info) <- FindMacroCallInfo(start)) {
+            return DiagnoseRefactor(kind, info, range, formatArgs: arguments)
+        }
+        return DiagnosticBuilder(this, Diagnostic(true, range, kind, arguments: arguments))
     }
 
     public func DiagnoseRefactor(
@@ -1705,6 +1557,9 @@ public class DiagnosticEngine <: Resource {
         pos: Position,
         arguments!: Array<String> = Array<String>()
     ): DiagnosticBuilder {
+        if (pos == DEFAULT_POSITION) {
+            return DiagnoseRefactor(kind, arguments: arguments)
+        }
         if (let Some(info) <- FindMacroCallInfo(pos)) {
             return DiagnoseRefactor(kind, info, pos, formatArgs: arguments)
         }

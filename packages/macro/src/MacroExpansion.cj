@@ -4,7 +4,7 @@ import cjcj::option.OSType
 
 import std.collection.*
 import std.sort.*
-import cjcj::ast.{AddCurFile, Diagnose, DiagnoseRefactor}
+import cjcj::ast.{AddCurFile, DiagnoseRefactor}
 import cjcj::conditional_compilation.ConditionalCompilation
 import cjcj::ast.AnnotationKind as RealAnnotationKind
 import cjcj::ast.VisitAction
@@ -24,15 +24,15 @@ private func hasDefAndCallInSamePkg(macroCollector: MacroCollector, diag: Diagno
         for (call in macroCollector.macCalls) {
             if (fd.identifier == call.GetFullName()) {
                 ret = true
-                diag.Diagnose(call.GetBeginPos(), DiagKind.macro_unexpect_def_and_call_in_same_pkg).Emit()
+                diag.DiagnoseRefactor(DiagKindRefactor.macro_unexpect_def_and_call_in_same_pkg, call.GetBeginPos()).Emit()
             }
         }
     }
     return ret
 }
 
-private func emitMacroDiag(diag: DiagnosticEngine, pos: Position, kind: DiagKind): Unit {
-    diag.Diagnose(pos, kind).Emit()
+private func emitMacroDiag(diag: DiagnosticEngine, pos: Position, kind: DiagKindRefactor): Unit {
+    diag.DiagnoseRefactor(kind, pos).Emit()
 }
 
 private func walkNode(node: Node, visit: (Node) -> Bool): Unit {
@@ -76,9 +76,7 @@ private func HasMacroCallInNode(node: Node, diag: DiagnosticEngine): Bool {
         if (curNode.IsMacroCallNode()) {
             hasMacroCall.value = true
             if (let Some(invocation) <- curNode.GetInvocation()) {
-                Diagnose(diag, node, invocation.macroCallDiagInfo.identifierPos,
-                    DiagKind.macro_undeclared_identifier,
-                    args: [DiagArgument(invocation.macroCallDiagInfo.identifier)]).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_undeclared_identifier, node, invocation.macroCallDiagInfo.identifierPos, arguments: [invocation.macroCallDiagInfo.identifier]).Emit()
             }
             return false
         }
@@ -117,9 +115,7 @@ private func CheckUnhandledMacroCall(pkg: Package, diag: DiagnosticEngine): Unit
             }
             if (curNode.IsMacroCallNode()) {
                 if (let Some(invocation) <- curNode.GetInvocation()) {
-                    Diagnose(diag, curNode, invocation.macroCallDiagInfo.identifierPos,
-                        DiagKind.macro_undeclared_identifier,
-                        args: [DiagArgument(invocation.macroCallDiagInfo.identifier)]).Emit()
+                    DiagnoseRefactor(diag, DiagKindRefactor.macro_undeclared_identifier, curNode, invocation.macroCallDiagInfo.identifierPos, arguments: [invocation.macroCallDiagInfo.identifier]).Emit()
                 }
                 return false
             }
@@ -199,7 +195,7 @@ private func replaceExprVector(
         return
     }
     if (newNodes.isEmpty()) {
-        emitMacroDiag(diag, macroNode.GetBeginPos(), DiagKind.macro_unexpect_no_expr)
+        emitMacroDiag(diag, macroNode.GetBeginPos(), DiagKindRefactor.macro_unexpect_no_expr)
         return
     }
     if (newNodes.size == 1) {
@@ -209,7 +205,7 @@ private func replaceExprVector(
             return
         }
     }
-    Diagnose(diag, newNodes[newNodes.size - 1], DiagKind.macro_expect_one_expr).Emit()
+    DiagnoseRefactor(diag, DiagKindRefactor.macro_expect_one_expr, newNodes[newNodes.size - 1]).Emit()
 }
 
 private func checkReplacedEnumCaseMember(macroNode: MacroCall, newDecls: ArrayList<Decl>, diag: DiagnosticEngine): Unit {
@@ -220,10 +216,10 @@ private func checkReplacedEnumCaseMember(macroNode: MacroCall, newDecls: ArrayLi
         }
         if (macroNode.RequireNode().TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
             if (!newDecls.isEmpty() && !newDecls[0].TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
-                Diagnose(diag, newDecls[0], DiagKind.macro_expect_enum_constructor).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_expect_enum_constructor, newDecls[0]).Emit()
             }
             if (newDecls.size > 1) {
-                Diagnose(diag, newDecls[1], DiagKind.macro_expect_one_enum_constructor).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_expect_one_enum_constructor, newDecls[1]).Emit()
             }
             if (let Some(enumDecl) <- (parent as EnumDecl)) {
                 if (ASTKindEquals(newDecls[0].astKind, ASTKind.FUNC_DECL)) {
@@ -233,8 +229,7 @@ private func checkReplacedEnumCaseMember(macroNode: MacroCall, newDecls: ArrayLi
         } else {
             for (decl in newDecls) {
                 if (decl.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
-                    Diagnose(diag, decl, DiagKind.macro_expect_decl_not_enum_constructor,
-                        args: [DiagArgument(decl.identifier.GetRawText())]).Emit()
+                    DiagnoseRefactor(diag, DiagKindRefactor.macro_expect_decl_not_enum_constructor, decl, arguments: [decl.identifier.GetRawText()]).Emit()
                 }
             }
         }
@@ -279,7 +274,7 @@ private func replaceDeclVector(
             }
             replacements.add(decl)
         } else {
-            Diagnose(diag, node, DiagKind.macro_expect_declaration).Emit()
+            DiagnoseRefactor(diag, DiagKindRefactor.macro_expect_declaration, node).Emit()
         }
     }
     if (replacements.isEmpty()) {
@@ -324,7 +319,7 @@ private func checkReplacedFuncParamList(
             if (!meetNamedParameter && param.isNamedParam) {
                 meetNamedParameter = true
             } else if (meetNamedParameter && !param.isNamedParam) {
-                Diagnose(diag, param, DiagKind.macro_named_parameter_after_unnamed).Emit()
+                DiagnoseRefactor(diag, DiagKindRefactor.macro_named_parameter_after_unnamed, param).Emit()
             }
         }
     }
@@ -341,7 +336,7 @@ private func replaceParamVector(
         return
     }
     if (newNodes.isEmpty()) {
-        emitMacroDiag(diag, macroNode.GetBeginPos(), DiagKind.macro_unexpected_empty_parameter)
+        emitMacroDiag(diag, macroNode.GetBeginPos(), DiagKindRefactor.macro_unexpected_empty_parameter)
         return
     }
     let original = container[loc]
@@ -354,7 +349,7 @@ private func replaceParamVector(
             }
             replacements.add(param)
         } else {
-            Diagnose(diag, node, DiagKind.macro_expect_declaration).Emit()
+            DiagnoseRefactor(diag, DiagKindRefactor.macro_expect_declaration, node).Emit()
         }
     }
     if (replacements.isEmpty()) {
@@ -599,7 +594,7 @@ public class MacroExpansion {
         let target = macroNode.replaceLoc
         if (target.kind == ReplaceTargetKind.EXPR_BOX) {
             if (newNodes.isEmpty()) {
-                emitMacroDiag(ci.GetDiag(), macroNode.GetBeginPos(), DiagKind.macro_unexpect_no_expr)
+                emitMacroDiag(ci.GetDiag(), macroNode.GetBeginPos(), DiagKindRefactor.macro_unexpect_no_expr)
             } else if (newNodes.size == 1) {
                 if (let Some(replacementExpr) <- (newNodes[0] as Expr)) {
                     if (AssignExprReplacement(target, replacementExpr)) {
@@ -608,10 +603,10 @@ public class MacroExpansion {
                         }
                     }
                 } else {
-                    Diagnose(ci.GetDiag(), newNodes[0], DiagKind.macro_expect_one_expr).Emit()
+                    DiagnoseRefactor(ci.GetDiag(), DiagKindRefactor.macro_expect_one_expr, newNodes[0]).Emit()
                 }
             } else {
-                Diagnose(ci.GetDiag(), newNodes[newNodes.size - 1], DiagKind.macro_expect_one_expr).Emit()
+                DiagnoseRefactor(ci.GetDiag(), DiagKindRefactor.macro_expect_one_expr, newNodes[newNodes.size - 1]).Emit()
             }
         } else if (target.kind == ReplaceTargetKind.NODE_VECTOR) {
             if (let Some(nodes) <- target.nodes) {
@@ -631,7 +626,7 @@ public class MacroExpansion {
                 replaceParamVector(params, target.loc, newNodes, macroNode, ci.GetDiag())
             }
         } else {
-            emitMacroDiag(ci.GetDiag(), macroNode.GetBeginPos(), DiagKind.macro_expand_invalid_node_replace)
+            emitMacroDiag(ci.GetDiag(), macroNode.GetBeginPos(), DiagKindRefactor.macro_expand_invalid_node_replace)
         }
     }
 }
