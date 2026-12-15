@@ -265,6 +265,11 @@ public class CGUHasher {
         UpdateRawBytes(bytes)
     }
 
+    public func UpdateLengthPrefixedBytes(bytes: Array<UInt8>): Unit {
+        UpdateUInt64(UInt64(bytes.size))
+        UpdateRawBytes(bytes)
+    }
+
     public unsafe func UpdateLengthPrefixedPointer(ptr: CPointer<UInt8>, length: Int64): Unit {
         UpdateUInt64(UInt64(if (length > 0) { length } else { 0 }))
         UpdateRawPointer(ptr, length)
@@ -442,20 +447,26 @@ public func RemoveSupersededCachedObject(options: GlobalOptions, pkgName: String
     try { let _ = removeIfExists(oldPath) } catch (_: Exception) {}
 }
 
-// Pending CGU object cache record for out-of-process opt+llc compilation.
-// Written by frontend codegen emission for dirty CGUs and consumed by CJNATIVEBackend
-// after llc finishes, so objects are cached only once compilation succeeds.
+public func ShouldUseCGUObjectCache(options: GlobalOptions): Bool {
+    return options.enIncrementalCompilation && !options.IsLTOEnabled() &&
+        !options.target.IsWasm() && !options.saveTemps && !options.NeedDumpIRToScreen()
+}
+
+// Per-invocation in-memory CGU object cache record for out-of-process opt+llc compilation.
+// Produced by frontend codegen emission for dirty CGUs and consumed by CJNATIVEBackend
+// after llc finishes, so objects are cached only once compilation succeeds and no pending
+// metadata is ever persisted in the cache directory.
 public struct CGUPendingEntry {
-    public let stem: String
+    public let bcFilePath: String
     public let pkgName: String
     public let cguIdx: Int64
     public let splitNum: Int64
-    public let hash: CGUContentHash
+    public let hash: Option<CGUContentHash>
     public let oldHash: Option<CGUContentHash>
 
-    public init(stem: String, pkgName: String, cguIdx: Int64, splitNum: Int64,
-        hash: CGUContentHash, oldHash!: Option<CGUContentHash> = None) {
-        this.stem = stem
+    public init(bcFilePath: String, pkgName: String, cguIdx: Int64, splitNum: Int64,
+        hash: Option<CGUContentHash>, oldHash!: Option<CGUContentHash> = None) {
+        this.bcFilePath = bcFilePath
         this.pkgName = pkgName
         this.cguIdx = cguIdx
         this.splitNum = splitNum
@@ -464,103 +475,57 @@ public struct CGUPendingEntry {
     }
 }
 
-public class CGUPendingBatch {
-    private static let header: Array<UInt8> = [b'C', b'G', b'U', b'P', 1u8, 0u8, 0u8, 0u8]
-    public let entries: ArrayList<CGUPendingEntry>
-
-    public init(entries!: ArrayList<CGUPendingEntry> = ArrayList<CGUPendingEntry>()) {
-        this.entries = entries
+// Commits per-package CGU manifests after out-of-process CGUCacheStore copies finish.
+// Entries with hash == None explicitly remove that cguIdx from the manifest instead of
+// inheriting a stale digest from a prior build, and clean up any superseded .cgu.o files.
+public func CommitPendingCGUEntries(options: GlobalOptions, entries: ArrayList<CGUPendingEntry>): Bool {
+    if (entries.isEmpty()) { return true }
+    let byPkg = HashMap<String, ArrayList<CGUPendingEntry>>()
+    for (entry in entries) {
+        if (!byPkg.contains(entry.pkgName)) {
+            byPkg[entry.pkgName] = ArrayList<CGUPendingEntry>()
+        }
+        byPkg[entry.pkgName].add(entry)
     }
-
-    private static func Put(out: ArrayList<UInt8>, n: UInt64, width: Int64): Unit {
-        for (i in 0..width) { out.add(UInt8((n >> UInt64(i * 8)) & 0xffu64)) }
-    }
-
-    private static func PutStr(out: ArrayList<UInt8>, s: String): Unit {
-        let bytes = s.toArray()
-        Put(out, UInt64(bytes.size), 4)
-        out.add(all: bytes)
-    }
-
-    public func Encode(): Array<UInt8> {
-        let out = ArrayList<UInt8>(header)
-        Put(out, UInt64(entries.size), 4)
-        for (entry in entries) {
-            PutStr(out, entry.stem)
-            PutStr(out, entry.pkgName)
-            Put(out, UInt64(entry.cguIdx), 8)
-            Put(out, UInt64(entry.splitNum), 8)
-            Put(out, entry.hash.hi, 8)
-            Put(out, entry.hash.lo, 8)
-            if (let Some(old) <- entry.oldHash) {
-                out.add(1u8)
-                Put(out, old.hi, 8)
-                Put(out, old.lo, 8)
-            } else {
-                out.add(0u8)
+    var allOk = true
+    for ((pkgName, pkgEntries) in byPkg) {
+        if (pkgEntries.isEmpty()) { continue }
+        let splitNum = pkgEntries[0].splitNum
+        if (splitNum <= 0) { continue }
+        let manifestPath = CGUObjectManifestPath(options, pkgName)
+        let merged = HashMap<Int64, CGUContentHash>()
+        if (FileUtil.FileExist(manifestPath)) {
+            if (let Some(existing) <- CGUObjectManifest.Read(manifestPath) && existing.splitNum == splitNum) {
+                for ((k, v) in existing.entries) { merged[k] = v }
             }
         }
-        return out.toArray()
-    }
-
-    public static func Decode(bytes: Array<UInt8>): Option<CGUPendingBatch> {
-        if (bytes.size < header.size + 4 || bytes[0..header.size] != header) { return None }
-        let cursor = Box<Int64>(header.size)
-        let read = { width: Int64 =>
-            if (width > bytes.size - cursor.value) { throw IllegalArgumentException("truncated CGUP") }
-            var n = 0u64
-            for (i in 0..width) { n = n | (UInt64(bytes[cursor.value + i]) << UInt64(8 * i)) }
-            cursor.value += width
-            n
-        }
-        let readStr = { =>
-            let len = Int64(read(4))
-            if (len < 0 || len > bytes.size - cursor.value) { throw IllegalArgumentException("truncated CGUP str") }
-            let s = String.fromUtf8(bytes[cursor.value..cursor.value + len])
-            cursor.value += len
-            s
-        }
-        try {
-            let count = Int64(read(4))
-            let list = ArrayList<CGUPendingEntry>(count)
-            for (_ in 0..count) {
-                let stem = readStr()
-                let pkgName = readStr()
-                let cguIdx = Int64(read(8))
-                let splitNum = Int64(read(8))
-                let hi = read(8)
-                let lo = read(8)
-                let hasOld = read(1)
-                let oldHash: Option<CGUContentHash> = if (hasOld == 1u64) {
-                    let oldHi = read(8)
-                    let oldLo = read(8)
-                    Some(CGUContentHash(oldHi, oldLo))
-                } else if (hasOld == 0u64) {
-                    None
-                } else {
-                    return None
+        let staleFiles = ArrayList<String>()
+        for (entry in pkgEntries) {
+            if (entry.cguIdx < 0 || entry.cguIdx >= splitNum) { continue }
+            if (let Some(newHash) <- entry.hash) {
+                merged[entry.cguIdx] = newHash
+                if (let Some(oldHash) <- entry.oldHash && oldHash != newHash) {
+                    staleFiles.add(CGUObjectCachePath(options, pkgName, entry.cguIdx, oldHash))
                 }
-                if (splitNum <= 0 || cguIdx < 0 || cguIdx >= splitNum) { return None }
-                list.add(CGUPendingEntry(stem, pkgName, cguIdx, splitNum, CGUContentHash(hi, lo), oldHash: oldHash))
+            } else {
+                let _ = merged.remove(entry.cguIdx)
+                if (let Some(oldHash) <- entry.oldHash) {
+                    staleFiles.add(CGUObjectCachePath(options, pkgName, entry.cguIdx, oldHash))
+                }
             }
-            if (cursor.value != bytes.size) { return None }
-            return Some(CGUPendingBatch(entries: list))
-        } catch (_: Exception) {
-            return None
+        }
+        if (merged.isEmpty()) {
+            try { let _ = removeIfExists(manifestPath) } catch (_: Exception) {}
+            for (oldPath in staleFiles) {
+                try { let _ = removeIfExists(oldPath) } catch (_: Exception) {}
+            }
+        } else if (CGUObjectManifest(splitNum, entries: merged).WriteAtomic(manifestPath)) {
+            for (oldPath in staleFiles) {
+                try { let _ = removeIfExists(oldPath) } catch (_: Exception) {}
+            }
+        } else {
+            allOk = false
         }
     }
-
-    public static func Read(path: String): Option<CGUPendingBatch> {
-        let (ok, bytes, _) = FileUtil.ReadBinaryFileToBuffer(path)
-        if (!ok) { return None }
-        return Decode(bytes)
-    }
-
-    public func WriteAtomic(path: String): Bool {
-        return AtomicWriteBytes(path, Encode())
-    }
-}
-
-public func CGUPendingBatchPath(options: GlobalOptions): String {
-    return options.GenerateCachedPathNameForCodeGen("__pending_cgu_batch__", ".cguPending")
+    return allOk
 }

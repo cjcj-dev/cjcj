@@ -30,9 +30,10 @@ func use(x: Root): Int64 {
 }
 '''
     cases = {
-        # cb97757c consults the cached relation graph: a newly added child
-        # is absent. Preserve that upstream behavior (advisor 20260925T124853Z).
-        'add_child': (initial, initial + 'class B <: Root {}\n', False, 0),
+        # Complete Sema on IncreKind.INCR (for content-hashed CGU .o incremental reuse)
+        # rechecks `use(x: Root)` against the newly added `class B <: Root` and catches the
+        # genuine non-exhaustive `match` rather than silently succeeding on stale cached bodies.
+        'add_child': (initial, initial + 'class B <: Root {}\n', False, 1),
         'open_child': (initial, initial.replace('class A', 'open class A'), True, 1),
         'add_unrelated': (initial, initial + 'class Other {}\n', False, 0),
         'change_body': (initial, initial.replace('=> 1', '=> 3'), False, 0),

@@ -14,9 +14,6 @@ public class DriverOptions <: FrontendOutputs {
         return linkStaticStd ?? (outputMode != OutputMode.SHARED_LIB)
     }
 
-    public var optArg: String = ""
-    public var llcArg: String = ""
-    public var targetCPU: Option<String> = None
     public var linkStatic: Bool = false
     public var stripSymbolTable: Bool = false
     public let linkOption: ArrayList<String> = ArrayList<String>()

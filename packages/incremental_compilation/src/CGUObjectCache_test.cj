@@ -114,21 +114,60 @@ class CGUObjectCacheTest {
     }
 
     @TestCase
-    func pendingBatchRoundTrip(): Unit {
-        let h1 = CGUContentHash(10u64, 20u64)
-        let h2 = CGUContentHash(30u64, 40u64)
-        let batch = CGUPendingBatch(entries: ArrayList<CGUPendingEntry>([
-            CGUPendingEntry("0-demo", "demo", 0, 2, h1),
-            CGUPendingEntry("1-demo", "demo", 1, 2, h2, oldHash: Some(h1))
-        ]))
-        let encoded = batch.Encode()
-        let decoded = CGUPendingBatch.Decode(encoded).getOrThrow()
-        @Assert(decoded.entries.size, 2)
-        @Expect(decoded.entries[0].stem, "0-demo")
-        @Expect(decoded.entries[0].oldHash.isNone(), true)
-        @Expect(decoded.entries[1].stem, "1-demo")
-        @Expect(decoded.entries[1].hash, h2)
-        @Expect(decoded.entries[1].oldHash, Some(h1))
-        @Expect(CGUPendingBatch.Decode(encoded[0..encoded.size - 1]).isNone(), true)
+    func commitPendingEntriesUpdatesManifestEvictsNoneAndIsolatesPackages(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let opts = GlobalOptions()
+            opts.compilationCachedPath = root
+            let h0 = CGUContentHash(10u64, 20u64)
+            let h1 = CGUContentHash(30u64, 40u64)
+            let h1New = CGUContentHash(50u64, 60u64)
+            let hPkgB = CGUContentHash(70u64, 80u64)
+
+            // Seed initial manifest for pkgA with CGUs 0 and 1, plus cached .cgu.o for CGU 1.
+            let oldPath1 = CGUObjectCachePath(opts, "pkgA", 1, h1)
+            let srcObj = root + "/dummy.o"
+            File.writeTo(srcObj, [0x7fu8, 0x45u8, 0x4cu8, 0x46u8, 9u8])
+            @Assert(AtomicCopyFileToCache(srcObj, oldPath1))
+            let initial = ArrayList<CGUPendingEntry>([
+                CGUPendingEntry("/tmp/a/0-pkg.bc", "pkgA", 0, 2, Some(h0)),
+                CGUPendingEntry("/tmp/a/1-pkg.bc", "pkgA", 1, 2, Some(h1)),
+                CGUPendingEntry("/tmp/b/0-pkg.bc", "pkgB", 0, 1, Some(hPkgB))
+            ])
+            @Assert(CommitPendingCGUEntries(opts, initial))
+
+            let mA1 = CGUObjectManifest.Read(CGUObjectManifestPath(opts, "pkgA")).getOrThrow()
+            @Expect(mA1.Get(0), Some(h0))
+            @Expect(mA1.Get(1), Some(h1))
+            let mB1 = CGUObjectManifest.Read(CGUObjectManifestPath(opts, "pkgB")).getOrThrow()
+            @Expect(mB1.Get(0), Some(hPkgB))
+
+            // Dirty CGU 1 has hash == None: MUST evict CGU 1 from manifest (never inherit stale h1)
+            // and delete superseded oldPath1, while preserving untouched CGU 0 and pkgB.
+            let evictOne = ArrayList<CGUPendingEntry>([
+                CGUPendingEntry("/tmp/a/1-pkg.bc", "pkgA", 1, 2, None, oldHash: Some(h1))
+            ])
+            @Assert(CommitPendingCGUEntries(opts, evictOne))
+            let mA2 = CGUObjectManifest.Read(CGUObjectManifestPath(opts, "pkgA")).getOrThrow()
+            @Expect(mA2.Get(0), Some(h0))
+            @Expect(mA2.Get(1).isNone(), true)
+            @Expect(exists(oldPath1), false)
+
+            // Re-populate CGU 1 with h1New, then evict ALL CGUs -> manifest file removed.
+            @Assert(CommitPendingCGUEntries(opts, ArrayList<CGUPendingEntry>([
+                CGUPendingEntry("/tmp/a/1-pkg.bc", "pkgA", 1, 2, Some(h1New))
+            ])))
+            @Expect(CGUObjectManifest.Read(CGUObjectManifestPath(opts, "pkgA")).getOrThrow().Get(1), Some(h1New))
+
+            @Assert(CommitPendingCGUEntries(opts, ArrayList<CGUPendingEntry>([
+                CGUPendingEntry("/tmp/a/0-pkg.bc", "pkgA", 0, 2, None, oldHash: Some(h0)),
+                CGUPendingEntry("/tmp/a/1-pkg.bc", "pkgA", 1, 2, None, oldHash: Some(h1New))
+            ])))
+            @Expect(exists(CGUObjectManifestPath(opts, "pkgA")), false)
+            // pkgB manifest remains completely untouched.
+            @Expect(CGUObjectManifest.Read(CGUObjectManifestPath(opts, "pkgB")).getOrThrow().Get(0), Some(hPkgB))
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
     }
 }

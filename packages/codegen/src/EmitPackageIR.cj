@@ -361,6 +361,8 @@ private func StreamFinalizedModule(module: CGModule, path: String, cfg: Option<I
                     eprintln("error: LLVM object emission failed for " + path + ": " + message)
                 } else if (let Some(h) <- hash) {
                     cache.StoreCompiledObject(cguIdx, h, path)
+                } else {
+                    cache.RecordCompiledUncached(cguIdx)
                 }
                 return ok
             }

@@ -425,4 +425,116 @@ public class CGUObjectIncrementalTest {
             let _ = removeIfExists(root, recursive: true)
         }
     }
+
+    @TestCase
+    public func backendTargetCPUFlagsAndObfuscationInvalidateExternalCGUHash(): Unit {
+        let ctx = LLVMContextHandle(unsafe { LLVMContextCreate() })
+        unsafe { LLVMContextSetOpaquePointers(ctx.raw, 0) }
+        let mod = LLVMModuleHandle.Create("cgu_hash_opts", ctx)
+        try {
+            let baseOpts = { =>
+                let o = GlobalOptions()
+                @Assert(ParseTargetTriple(o, "x86_64-unknown-linux-gnu"))
+                o.host = o.target
+                o.enIncrementalCompilation = true
+                o
+            }
+
+            // External opt+llc path passes cfg = None: targetCPU, optArg, llcArg, and obfuscation
+            // sub-options MUST still participate in ComputeCGUContentHash.
+            let oDefault = baseOpts()
+            let hDefault = ComputeCGUContentHash(mod, oDefault, None, "demo", 0, 2).getOrThrow()
+
+            let oCpuA = baseOpts()
+            oCpuA.targetCPU = Some("x86-64")
+            let hCpuA = ComputeCGUContentHash(mod, oCpuA, None, "demo", 0, 2).getOrThrow()
+            @Expect(hCpuA != hDefault, true)
+
+            let oCpuB = baseOpts()
+            oCpuB.targetCPU = Some("skylake")
+            let hCpuB = ComputeCGUContentHash(mod, oCpuB, None, "demo", 0, 2).getOrThrow()
+            @Expect(hCpuB != hCpuA, true)
+
+            let oOptArg = baseOpts()
+            oOptArg.optArg = "-unroll-threshold=150"
+            let hOptArg = ComputeCGUContentHash(mod, oOptArg, None, "demo", 0, 2).getOrThrow()
+            @Expect(hOptArg != hDefault, true)
+
+            let oLlcArg = baseOpts()
+            oLlcArg.llcArg = "-tailcallopt"
+            let hLlcArg = ComputeCGUContentHash(mod, oLlcArg, None, "demo", 0, 2).getOrThrow()
+            @Expect(hLlcArg != hDefault, true)
+            @Expect(hLlcArg != hOptArg, true)
+
+            let oObfSeed1 = baseOpts()
+            oObfSeed1.backendCacheExtraArgs.add("obfLevel=5")
+            oObfSeed1.backendCacheExtraArgs.add("obfSeed=1")
+            let hObfSeed1 = ComputeCGUContentHash(mod, oObfSeed1, None, "demo", 0, 2).getOrThrow()
+
+            let oObfSeed2 = baseOpts()
+            oObfSeed2.backendCacheExtraArgs.add("obfLevel=5")
+            oObfSeed2.backendCacheExtraArgs.add("obfSeed=2")
+            let hObfSeed2 = ComputeCGUContentHash(mod, oObfSeed2, None, "demo", 0, 2).getOrThrow()
+            @Expect(hObfSeed1 != hDefault, true)
+            @Expect(hObfSeed1 != hObfSeed2, true)
+        } finally {
+            mod.close()
+            ctx.close()
+        }
+    }
+
+    @TestCase
+    public func pgoProfileFileContentChangeInvalidatesHashAndUnreadableFailsClosed(): Unit {
+        let root = Directory.createTemp(".").toString()
+        let cacheDir = root + "/cache"
+        Directory.create(cacheDir)
+        let profPath = root + "/default.profdata"
+        let ctx = LLVMContextHandle(unsafe { LLVMContextCreate() })
+        unsafe { LLVMContextSetOpaquePointers(ctx.raw, 0) }
+        let mod = LLVMModuleHandle.Create("cgu_hash_pgo", ctx)
+        try {
+            let makeOpts = { path: String =>
+                let o = GlobalOptions()
+                @Assert(ParseTargetTriple(o, "x86_64-unknown-linux-gnu"))
+                o.host = o.target
+                o.enIncrementalCompilation = true
+                o.compilationCachedPath = cacheDir
+                o.enablePgoInstrUse = true
+                o.pgoProfileFile = path
+                o
+            }
+
+            // Write initial profile bytes and compute hash.
+            File.writeTo(profPath, [0x50u8, 0x47u8, 0x4fu8, 0x01u8, 0x10u8])
+            let opts1 = makeOpts(profPath)
+            let h1 = ComputeCGUContentHash(mod, opts1, None, "demo_pgo", 0, 1).getOrThrow()
+
+            // Modifying default.profdata in place (same path!) MUST invalidate the CGU hash.
+            File.writeTo(profPath, [0x50u8, 0x47u8, 0x4fu8, 0x01u8, 0x20u8])
+            let h2 = ComputeCGUContentHash(mod, opts1, None, "demo_pgo", 0, 1).getOrThrow()
+            @Expect(h1 != h2, true)
+
+            // Seed a cached manifest entry for CGU 0.
+            let dummyObj = root + "/cgu0.o"
+            File.writeTo(dummyObj, [0x7fu8, 0x45u8, 0x4cu8, 0x46u8, 0x01u8])
+            let session1 = CGUObjectCacheSession(opts1, "demo_pgo", 1)
+            session1.StoreCompiledObject(0, h2, dummyObj)
+            let _ = session1.Commit(true)
+            let manifestPath = CGUObjectManifestPath(opts1, "demo_pgo")
+            @Expect(CGUObjectManifest.Read(manifestPath).getOrThrow().Get(0), Some(h2))
+
+            // Unreadable / missing pgoProfileFile MUST fail closed returning None,
+            // and committing an uncached compile MUST evict the stale manifest entry.
+            let missingOpts = makeOpts(root + "/missing.profdata")
+            @Expect(ComputeCGUContentHash(mod, missingOpts, None, "demo_pgo", 0, 1).isNone(), true)
+            let session2 = CGUObjectCacheSession(missingOpts, "demo_pgo", 1)
+            session2.RecordCompiledUncached(0)
+            let _ = session2.Commit(true)
+            @Expect(exists(manifestPath), false)
+        } finally {
+            mod.close()
+            ctx.close()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
 }

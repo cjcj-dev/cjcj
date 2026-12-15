@@ -1,15 +1,16 @@
 package cjcj::codegen
 
 import std.collection.*
-import std.fs.FileInfo
+import std.fs.{FileInfo, removeIfExists}
 import std.sync.Mutex
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::incremental_compilation.{AtomicCopyFileToCache, CGUContentHash, CGUHasher, CGUObjectCachePath,
-    CGUObjectManifest, CGUObjectManifestPath, CopyCachedObjectToOutput, RemoveSupersededCachedObject}
+    CGUObjectManifest, CGUObjectManifestPath, CopyCachedObjectToOutput, RemoveSupersededCachedObject,
+    ShouldUseCGUObjectCache as IncrementalShouldUseCGUObjectCache}
 import cjcj::option.{GlobalOptions, InProcessBackendConfig}
 import cjcj::utils.{FileUtil, IncrementalCompilationLogger}
 
-private let CGU_CACHE_FORMAT_TAG: String = "cjcj-cgu-obj-v1"
+private let CGU_CACHE_FORMAT_TAG: String = "cjcj-cgu-obj-v2"
 
 public struct CGUObjectCacheStats {
     public let pkgName: String
@@ -85,12 +86,45 @@ public func ComputeCGUContentHash(module: LLVMModuleHandle, options: GlobalOptio
         hasher.UpdateBool(options.disableBackendOpt)
         hasher.UpdateBool(options.enableFuncSections)
         hasher.UpdateBool(options.enableDataSections)
+        hasher.UpdateBool(options.disableReflection)
         hasher.UpdateString(options.target.GetEffectiveTripleString())
+        hasher.UpdateBool(options.IsCrossCompiling())
+        if (let Some(cpu) <- options.targetCPU) {
+            hasher.UpdateBool(true)
+            hasher.UpdateString(cpu)
+        } else {
+            hasher.UpdateBool(false)
+        }
         hasher.UpdateString(options.optPassOptions)
+        hasher.UpdateString(options.optArg)
+        hasher.UpdateString(options.llcArg)
         hasher.UpdateBool(options.enablePgoInstrGen)
         hasher.UpdateBool(options.enablePgoInstrUse)
         hasher.UpdateString(options.pgoProfileFile)
+        if (!options.pgoProfileFile.isEmpty()) {
+            let (ok, pgoBytes, _) = FileUtil.ReadBinaryFileToBuffer(options.pgoProfileFile)
+            if (!ok) {
+                return None
+            }
+            hasher.UpdateBool(true)
+            hasher.UpdateLengthPrefixedBytes(pgoBytes)
+        } else {
+            hasher.UpdateBool(false)
+        }
         hasher.UpdateBool(options.IsObfuscationEnabled())
+        hasher.UpdateInt64(options.backendCacheExtraArgs.size)
+        for (extra in options.backendCacheExtraArgs) {
+            hasher.UpdateString(extra)
+        }
+        hasher.UpdateInt64(options.backendCacheInputFiles.size)
+        for (inputFile in options.backendCacheInputFiles) {
+            hasher.UpdateString(inputFile)
+            let (ok, fileBytes, _) = FileUtil.ReadBinaryFileToBuffer(inputFile)
+            if (!ok) {
+                return None
+            }
+            hasher.UpdateLengthPrefixedBytes(fileBytes)
+        }
         hasher.UpdateBool(options.compileMacroPackage)
         hasher.UpdateString(options.GetStackTraceFormat())
 
@@ -128,8 +162,7 @@ public func ComputeCGUContentHash(module: LLVMModuleHandle, options: GlobalOptio
 }
 
 public func ShouldUseCGUObjectCache(options: GlobalOptions): Bool {
-    return options.enIncrementalCompilation && !options.IsLTOEnabled() &&
-        !options.target.IsWasm() && !options.saveTemps && !options.NeedDumpIRToScreen()
+    return IncrementalShouldUseCGUObjectCache(options)
 }
 
 // Per-package session coordinating content-hashed CGU .o lookup and storage across
@@ -206,6 +239,10 @@ public class CGUObjectCacheSession {
         }
     }
 
+    public func RecordCompiledUncached(cguIdx: Int64): Unit {
+        compiledFlags[cguIdx] = true
+    }
+
     public func Commit(allSucceeded: Bool): CGUObjectCacheStats {
         let reused = ArrayList<Int64>()
         let compiled = ArrayList<Int64>()
@@ -232,13 +269,20 @@ public class CGUObjectCacheSession {
                     entries[i] = hash
                 }
             }
-            if (!entries.isEmpty()) {
-                let manifestPath = CGUObjectManifestPath(options, pkgName)
-                if (CGUObjectManifest(splitNum, entries: entries).WriteAtomic(manifestPath)) {
-                    for (i in 0..splitNum) {
-                        if (let Some(oldHash) <- supersededOldHashes[i] && let Some(newHash) <- newHashes[i]) {
-                            RemoveSupersededCachedObject(options, pkgName, i, oldHash, newHash)
-                        }
+            let manifestPath = CGUObjectManifestPath(options, pkgName)
+            if (entries.isEmpty()) {
+                try { let _ = removeIfExists(manifestPath) } catch (_: Exception) {}
+                for (i in 0..splitNum) {
+                    if (let Some(oldHash) <- PreviousHash(i)) {
+                        try { let _ = removeIfExists(CGUObjectCachePath(options, pkgName, i, oldHash)) } catch (_: Exception) {}
+                    }
+                }
+            } else if (CGUObjectManifest(splitNum, entries: entries).WriteAtomic(manifestPath)) {
+                for (i in 0..splitNum) {
+                    if (let Some(oldHash) <- supersededOldHashes[i] && let Some(newHash) <- newHashes[i]) {
+                        RemoveSupersededCachedObject(options, pkgName, i, oldHash, newHash)
+                    } else if (newHashes[i].isNone() && let Some(oldHash) <- PreviousHash(i)) {
+                        try { let _ = removeIfExists(CGUObjectCachePath(options, pkgName, i, oldHash)) } catch (_: Exception) {}
                     }
                 }
             }

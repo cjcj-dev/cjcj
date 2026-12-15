@@ -392,6 +392,11 @@ public open class GlobalOptions <: Option {
     public var compileTarget: CompileTarget = CompileTarget.DEFAULT
     public var optimizationLevel: OptimizationLevel = OptimizationLevel.O0
     public var optPassOptions: String = ""
+    public var optArg: String = ""
+    public var llcArg: String = ""
+    public var targetCPU: CoreOption<String> = None
+    public let backendCacheExtraArgs: ArrayList<String>
+    public let backendCacheInputFiles: ArrayList<String>
     public var enableFuncSections: Bool = false
     public var enableDataSections: Bool = false
     public var enableGcSections: Bool = false
@@ -490,6 +495,8 @@ public open class GlobalOptions <: Option {
         removedPathPrefix = ArrayList<String>()
         macroLib = ArrayList<String>()
         ltoVisiblePkgs = ArrayList<String>()
+        backendCacheExtraArgs = ArrayList<String>()
+        backendCacheInputFiles = ArrayList<String>()
         runtimeConfigs = HashMap<String, String>()
         selectedCHIROpts = ArrayList<OptimizationFlag>()
         printBCHIR = initPrintBCHIR()
@@ -597,6 +604,11 @@ public open class GlobalOptions <: Option {
         compileTarget = other.compileTarget
         optimizationLevel = other.optimizationLevel
         optPassOptions = other.optPassOptions
+        optArg = other.optArg
+        llcArg = other.llcArg
+        targetCPU = other.targetCPU
+        backendCacheExtraArgs = other.backendCacheExtraArgs.clone()
+        backendCacheInputFiles = other.backendCacheInputFiles.clone()
         enableFuncSections = other.enableFuncSections
         enableDataSections = other.enableDataSections
         enableGcSections = other.enableGcSections

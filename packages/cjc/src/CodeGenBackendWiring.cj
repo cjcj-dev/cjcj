@@ -1,7 +1,6 @@
 package cjc
 
 import std.collection.ArrayList
-import std.fs.removeIfExists
 import std.sync.Mutex
 import cjcj::basic.DiagCategory
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, LocalLoweringTargetChecker}
@@ -9,9 +8,9 @@ import cjcj::codegen.{CGUObjectCacheSession, ClearPackageModules, ComputeCGUCont
     GenPackageModules as CodegenGenPackageModules, InitInProcessLLVMBackend as InitLLVM, LLVMModuleHandle,
     ReadBitcodeSourceFileName, SavePackageModule, ShouldUseCGUObjectCache}
 import cjcj::frontend.{CodeGenBackend, CompilerInstance, GenWithLocalLoweringDiagnostics}
-import cjcj::incremental_compilation.{CGUPendingBatch, CGUPendingBatchPath, CGUPendingEntry, CachedMangleMap}
+import cjcj::incremental_compilation.{CGUPendingEntry, CachedMangleMap}
 import cjcj::option.{TempFileInfo, TempFileKind}
-import cjcj::utils.{CJC_ASSERT, FileUtil, ProfileRecorder, ReleasePhaseFreeHeap, TaskQueue, TaskResult}
+import cjcj::utils.{CJC_ASSERT, ProfileRecorder, ReleasePhaseFreeHeap, TaskQueue, TaskResult}
 
 class LLVMCodeGenBackend <: CodeGenBackend {
     public func EmitPackageBitcode(instance: CompilerInstance, enableIncrement: Bool,
@@ -97,7 +96,8 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
         }
         let recorder = ProfileRecorder("CodeGen", "Save bc file")
         try {
-            if (!compilingMultiplePackages && llvmModules.size > 1 && let Some(ready) <- options.bitcodeReady) {
+            if (!options.enIncrementalCompilation && !compilingMultiplePackages && llvmModules.size > 1 &&
+                let Some(ready) <- options.bitcodeReady) {
                 // Pre-allocate bitcode paths in deterministic split order on the frontend thread
                 // so frontendOutputFiles and linker input order never depend on worker completion order.
                 let paths = ArrayList<String>(llvmModules.size)
@@ -113,13 +113,6 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
             }
             options.UpdateCachedDirName(fullPackageName)
             if (ShouldUseCGUObjectCache(options) && !llvmModules.isEmpty()) {
-                let pendingPath = CGUPendingBatchPath(options)
-                let mergedPending = ArrayList<CGUPendingEntry>()
-                if (compilingMultiplePackages && FileUtil.FileExist(pendingPath)) {
-                    if (let Some(existing) <- CGUPendingBatch.Read(pendingPath)) {
-                        mergedPending.add(all: existing.entries)
-                    }
-                }
                 let session = CGUObjectCacheSession(options, fullPackageName, llvmModules.size)
                 let dirtyModules = ArrayList<LLVMModuleHandle>()
                 let dirtyPaths = ArrayList<String>()
@@ -146,22 +139,16 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
                     if (filePath.isEmpty()) { return false }
                     dirtyModules.add(llvmModules[index])
                     dirtyPaths.add(filePath)
-                    if (let Some(h) <- hash) {
-                        let stem = FileUtil.GetFileNameWithoutExtension(filePath)
-                        mergedPending.add(CGUPendingEntry(stem, fullPackageName, index, llvmModules.size, h,
+                    if (let Some(recordPending) <- options.pendingCGUReady) {
+                        recordPending(CGUPendingEntry(filePath, fullPackageName, index, llvmModules.size, hash,
                             oldHash: session.PreviousHash(index)))
                     }
                 }
                 let saved = SaveGeneratedBitcode(dirtyModules, dirtyPaths,
                     maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
                 if (!saved) { return false }
-                if (mergedPending.isEmpty()) {
-                    try { let _ = removeIfExists(pendingPath) } catch (_: Exception) {}
-                    if (reusedCount == llvmModules.size) {
-                        let _ = session.Commit(true)
-                    }
-                } else {
-                    let _ = CGUPendingBatch(entries: mergedPending).WriteAtomic(pendingPath)
+                if (reusedCount == llvmModules.size) {
+                    let _ = session.Commit(true)
                 }
             } else {
                 let allBCFilePath = ArrayList<String>()

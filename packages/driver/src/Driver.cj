@@ -3,6 +3,7 @@ package cjcj::driver
 import std.collection.*
 import cjcj::basic.{DEFAULT_POSITION, DiagKindRefactor, PrintVersion}
 import cjcj::frontend.DiagnosticEngine
+import cjcj::incremental_compilation.CGUPendingEntry
 import cjcj::option.{ArgInstanceType, ArgList, ArgListEntry, CreateOptionTable, Group}
 import cjcj::utils.{ConcurrencyBudget, ProfileRecorder, ProfileRecorderType}
 
@@ -97,6 +98,7 @@ public class Driver {
     let streamWorkers = ArrayList<Future<Bool>>()
     var streamTimer: Option<ProfileRecorder> = None
     let streamObjects = HashMap<String, TempFileInfo>()
+    let pendingCGUObjects = ArrayList<CGUPendingEntry>()
 
     private func FinishStream(): Bool {
         var ok = true

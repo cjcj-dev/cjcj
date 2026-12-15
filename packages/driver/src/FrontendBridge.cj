@@ -5,6 +5,7 @@ import std.env.getVariable
 import cjcj::utils.ConcurrencyBudget
 import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::frontend.{CompilerInvocation, DumpAction, GetCodeGenBackend, GlobalOptions}
+import cjcj::incremental_compilation.CGUPendingEntry
 import cjcj::option.InProcessBackendConfig
 import cjcj::frontend_tool.{DefaultCompilerInstance, Driver as FrontendToolDriver,
     DriverOptions as FrontendToolDriverOptions, ExecuteFrontendByDriver, IncrementalCompilerInstance,
@@ -19,7 +20,7 @@ func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64): Bool {
     // declines Wasm streaming and official host SDKs omit the WebAssembly LLVM target.
     if (moduleCount <= 0 || !supported || opts.backend != BackendType.CJNATIVE || opts.IsLTOEnabled() || opts.saveTemps ||
         opts.NeedDumpIRToScreen() || opts.NeedDumpIRToFile() || opts.target.IsWasm() ||
-        opts.enIncrementalCompilation || opts.IsSancovOptionEnabled() ||
+        opts.IsSancovOptionEnabled() ||
         !opts.optArg.isEmpty() || !opts.llcArg.isEmpty() || !opts.optPassOptions.isEmpty() ||
         opts.enablePgoInstrGen || opts.enablePgoInstrUse || opts.IsObfuscationEnabled() ||
         opts.outputMode == OutputMode.CJO || opts.outputMode == OutputMode.CHIR || opts.IsEmitCHIREnable()) {
@@ -56,6 +57,60 @@ func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
     return cfg
 }
 
+private func AppendOptionalBool(out: ArrayList<String>, key: String, value: Option<Bool>): Unit {
+    out.add(match (value) {
+        case Some(true) => key + "=true"
+        case Some(false) => key + "=false"
+        case None => key + "=none"
+    })
+}
+
+private func AppendOptionalString(out: ArrayList<String>, key: String, value: Option<String>): Unit {
+    out.add(match (value) {
+        case Some(s) => key + "=" + s
+        case None => key + "=none"
+    })
+}
+
+internal func PopulateBackendCacheOptions(opts: DriverOptions, extraArgs: ArrayList<String>,
+    inputFiles: ArrayList<String>): Unit {
+    extraArgs.clear()
+    inputFiles.clear()
+    extraArgs.add("obfAll=" + if (opts.enableObfAll) { "true" } else { "false" })
+    AppendOptionalBool(extraArgs, "obfString", opts.enableStringObfuscation)
+    AppendOptionalBool(extraArgs, "obfConst", opts.enableConstObfuscation)
+    AppendOptionalBool(extraArgs, "obfLayout", opts.enableLayoutObfuscation)
+    AppendOptionalBool(extraArgs, "obfCFFlatten", opts.enableCFflattenObfuscation)
+    AppendOptionalBool(extraArgs, "obfCFBogus", opts.enableCFBogusObfuscation)
+    AppendOptionalBool(extraArgs, "obfExportSyms", opts.enableObfExportSyms)
+    AppendOptionalBool(extraArgs, "obfLineNumber", opts.enableObfLineNumber)
+    AppendOptionalBool(extraArgs, "obfSourcePath", opts.enableObfSourcePath)
+    AppendOptionalString(extraArgs, "obfSymPrefix", opts.layoutObfSymPrefix)
+    AppendOptionalString(extraArgs, "obfInputMap", opts.layoutObfInputSymMappingFiles)
+    AppendOptionalString(extraArgs, "obfOutputMap", opts.layoutObfOutputSymMappingFile)
+    AppendOptionalString(extraArgs, "obfUserMap", opts.layoutObfUserMappingFile)
+    AppendOptionalString(extraArgs, "obfConfigFile", opts.obfuscationConfigFile)
+    extraArgs.add("obfLevel=" + opts.obfuscationLevel.toString())
+    extraArgs.add(match (opts.obfuscationSeed) {
+        case Some(seed) => "obfSeed=" + seed.toString()
+        case None => "obfSeed=none"
+    })
+    OPTSetCodeObfuscationOptions({ arg => extraArgs.add("obfArg:" + arg) }, opts)
+    if (opts.IsObfuscationEnabled()) {
+        if (let Some(cfgPath) <- opts.obfuscationConfigFile && !cfgPath.isEmpty()) {
+            inputFiles.add(cfgPath)
+        }
+        if (let Some(mapPath) <- opts.layoutObfUserMappingFile && !mapPath.isEmpty()) {
+            inputFiles.add(mapPath)
+        }
+        if (let Some(inMaps) <- opts.layoutObfInputSymMappingFiles && !inMaps.isEmpty()) {
+            for (part in SplitString(inMaps, ",")) {
+                if (!part.isEmpty()) { inputFiles.add(part) }
+            }
+        }
+    }
+}
+
 public open class DriverFrontendOptions <: GlobalOptions {
     private let opts: DriverOptions
     private let initBackend: (Array<String>) -> (Bool, String)
@@ -65,10 +120,18 @@ public open class DriverFrontendOptions <: GlobalOptions {
         super(driver.driverOptions)
         opts = driver.driverOptions
         this.initBackend = initBackend
+        PopulateBackendCacheOptions(opts, backendCacheExtraArgs, backendCacheInputFiles)
         objectReady = Some({ file: TempFileInfo =>
             driver.streamObjects[file.filePath] = file
             true
         })
+        pendingCGUReady = Some({ entry: CGUPendingEntry =>
+            driver.pendingCGUObjects.add(entry)
+        })
+    }
+
+    public override func IsObfuscationEnabled(): Bool {
+        return opts.IsObfuscationEnabled()
     }
 
     public open func PrepareFinalizedBitcode(total: Int64): Unit {
@@ -93,8 +156,8 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     let opts = driver.driverOptions
     let inProcess = ShouldUseInProcessBackend(opts, 1)
     // In-process finalizers emit objects directly on the codegen task queue.
-    if (!inProcess && opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 && !opts.saveTemps &&
-        opts.bcInputFiles.isEmpty() && !ConcurrencyBudget.Get().IsEnabled()) {
+    if (!inProcess && !opts.enIncrementalCompilation && opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 &&
+        !opts.saveTemps && opts.bcInputFiles.isEmpty() && !ConcurrencyBudget.Get().IsEnabled()) {
         let stream = CJNATIVEBackend(Job(), opts, driver)
         compilerInvocation.globalOptions.bitcodeReady = Some({ file: TempFileInfo => stream.StartBitcode(file) })
         // Same conditions as bitcodeReady: CodeGen hands each split module to the stream as

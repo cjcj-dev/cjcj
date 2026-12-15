@@ -10,6 +10,7 @@ public import cjcj::utils.{
 }
 
 import std.collection.ArrayList
+import cjcj::incremental_compilation.CGUPendingEntry
 import cjcj::option.{FinalizedModuleStream, InProcessBackendConfig, TempFileInfo, TempFileKind, TempFileManager}
 import cjcj::utils.{CJC_ASSERT, FileUtil}
 
@@ -17,6 +18,7 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & FinalizedModuleStre
     public var inProcessBackendConfig: Option<InProcessBackendConfig> = None
     public var objectReady: Option<(TempFileInfo) -> Bool> = None
     public var bitcodeReady: Option<(TempFileInfo) -> Bool> = None
+    public var pendingCGUReady: Option<(CGUPendingEntry) -> Unit> = None
     // Opt-in set by the driver together with bitcodeReady. CodeGen then writes and releases
     // each split module as soon as its linkage is final, and bitcodeReady is notified in split
     // order while later modules are still finalizing. Without it the emitter keeps the modules

@@ -3,12 +3,13 @@ package cjcj::driver
 import cjcj::basic.DiagKindRefactor
 import cjcj::frontend.{CodeGenBackend, CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine,
     GlobalOptions as FrontendGlobalOptions, WithCodeGenBackend}
-import cjcj::incremental_compilation.CachedMangleMap
+import cjcj::incremental_compilation.{CGUContentHash, CGUObjectCachePath, CGUObjectManifest,
+    CGUObjectManifestPath, CGUPendingEntry, CachedMangleMap, ShouldUseCGUObjectCache}
 import cjcj::frontend_tool.DefaultCompilerInstance
 import cjcj::option.{CandidateEmitCHIRPhase, InProcessBackendConfig, MaybeUInt64, Vendor}
-import std.collection.ArrayList
+import std.collection.{ArrayList, HashMap}
 import std.env.{getVariable, removeVariable, setVariable}
-import std.fs.{Directory, File, removeIfExists}
+import std.fs.{Directory, File, exists, removeIfExists}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -272,7 +273,6 @@ class InProcessGateTest {
                 { o => o.codegenDebugMode = true },
                 { o => o.sancovOption.traceCmp = true },
                 { o => o.target.arch = ArchType.WASM32 },
-                { o => o.enIncrementalCompilation = true },
                 { o => o.optArg = "-custom-opt" },
                 { o => o.llcArg = "-custom-llc" },
                 { o => o.optPassOptions = "instcombine" },
@@ -569,5 +569,140 @@ class InProcessGateTest {
                     !arg.startsWith("--frame-pointer="))
             }
         }
+    }
+
+    @TestCase
+    func incrementalCompilationUsesInProcessByDefault(): Unit {
+        let key = "CJCJ_INPROCESS_BACKEND"
+        let previous = getVariable(key)
+        try {
+            let opts = singleSourceOptions()
+            opts.enIncrementalCompilation = true
+            removeVariable(key)
+            @Expect(ShouldUseInProcessBackend(opts, 1))
+            @Expect(ShouldUseInProcessBackend(opts, 4))
+            setVariable(key, "1")
+            @Expect(ShouldUseInProcessBackend(opts, 1))
+            @Expect(ShouldUseInProcessBackend(opts, 4))
+            setVariable(key, "0")
+            @Expect(!ShouldUseInProcessBackend(opts, 1))
+            @Expect(!ShouldUseInProcessBackend(opts, 4))
+
+            // Hard exclusions still disable in-process backend under incremental compilation.
+            removeVariable(key)
+            opts.saveTemps = true
+            @Expect(!ShouldUseInProcessBackend(opts, 2))
+            opts.saveTemps = false
+            opts.llcArg = "-custom-llc"
+            @Expect(!ShouldUseInProcessBackend(opts, 2))
+            opts.llcArg = ""
+            opts.enableConstObfuscation = Some(true)
+            @Expect(!ShouldUseInProcessBackend(opts, 2))
+        } finally {
+            if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
+        }
+    }
+
+    @TestCase
+    func failedBuildFollowedBySaveTempsNeverPoisonsCGUCacheAndFullPathAvoidsStemCollision(): Unit {
+        let root = Directory.createTemp(".").toString()
+        let cacheDir = root + "/cache"
+        let dirA = root + "/pkgA"
+        let dirB = root + "/pkgB"
+        Directory.create(cacheDir)
+        Directory.create(dirA)
+        Directory.create(dirB)
+        try {
+            // 1. Simulate a failed build: pending CGU entries are recorded in-memory on Driver 1,
+            //    never persisted into cacheDir, and Driver 1 aborts before running backend commit.
+            let diag1 = DiagnosticEngine()
+            let driver1 = Driver([], diag1)
+            driver1.driverOptions.enIncrementalCompilation = true
+            driver1.driverOptions.compilationCachedPath = cacheDir
+            let hFailed = CGUContentHash(0xdeadbeefu64, 0x11112222u64)
+            let frontendOpts1 = DriverFrontendOptions(driver1)
+            frontendOpts1.pendingCGUReady.getOrThrow()(
+                CGUPendingEntry(dirA + "/0-mod.bc", "pkgA", 0, 1, Some(hFailed)))
+            @Expect(driver1.pendingCGUObjects.size, 1)
+            // Cache directory must contain ZERO pending files after aborted build 1.
+            @Expect(exists(cacheDir + "/__pending_cgu_batch__.cguPending"), false)
+            @Expect(exists(CGUObjectManifestPath(driver1.driverOptions, "pkgA")), false)
+
+            // 2. Subsequent build with --save-temps must gate off CGU cache commits even if pending
+            //    entries existed, and never poison the cache manifest.
+            let diag2 = DiagnosticEngine()
+            let driver2 = Driver([], diag2)
+            driver2.driverOptions.enIncrementalCompilation = true
+            driver2.driverOptions.saveTemps = true
+            driver2.driverOptions.compilationCachedPath = cacheDir
+            @Expect(ShouldUseCGUObjectCache(driver2.driverOptions), false)
+            let objA = dirA + "/0-mod.o"
+            let objB = dirB + "/0-mod.o"
+            File.writeTo(objA, [0x7fu8, 0x45u8, 0x4cu8, 0x46u8, 0x0au8])
+            File.writeTo(objB, [0x7fu8, 0x45u8, 0x4cu8, 0x46u8, 0x0bu8])
+            driver2.pendingCGUObjects.add(CGUPendingEntry(dirA + "/0-mod.bc", "pkgA", 0, 1, Some(hFailed)))
+            let backend2 = CJNATIVEBackend(Job(), driver2.driverOptions, driver2)
+            let map2 = HashMap<String, String>([(dirA + "/0-mod.bc", objA)])
+            let batch2 = ArrayList<Tool>()
+            backend2.AppendPendingCGUObjectCacheCopies(map2, batch2)
+            @Expect(batch2.isEmpty(), true)
+            @Expect(backend2.GetBackendCmds().isEmpty(), true)
+            @Expect(exists(CGUObjectManifestPath(driver2.driverOptions, "pkgA")), false)
+
+            // 3. Multi-package pending entries sharing identical bare stem "0-mod" in different paths
+            //    must match strictly by full bcFilePath without collision.
+            let diag3 = DiagnosticEngine()
+            let driver3 = Driver([], diag3)
+            driver3.driverOptions.enIncrementalCompilation = true
+            driver3.driverOptions.compilationCachedPath = cacheDir
+            let hA = CGUContentHash(0xaaaa1111u64, 0xaaaa2222u64)
+            let hB = CGUContentHash(0xbbbb1111u64, 0xbbbb2222u64)
+            driver3.pendingCGUObjects.add(CGUPendingEntry(dirA + "/0-mod.bc", "pkgA", 0, 1, Some(hA)))
+            driver3.pendingCGUObjects.add(CGUPendingEntry(dirB + "/0-mod.bc", "pkgB", 0, 1, Some(hB)))
+            let backend3 = CJNATIVEBackend(Job(), driver3.driverOptions, driver3)
+            let map3 = HashMap<String, String>([
+                (dirA + "/0-mod.bc", objA),
+                (dirB + "/0-mod.bc", objB)
+            ])
+            let batch3 = ArrayList<Tool>()
+            backend3.AppendPendingCGUObjectCacheCopies(map3, batch3)
+            let cmds = backend3.GetBackendCmds()
+            @Assert(cmds.size, 2)
+            for (toolBatch in cmds) {
+                for (tool in toolBatch) {
+                    @Assert(tool.Execute(false).GetState() == ToolFutureState.SUCCESS)
+                }
+            }
+            @Expect(File.readFrom(CGUObjectCachePath(driver3.driverOptions, "pkgA", 0, hA)),
+                File.readFrom(objA))
+            @Expect(File.readFrom(CGUObjectCachePath(driver3.driverOptions, "pkgB", 0, hB)),
+                File.readFrom(objB))
+            @Expect(CGUObjectManifest.Read(CGUObjectManifestPath(driver3.driverOptions, "pkgA")).getOrThrow().Get(0),
+                Some(hA))
+            @Expect(CGUObjectManifest.Read(CGUObjectManifestPath(driver3.driverOptions, "pkgB")).getOrThrow().Get(0),
+                Some(hB))
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func driverFrontendOptionsPropagatesBackendCacheKeyFields(): Unit {
+        let diag = DiagnosticEngine()
+        let driver = Driver([], diag)
+        driver.driverOptions.targetCPU = Some("skylake")
+        driver.driverOptions.optArg = "-unroll-threshold=100"
+        driver.driverOptions.llcArg = "-tailcallopt"
+        driver.driverOptions.enableConstObfuscation = Some(true)
+        driver.driverOptions.obfuscationLevel = 7
+        driver.driverOptions.obfuscationSeed = Some(99)
+        let fopts = DriverFrontendOptions(driver)
+        @Expect(fopts.targetCPU, Some("skylake"))
+        @Expect(fopts.optArg, "-unroll-threshold=100")
+        @Expect(fopts.llcArg, "-tailcallopt")
+        @Expect(fopts.IsObfuscationEnabled(), true)
+        @Expect(fopts.backendCacheExtraArgs.contains("obfLevel=7"), true)
+        @Expect(fopts.backendCacheExtraArgs.contains("obfSeed=99"), true)
+        @Expect(fopts.backendCacheExtraArgs.contains("obfArg:-obf-const=true"), true)
     }
 }

@@ -1,8 +1,8 @@
 package cjcj::driver
 
 import std.collection.*
-import cjcj::incremental_compilation.{CGUObjectCachePath, CGUObjectManifestPath, CGUPendingBatch,
-    CGUPendingBatchPath, CGUPendingEntry}
+import cjcj::incremental_compilation.{AtomicCopyFileToCache, CGUObjectCachePath, CGUPendingEntry,
+    CommitPendingCGUEntries, ShouldUseCGUObjectCache}
 import cjcj::utils.{CJC_ASSERT_WITH_MSG, ConcurrencyBudget, ProfileRecorder}
 
 private func BackendPassPipeline(opts: DriverOptions): String {
@@ -187,8 +187,13 @@ public class CJNATIVEBackend <: Backend {
             return false
         }
         let objFiles = ArrayList<TempFileInfo>()
+        let bcPathToObjPath = HashMap<String, String>(bitCodeFiles.size)
         if (driver.streamObjects.isEmpty()) {
-            objFiles.add(all: PlanObjects(bitCodeFiles))
+            let planned = PlanObjects(bitCodeFiles)
+            for (i in 0..bitCodeFiles.size) {
+                objFiles.add(planned[i])
+                bcPathToObjPath[bitCodeFiles[i].filePath] = planned[i].filePath
+            }
         } else {
             // Foreign bitcode and any unstreamed frontend output still need opt and llc.
             // Preserve input order when merging those objects with the finalized ones.
@@ -205,18 +210,20 @@ public class CJNATIVEBackend <: Backend {
                     objFiles.add(streamedObject)
                 } else {
                     objFiles.add(planned[next])
+                    bcPathToObjPath[file.filePath] = planned[next].filePath
                     next++
                 }
             }
         }
-        if (driverOptions.enIncrementalCompilation) { GenerateObjectCacheCopies(objFiles) }
+        if (driverOptions.enIncrementalCompilation) { GenerateObjectCacheCopies(objFiles, bcPathToObjPath) }
         if (let Some(toolChain) <- TC) {
             return toolChain.ProcessGeneration(objFiles)
         }
         return false
     }
 
-    private func GenerateObjectCacheCopies(objFiles: ArrayList<TempFileInfo>): Unit {
+    private func GenerateObjectCacheCopies(objFiles: ArrayList<TempFileInfo>,
+        bcPathToObjPath: HashMap<String, String>): Unit {
         var nonForeignObjCount: Int64 = 0
         for (objFile in objFiles) {
             if (!objFile.isForeignInput) {
@@ -256,56 +263,34 @@ public class CJNATIVEBackend <: Backend {
             tool.AppendArg(destFile)
             batch.add(tool)
         }
-        AppendPendingCGUObjectCacheCopies(objFiles, batch)
+        AppendPendingCGUObjectCacheCopies(bcPathToObjPath, batch)
         if (!batch.isEmpty()) {
             backendCmds.add(batch)
         }
     }
 
-    private func AppendPendingCGUObjectCacheCopies(objFiles: ArrayList<TempFileInfo>,
+    internal func AppendPendingCGUObjectCacheCopies(bcPathToObjPath: HashMap<String, String>,
         batch: ArrayList<Tool>): Unit {
-        let pendingPath = CGUPendingBatchPath(driverOptions)
-        if (!FileUtil.FileExist(pendingPath)) { return }
-        let pending = match (CGUPendingBatch.Read(pendingPath)) {
-            case Some(p) => p
-            case None => return
+        if (!ShouldUseCGUObjectCache(driverOptions) || driver.pendingCGUObjects.isEmpty()) {
+            return
         }
-        if (pending.entries.isEmpty()) { return }
-        let byStem = HashMap<String, CGUPendingEntry>(pending.entries.size)
-        for (entry in pending.entries) { byStem[entry.stem] = entry }
-        let copiedEntries = ArrayList<CGUPendingEntry>()
-        for (objFile in objFiles) {
-            if (objFile.isForeignInput || driver.streamObjects.contains(objFile.filePath)) {
-                continue
-            }
-            let stem = FileUtil.GetFileNameWithoutExtension(objFile.filePath)
-            if (let Some(entry) <- byStem.get(stem)) {
-                let cachePath = CGUObjectCachePath(driverOptions, entry.pkgName, entry.cguIdx, entry.hash)
-                let copyTool = Tool("CGUCacheStore", ToolType.INTERNAL_IMPLEMENTED,
-                    driverOptions.environment.allVariables)
-                copyTool.AppendArg(objFile.filePath)
-                copyTool.AppendArg(cachePath)
+        let matchedEntries = ArrayList<CGUPendingEntry>()
+        for (entry in driver.pendingCGUObjects) {
+            let objPath = bcPathToObjPath.get(entry.bcFilePath) ?? continue
+            if (let Some(hash) <- entry.hash) {
+                let cachePath = CGUObjectCachePath(driverOptions, entry.pkgName, entry.cguIdx, hash)
+                let srcPath = objPath
+                let copyTool = Tool("CGUCacheStore", driverOptions.environment.allVariables,
+                    { => AtomicCopyFileToCache(srcPath, cachePath) })
                 batch.add(copyTool)
-                copiedEntries.add(entry)
             }
+            matchedEntries.add(entry)
         }
-        if (!copiedEntries.isEmpty()) {
+        if (!matchedEntries.isEmpty()) {
+            let opts = driverOptions
             let commitBatch = ArrayList<Tool>()
-            let commitTool = Tool("CommitCGUCache", ToolType.INTERNAL_IMPLEMENTED,
-                driverOptions.environment.allVariables)
-            commitTool.AppendArg(pendingPath)
-            let manifestByPkg = HashMap<String, String>()
-            for (entry in copiedEntries) {
-                if (!manifestByPkg.contains(entry.pkgName)) {
-                    manifestByPkg[entry.pkgName] = CGUObjectManifestPath(driverOptions, entry.pkgName)
-                    commitTool.AppendArg(entry.pkgName)
-                    commitTool.AppendArg(manifestByPkg[entry.pkgName])
-                }
-                if (let Some(oldHash) <- entry.oldHash && oldHash != entry.hash) {
-                    commitTool.AppendArg("--remove-old")
-                    commitTool.AppendArg(CGUObjectCachePath(driverOptions, entry.pkgName, entry.cguIdx, oldHash))
-                }
-            }
+            let commitTool = Tool("CommitCGUCache", driverOptions.environment.allVariables,
+                { => CommitPendingCGUEntries(opts, matchedEntries) })
             commitBatch.add(commitTool)
             if (!batch.isEmpty()) {
                 backendCmds.add(batch.clone())
