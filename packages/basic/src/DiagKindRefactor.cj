@@ -735,6 +735,16 @@ public enum DiagKindRefactor {
     | sema_hide_diff_param
     | sema_hide_must_at_end
     | sema_unused_import
+    | sema_empty_arrayLit_type_undefined
+    | sema_array_size_type_error
+    | sema_array_expression_param_type_error
+    | sema_array_expression_type_error
+    | sema_array_single_element_type_error
+    | sema_array_element_type_error
+    | sema_array_too_much_argument
+    | sema_array_first_arg_cannot_be_named
+    | sema_array_second_arg_cannot_be_named
+    | sema_array_second_wrong_named_arg
     | sema_diag_end
     | conditional_compilation_unexpected_cfg_name
     | parse_deprecated_interop_annotation

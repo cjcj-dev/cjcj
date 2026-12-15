@@ -14,11 +14,6 @@ private func ToBasicPosition(pos: Position): BasicPosition {
     return BasicPosition(pos.fileID, pos.line, pos.column)
 }
 
-private func DiagOld(diag: BasicDiagnosticEngine, node: Node, kind: BasicDiagKind): Unit {
-    // GAP_TODO: emission blocked on sema TypeCheckCall call-path parity (spurious fires during self-compile; see C++ dtor auto-emit DiagnosticEngine.cpp:314)
-    let _ = diag.Diagnose(ToBasicPosition(node.begin), ToBasicPosition(node.end), kind)
-}
-
 private func StringDiagArgs(values: Array<String>): Array<BasicDiagArgument> {
     let args = ArrayList<BasicDiagArgument>()
     for (value in values) {
@@ -274,7 +269,8 @@ public func ChkArrayArgs(arrayExpr: ArrayExpr,
     }
     if (!arrayExpr.args[0].name.Empty()) {
         if (let Some(diagValue) <- diag) {
-            DiagOld(diagValue, arrayExpr.args[0], BasicDiagKind.sema_array_first_arg_cannot_be_named)
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_array_first_arg_cannot_be_named,
+                arrayExpr.args[0]).Emit()
         }
         return false
     }
@@ -284,7 +280,8 @@ public func ChkArrayArgs(arrayExpr: ArrayExpr,
     if (let Some(_) <- arrayExpr.initFunc) {
         if (!arrayExpr.args[1].name.Empty()) {
             if (let Some(diagValue) <- diag) {
-                DiagOld(diagValue, arrayExpr.args[1], BasicDiagKind.sema_array_second_arg_cannot_be_named)
+                DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_array_second_arg_cannot_be_named,
+                    arrayExpr.args[1]).Emit()
             }
             return false
         }
@@ -292,7 +289,8 @@ public func ChkArrayArgs(arrayExpr: ArrayExpr,
     }
     if (arrayExpr.args[1].name.Val() != "repeat") {
         if (let Some(diagValue) <- diag) {
-            DiagOld(diagValue, arrayExpr.args[1], BasicDiagKind.sema_array_second_wrong_named_arg)
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_array_second_wrong_named_arg,
+                arrayExpr.args[1]).Emit()
         }
         return false
     }
@@ -333,7 +331,7 @@ public func SynArrayLit(typeManager: TypeManager, arrayLit: ArrayLit, arrayStruc
     synthesizer!: Option<(Expr) -> Ty> = None, diag!: Option<BasicDiagnosticEngine> = None): Ty {
     if (arrayLit.children.isEmpty()) {
         if (let Some(diagValue) <- diag) {
-            Diagnose(diagValue, arrayLit, BasicDiagKind.sema_empty_arrayLit_type_undefined).Emit()
+            DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_empty_arrayLit_type_undefined, arrayLit).Emit()
         }
         return InvalidExprTy(arrayLit)
     }
@@ -388,7 +386,7 @@ public func ChkArrayLit(typeManager: TypeManager, target: Ty, arrayLit: ArrayLit
         if (targetTy.IsInvalid()) {
             if (arrayLit.children.isEmpty()) {
                 if (let Some(diagValue) <- diag) {
-                    Diagnose(diagValue, arrayLit, BasicDiagKind.sema_empty_arrayLit_type_undefined).Emit()
+                    DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_empty_arrayLit_type_undefined, arrayLit).Emit()
                 }
                 return false
             }
@@ -463,13 +461,14 @@ public func ChkSizedArrayElement(typeManager: TypeManager, elemTargetTy: Ty, arr
                 return true
             }
         }
+        PData.Reset(typeManager.constraints)
     }
     let sizeTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
     let expectedExprTy = typeManager.GetFunctionTy([sizeTy], elemTargetTy)
     if (checker(expectedExprTy, arrayExpr.args[1])) {
         return true
     }
-    DiagOld(diag, arrayExpr.args[1], BasicDiagKind.sema_array_expression_type_error)
+    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_expression_type_error, arrayExpr.args[1]).Emit()
     return false
 }
 
@@ -490,14 +489,15 @@ public func ChkSizedArrayWithoutElemTy(typeManager: TypeManager, target: Ty, arr
         }
         let exprTy = arrayExpr.args[1].GetTy() ?? TypeManager.GetInvalidTy()
         if (!Ty.IsTyCorrect(exprTy) || (isArgLambda && !exprTy.IsFunc())) {
-            DiagOld(diag, arrayExpr.args[0], BasicDiagKind.sema_array_expression_type_error)
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_expression_type_error, arrayExpr.args[0]).Emit()
             return false
         }
         var elementTy = exprTy
         if (isArgLambda) {
             let funcTy = (exprTy as FuncTy).getOrThrow()
             if (funcTy.paramTys.size != 1 || !typeManager.IsSubtype(funcTy.paramTys[0], sizeTy)) {
-                DiagOld(diag, arrayExpr.args[0], BasicDiagKind.sema_array_expression_param_type_error)
+                DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_expression_param_type_error,
+                    arrayExpr.args[0]).Emit()
                 return false
             }
             elementTy = funcTy.retTy
@@ -508,7 +508,7 @@ public func ChkSizedArrayWithoutElemTy(typeManager: TypeManager, target: Ty, arr
     let elementTy = GetArrayElementTy(typeManager, (target as ArrayTy).getOrThrow())
     let expectedExprTy = if (isArgLambda) { typeManager.GetFunctionTy([sizeTy], elementTy) } else { elementTy }
     if (!checker(expectedExprTy, arrayExpr.args[1])) {
-        DiagOld(diag, arrayExpr.args[1], BasicDiagKind.sema_array_element_type_error)
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_element_type_error, arrayExpr.args[1]).Emit()
         return false
     }
     arrayExpr.SetTy(target)
@@ -522,7 +522,7 @@ public func ChkSizedArrayExpr(typeManager: TypeManager, target: Ty, arrayExpr: A
     let arrayTy = (arrayExpr.typeNode.getOrThrow().GetTy().getOrThrow() as ArrayTy).getOrThrow()
     let sizeTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
     if (!checker(sizeTy, arrayExpr.args[0])) {
-        DiagOld(diag, arrayExpr.args[0], BasicDiagKind.sema_array_size_type_error)
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_size_type_error, arrayExpr.args[0]).Emit()
         return false
     }
     arrayExpr.initFunc = importManager.GetCoreDecl<FuncDecl>("arrayInitByFunction")
@@ -550,7 +550,7 @@ public func ChkSingeArgArrayWithoutElemTy(typeManager: TypeManager, target: Ty, 
     let arrayTy = (arrayExpr.typeNode.getOrThrow().GetTy().getOrThrow() as ArrayTy).getOrThrow()
     let exprTy = argSynthesizer(arrayExpr.args[0])
     if (!Ty.IsTyCorrect(exprTy)) {
-        DiagOld(diag, arrayExpr.args[0], BasicDiagKind.sema_array_single_element_type_error)
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_single_element_type_error, arrayExpr.args[0]).Emit()
         return false
     }
     let superTys = typeManager.GetAllSuperTys(exprTy)
@@ -561,7 +561,7 @@ public func ChkSingeArgArrayWithoutElemTy(typeManager: TypeManager, target: Ty, 
         arrayExpr.initFunc = importManager.GetCoreDecl<FuncDecl>("arrayInitByCollection")
         let _ = declSynthesizer(arrayExpr.initFunc.getOrThrow())
     } else {
-        DiagOld(diag, arrayExpr.args[0], BasicDiagKind.sema_array_single_element_type_error)
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_single_element_type_error, arrayExpr.args[0]).Emit()
         return false
     }
     return target.IsInvalid() || typeManager.IsSubtype(arrayExpr.GetTy().getOrThrow(), target)
@@ -592,7 +592,7 @@ public func ChkSingeArgArrayExpr(typeManager: TypeManager, target: Ty, arrayExpr
         let _ = declSynthesizer(arrayExpr.initFunc.getOrThrow())
         return target.IsInvalid() || typeManager.IsSubtype(arrayExpr.GetTy().getOrThrow(), target)
     }
-    DiagOld(diag, arrayExpr.args[0], BasicDiagKind.sema_array_single_element_type_error)
+    DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_single_element_type_error, arrayExpr.args[0]).Emit()
     return false
 }
 
@@ -632,7 +632,7 @@ public func ChkArrayExpr(typeManager: TypeManager, target: Ty, arrayExpr: ArrayE
         ret = ChkSizedArrayExpr(typeManager, targetTy, arrayExpr, importManager, checker,
             argSynthesizer, declSynthesizer, diag)
     } else {
-        DiagOld(diag, arrayExpr, BasicDiagKind.sema_array_too_much_argument)
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_too_much_argument, arrayExpr).Emit()
         ret = false
     }
     if (Ty.IsTyCorrect(arrayExpr.GetTy()) && !Ty.IsTyCorrect(typeNode.GetTy())) {
@@ -657,7 +657,7 @@ public func SynArrayExpr(typeManager: TypeManager, arrayExpr: ArrayExpr,
     var checkRet = true
     if (arrayExpr.args.isEmpty()) {
         if (arrayTy.typeArgs[0].IsInvalid()) {
-            DiagOld(diag, arrayExpr, BasicDiagKind.sema_empty_arrayLit_type_undefined)
+            DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_empty_arrayLit_type_undefined, arrayExpr).Emit()
             checkRet = false
         }
     } else if (arrayExpr.args.size == 1) {
@@ -667,7 +667,7 @@ public func SynArrayExpr(typeManager: TypeManager, arrayExpr: ArrayExpr,
         checkRet = ChkSizedArrayExpr(typeManager, TypeManager.GetInvalidTy(), arrayExpr, importManager,
             checker, argSynthesizer, declSynthesizer, diag)
     } else {
-        DiagOld(diag, arrayExpr, BasicDiagKind.sema_array_too_much_argument)
+        DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_array_too_much_argument, arrayExpr).Emit()
         checkRet = false
     }
     if (!checkRet || !ChkArrayArgs(arrayExpr, diag: Some(diag))) {

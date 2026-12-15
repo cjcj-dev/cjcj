@@ -350,6 +350,16 @@ struct SemaMessages {
     static const sema_arkts_has_this_type_unsupported = "type argument '%s' of '@HasThis' is not an ArkTS-compatible object type"
     static const sema_arkts_decl_cannot_be_extended = "'@ArkTS' declaration '%s' cannot be extended"
     static const sema_arkts_foreign_runtime_unavailable = "'@ArkTS' foreign %s '%s' requires a standard library built with ArkTS interop support"
+    static const sema_empty_arrayLit_type_undefined = "array literal type cannot be inferred"
+    static const sema_array_size_type_error = "array size must be of type Int64"
+    static const sema_array_expression_param_type_error = "array init expression parameter's type must be type Int64"
+    static const sema_array_expression_type_error = "array init expression must has type (Int64)->T"
+    static const sema_array_single_element_type_error = "array init with single element must be subtype of 'List' or 'Collection'"
+    static const sema_array_element_type_error = "array initialize element type error"
+    static const sema_array_too_much_argument = "too much arguments given for array constructor, only accept 0~2 arguments"
+    static const sema_array_first_arg_cannot_be_named = "array's first argument cannot be named argument"
+    static const sema_array_second_arg_cannot_be_named = "array's second argument cannot be named argument when type is (Int64)->T"
+    static const sema_array_second_wrong_named_arg = "array's second argument must have named prefix 'repeat:' when type is T"
 }
 
 struct LegacySemaMessages {

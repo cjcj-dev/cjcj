@@ -737,6 +737,16 @@ public let errorData: DiagnosticTable<ErrorData> = DiagnosticTable({ => [
     ErrorData(SemaMessages.sema_hide_diff_param),
     ErrorData(SemaMessages.sema_hide_must_at_end),
     ErrorData(SemaMessages.sema_unused_import),
+    ErrorData(SemaMessages.sema_empty_arrayLit_type_undefined),
+    ErrorData(SemaMessages.sema_array_size_type_error),
+    ErrorData(SemaMessages.sema_array_expression_param_type_error),
+    ErrorData(SemaMessages.sema_array_expression_type_error),
+    ErrorData(SemaMessages.sema_array_single_element_type_error),
+    ErrorData(SemaMessages.sema_array_element_type_error),
+    ErrorData(SemaMessages.sema_array_too_much_argument),
+    ErrorData(SemaMessages.sema_array_first_arg_cannot_be_named),
+    ErrorData(SemaMessages.sema_array_second_arg_cannot_be_named),
+    ErrorData(SemaMessages.sema_array_second_wrong_named_arg),
     ErrorData(SemaMessages.sema_diag_end),
     ErrorData(DriverMacroMessages.conditional_compilation_unexpected_cfg_name),
     ErrorData(LexParseMessages.parse_deprecated_interop_annotation),
@@ -1560,6 +1570,16 @@ public let rDiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_WARNING,
     DiagSeverity.DS_WARNING,
     DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
     DiagSeverity.DS_WARNING,
     DiagSeverity.DS_WARNING,
     DiagSeverity.DS_ERROR,
@@ -2382,6 +2402,16 @@ public let rWarnGroups: Array<WarnGroup> = [
     WarnGroup.APILEVEL_CHECK,
     WarnGroup.UNUSED,
     WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
     WarnGroup.UNEXPECTED_CFG,
     WarnGroup.DEPRECATED,
     WarnGroup.NONE,
@@ -3203,6 +3233,16 @@ public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
     "sema_hide_diff_param",
     "sema_hide_must_at_end",
     "sema_unused_import",
+    "sema_empty_arrayLit_type_undefined",
+    "sema_array_size_type_error",
+    "sema_array_expression_param_type_error",
+    "sema_array_expression_type_error",
+    "sema_array_single_element_type_error",
+    "sema_array_element_type_error",
+    "sema_array_too_much_argument",
+    "sema_array_first_arg_cannot_be_named",
+    "sema_array_second_arg_cannot_be_named",
+    "sema_array_second_wrong_named_arg",
     "sema_diag_end",
     "conditional_compilation_unexpected_cfg_name",
     "parse_deprecated_interop_annotation",
@@ -3289,7 +3329,7 @@ public let RE_DIAG_KIND_STR: DiagnosticTable<String> = DiagnosticTable({ => [
     "parse_wasm_js_invalid_export_name",
     "parse_wasm_js_reserved_export_name",
 ] })
-public let RE_DIAG_KIND_STR_SIZE: Int64 = 819
+public let RE_DIAG_KIND_STR_SIZE: Int64 = 829
 
 public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
     return match (kind) {
@@ -4027,90 +4067,100 @@ public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
         case DiagKindRefactor.sema_hide_diff_param => 731
         case DiagKindRefactor.sema_hide_must_at_end => 732
         case DiagKindRefactor.sema_unused_import => 733
-        case DiagKindRefactor.sema_diag_end => 734
-        case DiagKindRefactor.conditional_compilation_unexpected_cfg_name => 735
-        case DiagKindRefactor.parse_deprecated_interop_annotation => 736
-        case DiagKindRefactor.parse_objc_func_must_be_foreign => 737
-        case DiagKindRefactor.sema_objc_mirror_interface_subtype_must_be_annotated => 738
-        case DiagKindRefactor.sema_java_impl_prop_must_be_java_compatible => 739
-        case DiagKindRefactor.parse_local_mode_disabled => 740
-        case DiagKindRefactor.parse_unexpected_modal_type => 741
-        case DiagKindRefactor.sema_local_api_disabled => 742
-        case DiagKindRefactor.parse_foreign_name_on_arkts_constructor => 743
-        case DiagKindRefactor.parse_arkts_rest_param_on_block => 744
-        case DiagKindRefactor.parse_arkts_raw_value_on_block => 745
-        case DiagKindRefactor.parse_arkts_has_this_on_block => 746
-        case DiagKindRefactor.parse_arkts_rest_param_non_foreign_not_supported => 747
-        case DiagKindRefactor.parse_raw_value_not_literal => 748
-        case DiagKindRefactor.parse_has_this_invalid_argument => 749
-        case DiagKindRefactor.parse_rest_param_function_has_named_params => 750
-        case DiagKindRefactor.sema_arkts_requires_experimental => 751
-        case DiagKindRefactor.sema_arkts_requires_ohos_target => 752
-        case DiagKindRefactor.sema_arkts_bridge_pending => 753
-        case DiagKindRefactor.sema_arkts_foreign_var_unsupported => 754
-        case DiagKindRefactor.sema_arkts_exported_var_unsupported_type => 755
-        case DiagKindRefactor.sema_arkts_global_var_not_foreign_func => 756
-        case DiagKindRefactor.sema_arkts_global_var_has_params => 757
-        case DiagKindRefactor.sema_arkts_global_var_value_invalid => 758
-        case DiagKindRefactor.sema_arkts_enum_member => 759
-        case DiagKindRefactor.sema_arkts_enum_generic => 760
-        case DiagKindRefactor.sema_arkts_enum_super => 761
-        case DiagKindRefactor.sema_arkts_enum_non_exhaustive => 762
-        case DiagKindRefactor.sema_arkts_enum_payload => 763
-        case DiagKindRefactor.sema_arkts_enum_payload_arity => 764
-        case DiagKindRefactor.sema_arkts_raw_value_misplaced => 765
-        case DiagKindRefactor.sema_arkts_raw_value_payload_ctor => 766
-        case DiagKindRefactor.sema_arkts_enum_value_type_mismatch => 767
-        case DiagKindRefactor.sema_arkts_foreign_wrapper_unavailable => 768
-        case DiagKindRefactor.sema_arkts_foreign_unsupported_signature => 769
-        case DiagKindRefactor.sema_arkts_foreign_support_unavailable => 770
-        case DiagKindRefactor.sema_arkts_foreign_param_type_unsupported => 771
-        case DiagKindRefactor.sema_arkts_foreign_ret_type_unsupported => 772
-        case DiagKindRefactor.sema_arkts_foreign_option_invalid => 773
-        case DiagKindRefactor.sema_arkts_foreign_option_duplicated => 774
-        case DiagKindRefactor.sema_arkts_option_invalid => 775
-        case DiagKindRefactor.sema_arkts_option_duplicated => 776
-        case DiagKindRefactor.sema_arkts_foreign_module_empty => 777
-        case DiagKindRefactor.sema_arkts_foreign_name_empty => 778
-        case DiagKindRefactor.sema_arkts_foreign_namespace_empty => 779
-        case DiagKindRefactor.sema_arkts_foreign_namespace_invalid => 780
-        case DiagKindRefactor.sema_arkts_option_empty => 781
-        case DiagKindRefactor.sema_arkts_namespace_invalid => 782
-        case DiagKindRefactor.sema_arkts_foreign_rest_type_unsupported => 783
-        case DiagKindRefactor.sema_arkts_foreign_named_param_without_default => 784
-        case DiagKindRefactor.sema_arkts_foreign_module_path_invalid => 785
-        case DiagKindRefactor.sema_arkts_foreign_external_type_deferred => 786
-        case DiagKindRefactor.sema_arkts_foreign_class_invalid => 787
-        case DiagKindRefactor.sema_arkts_write_only_read => 788
-        case DiagKindRefactor.sema_arkts_write_only_placement_invalid => 789
-        case DiagKindRefactor.sema_arkts_foreign_interface_invalid => 790
-        case DiagKindRefactor.sema_arkts_foreign_interface_impl_invalid => 791
-        case DiagKindRefactor.sema_arkts_entry_shape_not_supported => 792
-        case DiagKindRefactor.sema_arkts_has_this_not_supported => 793
-        case DiagKindRefactor.sema_arkts_entry_name_duplicated => 794
-        case DiagKindRefactor.sema_arkts_entry_generated_name_conflict => 795
-        case DiagKindRefactor.sema_arkts_option_module_only_foreign => 796
-        case DiagKindRefactor.sema_arkts_annotation_placement_invalid => 797
-        case DiagKindRefactor.sema_arkts_generic_foreign_unsupported => 798
-        case DiagKindRefactor.sema_arkts_foreign_named_param_not_option => 799
-        case DiagKindRefactor.sema_arkts_foreign_function_generic => 800
-        case DiagKindRefactor.sema_arkts_module_path_invalid => 801
-        case DiagKindRefactor.sema_arkts_has_this_placement_invalid => 802
-        case DiagKindRefactor.sema_arkts_has_this_global_var_conflict => 803
-        case DiagKindRefactor.sema_arkts_has_this_overload_conflict => 804
-        case DiagKindRefactor.sema_arkts_has_this_type_unsupported => 805
-        case DiagKindRefactor.sema_arkts_decl_cannot_be_extended => 806
-        case DiagKindRefactor.sema_arkts_foreign_runtime_unavailable => 807
-        case DiagKindRefactor.parse_wasm_js_annotation_syntax => 808
-        case DiagKindRefactor.parse_wasm_js_unknown_option => 809
-        case DiagKindRefactor.parse_wasm_js_duplicate_option => 810
-        case DiagKindRefactor.parse_wasm_js_option_type => 811
-        case DiagKindRefactor.parse_wasm_js_empty_option => 812
-        case DiagKindRefactor.parse_wasm_js_option_conflict => 813
-        case DiagKindRefactor.parse_wasm_js_annotation_placement => 814
-        case DiagKindRefactor.parse_wasm_js_requires_target => 815
-        case DiagKindRefactor.parse_wasm_js_foreign_definition => 816
-        case DiagKindRefactor.parse_wasm_js_invalid_export_name => 817
-        case DiagKindRefactor.parse_wasm_js_reserved_export_name => 818
+        case DiagKindRefactor.sema_empty_arrayLit_type_undefined => 734
+        case DiagKindRefactor.sema_array_size_type_error => 735
+        case DiagKindRefactor.sema_array_expression_param_type_error => 736
+        case DiagKindRefactor.sema_array_expression_type_error => 737
+        case DiagKindRefactor.sema_array_single_element_type_error => 738
+        case DiagKindRefactor.sema_array_element_type_error => 739
+        case DiagKindRefactor.sema_array_too_much_argument => 740
+        case DiagKindRefactor.sema_array_first_arg_cannot_be_named => 741
+        case DiagKindRefactor.sema_array_second_arg_cannot_be_named => 742
+        case DiagKindRefactor.sema_array_second_wrong_named_arg => 743
+        case DiagKindRefactor.sema_diag_end => 744
+        case DiagKindRefactor.conditional_compilation_unexpected_cfg_name => 745
+        case DiagKindRefactor.parse_deprecated_interop_annotation => 746
+        case DiagKindRefactor.parse_objc_func_must_be_foreign => 747
+        case DiagKindRefactor.sema_objc_mirror_interface_subtype_must_be_annotated => 748
+        case DiagKindRefactor.sema_java_impl_prop_must_be_java_compatible => 749
+        case DiagKindRefactor.parse_local_mode_disabled => 750
+        case DiagKindRefactor.parse_unexpected_modal_type => 751
+        case DiagKindRefactor.sema_local_api_disabled => 752
+        case DiagKindRefactor.parse_foreign_name_on_arkts_constructor => 753
+        case DiagKindRefactor.parse_arkts_rest_param_on_block => 754
+        case DiagKindRefactor.parse_arkts_raw_value_on_block => 755
+        case DiagKindRefactor.parse_arkts_has_this_on_block => 756
+        case DiagKindRefactor.parse_arkts_rest_param_non_foreign_not_supported => 757
+        case DiagKindRefactor.parse_raw_value_not_literal => 758
+        case DiagKindRefactor.parse_has_this_invalid_argument => 759
+        case DiagKindRefactor.parse_rest_param_function_has_named_params => 760
+        case DiagKindRefactor.sema_arkts_requires_experimental => 761
+        case DiagKindRefactor.sema_arkts_requires_ohos_target => 762
+        case DiagKindRefactor.sema_arkts_bridge_pending => 763
+        case DiagKindRefactor.sema_arkts_foreign_var_unsupported => 764
+        case DiagKindRefactor.sema_arkts_exported_var_unsupported_type => 765
+        case DiagKindRefactor.sema_arkts_global_var_not_foreign_func => 766
+        case DiagKindRefactor.sema_arkts_global_var_has_params => 767
+        case DiagKindRefactor.sema_arkts_global_var_value_invalid => 768
+        case DiagKindRefactor.sema_arkts_enum_member => 769
+        case DiagKindRefactor.sema_arkts_enum_generic => 770
+        case DiagKindRefactor.sema_arkts_enum_super => 771
+        case DiagKindRefactor.sema_arkts_enum_non_exhaustive => 772
+        case DiagKindRefactor.sema_arkts_enum_payload => 773
+        case DiagKindRefactor.sema_arkts_enum_payload_arity => 774
+        case DiagKindRefactor.sema_arkts_raw_value_misplaced => 775
+        case DiagKindRefactor.sema_arkts_raw_value_payload_ctor => 776
+        case DiagKindRefactor.sema_arkts_enum_value_type_mismatch => 777
+        case DiagKindRefactor.sema_arkts_foreign_wrapper_unavailable => 778
+        case DiagKindRefactor.sema_arkts_foreign_unsupported_signature => 779
+        case DiagKindRefactor.sema_arkts_foreign_support_unavailable => 780
+        case DiagKindRefactor.sema_arkts_foreign_param_type_unsupported => 781
+        case DiagKindRefactor.sema_arkts_foreign_ret_type_unsupported => 782
+        case DiagKindRefactor.sema_arkts_foreign_option_invalid => 783
+        case DiagKindRefactor.sema_arkts_foreign_option_duplicated => 784
+        case DiagKindRefactor.sema_arkts_option_invalid => 785
+        case DiagKindRefactor.sema_arkts_option_duplicated => 786
+        case DiagKindRefactor.sema_arkts_foreign_module_empty => 787
+        case DiagKindRefactor.sema_arkts_foreign_name_empty => 788
+        case DiagKindRefactor.sema_arkts_foreign_namespace_empty => 789
+        case DiagKindRefactor.sema_arkts_foreign_namespace_invalid => 790
+        case DiagKindRefactor.sema_arkts_option_empty => 791
+        case DiagKindRefactor.sema_arkts_namespace_invalid => 792
+        case DiagKindRefactor.sema_arkts_foreign_rest_type_unsupported => 793
+        case DiagKindRefactor.sema_arkts_foreign_named_param_without_default => 794
+        case DiagKindRefactor.sema_arkts_foreign_module_path_invalid => 795
+        case DiagKindRefactor.sema_arkts_foreign_external_type_deferred => 796
+        case DiagKindRefactor.sema_arkts_foreign_class_invalid => 797
+        case DiagKindRefactor.sema_arkts_write_only_read => 798
+        case DiagKindRefactor.sema_arkts_write_only_placement_invalid => 799
+        case DiagKindRefactor.sema_arkts_foreign_interface_invalid => 800
+        case DiagKindRefactor.sema_arkts_foreign_interface_impl_invalid => 801
+        case DiagKindRefactor.sema_arkts_entry_shape_not_supported => 802
+        case DiagKindRefactor.sema_arkts_has_this_not_supported => 803
+        case DiagKindRefactor.sema_arkts_entry_name_duplicated => 804
+        case DiagKindRefactor.sema_arkts_entry_generated_name_conflict => 805
+        case DiagKindRefactor.sema_arkts_option_module_only_foreign => 806
+        case DiagKindRefactor.sema_arkts_annotation_placement_invalid => 807
+        case DiagKindRefactor.sema_arkts_generic_foreign_unsupported => 808
+        case DiagKindRefactor.sema_arkts_foreign_named_param_not_option => 809
+        case DiagKindRefactor.sema_arkts_foreign_function_generic => 810
+        case DiagKindRefactor.sema_arkts_module_path_invalid => 811
+        case DiagKindRefactor.sema_arkts_has_this_placement_invalid => 812
+        case DiagKindRefactor.sema_arkts_has_this_global_var_conflict => 813
+        case DiagKindRefactor.sema_arkts_has_this_overload_conflict => 814
+        case DiagKindRefactor.sema_arkts_has_this_type_unsupported => 815
+        case DiagKindRefactor.sema_arkts_decl_cannot_be_extended => 816
+        case DiagKindRefactor.sema_arkts_foreign_runtime_unavailable => 817
+        case DiagKindRefactor.parse_wasm_js_annotation_syntax => 818
+        case DiagKindRefactor.parse_wasm_js_unknown_option => 819
+        case DiagKindRefactor.parse_wasm_js_duplicate_option => 820
+        case DiagKindRefactor.parse_wasm_js_option_type => 821
+        case DiagKindRefactor.parse_wasm_js_empty_option => 822
+        case DiagKindRefactor.parse_wasm_js_option_conflict => 823
+        case DiagKindRefactor.parse_wasm_js_annotation_placement => 824
+        case DiagKindRefactor.parse_wasm_js_requires_target => 825
+        case DiagKindRefactor.parse_wasm_js_foreign_definition => 826
+        case DiagKindRefactor.parse_wasm_js_invalid_export_name => 827
+        case DiagKindRefactor.parse_wasm_js_reserved_export_name => 828
     }
 }
