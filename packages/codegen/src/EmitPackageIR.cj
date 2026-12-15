@@ -80,40 +80,6 @@ private func GetModuleGenerationWidth(cgPkgContext: CGPkgContext): Int64 {
     return if (width > 0) { width } else { 1 }
 }
 
-// Mirrors EmitPackageIR.cpp:437-465.
-private func InitIncrementalGen(cgPkgContext: CGPkgContext): Bool {
-    var result = true
-    if (!cgPkgContext.IsIncrementEnabled()) {
-        return result
-    }
-    let cgModules = cgPkgContext.GetCGModules()
-    let threadNum = GetModuleGenerationWidth(cgPkgContext)
-    if (IsModuleGenerationSerial(cgPkgContext.GetGlobalOptions())) {
-        for (cgModule in cgModules) {
-            let initialized = cgModule.InitIncrementalGen()
-            result = initialized && result
-        }
-    } else {
-        let taskQueueInitIncrementalGen = TaskQueue(threadNum)
-        let results = ArrayList<TaskResult<Bool>>()
-        for (cgModule in cgModules) {
-            results.add(taskQueueInitIncrementalGen.AddTask<Bool>({ => cgModule.InitIncrementalGen() }))
-        }
-        taskQueueInitIncrementalGen.RunAndWaitForAllTasksCompleted()
-        var firstFailure: Option<Exception> = None
-        for (taskResult in results) {
-            try {
-                let initialized = taskResult.get()
-                result = initialized && result
-            } catch (e: Exception) {
-                if (firstFailure.isNone()) { firstFailure = Some(e) }
-            }
-        }
-        if (let Some(e) <- firstFailure) { throw e }
-    }
-    return result
-}
-
 // Mirrors EmitPackageIR.cpp:351-358. All split modules finish definitions before
 // the package entry/reset phase reads their IR.
 internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
@@ -173,8 +139,7 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     cgMod.GenTypeInfo()
     KeepSomeTypesManually(cgMod)
     cgMod.EraseUselessInstsAndDeclarations()
-    cgMod.GenIncremental()
-    subDirNum = DumpIRIfNeeded(cgMod, "GenIncremental", subDirNum)
+    subDirNum = DumpIRIfNeeded(cgMod, "FinalizedIR", subDirNum)
     EmitStaticGenericTIsAndLLVMUsed(cgMod)
     if (options.optimizationLevel == OptimizationLevel.O2 || options.optimizationLevel == OptimizationLevel.O3) {
         EmitPrespecializedTypeInfos(cgMod)
@@ -249,20 +214,21 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
 }
 
 // Streaming is declined whenever something still reads the modules after finalization:
-// the wasm root pass, the screen dump and the incremental cache.
+// the wasm root pass, the screen dump, and legacy bitcode streaming in incremental mode.
+// In-process object streaming works with incremental compilation via content-hashed CGU .o reuse.
 // CJCJ_FINALIZED_STREAM controls the legacy split bitcode stream.
 private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext,
     paths: ArrayList<String>): Option<FinalizedModuleStream> {
     let options = cgPkgContext.GetGlobalOptions()
     let total = cgPkgContext.GetCGModules().size
-    if (total == 0 || cgPkgContext.IsIncrementEnabled() || options.enIncrementalCompilation ||
-        options.target.IsWasm() || options.NeedDumpIRToScreen()) {
+    if (total == 0 || options.target.IsWasm() || options.NeedDumpIRToScreen()) {
         return None
     }
     let stream = (options as FinalizedModuleStream) ?? return None
     stream.PrepareFinalizedBitcode(total)
-    if (stream.GetInProcessBackendConfig().isNone() &&
-        (total <= 1 || (getVariable("CJCJ_FINALIZED_STREAM") ?? "") == "0")) {
+    let hasInProcess = stream.GetInProcessBackendConfig().isSome()
+    if (!hasInProcess && (cgPkgContext.IsIncrementEnabled() || options.enIncrementalCompilation ||
+        total <= 1 || (getVariable("CJCJ_FINALIZED_STREAM") ?? "") == "0")) {
         return None
     }
     let planned = stream.PlanFinalizedBitcode(cgPkgContext.GetCurrentPkgName(), total) ?? return None
@@ -279,11 +245,20 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
     stream: Option<FinalizedModuleStream>,
     streamPaths: ArrayList<String>): Unit {
     let modules = pkgCtx.GetCGModules()
+    let options = pkgCtx.GetGlobalOptions()
+    let pkgName = pkgCtx.GetCurrentPkgName()
     let cfg: Option<InProcessBackendConfig> = if (let Some(sink) <- stream) {
         sink.GetInProcessBackendConfig()
     } else { None }
     let streamed = stream.isSome()
+    let cguCache: Option<CGUObjectCacheSession> = if (streamed && cfg.isSome() && ShouldUseCGUObjectCache(options)) {
+        Some(CGUObjectCacheSession(options, pkgName, modules.size))
+    } else {
+        None
+    }
+    let allSucceeded = Box<Bool>(true)
     let finish = { index: Int64, names: ArrayList<String>, saved: Bool =>
+        if (!saved) { allSucceeded.value = false }
         if (let Some(output) <- localizedSymbols) {
             output.add(all: names)
         } else {
@@ -294,11 +269,18 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
         }
     }
     let width = GetModuleGenerationWidth(pkgCtx)
-    if (width <= 1 || IsModuleGenerationSerial(pkgCtx.GetGlobalOptions())) {
-        for (i in 0..modules.size) {
-            let path = if (streamed) { streamPaths[i] } else { "" }
-            let (names, saved) = FinalizeSplitModule(modules[i], streamed, path, cfg)
-            finish(i, names, saved)
+    if (width <= 1 || IsModuleGenerationSerial(options)) {
+        try {
+            for (i in 0..modules.size) {
+                let path = if (streamed) { streamPaths[i] } else { "" }
+                let (names, saved) = FinalizeSplitModule(modules[i], streamed, path, cfg, cguCache, pkgName, i, modules.size)
+                finish(i, names, saved)
+            }
+        } catch (e: Exception) {
+            allSucceeded.value = false
+            throw e
+        } finally {
+            if (let Some(cache) <- cguCache) { let _ = cache.Commit(allSucceeded.value) }
         }
         return
     }
@@ -307,7 +289,10 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
     for (i in 0..modules.size) {
         let module = modules[i]
         let path = if (streamed) { streamPaths[i] } else { "" }
-        results.add(queue.AddTask<(ArrayList<String>, Bool)>({ => FinalizeSplitModule(module, streamed, path, cfg) },
+        let idx = i
+        let total = modules.size
+        results.add(queue.AddTask<(ArrayList<String>, Bool)>(
+            { => FinalizeSplitModule(module, streamed, path, cfg, cguCache, pkgName, idx, total) },
             priority: UInt64(modules.size - i)))
     }
     queue.RunInBackground()
@@ -317,9 +302,13 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
             let (names, saved) = results[i].get()
             finish(i, names, saved)
         }
+    } catch (e: Exception) {
+        allSucceeded.value = false
+        throw e
     } finally {
         // Also join on a stream or worker failure before the caller frees modules.
         queue.WaitForAllTasksCompleted()
+        if (let Some(cache) <- cguCache) { let _ = cache.Commit(allSucceeded.value) }
     }
 }
 
@@ -338,7 +327,8 @@ private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
 }
 
 private func FinalizeSplitModule(module: CGModule, streamed: Bool, path: String,
-    cfg: Option<InProcessBackendConfig>): (ArrayList<String>, Bool) {
+    cfg: Option<InProcessBackendConfig>, cguCache: Option<CGUObjectCacheSession>,
+    pkgName: String, cguIdx: Int64, splitNum: Int64): (ArrayList<String>, Bool) {
     let names = FinalizeModuleLinkage(module)
     if (module.GetCGContext().GetCompileOptions().target.IsWasm()) {
         // Root slots depend on final linkage. Finish them before the backend consumes the module.
@@ -346,15 +336,34 @@ private func FinalizeSplitModule(module: CGModule, streamed: Bool, path: String,
         let roots = GetNamedGlobal(module.GetLLVMModule().getOrThrow(), ".cj.wasm.static_roots")
         if (!roots.isNull()) { SetWasmMetadataSection(roots, "gcroots") }
     }
-    let saved = if (streamed) { StreamFinalizedModule(module, path, cfg) } else { true }
+    let saved = if (streamed) {
+        StreamFinalizedModule(module, path, cfg, cguCache, pkgName, cguIdx, splitNum)
+    } else {
+        true
+    }
     return (names, saved)
 }
 
-private func StreamFinalizedModule(module: CGModule, path: String, cfg: Option<InProcessBackendConfig>): Bool {
+private func StreamFinalizedModule(module: CGModule, path: String, cfg: Option<InProcessBackendConfig>,
+    cguCache: Option<CGUObjectCacheSession>, pkgName: String, cguIdx: Int64, splitNum: Int64): Bool {
     let handle = module.ReleaseLLVMModule() ?? return false
     try {
+        let options = module.GetCGContext().GetCompileOptions()
         module.GetCGContext().Clear()
         if (let Some(config) <- cfg) {
+            if (let Some(cache) <- cguCache) {
+                let hash = ComputeCGUContentHash(handle, options, Some(config), pkgName, cguIdx, splitNum)
+                if (let Some(h) <- hash && cache.TryReuseCachedObject(cguIdx, h, path)) {
+                    return true
+                }
+                let (ok, message) = CompileModuleToObjectInProcess(handle, config, path)
+                if (!ok) {
+                    eprintln("error: LLVM object emission failed for " + path + ": " + message)
+                } else if (let Some(h) <- hash) {
+                    cache.StoreCompiledObject(cguIdx, h, path)
+                }
+                return ok
+            }
             let (ok, message) = CompileModuleToObjectInProcess(handle, config, path)
             if (!ok) { eprintln("error: LLVM object emission failed for " + path + ": " + message) }
             return ok
@@ -439,9 +448,6 @@ public func GenPackageModules(options: GlobalOptions, enableIncrement: Bool,
             }
         }
         if (let Some(e) <- firstFailure) { throw e }
-    }
-    if (!InitIncrementalGen(cgPkgContext)) {
-        return cgPkgContext.ReleaseLLVMModules()
     }
     let checkers = ArrayList<(() -> Unit, () -> Unit)>([
         (arenaNoHeapAllocChecker.BeginDeferredReports, arenaNoHeapAllocChecker.FlushDeferredReports),

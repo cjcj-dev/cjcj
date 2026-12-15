@@ -1,6 +1,8 @@
 package cjcj::driver
 
 import std.collection.*
+import std.fs.removeIfExists
+import cjcj::incremental_compilation.{AtomicCopyFileToCache, CGUContentHash, CGUObjectManifest, CGUPendingBatch}
 import std.sort.*
 import cjcj::utils.{ConcurrencyBudget, ConcurrencyLease, Semaphore}
 
@@ -574,6 +576,62 @@ public class Tool {
                 return false
             }
             return CopyFile(full[1], full[2])
+        }
+        if (toolType == ToolType.INTERNAL_IMPLEMENTED && name == "CGUCacheStore") {
+            let full = GetFullArgs()
+            if (full.size < 3) {
+                return false
+            }
+            return AtomicCopyFileToCache(full[1], full[2])
+        }
+        if (toolType == ToolType.INTERNAL_IMPLEMENTED && name == "CommitCGUCache") {
+            let full = GetFullArgs()
+            if (full.size < 2) { return false }
+            let pendingPath = full[1]
+            let pending = CGUPendingBatch.Read(pendingPath) ?? return true
+            let manifestPaths = HashMap<String, String>()
+            let staleFiles = ArrayList<String>()
+            var idx: Int64 = 2
+            while (idx + 1 < full.size) {
+                if (full[idx] == "--remove-old") {
+                    staleFiles.add(full[idx + 1])
+                } else {
+                    manifestPaths[full[idx]] = full[idx + 1]
+                }
+                idx += 2
+            }
+            let byPkg = HashMap<String, ArrayList<(Int64, Int64, CGUContentHash)>>()
+            for (entry in pending.entries) {
+                if (!byPkg.contains(entry.pkgName)) {
+                    byPkg[entry.pkgName] = ArrayList<(Int64, Int64, CGUContentHash)>()
+                }
+                byPkg[entry.pkgName].add((entry.cguIdx, entry.splitNum, entry.hash))
+            }
+            var allOk = true
+            for ((pkgName, items) in byPkg) {
+                if (items.isEmpty()) { continue }
+                let manifestPath = manifestPaths.get(pkgName) ?? continue
+                let splitNum = items[0][1]
+                let merged = HashMap<Int64, CGUContentHash>()
+                if (FileUtil.FileExist(manifestPath)) {
+                    if (let Some(existing) <- CGUObjectManifest.Read(manifestPath) && existing.splitNum == splitNum) {
+                        for ((k, v) in existing.entries) { merged[k] = v }
+                    }
+                }
+                for ((cguIdx, _, hash) in items) {
+                    merged[cguIdx] = hash
+                }
+                if (!CGUObjectManifest(splitNum, entries: merged).WriteAtomic(manifestPath)) {
+                    allOk = false
+                }
+            }
+            if (allOk) {
+                for (oldPath in staleFiles) {
+                    try { let _ = removeIfExists(oldPath) } catch (_: Exception) {}
+                }
+                try { let _ = removeIfExists(pendingPath) } catch (_: Exception) {}
+            }
+            return allOk
         }
         return false
     }

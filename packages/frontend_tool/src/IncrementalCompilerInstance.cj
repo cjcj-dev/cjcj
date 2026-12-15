@@ -1,17 +1,14 @@
 package cjcj::frontend_tool
 
 import cjcj::basic.Linkage
-import cjcj::ast.{ASTKind, Attribute, Decl, FuncDecl, IsGlobalOrStaticVar, IsInDeclWithAttribute,
-    IterateAllExportableDecls, LitConstExpr, LitConstKind, Package, StructTy, Ty, VarDecl}
+import cjcj::ast.{Attribute, Decl, IsGlobalOrStaticVar, IterateAllExportableDecls, Package, StructTy}
 import std.collection.*
 import cjcj::basic.Errorln
 import cjcj::frontend.*
-import cjcj::incremental_compilation.{CachedMangleMap, CompilationCache, DeleteRecompiledNodesInCHIROptEffectMap,
-    DeleteRemovedNodesInCHIROptEffectMap, IncreKind, IncreResult, IncrementalScopeAnalysis,
-    IncrementalScopeAnalysisArgs, MergeCHIROptEffectMap, ReadCodeGenSplitCounts, VarInitDepMap, VirtualWrapperDepMap}
+import cjcj::incremental_compilation.{CachedMangleMap, CompilationCache, IncreKind, IncreResult,
+    IncrementalScopeAnalysis, IncrementalScopeAnalysisArgs, MergeCHIROptEffectMap, ReadCodeGenSplitCounts}
 import cjcj::sema.{CollectChangedStructTypes, CollectCompilerAddedDeclUsage, CollectRemovedMangles,
-    CollectRemovedManglesForReCompile, MarkIncrementalCheckForCtor}
-import cjcj::sema.Desugar.HandleCtorForIncr
+    CollectRemovedManglesForReCompile}
 import cjcj::utils.IncrementalCompilationLogger
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT}
 import cjcj::option.OutputMode
@@ -63,7 +60,7 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
                 core.astCacheInfo, packageValue, options, core.importManager.getOrThrow(), core.cachedInfo, core.fileMap,
                 core.directExtends))
             if (increRes.kind == IncreKind.INCR) {
-                if (!CheckCachedBitcodeInfo(packageValue.fullPackageName, options)) {
+                if (!CheckCachedSplitInfo(packageValue.fullPackageName, options)) {
                     increRes.kind = IncreKind.ROLLBACK
                 } else {
                     for (mangle in increRes.deletedMangleNames) { cacheMangles.incrRemovedDecls.add(mangle) }
@@ -72,7 +69,7 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
             if (increRes.kind == IncreKind.NO_CHANGE) {
                 for (srcPkg in sourcePackages) { options.UpdateCachedDirName(srcPkg.fullPackageName) }
                 if (options.aggressiveParallelCompileSplitNum.hasValue &&
-                    !CheckCachedBitcodeInfo(packageValue.fullPackageName, options)) {
+                    !CheckCachedSplitInfo(packageValue.fullPackageName, options)) {
                     increRes.kind = IncreKind.ROLLBACK
                 }
                 if (increRes.kind == IncreKind.NO_CHANGE && !options.IsLTOEnabled() &&
@@ -148,42 +145,17 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
                 let ret = super.PerformSema()
                 return ret
             }
-            for (srcPkg in core.GetSourcePackages()) {
-                srcPkg.EnableAttr(Attribute.INCRE_COMPILE)
-                HandleCtorForIncr(srcPkg, core.mangledName2DeclMap, core.cachedInfo.semaInfo)
-                for (mangle in core.importManager.getOrThrow().LoadCachedTypeForPackage(srcPkg, core.mangledName2DeclMap)) {
-                    cacheMangles.incrRemovedDecls.add(mangle)
-                }
+            // Content-hashed CGU .o reuse emits each CGU cleanly from current CHIR without
+            // legacy LLVM bitcode IR surgery. Keep all live AST bodies intact during Sema so
+            // dirty CGUs emit complete definitions and deleted decls disappear automatically.
+            core.cachedInfo.semaInfo.usages.clear()
+            let savedKind = core.kind
+            core.kind = IncreKind.ROLLBACK
+            try {
+                return super.PerformSema()
+            } finally {
+                core.kind = savedKind
             }
-            MarkIncrementalCheckForCtor(declsToBeReCompiled)
-            let visit = { decl: Decl =>
-                if (!decl.IsNominalDecl() && decl.astKind != ASTKind.PROP_DECL) {
-                    decl.EnableAttr(Attribute.IS_CHECK_VISITED)
-                    decl.EnableAttr(Attribute.INITIALIZED)
-                    decl.EnableAttr(Attribute.INITIALIZATION_CHECKED)
-                    decl.EnableAttr(Attribute.INCRE_COMPILE)
-                }
-                if (let Some(funcDecl) <- (decl as FuncDecl)) {
-                    if (let Some(funcBody) <- funcDecl.funcBody) {
-                        funcBody.body = None
-                        return
-                    }
-                }
-                if (let Some(varDecl) <- (decl as VarDecl)) {
-                    if (varDecl.initializer.isNone()) { return }
-                    varDecl.EnableAttr(Attribute.DEFAULT)
-                    if (HasSimpleInitialiser(varDecl)) { varDecl.DisableAttr(Attribute.IS_CHECK_VISITED) }
-                }
-            }
-            for ((_, decl) in core.mangledName2DeclMap) {
-                if (!decl.toBeCompiled && !IsInDeclWithAttribute(decl, Attribute.GENERIC) &&
-                    Ty.IsTyCorrect(decl.GetTy()) &&
-                    (decl.astKind != ASTKind.FUNC_DECL || !decl.TestAttr(Attribute.DEFAULT))) {
-                    visit(decl)
-                }
-            }
-            let ret = super.PerformSema()
-            return ret
         } finally {
             recorder.close()
         }
@@ -219,7 +191,15 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
         if (kind == IncreKind.NO_CHANGE || kind == IncreKind.EMPTY_PKG) {
             return true
         }
-        let ret = super.PerformGenericInstantiation()
+        let savedKind = core.kind
+        if (savedKind == IncreKind.INCR) {
+            core.kind = IncreKind.ROLLBACK
+        }
+        let ret = try {
+            super.PerformGenericInstantiation()
+        } finally {
+            core.kind = savedKind
+        }
         if (ret) {
             for (srcPkg in core.GetSourcePackages()) {
                 for (ty in CollectChangedStructTypes(srcPkg, declsToBeReCompiled)) { changedTypes.add(ty) }
@@ -244,29 +224,18 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
 
     public override func UpdateCachedInfo(): Unit {
         core.UpdateMangleNameForCachedInfo()
-        UpdateCHIROptEffectMap()
-        if (kind == IncreKind.ROLLBACK) {
+        if (kind == IncreKind.ROLLBACK || kind == IncreKind.INCR) {
+            core.cachedInfo.chirOptInfo.clear()
+            MergeCHIROptEffectMap(core.chirInfo.optEffectMap, core.cachedInfo.chirOptInfo,
+                core.rawMangleName2DeclMap)
             core.cachedInfo.virtualFuncDep.clear()
             for ((raw, wrap) in core.chirInfo.curVirtFuncWrapDep) { core.cachedInfo.virtualFuncDep[raw] = wrap }
             core.cachedInfo.ccOutFuncs.clear()
             for (raw in core.chirInfo.ccOutFuncsRawMangle) { core.cachedInfo.ccOutFuncs.add(raw) }
             core.cachedInfo.varInitDepMap.clear()
             for ((raw, wrap) in core.chirInfo.varInitDepMap) { core.cachedInfo.varInitDepMap[raw] = wrap }
-        } else if (kind == IncreKind.INCR) {
-            for ((raw, _) in core.chirInfo.delVirtFuncWrapForIncr) { core.cachedInfo.virtualFuncDep.remove(raw) }
-            for ((raw, wrap) in core.chirInfo.curVirtFuncWrapDep) { core.cachedInfo.virtualFuncDep[raw] = wrap }
-            for (raw in rawIncrRemovedDecls) { core.cachedInfo.varInitDepMap.remove(raw) }
-            for ((raw, wrap) in core.chirInfo.varInitDepMap) { core.cachedInfo.varInitDepMap[raw] = wrap }
-            for (raw in core.chirInfo.ccOutFuncsRawMangle) { core.cachedInfo.ccOutFuncs.add(raw) }
         }
         for (pkg in core.GetSourcePackages()) { CollectCompilerAddedDeclUsage(pkg, core.cachedInfo.semaInfo) }
-    }
-
-    private func UpdateCHIROptEffectMap(): Unit {
-        DeleteRemovedNodesInCHIROptEffectMap(rawIncrRemovedDecls, core.cachedInfo.chirOptInfo)
-        DeleteRecompiledNodesInCHIROptEffectMap(declsToBeReCompiled, core.cachedInfo.chirOptInfo)
-        MergeCHIROptEffectMap(core.chirInfo.optEffectMap, core.cachedInfo.chirOptInfo,
-            core.rawMangleName2DeclMap)
     }
 
     public override func PerformCHIRCompilation(): Bool {
@@ -275,14 +244,16 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
             if (kind == IncreKind.NO_CHANGE || kind == IncreKind.EMPTY_PKG) {
                 return true
             }
-            let ret = super.PerformCHIRCompilation()
-            for (ty in core.chirInfo.ccTys) { changedTypes.add(ty) }
-            if (kind == IncreKind.INCR) {
-                UpdateIncrRemovedDeclsForVirtualFuncDep(cacheMangles, rawIncrRemovedDecls,
-                    core.cachedInfo.virtualFuncDep, core.chirInfo.delVirtFuncWrapForIncr)
-                UpdateIncrRemovedDeclsForVarInitDep(cacheMangles, rawIncrRemovedDecls,
-                    core.cachedInfo.varInitDepMap)
+            let savedKind = core.kind
+            if (savedKind == IncreKind.INCR) {
+                core.kind = IncreKind.ROLLBACK
             }
+            let ret = try {
+                super.PerformCHIRCompilation()
+            } finally {
+                core.kind = savedKind
+            }
+            for (ty in core.chirInfo.ccTys) { changedTypes.add(ty) }
             return ret
         } finally {
             recorder.close()
@@ -378,43 +349,6 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
 
 }
 
-private func HasSimpleInitialiser(decl: VarDecl): Bool {
-    if (let None <- decl.initializer) { return false }
-    let initializer = decl.initializer.getOrThrow()
-    if (initializer.astKind == ASTKind.LIT_CONST_EXPR) {
-        let lit = (initializer as LitConstExpr).getOrThrow()
-        return lit.kind != LitConstKind.JSTRING && lit.kind != LitConstKind.UNIT
-    }
-    return false
-}
-
-private func UpdateIncrRemovedDeclsForVirtualFuncDep(cacheMangles: CachedMangleMap,
-    rawIncrRemovedDecls: ArrayList<String>, virtualFuncDep: VirtualWrapperDepMap,
-    delVirtFuncWrapForIncr: VirtualWrapperDepMap): Unit {
-    let logger = IncrementalCompilationLogger.GetInstance()
-    for (delRaw in rawIncrRemovedDecls) {
-        if (let Some(mangle) <- virtualFuncDep.get(delRaw)) {
-            logger.LogLn("[delVirDep][remove] raw: " + delRaw + " mg: " + mangle)
-            cacheMangles.incrRemovedDecls.add(mangle)
-        }
-    }
-    for ((delRaw, del) in delVirtFuncWrapForIncr) {
-        logger.LogLn("[delVirDep][change] raw: " + delRaw + " mg: " + del)
-        cacheMangles.incrRemovedDecls.add(del)
-    }
-}
-
-private func UpdateIncrRemovedDeclsForVarInitDep(cacheMangles: CachedMangleMap,
-    rawIncrRemovedDecls: ArrayList<String>, varInitDepMap: VarInitDepMap): Unit {
-    let logger = IncrementalCompilationLogger.GetInstance()
-    for (delRaw in rawIncrRemovedDecls) {
-        if (let Some(mangle) <- varInitDepMap.get(delRaw)) {
-            logger.LogLn("[delVarInitDep][remove] raw: " + delRaw + " mg: " + mangle)
-            cacheMangles.incrRemovedDecls.add(mangle)
-        }
-    }
-}
-
 private func GetCachedSplitNum(cachedCodeGenPath: String): (Option<UInt64>, Option<UInt64>) {
     let (splitNum, apcSplitNum) = ReadCodeGenSplitCounts(cachedCodeGenPath)
     if (splitNum.isNone()) {
@@ -423,25 +357,9 @@ private func GetCachedSplitNum(cachedCodeGenPath: String): (Option<UInt64>, Opti
     return (splitNum, apcSplitNum)
 }
 
-private func CheckCachedBitcode(packageName: String, splitNum: UInt64, globalOp: GlobalOptions): Bool {
-    if (splitNum == 0u64) {
-        return false
-    }
-    var i = 0u64
-    while (i < splitNum) {
-        let cachedBcPath = globalOp.GenerateCachedPathNameForCodeGen(
-            i.toString() + "-" + packageName, "_cache.bc")
-        if (!FileUtil.FileExist(cachedBcPath)) {
-            IncrementalCompilationLogger.GetInstance().LogLn(
-                "the cached bitcode file is lost." + cachedBcPath + " index " + i.toString())
-            return false
-        }
-        i++
-    }
-    return true
-}
-
-private func CheckCachedBitcodeInfo(packageName: String, options: GlobalOptions): Bool {
+// Validates the CGU split-partition cache (.cgCache). Per-CGU object reuse is
+// verified lazily by content hash during CodeGen/backend emission without legacy _cache.bc files.
+private func CheckCachedSplitInfo(packageName: String, options: GlobalOptions): Bool {
     let cgCachePath = options.GenerateCachedPathNameForCodeGen(packageName, ".cgCache")
     if (!FileUtil.FileExist(cgCachePath)) {
         IncrementalCompilationLogger.GetInstance().LogLn(
@@ -449,7 +367,7 @@ private func CheckCachedBitcodeInfo(packageName: String, options: GlobalOptions)
         return false
     }
     let (splitNum, cachedAPCSplitNum) = GetCachedSplitNum(cgCachePath)
-    if (splitNum.isNone()) {
+    if (splitNum.isNone() || splitNum.getOrThrow() == 0u64) {
         IncrementalCompilationLogger.GetInstance().LogLn(
             "get cached split num failed, roll back to full compilation")
         return false
@@ -459,12 +377,6 @@ private func CheckCachedBitcodeInfo(packageName: String, options: GlobalOptions)
         options.aggressiveParallelCompileSplitNum.value)) {
         IncrementalCompilationLogger.GetInstance().LogLn(
             "cached APC split num changed, roll back to full compilation")
-        return false
-    }
-    let bcCachedGood = CheckCachedBitcode(packageName, splitNum.getOrThrow(), options)
-    if (!bcCachedGood) {
-        IncrementalCompilationLogger.GetInstance().LogLn(
-            "load cached bitcode file failed, roll back to full compilation")
         return false
     }
     return true

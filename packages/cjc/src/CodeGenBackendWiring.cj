@@ -1,15 +1,17 @@
 package cjc
 
 import std.collection.ArrayList
+import std.fs.removeIfExists
 import std.sync.Mutex
 import cjcj::basic.DiagCategory
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, LocalLoweringTargetChecker}
-import cjcj::codegen.{ClearPackageModules, GenPackageModules as CodegenGenPackageModules,
-    InitInProcessLLVMBackend as InitLLVM, LLVMModuleHandle, ReadBitcodeSourceFileName, SavePackageModule}
+import cjcj::codegen.{CGUObjectCacheSession, ClearPackageModules, ComputeCGUContentHash,
+    GenPackageModules as CodegenGenPackageModules, InitInProcessLLVMBackend as InitLLVM, LLVMModuleHandle,
+    ReadBitcodeSourceFileName, SavePackageModule, ShouldUseCGUObjectCache}
 import cjcj::frontend.{CodeGenBackend, CompilerInstance, GenWithLocalLoweringDiagnostics}
-import cjcj::incremental_compilation.CachedMangleMap
+import cjcj::incremental_compilation.{CGUPendingBatch, CGUPendingBatchPath, CGUPendingEntry, CachedMangleMap}
 import cjcj::option.{TempFileInfo, TempFileKind}
-import cjcj::utils.{CJC_ASSERT, ProfileRecorder, ReleasePhaseFreeHeap, TaskQueue, TaskResult}
+import cjcj::utils.{CJC_ASSERT, FileUtil, ProfileRecorder, ReleasePhaseFreeHeap, TaskQueue, TaskResult}
 
 class LLVMCodeGenBackend <: CodeGenBackend {
     public func EmitPackageBitcode(instance: CompilerInstance, enableIncrement: Bool,
@@ -110,19 +112,72 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
                     maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
             }
             options.UpdateCachedDirName(fullPackageName)
-            let allBCFilePath = ArrayList<String>()
-            for (index in 0..llvmModules.size) {
-                let suffix = if (llvmModules.size == 1) { "" } else { index.toString() }
-                let filePath = options.CreateFrontendOutput(fullPackageName, suffix, TempFileKind.T_BC)
-                if (filePath.isEmpty()) {
+            if (ShouldUseCGUObjectCache(options) && !llvmModules.isEmpty()) {
+                let pendingPath = CGUPendingBatchPath(options)
+                let mergedPending = ArrayList<CGUPendingEntry>()
+                if (compilingMultiplePackages && FileUtil.FileExist(pendingPath)) {
+                    if (let Some(existing) <- CGUPendingBatch.Read(pendingPath)) {
+                        mergedPending.add(all: existing.entries)
+                    }
+                }
+                let session = CGUObjectCacheSession(options, fullPackageName, llvmModules.size)
+                let dirtyModules = ArrayList<LLVMModuleHandle>()
+                let dirtyPaths = ArrayList<String>()
+                var reusedCount: Int64 = 0
+                for (index in 0..llvmModules.size) {
+                    let suffix = if (llvmModules.size == 1) { "" } else { index.toString() }
+                    let hash = ComputeCGUContentHash(llvmModules[index], options, None,
+                        fullPackageName, index, llvmModules.size)
+                    if (let Some(h) <- hash && let Some(ready) <- options.objectReady &&
+                        session.LookupCachedObject(index, h).isSome()) {
+                        let objPath = options.CreateFrontendOutput(fullPackageName, suffix, TempFileKind.T_OBJ)
+                        if (objPath.isEmpty()) { return false }
+                        let objInfo = options.frontendOutputFiles[options.frontendOutputFiles.size - 1]
+                        if (session.TryReuseCachedObject(index, h, objPath)) {
+                            if (!ready(objInfo)) { return false }
+                            llvmModules[index].close()
+                            reusedCount++
+                            continue
+                        }
+                        // Reuse copy failed: remove the T_OBJ entry and fall back to normal bitcode emit.
+                        let _ = options.frontendOutputFiles.remove(at: options.frontendOutputFiles.size - 1)
+                    }
+                    let filePath = options.CreateFrontendOutput(fullPackageName, suffix, TempFileKind.T_BC)
+                    if (filePath.isEmpty()) { return false }
+                    dirtyModules.add(llvmModules[index])
+                    dirtyPaths.add(filePath)
+                    if (let Some(h) <- hash) {
+                        let stem = FileUtil.GetFileNameWithoutExtension(filePath)
+                        mergedPending.add(CGUPendingEntry(stem, fullPackageName, index, llvmModules.size, h,
+                            oldHash: session.PreviousHash(index)))
+                    }
+                }
+                let saved = SaveGeneratedBitcode(dirtyModules, dirtyPaths,
+                    maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
+                if (!saved) { return false }
+                if (mergedPending.isEmpty()) {
+                    try { let _ = removeIfExists(pendingPath) } catch (_: Exception) {}
+                    if (reusedCount == llvmModules.size) {
+                        let _ = session.Commit(true)
+                    }
+                } else {
+                    let _ = CGUPendingBatch(entries: mergedPending).WriteAtomic(pendingPath)
+                }
+            } else {
+                let allBCFilePath = ArrayList<String>()
+                for (index in 0..llvmModules.size) {
+                    let suffix = if (llvmModules.size == 1) { "" } else { index.toString() }
+                    let filePath = options.CreateFrontendOutput(fullPackageName, suffix, TempFileKind.T_BC)
+                    if (filePath.isEmpty()) {
+                        return false
+                    }
+                    allBCFilePath.add(filePath)
+                }
+                let saved = SaveGeneratedBitcode(llvmModules, allBCFilePath,
+                    maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
+                if (!saved) {
                     return false
                 }
-                allBCFilePath.add(filePath)
-            }
-            let saved = SaveGeneratedBitcode(llvmModules, allBCFilePath,
-                maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
-            if (!saved) {
-                return false
             }
 
             if (options.enIncrementalCompilation) {

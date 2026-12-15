@@ -1,720 +1,248 @@
 package cjcj::codegen
 
 import std.collection.*
-import cjcj::basic.Errorln
-@When[os == "Windows"]
-import cjcj::basic.StringConvertor
-import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::utils.{CJC_ASSERT, FileUtil}
+import std.fs.FileInfo
+import std.sync.Mutex
+import cjcj::basic.CANGJIE_VERSION
+import cjcj::incremental_compilation.{AtomicCopyFileToCache, CGUContentHash, CGUHasher, CGUObjectCachePath,
+    CGUObjectManifest, CGUObjectManifestPath, CopyCachedObjectToOutput, RemoveSupersededCachedObject}
+import cjcj::option.{GlobalOptions, InProcessBackendConfig}
+import cjcj::utils.{FileUtil, IncrementalCompilationLogger}
 
-// Mirrors IncrementalGen.cpp:35-42.
-private func AllowFunctionBodyBeReplaced(`func`: LLVMValueRef): Bool {
-    return getName(`func`) != FOR_KEEPING_SOME_TYPES_FUNC_NAME
+private let CGU_CACHE_FORMAT_TAG: String = "cjcj-cgu-obj-v1"
+
+public struct CGUObjectCacheStats {
+    public let pkgName: String
+    public let total: Int64
+    public let hits: Int64
+    public let misses: Int64
+    public let reusedIndices: Array<Int64>
+    public let compiledIndices: Array<Int64>
+
+    public init(pkgName: String, total: Int64, hits: Int64, misses: Int64,
+        reusedIndices: Array<Int64>, compiledIndices: Array<Int64>) {
+        this.pkgName = pkgName
+        this.total = total
+        this.hits = hits
+        this.misses = misses
+        this.reusedIndices = reusedIndices
+        this.compiledIndices = compiledIndices
+    }
 }
 
-// Mirrors IncrementalGen.cpp:44-48.
-private func IsFileInitFuncName(funcName: String): Bool {
-    return funcName.startsWith(FILE_GV_INIT_PREFIX)
+private let cguStatsLock = Mutex()
+private var lastCGUObjectCacheStats: Option<CGUObjectCacheStats> = None
+
+public func ResetLastCGUObjectCacheStats(): Unit {
+    synchronized(cguStatsLock) {
+        lastCGUObjectCacheStats = None
+    }
 }
 
-// Mirrors IncrementalGen.cpp:88-91.
-private func IsGVForExtensionDefs(gv: LLVMValueRef): Bool {
-    return hasAttribute(gv, "InnerTypeExtensions") ||
-        hasAttribute(gv, "OuterTypeExtensions")
+public func GetLastCGUObjectCacheStats(): Option<CGUObjectCacheStats> {
+    return synchronized(cguStatsLock) {
+        lastCGUObjectCacheStats
+    }
 }
 
-// Mirrors IncrementalGen.cpp:50-66.
-private func CopyGlobalVariableTo(destModule: LLVMModuleHandle, name: String, gv: LLVMValueRef): LLVMValueRef {
-    var newGV = getNamedGlobal(destModule, name)
-    if (newGV.isNull()) {
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            newGV = unsafe { LLVMAddGlobal(destModule.raw, LLVMGlobalGetValueType(gv), nameCString.value) }
+internal func RecordCGUObjectCacheStats(stats: CGUObjectCacheStats): Unit {
+    synchronized(cguStatsLock) {
+        lastCGUObjectCacheStats = Some(stats)
+    }
+}
+
+// Computes a deterministic 128-bit content hash over a finalized CGU LLVM module
+// plus all target/backend/optimization options that influence opt + llc output.
+// Because the finalized LLVM bitcode already encodes every function body, global,
+// TypeInfo/TypeTemplate, reflection metadata, cross-CGU linkage decision, external
+// callee declaration signature, and imported available_externally inline body,
+// any semantic or ABI change affecting this CGU invalidates its digest fail-closed.
+public func ComputeCGUContentHash(module: LLVMModuleHandle, options: GlobalOptions,
+    cfg: Option<InProcessBackendConfig>, pkgName: String, cguIdx: Int64,
+    splitNum: Int64): Option<CGUContentHash> {
+    if (module.isClosed() || module.raw.isNull()) {
+        return None
+    }
+    let bitcode = LLVMWriteBitcodeToMemoryBufferChecked(module)
+    if (!bitcode.ok) {
+        return None
+    }
+    let buffer = bitcode.buffer ?? return None
+    var digest: Option<CGUContentHash> = None
+    try (buf = buffer) {
+        let hasher = CGUHasher()
+        hasher.UpdateString(CGU_CACHE_FORMAT_TAG)
+        hasher.UpdateString(CANGJIE_VERSION)
+        hasher.UpdateString(pkgName)
+        hasher.UpdateInt64(cguIdx)
+        hasher.UpdateInt64(splitNum)
+
+        let serialized = options.ToSerialized()
+        hasher.UpdateInt64(serialized.size)
+        for (arg in serialized) {
+            hasher.UpdateString(arg)
         }
-    }
-    unsafe {
-        LLVMSetLinkage(newGV, LLVMGetLinkage(gv))
-        LLVMSetAlignment(newGV, LLVMGetAlignment(gv))
-        LLVMSetUnnamedAddress(newGV, LLVMGetUnnamedAddress(gv))
-        LLVMSetGlobalConstant(newGV, LLVMIsGlobalConstant(gv))
-        LLVMSetVisibility(newGV, LLVMGetVisibility(gv))
-        LLVMSelfhostGlobalVariableCopyAttributes(newGV, gv)
-        LLVMSetThreadLocalMode(newGV, LLVMGetThreadLocalMode(gv))
-        LLVMSelfhostGlobalVariableCopyAttributesFrom(newGV, gv)
-    }
-    return newGV
-}
+        hasher.UpdateBool(options.disableBackendOpt)
+        hasher.UpdateBool(options.enableFuncSections)
+        hasher.UpdateBool(options.enableDataSections)
+        hasher.UpdateString(options.target.GetEffectiveTripleString())
+        hasher.UpdateString(options.optPassOptions)
+        hasher.UpdateBool(options.enablePgoInstrGen)
+        hasher.UpdateBool(options.enablePgoInstrUse)
+        hasher.UpdateString(options.pgoProfileFile)
+        hasher.UpdateBool(options.IsObfuscationEnabled())
+        hasher.UpdateBool(options.compileMacroPackage)
+        hasher.UpdateString(options.GetStackTraceFormat())
 
-// Mirrors IncrementalGen.cpp:68-74.
-private func UpdateCompileUnitWith(function: LLVMValueRef, newCU: LLVMMetadataRef): Unit {
-    let subprogram = unsafe { LLVMGetSubprogram(function) }
-    if (!subprogram.isNull()) {
-        unsafe { LLVMSelfhostDISubprogramReplaceUnit(subprogram, newCU) }
-    }
-}
-
-// Mirrors IncrementalGen.cpp:76-86.
-private func DeleteFuncBody(function: LLVMValueRef): Unit {
-    CJC_ASSERT(!function.isNull())
-    var block = unsafe { LLVMGetFirstBasicBlock(function) }
-    while (!block.isNull()) {
-        unsafe { LLVMSelfhostBasicBlockDropAllReferences(block) }
-        block = unsafe { LLVMGetNextBasicBlock(block) }
-    }
-    block = unsafe { LLVMGetFirstBasicBlock(function) }
-    while (!block.isNull()) {
-        let next = unsafe { LLVMGetNextBasicBlock(block) }
-        unsafe { LLVMDeleteBasicBlock(block) }
-        block = next
-    }
-    unsafe { LLVMSelfhostGlobalObjectClearMetadata(function) }
-}
-
-// Adapts llvm::GlobalVariable::hasAttribute (IncrementalGen.cpp:90) to the shim ABI.
-private func hasAttribute(gv: LLVMValueRef, name: String): Bool {
-    var result = false
-    try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-        result = unsafe {
-            LLVMSelfhostGlobalVariableHasAttribute(gv, nameCString.value, UInt32(name.size)) != 0
-        }
-    }
-    return result
-}
-
-// Adapts llvm::Value::getName to LLVM-C.
-private func getName(value: LLVMValueRef): String {
-    return LLVMCStringToString(unsafe { LLVMGetValueName(value) }) ?? ""
-}
-
-// Adapts llvm::Value::setName to LLVM-C.
-private func setName(value: LLVMValueRef, name: String): Unit {
-    try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-        unsafe { LLVMSetValueName2(value, nameCString.value, UIntNative(name.size)) }
-    }
-}
-
-// Adapts llvm::Module::getFunction to LLVM-C.
-private func getFunction(module: LLVMModuleHandle, name: String): LLVMValueRef {
-    var result = LLVMNullValue()
-    try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-        result = unsafe { LLVMGetNamedFunction(module.raw, nameCString.value) }
-    }
-    return result
-}
-
-// Adapts llvm::Module::getNamedGlobal to LLVM-C.
-private func getNamedGlobal(module: LLVMModuleHandle, name: String): LLVMValueRef {
-    var result = LLVMNullValue()
-    try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-        result = unsafe { LLVMGetNamedGlobal(module.raw, nameCString.value) }
-    }
-    return result
-}
-
-// Adapts llvm::GlobalObject::getMetadata to LLVM-C's metadata-entry API.
-private func getMetadata(context: LLVMContextHandle, value: LLVMValueRef,
-    name: String): LLVMMetadataRef {
-    let kind = LLVMGetMDKindID(context, name)
-    if (kind == 0u32) {
-        return LLVMNullMetadata()
-    }
-    var result = LLVMNullMetadata()
-    try (countPtr = LibC.malloc<UIntNative>().asResource()) {
-        unsafe { countPtr.value.write(UIntNative(0)) }
-        let entries = unsafe { LLVMGlobalCopyAllMetadata(value, countPtr.value) }
-        let count = unsafe { countPtr.value.read() }
-        if (!entries.isNull()) {
-            var idx: UInt32 = 0u32
-            while (idx < UInt32(count)) {
-                if (unsafe { LLVMValueMetadataEntriesGetKind(entries, idx) } == kind) {
-                    result = unsafe { LLVMValueMetadataEntriesGetMetadata(entries, idx) }
-                    break
-                }
-                idx++
+        if (let Some(config) <- cfg) {
+            hasher.UpdateString("inproc")
+            hasher.UpdateString(config.passes)
+            hasher.UpdateString(config.triple)
+            hasher.UpdateString(config.cpu)
+            hasher.UpdateString(config.features)
+            hasher.UpdateString(config.framePointer)
+            hasher.UpdateInt32(config.cgOptLevel)
+            hasher.UpdateInt32(config.relocMode)
+            hasher.UpdateInt32(config.codeModel)
+            hasher.UpdateBool(config.functionSections)
+            hasher.UpdateBool(config.dataSections)
+            hasher.UpdateBool(config.useDefaultDataSections)
+            hasher.UpdateBool(config.fastMathContract)
+            hasher.UpdateBool(config.verifyOut)
+            hasher.UpdateInt64(config.clArgs.size)
+            for (arg in config.clArgs) {
+                hasher.UpdateString(arg)
             }
-            unsafe { LLVMDisposeValueMetadataEntries(entries) }
+        } else {
+            hasher.UpdateString("external-opt-llc")
+        }
+
+        let start = unsafe { LLVMGetBufferStart(buf.raw) }
+        let size = Int64(unsafe { LLVMGetBufferSize(buf.raw) })
+        if (!start.isNull() && size > 0) {
+            unsafe { hasher.UpdateLengthPrefixedPointer(start.getChars(), size) }
+            digest = Some(hasher.Finish())
         }
     }
-    return result
+    return digest
 }
 
-public class IncrementalGen {
-    private let cgParallelEnabled: Bool
-    private var incrementalModule: Option<LLVMModuleHandle> = None
-    private var injectedModule: Option<LLVMModuleHandle> = None
-    private let codegenAddedCachedMap: HashMap<String, HashSet<String>> = HashMap<String, HashSet<String>>()
-    private let uselessDefinitions: ArrayList<LLVMValueRef> = ArrayList<LLVMValueRef>()
-    private let deferErase: ArrayList<LLVMValueRef> = ArrayList<LLVMValueRef>()
-    private let llvmUsedGVNames: ArrayList<String> = ArrayList<String>()
-    private let staticGINames: ArrayList<String> = ArrayList<String>()
+public func ShouldUseCGUObjectCache(options: GlobalOptions): Bool {
+    return options.enIncrementalCompilation && !options.IsLTOEnabled() &&
+        !options.target.IsWasm() && !options.saveTemps && !options.NeedDumpIRToScreen()
+}
 
-    public init(cgParallelEnabled: Bool) {
-        this.cgParallelEnabled = cgParallelEnabled
+// Per-package session coordinating content-hashed CGU .o lookup and storage across
+// parallel finalizer workers. Each worker exclusively accesses its own cguIdx slot.
+public class CGUObjectCacheSession {
+    public let options: GlobalOptions
+    public let pkgName: String
+    public let splitNum: Int64
+    private let previousManifest: Option<CGUObjectManifest>
+    private let newHashes: Array<Option<CGUContentHash>>
+    private let reusedFlags: Array<Bool>
+    private let compiledFlags: Array<Bool>
+    private let supersededOldHashes: Array<Option<CGUContentHash>>
+
+    public init(options: GlobalOptions, pkgName: String, splitNum: Int64) {
+        this.options = options
+        this.pkgName = pkgName
+        this.splitNum = splitNum
+        let manifestPath = CGUObjectManifestPath(options, pkgName)
+        let loaded: Option<CGUObjectManifest> = if (FileUtil.FileExist(manifestPath)) {
+            CGUObjectManifest.Read(manifestPath)
+        } else {
+            None
+        }
+        previousManifest = if (let Some(m) <- loaded && m.splitNum == splitNum) {
+            Some(m)
+        } else {
+            None
+        }
+        newHashes = Array<Option<CGUContentHash>>(splitNum, repeat: None)
+        reusedFlags = Array<Bool>(splitNum, repeat: false)
+        compiledFlags = Array<Bool>(splitNum, repeat: false)
+        supersededOldHashes = Array<Option<CGUContentHash>>(splitNum, repeat: None)
     }
 
-    // Mirrors IncrementalGen.cpp:98-118, including the _WIN32 path conversion.
-    public func Init(cachedIRPath: String, llvmContext: LLVMContextHandle): Bool {
-        if (!FileUtil.FileExist(cachedIRPath)) {
-            Errorln("the cached bitcode file is lost.")
+    public func PreviousHash(cguIdx: Int64): Option<CGUContentHash> {
+        if (let Some(prev) <- previousManifest) {
+            return prev.Get(cguIdx)
+        }
+        return None
+    }
+
+    public func LookupCachedObject(cguIdx: Int64, hash: CGUContentHash): Option<String> {
+        let prevHash = PreviousHash(cguIdx) ?? return None
+        if (prevHash != hash) { return None }
+        let cachedPath = CGUObjectCachePath(options, pkgName, cguIdx, hash)
+        if (!FileUtil.FileExist(cachedPath)) { return None }
+        try {
+            if (FileInfo(cachedPath).size <= 0) { return None }
+        } catch (_: Exception) {
+            return None
+        }
+        return Some(cachedPath)
+    }
+
+    public func TryReuseCachedObject(cguIdx: Int64, hash: CGUContentHash, destObjPath: String): Bool {
+        let cachedPath = LookupCachedObject(cguIdx, hash) ?? return false
+        if (!CopyCachedObjectToOutput(cachedPath, destObjPath)) {
             return false
         }
-        @When[os == "Windows"]
-        let tempPath = StringConvertor.NormalizeStringToUTF8(cachedIRPath)
-        @When[os == "Windows"]
-        let path = if (let Some(value) <- tempPath) {
-            value
-        } else {
-            CJC_ASSERT(false)
-            cachedIRPath
-        }
-        @When[os != "Windows"]
-        let path = cachedIRPath
-        let result = LLVMParseIRFile(llvmContext, path)
-        if (!result.ok) {
-            Errorln("Illegal bitcode cache detected during incremental compilation.")
-            return false
-        }
-        injectedModule = result.module
+        newHashes[cguIdx] = Some(hash)
+        reusedFlags[cguIdx] = true
         return true
     }
 
-    // Mirrors IncrementalGen.cpp:120-131.
-    private func InitCodeGenAddedCachedMap(): Unit {
-        let module = injectedModule.getOrThrow()
-        let metadata = LLVMGetNamedMetadataOperandValues(module, "CodeGenAddedForIncr")
-        for (md in metadata) {
-            let operands = LLVMGetMDNodeOperands(md)
-            if (operands.isEmpty()) {
-                continue
-            }
-            let key = LLVMGetMDStringValue(operands[0]).getOrThrow()
-            if (!codegenAddedCachedMap.contains(key)) {
-                codegenAddedCachedMap[key] = HashSet<String>()
-            }
-            var idx: Int64 = 1
-            while (idx < operands.size) {
-                codegenAddedCachedMap[key].add(LLVMGetMDStringValue(operands[idx]).getOrThrow())
-                idx++
+    public func StoreCompiledObject(cguIdx: Int64, hash: CGUContentHash, compiledObjPath: String): Unit {
+        compiledFlags[cguIdx] = true
+        let cachePath = CGUObjectCachePath(options, pkgName, cguIdx, hash)
+        if (AtomicCopyFileToCache(compiledObjPath, cachePath)) {
+            newHashes[cguIdx] = Some(hash)
+            if (let Some(oldHash) <- PreviousHash(cguIdx) && oldHash != hash) {
+                supersededOldHashes[cguIdx] = Some(oldHash)
             }
         }
     }
 
-    // Mirrors IncrementalGen.cpp:133-136.
-    public func GetIncrLLVMUsedNames(): ArrayList<String> {
-        return ArrayList<String>(llvmUsedGVNames)
-    }
-
-    // Mirrors IncrementalGen.cpp:138-141.
-    public func GetIncrCachedStaticGINames(): ArrayList<String> {
-        return ArrayList<String>(staticGINames)
-    }
-
-    // Mirrors IncrementalGen.cpp:143-176.
-    public func LinkModules(incremental: LLVMModuleHandle,
-        cachedMangles!: CachedMangleMap): LLVMModuleHandle {
-        CJC_ASSERT(!incremental.raw.isNull() && injectedModule.isSome())
-        incrementalModule = incremental
-        InitCodeGenAddedCachedMap()
-        var function = unsafe { LLVMGetFirstFunction(incremental.raw) }
-        while (!function.isNull()) {
-            let subprogram = unsafe { LLVMGetSubprogram(function) }
-            if (!subprogram.isNull()) {
-                unsafe { LLVMSelfhostDISubprogramReplaceUnit(subprogram, LLVMNullMetadata()) }
-            }
-            function = unsafe { LLVMGetNextFunction(function) }
-        }
-
-        UpdateCachedDeclsFromInjectedModule(cachedMangles)
-        CopyDeclarationsToInjectedModule()
-        let valueMap = unsafe { LLVMSelfhostCreateValueToValueMap() }
-        FillValueMap(valueMap)
-        UpdateInitializationsOfGlobalVariables(valueMap)
-        UpdateDefinitionsOfFunction(valueMap)
-        UpdateBodyOfKeepTypesFunction(valueMap)
-        CollectUselessFunctions()
-        EraseUselessFunctions()
-        UpdateReflectionMetadata()
-        UpdateCodeGenAddedMetadata()
-        UpdateIncrLLVMUsedNames()
-        unsafe { LLVMSelfhostDisposeValueToValueMap(valueMap) }
-
-        let result = injectedModule.getOrThrow()
-        injectedModule = None
-        return result
-    }
-
-    // Mirrors IncrementalGen.cpp:178-226.
-    private func UpdateCachedDeclsFromInjectedModule(cachedMangles: CachedMangleMap): Unit {
-        let module = injectedModule.getOrThrow()
-        for (name in cachedMangles.incrRemovedDecls) {
-            let oldF = getFunction(module, name)
-            if (!oldF.isNull()) {
-                setName(oldF, name + "$useless$")
-                CollectUselessDefinitions(oldF)
-                if (name.startsWith("macroCall_c_") || name.startsWith("macroCall_a_")) {
-                    let nameWrapper = name + "$real"
-                    let oldFWrapper = getFunction(module, nameWrapper)
-                    setName(oldFWrapper, nameWrapper + "$useless$")
-                    CollectUselessDefinitions(oldFWrapper)
-                }
-            } else {
-                let oldV = getNamedGlobal(module, name)
-                if (!oldV.isNull()) {
-                    setName(oldV, name + "$useless$")
-                    CollectUselessDefinitions(oldV)
-                }
-            }
-
-            if (codegenAddedCachedMap.contains(name)) {
-                for (codegenAddedName in codegenAddedCachedMap[name]) {
-                    let old = getNamedGlobal(module, codegenAddedName)
-                    if (!old.isNull()) {
-                        setName(old, name + "$useless$")
-                        CollectUselessDefinitions(old)
-                    }
-                }
-                codegenAddedCachedMap.remove(name)
+    public func Commit(allSucceeded: Bool): CGUObjectCacheStats {
+        let reused = ArrayList<Int64>()
+        let compiled = ArrayList<Int64>()
+        for (i in 0..splitNum) {
+            if (reusedFlags[i]) {
+                reused.add(i)
+            } else if (compiledFlags[i]) {
+                compiled.add(i)
             }
         }
+        let stats = CGUObjectCacheStats(pkgName, splitNum, reused.size, compiled.size,
+            reused.toArray(), compiled.toArray())
+        RecordCGUObjectCacheStats(stats)
 
-        for (name in cachedMangles.newExternalDecls) {
-            let oldF = getFunction(module, name)
-            if (!oldF.isNull()) {
-                AddLinkageTypeMetadata(oldF, LLVMLinkage.External, cgParallelEnabled)
-            } else {
-                let oldV = getNamedGlobal(module, name)
-                if (!oldV.isNull()) {
-                    AddLinkageTypeMetadata(oldV, LLVMLinkage.External, cgParallelEnabled)
-                }
-            }
+        let logger = IncrementalCompilationLogger.GetInstance()
+        if (logger.IsEnable()) {
+            logger.LogLn("CGU object cache (${pkgName}): ${stats.hits}/${stats.total} reused, ${stats.misses} compiled")
         }
 
-        for (name in cachedMangles.importedInlineDecls) {
-            let oldF = getFunction(module, name)
-            if (!oldF.isNull()) {
-                DeleteFuncBody(oldF)
-                AddLinkageTypeMetadata(oldF, LLVMLinkage.External, cgParallelEnabled)
-                unsafe {
-                    LLVMSelfhostGlobalValueSetDSOLocal(oldF, 0)
-                    LLVMSetPersonalityFn(oldF, LLVMNullValue())
-                }
-            } else {
-                let oldV = getNamedGlobal(module, name)
-                if (!oldV.isNull()) {
-                    AddLinkageTypeMetadata(oldV, LLVMLinkage.External, cgParallelEnabled)
-                    unsafe {
-                        LLVMSetInitializer(oldV, LLVMNullValue())
-                        LLVMSelfhostGlobalValueSetDSOLocal(oldV, 0)
-                    }
+        if (allSucceeded && splitNum > 0) {
+            let entries = HashMap<Int64, CGUContentHash>(splitNum)
+            for (i in 0..splitNum) {
+                if (let Some(hash) <- newHashes[i]) {
+                    entries[i] = hash
                 }
             }
-        }
-    }
-
-    // Mirrors IncrementalGen.cpp:228-273.
-    private func CopyDeclarationsToInjectedModule(): Unit {
-        let incremental = incrementalModule.getOrThrow()
-        let injected = injectedModule.getOrThrow()
-        var gv = unsafe { LLVMGetFirstGlobal(incremental.raw) }
-        while (!gv.isNull()) {
-            let nextGV = unsafe { LLVMGetNextGlobal(gv) }
-            let gvName = getName(gv)
-            if (IsGVForExtensionDefs(gv)) {
-                var idx: Int64 = 0
-                var found = getNamedGlobal(injected, gvName + idx.toString())
-                while (!found.isNull()) {
-                    idx++
-                    found = getNamedGlobal(injected, gvName + idx.toString())
-                }
-                try (nameCString = unsafe { LibC.mallocCString(gvName + idx.toString()) }.asResource()) {
-                    found = unsafe { LLVMAddGlobal(injected.raw, LLVMGlobalGetValueType(gv), nameCString.value) }
-                }
-                setName(gv, getName(found))
-                let _ = CopyGlobalVariableTo(injected, getName(found), gv)
-                gv = nextGV
-                continue
-            }
-            var injectedGv = getNamedGlobal(injected, gvName)
-            if (!injectedGv.isNull() &&
-                (unsafe { LLVMGlobalGetValueType(injectedGv) }.toUIntNative() !=
-                    unsafe { LLVMGlobalGetValueType(gv) }.toUIntNative() ||
-                unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(injectedGv)) != LLVMGetPointerAddressSpace(LLVMTypeOf(gv)) } ||
-                (unsafe { LLVMIsGlobalConstant(injectedGv) } != unsafe { LLVMIsGlobalConstant(gv) } &&
-                unsafe { LLVMIsDeclaration(gv) } == 0))) {
-                setName(injectedGv, gvName + "$useless$")
-                injectedGv = LLVMNullValue()
-            }
-            if (injectedGv.isNull()) {
-                let _ = CopyGlobalVariableTo(injected, gvName, gv)
-            }
-            gv = nextGV
-        }
-
-        var function = unsafe { LLVMGetFirstFunction(incremental.raw) }
-        while (!function.isNull()) {
-            let funcName = getName(function)
-            var injectedFunc = getFunction(injected, funcName)
-            if (!injectedFunc.isNull() &&
-                unsafe { LLVMGlobalGetValueType(injectedFunc) }.toUIntNative() !=
-                    unsafe { LLVMGlobalGetValueType(function) }.toUIntNative()) {
-                setName(injectedFunc, funcName + "$useless$")
-                CollectUselessDefinitions(injectedFunc)
-                injectedFunc = LLVMNullValue()
-            }
-            if (injectedFunc.isNull()) {
-                try (nameCString = unsafe { LibC.mallocCString(funcName) }.asResource()) {
-                    injectedFunc = unsafe {
-                        LLVMSelfhostFunctionCreateWithAddressSpace(LLVMGlobalGetValueType(function),
-                            UInt32(LLVMGetLinkage(function)), LLVMSelfhostFunctionGetAddressSpace(function),
-                            nameCString.value, UInt32(funcName.size), injected.raw)
-                    }
-                }
-                unsafe { LLVMSelfhostFunctionCopyAttributesFrom(injectedFunc, function) }
-            }
-            function = unsafe { LLVMGetNextFunction(function) }
-        }
-    }
-
-    // Mirrors IncrementalGen.cpp:275-296.
-    private func FillValueMap(valueMap: LLVMSelfhostValueToValueMapRef): Unit {
-        let incremental = incrementalModule.getOrThrow()
-        let injected = injectedModule.getOrThrow()
-        var function = unsafe { LLVMGetFirstFunction(incremental.raw) }
-        while (!function.isNull()) {
-            let oldFunction = getFunction(injected, getName(function))
-            if (!oldFunction.isNull()) {
-                unsafe { LLVMSelfhostValueToValueMapSet(valueMap, function, oldFunction) }
-                let paramCount = unsafe { LLVMCountParams(function) }
-                if (unsafe { LLVMCountParams(oldFunction) } == paramCount) {
-                    var idx: UInt32 = 0u32
-                    while (idx < paramCount) {
-                        let source = unsafe { LLVMGetParam(function, idx) }
-                        let dest = unsafe { LLVMGetParam(oldFunction, idx) }
-                        setName(dest, getName(source))
-                        unsafe { LLVMSelfhostValueToValueMapSet(valueMap, source, dest) }
-                        idx++
-                    }
-                }
-            }
-            function = unsafe { LLVMGetNextFunction(function) }
-        }
-        var gv = unsafe { LLVMGetFirstGlobal(incremental.raw) }
-        while (!gv.isNull()) {
-            let existed = getNamedGlobal(injected, getName(gv))
-            if (!existed.isNull()) {
-                unsafe { LLVMSelfhostValueToValueMapSet(valueMap, gv, existed) }
-            }
-            gv = unsafe { LLVMGetNextGlobal(gv) }
-        }
-    }
-
-    // Mirrors IncrementalGen.cpp:298-335.
-    private func UpdateInitializationsOfGlobalVariables(valueMap: LLVMSelfhostValueToValueMapRef): Unit {
-        let incremental = incrementalModule.getOrThrow()
-        let injected = injectedModule.getOrThrow()
-        let compileUnit = unsafe { LLVMSelfhostModuleGetFirstDICompileUnit(injected.raw) }
-        let currentGlobalVars = unsafe { LLVMSelfhostDICompileUnitGetGlobalVariables(compileUnit) }
-        let newGlobalVars = unsafe { LLVMSelfhostCreateTempGlobalsTuple(injected.raw, currentGlobalVars) }
-        let context = LLVMContextHandle(unsafe { LLVMGetModuleContext(injected.raw) }, owned: false)
-        let debugKind = LLVMGetMDKindID(context, "dbg")
-        var gv = unsafe { LLVMGetFirstGlobal(incremental.raw) }
-        while (!gv.isNull()) {
-            let nextGV = unsafe { LLVMGetNextGlobal(gv) }
-            if (hasAttribute(gv, "nonRecompile")) {
-                try (nameCString = unsafe { LibC.mallocCString("nonRecompile") }.asResource()) {
-                    unsafe { LLVMSelfhostGlobalVariableRemoveAttribute(gv, nameCString.value,
-                        UInt32("nonRecompile".size)) }
-                }
-                gv = nextGV
-                continue
-            }
-            let gvToBeUpdated = getNamedGlobal(injected, getName(gv))
-            CJC_ASSERT(!gvToBeUpdated.isNull())
-            if (IsGVForExtensionDefs(gv)) {
-                unsafe { LLVMSetInitializer(gvToBeUpdated,
-                    LLVMSelfhostMapValue(LLVMGetInitializer(gv), valueMap)) }
-                gv = nextGV
-                continue
-            }
-            unsafe { LLVMSelfhostGlobalObjectClearMetadata(gvToBeUpdated) }
-            try (countPtr = LibC.malloc<UIntNative>().asResource()) {
-                unsafe { countPtr.value.write(UIntNative(0)) }
-                let entries = unsafe { LLVMGlobalCopyAllMetadata(gv, countPtr.value) }
-                let count = unsafe { countPtr.value.read() }
-                if (!entries.isNull()) {
-                    var idx: UInt32 = 0u32
-                    while (idx < UInt32(count)) {
-                        let kind = unsafe { LLVMValueMetadataEntriesGetKind(entries, idx) }
-                        let sourceMetadata = unsafe { LLVMValueMetadataEntriesGetMetadata(entries, idx) }
-                        let mappedMetadata = unsafe { LLVMSelfhostMapMetadata(sourceMetadata, valueMap) }
-                        unsafe { LLVMGlobalSetMetadata(gvToBeUpdated, kind, mappedMetadata) }
-                        if (kind == debugKind) {
-                            unsafe { LLVMSelfhostTempTuplePushBack(newGlobalVars, mappedMetadata) }
+            if (!entries.isEmpty()) {
+                let manifestPath = CGUObjectManifestPath(options, pkgName)
+                if (CGUObjectManifest(splitNum, entries: entries).WriteAtomic(manifestPath)) {
+                    for (i in 0..splitNum) {
+                        if (let Some(oldHash) <- supersededOldHashes[i] && let Some(newHash) <- newHashes[i]) {
+                            RemoveSupersededCachedObject(options, pkgName, i, oldHash, newHash)
                         }
-                        idx++
-                    }
-                    unsafe { LLVMDisposeValueMetadataEntries(entries) }
-                }
-            }
-            if (unsafe { LLVMIsDeclaration(gv) } == 0) {
-                unsafe {
-                    LLVMSetInitializer(gvToBeUpdated, LLVMSelfhostMapValue(LLVMGetInitializer(gv), valueMap))
-                    LLVMSetLinkage(gvToBeUpdated, LLVMGetLinkage(gv))
-                }
-            }
-            gv = nextGV
-        }
-        let permanentNode = unsafe { LLVMSelfhostTempTupleReplaceWithPermanent(newGlobalVars) }
-        unsafe { LLVMSelfhostDICompileUnitReplaceGlobalVariables(compileUnit, permanentNode) }
-    }
-
-    // Mirrors IncrementalGen.cpp:337-358.
-    private func UpdateDefinitionsOfFunction(valueMap: LLVMSelfhostValueToValueMapRef): Unit {
-        let incremental = incrementalModule.getOrThrow()
-        let injected = injectedModule.getOrThrow()
-        var function = unsafe { LLVMGetFirstFunction(incremental.raw) }
-        while (!function.isNull()) {
-            if (unsafe { LLVMIsDeclaration(function) } != 0 || !AllowFunctionBodyBeReplaced(function)) {
-                function = unsafe { LLVMGetNextFunction(function) }
-                continue
-            }
-            let funcToBeUpdated = getFunction(injected, getName(function))
-            DeleteFuncBody(funcToBeUpdated)
-            unsafe {
-                LLVMSelfhostCloneFunctionInto(funcToBeUpdated, function, valueMap)
-                LLVMSetLinkage(funcToBeUpdated, LLVMGetLinkage(function))
-            }
-            UpdateCompileUnitWith(funcToBeUpdated,
-                unsafe { LLVMSelfhostModuleGetFirstDICompileUnit(injected.raw) })
-            function = unsafe { LLVMGetNextFunction(function) }
-        }
-    }
-
-    // Mirrors IncrementalGen.cpp:360-366.
-    private func UpdateBodyOfKeepTypesFunction(valueMap: LLVMSelfhostValueToValueMapRef): Unit {
-        let incremental = incrementalModule.getOrThrow()
-        let injected = injectedModule.getOrThrow()
-        let sourceFunction = getFunction(incremental, FOR_KEEPING_SOME_TYPES_FUNC_NAME)
-        let targetFunction = getFunction(injected, FOR_KEEPING_SOME_TYPES_FUNC_NAME)
-        var block = unsafe { LLVMGetFirstBasicBlock(sourceFunction) }
-        while (!block.isNull()) {
-            unsafe { let _ = LLVMSelfhostCloneBasicBlock(block, valueMap, targetFunction) }
-            block = unsafe { LLVMGetNextBasicBlock(block) }
-        }
-    }
-
-    // Mirrors IncrementalGen.cpp:368-374.
-    private func CollectUselessDefinitions(uselessDefinition: LLVMValueRef): Unit {
-        if (uselessDefinition.isNull()) {
-            return
-        }
-        for (existing in uselessDefinitions) {
-            if (existing.toUIntNative() == uselessDefinition.toUIntNative()) {
-                return
-            }
-        }
-        uselessDefinitions.add(uselessDefinition)
-    }
-
-    // Mirrors IncrementalGen.cpp:376-431.
-    private func CollectUselessFunctions(): Unit {
-        let removed = ArrayList<LLVMValueRef>()
-        for (item in uselessDefinitions) {
-            let queue = ArrayList<LLVMValueRef>()
-            let willBeRemoved = ArrayList<LLVMValueRef>()
-            queue.add(item)
-            var queueIdx: Int64 = 0
-            while (queueIdx < queue.size) {
-                let current = queue[queueIdx]
-                queueIdx++
-                var seen = false
-                for (value in removed) {
-                    if (value.toUIntNative() == current.toUIntNative()) {
-                        seen = true
-                        break
                     }
                 }
-                if (seen) {
-                    continue
-                }
-                removed.add(current)
-                willBeRemoved.add(current)
-                var useRef = unsafe { LLVMGetFirstUse(current) }
-                while (!useRef.isNull()) {
-                    let nextUse = unsafe { LLVMSelfhostGetNextUse(useRef) }
-                    let user = unsafe { LLVMSelfhostGetUser(useRef) }
-                    if (!unsafe { LLVMIsAInstruction(user) }.isNull()) {
-                        if (unsafe { LLVMSelfhostIsCallInst(user) } != 0) {
-                            let parent = unsafe { LLVMGetBasicBlockParent(LLVMGetInstructionParent(user)) }
-                            if (IsFileInitFuncName(getName(parent))) {
-                                unsafe { LLVMInstructionEraseFromParent(user) }
-                                break
-                            }
-                        }
-                        queue.add(unsafe { LLVMGetBasicBlockParent(LLVMGetInstructionParent(user)) })
-                    } else {
-                        queue.add(user)
-                    }
-                    useRef = nextUse
-                }
-            }
-            var removeIdx = willBeRemoved.size - 1
-            while (removeIdx >= 0) {
-                let object = willBeRemoved[removeIdx]
-                let isFunction = !unsafe { LLVMIsAFunction(object) }.isNull()
-                let isGlobalVariable = !unsafe { LLVMIsAGlobalVariable(object) }.isNull()
-                if (isFunction || isGlobalVariable) {
-                    deferErase.add(object)
-                    unsafe { LLVMSelfhostGlobalObjectClearMetadata(object) }
-                    if (isFunction) {
-                        DeleteFuncBody(object)
-                    } else {
-                        unsafe { LLVMSetInitializer(object, LLVMNullValue()) }
-                    }
-                }
-                removeIdx--
             }
         }
-        uselessDefinitions.clear()
-    }
-
-    // Mirrors IncrementalGen.cpp:433-460.
-    private func EraseUselessFunctions(): Unit {
-        for (item in deferErase) {
-            if (!unsafe { LLVMIsAFunction(item) }.isNull()) {
-                unsafe { LLVMDeleteFunction(item) }
-            } else if (!unsafe { LLVMIsAGlobalVariable(item) }.isNull()) {
-                unsafe { LLVMDeleteGlobal(item) }
-            }
-        }
-
-        let module = injectedModule.getOrThrow()
-        var erased = false
-        do {
-            erased = false
-            var function = unsafe { LLVMGetFirstFunction(module.raw) }
-            while (!function.isNull()) {
-                let nextFunction = unsafe { LLVMGetNextFunction(function) }
-                let isFromCFFI = HasAttributeAtIndex(function, UInt32.Max, C2CJ_ATTR) ||
-                    HasAttributeAtIndex(function, UInt32.Max, CJSTUB_ATTR)
-                if (HasAttributeAtIndex(function, UInt32.Max, FUNC_USED_BY_CLOSURE)) {
-                    unsafe { LLVMSelfhostGlobalValueRemoveDeadConstantUsers(function) }
-                    let noUsers = unsafe { LLVMGetFirstUse(function) }.isNull()
-                    let linkage = unsafe { LLVMGetLinkage(function) }
-                    let isLocal = linkage == LLVMLinkageValue(LLVMLinkage.Internal) ||
-                        linkage == LLVMLinkageValue(LLVMLinkage.Private)
-                    if (noUsers && (isLocal || isFromCFFI)) {
-                        unsafe { LLVMDeleteFunction(function) }
-                        erased = true
-                    }
-                }
-                function = nextFunction
-            }
-        } while (erased)
-    }
-
-    // Mirrors IncrementalGen.cpp:462-526.
-    private func UpdateReflectionMetadata(): Unit {
-        let module = injectedModule.getOrThrow()
-        let context = LLVMContextHandle(unsafe { LLVMGetModuleContext(module.raw) }, owned: false)
-        let metaBoundByTI = ArrayList<LLVMMetadataRef>()
-        let metaBoundByTT = ArrayList<LLVMMetadataRef>()
-        let metaBoundByGV = ArrayList<LLVMMetadataRef>()
-        var gv = unsafe { LLVMGetFirstGlobal(module.raw) }
-        while (!gv.isNull()) {
-            if (unsafe { LLVMIsDeclaration(gv) } == 0) {
-                let reflection = getMetadata(context, gv, "Reflection")
-                if (!reflection.isNull()) {
-                    if (hasAttribute(gv, TYPE_TEMPLATE_ATTR)) {
-                        metaBoundByTT.add(reflection)
-                    } else {
-                        metaBoundByTI.add(reflection)
-                    }
-                }
-                let reflectionGV = getMetadata(context, gv, "ReflectionGV")
-                if (!reflectionGV.isNull()) {
-                    metaBoundByGV.add(reflectionGV)
-                }
-            }
-            gv = unsafe { LLVMGetNextGlobal(gv) }
-        }
-
-        let _ = LLVMGetOrInsertNamedMetadata(module, METADATA_TYPES)
-        clearOperands(module, METADATA_TYPES)
-        for (metadata in metaBoundByTI) {
-            if (LLVMGetMDNodeOperands(LLVMMetadataToValue(context, metadata)).size != 1) {
-                LLVMAddNamedMetadataOperand(module, METADATA_TYPES, metadata)
-            }
-        }
-        let _ = LLVMGetOrInsertNamedMetadata(module, METADATA_TYPETEMPLATES)
-        clearOperands(module, METADATA_TYPETEMPLATES)
-        for (metadata in metaBoundByTT) {
-            if (LLVMGetMDNodeOperands(LLVMMetadataToValue(context, metadata)).size != 1) {
-                LLVMAddNamedMetadataOperand(module, METADATA_TYPETEMPLATES, metadata)
-            }
-        }
-        if (!LLVMGetNamedMetadata(module, METADATA_GLOBAL_VAR).isNull()) {
-            clearOperands(module, METADATA_GLOBAL_VAR)
-            for (metadata in metaBoundByGV) {
-                LLVMAddNamedMetadataOperand(module, METADATA_GLOBAL_VAR, metadata)
-            }
-        }
-
-        let metaBoundByF = ArrayList<LLVMMetadataRef>()
-        var function = unsafe { LLVMGetFirstFunction(module.raw) }
-        while (!function.isNull()) {
-            if (unsafe { LLVMIsDeclaration(function) } == 0) {
-                let reflectionFunction = getMetadata(context, function, "ReflectionFunc")
-                if (!reflectionFunction.isNull()) {
-                    metaBoundByF.add(reflectionFunction)
-                }
-            }
-            function = unsafe { LLVMGetNextFunction(function) }
-        }
-        if (!LLVMGetNamedMetadata(module, METADATA_FUNCTIONS).isNull()) {
-            clearOperands(module, METADATA_FUNCTIONS)
-            for (metadata in metaBoundByF) {
-                LLVMAddNamedMetadataOperand(module, METADATA_FUNCTIONS, metadata)
-            }
-        }
-    }
-
-    // Mirrors IncrementalGen.cpp:528-548.
-    private func UpdateCodeGenAddedMetadata(): Unit {
-        let injected = injectedModule.getOrThrow()
-        let incremental = incrementalModule.getOrThrow()
-        if (!LLVMGetNamedMetadata(injected, "CodeGenAddedForIncr").isNull() &&
-            !LLVMGetNamedMetadata(incremental, "CodeGenAddedForIncr").isNull()) {
-            for (metadata in LLVMGetNamedMetadataOperandValues(incremental, "CodeGenAddedForIncr")) {
-                LLVMAddNamedMetadataOperand(injected, "CodeGenAddedForIncr", LLVMValueToMetadata(metadata))
-            }
-        }
-        if (!LLVMGetNamedMetadata(injected, "StaticGenericTIsForIncr").isNull()) {
-            if (!LLVMGetNamedMetadata(incremental, "StaticGenericTIsForIncr").isNull()) {
-                for (metadata in LLVMGetNamedMetadataOperandValues(incremental, "StaticGenericTIsForIncr")) {
-                    LLVMAddNamedMetadataOperand(injected, "StaticGenericTIsForIncr", LLVMValueToMetadata(metadata))
-                }
-            }
-            for (metadata in LLVMGetNamedMetadataOperandValues(injected, "StaticGenericTIsForIncr")) {
-                let operands = LLVMGetMDNodeOperands(metadata)
-                staticGINames.add(LLVMGetMDStringValue(operands[0]).getOrThrow())
-            }
-        }
-    }
-
-    // Adapts llvm::NamedMDNode::clearOperands to the shim ABI.
-    private func clearOperands(module: LLVMModuleHandle, name: String): Unit {
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            unsafe { LLVMSelfhostNamedMetadataClearOperands(module.raw, nameCString.value, UInt32(name.size)) }
-        }
-    }
-
-    // Mirrors IncrementalGen.cpp:550-558.
-    private func UpdateIncrLLVMUsedNames(): Unit {
-        let module = injectedModule.getOrThrow()
-        for (name in ["ExternalExtensionDefs", "NonExternalExtensionDefs"]) {
-            if (!getNamedGlobal(module, name).isNull()) {
-                llvmUsedGVNames.add(name)
-            }
-        }
+        return stats
     }
 }

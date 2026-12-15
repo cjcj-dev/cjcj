@@ -39,12 +39,12 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & FinalizedModuleStre
     }
 
     public func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>> {
-        if (finalizedStreamFailed || enIncrementalCompilation) { return None }
+        if (finalizedStreamFailed) { return None }
         let object = inProcessBackendConfig.isSome()
         if (object) {
             if (objectReady.isNone()) { return None }
         } else {
-            if (!streamFinalizedModules || bitcodeReady.isNone()) { return None }
+            if (enIncrementalCompilation || !streamFinalizedModules || bitcodeReady.isNone()) { return None }
             if (let Some(singlePackage) <- finalizedStreamSinglePackage) {
                 if (!singlePackage()) {
                     streamFinalizedModules = false

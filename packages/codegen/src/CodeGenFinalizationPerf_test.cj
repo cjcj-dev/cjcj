@@ -334,44 +334,26 @@ public class CodeGenFinalizationPerfTest {
     }
 
     @TestCase
-    public func nonIncrementalGenIncrementalSkipsMetadataAndPreservesIR(): Unit {
+    public func incrementalCodeGenNeverEmitsLegacyIRSurgeryMetadata(): Unit {
         let opts = GlobalOptions()
-        opts.enIncrementalCompilation = false
-        let pkg = PackageContext(opts, increment: false)
-        let controlPkg = PackageContext(opts, increment: false)
+        opts.enIncrementalCompilation = true
+        let pkg = PackageContext(opts, increment: true)
         try {
             let mod = AddModule(pkg)
-            let controlMod = AddModule(controlPkg)
             let b = mod.GetCGContext().declarations
+            let fTy = b.GetFuncTy(ArrayList<ArenaTypeRef>(), b.GetVoidTy())
+            let initializer = b.CreateFunction(fTy, "package_init", packageName: "finalization_test")
+            initializer.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+            pkg.arenaDeclarations.pkg.typeArena.SetPackageInitFuncIds(initializer.id, ARENA_INVALID_ID)
             let intTy = b.GetInt64Ty()
             mod.GetCGContext().AddCodeGenAddedFuncsOrVars(intTy, "added_ti_symbol")
             mod.GetCGContext().RegisterStaticGIName("static_gi_symbol")
-            controlMod.GetCGContext().AddCodeGenAddedFuncsOrVars(intTy, "added_ti_symbol")
-            controlMod.GetCGContext().RegisterStaticGIName("static_gi_symbol")
-
-            // Non-incremental GenIncremental skips building and erasing incremental metadata.
-            mod.GenIncremental()
-            let skippedHandle = mod.GetLLVMModule().getOrThrow()
-            @Expect(LLVMGetNamedMetadata(skippedHandle, "CodeGenAddedForIncr").isNull(), true)
-            @Expect(LLVMGetNamedMetadata(skippedHandle, "StaticGenericTIsForIncr").isNull(), true)
-
-            // Positive control: direct GenCodeGenAddedMetadata actually populates both metadata nodes.
-            controlMod.GenCodeGenAddedMetadata()
-            let controlHandle = controlMod.GetLLVMModule().getOrThrow()
-            @Expect(LLVMGetNamedMetadata(controlHandle, "CodeGenAddedForIncr").isNull(), false)
-            @Expect(LLVMGetNamedMetadata(controlHandle, "StaticGenericTIsForIncr").isNull(), false)
-            // After clearing on the control module, the resulting IR is identical.
-            try (c1 = unsafe { LibC.mallocCString("CodeGenAddedForIncr") }.asResource(),
-                c2 = unsafe { LibC.mallocCString("StaticGenericTIsForIncr") }.asResource()) {
-                unsafe {
-                    LLVMSelfhostNamedMetadataEraseFromParent(controlHandle.raw, c1.value, 19u32)
-                    LLVMSelfhostNamedMetadataEraseFromParent(controlHandle.raw, c2.value, 23u32)
-                }
-            }
-            @Expect(skippedHandle.PrintToString(), controlHandle.PrintToString())
+            GenSubCHIRPackages(pkg)
+            let handle = mod.GetLLVMModule().getOrThrow()
+            @Expect(LLVMGetNamedMetadata(handle, "CodeGenAddedForIncr").isNull(), true)
+            @Expect(LLVMGetNamedMetadata(handle, "StaticGenericTIsForIncr").isNull(), true)
         } finally {
             pkg.Clear()
-            controlPkg.Clear()
         }
     }
 

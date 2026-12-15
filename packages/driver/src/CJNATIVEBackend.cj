@@ -1,6 +1,8 @@
 package cjcj::driver
 
 import std.collection.*
+import cjcj::incremental_compilation.{CGUObjectCachePath, CGUObjectManifestPath, CGUPendingBatch,
+    CGUPendingBatchPath, CGUPendingEntry}
 import cjcj::utils.{CJC_ASSERT_WITH_MSG, ConcurrencyBudget, ProfileRecorder}
 
 private func BackendPassPipeline(opts: DriverOptions): String {
@@ -254,7 +256,63 @@ public class CJNATIVEBackend <: Backend {
             tool.AppendArg(destFile)
             batch.add(tool)
         }
-        backendCmds.add(batch)
+        AppendPendingCGUObjectCacheCopies(objFiles, batch)
+        if (!batch.isEmpty()) {
+            backendCmds.add(batch)
+        }
+    }
+
+    private func AppendPendingCGUObjectCacheCopies(objFiles: ArrayList<TempFileInfo>,
+        batch: ArrayList<Tool>): Unit {
+        let pendingPath = CGUPendingBatchPath(driverOptions)
+        if (!FileUtil.FileExist(pendingPath)) { return }
+        let pending = match (CGUPendingBatch.Read(pendingPath)) {
+            case Some(p) => p
+            case None => return
+        }
+        if (pending.entries.isEmpty()) { return }
+        let byStem = HashMap<String, CGUPendingEntry>(pending.entries.size)
+        for (entry in pending.entries) { byStem[entry.stem] = entry }
+        let copiedEntries = ArrayList<CGUPendingEntry>()
+        for (objFile in objFiles) {
+            if (objFile.isForeignInput || driver.streamObjects.contains(objFile.filePath)) {
+                continue
+            }
+            let stem = FileUtil.GetFileNameWithoutExtension(objFile.filePath)
+            if (let Some(entry) <- byStem.get(stem)) {
+                let cachePath = CGUObjectCachePath(driverOptions, entry.pkgName, entry.cguIdx, entry.hash)
+                let copyTool = Tool("CGUCacheStore", ToolType.INTERNAL_IMPLEMENTED,
+                    driverOptions.environment.allVariables)
+                copyTool.AppendArg(objFile.filePath)
+                copyTool.AppendArg(cachePath)
+                batch.add(copyTool)
+                copiedEntries.add(entry)
+            }
+        }
+        if (!copiedEntries.isEmpty()) {
+            let commitBatch = ArrayList<Tool>()
+            let commitTool = Tool("CommitCGUCache", ToolType.INTERNAL_IMPLEMENTED,
+                driverOptions.environment.allVariables)
+            commitTool.AppendArg(pendingPath)
+            let manifestByPkg = HashMap<String, String>()
+            for (entry in copiedEntries) {
+                if (!manifestByPkg.contains(entry.pkgName)) {
+                    manifestByPkg[entry.pkgName] = CGUObjectManifestPath(driverOptions, entry.pkgName)
+                    commitTool.AppendArg(entry.pkgName)
+                    commitTool.AppendArg(manifestByPkg[entry.pkgName])
+                }
+                if (let Some(oldHash) <- entry.oldHash && oldHash != entry.hash) {
+                    commitTool.AppendArg("--remove-old")
+                    commitTool.AppendArg(CGUObjectCachePath(driverOptions, entry.pkgName, entry.cguIdx, oldHash))
+                }
+            }
+            commitBatch.add(commitTool)
+            if (!batch.isEmpty()) {
+                backendCmds.add(batch.clone())
+                batch.clear()
+            }
+            backendCmds.add(commitBatch)
+        }
     }
 
     private func PlanObjects(bitCodeFiles: ArrayList<TempFileInfo>): ArrayList<TempFileInfo> {
