@@ -95,24 +95,8 @@ public class Driver {
         }
     }
 
-    let streamWorkers = ArrayList<Future<Bool>>()
-    var streamTimer: Option<ProfileRecorder> = None
     let streamObjects = HashMap<String, TempFileInfo>()
     let pendingCGUObjects = ArrayList<CGUPendingEntry>()
-
-    private func FinishStream(): Bool {
-        var ok = true
-        var failure: Option<Exception> = None
-        for (worker in streamWorkers) {
-            try { ok = worker.get() && ok } catch (e: Exception) {
-                if (failure.isNone()) { failure = Some(e) }
-            }
-        }
-        streamWorkers.clear()
-        if (let Some(timer) <- streamTimer) { timer.close(); streamTimer = None }
-        if (let Some(e) <- failure) { throw e }
-        return ok
-    }
 
     public func ExecuteCompilation(): Bool {
         if (driverOptions.showUsage) {
@@ -140,20 +124,7 @@ public class Driver {
         if (!TempFileManager.Instance().Init(driverOptions, false)) {
             return false
         }
-        var frontendOK = false
-        var workersOK = false
-        var frontendThrew = false
-        try {
-            frontendOK = ExecuteFrontendPhase(this)
-        } catch (e: Exception) {
-            frontendThrew = true
-            throw e
-        } finally {
-            try { workersOK = FinishStream() } catch (e: Exception) {
-                if (!frontendThrew) { throw e }
-            }
-        }
-        if (!frontendOK || !workersOK) {
+        if (!ExecuteFrontendPhase(this)) {
             return false
         }
         if (driverOptions.outputMode == OutputMode.CJO) { return true }

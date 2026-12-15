@@ -647,9 +647,12 @@ private func GenerateOverflowThrowingBasicBlock(irBuilder: IRBuilder2,
     let lowerBoundOverflow = blocks[4]
     let infOrNaN = blocks[5]
     let end = blocks[6]
+    let isFloatToInt = checkInfOrNaN.isSome()
     if (let Some(check) <- checkInfOrNaN) {
         let infNanBr = irBuilder.CreateCondBr(check(), notInfOrNaN, infOrNaN)
         irBuilder.AttachColdBranchWeights(infNanBr, false)
+        LLVMSetInstructionMetadata(irBuilder.GetLLVMContext(), infNanBr, "cj.fp.convert.check",
+            LLVMCreateMDTupleFromString(irBuilder.GetLLVMContext(), "not.inf.nan"))
         irBuilder.SetInsertPoint(infOrNaN)
         irBuilder.CreateOverflowOrArithmeticException("Casting Infinite or NaN value to integer.")
         irBuilder.CreateUnreachable()
@@ -660,12 +663,20 @@ private func GenerateOverflowThrowingBasicBlock(irBuilder: IRBuilder2,
     }
     let lowerBr = irBuilder.CreateCondBr(checkLowerBound(), lowerBoundOK, lowerBoundOverflow)
     irBuilder.AttachColdBranchWeights(lowerBr, false)
+    if (isFloatToInt) {
+        LLVMSetInstructionMetadata(irBuilder.GetLLVMContext(), lowerBr, "cj.fp.convert.check",
+            LLVMCreateMDTupleFromString(irBuilder.GetLLVMContext(), "lower.bound.ok"))
+    }
     irBuilder.SetInsertPoint(lowerBoundOverflow)
     irBuilder.CreateOverflowOrArithmeticException("The result would be less than " + targetTyName + ".Min.")
     irBuilder.CreateUnreachable()
     irBuilder.SetInsertPoint(lowerBoundOK)
     let upperBr = irBuilder.CreateCondBr(checkUpperBound(), upperBoundOK, upperBoundOverflow)
     irBuilder.AttachColdBranchWeights(upperBr, false)
+    if (isFloatToInt) {
+        LLVMSetInstructionMetadata(irBuilder.GetLLVMContext(), upperBr, "cj.fp.convert.check",
+            LLVMCreateMDTupleFromString(irBuilder.GetLLVMContext(), "upper.bound.ok"))
+    }
     irBuilder.SetInsertPoint(upperBoundOverflow)
     irBuilder.CreateOverflowOrArithmeticException("The result would be greater than " + targetTyName + ".Max.")
     irBuilder.CreateUnreachable()

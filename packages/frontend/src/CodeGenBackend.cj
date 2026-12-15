@@ -7,6 +7,10 @@ public interface CodeGenBackend {
     func EmitPackageBitcode(instance: CompilerInstance, enableIncrement: Bool,
         cachedMangleMap: CachedMangleMap, multiPackage: Bool): Bool
     func InitInProcessLLVMBackend(argv: Array<String>): (Bool, String)
+    // Query registered LLVM targets for a triple without hardcoding architecture lists.
+    func HasTargetForTriple(triple: String): Bool {
+        return !triple.startsWith("wasm")
+    }
     // The open status and optional source name distinguish I/O from parse errors.
     func ReadBitcodeModuleInfo(bcPath: String): (Bool, String, Option<String>)
 }
@@ -36,6 +40,10 @@ public func WithCodeGenBackend<T>(backend: Option<CodeGenBackend>, body: () -> T
             synchronized(backendLock) { registeredBackend = previous }
         }
     }
+}
+
+public func TryGetCodeGenBackend(): Option<CodeGenBackend> {
+    return synchronized(backendLock) { registeredBackend }
 }
 
 public func GetCodeGenBackend(): CodeGenBackend {

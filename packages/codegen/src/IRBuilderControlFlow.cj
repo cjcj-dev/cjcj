@@ -353,10 +353,15 @@ extend IRBuilder2 {
         let throwArgs = ArrayList<LLVMValueRef>()
         throwArgs.add(exceptionValue)
         let intrinsicCall = CreateIntrinsicCall(THROW_EXCEPTION_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(), throwArgs)
-        if (intrinsicCall.isNull()) {
+        if (!intrinsicCall.isNull()) {
+            AddFnAttr(intrinsicCall, "cold")
+        } else {
             let throwType = GetThrowExceptionFunctionType()
             let throwFunction = GetOrInsertRuntimeFunction(THROW_EXCEPTION_FUNC_NAME, throwType)
-            let _ = CreateCallOrInvoke(throwFunction, throwArgs)
+            AddFnAttr(throwFunction, "cold")
+            AddFnAttr(throwFunction, "noreturn")
+            let call = CreateCallOrInvoke(throwFunction, throwArgs)
+            AddFnAttr(call, "cold")
         }
         let _ = CreateUnreachable()
     }

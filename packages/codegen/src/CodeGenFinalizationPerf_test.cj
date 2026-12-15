@@ -2,21 +2,24 @@ package cjcj::codegen
 
 import std.collection.*
 import std.fs.Directory as FSDirectory
-import std.fs.File as FSFile
 import std.fs.removeIfExists
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.{ARENA_INVALID_ID, FuncKind}
-import cjcj::option.{GlobalOptions, MaybeUInt64, OptimizationLevel}
+import cjcj::option.{GlobalOptions, InProcessBackendConfig, MaybeUInt64, OptimizationLevel}
 import cjcj::utils.FileUtil
 
 private class FinalizationStreamOptions <: GlobalOptions & FinalizedModuleStream {
+    var backendConfig: Option<InProcessBackendConfig> = None
     // The default plan declines, so the modules stay with the package context.
     var plan: (String, Int64) -> Option<ArrayList<String>> = { _: String, _: Int64 =>
         Option<ArrayList<String>>.None
     }
     var publish: (Int64, Bool) -> Unit = { _: Int64, _: Bool => () }
+    public override func GetInProcessBackendConfig(): Option<InProcessBackendConfig> {
+        return backendConfig
+    }
     public func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>> {
         return plan(packageName, total)
     }
@@ -222,66 +225,36 @@ public class CodeGenFinalizationPerfTest {
         }
     }
 
-    // Each module is written and its LLVM module, context and CodeGen tables are released on
-    // its own finalizer, before the split-order hand-off.
+    // Without an in-process backend configuration, PlanFinalizedModuleStream declines streaming
+    // and retains every finalized module for batch bitcode emission.
     @TestCase
-    public func splitStreamWritesAndReleasesEachModuleInSplitOrder(): Unit {
+    public func nonInProcessStreamDeclinesAndRetainsModulesForBatchBitcode(): Unit {
         for (serial in [true, false]) {
             WithStreamRoot({ root: String =>
                 WithSplitModules(serial, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
-                    let plannedNames = ArrayList<String>()
+                    let planned = ArrayList<String>()
                     let published = ArrayList<Int64>()
                     opts.plan = { name: String, total: Int64 =>
-                        plannedNames.add("${name}:${total}")
+                        planned.add("${name}:${total}")
                         Some(StreamPaths(root, total))
                     }
-                    opts.publish = { index: Int64, saved: Bool =>
-                        let module = pkg.GetCGModules()[index]
-                        @Expect(saved, true)
-                        @Expect(module.GetLLVMModule().isNone(), true)
-                        @Expect(module.GetLLVMContext().isClosed(), true)
-                        @Expect(FileUtil.GetFileSize("${root}/${index}-finalization_test.bc") > 0, true)
-                        @Expect(pkg.GetLocalizedSymbols().contains("dead_${index}"), true)
-                        published.add(index)
-                    }
+                    opts.publish = { index: Int64, _: Bool => published.add(index) }
                     GenSubCHIRPackages(pkg)
-                    @Assert(plannedNames.size, 1)
-                    @Expect(plannedNames[0].endsWith(":2"), true)
-                    @Expect(published.toArray(), [0, 1])
-                    // Nothing is left for the emitter to write a second time.
-                    @Expect(pkg.ReleaseLLVMModules().size, 0)
+                    @Expect(planned.size, 0)
+                    @Expect(published.size, 0)
+                    let retained = pkg.ReleaseLLVMModules()
+                    try {
+                        @Assert(retained.size, 2)
+                        for (i in 0..retained.size) {
+                            @Assert(SavePackageModule(retained[i], "${root}/retained-${i}.bc"))
+                            @Expect(FileUtil.GetFileSize("${root}/retained-${i}.bc") > 0, true)
+                        }
+                    } finally {
+                        ClearPackageModules(retained)
+                    }
                 })
             })
         }
-    }
-
-    // The streamed files are byte-for-byte what the emitter writes from retained modules,
-    // under the same split order.
-    @TestCase
-    public func splitStreamBitcodeMatchesRetainedModules(): Unit {
-        WithStreamRoot({ root: String =>
-            WithSplitModules(false, { pkg: CGPkgContext, _: FinalizationStreamOptions =>
-                GenSubCHIRPackages(pkg)
-                let retained = pkg.ReleaseLLVMModules()
-                try {
-                    @Assert(retained.size, 2)
-                    for (i in 0..retained.size) {
-                        @Assert(SavePackageModule(retained[i], "${root}/retained-${i}.bc"))
-                    }
-                } finally {
-                    ClearPackageModules(retained)
-                }
-            })
-            WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
-                opts.plan = { _: String, total: Int64 => Some(StreamPaths(root, total)) }
-                GenSubCHIRPackages(pkg)
-            })
-            for (i in 0..2) {
-                let streamed = FSFile.readFrom("${root}/${i}-finalization_test.bc")
-                @Expect(streamed.size > 0, true)
-                @Expect(streamed == FSFile.readFrom("${root}/retained-${i}.bc"), true)
-            }
-        })
     }
 
     // A hand-off failure still joins every finalizer before it escapes: no worker is left
@@ -290,6 +263,7 @@ public class CodeGenFinalizationPerfTest {
     public func splitStreamPublishFailureJoinsFinalizersAndReleasesModules(): Unit {
         WithStreamRoot({ root: String =>
             WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
+                opts.backendConfig = Some(InProcessBackendConfig())
                 opts.plan = { _: String, total: Int64 => Some(StreamPaths(root, total)) }
                 opts.publish = { index: Int64, _: Bool =>
                     @Expect(index, 0)
@@ -305,13 +279,14 @@ public class CodeGenFinalizationPerfTest {
         })
     }
 
-    // A failed bitcode write is reported per module instead of thrown, and the module is
+    // A failed object emission is reported per module instead of thrown, and the module is
     // released all the same. A declined plan keeps every module for the emitter.
     @TestCase
     public func splitStreamReportsWriteFailureAndDeclinedPlanKeepsModules(): Unit {
         WithStreamRoot({ root: String =>
             WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
                 let outcomes = ArrayList<Bool>()
+                opts.backendConfig = Some(InProcessBackendConfig())
                 opts.plan = { _: String, total: Int64 => Some(StreamPaths("${root}/missing", total)) }
                 opts.publish = { _: Int64, saved: Bool => outcomes.add(saved) }
                 GenSubCHIRPackages(pkg)
@@ -321,6 +296,7 @@ public class CodeGenFinalizationPerfTest {
         })
         WithSplitModules(false, { pkg: CGPkgContext, opts: FinalizationStreamOptions =>
             let published = ArrayList<Int64>()
+            opts.backendConfig = Some(InProcessBackendConfig())
             opts.publish = { index: Int64, _: Bool => published.add(index) }
             GenSubCHIRPackages(pkg)
             @Expect(published.size, 0)

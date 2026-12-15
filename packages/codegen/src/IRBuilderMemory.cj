@@ -196,17 +196,21 @@ extend IRBuilder2 {
             }
             return 1u32
         }
-        if (!unsafe { LLVMIsACallInst(address) }.isNull() &&
-            !GetCGContext().GetCompileOptions().target.IsWasm() &&
+        if (!GetCGContext().GetCompileOptions().target.IsWasm() &&
             !GetCGContext().GetCompileOptions().target.Is32BitPointer() &&
             (GetPointerAddressSpace(address) ?? 0u32) == 1u32) {
-            let calleeName = DirectCalleeName(address)
-            if (calleeName == "llvm.cj.gcread.ref" || calleeName == "llvm.cj.gcread.static.ref" ||
-                calleeName == "llvm.cj.gcread.weakref" || calleeName == "llvm.cj.malloc.object" ||
-                calleeName == "llvm.cj.malloc.local.object" || calleeName == "llvm.cj.malloc.array" ||
-                calleeName == "llvm.cj.malloc.local.array" || calleeName == "llvm.cj.malloc.array.generic" ||
-                calleeName == "llvm.cj.malloc.local.array.generic") {
+            if (IsManagedAS1RefLoadInst(address)) {
                 return UInt32(RuntimeLayout.ObjectHeaderSize)
+            }
+            if (!unsafe { LLVMIsACallInst(address) }.isNull()) {
+                let calleeName = DirectCalleeName(address)
+                if (calleeName == "llvm.cj.gcread.ref" || calleeName == "llvm.cj.gcread.static.ref" ||
+                    calleeName == "llvm.cj.gcread.weakref" || calleeName == "llvm.cj.malloc.object" ||
+                    calleeName == "llvm.cj.malloc.local.object" || calleeName == "llvm.cj.malloc.array" ||
+                    calleeName == "llvm.cj.malloc.local.array" || calleeName == "llvm.cj.malloc.array.generic" ||
+                    calleeName == "llvm.cj.malloc.local.array.generic") {
+                    return UInt32(RuntimeLayout.ObjectHeaderSize)
+                }
             }
         }
         // A raw pointer, join, or constant expression has no proven alignment.

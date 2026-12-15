@@ -2,7 +2,6 @@ package cjcj::codegen
 
 import cjcj::chir.*
 import std.collection.*
-import std.env.getVariable
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::incremental_compilation.CachedMangleMap
@@ -135,7 +134,6 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     cgMod.Opt()
     GenerateReflectionMetadata(cgMod, subCHIRPackage)
     cgMod.GenTypeInfo()
-    KeepSomeTypesManually(cgMod)
     cgMod.EraseUselessInstsAndDeclarations()
     subDirNum = DumpIRIfNeeded(cgMod, "FinalizedIR", subDirNum)
     EmitPartitionArchiveAnchor(cgMod)
@@ -212,22 +210,18 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
     }
 }
 
-// Streaming is declined whenever something still reads the modules after finalization:
-// the wasm root pass, the screen dump, and legacy bitcode streaming in incremental mode.
-// In-process object streaming works with incremental compilation via content-hashed CGU .o reuse.
-// CJCJ_FINALIZED_STREAM controls the legacy split bitcode stream.
+// Streaming is active only for in-process object emission; non-in-process paths
+// (--save-temps, LTO, custom opt/llc flags, screen IR dumps) emit batch bitcode.
 private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext,
     paths: ArrayList<String>): Option<FinalizedModuleStream> {
     let options = cgPkgContext.GetGlobalOptions()
     let total = cgPkgContext.GetCGModules().size
-    if (total == 0 || options.target.IsWasm() || options.NeedDumpIRToScreen()) {
+    if (total == 0 || options.NeedDumpIRToScreen()) {
         return None
     }
     let stream = (options as FinalizedModuleStream) ?? return None
     stream.PrepareFinalizedBitcode(total)
-    let hasInProcess = stream.GetInProcessBackendConfig().isSome()
-    if (!hasInProcess && (cgPkgContext.IsIncrementEnabled() || options.enIncrementalCompilation ||
-        total <= 1 || (getVariable("CJCJ_FINALIZED_STREAM") ?? "") == "0")) {
+    if (stream.GetInProcessBackendConfig().isNone()) {
         return None
     }
     let planned = stream.PlanFinalizedBitcode(cgPkgContext.GetCurrentPkgName(), total) ?? return None
@@ -369,7 +363,7 @@ private func StreamFinalizedModule(module: CGModule, path: String, cfg: Option<I
             if (!ok) { eprintln("error: LLVM object emission failed for " + path + ": " + message) }
             return ok
         }
-        return SavePackageModule(handle, path)
+        return false
     } finally {
         try {
             handle.close()
@@ -1784,43 +1778,6 @@ private func BuildVoidCall(builder: LLVMBuilderRef, functionType: LLVMTypeRef, c
             }
             let _ = unsafe { LLVMBuildCall2(builder, functionType, callee, argPtr.value, UInt32(args.size),
                 callName.value) }
-        }
-    }
-}
-
-private func KeepSomeTypesManually(cgMod: CGModule): Unit {
-    if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
-        let llvmContext = cgMod.GetLLVMContext().raw
-        let functionType = unsafe {
-            LLVMFunctionType(LLVMVoidTypeInContext(llvmContext), CPointer<LLVMTypeRef>(), 0u32, 0)
-        }
-        let functionValue = GetOrInsertLLVMFunction(moduleHandle, FOR_KEEPING_SOME_TYPES_FUNC_NAME, functionType)
-        AddFnAttr(functionValue, "noinline")
-        AddFnAttr(functionValue, "optnone")
-        AddLinkageTypeMetadata(functionValue, LLVMLinkage.Private, false)
-        cgMod.GetCGContext().AddLLVMUsedVars(FOR_KEEPING_SOME_TYPES_FUNC_NAME)
-        try (blockName = unsafe { LibC.mallocCString("entry.unreachable") }.asResource(),
-            allocaName = unsafe { LibC.mallocCString("") }.asResource()) {
-            let builder = unsafe { LLVMCreateBuilderInContext(llvmContext) }
-            let entryBlock = unsafe { LLVMAppendBasicBlockInContext(llvmContext, functionValue, blockName.value) }
-            unsafe { LLVMPositionBuilderAtEnd(builder, entryBlock) }
-            for (structTypeName in cgMod.GetCGContext().GetGeneratedStructType()) {
-                try (typeName = unsafe { LibC.mallocCString(structTypeName) }.asResource()) {
-                    let structType = unsafe { LLVMGetTypeByName2(llvmContext, typeName.value) }
-                    if (!structType.isNull() && unsafe { LLVMTypeIsSized(structType) } != 0) {
-                        let allocaInst = unsafe { LLVMBuildAlloca(builder, structType, allocaName.value) }
-                        if (let Some(requestedAlign) <- cgMod.GetCGContext().GetLLVMTypeAlignment(structType)) {
-                            if (requestedAlign > cgMod.GetABITypeAlignment(structType)) {
-                                unsafe { LLVMSetAlignment(allocaInst, requestedAlign) }
-                            }
-                        }
-                    }
-                }
-            }
-            unsafe {
-                LLVMBuildRetVoid(builder)
-                LLVMDisposeBuilder(builder)
-            }
         }
     }
 }

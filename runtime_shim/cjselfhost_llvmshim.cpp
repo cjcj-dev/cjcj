@@ -56,6 +56,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 #include "llvm/ADT/StringRef.h"
@@ -1118,4 +1119,38 @@ extern "C" void LLVMSelfhostNamedMetadataEraseFromParent(LLVMModuleRef M, const 
     if (auto *namedMD = unwrap(M)->getNamedMetadata(StringRef(Name, NameLen))) {
         namedMD->eraseFromParent();
     }
+}
+
+namespace {
+template <typename T, typename = void>
+struct HasSetCJStoreStrength : std::false_type {};
+
+template <typename T>
+struct HasSetCJStoreStrength<
+    T, std::void_t<decltype(std::declval<T *>()->setCJStoreStrength(0u))>>
+    : std::true_type {};
+
+template <typename StoreT>
+void SetStoreStrengthIfSupported(StoreT *store, uint32_t strength)
+{
+    if constexpr (HasSetCJStoreStrength<StoreT>::value) {
+        store->setCJStoreStrength(strength);
+    } else {
+        (void)store;
+        (void)strength;
+    }
+}
+} // namespace
+
+// W03: set managed AS1 store strength directly on llvm::StoreInst (llvm/IR/Instructions.h).
+extern "C" void CJCSetStoreCJStrength(LLVMValueRef StoreInstRef, uint32_t Strength)
+{
+    if (StoreInstRef == nullptr) {
+        return;
+    }
+    auto *store = dyn_cast<StoreInst>(unwrap(StoreInstRef));
+    if (store == nullptr) {
+        return;
+    }
+    SetStoreStrengthIfSupported(store, Strength);
 }

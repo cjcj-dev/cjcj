@@ -3,7 +3,7 @@ package cjcj::driver
 import std.collection.*
 import cjcj::incremental_compilation.{AtomicCopyFileToCache, CGUObjectCachePath, CGUPendingEntry,
     CommitPendingCGUEntries, ShouldUseCGUObjectCache}
-import cjcj::utils.{CJC_ASSERT_WITH_MSG, ConcurrencyBudget, ProfileRecorder}
+import cjcj::utils.CJC_ASSERT_WITH_MSG
 
 private func BackendPassPipeline(opts: DriverOptions): String {
     let items = ArrayList<String>()
@@ -91,25 +91,6 @@ public class CJNATIVEBackend <: Backend {
             eprintln("error: not found `llc` in the Cangjie installation, CANGJIE_HOME")
             return false
         }
-        return true
-    }
-
-    // Plan on the frontend thread: only immutable tool arguments are shared
-    // with a worker. No worker allocates paths in the temporary file manager.
-    func StartBitcode(file: TempFileInfo): Bool {
-        if (optPath.isEmpty() && !ResolveCompilerTools()) { return false }
-        let inputs = ArrayList<TempFileInfo>()
-        inputs.add(file)
-        let objects = PlanObjects(inputs)
-        let commands = backendCmds.remove(at: backendCmds.size - 1)
-        let verbose = driverOptions.enableVerbose
-        if (driver.streamTimer.isNone()) {
-            driver.streamTimer = Some(ProfileRecorder("Main Stage", "Stream opt+llc"))
-        }
-        driver.streamWorkers.add(ConcurrencyBudget.Get().SpawnUnbudgeted({ =>
-            ownerJob.ExecuteBatch(commands, verbose)
-        }))
-        driver.streamObjects[file.filePath] = objects[0]
         return true
     }
 

@@ -642,7 +642,8 @@ extend IRBuilder2 {
             options.mock == MockMode.ON || options.enableCompileTest || options.exportForTest) {
             return
         }
-        if (loaded.isNull() || DirectCalleeName(loaded) != "llvm.cj.gcread.ref") { return }
+        if (loaded.isNull() ||
+            (DirectCalleeName(loaded) != "llvm.cj.gcread.ref" && !IsManagedAS1RefLoadInst(loaded))) { return }
         if (originalType.IsEnum() || originalType.IsGeneric()) { return }
         let stripped = originalType.StripAllRefs()
         if (!stripped.IsClass() || stripped.IsAutoEnv()) { return }

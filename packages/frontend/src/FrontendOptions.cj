@@ -17,15 +17,7 @@ import cjcj::utils.{CJC_ASSERT, FileUtil}
 public open class GlobalOptions <: OptionBaseGlobalOptions & FinalizedModuleStream {
     public var inProcessBackendConfig: Option<InProcessBackendConfig> = None
     public var objectReady: Option<(TempFileInfo) -> Bool> = None
-    public var bitcodeReady: Option<(TempFileInfo) -> Bool> = None
     public var pendingCGUReady: Option<(CGUPendingEntry) -> Unit> = None
-    // Opt-in set by the driver together with bitcodeReady. CodeGen then writes and releases
-    // each split module as soon as its linkage is final, and bitcodeReady is notified in split
-    // order while later modules are still finalizing. Without it the emitter keeps the modules
-    // and streams them after CodeGen returns.
-    public var streamFinalizedModules: Bool = false
-    // Legacy split bitcode streaming stops when the frontend sees multiple packages.
-    public var finalizedStreamSinglePackage: Option<() -> Bool> = None
     private let finalizedStreamFiles = ArrayList<TempFileInfo>()
     private var finalizedStreamFailed: Bool = false
 
@@ -41,24 +33,14 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & FinalizedModuleStre
     }
 
     public func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>> {
-        if (finalizedStreamFailed) { return None }
-        let object = inProcessBackendConfig.isSome()
-        if (object) {
-            if (objectReady.isNone()) { return None }
-        } else {
-            if (enIncrementalCompilation || !streamFinalizedModules || bitcodeReady.isNone()) { return None }
-            if (let Some(singlePackage) <- finalizedStreamSinglePackage) {
-                if (!singlePackage()) {
-                    streamFinalizedModules = false
-                    return None
-                }
-            }
+        if (finalizedStreamFailed || inProcessBackendConfig.isNone() || objectReady.isNone()) {
+            return None
         }
-        let kind = if (object) { TempFileKind.T_OBJ } else { TempFileKind.T_BC }
         let paths = ArrayList<String>(total)
         finalizedStreamFiles.clear()
         for (index in 0..total) {
-            let path = CreateFrontendOutput(packageName, if (total == 1) { "" } else { index.toString() }, kind)
+            let path = CreateFrontendOutput(packageName, if (total == 1) { "" } else { index.toString() },
+                TempFileKind.T_OBJ)
             if (path.isEmpty()) {
                 finalizedStreamFailed = true
                 return None
@@ -78,8 +60,7 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & FinalizedModuleStre
         if (finalizedStreamFailed) {
             return
         }
-        let callback = if (inProcessBackendConfig.isSome()) { objectReady } else { bitcodeReady }
-        if (let Some(ready) <- callback) {
+        if (let Some(ready) <- objectReady) {
             if (!ready(file)) {
                 finalizedStreamFailed = true
             }

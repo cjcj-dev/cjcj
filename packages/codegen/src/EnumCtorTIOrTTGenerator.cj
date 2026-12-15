@@ -157,13 +157,11 @@ public class EnumCtorTIOrTTGenerator {
         if (cgCtx.GetCompileOptions().target.os != OSType.WINDOWS) {
             unsafe { LLVMSetLinkage(ti, LLVMLinkageValue(LLVMLinkage.LinkOnceODR)) }
         }
-        let layoutName = LLVMCStringToString(unsafe { LLVMGetStructName(layoutType) }) ?? ""
-        LLVMSetGlobalStringMetadata(llvmCtx, ti, GC_TYPE_META_NAME, layoutName)
+        LLVMSetGlobalLayoutMetadata(llvmCtx, ti, GC_TYPE_META_NAME, layoutType)
         if (!cgCtx.GetCompileOptions().disableReflection) {
             let mangledName = cgMod.EnumConstructorFactory(chirEnumType, ctorIndex)
             LLVMSetGlobalMetadata(llvmCtx, ti, "Reflection", CreateReflectionMetadata(llvmCtx, mangledName))
         }
-        cgCtx.AddGeneratedStructType(layoutName)
         cgCtx.RegisterStaticGIName(tiName)
     }
 

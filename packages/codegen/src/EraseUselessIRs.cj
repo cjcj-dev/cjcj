@@ -10,7 +10,7 @@ public func EraseUselessInstsAndDeclarationsImpl(cgMod: CGModule): Unit {
         var functionValue = unsafe { LLVMGetFirstFunction(moduleHandle.raw) }
         while (!functionValue.isNull()) {
             let nextFunction = unsafe { LLVMGetNextFunction(functionValue) }
-            if (!IsFunctionDeclaration(functionValue) && !HasLLVMName(functionValue, FOR_KEEPING_SOME_TYPES_FUNC_NAME)) {
+            if (!IsFunctionDeclaration(functionValue)) {
                 CGFunction.RemoveUnreachableBlocks(functionValue)
                 CGFunction.EraseUselessLoadAndAlloca(functionValue)
             }
@@ -188,16 +188,4 @@ private func IsLocalLinkage(globalValue: LLVMValueRef): Bool {
     let linkage = unsafe { LLVMGetLinkage(globalValue) }
     return linkage == LLVMLinkageValue(LLVMLinkage.Internal) ||
         linkage == LLVMLinkageValue(LLVMLinkage.Private)
-}
-
-private func HasLLVMName(value: LLVMValueRef, expected: String): Bool {
-    let name = unsafe { LLVMGetValueName(value) }
-    if (name.isNull()) {
-        return false
-    }
-    var matched = false
-    try (expectedCString = unsafe { LibC.mallocCString(expected) }.asResource()) {
-        matched = unsafe { strcmp(name, expectedCString.value) } == 0
-    }
-    return matched
 }

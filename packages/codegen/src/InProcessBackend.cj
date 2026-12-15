@@ -37,9 +37,18 @@ struct NativeBackendConfig {
 }
 
 foreign {
+    func CJCLLVMHasTargetForTriple(triple: CString): UInt8
     func LLVMSelfhostInitBackend(argc: Int32, argv: CPointer<CString>, outError: CPointer<CString>): Int32
     func LLVMSelfhostCompileModuleToObject(mod: LLVMModuleRef, cfg: CPointer<NativeBackendConfig>, path: CString,
         outError: CPointer<CString>): Int32
+}
+
+public func HasInProcessLLVMTargetForTriple(triple: String): Bool {
+    var available = false
+    try (text = unsafe { LibC.mallocCString(triple) }.asResource()) {
+        available = unsafe { CJCLLVMHasTargetForTriple(text.value) } != 0u8
+    }
+    return available
 }
 
 private func BackendResult(status: Int32, error: CString): (Bool, String) {

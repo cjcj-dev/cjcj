@@ -47,14 +47,12 @@ class CompilerRssLifetimeTest {
             options.saveTemps = true
             options.tempFolderPath = root
             @Assert(TempFileManager.Instance().Init(options, false))
-            let callbacks = ArrayList<Bool>()
-            options.bitcodeReady = Some({ file =>
-                callbacks.add(instance.chirData.isNone())
-                FileUtil.FileExist(file.filePath)
-            })
             @Assert(GetCodeGenBackend().EmitPackageBitcode(instance, false, CachedMangleMap(), false))
-            @Assert(callbacks.size, 2)
-            @Expect(callbacks.toArray(), [true, true])
+            @Expect(instance.chirData.isNone())
+            @Assert(options.frontendOutputFiles.size, 2)
+            for (file in options.frontendOutputFiles) {
+                @Expect(FileUtil.FileExist(file.filePath))
+            }
             instance.FreeCHIRData()
             instance.FreeCHIRData()
             @Expect(instance.chirData.isNone())

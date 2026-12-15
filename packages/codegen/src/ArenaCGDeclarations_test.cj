@@ -146,20 +146,9 @@ class ArenaCGDeclarationsTest {
     // Compare every emitted auxiliary global as well as the top-level TypeInfo.
     // Module-local metadata node numbering depends on unrelated module flags.
     private func LayoutMetadata(context: LLVMContextHandle, gv: LLVMValueRef): Option<String> {
-        let kind = LLVMGetMDKindID(context, GC_TYPE_META_NAME)
-        var result: Option<String> = None
-        try (count = LibC.malloc<UIntNative>().asResource()) {
-            let entries = unsafe { LLVMGlobalCopyAllMetadata(gv, count.value) }
-            for (i in 0..UInt32(unsafe { count.value.read() })) {
-                if (unsafe { LLVMValueMetadataEntriesGetKind(entries, i) } == kind) {
-                    let node = unsafe { LLVMValueMetadataEntriesGetMetadata(entries, i) }
-                    result = LLVMGetMDStringValue(LLVMGetMDNodeOperands(LLVMMetadataToValue(context, node))[0])
-                    break
-                }
-            }
-            unsafe { LLVMDisposeValueMetadataEntries(entries) }
-        }
-        return result
+        let node = LLVMGetGlobalMetadata(context, gv, GC_TYPE_META_NAME) ?? return None
+        let layoutTy = LLVMGetLayoutMetadataType(node) ?? return None
+        return Some(Print(layoutTy))
     }
 
     private func CompareGlobals(actual: LLVMModuleHandle, expected: LLVMModuleHandle): Unit {
@@ -913,16 +902,26 @@ class ArenaCGDeclarationsTest {
                 @Expect(bound.signature.GetParamTypeId(2), refs)
                 @Expect(Print(layouts.TryGetLayout(refs).getOrThrow().valueType), "[2 x ptr addrspace(1)]")
                 for (decl in [fn, bound.GetRawFunction()]) {
-                    @Expect(!HasAttributeAtIndex(decl, 1u32, "cj-agg-type")) // sret
-                    for ((idx, ty) in [(2u32, record), (3u32, pair), (6u32, maybe)]) {
+                    @Expect(GetCJParamLayout(decl, 0u32).isNone()) // sret
+                    for ((idx, ty) in [(1u32, record), (2u32, pair), (5u32, maybe)]) {
                         let raw = layouts.TryGetLayout(ty).getOrThrow().valueType
-                        let name = LLVMCStringToString(unsafe { LLVMGetStructName(raw) }).getOrThrow()
-                        @Expect(GetStringAttributeValueAtIndex(decl, idx, "cj-agg-type"), Some(name))
+                        let layout = GetCJParamLayout(decl, idx).getOrThrow()
+                        @Expect(Print(layout), Print(raw))
+                        @Expect(!HasAttributeAtIndex(decl, idx + 1u32, "cj-agg-type"))
                     }
-                    @Expect(!HasAttributeAtIndex(decl, 4u32, "cj-agg-type")) // LLVM array
-                    @Expect(!HasAttributeAtIndex(decl, 5u32, "cj-agg-type")) // AS1 reference
+                    @Expect(GetCJParamLayout(decl, 3u32).isNone()) // LLVM array
+                    @Expect(GetCJParamLayout(decl, 4u32).isNone()) // AS1 reference
                 }
-                @Expect(ValueText(fn), ValueText(bound.GetRawFunction()))
+                // Metadata node numbering is module-local (!0 vs !6); strip it when comparing declarations across modules.
+                let stripLayouts = { text: String =>
+                    if (let Some(idx) <- text.indexOf("!cj.param.layouts !")) {
+                        let tail = text[idx + "!cj.param.layouts !".size..]
+                        let space = tail.indexOf(" ").getOrThrow()
+                        return text[0..idx] + tail[space + 1..]
+                    }
+                    return text
+                }
+                @Expect(stripLayouts(ValueText(fn)), stripLayouts(ValueText(bound.GetRawFunction())))
             } finally { module.Clear() }
         }
     }
@@ -1068,10 +1067,29 @@ class ArenaCGDeclarationsTest {
                 module.GenTypeInfo()
                 let syncedNode = module.GetArenaCGType(old.TypeAt(leafTy)).GetTypeInfo()
                 @Expect(ValueText(unsafe { LLVMGetOperand(LLVMGetInitializer(syncedNode), UInt32(TypeInfoLayout.gctibIndex)) }), gctib)
+                let normalizeDecl = { text: String =>
+                    var out = text
+                    if (let Some(idx) <- out.indexOf("!cj.param.layouts !")) {
+                        let tail = out[idx + "!cj.param.layouts !".size..]
+                        let space = tail.indexOf(" ").getOrThrow()
+                        out = out[0..idx] + tail[space + 1..]
+                    }
+                    if (let Some(idx) <- out.indexOf(" #")) {
+                        let tail = out[idx + 2..]
+                        if (let Some(space) <- tail.indexOf(" ")) {
+                            out = out[0..idx] + tail[space..]
+                        }
+                    }
+                    return out
+                }
                 let fn = module.GetOrInsertCGFunction(decls.FindFunction("@apply")).GetRawFunction()
-                @Expect(ValueText(applied), ValueText(fn))
+                @Expect(normalizeDecl(ValueText(applied)), normalizeDecl(ValueText(fn)))
+                @Expect(GetCJParamLayout(applied, 1u32).map({ ty => Print(ty) }),
+                    GetCJParamLayout(fn, 1u32).map({ ty => Print(ty) }))
                 let overrideFn = module.GetOrInsertCGFunction(decls.FindFunction("@override"))
-                @Expect(ValueText(overridden), ValueText(overrideFn.GetRawFunction()))
+                @Expect(normalizeDecl(ValueText(overridden)), normalizeDecl(ValueText(overrideFn.GetRawFunction())))
+                @Expect(GetCJParamLayout(overridden, 1u32).map({ ty => Print(ty) }),
+                    GetCJParamLayout(overrideFn.GetRawFunction(), 1u32).map({ ty => Print(ty) }))
                 let gv = module.GetOrInsertGlobalVariable(decls.FindGlobal("@root")).GetRawValue()
                 @Expect(ValueText(root), ValueText(gv))
                 CompareGlobals(mod, module.GetLLVMModule().getOrThrow())
@@ -1109,7 +1127,10 @@ class ArenaCGDeclarationsTest {
                 let nested = unsafe { LLVMStructGetTypeAtIndex(registered.layoutType, 1) }
                 let rawInner = unsafe { LLVMStructGetTypeAtIndex(nested, 0) }
                 @Expect(module.GetCGContext().GetLLVMTypeAlignment(rawInner), Some(32u32))
-                @Expect(module.GetCGContext().IsGeneratedStructType(STRUCT_TYPE_PREFIX + "decls:Inner"), true)
+                try (key = unsafe { LibC.mallocCString(STRUCT_TYPE_PREFIX + "decls:Inner") }.asResource()) {
+                    let innerStruct = unsafe { LLVMGetTypeByName2(module.GetLLVMContext().raw, key.value) }
+                    @Expect(!innerStruct.isNull() && unsafe { LLVMIsOpaqueStruct(innerStruct) } == 0, true)
+                }
                 for ((name, layout) in [("_Outer", actual), ("_Inner", innerLayout)]) {
                     let decl = decls.GetStructs().filter({ item => item.GetIdentifier() == name })[0]
                     let expected = module.GetArenaCGType(decl.GetType().getOrThrow())

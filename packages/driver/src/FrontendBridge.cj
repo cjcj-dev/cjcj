@@ -2,27 +2,35 @@ package cjcj::driver
 
 import std.collection.*
 import std.env.getVariable
-import cjcj::utils.ConcurrencyBudget
 import cjcj::basic.DiagFormat as BasicDiagFormat
-import cjcj::frontend.{CompilerInvocation, DumpAction, GetCodeGenBackend, GlobalOptions}
+import cjcj::frontend.{CompilerInvocation, DumpAction, GetCodeGenBackend, GlobalOptions, TryGetCodeGenBackend}
 import cjcj::incremental_compilation.CGUPendingEntry
 import cjcj::option.InProcessBackendConfig
 import cjcj::frontend_tool.{DefaultCompilerInstance, ExecuteFrontendByDriver, FrontendExecutionResult,
     FrontendOutputs, IncrementalCompilerInstance, NeedCreateIncrementalCompilerInstance}
 import cjcj::option.DiagFormat as OptionDiagFormat
 
-func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64): Bool {
+private func DefaultHasInProcessTarget(triple: String): Bool {
+    if (let Some(backend) <- TryGetCodeGenBackend()) {
+        return backend.HasTargetForTriple(triple)
+    }
+    return !triple.startsWith("wasm")
+}
+
+func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64,
+    hasTarget!: (String) -> Bool = DefaultHasInProcessTarget): Bool {
     let arch = opts.target.arch
     let supported = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64 ||
-        arch == ArchType.ARM32
-    // Keep Wasm fail-closed while EmitPackageIR.cj PlanFinalizedModuleStream still
-    // declines Wasm streaming and official host SDKs omit the WebAssembly LLVM target.
+        arch == ArchType.ARM32 || arch == ArchType.WASM32
     if (moduleCount <= 0 || !supported || opts.backend != BackendType.CJNATIVE || opts.IsLTOEnabled() || opts.saveTemps ||
-        opts.NeedDumpIRToScreen() || opts.NeedDumpIRToFile() || opts.target.IsWasm() ||
+        opts.NeedDumpIRToScreen() || opts.NeedDumpIRToFile() ||
         opts.IsSancovOptionEnabled() ||
         !opts.optArg.isEmpty() || !opts.llcArg.isEmpty() || !opts.optPassOptions.isEmpty() ||
         opts.enablePgoInstrGen || opts.enablePgoInstrUse || opts.IsObfuscationEnabled() ||
         opts.outputMode == OutputMode.CJO || opts.outputMode == OutputMode.CHIR || opts.IsEmitCHIREnable()) {
+        return false
+    }
+    if (!hasTarget(opts.target.GetEffectiveTripleString())) {
         return false
     }
     if (let Some(value) <- getVariable("CJCJ_INPROCESS_BACKEND")) {
@@ -153,16 +161,6 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     let frontendGlobalOptions = DriverFrontendOptions(driver)
     compilerInvocation.globalOptions = frontendGlobalOptions
     let opts = driver.driverOptions
-    let inProcess = ShouldUseInProcessBackend(opts, 1)
-    // In-process finalizers emit objects directly on the codegen task queue.
-    if (!inProcess && !opts.enIncrementalCompilation && opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 &&
-        !opts.saveTemps && opts.bcInputFiles.isEmpty() && !ConcurrencyBudget.Get().IsEnabled()) {
-        let stream = CJNATIVEBackend(Job(), opts, driver)
-        compilerInvocation.globalOptions.bitcodeReady = Some({ file: TempFileInfo => stream.StartBitcode(file) })
-        // Same conditions as bitcodeReady: CodeGen hands each split module to the stream as
-        // soon as it is finalized instead of keeping all of them until `Save bc file`.
-        compilerInvocation.globalOptions.streamFinalizedModules = true
-    }
     compilerInvocation.globalOptions.executablePath = driver.executableName
     if (compilerInvocation.globalOptions.scanDepPkg) {
         compilerInvocation.frontendOptions.dumpAction = DumpAction.DUMP_DEP_PKG
@@ -186,11 +184,6 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     } else {
         DefaultCompilerInstance(compilerInvocation, diag)
     }
-    // Decline the finalized-module stream once a splitting package sees more than one CHIR
-    // package. Finished packages leave that list, so the last package can still stream.
-    compilerInvocation.globalOptions.finalizedStreamSinglePackage = Some({ =>
-        frontendInstance.core.GetAllArenaPackages().size <= 1
-    })
     var failed = false
     try {
     let frontendOptions = FrontendOutputs()

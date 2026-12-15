@@ -97,7 +97,8 @@ class LoadEmissionTest {
             let body = VerifiedIR(module).split("@references(")[1].split("\n}")[0]
             @Expect(body.contains("%local.ref = load ptr addrspace(1), ptr %local"))
             @Expect(body.contains("%literal.ref = load ptr addrspace(1), ptr @immutable_record"))
-            @Expect(body.contains("call ptr addrspace(1) @llvm.cj.gcread.ref("))
+            @Expect(body.contains("%gcread.ref = load ptr addrspace(1), ptr addrspace(1)"))
+            @Expect(!body.contains("@llvm.cj.gcread.ref("))
             @Expect(body.contains("call ptr addrspace(1) @llvm.cj.atomic.load("))
             @Expect(body.contains("call ptr addrspace(1) @llvm.cj.gcread.static.ref(ptr @mutable_record)"))
             @Expect(body.contains("call void @llvm.cj.gcread.struct."))

@@ -278,9 +278,6 @@ private class StructMetadataInfo <: MetadataInfo {
             }
             GenerateStructMetadata((typeDef), doneSet)
         }
-        for (typeName in doneSet) {
-            module.GetCGContext().AddGeneratedStructType(typeName)
-        }
     }
 
     private func GenerateStructMetadata(sd: ArenaDefinition, doneSet: HashSet<String>): Unit {

@@ -1099,11 +1099,13 @@ public class ColdRaiseOutlinerTest {
                     let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exception]))
                 })
             AddAggregateParamAttribute(parent, 1u32, record)
-            @Assert(GetStringAttributeValueAtIndex(parent, 2u32, "cj-agg-type"), Some(recordName))
+            @Assert(GetCJParamLayout(parent, 1u32).map({ ty => ty.toUIntNative() }), Some(record.toUIntNative()))
+            @Expect(!HasAttributeAtIndex(parent, 2u32, "cj-agg-type"))
             @Assert(OutlineColdRaiseBlocksUnchecked(module, parent), 1)
             let helper = Callees(parent)[0]
             @Assert(unsafe { LLVMCountParams(helper) }, 1u32)
-            @Expect(GetStringAttributeValueAtIndex(helper, 1u32, "cj-agg-type"), Some(recordName))
+            @Expect(GetCJParamLayout(helper, 0u32).map({ ty => ty.toUIntNative() }), Some(record.toUIntNative()))
+            @Expect(!HasAttributeAtIndex(helper, 1u32, "cj-agg-type"))
             @Expect(module.Verify(), true)
         } finally {
             module.Clear()

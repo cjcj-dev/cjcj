@@ -123,6 +123,91 @@ extend IRBuilder2 {
         return !base.isNull() && !unsafe { LLVMIsAGlobalVariable(base) }.isNull()
     }
 
+    internal func IsManagedAS1RefLoadInst(value: LLVMValueRef): Bool {
+        if (value.isNull() || unsafe { LLVMIsALoadInst(value) }.isNull()) {
+            return false
+        }
+        if ((GetPointerAddressSpace(value) ?? 0u32) != 1u32) {
+            return false
+        }
+        let slot = unsafe { LLVMGetOperand(value, 0u32) }
+        if (slot.isNull() || (GetPointerAddressSpace(slot) ?? 0u32) != 1u32) {
+            return false
+        }
+        if (LLVMGetInstructionMetadata(GetLLVMContext(), value, "cj.plain.slot").isSome() ||
+            LLVMGetInstructionMetadata(GetLLVMContext(), value, "cj.colored.value").isSome()) {
+            return false
+        }
+        return !IsPlainLocalReferenceAddress(slot)
+    }
+
+    private func ParamIndexOfArgument(arg: LLVMValueRef): Option<(LLVMValueRef, UInt32)> {
+        if (arg.isNull() || unsafe { LLVMIsAArgument(arg) }.isNull()) {
+            return None
+        }
+        let fn = unsafe { LLVMGetParamParent(arg) }
+        if (fn.isNull()) {
+            return None
+        }
+        var param = unsafe { LLVMGetFirstParam(fn) }
+        var idx: UInt32 = 0u32
+        while (!param.isNull()) {
+            if (param.toUIntNative() == arg.toUIntNative()) {
+                return Some((fn, idx))
+            }
+            param = unsafe { LLVMGetNextParam(param) }
+            idx++
+        }
+        return None
+    }
+
+    // Mirror LLVM CJBarrierSplit::keepsIntrinsicBaseObj (CJBarrierSplit.cpp:326-346):
+    // only record_mut ($BP companion owner / this receiver), explicit inttoptr/null
+    // global-struct sentinels, or non-AS1/plain slots retain the baseObj-carrying
+    // barrier intrinsic. Ordinary managed heap accesses emit native AS1 load/store.
+    private func KeepsIntrinsicBaseObj(baseObj: LLVMValueRef, slot: LLVMValueRef): Bool {
+        if (slot.isNull() || (GetPointerAddressSpace(slot) ?? 0u32) != 1u32 ||
+            IsPlainLocalReferenceAddress(slot)) {
+            return true
+        }
+        if (baseObj.isNull() || !unsafe { LLVMIsAConstantPointerNull(baseObj) }.isNull()) {
+            return true
+        }
+        let strippedBase = StripSameAddrSpacePointerOffsets(baseObj, 1u32)
+        let baseRoot = if (strippedBase.isNull()) { baseObj } else { strippedBase }
+        if (!unsafe { LLVMIsAConstantPointerNull(baseRoot) }.isNull()) {
+            return true
+        }
+        if (!unsafe { LLVMIsAInstruction(baseRoot) }.isNull() &&
+            unsafe { LLVMGetInstructionOpcode(baseRoot) } == 40) {
+            return true
+        }
+        if (!unsafe { LLVMIsAConstantExpr(baseRoot) }.isNull() &&
+            unsafe { LLVMGetConstOpcode(baseRoot) } == 40) {
+            return true
+        }
+        if (let Some((fn, argNo)) <- ParamIndexOfArgument(baseRoot)) {
+            if (HasStringAttributeAtIndex(fn, UInt32.Max, STRUCT_MUT_FUNC_ATTR)) {
+                let thisIndex: UInt32 = if (HasAttributeAtIndex(fn, 1u32, "sret")) { 1u32 } else { 0u32 }
+                if (argNo == thisIndex + 1u32) {
+                    return true
+                }
+            }
+        }
+        let strippedSlot = StripSameAddrSpacePointerOffsets(slot, 1u32)
+        if (!strippedSlot.isNull()) {
+            if (let Some((fn, argNo)) <- ParamIndexOfArgument(strippedSlot)) {
+                if (HasStringAttributeAtIndex(fn, UInt32.Max, STRUCT_MUT_FUNC_ATTR)) {
+                    let thisIndex: UInt32 = if (HasAttributeAtIndex(fn, 1u32, "sret")) { 1u32 } else { 0u32 }
+                    if (argNo == thisIndex) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     // Tier A: Positive, fail-closed proof that `value` is a globally escaped GC-managed heap root
     // (static global ref from a proven GlobalVariable slot, or weakref/gcread.ref where BOTH owner
     // operand 0 and the stripped field slot base of operand 1 are proven Tier A). Such references cannot
@@ -163,6 +248,9 @@ extend IRBuilder2 {
                         IsProvenGlobalEscapedHeapBaseRec(slotBase, active, memo)
                 }
             }
+        } else if (IsManagedAS1RefLoadInst(value)) {
+            let slotBase = StripSameAddrSpacePointerOffsets(unsafe { LLVMGetOperand(value, 0u32) }, 1u32)
+            proven = !slotBase.isNull() && IsProvenGlobalEscapedHeapBaseRec(slotBase, active, memo)
         } else if (!unsafe { LLVMIsABitCastInst(value) }.isNull()) {
             proven = IsProvenGlobalEscapedHeapBaseRec(unsafe { LLVMGetOperand(value, 0u32) }, active, memo)
         } else if (!unsafe { LLVMIsASelectInst(value) }.isNull()) {
@@ -238,6 +326,8 @@ extend IRBuilder2 {
                 calleeName == "llvm.cj.gcread.ref") {
                 proven = IsProvenGlobalEscapedHeapBaseRec(value, globalActive, globalMemo)
             }
+        } else if (IsManagedAS1RefLoadInst(value)) {
+            proven = IsProvenGlobalEscapedHeapBaseRec(value, globalActive, globalMemo)
         } else if (!unsafe { LLVMIsABitCastInst(value) }.isNull()) {
             proven = IsProvenManagedHeapBaseRec(unsafe { LLVMGetOperand(value, 0u32) }, active, memo,
                 globalActive, globalMemo)
@@ -703,14 +793,27 @@ extend IRBuilder2 {
         strength: GCWriteStrength, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
         let gcRefType = ArenaCGType.GetRefType(GetLLVMContext())
         let gcRefPtrType = unsafe { LLVMPointerType(gcRefType, 1u32) }
-        let args = ArrayList<LLVMValueRef>()
-        args.add(CreatePointerCast(value, gcRefType, name: "gcwrite.val"))
-        args.add(CreatePointerCast(baseObj, gcRefType, name: "gcwrite.base"))
-        args.add(CreatePointerCast(fieldPtr, gcRefPtrType, name: "gcwrite.field"))
         let isOrdinary = match (writeKind) {
             case ModalWriteKind.ORDINARY => true
             case _ => false
         }
+        let isKnownStrength = match (strength) {
+            case GCWriteStrength.STRONG | GCWriteStrength.NO_KEEP_ALIVE => true
+            case _ => false
+        }
+        if (isOrdinary && isKnownStrength && !KeepsIntrinsicBaseObj(baseObj, fieldPtr)) {
+            CheckNoWriteBarrierRec()
+            let val = CreatePointerCast(value, gcRefType, name: "gcwrite.val")
+            let slot = CreatePointerCast(fieldPtr, gcRefPtrType, name: "gcwrite.field")
+            let store = CreateStore(val, slot)
+            unsafe { CJCSetStoreCJStrength(store, UInt32(strength.Encode())) }
+            SetHeapSlotMetadata(store, baseObj, fieldPtr)
+            return store
+        }
+        let args = ArrayList<LLVMValueRef>()
+        args.add(CreatePointerCast(value, gcRefType, name: "gcwrite.val"))
+        args.add(CreatePointerCast(baseObj, gcRefType, name: "gcwrite.base"))
+        args.add(CreatePointerCast(fieldPtr, gcRefPtrType, name: "gcwrite.field"))
         let name = match (writeKind) {
             case ModalWriteKind.ORDINARY =>
                 args.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), strength.Encode(), 0) })
@@ -741,34 +844,19 @@ extend IRBuilder2 {
         return CreateIntrinsicCallNoInvoke(GCWRITE_STATIC_REF_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(), args)
     }
 
-    private func SetAggTypeMetadata(call: LLVMValueRef, aggregateType: LLVMTypeRef,
-        layoutPrefix!: String = "cjcj.aggregate."): Unit {
+    private func SetAggTypeMetadata(call: LLVMValueRef, aggregateType: LLVMTypeRef): Unit {
         if (call.isNull()) { return }
         if (aggregateType.isNull() || unsafe { LLVMTypeIsSized(aggregateType) } == 0) {
             InternalError("struct barrier requires a sized LLVM aggregate")
             return
         }
-        let kind = unsafe { LLVMGetTypeKind(aggregateType) }
-        var layout = aggregateType
-        if (kind != BUILDER_LLVM_STRUCT_TYPE_KIND || unsafe { LLVMGetStructName(layout) }.isNull()) {
-            // AggType is a name lookup after bitcode readback. Give literal layouts an
-            // identified equivalent, preserving packed fields and array element counts.
-            let spelling = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(aggregateType) })
-            layout = GetOrCreateNamedStructType(GetLLVMContext(), layoutPrefix + spelling)
-            if (unsafe { LLVMIsOpaqueStruct(layout) } != 0) {
-                if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND) {
-                    SetStructTypeBody(layout, GetStructElements(aggregateType),
-                        packed: unsafe { LLVMIsPackedStruct(aggregateType) } != 0)
-                } else {
-                    SetStructTypeBody(layout, ArrayList<LLVMTypeRef>([aggregateType]))
-                }
-            }
+        let layout = if (unsafe { LLVMGetTypeKind(aggregateType) } == BUILDER_LLVM_STRUCT_TYPE_KIND) {
+            aggregateType
+        } else {
+            CreateAnonymousStructType(ArrayList<LLVMTypeRef>([aggregateType]))
         }
-        let name = LLVMCStringToString(unsafe { LLVMGetStructName(layout) }).getOrThrow()
-        // KeepSomeTypesManually retains the layout even when opaque pointers and
-        // the metadata string are its only uses in this submodule.
-        GetCGContext().AddGeneratedStructType(name)
-        LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType", LLVMCreateMDTupleFromString(GetLLVMContext(), name))
+        LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType",
+            LLVMCreateLayoutMetadata(GetLLVMContext(), layout))
     }
 
     public func CallGCWriteStaticAgg(structType: LLVMTypeRef,
@@ -823,7 +911,7 @@ extend IRBuilder2 {
         if (call.isNull()) {
             InternalError("llvm.cj.copy.no.ref.struct call is null")
         }
-        SetAggTypeMetadata(call, structType, layoutPrefix: "cjcj.copy.no.ref.array.")
+        SetAggTypeMetadata(call, structType)
         return call
     }
 
@@ -939,12 +1027,18 @@ extend IRBuilder2 {
     public func CallGCReadRef(baseObject: LLVMValueRef, place: LLVMValueRef): LLVMValueRef {
         let refTy = ArenaCGType.GetRefType(GetLLVMContext())
         let refPlaceTy = unsafe { LLVMPointerType(refTy, 1u32) }
-        let args = ArrayList<LLVMValueRef>()
-        args.add(CreatePointerCast(baseObject, refTy, name: "gcread.ref.base"))
-        args.add(CreatePointerCast(place, refPlaceTy, name: "gcread.ref.place"))
-        let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.ref", ArrayList<LLVMTypeRef>(), args, name: "gcread.ref")
-        SetHeapSlotMetadata(call, baseObject, place)
-        return call
+        let slot = CreatePointerCast(place, refPlaceTy, name: "gcread.ref.place")
+        if (KeepsIntrinsicBaseObj(baseObject, place)) {
+            let args = ArrayList<LLVMValueRef>()
+            args.add(CreatePointerCast(baseObject, refTy, name: "gcread.ref.base"))
+            args.add(slot)
+            let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.ref", ArrayList<LLVMTypeRef>(), args, name: "gcread.ref")
+            SetHeapSlotMetadata(call, baseObject, place)
+            return call
+        }
+        let load = BuildPlainLoad(refTy, slot, "gcread.ref")
+        SetHeapSlotMetadata(load, baseObject, place)
+        return load
     }
 
     public func CallGCRead(args: ArrayList<LLVMValueRef>): LLVMValueRef {

@@ -1447,14 +1447,13 @@ public class ArenaCodeGenTest {
         @Expect(ir.contains("call void @llvm.cj.gcread.generic(") ||
             ir.contains("call void @llvm.cj.assign.generic(") ||
             ir.contains("call void @llvm.cj.gcwrite.generic.payload("), true)
-        var strong: Int64 = 0
-        var weak: Int64 = 0
-        for (line in ir.split("\n") where line.contains("@llvm.cj.gcwrite.ref(")) {
-            if (line.contains("i32 1)")) { strong++ }
-            if (line.contains("i32 2)")) { weak++ }
+        var nativeWrites: Int64 = 0
+        for (line in ir.split("\n") where line.contains("store ptr addrspace(1)") &&
+            line.contains(", ptr addrspace(1)")) {
+            nativeWrites++
         }
-        @Expect(strong, 2)
-        @Expect(weak, 1)
+        @Expect(nativeWrites, 3)
+        @Expect(!ir.contains("@llvm.cj.gcwrite.ref("))
     }
 
     @TestCase
@@ -1462,13 +1461,12 @@ public class ArenaCodeGenTest {
         for (tryApply in [false, true]) {
             let ir = EmitDelegatedReceiverStores(tryApply)
             let writes = ArrayList<String>()
-            for (line in ir.split("\n") where line.contains("@llvm.cj.gcwrite.ref(") &&
-                !line.startsWith("declare ")) {
+            for (line in ir.split("\n") where line.contains("store ptr addrspace(1)") &&
+                line.contains(", ptr addrspace(1)")) {
                 writes.add(line)
             }
             @Assert(writes.size, 2)
-            @Expect(writes[0].contains("i32 1)"), true)
-            @Expect(writes[1].contains("i32 2)"), true)
+            @Expect(!ir.contains("@llvm.cj.gcwrite.ref("))
         }
     }
 

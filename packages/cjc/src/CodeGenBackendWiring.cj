@@ -1,15 +1,15 @@
 package cjc
 
 import std.collection.ArrayList
-import std.sync.Mutex
 import cjcj::basic.DiagCategory
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker, LocalLoweringTargetChecker}
 import cjcj::codegen.{CGUObjectCacheSession, ClearPackageModules, ComputeCGUContentHash,
-    GenPackageModules as CodegenGenPackageModules, InitInProcessLLVMBackend as InitLLVM, LLVMModuleHandle,
+    GenPackageModules as CodegenGenPackageModules, HasInProcessLLVMTargetForTriple,
+    InitInProcessLLVMBackend as InitLLVM, LLVMModuleHandle,
     ReadBitcodeSourceFileName, SavePackageModule, ShouldUseCGUObjectCache}
 import cjcj::frontend.{CodeGenBackend, CompilerInstance, GenWithLocalLoweringDiagnostics, GlobalOptions}
 import cjcj::incremental_compilation.{CGUPendingEntry, CachedMangleMap}
-import cjcj::option.{OutputMode, TempFileInfo, TempFileKind}
+import cjcj::option.{OutputMode, TempFileKind}
 import cjcj::utils.{CJC_ASSERT, ProfileRecorder, ReleasePhaseFreeHeap, TaskQueue, TaskResult}
 
 class LLVMCodeGenBackend <: CodeGenBackend {
@@ -20,6 +20,10 @@ class LLVMCodeGenBackend <: CodeGenBackend {
 
     public func InitInProcessLLVMBackend(argv: Array<String>): (Bool, String) {
         return InitLLVM(argv)
+    }
+
+    public func HasTargetForTriple(triple: String): Bool {
+        return HasInProcessLLVMTargetForTriple(triple)
     }
 
     public func ReadBitcodeModuleInfo(bcPath: String): (Bool, String, Option<String>) {
@@ -97,26 +101,6 @@ private func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement
         }
         let recorder = ProfileRecorder("CodeGen", "Save bc file")
         try {
-            if (!options.enIncrementalCompilation && !compilingMultiplePackages && llvmModules.size > 1 &&
-                let Some(ready) <- options.bitcodeReady) {
-                // Pre-allocate bitcode paths in deterministic split order on the frontend thread
-                // so frontendOutputFiles and linker input order never depend on worker completion order.
-                let paths = ArrayList<String>(llvmModules.size)
-                let fileInfos = ArrayList<TempFileInfo>(llvmModules.size)
-                for (index in 0..llvmModules.size) {
-                    let path = options.CreateFrontendOutput(fullPackageName, index.toString(), TempFileKind.T_BC)
-                    if (path.isEmpty()) { return false }
-                    paths.add(path)
-                    fileInfos.add(options.frontendOutputFiles[options.frontendOutputFiles.size - 1])
-                }
-                let saved = StreamGeneratedBitcode(llvmModules, paths, fileInfos, ready,
-                    maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
-                if (saved && options.enIncrementalCompilation) {
-                    RecordIncrementalBitcodeFiles(instance, options, fullPackageName,
-                        compilingMultiplePackages, llvmModules.size)
-                }
-                return saved
-            }
             options.UpdateCachedDirName(fullPackageName)
             if (ShouldUseCGUObjectCache(options) && !llvmModules.isEmpty()) {
                 let session = CGUObjectCacheSession(options, fullPackageName, llvmModules.size)
@@ -218,124 +202,6 @@ internal func RecordIncrementalBitcodeFiles(instance: CompilerInstance, options:
             instance.cachedInfo.bitcodeFilesName.add("${index}-${fileName}")
         }
     }
-}
-
-// Write and optionally dispose each module in parallel, notifying `ready` on the
-// calling thread as soon as each bitcode file is flushed and its native module/context
-// memory has been released.
-func StreamGeneratedBitcode(modules: ArrayList<LLVMModuleHandle>, paths: ArrayList<String>,
-    fileInfos: ArrayList<TempFileInfo>, ready: (TempFileInfo) -> Bool,
-    maxWorkers!: Int64 = 0, disposeAfterWrite!: Bool = false): Bool {
-    CJC_ASSERT(modules.size == paths.size)
-    CJC_ASSERT(modules.size == fileInfos.size)
-    if (modules.isEmpty()) {
-        return true
-    }
-    if (modules.size == 1) {
-        var writeFailed = false
-        let saved = try {
-            let ok = SavePackageModule(modules[0], paths[0])
-            if (!ok) {
-                eprintln("error: failed to write LLVM bitcode file: " + paths[0])
-            }
-            ok
-        } catch (e: Exception) {
-            writeFailed = true
-            throw e
-        } finally {
-            if (disposeAfterWrite) {
-                try { modules[0].close() } catch (e: Exception) {
-                    if (!writeFailed) { throw e }
-                }
-            }
-        }
-        if (!saved) { return false }
-        return ready(fileInfos[0])
-    }
-    let width = if (maxWorkers > 0 && maxWorkers < modules.size) { maxWorkers } else { modules.size }
-    let lock = Mutex()
-    let readyCond = synchronized(lock) { lock.condition() }
-    let completed = ArrayList<(Int64, Bool, Option<Exception>)>()
-    let queue = TaskQueue(width)
-    for (index in 0..modules.size) {
-        let module = modules[index]
-        let path = paths[index]
-        let idx = index
-        let _ = queue.AddTask<Unit>({ =>
-            var saved = false
-            var workerErr: Option<Exception> = None
-            try {
-                saved = SavePackageModule(module, path)
-                if (!saved) {
-                    eprintln("error: failed to write LLVM bitcode file: " + path)
-                }
-            } catch (e: Exception) {
-                workerErr = Some(e)
-            } finally {
-                try {
-                    if (disposeAfterWrite) {
-                        try {
-                            module.close()
-                        } catch (closeErr: Exception) {
-                            if (workerErr.isNone()) { workerErr = Some(closeErr) }
-                        }
-                    }
-                } finally {
-                    // Always publish completion (even if an Error unwinds) so the
-                    // calling thread never waits forever on readyCond.
-                    synchronized(lock) {
-                        completed.add((idx, saved, workerErr))
-                        readyCond.notifyAll()
-                    }
-                }
-            }
-        }, priority: UInt64(modules.size - index))
-    }
-    queue.RunInBackground()
-    var allSaved = true
-    var firstFailure: Option<Exception> = None
-    var readyFailure: Option<Exception> = None
-    try {
-        var received: Int64 = 0
-        let batch = ArrayList<(Int64, Bool, Option<Exception>)>()
-        while (received < modules.size) {
-            batch.clear()
-            synchronized(lock) {
-                while (completed.isEmpty()) {
-                    readyCond.wait()
-                }
-                for (item in completed) { batch.add(item) }
-                completed.clear()
-            }
-            for ((idx, saved, err) in batch) {
-                received++
-                if (let Some(e) <- err) {
-                    if (firstFailure.isNone()) { firstFailure = Some(e) }
-                    allSaved = false
-                } else if (!saved) {
-                    allSaved = false
-                } else if (allSaved && firstFailure.isNone() && readyFailure.isNone()) {
-                    try {
-                        if (!ready(fileInfos[idx])) {
-                            allSaved = false
-                        }
-                    } catch (e: Exception) {
-                        readyFailure = Some(e)
-                        allSaved = false
-                    }
-                }
-            }
-        }
-    } finally {
-        queue.WaitForAllTasksCompleted()
-    }
-    if (let Some(failure) <- firstFailure) {
-        throw failure
-    }
-    if (let Some(failure) <- readyFailure) {
-        throw failure
-    }
-    return allSaved
 }
 
 // Consume every native writer result before publishing successful codegen/cache state.

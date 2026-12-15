@@ -46,9 +46,14 @@ extern cl::opt<bool> CJPipeline, DisableGCSupport, EnableBarrierOnly, EnableSafe
 }
 
 namespace {
-std::once_flag passesOnce, optionsOnce;
+std::once_flag targetsOnce, passesOnce, optionsOnce;
 constexpr int uninitialized = 0, ready = 1, failed = 2;
 std::atomic<int> backendState{uninitialized};
+
+void initializeTargetInfos()
+{
+    std::call_once(targetsOnce, [] { InitializeAllTargetInfos(); });
+}
 
 void initializeBackendPasses()
 {
@@ -367,6 +372,14 @@ extern "C" int LLVMSelfhostInitBackend(int argc, const char *const *argv, char *
     if (!std::equal(args.begin(), args.end(), argv, argv + argc))
         return backendError(outError, "LLVM backend options are fixed at initialization");
     return 0;
+}
+
+extern "C" uint8_t CJCLLVMHasTargetForTriple(const char *triple)
+{
+    initializeTargetInfos();
+    std::string normalized = (triple && *triple) ? Triple::normalize(triple) : sys::getDefaultTargetTriple();
+    std::string error;
+    return TargetRegistry::lookupTarget(normalized, error) != nullptr ? 1u : 0u;
 }
 
 // M and its LLVMContext belong to the calling worker, and may be mutated.

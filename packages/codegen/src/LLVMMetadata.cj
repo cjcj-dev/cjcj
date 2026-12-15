@@ -300,3 +300,164 @@ public func LLVMSetGlobalStringMetadata(context: LLVMContextHandle, global: LLVM
     value: String): Unit {
     LLVMSetGlobalMetadata(context, global, name, LLVMCreateMDTupleFromString(context, value))
 }
+
+public func LLVMCreateLayoutMetadata(context: LLVMContextHandle, structType: LLVMTypeRef): LLVMMetadataRef {
+    if (context.raw.isNull() || structType.isNull()) {
+        return LLVMNullMetadata()
+    }
+    return LLVMCreateMDTuple(context, LLVMValueToMetadata(unsafe { LLVMGetUndef(structType) }))
+}
+
+public func LLVMGetLayoutMetadataType(node: LLVMValueRef): Option<LLVMTypeRef> {
+    let operands = LLVMGetMDNodeOperands(node)
+    if (operands.size != 1) {
+        return None
+    }
+    let ty = unsafe { LLVMTypeOf(operands[0]) }
+    if (ty.isNull() || unsafe { LLVMGetTypeKind(ty) } != 10) {
+        return None
+    }
+    return Some(ty)
+}
+
+public func LLVMSetGlobalLayoutMetadata(context: LLVMContextHandle, global: LLVMValueRef, name: String,
+    structType: LLVMTypeRef): Unit {
+    if (structType.isNull() || unsafe { LLVMGetTypeKind(structType) } != 10) {
+        return
+    }
+    LLVMSetGlobalMetadata(context, global, name, LLVMCreateLayoutMetadata(context, structType))
+}
+
+public func LLVMGetGlobalMetadata(context: LLVMContextHandle, global: LLVMValueRef,
+    name: String): Option<LLVMValueRef> {
+    if (context.raw.isNull() || global.isNull() || name.isEmpty()) {
+        return None
+    }
+    let kindID = LLVMGetMDKindID(context, name)
+    var result: Option<LLVMValueRef> = None
+    try (count = LibC.malloc<UIntNative>().asResource()) {
+        let entries = unsafe { LLVMGlobalCopyAllMetadata(global, count.value) }
+        var index = 0u32
+        while (index < UInt32(unsafe { count.value.read() })) {
+            if (unsafe { LLVMValueMetadataEntriesGetKind(entries, index) } == kindID) {
+                let md = unsafe { LLVMValueMetadataEntriesGetMetadata(entries, index) }
+                result = Some(LLVMMetadataToValue(context, md))
+                break
+            }
+            index++
+        }
+        unsafe { LLVMDisposeValueMetadataEntries(entries) }
+    }
+    return result
+}
+
+private func GetMDKindIDRaw(rawCtx: LLVMContextRef, name: String): UInt32 {
+    if (rawCtx.isNull() || name.isEmpty()) {
+        return 0u32
+    }
+    var kind = 0u32
+    try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        kind = unsafe { LLVMGetMDKindIDInContext(rawCtx, nameCString.value, UInt32(name.size)) }
+    }
+    return kind
+}
+
+private func GetGlobalMetadataRaw(rawCtx: LLVMContextRef, global: LLVMValueRef,
+    kindID: UInt32): Option<LLVMValueRef> {
+    if (rawCtx.isNull() || global.isNull()) {
+        return None
+    }
+    var result: Option<LLVMValueRef> = None
+    try (count = LibC.malloc<UIntNative>().asResource()) {
+        let entries = unsafe { LLVMGlobalCopyAllMetadata(global, count.value) }
+        var index = 0u32
+        while (index < UInt32(unsafe { count.value.read() })) {
+            if (unsafe { LLVMValueMetadataEntriesGetKind(entries, index) } == kindID) {
+                let md = unsafe { LLVMValueMetadataEntriesGetMetadata(entries, index) }
+                result = Some(unsafe { LLVMMetadataAsValue(rawCtx, md) })
+                break
+            }
+            index++
+        }
+        unsafe { LLVMDisposeValueMetadataEntries(entries) }
+    }
+    return result
+}
+
+public func GetCJParamLayout(fn: LLVMValueRef, paramIdx: UInt32): Option<LLVMTypeRef> {
+    if (fn.isNull()) {
+        return None
+    }
+    let rawCtx = unsafe { LLVMGetTypeContext(LLVMTypeOf(fn)) }
+    if (rawCtx.isNull()) {
+        return None
+    }
+    let kindID = GetMDKindIDRaw(rawCtx, "cj.param.layouts")
+    let node = GetGlobalMetadataRaw(rawCtx, fn, kindID) ?? return None
+    let operands = LLVMGetMDNodeOperands(node)
+    if (operands.size % 2 != 0) {
+        return None
+    }
+    var i: Int64 = 0
+    while (i < operands.size) {
+        let idxVal = operands[i]
+        let idxTy = unsafe { LLVMTypeOf(idxVal) }
+        if (!idxTy.isNull() && unsafe { LLVMGetTypeKind(idxTy) } == 8 &&
+            unsafe { LLVMConstIntGetZExtValue(idxVal) } == UInt64(paramIdx)) {
+            let layoutTy = unsafe { LLVMTypeOf(operands[i + 1]) }
+            if (!layoutTy.isNull() && unsafe { LLVMGetTypeKind(layoutTy) } == 10) {
+                return Some(layoutTy)
+            }
+            return None
+        }
+        i += 2
+    }
+    return None
+}
+
+public func SetCJParamLayout(fn: LLVMValueRef, paramIdx: UInt32, structType: LLVMTypeRef): Unit {
+    if (fn.isNull() || structType.isNull() || unsafe { LLVMGetTypeKind(structType) } != 10) {
+        return
+    }
+    let rawCtx = unsafe { LLVMGetTypeContext(LLVMTypeOf(fn)) }
+    if (rawCtx.isNull()) {
+        return
+    }
+    let kindID = GetMDKindIDRaw(rawCtx, "cj.param.layouts")
+    let newOps = ArrayList<LLVMMetadataRef>()
+    var replaced = false
+    if (let Some(existing) <- GetGlobalMetadataRaw(rawCtx, fn, kindID)) {
+        let operands = LLVMGetMDNodeOperands(existing)
+        if (operands.size % 2 == 0) {
+            var i: Int64 = 0
+            while (i < operands.size) {
+                let idxVal = operands[i]
+                let idxTy = unsafe { LLVMTypeOf(idxVal) }
+                if (!idxTy.isNull() && unsafe { LLVMGetTypeKind(idxTy) } == 8 &&
+                    unsafe { LLVMConstIntGetZExtValue(idxVal) } == UInt64(paramIdx)) {
+                    newOps.add(LLVMValueToMetadata(idxVal))
+                    newOps.add(LLVMValueToMetadata(unsafe { LLVMGetUndef(structType) }))
+                    replaced = true
+                } else {
+                    newOps.add(LLVMValueToMetadata(operands[i]))
+                    newOps.add(LLVMValueToMetadata(operands[i + 1]))
+                }
+                i += 2
+            }
+        }
+    }
+    if (!replaced) {
+        let idxVal = unsafe { LLVMConstInt(LLVMInt32TypeInContext(rawCtx), UInt64(paramIdx), 0) }
+        newOps.add(LLVMValueToMetadata(idxVal))
+        newOps.add(LLVMValueToMetadata(unsafe { LLVMGetUndef(structType) }))
+    }
+    try (operandPtr = LibC.malloc<LLVMMetadataRef>(count: newOps.size).asResource()) {
+        var idx: Int64 = 0
+        while (idx < newOps.size) {
+            unsafe { (operandPtr.value + idx).write(newOps[idx]) }
+            idx++
+        }
+        let mdNode = unsafe { LLVMMDNodeInContext2(rawCtx, operandPtr.value, UIntNative(newOps.size)) }
+        unsafe { LLVMGlobalSetMetadata(fn, kindID, mdNode) }
+    }
+}

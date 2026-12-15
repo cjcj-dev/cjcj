@@ -432,6 +432,11 @@ struct CGBlock {
         Emit(ExprKind.CLASS_STATIC_CAST, ty, [value.value])
     }
 
+    func TypeCast(ty: ArenaTypeRef, value: CGOperand,
+        strategy!: OverflowStrategy = OverflowStrategy.NA): CGOperand {
+        Emit(ExprKind.NUMERIC_CAST, ty, [value.value], payload: [UInt64(OverflowStrategyIndex(strategy))])
+    }
+
     func Debug(ty: ArenaTypeRef, value: CGOperand, name: String): CGOperand {
         Emit(ExprKind.DEBUGEXPR, ty, [value.value], payload: [UInt64(types.InternString(name))])
     }

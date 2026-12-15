@@ -199,11 +199,12 @@ public func RemoveAttributeAtIndex(llvmValue: LLVMValueRef, idx: UInt32, attrNam
     }
 }
 
-// Only named struct value storage has a name the backend can look up. In
-// particular a VArray's value storage is an LLVM array, even for reference elements.
+// Record aggregate parameter layouts via type-bearing !cj.param.layouts metadata
+// (!{i32 paramIdx, %StructTy undef, ...}). VArray storage is an LLVM array, not a struct.
 func AddAggregateParamAttribute(fn: LLVMValueRef, paramIdx: UInt32, storage: LLVMTypeRef, size!: Int64 = 0,
     isCoreArray!: Bool = false): Unit {
-    if (unsafe { LLVMGetTypeKind(storage) } != LLVM_STRUCT_TYPE_KIND || unsafe { LLVMIsLiteralStruct(storage) } != 0 ||
+    if (unsafe { LLVMGetTypeKind(storage) } != LLVM_STRUCT_TYPE_KIND ||
+        unsafe { LLVMTypeIsSized(storage) } == 0 ||
         paramIdx >= unsafe { LLVMCountParams(fn) }) {
         return
     }
@@ -211,14 +212,12 @@ func AddAggregateParamAttribute(fn: LLVMValueRef, paramIdx: UInt32, storage: LLV
     if (unsafe { LLVMGetTypeKind(paramTy) } != LLVM_POINTER_TYPE_KIND || unsafe { LLVMGetPointerAddressSpace(paramTy) } != 0) {
         return
     }
-    if (let Some(name) <- LLVMCStringToString(unsafe { LLVMGetStructName(storage) }) && !name.isEmpty()) {
-        AddStringAttributeAtIndex(fn, paramIdx + 1, "cj-agg-type", attrValue: name)
-        if (isCoreArray && size > 0) {
-            // The native value argument points to a full Array view even
-            // when the array is empty. The promise covers the view's
-            // storage only, independent of the backing array or its bounds.
-            AddDereferenceableParamAttribute(fn, paramIdx, UInt64(size))
-        }
+    SetCJParamLayout(fn, paramIdx, storage)
+    if (isCoreArray && size > 0) {
+        // The native value argument points to a full Array view even
+        // when the array is empty. The promise covers the view's
+        // storage only, independent of the backing array or its bounds.
+        AddDereferenceableParamAttribute(fn, paramIdx, UInt64(size))
     }
 }
 

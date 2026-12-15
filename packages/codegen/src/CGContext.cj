@@ -4,7 +4,6 @@ import cjcj::chir.*
 import std.collection.*
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.GlobalOptions
-import cjcj::utils.CJC_ASSERT
 
 public class CallBaseToReplaceInfo {
     public let callWithoutTI: LLVMValueRef
@@ -67,7 +66,6 @@ public class CGContext {
     private let isTypeContainsRefCache: HashMap<UIntNative, Bool> = HashMap<UIntNative, Bool>()
     private let llvmTypeAlignments: HashMap<UIntNative, UInt32> = HashMap<UIntNative, UInt32>()
     private let unwindBlockStack: ArrayList<LLVMBasicBlockRef> = ArrayList<LLVMBasicBlockRef>()
-    private let generatedStructType: TreeSet<String> = TreeSet<String>()
     private let globalsOfCompileUnit: HashSet<String> = HashSet<String>()
     private let staticGINames: HashSet<String> = HashSet<String>()
     private let reflectGeneratedStaticGINames: ArrayList<String> = ArrayList<String>()
@@ -115,7 +113,6 @@ public class CGContext {
         isTypeContainsRefCache.clear()
         llvmTypeAlignments.clear()
         unwindBlockStack.clear()
-        generatedStructType.clear()
         globalsOfCompileUnit.clear()
         staticGINames.clear()
         reflectGeneratedStaticGINames.clear()
@@ -490,19 +487,6 @@ public class CGContext {
         if (!unwindBlockStack.isEmpty()) {
             unwindBlockStack.remove(at: unwindBlockStack.size - 1)
         }
-    }
-
-    public func AddGeneratedStructType(structTypeName: String): Unit {
-        CJC_ASSERT(!structTypeName.isEmpty())
-        generatedStructType.add(structTypeName)
-    }
-
-    public func GetGeneratedStructType(): TreeSet<String> {
-        return generatedStructType
-    }
-
-    public func IsGeneratedStructType(structTypeName: String): Bool {
-        return generatedStructType.contains(structTypeName)
     }
 
     public func AddGlobalsOfCompileUnit(globalsName: String): Unit {

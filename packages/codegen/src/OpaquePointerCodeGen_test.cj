@@ -787,7 +787,8 @@ class OpaquePointerCodeGenTest {
                 @Assert(!calls.isEmpty())
                 for (call in calls) {
                     let node = call.split("!AggType ")[1].split(",")[0]
-                    @Expect(ir.contains(node + ' = !{!"' + name + '"}'))
+                    @Expect(ir.contains(node + ' = !{%"' + name + '" undef}') ||
+                        ir.contains(node + ' = !{%' + name + ' undef}'))
                 }
             }
             let path = dir + "/barriers.bc"
@@ -892,13 +893,9 @@ class OpaquePointerCodeGenTest {
                 let write = ir.CallArrayIntrinsicSet(arrayTy, arr, ir.GetInt64(1), CGValue(value, ty), false)
                 if (hasRef && !scalar) {
                     let node = LLVMGetInstructionMetadata(ctx, write, "AggType").getOrThrow()
-                    let layoutName = LLVMGetMDStringValue(LLVMGetMDNodeOperands(node)[0]).getOrThrow()
-                    try (key = unsafe { LibC.mallocCString(layoutName) }.asResource()) {
-                        let layout = unsafe { LLVMGetTypeByName2(ctx.raw, key.value) }
-                        @Assert(!layout.isNull())
-                        @Expect(ir.IsTypeContainsRef(layout))
-                        @Expect(module.GetTypeSize(layout), module.GetTypeSize(storage))
-                    }
+                    let layout = LLVMGetLayoutMetadataType(node).getOrThrow()
+                    @Expect(ir.IsTypeContainsRef(layout))
+                    @Expect(module.GetTypeSize(layout), module.GetTypeSize(storage))
                 }
                 ir.CreateRetVoid()
                 CGFunction.AddZeroInitForStructWithRefField(module, fn)
@@ -909,14 +906,19 @@ class OpaquePointerCodeGenTest {
                         line.contains("@llvm.cj." + op + ".struct.") }).toArray()
                     @Expect(calls.size, if (hasRef && !scalar) { countExpected } else { 0 })
                     for (call in calls) { @Expect(call.contains("!AggType ")) }
-                    if (scalar) { @Expect(body.contains("@llvm.cj." + op + ".ref")) }
+                }
+                if (scalar) {
+                    @Expect(body.contains("load ptr addrspace(1), ptr addrspace(1)"))
+                    @Expect(body.contains("store ptr addrspace(1)"))
+                    @Expect(!body.contains("@llvm.cj.gcread.ref("))
+                    @Expect(!body.contains("@llvm.cj.gcwrite.ref("))
                 }
             }
-            // ChirArenaPackage finalization retains the named layouts for bitcode readers
-            // that resolve AggType after opaque pointers have erased pointee types.
+            // Finalization emits type-bearing !AggType metadata without 0_for_keeping_some_types.
             GenSubCHIRPackages(pkgCtx)
             let finalIR = VerifiedIR(module)
             @Assert(finalIR.contains("define void @strings("))
+            @Expect(!finalIR.contains("0_for_keeping_some_types"))
             let path = dir + "/array.bc"
             @Assert(LLVMWriteBitcodeToFileChecked(module.GetLLVMModule().getOrThrow(), path).ok)
             let opt = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/opt"
@@ -948,16 +950,12 @@ class OpaquePointerCodeGenTest {
                 let size = ir.GetInt64(Int64(module.GetTypeSize(ty)))
                 let call = ir.CallGCWriteAgg(ty, ArrayList<LLVMValueRef>([dest, dest, ir.CreateEntryAlloca(ty), size]))
                 let node = LLVMGetInstructionMetadata(ctx, call, "AggType").getOrThrow()
-                let name = LLVMGetMDStringValue(LLVMGetMDNodeOperands(node)[0]).getOrThrow()
-                try (key = unsafe { LibC.mallocCString(name) }.asResource()) {
-                    let layout = unsafe { LLVMGetTypeByName2(ctx.raw, key.value) }
-                    @Assert(!layout.isNull())
-                    @Expect(module.GetTypeSize(layout), module.GetTypeSize(ty))
-                    @Expect(module.GetCGContext().IsGeneratedStructType(name))
-                    let first = unsafe { LLVMStructGetTypeAtIndex(layout, 0u32) }
-                    let expected = if (ty.toUIntNative() == literal.toUIntNative()) { word } else { array }
-                    @Expect(first.toUIntNative(), expected.toUIntNative())
-                }
+                let layout = LLVMGetLayoutMetadataType(node).getOrThrow()
+                @Expect(unsafe { LLVMIsLiteralStruct(layout) } != 0)
+                @Expect(module.GetTypeSize(layout), module.GetTypeSize(ty))
+                let first = unsafe { LLVMStructGetTypeAtIndex(layout, 0u32) }
+                let expected = if (ty.toUIntNative() == literal.toUIntNative()) { word } else { array }
+                @Expect(first.toUIntNative(), expected.toUIntNative())
             }
             ir.CreateRetVoid()
         } finally {
@@ -1077,8 +1075,8 @@ class OpaquePointerCodeGenTest {
             let bounds = instructions.filter({ line => line.contains("icmp ne i64") && line.contains(", 16") })
             @Expect(bounds.toArray().size, 2)
             @Expect(body.contains("icmp ne ptr addrspace(1)"))
-            @Expect(instructions.filter({ line => line.contains("@llvm.cj.gcwrite.ref(") }).toArray().size, 1)
-            @Expect(!body.contains("store ptr addrspace(1)") && !body.contains("llvm.memcpy"))
+            @Expect(instructions.filter({ line => line.contains("store ptr addrspace(1) %typed.copy.leaf, ptr addrspace(1)") }).toArray().size, 1)
+            @Expect(!body.contains("@llvm.cj.gcwrite.ref(") && !body.contains("llvm.memcpy"))
             let zero = text.split("@empty_copy(")[1].split("\n}")[0]
             @Expect(!zero.contains("typed.copy") && !zero.contains("call ") && !zero.contains("br "))
             CheckCJIR(module)
@@ -1133,10 +1131,8 @@ class OpaquePointerCodeGenTest {
                     @Expect(writes.size, 0)
                     @Expect(body.contains("store ptr addrspace(1) %typed.copy.leaf, ptr %typed.copy.dst.element"))
                 } else {
-                    @Assert(writes.size, 1)
-                    @Expect(writes[0].contains("@llvm.cj.gcwrite.ref(ptr addrspace(1) %typed.copy.leaf, " +
-                        "ptr addrspace(1) %0, ptr addrspace(1) %typed.copy.dst.element, i32 1)"))
-                    @Expect(!body.contains("store ptr addrspace(1)"))
+                    @Expect(writes.size, 0)
+                    @Expect(body.contains("store ptr addrspace(1) %typed.copy.leaf, ptr addrspace(1) %typed.copy.dst.element"))
                 }
             }
         } finally {

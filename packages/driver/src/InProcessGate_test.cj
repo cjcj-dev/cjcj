@@ -147,12 +147,6 @@ class InProcessGateTest {
             driverOpts.jobs = MaybeUInt64(2u64)
             driverOpts.aggressiveParallelCompile = MaybeUInt64(2u64)
             let opts = DriverFrontendOptions(driver)
-            opts.streamFinalizedModules = true
-            let published = ArrayList<TempFileInfo>()
-            opts.bitcodeReady = Some({ file: TempFileInfo =>
-                published.add(file)
-                true
-            })
             opts.SetCompilationCachedPath()
             @Assert(manager.Init(opts, false))
             let invocation = CompilerInvocation()
@@ -163,7 +157,7 @@ class InProcessGateTest {
                 @Expect(opts.FinalizedStreamFailed())
                 @Expect(opts.GetInProcessBackendConfig().isNone())
                 @Expect(opts.frontendOutputFiles.size, 0)
-                @Expect(published.isEmpty())
+                @Expect(driver.streamObjects.isEmpty())
                 @Assert(backend.attempts.size, 1)
                 @Expect(backend.attempts[0].contains("--cangjie-pipeline"))
                 opts.PrepareFinalizedBitcode(2)
@@ -315,7 +309,6 @@ class InProcessGateTest {
                 { o => o.dumpIR = true; o.dumpToScreen = true },
                 { o => o.codegenDebugMode = true },
                 { o => o.sancovOption.traceCmp = true },
-                { o => o.target.arch = ArchType.WASM32 },
                 { o => o.optArg = "-custom-opt" },
                 { o => o.llcArg = "-custom-llc" },
                 { o => o.optPassOptions = "instcombine" },
@@ -338,6 +331,17 @@ class InProcessGateTest {
                     @Expect(!ShouldUseInProcessBackend(opts, count))
                 }
             }
+
+            // W7: Wasm in-process gating follows real LLVM target availability rather than a hardcoded ban.
+            let wasmOpts = singleSourceOptions()
+            wasmOpts.target.arch = ArchType.WASM32
+            wasmOpts.target.os = OSType.WASI
+            removeVariable(key)
+            @Expect(ShouldUseInProcessBackend(wasmOpts, 1, hasTarget: { t => t.startsWith("wasm32") }), true)
+            @Expect(ShouldUseInProcessBackend(wasmOpts, 1, hasTarget: { _ => false }), false)
+            setVariable(key, "1")
+            @Expect(ShouldUseInProcessBackend(wasmOpts, 1, hasTarget: { t => t.startsWith("wasm32") }), true)
+            @Expect(ShouldUseInProcessBackend(wasmOpts, 1, hasTarget: { _ => false }), false)
 
             let defaultExclusions: Array<(DriverOptions) -> Unit> = [
                 { o => o.compileCjd = true },
@@ -468,7 +472,6 @@ class InProcessGateTest {
         let opts = FrontendGlobalOptions()
         opts.compilePackage = true
         opts.inProcessBackendConfig = Some(InProcessBackendConfig())
-        opts.finalizedStreamSinglePackage = Some({ => false })
         let published = ArrayList<String>()
         opts.objectReady = Some({ file: TempFileInfo =>
             @Expect(file.filePath, opts.frontendOutputFiles[published.size].filePath)

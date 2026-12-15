@@ -57,12 +57,6 @@ private func WithEmissionFixture(forceBackend: Bool, run: (String, String) -> Un
 private func CheckFailedEmission(driver: Driver, expectedModules: Int64): Unit {
     let attempts = ArrayList<Array<String>>()
     let options = FailingBackendOptions(driver, attempts)
-    let published = ArrayList<TempFileInfo>()
-    options.streamFinalizedModules = true
-    options.bitcodeReady = Some({ file =>
-        published.add(file)
-        true
-    })
     options.SetCompilationCachedPath()
     let invocation = CompilerInvocation()
     invocation.globalOptions = options
@@ -76,7 +70,6 @@ private func CheckFailedEmission(driver: Driver, expectedModules: Int64): Unit {
             @Expect(options.FinalizedStreamFailed())
             @Expect(options.GetInProcessBackendConfig().isNone())
             @Expect(options.frontendOutputFiles.size, 0)
-            @Expect(published.size, 0)
             @Assert(attempts.size, 1)
             @Expect(attempts[0].contains("--cangjie-pipeline"))
             options.PrepareFinalizedBitcode(expectedModules)

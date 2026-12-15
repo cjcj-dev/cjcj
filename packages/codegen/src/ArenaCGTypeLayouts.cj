@@ -81,7 +81,7 @@ public class ArenaCGTypeLayouts {
             return None
         }
         try {
-            let layout = Register(Build(ArenaCGTypeUse(declarations, id)))
+            let layout = Build(ArenaCGTypeUse(declarations, id))
             if (let Some(value) <- layout && !value.valueType.isNull() && !value.incompleteCFunc) {
                 slots[id] = value
             }
@@ -91,16 +91,7 @@ public class ArenaCGTypeLayouts {
 
     func Resolve(ty: ArenaCGTypeUse): Option<ArenaCGTypeLayout> {
         if (ty.cacheable) { return TryGetLayout(ty.id) }
-        return Register(Build(ty))
-    }
-
-    private func Register(result: Option<ArenaCGTypeLayout>): Option<ArenaCGTypeLayout> {
-        if (let Some(owner) <- owner && let Some(layout) <- result && !layout.layoutType.isNull()) {
-            if (let Some(name) <- LLVMCStringToString(unsafe { LLVMGetStructName(layout.layoutType) }) && !name.isEmpty()) {
-                owner.AddGeneratedStructType(name)
-            }
-        }
-        return result
+        return Build(ty)
     }
 
     private func Build(ty: ArenaCGTypeUse): Option<ArenaCGTypeLayout> {
@@ -860,12 +851,11 @@ public struct ArenaCGType {
     public static func GenerateArrayLayoutTypeInfo(cgCtx: CGContext, layoutName: String,
         elementType: LLVMTypeRef): LLVMTypeRef {
         let result = GetOrCreateNamedStructType(cgCtx.GetLLVMContext(), layoutName)
-        if (!cgCtx.IsGeneratedStructType(layoutName)) {
+        if (unsafe { LLVMIsOpaqueStruct(result) } != 0) {
             let body = ArrayList<LLVMTypeRef>()
             body.add(ArenaCGType.GetArrayBaseType(cgCtx))
             body.add(unsafe { LLVMArrayType(elementType, 0u32) })
             SetStructTypeBody(result, body)
-            cgCtx.AddGeneratedStructType(layoutName)
         }
         return result
     }
@@ -1063,19 +1053,17 @@ func AlignedStructFieldType(ctx: LLVMContextHandle, data: LLVMTargetDataHandle, 
 }
 
 public func GetLLVMStructType(cgMod: CGModule, elementTypes: ArrayList<ArenaTypeRef>, name: String): LLVMTypeRef {
-    let cgCtx = cgMod.GetCGContext()
     let llvmCtx = cgMod.GetLLVMContext()
     var layoutType = LLVMNullType()
     try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
         layoutType = unsafe { LLVMGetTypeByName2(llvmCtx.raw, nameCString.value) }
     }
-    if (!layoutType.isNull() && cgCtx.IsGeneratedStructType(name)) {
+    if (!layoutType.isNull() && unsafe { LLVMIsOpaqueStruct(layoutType) } == 0) {
         return layoutType
     }
     if (layoutType.isNull()) {
         layoutType = GetOrCreateNamedStructType(llvmCtx, name)
     }
-    cgCtx.AddGeneratedStructType(name)
     let elemTypes = ArrayList<LLVMTypeRef>()
     for (elemType in elementTypes) {
         elemTypes.add(cgMod.GetArenaCGType(elemType).GetLLVMType())

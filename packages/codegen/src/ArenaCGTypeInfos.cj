@@ -190,11 +190,7 @@ class ArenaCGTypeInfos {
         if (!modifiable) { addAttribute(info, NOT_MODIFIABLE_CLASS_ATTR) }
         let layout = layouts.Resolve(ty) ?? throw IllegalArgumentException("missing TypeInfo layout for " + name)
         if (!layout.layoutType.isNull()) {
-            let layoutName = LLVMCStringToString(unsafe { LLVMGetStructName(layout.layoutType) }) ?? ""
-            LLVMSetGlobalStringMetadata(ctx, info, GC_TYPE_META_NAME, layoutName)
-        }
-        if (ty.kind == TypeKind.TYPE_BOXTYPE) {
-            LLVMSetGlobalStringMetadata(ctx, info, GC_TYPE_META_NAME, STRUCT_TYPE_PREFIX + ty.TypeString())
+            LLVMSetGlobalLayoutMetadata(ctx, info, GC_TYPE_META_NAME, layout.layoutType)
         }
         if (ty.row.kind <= UInt8(TypeKindIndex(TypeKind.TYPE_VOID)) || ty.kind == TypeKind.TYPE_CSTRING) { return }
         let finalizer = Finalizer(ty, def, info)
@@ -431,7 +427,9 @@ class ArenaCGTypeInfos {
 
     func DrainTypeTemplates(diBuilder!: Option<DIBuilder> = None): Unit {
         while (!templates.isEmpty()) {
-            let (id, name, template) = templates.remove(at: templates.size - 1)
+            let last = templates.size - 1
+            let (id, name, template) = templates[last]
+            let _ = templates.remove(at: last)
             if (unsafe { LLVMIsDeclaration(template) } == 0) { continue }
             let ty = ArenaCGTypeUse(decls, id)
             let def = decls.types.ReadDefinition(ty.row.defId)

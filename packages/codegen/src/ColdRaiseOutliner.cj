@@ -962,13 +962,12 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
             continue
         }
         // IsTransferableLiveIn already checked that this is a parent parameter.
-        let parentAttrIdx = UInt32(FindParamIndex(rawFunction, liveIn)) + 1u32
-        let aggregateType = GetStringAttributeAtIndex(rawFunction, parentAttrIdx, "cj-agg-type")
-        if (!aggregateType.isNull()) {
-            unsafe { LLVMAddAttributeAtIndex(helper, UInt32(i) + 1u32, aggregateType) }
-            if (let Some(aggName) <- GetStringAttributeValueAtIndex(rawFunction, parentAttrIdx, "cj-agg-type")) {
-                paramAttrKey += "p" + i.toString() + ":agg=" + aggName + ";"
-            }
+        let parentParamIdx = UInt32(FindParamIndex(rawFunction, liveIn))
+        let parentAttrIdx = parentParamIdx + 1u32
+        if (let Some(layoutTy) <- GetCJParamLayout(rawFunction, parentParamIdx)) {
+            SetCJParamLayout(helper, UInt32(i), layoutTy)
+            let layoutSpelling = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(layoutTy) })
+            paramAttrKey += "p" + i.toString() + ":agg=" + layoutSpelling + ";"
         }
         if (forwardNoAlias && HasAttributeAtIndex(rawFunction, parentAttrIdx, "noalias")) {
             AddParamAttr(helper, UInt32(i), "noalias")

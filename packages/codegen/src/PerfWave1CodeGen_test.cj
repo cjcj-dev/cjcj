@@ -1189,8 +1189,9 @@ public class PerfWave1CodeGenTest {
             var nestedSlotCandidateCount: Int64 = 0
             var nestedSlotMetadataCount: Int64 = 0
             for (line in paramChainIR.split("\n")) {
-                if ((line.contains("@llvm.cj.gcread.ref(") || line.contains("@llvm.cj.gcwrite.ref(")) &&
-                    line.contains("%gcread.ref,")) {
+                if ((line.contains("load ptr addrspace(1), ptr addrspace(1)") ||
+                        line.contains("store ptr addrspace(1)")) &&
+                    line.contains("%param.nested")) {
                     nestedSlotCandidateCount++
                     if (line.contains("!cj.heap.slot")) {
                         nestedSlotMetadataCount++
@@ -1347,8 +1348,8 @@ public class PerfWave1CodeGenTest {
             let fnIR = ExtractFunctionIR(irText, "weak_referent_load_heap_slot")
             @Expect(CountOccurrences(fnIR, "@llvm.cj.gcread.weakref("), 1)
             @Expect(CountOccurrences(fnIR, "@llvm.cj.gcread.static.ref("), 1)
-            @Expect(CountOccurrences(fnIR, "@llvm.cj.gcread.ref("), 1)
-            @Expect(CountOccurrences(fnIR, "@llvm.cj.gcwrite"), 1)
+            @Expect(CountOccurrences(fnIR, "load ptr addrspace(1), ptr addrspace(1)"), 1)
+            @Expect(CountOccurrences(fnIR, "store ptr addrspace(1)"), 1)
             @Expect(CountOccurrences(fnIR, "!cj.heap.slot"), 2)
             @Expect(module.Verify(), true)
         } finally {
@@ -1678,7 +1679,8 @@ public class PerfWave1CodeGenTest {
                 @Expect(CountOccurrences(body, "alloca i64"), 0)
                 @Expect(CountOccurrences(body, "!cj.heap.slot"), 0)
             }
-            @Expect(ExtractFunctionIR(text, "fill_ref").contains("@llvm.cj.gcwrite.ref"))
+            @Expect(ExtractFunctionIR(text, "fill_ref").contains("store ptr addrspace(1)"))
+            @Expect(!ExtractFunctionIR(text, "fill_ref").contains("@llvm.cj.gcwrite.ref("))
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()

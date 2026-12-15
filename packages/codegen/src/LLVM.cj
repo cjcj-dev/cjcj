@@ -513,6 +513,10 @@ foreign {
     @FastNative
     func LLVMIsAConstant(value: LLVMValueRef): LLVMValueRef
     @FastNative
+    func LLVMIsAConstantExpr(value: LLVMValueRef): LLVMValueRef
+    @FastNative
+    func LLVMGetConstOpcode(constantVal: LLVMValueRef): Int32
+    @FastNative
     func LLVMIsACallInst(value: LLVMValueRef): LLVMValueRef
     @FastNative
     func LLVMIsAInvokeInst(value: LLVMValueRef): LLVMValueRef
@@ -835,6 +839,7 @@ foreign {
     func LLVMSelfhostGlobalValueSetDSOLocal(globalValue: LLVMValueRef, local: Int32): Unit
     func LLVMSelfhostNamedMetadataClearOperands(module: LLVMModuleRef, name: CString, nameLen: UInt32): Unit
     func LLVMSelfhostNamedMetadataEraseFromParent(module: LLVMModuleRef, name: CString, nameLen: UInt32): Unit
+    func CJCSetStoreCJStrength(storeInst: LLVMValueRef, strength: UInt32): Unit
 }
 
 public func LLVMNullContext(): LLVMContextRef { return LLVMContextRef() }
