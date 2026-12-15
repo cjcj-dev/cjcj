@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {requiredStdOutputs,stdlibBuildFlags} from '../../build/build-stdlib.mjs';
+import {patchStdlibOptLevel,requiredStdOutputs,stdlibBuildFlags,stdlibDisposableOptimization} from '../../build/build-stdlib.mjs';
 import { loadPins, repo } from '../../build/common.mjs';
 import { crossTuples } from '../../build/lib/platforms.mjs';
 
@@ -19,7 +19,7 @@ const deprecatedFlag='--build-args=--warn-off=deprecated';
 // Run the real build wrapper with a Python stand-in that records argv and installs only the requested fixture files.
 const launcherNames=['CMAKE_C_COMPILER_LAUNCHER','CMAKE_CXX_COMPILER_LAUNCHER'];
 
-function runStd(t,stage,outputs,{include=false,cross,launchers={}}={}){
+function runStd(t,stage,outputs,{include=false,cross,launchers={},cmakeSource,failBuild=false}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cjcj-std-options-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const put=(file,content='fixture',mode)=>{
@@ -54,6 +54,7 @@ fi
 `,0o755);
   }
   const stdlib='sources/runtime/stdlib';
+  if(cmakeSource!==undefined)put(`${stdlib}/cmake/modules/AddCangjieSource.cmake`,cmakeSource);
   put(`${stdlib}/build.py`,`import json, os, pathlib, sys
 with open('argv.jsonl', 'a') as log:
     print(json.dumps(sys.argv[1:]), file=log)
@@ -61,6 +62,11 @@ if sys.argv[1] == 'build':
     pathlib.Path('launchers.json').write_text(json.dumps({
         key: os.environ[key] for key in ${JSON.stringify(launcherNames)} if key in os.environ
     }))
+    cmake_mod = pathlib.Path('cmake/modules/AddCangjieSource.cmake')
+    if cmake_mod.exists():
+        pathlib.Path('seen_cmake.txt').write_text(cmake_mod.read_text())
+    if ${failBuild ? 'True' : 'False'}:
+        sys.exit(73)
 if sys.argv[1] == 'install':
     for rel in ${JSON.stringify(outputs)}:
         dest = pathlib.Path(sys.argv[-1]) / rel
@@ -73,9 +79,13 @@ if sys.argv[1] == 'install':
   const log=path.join(dir,stdlib,'argv.jsonl');
   assert.ok(fs.existsSync(log),child.stderr);
   const calls=fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
-  assert.deepEqual(calls.map(call=>call[0]),['clean','build','install'],child.stderr);
+  if(!failBuild)assert.deepEqual(calls.map(call=>call[0]),['clean','build','install'],child.stderr);
   const buildLaunchers=JSON.parse(fs.readFileSync(path.join(dir,stdlib,'launchers.json'),'utf8'));
-  return {child,buildArgs:calls[1],buildLaunchers};
+  const seenCmakePath=path.join(dir,stdlib,'seen_cmake.txt');
+  const seenCmake=fs.existsSync(seenCmakePath)?fs.readFileSync(seenCmakePath,'utf8'):null;
+  const finalCmakePath=path.join(dir,stdlib,'cmake/modules/AddCangjieSource.cmake');
+  const finalCmake=fs.existsSync(finalCmakePath)?fs.readFileSync(finalCmakePath,'utf8'):null;
+  return {child,buildArgs:calls[1],buildLaunchers,seenCmake,finalCmake};
 }
 
 function toggleArgs(args){
@@ -158,3 +168,47 @@ for(const cross of Object.keys(crossTuples)){
     }
   });
 }
+
+test('disposable stdlib stages compile at -O1 and restore AddCangjieSource.cmake; stage3-std and cross stay -O2',t=>{
+  assert.equal(stdlibDisposableOptimization('std-bootstrap'),'-O1');
+  assert.equal(stdlibDisposableOptimization('stage1-std'),'-O1');
+  assert.equal(stdlibDisposableOptimization('stage3-std'),null);
+  assert.equal(stdlibDisposableOptimization('std-bootstrap','android-aarch64'),null);
+  assert.equal(stdlibDisposableOptimization('stage1-std','ohos-aarch64'),null);
+
+  const cmakeOriginal=[
+    '    if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)',
+    '        if(TRIPLE STREQUAL "arm-linux-ohos")',
+    '            list(APPEND COMPILE_CMD "$<IF:$<CONFIG:MinSizeRel>,-Os,-O0>")',
+    '            list(APPEND COMPILE_BC_CMD "-O0")',
+    '        else()',
+    '            list(APPEND COMPILE_CMD "$<IF:$<CONFIG:MinSizeRel>,-Os,-O2>")',
+    '            list(APPEND COMPILE_BC_CMD "-O2")',
+    '        endif()',
+    '    endif()',
+    '',
+  ].join('\n');
+  const patched=patchStdlibOptLevel(cmakeOriginal,'-O1');
+  assert.ok(patched.includes('list(APPEND COMPILE_CMD "$<IF:$<CONFIG:MinSizeRel>,-Os,-O1>")'));
+  assert.ok(patched.includes('list(APPEND COMPILE_BC_CMD "-O2")'));
+  assert.equal(patchStdlibOptLevel(cmakeOriginal,null),cmakeOriginal);
+
+  if(process.platform!=='linux')return;
+  for(const stage of ['std-bootstrap','stage1-std']){
+    const {child,seenCmake,finalCmake}=runStd(t,stage,[...coreOutputs,bc],{cmakeSource:cmakeOriginal});
+    assert.equal(child.status,0,child.stderr);
+    assert.ok(seenCmake.includes('list(APPEND COMPILE_CMD "$<IF:$<CONFIG:MinSizeRel>,-Os,-O1>")'),`${stage} must see -O1`);
+    assert.equal(finalCmake,cmakeOriginal,`${stage} must restore AddCangjieSource.cmake`);
+  }
+  // Failure path must still restore AddCangjieSource.cmake byte-for-byte.
+  const failed=runStd(t,'stage1-std',[...coreOutputs,bc],{cmakeSource:cmakeOriginal,failBuild:true});
+  assert.notEqual(failed.child.status,0);
+  assert.ok(failed.seenCmake.includes('list(APPEND COMPILE_CMD "$<IF:$<CONFIG:MinSizeRel>,-Os,-O1>")'));
+  assert.equal(failed.finalCmake,cmakeOriginal,'failed disposable stdlib must restore AddCangjieSource.cmake');
+
+  // Final stage3-std must stay at -O2 throughout.
+  const finalRun=runStd(t,'stage3-std',[...coreOutputs,bc,ast],{include:true,cmakeSource:cmakeOriginal});
+  assert.equal(finalRun.child.status,0,finalRun.stderr);
+  assert.equal(finalRun.seenCmake,cmakeOriginal,'stage3-std must keep -O2');
+  assert.equal(finalRun.finalCmake,cmakeOriginal);
+});

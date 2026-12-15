@@ -79,6 +79,37 @@ export function listRunJobs({ repo, runId, gh = defaultGh }) {
     .map((line) => JSON.parse(line));
 }
 
+export const COMPILER_TREE_RE =
+  /^(?:packages\/|runtime_shim\/|build\/pins\.json$|cjpm\.toml$|cjpm\.lock$)/;
+const SHA_RE = /^[0-9a-f]{40}$/;
+const COMPARE_MAX_FILES = 300;
+
+/**
+ * Returns true iff `baseSha` and `headSha` have an identical compiler/runtime/pin tree
+ * (no diffs under packages/, runtime_shim/, build/pins.json, cjpm.toml, or cjpm.lock).
+ * Uses the GitHub Compare API so shallow CI checkouts (fetch-depth: 1) work without
+ * fetching history, and fails closed on API errors, diverged/behind histories, or
+ * truncated (>= 300 file) diffs.
+ */
+export function sameCompilerTree({ repo, baseSha, headSha, gh = defaultGh }) {
+  if (!SHA_RE.test(String(baseSha ?? '')) || !SHA_RE.test(String(headSha ?? ''))) return false;
+  if (baseSha === headSha) return true;
+  try {
+    const data = JSON.parse(gh(['api', `repos/${repo}/compare/${baseSha}...${headSha}`]));
+    if (data?.status === 'identical') return true;
+    if (data?.status !== 'ahead' || Number(data?.behind_by ?? 0) !== 0) return false;
+    if (!Array.isArray(data.files) || data.files.length >= COMPARE_MAX_FILES) return false;
+    return data.files.every((entry) => {
+      if (!entry || typeof entry.filename !== 'string' || !entry.filename) return false;
+      if (COMPILER_TREE_RE.test(entry.filename)) return false;
+      if (entry.previous_filename && COMPILER_TREE_RE.test(entry.previous_filename)) return false;
+      return true;
+    });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Lists successful runs of `workflow` (newest first). `display_title` carries user text (the
  * Prepare run-name embeds source_refs), so it is the last TSV column and may contain anything.

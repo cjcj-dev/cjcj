@@ -37,7 +37,7 @@ import {
   planCi,
   planPrepare,
 } from '../../build/ci/plans.mjs';
-import { canonicalJson, isOverrideRun, resolveCiAttestation, resolvePrepareRun, resolvePreparePlan, resolveSeedRun } from '../../build/ci/runs.mjs';
+import { canonicalJson, isOverrideRun, resolveCiAttestation, resolvePrepareRun, resolvePreparePlan, resolveSeedRun, sameCompilerTree } from '../../build/ci/runs.mjs';
 import { overlayPlan, prepareNativeSeed, readRefs, sdkRefDir, unpackBase, unpackSdk, verifyNativeBaseRefs } from '../../build/ci/artifacts.mjs';
 import {
   PIN_HASH_COMPONENTS, SUBCOMMANDS, checkPins, componentPinHash, parseBool, parseChecks, pinOutputs,
@@ -78,7 +78,7 @@ const allSteps = () =>
   ]);
 
 // ---------------------------------------------------------------- fake gh
-function fakeGh({ runs = {}, lists = {}, artifacts = {}, jobs = {}, pins = {} } = {}) {
+function fakeGh({ runs = {}, lists = {}, artifacts = {}, jobs = {}, pins = {}, compares = {} } = {}) {
   const calls = [];
   const gh = (args) => {
     calls.push(args);
@@ -94,6 +94,13 @@ function fakeGh({ runs = {}, lists = {}, artifacts = {}, jobs = {}, pins = {} } 
     if ((m = url.match(/^repos\/o\/r\/actions\/runs\/(\d+)\/jobs$/))) {
       const list = jobs[m[1]] ?? jobs['*'] ?? [];
       return list.map((j) => JSON.stringify(j)).join('\n') + (list.length ? '\n' : '');
+    }
+    if ((m = url.match(/^repos\/o\/r\/compare\/([0-9a-f]+)\.\.\.([0-9a-f]+)$/))) {
+      const key = `${m[1]}...${m[2]}`;
+      if (!(key in compares)) throw Error(`gh: HTTP 404 compare ${key}`);
+      const res = compares[key];
+      if (res instanceof Error) throw res;
+      return JSON.stringify(res);
     }
     if ((m = url.match(/^repos\/o\/r\/actions\/workflows\/([a-z]+\.yml)\/runs\?(.*)$/))) {
       assert.match(m[2], /&status=success&per_page=\d+$/);
@@ -1529,10 +1536,76 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   assert.deepEqual(overrideRejected.prepare_ci_sdks, []);
   assert.deepEqual(overrideRejected.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
 
-  // Commit differs -> fail closed, keep full stage2 for all 3 native hosts!
+  // Commit differs with no compare entry (API 404) -> fail closed, keep full stage2 for all 3 native hosts!
   const mismatched = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_B, pinsText, gh: ghFull });
   assert.deepEqual(mismatched.prepare_ci_sdks, []);
   assert.deepEqual(mismatched.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
+
+  // Ahead commit changing ONLY build/** + .github/** + tests/** -> same compiler tree, reuses Prepare ci-sdk!
+  const ghBuildOnly = fakeGh({
+    runs: { 100: prepareRun(SHA_A) },
+    lists: { 'prepare.yml': [[100, SHA_A, 'success']] },
+    pins: { [SHA_A]: pinsText },
+    artifacts: { 100: allArtifacts },
+    jobs: { 100: fullBootstrapJobs },
+    compares: {
+      [`${SHA_A}...${SHA_B}`]: {
+        status: 'ahead',
+        behind_by: 0,
+        files: [
+          { filename: 'build/build-compiler.mjs' },
+          { filename: 'build/build-stdlib.mjs' },
+          { filename: '.github/workflows/release.yml' },
+          { filename: 'tests/sdk_build/stages.test.mjs' },
+        ],
+      },
+    },
+  });
+  const buildOnly = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_B, pinsText, gh: ghBuildOnly });
+  assert.deepEqual(buildOnly.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
+  assert.deepEqual(buildOnly.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64']);
+
+  // Ahead commit touching any compiler/runtime/pin path -> fail closed!
+  for (const sensitive of [
+    { filename: 'packages/chir/src/Foo.cj' },
+    { filename: 'runtime_shim/cjc_llvm_backend.cpp' },
+    { filename: 'build/pins.json' },
+    { filename: 'cjpm.toml' },
+    { filename: 'cjpm.lock' },
+    { filename: 'docs/moved.md', previous_filename: 'packages/basic/src/Version.cj' },
+  ]) {
+    const ghSensitive = fakeGh({
+      runs: { 100: prepareRun(SHA_A) },
+      lists: { 'prepare.yml': [[100, SHA_A, 'success']] },
+      pins: { [SHA_A]: pinsText },
+      artifacts: { 100: allArtifacts },
+      jobs: { 100: fullBootstrapJobs },
+      compares: {
+        [`${SHA_A}...${SHA_B}`]: {
+          status: 'ahead',
+          behind_by: 0,
+          files: [{ filename: 'build/lib/budget.mjs' }, sensitive],
+        },
+      },
+    });
+    const blocked = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_B, pinsText, gh: ghSensitive });
+    assert.deepEqual(blocked.prepare_ci_sdks, [], `must fail closed on ${JSON.stringify(sensitive)}`);
+    assert.deepEqual(blocked.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
+  }
+
+  // Diverged, behind, truncated (>=300 files), or invalid SHA -> sameCompilerTree fails closed.
+  assert.equal(sameCompilerTree({ repo: OWNER, baseSha: SHA_A, headSha: SHA_A, gh: () => { throw Error('should not call gh'); } }), true);
+  assert.equal(sameCompilerTree({ repo: OWNER, baseSha: 'not-a-sha', headSha: SHA_B, gh: () => '{}' }), false);
+  for (const badCompare of [
+    { status: 'diverged', behind_by: 1, files: [{ filename: 'build/ci.mjs' }] },
+    { status: 'ahead', behind_by: 1, files: [{ filename: 'build/ci.mjs' }] },
+    { status: 'behind', behind_by: 2, files: [] },
+    { status: 'ahead', behind_by: 0, files: Array.from({ length: 300 }, (_, i) => ({ filename: `docs/f${i}.md` })) },
+    { status: 'ahead', behind_by: 0, files: [{}] },
+  ]) {
+    const ghBad = fakeGh({ compares: { [`${SHA_A}...${SHA_B}`]: badCompare } });
+    assert.equal(sameCompilerTree({ repo: OWNER, baseSha: SHA_A, headSha: SHA_B, gh: ghBad }), false);
+  }
 });
 
 test('ci.yml fast incremental path, sharded package-tests isolation, final-std keys, and build-llvm.mjs disable flags are wired', () => {

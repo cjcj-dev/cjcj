@@ -497,9 +497,10 @@ test('stage 2, stage 3 and the relocated package exclude bootstrap tools',linux,
 set -eu
 test "$cjHeapSize" = "$EXPECTED_HEAP" || exit 44
 test "$4" = -j && test "$5" = "$EXPECTED_JOBS" && test "$CANGJIE_BUILD_JOBS" = "$EXPECTED_JOBS" || exit 45
-if [ "$EXPECTED_HEAP" = 4096MB ]; then
+if [ "$EXPECTED_HEAP" = 6144MB ]; then
   test "$cjRegionSize/$cjExemptionThreshold/$cjGarbageThreshold" = 2048KB/1.0/0.1 || exit 46
 fi
+grep -F "compile-option = \\"$EXPECTED_OPT" cjpm.toml >/dev/null || exit 47
 mkdir -p "$3/release/bin"
 cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
 `,0o755);
@@ -518,7 +519,9 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     cli('build-compiler',['--stage',stage,'--sdk',parent,'--std',std,'--native',native,'--host-sdk',host,'--source',src,'--out',out],
       {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',
         cjRegionSize:'',cjExemptionThreshold:'',cjGarbageThreshold:'',
-        EXPECTED_JOBS:stage==='stage2'?'3':'1',EXPECTED_HEAP:stage==='stage2'?'4096MB':'4GB'},hardware(dir,16,4));
+        EXPECTED_JOBS:stage==='stage2'?'2':'1',EXPECTED_HEAP:stage==='stage2'?'6144MB':'4GB',
+        EXPECTED_OPT:stage==='stage2'?'-O1':'-O2'},hardware(dir,16,4));
+    assert.equal(fs.readFileSync(src+'/cjpm.toml','utf8'),'[workspace]\ncompile-option = "-O2"\n',stage+' must restore cjpm.toml');
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
     assert.equal(fs.readFileSync(out+'/tools/bin/native-only','utf8'),'native');
     assert.equal(fs.readFileSync(out+'/LICENSE','utf8'),'host license');
@@ -1604,13 +1607,13 @@ test('Homebrew follows the installed brew under x64 Node',t=>{
 
 test('compiler budgets divide the host memory across active processes',()=>{
   const p=sdkPlatform('linux-x64'),GiB=1024**3;
-  for(const [gib,cpus,jobs,mb,stageJobs,stage3Mb,stage2Mb] of [
-    [7,3,2,2688,1,5376,6737],[16,4,3,4096,3,4096,4096],[128,32,24,4096,16,6144,6144]
+  for(const [gib,cpus,jobs,mb,stage3Jobs,stage3Mb,stage2Jobs,stage2Mb] of [
+    [7,3,2,2688,1,5376,1,6737],[16,4,3,4096,3,4096,2,6144],[128,32,24,4096,16,6144,16,6144]
   ]){
     const mem=gib*GiB;
     assert.deepEqual(parallelCompilerBudget(cpus,{},mem),{jobs:String(jobs),cjHeapSize:mb+'MB'});
-    assert.deepEqual(compilerStageBudget('stage3',p,undefined,{},mem,cpus),{jobs:String(stageJobs),cjHeapSize:stage3Mb+'MB'});
-    assert.deepEqual(compilerStageBudget('stage2',p,undefined,{},mem,cpus),{jobs:String(stageJobs),cjHeapSize:stage2Mb+'MB'});
+    assert.deepEqual(compilerStageBudget('stage3',p,undefined,{},mem,cpus),{jobs:String(stage3Jobs),cjHeapSize:stage3Mb+'MB'});
+    assert.deepEqual(compilerStageBudget('stage2',p,undefined,{},mem,cpus),{jobs:String(stage2Jobs),cjHeapSize:stage2Mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage0',p,undefined,{},mem,cpus),
       {jobs:String(cpus),cjHeapSize:(gib===7?6737:15360)+'MB'});
   }
@@ -3166,12 +3169,16 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
       assert.deepEqual(budget(14, 4), platform === 'darwin-arm64'
         ? { jobs: '2', cjHeapSize: '5120MB' }
         : { jobs: '2', cjHeapSize: '5376MB' });
-      assert.deepEqual(budget(16, 4), platform === 'linux-x64'
+      assert.deepEqual(budget(16, 4), platform === 'linux-x64' && stage === 'stage3'
         ? { jobs: '3', cjHeapSize: '4096MB' }
         : { jobs: '2', cjHeapSize: '6144MB' });
       if (platform === 'linux-x64') {
-        // GitHub 16 GiB Linux runners report ~15.6 GiB totalmem and mount 12 GiB swap.
-        assert.deepEqual(budget(15.6, 4), { jobs: '3', cjHeapSize: '3993MB' });
+        // GitHub 16 GiB Linux runners report ~15.6 GiB totalmem and mount 12 GiB swap:
+        // stage3 runs slim ZGC stage2 at -j 3; stage2 runs heavier official CMC stage0 at -j 2.
+        assert.deepEqual(
+          budget(15.6, 4),
+          stage === 'stage3' ? { jobs: '3', cjHeapSize: '3993MB' } : { jobs: '2', cjHeapSize: '5990MB' },
+        );
       }
       assert.deepEqual(budget(16, 4, '4'), { jobs: '4', cjHeapSize: '3072MB' });
       assert.deepEqual(budget(16, 4, '20000'), { jobs: '20000', cjHeapSize: '4MB' });
@@ -3221,4 +3228,71 @@ test('installCompilerBinaries strips non-seed Linux ELF bin/cjc and Linux cjc us
   const cjcManifest = fs.readFileSync(path.join(repo, 'packages/cjc/cjpm.toml'), 'utf8');
   assert.ok(cjcManifest.includes('--dynamic-list=runtime_shim/cjc_exports.dynlist'));
   assert.ok(!cjcManifest.includes('--export-dynamic'));
+});
+
+test('disposable stage2 restores cjpm.toml even when cjpm build fails; installed keeps -O2', linux, async t => {
+  const { isDisposableCompilerStage } = await import('../../build/build-compiler.mjs');
+  assert.equal(isDisposableCompilerStage('stage0'), true);
+  assert.equal(isDisposableCompilerStage('stage2'), true);
+  assert.equal(isDisposableCompilerStage('stage3'), false);
+  assert.equal(isDisposableCompilerStage('installed'), false);
+
+  const dir = fixture(t), host = dir + '/host', native = dir + '/native', src = dir + '/src';
+  const parent = dir + '/parent', std = dir + '/std';
+  const git = spawnSync('git', ['rev-parse', '--git-dir'], { cwd: repo, encoding: 'utf8' });
+  assert.equal(git.status, 0);
+  put(dir + '/bin/strip', '#!/bin/sh\nexit 0\n', 0o755);
+  put(host + '/LICENSE', 'license');
+  put(host + '/Open_Source_Software_Notice.docx', 'notice');
+  put(host + '/tools/bin/cjpm', `#!/bin/sh
+set -eu
+cp cjpm.toml "$RECORD_TOML"
+if [ "$FAIL_CJPM" = 1 ]; then exit 77; fi
+mkdir -p "$3/release/bin"
+printf 'built' > "$3/release/bin/cjc"
+`, 0o755);
+  put(native + '/third_party/llvm/lib/libLLVM-15.so', 'LLVM');
+  put(native + '/third_party/llvm/bin/lldb');
+  put(native + '/third_party/flatbuffers/bin/flatc', '#!/bin/sh\nexit 0\n', 0o755);
+  const origToml = '[workspace]\ncompile-option = "-O2"\n';
+  put(src + '/cjpm.toml', origToml);
+  put(src + '/packages/cjc/cjpm.toml', '[package]\n');
+  put(src + '/runtime_shim/build_shim.mjs', `import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
+  put(src + '/schema/StdxChirFormat.fbs');
+  put(src + '/packages/chir/src/Enums.cj', 'public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
+  put(parent + '/bin/cjc', 'parent');
+  put(parent + '/bin/cjc-frontend', 'parent');
+  put(parent + '/tools/bin/chir-dis', 'parent');
+  put(parent + '/third_party/flatbuffers/bin/flatc', '#!/bin/sh\nexit 0\n', 0o755);
+  put(parent + '/third_party/llvm/lib/libLLVM-15.so', 'LLVM');
+  put(parent + '/third_party/llvm/bin/lldb');
+  put(std + '/modules/' + tuple + '/current', 'std');
+  put(std + '/lib/' + tuple + '/current', 'std');
+  put(std + '/runtime/lib/' + tuple + '/current', 'R');
+
+  // stage2 fails mid-build: must have seen -O1 during cjpm build AND restored -O2 on disk afterwards.
+  const seenStage2 = dir + '/seen-stage2.toml';
+  const failed = spawnSync(
+    process.execPath,
+    [path.join(repo, 'build/build-compiler.mjs'), '--stage', 'stage2', '--sdk', parent, '--std', std,
+      '--native', native, '--host-sdk', host, '--source', src, '--out', dir + '/out-stage2'],
+    {
+      cwd: dir,
+      env: { ...process.env, PATH: dir + '/bin:' + process.env.PATH, GIT_DIR: git.stdout.trim(), RECORD_TOML: seenStage2, FAIL_CJPM: '1' },
+      encoding: 'utf8',
+    },
+  );
+  assert.notEqual(failed.status, 0);
+  assert.match(fs.readFileSync(seenStage2, 'utf8'), /compile-option = "-O1 /);
+  assert.equal(fs.readFileSync(src + '/cjpm.toml', 'utf8'), origToml);
+
+  // installed stage succeeds: must keep -O2 during cjpm build and restore original manifest afterwards.
+  const seenInstalled = dir + '/seen-installed.toml';
+  cli(
+    'build-compiler',
+    ['--stage', 'installed', '--sdk', parent, '--native', native, '--host-sdk', host, '--source', src, '--out', dir + '/out-installed'],
+    { PATH: dir + '/bin:' + process.env.PATH, GIT_DIR: git.stdout.trim(), RECORD_TOML: seenInstalled, FAIL_CJPM: '0' },
+  );
+  assert.match(fs.readFileSync(seenInstalled, 'utf8'), /compile-option = "-O2 /);
+  assert.equal(fs.readFileSync(src + '/cjpm.toml', 'utf8'), origToml);
 });

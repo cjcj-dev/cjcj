@@ -12,7 +12,7 @@ import { formatOutputs, main, parseCliArgs } from './common.mjs';
 import { RELEASE_TARGETS } from './lib/platforms.mjs';
 import { CI_SDK_PLATFORMS, CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
 import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
-import { assertWorkflowRun, isOverrideRun, listRunArtifacts, listRunJobs, resolveCiAttestation, resolvePrepareRun, resolveSeedRun, runInfo } from './ci/runs.mjs';
+import { assertWorkflowRun, isOverrideRun, listRunArtifacts, listRunJobs, resolveCiAttestation, resolvePrepareRun, resolveSeedRun, runInfo, sameCompilerTree } from './ci/runs.mjs';
 
 const PINS_FILE = new URL('./pins.json', import.meta.url);
 
@@ -366,9 +366,11 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   }
 
   // In full bootstrap mode, reuse Prepare's ci-sdk-<platform> ONLY when Prepare
-  // ran on clean master at the exact commit being released, was not dispatched with
-  // source_refs overrides, and provably executed a full stage2 bootstrap from the
-  // official SDK (fail closed if seeded or unverifiable).
+  // ran on clean master with an identical compiler/runtime/pin tree (exact commit
+  // or ahead with zero diffs under packages/, runtime_shim/, build/pins.json,
+  // cjpm.toml, cjpm.lock), was not dispatched with source_refs overrides, and
+  // provably executed a full stage2 bootstrap from the official SDK (fail closed
+  // if seeded or unverifiable).
   if (plan.bootstrap_mode === 'full' && !plan.stage2_run_id && !plan.core_run_id && !plan.host_run_id && sha) {
     try {
       const prepInfo = runInfo({ repo, runId: plan.prepare_run_id, ...api });
@@ -376,7 +378,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
         prepInfo.conclusion === 'success' &&
         prepInfo.head_branch === 'master' &&
         !isOverrideRun(prepInfo) &&
-        prepInfo.head_sha === sha;
+        sameCompilerTree({ repo, baseSha: prepInfo.head_sha, headSha: sha, ...api });
       if (cleanMaster) {
         const prepArtifacts = listRunArtifacts({ repo, runId: plan.prepare_run_id, ...api });
         const prepJobs = listRunJobs({ repo, runId: plan.prepare_run_id, ...api });
@@ -392,7 +394,11 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
           (platform) => prepArtifacts.has(`ci-sdk-${platform}`) && isCleanFullBootstrap(platform),
         );
         if (reusable.length) {
-          log(`Reusing exact-commit clean full-bootstrap Prepare ci-sdk artifacts: ${reusable.join(', ')}`);
+          const matchKind =
+            prepInfo.head_sha === sha
+              ? 'exact-commit'
+              : `same-compiler-tree (${prepInfo.head_sha.slice(0, 12)}..${sha.slice(0, 12)})`;
+          log(`Reusing ${matchKind} clean full-bootstrap Prepare ci-sdk artifacts: ${reusable.join(', ')}`);
           plan = computeReleasePlan({ ...inputs, prepareRunId: plan.prepare_run_id, prepareCiSdks: reusable });
         }
       }

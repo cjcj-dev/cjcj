@@ -27,7 +27,7 @@ run-name: >-
         - publish-draft
         - publish-draft-release
       bootstrap:
-        description: 'Compiler bootstrap (seed uses a successful master Release with matching pins when available, full starts from the official SDK and reuses exact-commit clean full-bootstrapped Prepare ci-sdk artifacts when available)'
+        description: 'Compiler bootstrap (seed uses a successful master Release with matching pins when available, full starts from the official SDK and reuses clean full-bootstrapped Prepare ci-sdk artifacts with an identical compiler/pin tree when available)'
         type: choice
         required: true
         default: seed

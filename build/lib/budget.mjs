@@ -63,11 +63,13 @@ export function compilerStageBudget(
   const budget = Math.floor((totalMemory * 0.75) / MiB);
   let limit = 1;
   // On 15-16 GiB Linux runners (which carry a 12 GiB swap file via setup-runner),
-  // 3 concurrent compilers (~4 GiB managed heap each, matching parallelCompilerBudget)
-  // keeps 75% of vCPUs busy without risking managed-heap OOM on large packages.
+  // stage3 runs our slim ZGC stage2 compiler so 3 concurrent compilers (~4 GiB
+  // managed heap each, matching parallelCompilerBudget) keep 75% of vCPUs busy.
+  // stage2 runs the heavier official CMC stage0 compiler, so keep 12..20 GiB
+  // hosts at 2 concurrent compilers to avoid swap thrashing.
   // On >= 20 GiB hosts, allocate 6 GiB per compiler with a floor of 4.
   if (totalMemory >= 20 * GiB) limit = Math.max(4, Math.floor(budget / 6144));
-  else if (native.os === 'linux' && totalMemory >= 15 * GiB) limit = 3;
+  else if (stage === 'stage3' && native.os === 'linux' && totalMemory >= 15 * GiB) limit = 3;
   else if (totalMemory >= 12 * GiB) limit = 2;
   // The 14 GiB macOS runners lack the Linux swap file. Reserve 4 GiB for
   // native allocations and the OS before dividing the heap between compilers.

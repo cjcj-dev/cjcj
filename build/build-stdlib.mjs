@@ -856,6 +856,29 @@ export function stdlibBuildFlags(stage, cross) {
   flags.push('--build-args=--warn-off=deprecated');
   return flags;
 }
+export function stdlibDisposableOptimization(stage, cross) {
+  return !cross && (stage === 'std-bootstrap' || stage === 'stage1-std') ? '-O1' : null;
+}
+const ADD_CANGJIE_SOURCE_OPT_LINE =
+  /^([ \t]*list\(APPEND COMPILE_CMD "\$<IF:\$<CONFIG:MinSizeRel>,-Os,)-O2(>"\)\r?)$/m;
+export function patchStdlibOptLevel(text, optLevel) {
+  if (!optLevel) return text;
+  return text.replace(ADD_CANGJIE_SOURCE_OPT_LINE, `$1${optLevel}$2`);
+}
+function withDisposableStdlibOpt(stdlib, optLevel, fn) {
+  if (!optLevel) return fn();
+  const cmakeFile = path.join(stdlib, 'cmake/modules/AddCangjieSource.cmake');
+  if (!fs.existsSync(cmakeFile)) return fn();
+  const before = fs.readFileSync(cmakeFile);
+  const beforeText = before.toString('utf8');
+  const afterText = patchStdlibOptLevel(beforeText, optLevel);
+  if (afterText !== beforeText) fs.writeFileSync(cmakeFile, afterText);
+  try {
+    return fn();
+  } finally {
+    fs.writeFileSync(cmakeFile, before);
+  }
+}
 export function requiredStdOutputs({ stage, cross, tuple, shared, os, include }) {
   let suffix = shared;
   if (cross) suffix = cross.startsWith('ios') ? '.dylib' : '.so';
@@ -1343,8 +1366,10 @@ async function buildStdPass(options, crossSdk) {
   }
   if (include) buildArgs.push('--include=' + stdlibCmakePath(include, platform.os));
   buildArgs.push(...stdlibBuildFlags(options.stage, cross));
-  buildPy(...buildArgs);
-  buildPy('install', '--prefix', install);
+  withDisposableStdlibOpt(stdlib, stdlibDisposableOptimization(options.stage, cross), () => {
+    buildPy(...buildArgs);
+    buildPy('install', '--prefix', install);
+  });
   const required = requiredStdOutputs({
     stage: options.stage,
     cross,
