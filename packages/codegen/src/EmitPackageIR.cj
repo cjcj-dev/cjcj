@@ -610,14 +610,12 @@ private func SetSymbolLinkageType(cgMod: CGModule): ArrayList<String> {
                     currentLinkage == LLVMLinkageValue(LLVMLinkage.LinkOnceODR)
                 if (isODR) {
                     let name = LLVMCStringToString(unsafe { LLVMGetValueName(value) }) ?? ""
-                    if (LookupCHIRGlobalForDeduplication(name, pkgCtx).isSome()) {
-                        AttachComdatIfSupported(value, name, moduleHandle, pkgCtx.GetGlobalOptions().target)
-                        if (IsInternalCHIRSymbol(name, pkgCtx)) {
-                            names.add(name)
-                            unsafe {
-                                LLVMSetVisibility(value, 1) // LLVMHiddenVisibility
-                                LLVMSetDLLStorageClass(value, 0) // LLVMDefaultStorageClass
-                            }
+                    AttachComdatIfSupported(value, name, moduleHandle, pkgCtx.GetGlobalOptions().target)
+                    if (IsInternalCHIRSymbol(name, pkgCtx)) {
+                        names.add(name)
+                        unsafe {
+                            LLVMSetVisibility(value, 1) // LLVMHiddenVisibility
+                            LLVMSetDLLStorageClass(value, 0) // LLVMDefaultStorageClass
                         }
                     }
                 }

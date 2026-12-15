@@ -317,7 +317,8 @@ private class ArenaWireWriter {
             row.isCFFIWrapper, original, Some(Decl(row.genericParams, { t => T(t) })), host, ids.Group(root), Some(params),
             ids.V(group.returnValue), Location(types.DecodeFunctionLocation(row.propLoc)), if (stored.isSome()) { extra.localCounter } else { UInt64(body.ValueCount()) },
             if (stored.isSome()) { extra.blockCounter } else { UInt64(body.BlockCount()) },
-            if (stored.isSome()) { extra.groupCounter } else { UInt64(body.GroupCount()) })
+            if (stored.isSome()) { extra.groupCounter } else { UInt64(body.GroupCount()) },
+            cffiWrapperKind: row.cffiWrapperKind)
         vs.Set(F(body.FunctionId()), (CHIRFB_VALUE_ELEM_FUNCTION, functionOffset))
         for (i in 0..body.ExprCount()) { if (!body.IsDeleted(i)) { es.Set(ids.E(i), ExpressionEntry(ids, i)) } }
     }

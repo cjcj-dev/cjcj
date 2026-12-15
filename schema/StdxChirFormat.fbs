@@ -366,6 +366,7 @@ table Function {
   localId: uint64;
   blockId: uint64;
   blockGroupId: uint64;
+  cffiWrapperKind: uint8;
 }
 
 table Block {

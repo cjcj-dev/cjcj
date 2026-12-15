@@ -167,4 +167,56 @@ public class ArenaPruneUnusedStdInitsTest {
         @Expect(CountCalls(f2.pkg.GetBody(imp2.id).getOrThrow(), regexInit2), 1)
         @Expect(CountCalls(f2.pkg.GetBody(imp2.id).getOrThrow(), reflectInit2), 1)
     }
+
+    @TestCase
+    public func preservesStdInitReferencedByCatchTypesAndIntrinsicTypeArgs(): Unit {
+        let f = OptPackageFixture()
+        let importsInit = f.Fn("imports_init", kind: FuncKind.GLOBALVAR_INIT)
+        f.pkg.importsInitFunc = importsInit.id
+        let fsInit = DeclareStdInit(f, "std.fs", "ii")
+        let mathInit = DeclareStdInit(f, "std.math", "ii")
+        let convertInit = DeclareStdInit(f, "std.convert", "ii")
+        importsInit.Apply(importsInit.entry, fsInit)
+        importsInit.Apply(importsInit.entry, mathInit)
+        importsInit.Apply(importsInit.entry, convertInit)
+        importsInit.Exit(importsInit.entry)
+
+        // std.fs.FSException only appears in a landing-pad block's CatchTypes.
+        var fsExcDef = DefSlot()
+        fsExcDef.kind = 2
+        fsExcDef.packageName = f.types.strings.Intern("std.fs")
+        fsExcDef.name = f.types.strings.Intern("FSException")
+        fsExcDef.sourceName = fsExcDef.name
+        let fsExcDefId = f.types.ReserveDefinition(fsExcDef)
+        let fsExcTy = f.types.GetClassTy(fsExcDefId, [])
+        fsExcDef.typeId = fsExcTy
+        f.types.SetDefinition(fsExcDefId, fsExcDef)
+
+        // std.math.Vec only appears as an ExprKind.INTRINSIC instantiated type argument.
+        var mathVecDef = DefSlot()
+        mathVecDef.kind = 1
+        mathVecDef.packageName = f.types.strings.Intern("std.math")
+        mathVecDef.name = f.types.strings.Intern("Vec")
+        mathVecDef.sourceName = mathVecDef.name
+        let mathVecDefId = f.types.ReserveDefinition(mathVecDef)
+        let mathVecTy = f.types.GetStructTy(mathVecDefId, [])
+        mathVecDef.typeId = mathVecTy
+        f.types.SetDefinition(mathVecDefId, mathVecDef)
+
+        let mainFn = f.Fn("main", kind: FuncKind.MAIN_ENTRY)
+        let landingPad = mainFn.Block()
+        mainFn.body.SetCatchTypes(landingPad, [f.types.GetRefTy(fsExcTy)], landingPad: true)
+        mainFn.Exit(landingPad)
+        let res = mainFn.body.CreateValue(ARENA_LOCAL, f.types.GetInt64Ty())
+        let _ = mainFn.body.AppendExpr(mainFn.entry, ExprKind.INTRINSIC, [], result: res,
+            payload: [mainFn.body.StoreIds([mathVecTy]).Pack(), UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.SIZE_OF))])
+        mainFn.Exit(mainFn.entry)
+
+        let pruned = ArenaPruneUnusedStdInits.RunOnPackage(f.pkg)
+        @Expect(pruned, 1)
+        let impBody = f.pkg.GetBody(importsInit.id).getOrThrow()
+        @Expect(CountCalls(impBody, fsInit), 1)
+        @Expect(CountCalls(impBody, mathInit), 1)
+        @Expect(CountCalls(impBody, convertInit), 0)
+    }
 }

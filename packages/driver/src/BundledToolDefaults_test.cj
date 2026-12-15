@@ -628,7 +628,7 @@ class BundledToolDefaultsTest {
             let sdkB = FileUtil.JoinPath(root, "sdk_b")
             FSDirectory.create(sdkA, recursive: true)
             FSDirectory.create(sdkB, recursive: true)
-            let jsonA = "{\n\t\"SupportedTargets\": {\n\t\t\"macosx\": { \"Version\": \"99.9\" }\n\t},\n\t\"Version\": \"15.2\",\n\t\"CanonicalName\": \"macosx15.2\"\n}\n"
+            let jsonA = "{\n\t\"DisplayName\": \"macOS 日本語\",\n\t\"Architectures\": [[\"arm64\", \"x86_64\"]],\n\t\"SupportedTargets\": {\n\t\t\"macosx\": { \"Version\": \"99.9\" }\n\t},\n\t\"Version\": \"15.2\",\n\t\"CanonicalName\": \"macosx15.2\"\n}\n"
             let jsonB = "{\n\t\"SupportedTargets\": {\n\t\t\"macosx\": { \"Version\": \"99.9\" }\n\t}\n}\n"
             @Assert(FileUtil.WriteToFile(FileUtil.JoinPath(sdkA, "SDKSettings.json"), jsonA), true)
             @Assert(FileUtil.WriteToFile(FileUtil.JoinPath(sdkB, "SDKSettings.json"), jsonB), true)

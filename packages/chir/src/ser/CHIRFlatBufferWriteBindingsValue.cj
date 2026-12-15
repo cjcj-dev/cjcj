@@ -487,7 +487,7 @@ class FunctionBuilder {
 
     public init(builder: FlatBufferBuilder) {
         this.builder = builder
-        builder.StartTable(15)
+        builder.StartTable(16)
     }
 
     public func add_base(base: FlatBufferOffset): Unit {
@@ -550,12 +550,16 @@ class FunctionBuilder {
         builder.AddU64(14, blockGroupId, defaultValue: 0u64)
     }
 
+    public func add_cffiWrapperKind(cffiWrapperKind: UInt8): Unit {
+        builder.AddU8(15, cffiWrapperKind, defaultValue: 0u8)
+    }
+
     public func Finish(): FlatBufferOffset {
         return builder.EndTable()
     }
 }
 
-func CreateFunction(builder: FlatBufferBuilder, base: FlatBufferOffset, genericDecl: UInt32, funcKind: UInt8, isFastNative: Bool, isCFFIWrapper: Bool, originalLambdaInfo: FlatBufferOffset, genericTypeParams: FlatBufferOffset, paramDftValHostParam: UInt32, body: UInt32, params: FlatBufferOffset, retVal: UInt32, propLoc: FlatBufferOffset, localId: UInt64, blockId: UInt64, blockGroupId: UInt64): FlatBufferOffset {
+func CreateFunction(builder: FlatBufferBuilder, base: FlatBufferOffset, genericDecl: UInt32, funcKind: UInt8, isFastNative: Bool, isCFFIWrapper: Bool, originalLambdaInfo: FlatBufferOffset, genericTypeParams: FlatBufferOffset, paramDftValHostParam: UInt32, body: UInt32, params: FlatBufferOffset, retVal: UInt32, propLoc: FlatBufferOffset, localId: UInt64, blockId: UInt64, blockGroupId: UInt64, cffiWrapperKind!: UInt8 = 0u8): FlatBufferOffset {
     let tableBuilder = FunctionBuilder(builder)
     tableBuilder.add_blockGroupId(blockGroupId)
     tableBuilder.add_blockId(blockId)
@@ -569,16 +573,17 @@ func CreateFunction(builder: FlatBufferBuilder, base: FlatBufferOffset, genericD
     tableBuilder.add_originalLambdaInfo(originalLambdaInfo)
     tableBuilder.add_genericDecl(genericDecl)
     tableBuilder.add_base(base)
+    tableBuilder.add_cffiWrapperKind(cffiWrapperKind)
     tableBuilder.add_isCFFIWrapper(isCFFIWrapper)
     tableBuilder.add_isFastNative(isFastNative)
     tableBuilder.add_funcKind(funcKind)
     return tableBuilder.Finish()
 }
 
-func CreateFunctionDirect(builder: FlatBufferBuilder, base: FlatBufferOffset, genericDecl: UInt32, funcKind: UInt8, isFastNative: Bool, isCFFIWrapper: Bool, originalLambdaInfo: FlatBufferOffset, genericTypeParams: Option<ArrayList<UInt32>>, paramDftValHostParam: UInt32, body: UInt32, params: Option<ArrayList<UInt32>>, retVal: UInt32, propLoc: FlatBufferOffset, localId: UInt64, blockId: UInt64, blockGroupId: UInt64): FlatBufferOffset {
+func CreateFunctionDirect(builder: FlatBufferBuilder, base: FlatBufferOffset, genericDecl: UInt32, funcKind: UInt8, isFastNative: Bool, isCFFIWrapper: Bool, originalLambdaInfo: FlatBufferOffset, genericTypeParams: Option<ArrayList<UInt32>>, paramDftValHostParam: UInt32, body: UInt32, params: Option<ArrayList<UInt32>>, retVal: UInt32, propLoc: FlatBufferOffset, localId: UInt64, blockId: UInt64, blockGroupId: UInt64, cffiWrapperKind!: UInt8 = 0u8): FlatBufferOffset {
     let genericTypeParamsOffset = if (let Some(value) <- genericTypeParams) { builder.CreateVectorU32(value) } else { 0u32 }
     let paramsOffset = if (let Some(value) <- params) { builder.CreateVectorU32(value) } else { 0u32 }
-    return CreateFunction(builder, base, genericDecl, funcKind, isFastNative, isCFFIWrapper, originalLambdaInfo, genericTypeParamsOffset, paramDftValHostParam, body, paramsOffset, retVal, propLoc, localId, blockId, blockGroupId)
+    return CreateFunction(builder, base, genericDecl, funcKind, isFastNative, isCFFIWrapper, originalLambdaInfo, genericTypeParamsOffset, paramDftValHostParam, body, paramsOffset, retVal, propLoc, localId, blockId, blockGroupId, cffiWrapperKind: cffiWrapperKind)
 }
 
 class BlockBuilder {

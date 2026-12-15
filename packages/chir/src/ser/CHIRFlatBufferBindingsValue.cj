@@ -417,6 +417,10 @@ class PackageFormat_Function <: Table {
         return GetField(CHIRFB_FUNCTION_VT_BLOCKGROUPID, 0u64)
     }
 
+    func GetCFFIWrapperKind(): UInt8 {
+        return GetField(CHIRFB_FUNCTION_VT_CFFIWRAPPERKIND, 0u8)
+    }
+
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyOffset(verifier, CHIRFB_FUNCTION_VT_BASE) &&
@@ -439,6 +443,7 @@ class PackageFormat_Function <: Table {
             VerifyField<UInt64>(verifier, CHIRFB_FUNCTION_VT_LOCALID, 8) &&
             VerifyField<UInt64>(verifier, CHIRFB_FUNCTION_VT_BLOCKID, 8) &&
             VerifyField<UInt64>(verifier, CHIRFB_FUNCTION_VT_BLOCKGROUPID, 8) &&
+            VerifyField<UInt8>(verifier, CHIRFB_FUNCTION_VT_CFFIWRAPPERKIND, 1) &&
             verifier.EndTable()
     }
 }

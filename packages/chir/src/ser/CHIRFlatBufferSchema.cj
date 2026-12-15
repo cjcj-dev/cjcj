@@ -358,6 +358,7 @@ const CHIRFB_FUNCTION_VT_PROPLOC: UInt16 = 26u16
 const CHIRFB_FUNCTION_VT_LOCALID: UInt16 = 28u16
 const CHIRFB_FUNCTION_VT_BLOCKID: UInt16 = 30u16
 const CHIRFB_FUNCTION_VT_BLOCKGROUPID: UInt16 = 32u16
+const CHIRFB_FUNCTION_VT_CFFIWRAPPERKIND: UInt16 = 34u16
 
 // Block table field slot offsets. PackageFormat.fbs:380-387;
 // PackageFormat_generated.h:5028-5035 (Block::FlatBuffersVTableOffset).

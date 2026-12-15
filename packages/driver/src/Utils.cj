@@ -81,11 +81,15 @@ public func GetDarwinSDKVersion(sdkPath: String): Option<String> {
     let settingsPath = FileUtil.JoinPath(sdkPath, "SDKSettings.json")
     let failureReason = Box<String>("")
     if (let Some(content) <- FileUtil.ReadFileContent(settingsPath, failureReason)) {
-        let root = ParseJsonObject(content.trimAscii())
-        for (pair in root.pairs) {
-            if (pair.key == "Version" && !pair.valueStr.isEmpty()) {
-                return Some(pair.valueStr[0])
+        try {
+            let root = ParseJsonObject(content.trimAscii())
+            for (pair in root.pairs) {
+                if (pair.key == "Version" && !pair.valueStr.isEmpty()) {
+                    return Some(pair.valueStr[0])
+                }
             }
+        } catch (_: Exception) {
+            return None
         }
     }
     return None

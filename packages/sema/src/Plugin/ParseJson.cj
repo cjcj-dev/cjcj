@@ -56,16 +56,16 @@ private func IsNonEscapedChar(pos: Int64, input: Array<UInt8>, target: UInt8): B
     return CountBackslashesBefore(pos, input) % 2 == 0
 }
 
-private func AppendEscapedByte(builder: StringBuilder, byte: UInt8): Unit {
+private func AppendEscapedByte(bytes: ArrayList<UInt8>, byte: UInt8): Unit {
     match (byte) {
-        case b'"' => builder.append("\"")
-        case b'\\' => builder.append("\\")
-        case b'n' => builder.append("\n")
-        case b'r' => builder.append("\r")
-        case b't' => builder.append("\t")
-        case b'b' => builder.append(String.fromUtf8([0x08u8]))
-        case b'f' => builder.append(String.fromUtf8([0x0cu8]))
-        case _ => builder.append(String.fromUtf8([byte]))
+        case b'"' => bytes.add(b'"')
+        case b'\\' => bytes.add(b'\\')
+        case b'n' => bytes.add(b'\n')
+        case b'r' => bytes.add(b'\r')
+        case b't' => bytes.add(b'\t')
+        case b'b' => bytes.add(0x08u8)
+        case b'f' => bytes.add(0x0cu8)
+        case _ => bytes.add(byte)
     }
 }
 
@@ -74,17 +74,21 @@ public func ParseJsonString(pos: Array<Int64>, input: Array<UInt8>): String {
         return ""
     }
     pos[0] = pos[0] + 1
-    let result = StringBuilder()
+    let bytes = ArrayList<UInt8>()
     while (pos[0] < input.size && !IsNonEscapedChar(pos[0], input, b'"')) {
         if (input[pos[0]] == b'\\' && pos[0] + 1 < input.size) {
             pos[0] = pos[0] + 1
-            AppendEscapedByte(result, input[pos[0]])
+            AppendEscapedByte(bytes, input[pos[0]])
         } else {
-            result.append(String.fromUtf8([input[pos[0]]]))
+            bytes.add(input[pos[0]])
         }
         pos[0] = pos[0] + 1
     }
-    return result.toString()
+    return try {
+        String.fromUtf8(bytes.toArray())
+    } catch (_: Exception) {
+        ""
+    }
 }
 
 public func ParseJsonNumber(pos: Array<Int64>, input: Array<UInt8>): UInt64 {
@@ -130,11 +134,11 @@ public func ParseJsonArray(pos: Array<Int64>, input: Array<UInt8>, value: Option
         }
         if (IsNonEscapedChar(pos[0], input, b'"')) {
             valuePair.valueStr.add(ParseJsonString(pos, input))
-        }
-        if (IsNonEscapedChar(pos[0], input, b'{')) {
+        } else if (IsNonEscapedChar(pos[0], input, b'{')) {
             valuePair.valueObj.add(ParseJsonObject(pos, input))
-        }
-        if (IsNonEscapedChar(pos[0], input, b']')) {
+        } else if (IsNonEscapedChar(pos[0], input, b'[')) {
+            ParseJsonArray(pos, input, Some(valuePair))
+        } else if (IsNonEscapedChar(pos[0], input, b']')) {
             return
         }
         pos[0] = pos[0] + 1

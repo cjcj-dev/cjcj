@@ -263,12 +263,27 @@ class ChirArenaWireBchirTest {
         var fn = f.types.ReadFunction(f.fn)
         fn.propLoc = f.types.EncodeFunctionLocation(loc)
         fn.isCFFIWrapper = true
+        fn.cffiWrapperKind = CFFI_WRAPPER_PKG_WRAPPER
+        fn.attrBits = ArenaAttr(Attribute.COMPILER_ADD)
         fn.attrHigh |= ArenaAttr(Attribute.FAST_NATIVE)
         f.types.SetFunction(f.fn, fn)
+        let pubStubId = SerFunction(f.pkg, "pub_stub", f.sig)
+        let pubStubBody = SerBody(f.pkg, pubStubId)
+        pubStubBody.b.CreateExit(None, pubStubBody.entry)
+        pubStubBody.Finish()
+        var pubStub = f.types.ReadFunction(pubStubId)
+        pubStub.isCFFIWrapper = true
+        pubStub.cffiWrapperKind = CFFI_WRAPPER_PUBLIC_STUB
+        pubStub.attrBits = ArenaAttr(Attribute.COMPILER_ADD)
+        f.types.SetFunction(pubStubId, pubStub)
         f.b.CreateExit(None, f.entry)
         let wire = f.Differential(f.Decode())
         let restored = wire.types.ReadFunction(wire.functions[0].FunctionId())
         @Expect(restored.isCFFIWrapper)
+        @Expect(restored.cffiWrapperKind, CFFI_WRAPPER_PKG_WRAPPER)
+        let restoredPubStub = wire.types.ReadFunction(wire.functions[1].FunctionId())
+        @Expect(restoredPubStub.isCFFIWrapper)
+        @Expect(restoredPubStub.cffiWrapperKind, CFFI_WRAPPER_PUBLIC_STUB)
         @Expect(ArenaHasAttr((restored.attrBits, restored.attrHigh), Attribute.FAST_NATIVE))
         @Expect(wire.types.DecodeFunctionLocation(restored.propLoc) == loc)
         let body = wire.functions[0]

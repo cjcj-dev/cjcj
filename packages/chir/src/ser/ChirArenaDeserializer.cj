@@ -655,9 +655,11 @@ private class ArenaWireDecoder {
         row.defined = fn.GetBody() != 0
         row.kind = fn.GetFuncKind()
         row.isCFFIWrapper = fn.GetIsCFFIWrapper()
-        if (row.isCFFIWrapper) {
-            let isPrivateOrForeign = (row.attrBits & (ArenaAttr(Attribute.FOREIGN) | ArenaAttr(Attribute.PRIVATE))) != 0
-            row.cffiWrapperKind = if (isPrivateOrForeign) { CFFI_WRAPPER_PKG_WRAPPER } else { CFFI_WRAPPER_PUBLIC_STUB }
+        let wireCffiKind = fn.GetCFFIWrapperKind()
+        if (wireCffiKind != CFFI_WRAPPER_NONE) {
+            row.cffiWrapperKind = wireCffiKind
+        } else if (row.isCFFIWrapper) {
+            row.cffiWrapperKind = CFFI_WRAPPER_PUBLIC_STUB
         }
         row.propLoc = types.EncodeFunctionLocation(WireLocation(fn.GetPropLoc()))
         row.genericDecl = F(fn.GetGenericDecl())

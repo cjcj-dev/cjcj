@@ -264,6 +264,15 @@ public class UniversalMultiObjectApcTest {
                 let _ = defineApc1(ovfFn, LLVMLinkage.LinkOnceODR)
                 let _ = defineApc1(ccFn, LLVMLinkage.LinkOnceODR)
                 let _ = defineApc1(publicOdrFn, LLVMLinkage.LinkOnceODR)
+                // Non-CHIR LinkOnceODR .ti metadata global (emitted by A1 without CHIR decl)
+                // must still receive ELF/COFF COMDAT under --apc=1 without entering localizedSymbols.
+                let i8Ty = unsafe { LLVMInt8TypeInContext(mod.GetLLVMContext().raw) }
+                var tiGlobal = LLVMNullValue()
+                try (tiName = unsafe { LibC.mallocCString("other.pkg:Foo.ti") }.asResource()) {
+                    tiGlobal = unsafe { LLVMAddGlobal(mod.GetLLVMModule().getOrThrow().raw, i8Ty, tiName.value) }
+                }
+                unsafe { LLVMSetInitializer(tiGlobal, LLVMConstInt(i8Ty, 0u64, 0)) }
+                AddLinkageTypeMetadata(tiGlobal, LLVMLinkage.LinkOnceODR, false)
 
                 let localized = HashSet<String>()
                 GenSubCHIRPackages(pkgCtx, localizedSymbols: Some(localized))
@@ -279,9 +288,11 @@ public class UniversalMultiObjectApcTest {
                 @Expect(ir.contains("$_COsaddHll = comdat any"), expectsComdat)
                 @Expect(ir.contains("$\"_CC$Cw$CiF0llE$g\" = comdat any"), expectsComdat)
                 @Expect(ir.contains("$_CN12apc1_odr_pkg10public_odrHv = comdat any"), expectsComdat)
+                @Expect(ir.contains("$\"other.pkg:Foo.ti\" = comdat any"), expectsComdat)
                 @Expect(localized.contains("_COsaddHll"), true)
                 @Expect(localized.contains("_CC$Cw$CiF0llE$g"), true)
                 @Expect(localized.contains("_CN12apc1_odr_pkg10public_odrHv"), false)
+                @Expect(localized.contains("other.pkg:Foo.ti"), false)
             } finally {
                 pkgCtx.Clear()
             }

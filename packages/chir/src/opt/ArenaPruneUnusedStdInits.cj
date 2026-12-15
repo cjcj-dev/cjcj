@@ -111,6 +111,7 @@ public class ArenaPruneUnusedStdInits {
         let visitedTypes = HashSet<ChirTypeId>()
         let visitedDefs = HashSet<DefId>()
         let visitedFuncs = HashSet<FuncId>()
+        let visitedGlobals = HashSet<GlobalId>()
 
         func markPkg(strId: StrId): Unit {
             if (strId == ARENA_INVALID_ID) { return }
@@ -161,7 +162,7 @@ public class ArenaPruneUnusedStdInits {
         }
 
         let scanGlobal = { gvId: GlobalId =>
-            if (gvId == ARENA_INVALID_ID) { return }
+            if (gvId == ARENA_INVALID_ID || !visitedGlobals.add(gvId)) { return }
             let gv = types.ReadGlobal(gvId)
             markPkg(gv.packageName)
             if (gv.typeId != ARENA_INVALID_ID) { scanType(gv.typeId) }
@@ -222,6 +223,16 @@ public class ArenaPruneUnusedStdInits {
                     scanType(body.ReadValue(valId).typeId)
                 }
             }
+            for (b in 0..body.BlockCount()) {
+                if (body.ReadBlock(b).group == ARENA_INVALID_ID) { continue }
+                let catches = body.CatchTypes(b)
+                for (k in 0..catches.len) {
+                    scanType(body.IdAt(catches, k))
+                }
+            }
+            if (usedPackages.contains(REFLECT_PACKAGE_NAME)) {
+                return 0
+            }
             for (e in 0..body.ExprCount()) {
                 if (body.IsDeleted(e)) { continue }
                 let row = body.ReadExpr(e)
@@ -260,7 +271,8 @@ public class ArenaPruneUnusedStdInits {
                             let thisTy = UInt32(body.WordAt(payload, 1))
                             if (thisTy != ARENA_INVALID_ID) { scanType(thisTy) }
                         }
-                    case ExprKind.GET_INSTANTIATE_VALUE =>
+                    case ExprKind.GET_INSTANTIATE_VALUE |
+                         ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
                         if (payload.len > 0) {
                             let span = ArenaSpan.Unpack(body.WordAt(payload, 0))
                             for (k in 0..span.len) { scanType(body.IdAt(span, k)) }
