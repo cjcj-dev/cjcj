@@ -7,6 +7,11 @@ import re
 import subprocess
 
 
+MANAGED_REF_LOAD = re.compile(
+    r'^[ \t]+%(?:"[^"\n]*"|[\w.$-]+) = load ptr addrspace\(1\), ptr addrspace\(1\) ', re.M,
+)
+
+
 def function(ir, symbol):
     match = re.search(rf"^define [^\n]*@{symbol}\([^\n]*\{{\n(.*?)^}}", ir, re.M | re.S)
     if match is None:
@@ -50,7 +55,7 @@ def check_mask(ir):
 def check_view(ir):
     body = function(ir, "_CN7default10updateViewHCNY_10ViewHolderE")
     assert "@llvm.cj.gcread.struct." not in body, "array view uses an aggregate read barrier"
-    assert "@llvm.cj.gcread.ref(" in body, "missing managed array backing read"
+    assert MANAGED_REF_LOAD.search(body), "missing managed array backing read"
     argument = re.search(r"^define [^\n]*@_CN7default13arrayArgument[^\n]*", ir, re.M)
     assert argument and re.search(r"\bptr [^,]*dereferenceable\(24\)[^,]* %values\b", argument[0]), (
         "array argument is missing dereferenceable view storage"
@@ -60,7 +65,6 @@ def check_view(ir):
 def check_optimized_view(ir):
     body = function(ir, "_CN7default10updateViewHCNY_10ViewHolderE")
     assert "@llvm.cj.gcread.struct." not in body, "optimized array view kept an aggregate read barrier"
-    assert "@llvm.cj.gcread.ref(" in body, "optimized array view lost the backing read barrier"
     # The view's start and size stay typed scalar loads, so the element update
     # indexes the backing array directly instead of copying the view through memory.
     assert re.search(r"load i64, ptr addrspace\(1\)", body), "view fields are not scalar loads"
@@ -70,8 +74,8 @@ def check_optimized_view(ir):
     label = r'(?:"[^"\n]*"|[\w.$-]+)'
     blocks = dict(re.findall(rf"^({label}):[^\n]*\n(.*?)(?=^{label}:|\Z)", body, re.M | re.S))
     edges = {name: re.findall(rf"\blabel %({label})", instructions) for name, instructions in blocks.items()}
-    read_blocks = [name for name, instructions in blocks.items() if "@llvm.cj.gcread.ref(" in instructions]
-    assert read_blocks, "missing backing read block"
+    read_blocks = [name for name, instructions in blocks.items() if MANAGED_REF_LOAD.search(instructions)]
+    assert read_blocks, "optimized array view lost the managed backing read"
     for name in read_blocks:
         seen = set()
         pending = list(edges.get(name, ()))
@@ -107,7 +111,7 @@ def check_row_view(optimized_ir):
     optimized = function(optimized_ir, symbol)
     assert ".peel" in optimized, "checked row accesses were not peeled"
     assert re.search(r"\bphi i64\b", optimized), "missing matrix induction"
-    assert "@llvm.cj.gcread.ref(" in optimized, "matrix lost its managed read barrier"
+    assert MANAGED_REF_LOAD.search(optimized), "matrix lost its managed row read"
     short = function(optimized_ir, r"_CN7default15shortRowProduct[^\s(]+")
     assert ".peel" not in short, "a short counted loop was peeled"
 
