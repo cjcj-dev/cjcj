@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::chir.*
 import std.collection.*
-import cjcj::option.{OptimizationLevel, enumIndex}
+import cjcj::option.{MockMode, OptimizationLevel, enumIndex}
 import cjcj::utils.{CJC_ASSERT, InternalError}
 
 internal let MALLOC_ARRAY_INTRINSIC_NAME: String = "llvm.cj.malloc.array"
@@ -602,22 +602,31 @@ extend IRBuilder2 {
 
     // Tag gcread.ref of concrete non-Option class fields on non-generic ObjLayout
     // structs with !cj.deref !{i64 N}. The in-process LLVM backend promotes this
-    // to !dereferenceable + !align + !nonnull right after CJGCInstrReplace so
-    // LICM can hoist conditional class-field dereferences out of loops, and strips
-    // load-only metadata before CJGCInstrRestore.
+    // to !dereferenceable + !align right after CJGCInstrReplace so LICM can hoist
+    // conditional class-field dereferences out of loops, and strips load-only
+    // metadata before CJGCInstrRestore.
     private func TryAttachClassFieldDerefMetadata(loaded: LLVMValueRef, slotAddress: LLVMValueRef,
         originalType: ArenaTypeRef): Unit {
-        let target = GetCGContext().GetCompileOptions().target
-        if (target.IsWasm() || target.Is32BitPointer()) { return }
+        let options = GetCGContext().GetCompileOptions()
+        let target = options.target
+        if (target.IsWasm() || target.Is32BitPointer() ||
+            options.mock == MockMode.ON || options.enableCompileTest || options.exportForTest) {
+            return
+        }
         if (loaded.isNull() || DirectCalleeName(loaded) != "llvm.cj.gcread.ref") { return }
         if (originalType.IsEnum() || originalType.IsGeneric()) { return }
         let stripped = originalType.StripAllRefs()
-        if (!stripped.IsClass() || stripped.IsAutoEnvBase()) { return }
-        if (stripped.GetClassDef().IsInterface()) { return }
+        if (!stripped.IsClass() || stripped.IsAutoEnv()) { return }
+        let classDef = stripped.GetClassDef()
+        if (classDef.IsInterface() ||
+            classDef.TestAttr(Attribute.JAVA_FOREIGN) || classDef.TestAttr(Attribute.JAVA_EXPORT) ||
+            classDef.TestAttr(Attribute.OBJ_C_FOREIGN) || classDef.TestAttr(Attribute.OBJ_C_EXPORT)) {
+            return
+        }
         if (let Some(expr) <- chirExpr) {
             let fn = expr.TopLevelFunc()
             let fnKind = fn.GetFuncKind()
-            if (fn.TestAttr(Attribute.GENERIC_INSTANTIATED) ||
+            if (fn.TestAttr(Attribute.GENERIC) || fn.TestAttr(Attribute.GENERIC_INSTANTIATED) ||
                 fnKind == FuncKind.CLASS_CONSTRUCTOR || fnKind == FuncKind.PRIMAL_CLASS_CONSTRUCTOR ||
                 fnKind == FuncKind.STRUCT_CONSTRUCTOR || fnKind == FuncKind.PRIMAL_STRUCT_CONSTRUCTOR ||
                 fnKind == FuncKind.FINALIZER) {
@@ -626,13 +635,20 @@ extend IRBuilder2 {
         } else {
             return
         }
-        if (slotAddress.isNull() || unsafe { LLVMIsAGetElementPtrInst(slotAddress) }.isNull()) { return }
+        // Require a direct 2-index field GEP (`gep %ObjLayout.X, %obj, 0, fieldIdx`)
+        // so fields nested inside embedded structs (which may hold zeroValue<S>())
+        // are never tagged.
+        if (slotAddress.isNull() || unsafe { LLVMIsAGetElementPtrInst(slotAddress) }.isNull() ||
+            unsafe { LLVMGetNumOperands(slotAddress) } != 3) {
+            return
+        }
         let gepTy = unsafe { LLVMGetGEPSourceElementType(slotAddress) }
         if (gepTy.isNull() || unsafe { LLVMGetTypeKind(gepTy) } != 10 ||
             unsafe { LLVMIsLiteralStruct(gepTy) } != 0) { return }
         let structName = LLVMCStringToString(unsafe { LLVMGetStructName(gepTy) }) ?? ""
         if (!structName.startsWith("ObjLayout.") || structName.contains("<")) { return }
         let payload = cgMod.GetArenaCGType(stripped).GetSize() ?? 0
+        if (payload <= 0) { return }
         let derefBytes = RuntimeLayout.ObjectHeaderSize + UInt64(payload)
         let bytesVal = unsafe { LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), derefBytes, 0) }
         let md = LLVMCreateMDTuple(GetLLVMContext(), LLVMValueToMetadata(bytesVal))

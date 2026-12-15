@@ -503,7 +503,6 @@ struct PromoteCJFieldDerefPass : PassInfoMixin<PromoteCJFieldDerefPass> {
         const unsigned CJDerefKind = Ctx.getMDKindID("cj.deref");
         Type *I64Ty = Type::getInt64Ty(Ctx);
         MDNode *Align8MD = MDNode::get(Ctx, ConstantAsMetadata::get(ConstantInt::get(I64Ty, 8)));
-        MDNode *EmptyMD = MDNode::get(Ctx, {});
         bool Changed = false;
         for (Function &F : M) {
             if (F.isDeclaration())
@@ -523,7 +522,6 @@ struct PromoteCJFieldDerefPass : PassInfoMixin<PromoteCJFieldDerefPass> {
                             LI->setMetadata(LLVMContext::MD_dereferenceable,
                                             MDNode::get(Ctx, ConstantAsMetadata::get(CI)));
                             LI->setMetadata(LLVMContext::MD_align, Align8MD);
-                            LI->setMetadata(LLVMContext::MD_nonnull, EmptyMD);
                         }
                     }
                 }

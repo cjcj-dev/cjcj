@@ -3,7 +3,7 @@ package cjcj::codegen
 import cjcj::chir.*
 import std.collection.*
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::option.GlobalOptions
+import cjcj::option.{GlobalOptions, MockMode}
 
 public class ArenaCGFunctionSignature {
     let layouts: ArenaCGTypeLayouts
@@ -212,7 +212,7 @@ public class ArenaCGFunctionSignature {
         AddNoAliasAttribute(value)
     }
 
-    func SetAttributes(fn: LLVMValueRef, declared: ArenaCGTypeUse): Unit {
+    func SetAttributes(fn: LLVMValueRef, declared: ArenaCGTypeUse, options: GlobalOptions): Unit {
         if (let Some(abi) <- cABI) {
             abi.SetAttributes(fn, signature.Arg(signature.row.argLen - 1))
             return
@@ -224,7 +224,7 @@ public class ArenaCGFunctionSignature {
             AddParamAttr(fn, UInt32(realArgs[Int64(i)]), "nocapture")
         }
         SetAggregateParamAttributes(fn)
-        SetManagedObjectAttributes(fn)
+        SetManagedObjectAttributes(fn, options)
         if (receiverBase) {
             AddFnStringAttr(fn, STRUCT_MUT_FUNC_ATTR)
             AddFnStringAttr(fn, THIS_PARAM_HAS_BP)
@@ -241,7 +241,7 @@ public class ArenaCGFunctionSignature {
         if (target.kind == TypeKind.TYPE_RAWARRAY) {
             return Some(RuntimeLayout.ArrayHeaderSize)
         }
-        if (target.kind == TypeKind.TYPE_CLASS &&
+        if (target.kind == TypeKind.TYPE_CLASS && !target.IsAutoEnv() &&
             !layouts.declarations.types.ReadDefinition(target.row.defId).isInterface) {
             // A generic class may have only its header size known here.
             let payload = layouts.Resolve(target).flatMap({ layout => layout.knownSize }) ?? 0i64
@@ -252,12 +252,16 @@ public class ArenaCGFunctionSignature {
 
     // Non-Option class and RawArray heap objects are 8-byte aligned on 64-bit
     // targets and dereferenceable for at least their header (+ concrete payload).
-    // Generic-instantiated non-receiver parameters can legally receive null via
-    // unsafe zeroValue<T>() (e.g. Array<T>(n, repeat: zeroValue<T>())), so they
-    // use dereferenceable_or_null while keeping align 8 (null is 8-byte aligned).
-    private func SetManagedObjectAttributes(fn: LLVMValueRef): Unit {
+    // Non-receiver parameters downgrade to dereferenceable_or_null (keeping
+    // align 8, which is valid for null) whenever mock/test modes are active
+    // (std.unittest.mock dummyCall passes zeroValue<C>()), inside generic or
+    // generic-instantiated functions (Array<T>/LinkedListNode<T> zeroValue<T>()),
+    // or when payload == 0 (e.g. std.core:Object / refEq(Object, Object)).
+    private func SetManagedObjectAttributes(fn: LLVMValueRef, options: GlobalOptions): Unit {
         if (wrapped || wrapperEntry || layouts.target.IsWasm() || layouts.target.Is32BitPointer()) { return }
-        let isGenericInst = ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.GENERIC_INSTANTIATED)
+        let mockOrTest = options.mock == MockMode.ON || options.enableCompileTest || options.exportForTest
+        let isGenericOrInst = ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.GENERIC) ||
+            ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.GENERIC_INSTANTIATED)
         let hasReceiver = decl.owner != ARENA_INVALID_ID &&
             !ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.STATIC)
         let paramCount = min(Int64(signature.row.argLen) - 1, realArgs.size)
@@ -269,7 +273,10 @@ public class ArenaCGFunctionSignature {
             }
             if (let Some(derefBytes) <- ManagedObjectDerefSize(signature.Arg(UInt32(i)))) {
                 AddAlignParamAttribute(fn, index, RuntimeLayout.ObjectHeaderSize)
-                if ((i == 0 && hasReceiver) || !isGenericInst) {
+                let isReceiver = i == 0 && hasReceiver
+                let nonNullSafe = isReceiver ||
+                    (!mockOrTest && !isGenericOrInst && derefBytes > RuntimeLayout.ObjectHeaderSize)
+                if (nonNullSafe) {
                     AddDereferenceableParamAttribute(fn, index, derefBytes)
                 } else {
                     AddDereferenceableOrNullParamAttribute(fn, index, derefBytes)
@@ -281,7 +288,7 @@ public class ArenaCGFunctionSignature {
             let ret = signature.Arg(signature.row.argLen - 1)
             if (let Some(derefBytes) <- ManagedObjectDerefSize(ret)) {
                 AddAlignRetAttribute(fn, RuntimeLayout.ObjectHeaderSize)
-                if (IsConstructorType()) {
+                if (IsConstructorType() && !mockOrTest && derefBytes > RuntimeLayout.ObjectHeaderSize) {
                     AddDereferenceableRetAttribute(fn, derefBytes)
                 }
             }
@@ -394,7 +401,7 @@ public class ArenaCGModuleDeclarations {
         if (row.defined && sig.cFunc) {
             SetCFFIStub(row.isCFFIWrapper, decls.Name(row.name), fn)
         }
-        sig.SetAttributes(fn, declared)
+        sig.SetAttributes(fn, declared, options)
         if (forWrapper) { AddFnAttr(fn, "wrapper") }
         if (forWithTIWrapper) { AddFnAttr(fn, THIS_PARAM_HAS_TI_ATTR) }
         let attr = { a: Attribute => ArenaDeclAttr(row.attrBits, row.attrHigh, a) }

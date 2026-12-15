@@ -168,7 +168,11 @@ private func HasControlFlowCycle(rawFunction: LLVMValueRef): Bool {
 func MarkColdExitAccessorInlineHint(rawFunction: LLVMValueRef): Bool {
     if (rawFunction.isNull() || unsafe { LLVMIsDeclaration(rawFunction) } != 0 ||
         HasAttributeAtIndex(rawFunction, UInt32.Max, "noinline") ||
-        HasAttributeAtIndex(rawFunction, UInt32.Max, "inlinehint")) {
+        HasAttributeAtIndex(rawFunction, UInt32.Max, "inlinehint") ||
+        HasAttributeAtIndex(rawFunction, UInt32.Max, "cold") ||
+        HasAttributeAtIndex(rawFunction, UInt32.Max, "optsize") ||
+        HasAttributeAtIndex(rawFunction, UInt32.Max, "minsize") ||
+        HasAttributeAtIndex(rawFunction, UInt32.Max, "optnone")) {
         return false
     }
     var hotInsts: Int64 = 0
@@ -269,14 +273,78 @@ private func IsColdExit(block: LLVMBasicBlockRef): Bool {
     return false
 }
 
+// Extract the underlying value tested by a conditional branch's icmp,
+// unwrapping CHIR's `%eq = icmp eq i1 (%inner = icmp ...), true/false` wrapper
+// and stripping GEP/load on a tag slot so Option<Ref> and Option<Scalar> checks
+// against the same scrutinee match, while unrelated hot checks do not.
+private func ExtractBranchTestedValue(branch: LLVMValueRef): LLVMValueRef {
+    if (branch.isNull() || unsafe { LLVMGetNumOperands(branch) } < 1) { return LLVMNullValue() }
+    var cond = unsafe { LLVMGetOperand(branch, 0u32) }
+    if (cond.isNull() || unsafe { LLVMIsAInstruction(cond) }.isNull() ||
+        unsafe { LLVMGetInstructionOpcode(cond) } != COLD_RAISE_OPCODE_ICMP) {
+        return cond
+    }
+    var lhs = unsafe { LLVMGetOperand(cond, 0u32) }
+    let rhs = unsafe { LLVMGetOperand(cond, 1u32) }
+    // Unwrap `%Equal = icmp eq i1 %inner, true/false`
+    if (!lhs.isNull() && !rhs.isNull() && !unsafe { LLVMIsAConstantInt(rhs) }.isNull() &&
+        !unsafe { LLVMIsAInstruction(lhs) }.isNull() &&
+        unsafe { LLVMGetInstructionOpcode(lhs) } == COLD_RAISE_OPCODE_ICMP) {
+        cond = lhs
+        lhs = unsafe { LLVMGetOperand(cond, 0u32) }
+    }
+    if (!lhs.isNull() && !unsafe { LLVMIsAInstruction(lhs) }.isNull() &&
+        unsafe { LLVMGetInstructionOpcode(lhs) } == COLD_RAISE_OPCODE_LOAD) {
+        let ptr = unsafe { LLVMGetOperand(lhs, 0u32) }
+        if (!ptr.isNull() && !unsafe { LLVMIsAGetElementPtrInst(ptr) }.isNull()) {
+            return unsafe { LLVMGetOperand(ptr, 0u32) }
+        }
+        return ptr
+    }
+    return lhs
+}
+
+private func MergeHasDifferingPhi(mergeBlock: LLVMBasicBlockRef, predA: LLVMBasicBlockRef,
+    predB: LLVMBasicBlockRef): Bool {
+    var inst = unsafe { LLVMGetFirstInstruction(mergeBlock) }
+    while (!inst.isNull() && unsafe { LLVMGetInstructionOpcode(inst) } == COLD_RAISE_OPCODE_PHI) {
+        let count = unsafe { LLVMCountIncoming(inst) }
+        var valA = LLVMNullValue()
+        var valB = LLVMNullValue()
+        var foundA = false
+        var foundB = false
+        var i: UInt32 = 0u32
+        while (i < count) {
+            let bb = unsafe { LLVMGetIncomingBlock(inst, i) }
+            if (bb.toUIntNative() == predA.toUIntNative()) {
+                valA = unsafe { LLVMGetIncomingValue(inst, i) }
+                foundA = true
+            } else if (bb.toUIntNative() == predB.toUIntNative()) {
+                valB = unsafe { LLVMGetIncomingValue(inst, i) }
+                foundB = true
+            }
+            i++
+        }
+        if (foundA && foundB && valA.toUIntNative() != valB.toUIntNative()) {
+            return true
+        }
+        inst = unsafe { LLVMGetNextInstruction(inst) }
+    }
+    return false
+}
+
 // CHIR lowers Option.getOrThrow() as a two-step check diamond:
 //   pred:    br %isSome, label %some, label %recheck
 //   some:    store ...; br label %merge
 //   recheck: %isNone = ...; br %isNone, label %cold.raise, label %merge
 // When SimplifyCFG folds pred -> recheck -> cold.raise, pred's branch survives
 // and recheck's !prof is lost unless pred itself is also weighted cold toward
-// recheck. Recognize this 1-hop pure cold-check trampoline precisely.
-private func IsRedundantColdCheckTrampoline(candidate: LLVMBasicBlockRef, otherSucc: LLVMBasicBlockRef): Bool {
+// recheck. Require that recheck tests the exact same scrutinee value as pred
+// and that merge has no differing PHI values between recheck and otherSucc,
+// preventing normal `if (cond) { x = 1 } else { if (err) throw }` from being
+// mis-weighted as cold.
+private func IsRedundantColdCheckTrampoline(predBranch: LLVMValueRef, candidate: LLVMBasicBlockRef,
+    otherSucc: LLVMBasicBlockRef): Bool {
     let term = unsafe { LLVMGetBasicBlockTerminator(candidate) }
     if (term.isNull() || unsafe { LLVMSelfhostIsBranchInst(term) == 0 || LLVMGetNumSuccessors(term) != 2 }) {
         return false
@@ -295,6 +363,13 @@ private func IsRedundantColdCheckTrampoline(candidate: LLVMBasicBlockRef, otherS
         if (unsafe { LLVMGetSuccessor(otherTerm, 0u32) }.toUIntNative() != nonColdSucc.toUIntNative()) {
             return false
         }
+    }
+    if (MergeHasDifferingPhi(nonColdSucc, candidate, otherSucc)) { return false }
+    let predTested = ExtractBranchTestedValue(predBranch)
+    let candTested = ExtractBranchTestedValue(term)
+    if (predTested.isNull() || candTested.isNull() ||
+        predTested.toUIntNative() != candTested.toUIntNative()) {
+        return false
     }
     var count: Int64 = 0
     var inst = unsafe { LLVMGetFirstInstruction(candidate) }
@@ -324,8 +399,8 @@ private func WeightColdExit(ctx: CGContext, block: LLVMBasicBlockRef): Unit {
     }
     let s0 = unsafe { LLVMGetSuccessor(branch, 0u32) }
     let s1 = unsafe { LLVMGetSuccessor(branch, 1u32) }
-    let coldTrue = IsColdExit(s0) || IsRedundantColdCheckTrampoline(s0, s1)
-    let coldFalse = IsColdExit(s1) || IsRedundantColdCheckTrampoline(s1, s0)
+    let coldTrue = IsColdExit(s0) || IsRedundantColdCheckTrampoline(branch, s0, s1)
+    let coldFalse = IsColdExit(s1) || IsRedundantColdCheckTrampoline(branch, s1, s0)
     if (coldTrue == coldFalse || LLVMGetInstructionMetadata(ctx.GetLLVMContext(), branch, "prof").isSome()) {
         return
     }
