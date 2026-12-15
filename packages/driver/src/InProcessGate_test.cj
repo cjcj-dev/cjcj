@@ -299,9 +299,7 @@ class InProcessGateTest {
             let defaultExclusions: Array<(DriverOptions) -> Unit> = [
                 { o => o.compileCjd = true },
                 { o => o.commonPartChirs.add("common.chir") },
-                { o => o.bcInputFiles.add("foreign.bc") },
-                { o => o.target.env = EnvironmentType.OHOS },
-                { o => o.enableCoverage = true }
+                { o => o.bcInputFiles.add("foreign.bc") }
             ]
             for (exclude in defaultExclusions) {
                 let opts = singleSourceOptions()
@@ -311,6 +309,112 @@ class InProcessGateTest {
                 setVariable(key, "1")
                 @Expect(ShouldUseInProcessBackend(opts, 1))
             }
+        } finally {
+            if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
+        }
+    }
+
+    @TestCase
+    func crossCompilationTargetsUseInProcessByDefault(): Unit {
+        let key = "CJCJ_INPROCESS_BACKEND"
+        let previous = getVariable(key)
+        try {
+            let makeCross = {
+                hostArch: ArchType, hostVendor: Vendor, hostOs: OSType, hostEnv: EnvironmentType,
+                targetArch: ArchType, targetVendor: Vendor, targetOs: OSType, targetEnv: EnvironmentType,
+                apiLevel: String =>
+                let opts = DriverOptions()
+                opts.host.arch = hostArch
+                opts.host.vendor = hostVendor
+                opts.host.os = hostOs
+                opts.host.env = hostEnv
+                opts.target.arch = targetArch
+                opts.target.vendor = targetVendor
+                opts.target.os = targetOs
+                opts.target.env = targetEnv
+                opts.target.apiLevel = apiLevel
+                opts.srcFiles.add("main.cj")
+                opts
+            }
+            let linuxArm64 = makeCross(ArchType.X86_64, Vendor.UNKNOWN, OSType.LINUX, EnvironmentType.GNU,
+                ArchType.AARCH64, Vendor.UNKNOWN, OSType.LINUX, EnvironmentType.GNU, "")
+            let mingw = makeCross(ArchType.X86_64, Vendor.UNKNOWN, OSType.LINUX, EnvironmentType.GNU,
+                ArchType.X86_64, Vendor.UNKNOWN, OSType.WINDOWS, EnvironmentType.GNU, "")
+            let darwinX64 = makeCross(ArchType.AARCH64, Vendor.APPLE, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE,
+                ArchType.X86_64, Vendor.APPLE, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE, "")
+            let darwinArm64 = makeCross(ArchType.X86_64, Vendor.APPLE, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE,
+                ArchType.AARCH64, Vendor.APPLE, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE, "")
+            let androidArm64 = makeCross(ArchType.X86_64, Vendor.UNKNOWN, OSType.LINUX, EnvironmentType.GNU,
+                ArchType.AARCH64, Vendor.UNKNOWN, OSType.LINUX, EnvironmentType.ANDROID, "29")
+            let ohosArm64 = makeCross(ArchType.X86_64, Vendor.UNKNOWN, OSType.LINUX, EnvironmentType.GNU,
+                ArchType.AARCH64, Vendor.UNKNOWN, OSType.LINUX, EnvironmentType.OHOS, "")
+            let ohosArm32 = makeCross(ArchType.X86_64, Vendor.UNKNOWN, OSType.LINUX, EnvironmentType.GNU,
+                ArchType.ARM32, Vendor.UNKNOWN, OSType.LINUX, EnvironmentType.OHOS, "")
+            ohosArm32.optimizationLevel = OptimizationLevel.O2
+            let iosArm64 = makeCross(ArchType.AARCH64, Vendor.APPLE, OSType.DARWIN, EnvironmentType.NOT_AVAILABLE,
+                ArchType.AARCH64, Vendor.APPLE, OSType.IOS, EnvironmentType.NOT_AVAILABLE, "17.5")
+
+            for (opts in [linuxArm64, mingw, darwinX64, darwinArm64, androidArm64, ohosArm64, ohosArm32, iosArm64]) {
+                @Assert(opts.IsCrossCompiling())
+                for (count in [1, 4]) {
+                    removeVariable(key)
+                    @Expect(ShouldUseInProcessBackend(opts, count))
+                    setVariable(key, "0")
+                    @Expect(!ShouldUseInProcessBackend(opts, count))
+                }
+            }
+
+            let linuxArm64Cfg = BuildInProcessBackendConfig(linuxArm64)
+            @Expect(linuxArm64Cfg.triple, "aarch64-linux-gnu")
+            @Expect(!linuxArm64Cfg.clArgs.contains("--cj-stack-grow=false"))
+
+            let mingwCfg = BuildInProcessBackendConfig(mingw)
+            @Expect(mingwCfg.triple, "x86_64-w64-mingw32")
+            @Expect(mingwCfg.relocMode, 2i32)
+
+            let darwinX64Cfg = BuildInProcessBackendConfig(darwinX64)
+            @Expect(darwinX64Cfg.triple, "x86_64-apple-darwin")
+            @Expect(darwinX64Cfg.clArgs.contains("--cj-stack-grow=false"))
+
+            let androidCfg = BuildInProcessBackendConfig(androidArm64)
+            @Expect(androidCfg.triple, "aarch64-linux-android29")
+            @Expect(androidCfg.clArgs.contains("--cj-stack-grow=false"))
+
+            let ohosArm64Cfg = BuildInProcessBackendConfig(ohosArm64)
+            @Expect(ohosArm64Cfg.triple, "aarch64-linux-gnu")
+            @Expect(ohosArm64Cfg.clArgs.contains("--cj-stack-grow=false"))
+            @Expect(ohosArm64Cfg.clArgs.contains("--cj-ptrauth-backward-cfi=true"))
+
+            let ohosArm32Cfg = BuildInProcessBackendConfig(ohosArm32)
+            @Expect(ohosArm32Cfg.triple, "armv7a-linux-gnu")
+            @Expect(ohosArm32Cfg.framePointer, "all")
+            @Expect(ohosArm32Cfg.clArgs.contains("--cj-stack-grow=false"))
+
+            let iosCfg = BuildInProcessBackendConfig(iosArm64)
+            @Expect(iosCfg.triple, "aarch64-apple-ios17.5")
+            @Expect(iosCfg.codeModel, 1i32)
+            @Expect(iosCfg.clArgs.contains("--cj-stack-grow=false"))
+        } finally {
+            if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
+        }
+    }
+
+    @TestCase
+    func coverageUsesInProcessByDefaultAndPreservesDebugInfo(): Unit {
+        let key = "CJCJ_INPROCESS_BACKEND"
+        let previous = getVariable(key)
+        try {
+            let opts = singleSourceOptions()
+            opts.enableCoverage = true
+            opts.displayLineInfo = true
+            opts.optimizationLevel = OptimizationLevel.O2
+            removeVariable(key)
+            @Expect(ShouldUseInProcessBackend(opts, 1))
+            setVariable(key, "0")
+            @Expect(!ShouldUseInProcessBackend(opts, 1))
+            let cfg = BuildInProcessBackendConfig(opts)
+            @Expect(cfg.passes, "default<O2>,insert-gcov-profiling")
+            @Expect(!cfg.clArgs.contains("-disable-debug-info-print"))
         } finally {
             if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
         }
@@ -373,13 +477,25 @@ class InProcessGateTest {
 
     @TestCase
     func typedTripleIsIndependentOfAdditionalTargetFlags(): Unit {
-        // Wasm emits both --mtriple and -mattr through LLCSetTripleOptions.
+        // Wasm mirrors ToolOptions.cj SetMtripleOption features in BackendConfig while
+        // remaining fail-closed at the gate until EmitPackageIR streams Wasm modules.
         let opts = singleSourceOptions()
         opts.target.arch = ArchType.WASM32
+        opts.target.os = OSType.WASI
+        let baseFeatures = "+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
+            "-multivalue,+reference-types,+extended-const,+exception-handling"
         let cfg = BuildInProcessBackendConfig(opts)
         @Expect(cfg.triple, opts.target.GetEffectiveTripleString())
         @Expect(cfg.relocMode, 1i32)
+        @Expect(cfg.features, baseFeatures)
         @Expect(!ShouldUseInProcessBackend(opts, 4))
+
+        opts.wasmThreads = true
+        opts.wasmTailCall = true
+        opts.wasmRelaxedSimd = true
+        let extCfg = BuildInProcessBackendConfig(opts)
+        @Expect(extCfg.features, baseFeatures + ",+atomics,+tail-call,+relaxed-simd")
+        @Expect(!ShouldUseInProcessBackend(opts, 1))
     }
 
     @TestCase

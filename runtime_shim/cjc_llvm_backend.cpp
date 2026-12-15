@@ -1174,25 +1174,6 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
 
     auto options = codegen::InitTargetOptionsFromCodeGenFlags(tt);
     TargetLibraryInfoImpl tli{Triple(m.getTargetTriple())};
-    {
-        // opt -passes= uses the input DataLayout and the default codegen level (None).
-        std::unique_ptr<TargetMachine> optTM;
-        std::string optCPU, optFeatures;
-        if (Triple(m.getTargetTriple()).getArch() != Triple::UnknownArch) {
-            optCPU = codegen::getCPUStr();
-            optFeatures = codegen::getFeaturesStr();
-            optTM.reset(target->createTargetMachine(tt.str(), optCPU, optFeatures, options,
-                codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOpt::None));
-            if (!optTM)
-                return backendError(outError, "could not create LLVM optimizer target machine");
-        }
-        codegen::setFunctionAttributes(optCPU, optFeatures, m);
-        if (auto err = optimizeBackendModule(m, optTM.get(), tli, *cfg))
-            return backendError(outError, toString(std::move(err)));
-        if (!errors.empty())
-            return backendError(outError, errors);
-    }
-
     StringRef cpu(cfg->cpu), framePointer(cfg->framePointer);
     SubtargetFeatures features;
     if (cpu == "native") {
@@ -1207,6 +1188,28 @@ extern "C" int LLVMSelfhostCompileModuleToObject(LLVMModuleRef module, const LLV
     for (StringRef f : requested)
         features.AddFeature(f);
     std::string featureString = features.getString();
+    {
+        // External opt -passes= keeps the module DataLayout and CodeGenOpt::None
+        // (llvm/tools/opt/opt.cpp:384, 705-720). Native targets pass -mcpu/-mattr
+        // only to llc, whereas Wasm passes its -mattr list to both opt and llc
+        // (packages/driver/src/ToolOptions.cj:34-42).
+        std::unique_ptr<TargetMachine> optTM;
+        std::string optCPU, optFeatures;
+        if (Triple(m.getTargetTriple()).getArch() != Triple::UnknownArch) {
+            optCPU = codegen::getCPUStr();
+            optFeatures = tt.isWasm() && !featureString.empty() ? featureString : codegen::getFeaturesStr();
+            optTM.reset(target->createTargetMachine(tt.str(), optCPU, optFeatures, options,
+                codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), CodeGenOpt::None));
+            if (!optTM)
+                return backendError(outError, "could not create LLVM optimizer target machine");
+        }
+        codegen::setFunctionAttributes(optCPU, optFeatures, m);
+        if (auto err = optimizeBackendModule(m, optTM.get(), tli, *cfg))
+            return backendError(outError, toString(std::move(err)));
+        if (!errors.empty())
+            return backendError(outError, errors);
+    }
+
     options.FunctionSections = cfg->functionSections;
     options.DataSections = cfg->useDefaultDataSections ? tt.hasDefaultDataSections() : cfg->dataSections;
     options.AllowFPOpFusion = cfg->fastMathContract ? FPOpFusion::Fast : FPOpFusion::Standard;

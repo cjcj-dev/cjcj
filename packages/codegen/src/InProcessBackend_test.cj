@@ -354,6 +354,54 @@ class InProcessBackendTest {
             }
         })
     }
+
+    @TestCase
+    func coveragePipelineEmitsGcnoAndMatchesOptAndLlc(): Unit {
+        WithBackend({ root =>
+            let gcno = root + "/cov_probe.gcno"
+            let gcda = root + "/cov_probe.gcda"
+            let ir = """
+                source_filename = "cov_probe.cj"
+                target triple = "x86_64-unknown-linux-gnu"
+                define i32 @cov_probe(i32 %x) !dbg !4 {
+                  %r = add i32 %x, 1, !dbg !7
+                  ret i32 %r, !dbg !7
+                }
+                !llvm.dbg.cu = !{!0}
+                !llvm.module.flags = !{!2, !3}
+                !llvm.gcov = !{!8}
+                !0 = distinct !DICompileUnit(language: DW_LANG_C_plus_plus_14, file: !1, producer: "Cangjie Compiler", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)
+                !1 = !DIFile(filename: "cov_probe.cj", directory: "${root}")
+                !2 = !{i32 7, !"Dwarf Version", i32 4}
+                !3 = !{i32 2, !"Debug Info Version", i32 3}
+                !4 = distinct !DISubprogram(name: "cov_probe", scope: !1, file: !1, line: 1, type: !5, scopeLine: 1, spFlags: DISPFlagDefinition, unit: !0)
+                !5 = !DISubroutineType(types: !6)
+                !6 = !{null}
+                !7 = !DILocation(line: 2, column: 3, scope: !4)
+                !8 = !{!"${gcno}", !"${gcda}", !0}
+                """
+            let cfg = Config(0)
+            cfg.passes = "default<O0>,insert-gcov-profiling"
+            let actual = root + "/cov_inproc.o"
+            CheckSuccess(Compile(cfg, actual, ir: ir))
+            let gcnoBytes = File.readFrom(gcno)
+            @Assert(gcnoBytes.size >= 12)
+            // GCOV notes header magic "oncg" (little-endian 'gcno').
+            @Expect(gcnoBytes[0..4] == [0x6fu8, 0x6eu8, 0x63u8, 0x67u8])
+
+            let refGcno = root + "/cov_ref.gcno"
+            let refIr = ir.replace(gcno, refGcno)
+            let input = root + "/cov_ref.ll"
+            let bc = root + "/cov_ref.bc"
+            let expected = root + "/cov_ref.o"
+            File.writeTo(input, refIr.toArray())
+            Tool("opt", ["--cangjie-pipeline", "-passes=" + cfg.passes, "-function-sections", input, "-o", bc])
+            Tool("llc", ["--cangjie-pipeline", "-O0", "-function-sections", "--frame-pointer=non-leaf",
+                "--relocation-model=pic", "-filetype=obj", bc, "-o", expected])
+            @Expect(gcnoBytes == File.readFrom(refGcno))
+            @Expect(File.readFrom(actual) == File.readFrom(expected))
+        })
+    }
 }
 
 @Test
@@ -384,6 +432,50 @@ class InProcessBackendDestinationTest {
         opts.target.arch = ArchType.AARCH64
         opts.target.os = OSType.IOS
         @Expect(InProcessBackendConfig(opts, "").codeModel, 1i32)
+
+        let wasm = GlobalOptions()
+        wasm.target.arch = ArchType.WASM32
+        wasm.target.os = OSType.WASI
+        let wasmBase = "+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
+            "-multivalue,+reference-types,+extended-const,+exception-handling"
+        let wasmCfg = InProcessBackendConfig(wasm, "")
+        @Expect(wasmCfg.relocMode, 1i32)
+        @Expect(wasmCfg.features, wasmBase)
+        wasm.wasmThreads = true
+        wasm.wasmTailCall = true
+        wasm.wasmRelaxedSimd = true
+        @Expect(InProcessBackendConfig(wasm, "").features, wasmBase + ",+atomics,+tail-call,+relaxed-simd")
+    }
+
+    @TestCase
+    func crossTargetObjectEmissionProducesValidObjects(): Unit {
+        WithBackend({ root =>
+            let check = { name: String, triple: String, codeModel: Int32, framePointer: String, magic: Array<UInt8>,
+                elfMachine: Int64 =>
+                let cfg = Config(0)
+                cfg.triple = triple
+                cfg.codeModel = codeModel
+                cfg.framePointer = framePointer
+                let obj = root + "/" + name + ".o"
+                CheckSuccess(Compile(cfg, obj, ir: BACKEND_OBJECT_IR))
+                let bytes = File.readFrom(obj)
+                @Assert(bytes.size >= 20)
+                for (i in 0..magic.size) { @Expect(bytes[i], magic[i]) }
+                if (elfMachine >= 0) {
+                    let machine = Int64(bytes[18]) + (Int64(bytes[19]) << 8)
+                    @Expect(machine, elfMachine)
+                }
+            }
+            let elfMagic: Array<UInt8> = [0x7fu8, 0x45u8, 0x4cu8, 0x46u8]
+            let macho64Magic: Array<UInt8> = [0xcfu8, 0xfau8, 0xedu8, 0xfeu8]
+            let coffAmd64Magic: Array<UInt8> = [0x64u8, 0x86u8]
+            check("linux_aarch64", "aarch64-linux-gnu", 0i32, "non-leaf", elfMagic, 183)
+            check("windows_x64", "x86_64-w64-mingw32", 0i32, "non-leaf", coffAmd64Magic, -1)
+            check("darwin_arm64", "arm64-apple-darwin", 0i32, "non-leaf", macho64Magic, -1)
+            check("darwin_x64", "x86_64-apple-darwin", 0i32, "non-leaf", macho64Magic, -1)
+            check("ios_arm64", "aarch64-apple-ios", 1i32, "non-leaf", macho64Magic, -1)
+            check("linux_arm32", "armv7a-linux-gnu", 0i32, "all", elfMagic, 40)
+        })
     }
 
     @TestCase

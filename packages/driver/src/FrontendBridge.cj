@@ -15,6 +15,8 @@ func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64): Bool {
     let arch = opts.target.arch
     let supported = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64 ||
         arch == ArchType.ARM32
+    // Keep Wasm fail-closed while EmitPackageIR.cj PlanFinalizedModuleStream still
+    // declines Wasm streaming and official host SDKs omit the WebAssembly LLVM target.
     if (moduleCount <= 0 || !supported || opts.backend != BackendType.CJNATIVE || opts.IsLTOEnabled() || opts.saveTemps ||
         opts.NeedDumpIRToScreen() || opts.NeedDumpIRToFile() || opts.target.IsWasm() ||
         opts.enIncrementalCompilation || opts.IsSancovOptionEnabled() ||
@@ -28,8 +30,7 @@ func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64): Bool {
         if (value == "1") { return true }
     }
     return (opts.compilePackage || !opts.srcFiles.isEmpty()) && !opts.compileCjd &&
-        !opts.IsCompilingCJMPSpecific() && opts.bcInputFiles.isEmpty() && !opts.IsCrossCompiling() &&
-        !opts.enableCoverage
+        !opts.IsCompilingCJMPSpecific() && opts.bcInputFiles.isEmpty()
 }
 
 func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {

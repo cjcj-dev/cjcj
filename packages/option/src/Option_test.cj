@@ -1128,5 +1128,32 @@ class OptionTableTest {
         @Expect(offOpts.enableGcSections, false)
     }
 
+    @TestCase
+    func BackendConfigMirrorsWasmCrossAndCoverageOptions(): Unit {
+        let baseFeatures = "+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
+            "-multivalue,+reference-types,+extended-const,+exception-handling"
+        let wasm = GlobalOptions()
+        @Assert(ParseTargetTriple(wasm, "wasm32-wasi"))
+        let wasmCfg = InProcessBackendConfig(wasm, "")
+        @Expect(wasmCfg.triple, "wasm32-unknown-wasi")
+        @Expect(wasmCfg.relocMode, 1i32)
+        @Expect(wasmCfg.features, baseFeatures)
+
+        wasm.wasmThreads = true
+        wasm.wasmTailCall = true
+        wasm.wasmRelaxedSimd = true
+        @Expect(InProcessBackendConfig(wasm, "").features, baseFeatures + ",+atomics,+tail-call,+relaxed-simd")
+
+        let cross = GlobalOptions()
+        cross.host = makeTriple(ArchType.X86_64, Vendor.UNKNOWN, OSType.LINUX, EnvironmentType.GNU)
+        cross.target = makeTriple(ArchType.AARCH64, Vendor.APPLE, OSType.IOS, EnvironmentType.NOT_AVAILABLE)
+        cross.enableCoverage = true
+        let crossCfg = InProcessBackendConfig(cross, "")
+        @Expect(crossCfg.triple, "aarch64-apple-ios")
+        @Expect(crossCfg.codeModel, 1i32)
+        @Expect(crossCfg.relocMode, 2i32)
+        @Expect(crossCfg.passes, "default<O0>,insert-gcov-profiling")
+    }
+
     // PORT-DEFERRED: DISABLED_OccurrenceTestExistTest checks the C++ tree's LLT filesystem layout and is disabled upstream.
 }

@@ -58,6 +58,14 @@ public struct BackendOptions {
         } else { "" }
         this.cpu = cpu
         let attrs = ArrayList<String>()
+        if (opts.target.IsWasm()) {
+            // Mirror ToolOptions.cj SetMtripleOption so Wasm in-process configs match opt+llc.
+            attrs.add(all: ["+bulk-memory", "+sign-ext", "+nontrapping-fptoint", "+mutable-globals", "+simd128",
+                "-multivalue", "+reference-types", "+extended-const", "+exception-handling"])
+            if (opts.wasmThreads) { attrs.add("+atomics") }
+            if (opts.wasmTailCall) { attrs.add("+tail-call") }
+            if (opts.wasmRelaxedSimd) { attrs.add("+relaxed-simd") }
+        }
         if (opts.EnableHwAsan()) { attrs.add("+tagged-globals") }
         if (!cpu.isEmpty() && opts.target.arch == ArchType.X86_64) { attrs.add("-avx") }
         features = String.join(attrs.toArray(), delimiter: ",")
