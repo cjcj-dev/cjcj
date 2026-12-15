@@ -208,7 +208,6 @@ public func LLCSetOptions(setOptionHandler: (String) -> Unit, driverOptions: Dri
     if (let Some(cpu) <- driverOptions.targetCPU) {
         if (!cpu.isEmpty()) {
             setOptionHandler("-mcpu=" + cpu)
-            SetOptionIf(setOptionHandler, driverOptions.target.arch == ArchType.X86_64, "-mattr=-avx")
         }
     }
     SetOptionIf(setOptionHandler, GetEffectiveOptimizationLevel(driverOptions) == OptimizationLevel.O2,
