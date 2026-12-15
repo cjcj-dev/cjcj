@@ -7,9 +7,8 @@ import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::frontend.{CompilerInvocation, DumpAction, GetCodeGenBackend, GlobalOptions}
 import cjcj::incremental_compilation.CGUPendingEntry
 import cjcj::option.InProcessBackendConfig
-import cjcj::frontend_tool.{DefaultCompilerInstance, Driver as FrontendToolDriver,
-    DriverOptions as FrontendToolDriverOptions, ExecuteFrontendByDriver, IncrementalCompilerInstance,
-    NeedCreateIncrementalCompilerInstance}
+import cjcj::frontend_tool.{DefaultCompilerInstance, ExecuteFrontendByDriver, FrontendExecutionResult,
+    FrontendOutputs, IncrementalCompilerInstance, NeedCreateIncrementalCompilerInstance}
 import cjcj::option.DiagFormat as OptionDiagFormat
 
 func ShouldUseInProcessBackend(opts: DriverOptions, moduleCount: Int64): Bool {
@@ -194,8 +193,8 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     })
     var failed = false
     try {
-    let frontendOptions = FrontendToolDriverOptions()
-    let frontendDriver = FrontendToolDriver(driverOptions: frontendOptions)
+    let frontendOptions = FrontendOutputs()
+    let frontendDriver = FrontendExecutionResult(driverOptions: frontendOptions)
     // C++ Driver.cpp:228-246 DeleteInstance joins ~CompilerInstance (destroyFut.get).
     if (!ExecuteFrontendByDriver(frontendInstance, frontendDriver)) {
         return false
@@ -227,7 +226,7 @@ private func GetFrontendExecutablePath(cangjieHome: String): String {
     return FileUtil.JoinPath(FileUtil.JoinPath(cangjieHome, "bin"), "cjc-frontend" + exeExtension)
 }
 
-private func ApplyFrontendOutputs(opts: DriverOptions, frontendOpts: FrontendToolDriverOptions): Unit {
+private func ApplyFrontendOutputs(opts: DriverOptions, frontendOpts: FrontendOutputs): Unit {
     opts.frontendOutputFiles.clear()
     for (output in frontendOpts.frontendOutputFiles) {
         opts.frontendOutputFiles.add(TempFileInfo(

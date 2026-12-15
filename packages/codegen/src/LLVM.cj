@@ -44,11 +44,6 @@ public type LLVMSelfhostLoopRef = CPointer<LLVMOpaqueSelfhostLoop>
 public type LLVMSelfhostValueToValueMapRef = CPointer<LLVMOpaqueSelfhostValueToValueMap>
 public type LLVMTargetDataRef = CPointer<LLVMOpaqueTargetData>
 
-@When[os != "Windows"]
-foreign {
-    func dlsym(handle: CPointer<Unit>, symbol: CString): CPointer<Unit>
-}
-
 public enum LLVMLinkage {
     | External
     | AvailableExternally
@@ -113,26 +108,6 @@ public func LLVMVerifierFailureActionValue(action: LLVMVerifierFailureAction): I
         case LLVMVerifierFailureAction.PrintMessage => 1
         case LLVMVerifierFailureAction.ReturnStatus => 2
     }
-}
-
-@When[os != "Windows"]
-func LookupLLVMOptionalSymbol(name: String): CPointer<Unit> {
-    if (name.isEmpty()) {
-        return CPointer<Unit>()
-    }
-    var result = CPointer<Unit>()
-    try (symbol = unsafe { LibC.mallocCString(name) }.asResource()) {
-        result = unsafe { dlsym(CPointer<Unit>(), symbol.value) }
-    }
-    return result
-}
-
-@When[os == "Windows"]
-func LookupLLVMOptionalSymbol(name: String): CPointer<Unit> {
-    if (name.isEmpty()) {
-        return CPointer<Unit>()
-    }
-    return CPointer<Unit>()
 }
 
 public func LLVMIntPredicateValue(predicate: LLVMIntPredicate): Int32 {

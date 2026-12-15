@@ -63,7 +63,24 @@ function hostCompiler(name) {
 function systemLibeditDirectory() {
   if (win) return null;
   if (mac) return '/usr/lib';
-  return '/usr/lib/' + (platform.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu';
+  for (const [cmd, args] of [
+    ['clang', ['-print-file-name=libedit.so']],
+    ['cc', ['-print-file-name=libedit.so']],
+    ['pkg-config', ['--variable=libdir', 'libedit']],
+  ]) {
+    try {
+      const out = runCapture(cmd, args).trim();
+      if (!out || out === 'libedit.so') continue;
+      const dir = out.endsWith('.so') || out.includes('.so.') ? path.dirname(out) : out;
+      if (dir && fs.existsSync(dir)) return dir;
+    } catch {}
+  }
+  const fallback = [
+    '/usr/lib/' + (platform.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu',
+    '/usr/lib64',
+    '/usr/lib',
+  ].find((dir) => fs.existsSync(dir));
+  return fallback || '/usr/lib';
 }
 function pythonLibrarySuffix() {
   if (win) return '/libs/python311.lib';

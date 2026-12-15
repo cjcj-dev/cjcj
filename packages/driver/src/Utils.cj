@@ -4,6 +4,7 @@ import std.collection.*
 import std.env.*
 import std.fs.Directory as FSDirectory
 import std.fs.File
+import cjcj::sema.Plugin.ParseJsonObject
 public import cjcj::utils.{DIR_SEPARATOR, FileUtil, GenerateRandomHexString, GET_COMMAND_LINE_ARGS, MODULE_SPLIT,
     StandardLibMap, StandardLibName}
 
@@ -80,15 +81,10 @@ public func GetDarwinSDKVersion(sdkPath: String): Option<String> {
     let settingsPath = FileUtil.JoinPath(sdkPath, "SDKSettings.json")
     let failureReason = Box<String>("")
     if (let Some(content) <- FileUtil.ReadFileContent(settingsPath, failureReason)) {
-        if (let Some(versionPos) <- content.indexOf("\"Version\"")) {
-            let suffix = content[versionPos..]
-            if (let Some(colonPos) <- suffix.indexOf(":")) {
-                let afterColon = suffix[colonPos + 1..].trimAscii()
-                if (afterColon.size > 1 && afterColon[0] == b'"') {
-                    if (let Some(endPos) <- afterColon.indexOf("\"", 1)) {
-                        return afterColon[1..endPos]
-                    }
-                }
+        let root = ParseJsonObject(content.trimAscii())
+        for (pair in root.pairs) {
+            if (pair.key == "Version" && !pair.valueStr.isEmpty()) {
+                return Some(pair.valueStr[0])
             }
         }
     }

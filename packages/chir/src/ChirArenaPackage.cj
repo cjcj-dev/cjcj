@@ -176,6 +176,40 @@ public class ChirArenaPackage {
         this.path = path
     }
 
+    public func Clone(): ChirArenaPackage {
+        let clonedTypes = typeArena.Clone()
+        let copy = ChirArenaPackage(clonedTypes, name: name, access: access, phase: phase, path: path)
+        copy.globals.add(all: globals)
+        copy.definitions.add(all: definitions)
+        copy.srcCodeImportedFuncs.add(all: srcCodeImportedFuncs)
+        copy.codegenSourceImports.add(all: codegenSourceImports)
+        copy.nativeTypeGuards = nativeTypeGuards
+        copy.localFrozenFuncs.add(all: localFrozenFuncs)
+        copy.srcCodeImportedVars.add(all: srcCodeImportedVars)
+        copy.initFuncsForConstVar.add(all: initFuncsForConstVar)
+        copy.importsInitFunc = importsInitFunc
+        copy.literalImportsInitFunc = literalImportsInitFunc
+        copy.dependentInitPackages.add(all: dependentInitPackages)
+        for ((k, v) in maybeUnreachable) { copy.maybeUnreachable[k] = v }
+        copy.wireGlobalIds = wireGlobalIds.map({ ids => ids.clone() })
+        copy.wireFuncIds = wireFuncIds.map({ ids => ids.clone() })
+        copy.wireDeclIds = wireDeclIds.map({ ids => ids.clone() })
+        copy.wireMetadata = wireMetadata.Clone()
+        if (let Some(refParams) <- reflectionParameters) {
+            let clonedRef = HashMap<FuncId, Array<ArenaParameterMetadata>>()
+            for ((k, v) in refParams) { clonedRef[k] = v.clone() }
+            copy.reflectionParameters = Some(clonedRef)
+        }
+        copy.reflectionReleased = reflectionReleased
+        let snapshot = SnapshotBodies()
+        for (i in 0..snapshot.size) {
+            if (let Some(body) <- snapshot[i]) {
+                copy.AddFunctionBody(UInt32(i), body.Clone(clonedTypes))
+            }
+        }
+        return copy
+    }
+
     public static func BuildFromWirePackage(wire: ChirArenaWirePackage): ChirArenaPackage {
         let pkg = ChirArenaPackage(wire.types, name: wire.name, access: wire.access, phase: wire.phase, path: wire.path)
         pkg.typeArena.SetPackageInitFuncIds(wire.initFunc, wire.literalInit)

@@ -2404,15 +2404,12 @@ for (const [termination, code] of [['exit', 23], ['SIGINT', 130], ['SIGTERM', 14
   });
 }
 
-test('Windows seeds accept a Linux-only target and restore the original manifest',async t=>{
+test('Windows compiler links fail closed when target.x86_64-w64-mingw32 is absent and restore manifest',async t=>{
   const {source,sdk,mingw}=windowsCompilerLinkFixture(t);
   const file=path.join(source,'packages/cjc/cjpm.toml');
   const before=fs.readFileSync(file,'utf8').replace(/\[target\.x86_64-w64-mingw32\]\n.*\n/,'');
   fs.writeFileSync(file,before);
-  const changes=await withWindowsCompilerLinks(source,sdk,mingw,()=>{});
-  const args=changes['packages/cjc/cjpm.toml'].args;
-  assert.ok(args.includes(path.join(source,'runtime_shim/cjselfhost_llvmshim.o')));
-  assert.ok(!args.some(arg=>arg.includes('heap_defaults.o')||arg.includes('libLLVM-15.so')));
+  await assert.rejects(()=>withWindowsCompilerLinks(source,sdk,mingw,()=>{}),/WINDOWS_COMPILER_LINK_INPUT/);
   assert.equal(fs.readFileSync(file,'utf8'),before);
 });
 

@@ -152,8 +152,8 @@ public class MinGW_CJNATIVE <: Gnu {
     }
 
     protected override func HandleLibrarySearchPaths(tool: Tool, cangjieLibPath: String): Unit {
-        tool.AppendArg("-L" + mingwLibPath)
         super.HandleLibrarySearchPaths(tool, cangjieLibPath)
+        tool.AppendArg("-L" + mingwLibPath)
     }
 
     protected override func GenerateLinkOptions(tool: Tool): Unit {

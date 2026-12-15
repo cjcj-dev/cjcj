@@ -124,7 +124,7 @@ public func ParseJsonArray(pos: Array<Int64>, input: Array<UInt8>, value: Option
     let valuePair = value.getOrThrow()
     pos[0] = pos[0] + 1
     while (pos[0] < input.size) {
-        if (input[pos[0]] == b' ' || input[pos[0]] == b'\n') {
+        if (input[pos[0]] == b' ' || input[pos[0]] == b'\n' || input[pos[0]] == b'\t' || input[pos[0]] == b'\r') {
             pos[0] = pos[0] + 1
             continue
         }
@@ -149,7 +149,7 @@ public func ParseJsonObject(pos: Array<Int64>, input: Array<UInt8>): JsonObject 
     let ret = JsonObject()
     var mode = StringMod.KEY
     while (pos[0] < input.size) {
-        if (input[pos[0]] == b' ' || input[pos[0]] == b'\n') {
+        if (input[pos[0]] == b' ' || input[pos[0]] == b'\n' || input[pos[0]] == b'\t' || input[pos[0]] == b'\r') {
             pos[0] = pos[0] + 1
             continue
         }

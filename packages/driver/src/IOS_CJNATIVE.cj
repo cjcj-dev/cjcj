@@ -11,6 +11,21 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
         super.AddSystemLibraryPaths()
     }
 
+    protected override func DefaultDarwinSDKVersion(): String {
+        return IOS_DEFAULT_SDK_VERSION
+    }
+
+    protected override func AppendPlatformVersionArgs(tool: Tool, sdkVersion: String): Unit {
+        tool.AppendArg("-platform_version")
+        if (driverOptions.target.env == EnvironmentType.SIMULATOR) {
+            tool.AppendArg("ios-simulator")
+        } else {
+            tool.AppendArg("ios")
+        }
+        tool.AppendArg(IOS_DEFAULT_DEPLOYMENT_VERSION)
+        tool.AppendArg(sdkVersion)
+    }
+
     // Upstream e392f089: IOS_CJNATIVE.cpp:34; platform-specific LTO archive preparation.
     protected override func GenerateStaticLibObjects(objFiles: ArrayList<TempFileInfo>): TempFileInfo {
         let darwinSDKVersion = GetDarwinSDKVersion(driverOptions.sysroot)
@@ -27,15 +42,7 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
         tool.AppendArg("-object_path_lto", ltoObjectDir)
         tool.AppendArg("-staticlib")
         tool.AppendArg("-arch", GetTargetArchString())
-        tool.AppendArg("-platform_version")
-        if (driverOptions.target.env == EnvironmentType.SIMULATOR) {
-            tool.AppendArg("ios-simulator")
-            tool.AppendArg("17.5.0")
-        } else {
-            tool.AppendArg("ios")
-            tool.AppendArg("17.5.0")
-        }
-        tool.AppendArg(darwinSDKVersion ?? "17.5")
+        AppendPlatformVersionArgs(tool, darwinSDKVersion ?? DefaultDarwinSDKVersion())
         tool.AppendArg("-syslibroot")
         tool.AppendArg(if (driverOptions.sysroot.isEmpty()) { "/" } else { driverOptions.sysroot })
         AppendLTOBcInputs(objFiles, tool)
@@ -74,15 +81,7 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
         tool.AppendArgIf(driverOptions.outputMode == OutputMode.SHARED_LIB, "-dylib")
         tool.AppendArg("-arch")
         tool.AppendArg(GetTargetArchString())
-        tool.AppendArg("-platform_version")
-        if (driverOptions.target.env == EnvironmentType.SIMULATOR) {
-            tool.AppendArg("ios-simulator")
-            tool.AppendArg("17.5.0")
-        } else {
-            tool.AppendArg("ios")
-            tool.AppendArg("17.5.0")
-        }
-        tool.AppendArg(darwinSDKVersion)
+        AppendPlatformVersionArgs(tool, darwinSDKVersion)
         tool.AppendArg("-syslibroot")
         tool.AppendArg(if (driverOptions.sysroot.isEmpty()) { "/" } else { driverOptions.sysroot })
         if (driverOptions.outputMode == OutputMode.EXECUTABLE) {

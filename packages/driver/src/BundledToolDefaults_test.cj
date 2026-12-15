@@ -589,4 +589,53 @@ class BundledToolDefaultsTest {
             let _ = removeIfExists(root, recursive: true)
         }
     }
+
+    @TestCase
+    func MinGWEmitUserLibraryPathsBeforeBundledMingwLibPath(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        let mingwLib = FileUtil.JoinPath(root, "third_party/mingw/lib")
+        let userLib = FileUtil.JoinPath(root, "user_mingw_lib")
+        let cangjieLib = FileUtil.JoinPath(root, "lib/windows_x86_64_cjnative")
+        FSDirectory.create(mingwLib, recursive: true)
+        FSDirectory.create(userLib, recursive: true)
+        FSDirectory.create(cangjieLib, recursive: true)
+        try (diag = DiagnosticEngine()) {
+            let opts = DriverOptions()
+            opts.target.arch = ArchType.X86_64
+            opts.target.os = OSType.WINDOWS
+            opts.target.env = EnvironmentType.GNU
+            opts.librarySearchPaths.add(userLib)
+            let driver = Driver(["cjc"], diag)
+            driver.cangjieHome = root
+            let chain = MinGW_CJNATIVE(driver, opts, ArrayList<ToolBatch>())
+            let tool = Tool("ld.lld", ToolType.BACKEND, opts.environment.allVariables)
+            chain.HandleLibrarySearchPaths(tool, cangjieLib)
+            let args = tool.GetArgs()
+            let userIdx = FindLinkArgIndex(args, "-L" + userLib)
+            let mingwIdx = FindLinkArgIndex(args, "-L" + mingwLib)
+            @Assert(userIdx >= 0, true)
+            @Assert(mingwIdx > userIdx, true)
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func GetDarwinSDKVersionParsesTopLevelJsonVersionAndIgnoresNestedKeys(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        try {
+            let sdkA = FileUtil.JoinPath(root, "sdk_a")
+            let sdkB = FileUtil.JoinPath(root, "sdk_b")
+            FSDirectory.create(sdkA, recursive: true)
+            FSDirectory.create(sdkB, recursive: true)
+            let jsonA = "{\n\t\"SupportedTargets\": {\n\t\t\"macosx\": { \"Version\": \"99.9\" }\n\t},\n\t\"Version\": \"15.2\",\n\t\"CanonicalName\": \"macosx15.2\"\n}\n"
+            let jsonB = "{\n\t\"SupportedTargets\": {\n\t\t\"macosx\": { \"Version\": \"99.9\" }\n\t}\n}\n"
+            @Assert(FileUtil.WriteToFile(FileUtil.JoinPath(sdkA, "SDKSettings.json"), jsonA), true)
+            @Assert(FileUtil.WriteToFile(FileUtil.JoinPath(sdkB, "SDKSettings.json"), jsonB), true)
+            @Expect(GetDarwinSDKVersion(sdkA), Some("15.2"))
+            @Expect(GetDarwinSDKVersion(sdkB), None)
+        } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
 }

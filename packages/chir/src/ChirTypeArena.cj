@@ -76,6 +76,15 @@ public class ChirStringTable {
         if (phase.readOnly) { return strings[ArenaIndex(id, UInt32(strings.size))] }
         synchronized(mutex) { strings[ArenaIndex(id, UInt32(strings.size))] }
     }
+
+    func Clone(newPhase: ChirTypeReadPhase): ChirStringTable {
+        synchronized(mutex) {
+            let copy = ChirStringTable(newPhase)
+            copy.strings.add(all: strings)
+            for ((k, v) in ids) { copy.ids[k] = v }
+            return copy
+        }
+    }
 }
 
 public const CLOSURE_ADAPTER_NONE: UInt8 = 0
@@ -336,39 +345,39 @@ public class ChirTypeArena <: ChirTypeInterner {
     }
 
     private let optWorker = ThreadLocal<ArenaOptTypeWorker>()
-    private let phase = ChirTypeReadPhase()
+    private let phase: ChirTypeReadPhase
     private prop readOnly: Bool { get() { phase.readOnly } }
     private let mutex = Mutex()
     public let strings: ChirStringTable
-    private let types = ArenaBuffer<TypeSlot>(TypeSlot())
-    private let arguments = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
-    private let auxiliaries = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
+    private var types = ArenaBuffer<TypeSlot>(TypeSlot())
+    private var arguments = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
+    private var auxiliaries = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
     private let typeHeads = HashMap<Int64, ChirTypeId>()
-    private let typeNext = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
+    private var typeNext = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
     private let genericTypes = HashMap<StrId, ChirTypeId>()
     private var binderCount: UInt32 = 0
 
-    private let funcs = ArenaBuffer<FuncSlot>(FuncSlot())
-    private let globals = ArenaBuffer<GlobalSlot>(GlobalSlot())
+    private var funcs = ArenaBuffer<FuncSlot>(FuncSlot())
+    private var globals = ArenaBuffer<GlobalSlot>(GlobalSlot())
     private var objectDef: DefId = ARENA_INVALID_ID
     private var anyDef: DefId = ARENA_INVALID_ID
     private let sourceFileNames = HashMap<UInt32, String>()
     private let extendsByDef = HashMap<DefId, ArrayList<DefId>>()
     private let extendsByBuiltinKind = HashMap<UInt8, ArrayList<DefId>>()
     private var extensionsDirty = false
-    private let defs = ArenaBuffer<DefSlot>(DefSlot())
-    private let constructors = ArenaBuffer<ArenaEnumConstructorSlot>(ArenaEnumConstructorSlot())
-    private let enumConstructorAnnos = ArenaBuffer<EnumConstructorAnnoSlot>(EnumConstructorAnnoSlot())
+    private var defs = ArenaBuffer<DefSlot>(DefSlot())
+    private var constructors = ArenaBuffer<ArenaEnumConstructorSlot>(ArenaEnumConstructorSlot())
+    private var enumConstructorAnnos = ArenaBuffer<EnumConstructorAnnoSlot>(EnumConstructorAnnoSlot())
     private let functionLocations: ArenaLocationTable
     private var packageInitFuncId: FuncId = ARENA_INVALID_ID
     private var packageLiteralInitFuncId: FuncId = ARENA_INVALID_ID
-    private let constants = ArenaBuffer<ConstSlot>(ConstSlot())
-    private let members = ArenaBuffer<ArenaMemberSlot>(ArenaMemberSlot())
-    private let vtables = ArenaBuffer<ArenaVTableSlot>(ArenaVTableSlot())
-    private let virtualMethods = ArenaBuffer<ArenaVirtualMethodSlot>(ArenaVirtualMethodSlot())
-    private let declIds = ArenaBuffer<UInt32>(ARENA_INVALID_ID)
+    private var constants = ArenaBuffer<ConstSlot>(ConstSlot())
+    private var members = ArenaBuffer<ArenaMemberSlot>(ArenaMemberSlot())
+    private var vtables = ArenaBuffer<ArenaVTableSlot>(ArenaVTableSlot())
+    private var virtualMethods = ArenaBuffer<ArenaVirtualMethodSlot>(ArenaVirtualMethodSlot())
+    private var declIds = ArenaBuffer<UInt32>(ARENA_INVALID_ID)
     private let constantHeads = HashMap<Int64, ConstId>()
-    private let constantNext = ArenaBuffer<ConstId>(ARENA_INVALID_ID)
+    private var constantNext = ArenaBuffer<ConstId>(ARENA_INVALID_ID)
     // Coalesced imports share an ABI declaration but bind their own generic parameters.
     private let aliasGenerics = HashMap<UInt64, ArenaSpan>()
 
@@ -376,11 +385,65 @@ public class ChirTypeArena <: ChirTypeInterner {
 
     public init() {
         super()
+        phase = ChirTypeReadPhase()
         strings = ChirStringTable(phase)
         functionLocations = ArenaLocationTable(strings)
         var invalid = TypeSlot()
         invalid.kind = UInt8(TypeKindIndex(TypeKind.TYPE_INVALID))
         InternType(invalid, [])
+    }
+
+    private init(phase: ChirTypeReadPhase, strings: ChirStringTable, functionLocations: ArenaLocationTable) {
+        super()
+        this.phase = phase
+        this.strings = strings
+        this.functionLocations = functionLocations
+    }
+
+    public func Clone(): ChirTypeArena {
+        synchronized(mutex) {
+            let newPhase = ChirTypeReadPhase()
+            let newStrings = strings.Clone(newPhase)
+            let newLocations = functionLocations.Clone(newStrings)
+            let copy = ChirTypeArena(newPhase, newStrings, newLocations)
+            copy.types = types.Clone()
+            copy.arguments = arguments.Clone()
+            copy.auxiliaries = auxiliaries.Clone()
+            for ((k, v) in typeHeads) { copy.typeHeads[k] = v }
+            copy.typeNext = typeNext.Clone()
+            for ((k, v) in genericTypes) { copy.genericTypes[k] = v }
+            copy.binderCount = binderCount
+            copy.funcs = funcs.Clone()
+            copy.globals = globals.Clone()
+            copy.objectDef = objectDef
+            copy.anyDef = anyDef
+            for ((k, v) in sourceFileNames) { copy.sourceFileNames[k] = v }
+            for ((k, v) in extendsByDef) {
+                let list = ArrayList<DefId>()
+                list.add(all: v)
+                copy.extendsByDef[k] = list
+            }
+            for ((k, v) in extendsByBuiltinKind) {
+                let list = ArrayList<DefId>()
+                list.add(all: v)
+                copy.extendsByBuiltinKind[k] = list
+            }
+            copy.extensionsDirty = extensionsDirty
+            copy.defs = defs.Clone()
+            copy.constructors = constructors.Clone()
+            copy.enumConstructorAnnos = enumConstructorAnnos.Clone()
+            copy.packageInitFuncId = packageInitFuncId
+            copy.packageLiteralInitFuncId = packageLiteralInitFuncId
+            copy.constants = constants.Clone()
+            copy.members = members.Clone()
+            copy.vtables = vtables.Clone()
+            copy.virtualMethods = virtualMethods.Clone()
+            copy.declIds = declIds.Clone()
+            for ((k, v) in constantHeads) { copy.constantHeads[k] = v }
+            copy.constantNext = constantNext.Clone()
+            for ((k, v) in aliasGenerics) { copy.aliasGenerics[k] = v }
+            return copy
+        }
     }
 
     // The phase owner enters at a quiescent point and joins all readers inside

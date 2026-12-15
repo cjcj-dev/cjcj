@@ -26,8 +26,6 @@ private let PKG_INIT_FUNC_METADATA: String = "pkg_init_func"
 private let HAS_INVOKED_PKG_INIT_LITERAL: String = "has_invoked_pkg_init_literal"
 private let RUNTIME_CONFIG_GLOBAL_PREFIX: String = ".cjcj.runtime.config."
 
-private type LLVMSetValueName2Func = CFunc<(LLVMValueRef, CString, UIntNative) -> Unit>
-
 // Mirrors EmitPackageIR.cpp:56-67.
 private func DumpIRIfNeeded(cgMod: CGModule, suffix: String, subDirNum: Int64): Int64 {
     let cgPkgContext = cgMod.GetCGContext().GetCGPkgContext()
@@ -1733,18 +1731,13 @@ private func SingleTypeList(ty: LLVMTypeRef): ArrayList<LLVMTypeRef> {
     return out
 }
 
-private func SetLLVMValueName(parent: LLVMValueRef, paramIndex: UInt32, name: String): Unit {
-    let setNameSymbol = LookupLLVMOptionalSymbol("LLVMSetValueName2")
-    if (setNameSymbol.isNull()) {
-        return
-    }
-    let setName = LLVMSetValueName2Func(setNameSymbol)
+internal func SetLLVMValueName(parent: LLVMValueRef, paramIndex: UInt32, name: String): Unit {
     let value = unsafe { LLVMGetParam(parent, paramIndex) }
     if (value.isNull()) {
         return
     }
     try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-        unsafe { setName(value, nameCString.value, UIntNative(name.size)) }
+        unsafe { LLVMSetValueName2(value, nameCString.value, UIntNative(name.size)) }
     }
 }
 

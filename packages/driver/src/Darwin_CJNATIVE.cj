@@ -2,9 +2,25 @@ package cjcj::driver
 
 import std.collection.*
 
+public const DARWIN_DEFAULT_DEPLOYMENT_VERSION: String = "12.0.0"
+public const DARWIN_DEFAULT_SDK_VERSION: String = "12"
+public const IOS_DEFAULT_DEPLOYMENT_VERSION: String = "17.5.0"
+public const IOS_DEFAULT_SDK_VERSION: String = "17.5"
+
 public open class Darwin_CJNATIVE <: MachO {
     public init(driver: Driver, driverOptions: DriverOptions, backendCmds: ArrayList<ToolBatch>) {
         super(driver, driverOptions, backendCmds)
+    }
+
+    protected open override func DefaultDarwinSDKVersion(): String {
+        return DARWIN_DEFAULT_SDK_VERSION
+    }
+
+    protected open func AppendPlatformVersionArgs(tool: Tool, sdkVersion: String): Unit {
+        tool.AppendArg("-platform_version")
+        tool.AppendArg("macos")
+        tool.AppendArg(DARWIN_DEFAULT_DEPLOYMENT_VERSION)
+        tool.AppendArg(sdkVersion)
     }
 
     protected open override func AddSystemLibraryPaths(): Unit {
@@ -97,10 +113,7 @@ public open class Darwin_CJNATIVE <: MachO {
         tool.AppendArg("-object_path_lto", ltoObjectDir)
         tool.AppendArg("-staticlib")
         tool.AppendArg("-arch", GetTargetArchString())
-        tool.AppendArg("-platform_version")
-        tool.AppendArg("macos")
-        tool.AppendArg("12.0.0")
-        tool.AppendArg(darwinSDKVersion ?? "12")
+        AppendPlatformVersionArgs(tool, darwinSDKVersion ?? DefaultDarwinSDKVersion())
         tool.AppendArg("-syslibroot")
         tool.AppendArg(if (driverOptions.sysroot.isEmpty()) { "/" } else { driverOptions.sysroot })
         AppendLTOBcInputs(objFiles, tool)
@@ -138,10 +151,7 @@ public open class Darwin_CJNATIVE <: MachO {
         tool.AppendArgIf(driverOptions.outputMode == OutputMode.SHARED_LIB, "-dylib")
         tool.AppendArg("-arch")
         tool.AppendArg(GetTargetArchString())
-        tool.AppendArg("-platform_version")
-        tool.AppendArg("macos")
-        tool.AppendArg("12.0.0")
-        tool.AppendArg(darwinSDKVersion)
+        AppendPlatformVersionArgs(tool, darwinSDKVersion)
         tool.AppendArg("-syslibroot")
         tool.AppendArg(if (driverOptions.sysroot.isEmpty()) { "/" } else { driverOptions.sysroot })
         if (driverOptions.stripSymbolTable) {

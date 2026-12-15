@@ -2,8 +2,6 @@ package cjcj::codegen
 
 import std.collection.*
 
-private type LLVMReplaceMDNodeOperandWithFunc = CFunc<(LLVMValueRef, UInt32, LLVMMetadataRef) -> Unit>
-
 public func LLVMNullNamedMDNode(): LLVMNamedMDNodeRef { return LLVMNamedMDNodeRef() }
 
 private func LLVMGetModuleContextHandle(module: LLVMModuleHandle): Option<LLVMContextHandle> {
@@ -129,18 +127,6 @@ public func LLVMGetMDNodeOperands(value: LLVMValueRef): ArrayList<LLVMValueRef> 
         }
     }
     return operands
-}
-
-public func LLVMReplaceMDNodeOperand(value: LLVMValueRef, index: UInt32, replacement: LLVMMetadataRef): Unit {
-    if (value.isNull() || replacement.isNull()) {
-        return
-    }
-    let symbol = LookupLLVMOptionalSymbol("LLVMReplaceMDNodeOperandWith")
-    if (symbol.isNull()) {
-        return
-    }
-    let replaceOperand = LLVMReplaceMDNodeOperandWithFunc(symbol)
-    unsafe { replaceOperand(value, index, replacement) }
 }
 
 public func LLVMGetNamedMetadata(module: LLVMModuleHandle, name: String): LLVMNamedMDNodeRef {

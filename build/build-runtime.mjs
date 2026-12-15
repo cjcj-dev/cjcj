@@ -73,9 +73,6 @@ function buildWasmRuntime() {
     );
     run('cmake', ['--build', buildDir], opts);
     run('cmake', ['--install', buildDir], opts);
-    // The pinned pre-W4 runtime installs the default WASI archive in its original layout.
-    if (mode === 'OFF' && cross === 'wasm32-wasi' && !fs.existsSync(prefix + archive))
-      copyTree(prefix + '/runtime/lib/wasi_wasm32_cjnative/libcangjie-runtime.a', prefix + archive);
     run(bin + '/llvm-ar', ['s', prefix + archive], opts);
   }
 }

@@ -17,6 +17,15 @@ import std.unittest.testmacro.*
 // names from object-only inputs (FrontendTool.ProcessObjectOnlyFrontendInputs).
 let WASM_TEST_MODULES: String = "/sdk/modules/wasm32_wasi_cjnative/"
 
+private func WasmStdDependencyPackage(dep: String): String {
+    let fileName = FileUtil.GetFileName(dep)
+    let suffix = ".cjo"
+    if (fileName.endsWith(suffix)) {
+        return fileName[0..fileName.size - suffix.size]
+    }
+    return fileName
+}
+
 func WasmClosurePackages(direct: Array<String>, indirect: Array<String>): HashSet<String> {
     let pkgs = HashSet<String>()
     for (dep in WasmStdLinkClosure(direct, indirect)) {
@@ -28,37 +37,25 @@ func WasmClosurePackages(direct: Array<String>, indirect: Array<String>): HashSe
 @Test
 class WasmStdLinkClosureTest {
     @TestCase
-    func CjoPathEnvAddsProcess(): Unit {
+    func PreservesDirectAndIndirectDependenciesWithoutLegacyProcessShim(): Unit {
         let direct = [WASM_TEST_MODULES + "std.env.cjo", WASM_TEST_MODULES + "std.core.cjo"]
         let indirect = [WASM_TEST_MODULES + "std.collection.cjo"]
         let deps = WasmStdLinkClosure(direct, indirect)
         let pkgs = WasmClosurePackages(direct, indirect)
-        println("CLOSURE cjo-path deps=${deps}")
-        @Expect(pkgs.contains("std.process"), true)
+        @Expect(pkgs.contains("std.process"), false)
         for (dep in direct) {
             @Expect(deps.contains(dep), true)
         }
         @Expect(deps.contains(indirect[0]), true)
-        @Expect(deps.size, 4)
+        @Expect(deps.size, 3)
     }
 
     @TestCase
-    func IndirectEnvAddsProcess(): Unit {
-        let pkgs = WasmClosurePackages([WASM_TEST_MODULES + "std.core.cjo"], [WASM_TEST_MODULES + "std.env.cjo"])
-        @Expect(pkgs.contains("std.process"), true)
-    }
-
-    @TestCase
-    func ObjectOnlyCjoNameAddsProcess(): Unit {
-        let pkgs = WasmClosurePackages(Array<String>(), ["std.env.cjo"])
-        @Expect(pkgs.contains("std.process"), true)
-    }
-
-    @TestCase
-    func ExplicitProcessNotDuplicated(): Unit {
+    func ExplicitProcessPreservedAndNotDuplicated(): Unit {
         let direct = [WASM_TEST_MODULES + "std.env.cjo", WASM_TEST_MODULES + "std.process.cjo"]
         let deps = WasmStdLinkClosure(direct, Array<String>())
         @Expect(deps.size, 2)
+        @Expect(WasmClosurePackages(direct, Array<String>()).contains("std.process"), true)
     }
 
     @TestCase

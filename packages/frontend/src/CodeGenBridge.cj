@@ -7,7 +7,7 @@ import cjcj::chir.{ArenaPhase5BWirePackage, FuncId, ToCHIRPhaseIndex, ChirArenaP
 import cjcj::chir.opt.{ArenaClosureConversion, ArenaDevirtualization, ArenaFunctionInline, ArenaInlinePolicy,
     ArenaLocalOptRunner, ArenaOptEffectMap, ArenaPruneUnusedStdInits, ArenaRangePropagation, ArenaSmallOpts,
     ChirPassManager, RebindArenaPipelineMetadata}
-import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
+import cjcj::chir.ser.ChirArenaSerializer
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.ChirArenaPackage
 import cjcj::chir.FuncKind as ChirFuncKind
@@ -283,11 +283,10 @@ class ToCHIR {
     private func PerformPlugin(arena: ChirArenaPackage): Option<ChirArenaPackage> {
         let recorder = ProfileRecorder("CHIR", "PerformPlugin")
         try {
-            let wire = ArenaPhase5BWirePackage(arena)
             let updated = if (instance.metaTransformPluginBuilder.IsCppPlugin()) {
-                RunMetaTransforms(wire)
+                RunMetaTransforms(arena)
             } else {
-                RunExternalPlugin(wire)
+                RunExternalPlugin(ArenaPhase5BWirePackage(arena))
             }
             RebindArenaPipelineMetadata(arena, updated)
             return Some(updated)
@@ -299,17 +298,9 @@ class ToCHIR {
         }
     }
 
-    private func RunMetaTransforms(wire: ChirArenaWirePackage): ChirArenaPackage {
+    private func RunMetaTransforms(source: ChirArenaPackage): ChirArenaPackage {
         // Keep edits private until every transformed body passes verification.
-        let bytes = ChirArenaSerializer.Serialize(wire)
-        let arena = try {
-            ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
-        } finally {
-            bytes.close()
-        }
-        for (id in 0..arena.FunctionCount()) {
-            if (let Some(body) <- arena.GetBody(id)) { body.Unfreeze() }
-        }
+        let arena = source.Clone()
         if (!TryRunCHIRMetaTransforms(instance.metaTransformPluginBuilder, arena)) {
             throw IllegalStateException("CHIR plugin failed")
         }

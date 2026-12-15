@@ -592,4 +592,48 @@ class ArenaFoundationTest {
         @Expect(translator.TranslateType(fn), ArenaRemapId(ids[4], maps.typeMap))
         @Expect(ArenaTypeName(types, translator.TranslateType(node, ASTMode.HALF)), "Class-C4Node<Int32> @local?&")
     }
+
+    @TestCase
+    func ChirArenaPackageCloneIsolatesMutationsFromSource(): Unit {
+        let types = ChirTypeArena()
+        let pkg = ChirArenaPackage(types, name: "clone_pkg")
+        let unitTy = types.GetUnitTy()
+        let fnSig = types.GetFuncTy([], unitTy)
+        var row = FuncSlot()
+        row.name = types.strings.Intern("@f0")
+        row.sourceName = types.strings.Intern("f0")
+        row.packageName = types.strings.Intern("clone_pkg")
+        row.signature = fnSig
+        row.defined = true
+        let fnId = types.AddFunction(row)
+        let body = ChirFuncArena(types, functionId: fnId)
+        let root = body.CreateGroup()
+        let entry = body.CreateBlock(root)
+        body.SetGroupEntry(root, entry)
+        body.SetRootGroup(root)
+        let _ = body.AppendExpr(entry, ExprKind.EXIT, [])
+        pkg.AddFunctionBody(fnId, body)
+        pkg.dependentInitPackages.add(("std.core", fnId))
+
+        let cloned = pkg.Clone()
+        @Expect(cloned.name, "clone_pkg")
+        @Expect(cloned.FunctionCount(), 1u32)
+        @Expect(cloned.dependentInitPackages.size, 1)
+        @Expect(cloned.GetBody(fnId).isSome(), true)
+
+        // Mutate the clone and verify the source package is completely unchanged.
+        var extraRow = FuncSlot()
+        extraRow.name = cloned.typeArena.strings.Intern("@f1")
+        extraRow.signature = fnSig
+        let _ = cloned.typeArena.AddFunction(extraRow)
+        cloned.dependentInitPackages.clear()
+        let clonedBody = cloned.GetBody(fnId).getOrThrow()
+        let _ = clonedBody.CreateBlock(clonedBody.RootGroup())
+
+        @Expect(pkg.FunctionCount(), 1u32)
+        @Expect(cloned.FunctionCount(), 2u32)
+        @Expect(pkg.dependentInitPackages.size, 1)
+        @Expect(pkg.GetBody(fnId).getOrThrow().BlockCount(), 1u32)
+        @Expect(clonedBody.BlockCount(), 2u32)
+    }
 }

@@ -346,23 +346,6 @@ public class ASTFactory {
         return params[0].identifier == NATIVE_HANDLE_IDENT && params[1].identifier == NATIVE_HANDLE_MARKER
     }
 
-    public func IsGeneratedLegacyBaseCtor(decl: Decl): Bool {
-        let funcDecl = decl as FuncDecl
-        if ((let None <- funcDecl) || !funcDecl.getOrThrow().TestAttr(Attribute.CONSTRUCTOR) ||
-            (let None <- funcDecl.getOrThrow().funcBody)) {
-            return false
-        }
-        let paramLists = funcDecl.getOrThrow().funcBody.getOrThrow().paramLists
-        if (paramLists.isEmpty()) {
-            return false
-        }
-        let params = paramLists[0].params
-        if (params.size != 1) {
-            return false
-        }
-        return params[0].identifier == NATIVE_HANDLE_IDENT
-    }
-
     // C++ src/Sema/NativeFFI/ObjC/Utils/ASTFactory.cpp:1500-1520.
     public func GetGeneratedBaseCtor(decl: Decl): Option<FuncDecl> {
         CJC_ASSERT(decl.astKind == ASTKind.CLASS_DECL)
@@ -374,18 +357,12 @@ public class ASTFactory {
             CJC_NULLPTR_CHECK(superClass)
             return GetGeneratedBaseCtor(superClass.getOrThrow())
         }
-        var legacyBaseCtor: Option<FuncDecl> = None
         for (member in decl.GetMemberDeclPtrs()) {
             if (let Some(funcDecl) <- (member as FuncDecl)) {
                 if (IsGeneratedBaseCtor(funcDecl)) {
                     return Some(funcDecl)
-                } else if (IsGeneratedLegacyBaseCtor(funcDecl)) {
-                    legacyBaseCtor = Some(funcDecl)
                 }
             }
-        }
-        if (legacyBaseCtor.isSome()) {
-            return legacyBaseCtor
         }
         CJC_ABORT()
         return None

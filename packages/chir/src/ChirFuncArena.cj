@@ -103,8 +103,8 @@ private func SparseGet<T>(table: Option<HashMap<UInt32, T>>, key: UInt32): Optio
 // Each body and the declaration table own their location pools. Paths share the type arena's string table.
 class ArenaLocationTable {
     private let strings: ChirStringTable
-    private let fullLocations = ArenaBuffer<ArenaLocationSlot>(ArenaLocationSlot())
-    private let scopes = ArenaBuffer<Int64>(0)
+    private var fullLocations = ArenaBuffer<ArenaLocationSlot>(ArenaLocationSlot())
+    private var scopes = ArenaBuffer<Int64>(0)
     // Most functions use one file. Keep that pair inline, including worker-local
     // provisional IDs. Only inlining across files needs the overflow map.
     private var firstFile: UInt32 = 0
@@ -112,6 +112,20 @@ class ArenaLocationTable {
     private var filePaths: Option<HashMap<UInt32, StrId>> = None
 
     init(strings: ChirStringTable) { this.strings = strings }
+
+    func Clone(newStrings: ChirStringTable): ArenaLocationTable {
+        let copy = ArenaLocationTable(newStrings)
+        copy.fullLocations = fullLocations.Clone()
+        copy.scopes = scopes.Clone()
+        copy.firstFile = firstFile
+        copy.firstPath = firstPath
+        if (let Some(paths) <- filePaths) {
+            let cloned = HashMap<UInt32, StrId>()
+            for ((k, v) in paths) { cloned[k] = v }
+            copy.filePaths = Some(cloned)
+        }
+        return copy
+    }
 
     func RegisterFilePath(file: UInt32, path: String): Unit {
         ArenaRequire(RegisterPath(file, strings.Intern(path)), "arena file path already registered")
@@ -1893,6 +1907,44 @@ public class ChirFuncArena <: ChirArenaEditor {
     public func Unfreeze(): Unit {
         frozen = false
         verified = false
+    }
+
+    private static func CloneMap<K, V>(src: Option<HashMap<K, V>>): Option<HashMap<K, V>> where K <: Hashable & Equatable<K> {
+        let map = src ?? return None
+        let copy = HashMap<K, V>()
+        for ((k, v) in map) { copy[k] = v }
+        return Some(copy)
+    }
+
+    public func Clone(newTypes: ChirTypeArena): ChirFuncArena {
+        ArenaRequire(!provisional, "cannot clone arena body with uncommitted provisional IDs")
+        let copy = ChirFuncArena(newTypes, functionId, locations.Clone(newTypes.strings))
+        copy.root = root
+        copy.frozen = false
+        copy.verified = false
+        copy.exprs = exprs.Clone()
+        copy.links = links.Clone()
+        copy.blocks = blocks.Clone()
+        copy.vals = vals.Clone()
+        copy.tags = tags.Clone()
+        copy.bodyNames = if (bodyNames.isSome()) { Some(ArenaBodyNames(newTypes)) } else { None }
+        copy.groups = groups.Clone()
+        copy.opPool = opPool.Clone()
+        copy.userPool = userPool.Clone()
+        copy.extraData = extraData.Clone()
+        copy.idPool = idPool.Clone()
+        copy.valueHigh = CloneMap(valueHigh)
+        copy.exprAttrs = CloneMap(exprAttrs)
+        copy.valueNames = CloneMap(valueNames)
+        copy.valueLocs = CloneMap(valueLocs)
+        copy.defaults = CloneMap(defaults)
+        copy.catches = CloneMap(catches)
+        copy.ownedGroups = CloneMap(ownedGroups)
+        copy.annotations = annotations.Clone()
+        copy.annotationSpans = CloneMap(annotationSpans)
+        copy.exprAnnotationSpans = CloneMap(exprAnnotationSpans)
+        copy.mayHaveNestedExclave = mayHaveNestedExclave
+        return copy
     }
 }
 

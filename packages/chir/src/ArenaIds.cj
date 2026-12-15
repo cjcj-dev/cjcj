@@ -251,6 +251,17 @@ class ArenaBuffer<T> {
         values.copyTo(data, 0, Int64(start), values.size)
         return ArenaSpan(start: start, len: len)
     }
+
+    func Clone(): ArenaBuffer<T> {
+        let copy = ArenaBuffer<T>(empty)
+        if (size > 0) {
+            let cloned = Array<T>(Int64(size), repeat: empty)
+            data.copyTo(cloned, 0, 0, Int64(size))
+            copy.data = cloned
+            copy.size = size
+        }
+        return copy
+    }
 }
 
 // Payload words for each opcode. Span words use ArenaSpan.Pack. Unless a

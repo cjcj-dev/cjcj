@@ -60,20 +60,16 @@ public open class FrontendOutputs <: OptionBaseGlobalOptions {
     }
 }
 
-// Compatibility names used by the driver bridge.
-public type DriverOptions = FrontendOutputs
-public type Driver = FrontendExecutionResult
-
 public class FrontendExecutionResult {
     public let exitCode: Int64
-    public let driverOptions: DriverOptions
+    public let driverOptions: FrontendOutputs
 
-    public init(driverOptions!: DriverOptions = DriverOptions()) {
+    public init(driverOptions!: FrontendOutputs = FrontendOutputs()) {
         this.exitCode = 0
         this.driverOptions = driverOptions
     }
 
-    public init(exitCode: Int64, driverOptions!: DriverOptions = DriverOptions()) {
+    public init(exitCode: Int64, driverOptions!: FrontendOutputs = FrontendOutputs()) {
         this.exitCode = exitCode
         this.driverOptions = driverOptions
     }
@@ -130,7 +126,7 @@ public func ExecuteFrontendWithResult(
         } else {
             false
         }
-        let driverOptions = DriverOptions()
+        let driverOptions = FrontendOutputs()
         driverOptions.CopyFromOptions(instance.invocation.globalOptions, incrementalNoChange)
         let _ = instance.UpdateAndWriteCachedInfoToDisk()
         return FrontendExecutionResult(0, driverOptions: driverOptions)
@@ -174,7 +170,7 @@ public func ExecuteFrontend(
     return ExecuteFrontend(exePath, args.toArray(), environmentVars)
 }
 
-public func ExecuteFrontendByDriver(instance: DefaultCompilerInstance, driver: Driver): Bool {
+public func ExecuteFrontendByDriver(instance: DefaultCompilerInstance, driver: FrontendExecutionResult): Bool {
     if (ExecuteCompile(instance)) {
         instance.close()
         let incrementalNoChange = if (let Some(incr) <- (instance as IncrementalCompilerInstance)) {

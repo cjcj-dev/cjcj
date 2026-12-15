@@ -359,13 +359,17 @@ public open class MachO <: ToolChain {
         return true
     }
 
+    protected open func DefaultDarwinSDKVersion(): String {
+        return "12"
+    }
+
     protected open func GenerateLinking(objFiles: ArrayList<TempFileInfo>): TempFileInfo {
         let sdkVersionOpt = GetDarwinSDKVersion(driverOptions.sysroot)
         if (driverOptions.enableVerbose) {
             let sdkVersionText = sdkVersionOpt ?? "N/A"
             println("selected Darwin SDK path: " + driverOptions.sysroot + " (SDK Version: " + sdkVersionText + ")")
         }
-        return GenerateLinkingTool(objFiles, sdkVersionOpt ?? "12")
+        return GenerateLinkingTool(objFiles, sdkVersionOpt ?? DefaultDarwinSDKVersion())
     }
 
     protected open func GenerateLinkingTool(objFiles: ArrayList<TempFileInfo>, darwinSDKVersion: String): TempFileInfo {

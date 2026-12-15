@@ -155,20 +155,13 @@ export async function withWindowsCompilerLinks(source, sdk, mingw, build, { prep
       const manifest = await fs.readFile(file, 'utf8');
       const options = effectiveLinkOptions(manifest, 'windows_x86_64');
       const isCompiler = member.name === 'cjc';
-      const target = linkOptionLines(manifest).find(
-        (row) => row.section === 'target.' + HOST_TRIPLES.windows_x86_64,
-      );
-      // Older seed manifests put LLVM in [package] or a Linux-only section.
-      const legacy = !target && isCompiler &&
-        effectiveLinkOptions(manifest, 'linux_x86_64').some((arg) => arg.endsWith('/libLLVM-15.so'));
       const oldResponse = '@.native-link/' + member.name + '.rsp';
       const stageLibrary = (arg) => sdkLibraries.has(arg) || arg === oldResponse;
-      if (!legacy && !options.some(stageLibrary)) continue;
+      if (!options.some(stageLibrary)) continue;
       const inputs = options
-        .filter((arg) => legacy ? arg.startsWith('runtime_shim/') : !stageLibrary(arg))
+        .filter((arg) => !stageLibrary(arg))
         .map((arg) => arg.startsWith('runtime_shim/') ? path.join(source, arg) : arg);
       const args = [...llvm.map((row) => row.file), ...cxxImportLibraries];
-      if (legacy) args.unshift('--stack=0x4000000', ...inputs);
       if (isCompiler && useWindowsMimalloc) {
         args.push(
           winMimallocShim,
@@ -184,23 +177,21 @@ export async function withWindowsCompilerLinks(source, sdk, mingw, build, { prep
       const normalized = args.map((arg) => arg.replaceAll('\\', '/'));
       let value = normalized.join(' ');
       let rsp;
-      // CJPM splits link-option on whitespace. Only legacy manifests and
-      // paths needing quoting require a response file.
-      if (legacy || normalized.some((arg) => /\s/.test(arg))) {
+      // CJPM splits link-option on whitespace; paths containing whitespace require a response file.
+      if (normalized.some((arg) => /\s/.test(arg))) {
         const response = path.join(temp, member.name + '.rsp');
         rsp = path.relative(source, response).split(path.sep).join('/');
         await fs.writeFile(response, normalized.map((arg) => '"' + arg + '"').join('\n') + '\n');
         value = '@' + rsp;
       }
       const after = rewriteSinglePlatformLinkOption(manifest, 'windows_x86_64', (before) => {
-        if (legacy) return value;
         // Keep relative shim inputs and flags in front of any linker response.
         const prefix = before.split(/\s+/).filter((arg) => !stageLibrary(arg));
         return [...prefix, value].join(' ');
       });
       makeWritable(file);
       await fs.writeFile(file, after);
-      changes[rel] = { args: legacy ? args : [...inputs, ...args], rsp };
+      changes[rel] = { args: [...inputs, ...args], rsp };
     }
     if (!changes['packages/cjc/cjpm.toml']) throw Error('WINDOWS_COMPILER_LINK_INPUT');
     // Trim the staging root so release paths start at packages/<member>/src.

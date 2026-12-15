@@ -200,10 +200,6 @@ public func GetFuncMember(decl: ClassDecl, predicate: (FuncDecl) -> Bool): Optio
     return None
 }
 
-private func IsLegacyObjCMirror(mirror: ClassDecl): Bool {
-    return mirror.TestAttr(Attribute.IMPORTED) && GetFuncMember(mirror, HasObjCMirrorBaseCtorSignature).isNone()
-}
-
 public func HasNativeObjCIdMarkerParam(fd: FuncDecl): Bool {
     if (fd.funcBody.isNone() || fd.funcBody.getOrThrow().paramLists.isEmpty()) { return false }
     for (param in fd.funcBody.getOrThrow().paramLists[0].params) {
@@ -214,8 +210,7 @@ public func HasNativeObjCIdMarkerParam(fd: FuncDecl): Bool {
 
 public func IsObjCMirrorBaseCtor(fd: FuncDecl): Bool {
     if (let Some(owner) <- GetOwnerClass(fd)) {
-        return IsObjCMirror(owner) && (HasObjCMirrorBaseCtorSignature(fd) ||
-            (HasNativeHandleBaseCtorSignature(fd) && IsLegacyObjCMirror(owner)))
+        return IsObjCMirror(owner) && HasObjCMirrorBaseCtorSignature(fd)
     }
     return false
 }

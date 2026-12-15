@@ -120,11 +120,8 @@ public class Wasm_CJNATIVE <: Gnu {
         SortInputlibraryFileAndAppend(tool, objFiles)
         let missing = ArrayList<String>()
         let stdArchives = ArrayList<String>()
-        // Older WASI std.env archives use std.process's native PID helper. The profile-specific
-        // std.env is self-contained and its SDK can omit std.process entirely.
-        let legacyEnv = !js && FileUtil.FileExist(FileUtil.JoinPath(cangjieLibPath, "libcangjie-std-process.a"))
         for (pkg in WasmStdLinkClosure(driverOptions.directBuiltinDependencies,
-            driverOptions.indirectBuiltinDependencies, legacyEnv: legacyEnv)) {
+            driverOptions.indirectBuiltinDependencies)) {
             AddWasmStdArchive(pkg, cangjieLibPath, stdArchives, missing)
         }
         if (!missing.isEmpty()) {
@@ -210,52 +207,11 @@ public class Wasm_CJNATIVE <: Gnu {
 }
 
 /**
- * Native (foreign C) symbols one std archive takes from another std archive that the .cjo
- * import graph does not record. std.env calls CJ_OS_GetCurrentPid, which is defined by the
- * std.process native objects, so linking std.env alone left that symbol undefined on wasm32.
+ * Direct plus indirect builtin dependencies to link into a wasm32 target.
  */
-let WASM_NATIVE_STD_DEPS: Array<(String, String)> = [("std.env", "std.process")]
-
-/**
- * Full package name of one builtin dependency entry. The frontend hands the driver .cjo
- * files, not package names: ImportManager keys its std dependencies by the resolved .cjo
- * path (CompilerInstance.ModularizeCompilation copies those keys), and object-only inputs
- * become a bare "<package>.cjo". The file stem is the package name, as LinksStdReflect and
- * FileUtil.ConvertFilenameToLibCangjieBaseFormat already assume.
- */
-func WasmStdDependencyPackage(dep: String): String {
-    let fileName = FileUtil.GetFileName(dep)
-    let suffix = ".cjo"
-    if (fileName.endsWith(suffix)) {
-        return fileName[0..fileName.size - suffix.size]
-    }
-    return fileName
-}
-
-/**
- * Direct plus indirect builtin dependencies, closed over WASM_NATIVE_STD_DEPS. Entries the
- * frontend recorded are kept as given; each package the table adds is appended by its full
- * package name, which LibCangjieFormat maps to the same archive as its .cjo path would.
- */
-func WasmStdLinkClosure(direct: Collection<String>, indirect: Collection<String>, legacyEnv!: Bool = true): HashSet<String> {
+func WasmStdLinkClosure(direct: Collection<String>, indirect: Collection<String>): HashSet<String> {
     let deps = HashSet<String>()
     deps.add(all: direct)
     deps.add(all: indirect)
-    if (!legacyEnv) { return deps }
-    let pkgs = HashSet<String>()
-    for (dep in deps) {
-        pkgs.add(WasmStdDependencyPackage(dep))
-    }
-    var changed = true
-    while (changed) {
-        changed = false
-        for ((from, to) in WASM_NATIVE_STD_DEPS) {
-            if (pkgs.contains(from) && !pkgs.contains(to)) {
-                pkgs.add(to)
-                deps.add(to)
-                changed = true
-            }
-        }
-    }
     return deps
 }

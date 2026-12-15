@@ -162,8 +162,25 @@ class WireMetadata {
     let predecessorOrder = HashMap<UInt64, Array<BlockId>>()
     // CR01 stores the local value's own Base.loc independently of its defining expression.
     let localLocations = HashMap<UInt64, UInt64>()
-    let instances = ArenaBuffer<WireAnnoInstance>(WireAnnoInstance())
-    let annotations = ArenaBuffer<ArenaAnnotationSlot>(ArenaAnnotationSlot(0, 0))
+    var instances = ArenaBuffer<WireAnnoInstance>(WireAnnoInstance())
+    var annotations = ArenaBuffer<ArenaAnnotationSlot>(ArenaAnnotationSlot(0, 0))
+
+    func Clone(): WireMetadata {
+        let copy = WireMetadata()
+        copy.captureWire = captureWire
+        for ((k, v) in funcs) { copy.funcs[k] = v }
+        for ((k, v) in globals) { copy.globals[k] = v }
+        for ((k, v) in defs) { copy.defs[k] = v }
+        for ((k, v) in members) { copy.members[k] = v }
+        for ((k, v) in params) { copy.params[k] = v }
+        for ((k, v) in declarationParams) { copy.declarationParams[k] = v.clone() }
+        for ((k, v) in ctors) { copy.ctors[k] = v }
+        for ((k, v) in predecessorOrder) { copy.predecessorOrder[k] = v.clone() }
+        for ((k, v) in localLocations) { copy.localLocations[k] = v }
+        copy.instances = instances.Clone()
+        copy.annotations = annotations.Clone()
+        return copy
+    }
 
     func Anno(types: ChirTypeArena, extra: WireDeclExtra): AnnoInfo {
         let list = ArrayList<CustomAnnoInstance>()
