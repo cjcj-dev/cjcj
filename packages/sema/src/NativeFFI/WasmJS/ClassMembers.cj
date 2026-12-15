@@ -12,7 +12,7 @@ struct JsClassEntry {
 class JsClassBridges {
     let entries = HashMap<Decl, ArrayList<JsClassEntry>>()
 
-    func prepare(pkg: Package): Unit {
+    func prepare(pkg: Package, bridges: HashSet<Int64>): Unit {
         for (file in pkg.files) {
             let generated = ArrayList<Decl>()
             for (d in file.decls where d.TestAttr(Attribute.JS_EXPORT)) {
@@ -34,6 +34,7 @@ class JsClassBridges {
                     f.EnableAttr(Attribute.PRIVATE)
                     AddCurFile(f, file: file)
                     members.add(JsClassEntry(kind, member, f))
+                    bridges.add(f.objectId)
                     generated.add(f)
                 }
                 let own = owner.identifier.Val()

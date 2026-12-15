@@ -9,8 +9,6 @@ import cjcj::option.MockMode
 
 private let MAX_INLINE_NODE_NUMBER: Int64 = 32
 private let MAX_AUTO_INLINE_NODE_NUMBER: Int64 = 48
-private let MAIN_INVOKE_NAME: String = "$mainInvoke"
-private let TEST_ENTRY_NAME: String = "$test.entry"
 private let CPOINTER_NAME: String = "CPointer"
 
 private class InlineDecision {
@@ -198,7 +196,7 @@ private func CheckInlineBody(fd: FuncDecl, automatic: Bool, checked: HashMap<Fun
     if (fd.TestAttr(Attribute.OPEN) || fd.TestAttr(Attribute.INTRINSIC)) {
         return false
     }
-    if (fd.TestAttr(Attribute.MAIN_ENTRY) || fd.identifier == MAIN_INVOKE_NAME || fd.identifier == TEST_ENTRY_NAME) {
+    if (fd.TestAttr(Attribute.MAIN_ENTRY) || fd.isMainInvoke || fd.isTestEntry) {
         return false
     }
     if (let Some(outer) <- fd.outerDecl) {

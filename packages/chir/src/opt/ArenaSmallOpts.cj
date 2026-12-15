@@ -2,7 +2,7 @@ package cjcj::chir.opt
 
 import cjcj::chir.*
 import cjcj::chir.bchir.BCHIRSwitchCaseValue
-import cjcj::utils.{ANNOTATION_VAR_POSTFIX, REFLECT_PACKAGE_NAME, STATIC_INIT_FUNC}
+import cjcj::utils.REFLECT_PACKAGE_NAME
 import std.collection.*
 
 private func OptDefinition(body: ChirBodyReader, value: ValId, kind: ExprKind): ExprId {
@@ -947,10 +947,7 @@ public class ArenaSmallOpts {
         let publicFn = attrs.Test(Attribute.PUBLIC)
         if (fn.signature != ARENA_INVALID_ID && (types.ReadType(fn.signature).flags & 2) != 0) { return true }
         if (publicFn && usesReflection && !attrs.Test(Attribute.NO_REFLECT_INFO)) { return true }
-        let name = if (fn.name == ARENA_INVALID_ID) { "" } else { types.ReadString(fn.name) }
-        if (name == GLOBAL_VALUE_PREFIX + "user.main" || name.contains("_CNat6Future") ||
-            name.contains(ANNOTATION_VAR_POSTFIX) ||
-            (fn.sourceName != ARENA_INVALID_ID && types.ReadString(fn.sourceName) == STATIC_INIT_FUNC)) { return true }
+        if (fn.isAnnoInit || fn.isStaticInit || IsCoreFutureMethod(types, fn)) { return true }
         if (compileExecutable || sourceImport) { return false }
         let internalLinkage = fn.linkage == UInt8(CHIRFB_LINKAGE_INTERNAL)
         // A monomorphized instance has internal linkage even if its source method is public.

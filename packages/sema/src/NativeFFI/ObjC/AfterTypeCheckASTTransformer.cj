@@ -36,6 +36,8 @@ public class AfterTypeCheckASTTransformer {
         vd.EnableAttr(Attribute.PRIVATE)
         vd.EnableAttr(Attribute.INITIALIZED)
         vd.EnableAttr(Attribute.NO_REFLECT_INFO)
+        vd.isObjCRegCompanionField = true
+        vd.isObjCGeneratedMember = true
     }
 
     // Upstream a51ced71, AfterTypeCheck/Utils/AfterTypeCheckASTTransformer.cpp:59-82.
@@ -152,7 +154,9 @@ public class AfterTypeCheckASTTransformer {
     public func TransformToObjCImplBaseCtorDecl(ctor: FuncDecl, impl: ClassDecl): Unit {
         let params = ctor.funcBody.getOrThrow().paramLists[0].params
         params.clear()
-        params.add(CreateFuncParam("$obj", None, None, objCLib.GetNativeObjCIdTy()))
+        let objParam = CreateFuncParam("$obj", None, None, objCLib.GetNativeObjCIdTy())
+        objParam.isObjCGeneratedMember = true
+        params.add(objParam)
         params.add(CreateFuncParam("$registryId", None, None, objCLib.GetRegistryIdTy()))
         params.add(CreateFuncParam("$mrk", None, None, objCLib.GetNativeObjCIdMarkerTy()))
         let ctorTy = FuncTyOf(typeManager, params, impl.GetTy().getOrThrow())
@@ -237,6 +241,7 @@ public class AfterTypeCheckASTTransformer {
         impl: ClassDecl, regComp: ClassDecl, objCClassRef: Expr): Unit {
         let curFile = ctorBody.curFile.getOrThrow()
         let handleParam = CreateFuncParam("$obj", None, None, objCLib.GetNativeObjCIdTy())
+        handleParam.isObjCGeneratedMember = true
         let handleRef = CreateRefExpr(handleParam)
         let regCtor = GetObjCImplRegCompanionBaseCtor(regComp).getOrThrow()
         let regCall = CreateCall(regCtor, curFile, (ASTCloner.Clone(handleRef) as Expr).getOrThrow())

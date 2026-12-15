@@ -67,6 +67,14 @@ private let ccDefFlagClosure: UInt8 = 1u8
 private let ccDefFlagSpecialized: UInt8 = 2u8
 private let ccDefFlagGeneric: UInt8 = 4u8
 
+private enum ClosureClassKind {
+    | GENERIC_BASE
+    | SPECIALIZED_BASE
+    | ENV_IMPL
+    | ADAPTER
+    | CAPTURED_BOX
+}
+
 private let ccTypeHasCJFunc: UInt8 = 1u8
 private let ccTypeArgsHaveCJFunc: UInt8 = 2u8
 
@@ -173,20 +181,19 @@ private class ArenaClosureConversionPass {
                     types.ReadString(def.packageName) == "std.core" && types.ReadString(def.sourceName) == "Object") {
                     objectType = def.typeId
                 }
-                if (def.name != ARENA_INVALID_ID) {
-                    let name = types.ReadString(def.name)
-                    if (name.startsWith("$C")) {
-                        let isCg = name.startsWith("$Cg")
-                        let isCi = name.startsWith("$Ci")
-                        let isClosure = isCg || isCi || name.startsWith("$Cl") || name.startsWith("$Cf") || name.startsWith("$Cw")
-                        if (isClosure) {
-                            flags |= ccDefFlagClosure
-                            let existing = preExistingClosureDefs.get(name) ?? ArrayList<DefId>()
-                            existing.add(i)
-                            preExistingClosureDefs[name] = existing
-                        }
-                        if (isCi) { flags |= ccDefFlagSpecialized }
-                        if (isCg) { flags |= ccDefFlagGeneric }
+                if (pkg.IsAutoEnvClass(i)) {
+                    flags |= ccDefFlagClosure
+                    let isAbstract = (def.attrBits & ArenaAttr(Attribute.ABSTRACT)) != 0
+                    if (isAbstract && def.superClass == ARENA_INVALID_ID) {
+                        flags |= ccDefFlagGeneric
+                    } else if (isAbstract && def.superClass != ARENA_INVALID_ID) {
+                        flags |= ccDefFlagSpecialized
+                    }
+                    if (def.name != ARENA_INVALID_ID) {
+                        let name = types.ReadString(def.name)
+                        let existing = preExistingClosureDefs.get(name) ?? ArrayList<DefId>()
+                        existing.add(i)
+                        preExistingClosureDefs[name] = existing
                     }
                 }
             }
@@ -479,7 +486,15 @@ private class ArenaClosureConversionPass {
     }
 
     private func AddClass(name: String, genericParams: Array<ChirTypeId>, parent: ChirTypeId,
-        abstractClass!: Bool = false, captured!: Bool = false): DefId {
+        classKind: ClosureClassKind): DefId {
+        let abstractClass = match (classKind) {
+            case ClosureClassKind.GENERIC_BASE | ClosureClassKind.SPECIALIZED_BASE => true
+            case _ => false
+        }
+        let captured = match (classKind) {
+            case ClosureClassKind.CAPTURED_BOX => true
+            case _ => false
+        }
         let attrs = ArrayList<Attribute>([Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO])
         if (abstractClass) { attrs.add(Attribute.ABSTRACT) }
         if (!genericParams.isEmpty()) { attrs.add(Attribute.GENERIC) }
@@ -502,10 +517,12 @@ private class ArenaClosureConversionPass {
         if (let Some(prev) <- preExistingClosureDefs.get(name)) {
             for (oldId in prev) { defFlags[Int64(oldId)] &= !ccDefFlagClosure }
         }
-        var flags = 0u8
-        if (!captured && !name.startsWith("$Captured_")) { flags |= ccDefFlagClosure }
-        if (name.startsWith("$Ci")) { flags |= ccDefFlagSpecialized }
-        if (name.startsWith("$Cg")) { flags |= ccDefFlagGeneric }
+        let flags = match (classKind) {
+            case ClosureClassKind.GENERIC_BASE => ccDefFlagClosure | ccDefFlagGeneric
+            case ClosureClassKind.SPECIALIZED_BASE => ccDefFlagClosure | ccDefFlagSpecialized
+            case ClosureClassKind.ENV_IMPL | ClosureClassKind.ADAPTER => ccDefFlagClosure
+            case ClosureClassKind.CAPTURED_BOX => 0u8
+        }
         while (defFlags.size <= Int64(id)) { defFlags.add(0u8) }
         defFlags[Int64(id)] = flags
         let kind = if (captured) { CHIRFB_ANNOTATION_IS_CAPTURED_CLASS_IN_CC } else { CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS }
@@ -560,6 +577,7 @@ private class ArenaClosureConversionPass {
         row.defined = defined
         row.kind = if (lambda) { UInt8(FuncKindIndex(FuncKind.LAMBDA)) } else { 0u8 }
         row.closureAdapterKind = closureAdapterKind
+        row.isClosureConversionFunc = true
         row.propLoc = loc
         let id = types.AddFunction(row)
         if (defined) {
@@ -634,7 +652,7 @@ private class ArenaClosureConversionPass {
             let genericName = if (i == arity) { "ccbase_r${arity}" } else { "ccbase_p${arity}_${i}" }
             NewGeneric(genericName, genericName)
         })
-        let def = AddClass(name, params, ARENA_INVALID_ID, abstractClass: true)
+        let def = AddClass(name, params, ARENA_INVALID_ID, ClosureClassKind.GENERIC_BASE)
         let methodTypes = Array<ChirTypeId>(args.size, { i => WithMode(params[i], types.ReadType(StripRefs(args[i])).modal) })
         AbstractMethod(def, ccGenericMethod, "$vg", methodTypes)
         return def
@@ -645,7 +663,7 @@ private class ArenaClosureConversionPass {
         if (HasGenerics(sig)) { return generic }
         let name = ConcreteBaseName(sig)
         if (let Some(def) <- classes.get(name)) { return def }
-        let def = AddClass(name, [], BaseType(generic, WithMode(sig, 0)), abstractClass: true)
+        let def = AddClass(name, [], BaseType(generic, WithMode(sig, 0)), ClosureClassKind.SPECIALIZED_BASE)
         AbstractMethod(def, ccInstMethod, "$vi", Args(sig))
         return def
     }
@@ -1427,7 +1445,7 @@ private class ArenaClosureConversionPass {
             if (bounds.size != 0) { types.SetTypeAuxiliary(params[i], bounds) }
         }
         let parent = BaseType(Base(sig), Substitute(WithMode(sig, 0), mapping))
-        return (AddClass(name, params, parent), mapping)
+        return (AddClass(name, params, parent, ClosureClassKind.ENV_IMPL), mapping)
     }
 
     private func DirectCall(kind: ExprKind): Bool { kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY }
@@ -1937,7 +1955,7 @@ private class ArenaClosureConversionPass {
         let visible = ArrayList<ChirTypeId>()
         CollectGenerics(valueType, visible)
         let def = if (let Some(existing) <- classes.get(name)) { existing } else {
-            let id = AddClass(name, visible.toArray(), object, captured: true)
+            let id = AddClass(name, visible.toArray(), object, ClosureClassKind.CAPTURED_BOX)
             AddMember(id, "value", valueType)
             id
         }
@@ -1999,11 +2017,8 @@ private class ArenaClosureConversionPass {
         let eligibleGlobal = Array<Bool>(countInt, repeat: false)
         for (fn in 0..count) {
             let row = types.ReadFunction(fn)
-            if (!row.isCFFIWrapper && IsCJFunction(row.signature)) {
-                let name = Name(row.name)
-                if (!(name.startsWith("_CC") || name.startsWith("@_CC"))) {
-                    eligibleGlobal[Int64(fn)] = true
-                }
+            if (!row.isCFFIWrapper && !row.isClosureConversionFunc && IsCJFunction(row.signature)) {
+                eligibleGlobal[Int64(fn)] = true
             }
         }
         let scanCount = min(countInt, bodies.size)
@@ -2949,7 +2964,7 @@ private class ArenaClosureConversionPass {
         let name = "$Cw" + Name(def.name)
         if (let Some(existing) <- classes.get(name)) { return existing }
         let parent = Parent(def.typeId)
-        let adapter = AddClass(name, [], def.typeId)
+        let adapter = AddClass(name, [], def.typeId, ClosureClassKind.ADAPTER)
         AddMember(adapter, "v", Ref(parent))
         let parentDef = types.ReadDefinition(types.ReadType(parent).defId)
         let parentMethod = types.DeclarationIdAt(parentDef.methods, 0)

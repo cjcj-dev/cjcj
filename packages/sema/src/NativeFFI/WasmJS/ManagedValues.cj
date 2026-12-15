@@ -38,7 +38,7 @@ class JsValueBridges {
     let rawImports = HashSet<Decl>()
     let releases = ArrayList<FuncDecl>()
 
-    func prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
+    func prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager, bridges: HashSet<Int64>): Unit {
         guestHandles.clear()
         foreignHandles.clear()
         records.clear()
@@ -107,8 +107,7 @@ class JsValueBridges {
                 for (decl in parsed.decls where decl.identifier.Val() == name) { generated.add(decl) }
             }
             for (d in file.decls where d is FuncDecl && (d.TestAnyAttr(Attribute.JS_EXPORT, Attribute.JS_IMPORT) ||
-                d.identifier.Val().startsWith("$wasmjs_") || d.identifier.Val().startsWith("$js_future_") || d.identifier.Val().startsWith("$js_struct_") ||
-                d.identifier.Val().startsWith("$js_value_entry_"))) {
+                bridges.contains(d.objectId))) {
                 let f = (d as FuncDecl).getOrThrow()
                 let body = f.funcBody.getOrThrow()
                 let ret = body.retType ?? continue

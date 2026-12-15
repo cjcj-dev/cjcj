@@ -24,7 +24,7 @@ public func GetOwnerClass(decl: Decl): Option<ClassDecl> {
 }
 
 public func IsObjCImplRegistryCompanionField(decl: Decl): Bool {
-    return decl.identifier.Val() == "$reg"
+    return decl.isObjCRegCompanionField
 }
 
 public func GetObjCImplRegCompanionField(impl: ClassDecl): Option<VarDecl> {
@@ -295,8 +295,7 @@ public func IsObjCImplUserCtor(fd: FuncDecl): Bool {
 
 // Upstream a51ced71, ASTQuery.cpp:674-694.
 public func IsGeneratedMember(decl: Decl): Bool {
-    if (decl.identifier.Val() == "$obj" || decl.identifier.Val() == "$getObjCClass") { return true }
-    if (decl.identifier.Val() == "$getObj" || IsObjCImplRegistryCompanionField(decl)) { return true }
+    if (decl.isObjCGeneratedMember || IsObjCImplRegistryCompanionField(decl)) { return true }
     if (let Some(fd) <- (decl as FuncDecl)) {
         return IsBaseCtor(fd) || IsObjCImplRegDataCtor(fd) || IsGeneratedStringConversion(fd)
     }

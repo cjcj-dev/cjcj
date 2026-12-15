@@ -3,7 +3,7 @@ package cjcj::codegen
 import cjcj::chir.*
 import std.collection.*
 import std.sort.*
-import cjcj::utils.{BOX_DECL_PREFIX, CORE_PACKAGE_NAME, SplitQualifiedName}
+import cjcj::utils.{CORE_PACKAGE_NAME, SplitQualifiedName}
 
 private let PRIMITIVE_TIS: Array<String> = [
     "Nothing.ti", "Unit.ti", "Bool.ti", "Rune.ti", "UInt8.ti", "UInt16.ti",
@@ -399,7 +399,7 @@ private class ClassMetadataInfo <: MetadataInfo {
     }
 
     private func GenerateClassLikeMetadata(cd: ArenaDefinition): Unit {
-        if (cd.TestAttr(Attribute.NO_REFLECT_INFO) && !IsClassForBoxType(cd.GetSrcCodeIdentifier())) {
+        if (cd.TestAttr(Attribute.NO_REFLECT_INFO)) {
             return
         }
 
@@ -450,9 +450,6 @@ private class ClassMetadataInfo <: MetadataInfo {
 
     private func GenerateClassLikeMethodMetadata(cd: ArenaDefinition, methodsVec: ArrayList<LLVMMetadataRef>,
         staticMethodsVec: ArrayList<LLVMMetadataRef>): Unit {
-        if (IsClassForBoxType(cd.GetSrcCodeIdentifier())) {
-            return
-        }
         for (method in cd.GetMethods()) {
             if (method.TestAttr(Attribute.NO_REFLECT_INFO)) {
                 continue
@@ -520,9 +517,6 @@ private class ClassMetadataInfo <: MetadataInfo {
         var metadataType = ExtraAttribute.CLASS
         if (cd.IsInterface()) {
             metadataType = ExtraAttribute.INTERFACE
-        }
-        if (IsClassForBoxType(cd.GetSrcCodeIdentifier())) {
-            metadataType = ExtraAttribute.BOX_CLASS
         }
         // Abstract classes are implicitly open; preserve the original CHIR attributes.
         let attrInfo = cd.GetAttributeInfo()
@@ -950,10 +944,6 @@ private func GetEnumKindName(cgMod: CGModule, ed: ArenaDefinition): String {
         case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF => "enumKind3"
         case _ => "UNKNOWN"
     }
-}
-
-private func IsClassForBoxType(className: String): Bool {
-    return className.indexOf(BOX_DECL_PREFIX).isSome()
 }
 
 private func ReplaceDelimiterAfterOrgName(packageName: String): String {

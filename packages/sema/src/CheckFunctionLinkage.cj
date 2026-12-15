@@ -11,7 +11,6 @@ private let CORE_PACKAGE_NAME: String = "std.core"
 private let AST_PACKAGE_NAME: String = "std.ast"
 private let GET_COMMAND_LINE_ARGS: String = "getCommandLineArgs"
 private let TO_ANY: String = "toAny"
-private let MAIN_INVOKE: String = "$mainInvoke"
 
 private func IsSpecialFunction(fd: FuncDecl): Bool {
     if (fd.TestAttr(Attribute.IMPORTED) || IsExternalForeign(fd)) {
@@ -23,7 +22,7 @@ private func IsSpecialFunction(fd: FuncDecl): Bool {
     let isImplicitUsed = (packageName == CORE_PACKAGE_NAME || packageName == AST_PACKAGE_NAME) &&
         fd.TestAttr(Attribute.IMPLICIT_USED)
     let isToAny = rawName == TO_ANY
-    let isMainInvoke = rawName == MAIN_INVOKE
+    let isMainInvoke = fd.isMainInvoke
     return isGetCommandLineArgsFunc || isImplicitUsed || isToAny || isMainInvoke
 }
 

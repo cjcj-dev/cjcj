@@ -5,8 +5,8 @@ import cjcj::chir.translate.ArenaAST2CHIR
 import cjcj::chir.{ArenaPhase5BWirePackage, FuncId, ToCHIRPhaseIndex, ChirArenaPrinter,
     ChirArenaWirePackage, ARENA_INVALID_ID, AttributeIndex, DefId, FuncKindIndex}
 import cjcj::chir.opt.{ArenaClosureConversion, ArenaDevirtualization, ArenaFunctionInline, ArenaInlinePolicy,
-    ArenaLocalOptRunner, ArenaOptEffectMap, ArenaRangePropagation, ArenaSmallOpts, ChirPassManager,
-    RebindArenaPipelineMetadata}
+    ArenaLocalOptRunner, ArenaOptEffectMap, ArenaPruneUnusedStdInits, ArenaRangePropagation, ArenaSmallOpts,
+    ChirPassManager, RebindArenaPipelineMetadata}
 import cjcj::chir.ser.{ChirArenaDeserializer, ChirArenaSerializer}
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.ChirArenaPackage
@@ -86,11 +86,11 @@ private func DropOutIllegalString(newMap: OptEffectStrMap): Unit {
             affectedNames.add(name)
         }
         for (name in affectedNames) {
-            if (name.isEmpty() || name == source || name == "$BOX") {
+            if (name.isEmpty() || name == source) {
                 affected.remove(name)
             }
         }
-        if (source.isEmpty() || source == "$BOX" || affected.isEmpty()) {
+        if (source.isEmpty() || affected.isEmpty()) {
             newMap.remove(source)
         }
     }
@@ -224,6 +224,7 @@ class ToCHIR {
         let effects = passes.Run(ccOutFuncsRawMangle, { small, mergeBlocks, eliminateFunctions =>
             RunArenaOptimization(arena, small, options, diag, jobs, mergeBlocks, eliminateFunctions, dump)
         }) ?? return None
+        let _ = ArenaPruneUnusedStdInits.RunOnPackage(arena)
         if (options.NeedDumpCHIRToScreen() || options.emitCHIRPhase == CandidateEmitCHIRPhase.OPT || options.saveTemps) {
             let wire = ArenaPhase5BWirePackage(arena, phase: Some(ToCHIRPhaseIndex(ToCHIRPhase.OPT)))
             if (options.NeedDumpCHIRToScreen()) { println(ChirArenaPrinter.PrintPackage(wire)) }

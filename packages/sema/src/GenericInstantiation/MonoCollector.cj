@@ -8,7 +8,6 @@ import cjcj::mangle.{BaseMangler, CJMangledCompression, MangleName, ManglerConte
 import cjcj::sema.*
 import cjcj::sema.Test.MockManager
 import cjcj::sema.Test.TestManager as RealTestManager
-import cjcj::utils.BOX_DECL_PREFIX
 
 // Call after type checking and desugaring, with the compilation's instantiation
 // options. Publish at the fixed point.
@@ -475,9 +474,6 @@ private class MonoCollector {
             if (node.astKind == ASTKind.GENERIC_PARAM_DECL || node.astKind == ASTKind.GENERIC_CONSTRAINT ||
                 node.astKind == ASTKind.PRIMARY_CTOR_DECL || node.astKind == ASTKind.MODIFIER ||
                 (node.astKind == ASTKind.FUNC_ARG && node.TestAttr(Attribute.HAS_INITIAL))) {
-                return VisitAction.SKIP_CHILDREN
-            }
-            if ((let Some(cls) <- (node as ClassDecl)) && cls.identifier.Val().startsWith(BOX_DECL_PREFIX)) {
                 return VisitAction.SKIP_CHILDREN
             }
             if ((let Some(decl) <- (node as Decl)) && decl.IsNominalDecl() && (let Some(ty) <- GetDeclTy(decl))) {

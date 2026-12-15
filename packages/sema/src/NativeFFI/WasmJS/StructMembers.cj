@@ -44,7 +44,7 @@ class JsStructBridges {
     let adapters = HashMap<Decl, FuncDecl>()
     private let types = HashSet<String>()
 
-    func prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
+    func prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager, bridges: HashSet<Int64>): Unit {
         let proxies = HashMap<String,String>()
         for (file in pkg.files) {
             for (d in file.decls where d is ClassLikeDecl && d.TestAttr(Attribute.JS_IMPORT)) {
@@ -79,6 +79,7 @@ class JsStructBridges {
                 func build(kind: String, member: Decl, params: ArrayList<FuncParam>, ret: Type, value: Expr): Unit {
                     let f = bridgeFunction("$js_struct_" + name + "_" + members.size.toString(), member, params, ret, value)
                     members.add(JsClassEntry(kind, member, f))
+                    bridges.add(f.objectId)
                     added.add(f)
                 }
                 let params = ArrayList<FuncParam>()
@@ -98,8 +99,7 @@ class JsStructBridges {
             for (d in added) { attachJsDecl(d, file, pkg.fullPackageName); file.decls.add(d) }
             added.clear()
             for (d in file.decls where d is FuncDecl &&
-                (d.TestAttr(Attribute.JS_EXPORT) || d.identifier.Val().startsWith("$wasmjs_") ||
-                 d.identifier.Val().startsWith("$js_future_") || d.identifier.Val().startsWith("$js_struct_"))) {
+                (d.TestAttr(Attribute.JS_EXPORT) || bridges.contains(d.objectId))) {
                 let f = (d as FuncDecl).getOrThrow()
                 let body = f.funcBody.getOrThrow()
                 let ret = body.retType ?? continue
@@ -128,6 +128,7 @@ class JsStructBridges {
                     if (result) { argumentCall(structBox(ret.ToString()), call) }
                     else if (hostResult) { argumentCall("__cj_wasm_keep", CreateMemberAccess(call, tokenProperty)) } else { call })
                 adapters.add(f, adapter)
+                bridges.add(adapter.objectId)
                 added.add(adapter)
             }
             for (d in added) { attachJsDecl(d, file, pkg.fullPackageName); file.decls.add(d) }

@@ -87,7 +87,7 @@ class ArenaIncrementalMapsTest {
         let f = IncrementalArena()
         let source = f.Function("source")
         let first = f.Function("A.init", kind: FuncKind.CLASS_CONSTRUCTOR,
-            owner: f.Owner(["a", "b", "static", "", "$BOX"]), attrs: f.generated)
+            owner: f.Owner(["a", "b", "static", ""]), attrs: f.generated)
         let second = f.Function("B.init", kind: FuncKind.STRUCT_CONSTRUCTOR,
             owner: f.Owner(["c"]), attrs: f.generated)
         let effects = ArenaOptEffectMap()
@@ -122,9 +122,7 @@ class ArenaIncrementalMapsTest {
         effects.Record(f.Function("source"), f.Function("caller"))
         effects.Record(source, f.Function("source"))
         effects.Record(source, f.Function(""))
-        effects.Record(source, f.Function("$BOX"))
-        effects.Record(f.Function("empty"), f.Function("$BOX"))
-        effects.Record(f.Function("$BOX"), source)
+        effects.Record(f.Function("empty"), f.Function(""))
         effects.Record(f.Function(""), source)
         let result = OptEffectStrMap()
         UpdateEffectMapToString(f.pkg, effects, result)

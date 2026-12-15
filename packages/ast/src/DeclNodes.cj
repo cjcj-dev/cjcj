@@ -158,6 +158,9 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public var linkage: Linkage = Linkage.EXTERNAL
     public var doNotExport: Bool = false
     public var isUsedImports: Bool = false
+    public var isObjCGeneratedMember: Bool = false
+    public var isObjCRegCompanionField: Bool = false
+    public var isMockedDecl: Bool = false
     public var specificImplementation: Option<Decl> = None
     private let storedDependencies = AtomicOptionReference<ArrayList<Option<Decl>>>(None)
     public prop dependencies: ArrayList<Option<Decl>> {
@@ -996,6 +999,8 @@ public class FuncDecl <: Decl {
     public var isInline: Bool = false
     // Synthesized before type checking and defined by the wasm32-js backend.
     public var isWasmJsHandleIntrinsic: Bool = false
+    public var isMainInvoke: Bool = false
+    public var isTestEntry: Bool = false
     public var isFastNative: Bool = false
     public var isReExportedOrRenamed: Bool = false
     public var isFrozen: Bool = false

@@ -30,6 +30,7 @@ private func CreateMainInvokeDecl(funcBody: FuncBody, mainFunc: FuncDecl, funcTy
     mainInvokeFunc.toBeCompiled = mainFunc.toBeCompiled
     mainInvokeFunc.SetTy(funcTy)
     mainInvokeFunc.identifier = SrcIdentifier(MAIN_INVOKE)
+    mainInvokeFunc.isMainInvoke = true
     mainInvokeFunc.funcBody = funcBody
     mainInvokeFunc.moduleName = mainFunc.moduleName
     mainInvokeFunc.fullPackageName = mainFunc.fullPackageName

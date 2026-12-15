@@ -276,11 +276,17 @@ struct DeclTranslator {
         row.attrHigh = attrs.GetHiAttrs()
         row.defined = defined
         row.kind = UInt8(FuncKindIndex(GetFuncKindFromAST(decl)))
+        row.isStaticInit = ArenaIsStaticInit(decl)
         row.linkage = UInt8(BasicLinkageIndex(linkage ?? ArenaGetFuncLinkage(driver.opts, decl)))
         types.SetFunction(fn, row)
         let extra = arena.wireMetadata.funcs.get(fn) ?? WireDeclExtra()
-        arena.wireMetadata.funcs[fn] = WithAnnotations(arena, extra,
-            [ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(row.linkage))])
+        let annos = ArrayList<ArenaAnnotationSlot>([
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(row.linkage))
+        ])
+        if (decl.outerDecl.map({ outer => outer.isMockedDecl }) ?? false) {
+            annos.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(SkipKind.SKIP_VIC))))
+        }
+        arena.wireMetadata.funcs[fn] = WithAnnotations(arena, extra, annos.toArray())
     }
 
     func CreateMonoFunction(item: MonoItem, constEvalOnly: Bool): FuncId {

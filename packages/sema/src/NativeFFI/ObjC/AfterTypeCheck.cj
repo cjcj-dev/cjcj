@@ -994,6 +994,7 @@ public class ASTFactory {
         getterDecl.EnableAttr(Attribute.PUBLIC)
         getterDecl.EnableAttr(Attribute.INITIALIZED)
         getterDecl.EnableAttr(Attribute.IS_CHECK_VISITED)
+        getterDecl.isObjCGeneratedMember = true
         PutDeclToClassLikeBody(getterDecl, target)
         return getterDecl
     }
@@ -1210,6 +1211,7 @@ public class ASTFactory {
         nativeHandleField.SetTy(nativeHandleTy)
         nativeHandleField.EnableAttr(Attribute.PUBLIC)
         nativeHandleField.EnableAttr(Attribute.INITIALIZED)
+        nativeHandleField.isObjCGeneratedMember = true
         PutDeclToClassLikeBody(nativeHandleField, target)
         return nativeHandleField
     }
@@ -1229,6 +1231,7 @@ public class ASTFactory {
         classDecl.EnableAttr(Attribute.PUBLIC)
         classDecl.EnableAttr(Attribute.STATIC)
         classDecl.EnableAttr(Attribute.IS_CHECK_VISITED)
+        classDecl.isObjCGeneratedMember = true
         classDecl.funcBody.getOrThrow().funcDecl = classDecl
         classDecl.linkage = Linkage.EXTERNAL
         classDecl.funcBody.getOrThrow().parentClassLike = target

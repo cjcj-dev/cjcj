@@ -224,6 +224,9 @@ class ArenaSmallOptsPerfTest {
         let virtualMethod = f.Fn("dispatch", owner: owner, attrs: privateAttr)
         let finalizer = f.Fn("finalize", owner: owner, attrs: privateAttr, kind: FuncKind.FINALIZER)
         let staticInit = f.Fn(STATIC_INIT_FUNC, owner: owner, attrs: privateAttr)
+        var staticInitRow = f.types.ReadFunction(staticInit.id)
+        staticInitRow.isStaticInit = true
+        f.types.SetFunction(staticInit.id, staticInitRow)
         let entry = f.Fn("entry", attrs: privateAttr, kind: FuncKind.MAIN_ENTRY)
         let publicMethod = f.Fn("publicMethod", owner: owner, attrs: publicAttr)
         let methods = [virtualMethod.id, finalizer.id, staticInit.id, publicMethod.id]

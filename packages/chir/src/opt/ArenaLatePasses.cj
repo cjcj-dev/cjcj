@@ -1159,6 +1159,18 @@ public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirAre
         return matchId
     }
     after.nativeTypeGuards = before.nativeTypeGuards
+    after.importsInitFunc = if (before.importsInitFunc != ARENA_INVALID_ID) {
+        Rebind(before.importsInitFunc) ?? ARENA_INVALID_ID
+    } else { ARENA_INVALID_ID }
+    after.literalImportsInitFunc = if (before.literalImportsInitFunc != ARENA_INVALID_ID) {
+        Rebind(before.literalImportsInitFunc) ?? ARENA_INVALID_ID
+    } else { ARENA_INVALID_ID }
+    after.dependentInitPackages.clear()
+    for ((depPkg, depId) in before.dependentInitPackages) {
+        if (let Some(newId) <- Rebind(depId)) {
+            after.dependentInitPackages.add((depPkg, newId))
+        }
+    }
     after.localFrozenFuncs.clear()
     for (id in before.localFrozenFuncs) {
         if (let Some(newId) <- Rebind(id)) { after.localFrozenFuncs.add(newId) }

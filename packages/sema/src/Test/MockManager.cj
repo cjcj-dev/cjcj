@@ -214,6 +214,7 @@ public class MockManager {
         mockedDecl.linkage = Linkage.INTERNAL
         mockedDecl.EnableAttr(GetAttrByAccessLevel(GetAccessLevel(originalDecl)))
         mockedDecl.EnableAttr(Attribute.OPEN)
+        mockedDecl.isMockedDecl = true
 
         let originalDeclRef = CreateRefType(originalDecl)
         let substitutedOriginalTy = typeManager.GetInstantiatedTy(originalDeclRef.GetTy().getOrThrow(),

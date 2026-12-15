@@ -11,7 +11,6 @@ import cjcj::option.{EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeF
 internal import cjcj::option.FinalizedModuleStream
 import cjcj::mangle.MANGLE_FUNC_PARAM_TYPE_PREFIX
 import cjcj::mangle.MANGLE_VOID_TY_SUFFIX
-import cjcj::mangle.SPECIAL_NAME_FOR_IMPORTS_INIT_FUNCTION
 import cjcj::mangle.SPECIAL_NAME_FOR_INIT_FUNCTION
 import cjcj::mangle.SPECIAL_NAME_FOR_INIT_FLAG_RESET_FUNCTION
 import cjcj::mangle.SPECIAL_NAME_FOR_INIT_LITERAL_FUNCTION
@@ -200,7 +199,7 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             taskQueueFinalize.RunAndWaitForAllTasksCompleted()
             ConsumeModuleGenerationResults(results)
         }
-        PruneUnusedStdPackageInits(cgPkgContext)
+        // Pure std.* unused init pruning now runs semantically at CHIR level before splitting.
         cgPkgContext.CollectCrossModuleReferences()
         for (mod in cgModules) { mod.ReleaseArenaCaches() }
         if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }
@@ -1641,63 +1640,19 @@ private func GetGVResetCallBack(cgMod: CGModule, callBackFuncType: LLVMTypeRef):
 }
 
 private func CallDependentPackageGlobalResetCall(irBuilder: IRBuilder2): Unit {
-    let pkgInitFuncName = GetPackageInitFuncName(irBuilder.GetCGModule()) ?? return
-    let initFunc = GetNamedFunctionOpt(irBuilder.GetCGModule(), pkgInitFuncName) ?? return
-    let giList = ArrayList<String>()
-    let visitedFunctions = HashSet<String>()
-    let dependentPackages = HashSet<String>()
-    CollectDependentPackages(irBuilder.GetCGModule().GetCGContext().GetCGPkgContext(), initFunc, giList,
-        visitedFunctions, dependentPackages)
+    let decls = irBuilder.GetCGModule().GetCGContext().GetDeclarations()
+    let pkg = decls.pkg
     let giFuncType = unsafe {
         LLVMFunctionType(LLVMVoidTypeInContext(irBuilder.GetLLVMContext().raw), CPointer<LLVMTypeRef>(), 0u32, 0)
     }
-    for (gi in giList) {
-        let flagResetFunc = irBuilder.GetCGModule().GetOrInsertFunction(gi, giFuncType)
+    let emitted = HashSet<String>()
+    for ((_, depInitId) in pkg.dependentInitPackages) {
+        let depInitName = decls.FunctionReference(depInitId).GetIdentifierWithoutPrefix()
+        let resetName = ReplaceLastMangleSpecialName(depInitName, SPECIAL_NAME_FOR_INIT_FLAG_RESET_FUNCTION)
+        if (!emitted.add(resetName)) { continue }
+        let flagResetFunc = irBuilder.GetCGModule().GetOrInsertFunction(resetName, giFuncType)
         AddFnAttr(flagResetFunc, "noinline")
         let _ = irBuilder.CreateCall(flagResetFunc, giFuncType, ArrayList<LLVMValueRef>())
-    }
-}
-
-private func CollectDependentPackages(cgPkgContext: CGPkgContext, llvmFunc: LLVMValueRef,
-    giList: ArrayList<String>, visitedFunctions: HashSet<String>, dependentPackages: HashSet<String>): Unit {
-    let callDependentPackageInitSuffix = SPECIAL_NAME_FOR_INIT_FLAG_RESET_FUNCTION +
-        MANGLE_FUNC_PARAM_TYPE_PREFIX + MANGLE_VOID_TY_SUFFIX
-    let callDependentPackagesInitsSuffix = SPECIAL_NAME_FOR_IMPORTS_INIT_FUNCTION +
-        MANGLE_FUNC_PARAM_TYPE_PREFIX + MANGLE_VOID_TY_SUFFIX
-
-    let functionName = LLVMCStringToString(unsafe { LLVMGetValueName(llvmFunc) }) ?? ""
-    if (visitedFunctions.contains(functionName)) {
-        return
-    }
-    visitedFunctions.add(functionName)
-    var definition = llvmFunc
-    if (unsafe { LLVMIsDeclaration(definition) } != 0) {
-        for (cgModule in cgPkgContext.GetCGModules()) {
-            if (let Some(candidate) <- GetNamedFunctionOpt(cgModule, functionName)) {
-                if (unsafe { LLVMIsDeclaration(candidate) } == 0) {
-                    definition = candidate
-                    break
-                }
-            }
-        }
-    }
-
-    var block = unsafe { LLVMGetFirstBasicBlock(definition) }
-    while (!block.isNull()) {
-        var inst = unsafe { LLVMGetFirstInstruction(block) }
-        while (!inst.isNull()) {
-            if (unsafe { LLVMSelfhostIsCallInst(inst) } != 0) {
-                let callee = unsafe { LLVMGetCalledValue(inst) }
-                if (!callee.isNull() && !unsafe { LLVMIsAFunction(callee) }.isNull()) {
-                    let calleeName = LLVMCStringToString(unsafe { LLVMGetValueName(callee) }) ?? ""
-                    CollectDependentPackageByCalleeName(cgPkgContext, callee, calleeName,
-                        callDependentPackageInitSuffix, callDependentPackagesInitsSuffix, giList,
-                        visitedFunctions, dependentPackages)
-                }
-            }
-            inst = unsafe { LLVMGetNextInstruction(inst) }
-        }
-        block = unsafe { LLVMGetNextBasicBlock(block) }
     }
 }
 
@@ -1714,29 +1669,6 @@ private func GenerateBinarySectionInfo(cgMod: CGModule): Unit {
         if (!fn.isNull() && unsafe { LLVMIsDeclaration(fn) } == 0 &&
             unsafe { LLVMSelfhostGlobalObjectHasEmptySection(fn) } != 0) {
             AddFnAttr(fn, "cjinit")
-        }
-    }
-}
-
-private func CollectDependentPackageByCalleeName(cgPkgContext: CGPkgContext, callee: LLVMValueRef, calleeName: String,
-    callDependentPackageInitSuffix: String, callDependentPackagesInitsSuffix: String,
-    giList: ArrayList<String>, visitedFunctions: HashSet<String>, dependentPackages: HashSet<String>): Unit {
-    if (calleeName.size < callDependentPackageInitSuffix.size) {
-        return
-    }
-    let calleePrefixSize = calleeName.size - callDependentPackageInitSuffix.size
-    let calleePrefix = calleeName[0..calleePrefixSize]
-    let calleeSuffix = calleeName[calleePrefixSize..]
-    if (calleeSuffix == callDependentPackagesInitsSuffix) {
-        CollectDependentPackages(cgPkgContext, callee, giList, visitedFunctions, dependentPackages)
-    } else if (calleeName.startsWith(PKG_GV_INIT_PREFIX) &&
-        calleeSuffix == SPECIAL_NAME_FOR_INIT_FUNCTION + MANGLE_FUNC_PARAM_TYPE_PREFIX + MANGLE_VOID_TY_SUFFIX) {
-        // Only an ordinary package initializer identifies a dependency. A call to
-        // this package's literal initializer must not become a recursive reset.
-        let dependentPackage = calleePrefix + callDependentPackageInitSuffix
-        if (!dependentPackages.contains(dependentPackage)) {
-            dependentPackages.add(dependentPackage)
-            giList.add(dependentPackage)
         }
     }
 }

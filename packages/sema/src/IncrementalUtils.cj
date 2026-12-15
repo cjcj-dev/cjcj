@@ -2,9 +2,9 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::incremental_compilation.{GetTypeRawMangleName, SemanticInfo}
-import cjcj::utils.{BOX_DECL_PREFIX, CJC_ASSERT, CJC_NULLPTR_CHECK, IncrementalCompilationLogger,
-    InternalError, MACRO_ATTR_ARGS, GetMacroFuncName}
+import cjcj::incremental_compilation.SemanticInfo
+import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, IncrementalCompilationLogger,
+    MACRO_ATTR_ARGS, GetMacroFuncName}
 
 // C++ src/Sema/IncrementalUtils.cpp:25-29.
 private func IsInstanceMemberVar(decl: Decl): Bool {
@@ -75,42 +75,10 @@ public func CollectChangedStructTypes(pkg: Package, declsToBeReCompiled: HashSet
     return tys
 }
 
-// C++ src/Sema/IncrementalUtils.cpp:172-183.
-private func GetRawMangleOfBoxedType(classDecl: InheritableDecl): String {
-    CJC_ASSERT(classDecl.TestAttr(Attribute.OPEN) && classDecl.identifier.Val().contains(BOX_DECL_PREFIX))
-    for (member in classDecl.GetMemberDecls()) {
-        if (let Some(varDecl) <- (member as VarDecl)) {
-            CJC_ASSERT(varDecl.identifier == "$value")
-            return GetTypeRawMangleName(varDecl.GetTy().getOrThrow())
-        }
-    }
-    InternalError("Found incorrect base box class: " + classDecl.identifier.Val())
-    return ""
-}
-
 // C++ src/Sema/IncrementalUtils.cpp:185-219.
 private func CollectImplicitAddedMembers(inheritableDecl: InheritableDecl, usageCache: SemanticInfo): Unit {
-    var rawMangleName = inheritableDecl.rawMangleName
-    if (let Some(classDecl) <- (inheritableDecl as ClassDecl)) {
-        if (classDecl.TestAttr(Attribute.IMPLICIT_ADD)) {
-            if (classDecl.TestAttr(Attribute.OPEN)) {
-                rawMangleName = GetRawMangleOfBoxedType(classDecl)
-            } else {
-                let superDecl = classDecl.GetSuperClassDecl()
-                CJC_NULLPTR_CHECK(superDecl)
-                rawMangleName = GetRawMangleOfBoxedType(superDecl.getOrThrow())
-            }
-            CJC_ASSERT(!rawMangleName.isEmpty())
-            if (!usageCache.compilerAddedUsages.contains(rawMangleName)) {
-                usageCache.compilerAddedUsages[rawMangleName] = HashSet<String>()
-            }
-            usageCache.compilerAddedUsages[rawMangleName].add(classDecl.mangledName)
-        } else {
-            CJC_ASSERT(!rawMangleName.isEmpty())
-        }
-    } else {
-        CJC_ASSERT(!rawMangleName.isEmpty())
-    }
+    let rawMangleName = inheritableDecl.rawMangleName
+    CJC_ASSERT(!rawMangleName.isEmpty())
     for (member in inheritableDecl.GetMemberDecls()) {
         if (!member.TestAttr(Attribute.IMPLICIT_ADD)) {
             continue

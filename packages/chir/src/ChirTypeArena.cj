@@ -106,6 +106,8 @@ public struct FuncSlot {
     public var cffiWrapperKind: UInt8 = CFFI_WRAPPER_NONE
     public var closureAdapterKind: UInt8 = CLOSURE_ADAPTER_NONE
     public var isAnnoInit: Bool = false
+    public var isClosureConversionFunc: Bool = false
+    public var isStaticInit: Bool = false
     public var propLoc: UInt64 = 0
 }
 

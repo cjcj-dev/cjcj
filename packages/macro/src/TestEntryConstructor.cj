@@ -451,6 +451,7 @@ public class TestEntryConstructor {
         }
         let entryFunc = FuncDecl()
         entryFunc.identifier = SrcIdentifier(TEST_ENTRY_NAME)
+        entryFunc.isTestEntry = true
         let packageName = getMainPartPackageName(pkg.fullPackageName)
         entryFunc.fullPackageName = packageName
         entryFunc.EnableAttr(Attribute.GLOBAL)

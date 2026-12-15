@@ -1533,6 +1533,7 @@ public class ArenaAST2CHIR {
             ArenaAttr(Attribute.COMPILER_ADD) | ArenaAttr(Attribute.INITIALIZER) |
             ArenaAttr(Attribute.NO_DEBUG_INFO) | ArenaAttr(Attribute.CONST)
         row.defined = true
+        row.isAnnoInit = true
         row.linkage = UInt8(BasicLinkageIndex(BasicLinkage.INTERNAL))
         types.SetFunction(fn, row)
         return fn
@@ -3698,13 +3699,24 @@ public class ArenaAST2CHIR {
         let name = PackageInitFuncName(arena.name, suffix + "_importsInit")
         let importsInit = CreateInitShell(name, name, "", arena.name, BasicLinkage.INTERNAL, INVALID_LOCATION, false)
         AddInitStep(importsInit, { trans => trans.MarkInitializerBlock() })
+        if (suffix == "_literal") {
+            arena.literalImportsInitFunc = importsInit
+        } else {
+            arena.importsInitFunc = importsInit
+        }
         return importsInit
     }
 
     private func GetImportsInitFunc(suffix: String): FuncId {
         let initializerName = PackageInitFuncName(arena.name, suffix + "_importsInit")
-        return functionNames.get(GLOBAL_VALUE_PREFIX + initializerName) ??
+        let fn = functionNames.get(GLOBAL_VALUE_PREFIX + initializerName) ??
             throw IllegalStateException("faithful AST2CHIR missing imports init func: " + initializerName)
+        if (suffix == "_literal") {
+            arena.literalImportsInitFunc = fn
+        } else {
+            arena.importsInitFunc = fn
+        }
+        return fn
     }
 
     private func UpdateImportsInit(importsInitFunc: FuncId, suffix: String): Unit {
@@ -3717,6 +3729,9 @@ public class ArenaAST2CHIR {
             if (let Some(existing) <- functionNames.get(GLOBAL_VALUE_PREFIX + initFuncName)) {
                 if (HasFunctionAttr(types.ReadFunction(existing), Attribute.DESERIALIZED) ||
                     HasFunctionAttr(types.ReadFunction(existing), Attribute.PREVIOUSLY_DESERIALIZED)) {
+                    if (suffix != "_literal" && !arena.dependentInitPackages.any({ e => e[0] == pkgName })) {
+                        arena.dependentInitPackages.add((pkgName, existing))
+                    }
                     continue
                 }
             }
@@ -3727,6 +3742,9 @@ public class ArenaAST2CHIR {
             row.attrBits = ArenaAttr(Attribute.IMPORTED) | ArenaAttr(Attribute.INITIALIZER) | ArenaAttr(Attribute.PUBLIC)
             row.kind = UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT))
             types.SetFunction(fn, row)
+            if (suffix != "_literal" && !arena.dependentInitPackages.any({ e => e[0] == pkgName })) {
+                arena.dependentInitPackages.add((pkgName, fn))
+            }
             AddInitStep(importsInitFunc, { trans => trans.CallInitializer(fn) })
         }
     }

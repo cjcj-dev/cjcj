@@ -8,11 +8,11 @@ import std.collection.*
 class JsFutureResults {
     let observers = HashMap<Decl,(FuncDecl,FuncDecl)>()
 
-    func prepare(pkg: Package): Unit {
+    func prepare(pkg: Package, bridges: HashSet<Int64>): Unit {
         for (file in pkg.files) {
             let added = ArrayList<FuncDecl>()
             for (d in file.decls where d is FuncDecl && (d.TestAttr(Attribute.JS_EXPORT) ||
-                d.identifier.Val().startsWith("$wasmjs_"))) {
+                bridges.contains(d.objectId))) {
                 let f = (d as FuncDecl).getOrThrow()
                 let future = f.funcBody.flatMap({ b => b.retType }).flatMap({ t => t as RefType }) ?? continue
                 if (!future.ToString().startsWith("Future<") || future.typeArguments.size != 1) { continue }
@@ -25,6 +25,8 @@ class JsFutureResults {
                 let get = bridgeFunction(stem + "_get", f, params(),
                     (ASTCloner.Clone(future.typeArguments[0]) as Type).getOrThrow(), call(CreateRefExpr("task"), "get"))
                 observers.add(f, (ready, get))
+                bridges.add(ready.objectId)
+                bridges.add(get.objectId)
                 added.add(ready)
                 added.add(get)
             }

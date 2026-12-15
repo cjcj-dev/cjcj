@@ -32,7 +32,6 @@ extend OverflowStrategy <: Equatable<OverflowStrategy> {
 
 public let MAIN_INVOKE: String = "$mainInvoke"
 public let TEST_ENTRY_NAME: String = "$test.entry"
-public let BOX_DECL_PREFIX: String = "$BOX_"
 public let STATIC_INIT_VAR: String = "$init"
 public let STATIC_INIT_FUNC: String = "static.init"
 public let TO_ANY: String = "$toAny"

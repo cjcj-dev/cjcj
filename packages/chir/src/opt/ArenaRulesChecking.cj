@@ -4,7 +4,7 @@ import cjcj::chir.*
 import cjcj::basic.{WarnGroup, WarnGroupIndex, WarningOptionMgr}
 
 import cjcj::basic.{DiagnosticEngine, DiagKindRefactor}
-import cjcj::utils.{ANNOTATION_VAR_POSTFIX, OverflowStrategy, REFLECT_PACKAGE_NAME, STATIC_INIT_FUNC}
+import cjcj::utils.{OverflowStrategy, REFLECT_PACKAGE_NAME}
 import cjcj::basic.LinkageToInt as BasicLinkageToInt
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.{CompileTarget, GlobalOptions, OutputMode}
@@ -206,12 +206,9 @@ public class ArenaRulesChecking {
             }
             if (selected != ARENA_INVALID_ID) { branches.add((e, selected)) }
         })
-        if (skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) && fn.kind != UInt8(FuncKindIndex(FuncKind.INSTANCEVAR_INIT))) {
-            let name = if (fn.sourceName == ARENA_INVALID_ID) { "" } else { body.Types().ReadString(fn.sourceName) }
-            if (!name.contains("__ad_") && name != STATIC_INIT_FUNC &&
-                (fn.name == ARENA_INVALID_ID || !body.Types().ReadString(fn.name).contains("$Mocked"))) {
-                CheckAssignments(body, out)
-            }
+        if (skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) &&
+            fn.kind != UInt8(FuncKindIndex(FuncKind.INSTANCEVAR_INIT)) && !fn.isStaticInit) {
+            CheckAssignments(body, out)
         }
         if (branches.isEmpty()) { return }
         let seen = Array<Bool>(Int64(body.BlockCount()), repeat: false)
@@ -409,8 +406,7 @@ public class ArenaRulesChecking {
             fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER)) || fn.kind == UInt8(FuncKindIndex(FuncKind.DEFAULT_PARAMETER_FUNC))) {
             return false
         }
-        let name = pkg.typeArena.ReadString(fn.name)
-        if (name == GLOBAL_VALUE_PREFIX + "user.main" || name.contains("_CNat6Future") || name.contains(ANNOTATION_VAR_POSTFIX)) { return false }
+        if (fn.isAnnoInit || IsCoreFutureMethod(pkg.typeArena, fn)) { return false }
         if (fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY)) && !opts.interpreter) {
             return opts.outputMode == OutputMode.STATIC_LIB || opts.outputMode == OutputMode.SHARED_LIB ||
                 (opts.outputMode == OutputMode.OBJ && opts.compileTarget != CompileTarget.EXECUTABLE)

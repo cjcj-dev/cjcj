@@ -16,6 +16,9 @@ public class ChirArenaPackage {
     let localFrozenFuncs = HashSet<FuncId>()
     public let srcCodeImportedVars = ArrayList<GlobalId>()
     public let initFuncsForConstVar = ArrayList<FuncId>()
+    public var importsInitFunc: FuncId = ARENA_INVALID_ID
+    public var literalImportsInitFunc: FuncId = ARENA_INVALID_ID
+    public let dependentInitPackages = ArrayList<(String, FuncId)>()
     public let maybeUnreachable = HashMap<UInt64, ExprId>()
     private let globalUsesDirtyFlag = AtomicBool(true)
     private var functionUseIndex = HashMap<FuncId, ArrayList<(FuncId, ExprId)>>()
