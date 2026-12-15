@@ -106,17 +106,45 @@ public open class MachO <: ToolChain {
         AddLibraryPaths(driverOptions.environment.libraryPaths)
     }
 
+    protected func IsBundledLlvmAr(): Bool {
+        return FileUtil.GetFileName(arPath).startsWith("llvm-ar")
+    }
+
     public open override func PrepareDependencyPath(): Bool {
-        arPath = FindUserToolPath(ToolName(ToolID.AR))
+        let userToolDirAr = FindToolInToolchainDirs(ToolName(ToolID.AR))
+        if (!userToolDirAr.isEmpty()) {
+            arPath = userToolDirAr
+        } else {
+            arPath = FindOptionalCangjieLLVMToolPath(ToolName(ToolID.LLVM_AR))
+            if (arPath.isEmpty()) {
+                arPath = FindUserToolPath(ToolName(ToolID.AR))
+            }
+        }
         ldPath = FindCangjieLLVMToolPath(ToolName(ToolID.LD64_LLD))
         partialLdPath = if (driverOptions.host.os == OSType.DARWIN) {
             FindOptionalUserToolPath(ToolName(ToolID.LD))
         } else {
             ""
         }
-        dsymutilPath = FindUserToolPath(ToolName(ToolID.DSYMUTIL))
-        stripPath = FindUserToolPath(ToolName(ToolID.STRIP))
-        return !arPath.isEmpty() && !ldPath.isEmpty() && !dsymutilPath.isEmpty() && !stripPath.isEmpty()
+        let linksBinary = driverOptions.outputMode == OutputMode.EXECUTABLE ||
+            driverOptions.outputMode == OutputMode.SHARED_LIB
+        if (driverOptions.enableCompileDebug && linksBinary) {
+            dsymutilPath = FindUserToolPath(ToolName(ToolID.DSYMUTIL))
+            if (dsymutilPath.isEmpty()) {
+                return false
+            }
+        } else {
+            dsymutilPath = FindOptionalUserToolPath(ToolName(ToolID.DSYMUTIL))
+        }
+        if (driverOptions.stripSymbolTable && linksBinary) {
+            stripPath = FindUserToolPath(ToolName(ToolID.STRIP))
+            if (stripPath.isEmpty()) {
+                return false
+            }
+        } else {
+            stripPath = FindOptionalUserToolPath(ToolName(ToolID.STRIP))
+        }
+        return !arPath.isEmpty() && !ldPath.isEmpty()
     }
 
     public open override func ProcessGeneration(input: ArrayList<TempFileInfo>): Bool {
@@ -307,7 +335,12 @@ public open class MachO <: ToolChain {
 
     protected open func GenerateArchiveTool(objFiles: ArrayList<TempFileInfo>): Bool {
         let tool = Tool(arPath, ToolType.BACKEND, driverOptions.environment.allVariables)
-        tool.AppendArg("cr")
+        if (IsBundledLlvmAr()) {
+            tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(arPath), "../lib"))
+            tool.AppendArg("crD")
+        } else {
+            tool.AppendArg("cr")
+        }
         let outputFile = CreateNewFileInfoWrapper(objFiles, TempFileKind.O_STATICLIB).filePath
         if (!PrepareArchiveOutput(outputFile)) {
             return false

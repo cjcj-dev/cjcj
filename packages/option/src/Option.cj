@@ -1372,11 +1372,10 @@ public open class GlobalOptions <: Option {
             Errorln("local mode lowering is only supported on Linux x86_64 GNU targets")
             return false
         }
-        if (outputMode == OutputMode.CJO && (backend != BackendType.CJNATIVE || target.os != OSType.LINUX ||
-            target.arch != ArchType.X86_64 || target.env != EnvironmentType.GNU || enIncrementalCompilation ||
+        if (outputMode == OutputMode.CJO && (backend != BackendType.CJNATIVE || enIncrementalCompilation ||
             !inputObjs.isEmpty() || compileMacroPackage || compileCjd || IsEmitCHIREnable() ||
             !commonPartCjos.isEmpty() || !commonPartChirs.isEmpty() || (!output.isEmpty() && !IsDir(output)))) {
-            Errorln("CJO interface output requires a Linux x86_64 source package and a directory output")
+            Errorln("CJO interface output requires a CJNATIVE source package and a directory output")
             return false
         }
         chirLLVM = backend == BackendType.CJNATIVE
@@ -1389,16 +1388,21 @@ public open class GlobalOptions <: Option {
         if (outputMode == OutputMode.OBJ && compileTarget == CompileTarget.DEFAULT) {
             compileTarget = CompileTarget.EXECUTABLE
         }
-        // Default to per-function/per-data sections and link-time section GC on Linux ELF
+        // Default to per-function sections and link-time section GC on Linux ELF and Windows COFF
         // (preserving explicit user overrides, and skipping coverage/hot-reload/PGO-gen/sanitizers/sancov;
         // -g builds retain unreferenced functions unless --gc-sections is requested).
-        if (backend == BackendType.CJNATIVE && target.os == OSType.LINUX &&
+        // Per-data sections default on Linux ELF only: Windows COFF has no KEEP(*(.cjmetadata.*)) linker
+        // script and -data-sections turns CJMetadata globals into discardable COMDATs under --gc-sections.
+        // Mach-O defaults remain off until Cjstart.S marks __CJMETAHEADER,__cjmetaheader with no_dead_strip.
+        if (backend == BackendType.CJNATIVE &&
+            (target.os == OSType.LINUX || target.os == OSType.WINDOWS) &&
             !enableCoverage && !enableHotReload && !enablePgoInstrGen &&
             !EnableSanitizer() && !IsSancovOptionEnabled()) {
             if (!argList.IsSpecified(ID.FUNC_SECTIONS) && !argList.IsSpecified(ID.NO_FUNC_SECTIONS)) {
                 enableFuncSections = true
             }
-            if (!argList.IsSpecified(ID.DATA_SECTIONS) && !argList.IsSpecified(ID.NO_DATA_SECTIONS)) {
+            if (target.os == OSType.LINUX &&
+                !argList.IsSpecified(ID.DATA_SECTIONS) && !argList.IsSpecified(ID.NO_DATA_SECTIONS)) {
                 enableDataSections = true
             }
             if (!argList.IsSpecified(ID.GC_SECTIONS) && !argList.IsSpecified(ID.NO_GC_SECTIONS) &&

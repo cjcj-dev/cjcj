@@ -539,10 +539,21 @@ public open class ToolChain {
         return FileUtil.FindProgramByName(toolName, paths.toArray())
     }
 
-    protected func FindCangjieLLVMToolPath(toolName: String): String {
+    protected func FindOptionalCangjieLLVMToolPath(toolName: String): String {
         let paths = ArrayList<String>()
         paths.add(FileUtil.JoinPath(driver.cangjieHome, "third_party/llvm/bin"))
-        let toolPath = FindToolPath(toolName, paths)
+        return FindToolPath(toolName, paths)
+    }
+
+    protected func FindToolInToolchainDirs(toolName: String): String {
+        if (driverOptions.toolChainPaths.isEmpty()) {
+            return ""
+        }
+        return FindToolPath(toolName, driverOptions.toolChainPaths)
+    }
+
+    protected func FindCangjieLLVMToolPath(toolName: String): String {
+        let toolPath = FindOptionalCangjieLLVMToolPath(toolName)
         if (toolPath.isEmpty()) {
             eprintln("error: not found `" + toolName + "` in search paths. Your Cangjie installation might be broken.")
         }

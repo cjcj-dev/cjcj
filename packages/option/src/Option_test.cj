@@ -1203,6 +1203,89 @@ class OptionTableTest {
         @Expect(offOpts.enableFuncSections, false)
         @Expect(offOpts.enableDataSections, false)
         @Expect(offOpts.enableGcSections, false)
+
+        // Windows MinGW defaults to function-sections and gc-sections, keeping data-sections off by default
+        // (COFF lacks ELF KEEP(*(.cjmetadata.*)) and -data-sections turns CJMetadata globals into discardable COMDATs).
+        let winOpts = GlobalOptions()
+        let parsedWin = parseArgs(["cjc", "--target=x86_64-w64-mingw32", src])
+        @Assert(parsedWin[0], true)
+        @Expect(winOpts.ParseFromArgs(parsedWin[1]), true)
+        @Expect(winOpts.enableFuncSections, true)
+        @Expect(winOpts.enableDataSections, false)
+        @Expect(winOpts.enableGcSections, true)
+
+        let winDbgOpts = GlobalOptions()
+        let parsedWinDbg = parseArgs(["cjc", "--target=x86_64-w64-mingw32", "-g", src])
+        @Assert(parsedWinDbg[0], true)
+        @Expect(winDbgOpts.ParseFromArgs(parsedWinDbg[1]), true)
+        @Expect(winDbgOpts.enableFuncSections, true)
+        @Expect(winDbgOpts.enableDataSections, false)
+        @Expect(winDbgOpts.enableGcSections, false)
+
+        let winOffOpts = GlobalOptions()
+        let parsedWinOff = parseArgs(["cjc", "--target=x86_64-w64-mingw32", "--fno-function-sections",
+            "--no-gc-sections", "--fdata-sections", src])
+        @Assert(parsedWinOff[0], true)
+        @Expect(winOffOpts.ParseFromArgs(parsedWinOff[1]), true)
+        @Expect(winOffOpts.enableFuncSections, false)
+        @Expect(winOffOpts.enableDataSections, true)
+        @Expect(winOffOpts.enableGcSections, false)
+
+        // Darwin keeps section/dead-strip defaults off until Cjstart.S protects __CJMETAHEADER,__cjmetaheader
+        // with no_dead_strip, while honoring explicit --gc-sections.
+        let macOpts = GlobalOptions()
+        let parsedMac = parseArgs(["cjc", "--target=aarch64-apple-darwin", src])
+        @Assert(parsedMac[0], true)
+        @Expect(macOpts.ParseFromArgs(parsedMac[1]), true)
+        @Expect(macOpts.enableFuncSections, false)
+        @Expect(macOpts.enableDataSections, false)
+        @Expect(macOpts.enableGcSections, false)
+
+        let macExplicitGc = GlobalOptions()
+        let parsedMacGc = parseArgs(["cjc", "--target=aarch64-apple-darwin", "--gc-sections", src])
+        @Assert(parsedMacGc[0], true)
+        @Expect(macExplicitGc.ParseFromArgs(parsedMacGc[1]), true)
+        @Expect(macExplicitGc.enableGcSections, true)
+    }
+
+    @TestCase
+    func CjoOutputAcceptedAcrossTargets(): Unit {
+        let src = optionTestSourceFile()
+        let outDir = Directory.createTemp(".").toString()
+        try {
+            let targets = [
+                "x86_64-unknown-linux-gnu",
+                "aarch64-unknown-linux-gnu",
+                "aarch64-apple-darwin",
+                "x86_64-apple-darwin",
+                "x86_64-w64-mingw32",
+                "aarch64-linux-android",
+                "aarch64-unknown-linux-ohos",
+                "wasm32-wasi"
+            ]
+            for (target in targets) {
+                let opts = GlobalOptions()
+                let parsed = parseArgs(["cjc", "--experimental", "--target=" + target,
+                    "--output-type=cjo", "-o", outDir, src])
+                @Assert(parsed[0], true)
+                @Expect(opts.ParseFromArgs(parsed[1]), true)
+                @Expect(opts.outputMode, OutputMode.CJO)
+            }
+            // Non-directory output and incremental compilation remain rejected across targets.
+            let badOut = GlobalOptions()
+            let parsedBadOut = parseArgs(["cjc", "--experimental", "--target=aarch64-apple-darwin",
+                "--output-type=cjo", "-o", src, src])
+            @Assert(parsedBadOut[0], true)
+            @Expect(badOut.ParseFromArgs(parsedBadOut[1]), false)
+
+            let badInc = GlobalOptions()
+            let parsedBadInc = parseArgs(["cjc", "--experimental", "--target=x86_64-w64-mingw32",
+                "--output-type=cjo", "--incremental-compile", "-o", outDir, src])
+            @Assert(parsedBadInc[0], true)
+            @Expect(badInc.ParseFromArgs(parsedBadInc[1]), false)
+        } finally {
+            remove(outDir, recursive: true)
+        }
     }
 
     @TestCase

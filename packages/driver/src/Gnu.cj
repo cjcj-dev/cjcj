@@ -64,21 +64,34 @@ public open class Gnu <: ToolChain {
 
     public open override func PrepareDependencyPath(): Bool {
         let toolPrefix = if (driverOptions.IsCrossCompiling()) { driverOptions.target.GetEffectiveTripleString() + "-" } else { "" }
-        arPath = FindUserToolPath(toolPrefix + ToolName(ToolID.AR))
-        if (arPath.isEmpty()) {
-            return false
-        }
         objcopyPath = FindCangjieLLVMToolPath(ToolName(ToolID.LLVM_OBJCOPY))
         if (objcopyPath.isEmpty()) {
             return false
         }
-        let bundledTools = ArrayList<String>()
-        bundledTools.add(FileUtil.JoinPath(driver.cangjieHome, "third_party/llvm/bin"))
-        llvmArPath = FindToolPath(ToolName(ToolID.LLVM_AR), bundledTools)
+        llvmArPath = FindOptionalCangjieLLVMToolPath(ToolName(ToolID.LLVM_AR))
+        let userToolDirAr = FindToolInToolchainDirs(toolPrefix + ToolName(ToolID.AR))
+        if (!userToolDirAr.isEmpty()) {
+            arPath = userToolDirAr
+        } else if (!llvmArPath.isEmpty()) {
+            arPath = llvmArPath
+        } else {
+            arPath = FindUserToolPath(toolPrefix + ToolName(ToolID.AR))
+        }
+        if (arPath.isEmpty()) {
+            return false
+        }
         if (driverOptions.IsLTOEnabled() || driverOptions.EnableHwAsan()) {
             ldPath = FindCangjieLLVMToolPath(ToolName(ToolID.LLD))
         } else {
-            ldPath = FindUserToolPath(toolPrefix + ToolName(ToolID.LD))
+            let userToolDirLd = FindToolInToolchainDirs(toolPrefix + ToolName(ToolID.LD))
+            if (!userToolDirLd.isEmpty()) {
+                ldPath = userToolDirLd
+            } else {
+                ldPath = FindOptionalCangjieLLVMToolPath(ToolName(ToolID.LLD))
+                if (ldPath.isEmpty()) {
+                    ldPath = FindUserToolPath(toolPrefix + ToolName(ToolID.LD))
+                }
+            }
         }
         if (ldPath.isEmpty()) {
             return false
@@ -207,6 +220,9 @@ public open class Gnu <: ToolChain {
         }
         if (needsPartialLink) {
             let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
+            if (FileUtil.GetFileName(ldPath).contains("lld")) {
+                tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(ldPath), "../lib"))
+            }
             tool.AppendArg("-o")
             tool.AppendArg(linkOutput)
             tool.AppendArg("-r")
@@ -274,6 +290,9 @@ public open class Gnu <: ToolChain {
     protected open func GenerateArchiveTool(objFiles: ArrayList<TempFileInfo>): Bool {
         let archiver = if (UsesBundledArchiver(objFiles)) { llvmArPath } else { arPath }
         let tool = Tool(archiver, ToolType.BACKEND, driverOptions.environment.allVariables)
+        if (FileUtil.GetFileName(archiver).contains("llvm-ar")) {
+            tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(archiver), "../lib"))
+        }
         tool.AppendArg("crD")
         let outputFile = CreateNewFileInfoWrapper(objFiles, TempFileKind.O_STATICLIB).filePath
         if (!PrepareArchiveOutput(outputFile)) {

@@ -95,6 +95,7 @@ public class IOS_CJNATIVE <: Darwin_CJNATIVE {
         // including the DWARF-carrying standard library archives, which dsymutil turns into the .dSYM for -g.
         // Without -g the final binary omits that debug map (-S); the symbol table is unchanged.
         tool.AppendArgIf(!driverOptions.stripSymbolTable && !driverOptions.enableCompileDebug, "-S")
+        tool.AppendArgIf(driverOptions.enableGcSections, "-dead_strip")
         HandleLLVMLinkOptions(objFiles, tool)
         GenerateRuntimePath(tool)
         backendCmds.add(MakeSingleToolBatch(tool))

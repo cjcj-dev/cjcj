@@ -77,7 +77,15 @@ public class Android_CJNATIVE <: Linux_CJNATIVE {
         if (objcopyPath.isEmpty()) {
             return false
         }
-        arPath = FindUserToolPath(ToolName(ToolID.LLVM_AR))
+        llvmArPath = FindOptionalCangjieLLVMToolPath(ToolName(ToolID.LLVM_AR))
+        let userToolDirAr = FindToolInToolchainDirs(ToolName(ToolID.LLVM_AR))
+        if (!userToolDirAr.isEmpty()) {
+            arPath = userToolDirAr
+        } else if (!llvmArPath.isEmpty()) {
+            arPath = llvmArPath
+        } else {
+            arPath = FindUserToolPath(ToolName(ToolID.LLVM_AR))
+        }
         if (arPath.isEmpty()) {
             return false
         }

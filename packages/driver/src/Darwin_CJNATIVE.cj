@@ -65,7 +65,12 @@ public open class Darwin_CJNATIVE <: MachO {
         }
         let ltoObject = GenerateStaticLibObjects(objFiles)
         let archiveTool = Tool(arPath, ToolType.BACKEND, driverOptions.environment.allVariables)
-        archiveTool.AppendArg("cr")
+        if (IsBundledLlvmAr()) {
+            archiveTool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(arPath), "../lib"))
+            archiveTool.AppendArg("crD")
+        } else {
+            archiveTool.AppendArg("cr")
+        }
         let archiveOutput = CreateNewFileInfoWrapper(objFiles, TempFileKind.O_STATICLIB)
         let removeArchive = Tool("RemoveFile", ToolType.INTERNAL_IMPLEMENTED,
             driverOptions.environment.allVariables)
@@ -150,6 +155,7 @@ public open class Darwin_CJNATIVE <: MachO {
         // including the DWARF-carrying standard library archives, which dsymutil turns into the .dSYM for -g.
         // Without -g the final binary omits that debug map (-S); the symbol table is unchanged.
         tool.AppendArgIf(!driverOptions.stripSymbolTable && !driverOptions.enableCompileDebug, "-S")
+        tool.AppendArgIf(driverOptions.enableGcSections, "-dead_strip")
         HandleLLVMLinkOptions(objFiles, tool)
         GenerateRuntimePath(tool)
         backendCmds.add(MakeSingleToolBatch(tool))

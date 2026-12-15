@@ -6,7 +6,7 @@ import std.env.getVariable
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops,
+import cjcj::option.{EnvironmentType, OptimizationLevel, OSType, ShouldOptimizeFrontendLoops,
     StableHashString, TripleInfo}
 internal import cjcj::option.FinalizedModuleStream
 import cjcj::mangle.MANGLE_FUNC_PARAM_TYPE_PREFIX
@@ -1996,7 +1996,7 @@ internal func EmitStaticGenericTITable(cgMod: CGModule): LLVMValueRef {
 // Reuse the static-GI instantiations for FE TypeInfo registration.
 private func EmitPrespecializedTypeInfos(cgMod: CGModule): Unit {
     let options = cgMod.GetCGContext().GetCompileOptions()
-    if (options.target.os != OSType.LINUX || options.target.arch != ArchType.X86_64) {
+    if (options.target.IsWasm()) {
         return
     }
     let typeInfoType = ArenaCGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
@@ -2070,9 +2070,8 @@ private func EmitPrespecializedTypeInfoRecord(cgMod: CGModule, typeInfoName: Str
                 unsafe { LLVMDisposeValueMetadataEntries(entries) }
             }
         }
-        unsafe {
-            LLVMSetComdat(record, LLVMGetOrInsertComdat(moduleHandle.raw, recordName.value))
-        }
+        AttachComdatIfSupported(record, prespecializedName, moduleHandle,
+            cgMod.GetCGContext().GetCompileOptions().target)
     }
 }
 

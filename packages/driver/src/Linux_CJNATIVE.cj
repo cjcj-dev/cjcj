@@ -56,11 +56,12 @@ public open class Linux_CJNATIVE <: Gnu {
         let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
         tool.AppendArg("-o")
         tool.AppendArg(GetOutputFileInfo(objFiles).filePath)
-        if (driverOptions.IsLTOEnabled()) {
+        if (FileUtil.GetFileName(ldPath).contains("lld")) {
             tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(ldPath), "../lib"))
+        }
+        if (driverOptions.IsLTOEnabled()) {
             GenerateLinkOptionsForLTO(tool)
         } else if (driverOptions.EnableHwAsan()) {
-            tool.SetLdLibraryPath(FileUtil.JoinPath(FileUtil.GetDirPath(ldPath), "../lib"))
             tool.AppendArg("-z")
             tool.AppendArg("notext")
         } else {
