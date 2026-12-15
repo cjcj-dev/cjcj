@@ -92,16 +92,6 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     compilerInvocation.globalOptions = frontendGlobalOptions
     let opts = driver.driverOptions
     let inProcess = ShouldUseInProcessBackend(opts, 1)
-    let level = GetEffectiveOptimizationLevel(opts)
-    if (!inProcess && !opts.target.IsWasm() && !opts.target.Is32BitPointer() &&
-        (level == OptimizationLevel.O2 || level == OptimizationLevel.O3)) {
-        // Frontend SROA and InstCombine need CJ semantics even with external opt.
-        let (ok, message) = GetCodeGenBackend().InitInProcessLLVMBackend(["cjc", "--cangjie-pipeline"])
-        if (!ok) {
-            eprintln("error: failed to initialize LLVM frontend passes: " + message)
-            return false
-        }
-    }
     // In-process finalizers emit objects directly on the codegen task queue.
     if (!inProcess && opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 && !opts.saveTemps &&
         opts.bcInputFiles.isEmpty() && !ConcurrencyBudget.Get().IsEnabled()) {

@@ -5,7 +5,6 @@ import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::basic.DiagKindRefactor
 import cjcj::basic.PrintVersion
 import cjcj::basic.WriteError
-import cjcj::option.ShouldOptimizeFrontendLoops
 import cjcj::frontend.*
 import cjcj::option.DiagFormat as OptionDiagFormat
 import cjcj::option.Group
@@ -123,13 +122,6 @@ public func ExecuteFrontendWithResult(
     let instance = CreateCompilerInstance(invocation, diag)
     var failed = false
     try {
-    if (ShouldOptimizeFrontendLoops(globalOptions)) {
-        let (ok, message) = GetCodeGenBackend().InitInProcessLLVMBackend(["cjc-frontend", "--cangjie-pipeline"])
-        if (!ok) {
-            eprintln("error: failed to initialize LLVM frontend passes: " + message)
-            return FrontendExecutionResult(1)
-        }
-    }
     if (ExecuteCompile(instance)) {
         // Join before publishing success/cache; an AST task failure is a compile failure.
         instance.close()

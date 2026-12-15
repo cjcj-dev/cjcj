@@ -136,12 +136,6 @@ int main(int argc, char **argv)
         args.insert(args.end(), {"-cj-tsan=true", "-tsan-instrument-atomics=false",
                                 "--cj-tsan-support-for-mutexopt", "-tsan"});
     char *error = nullptr;
-    LLVMSelfhostBeginFrontendLoops();
-    if (!LLVMSelfhostInitBackend(args.size(), args.data(), &error))
-        return 1;
-    LLVMDisposeMessage(error);
-    LLVMSelfhostEndFrontendLoops();
-    LLVMSelfhostEndFrontendLoops(); // An unmatched end must not underflow.
     if (LLVMSelfhostInitBackend(args.size(), args.data(), &error)) {
         errs() << error << '\n';
         LLVMDisposeMessage(error);

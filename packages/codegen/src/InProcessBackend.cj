@@ -37,9 +37,6 @@ struct NativeBackendConfig {
 }
 
 foreign {
-    func LLVMSelfhostBeginFrontendLoops(): Unit
-    func LLVMSelfhostEndFrontendLoops(): Unit
-    func LLVMSelfhostOptimizeFrontendLoops(module: LLVMModuleRef): Unit
     func LLVMSelfhostInitBackend(argc: Int32, argv: CPointer<CString>, outError: CPointer<CString>): Int32
     func LLVMSelfhostCompileModuleToObject(mod: LLVMModuleRef, cfg: CPointer<NativeBackendConfig>, path: CString,
         outError: CPointer<CString>): Int32

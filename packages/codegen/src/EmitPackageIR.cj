@@ -239,13 +239,7 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }
         let streamPaths = ArrayList<String>()
         let stream = PlanFinalizedModuleStream(cgPkgContext, streamPaths)
-        let optimizeLoops = ShouldOptimizeFrontendLoops(options)
-        if (optimizeLoops) { unsafe { LLVMSelfhostBeginFrontendLoops() } }
-        try {
-            FinalizeSplitModules(cgPkgContext, localizedSymbols, stream, streamPaths)
-        } finally {
-            if (optimizeLoops) { unsafe { LLVMSelfhostEndFrontendLoops() } }
-        }
+        FinalizeSplitModules(cgPkgContext, localizedSymbols, stream, streamPaths)
         if (options.NeedDumpIRToScreen()) {
             for (cgModule in cgModules) {
                 DumpIR(cgModule.GetLLVMModule().getOrThrow(), "")
@@ -335,13 +329,10 @@ private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
     module.EraseUselessGVAndFunctions()
     module.FinalizeDebugInfo()
     let options = module.GetCGContext().GetCompileOptions()
-    if (ShouldOptimizeFrontendLoops(options)) {
+    if (ShouldOptimizeFrontendLoops(options) && !options.enableCompileDebug && !options.enableCoverage) {
         let rawModule = module.GetLLVMModule().getOrThrow().raw
-        unsafe { LLVMSelfhostOptimizeFrontendLoops(rawModule) }
-        if (!options.enableCompileDebug && !options.enableCoverage) {
-            HintSingleUseStructReturns(rawModule)
-            HintColdExitDispatchers(rawModule)
-        }
+        HintSingleUseStructReturns(rawModule)
+        HintColdExitDispatchers(rawModule)
     }
     return names
 }
