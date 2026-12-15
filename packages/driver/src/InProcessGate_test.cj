@@ -711,10 +711,16 @@ class InProcessGateTest {
             backend3.AppendPendingCGUObjectCacheCopies(map3, batch3)
             let cmds = backend3.GetBackendCmds()
             @Assert(cmds.size, 2)
-            for (toolBatch in cmds) {
-                for (tool in toolBatch) {
-                    @Assert(tool.Execute(false).GetState() == ToolFutureState.SUCCESS)
+            let manager = TempFileManager.Instance()
+            @Assert(manager.Init(driver3.driverOptions, false))
+            try {
+                for (toolBatch in cmds) {
+                    for (tool in toolBatch) {
+                        @Assert(tool.Execute(false).GetState() == ToolFutureState.SUCCESS)
+                    }
                 }
+            } finally {
+                manager.DeleteTempFiles()
             }
             @Expect(File.readFrom(CGUObjectCachePath(driver3.driverOptions, "pkgA", 0, hA)),
                 File.readFrom(objA))
