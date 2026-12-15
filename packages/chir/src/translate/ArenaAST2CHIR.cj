@@ -3650,8 +3650,8 @@ public class ArenaAST2CHIR {
                 }
             } else if (!fileVars.vars.isEmpty() || kind == IncreKind.INCR) {
                 if (IsImportedInitEntry(fileVars) || FileOwnerPackageName(fileVars.file) != arena.name) {
-                    // Runtime initialization belongs to the owning package through importsInit.
-                    TranslateImportedFileConstInitializers(fileVars)
+                    // The imported package runs its file initializers through importsInit.
+                    TranslateImportedFileConstInitializers(fileVars, packageInit)
                     continue
                 }
                 if (let Some(fileInit) <- TranslateFileInitializer(fileVars)) {
@@ -3813,12 +3813,15 @@ public class ArenaAST2CHIR {
         return fileVars.vars[0].TestAttr(AstAttribute.IMPORTED)
     }
 
-    private func TranslateImportedFileConstInitializers(fileVars: ArenaInitFileVars): Unit {
+    private func TranslateImportedFileConstInitializers(fileVars: ArenaInitFileVars, packageInit: FuncId): Unit {
         // Dependency sorting can place a consumer's local consts in an imported file entry.
         for (decl in fileVars.vars) {
             if (let Some(varDecl) <- (decl as AstVarDecl) && varDecl.IsConst() && NeedInitGlobalVarByInitFunc(varDecl)) {
                 if (let Some(initFunc) <- TranslateSingleInitializer(varDecl)) {
                     this.SetFunctionFeatures(initFunc, (varDecl.curFile ?? fileVars.file).GetFeatures())
+                    if (!varDecl.TestAttr(AstAttribute.IMPORTED)) {
+                        AddInitStep(packageInit, { trans => trans.CallInitializer(initFunc) })
+                    }
                 }
             }
         }

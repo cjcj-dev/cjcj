@@ -475,6 +475,12 @@ class ArenaAST2CHIRTest {
         @Assert(localRow.initializerKind, 2u8)
         @Expect(arena.HasBody(localRow.initializer))
         @Expect(arena.initFuncsForConstVar.toArray(), [importedRow.initializer, localRow.initializer])
+        let calls = InitializerCalls(arena.GetBody(arena.initFunc).getOrThrow())
+        let localInitName = types.ReadString(types.ReadFunction(localRow.initializer).name)
+        let importedInitName = types.ReadString(types.ReadFunction(importedRow.initializer).name)
+        @Expect(calls.contains(localInitName))
+        @Expect(calls.contains(GLOBAL_VALUE_PREFIX + "_CGFatUthread_local$iiHv"), false)
+        @Expect(calls.contains(importedInitName), false)
     }
 
     private func CreateImportedConst(f: ArenaASTFixture, initializer: Expr): (AstPackage, VarDecl) {
