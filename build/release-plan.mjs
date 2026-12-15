@@ -366,9 +366,8 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   }
 
   // In full bootstrap mode, reuse Prepare's ci-sdk-<platform> ONLY when Prepare
-  // ran on clean master with an identical compiler/runtime/pin tree (exact commit
-  // or ahead with zero diffs under packages/, runtime_shim/, build/pins.json,
-  // cjpm.toml, cjpm.lock), was not dispatched with source_refs overrides, and
+  // ran on clean master (exact commit or a verified documentation-only diff),
+  // was not dispatched with source_refs overrides, and
   // provably executed a full stage2 bootstrap from the official SDK (fail closed
   // if seeded or unverifiable).
   if (plan.bootstrap_mode === 'full' && !plan.stage2_run_id && !plan.core_run_id && !plan.host_run_id && sha) {
@@ -397,7 +396,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
           const matchKind =
             prepInfo.head_sha === sha
               ? 'exact-commit'
-              : `same-compiler-tree (${prepInfo.head_sha.slice(0, 12)}..${sha.slice(0, 12)})`;
+              : `README-only (${prepInfo.head_sha.slice(0, 12)}..${sha.slice(0, 12)})`;
           log(`Reusing ${matchKind} clean full-bootstrap Prepare ci-sdk artifacts: ${reusable.join(', ')}`);
           plan = computeReleasePlan({ ...inputs, prepareRunId: plan.prepare_run_id, prepareCiSdks: reusable });
         }

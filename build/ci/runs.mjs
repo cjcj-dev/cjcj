@@ -79,32 +79,23 @@ export function listRunJobs({ repo, runId, gh = defaultGh }) {
     .map((line) => JSON.parse(line));
 }
 
-export const COMPILER_TREE_RE =
-  /^(?:packages\/|runtime_shim\/|build\/pins\.json$|cjpm\.toml$|cjpm\.lock$)/;
 const SHA_RE = /^[0-9a-f]{40}$/;
-const COMPARE_MAX_FILES = 300;
 
 /**
- * Returns true iff `baseSha` and `headSha` have an identical compiler/runtime/pin tree
- * (no diffs under packages/, runtime_shim/, build/pins.json, cjpm.toml, or cjpm.lock).
- * Uses the GitHub Compare API so shallow CI checkouts (fetch-depth: 1) work without
- * fetching history, and fails closed on API errors, diverged/behind histories, or
- * truncated (>= 300 file) diffs.
+ * Bootstrap recipes and new inputs can live outside the compiler source tree.
+ * For shallow checkouts, allow only a single in-place root README edit reported
+ * by Compare. This also excludes truncated file lists and renames.
  */
 export function sameCompilerTree({ repo, baseSha, headSha, gh = defaultGh }) {
-  if (!SHA_RE.test(String(baseSha ?? '')) || !SHA_RE.test(String(headSha ?? ''))) return false;
+  if (![baseSha, headSha].every((sha) => typeof sha === 'string' && SHA_RE.test(sha))) return false;
   if (baseSha === headSha) return true;
   try {
     const data = JSON.parse(gh(['api', `repos/${repo}/compare/${baseSha}...${headSha}`]));
-    if (data?.status === 'identical') return true;
-    if (data?.status !== 'ahead' || Number(data?.behind_by ?? 0) !== 0) return false;
-    if (!Array.isArray(data.files) || data.files.length >= COMPARE_MAX_FILES) return false;
-    return data.files.every((entry) => {
-      if (!entry || typeof entry.filename !== 'string' || !entry.filename) return false;
-      if (COMPILER_TREE_RE.test(entry.filename)) return false;
-      if (entry.previous_filename && COMPILER_TREE_RE.test(entry.previous_filename)) return false;
-      return true;
-    });
+    if (data?.status !== 'ahead' || data.behind_by !== 0 ||
+        !Number.isSafeInteger(data.ahead_by) || data.ahead_by <= 0) return false;
+    if (!Array.isArray(data.files) || data.files.length !== 1) return false;
+    const [file] = data.files;
+    return file?.filename === 'README.md' && file.status === 'modified' && !Object.hasOwn(file, 'previous_filename');
   } catch {
     return false;
   }

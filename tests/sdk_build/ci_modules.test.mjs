@@ -1541,32 +1541,41 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   assert.deepEqual(mismatched.prepare_ci_sdks, []);
   assert.deepEqual(mismatched.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
 
-  // Ahead commit changing ONLY build/** + .github/** + tests/** -> same compiler tree, reuses Prepare ci-sdk!
-  const ghBuildOnly = fakeGh({
-    runs: { 100: prepareRun(SHA_A) },
-    lists: { 'prepare.yml': [[100, SHA_A, 'success']] },
-    pins: { [SHA_A]: pinsText },
-    artifacts: { 100: allArtifacts },
-    jobs: { 100: fullBootstrapJobs },
-    compares: {
-      [`${SHA_A}...${SHA_B}`]: {
-        status: 'ahead',
-        behind_by: 0,
-        files: [
-          { filename: 'build/build-compiler.mjs' },
-          { filename: 'build/build-stdlib.mjs' },
-          { filename: '.github/workflows/release.yml' },
-          { filename: 'tests/sdk_build/stages.test.mjs' },
-        ],
-      },
-    },
-  });
-  const buildOnly = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_B, pinsText, gh: ghBuildOnly });
-  assert.deepEqual(buildOnly.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
-  assert.deepEqual(buildOnly.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64']);
+  const readme = { filename: 'README.md', status: 'modified' };
+  const ahead = { status: 'ahead', ahead_by: 1, behind_by: 0, files: [readme] };
+  const comparePlan = (comparison) => {
+    const gh = fakeGh({
+      runs: { 100: prepareRun(SHA_A) },
+      lists: { 'prepare.yml': [[100, SHA_A, 'success']] },
+      pins: { [SHA_A]: pinsText },
+      artifacts: { 100: allArtifacts },
+      jobs: { 100: fullBootstrapJobs },
+      compares: { [`${SHA_A}...${SHA_B}`]: comparison },
+    });
+    return resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_B, pinsText, gh });
+  };
+  const docs = comparePlan(ahead);
+  assert.deepEqual(docs.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
+  assert.deepEqual(docs.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64']);
+
+  // git diff --name-status 63133fd873 44add09ba0 (all modified).
+  const recipe = [
+    '.github/workflows/release.yml', 'build/build-compiler.mjs', 'build/build-stdlib.mjs',
+    'build/ci/runs.mjs', 'build/lib/budget.mjs', 'build/release-plan.mjs',
+    'tests/sdk_build/build_stdlib_options.test.mjs', 'tests/sdk_build/ci_modules.test.mjs',
+    'tests/sdk_build/stages.test.mjs',
+  ].map((filename) => ({ filename, status: 'modified' }));
+  const changed = comparePlan({ ...ahead, files: recipe });
+  assert.deepEqual(changed.prepare_ci_sdks, [], '63133fd873..44add09ba0 changed bootstrap recipes');
+  assert.deepEqual(changed.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
 
   // Ahead commit touching any compiler/runtime/pin path -> fail closed!
   for (const sensitive of [
+    ...recipe,
+    { filename: '.github/workflows/prepare.yml' },
+    { filename: 'new-input' },
+    { ...readme, previous_filename: 'build/setup.mjs' },
+    { ...readme, status: 'renamed' },
     { filename: 'packages/chir/src/Foo.cj' },
     { filename: 'runtime_shim/cjc_llvm_backend.cpp' },
     { filename: 'build/pins.json' },
@@ -1574,21 +1583,7 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
     { filename: 'cjpm.lock' },
     { filename: 'docs/moved.md', previous_filename: 'packages/basic/src/Version.cj' },
   ]) {
-    const ghSensitive = fakeGh({
-      runs: { 100: prepareRun(SHA_A) },
-      lists: { 'prepare.yml': [[100, SHA_A, 'success']] },
-      pins: { [SHA_A]: pinsText },
-      artifacts: { 100: allArtifacts },
-      jobs: { 100: fullBootstrapJobs },
-      compares: {
-        [`${SHA_A}...${SHA_B}`]: {
-          status: 'ahead',
-          behind_by: 0,
-          files: [{ filename: 'build/lib/budget.mjs' }, sensitive],
-        },
-      },
-    });
-    const blocked = resolveReleasePlan({ mode: 'verify', bootstrap: 'full', prepareRunId: '100' }, { repo: OWNER, sha: SHA_B, pinsText, gh: ghSensitive });
+    const blocked = comparePlan({ ...ahead, files: [{ status: 'modified', ...sensitive }] });
     assert.deepEqual(blocked.prepare_ci_sdks, [], `must fail closed on ${JSON.stringify(sensitive)}`);
     assert.deepEqual(blocked.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
   }
@@ -1597,6 +1592,11 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   assert.equal(sameCompilerTree({ repo: OWNER, baseSha: SHA_A, headSha: SHA_A, gh: () => { throw Error('should not call gh'); } }), true);
   assert.equal(sameCompilerTree({ repo: OWNER, baseSha: 'not-a-sha', headSha: SHA_B, gh: () => '{}' }), false);
   for (const badCompare of [
+    { ...ahead, status: 'identical' },
+    { ...ahead, behind_by: undefined },
+    { ...ahead, ahead_by: 0 },
+    { ...ahead, files: [] },
+    { ...ahead, files: [readme, recipe[0]] },
     { status: 'diverged', behind_by: 1, files: [{ filename: 'build/ci.mjs' }] },
     { status: 'ahead', behind_by: 1, files: [{ filename: 'build/ci.mjs' }] },
     { status: 'behind', behind_by: 2, files: [] },
