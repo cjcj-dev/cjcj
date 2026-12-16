@@ -31,6 +31,57 @@ class BackportCodeGen1129Test {
     }
 
     @TestCase
+    func packageRootComparisonRespectsSegmentsOrganizationsAndQuotes(): Unit {
+        for ((left, right, expected) in [
+            ("foo", "foobar", false),
+            ("foo", "foo.bar", true),
+            ("foo.bar", "foo.baz", true),
+            ("foo::a", "foo::b", false),
+            ("foo::a.bar", "foo::a.baz", true),
+            ("foo::a", "other::a", false),
+            ("`foo.bar`", "`foo.bar`.baz", true),
+            ("`foo.bar`", "`foo.baz`", false),
+            ("org::`foo.bar`.a", "org::`foo.bar`.b", true),
+            ("org::`foo.bar`.a", "org::`foo.baz`.a", false),
+            ("foo.`bar.baz`", "foo.bar", true),
+            ("foo.`bar", "foo", false),
+            ("foo$test", "foo", true),
+            ("foo.bar$test", "foo", true),
+            ("foobar$test", "foo", false),
+            ("$test", "default", false),
+            ("", "", false),
+            (".bar", ".baz", false)
+        ]) {
+            @Expect(IsSameRootPackage(left, right), expected)
+            @Expect(IsSameRootPackage(right, left), expected)
+        }
+    }
+
+    @TestCase
+    func allocationSizeIsTrustedOnlyWithinTheSameRoot(): Unit {
+        let builder = CGFixture("foo")
+        let types = ArrayList<ArenaTypeRef>()
+        for (owner in ["foo.bar", "foobar"]) {
+            let def = builder.CreateClassDef(owner, "$SizedClass_" + owner)
+            let ty = builder.GetClassTy(def, ArrayList<ArenaTypeRef>())
+            def.SetType(ty)
+            def.AddField("value", builder.GetInt64Ty())
+            builder.pkg.definitions.add(def.id)
+            types.add(ty)
+        }
+        let module = NewModule(builder)
+        try {
+            @Assert(module.GetArenaCGType(types[0]).GetSize().isSome())
+            @Assert(module.GetArenaCGType(types[1]).GetSize().isSome())
+            @Expect(IsSizeTrustedInCompileUnit(module, types[0]), true)
+            @Expect(IsSizeTrustedInCompileUnit(module, types[1]), false)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func throwingFloatCastAcceptsModalTypes(): Unit {
         let module = NewModule(CGFixture("ti_guard"))
         try (ir = IRBuilder2(module)) {

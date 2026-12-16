@@ -718,7 +718,11 @@ public class DIBuilder {
     }
 
     private func GetOrCreateType(ty: ArenaTypeRef, isReadOnly!: Bool = false): LLVMMetadataRef {
-        let baseTy = DeRef(ty)
+        let derefTy = DeRef(ty)
+        // Interface metadata depends on the definition and its type arguments.
+        let baseTy = if (derefTy.IsModal() && derefTy.IsClass() && derefTy.GetClassDef().IsInterface()) {
+            derefTy.GetDataType(cgMod.GetCGContext().declarations)
+        } else { derefTy }
         if (let Some(cached) <- typeCache.get(baseTy.id)) {
             return if (isReadOnly) {
                 unsafe { LLVMDIBuilderCreateQualifiedType(raw, DW_TAG_const_type, cached) }
@@ -1101,8 +1105,8 @@ public class DIBuilder {
         let chirBuilder = cgMod.GetCGContext().declarations
         let superClassTy = classTy.GetSuperClassTy(builder: chirBuilder).getOrThrow()
         var idx = superClassTy.GetInstantiatedMemberTys(chirBuilder).size
-        CJC_ASSERT(superClassTy.GetInstantiatedMemberTys(chirBuilder).size + classDef.GetDirectInstanceVarNum() ==
-            classTy.GetInstantiatedMemberTys(chirBuilder).size)
+        let memberTys = classTy.GetInstantiatedMemberTys(chirBuilder)
+        CJC_ASSERT(idx + classDef.GetDirectInstanceVarNum() == memberTys.size)
         for (member in classDef.GetDirectInstanceVars()) {
             if (member.TestAttr(Attribute.NO_DEBUG_INFO) &&
                 classDef.decls.pkg.IsAutoEnvClass(classDef.id)) {
@@ -1110,7 +1114,7 @@ public class DIBuilder {
                 continue
             }
             let elementIndex = if (classDef.decls.pkg.IsAutoEnvClass(classDef.id)) { idx + 2 } else { idx }
-            let elementTy = classTy.GetInstantiatedMemberTys(chirBuilder)[idx]
+            let elementTy = memberTys[idx]
             var elemType = GetOrCreateType(elementTy)
             let cgElemType = unsafe { LLVMStructGetTypeAtIndex(classLayout, UInt32(elementIndex)) }
             if (IsReferenceType(elementTy, cgMod) && !IsOption(elementTy)) {

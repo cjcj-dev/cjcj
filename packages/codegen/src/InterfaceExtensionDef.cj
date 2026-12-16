@@ -738,18 +738,6 @@ private func TargetPackageName(targetType: ArenaTypeRef): String {
     return ""
 }
 
-private func IsSameRootPackage(left: String, right: String): Bool {
-    return RootPackage(left) == RootPackage(right)
-}
-
-private func RootPackage(name: String): String {
-    let dot = name.indexOf(".")
-    if (let Some(idx) <- dot) {
-        return name[0..idx]
-    }
-    return name
-}
-
 private func BuildLLVMFunctionType(returnType: LLVMTypeRef, paramTypes: ArrayList<LLVMTypeRef>): LLVMTypeRef {
     if (paramTypes.isEmpty()) {
         return unsafe { LLVMFunctionType(returnType, CPointer<LLVMTypeRef>(), 0u32, 0) }

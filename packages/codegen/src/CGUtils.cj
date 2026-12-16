@@ -1,5 +1,6 @@
 package cjcj::codegen
 
+import cjcj::basic.SourceManager
 import cjcj::chir.*
 import std.collection.*
 import cjcj::mangle.MANGLE_NESTED_PREFIX
@@ -497,23 +498,31 @@ public func IsSizeTrustedInCompileUnit(cgMod: CGModule, chirTy: ArenaTypeRef): B
     if (cgMod.GetArenaCGType(chirTy).GetSize().isNone()) {
         return false
     }
-    let classDef = chirTy.GetClassDef()
-    let typePackageName = classDef.GetPackageName()
+    let typePackageName = chirTy.GetClassDef().GetPackageName()
     let compileUnitPkgName = cgMod.GetCGContext().GetDeclarations().GetName()
-    if (typePackageName.isEmpty() || compileUnitPkgName.isEmpty()) { return false }
-    var pos: Int64 = 0
-    var ch = typePackageName[pos]
-    while (ch == compileUnitPkgName[pos]) {
-        if (ch == b'.') {
-            return true
+    return IsSameRootPackage(typePackageName, compileUnitPkgName)
+}
+
+func IsSameRootPackage(left: String, right: String): Bool {
+    let root = RootPackage(left)
+    return !root.isEmpty() && root == RootPackage(right)
+}
+
+private func RootPackage(name: String): String {
+    // The test suffix belongs to the full package name. Keep any org:: prefix in the root.
+    let suffix = SourceManager.testPkgSuffix
+    let end = if (name.endsWith(suffix)) { name.size - suffix.size } else { name.size }
+    var rootEnd = end
+    var quoted = false
+    for (i in 0..end) {
+        let ch = name[i]
+        if (ch == b'`') {
+            quoted = !quoted
+        } else if (ch == b'.' && !quoted && rootEnd == end) {
+            rootEnd = i
         }
-        pos++
-        if (pos == typePackageName.size || pos == compileUnitPkgName.size) {
-            return true
-        }
-        ch = typePackageName[pos]
     }
-    return false
+    return if (quoted) { "" } else { name[0..rootEnd] }
 }
 
 public func IsVArrayRef(chirTy: ArenaTypeRef): Bool {
