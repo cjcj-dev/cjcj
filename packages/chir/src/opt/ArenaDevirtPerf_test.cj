@@ -1,6 +1,7 @@
 package cjcj::chir.opt
 
 import cjcj::chir.*
+import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -367,7 +368,7 @@ class ArenaDevirtPerfTest {
     }
 
     @TestCase
-    func exactTypeSurvivesLocalSlotAndFunctionReturn(): Unit {
+    func exactTypeSurvivesLocalSlotButNotOpaqueCallReturn(): Unit {
         let d = ArenaIteratorDispatchFixture()
         let f = d.f
         let iterator = d.Iterator(f.int)
@@ -400,13 +401,18 @@ class ArenaDevirtPerfTest {
         caller.Exit(caller.entry)
         caller.Verify()
 
-        @Expect(ArenaTypeAnalysis(caller.body).ConcreteType(loaded), iterator)
-        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 1), 2)
-        for (value in [fromCall, fromLocal]) {
-            let apply = caller.body.ReadValue(value).defExpr
-            @Assert(ArenaExprKind(caller.body.ReadExpr(apply).kind), ExprKind.APPLY)
-            @Expect(caller.body.ReadValue(caller.body.Operand(apply, 0)).meta, method)
-        }
+        // ArenaTypeAnalysis is intraprocedural: the local ALLOCATE flows through the
+        // private slot, while an opaque call result stays Top until inlining exposes
+        // the callee's allocation to the caller.
+        let analysis = ArenaTypeAnalysis(caller.body)
+        @Expect(analysis.ConcreteType(loaded), iterator)
+        @Expect(analysis.ConcreteType(result), ARENA_INVALID_ID)
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 1), 1)
+        let apply = caller.body.ReadValue(fromLocal).defExpr
+        @Assert(ArenaExprKind(caller.body.ReadExpr(apply).kind), ExprKind.APPLY)
+        @Expect(caller.body.ReadValue(caller.body.Operand(apply, 0)).meta, method)
+        let viaCall = caller.body.ReadValue(fromCall).defExpr
+        @Expect(ArenaExprKind(caller.body.ReadExpr(viaCall).kind), ExprKind.INVOKE)
         caller.Verify()
     }
 
@@ -480,7 +486,7 @@ class ArenaDevirtPerfTest {
     }
 
     @TestCase
-    func immutableGlobalAndFieldKeepTheirExactClass(): Unit {
+    func immutableGlobalAndFieldStayVirtualWithoutInterproceduralFacts(): Unit {
         let d = ArenaIteratorDispatchFixture()
         let f = d.f
         let iface = d.Interface(f.int)
@@ -531,9 +537,14 @@ class ArenaDevirtPerfTest {
         caller.Exit(caller.entry)
         caller.Verify()
 
-        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 2), 2)
-        @Expect(caller.Count(ExprKind.APPLY), 2)
-        @Expect(caller.Count(ExprKind.INVOKE), 0)
+        // Field and global facts would need interprocedural summaries; the local-only
+        // analysis treats both loads as Top, so the dispatch stays virtual (fail closed).
+        let analysis = ArenaTypeAnalysis(caller.body)
+        @Expect(analysis.ConcreteType(fromField), ARENA_INVALID_ID)
+        @Expect(analysis.ConcreteType(fromGlobal), ARENA_INVALID_ID)
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 2), 0)
+        @Expect(caller.Count(ExprKind.APPLY), 0)
+        @Expect(caller.Count(ExprKind.INVOKE), 2)
         caller.Verify()
     }
 
@@ -695,5 +706,207 @@ class ArenaDevirtPerfTest {
         @Expect(!f.pkg.HasBody(raw.id))
         @Expect(f.pkg.HasBody(clone))
         caller.Verify()
+    }
+
+    @TestCase
+    func concreteClassExtensionRequiresAnUnconstrainedMatch(): Unit {
+        // Same bounds discipline as boxed values: a non-boxed exact class receiver must
+        // not dispatch to a conditional extension whose binder carries a bound.
+        // mode 0: unconstrained extension (positive control, 1 rewrite).
+        // mode 1: `where` bound on the extension's binder (0 rewrites).
+        // mode 2: unconstrained extension table whose implementation is owned by
+        //         a bounded sibling extension, as MergeSibling produces (0 rewrites).
+        // mode 3: the same sibling shape without the `where` bound on S (positive
+        //         control for mode 2, 1 rewrite).
+        for (mode in [0, 1, 2, 3]) {
+            let constrained = mode == 1 || mode == 2
+            let f = OptPackageFixture()
+            let types = f.types
+            let iface = f.Nominal("Readable", interfaceDef: true)
+            let ifaceRef = ArenaOptRef(types, iface)
+            let owner = types.ReadType(f.Nominal("Cell")).defId
+            // `class Cell<T> <: Readable`: Cell carries its own generic parameter
+            // (a binder distinct from the extension's) and the Readable parent,
+            // so Cell<Int64> passes Resolve's subtype gate and the call reaches
+            // ExactTarget in both arms.
+            var cellBinder = TypeSlot()
+            cellBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+            cellBinder.binderId = 1
+            cellBinder.nameId = types.strings.Intern("CellT")
+            let cellParam = types.InternType(cellBinder, [])
+            var cellDef = types.ReadDefinition(owner)
+            cellDef.typeId = f.Ty(TypeKind.TYPE_CLASS, def: owner, args: [cellParam])
+            cellDef.genericParams = types.StoreDeclarationIds([cellParam])
+            cellDef.parents = types.StoreDeclarationIds([iface])
+            types.SetDefinition(owner, cellDef)
+            let ext = f.Nominal("CellExtension")
+            let extId = types.ReadType(ext).defId
+            var binder = TypeSlot()
+            binder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+            binder.binderId = 0
+            binder.nameId = types.strings.Intern("T")
+            let param = types.InternType(binder, [])
+            if (mode == 1) { types.SetTypeAuxiliary(param, [ifaceRef]) }
+            let pattern = f.Ty(TypeKind.TYPE_CLASS, def: owner, args: [param])
+            let concrete = f.Ty(TypeKind.TYPE_CLASS, def: owner, args: [f.int])
+            var definition = types.ReadDefinition(extId)
+            definition.extendedType = pattern
+            definition.genericParams = types.StoreDeclarationIds([param])
+            types.SetDefinition(extId, definition)
+            let slot = f.Decl("read", [ifaceRef], f.int, owner: types.ReadType(iface).defId,
+                attrs: ArenaAttr(Attribute.ABSTRACT))
+            var implOwner = extId
+            // The implementation's `this` parameter must be expressed in its own
+            // owner's binder, otherwise the sibling arm fails for an unrelated reason.
+            var methodSelf = pattern
+            if (mode == 2 || mode == 3) {
+                let sibling = types.ReadType(f.Nominal("CellSiblingExtension")).defId
+                var siblingBinder = TypeSlot()
+                siblingBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+                siblingBinder.binderId = 2
+                siblingBinder.nameId = types.strings.Intern("S")
+                let siblingParam = types.InternType(siblingBinder, [])
+                if (mode == 2) { types.SetTypeAuxiliary(siblingParam, [ifaceRef]) }
+                var siblingDef = types.ReadDefinition(sibling)
+                siblingDef.extendedType = f.Ty(TypeKind.TYPE_CLASS, def: owner, args: [siblingParam])
+                siblingDef.genericParams = types.StoreDeclarationIds([siblingParam])
+                types.SetDefinition(sibling, siblingDef)
+                implOwner = sibling
+                methodSelf = siblingDef.extendedType
+            }
+            let method = f.Decl("read", [ArenaOptRef(types, methodSelf)], f.int, owner: implOwner)
+            f.Table(ext, iface, slot, method)
+            let caller = f.Fn("caller")
+            let receiver = ArenaDevirtTestAllocate(caller, concrete)
+            let result = caller.Value(f.int)
+            caller.Invoke(slot, receiver, iface, result)
+            caller.Exit(caller.entry)
+            caller.Verify()
+
+            @Expect(ArenaTypeAnalysis(caller.body).ConcreteType(receiver), concrete)
+            @Expect(ArenaOptSubtype(types, concrete, iface), true)
+            // Positive control (unconstrained): exactly one rewrite. Negative
+            // control (`where T <: Readable`): no rewrite.
+            @Expect(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 2), if (constrained) { 0i64 } else { 1i64 })
+            let call = caller.body.ReadValue(result).defExpr
+            @Expect(ArenaKind(caller.body, call), if (constrained) { ExprKind.INVOKE } else { ExprKind.APPLY })
+            caller.Verify()
+        }
+    }
+
+    @TestCase
+    func verifyDevirtRewriteFailsClosed(): Unit {
+        let f = OptPackageFixture()
+        let base = f.Nominal("Base", interfaceDef: true)
+        let impl = f.Nominal("Impl", parents: [base])
+        let baseRef = ArenaOptRef(f.types, base)
+        let implRef = ArenaOptRef(f.types, impl)
+        let implDef = f.types.ReadType(impl).defId
+        let slot = f.Decl("read", [baseRef], f.int, owner: f.types.ReadType(base).defId,
+            attrs: ArenaAttr(Attribute.ABSTRACT))
+        let method = f.Decl("read", [implRef], f.int, owner: implDef)
+        let wide = f.Decl("readWide", [implRef, f.int], f.int, owner: implDef)
+        let abstractImpl = f.Decl("readAbstract", [implRef], f.int, owner: implDef,
+            attrs: ArenaAttr(Attribute.ABSTRACT))
+        f.Table(impl, base, slot, method)
+        let caller = f.Fn("caller", params: [baseRef])
+        let invoke = caller.Invoke(slot, caller.params[0], base, caller.Value(f.int))
+        caller.Exit(caller.entry)
+        caller.Verify()
+
+        let subtypes = HashMap<UInt64, Bool>()
+        // Positive control: a concrete, well-formed target passes.
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, method, impl, false, subtypes), true)
+        // Invalid and out-of-range targets.
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, ARENA_INVALID_ID, impl, false, subtypes), false)
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, FuncId(f.types.FunctionCount()), impl, false,
+            subtypes), false)
+        // Abstract targets (the interface slot itself and an abstract member).
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, slot, impl, false, subtypes), false)
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, abstractImpl, impl, false, subtypes), false)
+        // Arity mismatch between call operands and the target signature.
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, wide, impl, false, subtypes), false)
+        // Non-function (tuple) and out-of-range signature ids fail closed instead of
+        // being accepted or throwing.
+        let tupleSig = f.Decl("readTuple", [implRef], f.int, owner: implDef)
+        var tupleRow = f.types.ReadFunction(tupleSig)
+        tupleRow.signature = f.Ty(TypeKind.TYPE_TUPLE, args: [implRef, f.int])
+        f.types.SetFunction(tupleSig, tupleRow)
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, tupleSig, impl, false, subtypes), false)
+        let wildSig = f.Decl("readWild", [implRef], f.int, owner: implDef)
+        var wildRow = f.types.ReadFunction(wildSig)
+        wildRow.signature = f.types.TypeCount() + 1000u32
+        f.types.SetFunction(wildSig, wildRow)
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, wildSig, impl, false, subtypes), false)
+        // A receiver that is not proven.
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, method, ARENA_INVALID_ID, false, subtypes), false)
+        // The vtable owner is checked independently of the implementation owner:
+        // a bounded extension table (`extend<T> T where T <: Base`) dispatching to
+        // the unconstrained class implementation must fail closed, while the same
+        // table without the `where` bound (and an omitted table owner) passes.
+        var boundedExtDef = ARENA_INVALID_ID
+        var unboundedExtDef = ARENA_INVALID_ID
+        for (bounded in [true, false]) {
+            var extBinder = TypeSlot()
+            extBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+            extBinder.binderId = if (bounded) { 7 } else { 8 }
+            extBinder.nameId = f.types.strings.Intern(if (bounded) { "BoundedT" } else { "FreeT" })
+            let extParam = f.types.InternType(extBinder, [])
+            if (bounded) { f.types.SetTypeAuxiliary(extParam, [baseRef]) }
+            let extDef = f.types.ReadType(f.Nominal(if (bounded) { "BoundedExt" } else { "FreeExt" })).defId
+            var extRow = f.types.ReadDefinition(extDef)
+            extRow.extendedType = extParam
+            extRow.genericParams = f.types.StoreDeclarationIds([extParam])
+            f.types.SetDefinition(extDef, extRow)
+            if (bounded) { boundedExtDef = extDef } else { unboundedExtDef = extDef }
+        }
+        @Expect(f.types.ReadType(f.types.DeclarationIdAt(f.types.ReadDefinition(boundedExtDef).genericParams, 0)).auxLen != 0)
+        @Expect(f.types.ReadType(f.types.DeclarationIdAt(f.types.ReadDefinition(unboundedExtDef).genericParams, 0)).auxLen, 0)
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, method, impl, false, subtypes,
+            tableOwner: boundedExtDef), false)
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, method, impl, false, subtypes,
+            tableOwner: unboundedExtDef), true)
+        @Expect(VerifyDevirtRewrite(f.types, caller.body, invoke, method, impl, false, subtypes,
+            tableOwner: implDef), true)
+        @Expect(ArenaDevirtOwnerApplies(f.types, boundedExtDef, impl), false)
+        @Expect(ArenaDevirtOwnerApplies(f.types, unboundedExtDef, impl), true)
+        @Expect(ArenaDevirtOwnerApplies(f.types, ARENA_INVALID_ID, impl), true)
+        @Expect(!caller.body.IsDeleted(invoke))
+        caller.Verify()
+    }
+
+    @TestCase
+    func finalClassReceiverDevirtualizesAndVirtualClassStaysVirtual(): Unit {
+        for (virtualClass in [false, true]) {
+            let f = OptPackageFixture()
+            let base = f.Nominal("Shape", interfaceDef: true)
+            let leaf = if (virtualClass) {
+                f.Nominal("OpenShape", parents: [base], attrs: ArenaAttr(Attribute.VIRTUAL))
+            } else {
+                f.Nominal("Square", parents: [base])
+            }
+            let leafRef = ArenaOptRef(f.types, leaf)
+            let slot = f.Decl("area", [ArenaOptRef(f.types, base)], f.int, owner: f.types.ReadType(base).defId,
+                attrs: ArenaAttr(Attribute.ABSTRACT))
+            let method = f.Decl("area", [leafRef], f.int, owner: f.types.ReadType(leaf).defId)
+            f.Table(leaf, base, slot, method)
+            let caller = f.Fn("caller", params: [leafRef])
+            let result = caller.Value(f.int)
+            let invoke = caller.Invoke(slot, caller.params[0], base, result)
+            caller.Exit(caller.entry)
+            caller.Verify()
+
+            @Expect(ArenaTypeAnalysis(caller.body).ConcreteType(caller.params[0]),
+                if (virtualClass) { ARENA_INVALID_ID } else { leaf })
+            @Expect(ArenaDevirtualization.RunOnPackage(f.pkg, closedWorld: false, jobs: 1),
+                if (virtualClass) { 0i64 } else { 1i64 })
+            @Expect(caller.body.IsDeleted(invoke), !virtualClass)
+            if (!virtualClass) {
+                let apply = caller.body.ReadValue(result).defExpr
+                @Assert(ArenaKind(caller.body, apply), ExprKind.APPLY)
+                @Expect(caller.body.ReadValue(caller.body.Operand(apply, 0)).meta, method)
+            }
+            caller.Verify()
+        }
     }
 }

@@ -370,7 +370,9 @@ class ArenaDispatchTables {
             if (method == ARENA_INVALID_ID) { return empty }
             let fn = types.ReadFunction(method)
             if (!fn.defined || fn.owner != id || fn.genericParams.len != 0 ||
-                fn.signature == ARENA_INVALID_ID || types.ReadType(fn.signature).argLen != body.OperandCount(expr)) {
+                fn.signature == ARENA_INVALID_ID || UInt64(fn.signature) >= UInt64(types.TypeCount()) ||
+                !ArenaOptKind(types, fn.signature, TypeKind.TYPE_FUNC) ||
+                types.ReadType(fn.signature).argLen != body.OperandCount(expr)) {
                 return empty
             }
             // Require an identical call ABI except for the guarded downcast.
@@ -453,11 +455,10 @@ class ArenaDispatchTables {
         let declared = ArenaOptValueType(types, boxedType)
         let parent = if (Definition(hint) == slot.owner) { hint } else { declared }
         if (Definition(parent) != slot.owner) { return ARENA_INVALID_ID }
-        return ExactTarget(slot, receiver, parent, boxedValue: true)
+        return ExactTarget(slot, receiver, parent)
     }
 
-    private func ExactTarget(slot: ArenaDispatchSlot, receiver: ChirTypeId, expectedParent: ChirTypeId,
-        boxedValue!: Bool = false): FuncId {
+    private func ExactTarget(slot: ArenaDispatchSlot, receiver: ChirTypeId, expectedParent: ChirTypeId): FuncId {
         let receiverDef = Definition(receiver)
         var target = ARENA_INVALID_ID
         let prefix = UInt64(slot.owner) << 32
@@ -479,14 +480,17 @@ class ArenaDispatchTables {
             } else if (types.ReadType(parent).argLen != 0) { continue }
             let found = Method(table, slot)
             if (found == ARENA_INVALID_ID) { continue }
-            if (boxedValue && extended != ARENA_INVALID_ID) {
+            if (extended != ARENA_INVALID_ID) {
                 // A matching type pattern proves an unconstrained extension
-                // applies. Conditional extensions need a separate bounds proof.
-                for (i in 0..def.genericParams.len) {
-                    let binder = types.DeclarationIdAt(def.genericParams, i)
-                    if (!bindings.contains(binder) || types.ReadType(binder).auxLen != 0) { return ARENA_INVALID_ID }
-                }
+                // applies. Conditional extensions need a separate bounds proof,
+                // for boxed values and concrete receivers alike (Swift
+                // ProtocolConformanceRef discipline), so bounded binders fail closed.
+                if (!ArenaDevirtOwnerApplies(types, id, receiver)) { return ARENA_INVALID_ID }
             }
+            // MergeSibling can place a bounded sibling extension's method into
+            // this (possibly unbounded) table, so the implementation's own
+            // declaring extension must be proven unconditional as well.
+            if (!ArenaDevirtImplOwnerApplies(types, found, receiver)) { return ARENA_INVALID_ID }
             if (target != ARENA_INVALID_ID && target != found) { return ARENA_INVALID_ID }
             target = found
         }
@@ -545,12 +549,11 @@ public class ArenaDevirtualization {
             ArenaDispatchTables(types, forResolution: true, metadata: Some(pkg.wireMetadata))
         })
         let name = types.strings.Intern(pkg.name)
-        let summaries = ArenaTypeSummaries(pkg, jobs: jobs)
         let calls = Array<Option<ArrayList<ExprId>>>(candidates.size, repeat: None)
         let bodies = pkg.SnapshotBodies()
         types.RunTypeWorkers(bodies.size, jobs, { i, subtypes =>
             if (let Some(sites) <- candidates[i]) {
-                calls[i] = Some(Run(bodies[i].getOrThrow(), sites, tables, summaries, closedWorld, name, subtypes))
+                calls[i] = Some(Run(bodies[i].getOrThrow(), sites, tables, closedWorld, name, subtypes))
             }
         }, { i, maps =>
             let body = bodies[i].getOrThrow()
@@ -606,7 +609,7 @@ public class ArenaDevirtualization {
         for (id in frozen.functions) {
             let body = pkg.GetBody(id).getOrThrow()
             let sites = DispatchCalls(body) ?? continue
-            changed += Run(body, sites, tables, summaries, closedWorld, name, frozenSubtypes).size
+            changed += Run(body, sites, tables, closedWorld, name, frozenSubtypes).size
         }
         if (inlineFrozen && (!callers.isEmpty() || !directCallers.isEmpty())) {
             let inliner = ArenaFunctionInline(pkg, policy: ArenaInlinePolicy(alwaysInline: frozen.functions.toArray()), jobs: jobs)
@@ -661,6 +664,17 @@ public class ArenaDevirtualization {
         if (ArenaOptKind(types, result.typeId, TypeKind.TYPE_NOTHING) ||
             (used && ArenaOptKind(types, result.typeId, TypeKind.TYPE_UNIT)) ||
             ArenaOptProtectedValues(body).contains(row.result)) { return }
+        // Fail closed: every guarded direct call must pass the rewrite verifier
+        // against its exact owner before the CFG is touched.
+        let verified = HashMap<UInt64, Bool>()
+        for (target in targets) {
+            if (target == ARENA_INVALID_ID || UInt64(target) >= UInt64(types.FunctionCount())) { return }
+            let owner = types.ReadFunction(target).owner
+            if (owner == ARENA_INVALID_ID ||
+                !VerifyDevirtRewrite(types, body, expr, target, types.ReadDefinition(owner).typeId, false, verified)) {
+                return
+            }
+        }
         body.Unfreeze()
         var test = body.ReadLink(expr).parent
         let group = body.ReadBlock(test).group
@@ -733,11 +747,11 @@ public class ArenaDevirtualization {
     }
 
     private static func Run(body: ChirFuncArena, calls: ArrayList<ExprId>, tables: ArenaDispatchTables,
-        summaries: ArenaTypeSummaries, closedWorld: Bool, packageName: StrId,
+        closedWorld: Bool, packageName: StrId,
         subtypes: HashMap<UInt64, Bool>): ArrayList<ExprId> {
         let edits = ArrayList<ExprId>()
         let scratch = ArenaDevirtScratch()
-        let facts = ArenaTypeAnalysis(body, Some(summaries), subtypes: subtypes)
+        let facts = ArenaTypeAnalysis(body, subtypes: subtypes)
         for (expr in calls) {
             if (let Some(edit) <- ResolveCall(body, expr, facts, tables, closedWorld, packageName, subtypes, scratch)) {
                 edits.add(edit)
@@ -803,6 +817,7 @@ public class ArenaDevirtualization {
         thisType: ChirTypeId, staticCall: Bool, subtypes: HashMap<UInt64, Bool>,
         boxedInput!: Option<ValId> = None, readBox!: Bool = false): Option<ExprId> {
         let types = (body.Types() as ChirTypeArena).getOrThrow()
+        if (!VerifyDevirtRewrite(types, body, expr, target, receiver, staticCall, subtypes)) { return None }
         let fn = types.ReadFunction(target)
         if (fn.signature == ARENA_INVALID_ID) { return None }
         let sig = types.ReadType(fn.signature)
@@ -896,6 +911,87 @@ public class ArenaDevirtualization {
         }
         return Some(apply)
     }
+}
+
+// Fail-closed verifier run before every Invoke/InvokeStatic -> Apply rewrite.
+// It returns false (skip the rewrite) unless the direct call is provably
+// well-formed: a valid, non-abstract target with a valid signature, a receiver
+// compatible with the target's owner, fully-specified generic arguments of the
+// right arity, and a value operand count matching the target's parameters.
+func VerifyDevirtRewrite(types: ChirTypeArena, body: ChirBodyReader, expr: ExprId, target: FuncId,
+    receiver: ChirTypeId, staticCall: Bool, subtypes: HashMap<UInt64, Bool>,
+    tableOwner!: DefId = ARENA_INVALID_ID): Bool {
+    if (target == ARENA_INVALID_ID || UInt64(target) >= UInt64(types.FunctionCount())) { return false }
+    let fn = types.ReadFunction(target)
+    if (fn.signature == ARENA_INVALID_ID || ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.ABSTRACT)) {
+        return false
+    }
+    // Out-of-range or non-function signature ids fail closed.
+    if (UInt64(fn.signature) >= UInt64(types.TypeCount()) || !ArenaOptKind(types, fn.signature, TypeKind.TYPE_FUNC)) {
+        return false
+    }
+    let sig = types.ReadType(fn.signature)
+    if (sig.argLen == 0) { return false }
+    let firstArg = if (staticCall) { 2u32 } else { 1u32 }
+    let dataEnd = body.FirstSuccessor(expr)
+    if (dataEnd < firstArg || dataEnd > body.OperandCount(expr) || sig.argLen != dataEnd - firstArg + 1) {
+        return false
+    }
+    let generics = ArenaCallPayload(body, body.Payload(expr)).typeArgs
+    if (generics.len != fn.genericParams.len) { return false }
+    for (i in 0..generics.len) {
+        if (generics.At(body, i) == ARENA_INVALID_ID) { return false }
+    }
+    if (receiver == ARENA_INVALID_ID) { return false }
+    // The vtable owner that supplied `target` (when the caller knows it) must
+    // itself apply unconditionally: a bounded extension's table can dispatch to
+    // an implementation owned by an unconstrained class or extension.
+    if (!ArenaDevirtOwnerApplies(types, tableOwner, receiver)) { return false }
+    if (fn.owner == ARENA_INVALID_ID) { return true }
+    // A target declared by an extension must be unconditional for `receiver`.
+    if (!ArenaDevirtImplOwnerApplies(types, target, receiver)) { return false }
+    let owner = types.ReadDefinition(fn.owner)
+    let pattern = if (owner.extendedType == ARENA_INVALID_ID) { owner.typeId } else { owner.extendedType }
+    if (pattern == ARENA_INVALID_ID) { return false }
+    let bindings = HashMap<ChirTypeId, ChirTypeId>()
+    if (ArenaOptBind(types, pattern, receiver, bindings)) {
+        for (i in 0..owner.genericParams.len) {
+            let binder = types.DeclarationIdAt(owner.genericParams, i)
+            if ((bindings.get(binder) ?? ARENA_INVALID_ID) == ARENA_INVALID_ID) { return false }
+        }
+        return true
+    }
+    // An inherited member of a non-generic owner: the receiver must be a
+    // proven concrete subtype of the owner.
+    return owner.genericParams.len == 0 && ArenaCachedSubtype(types, receiver, pattern, subtypes)
+}
+
+// A resolved implementation declared by an extension (including a bounded
+// sibling extension merged into another extension's vtable) applies to
+// `receiver` only when the extension's pattern binds `receiver`, every binder
+// is bound, and no binder carries an unproven `where` bound. Anything else
+// fails closed.
+func ArenaDevirtImplOwnerApplies(types: ChirTypeArena, found: FuncId, receiver: ChirTypeId): Bool {
+    if (found == ARENA_INVALID_ID || UInt64(found) >= UInt64(types.FunctionCount())) { return false }
+    ArenaDevirtOwnerApplies(types, types.ReadFunction(found).owner, receiver)
+}
+
+// A definition (vtable owner or implementation owner) applies to `receiver`
+// unconditionally when it is absent, not an extension, or an extension whose
+// pattern binds `receiver` with every binder bound and free of `where` bounds.
+func ArenaDevirtOwnerApplies(types: ChirTypeArena, ownerDefId: DefId, receiver: ChirTypeId): Bool {
+    if (ownerDefId == ARENA_INVALID_ID) { return true }
+    let def = types.ReadDefinition(ownerDefId)
+    if (def.extendedType == ARENA_INVALID_ID) { return true }
+    if (receiver == ARENA_INVALID_ID) { return false }
+    let bindings = HashMap<ChirTypeId, ChirTypeId>()
+    if (!ArenaOptBind(types, def.extendedType, receiver, bindings)) { return false }
+    for (i in 0..def.genericParams.len) {
+        let binder = types.DeclarationIdAt(def.genericParams, i)
+        if (binder == ARENA_INVALID_ID || types.ReadType(binder).auxLen != 0 ||
+            (bindings.get(binder) ?? ARENA_INVALID_ID) == ARENA_INVALID_ID) { return false }
+    }
+    return true
 }
 
 private func ArenaDevirtConversion(types: ChirTypeArena, source: ChirTypeId, target: ChirTypeId): ExprKind {
