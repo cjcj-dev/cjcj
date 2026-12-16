@@ -317,6 +317,8 @@ jobs:
     - name: Build stage 3
       run: |-
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
+    - name: Self-check the stage 3 compiler
+      run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
     - name: Stage built final std for caching
       if: env.BOOTSTRAP_MODE == 'seed' && steps.std_cache.outputs.cache-hit != 'true'
       run: mv ../final-std final-std-cache

@@ -868,7 +868,7 @@ test('workflow YAML carries no inline scripts or JSON tables', () => {
 test('every build/ci.mjs invocation names a real subcommand', () => {
   const used = new Set();
   for (const { file, step } of allSteps()) {
-    for (const [, sub] of String(step.run ?? '').matchAll(/node build\/ci\.mjs ([a-z-]+)/g)) {
+    for (const [, sub] of String(step.run ?? '').matchAll(/node build\/ci\.mjs ([a-z0-9-]+)/g)) {
       assert.ok(Object.hasOwn(SUBCOMMANDS, sub), `${file}: unknown build/ci.mjs ${sub}`);
       used.add(sub);
     }

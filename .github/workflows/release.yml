@@ -335,6 +335,8 @@ jobs:
         fi
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native "${host_args[@]}" --out ../host-sdk --version "$VERSION" "${inc[@]}"
         rm -rf ../stage2 ../final-std ../linux-host
+    - name: Self-check the stage 3 compiler
+      run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
     - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
       if: needs.plan.outputs.incremental == 'true'
       run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
@@ -436,6 +438,9 @@ jobs:
     - name: Prepare the Java annotation processor
       run: node build/setup.mjs lombok --out ../jars
       if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
+    - name: Self-check the native Windows stage 3 compiler
+      if: matrix.platform == 'windows-x64'
+      run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform windows-x64 --require-run
     - name: Smoke test cross-built Windows stage 3
       if: matrix.platform == 'windows-x64'
       run: node build/ci.mjs smoke --sdk ../host-sdk --platform windows-x64 --label win-cross --checks macro
@@ -607,6 +612,8 @@ jobs:
       with:
         architecture: x64
         rosetta: 'true'
+    - name: Self-check the Intel stage 3 compiler under Rosetta
+      run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform darwin-x64 --require-run
     - name: Build x64 tools under Rosetta and archive the host SDK
       run: |
         node build/build-extras.mjs --only tools --platform darwin-x64 --sdk ../host-sdk --host-sdk ../base/host --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind

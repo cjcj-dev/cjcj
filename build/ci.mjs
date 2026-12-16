@@ -401,6 +401,24 @@ export const SUBCOMMANDS = Object.freeze({
     });
     console.log(`SMOKE label=${options.label} passed=${passed.join(',')}`);
   },
+  async 'stage3-smoke'(options) {
+    if (!options.sdk || options.sdk === true) {
+      throw Error('usage: node build/ci.mjs stage3-smoke --sdk <stage3-sdk> [--platform <key>] [--require-run]');
+    }
+    const requireRun = parseBool(options['require-run'], 'require-run');
+    const [{ runStage3Probe }, { sdkPlatform }] = await Promise.all([
+      import('./ci/smoke.mjs'),
+      import('./lib/platforms.mjs'),
+    ]);
+    const platform = sdkPlatform(options.platform || process.env.PLATFORM);
+    const result = runStage3Probe({ sdk: options.sdk, platform });
+    // Gates placed on a runner that must execute the compiler (native Windows, darwin-x64 under
+    // Rosetta) pass --require-run so a host/target mismatch cannot silently skip the check.
+    if (requireRun && result !== 'passed') {
+      throw Error(`stage3 bootstrap self-check did not run for ${platform.key} on ${process.platform}-${process.arch} (--require-run)`);
+    }
+    console.log(`STAGE3-SMOKE platform=${platform.key} result=${result}`);
+  },
   'sccache-path'() {
     console.log(resolveSccachePath(process.env.SCCACHE_PATH));
   },
