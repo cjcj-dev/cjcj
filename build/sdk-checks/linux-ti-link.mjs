@@ -34,24 +34,45 @@ const compile = (...args) => execFileSync(cjc, args, { cwd, stdio: 'inherit' });
 try {
   for (const name of ['left', 'right']) {
     writeFileSync(join(cwd, `${name}.cj`), `package ${name}
-import std.reflect.TypeInfo
-public func ${name}Bytes(): TypeInfo { TypeInfo.of<RawArray<UInt8>>() }
-public func ${name}Words(): TypeInfo { TypeInfo.of<RawArray<Int64>>() }
+public func ${name}Bytes(): Array<UInt8> { Array<UInt8>(3, repeat: 0) }
+public func ${name}Words(): Array<Int64> { Array<Int64>(3, repeat: 0) }
 `);
+    // RawArray is private to std.core. Reference the emitted storage TI inside each DSO.
+    const accessors = ['UInt8', 'Int64'].map(type => {
+      const symbol = `"RawArray<${type}>.ti"`;
+      const load = process.arch === 'arm64'
+        ? `adrp x0, ${symbol}\nadd x0, x0, :lo12:${symbol}`
+        : `lea ${symbol}(%rip), %rax`;
+      return `.globl ${name}${type}\n${name}${type}:\n${load}\nret`;
+    });
+    execFileSync('clang', ['-x', 'assembler', '-c', '-', '-o', `${name}.o`], { cwd,
+      input: `.text\n${accessors.join('\n')}\n.section .note.GNU-stack,"",%progbits\n` });
     const so = `lib${name}.so`;
-    compile(`${name}.cj`, '--output-type=dylib', '--apc=1', '-o', so);
+    compile(`${name}.cj`, '--output-type=dylib', '--apc=1', `--link-options=${cwd}/${name}.o`, '-o', so);
     const table = symbols(join(cwd, so));
     for (const type of ['UInt8', 'Int64']) {
       assert(table.some(line => line.endsWith(` RawArray<${type}>.ti`) && /LOCAL\s+\w+\s+\d+/.test(line)), `${so} ${type}`);
     }
   }
-  writeFileSync(join(cwd, 'main.cj'), `import left.*
-import right.*
+  writeFileSync(join(cwd, 'main.cj'), `foreign {
+    func leftUInt8(): UInt64
+    func leftInt64(): UInt64
+    func rightUInt8(): UInt64
+    func rightInt64(): UInt64
+    func CJ_MCC_IsSubType(a: UInt64, b: UInt64): Bool
+}
 main(): Int64 {
-    if (!leftBytes().isSubtypeOf(rightBytes())) { return 1 }
-    if (!rightWords().isSubtypeOf(leftWords())) { return 2 }
-    if (leftBytes().isSubtypeOf(rightWords())) { return 3 }
-    if (rightWords().isSubtypeOf(leftBytes())) { return 4 }
+    unsafe {
+        let a = leftUInt8()
+        let b = rightUInt8()
+        let c = leftInt64()
+        let d = rightInt64()
+        if (a == b || c == d) { return 5 }
+        if (!CJ_MCC_IsSubType(a, b)) { return 1 }
+        if (!CJ_MCC_IsSubType(d, c)) { return 2 }
+        if (CJ_MCC_IsSubType(a, d)) { return 3 }
+        if (CJ_MCC_IsSubType(d, a)) { return 4 }
+    }
     return 0
 }
 `);
