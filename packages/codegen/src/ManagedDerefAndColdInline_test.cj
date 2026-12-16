@@ -88,26 +88,111 @@ public class ManagedDerefAndColdInlineTest {
             @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(rawFn, 1u32, "align")) }, 8u64)
             @Expect(HasAttributeAtIndex(rawFn, 1u32, "dereferenceable"), true)
             @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(rawFn, 1u32, "dereferenceable")) }, 24u64)
+            @Expect(HasAttributeAtIndex(rawFn, 1u32, "nonnull"), true)
 
             // param 1: non-receiver concrete Box parameter
             @Expect(HasAttributeAtIndex(rawFn, 2u32, "align"), true)
             @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(rawFn, 2u32, "align")) }, 8u64)
             @Expect(HasAttributeAtIndex(rawFn, 2u32, "dereferenceable"), true)
             @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(rawFn, 2u32, "dereferenceable")) }, 24u64)
+            @Expect(HasAttributeAtIndex(rawFn, 2u32, "nonnull"), true)
 
             // param 2: Option<Box> (enum) must NOT get dereferenceable or align
             @Expect(HasAttributeAtIndex(rawFn, 3u32, "dereferenceable"), false)
             @Expect(HasAttributeAtIndex(rawFn, 3u32, "dereferenceable_or_null"), false)
             @Expect(HasAttributeAtIndex(rawFn, 3u32, "align"), false)
+            @Expect(HasAttributeAtIndex(rawFn, 3u32, "nonnull"), false)
 
             // param 3: RawArray<Int64> gets align 8 + dereferenceable(16)
             @Expect(HasAttributeAtIndex(rawFn, 4u32, "align"), true)
             @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(rawFn, 4u32, "align")) }, 8u64)
             @Expect(HasAttributeAtIndex(rawFn, 4u32, "dereferenceable"), true)
             @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(rawFn, 4u32, "dereferenceable")) }, 16u64)
+            @Expect(HasAttributeAtIndex(rawFn, 4u32, "nonnull"), true)
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func constructorReturnGetsNonnullOnlyWithDereferenceable(): Unit {
+        let b = CGFixture("ctor_ret_nonnull")
+        let pkg = b.pkg
+        let boxDef = b.CreateClassDef(pkg.name, "CtorBox", "CtorBox")
+        pkg.definitions.add(boxDef.id)
+        boxDef.AddField("x", b.GetInt64Ty())
+        boxDef.AddField("y", b.GetInt64Ty())
+        let boxTy = b.GetClassTy(boxDef, ArrayList<ArenaTypeRef>())
+        boxDef.SetType(boxTy)
+        let refBox = b.GetRefTy(boxTy)
+
+        // Constructor returning its receiver: ret gets align 8 + dereferenceable(24) + nonnull.
+        let ctor = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([refBox]), refBox), "ctor_ret_self",
+            packageName: pkg.name)
+        boxDef.AddMethod(ctor)
+        ctor.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+        let cThis = ctor.Param(refBox, INVALID_LOCATION)
+        let cEntry = CGGroup(ctor).Block()
+        let cRet = cEntry.Allocate(b.GetRefTy(refBox), refBox)
+        cRet.ReturnSlot()
+        cEntry.Store(cThis, cRet)
+        cEntry.Exit()
+
+        // Ordinary method returning a Box: ret keeps align only (no dereferenceable/nonnull).
+        let getter = b.CreateFunction(b.GetFuncTy(ArrayList<ArenaTypeRef>([refBox]), refBox), "plain_ret_self",
+            packageName: pkg.name)
+        boxDef.AddMethod(getter)
+        let gThis = getter.Param(refBox, INVALID_LOCATION)
+        let gEntry = CGGroup(getter).Block()
+        let gRet = gEntry.Allocate(b.GetRefTy(refBox), refBox)
+        gRet.ReturnSlot()
+        gEntry.Store(gThis, gRet)
+        gEntry.Exit()
+
+        let part = SubCHIRPackage(1)
+        part.AddFunction(ctor)
+        part.AddFunction(getter)
+        let module = NewModule(pkg, part: part)
+        try {
+            EmitFunctionIR(module, ctor)
+            EmitFunctionIR(module, getter)
+            let rawCtor = module.GetOrInsertCGFunction(ctor).GetRawFunction()
+            let rawGetter = module.GetOrInsertCGFunction(getter).GetRawFunction()
+            let _ = VerifiedIR(module)
+
+            @Expect(HasAttributeAtIndex(rawCtor, 0u32, "align"), true)
+            @Expect(HasAttributeAtIndex(rawCtor, 0u32, "dereferenceable"), true)
+            @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(rawCtor, 0u32, "dereferenceable")) }, 24u64)
+            @Expect(HasAttributeAtIndex(rawCtor, 0u32, "nonnull"), true)
+            @Expect(HasAttributeAtIndex(rawCtor, 1u32, "nonnull"), true)
+
+            @Expect(HasAttributeAtIndex(rawGetter, 0u32, "align"), true)
+            @Expect(HasAttributeAtIndex(rawGetter, 0u32, "dereferenceable"), false)
+            @Expect(HasAttributeAtIndex(rawGetter, 0u32, "nonnull"), false)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+
+        // Mock/test modes: ctor return stays align-only, never nonnull.
+        for ((mockMode, compileTest, exportTest) in [(MockMode.ON, false, false),
+            (MockMode.DEFAULT, true, false), (MockMode.DEFAULT, false, true)]) {
+            let partM = SubCHIRPackage(1)
+            partM.AddFunction(ctor)
+            let mockMod = NewModule(pkg, part: partM, mock: mockMode, compileTest: compileTest,
+                exportForTest: exportTest)
+            try {
+                EmitFunctionIR(mockMod, ctor)
+                let rawFn = mockMod.GetOrInsertCGFunction(ctor).GetRawFunction()
+                let _ = VerifiedIR(mockMod)
+                @Expect(HasAttributeAtIndex(rawFn, 0u32, "align"), true)
+                @Expect(HasAttributeAtIndex(rawFn, 0u32, "dereferenceable"), false)
+                @Expect(HasAttributeAtIndex(rawFn, 0u32, "nonnull"), false)
+            } finally {
+                mockMod.Clear()
+                mockMod.GetCGContext().GetCGPkgContext().Clear()
+            }
         }
     }
 
@@ -165,6 +250,7 @@ public class ManagedDerefAndColdInlineTest {
                 @Expect(HasAttributeAtIndex(rawFn, 2u32, "dereferenceable"), false)
                 @Expect(HasAttributeAtIndex(rawFn, 2u32, "dereferenceable_or_null"), true)
                 @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(rawFn, 2u32, "dereferenceable_or_null")) }, 16u64)
+                @Expect(HasAttributeAtIndex(rawFn, 2u32, "nonnull"), false)
                 @Expect(HasAttributeAtIndex(rawFn, 2u32, "align"), true)
             }
         } finally {
@@ -227,6 +313,7 @@ public class ManagedDerefAndColdInlineTest {
                 @Expect(HasAttributeAtIndex(rawFn, idx, "dereferenceable_or_null"), true)
                 @Expect(unsafe { LLVMGetEnumAttributeValue(GetAttributeAtIndex(rawFn, idx, "dereferenceable_or_null")) }, 8u64)
                 @Expect(HasAttributeAtIndex(rawFn, idx, "align"), true)
+                @Expect(HasAttributeAtIndex(rawFn, idx, "nonnull"), false)
             }
         } finally {
             normalMod.Clear()
@@ -246,6 +333,8 @@ public class ManagedDerefAndColdInlineTest {
                 // Receiver keeps dereferenceable; non-receiver downgrades to dereferenceable_or_null
                 @Expect(HasAttributeAtIndex(rawFn, 1u32, "dereferenceable"), true)
                 @Expect(HasAttributeAtIndex(rawFn, 2u32, "dereferenceable"), false)
+                @Expect(HasAttributeAtIndex(rawFn, 1u32, "nonnull"), true)
+                @Expect(HasAttributeAtIndex(rawFn, 2u32, "nonnull"), false)
                 @Expect(HasAttributeAtIndex(rawFn, 2u32, "dereferenceable_or_null"), true)
                 @Expect(HasAttributeAtIndex(rawFn, 2u32, "align"), true)
             } finally {

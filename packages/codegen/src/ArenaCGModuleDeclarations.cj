@@ -288,6 +288,9 @@ public class ArenaCGFunctionSignature {
                     (!mockOrTest && !isGenericOrInst && derefBytes > RuntimeLayout.ObjectHeaderSize)
                 if (nonNullSafe) {
                     AddDereferenceableParamAttribute(fn, index, derefBytes)
+                    // CJRewriteStatepoint strips dereferenceable/noalias from GC pointers but
+                    // keeps nonnull: relocation never turns a live non-null reference into null.
+                    AddParamAttr(fn, index, "nonnull")
                 } else {
                     AddDereferenceableOrNullParamAttribute(fn, index, derefBytes)
                 }
@@ -300,6 +303,7 @@ public class ArenaCGFunctionSignature {
                 AddAlignRetAttribute(fn, RuntimeLayout.ObjectHeaderSize)
                 if (IsConstructorType() && !mockOrTest && derefBytes > RuntimeLayout.ObjectHeaderSize) {
                     AddDereferenceableRetAttribute(fn, derefBytes)
+                    AddRetAttr(fn, "nonnull")
                 }
             }
         }
