@@ -384,7 +384,8 @@ class ArenaEscapeAnalysisTest {
         ChirArenaVerifier.Verify(fn.body)
 
         let facts = ArenaEscapeAnalysis.AnalyzeFunction(fn.body)
-        for (value in [a, b, c, d, e]) { @Expect(facts.EscapeState(value.id), ArenaEscapeState.GlobalEscape) }
+        for (value in [a, b, c, d]) { @Expect(facts.EscapeState(value.id), ArenaEscapeState.GlobalEscape) }
+        @Expect(facts.EscapeState(e.id), ArenaEscapeState.NoEscape)
         @Expect(facts.EscapeState(f.id), ArenaEscapeState.NoEscape)
         let rejected = facts.RejectedCandidates()
         @Assert(rejected.size, 5)
@@ -396,6 +397,100 @@ class ArenaEscapeAnalysisTest {
             case ArenaEscapeReason.DynamicLayout => true
             case _ => false
         })
+    }
+
+    @TestCase
+    func PublishingOneFieldPreservesSiblingAndOwner(): Unit {
+        let ir = OptIR("escape")
+        let int = ir.types.GetInt64Ty()
+        let ref = ir.types.GetRefTy(int)
+        let def = ir.Nominal(CustomDefKind.TYPE_CLASS, "escape", "Pair")
+        let ty = ir.types.GetClassTy(def, [])
+        ir.SetNominalType(def, ty)
+        ir.Field(def, "first", ref)
+        ir.Field(def, "second", ref)
+        let sink = ir.Global(ir.types.GetRefTy(ref), "sink")
+        let fn = ir.Declare(ir.types.GetFuncTy([], ir.types.GetUnitTy()), "publishField")
+        let block = fn.Group().Block()
+        let owner = block.Allocate(ir.types.GetRefTy(ty), ty)
+        let first = block.Allocate(ref, int)
+        let second = block.Allocate(ref, int)
+        block.emit.CreateStoreElementRef(first, owner, [0], block.id)
+        let address = block.emit.CreateGetElementRef(ir.types.GetRefTy(ref), owner, [1], block.id)
+        block.Store(second, address)
+        let read = block.Load(ref, address)
+        block.Load(int, read)
+        block.Store(block.emit.CreateField(ref, owner, [0], block.id), sink)
+        block.Exit()
+        ir.Finish()
+        fn.Verify()
+
+        let facts = ArenaEscapeAnalysis.AnalyzeFunction(fn.body)
+        @Expect(facts.EscapeState(first.id), ArenaEscapeState.GlobalEscape)
+        for (v in [owner, second, read]) { @Expect(facts.EscapeState(v.id), ArenaEscapeState.NoEscape) }
+    }
+
+    @TestCase
+    func UnknownIndexAndWideLayoutMergeFieldContents(): Unit {
+        for ((count, named) in [(2, true), (17, false)]) {
+            let ir = OptIR("escape")
+            let int = ir.types.GetInt64Ty()
+            let ref = ir.types.GetRefTy(int)
+            let def = ir.Nominal(CustomDefKind.TYPE_STRUCT, "escape", "Record")
+            let ty = ir.types.GetStructTy(def, [])
+            ir.SetNominalType(def, ty)
+            for (i in 0..count) { ir.Field(def, "field" + i.toString(), ref) }
+            let sink = ir.Global(ir.types.GetRefTy(ref), "sink")
+            let fn = ir.Declare(ir.types.GetFuncTy([], ir.types.GetUnitTy()), "imprecise")
+            let block = fn.Group().Block()
+            let owner = block.Allocate(ir.types.GetRefTy(ty), ty)
+            let stored = block.Allocate(ref, int)
+            if (named) {
+                block.emit.CreateStoreElementByName(stored, owner, ["field0"], block.id)
+            } else {
+                block.emit.CreateStoreElementRef(stored, owner, [0], block.id)
+            }
+            block.Store(block.emit.CreateField(ref, owner, [1], block.id), sink)
+            block.Exit()
+            ir.Finish()
+            fn.Verify()
+            let facts = ArenaEscapeAnalysis.AnalyzeFunction(fn.body)
+            @Expect(facts.EscapeState(stored.id), ArenaEscapeState.GlobalEscape)
+            @Expect(facts.EscapeState(owner.id), ArenaEscapeState.NoEscape)
+        }
+    }
+
+    @TestCase
+    func ReadonlyInspectionsKeepAllocationsLocalAndCastsKeepAliases(): Unit {
+        let ir = OptIR("escape")
+        let int = ir.types.GetInt64Ty()
+        let bool = ir.types.GetBoolTy()
+        let def = ir.Nominal(CustomDefKind.TYPE_CLASS, "escape", "Node")
+        let ty = ir.types.GetClassTy(def, [])
+        ir.SetNominalType(def, ty)
+        let ref = ir.types.GetRefTy(ty)
+        let array = ir.types.GetRefTy(ir.types.GetRawArrayTy(int, 1))
+        let fn = ir.Declare(ir.types.GetFuncTy([int], ir.types.GetUnitTy()), "inspect")
+        let sink = ir.Global(ir.types.GetRefTy(ref), "sink")
+        let block = fn.Group().Block()
+        let object = block.Allocate(ref, ty)
+        let escaping = block.Allocate(ref, ty)
+        let cast = block.emit.CreateClassStaticCast(ref, object, block.id)
+        block.emit.CreateInstanceOf(bool, cast, ty, block.id)
+        block.Binary(ExprKind.EQUAL, bool, cast, object)
+        let numericCast = block.emit.CreateNumericCast(ref, cast, block.id)
+        block.emit.CreateInstanceOf(bool, numericCast, ty, block.id)
+        block.Store(block.emit.CreateNumericCast(ref, escaping, block.id), sink)
+        let raw = block.emit.CreateRawArrayAllocate(array, int, fn.Param(0), block.id)
+        let size = block.emit.CreateIntrinsic(int, IntrinsicKind.ARRAY_SIZE, [raw], [int], block.id)
+        block.Binary(ExprKind.ADD, int, size, fn.Param(0))
+        block.Exit()
+        ir.Finish()
+        fn.Verify()
+
+        let facts = ArenaEscapeAnalysis.AnalyzeFunction(fn.body)
+        for (v in [object, cast, numericCast, raw]) { @Expect(facts.EscapeState(v.id), ArenaEscapeState.NoEscape) }
+        @Expect(facts.EscapeState(escaping.id), ArenaEscapeState.GlobalEscape)
     }
 
     @TestCase

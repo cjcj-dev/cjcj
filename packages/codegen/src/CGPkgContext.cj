@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 import cjcj::chir.*
+import cjcj::chir.opt.ArenaEscapeAnalysis
 import std.collection.*
 import std.env.getVariable
 import std.sync.{AtomicInt64, Mutex}
@@ -35,6 +36,7 @@ public class CGPkgContext {
     private let arenaEmissions = AtomicInt64(0)
     private let arenaDefinitions = HashSet<FuncId>()
     private let registerABIFunctions = HashSet<FuncId>()
+    var arenaEscapeAnalysis: Option<ArenaEscapeAnalysis> = None
     private var arenaExpected: Int64 = 0
     private let localLoweringChecker: LocalLoweringTargetChecker
     private let enableIncrement: Bool
@@ -96,6 +98,10 @@ public class CGPkgContext {
             symbols.pkg.DetachBody(id)
         }
         arenaExpected = owners.size
+        if (options.IsCHIROptimizationLevelOverO2() && !enableIncrement && !options.enIncrementalCompilation &&
+            options.mock != MockMode.ON && !options.enableCompileTest && !options.exportForTest) {
+            arenaEscapeAnalysis = Some(ArenaEscapeAnalysis.AnalyzePackage(symbols.pkg, closedOnly: true))
+        }
     }
 
     func IsArenaDefinition(id: FuncId): Bool { return arenaDefinitions.contains(id) }

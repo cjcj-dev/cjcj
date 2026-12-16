@@ -209,7 +209,7 @@ public class CGModule {
     public func GetArenaLLVMDeclarations(): ArenaCGModuleDeclarations {
         if (arenaLLVMDecls.isNone()) {
             let emitter = ArenaCGModuleDeclarations(GetArenaTypeLayouts(), module.getOrThrow(), cgCtx.GetCompileOptions(),
-                parallel: cgCtx.IsCGParallelEnabled())
+                parallel: cgCtx.IsCGParallelEnabled(), escapes: cgCtx.GetCGPkgContext().arenaEscapeAnalysis)
             emitter.extensionStarts = extensionDefStartIndices
             emitter.extensionMatches = extensionMatches
             arenaLLVMDecls = emitter

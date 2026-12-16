@@ -8,19 +8,26 @@ import std.sort.sort
 public class ArenaScalarReplacement {
     public static func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1): Int64 {
         let analysis = ArenaEscapeAnalysis.AnalyzePackage(pkg)
-        pkg.typeArena.WithReadOnlyTypes({ =>
+        let linear = pkg.typeArena.WithReadOnlyTypes({ =>
             RunArenaLocalPass(pkg, jobs, { body =>
                 let facts = analysis.FunctionFacts(body.FunctionId()) ?? return 0
-                Rewrite(body, facts)
+                Rewrite(body, facts, acrossCFG: false)
             })
+        })
+        // The CFG rewrite may intern new scalar slot types and zero constants.
+        // Visit bodies in declaration order so shared IDs are deterministic.
+        return linear + RunArenaLocalPass(pkg, 1, { body =>
+            let facts = analysis.FunctionFacts(body.FunctionId()) ?? return 0
+            Rewrite(body, facts, acrossCFG: true)
         })
     }
 
     public static func Run(body: ChirFuncArena): Int64 {
-        Rewrite(body, ArenaEscapeAnalysis.AnalyzeFunction(body))
+        let facts = ArenaEscapeAnalysis.AnalyzeFunction(body)
+        Rewrite(body, facts, acrossCFG: false) + Rewrite(body, facts, acrossCFG: true)
     }
 
-    private static func Rewrite(body: ChirFuncArena, facts: ArenaEscapeFunctionFacts): Int64 {
+    private static func Rewrite(body: ChirFuncArena, facts: ArenaEscapeFunctionFacts, acrossCFG!: Bool): Int64 {
         let root = body.RootGroup()
         if (root == ARENA_INVALID_ID) { return 0 }
         let candidates = facts.NonEscapingAllocations()
@@ -28,12 +35,16 @@ public class ArenaScalarReplacement {
         let fn = body.Types().ReadFunction(body.FunctionId())
         if (ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.EXCLAVE)) { return 0 }
 
-        let scalarizer = ArenaFieldScalarizer(body, root)
+        let scalarizer = ArenaFieldScalarizer(body, root, acrossCFG)
         var changed = 0i64
         for (value in candidates) {
             // Escape analysis also checks fixed layout, weak references and
             // inherited finalizers. Keep region-managed storage in CHIR.
             if (facts.RegionEscape(value) || facts.LocalMode(value) != CHIRMode.NONE) { continue }
+            if (acrossCFG) {
+                if (scalarizer.RewriteCFG(value)) { changed++ }
+                continue
+            }
             let plan = scalarizer.Plan(value) ?? continue
             if (changed == 0) { body.Unfreeze() }
             for ((expr, source) in plan where source != ARENA_INVALID_ID) {
@@ -50,15 +61,21 @@ public class ArenaScalarReplacement {
 private class ArenaFieldScalarizer {
     private let body: ChirFuncArena
     private let types: ChirTypeReader
+    private let root: GroupId
+    private let entry: BlockId
+    private let acrossCFG: Bool
     private let params: HashSet<ValId>
     private let protectedValues: HashSet<ValId>
     private let order: Array<Int64>
     private let segment: Array<ExprId>
 
-    init(body: ChirFuncArena, root: GroupId) {
+    init(body: ChirFuncArena, root: GroupId, acrossCFG: Bool) {
         this.body = body
+        this.root = root
+        this.acrossCFG = acrossCFG
         types = body.Types()
         let group = body.ReadGroup(root)
+        entry = group.entry
         params = HashSet<ValId>(ArenaOptParameters(body, group))
         protectedValues = ArenaOptProtectedValues(body)
         order = Array<Int64>(Int64(body.ExprCount()), repeat: -1)
@@ -107,6 +124,15 @@ private class ArenaFieldScalarizer {
             segment[Int64(def)] == segment[Int64(use)] && order[Int64(def)] < order[Int64(use)]
     }
 
+    private func ValidUse(def: ExprId, use: ExprId): Bool {
+        if (!acrossCFG) { return Earlier(def, use) }
+        let from = body.ReadLink(def).parent
+        let to = body.ReadLink(use).parent
+        let block = body.ReadBlock(to)
+        return block.group == root && block.flags == 0 &&
+            (from != to || order[Int64(def)] < order[Int64(use)])
+    }
+
     private func Available(value: ValId, use: ExprId): Bool {
         let tag = ArenaValueTag(value)
         if (tag == ARENA_LOCAL) { return Earlier(body.ReadValue(value).defExpr, use) }
@@ -124,14 +150,13 @@ private class ArenaFieldScalarizer {
             return false
         }
         for (i in 0..body.ReadValue(result).userLen) {
-            if (!Earlier(expr, body.User(result, i))) { return false }
+            if (!ValidUse(expr, body.User(result, i))) { return false }
         }
         return true
     }
 
-    // The entire use graph and each reaching store must be proven before editing.
     // An empty key denotes an address projection or debug instruction to erase.
-    func Plan(value: ValId): Option<Array<(ExprId, ValId)>> {
+    private func Collect(value: ValId): Option<(ExprId, ArrayList<(ExprId, String)>)> {
         let alloc = body.ReadValue(value).defExpr
         if (alloc == ARENA_INVALID_ID || body.IsDeleted(alloc) || protectedValues.contains(value) ||
             segment[Int64(alloc)] == ARENA_INVALID_ID) { return None }
@@ -143,13 +168,14 @@ private class ArenaFieldScalarizer {
             if (!IsBox(types, StripRef(types, resultTy)) ||
                 types.TypeArgument(StripRef(types, resultTy), 0) != payloadTy ||
                 !IsValueType(types, payloadTy) || IsFunc(types, payloadTy) ||
-                !Available(body.Operand(alloc, 0), alloc)) { return None }
+                (!acrossCFG && !Available(body.Operand(alloc, 0), alloc))) { return None }
             payloadTy
         } else {
             if (kind != ExprKind.ALLOCATE) { return None }
             let ty = ArenaPayloadType(body, alloc)
             if (!IsRef(types, resultTy) || StripRef(types, resultTy) != ty ||
                 !(IsClass(types, ty) || IsStruct(types, ty) || IsTuple(types, ty))) { return None }
+            if (acrossCFG && !IsClass(types, ty)) { return None }
             if ((IsClass(types, ty) || IsStruct(types, ty)) && !OrdinaryNominal(ty)) { return None }
             ty
         }
@@ -159,7 +185,7 @@ private class ArenaFieldScalarizer {
         let prefixes = HashSet<String>()
         for (i in 0..body.ReadValue(value).userLen) {
             let user = body.User(value, i)
-            if (!Earlier(alloc, user)) { return None }
+            if (!ValidUse(alloc, user)) { return None }
             if (ArenaKind(body, user) == ExprKind.DEBUGEXPR && Discardable(user)) {
                 accesses.add((user, ""))
             } else if (boxed) {
@@ -168,13 +194,19 @@ private class ArenaFieldScalarizer {
                 return None
             }
         }
+        return Some((alloc, accesses))
+    }
+
+    // Forward reaching stores and avoid creating any new storage on linear paths.
+    func Plan(value: ValId): Option<Array<(ExprId, ValId)>> {
+        let (alloc, accesses) = Collect(value) ?? return None
         sort(accesses, by: { a: (ExprId, String), b: (ExprId, String) => order[Int64(a[0])].compare(order[Int64(b[0])]) })
 
         let latest = HashMap<String, ValId>()
         let forwarded = HashMap<ValId, ValId>()
         let plan = ArrayList<(ExprId, ValId)>(accesses.size + 1)
         plan.add((alloc, ARENA_INVALID_ID))
-        if (boxed) { latest["box/"] = body.Operand(alloc, 0) }
+        if (ArenaKind(body, alloc) == ExprKind.BOX) { latest["box/"] = body.Operand(alloc, 0) }
         for ((expr, path) in accesses) {
             var replacement = ARENA_INVALID_ID
             if (!path.isEmpty()) {
@@ -191,6 +223,96 @@ private class ArenaFieldScalarizer {
             plan.add((expr, replacement))
         }
         return Some(plan.toArray())
+    }
+
+    func RewriteCFG(value: ValId): Bool {
+        let (alloc, accesses) = Collect(value) ?? return false
+        let allocBlock = body.ReadLink(alloc).parent
+        if (body.ReadBlock(allocBlock).flags != 0 || !accesses.any({ access =>
+            body.ReadLink(access[0]).parent != allocBlock
+        })) { return false }
+        let bypass = ReachableWithout(allocBlock)
+        let boxed = ArenaKind(body, alloc) == ExprKind.BOX
+        for ((expr, path) in accesses) {
+            if (bypass.contains(body.ReadLink(expr).parent)) { return false }
+            if (!path.isEmpty() && !ArenaIsScalarType(types, AccessType(expr))) { return false }
+        }
+
+        body.Unfreeze()
+        let anchor = body.ReadBlock(entry).firstExpr
+        let loc = body.ReadExpr(alloc).packedLoc
+        let slots = HashMap<String, ValId>()
+        for ((expr, path) in accesses where !path.isEmpty() && !slots.contains(path)) {
+            let ty = AccessType(expr)
+            let slot = body.CreateValue(ARENA_LOCAL, ArenaOptRef((types as ChirTypeArena).getOrThrow(), ty))
+            body.InsertBefore(anchor, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(ty)], loc: loc)
+            let initial = if (boxed) { body.Operand(alloc, 0) } else { ZeroBefore(alloc, ty, loc) }
+            // Execute the initialization at the original allocation site,
+            // including on each iteration when that site is inside a loop.
+            body.InsertBefore(alloc, ExprKind.STORE, [initial, slot], loc: loc)
+            slots[path] = slot
+        }
+        for ((expr, path) in accesses where !path.isEmpty()) {
+            let slot = slots[path]
+            let loc = body.ReadExpr(expr).packedLoc
+            if (IsStoreAccess(expr)) {
+                body.InsertBefore(expr, ExprKind.STORE, [body.Operand(expr, 0), slot], loc: loc)
+            } else {
+                let old = body.ReadExpr(expr).result
+                let result = body.CreateValue(ARENA_LOCAL, AccessType(expr))
+                body.InsertBefore(expr, ExprKind.LOAD, [slot], result: result, loc: loc)
+                body.ReplaceUses(old, result)
+            }
+            body.RemoveExpr(expr)
+        }
+        for (i in 0..accesses.size) {
+            let (expr, path) = accesses[accesses.size - 1 - i]
+            if (path.isEmpty()) { body.RemoveExpr(expr) }
+        }
+        body.RemoveExpr(alloc)
+        return true
+    }
+
+    // If a use is reachable while bypassing the allocation block, the
+    // initialization does not dominate it. Follow exceptional edges as well.
+    private func ReachableWithout(excluded: BlockId): HashSet<BlockId> {
+        let seen = HashSet<BlockId>()
+        if (entry == excluded) { return seen }
+        seen.add(entry)
+        let work = ArrayList<BlockId>([entry])
+        var i = 0
+        while (i < work.size) {
+            let term = body.ReadBlock(work[i]).lastExpr
+            i++
+            if (term == ARENA_INVALID_ID) { continue }
+            for (op in body.FirstSuccessor(term)..body.OperandCount(term)) {
+                let target = body.ReadValue(body.Operand(term, op)).meta
+                if (target != excluded && seen.add(target)) { work.add(target) }
+            }
+        }
+        return seen
+    }
+
+    private func IsStoreAccess(expr: ExprId): Bool {
+        let kind = ArenaKind(body, expr)
+        kind == ExprKind.STORE || kind == ExprKind.STORE_ELEMENT_REF
+    }
+
+    private func AccessType(expr: ExprId): ChirTypeId {
+        let value = if (IsStoreAccess(expr)) { body.Operand(expr, 0) } else { body.ReadExpr(expr).result }
+        return body.ReadValue(value).typeId
+    }
+
+    private func ZeroBefore(alloc: ExprId, ty: ChirTypeId, loc: UInt64): ValId {
+        let kind = match (types.ReadType(ty).typeKind) {
+            case TypeKind.TYPE_BOOLEAN => LiteralKind.BOOL
+            case TypeKind.TYPE_RUNE => LiteralKind.RUNE
+            case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 => LiteralKind.FLOAT
+            case _ => LiteralKind.INT
+        }
+        let zero = body.CreateValue(ARENA_LOCAL, ty)
+        body.InsertBefore(alloc, ExprKind.CONSTANT, [ArenaOptLiteral(body, ty, kind)], result: zero, loc: loc)
+        return zero
     }
 
     private func CollectUnbox(expr: ExprId, ty: ChirTypeId, accesses: ArrayList<(ExprId, String)>): Bool {
@@ -245,7 +367,7 @@ private class ArenaFieldScalarizer {
         accesses.add((expr, ""))
         for (i in 0..body.ReadValue(addr).userLen) {
             let user = body.User(addr, i)
-            if (!Earlier(expr, user)) { return false }
+            if (!ValidUse(expr, user)) { return false }
             match (ArenaKind(body, user)) {
                 case ExprKind.DEBUGEXPR =>
                     if (!Discardable(user)) { return false }

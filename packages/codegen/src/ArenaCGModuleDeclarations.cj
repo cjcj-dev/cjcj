@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 import cjcj::chir.*
+import cjcj::chir.opt.{ArenaEscapeAnalysis, ArenaEscapeSummary}
 import std.collection.*
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.{GlobalOptions, MockMode}
@@ -262,6 +263,25 @@ public class ArenaCGFunctionSignature {
         }
     }
 
+    func SetEscapeAttributes(fn: LLVMValueRef, summary: ArenaEscapeSummary): Unit {
+        if (cFunc || wrapped || wrapperEntry || headeredReceiver || summary.ParameterCount() != realArgs.size) {
+            return
+        }
+        for (i in 0..realArgs.size where summary.IsNonCapturing(i)) {
+            let param = signature.Arg(UInt32(i))
+            let ty = if (param.kind == TypeKind.TYPE_REFTYPE) { param.Arg(0) } else { param }
+            if (ty.kind != TypeKind.TYPE_CLASS && ty.kind != TypeKind.TYPE_RAWARRAY && ty.kind != TypeKind.TYPE_BOXTYPE) {
+                continue
+            }
+            let index = realArgs[i]
+            let raw = args[index]
+            if (unsafe { LLVMGetTypeKind(raw) == 12 && LLVMGetPointerAddressSpace(raw) == 1u32 }) {
+                // CJRewriteStatepoint keeps nocapture on managed pointers.
+                AddParamAttr(fn, UInt32(index), "nocapture")
+            }
+        }
+    }
+
     private func ManagedObjectDerefSize(param: ArenaCGTypeUse): Option<UInt64> {
         let target = if (param.kind == TypeKind.TYPE_REFTYPE) { param.Arg(0) } else { param }
         if (target.kind == TypeKind.TYPE_RAWARRAY) {
@@ -333,15 +353,18 @@ public class ArenaCGModuleDeclarations {
     let decls: ArenaCGDeclarations
     let options: GlobalOptions
     let parallel: Bool
+    private let escapes: Option<ArenaEscapeAnalysis>
     var extensionStarts = HashMap<String, Int64>()
     var extensionMatches = HashMap<String, Array<Bool>>()
     private var typeInfos: Option<ArenaCGTypeInfos> = None
 
-    public init(layouts: ArenaCGTypeLayouts, moduleHandle: LLVMModuleHandle, options: GlobalOptions, parallel!: Bool = false) {
+    public init(layouts: ArenaCGTypeLayouts, moduleHandle: LLVMModuleHandle, options: GlobalOptions,
+        parallel!: Bool = false, escapes!: Option<ArenaEscapeAnalysis> = None) {
         this.layouts = layouts
         this.moduleHandle = moduleHandle
         this.options = options
         this.parallel = parallel
+        this.escapes = escapes
         decls = layouts.declarations
     }
 
@@ -440,6 +463,11 @@ public class ArenaCGModuleDeclarations {
             SetCFFIStub(row.cffiWrapperKind, row.isCFFIWrapper, fn)
         }
         sig.SetAttributes(fn, declared, options)
+        if (linkage == BasicLinkage.INTERNAL && name == SymbolName(decls.FunctionName(id)) && ty == row.signature) {
+            if (let Some(analysis) <- escapes && let Some(facts) <- analysis.FunctionFacts(id)) {
+                sig.SetEscapeAttributes(fn, facts.summary)
+            }
+        }
         if (forWrapper) { AddFnAttr(fn, "wrapper") }
         if (forWithTIWrapper) { AddFnAttr(fn, THIS_PARAM_HAS_TI_ATTR) }
         let attr = { a: Attribute => ArenaDeclAttr(row.attrBits, row.attrHigh, a) }

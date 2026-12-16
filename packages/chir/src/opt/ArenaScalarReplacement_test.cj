@@ -320,7 +320,7 @@ class ArenaScalarReplacementTest {
     }
 
     @TestCase
-    func AmbiguousAndPartiallyInitializedBranchesStay(): Unit {
+    func DiamondUsesEntrySlotsEvenWhenOneArmKeepsTheDefault(): Unit {
         for (bothInitialized in [true, false]) {
             let ir = OptIR("scalar")
             let int = ir.types.GetInt64Ty()
@@ -332,16 +332,127 @@ class ArenaScalarReplacementTest {
             let right = root.Block()
             let join = root.Block()
             let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+            let heap = Def(caller, slot)
+            let addr = entry.emit.CreateGetElementRef(ir.types.GetRefTy(int), slot, [0], entry.id)
             entry.Branch(caller.Param(0), left, right)
-            left.emit.CreateStoreElementRef(caller.Param(1), slot, [0], left.id)
+            left.Store(caller.Param(1), addr)
             if (bothInitialized) { right.emit.CreateStoreElementRef(caller.Param(2), slot, [0], right.id) }
             left.Jump(join)
             right.Jump(join)
-            join.Exit(value: Some(join.emit.CreateField(int, slot, [0], join.id)))
+            let exit = join.Exit(value: Some(join.emit.CreateField(int, slot, [0], join.id)))
             ir.Finish()
 
-            CheckUnchanged(caller)
+            @Assert(ArenaScalarReplacement.RunOnPackage(ir.pkg, jobs: 2), 1)
+            caller.Verify()
+            @Expect(caller.body.IsDeleted(heap))
+            @Expect(Exprs(caller, ExprKind.GET_ELEMENT_REF).size, 0)
+            @Expect(Exprs(caller, ExprKind.STORE_ELEMENT_REF).size, 0)
+            let allocs = Exprs(caller, ExprKind.ALLOCATE)
+            @Assert(allocs.size, 1)
+            @Expect(ArenaPayloadType(caller.body, allocs[0]), int)
+            @Expect(caller.body.ReadLink(allocs[0]).parent, entry.id)
+            let scalar = caller.body.ReadExpr(allocs[0]).result
+            let load = caller.body.ReadValue(caller.body.Operand(exit, 0)).defExpr
+            @Expect(ArenaKind(caller.body, load), ExprKind.LOAD)
+            @Expect(caller.body.Operand(load, 0), scalar)
+            let stores = Exprs(caller, ExprKind.STORE)
+            @Assert(stores.size, if (bothInitialized) { 3 } else { 2 })
+            for (store in stores) { @Expect(caller.body.Operand(store, 1), scalar) }
+            let initial = stores.filter({ store => caller.body.ReadLink(store).parent == entry.id })[0]
+            let zero = caller.body.ReadValue(caller.body.Operand(initial, 0)).defExpr
+            @Expect(ArenaKind(caller.body, zero), ExprKind.CONSTANT)
+            @Expect(ir.types.ReadConstant(caller.body.ReadValue(caller.body.Operand(zero, 0)).meta).bits, 0u64)
         }
+    }
+
+    @TestCase
+    func LoopCarriesClassFieldAndReinitializesBoxAtItsOriginalSite(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let (_, ty) = Class(ir, "Accumulator", [int])
+        let caller = ir.Declare(ir.types.GetFuncTy([int, int], int), "loop")
+        let root = caller.Group()
+        let entry = root.Block()
+        let header = root.Block()
+        let step = root.Block()
+        let done = root.Block()
+        let acc = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        entry.emit.CreateStoreElementRef(caller.Param(1), acc, [0], entry.id)
+        entry.Jump(header)
+        let current = header.emit.CreateField(int, acc, [0], header.id)
+        let boxed = header.emit.CreateBox(ir.types.GetBoxTy(int), current, header.id)
+        let keepGoing = header.Binary(ExprKind.LT, ir.types.GetBoolTy(), current, caller.Param(0))
+        header.Branch(keepGoing, step, done)
+        let unboxed = step.emit.CreateUnBoxToValue(int, boxed, step.id)
+        let next = step.Binary(ExprKind.ADD, int, unboxed, step.Int(int, 1))
+        step.emit.CreateStoreElementRef(next, acc, [0], step.id)
+        step.Jump(header)
+        let result = done.emit.CreateUnBoxToValue(int, boxed, done.id)
+        let exit = done.Exit(value: Some(result))
+        ir.Finish()
+        caller.Verify()
+
+        @Assert(ArenaScalarReplacement.Run(caller.body), 2)
+        caller.Verify()
+        @Expect(Exprs(caller, ExprKind.BOX).size, 0)
+        @Expect(Exprs(caller, ExprKind.FIELD).size, 0)
+        @Expect(Exprs(caller, ExprKind.UNBOX_TO_VALUE).size, 0)
+        let allocs = Exprs(caller, ExprKind.ALLOCATE)
+        @Assert(allocs.size, 2)
+        for (alloc in allocs) {
+            @Expect(ArenaPayloadType(caller.body, alloc), int)
+            @Expect(caller.body.ReadLink(alloc).parent, entry.id)
+        }
+        let finalLoad = caller.body.ReadValue(caller.body.Operand(exit, 0)).defExpr
+        let boxSlot = caller.body.Operand(finalLoad, 0)
+        let initialize = Exprs(caller, ExprKind.STORE).filter({ store => caller.body.Operand(store, 1) == boxSlot })[0]
+        @Expect(caller.body.ReadLink(initialize).parent, header.id)
+        let seed = caller.body.ReadValue(caller.body.Operand(initialize, 0)).defExpr
+        @Expect(ArenaKind(caller.body, seed), ExprKind.LOAD)
+        @Expect(caller.body.Operand(seed, 0) != boxSlot)
+    }
+
+    @TestCase
+    func ManagedReferenceFieldsStayOnHeapAcrossControlFlow(): Unit {
+        let ir = OptIR("scalar")
+        let (_, child) = Class(ir, "Child", [])
+        let ref = ir.types.GetRefTy(child)
+        let (_, ty) = Class(ir, "Parent", [ref])
+        let caller = ir.Declare(ir.types.GetFuncTy([ir.types.GetBoolTy(), ref], ref), "gcField")
+        let root = caller.Group()
+        let entry = root.Block()
+        let store = root.Block()
+        let read = root.Block()
+        let owner = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        entry.Branch(caller.Param(0), store, read)
+        store.emit.CreateStoreElementRef(caller.Param(1), owner, [0], store.id)
+        store.Jump(read)
+        read.Exit(value: Some(read.emit.CreateField(ref, owner, [0], read.id)))
+        ir.Finish()
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).EscapeState(owner.id), ArenaEscapeState.NoEscape)
+        CheckUnchanged(caller)
+    }
+
+    @TestCase
+    func LandingPadFieldAccessBlocksScalarization(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let unit = ir.types.GetUnitTy()
+        let (_, ty) = Class(ir, "Node", [int])
+        let mayThrow = ir.Declare(ir.types.GetFuncTy([], unit), "mayThrow")
+        let caller = ir.Declare(ir.types.GetFuncTy([], int), "handler")
+        let root = caller.Group()
+        let entry = root.Block()
+        let ok = root.Block()
+        let error = root.Block()
+        let owner = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        entry.TryApply(unit, mayThrow, ArenaCallContext(), ok, error)
+        ok.Exit(value: Some(ok.Int(int, 0)))
+        caller.body.SetCatchTypes(error.id, [])
+        error.Exit(value: Some(error.emit.CreateField(int, owner, [0], error.id)))
+        ir.Finish()
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).EscapeState(owner.id), ArenaEscapeState.NoEscape)
+        CheckUnchanged(caller)
     }
 
     @TestCase
