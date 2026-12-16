@@ -272,8 +272,7 @@ class ArenaCGTypeInfos {
             values[TypeInfoLayout.sourceGenericIndex] = unsafe { LLVMConstBitCast(symbols.TryDeclareFunction(id).getOrThrow(), ptr) }
         }
         unsafe { LLVMSetInitializer(info, TypeInfoConstStruct(raw, values)) }
-        if (ty.kind == TypeKind.TYPE_RAWARRAY) { unsafe { LLVMSetLinkage(info, LLVMLinkageValue(LLVMLinkage.LinkOnceODR)) } }
-        else if (ty.row.argLen != 0) {
+        if (ty.kind == TypeKind.TYPE_RAWARRAY || ty.row.argLen != 0) {
             if (layouts.target.os == OSType.WINDOWS) { unsafe { LLVMSetLinkage(info, LLVMLinkageValue(LLVMLinkage.Internal)) } }
             else {
                 unsafe { LLVMSetLinkage(info, LLVMLinkageValue(LLVMLinkage.LinkOnceODR)); LLVMSetVisibility(info, 1) }
@@ -287,7 +286,12 @@ class ArenaCGTypeInfos {
                 CHIRLinkage2LLVMLinkage(defLinkage)
             }
             AddLinkageTypeMetadata(info, llvmLinkage, symbols.parallel)
-        } else { unsafe { LLVMSetLinkage(info, LLVMLinkageValue(LLVMLinkage.LinkOnceODR)) } }
+        } else {
+            unsafe {
+                LLVMSetLinkage(info, LLVMLinkageValue(LLVMLinkage.LinkOnceODR))
+                if (layouts.target.os != OSType.WINDOWS) { LLVMSetVisibility(info, 1) }
+            }
+        }
         if (ty.kind == TypeKind.TYPE_CLASS && (!modifiable || ty.row.argLen == 0)) {
             let extName = GenClassTypeInfoExtPart(moduleHandle, ctx, layouts.data, info)
             layouts.owner?.AddLLVMUsedVars(extName)
