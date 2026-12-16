@@ -410,6 +410,17 @@ class ArenaClosureConvPerfTest {
 
     @TestCase
     func demotedSpecializedBaseStillTriggersReconcileABI(): Unit {
+        DemotedSpecializedBaseCase(annotateAutoEnv: true)
+    }
+
+    // Same name, same parent and ABSTRACT, but no AutoEnv annotation: the pass must not
+    // classify the definition as a specialized closure base by name alone.
+    @TestCase
+    func sameNameAbstractChildWithoutAutoEnvIsNotReconciled(): Unit {
+        DemotedSpecializedBaseCase(annotateAutoEnv: false)
+    }
+
+    private func DemotedSpecializedBaseCase(annotateAutoEnv!: Bool): Unit {
         let f = CCPerfFixture()
         // Pre-existing generic base & specialized base with the exact name "$CiF0llE"
         // that Base((Int64) -> Int64) will re-synthesize via AddClass, demoting preCi's
@@ -434,6 +445,7 @@ class ArenaClosureConvPerfTest {
         preCiDef.packageName = f.types.strings.Intern("imported.pkg")
         preCiDef.superClass = preCgDef.typeId
         preCiDef.parents = f.types.StoreDeclarationIds([preCgDef.typeId])
+        preCiDef.attrBits |= ArenaAttr(Attribute.ABSTRACT)
         let preCiId = f.types.ReserveDefinition(preCiDef)
         var preCiTyRow = TypeSlot()
         preCiTyRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))
@@ -441,6 +453,13 @@ class ArenaClosureConvPerfTest {
         preCiDef.typeId = f.types.InternType(preCiTyRow, [])
         f.types.SetDefinition(preCiId, preCiDef)
         f.pkg.AddDefinition(preCiId)
+        if (annotateAutoEnv) {
+            // Same sidecar shape ArenaClosureConversion.AddClass writes for closure classes.
+            var preCiExtra = WireDeclExtra()
+            preCiExtra.annotations = f.pkg.wireMetadata.annotations.Append([
+                ArenaAnnotationSlot(CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS, 1)])
+            f.pkg.wireMetadata.defs[preCiId] = preCiExtra
+        }
 
         let preCgRef = ArenaOptRef(f.types, preCgDef.typeId)
         let preCiRef = ArenaOptRef(f.types, preCiDef.typeId)
@@ -485,6 +504,12 @@ class ArenaClosureConvPerfTest {
         readerFn.AppendExpr(readerEntry, ExprKind.STORE, [f.IntConst(readerFn, readerEntry, 0), readerRet])
         readerFn.AppendExpr(readerEntry, ExprKind.EXIT, [])
 
+        // Inputs as the pass sees them before conversion.
+        @Assert(f.pkg.IsAutoEnvClass(preCiId), annotateAutoEnv)
+        @Assert((f.types.ReadDefinition(preCiId).attrBits & ArenaAttr(Attribute.ABSTRACT)) != 0, true)
+        @Assert(f.types.ReadDefinition(preCiId).superClass, preCgDef.typeId)
+        @Assert(readerFn.ReadValue(fieldVal).typeId, preCiRef)
+
         f.FreezeAll()
         let _ = ArenaClosureConversion.RunOnPackage(f.pkg, jobs: 4)
 
@@ -495,8 +520,13 @@ class ArenaClosureConvPerfTest {
         }
         @Assert(ciCount, 2)
 
-        // ReconcileField must have run on readDemotedField and rewritten fieldVal to preCgRef.
-        @Expect(readerFn.ReadValue(fieldVal).typeId, preCgRef)
+        if (annotateAutoEnv) {
+            // ReconcileField must have run on readDemotedField and rewritten fieldVal to preCgRef.
+            @Expect(readerFn.ReadValue(fieldVal).typeId, preCgRef)
+        } else {
+            // Not a closure class: the FIELD result keeps its declared type.
+            @Expect(readerFn.ReadValue(fieldVal).typeId, preCiRef)
+        }
         f.VerifyAll()
     }
 }
