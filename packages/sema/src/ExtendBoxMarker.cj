@@ -42,6 +42,12 @@ public class ExtendBoxMarker {
         if (let Some(returnExpr) <- (node as ReturnExpr)) {
             return MarkBoxPointHandleReturnExpr(returnExpr)
         }
+        if (node.astKind == ASTKind.EXCLAVE_EXPR && node.TestAttr(Attribute.COMPILER_ADD)) {
+            let exclave = (node as ExclaveExpr).getOrThrow()
+            if ((let Some(body) <- exclave.body) && (let Some(target) <- body.GetTy())) {
+                CheckBlockNeedBox(body, target, exclave)
+            }
+        }
         if (let Some(matchExpr) <- (node as MatchExpr)) {
             return MarkBoxPointHandleMatchExpr(matchExpr)
         }

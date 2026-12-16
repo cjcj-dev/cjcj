@@ -27,26 +27,44 @@ func ClassifyAddressWrite(ir: IRBuilder2, address: ArenaVal): ModalWriteKind {
 func ClassifyMemberWrite(ir: IRBuilder2, base: ArenaVal, path: ArrayList<UInt64>): ModalWriteKind {
     let locationTy = base.GetType() ?? return ModalWriteKind.ORDINARY
     if (!locationTy.IsRef()) { return ModalWriteKind.ORDINARY }
-    var owner = (locationTy.StripAllRefs().AsCustomType()) ?? return ModalWriteKind.ORDINARY
+    let declarations = ir.GetCGContext().declarations
+    var current = locationTy.StripAllRefs()
+    var ownerMode = current.row.modal
     for (i in 0..path.size) {
-        let vars = owner.GetCustomTypeDef().GetAllInstanceVars()
-        let types = owner.GetInstantiatedMemberTys(ir.GetCGContext().declarations)
-        let index = Int64(path[i])
-        if (index < 0 || index >= vars.size || index >= types.size) { return ModalWriteKind.ORDINARY }
-        let member = types[index]
+        let (member, demode) = ResolveWriteProjection(declarations, current, path[i]) ?? return ModalWriteKind.ORDINARY
         let data = member.StripAllRefs()
         if (i + 1 == path.size) {
-            if (data.IsCopyable()) {
-                return if (owner.IsModal()) { ModalWriteKind.MAYBE_LOCAL } else { ModalWriteKind.ORDINARY }
-            }
-            if (vars[index].TestAttr(Attribute.DEMODE)) {
-                return if (owner.IsModal()) { ModalWriteKind.DEMODE } else { ModalWriteKind.ORDINARY }
-            }
-            if (!data.IsModal() || (owner.row.modal == 2 && data.row.modal == 2 &&
-                (member.IsRef() || !data.IsGenericRelated()))) { return ModalWriteKind.ORDINARY }
+            if (ownerMode == 0) { return ModalWriteKind.ORDINARY }
+            if (data.IsCopyable()) { return ModalWriteKind.MAYBE_LOCAL }
+            if (demode || !data.IsModal()) { return ModalWriteKind.DEMODE }
+            if (ownerMode == 2 && data.row.modal == 2 &&
+                (member.IsRef() || !data.IsGenericRelated())) { return ModalWriteKind.ORDINARY }
             return ModalWriteKind.MAYBE_LOCAL
         }
-        owner = (data.AsCustomType()) ?? return ModalWriteKind.ORDINARY
+        // Inline projections can change the semantic mode while keeping the same storage owner.
+        if (member.IsRef()) { ownerMode = data.row.modal }
+        current = data
     }
     return ModalWriteKind.ORDINARY
+}
+
+private func ResolveWriteProjection(declarations: ArenaCGDeclarations, current: ArenaTypeRef,
+    index: UInt64): Option<(ArenaTypeRef, Bool)> {
+    if (current.IsCustomType()) {
+        let fields = current.GetCustomTypeDef().GetAllInstanceVars()
+        if (index >= UInt64(fields.size)) { return None }
+        let member = ArenaGetInstMemberTypeByPath(declarations.interner, current.id, [index])
+        return Some((declarations.TypeAt(member), fields[Int64(index)].TestAttr(Attribute.DEMODE)))
+    }
+    let member = if (current.IsTuple() && index < UInt64(current.row.argLen)) {
+        current.GetParamType(Int64(index))
+    } else if (current.IsVArray() && index < current.GetSize()) {
+        current.GetElementType()
+    } else {
+        return None
+    }
+    let mode = current.row.modal
+    return Some((if (mode == 0) { member } else {
+        declarations.TypeAt(declarations.interner.WithModal(member.id, mode))
+    }, false))
 }

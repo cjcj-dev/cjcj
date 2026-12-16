@@ -19,6 +19,7 @@ class LocalModeAnalysis {
     init(diag: BasicDiagnosticEngine, typeManager: TypeManager) { this.diag = diag; this.typeManager = typeManager }
 
     func Resolve(pkg: Package): Unit {
+        let copyReturns = ArrayList<() -> Unit>()
         Walker(pkg, localVisits: true, visitPre: { node: Node =>
             parents.add(node)
             if (let Some(body) <- (node as FuncBody)) {
@@ -35,13 +36,75 @@ class LocalModeAnalysis {
             if (let Some(body) <- (node as FuncBody)) {
                 if ((let Some(block) <- body.body) && (let Some(ft) <- Signature(body))) {
                     if ((let Some(last) <- block.GetLastExprOrDecl()) && (let Some(expr) <- (last as Expr)) &&
-                        expr.astKind != ASTKind.RETURN_EXPR && !(expr is ExclaveExpr) && !ft.retTy.IsUnit()) { CheckReturn(expr, ft.retMode) }
+                        !(expr is ReturnExpr || expr is ExclaveExpr) && !ft.retTy.IsUnit()) {
+                        CheckReturn(expr, ft)
+                        if (NeedsCopyReturnExclave(expr, body, ft)) {
+                            copyReturns.add({ =>
+                                let captured = CaptureCopyReturn(expr, ft)
+                                block.body.remove(at: block.body.size - 1)
+                                block.body.add(all: captured.body)
+                                block.SetTy(TypeManager.GetNothingTy())
+                            })
+                        }
+                    }
                 }
                 scopes.remove(at: scopes.size - 1)
+            } else if ((let Some(ret) <- (node as ReturnExpr)) && (let Some(value) <- ret.expr) && !scopes.isEmpty()) {
+                let body = scopes[scopes.size - 1]
+                if (let Some(ft) <- Signature(body)) {
+                    CheckReturn(value, ft)
+                    if (ret.desugarExpr.isNone() && NeedsCopyReturnExclave(value, body, ft)) {
+                        copyReturns.add({ =>
+                            ret.expr = None
+                            ret.desugarExpr = CaptureCopyReturn(value, ft)
+                        })
+                    }
+                }
             }
             parents.remove(at: parents.size - 1)
             VisitAction.WALK_CHILDREN
         }).Walk()
+        if (diag.GetErrorCount() == 0u64) {
+            for (rewrite in copyReturns) { rewrite() }
+        }
+    }
+
+    private func NeedsCopyReturnExclave(value: Expr, body: FuncBody, ft: FuncTy): Bool {
+        if (ft.retMode == ASTMode.NOT || !Ty.IsTyCorrect(ft.retTy) || ExclaveOwner().isSome() ||
+            (body.funcDecl.map({ f => f.TestAttr(Attribute.CONSTRUCTOR) }) ?? false)) { return false }
+        let ty = value.GetTy() ?? return false
+        return Ty.IsTyCorrect(ty) && !ty.IsNothing() && !refEq(ty, ft.retTy) && CopyType(ty)
+    }
+
+    // Only the copy crosses the boundary. Implicit Some boxing uses the exclave body's
+    // expected type later, and CHIR converts interface results when storing the return value.
+    private func CaptureCopyReturn(value: Expr, ft: FuncTy): Block {
+        let temporary = CreateTmpVarDecl()
+        CopyBasicInfo(value, temporary)
+        temporary.SetTy(value.GetTy().getOrThrow())
+        temporary.initializer = value
+        let reference = CreateRefExpr(temporary, value)
+        CopyNodeScopeInfo(reference, value)
+
+        let exclaveBody = Block()
+        CopyBasicInfo(value, exclaveBody)
+        exclaveBody.SetTy(ft.retTy)
+        exclaveBody.resolvedMode = ft.retMode
+        exclaveBody.body.add(reference)
+        let exclave = ExclaveExpr()
+        CopyBasicInfo(value, exclave)
+        exclave.EnableAttr(Attribute.COMPILER_ADD)
+        exclave.SetTy(TypeManager.GetNothingTy())
+        exclave.body = exclaveBody
+
+        let captured = Block()
+        CopyBasicInfo(value, captured)
+        captured.SetTy(TypeManager.GetNothingTy())
+        captured.body.add(temporary)
+        captured.body.add(exclave)
+        let generated: Array<Node> = [captured, temporary, exclave, exclaveBody, reference]
+        for (node in generated) { node.curFile = value.curFile }
+        return captured
     }
 
     private func Signature(node: Node): Option<FuncTy> {
@@ -109,7 +172,7 @@ class LocalModeAnalysis {
             if ((let Some(block) <- ex.body) && (let Some(ft) <- Signature(body)) && !ft.retTy.IsUnit()) {
                 if ((let Some(last) <- block.GetLastExprOrDecl()) && (let Some(value) <- (last as Expr))) {
                     if (!(value is ReturnExpr) && !(value.GetTy().map({ t => t.IsNothing() }) ?? false)) {
-                        CheckReturn(value, ft.retMode)
+                        CheckReturn(value, ft)
                     }
                 }
             }
@@ -255,18 +318,20 @@ class LocalModeAnalysis {
         return value
     }
 
-    private func CheckReturn(original: Expr, expected: ASTMode): Unit {
+    private func CheckReturn(original: Expr, ft: FuncTy): Unit {
         let value = UnwrapReturnedExpr(original)
         let parts = ResultBranches(value)
         if (!parts.isEmpty()) {
             for (part in parts) {
-                if (!(part.GetTy().map({ t => t.IsNothing() }) ?? false)) { CheckReturn(part, expected) }
+                if (!(part.GetTy().map({ t => t.IsNothing() }) ?? false)) { CheckReturn(part, ft) }
             }
             return
         }
-        Check(value, expected)
-        if (expected != ASTMode.NOT && value.resolvedMode != ASTMode.NOT &&
-            !CopyNode(value) && ExclaveOwner().isNone() && (RegionOrigins(value) & 1u8) != 0u8) {
+        Check(value, ft.retMode)
+        let ty = value.GetTy() ?? return;
+        if (ft.retMode != ASTMode.NOT && value.resolvedMode != ASTMode.NOT && Ty.IsTyCorrect(ty) &&
+            !CopyType(ty) && ExclaveOwner().isNone() && ((RegionOrigins(value) & 1u8) != 0u8 ||
+            !typeManager.IsSubtype(ty, ft.retTy, allowOptionBox: false) || (ft.retTy.IsInterface() && !ty.IsClassLike()))) {
             DiagMismatchedTypesWithFoundTy(diag, value, "an external local return value", "an internal local value")
         }
     }
@@ -651,9 +716,6 @@ class LocalModeAnalysis {
                 let loweredSetter = left is SubscriptExpr && (assign.desugarExpr.map({ e => e is CallExpr }) ?? false)
                 if (!loweredSetter) { CheckStore(left, right) }
             }
-        } else if (let Some(ret) <- (node as ReturnExpr)) {
-            if (!scopes.isEmpty() && (let Some(ft) <- Signature(scopes[scopes.size - 1])) &&
-                (let Some(value) <- ret.expr)) { CheckReturn(value, ft.retMode) }
         } else if (let Some(lambda) <- (node as LambdaExpr)) {
             if (let Some(body) <- lambda.funcBody) { lambda.resolvedMode = body.resolvedMode }
         }

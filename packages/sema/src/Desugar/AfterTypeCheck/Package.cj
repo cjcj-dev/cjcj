@@ -100,7 +100,8 @@ private func MakeLastNodeReturn(funcBody: FuncBody): Unit {
     }
     let lastIndex = block.body.size - 1
     let lastNode = block.body[lastIndex]
-    if (lastNode.astKind == ASTKind.RETURN_EXPR) {
+    if (lastNode.astKind == ASTKind.RETURN_EXPR ||
+        (lastNode is ExclaveExpr && lastNode.TestAttr(Attribute.COMPILER_ADD))) {
         return
     }
     if (let Some(lastExpr) <- (lastNode as Expr)) {

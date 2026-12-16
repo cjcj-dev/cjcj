@@ -72,7 +72,7 @@ private func CloneExprForBox(expr: Expr): Option<Expr> {
     return ASTCloner.Clone(expr) as Expr
 }
 
-private func TryOptionBox(typeManager: TypeManager, target: EnumTy, expr: Expr): Unit {
+private func TryOptionBox(typeManager: TypeManager, target: EnumTy, expr: Expr, mode!: ASTMode = ASTMode.NOT): Unit {
     if (target.typeArgs.size != 1) {
         return
     }
@@ -80,7 +80,7 @@ private func TryOptionBox(typeManager: TypeManager, target: EnumTy, expr: Expr):
     if (let Some(exprTy) <- expr.GetTy()) {
         if (NeedBoxOption(typeManager, exprTy, targetArg)) {
             if (let Some(innerTarget) <- (targetArg as EnumTy)) {
-                TryOptionBox(typeManager, innerTarget, expr)
+                TryOptionBox(typeManager, innerTarget, expr, mode: mode)
             }
         }
     }
@@ -92,9 +92,11 @@ private func TryOptionBox(typeManager: TypeManager, target: EnumTy, expr: Expr):
             let callExpr = CreateCallExpr(someRef, args, someDecl, target, CallKind.CALL_DECLARED_FUNCTION)
             callExpr.callKind = CallKind.CALL_DECLARED_FUNCTION
             callExpr.SetTy(target)
+            callExpr.resolvedMode = mode
             if (expr.astKind == ASTKind.BLOCK) {
                 let block = Block()
                 block.SetTy(target)
+                block.resolvedMode = mode
                 block.body.add(callExpr)
                 AddCurFile(block, file: expr.curFile)
                 expr.desugarExpr = block
@@ -148,7 +150,7 @@ private func AddOptionBoxHandleArrayLit(typeManager: TypeManager, arrayLit: Arra
     }
 }
 
-private func AddOptionBoxHandleBlock(typeManager: TypeManager, block: Block, target: Ty): Unit {
+private func AddOptionBoxHandleBlock(typeManager: TypeManager, block: Block, target: Ty, mode!: ASTMode = ASTMode.NOT): Unit {
     var lastNode: Option<Node> = block.GetLastExprOrDecl()
     var lastTy: Ty = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
     if (let Some(node) <- lastNode) {
@@ -177,7 +179,7 @@ private func AddOptionBoxHandleBlock(typeManager: TypeManager, block: Block, tar
     if (let Some(node) <- lastNode) {
         if (let Some(expr) <- (node as Expr)) {
             if (let Some(optionTarget) <- (target as EnumTy)) {
-                TryOptionBox(typeManager, optionTarget, expr)
+                TryOptionBox(typeManager, optionTarget, expr, mode: mode)
                 if (let Some(exprTy) <- expr.GetTy()) {
                     block.SetTy(exprTy)
                 }
@@ -393,6 +395,11 @@ public func AddOptionBox(typeManager: TypeManager, pkg: Package): Unit {
             case ASTKind.RETURN_EXPR =>
                 if (let Some(returnExpr) <- (node as ReturnExpr)) {
                     AddOptionBoxHandleReturnExpr(typeManager, returnExpr)
+                }
+            case ASTKind.EXCLAVE_EXPR =>
+                if (node.TestAttr(Attribute.COMPILER_ADD) && (let Some(exclave) <- (node as ExclaveExpr)) &&
+                    (let Some(body) <- exclave.body) && (let Some(target) <- body.GetTy())) {
+                    AddOptionBoxHandleBlock(typeManager, body, target, mode: body.resolvedMode)
                 }
             case ASTKind.ARRAY_LIT =>
                 if (let Some(arrayLit) <- (node as ArrayLit)) {
