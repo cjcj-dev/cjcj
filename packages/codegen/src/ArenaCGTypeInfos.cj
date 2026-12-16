@@ -336,18 +336,24 @@ class ArenaCGTypeInfos {
         return args
     }
 
-    private func Fields(ty: ArenaCGTypeUse, enumLayout: Option<ArenaCGTypeLayout>): ArrayList<ArenaCGTypeUse> {
+    private func Fields(ty: ArenaCGTypeUse, typeLayout: Option<ArenaCGTypeLayout>): ArrayList<ArenaCGTypeUse> {
         let fields = ArrayList<ArenaCGTypeUse>()
         if (ty.IsAutoEnv()) {
             let word = ArenaCGTypeUse(decls, if (layouts.target.Is32BitPointer()) { TypeKind.TYPE_INT32 } else { TypeKind.TYPE_INT64 })
             fields.add(word)
             fields.add(word)
         }
-        if (ty.kind == TypeKind.TYPE_CLASS || ty.kind == TypeKind.TYPE_STRUCT) { fields.add(all: ty.Fields()) }
-        else if (ty.kind == TypeKind.TYPE_TUPLE) {
+        if (ty.kind == TypeKind.TYPE_STRUCT && let Some(layout) <- typeLayout) {
+            // CJIRVerifier checks both TypeInfo tables against LLVM element
+            // order. The runtime also walks the types to derive size and GC info.
+            let members = ty.Fields()
+            for (i in 0..members.size) { fields.add(members[Int64(layout.LogicalFieldIndex(UInt32(i)))]) }
+        } else if (ty.kind == TypeKind.TYPE_CLASS || ty.kind == TypeKind.TYPE_STRUCT) {
+            fields.add(all: ty.Fields())
+        } else if (ty.kind == TypeKind.TYPE_TUPLE) {
             for (i in 0..ty.row.argLen) { fields.add(ty.Arg(i)) }
         } else if (ty.kind == TypeKind.TYPE_ENUM) {
-            let layout = enumLayout.getOrThrow()
+            let layout = typeLayout.getOrThrow()
             match (layout.enumKind) {
                 case CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED |
                     CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_OTHER =>

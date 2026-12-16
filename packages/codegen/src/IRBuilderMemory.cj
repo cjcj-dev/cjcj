@@ -657,7 +657,8 @@ extend IRBuilder2 {
                 }
                 ret = CreateBitCast(ret, unsafe { LLVMPointerType(eleType.GetLLVMType(), retAddrspace) },
                     name: AddressTemporaryName(name, ".base"))
-                ret = CreateStructGEP(eleType.GetLLVMType(), ret, UInt32(idx), name: name)
+                let physical = eleType.layout.PhysicalFieldIndex(UInt32(idx))
+                ret = CreateStructGEP(eleType.GetLLVMType(), ret, physical, name: name)
             }
             if (stepEleIsStaticHeap && !stepSkippedHeader) {
                 provenHeapSlot = true

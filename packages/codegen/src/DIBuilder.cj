@@ -1332,7 +1332,6 @@ public class DIBuilder {
             typeCache[structTy.id] = fwdDecl
             return fwdDecl
         }
-        let cgType = cgStructType.GetLLVMType()
         let structSize = UInt64(cgStructType.GetSize().getOrThrow()) * 8u64
         let structAlign = UInt32(cgStructType.GetAlign().getOrThrow())
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
@@ -1345,7 +1344,7 @@ public class DIBuilder {
         }
         let elements = ArrayList<LLVMMetadataRef>()
         CreateInheritedInterface(elements, fwdDecl, structTy)
-        CreateStructMemberType(structTy, cgType, elements, fwdDecl, boxTy: boxTy)
+        CreateStructMemberType(structTy, cgStructType, elements, fwdDecl, boxTy: boxTy)
         CreateMethodType(structDef, elements, fwdDecl)
         fwdDecl = replaceArrays(fwdDecl, getOrCreateArray(elements))
         if (let Some(box) <- boxTy) {
@@ -1356,7 +1355,7 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func CreateStructMemberType(structTy: ArenaTypeRef, cgType: LLVMTypeRef,
+    private func CreateStructMemberType(structTy: ArenaTypeRef, cgStructType: ArenaCGType,
         elements: ArrayList<LLVMMetadataRef>, fwdDecl: LLVMMetadataRef,
         boxTy!: Option<ArenaTypeRef> = None): Unit {
         let structDef = structTy.GetStructDef()
@@ -1364,7 +1363,8 @@ public class DIBuilder {
         let memberTys = structTy.GetInstantiatedMemberTys(cgMod.GetCGContext().declarations)
         CJC_ASSERT(memberTys.size == structDef.GetAllInstanceVars().size)
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
-        let align = UInt32(cgMod.GetArenaCGType(structTy).GetAlign().getOrThrow())
+        let cgType = cgStructType.GetLLVMType()
+        let align = UInt32(cgStructType.GetAlign().getOrThrow())
         var idx: Int64 = 0
         for (member in structDef.GetAllInstanceVars()) {
             let elementTy = memberTys[idx]
@@ -1373,9 +1373,10 @@ public class DIBuilder {
             if (IsReferenceType(elemTy, cgMod) && !IsOption(elementTy)) {
                 elemType = CreatePointerType(elemType)
             }
-            let cgElemType = unsafe { LLVMStructGetTypeAtIndex(cgType, UInt32(idx)) }
+            let physical = cgStructType.layout.PhysicalFieldIndex(UInt32(idx))
+            let cgElemType = unsafe { LLVMStructGetTypeAtIndex(cgType, physical) }
             let bitInSize = GetTypeSize(cgElemType)
-            let offset = cgMod.GetOffsetOfElement(cgType, UInt32(idx)) * 8u64 + boxOffset
+            let offset = cgMod.GetOffsetOfElement(cgType, physical) * 8u64 + boxOffset
             elements.add(createMemberType(fwdDecl, member.name, diFile, 1u32, bitInSize, align, offset,
                 FlagZero, elemType))
             idx++

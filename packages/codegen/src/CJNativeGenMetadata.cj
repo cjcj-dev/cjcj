@@ -308,7 +308,7 @@ private class StructMetadataInfo <: MetadataInfo {
         if (reflectionMode != GenReflectMode.FULL_REFLECT) {
             let mdTuple = MetadataVector(llvmCtx)
                 .Concat(tiOrTTName)
-                .Concat(GenerateStructFieldMetadata(sd))
+                .Concat(GenerateStructFieldMetadata(sd, structTy))
                 .CreateMDTuple()
             LLVMAddNamedMetadataOperand(moduleHandle, typesMD, mdTuple)
             LLVMSetGlobalMetadata(llvmCtx, reflectTIOrTT, "Reflection", mdTuple)
@@ -325,7 +325,7 @@ private class StructMetadataInfo <: MetadataInfo {
         let mdTuple = MetadataVector(llvmCtx)
             .Concat(tiOrTTName)
             .Concat(declaredGenericTi)
-            .Concat(GenerateStructFieldMetadata(sd))
+            .Concat(GenerateStructFieldMetadata(sd, structTy))
             .Concat(GenerateStructStaticFieldMetadata(sd))
             .Concat(LLVMCreateMDTuple(llvmCtx, methodsVec))
             .Concat(LLVMCreateMDTuple(llvmCtx, staticMethodsVec))
@@ -338,13 +338,15 @@ private class StructMetadataInfo <: MetadataInfo {
         doneSet.add(structTypeName)
     }
 
-    private func GenerateStructFieldMetadata(sd: ArenaDefinition): LLVMMetadataRef {
+    private func GenerateStructFieldMetadata(sd: ArenaDefinition, ty: ArenaTypeRef): LLVMMetadataRef {
         let llvmCtx = module.GetLLVMContext()
         let fieldsVec = MetadataVector(llvmCtx)
-        var idx: Int64 = 0
-        for (field in sd.GetAllInstanceVars()) {
-            fieldsVec.Concat(GenerateInstanceFieldMetadata(field, idx))
-            idx++
+        // Field names and descriptor indices both address the physical TypeInfo tables.
+        let layout = module.TryGetArenaTypeLayout(ty.id)
+        let members = sd.GetAllInstanceVars()
+        for (physical in 0..members.size) {
+            let logical = layout.map({ record => record.LogicalFieldIndex(UInt32(physical)) }) ?? UInt32(physical)
+            fieldsVec.Concat(GenerateInstanceFieldMetadata(members[Int64(logical)], physical))
         }
         return fieldsVec.CreateMDTuple()
     }

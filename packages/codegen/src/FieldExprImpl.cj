@@ -52,8 +52,12 @@ private func GenerateFieldByPath(irBuilder: IRBuilder2, base: ArenaVal,
         }
         if (!path.isEmpty()) {
             var extracted = baseValue.GetRawValue()
-            for (item in path) {
-                extracted = irBuilder.CreateExtractValue(extracted, UInt32(item), name: name)
+            var current = baseCGType
+            for (step in 0..path.size) {
+                let logical = path[step]
+                extracted = irBuilder.CreateExtractValue(extracted, current.layout.PhysicalFieldIndex(UInt32(logical)),
+                    name: name)
+                if (step + 1 < path.size) { current = current.GetContainedTypeAt(logical) }
             }
             return extracted
         }

@@ -103,7 +103,8 @@ private func GenerateNativeStruct(irBuilder: IRBuilder2, chirExpr: ArenaExpr, _:
         let operandValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(idx))
         if (idx < containedTypes.size) {
             let fieldTy = containedTypes[idx].GetOriginal()
-            let fieldPtr = irBuilder.CreateStructGEP(resultCGType.GetLLVMType(), resultValue, UInt32(idx),
+            let physical = resultCGType.layout.PhysicalFieldIndex(UInt32(idx))
+            let fieldPtr = irBuilder.CreateStructGEP(resultCGType.GetLLVMType(), resultValue, physical,
                 name: "struct.field")
             let fieldAddr = CGValue(fieldPtr, GetRefCGType(irBuilder, fieldTy))
             CreateTypedStoreForAddress(irBuilder, operandValue, fieldAddr)

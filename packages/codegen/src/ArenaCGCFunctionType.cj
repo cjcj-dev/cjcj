@@ -384,8 +384,10 @@ class ArenaCGCFunctionType {
         if (ty.kind == TypeKind.TYPE_STRUCT) {
             let fields = ty.Fields()
             for (i in 0..fields.size) {
-                let location = offset + layouts.data.GetOffsetOfElement(layout.valueType, UInt32(i))
-                if (!CollectLeaves(fields[i], layouts.Resolve(fields[i]).getOrThrow(), location, leaves)) { return false }
+                let physical = UInt32(i)
+                let field = fields[Int64(layout.LogicalFieldIndex(physical))]
+                let location = offset + layouts.data.GetOffsetOfElement(layout.valueType, physical)
+                if (!CollectLeaves(field, layouts.Resolve(field).getOrThrow(), location, leaves)) { return false }
             }
         } else if (ty.kind == TypeKind.TYPE_VARRAY) {
             let element = ty.Arg(0)
