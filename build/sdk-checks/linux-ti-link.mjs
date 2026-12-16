@@ -67,7 +67,7 @@ main(): Int64 {
         let b = rightUInt8()
         let c = leftInt64()
         let d = rightInt64()
-        if (a == b || c == d) { return 5 }
+        if (a.toUIntNative() == b.toUIntNative() || c.toUIntNative() == d.toUIntNative()) { return 5 }
         if (!CJ_MCC_IsSubType(a, b)) { return 1 }
         if (!CJ_MCC_IsSubType(d, c)) { return 2 }
         if (CJ_MCC_IsSubType(a, d)) { return 3 }
