@@ -8,7 +8,7 @@ import cjcj::flatbuffers.ReadScalar
 import cjcj::frontend.*
 import cjcj::modules.ASTLoader as HeaderLoader
 import cjcj::modules.{CJO_MAJOR_VERSION, CJO_MINOR_VERSION}
-import cjcj::basic.{DiagCategory, DiagKindRefactorName}
+import cjcj::basic.DiagKindRefactorName
 import cjcj::basic.DiagnosticEngine as HeaderDiagnostics
 
 private func VersionLoader(result: TestCompileResult, data: Array<UInt8>): CjoSignatureMaterializer {
@@ -161,6 +161,8 @@ public class CjoVersionTest {
         let control = VersionLoader(result, data)
         @Expect(control.LoadPackageDependencies(data), true)
         @Expect(result.diag.GetErrorCount(), 0u64)
+        let storage = result.diag.AsBasicDiagnosticEngine()
+        let frontendCapture = CjoDiagnosticCapture(storage)
         // These are gate unit fixtures, not genuine old-ABI producer artifacts.
         // The real 1.1.0/1.1.1 <-> 2.0.0 matrix belongs to paired production.
         for ((major, minor, patch) in [(1u8, 1u8, 0u8), (1u8, 1u8, 1u8),
@@ -170,14 +172,14 @@ public class CjoVersionTest {
             old[offset + 1] = minor
             old[offset + 2] = patch
             let headerDiag = HeaderDiagnostics()
+            let headerCapture = CjoDiagnosticCapture(headerDiag)
             let header = HeaderLoader(old, "receiverabiversion", headerDiag)
             header.SetCjoPath("receiverabiversion.cjo")
             @Expect(header.LoadPackageDepInfo(), "")
-            let diagnostics = headerDiag.GetCategoryDiagnostic(DiagCategory.MODULE)
+            let diagnostics = headerCapture.moduleDiagnostics
             @Assert(diagnostics.size, 1)
             @Expect(DiagKindRefactorName(diagnostics[0].rKind), "module_version_not_identical")
             for (entry in ["dep-info", "dependencies", "common-part", "cached-type"]) {
-                let storage = result.instance.importManager.getOrThrow().GetDiagnosticEngine()
                 storage.Reset()
                 let loader = VersionLoader(result, old)
                 loader.SetCjoPath("receiverabiversion.cjo")
@@ -192,7 +194,7 @@ public class CjoVersionTest {
                     // does not claim the public pipeline rebuilt from source.
                     @Expect(loader.LoadCachedTypeForPackage(pkg, HashMap<String, Decl>()).isEmpty())
                 }
-                let frontendDiagnostics = storage.GetCategoryDiagnostic(DiagCategory.MODULE)
+                let frontendDiagnostics = frontendCapture.moduleDiagnostics
                 if (entry == "cached-type") {
                     @Expect(result.diag.GetErrorCount(), 0u64)
                     @Expect(frontendDiagnostics.isEmpty())

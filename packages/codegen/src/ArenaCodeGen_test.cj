@@ -1447,16 +1447,18 @@ public class ArenaCodeGenTest {
         @Expect(ir.contains("call void @llvm.cj.gcread.generic(") ||
             ir.contains("call void @llvm.cj.assign.generic(") ||
             ir.contains("call void @llvm.cj.gcwrite.generic.payload("), true)
+        // The generic receiver can publish its box using an unknown-strength intrinsic.
+        let referenceIR = ir.split("@reference_init(")[1].split("\n}")[0]
         var strong: Int64 = 0
         var weak: Int64 = 0
         if (HasLLVMStoreCJStrength()) {
-            for (line in ir.split("\n") where line.contains(", ptr addrspace(1)")) {
+            for (line in referenceIR.split("\n") where line.contains(", ptr addrspace(1)")) {
                 if (line.contains("store cj_strength(1) ptr addrspace(1)")) { strong++ }
                 if (line.contains("store cj_strength(2) ptr addrspace(1)")) { weak++ }
             }
-            @Expect(!ir.contains("@llvm.cj.gcwrite.ref("))
+            @Expect(!referenceIR.contains("@llvm.cj.gcwrite.ref("))
         } else {
-            for (line in ir.split("\n") where line.contains("@llvm.cj.gcwrite.ref(")) {
+            for (line in referenceIR.split("\n") where line.contains("@llvm.cj.gcwrite.ref(")) {
                 if (line.contains("i32 1)")) { strong++ }
                 if (line.contains("i32 2)")) { weak++ }
             }
@@ -1687,9 +1689,6 @@ public class ArenaCodeGenTest {
             "_CC$Cw$CiF0llE$w", srcCodeIdentifier: "_CC$Cw$CiF0llE$w", packageName: fixtureName)
         slowWrap.EnableAttr(Attribute.COMPILER_ADD)
         slowWrap.EnableAttr(Attribute.NO_INLINE)
-        var slowRow = pkg.typeArena.ReadFunction(slowWrap.id)
-        slowRow.closureAdapterKind = CLOSURE_ADAPTER_SLOW_WRAPPER
-        pkg.typeArena.SetFunction(slowWrap.id, slowRow)
         let sParam = slowWrap.Param(cgRef, FixtureLocation(3))
         let sEntry = FixtureBody(slowWrap).Entry()
         let sRet = sEntry.Allocate(c.GetRefTy(ciRef), ciRef)
@@ -1703,9 +1702,6 @@ public class ArenaCodeGenTest {
         let fastAdapt = c.CreateFunction(c.GetFuncTy(ArrayList<ArenaTypeRef>([cgRef]), ciRef),
             "_CC$Cw$CiF0llE$a", srcCodeIdentifier: "_CC$Cw$CiF0llE$a", packageName: fixtureName)
         fastAdapt.EnableAttr(Attribute.COMPILER_ADD)
-        var fastRow = pkg.typeArena.ReadFunction(fastAdapt.id)
-        fastRow.closureAdapterKind = CLOSURE_ADAPTER_FACTORY
-        pkg.typeArena.SetFunction(fastAdapt.id, fastRow)
         let aParam = fastAdapt.Param(cgRef, FixtureLocation(4))
         let aEntry = FixtureBody(fastAdapt).Entry()
         let aRet = aEntry.Allocate(c.GetRefTy(ciRef), ciRef)
@@ -1716,11 +1712,17 @@ public class ArenaCodeGenTest {
 
         let annotated = WithAnnotations(pkg, env: true, linkage: ChirLinkage.INTERNAL)
         let decls = ArenaCGDeclarations(annotated)
-        let funcs = [
-            decls.FindFunction("@_CC$Cw$CiF0llE$w"),
-            decls.FindFunction("@_CC$Cw$CiF0llE$a")
-        ]
-        let ir = EmitFixture(annotated, funcs)
+        // Closure conversion sets these roles after loading CHIR. The wire round
+        // trip above only supplies the fixture's class annotations.
+        let slow = decls.FindFunction("@_CC$Cw$CiF0llE$w")
+        var slowRow = slow.row
+        slowRow.closureAdapterKind = CLOSURE_ADAPTER_SLOW_WRAPPER
+        annotated.typeArena.SetFunction(slow.id, slowRow)
+        let fast = decls.FindFunction("@_CC$Cw$CiF0llE$a")
+        var fastRow = fast.row
+        fastRow.closureAdapterKind = CLOSURE_ADAPTER_FACTORY
+        annotated.typeArena.SetFunction(fast.id, fastRow)
+        let ir = EmitFixture(annotated, [slow, fast])
         @Expect(ir.contains("adapt.entry:"))
         @Expect(ir.contains("adapt.check.ti:"))
         @Expect(ir.contains("adapt.check.slot:"))

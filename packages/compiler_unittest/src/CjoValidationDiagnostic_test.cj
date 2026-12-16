@@ -6,10 +6,35 @@ import cjcj::utils.{FileUtil, GenerateRandomHexString}
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
-import cjcj::basic.{CANGJIE_VERSION, DiagCategory, DiagKindRefactorName}
+import cjcj::basic.{CANGJIE_VERSION, CompilerDiagnosticHandler, DiagCategory, DiagHandlerKind,
+    DiagKindRefactorName, Diagnostic, DiagnosticHandler}
 import cjcj::basic.DiagnosticEngine as HeaderDiagnostics
 import cjcj::frontend.*
 import cjcj::modules.{ASTLoader, GetPackage}
+
+// Locationless CJO errors are emitted immediately and bypass category storage.
+class CjoDiagnosticCapture <: DiagnosticHandler {
+    let moduleDiagnostics = ArrayList<Diagnostic>()
+    private let compilerHandler: CompilerDiagnosticHandler
+
+    init(diag: HeaderDiagnostics) {
+        super(diag, DiagHandlerKind.COMPILER_HANDLER)
+        compilerHandler = CompilerDiagnosticHandler(diag)
+        diag.RegisterHandler(this)
+    }
+
+    public override func HandleDiagnose(diagnostic: Diagnostic): Unit {
+        if (diagnostic.diagCategory == DiagCategory.MODULE) {
+            moduleDiagnostics.add(diagnostic)
+        }
+        compilerHandler.HandleDiagnose(diagnostic)
+    }
+
+    public override func Clear(): Unit {
+        moduleDiagnostics.clear()
+        compilerHandler.Clear()
+    }
+}
 
 // PackageTest.cpp@ed8c7bc5:1445-1556. Export real compiler data, retain the
 // version field, and invalidate the length of a different serialized string.
@@ -37,10 +62,11 @@ private func CheckValidationDiagnostic(result: TestCompileResult, data: Array<UI
             "whose version is '${CANGJIE_VERSION}'."
     }
     let diag = HeaderDiagnostics()
+    let capture = CjoDiagnosticCapture(diag)
     let header = ASTLoader(data, packageName, diag)
     header.SetCjoPath(cjoPath)
     @Expect(header.LoadPackageDepInfo(), "")
-    let diagnostics = diag.GetCategoryDiagnostic(DiagCategory.MODULE)
+    let diagnostics = capture.moduleDiagnostics
     @Assert(diagnostics.size, 1)
     println("HEADER_TARGET producer=${producer} different=${different}")
     @Expect(diagnostics[0].errorMessage, expected)
@@ -48,9 +74,10 @@ private func CheckValidationDiagnostic(result: TestCompileResult, data: Array<UI
         if (different) { "module_loaded_ast_failed_with_version" } else { "module_loaded_ast_failed" })
 
     let pkg = RequireFirstPackage(result)
+    let frontendDiag = result.diag
+    let frontendStorage = frontendDiag.AsBasicDiagnosticEngine()
+    let frontendCapture = CjoDiagnosticCapture(frontendStorage)
     for (entry in ["dep-info", "dependencies", "common-part", "cached-type"]) {
-        let frontendDiag = result.diag
-        let frontendStorage = result.instance.importManager.getOrThrow().GetDiagnosticEngine()
         frontendStorage.Reset()
         let loader = CjoSignatureMaterializer(packageName, pkg, HashMap<UInt32, File>(),
             HashMap<UInt64, File>(), ArrayList<Package>(), HashMap<String, PackageDecl>(),
@@ -70,13 +97,12 @@ private func CheckValidationDiagnostic(result: TestCompileResult, data: Array<UI
         let expectedMessage = if (entry == "cached-type") {
             expected.replace("validation of ast file", "validation of cached type file")
         } else { expected }
-        let frontendDiagnostics = frontendStorage.GetCategoryDiagnostic(DiagCategory.MODULE)
+        let frontendDiagnostics = frontendCapture.moduleDiagnostics
         @Assert(frontendDiagnostics.size, 1)
         println("FRONTEND_TARGET_BEGIN entry=${entry}")
         @Expect(frontendDiagnostics[0].errorMessage, expectedMessage)
         @Expect(DiagKindRefactorName(frontendDiagnostics[0].rKind),
             if (different) { "module_loaded_ast_failed_with_version" } else { "module_loaded_ast_failed" })
-        frontendDiag.EmitCategoryDiagnostics(DiagCategory.MODULE)
         println("FRONTEND_TARGET_END")
         println("FRONTEND_EXPECTED=${expectedMessage}")
 
@@ -99,6 +125,7 @@ private func CheckImportedValidation(result: TestCompileResult, data: Array<UInt
     let manager = ImportManager(diag,
         result.instance.typeManager.getOrThrow().AsFaithfulSemaTypeManager(), result.instance.invocation.globalOptions)
     manager.GetSearchPath().add(directory)
+    let capture = CjoDiagnosticCapture(manager.GetDiagnosticEngine())
     let loaded = manager.AnalyzeDepStdPkgsOfBC("diagnosticfixture")
     println("IMPORT_TARGET loaded=${loaded} expected=${valid}")
     @Expect(loaded, valid)
@@ -112,12 +139,11 @@ private func CheckImportedValidation(result: TestCompileResult, data: Array<UInt
     } else {
         let expected = "validation of ast file 'diagnosticfixture' failed: it was compiled with cjc '" +
             producer + "', but the current compiler is cjc '" + CANGJIE_VERSION + "'."
-        let diagnostics = manager.GetDiagnosticEngine().GetCategoryDiagnostic(DiagCategory.MODULE)
+        let diagnostics = capture.moduleDiagnostics
         @Assert(diagnostics.size, 1)
         println("FRONTEND_TARGET_BEGIN")
         @Expect(diagnostics[0].errorMessage, expected)
         @Expect(DiagKindRefactorName(diagnostics[0].rKind), "module_loaded_ast_failed_with_version")
-        diag.EmitCategoryDiagnostics(DiagCategory.MODULE)
         println("FRONTEND_TARGET_END")
         println("FRONTEND_EXPECTED=${expected}")
     }
