@@ -5,7 +5,7 @@ import cjcj::chir.bchir.BCHIR
 import std.collection.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::incremental_compilation.{CompilationCache, IncreKind, VirtualWrapperDepMap}
-import cjcj::option.{GlobalOptions, OSType}
+import cjcj::option.{GlobalOptions, OptimizationFlag, OSType}
 import cjcj::utils.{ProfileRecorder, REFLECT_PACKAGE_NAME}
 
 public class ChirPassManager {
@@ -82,6 +82,11 @@ public class ChirPassManager {
         let closure = ConvertClosures()
         for (name in closure.changedRawMangles) { changedRawMangles.add(name) }
         dump("ClosureConversion")
+        if (options.IsOptimizationExisted(OptimizationFlag.SROA_OPT)) {
+            try (recorder = ProfileRecorder("CHIR", "ScalarReplacement")) {
+                ArenaScalarReplacement.RunOnPackage(arena, jobs: jobs)
+            }
+        }
         if (!Finish(closure, optimize)) { return None }
         return Some(small.GetEffectMap())
     }

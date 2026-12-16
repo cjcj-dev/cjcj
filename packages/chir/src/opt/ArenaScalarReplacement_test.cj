@@ -1,0 +1,420 @@
+package cjcj::chir.opt
+
+import cjcj::chir.*
+import cjcj::basic.DiagnosticEngine
+import cjcj::option.{GlobalOptions, OptimizationFlag, OptimizationLevel, OutputMode}
+import std.collection.{ArrayList, HashSet}
+
+@Test
+class ArenaScalarReplacementTest {
+    private func Class(ir: OptIR, name: String, fields: Array<ChirTypeId>): (DefId, ChirTypeId) {
+        let def = ir.Nominal(CustomDefKind.TYPE_CLASS, ir.pkg.name, name, source: name)
+        let ty = ir.types.GetClassTy(def, [])
+        ir.SetNominalType(def, ty)
+        for (i in 0..fields.size) { ir.Field(def, "field" + i.toString(), fields[i]) }
+        return (def, ty)
+    }
+
+    private func Def(caller: OptFn, value: IrVal): ExprId { caller.emit.DefExpr(value) }
+
+    private func Exprs(caller: OptFn, kind: ExprKind): Array<ExprId> {
+        let found = ArrayList<ExprId>()
+        let body = caller.body
+        for (expr in 0..body.ExprCount() where !body.IsDeleted(expr) && ArenaKind(body, expr) == kind) {
+            found.add(expr)
+        }
+        return found.toArray()
+    }
+
+    private func CheckUnchanged(caller: OptFn): Unit {
+        caller.Verify()
+        let epoch = caller.body.MutationEpoch()
+        @Expect(ArenaScalarReplacement.Run(caller.body), 0)
+        caller.Verify()
+        @Expect(caller.body.MutationEpoch(), epoch)
+    }
+
+    @TestCase
+    func ClassFieldsUseLatestStoresAndDeleteAllocation(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let (_, ty) = Class(ir, "Record", [int, int])
+        let caller = ir.Declare(ir.types.GetFuncTy([int, int], int), "update")
+        let entry = caller.Group().Block()
+        let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        let debug = entry.Debug(ir.types.GetUnitTy(), slot, "record")
+        let firstStore = entry.emit.CreateStoreElementRef(caller.Param(0), slot, [0], entry.id)
+        let ptr = entry.emit.CreateGetElementRef(ir.types.GetRefTy(int), slot, [0], entry.id)
+        let before = entry.Load(int, ptr)
+        let copy = entry.emit.CreateStoreElementRef(before, slot, [1], entry.id)
+        let update = entry.Store(caller.Param(1), ptr)
+        let after = entry.emit.CreateField(int, slot, [0], entry.id)
+        let saved = entry.emit.CreateField(int, slot, [1], entry.id)
+        let sum = entry.Binary(ExprKind.ADD, int, saved, after)
+        entry.Exit(value: Some(sum))
+        ir.Finish()
+        caller.Verify()
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).EscapeState(slot.id), ArenaEscapeState.NoEscape)
+        let erased = [slot, debug, firstStore, ptr, before, copy, update, after, saved].map({ v => Def(caller, v) })
+
+        let changed = ArenaScalarReplacement.Run(caller.body)
+        caller.Verify()
+        @Assert(changed, 1)
+        for (expr in erased) { @Expect(caller.body.IsDeleted(expr)) }
+        @Expect(caller.body.Operand(Def(caller, sum), 0), caller.Param(0).id)
+        @Expect(caller.body.Operand(Def(caller, sum), 1), caller.Param(1).id)
+    }
+
+    @TestCase
+    func BoxPayloadSupportsValueAndAddressUnboxing(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let caller = ir.Declare(ir.types.GetFuncTy([int, int], int), "box")
+        let entry = caller.Group().Block()
+        let boxed = entry.emit.CreateBox(ir.types.GetBoxTy(int), caller.Param(0), entry.id)
+        let before = entry.emit.CreateUnBoxToValue(int, boxed, entry.id)
+        let ptr = entry.emit.CreateUnBoxToRef(ir.types.GetRefTy(int), boxed, entry.id)
+        let update = entry.Store(caller.Param(1), ptr)
+        let after = entry.Load(int, ptr)
+        let again = entry.emit.CreateUnBoxToValue(int, boxed, entry.id)
+        let add = entry.Binary(ExprKind.ADD, int, before, after)
+        let result = entry.Binary(ExprKind.ADD, int, add, again)
+        entry.Exit(value: Some(result))
+        let pkg = ir.Finish()
+        caller.Verify()
+        let erased = [boxed, before, ptr, update, after, again].map({ v => Def(caller, v) })
+
+        let changed = ArenaScalarReplacement.RunOnPackage(pkg)
+        caller.Verify()
+        @Assert(changed, 1)
+        for (expr in erased) { @Expect(caller.body.IsDeleted(expr)) }
+        @Expect(caller.body.Operand(Def(caller, add), 0), caller.Param(0).id)
+        @Expect(caller.body.Operand(Def(caller, add), 1), caller.Param(1).id)
+        @Expect(caller.body.Operand(Def(caller, result), 1), caller.Param(1).id)
+    }
+
+    @TestCase
+    func NestedStructFieldFollowsUniqueGoto(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let def = ir.Nominal(CustomDefKind.TYPE_STRUCT, ir.pkg.name, "Record")
+        let ty = ir.types.GetStructTy(def, [])
+        ir.SetNominalType(def, ty)
+        ir.Field(def, "pair", ir.types.GetTupleTy([int, int]))
+        let caller = ir.Declare(ir.types.GetFuncTy([int], int), "linear")
+        let root = caller.Group()
+        let entry = root.Block()
+        let next = root.Block()
+        let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        let store = entry.emit.CreateStoreElementRef(caller.Param(0), slot, [0, 1], entry.id)
+        entry.Jump(next)
+        let read = next.emit.CreateField(int, slot, [0, 1], next.id)
+        let exit = next.Exit(value: Some(read))
+        ir.Finish()
+        caller.Verify()
+        let erased = [slot, store, read].map({ v => Def(caller, v) })
+
+        let changed = ArenaScalarReplacement.Run(caller.body)
+        caller.Verify()
+        @Assert(changed, 1)
+        for (expr in erased) { @Expect(caller.body.IsDeleted(expr)) }
+        @Expect(caller.body.Operand(exit, 0), caller.Param(0).id)
+    }
+
+    @TestCase
+    func ClosureEnvironmentAfterInlining(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let signature = ir.types.GetFuncTy([], int)
+        let caller = ir.Declare(ir.types.GetFuncTy([int], int), "capture")
+        let entry = caller.Group().Block()
+        let nested = caller.Group()
+        let closure = nested.Block()
+        let lambda = entry.emit.CreateLambda(signature, signature, nested.id, entry.id, identifier: "_captured")
+        let sum = closure.Binary(ExprKind.ADD, int, caller.Param(0), closure.Int(int, 1))
+        closure.Exit(value: Some(sum))
+        let result = entry.emit.CreateApply(int, lambda, ArenaCallContext(), entry.id)
+        entry.Exit(value: Some(result))
+        let pkg = ir.Finish()
+        caller.Verify()
+
+        ArenaClosureConversion.RunOnPackage(pkg, opts: GlobalOptions())
+        caller.Verify()
+        let allocations = Exprs(caller, ExprKind.ALLOCATE)
+        @Assert(allocations.size, 1)
+        let env = allocations[0]
+        let ty = ArenaPayloadType(caller.body, env)
+        let def = ir.types.ReadDefinition(ir.types.ReadType(ty).defId)
+        @Expect(def.members.len, 1u32)
+        let call = Exprs(caller, ExprKind.APPLY)
+        @Assert(call.size, 1)
+        let callee = caller.body.ReadValue(caller.body.Operand(call[0], 0)).meta
+        let policy = ArenaInlinePolicy(optimizationLevel: OptimizationLevel.O2, alwaysInline: [callee])
+        ArenaFunctionInline(pkg, policy: policy).RunOnPackage()
+        caller.Verify()
+        @Expect(Exprs(caller, ExprKind.APPLY).size, 0)
+        @Expect(!caller.body.IsDeleted(env))
+        let value = caller.body.ReadExpr(env).result
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).EscapeState(value), ArenaEscapeState.NoEscape)
+
+        let changed = ArenaScalarReplacement.RunOnPackage(pkg, jobs: 2)
+        caller.Verify()
+        @Assert(changed, 1)
+        @Expect(caller.body.IsDeleted(env))
+        @Expect(Exprs(caller, ExprKind.GET_ELEMENT_REF).size, 0)
+        let adds = Exprs(caller, ExprKind.ADD)
+        @Assert(adds.size, 1)
+        @Expect(caller.body.Operand(adds[0], 0), caller.Param(0).id)
+    }
+
+    @TestCase
+    func PassManagerHonorsSroaSelection(): Unit {
+        let cases: Array<(OptimizationLevel, Option<Bool>, Bool)> = [(OptimizationLevel.O0, None, false),
+            (OptimizationLevel.O0, Some(true), true), (OptimizationLevel.O2, None, true),
+            (OptimizationLevel.O2, Some(false), false)]
+        for ((level, selection, expected) in cases) {
+            let ir = OptIR("scalar")
+            let int = ir.types.GetInt64Ty()
+            let (_, ty) = Class(ir, "Node", [int])
+            let caller = ir.Declare(ir.types.GetFuncTy([int], int), "pipeline")
+            caller.EnableAttr(Attribute.PUBLIC)
+            let entry = caller.Group().Block()
+            let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+            entry.emit.CreateStoreElementRef(caller.Param(0), slot, [0], entry.id)
+            entry.Exit(value: Some(entry.emit.CreateField(int, slot, [0], entry.id)))
+            let pkg = ir.Finish()
+            caller.Verify()
+
+            let options = GlobalOptions()
+            options.outputMode = OutputMode.STATIC_LIB
+            options.SetOptimizationLevel(level)
+            if (let Some(enable) <- selection) {
+                if (enable) { options.SelectCHIROpt(OptimizationFlag.SROA_OPT) }
+                else { options.DeselectCHIROpt(OptimizationFlag.SROA_OPT) }
+            }
+            let passes = ChirPassManager(pkg, options, DiagnosticEngine(), 1, { _ => () })
+            let result = passes.Run(HashSet<String>(), { _, _, _ => true })
+            caller.Verify()
+            @Assert(result.isSome())
+            @Assert(pkg.GetBody(caller.id).isSome())
+            @Expect(Exprs(caller, ExprKind.ALLOCATE).size, if (expected) { 0 } else { 1 })
+        }
+    }
+
+    @TestCase
+    func ReturnedPublishedAndOpaqueCallAllocationsStay(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let unit = ir.types.GetUnitTy()
+        let (_, ty) = Class(ir, "Node", [int])
+        let ref = ir.types.GetRefTy(ty)
+        let sink = ir.Global(ir.types.GetRefTy(ref), "sink")
+        let opaque = ir.Declare(ir.types.GetFuncTy([ref], unit), "opaque")
+        let caller = ir.Declare(ir.types.GetFuncTy([], ref), "escape")
+        let entry = caller.Group().Block()
+        let published = entry.Allocate(ref, ty)
+        let passed = entry.Allocate(ref, ty)
+        let returned = entry.Allocate(ref, ty)
+        for (slot in [published, passed, returned]) {
+            entry.emit.CreateStoreElementRef(entry.Int(int, 7), slot, [0], entry.id)
+            entry.emit.CreateField(int, slot, [0], entry.id)
+        }
+        entry.Store(published, sink)
+        entry.Apply(unit, opaque, args: [passed])
+        entry.Exit(value: Some(returned))
+        let pkg = ir.Finish()
+        caller.Verify()
+        let facts = ArenaEscapeAnalysis.AnalyzePackage(pkg)
+        @Expect(facts.EscapeState(caller.id, returned.id), ArenaEscapeState.ArgEscape)
+        @Expect(facts.EscapeState(caller.id, published.id), ArenaEscapeState.GlobalEscape)
+        @Expect(facts.EscapeState(caller.id, passed.id), ArenaEscapeState.GlobalEscape)
+
+        @Expect(ArenaScalarReplacement.RunOnPackage(pkg), 0)
+        caller.Verify()
+        @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 3)
+        @Expect(Exprs(caller, ExprKind.FIELD).size, 3)
+    }
+
+    @TestCase
+    func ProvenNoEscapeCallAndAddressStoreStillBlockScalarization(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let unit = ir.types.GetUnitTy()
+        let (_, ty) = Class(ir, "Node", [int])
+        let ref = ir.types.GetRefTy(ty)
+        let callee = ir.Declare(ir.types.GetFuncTy([ref], unit), "readOnly")
+        callee.Group().Block().Exit()
+        let intRef = ir.types.GetRefTy(int)
+        let fieldCallee = ir.Declare(ir.types.GetFuncTy([intRef], unit), "readField")
+        fieldCallee.Group().Block().Exit()
+        let caller = ir.Declare(ir.types.GetFuncTy([], unit), "unsafeUses")
+        let entry = caller.Group().Block()
+        let passed = entry.Allocate(ref, ty)
+        let projected = entry.Allocate(ref, ty)
+        let stored = entry.Allocate(ref, ty)
+        let memory = entry.Allocate(ir.types.GetRefTy(ref), ref)
+        let casted = entry.Allocate(ref, ty)
+        entry.Apply(unit, callee, args: [passed])
+        let addr = entry.emit.CreateGetElementRef(intRef, projected, [0], entry.id)
+        entry.Apply(unit, fieldCallee, args: [addr])
+        entry.Store(stored, memory)
+        entry.emit.CreateCastToConcrete(ref, casted, entry.id)
+        entry.Exit()
+        let pkg = ir.Finish()
+        callee.Verify()
+        fieldCallee.Verify()
+        caller.Verify()
+        let facts = ArenaEscapeAnalysis.AnalyzePackage(pkg)
+        for (slot in [passed, projected, stored, casted]) {
+            @Expect(facts.EscapeState(caller.id, slot.id), ArenaEscapeState.NoEscape)
+        }
+
+        @Expect(ArenaScalarReplacement.RunOnPackage(pkg), 0)
+        callee.Verify()
+        fieldCallee.Verify()
+        caller.Verify()
+        @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 5)
+    }
+
+    @TestCase
+    func InheritedFinalizerBlocksScalarization(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let (base, baseTy) = Class(ir, "Finalizable", [int])
+        let finalize = ir.Declare(ir.types.GetFuncTy([], ir.types.GetUnitTy()), "finalize")
+        finalize.SetFuncKind(FuncKind.FINALIZER)
+        finalize.SetOwner(base)
+        ir.types.AddDefMethod(base, finalize.id)
+        let (derived, ty) = Class(ir, "Derived", [])
+        var row = ir.types.ReadDefinition(derived)
+        row.superClass = baseTy
+        ir.types.SetDefinition(derived, row)
+        let caller = ir.Declare(ir.types.GetFuncTy([int], int), "finalizable")
+        let entry = caller.Group().Block()
+        let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        entry.emit.CreateStoreElementRef(caller.Param(0), slot, [0], entry.id)
+        entry.Exit(value: Some(entry.emit.CreateField(int, slot, [0], entry.id)))
+        ir.Finish()
+
+        CheckUnchanged(caller)
+        @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 1)
+    }
+
+    @TestCase
+    func IdentityComparisonsBlockEvenWhenDead(): Unit {
+        let ir = OptIR("scalar")
+        let bool = ir.types.GetBoolTy()
+        let (_, ty) = Class(ir, "Node", [])
+        let ref = ir.types.GetRefTy(ty)
+        let caller = ir.Declare(ir.types.GetFuncTy([], ir.types.GetUnitTy()), "identity")
+        let entry = caller.Group().Block()
+        let a = entry.Allocate(ref, ty)
+        let b = entry.Allocate(ref, ty)
+        entry.Binary(ExprKind.EQUAL, bool, a, a)
+        entry.Binary(ExprKind.NOTEQUAL, bool, b, b)
+        entry.Exit()
+        ir.Finish()
+
+        CheckUnchanged(caller)
+        @Expect(Exprs(caller, ExprKind.ALLOCATE).size, 2)
+    }
+
+    @TestCase
+    func AmbiguousAndPartiallyInitializedBranchesStay(): Unit {
+        for (bothInitialized in [true, false]) {
+            let ir = OptIR("scalar")
+            let int = ir.types.GetInt64Ty()
+            let (_, ty) = Class(ir, "Node", [int])
+            let caller = ir.Declare(ir.types.GetFuncTy([ir.types.GetBoolTy(), int, int], int), "join")
+            let root = caller.Group()
+            let entry = root.Block()
+            let left = root.Block()
+            let right = root.Block()
+            let join = root.Block()
+            let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+            entry.Branch(caller.Param(0), left, right)
+            left.emit.CreateStoreElementRef(caller.Param(1), slot, [0], left.id)
+            if (bothInitialized) { right.emit.CreateStoreElementRef(caller.Param(2), slot, [0], right.id) }
+            left.Jump(join)
+            right.Jump(join)
+            join.Exit(value: Some(join.emit.CreateField(int, slot, [0], join.id)))
+            ir.Finish()
+
+            CheckUnchanged(caller)
+        }
+    }
+
+    @TestCase
+    func UnknownPathAndReadBeforeStoreStay(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let (_, ty) = Class(ir, "Node", [int])
+        let ref = ir.types.GetRefTy(ty)
+        let caller = ir.Declare(ir.types.GetFuncTy([int], int), "unknownPath")
+        let entry = caller.Group().Block()
+        let byName = entry.Allocate(ref, ty)
+        entry.emit.CreateStoreElementRef(caller.Param(0), byName, [0], entry.id)
+        entry.emit.CreateFieldByName(int, byName, ["field0"], entry.id)
+        let invalid = entry.Allocate(ref, ty)
+        entry.emit.CreateField(int, invalid, [1], entry.id)
+        let uninit = entry.Allocate(ref, ty)
+        let read = entry.emit.CreateField(int, uninit, [0], entry.id)
+        entry.emit.CreateStoreElementRef(caller.Param(0), uninit, [0], entry.id)
+        entry.Exit(value: Some(read))
+        ir.Finish()
+
+        CheckUnchanged(caller)
+    }
+
+    @TestCase
+    func OverlappingAggregateAndSubfieldStay(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let pair = ir.types.GetTupleTy([int, int])
+        let (_, ty) = Class(ir, "Node", [pair])
+        let caller = ir.Declare(ir.types.GetFuncTy([pair], int), "overlap")
+        let entry = caller.Group().Block()
+        let slot = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        entry.emit.CreateStoreElementRef(caller.Param(0), slot, [0], entry.id)
+        entry.Exit(value: Some(entry.emit.CreateField(int, slot, [0, 1], entry.id)))
+        ir.Finish()
+
+        CheckUnchanged(caller)
+    }
+
+    @TestCase
+    func ExclaveCallerRegionAndThrowingAllocationStay(): Unit {
+        let ir = OptIR("scalar")
+        let int = ir.types.GetInt64Ty()
+        let (_, ty) = Class(ir, "Node", [int])
+        let local = ir.types.WithModal(ty, 2)
+        let signature = ir.types.GetFuncTy([int], int)
+        let caller = ir.Declare(signature, "region")
+        caller.EnableAttr(Attribute.EXCLAVE)
+        let entry = caller.Group().Block()
+        let regionSlot = entry.Allocate(ir.types.GetRefTy(local), local)
+        entry.emit.CreateStoreElementRef(caller.Param(0), regionSlot, [0], entry.id)
+        entry.Exit(value: Some(entry.emit.CreateField(int, regionSlot, [0], entry.id)))
+
+        let throwing = ir.Declare(signature, "throwing")
+        let root = throwing.Group()
+        let start = root.Block()
+        let normal = root.Block()
+        let error = root.Block()
+        let slot = start.emit.CreateTryAllocate(ir.types.GetRefTy(ty), ty, normal.id, error.id, start.id)
+        normal.emit.CreateStoreElementRef(throwing.Param(0), slot, [0], normal.id)
+        normal.Exit(value: Some(normal.emit.CreateField(int, slot, [0], normal.id)))
+        error.Exit(value: Some(throwing.Param(0)))
+        let pkg = ir.Finish()
+        caller.Verify()
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).RegionEscape(regionSlot.id))
+        CheckUnchanged(caller)
+        throwing.Verify()
+        ArenaSetMemRegion().RunOnPackage(pkg)
+        caller.Verify()
+        @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).RegionEscape(regionSlot.id))
+        CheckUnchanged(caller)
+        CheckUnchanged(throwing)
+        @Expect(Exprs(throwing, ExprKind.TRY_ALLOCATE).size, 1)
+    }
+}
