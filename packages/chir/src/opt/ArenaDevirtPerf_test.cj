@@ -710,6 +710,15 @@ class ArenaDevirtPerfTest {
 
     @TestCase
     func concreteClassExtensionRequiresAnUnconstrainedMatch(): Unit {
+        checkConcreteExtensions([0, 1, 2, 3])
+    }
+
+    @TestCase
+    func boundedTableRejectsUnconstrainedSiblingMethod(): Unit {
+        checkConcreteExtensions([4])
+    }
+
+    private func checkConcreteExtensions(modes: Array<Int64>): Unit {
         // Same bounds discipline as boxed values: a non-boxed exact class receiver must
         // not dispatch to a conditional extension whose binder carries a bound.
         // mode 0: unconstrained extension (positive control, 1 rewrite).
@@ -718,8 +727,11 @@ class ArenaDevirtPerfTest {
         //         a bounded sibling extension, as MergeSibling produces (0 rewrites).
         // mode 3: the same sibling shape without the `where` bound on S (positive
         //         control for mode 2, 1 rewrite).
-        for (mode in [0, 1, 2, 3]) {
-            let constrained = mode == 1 || mode == 2
+        // mode 4: same unbounded sibling method as mode 3, but only the table
+        //         owner has a bound. Only ExactTarget can reject this table.
+        for (mode in modes) {
+            let boundedTable = mode == 1 || mode == 4
+            let constrained = boundedTable || mode == 2
             let f = OptPackageFixture()
             let types = f.types
             let iface = f.Nominal("Readable", interfaceDef: true)
@@ -746,7 +758,7 @@ class ArenaDevirtPerfTest {
             binder.binderId = 0
             binder.nameId = types.strings.Intern("T")
             let param = types.InternType(binder, [])
-            if (mode == 1) { types.SetTypeAuxiliary(param, [ifaceRef]) }
+            if (boundedTable) { types.SetTypeAuxiliary(param, [ifaceRef]) }
             let pattern = f.Ty(TypeKind.TYPE_CLASS, def: owner, args: [param])
             let concrete = f.Ty(TypeKind.TYPE_CLASS, def: owner, args: [f.int])
             var definition = types.ReadDefinition(extId)
@@ -759,7 +771,7 @@ class ArenaDevirtPerfTest {
             // The implementation's `this` parameter must be expressed in its own
             // owner's binder, otherwise the sibling arm fails for an unrelated reason.
             var methodSelf = pattern
-            if (mode == 2 || mode == 3) {
+            if (mode >= 2) {
                 let sibling = types.ReadType(f.Nominal("CellSiblingExtension")).defId
                 var siblingBinder = TypeSlot()
                 siblingBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
@@ -785,11 +797,16 @@ class ArenaDevirtPerfTest {
 
             @Expect(ArenaTypeAnalysis(caller.body).ConcreteType(receiver), concrete)
             @Expect(ArenaOptSubtype(types, concrete, iface), true)
-            // Positive control (unconstrained): exactly one rewrite. Negative
-            // control (`where T <: Readable`): no rewrite.
-            @Expect(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 2), if (constrained) { 0i64 } else { 1i64 })
+            let rewrites = ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 2)
             let call = caller.body.ReadValue(result).defExpr
-            @Expect(ArenaKind(caller.body, call), if (constrained) { ExprKind.INVOKE } else { ExprKind.APPLY })
+            if (constrained) {
+                @Expect(rewrites, 0i64)
+                @Expect(ArenaKind(caller.body, call), ExprKind.INVOKE)
+            } else {
+                @Expect(rewrites, 1i64)
+                @Expect(ArenaKind(caller.body, call), ExprKind.APPLY)
+                @Expect(caller.body.ReadValue(caller.body.Operand(call, 0)).meta, method)
+            }
             caller.Verify()
         }
     }
