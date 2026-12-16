@@ -55,11 +55,11 @@ public func ${name}Words(): Array<Int64> { Array<Int64>(3, repeat: 0) }
     }
   }
   writeFileSync(join(cwd, 'main.cj'), `foreign {
-    func leftUInt8(): UInt64
-    func leftInt64(): UInt64
-    func rightUInt8(): UInt64
-    func rightInt64(): UInt64
-    func CJ_MCC_IsSubType(a: UInt64, b: UInt64): Bool
+    func leftUInt8(): CPointer<Unit>
+    func leftInt64(): CPointer<Unit>
+    func rightUInt8(): CPointer<Unit>
+    func rightInt64(): CPointer<Unit>
+    func CJ_MCC_IsSubType(a: CPointer<Unit>, b: CPointer<Unit>): Bool
 }
 main(): Int64 {
     unsafe {
