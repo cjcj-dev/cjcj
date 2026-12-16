@@ -121,13 +121,14 @@ def check_checked_sum(ir):
     sibling = function(ir, r"_CN7default21checkedSumWithSiblingH[^\s(]+")
     varying = function(ir, "_CN7default10varyingSumHl")
     div_rem = function(ir, r"_CN7default13checkedDivRemH[^\s(]+")
+    fast_path = re.compile(r"(?:checked\.sum\.fast:|\bmul nsw i128\b)")
     for body in (checked, sibling):
-        assert "checked.sum.fast:" in body, "invariant checked sum has no fast path"
+        assert fast_path.search(body), "invariant checked sum has no fast path"
         assert "@llvm.sadd.with.overflow.i64" in body, (
             "invariant checked sum lost its original overflow path"
         )
-    assert "checked.sum.fast:" not in varying, "loop-varying additions were folded"
-    assert "checked.sum.fast:" not in div_rem, "loop with division or remainder was folded"
+    assert not fast_path.search(varying), "loop-varying additions were folded"
+    assert not fast_path.search(div_rem), "loop with division or remainder was folded"
     for op in ("sdiv", "srem"):
         assert re.search(rf"\b{op} i64\b", div_rem), f"missing {op} in the checked loop"
 
