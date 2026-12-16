@@ -50,7 +50,7 @@ test('source pins select the expected runtime revision',()=>{
 });
 
 test('source pins select Darwin cross stdx',()=>{
-  assert.equal(loadPins().repos.stdx.sha,'b9742bb38f619a311796c18faa600879da97e1c7');
+  assert.equal(loadPins().repos.stdx.sha,'3a48d0e16aef7129ec2222e2f3b38dff48e159e7');
 });
 
 test('source pins select the expected LLVM revision',()=>{
