@@ -715,14 +715,16 @@ class OpaquePointerCodeGenTest {
             let native = unsafe { LLVMPointerType(view, 0u32) }
             let managed = unsafe { LLVMPointerType(view, 1u32) }
             let fn = module.GetOrInsertFunction("view_arguments",
-                ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([native, managed])))
-            AddAggregateParamAttribute(fn, 0u32, view, size: 24)
-            AddAggregateParamAttribute(fn, 0u32, view, size: 8)
-            AddAggregateParamAttribute(fn, 1u32, view, size: 24)
+                ArenaCGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([native, managed, native])))
+            AddAggregateParamAttribute(fn, 0u32, view, size: 24, isCoreArray: true)
+            AddAggregateParamAttribute(fn, 0u32, view, size: 8, isCoreArray: true)
+            AddAggregateParamAttribute(fn, 1u32, view, size: 24, isCoreArray: true)
+            AddAggregateParamAttribute(fn, 2u32, view, size: 24)
             let attr = GetAttributeAtIndex(fn, 1u32, "dereferenceable")
             @Assert(!attr.isNull())
             @Expect(unsafe { LLVMGetEnumAttributeValue(attr) }, 24u64)
             @Expect(!HasAttributeAtIndex(fn, 2u32, "dereferenceable"))
+            @Expect(!HasAttributeAtIndex(fn, 3u32, "dereferenceable"))
             @Assert(module.Verify())
         } finally {
             module.Clear()
