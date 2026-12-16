@@ -455,7 +455,7 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
         return None
     }
     let valueTy = valueCGType.GetOriginal().StripAllRefs()
-    let pointerBackedEnumValue = valueCGType.IsOptionLikeNonRef()
+    let pointerBackedEnumValue = valueCGType.IsOptionLikeNonRef() || valueCGType.IsOptionLikeStructNiche()
     if (!(valueCGType.IsStructPtrType() || valueTy.IsString() ||
         (!valueCGType.IsReference() && (valueTy.IsStruct() || valueTy.IsTuple() || valueTy.IsVArray())) ||
         pointerBackedEnumValue)) {
@@ -561,14 +561,10 @@ public func GenerateGetElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr): L
                 }
                 return irBuilder.CreateStructGEP(layoutType, payload, 0u32)
             }
-            if (cgEnumType.IsOptionLikeRef()) {
+            if (cgEnumType.IsOptionLikeRef() || cgEnumType.IsOptionLikeStructNiche()) {
                 let retValue = irBuilder.CreateEntryAlloca(
                     unsafe { LLVMInt1TypeInContext(irBuilder.GetLLVMContext().raw) })
-                let tag = if (cgEnumType.IsAntiOptionLike()) {
-                    irBuilder.CallIntrinsicIsNonNull(value)
-                } else {
-                    irBuilder.CallIntrinsicIsNull(value)
-                }
+                let tag = irBuilder.GetOptionLikeReferenceTag(cgEnumType, value)
                 irBuilder.CreateStore(tag, retValue)
                 return retValue
             }

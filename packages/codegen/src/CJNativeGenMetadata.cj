@@ -937,6 +937,7 @@ private func GetEnumKindName(cgMod: CGModule, ed: ArenaDefinition): String {
         case CGEnumTypeKind.EXHAUSTIVE_OTHER => "enumKind1"
         case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF => "enumKind2"
         case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF => "enumKind2"
+        case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_STRUCT_NICHE => "enumKind2"
         case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T => "enumKind2"
         case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF => "enumKind3"
         case _ => "UNKNOWN"

@@ -232,12 +232,8 @@ extend IRBuilder2 {
                 ArrayList<LLVMBasicBlockRef>([blocks[0], blocks[1]]))
             return phi
         }
-        if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF) {
-            return if (cgEnumType.IsAntiOptionLike()) {
-                CallIntrinsicIsNonNull(cgEnum.GetRawValue())
-            } else {
-                CallIntrinsicIsNull(cgEnum.GetRawValue())
-            }
+        if (cgEnumType.IsOptionLikeRef() || cgEnumType.IsOptionLikeStructNiche()) {
+            return GetOptionLikeReferenceTag(cgEnumType, enumValue)
         }
         if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF) {
             let i1Type = unsafe { LLVMInt1TypeInContext(GetLLVMContext().raw) }
@@ -255,6 +251,16 @@ extend IRBuilder2 {
         }
         CJC_ASSERT(false)
         return LLVMNullValue()
+    }
+
+    func GetOptionLikeReferenceTag(enumType: ArenaCGType, value: LLVMValueRef): LLVMValueRef {
+        // Eligibility proves that the aggregate address is also the reference slot address.
+        // Use the usual reference load so managed and static storage receive their read barriers.
+        let reference = if (enumType.IsOptionLikeStructNiche()) {
+            CreateLoad(ArenaCGType.GetRefType(GetLLVMContext()), value, name: "enum.niche")
+        } else { value }
+        return if (enumType.IsAntiOptionLike()) { CallIntrinsicIsNonNull(reference) }
+            else { CallIntrinsicIsNull(reference) }
     }
 
     private func GetOptionLikeNonRefAssociatedValue(enumType: ArenaTypeRef, associatedValueType: ArenaTypeRef,
@@ -396,7 +402,7 @@ extend IRBuilder2 {
                 ArrayList<LLVMBasicBlockRef>([blocks[0], blocks[1]]))
             return phi
         }
-        if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF) {
+        if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF || cgEnumType.IsOptionLikeStructNiche()) {
             CJC_ASSERT(index == 1u64)
             return cgEnum.GetRawValue()
         }

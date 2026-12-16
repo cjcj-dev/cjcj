@@ -886,6 +886,25 @@ extend IRBuilder2 {
             CallGCWrite(storedValue, objectValue, typedPayload, GCWriteStrength.STRONG, writeKind: writeKind)
             return
         }
+        if ((valueTy.IsStruct() || valueTy.IsTuple() || valueCGType.IsOptionLikeStructNiche()) &&
+            IsTypeContainsRef(valueCGType.GetLLVMType())) {
+            let storedValueType = unsafe { LLVMTypeOf(storedValue) }
+            let sourcePtr = if (!storedValueType.isNull() && unsafe { LLVMGetTypeKind(storedValueType) } == 12) {
+                storedValue
+            } else {
+                let tmp = CreateEntryAlloca(valueCGType, name: "generic.tuple")
+                StoreAggregateArgToSlot(storedValue, tmp)
+                tmp
+            }
+            let size = unsafe {
+                LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw),
+                    cgMod.GetTypeSize(valueCGType.GetLLVMType()), 0)
+            }
+            CallGCWriteAgg(valueCGType.GetLayoutType(),
+                ArrayList<LLVMValueRef>([objectValue, typedPayload, sourcePtr, size]),
+                untrustedRef: Some(IsUntrustedRefCHIRType(valueTy)), writeKind: writeKind)
+            return
+        }
         let addrType = cgMod.GetArenaCGType(GetCGContext().declarations.GetRefTy(valueTy),
             addrSpace: 1u32)
         CreateStore(CGValue(storedValue, valueCGType), CGValue(typedPayload, addrType))

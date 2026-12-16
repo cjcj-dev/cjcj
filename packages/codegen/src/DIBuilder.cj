@@ -1754,7 +1754,6 @@ public class DIBuilder {
         let diFile = GetOrCreateFile(position)
         let argTy = GetOptionLikeArgTy(enumTy, cgMod)
         let argType = GetOrCreateType(argTy)
-        let constructorType = GetOrCreateEnumCtorType(enumTy)
         let cgType = cgMod.GetArenaCGType(enumTy).GetLLVMType()
         let totalSize = GetTypeSize(cgType)
         let defPackage = createNameSpace(compileUnit, enumDef.GetPackageName(), false)
@@ -1765,6 +1764,11 @@ public class DIBuilder {
         let fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             totalSize + boxOffset, unsafe { LLVMDITypeGetAlignInBits(argType) }, FlagZero, "$" + boxOffset.toString() + "_" + enumTy.ToString())
         let align = cgMod.GetABITypeAlignment(cgType)
+        if (cgMod.GetArenaCGType(enumTy).IsOptionLikeStructNiche()) {
+            enumMembers.add(createMemberType(fwdDecl, "val", diFile, 0u32, totalSize, align, boxOffset, FlagZero, argType))
+            return fwdDecl
+        }
+        let constructorType = GetOrCreateEnumCtorType(enumTy)
         let ctorCodeGenType = unsafe { LLVMStructGetTypeAtIndex(cgType, 0u32) }
         enumMembers.add(createMemberType(fwdDecl, "constructor", diFile, 0u32,
             GetTypeSize(ctorCodeGenType), align, boxOffset, FlagZero, constructorType))
