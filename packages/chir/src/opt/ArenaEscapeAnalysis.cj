@@ -1,0 +1,788 @@
+package cjcj::chir.opt
+
+import cjcj::chir.*
+import cjcj::utils.{CORE_PACKAGE_NAME, REF_PACKAGE_NAME, REFLECT_PACKAGE_NAME, STD_LIB_WEAK_REF}
+import std.collection.*
+
+public enum ArenaEscapeState <: Equatable<ArenaEscapeState> {
+    | NoEscape | ArgEscape | GlobalEscape
+
+    public func Join(other: ArenaEscapeState): ArenaEscapeState {
+        if (IsGlobalEscape() || other.IsGlobalEscape()) { return GlobalEscape }
+        if (IsNoEscape()) { return other }
+        return this
+    }
+
+    public func IsNoEscape(): Bool {
+        match (this) {
+            case NoEscape => true
+            case _ => false
+        }
+    }
+
+    public func IsGlobalEscape(): Bool {
+        match (this) {
+            case GlobalEscape => true
+            case _ => false
+        }
+    }
+
+    public operator func ==(other: ArenaEscapeState): Bool {
+        IsNoEscape() == other.IsNoEscape() && IsGlobalEscape() == other.IsGlobalEscape()
+    }
+
+    public operator func !=(other: ArenaEscapeState): Bool { !(this == other) }
+}
+
+public enum ArenaEscapeReason {
+    | CallerVisible | CallerRegion | GlobalStorage | CalleeHeap | OpaqueCall | Spawn | Exception
+    | Reflection | ClosureCapture | WeakOrFinalizable | DynamicLayout | UnsupportedExpression | AnalysisLimit
+}
+
+public struct ArenaRejectedAllocation {
+    public let functionId: FuncId
+    public let expr: ExprId
+    public let value: ValId
+    public let state: ArenaEscapeState
+    public let reason: ArenaEscapeReason
+
+    init(functionId: FuncId, expr: ExprId, value: ValId, state: ArenaEscapeState, reason: ArenaEscapeReason) {
+        this.functionId = functionId
+        this.expr = expr
+        this.value = value
+        this.state = state
+        this.reason = reason
+    }
+}
+
+// A projected location records its first enclosing field. ARENA_INVALID_ID
+// means the whole destination, including effects through an imprecise path.
+private func EscapePlace(root: UInt32, field!: UInt32 = ARENA_INVALID_ID): UInt64 {
+    (UInt64(root) << 32) | UInt64(field)
+}
+private func EscapeRoot(place: UInt64): UInt32 { UInt32(place >> 32) }
+private func EscapeField(place: UInt64): UInt32 { UInt32(place & 0xFFFF_FFFFu64) }
+private const ESCAPE_UNKNOWN: UInt64 = 0xFFFF_FFFF_FFFF_FFFFu64
+private const ESCAPE_GRAPH_ITERATIONS: Int64 = 64
+private const ESCAPE_SCC_ITERATIONS: Int64 = 16
+private const ESCAPE_LAYOUT_DEPTH: Int64 = 16
+
+// Source-parameter effects. A heap effect includes references reachable from
+// the parameter. Field effects are relative to the callee's formal parameters.
+public class ArenaEscapeSummary {
+    private let heap: Array<Bool>
+    private let returned: Array<Bool>
+    private let callerStorage: Array<Bool>
+    private let fields: Array<HashSet<UInt64>>
+    public let widened: Bool
+
+    init(count: Int64, widened!: Bool = false) {
+        this.widened = widened
+        heap = Array<Bool>(count, repeat: widened)
+        returned = Array<Bool>(count, repeat: widened)
+        callerStorage = Array<Bool>(count, repeat: widened)
+        fields = Array<HashSet<UInt64>>(count, { _ => HashSet<UInt64>() })
+    }
+
+    public func ParameterCount(): Int64 { heap.size }
+    public func EscapesToHeap(parameter: Int64): Bool { heap[parameter] }
+    public func FlowsToReturn(parameter: Int64): Bool { returned[parameter] }
+    // Storage in the caller's region can retain an argument even when the
+    // call has no reference-valued result.
+    public func FlowsToCallerRegion(parameter: Int64): Bool { callerStorage[parameter] }
+    public func FlowsToParameterField(source: Int64, destination: Int64, field!: UInt32 = ARENA_INVALID_ID): Bool {
+        let effects = fields[source]
+        effects.contains(EscapePlace(UInt32(destination))) ||
+            effects.contains(EscapePlace(UInt32(destination), field: field))
+    }
+
+    func FieldEffects(source: Int64): HashSet<UInt64> { fields[source] }
+
+    func Record(parameter: Int64, leaks: Bool, returns: Bool, retainsInRegion: Bool, writes: HashSet<UInt64>): Unit {
+        heap[parameter] = leaks
+        returned[parameter] = returns
+        callerStorage[parameter] = retainsInRegion
+        for (place in writes) { fields[parameter].add(place) }
+    }
+
+    func SameEffects(other: ArenaEscapeSummary): Bool {
+        if (widened != other.widened || heap.size != other.heap.size) { return false }
+        for (i in 0..heap.size) {
+            if (heap[i] != other.heap[i] || returned[i] != other.returned[i] ||
+                callerStorage[i] != other.callerStorage[i] || fields[i].size != other.fields[i].size) { return false }
+            for (place in fields[i] where !other.fields[i].contains(place)) { return false }
+        }
+        return true
+    }
+}
+
+// ValIds are body-local. The package table indexes these snapshots by FuncId.
+public class ArenaEscapeFunctionFacts {
+    private let values: Array<ValId>
+    private let states: Array<ArenaEscapeState>
+    private let modes: Array<CHIRMode>
+    private let regions: Array<Bool>
+    private let candidates: Array<ValId>
+    private let rejected: Array<ArenaRejectedAllocation>
+    public let summary: ArenaEscapeSummary
+
+    init(values: Array<ValId>, states: Array<ArenaEscapeState>, modes: Array<CHIRMode>, regions: Array<Bool>,
+        candidates: Array<ValId>, rejected: Array<ArenaRejectedAllocation>, summary: ArenaEscapeSummary) {
+        this.values = values
+        this.states = states
+        this.modes = modes
+        this.regions = regions
+        this.candidates = candidates
+        this.rejected = rejected
+        this.summary = summary
+    }
+
+    private func Index(value: ValId): Option<Int64> {
+        let index = Int64(ArenaValueIndex(value))
+        if (index >= values.size || values[index] != value) { return None }
+        return Some(index)
+    }
+
+    public func EscapeState(value: ValId): ArenaEscapeState {
+        states[Index(value) ?? return ArenaEscapeState.GlobalEscape]
+    }
+
+    public func LocalMode(value: ValId): CHIRMode { modes[Index(value) ?? return CHIRMode.NONE] }
+    public func RegionEscape(value: ValId): Bool { regions[Index(value) ?? return false] }
+    public func NonEscapingAllocations(): Array<ValId> { candidates.clone() }
+    public func RejectedCandidates(): Array<ArenaRejectedAllocation> { rejected.clone() }
+}
+
+// Recompute these facts after IR changes. The snapshots use the IDs of the
+// analyzed bodies and contain no references that can edit those bodies.
+public class ArenaEscapeAnalysis {
+    private let functions = HashMap<FuncId, ArenaEscapeFunctionFacts>()
+    private init() {}
+
+    public static func AnalyzeFunction(body: ChirFuncArena): ArenaEscapeFunctionFacts {
+        ArenaEscapeGraph(body, HashMap<FuncId, ArenaEscapeSummary>()).Run()
+    }
+
+    public static func AnalyzePackage(pkg: ChirArenaPackage): ArenaEscapeAnalysis {
+        let analysis = ArenaEscapeAnalysis()
+        let calls = ArenaCallGraph(pkg, directOnly: true)
+        let summaries = HashMap<FuncId, ArenaEscapeSummary>()
+        for (component in calls.DirectBottomUpSCCs()) {
+            if (!calls.IsDirectRecursive(component[0])) {
+                let id = component[0]
+                let body = pkg.GetBody(id) ?? continue
+                let facts = ArenaEscapeGraph(body, summaries).Run()
+                analysis.functions[id] = facts
+                summaries[id] = facts.summary
+                continue
+            }
+
+            let bodies = ArrayList<ChirFuncArena>()
+            for (id in component) {
+                let body = pkg.GetBody(id) ?? continue
+                bodies.add(body)
+                summaries[id] = ArenaEscapeSummary(Int64(EscapeParameters(body).size))
+            }
+            var converged = false
+            for (_ in 0..ESCAPE_SCC_ITERATIONS) {
+                let next = Array<ArenaEscapeFunctionFacts>(bodies.size, { i =>
+                    ArenaEscapeGraph(bodies[i], summaries).Run()
+                })
+                converged = true
+                for (i in 0..bodies.size) {
+                    let id = bodies[i].FunctionId()
+                    converged = next[i].summary.SameEffects(summaries[id]) && converged
+                    analysis.functions[id] = next[i]
+                    summaries[id] = next[i].summary
+                }
+                if (converged) { break }
+            }
+            if (!converged) {
+                for (body in bodies) {
+                    let id = body.FunctionId()
+                    let facts = ArenaEscapeGraph(body, summaries).Run(widen: true)
+                    analysis.functions[id] = facts
+                    summaries[id] = facts.summary
+                }
+            }
+        }
+        return analysis
+    }
+
+    public func FunctionFacts(id: FuncId): Option<ArenaEscapeFunctionFacts> { functions.get(id) }
+
+    public func EscapeState(id: FuncId, value: ValId): ArenaEscapeState {
+        FunctionFacts(id).map({ facts => facts.EscapeState(value) }) ?? ArenaEscapeState.GlobalEscape
+    }
+
+    public func NonEscapingAllocations(id: FuncId): Array<ValId> {
+        FunctionFacts(id).map({ facts => facts.NonEscapingAllocations() }) ?? []
+    }
+
+    public func RejectedCandidates(id: FuncId): Array<ArenaRejectedAllocation> {
+        FunctionFacts(id).map({ facts => facts.RejectedCandidates() }) ?? []
+    }
+}
+
+private func EscapeParameters(body: ChirFuncArena): Array<ValId> {
+    let root = body.RootGroup()
+    if (root == ARENA_INVALID_ID) { return [] }
+    return ArenaOptParameters(body, body.ReadGroup(root))
+}
+
+private func EscapeLocalMode(types: ChirTypeReader, ty: ChirTypeId): CHIRMode {
+    var base = ty
+    while (ArenaTypeIs(types, base, TypeKind.TYPE_REFTYPE) || ArenaTypeIs(types, base, TypeKind.TYPE_BOXTYPE)) {
+        base = types.TypeArgument(base, 0)
+    }
+    if (base == ARENA_INVALID_ID) { return CHIRMode.NONE }
+    return match (types.ReadType(base).modal) {
+        case 1 => CHIRMode.MAYBE
+        case 2 => CHIRMode.MUST
+        case _ => CHIRMode.NONE
+    }
+}
+
+private func EscapePlainValue(types: ChirTypeReader, ty: ChirTypeId): Bool {
+    ArenaIsScalarType(types, ty) || ArenaTypeIs(types, ty, TypeKind.TYPE_UNIT) ||
+        ArenaTypeIs(types, ty, TypeKind.TYPE_NOTHING) || ArenaTypeIs(types, ty, TypeKind.TYPE_VOID)
+}
+
+private class ArenaEscapeLocation {
+    let origins = HashSet<UInt64>()
+    let contents = HashSet<UInt64>()
+    let fields = HashSet<UInt64>()
+    var heap: Option<ArenaEscapeReason> = None
+    var returned = false
+    var region = false
+    var callerStorage = false
+}
+
+private class ArenaEscapeGraph {
+    private let body: ChirFuncArena
+    private let types: ChirTypeReader
+    private let summaries: HashMap<FuncId, ArenaEscapeSummary>
+    private let values: Array<ValId>
+    private let modes: Array<CHIRMode>
+    private let tracked: Array<Bool>
+    private let locations: Array<ArenaEscapeLocation>
+    private let params: Array<ValId>
+    private let paramIndex = HashMap<ValId, Int64>()
+    private let allocations = ArrayList<ExprId>()
+    private let callerContents = HashSet<UInt64>()
+    private let rootReturn: ValId
+    private let exclaveFunction: Bool
+    private let returnsReceiver: Bool
+    private var changed = false
+
+    init(body: ChirFuncArena, summaries: HashMap<FuncId, ArenaEscapeSummary>) {
+        this.body = body
+        this.summaries = summaries
+        let reader = body.Types()
+        types = reader
+        let count = Int64(body.ValueCount())
+        values = Array<ValId>(count, { i => body.ValueIdAt(UInt32(i)) })
+        modes = values.map({ value => EscapeLocalMode(reader, body.ReadValue(value).typeId) })
+        tracked = values.map({ value => !EscapePlainValue(reader, body.ReadValue(value).typeId) })
+        locations = Array<ArenaEscapeLocation>(count, { _ => ArenaEscapeLocation() })
+        params = EscapeParameters(body)
+        let root = body.RootGroup()
+        rootReturn = if (root == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { body.ReadGroup(root).returnValue }
+        let id = body.FunctionId()
+        let decl = if (id == ARENA_INVALID_ID) { FuncSlot() } else { reader.ReadFunction(id) }
+        exclaveFunction = (decl.attrBits & ArenaAttr(Attribute.EXCLAVE)) != 0
+        returnsReceiver = id != ARENA_INVALID_ID && ArenaOptConstructorReturnsReceiver(reader, decl)
+    }
+
+    func Run(widen!: Bool = false): ArenaEscapeFunctionFacts {
+        Seed()
+        var converged = false
+        if (!widen) {
+            for (_ in 0..ESCAPE_GRAPH_ITERATIONS) {
+                changed = false
+                for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) { Visit(expr) }
+                SeedReturns()
+                Propagate()
+                if (!changed) {
+                    converged = true
+                    break
+                }
+            }
+        }
+        return Snapshot(!converged)
+    }
+
+    private func Location(value: ValId): ArenaEscapeLocation { locations[Int64(ArenaValueIndex(value))] }
+    private func Origins(value: ValId): HashSet<UInt64> { Location(value).origins }
+    private func TypeOf(value: ValId): ChirTypeId { body.ReadValue(value).typeId }
+
+    private func Add(set: HashSet<UInt64>, place: UInt64): Unit {
+        if (set.add(place)) { changed = true }
+    }
+
+    private func Include(set: HashSet<UInt64>, incoming: HashSet<UInt64>): Unit {
+        if (refEq(set, incoming)) { return }
+        for (place in incoming) { Add(set, place) }
+    }
+
+    private func Heap(location: ArenaEscapeLocation, reason: ArenaEscapeReason): Unit {
+        if (location.heap.isNone()) {
+            location.heap = Some(reason)
+            changed = true
+        }
+    }
+
+    private func Return(location: ArenaEscapeLocation, region: Bool): Unit {
+        if (!location.returned || (region && !location.region)) {
+            location.returned = true
+            location.region = location.region || region
+            changed = true
+        }
+    }
+
+    private func RetainInCallerRegion(location: ArenaEscapeLocation): Unit {
+        if (!location.callerStorage) {
+            location.callerStorage = true
+            location.region = true
+            changed = true
+        }
+    }
+
+    private func HeapValue(value: ValId, reason: ArenaEscapeReason): Unit {
+        for (place in Origins(value) where place != ESCAPE_UNKNOWN) { Heap(Location(EscapeRoot(place)), reason) }
+    }
+
+    private func ReturnValue(value: ValId, region: Bool): Unit {
+        // Local results can refer to the caller's region even after the
+        // canonicalizer has flattened explicit exclave groups.
+        let callerRegion = region || modes[Int64(ArenaValueIndex(value))] != CHIRMode.NONE
+        if (callerRegion) { Return(Location(value), true) }
+        for (place in Origins(value) where place != ESCAPE_UNKNOWN) {
+            Return(Location(EscapeRoot(place)), callerRegion)
+        }
+    }
+
+    private func Seed(): Unit {
+        for (i in 0..params.size) { paramIndex[params[i]] = i }
+        for (i in 0..values.size) {
+            let value = values[i]
+            let tag = ArenaValueTag(value)
+            if (paramIndex.contains(value)) {
+                if (tracked[i]) { Origins(value).add(EscapePlace(value)) }
+            } else if (tag == ARENA_GLOBAL || (tracked[i] && tag != ARENA_LOCAL)) {
+                Origins(value).add(ESCAPE_UNKNOWN)
+            } else if (tracked[i] && (body.ReadValue(value).defExpr == ARENA_INVALID_ID ||
+                body.IsDeleted(body.ReadValue(value).defExpr))) {
+                Origins(value).add(ESCAPE_UNKNOWN)
+            }
+        }
+
+        for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
+            let value = body.ReadExpr(expr).result
+            match (ArenaKind(body, expr)) {
+                case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE | ExprKind.BOX |
+                    ExprKind.RAW_ARRAY_ALLOCATE | ExprKind.TRY_RAW_ARRAY_ALLOCATE =>
+                    allocations.add(expr)
+                    Origins(value).add(EscapePlace(value))
+                    if (let Some(reason) <- AllocationRejection(expr)) { Heap(Location(value), reason) }
+                    let (functionGroup, inExclave) = Scope(expr)
+                    if (functionGroup != body.RootGroup()) { Heap(Location(value), ArenaEscapeReason.ClosureCapture) }
+                    if (modes[Int64(ArenaValueIndex(value))] != CHIRMode.NONE &&
+                        (inExclave || !HasFrameRegion(expr))) {
+                        RetainInCallerRegion(Location(value))
+                    }
+                case ExprKind.TUPLE | ExprKind.VARRAY | ExprKind.LAMBDA => Origins(value).add(EscapePlace(value))
+                case _ => ()
+            }
+        }
+    }
+
+    // A local allocation in a flattened exclave can lack a group or an
+    // attribute. A live marker earlier in its block proves frame ownership.
+    private func HasFrameRegion(expr: ExprId): Bool {
+        var prior = body.ReadLink(expr).prev
+        for (_ in 0..ESCAPE_GRAPH_ITERATIONS) {
+            if (prior == ARENA_INVALID_ID) { break }
+            let kind = ArenaKind(body, prior)
+            if (kind == ExprKind.START_REGION) { return true }
+            if (kind == ExprKind.END_REGION) { return false }
+            prior = body.ReadLink(prior).prev
+        }
+        return false
+    }
+
+    // The group walk handles both explicit exclave groups and the function
+    // attribute used by region lowering.
+    private func Scope(expr: ExprId): (GroupId, Bool) {
+        var group = body.ReadBlock(body.ReadLink(expr).parent).group
+        var inExclave = false
+        while (true) {
+            let owner = body.ReadGroup(group).ownerExpr
+            if (owner == ARENA_INVALID_ID) { return (group, inExclave || exclaveFunction) }
+            match (ArenaKind(body, owner)) {
+                case ExprKind.LAMBDA =>
+                    return (group, inExclave || ArenaHasAttr(body.ExprAttributes(owner), Attribute.EXCLAVE))
+                case ExprKind.EXCLAVE => inExclave = true
+                case _ => ()
+            }
+            group = body.ReadBlock(body.ReadLink(owner).parent).group
+        }
+        return (group, inExclave)
+    }
+
+    private func SeedReturns(): Unit {
+        if (returnsReceiver && !params.isEmpty()) { ReturnValue(params[0], exclaveFunction) }
+        for (id in 0..body.GroupCount()) {
+            let value = body.ReadGroup(id).returnValue
+            if (value == ARENA_INVALID_ID) { continue }
+            let owner = body.ReadGroup(id).ownerExpr
+            if (id == body.RootGroup()) {
+                ReturnValue(value, exclaveFunction)
+            } else if (owner != ARENA_INVALID_ID && ArenaKind(body, owner) == ExprKind.EXCLAVE) {
+                ReturnValue(value, true)
+            } else {
+                HeapValue(value, ArenaEscapeReason.ClosureCapture)
+            }
+        }
+    }
+
+    private func Propagate(): Unit {
+        for (location in locations) {
+            // Every object reachable from escaping storage also escapes. Memory
+            // contents merge across fields and stores, including backedges.
+            for (place in location.contents where place != ESCAPE_UNKNOWN) {
+                let child = Location(EscapeRoot(place))
+                if (let Some(reason) <- location.heap) { Heap(child, reason) }
+                if (location.returned) { Return(child, location.region) }
+                if (location.callerStorage) { RetainInCallerRegion(child) }
+                Include(child.fields, location.fields)
+            }
+        }
+    }
+
+    private func Project(place: UInt64, field: UInt32): UInt64 {
+        if (place == ESCAPE_UNKNOWN || EscapeField(place) != ARENA_INVALID_ID) { return place }
+        return EscapePlace(EscapeRoot(place), field: field)
+    }
+
+    private func Field(expr: ExprId): UInt32 {
+        let path = body.Payload(expr)
+        if (path.len == 0) { return ARENA_INVALID_ID }
+        let field = body.WordAt(path, 0)
+        if (field >= UInt64(ARENA_INVALID_ID)) { return ARENA_INVALID_ID }
+        return UInt32(field)
+    }
+
+    private func Read(result: ValId, base: ValId): Unit {
+        if (!tracked[Int64(ArenaValueIndex(result))]) { return }
+        let out = Origins(result)
+        let incoming = Origins(base)
+        // A reference-valued read can see preexisting data or a callee's
+        // unmodeled writes. Keep the unknown address alongside known sources.
+        Add(out, ESCAPE_UNKNOWN)
+        for (place in incoming where place != ESCAPE_UNKNOWN) {
+            let root = EscapeRoot(place)
+            Include(out, Location(root).contents)
+            if (paramIndex.contains(root)) {
+                Add(out, EscapePlace(root))
+                // Incoming parameters may alias one another.
+                Include(out, callerContents)
+            }
+        }
+        // A second dereference through an imprecise address may observe any
+        // reference reachable from its base. Retain that base as a dependency.
+        if (incoming.contains(ESCAPE_UNKNOWN)) { Include(out, incoming) }
+    }
+
+    private func Write(source: ValId, dest: ValId, field: UInt32, inExclave: Bool): Unit {
+        let sources = Origins(source)
+        for (place in Origins(dest)) {
+            if (place == ESCAPE_UNKNOWN) {
+                HeapValue(source, ArenaEscapeReason.GlobalStorage)
+                continue
+            }
+            let root = EscapeRoot(place)
+            Include(Location(root).contents, sources)
+            if (inExclave && root == rootReturn) { Return(Location(root), true) }
+            if (let Some(index) <- paramIndex.get(root)) {
+                Include(callerContents, sources)
+                let effect = EscapePlace(UInt32(index), field: EscapeField(Project(place, field)))
+                for (origin in sources where origin != ESCAPE_UNKNOWN) {
+                    Add(Location(EscapeRoot(origin)).fields, effect)
+                }
+            }
+        }
+    }
+
+    private func Visit(expr: ExprId): Unit {
+        let row = body.ReadExpr(expr)
+        let result = row.result
+        match (ArenaKind(body, expr)) {
+            case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE | ExprKind.RAW_ARRAY_ALLOCATE |
+                ExprKind.TRY_RAW_ARRAY_ALLOCATE | ExprKind.GOTO | ExprKind.BRANCH | ExprKind.MULTIBRANCH |
+                ExprKind.START_REGION | ExprKind.END_REGION | ExprKind.DEBUGEXPR | ExprKind.EXCLAVE => ()
+            case ExprKind.CONSTANT =>
+                if (tracked[Int64(ArenaValueIndex(result))]) { Add(Origins(result), ESCAPE_UNKNOWN) }
+            case ExprKind.LOAD | ExprKind.FIELD | ExprKind.FIELD_BY_NAME | ExprKind.UNBOX_TO_VALUE =>
+                Read(result, body.Operand(expr, 0))
+            case ExprKind.GET_ELEMENT_REF | ExprKind.GET_ELEMENT_BY_NAME | ExprKind.UNBOX_TO_REF =>
+                let field = if (ArenaKind(body, expr) == ExprKind.GET_ELEMENT_REF) { Field(expr) } else { ARENA_INVALID_ID }
+                for (place in Origins(body.Operand(expr, 0))) { Add(Origins(result), Project(place, field)) }
+            case ExprKind.STORE | ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME =>
+                let field = if (ArenaKind(body, expr) == ExprKind.STORE_ELEMENT_REF) { Field(expr) } else { ARENA_INVALID_ID }
+                Write(body.Operand(expr, 0), body.Operand(expr, 1), field, Scope(expr)[1])
+            case ExprKind.RAW_ARRAY_LITERAL_INIT =>
+                for (i in 1u32..body.FirstSuccessor(expr)) {
+                    Write(body.Operand(expr, i), body.Operand(expr, 0), ARENA_INVALID_ID, false)
+                }
+                CopyResult(result, body.Operand(expr, 0))
+            case ExprKind.RAW_ARRAY_INIT_BY_VALUE =>
+                Write(body.Operand(expr, 2), body.Operand(expr, 0), ARENA_INVALID_ID, false)
+                CopyResult(result, body.Operand(expr, 0))
+            case ExprKind.TUPLE | ExprKind.VARRAY =>
+                for (i in 0..body.FirstSuccessor(expr)) {
+                    Include(Location(result).contents, Origins(body.Operand(expr, i)))
+                }
+            case ExprKind.BOX =>
+                let source = body.Operand(expr, 0)
+                Include(Location(result).contents, Origins(source))
+                // BOX can lower to an identity conversion for references.
+                CopyResult(result, source)
+            case ExprKind.CLASS_STATIC_CAST | ExprKind.GET_INSTANTIATE_VALUE =>
+                CopyResult(result, body.Operand(expr, 0))
+            case ExprKind.CAST_TO_GENERIC | ExprKind.CAST_TO_CONCRETE =>
+                CopyResult(result, body.Operand(expr, 0))
+                UnknownResult(result)
+            case ExprKind.EXIT =>
+                if (body.FirstSuccessor(expr) == 0) { return }
+                let (group, inExclave) = Scope(expr)
+                if (group == body.RootGroup()) { ReturnValue(body.Operand(expr, 0), inExclave) }
+                else { HeapValue(body.Operand(expr, 0), ArenaEscapeReason.ClosureCapture) }
+            case ExprKind.APPLY | ExprKind.TRY_APPLY => Apply(expr)
+            case ExprKind.INVOKE | ExprKind.TRY_INVOKE | ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC =>
+                Opaque(expr, ArenaEscapeReason.OpaqueCall)
+            case ExprKind.SPAWN | ExprKind.TRY_SPAWN => Opaque(expr, ArenaEscapeReason.Spawn)
+            case ExprKind.RAISE_EXCEPTION | ExprKind.GET_EXCEPTION => Opaque(expr, ArenaEscapeReason.Exception)
+            case ExprKind.GET_RTTI | ExprKind.GET_RTTI_STATIC | ExprKind.INSTANCEOF => Opaque(expr, ArenaEscapeReason.Reflection)
+            case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
+                let intrinsic = ArenaIntrinsicOrdinal(ArenaPayloadIntrinsic(body, expr))
+                let start = ArenaIntrinsicOrdinal(IntrinsicKind.REFLECTION_INTRINSIC_START_FLAG)
+                let end = ArenaIntrinsicOrdinal(IntrinsicKind.REFLECTION_INTRINSIC_END_FLAG)
+                Opaque(expr, if (start < intrinsic && intrinsic < end) { ArenaEscapeReason.Reflection }
+                    else { ArenaEscapeReason.UnsupportedExpression })
+            case ExprKind.LAMBDA =>
+                for (capture in body.GetCapturedVariables(expr)) {
+                    HeapValue(capture, ArenaEscapeReason.ClosureCapture)
+                }
+                for (i in 0..body.FirstSuccessor(expr)) {
+                    HeapValue(body.Operand(expr, i), ArenaEscapeReason.ClosureCapture)
+                }
+            case _ => Opaque(expr, ArenaEscapeReason.UnsupportedExpression)
+        }
+    }
+
+    private func CopyResult(result: ValId, source: ValId): Unit {
+        if (result != ARENA_INVALID_ID && tracked[Int64(ArenaValueIndex(result))]) {
+            Include(Origins(result), Origins(source))
+        }
+    }
+
+    private func UnknownResult(value: ValId): Unit {
+        if (value != ARENA_INVALID_ID && tracked[Int64(ArenaValueIndex(value))]) {
+            Add(Origins(value), ESCAPE_UNKNOWN)
+        }
+    }
+
+    private func Opaque(expr: ExprId, reason: ArenaEscapeReason): Unit {
+        for (i in 0..body.FirstSuccessor(expr)) { HeapValue(body.Operand(expr, i), reason) }
+        UnknownResult(body.ReadExpr(expr).result)
+    }
+
+    private func Apply(expr: ExprId): Unit {
+        let target = body.Operand(expr, 0)
+        if (ArenaValueTag(target) != ARENA_FUNCTION) {
+            Opaque(expr, ArenaEscapeReason.OpaqueCall)
+            return
+        }
+        let id = body.ReadValue(target).meta
+        let decl = types.ReadFunction(id)
+        let attrs = (decl.attrBits, decl.attrHigh)
+        if (decl.packageName != ARENA_INVALID_ID && types.ReadString(decl.packageName) == REFLECT_PACKAGE_NAME) {
+            Opaque(expr, ArenaEscapeReason.Reflection)
+            return
+        }
+        let summary = summaries.get(id)
+        let count = body.FirstSuccessor(expr) - 1
+        if (ArenaHasAttr(attrs, Attribute.FOREIGN) || ArenaHasAttr(attrs, Attribute.JAVA_FOREIGN) ||
+            ArenaHasAttr(attrs, Attribute.OBJ_C_FOREIGN) || ArenaHasAttr(attrs, Attribute.IMPORTED) ||
+            decl.isCFFIWrapper || decl.signature == ARENA_INVALID_ID || IsCFunc(types, decl.signature) ||
+            summary.isNone() || summary.getOrThrow().ParameterCount() != Int64(count)) {
+            Opaque(expr, ArenaEscapeReason.OpaqueCall)
+            return
+        }
+
+        let effects = summary.getOrThrow()
+        if (effects.widened) {
+            Opaque(expr, ArenaEscapeReason.AnalysisLimit)
+            return
+        }
+        let result = body.ReadExpr(expr).result
+        let (_, inExclave) = Scope(expr)
+        UnknownResult(result)
+        for (i in 0..count) {
+            let arg = body.Operand(expr, i + 1)
+            if (effects.EscapesToHeap(Int64(i))) { HeapValue(arg, ArenaEscapeReason.CalleeHeap) }
+            if (effects.FlowsToReturn(Int64(i))) { CopyResult(result, arg) }
+            if (effects.FlowsToCallerRegion(Int64(i))) {
+                for (place in Origins(arg) where place != ESCAPE_UNKNOWN) {
+                    RetainInCallerRegion(Location(EscapeRoot(place)))
+                }
+            }
+            for (place in effects.FieldEffects(Int64(i))) {
+                let dest = body.Operand(expr, EscapeRoot(place) + 1)
+                Write(arg, dest, EscapeField(place), inExclave)
+            }
+        }
+    }
+
+    private func AllocationRejection(expr: ExprId): Option<ArenaEscapeReason> {
+        let kind = ArenaKind(body, expr)
+        if (kind == ExprKind.BOX) {
+            if (FixedLayout(TypeOf(body.Operand(expr, 0)), ESCAPE_LAYOUT_DEPTH)) { return None }
+            return Some(ArenaEscapeReason.DynamicLayout)
+        }
+
+        let ty = ArenaPayloadType(body, expr)
+        if (kind == ExprKind.RAW_ARRAY_ALLOCATE || kind == ExprKind.TRY_RAW_ARRAY_ALLOCATE) {
+            if (!FixedArrayLength(body.Operand(expr, 0))) { return Some(ArenaEscapeReason.DynamicLayout) }
+        } else if (ArenaTypeIs(types, ty, TypeKind.TYPE_CLASS)) {
+            return ClassRejection(ty, ESCAPE_LAYOUT_DEPTH)
+        }
+        if (!FixedLayout(ty, ESCAPE_LAYOUT_DEPTH)) { return Some(ArenaEscapeReason.DynamicLayout) }
+        return None
+    }
+
+    private func FixedArrayLength(value: ValId): Bool {
+        let def = body.ReadValue(value).defExpr
+        let literal = if (def != ARENA_INVALID_ID && !body.IsDeleted(def) && ArenaKind(body, def) == ExprKind.CONSTANT) {
+            body.Operand(def, 0)
+        } else { value }
+        if (ArenaValueTag(literal) != ARENA_LITERAL) { return false }
+        let slot = types.ReadConstant(body.ReadValue(literal).meta)
+        return slot.kind == UInt8(LiteralKindIndex(LiteralKind.INT)) && slot.bits <= UInt64(Int32.Max)
+    }
+
+    private func ClassRejection(ty: ChirTypeId, depth: Int64): Option<ArenaEscapeReason> {
+        if (depth == 0 || !ArenaTypeIs(types, ty, TypeKind.TYPE_CLASS)) {
+            return Some(ArenaEscapeReason.DynamicLayout)
+        }
+        let row = types.ReadType(ty)
+        if (row.defId == ARENA_INVALID_ID) { return Some(ArenaEscapeReason.DynamicLayout) }
+        let def = types.ReadDefinition(row.defId)
+        let generic = if (def.genericDecl == ARENA_INVALID_ID) { def } else { types.ReadDefinition(def.genericDecl) }
+        if (generic.packageName != ARENA_INVALID_ID && def.sourceName != ARENA_INVALID_ID) {
+            let owner = types.ReadString(generic.packageName)
+            let name = types.ReadString(def.sourceName)
+            if ((owner == REF_PACKAGE_NAME && name == STD_LIB_WEAK_REF) ||
+                (owner == CORE_PACKAGE_NAME && name == "FinalReference")) {
+                return Some(ArenaEscapeReason.WeakOrFinalizable)
+            }
+        }
+        for (i in 0..def.methods.len) {
+            let method = types.ReadFunction(types.DeclarationIdAt(def.methods, i))
+            if (method.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER))) {
+                return Some(ArenaEscapeReason.WeakOrFinalizable)
+            }
+        }
+        if (def.superClass != ARENA_INVALID_ID) {
+            if (let Some(reason) <- ClassRejection(def.superClass, depth - 1)) { return Some(reason) }
+        }
+        let attrs = (def.attrBits, def.attrHigh)
+        if (def.isInterface || generic.genericParams.len != 0 || ArenaHasAttr(attrs, Attribute.IMPORTED) ||
+            ArenaHasAttr(attrs, Attribute.FOREIGN) || !FixedMembers(def, depth - 1)) {
+            return Some(ArenaEscapeReason.DynamicLayout)
+        }
+        return None
+    }
+
+    private func FixedMembers(def: DefSlot, depth: Int64): Bool {
+        for (i in 0..def.members.len) {
+            let member = types.ReadMember(types.DeclarationIdAt(def.members, i))
+            if (!FixedLayout(member.typeId, depth)) { return false }
+        }
+        return true
+    }
+
+    private func FixedLayout(ty: ChirTypeId, depth: Int64): Bool {
+        if (depth == 0 || ty == ARENA_INVALID_ID) { return false }
+        if (EscapePlainValue(types, ty)) { return true }
+        let row = types.ReadType(ty)
+        return match (row.typeKind) {
+            case TypeKind.TYPE_CLASS | TypeKind.TYPE_RAWARRAY | TypeKind.TYPE_BOXTYPE | TypeKind.TYPE_FUNC |
+                TypeKind.TYPE_CPOINTER | TypeKind.TYPE_CSTRING => true
+            case TypeKind.TYPE_REFTYPE | TypeKind.TYPE_TUPLE | TypeKind.TYPE_VARRAY =>
+                for (i in 0..row.argLen) {
+                    if (!FixedLayout(types.TypeArgument(ty, i), depth - 1)) { return false }
+                }
+                true
+            case TypeKind.TYPE_STRUCT =>
+                let def = types.ReadDefinition(row.defId)
+                def.genericParams.len == 0 && FixedMembers(def, depth - 1)
+            case _ => false
+        }
+    }
+
+    private func State(value: ValId): ArenaEscapeState {
+        var state = if (paramIndex.contains(value)) { ArenaEscapeState.ArgEscape } else { ArenaEscapeState.NoEscape }
+        for (place in Origins(value)) {
+            if (place == ESCAPE_UNKNOWN) { return ArenaEscapeState.GlobalEscape }
+            let root = EscapeRoot(place)
+            let location = Location(root)
+            if (location.heap.isSome()) { return ArenaEscapeState.GlobalEscape }
+            if (paramIndex.contains(root) || location.returned || location.region || !location.fields.isEmpty()) {
+                state = ArenaEscapeState.ArgEscape
+            }
+        }
+        return state
+    }
+
+    private func Snapshot(widen: Bool): ArenaEscapeFunctionFacts {
+        let summary = ArenaEscapeSummary(params.size, widened: widen)
+        if (!widen) {
+            for (i in 0..params.size) {
+                let location = Location(params[i])
+                summary.Record(i, location.heap.isSome(), location.returned, location.callerStorage, location.fields)
+            }
+        }
+        let states = values.map({ value => if (widen) { ArenaEscapeState.GlobalEscape } else { State(value) } })
+        let regions = values.map({ value =>
+            if (Location(value).region) { return true }
+            for (place in Origins(value) where place != ESCAPE_UNKNOWN && Location(EscapeRoot(place)).region) {
+                return true
+            }
+            false
+        })
+        let candidates = ArrayList<ValId>()
+        let rejected = ArrayList<ArenaRejectedAllocation>()
+        for (expr in allocations) {
+            let value = body.ReadExpr(expr).result
+            let index = Int64(ArenaValueIndex(value))
+            let state = states[index]
+            if (state.IsNoEscape()) {
+                candidates.add(value)
+            } else {
+                var reason = if (regions[index]) { ArenaEscapeReason.CallerRegion } else { ArenaEscapeReason.CallerVisible }
+                for (place in Origins(value)) {
+                    if (place == ESCAPE_UNKNOWN) { reason = ArenaEscapeReason.GlobalStorage }
+                    else if (let Some(leak) <- Location(EscapeRoot(place)).heap) {
+                        reason = leak
+                        break
+                    }
+                }
+                if (widen) { reason = ArenaEscapeReason.AnalysisLimit }
+                rejected.add(ArenaRejectedAllocation(body.FunctionId(), expr, value, state, reason))
+            }
+        }
+        return ArenaEscapeFunctionFacts(values, states, modes, regions, candidates.toArray(), rejected.toArray(), summary)
+    }
+}
