@@ -800,6 +800,23 @@ public class CGModule {
             let rawArg = cgFunc.GetArgByIndexFromCHIR(idx)
             var mappedArg = rawArg
             let signature = cgFunc.signature
+            if (signature.HasDirectAggregateParam(idx)) {
+                let storage = signature.GetParamType(this, idx)
+                if (CanUseRegisterAggregateValue(param, this)) {
+                    SetOrUpdateMappedCGValue(param, CGValue(rawArg, storage))
+                } else {
+                    let entry = GetCodeGenBody(chirFunc).Root().entry
+                    try (builder = IRBuilder2(this)) {
+                        builder.SetInsertCGFunction(cgFunc)
+                        builder.SetInsertPoint(CreateOrGetMappedBB(builder, rawFunction, entry))
+                        let slot = builder.CreateEntryAlloca(storage, name: "arg.addr")
+                        builder.CreateStore(rawArg, slot)
+                        FixedCGTypeOfFuncArg(this, param, slot)
+                    }
+                }
+                idx++
+                continue
+            }
             if (idx == 0) {
                 let withTIBody = HasAttributeAtIndex(cgFunc.GetRawFunction(), UInt32.Max,
                     THIS_PARAM_HAS_TI_ATTR)

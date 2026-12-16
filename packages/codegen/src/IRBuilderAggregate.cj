@@ -175,6 +175,10 @@ extend IRBuilder2 {
 
     public func CreateEnumGEP(field: ArenaExpr): LLVMValueRef {
         CJC_ASSERT(field.IndexPath().size == 1)
+        let value = cgMod.GetMappedCGValue(field.Operand(0)).GetRawValue()
+        if (unsafe { LLVMGetTypeKind(LLVMTypeOf(value)) } == BUILDER_LLVM_STRUCT_TYPE_KIND) {
+            return CreateExtractValue(value, UInt32(field.IndexPath()[0]), name: "enum.field")
+        }
         if (field.IndexPath()[0] == 0u64) {
             return GetEnumTag(field)
         }

@@ -90,6 +90,9 @@ private func CreateRetFromSlot(irBuilder: IRBuilder2, parentFunc: ArenaFunction,
     let functionType = cgFunc.signature.LLVMType()
     var actualRetType = retType
     let llvmRetType = unsafe { LLVMGetReturnType(functionType) }
+    if (cgFunc.signature.HasDirectAggregateResult()) {
+        return irBuilder.CreateRet(irBuilder.BuildPlainLoad(llvmRetType, retAddr, "ret.value"))
+    }
     if (!llvmRetType.isNull() && unsafe { LLVMGetTypeKind(llvmRetType) } == 0) {
         return irBuilder.CreateRetVoid()
     }
