@@ -672,7 +672,7 @@ private class ArenaEscapeGraph {
         return slot.kind == UInt8(LiteralKindIndex(LiteralKind.INT)) && slot.bits <= UInt64(Int32.Max)
     }
 
-    private func ClassRejection(ty: ChirTypeId, depth: Int64): Option<ArenaEscapeReason> {
+    private func ClassRejection(ty: ChirTypeId, depth: Int64, inherited!: Bool = false): Option<ArenaEscapeReason> {
         if (depth == 0 || !ArenaTypeIs(types, ty, TypeKind.TYPE_CLASS)) {
             return Some(ArenaEscapeReason.DynamicLayout)
         }
@@ -695,10 +695,13 @@ private class ArenaEscapeGraph {
             }
         }
         if (def.superClass != ARENA_INVALID_ID) {
-            if (let Some(reason) <- ClassRejection(def.superClass, depth - 1)) { return Some(reason) }
+            if (let Some(reason) <- ClassRejection(def.superClass, depth - 1, inherited: true)) { return Some(reason) }
         }
         let attrs = (def.attrBits, def.attrHigh)
-        if (def.isInterface || generic.genericParams.len != 0 || ArenaHasAttr(attrs, Attribute.IMPORTED) ||
+        // Closure implementation classes can inherit a generic, fieldless base.
+        let genericLayout = generic.genericParams.len != 0 &&
+            (!inherited || def.genericDecl != ARENA_INVALID_ID || def.members.len != 0)
+        if (def.isInterface || genericLayout || ArenaHasAttr(attrs, Attribute.IMPORTED) ||
             ArenaHasAttr(attrs, Attribute.FOREIGN) || !FixedMembers(def, depth - 1)) {
             return Some(ArenaEscapeReason.DynamicLayout)
         }
