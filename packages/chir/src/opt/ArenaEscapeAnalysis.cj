@@ -64,6 +64,7 @@ private func EscapeRoot(place: UInt64): UInt32 { UInt32(place >> 32) }
 private func EscapeField(place: UInt64): UInt32 { UInt32(place & 0xFFFF_FFFFu64) }
 private const ESCAPE_UNKNOWN: UInt64 = 0xFFFF_FFFF_FFFF_FFFFu64
 private const ESCAPE_GRAPH_ITERATIONS: Int64 = 64
+private const ESCAPE_GRAPH_INSERT_ATTEMPTS: Int64 = 65_536
 private const ESCAPE_SCC_ITERATIONS: Int64 = 16
 private const ESCAPE_LAYOUT_DEPTH: Int64 = 16
 
@@ -274,6 +275,7 @@ private class ArenaEscapeGraph {
     private let exclaveFunction: Bool
     private let returnsReceiver: Bool
     private var changed = false
+    private var insertAttemptsLeft = ESCAPE_GRAPH_INSERT_ATTEMPTS
 
     init(body: ChirFuncArena, summaries: HashMap<FuncId, ArenaEscapeSummary>) {
         this.body = body
@@ -300,9 +302,13 @@ private class ArenaEscapeGraph {
         if (!widen) {
             for (_ in 0..ESCAPE_GRAPH_ITERATIONS) {
                 changed = false
-                for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) { Visit(expr) }
+                for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
+                    Visit(expr)
+                    if (insertAttemptsLeft == 0) { return Snapshot(true) }
+                }
                 SeedReturns()
                 Propagate()
+                if (insertAttemptsLeft == 0) { return Snapshot(true) }
                 if (!changed) {
                     converged = true
                     break
@@ -317,12 +323,19 @@ private class ArenaEscapeGraph {
     private func TypeOf(value: ValId): ChirTypeId { body.ReadValue(value).typeId }
 
     private func Add(set: HashSet<UInt64>, place: UInt64): Unit {
+        // Dense alias sets can require quadratic work within one graph round,
+        // even when an insertion repeats a fact already present in the set.
+        if (insertAttemptsLeft == 0) { return }
+        insertAttemptsLeft--
         if (set.add(place)) { changed = true }
     }
 
     private func Include(set: HashSet<UInt64>, incoming: HashSet<UInt64>): Unit {
         if (refEq(set, incoming)) { return }
-        for (place in incoming) { Add(set, place) }
+        for (place in incoming) {
+            Add(set, place)
+            if (insertAttemptsLeft == 0) { return }
+        }
     }
 
     private func Heap(location: ArenaEscapeLocation, reason: ArenaEscapeReason): Unit {
@@ -451,6 +464,7 @@ private class ArenaEscapeGraph {
             // Every object reachable from escaping storage also escapes. Memory
             // contents merge across fields and stores, including backedges.
             for (place in location.contents where place != ESCAPE_UNKNOWN) {
+                if (insertAttemptsLeft == 0) { return }
                 let child = Location(EscapeRoot(place))
                 if (let Some(reason) <- location.heap) { Heap(child, reason) }
                 if (location.returned) { Return(child, location.region) }
@@ -497,6 +511,7 @@ private class ArenaEscapeGraph {
     private func Write(source: ValId, dest: ValId, field: UInt32, inExclave: Bool): Unit {
         let sources = Origins(source)
         for (place in Origins(dest)) {
+            if (insertAttemptsLeft == 0) { return }
             if (place == ESCAPE_UNKNOWN) {
                 HeapValue(source, ArenaEscapeReason.GlobalStorage)
                 continue

@@ -85,6 +85,36 @@ class ArenaEscapeAnalysisTest {
     }
 
     @TestCase
+    func DenseAliasWritesWidenRatherThanTrustingPartialFacts(): Unit {
+        let ir = OptIR("escape")
+        let ty = ir.types.GetInt64Ty()
+        let ref = ir.types.GetRefTy(ty)
+        let slotType = ir.types.GetRefTy(ref)
+        let fn = ir.Declare(ir.types.GetFuncTy([], ir.types.GetUnitTy()), "denseAliasWrites")
+        let entry = fn.Group().Block()
+        let slot = entry.Allocate(slotType, ref)
+        for (_ in 0..272) {
+            entry.Store(entry.Allocate(ref, ty), slot)
+        }
+        let aliases = entry.Load(ref, slot)
+        for (_ in 0..272) {
+            entry.Store(aliases, entry.Allocate(slotType, ref))
+        }
+        entry.Exit()
+        ir.Finish()
+        ChirArenaVerifier.Verify(fn.body)
+
+        let facts = ArenaEscapeAnalysis.AnalyzeFunction(fn.body)
+        @Expect(facts.summary.widened)
+        @Expect(facts.EscapeState(slot.id), ArenaEscapeState.GlobalEscape)
+        @Expect(facts.NonEscapingAllocations().isEmpty())
+        @Expect(match (facts.RejectedCandidates()[0].reason) {
+            case ArenaEscapeReason.AnalysisLimit => true
+            case _ => false
+        })
+    }
+
+    @TestCase
     func GlobalStoreThroughProjectionAndCast(): Unit {
         let ir = OptIR("escape")
         let ty = ir.types.GetInt64Ty()
