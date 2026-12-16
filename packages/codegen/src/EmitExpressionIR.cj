@@ -22,7 +22,16 @@ func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Arena
     let id = resultValue.TypeId()
     if (id == ARENA_INVALID_ID) { return CGValue(rawRet, None, isSRetArg: sretResult) }
     var resultType = cgMod.GetCGTypeForExpressionResult(id, chirExpr)
-    let rawTy = unsafe { LLVMTypeOf(rawRet) }
+    var raw = rawRet
+    if (chirExpr.IsApply() && let Some(fn) <- chirExpr.Operand(0).AsFunction() &&
+        cgMod.GetCGContext().GetCGPkgContext().UsesSmallAggregateRegisterABI(fn.id) &&
+        cgMod.GetOrInsertCGFunction(fn).signature.HasDirectAggregateResult() &&
+        !CanUseRegisterAggregateValue(resultValue, cgMod)) {
+        // Address-based consumers still receive ordinary initialized storage.
+        raw = irBuilder.CreateEntryAlloca(resultType, name: "call.result.addr")
+        irBuilder.CreateStore(rawRet, raw)
+    }
+    let rawTy = unsafe { LLVMTypeOf(raw) }
     let kind = cgMod.GetArenaTypeLayouts().declarations.TypeRow(id).typeKind
     if (kind != TypeKind.TYPE_REFTYPE && kind != TypeKind.TYPE_GENERIC &&
         !rawTy.isNull() && unsafe { LLVMGetTypeKind(rawTy) } == 12 &&
@@ -30,7 +39,30 @@ func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Arena
         let refTy = cgMod.GetCGContext().declarations.GetRefTy(cgMod.BodyType(id))
         resultType = cgMod.GetArenaCGType(refTy, addrSpace: unsafe { LLVMGetPointerAddressSpace(rawTy) })
     }
-    return cgMod.ValueFromProducer(rawRet, resultType, sretResult)
+    return cgMod.ValueFromProducer(raw, resultType, sretResult)
+}
+
+func CanUseRegisterAggregateValue(value: ArenaVal, cgMod: CGModule): Bool {
+    let reader = value.state.reader
+    for (i in 0..reader.ReadValue(value.id).userLen) {
+        let use = value.state.ExpressionAt(reader.User(value.id, i))
+        match (use.Kind()) {
+            case ExprKind.FIELD | ExprKind.FIELD_BY_NAME => ()
+            case ExprKind.STORE =>
+                let addr = use.Operand(1)
+                if (use.Operand(0).id != value.id || addr.DefExpr()?.Kind() != Some(ExprKind.ALLOCATE) ||
+                    addr.GetType().map({ ty => ty.StripAllRefs().id }) != Some(value.TypeId())) { return false }
+            case ExprKind.APPLY | ExprKind.TRY_APPLY =>
+                let fn = use.Operand(0).AsFunction() ?? return false
+                if (!cgMod.GetCGContext().GetCGPkgContext().UsesSmallAggregateRegisterABI(fn.id)) { return false }
+                let sig = cgMod.GetOrInsertCGFunction(fn).signature
+                for (j in 1..use.FirstSuccessor()) {
+                    if (use.Operand(j).id == value.id && !sig.HasDirectAggregateParam(j - 1)) { return false }
+                }
+            case _ => return false
+        }
+    }
+    return true
 }
 
 private func IsSRetResult(irBuilder: IRBuilder2, chirExpr: ArenaExpr, resultId: ValId): Bool {

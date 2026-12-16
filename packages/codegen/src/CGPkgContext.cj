@@ -5,7 +5,8 @@ import std.collection.*
 import std.env.getVariable
 import std.sync.{AtomicInt64, Mutex}
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.GlobalOptions
+import cjcj::basic.Linkage as BasicLinkage
+import cjcj::option.{GlobalOptions, MockMode}
 import cjcj::utils.{TaskQueue, TaskResult}
 
 // Mirrors CodeGen/CGPkgContext.h:19-31 ObjectLocker.
@@ -33,6 +34,7 @@ public class CGPkgContext {
     let arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker
     private let arenaEmissions = AtomicInt64(0)
     private let arenaDefinitions = HashSet<FuncId>()
+    private let registerABIFunctions = HashSet<FuncId>()
     private var arenaExpected: Int64 = 0
     private let localLoweringChecker: LocalLoweringTargetChecker
     private let enableIncrement: Bool
@@ -70,6 +72,7 @@ public class CGPkgContext {
         let symbols = arenaDeclarations
         let owners = HashSet<FuncId>()
         let names = HashSet<String>()
+        CollectRegisterABIFunctions(parts)
         for (part in parts) {
             for (fn in part.chirFuncs) {
                 if (let Some(body) <- GetExecutableArenaBody(symbols.pkg, fn)) {
@@ -96,6 +99,80 @@ public class CGPkgContext {
     }
 
     func IsArenaDefinition(id: FuncId): Bool { return arenaDefinitions.contains(id) }
+
+    func UsesSmallAggregateRegisterABI(id: FuncId): Bool { registerABIFunctions.contains(id) }
+
+    private func CollectRegisterABIFunctions(parts: ArrayList<SubCHIRPackage>): Unit {
+        if (!SupportsSmallAggregateRegisterABI(options.target) || enableIncrement || options.enIncrementalCompilation || options.exportForTest ||
+            options.enableCompileTest || options.enableCompileDebug || options.mock == MockMode.ON) { return }
+        let pkg = arenaDeclarations.pkg
+        let uses = pkg.funcUses
+        let names = HashSet<String>()
+        let duplicates = HashSet<String>()
+        for (id in 0..pkg.FunctionCount()) {
+            let name = arenaDeclarations.FunctionName(id)
+            if (!names.add(name)) { duplicates.add(name) }
+        }
+        let borrowed = HashSet<FuncId>()
+        for (part in parts) {
+            for (fn in part.chirImportedInlineFuncs) { borrowed.add(fn.id) }
+        }
+        // Snapshot before any partition releases a body. Every use must call
+        // the same declaration in its owning LLVM module.
+        for (part in parts) {
+            let local = HashSet<FuncId>(part.chirFuncs.map({ fn => fn.id }))
+            for (fn in part.chirFuncs) {
+                if (!IsRegisterABICandidate(fn) || duplicates.contains(fn.GetIdentifier()) || borrowed.contains(fn.id)) {
+                    continue
+                }
+                let calls = uses.get(fn.id) ?? continue
+                if (!calls.isEmpty() && calls.all({ call =>
+                    let (owner, expr) = call
+                    local.contains(owner) && !borrowed.contains(owner) && IsDirectRegisterABICall(fn.id, owner, expr)
+                })) {
+                    registerABIFunctions.add(fn.id)
+                }
+            }
+        }
+    }
+
+    private func IsRegisterABICandidate(fn: ArenaFunction): Bool {
+        let pkg = arenaDeclarations.pkg
+        let row = fn.row
+        if (!row.defined || row.owner != ARENA_INVALID_ID || fn.GetFuncKind() != FuncKind.DEFAULT ||
+            fn.GetLinkTypeInfo() != BasicLinkage.INTERNAL || fn.GetPackageName() != pkg.name ||
+            (!fn.TestAttr(Attribute.PRIVATE) && !fn.TestAttr(Attribute.INTERNAL)) ||
+            (!options.disableReflection && !fn.TestAttr(Attribute.NO_REFLECT_INFO)) ||
+            row.genericParams.len != 0 || row.genericDecl != ARENA_INVALID_ID || row.isAnnoInit || row.isStaticInit ||
+            row.isCFFIWrapper || row.cffiWrapperKind != CFFI_WRAPPER_NONE || row.isClosureConversionFunc ||
+            row.closureAdapterKind != CLOSURE_ADAPTER_NONE || pkg.WrappedRawMethod(fn.id).isSome() ||
+            (row.sourceSignature != ARENA_INVALID_ID && row.sourceSignature != row.signature) || fn.IsCFunc()) { return false }
+        return ![Attribute.PUBLIC, Attribute.PROTECTED, Attribute.VIRTUAL, Attribute.ABSTRACT, Attribute.OVERRIDE,
+            Attribute.REDEF, Attribute.STATIC, Attribute.FOREIGN, Attribute.IMPORTED, Attribute.GENERIC,
+            Attribute.GENERIC_INSTANTIATED, Attribute.COMPILER_ADD, Attribute.NON_RECOMPILE, Attribute.FAST_NATIVE,
+            Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT, Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT,
+            Attribute.PLUGIN_ADDED].any({ attr => fn.TestAttr(attr) }) && GetExecutableArenaBody(pkg, fn).isSome()
+    }
+
+    private func IsDirectRegisterABICall(callee: FuncId, owner: FuncId, expr: ExprId): Bool {
+        let body = arenaDeclarations.pkg.GetBody(owner) ?? return false
+        let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+        let operands = body.FirstSuccessor(expr)
+        if ((kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) || operands == 0) { return false }
+        let target = body.Operand(expr, 0)
+        if (ArenaValueTag(target) != ARENA_FUNCTION) { return false }
+        let value = body.ReadValue(target)
+        let decl = body.Types().ReadFunction(callee)
+        let (name, _) = body.ValueNames(target)
+        if (value.meta != callee || value.typeId != decl.signature ||
+            (name != ARENA_INVALID_ID && name != decl.name)) { return false }
+        // A function can be both the callee and an argument of one expression.
+        for (i in 1..operands) {
+            let argument = body.Operand(expr, i)
+            if (ArenaValueTag(argument) == ARENA_FUNCTION && body.ReadValue(argument).meta == callee) { return false }
+        }
+        return true
+    }
 
     func RecordArenaEmission(): Unit { arenaEmissions.fetchAdd(1) }
 

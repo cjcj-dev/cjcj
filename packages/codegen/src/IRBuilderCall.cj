@@ -261,7 +261,13 @@ extend IRBuilder2 {
                 let paramType = calleeType.GetParamType(cgMod, idx)
                 let isThis = idx == 0 && applyExprWrapper.isSome() &&
                     applyExprWrapper.getOrThrow().IsCalleeStructInstanceMethod()
-                var llvmVal = if (idx == 0 && calleeType.ReceiverNeedsValueCopy()) {
+                let llvmVal = if (calleeType.HasDirectAggregateParam(idx)) {
+                    let raw = arg.GetRawValue()
+                    let rawType = unsafe { LLVMTypeOf(raw) }
+                    if (unsafe { LLVMGetTypeKind(rawType) } == BUILDER_LLVM_POINTER_TYPE_KIND) {
+                        BuildPlainLoad(paramType.GetLLVMType(), raw, "arg.value")
+                    } else { raw }
+                } else if (idx == 0 && calleeType.ReceiverNeedsValueCopy()) {
                     CreateReceiverValueCopy(arg, paramType)
                 } else if (idx == 0 && calleeType.HasHeaderedValueReceiver() &&
                     calleeType.IsReceiverWrapper()) {
