@@ -98,7 +98,10 @@ public class EnumCtorTIOrTTGenerator {
                 LLVMLinkage.Private
             }
         }
-        if (cgCtx.GetCompileOptions().target.os != OSType.WINDOWS) {
+        // Concrete cases are owned by the enum's package. Keep its linkage on Linux so
+        // the backend can use a local alias without hiding the definition from importers.
+        let os = cgCtx.GetCompileOptions().target.os
+        if (os != OSType.WINDOWS && os != OSType.LINUX) {
             linkageType = LLVMLinkage.LinkOnceODR
         }
         AddLinkageTypeMetadata(ti, linkageType, cgCtx.IsCGParallelEnabled())
@@ -154,9 +157,6 @@ public class EnumCtorTIOrTTGenerator {
             LLVMSetInitializer(ti, TypeInfoConstStruct(ArenaCGType.GetOrCreateTypeInfoType(llvmCtx), typeInfoVec))
         }
         addAttribute(ti, GC_KLASS_ATTR)
-        if (cgCtx.GetCompileOptions().target.os != OSType.WINDOWS) {
-            unsafe { LLVMSetLinkage(ti, LLVMLinkageValue(LLVMLinkage.LinkOnceODR)) }
-        }
         LLVMSetGlobalLayoutMetadata(llvmCtx, ti, GC_TYPE_META_NAME, layoutType)
         if (!cgCtx.GetCompileOptions().disableReflection) {
             let mangledName = cgMod.EnumConstructorFactory(chirEnumType, ctorIndex)
