@@ -31,8 +31,8 @@ Upstream modal values use `NONE`, `MAYBE`, and `MUST`. Source spells these `@~lo
 | Experimental CLI and mode parsing | `include/cangjie/Option/Options.inc:354`, `:643`, `src/Option/OptionAction.cpp:1115`, `src/Parse/ParseType.cpp:355` | **Done** for core options and syntax. `packages/option/src/Options.cj:579`, `Option.cj:365`, `packages/parse/src/ParseType.cj:59` and `:84` implement it. Keep cjcj's target policy below. | None for core |
 | Contextual tokens, adjacency, postfix and restricted type slots | `include/cangjie/Lex/Token.h:178`, `src/Lex/Lexer.cpp:313`, `src/Parse/ParseType.cpp:379`, `:455`, `src/Parse/ParseExpr.cpp:1058` | **Partial**. Main source syntax is present in `packages/lex/src/Tokens.cj:343`, `packages/parse/src/ParseModifiers.cj:17`, `ParseType.cj:42`, `:59`, `:84`, `ParseExpr.cj:417`, `BackportLocalParse1129_test.cj:16`. Macro-expanded adjacency already has focused fixtures in `packages/macro/src/BackportModalMacro1129_test.cj:12` and normalization in `MacroCommon.cj:176`. Check the late composition grammar cases from `5a3bd3f9`. | Small |
 | AST modal types and exclave nodes | `include/cangjie/AST/ModalInfo.h:21`, `include/cangjie/AST/Node.h:3301` | **Done** for core representation. `packages/ast/src/ASTModalInfo.cj:3`, `ExprNodes.cj:610`, and CHIR conversion in `packages/chir/src/CHIRModalInfo.cj:70`. | None for core |
-| CJO modal declaration flags and wire compatibility | `doc/release_notes/local_mode.md:1`, `src/Modules/ASTSerialization/ASTLoader.cpp:1213`, `ASTWriter.cpp:1518`, `schema/CjoFormat.fbs:642` | **Partial**. Loader/writer persist exclave and demode at `packages/modules/src/CjoDeclLoader.cj:593`, `:744`, `CjoDeclWriter.cj:284`, `:461`. The feature note records the original 0.2.0 transition. Current upstream `include/cangjie/Modules/CjoVersion.h:151–156` reports 0.3.2, while cjcj `packages/modules/src/CjoVersion.cj:8–13` reports 2.2.0. Preserve cjcj's existing format handling and verify actual producer/consumer combinations, imported Copyable, generic modes, and macro serialization separately. | Medium |
-| Modal macro AST serialization | `schema/StdAstFormat.fbs:24`, `:403`, `:545`, `src/Macro/ExprSerialization.cpp:402`, `src/Macro/NodeSerialization.cpp:414` | **Missing** for upstream modal type, explicit receiver mode and exclave node payloads in the macro AST writer. `packages/macro/src/NodeSerialization.cj:493`, `:1701` serialize ordinary type and expression nodes without the matching modal fields or exclave dispatch. cjcj has macro token spacing and CJO exclave support at `packages/macro/src/MacroCommon.cj:176` and `packages/modules/src/CjoExprLoader.cj:124`. | Medium |
+| CJO modal declaration flags and wire compatibility | `doc/release_notes/local_mode.md:1`, `src/Modules/ASTSerialization/ASTLoader.cpp:1213`, `ASTWriter.cpp:1518`, `cangjie_compiler/schema/CjoFormat.fbs:642` | **Partial**. Loader/writer persist exclave and demode at `packages/modules/src/CjoDeclLoader.cj:593`, `:744`, `CjoDeclWriter.cj:284`, `:461`. The feature note records the original 0.2.0 transition. Current upstream `include/cangjie/Modules/CjoVersion.h:151–156` reports 0.3.2, while cjcj `packages/modules/src/CjoVersion.cj:8–13` reports 2.2.0. Preserve cjcj's existing format handling and verify actual producer/consumer combinations, imported Copyable, generic modes, and macro serialization separately. | Medium |
+| Modal macro AST serialization | `cangjie_compiler/schema/StdAstFormat.fbs:24`, `:403`, `:545`, `src/Macro/ExprSerialization.cpp:402`, `src/Macro/NodeSerialization.cpp:414` | **Missing** for upstream modal type, explicit receiver mode and exclave node payloads in the macro AST writer. `packages/macro/src/NodeSerialization.cj:493`, `:1701` serialize ordinary type and expression nodes without the matching modal fields or exclave dispatch. cjcj has macro token spacing and CJO exclave support at `packages/macro/src/MacroCommon.cj:176` and `packages/modules/src/CjoExprLoader.cj:124`. | Medium |
 | Modal mangling, demangling and export IDs | `src/Mangle/BaseMangler.cpp:175`, `:632`, `:1085`, `demangler/Demangler.cpp:681` | **Done** for mode-encoded receiver, function and return signatures and property disambiguation. `packages/mangle/src/BaseMangler.cj:7`, `:712`, `:722`, `:1290`, `Demangler.cj:1162`, `Demangle_test.cj:56` cover these surfaces. | None for core |
 | Hide experimental declarations for ordinary CJO consumers | `include/cangjie/AST/AttributePack.h:797`, `src/Modules/ASTSerialization/ASTLoader.cpp:610`, `:1409`, `ExprLoader.cpp:376` | **Missing** for the upstream `EXPERIMENT_ONLY` marker and its scoped import filter. Existing target diagnostics and AST modal decoding are positive controls in `packages/frontend/src/CodeGenBridge.cj:475` and `packages/modules/src/CjoDeclLoader.cj:593`. | Medium |
 | Modal applicability, overloads and inheritance | `src/Sema/TypeCheckModal.cpp:379`, `:1671`, `:1732`, `src/Parse/ParserModifierRules.cpp:154` | **Partial**. Region-origin and modal checks in `packages/sema/src/TypeCheckExpr/LocalModeAnalysis.cj:193`, `:321`, `:382`, `:476`. Early filtering in `packages/sema/src/TypeCheckCall.cj:1341`, default inheritance in `InheritanceChecker/StructInheritanceChecker.cj:53`. Latest composition rules, contextual interfaces, first-class function references and overload/default edge cases need fixtures. | Medium |
@@ -205,7 +205,7 @@ Main entries include direct modal changes, prerequisite or mixed commits that to
 | `c4930bf3` | 2026-11-19 | fix: enforce modal interface boxing and return rules | `src/CHIR/Transformation/SetMemRegion.cpp`, `src/CodeGen/Base/ExprDispatcher/OtherExprDispatcher.cpp`, `src/CodeGen/CJNative/CJNativeIntrinsicsCall.cpp`, `src/CodeGen/IRBuilder.h`, `src/Parse/ParseType.cpp`, `src/Sema/Desugar/DesugarInTypeCheck.cpp`, `src/Sema/PreCheck.cpp`, `src/Sema/TypeCheckDecl.cpp`, `src/Sema/TypeCheckModal.cpp`, `src/Sema/TypeCheckUtil.cpp` |
 | `9dedecf0` | 2026-11-18 | fix: diagnose trailing lambda inference and normalize exclave returns | `src/Sema/TypeArgumentInference.cpp`, `src/Sema/TypeCheckModal.cpp` |
 | `b0a65cfa` | 2026-11-18 | fix: add exclave attribute for lambda | `src/CHIR/AST2CHIR/TranslateASTNode/TranslateFuncDecl.cpp`, `src/CHIR/Checker/CHIRChecker.cpp`, `src/CHIR/Transformation/SetMemRegion.cpp` |
-| `543057f3` | 2026-11-10 | fix: token adjacency for macro with local mode | `include/cangjie/Lex/Token.h`, `include/cangjie/Macro/MacroCommon.h`, `schema/StdAstFormat.fbs`, `src/Lex/Lexer.cpp`, `src/Macro/MacroCommon.cpp`, `src/Macro/MacroEvaluation.cpp`, `src/Macro/MacroProcess.cpp`, `src/Parse/ParseDecl.cpp`, `src/Parse/ParseType.cpp`, `unittests/Lex/CMakeLists.txt`, `unittests/Lex/LexerTest.cpp` |
+| `543057f3` | 2026-11-10 | fix: token adjacency for macro with local mode | `include/cangjie/Lex/Token.h`, `include/cangjie/Macro/MacroCommon.h`, `cangjie_compiler/schema/StdAstFormat.fbs`, `src/Lex/Lexer.cpp`, `src/Macro/MacroCommon.cpp`, `src/Macro/MacroEvaluation.cpp`, `src/Macro/MacroProcess.cpp`, `src/Parse/ParseDecl.cpp`, `src/Parse/ParseType.cpp`, `unittests/Lex/CMakeLists.txt`, `unittests/Lex/LexerTest.cpp` |
 | `369e05de` | 2026-11-19 | chore(llvm): update llvmPatch.diff from llvm-project de924629 | `third_party/llvmPatch.diff` |
 | `b6ea1858` | 2026-11-16 | fix: close local mode validation gaps and restore imported Copyable | `src/Modules/CjoManager.cpp`, `src/Modules/CjoManagerImpl.h`, `src/Parse/ParseAtom.cpp`, `src/Parse/ParseDecl.cpp`, `src/Parse/ParseExpr.cpp`, `src/Parse/ParserImpl.h`, `src/Sema/PreCheck.cpp`, `src/Sema/TypeCheckDecl.cpp`, `src/Sema/TypeCheckExpr/NameReferenceExpr.cpp`, `src/Sema/TypeCheckModal.cpp` |
 | `c65e4005` | 2026-11-16 | fix: correct local mode validation and constructor lowering | `include/cangjie/Basic/DiagRefactor/DiagnosticSema.def`, `src/CHIR/AST2CHIR/TranslateASTNode/TranslateFuncDecl.cpp`, `src/CHIR/Optimization/MergeBlocks.cpp`, `src/Parse/ParseMacro.cpp`, `src/Sema/PreCheck.cpp`, `src/Sema/TypeCheckDecl.cpp`, `src/Sema/TypeCheckModal.cpp` |
@@ -294,9 +294,9 @@ include/cangjie/Sema/TypeChecker.h
 include/cangjie/Sema/TypeManager.h
 include/cangjie/Utils/Casting.h
 include/cangjie/Utils/ConstantsUtils.h
-schema/CjoFormat.fbs
-schema/StdAstFormat.fbs
-schema/StdxChirFormat.fbs
+cangjie_compiler/schema/CjoFormat.fbs
+cangjie_compiler/schema/StdAstFormat.fbs
+cangjie_compiler/schema/StdxChirFormat.fbs
 src/AST/ASTContext.cpp
 src/AST/ASTTypeValidator.cpp
 src/AST/CMakeLists.txt
@@ -850,9 +850,9 @@ include/cangjie/Sema/TypeManager.h
 include/cangjie/Utils/Casting.h
 include/cangjie/Utils/ConstantsUtils.h
 include/cangjie/Utils/ParallelUtil.h
-schema/ModuleFormat.fbs
-schema/NodeFormat.fbs
-schema/PackageFormat.fbs
+cangjie_compiler/schema/ModuleFormat.fbs
+cangjie_compiler/schema/NodeFormat.fbs
+cangjie_compiler/schema/PackageFormat.fbs
 src/AST/ASTContext.cpp
 src/AST/ASTTypeValidator.cpp
 src/AST/CMakeLists.txt

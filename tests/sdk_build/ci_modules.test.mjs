@@ -873,7 +873,9 @@ test('every build/ci.mjs invocation names a real subcommand', () => {
       used.add(sub);
     }
   }
-  assert.deepEqual([...used].sort(), Object.keys(SUBCOMMANDS).sort(), 'every subcommand is used by a workflow');
+  const optIn = ['pgo-train'];
+  assert.deepEqual([...used, ...optIn].sort(), Object.keys(SUBCOMMANDS).sort(),
+    'every subcommand is used by a workflow or explicitly opt-in');
 });
 
 test('dispatch inputs mirror DISPATCH_DEFAULTS and RELEASE_MODES', () => {

@@ -40,6 +40,22 @@ node build/test-sdk.mjs --sdk ../current --mode packages
 五平台原生工具链与引导 SDK 的构建见 [Prepare](.github/workflows/prepare.yml)，
 编译器分阶段自举和冒烟测试见 [CI](.github/workflows/ci.yml)。
 
+### Stage3 PGO
+
+准备好同一版本的 stage2 SDK、final-std 和 native 构件后，可在目标平台上执行以下命令。
+三步均使用 LLVM 15 的 `llvm-profdata`，也可通过 `--llvm-profdata <path>` 指定。
+
+```sh
+node build/build-compiler.mjs --stage stage3 --sdk stage2 --std final-std --native native \
+  --host-sdk host --out stage3-pgo-gen --pgo-generate pgo/raw
+node build/ci.mjs pgo-train --sdk stage3-pgo-gen --profraw-dir pgo/raw --out pgo/compiler.profdata
+node build/build-compiler.mjs --stage stage3 --sdk stage2 --std final-std --native native \
+  --host-sdk host --out stage3 --pgo-profile pgo/compiler.profdata
+```
+
+训练会编译并运行 stage3 冒烟探针，再以 `-O2` 编译 `packages/chir`。两次构建需使用相同源码和版本，
+训练时可通过 `--source <path>` 选择该源码树。使用 profile 的构建会禁用编译器 launcher，并要求全量构建。
+
 ## 测试
 
 从仓库根目录列出测试套件，并运行 SDK 构建测试：
