@@ -413,7 +413,7 @@ class ArenaScalarReplacementTest {
     }
 
     @TestCase
-    func ManagedReferenceFieldsStayOnHeapAcrossControlFlow(): Unit {
+    func ManagedReferenceFieldUsesNullInitializedEntrySlot(): Unit {
         let ir = OptIR("scalar")
         let (_, child) = Class(ir, "Child", [])
         let ref = ir.types.GetRefTy(child)
@@ -424,13 +424,31 @@ class ArenaScalarReplacementTest {
         let store = root.Block()
         let read = root.Block()
         let owner = entry.Allocate(ir.types.GetRefTy(ty), ty)
+        let allocation = Def(caller, owner)
         entry.Branch(caller.Param(0), store, read)
         store.emit.CreateStoreElementRef(caller.Param(1), owner, [0], store.id)
         store.Jump(read)
         read.Exit(value: Some(read.emit.CreateField(ref, owner, [0], read.id)))
         ir.Finish()
         @Expect(ArenaEscapeAnalysis.AnalyzeFunction(caller.body).EscapeState(owner.id), ArenaEscapeState.NoEscape)
-        CheckUnchanged(caller)
+
+        @Assert(ArenaScalarReplacement.RunOnPackage(ir.pkg), 1)
+        caller.Verify()
+        @Expect(caller.body.IsDeleted(allocation))
+        let allocs = Exprs(caller, ExprKind.ALLOCATE)
+        @Assert(allocs.size, 1)
+        let slot = caller.body.ReadExpr(allocs[0]).result
+        @Expect(ArenaPayloadType(caller.body, allocs[0]), ref)
+        @Expect(caller.body.ReadLink(allocs[0]).parent, entry.id)
+        let stores = Exprs(caller, ExprKind.STORE)
+        @Assert(stores.size, 2)
+        for (write in stores) { @Expect(caller.body.Operand(write, 1), slot) }
+        let initial = stores.filter({ write => caller.body.ReadLink(write).parent == entry.id })[0]
+        let zero = caller.body.ReadValue(caller.body.Operand(initial, 0)).defExpr
+        @Expect(ArenaKind(caller.body, zero), ExprKind.CONSTANT)
+        let literal = caller.body.ReadValue(caller.body.Operand(zero, 0))
+        @Expect(literal.typeId, ref)
+        @Expect(ir.types.ReadConstant(literal.meta).kind, UInt8(LiteralKindIndex(LiteralKind.NULL)))
     }
 
     @TestCase

@@ -7,7 +7,7 @@ import std.env.getVariable
 import std.sync.{AtomicInt64, Mutex}
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::option.{GlobalOptions, MockMode}
+import cjcj::option.{GlobalOptions, MockMode, OutputMode}
 import cjcj::utils.{TaskQueue, TaskResult}
 
 // Mirrors CodeGen/CGPkgContext.h:19-31 ObjectLocker.
@@ -100,7 +100,8 @@ public class CGPkgContext {
         arenaExpected = owners.size
         if (options.IsCHIROptimizationLevelOverO2() && !enableIncrement && !options.enIncrementalCompilation &&
             options.mock != MockMode.ON && !options.enableCompileTest && !options.exportForTest) {
-            arenaEscapeAnalysis = Some(ArenaEscapeAnalysis.AnalyzePackage(symbols.pkg, closedOnly: true))
+            arenaEscapeAnalysis = Some(ArenaEscapeAnalysis.AnalyzePackage(symbols.pkg, closedOnly: true,
+                closedExecutableFunctions: Some(registerABIFunctions)))
         }
     }
 
@@ -145,15 +146,20 @@ public class CGPkgContext {
     private func IsRegisterABICandidate(fn: ArenaFunction): Bool {
         let pkg = arenaDeclarations.pkg
         let row = fn.row
+        // The source modifier and linker visibility are separate. An executable
+        // can use the direct ABI for a public name whose symbol is internal and
+        // whose calls cannot reach it through reflection, a wrapper or a value.
+        let closedPublic = options.outputMode == OutputMode.EXECUTABLE && fn.TestAttr(Attribute.PUBLIC)
         if (!row.defined || row.owner != ARENA_INVALID_ID || fn.GetFuncKind() != FuncKind.DEFAULT ||
             fn.GetLinkTypeInfo() != BasicLinkage.INTERNAL || fn.GetPackageName() != pkg.name ||
-            (!fn.TestAttr(Attribute.PRIVATE) && !fn.TestAttr(Attribute.INTERNAL)) ||
+            (!closedPublic && (fn.TestAttr(Attribute.PUBLIC) ||
+                (!fn.TestAttr(Attribute.PRIVATE) && !fn.TestAttr(Attribute.INTERNAL)))) ||
             (!options.disableReflection && !fn.TestAttr(Attribute.NO_REFLECT_INFO)) ||
             row.genericParams.len != 0 || row.genericDecl != ARENA_INVALID_ID || row.isAnnoInit || row.isStaticInit ||
             row.isCFFIWrapper || row.cffiWrapperKind != CFFI_WRAPPER_NONE || row.isClosureConversionFunc ||
             row.closureAdapterKind != CLOSURE_ADAPTER_NONE || pkg.WrappedRawMethod(fn.id).isSome() ||
             (row.sourceSignature != ARENA_INVALID_ID && row.sourceSignature != row.signature) || fn.IsCFunc()) { return false }
-        return ![Attribute.PUBLIC, Attribute.PROTECTED, Attribute.VIRTUAL, Attribute.ABSTRACT, Attribute.OVERRIDE,
+        return ![Attribute.PROTECTED, Attribute.VIRTUAL, Attribute.ABSTRACT, Attribute.OVERRIDE,
             Attribute.REDEF, Attribute.STATIC, Attribute.FOREIGN, Attribute.IMPORTED, Attribute.GENERIC,
             Attribute.GENERIC_INSTANTIATED, Attribute.COMPILER_ADD, Attribute.NON_RECOMPILE, Attribute.FAST_NATIVE,
             Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT, Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT,

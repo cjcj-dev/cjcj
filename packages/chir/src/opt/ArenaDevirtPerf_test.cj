@@ -1,6 +1,7 @@
 package cjcj::chir.opt
 
 import cjcj::chir.*
+import cjcj::basic.{Linkage as BasicLinkage, LinkageToInt as BasicLinkageIndex}
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -62,6 +63,33 @@ private func ArenaDevirtTestCast(fn: OptBodyFixture, value: ValId, to: ChirTypeI
 
 @Test
 class ArenaDevirtPerfTest {
+    @TestCase
+    func exactFactoryReturnRequiresInternalLinkage(): Unit {
+        let f = OptPackageFixture()
+        let iface = f.Nominal("Collection", interfaceDef: true)
+        let cls = f.Nominal("Keys", parents: [iface])
+        let ref = ArenaOptRef(f.types, iface)
+        let factory = f.Fn("keys", ret: ref)
+        let allocation = ArenaDevirtTestAllocate(factory, cls)
+        factory.Exit(factory.entry, args: [ArenaDevirtTestCast(factory, allocation, ref)])
+        factory.Verify()
+
+        let caller = f.Fn("collect", ret: ref)
+        let result = caller.Value(ref)
+        caller.Apply(caller.entry, factory.id, result: result)
+        caller.Exit(caller.entry, args: [result])
+        caller.Verify()
+
+        for (linkage in [BasicLinkage.INTERNAL, BasicLinkage.EXTERNAL]) {
+            var row = f.types.ReadFunction(factory.id)
+            row.linkage = UInt8(BasicLinkageIndex(linkage))
+            f.types.SetFunction(factory.id, row)
+            let facts = ArenaTypeAnalysis(caller.body, subtypes: HashMap<UInt64, Bool>(),
+                factoryReturns: ArenaFactoryReturns(f.pkg))
+            @Expect(facts.ConcreteType(result), if (linkage == BasicLinkage.INTERNAL) { cls } else { ARENA_INVALID_ID })
+        }
+    }
+
     @TestCase
     func guardedInterfaceCallsKeepFallbackAndMergeResults(): Unit {
         CheckGuardedDispatch(2, true, 2)
@@ -377,6 +405,9 @@ class ArenaDevirtPerfTest {
         let method = f.Decl("next", [ArenaOptRef(f.types, d.rawIterator)], f.int, owner: d.iteratorId)
         d.Table(method)
         let factory = f.Fn("iterator", ret: ifaceRef)
+        var factoryDecl = f.types.ReadFunction(factory.id)
+        factoryDecl.linkage = UInt8(BasicLinkageIndex(BasicLinkage.EXTERNAL))
+        f.types.SetFunction(factory.id, factoryDecl)
         let raw = ArenaDevirtTestAllocate(factory, iterator)
         let cast = ArenaDevirtTestCast(factory, raw, ifaceRef)
         let returnSlot = ArenaDevirtTestAllocate(factory, ifaceRef)
@@ -401,9 +432,8 @@ class ArenaDevirtPerfTest {
         caller.Exit(caller.entry)
         caller.Verify()
 
-        // ArenaTypeAnalysis is intraprocedural: the local ALLOCATE flows through the
-        // private slot, while an opaque call result stays Top until inlining exposes
-        // the callee's allocation to the caller.
+        // An externally linked factory's implementation can be replaced. The
+        // exact type from a local allocation still flows through the private slot.
         let analysis = ArenaTypeAnalysis(caller.body)
         @Expect(analysis.ConcreteType(loaded), iterator)
         @Expect(analysis.ConcreteType(result), ARENA_INVALID_ID)

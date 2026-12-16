@@ -581,12 +581,15 @@ public class ArenaRangeAnalysis {
         expired.clear()
     }
 
+    private func SymbolicIndex(value: ValId, block: BlockId, until: ExprId): Int64 {
+        let loaded = LoadedCell(value, block, until)
+        return if (loaded >= 0) { loaded } else { SnapshotIndex(value, block) }
+    }
+
     // A size queried from a by-value Array is the length of that same
     // snapshot. A definition outside the block can be followed only when the
     // receiver is a parameter, whose value does not change on a backedge.
-    private func SymbolicIndex(value: ValId, block: BlockId, until: ExprId): Int64 {
-        let loaded = LoadedCell(value, block, until)
-        if (loaded >= 0) { return loaded }
+    private func SnapshotIndex(value: ValId, block: BlockId): Int64 {
         let index = ArenaIndexOfValue(value)
         let def = body.ReadValue(value).defExpr
         if (def == ARENA_INVALID_ID || numbers[index].kind != 4) { return index }
@@ -1280,6 +1283,14 @@ public class ArenaRangeAnalysis {
         symbolicValues[l] = true
         symbolicValues[r] = true
         symbolic[pair] = order
+        // A successor can still use the original load after leaving this
+        // block or overwriting its cell. Keep the guard on that SSA value as
+        // well as the relation on the cell used by later reloads.
+        let leftSnapshot = SnapshotIndex(left, source)
+        let rightSnapshot = SnapshotIndex(right, source)
+        if (leftSnapshot != l || rightSnapshot != r) {
+            AssumeOrder(leftSnapshot, rightSnapshot, edge)
+        }
         // On this edge `base + c <= other` also gives base < base + c and base < other.
         let relation = if (l < r) { order } else { ArenaReverseOrder(order) }
         if ((relation & ARENA_ORDER_GT) == 0) { AssumeStep(left, l, r, source) }
@@ -1300,15 +1311,15 @@ public class ArenaRangeAnalysis {
         let base = StepBase(value, false)
         if (base == ARENA_INVALID_ID) { return }
         let b = SymbolicIndex(base, source, ARENA_INVALID_ID)
-        AssumeLess(b, v)
-        AssumeLess(b, other)
+        AssumeOrder(b, v, ARENA_ORDER_LT)
+        AssumeOrder(b, other, ARENA_ORDER_LT)
     }
 
-    private func AssumeLess(a: Int64, b: Int64): Unit {
+    private func AssumeOrder(a: Int64, b: Int64, relation: UInt8): Unit {
         if (a == b) { return }
         let pair = SymbolicPair(a, b)
         let previous = symbolic.get(pair) ?? ARENA_ORDER_UNKNOWN
-        let order = previous & (if (a < b) { ARENA_ORDER_LT } else { ARENA_ORDER_GT })
+        let order = previous & (if (a < b) { relation } else { ArenaReverseOrder(relation) })
         if (order == 0 || order == previous) { return }
         assumed.add((pair, previous))
         symbolicValues[a] = true

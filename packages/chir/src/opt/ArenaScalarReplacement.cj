@@ -235,7 +235,7 @@ private class ArenaFieldScalarizer {
         let boxed = ArenaKind(body, alloc) == ExprKind.BOX
         for ((expr, path) in accesses) {
             if (bypass.contains(body.ReadLink(expr).parent)) { return false }
-            if (!path.isEmpty() && !ArenaIsScalarType(types, AccessType(expr))) { return false }
+            if (!path.isEmpty() && !IsScalarSlotType(AccessType(expr))) { return false }
         }
 
         body.Unfreeze()
@@ -303,11 +303,25 @@ private class ArenaFieldScalarizer {
         return body.ReadValue(value).typeId
     }
 
+    private func IsScalarSlotType(ty: ChirTypeId): Bool {
+        if (ArenaIsScalarType(types, ty)) { return true }
+        if (!IsRef(types, ty)) { return false }
+        let base = StripRef(types, ty)
+        if (IsRawArray(types, base) || IsBox(types, base)) { return true }
+        if (!IsClass(types, base)) { return false }
+        let def = types.ReadDefinition(types.ReadType(base).defId)
+        let attrs = (def.attrBits, def.attrHigh)
+        return !def.isInterface && ![Attribute.FOREIGN, Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT,
+            Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT].any({ attr => ArenaHasAttr(attrs, attr) })
+    }
+
     private func ZeroBefore(alloc: ExprId, ty: ChirTypeId, loc: UInt64): ValId {
         let kind = match (types.ReadType(ty).typeKind) {
             case TypeKind.TYPE_BOOLEAN => LiteralKind.BOOL
             case TypeKind.TYPE_RUNE => LiteralKind.RUNE
             case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 => LiteralKind.FLOAT
+            // Codegen lowers Ref<managed> storage to an ordinary rooted local.
+            case TypeKind.TYPE_REFTYPE => LiteralKind.NULL
             case _ => LiteralKind.INT
         }
         let zero = body.CreateValue(ARENA_LOCAL, ty)

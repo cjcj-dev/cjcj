@@ -545,6 +545,8 @@ public class ArenaDevirtualization {
         })
         if (!candidates.any({ calls => calls.isSome() })) { return (0, false) }
 
+        // Resolving the parents of a concrete factory return can intern types.
+        let factoryReturns = ArenaFactoryReturns(pkg)
         let tables = types.WithReadOnlyTypes({ =>
             ArenaDispatchTables(types, forResolution: true, metadata: Some(pkg.wireMetadata))
         })
@@ -553,7 +555,7 @@ public class ArenaDevirtualization {
         let bodies = pkg.SnapshotBodies()
         types.RunTypeWorkers(bodies.size, jobs, { i, subtypes =>
             if (let Some(sites) <- candidates[i]) {
-                calls[i] = Some(Run(bodies[i].getOrThrow(), sites, tables, closedWorld, name, subtypes))
+                calls[i] = Some(Run(bodies[i].getOrThrow(), sites, tables, closedWorld, name, subtypes, factoryReturns))
             }
         }, { i, maps =>
             let body = bodies[i].getOrThrow()
@@ -609,7 +611,7 @@ public class ArenaDevirtualization {
         for (id in frozen.functions) {
             let body = pkg.GetBody(id).getOrThrow()
             let sites = DispatchCalls(body) ?? continue
-            changed += Run(body, sites, tables, closedWorld, name, frozenSubtypes).size
+            changed += Run(body, sites, tables, closedWorld, name, frozenSubtypes, factoryReturns).size
         }
         if (inlineFrozen && (!callers.isEmpty() || !directCallers.isEmpty())) {
             let inliner = ArenaFunctionInline(pkg, policy: ArenaInlinePolicy(alwaysInline: frozen.functions.toArray()), jobs: jobs)
@@ -748,10 +750,10 @@ public class ArenaDevirtualization {
 
     private static func Run(body: ChirFuncArena, calls: ArrayList<ExprId>, tables: ArenaDispatchTables,
         closedWorld: Bool, packageName: StrId,
-        subtypes: HashMap<UInt64, Bool>): ArrayList<ExprId> {
+        subtypes: HashMap<UInt64, Bool>, factoryReturns: HashMap<FuncId, ChirTypeId>): ArrayList<ExprId> {
         let edits = ArrayList<ExprId>()
         let scratch = ArenaDevirtScratch()
-        let facts = ArenaTypeAnalysis(body, subtypes: subtypes)
+        let facts = ArenaTypeAnalysis(body, subtypes: subtypes, factoryReturns: factoryReturns)
         for (expr in calls) {
             if (let Some(edit) <- ResolveCall(body, expr, facts, tables, closedWorld, packageName, subtypes, scratch)) {
                 edits.add(edit)

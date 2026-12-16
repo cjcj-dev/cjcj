@@ -171,14 +171,15 @@ public class ArenaEscapeAnalysis {
         ArenaEscapeGraph(body, HashMap<FuncId, ArenaEscapeSummary>()).Run()
     }
 
-    public static func AnalyzePackage(pkg: ChirArenaPackage, closedOnly!: Bool = false): ArenaEscapeAnalysis {
+    public static func AnalyzePackage(pkg: ChirArenaPackage, closedOnly!: Bool = false,
+        closedExecutableFunctions!: Option<HashSet<FuncId>> = None): ArenaEscapeAnalysis {
         let analysis = ArenaEscapeAnalysis()
         let calls = ArenaCallGraph(pkg, directOnly: true)
         let summaries = HashMap<FuncId, ArenaEscapeSummary>()
         for (component in calls.DirectBottomUpSCCs()) {
             if (!calls.IsDirectRecursive(component[0])) {
                 let id = component[0]
-                if (closedOnly && !IsClosed(pkg, id)) { continue }
+                if (closedOnly && !IsClosed(pkg, id, closedExecutableFunctions?.contains(id) ?? false)) { continue }
                 let body = pkg.GetBody(id) ?? continue
                 let facts = ArenaEscapeGraph(body, summaries).Run()
                 analysis.functions[id] = facts
@@ -188,7 +189,7 @@ public class ArenaEscapeAnalysis {
 
             let bodies = ArrayList<ChirFuncArena>()
             for (id in component) {
-                if (closedOnly && !IsClosed(pkg, id)) { continue }
+                if (closedOnly && !IsClosed(pkg, id, closedExecutableFunctions?.contains(id) ?? false)) { continue }
                 let body = pkg.GetBody(id) ?? continue
                 bodies.add(body)
                 summaries[id] = ArenaEscapeSummary(Int64(EscapeParameters(body).size))
@@ -219,7 +220,7 @@ public class ArenaEscapeAnalysis {
         return analysis
     }
 
-    private static func IsClosed(pkg: ChirArenaPackage, id: FuncId): Bool {
+    private static func IsClosed(pkg: ChirArenaPackage, id: FuncId, closedExecutableFunction: Bool): Bool {
         let types = pkg.typeArena
         let row = types.ReadFunction(id)
         if (!row.defined || row.packageName == ARENA_INVALID_ID || types.ReadString(row.packageName) != pkg.name ||
@@ -229,8 +230,9 @@ public class ArenaEscapeAnalysis {
             pkg.WrappedRawMethod(id).isSome()) { return false }
         if (row.owner != ARENA_INVALID_ID && types.ReadDefinition(row.owner).isInterface) { return false }
         let attrs = (row.attrBits, row.attrHigh)
+        if (ArenaHasAttr(attrs, Attribute.PUBLIC) && !closedExecutableFunction) { return false }
         return ![Attribute.IMPORTED, Attribute.FOREIGN, Attribute.JAVA_FOREIGN, Attribute.OBJ_C_FOREIGN,
-            Attribute.PUBLIC, Attribute.PROTECTED, Attribute.VIRTUAL, Attribute.ABSTRACT, Attribute.OVERRIDE,
+            Attribute.PROTECTED, Attribute.VIRTUAL, Attribute.ABSTRACT, Attribute.OVERRIDE,
             Attribute.REDEF, Attribute.EXCLAVE].any({ attr => ArenaHasAttr(attrs, attr) })
     }
 

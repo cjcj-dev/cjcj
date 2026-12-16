@@ -76,9 +76,14 @@ class SmallAggregateRegisterABITest {
         if (!verified.ok) { throw IllegalStateException(verified.message) }
     }
 
-    private func CheckDirect(aggregate: ArenaTypeRef, fieldTy: ArenaTypeRef, arch: ArchType, invoke!: Bool = false): Unit {
+    private func CheckDirect(aggregate: ArenaTypeRef, fieldTy: ArenaTypeRef, arch: ArchType, invoke!: Bool = false,
+        publicInternal!: Bool = false): Unit {
         let make = Function("make", [], aggregate)
-        MakePrivate(make)
+        if (publicInternal) {
+            make.SetLinkTypeInfo(Linkage.INTERNAL)
+            make.EnableAttr(Attribute.PUBLIC)
+            make.EnableAttr(Attribute.NO_REFLECT_INFO)
+        } else { MakePrivate(make) }
         let produce = CGGroup(make).Block()
         let result = produce.Allocate(fixture.GetRefTy(aggregate), aggregate)
         result.ReturnSlot()
@@ -130,6 +135,11 @@ class SmallAggregateRegisterABITest {
     @TestCase func pairUsesDirectApplyOnX86(): Unit {
         let i64 = fixture.GetInt64Ty()
         CheckDirect(Record("Pair", [i64, i64]), i64, ArchType.X86_64)
+    }
+
+    @TestCase func unreflectedPublicNameWithInternalLinkageUsesDirectABI(): Unit {
+        let i64 = fixture.GetInt64Ty()
+        CheckDirect(Record("Pair", [i64, i64]), i64, ArchType.X86_64, publicInternal: true)
     }
 
     @TestCase func pairUsesDirectTryApplyOnAArch64(): Unit {

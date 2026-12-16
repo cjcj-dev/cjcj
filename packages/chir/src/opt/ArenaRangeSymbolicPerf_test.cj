@@ -155,8 +155,9 @@ class ArenaRangeSymbolicPerfTest {
     }
 
     // i = start; while (i <guard> arr.size) { check UInt64(i) >= UInt64(arr.size); i = i + step }
-    // with i in a private cell that the body reloads. Returns (check folded, step proven).
-    private func CheckLoopCell(guardKind: ExprKind, unknownStart: Bool, step: Int64): (Bool, UInt64) {
+    // with i in a private cell. Returns (check folded, step proven).
+    private func CheckLoopCell(guardKind: ExprKind, unknownStart: Bool, step: Int64,
+        reuseGuardLoad!: Bool = false): (Bool, UInt64) {
         let f = SymbolicPerfFixture({ c => [c.GetInt64Ty()] })
         let ty = f.c.GetInt64Ty()
         let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "Array", source: "Array")
@@ -178,7 +179,7 @@ class ArenaRangeSymbolicPerfTest {
         let current = header.Load(ty, cell)
         let size = header.emit.CreateField(ty, arr, [0u64], header.id)
         header.Branch(f.Compare(header, guardKind, current, size), check, done)
-        let index = check.Load(ty, cell)
+        let index = if (reuseGuardLoad) { current } else { check.Load(ty, cell) }
         let queried = check.emit.CreateField(ty, arr, [0u64], check.id)
         let unsigned = f.c.GetUInt64Ty()
         let left = check.emit.CreateNumericCast(unsigned, index, check.id, overflowStrategy: OverflowStrategy.WRAPPING)
@@ -201,6 +202,11 @@ class ArenaRangeSymbolicPerfTest {
         let (folded, proven) = CheckLoopCell(ExprKind.LT, false, 1)
         @Expect(folded, true)
         @Expect(proven, 1u64)
+    }
+
+    @TestCase func loopGuardRemovesBoundsCheckOnOriginalLoadInSuccessor(): Unit {
+        let (folded, _) = CheckLoopCell(ExprKind.LT, false, 1, reuseGuardLoad: true)
+        @Expect(folded, true)
     }
 
     @TestCase func loopGuardLessEqualKeepsBoundsCheckAndStepOverflow(): Unit {
