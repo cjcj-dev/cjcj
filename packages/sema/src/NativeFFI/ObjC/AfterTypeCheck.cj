@@ -340,6 +340,9 @@ public class ASTFactory {
             return false
         }
         let params = paramLists[0].params
+        if (params.size == 1) {
+            return params[0].identifier == NATIVE_HANDLE_IDENT
+        }
         if (params.size != INTERNAL_CTOR_PARAMS) {
             return false
         }
