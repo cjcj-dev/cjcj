@@ -1232,7 +1232,8 @@ public class CGModule {
     private func ShouldUseRefCGTypeForTupleExpressionResult(value: ArenaCGType): Bool {
         let base = value.StripRefs()
         return base.kind == TypeKind.TYPE_STRUCT || base.kind == TypeKind.TYPE_TUPLE ||
-            base.IsOptionLikeNonRef() || base.IsAllAssociatedValuesAreNonRef() || base.IsZeroSizeEnum()
+            base.IsOptionLikeNonRef() || base.IsOptionLikeStructNiche() ||
+            base.IsAllAssociatedValuesAreNonRef() || base.IsZeroSizeEnum()
     }
 }
 

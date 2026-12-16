@@ -252,7 +252,10 @@ class ArenaCGTypeInfos {
         values[TypeInfoLayout.fieldsIndex] = ArrayPointer(name + ".fields", infoPtr, TypeInfoValues(fields, infoPtr), ptr,
             CJTI_FIELDS_ATTR, unnamed: true)
         let offsets = ArrayList<LLVMValueRef>(fields.size, { i =>
-            unsafe { LLVMConstInt(i32, layouts.data.GetOffsetOfElement(layout.layoutType, UInt32(i)), 0) }
+            let offset = if (layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_STRUCT_NICHE) {
+                0u64
+            } else { layouts.data.GetOffsetOfElement(layout.layoutType, UInt32(i)) }
+            unsafe { LLVMConstInt(i32, offset, 0) }
         })
         values[TypeInfoLayout.fieldOffsetsIndex] = ArrayPointer(name + ".offsets", i32, offsets,
             unsafe { LLVMPointerType(i32, 0) }, CJTI_OFFSETS_ATTR)
@@ -345,7 +348,9 @@ class ArenaCGTypeInfos {
                 case CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED |
                     CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_OTHER =>
                     fields.add(ArenaCGTypeUse(decls, TypeKind.TYPE_INT32))
-                case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF =>
+                case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF |
+                    CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_STRUCT_NICHE =>
+                    // The runtime skips the placeholder and uses the declared payload at offset zero.
                     fields.add(ZeroSizedType())
                     fields.add(layout.associated.getOrThrow())
                 case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF | CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T =>

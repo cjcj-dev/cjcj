@@ -18,6 +18,9 @@ public func GenerateTupleOrAggregateExpression(irBuilder: IRBuilder2, chirExpr: 
             if (resultCGType.IsOptionLikeRef()) {
                 return GenerateOptionLikeRefEnum(irBuilder, chirExpr, resultTy)
             }
+            if (resultCGType.IsOptionLikeStructNiche()) {
+                return GenerateStructNicheEnum(irBuilder, chirExpr, resultCGType)
+            }
             if (resultCGType.IsOptionLikeNonRef()) {
                 return GenerateOptionLikeNonRefEnum(irBuilder, chirExpr, resultTy, resultCGType)
             }
@@ -456,6 +459,21 @@ private func GenerateOptionLikeRefEnum(irBuilder: IRBuilder2, chirExpr: ArenaExp
     }
     let associatedOperand = chirExpr.Operand(1)
     return irBuilder.GetCGModule().GetMappedCGValue(associatedOperand).GetRawValue()
+}
+
+private func GenerateStructNicheEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr, enumType: ArenaCGType): LLVMValueRef {
+    if (chirExpr.OperandCount() <= 1) {
+        // Entry allocas of reference-bearing aggregates are zero-initialized.
+        return irBuilder.CreateEntryAlloca(enumType, name: "enum.none")
+    }
+    let payload = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(1)).GetRawValue()
+    if (irBuilder.GetPointerAddressSpace(payload) == Some(0u32)) { return payload }
+    if (irBuilder.GetPointerAddressSpace(payload).isSome()) {
+        return irBuilder.CreateLoad(enumType.GetLLVMType(), payload, chirType: enumType.GetAssociatedValueTypeOfOptionLike())
+    }
+    let storage = irBuilder.CreateEntryAlloca(enumType, name: "enum.some")
+    irBuilder.CreateStore(payload, storage)
+    return storage
 }
 
 private func GenerateOptionLikeNonRefEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr, resultTy: ArenaTypeRef,

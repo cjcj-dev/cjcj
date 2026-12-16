@@ -868,7 +868,8 @@ extend IRBuilder2 {
             CallGCWrite(storedValue, objectValue, typedPayload, GCWriteStrength.STRONG)
             return
         }
-        if ((valueTy.IsStruct() || valueTy.IsTuple()) && IsTypeContainsRef(valueCGType.GetLLVMType())) {
+        if ((valueTy.IsStruct() || valueTy.IsTuple() || valueCGType.IsOptionLikeStructNiche()) &&
+            IsTypeContainsRef(valueCGType.GetLLVMType())) {
             let storedValueType = unsafe { LLVMTypeOf(storedValue) }
             let sourcePtr = if (!storedValueType.isNull() && unsafe { LLVMGetTypeKind(storedValueType) } == 12) {
                 storedValue

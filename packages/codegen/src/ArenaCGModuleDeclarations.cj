@@ -488,7 +488,8 @@ public class ArenaCGModuleDeclarations {
                 let layout = layouts.Resolve(ty).getOrThrow()
                 match (layout.enumKind) {
                     case CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_OTHER => return ArenaCGTypeUse(decls, TypeKind.TYPE_INT32)
-                    case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF => return layout.associated.getOrThrow()
+                    case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF |
+                        CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_STRUCT_NICHE => return layout.associated.getOrThrow()
                     case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF => return ArenaCGTypeUse(decls, TypeKind.TYPE_BOOLEAN)
                     case _ => return ty
                 }

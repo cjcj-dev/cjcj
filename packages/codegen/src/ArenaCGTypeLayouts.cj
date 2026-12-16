@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::chir.*
 import std.collection.*
-import cjcj::option.{ArchType, EnvironmentType, TripleInfo}
+import cjcj::option.{ArchType, EnvironmentType, OutputMode, TripleInfo}
 import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 import cjcj::mangle.DecimalToManglingNumber
 
@@ -277,6 +277,11 @@ public class ArenaCGTypeLayouts {
                 return ArenaCGTypeLayout(unsafe { LLVMInt8TypeInContext(ctx.raw) }, LLVMNullType(), None, None, enumKind: kind, associated: arg, unionSize: unionSize, payloadIndex: payloadIndex)
             }
             let elem = Resolve(arg) ?? return None
+            if (CanUseStructNiche(ty, def, arg, elem, payloadIndex)) {
+                return ArenaCGTypeLayout(elem.valueType, elem.layoutType, elem.knownSize, elem.knownAlignment,
+                    enumKind: CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_STRUCT_NICHE,
+                    associated: arg, unionSize: unionSize, payloadIndex: payloadIndex)
+            }
             let layout = NamedBody(ENUM_TYPE_PREFIX + ty.Name(), [unsafe { LLVMInt1TypeInContext(ctx.raw) }, elem.valueType])
             return ArenaCGTypeLayout(layout, layout, Int64(data.GetTypeAllocSize(layout)), Int64(data.GetABITypeAlignment(layout)),
                 enumKind: kind, associated: arg, unionSize: unionSize, payloadIndex: payloadIndex)
@@ -286,6 +291,58 @@ public class ArenaCGTypeLayouts {
         let raw = unsafe { LLVMArrayType(LLVMInt8TypeInContext(ctx.raw), UInt32(size)) }
         return ArenaCGTypeLayout(raw, NamedBody(ENUM_TYPE_PREFIX + ty.Name(), [raw]), size, if (android) { 4 } else { 1 },
             enumKind: CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF, unionSize: unionSize)
+    }
+
+    private func CanUseStructNiche(ty: ArenaCGTypeUse, def: DefSlot, payload: ArenaCGTypeUse,
+        layout: ArenaCGTypeLayout, payloadIndex: UInt32): Bool {
+        // The runtime's enumKind2 reflection ABI reads a reference tag at offset zero.
+        // Reflective invocation also passes that reference instead of the aggregate.
+        // Keep shared and generic ABI layouts stable until their consumers support this form.
+        let context = owner ?? return false
+        let options = context.GetCompileOptions()
+        if (!options.disableReflection || options.outputMode != OutputMode.EXECUTABLE || ty.row.argLen != 0 ||
+            def.genericDecl != ARENA_INVALID_ID || def.genericParams.len != 0 ||
+            !ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.PRIVATE) ||
+            ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.PUBLIC) ||
+            ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.IMPORTED) ||
+            ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.NON_RECOMPILE) ||
+            ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.NO_REFLECT_INFO) ||
+            declarations.Name(def.packageName) != declarations.GetName()) {
+            return false
+        }
+        let ctorName = declarations.Name(declarations.ConstructorAt(def.constructors, payloadIndex).name)
+        return ctorName != "None" && !ctorName.startsWith("N\$_") && HasNonNullRefAtStart(payload, layout)
+    }
+
+    private func HasNonNullRefAtStart(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout): Bool {
+        if (ty.kind != TypeKind.TYPE_STRUCT || layout.knownSize.isNone() ||
+            ty.ContainsGeneric() || layout.incompleteCFunc) {
+            return false
+        }
+        let def = types.ReadDefinition(ty.row.defId)
+        if (def.isCStruct || def.isPacked) { return false }
+        let members = ty.Fields()
+        for (i in 0..members.size) {
+            if (data.GetOffsetOfElement(layout.valueType, UInt32(i)) != 0u64) { return false }
+            let member = members[i]
+            if (member.ContainsGeneric()) { continue }
+            let field = Resolve(member) ?? return false
+            if (member.kind == TypeKind.TYPE_STRUCT && HasNonNullRefAtStart(member, field)) {
+                return true
+            }
+            if (member.kind != TypeKind.TYPE_REFTYPE || unsafe { LLVMGetTypeKind(field.valueType) } != LLVM_POINTER_TYPE_KIND ||
+                unsafe { LLVMGetPointerAddressSpace(field.valueType) } != 1u32) { continue }
+            let base = member.Arg(0)
+            if (base.kind == TypeKind.TYPE_RAWARRAY) { return true }
+            if (base.kind == TypeKind.TYPE_CLASS) {
+                let cls = types.ReadDefinition(base.row.defId)
+                return !ArenaDeclAttr(cls.attrBits, cls.attrHigh, Attribute.JAVA_FOREIGN) &&
+                    !ArenaDeclAttr(cls.attrBits, cls.attrHigh, Attribute.JAVA_EXPORT) &&
+                    !ArenaDeclAttr(cls.attrBits, cls.attrHigh, Attribute.OBJ_C_FOREIGN) &&
+                    !ArenaDeclAttr(cls.attrBits, cls.attrHigh, Attribute.OBJ_C_EXPORT)
+            }
+        }
+        return false
     }
 
     private func ContainsActiveEnum(ty: ArenaCGTypeUse): Bool {
@@ -420,6 +477,7 @@ public enum CGEnumTypeKind {
     | EXHAUSTIVE_UNASSOCIATED
     | EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF
     | EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF
+    | EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_STRUCT_NICHE
     | EXHAUSTIVE_ASSOCIATED_NONREF
     | EXHAUSTIVE_OTHER
     | EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T
@@ -437,6 +495,7 @@ private func CGEnumTypeKindIndex(kind: CGEnumTypeKind): Int64 {
         case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF => 7
         case CGEnumTypeKind.EXHAUSTIVE_OTHER => 8
         case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T => 9
+        case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_STRUCT_NICHE => 10
     }
 }
 
@@ -567,16 +626,22 @@ public struct ArenaCGType {
         layout.enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED || layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_OTHER
     }
 
-    public func IsOptionLike(): Bool { IsOptionLikeRef() || IsOptionLikeNonRef() || IsOptionLikeT() }
+    public func IsOptionLike(): Bool {
+        IsOptionLikeRef() || IsOptionLikeNonRef() || IsOptionLikeStructNiche() || IsOptionLikeT()
+    }
     public func IsOptionLikeNonRef(): Bool { layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF }
     public func IsOptionLikeRef(): Bool { layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF }
+    public func IsOptionLikeStructNiche(): Bool {
+        layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_STRUCT_NICHE
+    }
     public func IsOptionLikeT(): Bool { layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T }
     public func IsZeroSizeEnum(): Bool { layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ZERO_SIZE }
     public func IsAllAssociatedValuesAreNonRef(): Bool { layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF }
     public func IsAntiOptionLike(): Bool { GetAssociatedPayloadIndex() == 1 }
 
     public func PassByReference(): Bool {
-        IsOptionLikeNonRef() || IsOptionLikeT() || IsZeroSizeEnum() || IsAllAssociatedValuesAreNonRef()
+        IsOptionLikeNonRef() || IsOptionLikeStructNiche() || IsOptionLikeT() ||
+            IsZeroSizeEnum() || IsAllAssociatedValuesAreNonRef()
     }
 
     public func GetAssociatedValueTypeOfOptionLike(): Option<ArenaTypeRef> {
@@ -615,7 +680,9 @@ public struct ArenaCGType {
             case TypeKind.TYPE_ENUM =>
                 if (IsCommonEnum()) { fields.add(cgMod.GetArenaCGType(ctx.GetInt32Ty())) }
                 if (IsOptionLikeNonRef()) { fields.add(cgMod.GetArenaCGType(ctx.GetBoolTy())) }
-                if (IsOptionLikeNonRef() || IsOptionLikeRef()) { fields.add(layout.associated.getOrThrow().Resolve(cgMod)) }
+                if (IsOptionLikeNonRef() || IsOptionLikeRef() || IsOptionLikeStructNiche()) {
+                    fields.add(layout.associated.getOrThrow().Resolve(cgMod))
+                }
             case TypeKind.TYPE_GENERIC => ()
             case _ => if (let Some(element) <- GetPointeeCGType()) { fields.add(element) }
         }
@@ -632,6 +699,8 @@ public struct ArenaCGType {
 
     public static func GetOrCreateEnumCtorLayoutType(cgModule: CGModule, enumTy: ArenaTypeRef,
         ctorIndex: Int64, paramTypes: ArrayList<ArenaTypeRef>): LLVMTypeRef {
+        let cgEnumType = cgModule.GetArenaCGType(enumTy)
+        if (cgEnumType.IsOptionLikeStructNiche()) { return cgEnumType.GetLayoutType() }
         var className = enumTy.GetEnumDef().GetPackageName() + ":" +
             enumTy.use.QualifiedIdentifier(enumTy.GetEnumDef().row) + ":" + ctorIndex.toString()
         if (!enumTy.GetTypeArgs().isEmpty()) {
@@ -646,7 +715,6 @@ public struct ArenaCGType {
             return enumCtorLayoutType
         }
         let fieldTypes = ArrayList<ArenaTypeRef>()
-        let cgEnumType = cgModule.GetArenaCGType(enumTy)
         fieldTypes.add(if (cgEnumType.IsOptionLike()) {
             cgModule.GetCGContext().declarations.GetBoolTy()
         } else {
