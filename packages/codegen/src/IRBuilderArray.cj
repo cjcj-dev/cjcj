@@ -125,7 +125,8 @@ private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayL
         (irBuilder.GetPointerAddressSpace(fieldAddr) ?? 0u32) == 1u32) {
         irBuilder.GetCGContext().MarkProvenHeapSlot(fieldAddr)
     }
-    irBuilder.CreateStore(CGValue(value, fieldCGType), CGValue(fieldAddr, fieldAddrCGType))
+    CreateTypedStoreForAddress(irBuilder, CGValue(value, fieldCGType), CGValue(fieldAddr, fieldAddrCGType),
+        writeKind: RegionWriteKind(arrTy))
     let incremented = irBuilder.CreateBinary(ExprKind.ADD, index, irBuilder.GetInt64(1))
     irBuilder.CreateStore(incremented, iterator)
     let cmpResult = irBuilder.CreateICmp(LLVMIntPredicate.SLT, incremented, arrayLen, name: "iterator.size.cmp")
@@ -162,7 +163,7 @@ private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen
     let elemKind = unsafe { LLVMGetTypeKind(elemType) }
     if (elemKind == BUILDER_LLVM_STRUCT_TYPE_KIND || elemKind == BUILDER_LLVM_ARRAY_TYPE_KIND) {
         if (!fresh || !isOrdinaryWrite || !irBuilder.TryFillFreshArrayElement(elemType, arrPtr, elemPtr, value)) {
-            irBuilder.StoreHeapPayload(elemType, arrPtr, elemPtr, value)
+            irBuilder.StoreHeapPayload(elemType, arrPtr, elemPtr, value, writeKind: writeKind)
         }
     } else if (elemType.toUIntNative() == ArenaCGType.GetRefType(irBuilder.GetLLVMContext()).toUIntNative()) {
         irBuilder.CallGCWrite(value, arrPtr, elemPtr, GCWriteStrength.STRONG, writeKind: writeKind)
@@ -357,7 +358,7 @@ extend IRBuilder2 {
         let elementPtr = GetArrayElementAddr(rawArrayTy, array, index, isChecked)
         let kind = unsafe { LLVMGetTypeKind(elementType) }
         if (kind == BUILDER_LLVM_STRUCT_TYPE_KIND || kind == BUILDER_LLVM_ARRAY_TYPE_KIND) {
-            return StoreHeapPayload(elementType, array, elementPtr, rawValue)
+            return StoreHeapPayload(elementType, array, elementPtr, rawValue, writeKind: RegionWriteKind(rawArrayTy))
         } else if (elementType.toUIntNative() == ArenaCGType.GetRefType(GetLLVMContext()).toUIntNative()) {
             return CallGCWrite(rawValue, array, elementPtr, GCWriteStrength.STRONG, writeKind: RegionWriteKind(rawArrayTy))
         } else {

@@ -304,6 +304,7 @@ public let LOCAL_LOWERING_SYMBOLS: Array<String> = [
     "llvm.cj.assign.local.generic",
     "llvm.cj.maybe.local.write.ref",
     "llvm.cj.maybe.local.write.generic",
+    "llvm.cj.maybe.local.write.struct",
     "llvm.cj.demode.write.ref"
 ]
 

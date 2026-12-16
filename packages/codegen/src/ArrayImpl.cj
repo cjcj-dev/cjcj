@@ -62,7 +62,8 @@ public func GenerateRawArrayLiteralInit(irBuilder: IRBuilder2, chirExpr: ArenaEx
             let rawIndex = elementIdx - 1
             let elementPtr = irBuilder.CreateGEP(rawArrayValue, ArrayList<UInt64>([UInt64(rawIndex)]),
                 name: "arr.idx${rawIndex}E").GetRawValue()
-            StoreRawArrayElement(irBuilder, rawArrayValue.GetRawValue(), elementCGType, elementValue, elementPtr)
+            StoreRawArrayElement(irBuilder, rawArrayValue.GetRawValue(), elementCGType, elementValue, elementPtr,
+                RegionWriteKind(rawArrayTy))
             elementIdx++
         }
         return rawArrayValue.GetRawValue()
@@ -92,7 +93,8 @@ private func CallArrayIntrinsicInitWithContent(irBuilder: IRBuilder2,
             let elementValue = irBuilder.GetCGModule().GetMappedCGValue(elements[elementIdx])
             let elementPtr = irBuilder.CreateGEP(rawArrayValue, ArrayList<UInt64>([UInt64(elementIdx)]),
                 name: "arr.idx${elementIdx}E").GetRawValue()
-            StoreRawArrayElement(irBuilder, rawArrayValue.GetRawValue(), elementCGType, elementValue, elementPtr)
+            StoreRawArrayElement(irBuilder, rawArrayValue.GetRawValue(), elementCGType, elementValue, elementPtr,
+                RegionWriteKind(rawArrayTy))
             elementIdx++
         }
         return rawArrayValue.GetRawValue()
@@ -296,7 +298,8 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
                     let dataPtr = irBuilder.GetPayloadFromObject(addr.GetRawValue())
                     let layout = valueElementCGType.GetLayoutType()
                     let payload = if (layout.isNull()) { valueElementCGType.GetLLVMType() } else { layout }
-                    return irBuilder.StoreHeapPayload(payload, addr.GetRawValue(), dataPtr, value.GetRawValue())
+                    return irBuilder.StoreHeapPayload(payload, addr.GetRawValue(), dataPtr, value.GetRawValue(),
+                        writeKind: writeKind)
                 }
             } else {
                 CJC_ASSERT(destCGType.GetSize().isNone())
@@ -306,11 +309,16 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
                     return irBuilder.CallGCWriteGenericPayload(addr.GetRawValue(), value.GetRawValue(), size)
                 }
                 let typeInfo = irBuilder.CreateTypeInfo(boxType ?? valueCGType.GetOriginal())
-                return irBuilder.CallAssignGeneric(addr.GetRawValue(), value.GetRawValue(), typeInfo)
+                let isLocal = match (writeKind) {
+                    case ModalWriteKind.ORDINARY => false
+                    case _ => true
+                }
+                return irBuilder.CallAssignGeneric(addr.GetRawValue(), value.GetRawValue(), typeInfo,
+                    isLocal: isLocal)
             }
         }
     }
-    if (let Some(structPtrStore) <- TryStoreStructPtrValueForAddress(irBuilder, value, addr)) {
+    if (let Some(structPtrStore) <- TryStoreStructPtrValueForAddress(irBuilder, value, addr, writeKind)) {
         return structPtrStore
     }
     if (let Some(valueCGType) <- value.GetCGType()) {
@@ -435,7 +443,7 @@ private func ShouldLoadInlineObjectPayloadForAddressStore(valueCGType: ArenaCGTy
 }
 
 private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGValue,
-    addr: CGValue): Option<LLVMValueRef> {
+    addr: CGValue, writeKind: ModalWriteKind): Option<LLVMValueRef> {
     let raw = value.GetRawValue()
     if (!IsPointerLLVMValue(raw)) {
         return None
@@ -471,7 +479,8 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
             let source = irBuilder.ReadManagedAggregateSourceIfNeeded(raw, aggregateType, fieldSizeValue,
                 untrustedRef: untrusted)
             let baseObj = irBuilder.GetTrackedManagedBase(dest) ?? dest
-            return Some(irBuilder.CallGCWriteStruct(baseObj, dest, source, fieldSizeValue, aggregateType))
+            return Some(irBuilder.CallGCWriteStruct(baseObj, dest, source, fieldSizeValue, aggregateType,
+                writeKind: writeKind))
         }
         irBuilder.CopyReferenceAggregateToNative(aggregateType, dest, raw, fieldSizeValue, untrustedRef: untrusted)
     } else {
@@ -711,33 +720,42 @@ private func IsAddressSpacePointer(value: LLVMValueRef, addressSpace: UInt32): B
 }
 
 private func StoreRawArrayElement(irBuilder: IRBuilder2, rawArrayValue: LLVMValueRef, elementCGType: ArenaCGType,
-    elementValue: CGValue, elementPtr: LLVMValueRef): LLVMValueRef {
+    elementValue: CGValue, elementPtr: LLVMValueRef, writeKind: ModalWriteKind): LLVMValueRef {
     let rawElementValue = elementValue.GetRawValue()
     if (elementCGType.IsStructType() || elementCGType.IsVArrayType()) {
-        return StoreRawArrayAggregateElement(irBuilder, rawArrayValue, elementCGType, elementValue, elementPtr)
+        return StoreRawArrayAggregateElement(irBuilder, rawArrayValue, elementCGType, elementValue, elementPtr,
+            writeKind)
     }
     if (elementCGType.IsReference()) {
-        return irBuilder.CallGCWrite(rawElementValue, rawArrayValue, elementPtr, GCWriteStrength.STRONG)
+        return irBuilder.CallGCWrite(rawElementValue, rawArrayValue, elementPtr, GCWriteStrength.STRONG,
+            writeKind: writeKind)
     }
     return irBuilder.CreateStore(rawElementValue, elementPtr)
 }
 
 private func StoreRawArrayAggregateElement(irBuilder: IRBuilder2, rawArrayValue: LLVMValueRef,
-    elementCGType: ArenaCGType, elementValue: CGValue, elementPtr: LLVMValueRef): LLVMValueRef {
+    elementCGType: ArenaCGType, elementValue: CGValue, elementPtr: LLVMValueRef,
+    writeKind: ModalWriteKind): LLVMValueRef {
     let rawElementValue = elementValue.GetRawValue()
     let valueCGType = elementValue.GetCGType() ?? return irBuilder.CreateStore(rawElementValue, elementPtr)
+    let elementType = elementCGType.GetLLVMType()
     if (!IsPointerBackedRawArrayAggregateValue(valueCGType, elementCGType)) {
+        if (unsafe { LLVMTypeOf(rawElementValue) }.toUIntNative() == elementType.toUIntNative() &&
+            irBuilder.IsTypeContainsRef(elementType)) {
+            return irBuilder.StoreHeapPayload(elementType, rawArrayValue, elementPtr, rawElementValue,
+                writeKind: writeKind)
+        }
         return irBuilder.CreateStore(rawElementValue, elementPtr)
     }
     let size = if (let Some(elementSize) <- elementCGType.GetSize()) { elementSize } else { 0 }
     let sizeValue = unsafe {
         LLVMConstInt(LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw), UInt64(size), 0)
     }
-    let elementType = elementCGType.GetLLVMType()
     if (irBuilder.IsTypeContainsRef(elementType)) {
         let source = irBuilder.ReadManagedAggregateSourceIfNeeded(rawElementValue, elementType, sizeValue,
             untrustedRef: irBuilder.IsUntrustedRefCHIRType(elementCGType.GetOriginal()))
-        return irBuilder.CallGCWriteStruct(rawArrayValue, elementPtr, source, sizeValue, elementType)
+        return irBuilder.CallGCWriteStruct(rawArrayValue, elementPtr, source, sizeValue, elementType,
+            writeKind: writeKind)
     }
     let align = irBuilder.GetCGModule().GetABITypeAlignment(elementType)
     return irBuilder.CreateMemCpy(elementPtr, align, rawElementValue, align, sizeValue)

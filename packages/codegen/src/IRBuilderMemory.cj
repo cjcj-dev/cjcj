@@ -448,6 +448,7 @@ extend IRBuilder2 {
             (GetPointerAddressSpace(source) ?? 1u32) != 0u32) {
             return false
         }
+        CheckNoWriteBarrierRec()
         CopyAggregateTyped(ty, source, payload, owner: box)
         return true
     }
@@ -743,8 +744,12 @@ extend IRBuilder2 {
     }
 
     public func CallClassIntrinsicAlloc(classTy: ArenaTypeRef): LLVMValueRef {
+        return CallClassIntrinsicAlloc(classTy, classTy.IsLocalRegion())
+    }
+
+    internal func CallClassIntrinsicAlloc(classTy: ArenaTypeRef, isLocal: Bool): LLVMValueRef {
         let objectValue = CallClassIntrinsicAlloc(ArrayList<LLVMValueRef>([CreateTypeInfo(classTy),
-            GetLayoutSize_32(classTy)]), isLocal: classTy.IsLocalRegion())
+            GetLayoutSize_32(classTy)]), isLocal: isLocal)
         if (!objectValue.isNull()) {
             if (classTy.IsClass()) {
                 AddClassMallocMetadata(objectValue, classTy)
@@ -827,7 +832,7 @@ extend IRBuilder2 {
         }
     }
 
-    public func CallValueIntrinsicAlloc(sourceTy: ArenaTypeRef): LLVMValueRef {
+    public func CallValueIntrinsicAlloc(sourceTy: ArenaTypeRef, targetTy: ArenaTypeRef): LLVMValueRef {
         let valueTy = sourceTy.StripAllRefs()
         let valueCGType = cgMod.GetArenaCGType(valueTy)
         let typeInfo = if (valueCGType.IsDynamicGI()) {
@@ -840,7 +845,11 @@ extend IRBuilder2 {
         let args = ArrayList<LLVMValueRef>()
         args.add(typeInfoArg)
         args.add(GetLayoutSize32(valueTy, valueCGType))
-        let intrinsicName = if (valueTy.IsLocalRegion()) { "llvm.cj.malloc.local.object" } else { MALLOC_OBJECT_INTRINSIC_NAME }
+        let intrinsicName = if (targetTy.StripAllRefs().IsLocalRegion()) {
+            "llvm.cj.malloc.local.object"
+        } else {
+            MALLOC_OBJECT_INTRINSIC_NAME
+        }
         CheckNoHeapAlloc(intrinsicName)
         let objectValue = CreateIntrinsicCall(intrinsicName, ArrayList<LLVMTypeRef>(), args,
             name: "generic.alloc")
@@ -850,7 +859,8 @@ extend IRBuilder2 {
         return objectValue
     }
 
-    public func StoreValueToObjectPayload(objectValue: LLVMValueRef, sourceValue: LLVMValueRef, sourceTy: ArenaTypeRef): Unit {
+    public func StoreValueToObjectPayload(objectValue: LLVMValueRef, sourceValue: LLVMValueRef, sourceTy: ArenaTypeRef,
+        writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): Unit {
         let valueTy = sourceTy.StripAllRefs()
         if (valueTy.IsUnit()) {
             return
@@ -859,30 +869,21 @@ extend IRBuilder2 {
         let payload = GetPayloadFromObject(objectValue)
         let payloadType = unsafe { LLVMPointerType(valueCGType.GetLLVMType(), 1u32) }
         let typedPayload = CreateBitCast(payload, payloadType, name: "generic.payload")
+        if ((valueCGType.IsStructType() || valueCGType.IsVArrayType()) &&
+            IsTypeContainsRef(valueCGType.GetLLVMType())) {
+            let size = GetInt64(Int64(cgMod.GetTypeSize(valueCGType.GetLLVMType())))
+            CallGCWriteAgg(valueCGType.GetLayoutType(),
+                ArrayList<LLVMValueRef>([objectValue, typedPayload, sourceValue, size]),
+                untrustedRef: Some(IsUntrustedRefCHIRType(valueTy)), writeKind: writeKind)
+            return
+        }
         let storedValue = if (ShouldLoadGenericAggregateBoxSource(sourceValue, valueTy, valueCGType)) {
             CreateLoad(valueCGType.GetLLVMType(), sourceValue, name: "generic.payload.value")
         } else {
             sourceValue
         }
         if (valueCGType.IsReference() || valueCGType.IsOptionLikeRef()) {
-            CallGCWrite(storedValue, objectValue, typedPayload, GCWriteStrength.STRONG)
-            return
-        }
-        if ((valueTy.IsStruct() || valueTy.IsTuple()) && IsTypeContainsRef(valueCGType.GetLLVMType())) {
-            let storedValueType = unsafe { LLVMTypeOf(storedValue) }
-            let sourcePtr = if (!storedValueType.isNull() && unsafe { LLVMGetTypeKind(storedValueType) } == 12) {
-                storedValue
-            } else {
-                let tmp = CreateEntryAlloca(valueCGType, name: "generic.tuple")
-                StoreAggregateArgToSlot(storedValue, tmp)
-                tmp
-            }
-            let size = unsafe {
-                LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw),
-                    cgMod.GetTypeSize(valueCGType.GetLLVMType()), 0)
-            }
-            CallGCWriteAgg(valueCGType.GetLayoutType(),
-                ArrayList<LLVMValueRef>([objectValue, typedPayload, sourcePtr, size]))
+            CallGCWrite(storedValue, objectValue, typedPayload, GCWriteStrength.STRONG, writeKind: writeKind)
             return
         }
         let addrType = cgMod.GetArenaCGType(GetCGContext().declarations.GetRefTy(valueTy),

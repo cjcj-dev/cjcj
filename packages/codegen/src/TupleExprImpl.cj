@@ -198,7 +198,8 @@ private func GenerateCommonEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLV
     let allocArgs = ArrayList<LLVMValueRef>()
     allocArgs.add(enumCaseTi)
     allocArgs.add(irBuilder.GetSizeFromTypeInfo(enumCaseTi))
-    let enumVal = irBuilder.CallClassIntrinsicAlloc(allocArgs)
+    let enumVal = irBuilder.CallClassIntrinsicAlloc(allocArgs, isLocal: enumType.IsLocalRegion())
+    let writeKind = RegionWriteKind(enumType)
     if (genericArgs.isEmpty()) {
         let elemTypes = ArrayList<LLVMTypeRef>()
         var idx: Int64 = 0
@@ -227,7 +228,7 @@ private func GenerateCommonEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLV
             let fieldPtr = irBuilder.CreateStructGEP(layoutType, castedEnumValPtr, UInt32(idx))
             cgCtx.SetBasePtr(fieldPtr, enumVal)
             let cgAddr = CGValue(fieldPtr, fieldAddrType)
-            irBuilder.CreateStore(cgMod.GetMappedCGValue(field), cgAddr)
+            CreateTypedStoreForAddress(irBuilder, cgMod.GetMappedCGValue(field), cgAddr, writeKind: writeKind)
             idx++
         }
     } else {
@@ -255,7 +256,7 @@ private func GenerateCommonEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLV
             }
             cgCtx.SetBasePtr(fieldAddr, enumVal)
             let cgAddr = CGValue(fieldAddr, fieldAddrType)
-            irBuilder.CreateStore(cgMod.GetMappedCGValue(field), cgAddr)
+            CreateTypedStoreForAddress(irBuilder, cgMod.GetMappedCGValue(field), cgAddr, writeKind: writeKind)
             idx++
         }
     }
@@ -284,6 +285,7 @@ private func GenerateOptionLikeTEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr,
     // directly in that slot. Every other construction keeps the Option box plus whole-value copy.
     let forwardedDest = FindForwardableSRetDestination(irBuilder, chirExpr, enumTy, i8PtrTy)
     let enumValue = forwardedDest ?? irBuilder.CallAllocaGeneric(enumTy)
+    let writeKind = RegionWriteKind(enumTy)
     let payload = irBuilder.GetPayloadFromObject(enumValue)
     let castedPayload = irBuilder.CreateBitCast(payload, i8PtrTy)
     let typeArgs = enumTy.GetTypeArgs()
@@ -306,9 +308,11 @@ private func GenerateOptionLikeTEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr,
     irBuilder.SetInsertPoint(blocks[0])
     if (hasAssociatedValue) {
         let associatedValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(1))
-        irBuilder.CallGCWrite(associatedValue.GetRawValue(), enumValue, castedPayload, GCWriteStrength.STRONG, writeKind: RegionWriteKind(enumTy))
+        irBuilder.CallGCWrite(associatedValue.GetRawValue(), enumValue, castedPayload, GCWriteStrength.STRONG,
+            writeKind: writeKind)
     } else {
-        irBuilder.CallGCWrite(unsafe { LLVMConstNull(i8PtrTy) }, enumValue, castedPayload, GCWriteStrength.STRONG, writeKind: RegionWriteKind(enumTy))
+        irBuilder.CallGCWrite(unsafe { LLVMConstNull(i8PtrTy) }, enumValue, castedPayload, GCWriteStrength.STRONG,
+            writeKind: writeKind)
     }
     irBuilder.CreateBr(blocks[2])
 
@@ -323,7 +327,8 @@ private func GenerateOptionLikeTEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr,
         let associatedValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(1))
         let associatedCGType = irBuilder.GetCGModule().GetArenaCGType(associatedType)
         let associatedTypeSize = irBuilder.GetLayoutSize32(associatedType, associatedCGType)
-        irBuilder.CallGCWriteGeneric(enumValue, associatedPtr, associatedValue.GetRawValue(), associatedTypeSize, writeKind: RegionWriteKind(enumTy))
+        irBuilder.CallGCWriteGeneric(enumValue, associatedPtr, associatedValue.GetRawValue(), associatedTypeSize,
+            writeKind: writeKind)
         let selectorValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(0)).GetRawValue()
         let selectorPtr = irBuilder.CreateBitCast(irBuilder.GetPayloadFromObject(enumValue),
             unsafe { LLVMPointerType(i1Ty, 1u32) })
@@ -343,7 +348,8 @@ private func GenerateOptionLikeTEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr,
         let associatedValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(1))
         let associatedCGType = irBuilder.GetCGModule().GetArenaCGType(associatedType)
         let associatedTypeSize = irBuilder.GetLayoutSize32(associatedType, associatedCGType)
-        irBuilder.CallGCWriteGeneric(enumValue, associatedPtr, associatedValue.GetRawValue(), associatedTypeSize, writeKind: RegionWriteKind(enumTy))
+        irBuilder.CallGCWriteGeneric(enumValue, associatedPtr, associatedValue.GetRawValue(), associatedTypeSize,
+            writeKind: writeKind)
     }
     irBuilder.CreateBr(blocks[2])
 

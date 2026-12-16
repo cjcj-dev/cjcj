@@ -796,6 +796,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
             }
 
             let thisCHIRType = DeRef(item.thisParamType)
+            let writeKind = RegionWriteKind(thisCHIRType)
             let typeInfoCacheMap = cgMod.GetCGContext().genericParamsCacheMap
             let insertFunctionKey = irBuilder.GetInsertFunction().toUIntNative()
             if (!typeInfoCacheMap.contains(insertFunctionKey)) {
@@ -832,15 +833,17 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
                         [load, basePtr, thisParamWithoutTI, size64]),
                         untrustedRef: irBuilder.IsUntrustedRefCHIRType(thisCHIRType))
                     irBuilder.CallGCWriteAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                        [thisParamWithTI, payloadPtr, load, size64]))
+                        [thisParamWithTI, payloadPtr, load, size64]), writeKind: writeKind)
                 } else {
                     let sourceBase: Option<LLVMValueRef> = if (basePtr.isNull()) { None } else { Some(basePtr) }
                     irBuilder.CallGCWriteAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                        [thisParamWithTI, payloadPtr, thisParamWithoutTI, size64]), sourceBase: sourceBase)
+                        [thisParamWithTI, payloadPtr, thisParamWithoutTI, size64]),
+                        sourceBase: sourceBase, writeKind: writeKind)
                 }
             } else {
                 irBuilder.CallGCWriteGenericPayloadFromSrc(
-                    thisParamWithTI, thisParamWithoutTI, size32, thisParamTypeInfo)
+                    thisParamWithTI, thisParamWithoutTI, size32, thisParamTypeInfo,
+                    isLocal: thisCHIRType.IsLocalRegion())
             }
 
             let callee = item.cgFuncCallee.GetWrapperFunction()
@@ -888,7 +891,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
                 // and let the generic barrier copy the boxed payload using
                 // its dynamic size and reference layout.
                 let owner = irBuilder.GetTrackedManagedBase(thisParamWithoutTI) ?? basePtr
-                irBuilder.CallGCWriteGeneric(owner, thisParamWithoutTI, thisParamWithTI, size32)
+                irBuilder.CallGCWriteGeneric(owner, thisParamWithoutTI, thisParamWithTI, size32, writeKind: writeKind)
             } else if (irBuilder.IsTypeContainsRef(thisLLVMType)) {
                 let load = irBuilder.CreateEntryAlloca(thisLLVMType)
                 let _ = irBuilder.CreateCJMemSetStructWith0(load)
@@ -896,7 +899,7 @@ private func ReplaceFunction(cgMod: CGModule): Unit {
                     [load, thisParamWithTI, payloadPtr, size64]),
                     untrustedRef: irBuilder.IsUntrustedRefCHIRType(thisCHIRType))
                 irBuilder.CallGCWriteAgg(thisLLVMType, ArrayList<LLVMValueRef>(
-                    [basePtr, thisParamWithoutTI, load, size64]))
+                    [basePtr, thisParamWithoutTI, load, size64]), writeKind: writeKind)
             } else {
                 // The original receiver is a headerless payload, not the boxed
                 // destination expected by gcwrite/gcread.generic. For a native

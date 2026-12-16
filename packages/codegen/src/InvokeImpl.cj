@@ -36,8 +36,7 @@ private func GenerateInvoke(irBuilder: IRBuilder2, invoke: ArenaExpr): LLVMValue
     let result = irBuilder.CreateCallOrInvokeWithMethodTypeInfo(concreteFuncType, typedFuncPtr, argValues,
         None, instTypeArgs)
     CJC_ASSERT(!irBuilder.HasFusedOuterTypeInfo())
-    GenIRToUnboxResult(irBuilder, objectRawValue,
-        invoke.Operand(0).TestAttr(Attribute.MUT))
+    GenIRToUnboxResult(irBuilder, objectRawValue, objectType, invoke.Operand(0).TestAttr(Attribute.MUT))
     return result
 }
 
@@ -142,7 +141,8 @@ private func GenerateFuncPtrForAutoEnv(irBuilder: IRBuilder2, invoke: ArenaExpr)
     return loadInst
 }
 
-private func GenIRToUnboxResult(irBuilder: IRBuilder2, thisValue: LLVMValueRef, isMut: Bool): Unit {
+internal func GenIRToUnboxResult(irBuilder: IRBuilder2, thisValue: LLVMValueRef, receiverType: ArenaTypeRef,
+    isMut: Bool): Unit {
     let cgCtx = irBuilder.GetCGModule().GetCGContext()
     let originalNonRefVal = cgCtx.GetOriginalNonRefValOfBoxedValue(thisValue)
     if (originalNonRefVal.isNone() || !isMut) {
@@ -159,7 +159,8 @@ private func GenIRToUnboxResult(irBuilder: IRBuilder2, thisValue: LLVMValueRef, 
     let originalValue = originalNonRefVal.getOrThrow()
     let basePtr = cgCtx.GetBasePtrOf(originalValue).getOrThrow()
     let sizeOfTI = irBuilder.GetSizeFromTypeInfo(thisValueTI)
-    irBuilder.CallGCWriteGeneric(basePtr, originalValue, thisValue, sizeOfTI)
+    irBuilder.CallGCWriteGeneric(basePtr, originalValue, thisValue, sizeOfTI,
+        writeKind: RegionWriteKind(receiverType.StripAllRefs()))
     irBuilder.CreateBr(handleEndBB)
 
     irBuilder.SetInsertPoint(handleEndBB)
