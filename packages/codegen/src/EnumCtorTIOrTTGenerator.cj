@@ -76,6 +76,10 @@ public class EnumCtorTIOrTTGenerator {
             LLVMLinkage.Private
         }
         AddLinkageTypeMetadata(ti, linkageType, false)
+        if (cgCtx.GetCompileOptions().target.os == OSType.LINUX) {
+            // Static cases are instantiated in each DSO, like the enclosing generic TI.
+            unsafe { LLVMSetVisibility(ti, 1) }
+        }
     }
 
     private func EmitForConcrete(): Unit {
