@@ -19,6 +19,14 @@ import {
   verifyInstalledJava,
   verifyInstalledRegex,
 } from './sdk-checks/packages.mjs';
+import {
+  RELOCATED_COMPILER_PACKAGES,
+  RELOCATED_HEAVY_PACKAGES,
+  relocatedCompileBudget,
+  runCollected,
+  runCompilePool,
+  sharedCompilerEnv,
+} from './sdk-checks/compile-pool.mjs';
 
 const smokeSources = {
   '01_hello.cj': 'main(): Int64 {\n    println("hello from cjcj")\n    return 0\n}',
@@ -428,23 +436,36 @@ async function test(options, work) {
         ? path.resolve(options['compiler-cjo'])
         : sdk + '/share/cjcj/cjo';
       const compile = (args, cwd = work) => run(cjc, args, { cwd, env, timeout: 900000 });
-      for (const pkg of 'option conditional_compilation mangle frontend_tool incremental_compilation modules driver meta_transformation lex ast frontend cjc basic codegen macro'.split(
-        ' ',
-      )) {
-        const manifest = packages + '/' + pkg + '/cjpm.toml';
-        compile([
-          ...packageCompileOptions(await fs.readFile(manifest, 'utf8'), manifest),
-          '--package',
-          packages + '/' + pkg + '/src',
-          '--module-name',
-          'cjcj',
-          '--import-path',
-          imports,
-          '--output-type=staticlib',
-          '-o',
-          work + '/' + pkg + '.a',
-        ]);
-      }
+      // The packages are independent (fixed --import-path, separate outputs), so the light
+      // ones compile side by side within the host's memory budget while the heavy ones,
+      // codegen first among them, still run alone. Each compile gets its own directory.
+      const { slots, heapMiB } = relocatedCompileBudget({ os: platform.os, explicitJobs: options['compile-jobs'] });
+      console.log(`Compiling ${RELOCATED_COMPILER_PACKAGES.length} compiler packages: heavy packages alone, others up to ${slots} at a time`);
+      await runCompilePool(RELOCATED_COMPILER_PACKAGES, {
+        slots,
+        heavy: RELOCATED_HEAVY_PACKAGES,
+        compile: async (pkg, { alone }) => {
+          const manifest = packages + '/' + pkg + '/cjpm.toml';
+          const dir = work + '/compile-' + pkg;
+          ensureDir(dir);
+          await runCollected(
+            cjc,
+            [
+              ...packageCompileOptions(await fs.readFile(manifest, 'utf8'), manifest),
+              '--package',
+              packages + '/' + pkg + '/src',
+              '--module-name',
+              'cjcj',
+              '--import-path',
+              imports,
+              '--output-type=staticlib',
+              '-o',
+              dir + '/' + pkg + '.a',
+            ],
+            { cwd: dir, env: alone ? env : sharedCompilerEnv(env, heapMiB), timeout: 900000, label: 'cjc ' + pkg },
+          );
+        },
+      });
       const src = packages + '/conditional_compilation/src';
       const dir = work + '/selfdet';
       const once = async () => {
