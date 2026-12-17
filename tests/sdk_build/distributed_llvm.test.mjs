@@ -220,3 +220,21 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
     }
   }
 });
+
+test('macOS runner demand: the LLVM fan-out never adds macOS jobs and Darwin cross-std is Xcode-only', async () => {
+  const { jobs } = yaml('.github/workflows/prepare.yml');
+  const added = Object.keys(jobs).filter((name) => /^llvm-(probe|shard)-/.test(name));
+  assert.deepEqual(added.sort(), ['llvm-probe-linux-aarch64', 'llvm-probe-linux-x64', 'llvm-shard-linux-aarch64', 'llvm-shard-linux-x64']);
+  for (const name of added) assert.doesNotMatch(String(jobs[name]['runs-on']), /macos|matrix\.runner/, name);
+  // Darwin native bases keep their own single runner each; only Linux fans out.
+  assert.equal(jobs['native-base-other'].strategy.matrix, '${{ fromJSON(needs.plan.outputs.native_matrix) }}');
+  const { CROSS_STD_TARGETS } = await import('../../build/ci/config.mjs');
+  const darwin = CROSS_STD_TARGETS.filter(({ host }) => host.startsWith('darwin-'));
+  assert.ok(darwin.length > 0);
+  for (const { target, kind, runner } of darwin) {
+    assert.equal(kind, 'xcode-ios', target);
+    assert.match(runner, /^macos-/, target);
+  }
+  for (const { target, runner } of CROSS_STD_TARGETS.filter(({ kind }) => kind !== 'xcode-ios'))
+    assert.match(runner, /^ubuntu-/, target);
+});
