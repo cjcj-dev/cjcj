@@ -17,7 +17,7 @@ import {
 } from '../../build/lib/llvm-shards.mjs';
 import { sccacheBackend } from '../../build/ci/sccache-backend.mjs';
 import { collectNewCacheFiles, listCacheFiles, manifestEntry, seedCache, snapshotCache } from '../../build/ci/llvm-shard-cache.mjs';
-import { ALL_PLATFORMS } from '../../build/ci/config.mjs';
+import { ALL_PLATFORMS, CROSS_STD_BUILDS } from '../../build/ci/config.mjs';
 import { SHARDED_OTHER_PLATFORMS, planPrepare } from '../../build/ci/plans.mjs';
 import os from 'node:os';
 
@@ -96,6 +96,7 @@ test('LLVM shard partition is complete, disjoint and deterministic for every K',
 });
 
 test('--llvm-shard accepts i/K and rejects anything else', () => {
+  assert.deepEqual(parseLlvmShardSpec('2/2'), { index: 2, count: 2 });
   assert.deepEqual(parseLlvmShardSpec('1/4'), { index: 1, count: 4 });
   assert.deepEqual(parseLlvmShardSpec('4/4'), { index: 4, count: 4 });
   for (const bad of ['0/4', '5/4', '1', '1/0', 'a/b', '1/4/2', '', true, '-1/4'])
@@ -198,10 +199,11 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
     // Zero shard runners on a cache hit.
     assert.deepEqual(shard.needs, ['plan', `llvm-probe-${platform}`]);
     assert.match(shard.if, new RegExp(`needs\\.llvm-probe-${platform}\\.outputs\\.hit != 'true'`));
-    assert.deepEqual(shard.strategy.matrix.shard, [1, 2, 3, 4]);
+    const expectedShards = platform.startsWith('darwin-') ? [1, 2] : [1, 2, 3, 4];
+    assert.deepEqual(shard.strategy.matrix, { shard: expectedShards });
     assert.equal(shard.strategy['fail-fast'], false);
     const warm = shard.steps.find((s) => s.run?.includes('build/build-llvm.mjs'));
-    assert.match(warm.run, /--llvm-shard "\$\{\{ matrix\.shard \}\}\/4"/);
+    assert.match(warm.run, /--llvm-shard "\$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}"/);
     assert.match(warm.run, /--sources \.\.\/sources --out \.\.\/base\/native --work \.\.\/native-work/);
     const session = shard.steps.find((s) => s.uses === './.github/actions/sccache' && s.with.mode !== 'report');
     assert.equal(session.with['restore-from'], 'native');
@@ -257,16 +259,10 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
   }
 });
 
-test('macOS runner demand: K=4 shards per host, only on a cold LLVM key, Darwin cross-std is Xcode-only', async () => {
+test('macOS fan-out uses four cold LLVM shard jobs and one Xcode cross-std job', () => {
   const { jobs } = yaml('.github/workflows/prepare.yml');
   const added = Object.keys(jobs).filter((name) => /^llvm-(probe|shard)-/.test(name));
   assert.deepEqual(added.sort(), ALL_PLATFORMS.flatMap((p) => [`llvm-probe-${p}`, `llvm-shard-${p}`]).sort());
-  // Uniform K=4 everywhere; the probe gates every shard so a warm run adds 0 shard jobs.
-  for (const platform of ALL_PLATFORMS) {
-    assert.deepEqual(jobs[`llvm-shard-${platform}`].strategy.matrix.shard, [1, 2, 3, 4], platform);
-    assert.match(jobs[`llvm-shard-${platform}`].if, /outputs\.hit != 'true'/);
-  }
-  // Cold macOS demand: 2 probes + 2 x 4 shards + 2 native bases, each with generous timeouts.
   const plan = planPrepare({});
   const mac = Object.entries(jobs).filter(([, job]) => {
     const match = /needs\.plan\.outputs\.(\w+_runner)/.exec(String(job['runs-on']));
@@ -277,15 +273,12 @@ test('macOS runner demand: K=4 shards per host, only on a cold LLVM key, Darwin 
     'native-base-darwin-arm64', 'native-base-darwin-x64',
   ]);
   for (const [name, job] of mac) assert.ok(job['timeout-minutes'] >= (name.startsWith('llvm-probe') ? 30 : 240), name);
-  const { CROSS_STD_TARGETS } = await import('../../build/ci/config.mjs');
-  const darwin = CROSS_STD_TARGETS.filter(({ host }) => host.startsWith('darwin-'));
-  assert.ok(darwin.length > 0);
-  for (const { target, kind, runner } of darwin) {
-    assert.equal(kind, 'xcode-ios', target);
-    assert.match(runner, /^macos-/, target);
-  }
-  for (const { target, runner } of CROSS_STD_TARGETS.filter(({ kind }) => kind !== 'xcode-ios'))
-    assert.match(runner, /^ubuntu-/, target);
+  assert.equal(mac.filter(([name]) => name.startsWith('llvm-shard-'))
+    .reduce((total, [, job]) => total + job.strategy.matrix.shard.length, 0), 4);
+  assert.deepEqual(CROSS_STD_BUILDS.filter(({ host }) => host.startsWith('darwin-')), [{
+    host: 'darwin-arm64', kind: 'xcode-ios', runner: 'macos-15',
+    targets: ['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'],
+  }]);
 });
 
 test('Prepare plans a scalar gate and runner for every sharded non-CI-SDK host', () => {

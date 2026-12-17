@@ -112,18 +112,16 @@ export const CORE_HOSTS = Object.freeze(
   ),
 );
 
-export const CROSS_STD_TARGETS = Object.freeze(
+export const CROSS_STD_BUILDS = Object.freeze(
   [
     // Android uses the newer image's preinstalled ANDROID_HOME.
-    ['android-aarch64', 'linux-x64', 'android-ndk', 'ubuntu-24.04'],
-    ['ohos-aarch64', 'linux-x64', 'ohos', 'ubuntu-24.04'],
-    ['ohos-x86_64', 'linux-x64', 'ohos', 'ubuntu-24.04'],
-    ['wasm32-wasi', 'linux-x64', 'wasi', 'ubuntu-24.04'],
-    ['ios-aarch64', 'darwin-arm64', 'xcode-ios'],
-    ['ios-simulator-aarch64', 'darwin-arm64', 'xcode-ios'],
-    ['ios-simulator-x86_64', 'darwin-arm64', 'xcode-ios'],
-  ].map(([target, host, kind, image = runner(host)]) =>
-    Object.freeze({ target, host, runner: image, kind }),
+    [['android-aarch64'], 'linux-x64', 'android-ndk', 'ubuntu-24.04'],
+    [['ohos-aarch64'], 'linux-x64', 'ohos', 'ubuntu-24.04'],
+    [['ohos-x86_64'], 'linux-x64', 'ohos', 'ubuntu-24.04'],
+    [['wasm32-wasi'], 'linux-x64', 'wasi', 'ubuntu-24.04'],
+    [['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64'], 'darwin-arm64', 'xcode-ios'],
+  ].map(([targets, host, kind, image = runner(host)]) =>
+    Object.freeze({ targets: Object.freeze(targets), host, runner: image, kind }),
   ),
 );
 

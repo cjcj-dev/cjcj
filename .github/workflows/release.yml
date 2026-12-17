@@ -54,6 +54,9 @@ run-name: >-
         type: string
         required: false
         default: ''
+concurrency:
+  group: release-${{ inputs.version || github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
   actions: read
@@ -85,6 +88,7 @@ jobs:
       darwin_x64_stage2_run_id: ${{ steps.plan.outputs.darwin_x64_stage2_run_id }}
       cross_stage2_artifact_prefix: ${{ steps.plan.outputs.cross_stage2_artifact_prefix }}
       cross_stage2_run_id: ${{ steps.plan.outputs.cross_stage2_run_id }}
+      cross_needs_core: ${{ steps.plan.outputs.cross_needs_core }}
       run_stage2_linux: ${{ steps.plan.outputs.run_stage2_linux }}
       run_stage2_darwin: ${{ steps.plan.outputs.run_stage2_darwin }}
       run_core_non_darwin: ${{ steps.plan.outputs.run_core_non_darwin }}
@@ -650,20 +654,20 @@ jobs:
         if-no-files-found: error
         compression-level: 0
 
+  # Job dependencies are static. Select the job that waits for the planned SDK producer.
   cross-std-linux:
     needs:
     - plan
     - stage2-linux
-    - host-sdk-core-non-darwin
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-linux.result == 'success' || (needs.plan.outputs.run_stage2_linux != 'true' && needs.stage2-linux.result == 'skipped')) && (needs.host-sdk-core-non-darwin.result == 'success' || (needs.plan.outputs.run_core_non_darwin != 'true' && needs.host-sdk-core-non-darwin.result == 'skipped')) && needs.plan.outputs.run_cross_linux == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_linux == 'true' && needs.plan.outputs.cross_needs_core == 'false' && (needs.stage2-linux.result == 'success' || (needs.plan.outputs.cross_stage2_run_id != '' && needs.stage2-linux.result == 'skipped')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.cross_linux_matrix) }}
-    env:
+    env: &cross_std_env
       PLATFORM: ${{ matrix.host }}
-      TARGET: ${{ matrix.target }}
+      TARGETS: ${{ join(matrix.targets, ' ') }}
       KIND: ${{ matrix.kind }}
     steps: &cross_std_steps
     - uses: actions/checkout@v7.0.1
@@ -683,7 +687,7 @@ jobs:
         [[ -f ../stage2/runtime.ref ]] || ref_dir=../stage2/.host
         repos=runtime,bounds,pcre2
         overrides=(--override "runtime=$(cat "$ref_dir/runtime.ref")")
-        if [[ "$TARGET" != wasm32-wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")"); fi
+        if [[ "$KIND" != wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")"); fi
         node build/setup.mjs sources --repos "$repos" --out ../src "${overrides[@]}"
     - name: Compute component pin hashes
       id: pin_hash
@@ -695,21 +699,40 @@ jobs:
     - uses: ./.github/actions/sccache
       with:
         component: release-cross-std
-        platform: ${{ matrix.host }}-${{ matrix.target }}
+        platform: ${{ matrix.host }}-${{ matrix.targets[0] }}
         pin: ${{ format('{0}.{1}', steps.base.outputs.refs, steps.pin_hash.outputs.cross) }}
-        cache-size: 256M
+        cache-size: ${{ matrix.kind == 'xcode-ios' && '768M' || '256M' }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
     - name: Build cross runtime and stdlib
       run: |-
-        node build/build-runtime.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --out ../runtime
         include=()
-        if [[ "$TARGET" != wasm32-wasi ]]; then include=(--include ../src/compiler/include); fi
-        node build/build-stdlib.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --runtime ../runtime --out ../cross "${include[@]}"
-        node build/setup.mjs pack --dereference --archive cross.tar --dir ../cross
+        if [[ "$KIND" != wasi ]]; then include=(--include ../src/compiler/include); fi
+        read -r -a targets <<< "$TARGETS"
+        for target in "${targets[@]}"; do
+          node build/build-runtime.mjs --sdk ../stage2 --cross "$target" --sources ../src --out ../runtime
+          node build/build-stdlib.mjs --sdk ../stage2 --cross "$target" --sources ../src --runtime ../runtime --out ../cross "${include[@]}"
+          mkdir -p "cross-artifacts/$target"
+          node build/setup.mjs pack --dereference --archive "cross-artifacts/$target/cross.tar" --dir ../cross
+          rm -rf ../runtime ../runtime.work ../cross ../cross.work
+        done
     - uses: actions/upload-artifact@v7.0.2
       with:
-        name: cross-std-${{ matrix.target }}
-        path: cross.tar
+        name: cross-std-${{ matrix.targets[0] }}
+        path: cross-artifacts/${{ matrix.targets[0] }}/cross.tar
+        if-no-files-found: error
+        compression-level: 0
+    - uses: actions/upload-artifact@v7.0.2
+      if: matrix.targets[1]
+      with:
+        name: cross-std-${{ matrix.targets[1] }}
+        path: cross-artifacts/${{ matrix.targets[1] }}/cross.tar
+        if-no-files-found: error
+        compression-level: 0
+    - uses: actions/upload-artifact@v7.0.2
+      if: matrix.targets[2]
+      with:
+        name: cross-std-${{ matrix.targets[2] }}
+        path: cross-artifacts/${{ matrix.targets[2] }}/cross.tar
         if-no-files-found: error
         compression-level: 0
     - uses: ./.github/actions/sccache
@@ -717,7 +740,7 @@ jobs:
       with:
         mode: report
         component: release-cross-std
-        platform: ${{ matrix.host }}-${{ matrix.target }}
+        platform: ${{ matrix.host }}-${{ matrix.targets[0] }}
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
 
@@ -725,17 +748,39 @@ jobs:
     needs:
     - plan
     - stage2-darwin
-    - host-sdk-core-darwin
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.stage2-darwin.result == 'success' || (needs.plan.outputs.run_stage2_darwin != 'true' && needs.stage2-darwin.result == 'skipped')) && (needs.host-sdk-core-darwin.result == 'success' || (needs.plan.outputs.run_core_darwin != 'true' && needs.host-sdk-core-darwin.result == 'skipped')) && needs.plan.outputs.run_cross_darwin == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_darwin == 'true' && needs.plan.outputs.cross_needs_core == 'false' && (needs.stage2-darwin.result == 'success' || (needs.plan.outputs.cross_stage2_run_id != '' && needs.stage2-darwin.result == 'skipped')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.cross_darwin_matrix) }}
-    env:
-      PLATFORM: ${{ matrix.host }}
-      TARGET: ${{ matrix.target }}
-      KIND: ${{ matrix.kind }}
+    env: *cross_std_env
+    steps: *cross_std_steps
+
+  cross-std-linux-from-core:
+    needs:
+    - plan
+    - host-sdk-core-non-darwin
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_linux == 'true' && needs.plan.outputs.cross_needs_core == 'true' && needs.host-sdk-core-non-darwin.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.cross_linux_matrix) }}
+    env: *cross_std_env
+    steps: *cross_std_steps
+
+  cross-std-darwin-from-core:
+    needs:
+    - plan
+    - host-sdk-core-darwin
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_cross_darwin == 'true' && needs.plan.outputs.cross_needs_core == 'true' && needs.host-sdk-core-darwin.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.cross_darwin_matrix) }}
+    env: *cross_std_env
     steps: *cross_std_steps
 
   package:
@@ -746,7 +791,15 @@ jobs:
     - host-sdk-darwin-x64
     - cross-std-linux
     - cross-std-darwin
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.host-sdk-extras-non-darwin.result == 'success' || (needs.plan.outputs.run_extras_non_darwin != 'true' && needs.host-sdk-extras-non-darwin.result == 'skipped')) && (needs.host-sdk-extras-darwin.result == 'success' || (needs.plan.outputs.run_extras_darwin != 'true' && needs.host-sdk-extras-darwin.result == 'skipped')) && (needs.host-sdk-darwin-x64.result == 'success' || (needs.plan.outputs.run_darwin_x64 != 'true' && needs.host-sdk-darwin-x64.result == 'skipped')) && (needs.cross-std-linux.result == 'success' || (needs.plan.outputs.run_cross_linux != 'true' && needs.cross-std-linux.result == 'skipped')) && (needs.cross-std-darwin.result == 'success' || (needs.plan.outputs.run_cross_darwin != 'true' && needs.cross-std-darwin.result == 'skipped')) && needs.plan.outputs.run_package == 'true' }}
+    - cross-std-linux-from-core
+    - cross-std-darwin-from-core
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package == 'true'
+      && (needs.host-sdk-extras-non-darwin.result == 'success' || (needs.plan.outputs.run_extras_non_darwin != 'true' && needs.host-sdk-extras-non-darwin.result == 'skipped'))
+      && (needs.host-sdk-extras-darwin.result == 'success' || (needs.plan.outputs.run_extras_darwin != 'true' && needs.host-sdk-extras-darwin.result == 'skipped'))
+      && (needs.host-sdk-darwin-x64.result == 'success' || (needs.plan.outputs.run_darwin_x64 != 'true' && needs.host-sdk-darwin-x64.result == 'skipped'))
+      && (needs.plan.outputs.run_cross_linux != 'true' || (needs.plan.outputs.cross_needs_core == 'true' && needs.cross-std-linux-from-core.result == 'success') || (needs.plan.outputs.cross_needs_core == 'false' && needs.cross-std-linux.result == 'success'))
+      && (needs.plan.outputs.run_cross_darwin != 'true' || (needs.plan.outputs.cross_needs_core == 'true' && needs.cross-std-darwin-from-core.result == 'success') || (needs.plan.outputs.cross_needs_core == 'false' && needs.cross-std-darwin.result == 'success')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:

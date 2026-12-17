@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import { formatOutputs, main, parseCliArgs } from './common.mjs';
 import { RELEASE_TARGETS } from './lib/platforms.mjs';
-import { CI_SDK_PLATFORMS, CORE_HOSTS, CROSS_STD_TARGETS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
+import { CI_SDK_PLATFORMS, CORE_HOSTS, CROSS_STD_BUILDS, NATIVE_HOSTS, RELEASE_SEEDS } from './ci/config.mjs';
 import { RUN_ID_RE, isPlatformSubset, parseBootstrap, parsePlatforms, parseReleaseMode, parseResume } from './ci/plans.mjs';
 import { assertWorkflowRun, isOverrideRun, listRunArtifacts, listRunJobs, resolveCiAttestation, resolvePrepareRun, resolveSeedRun, runInfo, sameCompilerTree } from './ci/runs.mjs';
 
@@ -74,10 +74,10 @@ export function computeReleasePlan(rawInputs = {}) {
   const wantDarwinX64 = selectedSet.has('darwin-x64');
 
   // Determine which cross-std targets to build in this run.
-  const crossTargets = reuse.cross
+  const crossBuilds = reuse.cross
     ? []
-    : CROSS_STD_TARGETS.filter((target) => selectedSet.has(target.host));
-  const crossBuiltSet = new Set(crossTargets.map((target) => target.target));
+    : CROSS_STD_BUILDS.filter(({ host }) => selectedSet.has(host));
+  const crossBuiltSet = new Set(crossBuilds.flatMap(({ targets }) => targets));
 
   // Determine which native hosts need extras (producing host-sdk + cross-std-{linux,windows}-x64).
   const extrasHosts = reuse.host ? [] : nativeSelected;
@@ -116,11 +116,11 @@ export function computeReleasePlan(rawInputs = {}) {
   const prepareCiSdkSet = new Set(prepareCiSdks);
 
   const allCrossHostsInCore =
-    crossTargets.length > 0 && crossTargets.every((target) => coreHostNames.has(target.host));
+    crossBuilds.length > 0 && crossBuilds.every(({ host }) => coreHostNames.has(host));
   let crossStage2ArtifactPrefix =
     fast || seeded || (prepareCiSdkSet.size > 0 && allCrossHostsInCore) ? 'host-sdk-core-' : 'stage2-sdk-';
   let crossStage2RunId = '';
-  if (crossTargets.length > 0) {
+  if (crossBuilds.length > 0) {
     if (reuse.stage2) {
       crossStage2ArtifactPrefix = 'stage2-sdk-';
       crossStage2RunId = reuse.stage2;
@@ -132,6 +132,7 @@ export function computeReleasePlan(rawInputs = {}) {
       crossStage2RunId = reuse.host;
     }
   }
+  const crossNeedsCore = crossBuilds.length > 0 && !crossStage2RunId && crossStage2ArtifactPrefix === 'host-sdk-core-';
 
   // Determine which native hosts need stage2 (full mode only, when a current-run consumer needs stage2-sdk-*).
   // windows-x64 is cross-compiled from linux-x64 stage2, so stage2 never runs on windows-2025.
@@ -151,11 +152,11 @@ export function computeReleasePlan(rawInputs = {}) {
       stage2HostNames.add('darwin-arm64');
     }
     if (
-      crossTargets.length > 0 &&
+      crossBuilds.length > 0 &&
       crossStage2RunId === '' &&
       crossStage2ArtifactPrefix === 'stage2-sdk-'
     ) {
-      for (const target of crossTargets) stage2HostNames.add(target.host);
+      for (const { host } of crossBuilds) stage2HostNames.add(host);
     }
   }
   const stage2Hosts = NATIVE_HOSTS.filter((host) => stage2HostNames.has(host.platform));
@@ -212,7 +213,7 @@ export function computeReleasePlan(rawInputs = {}) {
     if (host.platform === 'windows-x64') producedThisRun.add('cross-std-windows-x64');
   }
   if (runDarwinX64) producedThisRun.add('host-sdk-darwin-x64');
-  for (const target of crossTargets) producedThisRun.add(`cross-std-${target.target}`);
+  for (const target of crossBuiltSet) producedThisRun.add(`cross-std-${target}`);
 
   const requiredArtifacts = new Map();
   const requireInput = (runId, name, consumer) => {
@@ -274,11 +275,11 @@ export function computeReleasePlan(rawInputs = {}) {
   if (runDarwinX64) {
     requireInput(darwinX64Stage2RunId, darwinX64Stage2Artifact, 'host-sdk-darwin-x64');
   }
-  for (const target of crossTargets) {
+  for (const { host, targets } of crossBuilds) {
     requireInput(
       crossStage2RunId,
-      `${crossStage2ArtifactPrefix}${target.host}`,
-      `cross-std(${target.target})`,
+      `${crossStage2ArtifactPrefix}${host}`,
+      `cross-std(${targets.join(', ')})`,
     );
   }
   for (const target of packageTargets) {
@@ -294,8 +295,8 @@ export function computeReleasePlan(rawInputs = {}) {
   const coreDarwinHosts = coreHosts.filter((host) => isDarwinPlatform(host.platform));
   const extrasNonDarwinHosts = extrasHosts.filter((host) => !isDarwinPlatform(host.platform));
   const extrasDarwinHosts = extrasHosts.filter((host) => isDarwinPlatform(host.platform));
-  const crossLinuxTargets = crossTargets.filter((target) => !isDarwinPlatform(target.host));
-  const crossDarwinTargets = crossTargets.filter((target) => isDarwinPlatform(target.host));
+  const crossLinuxBuilds = crossBuilds.filter(({ host }) => !isDarwinPlatform(host));
+  const crossDarwinBuilds = crossBuilds.filter(({ host }) => isDarwinPlatform(host));
 
   return {
     mode,
@@ -320,6 +321,7 @@ export function computeReleasePlan(rawInputs = {}) {
     darwin_x64_stage2_run_id: darwinX64Stage2RunId,
     cross_stage2_artifact_prefix: crossStage2ArtifactPrefix,
     cross_stage2_run_id: crossStage2RunId,
+    cross_needs_core: crossNeedsCore,
     run_stage2: stage2Hosts.length > 0,
     run_stage2_linux: stage2LinuxHosts.length > 0,
     run_stage2_darwin: stage2DarwinHosts.length > 0,
@@ -330,9 +332,9 @@ export function computeReleasePlan(rawInputs = {}) {
     run_extras_non_darwin: extrasNonDarwinHosts.length > 0,
     run_extras_darwin: extrasDarwinHosts.length > 0,
     run_darwin_x64: runDarwinX64,
-    run_cross: crossTargets.length > 0,
-    run_cross_linux: crossLinuxTargets.length > 0,
-    run_cross_darwin: crossDarwinTargets.length > 0,
+    run_cross: crossBuilds.length > 0,
+    run_cross_linux: crossLinuxBuilds.length > 0,
+    run_cross_darwin: crossDarwinBuilds.length > 0,
     run_package: packageTargets.length > 0,
     stage2_matrix: { include: stage2Hosts },
     stage2_linux_matrix: { include: stage2LinuxHosts },
@@ -343,9 +345,9 @@ export function computeReleasePlan(rawInputs = {}) {
     extras_matrix: { include: extrasHosts },
     extras_non_darwin_matrix: { include: extrasNonDarwinHosts },
     extras_darwin_matrix: { include: extrasDarwinHosts },
-    cross_matrix: { include: crossTargets },
-    cross_linux_matrix: { include: crossLinuxTargets },
-    cross_darwin_matrix: { include: crossDarwinTargets },
+    cross_matrix: { include: crossBuilds },
+    cross_linux_matrix: { include: crossLinuxBuilds },
+    cross_darwin_matrix: { include: crossDarwinBuilds },
     package_matrix: { include: packageTargets },
     cross_run_ids: crossRunIds,
     required_artifacts: Object.fromEntries(
@@ -518,6 +520,7 @@ export const OUTPUT_KEYS = Object.freeze([
   'darwin_x64_stage2_run_id',
   'cross_stage2_artifact_prefix',
   'cross_stage2_run_id',
+  'cross_needs_core',
   'run_stage2',
   'run_stage2_linux',
   'run_stage2_darwin',

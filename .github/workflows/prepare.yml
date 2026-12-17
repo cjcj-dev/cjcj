@@ -27,6 +27,9 @@ run-name: "Prepare${{ inputs.source_refs != '' && format(' [override: {0}]', inp
         type: string
         required: false
         default: ''
+concurrency:
+  group: prepare-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
   actions: read
@@ -278,17 +281,15 @@ jobs:
     env:
       PLATFORM: darwin-x64
     steps: *native_steps
-  # ---- Distributed cold-LLVM build (all 5 hosts): probe -> K=4 shard fan-out -> native-base fan-in.
+  # ---- Distributed cold-LLVM build: probe -> shard fan-out -> native-base fan-in.
   # The probe computes the native job's exact LLVM cache key (same anchored steps and key)
   # and looks it up without downloading. A hit skips every shard runner. On a miss each
-  # shard configures exactly like native-base and compiles one disjoint quarter of the
+  # shard configures exactly like native-base and compiles a disjoint subset of the
   # LLVM static libraries (build/lib/llvm-shards.mjs) through sccache; native-base then
   # runs the unchanged full build on the merged cache. Every probe and shard runs on its
   # native-base runner image: actions/cache entries saved on Windows are Windows-only, and the
-  # shard objects are only hits for the same compiler, flags and paths. macOS (darwin-arm64
-  # and darwin-x64 cross-compiled on macos-15) only fans out on a cold LLVM key, i.e. after an
-  # LLVM pin or build-script bump: 2 short probes + 8 shards that GitHub queues behind the org
-  # macOS concurrency limit; queueing does not count against timeout-minutes.
+  # shard objects are only hits for the same compiler, flags and paths. Linux and Windows use
+  # four shards per host. macOS uses two per host, keeping the fan-out to four macOS shard jobs.
   llvm-probe-linux-x64:
     needs: plan
     if: needs.plan.outputs.build_ci_sdk == 'true'
@@ -368,7 +369,7 @@ jobs:
       if: steps.shard_session.outputs.backend == 'local'
       run: node build/ci.mjs llvm-shard-snapshot --dir "$RUNNER_TEMP/sccache-native" --manifest "$RUNNER_TEMP/llvm-shard.manifest"
     - name: Compile this shard's LLVM libraries
-      run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work --llvm-shard "${{ matrix.shard }}/4"
+      run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work --llvm-shard "${{ matrix.shard }}/${{ strategy.job-total }}"
     - uses: ./.github/actions/sccache
       if: always()
       with:
@@ -453,7 +454,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     env:
       PLATFORM: darwin-arm64
     steps: *llvm_shard_steps
@@ -479,7 +480,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     env:
       PLATFORM: darwin-x64
     steps: *llvm_shard_steps
@@ -505,7 +506,7 @@ jobs:
         swap: 'true'
     - name: Compute component pin hashes
       id: pin_hash
-      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components stdlib --github-output "$GITHUB_OUTPUT"
+      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components stdlib,llvm --github-output "$GITHUB_OUTPUT"
     - uses: actions/download-artifact@v8.0.2
       with:
         name: native-base-${{ env.PLATFORM }}
@@ -516,11 +517,12 @@ jobs:
       id: refs
       run: |-
         node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2,compiler --override "runtime=$(cat ../base/runtime.ref)"
+        stdlib_tree=$(git -C ../src/runtime rev-parse --verify HEAD:stdlib)
+        runtime_tree=$(git -C ../src/runtime rev-parse --verify HEAD:runtime)
         {
           echo "llvm=$(cat ../base/llvm.ref)"
-          echo "runtime=$(cat ../base/runtime.ref)"
-          echo "bounds=$(git -C ../src/bounds rev-parse HEAD)"
-          echo "pcre2=$(git -C ../src/pcre2 rev-parse HEAD)"
+          echo "stdlib_tree=$stdlib_tree"
+          echo "runtime_tree=$runtime_tree"
         } >> "$GITHUB_OUTPUT"
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
@@ -538,10 +540,8 @@ jobs:
         github-token: ${{ github.token }}
         run-id: ${{ env.SEED_RUN_ID }}
     - name: Unpack the compiler seed
-      id: seed
       if: env.BOOTSTRAP_MODE == 'seed'
       run: |-
-        echo "sha=$SEED_SHA" >> "$GITHUB_OUTPUT"
         mkdir -p ../stage2
         tar -xf ci-sdk.tar.gz -C ../stage2 --strip-components=1
         rm ci-sdk.tar.gz
@@ -566,12 +566,22 @@ jobs:
     - name: Stage current native inputs for the seed compiler
       if: env.BOOTSTRAP_MODE == 'seed'
       run: node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
+    - name: Hash the stage 2 compiler and final std ABI inputs
+      id: stage2_hash
+      run: |-
+        digest=$(sha256sum ../stage2/bin/cjc)
+        # The compiler loads SDK libraries, and final std includes the native runtime.
+        abi=$(find -L ../stage2/lib ../stage2/runtime/lib ../stage2/modules ../base/runtime ../base/native/include \
+          -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum)
+        {
+          echo "sha256=${digest%% *}"
+          echo "abi_sha256=${abi%% *}"
+        } >> "$GITHUB_OUTPUT"
     - uses: actions/cache@v6.1.0
       id: std_cache
-      if: env.BOOTSTRAP_MODE == 'seed'
       with:
         path: final-std-cache
-        key: final-std-v3-${{ env.PLATFORM }}-${{ steps.seed.outputs.sha }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.refs.outputs.pcre2 }}-${{ steps.pin_hash.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**') }}
+        key: final-std-v4-${{ env.PLATFORM }}-${{ steps.stage2_hash.outputs.sha256 }}-${{ steps.stage2_hash.outputs.abi_sha256 }}-${{ steps.refs.outputs.stdlib_tree }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.llvm }}-${{ steps.pin_hash.outputs.stdlib }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-stdlib.mjs', 'build/build-runtime.mjs', 'build/build-llvm.mjs', 'build/build-compiler.mjs', 'build/setup.mjs', 'build/common.mjs', 'build/ci/artifacts.mjs', 'build/compiler/**', 'build/lib/**', 'runtime_shim/**') }}
     - name: Stage cached final std
       if: steps.std_cache.outputs.cache-hit == 'true'
       run: mv final-std-cache ../final-std
@@ -587,8 +597,10 @@ jobs:
     - name: Self-check the stage 3 compiler
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
     - name: Stage built final std for caching
-      if: env.BOOTSTRAP_MODE == 'seed' && steps.std_cache.outputs.cache-hit != 'true'
-      run: mv ../final-std final-std-cache
+      if: steps.std_cache.outputs.cache-hit != 'true'
+      run: |-
+        rm -rf final-std-cache
+        mv ../final-std final-std-cache
     - name: Reuse cjpm when the seed matches the current build
       id: seed_cjpm
       if: env.BOOTSTRAP_MODE == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''

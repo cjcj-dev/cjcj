@@ -43,8 +43,10 @@ const workflowJobs = {
     'host-sdk-extras-non-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-darwin-x64': ['release-darwin-x64', 'darwin-x64', 'pins', 'sccache'],
-    'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.target }}', 'base', 'refs', 'cross'],
-    'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.target }}', 'base', 'refs', 'cross'],
+    'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
+    'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
+    'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
+    'cross-std-darwin-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
   },
 };
 
