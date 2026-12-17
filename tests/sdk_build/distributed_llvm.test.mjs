@@ -7,12 +7,14 @@ import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import {
-  LLVM_SHARD_COUNT,
-  LLVM_SHARD_GROUPS,
+  batchNinjaTargets,
   externalProjectConfigureStamp,
-  llvmShardGroup,
+  llvmLibraryWeight,
+  llvmShardBuildTargets,
+  llvmShardWeights,
   parseLlvmShardSpec,
   parseNinjaLibraryTargets,
+  parseNinjaObjectTargets,
   partitionLlvmTargets,
 } from '../../build/lib/llvm-shards.mjs';
 import { sccacheBackend } from '../../build/ci/sccache-backend.mjs';
@@ -61,38 +63,93 @@ test('ninja target parsing keeps exactly the static libraries of the cjnative tr
     ['lib/LLVMCore.lib']);
 });
 
-test('LLVM shard groups route the named libraries and catch everything else in core', () => {
-  assert.deepEqual(LLVM_SHARD_GROUPS, ['core', 'codegen_transforms', 'targets_lld', 'clang']);
-  assert.equal(LLVM_SHARD_COUNT, LLVM_SHARD_GROUPS.length);
-  for (const [lib, group] of [
-    ['lib/libLLVMSupport.a', 'core'], ['lib/libLLVMCore.a', 'core'], ['lib/libgtest.a', 'core'],
-    ['lib/libLLVMCangjieSomethingNew.a', 'core'],
-    ['lib/libLLVMCodeGen.a', 'codegen_transforms'], ['lib/libLLVMipo.a', 'codegen_transforms'],
-    ['lib/libLLVMScalarOpts.a', 'codegen_transforms'], ['lib/libLLVMAnalysis.a', 'codegen_transforms'],
-    ['lib/libLLVMX86CodeGen.a', 'targets_lld'], ['lib/libLLVMAArch64Desc.a', 'targets_lld'],
-    ['lib/libLLVMARMUtils.a', 'targets_lld'], ['lib/libLLVMWebAssemblyInfo.a', 'targets_lld'],
-    ['lib/liblldELF.a', 'targets_lld'], ['lib/LLVMX86Desc.lib', 'targets_lld'],
-    ['lib/libclangSema.a', 'clang'], ['lib/libclangBasic.a', 'clang'],
-  ]) assert.equal(llvmShardGroup(lib), group, lib);
+// Object counts of the pinned cjnative tree for the libraries that dominated the old fixed
+// group split (clang 602 TUs vs codegen/transforms 718 TUs).
+const OBJECTS = {
+  clangAST: 79, clangSema: 53, clangCodeGen: 57, clangDriver: 70, clangBasic: 60, clangLex: 22,
+  clangParse: 16, clangFrontend: 30, LLVMCodeGen: 292, LLVMAnalysis: 121, LLVMTransformUtils: 80,
+  LLVMScalarOpts: 85, LLVMipo: 50, LLVMSelectionDAG: 34, LLVMGlobalISel: 36, LLVMSupport: 143,
+  LLVMCore: 70, LLVMMC: 90, LLVMObject: 45, LLVMX86CodeGen: 75, LLVMAArch64CodeGen: 65,
+  LLVMARMCodeGen: 50, LLVMWebAssemblyCodeGen: 45, lldELF: 40, lldCOFF: 30, lldMachO: 30,
+};
+const WEIGHTED_NINJA = NINJA + '\n' + Object.entries(OBJECTS).flatMap(([name, n]) => Array.from({ length: n }, (_, i) =>
+  name.startsWith('clang')
+    ? `tools/clang/lib/X/CMakeFiles/obj.${name}.dir/File${i}.cpp.o: CXX_COMPILER__obj.${name}_Release`
+    : `lib/X/CMakeFiles/${name}.dir/File${i}.cpp.o: CXX_COMPILER__${name}_Release`)).join('\n');
+const clangLoad = (shard, objects) =>
+  shard.filter((t) => t.includes('clang')).reduce((sum, t) => sum + llvmLibraryWeight(t, objects), 0);
+
+test('LLVM library objects come from the same ninja listing in the spelling ninja accepts', () => {
+  const objects = parseNinjaObjectTargets(WEIGHTED_NINJA);
+  assert.equal(objects.get('LLVMCodeGen').length, 292);
+  assert.equal(objects.get('clangSema').length, 53, 'obj.<name> object libraries map to the archive name');
+  assert.equal(objects.get('clangBasic').length, 61, 'the base fixture already lists one clangBasic object');
+  assert.ok(objects.get('clangBasic').includes('tools/clang/lib/Basic/CMakeFiles/obj.clangBasic.dir/Version.cpp.o'));
+  assert.equal(objects.has('LLVMDemangle'), false);
+  assert.equal(llvmLibraryWeight('lib/libLLVMCodeGen.a', objects), 292);
+  assert.equal(llvmLibraryWeight('lib/libLLVMDemangle.a', objects), 1, 'a library without listed objects still weighs one');
+  // Windows ninja: backslashes and .obj objects are kept verbatim; dependency files are not objects.
+  const win = parseNinjaObjectTargets([
+    'tools\\clang\\lib\\Sema\\CMakeFiles\\obj.clangSema.dir\\SemaExpr.cpp.obj: CXX_COMPILER__obj.clangSema_Release',
+    'lib\\CodeGen\\CMakeFiles\\LLVMCodeGen.dir\\MachineInstr.cpp.obj: CXX_COMPILER__LLVMCodeGen_Release',
+    'lib\\CodeGen\\CMakeFiles\\LLVMCodeGen.dir\\MachineInstr.cpp.obj.d: phony',
+  ].join('\r\n'));
+  assert.deepEqual([...win.entries()].sort(), [
+    ['LLVMCodeGen', ['lib\\CodeGen\\CMakeFiles\\LLVMCodeGen.dir\\MachineInstr.cpp.obj']],
+    ['clangSema', ['tools\\clang\\lib\\Sema\\CMakeFiles\\obj.clangSema.dir\\SemaExpr.cpp.obj']],
+  ]);
+});
+
+test('a shard builds object files, never archives that would pull in every linked library', () => {
+  const objects = parseNinjaObjectTargets(WEIGHTED_NINJA);
+  const built = llvmShardBuildTargets(['lib/libclangSema.a', 'lib/libLLVMDemangle.a'], objects);
+  assert.equal(built.length, 54);
+  assert.ok(built.slice(0, 53).every((t) => t.endsWith('.cpp.o') && t.includes('obj.clangSema.dir')));
+  assert.deepEqual(built.slice(53), ['lib/libLLVMDemangle.a'], 'archive fallback only when no object is listed');
+  const batches = batchNinjaTargets(Array.from({ length: 1000 }, (_, i) => 'x'.repeat(99) + i % 10), 24000);
+  assert.ok(batches.length > 1 && batches.every((b) => b.join(' ').length <= 24000));
+  assert.equal(batches.flat().length, 1000);
+  assert.deepEqual(batchNinjaTargets([]), []);
+  const source = fs.readFileSync(path.join(repo, 'build/build-llvm.mjs'), 'utf8');
+  const warm = source.slice(source.indexOf('function warmLlvmShard()'), source.indexOf('function bundlePythonAndLldb()'));
+  assert.match(warm, /llvmShardBuildTargets\(/);
+  assert.match(warm, /batchNinjaTargets\(targets\)/);
 });
 
 test('LLVM shard partition is complete, disjoint and deterministic for every K', () => {
-  const targets = parseNinjaLibraryTargets(NINJA);
+  const targets = parseNinjaLibraryTargets(WEIGHTED_NINJA);
+  const objects = parseNinjaObjectTargets(WEIGHTED_NINJA);
   for (let k = 1; k <= 8; k++) {
-    const shards = partitionLlvmTargets(targets, k);
-    assert.equal(shards.length, k);
-    const flat = shards.flat();
-    assert.equal(new Set(flat).size, flat.length, `K=${k}: overlap`);
-    assert.deepEqual([...flat].sort(), [...targets].sort(), `K=${k}: incomplete`);
-    assert.deepEqual(partitionLlvmTargets([...targets].reverse(), k), shards, `K=${k}: order dependent`);
+    for (const objectTargets of [objects, new Map()]) {
+      const shards = partitionLlvmTargets(targets, k, objectTargets);
+      assert.equal(shards.length, k);
+      const flat = shards.flat();
+      assert.equal(new Set(flat).size, flat.length, `K=${k}: overlap`);
+      assert.deepEqual([...flat].sort(), [...targets].sort(), `K=${k}: incomplete`);
+      assert.deepEqual(partitionLlvmTargets([...targets].reverse(), k, objectTargets), shards, `K=${k}: order dependent`);
+      assert.ok(shards.every((shard) => shard.length > 0 && shard.join() === [...shard].sort().join()), `K=${k}: empty or unsorted`);
+    }
   }
-  const four = partitionLlvmTargets(targets, 4);
-  for (const [i, group] of LLVM_SHARD_GROUPS.entries()) {
-    assert.ok(four[i].length > 0, group);
-    assert.ok(four[i].every((lib) => llvmShardGroup(lib) === group), group);
-  }
-  assert.ok(partitionLlvmTargets(targets, 8).every((shard) => shard.length > 0));
+  assert.deepEqual(partitionLlvmTargets(targets, 4), partitionLlvmTargets(targets, 4, new Map()));
   assert.throws(() => partitionLlvmTargets(targets, 0), /shard count/);
+});
+
+test('LLVM shards balance clang and LLVM objects separately, so neither family forms a long pole', () => {
+  const targets = parseNinjaLibraryTargets(WEIGHTED_NINJA);
+  const objects = parseNinjaObjectTargets(WEIGHTED_NINJA);
+  const clangTotal = clangLoad(targets, objects);
+  const total = targets.reduce((sum, t) => sum + llvmLibraryWeight(t, objects), 0);
+  for (const k of [2, 4]) {
+    const shards = partitionLlvmTargets(targets, k, objects);
+    const weights = llvmShardWeights(shards, objects);
+    assert.equal(weights.reduce((a, b) => a + b, 0), total);
+    const clang = shards.map((shard) => clangLoad(shard, objects));
+    const llvm = weights.map((w, i) => w - clang[i]);
+    // Every shard holds about 1/K of each family, whatever a clang unit costs.
+    assert.ok(Math.max(...clang) <= clangTotal / k + 79, `K=${k}: clang ${clang}`);
+    assert.ok(Math.max(...llvm) <= (total - clangTotal) / k + 292, `K=${k}: llvm ${llvm}`);
+    assert.ok(clang.every((c) => c > 0), `K=${k}: a shard without clang work ${clang}`);
+  }
 });
 
 test('--llvm-shard accepts i/K and rejects anything else', () => {
@@ -361,7 +418,7 @@ test('Windows ninja paths: backslash targets and CRLF listings shard like forwar
   const targets = parseNinjaLibraryTargets(win);
   assert.deepEqual(targets.map((t) => t.replaceAll('\\', '/')), parseNinjaLibraryTargets(NINJA));
   assert.ok(targets.every((t) => t.startsWith('lib\\')), 'targets keep the spelling ninja printed');
-  assert.equal(llvmShardGroup('lib\\libLLVMX86CodeGen.a'), 'targets_lld');
+  assert.equal(llvmLibraryWeight('lib\\libLLVMX86CodeGen.a'), 1);
   const flat = partitionLlvmTargets(targets, 4).flat();
   assert.equal(flat.length, targets.length);
   assert.equal(externalProjectConfigureStamp(

@@ -18,9 +18,13 @@ import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { nativeBuildEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
 import { checkDarwinX64, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 import {
+  batchNinjaTargets,
   externalProjectConfigureStamp,
+  llvmShardBuildTargets,
+  llvmShardWeights,
   parseLlvmShardSpec,
   parseNinjaLibraryTargets,
+  parseNinjaObjectTargets,
   partitionLlvmTargets,
 } from './lib/llvm-shards.mjs';
 import { configureWindowsCpythonSccache, installCjdb } from './lib/sdk-install.mjs';
@@ -382,10 +386,19 @@ function buildAndInstallLlvm() {
 function warmLlvmShard() {
   const stamp = externalProjectConfigureStamp(runCapture('ninja', ['-C', build, '-t', 'targets', 'all'], { env }), 'cjnative');
   run('cmake', ['--build', build, '--target', stamp, '-j', String(jobsCount)], { env });
-  const libraries = parseNinjaLibraryTargets(runCapture('ninja', ['-C', llvmBuild, '-t', 'targets', 'all'], { env }));
-  const targets = partitionLlvmTargets(libraries, shard.count)[shard.index - 1];
-  console.log(`LLVM-SHARD ${shard.index}/${shard.count}: ${targets.length} of ${libraries.length} static libraries`);
-  if (targets.length) run('cmake', ['--build', llvmBuild, '--target', ...targets, '-j', String(jobsCount)], { env });
+  const listing = runCapture('ninja', ['-C', llvmBuild, '-t', 'targets', 'all'], { env });
+  const libraries = parseNinjaLibraryTargets(listing);
+  const objectTargets = parseNinjaObjectTargets(listing);
+  const shards = partitionLlvmTargets(libraries, shard.count, objectTargets);
+  const mine = shards[shard.index - 1];
+  // Object targets, not archives: an archive target would also build every library it links.
+  const targets = llvmShardBuildTargets(mine, objectTargets);
+  console.log(
+    `LLVM-SHARD ${shard.index}/${shard.count}: ${mine.length} of ${libraries.length} static libraries, ` +
+      `${targets.length} targets (objects per shard: ${llvmShardWeights(shards, objectTargets).join(' ')})`,
+  );
+  for (const batch of batchNinjaTargets(targets))
+    run('cmake', ['--build', llvmBuild, '--target', ...batch, '-j', String(jobsCount)], { env });
 }
 
 // Bundle Python, the LLDB Python bindings, cjdb and libedit next to LLVM and fix their library

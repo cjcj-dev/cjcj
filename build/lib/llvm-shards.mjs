@@ -1,29 +1,28 @@
-// Partition of the cjnative LLVM static-library targets into disjoint shard groups.
+// Partition of the cjnative LLVM static-library targets into disjoint, balanced shards.
 //
 // Prepare's cold-LLVM fan-out runs `build-llvm.mjs --llvm-shard i/K` on K runners. Each
-// shard configures exactly like the assemble job, then builds only its slice of the
+// shard configures exactly like the assemble job, then compiles only its slice of the
 // static libraries through sccache. The assemble job is the unchanged full build: every
 // compile a shard finished is a cache hit, and anything a shard missed (failure,
 // eviction, a library added upstream) is simply compiled there. Shards therefore only
 // ever cost time, never correctness, and the partition just has to be total.
 //
-// The libraries are enumerated at run time from `ninja -t targets all`, so the groups
-// are name patterns with a catch-all rather than a hard-coded list.
+// A shard builds the object files of its libraries, not the archives. CMake's Ninja
+// generator makes `lib/libA.a` depend on every static library A links (LLVM does not set
+// CMAKE_OPTIMIZE_DEPENDENCIES), so asking for `lib/libclangCodeGen.a` also compiles most
+// of LLVM. An object target only waits for the generated headers it needs. The old
+// split built archives of four fixed name groups, so the clang shard recompiled most of
+// the core and codegen/transforms shards as well: 45m18s against 19m10s for the
+// codegen/transforms shard in Prepare #50127611622 (linux-aarch64).
+//
+// Libraries and their object files are enumerated at run time from one
+// `ninja -t targets all` listing, which every shard of the same configure sees
+// identically, so all K runners compute the same partition independently.
 
-/** Named groups; with K = LLVM_SHARD_COUNT each group is one shard. */
-export const LLVM_SHARD_GROUPS = Object.freeze(['core', 'codegen_transforms', 'targets_lld', 'clang']);
-export const LLVM_SHARD_COUNT = LLVM_SHARD_GROUPS.length;
-
-const BACKENDS = /^LLVM(?:X86|AArch64|ARM|WebAssembly)/;
-const LLD = /^lld/;
 const CLANG = /^clang/;
-const CODEGEN_TRANSFORMS = new Set([
-  'LLVMAggressiveInstCombine', 'LLVMAnalysis', 'LLVMAsmPrinter', 'LLVMCFGuard', 'LLVMCodeGen',
-  'LLVMCodeGenTypes', 'LLVMCoroutines', 'LLVMGlobalISel', 'LLVMHipStdPar', 'LLVMInstCombine',
-  'LLVMInstrumentation', 'LLVMIRPrinter', 'LLVMMIRParser', 'LLVMObjCARCOpts', 'LLVMPasses',
-  'LLVMScalarOpts', 'LLVMSelectionDAG', 'LLVMTarget', 'LLVMTransformUtils', 'LLVMVectorize', 'LLVMipo',
-]);
 const LIBRARY = /^lib\/(?:lib)?([A-Za-z0-9_.+-]+)\.(?:a|lib)$/;
+// `tools/clang/lib/Sema/CMakeFiles/obj.clangSema.dir/SemaExpr.cpp.o` -> clangSema
+const OBJECT = /\/CMakeFiles\/(?:obj\.)?([A-Za-z0-9_.+-]+)\.dir\/.+\.(?:o|obj)$/;
 
 /** Library name of a static-library ninja target (`lib/libLLVMCore.a` -> `LLVMCore`). */
 export function llvmLibraryName(target) {
@@ -32,49 +31,101 @@ export function llvmLibraryName(target) {
   return match[1];
 }
 
-/** The named group a static-library target belongs to; unknown libraries fall into core. */
-export function llvmShardGroup(target) {
-  const name = llvmLibraryName(target);
-  if (CLANG.test(name)) return 'clang';
-  if (BACKENDS.test(name) || LLD.test(name)) return 'targets_lld';
-  if (CODEGEN_TRANSFORMS.has(name)) return 'codegen_transforms';
-  return 'core';
+function listedTargets(text) {
+  const targets = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    const index = line.lastIndexOf(': ');
+    if (index > 0) targets.push(line.slice(0, index));
+  }
+  return targets;
 }
 
 /** Static-library outputs listed by `ninja -t targets all`, sorted and de-duplicated. */
 export function parseNinjaLibraryTargets(text) {
-  const targets = new Set();
-  for (const line of String(text).split(/\r?\n/)) {
-    const index = line.lastIndexOf(': ');
-    if (index <= 0) continue;
-    const target = line.slice(0, index);
-    // Windows ninja may print `lib\\libLLVMCore.a`; keep the exact spelling ninja accepts.
-    if (LIBRARY.test(target.replaceAll('\\', '/'))) targets.add(target);
-  }
-  return [...targets].sort();
+  // Windows ninja may print `lib\\libLLVMCore.a`; keep the exact spelling ninja accepts.
+  const targets = listedTargets(text).filter((target) => LIBRARY.test(target.replaceAll('\\', '/')));
+  return [...new Set(targets)].sort();
 }
 
-function fnv1a(text) {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
-  return hash;
+/** Object-file outputs per library name from the same listing, sorted, in ninja's spelling. */
+export function parseNinjaObjectTargets(text) {
+  const objects = new Map();
+  for (const target of new Set(listedTargets(text))) {
+    const match = OBJECT.exec('/' + target.replaceAll('\\', '/'));
+    if (!match) continue;
+    if (!objects.has(match[1])) objects.set(match[1], []);
+    objects.get(match[1]).push(target);
+  }
+  for (const list of objects.values()) list.sort();
+  return objects;
+}
+
+/** Compile weight of a library: its object count, or 1 when the listing names none. */
+export function llvmLibraryWeight(target, objectTargets = new Map()) {
+  return Math.max(1, objectTargets.get(llvmLibraryName(target))?.length ?? 0);
+}
+
+function byWeightThenName(objectTargets) {
+  return (a, b) =>
+    llvmLibraryWeight(b, objectTargets) - llvmLibraryWeight(a, objectTargets) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+// Longest-processing-time-first: heaviest library onto the lightest bin (lowest index on ties).
+function longestFirst(targets, count, objectTargets) {
+  const bins = Array.from({ length: count }, () => ({ targets: [], load: 0 }));
+  for (const target of [...targets].sort(byWeightThenName(objectTargets))) {
+    let lightest = 0;
+    for (let i = 1; i < count; i++) if (bins[i].load < bins[lightest].load) lightest = i;
+    bins[lightest].targets.push(target);
+    bins[lightest].load += llvmLibraryWeight(target, objectTargets);
+  }
+  return bins;
 }
 
 /**
- * Split `targets` into `count` disjoint, sorted shards whose union is `targets`.
- * K <= groups: group i goes to shard i % K. K > groups: a stable hash spreads the
- * libraries so every shard gets work.
+ * Split `targets` into `count` disjoint, sorted shards whose union is `targets`. clang
+ * and LLVM/lld objects differ in compile cost, so each family is balanced on its own by
+ * object count and the heaviest clang bin is paired with the lightest LLVM bin. Every
+ * shard then carries about 1/K of each family whatever the cost ratio between them.
  */
-export function partitionLlvmTargets(targets, count) {
+export function partitionLlvmTargets(targets, count, objectTargets = new Map()) {
   if (!Number.isInteger(count) || count < 1) throw Error('invalid LLVM shard count: ' + count);
-  const shards = Array.from({ length: count }, () => []);
-  for (const target of [...new Set(targets)].sort()) {
-    const index = count <= LLVM_SHARD_GROUPS.length
-      ? LLVM_SHARD_GROUPS.indexOf(llvmShardGroup(target)) % count
-      : fnv1a(llvmLibraryName(target)) % count;
-    shards[index].push(target);
+  const unique = [...new Set(targets)];
+  const clang = longestFirst(unique.filter((t) => CLANG.test(llvmLibraryName(t))), count, objectTargets);
+  const llvm = longestFirst(unique.filter((t) => !CLANG.test(llvmLibraryName(t))), count, objectTargets);
+  const order = (bins, sign) =>
+    bins.map((bin, index) => ({ bin, index })).sort((a, b) => sign * (a.bin.load - b.bin.load) || a.index - b.index);
+  const heavyClang = order(clang, -1);
+  const lightLlvm = order(llvm, 1);
+  return heavyClang.map(({ bin }, i) => [...bin.targets, ...lightLlvm[i].bin.targets].sort());
+}
+
+/** Object count of each shard, for the shard log line. */
+export function llvmShardWeights(shards, objectTargets = new Map()) {
+  return shards.map((shard) => shard.reduce((sum, target) => sum + llvmLibraryWeight(target, objectTargets), 0));
+}
+
+/** What a shard asks ninja for: its libraries' object files, or the archive when none are listed. */
+export function llvmShardBuildTargets(libraries, objectTargets = new Map()) {
+  return libraries.flatMap((target) => objectTargets.get(llvmLibraryName(target)) ?? [target]);
+}
+
+/** Group ninja targets into command lines of at most `maxChars` characters (Windows caps at 32767). */
+export function batchNinjaTargets(targets, maxChars = 24000) {
+  const batches = [];
+  let batch = [];
+  let length = 0;
+  for (const target of targets) {
+    if (batch.length && length + target.length + 1 > maxChars) {
+      batches.push(batch);
+      batch = [];
+      length = 0;
+    }
+    batch.push(target);
+    length += target.length + 1;
   }
-  return shards;
+  if (batch.length) batches.push(batch);
+  return batches;
 }
 
 /** Parse `--llvm-shard i/K` (1-based). */
