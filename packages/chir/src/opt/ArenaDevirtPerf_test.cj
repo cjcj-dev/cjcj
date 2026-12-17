@@ -61,6 +61,15 @@ private func ArenaDevirtTestCast(fn: OptBodyFixture, value: ValId, to: ChirTypeI
     return result
 }
 
+private func ArenaDevirtTestOverride(f: OptPackageFixture, cls: ChirTypeId, parent: ChirTypeId, slot: FuncId): FuncId {
+    let method = f.Fn(f.types.ReadString(f.types.ReadFunction(slot).sourceName),
+        params: [ArenaOptRef(f.types, cls), f.int], ret: f.int, owner: f.types.ReadType(cls).defId)
+    method.Exit(method.entry, args: [method.params[1]])
+    method.Verify()
+    f.Table(cls, parent, slot, method.id)
+    return method.id
+}
+
 @Test
 class ArenaDevirtPerfTest {
     @TestCase
@@ -1065,5 +1074,160 @@ class ArenaDevirtPerfTest {
             }
             caller.Verify()
         }
+    }
+
+    // Sealed single-leaf family. The pass does not read Attribute.SEALED, so a
+    // sealed root counts as closed only under closed-world compilation (see the
+    // `sealed` row in docs/design/thinlto_wpd_devirtualization.md). Open world
+    // must keep the exact TypeInfo guard and the INVOKE fallback for a final or
+    // an open leaf alike; closed world may call the only leaf directly.
+    @TestCase
+    func sealedSingleLeafFamilyGuardsInOpenWorldAndCallsDirectlyInClosedWorld(): Unit {
+        CheckSealedFamily(false, false, false, guarded: true)
+        CheckSealedFamily(false, true, false, guarded: true)
+        CheckSealedFamily(true, false, false, direct: true)
+        CheckSealedFamily(true, true, false, direct: true)
+    }
+
+    // An open leaf whose method is overridden again below it is never called
+    // directly: closed world sees two targets and refuses the non-final leaf as
+    // a guard, and open world guards at most one visible leaf.
+    @TestCase
+    func sealedFamilyWithOverridingGrandchildStaysVirtual(): Unit {
+        CheckSealedFamily(true, true, true)
+        CheckSealedFamily(false, true, true)
+    }
+
+    private func CheckSealedFamily(closedWorld: Bool, openLeaf: Bool, grandchild: Bool,
+        guarded!: Bool = false, direct!: Bool = false): Unit {
+        let f = OptPackageFixture()
+        f.pkg.nativeTypeGuards = true
+        let root = f.Nominal("Shape", attrs: ArenaAttr(Attribute.ABSTRACT) | ArenaAttr(Attribute.SEALED))
+        let rootRef = ArenaOptRef(f.types, root)
+        let slot = f.Decl("area", [rootRef, f.int], f.int, owner: f.types.ReadType(root).defId,
+            attrs: ArenaAttr(Attribute.ABSTRACT))
+        f.Table(root, root, slot, slot)
+        let leafAttrs = if (openLeaf) { ArenaAttr(Attribute.VIRTUAL) } else { 0u64 }
+        let leaf = f.Nominal("Square", parents: [root], attrs: leafAttrs)
+        let leafMethod = ArenaDevirtTestOverride(f, leaf, root, slot)
+        if (grandchild) {
+            let tile = f.Nominal("Tile", parents: [leaf])
+            ArenaDevirtTestOverride(f, tile, root, slot)
+        }
+        let caller = f.Fn("apply", params: [rootRef, f.int], ret: f.int)
+        let result = caller.Value(f.int)
+        let invoke = caller.body.AppendExpr(caller.entry, ExprKind.INVOKE,
+            [caller.Ref(slot), caller.params[0], caller.params[1]], result: result,
+            payload: [0u64, UInt64(rootRef), 0u64, 1u64, 0u64])
+        caller.Exit(caller.entry, args: [result])
+        caller.Verify()
+        // Guards need the late (inlineDirect) pass; a direct call is checked
+        // before inlining so its target stays observable.
+        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: closedWorld, jobs: 1,
+            inlineDirect: !direct)
+        let body = caller.body
+        @Expect(body.IsDeleted(invoke), direct)
+        @Expect(caller.Count(ExprKind.INVOKE), if (direct) { 0 } else { 1 })
+        @Expect(caller.Count(ExprKind.GET_RTTI), if (guarded) { 1 } else { 0 })
+        @Expect(caller.Count(ExprKind.GET_RTTI_STATIC), if (guarded) { 1 } else { 0 })
+        @Expect(caller.Count(ExprKind.APPLY), if (guarded || direct) { 1 } else { 0 })
+        if (guarded) {
+            @Assert(caller.Count(ExprKind.GET_RTTI_STATIC), 1)
+            @Expect(ArenaOptWords(body, caller.First(ExprKind.GET_RTTI_STATIC))[0], UInt64(leaf))
+            @Expect(body.Operand(invoke, 1), caller.params[0])
+        }
+        if (guarded || direct) {
+            @Assert(caller.Count(ExprKind.APPLY), 1)
+            let apply = caller.First(ExprKind.APPLY)
+            @Expect(body.ReadValue(body.Operand(apply, 0)).meta, leafMethod)
+            @Expect(body.Operand(apply, 2), caller.params[1])
+        }
+        caller.Verify()
+    }
+
+    // A class that implements an interface method only through the interface's
+    // default body: its vtable row names the interface-owned function itself
+    // (the deserializer copies the default instance into the row). Every
+    // devirtualized form must call that default, never a class method.
+    @TestCase
+    func defaultOnlyImplementationDevirtualizesToTheInterfaceDefault(): Unit {
+        // Exact final receiver, open world: direct call with an upcast receiver.
+        CheckDefaultOnly(false, 1, 0, exactReceiver: true, direct: true)
+        // Interface receiver, closed world, sole implementor.
+        CheckDefaultOnly(true, 1, 0, direct: true)
+        // Two default-only implementors agree on the same target.
+        CheckDefaultOnly(true, 2, 0, direct: true)
+    }
+
+    // The open-world guard only accepts a leaf-owned override, so an inherited
+    // default stays virtual; a mixed family has two targets and no guard. A
+    // foreign implementor keeps reaching its own override through the INVOKE.
+    @TestCase
+    func defaultOnlyImplementationWithoutProofStaysVirtual(): Unit {
+        CheckDefaultOnly(false, 1, 0)
+        CheckDefaultOnly(true, 1, 1)
+        CheckDefaultOnly(false, 1, 1)
+        CheckDefaultOnly(false, 1, 0, remote: true)
+    }
+
+    private func CheckDefaultOnly(closedWorld: Bool, defaults: Int64, overrides: Int64,
+        exactReceiver!: Bool = false, direct!: Bool = false, remote!: Bool = false): Unit {
+        let f = OptPackageFixture()
+        f.pkg.nativeTypeGuards = true
+        let iface = f.Nominal("Named", interfaceDef: true)
+        let ifaceDef = f.types.ReadType(iface).defId
+        let ifaceRef = ArenaOptRef(f.types, iface)
+        let fallback = f.Fn("rank", params: [ifaceRef, f.int], ret: f.int, owner: ifaceDef)
+        fallback.Exit(fallback.entry, args: [fallback.params[1]])
+        fallback.Verify()
+        var first = ARENA_INVALID_ID
+        for (i in 0..defaults) {
+            let cls = f.Nominal("Plain${i}", parents: [iface])
+            f.Table(cls, iface, fallback.id, fallback.id)
+            if (i == 0) { first = cls }
+        }
+        var overriding = ARENA_INVALID_ID
+        for (i in 0..overrides) {
+            let cls = f.Nominal("Custom${i}", parents: [iface])
+            overriding = ArenaDevirtTestOverride(f, cls, iface, fallback.id)
+        }
+        if (remote) {
+            let cls = f.Nominal("Remote", parents: [iface], pkgName: "other")
+            overriding = ArenaDevirtTestOverride(f, cls, iface, fallback.id)
+        }
+        let receiver = if (exactReceiver) { ArenaOptRef(f.types, first) } else { ifaceRef }
+        let caller = f.Fn("apply", params: [receiver, f.int], ret: f.int)
+        let result = caller.Value(f.int)
+        let invoke = caller.body.AppendExpr(caller.entry, ExprKind.INVOKE,
+            [caller.Ref(fallback.id), caller.params[0], caller.params[1]], result: result,
+            payload: [0u64, UInt64(ifaceRef), 0u64, 1u64, 0u64])
+        caller.Exit(caller.entry, args: [result])
+        caller.Verify()
+        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: closedWorld, jobs: 1,
+            inlineDirect: !direct)
+        let body = caller.body
+        @Expect(body.IsDeleted(invoke), direct)
+        @Expect(caller.Count(ExprKind.INVOKE), if (direct) { 0 } else { 1 })
+        @Expect(caller.Count(ExprKind.GET_RTTI), 0)
+        @Expect(caller.Count(ExprKind.APPLY), if (direct) { 1 } else { 0 })
+        if (direct) {
+            @Assert(caller.Count(ExprKind.APPLY), 1)
+            let apply = caller.First(ExprKind.APPLY)
+            @Expect(body.ReadValue(body.Operand(apply, 0)).meta, fallback.id)
+            @Expect(body.ReadValue(body.Operand(apply, 0)).meta != overriding, true)
+            let self = body.ReadValue(body.Operand(apply, 1))
+            @Expect(self.typeId, ifaceRef)
+            if (exactReceiver) {
+                @Expect(ArenaKind(body, self.defExpr), ExprKind.CLASS_STATIC_CAST)
+                @Expect(body.Operand(self.defExpr, 0), caller.params[0])
+            } else {
+                @Expect(body.Operand(apply, 1), caller.params[0])
+            }
+            @Expect(body.Operand(apply, 2), caller.params[1])
+        } else {
+            @Expect(body.ReadValue(body.Operand(invoke, 0)).meta, fallback.id)
+            @Expect(body.Operand(invoke, 1), caller.params[0])
+        }
+        caller.Verify()
     }
 }
