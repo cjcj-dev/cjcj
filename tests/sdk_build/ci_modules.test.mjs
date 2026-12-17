@@ -1746,7 +1746,9 @@ test('CI_TEST_SHARDS partitions every cjpm.toml test-member and compiler_unittes
     packageTestCommands('compiler-unittest-2', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
     [['test', '-m', 'packages/compiler_unittest', '--filter=' + unitShards[1].classes.map((c) => c + '.*').join(','), '--report-path=/rep/compiler-unittest-2', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
   );
-  assert.deepEqual(CI_TEST_SHARDS.map((s) => s.shard), ['frontend', 'sema', 'chir', 'backend', 'compiler-unittest-1', 'compiler-unittest-2']);
+  assert.deepEqual(CI_TEST_SHARDS.map((s) => s.shard), ['frontend', 'sema', 'chir', 'codegen', 'backend', 'compiler-unittest-1', 'compiler-unittest-2']);
+  assert.deepEqual(CI_TEST_SHARDS.find((s) => s.shard === 'codegen').modules, ['cjcj::codegen', 'cjcj::meta_transformation'],
+    'codegen (the heaviest backend test package) runs apart from the driver/cjc leg');
   assert.deepEqual(CI_TEST_SHARDS.find((s) => s.shard === 'sema').modules, ['cjcj::sema'], 'sema runs alone');
   assert.equal(CI_TEST_SHARDS[0].shard, 'frontend');
   assert.ok(CI_TEST_SHARDS.find((s) => s.shard === 'backend').modules.includes('cjc'), 'ci.yml saves sccache from the backend shard');
