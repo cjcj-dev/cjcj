@@ -21,47 +21,6 @@ function ninjaRelativePath(build, file) {
   return path.relative(build, path.resolve(build, file)).split(path.sep).join('/');
 }
 
-export function stdlibBitcodeTargets(build, tuple) {
-  const prefix = `modules/${tuple}_bc/`;
-  const targets = stdlibNinjaTargets(build).filter(target => target.startsWith(prefix) && target.endsWith('.bc'));
-  if (targets.length < STDLIB_SHARDS.length || !targets.includes(prefix + 'std/libstd.core.bc'))
-    throw Error('missing final stdlib bitcode targets in ' + build);
-  return targets;
-}
-
-export function configureStdlibBitcode(stdlib, build, env) {
-  // Reuse build.py's CMake configuration and native outputs. The option adds
-  // the LTO edges and install rules, without changing the native package commands.
-  run('cmake', ['-S', stdlib, '-B', build, '-DCANGJIE_STDLIB_BUILD_LTO_BC=ON'], { env });
-}
-
-export function buildStdlibBitcodeShard({ build, tuple, shard, out, jobs, env }) {
-  if (!STDLIB_SHARDS.includes(shard)) throw Error('invalid --bitcode-shard ' + shard);
-  const targets = stdlibBitcodeTargets(build, tuple).filter((_, i) => i % STDLIB_SHARDS.length === shard - 1);
-  run('ninja', ['-C', build, '-j', jobs, ...targets], { env });
-  for (const target of targets) {
-    const dest = path.join(out, target);
-    ensureDir(path.dirname(dest));
-    fs.copyFileSync(path.join(build, target), dest);
-  }
-}
-
-export function mergeStdlibBitcodeShards(build, tuple, shards) {
-  const targets = stdlibBitcodeTargets(build, tuple);
-  const inputs = targets.map((target, i) => {
-    const shard = STDLIB_SHARDS[i % STDLIB_SHARDS.length];
-    const file = path.join(shards, String(shard), target);
-    const stat = fs.statSync(file, { throwIfNoEntry: false });
-    if (!stat?.isFile() || !stat.size) throw Error('missing shard output ' + file);
-    return file;
-  });
-  for (const [i, target] of targets.entries()) {
-    const dest = path.join(build, target);
-    ensureDir(path.dirname(dest));
-    fs.copyFileSync(inputs[i], dest, fs.constants.COPYFILE_EXCL);
-  }
-}
-
 function packageOutputs(target, tuple) {
   if (target.startsWith(`modules/${tuple}/std/`) && target.endsWith('.a'))
     return [target, target.slice(0, -2) + '.cjo'];

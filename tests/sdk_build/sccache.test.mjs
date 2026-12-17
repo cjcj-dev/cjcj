@@ -35,8 +35,8 @@ const workflowJobs = {
     'llvm-shard-darwin-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
     'bootstrap-x64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'bootstrap-arm64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
-    'stdlib-shard-x64': ['prepare-stdlib-bitcode-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
-    'stdlib-shard-arm64': ['prepare-stdlib-bitcode-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'stdlib-shard-x64': ['prepare-stdlib-shard-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'stdlib-shard-arm64': ['prepare-stdlib-shard-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'ci-sdk-x64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'ci-sdk-arm64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
   },
@@ -149,8 +149,8 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         assert.deepEqual(report.with, {
           mode: 'report', component, platform, save: expectedSave,
           'require-requests': job === 'stdlib-shard' ? 'false' : {
-            'prepare-bootstrap': "${{ job.status == 'success' && (steps.sources.outcome == 'success' || steps.final_std_cache.outputs.cache-hit != 'true') }}",
-            'prepare-stdlib-bitcode-${{ matrix.shard }}': 'false',
+            'prepare-bootstrap': "${{ job.status == 'success' && steps.sources.outcome == 'success' }}",
+            'prepare-stdlib-shard-${{ matrix.shard }}': 'false',
           }[component] ?? succeeded,
         }, job);
         assert.equal(report.if, workflow === 'release-host-sdk'

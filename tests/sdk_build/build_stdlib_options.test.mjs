@@ -302,34 +302,12 @@ if (output.endsWith('.a')) fs.copyFileSync(output, output.slice(0, -2) + '.cjo')
   ]);
   const ok = ({ status, stdout, stderr }) => assert.equal(status, 0, stdout + stderr);
   ok(build('--out', 'serial'));
-  ok(build('--out', 'assembled', '--prepare-shards'));
-  ok(run('tar', ['--format=pax', '-cf', 'foundation.tar', '-C', stdlib, 'build']));
-  const restoreFoundation = () => {
-    fs.rmSync(path.join(stdlib, 'build'), { recursive: true });
-    ok(run('tar', ['-xf', 'foundation.tar', '-C', stdlib]));
-  };
-  for (const shard of ['1', '2', '3']) {
-    restoreFoundation();
-    const result = build('--out', 'shards/' + shard, '--bitcode-shard', shard);
-    ok(result);
-    assert.doesNotMatch(result.stdout, /Generating .*\.cjo/);
-  }
-  restoreFoundation();
-  const firstBc = path.join(dir, 'shards/1/modules', tuple + '_bc/std/libstd.ast.bc');
-  const missing = fs.readFileSync(firstBc);
-  fs.rmSync(firstBc);
-  const incomplete = build('--out', 'assembled', '--assemble-shards', 'shards');
-  assert.notEqual(incomplete.status, 0);
-  assert.match(incomplete.stderr, /missing shard output .*libstd\.ast\.bc/);
-  fs.writeFileSync(firstBc, missing);
-  ok(build('--out', 'assembled', '--assemble-shards', 'shards'));
   const files = (root) => fs.readdirSync(path.join(dir, root), { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile())
     .map(entry => {
       const file = path.join(entry.parentPath, entry.name);
       return [path.relative(path.join(dir, root), file), fs.readFileSync(file, 'utf8')];
     }).sort();
-  assert.deepEqual(files('assembled'), files('serial'));
   for (const index of [1, 2, 3]) {
     const output = 'packages-' + index;
     ok(build('--out', output, '--package-shard', index + '/3'));

@@ -18,13 +18,7 @@ import {
   withDarwinWorkSdk,
 } from './common.mjs';
 import { compilerHeap, jobs, parallelCompilerBudget } from './lib/budget.mjs';
-import {
-  buildStdlibBitcodeShard,
-  configureStdlibBitcode,
-  mergeStdlibBitcodeShards,
-  runStdlibPackageShard,
-  useStdlibPackageShards,
-} from './ci/stdlib-shards.mjs';
+import { runStdlibPackageShard, useStdlibPackageShards } from './ci/stdlib-shards.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
 import {
   checkDarwinX64,
@@ -901,22 +895,10 @@ async function buildStdPass(options, crossSdk) {
   const sdk = crossSdk || (cross ? work + '/sdk' : parent);
   if (fs.existsSync(out) && fs.readdirSync(out).length)
     throw Error('std output must be empty: ' + out);
-  const {
-    'prepare-shards': prepareShards, 'bitcode-shard': shard, 'assemble-shards': shards,
-    'package-shard': packageShard, 'package-shards': packageShards,
-  } = options;
-  const bitcodeOptions = [prepareShards, shard, shards].filter(option => option !== undefined);
-  const shardOptions = [...bitcodeOptions, packageShard, packageShards].filter(option => option !== undefined);
+  const { 'package-shard': packageShard, 'package-shards': packageShards } = options;
+  const shardOptions = [packageShard, packageShards].filter(option => option !== undefined);
   if (shardOptions.length && (shardOptions.length > 1 || cross || options.stage !== 'final-stdlib'))
     throw Error('choose one stdlib shard option for a host final-stdlib build');
-  if (bitcodeOptions.length && (crossSdk || platform.os !== 'linux' || platform.arch !== process.arch))
-    throw Error('the bitcode-only shard options require a native Linux final-stdlib build');
-  const build = stdlib + '/build/build';
-  if (shard !== undefined)
-    return buildStdlibBitcodeShard({
-      build, tuple, shard: Number(shard), out, jobs: jobCount,
-      env: stdlibBuildEnvironment(sdk, platform.key, { cjHeapSize, jobs: jobCount }),
-    });
   const runtime = path.resolve(options.runtime || options.native);
   const include =
     crossSdk || (cross ? !wasm : options.include !== undefined)
@@ -924,15 +906,6 @@ async function buildStdPass(options, crossSdk) {
       : undefined;
   const py = await resolveHostPython(parent);
   ensureDir(work);
-  if (shards !== undefined) {
-    mergeStdlibBitcodeShards(build, tuple, path.resolve(shards));
-    return finishStd({
-      options, platform, tuple, out, parent, runtime, include,
-      buildPy: (...args) => run(py, ['-I', 'build.py', ...args], {
-        cwd: stdlib, env: stdlibBuildEnvironment(sdk, platform.key),
-      }),
-    });
-  }
   for (const [from, to] of [['pcre2', 'pcre2']])
     copySource(src + '/' + from, stdlib + '/third_party/' + to);
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
@@ -1069,7 +1042,7 @@ async function buildStdPass(options, crossSdk) {
   }
   const buildType = stdlibBuildType(options.stage, cross);
   const buildArgs = ['build', '-t', buildType, '--jobs', jobCount];
-  let stdlibBuildDir = build;
+  let stdlibBuildDir = stdlib + '/build/build';
   // build.py cleans the CMake trees and copies the environment into configure.
   // This also initializes launchers in nested CMake builds such as pcre2.
   const buildPy = (...args) => run(py, ['-I', 'build.py', ...args], { cwd: stdlib, env });
@@ -1165,7 +1138,6 @@ async function buildStdPass(options, crossSdk) {
   }
   if (include) buildArgs.push('--include=' + stdlibCmakePath(include, platform.os));
   buildArgs.push(...stdlibBuildFlags(options.stage, cross));
-  if (prepareShards) buildArgs.push('--stdlib-build-lto-bc', 'off');
   if (packageShard !== undefined)
     return runStdlibPackageShard({
       stdlib, python: py, args: buildArgs, env, tuple, shard: packageShard, out, jobs: jobCount,
@@ -1173,7 +1145,6 @@ async function buildStdPass(options, crossSdk) {
   if (packageShards !== undefined)
     useStdlibPackageShards({ env, shards: packageShards, tuple, build: stdlibBuildDir });
   buildPy(...buildArgs);
-  if (prepareShards) return configureStdlibBitcode(stdlib, build, env);
   finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, winCrossSdk });
 }
 

@@ -212,7 +212,7 @@ for(const workflow of ['prepare','release-host-sdk']){
   test(workflow+' builds final std with the native compiler headers',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const commands=yaml.replace(/\\\r?\n\s*|\r?\n[ \t]+(?=--)/g,' ').split('\n');
-    const stages=commands.filter(line=>/^\s*(?:node build\/build-stdlib\.mjs\b|args=\(\s*--stage)/.test(line) && /--stage final-stdlib\b/.test(line) && !line.includes('--bitcode-shard'));
+    const stages=commands.filter(line=>/^\s*(?:node build\/build-stdlib\.mjs\b|args=\(\s*--stage)/.test(line) && /--stage final-stdlib\b/.test(line));
     assert.ok(stages.length>0,'missing final-stdlib command');
     for(const command of stages){
       const includes=Array.from(command.matchAll(/(?:^|\s)--include(?:=|\s+)([^\s)]+)/g),m=>m[1]);
