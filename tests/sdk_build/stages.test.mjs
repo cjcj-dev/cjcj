@@ -49,12 +49,12 @@ test('source pins select the expected runtime revision',()=>{
 });
 
 test('source pins select Darwin cross stdx',()=>{
-  assert.equal(loadPins().repos.stdx.sha,'cdbae898042eb9fb1add2add4d55612900222172');
+  assert.equal(loadPins().repos.stdx.sha,'bbad730e44f618cb7cf59120857baff454b58cf2');
 });
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'f3cff3a42e3317f5f7da58b783f3bacfc5ae58da');
+  assert.equal(pins.repos.llvm.sha,'67b5e7e07a24013d13374ecc78bcf90bb1584eea');
 });
 
 test('WASI sysroot pin selects the 21.0 release archive',()=>{
