@@ -27,7 +27,7 @@ const LIBRARY = /^lib\/(?:lib)?([A-Za-z0-9_.+-]+)\.(?:a|lib)$/;
 
 /** Library name of a static-library ninja target (`lib/libLLVMCore.a` -> `LLVMCore`). */
 export function llvmLibraryName(target) {
-  const match = LIBRARY.exec(target);
+  const match = LIBRARY.exec(String(target).replaceAll('\\', '/'));
   if (!match) throw Error('not a static library target: ' + target);
   return match[1];
 }
@@ -48,7 +48,8 @@ export function parseNinjaLibraryTargets(text) {
     const index = line.lastIndexOf(': ');
     if (index <= 0) continue;
     const target = line.slice(0, index);
-    if (LIBRARY.test(target)) targets.add(target);
+    // Windows ninja may print `lib\\libLLVMCore.a`; keep the exact spelling ninja accepts.
+    if (LIBRARY.test(target.replaceAll('\\', '/'))) targets.add(target);
   }
   return [...targets].sort();
 }
@@ -94,7 +95,7 @@ export function externalProjectConfigureStamp(text, name) {
   for (const line of String(text).split(/\r?\n/)) {
     const index = line.lastIndexOf(': ');
     const target = index > 0 ? line.slice(0, index) : '';
-    if (target.endsWith(suffix)) return target;
+    if (target.replaceAll('\\', '/').endsWith(suffix)) return target;
   }
   throw Error(`no ${name}-configure ExternalProject stamp target in the outer build`);
 }

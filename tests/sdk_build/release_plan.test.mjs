@@ -600,6 +600,8 @@ function simulateReleaseDag(workflow, plan, {mode = plan.mode, failJobs = [], ca
     'host-sdk-darwin-x64': 20,
     'cross-std-linux': 10,
     'cross-std-darwin': 10,
+    'cross-std-linux-from-core': 10,
+    'cross-std-darwin-from-core': 10,
     package: 5,
     publish: 1,
   };
@@ -659,8 +661,10 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.deepEqual(jobs['host-sdk-extras-non-darwin'].needs, ['plan', 'host-sdk-core-non-darwin']);
   assert.deepEqual(jobs['host-sdk-extras-darwin'].needs, ['plan', 'host-sdk-core-darwin']);
   assert.deepEqual(jobs['host-sdk-darwin-x64'].needs, ['plan', 'stage2-darwin', 'host-sdk-core-darwin']);
-  assert.deepEqual(jobs['cross-std-linux'].needs, ['plan', 'stage2-linux', 'host-sdk-core-non-darwin']);
-  assert.deepEqual(jobs['cross-std-darwin'].needs, ['plan', 'stage2-darwin', 'host-sdk-core-darwin']);
+  assert.deepEqual(jobs['cross-std-linux'].needs, ['plan', 'stage2-linux']);
+  assert.deepEqual(jobs['cross-std-darwin'].needs, ['plan', 'stage2-darwin']);
+  assert.deepEqual(jobs['cross-std-linux-from-core'].needs, ['plan', 'host-sdk-core-non-darwin']);
+  assert.deepEqual(jobs['cross-std-darwin-from-core'].needs, ['plan', 'host-sdk-core-darwin']);
 
   // Partition invariants across modes.
   for (const plan of [
@@ -676,8 +680,8 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
       plan.core_matrix.include.map(r => r.platform).sort());
     assert.deepEqual(union(plan.extras_non_darwin_matrix, plan.extras_darwin_matrix, 'platform'),
       plan.extras_matrix.include.map(r => r.platform).sort());
-    assert.deepEqual(union(plan.cross_linux_matrix, plan.cross_darwin_matrix, 'target'),
-      plan.cross_matrix.include.map(r => r.target).sort());
+    assert.deepEqual(union(plan.cross_linux_matrix, plan.cross_darwin_matrix, 'targets').flat(),
+      plan.cross_matrix.include.flatMap(r => r.targets).sort());
     for (const row of plan.core_non_darwin_matrix.include) {
       assert.ok(!row.seed_platform.startsWith('darwin-'), `non-darwin core ${row.platform} cannot depend on darwin seed`);
     }
@@ -692,6 +696,8 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   });
   assert.equal(fullReused.run_stage2_linux, false);
   assert.equal(fullReused.run_stage2_darwin, true);
+  assert.equal(fullReused.cross_stage2_artifact_prefix, 'host-sdk-core-');
+  assert.equal(fullReused.cross_needs_core, true);
   assert.deepEqual(fullReused.core_non_darwin_matrix.include.map(r => r.platform), ['linux-x64', 'linux-aarch64', 'windows-x64']);
   assert.deepEqual(fullReused.core_darwin_matrix.include.map(r => r.platform), ['darwin-arm64']);
   const simReused = simulateReleaseDag(workflow, fullReused);
@@ -699,11 +705,13 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.equal(simReused.results['stage2-darwin'], 'success');
   assert.equal(simReused.results['host-sdk-core-non-darwin'], 'success');
   assert.equal(simReused.results['host-sdk-extras-non-darwin'], 'success');
-  assert.equal(simReused.results['cross-std-linux'], 'success');
+  assert.equal(simReused.results['cross-std-linux-from-core'], 'success');
+  assert.equal(simReused.results['cross-std-linux'], 'skipped');
   assert.equal(simReused.results['host-sdk-core-darwin'], 'success');
   assert.equal(simReused.results['host-sdk-extras-darwin'], 'success');
   assert.equal(simReused.results['host-sdk-darwin-x64'], 'success');
-  assert.equal(simReused.results['cross-std-darwin'], 'success');
+  assert.equal(simReused.results['cross-std-darwin-from-core'], 'success');
+  assert.equal(simReused.results['cross-std-darwin'], 'skipped');
   assert.equal(simReused.results.package, 'success');
   assert.equal(simReused.startTime['host-sdk-core-non-darwin'], simReused.endTime.plan,
     'host-sdk-core-non-darwin must start immediately after plan when stage2-linux is skipped');
@@ -711,11 +719,13 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
     'host-sdk-core-non-darwin must finish before stage2-darwin finishes');
   assert.ok(simReused.startTime['host-sdk-extras-non-darwin'] < simReused.endTime['stage2-darwin'],
     'host-sdk-extras-non-darwin must start before stage2-darwin finishes');
-  assert.ok(simReused.startTime['cross-std-linux'] < simReused.endTime['stage2-darwin'],
+  assert.ok(simReused.startTime['cross-std-linux-from-core'] < simReused.endTime['stage2-darwin'],
     'cross-std-linux must start before stage2-darwin finishes');
 
   // 2. bootstrap=full WITHOUT Prepare reuse: stage2-linux and stage2-darwin run in parallel, non-darwin core does not wait for stage2-darwin.
   const fullCold = computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '100'});
+  assert.equal(fullCold.cross_stage2_artifact_prefix, 'stage2-sdk-');
+  assert.equal(fullCold.cross_needs_core, false);
   assert.deepEqual(fullCold.stage2_linux_matrix.include.map(r => r.platform), ['linux-x64', 'linux-aarch64']);
   assert.deepEqual(fullCold.stage2_darwin_matrix.include.map(r => r.platform), ['darwin-arm64']);
   const simCold = simulateReleaseDag(workflow, fullCold);
@@ -723,6 +733,12 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.equal(simCold.startTime['stage2-darwin'], simCold.endTime.plan);
   assert.equal(simCold.startTime['host-sdk-core-non-darwin'], simCold.endTime['stage2-linux']);
   assert.ok(simCold.startTime['host-sdk-core-non-darwin'] < simCold.endTime['stage2-darwin']);
+  for (const [lane, core] of [['linux', 'non-darwin'], ['darwin', 'darwin']]) {
+    assert.equal(simCold.results[`cross-std-${lane}`], 'success');
+    assert.equal(simCold.results[`cross-std-${lane}-from-core`], 'skipped');
+    assert.equal(simCold.startTime[`cross-std-${lane}`], simCold.endTime[`stage2-${lane}`]);
+    assert.ok(simCold.startTime[`cross-std-${lane}`] < simCold.endTime[`host-sdk-core-${core}`]);
+  }
   assert.equal(simCold.results.package, 'success');
   assert.equal(simCold.results.publish, 'success');
 
@@ -738,6 +754,13 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
     assert.equal(sim.startTime['host-sdk-core-darwin'], sim.endTime.plan);
     assert.equal(sim.results['host-sdk-core-non-darwin'], 'success');
     assert.equal(sim.results['host-sdk-core-darwin'], 'success');
+    assert.equal(plan.cross_stage2_artifact_prefix, 'host-sdk-core-');
+    assert.equal(plan.cross_needs_core, true);
+    for (const [lane, core] of [['linux', 'non-darwin'], ['darwin', 'darwin']]) {
+      assert.equal(sim.results[`cross-std-${lane}`], 'skipped');
+      assert.equal(sim.results[`cross-std-${lane}-from-core`], 'success');
+      assert.equal(sim.startTime[`cross-std-${lane}-from-core`], sim.endTime[`host-sdk-core-${core}`]);
+    }
     assert.equal(sim.results.package, 'success');
     assert.equal(sim.results.publish, plan.publish_allowed ? 'success' : 'skipped');
   }
@@ -768,6 +791,9 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.equal(simIntelSeed.results.package, 'success');
 
   const resumedCore = computeReleasePlan({mode: 'verify', prepareRunId: '100', resume: 'core=300'});
+  assert.equal(resumedCore.cross_needs_core, false);
+  assert.equal(resumedCore.cross_stage2_artifact_prefix, 'host-sdk-core-');
+  assert.equal(resumedCore.cross_stage2_run_id, '300');
   const simResumedCore = simulateReleaseDag(workflow, resumedCore);
   assert.equal(simResumedCore.results['host-sdk-core-non-darwin'], 'skipped');
   assert.equal(simResumedCore.results['host-sdk-core-darwin'], 'skipped');
@@ -777,6 +803,16 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.equal(simResumedCore.results['cross-std-linux'], 'success');
   assert.equal(simResumedCore.results['cross-std-darwin'], 'success');
   assert.equal(simResumedCore.results.package, 'success');
+  for (const [resume, prefix] of [['stage2', 'stage2-sdk-'], ['host', 'host-sdk-']]) {
+    const plan = computeReleasePlan({mode: 'verify', prepareRunId: '100', resume: `${resume}=300`});
+    const sim = simulateReleaseDag(workflow, plan);
+    assert.equal(plan.cross_stage2_artifact_prefix, prefix);
+    assert.equal(plan.cross_stage2_run_id, '300');
+    assert.equal(plan.cross_needs_core, false);
+    assert.equal(sim.startTime['cross-std-linux'], sim.endTime.plan);
+    assert.equal(sim.startTime['cross-std-darwin'], sim.endTime.plan);
+    assert.equal(sim.results.package, 'success');
+  }
 
   // 5. Fail-closed negative controls: any active upstream failure skips its dependents, package, and publish.
   const failStage2Linux = simulateReleaseDag(workflow, fullCold, {failJobs: ['stage2-linux']});
@@ -792,12 +828,22 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.equal(failStage2Darwin.results['host-sdk-extras-darwin'], 'skipped');
   assert.equal(failStage2Darwin.results['host-sdk-darwin-x64'], 'skipped');
   assert.equal(failStage2Darwin.results['cross-std-darwin'], 'skipped');
+  assert.equal(failStage2Darwin.results['cross-std-darwin-from-core'], 'skipped');
   assert.equal(failStage2Darwin.results.package, 'skipped');
 
   const failCoreNonDarwin = simulateReleaseDag(workflow, fullReused, {failJobs: ['host-sdk-core-non-darwin']});
   assert.equal(failCoreNonDarwin.results['host-sdk-extras-non-darwin'], 'skipped');
-  assert.equal(failCoreNonDarwin.results['cross-std-linux'], 'skipped');
+  assert.equal(failCoreNonDarwin.results['cross-std-linux-from-core'], 'skipped');
   assert.equal(failCoreNonDarwin.results.package, 'skipped');
+  const failUnrelatedCore = simulateReleaseDag(workflow, fullCold, {failJobs: ['host-sdk-core-darwin']});
+  assert.equal(failUnrelatedCore.results['cross-std-darwin'], 'success');
+  assert.equal(failUnrelatedCore.results.package, 'skipped');
+  for (const [plan, job] of [[fullCold, 'cross-std-darwin'], [fullReused, 'cross-std-darwin-from-core']]) {
+    const failedCross = simulateReleaseDag(workflow, plan, {failJobs: [job]});
+    assert.equal(failedCross.results[job], 'failure');
+    assert.equal(failedCross.results.package, 'skipped');
+    assert.equal(failedCross.results.publish, 'skipped');
+  }
 
   const simCancelled = simulateReleaseDag(workflow, fullReused, {cancelled: true});
   for (const jobName of Object.keys(jobs).filter(n => n !== 'plan' && n !== 'stage2-linux' && n !== 'stage2-darwin')) {

@@ -24,9 +24,14 @@ const workflowJobs = {
   prepare: {
     'native-base-linux-x64': ['native'],
     'native-base-linux-aarch64': ['native'],
-    'native-base-other': ['native'],
+    'native-base-windows-x64': ['native'],
+    'native-base-darwin-arm64': ['native'],
+    'native-base-darwin-x64': ['native'],
     'llvm-shard-linux-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
     'llvm-shard-linux-aarch64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
+    'llvm-shard-windows-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
+    'llvm-shard-darwin-arm64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
+    'llvm-shard-darwin-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
     'ci-sdk': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'ci-sdk-arm64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
   },
@@ -38,8 +43,10 @@ const workflowJobs = {
     'host-sdk-extras-non-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-darwin-x64': ['release-darwin-x64', 'darwin-x64', 'pins', 'sccache'],
-    'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.target }}', 'base', 'refs', 'cross'],
-    'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.target }}', 'base', 'refs', 'cross'],
+    'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
+    'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
+    'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
+    'cross-std-darwin-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
   },
 };
 
