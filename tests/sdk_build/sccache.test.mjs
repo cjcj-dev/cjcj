@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { javaInteropBuildEnvironment } from '../../build/build-extras.mjs';
+import { javaInteropBuildEnvironment, prepareJavaInteropCjcShim } from '../../build/build-extras.mjs';
 import { pcre2Objects } from '../../build/build-stdlib.mjs';
 import { loadPins, repo } from '../../build/common.mjs';
 import { configureWindowsCpythonSccache } from '../../build/lib/sdk-install.mjs';
@@ -276,6 +276,22 @@ test('isolated Java interop builds inherit C/C++ and Cangjie launchers and sccac
     { ...plain, ...cache },
   );
 });
+
+test('prepareJavaInteropCjcShim forces --apc=1 ahead of SDK bin on PATH',
+  { skip: process.platform !== 'linux' }, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'java-cjc-shim-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const sdk = path.join(dir, 'sdk');
+    const work = path.join(dir, 'work');
+    fs.mkdirSync(path.join(sdk, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(sdk, 'bin', 'cjc'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+    const shimDir = prepareJavaInteropCjcShim(sdk, work);
+    const jenv = javaInteropBuildEnvironment({ JAVA_HOME: '/jdk' }, sdk, work, 'LD_LIBRARY_PATH');
+    assert.equal(jenv.PATH.split(':')[0], shimDir);
+    const out = spawnSync(path.join(shimDir, 'cjc'), ['--output-type=staticlib', '-O2', 'jni.cj'], { encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    assert.deepEqual(out.stdout.trim().split('\n'), ['--apc=1', '--output-type=staticlib', '-O2', 'jni.cj']);
+  });
 
 test('cjcj-dev/sccache pin and installer verify SHA256, reject pre-existing/tampered files, and export Cangjie launchers',
   { skip: process.platform !== 'linux' }, t => {

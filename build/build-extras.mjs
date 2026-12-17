@@ -38,6 +38,18 @@ export function syncJavaInteropRuntimeHeader(sdk, interopDir) {
   copyTree(srcHeader, dstHeader);
 }
 
+export function prepareJavaInteropCjcShim(sdk, work) {
+  // Upstream javaInterop build.py extracts libjava.internal.a expecting a single
+  // java.internal.o member; force --apc=1 so adaptive -O2 APC does not split it.
+  const shimDir = path.join(work, 'java-cjc-bin');
+  const shimPath = path.join(shimDir, 'cjc');
+  const cjcPath = path.join(sdk, 'bin', 'cjc');
+  ensureDir(shimDir);
+  const quoted = `'${cjcPath.replaceAll("'", "'\\''")}'`;
+  fs.writeFileSync(shimPath, `#!/bin/sh\nexec ${quoted} --apc=1 "$@"\n`, { mode: 0o755 });
+  return shimDir;
+}
+
 export function javaInteropBuildEnvironment(env, sdk, work, loader, sharedBudget) {
   const home = env.JAVA_HOME;
   const cache = Object.fromEntries(
@@ -56,7 +68,7 @@ export function javaInteropBuildEnvironment(env, sdk, work, loader, sharedBudget
     JAVA_HOME: home,
     CANGJIE_HOME: sdk,
     HOME: work + '/home',
-    PATH: [home + '/bin', sdk + '/bin', '/usr/lib/llvm-15/bin', '/usr/bin', '/bin'].join(':'),
+    PATH: [work + '/java-cjc-bin', home + '/bin', sdk + '/bin', '/usr/lib/llvm-15/bin', '/usr/bin', '/bin'].join(':'),
     ...(env[loader] ? { [loader]: env[loader] } : {}),
   };
 }
@@ -227,6 +239,7 @@ async function buildExtras(options) {
     if (!/^javac 17(?:\.|$)/.test(runCapture(home + '/bin/javac', ['-version']).trim()))
       throw Error('JDK 17 required');
     syncJavaInteropRuntimeHeader(sdk, src + '/javaInterop');
+    prepareJavaInteropCjcShim(sdk, work);
     java = {
       opts: { cwd: src + '/javaInterop/java', env: jenv },
       args: ['-I', '-B', 'build/build.py', 'build', '-t', 'release',
