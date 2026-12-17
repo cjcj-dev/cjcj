@@ -118,7 +118,8 @@ jobs:
     # component keys deliberately ignore. On a miss every step below runs exactly as before.
     # Runtime and LLVM stay sequential on a double miss: they use separate sccache sessions in
     # this job and each saturates the runner, so splitting them needs another job and artifact hop.
-    - name: Compute packed native base key
+    - &native_base_key_step
+      name: Compute packed native base key
       id: native_base_key
       env:
         LLVM_KEY: &llvm_cache_key llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'runtime_shim/**', 'build/ci/source-keys.mjs') }}
@@ -341,15 +342,25 @@ jobs:
     env:
       PLATFORM: linux-x64
     outputs:
-      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+      hit: &llvm_probe_hit ${{ steps.native_base_cache.outputs.cache-hit == 'true' || steps.llvm_cache.outputs.cache-hit == 'true' }}
     steps: &llvm_probe_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
     - *pin_hash_step
     - *refs_step
+    # A packed native-base hit restores the whole base without touching LLVM, so it must
+    # skip the shards too even when the unpacked LLVM entry has been evicted.
+    - *native_base_key_step
+    - uses: actions/cache/restore@v6.1.0
+      id: native_base_cache
+      with:
+        path: *native_base_cache_path
+        key: ${{ steps.native_base_key.outputs.key }}
+        lookup-only: true
     - uses: actions/cache/restore@v6.1.0
       id: llvm_cache
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
       with:
         path: llvm-native-cache
         key: *llvm_cache_key
@@ -363,7 +374,7 @@ jobs:
     env:
       PLATFORM: linux-aarch64
     outputs:
-      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+      hit: *llvm_probe_hit
     steps: *llvm_probe_steps
   llvm-shard-linux-x64:
     needs:
@@ -456,7 +467,7 @@ jobs:
     env:
       PLATFORM: windows-x64
     outputs:
-      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+      hit: *llvm_probe_hit
     steps: *llvm_probe_steps
   llvm-shard-windows-x64:
     needs:
@@ -482,7 +493,7 @@ jobs:
     env:
       PLATFORM: darwin-arm64
     outputs:
-      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+      hit: *llvm_probe_hit
     steps: *llvm_probe_steps
   llvm-shard-darwin-arm64:
     needs:
@@ -508,7 +519,7 @@ jobs:
     env:
       PLATFORM: darwin-x64
     outputs:
-      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+      hit: *llvm_probe_hit
     steps: *llvm_probe_steps
   llvm-shard-darwin-x64:
     needs:

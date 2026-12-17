@@ -192,7 +192,23 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
     assert.equal(lookup.uses, 'actions/cache/restore@v6.1.0');
     assert.equal(lookup.with.key, nativeKey);
     assert.equal(lookup.with['lookup-only'], true);
-    assert.equal(probe.outputs.hit, '${{ steps.llvm_cache.outputs.cache-hit }}');
+    // The packed native-base entry also makes the LLVM build unnecessary: native-base restores it
+    // before any LLVM step, so a packed hit alone must skip the shards even if the LLVM entry
+    // was evicted. Same key step (anchored) and same paths (the cache version hashes them).
+    const nativeKeyStep = native.find((s) => s.id === 'native_base_key');
+    assert.deepEqual(probe.steps.find((s) => s.id === 'native_base_key'), nativeKeyStep);
+    const packed = probe.steps.find((s) => s.id === 'native_base_cache');
+    const nativePacked = native.find((s) => s.id === 'native_base_cache');
+    assert.equal(packed.uses, 'actions/cache/restore@v6.1.0');
+    assert.equal(packed.with.key, nativePacked.with.key);
+    assert.equal(packed.with.path, nativePacked.with.path);
+    assert.equal(packed.with['lookup-only'], true);
+    assert.ok(probe.steps.indexOf(packed) < probe.steps.indexOf(lookup));
+    assert.equal(lookup.if, "steps.native_base_cache.outputs.cache-hit != 'true'");
+    assert.equal(
+      probe.outputs.hit,
+      "${{ steps.native_base_cache.outputs.cache-hit == 'true' || steps.llvm_cache.outputs.cache-hit == 'true' }}",
+    );
     // A probe failure must not turn the Prepare run red (Release/CI only accept green runs).
     assert.equal(probe['continue-on-error'], true);
     assert.equal(shard['continue-on-error'], true);
