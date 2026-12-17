@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
@@ -220,7 +221,12 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
   assert.ok(seed > 0 && seed < llvmSession);
   assert.equal(native[seed].with.pattern, 'llvm-shard-sccache-${{ env.PLATFORM }}-*');
   assert.equal(native[seed]['continue-on-error'], true);
-  assert.match(native[seed + 1].run, /tar -xf "\$archive" -C "\$RUNNER_TEMP\/sccache-native"/);
+  assert.equal(native[seed].id, 'shard_download');
+  assert.equal(native[seed + 1].if, "steps.shard_download.outcome == 'success'");
+  assert.equal(native[seed + 1]['continue-on-error'], true);
+  const build = native.find((s) => s.run?.startsWith('node build/build-llvm.mjs'));
+  assert.equal(build.if, "steps.llvm_cache.outputs.cache-hit != 'true'");
+  assert.ok(native.indexOf(build) > llvmSession);
   // Optional S3/R2: every LLVM session forwards the repo vars/secrets.
   for (const steps of [native, jobs['llvm-shard-linux-x64'].steps]) {
     for (const s of steps.filter((s) => s.uses === './.github/actions/sccache' && s.with.mode !== 'report')) {
@@ -230,6 +236,35 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
       assert.equal(s.with['s3-secret-access-key'], '${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}');
     }
   }
+});
+
+test('Prepare shard import discards truncated archives and still seeds the native cache', (t) => {
+  const steps = yaml('.github/workflows/prepare.yml').jobs['native-base-linux-x64'].steps;
+  const download = steps.findIndex((s) => s.name === 'Download LLVM shard caches');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'llvm-seed-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, 'workspace');
+  fs.mkdirSync(cwd);
+  const seed = () => {
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', steps[download + 1].run], {
+      cwd, env: { ...process.env, RUNNER_TEMP: root }, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, `optional shard import blocked the build: ${result.stderr}`);
+  };
+  seed(); // No artifacts (e.g. S3).
+  for (const name of ['bad', 'good']) {
+    const dir = path.resolve(cwd, steps[download].with.path, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(cwd, name), name.repeat(1024));
+    const archive = path.join(dir, 'cache.tar');
+    const tar = spawnSync('tar', ['-cf', archive, name], { cwd });
+    assert.equal(tar.status, 0);
+    if (name === 'bad') fs.truncateSync(archive, 1024); // Header and partial payload.
+  }
+  seed();
+  const cache = path.join(root, 'sccache-native');
+  assert.deepEqual(fs.readdirSync(cache), ['good']);
+  assert.equal(fs.readFileSync(path.join(cache, 'good'), 'utf8'), 'good'.repeat(1024));
 });
 
 test('macOS runner demand: the LLVM fan-out never adds macOS jobs and Darwin cross-std is Xcode-only', async () => {

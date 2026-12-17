@@ -1732,6 +1732,27 @@ test('native cache keys are subtree-scoped: stdlib-only runtime commits keep run
     assert.equal(commit('runtime/tools/generate-runtime-layout.py', 'print(1)\n').runtime_layout_mode, 'tree');
     assert.deepEqual(layoutSources("SOURCES = ('a/b.h', \"./c.cpp\")"), ['a/b.h', 'c.cpp']);
     assert.equal(layoutSources('X = 1'), null);
+    const output = path.join(dir, '.git', 'outputs');
+    const cliLayout = () => {
+      fs.writeFileSync(output, '');
+      execFileSync(process.execPath, [path.join(repo, 'build/ci.mjs'), 'source-keys', '--runtime', dir, '--github-output', output]);
+      return fs.readFileSync(output, 'utf8').match(/^runtime_layout=(.+)$/m)[1];
+    };
+    write('runtime/src/A.h', 'fixed');
+    write('runtime/src/B.h', 'before');
+    const partial = commit('runtime/tools/generate-runtime-layout.py', "EXTRA = 'B.h'\nSOURCES = ('A.h', EXTRA)\n");
+    const before = cliLayout();
+    const changed = commit('runtime/src/B.h', 'after');
+    const after = cliLayout();
+    assert.notEqual(after, before, 'changing only B.h must invalidate the LLVM cache');
+    assert.equal(before, `tree-${partial.runtime_tree}`);
+    assert.equal(after, `tree-${changed.runtime_tree}`);
+    assert.deepEqual(layoutSources("SOURCES = ['A.h', 'B.h',]"), ['A.h', 'B.h']);
+    assert.deepEqual(layoutSources("SOURCES = ('A.h',)\nfor name in SOURCES:\n    pass"), ['A.h']);
+    assert.equal(layoutSources("SOURCES = ['A.h']\nSOURCES.append('B.h')"), null);
+    for (const rhs of ["('A.h',) + EXTRA", "['A.h', *extra]", "('A.h' 'B.h',)", "('A.h', get())", "('A.h',]\n"]) {
+      assert.equal(layoutSources(`SOURCES = ${rhs}`), null, rhs);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

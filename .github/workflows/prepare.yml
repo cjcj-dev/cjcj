@@ -181,6 +181,7 @@ jobs:
     # this job's disk cache before the server indexes it. With the S3/R2 backend the shards
     # upload nothing and the bucket already holds them; a missing artifact only costs time.
     - name: Download LLVM shard caches
+      id: shard_download
       if: steps.llvm_cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
       uses: actions/download-artifact@v8.0.2
       continue-on-error: true
@@ -188,12 +189,17 @@ jobs:
         pattern: llvm-shard-sccache-${{ env.PLATFORM }}-*
         path: ../llvm-shard-sccache
     - name: Seed the LLVM sccache with the shard caches
-      if: steps.llvm_cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+      if: steps.shard_download.outcome == 'success'
+      continue-on-error: true
       run: |-
         mkdir -p "$RUNNER_TEMP/sccache-native"
         shopt -s nullglob
         for archive in ../llvm-shard-sccache/*/*.tar; do
-          tar -xf "$archive" -C "$RUNNER_TEMP/sccache-native"
+          stage=$(mktemp -d "$RUNNER_TEMP/llvm-seed.XXXXXXXX")
+          if ! tar -xf "$archive" -C "$stage" || ! cp -aln "$stage/." "$RUNNER_TEMP/sccache-native/"; then
+            echo "::warning::Could not fully import $archive"
+          fi
+          rm -rf "$stage"
         done
         du -sh "$RUNNER_TEMP/sccache-native"
     - uses: ./.github/actions/sccache
