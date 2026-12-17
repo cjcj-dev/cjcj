@@ -2023,7 +2023,7 @@ test('Intel packaging installs direct cjdb symlink without entry wrappers and ve
   const {child,calls}=darwinStage(dir,'package-sdk',['--sdk',sdk,'--target','darwin-x64','--out',out,'--version','1.0.0','--verify-relocated'],`
     if(cmd==='lipo')return {status:0,stdout:'x86_64'};
     if(args[0]==='-czf')fs.writeFileSync(args[1],'archive');
-    if(cmd==='zip')fs.writeFileSync(args[3],'stdx');`,{},[],'x64');
+    if(cmd==='zip')fs.writeFileSync(args[3],'stdx');`,{PATH:''},[],'x64');
   assert.equal(child.status,0,child.stderr);
   assert.equal(calls.filter(c=>c.args.includes('-std=c++17')).length,0,'package-sdk must not compile entry wrappers');
   const verify=calls.find(c=>c.args[0]?.endsWith('test-sdk.mjs'));
