@@ -999,9 +999,9 @@ test('Prepare caches exact native and seed-built std directories with surgical c
   const jobs = workflow('prepare').jobs;
   const native = jobs['native-base-linux-x64'].steps;
   const sdk = jobs['ci-sdk'].steps;
-  for (const [steps, id, dir, inputs] of [
-    [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'pin_hash.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/**']],
-    [native, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime', 'refs.outputs.bounds', 'pin_hash.outputs.runtime', 'build/build-runtime.mjs']],
+  for (const [steps, id, dir, inputs, version = 'v3'] of [
+    [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'refs.outputs.runtime_layout', 'pin_hash.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/**', 'build/ci/source-keys.mjs'], 'v4'],
+    [native, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime_tree', 'refs.outputs.bounds', 'pin_hash.outputs.runtime_core', 'build/build-runtime.mjs', 'build/ci/source-keys.mjs'], 'v4'],
     [sdk, 'std_cache', 'final-std', ['env.PLATFORM', 'seed.outputs.sha', 'refs.outputs.llvm', 'refs.outputs.runtime',
       'refs.outputs.bounds', 'refs.outputs.pcre2', 'pin_hash.outputs.stdlib', 'build/build-stdlib.mjs', 'runtime_shim/**']],
   ]) {
@@ -1009,13 +1009,25 @@ test('Prepare caches exact native and seed-built std directories with surgical c
     assert.equal(cache.uses, 'actions/cache@v6.1.0');
     assert.equal(cache.with.path, dir + '-cache');
     assert.equal(cache.with['restore-keys'], undefined);
-    assert.ok(cache.with.key.startsWith(dir + '-v3-'), cache.with.key);
+    assert.ok(cache.with.key.startsWith(`${dir}-${version}-`), cache.with.key);
     // Surgical keys must NOT hash the monolithic build/pins.json file.
     assert.ok(!cache.with.key.includes('build/pins.json'), `${id} must not hash monolithic build/pins.json`);
     for (const input of [...inputs, 'hashFiles(', 'build/common.mjs', 'build/lib/**']) assert.ok(cache.with.key.includes(input), input);
   }
   assert.equal(sdk.find(s => s.id === 'std_cache').if, "env.BOOTSTRAP_MODE == 'seed'");
-  assert.equal(native.find(s => s.id === 'llvm_cache').if, "needs.plan.outputs.runtime_ref == ''");
+  // Native caches are keyed on runtime subtree ids, never the runtime repo HEAD (a stdlib-only commit
+  // must keep both), so a runtime override no longer needs to bypass the LLVM cache.
+  for (const id of ['llvm_cache', 'runtime_cache']) {
+    const key = native.find(s => s.id === id).with.key;
+    assert.ok(!/refs\.outputs\.runtime }}/.test(key) && !/pin_hash\.outputs\.runtime }}/.test(key), key);
+  }
+  assert.equal(native.find(s => s.id === 'llvm_cache').if, undefined);
+  assert.equal(native.find(s => s.name === 'Stage built LLVM for caching').if, "steps.llvm_cache.outputs.cache-hit != 'true'");
+  const refs = native.find(s => s.id === 'refs');
+  assert.match(refs.run, /node build\/ci\.mjs source-keys --runtime \.\.\/sources\/runtime --github-output "\$GITHUB_OUTPUT"/);
+  // The exact HEAD provenance (llvm.ref/runtime.ref) is still recorded for --verify.
+  assert.match(refs.run, /git -C \.\.\/sources\/runtime rev-parse HEAD > \.\.\/base\/runtime\.ref/);
+  assert.match(native.find(s => s.id === 'pin_hash').run, /--components llvm,runtime_core /);
 });
 
 test('Prepare reuses runnable seed cjpm only with matching build inputs and rolls back a failed probe', t => {
@@ -1680,4 +1692,50 @@ test('every CI, Prepare and Release job has a bounded timeout-minutes', () => {
   }
   assert.ok(workflow('ci').jobs['build-and-smoke']['timeout-minutes'] < workflow('prepare').jobs['native-base-linux-x64']['timeout-minutes']);
   assert.ok(workflow('release').jobs.publish['timeout-minutes'] <= 30);
+});
+
+test('native cache keys are subtree-scoped: stdlib-only runtime commits keep runtime and LLVM keys', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { runtimeSourceKeys, layoutSources } = await import(new URL('../../build/ci/source-keys.mjs', import.meta.url));
+  const { componentPinHash } = await import(new URL('../../build/ci.mjs', import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-source-keys-'));
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+  const commit = (rel, text) => { write(rel, text); git('add', '-A'); git('commit', '-q', '-m', rel); return runtimeSourceKeys(dir); };
+  try {
+    git('init', '-q');
+    write('runtime/tools/generate-runtime-layout.py', 'import sys\nSOURCES = (\n    "Common/BaseObject.h",\n    "ObjectModel/MClass.cpp",\n)\n');
+    write('runtime/src/Common/BaseObject.h', 'a');
+    write('runtime/src/ObjectModel/MClass.cpp', 'a');
+    write('runtime/src/Heap/Heap.cpp', 'a');
+    write('stdlib/libs/std/posix/native/native.c', 'a');
+    const base = commit('README', 'x');
+    assert.equal(base.runtime_layout_mode, 'sources');
+    assert.match(base.runtime_tree, /^[0-9a-f]{40}$/);
+    // stdlib-only commit: neither the runtime-core nor the LLVM key moves.
+    assert.deepEqual(commit('stdlib/libs/std/posix/native/native.c', 'b'), base);
+    // runtime-core commit outside the layout sources: runtime rebuilds, LLVM stays cached.
+    const heap = commit('runtime/src/Heap/Heap.cpp', 'b');
+    assert.notEqual(heap.runtime_tree, base.runtime_tree);
+    assert.equal(heap.runtime_layout, base.runtime_layout);
+    // A file LLVM's configure-time layout check reads invalidates LLVM too.
+    const layout = commit('runtime/src/ObjectModel/MClass.cpp', 'b');
+    assert.notEqual(layout.runtime_layout, heap.runtime_layout);
+    assert.notEqual(layout.runtime_tree, heap.runtime_tree);
+    // Unresolvable or unparsable SOURCES fall back to the whole runtime/ tree (conservative).
+    const missing = commit('runtime/tools/generate-runtime-layout.py', 'SOURCES = ("Nope/Gone.h",)\n');
+    assert.deepEqual(missing, { runtime_tree: missing.runtime_tree, runtime_layout: `tree-${missing.runtime_tree}`, runtime_layout_mode: 'tree' });
+    assert.equal(commit('runtime/tools/generate-runtime-layout.py', 'print(1)\n').runtime_layout_mode, 'tree');
+    assert.deepEqual(layoutSources("SOURCES = ('a/b.h', \"./c.cpp\")"), ['a/b.h', 'c.cpp']);
+    assert.equal(layoutSources('X = 1'), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // runtime_core drops only repos.runtime.sha from the runtime pin slice.
+  const pins = JSON.parse(fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8'));
+  const bumped = structuredClone(pins); bumped.repos.runtime.sha = '1'.repeat(40);
+  assert.equal(componentPinHash('runtime_core', 'linux-x64', bumped), componentPinHash('runtime_core', 'linux-x64', pins));
+  assert.notEqual(componentPinHash('runtime', 'linux-x64', bumped), componentPinHash('runtime', 'linux-x64', pins));
+  const bounds = structuredClone(pins); bounds.repos.bounds.sha = '2'.repeat(40);
+  assert.notEqual(componentPinHash('runtime_core', 'linux-x64', bounds), componentPinHash('runtime_core', 'linux-x64', pins));
 });

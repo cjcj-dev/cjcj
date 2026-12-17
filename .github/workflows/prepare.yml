@@ -75,7 +75,7 @@ jobs:
       id: pins
     - name: Compute component pin hashes
       id: pin_hash
-      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components llvm,runtime --github-output "$GITHUB_OUTPUT"
+      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components llvm,runtime_core --github-output "$GITHUB_OUTPUT"
     - name: Fetch selected source commits
       run: |-
         overrides=()
@@ -91,6 +91,8 @@ jobs:
           echo "bounds=$(git -C ../sources/bounds rev-parse HEAD)"
           echo "cjbind=$(node build/setup.mjs cjbind-ref --platform "$PLATFORM")"
         } >> "$GITHUB_OUTPUT"
+        # runtime_tree / runtime_layout: subtree-scoped cache inputs (see build/ci/source-keys.mjs).
+        node build/ci.mjs source-keys --runtime ../sources/runtime --github-output "$GITHUB_OUTPUT"
       env:
         LLVM_REF: ${{ needs.plan.outputs.llvm_ref }}
         RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
@@ -117,7 +119,7 @@ jobs:
       id: runtime_cache
       with:
         path: runtime-native-cache
-        key: runtime-native-v3-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime }}-${{ hashFiles('build/build-runtime.mjs', 'build/common.mjs', 'build/lib/**') }}
+        key: runtime-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/common.mjs', 'build/lib/**', 'build/ci/source-keys.mjs') }}
     - name: Stage cached runtime and Linux test inputs
       if: steps.runtime_cache.outputs.cache-hit == 'true'
       run: |-
@@ -157,11 +159,10 @@ jobs:
         if-no-files-found: error
     - uses: actions/cache@v6.1.0
       id: llvm_cache
-      # LLVM also reads the runtime sources. An override is outside the pinned key.
-      if: needs.plan.outputs.runtime_ref == ''
+      # LLVM configure reads only the runtime layout sources; runtime_layout keys exactly those.
       with:
         path: llvm-native-cache
-        key: llvm-native-v3-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**') }}
+        key: llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**', 'build/ci/source-keys.mjs') }}
     - name: Stage cached LLVM
       if: steps.llvm_cache.outputs.cache-hit == 'true'
       run: mv llvm-native-cache ../base/native
@@ -194,7 +195,7 @@ jobs:
         mv ../base/runtime runtime-native-cache/
         if [[ "$RUNNER_OS" == Linux ]]; then mv ../language runtime-native-cache/; fi
     - name: Stage built LLVM for caching
-      if: steps.llvm_cache.outputs.cache-hit != 'true' && needs.plan.outputs.runtime_ref == ''
+      if: steps.llvm_cache.outputs.cache-hit != 'true'
       run: mv ../base/native llvm-native-cache
     - uses: actions/upload-artifact@v7.0.2
       with:

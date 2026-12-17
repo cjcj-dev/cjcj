@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { formatOutputs, loadPins, main, parseCliArgs, rmrf } from './common.mjs';
+import { runtimeSourceKeys } from './ci/source-keys.mjs';
 
 // The runner reads pins before setup-node. Keep the initial imports builtins-only.
 export function pinOutputs(pins = loadPins()) {
@@ -64,7 +65,9 @@ export function resolveSccachePath(sccachePath, { exists = isFile } = {}) {
   return file;
 }
 
-export const PIN_HASH_COMPONENTS = Object.freeze(['llvm', 'runtime', 'stdlib', 'extras', 'cross']);
+// runtime_core is the runtime slice without repos.runtime.sha: the Prepare runtime cache keys the
+// runtime/ subtree id instead, so stdlib-only runtime-repo commits keep the cached native runtime.
+export const PIN_HASH_COMPONENTS = Object.freeze(['llvm', 'runtime', 'runtime_core', 'stdlib', 'extras', 'cross']);
 
 function canonicalObject(value) {
   if (Array.isArray(value)) return value.map(canonicalObject);
@@ -100,11 +103,11 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
       ...(isWin ? { windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null } : {}),
     };
-  } else if (component === 'runtime') {
+  } else if (component === 'runtime' || component === 'runtime_core') {
     slice = {
       platform,
       runtimeVersion: runtimeVersion ?? '',
-      runtime: repos.runtime?.sha ?? '',
+      ...(component === 'runtime' ? { runtime: repos.runtime?.sha ?? '' } : { scope: 'runtime-core' }),
       bounds: repos.bounds?.sha ?? '',
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
       ...(isWin ? { windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null } : {}),
@@ -304,6 +307,11 @@ export function smokeSdk({
 export const SUBCOMMANDS = Object.freeze({
   pins(options) {
     writeOutputs(options['github-output'], pinOutputs());
+  },
+  'source-keys'(options) {
+    const keys = runtimeSourceKeys(options.runtime || '../sources/runtime');
+    console.log(Object.entries(keys).map(([k, v]) => `${k}=${v}`).join(' '));
+    writeOutputs(options['github-output'], keys);
   },
   'pin-hash'(options) {
     const platform = options.platform || process.env.PLATFORM || 'linux-x64';
