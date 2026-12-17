@@ -412,6 +412,45 @@ class ArenaClosureConversionTest {
         @Assert(f.FindDefinition("$Cw$CiF0llE") != ARENA_INVALID_ID)
     }
 
+    // Regression: a devirtualized `$devirt$` clone is a package-local instantiation of an
+    // imported generic body and keeps that body's lambda identifier. Its `$g`/`$i` closure
+    // wrappers must not be linkonce, or every package's differently typed `...$1$g` is
+    // merged by the linker (stage3 self-check: imported std.core decls lost their names).
+    @TestCase
+    func lambdaWrappersOfLocalBodiesStayPackageLocal(): Unit {
+        let f = ArenaCCFixture()
+        var row = TypeSlot()
+        row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        row.binderId = f.types.ReserveBinder()
+        row.nameId = f.types.strings.Intern("_C5fetch_T")
+        row.auxBits = UInt64(f.types.strings.Intern("T"))
+        let generic = f.types.InternType(row, [])
+        let (fetch, fetchEntry, fetchParams) = f.Define("_C5fetch", f.Signature([generic], generic),
+            generics: [generic])
+        f.Return(fetch, fetch.RootGroup(), fetchEntry, fetchParams[0])
+
+        let concrete = f.Signature([f.intType], f.intType)
+        let (body, entry, p) = f.Define("_C4host", concrete)
+        let (lambda, group, child, lParams) = f.Lambda(body, entry, "_CLlocal", concrete)
+        f.Return(body, group, child, lParams[0])
+        let fetched = f.Result(body, entry, ExprKind.APPLY, [f.Reference(body, fetch.FunctionId()), lambda],
+            concrete, payload: [body.StoreIds([concrete]).Pack(), ccAbsent, 0u64])
+        let called = f.Result(body, entry, ExprKind.APPLY, [fetched, p[0]], f.intType, payload: ccCall)
+        f.Return(body, body.RootGroup(), entry, called)
+        f.Run()
+
+        var wrappers = 0
+        for (i in 0..Int64(f.types.FunctionCount())) {
+            let fn = f.types.ReadFunction(UInt32(i))
+            let name = f.types.ReadString(fn.linkageName)
+            if (name.contains("Llocal") && (name.endsWith("$g") || name.endsWith("$i"))) {
+                wrappers++
+                @Expect(fn.linkage, UInt8(LinkageToInt(Linkage.INTERNAL)))
+            }
+        }
+        @Expect(wrappers > 0, true)
+    }
+
     @TestCase
     func genericClosureBaseAdaptsThroughFastFactoryAndColdSlowWrapper(): Unit {
         let f = ArenaCCFixture()

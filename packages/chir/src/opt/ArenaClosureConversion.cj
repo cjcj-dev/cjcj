@@ -1564,8 +1564,15 @@ private class ArenaClosureConversionPass {
             if (requiresClass) { result.uselessClasses.add(def) }
         }
         if (requiresClass) {
+            // The lambda identifier is not unique across packages when this body is a
+            // package-local instantiation of an imported generic (e.g. a devirtualized
+            // `$devirt$` clone): every package numbers its copies `$1`, `$2`, ... while
+            // binding different type arguments. Linkonce wrappers would then be merged
+            // across packages by the linker and dispatch through another package's
+            // layout. Only lambdas of imported bodies are identical everywhere.
+            let wrapperLinkage = if (imported) { Linkage.LINKONCE_ODR } else { Linkage.INTERNAL }
             MakeOverrides(def, fn, Substitute(sig, mapping), generics, hasEnv,
-                ARENA_INVALID_ID, name)
+                ARENA_INVALID_ID, name, wrapperLinkage: wrapperLinkage)
         }
         EraseLambdaBody(source, lambda, groups)
     }
@@ -2204,7 +2211,7 @@ private class ArenaClosureConversionPass {
     }
 
     private func MakeOverrides(def: DefId, target: FuncId, sig: ChirTypeId, inst: Array<ChirTypeId>, hasEnv: Bool,
-        thisType: ChirTypeId, name: String): Unit {
+        thisType: ChirTypeId, name: String, wrapperLinkage!: Linkage = Linkage.LINKONCE_ODR): Unit {
         let source = types.ReadFunction(target)
         let attrs = ArrayList<Attribute>([Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO, Attribute.INTERNAL,
             Attribute.PUBLIC, Attribute.NO_DEBUG_INFO])
@@ -2218,12 +2225,12 @@ private class ArenaClosureConversionPass {
         let genericRet = if (types.ReadType(ret).kind == ccGenericKind) { ret } else { BoxRef(ret) }
         let generic = NewFunction(prefix + "$g", types.strings.Intern(ccGenericMethod),
             FunctionType(AppendArrays([env], genericParams), genericRet), attrs.toArray(), owner: def,
-            linkage: Some(Linkage.LINKONCE_ODR))
+            linkage: Some(wrapperLinkage))
         Forward(generic, target, params, ret, inst, hasEnv, thisType)
         if (!HasGenerics(sig)) {
             let specialized = NewFunction(prefix + "$i", types.strings.Intern(ccInstMethod),
                 FunctionType(AppendArrays([env], params), ret), attrs.toArray(), owner: def,
-                linkage: Some(Linkage.LINKONCE_ODR))
+                linkage: Some(wrapperLinkage))
             Forward(specialized, target, params, ret, inst, hasEnv, thisType)
         }
     }
