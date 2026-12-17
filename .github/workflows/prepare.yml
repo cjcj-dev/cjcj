@@ -828,22 +828,24 @@ jobs:
       if: steps.target_cache.outputs.cache-matched-key != ''
       run: node build/setup.mjs unpack --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
     - name: Build stage 3
+      id: stage3_build
       run: |-
         node build/setup.mjs sources --out ../src --repos compiler &
         sources_pid=$!
-        # The target cache is specific to this commit. Keep source timestamps
-        # stable across fresh checkouts for cjpm's incremental dependency scan.
-        CJCJ_CACHE_SOURCE_EPOCH=$(git show -s --format=%ct HEAD)
-        export CJCJ_CACHE_SOURCE_EPOCH
-        git ls-files -z -- '*.cj' | xargs -0r touch -h -d "@$CJCJ_CACHE_SOURCE_EPOCH" --
+        # Stage 2 embeds this commit, so a stage 3 target from another commit is
+        # never reusable. build-compiler.mjs resets the mtimes of sources whose
+        # content matches the restored target's manifest, so a rerun of this
+        # commit reuses every package and any other compiler rebuilds them all.
+        # Only a failed job is rerun, so the target is packed and saved on failure.
         node build/build-compiler.mjs --stage stage3 --incremental --target-dir ../stage3.target --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
         wait "$sources_pid"
     - name: Self-check the stage 3 compiler
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM" --require-run
     - name: Pack incremental stage 3 target (PAX)
+      if: failure() && steps.stage3_build.outcome == 'success'
       run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
     - uses: actions/cache/save@v6.1.0
-      if: steps.target_cache.outputs.cache-hit != 'true'
+      if: failure() && steps.stage3_build.outcome == 'success' && steps.target_cache.outputs.cache-hit != 'true'
       with:
         path: ${{ runner.temp }}/stage3-target-cache.tar
         key: ${{ steps.target_cache.outputs.cache-primary-key }}

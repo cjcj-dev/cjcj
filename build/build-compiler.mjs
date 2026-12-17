@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import sync from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { buildFingerprint, prepareSourceStamps } from './lib/source-stamps.mjs';
 import {
   compilerInvocation,
   copyTree,
@@ -864,6 +865,24 @@ async function assembleStage(options, crossSdk, pgo) {
         { cwd: source, env },
       ),
     );
+    // cjpm --incremental only rebuilds packages whose sources look newer than
+    // its last build; reset content-identical sources so a restored target
+    // cache is reused, and only when the compiler and stdlib are identical.
+    const sourceStamps = incremental
+      ? prepareSourceStamps({
+          root: source,
+          targetDir: target,
+          fingerprint: () => buildFingerprint({
+            root: source,
+            toolDirs: [path.join(parent, 'bin'), ...(crossSdk ? [path.join(crossSdk, 'bin')] : [])],
+            interfaceDirs: [std || parent],
+            description: {
+              stage: options.stage, platform: platformName, crossTarget, version: options.version || null,
+              pgo: pgoOption || null, cliOverrides: Boolean(useCliOverrides),
+            },
+          }),
+        })
+      : null;
     try {
       if (useCliOverrides) {
         let linkOption;
@@ -912,6 +931,7 @@ async function assembleStage(options, crossSdk, pgo) {
           build,
         );
       }
+      sourceStamps?.commit();
     } finally {
       if (cliTempDir) rmrf(cliTempDir);
       if (cjpmStageDir) rmrf(cjpmStageDir);
