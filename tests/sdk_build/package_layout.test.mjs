@@ -527,3 +527,49 @@ test('stripPackagedBinaries strips a real Linux executable and keeps it runnable
   assert.ok(fs.statSync(sdk + '/bin/probe').size < before);
   assert.equal(spawnSync(sdk + '/bin/probe').status, 7);
 });
+
+test('SDK archive command: pigz on Linux and macOS, single-threaded fallback, zip on Windows', async () => {
+  const { sdkArchiveCommand } = await import('../../build/package/archive.mjs');
+  const at = { archive: '/out/a.tar.gz', dir: '/work', entry: 'cangjie' };
+  const tail = ['-C', '/work', 'cangjie'];
+  assert.deepEqual(sdkArchiveCommand({ os: 'linux', gzip: '/usr/bin/pigz', ...at }), { tarArgs: ['-I', '/usr/bin/pigz', '-cf', '/out/a.tar.gz', ...tail] });
+  assert.deepEqual(sdkArchiveCommand({ os: 'linux', gzip: null, ...at }), { tarArgs: ['-czf', '/out/a.tar.gz', ...tail] });
+  // macOS never hands pigz to tar (-I is "files from" in the default bsdtar); tar streams to pigz.
+  assert.deepEqual(sdkArchiveCommand({ os: 'darwin', gzip: '/opt/homebrew/bin/pigz', ...at }), { tarArgs: ['-cf', '-', ...tail], compressor: '/opt/homebrew/bin/pigz' });
+  assert.deepEqual(sdkArchiveCommand({ os: 'darwin', gzip: null, ...at }), { tarArgs: ['-czf', '/out/a.tar.gz', ...tail] });
+  assert.deepEqual(sdkArchiveCommand({ os: 'win32', gzip: null, ...at }), { tarArgs: ['--format', 'zip', '-cf', '/out/a.tar.gz', ...tail] });
+  assert.deepEqual(sdkArchiveCommand({ os: 'linux', ci: true, gzip: null, ...at }), { tarArgs: ['-I', 'gzip -1', '-cf', '/out/a.tar.gz', ...tail] });
+  assert.deepEqual(sdkArchiveCommand({ os: 'linux', ci: true, gzip: '/p/pigz', ...at }), { tarArgs: ['-I', '/p/pigz -1', '-cf', '/out/a.tar.gz', ...tail] });
+});
+
+test('tar piped through pigz writes a plain gzip archive and fails closed on either side', { skip: process.platform === 'win32' }, async t => {
+  const { parallelGzip, pipeTarThroughCompressor } = await import('../../build/package/archive.mjs');
+  const dir = tmp(t, 'pkg-pipe-');
+  put(dir + '/work/cangjie/bin/cjc', 'cjc');
+  put(dir + '/work/cangjie/lib/a.txt', 'a');
+  const bin = dir + '/bin', log = dir + '/pigz.log';
+  fs.mkdirSync(bin);
+  // A stand-in pigz that records that it ran and defers to gzip for the bytes.
+  fs.writeFileSync(bin + '/pigz', '#!/bin/sh\necho "ran $#" >> "' + log + '"\nexec gzip -c "$@"\n', { mode: 0o755 });
+  const pigz = parallelGzip(bin + path.delimiter + '/nonexistent');
+  assert.equal(pigz, bin + '/pigz');
+  assert.equal(parallelGzip('/nonexistent'), null);
+
+  const archive = dir + '/sdk.tar.gz';
+  await pipeTarThroughCompressor('tar', ['-cf', '-', '-C', dir + '/work', 'cangjie'], pigz, archive);
+  assert.match(fs.readFileSync(log, 'utf8'), /^ran 0$/m, 'pigz reads tar from stdin with no extra arguments');
+  assert.equal(spawnSync('gzip', ['-t', archive]).status, 0, 'archive must stay a plain gzip stream');
+  const listing = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+  assert.equal(listing.status, 0, listing.stderr);
+  assert.ok(listing.stdout.includes('cangjie/bin/cjc\n'));
+  assert.ok(listing.stdout.includes('cangjie/lib/a.txt\n'));
+
+  // tar failing (missing directory) must fail the archive and leave no partial file.
+  const broken = dir + '/broken.tar.gz';
+  await assert.rejects(pipeTarThroughCompressor('tar', ['-cf', '-', '-C', dir + '/missing', 'cangjie'], pigz, broken), /tar exited/);
+  assert.equal(fs.existsSync(broken), false);
+  // A failing compressor must fail the archive too.
+  fs.writeFileSync(bin + '/badzip', '#!/bin/sh\ncat > /dev/null\nexit 3\n', { mode: 0o755 });
+  await assert.rejects(pipeTarThroughCompressor('tar', ['-cf', '-', '-C', dir + '/work', 'cangjie'], bin + '/badzip', broken), /badzip exited 3/);
+  assert.equal(fs.existsSync(broken), false);
+});
