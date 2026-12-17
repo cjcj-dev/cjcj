@@ -421,6 +421,8 @@ jobs:
       incremental: ${{ needs.plan.outputs.incremental == 'true' }}
       seed_run_id: ${{ needs.plan.outputs.seed_run_id }}
 
+  # One job per Linux-hosted cross-std target (crossStdJobs in build/release-plan.mjs);
+  # the shared steps below still loop over matrix.targets for the grouped iOS job.
   cross-std-linux:
     needs:
     - plan

@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { RELEASE_TARGETS } from '../../build/lib/platforms.mjs';
-import {computeReleasePlan, formatGithubOutputs} from '../../build/release-plan.mjs';
+import {computeReleasePlan, crossStdJobs, formatGithubOutputs} from '../../build/release-plan.mjs';
+import {CROSS_STD_BUILDS} from '../../build/ci/config.mjs';
 import {parsePlatforms, parseResume} from '../../build/ci/plans.mjs';
 import {withWindowsCompilerLinks} from '../../build/compiler/windows.mjs';
 
@@ -981,4 +982,33 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   for (const jobName of Object.keys(jobs).filter(n => n !== 'plan' && n !== 'stage2-linux' && n !== 'stage2-darwin')) {
     assert.equal(simCancelled.results[jobName], 'skipped', `${jobName} must skip on cancel`);
   }
+});
+
+test('every Linux-hosted cross-std target gets its own job; the iOS targets stay in one macOS job', () => {
+  const plan = computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '48219181432'});
+  const linux = plan.cross_linux_matrix.include;
+  const darwin = plan.cross_darwin_matrix.include;
+  const linuxTargets = CROSS_STD_BUILDS.filter(({host}) => !host.startsWith('darwin-')).flatMap(({targets}) => targets);
+  assert.ok(linuxTargets.length >= 4, 'fixture: android, ohos x2, wasi');
+  for (const job of linux) assert.equal(job.targets.length, 1, `Linux cross-std job builds one target: ${job.targets}`);
+  assert.deepEqual(linux.map(({targets}) => targets[0]).sort(), [...linuxTargets].sort());
+  assert.deepEqual(darwin.map(({targets}) => [...targets]), [['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64']]);
+  // Every split job still names its own cross-std-<target> artifact for packaging.
+  for (const target of linuxTargets) assert.equal(plan.cross_run_ids[target] ?? '', '', target);
+});
+
+test('crossStdJobs splits a grouped Linux entry per target and leaves macOS groups alone', () => {
+  const grouped = [
+    {targets: ['ohos-aarch64', 'ohos-x86_64', 'wasm32-wasi'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
+    {targets: ['android-aarch64'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'android-ndk'},
+    {targets: ['ios-aarch64', 'ios-simulator-aarch64'], host: 'darwin-arm64', runner: 'macos-15', kind: 'xcode-ios'},
+  ];
+  assert.deepEqual(crossStdJobs(grouped), [
+    {targets: ['ohos-aarch64'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
+    {targets: ['ohos-x86_64'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
+    {targets: ['wasm32-wasi'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
+    grouped[1],
+    grouped[2],
+  ]);
+  assert.equal(crossStdJobs(grouped)[4], grouped[2], 'the macOS group is passed through unchanged');
 });
