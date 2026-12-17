@@ -1594,6 +1594,8 @@ test('CI_TEST_SHARDS partitions every cjpm.toml test-member and compiler_unittes
     packageTestCommands('compiler-unittest-2', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
     [['test', '-m', 'packages/compiler_unittest', '--filter=' + unitShards[1].classes.map((c) => c + '.*').join(','), '--report-path=/rep/compiler-unittest-2', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
   );
+  assert.deepEqual(CI_TEST_SHARDS.map((s) => s.shard), ['frontend', 'chir', 'backend', 'compiler-unittest-1', 'compiler-unittest-2']);
+  assert.ok(CI_TEST_SHARDS.find((s) => s.shard === 'backend').modules.includes('cjc'), 'ci.yml saves sccache from the backend shard');
   assert.throws(() => packageTestCommands('nope', '/rep', '/tgt'), /unknown --shard/);
 });
 

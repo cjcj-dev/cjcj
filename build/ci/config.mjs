@@ -68,10 +68,15 @@ export const CI_TEST_SHARDS = Object.freeze([
       'cjcj::sema',
     ]),
   }),
+  // chir carries ~2/3 of the backend @TestCase count (781 of ~1.2k), so it runs alone.
+  // Keep the 'backend' name: ci.yml saves the sccache only from that shard.
+  Object.freeze({
+    shard: 'chir',
+    modules: Object.freeze(['cjcj::chir']),
+  }),
   Object.freeze({
     shard: 'backend',
     modules: Object.freeze([
-      'cjcj::chir',
       'cjcj::codegen',
       'cjcj::incremental_compilation',
       'cjcj::frontend',
