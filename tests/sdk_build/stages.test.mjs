@@ -2116,7 +2116,7 @@ test('Release final stdlib shards and fan-in use the same platform flags and pro
 rm(){ :; }
 `;
       const result=spawnSync('bash',['-euo','pipefail','-c',harness+step.run],
-        {env:{...process.env,PLATFORM:platform,SHARD:'',SHARDS_DOWNLOADED:'false',FAIL_REUSE:'false',...settings},encoding:'utf8'});
+        {env:{...process.env,PLATFORM:platform,SHARD:'',SHARDS_DOWNLOADED:'false',FAIL_REUSE:'false',RUNNER_TEMP:'/runner-temp',...settings},encoding:'utf8'});
       const calls=result.stdout.trimEnd()?result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1)):[];
       return {status:result.status,stderr:result.stderr,calls};
     };
@@ -2132,8 +2132,8 @@ rm(){ :; }
     const failRes=runRaw(core,{SHARDS_DOWNLOADED:'true',FAIL_REUSE:'true'});
     assert.equal(failRes.status,1,platform+': expected fan-in failure to propagate without retry');
     assert.equal(failRes.calls.length,1,platform+': expected no retry after shard fan-in failure');
-    assert.deepEqual(slice.slice(-4),['--package-shard','1/2','--out','../stdlib-shard']);
-    assert.deepEqual(reuse.slice(-4),['--package-shards','../stdlib-shards','--out','../final-std']);
+    assert.deepEqual(slice.slice(-4),['--package-shard','1/2','--out','/runner-temp/stdlib-shard']);
+    assert.deepEqual(reuse.slice(-4),['--package-shards','/runner-temp/stdlib-shards','--out','../final-std']);
     assert.deepEqual(slice.slice(0,-4),serial.slice(0,-2));
     assert.deepEqual(reuse.slice(0,-4),serial.slice(0,-2));
     assert.equal(serial.includes('--local-mode-api'),platform==='linux-x64');

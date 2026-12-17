@@ -1097,21 +1097,21 @@ test('Prepare fans the final stdlib out with the Release package-shard mechanism
     assert.ok(names.includes('native-base-${{ env.PLATFORM }}'));
     assert.ok(names.includes('prepare-stage2-${{ env.PLATFORM }}'));
     const compile = shard.steps.find(s => /--package-shard "\$SHARD"/.test(s.run ?? ''));
-    assert.match(compile.run, /--stage final-stdlib --sources \.\.\/src --runtime \.\.\/base\/runtime --sdk \.\.\/stage2 --include \.\.\/base\/native\/include "\$\{extra\[@\]\}" --package-shard "\$SHARD" --out \.\.\/stdlib-shard$/m);
+    assert.match(compile.run, /--stage final-stdlib --sources \.\.\/src --runtime \.\.\/base\/runtime --sdk \.\.\/stage2 --include \.\.\/base\/native\/include "\$\{extra\[@\]\}" --package-shard "\$SHARD" --out "\$RUNNER_TEMP\/stdlib-shard"$/m);
     assert.match(compile.run, /\[\[ "\$PLATFORM" != linux-x64 \]\] \|\| extra\+=\(--local-mode-api\)/);
     assert.match(shard.steps.find(s => s.name === 'Fetch stdlib sources').run, /--repos runtime,pcre2 --override "runtime=\$\(cat \.\.\/base\/runtime\.ref\)"/);
     const upload = shard.steps.find(s => s.uses?.startsWith('actions/upload-artifact'));
     assert.equal(upload.with.name, 'final-std-shard-${{ env.PLATFORM }}-${{ matrix.shard }}');
-    assert.equal(upload.with.path, '../stdlib-shard');
+    assert.equal(upload.with.path, '${{ runner.temp }}/stdlib-shard');
     assert.equal(upload.with['if-no-files-found'], 'error');
     // ci-sdk merges every slice into one tree, the layout the reuse launcher looks up.
     const download = sdk.steps.find(s => s.with?.pattern);
     assert.equal(download.if, "env.FINAL_STD_HIT != 'true'");
     assert.equal(download['continue-on-error'], undefined);
-    assert.deepEqual(download.with, { pattern: 'final-std-shard-${{ env.PLATFORM }}-*', path: '../stdlib-shards', 'merge-multiple': true });
+    assert.deepEqual(download.with, { pattern: 'final-std-shard-${{ env.PLATFORM }}-*', path: '${{ runner.temp }}/stdlib-shards', 'merge-multiple': true });
     const install = sdk.steps.find(s => s.name === 'Install final stdlib').run;
     assert.equal(install.match(/node build\/build-stdlib\.mjs/g).length, 1, 'one final build, never retried');
-    assert.match(install, /\[\[ "\$FINAL_STD_HIT" == true \]\] \|\| extra\+=\(--package-shards \.\.\/stdlib-shards\)/);
+    assert.match(install, /\[\[ "\$FINAL_STD_HIT" == true \]\] \|\| extra\+=\(--package-shards "\$RUNNER_TEMP\/stdlib-shards"\)/);
     // A warm final-std hit still skips every shard runner.
     assert.equal(shard.if, `\${{ !cancelled() && needs.bootstrap-${arch}.result == 'success' && needs.bootstrap-${arch}.outputs.final_std_hit != 'true' }}`);
     assert.ok(!bootstrap.steps.some(s => s.uses?.startsWith('actions/upload-artifact') && /stdlib/.test(s.with.name)));
@@ -1392,13 +1392,13 @@ test('Windows-only seed builds stage verified Linux tools before final std and s
     const download = steps.find(step => step.with?.name === 'native-base-linux-x64');
     assert.equal(download.if, "inputs.bootstrap_mode == 'seed' && inputs.platform == 'windows-x64'");
     assert.equal(download.with['run-id'], '${{ inputs.prepare_run_id }}');
-    assert.equal(download.with.path, '../linux-base');
-    const stage = steps.find(step => step.run?.includes('--native ../linux-base/native'));
+    assert.equal(download.with.path, '${{ runner.temp }}/linux-base');
+    const stage = steps.find(step => step.run?.includes('--native "$RUNNER_TEMP/linux-base/native"'));
     assert.equal(stage.if, download.if);
     assert.deepEqual(stage.run.split('\n'), [
-      'node build/ci.mjs unpack-base --archive ../linux-base/native-base.tar --dir ../linux-base --verify',
-      'node build/ci.mjs native-seed --dir ../stage2 --native ../linux-base/native --platform linux-x64',
-      'rm -rf ../linux-base',
+      'node build/ci.mjs unpack-base --archive "$RUNNER_TEMP/linux-base/native-base.tar" --dir "$RUNNER_TEMP/linux-base" --verify',
+      'node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64',
+      'rm -rf "$RUNNER_TEMP/linux-base"',
     ]);
     assert.ok(steps.indexOf(download) < steps.indexOf(stage));
     for (const name of builds) assert.ok(steps.indexOf(stage) < steps.findIndex(step => step.name === name));

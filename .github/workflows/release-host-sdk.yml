@@ -144,14 +144,14 @@ jobs:
         name: native-base-linux-x64
         github-token: ${{ github.token }}
         run-id: ${{ inputs.prepare_run_id }}
-        path: ../linux-base
+        path: ${{ runner.temp }}/linux-base
     - &linux_seed
       name: Stage current Linux tools for the Windows cross compiler
       if: inputs.bootstrap_mode == 'seed' && inputs.platform == 'windows-x64'
       run: |-
-        node build/ci.mjs unpack-base --archive ../linux-base/native-base.tar --dir ../linux-base --verify
-        node build/ci.mjs native-seed --dir ../stage2 --native ../linux-base/native --platform linux-x64
-        rm -rf ../linux-base
+        node build/ci.mjs unpack-base --archive "$RUNNER_TEMP/linux-base/native-base.tar" --dir "$RUNNER_TEMP/linux-base" --verify
+        node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64
+        rm -rf "$RUNNER_TEMP/linux-base"
     - name: Fetch stdlib sources
       run: &fetch_runtime node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
     - &sccache
@@ -171,18 +171,18 @@ jobs:
           windows-x64|darwin-x64) args+=(--platform "$PLATFORM" --native ../base/native) ;;
         esac
         if [[ -n "${SHARD:-}" ]]; then
-          node build/build-stdlib.mjs "${args[@]}" --package-shard "$SHARD" --out ../stdlib-shard
+          node build/build-stdlib.mjs "${args[@]}" --package-shard "$SHARD" --out "$RUNNER_TEMP/stdlib-shard"
         else
           # The launcher compiles missing packages. Never retry a failed final build.
           if [[ "${SHARDS_DOWNLOADED:-false}" == true ]]; then
-            args+=(--package-shards ../stdlib-shards)
+            args+=(--package-shards "$RUNNER_TEMP/stdlib-shards")
           fi
           node build/build-stdlib.mjs "${args[@]}" --out ../final-std
         fi
     - uses: actions/upload-artifact@v7.0.2
       with:
         name: final-std-shard-${{ github.run_attempt }}-${{ inputs.platform }}-${{ matrix.shard }}
-        path: ../stdlib-shard
+        path: ${{ runner.temp }}/stdlib-shard
         if-no-files-found: error
         compression-level: 0
         retention-days: 2
@@ -223,7 +223,7 @@ jobs:
       continue-on-error: true
       with:
         pattern: final-std-shard-${{ github.run_attempt }}-${{ inputs.platform }}-*
-        path: ../stdlib-shards
+        path: ${{ runner.temp }}/stdlib-shards
         merge-multiple: true
     - *sdk_artifact
     - *unpack_sdk

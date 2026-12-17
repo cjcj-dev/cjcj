@@ -715,11 +715,11 @@ jobs:
       run: |-
         extra=()
         [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
-        node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --package-shard "$SHARD" --out ../stdlib-shard
+        node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --package-shard "$SHARD" --out "$RUNNER_TEMP/stdlib-shard"
     - uses: actions/upload-artifact@v7.0.2
       with:
         name: final-std-shard-${{ env.PLATFORM }}-${{ matrix.shard }}
-        path: ../stdlib-shard
+        path: ${{ runner.temp }}/stdlib-shard
         if-no-files-found: error
         compression-level: 0
         retention-days: 2
@@ -786,7 +786,7 @@ jobs:
       if: env.FINAL_STD_HIT != 'true'
       with:
         pattern: final-std-shard-${{ env.PLATFORM }}-*
-        path: ../stdlib-shards
+        path: ${{ runner.temp }}/stdlib-shards
         merge-multiple: true
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
@@ -805,11 +805,11 @@ jobs:
           extra=()
           [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
           # A hit evicted after the bootstrap probe ran no shards, so build every package here.
-          [[ "$FINAL_STD_HIT" == true ]] || extra+=(--package-shards ../stdlib-shards)
+          [[ "$FINAL_STD_HIT" == true ]] || extra+=(--package-shards "$RUNNER_TEMP/stdlib-shards")
           node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
           node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --out ../final-std
           node build/setup.mjs pack --pax --archive final-stdlib.tar --dir ../final-std
-          rm -rf ../src/runtime/stdlib ../final-std.work ../stdlib-shards
+          rm -rf ../src/runtime/stdlib ../final-std.work "$RUNNER_TEMP/stdlib-shards"
         fi
     - uses: actions/cache/save@v6.1.0
       if: steps.final_std_cache.outputs.cache-hit != 'true'
