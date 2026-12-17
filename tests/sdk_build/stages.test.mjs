@@ -2082,13 +2082,13 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   assert.equal(action[node].with['node-version'],'${{ steps.pins.outputs.node }}');
 });
 
-test('Release final stdlib shards and fan-in use the same platform flags and retry failures',linux,()=>{
+test('Release final stdlib shards and fan-in use the same platform flags and propagate failures',linux,()=>{
   const {env,jobs}=releaseHosts();
   assert.equal(env.CJCJ_HEAP_SIZE,'${{ vars.cjHeapSize }}');
   const shard=jobs['stdlib-shard'].steps.find(s=>s.name==='Build final stdlib shard');
   const core=jobs['host-sdk-core'].steps.find(s=>s.name==='Build final std');
   for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','windows-x64','darwin-x64']){
-    const run=(step,settings)=>{
+    const runRaw=(step,settings)=>{
       const harness=`node(){
   printf '%s\\037' "$@"; printf '\\n'
   if [[ "$FAIL_REUSE" == true && " $* " == *' --package-shards '* ]]; then return 1; fi
@@ -2097,15 +2097,23 @@ rm(){ :; }
 `;
       const result=spawnSync('bash',['-euo','pipefail','-c',harness+step.run],
         {env:{...process.env,PLATFORM:platform,SHARD:'',SHARDS_DOWNLOADED:'false',FAIL_REUSE:'false',...settings},encoding:'utf8'});
-      assert.equal(result.status,0,platform+': '+result.stderr);
-      return result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1));
+      const calls=result.stdout.trimEnd()?result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1)):[];
+      return {status:result.status,stderr:result.stderr,calls};
     };
-    const [serial]=run(core,{});
-    const [slice]=run(shard,{SHARD:'1/2'});
-    const [reuse,retry]=run(core,{SHARDS_DOWNLOADED:'true',FAIL_REUSE:'true'});
+    const serialRes=runRaw(core,{});
+    assert.equal(serialRes.status,0,platform+': '+serialRes.stderr);
+    const [serial]=serialRes.calls;
+    const sliceRes=runRaw(shard,{SHARD:'1/2'});
+    assert.equal(sliceRes.status,0,platform+': '+sliceRes.stderr);
+    const [slice]=sliceRes.calls;
+    const reuseRes=runRaw(core,{SHARDS_DOWNLOADED:'true'});
+    assert.equal(reuseRes.status,0,platform+': '+reuseRes.stderr);
+    const [reuse]=reuseRes.calls;
+    const failRes=runRaw(core,{SHARDS_DOWNLOADED:'true',FAIL_REUSE:'true'});
+    assert.equal(failRes.status,1,platform+': expected fan-in failure to propagate without retry');
+    assert.equal(failRes.calls.length,1,platform+': expected no retry after shard fan-in failure');
     assert.deepEqual(slice.slice(-4),['--package-shard','1/2','--out','../stdlib-shard']);
     assert.deepEqual(reuse.slice(-4),['--package-shards','../stdlib-shards','--out','../final-std']);
-    assert.deepEqual(retry,serial);
     assert.deepEqual(slice.slice(0,-4),serial.slice(0,-2));
     assert.deepEqual(reuse.slice(0,-4),serial.slice(0,-2));
     assert.equal(serial.includes('--local-mode-api'),platform==='linux-x64');
