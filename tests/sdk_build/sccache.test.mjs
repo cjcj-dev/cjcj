@@ -19,6 +19,9 @@ const workflowJobs = {
   ci: {
     'build-and-smoke': ['ci-build', '${{ matrix.platform }}', 'needs.plan', 'prepare_run', null,
       "${{ job.status == 'success' && (github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch') }}"],
+    'package-tests-build': ['ci-package-tests', 'linux-x64', 'needs.plan', 'prepare_run', null,
+      "${{ job.status == 'success' && (github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch') }}",
+      "steps.mode.outputs.shared_build == 'true'"],
     'package-tests': ['ci-package-tests', 'linux-x64', 'needs.plan', 'prepare_run', null,
       "${{ job.status == 'success' && matrix.shard == 'backend' && github.ref == 'refs/heads/master' }}"],
   },
@@ -91,7 +94,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
       assert.match(runs.steps.find(step => step.id === 'restore').with.key,
         /inputs\.component.*inputs\.platform.*inputs\.pin.*github\.run_id.*github\.run_attempt/);
 
-      for (const [job, [component, platform, pinStep, pinOutput, pinHashComponent, expectedSave = succeeded]] of Object.entries(expected)) {
+      for (const [job, [component, platform, pinStep, pinOutput, pinHashComponent, expectedSave = succeeded, expectedStartIf = undefined]] of Object.entries(expected)) {
         const { steps } = jobs[job];
         const sessions = steps.filter(step => step.uses === actionPath);
         if (component === 'native') {
@@ -121,7 +124,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         const [start, report] = sessions;
         const first = steps.indexOf(start);
         const last = steps.indexOf(report);
-        assert.equal(start.if, undefined, job);
+        assert.equal(start.if, expectedStartIf, job);
         assert.equal(start.with.mode ?? inputs.mode.default, 'start', job);
         assert.equal(start.with.component, component, job);
         assert.equal(start.with.platform, platform, job);
@@ -153,7 +156,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
             'prepare-stdlib-shard-${{ matrix.shard }}': 'false',
           }[component] ?? succeeded,
         }, job);
-        assert.equal(report.if, workflow === 'release-host-sdk'
+        assert.equal(report.if, (workflow === 'release-host-sdk' || expectedStartIf)
           ? "always() && steps.sccache.outcome == 'success'" : 'always()', job);
         for (const [i, step] of steps.entries()) {
           if (compilerBuild.test(step.run ?? '')) assert.ok(first < i && i < last, step.name);

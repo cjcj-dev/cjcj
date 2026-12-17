@@ -1908,6 +1908,12 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
 
 test('ci.yml fast incremental path, sharded package-tests isolation, final-std keys, and build-llvm.mjs disable flags are wired', () => {
   const ci = workflow('ci');
+  const packageBuild = ci.jobs['package-tests-build'];
+  assert.ok(packageBuild, 'missing cold package-tests build-once job');
+  assert.deepEqual(ci.jobs['package-tests'].needs, ['plan', 'package-tests-build']);
+  assert.ok(packageBuild.steps.some((s) => s.run?.includes('--stage installed') && s.run?.includes('--incremental')));
+  assert.ok(packageBuild.steps.some((s) => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name?.includes('ci-package-tests-build')));
+  assert.ok(ci.jobs['package-tests'].steps.some((s) => s.name === 'Unpack the shared compiler and target'));
   assert.equal(ci.jobs['package-tests'].strategy.matrix, '${{ fromJSON(needs.plan.outputs.test_shards) }}');
   assert.ok(ci.jobs['build-and-smoke'].steps.some((s) => s.run?.includes('--stage installed') && s.run?.includes('--incremental')));
   assert.ok(ci.jobs['build-and-smoke'].steps.some((s) => s.uses === 'actions/cache/save@v6.1.0' && s.if?.includes("github.ref == 'refs/heads/master'")));

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import path from 'node:path';
 import os from 'node:os';
 import {
@@ -318,12 +320,35 @@ async function setup(options) {
   ensureDir(out);
   if (sub === 'sources') {
     const overrides = Object.fromEntries((options.override || []).map((pair) => pair.split('=')));
-    const keys = options.repos.split(',');
+    const keys = [...new Set(options.repos.split(','))];
+    for (const name of keys)
+      if (!Object.hasOwn(repos, name)) throw Error('unknown repo ' + name);
     for (const name of Object.keys(overrides))
       if (!keys.includes(name)) throw Error('unused source override ' + name);
+    // Each checkout owns a distinct directory. Keep the synchronous Git retry
+    // and Windows sparse checkout logic in the single-repo command.
+    if (options.parallel && keys.length > 1) {
+      let failure;
+      async function fetchNext() {
+        while (!failure && keys.length) {
+          const name = keys.shift();
+          const args = [process.argv[1], 'sources', '--out', out, '--repos', name];
+          if (overrides[name]) args.push('--override', `${name}=${overrides[name]}`);
+          try {
+            const child = spawn(process.execPath, args, { stdio: 'inherit' });
+            const [code, signal] = await once(child, 'close');
+            if (code !== 0) throw Error(`fetch ${name} failed (${signal ?? code})`);
+          } catch (error) {
+            failure ??= error;
+          }
+        }
+      }
+      await Promise.all([fetchNext(), fetchNext(), fetchNext()]);
+      if (failure) throw failure;
+      return;
+    }
     for (const name of keys) {
       const pin = repos[name];
-      if (!pin) throw Error('unknown repo ' + name);
       gitFetchCommit(pin.url, overrides[name] || pin.sha, path.join(out, name), {
         sparseNoZoneId: name === 'flatbuffers',
       });

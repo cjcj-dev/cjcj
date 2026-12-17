@@ -331,7 +331,8 @@ jobs:
   # runs the unchanged full build on the merged cache. Every probe and shard runs on its
   # native-base runner image: actions/cache entries saved on Windows are Windows-only, and the
   # shard objects are only hits for the same compiler, flags and paths. Linux and Windows use
-  # four shards per host. macOS uses two per host, keeping the fan-out to four macOS shard jobs.
+  # four shards per host. Darwin arm64 uses two, while the slower Darwin x64 cross-build uses
+  # four smaller shards.
   llvm-probe-linux-x64:
     needs: plan
     if: needs.plan.outputs.build_ci_sdk == 'true'
@@ -527,12 +528,12 @@ jobs:
     - llvm-probe-darwin-x64
     if: needs.plan.outputs.build_darwin_x64 == 'true' && needs.llvm-probe-darwin-x64.outputs.hit != 'true'
     runs-on: ${{ needs.plan.outputs.darwin_x64_runner }}
-    timeout-minutes: 240
+    timeout-minutes: 300
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     env:
       PLATFORM: darwin-x64
     steps: *llvm_shard_steps
