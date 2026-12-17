@@ -172,9 +172,11 @@ jobs:
         esac
         if [[ -n "${SHARD:-}" ]]; then
           node build/build-stdlib.mjs "${args[@]}" --package-shard "$SHARD" --out ../stdlib-shard
-        elif [[ "${SHARDS_DOWNLOADED:-false}" != true ]] ||
-             ! node build/build-stdlib.mjs "${args[@]}" --package-shards ../stdlib-shards --out ../final-std; then
-          rm -rf ../final-std ../final-std.work
+        else
+          # The launcher compiles missing packages. Never retry a failed final build.
+          if [[ "${SHARDS_DOWNLOADED:-false}" == true ]]; then
+            args+=(--package-shards ../stdlib-shards)
+          fi
           node build/build-stdlib.mjs "${args[@]}" --out ../final-std
         fi
     - uses: actions/upload-artifact@v7.0.2
