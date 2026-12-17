@@ -1,23 +1,22 @@
 // Source timestamp normalization for cjpm --incremental target caches.
 //
 // The host cjpm used by CI rebuilds a package only when one of its sources is
-// newer than the timestamp it recorded at the last build. A fresh checkout
-// gives every file the checkout time, so a restored target cache is rebuilt
-// from scratch; setting files to arbitrary older times would instead hide
-// real edits. This module records which source content each cached build was
-// compiled from and, on the next build, moves only content-identical files to
-// a fixed old epoch while forcing every other file to the current time. The
-// result fails closed: anything unexpected leaves the checkout timestamps
-// (newer than any cached artifact) in place, which means a full rebuild.
+// newer than the timestamp it recorded at the last build (newer cjpm releases
+// compare for equality instead). A fresh checkout gives every file the checkout
+// time, so a restored target cache is rebuilt from scratch; setting files to
+// arbitrary older times would instead hide real edits. This module records the
+// content and the mtime of every source each cached build was compiled from.
+// On the next build it restores the recorded mtime for content-identical
+// package directories and forces every other source to the current time, which
+// is correct under both comparison rules. It fails closed: without a matching
+// manifest every source gets the current time, which means a full rebuild.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 export const SOURCE_MANIFEST = 'cjcj-source-manifest.json';
-export const MANIFEST_VERSION = 1;
-// 2000-01-01T00:00:00Z: older than any artifact a cached build can contain.
-export const UNCHANGED_SOURCE_EPOCH = 946684800;
+export const MANIFEST_VERSION = 2;
 
 function sha256(data) {
   return crypto.createHash('sha256').update(data).digest('hex');
@@ -61,7 +60,7 @@ export function listCangjieSources(root) {
 
 export function hashSources(root, files = listCangjieSources(root)) {
   const hashes = {};
-  for (const rel of files) hashes[toPosix(rel)] = sha256(fs.readFileSync(path.join(root, rel)));
+  for (const rel of files) hashes[toPosix(rel)] = { hash: sha256(fs.readFileSync(path.join(root, rel))) };
   return hashes;
 }
 
@@ -94,6 +93,8 @@ export function readManifest(targetDir) {
     const data = JSON.parse(fs.readFileSync(path.join(targetDir, SOURCE_MANIFEST), 'utf8'));
     if (data?.version !== MANIFEST_VERSION || typeof data.fingerprint !== 'string' || typeof data.sources !== 'object')
       return null;
+    for (const entry of Object.values(data.sources))
+      if (typeof entry?.hash !== 'string' || !Number.isFinite(entry.mtime) || entry.mtime <= 0) return null;
     return data;
   } catch {
     return null;
@@ -128,19 +129,24 @@ export function prepareSourceStamps({ root, targetDir, fingerprint, now = Date.n
     log('Incremental sources: cannot record source state (' + error.message + '); rebuilding every package');
     return { reused: false, unchanged: 0, changed: 0, commit: () => {} };
   }
+  const digests = Object.fromEntries(Object.entries(sources).map(([rel, entry]) => [rel, entry.hash]));
+  const mtimes = {};
   let stats = { reused: false, unchanged: 0, changed: Object.keys(sources).length };
+  let plan = { unchanged: [], changed: Object.keys(sources).sort() };
   if (previous && previous.fingerprint === fingerprint) {
-    const plan = planSourceStamps(previous.sources, sources);
-    for (const rel of plan.unchanged)
-      fs.utimesSync(path.join(root, rel), UNCHANGED_SOURCE_EPOCH, UNCHANGED_SOURCE_EPOCH);
-    for (const rel of plan.changed) fs.utimesSync(path.join(root, rel), now, now);
+    const recorded = Object.fromEntries(Object.entries(previous.sources).map(([rel, entry]) => [rel, entry?.hash]));
+    plan = planSourceStamps(recorded, digests);
     stats = { reused: true, unchanged: plan.unchanged.length, changed: plan.changed.length };
     log(`Incremental sources: ${stats.unchanged} unchanged, ${stats.changed} changed since the cached build`);
   } else {
     log(previous ? 'Incremental sources: compiler, stdlib or manifests changed; rebuilding every package'
       : 'Incremental sources: no reusable source manifest; rebuilding every package');
   }
-  return { ...stats, commit: () => writeManifest(targetDir, fingerprint, sources) };
+  for (const rel of plan.unchanged) mtimes[rel] = previous.sources[rel].mtime;
+  for (const rel of plan.changed) mtimes[rel] = now;
+  for (const [rel, seconds] of Object.entries(mtimes)) fs.utimesSync(path.join(root, rel), seconds, seconds);
+  const recorded = Object.fromEntries(Object.keys(sources).map((rel) => [rel, { hash: digests[rel], mtime: mtimes[rel] }]));
+  return { ...stats, commit: () => writeManifest(targetDir, fingerprint, recorded) };
 }
 
 export function writeManifest(targetDir, fingerprint, sources) {

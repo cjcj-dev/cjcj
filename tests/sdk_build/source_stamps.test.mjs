@@ -6,11 +6,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  SOURCE_MANIFEST, UNCHANGED_SOURCE_EPOCH, buildFingerprint, planSourceStamps, prepareSourceStamps, readManifest,
+  SOURCE_MANIFEST, buildFingerprint, planSourceStamps, prepareSourceStamps, readManifest,
 } from '../../build/lib/source-stamps.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const NOW = 1_900_000_000;
+const EARLIER = 1_800_000_000;
 const quiet = () => {};
 
 function tempDir(t) {
@@ -47,32 +48,37 @@ test('planSourceStamps marks every source in a directory with an edit, addition 
   assert.deepEqual(plan.changed, ['a/x.cj', 'a/y.cj', 'c/keep.cj', 'd/new.cj', 'd/w.cj']);
 });
 
-test('first incremental build keeps checkout mtimes and records a manifest only after success', (t) => {
+test('first incremental build stamps every source with the current time and records it only after success', (t) => {
   const { src, target } = gitRepo(t);
   const a = path.join(src, 'packages/sema/src/a.cj');
-  const before = mtime(a);
   const state = prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: NOW, log: quiet });
   assert.equal(state.reused, false);
-  assert.equal(mtime(a), before, 'without a manifest every source must stay newer than any cached artifact');
+  assert.equal(mtime(a), NOW, 'without a manifest every source must be newer than any cached artifact');
   assert.equal(readManifest(target), null, 'no manifest may exist while cjpm is running');
   state.commit();
   const manifest = readManifest(target);
   assert.equal(manifest.fingerprint, 'fp');
+  assert.deepEqual(manifest.sources['packages/sema/src/a.cj'].mtime, NOW);
   assert.deepEqual(Object.keys(manifest.sources).sort(), [
     'packages/chir/src/c.cj', 'packages/driver/src/d.cj', 'packages/sema/src/a.cj', 'packages/sema/src/b.cj',
   ], 'ignored build outputs must not be part of the manifest');
 });
 
-test('a matching fingerprint moves only content-identical packages behind the cached build', (t) => {
+test('a matching fingerprint restores recorded mtimes only for content-identical packages', (t) => {
   const { src, target } = gitRepo(t);
-  prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: NOW, log: quiet }).commit();
+  prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: EARLIER, log: quiet }).commit();
+  for (const file of ['packages/sema/src/a.cj', 'packages/sema/src/b.cj', 'packages/chir/src/c.cj', 'packages/driver/src/d.cj'])
+    fs.utimesSync(path.join(src, file), NOW + 50, NOW + 50); // a fresh checkout
   put(path.join(src, 'packages/driver/src/d.cj'), 'package driver\n// edited\n');
   const state = prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: NOW, log: quiet });
   assert.equal(state.reused, true);
   for (const rel of ['packages/sema/src/a.cj', 'packages/sema/src/b.cj', 'packages/chir/src/c.cj'])
-    assert.equal(mtime(path.join(src, rel)), UNCHANGED_SOURCE_EPOCH, rel + ' is unchanged and must be reused');
+    assert.equal(mtime(path.join(src, rel)), EARLIER, rel + ' is unchanged and must look exactly as cjpm last saw it');
   assert.equal(mtime(path.join(src, 'packages/driver/src/d.cj')), NOW, 'edited sources must look newer than the cache');
   assert.equal(fs.existsSync(path.join(target, SOURCE_MANIFEST)), false);
+  state.commit();
+  assert.equal(readManifest(target).sources['packages/sema/src/a.cj'].mtime, EARLIER, 'reused mtimes carry forward');
+  assert.equal(readManifest(target).sources['packages/driver/src/d.cj'].mtime, NOW);
 });
 
 test('an edit hidden behind an older checkout mtime is still forced newer than the cached build', (t) => {
@@ -87,21 +93,19 @@ test('an edit hidden behind an older checkout mtime is still forced newer than t
 
 test('a different compiler, stdlib or manifest fingerprint disables reuse entirely', (t) => {
   const { src, target } = gitRepo(t);
-  prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'stage2-a', now: NOW, log: quiet }).commit();
+  prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'stage2-a', now: EARLIER, log: quiet }).commit();
   const a = path.join(src, 'packages/sema/src/a.cj');
-  const before = mtime(a);
   const state = prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'stage2-b', now: NOW, log: quiet });
   assert.equal(state.reused, false);
-  assert.equal(mtime(a), before);
+  assert.equal(mtime(a), NOW, 'every package must look newer than the cached build');
 });
 
 test('an interrupted build leaves no manifest, so the next build cannot reuse a partial target', (t) => {
   const { src, target } = gitRepo(t);
-  prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: NOW, log: quiet }).commit();
-  prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: NOW, log: quiet });
+  prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: EARLIER, log: quiet }).commit();
+  prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: EARLIER, log: quiet });
   assert.equal(readManifest(target), null);
   const a = path.join(src, 'packages/sema/src/a.cj');
-  fs.utimesSync(a, NOW, NOW);
   assert.equal(prepareSourceStamps({ root: src, targetDir: target, fingerprint: 'fp', now: NOW, log: quiet }).reused, false);
   assert.equal(mtime(a), NOW);
 });
@@ -152,7 +156,10 @@ test('prepare stage 3 no longer rewrites every source mtime and only uploads its
   assert.doesNotMatch(text, /CJCJ_CACHE_SOURCE_EPOCH/);
   const pack = text.slice(text.indexOf('- name: Pack incremental stage 3 target (PAX)'));
   assert.match(pack.split('\n')[1], /if: failure\(\) && steps\.stage3_build\.outcome == 'success'$/);
-  const save = pack.slice(pack.indexOf('actions/cache/save'), pack.indexOf('- name: Archive host SDK core'));
+  const save = pack.slice(pack.indexOf('actions/cache/save'), pack.indexOf('- name: Package and smoke test the CI SDK'));
+  assert.ok(text.indexOf('- name: Pack incremental stage 3 target (PAX)') > text.indexOf('- name: Build cjpm and its stdx dependencies'),
+    'the target must be saved after every step that can fail while it still exists');
+  assert.ok(save.includes('key: ${{ steps.target_cache.outputs.cache-primary-key }}'));
   assert.match(save, /if: failure\(\) && steps\.stage3_build\.outcome == 'success' && steps\.target_cache\.outputs\.cache-hit != 'true'/);
   assert.match(text, /- name: Build stage 3\n\s+id: stage3_build\n/);
 });

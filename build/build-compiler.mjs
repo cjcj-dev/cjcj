@@ -865,9 +865,11 @@ async function assembleStage(options, crossSdk, pgo) {
         { cwd: source, env },
       ),
     );
-    // cjpm --incremental only rebuilds packages whose sources look newer than
-    // its last build; reset content-identical sources so a restored target
-    // cache is reused, and only when the compiler and stdlib are identical.
+    // cjpm --incremental decides from source mtimes alone. Give content-identical
+    // package directories the mtimes cjpm last saw so a restored target cache is
+    // reused, but only when the compiler binaries, stdlib interfaces and cjpm
+    // manifests are byte-identical; LLVM and runtime identity come from the
+    // workflow cache keys that select the target cache.
     const sourceStamps = incremental
       ? prepareSourceStamps({
           root: source,

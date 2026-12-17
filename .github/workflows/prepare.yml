@@ -836,19 +836,12 @@ jobs:
         # never reusable. build-compiler.mjs resets the mtimes of sources whose
         # content matches the restored target's manifest, so a rerun of this
         # commit reuses every package and any other compiler rebuilds them all.
-        # Only a failed job is rerun, so the target is packed and saved on failure.
+        # Only a failed job is rerun, so the target is packed and saved only when a
+        # later step fails before CI SDK packaging deletes it.
         node build/build-compiler.mjs --stage stage3 --incremental --target-dir ../stage3.target --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
         wait "$sources_pid"
     - name: Self-check the stage 3 compiler
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM" --require-run
-    - name: Pack incremental stage 3 target (PAX)
-      if: failure() && steps.stage3_build.outcome == 'success'
-      run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
-    - uses: actions/cache/save@v6.1.0
-      if: failure() && steps.stage3_build.outcome == 'success' && steps.target_cache.outputs.cache-hit != 'true'
-      with:
-        path: ${{ runner.temp }}/stage3-target-cache.tar
-        key: ${{ steps.target_cache.outputs.cache-primary-key }}
     - name: Archive host SDK core (${{ inputs.version }})
       run: |-
         mkdir -p ../host-sdk/.host
@@ -894,6 +887,14 @@ jobs:
       run: |-
         node build/setup.mjs sources --out ../src --repos tools,stdx
         node build/build-extras.mjs --only cjpm --sdk ../host-sdk --include ../base/native/include --sources ../src
+    - name: Pack incremental stage 3 target (PAX)
+      if: failure() && steps.stage3_build.outcome == 'success'
+      run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
+    - uses: actions/cache/save@v6.1.0
+      if: failure() && steps.stage3_build.outcome == 'success' && steps.target_cache.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/stage3-target-cache.tar
+        key: ${{ steps.target_cache.outputs.cache-primary-key }}
     - name: Package and smoke test the CI SDK
       run: |-
         rm -rf ../stage2 ../final-std ../stage3.target
