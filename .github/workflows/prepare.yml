@@ -36,6 +36,7 @@ defaults:
 jobs:
   plan:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       bootstrap_mode: ${{ steps.plan.outputs.bootstrap_mode }}
       seed: ${{ steps.plan.outputs.seed }}
@@ -65,6 +66,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.build_ci_sdk == 'true'
     runs-on: ${{ needs.plan.outputs.linux_runner }}
+    timeout-minutes: 240
     env:
       PLATFORM: linux-x64
     steps: &native_steps
@@ -204,6 +206,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.build_ci_sdk_arm64 == 'true'
     runs-on: ${{ needs.plan.outputs.arm64_runner }}
+    timeout-minutes: 240
     env:
       PLATFORM: linux-aarch64
     steps: *native_steps
@@ -211,6 +214,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.build_other == 'true'
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.native_matrix) }}
@@ -223,6 +227,7 @@ jobs:
     - plan
     - native-base-linux-x64
     runs-on: ${{ needs.plan.outputs.linux_runner }}
+    timeout-minutes: 180
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: linux-x64
@@ -382,6 +387,7 @@ jobs:
     - plan
     - native-base-linux-aarch64
     runs-on: ${{ needs.plan.outputs.arm64_runner }}
+    timeout-minutes: 180
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: linux-aarch64

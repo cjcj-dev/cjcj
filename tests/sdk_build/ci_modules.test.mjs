@@ -1669,3 +1669,15 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
     assert.ok(buildLlvm.includes(flag), `build-llvm.mjs missing ${flag}`);
   }
 });
+
+test('every CI, Prepare and Release job has a bounded timeout-minutes', () => {
+  // A hung toolchain step (or a stuck macOS runner) must not hold a runner for GitHub's 6h default.
+  for (const name of ['ci', 'prepare', 'release']) {
+    for (const [jobName, job] of Object.entries(workflow(name).jobs)) {
+      const t = job['timeout-minutes'];
+      assert.ok(Number.isInteger(t) && t >= 10 && t <= 300, `${name}.yml ${jobName}: timeout-minutes=${t}`);
+    }
+  }
+  assert.ok(workflow('ci').jobs['build-and-smoke']['timeout-minutes'] < workflow('prepare').jobs['native-base-linux-x64']['timeout-minutes']);
+  assert.ok(workflow('release').jobs.publish['timeout-minutes'] <= 30);
+});
