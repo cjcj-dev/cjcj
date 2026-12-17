@@ -18,6 +18,20 @@ const PINS_FILE = new URL('./pins.json', import.meta.url);
 const isDarwinPlatform = (platform) => platform.startsWith('darwin-');
 
 /**
+ * One cross-std job per Linux-hosted target, so those targets build in parallel
+ * instead of back to back in one job. The iOS targets stay grouped in a single
+ * macOS job on purpose (27cbed52b0: macOS runner contention).
+ * @param {ReadonlyArray<{targets: ReadonlyArray<string>, host: string}>} builds
+ */
+export function crossStdJobs(builds) {
+  return builds.flatMap((build) =>
+    isDarwinPlatform(build.host) || build.targets.length === 1
+      ? [build]
+      : build.targets.map((target) => ({ ...build, targets: [target] })),
+  );
+}
+
+/**
  * @param {object} rawInputs
  * @param {string} [rawInputs.mode] verify | fast | publish-prerelease | publish-release | publish-draft | publish-draft-release
  * @param {string} [rawInputs.bootstrap] seed (default) or full
@@ -76,7 +90,7 @@ export function computeReleasePlan(rawInputs = {}) {
   // Determine which cross-std targets to build in this run.
   const crossBuilds = reuse.cross
     ? []
-    : CROSS_STD_BUILDS.filter(({ host }) => selectedSet.has(host));
+    : crossStdJobs(CROSS_STD_BUILDS.filter(({ host }) => selectedSet.has(host)));
   const crossBuiltSet = new Set(crossBuilds.flatMap(({ targets }) => targets));
 
   // Determine which native hosts need extras (producing host-sdk + cross-std-{linux,windows}-x64).

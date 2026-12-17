@@ -15,6 +15,7 @@ import {
   tar,
 } from './common.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
+import { parallelGzip, pipeTarThroughCompressor, sdkArchiveCommand } from './package/archive.mjs';
 import { RELEASE_TARGETS, crossTuples, sdkPlatform } from './lib/platforms.mjs';
 import { installCjdb, installEnvsetup } from './lib/sdk-install.mjs';
 import {
@@ -168,10 +169,13 @@ async function pack() {
       verifyLinuxElfGlibcCeiling(stdxSource, { hostTuple: platform.tuple });
     const [name, ...checks] = filenames(target || { host: platform.key, archiveKey: platform.key });
     const archive = path.join(out, name);
-    let format = ['-czf'];
-    if (platform.os === 'win32') format = ['--format', 'zip', '-cf'];
-    if (ci) format = ['-I', 'gzip -1', '-cf'];
-    run(tar(), [...format, archive, '-C', work, 'cangjie']);
+    // Linux and macOS archives deflate through pigz when the runner has it: the bytes
+    // stay plain gzip (same .tar.gz name, readable by any tar), but compression uses
+    // every core instead of one. Without pigz, the single-threaded gzip path is unchanged.
+    const gzip = platform.os === 'win32' ? null : parallelGzip();
+    const { tarArgs, compressor } = sdkArchiveCommand({ os: platform.os, ci, gzip, archive, dir: work, entry: 'cangjie' });
+    if (compressor) await pipeTarThroughCompressor(tar(), tarArgs, compressor, archive);
+    else run(tar(), tarArgs);
     // Official cangjie-stdx ships as one zip per host; pack it once, from the
     // release target whose archive key is the host itself.
     let stdxArchive = null;

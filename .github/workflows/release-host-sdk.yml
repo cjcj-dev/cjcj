@@ -288,10 +288,10 @@ jobs:
       if: inputs.platform != 'darwin-x64'
       run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
     - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
-      if: inputs.incremental
+      if: inputs.incremental && steps.target_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
     - name: Save incremental stage 3 target cache (fast mode)
-      if: inputs.incremental
+      if: inputs.incremental && steps.target_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6.1.0
       with:
         path: ${{ runner.temp }}/stage3-target-cache.tar

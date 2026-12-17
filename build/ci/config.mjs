@@ -63,10 +63,14 @@ export const CI_TEST_SHARDS = Object.freeze([
       'cjcj::conditional_compilation',
       'cjcj::modules',
       'cjcj::macro_pkg',
-      'cjcj::meta_transformation',
       'cjcj::mangle',
-      'cjcj::sema',
     ]),
+  }),
+  // sema is the largest frontend package (~109k source lines, 236 @TestCase) and was
+  // the long pole of the old combined frontend shard (25m41s), so it runs on its own.
+  Object.freeze({
+    shard: 'sema',
+    modules: Object.freeze(['cjcj::sema']),
   }),
   // chir carries ~2/3 of the backend @TestCase count (781 of ~1.2k), so it runs alone.
   // Keep the 'backend' name: ci.yml saves the sccache only from that shard.
@@ -78,6 +82,9 @@ export const CI_TEST_SHARDS = Object.freeze([
     shard: 'backend',
     modules: Object.freeze([
       'cjcj::codegen',
+      // meta_transformation depends on cjcj::chir; codegen already builds chir here,
+      // so keeping it out of 'frontend' stops that shard compiling sema and chir.
+      'cjcj::meta_transformation',
       'cjcj::incremental_compilation',
       'cjcj::frontend',
       'cjcj::frontend_tool',

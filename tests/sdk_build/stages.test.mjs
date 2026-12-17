@@ -1649,7 +1649,7 @@ test('Homebrew follows the installed brew under x64 Node',t=>{
 test('compiler budgets divide the host memory across active processes',()=>{
   const p=sdkPlatform('linux-x64'),GiB=1024**3;
   for(const [gib,cpus,jobs,mb,stage3Jobs,stage3Mb,stage2Jobs,stage2Mb] of [
-    [7,3,2,2688,1,5376,1,6737],[16,4,3,4096,3,4096,2,6144],[128,32,24,4096,16,6144,16,6144]
+    [7,3,2,2688,1,5376,1,6737],[16,4,3,4096,3,6144,2,6144],[128,32,24,4096,16,6144,16,6144]
   ]){
     const mem=gib*GiB;
     assert.deepEqual(parallelCompilerBudget(cpus,{},mem),{jobs:String(jobs),cjHeapSize:mb+'MB'});
@@ -1669,7 +1669,9 @@ test('compiler budgets divide the host memory across active processes',()=>{
       const auto=compilerStageBudget(stage,p,undefined,{},mem,4);
       const got=compilerStageBudget(stage,p,undefined,{[key]:'16GB'},mem,4);
       assert.equal(got.jobs,auto.jobs,stage);
-      assert.ok(Number(got.jobs)*parseInt(got.cjHeapSize)<=12288,stage+' must not oversubscribe 16 GiB');
+      // stage3: at most two large chain packages overlap (codegen beside frontend/driver).
+      const used=(stage==='stage3'?Math.min(Number(got.jobs),2):Number(got.jobs))*parseInt(got.cjHeapSize);
+      assert.ok(used<=12288,stage+' must not oversubscribe 16 GiB');
     }
     for(const stage of ['stage2','stage3'])
       assert.deepEqual(compilerStageBudget(stage,p,'2',{[key]:'6GB'},mem,4),{jobs:'2',cjHeapSize:'6GB'});
@@ -3272,24 +3274,26 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
       for (const [ram, cpu, jobs] of [[11,4,1], [12,4,2], [13,2,2], [16,2,2], [16,1,1], [24,8,4]]) {
         const result = budget(ram, cpu);
         assert.equal(result.jobs, String(jobs));
-        if (jobs > 1) assert.ok(parseInt(result.cjHeapSize) * jobs <= ram * 768);
+        // Linux stage3 sizes the ceiling for the (at most two) overlapping large chain packages.
+        const large = platform === 'linux-x64' && stage === 'stage3' ? Math.min(jobs, 2) : jobs;
+        if (jobs > 1) assert.ok(parseInt(result.cjHeapSize) * large <= ram * 768);
       }
       assert.deepEqual(budget(14, 4), platform === 'darwin-arm64'
         ? { jobs: '2', cjHeapSize: '5120MB' }
         : { jobs: '2', cjHeapSize: '5376MB' });
       assert.deepEqual(budget(16, 4), platform === 'linux-x64' && stage === 'stage3'
-        ? { jobs: '3', cjHeapSize: '4096MB' }
+        ? { jobs: '3', cjHeapSize: '6144MB' }
         : { jobs: '2', cjHeapSize: '6144MB' });
       if (platform === 'linux-x64') {
         // GitHub 16 GiB Linux runners report ~15.6 GiB totalmem and mount 12 GiB swap:
         // stage3 runs slim ZGC stage2 at -j 3; stage2 runs heavier official CMC stage1 at -j 2.
         assert.deepEqual(
           budget(15.6, 4),
-          stage === 'stage3' ? { jobs: '3', cjHeapSize: '3993MB' } : { jobs: '2', cjHeapSize: '5990MB' },
+          stage === 'stage3' ? { jobs: '3', cjHeapSize: '5990MB' } : { jobs: '2', cjHeapSize: '5990MB' },
         );
       }
-      assert.deepEqual(budget(16, 4, '4'), { jobs: '4', cjHeapSize: '3072MB' });
-      assert.deepEqual(budget(16, 4, '20000'), { jobs: '20000', cjHeapSize: '4MB' });
+      assert.deepEqual(budget(16, 4, '4'), { jobs: '4', cjHeapSize: platform === 'linux-x64' && stage === 'stage3' ? '6144MB' : '3072MB' });
+      assert.deepEqual(budget(16, 4, '20000'), { jobs: '20000', cjHeapSize: platform === 'linux-x64' && stage === 'stage3' ? '6144MB' : '4MB' });
       assert.deepEqual(budget(16, 4, undefined, { cjHeapSize: '4GB' }),
         { jobs: platform === 'linux-x64' && stage === 'stage3' ? '3' : '2', cjHeapSize: '4GB' });
       { // An explicit heap is a ceiling: keep the parallel tier and clamp each compiler's share.

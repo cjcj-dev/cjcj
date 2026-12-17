@@ -78,8 +78,8 @@ export function compilerStageBudget(
   const budget = Math.floor((totalMemory * 0.75) / MiB);
   let limit = 1;
   // On 15-16 GiB Linux runners (which carry a 12 GiB swap file via setup-runner),
-  // stage3 runs our slim ZGC stage2 compiler so 3 concurrent compilers (~4 GiB
-  // managed heap each, matching parallelCompilerBudget) keep 75% of vCPUs busy.
+  // stage3 runs our slim ZGC stage2 compiler so 3 concurrent compilers keep 75% of
+  // vCPUs busy in the wide part of the package graph (see stage3HeapCeiling).
   // stage2 runs the heavier official CMC stage1 compiler, so keep 12..20 GiB
   // hosts at 2 concurrent compilers to avoid swap thrashing.
   // On >= 20 GiB hosts, allocate 6 GiB per compiler with a floor of 4.
@@ -95,9 +95,25 @@ export function compilerStageBudget(
   const count = Number(explicitJobs ?? autoJobs);
   if (!Number.isSafeInteger(count) || count < 1) throw Error('invalid compiler --jobs');
   if (count === 1) return { jobs: '1', cjHeapSize };
-  if (explicitHeap(env)) return { jobs: String(count), cjHeapSize: clampHeap(cjHeapSize, available / count) };
+  const ceiling = stage3HeapCeiling(stage, native, totalMemory, available, count);
+  if (explicitHeap(env)) return { jobs: String(count), cjHeapSize: clampHeap(cjHeapSize, ceiling) };
   return {
     jobs: String(count),
-    cjHeapSize: Math.max(4, Math.min(parseInt(cjHeapSize), Math.floor(available / count))) + 'MB',
+    cjHeapSize: Math.max(4, Math.min(parseInt(cjHeapSize), Math.floor(ceiling))) + 'MB',
   };
+}
+
+// The cjcj workspace is a dependency chain: sema -> chir -> {codegen, meta_transformation}
+// -> frontend -> frontend_tool -> driver -> cjc. sema and chir (the ~15 min package; the
+// 11/28 stage3 CHIR heap verdict was 11,990 MB) only ever compile alone, and after chir
+// at most two large packages overlap (codegen beside frontend/frontend_tool/driver);
+// three-wide parallelism only happens among the small leaf packages. Splitting the
+// heap ceiling across all 3 cjpm jobs capped chir at ~4 GB on the 15-16 GiB Linux
+// runners. Divide it by at most two compilers there instead, so the two overlapping
+// large packages still fit the 75% RAM budget; the runners also carry a 12 GiB swap
+// file for the small packages, whose lazily grown heaps stay far below the ceiling.
+// Smaller hosts, macOS, Windows and >= 20 GiB hosts keep the even split.
+export function stage3HeapCeiling(stage, native, totalMemory, available, count) {
+  const linuxRunner = native.os === 'linux' && totalMemory >= 15 * GiB && totalMemory < 20 * GiB;
+  return available / (stage === 'stage3' && linuxRunner ? Math.min(count, 2) : count);
 }
