@@ -188,6 +188,7 @@ jobs:
     # this job's disk cache before the server indexes it. With the S3/R2 backend the shards
     # upload nothing and the bucket already holds them; a missing artifact only costs time.
     - name: Download LLVM shard caches
+      id: shard_download
       if: steps.llvm_cache.outputs.cache-hit != 'true'
       uses: actions/download-artifact@v8.0.2
       continue-on-error: true
@@ -195,8 +196,10 @@ jobs:
         pattern: llvm-shard-sccache-${{ env.PLATFORM }}-*
         path: ${{ runner.temp }}/llvm-shard-sccache
         merge-multiple: true
+    # A failed or partial download (outcome != success) imports nothing: with merge-multiple
+    # the import is all-or-nothing per run, so a missing shard only costs compile time.
     - name: Seed the LLVM sccache with the shard caches
-      if: steps.llvm_cache.outputs.cache-hit != 'true'
+      if: steps.shard_download.outcome == 'success'
       continue-on-error: true
       run: node build/ci.mjs llvm-shard-seed --from "$RUNNER_TEMP/llvm-shard-sccache" --dir "$RUNNER_TEMP/sccache-native"
     - uses: ./.github/actions/sccache

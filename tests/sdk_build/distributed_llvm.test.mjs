@@ -235,19 +235,26 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
   const tools = shardSteps.findIndex((s) => s.uses === './.github/actions/native-windows-tools');
   assert.ok(tools > 0 && tools < shardSteps.findIndex((s) => s.name === 'Install build dependencies'));
   assert.equal(shardSteps[tools].if, "runner.os == 'Windows'");
-  // The assemble job seeds its sccache dir from the shard artifacts before the server starts.
-  const seed = native.findIndex((s) => s.uses?.startsWith('actions/download-artifact@'));
-  const llvmSession = native.findIndex((s) => s.id === 'llvm_session');
-  assert.ok(seed > 0 && seed < llvmSession);
-  assert.equal(native[seed].with.pattern, 'llvm-shard-sccache-${{ env.PLATFORM }}-*');
-  assert.equal(native[seed]['continue-on-error'], true);
-  assert.equal(native[seed].with.path, '${{ runner.temp }}/llvm-shard-sccache');
-  assert.equal(native[seed].with['merge-multiple'], true);
-  assert.doesNotMatch(native[seed].if, /runner\.os/);
-  assert.equal(native[seed + 1].name, 'Seed the LLVM sccache with the shard caches');
-  assert.doesNotMatch(native[seed + 1].if, /runner\.os/);
-  assert.equal(native[seed + 1].run,
-    'node build/ci.mjs llvm-shard-seed --from "$RUNNER_TEMP/llvm-shard-sccache" --dir "$RUNNER_TEMP/sccache-native"');
+  // Every assemble job seeds its sccache dir from the shard artifacts before the server starts.
+  for (const platform of ALL_PLATFORMS) {
+    const steps = jobs[`native-base-${platform}`].steps;
+    const seed = steps.findIndex((s) => s.uses?.startsWith('actions/download-artifact@'));
+    const llvmSession = steps.findIndex((s) => s.id === 'llvm_session');
+    assert.ok(seed > 0 && seed < llvmSession, platform);
+    assert.equal(steps[seed].with.pattern, 'llvm-shard-sccache-${{ env.PLATFORM }}-*');
+    assert.equal(steps[seed]['continue-on-error'], true);
+    assert.equal(steps[seed].with.path, '${{ runner.temp }}/llvm-shard-sccache');
+    assert.equal(steps[seed].with['merge-multiple'], true);
+    assert.doesNotMatch(steps[seed].if, /runner\.os/, platform);
+    assert.equal(steps[seed + 1].name, 'Seed the LLVM sccache with the shard caches');
+    assert.doesNotMatch(steps[seed + 1].if, /runner\.os/, platform);
+    assert.equal(steps[seed + 1]['continue-on-error'], true);
+    assert.equal(steps[seed + 1].run,
+      'node build/ci.mjs llvm-shard-seed --from "$RUNNER_TEMP/llvm-shard-sccache" --dir "$RUNNER_TEMP/sccache-native"');
+    const build = steps.find((s) => s.run?.startsWith('node build/build-llvm.mjs'));
+    assert.equal(build.if, "steps.llvm_cache.outputs.cache-hit != 'true'", platform);
+    assert.ok(steps.indexOf(build) > llvmSession, platform);
+  }
   // Optional S3/R2: every LLVM session forwards the repo vars/secrets.
   for (const steps of [native, jobs['llvm-shard-linux-x64'].steps]) {
     for (const s of steps.filter((s) => s.uses === './.github/actions/sccache' && s.with.mode !== 'report')) {
@@ -257,6 +264,37 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
       assert.equal(s.with['s3-secret-access-key'], '${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}');
     }
   }
+});
+
+// Mainline 2db601c isolated shard imports so a broken download never blocks the build or
+// leaks into SCCACHE_DIR. With the node seed and merge-multiple the unit is the whole
+// download: on every native-base host the seed runs only when that download succeeded.
+test('Prepare shard import seeds only after a successful download and never blocks the build', (t) => {
+  const { jobs } = yaml('.github/workflows/prepare.yml');
+  for (const platform of ALL_PLATFORMS) {
+    const steps = jobs[`native-base-${platform}`].steps;
+    const download = steps.find((s) => s.name === 'Download LLVM shard caches');
+    const seed = steps[steps.indexOf(download) + 1];
+    assert.equal(download.id, 'shard_download', platform);
+    assert.equal(seed.if, `steps.${download.id}.outcome == 'success'`, platform);
+  }
+  const steps = jobs['native-base-linux-x64'].steps;
+  const seedStep = steps.find((s) => s.name === 'Seed the LLVM sccache with the shard caches');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'llvm-seed-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = () => {
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', seedStep.run], {
+      cwd: repo, env: { ...process.env, RUNNER_TEMP: root }, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, `optional shard import blocked the build: ${result.stderr}`);
+    return result.stdout;
+  };
+  assert.match(run(), /seeded 0 shard/); // No artifacts (e.g. S3/R2 backend).
+  const from = path.join(root, 'llvm-shard-sccache');
+  fs.mkdirSync(path.join(from, 'a'), { recursive: true });
+  fs.writeFileSync(path.join(from, 'a', 'obj'), 'good'.repeat(1024));
+  assert.match(run(), /seeded 1 shard/);
+  assert.deepEqual(listCacheFiles(path.join(root, 'sccache-native')), ['a/obj']);
 });
 
 test('macOS fan-out uses four cold LLVM shard jobs and one Xcode cross-std job', () => {

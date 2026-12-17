@@ -30,12 +30,21 @@ function objectId(git, rev) {
   }
 }
 
-/** Paths named in the generator's `SOURCES = (...)` tuple, or null if it has none. */
+/** Accept only a complete literal tuple/list. A partial digest can reuse stale LLVM. */
 export function layoutSources(text) {
-  const match = /^\s*SOURCES\s*=\s*[([]([^)\]]*)[)\]]/m.exec(text ?? '');
-  if (!match) return null;
-  const list = [...match[1].matchAll(/['"]([^'"\n]+)['"]/g)].map((m) => m[1].replace(/^\.\//, ''));
-  return list.length ? list : null;
+  // Allow the generator's read loop, but reject reassignments and mutations.
+  const declarations = (text ?? '').replace(/^[ \t]*for \w+ in SOURCES:[ \t]*$/gm, '');
+  if (declarations.match(/\bSOURCES\b/g)?.length !== 1) return null;
+  const match = /^SOURCES[ \t]*=[ \t]*(?:\(([^()]*)\)|\[([^\]]*)\])[ \t]*$/m.exec(text);
+  if (!match || (match[1] !== undefined && !match[1].includes(','))) return null;
+  const items = (match[1] ?? match[2]).trim().replace(/,$/, '').split(',');
+  const paths = [];
+  for (const item of items) {
+    const literal = /^(['"])(?:\.\/)?([\w./-]+)\1$/.exec(item.trim());
+    if (!literal) return null;
+    paths.push(literal[2]);
+  }
+  return paths;
 }
 
 /**
