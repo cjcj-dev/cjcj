@@ -446,6 +446,7 @@ class ArenaClosureConversionTest {
             if (name.contains("Llocal") && (name.endsWith("$g") || name.endsWith("$i"))) {
                 wrappers++
                 @Expect(fn.linkage, UInt8(LinkageToInt(Linkage.INTERNAL)))
+                @Expect(name.contains("$Ptest_2ecc"), true)
             }
         }
         @Expect(wrappers > 0, true)

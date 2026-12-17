@@ -346,6 +346,24 @@ private class ArenaClosureConversionPass {
         return if (bare.startsWith("_C")) { ReplaceManglePrefixWith(bare, prefix) } else { prefix + bare }
     }
 
+    private func PackageSymbolTag(): String {
+        let hex = "0123456789abcdef".toArray()
+        let out = StringBuilder()
+        for (b in Name(packageName).toArray()) {
+            let isUpper = b >= 65u8 && b <= 90u8
+            let isLower = b >= 97u8 && b <= 122u8
+            let isDigit = b >= 48u8 && b <= 57u8
+            if (isUpper || isLower || isDigit) {
+                out.append(Rune(UInt32(b)))
+            } else {
+                out.append("_")
+                out.append(Rune(UInt32(hex[Int64(b >> 4)])))
+                out.append(Rune(UInt32(hex[Int64(b & 15u8)])))
+            }
+        }
+        return out.toString()
+    }
+
     private func Attrs(attrs: Array<Attribute>): (UInt64, UInt64) {
         var low = 0u64
         var high = 0u64
@@ -1567,12 +1585,15 @@ private class ArenaClosureConversionPass {
             // The lambda identifier is not unique across packages when this body is a
             // package-local instantiation of an imported generic (e.g. a devirtualized
             // `$devirt$` clone): every package numbers its copies `$1`, `$2`, ... while
-            // binding different type arguments. Linkonce wrappers would then be merged
-            // across packages by the linker and dispatch through another package's
-            // layout. Only lambdas of imported bodies are identical everywhere.
+            // binding different type arguments. Multi-CGU codegen (--apc > 1) also
+            // promotes cross-CGU internal vtable methods to external linkage within a
+            // package. Qualify non-imported wrapper symbols with the owning package tag
+            // and keep them internal so they neither merge across packages (ODR clash)
+            // nor collide as duplicate symbols when promoted across CGUs.
             let wrapperLinkage = if (imported) { Linkage.LINKONCE_ODR } else { Linkage.INTERNAL }
+            let wrapperName = if (imported) { name } else { name + "$P" + PackageSymbolTag() }
             MakeOverrides(def, fn, Substitute(sig, mapping), generics, hasEnv,
-                ARENA_INVALID_ID, name, wrapperLinkage: wrapperLinkage)
+                ARENA_INVALID_ID, wrapperName, wrapperLinkage: wrapperLinkage)
         }
         EraseLambdaBody(source, lambda, groups)
     }
