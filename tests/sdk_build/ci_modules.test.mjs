@@ -1675,7 +1675,9 @@ test('CI_TEST_SHARDS partitions every cjpm.toml test-member and compiler_unittes
     packageTestCommands('compiler-unittest-2', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
     [['test', '-m', 'packages/compiler_unittest', '--filter=' + unitShards[1].classes.map((c) => c + '.*').join(','), '--report-path=/rep/compiler-unittest-2', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
   );
-  assert.deepEqual(CI_TEST_SHARDS.map((s) => s.shard), ['frontend', 'chir', 'backend', 'compiler-unittest-1', 'compiler-unittest-2']);
+  assert.deepEqual(CI_TEST_SHARDS.map((s) => s.shard), ['frontend', 'sema', 'chir', 'backend', 'compiler-unittest-1', 'compiler-unittest-2']);
+  assert.deepEqual(CI_TEST_SHARDS.find((s) => s.shard === 'sema').modules, ['cjcj::sema'], 'sema runs alone');
+  assert.equal(CI_TEST_SHARDS[0].shard, 'frontend');
   assert.ok(CI_TEST_SHARDS.find((s) => s.shard === 'backend').modules.includes('cjc'), 'ci.yml saves sccache from the backend shard');
   assert.throws(() => packageTestCommands('nope', '/rep', '/tgt'), /unknown --shard/);
 });
@@ -2115,4 +2117,43 @@ test('Release uses same-SHA, same-version Prepare cores for extras and cross std
   }
   jobs[0].steps.length = 0;
   assert.deepEqual(plan().prepare_host_cores, [], 'explicit full bootstrap requires full Prepare provenance');
+});
+
+test('the frontend CI shard no longer compiles sema or chir, which have their own shards', () => {
+  // Map cjpm module name -> direct dependency names, from [dependencies] and [test-dependencies].
+  const deps = new Map();
+  for (const dir of fs.readdirSync(path.join(repo, 'packages'))) {
+    const file = path.join(repo, 'packages', dir, 'cjpm.toml');
+    if (!fs.existsSync(file)) continue;
+    const text = fs.readFileSync(file, 'utf8');
+    const name = /^\s*name\s*=\s*"([^"]+)"/m.exec(text)?.[1];
+    if (!name) continue;
+    const found = new Set();
+    let inDeps = false;
+    for (const line of text.split('\n')) {
+      const header = /^\s*\[([^\]]+)\]/.exec(line);
+      if (header) inDeps = header[1] === 'dependencies' || header[1] === 'test-dependencies';
+      else if (inDeps) {
+        const key = /^\s*"?cjcj::([\w]+)"?\s*=/.exec(line);
+        if (key) found.add(key[1]);
+      }
+    }
+    deps.set(name, found);
+  }
+  const closure = (roots) => {
+    const seen = new Set();
+    const stack = [...roots];
+    while (stack.length) {
+      const name = stack.pop();
+      if (seen.has(name)) continue;
+      seen.add(name);
+      stack.push(...(deps.get(name) ?? []));
+    }
+    return seen;
+  };
+  assert.ok(deps.get('meta_transformation')?.has('chir'), 'fixture: meta_transformation depends on chir');
+  const frontend = CI_TEST_SHARDS.find((s) => s.shard === 'frontend').modules.map((m) => m.replace(/^cjcj::/, ''));
+  const built = closure(frontend);
+  for (const heavy of ['sema', 'chir'])
+    assert.ok(!built.has(heavy), `frontend shard must not build ${heavy} (pulled in by ${frontend.filter((m) => closure([m]).has(heavy)).join(', ')})`);
 });
