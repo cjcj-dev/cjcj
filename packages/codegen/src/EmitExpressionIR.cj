@@ -28,8 +28,21 @@ func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Arena
         cgMod.GetOrInsertCGFunction(fn).signature.HasDirectAggregateResult() &&
         !CanUseRegisterAggregateValue(resultValue, cgMod)) {
         // Address-based consumers still receive ordinary initialized storage.
+        // For TRY_APPLY, HandleWithExceptionTerminator has already terminated
+        // normalDest with `br label %succ`; insert the store before that
+        // terminator so the block remains valid LLVM IR.
         raw = irBuilder.CreateEntryAlloca(resultType, name: "call.result.addr")
-        irBuilder.CreateStore(rawRet, raw)
+        let insertBlock = irBuilder.GetInsertBlock()
+        let terminator = if (insertBlock.isNull()) { LLVMNullValue() } else {
+            unsafe { LLVMGetBasicBlockTerminator(insertBlock) }
+        }
+        if (!terminator.isNull()) {
+            irBuilder.SetInsertPointBefore(terminator)
+            irBuilder.CreateStore(rawRet, raw)
+            irBuilder.SetInsertPoint(insertBlock)
+        } else {
+            irBuilder.CreateStore(rawRet, raw)
+        }
     }
     let rawTy = unsafe { LLVMTypeOf(raw) }
     let kind = cgMod.GetArenaTypeLayouts().declarations.TypeRow(id).typeKind
