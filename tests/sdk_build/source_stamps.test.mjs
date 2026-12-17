@@ -156,3 +156,11 @@ test('prepare stage 3 no longer rewrites every source mtime and only uploads its
   assert.match(save, /if: failure\(\) && steps\.stage3_build\.outcome == 'success' && steps\.target_cache\.outputs\.cache-hit != 'true'/);
   assert.match(text, /- name: Build stage 3\n\s+id: stage3_build\n/);
 });
+
+test('release fast mode skips packing and saving a stage 3 target that was restored under the same key', () => {
+  const text = fs.readFileSync(path.join(repo, '.github/workflows/release-host-sdk.yml'), 'utf8');
+  for (const name of ['Pack incremental stage 3 target cache (PAX nanosecond mtimes)', 'Save incremental stage 3 target cache (fast mode)']) {
+    const step = text.slice(text.indexOf('- name: ' + name));
+    assert.match(step.split('\n')[1], /if: inputs\.incremental && steps\.target_cache\.outputs\.cache-hit != 'true'$/, name);
+  }
+});
