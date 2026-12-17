@@ -9,7 +9,9 @@
  *    incomplete, so it is skipped).
  *  - Prepare '' / 'auto' for CI: among master runs holding every CI artifact
  *    (native-base per CI host + the CI SDK), prefer one whose pins match, else
- *    the newest complete one (pins-bump PRs keep building before Prepare reruns).
+ *    the newest complete one built with the SAME repos.llvm.sha (pins-bump PRs keep
+ *    building before Prepare reruns). LLVM intrinsics/ABI are not forward-compatible,
+ *    so a fallback across an LLVM pin change (or with unreadable pins) fails closed.
  *  - Auto and publish never pick a Prepare dispatched with source_refs (run-name tagged
  *    '[override: ...]'); such bases do not match build/pins.json.
  *  - Explicit ids are validated (workflow path + success + required artifacts)
@@ -123,6 +125,16 @@ function successfulRuns({ repo, workflow, query, gh }) {
     .filter((run) => run.conclusion === 'success' && RUN_ID_RE.test(run.id));
 }
 
+/** repos.llvm.sha of a build/pins.json text, or null when absent or unparsable. */
+export function llvmPinOf(text) {
+  try {
+    const sha = JSON.parse(text)?.repos?.llvm?.sha;
+    return typeof sha === 'string' && sha ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
 function pinsAt({ repo, sha, gh }) {
   const content = gh(['api', `repos/${repo}/contents/build/pins.json?ref=${sha}`, '--jq', '.content']);
   return Buffer.from(content.replace(/\s+/g, ''), 'base64').toString('utf8');
@@ -149,7 +161,8 @@ function missingArtifacts({ repo, runId, requiredArtifacts, gh }) {
  * @param {string} o.requested 'auto' / '' / numeric id
  * @param {boolean} o.publish require clean master provenance even for explicit Prepare ids
  * @param {boolean} o.matchPins auto: require build/pins.json at the run's head to equal `pinsText` (Release)
- * @param {boolean} o.preferPins auto: prefer a pins-matching run, else the newest complete one (CI)
+ * @param {boolean} o.preferPins auto: prefer a pins-matching run, else the newest complete one whose
+ *   repos.llvm.sha equals the checkout's (CI); never falls back across an LLVM pin change
  * @param {string[]} o.requiredArtifacts unexpired artifacts the run must hold (auto and explicit ids)
  *
  * Auto never selects a run whose display_title carries OVERRIDE_TAG (Prepare with source_refs).
@@ -178,12 +191,15 @@ export function resolvePrepareRun({
     return { runId: value, reason: 'explicit' };
   }
   const wanted = matchPins || preferPins ? canonicalJson(pinsText) : null;
+  const wantedLlvm = preferPins ? llvmPinOf(pinsText) : null;
+  if (preferPins && !wantedLlvm) throw Error('checkout build/pins.json has no repos.llvm.sha; cannot select a CI Prepare base');
   const pinsCache = new Map();
   const samePins = (run) => {
     if (!pinsCache.has(run.headSha)) {
       let result;
       try {
-        result = { same: canonicalJson(pinsAt({ repo, sha: run.headSha, gh })) === wanted };
+        const text = pinsAt({ repo, sha: run.headSha, gh });
+        result = { same: canonicalJson(text) === wanted, llvm: llvmPinOf(text) };
       } catch (error) {
         result = { error: error.message };
       }
@@ -193,6 +209,7 @@ export function resolvePrepareRun({
   };
   const rejected = [];
   let fallback = null;
+  let llvmChanged = false;
   for (const run of successfulRuns({ repo, workflow: 'prepare', query: 'branch=master', gh })) {
     const provenanceError = prepareProvenanceError(run);
     if (provenanceError) {
@@ -214,8 +231,20 @@ export function resolvePrepareRun({
         continue;
       }
     }
-    // With a fallback in hand, only a pins-matching run can still win: skip its artifact lookup otherwise.
-    if (preferPins && fallback && !samePins(run).same) continue;
+    if (preferPins && !samePins(run).same) {
+      // With a fallback in hand, only a pins-matching run can still win: skip its artifact lookup otherwise.
+      if (fallback) continue;
+      const { error, llvm } = samePins(run);
+      if (error) {
+        rejected.push(`${run.id}: unreadable pins (${error})`);
+        continue;
+      }
+      if (llvm !== wantedLlvm) {
+        llvmChanged = true;
+        rejected.push(`${run.id}: repos.llvm.sha ${llvm ?? 'missing'} differs from checkout ${wantedLlvm}`);
+        continue;
+      }
+    }
     const missing = missingArtifacts({ repo, runId: run.id, requiredArtifacts, gh });
     if (missing.length) {
       rejected.push(`${run.id}: missing ${missing.join(', ')}`);
@@ -229,8 +258,17 @@ export function resolvePrepareRun({
     return { runId: run.id, reason: matchPins || preferPins ? 'auto-pins-match' : 'auto-latest' };
   }
   if (fallback) {
-    log(`PREPARE_AUTO run_id=${fallback.id} head_sha=${fallback.headSha} (no complete run matches build/pins.json; newest complete run)`);
+    log(`PREPARE_AUTO run_id=${fallback.id} head_sha=${fallback.headSha} (no complete run matches build/pins.json; newest complete run with the same LLVM pin)`);
     return { runId: fallback.id, reason: 'auto-latest' };
+  }
+  if (llvmChanged) {
+    throw Error(
+      `LLVM pin changed: build/pins.json repos.llvm.sha=${wantedLlvm} but no complete green master Prepare run was built with it ` +
+        '(LLVM intrinsics/ABI are not forward-compatible, so an older native base must not be reused)' +
+        (rejected.length ? ` (rejected: ${rejected.join('; ')})` : '') +
+        '; dispatch Prepare on master first (gh workflow run prepare.yml --ref master) and re-run CI, ' +
+        `or pass prepare_run_id of a Prepare built with llvm=${wantedLlvm}`,
+    );
   }
   throw Error(
     'no successful master Prepare run' +

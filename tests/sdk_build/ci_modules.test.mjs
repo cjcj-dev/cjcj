@@ -340,23 +340,47 @@ test('CI resolve-prepare requires every CI artifact and prefers pins-matching ru
       [200, SHA_A, 'success', 'workflow_dispatch', PREPARE_PATH, 'Prepare'],
     ],
   };
-  const pinsBySha = { [SHA_A]: pinsText, [SHA_B]: '{"repos":{}}', [SHA_C]: pinsText };
+  // SHA_B's Prepare predates a runtime-only (non-ABI) pin bump: same LLVM pin, different runtime pin.
+  const withPins = (mutate) => { const p = JSON.parse(pinsText); mutate(p); return JSON.stringify(p); };
+  const olderRuntime = withPins((p) => { p.repos.runtime.sha = '0'.repeat(40); });
+  const olderLlvm = withPins((p) => { p.repos.llvm.sha = 'f'.repeat(40); });
+  const pinsBySha = { [SHA_A]: pinsText, [SHA_B]: olderRuntime, [SHA_C]: pinsText };
   let gh = fakeGh({ lists, pins: pinsBySha, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
   assert.deepEqual(
     resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText, requiredArtifacts: all, gh }),
     { runId: '300', reason: 'auto-pins-match' },
   );
-  // Pins bumped before Prepare reran: fall back to the newest complete run instead of failing.
-  gh = fakeGh({ lists, pins: { ...pinsBySha, [SHA_A]: '{"repos":{"x":1}}' }, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
+  // Non-LLVM pins bumped before Prepare reran: fall back to the newest complete run with the same LLVM pin.
+  gh = fakeGh({ lists, pins: { ...pinsBySha, [SHA_A]: olderRuntime }, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
   const logs = [];
   assert.deepEqual(
     resolvePrepareRun({ repo: OWNER, requested: 'auto', preferPins: true, pinsText, requiredArtifacts: all, gh, log: (l) => logs.push(l) }),
     { runId: '400', reason: 'auto-latest' },
   );
-  assert.match(logs[0], /^PREPARE_AUTO run_id=400 .*newest complete run/);
-  // Unreadable pins are a non-match, not an error.
+  assert.match(logs[0], /^PREPARE_AUTO run_id=400 .*newest complete run with the same LLVM pin/);
+  // L-0: an LLVM pin bump must never fall back to a native base built with the older LLVM (stale
+  // intrinsics/ABI); it fails closed with an actionable message instead.
+  gh = fakeGh({ lists, pins: { [SHA_A]: olderLlvm, [SHA_B]: olderLlvm, [SHA_C]: olderLlvm }, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
+  assert.throws(
+    () => resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText, requiredArtifacts: all, gh }),
+    (e) => /LLVM pin changed: build\/pins\.json repos\.llvm\.sha=\w+/.test(e.message)
+      && e.message.includes(`400: repos.llvm.sha ${'f'.repeat(40)} differs`)
+      && /dispatch Prepare on master first \(gh workflow run prepare\.yml --ref master\)/.test(e.message),
+  );
+  // ...even when a same-LLVM run is older than the LLVM-mismatched one, the older same-LLVM run wins.
+  gh = fakeGh({ lists, pins: { [SHA_A]: olderRuntime, [SHA_B]: olderLlvm, [SHA_C]: pinsText }, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
+  assert.deepEqual(resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText, requiredArtifacts: all, gh }), { runId: '300', reason: 'auto-latest' });
+  // Unreadable pins cannot prove the LLVM pin, so they are never a fallback either.
   gh = fakeGh({ lists, pins: {}, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
-  assert.deepEqual(resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText, requiredArtifacts: all, gh }), { runId: '400', reason: 'auto-latest' });
+  assert.throws(() => resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText, requiredArtifacts: all, gh }), /unreadable pins/);
+  assert.throws(() => resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText: '{"repos":{}}', requiredArtifacts: all, gh }), /llvm/i);
+  // CI only verifies the unpacked base when the selected Prepare's pins equal the checkout.
+  const ciJobs = workflow('ci').jobs;
+  assert.equal(ciJobs.plan.outputs.prepare_pins_match, '${{ steps.prepare.outputs.pins_match }}');
+  const unpack = ciJobs['build-and-smoke'].steps.find((st) => st.name === 'Unpack native base');
+  assert.match(unpack.run, /unpack-base --dir \.\.\/base --verify "\$VERIFY_BASE"/);
+  assert.equal(unpack.env.VERIFY_BASE, "${{ needs.plan.outputs.prepare_pins_match == 'true' }}");
+  assert.match(fs.readFileSync(path.join(repo, 'build/ci.mjs'), 'utf8'), /const pinsMatch = reason === 'auto-pins-match';/);
   // A partial (darwin-only) Prepare never wins, even as the newest.
   gh = fakeGh({ lists, pins: pinsBySha, artifacts: { 500: darwinOnly } });
   assert.throws(

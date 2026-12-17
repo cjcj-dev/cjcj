@@ -48,6 +48,7 @@ jobs:
       test_shards: ${{ steps.matrix.outputs.test_shards }}
       full_bootstrap: ${{ steps.matrix.outputs.full_bootstrap }}
       prepare_run: ${{ steps.prepare.outputs.run }}
+      prepare_pins_match: ${{ steps.prepare.outputs.pins_match }}
       has_arm64_ci_sdk: ${{ steps.prepare.outputs.has_arm64_ci_sdk }}
     steps:
     - uses: actions/checkout@v7.0.1
@@ -95,7 +96,11 @@ jobs:
     - name: Unpack native base
       id: base
       if: env.FAST_CI != 'true'
-      run: node build/ci.mjs unpack-base --dir ../base --github-output "$GITHUB_OUTPUT"
+      # Verify {llvm,runtime}.ref against build/pins.json whenever the selected Prepare matches the pins
+      # (as release.yml always does); a same-LLVM fallback base legitimately carries other refs.
+      run: node build/ci.mjs unpack-base --dir ../base --verify "$VERIFY_BASE" --github-output "$GITHUB_OUTPUT"
+      env:
+        VERIFY_BASE: ${{ needs.plan.outputs.prepare_pins_match == 'true' }}
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode "${{ env.FAST_CI == 'true' && 'ci' || 'full' }}"
     - uses: ./.github/actions/sccache
