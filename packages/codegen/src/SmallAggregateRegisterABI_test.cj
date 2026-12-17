@@ -147,6 +147,85 @@ class SmallAggregateRegisterABITest {
         CheckDirect(Record("Pair", [i64, i64]), i64, ArchType.AARCH64, invoke: true)
     }
 
+    private func CheckTryApplyWriteback(arch: ArchType): Unit {
+        let i64 = fixture.GetInt64Ty()
+        let pair = Record("Pair", [i64, i64])
+        let make = Function("make", [], pair)
+        MakePrivate(make)
+        let produce = CGGroup(make).Block()
+        let result = produce.Allocate(fixture.GetRefTy(pair), pair)
+        result.ReturnSlot()
+        produce.StoreElementRef(produce.Constant(i64, 1u64), result, ArrayList<UInt64>([0u64]))
+        produce.StoreElementRef(produce.Constant(i64, 2u64), result, ArrayList<UInt64>([1u64]))
+        produce.Exit()
+
+        // The public consumer needs the whole pair by address, unlike a FIELD use in caller.
+        let consume = Function("consume", [pair], i64)
+        consume.EnableAttr(Attribute.PUBLIC)
+        let param = consume.Param(pair, INVALID_LOCATION)
+        let body = CGGroup(consume).Block()
+        let ret = body.Allocate(fixture.GetRefTy(i64), i64)
+        ret.ReturnSlot()
+        body.Store(Field(body, param, i64, 0u64), ret)
+        body.Exit()
+
+        let caller = Function("caller", [], i64)
+        let group = CGGroup(caller)
+        let entry = group.Block()
+        let normal = group.Block()
+        let unwind = group.Block()
+        let out = entry.Allocate(fixture.GetRefTy(i64), i64)
+        out.ReturnSlot()
+        let call = entry.TryApply(pair, make, [], normal, unwind)
+        normal.Store(normal.Apply(i64, consume, args: [call]), out)
+        normal.Exit()
+        unwind.LandingPad()
+        unwind.Store(unwind.Constant(i64, 0u64), out)
+        unwind.Exit()
+
+        let module = NewModule([make, consume, caller], arch)
+        try {
+            let producer = EmitFunctionIR(module, make).getOrThrow().GetRawFunction()
+            let consumer = EmitFunctionIR(module, consume).getOrThrow()
+            @Assert(!consumer.signature.HasDirectAggregateParam(0))
+            let fn = EmitFunctionIR(module, caller).getOrThrow().GetRawFunction()
+            let useRef = unsafe { LLVMGetFirstUse(producer) }
+            @Assert(!useRef.isNull())
+            let invoke = unsafe { LLVMGetUser(useRef) }
+            @Assert(!unsafe { LLVMIsAInvokeInst(invoke) }.isNull())
+            @Assert(unsafe { LLVMTypeOf(invoke) }.toUIntNative(), module.GetArenaCGType(pair).GetLLVMType().toUIntNative())
+            let dest = unsafe { LLVMGetSuccessor(invoke, 0u32) }
+            let exceptional = unsafe { LLVMGetSuccessor(invoke, 1u32) }
+            let pad = unsafe { LLVMGetFirstInstruction(exceptional) }
+            @Assert(!pad.isNull())
+            @Expect(LLVMConsumeMessage(unsafe { LLVMPrintValueToString(pad) }).contains("landingpad "))
+
+            // The sole use must be on the normal edge, never in the landing pad or a shared successor.
+            let write = unsafe { LLVMGetFirstUse(invoke) }
+            @Assert(!write.isNull())
+            @Expect(unsafe { LLVMGetNextUse(write) }.isNull())
+            let store = unsafe { LLVMGetUser(write) }
+            @Assert(unsafe { LLVMGetInstructionOpcode(store) }, 28i32) // LLVMStore
+            @Expect(unsafe { LLVMGetInstructionParent(store) }.toUIntNative(), dest.toUIntNative())
+            let slot = unsafe { LLVMGetOperand(store, 1u32) }
+            @Assert(!unsafe { LLVMIsAAllocaInst(slot) }.isNull())
+            @Expect(unsafe { LLVMGetInstructionParent(slot) }.toUIntNative(), unsafe { LLVMGetEntryBasicBlock(fn) }.toUIntNative())
+            let branch = unsafe { LLVMGetBasicBlockTerminator(dest) }
+            @Assert(!branch.isNull())
+            @Expect(unsafe { LLVMSelfhostIsBranchInst(branch) } != 0)
+            @Expect(unsafe { LLVMGetNextInstruction(store) }.toUIntNative(), branch.toUIntNative())
+            Verify(module)
+        } finally { module.Clear() }
+    }
+
+    @TestCase func pairTryApplyWritesBackOnlyOnNormalEdgeOnX86(): Unit {
+        CheckTryApplyWriteback(ArchType.X86_64)
+    }
+
+    @TestCase func pairTryApplyWritesBackOnlyOnNormalEdgeOnAArch64(): Unit {
+        CheckTryApplyWriteback(ArchType.AARCH64)
+    }
+
     @TestCase func tupleUsesDirectReturn(): Unit {
         let i64 = fixture.GetInt64Ty()
         CheckDirect(fixture.GetTupleTy(ArrayList<ArenaTypeRef>([i64, i64])), i64, ArchType.X86_64)
