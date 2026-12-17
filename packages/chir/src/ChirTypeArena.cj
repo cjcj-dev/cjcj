@@ -8,6 +8,7 @@ import std.sync.{AtomicInt64, Mutex}
 private class ArenaOptTypeWorker {
     var pool: Option<ArenaLocalInternPool> = None
     let subtypes = HashMap<UInt64, Bool>()
+    let vtableAncestors = HashMap<ChirTypeId, ArrayList<ChirTypeId>>()
 
     func Pool(types: ChirTypeArena): ArenaLocalInternPool {
         if (let Some(current) <- pool) { return current }
@@ -661,6 +662,7 @@ public class ChirTypeArena <: ChirTypeInterner {
                                 worker.pool = None
                                 // Provisional IDs are reused by the next slot.
                                 worker.subtypes.clear()
+                                worker.vtableAncestors.clear()
                             }
                         }
                     }
@@ -671,6 +673,10 @@ public class ChirTypeArena <: ChirTypeInterner {
                 if (let Some(pool) <- pending[i]) { patch(i, pool.CommitTo(this)) }
             }
         }
+    }
+
+    func VTableAncestorCache(): HashMap<ChirTypeId, ArrayList<ChirTypeId>> {
+        optWorker.get().getOrThrow().vtableAncestors
     }
 
     public override func ResolveOptType(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {

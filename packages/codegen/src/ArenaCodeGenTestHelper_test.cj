@@ -147,12 +147,16 @@ extend ArenaDefinition {
         arena.SetDefinition(id, def)
     }
 
-    func AddField(name: String, ty: ArenaTypeRef): Unit {
+    func AddField(name: String, ty: ArenaTypeRef, demode!: Bool = false): Unit {
         var field = ArenaMemberSlot()
         field.name = arena.InternString(name)
         field.linkageName = arena.InternString("")
         field.typeId = ty.id
         field.owner = id
+        if (demode) {
+            let attr = Attribute.DEMODE
+            if (AttributeIndex(attr) < 64) { field.attrBits |= AttrBit(attr) } else { field.attrHigh |= AttrBit(attr) }
+        }
         var def = row
         def.members = AppendId(arena, def.members, arena.AddMember(field))
         arena.SetDefinition(id, def)

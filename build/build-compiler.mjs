@@ -43,6 +43,7 @@ import {
   stripRpathPairs,
   workspaceLinkOptions,
 } from './compiler/link-options.mjs';
+import { pgoBuildOptions, resolveLlvmProfdata, validatePgoProfile } from './compiler/pgo.mjs';
 import { buildSupport, isValidCachedLlvmShim, shimTool } from './compiler/support.mjs';
 
 const VERSION_LINE = /^public let CANGJIE_VERSION: String = "([^"\n]*)"$/gm;
@@ -86,15 +87,18 @@ export function cjpmSupportsCliOverrides(cjpm, env) {
   );
 }
 
-export function compilerCliOverrideArgs({ stage, seed = false, source, debug = false, linkOption = '' }) {
+export function compilerCliOverrideArgs({ stage, seed = false, source, debug = false, linkOption = '', pgoOption = '' }) {
   const args = [];
+  const compileOptions = [];
   if (seed || isDisposableCompilerStage(stage)) {
     args.push('--opt-level', '1');
   }
   if (!debug && source) {
     const normalizedRoot = path.resolve(source).replaceAll('\\', '/');
-    args.push('--override-compile-option', `--trimpath ${JSON.stringify(normalizedRoot)}`);
+    compileOptions.push(`--trimpath ${JSON.stringify(normalizedRoot)}`);
   }
+  if (pgoOption) compileOptions.push(pgoOption);
+  if (compileOptions.length) args.push('--override-compile-option', compileOptions.join(' '));
   if (linkOption) {
     args.push('--override-link-option', linkOption);
   }
@@ -190,7 +194,7 @@ export async function buildUnixCompilerOverrideLinkOption(
 
 // Upstream stdlib/cmake/modules/AddCangjieSource.cmake:125-136:
 // Release trims the source root; debug builds retain source locations.
-export async function prepareTrimpath(sourceRoot, { debug = false } = {}) {
+export async function prepareTrimpath(sourceRoot, { debug = false, pgoOption = '' } = {}) {
   const root = path.resolve(sourceRoot);
   const file = path.join(root, 'cjpm.toml');
   const text = await fs.readFile(file, 'utf8');
@@ -211,9 +215,11 @@ export async function prepareTrimpath(sourceRoot, { debug = false } = {}) {
       if (!debug && !clean.includes('-g') && !clean.includes('--coverage')) {
         clean.push('--trimpath', JSON.stringify(root.replaceAll('\\', '/')));
       }
+      if (pgoOption) clean.push(pgoOption);
       return prefix + JSON.stringify(clean.join(' ')) + suffix;
     },
   );
+  if (pgoOption && result === text) throw Error(`missing workspace compile-option for PGO in ${file}`);
   await fs.writeFile(file, result);
 }
 
@@ -618,17 +624,22 @@ async function buildStage0Objects(source, native, platform, env, legacyHost, cac
 }
 
 async function assemble(options) {
+  const pgo = pgoBuildOptions(options);
+  if (pgo) {
+    const tool = resolveLlvmProfdata(options['llvm-profdata'], [options.native, options.sdk, options['host-sdk']]);
+    if (pgo.profileFile) validatePgoProfile(pgo.profileFile, tool);
+  }
   const platform = sdkPlatform(options.platform);
   if (options.stage === 'stage3' && (darwinX64OnArm(platform) || winX64OnLinux(platform)))
     return withDarwinWorkSdk(
       path.resolve(options.sdk),
       path.resolve(options.out) + '.stage2-',
-      (sdk) => assembleStage(options, sdk),
+      (sdk) => assembleStage(options, sdk, pgo),
     );
-  return assembleStage(options);
+  return assembleStage(options, null, pgo);
 }
 
-async function assembleStage(options, crossSdk) {
+async function assembleStage(options, crossSdk, pgo) {
   const platform = sdkPlatform(options.platform);
   const platformName = platform.platform;
   const seed = options.stage === 'stage0';
@@ -662,6 +673,7 @@ async function assembleStage(options, crossSdk) {
     throw Error('stage requires a separate output');
   if (sync.existsSync(out) && sync.readdirSync(out).length)
     throw Error('stage output must be empty: ' + out);
+  if (pgo?.generateDir) await fs.mkdir(pgo.generateDir, { recursive: true });
   const win = platform.os === 'win32';
   const mingw = process.env.CJCJ_WINDOWS_TOOLCHAIN || process.env.MINGW_PATH;
   if (darwinSdk) {
@@ -751,6 +763,11 @@ async function assembleStage(options, crossSdk) {
         cleanSdkEnvironment(sdk, hostPlatformKey, env, sdk),
       );
     }
+    // Compiler launchers may cache by argument path without hashing the profile.
+    if (pgo?.profileFile) {
+      delete cjpmEnv.CJPM_CJC_WRAPPER;
+      delete cjpmEnv.CANGJIE_COMPILER_LAUNCHER;
+    }
     const useCliOverrides = cjpmSupportsCliOverrides(cjpm, cjpmEnv);
     let legacyHost = false;
     let stage0LlvmRelative = null;
@@ -814,8 +831,9 @@ async function assembleStage(options, crossSdk) {
         await fs.writeFile(manifest, withSeedOptimization(saved[0][1].toString()));
       }
     }
+    const pgoOption = pgo?.compileOption;
     if (!useCliOverrides) {
-      if (!win) await prepareTrimpath(source);
+      if (!win) await prepareTrimpath(source, { pgoOption });
       // Legacy hostSdk cjpm --incremental does not hash external runtime_shim/*.o
       // or CJCJ_COMMIT; clear release/bin so the final binary always relinks fresh.
       if (incremental) rmrf(path.join(release, 'bin'));
@@ -868,11 +886,12 @@ async function assembleStage(options, crossSdk) {
             seed,
             source,
             linkOption,
+            pgoOption,
           }),
         );
       } else if (win) {
         await withWindowsCompilerLinks(source, native, mingw, build, {
-          prepareWorkspace: prepareTrimpath,
+          prepareWorkspace: (workspace) => prepareTrimpath(workspace, { pgoOption }),
         });
       } else {
         await withUnixCompilerRpath(

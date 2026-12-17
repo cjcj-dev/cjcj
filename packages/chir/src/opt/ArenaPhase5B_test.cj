@@ -660,6 +660,52 @@ public class ArenaPhase5BTest {
         (ty, param)
     }
 
+    @TestCase
+    func vtableAncestorCacheReusesInstantiationsWithinTheirTypeScope(): Unit {
+        let f = Phase5BFixture()
+        let types = f.c
+        let (parent, _) = GenericVTableInterface(f, "CacheParent")
+        let (child, param) = GenericVTableInterface(f, "CacheChild")
+        let parentDef = types.ReadType(parent).defId
+        let childDef = types.ReadType(child).defId
+        let declaredParent = types.GetClassTy(parentDef, [param])
+        f.Parent(childDef, declaredParent)
+        let int = types.GetInt64Ty()
+        let bool = types.GetBoolTy()
+        let otherArg = types.GetInt32Ty()
+        let childInt = types.GetClassTy(childDef, [int])
+        let childBool = types.GetClassTy(childDef, [bool])
+        let modalChildInt = types.WithModal(childInt, 1)
+        let parentInt = types.GetClassTy(parentDef, [int])
+        let parentBool = types.GetClassTy(parentDef, [bool])
+        let hierarchy = ArenaTypeHierarchy(types, pkg: f.pkg)
+        let lookup = { ty: ChirTypeId => VTableInstantiatedAncestors(types, hierarchy, ty) }
+        let stable = ArrayList<ArrayList<ChirTypeId>>()
+        let provisionalIds = ArrayList<ChirTypeId>()
+
+        types.RunTypeWorkers(4, 1, { i, _ =>
+            if (i == 0) {
+                let ancestors = lookup(childInt)
+                @Expect(ancestors.toArray(), [parentInt])
+                @Expect(refEq(ancestors, lookup(childInt)))
+                @Expect(lookup(childBool).toArray(), [parentBool])
+                @Expect(lookup(modalChildInt).toArray(), [declaredParent])
+                stable.add(ancestors)
+            } else if (i == 1) {
+                @Expect(refEq(stable[0], lookup(childInt)))
+            } else if (i == 2) {
+                let provisional = types.WithModal(childInt, 2)
+                @Expect(ArenaIsProvisionalId(provisional))
+                @Expect(lookup(provisional).toArray(), [declaredParent])
+                provisionalIds.add(provisional)
+            } else {
+                let other = types.GetClassTy(childDef, [otherArg])
+                @Assert(other, provisionalIds[0])
+                @Expect(lookup(other).toArray(), [types.GetClassTy(parentDef, [otherArg])])
+            }
+        }, { _, _ => () })
+    }
+
     private func VTableTestMethod(f: Phase5BFixture, owner: ChirTypeId, name: String, symbol: String, param: ChirTypeId,
         modal!: ModalInfo = ModalInfo(), abstractMethod!: Bool = false): OptFn {
         let receiver = f.c.GetRefTy(f.c.WithModal(owner, UInt8(modal.HashIndex())))

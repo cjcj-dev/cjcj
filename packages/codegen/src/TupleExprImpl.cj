@@ -18,6 +18,9 @@ public func GenerateTupleOrAggregateExpression(irBuilder: IRBuilder2, chirExpr: 
             if (resultCGType.IsOptionLikeRef()) {
                 return GenerateOptionLikeRefEnum(irBuilder, chirExpr, resultTy)
             }
+            if (resultCGType.IsOptionLikeStructNiche()) {
+                return GenerateStructNicheEnum(irBuilder, chirExpr, resultCGType)
+            }
             if (resultCGType.IsOptionLikeNonRef()) {
                 return GenerateOptionLikeNonRefEnum(irBuilder, chirExpr, resultTy, resultCGType)
             }
@@ -100,7 +103,8 @@ private func GenerateNativeStruct(irBuilder: IRBuilder2, chirExpr: ArenaExpr, _:
         let operandValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(idx))
         if (idx < containedTypes.size) {
             let fieldTy = containedTypes[idx].GetOriginal()
-            let fieldPtr = irBuilder.CreateStructGEP(resultCGType.GetLLVMType(), resultValue, UInt32(idx),
+            let physical = resultCGType.layout.PhysicalFieldIndex(UInt32(idx))
+            let fieldPtr = irBuilder.CreateStructGEP(resultCGType.GetLLVMType(), resultValue, physical,
                 name: "struct.field")
             let fieldAddr = CGValue(fieldPtr, GetRefCGType(irBuilder, fieldTy))
             CreateTypedStoreForAddress(irBuilder, operandValue, fieldAddr)
@@ -198,7 +202,8 @@ private func GenerateCommonEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLV
     let allocArgs = ArrayList<LLVMValueRef>()
     allocArgs.add(enumCaseTi)
     allocArgs.add(irBuilder.GetSizeFromTypeInfo(enumCaseTi))
-    let enumVal = irBuilder.CallClassIntrinsicAlloc(allocArgs)
+    let enumVal = irBuilder.CallClassIntrinsicAlloc(allocArgs, isLocal: enumType.IsLocalRegion())
+    let writeKind = RegionWriteKind(enumType)
     if (genericArgs.isEmpty()) {
         let elemTypes = ArrayList<LLVMTypeRef>()
         var idx: Int64 = 0
@@ -227,7 +232,7 @@ private func GenerateCommonEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLV
             let fieldPtr = irBuilder.CreateStructGEP(layoutType, castedEnumValPtr, UInt32(idx))
             cgCtx.SetBasePtr(fieldPtr, enumVal)
             let cgAddr = CGValue(fieldPtr, fieldAddrType)
-            irBuilder.CreateStore(cgMod.GetMappedCGValue(field), cgAddr)
+            CreateTypedStoreForAddress(irBuilder, cgMod.GetMappedCGValue(field), cgAddr, writeKind: writeKind)
             idx++
         }
     } else {
@@ -255,7 +260,7 @@ private func GenerateCommonEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLV
             }
             cgCtx.SetBasePtr(fieldAddr, enumVal)
             let cgAddr = CGValue(fieldAddr, fieldAddrType)
-            irBuilder.CreateStore(cgMod.GetMappedCGValue(field), cgAddr)
+            CreateTypedStoreForAddress(irBuilder, cgMod.GetMappedCGValue(field), cgAddr, writeKind: writeKind)
             idx++
         }
     }
@@ -284,6 +289,7 @@ private func GenerateOptionLikeTEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr,
     // directly in that slot. Every other construction keeps the Option box plus whole-value copy.
     let forwardedDest = FindForwardableSRetDestination(irBuilder, chirExpr, enumTy, i8PtrTy)
     let enumValue = forwardedDest ?? irBuilder.CallAllocaGeneric(enumTy)
+    let writeKind = RegionWriteKind(enumTy)
     let payload = irBuilder.GetPayloadFromObject(enumValue)
     let castedPayload = irBuilder.CreateBitCast(payload, i8PtrTy)
     let typeArgs = enumTy.GetTypeArgs()
@@ -306,9 +312,11 @@ private func GenerateOptionLikeTEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr,
     irBuilder.SetInsertPoint(blocks[0])
     if (hasAssociatedValue) {
         let associatedValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(1))
-        irBuilder.CallGCWrite(associatedValue.GetRawValue(), enumValue, castedPayload, GCWriteStrength.STRONG, writeKind: RegionWriteKind(enumTy))
+        irBuilder.CallGCWrite(associatedValue.GetRawValue(), enumValue, castedPayload, GCWriteStrength.STRONG,
+            writeKind: writeKind)
     } else {
-        irBuilder.CallGCWrite(unsafe { LLVMConstNull(i8PtrTy) }, enumValue, castedPayload, GCWriteStrength.STRONG, writeKind: RegionWriteKind(enumTy))
+        irBuilder.CallGCWrite(unsafe { LLVMConstNull(i8PtrTy) }, enumValue, castedPayload, GCWriteStrength.STRONG,
+            writeKind: writeKind)
     }
     irBuilder.CreateBr(blocks[2])
 
@@ -323,7 +331,8 @@ private func GenerateOptionLikeTEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr,
         let associatedValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(1))
         let associatedCGType = irBuilder.GetCGModule().GetArenaCGType(associatedType)
         let associatedTypeSize = irBuilder.GetLayoutSize32(associatedType, associatedCGType)
-        irBuilder.CallGCWriteGeneric(enumValue, associatedPtr, associatedValue.GetRawValue(), associatedTypeSize, writeKind: RegionWriteKind(enumTy))
+        irBuilder.CallGCWriteGeneric(enumValue, associatedPtr, associatedValue.GetRawValue(), associatedTypeSize,
+            writeKind: writeKind)
         let selectorValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(0)).GetRawValue()
         let selectorPtr = irBuilder.CreateBitCast(irBuilder.GetPayloadFromObject(enumValue),
             unsafe { LLVMPointerType(i1Ty, 1u32) })
@@ -343,7 +352,8 @@ private func GenerateOptionLikeTEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr,
         let associatedValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(1))
         let associatedCGType = irBuilder.GetCGModule().GetArenaCGType(associatedType)
         let associatedTypeSize = irBuilder.GetLayoutSize32(associatedType, associatedCGType)
-        irBuilder.CallGCWriteGeneric(enumValue, associatedPtr, associatedValue.GetRawValue(), associatedTypeSize, writeKind: RegionWriteKind(enumTy))
+        irBuilder.CallGCWriteGeneric(enumValue, associatedPtr, associatedValue.GetRawValue(), associatedTypeSize,
+            writeKind: writeKind)
     }
     irBuilder.CreateBr(blocks[2])
 
@@ -456,6 +466,21 @@ private func GenerateOptionLikeRefEnum(irBuilder: IRBuilder2, chirExpr: ArenaExp
     }
     let associatedOperand = chirExpr.Operand(1)
     return irBuilder.GetCGModule().GetMappedCGValue(associatedOperand).GetRawValue()
+}
+
+private func GenerateStructNicheEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr, enumType: ArenaCGType): LLVMValueRef {
+    if (chirExpr.OperandCount() <= 1) {
+        // Entry allocas of reference-bearing aggregates are zero-initialized.
+        return irBuilder.CreateEntryAlloca(enumType, name: "enum.none")
+    }
+    let payload = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(1)).GetRawValue()
+    if (irBuilder.GetPointerAddressSpace(payload) == Some(0u32)) { return payload }
+    if (irBuilder.GetPointerAddressSpace(payload).isSome()) {
+        return irBuilder.CreateLoad(enumType.GetLLVMType(), payload, chirType: enumType.GetAssociatedValueTypeOfOptionLike())
+    }
+    let storage = irBuilder.CreateEntryAlloca(enumType, name: "enum.some")
+    irBuilder.CreateStore(payload, storage)
+    return storage
 }
 
 private func GenerateOptionLikeNonRefEnum(irBuilder: IRBuilder2, chirExpr: ArenaExpr, resultTy: ArenaTypeRef,

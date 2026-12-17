@@ -1,6 +1,7 @@
 package cjcj::chir.opt
 
 import cjcj::chir.*
+import cjcj::basic.Linkage as BasicLinkage
 import std.collection.*
 
 // A class value can have one reference layer. Further layers address storage.
@@ -112,12 +113,13 @@ public struct ArenaTypeFact <: Equatable<ArenaTypeFact> {
 }
 
 // Exact dynamic types are stored by physical value index as ArenaTypeFact
-// lattice elements. The analysis is purely intraprocedural: cross-function
-// facts are obtained through inlining followed by local propagation.
+// lattice elements. Direct calls can also use exact returns proved for small,
+// package-local factory bodies before rewriting any call sites.
 public class ArenaTypeAnalysis {
     private let body: ChirBodyReader
     private let types: ChirTypeArena
     private let subtypes: HashMap<UInt64, Bool>
+    private let factoryReturns: HashMap<FuncId, ChirTypeId>
     private let concrete: Array<ArenaTypeFact>
     private let reachable: Array<Bool>
     private let slots: Array<UInt32>
@@ -127,9 +129,11 @@ public class ArenaTypeAnalysis {
 
     public init(body: ChirBodyReader) { this(body, subtypes: HashMap<UInt64, Bool>()) }
 
-    init(body: ChirBodyReader, subtypes!: HashMap<UInt64, Bool>) {
+    init(body: ChirBodyReader, subtypes!: HashMap<UInt64, Bool>,
+        factoryReturns!: HashMap<FuncId, ChirTypeId> = HashMap<FuncId, ChirTypeId>()) {
         this.body = body
         this.subtypes = subtypes
+        this.factoryReturns = factoryReturns
         types = (body.Types() as ChirTypeArena).getOrThrow()
         concrete = Array<ArenaTypeFact>(Int64(body.ValueCount()), repeat: ArenaTypeFact.Bottom)
         slots = Array<UInt32>(concrete.size, repeat: ARENA_INVALID_ID)
@@ -310,13 +314,100 @@ public class ArenaTypeAnalysis {
             case ExprKind.APPLY | ExprKind.TRY_APPLY =>
                 let callee = body.Operand(expr, 0)
                 if (ArenaValueTag(callee) != ARENA_FUNCTION) { return ArenaTypeFact.Top }
-                let id = body.ReadValue(callee).meta
-                if (body.FirstSuccessor(expr) >= 2 && ArenaOptConstructorReturnsReceiver(types, types.ReadFunction(id))) {
+                let target = body.ReadValue(callee)
+                let fn = types.ReadFunction(target.meta)
+                if (body.FirstSuccessor(expr) >= 2 && ArenaOptConstructorReturnsReceiver(types, fn)) {
                     let receiver = Fact(body.Operand(expr, 1))
                     if (receiver.IsBottom() || receiver.IsExact()) { return receiver }
+                }
+                if (let Some(exact) <- factoryReturns.get(target.meta)) {
+                    let (name, _) = body.ValueNames(callee)
+                    if (target.typeId == fn.signature && (name == ARENA_INVALID_ID || name == fn.name) &&
+                        ArenaCallPayload(body, body.Payload(expr)).typeArgs.len == 0 &&
+                        Subtype(exact, ArenaOptValueType(types, resultType))) { return ArenaTypeFact.Of(exact) }
                 }
             case _ => ()
         }
         return ArenaTypeFact.Top
     }
+}
+
+func ArenaFactoryReturns(pkg: ChirArenaPackage): HashMap<FuncId, ChirTypeId> {
+    let types = pkg.typeArena
+    let returns = HashMap<FuncId, ChirTypeId>()
+    let subtypes = HashMap<UInt64, Bool>()
+    for (id in 0..types.FunctionCount()) {
+        let body = pkg.GetBody(id) ?? continue
+        let root = body.RootGroup()
+        if (root == ARENA_INVALID_ID || body.GroupCount() != 1 || body.ExprCount() > 32) { continue }
+        let group = body.ReadGroup(root)
+        if (group.blockLen != 1) { continue }
+        let fn = types.ReadFunction(id)
+        if (!fn.defined || fn.signature == ARENA_INVALID_ID || fn.genericParams.len != 0 || fn.isCFFIWrapper ||
+            (fn.sourceSignature != ARENA_INVALID_ID && fn.sourceSignature != fn.signature) ||
+            pkg.FunctionLinkTypeInfo(id) != BasicLinkage.INTERNAL || IsCFunc(types, fn.signature)) { continue }
+        let sig = types.ReadType(fn.signature)
+        if (sig.argLen == 0) { continue }
+        let declared = ArenaOptValueType(types, types.TypeArgument(fn.signature, sig.argLen - 1))
+        if (!IsClass(types, declared) || ArenaIsGenericOrThisType(types, declared) || ArenaOptFinal(types, declared)) {
+            continue
+        }
+        let value = ArenaFactoryReturnValue(body, group)
+        if (value == ARENA_INVALID_ID) { continue }
+        if (!ArenaReturnsFreshAllocation(body, value)) { continue }
+        let exact = ArenaTypeAnalysis(body, subtypes: subtypes).ConcreteType(value)
+        if (IsClass(types, exact) && !ArenaIsGenericOrThisType(types, exact) &&
+            ArenaCachedSubtype(types, exact, declared, subtypes)) {
+            returns[id] = exact
+        }
+    }
+    return returns
+}
+
+private func ArenaFactoryReturnValue(body: ChirBodyReader, group: GroupSlot): ValId {
+    let exit = body.ReadBlock(group.entry).lastExpr
+    if (exit == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(exit).kind) != ExprKind.EXIT) { return ARENA_INVALID_ID }
+    let slot = group.returnValue
+    if (slot == ARENA_INVALID_ID) {
+        return if (body.OperandCount(exit) == 1) { body.Operand(exit, 0) } else { ARENA_INVALID_ID }
+    }
+    if (body.OperandCount(exit) != 0) { return ARENA_INVALID_ID }
+    let row = body.ReadValue(slot)
+    if (row.defExpr == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(row.defExpr).kind) != ExprKind.ALLOCATE) {
+        return ARENA_INVALID_ID
+    }
+    var value = ARENA_INVALID_ID
+    for (i in 0..row.userLen) {
+        let use = body.User(slot, i)
+        match (ArenaExprKind(body.ReadExpr(use).kind)) {
+            case ExprKind.STORE =>
+                if (value != ARENA_INVALID_ID || body.Operand(use, 1) != slot) { return ARENA_INVALID_ID }
+                value = body.Operand(use, 0)
+            case ExprKind.LOAD | ExprKind.EXIT | ExprKind.DEBUGEXPR => ()
+            case _ => return ARENA_INVALID_ID
+        }
+    }
+    return value
+}
+
+private func ArenaReturnsFreshAllocation(body: ChirBodyReader, returned: ValId): Bool {
+    var value = returned
+    for (_ in 0..body.ExprCount()) {
+        if (ArenaValueTag(value) != ARENA_LOCAL) { return false }
+        let def = body.ReadValue(value).defExpr
+        if (def == ARENA_INVALID_ID) { return false }
+        match (ArenaExprKind(body.ReadExpr(def).kind)) {
+            case ExprKind.ALLOCATE => return IsClass(body.Types(), ArenaPayloadType(body, def))
+            case ExprKind.CLASS_STATIC_CAST => value = body.Operand(def, 0)
+            case ExprKind.APPLY =>
+                let callee = body.Operand(def, 0)
+                if (ArenaValueTag(callee) != ARENA_FUNCTION || body.FirstSuccessor(def) < 2 ||
+                    !ArenaOptConstructorReturnsReceiver(body.Types(), body.Types().ReadFunction(body.ReadValue(callee).meta))) {
+                    return false
+                }
+                value = body.Operand(def, 1)
+            case _ => return false
+        }
+    }
+    return false
 }

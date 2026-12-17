@@ -125,18 +125,23 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ArenaExpr): LLVMV
     let sourceValue = boxExpr.Operand(0)
     let sourceCGValue = irBuilder.GetCGModule().GetMappedCGValue(sourceValue)
     let sourceRawValue = sourceCGValue.GetRawValue()
-    let sourceTy = boxExpr.Operand(0).GetType() ?? return sourceRawValue
+    let sourceTy = sourceValue.GetType() ?? return sourceRawValue
+    let targetTy = boxExpr.ResultType() ?? return sourceRawValue
+    if (sourceTy.IsNothing()) {
+        return unsafe { LLVMConstNull(irBuilder.GetCGModule().GetArenaCGType(targetTy).GetLLVMType()) }
+    }
     let sourceCGType = irBuilder.GetCGModule().GetArenaCGType(sourceTy)
-    if (let Some(targetTy) <- boxExpr.ResultType()) {
-        if (let Some(result) <- GenerateGenericTypeCast(irBuilder, sourceCGValue, sourceTy, targetTy)) {
-            return result
-        }
+    if (let Some(result) <- GenerateGenericTypeCast(irBuilder, sourceCGValue, sourceTy, targetTy)) {
+        return result
     }
     if (sourceCGType.IsReference()) {
         return sourceRawValue
     }
+    let boxType = targetTy.StripAllRefs()
+    let isLocal = boxType.IsLocalRegion()
+    let writeKind = RegionWriteKind(boxType)
     if (sourceCGType.GetSize().isSome()) {
-        let objectValue = irBuilder.CallClassIntrinsicAlloc(DeRef(sourceTy))
+        let objectValue = irBuilder.CallClassIntrinsicAlloc(DeRef(sourceTy), isLocal)
         let payloadPtr = irBuilder.GetPayloadFromObject(objectValue)
         let payloadElementType = if (sourceTy.IsRef()) {
             sourceCGType.GetPointeeCGType().getOrThrow().GetLLVMType()
@@ -151,7 +156,7 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ArenaExpr): LLVMV
         }
         let addrCGType = irBuilder.GetCGModule().GetArenaCGType(addrTy, addrSpace: 1u32)
         CreateTypedStoreForAddress(irBuilder, sourceCGValue, CGValue(addr, addrCGType),
-            strength: GCWriteStrength.STRONG)
+            strength: GCWriteStrength.STRONG, writeKind: writeKind)
         return objectValue
     }
     if (IsThisArgOfStructMethod(sourceValue)) {
@@ -164,7 +169,7 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ArenaExpr): LLVMV
         let sourceType = DeRef(sourceTy)
         let typeInfo = irBuilder.CreateTypeInfo(sourceType)
         let size = irBuilder.GetLayoutSize_32(sourceType)
-        let tmp = irBuilder.CallClassIntrinsicAlloc(ArrayList<LLVMValueRef>([typeInfo, size]))
+        let tmp = irBuilder.CallClassIntrinsicAlloc(ArrayList<LLVMValueRef>([typeInfo, size]), isLocal: isLocal)
         let payloadPtr = irBuilder.GetPayloadFromObject(tmp)
         if (irBuilder.IsTypeContainsRef(sourceCGType.GetLLVMType())) {
             let args = ArrayList<LLVMValueRef>()
@@ -172,10 +177,18 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ArenaExpr): LLVMV
             args.add(payloadPtr)
             args.add(copySource)
             args.add(size)
-            irBuilder.CallGCWriteAgg(sourceCGType.GetLayoutType(), args)
+            irBuilder.CallGCWriteAgg(sourceCGType.GetLayoutType(), args, writeKind: writeKind)
         } else {
-            irBuilder.CallGCWriteGenericPayloadFromSrc(tmp, copySource, size, typeInfo)
+            irBuilder.CallGCWriteGenericPayloadFromSrc(tmp, copySource, size, typeInfo, isLocal: isLocal)
         }
+        return tmp
+    }
+    if (sourceTy.IsStruct() && boxType.IsClass() && boxType.GetClassDef().IsInterface()) {
+        let typeInfo = irBuilder.CreateTypeInfo(sourceTy)
+        let tmp = irBuilder.CallIntrinsicAllocaGeneric(
+            ArrayList<LLVMValueRef>([typeInfo, irBuilder.GetSizeFromTypeInfo(typeInfo)]), isLocal: isLocal)
+        irBuilder.CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>([tmp, sourceRawValue, typeInfo]),
+            isLocal: isLocal)
         return tmp
     }
     return sourceRawValue
@@ -241,6 +254,7 @@ private func EmitCastToGenericExpression(irBuilder: IRBuilder2, transformExpr: A
     let sourceCGValue = cgMod.GetMappedCGValue(sourceValue)
     let targetTy = transformExpr.ResultType() ?? return sourceCGValue.GetRawValue()
     let sourceTy = transformExpr.Operand(0).GetType() ?? return sourceCGValue.GetRawValue()
+    if (sourceTy.IsNothing()) { return unsafe { LLVMConstNull(cgMod.GetArenaCGType(targetTy).GetLLVMType()) } }
     let srcCGType = cgMod.GetArenaCGType(sourceTy)
     let targetCGType = cgMod.GetArenaCGType(targetTy)
     if (srcCGType.IsReference() && targetTy.IsGeneric()) {
@@ -253,7 +267,8 @@ private func EmitCastToGenericExpression(irBuilder: IRBuilder2, transformExpr: A
             }
         }
     }
-    let boxedValue = irBuilder.CallClassIntrinsicAlloc(sourceTy.StripAllRefs())
+    let boxType = targetTy.StripAllRefs()
+    let boxedValue = irBuilder.CallClassIntrinsicAlloc(sourceTy.StripAllRefs(), boxType.IsLocalRegion())
     let payloadPtr = irBuilder.GetPayloadFromObject(boxedValue)
     let elemLLVMType = if (sourceTy.IsRef()) {
         (srcCGType.GetPointeeCGType() ?? srcCGType).GetLLVMType()
@@ -279,7 +294,7 @@ private func EmitCastToGenericExpression(irBuilder: IRBuilder2, transformExpr: A
         sourceCGValue
     }
     CreateTypedStoreForAddress(irBuilder, valueForStore, CGValue(addr, addrCGType),
-        strength: GCWriteStrength.STRONG)
+        strength: GCWriteStrength.STRONG, writeKind: RegionWriteKind(boxType))
     return boxedValue
 }
 
@@ -315,7 +330,7 @@ private func EmitCastToConcreteExpression(irBuilder: IRBuilder2,
             irBuilder.SetInsertPoint(handleNonRefBB)
             let sizeOfSource = irBuilder.GetSizeFromTypeInfo(sourceTI)
             let boxedValue = irBuilder.CallIntrinsicAllocaGeneric(
-                ArrayList<LLVMValueRef>([sourceTI, sizeOfSource]), isLocal: targetTy.IsLocalRegion())
+                ArrayList<LLVMValueRef>([sourceTI, sizeOfSource]), isLocal: targetTy.StripAllRefs().IsLocalRegion())
             let sourceRawValue = cgValue.GetRawValue()
             let basePtrOfSource = cgMod.GetCGContext().GetBasePtrOf(sourceRawValue).getOrThrow()
             irBuilder.CallGCReadGeneric(boxedValue, basePtrOfSource, sourceRawValue, sizeOfSource)
@@ -377,14 +392,15 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
         if (sourceCGType.GetSize().isSome()) {
             let typeInfoOfSource = irBuilder.CreateTypeInfo(sourceTy)
             let temp = irBuilder.CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>(
-                [typeInfoOfSource, irBuilder.GetLayoutSize32(sourceTy, sourceCGType)]), isLocal: targetTy.IsLocalRegion())
+                [typeInfoOfSource, irBuilder.GetLayoutSize32(sourceTy, sourceCGType)]),
+                isLocal: targetTy.StripAllRefs().IsLocalRegion())
             let payloadPtr = irBuilder.GetPayloadFromObject(temp)
             let addr = irBuilder.CreateBitCast(payloadPtr,
                 unsafe { LLVMPointerType(sourceCGType.GetLLVMType(), 1u32) })
             let addrType = cgMod.GetArenaCGType(
                 irBuilder.GetCGContext().declarations.GetRefTy(sourceTy), addrSpace: 1u32)
             CreateTypedStoreForAddress(irBuilder, sourceCGValue, CGValue(addr, addrType),
-                strength: GCWriteStrength.STRONG)
+                strength: GCWriteStrength.STRONG, writeKind: RegionWriteKind(targetTy.StripAllRefs()))
             return Some(temp)
         }
         return Some(sourceValue)
@@ -413,8 +429,9 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
     } else if (IsStructRef(sourceTy) && targetCGType.IsDynamicClassRef()) {
         let typeInfo = irBuilder.CreateTypeInfo(sourceTy)
         let size = irBuilder.GetLayoutSize_32(sourceTy)
-        let temp = irBuilder.CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfo, size]), isLocal: targetTy.IsLocalRegion())
-        irBuilder.CallGCWriteGenericPayloadFromSrc(temp, sourceValue, size, typeInfo)
+        let isLocal = targetTy.StripAllRefs().IsLocalRegion()
+        let temp = irBuilder.CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfo, size]), isLocal: isLocal)
+        irBuilder.CallGCWriteGenericPayloadFromSrc(temp, sourceValue, size, typeInfo, isLocal: isLocal)
         return Some(temp)
     } else if (sourceCGType.IsDynamicClassRef() && IsStructRef(targetTy)) {
         return None
@@ -432,8 +449,17 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
     } else if (sourceCGType.IsStaticStruct() && targetCGType.IsDynamicStruct()) {
         let typeInfo = irBuilder.CreateTypeInfo(sourceTy)
         let size = irBuilder.GetLayoutSize_32(sourceTy)
-        let temp = irBuilder.CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfo, size]), isLocal: targetTy.IsLocalRegion())
-        irBuilder.CallGCWriteGenericPayloadFromSrc(temp, sourceValue, size, typeInfo)
+        let boxType = targetTy.StripAllRefs()
+        let temp = irBuilder.CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfo, size]),
+            isLocal: boxType.IsLocalRegion())
+        if (irBuilder.IsTypeContainsRef(sourceCGType.GetLLVMType())) {
+            irBuilder.CallGCWriteAgg(sourceCGType.GetLayoutType(),
+                ArrayList<LLVMValueRef>([temp, irBuilder.GetPayloadFromObject(temp), sourceValue, size]),
+                untrustedRef: Some(irBuilder.IsUntrustedRefCHIRType(sourceTy)), writeKind: RegionWriteKind(boxType))
+        } else {
+            irBuilder.CallGCWriteGenericPayloadFromSrc(temp, sourceValue, size, typeInfo,
+                isLocal: boxType.IsLocalRegion())
+        }
         return Some(temp)
     } else if (sourceCGType.IsDynamicStruct() && targetCGType.IsStaticStruct()) {
         let tmp = irBuilder.CreateEntryAlloca(targetCGType)
@@ -581,8 +607,10 @@ public func CastValueToType(irBuilder: IRBuilder2, sourceValue: LLVMValueRef, so
         return irBuilder.CreateNullValue(targetTy)
     }
     if (sourceTy.StripAllRefs().IsValueType() && IsObjectReferenceType(targetTy)) {
-        let objectValue = irBuilder.CallValueIntrinsicAlloc(sourceTy)
-        irBuilder.StoreValueToObjectPayload(objectValue, sourceValue, sourceTy)
+        if (sourceTy.IsNothing()) { return unsafe { LLVMConstNull(targetLLVMType) } }
+        let objectValue = irBuilder.CallValueIntrinsicAlloc(sourceTy, targetTy)
+        irBuilder.StoreValueToObjectPayload(objectValue, sourceValue, sourceTy,
+            writeKind: RegionWriteKind(targetTy.StripAllRefs()))
         return objectValue
     }
     if (sourceTy.IsInteger() && targetTy.IsInteger()) {

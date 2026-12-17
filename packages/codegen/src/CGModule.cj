@@ -209,7 +209,7 @@ public class CGModule {
     public func GetArenaLLVMDeclarations(): ArenaCGModuleDeclarations {
         if (arenaLLVMDecls.isNone()) {
             let emitter = ArenaCGModuleDeclarations(GetArenaTypeLayouts(), module.getOrThrow(), cgCtx.GetCompileOptions(),
-                parallel: cgCtx.IsCGParallelEnabled())
+                parallel: cgCtx.IsCGParallelEnabled(), escapes: cgCtx.GetCGPkgContext().arenaEscapeAnalysis)
             emitter.extensionStarts = extensionDefStartIndices
             emitter.extensionMatches = extensionMatches
             arenaLLVMDecls = emitter
@@ -800,6 +800,23 @@ public class CGModule {
             let rawArg = cgFunc.GetArgByIndexFromCHIR(idx)
             var mappedArg = rawArg
             let signature = cgFunc.signature
+            if (signature.HasDirectAggregateParam(idx)) {
+                let storage = signature.GetParamType(this, idx)
+                if (CanUseRegisterAggregateValue(param, this)) {
+                    SetOrUpdateMappedCGValue(param, CGValue(rawArg, storage))
+                } else {
+                    let entry = GetCodeGenBody(chirFunc).Root().entry
+                    try (builder = IRBuilder2(this)) {
+                        builder.SetInsertCGFunction(cgFunc)
+                        builder.SetInsertPoint(CreateOrGetMappedBB(builder, rawFunction, entry))
+                        let slot = builder.CreateEntryAlloca(storage, name: "arg.addr")
+                        builder.CreateStore(rawArg, slot)
+                        FixedCGTypeOfFuncArg(this, param, slot)
+                    }
+                }
+                idx++
+                continue
+            }
             if (idx == 0) {
                 let withTIBody = HasAttributeAtIndex(cgFunc.GetRawFunction(), UInt32.Max,
                     THIS_PARAM_HAS_TI_ATTR)
@@ -1232,7 +1249,8 @@ public class CGModule {
     private func ShouldUseRefCGTypeForTupleExpressionResult(value: ArenaCGType): Bool {
         let base = value.StripRefs()
         return base.kind == TypeKind.TYPE_STRUCT || base.kind == TypeKind.TYPE_TUPLE ||
-            base.IsOptionLikeNonRef() || base.IsAllAssociatedValuesAreNonRef() || base.IsZeroSizeEnum()
+            base.IsOptionLikeNonRef() || base.IsOptionLikeStructNiche() ||
+            base.IsAllAssociatedValuesAreNonRef() || base.IsZeroSizeEnum()
     }
 }
 

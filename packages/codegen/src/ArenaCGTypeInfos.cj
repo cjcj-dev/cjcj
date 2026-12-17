@@ -252,7 +252,10 @@ class ArenaCGTypeInfos {
         values[TypeInfoLayout.fieldsIndex] = ArrayPointer(name + ".fields", infoPtr, TypeInfoValues(fields, infoPtr), ptr,
             CJTI_FIELDS_ATTR, unnamed: true)
         let offsets = ArrayList<LLVMValueRef>(fields.size, { i =>
-            unsafe { LLVMConstInt(i32, layouts.data.GetOffsetOfElement(layout.layoutType, UInt32(i)), 0) }
+            let offset = if (layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_STRUCT_NICHE) {
+                0u64
+            } else { layouts.data.GetOffsetOfElement(layout.layoutType, UInt32(i)) }
+            unsafe { LLVMConstInt(i32, offset, 0) }
         })
         values[TypeInfoLayout.fieldOffsetsIndex] = ArrayPointer(name + ".offsets", i32, offsets,
             unsafe { LLVMPointerType(i32, 0) }, CJTI_OFFSETS_ATTR)
@@ -333,23 +336,31 @@ class ArenaCGTypeInfos {
         return args
     }
 
-    private func Fields(ty: ArenaCGTypeUse, enumLayout: Option<ArenaCGTypeLayout>): ArrayList<ArenaCGTypeUse> {
+    private func Fields(ty: ArenaCGTypeUse, typeLayout: Option<ArenaCGTypeLayout>): ArrayList<ArenaCGTypeUse> {
         let fields = ArrayList<ArenaCGTypeUse>()
         if (ty.IsAutoEnv()) {
             let word = ArenaCGTypeUse(decls, if (layouts.target.Is32BitPointer()) { TypeKind.TYPE_INT32 } else { TypeKind.TYPE_INT64 })
             fields.add(word)
             fields.add(word)
         }
-        if (ty.kind == TypeKind.TYPE_CLASS || ty.kind == TypeKind.TYPE_STRUCT) { fields.add(all: ty.Fields()) }
-        else if (ty.kind == TypeKind.TYPE_TUPLE) {
+        if (ty.kind == TypeKind.TYPE_STRUCT && let Some(layout) <- typeLayout) {
+            // CJIRVerifier checks both TypeInfo tables against LLVM element
+            // order. The runtime also walks the types to derive size and GC info.
+            let members = ty.Fields()
+            for (i in 0..members.size) { fields.add(members[Int64(layout.LogicalFieldIndex(UInt32(i)))]) }
+        } else if (ty.kind == TypeKind.TYPE_CLASS || ty.kind == TypeKind.TYPE_STRUCT) {
+            fields.add(all: ty.Fields())
+        } else if (ty.kind == TypeKind.TYPE_TUPLE) {
             for (i in 0..ty.row.argLen) { fields.add(ty.Arg(i)) }
         } else if (ty.kind == TypeKind.TYPE_ENUM) {
-            let layout = enumLayout.getOrThrow()
+            let layout = typeLayout.getOrThrow()
             match (layout.enumKind) {
                 case CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED |
                     CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_OTHER =>
                     fields.add(ArenaCGTypeUse(decls, TypeKind.TYPE_INT32))
-                case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF =>
+                case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF |
+                    CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_STRUCT_NICHE =>
+                    // The runtime skips the placeholder and uses the declared payload at offset zero.
                     fields.add(ZeroSizedType())
                     fields.add(layout.associated.getOrThrow())
                 case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF | CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T =>

@@ -23,10 +23,11 @@ test('documented repository scripts and workflow entry points resolve', () => {
   const files = ['README.md', 'tests/README.md', ...fs.globSync(
     ['docs/**/*.md', '.github/workflows/*.yml'], { cwd: repo },
   )];
-  const script = /(?:\b(?:scripts|tests?|ci|build|runtime_shim|schema)\/|\.github\/workflows\/)[\w*./-]+\.(?:py|mjs|sh|ps1|bat|yml|fbs)\b/g;
+  // Check repository paths and skip suffixes of paths qualified by another tree.
+  const script = /(?<![\w/-])(?:\.\.?\/)*((?:(?:scripts|tests?|ci|build|runtime_shim|schema)\/|\.github\/workflows\/)[\w*./-]+\.(?:py|mjs|sh|ps1|bat|yml|fbs))\b/g;
   for (const file of files) {
     const body = fs.readFileSync(path.join(repo, file), 'utf8');
-    for (const ref of new Set(body.match(script))) {
+    for (const ref of new Set([...body.matchAll(script)].map((match) => match[1]))) {
       assert.ok(fs.globSync(ref, { cwd: repo }).length, file + ' references missing ' + ref);
     }
   }

@@ -12,6 +12,50 @@ private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
 private let LLVM_ARRAY_TYPE_KIND: Int32 = 11
 private let LLVM_POINTER_TYPE_KIND: Int32 = 12
 
+func SupportsSmallAggregateRegisterABI(target: TripleInfo): Bool {
+    match (target.arch) {
+        case ArchType.X86_64 => target.os == OSType.LINUX || target.os == OSType.DARWIN
+        case ArchType.AARCH64 | ArchType.ARM64 =>
+            target.os == OSType.LINUX || target.os == OSType.DARWIN || target.os == OSType.IOS
+        case _ => false
+    }
+}
+
+func IsSmallRegisterAggregate(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout): Bool {
+    let size = layout.knownSize ?? return false
+    let raw = layout.valueType
+    if (size <= 0 || size > 16 || !isStructTy(raw) || unsafe { LLVMIsPackedStruct(raw) } != 0) { return false }
+    match (ty.kind) {
+        case TypeKind.TYPE_STRUCT =>
+            let def = ty.decls.types.ReadDefinition(ty.row.defId)
+            if (def.isCStruct || def.hasAlignment || ty.row.argLen != 0 || !ty.Fields().all(IsRegisterScalar)) {
+                return false
+            }
+        case TypeKind.TYPE_TUPLE =>
+            for (i in 0..ty.row.argLen) {
+                if (!IsRegisterScalar(ty.Arg(i))) { return false }
+            }
+        case TypeKind.TYPE_ENUM =>
+            if (layout.enumKind != CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF ||
+                !(layout.associated.map(IsRegisterScalar) ?? false)) { return false }
+        case _ => return false
+    }
+    // The return lowering sees each LLVM leaf separately. A small storage size
+    // alone cannot bound the number of registers, and pointers might be GC roots.
+    let fields = GetStructElements(raw)
+    return !fields.isEmpty() && fields.size <= 2 && fields.all({ field =>
+        let kind = unsafe { LLVMGetTypeKind(field) }
+        kind == LLVM_FLOAT_TYPE_KIND || kind == LLVM_DOUBLE_TYPE_KIND ||
+            (kind == LLVM_INTEGER_TYPE_KIND && unsafe { LLVMGetIntTypeWidth(field) } <= 64u32)
+    })
+}
+
+private func IsRegisterScalar(ty: ArenaCGTypeUse): Bool {
+    // Some address-only CHIR types use an i8 placeholder in LLVM layouts.
+    return ty.row.kind >= UInt8(TypeKindIndex(TypeKind.TYPE_INT8)) &&
+        ty.row.kind <= UInt8(TypeKindIndex(TypeKind.TYPE_BOOLEAN))
+}
+
 // Use the same target decision for signature classification and argument conversion.
 struct CTargetABI {
     let sysV: Bool
@@ -340,8 +384,10 @@ class ArenaCGCFunctionType {
         if (ty.kind == TypeKind.TYPE_STRUCT) {
             let fields = ty.Fields()
             for (i in 0..fields.size) {
-                let location = offset + layouts.data.GetOffsetOfElement(layout.valueType, UInt32(i))
-                if (!CollectLeaves(fields[i], layouts.Resolve(fields[i]).getOrThrow(), location, leaves)) { return false }
+                let physical = UInt32(i)
+                let field = fields[Int64(layout.LogicalFieldIndex(physical))]
+                let location = offset + layouts.data.GetOffsetOfElement(layout.valueType, physical)
+                if (!CollectLeaves(field, layouts.Resolve(field).getOrThrow(), location, leaves)) { return false }
             }
         } else if (ty.kind == TypeKind.TYPE_VARRAY) {
             let element = ty.Arg(0)

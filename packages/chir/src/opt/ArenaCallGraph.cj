@@ -46,25 +46,25 @@ public class ArenaCallGraph {
 
     private func BuildDirectEdges(pkg: ChirArenaPackage, jobs: Int64): Unit {
         let counts = Array<HashMap<FuncId, UInt32>>(min(jobs, directEdges.size), { _ => HashMap<FuncId, UInt32>() })
-        pkg.typeArena.WithReadOnlyTypes({ =>
-            ArenaForEachFunctionWorker(pkg, jobs, { worker =>
-                let calls = counts[worker]
-                { id: FuncId, body: ChirFuncArena =>
-                    let seen = HashSet<FuncId>()
-                    let outgoing = ArrayList<FuncId>()
-                    for (expr in 0..body.ExprCount()) {
-                        if (body.IsDeleted(expr)) { continue }
-                        let kind = ArenaKind(body, expr)
-                        if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { continue }
-                        let value = body.Operand(expr, 0)
-                        if (ArenaValueTag(value) != ARENA_FUNCTION) { continue }
-                        let target = body.ReadValue(value).meta
-                        calls[target] = (calls.get(target) ?? 0u32) + 1
-                        if (seen.add(target)) { outgoing.add(target) }
-                    }
-                    if (!outgoing.isEmpty()) { directEdges[Int64(id)] = Some(outgoing) }
+        // Direct edges use only body-local operands and function IDs. CodeGen
+        // can request them while it holds the arena's read-only type scope.
+        ArenaForEachFunctionWorker(pkg, jobs, { worker =>
+            let calls = counts[worker]
+            { id: FuncId, body: ChirFuncArena =>
+                let seen = HashSet<FuncId>()
+                let outgoing = ArrayList<FuncId>()
+                for (expr in 0..body.ExprCount()) {
+                    if (body.IsDeleted(expr)) { continue }
+                    let kind = ArenaKind(body, expr)
+                    if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { continue }
+                    let value = body.Operand(expr, 0)
+                    if (ArenaValueTag(value) != ARENA_FUNCTION) { continue }
+                    let target = body.ReadValue(value).meta
+                    calls[target] = (calls.get(target) ?? 0u32) + 1
+                    if (seen.add(target)) { outgoing.add(target) }
                 }
-            })
+                if (!outgoing.isEmpty()) { directEdges[Int64(id)] = Some(outgoing) }
+            }
         })
         for (worker in counts) {
             for ((id, n) in worker) { directCalls[Int64(id)] += n }

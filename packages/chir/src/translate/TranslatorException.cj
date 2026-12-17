@@ -116,8 +116,16 @@ extend Translator {
     }
 
     public func Visit(expr: AstExclaveExpr): Option<IrVal> {
+        // Generated copy returns can leave a try block. Route through pending
+        // finally bodies before closing the region, including for imported bodies.
+        if (!finallyContext.isEmpty()) {
+            let resume = CreateBlock()
+            RouteControlExit(CurrentBlock(), resume, 0)
+            currentBlock = resume
+        }
+        UpdateDelayExitSignalForReturnIfNeeded()
         let outer = CurrentBlock()
-        let dest = FunctionOrLambdaReturn()
+        let dest = GetOuterBlockGroupReturnValLocation()
         let subgroup = emit.CreateBlockGroup()
         let ex = emit.CreateExclave(subgroup, outer)
         let loc = TranslateLocation(expr)

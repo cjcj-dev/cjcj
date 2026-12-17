@@ -154,6 +154,143 @@ class ArenaRangeSymbolicPerfTest {
         ChirArenaVerifier.Verify(body)
     }
 
+    // i = start; while (i <guard> arr.size) { check UInt64(i) >= UInt64(arr.size); i = i + step }
+    // with i in a private cell. Returns (check folded, step proven).
+    private func CheckLoopCell(guardKind: ExprKind, unknownStart: Bool, step: Int64,
+        reuseGuardLoad!: Bool = false): (Bool, UInt64) {
+        let f = SymbolicPerfFixture({ c => [c.GetInt64Ty()] })
+        let ty = f.c.GetInt64Ty()
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "Array", source: "Array")
+        let array = f.c.GetStructTy(def, [])
+        f.b.SetNominalType(def, array)
+        f.b.Field(def, "len", ty, isReadOnly: true)
+        var row = f.c.ReadFunction(f.fn.id)
+        row.signature = f.c.GetFuncTy([ty, array], f.c.GetUnitTy())
+        f.c.SetFunction(f.fn.id, row)
+        let arr = f.fn.AddParam(array)
+        let header = f.group.Block()
+        let check = f.group.Block()
+        let failed = f.group.Block()
+        let latch = f.group.Block()
+        let done = f.group.Block()
+        let cell = f.AllocateSlot(f.entry, ty)
+        f.entry.Store(if (unknownStart) { f.fn.Param(0) } else { f.Literal(f.entry, 0) }, cell)
+        f.entry.Jump(header)
+        let current = header.Load(ty, cell)
+        let size = header.emit.CreateField(ty, arr, [0u64], header.id)
+        header.Branch(f.Compare(header, guardKind, current, size), check, done)
+        let index = if (reuseGuardLoad) { current } else { check.Load(ty, cell) }
+        let queried = check.emit.CreateField(ty, arr, [0u64], check.id)
+        let unsigned = f.c.GetUInt64Ty()
+        let left = check.emit.CreateNumericCast(unsigned, index, check.id, overflowStrategy: OverflowStrategy.WRAPPING)
+        let right = check.emit.CreateNumericCast(unsigned, queried, check.id, overflowStrategy: OverflowStrategy.WRAPPING)
+        let branch = check.Branch(f.Compare(check, ExprKind.GE, left, right), failed, latch)
+        f.Exit(failed)
+        let next = latch.Binary(ExprKind.ADD, ty, index, f.Literal(latch, step), overflowStrategy: OverflowStrategy.THROWING)
+        latch.Store(next, cell)
+        latch.Jump(header)
+        f.Exit(done)
+        let (arena, body) = f.Finish()
+        let add = f.fn.emit.DefExpr(next)
+        ArenaRangePropagation.RunOnPackage(arena, 2)
+        ChirArenaVerifier.Verify(body)
+        return (body.IsDeleted(branch),
+            ArenaAnnotationBits(body, body.ExprAnnotations(add), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0))
+    }
+
+    @TestCase func loopGuardOnInductionCellRemovesBodyBoundsCheckAndStepOverflow(): Unit {
+        let (folded, proven) = CheckLoopCell(ExprKind.LT, false, 1)
+        @Expect(folded, true)
+        @Expect(proven, 1u64)
+    }
+
+    @TestCase func loopGuardRemovesBoundsCheckOnOriginalLoadInSuccessor(): Unit {
+        let (folded, _) = CheckLoopCell(ExprKind.LT, false, 1, reuseGuardLoad: true)
+        @Expect(folded, true)
+    }
+
+    @TestCase func loopGuardLessEqualKeepsBoundsCheckAndStepOverflow(): Unit {
+        let (folded, proven) = CheckLoopCell(ExprKind.LE, false, 1)
+        @Expect(folded, false)
+        @Expect(proven, 0u64)
+    }
+
+    @TestCase func loopGuardUnknownStartKeepsBoundsCheck(): Unit {
+        let (folded, _) = CheckLoopCell(ExprKind.LT, true, 1)
+        @Expect(folded, false)
+    }
+
+    @TestCase func loopGuardStepTwoKeepsOverflowCheck(): Unit {
+        let (_, proven) = CheckLoopCell(ExprKind.LT, false, 2)
+        @Expect(proven, 0u64)
+    }
+
+    // i = 0; while (i + 1 < size) { check UInt64(i) >= UInt64(size); check UInt64(i + 1) >= UInt64(size); i = i + 1 }
+    // with i reloaded from a private cell. If mutating, size is an ArrayList-style call reloaded after a
+    // mutating call, so it is a fresh value. Returns (first check folded, second check folded).
+    private func CheckStepLoop(mutating: Bool): (Bool, Bool) {
+        let f = SymbolicPerfFixture({ c => [c.GetInt64Ty()] })
+        let ty = f.c.GetInt64Ty()
+        let def = f.b.Nominal(CustomDefKind.TYPE_STRUCT, "std.core", "Array", source: "Array")
+        let array = f.c.GetStructTy(def, [])
+        f.b.SetNominalType(def, array)
+        f.b.Field(def, "len", ty, isReadOnly: true)
+        var row = f.c.ReadFunction(f.fn.id)
+        row.signature = f.c.GetFuncTy([ty, array], f.c.GetUnitTy())
+        f.c.SetFunction(f.fn.id, row)
+        let arr = f.fn.AddParam(array)
+        let list = f.fn.Param(0)
+        let sizeFn = f.b.Declare(f.c.GetFuncTy([ty], ty), "listSize", srcCodeIdentifier: "size", packageName: "std.collection")
+        let removeFn = f.b.Declare(f.c.GetFuncTy([ty], ty), "listRemove", srcCodeIdentifier: "remove", packageName: "std.collection")
+        let sizeIn = { block: OptBlock =>
+            if (mutating) { block.Apply(ty, sizeFn, args: [list]) } else { block.emit.CreateField(ty, arr, [0u64], block.id) }
+        }
+        let header = f.group.Block()
+        let first = f.group.Block()
+        let second = f.group.Block()
+        let failed = f.group.Block()
+        let latch = f.group.Block()
+        let done = f.group.Block()
+        let cell = f.AllocateSlot(f.entry, ty)
+        f.entry.Store(f.Literal(f.entry, 0), cell)
+        f.entry.Jump(header)
+        let current = header.Load(ty, cell)
+        let ahead = header.Binary(ExprKind.ADD, ty, current, f.Literal(header, 1), overflowStrategy: OverflowStrategy.THROWING)
+        header.Branch(f.Compare(header, ExprKind.LT, ahead, sizeIn(header)), first, done)
+        let unsigned = f.c.GetUInt64Ty()
+        let check = { block: OptBlock, index: IrVal, next: OptBlock =>
+            if (mutating) { let _ = block.Apply(ty, removeFn, args: [list]) }
+            let size = sizeIn(block)
+            let left = block.emit.CreateNumericCast(unsigned, index, block.id, overflowStrategy: OverflowStrategy.WRAPPING)
+            let right = block.emit.CreateNumericCast(unsigned, size, block.id, overflowStrategy: OverflowStrategy.WRAPPING)
+            block.Branch(f.Compare(block, ExprKind.GE, left, right), failed, next)
+        }
+        let at = check(first, first.Load(ty, cell), second)
+        let reloaded = second.Load(ty, cell)
+        let plus = second.Binary(ExprKind.ADD, ty, reloaded, f.Literal(second, 1), overflowStrategy: OverflowStrategy.THROWING)
+        let after = check(second, plus, latch)
+        f.Exit(failed)
+        latch.Store(latch.Binary(ExprKind.ADD, ty, reloaded, f.Literal(latch, 1), overflowStrategy: OverflowStrategy.THROWING), cell)
+        latch.Jump(header)
+        f.Exit(done)
+        let (arena, body) = f.Finish()
+        ArenaRangePropagation.RunOnPackage(arena, 2)
+        ChirArenaVerifier.Verify(body)
+        return (body.IsDeleted(at), body.IsDeleted(after))
+    }
+
+    @TestCase func stepGuardFoldsBackToBackBoundsChecks(): Unit {
+        let (first, second) = CheckStepLoop(false)
+        @Expect(first, true)
+        @Expect(second, true)
+    }
+
+    @TestCase func mutatedListSizeKeepsStepGuardedBoundsChecks(): Unit {
+        let (first, second) = CheckStepLoop(true)
+        @Expect(first, false)
+        @Expect(second, false)
+    }
+
     @TestCase func signedGuardFoldsInlinedUnsignedArrayCheck(): Unit { CheckInlinedArrayGuard(true) }
     @TestCase func guardDoesNotProveLengthOfDifferentArray(): Unit { CheckInlinedArrayGuard(false) }
 

@@ -144,6 +144,8 @@ class OptFn {
 
     func Param(i: Int64): IrVal { params[i] }
 
+    func Verify(): Unit { ChirArenaVerifier.Verify(body) }
+
     func Ref(fn: OptFn): IrVal {
         if (let Some(value) <- functions.get(fn.id)) { return value }
         let row = types.ReadFunction(fn.id)

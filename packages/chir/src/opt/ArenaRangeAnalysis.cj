@@ -382,6 +382,7 @@ public class ArenaRangeAnalysis {
     private let symbolic = HashMap<UInt64, UInt8>()
     private let symbolicValues: Array<Bool>
     private let expired = ArrayList<UInt64>()
+    private let assumed = ArrayList<(UInt64, UInt8)>()
     private var inputs: ArenaRangeInputs
     private let visits: Array<Int64>
     private let work: ArenaRpoWorklist
@@ -580,10 +581,15 @@ public class ArenaRangeAnalysis {
         expired.clear()
     }
 
+    private func SymbolicIndex(value: ValId, block: BlockId, until: ExprId): Int64 {
+        let loaded = LoadedCell(value, block, until)
+        return if (loaded >= 0) { loaded } else { SnapshotIndex(value, block) }
+    }
+
     // A size queried from a by-value Array is the length of that same
     // snapshot. A definition outside the block can be followed only when the
     // receiver is a parameter, whose value does not change on a backedge.
-    private func SymbolicIndex(value: ValId, block: BlockId): Int64 {
+    private func SnapshotIndex(value: ValId, block: BlockId): Int64 {
         let index = ArenaIndexOfValue(value)
         let def = body.ReadValue(value).defExpr
         if (def == ARENA_INVALID_ID || numbers[index].kind != 4) { return index }
@@ -598,6 +604,30 @@ public class ArenaRangeAnalysis {
         return receiver
     }
 
+    // A LOAD of a private scalar cell names the cell's content while no write
+    // to that cell runs between the load and `until` (block end if invalid).
+    // STORE forgets every relation of the cell, so relations keyed on the
+    // cell then hold for the loaded value. This carries a loop guard on one
+    // load of an induction cell to the reloads in the guarded body.
+    private func LoadedCell(value: ValId, block: BlockId, until: ExprId): Int64 {
+        if (!refine) { return -1 }
+        let def = body.ReadValue(value).defExpr
+        if (def == ARENA_INVALID_ID || ArenaKind(body, def) != ExprKind.LOAD ||
+            body.ReadLink(def).parent != block) { return -1 }
+        let ptr = body.Operand(def, 0)
+        let cell = ArenaIndexOfValue(ptr)
+        if (!cells[cell] || arrayLengths[cell] || numbers[cell].width <= 1 ||
+            numbers[cell].kind != numbers[ArenaIndexOfValue(value)].kind) { return -1 }
+        var e = body.ReadLink(def).next
+        while (e != ARENA_INVALID_ID && e != until) {
+            let k = ArenaKind(body, e)
+            if ((k == ExprKind.STORE && body.Operand(e, 1) == ptr) || ((k == ExprKind.APPLY ||
+                k == ExprKind.TRY_APPLY) && body.FirstSuccessor(e) >= 2 && body.Operand(e, 1) == ptr)) { return -1 }
+            e = body.ReadLink(e).next
+        }
+        return cell
+    }
+
     private func CompareFromSymbolic(kind: ExprKind, l: Int64, r: Int64): ArenaInterval {
         let order = if (l == r) { ARENA_ORDER_EQ } else {
             let stored = symbolic.get(SymbolicPair(l, r)) ?? ARENA_ORDER_UNKNOWN
@@ -609,7 +639,7 @@ public class ArenaRangeAnalysis {
         return ArenaInterval(0, 1)
     }
 
-    private func SignedSource(value: ValId, block: BlockId): Option<Int64> {
+    private func SignedSource(value: ValId, block: BlockId, until: ExprId): Option<Int64> {
         let to = Number(value)
         if (to.width <= 1 || to.sign != 0) { return None }
         let def = body.ReadValue(value).defExpr
@@ -618,21 +648,75 @@ public class ArenaRangeAnalysis {
         let src = body.Operand(def, 0)
         let from = Number(src)
         if (from.sign == 0 || from.width != to.width) { return None }
-        let index = SymbolicIndex(src, block)
+        let index = SymbolicIndex(src, block, until)
         let bounds = RangeWithSymbolicBounds(index)
-        if (max(Range(src).lo, bounds.lo) < from.sign) { return None }
+        if (max(Range(src).lo, bounds.lo) < from.sign) {
+            // A nonnegative base plus a positive step that did not overflow stays nonnegative.
+            let base = StepBase(src, false)
+            if (base == ARENA_INVALID_ID ||
+                max(Range(base).lo, RangeWithSymbolicBounds(SymbolicIndex(base, block, until)).lo) < from.sign) { return None }
+        }
         return Some(index)
     }
 
-    private func Compare(kind: ExprKind, left: ValId, right: ValId, block: BlockId): ArenaInterval {
+    // `value = base + c` for a positive literal c. A THROWING add that produced
+    // a value did not overflow, so base < value holds on the integers.
+    private func StepBase(value: ValId, one: Bool): ValId {
+        let def = body.ReadValue(value).defExpr
+        if (def == ARENA_INVALID_ID || ArenaKind(body, def) != ExprKind.ADD || body.FirstSuccessor(def) != 2 ||
+            ArenaOverflow(body, def) != OverflowStrategy.THROWING) { return ARENA_INVALID_ID }
+        let base = body.Operand(def, 0)
+        let step = Range(body.Operand(def, 1))
+        let num = Number(value)
+        let from = Number(base)
+        if (num.width <= 1 || from.width != num.width || from.sign != num.sign || !step.Single() ||
+            step.lo <= num.sign || (one && step.lo != num.sign + 1)) { return ARENA_INVALID_ID }
+        return base
+    }
+
+    // base + 1 < r follows from base < x and x < r for any x.
+    private func StepLess(value: ValId, r: Int64, block: BlockId, until: ExprId): Bool {
+        let base = StepBase(value, true)
+        if (base == ARENA_INVALID_ID) { return false }
+        let b = SymbolicIndex(base, block, until)
+        if (b == r) { return false }
+        for ((pair, order) in symbolic) {
+            let lo = Int64(pair >> 32)
+            let hi = Int64(pair & UInt64(UInt32.Max))
+            if (lo != b && hi != b) { continue }
+            let x = if (lo == b) { hi } else { lo }
+            let below = if (lo == b) { order } else { ArenaReverseOrder(order) }
+            if (below != ARENA_ORDER_LT || x == r) { continue }
+            let stored = symbolic.get(SymbolicPair(x, r)) ?? ARENA_ORDER_UNKNOWN
+            if ((if (x < r) { stored } else { ArenaReverseOrder(stored) }) == ARENA_ORDER_LT) { return true }
+        }
+        return false
+    }
+
+    private func StepCompare(kind: ExprKind, left: ValId, right: ValId, block: BlockId, until: ExprId): ArenaInterval {
+        let order = if (StepLess(left, SymbolicIndex(right, block, until), block, until)) { ARENA_ORDER_LT }
+            else if (StepLess(right, SymbolicIndex(left, block, until), block, until)) { ARENA_ORDER_GT }
+            else { return ArenaInterval(0, 1) }
+        return if ((order & ArenaOrderMask(kind)) == 0) { ArenaInterval(0, 0) } else { ArenaInterval(1, 1) }
+    }
+
+    private func Compare(kind: ExprKind, left: ValId, right: ValId, block: BlockId, until: ExprId): ArenaInterval {
         let range = CompareBounds(kind, Range(left), Range(right), left == right)
         if (range.Single() || symbolic.isEmpty()) { return range }
-        let direct = CompareFromSymbolic(kind, SymbolicIndex(left, block), SymbolicIndex(right, block))
+        let direct = CompareFromSymbolic(kind, SymbolicIndex(left, block, until), SymbolicIndex(right, block, until))
         if (direct.Single()) { return direct }
+        let stepped = StepCompare(kind, left, right, block, until)
+        if (stepped.Single()) { return stepped }
         // Inlined Array subscript checks compare unsigned casts. Casting
         // equally wide nonnegative signed operands preserves their order.
-        if (let Some(l) <- SignedSource(left, block)) {
-            if (let Some(r) <- SignedSource(right, block)) { return CompareFromSymbolic(kind, l, r) }
+        if (let Some(l) <- SignedSource(left, block, until)) {
+            if (let Some(r) <- SignedSource(right, block, until)) {
+                let signed = CompareFromSymbolic(kind, l, r)
+                if (signed.Single()) { return signed }
+                let ls = body.Operand(body.ReadValue(left).defExpr, 0)
+                let rs = body.Operand(body.ReadValue(right).defExpr, 0)
+                return StepCompare(kind, ls, rs, block, until)
+            }
         }
         return range
     }
@@ -888,7 +972,7 @@ public class ArenaRangeAnalysis {
         }
         if (ArenaCompare(kind) && lhsNum.width != 0 && n == 2) {
             if (!refine && left != right && (!x.Single() || !y.Single())) { return num.Top() }
-            return Compare(kind, left, right, body.ReadLink(e).parent)
+            return Compare(kind, left, right, body.ReadLink(e).parent, e)
         }
         if (kind == ExprKind.NOT && num.kind == 15) { return ArenaInterval(1 - x.hi, 1 - x.lo) }
         if (num.kind == 15 && kind == ExprKind.AND) { return ArenaInterval(x.lo & y.lo, x.hi & y.hi) }
@@ -1107,7 +1191,7 @@ public class ArenaRangeAnalysis {
                 let k = ArenaKind(body, def)
                 // Another guard may have tightened the operands since cond was defined.
                 let local = body.ReadLink(def).parent == source
-                let possible = if (local) { Compare(k, l, r, source) } else { CompareBounds(k, x, y, l == r) }
+                let possible = if (local) { Compare(k, l, r, source, ARENA_INVALID_ID) } else { CompareBounds(k, x, y, l == r) }
                 if (possible.Single()) {
                     if (possible.lo == bit) {
                         if (local) { MergeSymbolicEdge(l, r, k, truth, source, dest) }
@@ -1133,8 +1217,43 @@ public class ArenaRangeAnalysis {
                     Write(a, ArenaInterval(state[a].lo, min(state[a].hi, state[b].hi - delta), state[a].possibleBits))
                     Write(b, ArenaInterval(max(state[b].lo, floor), state[b].hi, state[b].possibleBits))
                 }
+                // A guard on an unclobbered load also bounds the cell it read.
+                let lc = LoadedCell(l, source, ARENA_INVALID_ID)
+                let rc = LoadedCell(r, source, ARENA_INVALID_ID)
+                let lcSaved = if (lc >= 0) { state[lc] } else { x }
+                let rcSaved = if (rc >= 0) { state[rc] } else { y }
+                if (lc >= 0) { Write(lc, state[ArenaIndexOfValue(l)]) }
+                if (rc >= 0 && rc != lc) { Write(rc, state[ArenaIndexOfValue(r)]) }
+                // An upper bound on `base + c` bounds base, and the cell it loaded, c lower.
+                var stepIndex = -1i64
+                var stepCell = -1i64
+                var stepSaved = x
+                var stepCellSaved = x
+                if (k != ExprKind.EQUAL && k != ExprKind.NOTEQUAL) {
+                    let upper = if ((k == ExprKind.LT || k == ExprKind.LE) == truth) { l } else { r }
+                    let base = StepBase(upper, false)
+                    let top = state[ArenaIndexOfValue(upper)].hi
+                    let c = if (base == ARENA_INVALID_ID) { 0u64 } else {
+                        Range(body.Operand(body.ReadValue(upper).defExpr, 1)).lo - Number(upper).sign
+                    }
+                    if (base != ARENA_INVALID_ID && top >= c) {
+                        stepIndex = ArenaIndexOfValue(base)
+                        stepSaved = state[stepIndex]
+                        let hi = min(stepSaved.hi, top - c)
+                        if (hi >= stepSaved.lo) { Write(stepIndex, ArenaInterval(stepSaved.lo, hi, stepSaved.possibleBits)) }
+                        stepCell = LoadedCell(base, source, ARENA_INVALID_ID)
+                        if (stepCell >= 0 && stepCell != lc && stepCell != rc) {
+                            stepCellSaved = state[stepCell]
+                            Write(stepCell, state[stepIndex])
+                        } else { stepCell = -1 }
+                    }
+                }
                 if (local) { MergeSymbolicEdge(l, r, k, truth, source, dest) }
                 else { Merge(dest) }
+                if (stepCell >= 0) { state[stepCell] = stepCellSaved }
+                if (stepIndex >= 0) { state[stepIndex] = stepSaved }
+                if (rc >= 0) { state[rc] = rcSaved }
+                if (lc >= 0) { state[lc] = lcSaved }
                 state[ArenaIndexOfValue(l)] = x
                 state[ArenaIndexOfValue(r)] = y
                 state[at] = saved
@@ -1147,8 +1266,8 @@ public class ArenaRangeAnalysis {
 
     private func MergeSymbolicEdge(left: ValId, right: ValId, kind: ExprKind, truth: Bool,
         source: BlockId, dest: BlockId): Unit {
-        let l = SymbolicIndex(left, source)
-        let r = SymbolicIndex(right, source)
+        let l = SymbolicIndex(left, source, ARENA_INVALID_ID)
+        let r = SymbolicIndex(right, source, ARENA_INVALID_ID)
         let a = Number(left)
         let b = Number(right)
         if (l == r || a.width <= 1 || a.width != b.width || a.sign != b.sign) {
@@ -1164,8 +1283,47 @@ public class ArenaRangeAnalysis {
         symbolicValues[l] = true
         symbolicValues[r] = true
         symbolic[pair] = order
+        // A successor can still use the original load after leaving this
+        // block or overwriting its cell. Keep the guard on that SSA value as
+        // well as the relation on the cell used by later reloads.
+        let leftSnapshot = SnapshotIndex(left, source)
+        let rightSnapshot = SnapshotIndex(right, source)
+        if (leftSnapshot != l || rightSnapshot != r) {
+            AssumeOrder(leftSnapshot, rightSnapshot, edge)
+        }
+        // On this edge `base + c <= other` also gives base < base + c and base < other.
+        let relation = if (l < r) { order } else { ArenaReverseOrder(order) }
+        if ((relation & ARENA_ORDER_GT) == 0) { AssumeStep(left, l, r, source) }
+        if ((relation & ARENA_ORDER_LT) == 0) { AssumeStep(right, r, l, source) }
         Merge(dest)
+        var undo = assumed.size
+        while (undo > 0) {
+            undo--
+            let (assumedPair, before) = assumed[undo]
+            if (before == ARENA_ORDER_UNKNOWN) { symbolic.remove(assumedPair) } else { symbolic[assumedPair] = before }
+        }
+        assumed.clear()
         if (previous == ARENA_ORDER_UNKNOWN) { symbolic.remove(pair) }
         else { symbolic[pair] = previous }
+    }
+
+    private func AssumeStep(value: ValId, v: Int64, other: Int64, source: BlockId): Unit {
+        let base = StepBase(value, false)
+        if (base == ARENA_INVALID_ID) { return }
+        let b = SymbolicIndex(base, source, ARENA_INVALID_ID)
+        AssumeOrder(b, v, ARENA_ORDER_LT)
+        AssumeOrder(b, other, ARENA_ORDER_LT)
+    }
+
+    private func AssumeOrder(a: Int64, b: Int64, relation: UInt8): Unit {
+        if (a == b) { return }
+        let pair = SymbolicPair(a, b)
+        let previous = symbolic.get(pair) ?? ARENA_ORDER_UNKNOWN
+        let order = previous & (if (a < b) { relation } else { ArenaReverseOrder(relation) })
+        if (order == 0 || order == previous) { return }
+        assumed.add((pair, previous))
+        symbolicValues[a] = true
+        symbolicValues[b] = true
+        symbolic[pair] = order
     }
 }

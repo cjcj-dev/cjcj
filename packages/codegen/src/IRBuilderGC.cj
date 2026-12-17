@@ -451,13 +451,20 @@ extend IRBuilder2 {
                 destElementCGType, strength, writeKind: writeKind))
         }
         if (valueCGType.IsStructPtrType()) {
-            return Some(StoreStructManagedMemberValue(baseObject, dest.GetRawValue(), value, valueCGType))
+            return Some(StoreStructManagedMemberValue(baseObject, dest.GetRawValue(), value, valueCGType,
+                writeKind: writeKind))
         }
         if (IsVArrayPtrValue(valueCGType) && destElementCGType.IsVArrayType()) {
-            return Some(StoreVArrayManagedMemberValue(baseObject, dest.GetRawValue(), value, valueCGType))
+            return Some(StoreVArrayManagedMemberValue(baseObject, dest.GetRawValue(), value, valueCGType, writeKind))
         }
         if (valueCGType.IsReference() || valueCGType.IsOptionLikeRef()) {
             return Some(CallGCWrite(value.GetRawValue(), baseObject, dest.GetRawValue(), strength, writeKind: writeKind))
+        }
+        let layout = destElementCGType.GetLLVMType()
+        let raw = value.GetRawValue()
+        if ((destElementCGType.IsStructType() || destElementCGType.IsVArrayType()) &&
+            unsafe { LLVMTypeOf(raw) }.toUIntNative() == layout.toUIntNative() && IsTypeContainsRef(layout)) {
+            return Some(StoreHeapPayload(layout, baseObject, dest.GetRawValue(), raw, writeKind: writeKind))
         }
         return None
     }
@@ -489,21 +496,22 @@ extend IRBuilder2 {
     }
 
     private func StoreStructManagedMemberValue(baseObject: LLVMValueRef, dest: LLVMValueRef, value: CGValue,
-        valueCGType: ArenaCGType): LLVMValueRef {
+        valueCGType: ArenaCGType, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
         let structCGType = valueCGType.GetPointeeCGType() ?? return CreateStore(value.GetRawValue(), dest)
         let structType = structCGType.GetLLVMType()
         let size = unsafe {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
         }
         if (IsTypeContainsRef(structType)) {
-            return CallGCWriteAgg(structType, ArrayList<LLVMValueRef>([baseObject, dest, value.GetRawValue(), size]))
+            return CallGCWriteAgg(structType, ArrayList<LLVMValueRef>([baseObject, dest, value.GetRawValue(), size]),
+                writeKind: writeKind)
         }
         CopyNativeAggregate(structType, value.GetRawValue(), dest)
         return LLVMNullValue()
     }
 
     private func StoreVArrayManagedMemberValue(baseObject: LLVMValueRef, dest: LLVMValueRef, value: CGValue,
-        valueCGType: ArenaCGType): LLVMValueRef {
+        valueCGType: ArenaCGType, writeKind: ModalWriteKind): LLVMValueRef {
         let varrayCGType = valueCGType.GetPointeeCGType() ?? return CreateStore(value.GetRawValue(), dest)
         let varrayType = varrayCGType.GetLLVMType()
         let size = unsafe {
@@ -511,7 +519,7 @@ extend IRBuilder2 {
         }
         if (IsTypeContainsRef(varrayType)) {
             return CallGCWriteAgg(varrayCGType.GetLayoutType(),
-                ArrayList<LLVMValueRef>([baseObject, dest, value.GetRawValue(), size]))
+                ArrayList<LLVMValueRef>([baseObject, dest, value.GetRawValue(), size]), writeKind: writeKind)
         }
         CopyNativeAggregate(varrayType, value.GetRawValue(), dest)
         return LLVMNullValue()
@@ -1036,7 +1044,7 @@ extend IRBuilder2 {
     }
 
     public func CallGCWriteGenericPayloadFromSrc(dest: LLVMValueRef, source: LLVMValueRef,
-        size: LLVMValueRef, typeInfo: LLVMValueRef): LLVMValueRef {
+        size: LLVMValueRef, typeInfo: LLVMValueRef, isLocal!: Bool = false): LLVMValueRef {
         let sourceAddrSpace = GetPointerAddressSpace(source)
         if (sourceAddrSpace.isNone()) {
             InternalError("generic payload source must be a pointer")
@@ -1062,7 +1070,7 @@ extend IRBuilder2 {
             InternalError("whole managed generic payload source requires TypeInfo")
             return LLVMNullValue()
         }
-        return CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>([dest, source, typeInfo]))
+        return CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>([dest, source, typeInfo]), isLocal: isLocal)
     }
 
     public func CallGCReadRef(baseObject: LLVMValueRef, place: LLVMValueRef): LLVMValueRef {
@@ -1140,7 +1148,8 @@ extend IRBuilder2 {
     }
 
     public func CallGCWriteStruct(baseObject: LLVMValueRef, dest: LLVMValueRef, rawSource: LLVMValueRef,
-        size: LLVMValueRef, structType: LLVMTypeRef): LLVMValueRef {
+        size: LLVMValueRef, structType: LLVMTypeRef,
+        writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
         let source = MaterializeAggSource(rawSource)
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let destPtrTy = unsafe { LLVMPointerType(i8Type, 1u32) }
@@ -1159,15 +1168,19 @@ extend IRBuilder2 {
         args.add(CreatePointerCast(baseObject, ArenaCGType.GetRefType(GetLLVMContext()), name: "gcwrite.struct.base"))
         args.add(CreatePointerCast(dest, destPtrTy, name: "gcwrite.struct.dest"))
         args.add(CreatePointerCast(source, sourcePtrTy, name: "gcwrite.struct.source"))
-        args.add(size)
+        args.add(CreateZExtOrTrunc(size, i64Type, name: "gcwrite.struct.size"))
         CheckNoWriteBarrierRec()
-        let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcwrite.struct", overloadedTypes, args)
+        let name = match (writeKind) {
+            case ModalWriteKind.ORDINARY => "llvm.cj.gcwrite.struct"
+            case _ => "llvm.cj.maybe.local.write.struct"
+        }
+        let call = CreateIntrinsicCallNoInvoke(name, overloadedTypes, args)
         SetAggTypeMetadata(call, structType)
-        SetHeapSlotMetadata(call, baseObject, dest)
+        if (let ModalWriteKind.ORDINARY <- writeKind) { SetHeapSlotMetadata(call, baseObject, dest) }
         return call
     }
 
-    // `llvm.cj.gcwrite.struct` copies `size` bytes from a source address. A first-class aggregate
+    // Struct barriers copy bytes from a source address. A first-class aggregate
     // (e.g. the SSA String of a local string literal, CreateLocalStringLiteral) has no address,
     // so it is spilled to an entry slot first; an addrspacecast of the value itself is invalid IR.
     internal func MaterializeAggSource(source: LLVMValueRef): LLVMValueRef {
@@ -1181,10 +1194,10 @@ extend IRBuilder2 {
     // Classify the storage being copied. A byte-backed enum and a VArray of
     // managed references both have LLVM array type.
     func StoreHeapPayload(payload: LLVMTypeRef, base: LLVMValueRef, dest: LLVMValueRef,
-        source: LLVMValueRef): LLVMValueRef {
+        source: LLVMValueRef, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
         let size = GetInt64(Int64(cgMod.GetTypeSize(payload)))
         if (IsTypeContainsRef(payload)) {
-            return CallGCWriteAgg(payload, ArrayList<LLVMValueRef>([base, dest, source, size]))
+            return CallGCWriteAgg(payload, ArrayList<LLVMValueRef>([base, dest, source, size]), writeKind: writeKind)
         }
         let address = MaterializeAggSource(source)
         let kind = unsafe { LLVMGetTypeKind(payload) }
@@ -1197,7 +1210,8 @@ extend IRBuilder2 {
     }
 
     public func CallGCWriteAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>,
-        sourceBase!: Option<LLVMValueRef> = None, untrustedRef!: Option<Bool> = None): LLVMValueRef {
+        sourceBase!: Option<LLVMValueRef> = None, untrustedRef!: Option<Bool> = None,
+        writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): LLVMValueRef {
         CJC_ASSERT(args.size == 4)
         let sizeValue = args[3]
         let sizeType = unsafe { LLVMTypeOf(sizeValue) }
@@ -1206,9 +1220,6 @@ extend IRBuilder2 {
             unsafe { LLVMConstIntGetZExtValue(sizeValue) } == 0u64) {
             return LLVMNullValue()
         }
-        CheckNoWriteBarrierRec()
-        let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
-        let destPtrTy = unsafe { LLVMPointerType(i8Type, 1u32) }
         // Both the write barrier and Wasm box initialization need plain source slots.
         let address = MaterializeAggSource(args[2])
         let resolvedUntrusted = untrustedRef ?? { =>
@@ -1223,33 +1234,14 @@ extend IRBuilder2 {
         }()
         let source = ReadManagedAggregateSourceIfNeeded(address, structType, sizeValue, sourceBase: sourceBase,
             untrustedRef: resolvedUntrusted)
-        if (GetCGContext().GetCompileOptions().target.IsWasm() &&
+        if (let ModalWriteKind.ORDINARY <- writeKind && GetCGContext().GetCompileOptions().target.IsWasm() &&
             DirectCalleeName(args[0]) == MALLOC_OBJECT_INTRINSIC_NAME &&
             unsafe { LLVMSelfhostIsConstantInt(sizeValue) } != 0 &&
             unsafe { LLVMConstIntGetZExtValue(sizeValue) } == cgMod.GetTypeSize(structType) &&
             InitializeWasmBox(structType, source, args[0], args[1])) {
             return unsafe { LLVMGetLastInstruction(GetInsertBlock()) }
         }
-        let sourceRawTy = unsafe { LLVMTypeOf(source) }
-        let sourceAddrSpace = if (!sourceRawTy.isNull() && unsafe { LLVMGetTypeKind(sourceRawTy) } == 12) {
-            unsafe { LLVMGetPointerAddressSpace(sourceRawTy) }
-        } else {
-            0u32
-        }
-        let sourcePtrTy = unsafe { LLVMPointerType(i8Type, sourceAddrSpace) }
-        let i64Type = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
-        let overloadedTypes = ArrayList<LLVMTypeRef>()
-        overloadedTypes.add(sourcePtrTy)
-        overloadedTypes.add(i64Type)
-        let fixedArgs = ArrayList<LLVMValueRef>()
-        fixedArgs.add(CreatePointerCast(args[0], ArenaCGType.GetRefType(GetLLVMContext()), name: "gcwrite.agg.base"))
-        fixedArgs.add(CreatePointerCast(args[1], destPtrTy, name: "gcwrite.agg.dest"))
-        fixedArgs.add(CreatePointerCast(source, sourcePtrTy, name: "gcwrite.agg.source"))
-        fixedArgs.add(CreateZExtOrTrunc(sizeValue, i64Type, name: "gcwrite.agg.size"))
-        let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcwrite.struct", overloadedTypes, fixedArgs)
-        SetAggTypeMetadata(call, structType)
-        SetHeapSlotMetadata(call, args[0], args[1])
-        return call
+        return CallGCWriteStruct(args[0], args[1], source, sizeValue, structType, writeKind: writeKind)
     }
 
     public func CallGCReadStruct(dest: LLVMValueRef, baseObject: LLVMValueRef, source: LLVMValueRef,

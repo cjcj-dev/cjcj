@@ -261,7 +261,13 @@ extend IRBuilder2 {
                 let paramType = calleeType.GetParamType(cgMod, idx)
                 let isThis = idx == 0 && applyExprWrapper.isSome() &&
                     applyExprWrapper.getOrThrow().IsCalleeStructInstanceMethod()
-                var llvmVal = if (idx == 0 && calleeType.ReceiverNeedsValueCopy()) {
+                let llvmVal = if (calleeType.HasDirectAggregateParam(idx)) {
+                    let raw = arg.GetRawValue()
+                    let rawType = unsafe { LLVMTypeOf(raw) }
+                    if (unsafe { LLVMGetTypeKind(rawType) } == BUILDER_LLVM_POINTER_TYPE_KIND) {
+                        BuildPlainLoad(paramType.GetLLVMType(), raw, "arg.value")
+                    } else { raw }
+                } else if (idx == 0 && calleeType.ReceiverNeedsValueCopy()) {
                     CreateReceiverValueCopy(arg, paramType)
                 } else if (idx == 0 && calleeType.HasHeaderedValueReceiver() &&
                     calleeType.IsReceiverWrapper()) {
@@ -503,13 +509,14 @@ extend IRBuilder2 {
         if ((isValueOrAddr0 || argCGType.IsOptionLikeRef()) && destDerefType.GetSize().isNone()) {
             let argDerefCGType = argCGType.StripRefs()
             let argTy = argDerefCGType.GetOriginal()
+            let writeKind = RegionWriteKind(argTy)
             let objectValue = CallAllocaGeneric(argTy)
             let payloadPtr = GetPayloadFromObject(objectValue)
             if (argTy.IsStruct()) {
                 let size = GetLayoutSize_64(argTy)
                 if (IsTypeContainsRef(argDerefCGType.GetLLVMType())) {
                     CallGCWriteAgg(argDerefCGType.GetLayoutType(),
-                        ArrayList<LLVMValueRef>([objectValue, payloadPtr, raw, size]))
+                        ArrayList<LLVMValueRef>([objectValue, payloadPtr, raw, size]), writeKind: writeKind)
                 } else {
                     CopyNoRefOrMemCpy(argDerefCGType.GetLLVMType(), payloadPtr, raw, size)
                 }
@@ -517,7 +524,7 @@ extend IRBuilder2 {
                 let addr = CreateBitCast(payloadPtr, unsafe { LLVMPointerType(argDerefCGType.GetLLVMType(), 1u32) })
                 let addrType = cgMod.GetArenaCGType(GetCGContext().declarations.GetRefTy(argTy),
                     addrSpace: 1u32)
-                CreateStore(arg, CGValue(addr, addrType))
+                CreateTypedStoreForAddress(this, arg, CGValue(addr, addrType), writeKind: writeKind)
             }
             // Do not mark the header address as a headerless payload in the
             // general GEP provenance map. This owner belongs to this call.
@@ -556,7 +563,7 @@ extend IRBuilder2 {
             let size = GetLayoutSize_64(recordType)
             if (IsTypeContainsRef(recordCGType.GetLLVMType())) {
                 CallGCWriteAgg(recordCGType.GetLayoutType(),
-                    ArrayList<LLVMValueRef>([copy, payload, native, size]))
+                    ArrayList<LLVMValueRef>([copy, payload, native, size]), writeKind: RegionWriteKind(recordType))
             } else {
                 CopyNoRefOrMemCpy(recordCGType.GetLLVMType(), payload, native, size)
             }

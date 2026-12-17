@@ -826,6 +826,19 @@ private func VTableOverride(slot: ArenaVirtualMethodSlot, method: ArenaVirtualMe
     result
 }
 
+func VTableInstantiatedAncestors(types: ChirTypeArena, hierarchy: ArenaTypeHierarchy,
+    child: ChirTypeId): ArrayList<ChirTypeId> {
+    // The instantiated ID includes its mode and all type arguments, which determine the bindings.
+    let cache = types.VTableAncestorCache()
+    if (let Some(ancestors) <- cache.get(child)) { return ancestors }
+    let def = types.ReadDefinition(types.ReadType(child).defId)
+    let bindings = VTableBindings()
+    ArenaOptBind(types, def.typeId, child, bindings)
+    let ancestors = hierarchy.Ancestors(def, bindings)
+    cache[child] = ancestors
+    ancestors
+}
+
 private class VTableGenerator {
     let pkg: ChirArenaPackage
     let types: ChirTypeArena
@@ -912,10 +925,7 @@ private class VTableGenerator {
 
     private func IsAncestor(child: ChirTypeId, parent: ChirTypeId): Bool {
         if (ArenaOptSubtype(types, child, parent)) { return true }
-        let def = types.ReadDefinition(types.ReadType(child).defId)
-        let bindings = VTableBindings()
-        ArenaOptBind(types, def.typeId, child, bindings)
-        for (ancestor in hierarchy.Ancestors(def, bindings)) {
+        for (ancestor in VTableInstantiatedAncestors(types, hierarchy, child)) {
             if (ArenaOptSameType(types, ancestor, parent)) { return true }
         }
         false

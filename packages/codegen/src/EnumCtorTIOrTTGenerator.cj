@@ -126,6 +126,12 @@ public class EnumCtorTIOrTTGenerator {
         var layout = EnumCtorLayout()
         if (cgEnumType.IsOptionLikeRef() || cgEnumType.IsOptionLikeT()) {
             layout = GenLayoutForReferenceType(tiName, className)
+        } else if (cgEnumType.IsOptionLikeStructNiche()) {
+            let fields = ArrayList<ArenaTypeRef>([ArenaCGType.GetZeroSizedCGType(cgMod).GetOriginal(),
+                cgEnumType.GetAssociatedValueTypeOfOptionLike().getOrThrow()])
+            layout = ComputeLLVMLayout(fields, tiName, className)
+            layout.size = UInt32(cgEnumType.GetSize().getOrThrow())
+            layout.align = UInt32(cgEnumType.GetAlign().getOrThrow())
         } else if (cgEnumType.IsZeroSizeEnum()) {
             layout = GenLayoutForZeroSize(paramTypes, tiName, className)
         } else if (cgEnumType.IsTrivial()) {
@@ -136,7 +142,8 @@ public class EnumCtorTIOrTTGenerator {
 
         let fieldsTypes = layout.fieldTypes
         let fields = Array<ChirTypeId>(fieldsTypes.size, { i => cgMod.ArenaTypeId(fieldsTypes[i]) })
-        let layoutType = GetLLVMStructType(cgMod, fieldsTypes, GetClassObjLayoutName(className))
+        let layoutType = if (cgEnumType.IsOptionLikeStructNiche()) { cgEnumType.GetLayoutType() }
+            else { GetLLVMStructType(cgMod, fieldsTypes, GetClassObjLayoutName(className)) }
         let typeInfoVec = ArrayList<LLVMValueRef>(Array<LLVMValueRef>(TypeInfoLayout.FieldCount, { _: Int64 => LLVMNullValue() }))
         typeInfoVec[TypeInfoLayout.typeInfoNameIndex] = cgMod.GenerateTypeNameConstantString(className, false)
         typeInfoVec[TypeInfoLayout.typeIndex] = unsafe { LLVMConstInt(i8Ty, UG_COMMON_ENUM_KIND, 0) }

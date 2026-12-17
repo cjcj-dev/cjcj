@@ -816,7 +816,7 @@ extend Translator {
         return Some(retValLocation)
     }
 
-    private func GetOuterBlockGroupReturnValLocation(): Option<IrVal> {
+    internal func GetOuterBlockGroupReturnValLocation(): Option<IrVal> {
         for (n in 0..blockGroupStack.size) {
             let group = blockGroupStack[blockGroupStack.size - n - 1]
             let owner = emit.body.ReadGroup(group).ownerExpr

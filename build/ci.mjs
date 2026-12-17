@@ -419,6 +419,10 @@ export const SUBCOMMANDS = Object.freeze({
     }
     console.log(`STAGE3-SMOKE platform=${platform.key} result=${result}`);
   },
+  async 'pgo-train'(options) {
+    const { trainStage3Pgo } = await import('./ci/pgo.mjs');
+    trainStage3Pgo(options);
+  },
   'sccache-path'() {
     console.log(resolveSccachePath(process.env.SCCACHE_PATH));
   },

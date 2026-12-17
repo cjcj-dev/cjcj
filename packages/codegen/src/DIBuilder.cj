@@ -718,7 +718,11 @@ public class DIBuilder {
     }
 
     private func GetOrCreateType(ty: ArenaTypeRef, isReadOnly!: Bool = false): LLVMMetadataRef {
-        let baseTy = DeRef(ty)
+        let derefTy = DeRef(ty)
+        // Interface metadata depends on the definition and its type arguments.
+        let baseTy = if (derefTy.IsModal() && derefTy.IsClass() && derefTy.GetClassDef().IsInterface()) {
+            derefTy.GetDataType(cgMod.GetCGContext().declarations)
+        } else { derefTy }
         if (let Some(cached) <- typeCache.get(baseTy.id)) {
             return if (isReadOnly) {
                 unsafe { LLVMDIBuilderCreateQualifiedType(raw, DW_TAG_const_type, cached) }
@@ -1101,8 +1105,8 @@ public class DIBuilder {
         let chirBuilder = cgMod.GetCGContext().declarations
         let superClassTy = classTy.GetSuperClassTy(builder: chirBuilder).getOrThrow()
         var idx = superClassTy.GetInstantiatedMemberTys(chirBuilder).size
-        CJC_ASSERT(superClassTy.GetInstantiatedMemberTys(chirBuilder).size + classDef.GetDirectInstanceVarNum() ==
-            classTy.GetInstantiatedMemberTys(chirBuilder).size)
+        let memberTys = classTy.GetInstantiatedMemberTys(chirBuilder)
+        CJC_ASSERT(idx + classDef.GetDirectInstanceVarNum() == memberTys.size)
         for (member in classDef.GetDirectInstanceVars()) {
             if (member.TestAttr(Attribute.NO_DEBUG_INFO) &&
                 classDef.decls.pkg.IsAutoEnvClass(classDef.id)) {
@@ -1110,7 +1114,7 @@ public class DIBuilder {
                 continue
             }
             let elementIndex = if (classDef.decls.pkg.IsAutoEnvClass(classDef.id)) { idx + 2 } else { idx }
-            let elementTy = classTy.GetInstantiatedMemberTys(chirBuilder)[idx]
+            let elementTy = memberTys[idx]
             var elemType = GetOrCreateType(elementTy)
             let cgElemType = unsafe { LLVMStructGetTypeAtIndex(classLayout, UInt32(elementIndex)) }
             if (IsReferenceType(elementTy, cgMod) && !IsOption(elementTy)) {
@@ -1328,7 +1332,6 @@ public class DIBuilder {
             typeCache[structTy.id] = fwdDecl
             return fwdDecl
         }
-        let cgType = cgStructType.GetLLVMType()
         let structSize = UInt64(cgStructType.GetSize().getOrThrow()) * 8u64
         let structAlign = UInt32(cgStructType.GetAlign().getOrThrow())
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
@@ -1341,7 +1344,7 @@ public class DIBuilder {
         }
         let elements = ArrayList<LLVMMetadataRef>()
         CreateInheritedInterface(elements, fwdDecl, structTy)
-        CreateStructMemberType(structTy, cgType, elements, fwdDecl, boxTy: boxTy)
+        CreateStructMemberType(structTy, cgStructType, elements, fwdDecl, boxTy: boxTy)
         CreateMethodType(structDef, elements, fwdDecl)
         fwdDecl = replaceArrays(fwdDecl, getOrCreateArray(elements))
         if (let Some(box) <- boxTy) {
@@ -1352,7 +1355,7 @@ public class DIBuilder {
         return fwdDecl
     }
 
-    private func CreateStructMemberType(structTy: ArenaTypeRef, cgType: LLVMTypeRef,
+    private func CreateStructMemberType(structTy: ArenaTypeRef, cgStructType: ArenaCGType,
         elements: ArrayList<LLVMMetadataRef>, fwdDecl: LLVMMetadataRef,
         boxTy!: Option<ArenaTypeRef> = None): Unit {
         let structDef = structTy.GetStructDef()
@@ -1360,7 +1363,8 @@ public class DIBuilder {
         let memberTys = structTy.GetInstantiatedMemberTys(cgMod.GetCGContext().declarations)
         CJC_ASSERT(memberTys.size == structDef.GetAllInstanceVars().size)
         let boxOffset = if (boxTy.isSome()) { 64u64 } else { 0u64 }
-        let align = UInt32(cgMod.GetArenaCGType(structTy).GetAlign().getOrThrow())
+        let cgType = cgStructType.GetLLVMType()
+        let align = UInt32(cgStructType.GetAlign().getOrThrow())
         var idx: Int64 = 0
         for (member in structDef.GetAllInstanceVars()) {
             let elementTy = memberTys[idx]
@@ -1369,9 +1373,10 @@ public class DIBuilder {
             if (IsReferenceType(elemTy, cgMod) && !IsOption(elementTy)) {
                 elemType = CreatePointerType(elemType)
             }
-            let cgElemType = unsafe { LLVMStructGetTypeAtIndex(cgType, UInt32(idx)) }
+            let physical = cgStructType.layout.PhysicalFieldIndex(UInt32(idx))
+            let cgElemType = unsafe { LLVMStructGetTypeAtIndex(cgType, physical) }
             let bitInSize = GetTypeSize(cgElemType)
-            let offset = cgMod.GetOffsetOfElement(cgType, UInt32(idx)) * 8u64 + boxOffset
+            let offset = cgMod.GetOffsetOfElement(cgType, physical) * 8u64 + boxOffset
             elements.add(createMemberType(fwdDecl, member.name, diFile, 1u32, bitInSize, align, offset,
                 FlagZero, elemType))
             idx++
@@ -1750,7 +1755,6 @@ public class DIBuilder {
         let diFile = GetOrCreateFile(position)
         let argTy = GetOptionLikeArgTy(enumTy, cgMod)
         let argType = GetOrCreateType(argTy)
-        let constructorType = GetOrCreateEnumCtorType(enumTy)
         let cgType = cgMod.GetArenaCGType(enumTy).GetLLVMType()
         let totalSize = GetTypeSize(cgType)
         let defPackage = createNameSpace(compileUnit, enumDef.GetPackageName(), false)
@@ -1761,6 +1765,11 @@ public class DIBuilder {
         let fwdDecl = createForwardStruct(defPackage, name, diFile, position.GetBeginPos().line,
             totalSize + boxOffset, unsafe { LLVMDITypeGetAlignInBits(argType) }, FlagZero, "$" + boxOffset.toString() + "_" + enumTy.ToString())
         let align = cgMod.GetABITypeAlignment(cgType)
+        if (cgMod.GetArenaCGType(enumTy).IsOptionLikeStructNiche()) {
+            enumMembers.add(createMemberType(fwdDecl, "val", diFile, 0u32, totalSize, align, boxOffset, FlagZero, argType))
+            return fwdDecl
+        }
+        let constructorType = GetOrCreateEnumCtorType(enumTy)
         let ctorCodeGenType = unsafe { LLVMStructGetTypeAtIndex(cgType, 0u32) }
         enumMembers.add(createMemberType(fwdDecl, "constructor", diFile, 0u32,
             GetTypeSize(ctorCodeGenType), align, boxOffset, FlagZero, constructorType))

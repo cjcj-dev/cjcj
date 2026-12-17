@@ -74,7 +74,7 @@ class ArenaPhase5DOptTest {
         let graph = ArenaCallGraph(f.pkg)
         let jobCounts: Array<Int64> = [1, 4]
         for (jobs in jobCounts) {
-            let direct = ArenaCallGraph(f.pkg, directOnly: true, jobs: jobs)
+            let direct = f.types.WithReadOnlyTypes({ => ArenaCallGraph(f.pkg, directOnly: true, jobs: jobs) })
             @Expect(direct.DirectBottomUpSCCs(), graph.DirectBottomUpSCCs())
             @Expect(direct.Callees(caller.id), [callee.id])
             @Expect(direct.Callees(quiet.id).isEmpty())
