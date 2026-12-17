@@ -1831,9 +1831,40 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
   assert.deepEqual(changed.prepare_ci_sdks, [], '63133fd873..44add09ba0 changed bootstrap recipes');
   assert.deepEqual(changed.stage2_matrix.include.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64']);
 
-  // Ahead commit touching any compiler/runtime/pin path -> fail closed!
+  // Docs/tests-only commits after a green Prepare: only paths no build reads (allowlist).
+  const inert = [
+    { filename: 'RELEASE_NOTES.md', status: 'modified' },
+    { filename: 'docs/STATUS.md', status: 'added' },
+    { filename: 'tests/README.md', status: 'modified' },
+    { filename: 'tests/closure_adapter_fastpath/main.cj', status: 'removed' },
+    { filename: 'tests/sdk_build/stages.test.mjs', status: 'modified' },
+  ];
+  const inertPlan = comparePlan({ ...ahead, ahead_by: 3, files: inert });
+  assert.deepEqual(inertPlan.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
+  assert.deepEqual(inertPlan.stage2_matrix.include.map((h) => h.platform), ['darwin-arm64']);
+
+  // git diff --name-status 27e0de2df9 7e54db31c2: a compiler source edit rides along with
+  // test and workflow edits, so Release #50053229825 correctly rebuilt stage 2.
+  const chirFix = [
+    '.github/workflows/release-host-sdk.yml', 'packages/chir/src/opt/ArenaClosureConversion.cj',
+    'packages/chir/src/tests/ArenaClosureConversion_test.cj',
+    'tests/sdk_build/build_stdlib_options.test.mjs', 'tests/sdk_build/stages.test.mjs',
+  ].map((filename) => ({ filename, status: 'modified' }));
+  assert.deepEqual(comparePlan({ ...ahead, files: chirFix }).prepare_ci_sdks, []);
+
+  // Ahead commit touching any path outside the allowlist -> fail closed!
   for (const sensitive of [
-    ...recipe,
+    { filename: '.github/workflows/ci.yml' },
+    { filename: '.github/actions/sccache/action.yml' },
+    { filename: 'test/macro_same_runtime/use.cj' },
+    { filename: 'unittests/a.cpp' },
+    { filename: 'packages/std/README.md' },
+    { filename: 'build/notes.md' },
+    { filename: 'schema/a.json' },
+    { filename: 'docs/new.md', status: 'copied' },
+    { filename: 'tests/a.cj', status: 'renamed', previous_filename: 'tests/b.cj' },
+    // Each recipe file alone (a lone tests/sdk_build edit is inert and covered above).
+    ...recipe.filter(({ filename }) => !filename.startsWith('tests/')),
     { filename: '.github/workflows/prepare.yml' },
     { filename: 'new-input' },
     { ...readme, previous_filename: 'build/setup.mjs' },
@@ -1859,6 +1890,9 @@ test('Release full bootstrap reuses exact-commit clean full-bootstrap Prepare ci
     { ...ahead, ahead_by: 0 },
     { ...ahead, files: [] },
     { ...ahead, files: [readme, recipe[0]] },
+    { ...ahead, files: [...inert, { filename: 'build/ci.mjs', status: 'modified' }] },
+    { ...ahead, ahead_by: 1, behind_by: 0, files: Array.from({ length: 300 }, (_, i) => ({ filename: `docs/f${i}.md`, status: 'added' })) },
+    { ...ahead, files: [{ filename: 'docs/a.md' }] },
     { status: 'diverged', behind_by: 1, files: [{ filename: 'build/ci.mjs' }] },
     { status: 'ahead', behind_by: 1, files: [{ filename: 'build/ci.mjs' }] },
     { status: 'behind', behind_by: 2, files: [] },

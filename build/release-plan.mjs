@@ -382,7 +382,8 @@ const fullPrepareBootstrap = (jobs, platform) =>
  * Pure gate: which Prepare ci-sdk-<platform> artifacts a full-mode Release may reuse instead of
  * rebuilding stage 1, bootstrap stdlib and stage 2. Shared preconditions: green, master, no [override:].
  *   - full-bootstrap: the Prepare job built stage 2 from the official SDK and its compiler tree equals
- *     the release commit (exact SHA or a verified README-only diff). Always allowed.
+ *     the release commit (exact SHA, or ahead of it with only docs/tests/root-Markdown changes,
+ *     see sameCompilerTree). Always allowed.
  *   - same-sha-seed: only when Release itself fell back from seed to full (no Release seed exists),
  *     Prepare was auto-selected with build/pins.json identical to the checkout, ran on the EXACT release
  *     commit, and the job's packaged CI SDK passed its smoke test. An explicit bootstrap=full request
@@ -476,7 +477,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
           const matchKind =
             prepInfo.head_sha === sha
               ? 'exact-commit'
-              : `README-only (${prepInfo.head_sha.slice(0, 12)}..${sha.slice(0, 12)})`;
+              : `docs/tests-only (${prepInfo.head_sha.slice(0, 12)}..${sha.slice(0, 12)})`;
           const what = kind === 'full-bootstrap' ? 'clean full-bootstrap' : 'smoke-tested same-SHA seed-built';
           log(`Reusing ${matchKind} ${what} Prepare ci-sdk artifacts: ${reusable.join(', ')}`);
         }
