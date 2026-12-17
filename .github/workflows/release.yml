@@ -311,7 +311,7 @@ jobs:
       run: |-
         repos=tools,stdx,compiler
         [[ "$PLATFORM" != linux-x64 ]] || repos+=,javaInterop
-        node build/setup.mjs sources --out ../src --repos "$repos"
+        node build/setup.mjs sources --out ../src --repos "$repos" --parallel
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
@@ -459,7 +459,7 @@ jobs:
         repos=runtime,bounds,pcre2
         overrides=(--override "runtime=$(cat "$ref_dir/runtime.ref")")
         if [[ "$KIND" != wasi ]]; then repos+=,compiler,llvm,flatbuffers; overrides+=(--override "llvm=$(cat "$ref_dir/llvm.ref")"); fi
-        node build/setup.mjs sources --repos "$repos" --out ../src "${overrides[@]}"
+        node build/setup.mjs sources --repos "$repos" --out ../src "${overrides[@]}" --parallel
     - name: Compute component pin hashes
       id: pin_hash
       run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components cross --github-output "$GITHUB_OUTPUT"

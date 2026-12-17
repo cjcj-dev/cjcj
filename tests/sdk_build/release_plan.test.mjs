@@ -495,6 +495,50 @@ function loadReleaseWorkflow(name = 'release') {
   return JSON.parse(res.stdout);
 }
 
+for (const [workflow, job, fragment] of [
+  ['release-host-sdk', 'host-sdk-core', 'tools,stdx,compiler'],
+  ['release-host-sdk', 'stdlib-shard', 'runtime,bounds,pcre2'],
+  ['release', 'host-sdk-extras-darwin', 'tools,stdx,compiler'],
+  ['release', 'cross-std-linux', 'runtime,bounds,pcre2'],
+]) {
+  test(`parallel sources in ${job}`, () => {
+    const step = loadReleaseWorkflow(workflow).jobs[job].steps.find(s => s.run?.includes(fragment));
+    assert.match(step.run, /setup\.mjs sources .* --parallel$/m);
+  });
+}
+
+test('parallel sources overlap, preserve overrides and propagate checkout failures', {skip: process.platform === 'win32'}, t => {
+  const dir = fixture(t);
+  const sha = 'a'.repeat(40);
+  fs.writeFileSync(path.join(dir, 'git'), `#!/usr/bin/env node
+    const fs = require('node:fs');
+    const dest = process.argv[3];
+    if (process.argv.includes('fetch')) {
+      fs.writeFileSync(dest + '/started', process.argv.at(-1));
+      const deadline = Date.now() + 5000;
+      while (!['runtime','bounds','pcre2'].every(name => fs.existsSync(dest + '/../' + name + '/started'))) {
+        if (Date.now() > deadline) process.exit(1);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+    if (process.argv.includes('checkout') && process.env.FAIL_CHECKOUT && dest.endsWith('/bounds')) process.exit(2);
+  `, {mode: 0o755});
+  for (const fail of ['', 'yes']) {
+    const out = path.join(dir, fail || 'ok');
+    const result = spawnSync(process.execPath, ['build/setup.mjs', 'sources', '--out', out,
+      '--repos', 'runtime,bounds,pcre2,compiler', '--override', `runtime=${sha}`, '--parallel'],
+      {cwd: repo, encoding: 'utf8', env: {...process.env, PATH: `${dir}:${process.env.PATH}`, FAIL_CHECKOUT: fail}});
+    if (fail) {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /fetch bounds failed/);
+    } else {
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(fs.readFileSync(path.join(out, 'runtime/started'), 'utf8'), sha);
+      assert.ok(fs.existsSync(path.join(out, 'compiler/started')));
+    }
+  }
+});
+
 // Faithful GitHub Actions job-level `if:` evaluator for release.yml DAG simulation.
 function evalJobIf(expr, {jobName, declaredNeeds, planOutputs, outputs = {plan: planOutputs}, results, inputs, cancelled}) {
   if (!expr) return declaredNeeds.every(dep => results[dep] === 'success');
