@@ -11,6 +11,13 @@
 # The primary key ends in run id and attempt, so every run that compiled
 # something saves a fresh entry and the newest prefix match is what the next run
 # restores. Entries the prefix no longer matches are evicted by GitHub's LRU.
+#
+# Optional S3/R2 backend: when the caller forwards a bucket (repo variable
+# SCCACHE_BUCKET, plus SCCACHE_ENDPOINT for R2/MinIO) and both credentials, sccache
+# stores objects in the bucket instead (build/ci/sccache-backend.mjs) and the
+# actions/cache restore/save steps are skipped. Unset or partial configuration keeps
+# the disk cache above. Credentials are handed only to the step that starts the
+# server; compile clients talk to the server and never see them.
 name: sccache
 description: >-
   mode start (default) installs sccache, restores this component's disk cache and
@@ -50,7 +57,40 @@ inputs:
     description: Report mode. Persist the disk cache when it changed. Pass 'false' to only report.
     required: false
     default: 'true'
+  restore-from:
+    description: >-
+      Start mode. Component whose cache entries are restored (default: this component). Prepare's
+      LLVM shards restore the 'native' cache so a pin bump still starts warm.
+    required: false
+    default: ''
+  s3-bucket:
+    description: Start mode. Optional S3/R2 bucket (repo variable SCCACHE_BUCKET); empty keeps the disk cache.
+    required: false
+    default: ''
+  s3-endpoint:
+    description: Start mode. Optional S3-compatible endpoint URL (repo variable SCCACHE_ENDPOINT, e.g. R2).
+    required: false
+    default: ''
+  s3-region:
+    description: Start mode. Optional bucket region (default auto with an endpoint, else us-east-1).
+    required: false
+    default: ''
+  s3-key-prefix:
+    description: Start mode. Optional object key prefix (default cjcj); the platform is appended.
+    required: false
+    default: ''
+  s3-access-key-id:
+    description: Start mode. S3/R2 access key id secret; the S3 backend is used only when both credentials are set.
+    required: false
+    default: ''
+  s3-secret-access-key:
+    description: Start mode. S3/R2 secret access key secret.
+    required: false
+    default: ''
 outputs:
+  backend:
+    description: Storage backend of this session, local (disk cache + actions/cache) or s3.
+    value: ${{ steps.backend.outputs.backend }}
   restored-key:
     description: The actions/cache key that was restored, empty on a cold cache.
     value: ${{ steps.restore.outputs.cache-matched-key }}
@@ -106,8 +146,21 @@ runs:
           echo "CMAKE_CANGJIE_COMPILER_LAUNCHER=$SCCACHE_PATH"
         } >> "$GITHUB_ENV"
 
+    - name: Select the sccache storage backend
+      if: inputs.mode != 'report'
+      id: backend
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        SCCACHE_S3_BUCKET_INPUT: ${{ inputs.s3-bucket }}
+        SCCACHE_S3_ENDPOINT_INPUT: ${{ inputs.s3-endpoint }}
+        SCCACHE_S3_REGION_INPUT: ${{ inputs.s3-region }}
+        SCCACHE_S3_KEY_PREFIX_INPUT: ${{ inputs.s3-key-prefix }}
+        HAS_CREDENTIALS: ${{ inputs.s3-access-key-id != '' && inputs.s3-secret-access-key != '' }}
+      run: node build/ci.mjs sccache-backend --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+
     - name: Exclude the hosted Windows temp directory during cache extraction
-      if: inputs.mode != 'report' && runner.os == 'Windows' && runner.environment == 'github-hosted'
+      if: inputs.mode != 'report' && steps.backend.outputs.backend == 'local' && runner.os == 'Windows' && runner.environment == 'github-hosted'
       id: defender
       shell: pwsh
       run: |
@@ -119,15 +172,15 @@ runs:
         } catch { Write-Host "Using default Windows scanning settings: $_" }
 
     - name: Restore sccache disk cache
-      if: inputs.mode != 'report'
+      if: inputs.mode != 'report' && steps.backend.outputs.backend == 'local'
       id: restore
       uses: actions/cache/restore@v6.1.0
       with:
         path: ${{ runner.temp }}/sccache-${{ inputs.component }}
-        key: sccache-${{ inputs.component }}-${{ inputs.platform }}-${{ inputs.pin }}-${{ github.run_id }}-${{ github.run_attempt }}
+        key: sccache-${{ inputs.restore-from || inputs.component }}-${{ inputs.platform }}-${{ inputs.pin }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
-          sccache-${{ inputs.component }}-${{ inputs.platform }}-${{ inputs.pin }}-
-          sccache-${{ inputs.component }}-${{ inputs.platform }}-
+          sccache-${{ inputs.restore-from || inputs.component }}-${{ inputs.platform }}-${{ inputs.pin }}-
+          sccache-${{ inputs.restore-from || inputs.component }}-${{ inputs.platform }}-
 
     - name: Restore Windows scanning settings
       if: always() && steps.defender.outputs.added == 'true'
@@ -140,6 +193,8 @@ runs:
       env:
         RESTORED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
         PRIMARY_KEY: ${{ steps.restore.outputs.cache-primary-key }}
+        AWS_ACCESS_KEY_ID: ${{ steps.backend.outputs.backend == 's3' && inputs.s3-access-key-id || '' }}
+        AWS_SECRET_ACCESS_KEY: ${{ steps.backend.outputs.backend == 's3' && inputs.s3-secret-access-key || '' }}
       run: |
         set -euo pipefail
         {
@@ -149,7 +204,9 @@ runs:
         "$SCCACHE_PATH" --stop-server >/dev/null 2>&1 || true
         "$SCCACHE_PATH" --start-server
         "$SCCACHE_PATH" --zero-stats >/dev/null
-        if [ -n "$RESTORED_KEY" ]; then
+        if [ "$SCCACHE_BACKEND" = s3 ]; then
+          echo "sccache: S3/R2 backend, bucket $SCCACHE_BUCKET prefix $SCCACHE_S3_KEY_PREFIX"
+        elif [ -n "$RESTORED_KEY" ]; then
           echo "sccache: warm start, restored $RESTORED_KEY"
         else
           echo "sccache: cold start, no entry matched sccache-${{ inputs.component }}-${{ inputs.platform }}-"
@@ -205,7 +262,7 @@ runs:
         retention-days: 7
 
     - name: Save sccache disk cache
-      if: inputs.mode == 'report' && inputs.save == 'true' && steps.stats.outputs.save == 'true'
+      if: inputs.mode == 'report' && inputs.save == 'true' && steps.stats.outputs.save == 'true' && env.SCCACHE_BACKEND != 's3'
       uses: actions/cache/save@v6.1.0
       with:
         path: ${{ runner.temp }}/sccache-${{ inputs.component }}

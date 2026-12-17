@@ -63,8 +63,12 @@ jobs:
         INPUT_PLATFORMS: ${{ inputs.platforms }}
         INPUT_SOURCE_REFS: ${{ inputs.source_refs }}
   native-base-linux-x64:
-    needs: plan
-    if: needs.plan.outputs.build_ci_sdk == 'true'
+    # Fan-in of the cold-LLVM shards. They are skipped on an LLVM cache hit and are
+    # continue-on-error cache warmers, so this job never waits on or fails because of them.
+    needs:
+    - plan
+    - llvm-shard-linux-x64
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_ci_sdk == 'true' }}
     runs-on: ${{ needs.plan.outputs.linux_runner }}
     timeout-minutes: 240
     env:
@@ -73,10 +77,12 @@ jobs:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
-    - name: Compute component pin hashes
+    - &pin_hash_step
+      name: Compute component pin hashes
       id: pin_hash
       run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components llvm,runtime_core --github-output "$GITHUB_OUTPUT"
-    - name: Fetch selected source commits
+    - &refs_step
+      name: Fetch selected source commits
       run: |-
         overrides=()
         [[ -z "$LLVM_REF" ]] || overrides+=(--override "llvm=$LLVM_REF")
@@ -134,6 +140,11 @@ jobs:
         pin: ${{ steps.refs.outputs.runtime }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
         cache-size: 512M
+        s3-bucket: ${{ vars.SCCACHE_BUCKET }}
+        s3-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+        s3-region: ${{ vars.SCCACHE_REGION }}
+        s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
+        s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
     - name: Build the runtime
       if: steps.runtime_cache.outputs.cache-hit != 'true'
       run: |-
@@ -162,10 +173,29 @@ jobs:
       # LLVM configure reads only the runtime layout sources; runtime_layout keys exactly those.
       with:
         path: llvm-native-cache
-        key: llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**', 'build/ci/source-keys.mjs') }}
+        key: &llvm_cache_key llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**', 'build/ci/source-keys.mjs') }}
     - name: Stage cached LLVM
       if: steps.llvm_cache.outputs.cache-hit == 'true'
       run: mv llvm-native-cache ../base/native
+    # Fan-in without external services: merge the objects the LLVM shards compiled into
+    # this job's disk cache before the server indexes it. With the S3/R2 backend the shards
+    # upload nothing and the bucket already holds them; a missing artifact only costs time.
+    - name: Download LLVM shard caches
+      if: steps.llvm_cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+      uses: actions/download-artifact@v8.0.2
+      continue-on-error: true
+      with:
+        pattern: llvm-shard-sccache-${{ env.PLATFORM }}-*
+        path: ../llvm-shard-sccache
+    - name: Seed the LLVM sccache with the shard caches
+      if: steps.llvm_cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+      run: |-
+        mkdir -p "$RUNNER_TEMP/sccache-native"
+        shopt -s nullglob
+        for archive in ../llvm-shard-sccache/*/*.tar; do
+          tar -xf "$archive" -C "$RUNNER_TEMP/sccache-native"
+        done
+        du -sh "$RUNNER_TEMP/sccache-native"
     - uses: ./.github/actions/sccache
       id: llvm_session
       if: steps.llvm_cache.outputs.cache-hit != 'true'
@@ -175,6 +205,11 @@ jobs:
         pin: ${{ steps.refs.outputs.llvm }}
         sccache-version: ${{ steps.pins.outputs.sccache }}
         cache-size: 2G
+        s3-bucket: ${{ vars.SCCACHE_BUCKET }}
+        s3-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+        s3-region: ${{ vars.SCCACHE_REGION }}
+        s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
+        s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
     - name: Build LLVM, CJDB and the compiler shim
       if: steps.llvm_cache.outputs.cache-hit != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
@@ -204,8 +239,10 @@ jobs:
         if-no-files-found: error
         compression-level: 0
   native-base-linux-aarch64:
-    needs: plan
-    if: needs.plan.outputs.build_ci_sdk_arm64 == 'true'
+    needs:
+    - plan
+    - llvm-shard-linux-aarch64
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_ci_sdk_arm64 == 'true' }}
     runs-on: ${{ needs.plan.outputs.arm64_runner }}
     timeout-minutes: 240
     env:
@@ -222,8 +259,125 @@ jobs:
     env:
       PLATFORM: ${{ matrix.platform }}
     steps: *native_steps
-  ci-sdk:
+  # ---- Distributed cold-LLVM build (Linux): probe -> K=4 shard fan-out -> native-base fan-in.
+  # The probe computes the native job's exact LLVM cache key (same anchored steps and key)
+  # and looks it up without downloading. A hit skips every shard runner. On a miss each
+  # shard configures exactly like native-base and compiles one disjoint quarter of the
+  # LLVM static libraries (build/lib/llvm-shards.mjs) through sccache; native-base then
+  # runs the unchanged full build on the merged cache. Linux only: macOS runners are the
+  # scarce pool (shards would quadruple the demand) and Windows stays in native-base-other.
+  llvm-probe-linux-x64:
+    needs: plan
     if: needs.plan.outputs.build_ci_sdk == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PLATFORM: linux-x64
+    outputs:
+      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+    steps: &llvm_probe_steps
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+    - *pin_hash_step
+    - *refs_step
+    - uses: actions/cache/restore@v6.1.0
+      id: llvm_cache
+      with:
+        path: llvm-native-cache
+        key: *llvm_cache_key
+        lookup-only: true
+  llvm-probe-linux-aarch64:
+    needs: plan
+    if: needs.plan.outputs.build_ci_sdk_arm64 == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PLATFORM: linux-aarch64
+    outputs:
+      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+    steps: *llvm_probe_steps
+  llvm-shard-linux-x64:
+    needs:
+    - plan
+    - llvm-probe-linux-x64
+    if: needs.plan.outputs.build_ci_sdk == 'true' && needs.llvm-probe-linux-x64.outputs.hit != 'true'
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    timeout-minutes: 180
+    # A cache warmer: a failed shard only leaves more for native-base to compile.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      PLATFORM: linux-x64
+    steps: &llvm_shard_steps
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+    - *pin_hash_step
+    - *refs_step
+    - name: Install build dependencies
+      run: node build/setup.mjs deps --platform "$PLATFORM" --mode prepare
+    - uses: ./.github/actions/sccache
+      id: shard_session
+      with:
+        component: native-shard${{ matrix.shard }}
+        restore-from: native
+        platform: ${{ env.PLATFORM }}
+        pin: ${{ steps.refs.outputs.llvm }}
+        sccache-version: ${{ steps.pins.outputs.sccache }}
+        cache-size: 2G
+        s3-bucket: ${{ vars.SCCACHE_BUCKET }}
+        s3-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+        s3-region: ${{ vars.SCCACHE_REGION }}
+        s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
+        s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
+    - name: Mark the restored shard cache
+      run: touch "$RUNNER_TEMP/llvm-shard.marker"
+    - name: Compile this shard's LLVM libraries
+      run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work --llvm-shard "${{ matrix.shard }}/4"
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: native-shard${{ matrix.shard }}
+        platform: ${{ env.PLATFORM }}
+        require-requests: ${{ job.status == 'success' }}
+        save: 'false'
+    # Only objects written by this shard: native-base restores the previous pin itself.
+    - name: Archive the shard's new sccache objects
+      if: steps.shard_session.outputs.backend == 'local'
+      run: |-
+        cd "$RUNNER_TEMP/sccache-native-shard${{ matrix.shard }}"
+        find . -type f -newer "$RUNNER_TEMP/llvm-shard.marker" -print0 | tar --null -cf "$GITHUB_WORKSPACE/llvm-shard-sccache.tar" -T -
+        ls -l "$GITHUB_WORKSPACE/llvm-shard-sccache.tar"
+    - uses: actions/upload-artifact@v7.0.2
+      if: steps.shard_session.outputs.backend == 'local'
+      with:
+        name: llvm-shard-sccache-${{ env.PLATFORM }}-${{ matrix.shard }}
+        path: llvm-shard-sccache.tar
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
+  llvm-shard-linux-aarch64:
+    needs:
+    - plan
+    - llvm-probe-linux-aarch64
+    if: needs.plan.outputs.build_ci_sdk_arm64 == 'true' && needs.llvm-probe-linux-aarch64.outputs.hit != 'true'
+    runs-on: ${{ needs.plan.outputs.arm64_runner }}
+    timeout-minutes: 180
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      PLATFORM: linux-aarch64
+    steps: *llvm_shard_steps
+  ci-sdk:
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.native-base-linux-x64.result == 'success' && needs.plan.outputs.build_ci_sdk == 'true' }}
     needs:
     - plan
     - native-base-linux-x64
@@ -383,7 +537,7 @@ jobs:
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
   ci-sdk-arm64:
-    if: needs.plan.outputs.build_ci_sdk_arm64 == 'true'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.native-base-linux-aarch64.result == 'success' && needs.plan.outputs.build_ci_sdk_arm64 == 'true' }}
     needs:
     - plan
     - native-base-linux-aarch64

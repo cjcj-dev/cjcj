@@ -978,8 +978,12 @@ test('Prepare partitions hosts and gates all four cold stages on the resolved mo
   assert.deepEqual(jobs['native-base-linux-x64'].steps, jobs['native-base-linux-aarch64'].steps);
   assert.deepEqual(jobs['ci-sdk'].steps, jobs['ci-sdk-arm64'].steps);
   assert.equal(jobs['native-base-other'].if, "needs.plan.outputs.build_other == 'true'");
-  assert.equal(jobs['native-base-linux-x64'].if, jobs['ci-sdk'].if);
-  assert.equal(jobs['native-base-linux-aarch64'].if, jobs['ci-sdk-arm64'].if);
+  // native-base fans in the skippable LLVM shards, so it and its ci-sdk consumer gate on
+  // explicit results: the implicit success() would skip them whenever a shard was skipped.
+  for (const [base, sdk, flag] of [['native-base-linux-x64', 'ci-sdk', 'build_ci_sdk'], ['native-base-linux-aarch64', 'ci-sdk-arm64', 'build_ci_sdk_arm64']]) {
+    assert.equal(jobs[base].if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.${flag} == 'true' }}`);
+    assert.equal(jobs[sdk].if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.${base}.result == 'success' && needs.plan.outputs.${flag} == 'true' }}`);
+  }
   for (const platforms of ['all', ...ALL_PLATFORMS, 'windows-x64,linux-x64']) {
     const plan = planPrepare({ platforms });
     const other = parsePlatforms(platforms).filter(p => !CI_SDK_PLATFORMS.includes(p));

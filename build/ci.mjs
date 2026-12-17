@@ -435,6 +435,22 @@ export const SUBCOMMANDS = Object.freeze({
     const { trainStage3Pgo } = await import('./ci/pgo.mjs');
     trainStage3Pgo(options);
   },
+  async 'sccache-backend'(options) {
+    const { sccacheBackend } = await import('./ci/sccache-backend.mjs');
+    const result = sccacheBackend({
+      bucket: process.env.SCCACHE_S3_BUCKET_INPUT ?? '',
+      endpoint: process.env.SCCACHE_S3_ENDPOINT_INPUT ?? '',
+      region: process.env.SCCACHE_S3_REGION_INPUT ?? '',
+      keyPrefix: process.env.SCCACHE_S3_KEY_PREFIX_INPUT ?? '',
+      hasCredentials: process.env.HAS_CREDENTIALS === 'true',
+      platform: options.platform ?? process.env.PLATFORM ?? '',
+    });
+    if (result.warning) console.log(`::warning::${result.warning}`);
+    const env = { ...result.env, SCCACHE_BACKEND: result.backend };
+    if (options['github-env']) fs.appendFileSync(options['github-env'], Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join(''));
+    if (options['github-output']) fs.appendFileSync(options['github-output'], `backend=${result.backend}\n`);
+    console.log(`sccache: backend=${result.backend}`);
+  },
   'sccache-path'() {
     console.log(resolveSccachePath(process.env.SCCACHE_PATH));
   },

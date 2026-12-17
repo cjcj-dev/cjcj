@@ -25,6 +25,8 @@ const workflowJobs = {
     'native-base-linux-x64': ['native'],
     'native-base-linux-aarch64': ['native'],
     'native-base-other': ['native'],
+    'llvm-shard-linux-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
+    'llvm-shard-linux-aarch64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
     'ci-sdk': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'ci-sdk-arm64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
   },
