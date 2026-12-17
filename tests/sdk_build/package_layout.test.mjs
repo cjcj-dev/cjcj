@@ -179,6 +179,30 @@ test('CI SDK requires a working layout for the compiler, std and cjpm and skips 
     assert.match(pack(...extra).stderr, /--profile ci is only available/);
 });
 
+test('Linux SDK archives compress through pigz when it is on PATH and stay plain gzip', t => {
+  const dir = tmp(t, 'pkg-pigz-');
+  const source = dir + '/host-sdk';
+  fakeHostSdk(source);
+  fs.rmSync(source + '/tools', { recursive: true });
+  for (const file of ['tools/bin/cjpm', 'tools/config/cangjie-repo.toml', 'modules/linux_x86_64_cjnative/std/std.core.cjo'])
+    put(source + '/' + file, file);
+  // A stand-in pigz that records its arguments and defers to gzip for the bytes.
+  const bin = dir + '/pigz-bin', log = dir + '/pigz.log';
+  fs.mkdirSync(bin);
+  fs.writeFileSync(bin + '/pigz', '#!/bin/sh\necho "$@" >> "' + log + '"\nexec gzip "$@"\n', { mode: 0o755 });
+  const result = spawnSync(process.execPath, [
+    ...fixtureNativeTools(dir), repo + '/build/package-sdk.mjs', '--profile', 'ci', '--sdk', source,
+    '--platform', 'linux-x64', '--version', '1.0.0', '--out', dir + '/dist',
+  ], { encoding: 'utf8', env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(fs.readFileSync(log, 'utf8'), /(^|\s)-1(\s|$)/, 'CI profile keeps the fast -1 level under pigz');
+  const archive = dir + '/dist/cjcj-1.0.0-linux-x64.tar.gz';
+  assert.equal(spawnSync('gzip', ['-t', archive]).status, 0, 'archive must stay a plain gzip stream');
+  const contents = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+  assert.equal(contents.status, 0, contents.stderr);
+  assert.ok(contents.stdout.includes('cangjie/tools/bin/cjpm\n'));
+});
+
 test('every Release host rejects a missing shipped tool or Java component', t => {
   const dir = tmp(t, 'pkg-components-');
   for (const host of STDX_HOSTS) {

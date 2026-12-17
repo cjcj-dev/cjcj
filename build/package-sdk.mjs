@@ -115,6 +115,19 @@ function overlay(sdk, dirs, targets, platform) {
     }
   }
 }
+// Absolute path of pigz on PATH, or null. Looked up on disk rather than by spawning
+// it so the probe never runs a tool and never depends on its exit status.
+function parallelGzip(searchPath = process.env.PATH || '') {
+  for (const dir of searchPath.split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, 'pigz');
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch {}
+  }
+  return null;
+}
 async function pack() {
   const target = RELEASE_TARGETS.find(
     (candidate) => candidate.key === options.target || candidate.archiveKey === options.target,
@@ -168,9 +181,13 @@ async function pack() {
       verifyLinuxElfGlibcCeiling(stdxSource, { hostTuple: platform.tuple });
     const [name, ...checks] = filenames(target || { host: platform.key, archiveKey: platform.key });
     const archive = path.join(out, name);
-    let format = ['-czf'];
+    // Linux archives deflate through pigz when the runner has it: the bytes stay
+    // plain gzip (same .tar.gz name, readable by any tar), but compression uses
+    // every core instead of one. Without pigz, the single-threaded gzip path is unchanged.
+    const gzip = platform.os === 'linux' ? parallelGzip() : null;
+    let format = gzip ? ['-I', gzip, '-cf'] : ['-czf'];
     if (platform.os === 'win32') format = ['--format', 'zip', '-cf'];
-    if (ci) format = ['-I', 'gzip -1', '-cf'];
+    if (ci) format = ['-I', (gzip || 'gzip') + ' -1', '-cf'];
     run(tar(), [...format, archive, '-C', work, 'cangjie']);
     // Official cangjie-stdx ships as one zip per host; pack it once, from the
     // release target whose archive key is the host itself.
