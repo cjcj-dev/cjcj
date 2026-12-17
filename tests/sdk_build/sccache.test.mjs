@@ -151,10 +151,13 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         assert.ok(steps.slice(0, first).some(step => step.id === 'pins' && step.uses === setupRunner), job);
         assert.deepEqual(report.with, {
           mode: 'report', component, platform, save: expectedSave,
-          'require-requests': job === 'stdlib-shard' ? 'false' : {
-            'prepare-bootstrap': "${{ job.status == 'success' && steps.sources.outcome == 'success' }}",
-            'prepare-stdlib-shard-${{ matrix.shard }}': 'false',
-          }[component] ?? succeeded,
+          'require-requests': job === 'stdlib-shard' ? 'false' : job === 'package-tests'
+            // A shard on the shared cold path only runs tests; package-tests-build compiled it.
+            ? "${{ job.status == 'success' && needs.package-tests-build.outputs.shared_build != 'true' }}"
+            : {
+              'prepare-bootstrap': "${{ job.status == 'success' && steps.sources.outcome == 'success' }}",
+              'prepare-stdlib-shard-${{ matrix.shard }}': 'false',
+            }[component] ?? succeeded,
         }, job);
         assert.equal(report.if, (workflow === 'release-host-sdk' || expectedStartIf)
           ? "always() && steps.sccache.outcome == 'success'" : 'always()', job);

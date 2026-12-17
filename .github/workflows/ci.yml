@@ -206,7 +206,9 @@ jobs:
     - name: Digest the CI SDK
       id: sdk_digest
       run: echo "sha256=$(find . -maxdepth 1 -type f -name 'ci-sdk*' -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
-    - name: Restore incremental CI target cache
+    # Only look the warm target cache up: each shard restores it itself, so the warm path
+    # must not pay for downloading and unpacking it here as well.
+    - name: Look up incremental CI target cache
       id: target_cache
       uses: actions/cache/restore@v6.1.0
       with:
@@ -215,12 +217,7 @@ jobs:
         restore-keys: |
           cjcj-ci-target-v1-linux-x64-${{ steps.sdk_digest.outputs.sha256 }}-${{ github.sha }}-
           cjcj-ci-target-v1-linux-x64-${{ steps.sdk_digest.outputs.sha256 }}-
-    - name: Unpack incremental CI target cache
-      if: steps.target_cache.outputs.cache-matched-key != ''
-      run: |-
-        mkdir -p ../current.target
-        node build/setup.mjs unpack --archive "$RUNNER_TEMP/ci-target-cache.tar" --dir ../current.target
-        rm -f "$RUNNER_TEMP/ci-target-cache.tar"
+        lookup-only: true
     - name: Select the build-once path
       id: mode
       run: |
@@ -247,26 +244,18 @@ jobs:
         mkdir -p ../prepared
         node build/setup.mjs unpack --archive ci-sdk.tar.gz --dir ../prepared
         node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current --incremental --target-dir ../current.target
-    - name: Pack the shared compiler and target
+    # Ship only the installed compiler: test-sdk.mjs never reads ../current.target, and
+    # build-and-smoke (linux-x64) saves this same target cache key on master already.
+    - name: Pack the shared compiler
       if: steps.mode.outputs.shared_build == 'true'
-      run: |-
-        node build/setup.mjs pack --pax --archive package-tests-current.tar --dir ../current
-        node build/setup.mjs pack --pax --archive package-tests-target.tar --dir ../current.target
-        cp package-tests-target.tar "$RUNNER_TEMP/ci-target-cache.tar"
+      run: node build/setup.mjs pack --pax --archive package-tests-current.tar --dir ../current
     - uses: actions/upload-artifact@v7.0.2
       if: steps.mode.outputs.shared_build == 'true'
       with:
         name: ci-package-tests-build-${{ github.run_id }}
-        path: |-
-          package-tests-current.tar
-          package-tests-target.tar
+        path: package-tests-current.tar
         if-no-files-found: error
         compression-level: 0
-    - uses: actions/cache/save@v6.1.0
-      if: steps.mode.outputs.shared_build == 'true' && github.ref == 'refs/heads/master' && github.event_name == 'push'
-      with:
-        path: ${{ runner.temp }}/ci-target-cache.tar
-        key: cjcj-ci-target-v1-linux-x64-${{ steps.sdk_digest.outputs.sha256 }}-${{ github.sha }}-${{ github.run_id }}
     - uses: ./.github/actions/sccache
       if: always() && steps.sccache.outcome == 'success'
       with:
@@ -334,11 +323,9 @@ jobs:
       with:
         name: ci-package-tests-build-${{ github.run_id }}
         path: ${{ runner.temp }}/package-tests-build
-    - name: Unpack the shared compiler and target
+    - name: Unpack the shared compiler
       if: needs.package-tests-build.outputs.shared_build == 'true'
-      run: |-
-        node build/setup.mjs unpack --archive "$RUNNER_TEMP/package-tests-build/package-tests-current.tar" --dir ../current
-        node build/setup.mjs unpack --archive "$RUNNER_TEMP/package-tests-build/package-tests-target.tar" --dir ../current.target
+      run: node build/setup.mjs unpack --archive "$RUNNER_TEMP/package-tests-build/package-tests-current.tar" --dir ../current
     - name: Build this checkout and run sharded workspace package tests
       if: needs.package-tests-build.outputs.shared_build != 'true'
       run: |-
@@ -355,5 +342,6 @@ jobs:
         mode: report
         component: ci-package-tests
         platform: linux-x64
-        require-requests: ${{ job.status == 'success' }}
+        # The shared path only runs tests: its compiler was built once by package-tests-build.
+        require-requests: ${{ job.status == 'success' && needs.package-tests-build.outputs.shared_build != 'true' }}
         save: ${{ job.status == 'success' && matrix.shard == 'backend' && github.ref == 'refs/heads/master' }}

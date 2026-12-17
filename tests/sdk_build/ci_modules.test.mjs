@@ -1913,7 +1913,18 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
   assert.deepEqual(ci.jobs['package-tests'].needs, ['plan', 'package-tests-build']);
   assert.ok(packageBuild.steps.some((s) => s.run?.includes('--stage installed') && s.run?.includes('--incremental')));
   assert.ok(packageBuild.steps.some((s) => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name?.includes('ci-package-tests-build')));
-  assert.ok(ci.jobs['package-tests'].steps.some((s) => s.name === 'Unpack the shared compiler and target'));
+  // Warm path: the build-once job only looks the target cache up; each shard restores it itself.
+  const packageBuildLookup = packageBuild.steps.find((s) => s.id === 'target_cache');
+  assert.equal(packageBuildLookup.with['lookup-only'], true);
+  assert.ok(!packageBuild.steps.some((s) => s.run?.includes('ci-target-cache.tar')), 'build-once job must not unpack or repack the target cache');
+  assert.ok(packageBuild.steps.find((s) => s.id === 'mode').run.includes('steps.target_cache.outputs.cache-matched-key'));
+  // Cold path: ship only the installed compiler. test-sdk.mjs never reads ../current.target, and
+  // build-and-smoke already saves the same linux-x64 target cache key on master.
+  assert.ok(!packageBuild.steps.some((s) => s.uses?.startsWith('actions/cache/save@')), 'build-once job duplicates the build-and-smoke target cache save');
+  const packageUpload = packageBuild.steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(packageUpload.with.path, 'package-tests-current.tar');
+  const sharedUnpack = ci.jobs['package-tests'].steps.find((s) => s.name === 'Unpack the shared compiler');
+  assert.ok(sharedUnpack && !sharedUnpack.run.includes('current.target'));
   assert.equal(ci.jobs['package-tests'].strategy.matrix, '${{ fromJSON(needs.plan.outputs.test_shards) }}');
   assert.ok(ci.jobs['build-and-smoke'].steps.some((s) => s.run?.includes('--stage installed') && s.run?.includes('--incremental')));
   assert.ok(ci.jobs['build-and-smoke'].steps.some((s) => s.uses === 'actions/cache/save@v6.1.0' && s.if?.includes("github.ref == 'refs/heads/master'")));
