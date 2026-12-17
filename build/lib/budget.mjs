@@ -12,11 +12,22 @@ const GiB = 1024 * MiB;
 
 const explicitHeap = (env) => env.cjHeapSize?.trim() || env.CJCJ_HEAP_SIZE?.trim();
 
-function jobsForHeap(limit, budgetMiB, heap) {
-  const match = /^(\d+)\s*([KMG])B$/i.exec(heap);
-  if (!match || Number(match[1]) <= 0) return 1;
-  const scale = { K: 1 / 1024, M: 1, G: 1024 }[match[2].toUpperCase()];
-  return Math.max(1, Math.min(limit, Math.floor(budgetMiB / (Number(match[1]) * scale))));
+// An explicit heap (vars.cjHeapSize / CJCJ_HEAP_SIZE) is the per-compiler *ceiling*
+// of a lazily grown GC heap, not a reservation. It must never divide the job count:
+// fcd148fbe1 did floor(75% RAM / heap), which serialized every stdlib build (-j 1
+// for a 12-16 GB heap on the 16 GiB runners), and it let stage2/stage3 run 2-3
+// compilers that each kept the full explicit ceiling (oversubscribing RAM into
+// swap). Keep the memory-derived job count and clamp the ceiling to the share.
+export function heapMiB(heap) {
+  const match = /^(\d+)\s*([KMG])B?$/i.exec(String(heap ?? '').trim());
+  if (!match || Number(match[1]) <= 0) return null;
+  return Number(match[1]) * { K: 1 / 1024, M: 1, G: 1024 }[match[2].toUpperCase()];
+}
+
+function clampHeap(heap, share) {
+  const ceiling = heapMiB(heap);
+  if (ceiling === null || ceiling <= share) return heap;
+  return Math.max(4, Math.floor(share)) + 'MB';
 }
 
 export function compilerHeap(env = process.env, totalMemory = os.totalmem(), bootstrap = false) {
@@ -41,11 +52,11 @@ export function parallelCompilerBudget(
   const { cjHeapSize } = compilerHeap(env, totalMemory);
   const budget = Math.floor((totalMemory * 0.75) / MiB);
   if (explicitJobs !== undefined) return { jobs: String(explicitJobs), cjHeapSize };
-  if (explicitHeap(env)) return { jobs: String(jobsForHeap(requestedJobs, budget, cjHeapSize)), cjHeapSize };
   const count = Math.max(
     1,
     Math.min(requestedJobs, Math.floor(budget / (totalMemory < 12 * GiB ? 2560 : 4096))),
   );
+  if (explicitHeap(env)) return { jobs: String(count), cjHeapSize };
   return {
     jobs: String(count),
     cjHeapSize: Math.min(parseInt(cjHeapSize), Math.floor(budget / count)) + 'MB',
@@ -81,9 +92,10 @@ export function compilerStageBudget(
   if (smallMac) limit = Math.min(limit, 2);
   const available = smallMac ? Math.min(budget, Math.floor(totalMemory / MiB) - 4096) : budget;
   const autoJobs = Math.max(1, Math.min(cpus, limit));
-  const count = Number(explicitJobs ?? (explicitHeap(env) ? jobsForHeap(autoJobs, available, cjHeapSize) : autoJobs));
+  const count = Number(explicitJobs ?? autoJobs);
   if (!Number.isSafeInteger(count) || count < 1) throw Error('invalid compiler --jobs');
-  if (count === 1 || explicitHeap(env)) return { jobs: String(count), cjHeapSize };
+  if (count === 1) return { jobs: '1', cjHeapSize };
+  if (explicitHeap(env)) return { jobs: String(count), cjHeapSize: clampHeap(cjHeapSize, available / count) };
   return {
     jobs: String(count),
     cjHeapSize: Math.max(4, Math.min(parseInt(cjHeapSize), Math.floor(available / count))) + 'MB',

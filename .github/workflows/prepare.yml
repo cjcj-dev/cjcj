@@ -181,7 +181,7 @@ jobs:
       # LLVM configure reads only the runtime layout sources; runtime_layout keys exactly those.
       with:
         path: llvm-native-cache
-        key: &llvm_cache_key llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**', 'build/ci/source-keys.mjs') }}
+        key: &llvm_cache_key llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'runtime_shim/**', 'build/ci/source-keys.mjs') }}
     - name: Stage cached LLVM
       if: steps.llvm_cache.outputs.cache-hit == 'true'
       run: mv llvm-native-cache ../base/native

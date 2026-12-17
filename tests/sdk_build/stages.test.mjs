@@ -1650,7 +1650,15 @@ test('compiler budgets divide the host memory across active processes',()=>{
     assert.deepEqual(compilerStageBudget(stage,p,undefined,{},20*GiB,4),{jobs:'4',cjHeapSize:'3840MB'});
   const mem=16*GiB;
   for(const key of ['cjHeapSize','CJCJ_HEAP_SIZE']){
-    assert.deepEqual(parallelCompilerBudget(4,{[key]:' 6GB '},mem),{jobs:'2',cjHeapSize:'6GB'});
+    // An explicit heap is a per-compiler ceiling: it must not serialize the stdlib (fcd148fbe1 regression).
+    assert.deepEqual(parallelCompilerBudget(4,{[key]:' 6GB '},mem),{jobs:'3',cjHeapSize:'6GB'});
+    assert.deepEqual(parallelCompilerBudget(4,{[key]:'16GB'},mem),{jobs:'3',cjHeapSize:'16GB'});
+    for(const stage of ['stage2','stage3']){
+      const auto=compilerStageBudget(stage,p,undefined,{},mem,4);
+      const got=compilerStageBudget(stage,p,undefined,{[key]:'16GB'},mem,4);
+      assert.equal(got.jobs,auto.jobs,stage);
+      assert.ok(Number(got.jobs)*parseInt(got.cjHeapSize)<=12288,stage+' must not oversubscribe 16 GiB');
+    }
     for(const stage of ['stage2','stage3'])
       assert.deepEqual(compilerStageBudget(stage,p,'2',{[key]:'6GB'},mem,4),{jobs:'2',cjHeapSize:'6GB'});
   }
@@ -3272,7 +3280,11 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
       assert.deepEqual(budget(16, 4, '20000'), { jobs: '20000', cjHeapSize: '4MB' });
       assert.deepEqual(budget(16, 4, undefined, { cjHeapSize: '4GB' }),
         { jobs: platform === 'linux-x64' && stage === 'stage3' ? '3' : '2', cjHeapSize: '4GB' });
-      assert.deepEqual(budget(14, 4, undefined, { cjHeapSize: '8GB' }), { jobs: '1', cjHeapSize: '8GB' });
+      { // An explicit heap is a ceiling: keep the parallel tier and clamp each compiler's share.
+        const got = budget(14, 4, undefined, { cjHeapSize: '8GB' });
+        assert.equal(got.jobs, '2');
+        assert.ok(['5120MB', '5376MB'].includes(got.cjHeapSize), got.cjHeapSize);
+      }
       assert.throws(() => budget(16, 4, '0'), /invalid compiler --jobs/);
     }
   }

@@ -1055,7 +1055,16 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
     assert.ok(cache.with.key.startsWith(`${dir}-v4-`), cache.with.key);
     // Surgical keys must NOT hash the monolithic build/pins.json file.
     assert.ok(!cache.with.key.includes('build/pins.json'), `${id} must not hash monolithic build/pins.json`);
-    for (const input of [...inputs, 'hashFiles(', 'build/common.mjs', 'build/lib/**']) assert.ok(cache.with.key.includes(input), input);
+    for (const input of [...inputs, 'hashFiles(', 'build/common.mjs']) assert.ok(cache.with.key.includes(input), input);
+    if (id === 'runtime_cache') assert.ok(cache.with.key.includes('build/lib/**'));
+    if (id === 'llvm_cache') {
+      // Only build-llvm.mjs's real transitive imports. budget.mjs only sets parallelism,
+      // so retuning it (or other CI scheduling code) must never cold-start every LLVM cache.
+      assert.ok(!cache.with.key.includes('build/lib/**'), 'llvm key must not glob build/lib');
+      assert.ok(!cache.with.key.includes('budget.mjs'), 'llvm key must not hash budget.mjs');
+      for (const file of ['download', 'elf-glibc', 'environment', 'llvm-shards', 'platforms', 'sdk-install'])
+        assert.ok(cache.with.key.includes('build/lib/' + file + '.mjs'), file);
+    }
   }
   const stage2 = bootstrap.find(s => s.id === 'stage2_cache');
   assert.equal(stage2.if, "env.BOOTSTRAP_MODE == 'full'");
