@@ -59,8 +59,10 @@ inputs:
     default: 'true'
   restore-from:
     description: >-
-      Start mode. Component whose cache entries are restored (default: this component). Prepare's
-      LLVM shards restore the 'native' cache so a pin bump still starts warm.
+      Start mode. Component whose disk-cache directory and cache entries this session uses
+      (default: this component). actions/cache matches on key AND path, so both follow it.
+      Prepare's LLVM shards use 'native' so a pin bump still starts warm; such sessions
+      report with save 'false' and never write the other component's entries.
     required: false
     default: ''
   s3-bucket:
@@ -118,10 +120,11 @@ runs:
         PLATFORM: ${{ inputs.platform }}
         PIN: ${{ inputs.pin }}
         CACHE_SIZE: ${{ inputs.cache-size }}
+        RESTORE_FROM: ${{ inputs.restore-from }}
       run: |
         set -euo pipefail
         test -n "$SCCACHE_PATH"
-        case "$COMPONENT$PLATFORM$PIN" in *[!A-Za-z0-9_.-]*) echo "::error::sccache component/platform/pin must be [A-Za-z0-9_.-]: '$COMPONENT' '$PLATFORM' '$PIN'"; exit 1;; esac
+        case "$COMPONENT$PLATFORM$PIN$RESTORE_FROM" in *[!A-Za-z0-9_.-]*) echo "::error::sccache component/platform/pin must be [A-Za-z0-9_.-]: '$COMPONENT' '$PLATFORM' '$PIN'"; exit 1;; esac
         if ! resolved="$(node build/ci.mjs sccache-path)"; then
           echo "::error::SCCACHE_PATH_MISSING: SCCACHE_PATH=$SCCACHE_PATH, and neither it nor $SCCACHE_PATH.exe is a file"
           exit 1
@@ -129,7 +132,7 @@ runs:
         SCCACHE_PATH="$resolved"
         if [ "$RUNNER_OS" = Windows ]; then SCCACHE_PATH="${resolved//\\//}"; fi
         echo "sccache: SCCACHE_PATH=$SCCACHE_PATH"
-        dir="$RUNNER_TEMP/sccache-$COMPONENT"
+        dir="$RUNNER_TEMP/sccache-${RESTORE_FROM:-$COMPONENT}"
         mkdir -p "$dir"
         {
           echo "SCCACHE_DIR=$dir"
@@ -176,7 +179,7 @@ runs:
       id: restore
       uses: actions/cache/restore@v6.1.0
       with:
-        path: ${{ runner.temp }}/sccache-${{ inputs.component }}
+        path: ${{ runner.temp }}/sccache-${{ inputs.restore-from || inputs.component }}
         key: sccache-${{ inputs.restore-from || inputs.component }}-${{ inputs.platform }}-${{ inputs.pin }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
           sccache-${{ inputs.restore-from || inputs.component }}-${{ inputs.platform }}-${{ inputs.pin }}-

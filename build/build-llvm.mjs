@@ -380,9 +380,9 @@ function buildAndInstallLlvm() {
 // Shard mode: drive the outer build to the cjnative ExternalProject's configure step (found
 // in the generated ninja graph, not guessed), then compile this shard's LLVM libraries.
 function warmLlvmShard() {
-  const stamp = externalProjectConfigureStamp(runCapture('ninja', ['-C', build, '-t', 'targets', 'all']), 'cjnative');
+  const stamp = externalProjectConfigureStamp(runCapture('ninja', ['-C', build, '-t', 'targets', 'all'], { env }), 'cjnative');
   run('cmake', ['--build', build, '--target', stamp, '-j', String(jobsCount)], { env });
-  const libraries = parseNinjaLibraryTargets(runCapture('ninja', ['-C', llvmBuild, '-t', 'targets', 'all']));
+  const libraries = parseNinjaLibraryTargets(runCapture('ninja', ['-C', llvmBuild, '-t', 'targets', 'all'], { env }));
   const targets = partitionLlvmTargets(libraries, shard.count)[shard.index - 1];
   console.log(`LLVM-SHARD ${shard.index}/${shard.count}: ${targets.length} of ${libraries.length} static libraries`);
   if (targets.length) run('cmake', ['--build', llvmBuild, '--target', ...targets, '-j', String(jobsCount)], { env });

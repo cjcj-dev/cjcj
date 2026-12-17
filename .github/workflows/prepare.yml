@@ -271,6 +271,8 @@ jobs:
     if: needs.plan.outputs.build_ci_sdk == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Advisory only: a failed probe leaves hit empty, so the shards simply run.
+    continue-on-error: true
     env:
       PLATFORM: linux-x64
     outputs:
@@ -292,6 +294,7 @@ jobs:
     if: needs.plan.outputs.build_ci_sdk_arm64 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    continue-on-error: true
     env:
       PLATFORM: linux-aarch64
     outputs:
@@ -350,7 +353,7 @@ jobs:
     - name: Archive the shard's new sccache objects
       if: steps.shard_session.outputs.backend == 'local'
       run: |-
-        cd "$RUNNER_TEMP/sccache-native-shard${{ matrix.shard }}"
+        cd "$RUNNER_TEMP/sccache-native"
         find . -type f -newer "$RUNNER_TEMP/llvm-shard.marker" -print0 | tar --null -cf "$GITHUB_WORKSPACE/llvm-shard-sccache.tar" -T -
         ls -l "$GITHUB_WORKSPACE/llvm-shard-sccache.tar"
     - uses: actions/upload-artifact@v7.0.2

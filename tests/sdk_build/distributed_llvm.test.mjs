@@ -160,7 +160,13 @@ test('sccache action selects the backend and skips actions/cache when S3/R2 is a
   // Elsewhere the credentials may only be tested for emptiness, never passed on.
   for (const s of runs.steps) if (s !== start) assert.doesNotMatch(JSON.stringify(s.env ?? {}), /inputs\.s3-(?:access-key-id|secret-access-key) (?:\}\}|\|\|)/, s.name);
   assert.match(step('restore').if, /steps\.backend\.outputs\.backend == 'local'/);
-  assert.match(step('restore').with.key, /inputs\.restore-from \|\| inputs\.component/);
+  // actions/cache matches on key and path: a restore-from session must use that component's dir.
+  assert.match(step('restore').with.key, /^sccache-\$\{\{ inputs\.restore-from \|\| inputs\.component \}\}-/);
+  assert.equal(step('restore').with.path, '${{ runner.temp }}/sccache-${{ inputs.restore-from || inputs.component }}');
+  const configure = runs.steps.find((s) => s.name === 'Configure sccache disk cache and compiler launchers');
+  assert.equal(configure.env.RESTORE_FROM, '${{ inputs.restore-from }}');
+  assert.match(configure.run, /dir="\$RUNNER_TEMP\/sccache-\$\{RESTORE_FROM:-\$COMPONENT\}"/);
+  assert.match(configure.run, /case "\$COMPONENT\$PLATFORM\$PIN\$RESTORE_FROM" in/);
   const save = runs.steps.find((s) => s.name === 'Save sccache disk cache');
   assert.match(save.if, /env\.SCCACHE_BACKEND != 's3'/);
 });
@@ -182,6 +188,9 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
     assert.equal(lookup.with.key, nativeKey);
     assert.equal(lookup.with['lookup-only'], true);
     assert.equal(probe.outputs.hit, '${{ steps.llvm_cache.outputs.cache-hit }}');
+    // A probe failure must not turn the Prepare run red (Release/CI only accept green runs).
+    assert.equal(probe['continue-on-error'], true);
+    assert.equal(shard['continue-on-error'], true);
     // Zero shard runners on a cache hit.
     assert.deepEqual(shard.needs, ['plan', `llvm-probe-${platform}`]);
     assert.match(shard.if, new RegExp(`needs\\.llvm-probe-${platform}\\.outputs\\.hit != 'true'`));
@@ -195,6 +204,8 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
     assert.equal(session.with['cache-size'], '2G');
     const upload = shard.steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
     assert.equal(upload.with.name, 'llvm-shard-sccache-${{ env.PLATFORM }}-${{ matrix.shard }}');
+    const archive = shard.steps.find((s) => s.name === "Archive the shard's new sccache objects");
+    assert.match(archive.run, /^cd "\$RUNNER_TEMP\/sccache-native"$/m);
     assert.equal(upload.with['retention-days'], 1);
     assert.match(upload.if, /steps\.shard_session\.outputs\.backend == 'local'/);
     // Fan-in: the assemble job waits for the shards but never because of them.
