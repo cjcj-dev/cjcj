@@ -97,15 +97,15 @@ export function rewriteSinglePlatformLinkOption(text, platform, update) {
   return rewriteRows(text, rows.filter((row) => row.section === section), update);
 }
 
-// Stage0 runs the official SDK but links the checkout's native LLVM.
-export function stage0LinkOptions(text, platform, link, nativeDirectory, supportsConfigV1) {
+// Stage 1 runs the official SDK but links the checkout's native LLVM.
+export function stage1LinkOptions(text, platform, link, nativeDirectory, supportsConfigV1) {
   if (!path.isAbsolute(nativeDirectory) || /\s/.test(nativeDirectory))
-    throw Error('invalid stage0 LLVM directory: ' + nativeDirectory);
+    throw Error('invalid stage1 LLVM directory: ' + nativeDirectory);
   const hostDirectory = '${CANGJIE_HOME}/third_party/llvm/' + platform.llvmDirectory;
   const hostLibrary = hostDirectory + '/' + platform.llvmLibrary;
   const flags = effectiveLinkOptions(text, platform.platform);
   if (flags.filter((token) => token === hostLibrary).length !== 1)
-    throw Error('expected one stage0 LLVM link input');
+    throw Error('expected one stage1 LLVM link input');
   const rewritten = rewriteEffectiveLinkOptions(text, platform.platform, (value) =>
     value.split(/\s+/)
       .filter((token) => supportsConfigV1 || token !== '--wrap=CJ_MRT_CjRuntimeInitWithConfigV1')
@@ -117,7 +117,7 @@ export function stage0LinkOptions(text, platform, link, nativeDirectory, support
   );
   const effective = effectiveLinkOptions(rewritten, platform.platform);
   if (effective.some((token) => token.includes('${CANGJIE_HOME}/third_party/llvm')))
-    throw Error('unexpected stage0 host LLVM reference');
+    throw Error('unexpected stage1 host LLVM reference');
   if (platform.os === 'darwin') {
     const expected = [
       'runtime_shim/cjselfhost_llvmshim.o', 'runtime_shim/cjc_llvm_backend.o',
@@ -125,7 +125,7 @@ export function stage0LinkOptions(text, platform, link, nativeDirectory, support
       '-headerpad_max_install_names', '-export_dynamic', link, '-lc++', '-rpath', nativeDirectory,
     ];
     if ([...effective].sort().join('\n') !== [...expected].sort().join('\n'))
-      throw Error('unexpected Darwin stage0 link options: ' + effective.join(' '));
+      throw Error('unexpected Darwin stage1 link options: ' + effective.join(' '));
   }
   return rewritten;
 }

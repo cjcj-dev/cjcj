@@ -32,7 +32,11 @@ const workflowJobs = {
     'llvm-shard-windows-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
     'llvm-shard-darwin-arm64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
     'llvm-shard-darwin-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'ci-sdk': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'bootstrap-x64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'bootstrap-arm64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'stdlib-shard-x64': ['prepare-stdlib-bitcode-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'stdlib-shard-arm64': ['prepare-stdlib-bitcode-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'ci-sdk-x64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'ci-sdk-arm64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
   },
   release: {
@@ -141,7 +145,11 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}', job);
         assert.ok(steps.slice(0, first).some(step => step.id === 'pins' && step.uses === setupRunner), job);
         assert.deepEqual(report.with, {
-          mode: 'report', component, platform, 'require-requests': succeeded, save: expectedSave,
+          mode: 'report', component, platform, save: expectedSave,
+          'require-requests': {
+            'prepare-bootstrap': "${{ job.status == 'success' && (steps.sources.outcome == 'success' || steps.final_std_cache.outputs.cache-hit != 'true') }}",
+            'prepare-stdlib-bitcode-${{ matrix.shard }}': 'false',
+          }[component] ?? succeeded,
         }, job);
         assert.equal(report.if, 'always()', job);
         for (const [i, step] of steps.entries()) {

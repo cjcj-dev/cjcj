@@ -251,6 +251,7 @@ function workflowSteps(text) {
 
 const STAGE3_BUILD = /\bnode build\/build-compiler\.mjs --stage stage3\b/;
 const CORE_GATE = 'node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"';
+const PREPARE_GATE = CORE_GATE + ' --require-run';
 const WINDOWS_GATE = 'node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform windows-x64 --require-run';
 const DARWIN_X64_GATE = 'node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform darwin-x64 --require-run';
 const NATIVE_WINDOWS_SMOKE = 'node build/ci.mjs smoke --sdk ../host-sdk --platform windows-x64';
@@ -282,7 +283,7 @@ function stage3Gates(file, text) {
       }
       const next = steps[index + 1];
       assert.equal(next?.name, 'Self-check the stage 3 compiler', where);
-      assert.equal(next.run, CORE_GATE, where);
+      assert.equal(next.run, file.endsWith('prepare.yml') ? PREPARE_GATE : CORE_GATE, where);
       assert.equal(next.if, undefined, `${where}: the gate must not be conditional`);
       gates.push(`${job}:core`);
     }
@@ -313,15 +314,15 @@ test('pure-Node workflow reader resolves anchored step lists', () => {
   assert.equal(release['host-sdk-core-darwin'], release['host-sdk-core-non-darwin'], '*core_steps');
   assert.equal(release['host-sdk-extras-darwin'], release['host-sdk-extras-non-darwin'], '*extras_steps');
   const prepare = workflowSteps(text('prepare'));
-  assert.equal(prepare['ci-sdk-arm64'], prepare['ci-sdk'], '*ci_sdk_steps');
-  const build = prepare['ci-sdk'].find((s) => STAGE3_BUILD.test(s.run ?? ''));
+  assert.equal(prepare['ci-sdk-arm64'], prepare['ci-sdk-x64'], '*ci_sdk_steps');
+  const build = prepare['ci-sdk-x64'].find((s) => STAGE3_BUILD.test(s.run ?? ''));
   assert.match(build.run, /--native \.\.\/base\/native --host-sdk \.\.\/base\/host --out \.\.\/host-sdk/);
   const rosetta = release['host-sdk-darwin-x64'].filter((s) => s.uses === './.github/actions/setup-runner');
   assert.deepEqual(rosetta.map((s) => s.with), [{ architecture: 'arm64' }, { architecture: 'x64', rosetta: 'true' }]);
 });
 
 test('Prepare and Release gate all five host platforms on the stage3 bootstrap self-check', () => {
-  assert.deepEqual(stage3Gates(WORKFLOWS[0].file, text('prepare')), ['ci-sdk-arm64:core', 'ci-sdk:core']);
+  assert.deepEqual(stage3Gates(WORKFLOWS[0].file, text('prepare')), ['ci-sdk-arm64:core', 'ci-sdk-x64:core']);
   const releaseGates = stage3Gates(WORKFLOWS[1].file, text('release'));
   assert.deepEqual(releaseGates, [
     'host-sdk-core-darwin:core',
@@ -363,7 +364,7 @@ test('stage3 gate checker rejects missing, conditional and misplaced gates', () 
     ['release without the Windows gate', 'release', mutate(release, windowsGate, ''), /native Windows stage3 gate is missing/],
     ['Windows gate after the macro smoke', 'release', mutate(mutate(release, windowsGate, ''), '    - name: Compute component pin hashes\n      id: pin_hash\n      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras', windowsGate + '    - name: Compute component pin hashes\n      id: pin_hash\n      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras'), /before the macro smoke/],
     ['conditional core gate', 'release', mutate(release, coreGate, coreGate.replace('\n      run:', "\n      if: matrix.platform != 'windows-x64'\n      run:")), /must not be conditional/],
-    ['prepare without the core gate', 'prepare', mutate(prepare, coreGate, ''), /Self-check the stage 3 compiler/],
+    ['prepare without the core gate', 'prepare', mutate(prepare, coreGate.replace(CORE_GATE, PREPARE_GATE), ''), /Self-check the stage 3 compiler/],
     ['direct smoke.mjs call', 'prepare', mutate(prepare, CORE_GATE, 'node build/ci/smoke.mjs --sdk ../host-sdk --platform "$PLATFORM"'), /through build\/ci\.mjs stage3-smoke/],
   ];
   for (const [name, workflow, mutated, pattern] of cases) {

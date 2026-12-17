@@ -12,7 +12,7 @@ name: CI
         required: false
         default: ''
       full_bootstrap:
-        description: 'Run full stage0->stage2 bootstrap instead of fast incremental build on top of Prepare ci-sdk'
+        description: 'Bootstrap stages 1 and 2 using the official SDK. The default builds incrementally from the Prepare CI SDK.'
         type: boolean
         required: false
         default: false
@@ -151,11 +151,11 @@ jobs:
       if: env.FAST_CI != 'true'
       run: |-
         node build/setup.mjs sources --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src
-        node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage0
-        node build/build-stdlib.mjs --stage std-bootstrap --sources ../src --sdk ../stage0 --runtime ../base/runtime --out ../initial
-        rm -rf ../stage0 ../stage0.target
-        node build/build-stdlib.mjs --stage stage1-std --sources ../src --sdk ../initial --runtime ../base/runtime --out ../stage1
-        node build/build-compiler.mjs --stage stage2 --sdk ../initial --std ../stage1 --native ../base/native --host-sdk ../base/host --out ../current
+        node build/build-compiler.mjs --stage stage1 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage1
+        node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --sdk ../stage1 --runtime ../base/runtime --out ../bootstrap-stdlib
+        rm -rf ../stage1 ../stage1.target
+        node build/build-stdlib.mjs --stage bootstrap-stdlib-rebuild --sources ../src --sdk ../bootstrap-stdlib --runtime ../base/runtime --out ../bootstrap-stdlib-rebuild
+        node build/build-compiler.mjs --stage stage2 --sdk ../bootstrap-stdlib --std ../bootstrap-stdlib-rebuild --native ../base/native --host-sdk ../base/host --out ../current
         node build/test-sdk.mjs --sdk ../current --mode smoke
     - name: Check generic tuple payload against the rebuilt stdlib
       if: matrix.platform == 'linux-x64'

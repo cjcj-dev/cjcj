@@ -212,16 +212,16 @@ test('parsePlatforms and parseResume reject invalid inputs cleanly', () => {
   assert.throws(() => parseResume('core=1,core=2'), /duplicate resume key/);
 });
 
-test('build-compiler rejects --incremental on stage0 and clears release/bin before incremental stage3', t => {
+test('build-compiler rejects --incremental on stage1 and clears release/bin before incremental stage3', t => {
   if (process.platform !== 'linux') return;
   const dir = fixture(t);
   const bad = spawnSync(process.execPath, [
     path.join(repo, 'build/build-compiler.mjs'),
-    '--stage', 'stage0', '--incremental',
+    '--stage', 'stage1', '--incremental',
     '--host-sdk', dir, '--native', dir, '--out', path.join(dir, 'out'),
   ], {cwd: dir, encoding: 'utf8'});
   assert.notEqual(bad.status, 0);
-  assert.match(bad.stderr, /--incremental is not supported for stage0/);
+  assert.match(bad.stderr, /--incremental is not supported for stage1/);
 
   // Positive control: stage3 --incremental clears stale release/bin and forwards --incremental to cjpm.
   const src = path.join(dir, 'src'), parent = path.join(dir, 'parent'), host = path.join(dir, 'host');
@@ -247,7 +247,10 @@ test('build-compiler rejects --incremental on stage0 and clears release/bin befo
   put(path.join(nat, 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o'), 'shim');
   put(path.join(nat, 'third_party/flatbuffers/bin/flatc'), 'flatc');
   put(path.join(std, 'runtime/lib/' + tuple + '/libcangjie-runtime.so'), 'rt');
-  put(path.join(std, 'lib/' + tuple + '/libcangjie-std.a'), 'std');
+  const stdArchive = 'lib/' + tuple + '/libcangjie-std.a';
+  put(path.join(std, stdArchive), 'std');
+  const sourceEpoch = 1700000000;
+  fs.utimesSync(path.join(std, stdArchive), sourceEpoch, sourceEpoch);
   // Pre-seed stale binary in target/release/bin to verify build-compiler deletes it before cjpm runs!
   put(path.join(target, 'release/bin/cjc'), 'stale-cjc');
   put(path.join(target, 'release/basic@cjcj/basic@cjcj.cjo'), 'cached-cjo');
@@ -261,7 +264,11 @@ cp.spawnSync = (cmd, args) => {
   if (cmd.endsWith('/tools/bin/cjpm')) {
     const staleBinExists = fs.existsSync(${JSON.stringify(path.join(target, 'release/bin/cjc'))});
     const cachedCjoExists = fs.existsSync(${JSON.stringify(path.join(target, 'release/basic@cjcj/basic@cjcj.cjo'))});
-    fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({args, staleBinExists, cachedCjoExists}));
+    const version = fs.statSync(${JSON.stringify(path.join(src, 'packages/basic/src/Version.cj'))});
+    const stdlib = fs.statSync(${JSON.stringify(path.join(out, stdArchive))});
+    fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({
+      args, staleBinExists, cachedCjoExists, versionMtime: version.mtimeMs, stdlibMtime: stdlib.mtimeMs,
+    }));
     fs.mkdirSync(${JSON.stringify(path.join(target, 'release/bin'))}, {recursive: true});
     fs.writeFileSync(${JSON.stringify(path.join(target, 'release/bin/cjc'))}, 'fresh-cjc');
     return {status: 0};
@@ -276,11 +283,13 @@ cp.spawnSync = (cmd, args) => {
     '--stage', 'stage3', '--platform', 'linux-x64',
     '--source', src, '--sdk', parent, '--std', std, '--native', nat, '--host-sdk', host,
     '--target-dir', target, '--incremental', '--version', '0.0.2', '--out', out,
-  ], {cwd: dir, encoding: 'utf8'});
+  ], {cwd: dir, encoding: 'utf8', env: { ...process.env, CJCJ_CACHE_SOURCE_EPOCH: String(sourceEpoch) }});
   assert.equal(child.status, 0, child.stderr);
   const info = JSON.parse(fs.readFileSync(log, 'utf8'));
   assert.equal(info.staleBinExists, false, 'stale release/bin/cjc must be deleted before cjpm --incremental');
   assert.equal(info.cachedCjoExists, true, 'cached package cjo must remain intact for cjpm --incremental');
+  assert.equal(info.versionMtime, sourceEpoch * 1000);
+  assert.equal(info.stdlibMtime, sourceEpoch * 1000);
   assert.ok(info.args.includes('--incremental'), 'cjpm must receive --incremental');
 });
 
@@ -399,7 +408,7 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.equal(fs.existsSync(path.join(out, 'bin/cjc.exe.entry')), false);
 });
 
-test('Linux->Windows stage3-std cross-build stages MinGW libs, skips flatc .exe, and checks Windows macro DLLs', t => {
+test('Linux->Windows final-stdlib cross-build stages MinGW libs, skips flatc .exe, and checks Windows macro DLLs', t => {
   if (process.platform !== 'linux' || process.arch !== 'x64') return;
   const dir = fixture(t), src = path.join(dir, 'src'), sdk = path.join(dir, 'linux-stage2');
   const rt = path.join(dir, 'win-runtime'), nat = path.join(dir, 'win-native');
@@ -459,7 +468,7 @@ cp.spawnSync = (cmd, args, opts) => {
   const child = spawnSync(process.execPath, [
     '--import', preload,
     path.join(repo, 'build/build-stdlib.mjs'),
-    '--stage', 'stage3-std', '--platform', 'windows-x64',
+    '--stage', 'final-stdlib', '--platform', 'windows-x64',
     '--sources', src, '--runtime', rt, '--native', nat, '--sdk', sdk, '--include', inc, '--out', out,
   ], {cwd: dir, encoding: 'utf8', env: {...process.env, CJCJ_WINDOWS_TOOLCHAIN: mingw}});
   assert.equal(child.status, 0, child.stderr);

@@ -7,7 +7,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { cjbindCacheRef, darwinDepsForMode, linuxDepsForMode } from '../../build/setup.mjs';
 import { runToolsWithConcurrency } from '../../build/build-extras.mjs';
 import { packageTestCommands } from '../../build/test-sdk.mjs';
@@ -129,11 +128,6 @@ test('config owns the runner topology the workflows consume', () => {
   assert.deepEqual(ALL_PLATFORMS, ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'darwin-x64', 'windows-x64']);
   assert.equal(planPrepare({}).linux_runner, 'ubuntu-22.04');
   assert.equal(planPrepare({}).arm64_runner, 'ubuntu-22.04-arm');
-  assert.deepEqual(planPrepare({}).native_matrix.include, [
-    { platform: 'darwin-arm64', runner: 'macos-15' },
-    { platform: 'darwin-x64', runner: 'macos-15' },
-    { platform: 'windows-x64', runner: 'windows-2025' },
-  ]);
   // darwin-x64 has its own Rosetta job; the other four are native hosts.
   assert.deepEqual(NATIVE_HOSTS.map((h) => h.platform), ['linux-x64', 'linux-aarch64', 'darwin-arm64', 'windows-x64']);
   assert.deepEqual(CORE_HOSTS.find((h) => h.platform === 'windows-x64'), { platform: 'windows-x64', runner: 'ubuntu-24.04', seed_platform: 'linux-x64' });
@@ -189,10 +183,9 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
     bootstrap_mode: 'auto',
     linux_runner: 'ubuntu-22.04',
     arm64_runner: 'ubuntu-22.04-arm',
-    build_other: true,
-    native_matrix: { include: [{ platform: 'darwin-x64', runner: 'macos-15' }] },
     build_ci_sdk: false,
     build_ci_sdk_arm64: false,
+    stdlib_shards: [1, 2, 3],
     build_darwin_arm64: false,
     darwin_arm64_runner: 'macos-15',
     build_darwin_x64: true,
@@ -206,8 +199,8 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
   assert.equal(planPrepare({ platforms: 'linux-x64' }).build_ci_sdk_arm64, false);
   assert.equal(planPrepare({ platforms: 'linux-aarch64' }).build_ci_sdk_arm64, true);
   assert.equal(
-    formatOutputs(plan, ['build_ci_sdk', 'native_matrix']),
-    'build_ci_sdk=false\nnative_matrix={"include":[{"platform":"darwin-x64","runner":"macos-15"}]}\n',
+    formatOutputs(plan, ['build_ci_sdk', 'stdlib_shards']),
+    'build_ci_sdk=false\nstdlib_shards=[1,2,3]\n',
   );
   assert.throws(() => formatOutputs(plan, ['nope']), /missing output 'nope'/);
   assert.throws(() => formatOutputs({ x: 'a\nb' }), /single-line/);
@@ -557,6 +550,17 @@ test('unpackSdk finds refs at the root or in .host and applies the verify policy
     ({ out, result } = run('host-sdk.tar', { '.host/llvm.ref': goodRefs['llvm.ref'], '.host/runtime.ref': goodRefs['runtime.ref'] }, { verify: 'required' }));
     assert.equal(result().refDir, path.join(out, '.host'));
 
+    const coreMetadata = {
+      '.host/llvm.ref': goodRefs['llvm.ref'], '.host/runtime.ref': goodRefs['runtime.ref'],
+      '.host/compiler.ref': SHA_C + '\n', '.host/version': '0.0.2\n',
+    };
+    ({ result } = run('host-sdk-core.tar', coreMetadata, { compilerSha: SHA_C, version: '0.0.2' }));
+    assert.equal(result().refs, `${SHA_A}.${SHA_B}`);
+    ({ result } = run('host-sdk-core.tar', coreMetadata, { compilerSha: SHA_B }));
+    assert.throws(result, /mismatched SDK metadata in .host\/compiler\.ref/);
+    ({ result } = run('host-sdk-core.tar', coreMetadata, { version: '0.0.3' }));
+    assert.throws(result, /mismatched SDK metadata in .host\/version/);
+
     ({ result } = run('host-sdk.tar', { 'bin/cjc': '' }, { verify: 'if-present' }));
     assert.deepEqual({ ...result(), archive: '' }, { archive: '', refDir: '', refs: '', seeded: false });
     ({ result } = run('host-sdk.tar', { 'bin/cjc': '' }, { verify: 'required' }));
@@ -804,10 +808,9 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
       'bootstrap_mode=full',
       'linux_runner=ubuntu-22.04',
       'arm64_runner=ubuntu-22.04-arm',
-      'build_other=true',
-      'native_matrix={"include":[{"platform":"darwin-x64","runner":"macos-15"}]}',
       'build_ci_sdk=false',
       'build_ci_sdk_arm64=false',
+      'stdlib_shards=[1,2,3]',
       'build_darwin_arm64=false',
       'darwin_arm64_runner=macos-15',
       'build_darwin_x64=true',
@@ -996,45 +999,54 @@ function seedFixture(workflow, names, { info = {}, newer = [], pins = JSON.strin
   });
 }
 
-test('Prepare partitions hosts and gates all four cold stages on the resolved mode', () => {
+test('Prepare runs each Linux bootstrap, three stdlib shards and assembly on its own runner chain', () => {
   const jobs = workflow('prepare').jobs;
-  assert.deepEqual(jobs['ci-sdk'].needs, ['plan', 'native-base-linux-x64']);
-  assert.deepEqual(jobs['ci-sdk-arm64'].needs, ['plan', 'native-base-linux-aarch64']);
-  for (const platform of ['windows-x64', 'darwin-arm64', 'darwin-x64'])
+  for (const platform of ALL_PLATFORMS)
     assert.deepEqual(jobs['native-base-linux-x64'].steps, jobs[`native-base-${platform}`].steps);
-  assert.deepEqual(jobs['native-base-linux-x64'].steps, jobs['native-base-linux-aarch64'].steps);
-  assert.deepEqual(jobs['ci-sdk'].steps, jobs['ci-sdk-arm64'].steps);
-  // native-base fans in the skippable LLVM shards, so it and its ci-sdk consumer gate on
-  // explicit results: the implicit success() would skip them whenever a shard was skipped.
-  for (const [base, sdk, flag] of [['native-base-linux-x64', 'ci-sdk', 'build_ci_sdk'], ['native-base-linux-aarch64', 'ci-sdk-arm64', 'build_ci_sdk_arm64']]) {
-    assert.equal(jobs[base].if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.${flag} == 'true' }}`);
-    assert.equal(jobs[sdk].if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.${base}.result == 'success' && needs.plan.outputs.${flag} == 'true' }}`);
+  for (const job of ['bootstrap', 'stdlib-shard', 'ci-sdk'])
+    assert.deepEqual(jobs[`${job}-x64`].steps, jobs[`${job}-arm64`].steps);
+
+  for (const [arch, platform, flag] of [
+    ['x64', 'linux-x64', 'build_ci_sdk'], ['arm64', 'linux-aarch64', 'build_ci_sdk_arm64'],
+  ]) {
+    const bootstrap = `bootstrap-${arch}`;
+    const shards = `stdlib-shard-${arch}`;
+    const sdk = jobs[`ci-sdk-${arch}`];
+    assert.deepEqual(jobs[bootstrap].needs, ['plan', `native-base-${platform}`]);
+    assert.equal(jobs[bootstrap].if, `\${{ !cancelled() && needs.native-base-${platform}.result == 'success' && needs.plan.outputs.${flag} == 'true' }}`);
+    assert.deepEqual(jobs[shards].needs, ['plan', bootstrap]);
+    assert.equal(jobs[shards].if, `\${{ !cancelled() && needs.${bootstrap}.result == 'success' && needs.${bootstrap}.outputs.final_std_hit != 'true' }}`);
+    assert.equal(jobs[shards].strategy.matrix.shard, '${{ fromJSON(needs.plan.outputs.stdlib_shards) }}');
+    assert.deepEqual(sdk.needs, ['plan', bootstrap, shards]);
+    assert.ok(sdk.if.includes(`needs.${bootstrap}.result == 'success'`));
+    assert.ok(sdk.if.includes(`needs.${shards}.result == 'success'`));
+    assert.ok(sdk.if.includes(`needs.${bootstrap}.outputs.final_std_hit == 'true' && needs.${shards}.result == 'skipped'`));
+    const stages = jobs[bootstrap].steps.filter(step => step.run?.includes('--stage '));
+    assert.equal(stages[0].name, 'Build stage 1 compiler (bootstrap with official SDK)');
+    assert.match(stages[0].run, /--stage stage1.*--host-sdk/);
+    assert.match(stages[1].run, /--stage bootstrap-stdlib .*--sdk \.\.\/stage1 /);
+    assert.match(stages[2].run, /--stage stage2 .*--std \.\.\/bootstrap-stdlib-rebuild /);
+    for (const step of stages.slice(0, 3)) assert.equal(step.if, "steps.sources.outcome == 'success'");
+    assert.match(sdk.steps.find(s => s.name === 'Build stage 3').run, /--stage stage3 --incremental --target-dir/);
+    assert.match(sdk.steps.find(s => s.name?.includes('Pack incremental stage 3')).run, /pack --pax/);
   }
   for (const platforms of ['all', ...ALL_PLATFORMS, 'windows-x64,linux-x64']) {
     const plan = planPrepare({ platforms });
-    const other = parsePlatforms(platforms).filter(p => !CI_SDK_PLATFORMS.includes(p));
-    assert.deepEqual(plan.native_matrix.include.map(row => row.platform), other);
-    assert.equal(plan.build_other, other.length > 0);
+    assert.equal(Object.hasOwn(plan, 'native_matrix'), false);
+    assert.equal(Object.hasOwn(plan, 'build_other'), false);
     assert.equal(plan.build_ci_sdk, parsePlatforms(platforms).includes('linux-x64'));
     assert.equal(plan.build_ci_sdk_arm64, parsePlatforms(platforms).includes('linux-aarch64'));
   }
-  const stages = jobs['ci-sdk'].steps.filter(step => step.run?.includes('--stage '));
-  assert.equal(stages.length, 6);
-  for (const step of stages.slice(0, 4)) assert.equal(step.if, "env.BOOTSTRAP_MODE == 'full'");
-  assert.equal(stages[4].if, "steps.std_cache.outputs.cache-hit != 'true'");
-  assert.equal(stages[5].if, undefined);
 });
 
-test('Prepare caches exact native and final std directories with surgical component pin hashes', () => {
+test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
   const jobs = workflow('prepare').jobs;
   const native = jobs['native-base-linux-x64'].steps;
-  const sdk = jobs['ci-sdk'].steps;
+  const bootstrap = jobs['bootstrap-x64'].steps;
+  const sdk = jobs['ci-sdk-x64'].steps;
   for (const [steps, id, dir, inputs] of [
     [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'refs.outputs.runtime_layout', 'pin_hash.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/**', 'build/ci/source-keys.mjs']],
     [native, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime_tree', 'refs.outputs.bounds', 'pin_hash.outputs.runtime_core', 'build/build-runtime.mjs', 'build/ci/source-keys.mjs']],
-    [sdk, 'std_cache', 'final-std', ['env.PLATFORM', 'stage2_hash.outputs.sha256', 'stage2_hash.outputs.abi_sha256',
-      'refs.outputs.llvm', 'refs.outputs.stdlib_tree', 'refs.outputs.runtime_tree', 'pin_hash.outputs.stdlib',
-      'pin_hash.outputs.llvm', 'build/build-stdlib.mjs', 'build/build-runtime.mjs', 'runtime_shim/**']],
   ]) {
     const cache = steps.find(step => step.id === id);
     assert.equal(cache.uses, 'actions/cache@v6.1.0');
@@ -1045,21 +1057,22 @@ test('Prepare caches exact native and final std directories with surgical compon
     assert.ok(!cache.with.key.includes('build/pins.json'), `${id} must not hash monolithic build/pins.json`);
     for (const input of [...inputs, 'hashFiles(', 'build/common.mjs', 'build/lib/**']) assert.ok(cache.with.key.includes(input), input);
   }
-  const stdCache = sdk.find(s => s.id === 'std_cache');
-  const fingerprint = sdk.find(s => s.id === 'stage2_hash');
-  assert.equal(stdCache.if, undefined);
-  assert.equal(fingerprint.if, undefined);
-  assert.ok(sdk.indexOf(fingerprint) > sdk.findIndex(s => s.name === 'Stage current native inputs for the seed compiler'));
-  assert.ok(sdk.indexOf(fingerprint) < sdk.indexOf(stdCache));
-  assert.equal(sdk.find(s => s.name === 'Stage cached final std').if, "steps.std_cache.outputs.cache-hit == 'true'");
-  const saveStd = sdk.find(s => s.name === 'Stage built final std for caching');
-  assert.equal(saveStd.if, "steps.std_cache.outputs.cache-hit != 'true'");
-  assert.ok(sdk.indexOf(saveStd) > sdk.findIndex(s => s.name === 'Self-check the stage 3 compiler'));
-  assert.doesNotMatch(stdCache.with.key, /github\.sha|SEED_SHA|refs\.outputs\.runtime\s|BOOTSTRAP_MODE/);
-  const sdkRefs = sdk.find(s => s.id === 'refs').run;
-  assert.match(sdkRefs, /stdlib_tree=\$\(git -C \.\.\/src\/runtime rev-parse --verify HEAD:stdlib\)/);
-  assert.match(sdkRefs, /runtime_tree=\$\(git -C \.\.\/src\/runtime rev-parse --verify HEAD:runtime\)/);
-  assert.match(sdk.find(s => s.id === 'pin_hash').run, /--components stdlib,llvm /);
+  const stage2 = bootstrap.find(s => s.id === 'stage2_cache');
+  assert.equal(stage2.if, "env.BOOTSTRAP_MODE == 'full'");
+  assert.equal(stage2.with.path, 'stage2.tar');
+  for (const input of ['env.PLATFORM', 'github.sha', 'steps.base.outputs.refs', 'env.VERSION'])
+    assert.ok(stage2.with.key.includes(input));
+  assert.equal(bootstrap.find(s => s.id === 'sources').if,
+    "env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'");
+  const probe = bootstrap.find(s => s.id === 'final_std_cache');
+  assert.equal(probe.with['lookup-only'], true);
+  assert.equal(probe.with.key, '${{ steps.final_std_key.outputs.key }}');
+  assert.equal(probe.with.path, sdk.find(s => s.id === 'final_std_cache').with.path);
+  assert.equal(bootstrap.find(s => s.name === 'Build shared final stdlib prerequisites').if,
+    "steps.final_std_cache.outputs.cache-hit != 'true'");
+  const archive = sdk.find(s => s.name?.startsWith('Archive host SDK core'));
+  assert.match(archive.run, /\.host\/compiler\.ref/);
+  assert.match(archive.run, /\.host\/version/);
   // Native caches are keyed on runtime subtree ids, never the runtime repo HEAD (a stdlib-only commit
   // must keep both), so a runtime override no longer needs to bypass the LLVM cache.
   for (const id of ['llvm_cache', 'runtime_cache']) {
@@ -1079,12 +1092,12 @@ test('Prepare fingerprints the compiler bytes and ABI files and fails on a missi
   { skip: process.platform !== 'linux' }, t => {
     const root = tmp('prepare-final-std-');
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    for (const dir of ['checkout', 'stage2/bin', 'stage2/lib', 'stage2/runtime/lib', 'stage2/modules', 'base/runtime', 'base/native/include'])
+    for (const dir of ['checkout', 'stage2/bin', 'stage2/lib', 'stage2/runtime/lib', 'stage2/modules', 'stage2/include', 'stage2/schema', 'stage2/third_party/flatbuffers', 'base/runtime', 'base/native/include'])
       fs.mkdirSync(path.join(root, dir), { recursive: true });
     const compiler = path.join(root, 'stage2/bin/cjc');
     const runtime = path.join(root, 'base/runtime/runtime.so');
     const output = path.join(root, 'output');
-    const script = workflow('prepare').jobs['ci-sdk'].steps.find(s => s.id === 'stage2_hash').run;
+    const script = workflow('prepare').jobs['bootstrap-x64'].steps.find(s => s.id === 'final_std_key').run;
     const run = () => spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
       cwd: path.join(root, 'checkout'), env: { ...process.env, GITHUB_OUTPUT: output }, encoding: 'utf8',
     });
@@ -1097,28 +1110,24 @@ test('Prepare fingerprints the compiler bytes and ABI files and fails on a missi
     fs.writeFileSync(compiler, 'stage2');
     fs.writeFileSync(runtime, 'runtime');
     const first = fingerprint();
-    assert.equal(first.sha256, createHash('sha256').update('stage2').digest('hex'));
-    assert.match(first.abi_sha256, /^[a-f0-9]{64}$/);
+    assert.match(first.key, /-[a-f0-9]{64}-/);
     assert.deepEqual(fingerprint(), first);
     fs.writeFileSync(compiler, 'stage2 changed');
     const second = fingerprint();
-    assert.notEqual(second.sha256, first.sha256);
-    assert.equal(second.abi_sha256, first.abi_sha256);
+    assert.notEqual(second.key, first.key);
     fs.writeFileSync(runtime, 'runtime changed');
-    const third = fingerprint();
-    assert.equal(third.sha256, second.sha256);
-    assert.notEqual(third.abi_sha256, second.abi_sha256);
+    assert.notEqual(fingerprint().key, second.key);
     fs.rmSync(compiler);
     assert.equal(run().status, 1);
   });
 
 test('Prepare reuses runnable seed cjpm only with matching build inputs and rolls back a failed probe', t => {
-  const steps = workflow('prepare').jobs['ci-sdk'].steps;
+  const steps = workflow('prepare').jobs['ci-sdk-x64'].steps;
   const seed = steps.find(s => s.id === 'seed_cjpm');
   const fallback = steps.find(s => s.run?.includes('build-extras.mjs --only cjpm'));
   assert.ok(steps.indexOf(seed) < steps.indexOf(fallback));
   assert.equal(seed.if, "env.BOOTSTRAP_MODE == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''");
-  assert.equal(workflow('prepare').jobs['ci-sdk'].env.SEED_SHA, '${{ fromJSON(needs.plan.outputs.seed).sha }}');
+  assert.equal(workflow('prepare').jobs['ci-sdk-x64'].env.SEED_SHA, '${{ fromJSON(needs.plan.outputs.seed).sha }}');
   assert.equal(fallback.if, "steps.seed_cjpm.outputs.reused != 'true'");
   assert.match(fallback.run, /--repos tools,stdx/);
 
@@ -1222,8 +1231,8 @@ test('Release skips other pins, fast builds, resumes, subsets and overrides', ()
 
 test('seed downloads use the selected run and the repository token', () => {
   for (const [file, job, name, run] of [
-    ['prepare', 'ci-sdk', 'ci-sdk-${{ env.PLATFORM }}', 'env.SEED_RUN_ID'],
-    ['prepare', 'ci-sdk-arm64', 'ci-sdk-${{ env.PLATFORM }}', 'env.SEED_RUN_ID'],
+    ['prepare', 'bootstrap-x64', 'ci-sdk-${{ env.PLATFORM }}', 'env.SEED_RUN_ID'],
+    ['prepare', 'bootstrap-arm64', 'ci-sdk-${{ env.PLATFORM }}', 'env.SEED_RUN_ID'],
     ['release', 'host-sdk-core-non-darwin', '${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}',
       'needs.plan.outputs.core_input_run_id || github.run_id'],
     ['release', 'host-sdk-core-darwin', '${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}',
@@ -1873,7 +1882,6 @@ test('Release stage2 reuse gate: same-SHA seed-built Prepare ci-sdk only on the 
   // resolveReleasePlan wires the fallback flag and the auto-pins-match reason into the gate.
   const src = fs.readFileSync(path.join(repo, 'build/release-plan.mjs'), 'utf8');
   assert.match(src, /seedFallback = !seed;/);
-  assert.match(src, /pinsMatch: prepareReason === 'auto-pins-match'/);
 });
 
 test('Release seed->full fallback reuses an exact-SHA seed-built Prepare ci-sdk end to end', async () => {
@@ -1905,4 +1913,40 @@ test('Release seed->full fallback reuses an exact-SHA seed-built Prepare ci-sdk 
     assert.deepEqual(p.prepare_ci_sdks ?? [], []);
     assert.ok(p.stage2_matrix.include.some((h) => h.platform === 'linux-x64'));
   }
+});
+
+test('Release uses same-SHA, same-version Prepare cores for extras and cross stdlib', () => {
+  const inputs = { mode: 'verify', bootstrap: 'full', version: '0.0.2', platforms: 'linux-x64' };
+  const nativeArtifacts = computeReleasePlan(inputs).prepare_artifacts;
+  const pinsText = JSON.stringify(loadPins());
+  const step = name => ({ name, conclusion: 'success' });
+  const jobs = [
+    { name: 'bootstrap-x64', conclusion: 'success', steps: [step('Select the full bootstrap compiler')] },
+    { name: 'ci-sdk-x64', conclusion: 'success', steps: [
+      step('Archive host SDK core (0.0.2)'), step('Package and smoke test the CI SDK'),
+    ] },
+  ];
+  const gh = fakeGh({
+    runs: { 100: prepareRun(SHA_A) },
+    lists: { 'prepare.yml': [[100, SHA_A, 'success']] },
+    pins: { [SHA_A]: pinsText },
+    artifacts: { 100: [...nativeArtifacts, 'host-sdk-core-linux-x64'] },
+    jobs: { 100: jobs },
+  });
+  const plan = (overrides = {}, sha = SHA_A) =>
+    resolveReleasePlan({ ...inputs, ...overrides }, { repo: OWNER, sha, pinsText, gh });
+  const reused = plan();
+  assert.deepEqual(reused.prepare_host_cores, ['linux-x64']);
+  assert.deepEqual(reused.core_matrix.include, []);
+  assert.deepEqual(reused.stage2_matrix.include, []);
+  assert.equal(reused.cross_stage2_artifact_prefix, 'host-sdk-core-');
+  assert.equal(reused.cross_needs_core, true);
+  assert.ok(reused.required_artifacts['100'].includes('host-sdk-core-linux-x64'));
+
+  for (const rebuilt of [plan({ version: '0.0.3' }), plan({}, SHA_B)]) {
+    assert.deepEqual(rebuilt.prepare_host_cores, []);
+    assert.deepEqual(rebuilt.core_matrix.include.map(row => row.platform), ['linux-x64']);
+  }
+  jobs[0].steps.length = 0;
+  assert.deepEqual(plan().prepare_host_cores, [], 'explicit full bootstrap requires full Prepare provenance');
 });

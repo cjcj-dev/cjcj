@@ -465,7 +465,7 @@ __attribute__((constructor)) static void CallRuntime(void)
     (void)snprintf(stackSize, sizeof(stackSize), "%zukb", GetStackSizeFromEnv("cjStackSize"));
 #ifdef _WIN32
     (void)_putenv_s("cjStackSize", stackSize);
-    /* Stage0 and the SDK runtime can use different CRT environment snapshots. */
+    /* Stage 1 and the SDK runtime can use different CRT environment snapshots. */
     HMODULE msvcrt = GetModuleHandleA("msvcrt.dll");
     if (msvcrt != NULL) {
         typedef int (__cdecl *PutEnvFn)(const char*);

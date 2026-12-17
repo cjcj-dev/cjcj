@@ -47,7 +47,9 @@ CI 通过 `build/test-sdk.mjs` 的 `smoke` 与 `packages` 模式验证编译器�
 ## 构建体系
 
 - `.github/workflows/prepare.yml` 调用 `build/setup.mjs`、`build/build-runtime.mjs` 与
-  `build/build-llvm.mjs` 准备原生依赖，生成原生基础构件和 Linux x64 CI SDK。
+  `build/build-llvm.mjs` 准备原生依赖。Linux x64 和 arm64 各自执行以下构建：
+  官方 SDK → stage 1 编译器 → 引导标准库 → stage 2 编译器 → 最终标准库 → stage 3 自举编译器。
+  最终标准库先构建共享依赖，再由三个运行器并行生成 LTO bitcode。命中最终标准库缓存时直接组装 CI SDK。
 - `.github/workflows/ci.yml` 调用 `build/build-compiler.mjs` 与 `build/build-stdlib.mjs`
   交替构建编译器和标准库。编译器阶段自行设置 trimpath。
 - `.github/workflows/release.yml` 使用 `build/build-extras.mjs` 构建 stdx、工具与互操作库，

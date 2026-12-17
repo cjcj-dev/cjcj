@@ -393,6 +393,8 @@ export const SUBCOMMANDS = Object.freeze({
       dir: options.dir,
       verify: options.verify === undefined ? 'required' : String(options.verify),
       matchBase: options['match-base'] || '',
+      compilerSha: options['compiler-sha'],
+      version: options.version,
       fastSeed: parseBool(options['fast-seed'], 'fast-seed'),
     });
     console.log(

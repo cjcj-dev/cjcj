@@ -105,6 +105,8 @@ export function unpackSdk({
   dir,
   verify = 'required',
   matchBase = '',
+  compilerSha = '',
+  version = '',
   fastSeed = false,
   keepArchive = false,
   pins,
@@ -120,6 +122,13 @@ export function unpackSdk({
   extractArchive(archive, dir, isCiSdk ? ['--strip-components=1'] : []);
   if (!keepArchive) fs.rmSync(archive, { force: true });
   const refDir = sdkRefDir(dir);
+  for (const [name, expected] of [['compiler.ref', compilerSha], ['version', version]]) {
+    if (expected) {
+      const file = path.join(dir, '.host', name);
+      if (!isFile(file) || fs.readFileSync(file, 'utf8').trim() !== expected)
+        throw Error(`${archive} has mismatched SDK metadata in .host/${name}`);
+    }
+  }
   // Only a fast-mode seed host-sdk.tar skips ref checks; stage2/host-sdk-core stay strict.
   const seeded = fastSeed && path.basename(archive) === FAST_SEED_ARCHIVE;
   if (seeded) return { archive, refDir: '', refs: '', seeded };
@@ -168,7 +177,7 @@ export function downloadOverlays({
   return plan;
 }
 
-// For native stage3-std the static AST library, schema, flatc and LLVM tools
+// For native final-stdlib the static AST library, schema, flatc and LLVM tools
 // must come from the current native base. Cross stages overlay their own tuple.
 export function prepareNativeSeed(sdk, native, host = sdkPlatform()) {
   const ast = 'libcangjie-ast-support.a';

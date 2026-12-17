@@ -272,11 +272,12 @@ export async function macroInstall({ sdk, work, platform }) {
       '.compiler-exec',
       '.target-tools',
       'libexec',
-      'bin/cjc-stage0',
-      'bin/cjc-stage0.exe',
     ]) {
       if (sync.lstatSync(path.join(sdk, forbidden), { throwIfNoEntry: false }))
         throw new Error('LEGACY_SDK_DIR ' + forbidden);
+    }
+    for (const file of sync.readdirSync(path.join(sdk, 'bin'))) {
+      if (/^cjc-stage[01](?:\.exe)?$/.test(file)) throw new Error('LEGACY_SDK_DIR bin/' + file);
     }
     const publicCompiler = await fs.realpath(path.join(sdk, 'bin', cjc));
     if (sync.existsSync(publicCompiler + '.entry')) throw new Error('LEGACY_SDK_ENTRY');
