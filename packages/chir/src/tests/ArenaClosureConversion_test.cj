@@ -439,16 +439,51 @@ class ArenaClosureConversionTest {
         f.Return(body, body.RootGroup(), entry, called)
         f.Run()
 
-        var wrappers = 0
+        CheckWrapperPair(f, "Llocal", Linkage.INTERNAL)
+    }
+
+    private func CheckWrapperPair(f: ArenaCCFixture, target: String, linkage: Linkage): Unit {
+        var genericCount = 0
+        var specializedCount = 0
         for (i in 0..Int64(f.types.FunctionCount())) {
             let fn = f.types.ReadFunction(UInt32(i))
             let name = f.types.ReadString(fn.linkageName)
-            if (name.contains("Llocal") && (name.endsWith("$g") || name.endsWith("$i"))) {
-                wrappers++
-                @Expect(fn.linkage, UInt8(LinkageToInt(Linkage.INTERNAL)))
-            }
+            if (!name.contains(target)) { continue }
+            if (name.endsWith("$g")) { genericCount++ }
+            else if (name.endsWith("$i")) { specializedCount++ }
+            else { continue }
+            @Expect(fn.linkage, UInt8(LinkageToInt(linkage)))
         }
-        @Expect(wrappers > 0, true)
+        @Expect(genericCount, 1)
+        @Expect(specializedCount, 1)
+    }
+
+    // Regression: WrapGlobalFunction is the other MakeOverrides caller. A package-local
+    // function used as a value (e.g. a `$devirt$N` clone: INTERNAL linkage and a name that
+    // is only unique per package) must get internal `$g`/`$i` wrappers; exported functions
+    // keep the shareable linkonce_odr wrappers.
+    @TestCase
+    func globalFunctionWrappersOfInternalTargetsStayPackageLocal(): Unit {
+        let f = ArenaCCFixture()
+        let sig = f.Signature([f.intType], f.intType)
+        let define = { name: String, linkage: Linkage =>
+            let (fn, entry, params) = f.Define(name, sig)
+            f.Return(fn, fn.RootGroup(), entry, params[0])
+            var row = f.types.ReadFunction(fn.FunctionId())
+            row.linkage = UInt8(LinkageToInt(linkage))
+            f.types.SetFunction(fn.FunctionId(), row)
+            fn.FunctionId()
+        }
+        let local = define("_C9localfunc", Linkage.INTERNAL)
+        let shared = define("_C10sharedfunc", Linkage.EXTERNAL)
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], f.intType))
+        body.AppendExpr(entry, ExprKind.STORE, [f.Reference(body, local), f.Global(body, "localSaved", sig)])
+        body.AppendExpr(entry, ExprKind.STORE, [f.Reference(body, shared), f.Global(body, "sharedSaved", sig)])
+        f.Return(body, body.RootGroup(), entry, f.Int(body, entry, 3))
+        f.Run()
+
+        CheckWrapperPair(f, "localfunc", Linkage.INTERNAL)
+        CheckWrapperPair(f, "sharedfunc", Linkage.LINKONCE_ODR)
     }
 
     @TestCase

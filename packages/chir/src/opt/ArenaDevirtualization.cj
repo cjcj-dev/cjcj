@@ -1,6 +1,7 @@
 package cjcj::chir.opt
 
 import cjcj::chir.*
+import cjcj::basic.Linkage as BasicLinkage
 import std.collection.*
 import std.sort.sort
 import std.sync.Mutex
@@ -343,7 +344,14 @@ class ArenaDispatchTables {
 
     // Only specialize small, local families. The original dispatch handles
     // the base class itself and any receiver outside the exact leaf guards.
-    func GuardTargets(body: ChirBodyReader, expr: ExprId, packageName: StrId): ArrayList<FuncId> {
+    // Closed world: up to four final local leaves. Open world (Graal-style
+    // guarded monomorphic devirtualization): exactly one visible concrete leaf;
+    // other packages may add subtypes, so the exact TypeInfo guard plus the
+    // untouched INVOKE fallback is what keeps it sound, and the leaf need not
+    // be final. Its class and method must not be private, because the guarded
+    // body may be exported and inlined by importers.
+    func GuardTargets(body: ChirBodyReader, expr: ExprId, packageName: StrId,
+        closedWorld!: Bool = true): ArrayList<FuncId> {
         let empty = ArrayList<FuncId>()
         let receiver = body.ReadValue(body.Operand(expr, 1)).typeId
         if (!ArenaOptKind(types, receiver, TypeKind.TYPE_REFTYPE)) { return empty }
@@ -359,16 +367,21 @@ class ArenaDispatchTables {
         if (slot.owner != owner || ArenaOptValueType(types, call.receiver) != base ||
             call.typeArgs.len != 0) { return empty }
         let targets = ArrayList<FuncId>()
+        let limit = if (closedWorld) { 4 } else { 1 }
         for (id in SubtypesOf(owner)) {
             let def = types.ReadDefinition(id)
             if (id == owner || def.isInterface || ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.ABSTRACT)) {
                 continue
             }
-            if (targets.size == 4 || def.packageName != packageName || def.extendedType != ARENA_INVALID_ID ||
-                def.genericParams.len != 0 || !ArenaOptFinal(types, def.typeId)) { return empty }
+            if (targets.size == limit || def.packageName != packageName || def.extendedType != ARENA_INVALID_ID ||
+                def.genericParams.len != 0 || (closedWorld && !ArenaOptFinal(types, def.typeId))) { return empty }
+            if (!closedWorld && ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.PRIVATE)) { return empty }
             let method = ExactTarget(slot, def.typeId, base)
             if (method == ARENA_INVALID_ID) { return empty }
             let fn = types.ReadFunction(method)
+            if (!closedWorld && (fn.packageName != packageName ||
+                ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.IMPORTED) ||
+                ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.PRIVATE))) { return empty }
             if (!fn.defined || fn.owner != id || fn.genericParams.len != 0 ||
                 fn.signature == ARENA_INVALID_ID || UInt64(fn.signature) >= UInt64(types.TypeCount()) ||
                 !ArenaOptKind(types, fn.signature, TypeKind.TYPE_FUNC) ||
@@ -518,6 +531,9 @@ private class ArenaDevirtScratch {
     }
 }
 
+// Upper bound on speculative (guarded) sites per caller in open-world builds.
+let ARENA_OPEN_WORLD_GUARDS_PER_CALLER = 8
+
 public class ArenaDevirtualization {
     public static func RunOnPackage(pkg: ChirArenaPackage, closedWorld!: Bool = false,
         jobs!: Int64 = Int64(GetHardwareConcurrency())): Int64 {
@@ -574,16 +590,27 @@ public class ArenaDevirtualization {
             let edits = calls[i] ?? continue
             hadCandidates = true
             // Expand only in the late pass, after ordinary CHA and inlining.
-            if (closedWorld && inlineDirect && pkg.nativeTypeGuards) {
+            // Open world guards only one leaf per site and a bounded number of
+            // sites per caller, so cold code does not grow unboundedly.
+            if (inlineDirect && pkg.nativeTypeGuards) {
                 let body = pkg.GetBody(UInt32(i)).getOrThrow()
                 let caller = types.ReadFunction(UInt32(i))
                 if (!ArenaOptAttr(caller.attrBits, caller.attrHigh, Attribute.CONST) &&
                     !ArenaOptAttr(caller.attrBits, caller.attrHigh, Attribute.IMPORTED)) {
                     let arms = ArrayList<ExprId>()
                     for (expr in candidates[i].getOrThrow()) {
+                        if (!closedWorld && arms.size >= ARENA_OPEN_WORLD_GUARDS_PER_CALLER) { break }
                         if (body.IsDeleted(expr) || ArenaKind(body, expr) != ExprKind.INVOKE) { continue }
-                        let targets = tables.GuardTargets(body, expr, name)
-                        if (targets.size >= 2) { GuardDispatch(body, expr, targets, arms) }
+                        let targets = tables.GuardTargets(body, expr, name, closedWorld: closedWorld)
+                        if (closedWorld) {
+                            if (targets.size < 2) { continue }
+                        } else {
+                            if (targets.size != 1) { continue }
+                            // An exported body must not acquire a package-local symbol reference.
+                            if (pkg.FunctionLinkTypeInfo(targets[0]) == BasicLinkage.INTERNAL &&
+                                pkg.FunctionLinkTypeInfo(UInt32(i)) != BasicLinkage.INTERNAL) { continue }
+                        }
+                        GuardDispatch(body, expr, targets, arms)
                     }
                     if (!arms.isEmpty()) {
                         guarded.add((body, arms))
@@ -1042,7 +1069,11 @@ private class ArenaFrozenInstances {
         for (i in 0..args.len) {
             let actual = body.IdAt(args, i)
             if (ArenaOptGeneric(types, actual)) { return None }
-            bindings[types.DeclarationIdAt(fn.genericParams, i)] = actual
+            let binder = types.DeclarationIdAt(fn.genericParams, i)
+            // A clone erases its parameter list. Keep the original call if a
+            // bound would need a separate witness before that erasure.
+            if (binder == ARENA_INVALID_ID || types.ReadType(binder).auxLen != 0) { return None }
+            bindings[binder] = actual
             key += ":" + actual.toString()
         }
         if (fn.owner != ARENA_INVALID_ID) {
@@ -1050,6 +1081,11 @@ private class ArenaFrozenInstances {
             let pattern = if (owner.extendedType == ARENA_INVALID_ID) { owner.typeId } else { owner.extendedType }
             if (owner.genericParams.len != 0 &&
                 !ArenaOptBind(types, pattern, tables.DeclaringReceiver(target, receiver), bindings)) { return None }
+            for (i in 0..owner.genericParams.len) {
+                let binder = types.DeclarationIdAt(owner.genericParams, i)
+                if (binder == ARENA_INVALID_ID || types.ReadType(binder).auxLen != 0 ||
+                    !bindings.contains(binder)) { return None }
+            }
         }
         if (bindings.isEmpty()) { return None }
         let specialized = instances.get(key) ?? CreateInstFuncIfPossible(source, fn, receiver, bindings) ?? return None

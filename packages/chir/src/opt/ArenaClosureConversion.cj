@@ -2131,7 +2131,14 @@ private class ArenaClosureConversionPass {
                 let outer = types.ReadDefinition(owner)
                 Substitute(if (outer.kind == 3) { outer.extendedType } else { outer.typeId }, mapping)
             }
-            MakeOverrides(env, fn, Substitute(sig, mapping), functionArgs, false, thisType, StripGlobal(Name(row.name)))
+            // A package-local target (e.g. a `$devirt$N` clone, whose name is only unique
+            // within its package) must not get linkonce_odr wrappers, or the linker merges
+            // differently typed wrappers of different packages under one symbol.
+            let wrapperLinkage = if (pkg.FunctionLinkTypeInfo(fn) == Linkage.INTERNAL) {
+                Linkage.INTERNAL
+            } else { Linkage.LINKONCE_ODR }
+            MakeOverrides(env, fn, Substitute(sig, mapping), functionArgs, false, thisType, StripGlobal(Name(row.name)),
+                wrapperLinkage: wrapperLinkage)
             globalEnvs[fn] = env
             env
         }
