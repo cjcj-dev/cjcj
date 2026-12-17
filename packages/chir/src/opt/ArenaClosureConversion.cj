@@ -2,7 +2,7 @@ package cjcj::chir.opt
 
 import cjcj::chir.*
 import std.collection.*
-import cjcj::basic.LinkageToInt
+import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.{GlobalOptions, OptimizationFlag}
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 
@@ -2152,7 +2152,13 @@ private class ArenaClosureConversionPass {
                 let outer = types.ReadDefinition(owner)
                 Substitute(if (outer.kind == 3) { outer.extendedType } else { outer.typeId }, mapping)
             }
-            MakeOverrides(env, fn, Substitute(sig, mapping), functionArgs, false, thisType, StripGlobal(Name(row.name)))
+            // Forwarders to package-local targets must not be merged across packages.
+            let isLocal = pkg.FunctionLinkTypeInfo(fn) == BasicLinkage.INTERNAL
+            let name = StripGlobal(Name(row.name))
+            let wrapperName = if (isLocal) { name + "$P" + PackageSymbolTag() } else { name }
+            let wrapperLinkage = if (isLocal) { Linkage.INTERNAL } else { Linkage.LINKONCE_ODR }
+            MakeOverrides(env, fn, Substitute(sig, mapping), functionArgs, false, thisType, wrapperName,
+                wrapperLinkage: wrapperLinkage)
             globalEnvs[fn] = env
             env
         }
@@ -2232,7 +2238,7 @@ private class ArenaClosureConversionPass {
     }
 
     private func MakeOverrides(def: DefId, target: FuncId, sig: ChirTypeId, inst: Array<ChirTypeId>, hasEnv: Bool,
-        thisType: ChirTypeId, name: String, wrapperLinkage!: Linkage = Linkage.LINKONCE_ODR): Unit {
+        thisType: ChirTypeId, name: String, wrapperLinkage!: Linkage): Unit {
         let source = types.ReadFunction(target)
         let attrs = ArrayList<Attribute>([Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO, Attribute.INTERNAL,
             Attribute.PUBLIC, Attribute.NO_DEBUG_INFO])

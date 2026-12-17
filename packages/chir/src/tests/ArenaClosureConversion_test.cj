@@ -9,6 +9,7 @@ import cjcj::ast.PrimitiveTy as AstPrimitiveTy
 import cjcj::ast.TypeKind as AstTypeKind
 import cjcj::option.{GlobalOptions, OptimizationLevel}
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
+import cjcj::basic.LinkageToInt as BasicLinkageToInt
 import cjcj::basic.SourceManager as BasicSourceManager
 import std.collection.*
 import std.env.getVariable
@@ -26,8 +27,8 @@ private class ArenaCCFixture {
     let unit: ChirTypeId
     let name: StrId
 
-    init() {
-        pkg = ChirArenaPackage(types, name: "test.cc")
+    init(packageName!: String = "test.cc") {
+        pkg = ChirArenaPackage(types, name: packageName)
         var row = TypeSlot()
         row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_INT64))
         intType = types.InternType(row, [])
@@ -418,7 +419,18 @@ class ArenaClosureConversionTest {
     // merged by the linker (stage3 self-check: imported std.core decls lost their names).
     @TestCase
     func lambdaWrappersOfLocalBodiesStayPackageLocal(): Unit {
-        let f = ArenaCCFixture()
+        let a = LocalLambdaWrappers("cjcj::chir.translate")
+        let b = LocalLambdaWrappers("cjcj::incremental_compilation")
+        @Expect(a[0], "_CCLlocal$Pcjcj_3a_3achir_2etranslate$g")
+        @Expect(a[1], "_CCLlocal$Pcjcj_3a_3achir_2etranslate$i")
+        @Expect(b[0], "_CCLlocal$Pcjcj_3a_3aincremental_5fcompilation$g")
+        @Expect(b[1], "_CCLlocal$Pcjcj_3a_3aincremental_5fcompilation$i")
+        @Expect(a[0] != b[0], true)
+        @Expect(a[1] != b[1], true)
+    }
+
+    private func LocalLambdaWrappers(packageName: String): (String, String) {
+        let f = ArenaCCFixture(packageName: packageName)
         var row = TypeSlot()
         row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
         row.binderId = f.types.ReserveBinder()
@@ -439,17 +451,105 @@ class ArenaClosureConversionTest {
         f.Return(body, body.RootGroup(), entry, called)
         f.Run()
 
-        var wrappers = 0
+        return CheckWrapperPair(f, "Llocal", Linkage.INTERNAL)
+    }
+
+    @TestCase
+    func importedGenericBodySharesLambdaWrappersAcrossPackages(): Unit {
+        for (pkg in ["cjcj::chir.translate", "cjcj::incremental_compilation"]) {
+            CheckGenericLambda(pkg, true, "")
+        }
+        CheckGenericLambda("test.cc", false, "$Ptest_2ecc")
+    }
+
+    private func CheckGenericLambda(packageName: String, imported: Bool, tag: String): Unit {
+        let f = ArenaCCFixture(packageName: packageName)
+        var row = TypeSlot()
+        row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        row.binderId = f.types.ReserveBinder()
+        row.nameId = f.types.strings.Intern("_C4host_T")
+        row.auxBits = UInt64(f.types.strings.Intern("T"))
+        let t = f.types.InternType(row, [])
+        let sig = f.Signature([t], t)
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], sig), generics: [t])
+        if (imported) { f.pkg.srcCodeImportedFuncs.add(body.FunctionId()) }
+        let (lambda, group, child, params) = f.Lambda(body, entry, "_CLopen", sig)
+        f.Return(body, group, child, params[0])
+        f.Return(body, body.RootGroup(), entry, lambda)
+        f.Run()
+        let linkage = if (imported) { Linkage.LINKONCE_ODR } else { Linkage.INTERNAL }
+        let names = CheckWrapperPair(f, "Lopen", linkage, specialized: false)
+        @Expect(names[0], "_CCLopen" + tag + "$g")
+    }
+
+    private func CheckWrapperPair(f: ArenaCCFixture, target: String, linkage: Linkage,
+        specialized!: Bool = true): (String, String) {
+        var genericName = ""
+        var specializedName = ""
+        var genericCount = 0
+        var specializedCount = 0
         for (i in 0..Int64(f.types.FunctionCount())) {
             let fn = f.types.ReadFunction(UInt32(i))
             let name = f.types.ReadString(fn.linkageName)
-            if (name.contains("Llocal") && (name.endsWith("$g") || name.endsWith("$i"))) {
-                wrappers++
-                @Expect(fn.linkage, UInt8(LinkageToInt(Linkage.INTERNAL)))
-                @Expect(name.contains("$Ptest_2ecc"), true)
-            }
+            if (!name.contains(target)) { continue }
+            if (name.endsWith("$g")) { genericCount++; genericName = name }
+            else if (name.endsWith("$i")) { specializedCount++; specializedName = name }
+            else { continue }
+            @Expect(fn.linkage, UInt8(LinkageToInt(linkage)))
+            @Expect(BasicLinkageToInt(f.pkg.FunctionLinkTypeInfo(UInt32(i))), LinkageToInt(linkage))
+            @Expect(f.types.ReadString(fn.name), "@" + name)
         }
-        @Expect(wrappers > 0, true)
+        @Expect(genericCount, 1)
+        @Expect(specializedCount, if (specialized) { 1 } else { 0 })
+        return (genericName, specializedName)
+    }
+
+    // Regression: WrapGlobalFunction is the other MakeOverrides caller. A package-local
+    // function used as a value (e.g. a `$devirt$N` clone: INTERNAL linkage and a name that
+    // is only unique per package) must get internal `$g`/`$i` wrappers; exported functions
+    // keep the shareable linkonce_odr wrappers.
+    @TestCase
+    func globalFunctionWrappersOfInternalTargetsStayPackageLocal(): Unit {
+        let f = ArenaCCFixture()
+        let sig = f.Signature([f.intType], f.intType)
+        var ty = TypeSlot()
+        ty.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        ty.binderId = f.types.ReserveBinder()
+        ty.nameId = f.types.strings.Intern("_C4open_T")
+        ty.auxBits = UInt64(f.types.strings.Intern("T"))
+        let t = f.types.InternType(ty, [])
+        let openSig = f.Signature([t], t)
+        let define = { name: String, linkage: Linkage, generic: Bool =>
+            let (fn, entry, params) = f.Define(name, if (generic) { openSig } else { sig },
+                generics: if (generic) { [t] } else { Array<ChirTypeId>() })
+            f.Return(fn, fn.RootGroup(), entry, params[0])
+            var row = f.types.ReadFunction(fn.FunctionId())
+            row.linkage = UInt8(LinkageToInt(linkage))
+            f.types.SetFunction(fn.FunctionId(), row)
+            fn.FunctionId()
+        }
+        let local = define("_C9localfunc", Linkage.INTERNAL, false)
+        let shared = define("_C10sharedfunc", Linkage.EXTERNAL, false)
+        let openLocal = define("_C4open", Linkage.INTERNAL, true)
+        let openShared = define("_C6public", Linkage.EXTERNAL, true)
+        let (body, entry, _) = f.Define("_C4host", f.Signature([], f.intType))
+        body.AppendExpr(entry, ExprKind.STORE, [f.Reference(body, local), f.Global(body, "localSaved", sig)])
+        body.AppendExpr(entry, ExprKind.STORE, [f.Reference(body, shared), f.Global(body, "sharedSaved", sig)])
+        body.AppendExpr(entry, ExprKind.STORE, [f.Reference(body, openLocal), f.Global(body, "openSaved", openSig)])
+        body.AppendExpr(entry, ExprKind.STORE, [f.Reference(body, openShared), f.Global(body, "publicSaved", openSig)])
+        f.Return(body, body.RootGroup(), entry, f.Int(body, entry, 3))
+        f.Run()
+
+        let localNames = CheckWrapperPair(f, "localfunc", Linkage.INTERNAL)
+        @Expect(localNames[0], "_CC9localfunc$Ptest_2ecc$g")
+        @Expect(localNames[1], "_CC9localfunc$Ptest_2ecc$i")
+        let localGeneric = CheckWrapperPair(f, "4open", Linkage.INTERNAL, specialized: false)
+        let sharedGeneric = CheckWrapperPair(f, "6public", Linkage.LINKONCE_ODR, specialized: false)
+        @Expect(localGeneric[0], "_CC4open$Ptest_2ecc$g")
+        @Expect(sharedGeneric[0], "_CC6public$g")
+        let sharedNames = CheckWrapperPair(f, "sharedfunc", Linkage.LINKONCE_ODR)
+        @Expect(sharedNames[0], "_CC10sharedfunc$g")
+        @Expect(sharedNames[1], "_CC10sharedfunc$i")
     }
 
     @TestCase
