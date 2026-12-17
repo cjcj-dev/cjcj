@@ -11,7 +11,7 @@ import { compilerHeap, compilerStageBudget, parallelCompilerBudget } from '../..
 import { downloadFile } from '../../build/lib/download.mjs';
 import { cleanSdkEnvironment, sdkEnvironment } from '../../build/lib/environment.mjs';
 import { RELEASE_TARGETS, homebrewPrefix, sdkPlatform } from '../../build/lib/platforms.mjs';
-import { effectiveLinkOptions, stage0LinkOptions } from '../../build/compiler/link-options.mjs';
+import { effectiveLinkOptions, stage1LinkOptions } from '../../build/compiler/link-options.mjs';
 import { buildWindowsCompilerOverrideLinkOption, verifyWindowsCxxRuntimeImports, withWindowsCompilerLinks } from '../../build/compiler/windows.mjs';
 import {
   buildUnixCompilerOverrideLinkOption, cjpmBuildEnvironment, cjpmSupportsCliOverrides,
@@ -36,7 +36,6 @@ test('sema only imports the ArkTS pass inside NativeFFI',()=>{
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.h1,undefined);
   assert.equal(Object.keys(pins.repos).length,9);
   for(const [name,pin] of Object.entries(pins.repos)){
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
@@ -198,27 +197,25 @@ test('downloadFile retries network failures and mismatched bytes within the defa
 });
 
 for(const workflow of ['prepare','release','ci']){
-  test(workflow+' builds stage0 from its checkout',()=>{
+  test(workflow+' builds stage1 from its checkout',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
-    assert.doesNotMatch(yaml,/\.\.\/src\/h1\b/);
     // Join shell continuations and YAML's indented, folded command arguments.
     const commands=yaml.replace(/\\\r?\n\s*|\r?\n[ \t]+(?=--)/g,' ').split('\n');
-    const stages=commands.filter(line=>line.includes('build/build-compiler.mjs --stage stage0'));
+    const stages=commands.filter(line=>line.includes('build/build-compiler.mjs --stage stage1'));
     assert.ok(stages.length>0);
     for(const command of stages)assert.doesNotMatch(command,/--source\b/);
-    for(const line of commands.filter(line=>/\brepos\b/.test(line)))assert.doesNotMatch(line,/\bh1\b/);
-    assert.match(yaml,/rm -rf \.\.\/stage0 \.\.\/stage0\.target\b/);
+    assert.match(yaml,/rm -rf \.\.\/stage1 \.\.\/stage1\.target\b/);
   });
 }
 
-for(const workflow of ['prepare','release']){
+for(const workflow of ['prepare','release-host-sdk']){
   test(workflow+' builds final std with the native compiler headers',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const commands=yaml.replace(/\\\r?\n\s*|\r?\n[ \t]+(?=--)/g,' ').split('\n');
-    const stages=commands.filter(line=>/^\s*node build\/build-stdlib\.mjs\b/.test(line) && /--stage stage3-std\b/.test(line));
-    assert.ok(stages.length>0,'missing stage3-std command');
+    const stages=commands.filter(line=>/^\s*(?:node build\/build-stdlib\.mjs\b|args=\(\s*--stage)/.test(line) && /--stage final-stdlib\b/.test(line) && !line.includes('--bitcode-shard'));
+    assert.ok(stages.length>0,'missing final-stdlib command');
     for(const command of stages){
-      const includes=Array.from(command.matchAll(/(?:^|\s)--include(?:=|\s+)(\S+)/g),m=>m[1]);
+      const includes=Array.from(command.matchAll(/(?:^|\s)--include(?:=|\s+)([^\s)]+)/g),m=>m[1]);
       assert.deepEqual(includes,['../base/native/include']);
     }
   });
@@ -234,7 +231,7 @@ for(const workflow of ['prepare','release']){
   });
 }
 
-for(const [workflow,jobs] of Object.entries({prepare:['ci-sdk'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','stage2-darwin','host-sdk-core-non-darwin','host-sdk-core-darwin','host-sdk-extras-non-darwin','host-sdk-extras-darwin','host-sdk-darwin-x64']})){
+for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','stage2-darwin','host-sdk-extras-non-darwin','host-sdk-extras-darwin']})){
   test(workflow+' sets the compiler heap for each SDK job',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const blocks=yaml.split(/^  (?=[\w-]+:[ \t]*$)/m);
@@ -250,17 +247,17 @@ for(const [workflow,jobs] of Object.entries({prepare:['ci-sdk'],ci:['build-and-s
 }
 
 for(const key of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
-  test('stage0 uses checkout link and heap inputs: '+key,{skip:process.platform==='win32'},()=>{
+  test('stage1 uses checkout link and heap inputs: '+key,{skip:process.platform==='win32'},()=>{
     const {platform,llvmDirectory,llvmLibrary,os}=sdkPlatform(key);
     const workspaceText=fs.readFileSync(path.join(repo,'cjpm.toml'),'utf8');
     const packageText=fs.readFileSync(path.join(repo,'packages/cjc/cjpm.toml'),'utf8');
     const codegen=effectiveLinkOptions(fs.readFileSync(path.join(repo,'packages/codegen/cjpm.toml'),'utf8'),platform);
     assert.ok(codegen.includes('runtime_shim/cjc_llvm_backend.o'));
     assert.ok(codegen.includes('${CANGJIE_HOME}/third_party/llvm/'+llvmDirectory+'/'+llvmLibrary));
-    const link='runtime_shim/stage0-'+llvmLibrary;
+    const link='runtime_shim/stage1-'+llvmLibrary;
     const llvmLibraryFile=path.resolve(repo,'../native/third_party/llvm',llvmDirectory,llvmLibrary);
     for(const supports of [true,false]){
-      const rewritten=stage0LinkOptions(packageText,sdkPlatform(key),link,path.dirname(llvmLibraryFile),supports);
+      const rewritten=stage1LinkOptions(packageText,sdkPlatform(key),link,path.dirname(llvmLibraryFile),supports);
       const flags=effectiveLinkOptions(rewritten,platform);
       assert.ok(flags.includes(path.normalize(link)));
       assert.ok(flags.includes('runtime_shim/cjc_mimalloc.o'));
@@ -296,7 +293,7 @@ const launcherNames=['CMAKE_C_COMPILER_LAUNCHER','CMAKE_CXX_COMPILER_LAUNCHER'];
 const noLaunchers=Object.fromEntries(launcherNames.map(name=>[name,undefined]));
 const mockLaunchers=Object.fromEntries(launcherNames.map((name,index)=>[name,'/mock cache/launcher '+index]));
 function compilerFixture(t){
-  const dir=fixture(t),src=dir+'/checkout',host=dir+'/host',native=dir+'/native',out=dir+'/stage0';
+  const dir=fixture(t),src=dir+'/checkout',host=dir+'/host',native=dir+'/native',out=dir+'/stage1';
   const shim='runtime_shim/cjselfhost_llvmshim.o',selected=native+'/third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
   for(const file of ['.gitignore','cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml','build/common.mjs',
     ...['lib','compiler'].flatMap(dir=>fs.readdirSync(path.join(repo,'build',dir)).map(name=>`build/${dir}/${name}`)),
@@ -314,7 +311,7 @@ function compilerFixture(t){
   exec('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-qm','fixture']);
   const commit=exec('git',['rev-parse','HEAD']);
   put(native+'/third_party/llvm/include/llvm/IR/Module.h');
-  put(selected,'stage0 shim');put(native+'/third_party/llvm/lib/libLLVM-15.so');
+  put(selected,'stage1 shim');put(native+'/third_party/llvm/lib/libLLVM-15.so');
   put(host+'/lib/'+tuple+'/host');put(host+'/runtime/lib/'+tuple+'/host');
   // Stand in for native tools: record which inputs the real stage scripts selected.
   put(dir+'/bin/cc','#!/bin/sh\nargs="$*"\nwhile [ "$1" != "-o" ]; do shift || exit 1; done\nprintf "%s" "$args" > "$2"\n',0o755);
@@ -326,14 +323,14 @@ function compilerFixture(t){
   return {dir,src,host,native,out,shim,selected,commit,exec};
 }
 
-test('stage0 leaves a clean checkout for the stage2 shim build',linux,t=>{
+test('stage1 leaves a clean checkout for the stage2 shim build',linux,t=>{
   const {dir,src,host,native,out,shim,selected,commit,exec}=compilerFixture(t);
   const support=['cjselfhost_support.o','libcjselfhost_support.a','libcjselfhost_test.a'];
   for(const name of support)put(src+'/runtime_shim/'+name,'previous '+name);
   put(host+'/tools/bin/cjpm',`#!/bin/sh
 set -eu
-test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage0 shim'
-test -f runtime_shim/stage0-libLLVM-15.so
+test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage1 shim'
+test -f runtime_shim/stage1-libLLVM-15.so
 grep -Fq 'compile-option = "-O1' cjpm.toml
 test -s runtime_shim/cjc_llvm_backend.o
 test -s runtime_shim/cjc_heap_defaults.o
@@ -346,11 +343,11 @@ grep -q -- '-DCJCJ_COMMIT=' runtime_shim/cjc_runtime_config.o
 echo changed > cjpm.lock
 [ "$FAIL_CJPM" = no ] || exit 42
 mkdir -p "$3/release/bin"
-echo stage0 > "$3/release/bin/cjc"
+echo stage1 > "$3/release/bin/cjc"
 `,0o755);
   put(src+'/runtime_shim/cjc_llvm_backend.o','existing backend');
   put(src+'/'+shim,'existing shim');put(src+'/runtime_shim/cjc_runtime_config.o','existing config');
-  const args=['build/build-compiler.mjs','--stage','stage0','--host-sdk',host,'--native',native,'--out',out];
+  const args=['build/build-compiler.mjs','--stage','stage1','--host-sdk',host,'--native',native,'--out',out];
   for(const fail of [true,false]){
     const result=exec(process.execPath,args,{FAIL_CJPM:fail?'yes':'no'},fail?1:0);
     if(fail)assert.match(result,/cjpm build .* exited 42/);
@@ -360,11 +357,11 @@ echo stage0 > "$3/release/bin/cjc"
     for(const name of support)assert.equal(fs.readFileSync(src+'/runtime_shim/'+name,'utf8'),'previous '+name);
     assert.ok(!fs.existsSync(src+'/runtime_shim/cjc_heap_defaults.o'));
     assert.ok(!fs.existsSync(src+'/runtime_shim/cjc_mimalloc.o'));
-    assert.deepEqual(fs.readdirSync(src+'/runtime_shim').filter(f=>f.startsWith('stage0-')),[]);
+    assert.deepEqual(fs.readdirSync(src+'/runtime_shim').filter(f=>f.startsWith('stage1-')),[]);
     assert.equal(exec('git',['status','--porcelain']),'');
   }
-  assert.ok(!fs.existsSync(src+'/target'),'stage0 wrote into checkout/target');
-  assert.equal(fs.readFileSync(out+'.target/release/bin/cjc','utf8').trim(),'stage0');
+  assert.ok(!fs.existsSync(src+'/target'),'stage1 wrote into checkout/target');
+  assert.equal(fs.readFileSync(out+'.target/release/bin/cjc','utf8').trim(),'stage1');
   // Build stage2 with a version that differs from the tracked source.
   for(const name of support)fs.unlinkSync(src+'/runtime_shim/'+name);
   put(selected,'stage2 shim');
@@ -394,7 +391,7 @@ test('stage2 resolves each CMC setting independently',()=>{
 });
 
 test('other compiler stages preserve the caller CMC environment',()=>{
-  for(const stage of ['stage0','stage3','installed']){
+  for(const stage of ['stage1','stage3','installed']){
     for(const env of [{},{cjRegionSize:'512KB',cjGarbageThreshold:'0.4'}])
       assert.deepEqual(cjpmBuildEnvironment(stage,{...env}),env,stage);
   }
@@ -413,7 +410,7 @@ fs.writeFileSync(target+'/cmc.json',JSON.stringify(Object.fromEntries(${JSON.str
 `,0o755);
   const overrides={cjRegionSize:'1024KB',cjExemptionThreshold:'0.9',cjGarbageThreshold:'0.2'};
   for(const [stage,label,input,expected] of [
-    ['stage0','unset',{},{}],
+    ['stage1','unset',{},{}],
     ['stage2','unset',{},cmcDefaults],
     ['stage2','explicit',Object.fromEntries(Object.entries(overrides).map(([k,v])=>[k,' '+v+' '])),overrides],
     ['stage2','blank',{cjRegionSize:' \t',cjExemptionThreshold:'',cjGarbageThreshold:'  '},cmcDefaults],
@@ -421,9 +418,9 @@ fs.writeFileSync(target+'/cmc.json',JSON.stringify(Object.fromEntries(${JSON.str
     ['installed','unset',{},{}],
   ]){
     await t.test(stage+' '+label,()=>{
-      const dest=stage==='stage0'?out:dir+'/'+stage+'-'+label;
+      const dest=stage==='stage1'?out:dir+'/'+stage+'-'+label;
       exec(process.execPath,['build/build-compiler.mjs','--stage',stage,'--host-sdk',host,'--native',native,
-        '--sdk',stage==='stage0'?host:out,'--std',dir+'/std','--out',dest],{...unset,...input});
+        '--sdk',stage==='stage1'?host:out,'--std',dir+'/std','--out',dest],{...unset,...input});
       assert.deepEqual(JSON.parse(fs.readFileSync(dest+'.target/cmc.json','utf8')),expected);
     });
   }
@@ -438,7 +435,7 @@ grep -Fq -- 'cjc_llvm_backend.cpp' runtime_shim/cjc_llvm_backend.o
 mkdir -p "$3/release/bin"
 echo built > "$3/release/bin/cjc"
 `,0o755);
-  exec(process.execPath,['build/build-compiler.mjs','--stage','stage0','--host-sdk',host,'--native',native,'--out',out]);
+  exec(process.execPath,['build/build-compiler.mjs','--stage','stage1','--host-sdk',host,'--native',native,'--out',out]);
   let parent=out;
   for(const stage of ['stage2','stage3','installed']){
     const dest=dir+'/'+stage;
@@ -468,8 +465,8 @@ exec "$@"
 `,0o755);
   }
   let parent=host;
-  for(const [stage,launchers] of [['stage0',true],['stage2',true],['installed',false]]){
-    const dest=stage==='stage0'?out:dir+'/'+stage;
+  for(const [stage,launchers] of [['stage1',true],['stage2',true],['installed',false]]){
+    const dest=stage==='stage1'?out:dir+'/'+stage;
     exec(process.execPath,['build/build-compiler.mjs','--stage',stage,'--host-sdk',host,'--native',native,
       '--sdk',parent,'--std',dir+'/std','--out',dest],launchers?{
         CMAKE_C_COMPILER_LAUNCHER:dir+'/cache C',CMAKE_CXX_COMPILER_LAUNCHER:dir+'/cache CXX',
@@ -522,7 +519,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
     cli('build-compiler',['--stage',stage,'--sdk',parent,'--std',std,'--native',native,'--host-sdk',host,'--source',src,'--out',out],
       {PATH:dir+'/bin:'+process.env.PATH,GIT_DIR:git.stdout.trim(),cjHeapSize:stage==='stage2'?'':'4GB',CJCJ_HEAP_SIZE:'',
         cjRegionSize:'',cjExemptionThreshold:'',cjGarbageThreshold:'',
-        EXPECTED_JOBS:stage==='stage2'?'2':'1',EXPECTED_HEAP:stage==='stage2'?'6144MB':'4GB',
+        EXPECTED_JOBS:stage==='stage2'?'2':'3',EXPECTED_HEAP:stage==='stage2'?'6144MB':'4GB',
         EXPECTED_OPT:stage==='stage2'?'-O1':'-O2'},hardware(dir,16,4));
     assert.equal(fs.readFileSync(src+'/cjpm.toml','utf8'),'[workspace]\ncompile-option = "-O2"\n',stage+' must restore cjpm.toml');
     assert.equal(fs.existsSync(out+'/'+sentinel),false,stage+' retained H/tools/bin/LSPServer');
@@ -595,7 +592,7 @@ for(const [platform,tuple,suffix,osName,arch] of [
 ]){
   test('stdlib preserves runtime bytes and native inputs: '+platform,linux,t=>{
     const {src,sdk,rt,out,lib,run,bounds}=stdlibFixture(t,tuple,suffix);
-    cli('build-stdlib',['--stage','stage1-std','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
+    cli('build-stdlib',['--stage','bootstrap-stdlib-rebuild','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       {cjHeapSize:' ',CJCJ_HEAP_SIZE:''},hardware(path.dirname(src),16,4));
     assert.equal(fs.readFileSync(src+'/runtime/stdlib/build.heap','utf8'),'4096MB');
     const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
@@ -611,7 +608,7 @@ for(const [platform,tuple,suffix,osName,arch] of [
 
   test('final std uses release build type and runtime-input layout: '+platform,linux,t=>{
     const {src,sdk,rt,out,lib}=stdlibFixture(t,tuple,suffix);
-    cli('build-stdlib',['--stage','stage3-std','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
+    cli('build-stdlib',['--stage','final-stdlib','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       noHeap,hardware(path.dirname(src),16,4));
     const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
     assert.equal(build[build.indexOf('-t')+1],'release',platform);
@@ -621,8 +618,8 @@ for(const [platform,tuple,suffix,osName,arch] of [
 }
 
 test('bootstrap and final std pass the host budget to build.py',linux,t=>{
-  for(const stage of ['std-bootstrap','stage3-std']){
-    const expectedType=stage==='stage3-std'?'release':'relwithdebinfo';
+  for(const stage of ['bootstrap-stdlib','final-stdlib']){
+    const expectedType=stage==='final-stdlib'?'release':'relwithdebinfo';
     for(const [gib,cpus,jobs,heap] of [[7,3,'2','2688MB'],[16,4,'3','4096MB'],[128,32,'24','4096MB']]){
       const {dir,src,sdk,rt,out}=stdlibFixture(t,tuple,'.so');
       cli('build-stdlib',['--stage',stage,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],noHeap,hardware(dir,gib,cpus));
@@ -641,7 +638,7 @@ for(const kind of ['compiler','wire','missing']){
     const include=dir+'/include',header=include+'/cangjie/CHIR/IR/AttributeInfo.h';
     if(kind==='compiler')put(header,'namespace Cangjie::CHIR { class AttributeInfo {}; }');
     if(kind==='wire')put(header,wireAttributeHeader(fs.readFileSync(path.join(repo,'packages/chir/src/Enums.cj'),'utf8')));
-    const child=spawnSync(process.execPath,[path.join(repo,'build/build-stdlib.mjs'),'--stage','stage3-std',
+    const child=spawnSync(process.execPath,[path.join(repo,'build/build-stdlib.mjs'),'--stage','final-stdlib',
       '--platform','linux-x64','--sources',src,'--sdk',sdk,'--runtime',rt,'--include','include','--out',out],
       {cwd:dir,encoding:'utf8'});
     const log=src+'/runtime/stdlib/calls.jsonl';
@@ -1338,6 +1335,7 @@ function parseYaml(file){
   assert.equal(result.status,0,result.stderr);return JSON.parse(result.stdout);
 }
 function releaseJobs(){return parseYaml('.github/workflows/release.yml').jobs;}
+function releaseHosts(){return parseYaml('.github/workflows/release-host-sdk.yml');}
 const setupRunner='./.github/actions/setup-runner';
 
 test('release produces exactly one overlay for every package dependency',linux,()=>{
@@ -1383,7 +1381,7 @@ test('release produces exactly one overlay for every package dependency',linux,(
   };
   assert.deepEqual(RELEASE_TARGETS.map(p=>p.key).sort(),Object.keys(expected).sort());
   assert.deepEqual([...new Set(Object.values(expected).flat())].sort(),producers.sort());
-  for(const p of RELEASE_TARGETS){assert.ok(hosts.includes(p.host)||workflow['host-sdk-'+p.host]?.steps.some(s=>s.with?.name==='host-sdk-'+p.host&&s.uses?.includes('upload-artifact')),p.key);assert.deepEqual(p.cross,expected[p.key],p.key);}
+  for(const p of RELEASE_TARGETS){assert.ok(hosts.includes(p.host)||workflow['host-sdk-'+p.host]?.uses&&releaseHosts().jobs['host-sdk-core'].steps.some(s=>s.with?.name==='host-sdk-'+p.host&&s.uses?.includes('upload-artifact')),p.key);assert.deepEqual(p.cross,expected[p.key],p.key);}
   assert.equal(pkg.env.CROSS,'${{ join(matrix.cross, \',\') }}');
   assert.equal(pkg.env.CROSS_RUN_IDS,'${{ needs.plan.outputs.cross_run_ids }}');
   const download=pkg.steps.find(s=>/^node build\/ci\.mjs overlays$/m.test(s.run??''));
@@ -1645,14 +1643,14 @@ test('compiler budgets divide the host memory across active processes',()=>{
     assert.deepEqual(parallelCompilerBudget(cpus,{},mem),{jobs:String(jobs),cjHeapSize:mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage3',p,undefined,{},mem,cpus),{jobs:String(stage3Jobs),cjHeapSize:stage3Mb+'MB'});
     assert.deepEqual(compilerStageBudget('stage2',p,undefined,{},mem,cpus),{jobs:String(stage2Jobs),cjHeapSize:stage2Mb+'MB'});
-    assert.deepEqual(compilerStageBudget('stage0',p,undefined,{},mem,cpus),
+    assert.deepEqual(compilerStageBudget('stage1',p,undefined,{},mem,cpus),
       {jobs:String(cpus),cjHeapSize:(gib===7?6737:15360)+'MB'});
   }
   for(const stage of ['stage2','stage3'])
     assert.deepEqual(compilerStageBudget(stage,p,undefined,{},20*GiB,4),{jobs:'4',cjHeapSize:'3840MB'});
   const mem=16*GiB;
   for(const key of ['cjHeapSize','CJCJ_HEAP_SIZE']){
-    assert.deepEqual(parallelCompilerBudget(4,{[key]:' 6GB '},mem),{jobs:'4',cjHeapSize:'6GB'});
+    assert.deepEqual(parallelCompilerBudget(4,{[key]:' 6GB '},mem),{jobs:'2',cjHeapSize:'6GB'});
     for(const stage of ['stage2','stage3'])
       assert.deepEqual(compilerStageBudget(stage,p,'2',{[key]:'6GB'},mem,4),{jobs:'2',cjHeapSize:'6GB'});
   }
@@ -1684,7 +1682,7 @@ test('ARM64 final std consumes prepared Intel AST, installs the target macros an
     const files=['lib/libstdFFI.dylib','modules/'+macTuple+'/std/std.core.cjo','modules/'+macTuple+'/std/std.ast.cjo',
       'lib/'+macTuple+'/libcangjie-std-core.a',...['core',...macros].map(n=>'runtime/lib/'+macTuple+'/libcangjie-std-'+n+'.dylib'),
       ...macros.map(n=>'modules/'+macTuple+'/std/std.'+n+'.cjo')];
-    const {child,calls}=darwinStage(dir,'build-stdlib',['--platform','darwin-x64','--stage','stage3-std','--sdk',parent,
+    const {child,calls}=darwinStage(dir,'build-stdlib',['--platform','darwin-x64','--stage','final-stdlib','--sdk',parent,
       '--out',out,'--runtime',rt,'--native',native,'--include',native+'/include','--sources',src,...(localApi?['--local-mode-api']:[])],`
       if(cmd==='lipo')return {status:0,stdout:${bad}&&args[1].endsWith('deriving.dylib')?'arm64 x86_64':'x86_64'};
       if(args.includes('build')){
@@ -1811,7 +1809,7 @@ for(const [osName,platform,cxx] of [
     const delimiter=osName==='win32'?';':':',hostBin=dir+'/bin';
     const shadow=[host+'/bin',host+'/tools/bin',native+'/third_party/llvm/bin/',hostBin].join(delimiter);
     const pollution=['LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','CPATH','CPLUS_INCLUDE_PATH','C_INCLUDE_PATH','OBJC_INCLUDE_PATH'];
-    // Stop stage0 at its backend compile, then rebuild the shim against the host SDK.
+    // Stop stage1 at its backend compile, then rebuild the shim against the host SDK.
     put(preload,`import cp from 'node:child_process';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
@@ -1832,7 +1830,7 @@ cp.spawnSync=(cmd,args,opts)=>{
 syncBuiltinESMExports();`);
     const env={...Object.fromEntries(pollution.map(k=>[k,dir+'/polluted'])),CXX:'',CANGJIE_HOME:host,PATH:shadow,
       CJCJ_WINDOWS_TOOLCHAIN:mingw,CJCJ_LLVM_INCLUDE_DIR:'',CJCJ_LLVM_SHIM_O:'',SDKROOT:'/fixture/MacOSX.sdk'};
-    const stopped=exec(process.execPath,['--import',preload,'build/build-compiler.mjs','--platform',platform,'--stage','stage0',
+    const stopped=exec(process.execPath,['--import',preload,'build/build-compiler.mjs','--platform',platform,'--stage','stage1',
       '--host-sdk',host,'--native',native,'--out',out],{...env,STOP_AT_COMPILE:'1'},1);
     assert.match(stopped,/exited 42/);
     exec(process.execPath,['--import',preload,'runtime_shim/build_shim.mjs'],env);
@@ -1850,7 +1848,7 @@ syncBuiltinESMExports();`);
   });
 }
 
-test('darwin_x86_64 stage0 compiles support for the target and restores the checkout',linux,t=>{
+test('darwin_x86_64 stage1 compiles support for the target and restores the checkout',linux,t=>{
   const {src,host,native,out,exec}=compilerFixture(t);
   put(native+'/third_party/llvm/lib/libLLVM.dylib');
   put(src+'/runtime_shim/cjselfhost_support.c');
@@ -1860,7 +1858,7 @@ grep -Fq -- '-arch x86_64' runtime_shim/cjselfhost_support.o
 ar t runtime_shim/libcjselfhost_support.a | grep -Fx cjselfhost_support.o
 exit 42
 `,0o755);
-  const error=exec(process.execPath,['build/build-compiler.mjs','--stage','stage0','--platform','darwin-x64',
+  const error=exec(process.execPath,['build/build-compiler.mjs','--stage','stage1','--platform','darwin-x64',
     '--host-sdk',host,'--native',native,'--out',out],{SDKROOT:'/fixture/MacOSX.sdk'},1);
   assert.match(error,/cjpm build .* exited 42/);
   for(const name of ['cjselfhost_support.o','libcjselfhost_support.a','libcjselfhost_test.a'])
@@ -1888,7 +1886,7 @@ fi
     const log=fs.readFileSync(root+'/tools.log','utf8');
     assert.match(log,/llvm-ar rcs runtime_shim\/libcjselfhost_support\.a/);
     assert.ok(log.includes('llvm-nm '+selected+'\n'));
-    assert.equal(fs.readFileSync(src+'/'+shim,'utf8'),'stage0 shim');
+    assert.equal(fs.readFileSync(src+'/'+shim,'utf8'),'stage1 shim');
     assert.ok(fs.existsSync(src+'/runtime_shim/libcjselfhost_test.a'),'CJPM validates Linux host ffi.c during cross builds');
   }
 });
@@ -2052,23 +2050,22 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   const jobs=releaseJobs(),intel=jobs['host-sdk-darwin-x64'],pkg=jobs.package;
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.ok(!fullPlan.stage2_matrix.include.some(row=>row.platform==='darwin-x64'));
-  assert.equal(intel['runs-on'],'macos-15');
+  assert.equal(intel.with.runner,'macos-15');
   assert.deepEqual(intel.needs,['plan','stage2-darwin','host-sdk-core-darwin']);
-  const downloads=intel.steps.filter(s=>s.uses?.includes('download-artifact')).map(s=>[s.with.name,s.with['run-id']]);
-  assert.deepEqual(downloads,[
-    ['native-base-darwin-x64','${{ needs.plan.outputs.prepare_run_id }}'],
-    ['${{ needs.plan.outputs.darwin_x64_stage2_artifact }}','${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}'],
-  ]);
-  let arch;const sequence=[];
-  for(const step of intel.steps){
-    if(step.uses===setupRunner)arch=step.with.architecture;
-    assert.ok(!step.uses?.includes('actions/setup-node'),'Node is selected only through setup-runner');
-    for(const line of (step.run||'').split('\n'))if(line.startsWith('node build/build-')){
-      assert.ok(line.includes('--platform darwin-x64'));sequence.push([arch,line.match(/--(?:only|stage) (\S+)/)[1]]);
-    }
-  }
-  assert.deepEqual(sequence,[['arm64','stage3-std'],['arm64','stage3'],['arm64','stdx'],['x64','tools']]);
-  assert.equal(intel.steps.at(-1).with.name,'host-sdk-darwin-x64');
+  assert.equal(intel.with.sdk_artifact,'${{ needs.plan.outputs.darwin_x64_stage2_artifact }}');
+  assert.equal(intel.with.sdk_run_id,'${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}');
+  const steps=releaseHosts().jobs['host-sdk-core'].steps;
+  const [arm,x64]=steps.filter(s=>s.uses===setupRunner);
+  assert.equal(arm.with.architecture,"${{ inputs.platform == 'darwin-x64' && 'arm64' || '' }}");
+  assert.deepEqual(x64.with,{architecture:'x64',rosetta:'true'});
+  const intelSteps=steps.filter(s=>s.if==="inputs.platform == 'darwin-x64'");
+  const cross=steps.find(s=>s.name==='Cross-build stage 3 and stdx with the ARM64 compiler');
+  const tools=intelSteps.find(s=>s.run?.includes('build-extras.mjs --only tools'));
+  const archive=intelSteps.find(s=>s.with?.name==='host-sdk-darwin-x64');
+  assert.match(cross.run,/--stage stage3 --platform darwin-x64[\s\S]*--only stdx --platform darwin-x64/);
+  assert.match(tools.run,/--only tools --platform darwin-x64/);
+  assert.ok(steps.indexOf(cross)<steps.indexOf(x64));
+  assert.ok(steps.indexOf(x64)<steps.indexOf(tools)&&steps.indexOf(tools)<steps.indexOf(archive));
   assert.deepEqual(pkg.needs,['plan','host-sdk-extras-non-darwin','host-sdk-extras-darwin','host-sdk-darwin-x64','cross-std-linux','cross-std-darwin','cross-std-linux-from-core','cross-std-darwin-from-core']);
   assert.equal(RELEASE_TARGETS.find(r=>r.key==='darwin-x64').runner,'macos-15');
   // Package selects x64 Node (after Rosetta) only for darwin-x64, before --verify-relocated.
@@ -2085,47 +2082,44 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   assert.equal(action[node].with['node-version'],'${{ steps.pins.outputs.node }}');
 });
 
-test('release host-sdk-core passes --local-mode-api to Build final std only on linux-x64',linux,()=>{
-  const jobs=releaseJobs(),core=jobs['host-sdk-core-non-darwin'],coreDarwin=jobs['host-sdk-core-darwin'];
-  assert.equal(core.env.PLATFORM,'${{ matrix.platform }}');
-  assert.equal(coreDarwin.env.PLATFORM,'${{ matrix.platform }}');
-  assert.deepEqual(coreDarwin.steps,core.steps);
-  const platforms=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'}).core_matrix.include.map(row=>row.platform);
-  assert.deepEqual(platforms,['linux-x64','linux-aarch64','darwin-arm64','windows-x64']);
-  const step=core.steps.find(s=>s.name==='Build final std');
-  assert.ok(step?.run,'missing host-sdk-core Build final std step');
-  for(const platform of platforms){
-    const result=spawnSync('bash',['-euo','pipefail','-c',`node(){ printf '%s\\037' "$@"; printf '\\n'; }\n`+step.run],
-      {env:{...process.env,PLATFORM:platform},encoding:'utf8'});
-    assert.equal(result.status,0,platform+': '+result.stderr);
-    const calls=result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1));
-    assert.equal(calls.length,1,platform+': expected single node call');
-    const argv=calls[0];
-    assert.equal(argv[0],'build/build-stdlib.mjs',platform);
-    assert.equal(argv[argv.indexOf('--stage')+1],'stage3-std',platform);
-    assert.ok(!argv.includes(''),platform+': unexpected empty argv element: '+JSON.stringify(argv));
-    assert.equal(argv.includes('--local-mode-api'),platform==='linux-x64',platform+': '+JSON.stringify(argv));
+test('Release final stdlib shards and fan-in use the same platform flags and retry failures',linux,()=>{
+  const {env,jobs}=releaseHosts();
+  assert.equal(env.CJCJ_HEAP_SIZE,'${{ vars.cjHeapSize }}');
+  const shard=jobs['stdlib-shard'].steps.find(s=>s.name==='Build final stdlib shard');
+  const core=jobs['host-sdk-core'].steps.find(s=>s.name==='Build final std');
+  for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','windows-x64','darwin-x64']){
+    const run=(step,settings)=>{
+      const harness=`node(){
+  printf '%s\\037' "$@"; printf '\\n'
+  if [[ "$FAIL_REUSE" == true && " $* " == *' --package-shards '* ]]; then return 1; fi
+}
+rm(){ :; }
+`;
+      const result=spawnSync('bash',['-euo','pipefail','-c',harness+step.run],
+        {env:{...process.env,PLATFORM:platform,SHARD:'',SHARDS_DOWNLOADED:'false',FAIL_REUSE:'false',...settings},encoding:'utf8'});
+      assert.equal(result.status,0,platform+': '+result.stderr);
+      return result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1));
+    };
+    const [serial]=run(core,{});
+    const [slice]=run(shard,{SHARD:'1/2'});
+    const [reuse,retry]=run(core,{SHARDS_DOWNLOADED:'true',FAIL_REUSE:'true'});
+    assert.deepEqual(slice.slice(-4),['--package-shard','1/2','--out','../stdlib-shard']);
+    assert.deepEqual(reuse.slice(-4),['--package-shards','../stdlib-shards','--out','../final-std']);
+    assert.deepEqual(retry,serial);
+    assert.deepEqual(slice.slice(0,-4),serial.slice(0,-2));
+    assert.deepEqual(reuse.slice(0,-4),serial.slice(0,-2));
+    assert.equal(serial.includes('--local-mode-api'),platform==='linux-x64');
+    assert.equal(serial[serial.indexOf('--stage')+1],'final-stdlib');
+    if(['windows-x64','darwin-x64'].includes(platform)){
+      assert.equal(serial[serial.indexOf('--platform')+1],platform);
+      assert.equal(serial[serial.indexOf('--native')+1],'../base/native');
+    }
   }
-});
-
-test('release host-sdk-darwin-x64 omits --local-mode-api from Cross-build final std',linux,()=>{
-  const intel=releaseJobs()['host-sdk-darwin-x64'];
-  const step=intel.steps.find(s=>s.run?.includes('build/build-stdlib.mjs'));
-  assert.ok(step?.run,'missing host-sdk-darwin-x64 build-stdlib step');
-  const result=spawnSync('bash',['-euo','pipefail','-c',`node(){ printf '%s\\037' "$@"; printf '\\n'; }\nrm(){ :; }\n`+step.run],
-    {env:{...process.env,VERSION:'0.0.2'},encoding:'utf8'});
-  assert.equal(result.status,0,result.stderr);
-  const calls=result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1));
-  const std=calls.find(c=>c[0]==='build/build-stdlib.mjs');
-  assert.ok(std,'missing build/build-stdlib.mjs invocation');
-  assert.equal(std[std.indexOf('--stage')+1],'stage3-std');
-  assert.equal(std[std.indexOf('--platform')+1],'darwin-x64');
-  assert.equal(std.includes('--local-mode-api'),false,'darwin-x64 must not pass --local-mode-api: '+JSON.stringify(std));
 });
 
 test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include to forward slashes',linux,t=>{
   const dir=fixture(t);
-  const src=path.join(dir,'a\\cjcj\\src'),sdk=path.join(dir,'a\\cjcj\\stage0'),rt=path.join(dir,'a\\cjcj\\rt'),out=path.join(dir,'a\\cjcj\\out'),inc=path.join(dir,'a\\cjcj\\inc');
+  const src=path.join(dir,'a\\cjcj\\src'),sdk=path.join(dir,'a\\cjcj\\stage1'),rt=path.join(dir,'a\\cjcj\\rt'),out=path.join(dir,'a\\cjcj\\out'),inc=path.join(dir,'a\\cjcj\\inc');
   const winTuple='windows_x86_64_cjnative',lib='lib/'+winTuple,run='runtime/'+lib,bounds='libboundscheck.dll';
   put(src+'/bounds/header');put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+bounds,'validated R');
   put(inc+'/cangjie/CHIR/IR/AttributeInfo.h','namespace Cangjie::CHIR { class AttributeInfo {}; }');
@@ -2140,13 +2134,13 @@ if sys.argv[1]=='install':
  for rel in ${JSON.stringify(files)}:
   f=pathlib.Path(sys.argv[-1])/rel; f.parent.mkdir(exist_ok=True,parents=True); f.write_text('std')
 `);
-  cli('build-stdlib',['--stage','stage3-std','--platform','windows-x64','--sources',src,'--runtime',rt,'--sdk',sdk,'--include',inc,'--out',out],
+  cli('build-stdlib',['--stage','final-stdlib','--platform','windows-x64','--sources',src,'--runtime',rt,'--sdk',sdk,'--include',inc,'--out',out],
     noHeap,hardware(dir,16,4));
   const calls=fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').trim().split('\n').map(JSON.parse);
   const buildCall=calls.find(c=>c.argv[0]==='build');
   assert.ok(buildCall,'expected build invocation');
   assert.equal(buildCall.home.includes('\\'),false,'CANGJIE_HOME must not contain backslashes: '+buildCall.home);
-  assert.ok(buildCall.home.endsWith('/a/cjcj/stage0'),buildCall.home);
+  assert.ok(buildCall.home.endsWith('/a/cjcj/stage1'),buildCall.home);
   const targetLibs=buildCall.argv.filter(a=>a.startsWith('--target-lib='));
   assert.equal(targetLibs.length,2,JSON.stringify(targetLibs));
   for(const arg of targetLibs)assert.equal(arg.includes('\\'),false,'--target-lib must not contain backslashes: '+arg);
@@ -2163,7 +2157,7 @@ test('native Darwin stdlib passes --target-toolchain /usr/bin while Linux does n
     ['linux-x64','linux_x86_64_cjnative','.so',false],
   ]){
     const {src,sdk,rt,out}=stdlibFixture(t,winTuple,suffix);
-    cli('build-stdlib',['--stage','stage1-std','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
+    cli('build-stdlib',['--stage','bootstrap-stdlib-rebuild','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       noHeap,hardware(path.dirname(src),16,4));
     const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
     const idx=build.indexOf('--target-toolchain');
@@ -2177,13 +2171,13 @@ test('native Darwin stdlib passes --target-toolchain /usr/bin while Linux does n
 });
 
 test('stdlib helpers normalize Windows drive paths for CMake and select Apple /usr/bin on native Darwin',()=>{
-  const winEnv=stdlibBuildEnvironment('D:\\a\\cjcj\\stage0','windows-x64',{cjHeapSize:'4096MB',jobs:'4',base:{PATH:'C:\\Windows'}});
-  assert.equal(winEnv.CANGJIE_HOME,'D:/a/cjcj/stage0');
+  const winEnv=stdlibBuildEnvironment('D:\\a\\cjcj\\stage1','windows-x64',{cjHeapSize:'4096MB',jobs:'4',base:{PATH:'C:\\Windows'}});
+  assert.equal(winEnv.CANGJIE_HOME,'D:/a/cjcj/stage1');
   assert.equal(winEnv.CANGJIE_HOME.includes('\\'),false);
   assert.equal(winEnv.cjHeapSize,'4096MB');
   assert.equal(winEnv.CANGJIE_BUILD_JOBS,'4');
   // cleanSdkEnvironment stays untouched for non-stdlib callers.
-  assert.equal(cleanSdkEnvironment('D:\\a\\cjcj\\stage0','windows-x64',{PATH:'C:\\Windows'}).CANGJIE_HOME,'D:\\a\\cjcj\\stage0');
+  assert.equal(cleanSdkEnvironment('D:\\a\\cjcj\\stage1','windows-x64',{PATH:'C:\\Windows'}).CANGJIE_HOME,'D:\\a\\cjcj\\stage1');
 
   const winArgs=stdlibNativeTargetArgs({os:'win32',stdlib:'D:\\a\\cjcj\\src\\runtime\\stdlib',snap:'D:\\a\\cjcj\\out.work\\runtime-input'});
   assert.deepEqual(winArgs,[
@@ -2502,7 +2496,7 @@ test('Windows C++ runtime import verification checks cjc.exe -> libc++.dll and l
   });
 });
 
-test('stage0 rebuilds cjselfhost_llvmshim.cpp when cached native-base shim lacks required CJC* exports',linux,t=>{
+test('stage1 rebuilds cjselfhost_llvmshim.cpp when cached native-base shim lacks required CJC* exports',linux,t=>{
   const {dir,src,host,native,out,exec}=compilerFixture(t);
   // Simulate a stale native-base cached shim missing CJCLLVMHasStoreCJStrength.
   put(dir+'/bin/llvm-nm','#!/bin/sh\nprintf "0000000000000000 T LLVMSelfhostInitTargetComponent\\n"\n',0o755);
@@ -2511,10 +2505,10 @@ set -eu
 grep -Fq -- '-c runtime_shim/cjselfhost_llvmshim.cpp' runtime_shim/cjselfhost_llvmshim.o
 grep -Fq -- '-I${native}/third_party/llvm/include' runtime_shim/cjselfhost_llvmshim.o
 mkdir -p "$3/release/bin"
-echo stage0 > "$3/release/bin/cjc"
+echo stage1 > "$3/release/bin/cjc"
 `,0o755);
-  exec(process.execPath,['build/build-compiler.mjs','--stage','stage0','--host-sdk',host,'--native',native,'--out',out]);
-  assert.equal(fs.readFileSync(out+'/bin/cjc-stage0','utf8').trim(),'stage0');
+  exec(process.execPath,['build/build-compiler.mjs','--stage','stage1','--host-sdk',host,'--native',native,'--out',out]);
+  assert.equal(fs.readFileSync(out+'/bin/cjc-stage1','utf8').trim(),'stage1');
 });
 
 test('build-runtime relies on runtime install for cjthread/aio archives without recursive salvage',()=>{
@@ -2537,7 +2531,7 @@ test('compilerCliOverrideArgs and buildUnixCompilerOverrideLinkOption emit CLI o
   put(path.join(dir,'cjpm.toml'),workspaceToml);
   const pkgText='[target.x86_64-unknown-linux-gnu]\nlink-option = "--export-dynamic -rpath /stale runtime_shim/cjselfhost_llvmshim.o"\n';
   const {linkOption,temp}=await buildUnixCompilerOverrideLinkOption(
-    dir,pkgText,'linux_x86_64',sdkPlatform('linux-x64'),{seed:false,host:dir+'/host',native:dir+'/native'},
+    dir,pkgText,'linux_x86_64',sdkPlatform('linux-x64'),{stage1:false,host:dir+'/host',native:dir+'/native'},
   );
   assert.ok(temp&&fs.existsSync(path.join(temp,'linux-rpath.rsp')));
   assert.ok(linkOption.includes('runtime_shim/cjc_runtime_config.o'),linkOption);
@@ -2546,7 +2540,7 @@ test('compilerCliOverrideArgs and buildUnixCompilerOverrideLinkOption emit CLI o
 
   const darwinPkgText='[target.aarch64-apple-darwin]\nlink-option = "runtime_shim/cjselfhost_llvmshim.o ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM.dylib"\n';
   const darwinOverride=await buildUnixCompilerOverrideLinkOption(
-    dir,darwinPkgText,'darwin_aarch64',sdkPlatform('darwin-arm64'),{seed:false,host:dir+'/host',native:dir+'/native'},
+    dir,darwinPkgText,'darwin_aarch64',sdkPlatform('darwin-arm64'),{stage1:false,host:dir+'/host',native:dir+'/native'},
   );
   assert.ok(darwinOverride.linkOption.includes('runtime_shim/cjc_runtime_config.o'),darwinOverride.linkOption);
   assert.match(darwinOverride.linkOption,/-rpath @executable_path\/\.\.\/third_party\/llvm\/lib/);
@@ -3035,8 +3029,8 @@ cp.spawnSync=(cmd,args)=>{
   assert.ok(pack.sh.includes('${CANGJIE_HOME}/third_party/python'));
   assert.equal(pack.sh.includes('stdx'),false,'stdx ships as a standalone archive');
 
-  // Legacy .entry / .compiler-exec / .target-tools / libexec / stage0 binary must fail closed during packaging.
-  for(const legacy of ['.compiler-exec/x','.target-tools/x','libexec/x','bin/cjc.exe.entry','bin/cjc-stage0','bin/cjc-stage0.exe']){
+  // Legacy .entry / .compiler-exec / .target-tools / libexec / stage1 binary must fail closed during packaging.
+  for(const legacy of ['.compiler-exec/x','.target-tools/x','libexec/x','bin/cjc.exe.entry','bin/cjc-stage1','bin/cjc-stage1.exe']){
     const badSdk=path.join(dir,'bad-'+legacy.replace(/[^a-z0-9]/gi,'_'));
     fs.cpSync(sdk,badSdk,{recursive:true});
     put(path.join(badSdk,legacy),'legacy');
@@ -3123,14 +3117,14 @@ test('withUnixCompilerRpath injects linker-time rpath without patchelf or instal
   const manifest=fs.readFileSync(path.join(repo,'packages/cjc/cjpm.toml'),'utf8');
   put(pkg,manifest);
 
-  // Linux stage0 (seed) and stage3 (relocatable $ORIGIN): response file + non-@ leading token.
+  // Linux stage1 (seed) and stage3 (relocatable $ORIGIN): response file + non-@ leading token.
   for(const [seed,expectedRpath] of [
     [true,path.join(dir,'host/runtime/lib/linux_x86_64_cjnative')+':'+path.join(dir,'native/third_party/llvm/lib')],
     [false,'$ORIGIN/../runtime/lib/linux_x86_64_cjnative:$ORIGIN/../third_party/llvm/lib'],
   ]){
     let seenToml='',seenRsp='';
     await withUnixCompilerRpath(src,pkg,'linux_x86_64',sdkPlatform('linux-x64'),
-      {seed,host:path.join(dir,'host'),native:path.join(dir,'native')},()=>{
+      {stage1:seed,host:path.join(dir,'host'),native:path.join(dir,'native')},()=>{
         seenToml=fs.readFileSync(pkg,'utf8');
         seenRsp=fs.readFileSync(path.join(src,'.native-link/linux-rpath.rsp'),'utf8');
       });
@@ -3172,19 +3166,19 @@ test('withUnixCompilerRpath injects linker-time rpath without patchelf or instal
   // Cleanup holds on build failure too.
   await assert.rejects(
     withUnixCompilerRpath(src,pkg,'linux_x86_64',sdkPlatform('linux-x64'),
-      {seed:false,host:path.join(dir,'host'),native:path.join(dir,'native')},()=>{throw Error('boom');}),
+      {stage1:false,host:path.join(dir,'host'),native:path.join(dir,'native')},()=>{throw Error('boom');}),
     /boom/);
   assert.equal(fs.readFileSync(pkg,'utf8'),manifest);
   assert.equal(fs.existsSync(path.join(src,'.native-link')),false);
 
-  // Darwin stage0 (seed) and stage3 (native arm64): exact LC_RPATH entries at link time.
+  // Darwin stage1 (seed) and stage3 (native arm64): exact LC_RPATH entries at link time.
   for(const [seed,expected] of [
     [true,[path.join(dir,'host/runtime/lib/darwin_aarch64_cjnative'),path.join(dir,'native/third_party/llvm/lib')]],
     [false,['@executable_path/../runtime/lib/darwin_aarch64_cjnative','@executable_path/../third_party/llvm/lib']],
   ]){
     let seenToml='';
     await withUnixCompilerRpath(src,pkg,'darwin_aarch64',sdkPlatform('darwin-arm64'),
-      {seed,host:path.join(dir,'host'),native:path.join(dir,'native')},()=>{
+      {stage1:seed,host:path.join(dir,'host'),native:path.join(dir,'native')},()=>{
         seenToml=fs.readFileSync(pkg,'utf8');
       });
     const flags=effectiveLinkOptions(seenToml,'darwin_aarch64');
@@ -3210,31 +3204,31 @@ test('syncJavaInteropRuntimeHeader updates vendored Cangjie.h and fails closed w
   assert.throws(()=>syncJavaInteropRuntimeHeader(sdk,interop),/missing javaInterop vendored header/);
 });
 
-test('installCompilerBinaries isolates stage0 under cjc-stage0 and cleans it in stage2/stage3',linux,t=>{
-  const dir=fixture(t),out=path.join(dir,'sdk'),prod0=path.join(dir,'stage0-bin'),prod2=path.join(dir,'stage2-bin');
+test('installCompilerBinaries isolates stage1 under cjc-stage1 and cleans it in stage2/stage3',linux,t=>{
+  const dir=fixture(t),out=path.join(dir,'sdk'),prod0=path.join(dir,'stage1-bin'),prod2=path.join(dir,'stage2-bin');
   const p=sdkPlatform('linux-x64');
-  put(prod0,'stage0-elf',0o755);put(prod2,'stage2-elf',0o755);
+  put(prod0,'stage1-elf',0o755);put(prod2,'stage2-elf',0o755);
 
-  installCompilerBinaries(out,prod0,p,{seed:true});
-  assert.equal(fs.lstatSync(path.join(out,'bin/cjc-stage0')).isFile(),true);
-  assert.equal(fs.readFileSync(path.join(out,'bin/cjc-stage0'),'utf8'),'stage0-elf');
-  assert.equal(fs.readlinkSync(path.join(out,'bin/cjc')),'cjc-stage0');
-  assert.equal(fs.readlinkSync(path.join(out,'bin/cjc-frontend')),'cjc-stage0');
-  assert.equal(fs.readlinkSync(path.join(out,'tools/bin/chir-dis')),'../../bin/cjc-stage0');
+  installCompilerBinaries(out,prod0,p,{stage1:true});
+  assert.equal(fs.lstatSync(path.join(out,'bin/cjc-stage1')).isFile(),true);
+  assert.equal(fs.readFileSync(path.join(out,'bin/cjc-stage1'),'utf8'),'stage1-elf');
+  assert.equal(fs.readlinkSync(path.join(out,'bin/cjc')),'cjc-stage1');
+  assert.equal(fs.readlinkSync(path.join(out,'bin/cjc-frontend')),'cjc-stage1');
+  assert.equal(fs.readlinkSync(path.join(out,'tools/bin/chir-dis')),'../../bin/cjc-stage1');
 
-  // startStage carries cjc-stage0 + symlinks even when native ships a regular tools/bin/chir-dis.
+  // startStage carries cjc-stage1 + symlinks even when native ships a regular tools/bin/chir-dis.
   const next=path.join(dir,'stage2'),host=path.join(dir,'host'),native=path.join(dir,'native'),std=path.join(dir,'std');
   put(host+'/LICENSE');put(host+'/Open_Source_Software_Notice.docx');
   put(native+'/third_party/llvm/lib/libLLVM-15.so');put(native+'/tools/bin/chir-dis','native-chir-dis',0o755);
   put(std+'/runtime/lib/'+tuple+'/libcangjie-runtime.so');
   startStage(out,host,native,std,next,p);
-  assert.equal(fs.readFileSync(path.join(next,'bin/cjc-stage0'),'utf8'),'stage0-elf');
-  assert.equal(fs.readlinkSync(path.join(next,'bin/cjc')),'cjc-stage0');
-  assert.equal(fs.readlinkSync(path.join(next,'tools/bin/chir-dis')),'../../bin/cjc-stage0');
+  assert.equal(fs.readFileSync(path.join(next,'bin/cjc-stage1'),'utf8'),'stage1-elf');
+  assert.equal(fs.readlinkSync(path.join(next,'bin/cjc')),'cjc-stage1');
+  assert.equal(fs.readlinkSync(path.join(next,'tools/bin/chir-dis')),'../../bin/cjc-stage1');
 
-  // stage2/stage3 replaces with direct bin/cjc and deletes bin/cjc-stage0.
-  installCompilerBinaries(next,prod2,p,{seed:false});
-  assert.equal(fs.lstatSync(path.join(next,'bin/cjc-stage0'),{throwIfNoEntry:false}),undefined);
+  // stage2/stage3 replaces with direct bin/cjc and deletes bin/cjc-stage1.
+  installCompilerBinaries(next,prod2,p,{stage1:false});
+  assert.equal(fs.lstatSync(path.join(next,'bin/cjc-stage1'),{throwIfNoEntry:false}),undefined);
   assert.equal(fs.lstatSync(path.join(next,'bin/cjc')).isFile(),true);
   assert.equal(fs.readFileSync(path.join(next,'bin/cjc'),'utf8'),'stage2-elf');
   assert.equal(fs.readlinkSync(path.join(next,'bin/cjc-frontend')),'cjc');
@@ -3260,7 +3254,7 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
         : { jobs: '2', cjHeapSize: '6144MB' });
       if (platform === 'linux-x64') {
         // GitHub 16 GiB Linux runners report ~15.6 GiB totalmem and mount 12 GiB swap:
-        // stage3 runs slim ZGC stage2 at -j 3; stage2 runs heavier official CMC stage0 at -j 2.
+        // stage3 runs slim ZGC stage2 at -j 3; stage2 runs heavier official CMC stage1 at -j 2.
         assert.deepEqual(
           budget(15.6, 4),
           stage === 'stage3' ? { jobs: '3', cjHeapSize: '3993MB' } : { jobs: '2', cjHeapSize: '5990MB' },
@@ -3268,6 +3262,8 @@ test('self-hosting compiler jobs respect memory tiers, CPU caps and overrides', 
       }
       assert.deepEqual(budget(16, 4, '4'), { jobs: '4', cjHeapSize: '3072MB' });
       assert.deepEqual(budget(16, 4, '20000'), { jobs: '20000', cjHeapSize: '4MB' });
+      assert.deepEqual(budget(16, 4, undefined, { cjHeapSize: '4GB' }),
+        { jobs: platform === 'linux-x64' && stage === 'stage3' ? '3' : '2', cjHeapSize: '4GB' });
       assert.deepEqual(budget(14, 4, undefined, { cjHeapSize: '8GB' }), { jobs: '1', cjHeapSize: '8GB' });
       assert.throws(() => budget(16, 4, '0'), /invalid compiler --jobs/);
     }
@@ -3299,11 +3295,11 @@ test('installCompilerBinaries strips non-seed Linux ELF bin/cjc and Linux cjc us
   const p = sdkPlatform('linux-x64');
 
   const seedCalls = [];
-  installCompilerBinaries(out, elfStub, p, { seed: true, exec: (cmd, args) => seedCalls.push([cmd, ...args]) });
+  installCompilerBinaries(out, elfStub, p, { stage1: true, exec: (cmd, args) => seedCalls.push([cmd, ...args]) });
   assert.deepEqual(seedCalls, []);
 
   const stage2Calls = [];
-  installCompilerBinaries(out, elfStub, p, { seed: false, exec: (cmd, args) => stage2Calls.push([cmd, ...args]) });
+  installCompilerBinaries(out, elfStub, p, { stage1: false, exec: (cmd, args) => stage2Calls.push([cmd, ...args]) });
   assert.equal(stage2Calls.length, 1);
   assert.deepEqual(stage2Calls[0].slice(1), ['--strip-unneeded', path.join(out, 'bin/cjc')]);
 
@@ -3318,7 +3314,7 @@ test('installCompilerBinaries strips non-seed Linux ELF bin/cjc and Linux cjc us
 
 test('disposable stage2 restores cjpm.toml even when cjpm build fails; installed keeps -O2', linux, async t => {
   const { isDisposableCompilerStage } = await import('../../build/build-compiler.mjs');
-  assert.equal(isDisposableCompilerStage('stage0'), true);
+  assert.equal(isDisposableCompilerStage('stage1'), true);
   assert.equal(isDisposableCompilerStage('stage2'), true);
   assert.equal(isDisposableCompilerStage('stage3'), false);
   assert.equal(isDisposableCompilerStage('installed'), false);

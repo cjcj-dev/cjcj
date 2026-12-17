@@ -305,8 +305,8 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
     '.compiler-exec',
     '.target-tools',
     'libexec',
-    'bin/cjc-stage0',
-    'bin/cjc-stage0.exe',
+    'bin/cjc-stage1',
+    'bin/cjc-stage1.exe',
     'bin/cjc.entry',
     'tools/bin/cjpm.entry',
   ];
@@ -314,7 +314,7 @@ test('assertCleanSdkLayout fails closed for every forbidden packaged SDK path', 
     const sdk = tmp(t, 'clean-');
     put(sdk + '/bin/cjc');
     put(sdk + '/' + PY + 'lib/python3.11/os.py');
-    if (/\.(?:entry|exe)$|\/node$|stage0$/.test(rel)) put(sdk + '/' + rel, 'x');
+    if (/\.(?:entry|exe)$|\/node$|stage1$/.test(rel)) put(sdk + '/' + rel, 'x');
     else fs.mkdirSync(sdk + '/' + rel, { recursive: true });
     assert.throws(() => assertCleanSdkLayout(sdk), /forbidden packaged SDK path|unexpected legacy/, rel);
   }

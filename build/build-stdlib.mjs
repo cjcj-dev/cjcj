@@ -18,6 +18,13 @@ import {
   withDarwinWorkSdk,
 } from './common.mjs';
 import { compilerHeap, jobs, parallelCompilerBudget } from './lib/budget.mjs';
+import {
+  buildStdlibBitcodeShard,
+  configureStdlibBitcode,
+  mergeStdlibBitcodeShards,
+  runStdlibPackageShard,
+  useStdlibPackageShards,
+} from './ci/stdlib-shards.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
 import {
   checkDarwinX64,
@@ -800,7 +807,7 @@ function installStd(install, out, tuple) {
 async function buildStd(options) {
   const platform = sdkPlatform(options.platform);
   if (
-    options.stage === 'stage3-std' &&
+    options.stage === 'final-stdlib' &&
     !options.cross &&
     (darwinX64OnArm(platform) || (winX64OnLinux(platform) && Boolean(options.native)))
   )
@@ -812,12 +819,12 @@ async function buildStd(options) {
   return buildStdPass(options);
 }
 export function stdlibBuildType(stage, cross) {
-  return cross || stage === 'stage3-std' ? 'release' : 'relwithdebinfo';
+  return cross || stage === 'final-stdlib' ? 'release' : 'relwithdebinfo';
 }
 export function stdlibBuildFlags(stage, cross) {
   const flags = [];
   if (cross?.startsWith('ohos-')) flags.push('--build-args=--cfg=arkts_interop=on');
-  if (!cross && (stage === 'std-bootstrap' || stage === 'stage1-std')) {
+  if (!cross && (stage === 'bootstrap-stdlib' || stage === 'bootstrap-stdlib-rebuild')) {
     flags.push('--stdlib-debug-info', 'off', '--stdlib-build-lto-bc', 'off');
   }
   const optLevel = stdlibDisposableOptimization(stage, cross);
@@ -826,7 +833,7 @@ export function stdlibBuildFlags(stage, cross) {
   return flags;
 }
 export function stdlibDisposableOptimization(stage, cross) {
-  return !cross && (stage === 'std-bootstrap' || stage === 'stage1-std') ? '-O1' : null;
+  return !cross && (stage === 'bootstrap-stdlib' || stage === 'bootstrap-stdlib-rebuild') ? '-O1' : null;
 }
 export function requiredStdOutputs({ stage, cross, tuple, shared, os, include }) {
   let suffix = shared;
@@ -837,7 +844,7 @@ export function requiredStdOutputs({ stage, cross, tuple, shared, os, include })
     'lib/' + tuple + '/libcangjie-std-core.a',
     'runtime/lib/' + tuple + '/libcangjie-std-core' + suffix,
     ...(!cross ? ['lib/libstdFFI' + shared] : []),
-    ...(!cross && os === 'linux' && stage === 'stage3-std' ? [modules + 'libstd.core.bc'] : []),
+    ...(!cross && os === 'linux' && stage === 'final-stdlib' ? [modules + 'libstd.core.bc'] : []),
     ...(cross?.startsWith('ohos-')
       ? [modules + 'std.interop.arkts.cjo', 'lib/' + tuple + '/libcangjie-std-interop.arkts.a']
       : []),
@@ -881,7 +888,7 @@ async function buildStdPass(options, crossSdk) {
   if (
     !tuple ||
     (cross && !wasm && !Object.hasOwn(crossAstTargets, cross)) ||
-    (!cross && !['std-bootstrap', 'stage1-std', 'stage3-std'].includes(options.stage))
+    (!cross && !['bootstrap-stdlib', 'bootstrap-stdlib-rebuild', 'final-stdlib'].includes(options.stage))
   )
     throw Error('unknown std stage or target');
   const { jobs: jobCount, cjHeapSize } = parallelCompilerBudget(
@@ -890,17 +897,42 @@ async function buildStdPass(options, crossSdk) {
     undefined,
     options.jobs,
   );
-  const runtime = path.resolve(options.runtime || options.native);
   const work = out + '.work';
   const sdk = crossSdk || (cross ? work + '/sdk' : parent);
   if (fs.existsSync(out) && fs.readdirSync(out).length)
     throw Error('std output must be empty: ' + out);
+  const {
+    'prepare-shards': prepareShards, 'bitcode-shard': shard, 'assemble-shards': shards,
+    'package-shard': packageShard, 'package-shards': packageShards,
+  } = options;
+  const bitcodeOptions = [prepareShards, shard, shards].filter(option => option !== undefined);
+  const shardOptions = [...bitcodeOptions, packageShard, packageShards].filter(option => option !== undefined);
+  if (shardOptions.length && (shardOptions.length > 1 || cross || options.stage !== 'final-stdlib'))
+    throw Error('choose one stdlib shard option for a host final-stdlib build');
+  if (bitcodeOptions.length && (crossSdk || platform.os !== 'linux' || platform.arch !== process.arch))
+    throw Error('the bitcode-only shard options require a native Linux final-stdlib build');
+  const build = stdlib + '/build/build';
+  if (shard !== undefined)
+    return buildStdlibBitcodeShard({
+      build, tuple, shard: Number(shard), out, jobs: jobCount,
+      env: stdlibBuildEnvironment(sdk, platform.key, { cjHeapSize, jobs: jobCount }),
+    });
+  const runtime = path.resolve(options.runtime || options.native);
   const include =
     crossSdk || (cross ? !wasm : options.include !== undefined)
       ? requireCompilerInclude(options.include)
       : undefined;
   const py = await resolveHostPython(parent);
   ensureDir(work);
+  if (shards !== undefined) {
+    mergeStdlibBitcodeShards(build, tuple, path.resolve(shards));
+    return finishStd({
+      options, platform, tuple, out, parent, runtime, include,
+      buildPy: (...args) => run(py, ['-I', 'build.py', ...args], {
+        cwd: stdlib, env: stdlibBuildEnvironment(sdk, platform.key),
+      }),
+    });
+  }
   for (const [from, to] of [['pcre2', 'pcre2']])
     copySource(src + '/' + from, stdlib + '/third_party/' + to);
   const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
@@ -923,7 +955,7 @@ async function buildStdPass(options, crossSdk) {
     if (winCrossSdk) {
       if (!mingw)
         throw Error(
-          'CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Linux->Windows stage3-std cross-build',
+          'CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Linux->Windows final-stdlib cross-build',
         );
       stageWindowsMingwLib(path.join(sdk, 'third_party/mingw/lib'), mingw);
       env.PATH = [path.join(mingw, 'bin'), env.PATH].filter(Boolean).join(':');
@@ -1036,8 +1068,8 @@ async function buildStdPass(options, crossSdk) {
     return;
   }
   const buildType = stdlibBuildType(options.stage, cross);
-  const install = fs.mkdtempSync(work + '/install-');
   const buildArgs = ['build', '-t', buildType, '--jobs', jobCount];
+  let stdlibBuildDir = build;
   // build.py cleans the CMake trees and copies the environment into configure.
   // This also initializes launchers in nested CMake builds such as pcre2.
   const buildPy = (...args) => run(py, ['-I', 'build.py', ...args], { cwd: stdlib, env });
@@ -1056,22 +1088,22 @@ async function buildStdPass(options, crossSdk) {
         throw Error('missing standard-library input: ' + rel);
     if (darwinSdk) {
       delete env.CMAKE_TOOLCHAIN_FILE;
-      const build = stdlib + '/build/build-libs-x86_64-apple-darwin';
-      const modules = build + '/modules/' + tuple;
+      stdlibBuildDir = stdlib + '/build/build-libs-x86_64-apple-darwin';
+      const modules = stdlibBuildDir + '/modules/' + tuple;
       ensureDir(modules);
       ensureDir(sdk + '/modules');
       rmrf(sdk + '/modules/' + tuple);
       fs.symlinkSync(modules, sdk + '/modules/' + tuple, 'dir');
       buildArgs.push(
         ...darwinStdTargetArgs(env),
-        '--target-lib=' + build + '/lib',
+        '--target-lib=' + stdlibBuildDir + '/lib',
         '--target-lib=' + homebrewPrefix() + '/opt/openssl@3/lib',
         ...runtimeFirst.map((rel) => '--target-lib=' + sdk + '/' + rel),
       );
     } else if (winCrossSdk) {
       delete env.CMAKE_TOOLCHAIN_FILE;
-      const build = stdlib + '/build/build-libs-x86_64-w64-mingw32';
-      const modules = build + '/modules/' + tuple;
+      stdlibBuildDir = stdlib + '/build/build-libs-x86_64-w64-mingw32';
+      const modules = stdlibBuildDir + '/modules/' + tuple;
       ensureDir(modules);
       ensureDir(sdk + '/modules');
       rmrf(sdk + '/modules/' + tuple);
@@ -1083,7 +1115,7 @@ async function buildStdPass(options, crossSdk) {
         path.join(mingw, 'bin'),
         '--target-sysroot',
         mingw,
-        '--target-lib=' + build + '/lib',
+        '--target-lib=' + stdlibBuildDir + '/lib',
         ...runtimeFirst.map((rel) => '--target-lib=' + sdk + '/' + rel),
       );
     } else {
@@ -1133,7 +1165,22 @@ async function buildStdPass(options, crossSdk) {
   }
   if (include) buildArgs.push('--include=' + stdlibCmakePath(include, platform.os));
   buildArgs.push(...stdlibBuildFlags(options.stage, cross));
+  if (prepareShards) buildArgs.push('--stdlib-build-lto-bc', 'off');
+  if (packageShard !== undefined)
+    return runStdlibPackageShard({
+      stdlib, python: py, args: buildArgs, env, tuple, shard: packageShard, out, jobs: jobCount,
+    });
+  if (packageShards !== undefined)
+    useStdlibPackageShards({ env, shards: packageShards, tuple, build: stdlibBuildDir });
   buildPy(...buildArgs);
+  if (prepareShards) return configureStdlibBitcode(stdlib, build, env);
+  finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, winCrossSdk });
+}
+
+function finishStd({ options, platform, tuple, out, parent, runtime, include, buildPy, sdk, darwinSdk, winCrossSdk }) {
+  const cross = options.cross;
+  const roots = ['lib/' + tuple, 'runtime/lib/' + tuple];
+  const install = fs.mkdtempSync(out + '.work/install-');
   buildPy('install', '--prefix', install);
   const required = requiredStdOutputs({
     stage: options.stage,
@@ -1160,7 +1207,7 @@ async function buildStdPass(options, crossSdk) {
   }
   for (const rel of required) fs.accessSync(install + '/' + rel);
   // Only the bootstrap pass needs the previous SDK's public modules.
-  if (options.stage === 'std-bootstrap' && !cross) copyTree(parent, out);
+  if (options.stage === 'bootstrap-stdlib' && !cross) copyTree(parent, out);
   for (const rel of cross ? roots : ['lib', 'runtime'])
     if (fs.existsSync(runtime + '/' + rel)) copyTree(runtime + '/' + rel, out + '/' + rel);
   if (!cross && fs.existsSync(runtime + '/include'))

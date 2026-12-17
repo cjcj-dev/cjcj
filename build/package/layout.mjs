@@ -136,8 +136,6 @@ const LEGACY_SDK_DIRECTORIES = Object.freeze([
   '.compiler-exec',
   '.target-tools',
   'libexec',
-  'bin/cjc-stage0',
-  'bin/cjc-stage0.exe',
 ]);
 const FORBIDDEN_SDK_PATHS = Object.freeze([
   '.host',
@@ -157,7 +155,7 @@ export function assertCleanSdkLayout(sdk) {
     if (!fs.existsSync(full)) continue;
     for (const name of fs.readdirSync(full)) {
       if (name.endsWith('.entry')) throw Error('unexpected legacy entry recipe: ' + dir + '/' + name);
-      if (dir === 'bin' && name.startsWith('cjc-stage0'))
+      if (dir === 'bin' && /^cjc-stage[01]/.test(name))
         throw Error('unexpected legacy SDK directory: bin/' + name);
     }
   }

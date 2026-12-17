@@ -13,6 +13,7 @@ import { installSccache, resolveSccacheSpec } from '../../build/install-sccache.
 
 const actionPath = './.github/actions/sccache';
 const succeeded = "${{ job.status == 'success' }}";
+const releaseCore = "${{ inputs.platform == 'darwin-x64' && 'release-darwin-x64' || 'release-host-core' }}";
 const action = '.github/actions/sccache/action.yml';
 const workflowJobs = {
   ci: {
@@ -32,21 +33,26 @@ const workflowJobs = {
     'llvm-shard-windows-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
     'llvm-shard-darwin-arm64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
     'llvm-shard-darwin-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'ci-sdk': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'bootstrap-x64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'bootstrap-arm64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'stdlib-shard-x64': ['prepare-stdlib-bitcode-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'stdlib-shard-arm64': ['prepare-stdlib-bitcode-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'ci-sdk-x64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'ci-sdk-arm64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
   },
   release: {
     'stage2-linux': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
     'stage2-darwin': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
-    'host-sdk-core-non-darwin': ['release-host-core', '${{ matrix.platform }}', 'pins', 'sccache'],
-    'host-sdk-core-darwin': ['release-host-core', '${{ matrix.platform }}', 'pins', 'sccache'],
     'host-sdk-extras-non-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
-    'host-sdk-darwin-x64': ['release-darwin-x64', 'darwin-x64', 'pins', 'sccache'],
     'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
     'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
     'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
     'cross-std-darwin-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
+  },
+  'release-host-sdk': {
+    'stdlib-shard': [releaseCore, '${{ inputs.platform }}', 'pins', 'sccache', null, 'false'],
+    'host-sdk-core': [releaseCore, '${{ inputs.platform }}', 'pins', 'sccache'],
   },
 };
 
@@ -75,7 +81,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
       const { jobs } = yaml(`.github/workflows/${workflow}.yml`);
       const { inputs, runs } = yaml(action);
       assert.deepEqual(Object.keys(jobs).filter(job =>
-        jobs[job].steps.some(step => compilerBuild.test(step.run ?? ''))), Object.keys(expected));
+        jobs[job].steps?.some(step => compilerBuild.test(step.run ?? ''))), Object.keys(expected));
       assert.equal(inputs.mode.default, 'start');
       assert.equal(inputs['require-requests'].default, 'true');
       // The zero-compile guard and save=<bool> output live in build/ci.mjs
@@ -141,9 +147,14 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}', job);
         assert.ok(steps.slice(0, first).some(step => step.id === 'pins' && step.uses === setupRunner), job);
         assert.deepEqual(report.with, {
-          mode: 'report', component, platform, 'require-requests': succeeded, save: expectedSave,
+          mode: 'report', component, platform, save: expectedSave,
+          'require-requests': job === 'stdlib-shard' ? 'false' : {
+            'prepare-bootstrap': "${{ job.status == 'success' && (steps.sources.outcome == 'success' || steps.final_std_cache.outputs.cache-hit != 'true') }}",
+            'prepare-stdlib-bitcode-${{ matrix.shard }}': 'false',
+          }[component] ?? succeeded,
         }, job);
-        assert.equal(report.if, 'always()', job);
+        assert.equal(report.if, workflow === 'release-host-sdk'
+          ? "always() && steps.sccache.outcome == 'success'" : 'always()', job);
         for (const [i, step] of steps.entries()) {
           if (compilerBuild.test(step.run ?? '')) assert.ok(first < i && i < last, step.name);
         }
