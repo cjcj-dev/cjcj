@@ -16,6 +16,10 @@ import {
   partitionLlvmTargets,
 } from '../../build/lib/llvm-shards.mjs';
 import { sccacheBackend } from '../../build/ci/sccache-backend.mjs';
+import { collectNewCacheFiles, listCacheFiles, manifestEntry, seedCache, snapshotCache } from '../../build/ci/llvm-shard-cache.mjs';
+import { ALL_PLATFORMS } from '../../build/ci/config.mjs';
+import { SHARDED_OTHER_PLATFORMS, planPrepare } from '../../build/ci/plans.mjs';
+import os from 'node:os';
 
 function yaml(file) {
   const result = spawnSync('/usr/bin/python3', [
@@ -175,7 +179,7 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
   const { jobs } = yaml('.github/workflows/prepare.yml');
   const native = jobs['native-base-linux-x64'].steps;
   const nativeKey = native.find((s) => s.id === 'llvm_cache').with.key;
-  for (const platform of ['linux-x64', 'linux-aarch64']) {
+  for (const platform of ALL_PLATFORMS) {
     const probe = jobs[`llvm-probe-${platform}`];
     const shard = jobs[`llvm-shard-${platform}`];
     const base = jobs[`native-base-${platform}`];
@@ -205,7 +209,17 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
     const upload = shard.steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
     assert.equal(upload.with.name, 'llvm-shard-sccache-${{ env.PLATFORM }}-${{ matrix.shard }}');
     const archive = shard.steps.find((s) => s.name === "Archive the shard's new sccache objects");
-    assert.match(archive.run, /^cd "\$RUNNER_TEMP\/sccache-native"$/m);
+    assert.match(archive.run, /^node build\/ci\.mjs llvm-shard-collect --dir "\$RUNNER_TEMP\/sccache-native" --manifest "\$RUNNER_TEMP\/llvm-shard\.manifest" --out "\$RUNNER_TEMP\/llvm-shard-sccache"$/);
+    assert.doesNotMatch(JSON.stringify(shard.steps), /tar -|find \./);
+    assert.equal(upload.with.path, '${{ runner.temp }}/llvm-shard-sccache');
+    const snapshot = shard.steps.findIndex((s) => s.run?.startsWith('node build/ci.mjs llvm-shard-snapshot'));
+    assert.ok(snapshot > shard.steps.findIndex((s) => s.id === 'shard_session'));
+    assert.ok(snapshot < shard.steps.indexOf(warm));
+    // Same runner image as the assemble job so the objects are hits there.
+    assert.equal(shard['runs-on'], base['runs-on'], platform);
+    // Linux probes may use any ubuntu image; Windows/macOS cache entries are only visible there.
+    if (platform.startsWith('linux-')) assert.match(probe['runs-on'], /^ubuntu-/, platform);
+    else assert.equal(probe['runs-on'], base['runs-on'], platform);
     assert.equal(upload.with['retention-days'], 1);
     assert.match(upload.if, /steps\.shard_session\.outputs\.backend == 'local'/);
     // Fan-in: the assemble job waits for the shards but never because of them.
@@ -213,14 +227,25 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
     assert.match(base.if, /^\$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && /);
     assert.doesNotMatch(base.if, /llvm-shard.*result/);
   }
-  assert.equal(jobs['native-base-other'].needs, 'plan');
+  assert.equal(jobs['native-base-other'], undefined);
+  // Windows shards get the same llvm-mingw toolchain as native-base, before the deps step.
+  const shardSteps = jobs['llvm-shard-windows-x64'].steps;
+  const tools = shardSteps.findIndex((s) => s.uses === './.github/actions/native-windows-tools');
+  assert.ok(tools > 0 && tools < shardSteps.findIndex((s) => s.name === 'Install build dependencies'));
+  assert.equal(shardSteps[tools].if, "runner.os == 'Windows'");
   // The assemble job seeds its sccache dir from the shard artifacts before the server starts.
   const seed = native.findIndex((s) => s.uses?.startsWith('actions/download-artifact@'));
   const llvmSession = native.findIndex((s) => s.id === 'llvm_session');
   assert.ok(seed > 0 && seed < llvmSession);
   assert.equal(native[seed].with.pattern, 'llvm-shard-sccache-${{ env.PLATFORM }}-*');
   assert.equal(native[seed]['continue-on-error'], true);
-  assert.match(native[seed + 1].run, /tar -xf "\$archive" -C "\$RUNNER_TEMP\/sccache-native"/);
+  assert.equal(native[seed].with.path, '${{ runner.temp }}/llvm-shard-sccache');
+  assert.equal(native[seed].with['merge-multiple'], true);
+  assert.doesNotMatch(native[seed].if, /runner\.os/);
+  assert.equal(native[seed + 1].name, 'Seed the LLVM sccache with the shard caches');
+  assert.doesNotMatch(native[seed + 1].if, /runner\.os/);
+  assert.equal(native[seed + 1].run,
+    'node build/ci.mjs llvm-shard-seed --from "$RUNNER_TEMP/llvm-shard-sccache" --dir "$RUNNER_TEMP/sccache-native"');
   // Optional S3/R2: every LLVM session forwards the repo vars/secrets.
   for (const steps of [native, jobs['llvm-shard-linux-x64'].steps]) {
     for (const s of steps.filter((s) => s.uses === './.github/actions/sccache' && s.with.mode !== 'report')) {
@@ -232,13 +257,26 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
   }
 });
 
-test('macOS runner demand: the LLVM fan-out never adds macOS jobs and Darwin cross-std is Xcode-only', async () => {
+test('macOS runner demand: K=4 shards per host, only on a cold LLVM key, Darwin cross-std is Xcode-only', async () => {
   const { jobs } = yaml('.github/workflows/prepare.yml');
   const added = Object.keys(jobs).filter((name) => /^llvm-(probe|shard)-/.test(name));
-  assert.deepEqual(added.sort(), ['llvm-probe-linux-aarch64', 'llvm-probe-linux-x64', 'llvm-shard-linux-aarch64', 'llvm-shard-linux-x64']);
-  for (const name of added) assert.doesNotMatch(String(jobs[name]['runs-on']), /macos|matrix\.runner/, name);
-  // Darwin native bases keep their own single runner each; only Linux fans out.
-  assert.equal(jobs['native-base-other'].strategy.matrix, '${{ fromJSON(needs.plan.outputs.native_matrix) }}');
+  assert.deepEqual(added.sort(), ALL_PLATFORMS.flatMap((p) => [`llvm-probe-${p}`, `llvm-shard-${p}`]).sort());
+  // Uniform K=4 everywhere; the probe gates every shard so a warm run adds 0 shard jobs.
+  for (const platform of ALL_PLATFORMS) {
+    assert.deepEqual(jobs[`llvm-shard-${platform}`].strategy.matrix.shard, [1, 2, 3, 4], platform);
+    assert.match(jobs[`llvm-shard-${platform}`].if, /outputs\.hit != 'true'/);
+  }
+  // Cold macOS demand: 2 probes + 2 x 4 shards + 2 native bases, each with generous timeouts.
+  const plan = planPrepare({});
+  const mac = Object.entries(jobs).filter(([, job]) => {
+    const match = /needs\.plan\.outputs\.(\w+_runner)/.exec(String(job['runs-on']));
+    return match && /^macos-/.test(plan[match[1]]);
+  });
+  assert.deepEqual(mac.map(([name]) => name).sort(), [
+    'llvm-probe-darwin-arm64', 'llvm-probe-darwin-x64', 'llvm-shard-darwin-arm64', 'llvm-shard-darwin-x64',
+    'native-base-darwin-arm64', 'native-base-darwin-x64',
+  ]);
+  for (const [name, job] of mac) assert.ok(job['timeout-minutes'] >= (name.startsWith('llvm-probe') ? 30 : 240), name);
   const { CROSS_STD_TARGETS } = await import('../../build/ci/config.mjs');
   const darwin = CROSS_STD_TARGETS.filter(({ host }) => host.startsWith('darwin-'));
   assert.ok(darwin.length > 0);
@@ -248,4 +286,96 @@ test('macOS runner demand: the LLVM fan-out never adds macOS jobs and Darwin cro
   }
   for (const { target, runner } of CROSS_STD_TARGETS.filter(({ kind }) => kind !== 'xcode-ios'))
     assert.match(runner, /^ubuntu-/, target);
+});
+
+test('Prepare plans a scalar gate and runner for every sharded non-CI-SDK host', () => {
+  assert.deepEqual(SHARDED_OTHER_PLATFORMS, ['darwin-arm64', 'darwin-x64', 'windows-x64']);
+  const all = planPrepare({});
+  assert.equal(all.windows_x64_runner, 'windows-2025');
+  assert.equal(all.darwin_arm64_runner, 'macos-15');
+  assert.equal(all.darwin_x64_runner, 'macos-15');
+  const only = planPrepare({ platforms: 'windows-x64' });
+  assert.deepEqual([only.build_windows_x64, only.build_darwin_arm64, only.build_darwin_x64], [true, false, false]);
+  const { jobs } = yaml('.github/workflows/prepare.yml');
+  for (const platform of SHARDED_OTHER_PLATFORMS) {
+    const id = platform.replaceAll('-', '_');
+    assert.equal(jobs.plan.outputs[`build_${id}`], `\${{ steps.plan.outputs.build_${id} }}`);
+    assert.equal(jobs.plan.outputs[`${id}_runner`], `\${{ steps.plan.outputs.${id}_runner }}`);
+    const base = jobs[`native-base-${platform}`];
+    assert.equal(base.env.PLATFORM, platform);
+    assert.equal(base['runs-on'], `\${{ needs.plan.outputs.${id}_runner }}`);
+    assert.equal(base.if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.build_${id} == 'true' }}`);
+    assert.deepEqual(base.steps, jobs['native-base-linux-x64'].steps);
+  }
+});
+
+test('Windows ninja paths: backslash targets and CRLF listings shard like forward-slash ones', () => {
+  const win = NINJA.replaceAll('lib/', 'lib\\').replaceAll('\n', '\r\n');
+  const targets = parseNinjaLibraryTargets(win);
+  assert.deepEqual(targets.map((t) => t.replaceAll('\\', '/')), parseNinjaLibraryTargets(NINJA));
+  assert.ok(targets.every((t) => t.startsWith('lib\\')), 'targets keep the spelling ninja printed');
+  assert.equal(llvmShardGroup('lib\\libLLVMX86CodeGen.a'), 'targets_lld');
+  const flat = partitionLlvmTargets(targets, 4).flat();
+  assert.equal(flat.length, targets.length);
+  assert.equal(externalProjectConfigureStamp(
+    'third_party\\cjnative-prefix\\src\\cjnative-stamp\\cjnative-configure: CUSTOM_COMMAND\r\n', 'cjnative'),
+  'third_party\\cjnative-prefix\\src\\cjnative-stamp\\cjnative-configure');
+});
+
+test('shard sccache hand-off: only new objects are collected and seeding merges without tar', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'llvm-shard-cache-'));
+  try {
+    const cache = path.join(root, 'sccache-native');
+    const write = (dir, rel, text) => {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    };
+    write(cache, 'a/b/restored1', 'old');
+    write(cache, 'c/d/restored2', 'old');
+    const manifest = path.join(root, 'state', 'llvm-shard.manifest');
+    assert.equal(snapshotCache(cache, manifest), 2);
+    assert.deepEqual(fs.readFileSync(manifest, 'utf8').split('\n').filter(Boolean), ['a/b/restored1', 'c/d/restored2']);
+    write(cache, 'a/b/new1', 'n1');
+    write(cache, 'e/f/new2', 'n2');
+    const out = path.join(root, 'llvm-shard-sccache');
+    assert.deepEqual(collectNewCacheFiles(cache, manifest, out), { files: 2, bytes: 4 });
+    assert.deepEqual(listCacheFiles(out), ['a/b/new1', 'e/f/new2']);
+    // A Windows-written manifest (CRLF, backslashes) still identifies the restored files.
+    fs.writeFileSync(manifest, 'a\\b\\restored1\r\nc\\d\\restored2\r\na\\b\\new1\r\n');
+    assert.equal(manifestEntry('.\\x\\y\r'), 'x/y');
+    assert.deepEqual(collectNewCacheFiles(cache, manifest, path.join(root, 'again')), { files: 1, bytes: 2 });
+    // Fan-in: merge into a cache that already holds some entries; existing ones are kept.
+    const target = path.join(root, 'assemble', 'sccache-native');
+    write(target, 'a/b/new1', 'n1');
+    assert.deepEqual(seedCache(out, target), { seeded: 1, skipped: 1 });
+    assert.deepEqual(listCacheFiles(target), ['a/b/new1', 'e/f/new2']);
+    // No shard artifact (all shards failed or skipped): seeding is a no-op that still creates the dir.
+    assert.deepEqual(seedCache(path.join(root, 'missing'), path.join(root, 'fresh')), { seeded: 0, skipped: 0 });
+    assert.ok(fs.statSync(path.join(root, 'fresh')).isDirectory());
+    assert.deepEqual(listCacheFiles(path.join(root, 'missing')), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the LLVM shard hand-off CLI runs end to end through build/ci.mjs', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'llvm-shard-cli-'));
+  try {
+    const cache = path.join(root, 'cache');
+    fs.mkdirSync(path.join(cache, '0', '1'), { recursive: true });
+    fs.writeFileSync(path.join(cache, '0', '1', 'old'), 'x');
+    const ci = (...args) => {
+      const result = spawnSync(process.execPath, [path.join(repo, 'build/ci.mjs'), ...args], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr + result.stdout);
+      return result.stdout;
+    };
+    const manifest = path.join(root, 'm');
+    assert.match(ci('llvm-shard-snapshot', '--dir', cache, '--manifest', manifest), /1 restored sccache files/);
+    fs.writeFileSync(path.join(cache, '0', '1', 'new'), 'y');
+    assert.match(ci('llvm-shard-collect', '--dir', cache, '--manifest', manifest, '--out', path.join(root, 'out')), /collected 1 new/);
+    assert.match(ci('llvm-shard-seed', '--from', path.join(root, 'out'), '--dir', path.join(root, 'seeded')), /seeded 1 shard/);
+    assert.deepEqual(listCacheFiles(path.join(root, 'seeded')), ['0/1/new']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

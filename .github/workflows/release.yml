@@ -518,6 +518,13 @@ jobs:
       VERSION: ${{ inputs.version }}
     steps: *extras_steps
 
+  # P2-3a (fold this job into host-sdk-core-darwin) is deliberately not applied. darwin-x64 is
+  # already cross-compiled here from the arm64 stage 2 compiler on macos-15 and smoke-tested
+  # under Rosetta, but it stays its own job because: (1) release-plan.mjs resumes it
+  # independently (darwin_x64_stage2_artifact falls back to host-sdk-core-darwin-arm64 when
+  # core is reused), which a fold would lose; (2) host-sdk-extras-darwin and cross-std-darwin
+  # need host-sdk-core-darwin, so a fold would put the x64 cross build on their critical path;
+  # (3) the host-sdk-darwin-x64 artifact name is a package contract.
   host-sdk-darwin-x64:
     needs:
     - plan

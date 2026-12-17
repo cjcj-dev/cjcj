@@ -435,6 +435,22 @@ export const SUBCOMMANDS = Object.freeze({
     const { trainStage3Pgo } = await import('./ci/pgo.mjs');
     trainStage3Pgo(options);
   },
+  // Prepare LLVM shards: tar-free sccache hand-off that behaves the same on Linux, macOS and
+  // Windows Git Bash (see build/ci/llvm-shard-cache.mjs).
+  async 'llvm-shard-snapshot'(options) {
+    const { snapshotCache } = await import('./ci/llvm-shard-cache.mjs');
+    console.log(`llvm-shard: ${snapshotCache(options.dir, options.manifest)} restored sccache files in ${options.dir}`);
+  },
+  async 'llvm-shard-collect'(options) {
+    const { collectNewCacheFiles } = await import('./ci/llvm-shard-cache.mjs');
+    const { files, bytes } = collectNewCacheFiles(options.dir, options.manifest, options.out);
+    console.log(`llvm-shard: collected ${files} new sccache files (${(bytes / 1048576).toFixed(1)} MiB) into ${options.out}`);
+  },
+  async 'llvm-shard-seed'(options) {
+    const { seedCache } = await import('./ci/llvm-shard-cache.mjs');
+    const { seeded, skipped } = seedCache(options.from, options.dir);
+    console.log(`llvm-shard: seeded ${seeded} shard sccache files into ${options.dir} (${skipped} already present)`);
+  },
   async 'sccache-backend'(options) {
     const { sccacheBackend } = await import('./ci/sccache-backend.mjs');
     const result = sccacheBackend({

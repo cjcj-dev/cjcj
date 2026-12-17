@@ -102,6 +102,9 @@ export function parseSourceRefs(raw) {
   });
 }
 
+/** Native-base hosts outside the CI SDK pair; Prepare gives each its own LLVM shard fan-out. */
+export const SHARDED_OTHER_PLATFORMS = Object.freeze(ALL_PLATFORMS.filter((platform) => !CI_SDK_PLATFORMS.includes(platform)));
+
 /** prepare.yml: native-base matrix, dual-arch Linux CI SDK gates and source overrides. */
 export function planPrepare(inputs = {}) {
   const platforms = parsePlatforms(inputs.platforms);
@@ -116,6 +119,12 @@ export function planPrepare(inputs = {}) {
     native_matrix: { include: other.map((platform) => ({ platform, runner: prepareRunner(platform) })) },
     build_ci_sdk: platforms.includes(CI_SDK_PLATFORM),
     build_ci_sdk_arm64: platforms.includes('linux-aarch64'),
+    // Per-platform native-base gates and runners for the non-CI-SDK hosts. Each one has its
+    // own probe -> K=4 shard -> native-base chain, so a job-level `if` needs a scalar flag.
+    ...Object.fromEntries(SHARDED_OTHER_PLATFORMS.flatMap((platform) => {
+      const id = platform.replaceAll('-', '_');
+      return [[`build_${id}`, platforms.includes(platform)], [`${id}_runner`, prepareRunner(platform)]];
+    })),
     llvm_ref: refs.llvm ?? '',
     runtime_ref: refs.runtime ?? '',
   };

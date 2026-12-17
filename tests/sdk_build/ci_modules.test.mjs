@@ -192,6 +192,12 @@ test('planPrepare gates the CI SDK and forwards source refs', () => {
     native_matrix: { include: [{ platform: 'darwin-x64', runner: 'macos-15' }] },
     build_ci_sdk: false,
     build_ci_sdk_arm64: false,
+    build_darwin_arm64: false,
+    darwin_arm64_runner: 'macos-15',
+    build_darwin_x64: true,
+    darwin_x64_runner: 'macos-15',
+    build_windows_x64: false,
+    windows_x64_runner: 'windows-2025',
     llvm_ref: '',
     runtime_ref: SHA_B,
   });
@@ -801,6 +807,12 @@ test('build/ci.mjs writes GITHUB_OUTPUT and fails with ::error:: annotations', (
       'native_matrix={"include":[{"platform":"darwin-x64","runner":"macos-15"}]}',
       'build_ci_sdk=false',
       'build_ci_sdk_arm64=false',
+      'build_darwin_arm64=false',
+      'darwin_arm64_runner=macos-15',
+      'build_darwin_x64=true',
+      'darwin_x64_runner=macos-15',
+      'build_windows_x64=false',
+      'windows_x64_runner=windows-2025',
       'llvm_ref=',
       'runtime_ref=',
       'seed=null',
@@ -974,10 +986,10 @@ test('Prepare partitions hosts and gates all four cold stages on the resolved mo
   const jobs = workflow('prepare').jobs;
   assert.deepEqual(jobs['ci-sdk'].needs, ['plan', 'native-base-linux-x64']);
   assert.deepEqual(jobs['ci-sdk-arm64'].needs, ['plan', 'native-base-linux-aarch64']);
-  assert.deepEqual(jobs['native-base-linux-x64'].steps, jobs['native-base-other'].steps);
+  for (const platform of ['windows-x64', 'darwin-arm64', 'darwin-x64'])
+    assert.deepEqual(jobs['native-base-linux-x64'].steps, jobs[`native-base-${platform}`].steps);
   assert.deepEqual(jobs['native-base-linux-x64'].steps, jobs['native-base-linux-aarch64'].steps);
   assert.deepEqual(jobs['ci-sdk'].steps, jobs['ci-sdk-arm64'].steps);
-  assert.equal(jobs['native-base-other'].if, "needs.plan.outputs.build_other == 'true'");
   // native-base fans in the skippable LLVM shards, so it and its ci-sdk consumer gate on
   // explicit results: the implicit success() would skip them whenever a shard was skipped.
   for (const [base, sdk, flag] of [['native-base-linux-x64', 'ci-sdk', 'build_ci_sdk'], ['native-base-linux-aarch64', 'ci-sdk-arm64', 'build_ci_sdk_arm64']]) {
