@@ -448,6 +448,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
     const { runId, reason } = resolvePrepareRun({
       repo,
       requested: 'auto',
+      publish: plan.publish_allowed,
       matchPins: true,
       pinsText,
       requiredArtifacts: plan.prepare_artifacts,

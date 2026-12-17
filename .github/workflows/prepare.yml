@@ -331,7 +331,17 @@ jobs:
   # runs the unchanged full build on the merged cache. Every probe and shard runs on its
   # native-base runner image: actions/cache entries saved on Windows are Windows-only, and the
   # shard objects are only hits for the same compiler, flags and paths. Linux and Windows use
-  # four shards per host. macOS uses two per host, keeping the fan-out to four macOS shard jobs.
+  # four shards per host. Darwin arm64 uses two, while the slower Darwin x64 cross-build uses
+  # four smaller shards.
+  # Probes and shards are optional cache warmers: native-base-<host> waits for them with
+  # !cancelled() and rebuilds anything they did not cache. Their continue-on-error only covers a
+  # job that ran; a job GitHub never hands to a hosted runner ("The job was not acquired by Runner
+  # of type hosted even after multiple attempts", seen on macOS) still ends the run red. CI and
+  # non-publishing Release therefore accept a Prepare run that is red only because of these jobs
+  # once native-base succeeded for the same host (prepareRunConclusionError in
+  # build/ci/runs.mjs). A publishing Release still needs a green run. max-parallel is not used:
+  # it caps legs inside one matrix only, so it cannot span the two darwin shard jobs, it would
+  # serialise the darwin-x64 fan-out, and the failure also hit a darwin-arm64 job with two legs.
   llvm-probe-linux-x64:
     needs: plan
     if: needs.plan.outputs.build_ci_sdk == 'true'
@@ -527,12 +537,12 @@ jobs:
     - llvm-probe-darwin-x64
     if: needs.plan.outputs.build_darwin_x64 == 'true' && needs.llvm-probe-darwin-x64.outputs.hit != 'true'
     runs-on: ${{ needs.plan.outputs.darwin_x64_runner }}
-    timeout-minutes: 240
+    timeout-minutes: 300
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     env:
       PLATFORM: darwin-x64
     steps: *llvm_shard_steps

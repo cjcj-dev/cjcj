@@ -153,7 +153,7 @@ jobs:
         node build/ci.mjs native-seed --dir ../stage2 --native "$RUNNER_TEMP/linux-base/native" --platform linux-x64
         rm -rf "$RUNNER_TEMP/linux-base"
     - name: Fetch stdlib sources
-      run: &fetch_runtime node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+      run: &fetch_runtime node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - &sccache
       id: sccache
       uses: ./.github/actions/sccache
@@ -248,7 +248,7 @@ jobs:
     - name: Fetch Intel SDK extras sources and install ARM64 cjpm
       if: inputs.platform == 'darwin-x64'
       run: |-
-        node build/setup.mjs sources --repos tools,stdx,compiler --out ../src
+        node build/setup.mjs sources --repos tools,stdx,compiler --out ../src --parallel
         node build/setup.mjs host-sdk --platform darwin-arm64 --out ../arm-host
     - name: Restore incremental stage 3 target cache (fast mode)
       if: inputs.incremental

@@ -73,18 +73,28 @@ export const CI_TEST_SHARDS = Object.freeze([
     modules: Object.freeze(['cjcj::sema']),
   }),
   // chir carries ~2/3 of the backend @TestCase count (781 of ~1.2k), so it runs alone.
-  // Keep the 'backend' name: ci.yml saves the sccache only from that shard.
   Object.freeze({
     shard: 'chir',
     modules: Object.freeze(['cjcj::chir']),
   }),
+  // The combined backend shard (codegen through cjc) was the CI long pole at 13m45s.
+  // codegen carries 373 of its 618 @TestCase and the largest test build (~38k source
+  // + ~17k test lines), so it runs on its own leg. Both legs test a subset of the old
+  // shard's modules and build a subset of its dependency closure, so neither can be
+  // slower than the combined shard was.
   Object.freeze({
-    shard: 'backend',
+    shard: 'codegen',
     modules: Object.freeze([
       'cjcj::codegen',
       // meta_transformation depends on cjcj::chir; codegen already builds chir here,
       // so keeping it out of 'frontend' stops that shard compiling sema and chir.
       'cjcj::meta_transformation',
+    ]),
+  }),
+  // Keep the 'backend' name: ci.yml saves the sccache only from that shard.
+  Object.freeze({
+    shard: 'backend',
+    modules: Object.freeze([
       'cjcj::incremental_compilation',
       'cjcj::frontend',
       'cjcj::frontend_tool',

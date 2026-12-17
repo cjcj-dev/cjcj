@@ -16,6 +16,9 @@
  *    '[override: ...]'); such bases do not match build/pins.json.
  *  - Explicit ids are validated (workflow path + success + required artifacts)
  *    and never silently replaced.
+ *  - Outside publishing, a Prepare run that is red only because optional LLVM cache
+ *    warmers (llvm-probe-* / llvm-shard-*) did not succeed still counts: see
+ *    prepareRunConclusionError.
  *  - CI attestation for publishing: an explicit or the newest successful
  *    push-triggered ci.yml run for exactly this commit.
  */
@@ -84,6 +87,40 @@ export function listRunJobs({ repo, runId, gh = defaultGh }) {
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 /**
+ * Prepare jobs that only warm the LLVM sccache for native-base-<host>. They are
+ * continue-on-error, and native-base rebuilds whatever a missing shard would have cached.
+ * continue-on-error only covers a job that ran, though: when GitHub never hands one of these
+ * jobs to a hosted runner ("The job was not acquired by Runner of type hosted even after
+ * multiple attempts", seen on macOS) the job ends cancelled and the whole run ends red even
+ * though every artifact was built.
+ */
+export const PREPARE_CACHE_WARMER_JOB_RE = /^llvm-(?:probe|shard)-([a-z0-9]+(?:-[a-z0-9]+)*)(?: \(\d+\))?$/;
+const PASSING_JOB_CONCLUSIONS = new Set(['success', 'skipped']);
+const TOLERATED_PREPARE_CONCLUSIONS = new Set(['failure', 'cancelled']);
+
+/**
+ * Null when a completed Prepare run can be consumed, else the reason it cannot. A green run
+ * always can; a red one only when it lists failed jobs, every one of them is an optional LLVM
+ * cache warmer, and native-base-<platform> succeeded for each warmer's platform (so a run
+ * cancelled while warmers were still running is rejected). Callers still check artifacts.
+ */
+export function prepareRunConclusionError({ repo, runId, conclusion, gh = defaultGh }) {
+  if (conclusion === 'success') return null;
+  const expected = `conclusion is '${conclusion}', expected 'success'`;
+  if (!TOLERATED_PREPARE_CONCLUSIONS.has(conclusion)) return expected;
+  const jobs = listRunJobs({ repo, runId, gh });
+  const failed = jobs.filter((job) => !PASSING_JOB_CONCLUSIONS.has(job.conclusion));
+  if (!failed.length) return `${expected} (no failed job listed)`;
+  const blocking = failed.filter((job) => !PREPARE_CACHE_WARMER_JOB_RE.test(String(job.name ?? '')));
+  if (blocking.length) return `${expected} (${blocking.map((job) => `${job.name}: ${job.conclusion}`).join(', ')})`;
+  const builtBases = new Set(jobs.filter((job) => job.conclusion === 'success').map((job) => job.name));
+  const unbuilt = [...new Set(failed.map((job) => `native-base-${PREPARE_CACHE_WARMER_JOB_RE.exec(job.name)[1]}`))]
+    .filter((name) => !builtBases.has(name));
+  if (unbuilt.length) return `${expected} (cache warmers failed and ${unbuilt.join(', ')} did not succeed)`;
+  return null;
+}
+
+/**
  * Paths that no build reads: root Markdown, docs/ and the tests/ tree (compiler regression
  * suites run by tests/run.py and the node tests in tests/sdk_build). This is an allowlist on
  * purpose: bootstrap recipes and new inputs can live anywhere else (build/**, .github/**,
@@ -120,11 +157,12 @@ export function sameCompilerTree({ repo, baseSha, headSha, gh = defaultGh }) {
  * Lists successful runs of `workflow` (newest first). `display_title` carries user text (the
  * Prepare run-name embeds source_refs), so it is the last TSV column and may contain anything.
  */
-function successfulRuns({ repo, workflow, query, gh }) {
+function successfulRuns({ repo, workflow, query, gh, conclusions = ['success'] }) {
   const file = WORKFLOW_PATHS[workflow].split('/').pop();
+  const status = conclusions.length === 1 ? conclusions[0] : 'completed';
   const out = gh([
     'api',
-    `repos/${repo}/actions/workflows/${file}/runs?${query}&status=success&per_page=${AUTO_SCAN_LIMIT}`,
+    `repos/${repo}/actions/workflows/${file}/runs?${query}&status=${status}&per_page=${AUTO_SCAN_LIMIT}`,
     '--jq',
     '.workflow_runs[] | [.id, .head_sha, .conclusion, .event, .path, .head_branch, .display_title] | @tsv',
   ]);
@@ -135,7 +173,7 @@ function successfulRuns({ repo, workflow, query, gh }) {
       const [id, headSha, conclusion, event, runPath, head_branch, ...title] = line.split('\t');
       return { id: id.trim(), headSha, conclusion, event, path: runPath, head_branch, title: title.join('\t') };
     })
-    .filter((run) => run.conclusion === 'success' && RUN_ID_RE.test(run.id));
+    .filter((run) => conclusions.includes(run.conclusion) && RUN_ID_RE.test(run.id));
 }
 
 /** repos.llvm.sha of a build/pins.json text, or null when absent or unparsable. */
@@ -178,6 +216,8 @@ function missingArtifacts({ repo, runId, requiredArtifacts, gh }) {
  *   repos.llvm.sha equals the checkout's (CI); never falls back across an LLVM pin change
  * @param {string[]} o.requiredArtifacts unexpired artifacts the run must hold (auto and explicit ids)
  *
+ * Unless `publish` is set, a run that is red only because optional LLVM cache warmers did not
+ * succeed is accepted (prepareRunConclusionError); publishing still requires a green run.
  * Auto never selects a run whose display_title carries OVERRIDE_TAG (Prepare with source_refs).
  */
 export function resolvePrepareRun({
@@ -196,7 +236,9 @@ export function resolvePrepareRun({
   const value = String(requested ?? '').trim();
   if (value && value !== 'auto') {
     if (!RUN_ID_RE.test(value)) throw Error(`invalid prepare_run_id '${value}' (expected 'auto' or a numeric run id)`);
-    const run = assertWorkflowRun({ repo, runId: value, workflow: 'prepare', label: 'prepare_run_id', gh });
+    const run = assertWorkflowRun({ repo, runId: value, workflow: 'prepare', requireSuccess: publish, label: 'prepare_run_id', gh });
+    const conclusionError = publish ? null : prepareRunConclusionError({ repo, runId: value, conclusion: run.conclusion, gh });
+    if (conclusionError) throw Error(`prepare_run_id run ${value} ${conclusionError}`);
     const error = prepareProvenanceError(run);
     if (publish && error) throw Error(`prepare_run_id ${value}: ${error}`);
     const missing = missingArtifacts({ repo, runId: value, requiredArtifacts, gh });
@@ -223,7 +265,8 @@ export function resolvePrepareRun({
   const rejected = [];
   let fallback = null;
   let llvmChanged = false;
-  for (const run of successfulRuns({ repo, workflow: 'prepare', query: 'branch=master', gh })) {
+  const conclusions = publish ? ['success'] : ['success', ...TOLERATED_PREPARE_CONCLUSIONS];
+  for (const run of successfulRuns({ repo, workflow: 'prepare', query: 'branch=master', gh, conclusions })) {
     const provenanceError = prepareProvenanceError(run);
     if (provenanceError) {
       rejected.push(`${run.id}: ${provenanceError}`);
@@ -261,6 +304,11 @@ export function resolvePrepareRun({
     const missing = missingArtifacts({ repo, runId: run.id, requiredArtifacts, gh });
     if (missing.length) {
       rejected.push(`${run.id}: missing ${missing.join(', ')}`);
+      continue;
+    }
+    const conclusionError = prepareRunConclusionError({ repo, runId: run.id, conclusion: run.conclusion, gh });
+    if (conclusionError) {
+      rejected.push(`${run.id}: ${conclusionError}`);
       continue;
     }
     if (preferPins && !samePins(run).same) {
