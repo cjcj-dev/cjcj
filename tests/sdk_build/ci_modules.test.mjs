@@ -1291,8 +1291,11 @@ test('all seed publish modes consume only three old compilers and rebuild every 
     }
   }
   const release = workflow('release').jobs;
-  assert.match(release.package.steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/);
-  assert.match(release.publish.if, /needs.package.result == 'success'/);
+  assert.match(release['package-non-darwin'].steps.find(s => s.run?.includes('package-sdk.mjs')).run, /--verify-relocated/);
+  for (const job of ['package-non-darwin', 'package-darwin', 'package-darwin-x64']) {
+    assert.ok(release.publish.needs.includes(job), job);
+    assert.match(release.publish.if, new RegExp(`needs\\.${job}\\.result == 'success'`), job);
+  }
 });
 
 test('Windows-only seed builds stage verified Linux tools before final std and stage 3', () => {
@@ -1436,7 +1439,7 @@ test('Release guards every native base and SDK handoff', () => {
     const commands = release.jobs[jobName].steps.map(step => step.run).join('\n');
     for (const pattern of patterns) assert.match(commands, pattern, jobName);
   }
-  const pkgUnpack = release.jobs.package.steps.find(s => s.name === 'Unpack host and required target libraries');
+  const pkgUnpack = release.jobs['package-non-darwin'].steps.find(s => s.name === 'Unpack host and required target libraries');
   assert.match(pkgUnpack.run, /unpack-sdk --archives host-sdk\.tar --dir \.\.\/host --verify if-present/);
   const host = workflow('release-host-sdk');
   assert.equal(host.env.INCREMENTAL, '${{ inputs.incremental }}');
@@ -1460,7 +1463,7 @@ test('Release guards every native base and SDK handoff', () => {
       }
     }
   }
-  for (const jobName of ['host-sdk-extras-non-darwin', 'host-sdk-extras-darwin', 'cross-std-linux', 'cross-std-darwin', 'package']) {
+  for (const jobName of ['host-sdk-extras-non-darwin', 'host-sdk-extras-darwin', 'cross-std-linux', 'cross-std-darwin', 'package-non-darwin', 'package-darwin', 'package-darwin-x64']) {
     assert.doesNotMatch(JSON.stringify(release.jobs[jobName]), /fast-seed/, jobName);
   }
   // darwin-x64 ships its native-base refs in .host like host-sdk-core, and builds tools under Rosetta.

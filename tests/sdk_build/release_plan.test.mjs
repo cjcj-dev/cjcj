@@ -745,8 +745,30 @@ function simulateReleaseDag(workflow, plan, {mode = plan.mode, failJobs = [], ca
     }
     assert.ok(progressed, `cyclic or unresolved needs among: ${[...remaining].join(', ')}`);
   }
+  // Aggregate of the per-family package jobs: 'success' only if every planned family packaged.
+  const families = ['package-non-darwin', 'package-darwin', 'package-darwin-x64'];
+  results.package = families.every((job) => results[job] === 'success'
+    || (plan[`run_${job.replaceAll('-', '_')}`] !== true && results[job] === 'skipped')) ? 'success' : 'skipped';
   return {results, startTime, endTime};
 }
+
+test('release package families partition package_matrix', () => {
+  for (const plan of [
+    computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '100'}),
+    computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'windows-x64'}),
+    computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'darwin-x64'}),
+  ]) {
+    const keys = (m) => m.include.map((r) => r.key);
+    const families = [plan.package_non_darwin_matrix, plan.package_darwin_matrix, plan.package_darwin_x64_matrix];
+    assert.deepEqual(families.flatMap(keys).sort(), keys(plan.package_matrix).sort());
+    assert.ok(plan.package_non_darwin_matrix.include.every((r) => !r.host.startsWith('darwin-')));
+    assert.ok(plan.package_darwin_matrix.include.every((r) => r.host === 'darwin-arm64'));
+    assert.ok(plan.package_darwin_x64_matrix.include.every((r) => r.host === 'darwin-x64'));
+    assert.equal(plan.run_package_non_darwin, plan.package_non_darwin_matrix.include.length > 0);
+    assert.equal(plan.run_package_darwin, plan.package_darwin_matrix.include.length > 0);
+    assert.equal(plan.run_package_darwin_x64, plan.package_darwin_x64_matrix.include.length > 0);
+  }
+});
 
 test('release.yml decouples non-darwin and darwin lanes across full (with/without prepare reuse), seed, fast, subset, and failure scenarios', linux, () => {
   const workflow = loadReleaseWorkflow();
@@ -919,6 +941,17 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.equal(failStage2Linux.results['host-sdk-extras-non-darwin'], 'skipped');
   assert.equal(failStage2Linux.results['cross-std-linux'], 'skipped');
   assert.equal(failStage2Linux.results.package, 'skipped');
+  // Per-family packaging: darwin-x64 needs nothing from the linux lane, so it still packages.
+  assert.equal(failStage2Linux.results['package-non-darwin'], 'skipped');
+  assert.equal(failStage2Linux.results['package-darwin'], 'skipped');
+  assert.equal(failStage2Linux.results['package-darwin-x64'], 'success');
+  assert.notEqual(failStage2Linux.results.publish, 'success');
+  const failExtrasDarwin = simulateReleaseDag(workflow, fullCold, {failJobs: ['host-sdk-extras-darwin']});
+  assert.equal(failExtrasDarwin.results['package-non-darwin'], 'success');
+  assert.equal(failExtrasDarwin.results['package-darwin'], 'skipped');
+  assert.equal(failExtrasDarwin.results['package-darwin-x64'], 'success');
+  assert.equal(failExtrasDarwin.results.package, 'skipped');
+  assert.notEqual(failExtrasDarwin.results.publish, 'success');
   assert.equal(failStage2Linux.results.publish, 'skipped');
 
   const failStage2Darwin = simulateReleaseDag(workflow, fullReused, {failJobs: ['stage2-darwin']});

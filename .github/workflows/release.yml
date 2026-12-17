@@ -109,6 +109,12 @@ jobs:
       cross_linux_matrix: ${{ steps.plan.outputs.cross_linux_matrix }}
       cross_darwin_matrix: ${{ steps.plan.outputs.cross_darwin_matrix }}
       package_matrix: ${{ steps.plan.outputs.package_matrix }}
+      run_package_non_darwin: ${{ steps.plan.outputs.run_package_non_darwin }}
+      run_package_darwin: ${{ steps.plan.outputs.run_package_darwin }}
+      run_package_darwin_x64: ${{ steps.plan.outputs.run_package_darwin_x64 }}
+      package_non_darwin_matrix: ${{ steps.plan.outputs.package_non_darwin_matrix }}
+      package_darwin_matrix: ${{ steps.plan.outputs.package_darwin_matrix }}
+      package_darwin_x64_matrix: ${{ steps.plan.outputs.package_darwin_x64_matrix }}
       cross_run_ids: ${{ steps.plan.outputs.cross_run_ids }}
     steps:
     - uses: actions/checkout@v7.0.1
@@ -548,28 +554,157 @@ jobs:
     env: *cross_std_env
     steps: *cross_std_steps
 
-  package:
+  # Release packaging runs per upstream family (packageFamilyOf in build/release-plan.mjs):
+  # each family waits only for its own host SDK and overlay producers, not the slowest host.
+  package-non-darwin:
     needs:
     - plan
     - host-sdk-extras-non-darwin
+    - cross-std-linux
+    - cross-std-linux-from-core
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package_non_darwin == 'true'
+      && (needs.host-sdk-extras-non-darwin.result == 'success' || (needs.plan.outputs.run_extras_non_darwin != 'true' && needs.host-sdk-extras-non-darwin.result == 'skipped'))
+      && (needs.plan.outputs.run_cross_linux != 'true' || (needs.plan.outputs.cross_needs_core == 'true' && needs.cross-std-linux-from-core.result == 'success') || (needs.plan.outputs.cross_needs_core == 'false' && needs.cross-std-linux.result == 'success')) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.package_non_darwin_matrix) }}
+    env:
+      PLATFORM: ${{ matrix.host }}
+      CROSS: ${{ join(matrix.cross, ',') }}
+      CROSS_RUN_IDS: ${{ needs.plan.outputs.cross_run_ids }}
+      TARGET: ${{ matrix.key }}
+      VERSION: ${{ inputs.version }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+      with:
+        architecture: ${{ matrix.host == 'darwin-x64' && 'x64' || '' }}
+        rosetta: ${{ matrix.host == 'darwin-x64' }}
+    - uses: ./.github/actions/native-windows-tools
+      with:
+        native-compiler: 'true'
+      if: runner.os == 'Windows'
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: host-sdk-${{ matrix.host }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.host_run_id || github.run_id }}
+    - name: Unpack host and required target libraries
+      run: |-
+        node build/ci.mjs unpack-sdk --archives host-sdk.tar --dir ../host --verify if-present
+        node build/ci.mjs overlays
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - uses: actions/setup-java@v5
+      if: matrix.host == 'linux-x64' || matrix.host == 'windows-x64'
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: actions/download-artifact@v8.0.2
+      if: runner.os == 'Linux'
+      with:
+        name: runtime-tests-${{ matrix.host }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
+    - name: Package and test relocated SDK
+      run: |-
+        overlays=()
+        if [[ -f runtime-tests.tar ]]; then mkdir ../language; node build/setup.mjs unpack --archive runtime-tests.tar --dir ../language; overlays+=(--language-inputs ../language); fi
+        for dir in ../overlays/*; do [[ ! -d "$dir" ]] || overlays+=(--cross-dir "$dir"); done
+        node build/package-sdk.mjs --sdk ../host --target "$TARGET" --version "$VERSION" --out archives --verify-relocated "${overlays[@]}"
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: pkg-${{ matrix.archiveKey }}
+        path: archives/*
+        if-no-files-found: error
+        compression-level: 0
+
+  package-darwin:
+    needs:
+    - plan
     - host-sdk-extras-darwin
-    - host-sdk-darwin-x64
     - cross-std-linux
     - cross-std-darwin
     - cross-std-linux-from-core
     - cross-std-darwin-from-core
     if: >-
-      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package == 'true'
-      && (needs.host-sdk-extras-non-darwin.result == 'success' || (needs.plan.outputs.run_extras_non_darwin != 'true' && needs.host-sdk-extras-non-darwin.result == 'skipped'))
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package_darwin == 'true'
       && (needs.host-sdk-extras-darwin.result == 'success' || (needs.plan.outputs.run_extras_darwin != 'true' && needs.host-sdk-extras-darwin.result == 'skipped'))
-      && (needs.host-sdk-darwin-x64.result == 'success' || (needs.plan.outputs.run_darwin_x64 != 'true' && needs.host-sdk-darwin-x64.result == 'skipped'))
       && (needs.plan.outputs.run_cross_linux != 'true' || (needs.plan.outputs.cross_needs_core == 'true' && needs.cross-std-linux-from-core.result == 'success') || (needs.plan.outputs.cross_needs_core == 'false' && needs.cross-std-linux.result == 'success'))
       && (needs.plan.outputs.run_cross_darwin != 'true' || (needs.plan.outputs.cross_needs_core == 'true' && needs.cross-std-darwin-from-core.result == 'success') || (needs.plan.outputs.cross_needs_core == 'false' && needs.cross-std-darwin.result == 'success')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.package_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.package_darwin_matrix) }}
+    env:
+      PLATFORM: ${{ matrix.host }}
+      CROSS: ${{ join(matrix.cross, ',') }}
+      CROSS_RUN_IDS: ${{ needs.plan.outputs.cross_run_ids }}
+      TARGET: ${{ matrix.key }}
+      VERSION: ${{ inputs.version }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+      with:
+        architecture: ${{ matrix.host == 'darwin-x64' && 'x64' || '' }}
+        rosetta: ${{ matrix.host == 'darwin-x64' }}
+    - uses: ./.github/actions/native-windows-tools
+      with:
+        native-compiler: 'true'
+      if: runner.os == 'Windows'
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: host-sdk-${{ matrix.host }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.host_run_id || github.run_id }}
+    - name: Unpack host and required target libraries
+      run: |-
+        node build/ci.mjs unpack-sdk --archives host-sdk.tar --dir ../host --verify if-present
+        node build/ci.mjs overlays
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - uses: actions/setup-java@v5
+      if: matrix.host == 'linux-x64' || matrix.host == 'windows-x64'
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: actions/download-artifact@v8.0.2
+      if: runner.os == 'Linux'
+      with:
+        name: runtime-tests-${{ matrix.host }}
+        github-token: ${{ github.token }}
+        run-id: ${{ needs.plan.outputs.prepare_run_id }}
+    - name: Package and test relocated SDK
+      run: |-
+        overlays=()
+        if [[ -f runtime-tests.tar ]]; then mkdir ../language; node build/setup.mjs unpack --archive runtime-tests.tar --dir ../language; overlays+=(--language-inputs ../language); fi
+        for dir in ../overlays/*; do [[ ! -d "$dir" ]] || overlays+=(--cross-dir "$dir"); done
+        node build/package-sdk.mjs --sdk ../host --target "$TARGET" --version "$VERSION" --out archives --verify-relocated "${overlays[@]}"
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: pkg-${{ matrix.archiveKey }}
+        path: archives/*
+        if-no-files-found: error
+        compression-level: 0
+
+  package-darwin-x64:
+    needs:
+    - plan
+    - host-sdk-darwin-x64
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_package_darwin_x64 == 'true'
+      && (needs.host-sdk-darwin-x64.result == 'success' || (needs.plan.outputs.run_darwin_x64 != 'true' && needs.host-sdk-darwin-x64.result == 'skipped')) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.package_darwin_x64_matrix) }}
     env:
       PLATFORM: ${{ matrix.host }}
       CROSS: ${{ join(matrix.cross, ',') }}
@@ -625,8 +760,14 @@ jobs:
   publish:
     needs:
     - plan
-    - package
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.package.result == 'success' && needs.plan.outputs.publish_allowed == 'true' && startsWith(inputs.mode, 'publish-') }}
+    - package-non-darwin
+    - package-darwin
+    - package-darwin-x64
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish_allowed == 'true' && startsWith(inputs.mode, 'publish-')
+      && (needs.package-non-darwin.result == 'success' || (needs.plan.outputs.run_package_non_darwin != 'true' && needs.package-non-darwin.result == 'skipped'))
+      && (needs.package-darwin.result == 'success' || (needs.plan.outputs.run_package_darwin != 'true' && needs.package-darwin.result == 'skipped'))
+      && (needs.package-darwin-x64.result == 'success' || (needs.plan.outputs.run_package_darwin_x64 != 'true' && needs.package-darwin-x64.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

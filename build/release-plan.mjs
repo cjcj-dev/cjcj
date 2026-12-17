@@ -342,6 +342,9 @@ export function computeReleasePlan(rawInputs = {}) {
     run_cross_linux: crossLinuxBuilds.length > 0,
     run_cross_darwin: crossDarwinBuilds.length > 0,
     run_package: packageTargets.length > 0,
+    run_package_non_darwin: packageFamily(packageTargets, 'non_darwin').length > 0,
+    run_package_darwin: packageFamily(packageTargets, 'darwin').length > 0,
+    run_package_darwin_x64: packageFamily(packageTargets, 'darwin_x64').length > 0,
     stage2_matrix: { include: stage2Hosts },
     stage2_linux_matrix: { include: stage2LinuxHosts },
     stage2_darwin_matrix: { include: stage2DarwinHosts },
@@ -355,6 +358,9 @@ export function computeReleasePlan(rawInputs = {}) {
     cross_linux_matrix: { include: crossLinuxBuilds },
     cross_darwin_matrix: { include: crossDarwinBuilds },
     package_matrix: { include: packageTargets },
+    package_non_darwin_matrix: { include: packageFamily(packageTargets, 'non_darwin') },
+    package_darwin_matrix: { include: packageFamily(packageTargets, 'darwin') },
+    package_darwin_x64_matrix: { include: packageFamily(packageTargets, 'darwin_x64') },
     cross_run_ids: crossRunIds,
     required_artifacts: Object.fromEntries(
       [...requiredArtifacts.entries()].map(([id, set]) => [id, [...set].sort()]),
@@ -521,6 +527,23 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   return { ...plan, seed };
 }
 
+/**
+ * Release `package` runs as one job per upstream family so each family only
+ * waits for the jobs that produce its host SDK and overlays (GitHub `needs` is
+ * job-level, so a row cannot wait on a single upstream matrix row):
+ *   non_darwin  linux/windows hosts: extras-non-darwin + linux cross-std
+ *   darwin      darwin-arm64: extras-darwin + linux and darwin cross-std
+ *   darwin_x64  darwin-x64 (no overlays): host-sdk-darwin-x64
+ */
+export function packageFamilyOf(target) {
+  if (target.host === 'darwin-x64') return 'darwin_x64';
+  return target.host.startsWith('darwin-') ? 'darwin' : 'non_darwin';
+}
+
+function packageFamily(targets, family) {
+  return targets.filter((target) => packageFamilyOf(target) === family);
+}
+
 export const OUTPUT_KEYS = Object.freeze([
   'mode',
   'publish_allowed',
@@ -558,6 +581,9 @@ export const OUTPUT_KEYS = Object.freeze([
   'run_cross_linux',
   'run_cross_darwin',
   'run_package',
+  'run_package_non_darwin',
+  'run_package_darwin',
+  'run_package_darwin_x64',
   'stage2_matrix',
   'stage2_linux_matrix',
   'stage2_darwin_matrix',
@@ -571,6 +597,9 @@ export const OUTPUT_KEYS = Object.freeze([
   'cross_linux_matrix',
   'cross_darwin_matrix',
   'package_matrix',
+  'package_non_darwin_matrix',
+  'package_darwin_matrix',
+  'package_darwin_x64_matrix',
   'cross_run_ids',
 ]);
 

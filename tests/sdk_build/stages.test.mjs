@@ -1339,11 +1339,23 @@ function releaseHosts(){return parseYaml('.github/workflows/release-host-sdk.yml
 const setupRunner='./.github/actions/setup-runner';
 
 test('release produces exactly one overlay for every package dependency',linux,()=>{
-  const workflow=releaseJobs(),{plan,'stage2-linux':stage2Linux,'stage2-darwin':stage2Darwin,'host-sdk-core-non-darwin':coreNonDarwin,'host-sdk-core-darwin':coreDarwin,'host-sdk-extras-non-darwin':extras,'host-sdk-extras-darwin':extrasDarwin,'cross-std-linux':cross,'cross-std-darwin':crossDarwin,package:pkg}=workflow;
+  const workflow=releaseJobs(),{plan,'stage2-linux':stage2Linux,'stage2-darwin':stage2Darwin,'host-sdk-core-non-darwin':coreNonDarwin,'host-sdk-core-darwin':coreDarwin,'host-sdk-extras-non-darwin':extras,'host-sdk-extras-darwin':extrasDarwin,'cross-std-linux':cross,'cross-std-darwin':crossDarwin,'package-non-darwin':pkg}=workflow;
   assert.ok(plan?.steps.some(s=>s.run?.includes('build/release-plan.mjs')));
   assert.ok(stage2Linux&&stage2Darwin&&coreNonDarwin&&coreDarwin&&extras&&extrasDarwin&&cross&&crossDarwin);
-  assert.deepEqual(pkg.needs.sort(),['cross-std-darwin','cross-std-darwin-from-core','cross-std-linux','cross-std-linux-from-core','host-sdk-darwin-x64','host-sdk-extras-darwin','host-sdk-extras-non-darwin','plan']);
-  assert.match(pkg.strategy.matrix,/fromJSON\(needs\.plan\.outputs\.package_matrix\)/);
+  // Packaging is split per upstream family; each family needs only its own producers.
+  const packageNeeds={
+    'package-non-darwin':['cross-std-linux','cross-std-linux-from-core','host-sdk-extras-non-darwin','plan'],
+    'package-darwin':['cross-std-darwin','cross-std-darwin-from-core','cross-std-linux','cross-std-linux-from-core','host-sdk-extras-darwin','plan'],
+    'package-darwin-x64':['host-sdk-darwin-x64','plan'],
+  };
+  for(const [name,needs] of Object.entries(packageNeeds)){
+    const job=workflow[name];
+    assert.deepEqual([...job.needs].sort(),needs,name);
+    assert.equal(job.strategy.matrix,`\${{ fromJSON(needs.plan.outputs.package_${name.slice('package-'.length).replaceAll('-','_')}_matrix) }}`,name);
+    assert.deepEqual(job.steps,pkg.steps,name);
+    assert.deepEqual(job.env,pkg.env,name);
+  }
+  assert.equal(workflow.package,undefined,'no global package barrier');
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.deepEqual(fullPlan.cross_matrix.include.flatMap(r=>r.targets).sort(),[...crossRows.map(([t])=>t),'wasm32-wasi'].sort());
   const hosts=fullPlan.extras_matrix.include.map(r=>r.platform);
@@ -2055,7 +2067,7 @@ await installedLanguage(inputs,sdk,sdkPlatform(platform),work,cleanSdkEnvironmen
 }
 
 test('Release builds the Intel host next to cross-std and switches Node only for tools and packaging',linux,()=>{
-  const jobs=releaseJobs(),intel=jobs['host-sdk-darwin-x64'],pkg=jobs.package;
+  const jobs=releaseJobs(),intel=jobs['host-sdk-darwin-x64'],pkg=jobs['package-darwin-x64'];
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.ok(!fullPlan.stage2_matrix.include.some(row=>row.platform==='darwin-x64'));
   assert.equal(intel.with.runner,'macos-15');
@@ -2074,7 +2086,7 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   assert.match(tools.run,/--only tools --platform darwin-x64/);
   assert.ok(steps.indexOf(cross)<steps.indexOf(x64));
   assert.ok(steps.indexOf(x64)<steps.indexOf(tools)&&steps.indexOf(tools)<steps.indexOf(archive));
-  assert.deepEqual(pkg.needs,['plan','host-sdk-extras-non-darwin','host-sdk-extras-darwin','host-sdk-darwin-x64','cross-std-linux','cross-std-darwin','cross-std-linux-from-core','cross-std-darwin-from-core']);
+  assert.deepEqual(pkg.needs,['plan','host-sdk-darwin-x64']);
   assert.equal(RELEASE_TARGETS.find(r=>r.key==='darwin-x64').runner,'macos-15');
   // Package selects x64 Node (after Rosetta) only for darwin-x64, before --verify-relocated.
   const runner=pkg.steps.findIndex(s=>s.uses===setupRunner);
