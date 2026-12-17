@@ -211,10 +211,10 @@ test('disposable stdlib stages pass --stdlib-opt-level -O1 without mutating AddC
   assert.equal(finalRun.finalCmake,cmakeOriginal);
 });
 
-test('three isolated Ninja shards install the same final stdlib as the serial build', {
+test('isolated Ninja shards install the same final stdlib as the serial build', {
   skip: process.platform !== 'linux' || process.arch !== 'x64',
 }, t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-stdlib-shards-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj stdlib shards-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const stdlib = path.join(dir, 'sources/runtime/stdlib');
   const put = (file, content = 'fixture') => {
@@ -235,9 +235,16 @@ if args[0] == "clean":
     shutil.rmtree("build", ignore_errors=True)
 elif args[0] == "build":
     bc = "OFF" if "--stdlib-build-lto-bc" in args else "ON"
-    subprocess.run(["cmake", "-G", "Ninja", "-S", ".", "-B", "build/build",
+    cmake_build_dir = "build/build"
+    subprocess.run(["cmake", "-G", "Ninja", "-S", ".", "-B", cmake_build_dir,
                     "-DCANGJIE_STDLIB_BUILD_LTO_BC=" + bc], check=True)
-    subprocess.run(["ninja", "-C", "build/build"], check=True)
+    import os
+    from subprocess import PIPE
+    env = os.environ.copy()
+    build_cmd = ["ninja"]
+    output = subprocess.Popen(build_cmd, cwd=cmake_build_dir, stdout=PIPE, env=env)
+    sys.stdout.buffer.write(output.communicate()[0])
+    sys.exit(output.returncode)
 elif args[0] == "install":
     subprocess.run(["cmake", "--install", "build/build", "--prefix", args[-1]], check=True)
 `);
@@ -246,16 +253,20 @@ elif args[0] == "install":
 project(shards LANGUAGES NONE)
 option(CANGJIE_STDLIB_BUILD_LTO_BC "" ON)
 foreach(pkg core ast collection math net unittest deriving)
-    set(native "\${CMAKE_CURRENT_BINARY_DIR}/${modules}/std.\${pkg}.cjo")
+    set(native "\${CMAKE_CURRENT_BINARY_DIR}/${modules}/std.\${pkg}.a")
+    set(compiler "${process.execPath}" "\${CMAKE_CURRENT_SOURCE_DIR}/fake-cjc.mjs")
+    if(NOT pkg STREQUAL "core")
+        set(dependency "\${CMAKE_CURRENT_BINARY_DIR}/${modules}/std.core.a")
+    endif()
     add_custom_command(OUTPUT "\${native}"
-        COMMAND \${CMAKE_COMMAND} -E copy \${CMAKE_CURRENT_SOURCE_DIR}/input.cj "\${native}"
-        DEPENDS \${CMAKE_CURRENT_SOURCE_DIR}/input.cj VERBATIM)
+        COMMAND $ENV{CMAKE_CANGJIE_COMPILER_LAUNCHER} \${compiler} --output "\${native}"
+        DEPENDS \${CMAKE_CURRENT_SOURCE_DIR}/input.cj \${dependency} VERBATIM)
     add_custom_target(\${pkg} ALL DEPENDS "\${native}")
-    install(FILES "\${native}" DESTINATION "${modules}")
+    install(FILES "\${native}" "\${CMAKE_CURRENT_BINARY_DIR}/${modules}/std.\${pkg}.cjo" DESTINATION "${modules}")
     if(CANGJIE_STDLIB_BUILD_LTO_BC)
         set(bitcode "\${CMAKE_CURRENT_BINARY_DIR}/modules/${tuple}_bc/std/libstd.\${pkg}.bc")
         add_custom_command(OUTPUT "\${bitcode}"
-            COMMAND \${CMAKE_COMMAND} -E copy "\${native}" "\${bitcode}"
+            COMMAND $ENV{CMAKE_CANGJIE_COMPILER_LAUNCHER} \${compiler} --output "\${bitcode}"
             DEPENDS "\${native}" VERBATIM)
         add_custom_target(\${pkg}_bc ALL DEPENDS "\${bitcode}")
         install(FILES "\${bitcode}" DESTINATION "${modules}")
@@ -263,6 +274,15 @@ foreach(pkg core ast collection math net unittest deriving)
 endforeach()
 ${coreOutputs.slice(1).map(file => `file(WRITE "\${CMAKE_CURRENT_BINARY_DIR}/${file}" "fixture")
 install(FILES "\${CMAKE_CURRENT_BINARY_DIR}/${file}" DESTINATION "${path.dirname(file)}")`).join('\n')}
+`);
+  put('sources/runtime/stdlib/fake-cjc.mjs', `
+import fs from 'node:fs';
+import path from 'node:path';
+const output = process.argv.at(-1);
+fs.appendFileSync(new URL('./invocations', import.meta.url), path.basename(output) + '\\n');
+fs.mkdirSync(path.dirname(output), { recursive: true });
+fs.copyFileSync(new URL('./input.cj', import.meta.url), output);
+if (output.endsWith('.a')) fs.copyFileSync(output, output.slice(0, -2) + '.cjo');
 `);
   const run = (command, args, encoding = 'utf8') => {
     const result = spawnSync(command, args, { cwd: dir, encoding });
@@ -303,4 +323,20 @@ install(FILES "\${CMAKE_CURRENT_BINARY_DIR}/${file}" DESTINATION "${path.dirname
       return [path.relative(path.join(dir, root), file), fs.readFileSync(file, 'utf8')];
     }).sort();
   assert.deepEqual(files('assembled'), files('serial'));
+  for (const index of [1, 2, 3]) {
+    const output = 'packages-' + index;
+    ok(build('--out', output, '--package-shard', index + '/3'));
+    fs.cpSync(path.join(dir, output), path.join(dir, 'packages'), { recursive: true });
+  }
+  assert.equal(fs.existsSync(path.join(stdlib, '.build-shard.py')), false);
+  const invocations = path.join(stdlib, 'invocations');
+  fs.writeFileSync(invocations, '');
+  ok(build('--out', 'reused', '--package-shards', 'packages'));
+  assert.equal(fs.readFileSync(invocations, 'utf8'), '', 'all package compiles came from shards');
+  assert.deepEqual(files('reused'), files('serial'));
+  // A partial native package must fall back as a unit. The dependent bitcode can still be reused.
+  fs.rmSync(path.join(dir, 'packages', modules, 'std.core.cjo'));
+  ok(build('--out', 'partial', '--package-shards', 'packages'));
+  assert.equal(fs.readFileSync(invocations, 'utf8'), 'std.core.a\n');
+  assert.deepEqual(files('partial'), files('serial'));
 });

@@ -208,14 +208,14 @@ for(const workflow of ['prepare','release','ci']){
   });
 }
 
-for(const workflow of ['prepare','release']){
+for(const workflow of ['prepare','release-host-sdk']){
   test(workflow+' builds final std with the native compiler headers',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const commands=yaml.replace(/\\\r?\n\s*|\r?\n[ \t]+(?=--)/g,' ').split('\n');
-    const stages=commands.filter(line=>/^\s*node build\/build-stdlib\.mjs\b/.test(line) && /--stage final-stdlib\b/.test(line) && !line.includes('--bitcode-shard'));
+    const stages=commands.filter(line=>/^\s*(?:node build\/build-stdlib\.mjs\b|args=\(\s*--stage)/.test(line) && /--stage final-stdlib\b/.test(line) && !line.includes('--bitcode-shard'));
     assert.ok(stages.length>0,'missing final-stdlib command');
     for(const command of stages){
-      const includes=Array.from(command.matchAll(/(?:^|\s)--include(?:=|\s+)(\S+)/g),m=>m[1]);
+      const includes=Array.from(command.matchAll(/(?:^|\s)--include(?:=|\s+)([^\s)]+)/g),m=>m[1]);
       assert.deepEqual(includes,['../base/native/include']);
     }
   });
@@ -231,7 +231,7 @@ for(const workflow of ['prepare','release']){
   });
 }
 
-for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','stage2-darwin','host-sdk-core-non-darwin','host-sdk-core-darwin','host-sdk-extras-non-darwin','host-sdk-extras-darwin','host-sdk-darwin-x64']})){
+for(const [workflow,jobs] of Object.entries({prepare:['bootstrap-x64','bootstrap-arm64','stdlib-shard-x64','stdlib-shard-arm64','ci-sdk-x64','ci-sdk-arm64'],ci:['build-and-smoke','package-tests'],release:['stage2-linux','stage2-darwin','host-sdk-extras-non-darwin','host-sdk-extras-darwin']})){
   test(workflow+' sets the compiler heap for each SDK job',()=>{
     const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
     const blocks=yaml.split(/^  (?=[\w-]+:[ \t]*$)/m);
@@ -1335,6 +1335,7 @@ function parseYaml(file){
   assert.equal(result.status,0,result.stderr);return JSON.parse(result.stdout);
 }
 function releaseJobs(){return parseYaml('.github/workflows/release.yml').jobs;}
+function releaseHosts(){return parseYaml('.github/workflows/release-host-sdk.yml');}
 const setupRunner='./.github/actions/setup-runner';
 
 test('release produces exactly one overlay for every package dependency',linux,()=>{
@@ -1380,7 +1381,7 @@ test('release produces exactly one overlay for every package dependency',linux,(
   };
   assert.deepEqual(RELEASE_TARGETS.map(p=>p.key).sort(),Object.keys(expected).sort());
   assert.deepEqual([...new Set(Object.values(expected).flat())].sort(),producers.sort());
-  for(const p of RELEASE_TARGETS){assert.ok(hosts.includes(p.host)||workflow['host-sdk-'+p.host]?.steps.some(s=>s.with?.name==='host-sdk-'+p.host&&s.uses?.includes('upload-artifact')),p.key);assert.deepEqual(p.cross,expected[p.key],p.key);}
+  for(const p of RELEASE_TARGETS){assert.ok(hosts.includes(p.host)||workflow['host-sdk-'+p.host]?.uses&&releaseHosts().jobs['host-sdk-core'].steps.some(s=>s.with?.name==='host-sdk-'+p.host&&s.uses?.includes('upload-artifact')),p.key);assert.deepEqual(p.cross,expected[p.key],p.key);}
   assert.equal(pkg.env.CROSS,'${{ join(matrix.cross, \',\') }}');
   assert.equal(pkg.env.CROSS_RUN_IDS,'${{ needs.plan.outputs.cross_run_ids }}');
   const download=pkg.steps.find(s=>/^node build\/ci\.mjs overlays$/m.test(s.run??''));
@@ -2049,23 +2050,22 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   const jobs=releaseJobs(),intel=jobs['host-sdk-darwin-x64'],pkg=jobs.package;
   const fullPlan=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'});
   assert.ok(!fullPlan.stage2_matrix.include.some(row=>row.platform==='darwin-x64'));
-  assert.equal(intel['runs-on'],'macos-15');
+  assert.equal(intel.with.runner,'macos-15');
   assert.deepEqual(intel.needs,['plan','stage2-darwin','host-sdk-core-darwin']);
-  const downloads=intel.steps.filter(s=>s.uses?.includes('download-artifact')).map(s=>[s.with.name,s.with['run-id']]);
-  assert.deepEqual(downloads,[
-    ['native-base-darwin-x64','${{ needs.plan.outputs.prepare_run_id }}'],
-    ['${{ needs.plan.outputs.darwin_x64_stage2_artifact }}','${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}'],
-  ]);
-  let arch;const sequence=[];
-  for(const step of intel.steps){
-    if(step.uses===setupRunner)arch=step.with.architecture;
-    assert.ok(!step.uses?.includes('actions/setup-node'),'Node is selected only through setup-runner');
-    for(const line of (step.run||'').split('\n'))if(line.startsWith('node build/build-')){
-      assert.ok(line.includes('--platform darwin-x64'));sequence.push([arch,line.match(/--(?:only|stage) (\S+)/)[1]]);
-    }
-  }
-  assert.deepEqual(sequence,[['arm64','final-stdlib'],['arm64','stage3'],['arm64','stdx'],['x64','tools']]);
-  assert.equal(intel.steps.at(-1).with.name,'host-sdk-darwin-x64');
+  assert.equal(intel.with.sdk_artifact,'${{ needs.plan.outputs.darwin_x64_stage2_artifact }}');
+  assert.equal(intel.with.sdk_run_id,'${{ needs.plan.outputs.darwin_x64_stage2_run_id || github.run_id }}');
+  const steps=releaseHosts().jobs['host-sdk-core'].steps;
+  const [arm,x64]=steps.filter(s=>s.uses===setupRunner);
+  assert.equal(arm.with.architecture,"${{ inputs.platform == 'darwin-x64' && 'arm64' || '' }}");
+  assert.deepEqual(x64.with,{architecture:'x64',rosetta:'true'});
+  const intelSteps=steps.filter(s=>s.if==="inputs.platform == 'darwin-x64'");
+  const cross=steps.find(s=>s.name==='Cross-build stage 3 and stdx with the ARM64 compiler');
+  const tools=intelSteps.find(s=>s.run?.includes('build-extras.mjs --only tools'));
+  const archive=intelSteps.find(s=>s.with?.name==='host-sdk-darwin-x64');
+  assert.match(cross.run,/--stage stage3 --platform darwin-x64[\s\S]*--only stdx --platform darwin-x64/);
+  assert.match(tools.run,/--only tools --platform darwin-x64/);
+  assert.ok(steps.indexOf(cross)<steps.indexOf(x64));
+  assert.ok(steps.indexOf(x64)<steps.indexOf(tools)&&steps.indexOf(tools)<steps.indexOf(archive));
   assert.deepEqual(pkg.needs,['plan','host-sdk-extras-non-darwin','host-sdk-extras-darwin','host-sdk-darwin-x64','cross-std-linux','cross-std-darwin','cross-std-linux-from-core','cross-std-darwin-from-core']);
   assert.equal(RELEASE_TARGETS.find(r=>r.key==='darwin-x64').runner,'macos-15');
   // Package selects x64 Node (after Rosetta) only for darwin-x64, before --verify-relocated.
@@ -2082,42 +2082,39 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   assert.equal(action[node].with['node-version'],'${{ steps.pins.outputs.node }}');
 });
 
-test('release host-sdk-core passes --local-mode-api to Build final std only on linux-x64',linux,()=>{
-  const jobs=releaseJobs(),core=jobs['host-sdk-core-non-darwin'],coreDarwin=jobs['host-sdk-core-darwin'];
-  assert.equal(core.env.PLATFORM,'${{ matrix.platform }}');
-  assert.equal(coreDarwin.env.PLATFORM,'${{ matrix.platform }}');
-  assert.deepEqual(coreDarwin.steps,core.steps);
-  const platforms=computeReleasePlan({mode:'publish-release',prepareRunId:'12345'}).core_matrix.include.map(row=>row.platform);
-  assert.deepEqual(platforms,['linux-x64','linux-aarch64','darwin-arm64','windows-x64']);
-  const step=core.steps.find(s=>s.name==='Build final std');
-  assert.ok(step?.run,'missing host-sdk-core Build final std step');
-  for(const platform of platforms){
-    const result=spawnSync('bash',['-euo','pipefail','-c',`node(){ printf '%s\\037' "$@"; printf '\\n'; }\n`+step.run],
-      {env:{...process.env,PLATFORM:platform},encoding:'utf8'});
-    assert.equal(result.status,0,platform+': '+result.stderr);
-    const calls=result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1));
-    assert.equal(calls.length,1,platform+': expected single node call');
-    const argv=calls[0];
-    assert.equal(argv[0],'build/build-stdlib.mjs',platform);
-    assert.equal(argv[argv.indexOf('--stage')+1],'final-stdlib',platform);
-    assert.ok(!argv.includes(''),platform+': unexpected empty argv element: '+JSON.stringify(argv));
-    assert.equal(argv.includes('--local-mode-api'),platform==='linux-x64',platform+': '+JSON.stringify(argv));
+test('Release final stdlib shards and fan-in use the same platform flags and retry failures',linux,()=>{
+  const {env,jobs}=releaseHosts();
+  assert.equal(env.CJCJ_HEAP_SIZE,'${{ vars.cjHeapSize }}');
+  const shard=jobs['stdlib-shard'].steps.find(s=>s.name==='Build final stdlib shard');
+  const core=jobs['host-sdk-core'].steps.find(s=>s.name==='Build final std');
+  for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','windows-x64','darwin-x64']){
+    const run=(step,settings)=>{
+      const harness=`node(){
+  printf '%s\\037' "$@"; printf '\\n'
+  if [[ "$FAIL_REUSE" == true && " $* " == *' --package-shards '* ]]; then return 1; fi
+}
+rm(){ :; }
+`;
+      const result=spawnSync('bash',['-euo','pipefail','-c',harness+step.run],
+        {env:{...process.env,PLATFORM:platform,SHARD:'',SHARDS_DOWNLOADED:'false',FAIL_REUSE:'false',...settings},encoding:'utf8'});
+      assert.equal(result.status,0,platform+': '+result.stderr);
+      return result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1));
+    };
+    const [serial]=run(core,{});
+    const [slice]=run(shard,{SHARD:'1/2'});
+    const [reuse,retry]=run(core,{SHARDS_DOWNLOADED:'true',FAIL_REUSE:'true'});
+    assert.deepEqual(slice.slice(-4),['--package-shard','1/2','--out','../stdlib-shard']);
+    assert.deepEqual(reuse.slice(-4),['--package-shards','../stdlib-shards','--out','../final-std']);
+    assert.deepEqual(retry,serial);
+    assert.deepEqual(slice.slice(0,-4),serial.slice(0,-2));
+    assert.deepEqual(reuse.slice(0,-4),serial.slice(0,-2));
+    assert.equal(serial.includes('--local-mode-api'),platform==='linux-x64');
+    assert.equal(serial[serial.indexOf('--stage')+1],'final-stdlib');
+    if(['windows-x64','darwin-x64'].includes(platform)){
+      assert.equal(serial[serial.indexOf('--platform')+1],platform);
+      assert.equal(serial[serial.indexOf('--native')+1],'../base/native');
+    }
   }
-});
-
-test('release host-sdk-darwin-x64 omits --local-mode-api from Cross-build final std',linux,()=>{
-  const intel=releaseJobs()['host-sdk-darwin-x64'];
-  const step=intel.steps.find(s=>s.run?.includes('build/build-stdlib.mjs'));
-  assert.ok(step?.run,'missing host-sdk-darwin-x64 build-stdlib step');
-  const result=spawnSync('bash',['-euo','pipefail','-c',`node(){ printf '%s\\037' "$@"; printf '\\n'; }\nrm(){ :; }\n`+step.run],
-    {env:{...process.env,VERSION:'0.0.2'},encoding:'utf8'});
-  assert.equal(result.status,0,result.stderr);
-  const calls=result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1));
-  const std=calls.find(c=>c[0]==='build/build-stdlib.mjs');
-  assert.ok(std,'missing build/build-stdlib.mjs invocation');
-  assert.equal(std[std.indexOf('--stage')+1],'final-stdlib');
-  assert.equal(std[std.indexOf('--platform')+1],'darwin-x64');
-  assert.equal(std.includes('--local-mode-api'),false,'darwin-x64 must not pass --local-mode-api: '+JSON.stringify(std));
 });
 
 test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include to forward slashes',linux,t=>{

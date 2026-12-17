@@ -1,0 +1,342 @@
+name: Release host SDK
+'on':
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        required: true
+      runner:
+        type: string
+        required: true
+      seed_platform:
+        type: string
+        required: true
+      sdk_artifact:
+        type: string
+        required: true
+      sdk_run_id:
+        type: string
+        required: true
+      stdlib_shards:
+        type: string
+        required: true
+      prepare_run_id:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      bootstrap_mode:
+        type: string
+        required: true
+      incremental:
+        type: boolean
+        required: true
+      seed_run_id:
+        type: string
+        required: true
+
+defaults:
+  run:
+    shell: bash
+env:
+  PLATFORM: ${{ inputs.platform }}
+  SEED_PLATFORM: ${{ inputs.seed_platform }}
+  BOOTSTRAP_MODE: ${{ inputs.bootstrap_mode }}
+  INCREMENTAL: ${{ inputs.incremental }}
+  CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  stdlib-cache-probe:
+    if: inputs.bootstrap_mode == 'seed' || inputs.incremental
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    continue-on-error: true
+    outputs:
+      hit: ${{ steps.std_cache.outputs.cache-hit }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+    - &cache_inputs
+      name: Compute final std cache inputs
+      id: std_pins
+      # The build verifies both base refs against these pins before using the cache.
+      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components stdlib --base-refs --github-output "$GITHUB_OUTPUT"
+    - name: Check for cached final std
+      id: std_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: &final_std_cache_path ${{ runner.temp }}/final-std-cache
+        key: &final_std_cache_key final-std-v3-${{ inputs.bootstrap_mode }}-${{ inputs.platform }}-${{ inputs.seed_run_id }}-${{ inputs.platform == 'darwin-x64' && format('{0}-', github.sha) || '' }}${{ steps.std_pins.outputs.refs }}-${{ steps.std_pins.outputs.stdlib }}-${{ hashFiles('build/build-stdlib.mjs', 'build/ci/stdlib-shards.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**') }}
+        lookup-only: true
+
+  stdlib-shard:
+    needs: stdlib-cache-probe
+    if: ${{ !cancelled() && needs.stdlib-cache-probe.outputs.hit != 'true' }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.stdlib_shards) }}
+    env:
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - &runner_setup
+      uses: ./.github/actions/setup-runner
+      id: pins
+      with:
+        architecture: ${{ inputs.platform == 'darwin-x64' && 'arm64' || '' }}
+        swap: 'true'
+    - &native_base
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: native-base-${{ inputs.platform }}
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.prepare_run_id }}
+    - &verify_base
+      name: Unpack and verify the native base
+      run: node build/ci.mjs unpack-base --dir ../base --verify
+    - &sdk_artifact
+      uses: actions/download-artifact@v8.0.2
+      with:
+        name: ${{ inputs.sdk_artifact }}
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.sdk_run_id }}
+    - &unpack_sdk
+      name: Unpack stage 2 or the seed SDK
+      run: |-
+        archives=stage2.tar,host-sdk.tar,ci-sdk.tar.gz
+        metadata=()
+        if [[ "$PLATFORM" == darwin-x64 ]]; then
+          archives=stage2.tar,host-sdk-core.tar,host-sdk.tar
+          metadata=(--match-base ../base)
+        fi
+        node build/ci.mjs unpack-sdk --archives "$archives" --dir ../stage2 --verify required --fast-seed "$INCREMENTAL" "${metadata[@]}"
+    - &cross_tools
+      name: Install Linux->Windows cross toolchain and Linux cjpm host SDK
+      if: inputs.platform == 'windows-x64' && runner.os == 'Linux'
+      run: |-
+        node build/setup.mjs windows-cross-toolchain --out ../win-mingw
+        node build/setup.mjs host-sdk --platform linux-x64 --out ../linux-host
+    - &windows_tools
+      uses: ./.github/actions/native-windows-tools
+      if: runner.os == 'Windows'
+      with:
+        native-compiler: 'true'
+    - &deps
+      name: Install build dependencies
+      run: |-
+        deps_platform=$SEED_PLATFORM
+        [[ "$PLATFORM" != darwin-x64 ]] || deps_platform=$PLATFORM
+        node build/setup.mjs deps --platform "$deps_platform" --mode full
+    - &native_seed
+      name: Stage current native inputs for the seed compiler
+      if: inputs.bootstrap_mode == 'seed' && inputs.platform == inputs.seed_platform
+      run: node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
+    - &linux_base
+      uses: actions/download-artifact@v8.0.2
+      if: inputs.bootstrap_mode == 'seed' && inputs.platform == 'windows-x64'
+      with:
+        name: native-base-linux-x64
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.prepare_run_id }}
+        path: ../linux-base
+    - &linux_seed
+      name: Stage current Linux tools for the Windows cross compiler
+      if: inputs.bootstrap_mode == 'seed' && inputs.platform == 'windows-x64'
+      run: |-
+        node build/ci.mjs unpack-base --archive ../linux-base/native-base.tar --dir ../linux-base --verify
+        node build/ci.mjs native-seed --dir ../stage2 --native ../linux-base/native --platform linux-x64
+        rm -rf ../linux-base
+    - name: Fetch stdlib sources
+      run: &fetch_runtime node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+    - &sccache
+      id: sccache
+      uses: ./.github/actions/sccache
+      with:
+        component: &sccache_component ${{ inputs.platform == 'darwin-x64' && 'release-darwin-x64' || 'release-host-core' }}
+        platform: ${{ inputs.platform }}
+        pin: ${{ steps.pins.outputs.sccache }}
+        cache-size: 512M
+        sccache-version: ${{ steps.pins.outputs.sccache }}
+    - name: Build final stdlib shard
+      run: &build_final_std |-
+        args=(--stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include)
+        case "$PLATFORM" in
+          linux-x64) args+=(--local-mode-api) ;;
+          windows-x64|darwin-x64) args+=(--platform "$PLATFORM" --native ../base/native) ;;
+        esac
+        if [[ -n "${SHARD:-}" ]]; then
+          node build/build-stdlib.mjs "${args[@]}" --package-shard "$SHARD" --out ../stdlib-shard
+        elif [[ "${SHARDS_DOWNLOADED:-false}" != true ]] ||
+             ! node build/build-stdlib.mjs "${args[@]}" --package-shards ../stdlib-shards --out ../final-std; then
+          rm -rf ../final-std ../final-std.work
+          node build/build-stdlib.mjs "${args[@]}" --out ../final-std
+        fi
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: final-std-shard-${{ github.run_attempt }}-${{ inputs.platform }}-${{ matrix.shard }}
+        path: ../stdlib-shard
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 2
+    - uses: ./.github/actions/sccache
+      if: always() && steps.sccache.outcome == 'success'
+      with:
+        mode: report
+        component: *sccache_component
+        platform: ${{ inputs.platform }}
+        require-requests: 'false'
+        save: 'false'
+
+  host-sdk-core:
+    needs: [stdlib-cache-probe, stdlib-shard]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.platform == 'darwin-x64' && 300 || 240 }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - *runner_setup
+    - *native_base
+    - *verify_base
+    - *cache_inputs
+    - name: Restore final std (seed and fast modes)
+      if: inputs.bootstrap_mode == 'seed' || inputs.incremental
+      id: std_cache
+      uses: actions/cache@v6.1.0
+      with:
+        path: *final_std_cache_path
+        key: *final_std_cache_key
+    - name: Stage cached final std
+      if: steps.std_cache.outputs.cache-hit == 'true'
+      run: mv "$RUNNER_TEMP/final-std-cache" ../final-std
+    - name: Download final std shards
+      id: std_shards
+      if: steps.std_cache.outputs.cache-hit != 'true' && needs.stdlib-shard.result != 'skipped'
+      uses: actions/download-artifact@v8.0.2
+      continue-on-error: true
+      with:
+        pattern: final-std-shard-${{ github.run_attempt }}-${{ inputs.platform }}-*
+        path: ../stdlib-shards
+        merge-multiple: true
+    - *sdk_artifact
+    - *unpack_sdk
+    - *cross_tools
+    - *windows_tools
+    - *deps
+    - *native_seed
+    - *linux_base
+    - *linux_seed
+    - name: Fetch stdlib sources
+      if: steps.std_cache.outputs.cache-hit != 'true'
+      run: *fetch_runtime
+    - *sccache
+    - name: Build final std
+      if: steps.std_cache.outputs.cache-hit != 'true'
+      env:
+        SHARDS_DOWNLOADED: ${{ steps.std_shards.outcome == 'success' }}
+      run: *build_final_std
+    - name: Save final std for caching
+      if: (inputs.bootstrap_mode == 'seed' || inputs.incremental) && steps.std_cache.outputs.cache-hit != 'true'
+      run: cp -a ../final-std "$RUNNER_TEMP/final-std-cache"
+    - name: Fetch Intel SDK extras sources and install ARM64 cjpm
+      if: inputs.platform == 'darwin-x64'
+      run: |-
+        node build/setup.mjs sources --repos tools,stdx,compiler --out ../src
+        node build/setup.mjs host-sdk --platform darwin-arm64 --out ../arm-host
+    - name: Restore incremental stage 3 target cache (fast mode)
+      if: inputs.incremental
+      id: target_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ runner.temp }}/stage3-target-cache.tar
+        key: cjcj-target-v1-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
+        restore-keys: |
+          cjcj-target-v1-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ inputs.version }}-
+    - name: Unpack incremental stage 3 target cache
+      if: inputs.incremental && steps.target_cache.outputs.cache-matched-key != ''
+      run: |-
+        mkdir -p ../stage3.target
+        node build/setup.mjs unpack --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
+        rm -f "$RUNNER_TEMP/stage3-target-cache.tar"
+    - name: Build stage 3
+      if: inputs.platform != 'darwin-x64'
+      run: |-
+        inc=()
+        [[ "$INCREMENTAL" != true ]] || inc=(--incremental --target-dir ../stage3.target)
+        host_args=(--host-sdk ../base/host)
+        if [[ "$PLATFORM" == windows-x64 && "$(uname -s)" == Linux ]]; then
+          host_args=(--platform windows-x64 --host-sdk ../linux-host --windows-host ../base/host)
+        fi
+        node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native "${host_args[@]}" --out ../host-sdk --version "$VERSION" "${inc[@]}"
+        rm -rf ../stage2 ../final-std ../linux-host
+    - name: Cross-build stage 3 and stdx with the ARM64 compiler
+      if: inputs.platform == 'darwin-x64'
+      run: |
+        inc=()
+        [[ "${INCREMENTAL:-false}" != true ]] || inc=(--incremental --target-dir ../stage3.target)
+        node build/build-compiler.mjs --stage stage3 --platform darwin-x64 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../arm-host --out ../host-sdk --version "$VERSION" "${inc[@]}"
+        rm -rf ../final-std ../host-sdk.target ../arm-host
+        node build/build-extras.mjs --only stdx --platform darwin-x64 --sdk ../host-sdk --host-sdk ../stage2 --sources ../src --include ../base/native/include
+    - name: Self-check the stage 3 compiler
+      if: inputs.platform != 'darwin-x64'
+      run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
+    - name: Pack incremental stage 3 target cache (PAX nanosecond mtimes)
+      if: inputs.incremental
+      run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
+    - name: Save incremental stage 3 target cache (fast mode)
+      if: inputs.incremental
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ${{ runner.temp }}/stage3-target-cache.tar
+        key: cjcj-target-v1-${{ inputs.platform }}-${{ inputs.prepare_run_id }}-${{ inputs.seed_run_id }}-${{ inputs.version }}-${{ github.sha }}-${{ github.run_id }}
+    - name: Smoke test stage 3 (fast mode)
+      if: inputs.incremental && inputs.platform == inputs.seed_platform
+      run: node build/ci.mjs smoke --sdk ../host-sdk --label stage3 --checks macro
+    - name: Archive host SDK core
+      if: inputs.platform != 'darwin-x64'
+      run: |-
+        mkdir -p ../host-sdk/.host
+        cp ../base/*.ref ../host-sdk/.host/
+        node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk
+    - uses: actions/upload-artifact@v7.0.2
+      if: inputs.platform != 'darwin-x64'
+      with:
+        name: host-sdk-core-${{ inputs.platform }}
+        path: host-sdk-core.tar
+        if-no-files-found: error
+        compression-level: 0
+    - uses: ./.github/actions/setup-runner
+      if: inputs.platform == 'darwin-x64'
+      with:
+        architecture: x64
+        rosetta: 'true'
+    - name: Self-check the Intel stage 3 compiler under Rosetta
+      if: inputs.platform == 'darwin-x64'
+      run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform darwin-x64 --require-run
+    - name: Build x64 tools under Rosetta and archive the host SDK
+      if: inputs.platform == 'darwin-x64'
+      run: |
+        node build/build-extras.mjs --only tools --platform darwin-x64 --sdk ../host-sdk --host-sdk ../base/host --sources ../src --include ../base/native/include --cjbind ../base/tools/cjbind
+        mkdir -p ../host-sdk/.host
+        cp ../base/llvm.ref ../base/runtime.ref ../host-sdk/.host/
+        node build/setup.mjs pack --archive host-sdk.tar --dir ../host-sdk
+    - uses: actions/upload-artifact@v7.0.2
+      if: inputs.platform == 'darwin-x64'
+      with:
+        name: host-sdk-darwin-x64
+        path: host-sdk.tar
+        if-no-files-found: error
+        compression-level: 0
+    - uses: ./.github/actions/sccache
+      if: always() && steps.sccache.outcome == 'success'
+      with:
+        mode: report
+        component: *sccache_component
+        platform: ${{ inputs.platform }}
+        require-requests: ${{ job.status == 'success' }}
+        save: ${{ job.status == 'success' }}

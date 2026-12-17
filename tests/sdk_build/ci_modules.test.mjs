@@ -1233,17 +1233,26 @@ test('seed downloads use the selected run and the repository token', () => {
   for (const [file, job, name, run] of [
     ['prepare', 'bootstrap-x64', 'ci-sdk-${{ env.PLATFORM }}', 'env.SEED_RUN_ID'],
     ['prepare', 'bootstrap-arm64', 'ci-sdk-${{ env.PLATFORM }}', 'env.SEED_RUN_ID'],
-    ['release', 'host-sdk-core-non-darwin', '${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}',
-      'needs.plan.outputs.core_input_run_id || github.run_id'],
-    ['release', 'host-sdk-core-darwin', '${{ needs.plan.outputs.core_input_artifact_prefix }}${{ matrix.seed_platform }}',
-      'needs.plan.outputs.core_input_run_id || github.run_id'],
   ]) {
     const doc = workflow(file);
     assert.equal(doc.permissions.actions, 'read');
     const step = doc.jobs[job].steps.find(s => s.uses === 'actions/download-artifact@v8.0.2' && s.with.name === name);
-    if (file === 'prepare') assert.equal(step.if, "env.BOOTSTRAP_MODE == 'seed'");
+    assert.equal(step.if, "env.BOOTSTRAP_MODE == 'seed'");
     assert.equal(step.with['github-token'], '${{ github.token }}');
     assert.equal(step.with['run-id'], '${{ ' + run + ' }}');
+  }
+  const release = workflow('release');
+  assert.equal(release.permissions.actions, 'read');
+  for (const name of ['host-sdk-core-non-darwin', 'host-sdk-core-darwin']) {
+    const job = release.jobs[name];
+    assert.match(job.with.sdk_artifact, /format\('\{0\}\{1\}', needs\.plan\.outputs\.core_input_artifact_prefix, matrix\.seed_platform\)/);
+    assert.match(job.with.sdk_run_id, /needs\.plan\.outputs\.core_input_run_id \|\| github\.run_id/);
+  }
+  for (const job of Object.values(workflow('release-host-sdk').jobs).filter(job => job.needs)) {
+    const sdk = job.steps.find(s => s.with?.name === '${{ inputs.sdk_artifact }}');
+    assert.equal(sdk.uses, 'actions/download-artifact@v8.0.2');
+    assert.equal(sdk.with['github-token'], '${{ github.token }}');
+    assert.equal(sdk.with['run-id'], '${{ inputs.sdk_run_id }}');
   }
 });
 
@@ -1283,22 +1292,24 @@ test('Windows-only seed builds stage verified Linux tools before final std and s
   assert.deepEqual(plan.required_artifacts['100'], ['native-base-linux-x64', 'native-base-windows-x64']);
   assert.deepEqual(computeReleasePlan(inputs).prepare_artifacts, plan.required_artifacts['100']);
   assert.deepEqual(plan.core_matrix.include.map(row => row.seed_platform), ['linux-x64']);
-  const core = workflow('release').jobs['host-sdk-core-non-darwin'];
-  assert.deepEqual(core.needs, ['plan', 'stage2-linux']);
-  const download = core.steps.find(step => step.with?.name === 'native-base-linux-x64');
-  assert.equal(download.if, "needs.plan.outputs.bootstrap_mode == 'seed' && matrix.platform == 'windows-x64'");
-  assert.equal(download.with['run-id'], '${{ needs.plan.outputs.prepare_run_id }}');
-  assert.equal(download.with.path, '../linux-base');
-  const stage = core.steps.find(step => step.run?.includes('--native ../linux-base/native'));
-  assert.equal(stage.if, download.if);
-  assert.deepEqual(stage.run.split('\n'), [
-    'node build/ci.mjs unpack-base --archive ../linux-base/native-base.tar --dir ../linux-base --verify',
-    'node build/ci.mjs native-seed --dir ../stage2 --native ../linux-base/native --platform linux-x64',
-    'rm -rf ../linux-base',
-  ]);
-  assert.ok(core.steps.indexOf(download) < core.steps.indexOf(stage));
-  for (const name of ['Build final std', 'Build stage 3'])
-    assert.ok(core.steps.indexOf(stage) < core.steps.findIndex(step => step.name === name));
+  assert.deepEqual(workflow('release').jobs['host-sdk-core-non-darwin'].needs, ['plan', 'stage2-linux']);
+  const jobs = workflow('release-host-sdk').jobs;
+  for (const [job, builds] of [['stdlib-shard', ['Build final stdlib shard']], ['host-sdk-core', ['Build final std', 'Build stage 3']]]) {
+    const { steps } = jobs[job];
+    const download = steps.find(step => step.with?.name === 'native-base-linux-x64');
+    assert.equal(download.if, "inputs.bootstrap_mode == 'seed' && inputs.platform == 'windows-x64'");
+    assert.equal(download.with['run-id'], '${{ inputs.prepare_run_id }}');
+    assert.equal(download.with.path, '../linux-base');
+    const stage = steps.find(step => step.run?.includes('--native ../linux-base/native'));
+    assert.equal(stage.if, download.if);
+    assert.deepEqual(stage.run.split('\n'), [
+      'node build/ci.mjs unpack-base --archive ../linux-base/native-base.tar --dir ../linux-base --verify',
+      'node build/ci.mjs native-seed --dir ../stage2 --native ../linux-base/native --platform linux-x64',
+      'rm -rf ../linux-base',
+    ]);
+    assert.ok(steps.indexOf(download) < steps.indexOf(stage));
+    for (const name of builds) assert.ok(steps.indexOf(stage) < steps.findIndex(step => step.name === name));
+  }
 });
 
 test('Intel-only seed builds get current ARM64 core for final std, stage 3 and stdx', () => {
@@ -1319,10 +1330,11 @@ test('Intel-only seed builds get current ARM64 core for final std, stage 3 and s
   const jobs = workflow('release').jobs;
   const intel = jobs['host-sdk-darwin-x64'];
   assert.deepEqual(intel.needs, ['plan', 'stage2-darwin', 'host-sdk-core-darwin']);
-  const unpack = intel.steps.find(step => step.run?.includes('unpack-sdk'));
+  const core = workflow('release-host-sdk').jobs['host-sdk-core'];
+  const unpack = core.steps.find(step => step.run?.includes('unpack-sdk'));
   assert.equal(unpack.if, undefined);
-  assert.ok(unpack.run.includes('--verify required --match-base ../base'));
-  const build = intel.steps.find(step => step.run?.includes('--only stdx'));
+  assert.ok(unpack.run.includes('metadata=(--match-base ../base)'));
+  const build = core.steps.find(step => step.run?.includes('--only stdx'));
   assert.match(build.run, /--only stdx .*--host-sdk \.\.\/stage2/);
 });
 
@@ -1404,13 +1416,8 @@ test('Release guards every native base and SDK handoff', () => {
   const expectations = {
     'stage2-linux': [verifiedBase],
     'stage2-darwin': [verifiedBase],
-    // mode=fast seeds host-sdk.tar from a prior Release whose refs are legitimately stale: --fast-seed
-    // skips only that archive's ref checks; stage2/host-sdk-core inputs stay --verify required.
-    'host-sdk-core-non-darwin': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"$/m],
-    'host-sdk-core-darwin': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL"$/m],
     'host-sdk-extras-non-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
     'host-sdk-extras-darwin': [verifiedBase, /unpack-sdk --archives host-sdk-core\.tar --dir \.\.\/host-sdk --verify if-present/],
-    'host-sdk-darwin-x64': [verifiedBase, /unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --match-base \.\.\/base --fast-seed "\$INCREMENTAL"$/m],
     'cross-std-linux': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
     'cross-std-darwin': [/unpack-sdk --archives stage2\.tar,host-sdk-core\.tar,host-sdk\.tar --dir \.\.\/stage2 --verify required --github-output/],
   };
@@ -1422,17 +1429,25 @@ test('Release guards every native base and SDK handoff', () => {
   }
   const pkgUnpack = release.jobs.package.steps.find(s => s.name === 'Unpack host and required target libraries');
   assert.match(pkgUnpack.run, /unpack-sdk --archives host-sdk\.tar --dir \.\.\/host --verify if-present/);
+  const host = workflow('release-host-sdk');
+  assert.equal(host.env.INCREMENTAL, '${{ inputs.incremental }}');
+  for (const name of ['stdlib-shard', 'host-sdk-core']) {
+    const commands = host.jobs[name].steps.map(step => step.run).join('\n');
+    assert.match(commands, /unpack-base --dir \.\.\/base --verify\b/);
+    assert.match(commands, /archives=stage2\.tar,host-sdk\.tar,ci-sdk\.tar\.gz/);
+    assert.match(commands, /archives=stage2\.tar,host-sdk-core\.tar,host-sdk\.tar/);
+    assert.match(commands, /unpack-sdk --archives "\$archives" --dir \.\.\/stage2 --verify required --fast-seed "\$INCREMENTAL" "\$\{metadata\[@\]\}"/);
+  }
   // No Release job may unpack a native base without verification or opt out of SDK verification.
-  for (const [jobName, job] of Object.entries(release.jobs)) {
-    for (const step of job.steps) {
+  for (const [jobName, job] of Object.entries({ ...release.jobs, ...host.jobs })) {
+    for (const step of job.steps ?? []) {
       const run = step.run ?? '';
       if (/ci\.mjs unpack-base/.test(run)) assert.match(run, /unpack-base[^\n]*--verify\b/, jobName);
       assert.doesNotMatch(run, /--verify none|setup\.mjs unpack --archive (?:native-base|stage2|host-sdk)/, jobName);
       // Only the jobs that consume the mode=fast seed may relax SDK ref checks, and only via INCREMENTAL.
       if (/--fast-seed/.test(run)) {
-        assert.ok(['host-sdk-core-non-darwin', 'host-sdk-core-darwin', 'host-sdk-darwin-x64'].includes(jobName), `${jobName} must not pass --fast-seed`);
+        assert.ok(['stdlib-shard', 'host-sdk-core'].includes(jobName), `${jobName} must not pass --fast-seed`);
         assert.match(run, /--fast-seed "\$INCREMENTAL"/, jobName);
-        assert.equal(job.env?.INCREMENTAL, '${{ needs.plan.outputs.incremental }}', jobName);
       }
     }
   }
@@ -1440,7 +1455,7 @@ test('Release guards every native base and SDK handoff', () => {
     assert.doesNotMatch(JSON.stringify(release.jobs[jobName]), /fast-seed/, jobName);
   }
   // darwin-x64 ships its native-base refs in .host like host-sdk-core, and builds tools under Rosetta.
-  const darwin = release.jobs['host-sdk-darwin-x64'];
+  const darwin = host.jobs['host-sdk-core'];
   const x64Setup = darwin.steps.filter(s => s.uses === './.github/actions/setup-runner').at(-1);
   assert.deepEqual(x64Setup.with, { architecture: 'x64', rosetta: 'true' });
   const pack = darwin.steps.find(s => /setup\.mjs pack --archive host-sdk\.tar/.test(s.run ?? ''));
@@ -1757,12 +1772,10 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
     'test-sdk.mjs must compile shard tests in an isolated target dir under the newly-built compiler');
 
   const rel = workflow('release');
-  for (const jobName of ['host-sdk-core-non-darwin', 'host-sdk-core-darwin', 'host-sdk-darwin-x64']) {
-    const stdCache = rel.jobs[jobName].steps.find((s) => s.id === 'std_cache');
-    assert.match(stdCache.if, /bootstrap_mode == 'seed'/);
-    assert.ok(stdCache.with.key.includes('needs.plan.outputs.bootstrap_mode'), `${jobName} final-std key must isolate bootstrap_mode`);
-    assert.ok(stdCache.with.key.includes("'runtime_shim/**'"), `${jobName} final-std key must hash runtime_shim/**`);
-  }
+  const stdCache = workflow('release-host-sdk').jobs['host-sdk-core'].steps.find(s => s.id === 'std_cache');
+  assert.match(stdCache.if, /bootstrap_mode == 'seed'/);
+  assert.ok(stdCache.with.key.includes('inputs.bootstrap_mode'));
+  assert.ok(stdCache.with.key.includes("'runtime_shim/**'"));
   for (const jobName of ['cross-std-linux', 'cross-std-darwin']) {
     assert.match(rel.jobs[jobName].steps.find((s) => s.run?.includes('setup.mjs deps')).run, /--mode cross/);
   }
@@ -1775,10 +1788,17 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
 
 test('every CI, Prepare and Release job has a bounded timeout-minutes', () => {
   // A hung toolchain step (or a stuck macOS runner) must not hold a runner for GitHub's 6h default.
-  for (const name of ['ci', 'prepare', 'release']) {
+  for (const name of ['ci', 'prepare', 'release', 'release-host-sdk']) {
     for (const [jobName, job] of Object.entries(workflow(name).jobs)) {
-      const t = job['timeout-minutes'];
-      assert.ok(Number.isInteger(t) && t >= 10 && t <= 300, `${name}.yml ${jobName}: timeout-minutes=${t}`);
+      if (job.uses) {
+        assert.equal(job.uses, './.github/workflows/release-host-sdk.yml');
+        continue;
+      }
+      const timeout = job['timeout-minutes'];
+      const conditional = /^\$\{\{ inputs\.platform == '[\w-]+' && (\d+) \|\| (\d+) \}\}$/.exec(timeout);
+      const values = conditional ? conditional.slice(1).map(Number) : [timeout];
+      assert.ok(values.every(t => Number.isInteger(t) && t >= 10 && t <= 300),
+        `${name}.yml ${jobName}: timeout-minutes=${timeout}`);
     }
   }
   assert.ok(workflow('ci').jobs['build-and-smoke']['timeout-minutes'] < workflow('prepare').jobs['native-base-linux-x64']['timeout-minutes']);

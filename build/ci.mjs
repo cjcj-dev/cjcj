@@ -319,6 +319,8 @@ export const SUBCOMMANDS = Object.freeze({
     if (!selected.length) throw Error('pin-hash requires at least one component');
     const pins = loadPins();
     const out = Object.fromEntries(selected.map((name) => [name, componentPinHash(name, platform, pins)]));
+    if (parseBool(options['base-refs'], 'base-refs'))
+      out.refs = [pins.repos.llvm.sha, pins.repos.runtime.sha].join('.');
     writeOutputs(options['github-output'], out);
   },
   async 'check-pins'() {

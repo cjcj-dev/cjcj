@@ -486,17 +486,17 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.ok(fs.existsSync(path.join(out, 'runtime/lib/' + tuple + '/libcangjie-std-deriving.dll')));
 });
 
-function loadReleaseWorkflow() {
+function loadReleaseWorkflow(name = 'release') {
   const res = spawnSync('/usr/bin/python3', [
     '-c',
     'import json,sys,yaml; print(json.dumps(yaml.safe_load(sys.stdin)))',
-  ], {input: fs.readFileSync(path.join(repo, '.github/workflows/release.yml')), encoding: 'utf8'});
+  ], {input: fs.readFileSync(path.join(repo, '.github/workflows', name + '.yml')), encoding: 'utf8'});
   assert.equal(res.status, 0, res.stderr);
   return JSON.parse(res.stdout);
 }
 
 // Faithful GitHub Actions job-level `if:` evaluator for release.yml DAG simulation.
-function evalJobIf(expr, {jobName, declaredNeeds, planOutputs, results, inputs, cancelled}) {
+function evalJobIf(expr, {jobName, declaredNeeds, planOutputs, outputs = {plan: planOutputs}, results, inputs, cancelled}) {
   if (!expr) return declaredNeeds.every(dep => results[dep] === 'success');
   const trimmed = String(expr).trim().replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, '$1');
   const hasStatusFn = /\b(?:always|cancelled|success|failure)\s*\(/.test(trimmed);
@@ -536,11 +536,14 @@ function evalJobIf(expr, {jobName, declaredNeeds, planOutputs, results, inputs, 
       assert.ok(declaredNeeds.includes(resMatch[1]), `${jobName}: if references undeclared need '${resMatch[1]}'`);
       return results[resMatch[1]];
     }
-    const outMatch = /^needs\.plan\.outputs\.([\w-]+)$/.exec(name);
+    const outMatch = /^needs\.([\w-]+)\.outputs\.([\w-]+)$/.exec(name);
     if (outMatch) {
-      assert.ok(Object.hasOwn(planOutputs, outMatch[1]), `${jobName}: if references unknown plan output '${outMatch[1]}'`);
-      return planOutputs[outMatch[1]];
+      const [, dep, output] = outMatch;
+      assert.ok(declaredNeeds.includes(dep), `${jobName}: if references undeclared need '${dep}'`);
+      if (dep === 'plan') assert.ok(Object.hasOwn(outputs.plan, output), `${jobName}: unknown plan output '${output}'`);
+      return outputs[dep]?.[output] ?? '';
     }
+    if (name.startsWith('inputs.')) return inputs[name.slice('inputs.'.length)];
     throw Error(`${jobName}: unsupported identifier '${name}' in if`);
   };
   const parseAtom = () => {
@@ -580,6 +583,93 @@ function evalJobIf(expr, {jobName, declaredNeeds, planOutputs, results, inputs, 
   assert.equal(idx, tokens.length, `${jobName}: trailing tokens in if`);
   return Boolean(out);
 }
+
+test('Release routes all five hosts to independent final stdlib shard pipelines', linux, () => {
+  const { jobs } = loadReleaseWorkflow();
+  const plan = computeReleasePlan({ bootstrap: 'full', prepareRunId: '100' });
+  const hosts = [];
+  for (const [name, rows] of [
+    ['host-sdk-core-non-darwin', plan.core_non_darwin_matrix.include],
+    ['host-sdk-core-darwin', plan.core_darwin_matrix.include],
+    ['host-sdk-darwin-x64', [{ platform: jobs['host-sdk-darwin-x64'].with.platform, runner: jobs['host-sdk-darwin-x64'].with.runner }]],
+  ]) {
+    const job = jobs[name];
+    assert.equal(job.uses, './.github/workflows/release-host-sdk.yml');
+    if (job.strategy) {
+      assert.equal(job.with.platform, '${{ matrix.platform }}');
+      assert.equal(job.with.runner, '${{ matrix.runner }}');
+    }
+    const shards = JSON.parse(job.with.stdlib_shards);
+    for (const { platform, runner } of rows) hosts.push({ platform, runner, shards });
+  }
+  assert.deepEqual(hosts.map(({ platform }) => platform).sort(), [
+    'darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64',
+  ]);
+  for (const { platform, runner, shards } of hosts) {
+    assert.deepEqual(shards, platform.startsWith('darwin-') ? [1, 2] : [1, 2, 3], platform);
+    if (platform.startsWith('darwin-')) assert.equal(runner, 'macos-15', platform);
+    if (platform === 'windows-x64') assert.equal(runner, 'ubuntu-24.04', platform);
+  }
+  assert.equal(hosts.filter(({ runner }) => runner === 'macos-15').reduce((total, { shards }) => total + shards.length, 0), 4);
+  const reused = computeReleasePlan({
+    bootstrap: 'full', prepareRunId: '100', prepareHostCores: ['linux-x64', 'linux-aarch64'],
+  });
+  assert.deepEqual(reused.core_non_darwin_matrix.include.map(({ platform }) => platform), ['windows-x64']);
+  const onlyReused = computeReleasePlan({
+    bootstrap: 'full', prepareRunId: '100', prepareHostCores: ['linux-x64', 'linux-aarch64'],
+    platforms: 'linux-x64,linux-aarch64',
+  });
+  assert.equal(simulateReleaseDag({ jobs }, onlyReused).results['host-sdk-core-non-darwin'], 'skipped');
+});
+
+test('Release final stdlib cache hits skip the entire shard matrix and fan-in tolerates shard failures', linux, () => {
+  const { jobs } = loadReleaseWorkflow('release-host-sdk');
+  const names = ['stdlib-cache-probe', 'stdlib-shard', 'host-sdk-core'];
+  const [probe, shard, core] = names.map(name => jobs[name]);
+  assert.ok(names.every(name => jobs[name]['runs-on'] === '${{ inputs.runner }}'));
+  assert.equal(shard.needs, names[0]);
+  assert.deepEqual(core.needs, names.slice(0, 2));
+  assert.equal(shard['continue-on-error'], true);
+  assert.equal(shard.strategy['fail-fast'], false);
+  assert.equal(shard.strategy.matrix.shard, '${{ fromJSON(inputs.stdlib_shards) }}');
+  const lookup = probe.steps.find(s => s.id === 'std_cache');
+  const restore = core.steps.find(s => s.id === 'std_cache');
+  assert.equal(lookup.uses, 'actions/cache/restore@v6.1.0');
+  assert.equal(lookup.with['lookup-only'], true);
+  assert.equal(lookup.with.key, restore.with.key);
+  assert.equal(lookup.with.path, restore.with.path);
+  assert.equal(probe.if, restore.if);
+  const shouldRun = (jobName, { hit, results = {}, cancelled = false, inputs = {} } = {}) => {
+    const job = jobs[jobName];
+    return evalJobIf(job.if, {
+      jobName, declaredNeeds: [job.needs ?? []].flat(), results, cancelled, inputs,
+      outputs: { 'stdlib-cache-probe': { hit } },
+    });
+  };
+  assert.equal(shouldRun(names[0], { inputs: { bootstrap_mode: 'full', incremental: false } }), false);
+  assert.equal(shouldRun(names[0], { inputs: { bootstrap_mode: 'seed', incremental: false } }), true);
+  assert.equal(shouldRun(names[0], { inputs: { bootstrap_mode: 'fast', incremental: true } }), true);
+  assert.equal(shouldRun(names[1], { hit: 'true', results: { [names[0]]: 'success' } }), false);
+  assert.equal(shouldRun(names[1], { hit: 'false', results: { [names[0]]: 'success' } }), true);
+  for (const result of ['skipped', 'failure'])
+    assert.equal(shouldRun(names[1], { results: { [names[0]]: result } }), true);
+  for (const result of ['skipped', 'failure', 'success'])
+    assert.equal(shouldRun(names[2], { results: { [names[0]]: 'success', [names[1]]: result } }), true);
+  assert.equal(shouldRun(names[2], { cancelled: true }), false);
+  assert.equal(core.steps.find(s => s.id === 'std_shards')['continue-on-error'], true);
+});
+
+test('workflow, build, and SDK test sources use descriptive stage names', () => {
+  const retiredStage = /(?<![a-z0-9])h\x31(?![a-z0-9])/i;
+  assert.match(String.fromCharCode(72, 49) + '-bootstrap', retiredStage);
+  for (const dir of ['.github/workflows', 'build', 'tests/sdk_build']) {
+    for (const entry of fs.readdirSync(path.join(repo, dir), { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const file = path.join(entry.parentPath, entry.name);
+      assert.doesNotMatch(fs.readFileSync(file, 'utf8'), retiredStage, path.relative(repo, file));
+    }
+  }
+});
 
 function simulateReleaseDag(workflow, plan, {mode = plan.mode, failJobs = [], cancelled = false} = {}) {
   const jobs = workflow.jobs;

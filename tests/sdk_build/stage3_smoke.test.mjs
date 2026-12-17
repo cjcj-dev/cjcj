@@ -274,17 +274,19 @@ function stage3Gates(file, text) {
         assert.ok(rosetta > index, `${where}: x64/Rosetta setup-runner after the darwin-x64 stage3 build`);
         const gate = find((s) => s.run === DARWIN_X64_GATE);
         assert.ok(gate > rosetta, `${where}: darwin-x64 stage3 gate must run after the Rosetta setup-runner`);
-        assert.equal(steps[gate].if, undefined, `${where}: the darwin-x64 gate must not be conditional`);
+        assert.equal(steps[gate].if, step.if, `${where}: run the gate whenever Intel stage3 is built`);
+        assert.equal(steps[rosetta].if, step.if, where);
         const pack = find((s) => /setup\.mjs pack --archive host-sdk\.tar\b/.test(runs(s)));
         assert.ok(pack > gate, `${where}: darwin-x64 gate must precede archiving the host SDK`);
         assert.ok(find((s) => /build-extras\.mjs --only tools\b/.test(runs(s))) > gate, `${where}: gate precedes the x64 tools build`);
         gates.push(`${job}:darwin-x64`);
         continue;
       }
-      const next = steps[index + 1];
-      assert.equal(next?.name, 'Self-check the stage 3 compiler', where);
-      assert.equal(next.run, file.endsWith('prepare.yml') ? PREPARE_GATE : CORE_GATE, where);
-      assert.equal(next.if, undefined, `${where}: the gate must not be conditional`);
+      const gate = find((s) => s.name === 'Self-check the stage 3 compiler', index + 1);
+      assert.ok(gate > index, `${where}: missing Self-check the stage 3 compiler step`);
+      assert.equal(steps[gate].run, file.endsWith('prepare.yml') ? PREPARE_GATE : CORE_GATE, where);
+      assert.equal(steps[gate].if, step.if, `${where}: run the gate whenever stage3 is built`);
+      assert.ok(gate < find((s) => /setup\.mjs pack --archive host-sdk-core\.tar\b/.test(runs(s)), index + 1), where);
       gates.push(`${job}:core`);
     }
     const smoke = find((s) => runs(s).startsWith(NATIVE_WINDOWS_SMOKE));
@@ -303,7 +305,7 @@ function stage3Gates(file, text) {
   return gates.sort();
 }
 
-const WORKFLOWS = ['prepare', 'release'].map((name) => {
+const WORKFLOWS = ['prepare', 'release', 'release-host-sdk'].map((name) => {
   const file = `.github/workflows/${name}.yml`;
   return { name, file, text: fs.readFileSync(path.join(repo, file), 'utf8') };
 });
@@ -311,26 +313,22 @@ const text = (name) => WORKFLOWS.find((w) => w.name === name).text;
 
 test('pure-Node workflow reader resolves anchored step lists', () => {
   const release = workflowSteps(text('release'));
-  assert.equal(release['host-sdk-core-darwin'], release['host-sdk-core-non-darwin'], '*core_steps');
   assert.equal(release['host-sdk-extras-darwin'], release['host-sdk-extras-non-darwin'], '*extras_steps');
   const prepare = workflowSteps(text('prepare'));
   assert.equal(prepare['ci-sdk-arm64'], prepare['ci-sdk-x64'], '*ci_sdk_steps');
   const build = prepare['ci-sdk-x64'].find((s) => STAGE3_BUILD.test(s.run ?? ''));
   assert.match(build.run, /--native \.\.\/base\/native --host-sdk \.\.\/base\/host --out \.\.\/host-sdk/);
-  const rosetta = release['host-sdk-darwin-x64'].filter((s) => s.uses === './.github/actions/setup-runner');
-  assert.deepEqual(rosetta.map((s) => s.with), [{ architecture: 'arm64' }, { architecture: 'x64', rosetta: 'true' }]);
 });
 
 test('Prepare and Release gate all five host platforms on the stage3 bootstrap self-check', () => {
   assert.deepEqual(stage3Gates(WORKFLOWS[0].file, text('prepare')), ['ci-sdk-arm64:core', 'ci-sdk-x64:core']);
   const releaseGates = stage3Gates(WORKFLOWS[1].file, text('release'));
   assert.deepEqual(releaseGates, [
-    'host-sdk-core-darwin:core',
-    'host-sdk-core-non-darwin:core',
-    'host-sdk-darwin-x64:darwin-x64',
     'host-sdk-extras-darwin:windows-x64',
     'host-sdk-extras-non-darwin:windows-x64',
   ]);
+  const coreGates = stage3Gates(WORKFLOWS[2].file, text('release-host-sdk'));
+  assert.deepEqual(coreGates, ['host-sdk-core:core', 'host-sdk-core:darwin-x64']);
   // Which platform each gate actually executes on (the core gate SKIPs where the runner cannot run
   // the target compiler, so windows-x64 core on Linux needs the native Windows extras gate).
   const covered = new Set();
@@ -342,28 +340,29 @@ test('Prepare and Release gate all five host platforms on the stage3 bootstrap s
   // host-sdk-extras-non-darwin: native Windows runner, --require-run.
   if (releaseGates.includes('host-sdk-extras-non-darwin:windows-x64')) covered.add('windows-x64');
   // host-sdk-darwin-x64: x64 Node under Rosetta, --require-run.
-  if (releaseGates.includes('host-sdk-darwin-x64:darwin-x64')) covered.add('darwin-x64');
+  if (coreGates.includes('host-sdk-core:darwin-x64')) covered.add('darwin-x64');
   assert.deepEqual([...covered].sort(), ['darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64']);
   assert.ok(/^windows/.test(PLATFORMS['windows-x64'].runner), 'extras windows-x64 runs on a native Windows runner');
 });
 
 test('stage3 gate checker rejects missing, conditional and misplaced gates', () => {
   const release = text('release');
+  const host = text('release-host-sdk');
   const prepare = text('prepare');
   const mutate = (source, from, to) => {
     assert.equal(source.split(from).length - 1, 1, `fixture anchor: ${from}`);
     return source.replace(from, () => to);
   };
-  const darwinGate = `    - name: Self-check the Intel stage 3 compiler under Rosetta\n      run: ${DARWIN_X64_GATE}\n`;
+  const darwinGate = `    - name: Self-check the Intel stage 3 compiler under Rosetta\n      if: inputs.platform == 'darwin-x64'\n      run: ${DARWIN_X64_GATE}\n`;
   const windowsGate = `    - name: Self-check the native Windows stage 3 compiler\n      if: matrix.platform == 'windows-x64'\n      run: ${WINDOWS_GATE}\n`;
   const coreGate = `    - name: Self-check the stage 3 compiler\n      run: ${CORE_GATE}\n`;
-  const rosettaSetup = "    - uses: ./.github/actions/setup-runner\n      with:\n        architecture: x64\n        rosetta: 'true'\n";
+  const rosettaSetup = "    - uses: ./.github/actions/setup-runner\n      if: inputs.platform == 'darwin-x64'\n      with:\n        architecture: x64\n        rosetta: 'true'\n";
   const cases = [
-    ['release without the darwin-x64 gate', 'release', mutate(release, darwinGate, ''), /darwin-x64 stage3 gate must run after/],
-    ['darwin-x64 gate before Rosetta', 'release', mutate(mutate(release, darwinGate, ''), rosettaSetup, darwinGate + rosettaSetup), /must run after the Rosetta setup-runner/],
+    ['release without the darwin-x64 gate', 'release-host-sdk', mutate(host, darwinGate, ''), /darwin-x64 stage3 gate must run after/],
+    ['darwin-x64 gate before Rosetta', 'release-host-sdk', mutate(mutate(host, darwinGate, ''), rosettaSetup, darwinGate + rosettaSetup), /must run after the Rosetta setup-runner/],
     ['release without the Windows gate', 'release', mutate(release, windowsGate, ''), /native Windows stage3 gate is missing/],
     ['Windows gate after the macro smoke', 'release', mutate(mutate(release, windowsGate, ''), '    - name: Compute component pin hashes\n      id: pin_hash\n      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras', windowsGate + '    - name: Compute component pin hashes\n      id: pin_hash\n      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components extras'), /before the macro smoke/],
-    ['conditional core gate', 'release', mutate(release, coreGate, coreGate.replace('\n      run:', "\n      if: matrix.platform != 'windows-x64'\n      run:")), /must not be conditional/],
+    ['conditional core gate', 'release-host-sdk', mutate(host, coreGate.replace('\n      run:', "\n      if: inputs.platform != 'darwin-x64'\n      run:"), coreGate.replace('\n      run:', "\n      if: inputs.skip_gate != true\n      run:")), /run the gate whenever stage3 is built/],
     ['prepare without the core gate', 'prepare', mutate(prepare, coreGate.replace(CORE_GATE, PREPARE_GATE), ''), /Self-check the stage 3 compiler/],
     ['direct smoke.mjs call', 'prepare', mutate(prepare, CORE_GATE, 'node build/ci/smoke.mjs --sdk ../host-sdk --platform "$PLATFORM"'), /through build\/ci\.mjs stage3-smoke/],
   ];
