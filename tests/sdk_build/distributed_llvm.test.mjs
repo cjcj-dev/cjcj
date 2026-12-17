@@ -252,7 +252,7 @@ test('Prepare probes the LLVM cache and fans out K=4 shards only on a miss', () 
     assert.equal(steps[seed + 1].run,
       'node build/ci.mjs llvm-shard-seed --from "$RUNNER_TEMP/llvm-shard-sccache" --dir "$RUNNER_TEMP/sccache-native"');
     const build = steps.find((s) => s.run?.startsWith('node build/build-llvm.mjs'));
-    assert.equal(build.if, "steps.llvm_cache.outputs.cache-hit != 'true'", platform);
+    assert.equal(build.if, "steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'", platform);
     assert.ok(steps.indexOf(build) > llvmSession, platform);
   }
   // Optional S3/R2: every LLVM session forwards the repo vars/secrets.

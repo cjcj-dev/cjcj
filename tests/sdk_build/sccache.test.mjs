@@ -105,7 +105,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
             const build = steps.findIndex(step => step.run?.includes('build/build-' + name + '.mjs'));
             assert.ok(steps.indexOf(start) < build && build < steps.indexOf(end));
             assert.equal(start.id, name + '_session');
-            assert.equal(start.if, `steps.${name}_cache.outputs.cache-hit != 'true'`);
+            assert.equal(start.if, `steps.native_base_cache.outputs.cache-hit != 'true' && steps.${name}_cache.outputs.cache-hit != 'true'`);
             assert.equal(steps[build].if, start.if);
             assert.equal(end.if, `always() && steps.${start.id}.outcome == 'success'`);
             assert.equal(start.with.component, expectedComponent);

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { cjbindCacheRef, darwinDepsForMode, linuxDepsForMode } from '../../build/setup.mjs';
 import { runToolsWithConcurrency } from '../../build/build-extras.mjs';
 import { packageTestCommands } from '../../build/test-sdk.mjs';
@@ -1039,6 +1040,46 @@ test('Prepare runs each Linux bootstrap, three stdlib shards and assembly on its
   }
 });
 
+test('Prepare restores a packed native base before any native work on a full warm hit', () => {
+  const steps = workflow('prepare').jobs['native-base-linux-x64'].steps;
+  const byId = id => steps.find(s => s.id === id);
+  const key = byId('native_base_key');
+  // The packed key is derived from the exact component keys (aliases, so they cannot drift)...
+  assert.equal(key.env.LLVM_KEY, byId('llvm_cache').with.key);
+  assert.equal(key.env.RUNTIME_KEY, byId('runtime_cache').with.key);
+  assert.equal(key.env.CJBIND_KEY, byId('cjbind').with.key);
+  assert.equal(workflow('prepare').jobs['llvm-probe-linux-x64'].steps.find(s => s.id === 'llvm_cache').with.key, key.env.LLVM_KEY);
+  // ...plus what the subtree-scoped component keys ignore but the archive records.
+  assert.equal(key.env.EXACT_REFS, '${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}');
+  assert.match(key.env.RECIPE, /hashFiles\('build\/pins\.json'/);
+  const output = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'native-base-key-')), 'out');
+  const digest = spawnSync('bash', ['-c', key.run], {
+    encoding: 'utf8', env: { ...process.env, PLATFORM: 'linux-x64', GITHUB_OUTPUT: output, LLVM_KEY: 'a', RUNTIME_KEY: 'b', CJBIND_KEY: 'c', EXACT_REFS: 'd', RECIPE: 'e' },
+  });
+  assert.equal(digest.status, 0, digest.stderr);
+  const expected = crypto.createHash('sha256').update('a\nb\nc\nd\ne\n').digest('hex');
+  assert.equal(fs.readFileSync(output, 'utf8'), `key=native-base-v1-linux-x64-${expected}\n`);
+  fs.rmSync(path.dirname(output), { recursive: true, force: true });
+  const restore = byId('native_base_cache');
+  assert.equal(restore.uses, 'actions/cache/restore@v6.1.0');
+  assert.equal(restore.with.key, '${{ steps.native_base_key.outputs.key }}');
+  assert.deepEqual(restore.with.path.split('\n'), ['native-base.tar', 'runtime-tests.tar']);
+  const save = steps.find(s => s.uses === 'actions/cache/save@v6.1.0');
+  assert.deepEqual(save.with, restore.with);
+  const gate = "steps.native_base_cache.outputs.cache-hit != 'true'";
+  assert.equal(save.if, gate);
+  // Every native step after the restore is skipped on a hit, except restores-on-hit,
+  // sccache reports of skipped sessions and the artifact uploads.
+  const start = steps.indexOf(restore);
+  const exempt = s => s === save || s.uses?.startsWith('actions/upload-artifact') ||
+    /cache-hit == 'true'|\.outcome == 'success'/.test(s.if ?? '');
+  for (const step of steps.slice(start + 1).filter(s => !exempt(s)))
+    assert.ok(step.if?.includes(gate), `${step.name ?? step.uses ?? step.id} must skip on a packed hit`);
+  const uploads = steps.filter(s => s.uses?.startsWith('actions/upload-artifact'));
+  assert.deepEqual(uploads.map(s => s.with.path), ['runtime-tests.tar', 'native-base.tar']);
+  assert.ok(steps.indexOf(save) > steps.findIndex(s => s.name === 'Archive native base'));
+});
+
 test('Prepare fans the final stdlib out with the Release package-shard mechanism', () => {
   const text = fs.readFileSync(new URL('../../.github/workflows/prepare.yml', import.meta.url), 'utf8');
   for (const dead of ['--prepare-shards', '--bitcode-shard', '--assemble-shards', 'stdlib-foundation', 'stdlib-bitcode'])
@@ -1128,8 +1169,8 @@ test('Prepare caches exact native, stage 2 and final stdlib inputs', () => {
     const key = native.find(s => s.id === id).with.key;
     assert.ok(!/refs\.outputs\.runtime }}/.test(key) && !/pin_hash\.outputs\.runtime }}/.test(key), key);
   }
-  assert.equal(native.find(s => s.id === 'llvm_cache').if, undefined);
-  assert.equal(native.find(s => s.name === 'Stage built LLVM for caching').if, "steps.llvm_cache.outputs.cache-hit != 'true'");
+  assert.equal(native.find(s => s.id === 'llvm_cache').if, "steps.native_base_cache.outputs.cache-hit != 'true'");
+  assert.equal(native.find(s => s.name === 'Stage built LLVM for caching').if, "steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'");
   const refs = native.find(s => s.id === 'refs');
   assert.match(refs.run, /node build\/ci\.mjs source-keys --runtime \.\.\/sources\/runtime --github-output "\$GITHUB_OUTPUT"/);
   // The exact HEAD provenance (llvm.ref/runtime.ref) is still recorded for --verify.
