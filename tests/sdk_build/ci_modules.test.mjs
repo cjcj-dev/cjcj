@@ -1772,3 +1772,34 @@ test('Release stage2 reuse gate: same-SHA seed-built Prepare ci-sdk only on the 
   assert.match(src, /seedFallback = !seed;/);
   assert.match(src, /pinsMatch: prepareReason === 'auto-pins-match'/);
 });
+
+test('Release seed->full fallback reuses an exact-SHA seed-built Prepare ci-sdk end to end', async () => {
+  const { computeReleasePlan: plan0, resolveReleasePlan: resolve } = await import(new URL('../../build/release-plan.mjs', import.meta.url));
+  const pinsText = fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8');
+  const artifacts = [...new Set([...plan0({ mode: 'verify' }).prepare_artifacts, 'ci-sdk-linux-x64', 'ci-sdk-linux-aarch64'])];
+  const smoke = (name) => ({ name, conclusion: 'success', steps: [
+    { name: 'Unpack the compiler seed', conclusion: 'success' },
+    { name: 'Build stage 2', conclusion: 'skipped' },
+    { name: 'Package and smoke test the CI SDK', conclusion: 'success' },
+  ] });
+  const gh = fakeGh({
+    runs: { 100: prepareRun(SHA_A) },
+    lists: { 'prepare.yml': [[100, SHA_A, 'success']], 'release.yml': [] },
+    pins: { [SHA_A]: pinsText },
+    artifacts: { 100: artifacts },
+    jobs: { 100: [smoke('ci-sdk'), smoke('ci-sdk-arm64')] },
+  });
+  const logs = [];
+  // Default bootstrap=seed with no eligible Release seed -> full, and the exact-SHA Prepare ci-sdk is reused.
+  const reused = resolve({ mode: 'verify' }, { repo: OWNER, sha: SHA_A, pinsText, gh, log: (l) => logs.push(l) });
+  assert.equal(reused.bootstrap_mode, 'full');
+  assert.deepEqual(reused.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
+  assert.ok(!reused.stage2_matrix.include.some((h) => h.platform.startsWith('linux-')), JSON.stringify(reused.stage2_matrix));
+  assert.ok(logs.some((l) => /Reusing exact-commit smoke-tested same-SHA seed-built Prepare ci-sdk artifacts/.test(l)), logs.join('\n'));
+  // Explicit bootstrap=full never takes a seed-built SDK; another commit never reuses it.
+  for (const [inputs, sha] of [[{ mode: 'verify', bootstrap: 'full' }, SHA_A], [{ mode: 'verify' }, SHA_B]]) {
+    const p = resolve(inputs, { repo: OWNER, sha, pinsText, gh });
+    assert.deepEqual(p.prepare_ci_sdks ?? [], []);
+    assert.ok(p.stage2_matrix.include.some((h) => h.platform === 'linux-x64'));
+  }
+});
