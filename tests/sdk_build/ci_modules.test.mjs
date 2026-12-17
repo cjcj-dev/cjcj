@@ -1549,7 +1549,7 @@ test('componentPinHash isolates LLVM, runtime, stdlib, extras and cross cache ke
   assert.throws(() => componentPinHash('bogus', 'linux-x64', base), /unknown pin-hash component/);
 });
 
-test('CI_TEST_SHARDS partitions every cjpm.toml test-member plus compiler_unittest without overlap', () => {
+test('CI_TEST_SHARDS partitions every cjpm.toml test-member and compiler_unittest @Test class without overlap', () => {
   const rootToml = fs.readFileSync(path.join(repo, 'cjpm.toml'), 'utf8');
   const testMembersBlock = /test-members\s*=\s*\[([\s\S]*?)\]/.exec(rootToml)?.[1] ?? '';
   const memberDirs = [...testMembersBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
@@ -1564,15 +1564,32 @@ test('CI_TEST_SHARDS partitions every cjpm.toml test-member plus compiler_unitte
   const shardModules = CI_TEST_SHARDS.flatMap((s) => s.modules ?? []);
   assert.equal(new Set(shardModules).size, shardModules.length, 'duplicate module across CI_TEST_SHARDS');
   assert.deepEqual([...shardModules].sort(), [...expectedModules].sort(), 'CI_TEST_SHARDS must cover every test-member');
-  assert.ok(CI_TEST_SHARDS.some((s) => s.member === 'packages/compiler_unittest'));
+  // compiler_unittest is split by @Test class; a new class must be assigned or this fails.
+  const unitShards = CI_TEST_SHARDS.filter((s) => s.member === 'packages/compiler_unittest');
+  assert.ok(unitShards.length >= 2, 'compiler_unittest must be split across shards');
+  const testClasses = new Set();
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (file.endsWith('.cj')) {
+        for (const m of fs.readFileSync(file, 'utf8').matchAll(/^@Test\b[^\n]*\n(?:[^\n]*\n)*?[^\n]*?\bclass\s+(\w+)/gm)) testClasses.add(m[1]);
+      }
+    }
+  };
+  walk(path.join(repo, 'packages/compiler_unittest/src'));
+  assert.ok(testClasses.size >= 50, 'expected compiler_unittest @Test classes');
+  const shardClasses = unitShards.flatMap((s) => s.classes ?? []);
+  assert.equal(new Set(shardClasses).size, shardClasses.length, 'duplicate @Test class across compiler-unittest shards');
+  assert.deepEqual([...shardClasses].sort(), [...testClasses].sort(), 'every compiler_unittest @Test class needs exactly one shard');
 
   assert.deepEqual(
     packageTestCommands('frontend', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
     [['test', '--module', CI_TEST_SHARDS[0].modules.join(' '), '--report-path=/rep/frontend', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
   );
   assert.deepEqual(
-    packageTestCommands('compiler-unittest', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
-    [['test', '-m', 'packages/compiler_unittest', '--report-path=/rep/compiler-unittest', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
+    packageTestCommands('compiler-unittest-2', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
+    [['test', '-m', 'packages/compiler_unittest', '--filter=' + unitShards[1].classes.map((c) => c + '.*').join(','), '--report-path=/rep/compiler-unittest-2', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
   );
   assert.throws(() => packageTestCommands('nope', '/rep', '/tgt'), /unknown --shard/);
 });

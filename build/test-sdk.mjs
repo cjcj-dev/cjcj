@@ -148,7 +148,8 @@ export function packageTestCommands(shard, reportRoot, targetDir, { incremental 
     throw Error(`unknown --shard '${name}' (expected all, ${CI_TEST_SHARDS.map((s) => s.shard).join(', ')})`);
   }
   if (spec.member) {
-    return [['test', '-m', spec.member, '--report-path=' + reportRoot + '/' + spec.shard, ...common]];
+    const filter = spec.classes ? ['--filter=' + spec.classes.map((name) => name + '.*').join(',')] : [];
+    return [['test', '-m', spec.member, ...filter, '--report-path=' + reportRoot + '/' + spec.shard, ...common]];
   }
   return [['test', '--module', spec.modules.join(' '), '--report-path=' + reportRoot + '/' + spec.shard, ...common]];
 }
