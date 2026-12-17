@@ -1739,3 +1739,36 @@ test('native cache keys are subtree-scoped: stdlib-only runtime commits keep run
   const bounds = structuredClone(pins); bounds.repos.bounds.sha = '2'.repeat(40);
   assert.notEqual(componentPinHash('runtime_core', 'linux-x64', bounds), componentPinHash('runtime_core', 'linux-x64', pins));
 });
+
+test('Release stage2 reuse gate: same-SHA seed-built Prepare ci-sdk only on the seed->full fallback', async () => {
+  const { prepareCiSdkReuse } = await import(new URL('../../build/release-plan.mjs', import.meta.url));
+  const sha = SHA_A;
+  const prepInfo = { conclusion: 'success', head_branch: 'master', head_sha: sha, display_title: 'Prepare' };
+  const artifacts = new Set(['ci-sdk-linux-x64', 'ci-sdk-linux-aarch64']);
+  const step = (name, conclusion = 'success') => ({ name, conclusion });
+  const seedJob = (name, smoke = 'success') => ({ name, conclusion: 'success', steps: [step('Unpack the compiler seed'), step('Build stage 2', 'skipped'), step('Package and smoke test the CI SDK', smoke)] });
+  const seedJobs = [seedJob('ci-sdk'), seedJob('ci-sdk-arm64')];
+  const fullJobs = [{ name: 'ci-sdk', conclusion: 'success', steps: [step('Build stage 2')] }];
+  const gate = (over = {}) => prepareCiSdkReuse({ prepInfo, sha, artifacts, jobs: seedJobs, sameTree: true, seedFallback: true, pinsMatch: true, ...over });
+
+  // Green: exact SHA + matching pins + smoke-tested ci-sdk on the seed->full fallback path.
+  assert.deepEqual(gate(), { platforms: ['linux-aarch64', 'linux-x64'].filter((p) => CI_SDK_PLATFORMS.includes(p)).sort((a, b) => CI_SDK_PLATFORMS.indexOf(a) - CI_SDK_PLATFORMS.indexOf(b)), kind: 'same-sha-seed' });
+  // Red: every ABI-safety precondition is required.
+  const none = { platforms: [], kind: null };
+  assert.deepEqual(gate({ seedFallback: false }), none, 'explicit bootstrap=full never takes a seed-built compiler');
+  assert.deepEqual(gate({ pinsMatch: false }), none, 'pins must match the checkout');
+  assert.deepEqual(gate({ sha: SHA_B }), none, 'README-only diffs are not enough for a seed-built SDK');
+  assert.deepEqual(gate({ prepInfo: { ...prepInfo, conclusion: 'failure' } }), none);
+  assert.deepEqual(gate({ prepInfo: { ...prepInfo, head_branch: 'feature' } }), none);
+  assert.deepEqual(gate({ prepInfo: { ...prepInfo, display_title: `Prepare [override: runtime=${SHA_C}]` } }), none);
+  assert.deepEqual(gate({ artifacts: new Set() }), none);
+  assert.deepEqual(gate({ jobs: [seedJob('ci-sdk', 'failure'), seedJob('ci-sdk-arm64', 'skipped')] }), none);
+  assert.deepEqual(gate({ jobs: [{ ...seedJob('ci-sdk'), conclusion: 'cancelled' }] }), none);
+  // Full-bootstrap Prepare keeps its existing (tree-equal) rule regardless of the fallback.
+  assert.deepEqual(gate({ jobs: fullJobs, seedFallback: false, pinsMatch: false, sha: SHA_B }), { platforms: ['linux-x64'], kind: 'full-bootstrap' });
+  assert.deepEqual(gate({ jobs: fullJobs, sameTree: false, seedFallback: false }), none);
+  // resolveReleasePlan wires the fallback flag and the auto-pins-match reason into the gate.
+  const src = fs.readFileSync(path.join(repo, 'build/release-plan.mjs'), 'utf8');
+  assert.match(src, /seedFallback = !seed;/);
+  assert.match(src, /pinsMatch: prepareReason === 'auto-pins-match'/);
+});

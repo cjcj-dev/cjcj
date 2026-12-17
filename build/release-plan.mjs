@@ -354,6 +354,38 @@ export function computeReleasePlan(rawInputs = {}) {
   };
 }
 
+const PREPARE_CI_SDK_JOBS = Object.freeze({ 'linux-x64': 'ci-sdk', 'linux-aarch64': 'ci-sdk-arm64' });
+const stepOk = (job, name) => (job?.steps ?? []).some((step) => step.name === name && step.conclusion === 'success');
+
+/**
+ * Pure gate: which Prepare ci-sdk-<platform> artifacts a full-mode Release may reuse instead of
+ * rebuilding H1 -> bootstrap std -> stage2. Shared preconditions: green, master, no [override:].
+ *   - full-bootstrap: the Prepare job built stage 2 from the official SDK and its compiler tree equals
+ *     the release commit (exact SHA or a verified README-only diff). Always allowed.
+ *   - same-sha-seed: only when Release itself fell back from seed to full (no Release seed exists),
+ *     Prepare was auto-selected with build/pins.json identical to the checkout, ran on the EXACT release
+ *     commit, and the job's packaged CI SDK passed its smoke test. An explicit bootstrap=full request
+ *     never accepts a seed-built compiler.
+ * @returns {{ platforms: string[], kind: 'full-bootstrap' | 'same-sha-seed' | null }}
+ */
+export function prepareCiSdkReuse({ prepInfo, sha, artifacts, jobs, sameTree = false, seedFallback = false, pinsMatch = false }) {
+  const none = { platforms: [], kind: null };
+  if (!prepInfo || !sha || prepInfo.conclusion !== 'success' || prepInfo.head_branch !== 'master' || isOverrideRun(prepInfo)) return none;
+  const greenJob = (platform) => {
+    const job = (jobs ?? []).find((candidate) => candidate.name === PREPARE_CI_SDK_JOBS[platform]);
+    return artifacts?.has(`ci-sdk-${platform}`) && job?.conclusion === 'success' ? job : null;
+  };
+  if (sameTree) {
+    const platforms = CI_SDK_PLATFORMS.filter((platform) => stepOk(greenJob(platform), 'Build stage 2'));
+    if (platforms.length) return { platforms, kind: 'full-bootstrap' };
+  }
+  if (seedFallback && pinsMatch && prepInfo.head_sha === sha) {
+    const platforms = CI_SDK_PLATFORMS.filter((platform) => stepOk(greenJob(platform), 'Package and smoke test the CI SDK'));
+    if (platforms.length) return { platforms, kind: 'same-sha-seed' };
+  }
+  return none;
+}
+
 /**
  * Resolves every run the plan depends on against the GitHub API and returns the
  * final plan: 'auto' Prepare (pins match + all required artifacts), the CI
@@ -365,6 +397,8 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   const api = gh ? { gh } : {};
   let plan = computeReleasePlan(inputs);
   let seed = null;
+  let seedFallback = false;
+  let prepareReason = '';
   if (plan.bootstrap_mode === 'seed') {
     seed = resolveSeedRun({
       repo, workflow: 'release', currentRunId, pinsText, requiredArtifacts: RELEASE_SEEDS,
@@ -373,6 +407,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
     });
     log(seed ? `seed_run_id=${seed.runId} sha=${seed.sha}` : 'No eligible Release seed, using full bootstrap');
     inputs = seed ? { ...inputs, seedRunId: seed.runId } : { ...inputs, bootstrap: 'full' };
+    seedFallback = !seed;
     plan = computeReleasePlan(inputs);
   }
   if (plan.prepare_run_id === 'auto') {
@@ -386,6 +421,7 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
       ...api,
     });
     log(`prepare_run_id=${runId} (${reason})`);
+    prepareReason = reason;
     plan = computeReleasePlan({ ...inputs, prepareRunId: runId });
   } else {
     resolvePrepareRun({ repo, requested: plan.prepare_run_id, publish: plan.publish_allowed, ...api });
@@ -399,31 +435,22 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   if (plan.bootstrap_mode === 'full' && !plan.stage2_run_id && !plan.core_run_id && !plan.host_run_id && sha) {
     try {
       const prepInfo = runInfo({ repo, runId: plan.prepare_run_id, ...api });
-      const cleanMaster =
-        prepInfo.conclusion === 'success' &&
-        prepInfo.head_branch === 'master' &&
-        !isOverrideRun(prepInfo) &&
-        sameCompilerTree({ repo, baseSha: prepInfo.head_sha, headSha: sha, ...api });
-      if (cleanMaster) {
-        const prepArtifacts = listRunArtifacts({ repo, runId: plan.prepare_run_id, ...api });
-        const prepJobs = listRunJobs({ repo, runId: plan.prepare_run_id, ...api });
-        const jobForPlatform = { 'linux-x64': 'ci-sdk', 'linux-aarch64': 'ci-sdk-arm64' };
-        const isCleanFullBootstrap = (platform) => {
-          const job = prepJobs.find((candidate) => candidate.name === jobForPlatform[platform]);
-          if (!job || job.conclusion !== 'success') return false;
-          return (job.steps ?? []).some(
-            (step) => step.name === 'Build stage 2' && step.conclusion === 'success',
-          );
-        };
-        const reusable = CI_SDK_PLATFORMS.filter(
-          (platform) => prepArtifacts.has(`ci-sdk-${platform}`) && isCleanFullBootstrap(platform),
-        );
+      const eligible = prepInfo.conclusion === 'success' && prepInfo.head_branch === 'master' && !isOverrideRun(prepInfo);
+      if (eligible) {
+        const sameTree = sameCompilerTree({ repo, baseSha: prepInfo.head_sha, headSha: sha, ...api });
+        const { platforms: reusable, kind } = prepareCiSdkReuse({
+          prepInfo, sha, sameTree, seedFallback,
+          pinsMatch: prepareReason === 'auto-pins-match',
+          artifacts: listRunArtifacts({ repo, runId: plan.prepare_run_id, ...api }),
+          jobs: listRunJobs({ repo, runId: plan.prepare_run_id, ...api }),
+        });
         if (reusable.length) {
           const matchKind =
             prepInfo.head_sha === sha
               ? 'exact-commit'
               : `README-only (${prepInfo.head_sha.slice(0, 12)}..${sha.slice(0, 12)})`;
-          log(`Reusing ${matchKind} clean full-bootstrap Prepare ci-sdk artifacts: ${reusable.join(', ')}`);
+          const what = kind === 'full-bootstrap' ? 'clean full-bootstrap' : 'smoke-tested same-SHA seed-built';
+          log(`Reusing ${matchKind} ${what} Prepare ci-sdk artifacts: ${reusable.join(', ')}`);
           plan = computeReleasePlan({ ...inputs, prepareRunId: plan.prepare_run_id, prepareCiSdks: reusable });
         }
       }
