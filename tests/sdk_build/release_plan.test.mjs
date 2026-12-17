@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { repo } from '../../build/common.mjs';
 import { RELEASE_TARGETS } from '../../build/lib/platforms.mjs';
-import {computeReleasePlan, formatGithubOutputs} from '../../build/release-plan.mjs';
+import {computeReleasePlan, crossStdJobs, formatGithubOutputs} from '../../build/release-plan.mjs';
+import {CROSS_STD_BUILDS} from '../../build/ci/config.mjs';
 import {parsePlatforms, parseResume} from '../../build/ci/plans.mjs';
 import {withWindowsCompilerLinks} from '../../build/compiler/windows.mjs';
 
@@ -212,16 +213,16 @@ test('parsePlatforms and parseResume reject invalid inputs cleanly', () => {
   assert.throws(() => parseResume('core=1,core=2'), /duplicate resume key/);
 });
 
-test('build-compiler rejects --incremental on stage0 and clears release/bin before incremental stage3', t => {
+test('build-compiler rejects --incremental on stage1 and clears release/bin before incremental stage3', t => {
   if (process.platform !== 'linux') return;
   const dir = fixture(t);
   const bad = spawnSync(process.execPath, [
     path.join(repo, 'build/build-compiler.mjs'),
-    '--stage', 'stage0', '--incremental',
+    '--stage', 'stage1', '--incremental',
     '--host-sdk', dir, '--native', dir, '--out', path.join(dir, 'out'),
   ], {cwd: dir, encoding: 'utf8'});
   assert.notEqual(bad.status, 0);
-  assert.match(bad.stderr, /--incremental is not supported for stage0/);
+  assert.match(bad.stderr, /--incremental is not supported for stage1/);
 
   // Positive control: stage3 --incremental clears stale release/bin and forwards --incremental to cjpm.
   const src = path.join(dir, 'src'), parent = path.join(dir, 'parent'), host = path.join(dir, 'host');
@@ -247,7 +248,10 @@ test('build-compiler rejects --incremental on stage0 and clears release/bin befo
   put(path.join(nat, 'third_party/llvm/fixed-llc/cjselfhost_llvmshim.o'), 'shim');
   put(path.join(nat, 'third_party/flatbuffers/bin/flatc'), 'flatc');
   put(path.join(std, 'runtime/lib/' + tuple + '/libcangjie-runtime.so'), 'rt');
-  put(path.join(std, 'lib/' + tuple + '/libcangjie-std.a'), 'std');
+  const stdArchive = 'lib/' + tuple + '/libcangjie-std.a';
+  put(path.join(std, stdArchive), 'std');
+  const sourceEpoch = 1700000000;
+  fs.utimesSync(path.join(std, stdArchive), sourceEpoch, sourceEpoch);
   // Pre-seed stale binary in target/release/bin to verify build-compiler deletes it before cjpm runs!
   put(path.join(target, 'release/bin/cjc'), 'stale-cjc');
   put(path.join(target, 'release/basic@cjcj/basic@cjcj.cjo'), 'cached-cjo');
@@ -261,7 +265,11 @@ cp.spawnSync = (cmd, args) => {
   if (cmd.endsWith('/tools/bin/cjpm')) {
     const staleBinExists = fs.existsSync(${JSON.stringify(path.join(target, 'release/bin/cjc'))});
     const cachedCjoExists = fs.existsSync(${JSON.stringify(path.join(target, 'release/basic@cjcj/basic@cjcj.cjo'))});
-    fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({args, staleBinExists, cachedCjoExists}));
+    const version = fs.statSync(${JSON.stringify(path.join(src, 'packages/basic/src/Version.cj'))});
+    const stdlib = fs.statSync(${JSON.stringify(path.join(out, stdArchive))});
+    fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({
+      args, staleBinExists, cachedCjoExists, versionMtime: version.mtimeMs, stdlibMtime: stdlib.mtimeMs,
+    }));
     fs.mkdirSync(${JSON.stringify(path.join(target, 'release/bin'))}, {recursive: true});
     fs.writeFileSync(${JSON.stringify(path.join(target, 'release/bin/cjc'))}, 'fresh-cjc');
     return {status: 0};
@@ -276,11 +284,13 @@ cp.spawnSync = (cmd, args) => {
     '--stage', 'stage3', '--platform', 'linux-x64',
     '--source', src, '--sdk', parent, '--std', std, '--native', nat, '--host-sdk', host,
     '--target-dir', target, '--incremental', '--version', '0.0.2', '--out', out,
-  ], {cwd: dir, encoding: 'utf8'});
+  ], {cwd: dir, encoding: 'utf8', env: { ...process.env, CJCJ_CACHE_SOURCE_EPOCH: String(sourceEpoch) }});
   assert.equal(child.status, 0, child.stderr);
   const info = JSON.parse(fs.readFileSync(log, 'utf8'));
   assert.equal(info.staleBinExists, false, 'stale release/bin/cjc must be deleted before cjpm --incremental');
   assert.equal(info.cachedCjoExists, true, 'cached package cjo must remain intact for cjpm --incremental');
+  assert.equal(info.versionMtime, sourceEpoch * 1000);
+  assert.equal(info.stdlibMtime, sourceEpoch * 1000);
   assert.ok(info.args.includes('--incremental'), 'cjpm must receive --incremental');
 });
 
@@ -399,7 +409,7 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.equal(fs.existsSync(path.join(out, 'bin/cjc.exe.entry')), false);
 });
 
-test('Linux->Windows stage3-std cross-build stages MinGW libs, skips flatc .exe, and checks Windows macro DLLs', t => {
+test('Linux->Windows final-stdlib cross-build stages MinGW libs, skips flatc .exe, and checks Windows macro DLLs', t => {
   if (process.platform !== 'linux' || process.arch !== 'x64') return;
   const dir = fixture(t), src = path.join(dir, 'src'), sdk = path.join(dir, 'linux-stage2');
   const rt = path.join(dir, 'win-runtime'), nat = path.join(dir, 'win-native');
@@ -459,7 +469,7 @@ cp.spawnSync = (cmd, args, opts) => {
   const child = spawnSync(process.execPath, [
     '--import', preload,
     path.join(repo, 'build/build-stdlib.mjs'),
-    '--stage', 'stage3-std', '--platform', 'windows-x64',
+    '--stage', 'final-stdlib', '--platform', 'windows-x64',
     '--sources', src, '--runtime', rt, '--native', nat, '--sdk', sdk, '--include', inc, '--out', out,
   ], {cwd: dir, encoding: 'utf8', env: {...process.env, CJCJ_WINDOWS_TOOLCHAIN: mingw}});
   assert.equal(child.status, 0, child.stderr);
@@ -477,17 +487,17 @@ cp.spawnSync = (cmd, args, opts) => {
   assert.ok(fs.existsSync(path.join(out, 'runtime/lib/' + tuple + '/libcangjie-std-deriving.dll')));
 });
 
-function loadReleaseWorkflow() {
+function loadReleaseWorkflow(name = 'release') {
   const res = spawnSync('/usr/bin/python3', [
     '-c',
     'import json,sys,yaml; print(json.dumps(yaml.safe_load(sys.stdin)))',
-  ], {input: fs.readFileSync(path.join(repo, '.github/workflows/release.yml')), encoding: 'utf8'});
+  ], {input: fs.readFileSync(path.join(repo, '.github/workflows', name + '.yml')), encoding: 'utf8'});
   assert.equal(res.status, 0, res.stderr);
   return JSON.parse(res.stdout);
 }
 
 // Faithful GitHub Actions job-level `if:` evaluator for release.yml DAG simulation.
-function evalJobIf(expr, {jobName, declaredNeeds, planOutputs, results, inputs, cancelled}) {
+function evalJobIf(expr, {jobName, declaredNeeds, planOutputs, outputs = {plan: planOutputs}, results, inputs, cancelled}) {
   if (!expr) return declaredNeeds.every(dep => results[dep] === 'success');
   const trimmed = String(expr).trim().replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, '$1');
   const hasStatusFn = /\b(?:always|cancelled|success|failure)\s*\(/.test(trimmed);
@@ -527,11 +537,14 @@ function evalJobIf(expr, {jobName, declaredNeeds, planOutputs, results, inputs, 
       assert.ok(declaredNeeds.includes(resMatch[1]), `${jobName}: if references undeclared need '${resMatch[1]}'`);
       return results[resMatch[1]];
     }
-    const outMatch = /^needs\.plan\.outputs\.([\w-]+)$/.exec(name);
+    const outMatch = /^needs\.([\w-]+)\.outputs\.([\w-]+)$/.exec(name);
     if (outMatch) {
-      assert.ok(Object.hasOwn(planOutputs, outMatch[1]), `${jobName}: if references unknown plan output '${outMatch[1]}'`);
-      return planOutputs[outMatch[1]];
+      const [, dep, output] = outMatch;
+      assert.ok(declaredNeeds.includes(dep), `${jobName}: if references undeclared need '${dep}'`);
+      if (dep === 'plan') assert.ok(Object.hasOwn(outputs.plan, output), `${jobName}: unknown plan output '${output}'`);
+      return outputs[dep]?.[output] ?? '';
     }
+    if (name.startsWith('inputs.')) return inputs[name.slice('inputs.'.length)];
     throw Error(`${jobName}: unsupported identifier '${name}' in if`);
   };
   const parseAtom = () => {
@@ -571,6 +584,93 @@ function evalJobIf(expr, {jobName, declaredNeeds, planOutputs, results, inputs, 
   assert.equal(idx, tokens.length, `${jobName}: trailing tokens in if`);
   return Boolean(out);
 }
+
+test('Release routes all five hosts to independent final stdlib shard pipelines', linux, () => {
+  const { jobs } = loadReleaseWorkflow();
+  const plan = computeReleasePlan({ bootstrap: 'full', prepareRunId: '100' });
+  const hosts = [];
+  for (const [name, rows] of [
+    ['host-sdk-core-non-darwin', plan.core_non_darwin_matrix.include],
+    ['host-sdk-core-darwin', plan.core_darwin_matrix.include],
+    ['host-sdk-darwin-x64', [{ platform: jobs['host-sdk-darwin-x64'].with.platform, runner: jobs['host-sdk-darwin-x64'].with.runner }]],
+  ]) {
+    const job = jobs[name];
+    assert.equal(job.uses, './.github/workflows/release-host-sdk.yml');
+    if (job.strategy) {
+      assert.equal(job.with.platform, '${{ matrix.platform }}');
+      assert.equal(job.with.runner, '${{ matrix.runner }}');
+    }
+    const shards = JSON.parse(job.with.stdlib_shards);
+    for (const { platform, runner } of rows) hosts.push({ platform, runner, shards });
+  }
+  assert.deepEqual(hosts.map(({ platform }) => platform).sort(), [
+    'darwin-arm64', 'darwin-x64', 'linux-aarch64', 'linux-x64', 'windows-x64',
+  ]);
+  for (const { platform, runner, shards } of hosts) {
+    assert.deepEqual(shards, platform.startsWith('darwin-') ? [1, 2] : [1, 2, 3], platform);
+    if (platform.startsWith('darwin-')) assert.equal(runner, 'macos-15', platform);
+    if (platform === 'windows-x64') assert.equal(runner, 'ubuntu-24.04', platform);
+  }
+  assert.equal(hosts.filter(({ runner }) => runner === 'macos-15').reduce((total, { shards }) => total + shards.length, 0), 4);
+  const reused = computeReleasePlan({
+    bootstrap: 'full', prepareRunId: '100', prepareHostCores: ['linux-x64', 'linux-aarch64'],
+  });
+  assert.deepEqual(reused.core_non_darwin_matrix.include.map(({ platform }) => platform), ['windows-x64']);
+  const onlyReused = computeReleasePlan({
+    bootstrap: 'full', prepareRunId: '100', prepareHostCores: ['linux-x64', 'linux-aarch64'],
+    platforms: 'linux-x64,linux-aarch64',
+  });
+  assert.equal(simulateReleaseDag({ jobs }, onlyReused).results['host-sdk-core-non-darwin'], 'skipped');
+});
+
+test('Release final stdlib cache hits skip the entire shard matrix and fan-in tolerates shard failures', linux, () => {
+  const { jobs } = loadReleaseWorkflow('release-host-sdk');
+  const names = ['stdlib-cache-probe', 'stdlib-shard', 'host-sdk-core'];
+  const [probe, shard, core] = names.map(name => jobs[name]);
+  assert.ok(names.every(name => jobs[name]['runs-on'] === '${{ inputs.runner }}'));
+  assert.equal(shard.needs, names[0]);
+  assert.deepEqual(core.needs, names.slice(0, 2));
+  assert.equal(shard['continue-on-error'], true);
+  assert.equal(shard.strategy['fail-fast'], false);
+  assert.equal(shard.strategy.matrix.shard, '${{ fromJSON(inputs.stdlib_shards) }}');
+  const lookup = probe.steps.find(s => s.id === 'std_cache');
+  const restore = core.steps.find(s => s.id === 'std_cache');
+  assert.equal(lookup.uses, 'actions/cache/restore@v6.1.0');
+  assert.equal(lookup.with['lookup-only'], true);
+  assert.equal(lookup.with.key, restore.with.key);
+  assert.equal(lookup.with.path, restore.with.path);
+  assert.equal(probe.if, restore.if);
+  const shouldRun = (jobName, { hit, results = {}, cancelled = false, inputs = {} } = {}) => {
+    const job = jobs[jobName];
+    return evalJobIf(job.if, {
+      jobName, declaredNeeds: [job.needs ?? []].flat(), results, cancelled, inputs,
+      outputs: { 'stdlib-cache-probe': { hit } },
+    });
+  };
+  assert.equal(shouldRun(names[0], { inputs: { bootstrap_mode: 'full', incremental: false } }), false);
+  assert.equal(shouldRun(names[0], { inputs: { bootstrap_mode: 'seed', incremental: false } }), true);
+  assert.equal(shouldRun(names[0], { inputs: { bootstrap_mode: 'fast', incremental: true } }), true);
+  assert.equal(shouldRun(names[1], { hit: 'true', results: { [names[0]]: 'success' } }), false);
+  assert.equal(shouldRun(names[1], { hit: 'false', results: { [names[0]]: 'success' } }), true);
+  for (const result of ['skipped', 'failure'])
+    assert.equal(shouldRun(names[1], { results: { [names[0]]: result } }), true);
+  for (const result of ['skipped', 'failure', 'success'])
+    assert.equal(shouldRun(names[2], { results: { [names[0]]: 'success', [names[1]]: result } }), true);
+  assert.equal(shouldRun(names[2], { cancelled: true }), false);
+  assert.equal(core.steps.find(s => s.id === 'std_shards')['continue-on-error'], true);
+});
+
+test('workflow, build, and SDK test sources use descriptive stage names', () => {
+  const retiredStage = /(?<![a-z0-9])h\x31(?![a-z0-9])/i;
+  assert.match(String.fromCharCode(72, 49) + '-bootstrap', retiredStage);
+  for (const dir of ['.github/workflows', 'build', 'tests/sdk_build']) {
+    for (const entry of fs.readdirSync(path.join(repo, dir), { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const file = path.join(entry.parentPath, entry.name);
+      assert.doesNotMatch(fs.readFileSync(file, 'utf8'), retiredStage, path.relative(repo, file));
+    }
+  }
+});
 
 function simulateReleaseDag(workflow, plan, {mode = plan.mode, failJobs = [], cancelled = false} = {}) {
   const jobs = workflow.jobs;
@@ -646,8 +746,30 @@ function simulateReleaseDag(workflow, plan, {mode = plan.mode, failJobs = [], ca
     }
     assert.ok(progressed, `cyclic or unresolved needs among: ${[...remaining].join(', ')}`);
   }
+  // Aggregate of the per-family package jobs: 'success' only if every planned family packaged.
+  const families = ['package-non-darwin', 'package-darwin', 'package-darwin-x64'];
+  results.package = families.every((job) => results[job] === 'success'
+    || (plan[`run_${job.replaceAll('-', '_')}`] !== true && results[job] === 'skipped')) ? 'success' : 'skipped';
   return {results, startTime, endTime};
 }
+
+test('release package families partition package_matrix', () => {
+  for (const plan of [
+    computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '100'}),
+    computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'windows-x64'}),
+    computeReleasePlan({mode: 'verify', bootstrap: 'full', prepareRunId: '100', platforms: 'darwin-x64'}),
+  ]) {
+    const keys = (m) => m.include.map((r) => r.key);
+    const families = [plan.package_non_darwin_matrix, plan.package_darwin_matrix, plan.package_darwin_x64_matrix];
+    assert.deepEqual(families.flatMap(keys).sort(), keys(plan.package_matrix).sort());
+    assert.ok(plan.package_non_darwin_matrix.include.every((r) => !r.host.startsWith('darwin-')));
+    assert.ok(plan.package_darwin_matrix.include.every((r) => r.host === 'darwin-arm64'));
+    assert.ok(plan.package_darwin_x64_matrix.include.every((r) => r.host === 'darwin-x64'));
+    assert.equal(plan.run_package_non_darwin, plan.package_non_darwin_matrix.include.length > 0);
+    assert.equal(plan.run_package_darwin, plan.package_darwin_matrix.include.length > 0);
+    assert.equal(plan.run_package_darwin_x64, plan.package_darwin_x64_matrix.include.length > 0);
+  }
+});
 
 test('release.yml decouples non-darwin and darwin lanes across full (with/without prepare reuse), seed, fast, subset, and failure scenarios', linux, () => {
   const workflow = loadReleaseWorkflow();
@@ -820,6 +942,17 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   assert.equal(failStage2Linux.results['host-sdk-extras-non-darwin'], 'skipped');
   assert.equal(failStage2Linux.results['cross-std-linux'], 'skipped');
   assert.equal(failStage2Linux.results.package, 'skipped');
+  // Per-family packaging: darwin-x64 needs nothing from the linux lane, so it still packages.
+  assert.equal(failStage2Linux.results['package-non-darwin'], 'skipped');
+  assert.equal(failStage2Linux.results['package-darwin'], 'skipped');
+  assert.equal(failStage2Linux.results['package-darwin-x64'], 'success');
+  assert.notEqual(failStage2Linux.results.publish, 'success');
+  const failExtrasDarwin = simulateReleaseDag(workflow, fullCold, {failJobs: ['host-sdk-extras-darwin']});
+  assert.equal(failExtrasDarwin.results['package-non-darwin'], 'success');
+  assert.equal(failExtrasDarwin.results['package-darwin'], 'skipped');
+  assert.equal(failExtrasDarwin.results['package-darwin-x64'], 'success');
+  assert.equal(failExtrasDarwin.results.package, 'skipped');
+  assert.notEqual(failExtrasDarwin.results.publish, 'success');
   assert.equal(failStage2Linux.results.publish, 'skipped');
 
   const failStage2Darwin = simulateReleaseDag(workflow, fullReused, {failJobs: ['stage2-darwin']});
@@ -849,4 +982,33 @@ test('release.yml decouples non-darwin and darwin lanes across full (with/withou
   for (const jobName of Object.keys(jobs).filter(n => n !== 'plan' && n !== 'stage2-linux' && n !== 'stage2-darwin')) {
     assert.equal(simCancelled.results[jobName], 'skipped', `${jobName} must skip on cancel`);
   }
+});
+
+test('every Linux-hosted cross-std target gets its own job; the iOS targets stay in one macOS job', () => {
+  const plan = computeReleasePlan({mode: 'publish-release', bootstrap: 'full', prepareRunId: '48219181432'});
+  const linux = plan.cross_linux_matrix.include;
+  const darwin = plan.cross_darwin_matrix.include;
+  const linuxTargets = CROSS_STD_BUILDS.filter(({host}) => !host.startsWith('darwin-')).flatMap(({targets}) => targets);
+  assert.ok(linuxTargets.length >= 4, 'fixture: android, ohos x2, wasi');
+  for (const job of linux) assert.equal(job.targets.length, 1, `Linux cross-std job builds one target: ${job.targets}`);
+  assert.deepEqual(linux.map(({targets}) => targets[0]).sort(), [...linuxTargets].sort());
+  assert.deepEqual(darwin.map(({targets}) => [...targets]), [['ios-aarch64', 'ios-simulator-aarch64', 'ios-simulator-x86_64']]);
+  // Every split job still names its own cross-std-<target> artifact for packaging.
+  for (const target of linuxTargets) assert.equal(plan.cross_run_ids[target] ?? '', '', target);
+});
+
+test('crossStdJobs splits a grouped Linux entry per target and leaves macOS groups alone', () => {
+  const grouped = [
+    {targets: ['ohos-aarch64', 'ohos-x86_64', 'wasm32-wasi'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
+    {targets: ['android-aarch64'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'android-ndk'},
+    {targets: ['ios-aarch64', 'ios-simulator-aarch64'], host: 'darwin-arm64', runner: 'macos-15', kind: 'xcode-ios'},
+  ];
+  assert.deepEqual(crossStdJobs(grouped), [
+    {targets: ['ohos-aarch64'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
+    {targets: ['ohos-x86_64'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
+    {targets: ['wasm32-wasi'], host: 'linux-x64', runner: 'ubuntu-24.04', kind: 'ohos'},
+    grouped[1],
+    grouped[2],
+  ]);
+  assert.equal(crossStdJobs(grouped)[4], grouped[2], 'the macOS group is passed through unchanged');
 });

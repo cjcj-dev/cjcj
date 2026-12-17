@@ -96,7 +96,7 @@ function toggleArgs(args){
 }
 
 test('runtime pin supplies the stdlib build switches',()=>{
-  assert.equal(loadPins().repos.runtime.sha,'c34ae1e6fb433b56808058519593c4257015466e');
+  assert.equal(loadPins().repos.runtime.sha,'cea6ea479c87954a42ed222e7f0727a4863a8213');
 });
 
 test('stdlib passes both CMake launchers to build.py when configured',{skip:process.platform!=='linux'},t=>{
@@ -105,13 +105,13 @@ test('stdlib passes both CMake launchers to build.py when configured',{skip:proc
     CMAKE_CXX_COMPILER_LAUNCHER:'/mock cache/cxx launcher',
   };
   for(const expected of [launchers,{}]){
-    const {child,buildLaunchers}=runStd(t,'std-bootstrap',[...coreOutputs,bc],{launchers:expected});
+    const {child,buildLaunchers}=runStd(t,'bootstrap-stdlib',[...coreOutputs,bc],{launchers:expected});
     assert.equal(child.status,0,child.stderr);
     assert.deepEqual(buildLaunchers,expected);
   }
 });
 
-for(const [stage,flags] of [['std-bootstrap',fastFlags],['stage1-std',fastFlags],['stage3-std',[]]]){
+for(const [stage,flags] of [['bootstrap-stdlib',fastFlags],['bootstrap-stdlib-rebuild',fastFlags],['final-stdlib',[]]]){
   test(`${stage}: build.py receives the expected stdlib switches`,t=>{
     if(process.platform==='linux'){
       const {child,buildArgs}=runStd(t,stage,[...coreOutputs,bc,ast],{include:true});
@@ -123,7 +123,7 @@ for(const [stage,flags] of [['std-bootstrap',fastFlags],['stage1-std',fastFlags]
   });
 
   test(`${stage}: validates the expected Linux stdlib outputs`,t=>{
-    const final=stage==='stage3-std';
+    const final=stage==='final-stdlib';
     if(process.platform==='linux'){
       const {child}=runStd(t,stage,[...coreOutputs,ast],{include:true});
       assert.equal(child.status,final?1:0,child.stderr);
@@ -136,9 +136,9 @@ for(const [stage,flags] of [['std-bootstrap',fastFlags],['stage1-std',fastFlags]
   });
 }
 
-test('stage3-std: Darwin validation requires dylibs without Linux bitcode',()=>{
+test('final-stdlib: Darwin validation requires dylibs without Linux bitcode',()=>{
   const tuple='darwin_aarch64_cjnative';
-  assert.deepEqual(requiredStdOutputs({stage:'stage3-std',tuple,os:'darwin',shared:'.dylib'}),[
+  assert.deepEqual(requiredStdOutputs({stage:'final-stdlib',tuple,os:'darwin',shared:'.dylib'}),[
     `modules/${tuple}/std/std.core.cjo`,`lib/${tuple}/libcangjie-std-core.a`,
     `runtime/lib/${tuple}/libcangjie-std-core.dylib`,'lib/libstdFFI.dylib',
   ]);
@@ -153,28 +153,28 @@ for(const cross of Object.keys(crossTuples)){
       ...(cross.startsWith('ohos-')?[`${modules}/std.interop.arkts.cjo`,`lib/${tuple}/libcangjie-std-interop.arkts.a`]:[]),
       `${modules}/std.ast.cjo`];
     if(cross==='android-aarch64'&&process.platform==='linux'){
-      const {child,buildArgs}=runStd(t,'stage1-std',outputs,{cross,include:true});
+      const {child,buildArgs}=runStd(t,'bootstrap-stdlib-rebuild',outputs,{cross,include:true});
       assert.equal(child.status,0,child.stderr);
       assert.deepEqual(toggleArgs(buildArgs),[]);
       assert.deepEqual(buildArgs.filter(arg=>arg.startsWith('--build-args=')),[deprecatedFlag]);
     }
-    for(const stage of [undefined,'std-bootstrap','stage1-std','stage3-std']){
+    for(const stage of [undefined,'bootstrap-stdlib','bootstrap-stdlib-rebuild','final-stdlib']){
       const interopFlags=cross.startsWith('ohos-')?['--build-args=--cfg=arkts_interop=on']:[];
       assert.deepEqual(stdlibBuildFlags(stage,cross),[...interopFlags,deprecatedFlag]);
     }
     // WASI uses its own producer. Windows/Linux release overlays come from prebuilt SDKs.
     if(!['wasm32-wasi','windows-x64','linux-x64'].includes(cross)){
-      assert.deepEqual(requiredStdOutputs({stage:'stage3-std',cross,tuple,os:'linux',shared:'.so',include:'/headers'}),outputs);
+      assert.deepEqual(requiredStdOutputs({stage:'final-stdlib',cross,tuple,os:'linux',shared:'.so',include:'/headers'}),outputs);
     }
   });
 }
 
-test('disposable stdlib stages pass --stdlib-opt-level -O1 without mutating AddCangjieSource.cmake; stage3-std and cross stay -O2',t=>{
-  assert.equal(stdlibDisposableOptimization('std-bootstrap'),'-O1');
-  assert.equal(stdlibDisposableOptimization('stage1-std'),'-O1');
-  assert.equal(stdlibDisposableOptimization('stage3-std'),null);
-  assert.equal(stdlibDisposableOptimization('std-bootstrap','android-aarch64'),null);
-  assert.equal(stdlibDisposableOptimization('stage1-std','ohos-aarch64'),null);
+test('disposable stdlib stages pass --stdlib-opt-level -O1 without mutating AddCangjieSource.cmake; final-stdlib and cross stay -O2',t=>{
+  assert.equal(stdlibDisposableOptimization('bootstrap-stdlib'),'-O1');
+  assert.equal(stdlibDisposableOptimization('bootstrap-stdlib-rebuild'),'-O1');
+  assert.equal(stdlibDisposableOptimization('final-stdlib'),null);
+  assert.equal(stdlibDisposableOptimization('bootstrap-stdlib','android-aarch64'),null);
+  assert.equal(stdlibDisposableOptimization('bootstrap-stdlib-rebuild','ohos-aarch64'),null);
 
   const cmakeOriginal=[
     '    if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)',
@@ -190,7 +190,7 @@ test('disposable stdlib stages pass --stdlib-opt-level -O1 without mutating AddC
   ].join('\n');
 
   if(process.platform!=='linux')return;
-  for(const stage of ['std-bootstrap','stage1-std']){
+  for(const stage of ['bootstrap-stdlib','bootstrap-stdlib-rebuild']){
     const {child,buildArgs,seenCmake,finalCmake}=runStd(t,stage,[...coreOutputs,bc],{cmakeSource:cmakeOriginal});
     assert.equal(child.status,0,child.stderr);
     assert.ok(buildArgs.includes('--stdlib-opt-level=-O1'),`${stage} must pass --stdlib-opt-level=-O1: ${JSON.stringify(buildArgs)}`);
@@ -198,15 +198,187 @@ test('disposable stdlib stages pass --stdlib-opt-level -O1 without mutating AddC
     assert.equal(seenCmake,cmakeOriginal,`${stage} must not mutate AddCangjieSource.cmake`);
     assert.equal(finalCmake,cmakeOriginal,`${stage} must leave AddCangjieSource.cmake untouched`);
   }
-  const failed=runStd(t,'stage1-std',[...coreOutputs,bc],{cmakeSource:cmakeOriginal,failBuild:true});
+  const failed=runStd(t,'bootstrap-stdlib-rebuild',[...coreOutputs,bc],{cmakeSource:cmakeOriginal,failBuild:true});
   assert.notEqual(failed.child.status,0);
   assert.equal(failed.seenCmake,cmakeOriginal);
   assert.equal(failed.finalCmake,cmakeOriginal);
 
-  // Final stage3-std must stay at default -O2 with no --stdlib-opt-level override.
-  const finalRun=runStd(t,'stage3-std',[...coreOutputs,bc,ast],{include:true,cmakeSource:cmakeOriginal});
+  // Final final-stdlib must stay at default -O2 with no --stdlib-opt-level override.
+  const finalRun=runStd(t,'final-stdlib',[...coreOutputs,bc,ast],{include:true,cmakeSource:cmakeOriginal});
   assert.equal(finalRun.child.status,0,finalRun.stderr);
-  assert.equal(finalRun.buildArgs.includes('--stdlib-opt-level'),false,'stage3-std must not pass --stdlib-opt-level');
-  assert.equal(finalRun.seenCmake,cmakeOriginal,'stage3-std must keep -O2');
+  assert.equal(finalRun.buildArgs.includes('--stdlib-opt-level'),false,'final-stdlib must not pass --stdlib-opt-level');
+  assert.equal(finalRun.seenCmake,cmakeOriginal,'final-stdlib must keep -O2');
   assert.equal(finalRun.finalCmake,cmakeOriginal);
+});
+
+test('isolated Ninja shards install the same final stdlib as the serial build', {
+  skip: process.platform !== 'linux' || process.arch !== 'x64',
+}, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj stdlib shards-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stdlib = path.join(dir, 'sources/runtime/stdlib');
+  const put = (file, content = 'fixture') => {
+    const dest = path.join(dir, file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, content);
+  };
+  for (const file of [
+    'sources/pcre2/README', `sdk/lib/${tuple}/libcangjie-ast-support.a`,
+    'sdk/schema/StdAstFormat.fbs', 'sdk/include/flatbuffers/StdAstFormat_generated.h',
+    'sdk/third_party/flatbuffers/bin/flatc', `runtime/lib/${tuple}/input.a`,
+    `runtime/runtime/lib/${tuple}/input.so`,
+  ]) put(file);
+  put('sources/runtime/stdlib/build.py', `import shutil, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+fault = Path('fault')
+if fault.exists() and fault.read_text() == args[0]:
+    fault.unlink()
+    sys.exit('injected ' + args[0])
+if args[0] == "clean":
+    shutil.rmtree("build", ignore_errors=True)
+elif args[0] == "build":
+    bc = "OFF" if "--stdlib-build-lto-bc" in args else "ON"
+    cmake_build_dir = "build/build"
+    subprocess.run(["cmake", "-G", "Ninja", "-S", ".", "-B", cmake_build_dir,
+                    "-DCANGJIE_STDLIB_BUILD_LTO_BC=" + bc], check=True)
+    import os
+    from subprocess import PIPE
+    env = os.environ.copy()
+    build_cmd = ["ninja"]
+    output = subprocess.Popen(build_cmd, cwd=cmake_build_dir, stdout=PIPE, env=env)
+    sys.stdout.buffer.write(output.communicate()[0])
+    sys.exit(output.returncode)
+elif args[0] == "install":
+    subprocess.run(["cmake", "--install", "build/build", "--prefix", args[-1]], check=True)
+    if fault.exists() and fault.read_text() == 'check':
+        fault.unlink()
+        (Path(args[-1]) / 'lib/libstdFFI.so').unlink()
+`);
+  put('sources/runtime/stdlib/input.cj', 'equal across runners');
+  put('sources/runtime/stdlib/CMakeLists.txt', `cmake_minimum_required(VERSION 3.16)
+project(shards LANGUAGES NONE)
+option(CANGJIE_STDLIB_BUILD_LTO_BC "" ON)
+foreach(pkg core ast collection math net unittest deriving)
+    set(native "\${CMAKE_CURRENT_BINARY_DIR}/${modules}/std.\${pkg}.a")
+    set(compiler "${process.execPath}" "\${CMAKE_CURRENT_SOURCE_DIR}/fake-cjc.mjs")
+    if(NOT pkg STREQUAL "core")
+        set(dependency "\${CMAKE_CURRENT_BINARY_DIR}/${modules}/std.core.a")
+    endif()
+    add_custom_command(OUTPUT "\${native}"
+        COMMAND $ENV{CMAKE_CANGJIE_COMPILER_LAUNCHER} \${compiler} --output "\${native}"
+        DEPENDS \${CMAKE_CURRENT_SOURCE_DIR}/input.cj \${dependency} VERBATIM)
+    add_custom_target(\${pkg} ALL DEPENDS "\${native}")
+    install(FILES "\${native}" "\${CMAKE_CURRENT_BINARY_DIR}/${modules}/std.\${pkg}.cjo" DESTINATION "${modules}")
+    if(CANGJIE_STDLIB_BUILD_LTO_BC)
+        set(bitcode "\${CMAKE_CURRENT_BINARY_DIR}/modules/${tuple}_bc/std/libstd.\${pkg}.bc")
+        add_custom_command(OUTPUT "\${bitcode}"
+            COMMAND $ENV{CMAKE_CANGJIE_COMPILER_LAUNCHER} \${compiler} --output "\${bitcode}"
+            DEPENDS "\${native}" VERBATIM)
+        add_custom_target(\${pkg}_bc ALL DEPENDS "\${bitcode}")
+        install(FILES "\${bitcode}" DESTINATION "${modules}")
+    endif()
+endforeach()
+${coreOutputs.slice(1).map(file => `file(WRITE "\${CMAKE_CURRENT_BINARY_DIR}/${file}" "fixture")
+install(FILES "\${CMAKE_CURRENT_BINARY_DIR}/${file}" DESTINATION "${path.dirname(file)}")`).join('\n')}
+`);
+  put('sources/runtime/stdlib/fake-cjc.mjs', `
+import fs from 'node:fs';
+import path from 'node:path';
+const output = process.argv.at(-1);
+fs.appendFileSync(new URL('./invocations', import.meta.url), path.basename(output) + '\\n');
+fs.mkdirSync(path.dirname(output), { recursive: true });
+fs.copyFileSync(new URL('./input.cj', import.meta.url), output);
+if (output.endsWith('.a')) fs.copyFileSync(output, output.slice(0, -2) + '.cjo');
+`);
+  const run = (command, args, encoding = 'utf8') => {
+    const result = spawnSync(command, args, { cwd: dir, encoding });
+    assert.ifError(result.error);
+    return result;
+  };
+  const build = (...extra) => run(process.execPath, [
+    path.join(repo, 'build/build-stdlib.mjs'), '--stage', 'final-stdlib', '--sources', 'sources',
+    '--runtime', 'runtime', '--sdk', 'sdk', '--jobs', '2', ...extra,
+  ]);
+  const ok = ({ status, stdout, stderr }) => assert.equal(status, 0, stdout + stderr);
+  ok(build('--out', 'serial'));
+  const files = (root) => fs.readdirSync(path.join(dir, root), { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => {
+      const file = path.join(entry.parentPath, entry.name);
+      return [path.relative(path.join(dir, root), file), fs.readFileSync(file, 'utf8')];
+    }).sort();
+  for (const index of [1, 2, 3]) {
+    const output = 'packages-' + index;
+    ok(build('--out', output, '--package-shard', index + '/3'));
+    fs.cpSync(path.join(dir, output), path.join(dir, 'packages'), { recursive: true });
+  }
+  assert.equal(fs.existsSync(path.join(stdlib, '.build-shard.py')), false);
+  const invocations = path.join(stdlib, 'invocations');
+  fs.writeFileSync(invocations, '');
+  ok(build('--out', 'reused', '--package-shards', 'packages'));
+  assert.equal(fs.readFileSync(invocations, 'utf8'), '', 'all package compiles came from shards');
+  assert.deepEqual(files('reused'), files('serial'));
+
+  // Execute the seed cache-miss steps with the real wrapper and a stage 3 sentinel.
+  const workflow = run('/usr/bin/python3', ['-c',
+    'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))["jobs"]["host-sdk-core"]["steps"]))',
+    path.join(repo, '.github/workflows/release-host-sdk.yml')]);
+  ok(workflow);
+  const steps = JSON.parse(workflow.stdout);
+  const commands = ['Build final std', 'Save final std for caching', 'Build stage 3'].map(name => {
+    const step = steps.find(s => s.name === name);
+    assert.ok(!step['continue-on-error']);
+    assert.doesNotMatch(step.if, /always\(|failure\(|cancelled\(/);
+    return step.run;
+  });
+  put('checkout/build/build-compiler.mjs', `import fs from 'node:fs'; fs.writeFileSync('../stage3', 'ran');`);
+  put('checkout/build/build-stdlib.mjs', `import { spawnSync } from 'node:child_process';
+const child = spawnSync(process.execPath, [${JSON.stringify(path.join(repo, 'build/build-stdlib.mjs'))}, ...process.argv.slice(2)], { stdio: 'inherit' });
+console.error('stdlib rc=' + child.status);
+process.exit(child.status ?? 1);`);
+  put('base/native/include/cangjie/CHIR/IR/AttributeInfo.h', 'class AttributeInfo {};');
+  // CMake canonicalizes the build root. Keep the launcher and generated paths identical.
+  fs.renameSync(path.join(dir, 'sources'), path.join(dir, 'src'));
+  for (const [target, link] of [['src', 'sources'], ['../runtime', 'base/runtime'], ['packages', 'stdlib-shards']])
+    fs.symlinkSync(target, path.join(dir, link));
+  for (const mode of ['unavailable', 'complete', 'build', 'install', 'check', 'partial']) {
+    await t.test('Release final std: ' + mode, () => {
+      for (const file of ['stage2', 'final-std', 'final-std.work', 'final-std-cache', 'stage3'])
+        fs.rmSync(path.join(dir, file), { recursive: true, force: true });
+      fs.symlinkSync('sdk', path.join(dir, 'stage2'));
+      fs.writeFileSync(invocations, '');
+      const failure = ['build', 'install', 'check'].includes(mode);
+      put('sources/runtime/stdlib/fault', failure ? mode : '');
+      const missing = path.join(dir, 'packages', modules, 'std.core.cjo');
+      const original = fs.readFileSync(missing);
+      if (mode === 'partial') fs.rmSync(missing);
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', commands.join('\n')], {
+        cwd: path.join(dir, 'checkout'), encoding: 'utf8',
+        env: { ...process.env, RUNNER_TEMP: dir, PLATFORM: 'linux-x64', SHARD: '',
+          SHARDS_DOWNLOADED: String(mode !== 'unavailable') },
+      });
+      if (mode === 'partial') fs.writeFileSync(missing, original);
+      const compiled = fs.readFileSync(invocations, 'utf8');
+      const cache = fs.existsSync(path.join(dir, 'final-std-cache'));
+      const stage3 = fs.existsSync(path.join(dir, 'stage3'));
+      const exits = result.stderr.match(/stdlib rc=\d+/g);
+      t.diagnostic(`${mode} ${exits} rc=${result.status} cache=${cache} stage3=${stage3} compiles=${compiled.split('\n').length - 1}`);
+      if (failure) assert.match(result.stderr, mode === 'check' ? /ENOENT.*libstdFFI\.so/ : new RegExp('injected ' + mode));
+      assert.equal(result.status, failure ? 1 : 0, result.stderr);
+      assert.deepEqual(exits, ['stdlib rc=' + result.status]);
+      assert.equal(cache, !failure);
+      assert.equal(stage3, !failure);
+      if (mode === 'unavailable') assert.match(compiled, /std.core.a/);
+      else assert.equal(compiled, mode === 'partial' ? 'std.core.a\n' : '');
+    });
+  }
+  fs.unlinkSync(path.join(dir, 'sources'));
+  fs.renameSync(path.join(dir, 'src'), path.join(dir, 'sources'));
+  fs.writeFileSync(invocations, '');
+  // A partial native package must fall back as a unit. The dependent bitcode can still be reused.
+  fs.rmSync(path.join(dir, 'packages', modules, 'std.core.cjo'));
+  ok(build('--out', 'partial', '--package-shards', 'packages'));
+  assert.equal(fs.readFileSync(invocations, 'utf8'), 'std.core.a\n');
+  assert.deepEqual(files('partial'), files('serial'));
 });

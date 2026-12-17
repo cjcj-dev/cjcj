@@ -17,6 +17,7 @@ import {
   SOURCE_REF_KEYS,
   prepareRunner,
 } from './config.mjs';
+import { STDLIB_SHARDS } from './stdlib-shards.mjs';
 
 export const RUN_ID_RE = /^[1-9][0-9]*$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -105,20 +106,17 @@ export function parseSourceRefs(raw) {
 /** Native-base hosts outside the CI SDK pair; Prepare gives each its own LLVM shard fan-out. */
 export const SHARDED_OTHER_PLATFORMS = Object.freeze(ALL_PLATFORMS.filter((platform) => !CI_SDK_PLATFORMS.includes(platform)));
 
-/** prepare.yml: native-base matrix, dual-arch Linux CI SDK gates and source overrides. */
+/** Prepare platform selection, runner labels and source overrides. */
 export function planPrepare(inputs = {}) {
   const platforms = parsePlatforms(inputs.platforms);
   const refs = parseSourceRefs(inputs.sourceRefs);
-  const ciSdkSet = new Set(CI_SDK_PLATFORMS);
-  const other = platforms.filter((platform) => !ciSdkSet.has(platform));
   return {
     bootstrap_mode: parseBootstrap(inputs.bootstrapMode, 'prepare'),
     linux_runner: prepareRunner(CI_SDK_PLATFORM),
     arm64_runner: prepareRunner('linux-aarch64'),
-    build_other: other.length > 0,
-    native_matrix: { include: other.map((platform) => ({ platform, runner: prepareRunner(platform) })) },
     build_ci_sdk: platforms.includes(CI_SDK_PLATFORM),
     build_ci_sdk_arm64: platforms.includes('linux-aarch64'),
+    stdlib_shards: STDLIB_SHARDS,
     // Per-platform native-base gates and runners for the non-CI-SDK hosts. Each one has its
     // own probe -> K=4 shard -> native-base chain, so a job-level `if` needs a scalar flag.
     ...Object.fromEntries(SHARDED_OTHER_PLATFORMS.flatMap((platform) => {

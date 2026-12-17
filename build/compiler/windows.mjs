@@ -1,7 +1,7 @@
 /**
  * Windows (MinGW/Clang) specifics for stage builds: import-library selection
  * for mimalloc and the C++ runtime, MinGW runtime staging, verification of
- * the C++ runtime DLL imports and the stage0 forwarder executable.
+ * the C++ runtime DLL imports and the stage1 forwarder executable.
  */
 
 import sync from 'node:fs';
@@ -413,7 +413,7 @@ export function copyWindowsHostRuntimeDlls(host, destBin, platform) {
   }
 }
 
-const WINDOWS_STAGE0_FORWARDER = `#define WIN32_LEAN_AND_MEAN
+const WINDOWS_STAGE1_FORWARDER = `#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <wchar.h>
 int wmain(void) {
@@ -422,7 +422,7 @@ int wmain(void) {
   if (!n || n >= 32768) return 126;
   wchar_t *slash = wcsrchr(target, L'\\\\');
   if (!slash) return 126;
-  const wchar_t sub[] = L"cjc-stage0.exe";
+  const wchar_t sub[] = L"cjc-stage1.exe";
   if ((size_t)(slash + 1 - target) + sizeof(sub) / sizeof(*sub) > 32768) return 126;
   wmemcpy(slash + 1, sub, sizeof(sub) / sizeof(*sub));
   const wchar_t *raw = GetCommandLineW();
@@ -447,18 +447,18 @@ int wmain(void) {
 }
 `;
 
-export function buildWindowsStage0Forwarder(dest, mingw) {
+export function buildWindowsStage1Forwarder(dest, mingw) {
   if (!mingw)
-    throw Error('CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Windows stage0 forwarder');
+    throw Error('CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Windows stage1 forwarder');
   const cc = path.join(
     mingw,
     process.platform === 'win32' ? 'bin/clang.exe' : 'bin/x86_64-w64-mingw32-clang',
   );
-  const tmpSrc = dest + '.stage0-forwarder.c';
-  const object = dest + '.stage0-forwarder.o';
+  const tmpSrc = dest + '.stage1-forwarder.c';
+  const object = dest + '.stage1-forwarder.o';
   const env = shimCompileEnvironment(process.env, process.platform);
   const launcher = env.CMAKE_C_COMPILER_LAUNCHER;
-  sync.writeFileSync(tmpSrc, WINDOWS_STAGE0_FORWARDER);
+  sync.writeFileSync(tmpSrc, WINDOWS_STAGE1_FORWARDER);
   try {
     if (launcher)
       run(...compilerInvocation(cc, ['-municode', '-O2', '-c', tmpSrc, '-o', object], launcher), {

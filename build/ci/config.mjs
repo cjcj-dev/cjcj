@@ -46,8 +46,8 @@ export const CI_HOSTS = Object.freeze(
 
 /**
  * Balanced shards for `test-sdk.mjs --mode packages` in ci.yml.
- * Every workspace test-member in cjpm.toml plus packages/compiler_unittest
- * appears in exactly one shard (verified by tests/sdk_build/ci_modules.test.mjs).
+ * Every workspace test-member in cjpm.toml appears in exactly one shard, and every
+ * packages/compiler_unittest @Test class in exactly one compiler-unittest-* shard (verified by tests/sdk_build/ci_modules.test.mjs).
  */
 export const CI_TEST_SHARDS = Object.freeze([
   Object.freeze({
@@ -63,16 +63,28 @@ export const CI_TEST_SHARDS = Object.freeze([
       'cjcj::conditional_compilation',
       'cjcj::modules',
       'cjcj::macro_pkg',
-      'cjcj::meta_transformation',
       'cjcj::mangle',
-      'cjcj::sema',
     ]),
+  }),
+  // sema is the largest frontend package (~109k source lines, 236 @TestCase) and was
+  // the long pole of the old combined frontend shard (25m41s), so it runs on its own.
+  Object.freeze({
+    shard: 'sema',
+    modules: Object.freeze(['cjcj::sema']),
+  }),
+  // chir carries ~2/3 of the backend @TestCase count (781 of ~1.2k), so it runs alone.
+  // Keep the 'backend' name: ci.yml saves the sccache only from that shard.
+  Object.freeze({
+    shard: 'chir',
+    modules: Object.freeze(['cjcj::chir']),
   }),
   Object.freeze({
     shard: 'backend',
     modules: Object.freeze([
-      'cjcj::chir',
       'cjcj::codegen',
+      // meta_transformation depends on cjcj::chir; codegen already builds chir here,
+      // so keeping it out of 'frontend' stops that shard compiling sema and chir.
+      'cjcj::meta_transformation',
       'cjcj::incremental_compilation',
       'cjcj::frontend',
       'cjcj::frontend_tool',
@@ -80,9 +92,39 @@ export const CI_TEST_SHARDS = Object.freeze([
       'cjc',
     ]),
   }),
+  // compiler_unittest is the slowest member (27m single shard), so its @Test
+  // classes are split into two --filter shards balanced by @TestCase count.
+  // Every @Test class must be listed in exactly one shard (ci_modules.test.mjs).
   Object.freeze({
-    shard: 'compiler-unittest',
+    shard: 'compiler-unittest-1',
     member: 'packages/compiler_unittest',
+    classes: Object.freeze([
+      'ASTCABICompatibilityTest', 'ASTContextLookupTest', 'ASTTypeValidatorDiagnosticTest',
+      'ArenaMonoSourceTest', 'BodyTypeckResultsTest', 'BoundMethodReferenceTest', 'CGModuleTest',
+      'CallArgumentChoicesTest', 'CheckCjdTest', 'CjoValidationDiagnosticTest', 'CjoVersionTest',
+      'ConditionalCompilationTest', 'ConstructorReceiverPipelineTest', 'DesugarFastPathsTest',
+      'DriverToolOptionsTest', 'EngineTest', 'GIMResolverIntegrationTest',
+      'InitializationControlFlowTest', 'LocalCaptureSourceTest', 'NumericAliasBackportTest',
+      'ObjCPreambleTest', 'OverrideFunctionResolverTest', 'ParseIncrTest',
+      'ReadOnlyAstDesugarTest', 'SemaHotspotContractsTest', 'TempFileManagerTest', 'ToStringTest',
+      'TokenSerializationTest', 'UpstreamInferenceTest', 'WasmConditionsTest',
+      'WaveFrontierDeterminismTest',
+    ]),
+  }),
+  Object.freeze({
+    shard: 'compiler-unittest-2',
+    member: 'packages/compiler_unittest',
+    classes: Object.freeze([
+      'APILevelVersionTest', 'ASTToSourceTest', 'ArkTSInteropTest', 'ArrayCloneMetadataTest',
+      'BackportCore1129Test', 'BackportJava1129', 'CanonicalizationOrderTest', 'CatchUnitAnyTest',
+      'CfgAPILevelTest', 'ConditionalCompilationFixtureTest', 'CreateTest', 'DriverTest',
+      'ErrorMessageTest', 'FrozenModalInstantiationTest', 'GetTopOverriddenFuncDeclTest',
+      'ImportSearchPathTest', 'InstantiatedMemberDiagnosticsTest', 'MacroMsgFormatBindingsTest',
+      'MockDefaultPrepareTest', 'MonoCollectorTest', 'OptionTrailingLambdaTest',
+      'ParallelBodyOrderTest', 'ParseCommentTest', 'ParseJsonTest', 'ReentrantBindingsTest',
+      'SearchTest', 'SemaTypeCheckerPortTest', 'SemaTypeCheckerTest', 'TestA', 'ToolchainTest',
+      'TypeManagerUsedExtendIndexTest', 'UtilsTest',
+    ]),
   }),
 ]);
 

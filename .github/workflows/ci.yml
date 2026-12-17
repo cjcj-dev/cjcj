@@ -12,7 +12,7 @@ name: CI
         required: false
         default: ''
       full_bootstrap:
-        description: 'Run full stage0->stage2 bootstrap instead of fast incremental build on top of Prepare ci-sdk'
+        description: 'Bootstrap stages 1 and 2 using the official SDK. The default builds incrementally from the Prepare CI SDK.'
         type: boolean
         required: false
         default: false
@@ -43,8 +43,17 @@ jobs:
         node build/ci.mjs check-pins
         python3 -m py_compile scripts/objc_preamble_unit.py test/store_strength/test_checker.py
         node --test runtime_shim/tests/compiler_heap_defaults.test.mjs runtime_shim/tests/mimalloc_vendor.test.mjs tests/sdk_build/*.test.mjs
+    - name: Restore the actionlint binary
+      id: actionlint_cache
+      uses: actions/cache@v6.1.0
+      with:
+        path: ~/go/bin/actionlint
+        key: actionlint-v1.7.12-${{ runner.os }}-${{ runner.arch }}
+    - name: Install actionlint
+      if: steps.actionlint_cache.outputs.cache-hit != 'true'
+      run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
     - name: Lint workflows
-      run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml
+      run: ~/go/bin/actionlint .github/workflows/*.yml
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -93,6 +102,12 @@ jobs:
         name: ci-sdk-${{ matrix.platform }}
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run }}
+    - name: Digest the CI SDK
+      id: sdk_digest
+      if: env.FAST_CI == 'true'
+      # Key incremental caches by SDK content, not by the Prepare run ID: a Prepare
+      # rerun that reproduces the same SDK keeps every warm target cache.
+      run: echo "sha256=$(find . -maxdepth 1 -type f -name 'ci-sdk*' -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
     - uses: actions/download-artifact@v8.0.2
       if: env.FAST_CI != 'true'
       with:
@@ -122,9 +137,9 @@ jobs:
       uses: actions/cache/restore@v6.1.0
       with:
         path: ${{ runner.temp }}/ci-target-cache.tar
-        key: cjcj-ci-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run }}-${{ github.sha }}-${{ github.run_id }}
+        key: cjcj-ci-target-v1-${{ matrix.platform }}-${{ steps.sdk_digest.outputs.sha256 }}-${{ github.sha }}-${{ github.run_id }}
         restore-keys: |
-          cjcj-ci-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run }}-
+          cjcj-ci-target-v1-${{ matrix.platform }}-${{ steps.sdk_digest.outputs.sha256 }}-
     - name: Unpack incremental CI target cache
       if: env.FAST_CI == 'true' && steps.target_cache.outputs.cache-matched-key != ''
       run: |-
@@ -146,16 +161,16 @@ jobs:
       uses: actions/cache/save@v6.1.0
       with:
         path: ${{ runner.temp }}/ci-target-cache.tar
-        key: cjcj-ci-target-v1-${{ matrix.platform }}-${{ needs.plan.outputs.prepare_run }}-${{ github.sha }}-${{ github.run_id }}
+        key: cjcj-ci-target-v1-${{ matrix.platform }}-${{ steps.sdk_digest.outputs.sha256 }}-${{ github.sha }}-${{ github.run_id }}
     - name: Build and smoke test this checkout (full bootstrap)
       if: env.FAST_CI != 'true'
       run: |-
         node build/setup.mjs sources --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src
-        node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage0
-        node build/build-stdlib.mjs --stage std-bootstrap --sources ../src --sdk ../stage0 --runtime ../base/runtime --out ../initial
-        rm -rf ../stage0 ../stage0.target
-        node build/build-stdlib.mjs --stage stage1-std --sources ../src --sdk ../initial --runtime ../base/runtime --out ../stage1
-        node build/build-compiler.mjs --stage stage2 --sdk ../initial --std ../stage1 --native ../base/native --host-sdk ../base/host --out ../current
+        node build/build-compiler.mjs --stage stage1 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage1
+        node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --sdk ../stage1 --runtime ../base/runtime --out ../bootstrap-stdlib
+        rm -rf ../stage1 ../stage1.target
+        node build/build-stdlib.mjs --stage bootstrap-stdlib-rebuild --sources ../src --sdk ../bootstrap-stdlib --runtime ../base/runtime --out ../bootstrap-stdlib-rebuild
+        node build/build-compiler.mjs --stage stage2 --sdk ../bootstrap-stdlib --std ../bootstrap-stdlib-rebuild --native ../base/native --host-sdk ../base/host --out ../current
         node build/test-sdk.mjs --sdk ../current --mode smoke
     - name: Check generic tuple payload against the rebuilt stdlib
       if: matrix.platform == 'linux-x64'
@@ -189,6 +204,11 @@ jobs:
         name: ci-sdk-linux-x64
         github-token: ${{ github.token }}
         run-id: ${{ needs.plan.outputs.prepare_run }}
+    - name: Digest the CI SDK
+      id: sdk_digest
+      # Key incremental caches by SDK content, not by the Prepare run ID: a Prepare
+      # rerun that reproduces the same SDK keeps every warm target cache.
+      run: echo "sha256=$(find . -maxdepth 1 -type f -name 'ci-sdk*' -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode ci
     - uses: ./.github/actions/sccache
@@ -203,10 +223,10 @@ jobs:
       uses: actions/cache/restore@v6.1.0
       with:
         path: ${{ runner.temp }}/ci-target-cache.tar
-        key: cjcj-ci-target-v1-linux-x64-${{ needs.plan.outputs.prepare_run }}-${{ github.sha }}-${{ github.run_id }}
+        key: cjcj-ci-target-v1-linux-x64-${{ steps.sdk_digest.outputs.sha256 }}-${{ github.sha }}-${{ github.run_id }}
         restore-keys: |
-          cjcj-ci-target-v1-linux-x64-${{ needs.plan.outputs.prepare_run }}-${{ github.sha }}-
-          cjcj-ci-target-v1-linux-x64-${{ needs.plan.outputs.prepare_run }}-
+          cjcj-ci-target-v1-linux-x64-${{ steps.sdk_digest.outputs.sha256 }}-${{ github.sha }}-
+          cjcj-ci-target-v1-linux-x64-${{ steps.sdk_digest.outputs.sha256 }}-
     - name: Unpack incremental CI target cache
       if: steps.target_cache.outputs.cache-matched-key != ''
       run: |-

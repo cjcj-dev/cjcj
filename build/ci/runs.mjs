@@ -84,9 +84,21 @@ export function listRunJobs({ repo, runId, gh = defaultGh }) {
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 /**
- * Bootstrap recipes and new inputs can live outside the compiler source tree.
- * For shallow checkouts, allow only a single in-place root README edit reported
- * by Compare. This also excludes truncated file lists and renames.
+ * Paths that no build reads: root Markdown, docs/ and the tests/ tree (compiler regression
+ * suites run by tests/run.py and the node tests in tests/sdk_build). This is an allowlist on
+ * purpose: bootstrap recipes and new inputs can live anywhere else (build/**, .github/**,
+ * test/, unittests/, new top-level files), so any other path means "different tree".
+ */
+export const INERT_PATH_RE = /^(?:[^/]+\.md|docs\/.+|tests\/.+)$/;
+const INERT_STATUSES = new Set(['added', 'modified', 'removed']);
+// Compare lists at most 300 files; a full page may be truncated.
+const COMPARE_MAX_FILES = 300;
+
+/**
+ * Returns true iff `headSha` is strictly ahead of `baseSha` and every changed path is inert
+ * (INERT_PATH_RE), so artifacts built at `baseSha` are byte-for-byte what `headSha` builds.
+ * Uses Compare so shallow checkouts need no history. Fails closed on API errors, diverged or
+ * behind histories, possibly truncated file lists, renames/copies and any unknown path.
  */
 export function sameCompilerTree({ repo, baseSha, headSha, gh = defaultGh }) {
   if (![baseSha, headSha].every((sha) => typeof sha === 'string' && SHA_RE.test(sha))) return false;
@@ -95,9 +107,10 @@ export function sameCompilerTree({ repo, baseSha, headSha, gh = defaultGh }) {
     const data = JSON.parse(gh(['api', `repos/${repo}/compare/${baseSha}...${headSha}`]));
     if (data?.status !== 'ahead' || data.behind_by !== 0 ||
         !Number.isSafeInteger(data.ahead_by) || data.ahead_by <= 0) return false;
-    if (!Array.isArray(data.files) || data.files.length !== 1) return false;
-    const [file] = data.files;
-    return file?.filename === 'README.md' && file.status === 'modified' && !Object.hasOwn(file, 'previous_filename');
+    if (!Array.isArray(data.files) || data.files.length === 0 || data.files.length >= COMPARE_MAX_FILES) return false;
+    return data.files.every((file) =>
+      typeof file?.filename === 'string' && INERT_PATH_RE.test(file.filename) &&
+      INERT_STATUSES.has(file.status) && !Object.hasOwn(file, 'previous_filename'));
   } catch {
     return false;
   }

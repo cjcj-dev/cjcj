@@ -57,6 +57,7 @@ jobs:
       build_ci_sdk_arm64: ${{ steps.plan.outputs.build_ci_sdk_arm64 }}
       llvm_ref: ${{ steps.plan.outputs.llvm_ref }}
       runtime_ref: ${{ steps.plan.outputs.runtime_ref }}
+      stdlib_shards: ${{ steps.plan.outputs.stdlib_shards }}
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
@@ -110,29 +111,60 @@ jobs:
         LLVM_REF: ${{ needs.plan.outputs.llvm_ref }}
         RUNTIME_REF: ${{ needs.plan.outputs.runtime_ref }}
       id: refs
+    # Warm fast path: when the runtime, LLVM and cjbind inputs all match a previous run, restore
+    # the packed native-base.tar (and Linux runtime-tests.tar) directly instead of restoring ~2GB
+    # of unpacked LLVM and re-archiving it. The key also pins the exact llvm/runtime HEADs written
+    # to llvm.ref/runtime.ref and the host SDK (build/pins.json), which the subtree-scoped
+    # component keys deliberately ignore. On a miss every step below runs exactly as before.
+    # Runtime and LLVM stay sequential on a double miss: they use separate sccache sessions in
+    # this job and each saturates the runner, so splitting them needs another job and artifact hop.
+    - &native_base_key_step
+      name: Compute packed native base key
+      id: native_base_key
+      env:
+        LLVM_KEY: &llvm_cache_key llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/download.mjs', 'build/lib/elf-glibc.mjs', 'build/lib/environment.mjs', 'build/lib/llvm-shards.mjs', 'build/lib/platforms.mjs', 'build/lib/sdk-install.mjs', 'runtime_shim/**', 'build/ci/source-keys.mjs') }}
+        RUNTIME_KEY: &runtime_cache_key runtime-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/common.mjs', 'build/lib/**', 'build/ci/source-keys.mjs') }}
+        CJBIND_KEY: &cjbind_cache_key cjbind-v1-${{ env.PLATFORM }}-${{ steps.refs.outputs.cjbind }}
+        EXACT_REFS: ${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime }}
+        RECIPE: ${{ hashFiles('build/pins.json', 'build/setup.mjs', 'build/ci/artifacts.mjs', 'build/ci.mjs') }}
+      run: |-
+        digest=$(printf '%s\n' "$LLVM_KEY" "$RUNTIME_KEY" "$CJBIND_KEY" "$EXACT_REFS" "$RECIPE" | { sha256sum 2>/dev/null || shasum -a 256; })
+        echo "key=native-base-v1-$PLATFORM-${digest%% *}" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v6.1.0
+      id: native_base_cache
+      with:
+        path: &native_base_cache_path |-
+          native-base.tar
+          runtime-tests.tar
+        key: ${{ steps.native_base_key.outputs.key }}
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && steps.native_base_cache.outputs.cache-hit != 'true'
     - name: Install build dependencies
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode prepare
     - name: Install bootstrap SDK
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs host-sdk --platform "$PLATFORM" --out ../base/host
     - uses: actions/cache@v6.1.0
       id: cjbind
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
       with:
         path: cjbind-cache
-        key: cjbind-v1-${{ env.PLATFORM }}-${{ steps.refs.outputs.cjbind }}
+        key: *cjbind_cache_key
     - name: Install cjbind
-      if: steps.cjbind.outputs.cache-hit != 'true'
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.cjbind.outputs.cache-hit != 'true'
       run: node build/setup.mjs cjbind --platform "$PLATFORM" --host-sdk ../base/host --out cjbind-cache
     - name: Stage cjbind
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: cp -R cjbind-cache ../base/tools
     - uses: actions/cache@v6.1.0
       id: runtime_cache
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
       with:
         path: runtime-native-cache
-        key: runtime-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.bounds }}-${{ steps.pin_hash.outputs.runtime_core }}-${{ hashFiles('build/build-runtime.mjs', 'build/common.mjs', 'build/lib/**', 'build/ci/source-keys.mjs') }}
+        key: *runtime_cache_key
     - name: Stage cached runtime and Linux test inputs
       if: steps.runtime_cache.outputs.cache-hit == 'true'
       run: |-
@@ -140,7 +172,7 @@ jobs:
         if [[ "$RUNNER_OS" == Linux ]]; then mv runtime-native-cache/language ../language; fi
     - uses: ./.github/actions/sccache
       id: runtime_session
-      if: steps.runtime_cache.outputs.cache-hit != 'true'
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
       with:
         component: native-runtime
         platform: ${{ env.PLATFORM }}
@@ -153,7 +185,7 @@ jobs:
         s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
         s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
     - name: Build the runtime
-      if: steps.runtime_cache.outputs.cache-hit != 'true'
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
       run: |-
         node build/build-runtime.mjs --platform "$PLATFORM" --sources ../sources --out ../base/runtime --language-inputs ../language
         rm -rf ../base/runtime.work
@@ -166,7 +198,7 @@ jobs:
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
     - name: Archive deferred runtime test inputs
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --archive runtime-tests.tar --dir ../language
     - uses: actions/upload-artifact@v7.0.2
       if: runner.os == 'Linux'
@@ -177,10 +209,11 @@ jobs:
         if-no-files-found: error
     - uses: actions/cache@v6.1.0
       id: llvm_cache
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
       # LLVM configure reads only the runtime layout sources; runtime_layout keys exactly those.
       with:
         path: llvm-native-cache
-        key: &llvm_cache_key llvm-native-v4-${{ env.PLATFORM }}-${{ steps.refs.outputs.llvm }}-${{ steps.refs.outputs.runtime_layout }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-llvm.mjs', 'build/common.mjs', 'build/lib/**', 'runtime_shim/**', 'build/ci/source-keys.mjs') }}
+        key: *llvm_cache_key
     - name: Stage cached LLVM
       if: steps.llvm_cache.outputs.cache-hit == 'true'
       run: mv llvm-native-cache ../base/native
@@ -189,7 +222,7 @@ jobs:
     # upload nothing and the bucket already holds them; a missing artifact only costs time.
     - name: Download LLVM shard caches
       id: shard_download
-      if: steps.llvm_cache.outputs.cache-hit != 'true'
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       uses: actions/download-artifact@v8.0.2
       continue-on-error: true
       with:
@@ -204,7 +237,7 @@ jobs:
       run: node build/ci.mjs llvm-shard-seed --from "$RUNNER_TEMP/llvm-shard-sccache" --dir "$RUNNER_TEMP/sccache-native"
     - uses: ./.github/actions/sccache
       id: llvm_session
-      if: steps.llvm_cache.outputs.cache-hit != 'true'
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       with:
         component: native
         platform: ${{ env.PLATFORM }}
@@ -217,7 +250,7 @@ jobs:
         s3-access-key-id: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
         s3-secret-access-key: ${{ secrets.SCCACHE_AWS_SECRET_ACCESS_KEY }}
     - name: Build LLVM, CJDB and the compiler shim
-      if: steps.llvm_cache.outputs.cache-hit != 'true'
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       run: node build/build-llvm.mjs --platform "$PLATFORM" --sources ../sources --out ../base/native --work ../native-work
     - uses: ./.github/actions/sccache
       if: always() && steps.llvm_session.outcome == 'success'
@@ -228,16 +261,22 @@ jobs:
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
     - name: Archive native base
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
       run: node build/setup.mjs pack --archive native-base.tar --dir ../base
     - name: Stage built runtime for caching
-      if: steps.runtime_cache.outputs.cache-hit != 'true'
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.runtime_cache.outputs.cache-hit != 'true'
       run: |-
         mkdir -p runtime-native-cache
         mv ../base/runtime runtime-native-cache/
         if [[ "$RUNNER_OS" == Linux ]]; then mv ../language runtime-native-cache/; fi
     - name: Stage built LLVM for caching
-      if: steps.llvm_cache.outputs.cache-hit != 'true'
+      if: steps.native_base_cache.outputs.cache-hit != 'true' && steps.llvm_cache.outputs.cache-hit != 'true'
       run: mv ../base/native llvm-native-cache
+    - uses: actions/cache/save@v6.1.0
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
+      with:
+        path: *native_base_cache_path
+        key: ${{ steps.native_base_key.outputs.key }}
     - uses: actions/upload-artifact@v7.0.2
       with:
         name: native-base-${{ env.PLATFORM }}
@@ -303,15 +342,25 @@ jobs:
     env:
       PLATFORM: linux-x64
     outputs:
-      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+      hit: &llvm_probe_hit ${{ steps.native_base_cache.outputs.cache-hit == 'true' || steps.llvm_cache.outputs.cache-hit == 'true' }}
     steps: &llvm_probe_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
     - *pin_hash_step
     - *refs_step
+    # A packed native-base hit restores the whole base without touching LLVM, so it must
+    # skip the shards too even when the unpacked LLVM entry has been evicted.
+    - *native_base_key_step
+    - uses: actions/cache/restore@v6.1.0
+      id: native_base_cache
+      with:
+        path: *native_base_cache_path
+        key: ${{ steps.native_base_key.outputs.key }}
+        lookup-only: true
     - uses: actions/cache/restore@v6.1.0
       id: llvm_cache
+      if: steps.native_base_cache.outputs.cache-hit != 'true'
       with:
         path: llvm-native-cache
         key: *llvm_cache_key
@@ -325,7 +374,7 @@ jobs:
     env:
       PLATFORM: linux-aarch64
     outputs:
-      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+      hit: *llvm_probe_hit
     steps: *llvm_probe_steps
   llvm-shard-linux-x64:
     needs:
@@ -418,7 +467,7 @@ jobs:
     env:
       PLATFORM: windows-x64
     outputs:
-      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+      hit: *llvm_probe_hit
     steps: *llvm_probe_steps
   llvm-shard-windows-x64:
     needs:
@@ -444,7 +493,7 @@ jobs:
     env:
       PLATFORM: darwin-arm64
     outputs:
-      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+      hit: *llvm_probe_hit
     steps: *llvm_probe_steps
   llvm-shard-darwin-arm64:
     needs:
@@ -470,7 +519,7 @@ jobs:
     env:
       PLATFORM: darwin-x64
     outputs:
-      hit: ${{ steps.llvm_cache.outputs.cache-hit }}
+      hit: *llvm_probe_hit
     steps: *llvm_probe_steps
   llvm-shard-darwin-x64:
     needs:
@@ -487,55 +536,69 @@ jobs:
     env:
       PLATFORM: darwin-x64
     steps: *llvm_shard_steps
-  ci-sdk:
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.native-base-linux-x64.result == 'success' && needs.plan.outputs.build_ci_sdk == 'true' }}
-    needs:
-    - plan
-    - native-base-linux-x64
+  bootstrap-x64:
+    needs: [plan, native-base-linux-x64]
+    if: ${{ !cancelled() && needs.native-base-linux-x64.result == 'success' && needs.plan.outputs.build_ci_sdk == 'true' }}
     runs-on: ${{ needs.plan.outputs.linux_runner }}
-    timeout-minutes: 180
+    timeout-minutes: 120
+    outputs: &bootstrap_outputs
+      final_std_key: ${{ steps.final_std_key.outputs.key }}
+      final_std_hit: ${{ steps.final_std_cache.outputs.cache-hit }}
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: linux-x64
       VERSION: ${{ inputs.version }}
       BOOTSTRAP_MODE: ${{ needs.plan.outputs.bootstrap_mode }}
       SEED_RUN_ID: ${{ fromJSON(needs.plan.outputs.seed).runId }}
-      SEED_SHA: ${{ fromJSON(needs.plan.outputs.seed).sha }}
-    steps: &ci_sdk_steps
+    steps: &bootstrap_steps
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-runner
       id: pins
       with:
         swap: 'true'
-    - name: Compute component pin hashes
-      id: pin_hash
-      run: node build/ci.mjs pin-hash --platform "$PLATFORM" --components stdlib,llvm --github-output "$GITHUB_OUTPUT"
     - uses: actions/download-artifact@v8.0.2
       with:
         name: native-base-${{ env.PLATFORM }}
     - name: Unpack native base
       id: base
       run: node build/ci.mjs unpack-base --dir ../base --github-output "$GITHUB_OUTPUT"
-    - name: Fetch bootstrap and SDK sources
-      id: refs
-      run: |-
-        node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2,compiler --override "runtime=$(cat ../base/runtime.ref)"
-        stdlib_tree=$(git -C ../src/runtime rev-parse --verify HEAD:stdlib)
-        runtime_tree=$(git -C ../src/runtime rev-parse --verify HEAD:runtime)
-        {
-          echo "llvm=$(cat ../base/llvm.ref)"
-          echo "stdlib_tree=$stdlib_tree"
-          echo "runtime_tree=$runtime_tree"
-        } >> "$GITHUB_OUTPUT"
+    - name: Restore the stage 2 compiler
+      id: stage2_cache
+      if: env.BOOTSTRAP_MODE == 'full'
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: stage2.tar
+        key: stage2-v1-${{ env.PLATFORM }}-${{ github.sha }}-${{ steps.base.outputs.refs }}-${{ env.VERSION }}
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
     - uses: ./.github/actions/sccache
       with:
-        component: prepare-ci-sdk
+        component: prepare-bootstrap
         platform: ${{ env.PLATFORM }}
         pin: ${{ steps.pins.outputs.sccache }}
         cache-size: 1G
         sccache-version: ${{ steps.pins.outputs.sccache }}
+    - name: Fetch stdlib sources for bootstrap
+      if: env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'
+      id: sources
+      run: node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+    - name: Build stage 1 compiler (bootstrap with official SDK)
+      if: steps.sources.outcome == 'success'
+      run: node build/build-compiler.mjs --stage stage1 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage1
+    - name: Build bootstrap stdlib
+      if: steps.sources.outcome == 'success'
+      run: |-
+        node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage1 --out ../bootstrap-stdlib
+        rm -rf ../stage1 ../stage1.target
+        node build/build-stdlib.mjs --stage bootstrap-stdlib-rebuild --sources ../src --runtime ../base/runtime --sdk ../bootstrap-stdlib --out ../bootstrap-stdlib-rebuild
+    - name: Build stage 2
+      if: steps.sources.outcome == 'success'
+      run: |-
+        node build/build-compiler.mjs --stage stage2 --sdk ../bootstrap-stdlib --std ../bootstrap-stdlib-rebuild --native ../base/native --host-sdk ../base/host --out ../stage2 --version "$VERSION"
+        rm -rf ../bootstrap-stdlib{,.work,-rebuild,-rebuild.work} ../stage2.target
+    - name: Unpack cached stage 2
+      if: steps.stage2_cache.outputs.cache-hit == 'true'
+      run: node build/setup.mjs unpack --archive stage2.tar --dir ../stage2
     - uses: actions/download-artifact@v8.0.2
       if: env.BOOTSTRAP_MODE == 'seed'
       with:
@@ -545,65 +608,253 @@ jobs:
     - name: Unpack the compiler seed
       if: env.BOOTSTRAP_MODE == 'seed'
       run: |-
-        mkdir -p ../stage2
-        tar -xf ci-sdk.tar.gz -C ../stage2 --strip-components=1
-        rm ci-sdk.tar.gz
-    - name: Build H1 with the official SDK
-      if: env.BOOTSTRAP_MODE == 'full'
-      run: node build/build-compiler.mjs --stage stage0 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out
-        ../stage0
-    - name: Bootstrap the standard library
-      if: env.BOOTSTRAP_MODE == 'full'
-      run: |-
-        node build/build-stdlib.mjs --stage std-bootstrap --sources ../src --runtime ../base/runtime --sdk ../stage0 --out ../initial
-        rm -rf ../stage0 ../stage0.target
-    - name: Rebuild the standard library using the bootstrap modules
-      if: env.BOOTSTRAP_MODE == 'full'
-      run: |-
-        node build/build-stdlib.mjs --stage stage1-std --sources ../src --runtime ../base/runtime --sdk ../initial --out ../stage1
-    - name: Build stage 2
-      if: env.BOOTSTRAP_MODE == 'full'
-      run: |-
-        node build/build-compiler.mjs --stage stage2 --sdk ../initial --std ../stage1 --native ../base/native --host-sdk ../base/host --out ../stage2 --version "$VERSION"
-        rm -rf ../initial ../stage1
-    - name: Stage current native inputs for the seed compiler
-      if: env.BOOTSTRAP_MODE == 'seed'
-      run: node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
-    - name: Hash the stage 2 compiler and final std ABI inputs
-      id: stage2_hash
-      run: |-
-        digest=$(sha256sum ../stage2/bin/cjc)
-        # The compiler loads SDK libraries, and final std includes the native runtime.
-        abi=$(find -L ../stage2/lib ../stage2/runtime/lib ../stage2/modules ../base/runtime ../base/native/include \
-          -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum)
-        {
-          echo "sha256=${digest%% *}"
-          echo "abi_sha256=${abi%% *}"
-        } >> "$GITHUB_OUTPUT"
-    - uses: actions/cache@v6.1.0
-      id: std_cache
+        node build/ci.mjs unpack-sdk --archives ci-sdk.tar.gz --dir ../stage2 --verify none
+        node build/ci.mjs native-seed --dir ../stage2 --native ../base/native
+    - name: Archive the stage 2 SDK
+      if: steps.stage2_cache.outputs.cache-hit != 'true'
+      run: node build/setup.mjs pack --pax --archive stage2.tar --dir ../stage2
+    - uses: actions/cache/save@v6.1.0
+      if: steps.sources.outcome == 'success'
       with:
-        path: final-std-cache
-        key: final-std-v4-${{ env.PLATFORM }}-${{ steps.stage2_hash.outputs.sha256 }}-${{ steps.stage2_hash.outputs.abi_sha256 }}-${{ steps.refs.outputs.stdlib_tree }}-${{ steps.refs.outputs.runtime_tree }}-${{ steps.refs.outputs.llvm }}-${{ steps.pin_hash.outputs.stdlib }}-${{ steps.pin_hash.outputs.llvm }}-${{ hashFiles('build/build-stdlib.mjs', 'build/build-runtime.mjs', 'build/build-llvm.mjs', 'build/build-compiler.mjs', 'build/setup.mjs', 'build/common.mjs', 'build/ci/artifacts.mjs', 'build/compiler/**', 'build/lib/**', 'runtime_shim/**') }}
-    - name: Stage cached final std
-      if: steps.std_cache.outputs.cache-hit == 'true'
-      run: mv final-std-cache ../final-std
-    - name: Build final std
-      if: steps.std_cache.outputs.cache-hit != 'true'
+        path: stage2.tar
+        key: ${{ steps.stage2_cache.outputs.cache-primary-key }}
+    - name: Select the full bootstrap compiler
+      if: env.BOOTSTRAP_MODE == 'full'
+      run: test -x ../stage2/bin/cjc
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: prepare-stage2-${{ env.PLATFORM }}
+        path: stage2.tar
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 2
+    - name: Hash final stdlib inputs
+      id: final_std_key
+      env:
+        BASE_REFS: ${{ steps.base.outputs.refs }}
+        RECIPE: ${{ hashFiles('build/pins.json', 'build/build-stdlib.mjs', 'build/common.mjs', 'build/lib/**', 'build/ci/stdlib-shards.mjs', '.github/workflows/prepare.yml') }}
+      run: |-
+        abi=$(find -L ../stage2/bin/cjc ../stage2/lib ../stage2/runtime ../stage2/modules ../stage2/include ../stage2/schema ../stage2/third_party/flatbuffers ../base/runtime ../base/native/include \
+          -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum | sha256sum)
+        echo "key=prepare-final-stdlib-v1-$PLATFORM-$BASE_REFS-${abi%% *}-$RECIPE" >> "$GITHUB_OUTPUT"
+    - name: Check for cached final stdlib
+      id: final_std_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: final-stdlib.tar
+        key: ${{ steps.final_std_key.outputs.key }}
+        lookup-only: true
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: prepare-bootstrap
+        platform: ${{ env.PLATFORM }}
+        require-requests: ${{ job.status == 'success' && steps.sources.outcome == 'success' }}
+        save: ${{ job.status == 'success' }}
+
+  bootstrap-arm64:
+    needs: [plan, native-base-linux-aarch64]
+    if: ${{ !cancelled() && needs.native-base-linux-aarch64.result == 'success' && needs.plan.outputs.build_ci_sdk_arm64 == 'true' }}
+    runs-on: ${{ needs.plan.outputs.arm64_runner }}
+    timeout-minutes: 120
+    outputs: *bootstrap_outputs
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: linux-aarch64
+      VERSION: ${{ inputs.version }}
+      BOOTSTRAP_MODE: ${{ needs.plan.outputs.bootstrap_mode_arm64 }}
+      SEED_RUN_ID: ${{ fromJSON(needs.plan.outputs.seed_arm64).runId }}
+    steps: *bootstrap_steps
+
+  stdlib-shard-x64:
+    needs: [plan, bootstrap-x64]
+    if: ${{ !cancelled() && needs.bootstrap-x64.result == 'success' && needs.bootstrap-x64.outputs.final_std_hit != 'true' }}
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    timeout-minutes: 90
+    strategy: &stdlib_shard_matrix
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.stdlib_shards) }}
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: linux-x64
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+    steps: &stdlib_shard_steps
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+      with:
+        swap: 'true'
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: native-base-${{ env.PLATFORM }}
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: prepare-stage2-${{ env.PLATFORM }}
+    - name: Unpack stage 2 and the native base
+      run: |-
+        node build/ci.mjs unpack-base --dir ../base
+        node build/setup.mjs unpack --archive stage2.tar --dir ../stage2
+        rm stage2.tar
+    - name: Install build dependencies
+      run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+    - name: Fetch stdlib sources
+      run: node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+    - uses: ./.github/actions/sccache
+      with:
+        component: prepare-stdlib-shard-${{ matrix.shard }}
+        platform: ${{ env.PLATFORM }}
+        pin: ${{ steps.pins.outputs.sccache }}
+        cache-size: 512M
+        sccache-version: ${{ steps.pins.outputs.sccache }}
+    # Same mechanism as release-host-sdk.yml: each shard configures stdlib normally and
+    # compiles a disjoint slice of the .a/.cjo/.bc package outputs. No shared native
+    # prerequisite build runs first; ci-sdk links the slices with --package-shards.
+    - name: Compile a slice of the final stdlib packages
       run: |-
         extra=()
         [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
-        node build/build-stdlib.mjs --stage stage3-std --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --out ../final-std
+        node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --package-shard "$SHARD" --out "$RUNNER_TEMP/stdlib-shard"
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: final-std-shard-${{ env.PLATFORM }}-${{ matrix.shard }}
+        path: ${{ runner.temp }}/stdlib-shard
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 2
+    - uses: ./.github/actions/sccache
+      if: always()
+      with:
+        mode: report
+        component: prepare-stdlib-shard-${{ matrix.shard }}
+        platform: ${{ env.PLATFORM }}
+        # Package compiles run through the Cangjie compiler, not sccache.
+        require-requests: 'false'
+        save: ${{ job.status == 'success' }}
+
+  stdlib-shard-arm64:
+    needs: [plan, bootstrap-arm64]
+    if: ${{ !cancelled() && needs.bootstrap-arm64.result == 'success' && needs.bootstrap-arm64.outputs.final_std_hit != 'true' }}
+    runs-on: ${{ needs.plan.outputs.arm64_runner }}
+    timeout-minutes: 90
+    strategy: *stdlib_shard_matrix
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: linux-aarch64
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+    steps: *stdlib_shard_steps
+
+  ci-sdk-x64:
+    needs: [plan, bootstrap-x64, stdlib-shard-x64]
+    if: ${{ !cancelled() && needs.bootstrap-x64.result == 'success' && (needs.stdlib-shard-x64.result == 'success' || (needs.bootstrap-x64.outputs.final_std_hit == 'true' && needs.stdlib-shard-x64.result == 'skipped')) }}
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    timeout-minutes: 120
+    env:
+      CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
+      PLATFORM: linux-x64
+      VERSION: ${{ inputs.version }}
+      BOOTSTRAP_MODE: ${{ needs.plan.outputs.bootstrap_mode }}
+      SEED_SHA: ${{ fromJSON(needs.plan.outputs.seed).sha }}
+      FINAL_STD_KEY: ${{ needs.bootstrap-x64.outputs.final_std_key }}
+      FINAL_STD_HIT: ${{ needs.bootstrap-x64.outputs.final_std_hit }}
+    steps: &ci_sdk_steps
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/setup-runner
+      id: pins
+      with:
+        swap: 'true'
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: native-base-${{ env.PLATFORM }}
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: prepare-stage2-${{ env.PLATFORM }}
+    - name: Unpack stage 2 and the native base
+      run: |-
+        node build/ci.mjs unpack-base --dir ../base
+        node build/setup.mjs unpack --archive stage2.tar --dir ../stage2
+        rm stage2.tar
+    - name: Restore final stdlib
+      id: final_std_cache
+      if: env.FINAL_STD_HIT == 'true'
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: final-stdlib.tar
+        key: ${{ env.FINAL_STD_KEY }}
+    - uses: actions/download-artifact@v8.0.2
+      if: env.FINAL_STD_HIT != 'true'
+      with:
+        pattern: final-std-shard-${{ env.PLATFORM }}-*
+        path: ${{ runner.temp }}/stdlib-shards
+        merge-multiple: true
+    - name: Install build dependencies
+      run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
+    - uses: ./.github/actions/sccache
+      with:
+        component: prepare-ci-sdk
+        platform: ${{ env.PLATFORM }}
+        pin: ${{ steps.pins.outputs.sccache }}
+        cache-size: 1G
+        sccache-version: ${{ steps.pins.outputs.sccache }}
+    - name: Install final stdlib
+      run: |-
+        if [[ -f final-stdlib.tar ]]; then
+          node build/setup.mjs unpack --archive final-stdlib.tar --dir ../final-std
+        else
+          extra=()
+          [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
+          # A hit evicted after the bootstrap probe ran no shards, so build every package here.
+          [[ "$FINAL_STD_HIT" == true ]] || extra+=(--package-shards "$RUNNER_TEMP/stdlib-shards")
+          node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+          node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --out ../final-std
+          node build/setup.mjs pack --pax --archive final-stdlib.tar --dir ../final-std
+          rm -rf ../src/runtime/stdlib ../final-std.work "$RUNNER_TEMP/stdlib-shards"
+        fi
+    - uses: actions/cache/save@v6.1.0
+      if: steps.final_std_cache.outputs.cache-hit != 'true'
+      with:
+        path: final-stdlib.tar
+        key: ${{ env.FINAL_STD_KEY }}
+    - name: Restore incremental stage 3 target
+      id: target_cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ runner.temp }}/stage3-target-cache.tar
+        key: prepare-stage3-v1-${{ env.FINAL_STD_KEY }}-${{ env.VERSION }}-${{ github.sha }}-${{ github.run_id }}
+        restore-keys: |
+          prepare-stage3-v1-${{ env.FINAL_STD_KEY }}-${{ env.VERSION }}-${{ github.sha }}-
+    - name: Unpack incremental stage 3 target
+      if: steps.target_cache.outputs.cache-matched-key != ''
+      run: node build/setup.mjs unpack --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
     - name: Build stage 3
+      id: stage3_build
       run: |-
-        node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
+        node build/setup.mjs sources --out ../src --repos compiler &
+        sources_pid=$!
+        # Stage 2 embeds this commit, so a stage 3 target from another commit is
+        # never reusable. build-compiler.mjs resets the mtimes of sources whose
+        # content matches the restored target's manifest, so a rerun of this
+        # commit reuses every package and any other compiler rebuilds them all.
+        # Only a failed job is rerun, so the target is packed and saved only when a
+        # later step fails before CI SDK packaging deletes it.
+        node build/build-compiler.mjs --stage stage3 --incremental --target-dir ../stage3.target --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
+        wait "$sources_pid"
     - name: Self-check the stage 3 compiler
-      run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM"
-    - name: Stage built final std for caching
-      if: steps.std_cache.outputs.cache-hit != 'true'
+      run: node build/ci.mjs stage3-smoke --sdk ../host-sdk --platform "$PLATFORM" --require-run
+    - name: Archive host SDK core (${{ inputs.version }})
       run: |-
-        rm -rf final-std-cache
-        mv ../final-std final-std-cache
+        mkdir -p ../host-sdk/.host
+        cp ../base/{llvm,runtime}.ref ../host-sdk/.host/
+        printf '%s\n' "$GITHUB_SHA" > ../host-sdk/.host/compiler.ref
+        printf '%s\n' "$VERSION" > ../host-sdk/.host/version
+        node build/setup.mjs pack --archive host-sdk-core.tar --dir ../host-sdk
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: host-sdk-core-${{ env.PLATFORM }}
+        path: host-sdk-core.tar
+        if-no-files-found: error
+        compression-level: 0
     - name: Reuse cjpm when the seed matches the current build
       id: seed_cjpm
       if: env.BOOTSTRAP_MODE == 'seed' && needs.plan.outputs.runtime_ref == '' && needs.plan.outputs.llvm_ref == ''
@@ -636,9 +887,18 @@ jobs:
       run: |-
         node build/setup.mjs sources --out ../src --repos tools,stdx
         node build/build-extras.mjs --only cjpm --sdk ../host-sdk --include ../base/native/include --sources ../src
+    - name: Pack incremental stage 3 target (PAX)
+      if: failure() && steps.stage3_build.outcome == 'success'
+      run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/stage3-target-cache.tar" --dir ../stage3.target
+    - uses: actions/cache/save@v6.1.0
+      if: failure() && steps.stage3_build.outcome == 'success' && steps.target_cache.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/stage3-target-cache.tar
+        key: ${{ steps.target_cache.outputs.cache-primary-key }}
     - name: Package and smoke test the CI SDK
       run: |-
-        rm -rf ../stage2 ../final-std
+        rm -rf ../stage2 ../final-std ../stage3.target
+        rm -f host-sdk-core.tar final-stdlib.tar "$RUNNER_TEMP/stage3-target-cache.tar"
         node build/package-sdk.mjs --profile ci --platform "$PLATFORM" --sdk ../host-sdk --compiler-source ../src/compiler --version "$VERSION" --out ../dist
         mkdir -p ../ci-sdk
         node build/setup.mjs unpack --archive "../dist/cjcj-$VERSION-$PLATFORM.tar.gz" --dir ../ci-sdk
@@ -658,18 +918,18 @@ jobs:
         platform: ${{ env.PLATFORM }}
         require-requests: ${{ job.status == 'success' }}
         save: ${{ job.status == 'success' }}
+
   ci-sdk-arm64:
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.native-base-linux-aarch64.result == 'success' && needs.plan.outputs.build_ci_sdk_arm64 == 'true' }}
-    needs:
-    - plan
-    - native-base-linux-aarch64
+    needs: [plan, bootstrap-arm64, stdlib-shard-arm64]
+    if: ${{ !cancelled() && needs.bootstrap-arm64.result == 'success' && (needs.stdlib-shard-arm64.result == 'success' || (needs.bootstrap-arm64.outputs.final_std_hit == 'true' && needs.stdlib-shard-arm64.result == 'skipped')) }}
     runs-on: ${{ needs.plan.outputs.arm64_runner }}
-    timeout-minutes: 180
+    timeout-minutes: 120
     env:
       CJCJ_HEAP_SIZE: ${{ vars.cjHeapSize }}
       PLATFORM: linux-aarch64
       VERSION: ${{ inputs.version }}
       BOOTSTRAP_MODE: ${{ needs.plan.outputs.bootstrap_mode_arm64 }}
-      SEED_RUN_ID: ${{ fromJSON(needs.plan.outputs.seed_arm64).runId }}
       SEED_SHA: ${{ fromJSON(needs.plan.outputs.seed_arm64).sha }}
+      FINAL_STD_KEY: ${{ needs.bootstrap-arm64.outputs.final_std_key }}
+      FINAL_STD_HIT: ${{ needs.bootstrap-arm64.outputs.final_std_hit }}
     steps: *ci_sdk_steps

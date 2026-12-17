@@ -12,6 +12,24 @@ const GiB = 1024 * MiB;
 
 const explicitHeap = (env) => env.cjHeapSize?.trim() || env.CJCJ_HEAP_SIZE?.trim();
 
+// An explicit heap (vars.cjHeapSize / CJCJ_HEAP_SIZE) is the per-compiler *ceiling*
+// of a lazily grown GC heap, not a reservation. It must never divide the job count:
+// fcd148fbe1 did floor(75% RAM / heap), which serialized every stdlib build (-j 1
+// for a 12-16 GB heap on the 16 GiB runners), and it let stage2/stage3 run 2-3
+// compilers that each kept the full explicit ceiling (oversubscribing RAM into
+// swap). Keep the memory-derived job count and clamp the ceiling to the share.
+export function heapMiB(heap) {
+  const match = /^(\d+)\s*([KMG])B?$/i.exec(String(heap ?? '').trim());
+  if (!match || Number(match[1]) <= 0) return null;
+  return Number(match[1]) * { K: 1 / 1024, M: 1, G: 1024 }[match[2].toUpperCase()];
+}
+
+function clampHeap(heap, share) {
+  const ceiling = heapMiB(heap);
+  if (ceiling === null || ceiling <= share) return heap;
+  return Math.max(4, Math.floor(share)) + 'MB';
+}
+
 export function compilerHeap(env = process.env, totalMemory = os.totalmem(), bootstrap = false) {
   const explicit = explicitHeap(env);
   // The bootstrap runtime falls back to 256 MB if the requested heap exceeds RAM.
@@ -32,13 +50,13 @@ export function parallelCompilerBudget(
   explicitJobs,
 ) {
   const { cjHeapSize } = compilerHeap(env, totalMemory);
-  if (explicitJobs !== undefined || explicitHeap(env))
-    return { jobs: String(explicitJobs ?? requestedJobs), cjHeapSize };
   const budget = Math.floor((totalMemory * 0.75) / MiB);
+  if (explicitJobs !== undefined) return { jobs: String(explicitJobs), cjHeapSize };
   const count = Math.max(
     1,
     Math.min(requestedJobs, Math.floor(budget / (totalMemory < 12 * GiB ? 2560 : 4096))),
   );
+  if (explicitHeap(env)) return { jobs: String(count), cjHeapSize };
   return {
     jobs: String(count),
     cjHeapSize: Math.min(parseInt(cjHeapSize), Math.floor(budget / count)) + 'MB',
@@ -53,19 +71,16 @@ export function compilerStageBudget(
   totalMemory = os.totalmem(),
   cpus = jobs,
 ) {
-  const bootstrap = stage === 'stage0' || stage === 'stage2';
+  const bootstrap = stage === 'stage1' || stage === 'stage2';
   const { cjHeapSize } = compilerHeap(env, totalMemory, bootstrap);
   if (stage !== 'stage2' && stage !== 'stage3')
     return { jobs: String(explicitJobs ?? cpus), cjHeapSize };
-  // A caller-specified heap can use arbitrary runtime units. Only an explicit
-  // --jobs may multiply it. Automatic heaps share 75% of physical memory.
-  if (explicitHeap(env)) return { jobs: String(explicitJobs ?? 1), cjHeapSize };
   const budget = Math.floor((totalMemory * 0.75) / MiB);
   let limit = 1;
   // On 15-16 GiB Linux runners (which carry a 12 GiB swap file via setup-runner),
-  // stage3 runs our slim ZGC stage2 compiler so 3 concurrent compilers (~4 GiB
-  // managed heap each, matching parallelCompilerBudget) keep 75% of vCPUs busy.
-  // stage2 runs the heavier official CMC stage0 compiler, so keep 12..20 GiB
+  // stage3 runs our slim ZGC stage2 compiler so 3 concurrent compilers keep 75% of
+  // vCPUs busy in the wide part of the package graph (see stage3HeapCeiling).
+  // stage2 runs the heavier official CMC stage1 compiler, so keep 12..20 GiB
   // hosts at 2 concurrent compilers to avoid swap thrashing.
   // On >= 20 GiB hosts, allocate 6 GiB per compiler with a floor of 4.
   if (totalMemory >= 20 * GiB) limit = Math.max(4, Math.floor(budget / 6144));
@@ -75,12 +90,30 @@ export function compilerStageBudget(
   // native allocations and the OS before dividing the heap between compilers.
   const smallMac = native.os === 'darwin' && totalMemory >= 12 * GiB && totalMemory < 16 * GiB;
   if (smallMac) limit = Math.min(limit, 2);
-  const count = Number(explicitJobs ?? Math.max(1, Math.min(cpus, limit)));
+  const available = smallMac ? Math.min(budget, Math.floor(totalMemory / MiB) - 4096) : budget;
+  const autoJobs = Math.max(1, Math.min(cpus, limit));
+  const count = Number(explicitJobs ?? autoJobs);
   if (!Number.isSafeInteger(count) || count < 1) throw Error('invalid compiler --jobs');
   if (count === 1) return { jobs: '1', cjHeapSize };
-  const available = smallMac ? Math.min(budget, Math.floor(totalMemory / MiB) - 4096) : budget;
+  const ceiling = stage3HeapCeiling(stage, native, totalMemory, available, count);
+  if (explicitHeap(env)) return { jobs: String(count), cjHeapSize: clampHeap(cjHeapSize, ceiling) };
   return {
     jobs: String(count),
-    cjHeapSize: Math.max(4, Math.min(parseInt(cjHeapSize), Math.floor(available / count))) + 'MB',
+    cjHeapSize: Math.max(4, Math.min(parseInt(cjHeapSize), Math.floor(ceiling))) + 'MB',
   };
+}
+
+// The cjcj workspace is a dependency chain: sema -> chir -> {codegen, meta_transformation}
+// -> frontend -> frontend_tool -> driver -> cjc. sema and chir (the ~15 min package; the
+// 11/28 stage3 CHIR heap verdict was 11,990 MB) only ever compile alone, and after chir
+// at most two large packages overlap (codegen beside frontend/frontend_tool/driver);
+// three-wide parallelism only happens among the small leaf packages. Splitting the
+// heap ceiling across all 3 cjpm jobs capped chir at ~4 GB on the 15-16 GiB Linux
+// runners. Divide it by at most two compilers there instead, so the two overlapping
+// large packages still fit the 75% RAM budget; the runners also carry a 12 GiB swap
+// file for the small packages, whose lazily grown heaps stay far below the ceiling.
+// Smaller hosts, macOS, Windows and >= 20 GiB hosts keep the even split.
+export function stage3HeapCeiling(stage, native, totalMemory, available, count) {
+  const linuxRunner = native.os === 'linux' && totalMemory >= 15 * GiB && totalMemory < 20 * GiB;
+  return available / (stage === 'stage3' && linuxRunner ? Math.min(count, 2) : count);
 }

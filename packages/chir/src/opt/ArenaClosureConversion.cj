@@ -2,7 +2,7 @@ package cjcj::chir.opt
 
 import cjcj::chir.*
 import std.collection.*
-import cjcj::basic.LinkageToInt
+import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.{GlobalOptions, OptimizationFlag}
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 
@@ -344,6 +344,24 @@ private class ArenaClosureConversionPass {
     private func Mangled(name: String, prefix: String): String {
         let bare = StripGlobal(name)
         return if (bare.startsWith("_C")) { ReplaceManglePrefixWith(bare, prefix) } else { prefix + bare }
+    }
+
+    private func PackageSymbolTag(): String {
+        let hex = "0123456789abcdef".toArray()
+        let out = StringBuilder()
+        for (b in Name(packageName).toArray()) {
+            let isUpper = b >= 65u8 && b <= 90u8
+            let isLower = b >= 97u8 && b <= 122u8
+            let isDigit = b >= 48u8 && b <= 57u8
+            if (isUpper || isLower || isDigit) {
+                out.append(Rune(UInt32(b)))
+            } else {
+                out.append("_")
+                out.append(Rune(UInt32(hex[Int64(b >> 4)])))
+                out.append(Rune(UInt32(hex[Int64(b & 15u8)])))
+            }
+        }
+        return out.toString()
     }
 
     private func Attrs(attrs: Array<Attribute>): (UInt64, UInt64) {
@@ -1567,12 +1585,15 @@ private class ArenaClosureConversionPass {
             // The lambda identifier is not unique across packages when this body is a
             // package-local instantiation of an imported generic (e.g. a devirtualized
             // `$devirt$` clone): every package numbers its copies `$1`, `$2`, ... while
-            // binding different type arguments. Linkonce wrappers would then be merged
-            // across packages by the linker and dispatch through another package's
-            // layout. Only lambdas of imported bodies are identical everywhere.
+            // binding different type arguments. Multi-CGU codegen (--apc > 1) also
+            // promotes cross-CGU internal vtable methods to external linkage within a
+            // package. Qualify non-imported wrapper symbols with the owning package tag
+            // and keep them internal so they neither merge across packages (ODR clash)
+            // nor collide as duplicate symbols when promoted across CGUs.
             let wrapperLinkage = if (imported) { Linkage.LINKONCE_ODR } else { Linkage.INTERNAL }
+            let wrapperName = if (imported) { name } else { name + "$P" + PackageSymbolTag() }
             MakeOverrides(def, fn, Substitute(sig, mapping), generics, hasEnv,
-                ARENA_INVALID_ID, name, wrapperLinkage: wrapperLinkage)
+                ARENA_INVALID_ID, wrapperName, wrapperLinkage: wrapperLinkage)
         }
         EraseLambdaBody(source, lambda, groups)
     }
@@ -2131,13 +2152,12 @@ private class ArenaClosureConversionPass {
                 let outer = types.ReadDefinition(owner)
                 Substitute(if (outer.kind == 3) { outer.extendedType } else { outer.typeId }, mapping)
             }
-            // A package-local target (e.g. a `$devirt$N` clone, whose name is only unique
-            // within its package) must not get linkonce_odr wrappers, or the linker merges
-            // differently typed wrappers of different packages under one symbol.
-            let wrapperLinkage = if (pkg.FunctionLinkTypeInfo(fn) == Linkage.INTERNAL) {
-                Linkage.INTERNAL
-            } else { Linkage.LINKONCE_ODR }
-            MakeOverrides(env, fn, Substitute(sig, mapping), functionArgs, false, thisType, StripGlobal(Name(row.name)),
+            // Forwarders to package-local targets must not be merged across packages.
+            let isLocal = pkg.FunctionLinkTypeInfo(fn) == BasicLinkage.INTERNAL
+            let name = StripGlobal(Name(row.name))
+            let wrapperName = if (isLocal) { name + "$P" + PackageSymbolTag() } else { name }
+            let wrapperLinkage = if (isLocal) { Linkage.INTERNAL } else { Linkage.LINKONCE_ODR }
+            MakeOverrides(env, fn, Substitute(sig, mapping), functionArgs, false, thisType, wrapperName,
                 wrapperLinkage: wrapperLinkage)
             globalEnvs[fn] = env
             env
@@ -2218,7 +2238,7 @@ private class ArenaClosureConversionPass {
     }
 
     private func MakeOverrides(def: DefId, target: FuncId, sig: ChirTypeId, inst: Array<ChirTypeId>, hasEnv: Bool,
-        thisType: ChirTypeId, name: String, wrapperLinkage!: Linkage = Linkage.LINKONCE_ODR): Unit {
+        thisType: ChirTypeId, name: String, wrapperLinkage!: Linkage): Unit {
         let source = types.ReadFunction(target)
         let attrs = ArrayList<Attribute>([Attribute.COMPILER_ADD, Attribute.NO_REFLECT_INFO, Attribute.INTERNAL,
             Attribute.PUBLIC, Attribute.NO_DEBUG_INFO])

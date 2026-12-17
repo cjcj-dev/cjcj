@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { javaInteropBuildEnvironment } from '../../build/build-extras.mjs';
+import { javaInteropBuildEnvironment, prepareJavaInteropCjcShim } from '../../build/build-extras.mjs';
 import { pcre2Objects } from '../../build/build-stdlib.mjs';
 import { loadPins, repo } from '../../build/common.mjs';
 import { configureWindowsCpythonSccache } from '../../build/lib/sdk-install.mjs';
@@ -13,6 +13,7 @@ import { installSccache, resolveSccacheSpec } from '../../build/install-sccache.
 
 const actionPath = './.github/actions/sccache';
 const succeeded = "${{ job.status == 'success' }}";
+const releaseCore = "${{ inputs.platform == 'darwin-x64' && 'release-darwin-x64' || 'release-host-core' }}";
 const action = '.github/actions/sccache/action.yml';
 const workflowJobs = {
   ci: {
@@ -32,21 +33,26 @@ const workflowJobs = {
     'llvm-shard-windows-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
     'llvm-shard-darwin-arm64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
     'llvm-shard-darwin-x64': ['native-shard${{ matrix.shard }}', '${{ env.PLATFORM }}', 'refs', 'llvm', null, 'false'],
-    'ci-sdk': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'bootstrap-x64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'bootstrap-arm64': ['prepare-bootstrap', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'stdlib-shard-x64': ['prepare-stdlib-shard-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'stdlib-shard-arm64': ['prepare-stdlib-shard-${{ matrix.shard }}', '${{ env.PLATFORM }}', 'pins', 'sccache'],
+    'ci-sdk-x64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
     'ci-sdk-arm64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
   },
   release: {
     'stage2-linux': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
     'stage2-darwin': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
-    'host-sdk-core-non-darwin': ['release-host-core', '${{ matrix.platform }}', 'pins', 'sccache'],
-    'host-sdk-core-darwin': ['release-host-core', '${{ matrix.platform }}', 'pins', 'sccache'],
     'host-sdk-extras-non-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
-    'host-sdk-darwin-x64': ['release-darwin-x64', 'darwin-x64', 'pins', 'sccache'],
     'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
     'cross-std-darwin': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
     'cross-std-linux-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
     'cross-std-darwin-from-core': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
+  },
+  'release-host-sdk': {
+    'stdlib-shard': [releaseCore, '${{ inputs.platform }}', 'pins', 'sccache', null, 'false'],
+    'host-sdk-core': [releaseCore, '${{ inputs.platform }}', 'pins', 'sccache'],
   },
 };
 
@@ -75,7 +81,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
       const { jobs } = yaml(`.github/workflows/${workflow}.yml`);
       const { inputs, runs } = yaml(action);
       assert.deepEqual(Object.keys(jobs).filter(job =>
-        jobs[job].steps.some(step => compilerBuild.test(step.run ?? ''))), Object.keys(expected));
+        jobs[job].steps?.some(step => compilerBuild.test(step.run ?? ''))), Object.keys(expected));
       assert.equal(inputs.mode.default, 'start');
       assert.equal(inputs['require-requests'].default, 'true');
       // The zero-compile guard and save=<bool> output live in build/ci.mjs
@@ -99,7 +105,7 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
             const build = steps.findIndex(step => step.run?.includes('build/build-' + name + '.mjs'));
             assert.ok(steps.indexOf(start) < build && build < steps.indexOf(end));
             assert.equal(start.id, name + '_session');
-            assert.equal(start.if, `steps.${name}_cache.outputs.cache-hit != 'true'`);
+            assert.equal(start.if, `steps.native_base_cache.outputs.cache-hit != 'true' && steps.${name}_cache.outputs.cache-hit != 'true'`);
             assert.equal(steps[build].if, start.if);
             assert.equal(end.if, `always() && steps.${start.id}.outcome == 'success'`);
             assert.equal(start.with.component, expectedComponent);
@@ -141,9 +147,14 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
         assert.equal(start.with['sccache-version'], '${{ steps.pins.outputs.sccache }}', job);
         assert.ok(steps.slice(0, first).some(step => step.id === 'pins' && step.uses === setupRunner), job);
         assert.deepEqual(report.with, {
-          mode: 'report', component, platform, 'require-requests': succeeded, save: expectedSave,
+          mode: 'report', component, platform, save: expectedSave,
+          'require-requests': job === 'stdlib-shard' ? 'false' : {
+            'prepare-bootstrap': "${{ job.status == 'success' && steps.sources.outcome == 'success' }}",
+            'prepare-stdlib-shard-${{ matrix.shard }}': 'false',
+          }[component] ?? succeeded,
         }, job);
-        assert.equal(report.if, 'always()', job);
+        assert.equal(report.if, workflow === 'release-host-sdk'
+          ? "always() && steps.sccache.outcome == 'success'" : 'always()', job);
         for (const [i, step] of steps.entries()) {
           if (compilerBuild.test(step.run ?? '')) assert.ok(first < i && i < last, step.name);
         }
@@ -265,6 +276,22 @@ test('isolated Java interop builds inherit C/C++ and Cangjie launchers and sccac
     { ...plain, ...cache },
   );
 });
+
+test('prepareJavaInteropCjcShim forces --apc=1 ahead of SDK bin on PATH',
+  { skip: process.platform !== 'linux' }, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'java-cjc-shim-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const sdk = path.join(dir, 'sdk');
+    const work = path.join(dir, 'work');
+    fs.mkdirSync(path.join(sdk, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(sdk, 'bin', 'cjc'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+    const shimDir = prepareJavaInteropCjcShim(sdk, work);
+    const jenv = javaInteropBuildEnvironment({ JAVA_HOME: '/jdk' }, sdk, work, 'LD_LIBRARY_PATH');
+    assert.equal(jenv.PATH.split(':')[0], shimDir);
+    const out = spawnSync(path.join(shimDir, 'cjc'), ['--output-type=staticlib', '-O2', 'jni.cj'], { encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    assert.deepEqual(out.stdout.trim().split('\n'), ['--apc=1', '--output-type=staticlib', '-O2', 'jni.cj']);
+  });
 
 test('cjcj-dev/sccache pin and installer verify SHA256, reject pre-existing/tampered files, and export Cangjie launchers',
   { skip: process.platform !== 'linux' }, t => {

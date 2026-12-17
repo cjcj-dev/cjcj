@@ -18,6 +18,20 @@ const PINS_FILE = new URL('./pins.json', import.meta.url);
 const isDarwinPlatform = (platform) => platform.startsWith('darwin-');
 
 /**
+ * One cross-std job per Linux-hosted target, so those targets build in parallel
+ * instead of back to back in one job. The iOS targets stay grouped in a single
+ * macOS job on purpose (27cbed52b0: macOS runner contention).
+ * @param {ReadonlyArray<{targets: ReadonlyArray<string>, host: string}>} builds
+ */
+export function crossStdJobs(builds) {
+  return builds.flatMap((build) =>
+    isDarwinPlatform(build.host) || build.targets.length === 1
+      ? [build]
+      : build.targets.map((target) => ({ ...build, targets: [target] })),
+  );
+}
+
+/**
  * @param {object} rawInputs
  * @param {string} [rawInputs.mode] verify | fast | publish-prerelease | publish-release | publish-draft | publish-draft-release
  * @param {string} [rawInputs.bootstrap] seed (default) or full
@@ -76,7 +90,7 @@ export function computeReleasePlan(rawInputs = {}) {
   // Determine which cross-std targets to build in this run.
   const crossBuilds = reuse.cross
     ? []
-    : CROSS_STD_BUILDS.filter(({ host }) => selectedSet.has(host));
+    : crossStdJobs(CROSS_STD_BUILDS.filter(({ host }) => selectedSet.has(host)));
   const crossBuiltSet = new Set(crossBuilds.flatMap(({ targets }) => targets));
 
   // Determine which native hosts need extras (producing host-sdk + cross-std-{linux,windows}-x64).
@@ -90,7 +104,12 @@ export function computeReleasePlan(rawInputs = {}) {
   const runDarwinX64 = wantDarwinX64 && !reuse.host;
   // Even an Intel-only seeded release needs this commit's ARM64 compiler for stdx.
   if (runDarwinX64 && seeded) coreHostNames.add('darwin-arm64');
-  const coreHosts = CORE_HOSTS.filter((host) => coreHostNames.has(host.platform));
+  const prepareHostCores = new Set(
+    publish || fast || resumed ? [] : CI_SDK_PLATFORMS.filter(
+      (platform) => coreHostNames.has(platform) && rawInputs.prepareHostCores?.includes(platform),
+    ),
+  );
+  const coreHosts = CORE_HOSTS.filter((host) => coreHostNames.has(host.platform) && !prepareHostCores.has(host.platform));
 
   // Resolve input artifact + run ID for darwin-x64 and cross-std cleanly across all reuse modes.
   let darwinX64Stage2Artifact = 'stage2-sdk-darwin-arm64';
@@ -118,7 +137,8 @@ export function computeReleasePlan(rawInputs = {}) {
   const allCrossHostsInCore =
     crossBuilds.length > 0 && crossBuilds.every(({ host }) => coreHostNames.has(host));
   let crossStage2ArtifactPrefix =
-    fast || seeded || (prepareCiSdkSet.size > 0 && allCrossHostsInCore) ? 'host-sdk-core-' : 'stage2-sdk-';
+    fast || seeded || ((prepareHostCores.size > 0 || prepareCiSdkSet.size > 0) && allCrossHostsInCore)
+      ? 'host-sdk-core-' : 'stage2-sdk-';
   let crossStage2RunId = '';
   if (crossBuilds.length > 0) {
     if (reuse.stage2) {
@@ -233,6 +253,11 @@ export function computeReleasePlan(rawInputs = {}) {
     prepareArtifacts.add(name);
     if (prepareRunId !== 'auto') requireInput(prepareRunId, name, consumer);
   };
+  const requireCore = (platform, consumer) => {
+    const name = `host-sdk-core-${platform}`;
+    if (prepareHostCores.has(platform)) requirePrepare(name, consumer);
+    else requireInput(reuse.core || '', name, consumer);
+  };
 
   // Native bases & runtime tests needed from prepare_run_id
   const preparePlatforms = new Set([
@@ -266,21 +291,15 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
   for (const host of extrasHosts) {
-    requireInput(
-      reuse.core || '',
-      `host-sdk-core-${host.platform}`,
-      `host-sdk-extras(${host.platform})`,
-    );
+    requireCore(host.platform, `host-sdk-extras(${host.platform})`);
   }
   if (runDarwinX64) {
     requireInput(darwinX64Stage2RunId, darwinX64Stage2Artifact, 'host-sdk-darwin-x64');
   }
   for (const { host, targets } of crossBuilds) {
-    requireInput(
-      crossStage2RunId,
-      `${crossStage2ArtifactPrefix}${host}`,
-      `cross-std(${targets.join(', ')})`,
-    );
+    const consumer = `cross-std(${targets.join(', ')})`;
+    if (crossNeedsCore) requireCore(host, consumer);
+    else requireInput(crossStage2RunId, `${crossStage2ArtifactPrefix}${host}`, consumer);
   }
   for (const target of packageTargets) {
     requireInput(reuse.host || '', `host-sdk-${target.host}`, `package(${target.key})`);
@@ -309,6 +328,7 @@ export function computeReleasePlan(rawInputs = {}) {
     prepare_run_id: prepareRunId,
     prepare_artifacts: [...prepareArtifacts].sort(),
     prepare_ci_sdks: [...usedPrepareCiSdks].sort(),
+    prepare_host_cores: [...prepareHostCores],
     ci_run_id: resume.ci || '',
     seed_run_id: seedRunId,
     stage2_run_id: reuse.stage2 || '',
@@ -336,6 +356,9 @@ export function computeReleasePlan(rawInputs = {}) {
     run_cross_linux: crossLinuxBuilds.length > 0,
     run_cross_darwin: crossDarwinBuilds.length > 0,
     run_package: packageTargets.length > 0,
+    run_package_non_darwin: packageFamily(packageTargets, 'non_darwin').length > 0,
+    run_package_darwin: packageFamily(packageTargets, 'darwin').length > 0,
+    run_package_darwin_x64: packageFamily(packageTargets, 'darwin_x64').length > 0,
     stage2_matrix: { include: stage2Hosts },
     stage2_linux_matrix: { include: stage2LinuxHosts },
     stage2_darwin_matrix: { include: stage2DarwinHosts },
@@ -349,6 +372,9 @@ export function computeReleasePlan(rawInputs = {}) {
     cross_linux_matrix: { include: crossLinuxBuilds },
     cross_darwin_matrix: { include: crossDarwinBuilds },
     package_matrix: { include: packageTargets },
+    package_non_darwin_matrix: { include: packageFamily(packageTargets, 'non_darwin') },
+    package_darwin_matrix: { include: packageFamily(packageTargets, 'darwin') },
+    package_darwin_x64_matrix: { include: packageFamily(packageTargets, 'darwin_x64') },
     cross_run_ids: crossRunIds,
     required_artifacts: Object.fromEntries(
       [...requiredArtifacts.entries()].map(([id, set]) => [id, [...set].sort()]),
@@ -356,14 +382,22 @@ export function computeReleasePlan(rawInputs = {}) {
   };
 }
 
-const PREPARE_CI_SDK_JOBS = Object.freeze({ 'linux-x64': 'ci-sdk', 'linux-aarch64': 'ci-sdk-arm64' });
 const stepOk = (job, name) => (job?.steps ?? []).some((step) => step.name === name && step.conclusion === 'success');
+const prepareArch = (platform) => platform === 'linux-aarch64' ? 'arm64' : 'x64';
+const successfulJob = (jobs, name) => jobs?.find((job) => job.name === name && job.conclusion === 'success');
+const prepareSdkJob = (jobs, platform) =>
+  successfulJob(jobs, `ci-sdk-${prepareArch(platform)}`) ||
+  (platform === 'linux-x64' ? successfulJob(jobs, 'ci-sdk') : undefined);
+const fullPrepareBootstrap = (jobs, platform) =>
+  stepOk(successfulJob(jobs, `bootstrap-${prepareArch(platform)}`), 'Select the full bootstrap compiler') ||
+  stepOk(prepareSdkJob(jobs, platform), 'Build stage 2');
 
 /**
  * Pure gate: which Prepare ci-sdk-<platform> artifacts a full-mode Release may reuse instead of
- * rebuilding H1 -> bootstrap std -> stage2. Shared preconditions: green, master, no [override:].
+ * rebuilding stage 1, bootstrap stdlib and stage 2. Shared preconditions: green, master, no [override:].
  *   - full-bootstrap: the Prepare job built stage 2 from the official SDK and its compiler tree equals
- *     the release commit (exact SHA or a verified README-only diff). Always allowed.
+ *     the release commit (exact SHA, or ahead of it with only docs/tests/root-Markdown changes,
+ *     see sameCompilerTree). Always allowed.
  *   - same-sha-seed: only when Release itself fell back from seed to full (no Release seed exists),
  *     Prepare was auto-selected with build/pins.json identical to the checkout, ran on the EXACT release
  *     commit, and the job's packaged CI SDK passed its smoke test. An explicit bootstrap=full request
@@ -373,16 +407,13 @@ const stepOk = (job, name) => (job?.steps ?? []).some((step) => step.name === na
 export function prepareCiSdkReuse({ prepInfo, sha, artifacts, jobs, sameTree = false, seedFallback = false, pinsMatch = false }) {
   const none = { platforms: [], kind: null };
   if (!prepInfo || !sha || prepInfo.conclusion !== 'success' || prepInfo.head_branch !== 'master' || isOverrideRun(prepInfo)) return none;
-  const greenJob = (platform) => {
-    const job = (jobs ?? []).find((candidate) => candidate.name === PREPARE_CI_SDK_JOBS[platform]);
-    return artifacts?.has(`ci-sdk-${platform}`) && job?.conclusion === 'success' ? job : null;
-  };
+  const available = CI_SDK_PLATFORMS.filter((platform) => artifacts?.has(`ci-sdk-${platform}`) && prepareSdkJob(jobs, platform));
   if (sameTree) {
-    const platforms = CI_SDK_PLATFORMS.filter((platform) => stepOk(greenJob(platform), 'Build stage 2'));
+    const platforms = available.filter((platform) => fullPrepareBootstrap(jobs, platform));
     if (platforms.length) return { platforms, kind: 'full-bootstrap' };
   }
   if (seedFallback && pinsMatch && prepInfo.head_sha === sha) {
-    const platforms = CI_SDK_PLATFORMS.filter((platform) => stepOk(greenJob(platform), 'Package and smoke test the CI SDK'));
+    const platforms = available.filter((platform) => stepOk(prepareSdkJob(jobs, platform), 'Package and smoke test the CI SDK'));
     if (platforms.length) return { platforms, kind: 'same-sha-seed' };
   }
   return none;
@@ -397,6 +428,7 @@ export function prepareCiSdkReuse({ prepInfo, sha, artifacts, jobs, sameTree = f
 export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, gh, log = () => {} } = {}) {
   if (!repo) throw Error('GITHUB_REPOSITORY or --repo is required for API validation');
   const api = gh ? { gh } : {};
+  const explicitSeed = Boolean(inputs.seedRunId);
   let plan = computeReleasePlan(inputs);
   let seed = null;
   let seedFallback = false;
@@ -429,32 +461,43 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
     resolvePrepareRun({ repo, requested: plan.prepare_run_id, publish: plan.publish_allowed, ...api });
   }
 
-  // In full bootstrap mode, reuse Prepare's ci-sdk-<platform> ONLY when Prepare
-  // ran on clean master (exact commit or a verified documentation-only diff),
-  // was not dispatched with source_refs overrides, and
-  // provably executed a full stage2 bootstrap from the official SDK (fail closed
-  // if seeded or unverifiable).
-  if (plan.bootstrap_mode === 'full' && !plan.stage2_run_id && !plan.core_run_id && !plan.host_run_id && sha) {
+  // A same-commit, same-version Prepare core can supply Release extras and cross builds.
+  // Older Prepare runs can still supply their packaged CI SDK as a bootstrap input.
+  const checkCore = !plan.publish_allowed && !plan.incremental && !explicitSeed && inputs.version;
+  if ((checkCore || plan.bootstrap_mode === 'full') && !plan.stage2_run_id && !plan.core_run_id && !plan.host_run_id && sha) {
     try {
       const prepInfo = runInfo({ repo, runId: plan.prepare_run_id, ...api });
       const eligible = prepInfo.conclusion === 'success' && prepInfo.head_branch === 'master' && !isOverrideRun(prepInfo);
       if (eligible) {
-        const sameTree = sameCompilerTree({ repo, baseSha: prepInfo.head_sha, headSha: sha, ...api });
-        const { platforms: reusable, kind } = prepareCiSdkReuse({
-          prepInfo, sha, sameTree, seedFallback,
-          pinsMatch: prepareReason === 'auto-pins-match',
-          artifacts: listRunArtifacts({ repo, runId: plan.prepare_run_id, ...api }),
-          jobs: listRunJobs({ repo, runId: plan.prepare_run_id, ...api }),
-        });
+        const artifacts = listRunArtifacts({ repo, runId: plan.prepare_run_id, ...api });
+        const jobs = listRunJobs({ repo, runId: plan.prepare_run_id, ...api });
+        const exactCommit = prepInfo.head_sha === sha;
+        const pinsMatch = prepareReason === 'auto-pins-match';
+        const acceptSeed = plan.bootstrap_mode === 'seed' || (seedFallback && pinsMatch);
+        const cores = checkCore && exactCommit ? CI_SDK_PLATFORMS.filter((platform) => {
+          const job = prepareSdkJob(jobs, platform);
+          return artifacts.has(`host-sdk-core-${platform}`) &&
+            stepOk(job, `Archive host SDK core (${inputs.version})`) &&
+            stepOk(job, 'Package and smoke test the CI SDK') &&
+            (acceptSeed || fullPrepareBootstrap(jobs, platform));
+        }) : [];
+        const { platforms: reusable, kind } = plan.bootstrap_mode === 'full'
+          ? prepareCiSdkReuse({
+            prepInfo, sha, seedFallback, pinsMatch, artifacts, jobs,
+            sameTree: sameCompilerTree({ repo, baseSha: prepInfo.head_sha, headSha: sha, ...api }),
+          })
+          : { platforms: [] };
         if (reusable.length) {
           const matchKind =
             prepInfo.head_sha === sha
               ? 'exact-commit'
-              : `README-only (${prepInfo.head_sha.slice(0, 12)}..${sha.slice(0, 12)})`;
+              : `docs/tests-only (${prepInfo.head_sha.slice(0, 12)}..${sha.slice(0, 12)})`;
           const what = kind === 'full-bootstrap' ? 'clean full-bootstrap' : 'smoke-tested same-SHA seed-built';
           log(`Reusing ${matchKind} ${what} Prepare ci-sdk artifacts: ${reusable.join(', ')}`);
-          plan = computeReleasePlan({ ...inputs, prepareRunId: plan.prepare_run_id, prepareCiSdks: reusable });
         }
+        if (cores.length) log(`Reusing same-commit Prepare host SDK cores: ${cores.join(', ')}`);
+        if (cores.length || reusable.length)
+          plan = computeReleasePlan({ ...inputs, prepareRunId: plan.prepare_run_id, prepareCiSdks: reusable, prepareHostCores: cores });
       }
     } catch {
       // Fail-closed fallback: keep full stage2 when Prepare provenance cannot be verified.
@@ -499,6 +542,23 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
   return { ...plan, seed };
 }
 
+/**
+ * Release `package` runs as one job per upstream family so each family only
+ * waits for the jobs that produce its host SDK and overlays (GitHub `needs` is
+ * job-level, so a row cannot wait on a single upstream matrix row):
+ *   non_darwin  linux/windows hosts: extras-non-darwin + linux cross-std
+ *   darwin      darwin-arm64: extras-darwin + linux and darwin cross-std
+ *   darwin_x64  darwin-x64 (no overlays): host-sdk-darwin-x64
+ */
+export function packageFamilyOf(target) {
+  if (target.host === 'darwin-x64') return 'darwin_x64';
+  return target.host.startsWith('darwin-') ? 'darwin' : 'non_darwin';
+}
+
+function packageFamily(targets, family) {
+  return targets.filter((target) => packageFamilyOf(target) === family);
+}
+
 export const OUTPUT_KEYS = Object.freeze([
   'mode',
   'publish_allowed',
@@ -508,6 +568,7 @@ export const OUTPUT_KEYS = Object.freeze([
   'incremental',
   'prepare_run_id',
   'prepare_ci_sdks',
+  'prepare_host_cores',
   'ci_run_id',
   'seed_run_id',
   'stage2_run_id',
@@ -535,6 +596,9 @@ export const OUTPUT_KEYS = Object.freeze([
   'run_cross_linux',
   'run_cross_darwin',
   'run_package',
+  'run_package_non_darwin',
+  'run_package_darwin',
+  'run_package_darwin_x64',
   'stage2_matrix',
   'stage2_linux_matrix',
   'stage2_darwin_matrix',
@@ -548,6 +612,9 @@ export const OUTPUT_KEYS = Object.freeze([
   'cross_linux_matrix',
   'cross_darwin_matrix',
   'package_matrix',
+  'package_non_darwin_matrix',
+  'package_darwin_matrix',
+  'package_darwin_x64_matrix',
   'cross_run_ids',
 ]);
 
@@ -568,6 +635,7 @@ if (main(import.meta.url)) {
   const inputs = {
     bootstrap: options.bootstrap ?? process.env.INPUT_BOOTSTRAP,
     seedRunId: options['seed-run-id'] ?? process.env.INPUT_SEED_RUN_ID,
+    version: options.version ?? process.env.INPUT_VERSION,
     mode: options.mode ?? process.env.INPUT_MODE ?? 'verify',
     prepareRunId: options['prepare-run-id'] ?? process.env.INPUT_PREPARE_RUN_ID ?? 'auto',
     platforms: options.platforms ?? process.env.INPUT_PLATFORMS ?? '',
