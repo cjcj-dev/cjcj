@@ -339,7 +339,22 @@ class ArenaDispatchTables {
                 thisType = self
             }
         }
+        // An open-world proof from a public sealed root may sit in a body that
+        // importers inline, so it must not name a private method or class
+        // (the same rule GuardTargets applies to open-world guards).
+        let sealedProof = !closedWorld && !ArenaOptAttr(base.attrBits, base.attrHigh, Attribute.PRIVATE)
+        if (sealedProof && target != ARENA_INVALID_ID && IsPrivateTarget(target)) {
+            return (ARENA_INVALID_ID, ARENA_INVALID_ID)
+        }
         return (target, thisType)
+    }
+
+    private func IsPrivateTarget(method: FuncId): Bool {
+        let fn = types.ReadFunction(method)
+        if (ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.PRIVATE)) { return true }
+        if (fn.owner == ARENA_INVALID_ID) { return false }
+        let def = types.ReadDefinition(fn.owner)
+        return ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.PRIVATE)
     }
 
     // Only specialize small, local families. The original dispatch handles
@@ -456,9 +471,26 @@ class ArenaDispatchTables {
         return if (ancestors.size == 1) { ancestors[0] } else { ARENA_INVALID_ID }
     }
 
+    // No other compilation unit can add a subtype of a closed definition:
+    // everything is closed in a closed-world build, and in open world a local
+    // `private` or local `sealed` definition is. Callers still check every
+    // non-final descendant, so an `open` or non-sealed `abstract` child of a
+    // sealed root (importers may subclass it) keeps the family open.
     private func IsClosed(def: DefSlot, closedWorld: Bool, packageName: StrId): Bool {
         def.packageName == packageName &&
-            (closedWorld || ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.PRIVATE))
+            (closedWorld || ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.PRIVATE) || IsLocallySealed(def))
+    }
+
+    // Sema rejects inheriting or implementing a `sealed` type outside its
+    // declaring package (TypeCheckClassLikeCheckSealedInheritance). Like sema's
+    // IsClosedSealedHierarchy, fail closed on imported and foreign definitions
+    // and on CJMP common/specific ones, whose other part may add subtypes.
+    private func IsLocallySealed(def: DefSlot): Bool {
+        ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.SEALED) &&
+            !ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.IMPORTED) &&
+            !ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.FOREIGN) &&
+            !ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.COMMON) &&
+            !ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.SPECIFIC)
     }
 
     func ResolveBoxedValue(body: ChirBodyReader, expr: ExprId, receiver: ChirTypeId,

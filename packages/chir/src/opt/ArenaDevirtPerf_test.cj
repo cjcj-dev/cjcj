@@ -1076,17 +1076,21 @@ class ArenaDevirtPerfTest {
         }
     }
 
-    // Sealed single-leaf family. The pass does not read Attribute.SEALED, so a
-    // sealed root counts as closed only under closed-world compilation (see the
-    // `sealed` row in docs/design/thinlto_wpd_devirtualization.md). Open world
-    // must keep the exact TypeInfo guard and the INVOKE fallback for a final or
-    // an open leaf alike; closed world may call the only leaf directly.
+    // Sealed families. Sema only lets the declaring package inherit a `sealed`
+    // type, so a local sealed root whose descendants are all non-open (or
+    // sealed) is closed even in open world and its single target is called
+    // directly, without a guard. An open leaf can still be subclassed by
+    // importers, so open world keeps the exact TypeInfo guard and the INVOKE
+    // fallback for it; closed world calls either leaf directly.
     @TestCase
-    func sealedSingleLeafFamilyGuardsInOpenWorldAndCallsDirectlyInClosedWorld(): Unit {
-        CheckSealedFamily(false, false, false, guarded: true)
+    func sealedFamilyCallsAFinalLeafDirectlyAndGuardsAnOpenLeafInOpenWorld(): Unit {
+        CheckSealedFamily(false, false, false, direct: true)
         CheckSealedFamily(false, true, false, guarded: true)
         CheckSealedFamily(true, false, false, direct: true)
         CheckSealedFamily(true, true, false, direct: true)
+        // A sealed abstract middle class keeps the family closed.
+        let sealedMiddle = ArenaAttr(Attribute.ABSTRACT) | ArenaAttr(Attribute.SEALED)
+        CheckSealedFamily(false, false, false, middle: Some(sealedMiddle), direct: true)
     }
 
     // An open leaf whose method is overridden again below it is never called
@@ -1098,17 +1102,38 @@ class ArenaDevirtPerfTest {
         CheckSealedFamily(false, true, true)
     }
 
+    // Open world fails closed whenever `sealed` does not prove the family:
+    // a non-sealed abstract middle class (implicitly open) or a CJMP / imported
+    // root keeps the guard; a root from another package or a private leaf (an
+    // importer could inline the call) stays virtual.
+    @TestCase
+    func sealedFamilyWithoutALocalProofKeepsTheGuardOrStaysVirtual(): Unit {
+        CheckSealedFamily(false, false, false, middle: Some(ArenaAttr(Attribute.ABSTRACT)), guarded: true)
+        CheckSealedFamily(false, false, false, rootAttrs: ArenaAttr(Attribute.COMMON), guarded: true)
+        CheckSealedFamily(false, false, false, rootAttrs: ArenaAttr(Attribute.SPECIFIC), guarded: true)
+        CheckSealedFamily(false, false, false, rootAttrs: ArenaAttr(Attribute.IMPORTED), guarded: true)
+        CheckSealedFamily(false, false, false, familyPkg: "other")
+        CheckSealedFamily(false, false, false, leafAttrs: ArenaAttr(Attribute.PRIVATE))
+    }
+
     private func CheckSealedFamily(closedWorld: Bool, openLeaf: Bool, grandchild: Bool,
-        guarded!: Bool = false, direct!: Bool = false): Unit {
+        guarded!: Bool = false, direct!: Bool = false, middle!: Option<UInt64> = None, rootAttrs!: UInt64 = 0,
+        leafAttrs!: UInt64 = 0, familyPkg!: String = "phase5d"): Unit {
         let f = OptPackageFixture()
         f.pkg.nativeTypeGuards = true
-        let root = f.Nominal("Shape", attrs: ArenaAttr(Attribute.ABSTRACT) | ArenaAttr(Attribute.SEALED))
+        let root = f.Nominal("Shape", pkgName: familyPkg,
+            attrs: ArenaAttr(Attribute.ABSTRACT) | ArenaAttr(Attribute.SEALED) | rootAttrs)
         let rootRef = ArenaOptRef(f.types, root)
         let slot = f.Decl("area", [rootRef, f.int], f.int, owner: f.types.ReadType(root).defId,
-            attrs: ArenaAttr(Attribute.ABSTRACT))
+            attrs: ArenaAttr(Attribute.ABSTRACT), pkgName: familyPkg)
         f.Table(root, root, slot, slot)
-        let leafAttrs = if (openLeaf) { ArenaAttr(Attribute.VIRTUAL) } else { 0u64 }
-        let leaf = f.Nominal("Square", parents: [root], attrs: leafAttrs)
+        let parent = if (let Some(attrs) <- middle) {
+            let mid = f.Nominal("Polygon", pkgName: familyPkg, parents: [root], attrs: attrs)
+            f.Table(mid, root, slot, slot)
+            mid
+        } else { root }
+        let leafOpen = if (openLeaf) { ArenaAttr(Attribute.VIRTUAL) } else { 0u64 }
+        let leaf = f.Nominal("Square", pkgName: familyPkg, parents: [parent], attrs: leafOpen | leafAttrs)
         let leafMethod = ArenaDevirtTestOverride(f, leaf, root, slot)
         if (grandchild) {
             let tile = f.Nominal("Tile", parents: [leaf])
