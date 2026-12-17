@@ -38,7 +38,7 @@ import {
   planCi,
   planPrepare,
 } from '../../build/ci/plans.mjs';
-import { canonicalJson, isOverrideRun, resolveCiAttestation, resolvePrepareRun, resolvePreparePlan, resolveSeedRun, sameCompilerTree } from '../../build/ci/runs.mjs';
+import { canonicalJson, isOverrideRun, PREPARE_CACHE_WARMER_JOB_RE, prepareRunConclusionError, resolveCiAttestation, resolvePrepareRun, resolvePreparePlan, resolveSeedRun, sameCompilerTree } from '../../build/ci/runs.mjs';
 import { overlayPlan, prepareNativeSeed, readRefs, sdkRefDir, unpackBase, unpackSdk, verifyNativeBaseRefs } from '../../build/ci/artifacts.mjs';
 import {
   PIN_HASH_COMPONENTS, SUBCOMMANDS, checkPins, componentPinHash, parseBool, parseChecks, pinOutputs,
@@ -104,7 +104,8 @@ function fakeGh({ runs = {}, lists = {}, artifacts = {}, jobs = {}, pins = {}, c
       return JSON.stringify(res);
     }
     if ((m = url.match(/^repos\/o\/r\/actions\/workflows\/([a-z]+\.yml)\/runs\?(.*)$/))) {
-      assert.match(m[2], /&status=success&per_page=\d+$/);
+      // Prepare lists completed runs outside publishing (red only from optional LLVM cache warmers).
+      assert.match(m[2], m[1] === 'prepare.yml' ? /&status=(?:success|completed)&per_page=\d+$/ : /&status=success&per_page=\d+$/);
       assert.match(args.at(-1), /\.head_branch, \.display_title/);
       return (lists[m[1]] ?? []).map(([id, sha, status, event, file, title, branch = 'master']) =>
         [id, sha, status, event, file, branch, title].join('\t')).join('\n') + '\n';
@@ -247,7 +248,7 @@ test('resolvePrepareRun validates explicit ids and scans master for pins-matchin
     { runId: '100', reason: 'auto-pins-match' },
   );
   assert.deepEqual(logs, [`PREPARE_AUTO run_id=100 head_sha=${SHA_A}`]);
-  assert.ok(gh.calls.some((args) => args.some((arg) => /prepare\.yml\/runs\?branch=master&status=success/.test(arg))));
+  assert.ok(gh.calls.some((args) => args.some((arg) => /prepare\.yml\/runs\?branch=master&status=completed/.test(arg))));
 
   const none = fakeGh({ lists: { 'prepare.yml': [[300, SHA_C, 'success']] }, pins: { [SHA_C]: '{"repos":{}}' } });
   assert.throws(
@@ -274,6 +275,68 @@ test('auto and publish require clean master Prepare provenance even if the API i
     assert.equal(resolvePrepareRun({ repo: OWNER, requested: prepareRunId, gh }).runId, prepareRunId);
     for (const mode of Object.keys(RELEASE_MODES).filter(mode => mode.startsWith('publish-'))) {
       assert.throws(() => resolveReleasePlan({ mode, prepareRunId, bootstrap: 'full' }, { repo: OWNER, gh }), reason);
+    }
+  }
+});
+
+test('a Prepare run red only because LLVM cache warmers were never acquired stays usable outside publishing', () => {
+  const ok = (name) => ({ name, conclusion: 'success' });
+  const notAcquired = (name) => ({ name, conclusion: 'cancelled' });
+  // Prepare #50127611622: both darwin-arm64 shards were never acquired by a hosted runner, yet
+  // native-base-darwin-arm64 built and cached LLVM and every artifact job succeeded.
+  const warmersOnly = [ok('plan'), ok('llvm-probe-darwin-arm64'), notAcquired('llvm-shard-darwin-arm64 (1)'),
+    notAcquired('llvm-shard-darwin-arm64 (2)'), ok('native-base-darwin-arm64'), ok('native-base-linux-x64'),
+    { name: 'llvm-shard-linux-x64 (1)', conclusion: 'skipped' }, ok('ci-sdk-x64')];
+  const nativeBaseFailed = [...warmersOnly.slice(0, 4), { name: 'native-base-darwin-arm64', conclusion: 'failure' }];
+  // Cancelled while the shards ran: native-base never ran, so nothing proves the LLVM build.
+  const cancelledDuringShards = [...warmersOnly.slice(0, 4), { name: 'native-base-darwin-arm64', conclusion: 'skipped' }];
+  const gh = fakeGh({
+    runs: { 8: prepareRun(SHA_A, 'failure'), 9: prepareRun(SHA_A, 'failure'), 10: prepareRun(SHA_A, 'failure'), 11: prepareRun(SHA_A, 'cancelled') },
+    lists: { 'prepare.yml': [[400, SHA_A, 'failure'], [300, SHA_A, 'failure'], [200, SHA_A, 'timed_out'], [100, SHA_A, 'success']] },
+    jobs: { 8: warmersOnly, 9: nativeBaseFailed, 10: [], 11: cancelledDuringShards, 400: nativeBaseFailed, 300: warmersOnly },
+    artifacts: { '*': ['native-base-linux-x64', 'ci-sdk-linux-x64'] },
+  });
+  assert.equal(prepareRunConclusionError({ repo: OWNER, runId: '8', conclusion: 'success', gh }), null);
+  assert.equal(prepareRunConclusionError({ repo: OWNER, runId: '8', conclusion: 'failure', gh }), null);
+  assert.match(prepareRunConclusionError({ repo: OWNER, runId: '9', conclusion: 'failure', gh }), /native-base-darwin-arm64: failure/);
+  assert.match(prepareRunConclusionError({ repo: OWNER, runId: '10', conclusion: 'failure', gh }), /no failed job listed/);
+  assert.match(prepareRunConclusionError({ repo: OWNER, runId: '11', conclusion: 'cancelled', gh }), /native-base-darwin-arm64 did not succeed/);
+  assert.throws(() => resolvePrepareRun({ repo: OWNER, requested: '11', gh }), /conclusion is 'cancelled'/);
+  assert.match(prepareRunConclusionError({ repo: OWNER, runId: '8', conclusion: 'timed_out', gh }), /conclusion is 'timed_out'/);
+
+  // Explicit ids: CI and non-publishing Release accept the run; publishing still demands green.
+  assert.deepEqual(resolvePrepareRun({ repo: OWNER, requested: '8', gh }), { runId: '8', reason: 'explicit' });
+  assert.throws(() => resolvePrepareRun({ repo: OWNER, requested: '9', gh }), /conclusion is 'failure', expected 'success' \(native-base-darwin-arm64: failure\)/);
+  assert.throws(() => resolvePrepareRun({ repo: OWNER, requested: '8', publish: true, gh }), /conclusion is 'failure', expected 'success'/);
+
+  // Auto: skip the run whose native base really failed, take the warmer-only red run over an older green one.
+  const required = ['native-base-linux-x64', 'ci-sdk-linux-x64'];
+  assert.deepEqual(resolvePrepareRun({ repo: OWNER, requested: 'auto', requiredArtifacts: required, gh }), { runId: '300', reason: 'auto-latest' });
+  assert.deepEqual(resolvePrepareRun({ repo: OWNER, requested: 'auto', publish: true, requiredArtifacts: required, gh }), { runId: '100', reason: 'auto-latest' });
+  assert.ok(gh.calls.some((args) => args.some((arg) => /prepare\.yml\/runs\?branch=master&status=success&/.test(arg))), 'publishing lists only green runs');
+});
+
+test('only continue-on-error LLVM cache warmers in prepare.yml match the tolerated job names', () => {
+  const jobs = workflow('prepare').jobs;
+  const warmers = Object.keys(jobs).filter((id) => PREPARE_CACHE_WARMER_JOB_RE.test(id));
+  assert.deepEqual(warmers.sort(), Object.keys(jobs).filter((id) => /^llvm-(?:probe|shard)-/.test(id)).sort());
+  assert.ok(warmers.length >= 9, warmers.join(', '));
+  for (const id of warmers) {
+    assert.equal(jobs[id]['continue-on-error'], true, id);
+    // A warmer only hands native-base its sccache objects, which native-base fetches as optional.
+    for (const step of (jobs[id].steps ?? []).filter((step) => step.uses?.startsWith('actions/upload-artifact@'))) {
+      assert.match(step.with.name, /^llvm-shard-sccache-/, id);
+      assert.equal(step.with['retention-days'], 1, id);
+    }
+    if (jobs[id].strategy) assert.ok(PREPARE_CACHE_WARMER_JOB_RE.test(`${id} (${jobs[id].strategy.matrix.shard.at(-1)})`), id);
+  }
+  // Every artifact-producing job stays strict, and native-base never waits on a warmer's result.
+  for (const [id, job] of Object.entries(jobs)) {
+    if (warmers.includes(id)) continue;
+    assert.ok(!PREPARE_CACHE_WARMER_JOB_RE.test(id), id);
+    if (id.startsWith('native-base-')) {
+      assert.match(job.if, /^\$\{\{ !cancelled\(\) && needs\.plan\.result == 'success'/, id);
+      assert.doesNotMatch(job.if, /llvm-shard/, id);
     }
   }
 });
@@ -467,6 +530,14 @@ test('resolveReleasePlan pins auto Prepare, attests CI for publish and validates
   assert.equal(plan.prepare_run_id, '100');
   assert.equal(plan.ci_run_id, '');
   assert.ok(!gh.calls.some((args) => args.some((arg) => arg.includes('ci.yml'))), 'verify must not need a CI attestation');
+  const listsPrepare = (calls, status) => calls.some((args) => args.some((arg) => arg.includes(`prepare.yml/runs?branch=master&status=${status}&`)));
+  assert.ok(listsPrepare(gh.calls, 'completed'), 'a non-publishing Release accepts Prepare runs red only from LLVM cache warmers');
+
+  // A publishing Release resolving Prepare automatically still lists green runs only.
+  const publishAuto = { mode: 'publish-release', prepareRunId: 'auto' };
+  gh = fakeGh({ ...base, artifacts: { '*': everything(publishAuto) } });
+  assert.equal(resolveReleasePlan(publishAuto, { repo: OWNER, sha: SHA_A, pinsText, gh }).prepare_run_id, '100');
+  assert.ok(listsPrepare(gh.calls, 'success') && !listsPrepare(gh.calls, 'completed'));
 
   const publish = { mode: 'publish-release', prepareRunId: '100' };
   gh = fakeGh({ ...base, artifacts: { '*': everything(publish) } });

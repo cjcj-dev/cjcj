@@ -313,7 +313,7 @@ test('Prepare shard import seeds only after a successful download and never bloc
   assert.deepEqual(listCacheFiles(path.join(root, 'sccache-native')), ['a/obj']);
 });
 
-test('macOS fan-out uses four cold LLVM shard jobs and one Xcode cross-std job', () => {
+test('macOS fan-out uses six cold LLVM shard jobs (two darwin-arm64, four darwin-x64) and one Xcode cross-std job', () => {
   const { jobs } = yaml('.github/workflows/prepare.yml');
   const added = Object.keys(jobs).filter((name) => /^llvm-(probe|shard)-/.test(name));
   assert.deepEqual(added.sort(), ALL_PLATFORMS.flatMap((p) => [`llvm-probe-${p}`, `llvm-shard-${p}`]).sort());
