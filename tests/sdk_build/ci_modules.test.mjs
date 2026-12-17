@@ -10,7 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { cjbindCacheRef, darwinDepsForMode, linuxDepsForMode } from '../../build/setup.mjs';
 import { runToolsWithConcurrency } from '../../build/build-extras.mjs';
-import { packageTestCommands } from '../../build/test-sdk.mjs';
+import { packageTestCommands, testWorkerArgs } from '../../build/test-sdk.mjs';
 import { formatOutputs, loadPins, repo } from '../../build/common.mjs';
 import {
   ALL_PLATFORMS,
@@ -19,6 +19,7 @@ import {
   CI_SDK_PLATFORM,
   CI_SDK_PLATFORMS,
   CI_TEST_SHARDS,
+  CI_TEST_WORKER_LIMIT,
   CORE_HOSTS,
   CROSS_STD_BUILDS,
   DISPATCH_DEFAULTS,
@@ -1740,11 +1741,11 @@ test('CI_TEST_SHARDS partitions every cjpm.toml test-member and compiler_unittes
 
   assert.deepEqual(
     packageTestCommands('frontend', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
-    [['test', '--module', CI_TEST_SHARDS[0].modules.join(' '), '--report-path=/rep/frontend', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
+    [['test', '--module', CI_TEST_SHARDS[0].modules.join(' '), '--report-path=/rep/frontend', '--parallel', '4', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
   );
   assert.deepEqual(
     packageTestCommands('compiler-unittest-2', '/rep', '/tgt', { incremental: true, jobCount: 4 }),
-    [['test', '-m', 'packages/compiler_unittest', '--filter=' + unitShards[1].classes.map((c) => c + '.*').join(','), '--report-path=/rep/compiler-unittest-2', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
+    [['test', '-m', 'packages/compiler_unittest', '--filter=' + unitShards[1].classes.map((c) => c + '.*').join(','), '--report-path=/rep/compiler-unittest-2', '--parallel', '4', '--incremental', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
   );
   assert.deepEqual(CI_TEST_SHARDS.map((s) => s.shard), ['frontend', 'sema', 'chir', 'codegen', 'backend', 'compiler-unittest-1', 'compiler-unittest-2']);
   assert.deepEqual(CI_TEST_SHARDS.find((s) => s.shard === 'codegen').modules, ['cjcj::codegen', 'cjcj::meta_transformation'],
@@ -1753,6 +1754,47 @@ test('CI_TEST_SHARDS partitions every cjpm.toml test-member and compiler_unittes
   assert.equal(CI_TEST_SHARDS[0].shard, 'frontend');
   assert.ok(CI_TEST_SHARDS.find((s) => s.shard === 'backend').modules.includes('cjc'), 'ci.yml saves sccache from the backend shard');
   assert.throws(() => packageTestCommands('nope', '/rep', '/tgt'), /unknown --shard/);
+});
+
+test('package test shards pass a bounded cjpm test --parallel only where opted in', () => {
+  assert.equal(CI_TEST_WORKER_LIMIT, 4);
+  assert.deepEqual(testWorkerArgs(4, 4), ['--parallel', '4']);
+  assert.deepEqual(testWorkerArgs(4, '2'), ['--parallel', '2'], 'the job count bounds the workers');
+  assert.deepEqual(testWorkerArgs(4, 64), ['--parallel', String(CI_TEST_WORKER_LIMIT)], 'never above the CI limit');
+  assert.deepEqual(testWorkerArgs(64, 64), ['--parallel', String(CI_TEST_WORKER_LIMIT)]);
+  assert.deepEqual(testWorkerArgs(4, 1), [], 'a single worker leaves the flag out');
+  assert.deepEqual(testWorkerArgs(undefined, 16), [], 'shards without testWorkers stay in one process');
+  assert.deepEqual(testWorkerArgs(1, 16), []);
+
+  const parallelShards = CI_TEST_SHARDS.filter((s) => s.testWorkers).map((s) => s.shard);
+  assert.deepEqual(parallelShards, ['frontend', 'sema', 'chir', 'codegen', 'compiler-unittest-1', 'compiler-unittest-2']);
+  for (const spec of CI_TEST_SHARDS) {
+    if (spec.testWorkers !== undefined) {
+      assert.ok(Number.isInteger(spec.testWorkers) && spec.testWorkers > 1 && spec.testWorkers <= CI_TEST_WORKER_LIMIT, spec.shard);
+    }
+    const [argv, ...rest] = packageTestCommands(spec.shard, '/rep', '/tgt', { jobCount: 8 });
+    assert.equal(rest.length, 0, spec.shard);
+    const at = argv.indexOf('--parallel');
+    if (spec.testWorkers) {
+      assert.equal(argv[at + 1], String(Math.min(spec.testWorkers, CI_TEST_WORKER_LIMIT)), spec.shard);
+      assert.equal(argv.filter((a) => a === '--parallel').length, 1, spec.shard);
+    } else {
+      assert.equal(at, -1, `${spec.shard} must not run test classes in parallel`);
+    }
+    assert.ok(!packageTestCommands(spec.shard, '/rep', '/tgt', { jobCount: 1 })[0].includes('--parallel'), spec.shard);
+  }
+  assert.ok(!CI_TEST_SHARDS.find((s) => s.shard === 'backend').testWorkers, 'backend (driver, cjc) stays in one process');
+  assert.deepEqual(
+    packageTestCommands('sema', '/rep', '/tgt', { jobCount: 4 }),
+    [['test', '--module', 'cjcj::sema', '--report-path=/rep/sema', '--parallel', '4', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
+  );
+  assert.deepEqual(
+    packageTestCommands('backend', '/rep', '/tgt', { jobCount: 4 }),
+    [['test', '--module', CI_TEST_SHARDS.find((s) => s.shard === 'backend').modules.join(' '), '--report-path=/rep/backend', '-j', '4', '--no-color', '--report-format=xml', '--target-dir', '/tgt']],
+  );
+  for (const argv of packageTestCommands('all', '/rep', '/tgt', { jobCount: 16 })) {
+    assert.ok(!argv.includes('--parallel'), 'local all-package runs keep the serial default');
+  }
 });
 
 test('setup.mjs lean cross and ci dependency modes exclude heavy unrelated packages', () => {

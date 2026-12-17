@@ -5,7 +5,7 @@ import sync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ensureDir, main, parseCliArgs, repo, rmrf, run, runCapture } from './common.mjs';
-import { CI_TEST_SHARDS } from './ci/config.mjs';
+import { CI_TEST_SHARDS, CI_TEST_WORKER_LIMIT } from './ci/config.mjs';
 import { jobs } from './lib/budget.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
@@ -134,6 +134,14 @@ async function testCjpm(cjpm, work, platform, opts) {
   );
 }
 
+// `cjpm test --parallel <N>` runs the shard's test classes in N worker processes. The
+// count never exceeds the shard's audited testWorkers, CI_TEST_WORKER_LIMIT, or the job
+// count, and the flag is left out entirely when that comes to a single worker.
+export function testWorkerArgs(testWorkers, jobCount) {
+  const workers = Math.min(Number(testWorkers) || 1, CI_TEST_WORKER_LIMIT, Number(jobCount) || 1);
+  return workers > 1 ? ['--parallel', String(Math.floor(workers))] : [];
+}
+
 export function packageTestCommands(shard, reportRoot, targetDir, { incremental = false, jobCount = jobs } = {}) {
   const name = String(shard ?? 'all').trim() || 'all';
   const common = [
@@ -155,11 +163,12 @@ export function packageTestCommands(shard, reportRoot, targetDir, { incremental 
   if (!spec) {
     throw Error(`unknown --shard '${name}' (expected all, ${CI_TEST_SHARDS.map((s) => s.shard).join(', ')})`);
   }
+  const parallel = testWorkerArgs(spec.testWorkers, jobCount);
   if (spec.member) {
     const filter = spec.classes ? ['--filter=' + spec.classes.map((name) => name + '.*').join(',')] : [];
-    return [['test', '-m', spec.member, ...filter, '--report-path=' + reportRoot + '/' + spec.shard, ...common]];
+    return [['test', '-m', spec.member, ...filter, '--report-path=' + reportRoot + '/' + spec.shard, ...parallel, ...common]];
   }
-  return [['test', '--module', spec.modules.join(' '), '--report-path=' + reportRoot + '/' + spec.shard, ...common]];
+  return [['test', '--module', spec.modules.join(' '), '--report-path=' + reportRoot + '/' + spec.shard, ...parallel, ...common]];
 }
 
 export function packageCompileOptions(manifest, source = 'cjpm.toml') {

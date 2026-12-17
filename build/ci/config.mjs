@@ -45,13 +45,25 @@ export const CI_HOSTS = Object.freeze(
 );
 
 /**
+ * Upper bound for `cjpm test --parallel <N>` on a CI test shard. std.unittest runs each
+ * worker as a separate process and hands it whole @Test classes, and it caps workers at
+ * five per test package. Each worker loads the full test binary, so the count is also
+ * bounded by the runner's job count (os.availableParallelism) in test-sdk.mjs.
+ */
+export const CI_TEST_WORKER_LIMIT = 4;
+
+/**
  * Balanced shards for `test-sdk.mjs --mode packages` in ci.yml.
+ * testWorkers opts a shard into `cjpm test --parallel`. Only shards whose tests were
+ * audited for cross-class sharing (fixed file paths outside TMPDIR or shared SDK files)
+ * set it; the rest run every test class in one process.
  * Every workspace test-member in cjpm.toml appears in exactly one shard, and every
  * packages/compiler_unittest @Test class in exactly one compiler-unittest-* shard (verified by tests/sdk_build/ci_modules.test.mjs).
  */
 export const CI_TEST_SHARDS = Object.freeze([
   Object.freeze({
     shard: 'frontend',
+    testWorkers: CI_TEST_WORKER_LIMIT,
     modules: Object.freeze([
       'cjcj::basic',
       'cjcj::utils',
@@ -70,11 +82,13 @@ export const CI_TEST_SHARDS = Object.freeze([
   // the long pole of the old combined frontend shard (25m41s), so it runs on its own.
   Object.freeze({
     shard: 'sema',
+    testWorkers: CI_TEST_WORKER_LIMIT,
     modules: Object.freeze(['cjcj::sema']),
   }),
   // chir carries ~2/3 of the backend @TestCase count (781 of ~1.2k), so it runs alone.
   Object.freeze({
     shard: 'chir',
+    testWorkers: CI_TEST_WORKER_LIMIT,
     modules: Object.freeze(['cjcj::chir']),
   }),
   // The combined backend shard (codegen through cjc) was the CI long pole at 13m45s.
@@ -84,6 +98,7 @@ export const CI_TEST_SHARDS = Object.freeze([
   // slower than the combined shard was.
   Object.freeze({
     shard: 'codegen',
+    testWorkers: CI_TEST_WORKER_LIMIT,
     modules: Object.freeze([
       'cjcj::codegen',
       // meta_transformation depends on cjcj::chir; codegen already builds chir here,
@@ -92,6 +107,9 @@ export const CI_TEST_SHARDS = Object.freeze([
     ]),
   }),
   // Keep the 'backend' name: ci.yml saves the sccache only from that shard.
+  // No testWorkers yet: the driver and cjc tests (many write fixtures under the shared
+  // cwd and spawn real link/tool processes) have not been audited for cross-class
+  // sharing, so this shard keeps every test class in one process.
   Object.freeze({
     shard: 'backend',
     modules: Object.freeze([
@@ -107,6 +125,7 @@ export const CI_TEST_SHARDS = Object.freeze([
   // Every @Test class must be listed in exactly one shard (ci_modules.test.mjs).
   Object.freeze({
     shard: 'compiler-unittest-1',
+    testWorkers: CI_TEST_WORKER_LIMIT,
     member: 'packages/compiler_unittest',
     classes: Object.freeze([
       'ASTCABICompatibilityTest', 'ASTContextLookupTest', 'ASTTypeValidatorDiagnosticTest',
@@ -123,6 +142,7 @@ export const CI_TEST_SHARDS = Object.freeze([
   }),
   Object.freeze({
     shard: 'compiler-unittest-2',
+    testWorkers: CI_TEST_WORKER_LIMIT,
     member: 'packages/compiler_unittest',
     classes: Object.freeze([
       'APILevelVersionTest', 'ASTToSourceTest', 'ArkTSInteropTest', 'ArrayCloneMetadataTest',
