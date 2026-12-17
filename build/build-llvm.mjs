@@ -17,9 +17,18 @@ import { downloadFile } from './lib/download.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
 import { nativeBuildEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
 import { checkDarwinX64, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
+import {
+  externalProjectConfigureStamp,
+  parseLlvmShardSpec,
+  parseNinjaLibraryTargets,
+  partitionLlvmTargets,
+} from './lib/llvm-shards.mjs';
 import { configureWindowsCpythonSccache, installCjdb } from './lib/sdk-install.mjs';
 
 const options = parseCliArgs();
+// --llvm-shard i/K: Prepare's distributed cold-LLVM fan-out. Configure exactly like the
+// full build, compile one disjoint slice of the LLVM static libraries through sccache, stop.
+const shard = options['llvm-shard'] === undefined ? null : parseLlvmShardSpec(options['llvm-shard']);
 const platform = sdkPlatform(options.platform);
 const win = platform.os === 'win32';
 const mac = platform.os === 'darwin';
@@ -126,6 +135,10 @@ const ar = win
   : [];
 const intelMac = darwinX64OnArm(platform);
 buildAndInstallLlvm();
+if (shard) {
+  console.log(`LLVM-SHARD ${shard.index}/${shard.count} done; the assemble job installs and verifies`);
+  process.exit(0);
+}
 bundlePythonAndLldb();
 const fixed = native + '/fixed-llc';
 const object = fixed + '/cjselfhost_llvmshim.o';
@@ -338,6 +351,10 @@ function buildAndInstallLlvm() {
   ];
   const cmake = (...args) => run('cmake', args, { env });
   cmake(...args.map((arg) => arg.replaceAll('\\', '/')));
+  if (shard) {
+    warmLlvmShard();
+    return;
+  }
   cmake(
     '--build',
     build,
@@ -358,6 +375,17 @@ function buildAndInstallLlvm() {
         fs.realpathSync(llvmBuild + '/bin/' + (name === 'wasm-ld' ? 'lld' : name) + platform.exe),
         native + '/bin/' + name + platform.exe,
       );
+}
+
+// Shard mode: drive the outer build to the cjnative ExternalProject's configure step (found
+// in the generated ninja graph, not guessed), then compile this shard's LLVM libraries.
+function warmLlvmShard() {
+  const stamp = externalProjectConfigureStamp(runCapture('ninja', ['-C', build, '-t', 'targets', 'all'], { env }), 'cjnative');
+  run('cmake', ['--build', build, '--target', stamp, '-j', String(jobsCount)], { env });
+  const libraries = parseNinjaLibraryTargets(runCapture('ninja', ['-C', llvmBuild, '-t', 'targets', 'all'], { env }));
+  const targets = partitionLlvmTargets(libraries, shard.count)[shard.index - 1];
+  console.log(`LLVM-SHARD ${shard.index}/${shard.count}: ${targets.length} of ${libraries.length} static libraries`);
+  if (targets.length) run('cmake', ['--build', llvmBuild, '--target', ...targets, '-j', String(jobsCount)], { env });
 }
 
 // Bundle Python, the LLDB Python bindings, cjdb and libedit next to LLVM and fix their library

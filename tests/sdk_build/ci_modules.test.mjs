@@ -340,23 +340,47 @@ test('CI resolve-prepare requires every CI artifact and prefers pins-matching ru
       [200, SHA_A, 'success', 'workflow_dispatch', PREPARE_PATH, 'Prepare'],
     ],
   };
-  const pinsBySha = { [SHA_A]: pinsText, [SHA_B]: '{"repos":{}}', [SHA_C]: pinsText };
+  // SHA_B's Prepare predates a runtime-only (non-ABI) pin bump: same LLVM pin, different runtime pin.
+  const withPins = (mutate) => { const p = JSON.parse(pinsText); mutate(p); return JSON.stringify(p); };
+  const olderRuntime = withPins((p) => { p.repos.runtime.sha = '0'.repeat(40); });
+  const olderLlvm = withPins((p) => { p.repos.llvm.sha = 'f'.repeat(40); });
+  const pinsBySha = { [SHA_A]: pinsText, [SHA_B]: olderRuntime, [SHA_C]: pinsText };
   let gh = fakeGh({ lists, pins: pinsBySha, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
   assert.deepEqual(
     resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText, requiredArtifacts: all, gh }),
     { runId: '300', reason: 'auto-pins-match' },
   );
-  // Pins bumped before Prepare reran: fall back to the newest complete run instead of failing.
-  gh = fakeGh({ lists, pins: { ...pinsBySha, [SHA_A]: '{"repos":{"x":1}}' }, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
+  // Non-LLVM pins bumped before Prepare reran: fall back to the newest complete run with the same LLVM pin.
+  gh = fakeGh({ lists, pins: { ...pinsBySha, [SHA_A]: olderRuntime }, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
   const logs = [];
   assert.deepEqual(
     resolvePrepareRun({ repo: OWNER, requested: 'auto', preferPins: true, pinsText, requiredArtifacts: all, gh, log: (l) => logs.push(l) }),
     { runId: '400', reason: 'auto-latest' },
   );
-  assert.match(logs[0], /^PREPARE_AUTO run_id=400 .*newest complete run/);
-  // Unreadable pins are a non-match, not an error.
+  assert.match(logs[0], /^PREPARE_AUTO run_id=400 .*newest complete run with the same LLVM pin/);
+  // L-0: an LLVM pin bump must never fall back to a native base built with the older LLVM (stale
+  // intrinsics/ABI); it fails closed with an actionable message instead.
+  gh = fakeGh({ lists, pins: { [SHA_A]: olderLlvm, [SHA_B]: olderLlvm, [SHA_C]: olderLlvm }, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
+  assert.throws(
+    () => resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText, requiredArtifacts: all, gh }),
+    (e) => /LLVM pin changed: build\/pins\.json repos\.llvm\.sha=\w+/.test(e.message)
+      && e.message.includes(`400: repos.llvm.sha ${'f'.repeat(40)} differs`)
+      && /dispatch Prepare on master first \(gh workflow run prepare\.yml --ref master\)/.test(e.message),
+  );
+  // ...even when a same-LLVM run is older than the LLVM-mismatched one, the older same-LLVM run wins.
+  gh = fakeGh({ lists, pins: { [SHA_A]: olderRuntime, [SHA_B]: olderLlvm, [SHA_C]: pinsText }, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
+  assert.deepEqual(resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText, requiredArtifacts: all, gh }), { runId: '300', reason: 'auto-latest' });
+  // Unreadable pins cannot prove the LLVM pin, so they are never a fallback either.
   gh = fakeGh({ lists, pins: {}, artifacts: { 500: darwinOnly, 400: all, 300: all, 200: all } });
-  assert.deepEqual(resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText, requiredArtifacts: all, gh }), { runId: '400', reason: 'auto-latest' });
+  assert.throws(() => resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText, requiredArtifacts: all, gh }), /unreadable pins/);
+  assert.throws(() => resolvePrepareRun({ repo: OWNER, requested: '', preferPins: true, pinsText: '{"repos":{}}', requiredArtifacts: all, gh }), /llvm/i);
+  // CI only verifies the unpacked base when the selected Prepare's pins equal the checkout.
+  const ciJobs = workflow('ci').jobs;
+  assert.equal(ciJobs.plan.outputs.prepare_pins_match, '${{ steps.prepare.outputs.pins_match }}');
+  const unpack = ciJobs['build-and-smoke'].steps.find((st) => st.name === 'Unpack native base');
+  assert.match(unpack.run, /unpack-base --dir \.\.\/base --verify "\$VERIFY_BASE"/);
+  assert.equal(unpack.env.VERIFY_BASE, "${{ needs.plan.outputs.prepare_pins_match == 'true' }}");
+  assert.match(fs.readFileSync(path.join(repo, 'build/ci.mjs'), 'utf8'), /const pinsMatch = reason === 'auto-pins-match';/);
   // A partial (darwin-only) Prepare never wins, even as the newest.
   gh = fakeGh({ lists, pins: pinsBySha, artifacts: { 500: darwinOnly } });
   assert.throws(
@@ -954,8 +978,12 @@ test('Prepare partitions hosts and gates all four cold stages on the resolved mo
   assert.deepEqual(jobs['native-base-linux-x64'].steps, jobs['native-base-linux-aarch64'].steps);
   assert.deepEqual(jobs['ci-sdk'].steps, jobs['ci-sdk-arm64'].steps);
   assert.equal(jobs['native-base-other'].if, "needs.plan.outputs.build_other == 'true'");
-  assert.equal(jobs['native-base-linux-x64'].if, jobs['ci-sdk'].if);
-  assert.equal(jobs['native-base-linux-aarch64'].if, jobs['ci-sdk-arm64'].if);
+  // native-base fans in the skippable LLVM shards, so it and its ci-sdk consumer gate on
+  // explicit results: the implicit success() would skip them whenever a shard was skipped.
+  for (const [base, sdk, flag] of [['native-base-linux-x64', 'ci-sdk', 'build_ci_sdk'], ['native-base-linux-aarch64', 'ci-sdk-arm64', 'build_ci_sdk_arm64']]) {
+    assert.equal(jobs[base].if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.${flag} == 'true' }}`);
+    assert.equal(jobs[sdk].if, `\${{ !cancelled() && needs.plan.result == 'success' && needs.${base}.result == 'success' && needs.plan.outputs.${flag} == 'true' }}`);
+  }
   for (const platforms of ['all', ...ALL_PLATFORMS, 'windows-x64,linux-x64']) {
     const plan = planPrepare({ platforms });
     const other = parsePlatforms(platforms).filter(p => !CI_SDK_PLATFORMS.includes(p));
@@ -975,9 +1003,9 @@ test('Prepare caches exact native and seed-built std directories with surgical c
   const jobs = workflow('prepare').jobs;
   const native = jobs['native-base-linux-x64'].steps;
   const sdk = jobs['ci-sdk'].steps;
-  for (const [steps, id, dir, inputs] of [
-    [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'pin_hash.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/**']],
-    [native, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime', 'refs.outputs.bounds', 'pin_hash.outputs.runtime', 'build/build-runtime.mjs']],
+  for (const [steps, id, dir, inputs, version = 'v3'] of [
+    [native, 'llvm_cache', 'llvm-native', ['env.PLATFORM', 'refs.outputs.llvm', 'refs.outputs.runtime_layout', 'pin_hash.outputs.llvm', 'build/build-llvm.mjs', 'runtime_shim/**', 'build/ci/source-keys.mjs'], 'v4'],
+    [native, 'runtime_cache', 'runtime-native', ['env.PLATFORM', 'refs.outputs.runtime_tree', 'refs.outputs.bounds', 'pin_hash.outputs.runtime_core', 'build/build-runtime.mjs', 'build/ci/source-keys.mjs'], 'v4'],
     [sdk, 'std_cache', 'final-std', ['env.PLATFORM', 'seed.outputs.sha', 'refs.outputs.llvm', 'refs.outputs.runtime',
       'refs.outputs.bounds', 'refs.outputs.pcre2', 'pin_hash.outputs.stdlib', 'build/build-stdlib.mjs', 'runtime_shim/**']],
   ]) {
@@ -985,13 +1013,25 @@ test('Prepare caches exact native and seed-built std directories with surgical c
     assert.equal(cache.uses, 'actions/cache@v6.1.0');
     assert.equal(cache.with.path, dir + '-cache');
     assert.equal(cache.with['restore-keys'], undefined);
-    assert.ok(cache.with.key.startsWith(dir + '-v3-'), cache.with.key);
+    assert.ok(cache.with.key.startsWith(`${dir}-${version}-`), cache.with.key);
     // Surgical keys must NOT hash the monolithic build/pins.json file.
     assert.ok(!cache.with.key.includes('build/pins.json'), `${id} must not hash monolithic build/pins.json`);
     for (const input of [...inputs, 'hashFiles(', 'build/common.mjs', 'build/lib/**']) assert.ok(cache.with.key.includes(input), input);
   }
   assert.equal(sdk.find(s => s.id === 'std_cache').if, "env.BOOTSTRAP_MODE == 'seed'");
-  assert.equal(native.find(s => s.id === 'llvm_cache').if, "needs.plan.outputs.runtime_ref == ''");
+  // Native caches are keyed on runtime subtree ids, never the runtime repo HEAD (a stdlib-only commit
+  // must keep both), so a runtime override no longer needs to bypass the LLVM cache.
+  for (const id of ['llvm_cache', 'runtime_cache']) {
+    const key = native.find(s => s.id === id).with.key;
+    assert.ok(!/refs\.outputs\.runtime }}/.test(key) && !/pin_hash\.outputs\.runtime }}/.test(key), key);
+  }
+  assert.equal(native.find(s => s.id === 'llvm_cache').if, undefined);
+  assert.equal(native.find(s => s.name === 'Stage built LLVM for caching').if, "steps.llvm_cache.outputs.cache-hit != 'true'");
+  const refs = native.find(s => s.id === 'refs');
+  assert.match(refs.run, /node build\/ci\.mjs source-keys --runtime \.\.\/sources\/runtime --github-output "\$GITHUB_OUTPUT"/);
+  // The exact HEAD provenance (llvm.ref/runtime.ref) is still recorded for --verify.
+  assert.match(refs.run, /git -C \.\.\/sources\/runtime rev-parse HEAD > \.\.\/base\/runtime\.ref/);
+  assert.match(native.find(s => s.id === 'pin_hash').run, /--components llvm,runtime_core /);
 });
 
 test('Prepare reuses runnable seed cjpm only with matching build inputs and rolls back a failed probe', t => {
@@ -1643,5 +1683,127 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
   const buildLlvm = fs.readFileSync(path.join(repo, 'build/build-llvm.mjs'), 'utf8');
   for (const flag of ['-DCLANG_ENABLE_STATIC_ANALYZER=OFF', '-DCLANG_ENABLE_ARCMT=OFF', '-DLLVM_INCLUDE_TESTS=OFF', '-DLLDB_INCLUDE_TESTS=OFF']) {
     assert.ok(buildLlvm.includes(flag), `build-llvm.mjs missing ${flag}`);
+  }
+});
+
+test('every CI, Prepare and Release job has a bounded timeout-minutes', () => {
+  // A hung toolchain step (or a stuck macOS runner) must not hold a runner for GitHub's 6h default.
+  for (const name of ['ci', 'prepare', 'release']) {
+    for (const [jobName, job] of Object.entries(workflow(name).jobs)) {
+      const t = job['timeout-minutes'];
+      assert.ok(Number.isInteger(t) && t >= 10 && t <= 300, `${name}.yml ${jobName}: timeout-minutes=${t}`);
+    }
+  }
+  assert.ok(workflow('ci').jobs['build-and-smoke']['timeout-minutes'] < workflow('prepare').jobs['native-base-linux-x64']['timeout-minutes']);
+  assert.ok(workflow('release').jobs.publish['timeout-minutes'] <= 30);
+});
+
+test('native cache keys are subtree-scoped: stdlib-only runtime commits keep runtime and LLVM keys', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { runtimeSourceKeys, layoutSources } = await import(new URL('../../build/ci/source-keys.mjs', import.meta.url));
+  const { componentPinHash } = await import(new URL('../../build/ci.mjs', import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-source-keys-'));
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  const write = (rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+  const commit = (rel, text) => { write(rel, text); git('add', '-A'); git('commit', '-q', '-m', rel); return runtimeSourceKeys(dir); };
+  try {
+    git('init', '-q');
+    write('runtime/tools/generate-runtime-layout.py', 'import sys\nSOURCES = (\n    "Common/BaseObject.h",\n    "ObjectModel/MClass.cpp",\n)\n');
+    write('runtime/src/Common/BaseObject.h', 'a');
+    write('runtime/src/ObjectModel/MClass.cpp', 'a');
+    write('runtime/src/Heap/Heap.cpp', 'a');
+    write('stdlib/libs/std/posix/native/native.c', 'a');
+    const base = commit('README', 'x');
+    assert.equal(base.runtime_layout_mode, 'sources');
+    assert.match(base.runtime_tree, /^[0-9a-f]{40}$/);
+    // stdlib-only commit: neither the runtime-core nor the LLVM key moves.
+    assert.deepEqual(commit('stdlib/libs/std/posix/native/native.c', 'b'), base);
+    // runtime-core commit outside the layout sources: runtime rebuilds, LLVM stays cached.
+    const heap = commit('runtime/src/Heap/Heap.cpp', 'b');
+    assert.notEqual(heap.runtime_tree, base.runtime_tree);
+    assert.equal(heap.runtime_layout, base.runtime_layout);
+    // A file LLVM's configure-time layout check reads invalidates LLVM too.
+    const layout = commit('runtime/src/ObjectModel/MClass.cpp', 'b');
+    assert.notEqual(layout.runtime_layout, heap.runtime_layout);
+    assert.notEqual(layout.runtime_tree, heap.runtime_tree);
+    // Unresolvable or unparsable SOURCES fall back to the whole runtime/ tree (conservative).
+    const missing = commit('runtime/tools/generate-runtime-layout.py', 'SOURCES = ("Nope/Gone.h",)\n');
+    assert.deepEqual(missing, { runtime_tree: missing.runtime_tree, runtime_layout: `tree-${missing.runtime_tree}`, runtime_layout_mode: 'tree' });
+    assert.equal(commit('runtime/tools/generate-runtime-layout.py', 'print(1)\n').runtime_layout_mode, 'tree');
+    assert.deepEqual(layoutSources("SOURCES = ('a/b.h', \"./c.cpp\")"), ['a/b.h', 'c.cpp']);
+    assert.equal(layoutSources('X = 1'), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // runtime_core drops only repos.runtime.sha from the runtime pin slice.
+  const pins = JSON.parse(fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8'));
+  const bumped = structuredClone(pins); bumped.repos.runtime.sha = '1'.repeat(40);
+  assert.equal(componentPinHash('runtime_core', 'linux-x64', bumped), componentPinHash('runtime_core', 'linux-x64', pins));
+  assert.notEqual(componentPinHash('runtime', 'linux-x64', bumped), componentPinHash('runtime', 'linux-x64', pins));
+  const bounds = structuredClone(pins); bounds.repos.bounds.sha = '2'.repeat(40);
+  assert.notEqual(componentPinHash('runtime_core', 'linux-x64', bounds), componentPinHash('runtime_core', 'linux-x64', pins));
+});
+
+test('Release stage2 reuse gate: same-SHA seed-built Prepare ci-sdk only on the seed->full fallback', async () => {
+  const { prepareCiSdkReuse } = await import(new URL('../../build/release-plan.mjs', import.meta.url));
+  const sha = SHA_A;
+  const prepInfo = { conclusion: 'success', head_branch: 'master', head_sha: sha, display_title: 'Prepare' };
+  const artifacts = new Set(['ci-sdk-linux-x64', 'ci-sdk-linux-aarch64']);
+  const step = (name, conclusion = 'success') => ({ name, conclusion });
+  const seedJob = (name, smoke = 'success') => ({ name, conclusion: 'success', steps: [step('Unpack the compiler seed'), step('Build stage 2', 'skipped'), step('Package and smoke test the CI SDK', smoke)] });
+  const seedJobs = [seedJob('ci-sdk'), seedJob('ci-sdk-arm64')];
+  const fullJobs = [{ name: 'ci-sdk', conclusion: 'success', steps: [step('Build stage 2')] }];
+  const gate = (over = {}) => prepareCiSdkReuse({ prepInfo, sha, artifacts, jobs: seedJobs, sameTree: true, seedFallback: true, pinsMatch: true, ...over });
+
+  // Green: exact SHA + matching pins + smoke-tested ci-sdk on the seed->full fallback path.
+  assert.deepEqual(gate(), { platforms: ['linux-aarch64', 'linux-x64'].filter((p) => CI_SDK_PLATFORMS.includes(p)).sort((a, b) => CI_SDK_PLATFORMS.indexOf(a) - CI_SDK_PLATFORMS.indexOf(b)), kind: 'same-sha-seed' });
+  // Red: every ABI-safety precondition is required.
+  const none = { platforms: [], kind: null };
+  assert.deepEqual(gate({ seedFallback: false }), none, 'explicit bootstrap=full never takes a seed-built compiler');
+  assert.deepEqual(gate({ pinsMatch: false }), none, 'pins must match the checkout');
+  assert.deepEqual(gate({ sha: SHA_B }), none, 'README-only diffs are not enough for a seed-built SDK');
+  assert.deepEqual(gate({ prepInfo: { ...prepInfo, conclusion: 'failure' } }), none);
+  assert.deepEqual(gate({ prepInfo: { ...prepInfo, head_branch: 'feature' } }), none);
+  assert.deepEqual(gate({ prepInfo: { ...prepInfo, display_title: `Prepare [override: runtime=${SHA_C}]` } }), none);
+  assert.deepEqual(gate({ artifacts: new Set() }), none);
+  assert.deepEqual(gate({ jobs: [seedJob('ci-sdk', 'failure'), seedJob('ci-sdk-arm64', 'skipped')] }), none);
+  assert.deepEqual(gate({ jobs: [{ ...seedJob('ci-sdk'), conclusion: 'cancelled' }] }), none);
+  // Full-bootstrap Prepare keeps its existing (tree-equal) rule regardless of the fallback.
+  assert.deepEqual(gate({ jobs: fullJobs, seedFallback: false, pinsMatch: false, sha: SHA_B }), { platforms: ['linux-x64'], kind: 'full-bootstrap' });
+  assert.deepEqual(gate({ jobs: fullJobs, sameTree: false, seedFallback: false }), none);
+  // resolveReleasePlan wires the fallback flag and the auto-pins-match reason into the gate.
+  const src = fs.readFileSync(path.join(repo, 'build/release-plan.mjs'), 'utf8');
+  assert.match(src, /seedFallback = !seed;/);
+  assert.match(src, /pinsMatch: prepareReason === 'auto-pins-match'/);
+});
+
+test('Release seed->full fallback reuses an exact-SHA seed-built Prepare ci-sdk end to end', async () => {
+  const { computeReleasePlan: plan0, resolveReleasePlan: resolve } = await import(new URL('../../build/release-plan.mjs', import.meta.url));
+  const pinsText = fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8');
+  const artifacts = [...new Set([...plan0({ mode: 'verify' }).prepare_artifacts, 'ci-sdk-linux-x64', 'ci-sdk-linux-aarch64'])];
+  const smoke = (name) => ({ name, conclusion: 'success', steps: [
+    { name: 'Unpack the compiler seed', conclusion: 'success' },
+    { name: 'Build stage 2', conclusion: 'skipped' },
+    { name: 'Package and smoke test the CI SDK', conclusion: 'success' },
+  ] });
+  const gh = fakeGh({
+    runs: { 100: prepareRun(SHA_A) },
+    lists: { 'prepare.yml': [[100, SHA_A, 'success']], 'release.yml': [] },
+    pins: { [SHA_A]: pinsText },
+    artifacts: { 100: artifacts },
+    jobs: { 100: [smoke('ci-sdk'), smoke('ci-sdk-arm64')] },
+  });
+  const logs = [];
+  // Default bootstrap=seed with no eligible Release seed -> full, and the exact-SHA Prepare ci-sdk is reused.
+  const reused = resolve({ mode: 'verify' }, { repo: OWNER, sha: SHA_A, pinsText, gh, log: (l) => logs.push(l) });
+  assert.equal(reused.bootstrap_mode, 'full');
+  assert.deepEqual(reused.prepare_ci_sdks, ['linux-aarch64', 'linux-x64']);
+  assert.ok(!reused.stage2_matrix.include.some((h) => h.platform.startsWith('linux-')), JSON.stringify(reused.stage2_matrix));
+  assert.ok(logs.some((l) => /Reusing exact-commit smoke-tested same-SHA seed-built Prepare ci-sdk artifacts/.test(l)), logs.join('\n'));
+  // Explicit bootstrap=full never takes a seed-built SDK; another commit never reuses it.
+  for (const [inputs, sha] of [[{ mode: 'verify', bootstrap: 'full' }, SHA_A], [{ mode: 'verify' }, SHA_B]]) {
+    const p = resolve(inputs, { repo: OWNER, sha, pinsText, gh });
+    assert.deepEqual(p.prepare_ci_sdks ?? [], []);
+    assert.ok(p.stage2_matrix.include.some((h) => h.platform === 'linux-x64'));
   }
 });

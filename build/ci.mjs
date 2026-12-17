@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { formatOutputs, loadPins, main, parseCliArgs, rmrf } from './common.mjs';
+import { runtimeSourceKeys } from './ci/source-keys.mjs';
 
 // The runner reads pins before setup-node. Keep the initial imports builtins-only.
 export function pinOutputs(pins = loadPins()) {
@@ -64,7 +65,9 @@ export function resolveSccachePath(sccachePath, { exists = isFile } = {}) {
   return file;
 }
 
-export const PIN_HASH_COMPONENTS = Object.freeze(['llvm', 'runtime', 'stdlib', 'extras', 'cross']);
+// runtime_core is the runtime slice without repos.runtime.sha: the Prepare runtime cache keys the
+// runtime/ subtree id instead, so stdlib-only runtime-repo commits keep the cached native runtime.
+export const PIN_HASH_COMPONENTS = Object.freeze(['llvm', 'runtime', 'runtime_core', 'stdlib', 'extras', 'cross']);
 
 function canonicalObject(value) {
   if (Array.isArray(value)) return value.map(canonicalObject);
@@ -100,11 +103,11 @@ export function componentPinHash(component, platform = 'linux-x64', pins = loadP
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
       ...(isWin ? { windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null } : {}),
     };
-  } else if (component === 'runtime') {
+  } else if (component === 'runtime' || component === 'runtime_core') {
     slice = {
       platform,
       runtimeVersion: runtimeVersion ?? '',
-      runtime: repos.runtime?.sha ?? '',
+      ...(component === 'runtime' ? { runtime: repos.runtime?.sha ?? '' } : { scope: 'runtime-core' }),
       bounds: repos.bounds?.sha ?? '',
       ...(isMac ? { cmakeMacos: toolchains.cmakeMacos ?? null } : {}),
       ...(isWin ? { windowsLlvmMingw: toolchains.windowsLlvmMingw ?? null } : {}),
@@ -305,6 +308,11 @@ export const SUBCOMMANDS = Object.freeze({
   pins(options) {
     writeOutputs(options['github-output'], pinOutputs());
   },
+  'source-keys'(options) {
+    const keys = runtimeSourceKeys(options.runtime || '../sources/runtime');
+    console.log(Object.entries(keys).map(([k, v]) => `${k}=${v}`).join(' '));
+    writeOutputs(options['github-output'], keys);
+  },
   'pin-hash'(options) {
     const platform = options.platform || process.env.PLATFORM || 'linux-x64';
     const selected = options.components ? csv(options.components) : [...PIN_HASH_COMPONENTS];
@@ -351,7 +359,8 @@ export const SUBCOMMANDS = Object.freeze({
     ]);
     const repoName = options.repo || process.env.GITHUB_REPOSITORY;
     // ci.yml downloads native-base-<CI host> and the CI SDK: verify them for auto and explicit ids,
-    // and prefer a pins-matching run so pins-bump PRs still fall back to the newest complete one.
+    // and prefer a pins-matching run so pins-bump PRs still fall back to the newest complete one
+    // built with the same LLVM pin (an LLVM pin change fails closed inside resolvePrepareRun).
     const { runId, reason } = resolvePrepareRun({
       repo: repoName,
       requested: options['run-id'] ?? process.env.INPUT_PREPARE_RUN_ID ?? '',
@@ -362,8 +371,11 @@ export const SUBCOMMANDS = Object.freeze({
     });
     const available = listRunArtifacts({ repo: repoName, runId });
     const hasArm64CiSdk = available.has('ci-sdk-linux-aarch64');
-    console.log(`PREPARE run_id=${runId} reason=${reason} has_arm64_ci_sdk=${hasArm64CiSdk}`);
-    writeOutputs(options['github-output'], { run: runId, has_arm64_ci_sdk: hasArm64CiSdk });
+    // Only an auto run whose build/pins.json equals the checkout may be verified against it:
+    // explicit ids (e.g. [override:] Prepare runs) and same-LLVM fallbacks legitimately differ.
+    const pinsMatch = reason === 'auto-pins-match';
+    console.log(`PREPARE run_id=${runId} reason=${reason} pins_match=${pinsMatch} has_arm64_ci_sdk=${hasArm64CiSdk}`);
+    writeOutputs(options['github-output'], { run: runId, pins_match: pinsMatch, has_arm64_ci_sdk: hasArm64CiSdk });
   },
   async 'unpack-base'(options) {
     const { unpackBase } = await import('./ci/artifacts.mjs');
@@ -422,6 +434,22 @@ export const SUBCOMMANDS = Object.freeze({
   async 'pgo-train'(options) {
     const { trainStage3Pgo } = await import('./ci/pgo.mjs');
     trainStage3Pgo(options);
+  },
+  async 'sccache-backend'(options) {
+    const { sccacheBackend } = await import('./ci/sccache-backend.mjs');
+    const result = sccacheBackend({
+      bucket: process.env.SCCACHE_S3_BUCKET_INPUT ?? '',
+      endpoint: process.env.SCCACHE_S3_ENDPOINT_INPUT ?? '',
+      region: process.env.SCCACHE_S3_REGION_INPUT ?? '',
+      keyPrefix: process.env.SCCACHE_S3_KEY_PREFIX_INPUT ?? '',
+      hasCredentials: process.env.HAS_CREDENTIALS === 'true',
+      platform: options.platform ?? process.env.PLATFORM ?? '',
+    });
+    if (result.warning) console.log(`::warning::${result.warning}`);
+    const env = { ...result.env, SCCACHE_BACKEND: result.backend };
+    if (options['github-env']) fs.appendFileSync(options['github-env'], Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join(''));
+    if (options['github-output']) fs.appendFileSync(options['github-output'], `backend=${result.backend}\n`);
+    console.log(`sccache: backend=${result.backend}`);
   },
   'sccache-path'() {
     console.log(resolveSccachePath(process.env.SCCACHE_PATH));
