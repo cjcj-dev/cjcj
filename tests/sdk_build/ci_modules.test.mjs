@@ -513,6 +513,55 @@ test('resolveCiAttestation only accepts a green push-triggered ci.yml run on the
   assert.throws(() => resolveCiAttestation({ repo: OWNER, sha: SHA_A, gh: onlyForeign }), /no successful CI run for a{40}; publishing requires a green push-triggered ci.yml run/);
 });
 
+test('incremental Release reuses push CI SDKs on both Linux lanes and fails closed on missing or mismatched inputs', () => {
+  const pinsText = fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8');
+  const base = computeReleasePlan({ bootstrap: 'incremental', prepareRunId: '100', ciRunId: '42' });
+  const prepareArtifacts = base.prepare_artifacts;
+  const ciArtifacts = ['ci-sdk-linux-x64', 'ci-sdk-linux-aarch64'];
+  const gh = fakeGh({
+    runs: { 100: prepareRun(SHA_A), 42: ciRun(SHA_A) },
+    lists: {
+      'ci.yml': [[42, SHA_A, 'success', 'push', CI_PATH, 'CI']],
+    },
+    pins: { [SHA_A]: pinsText },
+    artifacts: { 100: prepareArtifacts, 42: ciArtifacts },
+  });
+  const plan = resolveReleasePlan(
+    { mode: 'verify', bootstrap: 'incremental', prepareRunId: '100' },
+    { repo: OWNER, sha: SHA_A, pinsText, gh },
+  );
+  assert.equal(plan.bootstrap_mode, 'incremental');
+  assert.equal(plan.incremental, true);
+  assert.equal(plan.incremental_ci_run_id, '42');
+  assert.deepEqual(plan.incremental_ci_sdks, ['linux-aarch64', 'linux-x64']);
+  assert.deepEqual(plan.required_artifacts['42'], [...ciArtifacts].sort());
+  assert.deepEqual(plan.stage2_matrix.include.map(({ platform }) => platform), ['darwin-arm64']);
+  assert.deepEqual(plan.core_input_artifact_prefix, 'ci-sdk-');
+  assert.equal(plan.core_input_run_id, '42');
+
+  const missingArm = fakeGh({
+    runs: { 100: prepareRun(SHA_A), 42: ciRun(SHA_A) },
+    lists: { 'ci.yml': [[42, SHA_A, 'success', 'push', CI_PATH, 'CI']] },
+    pins: { [SHA_A]: pinsText },
+    artifacts: { 100: prepareArtifacts, 42: ['ci-sdk-linux-x64'] },
+  });
+  assert.throws(
+    () => resolveReleasePlan({ mode: 'verify', bootstrap: 'incremental', prepareRunId: '100' }, { repo: OWNER, sha: SHA_A, pinsText, gh: missingArm }),
+    /missing ci-sdk artifacts: linux-aarch64/,
+  );
+
+  const wrongCommit = fakeGh({
+    runs: { 100: prepareRun(SHA_A), 42: ciRun(SHA_B) },
+    lists: { 'ci.yml': [[42, SHA_B, 'success', 'push', CI_PATH, 'CI']] },
+    pins: { [SHA_A]: pinsText },
+    artifacts: { 100: prepareArtifacts, 42: ciArtifacts },
+  });
+  assert.throws(
+    () => resolveReleasePlan({ mode: 'verify', bootstrap: 'incremental', prepareRunId: '100' }, { repo: OWNER, sha: SHA_A, pinsText, gh: wrongCommit }),
+    /no successful CI run for a{40}/,
+  );
+});
+
 test('resolveReleasePlan pins auto Prepare, attests CI for publish and validates resume runs', () => {
   const pinsText = fs.readFileSync(path.join(repo, 'build/pins.json'), 'utf8');
   const everything = (inputs) => {
@@ -2053,6 +2102,10 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
   assert.equal(ci.jobs['package-tests'].strategy.matrix, '${{ fromJSON(needs.plan.outputs.test_shards) }}');
   assert.ok(ci.jobs['build-and-smoke'].steps.some((s) => s.run?.includes('--stage installed') && s.run?.includes('--incremental')));
   assert.ok(ci.jobs['build-and-smoke'].steps.some((s) => s.uses === 'actions/cache/save@v6.1.0' && s.if?.includes("github.ref == 'refs/heads/master'")));
+  const ciSdkUpload = ci.jobs['build-and-smoke'].steps.find((s) => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name === 'ci-sdk-${{ matrix.platform }}');
+  assert.ok(ciSdkUpload, 'push CI must publish the rebuilt SDK for incremental Release reuse');
+  assert.match(ciSdkUpload.if, /env\.FAST_CI == 'true'/);
+  assert.match(ci.jobs['build-and-smoke'].steps.find((s) => s.name?.includes('Package the incremental CI SDK')).run, /package-sdk\.mjs --profile ci/);
   const pkgTargetCache = ci.jobs['package-tests'].steps.find((s) => s.id === 'target_cache');
   assert.ok(!pkgTargetCache.with.key.endsWith('-'), 'package-tests target_cache primary key must not end with trailing dash');
   const pkgTestStep = ci.jobs['package-tests'].steps.find((s) => s.run?.includes('test-sdk.mjs --sdk ../current --mode packages'));
@@ -2062,6 +2115,9 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
     'test-sdk.mjs must compile shard tests in an isolated target dir under the newly-built compiler');
 
   const rel = workflow('release');
+  const stage2Cache = rel.jobs['stage2-linux'].steps.find((s) => s.id === 'stage2_cache');
+  assert.equal(stage2Cache.uses, 'actions/cache/restore@v6.1.0');
+  assert.match(rel.jobs['stage2-linux'].steps.find((s) => s.name === 'Build stage 2').if, /stage2_cache/);
   const stdCache = workflow('release-host-sdk').jobs['host-sdk-core'].steps.find(s => s.id === 'std_cache');
   assert.match(stdCache.if, /bootstrap_mode == 'seed'/);
   assert.ok(stdCache.with.key.includes('inputs.bootstrap_mode'));

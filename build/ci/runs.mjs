@@ -348,7 +348,7 @@ export function resolvePrepareRun({
  * push-triggered ci.yml run on exactly `sha`. pull_request / workflow_dispatch runs never attest
  * automatically; `requirePush` (publish modes) also rejects them as explicit ids.
  */
-export function resolveCiAttestation({ repo, sha, requested = '', requirePush = false, gh = defaultGh }) {
+export function resolveCiAttestation({ repo, sha, requested = '', requirePush = false, requiredArtifacts = [], gh = defaultGh }) {
   if (!repo) throw Error('GITHUB_REPOSITORY or --repo is required to resolve the CI attestation');
   if (!/^[0-9a-f]{40}$/.test(String(sha ?? ''))) throw Error(`invalid commit sha '${sha}' for CI attestation`);
   if (requested) {
@@ -357,22 +357,31 @@ export function resolveCiAttestation({ repo, sha, requested = '', requirePush = 
     if (requirePush && info.event !== 'push') {
       throw Error(`resume.ci run ${requested} was triggered by '${info.event}', expected 'push'`);
     }
+    const missing = missingArtifacts({ repo, runId: requested, requiredArtifacts, gh });
+    if (missing.length) throw Error(`resume.ci run ${requested} is missing artifacts: ${missing.join(', ')}`);
     return requested;
   }
-  const run = successfulRuns({
+  const candidates = successfulRuns({
     repo,
     workflow: 'ci',
     query: `head_sha=${sha}&event=push&exclude_pull_requests=true`,
     gh,
-  }).find(
+  }).filter(
     (candidate) =>
       candidate.headSha === sha &&
       candidate.event === 'push' &&
       candidate.conclusion === 'success' &&
       candidate.path === WORKFLOW_PATHS.ci,
   );
+  const run = candidates.find((candidate) =>
+    !missingArtifacts({ repo, runId: candidate.id, requiredArtifacts, gh }).length,
+  );
   if (!run) {
     throw Error(`no successful CI run for ${sha}; publishing requires a green push-triggered ci.yml run on this commit`);
+  }
+  const missing = missingArtifacts({ repo, runId: run.id, requiredArtifacts, gh });
+  if (missing.length) {
+    throw Error(`CI run ${run.id} is missing artifacts: ${missing.join(', ')}`);
   }
   return run.id;
 }

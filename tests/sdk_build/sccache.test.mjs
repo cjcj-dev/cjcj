@@ -44,8 +44,10 @@ const workflowJobs = {
     'ci-sdk-arm64': ['prepare-ci-sdk', '${{ env.PLATFORM }}', 'pins', 'sccache'],
   },
   release: {
-    'stage2-linux': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
-    'stage2-darwin': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache'],
+    'stage2-linux': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache', null,
+      "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
+    'stage2-darwin': ['release-stage2', '${{ matrix.platform }}', 'pins', 'sccache', null,
+      "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"],
     'host-sdk-extras-non-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'host-sdk-extras-darwin': ['release-host-extras', '${{ matrix.platform }}', 'base', 'refs', 'extras'],
     'cross-std-linux': ['release-cross-std', '${{ matrix.host }}-${{ matrix.targets[0] }}', 'base', 'refs', 'cross'],
@@ -157,7 +159,9 @@ for (const [workflow, expected] of Object.entries(workflowJobs)) {
             : {
               'prepare-bootstrap': "${{ job.status == 'success' && steps.sources.outcome == 'success' }}",
               'prepare-stdlib-shard-${{ matrix.shard }}': 'false',
-            }[component] ?? succeeded,
+            }[component] ?? (workflow === 'release' && job.startsWith('stage2-')
+              ? "${{ job.status == 'success' && steps.stage2_cache.outputs.cache-hit != 'true' }}"
+              : succeeded),
         }, job);
         assert.equal(report.if, (workflow === 'release-host-sdk' || expectedStartIf)
           ? "always() && steps.sccache.outcome == 'success'" : 'always()', job);

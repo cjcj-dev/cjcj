@@ -50,7 +50,7 @@ export function crossStdJobs(builds) {
 /**
  * @param {object} rawInputs
  * @param {string} [rawInputs.mode] verify | fast | publish-prerelease | publish-release | publish-draft | publish-draft-release
- * @param {string} [rawInputs.bootstrap] seed (default) or full
+ * @param {string} [rawInputs.bootstrap] seed, incremental or full
  * @param {string} [rawInputs.seedRunId] optional prior green master Release
  * @param {string} [rawInputs.prepareRunId] 'auto' or a numeric Prepare run id
  * @param {string} [rawInputs.platforms] '' / 'all' or a CSV subset (non-publish modes only)
@@ -59,6 +59,7 @@ export function crossStdJobs(builds) {
 export function computeReleasePlan(rawInputs = {}) {
   const { mode, publish, prerelease, draft } = parseReleaseMode(rawInputs.mode);
   const bootstrap = parseBootstrap(rawInputs.bootstrap, 'release');
+  const incrementalBootstrap = bootstrap === 'incremental';
   const requestedSeed = String(rawInputs.seedRunId ?? '').trim();
   if (requestedSeed && !RUN_ID_RE.test(requestedSeed))
     throw Error(`invalid seed_run_id '${requestedSeed}'`);
@@ -70,6 +71,9 @@ export function computeReleasePlan(rawInputs = {}) {
   const rawPlatforms = String(rawInputs.platforms ?? '').trim();
   const selectedPlatforms = parsePlatforms(rawPlatforms);
   const resume = parseResume(rawInputs.resume);
+  const requestedCiRun = String(rawInputs.ciRunId ?? resume.ci ?? '').trim();
+  if (requestedCiRun && !RUN_ID_RE.test(requestedCiRun))
+    throw Error(`invalid ci_run_id '${requestedCiRun}'`);
 
   if (publish) {
     if (isPlatformSubset(rawPlatforms)) throw Error(`platforms filter is forbidden in mode=${mode}`);
@@ -77,6 +81,7 @@ export function computeReleasePlan(rawInputs = {}) {
     if (keys.length > 0) {
       throw Error(`resume is forbidden in mode=${mode} (got ${keys.join(', ')}); publishing always rebuilds every target`);
     }
+    if (incrementalBootstrap) throw Error(`bootstrap=incremental is forbidden in mode=${mode}`);
   }
 
   // Dev resumes that already supply the compiler don't need a seed lookup.
@@ -93,8 +98,9 @@ export function computeReleasePlan(rawInputs = {}) {
   }
 
   const seeded = !fast && !resumed && bootstrap === 'seed';
-  const bootstrapMode = fast ? 'fast' : seeded ? 'seed' : 'full';
+  const bootstrapMode = fast ? 'fast' : incrementalBootstrap ? 'incremental' : seeded ? 'seed' : 'full';
   const seedRunId = seeded ? requestedSeed || 'auto' : resume.seed || '';
+  const incrementalCiRunId = incrementalBootstrap ? requestedCiRun : '';
   const reuse = { stage2: resume.stage2, core: resume.core, host: resume.host, cross: resume.cross };
   for (const key of Object.keys(reuse)) if (!reuse[key]) delete reuse[key];
 
@@ -145,6 +151,10 @@ export function computeReleasePlan(rawInputs = {}) {
   }
 
   const coreSeedPlatforms = new Set(coreHosts.map((host) => host.seed_platform));
+  const incrementalCiSdks = incrementalBootstrap
+    ? [...new Set((rawInputs.incrementalCiSdks ?? CI_SDK_PLATFORMS)
+      .filter((platform) => CI_SDK_PLATFORMS.includes(platform) && coreSeedPlatforms.has(platform)))].sort()
+    : [];
   const prepareCiSdks =
     bootstrapMode === 'full' && !reuse.stage2 && !reuse.core && !reuse.host
       ? [...new Set((rawInputs.prepareCiSdks ?? []).filter((p) => CI_SDK_PLATFORMS.includes(p) && coreSeedPlatforms.has(p)))].sort()
@@ -154,7 +164,7 @@ export function computeReleasePlan(rawInputs = {}) {
   const allCrossHostsInCore =
     crossBuilds.length > 0 && crossBuilds.every(({ host }) => coreHostNames.has(host));
   let crossStage2ArtifactPrefix =
-    fast || seeded || ((prepareHostCores.size > 0 || prepareCiSdkSet.size > 0) && allCrossHostsInCore)
+    fast || seeded || incrementalBootstrap || ((prepareHostCores.size > 0 || prepareCiSdkSet.size > 0) && allCrossHostsInCore)
       ? 'host-sdk-core-' : 'stage2-sdk-';
   let crossStage2RunId = '';
   if (crossBuilds.length > 0) {
@@ -175,10 +185,12 @@ export function computeReleasePlan(rawInputs = {}) {
   // windows-x64 is cross-compiled from linux-x64 stage2, so stage2 never runs on windows-2025.
   // Platforms already satisfied by exact-commit Prepare ci-sdk-* artifacts skip redundant stage2.
   const stage2HostNames = new Set();
-  if (bootstrapMode === 'full' && !reuse.stage2) {
+  if ((bootstrapMode === 'full' || bootstrapMode === 'incremental') && !reuse.stage2) {
     if (!reuse.core && !reuse.host) {
       for (const host of coreHosts) {
-        if (!prepareCiSdkSet.has(host.seed_platform)) stage2HostNames.add(host.seed_platform);
+        if (bootstrapMode === 'incremental') {
+          if (!incrementalCiSdks.includes(host.seed_platform)) stage2HostNames.add(host.seed_platform);
+        } else if (!prepareCiSdkSet.has(host.seed_platform)) stage2HostNames.add(host.seed_platform);
       }
     }
     if (
@@ -255,6 +267,7 @@ export function computeReleasePlan(rawInputs = {}) {
   const requiredArtifacts = new Map();
   const requireInput = (runId, name, consumer) => {
     if (!runId) {
+      if (incrementalBootstrap && name.startsWith('ci-sdk-')) return;
       if (!producedThisRun.has(name)) {
         throw Error(
           `plan invariant violated: ${consumer} requires current-run artifact '${name}' which is not produced`,
@@ -292,13 +305,15 @@ export function computeReleasePlan(rawInputs = {}) {
     }
   }
 
-  const coreInputArtifactPrefix = fast || seeded ? 'host-sdk-' : 'stage2-sdk-';
-  const coreInputRunId = fast || seeded ? seedRunId : reuse.stage2 || '';
+  const coreInputArtifactPrefix = incrementalBootstrap ? 'ci-sdk-' : fast || seeded ? 'host-sdk-' : 'stage2-sdk-';
+  const coreInputRunId = incrementalBootstrap ? incrementalCiRunId : fast || seeded ? seedRunId : reuse.stage2 || '';
   const usedPrepareCiSdks = new Set();
   for (const host of coreHosts) {
     if (prepareCiSdkSet.has(host.seed_platform)) {
       usedPrepareCiSdks.add(host.seed_platform);
       requirePrepare(`ci-sdk-${host.seed_platform}`, `host-sdk-core(${host.platform})`);
+    } else if (incrementalBootstrap && !incrementalCiSdks.includes(host.seed_platform)) {
+      requireInput('', `stage2-sdk-${host.seed_platform}`, `host-sdk-core(${host.platform})`);
     } else {
       requireInput(
         coreInputRunId,
@@ -340,13 +355,15 @@ export function computeReleasePlan(rawInputs = {}) {
     prerelease: publish && prerelease,
     draft: publish && draft,
     bootstrap_mode: bootstrapMode,
-    incremental: fast,
+    incremental: fast || incrementalBootstrap,
     seed: null,
     prepare_run_id: prepareRunId,
     prepare_artifacts: [...prepareArtifacts].sort(),
     prepare_ci_sdks: [...usedPrepareCiSdks].sort(),
     prepare_host_cores: [...prepareHostCores],
-    ci_run_id: resume.ci || '',
+    ci_run_id: incrementalCiRunId || resume.ci || '',
+    incremental_ci_run_id: incrementalCiRunId,
+    incremental_ci_sdks: incrementalCiSdks,
     seed_run_id: seedRunId,
     stage2_run_id: reuse.stage2 || '',
     core_run_id: reuse.core || '',
@@ -479,6 +496,31 @@ export function resolveReleasePlan(inputs, { repo, sha, pinsText, currentRunId, 
     resolvePrepareRun({ repo, requested: plan.prepare_run_id, publish: plan.publish_allowed, ...api });
   }
 
+  if (plan.bootstrap_mode === 'incremental') {
+    const requestedCi = plan.incremental_ci_run_id || plan.ci_run_id;
+    const ciRunId = resolveCiAttestation({
+      repo,
+      sha,
+      requested: requestedCi,
+      requirePush: true,
+      ...api,
+    });
+    const ciArtifacts = listRunArtifacts({ repo, runId: ciRunId, ...api });
+    const available = CI_SDK_PLATFORMS.filter((platform) => ciArtifacts.has(`ci-sdk-${platform}`));
+    const missing = plan.incremental_ci_sdks.filter((platform) => !available.includes(platform));
+    if (missing.length) {
+      throw Error(
+        `incremental bootstrap CI run ${ciRunId} is missing ci-sdk artifacts: ${missing.join(', ')}`,
+      );
+    }
+    plan = computeReleasePlan({
+      ...inputs,
+      prepareRunId: plan.prepare_run_id,
+      ciRunId,
+      incrementalCiSdks: available,
+    });
+  }
+
   // A same-commit, same-version Prepare core can supply Release extras and cross builds.
   // Older Prepare runs can still supply their packaged CI SDK as a bootstrap input.
   const checkCore = !plan.publish_allowed && !plan.incremental && !explicitSeed && inputs.version;
@@ -588,6 +630,8 @@ export const OUTPUT_KEYS = Object.freeze([
   'prepare_ci_sdks',
   'prepare_host_cores',
   'ci_run_id',
+  'incremental_ci_run_id',
+  'incremental_ci_sdks',
   'seed_run_id',
   'stage2_run_id',
   'core_run_id',
@@ -642,6 +686,9 @@ export function formatGithubOutputs(plan) {
   }
   if (plan.publish_allowed && !RUN_ID_RE.test(String(plan.ci_run_id))) {
     throw Error('refusing to emit a publish plan without a CI attestation run id');
+  }
+  if (plan.bootstrap_mode === 'incremental' && !RUN_ID_RE.test(String(plan.incremental_ci_run_id))) {
+    throw Error('refusing to emit an incremental plan without a CI SDK run id');
   }
   if (plan.bootstrap_mode === 'seed' && (!plan.seed || plan.seed.runId !== plan.seed_run_id))
     throw Error('refusing to emit an unresolved seed plan');

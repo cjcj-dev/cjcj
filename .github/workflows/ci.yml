@@ -160,6 +160,20 @@ jobs:
         node build/setup.mjs unpack --archive ci-sdk.tar.gz --dir ../prepared
         node build/build-compiler.mjs --stage installed --sdk ../prepared/cangjie --out ../current --incremental --target-dir ../current.target
         node build/test-sdk.mjs --sdk ../current --mode smoke
+    - name: Package the incremental CI SDK for Release reuse
+      if: env.FAST_CI == 'true' && github.event_name == 'push'
+      run: |-
+        mkdir -p ../ci-sdk-dist
+        node build/package-sdk.mjs --profile ci --platform "$PLATFORM" --sdk ../current --version 0.0.0-ci --out ../ci-sdk-dist
+        mv ../ci-sdk-dist/cjcj-0.0.0-ci-"$PLATFORM".tar.gz ci-sdk.tar.gz
+    - uses: actions/upload-artifact@v7.0.2
+      if: env.FAST_CI == 'true' && github.event_name == 'push'
+      with:
+        overwrite: true
+        name: ci-sdk-${{ matrix.platform }}
+        path: ci-sdk.tar.gz
+        if-no-files-found: error
+        compression-level: 0
     - name: Pack incremental CI target cache (PAX nanosecond mtimes)
       if: env.FAST_CI == 'true' && github.ref == 'refs/heads/master' && github.event_name == 'push'
       run: node build/setup.mjs pack --pax --archive "$RUNNER_TEMP/ci-target-cache.tar" --dir ../current.target

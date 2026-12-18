@@ -228,7 +228,7 @@ export const RESUME_KEYS = Object.freeze(['seed', 'stage2', 'core', 'host', 'cro
 export const SOURCE_REF_KEYS = Object.freeze(['llvm', 'runtime']);
 
 export const PREPARE_BOOTSTRAPS = Object.freeze(['auto', 'seed', 'full']);
-export const RELEASE_BOOTSTRAPS = Object.freeze(['seed', 'full']);
+export const RELEASE_BOOTSTRAPS = Object.freeze(['seed', 'incremental', 'full']);
 export const RELEASE_SEEDS = Object.freeze(
   [...new Set(CORE_HOSTS.map((host) => host.seed_platform))].map((platform) => `host-sdk-${platform}`),
 );
