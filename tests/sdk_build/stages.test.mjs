@@ -55,7 +55,7 @@ test('source pins select Darwin cross stdx',()=>{
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'52bc1978794da20cd96269df2b61f04111e15837');
+  assert.equal(pins.repos.llvm.sha,'127a308b3330ab3b3d3b2260a4c04597a813d9a4');
 });
 
 test('WASI sysroot pin selects the 21.0 release archive',()=>{
