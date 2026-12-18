@@ -1023,6 +1023,45 @@ class OpaquePointerCodeGenTest {
     }
 
     @TestCase
+    func valueStructCopyFromOpaqueArgumentUsesTypedNoRefHelper(): Unit {
+        let b = CGFixture("value_struct_copy")
+        let pkg = b.pkg
+        let entry = b.CreateStructDef(pkg.name, "DeclRef")
+        let entryTy = b.GetStructTy(entry, ArrayList<ArenaTypeRef>())
+        entry.SetType(entryTy)
+        entry.AddField("index", b.GetInt64Ty())
+        entry.AddField("kind", b.GetUInt32Ty())
+        pkg.definitions.add(entry.id)
+        let module = Module(pkg)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let layout = module.GetArenaCGType(entryTy).GetLLVMType()
+            @Assert(!ir.IsTypeContainsRef(layout))
+            let fn = module.GetOrInsertFunction("store_value",
+                ArenaCGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                    ArrayList<LLVMTypeRef>([unsafe { LLVMPointerType(layout, 0u32) }])))
+            SetCangjieGC(fn)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let value = unsafe { LLVMGetParam(fn, 0u32) }
+            let slot = ir.CreateEntryAlloca(layout, name: "slot")
+            let size = unsafe {
+                LLVMConstInt(LLVMInt64TypeInContext(ctx.raw), module.GetTypeSize(layout), 0)
+            }
+            ir.CopyNoRefOrMemCpy(layout, slot, value, size)
+            ir.CreateRetVoid()
+            let body = VerifiedIR(module).split("@store_value(")[1].split("\n}")[0]
+            let copies = body.split("\n").filter({ line => line.contains("@llvm.cj.copy.no.ref.struct") }).toArray()
+            @Assert(copies.size, 1)
+            @Expect(copies[0].contains("!AggType"))
+            @Expect(!body.contains("@llvm.memcpy") && !body.contains("@llvm.memmove"))
+            CheckCJIR(module)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func primitiveVArrayInsideManagedArrayUsesTypedCopies(): Unit {
         let b = CGFixture("heap_varray_copy")
         let pkg = b.pkg

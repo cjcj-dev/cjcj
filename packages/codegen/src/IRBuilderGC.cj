@@ -758,11 +758,11 @@ extend IRBuilder2 {
                 } else {
                     CopyReferenceAggregateToNative(structType, place, value, size, untrustedRef: untrusted)
                 }
-            } else if (isDstAddrspace1) {
-                CopyNoRefOrMemCpy(structType, place, value, size)
             } else {
-                let align = cgMod.GetABITypeAlignment(structType)
-                CreateMemCpy(place, align, value, align, size)
+                // A bare memcpy leaves the payload provenance of an opaque
+                // source (e.g. a by-pointer struct argument) unknown to the CJ
+                // IR verifier; the typed no-ref copy carries the layout.
+                CopyNoRefOrMemCpy(structType, place, value, size)
             }
         } else if (isDstAddrspace1 && valueCGType.IsVArrayPtrType()) {
             let valueType = valueCGType.GetPointeeCGType().getOrThrow()

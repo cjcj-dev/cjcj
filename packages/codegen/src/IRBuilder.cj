@@ -421,8 +421,8 @@ extend IRBuilder2 {
             }
             CopyNativeAggregate(elementType, typedSource, tempVal)
         } else if (sizeInBytes != 0u64) {
-            let align = cgMod.GetABITypeAlignment(elementType)
-            CreateMemCpy(tempVal, align, addr, align, size)
+            // Typed no-ref copy: keeps the element layout visible to the verifier.
+            CopyNoRefOrMemCpy(elementType, tempVal, addr, size)
         }
         return tempVal
     }

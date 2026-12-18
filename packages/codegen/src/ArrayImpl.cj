@@ -753,8 +753,9 @@ private func StoreRawArrayAggregateElement(irBuilder: IRBuilder2, rawArrayValue:
         return irBuilder.CallGCWriteStruct(rawArrayValue, elementPtr, source, sizeValue, elementType,
             writeKind: writeKind)
     }
-    let align = irBuilder.GetCGModule().GetABITypeAlignment(elementType)
-    return irBuilder.CreateMemCpy(elementPtr, align, rawElementValue, align, sizeValue)
+    // Typed no-ref copy instead of a bare memcpy whose source provenance the
+    // CJ IR verifier cannot recover.
+    return irBuilder.CopyNoRefOrMemCpy(elementType, elementPtr, rawElementValue, sizeValue)
 }
 
 private func IsPointerBackedRawArrayAggregateValue(valueCGType: ArenaCGType, elementCGType: ArenaCGType): Bool {
