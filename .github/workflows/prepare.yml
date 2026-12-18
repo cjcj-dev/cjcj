@@ -95,7 +95,7 @@ jobs:
         overrides=()
         [[ -z "$LLVM_REF" ]] || overrides+=(--override "llvm=$LLVM_REF")
         [[ -z "$RUNTIME_REF" ]] || overrides+=(--override "runtime=$RUNTIME_REF")
-        node build/setup.mjs sources --repos compiler,llvm,runtime,bounds,flatbuffers --out ../sources "${overrides[@]}"
+        node build/setup.mjs sources --repos compiler,llvm,runtime,bounds,flatbuffers --out ../sources "${overrides[@]}" --parallel
         mkdir -p ../base
         git -C ../sources/llvm rev-parse HEAD > ../base/llvm.ref
         git -C ../sources/runtime rev-parse HEAD > ../base/runtime.ref
@@ -618,7 +618,7 @@ jobs:
     - name: Fetch stdlib sources for bootstrap
       if: env.BOOTSTRAP_MODE == 'full' && steps.stage2_cache.outputs.cache-hit != 'true'
       id: sources
-      run: node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+      run: node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - name: Build stage 1 compiler (bootstrap with official SDK)
       if: steps.sources.outcome == 'success'
       run: node build/build-compiler.mjs --stage stage1 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage1
@@ -738,7 +738,7 @@ jobs:
     - name: Install build dependencies
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode full
     - name: Fetch stdlib sources
-      run: node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+      run: node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - uses: ./.github/actions/sccache
       with:
         component: prepare-stdlib-shard-${{ matrix.shard }}
@@ -845,7 +845,7 @@ jobs:
           [[ "$PLATFORM" != linux-x64 ]] || extra+=(--local-mode-api)
           # A hit evicted after the bootstrap probe ran no shards, so build every package here.
           [[ "$FINAL_STD_HIT" == true ]] || extra+=(--package-shards "$RUNNER_TEMP/stdlib-shards")
-          node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+          node build/setup.mjs sources --out ../src --repos runtime,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
           node build/build-stdlib.mjs --stage final-stdlib --sources ../src --runtime ../base/runtime --sdk ../stage2 --include ../base/native/include "${extra[@]}" --out ../final-std
           node build/setup.mjs pack --pax --archive final-stdlib.tar --dir ../final-std
           rm -rf ../src/runtime/stdlib ../final-std.work "$RUNNER_TEMP/stdlib-shards"
@@ -925,7 +925,7 @@ jobs:
     - name: Build cjpm and its stdx dependencies from pinned sources
       if: steps.seed_cjpm.outputs.reused != 'true'
       run: |-
-        node build/setup.mjs sources --out ../src --repos tools,stdx
+        node build/setup.mjs sources --out ../src --repos tools,stdx --parallel
         node build/build-extras.mjs --only cjpm --sdk ../host-sdk --include ../base/native/include --sources ../src
     - name: Pack incremental stage 3 target (PAX)
       if: failure() && steps.stage3_build.outcome == 'success'

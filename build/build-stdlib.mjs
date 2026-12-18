@@ -19,7 +19,13 @@ import {
 } from './common.mjs';
 import { compilerHeap, jobs, parallelCompilerBudget } from './lib/budget.mjs';
 import { runStdlibPackageShard, useStdlibPackageShards } from './ci/stdlib-shards.mjs';
-import { cleanSdkEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
+import {
+  cleanSdkEnvironment,
+  pathEnvironment,
+  requireWindowsToolchain,
+  resolveHostPython,
+  windowsToolchain,
+} from './lib/environment.mjs';
 import {
   checkDarwinX64,
   crossTuples,
@@ -914,7 +920,7 @@ async function buildStdPass(options, crossSdk) {
   if (darwinSdk) hostKey = 'darwin-arm64';
   else if (winCrossSdk) hostKey = 'linux-x64';
   const env = stdlibBuildEnvironment(sdk, hostKey, { cjHeapSize, jobs: jobCount });
-  const mingw = process.env.CJCJ_WINDOWS_TOOLCHAIN || process.env.MINGW_PATH;
+  const mingw = windowsToolchain();
   if (crossSdk) {
     const native = path.resolve(options.native || runtime);
     copyTree(native + '/' + roots[0], sdk + '/' + roots[0]);
@@ -926,10 +932,7 @@ async function buildStdPass(options, crossSdk) {
         sdk + '/' + roots[0] + '/libcangjie-ast-support.a',
       );
     if (winCrossSdk) {
-      if (!mingw)
-        throw Error(
-          'CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Linux->Windows final-stdlib cross-build',
-        );
+      requireWindowsToolchain('Linux->Windows final-stdlib cross-build');
       stageWindowsMingwLib(path.join(sdk, 'third_party/mingw/lib'), mingw);
       env.PATH = [path.join(mingw, 'bin'), env.PATH].filter(Boolean).join(':');
     }

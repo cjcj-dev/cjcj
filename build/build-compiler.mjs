@@ -18,8 +18,15 @@ import {
   withDarwinWorkSdk,
 } from './common.mjs';
 import { compilerStageBudget } from './lib/budget.mjs';
-import { cleanSdkEnvironment, shimCompileEnvironment, shimCxx } from './lib/environment.mjs';
+import {
+  cleanSdkEnvironment,
+  requireWindowsToolchain,
+  shimCompileEnvironment,
+  shimCxx,
+  windowsToolchain,
+} from './lib/environment.mjs';
 import { checkDarwinX64, darwinX64OnArm, sdkPlatform, winX64OnLinux } from './lib/platforms.mjs';
+import { WINDOWS_DUPLICATE_LLVM_TOOL_DLLS } from './lib/sdk-install.mjs';
 import {
   WINDOWS_CXX_RUNTIME_DLLS,
   WINDOWS_MINGW_CRT,
@@ -281,46 +288,51 @@ export async function resolveProductBinary(binDir, phase = 'product', { windows 
   );
 }
 
-export function copyHost(host, out, platform) {
+/**
+ * Trees a stage1 SDK takes from the native base instead of the official host SDK.
+ * copyHost never copies them and installNative installs them, so the two stay one
+ * list: a tree added here can neither be dropped nor end up as a host/native mix.
+ */
+export const NATIVE_REPLACED_HOST_TREES = Object.freeze([
+  'third_party/llvm',
+  'third_party/python',
+  'third_party/flatbuffers',
+  'schema',
+]);
+/** Native-base trees installNative overlays onto the copied host SDK. */
+export const NATIVE_SDK_TREES = Object.freeze([...NATIVE_REPLACED_HOST_TREES, 'tools', 'include', 'lib']);
+
+/** Host-SDK paths (POSIX, relative) that copyHost leaves to the native base and stage1 build. */
+export function copyHostExclusions(platform) {
   const owned = ['cjdb', 'chir-dis', 'LSPMacroServer'].map((name) => name + platform.exe);
   if (platform.os === 'win32')
+    // The LLVM tool DLLs are the same set installCjdb drops from tools/bin (they
+    // live in third_party/llvm/bin); the rest come from the native base.
     owned.push(
-      platform.llvmLibrary,
-      platform.llvmFoundationLibrary,
+      ...WINDOWS_DUPLICATE_LLVM_TOOL_DLLS,
       'libmimalloc.dll',
-      'libLTO.dll',
-      'libclang.dll',
-      'libclang-cpp.dll',
-      'liblldb.dll',
       'libxml2.dll',
       'libcangjie-frontend.dll',
       'libcangjie-lsp.dll',
     );
-  const skip = new Set([
+  return Object.freeze([
     'bin/cjc' + platform.exe,
     'bin/cjc-frontend' + platform.exe,
     'tools/lib',
-    'schema',
-    'third_party/python',
-    'third_party/llvm',
-    'third_party/flatbuffers',
+    ...NATIVE_REPLACED_HOST_TREES,
     ...owned.map((name) => 'tools/bin/' + name),
   ]);
+}
+
+export function copyHost(host, out, platform) {
+  const skip = new Set(copyHostExclusions(platform));
   copyTree(host, out, {
     filter: (file) => !skip.has(path.relative(host, file).split(path.sep).join('/')),
   });
 }
 
 function installNative(native, out, platform, mingw) {
-  for (const rel of [
-    'third_party/llvm',
-    'third_party/python',
-    'third_party/flatbuffers',
-    'tools',
-    'include',
-    'lib',
-    'schema',
-  ])
+  for (const rel of NATIVE_SDK_TREES)
     if (sync.existsSync(native + '/' + rel)) copyTree(native + '/' + rel, out + '/' + rel);
   if (sync.existsSync(native + '/libcangjie-ast-support.a'))
     copyTree(
@@ -486,7 +498,7 @@ export function startStage(
   std,
   out,
   platform,
-  { winToolchain = process.env.CJCJ_WINDOWS_TOOLCHAIN || process.env.MINGW_PATH, preserveTimestamps = false } = {},
+  { winToolchain = windowsToolchain(), preserveTimestamps = false } = {},
 ) {
   const toolchain = typeof winToolchain === 'string' ? winToolchain.trim() : '';
   installNative(native, out, platform, toolchain);
@@ -680,7 +692,7 @@ async function assembleStage(options, crossSdk, pgo) {
     throw Error('stage output must be empty: ' + out);
   if (pgo?.generateDir) await fs.mkdir(pgo.generateDir, { recursive: true });
   const win = platform.os === 'win32';
-  const mingw = process.env.CJCJ_WINDOWS_TOOLCHAIN || process.env.MINGW_PATH;
+  const mingw = windowsToolchain();
   if (darwinSdk) {
     overlayDarwinStdTuple(std, sdk, platform.tuple);
     copyTree(std + '/third_party/flatbuffers/modules', sdk + '/third_party/flatbuffers/modules');
@@ -689,10 +701,7 @@ async function assembleStage(options, crossSdk, pgo) {
     for (const file of ['LICENSE', 'Open_Source_Software_Notice.docx'])
       copyTree(parent + '/' + file, out + '/' + file);
   } else if (winCrossSdk) {
-    if (!mingw)
-      throw Error(
-        'CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Linux->Windows stage3 cross-build',
-      );
+    requireWindowsToolchain('Linux->Windows stage3 cross-build');
     overlayDarwinStdTuple(std, sdk, platform.tuple);
     copyTree(std + '/third_party/flatbuffers/modules', sdk + '/third_party/flatbuffers/modules');
     stageWindowsMingwLib(path.join(sdk, 'third_party/mingw/lib'), mingw);

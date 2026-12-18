@@ -163,7 +163,7 @@ jobs:
       id: base
       run: node build/ci.mjs unpack-base --dir ../base --verify --github-output "$GITHUB_OUTPUT"
     - name: Fetch bootstrap sources
-      run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)"
+      run: node build/setup.mjs sources --out ../src --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --parallel
     - uses: ./.github/actions/native-windows-tools
       with:
         native-compiler: 'true'

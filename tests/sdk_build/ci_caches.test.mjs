@@ -279,3 +279,42 @@ test('the LLVM cache key still hashes every module that decides the Windows CPyt
   for (const file of ['build/build-llvm.mjs', 'build/lib/sdk-install.mjs', 'build/lib/llvm-shards.mjs'])
     assert.ok(llvmKey.includes(`'${file}'`), file);
 });
+
+test('every multi-repo source fetch in ci/prepare/release runs with --parallel', () => {
+  const fetches = [];
+  for (const name of ['ci.yml', 'prepare.yml', 'release.yml', 'release-host-sdk.yml']) {
+    const text = fs.readFileSync(path.join(repo, '.github/workflows', name), 'utf8');
+    for (const line of text.split('\n')) {
+      const match = /node build\/setup\.mjs sources\b.*--repos\s+(\S+)/.exec(line);
+      if (match) fetches.push({ name, line: line.trim(), repos: match[1] });
+    }
+  }
+  assert.ok(fetches.length >= 10, 'expected the workflow source fetches to be found');
+  const serial = fetches.filter(({ repos, line }) => (repos.includes(',') || repos === '"$repos"') && !/\s--parallel\b/.test(line));
+  assert.deepEqual(serial, []);
+  // The release stage2 anchor is shared with stage2-darwin, so one fetch covers both.
+  const release = fs.readFileSync(path.join(repo, '.github/workflows/release.yml'), 'utf8');
+  assert.match(release, /steps: &stage2_steps[\s\S]*?sources --out \.\.\/src --repos runtime,bounds,pcre2 [^\n]* --parallel\n/);
+});
+
+test('package-tests-build enables the bootstrap swap only on the build-once path', () => {
+  const text = fs.readFileSync(path.join(repo, '.github/workflows/ci.yml'), 'utf8');
+  const job = (name) => {
+    const start = text.indexOf('\n  ' + name + ':\n');
+    assert.notEqual(start, -1, name);
+    const end = text.slice(start + 1).search(/\n  [a-z0-9-]+:\n/);
+    return end === -1 ? text.slice(start) : text.slice(start, start + 1 + end);
+  };
+  const build = job('package-tests-build');
+  const setup = build.slice(build.indexOf('./.github/actions/setup-runner'), build.indexOf('actions/download-artifact'));
+  assert.doesNotMatch(setup, /swap:/);
+  const swap = build.indexOf('node build/setup.mjs swap');
+  assert.notEqual(swap, -1);
+  const swapStep = build.slice(build.lastIndexOf('- name:', swap), swap);
+  assert.match(swapStep, /if: steps\.mode\.outputs\.shared_build == 'true'/);
+  assert.ok(build.indexOf('id: mode') < swap, 'swap must follow the cache lookup');
+  assert.ok(swap < build.indexOf('Build the shared compiler once'), 'swap must precede the build');
+  // Jobs that always compile keep the swap file from setup-runner.
+  for (const name of ['build-and-smoke', 'package-tests'])
+    assert.match(job(name), /setup-runner\n\s+id: pins\n\s+with:\n\s+swap: 'true'/, name);
+});

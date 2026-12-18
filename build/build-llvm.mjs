@@ -16,7 +16,12 @@ import {
 import { jobs } from './lib/budget.mjs';
 import { downloadFile } from './lib/download.mjs';
 import { verifyLinuxElfGlibcCeiling } from './lib/elf-glibc.mjs';
-import { nativeBuildEnvironment, pathEnvironment, resolveHostPython } from './lib/environment.mjs';
+import {
+  nativeBuildEnvironment,
+  pathEnvironment,
+  requireWindowsToolchain,
+  resolveHostPython,
+} from './lib/environment.mjs';
 import { checkDarwinX64, darwinX64OnArm, sdkPlatform } from './lib/platforms.mjs';
 import {
   batchNinjaTargets,
@@ -91,7 +96,8 @@ const python = work + '/python';
 const xml = work + '/xml2';
 const jobsCount = options.jobs || jobs;
 await stageThirdPartyInputs();
-const bin = win ? path.join(process.env.CJCJ_WINDOWS_TOOLCHAIN, 'bin') : null;
+const mingw = win ? requireWindowsToolchain('the Windows LLVM build') : null;
+const bin = win ? path.join(mingw, 'bin') : null;
 function hostCompiler(name) {
   if (win) return `${bin}/${name}.exe`;
   if (mac) return `/usr/bin/${name}`;
@@ -392,7 +398,7 @@ function buildAndInstallLlvm() {
       ? [
           '-DCANGJIE_TOOLCHAIN_RUNTIME_FILES=' +
             ['libc++.dll', 'libunwind.dll']
-              .map((tool) => process.env.CJCJ_WINDOWS_TOOLCHAIN + '/x86_64-w64-mingw32/bin/' + tool)
+              .map((tool) => mingw + '/x86_64-w64-mingw32/bin/' + tool)
               .join(';'),
         ]
       : []),

@@ -172,7 +172,7 @@ jobs:
     - name: Build and smoke test this checkout (full bootstrap)
       if: env.FAST_CI != 'true'
       run: |-
-        node build/setup.mjs sources --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src
+        node build/setup.mjs sources --repos runtime,bounds,pcre2 --override "runtime=$(cat ../base/runtime.ref)" --out ../src --parallel
         node build/build-compiler.mjs --stage stage1 --host-sdk ../base/host --native ../base/native --runtime ../base/runtime --out ../stage1
         node build/build-stdlib.mjs --stage bootstrap-stdlib --sources ../src --sdk ../stage1 --runtime ../base/runtime --out ../bootstrap-stdlib
         rm -rf ../stage1 ../stage1.target
@@ -201,10 +201,10 @@ jobs:
       PLATFORM: linux-x64
     steps:
     - uses: actions/checkout@v7.0.1
+    # No swap here: the warm path only looks the target cache up, so the bootstrap
+    # swap file is enabled below once this job knows it builds the shared compiler.
     - uses: ./.github/actions/setup-runner
       id: pins
-      with:
-        swap: 'true'
     - uses: actions/download-artifact@v8.0.2
       with:
         name: ci-sdk-linux-x64
@@ -236,6 +236,9 @@ jobs:
         else
           echo 'shared_build=true' >> "$GITHUB_OUTPUT"
         fi
+    - name: Enable Linux bootstrap swap
+      if: steps.mode.outputs.shared_build == 'true'
+      run: node build/setup.mjs swap
     - name: Install build dependencies
       if: steps.mode.outputs.shared_build == 'true'
       run: node build/setup.mjs deps --platform "$PLATFORM" --mode ci

@@ -3539,3 +3539,45 @@ printf 'built' > "$3/release/bin/cjc"
   assert.match(fs.readFileSync(seenInstalled, 'utf8'), /compile-option = "-O2 /);
   assert.equal(fs.readFileSync(src + '/cjpm.toml', 'utf8'), origToml);
 });
+
+test('copyHost and installNative share one list of native-replaced host trees', async () => {
+  const bc = await import('../../build/build-compiler.mjs');
+  const { sdkPlatform } = await import('../../build/lib/platforms.mjs');
+  assert.deepEqual(bc.NATIVE_REPLACED_HOST_TREES, ['third_party/llvm', 'third_party/python', 'third_party/flatbuffers', 'schema']);
+  assert.ok(Object.isFrozen(bc.NATIVE_REPLACED_HOST_TREES) && Object.isFrozen(bc.NATIVE_SDK_TREES));
+  for (const rel of bc.NATIVE_REPLACED_HOST_TREES) assert.ok(bc.NATIVE_SDK_TREES.includes(rel), rel);
+  const linux = sdkPlatform('linux-x64');
+  const win = sdkPlatform('windows-x64');
+  for (const platform of [linux, win]) {
+    const skip = bc.copyHostExclusions(platform);
+    for (const rel of bc.NATIVE_REPLACED_HOST_TREES) assert.ok(skip.includes(rel), platform.key + ': ' + rel);
+    assert.ok(skip.includes('bin/cjc' + platform.exe) && skip.includes('tools/lib'));
+  }
+  assert.ok(bc.copyHostExclusions(win).includes('tools/bin/' + win.llvmLibrary));
+  // One Windows LLVM tool-DLL list: copyHost never copies what installCjdb would drop, and the
+  // hardcoded names track the platform's LLVM major.
+  const { WINDOWS_DUPLICATE_LLVM_TOOL_DLLS } = await import('../../build/lib/sdk-install.mjs');
+  assert.ok(WINDOWS_DUPLICATE_LLVM_TOOL_DLLS.includes(win.llvmLibrary));
+  assert.ok(WINDOWS_DUPLICATE_LLVM_TOOL_DLLS.includes(win.llvmFoundationLibrary));
+  for (const dll of WINDOWS_DUPLICATE_LLVM_TOOL_DLLS)
+    assert.ok(bc.copyHostExclusions(win).includes('tools/bin/' + dll), dll);
+  assert.ok(!bc.copyHostExclusions(linux).some((rel) => rel.endsWith('.dll')));
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cjcj-copyhost-'));
+  try {
+    const host = path.join(root, 'host');
+    const out = path.join(root, 'out');
+    const files = ['bin/cjc', 'bin/cjpm', 'tools/bin/cjdb', 'tools/bin/cjfmt', 'tools/lib/libx.so',
+      'third_party/llvm/bin/clang', 'third_party/python/x.py', 'third_party/flatbuffers/f.h',
+      'third_party/other/keep.txt', 'schema/s.json', 'lib/keep.a', 'envsetup.sh'];
+    for (const rel of files) {
+      fs.mkdirSync(path.dirname(path.join(host, rel)), { recursive: true });
+      fs.writeFileSync(path.join(host, rel), rel);
+    }
+    bc.copyHost(host, out, linux);
+    const copied = files.filter((rel) => fs.existsSync(path.join(out, rel)));
+    assert.deepEqual(copied, ['bin/cjpm', 'tools/bin/cjfmt', 'third_party/other/keep.txt', 'lib/keep.a', 'envsetup.sh']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

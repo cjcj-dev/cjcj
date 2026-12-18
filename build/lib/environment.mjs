@@ -13,6 +13,29 @@ import path from 'node:path';
 import { compilerHeap } from './budget.mjs';
 import { homebrewPrefix, sdkPlatform } from './platforms.mjs';
 
+/**
+ * llvm-mingw toolchain variables in precedence order. build/setup.mjs exports both
+ * to GITHUB_ENV (CJCJ_WINDOWS_TOOLCHAIN from its Windows toolchain subcommands,
+ * MINGW_PATH from the MinGW library build); every build script resolves them here.
+ */
+export const WINDOWS_TOOLCHAIN_VARIABLES = Object.freeze(['CJCJ_WINDOWS_TOOLCHAIN', 'MINGW_PATH']);
+
+/** The first non-blank WINDOWS_TOOLCHAIN_VARIABLES value (trimmed), else ''. */
+export function windowsToolchain(env = process.env) {
+  for (const name of WINDOWS_TOOLCHAIN_VARIABLES) {
+    const value = typeof env[name] === 'string' ? env[name].trim() : '';
+    if (value) return value;
+  }
+  return '';
+}
+
+/** windowsToolchain(env), failing closed with one message when neither variable is set. */
+export function requireWindowsToolchain(purpose, env = process.env) {
+  const toolchain = windowsToolchain(env);
+  if (!toolchain) throw Error(WINDOWS_TOOLCHAIN_VARIABLES.join(' or ') + ' is required for ' + purpose);
+  return toolchain;
+}
+
 export function pathEnvironment(base = process.env, native = sdkPlatform()) {
   const env = { ...base };
   if (native.os === 'win32') {

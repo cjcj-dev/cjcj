@@ -8,7 +8,7 @@ import sync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { compilerInvocation, copyTree, ensureDir, rmrf, run } from '../common.mjs';
-import { shimCompileEnvironment } from '../lib/environment.mjs';
+import { WINDOWS_TOOLCHAIN_VARIABLES, shimCompileEnvironment } from '../lib/environment.mjs';
 import { sdkPlatform } from '../lib/platforms.mjs';
 import {
   HOST_TRIPLES,
@@ -449,7 +449,7 @@ int wmain(void) {
 
 export function buildWindowsStage1Forwarder(dest, mingw) {
   if (!mingw)
-    throw Error('CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Windows stage1 forwarder');
+    throw Error(WINDOWS_TOOLCHAIN_VARIABLES.join(' or ') + ' is required for Windows stage1 forwarder');
   const cc = path.join(
     mingw,
     process.platform === 'win32' ? 'bin/clang.exe' : 'bin/x86_64-w64-mingw32-clang',

@@ -80,3 +80,41 @@ test('all static new URL(..., import.meta.url) paths under build/ resolve to exi
   }
   assert.ok(checked >= 3, `expected at least 3 static import.meta.url fixtures, saw ${checked}`);
 });
+
+test('windowsToolchain resolves CJCJ_WINDOWS_TOOLCHAIN before MINGW_PATH from one place', async () => {
+  const win = await import('../../build/lib/environment.mjs');
+  const windows = await import('../../build/compiler/windows.mjs');
+  assert.deepEqual(win.WINDOWS_TOOLCHAIN_VARIABLES, ['CJCJ_WINDOWS_TOOLCHAIN', 'MINGW_PATH']);
+  assert.ok(Object.isFrozen(win.WINDOWS_TOOLCHAIN_VARIABLES));
+  assert.equal(win.windowsToolchain({ CJCJ_WINDOWS_TOOLCHAIN: '/opt/a', MINGW_PATH: '/opt/b' }), '/opt/a');
+  assert.equal(win.windowsToolchain({ MINGW_PATH: ' /opt/b ' }), '/opt/b');
+  // A blank override no longer shadows the exported MINGW_PATH.
+  assert.equal(win.windowsToolchain({ CJCJ_WINDOWS_TOOLCHAIN: '  ', MINGW_PATH: '/opt/b' }), '/opt/b');
+  assert.equal(win.windowsToolchain({}), '');
+  assert.equal(win.windowsToolchain({ CJCJ_WINDOWS_TOOLCHAIN: '', MINGW_PATH: '\t' }), '');
+  assert.equal(win.requireWindowsToolchain('x', { MINGW_PATH: '/opt/b' }), '/opt/b');
+  assert.throws(
+    () => win.requireWindowsToolchain('Linux->Windows stage3 cross-build', { CJCJ_WINDOWS_TOOLCHAIN: ' ' }),
+    { message: 'CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Linux->Windows stage3 cross-build' },
+  );
+  assert.throws(() => windows.buildWindowsStage1Forwarder('/nonexistent', ''), {
+    message: 'CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required for Windows stage1 forwarder',
+  });
+});
+
+test('build scripts read the Windows toolchain only through lib/environment.mjs', () => {
+  const offenders = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.name.endsWith('.mjs') && file !== path.join(buildDir, 'lib', 'environment.mjs')) {
+        const text = fs.readFileSync(file, 'utf8');
+        if (/process\.env\.(CJCJ_WINDOWS_TOOLCHAIN|MINGW_PATH)\b/.test(text)) offenders.push(path.relative(buildDir, file));
+        if (/'CJCJ_WINDOWS_TOOLCHAIN or MINGW_PATH is required/.test(text)) offenders.push(path.relative(buildDir, file) + ' (message)');
+      }
+    }
+  };
+  walk(buildDir);
+  assert.deepEqual(offenders, []);
+});
