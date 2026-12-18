@@ -48,7 +48,7 @@ const smokeSources = {
 };
 
 function verifyEnvsetup(sdk, platform, work) {
-  const realSdk = sync.realpathSync(sdk);
+  const realSdk = sync.realpathSync.native(sdk);
   const clean = pathEnvironment({ ...process.env }, platform);
   for (const key of [
     'CANGJIE_HOME',
@@ -83,7 +83,7 @@ function verifyEnvsetup(sdk, platform, work) {
         [
           "$ErrorActionPreference = 'Stop'",
           ". (Join-Path $env:CJCJ_TEST_SDK 'envsetup.ps1')",
-          'if ($env:CANGJIE_HOME -ne $env:CJCJ_TEST_SDK) { exit 1 }',
+          'if ((Get-Item -LiteralPath $env:CANGJIE_HOME).FullName -ne (Get-Item -LiteralPath $env:CJCJ_TEST_SDK).FullName) { exit 1 }',
           'foreach ($tool in "cjc.exe", "cjpm.exe") { & $tool --version; if ($LASTEXITCODE -ne 0) { exit 1 } }',
         ].join('; '),
       ],

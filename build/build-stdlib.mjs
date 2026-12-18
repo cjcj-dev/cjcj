@@ -797,10 +797,12 @@ function installStd(install, out, tuple) {
         return (
           rel === 'third_party/flatbuffers' || rel === modules || rel.startsWith(modules + '/')
         );
-      return !(
-        [lib, rt].includes(path.posix.dirname(rel)) &&
-        path.posix.basename(rel).startsWith('libboundscheck.')
-      );
+      if (path.posix.basename(rel).startsWith('libboundscheck.')) {
+        const dir = path.posix.dirname(rel);
+        if (dir === lib) return false;
+        if (dir === rt) return !fs.existsSync(path.join(out, rel));
+      }
+      return true;
     },
   });
 }

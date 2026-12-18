@@ -634,6 +634,16 @@ for(const [platform,tuple,suffix,osName,arch] of [
   });
 }
 
+test('stdlib installs runtime libboundscheck when runtime omits it (needed by cjdb/liblldb)',linux,t=>{
+  const tuple='linux_x86_64_cjnative',suffix='.so';
+  const {src,sdk,rt,out,lib,run,bounds}=stdlibFixture(t,tuple,suffix);
+  fs.rmSync(rt+'/'+run+'/'+bounds);
+  cli('build-stdlib',['--stage','final-stdlib','--platform','linux-x64','--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
+    noHeap,hardware(path.dirname(src),16,4));
+  assert.equal(fs.readFileSync(out+'/'+run+'/'+bounds,'utf8'),'std');
+  assert.equal(fs.existsSync(out+'/'+lib+'/'+bounds),false);
+});
+
 test('bootstrap and final std pass the host budget to build.py',linux,t=>{
   for(const stage of ['bootstrap-stdlib','final-stdlib']){
     const expectedType=stage==='final-stdlib'?'release':'relwithdebinfo';
