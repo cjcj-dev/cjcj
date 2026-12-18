@@ -187,4 +187,17 @@ class ASTCacheCalculatorParallelTest {
 
         assertCalculatorsEqual(serial, parallel)
     }
+
+    @TestCase
+    func repeatedWalkReusesUnchangedFileResults(): Unit {
+        let pkg = buildMultiFilePackage()
+        let calculator = ASTCacheCalculator(pkg, (true, false), jobs: 4)
+        calculator.Walk()
+        let firstOrder = calculator.order.size
+        let firstCache = calculator.ret.size
+        calculator.Walk()
+        @Expect(calculator.order.size, firstOrder)
+        @Expect(calculator.ret.size, firstCache)
+        @Expect(calculator.fileMap.size, 6)
+    }
 }

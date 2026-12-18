@@ -329,6 +329,11 @@ public class ASTCacheCalculator {
     private let mangler: ASTMangler
     private let srcInfo: (Bool, Bool)
     private let jobs: Int64
+    // File walks are pure with respect to the package revision. Keep their
+    // result behind a revision table so repeated incremental queries can reuse
+    // unchanged files and avoid rebuilding the declaration pointer graph.
+    private let fileQueries: RevisionQueryEngine = RevisionQueryEngine()
+    private let memoizedFiles: HashMap<String, FileASTCacheResult> = HashMap<String, FileASTCacheResult>()
 
     public init(pkg: Package, srcInfo: (Bool, Bool), jobs!: Int64 = 0) {
         this.pkg = pkg
@@ -338,27 +343,71 @@ public class ASTCacheCalculator {
     }
 
     public func Walk(): Unit {
+        // Walk is restartable. This is required for the memoized path because
+        // unchanged file results are merged again on a later revision.
+        mangled2Decl.clear()
+        ret.clear()
+        duplicatedMangleNames.clear()
+        directExtends.clear()
+        order.clear()
+        fileMap.clear()
+        fileQueries.BeginRevision()
         let effectiveJobs = if (jobs > 0) { jobs } else { Int64(GetHardwareConcurrency()) }
         if (pkg.files.size > 1 && effectiveJobs > 1 && HasUniqueFileNames(pkg.files)) {
             let width = if (pkg.files.size < effectiveJobs) { pkg.files.size } else { effectiveJobs }
             let queue = TaskQueue(width)
-            let results = ArrayList<TaskResult<FileASTCacheResult>>(pkg.files.size)
+            let cached = Array<Option<FileASTCacheResult>>(pkg.files.size, repeat: None)
+            let misses = ArrayList<(String, String, UInt64, File)>()
             let pkgName = pkg.fullPackageName
             let info = srcInfo
-            for (file in pkg.files) {
-                let targetFile = file
+            for (i in 0..pkg.files.size) {
+                let targetFile = pkg.files[i]
+                let path = targetFile.filePath
+                let inputKey = "file-input:" + path
+                let queryKey = "file-walk:" + path
+                let fingerprint = FileRevisionFingerprint(targetFile)
+                fileQueries.SetInput(inputKey, fingerprint)
+                fileQueries.Define(queryKey, { reads =>
+                    let _ = reads.Get(inputKey)
+                    let result = FileASTCacheWorker(ASTMangler(pkgName), info).WalkFile(targetFile)
+                    memoizedFiles[path] = result
+                    return fingerprint
+                })
+                if (fileQueries.CanReuse(queryKey) && memoizedFiles.contains(path)) {
+                    cached[i] = Some(memoizedFiles[path])
+                } else {
+                    misses.add((path, queryKey, fingerprint, targetFile))
+                }
+            }
+            let results = ArrayList<TaskResult<FileASTCacheResult>>(misses.size)
+            for (miss in misses) {
+                let targetFile = miss[3]
                 results.add(queue.AddTask<FileASTCacheResult>({ =>
                     FileASTCacheWorker(ASTMangler(pkgName), info).WalkFile(targetFile)
                 }, priority: UInt64(targetFile.decls.size)))
             }
             queue.RunAndWaitForAllTasksCompleted()
-            for (result in results) {
-                MergeFileResult(result.get())
+            var missIndex = 0
+            for (i in 0..pkg.files.size) {
+                let file = pkg.files[i]
+                let path = file.filePath
+                let result = if (let Some(hit) <- cached[i]) {
+                    hit
+                } else {
+                    let miss = misses[missIndex]
+                    let computed = results[missIndex].get()
+                    memoizedFiles[path] = computed
+                    fileQueries.Publish(miss[1], miss[2],
+                        ArrayList<String>(["file-input:" + miss[0]]))
+                    missIndex++
+                    computed
+                }
+                MergeFileResult(result)
             }
         } else {
             let worker = FileASTCacheWorker(mangler, srcInfo)
             for (file in pkg.files) {
-                MergeFileResult(worker.WalkFile(file))
+                MergeFileResult(WalkFileWithMemo(worker, file))
             }
         }
 
@@ -366,6 +415,31 @@ public class ASTCacheCalculator {
             mangled2Decl[mangle] = extends[0][0]
             ret[mangle] = ComputeDirectExtend(extends)
         }
+    }
+
+    private func WalkFileWithMemo(worker: FileASTCacheWorker, file: File): FileASTCacheResult {
+        let path = file.filePath
+        let inputKey = "file-input:" + path
+        let queryKey = "file-walk:" + path
+        let fingerprint = FileRevisionFingerprint(file)
+        fileQueries.SetInput(inputKey, fingerprint)
+        let _ = fileQueries.Query(queryKey, { reads =>
+            let _ = reads.Get(inputKey)
+            let result = worker.WalkFile(file)
+            memoizedFiles[path] = result
+            return fingerprint
+        })
+        return memoizedFiles[path]
+    }
+
+    private static func FileRevisionFingerprint(file: File): UInt64 {
+        var result = ASTHasher.HashSpecs(file)
+        for (decl in file.decls) {
+            result = ASTHasher.CombineHash(result, ASTHasher.HashDeclBody(Some(decl)))
+            result = ASTHasher.CombineHash(result, ASTHasher.SigHash(decl))
+            result = ASTHasher.CombineHash(result, ASTHasher.SrcUseHash(decl))
+        }
+        return ASTHasher.CombineHash(result, UInt64(file.decls.size))
     }
 
     private func MergeFileResult(fileRes: FileASTCacheResult): Unit {
