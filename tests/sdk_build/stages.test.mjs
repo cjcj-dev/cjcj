@@ -1146,14 +1146,23 @@ for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64','
   test('build-llvm enables WebAssembly target and embedded LLDB Python home: '+platform,{skip:process.platform==='win32'},t=>{
     const {childArgs,lldbArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''});
     assert.ok(childArgs,'cmake configure was not reached');
-    assert.ok(childArgs.includes('-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly'),childArgs.join(' '));
+    assert.ok(childArgs.includes('-DLLVM_TARGETS_TO_BUILD=AArch64|X86|WebAssembly'),childArgs.join(' '));
     assert.ok(childArgs.includes('-DLLVM_ENABLE_BINDINGS=OFF'),childArgs.join(' '));
+    assert.ok(childArgs.includes('-DLLVM_ENABLE_OCAMLDOC=OFF'),childArgs.join(' '));
     for (const flag of ['-DLLDB_ENABLE_LIBEDIT=OFF', '-DLLDB_ENABLE_CURSES=OFF', '-DLLDB_ENABLE_LZMA=OFF'])
       assert.ok(lldbArgs.includes(flag), lldbArgs.join(' '));
     assert.ok(lldbArgs.includes('-DLLDB_EMBED_PYTHON_HOME=ON'),lldbArgs.join(' '));
     assert.ok(lldbArgs.includes('-DLLDB_PYTHON_HOME=../../python'),lldbArgs.join(' '));
   });
 }
+test('build-llvm opts into the ARM32 backend only when requested', {skip:process.platform==='win32'}, t => {
+  const {childArgs}=llvmStage(t, 'linux-x64', {CJCJ_DISABLE_MIMALLOC:''}, undefined, {args:['--arm32']});
+  assert.ok(childArgs.includes('-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly'), childArgs.join(' '));
+});
+test('build-llvm accepts the ARM32 opt-in environment variable', {skip:process.platform==='win32'}, t => {
+  const {childArgs}=llvmStage(t, 'linux-x64', {CJCJ_DISABLE_MIMALLOC:'', CJCJ_ENABLE_ARM32:'1'});
+  assert.ok(childArgs.includes('-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly'), childArgs.join(' '));
+});
 // Windows CPython: LLVM shards never build it; native-base reuses a cached build.
 const winPyPin=loadPins().toolchains.python['windows-x64-source'];
 const cpythonBuildCalls=calls=>calls.filter(({cmd,args})=>/msbuild|where\.exe/i.test(cmd)||
@@ -1604,20 +1613,17 @@ test('release produces exactly one overlay for every package dependency',linux,(
   }
   const uploads=cross.steps.filter(s=>s.uses?.startsWith('actions/upload-artifact@'));
   assert.deepEqual(uploads,crossDarwin.steps.filter(s=>s.uses?.startsWith('actions/upload-artifact@')));
-  // Every upload slot the planner may fill exists, in order, and no extra slot is dead weight.
-  assert.equal(uploads.length,CROSS_STD_UPLOAD_SLOTS);
-  for(const [i,upload] of uploads.entries())
-    assert.equal(upload.with.name,'cross-std-${{ matrix.targets['+i+'] }}');
+  // The planner gives every target its own leg, so one upload is sufficient.
+  assert.equal(uploads.length,1);
+  assert.equal(uploads[0].with.name,'cross-std-${{ matrix.targets[0] }}');
   for(const {targets,host:platform} of fullPlan.cross_matrix.include){
     assert.ok(hosts.includes(platform));
-    assert.ok(targets.length<=uploads.length);
-    for(const [i,target] of targets.entries()){
-      const expression='${{ matrix.targets['+i+'] }}';
-      assert.equal(uploads[i].with.name,'cross-std-'+expression);
-      assert.equal(uploads[i].with.path,'cross-artifacts/'+expression+'/cross.tar');
-      assert.equal(uploads[i].if,i===0?undefined:'matrix.targets['+i+']');
-      producers.push(target);
-    }
+    assert.equal(targets.length,1);
+    const expression='${{ matrix.targets[0] }}';
+    assert.equal(uploads[0].with.name,'cross-std-'+expression);
+    assert.equal(uploads[0].with.path,'cross-artifacts/'+expression+'/cross.tar');
+    assert.equal(uploads[0].if,undefined);
+    producers.push(targets[0]);
   }
   const expected={
     'linux-x64':['windows-x64'],'linux-arm64':['windows-x64'],'win32-x64':[],'darwin-arm64':[],'darwin-x64':[],
@@ -1656,8 +1662,10 @@ test('release fetches and passes cross compiler inputs only for native std targe
   const plan=computeReleasePlan({bootstrap:'full'});
   assert.equal(plan.cross_darwin_matrix.include.length,3);
   for(const {targets,kind} of plan.cross_matrix.include){
+    assert.equal(targets.length,1);
+    const target=targets[0];
     const result=spawnSync('bash',['-eu','-c',`node(){ printf '%s\\037' "$@"; printf '\\n'; }\n`+script],
-      {cwd,env:{...process.env,TARGETS:targets.join(' '),KIND:kind},encoding:'utf8'});
+      {cwd,env:{...process.env,TARGET:target,KIND:kind},encoding:'utf8'});
     assert.equal(result.status,0,result.stderr);
     const calls=result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1));
     const [sources,...builds]=calls,native=kind!=='wasi';
@@ -1665,12 +1673,12 @@ test('release fetches and passes cross compiler inputs only for native std targe
     assert.deepEqual(sources[sources.indexOf('--repos')+1].split(',').sort(),
       ['runtime','bounds','pcre2',...(native?['compiler','llvm','flatbuffers']:[])].sort());
     assert.deepEqual(sources.flatMap((v,i)=>v==='--override'?[sources[i+1]]:[]),['runtime=selected-runtime',...(native?['llvm=selected-llvm']:[])]);
-    assert.deepEqual(builds,targets.flatMap(target=>[
+    assert.deepEqual(builds,[
       ['build/build-runtime.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--out','../runtime'],
       ['build/build-stdlib.mjs','--sdk','../stage2','--cross',target,'--sources','../src','--runtime','../runtime','--out','../cross',
         ...(native?['--include','../src/compiler/include']:[])],
       ['build/setup.mjs','pack','--dereference','--archive',`cross-artifacts/${target}/cross.tar`,'--dir','../cross'],
-    ]));
+    ]);
   }
 });
 

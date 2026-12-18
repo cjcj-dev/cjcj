@@ -5,7 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadPins } from '../common.mjs';
 
-export const CROSS_STD_CACHE_VERSION = 'v1';
+// Each release cross-stdlib matrix leg owns exactly one target. Keep this
+// version separate from the old grouped-leg cache entries so a stale archive
+// can never be restored for a differently shaped leg.
+export const CROSS_STD_CACHE_VERSION = 'v2';
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -61,8 +64,9 @@ export function crossStdCacheInputs({
 
 /** Returns a cross-std cache key whose digest changes for any build input. */
 export function crossStdCacheKey(inputs) {
-  const identity = JSON.stringify(crossStdCacheInputs(inputs));
-  const { platform, target } = inputs;
+  const normalized = crossStdCacheInputs(inputs);
+  const identity = JSON.stringify(normalized);
+  const { platform, target } = normalized;
   return `cross-std-${CROSS_STD_CACHE_VERSION}-${platform}-${target}-${sha256(identity)}`;
 }
 

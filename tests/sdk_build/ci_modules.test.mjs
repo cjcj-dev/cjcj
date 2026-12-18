@@ -2136,6 +2136,7 @@ test('ci.yml fast incremental path, sharded package-tests isolation, final-std k
   const buildLlvm = fs.readFileSync(path.join(repo, 'build/build-llvm.mjs'), 'utf8');
   for (const flag of [
     '-DCLANG_ENABLE_STATIC_ANALYZER=OFF', '-DCLANG_ENABLE_ARCMT=OFF', '-DLLVM_ENABLE_BINDINGS=OFF',
+    '-DLLVM_ENABLE_OCAMLDOC=OFF',
     '-DLLVM_INCLUDE_TESTS=OFF', '-DLLDB_INCLUDE_TESTS=OFF', '-DLLDB_ENABLE_LIBEDIT=OFF',
     '-DLLDB_ENABLE_CURSES=OFF', '-DLLDB_ENABLE_LZMA=OFF',
   ]) {

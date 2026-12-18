@@ -500,7 +500,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.cross_linux_matrix) }}
     env: &cross_std_env
       PLATFORM: ${{ matrix.host }}
-      TARGETS: ${{ join(matrix.targets, ' ') }}
+      TARGET: ${{ matrix.targets[0] }}
       KIND: ${{ matrix.kind }}
       FROM_PREPARE: ${{ needs.plan.outputs.cross_stage2_artifact_prefix == 'host-sdk-core-' && contains(fromJSON(needs.plan.outputs.prepare_host_cores), matrix.host) }}
       VERSION: ${{ inputs.version }}
@@ -538,7 +538,7 @@ jobs:
         compiler_tree=$(git -C ../src/compiler rev-parse HEAD:packages)
         node build/ci.mjs cross-std-cache-key \
           --platform "$PLATFORM" \
-          --target "${TARGETS%% *}" \
+          --target "$TARGET" \
           --refs "${{ steps.base.outputs.refs }}" \
           --pin-hash "${{ steps.pin_hash.outputs.cross }}" \
           --compiler-tree "$compiler_tree" \
@@ -568,43 +568,21 @@ jobs:
       run: |-
         include=()
         if [[ "$KIND" != wasi ]]; then include=(--include ../src/compiler/include); fi
-        read -r -a targets <<< "$TARGETS"
-        for target in "${targets[@]}"; do
-          node build/build-runtime.mjs --sdk ../stage2 --cross "$target" --sources ../src --out ../runtime
-          node build/build-stdlib.mjs --sdk ../stage2 --cross "$target" --sources ../src --runtime ../runtime --out ../cross "${include[@]}"
-          mkdir -p "cross-artifacts/$target"
-          node build/setup.mjs pack --dereference --archive "cross-artifacts/$target/cross.tar" --dir ../cross
-          rm -rf ../runtime ../runtime.work ../cross ../cross.work
-        done
+        node build/build-runtime.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --out ../runtime
+        node build/build-stdlib.mjs --sdk ../stage2 --cross "$TARGET" --sources ../src --runtime ../runtime --out ../cross "${include[@]}"
+        mkdir -p "cross-artifacts/$TARGET"
+        node build/setup.mjs pack --dereference --archive "cross-artifacts/$TARGET/cross.tar" --dir ../cross
     - name: Save cross-std artifact cache
       if: steps.cross_cache_restore.outputs.cache-hit != 'true' && success()
       uses: actions/cache/save@v6.1.0
       with:
         path: cross-artifacts/${{ matrix.targets[0] }}/cross.tar
         key: ${{ steps.cross_cache_key.outputs.key }}
-    # One upload per matrix.targets slot: consumers fetch cross-std-<target> by name. The plan
-    # rejects jobs with more targets than these slots (CROSS_STD_UPLOAD_SLOTS in release-plan.mjs).
     - uses: actions/upload-artifact@v7.0.2
       with:
         overwrite: true
         name: cross-std-${{ matrix.targets[0] }}
         path: cross-artifacts/${{ matrix.targets[0] }}/cross.tar
-        if-no-files-found: error
-        compression-level: 0
-    - uses: actions/upload-artifact@v7.0.2
-      if: matrix.targets[1]
-      with:
-        overwrite: true
-        name: cross-std-${{ matrix.targets[1] }}
-        path: cross-artifacts/${{ matrix.targets[1] }}/cross.tar
-        if-no-files-found: error
-        compression-level: 0
-    - uses: actions/upload-artifact@v7.0.2
-      if: matrix.targets[2]
-      with:
-        overwrite: true
-        name: cross-std-${{ matrix.targets[2] }}
-        path: cross-artifacts/${{ matrix.targets[2] }}/cross.tar
         if-no-files-found: error
         compression-level: 0
     - uses: ./.github/actions/sccache

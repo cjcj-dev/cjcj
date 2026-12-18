@@ -43,6 +43,12 @@ import {
 } from './lib/sdk-install.mjs';
 
 const options = parseCliArgs();
+// Native CI and release builds do not consume ARM32 code generation. Keep it
+// available for an explicit ARM32 recipe without making every LLVM build pay
+// for that backend.
+const arm32 = options.arm32 === true || /^(1|true|yes|on)$/i.test(String(
+  options.arm32 ?? process.env.CJCJ_ENABLE_ARM32 ?? '',
+));
 // --llvm-shard i/K: Prepare's distributed cold-LLVM fan-out. Configure exactly like the
 // full build, compile one disjoint slice of the LLVM static libraries through sccache, stop.
 // (A Windows shard only swaps in the host Python interpreter, see shardWithoutCpython.)
@@ -371,10 +377,11 @@ function buildAndInstallLlvm() {
     ] : []),
     ...launch,
     '-DLLVM_PARALLEL_LINK_JOBS=1',
-    '-DLLVM_TARGETS_TO_BUILD=ARM|AArch64|X86|WebAssembly',
+    '-DLLVM_TARGETS_TO_BUILD=' + (arm32 ? 'ARM|AArch64|X86|WebAssembly' : 'AArch64|X86|WebAssembly'),
     '-DCLANG_ENABLE_STATIC_ANALYZER=OFF',
     '-DCLANG_ENABLE_ARCMT=OFF',
     '-DLLVM_ENABLE_BINDINGS=OFF',
+    '-DLLVM_ENABLE_OCAMLDOC=OFF',
     '-DLLVM_INCLUDE_TESTS=OFF',
     '-DLLVM_INCLUDE_EXAMPLES=OFF',
     '-DLLVM_INCLUDE_BENCHMARKS=OFF',
