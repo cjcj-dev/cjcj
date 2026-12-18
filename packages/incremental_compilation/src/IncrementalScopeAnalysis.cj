@@ -258,7 +258,13 @@ private class ImportPackageWalker {
         }
         for (decl in collectedDecls) {
             let declCache = walker.VisitTopLevel(decl)
-            if (!ret.contains(decl.rawMangleName)) {
+            if (let Some(previous) <- ret.get(decl.rawMangleName)) {
+                // Direct extensions of the same type share a raw mangle name.
+                if ((let Some(ext) <- (decl as ExtendDecl)) && ext.inheritedTypes.isEmpty() &&
+                    retMap[decl.rawMangleName].fullPackageName == decl.fullPackageName) {
+                    previous.members.add(all: declCache.members)
+                }
+            } else {
                 ret[decl.rawMangleName] = declCache
             }
             relations.CollectImportedDeclExtraRelation(decl)
@@ -292,26 +298,6 @@ private class ImportPackageWalker {
         }
     }
 
-    private func SkipImportedBodyHash(decl: Decl): Bool {
-        if (decl.IsConst()) { return false }
-        if (let Some(varDecl) <- (decl as VarDecl)) {
-            if (let None <- varDecl.initializer) { return true }
-        }
-        if (let Some(funcDecl) <- (decl as FuncDecl)) {
-            CJC_ASSERT(funcDecl.funcBody.isSome())
-            if (funcDecl.funcBody.getOrThrow().body.isSome()) { return false }
-            for (param in funcDecl.funcBody.getOrThrow().paramLists[0].params) {
-                if (let Some(desugarDecl) <- param.desugarDecl) {
-                    if (desugarDecl.funcBody.isSome() && desugarDecl.funcBody.getOrThrow().body.isSome()) {
-                        return false
-                    }
-                }
-            }
-            return true
-        }
-        return false
-    }
-
     private func VisitTopLevel(decl: Decl): TopLevelDeclCache {
         if (!map.contains(decl.rawMangleName)) {
             map[decl.rawMangleName] = decl
@@ -325,7 +311,7 @@ private class ImportPackageWalker {
         result.virtHash = decl.hash.virt
         result.sigHash = decl.hash.sig
         result.srcUse = decl.hash.srcUse
-        result.bodyHash = if (SkipImportedBodyHash(decl)) { 0u64 } else { ASTHasher.ImportedDeclBodyHash(decl) }
+        result.bodyHash = ASTHasher.ImportedDeclBodyHash(decl)
         return result
     }
 
@@ -341,7 +327,7 @@ private class ImportPackageWalker {
         result.rawMangle = decl.rawMangleName
         result.sigHash = decl.hash.sig
         result.srcUse = decl.hash.srcUse
-        result.bodyHash = if (SkipImportedBodyHash(decl)) { 0u64 } else { ASTHasher.ImportedDeclBodyHash(decl) }
+        result.bodyHash = ASTHasher.ImportedDeclBodyHash(decl)
         return result
     }
 

@@ -626,16 +626,15 @@ extend ASTWriter {
         }
         let funcBody = fd.funcBody.getOrThrow()
         CJC_ASSERT(!funcBody.paramLists.isEmpty())
-        var fullExport = fd.isConst || fd.isInline || fd.isFrozen || IsDefaultImplementation(fd) ||
-            IsGenericInCommonSerialization(fd)
-        fullExport = fullExport && !fd.IsCommonMatchedWithSpecific()
+        let fullExport = !fd.IsCommonMatchedWithSpecific() && ShouldSaveFunctionBody(funcBody, Some(fd))
         if (fullExport) {
             fullExportDecls.add(fd)
             CollectBodyToQueue(fd, searchingQueue)
         }
         for (param in funcBody.paramLists[0].params) {
             if (let Some(desugarDecl) <- param.desugarDecl) {
-                if (desugarDecl.isInline || fullExport) {
+                if (let Some(defaultBody) <- desugarDecl.funcBody) {
+                    if (!ShouldSaveFunctionBody(defaultBody, Some(desugarDecl))) { continue }
                     fullExportDecls.add(desugarDecl)
                     CollectBodyToQueue(desugarDecl, searchingQueue)
                 }

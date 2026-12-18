@@ -4,6 +4,7 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
+import cjcj::parse.ASTHasher
 
 private func makeSimpleFunc(name: String, file: File, value: Int64): FuncDecl {
     let lit = LitConstExpr(LitConstKind.INTEGER, "${value}")
@@ -37,6 +38,30 @@ private func makeDirectExtend(targetName: String, methodName: String, file: File
     method.outerDecl = ext
     ext.members.add(method)
     return ext
+}
+
+@Test
+class ImportedBodyHashTest {
+    @TestCase
+    func SignatureOnlyFunctionUsesTheExportedDefaultBody(): Unit {
+        let file = File()
+        let fn = makeSimpleFunc("withDefault", file, 0)
+        let body = fn.funcBody.getOrThrow()
+        body.body = None
+        fn.hash.bodyHash = 1u64
+        @Expect(ASTHasher.ImportedDeclBodyHash(fn), 0u64)
+
+        let param = FuncParam()
+        body.paramLists[0].params.add(param)
+        param.desugarDecl = Some(makeSimpleFunc("defaultValue", file, 10))
+        let fingerprint = ASTHasher.ImportedDeclBodyHash(fn)
+        @Expect(fingerprint != 0u64, true)
+        fn.hash.bodyHash = 2u64
+        @Expect(ASTHasher.ImportedDeclBodyHash(fn), fingerprint)
+
+        param.desugarDecl = Some(makeSimpleFunc("defaultValue", file, 12))
+        @Expect(ASTHasher.ImportedDeclBodyHash(fn) != fingerprint, true)
+    }
 }
 
 private func makeTopLevelVar(name: String, file: File, value: Int64): VarDecl {

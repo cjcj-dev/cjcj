@@ -2,6 +2,7 @@ package cjcj::modules
 
 import cjcj::ast.*
 import cjcj::flatbuffers.FlatBufferOffset
+import cjcj::parse.ASTHasher
 import std.collection.*
 
 extend ASTWriter {
@@ -418,14 +419,32 @@ extend ASTWriter {
         return out
     }
 
-    func DeclHashBytes(hash: Option<DeclHash>): ArrayList<UInt8> {
+    func DeclHashBytes(decl: Decl): ArrayList<UInt8> {
+        let hash = decl.GetHashOrNone()
+        var sig = hash?.sig ?? 0u64
+        var virt = hash?.virt ?? 0u64
+        var bodyHash = hash?.bodyHash ?? 0u64
+        // The local cache keeps parse-time hashes for rebuilding the producer.
+        if (!exportForIncr) {
+            sig = ASTHasher.ExportedSignatureHash(decl, sig)
+            if (let Some(fd) <- (decl as FuncDecl)) {
+                let savesBody = fd.funcBody.map({ body => ShouldSaveFunctionBody(body, Some(fd)) }) ?? false
+                bodyHash = if (savesBody) { hash.flatMap({ value => value.exportBodyHash }) ?? bodyHash } else { 0u64 }
+            } else if (decl is InheritableDecl) {
+                if (decl.astKind == ASTKind.CLASS_DECL || decl.astKind == ASTKind.INTERFACE_DECL) {
+                    virt = ASTHasher.VirtualHash(decl, forExport: true)
+                }
+                // Local nominal body hashes can contain untyped member implementations.
+                bodyHash = 0u64
+            }
+        }
         // DeclHash struct is exactly 5 x u64 = 40 bytes; presize to avoid growth copies.
         let out = ArrayList<UInt8>(DECL_HASH_STRUCT_BYTES)
         AppendU64(out, hash?.instVar ?? 0u64)
-        AppendU64(out, hash?.virt ?? 0u64)
-        AppendU64(out, hash?.sig ?? 0u64)
+        AppendU64(out, virt)
+        AppendU64(out, sig)
         AppendU64(out, hash?.srcUse ?? 0u64)
-        AppendU64(out, hash?.bodyHash ?? 0u64)
+        AppendU64(out, bodyHash)
         return out
     }
 }

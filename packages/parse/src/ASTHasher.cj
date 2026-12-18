@@ -1301,7 +1301,12 @@ private class ASTHasherImpl {
         HashAnnotationsNoOrder(cons)
     }
 
-    public func HashMemberSignature(decl: Decl): Unit {
+    public func HashMemberSignature(decl: Decl, forExport!: Bool = false): Unit {
+        if (forExport && (let Some(fd) <- (decl as FuncDecl))) {
+            CombineHash(fd.GetHashOrNone()?.sig ?? 0u64)
+            HashFunctionInterface(fd)
+            return
+        }
         SuperHash(decl.identifier.Val(), whatTypeToHash: NON_POSITION)
         SuperHash(decl.generic, whatTypeToHash: NON_POSITION)
         if (let Some(funcDeclValue) <- (decl as FuncDecl)) {
@@ -1316,6 +1321,23 @@ private class ASTHasherImpl {
             HashSpecificModifiers(decl, [TokenKind.MUT])
         } else {
             CJC_ASSERT(false)
+        }
+    }
+
+    public func HashFunctionInterface(decl: FuncDecl): Unit {
+        CombineHash(decl.identifier.Val())
+        CombineHash(decl.GetTy().map({ ty => ty.String() }).getOrDefault({ => "" }))
+        CombineHash(decl.TestAttr(Attribute.UNSAFE))
+        CombineHash(decl.isFastNative)
+        if (let Some(body) <- decl.funcBody) {
+            for (list in body.paramLists) {
+                CombineHash(list.params.size)
+                for (param in list.params) {
+                    CombineHash(param.isNamedParam)
+                    if (param.isNamedParam) { CombineHash(param.identifier.Val()) }
+                    CombineHash(param.desugarDecl.isSome())
+                }
+            }
         }
     }
 }
@@ -1412,7 +1434,7 @@ public class ASTHasher {
         return a.value
     }
 
-    public static func HashMemberAPIs(memberAPIs: ArrayList<Decl>): UInt64 {
+    public static func HashMemberAPIs(memberAPIs: ArrayList<Decl>, forExport!: Bool = false): UInt64 {
         let hasher = ASTHasherImpl()
         let sortedMembers = ArrayList<Decl>()
         for (member in memberAPIs) {
@@ -1428,13 +1450,27 @@ public class ASTHasher {
             }
         }, stable: true)
         for (memberAPI in sortedMembers) {
-            hasher.HashMemberSignature(memberAPI)
+            hasher.HashMemberSignature(memberAPI, forExport: forExport)
             hasher.HashSpecificModifiers(memberAPI, [
                 TokenKind.PUBLIC, TokenKind.PROTECTED, TokenKind.PRIVATE, TokenKind.INTERNAL, TokenKind.MUT,
                 TokenKind.STATIC, TokenKind.DEMODE, TokenKind.EXCLAVE
             ])
         }
         return hasher.value
+    }
+
+    public static func ExportedSignatureHash(decl: Decl, sourceSig: UInt64): UInt64 {
+        if (let Some(fd) <- (decl as FuncDecl)) {
+            let hasher = ASTHasherImpl()
+            hasher.value = sourceSig
+            hasher.HashFunctionInterface(fd)
+            return hasher.value
+        }
+        if (let Some(typeDecl) <- (decl as InheritableDecl)) {
+            let members = GetVisibleAPIs(typeDecl.GetMemberDeclPtrs())
+            return CombineHash(sourceSig, HashMemberAPIs(members, forExport: true))
+        }
+        return sourceSig
     }
 
     public static func BodyHash(decl: Decl, srcInfo!: (Bool, Bool) = (false, false),
@@ -1514,6 +1550,30 @@ public class ASTHasher {
     }
 
     public static func ImportedDeclBodyHash(decl: Decl): UInt64 {
+        if (let Some(fd) <- (decl as FuncDecl)) {
+            let body = fd.funcBody ?? return 0u64
+            var hash = if (body.body.isSome()) { HashImportedBody(fd) } else { 0u64 }
+            // A default argument can be exported even when the containing function is signature-only.
+            for (list in body.paramLists) {
+                for (param in list.params) {
+                    if (let Some(defaultFunc) <- param.desugarDecl) {
+                        if (let Some(defaultBody) <- defaultFunc.funcBody) {
+                            if (defaultBody.body.isSome()) {
+                                hash = CombineHash(hash, HashImportedBody(defaultFunc))
+                            }
+                        }
+                    }
+                }
+            }
+            return hash
+        }
+        if (!decl.IsConst() && (let Some(vd) <- (decl as VarDecl)) && vd.initializer.isNone()) {
+            return 0u64
+        }
+        return HashImportedBody(decl)
+    }
+
+    private static func HashImportedBody(decl: Decl): UInt64 {
         let originalBodyHash = decl.GetHashOrNone()?.bodyHash ?? 0u64
         let a = ASTHasherImpl()
         let newBodyHash = ASTHasher.BodyHash(decl, srcInfo: (false, false))
@@ -1522,8 +1582,8 @@ public class ASTHasher {
         return a.value
     }
 
-    public static func VirtualHash(decl: Decl): UInt64 {
-        CJC_ASSERT(decl.astKind != ASTKind.INTERFACE_DECL)
+    public static func VirtualHash(decl: Decl, forExport!: Bool = false): UInt64 {
+        CJC_ASSERT(forExport || decl.astKind != ASTKind.INTERFACE_DECL)
         let virtuals = ArrayList<Decl>()
         for (member in decl.GetMemberDeclPtrs()) {
             if (IsVirtual(member)) {
@@ -1532,7 +1592,7 @@ public class ASTHasher {
         }
         let a = ASTHasherImpl()
         for (member in virtuals) {
-            a.HashMemberSignature(member)
+            a.HashMemberSignature(member, forExport: forExport)
         }
         return a.value
     }

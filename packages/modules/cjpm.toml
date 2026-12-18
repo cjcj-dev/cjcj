@@ -20,4 +20,5 @@
   "cjcj::lex" = { path = "../lex" }
   "cjcj::mangle" = { path = "../mangle" }
   "cjcj::option" = { path = "../option" }
+  "cjcj::parse" = { path = "../parse" }
   "cjcj::utils" = { path = "../utils" }

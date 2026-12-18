@@ -201,11 +201,19 @@ private class FileASTCacheWorker {
         decl.rawMangleName = mangler.Mangle(decl)
         out.collectedDecls.add(decl)
         decl.hash.srcUse = ASTHasher.SrcUseHash(decl)
-        decl.hash.bodyHash = ASTHasher.BodyHash(decl, srcInfo: srcInfo)
+        HashLocalBody(decl)
         decl.hash.sig = ASTHasher.SigHash(decl)
         decl.hash.gvid = gid
         if (IsOOEAffectedDecl(decl)) {
             out.fileDecls.add(decl)
+        }
+    }
+
+    private func HashLocalBody(decl: Decl): Unit {
+        decl.hash.bodyHash = ASTHasher.BodyHash(decl, srcInfo: srcInfo)
+        // Source positions can move when an unrelated function changes length.
+        if (decl is FuncDecl) {
+            decl.hash.exportBodyHash = if (srcInfo[0] || srcInfo[1]) { Some(ASTHasher.BodyHash(decl)) } else { None }
         }
     }
 
@@ -251,7 +259,7 @@ private class FileASTCacheWorker {
         decl.rawMangleName = mangler.Mangle(decl)
         decl.hash.srcUse = ASTHasher.SrcUseHash(decl)
         result.srcUse = decl.hash.srcUse
-        decl.hash.bodyHash = ASTHasher.BodyHash(decl, srcInfo: srcInfo)
+        HashLocalBody(decl)
         result.bodyHash = decl.hash.bodyHash
         decl.hash.sig = ASTHasher.SigHash(decl)
         result.sigHash = decl.hash.sig
@@ -275,7 +283,7 @@ private class FileASTCacheWorker {
         out.collectedDecls.add(decl)
         decl.hash.srcUse = ASTHasher.SrcUseHash(decl)
         result.srcUse = decl.hash.srcUse
-        decl.hash.bodyHash = ASTHasher.BodyHash(decl, srcInfo: srcInfo)
+        HashLocalBody(decl)
         result.bodyHash = decl.hash.bodyHash
         decl.hash.sig = ASTHasher.SigHash(decl)
         result.sigHash = decl.hash.sig

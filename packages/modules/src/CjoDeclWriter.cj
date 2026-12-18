@@ -88,7 +88,7 @@ extend ASTWriter {
         let begin = PositionBytes(decl.begin)
         let end = PositionBytes(decl.end)
         let identifierPos = PositionBytes(decl.GetIdentifierPos())
-        let hash = DeclHashBytes(decl.GetHashOrNone())
+        let hash = DeclHashBytes(decl)
         let declKind = DeclKindToFlat(decl)
         let infoType = DeclInfoTypeToFlat(decl)
         let dependencies = if (serializingCommon) {
@@ -327,11 +327,7 @@ extend ASTWriter {
         // subtree is serialized before the FuncBody table is opened below.
         var bodyIdx = 0u32
         var captureKind = 0u8
-        let isGenericCJMP = if (let Some(fd4) <- funcDecl) { IsGenericInCommonSerialization(fd4) } else { false }
-        let shouldExportBody = exportContent && exportFuncBody &&
-            (if (let Some(fd3) <- funcDecl) { ExportFunctionBody(fd3) || isGenericCJMP } else { true })
-        let validBody = shouldExportBody && Ty.IsTyCorrect(body.GetTy()) && body.body.isSome()
-        if (validBody) {
+        if (ShouldSaveFunctionBody(body, funcDecl)) {
             bodyIdx = SaveExpr(body.body.getOrThrow())
             captureKind = CaptureKindToFlat(body.captureKind)
         }
@@ -343,6 +339,17 @@ extend ASTWriter {
         builder.AddU32(1, retType)
         builder.AddOffset(0, paramListsVec)
         return builder.EndTable()
+    }
+
+    func ShouldSaveFunctionBody(body: FuncBody, funcDecl: Option<FuncDecl>): Bool {
+        if (!exportContent || !exportFuncBody || body.body.isNone() || !Ty.IsTyCorrect(body.GetTy())) {
+            return false
+        }
+        if (let Some(fd) <- funcDecl) {
+            if (fd.TestAttr(Attribute.GENERIC_INSTANTIATED) && fd.TestAttr(Attribute.GENERIC)) { return false }
+            return ExportFunctionBody(fd) || IsGenericInCommonSerialization(fd)
+        }
+        return true
     }
 
     private func ExportFunctionBody(fd: FuncDecl): Bool {

@@ -5,7 +5,8 @@ import cjcj::modules.{ABSENT_CJO_SLOT, CjoFlatBuffer, CjoPackageIndex, PrebuildC
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagCategory
 import cjcj::mangle.BaseMangler
-import cjcj::option.{EnvironmentType, MaybeString, OutputMode}
+import cjcj::option.{EnvironmentType, MaybeString, OptimizationLevel, OutputMode}
+import cjcj::parse.ASTHasher
 import cjcj::sema.NativeFFI.ArkTS.{ArkTSClassifyType, AttachEnumMembers}
 import cjcj::sema.NativeFFI.ArkTS.Utils.ArkTSTypeDesc
 import cjcj::sema.NativeFFI.IsJArray
@@ -62,7 +63,7 @@ private class IndexFixture {
     let bytes: Array<UInt8>
     let exports = HashMap<String, HashMap<String, Decl>>()
 
-    init(extraSource!: String = "") {
+    init(extraSource!: String = "", optimize!: Bool = false, debug!: Bool = false) {
         producer = IndexCompiler(root, "lib.cj", """
             package indexed
             public func Az(x: Int64): Int64 { x }
@@ -72,6 +73,12 @@ private class IndexFixture {
             public class Left { public func swap(x: Right): Right { x } }
             public class Right { public func swap(x: Left): Left { x } }
             """ + "\n" + extraSource)
+        let options = producer.invocation.globalOptions
+        if (optimize) {
+            options.chirLLVM = true
+            options.optimizationLevel = OptimizationLevel.O2
+        }
+        options.enableCompileDebug = debug
         if (!producer.Compile(stage: CompileStage.MANGLING)) { throw IllegalStateException("fixture producer") }
         bytes = producer.ExportAST(false, producer.GetSourcePackages()[0])
     }
@@ -93,7 +100,7 @@ private class IndexFixture {
         for (i in 0..4) { bytes[field + i] = 255 }
     }
 
-    func Loader(name!: String = "indexed"): CjoSignatureMaterializer {
+    func Loader(name!: String = "indexed", importSrcCode!: Bool = false): CjoSignatureMaterializer {
         let core = producer.importManager.getOrThrow().GetPackage("std.core").getOrThrow()
         let dependencies = HashMap<String, PackageDecl>()
         dependencies["std.core"] = PackageDecl(core)
@@ -104,10 +111,129 @@ private class IndexFixture {
         exports["std.core"] = coreDecls
         return CjoSignatureMaterializer(name, Package(name), HashMap<UInt32, File>(),
             HashMap<UInt64, File>(), ArrayList<Package>([core]), dependencies, exports, producer.diag,
-            producer.typeManager.getOrThrow().AsFaithfulSemaTypeManager(), importSrcCode: false)
+            producer.typeManager.getOrThrow().AsFaithfulSemaTypeManager(), importSrcCode: importSrcCode)
     }
 
     func Close(): Unit { let _ = removeIfExists(root, recursive: true) }
+}
+
+@Test
+class CjoExportFingerprintTest {
+    private func SourceDecl(fixture: IndexFixture, name: String): Decl {
+        return NamedDecl(fixture.producer.GetSourcePackages()[0].files[0].decls, name)
+    }
+
+    private func NamedDecl(decls: ArrayList<Decl>, name: String): Decl {
+        for (decl in decls where decl.identifier.Val() == name) { return decl }
+        throw IllegalStateException("missing declaration ${name}")
+    }
+
+    private func CheckSameInterface(left: Decl, right: Decl): Unit {
+        @Expect(left.rawMangleName, right.rawMangleName)
+        @Expect(left.hash.instVar, right.hash.instVar)
+        @Expect(left.hash.virt, right.hash.virt)
+        @Expect(left.hash.sig, right.hash.sig)
+        @Expect(left.hash.srcUse, right.hash.srcUse)
+    }
+
+    @TestCase
+    func SameWidthOrdinaryBodyEditsKeepCjoBytes(): Unit {
+        let before = IndexFixture(extraSource: "public func plain(): Int64 { 1 }")
+        let after = IndexFixture(extraSource: "public func plain(): Int64 { 2 }")
+        try {
+            @Expect(SourceDecl(before, "plain").hash.bodyHash != SourceDecl(after, "plain").hash.bodyHash, true)
+            @Assert(before.bytes.size, after.bytes.size)
+            for (i in 0..before.bytes.size) { @Assert(before.bytes[i], after.bytes[i]) }
+        } finally {
+            before.Close()
+            after.Close()
+        }
+    }
+
+    @TestCase
+    func OrdinaryAndPrivateEditsKeepExportFingerprints(): Unit {
+        let before = IndexFixture(debug: true, extraSource: """
+            private func hidden(): Int64 { 11 }
+            public func plain(): Int64 { hidden() }
+            public struct Value { public func inferred() { 17 } }
+            public open class Reader { public open func read() { 21 } }
+            @Frozen public func frozen(): Int64 { 31 }
+            """)
+        let after = IndexFixture(debug: true, extraSource: """
+            private func hidden(): Int64 {
+                12
+            }
+            public func plain(): Int64 { hidden() + 1 }
+            public struct Value { public func inferred() { 18 } }
+            public open class Reader { public open func read() { 22 } }
+            @Frozen public func frozen(): Int64 { 31 }
+            """)
+        try {
+            for (name in ["hidden", "plain", "frozen"]) {
+                @Expect(SourceDecl(before, name).hash.bodyHash != SourceDecl(after, name).hash.bodyHash, true)
+            }
+            let first = before.Loader(importSrcCode: true)
+            let second = after.Loader(importSrcCode: true)
+            @Assert(first.LoadPackageDependencies(before.bytes))
+            @Assert(second.LoadPackageDependencies(after.bytes))
+            @Expect(first.MaterializeByName("hidden").isEmpty(), true)
+            @Expect(second.MaterializeByName("hidden").isEmpty(), true)
+            for (name in ["plain", "Value", "Reader", "frozen"]) {
+                let left = first.MaterializeByName(name)[0]
+                let right = second.MaterializeByName(name)[0]
+                CheckSameInterface(left, right)
+                @Expect(left.hash.bodyHash, right.hash.bodyHash)
+                @Expect(ASTHasher.ImportedDeclBodyHash(left), ASTHasher.ImportedDeclBodyHash(right))
+                if (name != "frozen") { @Expect(left.hash.bodyHash, 0u64) }
+            }
+            for ((typeName, memberName) in [("Value", "inferred"), ("Reader", "read")]) {
+                let left = NamedDecl(first.MaterializeByName(typeName)[0].GetMemberDeclPtrs(), memberName)
+                let right = NamedDecl(second.MaterializeByName(typeName)[0].GetMemberDeclPtrs(), memberName)
+                CheckSameInterface(left, right)
+                @Expect(left.hash.bodyHash, 0u64)
+                @Expect(right.hash.bodyHash, 0u64)
+            }
+            let frozen = first.MaterializeByName("frozen")[0] as FuncDecl
+            @Expect(frozen.getOrThrow().funcBody.getOrThrow().body.isSome(), true)
+        } finally {
+            before.Close()
+            after.Close()
+        }
+    }
+
+    @TestCase
+    func SignatureEditsChangeInterfaceAndExportedBodyEditsChangeBodyHash(): Unit {
+        let before = IndexFixture(optimize: true, extraSource: """
+            public func result(): Int64 { 1 }
+            public func pick<T>(first: T, second: T): T { first }
+            @Frozen public func frozen(): Int64 { 7 }
+            """)
+        let after = IndexFixture(optimize: true, extraSource: """
+            public func result(): Int32 { 1 }
+            public func pick<T>(first: T, second: T): T { second }
+            @Frozen public func frozen(): Int64 { 8 }
+            """)
+        try {
+            let first = before.Loader(importSrcCode: true)
+            let second = after.Loader(importSrcCode: true)
+            @Assert(first.LoadPackageDependencies(before.bytes))
+            @Assert(second.LoadPackageDependencies(after.bytes))
+            @Expect(first.MaterializeByName("result")[0].hash.sig != second.MaterializeByName("result")[0].hash.sig,
+                true)
+            for (name in ["pick", "frozen"]) {
+                let left = (first.MaterializeByName(name)[0] as FuncDecl).getOrThrow()
+                let right = (second.MaterializeByName(name)[0] as FuncDecl).getOrThrow()
+                CheckSameInterface(left, right)
+                @Assert(left.funcBody.getOrThrow().body.isSome(), true)
+                @Assert(right.funcBody.getOrThrow().body.isSome(), true)
+                @Expect(left.hash.bodyHash != right.hash.bodyHash, true)
+                @Expect(ASTHasher.ImportedDeclBodyHash(left) != ASTHasher.ImportedDeclBodyHash(right), true)
+            }
+        } finally {
+            before.Close()
+            after.Close()
+        }
+    }
 }
 
 @Test

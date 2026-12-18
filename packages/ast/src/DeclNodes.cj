@@ -10,6 +10,7 @@ public class DeclHash {
     public var sig: UInt64 = 0
     public var srcUse: UInt64 = 0
     public var bodyHash: UInt64 = 0
+    public var exportBodyHash: Option<UInt64> = None
     public var gvid: Int64 = 0
     public init() {}
 }
@@ -122,6 +123,7 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
             value.sig = source.sig
             value.srcUse = source.srcUse
             value.bodyHash = source.bodyHash
+            value.exportBodyHash = source.exportBodyHash
             value.gvid = source.gvid
             hashOpt.store(Some(value))
         }
