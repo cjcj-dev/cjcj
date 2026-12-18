@@ -417,7 +417,7 @@ function buildAndInstallLlvm() {
     '--target',
     'lldb',
     'cangjie-ast-support',
-    ...(win ? [] : ['cjdb', 'lldb-boundscheck', 'lldb-cangjie-lsp', 'lldb-cangjie-frontend']),
+    ...(win ? [] : ['cjdb', 'lldb-cangjie-lsp', 'lldb-cangjie-frontend']),
     '-j',
     jobsCount,
   );
