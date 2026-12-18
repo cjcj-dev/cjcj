@@ -133,6 +133,7 @@ private func GenSubCHIRPackagePart2(cgMod: CGModule): Unit {
     ReplaceFunction(cgMod)
     cgMod.Opt()
     GenerateReflectionMetadata(cgMod, subCHIRPackage)
+    // Reflection metadata's GetTiName can request concrete TypeInfos lazily after the first drain.
     cgMod.GenTypeInfo()
     cgMod.EraseUselessInstsAndDeclarations()
     subDirNum = DumpIRIfNeeded(cgMod, "FinalizedIR", subDirNum)

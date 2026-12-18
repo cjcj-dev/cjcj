@@ -227,13 +227,16 @@ class ArenaAST2CHIRTest {
     }
 
     @TestCase
-    func reusedBodyContextsPreserveWireAndTextAcrossUnevenRanges(): Unit {
+    func lptBodySchedulingPreservesWireAndTextAcrossUnevenSizes(): Unit {
         let build = { jobs: Int64 =>
             let f = ArenaASTFixture()
             let leaf = f.Add("leaf", [f.Integer(7)], f.intTy)
             for (i in 0..79) {
-                let call = f.Call(leaf, f.intTy, [])
-                f.Add("body${i}", [f.Binary(TokenKind.ADD, call, f.Integer(i % 11))], f.intTy)
+                let nodes = Array<Node>(Int64(i % 17 + 1), { j =>
+                    let call = f.Call(leaf, f.intTy, [])
+                    f.Binary(TokenKind.ADD, call, f.Integer(i * 100 + j))
+                })
+                f.Add("body${i}", nodes, f.intTy)
             }
             f.Add("tail", [f.Integer(42)], f.intTy)
             let arena = BuildNative(f, workers: jobs).arena

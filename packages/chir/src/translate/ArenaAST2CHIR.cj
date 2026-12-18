@@ -18,6 +18,7 @@ import std.collection.*
 import std.convert.*
 import std.core.Box as CoreBox
 import std.sort.*
+import std.sync.AtomicInt64
 
 import cjcj::ast.ASTKind
 import cjcj::ast.ASTKindName
@@ -794,6 +795,17 @@ private func ArenaBuildPackageAccessLevel(level: AstAccessLevel): AccessLevel {
         case AstAccessLevel.PUBLIC => AccessLevel.PUBLIC
         case AstAccessLevel.PRIVATE => throw IllegalArgumentException("invalid package access level")
     }
+}
+
+private func ArenaASTFunctionBodyEstimate(decl: AstDecl): Int64 {
+    let fn = (decl as AstFuncDecl) ?? return 0
+    let body = fn.funcBody ?? return 0
+    let count = CoreBox<Int64>(0)
+    AstWalker(body, localVisits: true, visitPre: { _: AstNode =>
+        count.value++
+        AstVisitAction.WALK_CHILDREN
+    }).Walk()
+    return count.value
 }
 
 public struct ArenaAST2CHIRBuildResult {
@@ -2074,12 +2086,18 @@ public class ArenaAST2CHIR {
             }
         }
         if (itemCount == 0) { return }
-        // Each slot owns a contiguous range. Committing slots in order preserves
-        // the first occurrence of each string, type and constant across widths.
-        let chunkSize = ARENA_A2C_DIRECT_BATCH
-        let chunkCount = (itemCount + chunkSize - 1) / chunkSize
-        let slots = min(max(1, workerCount), chunkCount)
-        let ranges = Array<Int64>(slots + 1, { i => i * chunkCount / slots })
+        // LPT keeps the largest bodies visible first, while the cursor lets idle
+        // workers claim the next body instead of waiting behind a static range.
+        // The original item index remains the tie-break and output key.
+        let bodySizes = Array<Int64>(itemCount, { i => ArenaASTFunctionBodyEstimate(items[i][0]) })
+        let schedule = Array<Int64>(itemCount, { i => i })
+        sort(schedule, by: { left: Int64, right: Int64 =>
+            if (bodySizes[left] != bodySizes[right]) {
+                return bodySizes[right].compare(bodySizes[left])
+            }
+            return left.compare(right)
+        }, stable: true)
+        let slots = min(max(1, workerCount), itemCount)
         let baseExceptionType = ResolveBaseExceptionObjectType()
         let packageInit = arena.initFunc
         let names = ArenaBodyNames(arena.typeArena)
@@ -2089,47 +2107,60 @@ public class ArenaAST2CHIR {
             ctx
         })
         let output = Array<Option<ArenaBodyBuilder>>(itemCount, repeat: None)
-        let errors = Array<Option<Exception>>(slots, repeat: None)
+        let owners = Array<Int64>(itemCount, repeat: -1)
+        let errors = Array<Option<(Int64, Exception)>>(slots, repeat: None)
+        let next = AtomicInt64(0)
         arena.typeArena.WithReadOnlyTypes({ =>
             ArenaRunSlotWorkers(slots, slots, { _ =>
                 { slot: Int64 =>
                     let ctx = contexts[slot]
+                    var current = -1i64
                     try {
-                        for (chunk in ranges[slot]..ranges[slot + 1]) {
-                            ctx.mono?.manager.BeginBodySlot(chunk)
-                            let start = chunk * chunkSize
-                            for (i in start..ArenaDirectBatchEnd(start, itemCount, chunkSize)) {
-                                ctx.state.Reset()
-                                let (decl, fn, subst) = items[i]
-                                let body = ChirFuncArena(arena.typeArena, functionId: fn)
-                                let emit = ArenaBodyBuilder(body, arena.typeArena, ctx.pool, names: names)
-                                let translator = Translator(arena, ctx.chirType, globalCache, emit, fn, opts,
-                                    localConstVars, localConstFuncs, clonesOf, overrideSrcFuncResolver, packageInit,
-                                    baseExceptionType, ctx.state, ctx.mono, subst)
-                                if (translator.Lower(decl)) { output[i] = emit }
+                        while (true) {
+                            let rank = next.fetchAdd(1)
+                            if (rank >= itemCount) { break }
+                            let i = schedule[rank]
+                            current = i
+                            ctx.mono?.manager.BeginBodySlot(i)
+                            ctx.state.Reset()
+                            let (decl, fn, subst) = items[i]
+                            let body = ChirFuncArena(arena.typeArena, functionId: fn)
+                            let emit = ArenaBodyBuilder(body, arena.typeArena, ctx.pool, names: names)
+                            let translator = Translator(arena, ctx.chirType, globalCache, emit, fn, opts,
+                                localConstVars, localConstFuncs, clonesOf, overrideSrcFuncResolver, packageInit,
+                                baseExceptionType, ctx.state, ctx.mono, subst)
+                            if (translator.Lower(decl)) {
+                                output[i] = Some(emit)
+                                owners[i] = slot
                             }
                         }
                     } catch (e: Exception) {
-                        errors[slot] = Some(e)
+                        errors[slot] = Some((current, e))
                     }
                 }
             })
         })
         for (error in errors) {
-            if (let Some(failure) <- error) {
-                throw failure
+            if (let Some((index, failure)) <- error && index >= 0) {
+                var firstIndex = index
+                var firstFailure = failure
+                for (other in errors) {
+                    if (let Some((otherIndex, otherFailure)) <- other && otherIndex >= 0 && otherIndex < firstIndex) {
+                        firstIndex = otherIndex
+                        firstFailure = otherFailure
+                    }
+                }
+                throw firstFailure
             }
         }
         let remaps = contexts.map({ ctx => ctx.pool.CommitTo(arena.typeArena) })
         for (i in 0..contexts.size) { chirType.MergeFrom(contexts[i].chirType, remaps[i]) }
-        var slot = 0i64
         for (i in 0..itemCount) {
             if (let Some(emit) <- output[i]) {
                 output[i] = None
                 let body = emit.body
                 let id = body.FunctionId()
-                while (i / chunkSize >= ranges[slot + 1]) { slot++ }
-                body.PatchProvisionalIds(remaps[slot])
+                body.PatchProvisionalIds(remaps[owners[i]])
                 for ((block, term) in emit.maybeUnreachable) {
                     arena.maybeUnreachable[(UInt64(id) << 32) | UInt64(block)] = term
                 }
