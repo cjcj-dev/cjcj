@@ -199,10 +199,10 @@ class ArenaDevirtPerfTest {
     }
 
     private func CheckGuardedTryDispatch(count: Int64, used: Bool, guarded!: Bool = true,
-        inlineCaller!: Bool = false): Unit {
+        inlineCaller!: Bool = false, closedWorld!: Bool = true, foreignRoot!: Bool = false): Unit {
         let f = OptPackageFixture()
         f.pkg.nativeTypeGuards = true
-        let root = f.Nominal("Op", interfaceDef: true)
+        let root = f.Nominal("Op", interfaceDef: true, pkgName: if (foreignRoot) { "other" } else { f.pkg.name })
         let ref = ArenaOptRef(f.types, root)
         let slot = f.Decl("eval", [ref, f.int], f.int, owner: f.types.ReadType(root).defId)
         for (i in 0..count) {
@@ -230,7 +230,7 @@ class ArenaDevirtPerfTest {
             let apply = outer.Apply(outer.entry, caller.id, args: outer.params, result: returned)
             outer.Exit(outer.entry, args: [returned])
             outer.Verify()
-            ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: true,
+            ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: closedWorld,
                 jobs: 2, inlineDirect: true, inlineFrozen: true)
             @Expect(outer.body.IsDeleted(apply))
             @Expect(outer.Count(ExprKind.GET_RTTI), 1)
@@ -240,7 +240,7 @@ class ArenaDevirtPerfTest {
             caller.Verify()
             return
         }
-        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: true, jobs: 2, inlineDirect: true)
+        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: closedWorld, jobs: 2, inlineDirect: true)
         let body = caller.body
         let guards = if (guarded) { count } else { 0 }
         @Expect(caller.Count(ExprKind.TRY_INVOKE), 1)
@@ -318,7 +318,6 @@ class ArenaDevirtPerfTest {
 
     @TestCase
     func openWorldPolymorphicForeignPrivateAndInterpretedSitesStayVirtual(): Unit {
-        CheckGuardedDispatch(2, false, 0)
         CheckGuardedDispatch(2, false, 0, classRoot: true)
         CheckGuardedDispatch(1, false, 0, foreignLeaf: true)
         CheckGuardedDispatch(1, false, 0, native: false)
@@ -328,20 +327,153 @@ class ArenaDevirtPerfTest {
 
     @TestCase
     func separateCompilationAndWideDispatchStayVirtual(): Unit {
-        CheckGuardedDispatch(2, false, 0)
+        CheckGuardedDispatch(2, false, 0, classRoot: true)
         CheckGuardedDispatch(5, true, 0)
+        CheckGuardedDispatch(5, false, 0)
         CheckGuardedDispatch(2, true, 0, native: false)
-        CheckGuardedDispatch(2, true, 0, openLeaf: true)
+        CheckGuardedDispatch(2, true, 0, classRoot: true, openLeaf: true)
+    }
+
+    // Interface sites take up to four RTTI arms in either world, also when the
+    // interface itself is imported. A leaf the arms cannot name (open in
+    // closed world, foreign, private in open world) is skipped, not fatal: its
+    // receivers reach the original INVOKE/TRY_INVOKE.
+    @TestCase
+    func interfaceSitesGuardUpToFourLocalClassesInEitherWorld(): Unit {
+        CheckGuardedDispatch(2, false, 2)
+        CheckGuardedDispatch(4, false, 4)
+        CheckGuardedDispatch(2, true, 2, foreignRoot: true)
+        CheckGuardedDispatch(3, false, 3, foreignRoot: true)
+        CheckGuardedDispatch(2, true, 1, openLeaf: true)
+        CheckGuardedDispatch(2, false, 1, foreignLeaf: true)
+        CheckGuardedDispatch(2, false, 1, privateLeaf: true)
+        CheckGuardedDispatch(3, false, 3, inlineCaller: true)
+        CheckGuardedTryDispatch(2, true, closedWorld: false)
+        CheckGuardedTryDispatch(4, false, closedWorld: false)
+        CheckGuardedTryDispatch(3, true, closedWorld: false, foreignRoot: true)
+        CheckGuardedTryDispatch(5, true, guarded: false, closedWorld: false)
+    }
+
+    // Boxed struct and enum receivers, a default-only class and a foreign class
+    // get no arm: their TypeInfo never equals a guarded class, so they reach the
+    // original INVOKE. A `mut` struct method takes `&Struct`, which must never
+    // turn into an interface-to-struct CLASS_STATIC_CAST.
+    @TestCase
+    func interfaceGuardsSkipValueTypeDefaultOnlyAndForeignImplementors(): Unit {
+        CheckInterfaceSkips(true, 1)
+        CheckInterfaceSkips(true, 2)
+        CheckInterfaceSkips(true, 4)
+        CheckInterfaceSkips(true, 5)
+        CheckInterfaceSkips(false, 0)
+        CheckInterfaceSkips(false, 2)
+        CheckInterfaceSkips(false, 0, extras: false)
+        CheckInterfaceSkips(false, 1, extras: false)
+    }
+
+    // A generic interface instantiation is never guarded.
+    @TestCase
+    func genericInterfaceSiteStaysVirtual(): Unit {
+        for (closedWorld in [true, false]) {
+            let f = OptPackageFixture()
+            f.pkg.nativeTypeGuards = true
+            let root = f.Nominal("Box", interfaceDef: true)
+            let rootDef = f.types.ReadType(root).defId
+            let applied = f.Ty(TypeKind.TYPE_CLASS, def: rootDef, args: [f.int])
+            let ref = ArenaOptRef(f.types, applied)
+            let slot = f.Decl("eval", [ref, f.int], f.int, owner: rootDef)
+            for (i in 0..2) {
+                let cls = f.Nominal("Impl${i}", parents: [applied])
+                ArenaDevirtTestOverride(f, cls, applied, slot)
+            }
+            let caller = f.Fn("apply", params: [ref, f.int], ret: f.int)
+            let result = caller.Value(f.int)
+            let invoke = caller.body.AppendExpr(caller.entry, ExprKind.INVOKE,
+                [caller.Ref(slot), caller.params[0], caller.params[1]], result: result,
+                payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+            caller.Exit(caller.entry, args: [result])
+            caller.Verify()
+            ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: closedWorld, jobs: 2,
+                inlineDirect: true)
+            @Expect(!caller.body.IsDeleted(invoke))
+            @Expect(caller.Count(ExprKind.GET_RTTI), 0)
+            @Expect(caller.Count(ExprKind.APPLY), 0)
+            caller.Verify()
+        }
+    }
+
+    private func CheckInterfaceSkips(closedWorld: Bool, classes: Int64, extras!: Bool = true): Unit {
+        let f = OptPackageFixture()
+        f.pkg.nativeTypeGuards = true
+        let root = f.Nominal("Op", interfaceDef: true)
+        let ref = ArenaOptRef(f.types, root)
+        let slot = f.Decl("eval", [ref, f.int], f.int, owner: f.types.ReadType(root).defId)
+        let named = HashSet<UInt64>()
+        let mutable = f.Nominal("Cell", kind: TypeKind.TYPE_STRUCT, parents: [root])
+        ArenaDevirtTestOverride(f, mutable, root, slot)
+        for (i in 0..classes) {
+            let cls = f.Nominal("Impl${i}", parents: [root])
+            ArenaDevirtTestOverride(f, cls, root, slot)
+            named.add(UInt64(cls))
+        }
+        if (extras) {
+            let plain = f.Nominal("Pair", kind: TypeKind.TYPE_STRUCT, parents: [root])
+            let byValue = f.Fn("eval", params: [plain, f.int], ret: f.int, owner: f.types.ReadType(plain).defId)
+            byValue.Exit(byValue.entry, args: [byValue.params[1]])
+            byValue.Verify()
+            f.Table(plain, root, slot, byValue.id)
+            let tag = f.Nominal("Tag", kind: TypeKind.TYPE_ENUM, parents: [root])
+            ArenaDevirtTestOverride(f, tag, root, slot)
+            let inherited = f.Nominal("Plain", parents: [root])
+            f.Table(inherited, root, slot, slot)
+            let remote = f.Nominal("Remote", parents: [root], pkgName: "other")
+            ArenaDevirtTestOverride(f, remote, root, slot)
+        }
+        let caller = f.Fn("apply", params: [ref, f.int], ret: f.int)
+        let result = caller.Value(f.int)
+        let invoke = caller.body.AppendExpr(caller.entry, ExprKind.INVOKE,
+            [caller.Ref(slot), caller.params[0], caller.params[1]], result: result,
+            payload: [0u64, UInt64(ref), 0u64, 1u64, 0u64])
+        caller.Exit(caller.entry, args: [result])
+        caller.Verify()
+        ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: closedWorld, jobs: 2,
+            inlineDirect: true)
+        let body = caller.body
+        let guards = if (classes <= 4) { classes } else { 0 }
+        @Expect(!body.IsDeleted(invoke))
+        @Expect(caller.Count(ExprKind.INVOKE), 1)
+        @Expect(body.ReadValue(body.Operand(invoke, 0)).meta, slot)
+        @Expect(body.Operand(invoke, 1), caller.params[0])
+        @Expect(caller.Count(ExprKind.GET_RTTI), if (guards == 0) { 0 } else { 1 })
+        @Expect(caller.Count(ExprKind.GET_RTTI_STATIC), guards)
+        @Expect(caller.Count(ExprKind.BRANCH), guards)
+        @Expect(caller.Count(ExprKind.APPLY), guards)
+        @Expect(caller.Count(ExprKind.CLASS_STATIC_CAST), guards)
+        for (expr in 0..body.ExprCount()) {
+            if (body.IsDeleted(expr)) { continue }
+            match (ArenaKind(body, expr)) {
+                case ExprKind.GET_RTTI_STATIC => @Expect(named.contains(ArenaOptWords(body, expr)[0]))
+                case ExprKind.CLASS_STATIC_CAST =>
+                    let target = ArenaOptValueType(f.types, body.ReadValue(body.ReadExpr(expr).result).typeId)
+                    @Expect(named.contains(UInt64(target)))
+                    @Expect(body.Operand(expr, 0), caller.params[0])
+                case ExprKind.APPLY =>
+                    let callee = f.types.ReadFunction(body.ReadValue(body.Operand(expr, 0)).meta)
+                    @Expect(named.contains(UInt64(f.types.ReadDefinition(callee.owner).typeId)))
+                    @Expect(body.Operand(expr, 2), caller.params[1])
+                case _ => ()
+            }
+        }
+        caller.Verify()
     }
 
     private func CheckGuardedDispatch(count: Int64, executable: Bool, guards: Int64,
         native!: Bool = true, openLeaf!: Bool = false, inlineCaller!: Bool = false,
         classRoot!: Bool = false, foreignLeaf!: Bool = false, privateLeaf!: Bool = false,
-        exportedCaller!: Bool = false): Unit {
+        exportedCaller!: Bool = false, foreignRoot!: Bool = false): Unit {
         let f = OptPackageFixture()
         f.pkg.nativeTypeGuards = native
         let root = if (classRoot) { f.Nominal("Op", attrs: ArenaAttr(Attribute.VIRTUAL)) }
-            else { f.Nominal("Op", interfaceDef: true) }
+            else { f.Nominal("Op", interfaceDef: true, pkgName: if (foreignRoot) { "other" } else { f.pkg.name }) }
         let ref = ArenaOptRef(f.types, root)
         let slot = f.Decl("eval", [ref, f.int], f.int, owner: f.types.ReadType(root).defId)
         if (classRoot) { f.Table(root, root, slot, slot) }
@@ -1323,19 +1455,20 @@ class ArenaDevirtPerfTest {
         CheckDefaultOnly(true, 2, 0, direct: true)
     }
 
-    // The open-world guard only accepts a leaf-owned override, so an inherited
-    // default stays virtual; a mixed family has two targets and no guard. A
-    // foreign implementor keeps reaching its own override through the INVOKE.
+    // A guard only names a leaf-owned override, so an inherited default stays
+    // virtual. In a mixed family the override gets an arm and the default-only
+    // class reaches the INVOKE fallback. A foreign implementor keeps reaching
+    // its own override through the INVOKE.
     @TestCase
     func defaultOnlyImplementationWithoutProofStaysVirtual(): Unit {
         CheckDefaultOnly(false, 1, 0)
-        CheckDefaultOnly(true, 1, 1)
-        CheckDefaultOnly(false, 1, 1)
+        CheckDefaultOnly(true, 1, 1, guarded: true)
+        CheckDefaultOnly(false, 1, 1, guarded: true)
         CheckDefaultOnly(false, 1, 0, remote: true)
     }
 
     private func CheckDefaultOnly(closedWorld: Bool, defaults: Int64, overrides: Int64,
-        exactReceiver!: Bool = false, direct!: Bool = false, remote!: Bool = false): Unit {
+        exactReceiver!: Bool = false, direct!: Bool = false, remote!: Bool = false, guarded!: Bool = false): Unit {
         let f = OptPackageFixture()
         f.pkg.nativeTypeGuards = true
         let iface = f.Nominal("Named", interfaceDef: true)
@@ -1372,8 +1505,8 @@ class ArenaDevirtPerfTest {
         let body = caller.body
         @Expect(body.IsDeleted(invoke), direct)
         @Expect(caller.Count(ExprKind.INVOKE), if (direct) { 0 } else { 1 })
-        @Expect(caller.Count(ExprKind.GET_RTTI), 0)
-        @Expect(caller.Count(ExprKind.APPLY), if (direct) { 1 } else { 0 })
+        @Expect(caller.Count(ExprKind.GET_RTTI), if (guarded) { 1 } else { 0 })
+        @Expect(caller.Count(ExprKind.APPLY), if (direct || guarded) { 1 } else { 0 })
         if (direct) {
             @Assert(caller.Count(ExprKind.APPLY), 1)
             let apply = caller.First(ExprKind.APPLY)
@@ -1391,6 +1524,13 @@ class ArenaDevirtPerfTest {
         } else {
             @Expect(body.ReadValue(body.Operand(invoke, 0)).meta, fallback.id)
             @Expect(body.Operand(invoke, 1), caller.params[0])
+            if (guarded) {
+                @Assert(caller.Count(ExprKind.GET_RTTI_STATIC), 1)
+                let arm = caller.First(ExprKind.APPLY)
+                @Expect(body.ReadValue(body.Operand(arm, 0)).meta, overriding)
+                @Expect(ArenaOptWords(body, caller.First(ExprKind.GET_RTTI_STATIC))[0],
+                    UInt64(f.types.ReadDefinition(f.types.ReadFunction(overriding).owner).typeId))
+            }
         }
         caller.Verify()
     }
