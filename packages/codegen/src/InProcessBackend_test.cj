@@ -467,11 +467,11 @@ class InProcessBackendDestinationTest {
             let macho64Magic: Array<UInt8> = [0xcfu8, 0xfau8, 0xedu8, 0xfeu8]
             let coffAmd64Magic: Array<UInt8> = [0x64u8, 0x86u8]
             check("linux_aarch64", "aarch64-linux-gnu", 0i32, "non-leaf", elfMagic, 183)
+            check("linux_x64", "x86_64-linux-gnu", 0i32, "non-leaf", elfMagic, 62)
             check("windows_x64", "x86_64-w64-mingw32", 0i32, "non-leaf", coffAmd64Magic, -1)
             check("darwin_arm64", "arm64-apple-darwin", 0i32, "non-leaf", macho64Magic, -1)
             check("darwin_x64", "x86_64-apple-darwin", 0i32, "non-leaf", macho64Magic, -1)
             check("ios_arm64", "aarch64-apple-ios", 1i32, "non-leaf", macho64Magic, -1)
-            check("linux_arm32", "armv7a-linux-gnu", 0i32, "all", elfMagic, 40)
         })
     }
 
