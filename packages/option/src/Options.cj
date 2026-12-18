@@ -264,6 +264,8 @@ internal func CreateOptionDefinitions(): Array<OptionDefinition> {
             OptionGroups.DriverStableVisible, "Hide symbols from bitcode files in LTO mode, and only the package init symbols remain visible"),
         OptionDefinition("--lto-keep-pkg-visibility", ID.LTO_KEEP_PKG_VISIBILITY, Kind.SEPARATED, Backend.CJNATIVE,
             OptionGroups.DriverStableVisible, "Specify packages that remain visible in LTO mode. Use \"\" to hide all packages"),
+        OptionDefinition("--experimental-wpd", ID.EXPERIMENTAL_WPD, Kind.FLAG, Backend.CJNATIVE,
+            OptionGroups.DriverVisible, "Emit whole-program devirtualization type tests on class function table loads (requires '--lto=thin')"),
         OptionDefinition("--profile-compile-time", ID.PROFILE_COMPILE_TIME, Kind.FLAG, Backend.ALL,
             OptionGroups.GlobalVisibleStable, "Write time spent of all phases to <package>.time.prof in the output directory"),
         OptionDefinition("--profile-compile-memory", ID.PROFILE_COMPILE_MEMORY, Kind.FLAG, Backend.ALL,

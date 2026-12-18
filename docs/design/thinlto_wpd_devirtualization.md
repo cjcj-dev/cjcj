@@ -212,6 +212,30 @@ Further rules:
    - Enable `-wholeprogramdevirt-branch-funnel-threshold` and uniform-return-value optimization once phases 1-2 are stable.
    - Retire the closed-world Tier-2 guards that WPD subsumes.
 
+### 4.1 Rollout status
+
+The implementation landed in three steps that do not map one-to-one onto the
+plan above. "Step" below refers to these commits, not to the plan phases.
+
+| Step | Commit | What it does |
+|------|--------|--------------|
+| 1 | cjcj `ff25715ab0` | Under `--lto`, codegen puts `!type !{i64 0, !"_CJT.vt.<qualified(I)>"}` on class `.ft` globals. Non-LTO output is unchanged. |
+| 2 | cjcj-llvm `421a30caabca` (`feat/devirt-t3-llvm`) | Hidden `-cj-wpd-type-tests` in `CJRuntimeLowering`: lowering `llvm.cj.get.vtable.func` emits `llvm.public.type.test` + `llvm.assume` against the call's `!IntroType`, after `CJ_MCC_UpdateVMT`. `TypeMetadataUtils` looks through `llvm.cj.vfe.info`. A `llvm-lto2` ThinLTO lit test devirtualizes a single-impl slot under whole-program visibility and keeps it indirect without it. |
+| 3 | cjcj, this change | Opt-in driver flag `--experimental-wpd`, which also needs `--experimental`. Only with `--lto=thin` does `OPTSetLTOOptions` (`packages/driver/src/ToolOptions.cj`) pass `-cj-wpd-type-tests` to the pre-link `opt` step, where `CJRuntimeLowering` runs before `--module-summary`. `--experimental-wpd` with `--lto=full` or without `--lto` is rejected at option validation, and `ShouldEmitWPDTypeTests()` (`Option.cj`) is false for those modes too. The flag is added to the serialized compile args only when set, so default builds are unchanged. Covered by `packages/driver/src/WPDTypeTests_test.cj`. |
+
+Still open:
+
+* The driver does not pass whole-program visibility to the linker yet
+  (3.4/3.5, `LtoWholeProgramVisibility()`). Until it does, the LTO link lowers
+  every public type test to `true`, so `cjc --lto=thin --experimental-wpd`
+  links fail closed: calls stay indirect, and no end-to-end devirtualization
+  is claimed.
+* Full-LTO WPD is deferred. Step 2 found that full-LTO virtual constant
+  propagation needs the phase 4 work, so the flag is ThinLTO-only.
+* The `opt` that `cjc` invokes must include cjcj-llvm `421a30caabca`, or it
+  rejects `-cj-wpd-type-tests` as an unknown option. This only matters when
+  the flag is passed.
+
 ## 5. Risks
 
 * **UpdateVMT ordering.** Hoisting the table load above `CJ_MCC_UpdateVMT` reads an unpublished table. The `PassBuilder.cpp:1210-1214` comment already relies on "no LICM/GVN after this point". WPD in the ThinLTO backend runs **before** the backend's own LICM/GVN, so the backend pipeline must keep the call non-pure. `CJRuntimeLowering.cpp:895-908` already drops `readnone` and `willreturn`.

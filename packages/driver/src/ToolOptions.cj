@@ -113,6 +113,9 @@ public func OPTSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: 
         setOptionHandler("--module-hash")
         setOptionHandler("--preserve-bc-uselistorder=false")
     }
+    // Tier-3 WPD: CJRuntimeLowering runs in this pre-link opt step, so the type
+    // tests must exist before --module-summary builds the ThinLTO summary.
+    SetOptionIf(setOptionHandler, driverOptions.ShouldEmitWPDTypeTests(), "-cj-wpd-type-tests")
 }
 
 public func OPTSetVerifyOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
